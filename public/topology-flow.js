@@ -628,10 +628,10 @@
     let cursorY = machinePrepared.length === 1 ? Math.max(90, 310 - machinePrepared[0].blockHeight / 2) : Math.max(36, Math.round((WORLD_H - totalStackH) / 2));
 
     machinePrepared.forEach(({ n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm, services, blockHeight }) => {
-      const mFlows = freshFlows.filter((f) => f.fromNodeId === n.nodeId || f.toNodeId === n.nodeId);
-      const isCtrlActive = mFlows.some((f) => f.status === 'running' && (f.actionType === 'remote-control' || f.actionType === 'send-file'));
-      const isServingTraffic = servingNodeIds.has(n.nodeId);
-      const isAnyActive = isServingTraffic || mFlows.some((f) => f.status === 'running') || hasRunningLlm || services.some((s) => s.status === 'active') || (demoActive && n.online);
+      const mFlows = n.online ? freshFlows.filter((f) => f.fromNodeId === n.nodeId || f.toNodeId === n.nodeId) : [];
+      const isCtrlActive = Boolean(n.online) && mFlows.some((f) => f.status === 'running' && (f.actionType === 'remote-control' || f.actionType === 'send-file'));
+      const isServingTraffic = Boolean(n.online) && servingNodeIds.has(n.nodeId);
+      const isAnyActive = Boolean(n.online) && (isServingTraffic || mFlows.some((f) => f.status === 'running') || hasRunningLlm || services.some((s) => s.status === 'active') || demoActive);
 
       const plat = String(n.platform || '').toLowerCase();
       const iconKind = plat === 'android' || n.deviceType === 'mobile' ? 'android' : (plat === 'linux' ? 'linux' : 'desktop');
@@ -691,10 +691,10 @@
         iconKind,
         iconCls,
         subText,
-        subKind: isCtrlActive ? 'ctrl' : (isServingTraffic || hasRunningLlm || matN?.state === 'running' || services.some((s) => s.status === 'active') ? 'running' : 'idle'),
+        subKind: !n.online ? 'idle' : (isCtrlActive ? 'ctrl' : (isServingTraffic || hasRunningLlm || matN?.state === 'running' || services.some((s) => s.status === 'active') ? 'running' : 'idle')),
         online: Boolean(n.online),
         electric: isAnyActive,
-        tone: isCtrlActive ? 'amber' : (hasRunningLlm ? 'cyan' : (n.online ? 'emerald' : 'idle')),
+        tone: !n.online ? 'idle' : (isCtrlActive ? 'amber' : (hasRunningLlm ? 'cyan' : 'emerald')),
         defaultX: mx,
         defaultY: my,
         meta: {
@@ -761,16 +761,18 @@
         const rowIdx = useTwoCols ? (sIdx % rowsPerCol) : sIdx;
         const satY = blockTopY + rowIdx * 72;
 
-        const isSvcActive = svc.status === 'active';
-        const isSvcStarting = svc.status === 'starting';
-        const isSvcStopped = svc.status === 'stopped';
-        const isSvcCooldown = svc.status === 'cooldown';
-        const isSvcNoSignal = svc.signalHealth?.status === 'no-signal';
-        const isSvcDegraded = svc.signalHealth?.status === 'degraded';
-        const servingTarget = findServingTarget(n.nodeId, svc);
+        const isSvcActive = Boolean(n.online) && svc.status === 'active';
+        const isSvcStarting = Boolean(n.online) && svc.status === 'starting';
+        const isSvcStopped = !n.online || svc.status === 'stopped' || svc.status === 'offline';
+        const isSvcCooldown = Boolean(n.online) && svc.status === 'cooldown';
+        const isSvcNoSignal = Boolean(n.online) && svc.signalHealth?.status === 'no-signal';
+        const isSvcDegraded = Boolean(n.online) && svc.signalHealth?.status === 'degraded';
+        const servingTarget = n.online ? findServingTarget(n.nodeId, svc) : null;
         const isServing = Boolean(servingTarget);
-        const satElectric = isSvcActive || isServing || (demoActive && n.online);
-        const statusPrefix = isSvcNoSignal
+        const satElectric = Boolean(n.online) && (isSvcActive || isServing || demoActive);
+        const statusPrefix = !n.online
+          ? '⚪ Máy tắt'
+          : isSvcNoSignal
           ? '🔴 Mất tín hiệu'
           : (isServing
               ? '⚡ Đang phục vụ'

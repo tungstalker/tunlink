@@ -421,6 +421,21 @@ export function syncSwarmKnownPeers(config, hubPeerId, { swarmMembers = null, no
         nodeName: String(m?.nodeName || nid).trim(),
         platform: String(m?.platform || 'unknown').trim() || 'unknown',
         online: Boolean(m?.online),
+        ...(m?.activeModel ? { activeModel: String(m.activeModel).trim() } : {}),
+        ...(m?.ollamaAvailable !== undefined ? { ollamaAvailable: Boolean(m.ollamaAvailable) } : {}),
+        ...(Number.isFinite(Number(m?.vramGb)) && Number(m.vramGb) > 0 ? { vramGb: Number(m.vramGb) } : {}),
+        ...(Array.isArray(m?.projects)
+          ? {
+              projects: m.projects
+                .filter((p) => p && (p.id || p.name))
+                .slice(0, 32)
+                .map((p) => ({
+                  id: String(p.id || p.name),
+                  name: String(p.name || p.id),
+                  path: String(p.path || '')
+                }))
+            }
+          : {}),
         ...(m?.lanUrl ? { lanUrl: String(m.lanUrl).trim() } : {}),
         ...(m?.remoteUrl ? { remoteUrl: String(m.remoteUrl).trim() } : {}),
         ...(Number.isInteger(Number(m?.slot)) && Number(m?.slot) >= 1 ? { slot: Number(m.slot) } : {})

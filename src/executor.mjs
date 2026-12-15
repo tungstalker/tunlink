@@ -1468,6 +1468,8 @@ export async function runIsolatedWorkerSubtask({
   onDelta = null,
   localMemory = null,
   memoryContext = '',
+  images = [],
+  imageParts = [],
   _cliRunner = null
 }) {
   let effectiveMemoryContext = String(memoryContext || '').trim();
@@ -1584,9 +1586,18 @@ export async function runIsolatedWorkerSubtask({
         nasHint ? nasHint : ''
       ].filter(Boolean).join('\n\n');
 
+      const validImages = (Array.isArray(images) && images.length > 0
+        ? images
+        : (Array.isArray(imageParts) ? imageParts.map((p) => p?.base64) : []))
+        .filter((img) => typeof img === 'string' && img.length > 0);
+      const userMsgObj = {
+        role: 'user',
+        content: userPrompt,
+        ...(validImages.length > 0 ? { images: validImages } : {})
+      };
       const reply = await chatFn([
         { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt }
+        userMsgObj
       ]);
 
       const parsed = extractJsonObject(reply);
@@ -1752,8 +1763,8 @@ export async function runIsolatedWorkerSubtask({
       }
       await runApiWorkerPrompt(async (msgs) => {
         const r = callExternalApiFn
-          ? await callExternalApiFn({ messages: msgs, model, workerNodeId: effectiveNodeId })
-          : await aiPool.callExternalApi({ messages: msgs, model, workerNodeId: effectiveNodeId });
+          ? await callExternalApiFn({ messages: msgs, imageParts, model, workerNodeId: effectiveNodeId })
+          : await aiPool.callExternalApi({ messages: msgs, imageParts, model, workerNodeId: effectiveNodeId });
         resolvedModel = `${r.providerName || r.provider}: ${r.model}`;
         logs.push(`☁️ External API: ${resolvedModel} (~${r.estTokens || 0} tok)`);
         return r.reply;
@@ -1773,7 +1784,7 @@ export async function runIsolatedWorkerSubtask({
       output = wRes.reply;
       logs.push(`🌐 ${resolvedModel} (${wRes.mode})`);
     } else if (engine === 'local-ai') {
-      let useModel = model || config.activeModel || config.defaultModel || 'qwen3.6';
+      let useModel = model || config.activeModel || config.defaultModel || '';
       const getNasHintForModel = (modName) =>
         cloudHub && typeof cloudHub.getNasPromptHint === 'function'
           ? cloudHub.getNasPromptHint({
@@ -1802,7 +1813,17 @@ export async function runIsolatedWorkerSubtask({
           const tagsRes = await fetch(`${config.ollamaUrl}/api/tags`).catch(() => null);
           const tagsJson = tagsRes && tagsRes.ok ? await tagsRes.json().catch(() => null) : null;
           const liveModels = (tagsJson?.models || []).map((m) => m?.name).filter(Boolean);
-          const fbModel = liveModels.find((m) => m !== useModel);
+          const pickBestFallback = () => {
+            const cands = liveModels.filter((m) => m !== useModel);
+            if (cands.length === 0) return '';
+            if (config.activeModel && cands.includes(config.activeModel)) return config.activeModel;
+            cands.sort((a, b) => {
+              const rank = (s) => (/qwen4|35b/i.test(s) ? 40 : /14b|24b|27b|32b/i.test(s) ? 30 : /7b|8b|9b/i.test(s) ? 20 : 10);
+              return rank(b) - rank(a);
+            });
+            return cands[0];
+          };
+          const fbModel = pickBestFallback();
           if (fbModel) {
             logs.push(`🔄 Model "${useModel}" không tồn tại trên Ollama → tự chuyển sang "${fbModel}"`);
             useModel = fbModel;
@@ -1952,7 +1973,7 @@ export async function runIsolatedWorkerSubtask({
       } else {
         let cmdsToRun = [instruction];
         if (looksLikeNaturalLanguageProse(instruction) && config?.ollamaUrl) {
-          const translateModel = model || config.activeModel || config.defaultModel || 'qwen3.6';
+          const translateModel = model || config.activeModel || config.defaultModel || '';
           try {
             onProgress?.(`🧠 Đang chuyển yêu cầu thành lệnh ${process.platform} (${translateModel})...`);
             const trReply = await callOllamaChat(
@@ -2245,7 +2266,7 @@ export async function executeTaskLocally({
     if (!aiHub) {
       localErr = new Error('Chưa tìm thấy máy nào đã liên kết đang chạy Ollama Local AI.');
     } else {
-      const useModel = model || aiHub.model || config.activeModel || config.defaultModel || 'qwen3.6';
+      const useModel = model || aiHub.model || config.activeModel || config.defaultModel || '';
       try {
         const aiRes = await runLocalAiAgent({
           projectRoot,

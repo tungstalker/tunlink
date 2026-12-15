@@ -165,38 +165,63 @@ class WsFrameParser {
 }
 
 export class AgentTunnelManager {
-  constructor({ getConfig, getLocalMacInfo, onPeerUpdated, isPeerControlAllowed = null, getSwarmMembersForPeer = null }) {
+  constructor({ getConfig, getLocalMacInfo, onPeerUpdated, onPeerDisconnected = null, isPeerControlAllowed = null, getSwarmMembersForPeer = null, heartbeatIntervalMs = 10000, appTimeoutMs = 45000 }) {
     this.getConfig = getConfig;
     this.getLocalMacInfo = getLocalMacInfo;
     this.onPeerUpdated = onPeerUpdated;
+    this.onPeerDisconnected = onPeerDisconnected;
     this.isPeerControlAllowed = isPeerControlAllowed;
     this.getSwarmMembersForPeer = getSwarmMembersForPeer;
+    this.heartbeatIntervalMs = Math.max(50, Number(heartbeatIntervalMs) || 10000);
+    this.appTimeoutMs = Math.max(150, Number(appTimeoutMs) || 45000);
     this.sessions = new Map(); // nodeId -> session
-    this.pingTimer = setInterval(() => this.heartbeatTick(), 20000);
+    this.pingTimer = setInterval(() => this.heartbeatTick(), this.heartbeatIntervalMs);
+    if (typeof this.pingTimer.unref === 'function') this.pingTimer.unref();
   }
 
   stop() {
     clearInterval(this.pingTimer);
-    for (const sess of this.sessions.values()) {
-      this.cleanupSession(sess.nodeId, sess);
+    for (const sess of Array.from(this.sessions.values())) {
+      this.cleanupSession(sess.nodeId, sess, 'server-stop', { silent: true });
     }
     this.sessions.clear();
   }
 
   heartbeatTick() {
     const now = Date.now();
-    for (const [nodeId, sess] of this.sessions.entries()) {
-      if (now - sess.lastSeen > 65000) {
-        this.cleanupSession(nodeId, sess);
+    for (const [nodeId, sess] of Array.from(this.sessions.entries())) {
+      const lastApp = sess.lastAppRxAt || sess.connectedAt || 0;
+      if (now - lastApp > this.appTimeoutMs) {
+        this.cleanupSession(nodeId, sess, 'app-heartbeat-timeout');
       } else {
         sendWsPing(sess.socket);
+        sendWsText(sess.socket, { type: 'ping', ts: now });
       }
     }
   }
 
   hasSession(nodeId) {
     const sess = this.sessions.get(nodeId);
-    return Boolean(sess && sess.socket && !sess.socket.destroyed);
+    if (!sess || !sess.socket || sess.socket.destroyed) return false;
+    const lastApp = sess.lastAppRxAt || sess.connectedAt || 0;
+    if (Date.now() - lastApp > this.appTimeoutMs) {
+      this.cleanupSession(nodeId, sess, 'stale-session-read');
+      return false;
+    }
+    return true;
+  }
+
+  getSessionLastAppRxAt(nodeId) {
+    if (!this.hasSession(nodeId)) return 0;
+    const sess = this.sessions.get(nodeId);
+    return Number(sess?.lastAppRxAt || sess?.connectedAt || 0);
+  }
+
+  disconnectPeer(nodeId, reason = 'manual-disconnect') {
+    const sess = this.sessions.get(nodeId);
+    if (!sess) return false;
+    this.cleanupSession(nodeId, sess, reason);
+    return true;
   }
 
   getProfile(nodeId) {
@@ -282,18 +307,20 @@ export class AgentTunnelManager {
       socket.write(responseHeaders);
       socket.setNoDelay(true);
 
-      // Replace existing session for same nodeId cleanly
+      // Replace existing session for same nodeId cleanly without emitting false offline
       const prev = this.sessions.get(nodeId);
       if (prev) {
-        this.cleanupSession(nodeId, prev);
+        this.cleanupSession(nodeId, prev, 'replaced', { silent: true });
       }
 
+      const nowMs = Date.now();
       const sess = {
         nodeId,
         socket,
         remoteIp: String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || socket.remoteAddress || '').split(',')[0].trim(),
-        connectedAt: Date.now(),
-        lastSeen: Date.now(),
+        connectedAt: nowMs,
+        lastSeen: nowMs,
+        lastAppRxAt: nowMs,
         profile: null,
         pending: new Map()
       };
@@ -301,7 +328,9 @@ export class AgentTunnelManager {
 
       const parser = new WsFrameParser(
         (opcode, payload) => {
-          sess.lastSeen = Date.now();
+          const rxAt = Date.now();
+          sess.lastSeen = rxAt;
+          sess.lastAppRxAt = rxAt;
           if (opcode !== 0x1) return;
           try {
             const msg = JSON.parse(payload.toString('utf8'));
@@ -315,13 +344,15 @@ export class AgentTunnelManager {
           sendWsPong(socket, pingPayload);
         },
         () => {
+          // NOTE: Do NOT bump lastAppRxAt on RFC 6455 control PONGs because reverse proxies
+          // (like Cloudflare Tunnel / cloudflared) auto-reply PONG hop-by-hop even when the peer is dead.
           sess.lastSeen = Date.now();
         },
         () => {
-          this.cleanupSession(nodeId, sess);
+          this.cleanupSession(nodeId, sess, 'ws-close');
         },
         () => {
-          this.cleanupSession(nodeId, sess);
+          this.cleanupSession(nodeId, sess, 'ws-error');
         }
       );
 
@@ -383,7 +414,14 @@ export class AgentTunnelManager {
       return;
     }
     if (msg.type === 'ping') {
-      sendWsText(sess.socket, { type: 'pong', ts: Date.now() });
+      sendWsText(sess.socket, { type: 'pong', ts: msg.ts || Date.now() });
+      return;
+    }
+    if (msg.type === 'pong') {
+      return;
+    }
+    if (msg.type === 'bye') {
+      this.cleanupSession(sess.nodeId, sess, String(msg.reason || 'peer-bye'));
       return;
     }
     if (msg.type === 'res' && msg.id) {
@@ -395,8 +433,10 @@ export class AgentTunnelManager {
     }
   }
 
-  cleanupSession(nodeId, sess) {
-    if (this.sessions.get(nodeId) === sess) {
+  cleanupSession(nodeId, sess, reason = 'closed', { silent = false } = {}) {
+    if (!sess) return;
+    const wasActive = this.sessions.get(nodeId) === sess;
+    if (wasActive) {
       this.sessions.delete(nodeId);
     }
     for (const waiter of sess.pending.values()) {
@@ -408,11 +448,16 @@ export class AgentTunnelManager {
       sendWsClose(sess.socket, 1000);
       try { sess.socket.destroy(); } catch {}
     }
+    if (!silent && wasActive && typeof this.onPeerDisconnected === 'function') {
+      try {
+        this.onPeerDisconnected(nodeId, reason);
+      } catch {}
+    }
   }
 
   sendHttpRequest(nodeId, { method = 'GET', path = '/', headers = {}, bodyBuf = null, timeoutMs = 30000 } = {}) {
     const sess = this.sessions.get(nodeId);
-    if (!sess || sess.socket.destroyed) {
+    if (!sess || sess.socket.destroyed || !this.hasSession(nodeId)) {
       return Promise.reject(new Error('Mobile agent tunnel is offline'));
     }
 
@@ -422,6 +467,10 @@ export class AgentTunnelManager {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         sess.pending.delete(id);
+        const lastApp = sess.lastAppRxAt || sess.connectedAt || 0;
+        if (Date.now() - lastApp > Math.min(this.appTimeoutMs, 25000)) {
+          this.cleanupSession(nodeId, sess, 'request-timeout-stale');
+        }
         reject(new Error(`Mobile agent request timed out (${method} ${path})`));
       }, timeoutMs);
 
@@ -438,6 +487,7 @@ export class AgentTunnelManager {
       if (!sent) {
         sess.pending.delete(id);
         clearTimeout(timer);
+        this.cleanupSession(nodeId, sess, 'write-failed');
         reject(new Error('Failed to write to mobile agent tunnel'));
       }
     });
@@ -546,22 +596,27 @@ export class DesktopOutboundTunnelClient {
     if (typeof this.scanTimer.unref === 'function') this.scanTimer.unref();
   }
 
-  stop() {
+  stop(reason = 'shutdown') {
     this.stopped = true;
     clearInterval(this.scanTimer);
     for (const [peerId, st] of this.connections.entries()) {
-      this.closeConnection(peerId, st);
+      this.closeConnection(peerId, st, { sendBye: true, reason });
     }
     this.connections.clear();
   }
 
-  closeConnection(peerId, st) {
+  closeConnection(peerId, st, { sendBye = false, reason = 'closed' } = {}) {
     if (!st) return;
     clearTimeout(st.reconnectTimer);
     clearInterval(st.pingTimer);
     clearInterval(st.profileTimer);
     if (st.ws) {
-      try { st.ws.close(); } catch {}
+      if (sendBye && st.ws.readyState === 1) {
+        try {
+          st.ws.send(JSON.stringify({ type: 'bye', reason, ts: Date.now() }));
+        } catch {}
+      }
+      try { st.ws.close(1000, reason); } catch {}
     }
     if (this.connections.get(peerId) === st) {
       this.connections.delete(peerId);
@@ -753,6 +808,12 @@ export class DesktopOutboundTunnelClient {
       if (msg.type === 'hello') {
         if (typeof this.onHello === 'function') {
           try { this.onHello(peerId, msg); } catch {}
+        }
+        return;
+      }
+      if (msg.type === 'ping') {
+        if (ws.readyState === 1) {
+          try { ws.send(JSON.stringify({ type: 'pong', ts: msg.ts || Date.now() })); } catch {}
         }
         return;
       }

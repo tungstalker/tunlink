@@ -110,7 +110,7 @@ function handleStop(sig) {
   if (child) {
     try { child.kill(sig); } catch {}
   }
-  setTimeout(() => process.exit(0), 500);
+  setTimeout(() => process.exit(0), 1500);
 }
 
 process.on('SIGINT', () => handleStop('SIGINT'));

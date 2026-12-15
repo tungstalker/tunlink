@@ -4318,10 +4318,13 @@
                 <p class="muted small-text">Nhập yêu cầu hoặc bấm nút Nói để trò chuyện với AI.</p>
               </div>
               <form id="qchat-form" class="qchat-form mt-8">
-                <textarea id="qchat-input" rows="2" placeholder="Nhập yêu cầu hoặc bấm 🎙️ để nói (chữ điền vào đây để kiểm tra trước khi Giao việc)..."></textarea>
+                <div id="qchat-attachments-bar" class="qchat-attachments-bar hidden" aria-label="Ảnh và video đính kèm"></div>
+                <input type="file" id="qchat-media-input" accept="image/*,video/*" multiple class="hidden" />
+                <textarea id="qchat-input" rows="2" placeholder="Nhập yêu cầu, Ctrl+V dán ảnh/video, kéo thả hoặc bấm 🎙️ để nói..."></textarea>
                 <div class="qchat-foot">
                   <span id="qchat-status" class="muted small-text">Sẵn sàng</span>
                   <div class="qchat-foot-actions">
+                    <button type="button" id="btn-qchat-attach" class="btn btn-secondary btn-xs qchat-icon-btn icon-tip-btn" data-tooltip="Đính kèm ảnh / video (hoặc Ctrl+V / kéo thả)" title="Đính kèm ảnh / video (hoặc Ctrl+V / kéo thả)" aria-label="Đính kèm ảnh hoặc video">📎</button>
                     <button type="button" id="btn-qchat-mic" class="btn btn-secondary btn-xs qchat-icon-btn icon-tip-btn" data-tooltip="Nói để nhập chữ (Voice-to-Text)" title="Nói để nhập chữ (Voice-to-Text)" aria-label="Nói để nhập chữ"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="21"></line><line x1="8" y1="21" x2="16" y2="21"></line></svg></button>
                     <button type="button" id="btn-qchat-voice-call" class="btn btn-secondary btn-xs qchat-icon-btn icon-tip-btn" data-tooltip="Hội thoại giọng nói hai chiều với AI (Voice Chat)" title="Hội thoại giọng nói hai chiều với AI (Voice Chat)" aria-label="Voice Chat"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="14" y1="4" x2="14" y2="20"></line><line x1="19" y1="8" x2="19" y2="16"></line></svg></button>
                     <button type="button" id="btn-qchat-tts" class="btn btn-secondary btn-xs qchat-icon-btn icon-tip-btn" data-tooltip="Bật / Tắt tự động đọc câu trả lời AI" title="Bật / Tắt tự động đọc câu trả lời AI" aria-label="Tự động đọc">🔇</button>

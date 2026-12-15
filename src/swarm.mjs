@@ -57,6 +57,7 @@ import { analyzeProjectDependencyMatrix } from './project-matrix.mjs';
 import { extractNasActionsFromReply } from './nas-webdav.mjs';
 import { buildVmSummaryForAiPrompt, extractVmActionsFromReply } from './vm-manager.mjs';
 import { getToolsStatus as defaultGetToolsStatus, buildInstalledToolsPromptBlock } from './tool-installer.mjs';
+import { extractTextFromMessageContent, buildProviderMultimodalMessages } from './ai-pool.mjs';
 import { applyVietnameseTechGlossary, buildVoiceRefinePrompt, extractProjectVoiceTerms, sanitizeRefinedTranscript } from './voice.mjs';
 import { queryGuideLibraryForAi } from './guide-library.mjs';
 import { shouldEscalatePlanner, sanitizeVerifyCommand } from './dev-worktree.mjs';
@@ -1199,7 +1200,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -1221,6 +1222,7 @@ export class SwarmOrchestrator {
     this.callMeshExternalApi = callMeshExternalApi;
     this.callMeshGenerateImage = callMeshGenerateImage;
     this.runAndroidGemini = runAndroidGemini;
+    this.resolveChatAttachmentImages = resolveChatAttachmentImages;
     this.matrix = matrix;
     this.worklog = worklog;
     this.workflowEngine = workflowEngine;
@@ -2427,6 +2429,7 @@ export class SwarmOrchestrator {
       role: msg.role || 'assistant', // user | assistant | system
       sender: msg.sender || 'TunLink',
       text: msg.text || '',
+      ...(Array.isArray(msg.attachments) && msg.attachments.length > 0 ? { attachments: msg.attachments } : {}),
       jobId: msg.jobId || null,
       meta: msg.meta || null,
       createdAt: now,
@@ -2503,7 +2506,12 @@ export class SwarmOrchestrator {
   }
 
   saveJobs() {
-    saveJsonArray(this.jobsPath, this.jobs, 60);
+    const cleanJobs = this.jobs.map((j) => {
+      if (!j || !Array.isArray(j.imageParts)) return j;
+      const { imageParts: _omit, ...rest } = j;
+      return rest;
+    });
+    saveJsonArray(this.jobsPath, cleanJobs, 60);
   }
 
   // Call a specific node's AI (External API, Auto-Rotate CLI/Account, Local AI, or specific CLI) — works local OR across peer!
@@ -2583,12 +2591,15 @@ export class SwarmOrchestrator {
 
   async _tryCloudFailover(args = {}, reason = '') {
     const engine = String(args.engine || 'local-ai');
-    if (args.noFailover || args.failoverFrom) return null;
+    if (args.noFailover || args.failoverFrom || args.wantsLocalPrivacy) return null;
     if (!['local-ai', 'strata', 'basalt', 'magnitude'].includes(engine)) return null;
     if (args.signal?.aborted) return null;
     if (process.env.TUNLINK_LOCAL_TO_CLOUD_FAILOVER === '0') return null;
-    const state = this.aiPool?.getPublicState?.();
-    const hasCloud = Boolean((state?.apiProviders || []).some((p) => p.enabled && (p.hasKey || p.provider === 'custom' || p.provider === 'strata') && !p.inCooldown));
+    const poolState = this.aiPool?.getPublicState?.();
+    if (this.getConfig?.()?.autoEscalateLocalToApi === false || poolState?.rotation?.autoEscalateLocalToApi === false) {
+      return null;
+    }
+    const hasCloud = Boolean((poolState?.apiProviders || []).some((p) => p.enabled && p.provider !== 'strata' && (p.hasKey || p.provider === 'custom') && !p.inCooldown));
     if (!hasCloud || typeof this.callMeshExternalApi !== 'function') return null;
     try {
       const res = await this._callNodeAiCore({
@@ -2607,15 +2618,24 @@ export class SwarmOrchestrator {
     }
   }
 
-  async _callNodeAiCore({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], signal = null, onDelta = null, pinEngine = false }) {
+  async _callNodeAiCore({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], imageParts = [], signal = null, onDelta = null, pinEngine = false }) {
     const cfg = this.getConfig();
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
     if (!resolved) throw new Error(`Không tìm thấy máy AI: ${targetNodeId}`);
 
+    const rawImages = (Array.isArray(images) && images.length > 0
+      ? images
+      : (Array.isArray(imageParts) ? imageParts.map((p) => p?.base64) : []))
+      .filter((img) => typeof img === 'string' && img.length > 0);
+    const validImageParts = (Array.isArray(imageParts) && imageParts.length > 0
+      ? imageParts
+      : rawImages.map((b64) => ({ base64: b64, mimeType: 'image/jpeg' })))
+      .filter((p) => p && typeof p.base64 === 'string' && p.base64.length > 0);
+
     // Parallel Local AI: when several engines are enabled on the same machine,
-    // rotate requests between them so two engines actually serve at the same time
-    // instead of only using one and leaving the rest of the machine idle.
-    if (!pinEngine && ['local-ai', 'strata', 'basalt', 'magnitude'].includes(engine)) {
+    // rotate requests between them ONLY when engine/model are not explicitly pinned.
+    const hasPinnedModel = Boolean(model && String(model).trim() && String(model).trim().toLowerCase() !== 'auto');
+    if (!pinEngine && !hasPinnedModel && ['local-ai', 'strata', 'basalt', 'magnitude'].includes(engine)) {
       const prefLocal = String(resolved.node?.preferredLocalEngine || cfg.preferredLocalEngine || 'auto').toLowerCase();
       const cursorKey = String(resolved.isSelf ? cfg.nodeId : resolved.node.nodeId || targetNodeId || '');
       const now = Date.now();
@@ -2624,7 +2644,7 @@ export class SwarmOrchestrator {
         return until <= now;
       });
       const parallelOn = prefLocal === 'parallel' || candidates.length > 1;
-      if (parallelOn && candidates.length > 1 && resolved.node && !(Array.isArray(images) && images.length > 0)) {
+      if (parallelOn && candidates.length > 1 && resolved.node && rawImages.length === 0) {
         const lastKey = this.localEngineCursor.get(cursorKey) || '';
         const lastIdx = candidates.findIndex((c) => c.key === lastKey);
         const picked = candidates[(lastIdx + 1) % candidates.length];
@@ -2643,6 +2663,7 @@ export class SwarmOrchestrator {
         const res = await this.callMeshExternalApi({
           messages,
           prompt,
+          imageParts: validImageParts,
           model,
           targetNodeId,
           workerNodeId: extTargetId
@@ -2781,10 +2802,13 @@ export class SwarmOrchestrator {
         actionLabel: `Chạy Basalt AI (${targetName})`,
         engine: 'basalt',
         model: useModel,
-        detail: String(promptText).slice(0, 90)
+        detail: extractTextFromMessageContent(promptText).slice(0, 90)
       });
       try {
-        const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
+        const baseChatMsgs = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
+        const chatMessages = validImageParts.length > 0
+          ? buildProviderMultimodalMessages(baseChatMsgs, validImageParts, 'openai').messages
+          : baseChatMsgs;
         if (!resolved.isSelf) {
           const data = await this.callRemoteLocalEngine({
             engine: 'basalt',
@@ -2856,10 +2880,13 @@ export class SwarmOrchestrator {
         actionLabel: `Chạy Magnitude AI (${targetName})`,
         engine: 'magnitude',
         model: useModel,
-        detail: String(promptText).slice(0, 90)
+        detail: extractTextFromMessageContent(promptText).slice(0, 90)
       });
       try {
-        const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
+        const baseChatMsgs = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
+        const chatMessages = validImageParts.length > 0
+          ? buildProviderMultimodalMessages(baseChatMsgs, validImageParts, 'openai').messages
+          : baseChatMsgs;
         if (!resolved.isSelf) {
           const data = await this.callRemoteLocalEngine({
             engine: 'magnitude',
@@ -2931,13 +2958,14 @@ export class SwarmOrchestrator {
         actionLabel: `Chạy Strata AI (${targetName})`,
         engine: 'strata',
         model: useModel,
-        detail: String(promptText).slice(0, 90)
+        detail: extractTextFromMessageContent(promptText).slice(0, 90)
       });
       try {
         if (this.callMeshExternalApi && (this.aiPool?.getPublicState()?.apiProviders || []).some((p) => p.enabled && p.provider === 'strata')) {
           const res = await this.callMeshExternalApi({
             messages,
             prompt,
+            imageParts: validImageParts,
             model: useModel !== 'auto' ? useModel : '',
             preferredProvider: 'strata',
             targetNodeId,
@@ -2953,8 +2981,11 @@ export class SwarmOrchestrator {
             reply: res.reply
           };
         }
+        const baseChatMsgs = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
+        const chatMessages = validImageParts.length > 0
+          ? buildProviderMultimodalMessages(baseChatMsgs, validImageParts, 'openai').messages
+          : baseChatMsgs;
         if (!resolved.isSelf) {
-          const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
           const data = await this.callRemoteLocalEngine({
             engine: 'strata',
             resolved,
@@ -3006,7 +3037,7 @@ export class SwarmOrchestrator {
 
     if (engine === 'local-ai') {
       const baseMessages = messages.length > 0 ? messages.map((m) => ({ ...m })) : [{ role: 'user', content: prompt }];
-      const validImages = Array.isArray(images) ? images.filter((img) => typeof img === 'string' && img.length > 0) : [];
+      const validImages = rawImages;
       if (validImages.length > 0 && baseMessages.length > 0) {
         const lastIdx = baseMessages.length - 1;
         baseMessages[lastIdx] = { ...baseMessages[lastIdx], images: validImages };
@@ -3014,12 +3045,28 @@ export class SwarmOrchestrator {
       const chatMessages = baseMessages;
       const targetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
       const targetId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
+      const pickBestModelName = (names = [], preferred = '', bad = '') => {
+        const clean = (Array.isArray(names) ? names : []).map((n) => String(n || '').trim()).filter((n) => n && n !== bad);
+        if (clean.length === 0) return '';
+        if (preferred && clean.includes(preferred)) return preferred;
+        const scoreMod = (s) => {
+          const lo = s.toLowerCase();
+          if (/qwen4/.test(lo)) return 100;
+          if (/70b|72b/.test(lo)) return 90;
+          if (/32b|35b|27b|24b/.test(lo)) return 80;
+          if (/14b|12b/.test(lo)) return 65;
+          if (/7b|8b|9b/.test(lo)) return 50;
+          if (/3b|4b/.test(lo)) return 25;
+          return 35;
+        };
+        return [...clean].sort((a, b) => scoreMod(b) - scoreMod(a))[0];
+      };
+      const nodeModelsList = (resolved.node?.ollama?.models || []).map((m) => m?.name || m).filter(Boolean);
       let useModel = resolved.isSelf
-        ? (model || cfg.activeModel || cfg.defaultModel || 'qwen3.6')
-        : (model || resolved.node.activeModel || resolved.node.ollama?.models?.[0]?.name || cfg.defaultModel || 'qwen3.6');
-      if (validImages.length > 0 && !/(vl|vision|llava|minicpm-v|pixtral|moondream|gemma3|qwen4|mimo)/i.test(String(useModel || ''))) {
-        const nodeModels = (resolved.node?.ollama?.models || []).map((m) => m?.name || m).filter(Boolean);
-        const visionCandidate = nodeModels.find((n) => /(vl|vision|llava|minicpm-v|pixtral|moondream|gemma3|qwen4|mimo)/i.test(String(n)));
+        ? (model || cfg.activeModel || cfg.defaultModel || pickBestModelName(nodeModelsList) || '')
+        : (model || resolved.node.activeModel || pickBestModelName(nodeModelsList) || cfg.defaultModel || '');
+      if (validImages.length > 0 && !/(vl|vision|llava|minicpm-v|pixtral|moondream|gemma3|qwen4|qwen3\.5|mimo)/i.test(String(useModel || ''))) {
+        const visionCandidate = nodeModelsList.find((n) => /(vl|vision|llava|minicpm-v|pixtral|moondream|gemma3|qwen4|qwen3\.5|mimo)/i.test(String(n)));
         if (visionCandidate) useModel = visionCandidate;
       }
       const flowId = this.matrix?.beginFlow({
@@ -3031,7 +3078,7 @@ export class SwarmOrchestrator {
         actionLabel: 'Đang suy luận Local AI',
         engine: 'local-ai',
         model: useModel,
-        detail: (prompt || chatMessages[chatMessages.length - 1]?.content || '').slice(0, 90)
+        detail: extractTextFromMessageContent(prompt || chatMessages[chatMessages.length - 1]?.content || '').slice(0, 90)
       });
       const numCtx = Number(cfg.ollamaNumCtx) || 0;
       const resolveLiveOllamaFallback = async (tagsUrl, headers, badModel) => {
@@ -3040,7 +3087,8 @@ export class SwarmOrchestrator {
           if (!tagsRes.ok) return '';
           const tagsJson = await tagsRes.json().catch(() => null);
           const names = (tagsJson?.models || []).map((m) => m?.name).filter(Boolean);
-          return names.find((n) => n !== badModel) || '';
+          const prefMod = resolved.isSelf ? cfg.activeModel : resolved.node?.activeModel;
+          return pickBestModelName(names, prefMod, badModel);
         } catch {
           return '';
         }
@@ -3065,36 +3113,59 @@ export class SwarmOrchestrator {
           this.matrix?.endFlow(flowId, { status: 'done', model: activeMod });
           return { ok: true, nodeId: cfg.nodeId, nodeName: cfg.nodeName, engine: 'local-ai', model: activeMod, reply };
         }
-        if (!resolved.node.online || !resolved.baseUrl) {
+        if (!resolved.node.online || (!resolved.baseUrl && !this.peerFetch)) {
           throw new Error(`Máy AI "${resolved.node?.nodeName || targetNodeId}" hiện đang offline.`);
         }
         let remoteMod = useModel;
         let reply;
+        const callPeerOllamaViaTunnel = async (modelToRun) => {
+          if (!this.peerFetch) throw new Error('Peer tunnel unavailable');
+          const pRes = await this.peerFetch(resolved, '/api/ai/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-tunlink-engine': 'ollama' },
+            body: JSON.stringify({ model: modelToRun, messages: chatMessages, stream: false, ...(numCtx >= 1024 ? { options: { num_ctx: numCtx } } : {}) }),
+            timeoutMs: 320000
+          });
+          const pRaw = await pRes.text();
+          if (!pRes.ok) throw new Error(`HTTP ${pRes.status}: ${pRaw.slice(0, 220)}`);
+          const pJson = JSON.parse(pRaw || '{}');
+          return String(pJson?.message?.content || pJson?.response || '').trim();
+        };
         try {
-          reply = await callOllamaChat(
-            `${resolved.baseUrl}/api/ai/api/chat`,
-            this.peerAuthHeaders(resolved.peer),
-            remoteMod,
-            chatMessages,
-            { numCtx, signal, onDelta }
-          );
-        } catch (err) {
-          if (err?.code === 'JOB_CANCELLED' || signal?.aborted) throw err;
-          if (/404|not found/i.test(String(err?.message || ''))) {
-            const fb = await resolveLiveOllamaFallback(
-              `${resolved.baseUrl}/api/ai/api/tags`,
-              this.peerAuthHeaders(resolved.peer),
-              remoteMod
-            );
-            if (!fb) throw err;
-            remoteMod = fb;
+          if (resolved.baseUrl) {
             reply = await callOllamaChat(
               `${resolved.baseUrl}/api/ai/api/chat`,
               this.peerAuthHeaders(resolved.peer),
-              fb,
+              remoteMod,
               chatMessages,
               { numCtx, signal, onDelta }
             );
+          } else {
+            reply = await callPeerOllamaViaTunnel(remoteMod);
+          }
+        } catch (err) {
+          if (err?.code === 'JOB_CANCELLED' || signal?.aborted) throw err;
+          if (/404|not found/i.test(String(err?.message || ''))) {
+            const fb = resolved.baseUrl
+              ? await resolveLiveOllamaFallback(
+                  `${resolved.baseUrl}/api/ai/api/tags`,
+                  this.peerAuthHeaders(resolved.peer),
+                  remoteMod
+                )
+              : '';
+            if (!fb) throw err;
+            remoteMod = fb;
+            reply = resolved.baseUrl
+              ? await callOllamaChat(
+                  `${resolved.baseUrl}/api/ai/api/chat`,
+                  this.peerAuthHeaders(resolved.peer),
+                  fb,
+                  chatMessages,
+                  { numCtx, signal, onDelta }
+                )
+              : await callPeerOllamaViaTunnel(fb);
+          } else if (this.peerFetch && resolved.baseUrl) {
+            reply = await callPeerOllamaViaTunnel(remoteMod);
           } else {
             throw err;
           }
@@ -3358,6 +3429,8 @@ export class SwarmOrchestrator {
     harness = null,
     verifyCommand = '',
     maxRepairRounds = 2,
+    images = [],
+    imageParts = [],
     onProgress = null,
     onDownload = null,
     onDelta = null
@@ -3481,7 +3554,9 @@ export class SwarmOrchestrator {
         targetNodeId: targetNodeId || cfg.nodeId,
         engine: 'strata',
         model: model || 'auto',
-        prompt: instruction
+        prompt: instruction,
+        images,
+        imageParts
       });
       return {
         ok: true,
@@ -3497,7 +3572,9 @@ export class SwarmOrchestrator {
         targetNodeId: targetNodeId || cfg.nodeId,
         engine: 'basalt',
         model: model || 'auto',
-        prompt: instruction
+        prompt: instruction,
+        images,
+        imageParts
       });
       return {
         ok: true,
@@ -3513,7 +3590,9 @@ export class SwarmOrchestrator {
         targetNodeId: targetNodeId || cfg.nodeId,
         engine: 'magnitude',
         model: model || 'auto',
-        prompt: instruction
+        prompt: instruction,
+        images,
+        imageParts
       });
       return {
         ok: true,
@@ -3648,6 +3727,8 @@ export class SwarmOrchestrator {
         harness,
         verifyCommand,
         maxRepairRounds,
+        images,
+        imageParts,
         onProgress,
         onDownload,
         onDelta,
@@ -3676,7 +3757,9 @@ export class SwarmOrchestrator {
         projectId,
         harness,
         verifyCommand,
-        maxRepairRounds
+        maxRepairRounds,
+        images,
+        imageParts
       })
     });
     const data = await res.json();
@@ -3713,9 +3796,11 @@ export class SwarmOrchestrator {
   }
 
   // Escalate automatically across ALL channels (External API <-> CLI Rotation <-> Healthy Local Ollama/Strata <-> Web AI Bridge)
-  async escalateFromLocalAi({ job, roster = [], messages = [], prompt = '', reason = '', failedEngine = 'local-ai', bridgeOnly = true, signal = null, onDelta = null } = {}) {
+  async escalateFromLocalAi({ job, roster = [], messages = [], prompt = '', images = [], imageParts = [], reason = '', failedEngine = 'local-ai', bridgeOnly = true, signal = null, onDelta = null } = {}) {
     if (job?.intent?.wantsLocalPrivacy) return { escalated: false, attemptedFailures: [] };
     if (this.aiPool?.vault?.rotation?.autoEscalateLocalToApi === false) return { escalated: false, attemptedFailures: [] };
+    const escImages = (Array.isArray(images) && images.length > 0) ? images : (Array.isArray(job?.imageParts) ? job.imageParts.map((p) => p?.base64).filter(Boolean) : []);
+    const escImageParts = (Array.isArray(imageParts) && imageParts.length > 0) ? imageParts : (Array.isArray(job?.imageParts) ? job.imageParts : []);
 
     const attemptedFailures = [];
     const poolState = this.aiPool ? this.aiPool.getPublicState() : null;
@@ -3734,6 +3819,8 @@ export class SwarmOrchestrator {
           model: '',
           messages,
           prompt,
+          images: escImages,
+          imageParts: escImageParts,
           signal,
           onDelta
         });
@@ -3784,9 +3871,12 @@ export class SwarmOrchestrator {
       }
     }
 
-    // If an online API or CLI failed, try healthy Local AI (Basalt, Magnitude, Strata, or Ollama) as fallback!
-    if (failedEngine !== 'local-ai' && failedEngine !== 'strata' && failedEngine !== 'basalt' && failedEngine !== 'magnitude') {
-      const basaltNode = roster.find((r) => r.basaltAvailable);
+    // If an online API, CLI, or a local engine failed, try healthy Local AI (Basalt, Magnitude, Strata, or Ollama) as fallback!
+    const failedNodeId = job?.leadAi?.nodeId || '';
+    const canTryLocalFallback = (candidateNodeId, candidateEngine) =>
+      !(candidateNodeId === failedNodeId && candidateEngine === failedEngine);
+    {
+      const basaltNode = roster.find((r) => r.basaltAvailable && canTryLocalFallback(r.nodeId, 'basalt'));
       if (basaltNode) {
         try {
           const res = await this.callNodeAi({
@@ -3795,6 +3885,8 @@ export class SwarmOrchestrator {
             model: basaltNode.basaltModels?.[0] || 'auto',
             messages,
             prompt,
+            images: escImages,
+            imageParts: escImageParts,
             signal,
             onDelta
           });
@@ -3810,7 +3902,7 @@ export class SwarmOrchestrator {
           attemptedFailures.push({ channel: `basalt@${basaltNode.nodeName}`, error: err.message });
         }
       }
-      const magnitudeNode = roster.find((r) => r.magnitudeAvailable);
+      const magnitudeNode = roster.find((r) => r.magnitudeAvailable && canTryLocalFallback(r.nodeId, 'magnitude'));
       if (magnitudeNode) {
         try {
           const res = await this.callNodeAi({
@@ -3819,6 +3911,8 @@ export class SwarmOrchestrator {
             model: magnitudeNode.magnitudeModels?.[0] || 'auto',
             messages,
             prompt,
+            images: escImages,
+            imageParts: escImageParts,
             signal,
             onDelta
           });
@@ -3834,7 +3928,7 @@ export class SwarmOrchestrator {
           attemptedFailures.push({ channel: `magnitude@${magnitudeNode.nodeName}`, error: err.message });
         }
       }
-      const strataNode = roster.find((r) => r.strataAvailable);
+      const strataNode = roster.find((r) => r.strataAvailable && canTryLocalFallback(r.nodeId, 'strata'));
       if (strataNode) {
         try {
           const res = await this.callNodeAi({
@@ -3843,6 +3937,8 @@ export class SwarmOrchestrator {
             model: strataNode.strataModels?.[0] || 'auto',
             messages,
             prompt,
+            images: escImages,
+            imageParts: escImageParts,
             signal,
             onDelta
           });
@@ -3858,7 +3954,14 @@ export class SwarmOrchestrator {
           attemptedFailures.push({ channel: `strata@${strataNode.nodeName}`, error: err.message });
         }
       }
-      const ollamaNode = roster.find((r) => r.ollamaAvailable && (r.models?.length || 0) > 0);
+      const ollamaCandidates = roster
+        .filter((r) => r.ollamaAvailable && (r.models?.length || 0) > 0 && canTryLocalFallback(r.nodeId, 'local-ai'))
+        .sort((a, b) => {
+          if (a.nodeId === failedNodeId && b.nodeId !== failedNodeId) return -1;
+          if (b.nodeId === failedNodeId && a.nodeId !== failedNodeId) return 1;
+          return ((b.vramGb || 0) - (a.vramGb || 0)) || (Number(Boolean(!b.busy)) - Number(Boolean(!a.busy)));
+        });
+      const ollamaNode = ollamaCandidates[0];
       if (ollamaNode) {
         try {
           const fbModel = ollamaNode.activeModel || ollamaNode.models[0];
@@ -3868,6 +3971,8 @@ export class SwarmOrchestrator {
             model: fbModel,
             messages,
             prompt,
+            images: escImages,
+            imageParts: escImageParts,
             signal,
             onDelta
           });
@@ -3945,9 +4050,38 @@ export class SwarmOrchestrator {
   }
 
   // Main Entry: Start a Chat / Auto-Swarm Job (returns immediately with jobId, runs async with live updates!)
-  async submitChatRequest({ text, mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', nasFolder = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', workflowOverride = null }) {
-    const cleanText = String(text || '').trim();
-    if (!cleanText) throw new Error('Vui lòng nhập nội dung yêu cầu.');
+  async submitChatRequest({ text, attachments = [], mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', nasFolder = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', workflowOverride = null }) {
+    const cleanAttachments = (Array.isArray(attachments) ? attachments : [])
+      .filter((a) => a && typeof a === 'object' && a.id)
+      .slice(0, 8)
+      .map((a) => ({
+        id: String(a.id).trim(),
+        kind: a.kind === 'video' ? 'video' : 'image',
+        name: String(a.name || 'media').slice(0, 140),
+        mimeType: String(a.mimeType || (a.kind === 'video' ? 'video/mp4' : 'image/jpeg')).slice(0, 80),
+        size: Number(a.size) || 0,
+        url: String(a.url || `/api/chat/attachments/${encodeURIComponent(String(a.id))}`),
+        thumbUrl: String(a.thumbUrl || ''),
+        width: Number(a.width) || 0,
+        height: Number(a.height) || 0,
+        durationSec: Number(a.durationSec) || 0,
+        frameCount: Number(a.frameCount) || 0,
+        frameUrls: Array.isArray(a.frameUrls) ? a.frameUrls.slice(0, 8).map((u) => String(u)) : []
+      }));
+    const rawText = String(text || '').trim();
+    if (!rawText && cleanAttachments.length === 0) throw new Error('Vui lòng nhập nội dung yêu cầu hoặc đính kèm ảnh/video.');
+    const resolvedImageParts = (cleanAttachments.length > 0 && typeof this.resolveChatAttachmentImages === 'function')
+      ? (await this.resolveChatAttachmentImages(cleanAttachments).catch(() => []))
+      : [];
+    const mediaNoteParts = cleanAttachments.map((a) =>
+      a.kind === 'video'
+        ? `video "${a.name}"${a.durationSec ? ` (${Math.round(a.durationSec)}s)` : ''}${a.frameCount ? ` [${a.frameCount} khung hình trích xuất]` : ''}`
+        : `ảnh "${a.name}"`
+    );
+    const cleanText = rawText
+      ? (mediaNoteParts.length > 0 ? `${rawText}\n\n[Đính kèm media: ${mediaNoteParts.join(', ')}]` : rawText)
+      : `Hãy xem và phân tích chi tiết ${mediaNoteParts.join(', ')} đính kèm.`;
+    const displayText = rawText || (cleanAttachments.some((a) => a.kind === 'video') ? '🎬 Đã gửi video đính kèm' : '🖼️ Đã gửi hình ảnh đính kèm');
     try { this.loraTrainer?.notifyUserChatStarted?.(); } catch {}
 
     const cfg = this.getConfig() || {};
@@ -3967,13 +4101,25 @@ export class SwarmOrchestrator {
     const previewWf = this.workflowEngine
       ? this.workflowEngine.getProfile(previewProjectKey)
       : buildDefaultWorkflowProfile('hardware-optimal', previewProjectKey);
-    const effectivePreferred = mode === 'auto' ? null : (leadAi || this.getConfig().leadAi);
+    const candidatePreferred = leadAi || this.getConfig().leadAi;
+    const explicitPin = Boolean(
+      candidatePreferred &&
+      candidatePreferred.nodeId &&
+      candidatePreferred.nodeId !== '__auto__' &&
+      candidatePreferred.engine &&
+      candidatePreferred.engine !== 'auto-smart'
+    );
+    const effectivePreferred = explicitPin
+      ? candidatePreferred
+      : (mode === 'auto' ? null : candidatePreferred);
     const smart = selectSmartComputeStrategy({
       instruction: cleanText,
       roster,
       aiPool: this.aiPool,
       preferredLead: effectivePreferred,
-      workflowPolicy: workflowOverride?.hardwarePolicy || previewWf?.hardwarePolicy || null
+      workflowPolicy: workflowOverride?.hardwarePolicy || previewWf?.hardwarePolicy || null,
+      hasMedia: resolvedImageParts.length > 0,
+      needsVision: resolvedImageParts.length > 0
     });
     const chosenLead = smart.leadAi || this.pickDefaultLeadAi(roster, effectivePreferred);
     if (!chosenLead) {
@@ -3981,6 +4127,7 @@ export class SwarmOrchestrator {
     }
     const chosenNodeMeta = roster.find((r) => r.nodeId === chosenLead.nodeId);
     if (
+      !explicitPin &&
       chosenLead.engine === 'local-ai' &&
       chosenNodeMeta?.preferredLocalEngine === 'strata' &&
       chosenNodeMeta?.strataAvailable &&
@@ -3989,6 +4136,7 @@ export class SwarmOrchestrator {
       chosenLead.engine = 'strata';
       chosenLead.model = chosenNodeMeta.strataModels?.[0] || 'auto';
     } else if (
+      !explicitPin &&
       chosenLead.engine === 'local-ai' &&
       chosenNodeMeta?.preferredLocalEngine === 'basalt' &&
       chosenNodeMeta?.basaltAvailable &&
@@ -3997,6 +4145,7 @@ export class SwarmOrchestrator {
       chosenLead.engine = 'basalt';
       chosenLead.model = chosenNodeMeta.basaltModels?.[0] || 'auto';
     } else if (
+      !explicitPin &&
       chosenLead.engine === 'local-ai' &&
       chosenNodeMeta?.preferredLocalEngine === 'magnitude' &&
       chosenNodeMeta?.magnitudeAvailable &&
@@ -4007,15 +4156,7 @@ export class SwarmOrchestrator {
     }
 
     // Dynamic Task-Based Model Auto-Switching / Benchmark-Driven Rotation for Local AI!
-    // Skip auto-switching when the user explicitly pinned a specific node/engine in non-auto mode
-    // (e.g. chatting directly on a node where they already loaded their chosen model like Qwen4).
-    const explicitPin = Boolean(
-      mode !== 'auto' &&
-      leadAi?.nodeId &&
-      leadAi.nodeId !== '__auto__' &&
-      leadAi.engine &&
-      leadAi.engine !== 'auto-smart'
-    );
+    // Skip auto-switching whenever the user explicitly pinned a specific node/engine/model.
     let autoSwitchNote = '';
     if (chosenLead.engine === 'local-ai' && !explicitPin && this.getConfig()?.autoModelSwitch !== false && this.switchNodeModel) {
       let targetNodeId = chosenLead.nodeId;
@@ -4072,7 +4213,7 @@ export class SwarmOrchestrator {
           detail: switchReason
         });
         try {
-          await this.switchNodeModel({ targetNodeId, model: targetModel });
+          await this.switchNodeModel({ targetNodeId, model: targetModel, persistDefault: false });
           chosenLead.nodeId = targetNodeId;
           chosenLead.nodeName = targetNodeName;
           chosenLead.model = targetModel;
@@ -4164,7 +4305,8 @@ export class SwarmOrchestrator {
       conversationId: activeConvId,
       role: 'user',
       sender,
-      text: cleanText,
+      text: displayText,
+      attachments: cleanAttachments,
       meta: { mode, leadAi: chosenLead, routingReason: finalRoutingReason, hostNodeId: resolvedHostId, projectId: resolvedProjectId, swarmId: targetSwarmId }
     });
 
@@ -4202,8 +4344,11 @@ export class SwarmOrchestrator {
       swarmId: targetSwarmId,
       conversationId: activeConvId,
       mode,
+      explicitPin: Boolean(explicitPin),
       sender,
       instruction: cleanText,
+      attachments: cleanAttachments,
+      imageParts: resolvedImageParts,
       leadAi: chosenLead,
       routingReason: finalRoutingReason,
       recommendedWorkerEngine: smart.recommendedWorkerEngine,
@@ -4622,10 +4767,16 @@ export class SwarmOrchestrator {
       let res = null;
       let directErr = null;
       try {
+        const jobImageParts = Array.isArray(job.imageParts) ? job.imageParts : [];
+        const jobImages = jobImageParts.map((p) => p?.base64).filter(Boolean);
         res = await this.callNodeAi({
           targetNodeId: job.leadAi.nodeId,
           engine: job.leadAi.engine,
           model: job.leadAi.model,
+          pinEngine: Boolean(job.explicitPin),
+          wantsLocalPrivacy: Boolean(job.intent?.wantsLocalPrivacy),
+          images: jobImages,
+          imageParts: jobImageParts,
           signal: jobAbort?.signal || null,
           onDelta: ({ content }) => {
             if (this.cancelledJobs.has(job.id) || jobAbort?.signal?.aborted) return;
@@ -5281,14 +5432,24 @@ export class SwarmOrchestrator {
         roster.some((r) => (r.engines || []).includes('external-api')))
     );
     const hasCliForPlan = Boolean(
-      (poolPub?.cliQuotaGraph?.items || []).some((it) => it.status !== 'exhausted' && it.remainingPct > 5) ||
-      roster.some((r) => (r.clis || []).length > 0)
+      (poolPub?.cliQuotaGraph?.items || []).some((it) => {
+        if (it.status === 'exhausted' || it.remainingPct <= 5) return false;
+        const st = this.telemetry?.getSummary?.(`node:${job.leadAi?.nodeId}:${it.id}`);
+        return !(st && st.calls >= 3 && st.successRate === 0);
+      }) ||
+      roster.some((r) => (r.clis || []).some((cliId) => {
+        const cbState = getSharedCircuitBreakers().state(nodeEngineKey(r.nodeId, cliId)).state;
+        if (cbState === 'open') return false;
+        const st = this.telemetry?.getSummary?.(`node:${r.nodeId}:${cliId}`);
+        return !(st && st.calls >= 3 && st.successRate === 0);
+      }))
     );
     const planEscDecision = shouldEscalatePlanner({
       instruction: job.instruction,
       projectTree,
       projectPath: job.projectPath,
       wantsLocalPrivacy: job.intent?.wantsLocalPrivacy,
+      explicitPin: Boolean(job.explicitPin),
       leadAi: job.leadAi,
       hasOnlineApi: hasOnlineApiForPlan,
       hasCli: hasCliForPlan
@@ -5361,10 +5522,16 @@ export class SwarmOrchestrator {
         }
       };
       try {
+        const jobImageParts = Array.isArray(job.imageParts) ? job.imageParts : [];
+        const jobImages = jobImageParts.map((p) => p?.base64).filter(Boolean);
         planResp = await this.callNodeAi({
           targetNodeId: job.leadAi.nodeId,
           engine: job.leadAi.engine,
           model: job.leadAi.model,
+          pinEngine: Boolean(job.explicitPin),
+          wantsLocalPrivacy: Boolean(job.intent?.wantsLocalPrivacy),
+          images: jobImages,
+          imageParts: jobImageParts,
           signal: jobAbort?.signal || null,
           onDelta: emitPlanDelta,
           messages: [
@@ -5396,8 +5563,10 @@ export class SwarmOrchestrator {
           job.leadAi = { nodeId: escPlan.res.nodeId, nodeName: escPlan.res.nodeName, engine: escPlan.res.engine, model: escPlan.res.model };
           planResp = escPlan.res;
         } else {
-          const fallbackNode = roster.find((r) => r.isSelf && r.ollamaAvailable && r.models.length > 0)
-            || roster.find((r) => r.nodeId !== job.leadAi.nodeId && r.ollamaAvailable && r.models.length > 0);
+          const fallbackNode = [...roster]
+            .filter((r) => r.nodeId !== job.leadAi.nodeId && r.ollamaAvailable && r.models.length > 0)
+            .sort((a, b) => ((b.vramGb || 0) - (a.vramGb || 0)) || (Number(Boolean(!b.busy)) - Number(Boolean(!a.busy))))[0]
+            || roster.find((r) => r.isSelf && r.ollamaAvailable && r.models.length > 0);
           const canFallbackLocal = Boolean(fallbackNode && (fallbackNode.nodeId !== job.leadAi.nodeId || job.leadAi.engine !== 'local-ai'));
           if (canFallbackLocal) {
             const fbModel = fallbackNode.activeModel || fallbackNode.models[0];
@@ -5477,7 +5646,30 @@ export class SwarmOrchestrator {
     const selfNode = desktopNodes.find((r) => r.isSelf) || desktopNodes[0] || roster[0];
     const hwNodeList = Array.isArray(rawNodes) && rawNodes.length > 0 ? rawNodes : roster;
     const hwNodeById = new Map(hwNodeList.map((n) => [n.nodeId, n]));
-    const activeLoadByNode = {};
+    const activeLoadByWave = new Map();
+    const rawSubs = plan.subtasks.slice(0, 10);
+    const rawSubById = new Map(rawSubs.map((s, i) => [s.id || `sub-${i + 1}`, s]));
+    const waveDepthMemo = new Map();
+    const getSubWaveDepth = (subId, visiting = new Set()) => {
+      if (waveDepthMemo.has(subId)) return waveDepthMemo.get(subId);
+      if (visiting.has(subId)) return 0;
+      visiting.add(subId);
+      const item = rawSubById.get(subId);
+      const deps = Array.isArray(item?.deps) ? item.deps : [];
+      let d = 0;
+      for (const depId of deps) {
+        if (rawSubById.has(String(depId))) {
+          d = Math.max(d, getSubWaveDepth(String(depId), visiting) + 1);
+        }
+      }
+      visiting.delete(subId);
+      waveDepthMemo.set(subId, d);
+      return d;
+    };
+    const isTinyOnlyNode = (node) => {
+      const ms = Array.isArray(node?.models) ? node.models : [];
+      return ms.length > 0 && !ms.some((m) => /(12b|14b|20b|24b|27b|30b|32b|35b|70b|72b|qwen4|qwen3\.5)/i.test(String(m)));
+    };
     const hwPolicy = wf.hardwarePolicy || {};
     const quotaById = new Map((quotaGraph?.items || []).map((it) => [it.id, it]));
     const stagesCfg = Array.isArray(wf.stagesConfig) ? wf.stagesConfig : [];
@@ -5490,7 +5682,11 @@ export class SwarmOrchestrator {
     };
 
     job.planSummary = plan.planSummary || `Đã chia thành ${plan.subtasks.length} công việc con.`;
-    job.subtasks = plan.subtasks.slice(0, 10).map((s, idx) => {
+    job.subtasks = rawSubs.map((s, idx) => {
+      const subId = s.id || `sub-${idx + 1}`;
+      const waveDepth = getSubWaveDepth(subId);
+      if (!activeLoadByWave.has(waveDepth)) activeLoadByWave.set(waveDepth, {});
+      const activeLoadByNode = activeLoadByWave.get(waveDepth);
       let targetNode = roster.find((r) => r.nodeId === s.targetNodeId) || selfNode || roster[0];
       let eng = normalizePlannedEngine(s.engine || job.recommendedWorkerEngine || 'local-ai', targetNode);
       let hwScore = null;
@@ -5536,9 +5732,20 @@ export class SwarmOrchestrator {
           targetNode = selfNode || targetNode;
         }
       } else if (eng === 'local-ai') {
-        if (hwPolicy.mode !== 'manual' && desktopNodes.length > 0) {
-          const candidates = desktopNodes
-            .filter((d) => d.ollamaAvailable)
+        const pinnedLeadNode = job.explicitPin && job.leadAi?.engine === 'local-ai'
+          ? desktopNodes.find((d) => d.nodeId === job.leadAi.nodeId && d.ollamaAvailable)
+          : null;
+        if (pinnedLeadNode) {
+          targetNode = pinnedLeadNode;
+          hwReason = `Giữ nguyên máy & model đã chọn (${pinnedLeadNode.nodeName})`;
+        } else if (hwPolicy.mode !== 'manual' && desktopNodes.length > 0) {
+          const leadHasLarge = Boolean(job.leadAi?.model && /(12b|14b|20b|24b|27b|30b|32b|35b|70b|72b|qwen4|qwen3\.5)/i.test(String(job.leadAi.model)));
+          const allOllamaNodes = desktopNodes.filter((d) => d.ollamaAvailable);
+          const capablePool = leadHasLarge
+            ? allOllamaNodes.filter((d) => !isTinyOnlyNode(d))
+            : allOllamaNodes;
+          const poolToScore = capablePool.length > 0 ? capablePool : allOllamaNodes;
+          const candidates = poolToScore
             .map((d) => {
               const mergedNode = { ...(hwNodeById.get(d.nodeId) || {}), ...d };
               const sc = scoreNodeForSubtask(mergedNode, { ...s, engine: 'local-ai' }, hwPolicy, activeLoadByNode);
@@ -5567,8 +5774,11 @@ export class SwarmOrchestrator {
         activeLoadByNode[targetNode.nodeId] = (activeLoadByNode[targetNode.nodeId] || 0) + 1;
       }
 
+      const preferredPinnedMod = job.explicitPin && job.leadAi?.engine === 'local-ai' && targetNode.nodeId === job.leadAi?.nodeId && job.leadAi?.model && targetNode.models.includes(job.leadAi.model)
+        ? job.leadAi.model
+        : '';
       const mod = eng === 'local-ai'
-        ? (s.model && targetNode.models.includes(s.model) ? s.model : targetNode.activeModel || targetNode.models[0] || '')
+        ? (preferredPinnedMod || targetNode.activeModel || (s.model && targetNode.models.includes(s.model) ? s.model : '') || targetNode.models[0] || '')
         : (s.model || eng);
 
       return {
@@ -5845,6 +6055,8 @@ export class SwarmOrchestrator {
                 harness: effectiveHarness,
                 verifyCommand: subVerifyCmd,
                 maxRepairRounds: subMaxRepairs,
+                images: (Array.isArray(job.imageParts) ? job.imageParts.map((p) => p?.base64).filter(Boolean) : []),
+                imageParts: Array.isArray(job.imageParts) ? job.imageParts : [],
                 onProgress: (msg) => {
                   if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
                     this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', msg);
@@ -5873,7 +6085,10 @@ export class SwarmOrchestrator {
                   });
                 const fbNode = localCandidates[0];
                 if (fbNode) {
-                  const fbModel = (Array.isArray(fbNode.models) && fbNode.models.length > 0 ? pickBestModelForTask(effectiveInstruction, fbNode.models, fbNode.activeModel) : (fbNode.activeModel || 'auto'));
+                  const pickedFb = Array.isArray(fbNode.models) && fbNode.models.length > 0
+                    ? pickBestModelForTask(effectiveInstruction, fbNode.models, fbNode.activeModel)
+                    : null;
+                  const fbModel = fbNode.activeModel || pickedFb?.recommendedModel || fbNode.models?.[0] || 'auto';
                   try {
                     this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', `🔄 ${prevEngine} không khả dụng → tự chuyển liền mạch sang Local AI (${fbNode.nodeName} • ${fbModel})...`);
                     this.updateChatByJobId(job.id, {
@@ -6061,77 +6276,33 @@ export class SwarmOrchestrator {
                   .filter((d) => !triedNodeIds.has(d.nodeId) && (sub.engine !== 'local-ai' || d.ollamaAvailable))
                   .map((d) => {
                     const merged = { ...(hwNodeById.get(d.nodeId) || {}), ...d };
-                    return { rosterNode: d, ...scoreNodeForSubtask(merged, sub, hwPolicy, activeLoadByNode) };
+                    return { rosterNode: d, ...scoreNodeForSubtask(merged, sub, hwPolicy, {}) };
                   })
                   .sort((a, b) => b.score - a.score);
-                const nextNode = fallbackCands[0]?.rosterNode || (selfNode && !triedNodeIds.has(selfNode.nodeId) ? selfNode : null);
+                let nextNode = fallbackCands[0]?.rosterNode || (selfNode && !triedNodeIds.has(selfNode.nodeId) ? selfNode : null);
+                if (sub.engine !== 'local-ai' && isCliOrShellFailoverEligible(sub.engine, { ok: false, error: err.message })) {
+                  const localCandidates = (roster || [])
+                    .filter((r) => isLocalCapableRosterNode(r))
+                    .sort((a, b) => {
+                      const aHost = a.nodeId === (job.hostNodeId || job.leadAi?.nodeId) ? 1 : 0;
+                      const bHost = b.nodeId === (job.hostNodeId || job.leadAi?.nodeId) ? 1 : 0;
+                      if (bHost !== aHost) return bHost - aHost;
+                      return (b.vramGb || 0) - (a.vramGb || 0);
+                    });
+                  if (localCandidates[0]) {
+                    nextNode = localCandidates[0];
+                    sub.engine = 'local-ai';
+                  }
+                }
                 if (nextNode) {
                   sub.retriedFrom = sub.retriedFrom || sub.targetNodeName;
                   sub.targetNodeId = nextNode.nodeId;
                   sub.targetNodeName = nextNode.nodeName;
-                  if (sub.engine !== 'local-ai' && isCliOrShellFailoverEligible(sub.engine, workerRes)) {
-                const prevEngine = sub.engine;
-                const localCandidates = (roster || [])
-                  .filter((r) => isLocalCapableRosterNode(r))
-                  .sort((a, b) => {
-                    const aHost = a.nodeId === (job.hostNodeId || job.leadAi?.nodeId) ? 1 : 0;
-                    const bHost = b.nodeId === (job.hostNodeId || job.leadAi?.nodeId) ? 1 : 0;
-                    if (bHost !== aHost) return bHost - aHost;
-                    return (b.vramGb || 0) - (a.vramGb || 0);
-                  });
-                const fbNode = localCandidates[0];
-                if (fbNode) {
-                  const fbModel = (Array.isArray(fbNode.models) && fbNode.models.length > 0 ? pickBestModelForTask(effectiveInstruction, fbNode.models, fbNode.activeModel) : (fbNode.activeModel || 'auto'));
-                  try {
-                    this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', `🔄 ${prevEngine} không khả dụng → tự chuyển liền mạch sang Local AI (${fbNode.nodeName} • ${fbModel})...`);
-                    this.updateChatByJobId(job.id, {
-                      text: renderLiveProgressText(`🔄 ${prevEngine} lỗi/chưa đăng nhập → tự chuyển sang ${fbNode.nodeName} (${fbModel})`),
-                      meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
-                    });
-                  } catch {}
-                  const fbProjectPath = fbNode.nodeId === job.hostNodeId ? (job.projectPath || '') : '';
-                  const fbRes = await this.dispatchWorkerSubtask({
-                    targetNodeId: fbNode.nodeId,
-                    engine: 'local-ai',
-                    model: fbModel,
-                    instruction: effectiveInstruction,
-                    projectTree,
-                    filesContext,
-                    targetFiles: sub.targetFiles,
-                    seedPatches: seedPatchesForSub,
-                    actions: null,
-                    leadAi: { nodeId: fbNode.nodeId, nodeName: fbNode.nodeName, engine: 'local-ai', model: fbModel },
-                    nasTaskDir: nasHydrated?.localDir || '',
-                    projectId: fbNode.nodeId === job.hostNodeId ? (job.projectId || '') : '',
-                    projectPath: fbProjectPath,
-                    harness: effectiveHarness,
-                    verifyCommand: subVerifyCmd,
-                    maxRepairRounds: subMaxRepairs,
-                    onProgress: (msg) => {
-                      if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
-                        this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', msg);
-                        this.updateChatByJobId(job.id, {
-                          text: renderLiveProgressText(msg),
-                          meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
-                        });
-                      }
-                    }
-                  }).catch(() => null);
-                  if (fbRes && fbRes.ok !== false) {
-                    sub.engine = 'local-ai';
-                    sub.model = fbRes.model || fbModel;
-                    sub.targetNodeId = fbNode.nodeId;
-                    sub.targetNodeName = fbNode.nodeName;
-                    workerRes = {
-                      ...fbRes,
-                      output: `🔄 *(${prevEngine} chưa sẵn sàng → đã chuyển liền mạch sang Local AI ${fbNode.nodeName} • ${sub.model})*\n\n${fbRes.output || ''}`
-                    };
-                  }
-                }
-              }
-
-              if (sub.engine === 'local-ai') {
-                    sub.model = nextNode.activeModel || nextNode.models[0] || sub.model;
+                  if (sub.engine === 'local-ai') {
+                    const pickedRetry = Array.isArray(nextNode.models) && nextNode.models.length > 0
+                      ? pickBestModelForTask(effectiveInstruction, nextNode.models, nextNode.activeModel)
+                      : null;
+                    sub.model = nextNode.activeModel || pickedRetry?.recommendedModel || nextNode.models?.[0] || sub.model;
                   }
                   if (job.workflow) job.workflow.retriesCount = (job.workflow.retriesCount || 0) + 1;
                   attempt++;

@@ -4480,9 +4480,15 @@ export class ModelLabManager {
     }
 
     let eligibleRoster = Array.isArray(roster) ? roster : [];
-    if (preferredNodeId && !this.state.rotation.allowCrossNode) {
-      const onlyPref = eligibleRoster.filter((r) => r.nodeId === preferredNodeId);
-      if (onlyPref.length > 0) eligibleRoster = onlyPref;
+    if (preferredNodeId) {
+      const prefNode = eligibleRoster.find((r) => r.nodeId === preferredNodeId && r.ollamaAvailable && (r.models?.length || 0) > 0);
+      const prefHasCapableActive = Boolean(
+        prefNode && !prefNode.busy && prefNode.activeModel && !/(^|[:\-_])(?:0\.5|1|1\.5|2|3)b\b/i.test(String(prefNode.activeModel))
+      );
+      if (!this.state.rotation.allowCrossNode || prefHasCapableActive) {
+        const onlyPref = eligibleRoster.filter((r) => r.nodeId === preferredNodeId);
+        if (onlyPref.length > 0) eligibleRoster = onlyPref;
+      }
     }
 
     const meshPick = selectBestLocalModelAcrossMesh({
@@ -4490,7 +4496,8 @@ export class ModelLabManager {
       roster: eligibleRoster,
       benchmarkLookup: (nId, m) => this.getBenchmarkRecord(nId, m),
       rotation: this.state.rotation,
-      banditRouter: this.banditRouter
+      banditRouter: this.banditRouter,
+      preferredNodeId
     });
 
     return {

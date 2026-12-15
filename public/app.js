@@ -859,7 +859,7 @@ async function fetchMesh() {
   if (meshFetchInFlight) return meshFetchInFlight;
   meshFetchInFlight = (async () => {
     try {
-      const res = await fetch('/api/mesh/nodes');
+      const res = await fetch('/api/mesh/nodes', { cache: 'no-store' });
       if (res.status === 401) {
         clearTimeout(meshPollTimer);
         meshPollTimer = null;
@@ -5705,7 +5705,7 @@ function renderMobileChatAndSwarm() {
               const loadedModels = rawNode.ollama?.loadedModels || r.loadedModels || [];
               const hasExactMatch = installedModels.includes(displayActiveModel);
               const modelChipsHtml = installedModels.length > 0
-                ? `<div class="fleet-model-chips">${installedModels.map((m) => `<button type="button" class="btn btn-xs ${m === displayActiveModel ? 'btn-primary is-active' : 'btn-ghost'}" ${isSwitching ? 'disabled' : ''} onclick="switchNodeModel('${safeNodeIdAttr}', '${escapeJsAttr(m)}')">${m === displayActiveModel ? '★ ' : ''}${escapeHtml(m)}</button>`).join('')}</div>`
+                ? `<div class="fleet-model-chips">${installedModels.map((m) => `<button type="button" class="btn btn-xs ${m === displayActiveModel ? 'btn-primary is-active' : 'btn-ghost'}" ${isSwitching ? 'disabled' : ''} onclick="switchNodeModel('${safeNodeIdAttr}', '${escapeJsAttr(m)}', { syncLeadAi: true })">${m === displayActiveModel ? '★ ' : ''}${escapeHtml(m)}</button>`).join('')}</div>`
                 : '';
 
               const selectOptsHtml = installedModels.length > 0
@@ -6169,11 +6169,29 @@ function renderMobileChatAndSwarm() {
       leadSel.innerHTML = opts.length
         ? opts.map((o) => `<option value="${escapeHtml(o.val)}">${escapeHtml(o.label)}</option>`).join('')
         : '<option value="">(Chưa có AI nào đang bật)</option>';
-      if (prev && opts.some((o) => o.val === prev)) leadSel.value = prev;
+      let prevObj = null;
+      try { prevObj = prev ? JSON.parse(prev) : null; } catch {}
+      const changedSwarmNode = prevObj?.nodeId && prevObj?.engine === 'local-ai'
+        ? roster.find((r) => {
+            if (r.nodeId !== prevObj.nodeId || !r.activeModel) return false;
+            const prevKnown = lastQchatNodeActiveModels.get(`swarm:${r.nodeId}`);
+            return Boolean(prevKnown && prevKnown !== r.activeModel && prevObj.model === prevKnown);
+          })
+        : null;
+      for (const r of roster) {
+        if (r?.nodeId && r.activeModel) lastQchatNodeActiveModels.set(`swarm:${r.nodeId}`, r.activeModel);
+      }
+      const syncedSwarmVal = changedSwarmNode
+        ? JSON.stringify({ nodeId: changedSwarmNode.nodeId, engine: 'local-ai', model: changedSwarmNode.activeModel })
+        : '';
+      if (syncedSwarmVal && opts.some((o) => o.val === syncedSwarmVal)) leadSel.value = syncedSwarmVal;
+      else if (prev && opts.some((o) => o.val === prev)) leadSel.value = prev;
       else if (sw.leadAi?.nodeId) {
+        const rMatch = sw.leadAi.engine === 'local-ai' ? roster.find((r) => r.nodeId === sw.leadAi.nodeId && r.activeModel) : null;
+        const prefMod = rMatch?.activeModel || sw.leadAi.model || '';
         const found = opts.find((o) => {
           const p = JSON.parse(o.val);
-          return p.nodeId === sw.leadAi.nodeId && p.engine === sw.leadAi.engine && (!sw.leadAi.model || p.model === sw.leadAi.model);
+          return p.nodeId === sw.leadAi.nodeId && p.engine === sw.leadAi.engine && (!prefMod || p.model === prefMod);
         });
         if (found) leadSel.value = found.val;
       }
@@ -12272,9 +12290,26 @@ function renderQuickChat() {
     const prevLead = leadSel.value;
     const leadOpts = ['<option value="__auto__|auto-smart|">✨ Tự chọn AI tối ưu nhất</option>'];
     for (const r of roster) {
-      for (const m of (r.models || [])) {
-        const isLoaded = m === r.activeModel ? ' ★' : '';
-        leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|local-ai|${escapeHtml(m)}">🧠 ${escapeHtml(r.nodeName)} • ${escapeHtml(m)}${isLoaded}</option>`);
+      if (r.ollamaAvailable) {
+        for (const m of (r.models || [])) {
+          const isLoaded = m === r.activeModel ? ' ★' : '';
+          leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|local-ai|${escapeHtml(m)}">🧠 ${escapeHtml(r.nodeName)} • ${escapeHtml(m)}${isLoaded}</option>`);
+        }
+      }
+      if (r.strataAvailable) {
+        for (const sm of (r.strataModels?.length ? r.strataModels : ['auto'])) {
+          leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|strata|${escapeHtml(sm)}">⚡ ${escapeHtml(r.nodeName)} • Strata: ${escapeHtml(sm)}</option>`);
+        }
+      }
+      if (r.basaltAvailable) {
+        for (const bm of (r.basaltModels?.length ? r.basaltModels : ['auto'])) {
+          leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|basalt|${escapeHtml(bm)}">🪨 ${escapeHtml(r.nodeName)} • Basalt: ${escapeHtml(bm)}</option>`);
+        }
+      }
+      if (r.magnitudeAvailable) {
+        for (const mm of (r.magnitudeModels?.length ? r.magnitudeModels : ['auto'])) {
+          leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|magnitude|${escapeHtml(mm)}">🧲 ${escapeHtml(r.nodeName)} • Magnitude: ${escapeHtml(mm)}</option>`);
+        }
       }
       if (r.engines && r.engines.includes('external-api')) {
         leadOpts.push(`<option value="${escapeHtml(r.nodeId)}|external-api|auto">☁️ ${escapeHtml(r.nodeName)} • External API</option>`);
@@ -12318,9 +12353,24 @@ function renderQuickChat() {
 
     const prevProj = projSel.value;
     const projOpts = ['<option value="">📁 Không gắn dự án (Chung)</option>'];
-    for (const r of roster) {
-      for (const p of (r.projects || [])) {
-        projOpts.push(`<option value="${escapeHtml(r.nodeId)}|${escapeHtml(p.id)}">📁 ${escapeHtml(r.nodeName)} / ${escapeHtml(p.name)}</option>`);
+    const projCatalog = Array.isArray(meshData.swarm?.projectCatalog) ? meshData.swarm.projectCatalog : [];
+    const seenProj = new Set();
+    if (projCatalog.length > 0) {
+      for (const p of projCatalog) {
+        if (!p?.hostNodeId || !p?.projectId) continue;
+        const val = `${p.hostNodeId}|${p.projectId}`;
+        if (seenProj.has(val)) continue;
+        seenProj.add(val);
+        projOpts.push(`<option value="${escapeHtml(val)}">📁 ${escapeHtml(p.nodeName || p.hostNodeId)} / ${escapeHtml(p.projectName || p.projectId)}${p.online === false ? ' (Offline)' : ''}</option>`);
+      }
+    } else {
+      for (const r of roster) {
+        for (const p of (r.projects || [])) {
+          const val = `${r.nodeId}|${p.id}`;
+          if (seenProj.has(val)) continue;
+          seenProj.add(val);
+          projOpts.push(`<option value="${escapeHtml(val)}">📁 ${escapeHtml(r.nodeName)} / ${escapeHtml(p.name)}</option>`);
+        }
       }
     }
     projSel.innerHTML = projOpts.join('');
@@ -12330,7 +12380,7 @@ function renderQuickChat() {
   }
 
   const msgs = (meshData.chatMessages || []).slice(-16);
-  const msgFp = JSON.stringify(msgs.map((m) => ({ id: m.id, t: m.text, u: m.updatedAt || m.createdAt, st: m.meta?.status })));
+  const msgFp = JSON.stringify(msgs.map((m) => ({ id: m.id, t: m.text, a: (m.attachments || []).length, u: m.updatedAt || m.createdAt, st: m.meta?.status })));
   if (msgFp === lastQchatMsgFp) return;
   const hadPrev = Boolean(lastQchatMsgFp);
   lastQchatMsgFp = msgFp;
@@ -12356,6 +12406,15 @@ function renderQuickChat() {
           </span>
         </div>`
       : '';
+    const qAtts = Array.isArray(m.attachments) && m.attachments.length > 0
+      ? `<div class="qchat-msg-attachments">${m.attachments.map((a) => {
+          if (!a?.url) return '';
+          if (a.kind === 'video') {
+            return `<video class="qchat-msg-att-video" src="${escapeHtml(a.url)}"${a.thumbUrl ? ` poster="${escapeHtml(a.thumbUrl)}"` : ''} controls playsinline preload="metadata"></video>`;
+          }
+          return `<img class="qchat-msg-att-img" src="${escapeHtml(a.url)}" alt="${escapeHtml(a.name || 'image')}" loading="lazy" onclick="window.open('${escapeJsAttr(a.url)}','_blank')" />`;
+        }).join('')}</div>`
+      : '';
     return `
       <div class="qchat-msg ${isUser ? 'role-user' : 'role-assistant'}">
         <div class="qchat-msg-head">
@@ -12363,6 +12422,7 @@ function renderQuickChat() {
           <span>${escapeHtml(timeStr)}${latestMark}</span>
         </div>
         <div>${escapeHtml((m.text || '').slice(0, 750))}${(m.text || '').length > 750 ? '…' : ''}</div>
+        ${qAtts}
         ${voteHtml}
       </div>`;
   }).join('');
@@ -12504,13 +12564,153 @@ document.getElementById('btn-qchat-mic')?.addEventListener('click', () => {
   startQchatListening({ autoSubmit: autoSend });
 });
 
+let pendingQchatAttachments = [];
+let uploadingQchatMediaCount = 0;
+
+function renderPendingQchatAttachments() {
+  const bar = document.getElementById('qchat-attachments-bar');
+  if (!bar) return;
+  if (pendingQchatAttachments.length === 0 && uploadingQchatMediaCount === 0) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+  }
+  bar.classList.remove('hidden');
+  const items = pendingQchatAttachments.map((a, idx) => {
+    const thumb = a.kind === 'image' ? a.url : (a.thumbUrl || '');
+    const thumbEl = thumb
+      ? `<img class="qchat-att-thumb" src="${escapeHtml(thumb)}" alt="${escapeHtml(a.name)}" />`
+      : `<div class="qchat-att-thumb" style="display:flex;align-items:center;justify-content:center;">🎬</div>`;
+    return `
+      <div class="qchat-att-chip">
+        ${thumbEl}
+        <span class="qchat-att-name" title="${escapeHtml(a.name)}">${escapeHtml(a.name)}</span>
+        <button type="button" class="qchat-att-remove" onclick="removePendingQchatAttachment(${idx})" title="Xóa">✕</button>
+      </div>`;
+  });
+  if (uploadingQchatMediaCount > 0) {
+    items.push(`<div class="qchat-att-chip"><span class="qchat-att-name">⏳ Đang tải ${uploadingQchatMediaCount}...</span></div>`);
+  }
+  bar.innerHTML = items.join('');
+}
+
+window.removePendingQchatAttachment = function (idx) {
+  pendingQchatAttachments.splice(idx, 1);
+  renderPendingQchatAttachments();
+};
+
+async function extractQchatVideoKeyframes(file, maxFrames = 4) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.preload = 'auto';
+    video.muted = true;
+    video.playsInline = true;
+    video.src = url;
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      try { URL.revokeObjectURL(url); } catch {}
+      resolve(res);
+    };
+    const timer = setTimeout(() => finish({ durationSec: 0, width: 0, height: 0, frames: [] }), 15000);
+    video.addEventListener('error', () => { clearTimeout(timer); finish({ durationSec: 0, width: 0, height: 0, frames: [] }); });
+    video.addEventListener('loadedmetadata', async () => {
+      const durationSec = Number.isFinite(video.duration) ? Number(video.duration) : 0;
+      const vw = video.videoWidth || 640;
+      const vh = video.videoHeight || 360;
+      const scale = vw > 960 ? (960 / vw) : 1;
+      const cw = Math.max(1, Math.round(vw * scale));
+      const ch = Math.max(1, Math.round(vh * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = cw;
+      canvas.height = ch;
+      const ctx = canvas.getContext('2d');
+      const ratios = durationSec >= 1.5 ? [0.1, 0.35, 0.6, 0.85].slice(0, maxFrames) : [0];
+      const frames = [];
+      for (const r of ratios) {
+        const ts = durationSec > 0 ? Math.min(Math.max(0, durationSec - 0.05), durationSec * r) : 0;
+        await new Promise((resSeek) => {
+          const onSeeked = () => { video.removeEventListener('seeked', onSeeked); resSeek(); };
+          video.addEventListener('seeked', onSeeked);
+          try { video.currentTime = ts; } catch { video.removeEventListener('seeked', onSeeked); resSeek(); }
+          setTimeout(() => { video.removeEventListener('seeked', onSeeked); resSeek(); }, 2500);
+        });
+        try {
+          ctx.drawImage(video, 0, 0, cw, ch);
+          frames.push({ mimeType: 'image/jpeg', dataBase64: canvas.toDataURL('image/jpeg', 0.78), timestampSec: Number(ts.toFixed(2)) });
+        } catch {}
+      }
+      clearTimeout(timer);
+      finish({ durationSec, width: vw, height: vh, frames });
+    });
+  });
+}
+
+async function uploadQchatMediaFiles(fileList) {
+  const files = Array.from(fileList || []).filter((f) => f && (/^image\//i.test(f.type) || /^video\//i.test(f.type)));
+  if (files.length === 0) return;
+  for (const file of files.slice(0, 6)) {
+    uploadingQchatMediaCount += 1;
+    renderPendingQchatAttachments();
+    try {
+      const isVideo = /^video\//i.test(file.type);
+      const videoInfo = isVideo ? await extractQchatVideoKeyframes(file, 4) : { durationSec: 0, width: 0, height: 0, frames: [] };
+      const qs = new URLSearchParams({
+        name: file.name || (isVideo ? 'clip.mp4' : 'image.png'),
+        mimeType: file.type || (isVideo ? 'video/mp4' : 'image/png'),
+        ...(videoInfo.durationSec ? { durationSec: String(videoInfo.durationSec) } : {}),
+        ...(videoInfo.width ? { width: String(videoInfo.width) } : {}),
+        ...(videoInfo.height ? { height: String(videoInfo.height) } : {})
+      });
+      const res = await fetch(`/api/chat/attachments/upload?${qs.toString()}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': file.type || 'application/octet-stream',
+          'X-Attachment-Mime': file.type || '',
+          'X-Attachment-Name': encodeURIComponent(file.name || 'media')
+        },
+        body: file
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.attachment) {
+        showToast(`❌ ${data?.error || 'Không tải lên được media.'}`);
+        continue;
+      }
+      let att = data.attachment;
+      if (isVideo && videoInfo.frames.length > 0) {
+        const fRes = await fetch(`/api/chat/attachments/${encodeURIComponent(att.id)}/frames`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            frames: videoInfo.frames,
+            durationSec: videoInfo.durationSec,
+            width: videoInfo.width,
+            height: videoInfo.height
+          })
+        });
+        const fData = await fRes.json().catch(() => ({}));
+        if (fRes.ok && fData?.attachment) att = fData.attachment;
+      }
+      pendingQchatAttachments.push(att);
+    } catch (err) {
+      showToast(`❌ Lỗi tải media: ${err?.message || 'Không xác định'}`);
+    } finally {
+      uploadingQchatMediaCount = Math.max(0, uploadingQchatMediaCount - 1);
+      renderPendingQchatAttachments();
+    }
+  }
+}
+
 async function submitQuickChat(e, { fromVoice = false } = {}) {
   if (e) e.preventDefault();
   const input = document.getElementById('qchat-input');
   const btn = document.getElementById('btn-qchat-send');
   const statusEl = document.getElementById('qchat-status');
   const text = (input?.value || '').trim();
-  if (!text) return;
+  const attachmentsToSend = [...pendingQchatAttachments];
+  if (!text && attachmentsToSend.length === 0) return;
 
   const leadVal = document.getElementById('qchat-lead-select')?.value || '';
   const mode = document.getElementById('qchat-mode-select')?.value || 'swarm';
@@ -12530,6 +12730,7 @@ async function submitQuickChat(e, { fromVoice = false } = {}) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         text,
+        attachments: attachmentsToSend,
         mode,
         leadAi: nodeId ? { nodeId, engine: engine || 'local-ai', model: model || '' } : undefined,
         hostNodeId,
@@ -12551,6 +12752,8 @@ async function submitQuickChat(e, { fromVoice = false } = {}) {
       input.value = '';
       syncQchatInputHeight();
     }
+    pendingQchatAttachments = [];
+    renderPendingQchatAttachments();
     if (statusEl) statusEl.textContent = '✅ Đã giao việc cho AI!';
     lastQchatMsgFp = '';
     fetchMesh();
@@ -12609,7 +12812,32 @@ document.addEventListener('click', (e) => {
   }
 });
 
-document.getElementById('qchat-form')?.addEventListener('submit', submitQuickChat);
+const qchatFormEl = document.getElementById('qchat-form');
+qchatFormEl?.addEventListener('submit', submitQuickChat);
+document.getElementById('btn-qchat-attach')?.addEventListener('click', () => {
+  document.getElementById('qchat-media-input')?.click();
+});
+document.getElementById('qchat-media-input')?.addEventListener('change', (e) => {
+  if (e.target.files?.length) {
+    uploadQchatMediaFiles(e.target.files);
+    e.target.value = '';
+  }
+});
+qchatFormEl?.addEventListener('dragover', (e) => {
+  if (!e.dataTransfer?.types?.includes('Files')) return;
+  e.preventDefault();
+  qchatFormEl.classList.add('qchat-drop-active');
+});
+qchatFormEl?.addEventListener('dragleave', (e) => {
+  if (!e.dataTransfer?.types?.includes('Files')) return;
+  qchatFormEl.classList.remove('qchat-drop-active');
+});
+qchatFormEl?.addEventListener('drop', (e) => {
+  if (!e.dataTransfer?.files?.length) return;
+  e.preventDefault();
+  qchatFormEl.classList.remove('qchat-drop-active');
+  uploadQchatMediaFiles(e.dataTransfer.files);
+});
 const qchatInputEl = document.getElementById('qchat-input');
 qchatInputEl?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) {
@@ -12621,7 +12849,27 @@ qchatInputEl?.addEventListener('input', () => {
   if (qchatClearArmed) resetQchatClearConfirm();
   syncQchatInputHeight();
 });
-qchatInputEl?.addEventListener('paste', () => setTimeout(syncQchatInputHeight, 0));
+qchatInputEl?.addEventListener('paste', (e) => {
+  const items = Array.from(e.clipboardData?.items || []);
+  const mediaFiles = [];
+  for (const item of items) {
+    if (item.kind === 'file' && (/^image\//i.test(item.type) || /^video\//i.test(item.type))) {
+      const f = item.getAsFile();
+      if (f) mediaFiles.push(f);
+    }
+  }
+  if (mediaFiles.length === 0 && e.clipboardData?.files?.length) {
+    for (const f of Array.from(e.clipboardData.files)) {
+      if (/^image\//i.test(f.type) || /^video\//i.test(f.type)) mediaFiles.push(f);
+    }
+  }
+  if (mediaFiles.length > 0) {
+    e.preventDefault();
+    uploadQchatMediaFiles(mediaFiles);
+    return;
+  }
+  setTimeout(syncQchatInputHeight, 0);
+});
 
 // =========================================================
 // CENTRALIZED AI WORK LOG MODULE (Right Sidebar)
@@ -16592,11 +16840,14 @@ function renderHomeMachineTiles(nodes) {
   }
 
   for (const n of list) {
+    if (!n.online && peerLiveTelemetryCache[n.nodeId]) {
+      delete peerLiveTelemetryCache[n.nodeId];
+    }
     if (!n.telemetry && n.online) schedulePeerTelemetryFallback(n);
   }
 
   const normalized = list.map((n) => {
-    const t = n.telemetry || peerLiveTelemetryCache[n.nodeId]?.data || null;
+    const t = n.online ? (n.telemetry || peerLiveTelemetryCache[n.nodeId]?.data || null) : null;
     const isMobile = n.platform === 'android' || n.deviceType === 'mobile';
     const cpuPct = t && Number.isFinite(Number(t.cpuPercent)) ? Number(t.cpuPercent) : null;
     const cpuCores = t?.cpuCores || n.cpu?.cores || 0;

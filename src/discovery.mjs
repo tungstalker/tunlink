@@ -26,10 +26,89 @@ export class MeshDiscovery {
     this.trustedProfiles = new Map(); // nodeId -> { ...fullProfile, activeUrl, routeType, online, lastSync }
     this.unpairedStrikes = new Map(); // nodeId -> consecutive 401 UNPAIRED count
     this.offlineStrikes = new Map(); // nodeId -> consecutive unreachable poll count
+    this.pollInFlight = false;
     this.socket = null;
     this.broadcastTimer = null;
     this.pollTimer = null;
     this.pruneTimer = null;
+  }
+
+  buildOfflineProfile(peerId, peer = {}, prev = null, reason = 'UNREACHABLE', conflictNodeId = '') {
+    const cleanEco = Array.isArray(prev?.ecosystemSummary)
+      ? prev.ecosystemSummary.map((b) => (b ? { ...b, running: false, gatewayOnline: false } : b))
+      : [];
+    return {
+      ...(prev || {}),
+      nodeId: peer?.nodeId || prev?.nodeId || peerId,
+      nodeName: peer?.nodeName || prev?.nodeName || peerId,
+      version: peer?.version || prev?.version || '',
+      defaultName: peer?.defaultName || prev?.defaultName || '',
+      platform: peer?.platform || prev?.platform || 'unknown',
+      lanIp: peer?.lanIp || '',
+      httpPort: peer?.httpPort || 48788,
+      macAddress: peer?.macAddress || prev?.macAddress || '',
+      macAddresses: peer?.macAddresses || prev?.macAddresses || (peer?.macAddress ? [peer.macAddress] : []),
+      broadcastIp: peer?.broadcastIp || prev?.broadcastIp || '',
+      lanUrl: peer?.lanUrl || '',
+      remoteUrl: peer?.remoteUrl || '',
+      activeUrl: peer?.remoteUrl || peer?.lanUrl || '',
+      routeType: 'offline',
+      paired: true,
+      pairedAt: peer?.pairedAt || prev?.pairedAt || null,
+      online: false,
+      reconnecting: false,
+      busy: false,
+      currentTask: null,
+      telemetry: null,
+      offlineReason: reason,
+      conflictNodeId: conflictNodeId || '',
+      projects: prev?.projects || [],
+      ollama: {
+        ...(prev?.ollama || {}),
+        available: false,
+        busy: false,
+        models: Array.isArray(prev?.ollama?.models) ? prev.ollama.models : [],
+        loadedModels: []
+      },
+      strata: {
+        ...(prev?.strata || {}),
+        available: false,
+        starting: false,
+        activeModel: '',
+        models: Array.isArray(prev?.strata?.models) ? prev.strata.models : []
+      },
+      magnitude: {
+        ...(prev?.magnitude || {}),
+        available: false,
+        starting: false,
+        activeModel: '',
+        models: Array.isArray(prev?.magnitude?.models) ? prev.magnitude.models : []
+      },
+      basalt: {
+        ...(prev?.basalt || {}),
+        available: false,
+        starting: false,
+        activeModel: '',
+        models: Array.isArray(prev?.basalt?.models) ? prev.basalt.models : []
+      },
+      ecosystemSummary: cleanEco,
+      agents: prev?.agents || {},
+      clis: prev?.clis || [],
+      gpu: prev?.gpu || { name: 'Offline', vramGb: 0 },
+      ram: prev?.ram || { totalGb: 0, freeGb: 0 },
+      source: 'offline'
+    };
+  }
+
+  markPeerOffline(peerId, reason = 'DISCONNECTED') {
+    if (!peerId) return false;
+    const cfg = this.getConfig ? this.getConfig() : {};
+    const peer = cfg?.trustedPeers?.[peerId];
+    const prev = this.trustedProfiles.get(peerId) || null;
+    this.offlineStrikes.delete(peerId);
+    if (!peer && !prev) return false;
+    this.trustedProfiles.set(peerId, this.buildOfflineProfile(peerId, peer || {}, prev, reason));
+    return true;
   }
 
   isBlocked(nodeId) {
@@ -187,43 +266,66 @@ export class MeshDiscovery {
   }
 
   async pollTrustedPeers() {
-    const cfg = this.getConfig();
-    const trusted = cfg.trustedPeers || {};
+    if (this.pollInFlight) return;
+    this.pollInFlight = true;
+    try {
+      const cfg = this.getConfig();
+      const trusted = cfg.trustedPeers || {};
+      const entries = Object.entries(trusted).filter(([peerId]) => !this.isBlocked(peerId));
+      const results = await Promise.allSettled(
+        entries.map(([peerId, peer]) => this.pollSinglePeer(peerId, peer, cfg))
+      );
+      let configDirty = false;
+      for (const r of results) {
+        if (r.status === 'fulfilled' && r.value === true) configDirty = true;
+      }
+
+      for (const id of this.trustedProfiles.keys()) {
+        if (!cfg.trustedPeers?.[id]) this.trustedProfiles.delete(id);
+      }
+
+      if (configDirty && typeof this.onConfigChanged === 'function') {
+        this.onConfigChanged();
+      }
+    } finally {
+      this.pollInFlight = false;
+    }
+  }
+
+  async pollSinglePeer(peerId, peer, cfg) {
     let configDirty = false;
 
-    for (const [peerId, peer] of Object.entries(trusted)) {
-      if (this.isBlocked(peerId)) continue;
-
-      if (peer.deviceType === 'browser') {
-        const lastHb = Number(peer.lastHeartbeatAt || 0);
-        const isOnline = lastHb > 0 && (Date.now() - lastHb) < 90000;
-        const prev = this.trustedProfiles.get(peerId);
-        this.trustedProfiles.set(peerId, {
-          ...(prev || {}),
-          nodeId: peer.nodeId,
-          nodeName: peer.nodeName || peer.nodeId,
-          defaultName: peer.defaultName || peer.nodeName || '',
-          platform: peer.platform || 'web',
-          deviceType: 'browser',
-          arch: peer.arch || 'browser',
-          lanIp: peer.lanIp || '',
-          httpPort: 0,
-          lanUrl: '',
-          remoteUrl: '',
-          activeUrl: `browser://${peerId}`,
-          routeType: isOnline ? 'browser' : 'offline',
-          paired: true,
-          pairedAt: peer.pairedAt,
-          online: isOnline,
-          lastSync: lastHb || Date.now(),
-          projects: [],
-          ollama: { available: false, models: [] },
-          gpu: { name: 'Web Browser Node', vramGb: 0 },
-          ram: { totalGb: 0, freeGb: 0 },
-          source: isOnline ? 'browser-node' : 'offline'
-        });
-        continue;
-      }
+    if (peer.deviceType === 'browser') {
+      const lastHb = Number(peer.lastHeartbeatAt || 0);
+      const isOnline = lastHb > 0 && (Date.now() - lastHb) < 90000;
+      const prev = this.trustedProfiles.get(peerId);
+      this.trustedProfiles.set(peerId, {
+        ...(prev || {}),
+        nodeId: peer.nodeId,
+        nodeName: peer.nodeName || peer.nodeId,
+        defaultName: peer.defaultName || peer.nodeName || '',
+        platform: peer.platform || 'web',
+        deviceType: 'browser',
+        arch: peer.arch || 'browser',
+        lanIp: peer.lanIp || '',
+        httpPort: 0,
+        lanUrl: '',
+        remoteUrl: '',
+        activeUrl: `browser://${peerId}`,
+        routeType: isOnline ? 'browser' : 'offline',
+        paired: true,
+        pairedAt: peer.pairedAt,
+        online: isOnline,
+        busy: false,
+        lastSync: lastHb || Date.now(),
+        projects: [],
+        ollama: { available: false, models: [], loadedModels: [] },
+        gpu: { name: 'Web Browser Node', vramGb: 0 },
+        ram: { totalGb: 0, freeGb: 0 },
+        source: isOnline ? 'browser-node' : 'offline'
+      });
+      return false;
+    }
 
       const discovered = this.discovered.get(peerId);
       const candidates = [];
@@ -569,7 +671,7 @@ export class MeshDiscovery {
             reconnecting: false,
             offlineReason: '',
             conflictNodeId: '',
-            lastSync: Date.now(),
+            lastSync: this.agentTunnel.getSessionLastAppRxAt?.(peerId) || Date.now(),
             source: isMobileWs ? 'mobile-tunnel' : 'desktop-tunnel'
           });
           synced = true;
@@ -596,48 +698,19 @@ export class MeshDiscovery {
             conflictNodeId: ''
           });
         } else {
-          this.trustedProfiles.set(peerId, {
-            ...(prev || {}),
-            nodeId: peer.nodeId,
-            nodeName: peer.nodeName,
-            version: peer.version || prev?.version || '',
-            defaultName: peer.defaultName || prev?.defaultName || '',
-            platform: peer.platform || prev?.platform || 'unknown',
-            lanIp: peer.lanIp || '',
-            httpPort: peer.httpPort || 48788,
-            macAddress: peer.macAddress || prev?.macAddress || '',
-            macAddresses: peer.macAddresses || prev?.macAddresses || (peer.macAddress ? [peer.macAddress] : []),
-            broadcastIp: peer.broadcastIp || prev?.broadcastIp || '',
-            lanUrl: peer.lanUrl || '',
-            remoteUrl: peer.remoteUrl || '',
-            activeUrl: peer.remoteUrl || peer.lanUrl || '',
-            routeType: 'offline',
-            paired: true,
-            pairedAt: peer.pairedAt,
-            online: false,
-            reconnecting: false,
-            offlineReason: wrongPeerResponder ? 'PORT_CONFLICT_WRONG_NODE' : 'UNREACHABLE',
-            conflictNodeId: wrongPeerResponder || '',
-            projects: prev?.projects || [],
-            ollama: prev?.ollama || { available: false, models: [] },
-            strata: prev?.strata || { available: false, models: [] },
-            agents: prev?.agents || {},
-            clis: prev?.clis || [],
-            gpu: prev?.gpu || { name: 'Offline', vramGb: 0 },
-            ram: prev?.ram || { totalGb: 0, freeGb: 0 },
-            source: 'offline'
-          });
+          this.trustedProfiles.set(
+            peerId,
+            this.buildOfflineProfile(
+              peerId,
+              peer,
+              prev,
+              wrongPeerResponder ? 'PORT_CONFLICT_WRONG_NODE' : 'UNREACHABLE',
+              wrongPeerResponder || ''
+            )
+          );
         }
       }
-    }
-
-    for (const id of this.trustedProfiles.keys()) {
-      if (!cfg.trustedPeers[id]) this.trustedProfiles.delete(id);
-    }
-
-    if (configDirty && typeof this.onConfigChanged === 'function') {
-      this.onConfigChanged();
-    }
+      return configDirty;
   }
 
   async probeManualUrl(rawUrl) {
@@ -708,13 +781,20 @@ export class MeshDiscovery {
 
   getTrustedNodes() {
     const cfg = this.getConfig();
+    const now = Date.now();
     return Object.keys(cfg.trustedPeers || {})
       .filter((id) => !this.isBlocked(id))
       .map((id) => {
         const cached = this.trustedProfiles.get(id);
         const peer = cfg.trustedPeers[id];
-        if (cached && cached.online) return cached;
-        if (this.agentTunnel && this.agentTunnel.hasSession(id)) {
+        const hasFreshWs = Boolean(this.agentTunnel && this.agentTunnel.hasSession(id));
+        if (cached && cached.online) {
+          if (!cached.lastSync || now - cached.lastSync <= 45000 || hasFreshWs) {
+            return cached;
+          }
+          return this.buildOfflineProfile(id, peer, cached, 'STALE_TTL');
+        }
+        if (hasFreshWs) {
           const wsProf = this.agentTunnel.getProfile(id) || {};
           const resolvedPlatform = wsProf.platform || peer.platform || 'android';
           const isMobileWs = resolvedPlatform === 'android';
@@ -736,7 +816,7 @@ export class MeshDiscovery {
             paired: true,
             pairedAt: peer.pairedAt,
             online: true,
-            lastSync: Date.now(),
+            lastSync: this.agentTunnel.getSessionLastAppRxAt?.(id) || now,
             source: isMobileWs ? 'mobile-tunnel' : 'desktop-tunnel'
           };
         }

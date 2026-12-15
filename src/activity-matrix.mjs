@@ -53,13 +53,16 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
   if (!node) return [];
   const services = [];
   const isSelf = Boolean(node.isSelf);
+  const isNodeOnline = node.online !== false;
   const nodeId = node.nodeId || '';
-  const activeEngine = String(runningFlow?.engine || (recentActivity?.status === 'running' ? recentActivity.engine : '') || '').toLowerCase();
-  const activeModel = String(runningFlow?.model || (recentActivity?.status === 'running' ? recentActivity.model : '') || '').toLowerCase();
+  const activeEngine = isNodeOnline ? String(runningFlow?.engine || (recentActivity?.status === 'running' ? recentActivity.engine : '') || '').toLowerCase() : '';
+  const activeModel = isNodeOnline ? String(runningFlow?.model || (recentActivity?.status === 'running' ? recentActivity.model : '') || '').toLowerCase() : '';
 
-  const nodeActiveFlows = (Array.isArray(activeFlows) ? activeFlows : []).filter(
-    (f) => f && f.status === 'running' && (f.fromNodeId === nodeId || f.toNodeId === nodeId)
-  );
+  const nodeActiveFlows = isNodeOnline
+    ? (Array.isArray(activeFlows) ? activeFlows : []).filter(
+        (f) => f && f.status === 'running' && (f.fromNodeId === nodeId || f.toNodeId === nodeId)
+      )
+    : [];
   const hasFlowEngine = (eng) =>
     activeEngine === eng || nodeActiveFlows.some((f) => String(f.engine || '').toLowerCase() === eng);
   const getSig = (svcId) => {
@@ -510,18 +513,28 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     const bid = String(b.id || '').toLowerCase();
     if (!bid || seenIds.has(bid)) continue;
     seenIds.add(bid);
-    const isRunningSw = Boolean(b.running || b.gatewayOnline || hasFlowEngine(`ecosystem:${bid}`));
+    const isRunningSw = isNodeOnline && Boolean(b.running || b.gatewayOnline || hasFlowEngine(`ecosystem:${bid}`));
     services.push({
       id: `sw:${bid}`,
       kind: 'software',
       label: b.name || bid,
       icon: b.icon || '🔌',
-      detail: isRunningSw ? 'Đang chạy' : (b.model || 'Đã cài sẵn'),
-      status: isRunningSw ? 'active' : 'configured',
+      detail: !isNodeOnline ? 'Máy tắt' : (isRunningSw ? 'Đang chạy' : (b.model || 'Đã cài sẵn')),
+      status: !isNodeOnline ? 'offline' : (isRunningSw ? 'active' : 'configured'),
       active: isRunningSw,
       configured: true,
-      verified: true
+      verified: isNodeOnline
     });
+  }
+
+  if (!isNodeOnline) {
+    for (const svc of services) {
+      svc.active = false;
+      if (svc.status === 'active' || svc.status === 'starting' || svc.status === 'configured') {
+        svc.status = 'offline';
+      }
+      if (svc.detail === 'Đang chạy') svc.detail = 'Máy tắt';
+    }
   }
 
   const kindRank = { local: 0, api: 1, 'api-shared': 1.5, cli: 2, web: 3, software: 4 };
@@ -752,6 +765,14 @@ export class ActivityMatrix {
     return endedIds;
   }
 
+  cancelFlowsForNode(nodeId = '', reason = 'offline') {
+    if (!nodeId) return [];
+    return this.endFlowsForNode(nodeId, {
+      status: 'error',
+      detail: `Máy ngắt kết nối (${reason})`
+    });
+  }
+
   _touchNode(nodeId, flow, role) {
     if (!nodeId) return;
     this.nodeLastActivity.set(nodeId, {
@@ -780,8 +801,9 @@ export class ActivityMatrix {
     }
 
     const matrixNodes = (linkedNodes || []).map((n) => {
-      const running = activeByNode.get(n.nodeId) || null;
-      const recent = this.nodeLastActivity.get(n.nodeId) || null;
+      const nodeOnline = n.online !== false;
+      const running = nodeOnline ? (activeByNode.get(n.nodeId) || null) : null;
+      const recent = nodeOnline ? (this.nodeLastActivity.get(n.nodeId) || null) : null;
       const isRecentFresh = recent && now - new Date(recent.updatedAt).getTime() < 90000;
       const current = running || (isRecentFresh ? recent : null);
 

@@ -1027,7 +1027,7 @@ async function fetchChatState() {
   chatFetchInFlight = (async () => {
     try {
       const qs = activeConversationId ? `?conversationId=${encodeURIComponent(activeConversationId)}` : '';
-      const res = await fetch(`/api/chat/state${qs}`);
+      const res = await fetch(`/api/chat/state${qs}`, { cache: 'no-store' });
       if (res.status === 401) {
         clearTimeout(pollTimer);
         pollTimer = null;
@@ -1116,7 +1116,14 @@ function renderState() {
   const aiCount = roster.reduce((acc, r) => acc + r.models.length + r.clis.length, 0);
   const androidCount = roster.filter((r) => r.deviceType === 'mobile' || r.platform === 'android').length;
   const pcCount = roster.length - androidCount;
-  document.getElementById('hdr-sub').textContent = `${pcCount} máy tính${androidCount ? ` và ${androidCount} điện thoại Android` : ''} trực tuyến • ${aiCount} mô hình AI sẵn sàng`;
+  const hdrSubEl = document.getElementById('hdr-sub');
+  if (hdrSubEl) {
+    const src = chatState?.chatSource;
+    const syncTag = src?.mode === 'host-proxy'
+      ? ` • 🔗 Đồng bộ Host: ${src.hostNodeName || src.hostNodeId}`
+      : (src?.mode === 'local-fallback' ? ` • ⚠️ Host offline (Local)` : '');
+    hdrSubEl.textContent = `${pcCount} máy tính${androidCount ? ` và ${androidCount} điện thoại Android` : ''} trực tuyến • ${aiCount} mô hình AI sẵn sàng${syncTag}`;
+  }
 
   renderContextControls(chatState.contextConfig);
   renderLatestUpdates(chatState.latestUpdates || []);
@@ -1492,6 +1499,33 @@ function renderRosterControls(roster, leadAi) {
         });
       }
     }
+    if (r.strataAvailable) {
+      for (const sm of (r.strataModels?.length ? r.strataModels : ['auto'])) {
+        leadOptions.push({
+          val: JSON.stringify({ nodeId: r.nodeId, engine: 'strata', model: sm }),
+          label: `⚡ ${r.nodeName} • Strata AI: ${sm}`,
+          shortLabel: `⚡ ${r.nodeName}: ${sm}`
+        });
+      }
+    }
+    if (r.basaltAvailable) {
+      for (const bm of (r.basaltModels?.length ? r.basaltModels : ['auto'])) {
+        leadOptions.push({
+          val: JSON.stringify({ nodeId: r.nodeId, engine: 'basalt', model: bm }),
+          label: `🪨 ${r.nodeName} • Basalt AI: ${bm}`,
+          shortLabel: `🪨 ${r.nodeName}: ${bm}`
+        });
+      }
+    }
+    if (r.magnitudeAvailable) {
+      for (const mm of (r.magnitudeModels?.length ? r.magnitudeModels : ['auto'])) {
+        leadOptions.push({
+          val: JSON.stringify({ nodeId: r.nodeId, engine: 'magnitude', model: mm }),
+          label: `🧲 ${r.nodeName} • Magnitude AI: ${mm}`,
+          shortLabel: `🧲 ${r.nodeName}: ${mm}`
+        });
+      }
+    }
     const cliPretty = { agy: 'Antigravity', claude: 'Claude Code', opencode: 'OpenCode', gemini: 'Gemini CLI', codex: 'Codex', openclaw: 'OpenClaw', hermes: 'Hermes' };
     for (const cli of r.clis) {
       const cliName = cliPretty[cli] || cli.toUpperCase();
@@ -1733,7 +1767,7 @@ function renderInlineMarkdown(escapedText) {
   out = out.replace(/`([^`]+)`/g, '<code class="md-inline-code">$1</code>');
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   out = out.replace(
-    /!\[([^\]]*)\]\(((?:\/api\/ai-pool\/images\/[^\s)]+|https?:\/\/[^\s)]+))\)/g,
+    /!\[([^\]]*)\]\(((?:\/api\/ai-pool\/images\/[^\s)]+|\/api\/chat\/attachments\/[^\s)]+|https?:\/\/[^\s)]+))\)/g,
     '<figure class="md-img-wrap"><a href="$2" target="_blank" rel="noopener noreferrer"><img class="md-img" src="$2" alt="$1" loading="lazy" /></a><figcaption class="md-img-cap">$1</figcaption></figure>'
   );
   out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a class="md-link" href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
@@ -1893,6 +1927,7 @@ function renderMessages(messages, jobs) {
   const fp = JSON.stringify({
     m: messages.map((x) => [
       x.id, x.text, x.updatedAt || x.createdAt, x.meta?.status,
+      (x.attachments || []).length,
       (x.meta?.fileChanges || []).length,
       (x.meta?.steps || []).map((s) => `${s.id}:${s.status}:${s.detail || ''}`).join('|'),
       (x.meta?.downloads || []).map((d) => `${d.id}:${d.status}:${d.percent ?? ''}:${d.downloadedBytes || 0}`).join('|')
@@ -1990,7 +2025,31 @@ function renderMessages(messages, jobs) {
       ? `<button type="button" class="msg-speak-btn ${isSpeaking && speakingMsgId === m.id ? 'speaking' : ''}" data-msg-id="${esc(m.id)}" onclick="toggleSpeakMsg('${esc(m.id)}')">${isSpeaking && speakingMsgId === m.id ? '⏹️ Dừng đọc' : '🔊 Nghe đọc'}</button>`
       : '';
 
-    let bubbleHtml = `<div class="bubble">${esc(m.text)}</div>`;
+    const renderMsgAttachments = (atts = []) => {
+      if (!Array.isArray(atts) || atts.length === 0) return '';
+      return `<div class="msg-attachments">${atts.map((a) => {
+        if (!a || !a.url) return '';
+        const safeUrl = esc(a.url);
+        const safeName = esc(a.name || (a.kind === 'video' ? 'video' : 'ảnh'));
+        if (a.kind === 'video') {
+          const durTxt = a.durationSec ? ` • ${Math.round(a.durationSec)}s` : '';
+          const frameTxt = a.frameCount ? ` • ${a.frameCount} khung hình AI đọc` : '';
+          const posterAttr = a.thumbUrl ? ` poster="${esc(a.thumbUrl)}"` : '';
+          return `
+            <div class="msg-att-card">
+              <video class="msg-att-video" src="${safeUrl}"${posterAttr} controls playsinline preload="metadata"></video>
+              <div class="msg-att-cap">🎬 ${safeName}${esc(durTxt)}${esc(frameTxt)}</div>
+            </div>`;
+        }
+        return `
+          <div class="msg-att-card">
+            <img class="msg-att-img" src="${safeUrl}" alt="${safeName}" loading="lazy" onclick="openChatMediaLightbox('${esc(a.url)}', '${esc(a.name || '')}')" />
+            <div class="msg-att-cap">🖼️ ${safeName}</div>
+          </div>`;
+      }).join('')}</div>`;
+    };
+    const userAttachmentsHtml = !isAssistant ? renderMsgAttachments(m.attachments) : '';
+    let bubbleHtml = `<div class="bubble">${esc(m.text)}${userAttachmentsHtml}</div>`;
     let stepsHtml = '';
     let extraJobHtml = jobHtml;
     let footerHtml = '';
@@ -2890,6 +2949,215 @@ document.getElementById('hdr-quick-model')?.addEventListener('change', (e) => {
 });
 
 const chatInput = document.getElementById('chat-input');
+let pendingChatAttachments = [];
+let uploadingChatMediaCount = 0;
+
+window.openChatMediaLightbox = function (url, alt = '') {
+  const box = document.getElementById('chat-media-lightbox');
+  const img = document.getElementById('chat-media-lightbox-img');
+  if (!box || !img) return;
+  img.src = url;
+  img.alt = alt || '';
+  box.classList.remove('hidden');
+};
+window.closeChatMediaLightbox = function () {
+  const box = document.getElementById('chat-media-lightbox');
+  const img = document.getElementById('chat-media-lightbox-img');
+  if (box) box.classList.add('hidden');
+  if (img) img.src = '';
+};
+
+function renderPendingChatAttachments() {
+  const bar = document.getElementById('chat-attachments-bar');
+  if (!bar) return;
+  if (pendingChatAttachments.length === 0 && uploadingChatMediaCount === 0) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+  }
+  bar.classList.remove('hidden');
+  const chips = pendingChatAttachments.map((a, idx) => {
+    const thumbSrc = a.kind === 'image' ? a.url : (a.thumbUrl || '');
+    const thumbHtml = thumbSrc
+      ? `<img class="att-chip-thumb" src="${esc(thumbSrc)}" alt="${esc(a.name)}" />`
+      : `<div class="att-chip-thumb" style="display:flex;align-items:center;justify-content:center;font-size:1.2rem;">🎬</div>`;
+    const metaTxt = a.kind === 'video'
+      ? `Video${a.durationSec ? ` ${Math.round(a.durationSec)}s` : ''}${a.frameCount ? ` • ${a.frameCount} khung AI` : ''}`
+      : `Ảnh • ${formatDlBytes(a.size || 0) || 'sẵn sàng'}`;
+    return `
+      <div class="att-chip">
+        ${thumbHtml}
+        <div class="att-chip-info">
+          <span class="att-chip-name" title="${esc(a.name)}">${esc(a.name)}</span>
+          <span class="att-chip-meta">${esc(metaTxt)}</span>
+        </div>
+        <button type="button" class="att-chip-remove" onclick="removePendingChatAttachment(${idx})" title="Gỡ bỏ">✕</button>
+      </div>`;
+  });
+  if (uploadingChatMediaCount > 0) {
+    chips.push(`<div class="att-chip"><div class="att-chip-info"><span class="att-chip-name">⏳ Đang xử lý ${uploadingChatMediaCount} tệp media...</span></div></div>`);
+  }
+  bar.innerHTML = chips.join('');
+}
+
+window.removePendingChatAttachment = function (idx) {
+  pendingChatAttachments.splice(idx, 1);
+  renderPendingChatAttachments();
+};
+
+async function extractVideoKeyframesForChat(file, maxFrames = 4) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.preload = 'auto';
+    video.muted = true;
+    video.playsInline = true;
+    video.src = url;
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      try { URL.revokeObjectURL(url); } catch {}
+      resolve(res);
+    };
+    const timer = setTimeout(() => finish({ durationSec: 0, width: 0, height: 0, frames: [] }), 15000);
+    video.addEventListener('error', () => {
+      clearTimeout(timer);
+      finish({ durationSec: 0, width: 0, height: 0, frames: [] });
+    });
+    video.addEventListener('loadedmetadata', async () => {
+      const durationSec = Number.isFinite(video.duration) ? Number(video.duration) : 0;
+      const vw = video.videoWidth || 640;
+      const vh = video.videoHeight || 360;
+      const scale = vw > 960 ? (960 / vw) : 1;
+      const cw = Math.max(1, Math.round(vw * scale));
+      const ch = Math.max(1, Math.round(vh * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = cw;
+      canvas.height = ch;
+      const ctx = canvas.getContext('2d');
+      const ratios = durationSec >= 1.5 ? [0.1, 0.35, 0.6, 0.85].slice(0, maxFrames) : [0];
+      const frames = [];
+      for (const r of ratios) {
+        const ts = durationSec > 0 ? Math.min(Math.max(0, durationSec - 0.05), durationSec * r) : 0;
+        await new Promise((resSeek) => {
+          const onSeeked = () => {
+            video.removeEventListener('seeked', onSeeked);
+            resSeek();
+          };
+          video.addEventListener('seeked', onSeeked);
+          try {
+            video.currentTime = ts;
+          } catch {
+            video.removeEventListener('seeked', onSeeked);
+            resSeek();
+          }
+          setTimeout(() => {
+            video.removeEventListener('seeked', onSeeked);
+            resSeek();
+          }, 2500);
+        });
+        try {
+          ctx.drawImage(video, 0, 0, cw, ch);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+          frames.push({ mimeType: 'image/jpeg', dataBase64: dataUrl, timestampSec: Number(ts.toFixed(2)) });
+        } catch {}
+      }
+      clearTimeout(timer);
+      finish({ durationSec, width: vw, height: vh, frames });
+    });
+  });
+}
+
+async function uploadChatMediaFiles(fileList) {
+  const files = Array.from(fileList || []).filter((f) => f && (/^image\//i.test(f.type) || /^video\//i.test(f.type)));
+  if (files.length === 0) return;
+  for (const file of files.slice(0, 6)) {
+    uploadingChatMediaCount += 1;
+    renderPendingChatAttachments();
+    try {
+      const isVideo = /^video\//i.test(file.type);
+      let videoInfo = { durationSec: 0, width: 0, height: 0, frames: [] };
+      if (isVideo) {
+        videoInfo = await extractVideoKeyframesForChat(file, 4);
+      }
+      const qs = new URLSearchParams({
+        name: file.name || (isVideo ? 'clip.mp4' : 'image.png'),
+        mimeType: file.type || (isVideo ? 'video/mp4' : 'image/png'),
+        ...(videoInfo.durationSec ? { durationSec: String(videoInfo.durationSec) } : {}),
+        ...(videoInfo.width ? { width: String(videoInfo.width) } : {}),
+        ...(videoInfo.height ? { height: String(videoInfo.height) } : {})
+      });
+      const res = await fetch(`/api/chat/attachments/upload?${qs.toString()}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': file.type || 'application/octet-stream',
+          'X-Attachment-Mime': file.type || '',
+          'X-Attachment-Name': encodeURIComponent(file.name || 'media')
+        },
+        body: file
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.attachment) {
+        showToast(`❌ ${data?.error || 'Không tải lên được tệp đính kèm.'}`);
+        continue;
+      }
+      let att = data.attachment;
+      if (isVideo && videoInfo.frames.length > 0) {
+        const fRes = await fetch(`/api/chat/attachments/${encodeURIComponent(att.id)}/frames`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            frames: videoInfo.frames,
+            durationSec: videoInfo.durationSec,
+            width: videoInfo.width,
+            height: videoInfo.height
+          })
+        });
+        const fData = await fRes.json().catch(() => ({}));
+        if (fRes.ok && fData?.attachment) att = fData.attachment;
+      }
+      pendingChatAttachments.push(att);
+    } catch (err) {
+      showToast(`❌ Lỗi tải media: ${err?.message || 'Không xác định'}`);
+    } finally {
+      uploadingChatMediaCount = Math.max(0, uploadingChatMediaCount - 1);
+      renderPendingChatAttachments();
+    }
+  }
+}
+
+document.getElementById('btn-attach-media')?.addEventListener('click', () => {
+  document.getElementById('chat-media-input')?.click();
+});
+document.getElementById('chat-media-input')?.addEventListener('change', (e) => {
+  if (e.target.files?.length) {
+    uploadChatMediaFiles(e.target.files);
+    e.target.value = '';
+  }
+});
+
+const chatFormEl = document.getElementById('chat-form');
+const chatStreamEl = document.getElementById('chat-stream');
+for (const dropZone of [chatFormEl, chatStreamEl]) {
+  if (!dropZone) continue;
+  dropZone.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    chatFormEl?.classList.add('composer-drop-active');
+  });
+  dropZone.addEventListener('dragleave', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    chatFormEl?.classList.remove('composer-drop-active');
+  });
+  dropZone.addEventListener('drop', (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    chatFormEl?.classList.remove('composer-drop-active');
+    uploadChatMediaFiles(e.dataTransfer.files);
+  });
+}
+
 chatInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
@@ -2900,7 +3168,27 @@ chatInput.addEventListener('input', () => {
   if (clearDraftArmed) resetClearDraftConfirm();
   syncChatInputHeight();
 });
-chatInput.addEventListener('paste', () => setTimeout(syncChatInputHeight, 0));
+chatInput.addEventListener('paste', (e) => {
+  const items = Array.from(e.clipboardData?.items || []);
+  const mediaFiles = [];
+  for (const item of items) {
+    if (item.kind === 'file' && (/^image\//i.test(item.type) || /^video\//i.test(item.type))) {
+      const f = item.getAsFile();
+      if (f) mediaFiles.push(f);
+    }
+  }
+  if (mediaFiles.length === 0 && e.clipboardData?.files?.length) {
+    for (const f of Array.from(e.clipboardData.files)) {
+      if (/^image\//i.test(f.type) || /^video\//i.test(f.type)) mediaFiles.push(f);
+    }
+  }
+  if (mediaFiles.length > 0) {
+    e.preventDefault();
+    uploadChatMediaFiles(mediaFiles);
+    return;
+  }
+  setTimeout(syncChatInputHeight, 0);
+});
 window.addEventListener('resize', syncChatInputHeight);
 
 const PROMPT_QUEUE_STORAGE_KEY = 'tunlink_chat_prompt_queues_v1';
@@ -3081,15 +3369,16 @@ function syncComposerRunState() {
 
 document.getElementById('btn-stop-ai')?.addEventListener('click', () => stopActiveChatJob());
 
-async function submitChatMessage(rawText, { fromVoice = false, forceNow = false } = {}) {
+async function submitChatMessage(rawText, { fromVoice = false, forceNow = false, attachmentsOverride = null } = {}) {
   const text = String(rawText || '').trim();
-  if (!text) {
+  const attachmentsToSend = Array.isArray(attachmentsOverride) ? attachmentsOverride : [...pendingChatAttachments];
+  if (!text && attachmentsToSend.length === 0) {
     chatInput?.focus();
     return;
   }
 
   if (!forceNow && getActiveConversationJob()) {
-    enqueuePrompt(text, { fromVoice });
+    enqueuePrompt(text || '🖼️ Đã gửi media đính kèm', { fromVoice });
     return;
   }
 
@@ -3104,6 +3393,7 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false 
   const senderLabel = fromVoice
     ? (isLocalClient ? '🎙️ Bạn (Giọng nói máy tính)' : '🎙️ Bạn (Giọng nói điện thoại)')
     : (isLocalClient ? 'Bạn (PC)' : 'Bạn (Điện thoại)');
+  const displayUserText = text || (attachmentsToSend.some((a) => a.kind === 'video') ? '🎬 Đã gửi video đính kèm' : '🖼️ Đã gửi hình ảnh đính kèm');
 
   // Optimistic instant prompt + live AI placeholder rendering BEFORE network fetch
   const nowIso = new Date().toISOString();
@@ -3113,7 +3403,8 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false 
     conversationId: optConvId,
     role: 'user',
     sender: senderLabel,
-    text,
+    text: displayUserText,
+    attachments: attachmentsToSend,
     createdAt: nowIso
   };
   const optBotMsg = {
@@ -3135,6 +3426,10 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false 
     renderMessages(chatState.messages, chatState.jobs || []);
   }
 
+  if (!Array.isArray(attachmentsOverride)) {
+    pendingChatAttachments = [];
+    renderPendingChatAttachments();
+  }
   chatInput.value = '';
   lastVoiceRefineUndo = null;
   isRefiningVoice = false;
@@ -3150,6 +3445,7 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         text,
+        attachments: attachmentsToSend,
         mode,
         leadAi,
         hostNodeId: proj.hostNodeId || '',

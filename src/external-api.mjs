@@ -1307,6 +1307,7 @@ export class ExternalApiManager {
     if (!isVirtual) {
       const candidates = [];
       const seen = new Set();
+      const reqLower = req.toLowerCase();
       const addMatch = (n, entry, mName) => {
         const k = `${n.nodeId}:${entry.engine}:${mName}`;
         if (seen.has(k)) return;
@@ -1315,13 +1316,13 @@ export class ExternalApiManager {
       };
       for (const n of sortedNodes) {
         for (const entry of engineOrder(n)) {
-          const exact = entry.models.find((m) => m === req);
+          const exact = entry.models.find((m) => m === req || m.toLowerCase() === reqLower);
           if (exact) addMatch(n, entry, exact);
         }
       }
       for (const n of sortedNodes) {
         for (const entry of engineOrder(n)) {
-          const pref = entry.models.find((m) => m.startsWith(req));
+          const pref = entry.models.find((m) => m.toLowerCase().startsWith(reqLower) || m.toLowerCase().includes(reqLower));
           if (pref) addMatch(n, entry, pref);
         }
       }
@@ -1387,18 +1388,31 @@ export class ExternalApiManager {
     }
 
     // Prioritize Model Lab pick only when that node is currently idle (0 in-flight and not busy) and no explicit engine/node pin overrides it
-    if (!preferredNodeId && (!pinnedEngine || pinnedEngine === 'auto' || pinnedEngine === 'ollama') && modelLab && typeof modelLab.selectBestModel === 'function') {
+    if (!preferredNodeId && (!pinnedEngine || pinnedEngine === 'auto' || pinnedEngine === 'ollama') && modelLab && typeof modelLab.selectOptimalLocalModelForTask === 'function') {
       try {
-        const taskType = req === 'swarm/coding' ? 'coding' : req === 'swarm/fast' ? 'fast_chat' : 'chat';
-        const picked = modelLab.selectBestModel({
-          taskType,
-          eligibleNodeIds: eligible.filter((n) => n.ollama?.available).map((n) => n.nodeId)
+        const instruction = req === 'swarm/coding' ? 'coding' : req === 'swarm/fast' ? 'fast chat' : 'analyze';
+        const pseudoRoster = eligible
+          .filter((n) => n.ollama?.available)
+          .map((n) => ({
+            nodeId: n.nodeId,
+            nodeName: n.nodeName,
+            isSelf: n.isSelf,
+            busy: n.busy,
+            vramGb: Number(n.gpu?.vramGb || 0),
+            ollamaAvailable: true,
+            activeModel: n.activeModel || '',
+            models: (n.ollama?.models || []).map((m) => m?.name || m).filter(Boolean)
+          }));
+        const picked = modelLab.selectOptimalLocalModelForTask({
+          instruction,
+          roster: pseudoRoster
         });
-        if (picked?.nodeId && picked?.model) {
-          const pickedNode = eligible.find((n) => n.nodeId === picked.nodeId);
+        const rec = picked?.recommended;
+        if (rec?.nodeId && rec?.model) {
+          const pickedNode = eligible.find((n) => n.nodeId === rec.nodeId);
           if (pickedNode && !pickedNode.busy && this.getInFlightCount(pickedNode.nodeId) === 0) {
             return [
-              { node: pickedNode, model: picked.model, engine: 'ollama' },
+              { node: pickedNode, model: rec.model, engine: 'ollama' },
               ...candidates.filter((c) => !(c.node.nodeId === pickedNode.nodeId && c.engine === 'ollama'))
             ];
           }

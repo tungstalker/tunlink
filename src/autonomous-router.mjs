@@ -96,7 +96,7 @@ function computeModelPriorScore(nameRaw, category) {
   const n = String(nameRaw || '').toLowerCase();
   let score = 40;
   if (category === 'vision') {
-    if (/(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|qwen2\.5-vl|qwen2-vl|llama3\.2-vision)/i.test(n)) {
+    if (/(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|qwen2\.5-vl|qwen2-vl|llama3\.2-vision|qwen4|mimo)/i.test(n)) {
       score += 48;
     } else if (/(gemma3|gemma-3|inkling|mistral-small3\.1)/i.test(n)) {
       score += 24;
@@ -118,11 +118,16 @@ function computeModelPriorScore(nameRaw, category) {
     }
     if (/(14b|24b|27b|32b|35b|70b|72b)/i.test(n)) score += 14;
   } else {
-    // fast_chat
-    if (/(mini|flash|small|lite|inkling|\b1b|\b1\.5b|\b2b|\b3b|\b4b|\b7b|\b8b|\b9b|a3b)/i.test(n)) {
-      score += 38;
-    } else if (/(qwen4|qwen3\.6|qwen3\.5|qwen3|qwen2\.5|gemma|llama3\.2|phi)/i.test(n)) {
-      score += 20;
+    // fast_chat: prefer capable 7B-35B-A3B models over tiny <=3B models when available
+    if (/(qwen4|35b-a3b)/i.test(n)) {
+      score += 36;
+    } else if (/(mini|flash|small|lite|(^|[:\-_])(?:7|8|9)b\b)/i.test(n)) {
+      score += 34;
+    } else if (/(qwen3\.6|qwen3\.5|qwen3|qwen2\.5|gemma|llama3\.2|phi)/i.test(n)) {
+      score += 24;
+    }
+    if (/(^|[:\-_])(?:0\.5|1|1\.5|2|3)b\b/i.test(n)) {
+      score -= 10;
     }
     if (/(70b|72b|32b)/i.test(n)) score -= 12;
   }
@@ -313,7 +318,11 @@ export function selectBestLocalModelAcrossMesh({
   roster = [],
   benchmarkLookup = null,
   rotation = {},
-  banditRouter = null
+  banditRouter = null,
+  preferredNodeId = '',
+  breakers = null,
+  warmPool = null,
+  telemetry = null
 } = {}) {
   const category = VALID_TASK_CATEGORIES.has(categoryOverride)
     ? categoryOverride
@@ -323,6 +332,7 @@ export function selectBestLocalModelAcrossMesh({
     ? rotation.mode
     : 'auto_smart';
   const allowCrossNode = rotation?.allowCrossNode !== false;
+  const activeBreakers = breakers || getSharedCircuitBreakers();
 
   let desktopOllamaNodes = (Array.isArray(roster) ? roster : []).filter(
     (n) =>
@@ -331,7 +341,8 @@ export function selectBestLocalModelAcrossMesh({
       n.platform !== 'android' &&
       n.ollamaAvailable &&
       Array.isArray(n.models) &&
-      n.models.length > 0
+      n.models.length > 0 &&
+      activeBreakers.state(nodeEngineKey(n.nodeId, 'local-ai')).state !== 'open'
   );
 
   if (!allowCrossNode) {
@@ -361,12 +372,16 @@ export function selectBestLocalModelAcrossMesh({
     });
 
     const isBusy = Boolean(node.busy);
-    const vramBonus = (Number(node.vramGb) || 0) >= 12 ? 4 : (Number(node.vramGb) || 0) >= 8 ? 2 : 0;
+    const vramBonus = (Number(node.vramGb) || 0) >= 12 ? 8 : (Number(node.vramGb) || 0) >= 8 ? 3 : ((Number(node.vramGb) || 0) <= 4 ? -6 : 0);
     const localityBonus = node.isSelf ? 2 : 0;
+    const preferredBonus = preferredNodeId && node.nodeId === preferredNodeId && !isBusy ? 10 : 0;
+    const warmBonus = warmPool?.isWarm?.(node.nodeId) ? 4 : 0;
+    const telScore = telemetry?.score?.(nodeEngineKey(node.nodeId, 'local-ai'));
+    const telemetryBonus = Number.isFinite(telScore) ? Math.round((telScore - 0.5) * 8) : 0;
     const busyPenalty = isBusy ? -12 : 0;
 
     for (const c of picked.candidates || []) {
-      const totalScore = Math.round((c.score + vramBonus + localityBonus + busyPenalty) * 10) / 10;
+      const totalScore = Math.round((c.score + vramBonus + localityBonus + preferredBonus + warmBonus + telemetryBonus + busyPenalty) * 10) / 10;
       const currentModel = node.activeModel || '';
       const sameAsCurrent = Boolean(currentModel && c.name && c.name.toLowerCase() === String(currentModel).toLowerCase());
       const shouldSwitch =
@@ -703,7 +718,9 @@ function selectSmartComputeStrategyCore({
   preferredLead = null,
   workflowPolicy = null,
   contextLength = 0,
-  projectFilesCount = 0
+  projectFilesCount = 0,
+  hasMedia = false,
+  needsVision = false
 }) {
   const intent = analyzePromptIntent(instruction);
   const poolState = aiPool ? aiPool.getPublicState() : null;
@@ -722,12 +739,14 @@ function selectSmartComputeStrategyCore({
     contextLength: Number(contextLength) || 0,
     projectFilesCount: Number(projectFilesCount) || 0
   });
+  const effectiveCategory = (needsVision || hasMedia) ? 'vision' : preHeaviness.category;
   const capabilityRankedLocal = useCapabilityRouting
     ? rankNodesForTask(localCandidates, {
         instruction,
-        category: preHeaviness.category,
+        category: effectiveCategory,
         heavyScore: preHeaviness.heavyScore,
         contextLength: Number(contextLength) || 0,
+        needsVision: Boolean(needsVision || hasMedia),
         breakers
       })
     : [];
@@ -818,14 +837,24 @@ function selectSmartComputeStrategyCore({
         }
       }
 
-      const pinnedLocalDead = (effEngine === 'strata' && !matched.strataAvailable) || (effEngine === 'local-ai' && !matched.ollamaAvailable);
+      const pinnedLocalDead =
+        (effEngine === 'strata' && !matched.strataAvailable) ||
+        (effEngine === 'basalt' && !matched.basaltAvailable) ||
+        (effEngine === 'magnitude' && !matched.magnitudeAvailable) ||
+        (effEngine === 'local-ai' && !matched.ollamaAvailable);
       if (pinnedLocalDead && !intent.wantsLocalPrivacy) {
-        if (matched.ollamaAvailable && effEngine === 'strata') {
+        if (matched.ollamaAvailable && effEngine !== 'local-ai') {
           effEngine = 'local-ai';
           effModel = matched.activeModel || matched.models?.[0] || '';
-        } else if (matched.strataAvailable && effEngine === 'local-ai') {
+        } else if (matched.strataAvailable && effEngine !== 'strata') {
           effEngine = 'strata';
           effModel = matched.strataModels?.[0] || 'auto';
+        } else if (matched.basaltAvailable && effEngine !== 'basalt') {
+          effEngine = 'basalt';
+          effModel = matched.basaltModels?.[0] || 'auto';
+        } else if (matched.magnitudeAvailable && effEngine !== 'magnitude') {
+          effEngine = 'magnitude';
+          effModel = matched.magnitudeModels?.[0] || 'auto';
         } else if (onlineApis.length > 0 && selfNode) {
           effEngine = 'external-api';
           effModel = onlineApis[0].model || onlineApis[0].name;

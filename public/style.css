@@ -5889,3 +5889,73 @@ html[data-theme="light"] .msw-ver-pill.is-latest {
   border: 1px solid rgba(34, 197, 94, 0.5);
   background: rgba(34, 197, 94, 0.12);
 }
+.qchat-form.qchat-drop-active {
+  outline: 2px dashed #38bdf8;
+  border-radius: 10px;
+}
+.qchat-attachments-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+.qchat-att-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 22px 3px 3px;
+  border-radius: 8px;
+  background: rgba(30, 41, 59, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  max-width: 190px;
+}
+.qchat-att-thumb {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: #0f172a;
+}
+.qchat-att-name {
+  font-size: 0.72rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.qchat-att-remove {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  border: none;
+  border-radius: 50%;
+  width: 16px;
+  height: 16px;
+  background: rgba(239, 68, 68, 0.85);
+  color: #fff;
+  font-size: 0.65rem;
+  line-height: 16px;
+  cursor: pointer;
+  padding: 0;
+}
+.qchat-msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.qchat-msg-att-img {
+  max-width: 180px;
+  max-height: 150px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  object-fit: contain;
+  cursor: pointer;
+}
+.qchat-msg-att-video {
+  max-width: 240px;
+  max-height: 180px;
+  border-radius: 8px;
+  background: #000;
+}

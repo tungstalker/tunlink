@@ -46,6 +46,113 @@ export function ensureGeneratedImagesDir() {
   return GENERATED_IMAGES_DIR;
 }
 
+export function extractTextFromMessageContent(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object' && part.type === 'text') return String(part.text || '');
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  if (content && typeof content === 'object' && typeof content.text === 'string') {
+    return content.text;
+  }
+  return String(content || '');
+}
+
+function parseDataUrlParts(url = '') {
+  const m = /^data:([^;]+);base64,(.+)$/i.exec(String(url || '').trim());
+  if (!m) return null;
+  return { mimeType: m[1] || 'image/jpeg', base64: m[2] };
+}
+
+export function buildProviderMultimodalMessages(chatMessages = [], imageParts = [], protocol = 'openai') {
+  const validParts = (Array.isArray(imageParts) ? imageParts : [])
+    .filter((p) => p && typeof p.base64 === 'string' && p.base64.length > 0)
+    .map((p) => ({
+      mimeType: String(p.mimeType || 'image/jpeg'),
+      base64: String(p.base64)
+    }));
+
+  if (protocol === 'anthropic') {
+    const sysMsgs = chatMessages
+      .filter((m) => m && m.role === 'system')
+      .map((m) => extractTextFromMessageContent(m.content))
+      .filter(Boolean)
+      .join('\n\n');
+    const nonSysRaw = chatMessages.filter((m) => m && m.role !== 'system');
+    let lastUserIdx = -1;
+    for (let i = nonSysRaw.length - 1; i >= 0; i -= 1) {
+      if (nonSysRaw[i].role !== 'assistant') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    const nonSys = nonSysRaw.map((m, idx) => {
+      const role = m.role === 'assistant' ? 'assistant' : 'user';
+      let blocks = [];
+      if (Array.isArray(m.content)) {
+        for (const item of m.content) {
+          if (item?.type === 'text') {
+            blocks.push({ type: 'text', text: String(item.text || '') });
+          } else if (item?.type === 'image_url' && item.image_url?.url) {
+            const parsed = parseDataUrlParts(item.image_url.url);
+            if (parsed) {
+              blocks.push({
+                type: 'image',
+                source: { type: 'base64', media_type: parsed.mimeType, data: parsed.base64 }
+              });
+            }
+          }
+        }
+      } else {
+        blocks.push({ type: 'text', text: String(m.content || '') });
+      }
+      if (idx === lastUserIdx && validParts.length > 0) {
+        for (const p of validParts) {
+          blocks.push({
+            type: 'image',
+            source: { type: 'base64', media_type: p.mimeType, data: p.base64 }
+          });
+        }
+      }
+      const hasImageBlock = blocks.some((b) => b.type === 'image');
+      return {
+        role,
+        content: hasImageBlock ? blocks : blocks.map((b) => b.text).join('\n')
+      };
+    });
+    return { system: sysMsgs, messages: nonSys };
+  }
+
+  const out = chatMessages.map((m) => ({ ...m }));
+  if (validParts.length > 0 && out.length > 0) {
+    let lastUserIdx = out.length - 1;
+    for (let i = out.length - 1; i >= 0; i -= 1) {
+      if (out[i]?.role === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    const target = out[lastUserIdx];
+    const existingArr = Array.isArray(target.content)
+      ? [...target.content]
+      : [{ type: 'text', text: String(target.content || '') }];
+    for (const p of validParts) {
+      existingArr.push({
+        type: 'image_url',
+        image_url: { url: `data:${p.mimeType};base64,${p.base64}` }
+      });
+    }
+    out[lastUserIdx] = { ...target, content: existingArr };
+  }
+  return { system: '', messages: out };
+}
+
 export function saveGeneratedImageBuffer({ buffer, mimeType = 'image/png' } = {}) {
   if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
     throw new Error('Dữ liệu ảnh tạo ra bị rỗng.');
@@ -3877,7 +3984,7 @@ export class AiPoolManager {
   // Execute Chat Completion against External API Pool (with Automatic Failover & Rotation!)
   // =========================================================
   // One provider call: bounded concurrency, safe retries, clear HTTP errors.
-  async requestProviderChat({ prov, apiKey, useModel, chatMessages, temperature = 0.2, timeoutMs = 90000 }) {
+  async requestProviderChat({ prov, apiKey, useModel, chatMessages, imageParts = [], temperature = 0.2, timeoutMs = 90000 }) {
     const rotation = this.vault.rotation || {};
     const attempts = Math.max(1, Math.min(4, Number(rotation.retryAttempts) || DEFAULT_API_RETRY_ATTEMPTS));
     const baseDelayMs = Math.max(50, Math.min(5000, Number(rotation.retryBaseDelayMs) || 400));
@@ -3892,11 +3999,9 @@ export class AiPoolManager {
         let estTokens = 0;
 
         if (prov.protocol === 'anthropic') {
-          const sysMsgs = chatMessages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
-          const nonSys = chatMessages.filter((m) => m.role !== 'system').map((m) => ({
-            role: m.role === 'assistant' ? 'assistant' : 'user',
-            content: String(m.content || '')
-          }));
+          const built = buildProviderMultimodalMessages(chatMessages, imageParts, 'anthropic');
+          const sysMsgs = built.system;
+          const nonSys = built.messages;
           const endpoint = prov.baseUrl.endsWith('/messages') ? prov.baseUrl : `${prov.baseUrl}/messages`;
           const res = await fetch(endpoint, {
             method: 'POST',
@@ -3910,7 +4015,7 @@ export class AiPoolManager {
               max_tokens: 4096,
               temperature,
               ...(sysMsgs ? { system: sysMsgs } : {}),
-              messages: nonSys.length > 0 ? nonSys : [{ role: 'user', content: String(chatMessages[0]?.content || 'Hello') }]
+              messages: nonSys.length > 0 ? nonSys : [{ role: 'user', content: extractTextFromMessageContent(chatMessages[0]?.content) || 'Hello' }]
             }),
             signal: AbortSignal.timeout(requestTimeoutMs)
           });
@@ -3925,6 +4030,7 @@ export class AiPoolManager {
           estTokens = (data.usage?.input_tokens || 0) + (data.usage?.output_tokens || 0);
         } else {
           // OpenAI-compatible (OpenAI, Gemini OpenAI endpoint, OpenRouter, Groq, DeepSeek, Kimi, Grok, Custom)
+          const built = buildProviderMultimodalMessages(chatMessages, imageParts, 'openai');
           const endpoint = prov.baseUrl.endsWith('/chat/completions')
             ? prov.baseUrl
             : `${prov.baseUrl}/chat/completions`;
@@ -3940,7 +4046,7 @@ export class AiPoolManager {
             body: JSON.stringify({
               model: useModel,
               temperature,
-              messages: chatMessages
+              messages: built.messages
             }),
             signal: AbortSignal.timeout(requestTimeoutMs)
           });
@@ -3954,7 +4060,7 @@ export class AiPoolManager {
           const content = data.choices?.[0]?.message?.content ?? data.message?.content ?? '';
           reply = Array.isArray(content) ? content.map((part) => part?.text || '').join('') : String(content || '');
           estTokens = data.usage?.total_tokens
-            || Math.ceil((JSON.stringify(chatMessages).length + reply.length) / 4);
+            || Math.ceil((JSON.stringify(built.messages).length + reply.length) / 4);
         }
 
         return { reply: String(reply || '').trim(), estTokens };
@@ -3983,6 +4089,7 @@ export class AiPoolManager {
   async callExternalApi({
     messages = [],
     prompt = '',
+    imageParts = [],
     model = '',
     providerId = '',
     preferredProvider = '',
@@ -4025,6 +4132,7 @@ export class AiPoolManager {
           apiKey,
           useModel,
           chatMessages,
+          imageParts,
           temperature
         });
 

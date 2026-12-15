@@ -4,7 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { Readable } from 'node:stream';
+const execFileAsync = promisify(execFile);
 import {
   ROOT_DIR,
   DATA_DIR,
@@ -79,7 +82,7 @@ import {
   mergeMigratedHostConfig
 } from './host-migration.mjs';
 import { AutoPushManager } from './auto-push.mjs';
-import { AiPoolManager, GENERATED_IMAGES_DIR, saveGeneratedImageBuffer } from './ai-pool.mjs';
+import { AiPoolManager, GENERATED_IMAGES_DIR, saveGeneratedImageBuffer, extractTextFromMessageContent } from './ai-pool.mjs';
 import { probeAndroidGeminiStatus, runAndroidGeminiWorker } from './android-gemini-worker.mjs';
 import { CloudHubManager } from './cloud-hub.mjs';
 import { LocalNasHost } from './nas-host.mjs';
@@ -144,6 +147,7 @@ import {
 } from './integrations.mjs';
 import {
   detectAllAiClis,
+  getEnhancedEnv,
   clearCliDetectCache,
   getOllamaDetails,
   switchOllamaModel,
@@ -309,7 +313,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.11';
+let APP_VERSION = '5.24.12';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -722,6 +726,16 @@ function buildOwnSwarmMembersForPeer(peerNodeId) {
         nodeName: live?.nodeName || p.nodeName || p.nodeId,
         platform: live?.platform || p.platform || 'unknown',
         online: Boolean(live?.online),
+        activeModel: live?.activeModel || '',
+        ollamaAvailable: Boolean(live?.ollama?.available),
+        vramGb: Number(live?.gpu?.vramGb || 0),
+        projects: Array.isArray(live?.projects)
+          ? live.projects.slice(0, 32).map((pr) => ({
+              id: String(pr.id || pr.name || ''),
+              name: String(pr.name || pr.id || ''),
+              path: String(pr.path || '')
+            }))
+          : [],
         ...(lanUrl ? { lanUrl } : {}),
         ...(live?.remoteUrl || p.remoteUrl ? { remoteUrl: live?.remoteUrl || p.remoteUrl } : {}),
         ...(slotByNodeId[p.nodeId] ? { slot: slotByNodeId[p.nodeId] } : {})
@@ -906,6 +920,10 @@ const agentTunnel = new AgentTunnelManager({
   getLocalMacInfo: () => syncSelfMacToConfig(),
   isPeerControlAllowed: (peerId) => isPeerControlAllowed(config, peerId),
   getSwarmMembersForPeer: (peerNodeId) => buildOwnSwarmMembersForPeer(peerNodeId),
+  onPeerDisconnected: (nodeId, reason) => {
+    try { discovery?.markPeerOffline?.(nodeId, reason || 'WS_DISCONNECTED'); } catch {}
+    try { matrix?.cancelFlowsForNode?.(nodeId, reason || 'WS_DISCONNECTED'); } catch {}
+  },
   onPeerUpdated: (nodeId, profile) => {
     const peer = config.trustedPeers?.[nodeId];
     if (peer) {
@@ -1011,7 +1029,7 @@ const bridge = new BridgeManager({
 });
 
 // Call External API locally first; if none configured locally, seamlessly proxy via any online Trusted Peer sharing API!
-async function callMeshExternalApi({ messages = [], prompt = '', model = '', providerId = '', preferredProvider = '', workerNodeId = '', targetNodeId = '' } = {}) {
+async function callMeshExternalApi({ messages = [], prompt = '', imageParts = [], model = '', providerId = '', preferredProvider = '', workerNodeId = '', targetNodeId = '' } = {}) {
   const effectiveWorkerId = workerNodeId || config.nodeId;
   const localState = aiPool.getPublicState();
   const tryRemotePeer = async (peerNode) => {
@@ -1024,6 +1042,7 @@ async function callMeshExternalApi({ messages = [], prompt = '', model = '', pro
       body: JSON.stringify({
         messages,
         prompt,
+        imageParts,
         model,
         providerId,
         preferredProvider,
@@ -1052,12 +1071,13 @@ async function callMeshExternalApi({ messages = [], prompt = '', model = '', pro
       actionLabel: 'Gọi External API (0% RAM/GPU)',
       engine: 'external-api',
       model: model || 'auto',
-      detail: (prompt || messages?.[messages.length - 1]?.content || '').slice(0, 90)
+      detail: extractTextFromMessageContent(prompt || messages?.[messages.length - 1]?.content || '').slice(0, 90)
     });
     try {
       const res = await aiPool.callExternalApi({
         messages,
         prompt,
+        imageParts,
         model,
         providerId,
         preferredProvider,
@@ -1346,7 +1366,7 @@ const ecosystem = new EcosystemManager({
 });
 let chatBridge = null;
 let dailyTasks = null;
-const switchNodeModelShared = async ({ targetNodeId, model }) => {
+const switchNodeModelShared = async ({ targetNodeId, model, persistDefault = true }) => {
   const resolved = findLinkedTarget(targetNodeId || config.nodeId, null);
   if (!resolved) throw new Error('Không tìm thấy máy để đổi model.');
   if (resolved.isSelf) {
@@ -1358,7 +1378,9 @@ const switchNodeModelShared = async ({ targetNodeId, model }) => {
       keepAlive: config.localAiConfig?.ollama?.keepAlive || ''
     });
     config.activeModel = model;
-    config.defaultModel = model;
+    if (persistDefault !== false) {
+      config.defaultModel = model;
+    }
     saveConfig(config);
     invalidateSystemProfileCache();
     activityMatrix.clearNodeRecentActivity(config.nodeId);
@@ -1369,7 +1391,7 @@ const switchNodeModelShared = async ({ targetNodeId, model }) => {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     timeoutMs: 185000,
-    body: JSON.stringify({ model, preload: true, unloadOthers: true, numCtx: Number(config.ollamaNumCtx) || 0 })
+    body: JSON.stringify({ model, preload: true, unloadOthers: true, persistDefault: persistDefault !== false, numCtx: Number(config.ollamaNumCtx) || 0 })
   });
   const data = await readJsonSafe(r);
   if (!r.ok) throw new Error(data?.error || `Đổi model trên ${resolved.node.nodeName} thất bại (${r.status})`);
@@ -1515,7 +1537,7 @@ async function getVmClusterOverview() {
           nodeName: n.nodeName || n.nodeId,
           platform: n.platform || 'unknown',
           isSelf: false,
-          online: true,
+          online: false,
           error: err.message,
           canControl: n.controlAclSupported ? Boolean(n.callerControlAllowed) : true,
           capabilities: null,
@@ -1829,6 +1851,182 @@ const pouwSystem = getPouwSystem({
   }
 });
 
+const CHAT_ATTACHMENTS_DIR = path.join(DATA_DIR, 'chat-attachments');
+const CHAT_ATTACHMENT_ID_RE = /^att-[a-f0-9]{12,24}$/;
+const CHAT_MEDIA_MIME_EXT = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/bmp': 'bmp',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+  'video/x-matroska': 'mkv',
+  'video/ogg': 'ogv'
+};
+
+function ensureChatAttachmentsDir() {
+  if (!fs.existsSync(CHAT_ATTACHMENTS_DIR)) {
+    fs.mkdirSync(CHAT_ATTACHMENTS_DIR, { recursive: true });
+  }
+  return CHAT_ATTACHMENTS_DIR;
+}
+
+function sanitizeChatAttachmentId(raw = '') {
+  const clean = String(raw || '').trim();
+  return CHAT_ATTACHMENT_ID_RE.test(clean) ? clean : '';
+}
+
+function stripBase64DataUrl(raw = '') {
+  const str = String(raw || '').trim();
+  const m = /^data:([^;]+);base64,(.+)$/i.exec(str);
+  if (m) return { mimeType: m[1], base64: m[2] };
+  return { mimeType: '', base64: str };
+}
+
+function readAttachmentMeta(id) {
+  const safeId = sanitizeChatAttachmentId(id);
+  if (!safeId) return null;
+  const metaPath = path.join(CHAT_ATTACHMENTS_DIR, `${safeId}.meta.json`);
+  if (!fs.existsSync(metaPath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function writeAttachmentMeta(id, meta) {
+  const dir = ensureChatAttachmentsDir();
+  fs.writeFileSync(path.join(dir, `${id}.meta.json`), JSON.stringify(meta, null, 2), 'utf8');
+}
+
+async function extractVideoKeyframesWithFfmpeg(videoPath, id, maxFrames = 4) {
+  try {
+    const dir = ensureChatAttachmentsDir();
+    const env = getEnhancedEnv();
+    let durationSec = 0;
+    try {
+      const { stdout } = await execFileAsync(
+        'ffprobe',
+        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', videoPath],
+        { env, timeout: 6000 }
+      );
+      durationSec = Math.max(0, Number(String(stdout || '').trim()) || 0);
+    } catch {}
+    const outFiles = [];
+    const stamps = durationSec >= 1.5
+      ? [0.1, 0.35, 0.6, 0.85].slice(0, maxFrames).map((r) => Math.max(0.1, Number((durationSec * r).toFixed(2))))
+      : [0];
+    for (let i = 0; i < stamps.length; i += 1) {
+      const frameName = `${id}-frame-${i}.jpg`;
+      const framePath = path.join(dir, frameName);
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-ss', String(stamps[i]), '-i', videoPath, '-vframes', '1', '-vf', 'scale=\'min(960,iw)\':-2', '-q:v', '4', framePath],
+        { env, timeout: 10000 }
+      );
+      if (fs.existsSync(framePath)) {
+        outFiles.push({ fileName: frameName, timestampSec: stamps[i] });
+      }
+    }
+    if (outFiles.length > 0) {
+      const thumbPath = path.join(dir, `${id}-thumb.jpg`);
+      fs.copyFileSync(path.join(dir, outFiles[0].fileName), thumbPath);
+    }
+    return { durationSec, frames: outFiles };
+  } catch {
+    return { durationSec: 0, frames: [] };
+  }
+}
+
+async function loadChatAttachmentsAsImages(attachments = []) {
+  const out = [];
+  const MAX_PARTS = 6;
+  const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+  for (const att of (Array.isArray(attachments) ? attachments : [])) {
+    if (out.length >= MAX_PARTS) break;
+    const safeId = sanitizeChatAttachmentId(att?.id);
+    if (!safeId) continue;
+    const meta = readAttachmentMeta(safeId);
+    if (!meta) continue;
+    if (meta.kind === 'image' && meta.fileName) {
+      const imgPath = path.resolve(CHAT_ATTACHMENTS_DIR, meta.fileName);
+      if (!imgPath.startsWith(path.resolve(CHAT_ATTACHMENTS_DIR) + path.sep) || !fs.existsSync(imgPath)) continue;
+      const buf = fs.readFileSync(imgPath);
+      if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) continue;
+      out.push({
+        attachmentId: safeId,
+        kind: 'image',
+        label: meta.name || safeId,
+        mimeType: meta.mimeType || 'image/jpeg',
+        base64: buf.toString('base64')
+      });
+    } else if (meta.kind === 'video' && Array.isArray(meta.frameFiles)) {
+      for (const f of meta.frameFiles) {
+        if (out.length >= MAX_PARTS) break;
+        const fName = typeof f === 'string' ? f : f?.fileName;
+        if (!fName) continue;
+        const fPath = path.resolve(CHAT_ATTACHMENTS_DIR, path.basename(fName));
+        if (!fPath.startsWith(path.resolve(CHAT_ATTACHMENTS_DIR) + path.sep) || !fs.existsSync(fPath)) continue;
+        const buf = fs.readFileSync(fPath);
+        if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) continue;
+        const tsLabel = typeof f === 'object' && f?.timestampSec != null ? ` @ ${Number(f.timestampSec).toFixed(1)}s` : '';
+        out.push({
+          attachmentId: safeId,
+          kind: 'video-frame',
+          label: `${meta.name || safeId}${tsLabel}`,
+          mimeType: 'image/jpeg',
+          base64: buf.toString('base64')
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function serveChatAttachmentFile(req, res, filePath, mimeType) {
+  const stat = fs.statSync(filePath);
+  const total = stat.size;
+  const rangeHdr = String(req.headers.range || '').trim();
+  const baseHeaders = {
+    'Content-Type': mimeType || 'application/octet-stream',
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'private, max-age=86400',
+    'Access-Control-Allow-Origin': '*',
+    ...(res.__tunlinkCorsHeaders || {})
+  };
+  if (rangeHdr) {
+    const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHdr);
+    if (m) {
+      let start = m[1] ? Number(m[1]) : 0;
+      let end = m[2] ? Number(m[2]) : total - 1;
+      if (!m[1] && m[2]) {
+        start = Math.max(0, total - Number(m[2]));
+        end = total - 1;
+      }
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
+        res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${total}` });
+        return res.end();
+      }
+      end = Math.min(end, total - 1);
+      res.writeHead(206, {
+        ...baseHeaders,
+        'Content-Range': `bytes ${start}-${end}/${total}`,
+        'Content-Length': end - start + 1
+      });
+      return fs.createReadStream(filePath, { start, end }).pipe(res);
+    }
+  }
+  res.writeHead(200, {
+    ...baseHeaders,
+    'Content-Length': total
+  });
+  return fs.createReadStream(filePath).pipe(res);
+}
+
 const swarm = new SwarmOrchestrator({
   helpRequests,
   getConfig: () => config,
@@ -1837,6 +2035,7 @@ const swarm = new SwarmOrchestrator({
   peerAuthHeaders,
   peerFetch,
   switchNodeModel: switchNodeModelShared,
+  resolveChatAttachmentImages: loadChatAttachmentsAsImages,
   aiPool,
   cloudHub,
   ecosystem,
@@ -2604,6 +2803,54 @@ function getWebAuthContext(req, currentPath = '') {
   return { ok: false, isLocal: false, authMethod: null, device: null, deviceId: null };
 }
 
+function isSwarmPeerAuthorized(req) {
+  const peerAuth = authenticatePeer(req);
+  if (!peerAuth?.ok) return false;
+  if (peerAuth.isLocal) return true;
+  const peerId = String(peerAuth.peerNodeId || '').trim();
+  if (!peerId || isBlocked(peerId)) return false;
+  const activeSwarmId = getActiveSwarmId(config);
+  if (isNodeInSwarm(config, peerId, activeSwarmId)) return true;
+  return Boolean(config.trustedPeers?.[peerId]);
+}
+
+function getSwarmHostProxyTarget() {
+  ensureSwarmState(config);
+  const activeSwarmId = getActiveSwarmId(config);
+  const localNodes = [
+    { nodeId: config.nodeId, nodeName: config.nodeName, isSelf: true, online: true, publicUrl: config.publicUrl || '' },
+    ...discovery.getTrustedNodes()
+  ];
+  const hostNodeId = resolveSwarmHostNodeId(config, activeSwarmId, localNodes);
+  if (!hostNodeId || hostNodeId === config.nodeId) return null;
+  const target = findLinkedTarget(hostNodeId, null);
+  const hostName = target?.node?.nodeName || config.trustedPeers?.[hostNodeId]?.nodeName || config.swarms?.[activeSwarmId]?.hubNodeName || hostNodeId;
+  return { hostNodeId, hostName, target };
+}
+
+let hostSwarmSummaryCache = { at: 0, hostNodeId: '', data: null };
+async function fetchHostSwarmSummaryCached(hostInfo) {
+  if (!hostInfo?.target || !hostInfo.hostNodeId) return null;
+  const now = Date.now();
+  if (hostSwarmSummaryCache.data && hostSwarmSummaryCache.hostNodeId === hostInfo.hostNodeId && now - hostSwarmSummaryCache.at < 3000) {
+    return hostSwarmSummaryCache.data;
+  }
+  try {
+    const r = await peerFetch(hostInfo.target, '/api/chat/state?summary=1', {
+      method: 'GET',
+      headers: { 'x-tunlink-chat-proxy': '1' },
+      timeoutMs: 4000
+    });
+    if (!r.ok) return null;
+    const data = await r.json();
+    if (data && typeof data === 'object') {
+      hostSwarmSummaryCache = { at: now, hostNodeId: hostInfo.hostNodeId, data };
+      return data;
+    }
+  } catch {}
+  return null;
+}
+
 function createMobileSessionToken() {
   const exp = Date.now() + 30 * 24 * 60 * 60 * 1000;
   const sig = computeNonceProof(config.mobileSecret, `mobile:${exp}`);
@@ -2955,7 +3202,7 @@ function sendJson(res, status, data, extraHeaders = {}) {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Private-Network': 'true',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-TunLink-Chat-Proxy, X-TunLink-Chat-Local, Range, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-File-Name',
     ...(res.__tunlinkCorsHeaders || {}),
@@ -3253,9 +3500,54 @@ async function readJsonSafe(res) {
 
 function reconcileLeadAiWithRoster(roster = []) {
   const la = config?.leadAi;
-  if (!la || la.engine !== 'local-ai' || !la.nodeId || la.nodeId === '__auto__') return la;
+  if (!la || !la.nodeId || la.nodeId === '__auto__') return la;
+  const localEngines = ['local-ai', 'strata', 'basalt', 'magnitude'];
+  if (!localEngines.includes(la.engine)) return la;
   const rNode = (Array.isArray(roster) ? roster : []).find((r) => r && r.nodeId === la.nodeId);
-  if (rNode && rNode.ollamaAvailable && rNode.activeModel && rNode.activeModel !== la.model) {
+  if (!rNode) return config.leadAi;
+
+  const isCurrentAlive =
+    (la.engine === 'local-ai' && Boolean(rNode.ollamaAvailable)) ||
+    (la.engine === 'strata' && Boolean(rNode.strataAvailable)) ||
+    (la.engine === 'basalt' && Boolean(rNode.basaltAvailable)) ||
+    (la.engine === 'magnitude' && Boolean(rNode.magnitudeAvailable));
+
+  if (!isCurrentAlive) {
+    const pref = String(rNode.preferredLocalEngine || 'auto').toLowerCase();
+    const fallbackOrder = [
+      pref === 'ollama' ? 'local-ai' : pref,
+      'local-ai',
+      'strata',
+      'basalt',
+      'magnitude'
+    ].filter(Boolean);
+    for (const candEng of fallbackOrder) {
+      if (candEng === 'local-ai' && rNode.ollamaAvailable) {
+        const mod = rNode.activeModel || rNode.models?.[0] || la.model || '';
+        config.leadAi = { nodeId: la.nodeId, engine: 'local-ai', model: mod };
+        saveConfig(config);
+        return config.leadAi;
+      }
+      if (candEng === 'strata' && rNode.strataAvailable) {
+        config.leadAi = { nodeId: la.nodeId, engine: 'strata', model: rNode.strataModels?.[0] || 'auto' };
+        saveConfig(config);
+        return config.leadAi;
+      }
+      if (candEng === 'basalt' && rNode.basaltAvailable) {
+        config.leadAi = { nodeId: la.nodeId, engine: 'basalt', model: rNode.basaltModels?.[0] || 'auto' };
+        saveConfig(config);
+        return config.leadAi;
+      }
+      if (candEng === 'magnitude' && rNode.magnitudeAvailable) {
+        config.leadAi = { nodeId: la.nodeId, engine: 'magnitude', model: rNode.magnitudeModels?.[0] || 'auto' };
+        saveConfig(config);
+        return config.leadAi;
+      }
+    }
+    return config.leadAi;
+  }
+
+  if (la.engine === 'local-ai' && rNode.ollamaAvailable && rNode.activeModel && rNode.activeModel !== la.model) {
     config.leadAi = { ...la, model: rNode.activeModel };
     saveConfig(config);
   }
@@ -3366,6 +3658,18 @@ async function applyLocalEngineToggle({ engine, enabled, sudoPassword = '' } = {
   const statuses = await probeLocalEngines();
   config.localEngines = toggles;
   config.preferredLocalEngine = computePreferredFromToggles(toggles, statuses);
+  if (config.leadAi?.nodeId === config.nodeId) {
+    const laEng = config.leadAi.engine;
+    const mappedId = laEng === 'local-ai' ? 'ollama' : laEng;
+    if (LOCAL_ENGINE_IDS.includes(mappedId) && (!enabled && id === mappedId || !statuses[mappedId]?.available)) {
+      const nextLive = LOCAL_ENGINE_IDS.find((e) => toggles[e] !== false && Boolean(statuses[e]?.available));
+      if (nextLive === 'ollama') {
+        config.leadAi = { nodeId: config.nodeId, engine: 'local-ai', model: config.activeModel || statuses.ollama?.models?.[0]?.name || '' };
+      } else if (nextLive) {
+        config.leadAi = { nodeId: config.nodeId, engine: nextLive, model: statuses[nextLive]?.activeModel || statuses[nextLive]?.models?.[0]?.name || 'auto' };
+      }
+    }
+  }
   saveConfig(config);
   invalidateSystemProfileCache();
   if (statuses.strata?.available) {
@@ -3500,18 +3804,18 @@ async function buildTunLinkMcpCtx() {
         if (pickedNode.basalt?.available) engine = 'basalt';
         else if (pickedNode.magnitude?.available) engine = 'magnitude';
         else if (pickedNode.strata?.available) engine = 'strata';
-        else if (pickedNode.ollama?.available) engine = 'ollama';
+        else if (pickedNode.ollama?.available) engine = 'local-ai';
       }
       const messages = [];
       if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
       messages.push({ role: 'user', content: prompt });
 
-      if (pickedNode && engine !== 'local-ai') {
+      if (pickedNode && (pickedNode.basalt?.available || pickedNode.magnitude?.available || pickedNode.strata?.available || pickedNode.ollama?.available)) {
         try {
           return await swarm.callNodeAi({
             targetNodeId: pickedNode.nodeId,
             engine,
-            model: model || pickedNode[engine]?.activeModel || config.activeModel || '',
+            model: model || pickedNode[engine]?.activeModel || pickedNode.activeModel || config.activeModel || '',
             messages,
             prompt
           });
@@ -3663,9 +3967,45 @@ function recordFileTransfer(entry) {
   saveFilesLog(filesLog);
 }
 
+async function notifyPeersShutdown(reason = 'shutdown') {
+  try { desktopTunnelClient?.stop?.(reason); } catch {}
+  const peers = Object.values(config.trustedPeers || {}).filter((p) => p && p.sharedSecret && p.nodeId && p.nodeId !== config.nodeId);
+  await Promise.allSettled(
+    peers.map(async (peer) => {
+      const candidates = [
+        peer.lanUrl || (peer.lanIp ? `http://${peer.lanIp}:${peer.httpPort || 48788}` : ''),
+        peer.tailscaleIp ? `http://${peer.tailscaleIp}:${peer.httpPort || 48788}` : '',
+        peer.remoteUrl || ''
+      ].map((u) => String(u || '').trim().replace(/\/+$/, '')).filter(Boolean);
+      const unique = [...new Set(candidates)];
+      for (const base of unique) {
+        try {
+          const r = await fetch(`${base}/api/peer/offline`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-TunLink-Node': config.nodeId,
+              Authorization: `Bearer ${peer.sharedSecret}`
+            },
+            body: JSON.stringify({ reason, nodeId: config.nodeId }),
+            signal: AbortSignal.timeout(700)
+          });
+          if (r.ok) return;
+        } catch {}
+      }
+    })
+  );
+}
+
 async function handleLocalControlAction(body) {
   const act = String(body.action || '').toLowerCase();
   if (['lock', 'unlock', 'sleep', 'restart', 'shutdown', 'cancel_shutdown'].includes(act)) {
+    if (['sleep', 'restart', 'shutdown'].includes(act)) {
+      await Promise.race([
+        notifyPeersShutdown(act),
+        new Promise((r) => setTimeout(r, 850))
+      ]).catch(() => {});
+    }
     return executePowerAction(act);
   }
   if (MACHINE_SETTING_ACTIONS.has(act)) {
@@ -4460,7 +4800,7 @@ async function handleRequest(req, res) {
       }
       res.writeHead(204, {
         ...buildPinCorsHeaders(req),
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-TunLink-Chat-Proxy, X-TunLink-Chat-Local, Range, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
         'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
         'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-File-Name'
       });
@@ -6649,8 +6989,73 @@ async function handleRequest(req, res) {
         pathname.startsWith('/api/harness/')) &&
       pathname !== '/api/chat/pin'
     ) {
-      if (!isMobileOrLocalAuthorized(req)) {
+      if (!isMobileOrLocalAuthorized(req) && !isSwarmPeerAuthorized(req)) {
         return sendJson(res, 401, { error: 'Vui lòng nhập mã PIN điện thoại để sử dụng Mobile Chat.' });
+      }
+
+      // Transparent Worker -> Host proxy so any Swarm machine reads the exact same Host chat & projects
+      const skipHostProxy =
+        pathname === '/api/chat/pin' ||
+        pathname === '/api/chat/session' ||
+        pathname.startsWith('/api/chat/local-autoconfig') ||
+        String(req.headers['x-tunlink-chat-proxy'] || '') === '1' ||
+        String(req.headers['x-tunlink-chat-local'] || '') === '1';
+      const swarmHostInfo = !skipHostProxy ? getSwarmHostProxyTarget() : null;
+      if (swarmHostInfo?.target) {
+        try {
+          const isUpload = pathname === '/api/chat/attachments/upload';
+          const isMediaBody = isUpload || pathname.endsWith('/frames') || pathname === '/api/chat/send' || pathname === '/api/chat/voice/transcribe';
+          const maxBodyBytes = isUpload ? 105 * 1024 * 1024 : 32 * 1024 * 1024;
+          const bodyBuf = (req.method !== 'GET' && req.method !== 'HEAD')
+            ? await readStreamLimited(req, maxBodyBytes)
+            : null;
+          const fwdHeaders = { 'x-tunlink-chat-proxy': '1' };
+          for (const hName of ['content-type', 'range', 'x-file-name', 'x-target-dir', 'x-target-node', 'x-project-id', 'x-sub-dir', 'x-attachment-mime', 'x-attachment-name']) {
+            if (req.headers[hName]) fwdHeaders[hName] = req.headers[hName];
+          }
+          const timeoutMs = pathname === '/api/chat/send'
+            ? 120000
+            : (isMediaBody ? 90000 : 25000);
+          const remoteRes = await peerFetch(swarmHostInfo.target, pathname + (url.search || ''), {
+            method: req.method,
+            headers: fwdHeaders,
+            ...(bodyBuf && bodyBuf.length > 0 ? { body: bodyBuf } : {}),
+            timeoutMs
+          });
+          const ctype = String(remoteRes.headers?.get?.('content-type') || 'application/octet-stream');
+          if (ctype.includes('application/json')) {
+            const txt = await remoteRes.text();
+            let parsed = {};
+            try { parsed = txt ? JSON.parse(txt) : {}; } catch { parsed = { raw: txt }; }
+            if (req.method === 'GET' && pathname === '/api/chat/state' && remoteRes.ok && parsed && typeof parsed === 'object') {
+              parsed.chatSource = {
+                mode: 'host-proxy',
+                hostNodeId: swarmHostInfo.hostNodeId,
+                hostNodeName: swarmHostInfo.hostName
+              };
+            }
+            return sendJson(res, remoteRes.status, parsed, {
+              'Cache-Control': 'no-store, no-cache, must-revalidate',
+              'CDN-Cache-Control': 'no-store'
+            });
+          }
+          const ab = await remoteRes.arrayBuffer();
+          const outBuf = Buffer.from(ab);
+          const outHeaders = {
+            'Content-Type': ctype,
+            'Content-Length': outBuf.length,
+            'Access-Control-Allow-Origin': '*',
+            ...(res.__tunlinkCorsHeaders || {})
+          };
+          for (const hCopy of ['content-range', 'accept-ranges', 'content-disposition', 'cache-control']) {
+            const val = remoteRes.headers?.get?.(hCopy);
+            if (val) outHeaders[hCopy] = val;
+          }
+          res.writeHead(remoteRes.status, outHeaders);
+          return res.end(outBuf);
+        } catch {
+          // Graceful fallback to local chat state if Host is offline
+        }
       }
 
       if (req.method === 'GET' && pathname === '/api/chat/state') {
@@ -6672,6 +7077,26 @@ async function handleRequest(req, res) {
               projectPath: p.path || ''
             });
           }
+        }
+        const chatRoster = buildAiRoster(nodes);
+        const syncedLeadAi = reconcileLeadAiWithRoster(chatRoster);
+        if (url.searchParams.get('summary') === '1') {
+          return sendJson(res, 200, {
+            version: APP_VERSION,
+            selfNodeId: config.nodeId,
+            nodeName: config.nodeName,
+            leadAi: syncedLeadAi,
+            roster: chatRoster,
+            projectCatalog,
+            conversations: swarm.getConversations(),
+            messages: swarm.getChatHistory(25, reqConvId),
+            jobs: swarm.getJobs(20),
+            busMessages: swarm.getBusMessages(30),
+            latestUpdates: swarm.getLatestUpdates(12)
+          }, {
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
+            'CDN-Cache-Control': 'no-store'
+          });
         }
         const modelLabJobs = typeof modelLab?.getJobsStatus === 'function' ? modelLab.getJobsStatus(nodes) : { pulls: [], transfers: [] };
         const modelDownloads = [
@@ -6709,13 +7134,15 @@ async function handleRequest(req, res) {
             }))
         ];
         const swarmDownloads = typeof swarm.getActiveDownloads === 'function' ? swarm.getActiveDownloads() : [];
-        const chatRoster = buildAiRoster(nodes);
-        const syncedLeadAi = reconcileLeadAiWithRoster(chatRoster);
+        const fallbackHostInfo = !swarmHostInfo ? getSwarmHostProxyTarget() : swarmHostInfo;
         return sendJson(res, 200, {
           version: APP_VERSION,
           isLocal: isLocalRequest(req),
           selfNodeId: config.nodeId,
           nodeName: config.nodeName,
+          chatSource: fallbackHostInfo
+            ? { mode: 'local-fallback', hostNodeId: fallbackHostInfo.hostNodeId, hostNodeName: fallbackHostInfo.hostName, hostOffline: true }
+            : { mode: 'host-local', hostNodeId: config.nodeId, hostNodeName: config.nodeName },
           leadAi: syncedLeadAi,
           contextConfig: {
             ollamaNumCtx: Number(config.ollamaNumCtx) || 0,
@@ -6752,6 +7179,9 @@ async function handleRequest(req, res) {
             defaultChatAlliance: swarmAlliance.getDefaultChatAlliance(),
             projectAlliancePrefs: swarmAlliance.getAllProjectAlliancePolicies()
           }
+        }, {
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+          'CDN-Cache-Control': 'no-store'
         });
       }
 
@@ -6860,9 +7290,10 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/send') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, 32 * 1024 * 1024);
         const result = await swarm.submitChatRequest({
           text: body.text,
+          attachments: Array.isArray(body.attachments) ? body.attachments : [],
           mode: body.mode || 'swarm',
           leadAi: body.leadAi || config.leadAi,
           hostNodeId: body.hostNodeId || '',
@@ -6876,6 +7307,182 @@ async function handleRequest(req, res) {
           sender: body.sender || (isLocalRequest(req) ? 'Bạn (PC)' : 'Bạn (Điện thoại)')
         });
         return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/attachments/upload') {
+        const dir = ensureChatAttachmentsDir();
+        const ctypeHeader = String(req.headers['content-type'] || '').toLowerCase();
+        const id = `att-${crypto.randomBytes(8).toString('hex')}`;
+        let rawName = '';
+        let mimeType = '';
+        let buf = null;
+        let width = 0;
+        let height = 0;
+        let durationSec = 0;
+        let clientFrames = [];
+
+        if (ctypeHeader.includes('application/json')) {
+          const body = await readJsonBody(req, 32 * 1024 * 1024);
+          rawName = String(body.name || 'media');
+          const parsed = stripBase64DataUrl(body.dataBase64 || '');
+          mimeType = String(body.mimeType || parsed.mimeType || '').toLowerCase().split(';')[0].trim();
+          buf = Buffer.from(parsed.base64, 'base64');
+          width = Number(body.width) || 0;
+          height = Number(body.height) || 0;
+          durationSec = Number(body.durationSec) || 0;
+          clientFrames = Array.isArray(body.frames) ? body.frames : [];
+        } else {
+          rawName = decodeURIComponent(String(url.searchParams.get('name') || req.headers['x-attachment-name'] || req.headers['x-file-name'] || 'media'));
+          mimeType = String(url.searchParams.get('mimeType') || req.headers['x-attachment-mime'] || ctypeHeader || '').toLowerCase().split(';')[0].trim();
+          width = Number(url.searchParams.get('width') || 0) || 0;
+          height = Number(url.searchParams.get('height') || 0) || 0;
+          durationSec = Number(url.searchParams.get('durationSec') || 0) || 0;
+          buf = await readStreamLimited(req, 100 * 1024 * 1024);
+        }
+
+        const ext = CHAT_MEDIA_MIME_EXT[mimeType];
+        if (!ext || !buf || buf.length === 0) {
+          return sendJson(res, 400, { ok: false, error: 'Định dạng ảnh hoặc video không được hỗ trợ (chỉ nhận PNG/JPG/WEBP/GIF/BMP hoặc MP4/WEBM/MOV/MKV).' });
+        }
+        const kind = mimeType.startsWith('video/') ? 'video' : 'image';
+        const safeName = sanitizeFileName(rawName || `${kind}.${ext}`);
+        const fileName = `${id}.${ext}`;
+        const filePath = path.join(dir, fileName);
+        fs.writeFileSync(filePath, buf);
+
+        const frameFiles = [];
+        if (kind === 'video') {
+          for (let i = 0; i < Math.min(6, clientFrames.length); i += 1) {
+            const f = clientFrames[i];
+            const stripped = stripBase64DataUrl(f?.dataBase64 || '');
+            if (!stripped.base64) continue;
+            const fBuf = Buffer.from(stripped.base64, 'base64');
+            if (fBuf.length === 0 || fBuf.length > 2 * 1024 * 1024) continue;
+            const fName = `${id}-frame-${frameFiles.length}.jpg`;
+            fs.writeFileSync(path.join(dir, fName), fBuf);
+            frameFiles.push({ fileName: fName, timestampSec: Number(f?.timestampSec) || 0 });
+          }
+          if (frameFiles.length > 0) {
+            fs.copyFileSync(path.join(dir, frameFiles[0].fileName), path.join(dir, `${id}-thumb.jpg`));
+          } else {
+            const ffRes = await extractVideoKeyframesWithFfmpeg(filePath, id, 4);
+            if (!durationSec && ffRes.durationSec) durationSec = ffRes.durationSec;
+            frameFiles.push(...ffRes.frames);
+          }
+        }
+
+        const thumbUrl = kind === 'image'
+          ? `/api/chat/attachments/${id}`
+          : (fs.existsSync(path.join(dir, `${id}-thumb.jpg`)) ? `/api/chat/attachments/${id}/thumb` : '');
+        const frameUrls = frameFiles.map((_f, idx) => `/api/chat/attachments/${id}/frame/${idx}`);
+        const meta = {
+          id,
+          kind,
+          name: safeName,
+          mimeType,
+          size: buf.length,
+          fileName,
+          width,
+          height,
+          durationSec,
+          frameFiles,
+          url: `/api/chat/attachments/${id}`,
+          thumbUrl,
+          frameUrls,
+          frameCount: frameFiles.length,
+          createdAt: new Date().toISOString()
+        };
+        writeAttachmentMeta(id, meta);
+        return sendJson(res, 200, {
+          ok: true,
+          attachment: {
+            id: meta.id,
+            kind: meta.kind,
+            name: meta.name,
+            mimeType: meta.mimeType,
+            size: meta.size,
+            url: meta.url,
+            thumbUrl: meta.thumbUrl,
+            width: meta.width,
+            height: meta.height,
+            durationSec: meta.durationSec,
+            frameUrls: meta.frameUrls,
+            frameCount: meta.frameCount
+          }
+        });
+      }
+
+      if (req.method === 'POST' && /^\/api\/chat\/attachments\/(att-[a-f0-9]{12,24})\/frames$/.test(pathname)) {
+        const match = /^\/api\/chat\/attachments\/(att-[a-f0-9]{12,24})\/frames$/.exec(pathname);
+        const safeId = sanitizeChatAttachmentId(match?.[1]);
+        const meta = readAttachmentMeta(safeId);
+        if (!meta) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy tệp đính kèm.' });
+        const body = await readJsonBody(req, 20 * 1024 * 1024);
+        const dir = ensureChatAttachmentsDir();
+        const incoming = Array.isArray(body.frames) ? body.frames.slice(0, 6) : [];
+        const frameFiles = [];
+        for (const f of incoming) {
+          const stripped = stripBase64DataUrl(f?.dataBase64 || '');
+          if (!stripped.base64) continue;
+          const fBuf = Buffer.from(stripped.base64, 'base64');
+          if (fBuf.length === 0 || fBuf.length > 2 * 1024 * 1024) continue;
+          const fName = `${safeId}-frame-${frameFiles.length}.jpg`;
+          fs.writeFileSync(path.join(dir, fName), fBuf);
+          frameFiles.push({ fileName: fName, timestampSec: Number(f?.timestampSec) || 0 });
+        }
+        if (frameFiles.length > 0) {
+          fs.copyFileSync(path.join(dir, frameFiles[0].fileName), path.join(dir, `${safeId}-thumb.jpg`));
+          meta.frameFiles = frameFiles;
+          meta.frameCount = frameFiles.length;
+          meta.frameUrls = frameFiles.map((_f, idx) => `/api/chat/attachments/${safeId}/frame/${idx}`);
+          meta.thumbUrl = `/api/chat/attachments/${safeId}/thumb`;
+        }
+        if (Number(body.durationSec) > 0) meta.durationSec = Number(body.durationSec);
+        if (Number(body.width) > 0) meta.width = Number(body.width);
+        if (Number(body.height) > 0) meta.height = Number(body.height);
+        writeAttachmentMeta(safeId, meta);
+        return sendJson(res, 200, {
+          ok: true,
+          attachment: {
+            id: meta.id,
+            kind: meta.kind,
+            name: meta.name,
+            mimeType: meta.mimeType,
+            size: meta.size,
+            url: meta.url,
+            thumbUrl: meta.thumbUrl,
+            width: meta.width,
+            height: meta.height,
+            durationSec: meta.durationSec,
+            frameUrls: meta.frameUrls,
+            frameCount: meta.frameCount
+          }
+        });
+      }
+
+      if (req.method === 'GET' && /^\/api\/chat\/attachments\/(att-[a-f0-9]{12,24})(?:\/(thumb|frame\/\d+))?$/.test(pathname)) {
+        const m = /^\/api\/chat\/attachments\/(att-[a-f0-9]{12,24})(?:\/(thumb|frame\/(\d+)))?$/.exec(pathname);
+        const safeId = sanitizeChatAttachmentId(m?.[1]);
+        const meta = readAttachmentMeta(safeId);
+        if (!meta) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy tệp đính kèm.' });
+        const sub = m?.[2] || '';
+        let targetName = meta.fileName;
+        let outMime = meta.mimeType;
+        if (sub === 'thumb') {
+          targetName = `${safeId}-thumb.jpg`;
+          outMime = 'image/jpeg';
+        } else if (sub.startsWith('frame/')) {
+          const idx = Number(m?.[3]);
+          const fEntry = Array.isArray(meta.frameFiles) ? meta.frameFiles[idx] : null;
+          if (!fEntry?.fileName) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy khung hình.' });
+          targetName = path.basename(fEntry.fileName);
+          outMime = 'image/jpeg';
+        }
+        const resolvedFile = path.resolve(CHAT_ATTACHMENTS_DIR, String(targetName || ''));
+        if (!resolvedFile.startsWith(path.resolve(CHAT_ATTACHMENTS_DIR) + path.sep) || !fs.existsSync(resolvedFile)) {
+          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy file media.' });
+        }
+        return serveChatAttachmentFile(req, res, resolvedFile, outMime);
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/stop') {
@@ -7355,7 +7962,7 @@ async function handleRequest(req, res) {
           });
           config.activeModel = body.model;
           config.defaultModel = body.model;
-          if (body.syncLeadAi || (config.leadAi?.nodeId === config.nodeId && config.leadAi?.engine === 'local-ai')) {
+          if (body.syncLeadAi || config.leadAi?.nodeId === config.nodeId) {
             config.leadAi = { nodeId: config.nodeId, engine: 'local-ai', model: body.model };
           }
           saveConfig(config);
@@ -7378,7 +7985,7 @@ async function handleRequest(req, res) {
             ollama: data.ollama
           });
           activityMatrix.clearNodeRecentActivity(resolved.node.nodeId);
-          if (body.syncLeadAi || (config.leadAi?.nodeId === resolved.node.nodeId && config.leadAi?.engine === 'local-ai')) {
+          if (body.syncLeadAi || config.leadAi?.nodeId === resolved.node.nodeId) {
             config.leadAi = { nodeId: resolved.node.nodeId, engine: 'local-ai', model: body.model };
             saveConfig(config);
           }
@@ -7956,7 +8563,7 @@ async function handleRequest(req, res) {
       pathname === '/api/android/gemini-worker/status' ||
       pathname === '/api/android/gemini-worker/run'
     ) {
-      if (!isMobileOrLocalAuthorized(req)) {
+      if (!isMobileOrLocalAuthorized(req) && !isSwarmPeerAuthorized(req)) {
         return sendJson(res, 401, { ok: false, error: 'Vui lòng đăng nhập để sử dụng Tạo ảnh AI / Android Gemini Worker.' });
       }
 
@@ -7971,6 +8578,21 @@ async function handleRequest(req, res) {
         }
         const resolvedImg = path.resolve(GENERATED_IMAGES_DIR, rawName);
         if (!resolvedImg.startsWith(path.resolve(GENERATED_IMAGES_DIR) + path.sep) || !fs.existsSync(resolvedImg)) {
+          const hostProxy = String(req.headers['x-tunlink-chat-proxy'] || '') !== '1' ? getSwarmHostProxyTarget() : null;
+          if (hostProxy?.target) {
+            try {
+              const r = await peerFetch(hostProxy.target, pathname, { method: 'GET', headers: { 'x-tunlink-chat-proxy': '1' }, timeoutMs: 20000 });
+              if (r.ok) {
+                const buf = Buffer.from(await r.arrayBuffer());
+                res.writeHead(200, {
+                  'Content-Type': r.headers?.get?.('content-type') || 'image/png',
+                  'Content-Length': buf.length,
+                  'Cache-Control': 'private, max-age=86400'
+                });
+                return res.end(buf);
+              }
+            } catch {}
+          }
           return sendJson(res, 404, { ok: false, error: 'Không tìm thấy ảnh.' });
         }
         const ext = path.extname(rawName).toLowerCase();
@@ -8523,6 +9145,10 @@ async function handleRequest(req, res) {
               macAddress: kp?.macAddress || '',
               macAddresses: Array.isArray(kp?.macAddresses) ? kp.macAddresses : [],
               physicalHostId: kp?.physicalHostId || '',
+              activeModel: kp?.activeModel || '',
+              ollama: kp?.ollamaAvailable !== undefined ? { available: Boolean(kp.ollamaAvailable), models: [] } : undefined,
+              gpu: kp?.vramGb ? { name: 'GPU', vramGb: Number(kp.vramGb) } : undefined,
+              projects: Array.isArray(kp?.projects) ? kp.projects : [],
               routeType: 'hub-relay',
               canControl: false,
               allowsInboundControl: false
@@ -8539,6 +9165,28 @@ async function handleRequest(req, res) {
         const swarmHostNodeId = resolveSwarmHostNodeId(config, activeSwarmId, activeSwarmNodes);
         const hostPeerNode = swarmHostNodeId !== config.nodeId ? nodes.find((n) => n.nodeId === swarmHostNodeId) : null;
         const hostPeerCfg = swarmHostNodeId !== config.nodeId ? config.trustedPeers?.[swarmHostNodeId] : null;
+        const hostChatSummary = (swarmHostNodeId && swarmHostNodeId !== config.nodeId && hostPeerNode?.online)
+          ? await fetchHostSwarmSummaryCached({
+              hostNodeId: swarmHostNodeId,
+              hostName: hostPeerNode.nodeName || swarmHostNodeId,
+              target: findLinkedTarget(swarmHostNodeId, null)
+            })
+          : null;
+        const localProjectCatalog = [];
+        for (const n of activeSwarmNodes) {
+          for (const p of n.projects || []) {
+            localProjectCatalog.push({
+              workspaceKey: `${n.nodeId}:${p.id}`,
+              hostNodeId: n.nodeId,
+              nodeName: n.nodeName || n.nodeId,
+              platform: n.platform || 'win32',
+              online: Boolean(n.online),
+              projectId: p.id,
+              projectName: p.name || p.id,
+              projectPath: p.path || ''
+            });
+          }
+        }
         const viewerHint = resolveClientSlotHint({
           config,
           trustedNodes: rawNodes,
@@ -8610,8 +9258,13 @@ async function handleRequest(req, res) {
           worklogSummary: worklog.getSummary(),
           storage: getStorageStats(),
           sidebarModules: config.sidebarModules || null,
-          chatMessages: swarm.getChatHistory(25),
-          latestUpdates: swarm.getLatestUpdates(10),
+          chatMessages: Array.isArray(hostChatSummary?.messages) ? hostChatSummary.messages : swarm.getChatHistory(25),
+          latestUpdates: Array.isArray(hostChatSummary?.latestUpdates) ? hostChatSummary.latestUpdates : swarm.getLatestUpdates(10),
+          chatSource: hostChatSummary
+            ? { mode: 'host-proxy', hostNodeId: swarmHostNodeId, hostNodeName: hostPeerNode?.nodeName || swarmHostNodeId }
+            : (swarmHostNodeId !== config.nodeId
+                ? { mode: 'local-fallback', hostNodeId: swarmHostNodeId, hostNodeName: hostPeerNode?.nodeName || swarmHostNodeId, hostOffline: true }
+                : { mode: 'host-local', hostNodeId: config.nodeId, hostNodeName: config.nodeName }),
           contextConfig: {
             ollamaNumCtx: Number(config.ollamaNumCtx) || 0,
             chatContextMessages: Number(config.chatContextMessages) || 16,
@@ -8639,12 +9292,23 @@ async function handleRequest(req, res) {
             tailscaleUrl: localTailscale?.selfIp ? `http://${localTailscale.selfIp}:${config.httpPort}/chat` : ''
           },
           swarm: (() => {
+            if (hostChatSummary && Array.isArray(hostChatSummary.roster)) {
+              return {
+                activeSwarmId,
+                leadAi: hostChatSummary.leadAi || config.leadAi,
+                roster: hostChatSummary.roster,
+                projectCatalog: Array.isArray(hostChatSummary.projectCatalog) ? hostChatSummary.projectCatalog : localProjectCatalog,
+                jobs: Array.isArray(hostChatSummary.jobs) ? hostChatSummary.jobs : swarm.getJobs(20),
+                busMessages: Array.isArray(hostChatSummary.busMessages) ? hostChatSummary.busMessages : swarm.getBusMessages(30)
+              };
+            }
             const activeRoster = buildAiRoster(activeSwarmNodes);
             const syncedLeadAi = reconcileLeadAiWithRoster(activeRoster);
             return {
               activeSwarmId,
               leadAi: syncedLeadAi,
               roster: activeRoster,
+              projectCatalog: localProjectCatalog,
               jobs: swarm.getJobs(20),
               busMessages: swarm.getBusMessages(30)
             };
@@ -8664,7 +9328,11 @@ async function handleRequest(req, res) {
             crossdesk: localCrossDesk,
             tailscale: localTailscale
           }
-        }, allowPin ? buildPinCorsHeaders(req) : {});
+        }, {
+          ...(allowPin ? buildPinCorsHeaders(req) : {}),
+          'Cache-Control': 'no-store, no-cache, must-revalidate',
+          'CDN-Cache-Control': 'no-store'
+        });
       }
 
       // Force immediate LAN discovery + trusted peer sync
@@ -14755,7 +15423,7 @@ async function handleRequest(req, res) {
           });
           config.activeModel = body.model;
           config.defaultModel = body.model;
-          if (body.syncLeadAi || (config.leadAi?.nodeId === config.nodeId && config.leadAi?.engine === 'local-ai')) {
+          if (body.syncLeadAi || config.leadAi?.nodeId === config.nodeId) {
             config.leadAi = { nodeId: config.nodeId, engine: 'local-ai', model: body.model };
           }
           saveConfig(config);
@@ -14779,7 +15447,7 @@ async function handleRequest(req, res) {
           });
           activityMatrix.clearNodeRecentActivity(resolved.node.nodeId);
           activityMatrix.clearNodeRecentActivity(resolved.node.nodeId);
-          if (body.syncLeadAi || (config.leadAi?.nodeId === resolved.node.nodeId && config.leadAi?.engine === 'local-ai')) {
+          if (body.syncLeadAi || config.leadAi?.nodeId === resolved.node.nodeId) {
             config.leadAi = { nodeId: resolved.node.nodeId, engine: 'local-ai', model: body.model };
             saveConfig(config);
           }
@@ -16673,7 +17341,7 @@ async function handleRequest(req, res) {
 
       // Mesh-shared External API Chat Proxy (Trusted Peers & WebAuth can use Hub's External APIs without local GPU/RAM!)
       if (req.method === 'POST' && pathname === '/api/ai-pool/chat') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, 32 * 1024 * 1024);
         const callerName = auth.isLocal ? config.nodeName : (auth.peer?.nodeName || auth.peerNodeId || 'Peer');
         const callerId = auth.isLocal ? config.nodeId : (auth.peerNodeId || config.nodeId);
         const flowId = matrix.beginFlow({
@@ -16685,12 +17353,13 @@ async function handleRequest(req, res) {
           actionLabel: auth.isLocal ? 'Gọi External API' : `Nhận yêu cầu API từ ${callerName}`,
           engine: 'external-api',
           model: body.model || 'auto',
-          detail: (body.prompt || body.messages?.[body.messages.length - 1]?.content || '').slice(0, 90)
+          detail: extractTextFromMessageContent(body.prompt || body.messages?.[body.messages.length - 1]?.content || '').slice(0, 90)
         });
         try {
           const out = await aiPool.callExternalApi({
             messages: body.messages || [],
             prompt: body.prompt || '',
+            imageParts: Array.isArray(body.imageParts) ? body.imageParts : [],
             model: body.model || '',
             providerId: body.providerId || '',
             preferredProvider: body.preferredProvider || '',
@@ -16860,6 +17529,18 @@ async function handleRequest(req, res) {
           ensureControlAclConfig(config);
           syncNodeSlots(config, saveConfig);
           saveConfig(config);
+        }
+        return sendJson(res, 200, { ok: true });
+      }
+
+      // Immediate peer shutdown/offline notice so Host marks node offline without waiting for timeouts
+      if (req.method === 'POST' && pathname === '/api/peer/offline') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        if (!auth.isLocal && auth.peerNodeId) {
+          const reason = String(body.reason || 'peer-shutdown');
+          try { agentTunnel.disconnectPeer(auth.peerNodeId, reason); } catch {}
+          try { discovery.markPeerOffline(auth.peerNodeId, 'SHUTDOWN'); } catch {}
+          try { matrix.cancelFlowsForNode(auth.peerNodeId, reason); } catch {}
         }
         return sendJson(res, 200, { ok: true });
       }
@@ -17636,7 +18317,9 @@ async function handleRequest(req, res) {
           keepAlive: body.keepAlive ?? config.localAiConfig?.ollama?.keepAlive ?? ''
         });
         config.activeModel = body.model;
-        config.defaultModel = body.model;
+        if (body.persistDefault !== false) {
+          config.defaultModel = body.model;
+        }
         saveConfig(config);
         invalidateSystemProfileCache();
         activityMatrix.clearNodeRecentActivity(config.nodeId);
@@ -17663,7 +18346,7 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/engine-chat') {
-        const body = await readJsonBody(req).catch(() => ({}));
+        const body = await readJsonBody(req, 32 * 1024 * 1024).catch(() => ({}));
         const engine = String(body.engine || '').trim().toLowerCase();
         const model = String(body.model || 'auto').trim() || 'auto';
         const messages = Array.isArray(body.messages) && body.messages.length > 0
@@ -18508,7 +19191,7 @@ async function handleRequest(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/swarm/worker-run') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, 32 * 1024 * 1024);
         const localProf = await getLocalProfile();
         const availableClis = Object.values(localProf.agents || {}).filter((a) => a && a.available).map((a) => a.id);
         // Resolve projectPath strictly from locally registered config.projects (never accept arbitrary raw path over network)
@@ -18534,7 +19217,9 @@ async function handleRequest(req, res) {
           useGitWorktree: body.useGitWorktree !== false,
           harness: body.harness || null,
           verifyCommand: body.verifyCommand || '',
-          maxRepairRounds: body.maxRepairRounds ?? 2
+          maxRepairRounds: body.maxRepairRounds ?? 2,
+          images: Array.isArray(body.images) ? body.images : [],
+          imageParts: Array.isArray(body.imageParts) ? body.imageParts : []
         });
         return sendJson(res, 200, result);
       }
@@ -18581,7 +19266,7 @@ async function handleRequest(req, res) {
         let parsedBody = null;
         let rawBody;
         if (req.method === 'POST') {
-          parsedBody = await readJsonBody(req);
+          parsedBody = await readJsonBody(req, 32 * 1024 * 1024);
           rawBody = JSON.stringify(parsedBody);
         }
         const isInferencePost = req.method === 'POST' && /(?:chat\/completions|completions|\/api\/chat|\/api\/generate)/i.test(subPath);
@@ -19751,12 +20436,25 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   console.log('======================================================');
 });
 
+let serverShuttingDown = false;
 for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => {
+  process.on(sig, async () => {
+    if (serverShuttingDown) return;
+    serverShuttingDown = true;
+    const forceTimer = setTimeout(() => process.exit(0), 1000);
+    try {
+      await Promise.race([
+        notifyPeersShutdown(sig),
+        new Promise((r) => setTimeout(r, 750))
+      ]);
+    } catch {}
+    try { agentTunnel.stop(); } catch {}
+    try { discovery.stop(); } catch {}
     try { stopLocalVoiceWorker(); } catch {}
     try { stopPowerGuard(); } catch {}
     try { integrationHub.flush?.(); } catch {}
     try { tunnel.stop(); } catch {}
+    clearTimeout(forceTimer);
     process.exit(0);
   });
 }

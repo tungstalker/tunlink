@@ -701,8 +701,8 @@ export class MeshWatchdog {
         prev.deviceType = node.deviceType || (node.platform === 'android' ? 'mobile' : 'desktop');
         prev.lastCheckedAt = new Date().toISOString();
 
-        // Android Reverse-WS mobile agents: check connectivity, fallback LAN probe & auto OTA update if outdated!
-        if (node.viaTunnel || node.platform === 'android') {
+        // Reverse-WS agents (mobile or desktop behind NAT): check connectivity, fallback LAN probe & auto OTA update if outdated!
+        if (node.viaTunnel || node.routeType === 'agent-ws' || node.platform === 'android') {
           let isOnline = Boolean(node.online);
           const issues = [];
 

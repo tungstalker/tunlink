@@ -764,6 +764,7 @@ export function shouldEscalatePlanner({
   projectTree = [],
   projectPath = '',
   wantsLocalPrivacy = false,
+  explicitPin = false,
   leadAi = null,
   hasOnlineApi = false,
   hasCli = false
@@ -774,6 +775,9 @@ export function shouldEscalatePlanner({
   const curEngine = String(leadAi?.engine || 'local-ai').toLowerCase();
   if (curEngine !== 'local-ai' && curEngine !== 'strata') {
     return noEsc; // Already planned by online API / CLI
+  }
+  if (explicitPin && curEngine === 'local-ai') {
+    return noEsc; // User explicitly pinned a Local AI model/node
   }
   if (!hasOnlineApi && !hasCli) return noEsc;
 

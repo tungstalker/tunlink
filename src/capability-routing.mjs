@@ -10,10 +10,10 @@
 
 const TIER_ORDER = { thin: 0, cpu: 1, 'gpu-light': 2, 'gpu-heavy': 3 };
 
-const VISION_MODEL_RE = /(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|qwen2\.5-vl|qwen2-vl|llama3\.2-vision|gemma3|gemma-3)/i;
-const CODER_MODEL_RE = /(coder|codestral|devstral|starcoder|codellama|deepseek-coder|qwen2\.5-coder|qwen3-coder)/i;
-const REASON_MODEL_RE = /(r1|qwq|think|reason|deepseek-r1|qwen3|phi4|llama3\.3|qwen2\.5|gemma3|mistral|70b|72b|32b|27b|24b|14b)/i;
-const FAST_MODEL_RE = /(mini|flash|small|lite|1b|1\.5b|2b|3b|4b|7b|8b|9b)/i;
+const VISION_MODEL_RE = /(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|qwen2\.5-vl|qwen2-vl|llama3\.2-vision|gemma3|gemma-3|qwen4|qwen3\.5|mimo)/i;
+const CODER_MODEL_RE = /(coder|codestral|devstral|starcoder|codellama|deepseek-coder|qwen2\.5-coder|qwen3-coder|qwen4|35b)/i;
+const REASON_MODEL_RE = /(r1|qwq|think|reason|deepseek-r1|qwen4|qwen3|phi4|llama3\.3|qwen2\.5|gemma3|mistral|70b|72b|35b|32b|27b|24b|14b)/i;
+const FAST_MODEL_RE = /(mini|flash|small|lite|(^|[:\-_])(?:0\.5|1|1\.5|2|3|4|7|8|9)b\b)/i;
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -168,10 +168,15 @@ export function scoreNodeForCapabilityTask(cap, {
   let score = cap.tierRank * 12 + Math.min(14, cap.vramGb) + Math.min(8, cap.ramGb / 6);
   if (cap.hasLocalLlm) score += 10;
   if (cap.capabilities.includes('fast-chat')) score += 14;
-  // Keep the big GPU free for heavy work: light chat should land on a smaller node first.
+  // Keep the big GPU free for heavy work: light chat can land on a capable cpu/gpu-light node first,
+  // but do NOT push normal chat onto an underpowered 'thin' node (<6GB VRAM & <16GB RAM) running tiny <=3B models.
   if (heavyScore <= 20 && cap.tier === 'gpu-heavy') {
     score -= 45;
-    reasons.push('tác vụ nhẹ → ưu tiên máy phụ, để GPU cho việc nặng');
+    reasons.push('tác vụ nhẹ → ưu tiên máy phụ đủ tải, để GPU cho việc nặng');
+  }
+  if (cap.tier === 'thin' && cap.hasLocalLlm) {
+    score -= 30;
+    reasons.push('máy cấu hình mỏng → hạn chế nhận tác vụ từ GPU');
   }
 
   if (category === 'coding') {
@@ -213,7 +218,7 @@ export function scoreNodeForCapabilityTask(cap, {
   if (heavyScore >= 60 && cap.isLocalGPU) {
     score += 20;
     reasons.push('tác vụ nặng → GPU');
-  } else if (heavyScore <= 20 && cap.tier !== 'gpu-heavy') {
+  } else if (heavyScore <= 20 && cap.tier !== 'gpu-heavy' && cap.tier !== 'thin') {
     score += 6;
     reasons.push('tác vụ nhẹ → máy phụ');
   }
