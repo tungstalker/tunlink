@@ -24984,15 +24984,53 @@ const FLM_DEFAULT_PLAYBOOKS = [
   { platform: 'mistral', icon: '🌊', label: 'Mistral AI', url: 'https://console.mistral.ai/api-keys' },
   { platform: 'cohere', icon: '🧠', label: 'Cohere', url: 'https://dashboard.cohere.com/api-keys' }
 ];
-let flmPlaybooks = [...FLM_DEFAULT_PLAYBOOKS];
-let flmLastStatusData = null;
-let flmDragActive = false;
-let flmSuppressClickUntil = 0;
-let flmPollTimer = null;
-let flmSelectedNodeId = '';
-let flmUserPickedNode = false;
-let flmLastSyncedAccountNodeId = '';
-let flmLocalProbeStarted = false;
+// FIX(TDZ): app.js là một file rất dài, một số hàm/promise callback (ensureLocalMachineIdentityProbe,
+// syncFreeLlmApiSelectors, getFreeLlmApiTargetNodeId...) có thể chạy TRƯỚC dòng khai báo này.
+// `let`/`const` nằm trong Temporal Dead Zone => "Cannot access 'flmSelectedNodeId' before initialization".
+// Dùng `var` (hoisted, mặc định undefined/falsy) + helper hoisted để luôn an toàn.
+function getFlmDefaultPlaybooks() {
+  try {
+    return Array.isArray(FLM_DEFAULT_PLAYBOOKS) ? FLM_DEFAULT_PLAYBOOKS.slice() : [];
+  } catch {
+    return [];
+  }
+}
+var flmPlaybooks = getFlmDefaultPlaybooks();
+var flmLastStatusData = null;
+var flmDragActive = false;
+var flmSuppressClickUntil = 0;
+var flmPollTimer = null;
+var flmSelectedNodeId = '';
+var flmUserPickedNode = false;
+var flmLastSyncedAccountNodeId = '';
+var flmLocalProbeStarted = false;
+
+// FIX(TDZ-2): các state trên dùng `var` nên đã được hoisted lên đầu scope script —
+// đọc sớm chỉ nhận `undefined`, không bao giờ gây "Cannot access ... before initialization".
+// Mọi nơi khác NÊN đọc/ghi state qua các helper dưới đây để không phụ thuộc thứ tự khai báo
+// (app.js >25k dòng, nhiều hàm/promise callback có thể chạy trước dòng khai báo này).
+function flmGetSelectedNodeId() {
+  try {
+    return String(flmSelectedNodeId || '');
+  } catch {
+    return '';
+  }
+}
+
+function flmSetSelectedNodeId(next) {
+  try {
+    flmSelectedNodeId = String(next || '');
+  } catch {}
+  return flmGetSelectedNodeId();
+}
+
+function flmGetPlaybooks() {
+  try {
+    return Array.isArray(flmPlaybooks) ? flmPlaybooks.slice() : getFlmDefaultPlaybooks();
+  } catch {
+    return getFlmDefaultPlaybooks();
+  }
+}
 
 function getActualCurrentMachineNodeId() {
   const nodes = Array.isArray(meshData?.nodes) ? meshData.nodes : [];
@@ -25009,23 +25047,29 @@ function getActualCurrentMachineNodeId() {
 function ensureLocalMachineIdentityProbe() {
   if (localBrowserAgent?.nodeId || flmLocalProbeStarted || typeof probeLocalTunLinkAgent !== 'function') return;
   flmLocalProbeStarted = true;
-  probeLocalTunLinkAgent([48788]).then((agent) => {
-    if (!agent?.nodeId) return;
-    localBrowserAgent = agent;
-    if (!flmUserPickedNode) {
-      const focused = typeof getFocusedSlotNode === 'function' ? getFocusedSlotNode() : null;
-      flmSelectedNodeId = focused?.nodeId || agent.nodeId;
-    }
-    if (typeof syncFreeLlmApiSelectors === 'function') syncFreeLlmApiSelectors(meshData?.aiPool);
-    if (typeof renderWorkerAllocation === 'function') renderWorkerAllocation(meshData?.aiPool, true);
-    if (typeof loadFreeLlmApiStatus === 'function') loadFreeLlmApiStatus();
+  // FIX(TDZ-2): Promise.resolve + try/catch để callback không bao giờ ném lỗi ra ngoài,
+  // tránh unhandled rejection hiển thị dạng "Frontend Promise: Cannot access ... before initialization".
+  Promise.resolve(probeLocalTunLinkAgent([48788])).then((agent) => {
+    try {
+      if (!agent?.nodeId) return;
+      localBrowserAgent = agent;
+      if (!flmUserPickedNode) {
+        const focused = typeof getFocusedSlotNode === 'function' ? getFocusedSlotNode() : null;
+        flmSetSelectedNodeId(focused?.nodeId || agent.nodeId);
+      }
+      if (typeof syncFreeLlmApiSelectors === 'function') syncFreeLlmApiSelectors(meshData?.aiPool);
+      if (typeof renderWorkerAllocation === 'function') renderWorkerAllocation(meshData?.aiPool, true);
+      if (typeof loadFreeLlmApiStatus === 'function') loadFreeLlmApiStatus();
+    } catch {}
   }).catch(() => {});
 }
 
 function getFreeLlmApiTargetNodeId() {
   const focused = typeof getFocusedSlotNode === 'function' ? getFocusedSlotNode() : null;
-  const selVal = document.getElementById('ap-flm-node')?.value || '';
-  return flmSelectedNodeId || (selVal && selVal !== 'all' ? selVal : '') || focused?.nodeId || getActualCurrentMachineNodeId() || meshData?.selfNodeId || '';
+  const selEl = typeof document !== 'undefined' ? document.getElementById('ap-flm-node') : null;
+  const selVal = String(selEl?.value || '');
+  const picked = flmGetSelectedNodeId();
+  return picked || (selVal && selVal !== 'all' ? selVal : '') || focused?.nodeId || getActualCurrentMachineNodeId() || meshData?.selfNodeId || '';
 }
 
 function getFreeLlmApiTargetNodeName(nodeId = '') {
@@ -25037,7 +25081,7 @@ function getFreeLlmApiTargetNodeName(nodeId = '') {
 async function commitFreeLlmApiOrder(nextOrder) {
   const clean = Array.isArray(nextOrder) ? nextOrder.filter(Boolean) : [];
   if (!clean.length) return;
-  const bySlug = new Map(flmPlaybooks.map((pb) => [pb.platform, pb]));
+  const bySlug = new Map(flmGetPlaybooks().map((pb) => [pb.platform, pb]));
   const reordered = [];
   for (const slug of clean) {
     if (bySlug.has(slug)) {
