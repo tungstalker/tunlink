@@ -320,7 +320,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.20';
+let APP_VERSION = '5.24.21';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1316,6 +1316,45 @@ async function syncNasConfigToPeers(onlyNodeId = '') {
 }
 
 /**
+ * Push encrypted shared API providers (FreeLLMAPI, Strata, provider keys) to online trusted peers.
+ */
+async function syncProvidersToTrustedPeers({ providerId = '', onlyNodeId = '' } = {}) {
+  const nodes = await getLinkedNodes();
+  const syncedNodes = [];
+  const skippedNodes = [];
+  const failedNodes = [];
+
+  await Promise.all(
+    nodes.map(async (peerNode) => {
+      if (!peerNode?.nodeId || peerNode.nodeId === config.nodeId || peerNode.isSelf) return;
+      if (onlyNodeId && peerNode.nodeId !== onlyNodeId) return;
+      if (!peerNode.online || peerNode.deviceType === 'browser') return;
+      const peerCfg = config.trustedPeers?.[peerNode.nodeId];
+      if (!peerCfg?.token) {
+        skippedNodes.push(peerNode.nodeId);
+        return;
+      }
+      const resolved = { isSelf: false, node: peerNode, peer: peerCfg, baseUrl: getPeerBaseUrl(peerNode, peerCfg) };
+      try {
+        const payload = aiPool.exportSwarmProvidersSyncPayload(peerCfg.token, { providerId });
+        if (!payload.count) return;
+        const res = await peerFetch(resolved, '/api/peer-ai/providers/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(10000)
+        });
+        if (res.ok) syncedNodes.push(peerNode.nodeName || peerNode.nodeId);
+        else failedNodes.push(peerNode.nodeName || peerNode.nodeId);
+      } catch {
+        failedNodes.push(peerNode.nodeName || peerNode.nodeId);
+      }
+    })
+  );
+  return { ok: true, syncedNodes, skippedNodes, failedNodes };
+}
+
+/**
  * Push AES-256-GCM encrypted account credentials (Gmail / App Password / API Key / 2FA) to online trusted peers.
  */
 async function syncAccountsToTrustedPeers({ accountId = '', onlyNodeId = '' } = {}) {
@@ -1339,6 +1378,45 @@ async function syncAccountsToTrustedPeers({ accountId = '', onlyNodeId = '' } = 
         const payload = aiPool.exportSwarmAccountsSyncPayload(peerCfg.token, { accountId });
         if (!payload.count) return;
         const res = await peerFetch(resolved, '/api/peer-ai/accounts/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(10000)
+        });
+        if (res.ok) syncedNodes.push(peerNode.nodeName || peerNode.nodeId);
+        else failedNodes.push(peerNode.nodeName || peerNode.nodeId);
+      } catch {
+        failedNodes.push(peerNode.nodeName || peerNode.nodeId);
+      }
+    })
+  );
+  return { ok: true, syncedNodes, skippedNodes, failedNodes };
+}
+
+/**
+ * Push encrypted shared API providers (FreeLLMAPI, Strata, provider keys) to online trusted peers.
+ */
+async function syncProvidersToTrustedPeers({ providerId = '', onlyNodeId = '' } = {}) {
+  const nodes = await getLinkedNodes();
+  const syncedNodes = [];
+  const skippedNodes = [];
+  const failedNodes = [];
+
+  await Promise.all(
+    nodes.map(async (peerNode) => {
+      if (!peerNode?.nodeId || peerNode.nodeId === config.nodeId || peerNode.isSelf) return;
+      if (onlyNodeId && peerNode.nodeId !== onlyNodeId) return;
+      if (!peerNode.online || peerNode.deviceType === 'browser') return;
+      const peerCfg = config.trustedPeers?.[peerNode.nodeId];
+      if (!peerCfg?.token) {
+        skippedNodes.push(peerNode.nodeId);
+        return;
+      }
+      const resolved = { isSelf: false, node: peerNode, peer: peerCfg, baseUrl: getPeerBaseUrl(peerNode, peerCfg) };
+      try {
+        const payload = aiPool.exportSwarmProvidersSyncPayload(peerCfg.token, { providerId });
+        if (!payload.count) return;
+        const res = await peerFetch(resolved, '/api/peer-ai/providers/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -1823,6 +1901,7 @@ const freeLlmApi = new FreeLlmApiManager({
   authAssist,
   readAccountOtpInternal,
   getConfig: () => config,
+  onProvidersUpdated: () => { syncProvidersToTrustedPeers().catch(() => {}); },
   callLocalAiFn: async (prompt) => {
     try {
       const base = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
@@ -8945,6 +9024,7 @@ async function handleRequest(req, res) {
       '/api/ai-pool',
       '/api/ai-pool/providers',
       '/api/ai-pool/providers/bulk',
+      '/api/ai-pool/providers/sync-devices',
       '/api/ai-pool/web-channels',
       '/api/ai-pool/accounts',
       '/api/ai-pool/rotation',
@@ -9734,6 +9814,9 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         try {
           const item = aiPool.upsertApiProvider(body);
+          if (item?.shareWithMesh !== false) {
+            syncProvidersToTrustedPeers({ providerId: item.id }).catch(() => {});
+          }
           return sendJson(res, 200, { ok: true, provider: item, aiPool: aiPool.getPublicState() });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
@@ -9743,9 +9826,24 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         try {
           const out = aiPool.upsertManyApiTokens(body);
+          if (body?.shareWithMesh !== false) {
+            syncProvidersToTrustedPeers().catch(() => {});
+          }
           return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-pool/providers/sync-devices') {
+        try {
+          const body = await readJsonBody(req).catch(() => ({}));
+          const syncOut = await syncProvidersToTrustedPeers({
+            providerId: body?.providerId || '',
+            onlyNodeId: body?.targetNodeId || ''
+          });
+          return sendJson(res, 200, { ...syncOut, aiPool: aiPool.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi đồng bộ API.' });
         }
       }
       if (req.method === 'POST' && pathname === '/api/ai-pool/web-channels') {
@@ -9835,6 +9933,15 @@ async function handleRequest(req, res) {
           return sendJson(res, 200, { ok: true, account, aiPool: aiPool.getPublicState() });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/accounts/') && pathname.endsWith('/clear-error')) {
+        const id = decodeURIComponent(pathname.slice('/api/ai-pool/accounts/'.length, -'/clear-error'.length));
+        try {
+          const pub = aiPool.clearAccountError(id);
+          return sendJson(res, 200, { ok: true, aiPool: pub });
+        } catch (err) {
+          return sendJson(res, 404, { ok: false, error: err?.message || 'Không tìm thấy tài khoản.' });
         }
       }
       if (req.method === 'DELETE' && pathname.startsWith('/api/ai-pool/accounts/')) {
@@ -10050,7 +10157,7 @@ async function handleRequest(req, res) {
       if (pathname.startsWith('/api/mesh/freellmapi/')) {
         try {
           const sub = pathname.slice('/api/mesh/freellmapi/'.length);
-          const body0 = req.method === 'GET' ? {} : await readJsonBody(req).catch(() => ({}));
+          let body0 = req.method === 'GET' ? {} : await readJsonBody(req).catch(() => ({}));
           const isDesktopNode = (n) => n && !isAndroidNode(n) && String(n.platform || '').toLowerCase() !== 'browser';
           const dispatchToNode = async (nodeId, subPath, method, payload) => {
             const resolved = findLinkedTarget(nodeId, null);
@@ -10103,6 +10210,20 @@ async function handleRequest(req, res) {
 
           if (req.method === 'POST' && (sub === 'install' || sub === 'control' || sub === 'provision' || sub === 'provision/action')) {
             const targetId = String(body0?.targetNodeId || config.nodeId).trim();
+            if (sub === 'provision' && !body0?.email) {
+              const pinned = body0?.accountId
+                ? aiPool.getAccountCredentialsForTrustedUse(body0.accountId)
+                : aiPool.getAssignedAccountForNode(targetId);
+              if (pinned?.accountEmail) {
+                body0 = {
+                  ...body0,
+                  accountId: body0?.accountId || pinned.id || '',
+                  email: pinned.accountEmail,
+                  password: body0?.password || pinned.password || '',
+                  appPassword: body0?.appPassword || pinned.gmailAppPassword || ''
+                };
+              }
+            }
             if (targetId === 'all' && (sub === 'install' || sub === 'control')) {
               const desktopNodes = getLinkedNodes().filter((n) => n.online && isDesktopNode(n));
               const results = await Promise.all(
@@ -19346,6 +19467,14 @@ async function handleRequest(req, res) {
         const peerRec = config.trustedPeers?.[auth.peerNodeId];
         const candidateToken = peerRec?.token || config.pairPassword || '';
         const imported = aiPool.importSwarmAccountsSyncPayload(candidateToken, body);
+        return sendJson(res, 200, imported);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/providers/sync') {
+        const body = await readJsonBody(req);
+        const peerRec = config.trustedPeers?.[auth.peerNodeId];
+        const candidateToken = peerRec?.token || config.pairPassword || '';
+        const imported = aiPool.importSwarmProvidersSyncPayload(candidateToken, body);
         return sendJson(res, 200, imported);
       }
 

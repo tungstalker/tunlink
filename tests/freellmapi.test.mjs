@@ -10,12 +10,20 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
+const TEST_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-flm-aipool-'));
+process.env.TUNLINK_DATA_DIR = TEST_DATA_DIR;
+
+const { AiPoolManager, computeNodeAccountHealth } = await import('../src/ai-pool.mjs');
 const {
   FreeLlmApiManager,
   extractProviderKeysFromText,
   mapAiPoolProviderToFreeLlmApi
 } = await import('../src/freellmapi.mjs');
 const { isAllowedGatewayApiPath, isAllowedPortalSlotApiPath } = await import('../src/slots.mjs');
+
+test.after(() => {
+  try { fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true }); } catch {}
+});
 
 test('extractProviderKeysFromText extracts and deduplicates known provider API keys', () => {
   const fakeGoogle = 'AIza' + 'SyD4xExampleKey'.padEnd(39, '0');
@@ -57,7 +65,90 @@ test('mapAiPoolProviderToFreeLlmApi maps TunLink providers to FreeLLMAPI platfor
   assert.equal(mapAiPoolProviderToFreeLlmApi('unknown-xyz'), '');
 });
 
-test('FreeLlmApiManager provisions admin, unified key, syncs Kho API keys, and registers freellmapi provider', async () => {
+test('AiPoolManager defaults to sticky 1 Gmail per machine without timed rotation and pins rotation plan', () => {
+  const pool = new AiPoolManager();
+  assert.equal(pool.getPublicState().workerPolicy.stickyOneGmailPerMachine, true);
+  assert.equal(pool.getPublicState().workerPolicy.rotateIntervalHours, 0);
+
+  pool.upsertCliAccount({ engine: 'all', accountEmail: 'sticky.m1@gmail.com' });
+  pool.upsertCliAccount({ engine: 'all', accountEmail: 'sticky.m2@gmail.com' });
+  pool.upsertCliAccount({ engine: 'all', accountEmail: 'sticky.m3@gmail.com' });
+
+  const nodes = [
+    { nodeId: 'node-a', nodeName: 'PC-A', platform: 'linux', deviceType: 'desktop', online: true, agents: { gemini: { id: 'gemini', available: true }, agy: { id: 'agy', available: true } } },
+    { nodeId: 'node-b', nodeName: 'PC-B', platform: 'win32', deviceType: 'desktop', online: true, agents: { gemini: { id: 'gemini', available: true }, claude: { id: 'claude', available: true } } }
+  ];
+
+  const t0 = Date.parse('2026-12-16T00:00:00.000Z');
+  const first = pool.reconcileWorkerLeases(nodes, { nowMs: t0 });
+  const a1 = first.assignments.find((x) => x.nodeId === 'node-a');
+  const b1 = first.assignments.find((x) => x.nodeId === 'node-b');
+  assert.ok(a1.accountId && b1.accountId);
+  assert.notEqual(a1.accountId, b1.accountId);
+  assert.equal(a1.rotateAt, null, 'Sticky 1-Gmail mode must not schedule timed rotation');
+
+  // Even 48h later, reconcileWorkerLeases must NOT rotate Gmails
+  const t48h = t0 + 48 * 3600 * 1000;
+  const later = pool.reconcileWorkerLeases(nodes, { nowMs: t48h });
+  assert.equal(later.changed, false);
+  assert.equal(later.assignments.find((x) => x.nodeId === 'node-a').accountId, a1.accountId);
+
+  const plan = pool.buildCliRotationPlan({
+    requestedEngine: 'auto-rotate',
+    availableClis: ['gemini', 'agy'],
+    nodeId: 'node-a',
+    instruction: 'Kiểm tra code'
+  });
+  assert.ok(plan.length > 0);
+  assert.ok(plan.every((step) => step.accountId === a1.accountId), 'Machine plan must stay pinned strictly to its 1 Gmail');
+});
+
+test('computeNodeAccountHealth flags missing Gmail, account errors, missing App Pass, and missing API token', () => {
+  const noGmail = computeNodeAccountHealth({ nodeId: 'n1', accountId: '' }, null, []);
+  assert.equal(noGmail.status, 'error');
+  assert.ok(noGmail.issues.some((i) => i.code === 'no_gmail' && i.fixAction === 'assign_gmail'));
+  assert.ok(noGmail.issues.some((i) => i.code === 'missing_api_token' && i.fixAction === 'provision_api'));
+
+  const withErr = computeNodeAccountHealth(
+    { nodeId: 'n1', accountId: 'acc-1' },
+    { id: 'acc-1', enabled: true, stats: { lastError: 'Quota exceeded' } },
+    [{ id: 'p1', enabled: true, shareWithMesh: true, apiKeyEnc: 'enc:v1:abc' }]
+  );
+  assert.equal(withErr.status, 'error');
+  assert.ok(withErr.issues.some((i) => i.code === 'account_error' && i.fixAction === 'fix_account_or_api'));
+  assert.ok(withErr.issues.some((i) => i.code === 'missing_app_pass' && i.fixAction === 'setup_app_pass'));
+  assert.ok(!withErr.issues.some((i) => i.code === 'missing_api_token'));
+});
+
+test('exportSwarmProvidersSyncPayload & importSwarmProvidersSyncPayload sync shared APIs with peer token', () => {
+  const srcPool = new AiPoolManager();
+  srcPool.upsertApiProvider({
+    id: 'prov-flm-sync-test',
+    provider: 'freellmapi',
+    name: 'FreeLLMAPI Shared',
+    baseUrl: 'http://192.168.1.99:3001/v1',
+    model: 'auto',
+    apiKey: 'flm-' + 'sharedkey'.padEnd(24, '0'),
+    shareWithMesh: true
+  });
+
+  const peerToken = 'pair-token-xyz-123';
+  const payload = srcPool.exportSwarmProvidersSyncPayload(peerToken);
+  assert.ok(payload.count >= 1);
+
+  assert.throws(() => srcPool.importSwarmProvidersSyncPayload('wrong-token', payload));
+
+  const dstDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-flm-sync-dst-'));
+  try {
+    const imported = srcPool.importSwarmProvidersSyncPayload(peerToken, payload);
+    assert.equal(imported.ok, true);
+    assert.ok(imported.providers.some((p) => p.id === 'prov-flm-sync-test'));
+  } finally {
+    fs.rmSync(dstDir, { recursive: true, force: true });
+  }
+});
+
+test('FreeLlmApiManager provisions admin, unified key, syncs Kho API keys, and resolves pinned Gmail automatically', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-flm-test-'));
   const postedKeys = [];
   let setupCalled = false;
@@ -116,8 +207,12 @@ test('FreeLlmApiManager provisions admin, unified key, syncs Kho API keys, and r
 
   try {
     const upsertedProviders = [];
+    let syncCallbackCount = 0;
     const mockAiPool = {
       upsertApiProvider(p) { upsertedProviders.push(p); return p; },
+      getAssignedAccountForNode() {
+        return { id: 'acc-pinned', accountEmail: 'pinned.worker@gmail.com', password: 'secret-pass-123', gmailAppPassword: '' };
+      },
       getDecryptedApiProvidersForSync() {
         return [
           { id: 'p1', provider: 'gemini', name: 'My Gemini', apiKey: 'AIza' + 'SyTestKey'.padEnd(36, '0') },
@@ -131,7 +226,8 @@ test('FreeLlmApiManager provisions admin, unified key, syncs Kho API keys, and r
       installDir: path.join(tmpDir, 'freellmapi-src'),
       getPrimaryLanIp: () => '192.168.1.50',
       aiPool: mockAiPool,
-      getConfig: () => ({ nodeId: 'node-test-1', nodeName: 'Test PC' })
+      getConfig: () => ({ nodeId: 'node-test-1', nodeName: 'Test PC' }),
+      onProvidersUpdated: () => { syncCallbackCount += 1; }
     });
     mgr.vault.port = port;
     mgr._saveVault();
@@ -145,11 +241,17 @@ test('FreeLlmApiManager provisions admin, unified key, syncs Kho API keys, and r
     assert.equal(upsertedProviders[0].provider, 'freellmapi');
     assert.equal(upsertedProviders[0].baseUrl, `http://192.168.1.50:${port}/v1`);
     assert.equal(upsertedProviders[0].model, 'auto');
+    assert.ok(syncCallbackCount >= 1);
 
     const syncOut = await mgr.syncExistingAiPoolKeys(authOut.token);
     assert.equal(syncOut.syncedCount, 2);
     assert.deepEqual(syncOut.platforms, ['google', 'groq']);
     assert.equal(postedKeys.length, 2);
+
+    // Calling startAutoProvision with NO email resolves pinned Gmail automatically
+    const provOut = await mgr.startAutoProvision({ autoInstall: false });
+    assert.equal(provOut.ok, true);
+    assert.equal(provOut.provisionJob.email, 'pinned.worker@gmail.com');
 
     const status = await mgr.getStatus();
     assert.equal(status.running, true);
@@ -161,7 +263,7 @@ test('FreeLlmApiManager provisions admin, unified key, syncs Kho API keys, and r
   }
 });
 
-test('slots.mjs and server.mjs expose /api/freellmapi/* and /api/mesh/freellmapi/* routes', () => {
+test('slots.mjs and server.mjs expose /api/freellmapi/*, /api/mesh/freellmapi/*, and provider sync routes', () => {
   assert.equal(isAllowedGatewayApiPath('/api/freellmapi/status'), true);
   assert.equal(isAllowedPortalSlotApiPath('/api/mesh/freellmapi/status'), true);
   assert.equal(isAllowedPortalSlotApiPath('/api/freellmapi/status'), true);
@@ -169,17 +271,24 @@ test('slots.mjs and server.mjs expose /api/freellmapi/* and /api/mesh/freellmapi
   const serverMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
   assert.match(serverMjs, /\/api\/mesh\/freellmapi\//);
   assert.match(serverMjs, /\/api\/freellmapi\//);
+  assert.match(serverMjs, /\/api\/peer-ai\/providers\/sync/);
+  assert.match(serverMjs, /\/api\/ai-pool\/providers\/sync-devices/);
   assert.match(serverMjs, /new FreeLlmApiManager\(/);
 });
 
-test('tab-aipool includes FreeLLMAPI 1-click card, defaults to pool subview, and keeps all legacy IDs', () => {
+test('tab-aipool unifies Gmail pool, removes duplicate email inputs, and fixes manual API button', () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
   const extApiJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'ext-api.js'), 'utf8');
 
   assert.match(html, /id="aipool-freellmapi-card"/);
   assert.match(html, /id="btn-ap-flm-install"/);
   assert.match(html, /id="btn-ap-flm-provision"/);
-  assert.match(html, /id="ap-flm-email"/);
+  assert.match(html, /id="ap-flm-pinned-gmail"/);
+  assert.doesNotMatch(html, /id="ap-flm-email"/);
+  assert.match(html, /id="btn-ap-open-manual-form"/);
+  assert.match(html, /id="btn-ap-sync-providers-mesh"/);
+  assert.match(html, /id="ap-wp-sticky-gmail"/);
+  assert.match(html, /id="aipool-provider-form"[^>]*novalidate/);
   assert.match(html, /id="ap-provider-form-details"/);
   assert.match(html, /id="ap-webai-form-details"/);
   assert.match(html, /id="ap-rotation-details"/);

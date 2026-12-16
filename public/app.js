@@ -9601,8 +9601,10 @@ function renderWorkerAllocation(pool, force = false) {
     if (el && (force || document.activeElement !== el)) el.value = String(val);
   };
 
+  const stickyGmail = wp.stickyOneGmailPerMachine !== false;
   setCheck('ap-wp-auto-gmail', wp.autoAssignGmail !== false);
-  setCheck('ap-wp-exclusive-cli', wp.enforceExclusiveCliPerNode !== false);
+  setCheck('ap-wp-sticky-gmail', stickyGmail);
+  setCheck('ap-wp-exclusive-cli', Boolean(wp.enforceExclusiveCliPerNode));
   setCheck('ap-wp-auto-model', wp.autoRotateCliModels !== false);
   const rotateHrs = Number(wp.rotateIntervalHours) || 6;
   const rotSel = document.getElementById('ap-wp-rotate-hours');
@@ -9614,6 +9616,7 @@ function renderWorkerAllocation(pool, force = false) {
       rotSel.appendChild(opt);
     }
     rotSel.value = String(rotateHrs);
+    rotSel.disabled = stickyGmail;
   }
   setVal('ap-wp-model-mode', wp.cliModelMode || 'auto_smart');
 
@@ -9659,7 +9662,9 @@ function renderWorkerAllocation(pool, force = false) {
   const summaryPill = document.getElementById('ap-worker-summary-pill');
   if (summaryPill) {
     const onlineCount = mergedWorkers.filter((w) => w.online).length;
-    summaryPill.textContent = `${mergedWorkers.length} máy (${onlineCount} online) • Xoay Gmail ${rotateHrs}g`;
+    summaryPill.textContent = stickyGmail
+      ? `${mergedWorkers.length} máy (${onlineCount} online) • 🛡️ 1 Gmail cố định / máy`
+      : `${mergedWorkers.length} máy (${onlineCount} online) • Xoay Gmail ${rotateHrs}g`;
     summaryPill.className = `pill ${onlineCount > 0 ? 'pill-ok' : 'pill-idle'}`;
   }
 
@@ -9701,6 +9706,22 @@ function renderWorkerAllocation(pool, force = false) {
         const apiOptionsHtml = `<option value="">🌐 Tự động toàn kho API</option>` + [...groupMap.entries()].map(([prov, text]) =>
           `<option value="${escapeHtml(prov)}" ${w.preferredApiProvider === prov ? 'selected' : ''}>${escapeHtml(text)}</option>`
         ).join('');
+
+        const healthIssues = Array.isArray(w.accountHealth?.issues) ? w.accountHealth.issues : [];
+        const issueHtml = healthIssues.length > 0
+          ? `<div class="ap-worker-issue-box ${w.accountHealth?.status === 'error' ? 'is-error' : 'is-warn'}">
+              ${healthIssues.map((iss) => `<div>⚠️ ${escapeHtml(iss.message)}</div>`).join('')}
+              <div class="ap-worker-issue-actions">
+                ${w.accountId
+                  ? `<button type="button" class="btn btn-xs btn-primary" data-action="fix-worker-flm" data-node-id="${escapeHtml(w.nodeId)}" data-account-id="${escapeHtml(w.accountId)}">🚀 1-Click Cấp Token</button>`
+                  : `<button type="button" class="btn btn-xs btn-primary" data-action="fix-worker-assign-gmail" data-node-id="${escapeHtml(w.nodeId)}">📧 Gán Gmail ngay</button>`}
+                <button type="button" class="btn btn-xs btn-secondary" data-action="fix-worker-manual-api" data-node-id="${escapeHtml(w.nodeId)}">➕ Nạp API Key</button>
+                ${w.accountId ? `<button type="button" class="btn btn-xs btn-ghost" data-action="fix-worker-app-pass" data-account-id="${escapeHtml(w.accountId)}">🗝️ App Pass OTP</button>` : ''}
+                ${w.accountId ? `<button type="button" class="btn btn-xs btn-ghost" data-action="fix-worker-test-conn" data-account-id="${escapeHtml(w.accountId)}" data-email="${escapeHtml(emailDisplay)}">🧪 Test</button>` : ''}
+                ${w.accountId && healthIssues.some((i) => i.code === 'account_error') ? `<button type="button" class="btn btn-xs btn-ghost" data-action="fix-worker-clear-err" data-account-id="${escapeHtml(w.accountId)}">♻️ Xóa lỗi</button>` : ''}
+              </div>
+            </div>`
+          : '';
 
         return `
           <div class="ap-worker-card ${w.online ? '' : 'is-offline'}" data-node-id="${escapeHtml(w.nodeId)}" data-node-name="${escapeHtml(w.nodeName)}">
@@ -9752,6 +9773,7 @@ function renderWorkerAllocation(pool, force = false) {
                   ${apiOptionsHtml}
                 </select>
               </div>
+              ${issueHtml}
             </div>
           </div>`;
       }).join('');
@@ -9855,6 +9877,13 @@ function renderAiPool(force = false) {
   if (prefApiEl && document.activeElement !== prefApiEl) prefApiEl.checked = Boolean(rot.preferExternalApiOverLocal);
   const webRotEl = document.getElementById('ap-rot-web-ai');
   if (webRotEl && document.activeElement !== webRotEl) webRotEl.checked = rot.rotateWithWebAi !== false;
+
+  const activeRouteMode = rot.preferExternalApiOverLocal
+    ? 'cloud_first'
+    : (rot.autoEscalateLocalToApi === false ? 'local_first' : 'balanced');
+  document.querySelectorAll('.ap-route-mode-btn').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.getAttribute('data-ap-route-mode') === activeRouteMode);
+  });
 
   const webPill = document.getElementById('aipool-webai-pill');
   if (webPill) {
@@ -10154,40 +10183,161 @@ document.getElementById('btn-risk-keep')?.addEventListener('click', () => {
   document.getElementById('risk-warning-modal')?.classList.add('hidden');
 });
 
+function openManualApiFormForNode(nodeId = '', providerType = '') {
+  if (window.TunLinkExtApi && typeof window.TunLinkExtApi.setSubview === 'function') {
+    window.TunLinkExtApi.setSubview('pool');
+  }
+  const details = document.getElementById('ap-provider-form-details');
+  if (details) details.open = true;
+  if (providerType) {
+    const sel = document.getElementById('ap-provider-type');
+    if (sel) {
+      sel.value = providerType;
+      syncProviderPresetFields();
+    }
+  }
+  if (nodeId) {
+    const nodeSel = document.getElementById('ap-provider-node');
+    if (nodeSel) nodeSel.value = nodeId;
+  }
+  const form = document.getElementById('aipool-provider-form');
+  form?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  setTimeout(() => document.getElementById('ap-provider-key')?.focus(), 80);
+}
+window.openManualApiFormForNode = openManualApiFormForNode;
+
+document.getElementById('btn-ap-open-manual-form')?.addEventListener('click', () => {
+  const details = document.getElementById('ap-provider-form-details');
+  if (!details) return;
+  if (!details.open) {
+    openManualApiFormForNode('');
+  } else {
+    details.open = false;
+  }
+});
+
+document.getElementById('btn-ap-sync-providers-mesh')?.addEventListener('click', async () => {
+  try {
+    const res = await fetch('/api/ai-pool/providers/sync-devices', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${d.error || 'Lỗi đồng bộ API cả cụm'}`);
+    const n = Array.isArray(d.syncedNodes) ? d.syncedNodes.length : 0;
+    showToast(n > 0 ? `🔁 Đã đồng bộ Kho API tới ${n} máy đang online!` : 'ℹ️ Hiện chưa có máy peer nào khác đang online.');
+  } catch (err) {
+    showToast(`❌ Lỗi đồng bộ API: ${err.message}`);
+  }
+});
+
+document.querySelectorAll('.ap-route-mode-btn')?.forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const mode = btn.getAttribute('data-ap-route-mode') || 'balanced';
+    const patch = mode === 'cloud_first'
+      ? { preferExternalApiOverLocal: true, autoEscalateLocalToApi: true, fallbackToExternalApi: true }
+      : (mode === 'local_first'
+        ? { preferExternalApiOverLocal: false, autoEscalateLocalToApi: false, fallbackToExternalApi: true }
+        : { preferExternalApiOverLocal: false, autoEscalateLocalToApi: true, fallbackToExternalApi: true });
+    try {
+      const res = await fetch('/api/ai-pool/rotation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return showToast(`❌ ${data.error || 'Không đổi được chế độ ưu tiên'}`);
+      if (data.aiPool && meshData) {
+        meshData.aiPool = data.aiPool;
+        renderAiPool(true);
+      }
+      showToast(`✅ Đã chuyển sang chế độ: ${btn.textContent.trim()}`);
+    } catch (err) {
+      showToast(`❌ Lỗi: ${err.message}`);
+    }
+  });
+});
+
 document.getElementById('aipool-provider-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
+  const provider = document.getElementById('ap-provider-type')?.value || 'openai';
+  const def = AP_PROVIDER_DEFAULTS[provider] || AP_PROVIDER_DEFAULTS.custom;
+  const baseEl = document.getElementById('ap-provider-baseurl');
+  const modEl = document.getElementById('ap-provider-model');
+  const keyEl = document.getElementById('ap-provider-key');
+  const nameEl = document.getElementById('ap-provider-name');
+  const msgEl = document.getElementById('ap-provider-form-msg');
+  const saveBtn = document.getElementById('ap-provider-save');
+
+  if (baseEl && !baseEl.value.trim() && def.baseUrl) baseEl.value = def.baseUrl;
+  if (modEl && !modEl.value.trim() && def.model) modEl.value = def.model;
+
+  const baseUrl = baseEl?.value.trim() || '';
+  const model = modEl?.value.trim() || '';
+  const apiKey = keyEl?.value.trim() || '';
+  const name = nameEl?.value.trim() || '';
+
+  const showFormErr = (txt) => {
+    if (msgEl) {
+      msgEl.textContent = `⚠️ ${txt}`;
+      msgEl.classList.remove('hidden');
+    }
+    showToast(`⚠️ ${txt}`);
+  };
+
+  if (!baseUrl) { baseEl?.focus(); return showFormErr('Vui lòng nhập Base URL của API.'); }
+  if (!model) { modEl?.focus(); return showFormErr('Vui lòng nhập tên Model mặc định.'); }
+  if (!apiKey && provider !== 'custom' && provider !== 'freellmapi') {
+    keyEl?.focus();
+    return showFormErr('Vui lòng dán API Key / Access Token trước khi lưu.');
+  }
+
   const body = {
-    provider: document.getElementById('ap-provider-type').value,
-    name: document.getElementById('ap-provider-name').value.trim(),
-    model: document.getElementById('ap-provider-model').value.trim(),
-    baseUrl: document.getElementById('ap-provider-baseurl').value.trim(),
-    apiKey: document.getElementById('ap-provider-key').value.trim(),
-    priority: Number(document.getElementById('ap-provider-priority').value) || 10,
-    shareWithMesh: document.getElementById('ap-provider-share').checked,
+    provider,
+    name,
+    model,
+    baseUrl,
+    apiKey,
+    priority: Number(document.getElementById('ap-provider-priority')?.value) || 10,
+    shareWithMesh: document.getElementById('ap-provider-share')?.checked !== false,
     assignedNodeId: document.getElementById('ap-provider-node')?.value || ''
   };
-  const res = await fetch('/api/ai-pool/providers', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu API'}`);
-  document.getElementById('ap-provider-key').value = '';
-  document.getElementById('ap-provider-name').value = '';
-  if (data.aiPool && meshData) {
-    meshData.aiPool = data.aiPool;
-    renderAiPool(true);
-  }
-  showToast(`✅ Đã lưu API "${data.provider?.name}" (${data.provider?.risk?.badge || 'OK'})!`);
-  fetchMesh();
-  if (data.provider?.risk && data.provider.risk.level !== 'low') {
-    openRiskWarningModal({
-      kind: 'provider',
-      id: data.provider.id,
-      name: data.provider.name,
-      risk: data.provider.risk
+
+  try {
+    if (saveBtn) saveBtn.disabled = true;
+    if (msgEl) { msgEl.textContent = '⏳ Đang mã hóa & lưu vào Kho API...'; msgEl.classList.remove('hidden'); }
+    const res = await fetch('/api/ai-pool/providers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
     });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showFormErr(data.error || 'Lỗi lưu API');
+    if (keyEl) keyEl.value = '';
+    if (nameEl) nameEl.value = '';
+    if (msgEl) {
+      msgEl.textContent = `✅ Đã lưu "${data.provider?.name}" vào Kho API${body.shareWithMesh ? ' & đồng bộ sang các máy khác!' : '!'}`;
+      msgEl.classList.remove('hidden');
+    }
+    if (data.aiPool && meshData) {
+      meshData.aiPool = data.aiPool;
+      renderAiPool(true);
+    }
+    showToast(`✅ Đã lưu API "${data.provider?.name}" (${data.provider?.risk?.badge || 'OK'})!`);
+    fetchMesh();
+    if (data.provider?.risk && data.provider.risk.level !== 'low') {
+      openRiskWarningModal({
+        kind: 'provider',
+        id: data.provider.id,
+        name: data.provider.name,
+        risk: data.provider.risk
+      });
+    }
+  } catch (err) {
+    showFormErr(`Lỗi kết nối: ${err.message}`);
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
   }
 });
 
@@ -10244,10 +10394,12 @@ document.getElementById('btn-ap-add-bulk')?.addEventListener('click', async () =
 
 document.getElementById('btn-ap-wp-save')?.addEventListener('click', async () => {
   const autoGmail = document.getElementById('ap-wp-auto-gmail')?.checked !== false;
+  const stickyGmail = document.getElementById('ap-wp-sticky-gmail')?.checked !== false;
   const body = {
     autoAssignGmail: autoGmail,
-    rotateIntervalHours: Number(document.getElementById('ap-wp-rotate-hours')?.value) || 6,
-    enforceExclusiveCliPerNode: document.getElementById('ap-wp-exclusive-cli')?.checked !== false,
+    stickyOneGmailPerMachine: stickyGmail,
+    rotateIntervalHours: stickyGmail ? 0 : (Number(document.getElementById('ap-wp-rotate-hours')?.value) || 6),
+    enforceExclusiveCliPerNode: Boolean(document.getElementById('ap-wp-exclusive-cli')?.checked),
     enforceExclusiveGmailPerNode: autoGmail,
     autoRotateCliModels: document.getElementById('ap-wp-auto-model')?.checked !== false,
     cliModelMode: document.getElementById('ap-wp-model-mode')?.value || 'auto_smart'
@@ -10264,7 +10416,9 @@ document.getElementById('btn-ap-wp-save')?.addEventListener('click', async () =>
       meshData.aiPool = data.aiPool;
       renderAiPool(true);
     }
-    showToast(`✅ Đã lưu chính sách phân bổ tự động (xoay Gmail mỗi ${body.rotateIntervalHours} giờ)!`);
+    showToast(stickyGmail
+      ? '✅ Đã lưu: Cố định 1 Gmail / máy (chống BAN, dùng chung mọi dịch vụ)!'
+      : `✅ Đã lưu chính sách xoay Gmail mỗi ${body.rotateIntervalHours} giờ!`);
     fetchMesh();
   } catch (err) {
     showToast(`❌ Lỗi lưu chính sách Worker: ${err.message}`);
@@ -10347,11 +10501,65 @@ document.getElementById('ap-worker-matrix')?.addEventListener('change', async (e
 });
 
 document.getElementById('ap-worker-matrix')?.addEventListener('click', async (e) => {
-  const btn = e.target.closest('[data-action="rotate-worker-gmail"]');
-  if (!btn) return;
-  const nodeId = btn.dataset.nodeId;
-  const nodeName = btn.dataset.nodeName || nodeId;
-  if (!nodeId) return;
+  const actBtn = e.target.closest('[data-action]');
+  if (!actBtn) return;
+  const action = actBtn.dataset.action;
+  const nodeId = actBtn.dataset.nodeId || '';
+  const nodeName = actBtn.dataset.nodeName || nodeId;
+  const accountId = actBtn.dataset.accountId || '';
+  const email = actBtn.dataset.email || '';
+
+  if (action === 'fix-worker-flm') {
+    if (window.TunLinkExtApi && typeof window.TunLinkExtApi.setSubview === 'function') {
+      window.TunLinkExtApi.setSubview('pool');
+    }
+    const flmNode = document.getElementById('ap-flm-node');
+    if (flmNode && nodeId) flmNode.value = nodeId;
+    const flmAcc = document.getElementById('ap-flm-account');
+    if (flmAcc && accountId) flmAcc.value = accountId;
+    syncFreeLlmApiSelectors(meshData?.aiPool);
+    startFreeLlmApiProvision();
+    return;
+  }
+
+  if (action === 'fix-worker-manual-api') {
+    openManualApiFormForNode(nodeId);
+    return;
+  }
+
+  if (action === 'fix-worker-app-pass' && accountId) {
+    if (typeof window.openAccountSetupModal === 'function') window.openAccountSetupModal(accountId);
+    return;
+  }
+
+  if (action === 'fix-worker-test-conn' && accountId) {
+    if (typeof window.testAccountConnection === 'function') window.testAccountConnection(accountId, email, { openModal: true });
+    return;
+  }
+
+  if (action === 'fix-worker-clear-err' && accountId) {
+    try {
+      const res = await fetch(`/api/ai-pool/accounts/${encodeURIComponent(accountId)}/clear-error`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return showToast(`❌ ${data.error || 'Không xóa được lỗi tài khoản'}`);
+      if (data.aiPool && meshData) {
+        meshData.aiPool = data.aiPool;
+        renderAiPool(true);
+      }
+      showToast('✅ Đã xóa cảnh báo lỗi tài khoản và kích hoạt lại!');
+      fetchMesh();
+    } catch (err) {
+      showToast(`❌ Lỗi: ${err.message}`);
+    }
+    return;
+  }
+
+  if (action === 'fix-worker-assign-gmail') {
+    document.getElementById('btn-ap-wp-reconcile')?.click();
+    return;
+  }
+
+  if (action !== 'rotate-worker-gmail' || !nodeId) return;
   try {
     const res = await fetch('/api/ai-pool/worker-rotate', {
       method: 'POST',
@@ -23911,6 +24119,7 @@ document.getElementById('btn-gpu-fan-sudo-apply')?.addEventListener('click', fun
 let flmPollTimer = null;
 
 function syncFreeLlmApiSelectors(pool) {
+  const activePool = pool || meshData?.aiPool;
   const nodeSel = document.getElementById('ap-flm-node');
   if (nodeSel && document.activeElement !== nodeSel) {
     const prev = nodeSel.value;
@@ -23928,25 +24137,50 @@ function syncFreeLlmApiSelectors(pool) {
   }
 
   const accSel = document.getElementById('ap-flm-account');
+  const accounts = Array.isArray(activePool?.cliAccounts) ? activePool.cliAccounts : [];
   if (accSel && document.activeElement !== accSel) {
     const prevAcc = accSel.value;
-    const accounts = Array.isArray(pool?.cliAccounts) ? pool.cliAccounts : [];
-    const opts = ['<option value="">✍️ Nhập tài khoản Gmail mới bên cạnh</option>'];
+    const opts = ['<option value="">🤖 Dùng Gmail đã phân bổ cho máy</option>'];
     for (const a of accounts) {
       const emailTxt = a.accountEmail || a.label || a.id;
-      opts.push(`<option value="${escapeHtml(a.id)}" data-email="${escapeHtml(a.accountEmail || '')}">${escapeHtml(emailTxt)}</option>`);
+      const ownerTag = a.leasedToNodeName ? ` (${a.leasedToNodeName})` : '';
+      opts.push(`<option value="${escapeHtml(a.id)}">${escapeHtml(emailTxt + ownerTag)}</option>`);
     }
     accSel.innerHTML = opts.join('');
     if (prevAcc && Array.from(accSel.options).some((o) => o.value === prevAcc)) accSel.value = prevAcc;
   }
+
+  const pinnedEl = document.getElementById('ap-flm-pinned-gmail');
+  if (pinnedEl) {
+    const nodeVal = nodeSel?.value || '';
+    const targetNodeId = (nodeVal && nodeVal !== 'all') ? nodeVal : (meshData?.selfNodeId || '');
+    const overrideAccId = accSel?.value || '';
+    const asgn = activePool?.nodeAssignmentsMap?.[targetNodeId] || (activePool?.nodeAssignments || []).find((x) => x.nodeId === targetNodeId) || null;
+    const chosenAcc = overrideAccId
+      ? accounts.find((a) => a.id === overrideAccId)
+      : (asgn?.accountId ? accounts.find((a) => a.id === asgn.accountId) : accounts[0]);
+
+    if (chosenAcc) {
+      const emailTxt = chosenAcc.accountEmail || chosenAcc.label || chosenAcc.id;
+      const errTxt = chosenAcc.stats?.lastError || (chosenAcc.inCooldown ? `Cooldown ${Math.ceil((chosenAcc.cooldownSecLeft || 0) / 60)}p` : '');
+      const statusBadge = errTxt
+        ? `<span class="pill pill-warn" title="${escapeHtml(errTxt)}">⚠️ ${escapeHtml(errTxt.slice(0, 42))}</span>`
+        : '<span class="pill pill-ok">🛡️ Gmail cố định của máy</span>';
+      pinnedEl.innerHTML = `<span>📧 <strong>${escapeHtml(emailTxt)}</strong></span> ${statusBadge}`;
+    } else {
+      pinnedEl.innerHTML = `<span class="pill pill-warn">⚠️ Chưa có Gmail trong Kho Tài khoản</span> <button type="button" class="btn btn-xs btn-secondary" onclick="window.TunLinkExtApi?.setSubview?.('accounts')">➕ Thêm Gmail ngay</button>`;
+    }
+  }
 }
 window.syncFreeLlmApiSelectors = syncFreeLlmApiSelectors;
 
-document.getElementById('ap-flm-account')?.addEventListener('change', (e) => {
-  const opt = e.target.selectedOptions?.[0];
-  const email = opt?.getAttribute('data-email') || '';
-  const emailEl = document.getElementById('ap-flm-email');
-  if (email && emailEl) emailEl.value = email;
+document.getElementById('ap-flm-account')?.addEventListener('change', () => {
+  syncFreeLlmApiSelectors(meshData?.aiPool);
+});
+document.getElementById('btn-ap-flm-manage-gmail')?.addEventListener('click', () => {
+  if (window.TunLinkExtApi && typeof window.TunLinkExtApi.setSubview === 'function') {
+    window.TunLinkExtApi.setSubview('accounts');
+  }
 });
 
 function scheduleFreeLlmApiPoll(shouldPoll) {
@@ -24108,14 +24342,15 @@ async function startFreeLlmApiProvision() {
   const nodeVal = document.getElementById('ap-flm-node')?.value || '';
   const targetNodeId = (nodeVal && nodeVal !== 'all') ? nodeVal : (meshData?.selfNodeId || '');
   const accountId = document.getElementById('ap-flm-account')?.value || '';
-  const email = document.getElementById('ap-flm-email')?.value.trim() || '';
-  const password = document.getElementById('ap-flm-password')?.value || '';
-  const appPassword = document.getElementById('ap-flm-app-pass')?.value || '';
-  const saveAccount = document.getElementById('ap-flm-save-account')?.checked !== false;
   const providers = Array.from(document.querySelectorAll('#ap-flm-providers-checks input[type="checkbox"]:checked')).map((el) => el.value);
 
-  if (!accountId && !email) {
-    return showToast('⚠️ Vui lòng chọn tài khoản Gmail đã lưu hoặc nhập Email Gmail.');
+  const accounts = meshData?.aiPool?.cliAccounts || [];
+  if (!accountId && accounts.length === 0) {
+    showToast('⚠️ Chưa có tài khoản Gmail nào. Hãy thêm 1 Gmail dùng chung trong mục "Gmail, CLI & OTP" trước!');
+    if (window.TunLinkExtApi && typeof window.TunLinkExtApi.setSubview === 'function') {
+      window.TunLinkExtApi.setSubview('accounts');
+    }
+    return;
   }
 
   const res = await fetch('/api/mesh/freellmapi/provision', {
@@ -24124,17 +24359,13 @@ async function startFreeLlmApiProvision() {
     body: JSON.stringify({
       targetNodeId,
       accountId,
-      email,
-      password,
-      appPassword,
-      saveAccount,
       providers,
       autoInstall: true
     })
   });
   const d = await res.json().catch(() => ({}));
   if (!res.ok) return showToast(`❌ ${d.error || 'Không khởi chạy được 1-Click FreeLLMAPI'}`);
-  showToast('🚀 Đang tự động cài/kết nối FreeLLMAPI, đăng nhập Gmail & điền Token...');
+  showToast('🚀 Đang dùng Gmail của máy để tự động cài/kết nối FreeLLMAPI & điền Token...');
   loadFreeLlmApiStatus();
 }
 
@@ -24156,7 +24387,10 @@ window.sendFreeLlmApiProvisionAction = async function (action) {
 };
 
 document.getElementById('btn-ap-flm-refresh')?.addEventListener('click', loadFreeLlmApiStatus);
-document.getElementById('ap-flm-node')?.addEventListener('change', loadFreeLlmApiStatus);
+document.getElementById('ap-flm-node')?.addEventListener('change', () => {
+  syncFreeLlmApiSelectors(meshData?.aiPool);
+  loadFreeLlmApiStatus();
+});
 document.getElementById('btn-ap-flm-install')?.addEventListener('click', installFreeLlmApi);
 document.getElementById('btn-ap-flm-start')?.addEventListener('click', () => controlFreeLlmApi('start'));
 document.getElementById('btn-ap-flm-stop')?.addEventListener('click', () => controlFreeLlmApi('stop'));

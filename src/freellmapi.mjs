@@ -246,7 +246,8 @@ export class FreeLlmApiManager {
     authAssist = null,
     readAccountOtpInternal = null,
     getConfig = () => ({ nodeId: 'local' }),
-    callLocalAiFn = null
+    callLocalAiFn = null,
+    onProvidersUpdated = null
   } = {}) {
     this.dataDir = path.resolve(String(dataDir || DATA_DIR));
     this.defaultInstallDir = path.resolve(String(installDir || path.join(os.homedir(), 'freellmapi')));
@@ -257,6 +258,7 @@ export class FreeLlmApiManager {
     this.readAccountOtpInternal = readAccountOtpInternal;
     this.getConfig = getConfig;
     this.callLocalAiFn = callLocalAiFn;
+    this.onProvidersUpdated = onProvidersUpdated;
     this._crypto = createVaultCrypto(this.dataDir);
     this.vault = this._loadVault();
     this.installJob = null;
@@ -612,6 +614,7 @@ export class FreeLlmApiManager {
         enabled: true,
         notes: 'Tự động kết nối FreeLLMAPI (/v1 auto router)'
       });
+      try { this.onProvidersUpdated?.(); } catch {}
     }
 
     return { ok: true, token, unifiedKey, adminEmail: cleanEmail };
@@ -810,6 +813,7 @@ export class FreeLlmApiManager {
         enabled: true,
         notes: 'Tự động điền từ FreeLLMAPI 1-Click Gmail'
       });
+      try { this.onProvidersUpdated?.(); } catch {}
     }
   }
 
@@ -902,16 +906,38 @@ export class FreeLlmApiManager {
     let resolvedPassword = String(password || '');
     let resolvedAppPass = String(appPassword || '');
 
-    if (accountId && this.aiPool && typeof this.aiPool.getDecryptedAccountForLocalSetup === 'function') {
+    if (accountId && this.aiPool) {
       try {
-        const creds = this.aiPool.getDecryptedAccountForLocalSetup(accountId);
-        if (!resolvedEmail) resolvedEmail = creds.accountEmail || '';
-        if (!resolvedPassword) resolvedPassword = creds.accountPassword || '';
+        if (typeof this.aiPool.getAccountCredentialsForTrustedUse === 'function') {
+          const creds = this.aiPool.getAccountCredentialsForTrustedUse(accountId);
+          if (creds) {
+            if (!resolvedEmail) resolvedEmail = creds.accountEmail || '';
+            if (!resolvedPassword) resolvedPassword = creds.password || '';
+            if (!resolvedAppPass) resolvedAppPass = creds.gmailAppPassword || '';
+          }
+        } else if (typeof this.aiPool.getDecryptedAccountForLocalSetup === 'function') {
+          const creds = this.aiPool.getDecryptedAccountForLocalSetup(accountId);
+          if (!resolvedEmail) resolvedEmail = creds.accountEmail || '';
+          if (!resolvedPassword) resolvedPassword = creds.accountPassword || '';
+        }
+      } catch {}
+    }
+
+    if (!resolvedEmail && this.aiPool && typeof this.aiPool.getAssignedAccountForNode === 'function') {
+      try {
+        const nodeId = String(this.getConfig?.()?.nodeId || '').trim();
+        const pinned = this.aiPool.getAssignedAccountForNode(nodeId);
+        if (pinned) {
+          accountId = accountId || pinned.id || '';
+          resolvedEmail = pinned.accountEmail || '';
+          if (!resolvedPassword) resolvedPassword = pinned.password || '';
+          if (!resolvedAppPass) resolvedAppPass = pinned.gmailAppPassword || '';
+        }
       } catch {}
     }
 
     if (!resolvedEmail) {
-      throw new Error('Vui lòng chọn hoặc nhập tài khoản Gmail trước khi chạy 1-Click.');
+      throw new Error('Chưa có tài khoản Gmail nào trong Kho Tài khoản. Hãy thêm 1 Gmail dùng chung trước rồi bấm 1-Click.');
     }
 
     if (saveAccount && !accountId && this.aiPool && typeof this.aiPool.upsertCliAccount === 'function') {

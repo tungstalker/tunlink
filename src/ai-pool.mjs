@@ -371,8 +371,9 @@ export const ACCOUNT_PLATFORMS = ['gemini', 'claude', 'codex', 'agy', 'opencode'
 
 export const DEFAULT_WORKER_POLICY = {
   autoAssignGmail: true,
-  rotateIntervalHours: 6, // valid range 1..72, UI presets 5,6,8,10,12,24
-  enforceExclusiveCliPerNode: true,
+  stickyOneGmailPerMachine: true,
+  rotateIntervalHours: 0, // 0 = cố định 1 Gmail / máy (chống BAN); đặt 1..72 để bật xoay theo giờ
+  enforceExclusiveCliPerNode: false,
   enforceExclusiveGmailPerNode: true,
   autoRotateCliModels: true,
   cliModelMode: 'auto_smart' // 'auto_smart' | 'token_saver' | 'quality_first' | 'round_robin'
@@ -493,18 +494,104 @@ function normalizeCliModelPool(engine, raw = {}) {
 
 function normalizeWorkerPolicy(raw = {}) {
   const hours = Number(raw?.rotateIntervalHours);
-  const clampedHours = Number.isFinite(hours) && hours > 0
-    ? Math.max(1, Math.min(72, Math.round(hours * 10) / 10))
-    : DEFAULT_WORKER_POLICY.rotateIntervalHours;
+  const sticky = raw?.stickyOneGmailPerMachine !== undefined
+    ? Boolean(raw.stickyOneGmailPerMachine)
+    : (Number.isFinite(hours) && hours > 0 ? false : DEFAULT_WORKER_POLICY.stickyOneGmailPerMachine);
+  const clampedHours = sticky
+    ? 0
+    : (Number.isFinite(hours) && hours > 0
+      ? Math.max(1, Math.min(72, Math.round(hours * 10) / 10))
+      : 6);
   const mode = String(raw?.cliModelMode || DEFAULT_WORKER_POLICY.cliModelMode);
   return {
     autoAssignGmail: raw?.autoAssignGmail !== undefined ? Boolean(raw.autoAssignGmail) : DEFAULT_WORKER_POLICY.autoAssignGmail,
+    stickyOneGmailPerMachine: sticky,
     rotateIntervalHours: clampedHours,
     enforceExclusiveCliPerNode: raw?.enforceExclusiveCliPerNode !== undefined ? Boolean(raw.enforceExclusiveCliPerNode) : DEFAULT_WORKER_POLICY.enforceExclusiveCliPerNode,
     enforceExclusiveGmailPerNode: raw?.enforceExclusiveGmailPerNode !== undefined ? Boolean(raw.enforceExclusiveGmailPerNode) : DEFAULT_WORKER_POLICY.enforceExclusiveGmailPerNode,
     autoRotateCliModels: raw?.autoRotateCliModels !== undefined ? Boolean(raw.autoRotateCliModels) : DEFAULT_WORKER_POLICY.autoRotateCliModels,
     cliModelMode: VALID_CLI_MODEL_MODES.has(mode) ? mode : DEFAULT_WORKER_POLICY.cliModelMode
   };
+}
+
+/**
+ * Compute actionable per-machine account & API health diagnostics for inline UI error resolution.
+ */
+export function computeNodeAccountHealth(asgn = null, acc = null, apiProviders = [], nowMs = Date.now()) {
+  const issues = [];
+  const nodeId = String(asgn?.nodeId || '').trim();
+
+  if (!asgn?.accountId || !acc) {
+    issues.push({
+      code: 'no_gmail',
+      severity: 'error',
+      message: 'Máy này chưa được gán tài khoản Gmail.',
+      fixAction: 'assign_gmail'
+    });
+  } else {
+    const cdMs = acc.stats?.cooldownUntil ? Math.max(0, new Date(acc.stats.cooldownUntil).getTime() - nowMs) : 0;
+    if (acc.enabled === false) {
+      issues.push({
+        code: 'account_error',
+        severity: 'error',
+        message: 'Tài khoản Gmail đang tạm ngưng — bật lại hoặc cấp API/Token thay thế.',
+        fixAction: 'fix_account_or_api'
+      });
+    } else if (cdMs > 0) {
+      issues.push({
+        code: 'account_error',
+        severity: 'error',
+        message: `Gmail đang Cooldown (${Math.ceil(cdMs / 60000)}p) — có thể dùng Kho API / FreeLLMAPI hoặc Xóa lỗi.`,
+        fixAction: 'fix_account_or_api'
+      });
+    } else if (acc.stats?.lastError) {
+      issues.push({
+        code: 'account_error',
+        severity: 'error',
+        message: String(acc.stats.lastError).slice(0, 180),
+        fixAction: 'fix_account_or_api'
+      });
+    }
+
+    if (acc.lastConnectionTest?.overallStatus === 'error') {
+      issues.push({
+        code: 'connection_error',
+        severity: 'warning',
+        message: acc.lastConnectionTest.summary || 'Kiểm tra kết nối Gmail/CLI thất bại.',
+        fixAction: 'test_connection'
+      });
+    }
+
+    if (!acc.gmailAppPasswordEnc && !acc.hasGmailAppPassword) {
+      issues.push({
+        code: 'missing_app_pass',
+        severity: 'warning',
+        message: 'Chưa có Gmail App Password 16 ký tự để tự đọc OTP.',
+        fixAction: 'setup_app_pass'
+      });
+    }
+  }
+
+  const hasUsableApi = (Array.isArray(apiProviders) ? apiProviders : []).some((p) => {
+    if (!p || p.enabled === false) return false;
+    const assigned = String(p.assignedNodeId || '').trim();
+    const matchesNode = !assigned || (nodeId && assigned === nodeId) || p.shareWithMesh !== false;
+    if (!matchesNode) return false;
+    return Boolean(p.apiKeyEnc || p.hasKey || p.provider === 'custom' || p.provider === 'strata');
+  });
+  if (!hasUsableApi) {
+    issues.push({
+      code: 'missing_api_token',
+      severity: 'warning',
+      message: 'Chưa có API Token / FreeLLMAPI nào sẵn sàng dùng chung cho máy này.',
+      fixAction: 'provision_api'
+    });
+  }
+
+  const status = issues.some((i) => i.severity === 'error')
+    ? 'error'
+    : (issues.length > 0 ? 'warning' : 'ok');
+  return { status, issues };
 }
 
 const TIER_DEFAULT_DAILY_TOKENS = {
@@ -1714,13 +1801,14 @@ export class AiPoolManager {
 
     const baseUrl = String(payload.baseUrl || existing?.baseUrl || preset.baseUrl || '').trim().replace(/\/+$/, '');
     const model = String(payload.model || existing?.model || preset.defaultModel || '').trim();
-    const name = String(payload.name || existing?.name || `${preset.label} (${model || 'API'})`).trim();
+    const rawName = String(payload.name || '').trim();
+    const name = rawName || existing?.name || `${preset.label} (${model || 'API'})`;
     if (!baseUrl) throw new Error('Thiếu Base URL của API.');
     if (!model) throw new Error('Thiếu tên Model cần gọi.');
 
     const rawKey = typeof payload.apiKey === 'string' ? payload.apiKey.trim() : '';
     const apiKeyEnc = rawKey ? encryptSecret(rawKey) : (existing?.apiKeyEnc || '');
-    if (!apiKeyEnc && providerType !== 'custom' && providerType !== 'strata') {
+    if (!apiKeyEnc && providerType !== 'custom' && providerType !== 'strata' && providerType !== 'freellmapi') {
       throw new Error('Thiếu API Key.');
     }
 
@@ -2556,6 +2644,107 @@ export class AiPoolManager {
       .filter((p) => Boolean(p.apiKey));
   }
 
+  clearAccountError(accountId) {
+    const cleanId = String(accountId || '').trim();
+    const acc = this.vault.cliAccounts.find((a) => a && a.id === cleanId);
+    if (!acc) throw new Error('Không tìm thấy tài khoản.');
+    acc.enabled = true;
+    acc.stats = acc.stats || { runs: 0, success: 0, rateLimits: 0, errors: 0 };
+    acc.stats.lastError = null;
+    acc.stats.cooldownUntil = null;
+    this.save();
+    return this.getPublicState();
+  }
+
+  getAssignedAccountForNode(nodeId = '') {
+    const nid = String(nodeId || '').trim();
+    const asgn = nid
+      ? (this.vault.nodeAssignments?.[nid] || (this.vault.activeLocalLease?.nodeId === nid ? this.vault.activeLocalLease : null))
+      : this.vault.activeLocalLease;
+    if (asgn?.accountId) {
+      const creds = this.getAccountCredentialsForTrustedUse(asgn.accountId);
+      if (creds) return creds;
+    }
+    if (asgn?.accountEmail) {
+      const creds = this.getAccountCredentialsForTrustedUse(asgn.accountEmail);
+      if (creds) return creds;
+    }
+    return this.getAccountCredentialsForTrustedUse('');
+  }
+
+  /**
+   * Encrypts shared API providers (FreeLLMAPI, Strata, provider keys) for trusted Swarm peers.
+   */
+  exportSwarmProvidersSyncPayload(peerToken, { providerId = '' } = {}) {
+    const token = String(peerToken || '').trim();
+    if (!token) throw new Error('Thiếu pairToken của máy đích để mã hóa đồng bộ API.');
+    const targetProviders = (this.vault.apiProviders || []).filter((p) => {
+      if (!p || p.enabled === false) return false;
+      if (p.shareWithMesh === false) return false;
+      if (providerId && p.id !== providerId) return false;
+      const base = String(p.baseUrl || '').trim();
+      if (!base) return false;
+      return true;
+    });
+    const plainItems = targetProviders.map((p) => ({
+      id: p.id,
+      name: p.name || '',
+      provider: p.provider || 'custom',
+      protocol: p.protocol || 'openai',
+      baseUrl: p.baseUrl || '',
+      model: p.model || '',
+      apiKey: decryptSecret(p.apiKeyEnc || ''),
+      assignedNodeId: p.assignedNodeId || '',
+      notes: p.notes || '',
+      priority: p.priority ?? 10,
+      enabled: p.enabled !== false,
+      shareWithMesh: true,
+      dailyLimit: p.dailyLimit || 0
+    }));
+    const key = crypto.createHash('sha256').update(`tunlink-providers-sync:${token}`).digest();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const enc = Buffer.concat([cipher.update(JSON.stringify({ providers: plainItems }), 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return {
+      v: 1,
+      count: plainItems.length,
+      iv: iv.toString('hex'),
+      tag: tag.toString('hex'),
+      data: enc.toString('hex')
+    };
+  }
+
+  /**
+   * Decrypts shared API provider bundle from a trusted peer and saves locally.
+   */
+  importSwarmProvidersSyncPayload(peerToken, payload = {}) {
+    const token = String(peerToken || '').trim();
+    if (!token || !payload?.iv || !payload?.tag || !payload?.data) {
+      throw new Error('Payload đồng bộ API không hợp lệ.');
+    }
+    const key = crypto.createHash('sha256').update(`tunlink-providers-sync:${token}`).digest();
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(payload.iv, 'hex'));
+    decipher.setAuthTag(Buffer.from(payload.tag, 'hex'));
+    const plain = Buffer.concat([decipher.update(Buffer.from(payload.data, 'hex')), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(plain);
+    const items = Array.isArray(parsed.providers) ? parsed.providers : [];
+    const imported = [];
+    for (const item of items) {
+      if (!item || !item.baseUrl || !item.model) continue;
+      const existing = this.vault.apiProviders.find(
+        (x) => x && (x.id === item.id || (x.provider === item.provider && x.baseUrl === item.baseUrl && x.name === item.name))
+      );
+      const saved = this.upsertApiProvider({
+        ...item,
+        id: existing?.id || item.id,
+        shareWithMesh: true
+      });
+      imported.push(saved);
+    }
+    return { ok: true, count: imported.length, providers: imported };
+  }
+
   deleteCliAccount(id) {
     const target = this.vault.cliAccounts.find((a) => a.id === id);
     this.vault.cliAccounts = this.vault.cliAccounts.filter((a) => a.id !== id);
@@ -3184,6 +3373,13 @@ export class AiPoolManager {
       const overdue = Boolean(rotateAtMs && rotateAtMs <= now);
       const availableClis = rawNode ? this._extractNodeClis(rawNode) : (Array.isArray(asgn?.availableClis) ? asgn.availableClis : []);
 
+      const accountHealth = computeNodeAccountHealth(
+        asgn ? { ...asgn, nodeId: nid } : { nodeId: nid },
+        acc,
+        this.vault.apiProviders,
+        now
+      );
+
       list.push({
         nodeId: nid,
         nodeName: String(rawNode?.nodeName || rawNode?.name || asgn?.nodeName || nid),
@@ -3198,6 +3394,7 @@ export class AiPoolManager {
         accountLabel: acc ? (acc.accountEmail || acc.label) : (asgn?.accountEmail || ''),
         accountHealthy,
         accountInCooldown,
+        accountHealth,
         assignedAt: asgn?.assignedAt || null,
         rotateAt: asgn?.rotateAt || null,
         lastRotatedAt: asgn?.lastRotatedAt || null,
@@ -3226,6 +3423,7 @@ export class AiPoolManager {
       this.vault.nodeAssignments = {};
     }
 
+    const timedRotationEnabled = !policy.stickyOneGmailPerMachine && Number(policy.rotateIntervalHours) > 0;
     const intervalMs = Math.max(1, Math.min(72, Number(policy.rotateIntervalHours) || 6)) * 3600 * 1000;
     const cliOrder = this.vault.rotation.cliOrder || SUPPORTED_CLI_ENGINES;
     const changes = [];
@@ -3371,7 +3569,7 @@ export class AiPoolManager {
       const curAcc = asgn.accountId ? eligibleById.get(asgn.accountId) : null;
       const collision = Boolean(curAcc && policy.enforceExclusiveGmailPerNode && usedAccountIds.has(curAcc.id));
       const rotateAtMs = asgn.rotateAt ? new Date(asgn.rotateAt).getTime() : 0;
-      const dueForRotation = Boolean(!asgn.manualAccountLock && rotateAtMs > 0 && rotateAtMs <= nowMs);
+      const dueForRotation = Boolean(timedRotationEnabled && !asgn.manualAccountLock && rotateAtMs > 0 && rotateAtMs <= nowMs);
 
       if (!curAcc || collision || dueForRotation || forced) {
         const reason = forced
@@ -3386,7 +3584,12 @@ export class AiPoolManager {
         needsRotation.push({ node, asgn, previousAcc: curAcc, reason, forced });
       } else {
         usedAccountIds.add(curAcc.id);
-        if (!asgn.rotateAt) {
+        if (!timedRotationEnabled) {
+          if (asgn.rotateAt) {
+            asgn.rotateAt = null;
+            mutated = true;
+          }
+        } else if (!asgn.rotateAt) {
           const baseTs = asgn.assignedAt ? new Date(asgn.assignedAt).getTime() : nowMs;
           asgn.rotateAt = new Date(baseTs + intervalMs).toISOString();
           mutated = true;
@@ -3440,7 +3643,7 @@ export class AiPoolManager {
       if (picked) {
         usedAccountIds.add(picked.id);
         const nowIso = new Date(nowMs).toISOString();
-        const nextRotateIso = new Date(nowMs + intervalMs).toISOString();
+        const nextRotateIso = timedRotationEnabled ? new Date(nowMs + intervalMs).toISOString() : null;
 
         // Clear previous account's lease marker if it belonged to this node
         if (prevId && prevId !== picked.id) {
@@ -3560,13 +3763,21 @@ export class AiPoolManager {
 
   updateWorkerPolicy(patch = {}) {
     const prevHours = this.vault.workerPolicy?.rotateIntervalHours || DEFAULT_WORKER_POLICY.rotateIntervalHours;
-    const next = normalizeWorkerPolicy({
+    const merged = {
       ...(this.vault.workerPolicy || DEFAULT_WORKER_POLICY),
       ...(patch || {})
-    });
+    };
+    if (patch?.stickyOneGmailPerMachine === undefined && Number(patch?.rotateIntervalHours) > 0) {
+      merged.stickyOneGmailPerMachine = false;
+    }
+    const next = normalizeWorkerPolicy(merged);
     this.vault.workerPolicy = next;
 
-    if (next.rotateIntervalHours !== prevHours) {
+    if (next.stickyOneGmailPerMachine) {
+      for (const asgn of Object.values(this.vault.nodeAssignments || {})) {
+        if (asgn) asgn.rotateAt = null;
+      }
+    } else if (next.rotateIntervalHours !== prevHours) {
       const intervalMs = next.rotateIntervalHours * 3600 * 1000;
       const nowMs = Date.now();
       for (const asgn of Object.values(this.vault.nodeAssignments || {})) {
@@ -3630,6 +3841,7 @@ export class AiPoolManager {
     if (patch.accountId !== undefined) {
       const nextAccId = String(patch.accountId || '').trim();
       const prevAccId = existing.accountId || '';
+      const timedRotationEnabled = !this.vault.workerPolicy?.stickyOneGmailPerMachine && Number(this.vault.workerPolicy?.rotateIntervalHours) > 0;
       const intervalMs = Math.max(1, Math.min(72, Number(this.vault.workerPolicy?.rotateIntervalHours) || 6)) * 3600 * 1000;
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
@@ -3680,7 +3892,7 @@ export class AiPoolManager {
         existing.accountId = targetAcc.id;
         existing.accountEmail = targetAcc.accountEmail || targetAcc.label || '';
         existing.assignedAt = nowIso;
-        existing.rotateAt = new Date(nowMs + intervalMs).toISOString();
+        existing.rotateAt = timedRotationEnabled ? new Date(nowMs + intervalMs).toISOString() : null;
         targetAcc.lastLeasedAt = nowIso;
         targetAcc.leasedToNodeId = nid;
         targetAcc.leasedToNodeName = existing.nodeName || nid;
@@ -3724,10 +3936,14 @@ export class AiPoolManager {
     }
 
     if (leasePayload.workerPolicy && typeof leasePayload.workerPolicy === 'object') {
-      this.vault.workerPolicy = normalizeWorkerPolicy({
+      const mergedWp = {
         ...(this.vault.workerPolicy || DEFAULT_WORKER_POLICY),
         ...leasePayload.workerPolicy
-      });
+      };
+      if (leasePayload.workerPolicy.stickyOneGmailPerMachine === undefined && Number(leasePayload.workerPolicy.rotateIntervalHours) > 0) {
+        mergedWp.stickyOneGmailPerMachine = false;
+      }
+      this.vault.workerPolicy = normalizeWorkerPolicy(mergedWp);
     }
     if (leasePayload.cliModelMode && VALID_CLI_MODEL_MODES.has(String(leasePayload.cliModelMode))) {
       this.vault.workerPolicy.cliModelMode = String(leasePayload.cliModelMode);
@@ -4428,7 +4644,7 @@ export class AiPoolManager {
 
       if (leasedAcc) {
         plan.push(attachModel(leasedAcc));
-        if (!safeAntiBan) {
+        if (!safeAntiBan && !(policy.stickyOneGmailPerMachine !== false && assignment?.accountId)) {
           const usedAccIds = [...excludeBase, leasedAcc.id];
           let picked = this.selectAccountForEngine(eng, usedAccIds);
           while (picked) {
@@ -4437,7 +4653,7 @@ export class AiPoolManager {
             picked = this.selectAccountForEngine(eng, usedAccIds);
           }
         }
-      } else {
+      } else if (!(policy.stickyOneGmailPerMachine !== false && assignment?.accountId)) {
         const usedAccIds = [...excludeBase];
         let picked = this.selectAccountForEngine(eng, usedAccIds);
         if (picked) {

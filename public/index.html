@@ -2582,36 +2582,22 @@
 
               <div id="ap-flm-provision-box" class="ap-flm-provision-box mt-10">
                 <div class="ap-flm-prov-head">
-                  <strong>🤖 1-Click Gmail → Tự động Login &amp; Điền Token cho FreeLLMAPI</strong>
-                  <span class="muted small-text">Tự mở Chrome đăng nhập Gmail, hỗ trợ đọc OTP, dừng chờ bạn bấm nếu gặp CAPTCHA/2FA, và tự lưu Key vào cả FreeLLMAPI &amp; Kho API.</span>
+                  <strong>🤖 1-Click Tự động Login &amp; Điền Token bằng Gmail đã phân bổ</strong>
+                  <span class="muted small-text">Dùng ngay tài khoản Gmail mà AI đã gán cố định cho máy này (không cần nhập lại Email). Khi gặp CAPTCHA/2FA sẽ tạm dừng để bạn bấm xác minh trên Chrome.</span>
                 </div>
-                <div class="form-row mt-8">
-                  <label>
-                    <span>Chọn tài khoản Gmail đã lưu</span>
-                    <select id="ap-flm-account">
-                      <option value="">✍️ Nhập tài khoản Gmail mới bên cạnh</option>
+                <div class="ap-flm-pinned-row mt-8">
+                  <div id="ap-flm-pinned-gmail" class="ap-flm-pinned-gmail">
+                    <span class="muted small-text">Đang kiểm tra Gmail đã phân bổ cho máy...</span>
+                  </div>
+                  <div class="btn-group">
+                    <select id="ap-flm-account" title="Đổi sang Gmail khác trong Kho (tùy chọn)">
+                      <option value="">🤖 Dùng Gmail đã phân bổ cho máy</option>
                     </select>
-                  </label>
-                  <label>
-                    <span>Email Gmail *</span>
-                    <input id="ap-flm-email" type="email" placeholder="tenban@gmail.com" />
-                  </label>
-                  <label>
-                    <span>Mật khẩu Gmail (tùy chọn — lưu mã hóa cục bộ)</span>
-                    <input id="ap-flm-password" type="password" placeholder="Để trống nếu đã lưu hoặc tự bấm trên Chrome" />
-                  </label>
+                    <button type="button" id="btn-ap-flm-manage-gmail" class="btn btn-ghost btn-xs">📧 Quản lý Gmail</button>
+                  </div>
                 </div>
                 <details class="ap-flm-adv mt-6">
-                  <summary class="muted clickable small-text">⚙️ Tùy chọn hãng tự lấy Key &amp; Gmail App Password đọc OTP</summary>
-                  <div class="form-row mt-8">
-                    <label>
-                      <span>📩 Gmail App Password 16 ký tự (tùy chọn)</span>
-                      <input id="ap-flm-app-pass" type="password" placeholder="abcd efgh ijkl mnop" />
-                    </label>
-                    <label style="justify-content:flex-end;">
-                      <label class="checkbox-inline"><input type="checkbox" id="ap-flm-save-account" checked /><span>💾 Lưu tài khoản Gmail mã hóa vào Kho API</span></label>
-                    </label>
-                  </div>
+                  <summary class="muted clickable small-text">⚙️ Chọn các hãng API miễn phí muốn tự lấy Key &amp; điền vào FreeLLMAPI</summary>
                   <div id="ap-flm-providers-checks" class="ap-flm-providers-grid mt-8">
                     <label class="checkbox-inline"><input type="checkbox" value="google" checked /><span>✨ Google AI Studio</span></label>
                     <label class="checkbox-inline"><input type="checkbox" value="groq" checked /><span>⚡ Groq</span></label>
@@ -2623,7 +2609,7 @@
                   </div>
                 </details>
                 <div class="form-footer mt-8">
-                  <span id="ap-flm-meta-hint" class="muted small-text">Tự động bật sẵn các provider không cần key + tạo Unified Key <code>freellmapi-...</code> cho toàn Swarm.</span>
+                  <span id="ap-flm-meta-hint" class="muted small-text">Tự bật provider không cần key, tạo Unified Key <code>freellmapi-...</code> &amp; đồng bộ dùng chung toàn cụm.</span>
                   <button type="button" id="btn-ap-flm-provision" class="btn btn-primary btn-xs">🚀 1-Click Tự động Login &amp; Điền Token</button>
                 </div>
               </div>
@@ -2650,19 +2636,31 @@
 
             <section id="aipool-in-providers-card" class="card mt-12">
               <div class="card-head">
-                <h2>☁️ Kho API Bên Ngoài (Dùng chung cho cả mạng • Không tốn RAM/GPU)</h2>
-                <span id="aipool-api-pill" class="pill pill-idle">0 API sẵn sàng</span>
+                <h2>☁️ Kho API Bên Ngoài (Dùng chung cả cụm • Tự xoay vòng với Local AI)</h2>
+                <div class="btn-group">
+                  <span id="aipool-api-pill" class="pill pill-idle">0 API sẵn sàng</span>
+                  <button type="button" id="btn-ap-open-manual-form" class="btn btn-primary btn-xs">➕ Thêm API Key / Token thủ công</button>
+                  <button type="button" id="btn-ap-sync-providers-mesh" class="btn btn-secondary btn-xs" title="Đồng bộ mã hóa toàn bộ API chia sẻ (FreeLLMAPI, Strata, Key) sang các máy đang online">🔁 Đồng bộ API cả cụm</button>
+                </div>
               </div>
               <p class="muted small-text">
-                Quản lý tập trung toàn bộ API Key &amp; FreeLLMAPI <strong>mã hóa AES-256-GCM tại máy</strong> (OpenAI, Claude, Gemini, Grok, Kimi, Qwen, DeepSeek, Groq, OpenRouter, Cerebras, FreeLLMAPI...).
+                Mọi API Key do ứng dụng tạo hoặc bạn thêm thủ công đều được <strong>mã hóa AES-256-GCM</strong> và tự chia sẻ sang các máy khác để cả cụm tự xoay vòng dùng API hoặc Local AI tùy thích.
               </p>
+              <div class="ap-routing-quickbar mt-8">
+                <span class="muted small-text"><strong>🔀 Chế độ ưu tiên toàn cụm:</strong></span>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-xs btn-ghost ap-route-mode-btn" data-ap-route-mode="balanced">🤖 Tự động Local AI ↔ Kho API</button>
+                  <button type="button" class="btn btn-xs btn-ghost ap-route-mode-btn" data-ap-route-mode="cloud_first">☁️ Ưu tiên Kho API / FreeLLMAPI</button>
+                  <button type="button" class="btn btn-xs btn-ghost ap-route-mode-btn" data-ap-route-mode="local_first">💻 Ưu tiên Local AI (Ollama/Strata)</button>
+                </div>
+              </div>
 
               <div id="ap-provider-groups-bar" class="ap-provider-groups-bar mt-10 hidden"></div>
               <div id="aipool-providers-list" class="files-list mt-10"></div>
 
               <details id="ap-provider-form-details" class="ap-collapsible-form mt-12">
                 <summary class="clickable small-text"><strong>➕ Thêm API Key / Token thủ công hoặc nhập hàng loạt</strong></summary>
-                <form id="aipool-provider-form" class="task-form mt-10">
+                <form id="aipool-provider-form" class="task-form mt-10" novalidate>
                 <div class="form-row">
                   <label>
                     <span>Kênh API / Token</span>
@@ -2688,22 +2686,22 @@
                     </select>
                   </label>
                   <label>
-                    <span>Tên gợi nhớ</span>
-                    <input id="ap-provider-name" type="text" placeholder="VD: Grok Token #1 / Kimi K2 / Gemini Free" required />
+                    <span>Tên gợi nhớ (tự tạo nếu để trống)</span>
+                    <input id="ap-provider-name" type="text" placeholder="VD: Gemini Free / Grok #1 (tự tạo nếu để trống)" />
                   </label>
                   <label>
                     <span>Model mặc định</span>
-                    <input id="ap-provider-model" type="text" placeholder="vd: grok-3-mini / kimi-k2-0711-preview" required />
+                    <input id="ap-provider-model" type="text" placeholder="vd: auto / gemini-2.5-flash" />
                   </label>
                 </div>
                 <div class="form-row">
                   <label>
                     <span>Base URL</span>
-                    <input id="ap-provider-baseurl" type="text" placeholder="https://api.openai.com/v1" required />
+                    <input id="ap-provider-baseurl" type="text" placeholder="https://api.openai.com/v1" />
                   </label>
                   <label>
                     <span>API Key / Access Token (Mã hóa AES-256 cục bộ)</span>
-                    <input id="ap-provider-key" type="password" placeholder="sk-... / xai-... / AIza... / hf_... / Bearer Token" required />
+                    <input id="ap-provider-key" type="password" placeholder="sk-... / xai-... / AIza... / freellmapi-... / Bearer Token" />
                   </label>
                   <label>
                     <span>Độ ưu tiên (1 = cao nhất)</span>
@@ -2741,6 +2739,7 @@
                     <button type="submit" id="ap-provider-save" class="btn btn-primary btn-xs">➕ Lưu API vào kho mã hóa</button>
                   </div>
                 </div>
+                <div id="ap-provider-form-msg" class="muted small-text mt-6 hidden"></div>
               </form>
               </details>
             </section>
@@ -2914,22 +2913,26 @@
 
             <section id="aipool-worker-card" class="card mt-12 hidden">
               <div class="card-head">
-                <h2>🖥️ Tự động Phân bổ CLI, Gmail (5–10h) &amp; API theo từng Máy Worker</h2>
+                <h2>🖥️ Phân bổ 1 Gmail / Máy (AI tự chia • Chống BAN • Dùng nhiều dịch vụ)</h2>
                 <span id="ap-worker-summary-pill" class="pill pill-idle">Đang tải máy Worker...</span>
               </div>
               <p class="muted small-text">
-                Tự cấp riêng cho mỗi máy <strong>1 CLI độc lập + 1 Gmail riêng</strong> (tự động đổi Gmail sau mỗi <strong>5–10 giờ</strong> chống BAN Antigravity) và tự xoay vòng Model CLI &amp; nhóm nhiều API Token.
+                Mỗi máy dùng <strong>1 tài khoản Gmail cố định duy nhất</strong> cho toàn bộ dịch vụ (FreeLLMAPI, Gemini, Antigravity, Claude, Codex, OpenCode...) để tránh BAN tài khoản. Khi máy nào gặp lỗi tài khoản/thiếu Token, hệ thống sẽ báo ngay tại ô máy đó để xử lý trực tiếp.
               </p>
 
               <div class="ap-worker-policy-bar mt-12">
                 <div class="ap-wp-toggles">
                   <label class="checkbox-inline">
                     <input type="checkbox" id="ap-wp-auto-gmail" checked />
-                    <span>🤖 Tự gán Gmail riêng cho từng máy (chống BAN Antigravity)</span>
+                    <span>🤖 AI tự gán 1 Gmail riêng cho từng máy</span>
                   </label>
                   <label class="checkbox-inline">
-                    <input type="checkbox" id="ap-wp-exclusive-cli" checked />
-                    <span>🛡️ Mỗi máy dùng CLI riêng không trùng</span>
+                    <input type="checkbox" id="ap-wp-sticky-gmail" checked />
+                    <span>🛡️ Cố định 1 Gmail / máy (Không tự xoay Gmail — chống BAN)</span>
+                  </label>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="ap-wp-exclusive-cli" />
+                    <span>🧩 Mỗi máy ưu tiên 1 CLI khác nhau</span>
                   </label>
                   <label class="checkbox-inline">
                     <input type="checkbox" id="ap-wp-auto-model" checked />
@@ -2976,14 +2979,14 @@
 
             <section id="aipool-cli-card" class="card mt-12 hidden">
               <div class="card-head">
-                <h2>🔄 Xoay vòng CLI &amp; Quản lý nhiều Tài khoản AI (Tiết kiệm Token)</h2>
+                <h2>📧 Kho Tài khoản Gmail Dùng chung (1 Máy = 1 Gmail • Dùng nhiều dịch vụ)</h2>
                 <div class="btn-group">
-                  <span id="aipool-acc-pill" class="pill pill-idle">0 tài khoản CLI</span>
+                  <span id="aipool-acc-pill" class="pill pill-idle">0 tài khoản Gmail</span>
                   <button type="button" id="btn-ap-reset-cooldown" class="btn btn-ghost btn-xs">♻️ Reset Cooldown</button>
                 </div>
               </div>
               <p class="muted small-text">
-                Tự động luân phiên giữa nhiều phần mềm CLI (<code>gemini</code>, <code>claude</code>, <code>codex</code>, <code>agy</code>, <code>opencode</code>) và nhiều tài khoản riêng biệt. Mỗi tài khoản có <strong>thư mục đăng nhập tách biệt hoàn toàn</strong> — khi 1 tài khoản hết quota/429, hệ thống tự chuyển sang tài khoản hoặc CLI kế tiếp!
+                Chỉ cần nhập mỗi tài khoản Gmail <strong>1 lần tại đây</strong>. AI sẽ tự phân bổ <strong>mỗi máy 1 Gmail cố định</strong> để dùng chung cho FreeLLMAPI, AI CLI, Web AI &amp; đọc OTP (không xoay Gmail giữa các máy để tránh BAN).
               </p>
 
               <details id="ap-rotation-details" class="ap-collapsible-form mt-10">
