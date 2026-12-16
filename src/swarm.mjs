@@ -61,7 +61,7 @@ import { getToolsStatus as defaultGetToolsStatus, buildInstalledToolsPromptBlock
 import { extractTextFromMessageContent, buildProviderMultimodalMessages } from './ai-pool.mjs';
 import { applyVietnameseTechGlossary, buildVoiceRefinePrompt, extractProjectVoiceTerms, sanitizeRefinedTranscript } from './voice.mjs';
 import { queryGuideLibraryForAi } from './guide-library.mjs';
-import { shouldEscalatePlanner, sanitizeVerifyCommand } from './dev-worktree.mjs';
+import { shouldEscalatePlanner, shouldEscalateDirectTask, sanitizeVerifyCommand } from './dev-worktree.mjs';
 import { getSharedCircuitBreakers, nodeEngineKey } from './circuit-breaker.mjs';
 import { getSharedTelemetry } from './telemetry-scoring.mjs';
 import { WarmPool } from './warm-pool.mjs';
@@ -5765,51 +5765,97 @@ export class SwarmOrchestrator {
       const directMessages = [
         {
           role: 'system',
-          content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${toolsHint ? `\n\n${toolsHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${authOtpHint ? `\n\n${authOtpHint}` : ''}${incidentHint ? `\n\n${incidentHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}${memoryHint ? `\n\n${memoryHint}` : ''}`
+          content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt. TUYỆT ĐỐI không làm qua loa, không bỏ sót ý, không viết placeholder kiểu '// ... phần còn lại', và không báo hoàn thành nếu chưa đưa đủ kết quả thực tế.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${toolsHint ? `\n\n${toolsHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${authOtpHint ? `\n\n${authOtpHint}` : ''}${incidentHint ? `\n\n${incidentHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}${memoryHint ? `\n\n${memoryHint}` : ''}`
         },
         ...recentContext
       ];
+      const isLocalLead = job.leadAi.engine === 'local-ai' || job.leadAi.engine === 'strata' || job.leadAi.engine === 'basalt' || job.leadAi.engine === 'magnitude';
       let res = null;
       let directErr = null;
-      try {
-        const jobImageParts = Array.isArray(job.imageParts) ? job.imageParts : [];
-        const jobImages = jobImageParts.map((p) => p?.base64).filter(Boolean);
-        res = await this.callNodeAi({
-          targetNodeId: job.leadAi.nodeId,
-          engine: job.leadAi.engine,
-          model: job.leadAi.model,
-          pinEngine: Boolean(job.explicitPin),
-          wantsLocalPrivacy: Boolean(job.intent?.wantsLocalPrivacy),
-          images: jobImages,
-          imageParts: jobImageParts,
-          signal: jobAbort?.signal || null,
-          onDelta: ({ content }) => {
-            if (this.cancelledJobs.has(job.id) || jobAbort?.signal?.aborted) return;
-            const txt = String(content || '').trim();
-            if (!txt) return;
-            const now = Date.now();
-            if (now - lastStreamPushAt < 450) return;
-            lastStreamPushAt = now;
-            this.updateChatByJobId(job.id, {
-              text: txt,
-              meta: { status: 'running', streaming: true, steps: job.progressSteps }
-            });
-          },
-          messages: directMessages,
-          prompt: directUserPrompt
+
+      // Proactive Local AI -> Swarm External API handoff for complex/hard direct tasks
+      const poolPubDirect = this.aiPool ? this.aiPool.getPublicState() : null;
+      const hasOnlineApiDirect = Boolean(
+        this.callMeshExternalApi &&
+        ((poolPubDirect?.apiProviders || []).some((p) => p.enabled && !p.inCooldown && p.provider !== 'strata' && (p.hasKey || p.provider === 'custom')) ||
+          roster.some((r) => (r.engines || []).includes('external-api')))
+      );
+      const hasDirectImages = Array.isArray(job.imageParts) && job.imageParts.length > 0;
+      const directBlockMedia = hasDirectImages && this.getConfig?.()?.mediaStorage?.blockMediaToCloudApi !== false;
+      const proactiveEsc = (!directBlockMedia && this.aiPool?.vault?.rotation?.autoEscalateLocalToApi !== false)
+        ? shouldEscalateDirectTask({
+            instruction: job.instruction,
+            wantsLocalPrivacy: Boolean(job.intent?.wantsLocalPrivacy),
+            explicitPin: Boolean(job.explicitPin),
+            leadAi: job.leadAi,
+            hasOnlineApi: hasOnlineApiDirect
+          })
+        : { escalate: false, reason: '' };
+
+      if (proactiveEsc.escalate) {
+        this.updateChatByJobId(job.id, {
+          text: `⚡ ${proactiveEsc.reason}...`,
+          meta: { status: 'running', steps: job.progressSteps }
         });
-      } catch (err) {
-        if (err?.code === 'JOB_CANCELLED' || jobAbort?.signal?.aborted) throw err;
-        directErr = err;
+        const proOut = await this.escalateFromLocalAi({
+          job,
+          roster,
+          messages: [...directMessages, { role: 'user', content: directUserPrompt }],
+          prompt: directUserPrompt,
+          images: hasDirectImages ? job.imageParts.map((p) => p?.base64).filter(Boolean) : [],
+          imageParts: hasDirectImages ? job.imageParts : [],
+          reason: proactiveEsc.reason,
+          failedEngine: job.leadAi.engine,
+          bridgeOnly: true,
+          signal: jobAbort?.signal || null
+        }).catch(() => null);
+        if (proOut?.escalated && proOut.res?.reply) {
+          job.escalatedFrom = { ...job.leadAi, reason: proactiveEsc.reason };
+          res = proOut.res;
+          res.reply = `${proOut.note}${res.reply}`;
+        }
       }
 
-      const isLocalLead = job.leadAi.engine === 'local-ai' || job.leadAi.engine === 'strata' || job.leadAi.engine === 'basalt' || job.leadAi.engine === 'magnitude';
+      if (!res) {
+        try {
+          const jobImageParts = Array.isArray(job.imageParts) ? job.imageParts : [];
+          const jobImages = jobImageParts.map((p) => p?.base64).filter(Boolean);
+          res = await this.callNodeAi({
+            targetNodeId: job.leadAi.nodeId,
+            engine: job.leadAi.engine,
+            model: job.leadAi.model,
+            pinEngine: Boolean(job.explicitPin),
+            wantsLocalPrivacy: Boolean(job.intent?.wantsLocalPrivacy),
+            images: jobImages,
+            imageParts: jobImageParts,
+            signal: jobAbort?.signal || null,
+            onDelta: ({ content }) => {
+              if (this.cancelledJobs.has(job.id) || jobAbort?.signal?.aborted) return;
+              const txt = String(content || '').trim();
+              if (!txt) return;
+              const now = Date.now();
+              if (now - lastStreamPushAt < 450) return;
+              lastStreamPushAt = now;
+              this.updateChatByJobId(job.id, {
+                text: txt,
+                meta: { status: 'running', streaming: true, steps: job.progressSteps }
+              });
+            },
+            messages: directMessages,
+            prompt: directUserPrompt
+          });
+        } catch (err) {
+          if (err?.code === 'JOB_CANCELLED' || jobAbort?.signal?.aborted) throw err;
+          directErr = err;
+        }
+      }
+
       if (res?.failover && res?.reply && !/^\s*>\s*(?:🔄|⚡|🦙)/u.test(res.reply)) {
         const fromEng = res.failoverFromEngine || job.leadAi.engine;
         res.reply = `> 🔄 *Kênh **${fromEng}** hết quota/gián đoạn → tự động điều phối sang **${res.nodeName || job.leadAi.nodeName} (${res.model || res.engine})***\n\n${res.reply}`;
       }
       const adequacy = isLocalLead
-        ? isLocalAiFailureOrInadequate(res?.reply || '', directErr)
+        ? isLocalAiFailureOrInadequate(res?.reply || '', directErr, { instruction: job.instruction })
         : {
             inadequate: Boolean(
               directErr ||
@@ -5819,17 +5865,18 @@ export class SwarmOrchestrator {
             ),
             reason: directErr?.message || (res?.ok === false ? String(res?.reply || 'Kênh CLI gặp lỗi/hết quota').slice(0, 180) : 'Kênh không có phản hồi')
           };
-      if (directErr || adequacy.inadequate) {
+      if (directErr || (adequacy.inadequate && !job.escalatedFrom)) {
         const failReason = directErr?.message || adequacy.reason || 'Kênh không phản hồi';
         this.updateChatByJobId(job.id, {
           text: `⚡ Kênh ${job.leadAi.engine} gặp sự cố (${failReason}) — đang tự động chuyển sang API / CLI / Local dự phòng...`,
           meta: { status: 'running', steps: job.progressSteps }
         });
+        const escPrompt = `${directUserPrompt}\n\n[YÊU CẦU HOÀN THIỆN 100%: Kênh trước đó chưa trả lời trọn vẹn (${failReason}). Hãy thực hiện đầy đủ, không cắt bớt placeholder.]`;
         const esc = await this.escalateFromLocalAi({
           job,
           roster,
-          messages: [...directMessages, { role: 'user', content: directUserPrompt }],
-          prompt: directUserPrompt,
+          messages: [...directMessages, { role: 'user', content: escPrompt }],
+          prompt: escPrompt,
           images: Array.isArray(job.imageParts) ? job.imageParts.map((p) => p?.base64).filter(Boolean) : [],
           imageParts: Array.isArray(job.imageParts) ? job.imageParts : [],
           reason: failReason,
@@ -6942,7 +6989,7 @@ export class SwarmOrchestrator {
             effectiveInstruction = `${effectiveInstruction}\n\n${obsWorkerHint}`;
           }
           if (skillsRulesHint) {
-            effectiveInstruction = `${effectiveInstruction}\n\n${skillsRulesHint.slice(0, 2400)}`;
+            effectiveInstruction = `${effectiveInstruction}\n\n${skillsRulesHint.slice(0, 3600)}`;
           }
 
           let attempt = 0;
@@ -7124,7 +7171,7 @@ export class SwarmOrchestrator {
               }
 
               if (sub.engine === 'local-ai') {
-                const subCheck = isLocalAiFailureOrInadequate(workerRes?.output || '');
+                const subCheck = isLocalAiFailureOrInadequate(workerRes?.output || '', null, { instruction: effectiveInstruction });
                 const needsEsc = workerRes.ok === false || subCheck.inadequate || hasPlaceholderOrMissingTool(workerRes?.output || '');
                 if (needsEsc && !job.intent?.wantsLocalPrivacy && this.aiPool?.vault?.rotation?.autoEscalateLocalToApi !== false) {
                   const hasExt = roster.some((r) => (r.engines || []).includes('external-api')) || (this.aiPool?.getPublicState?.().activeApiCount || 0) > 0;

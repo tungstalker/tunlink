@@ -1184,6 +1184,37 @@ test('NVIDIA NIM HTTP 410 Gone RFC 7807 detail parsing & auto-fallback to nemotr
     });
     assert.equal(failPing.healthy, false);
     assert.match(failPing.error, /reached its end of life/i);
+
+    // 4) Fast-first Swarm External API selection prefers direct healthy keys over FreeLLMAPI gateway & excludes Strata
+    const poolFast = new AiPoolManager({ vaultPath: path.join(tmpDir, 'pool-fast.json') });
+    poolFast.upsertApiProvider({
+      id: 'prov-strata-local',
+      provider: 'strata',
+      name: 'Strata Local',
+      baseUrl: 'http://127.0.0.1:11435/v1',
+      model: 'auto',
+      apiKey: 'strata-local',
+      priority: 1
+    });
+    poolFast.upsertApiProvider({
+      id: 'prov-flm-gw',
+      provider: 'freellmapi',
+      name: 'FreeLLMAPI Gateway',
+      baseUrl: 'http://127.0.0.1:3001/v1',
+      model: 'auto',
+      apiKey: 'sk-cp-gw-1234',
+      priority: 2
+    });
+    poolFast.upsertApiProvider({
+      id: 'prov-direct-gemini',
+      provider: 'gemini',
+      name: 'Google Direct',
+      model: 'gemini-3.5-flash-lite',
+      apiKey: 'AQ.' + 'Ab8DirectPickTest'.padEnd(48, '1'),
+      priority: 5
+    });
+    const picked = poolFast.selectNextApiProvider({ workerNodeId: 'node-1' });
+    assert.equal(picked?.id, 'prov-direct-gemini', 'Direct healthy Swarm API must be selected before freellmapi/strata');
   } finally {
     await new Promise((resolve) => mockNv.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });

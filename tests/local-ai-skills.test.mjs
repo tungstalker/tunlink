@@ -225,4 +225,74 @@ test('Advanced Chat wires Skill & Rule button, modal, Skill Studio styles, and /
   assert.match(serverMjs, /LocalAiSkillManager/);
   assert.match(serverMjs, /\/api\/chat\/skills-rules\/install-template/);
   assert.match(serverMjs, /\/api\/chat\/skills-rules\/import-md/);
+  assert.match(serverMjs, /ensureDefaultExecutionSkillsAndRules/);
+});
+
+test('Execution Guard pack installs 4 anti-laziness skills & 3 always rules and injects them on generic tasks', async () => {
+  const { isLocalAiFailureOrInadequate } = await import('../src/executor.mjs');
+  const { shouldEscalateDirectTask } = await import('../src/dev-worktree.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-exec-guard-'));
+  try {
+    const mgr = new LocalAiSkillManager({ dataDir: tmpDir });
+    const seed1 = mgr.ensureDefaultExecutionSkillsAndRules();
+    assert.equal(seed1.ok, true);
+    assert.equal(seed1.alreadySeeded, false);
+    assert.equal(seed1.installedSkills, 4);
+    assert.equal(seed1.installedRules, 3);
+
+    const seed2 = mgr.ensureDefaultExecutionSkillsAndRules();
+    assert.equal(seed2.alreadySeeded, true);
+
+    const ctx = mgr.buildPromptContext({ instruction: 'viết hàm tính tổng hai số' });
+    assert.match(ctx, /Không Lười & Hoàn Thành Trọn Vẹn 100%/);
+    assert.match(ctx, /Kiểm Chứng Thật Trước Khi Báo Xong/);
+    assert.match(ctx, /Phối Hợp Local AI ↔ Swarm FreeLLMAPI/);
+    assert.match(ctx, /Cấm lười, cắt bớt nội dung hoặc bỏ sót câu hỏi/);
+    assert.match(ctx, /Cấm giả vờ xong việc khi chưa có kết quả thật/);
+
+    // Lazy / fake-done detection
+    assert.equal(isLocalAiFailureOrInadequate('function a() {\n  // ... phần còn lại giữ nguyên\n}').inadequate, true);
+    assert.equal(isLocalAiFailureOrInadequate('```js\nconst x = 1;').inadequate, true);
+    assert.equal(
+      isLocalAiFailureOrInadequate('Đã hoàn thành xong tất cả yêu cầu!', null, {
+        instruction: 'Hãy viết cho tôi module Express xác thực JWT đầy đủ kèm unit test.'
+      }).inadequate,
+      true
+    );
+    assert.equal(
+      isLocalAiFailureOrInadequate('```js\nexport function sum(a, b) { return a + b; }\n```\nĐã viết đầy đủ hàm `sum`.', null, {
+        instruction: 'Viết hàm sum(a, b) bằng JavaScript.'
+      }).inadequate,
+      false
+    );
+
+    // Direct hard-task proactive escalation
+    assert.equal(
+      shouldEscalateDirectTask({
+        instruction: 'Chào bạn, 2+2 bằng mấy?',
+        leadAi: { engine: 'local-ai', model: 'qwen3:8b' },
+        hasOnlineApi: true
+      }).escalate,
+      false
+    );
+    assert.equal(
+      shouldEscalateDirectTask({
+        instruction: 'Hãy phân tích sâu kiến trúc backend, thiết kế module auth OAuth2 nhiều file và viết unit test đầy đủ.',
+        leadAi: { engine: 'local-ai', model: 'qwen3:8b' },
+        hasOnlineApi: true
+      }).escalate,
+      true
+    );
+    assert.equal(
+      shouldEscalateDirectTask({
+        instruction: 'Hãy phân tích sâu kiến trúc backend và viết unit test đầy đủ.',
+        wantsLocalPrivacy: true,
+        leadAi: { engine: 'local-ai', model: 'qwen3:8b' },
+        hasOnlineApi: true
+      }).escalate,
+      false
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

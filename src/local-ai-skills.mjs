@@ -471,6 +471,84 @@ export const BUILTIN_RULE_TEMPLATES = [
   }
 ];
 
+export const EXECUTION_GUARD_SKILL_TEMPLATES = [
+  {
+    id: 'skill-no-laziness-complete',
+    icon: '🛡️',
+    name: 'Không Lười & Hoàn Thành Trọn Vẹn 100%',
+    description: 'Cấm cắt bớt mã nguồn, cấm viết TODO/placeholder hay đẩy việc lại cho người dùng; phải giải quyết đủ 100% yêu cầu.',
+    triggerKeywords: [],
+    content: [
+      'Quy tắc chống lười & hoàn thành trọn vẹn 100%:',
+      '1. TUYỆT ĐỐI không viết placeholder hoặc cắt bớt (`// ... phần còn lại`, `// TODO`, `... tương tự ...`, `bạn tự làm tiếp`).',
+      '2. Giải quyết đầy đủ từng ý trong yêu cầu từ đầu đến cuối; trả lời thẳng câu hỏi hoặc xuất trọn vẹn mã nguồn/lệnh chạy ngay.',
+      '3. Không từ chối qua loa khi có thể xử lý hoặc phân rã thành bước cụ thể.'
+    ].join('\n')
+  },
+  {
+    id: 'skill-verify-before-done',
+    icon: '✅',
+    name: 'Kiểm Chứng Thật Trước Khi Báo Xong',
+    description: 'Cấm giả vờ hoàn thành; mọi kết luận xong đều phải kèm mã đầy đủ, patch thật hoặc kết quả kiểm tra thực tế.',
+    triggerKeywords: [],
+    content: [
+      'Quy tắc kiểm chứng thật trước khi báo xong:',
+      '1. Không bao giờ báo "Đã hoàn thành" nếu chưa tạo ra mã đầy đủ, cấu hình cụ thể, hoặc kết quả thực thi thực tế.',
+      '2. Chỉ khẳng định file, hàm, lệnh hoặc kết quả kiểm tra mà bạn thực sự đã đọc hoặc chạy được trong phiên hiện tại.',
+      '3. Nếu thiếu quyền/công cụ cục bộ hoặc tác vụ vượt khả năng, nêu rõ điểm nghẽn để Swarm chuyển sang External API hoặc Worker phù hợp.'
+    ].join('\n')
+  },
+  {
+    id: 'skill-swarm-escalation-handoff',
+    icon: '⚡',
+    name: 'Phối Hợp Local AI ↔ Swarm FreeLLMAPI',
+    description: 'Local AI xử lý nhanh tác vụ nhẹ/nội bộ và chuyển tiếp đầy đủ ngữ cảnh sang Swarm External API khi gặp tác vụ khó.',
+    triggerKeywords: [],
+    content: [
+      'Luồng phối hợp Local AI ↔ Swarm External API (FreeLLMAPI):',
+      '1. Tận dụng Local AI để đọc/gom ngữ cảnh cục bộ nhanh và giải quyết trọn vẹn các tác vụ nhẹ, hỏi đáp nội bộ hoặc thao tác ngắn.',
+      '2. Với tác vụ khó, nhiều file, phân tích sâu hoặc cần sinh mã dài: tuyệt đối không trả lời sơ sài — giữ nguyên ngữ cảnh dự án và kích hoạt chuyển tiếp sang Swarm External API.',
+      '3. Khi nhận nhiệm vụ được chuyển tiếp từ Swarm, phải hoàn thành dứt điểm toàn bộ phần việc còn lại với chất lượng cao nhất.'
+    ].join('\n')
+  },
+  {
+    id: 'skill-tool-action-executor',
+    icon: '🔧',
+    name: 'Thực Thi Hành Động Thật (Code / Shell / Web)',
+    description: 'Ưu tiên xuất code hoàn chỉnh, patch chuẩn hoặc lệnh thực thi thật thay vì nói lý thuyết chung chung.',
+    triggerKeywords: ['tạo', 'sửa', 'viết', 'chạy', 'kiểm tra', 'fix', 'build', 'implement', 'deploy', 'phân tích', 'làm'],
+    content: [
+      'Khi người dùng giao tác vụ kỹ thuật hoặc triển khai:',
+      '1. Đưa thẳng giải pháp thực thi cụ thể (mã đầy đủ, đường dẫn file, lệnh chạy kiểm tra) thay vì chỉ liệt kê gợi ý chung chung.',
+      '2. Tách rõ từng bước làm được ngay và kiểm tra lại tính đúng đắn về cú pháp/logic trước khi gửi.'
+    ].join('\n')
+  }
+];
+
+export const EXECUTION_GUARD_RULE_TEMPLATES = [
+  {
+    id: 'rule-no-lazy-skip',
+    icon: '🚫',
+    name: 'Cấm lười, cắt bớt nội dung hoặc bỏ sót câu hỏi',
+    priority: 'always',
+    content: 'TUYỆT ĐỐI không bỏ sót yêu cầu, không dùng placeholder (`// ... phần còn lại`, `TODO`, `tương tự`), và không đẩy ngược việc sang cho người dùng tự làm.'
+  },
+  {
+    id: 'rule-no-fake-completion',
+    icon: '🛑',
+    name: 'Cấm giả vờ xong việc khi chưa có kết quả thật',
+    priority: 'always',
+    content: 'TUYỆT ĐỐI không nói "Đã xong" / "Đã hoàn thành" nếu chưa xuất đủ code, patch hoặc kết quả kiểm chứng thật; nếu bị chặn phải nói đúng chỗ bị chặn.'
+  },
+  {
+    id: 'rule-swarm-fast-handoff',
+    icon: '⚡',
+    name: 'Đẩy tác vụ khó từ Local AI sang Swarm External API',
+    priority: 'always',
+    content: 'Local AI làm gọn việc nhẹ/nội bộ; khi gặp bài toán khó, nhiều bước hoặc thiếu ngữ cảnh dài thì không đoán bừa mà giữ đủ ngữ cảnh để Swarm External API / FreeLLMAPI xử lý.'
+  }
+];
+
 function slugifySkillName(raw) {
   const ascii = String(raw || '')
     .normalize('NFD')
@@ -951,7 +1029,7 @@ export class LocalAiSkillManager {
     const cleanKind = String(kind || '').toLowerCase() === 'rule' ? 'rule' : 'skill';
     const normScope = normalizeScope(scope, projectKey);
     if (cleanKind === 'rule') {
-      const tpl = BUILTIN_RULE_TEMPLATES.find((t) => t.id === templateId);
+      const tpl = [...BUILTIN_RULE_TEMPLATES, ...EXECUTION_GUARD_RULE_TEMPLATES].find((t) => t.id === templateId);
       if (!tpl) throw new Error(`Không tìm thấy mẫu Rule "${templateId}".`);
       const existing = this.state.rules.find(
         (r) => r.builtinTemplateId === tpl.id && r.scope === normScope.scope && r.projectKey === normScope.projectKey
@@ -969,7 +1047,7 @@ export class LocalAiSkillManager {
       });
     }
 
-    const tpl = BUILTIN_SKILL_TEMPLATES.find((t) => t.id === templateId);
+    const tpl = [...BUILTIN_SKILL_TEMPLATES, ...EXECUTION_GUARD_SKILL_TEMPLATES].find((t) => t.id === templateId);
     if (!tpl) throw new Error(`Không tìm thấy mẫu Skill "${templateId}".`);
     const existing = this.state.skills.find(
       (s) => s.builtinTemplateId === tpl.id && s.scope === normScope.scope && s.projectKey === normScope.projectKey
@@ -1013,6 +1091,33 @@ export class LocalAiSkillManager {
     this.state.seededPacks.push(packId);
     this._saveState();
     return { ok: true, alreadySeeded: false, installedCount: items.length, items };
+  }
+
+  ensureDefaultExecutionSkillsAndRules({ packId = 'execution-guard-pack-v1' } = {}) {
+    if (!Array.isArray(this.state.seededPacks)) this.state.seededPacks = [];
+    if (this.state.seededPacks.includes(packId)) {
+      return { ok: true, alreadySeeded: true, installedSkills: 0, installedRules: 0, items: [] };
+    }
+    const items = [];
+    let installedSkills = 0;
+    let installedRules = 0;
+    for (const tpl of EXECUTION_GUARD_SKILL_TEMPLATES) {
+      const exists = this.state.skills.some((s) => s.builtinTemplateId === tpl.id && s.scope === 'global');
+      if (!exists) {
+        items.push(this.installTemplate('skill', tpl.id, { scope: 'global' }));
+        installedSkills += 1;
+      }
+    }
+    for (const tpl of EXECUTION_GUARD_RULE_TEMPLATES) {
+      const exists = this.state.rules.some((r) => r.builtinTemplateId === tpl.id && r.scope === 'global');
+      if (!exists) {
+        items.push(this.installTemplate('rule', tpl.id, { scope: 'global' }));
+        installedRules += 1;
+      }
+    }
+    this.state.seededPacks.push(packId);
+    this._saveState();
+    return { ok: true, alreadySeeded: false, installedSkills, installedRules, items };
   }
 
   installPack(templateIds = DEFAULT_COMMUNITY_SKILL_IDS, { scope = 'global', projectKey = '' } = {}) {

@@ -29,6 +29,7 @@ const MIRROR_SKIP_DIRS = new Set([
 
 const CODE_DEV_RE = /(tính năng|tinh nang|phát triển|phat trien|refactor|tái cấu trúc|tai cau truc|kiến trúc|kien truc|sửa lỗi|sua loi|fix bug|viết code|viet code|tạo module|tao module|tạo api|tao api|endpoint|component|unit test|viết test|viet test|tích hợp|tich hop|nâng cấp|nang cap|tối ưu|toi uu|build|implement|migrate|upgrade|backend|frontend|database|schema|worktree|harness)/i;
 const MULTI_STEP_RE = /(và|cùng với|sau đó|đồng thời|từ đầu đến cuối|end-to-end|toàn bộ|nhiều file|multi-file|song song|kiểm thử)/i;
+const HARD_REASONING_RE = /(phân tích sâu|phan tich sau|thiết kế hệ thống|thiet ke he thong|kiến trúc|kien truc|debug|nguyên nhân gốc|root cause|so sánh|tối ưu|toi uu|security|bảo mật|bao mat|deploy|systemd|docker|nginx|swarm|orchestrat|chẩn đoán|chan doan)/i;
 
 function normalizeRelPath(rel) {
   return String(rel || '')
@@ -784,14 +785,25 @@ export function shouldEscalatePlanner({
   const cleanInst = String(instruction || '').trim();
   if (!cleanInst) return noEsc;
 
+  const isSmallLocalModel = /(^|[:\-_])(0\.5b|1b|1\.5b|2b|3b|4b|7b|8b|9b|12b|14b)\b/i.test(String(leadAi?.model || ''));
   const hasProject = Boolean(projectPath || (Array.isArray(projectTree) && projectTree.length > 0));
-  if (!hasProject) return noEsc;
+  if (!hasProject) {
+    const isHardStandalone = hasOnlineApi && (
+      cleanInst.length >= 160 ||
+      (MULTI_STEP_RE.test(cleanInst) && (CODE_DEV_RE.test(cleanInst) || HARD_REASONING_RE.test(cleanInst)))
+    );
+    if (!isHardStandalone) return noEsc;
+    return {
+      escalate: true,
+      preferredEngine: 'external-api',
+      reason: 'Tác vụ phân tích/kỹ thuật nhiều bước → Local AI gom ngữ cảnh & đẩy khâu Lập kế hoạch lên Swarm External API'
+    };
+  }
 
   const isCodeTask = CODE_DEV_RE.test(cleanInst);
   if (!isCodeTask) return noEsc;
 
   const treeCount = Array.isArray(projectTree) ? projectTree.length : 0;
-  const isSmallLocalModel = /(^|[:\-_])(0\.5b|1b|1\.5b|2b|3b|4b|7b|8b|9b|12b|14b)\b/i.test(String(leadAi?.model || ''));
   const needsUpgrade = cleanInst.length >= 60 || MULTI_STEP_RE.test(cleanInst) || treeCount >= 20 || isSmallLocalModel;
   if (!needsUpgrade) return noEsc;
 
@@ -799,6 +811,41 @@ export function shouldEscalatePlanner({
     escalate: true,
     preferredEngine: hasOnlineApi ? 'external-api' : 'auto-rotate',
     reason: 'Tác vụ phát triển code trên dự án → Local AI gom ngữ cảnh & nâng cấp khâu Lập kế hoạch lên mô hình mạnh'
+  };
+}
+
+/**
+ * Quyết định đẩy thẳng tác vụ Direct Chat phức tạp từ Local AI sang Swarm External API
+ * thay vì để model Local nhỏ trả lời qua loa hoặc bị timeout.
+ */
+export function shouldEscalateDirectTask({
+  instruction = '',
+  wantsLocalPrivacy = false,
+  explicitPin = false,
+  leadAi = null,
+  hasOnlineApi = false
+} = {}) {
+  const noEsc = { escalate: false, reason: '', preferredEngine: '' };
+  if (wantsLocalPrivacy || explicitPin || !hasOnlineApi) return noEsc;
+
+  const curEngine = String(leadAi?.engine || 'local-ai').toLowerCase();
+  if (!['local-ai', 'strata', 'basalt', 'magnitude'].includes(curEngine)) {
+    return noEsc;
+  }
+
+  const cleanInst = String(instruction || '').trim();
+  if (!cleanInst) return noEsc;
+
+  const isSmallLocalModel = /(^|[:\-_])(0\.5b|1b|1\.5b|2b|3b|4b|7b|8b|9b|12b|14b)\b/i.test(String(leadAi?.model || ''));
+  const isCodeOrHard = CODE_DEV_RE.test(cleanInst) || HARD_REASONING_RE.test(cleanInst);
+  const isComplex = cleanInst.length >= 260
+    || (isCodeOrHard && (MULTI_STEP_RE.test(cleanInst) || isSmallLocalModel || cleanInst.length >= 120));
+
+  if (!isComplex) return noEsc;
+  return {
+    escalate: true,
+    preferredEngine: 'external-api',
+    reason: 'Tác vụ khó / đa bước → Local AI gom ngữ cảnh & đẩy thẳng sang Swarm External API'
   };
 }
 

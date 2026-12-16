@@ -320,7 +320,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.37';
+let APP_VERSION = '5.24.38';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1827,6 +1827,7 @@ async function runVmClusterOperation({ targetNodeId = '', op = 'list', payload =
 
 const localAiSkills = new LocalAiSkillManager({ dataDir: DATA_DIR });
 try { localAiSkills.ensureDefaultCommunitySkills(); } catch {}
+try { localAiSkills.ensureDefaultExecutionSkillsAndRules(); } catch {}
 function maybeSaveValidSudoPassword(body) {
   if (body?.sudoPassword && body?.saveSudoPassword !== false) {
     try {

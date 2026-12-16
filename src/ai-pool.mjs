@@ -4528,6 +4528,7 @@ export class AiPoolManager {
       if (meshOnly && p.shareWithMesh === false) return false;
       if (excludeIds.includes(p.id)) return false;
       if (p.provider !== 'custom' && p.provider !== 'strata' && !decryptSecret(p.apiKeyEnc)) return false;
+      if (p.provider === 'strata' && effectivePreferredProvider !== 'strata' && effectivePreferredId !== p.id) return false;
       const cd = p.stats?.cooldownUntil ? new Date(p.stats.cooldownUntil).getTime() : 0;
       if (cd > now) return false;
       if (this.breakers.state(apiProviderKey(p.id), now).state === 'open') return false;
@@ -4568,6 +4569,18 @@ export class AiPoolManager {
       return bucket[idx];
     };
 
+    const pickFastFirst = (bucket, bucketKey) => {
+      if (!bucket || bucket.length === 0) return null;
+      if (effectivePreferredProvider === 'freellmapi') return pickFromBucket(bucket, bucketKey);
+      const direct = bucket.filter((p) => p.provider !== 'freellmapi');
+      if (direct.length > 0) {
+        const healthyDirect = direct.filter((p) => !p.stats?.lastError);
+        if (healthyDirect.length > 0) return pickFromBucket(healthyDirect, `${bucketKey}:healthy`);
+        return pickFromBucket(direct, `${bucketKey}:direct`);
+      }
+      return pickFromBucket(bucket, `${bucketKey}:flm`);
+    };
+
     // Tier 1: Exact preferredId
     if (effectivePreferredId) {
       const exact = candidates.find((p) => p.id === effectivePreferredId);
@@ -4581,28 +4594,28 @@ export class AiPoolManager {
     // Tier 2: Dedicated tokens assigned to this worker matching preferredProvider
     if (nid && effectivePreferredProvider) {
       const b2 = candidates.filter((p) => isDedicatedForWorker(p) && matchesPrefProvider(p));
-      if (b2.length > 0) return pickFromBucket(b2, `node:${nid}:prov:${effectivePreferredProvider}`);
+      if (b2.length > 0) return pickFastFirst(b2, `node:${nid}:prov:${effectivePreferredProvider}`);
     }
 
     // Tier 3: Shared tokens matching preferredProvider (e.g. Worker prefers Kimi/Kiwi -> Kimi #1 -> Kimi #2 -> Kimi #3!)
     if (effectivePreferredProvider) {
       const b3 = candidates.filter((p) => isShared(p) && matchesPrefProvider(p));
-      if (b3.length > 0) return pickFromBucket(b3, `shared:prov:${effectivePreferredProvider}`);
+      if (b3.length > 0) return pickFastFirst(b3, `shared:prov:${effectivePreferredProvider}`);
     }
 
     // Tier 4: Dedicated tokens assigned to this worker (any provider)
     if (nid) {
       const b4 = candidates.filter(isDedicatedForWorker);
-      if (b4.length > 0) return pickFromBucket(b4, `node:${nid}:any`);
+      if (b4.length > 0) return pickFastFirst(b4, `node:${nid}:any`);
     }
 
     // Tier 5: Remaining shared tokens (failover across shared pool)
     const b5 = candidates.filter(isShared);
-    if (b5.length > 0) return pickFromBucket(b5, 'shared:any');
+    if (b5.length > 0) return pickFastFirst(b5, 'shared:any');
 
     // Tier 6: Fallback if workerNodeId was empty and only worker-assigned tokens exist
     if (!nid) {
-      return pickFromBucket(candidates, 'global:any');
+      return pickFastFirst(candidates, 'global:any');
     }
 
     return null;
@@ -4617,7 +4630,10 @@ export class AiPoolManager {
     const attempts = Math.max(1, Math.min(4, Number(rotation.retryAttempts) || DEFAULT_API_RETRY_ATTEMPTS));
     const baseDelayMs = Math.max(50, Math.min(5000, Number(rotation.retryBaseDelayMs) || 400));
     const maxDelayMs = Math.max(baseDelayMs, Math.min(15000, Number(rotation.retryMaxDelayMs) || 4000));
-    const requestTimeoutMs = Math.max(1000, Math.min(600000, Number(timeoutMs) || 90000));
+    let requestTimeoutMs = Math.max(1000, Math.min(600000, Number(timeoutMs) || 90000));
+    if (prov?.provider === 'freellmapi') {
+      requestTimeoutMs = Math.min(requestTimeoutMs, 20000);
+    }
 
     return withRetry(async () => {
       // Slot is always released in finally, including timeout / abort / parse failure.

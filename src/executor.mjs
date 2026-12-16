@@ -41,16 +41,20 @@ const BOGUS_PATCH_PATH_RE = /^(đường\/dẫn|path\/to\/|example\/)/i;
 const BOGUS_PATCH_FILE_RE = /(^|\/)file_bị_lỗi\.js$/i;
 const PLACEHOLDER_CONTENT_RE = /^(TOÀN BỘ nội dung file mới|Nội dung mới hoặc đã chỉnh sửa|<mã nguồn hoàn chỉnh>|<full updated)/im;
 const MISSING_TOOL_OUTPUT_RE = /không có công cụ đọc\/?ghi|không có quyền đọc trực tiếp|không thể truy cập thực tế|no output produced|run ended with no output|không có kết quả.*được đính kèm|không có dữ liệu kết quả kiểm tra thật/i;
+const LAZY_STUB_RE = /(\/\/\s*\.\.\.\s*(rest|phần còn lại|giữ nguyên|tương tự|remaining|unchanged|implement|code cũ)|\/\*\s*\.\.\.\s*(rest|phần còn lại|giữ nguyên|tương tự|remaining|unchanged)|#\s*\.\.\.\s*(rest|phần còn lại|giữ nguyên|tương tự)|\bTODO\s*:\s*(implement|bổ sung|tự làm|add|complete|viết tiếp)|bạn có thể tự làm tiếp|phần còn lại bạn tự|tự thay thế tương tự|left as an exercise|fill in the rest|implement the rest here)/i;
+const HOLLOW_FAKE_DONE_RE = /^(✅\s*)?(đã\s+(hoàn\s+thành|xong|cập\s+nhật|thực\s+hiện|làm)(?:\s+(?:xong|rồi|hết|tất\s+cả|mọi|các|yêu\s+cầu|tác\s+vụ|công\s+việc|việc))*|done|completed|finished|all\s+done|xong\s+rồi)[!.\s]*$/i;
+const EVASIVE_DODGE_RE = /(tôi chỉ là mô hình ngôn ngữ|as an ai language model|bạn hãy tự kiểm tra|hãy tự mở .* để làm|bạn tự thực hiện theo các bước)/i;
 
 export function hasPlaceholderOrMissingTool(text = '') {
   const s = String(text || '').trim();
   if (!s) return true;
   if (MISSING_TOOL_OUTPUT_RE.test(s)) return true;
+  if (LAZY_STUB_RE.test(s)) return true;
   if (/^(TOÀN BỘ nội dung|Nội dung mới hoặc đã chỉnh sửa)/i.test(s)) return true;
   return false;
 }
 
-export function isLocalAiFailureOrInadequate(reply = '', err = null) {
+export function isLocalAiFailureOrInadequate(reply = '', err = null, { instruction = '' } = {}) {
   if (err) {
     if (err?.code === 'JOB_CANCELLED') return { inadequate: false, reason: '' };
     return { inadequate: true, reason: err.message || 'Local AI gặp lỗi' };
@@ -65,6 +69,18 @@ export function isLocalAiFailureOrInadequate(reply = '', err = null) {
   }
   if (/(tôi không thể thực hiện tác vụ|vượt quá giới hạn ngữ cảnh|quá phức tạp để tôi xử lý|cannot complete this complex task|context length exceeded|out of memory|cuda out of memory|không đủ khả năng xử lý)/i.test(text) && text.length < 600) {
     return { inadequate: true, reason: 'Local AI báo vượt quá khả năng xử lý' };
+  }
+  if (LAZY_STUB_RE.test(text)) {
+    return { inadequate: true, reason: 'Local AI trả lời qua loa / chứa placeholder bỏ dở' };
+  }
+  if (((text.match(/```/g) || []).length % 2) === 1) {
+    return { inadequate: true, reason: 'Local AI bị cắt cụt giữa khối mã' };
+  }
+  if (String(instruction || '').trim().length >= 40 && text.length < 95 && !/```/.test(text) && HOLLOW_FAKE_DONE_RE.test(text)) {
+    return { inadequate: true, reason: 'Local AI báo xong hình thức nhưng không có kết quả thực tế' };
+  }
+  if (text.length < 480 && !/```/.test(text) && EVASIVE_DODGE_RE.test(text)) {
+    return { inadequate: true, reason: 'Local AI né tránh / đẩy việc ngược lại cho người dùng' };
   }
   return { inadequate: false, reason: '' };
 }
@@ -1976,7 +1992,7 @@ export async function runIsolatedWorkerSubtask({
         }
       }
 
-      const adequacy = isLocalAiFailureOrInadequate(output, localErr);
+      const adequacy = isLocalAiFailureOrInadequate(output, localErr, { instruction });
       const canEscalate = Boolean(aiPool?.vault?.rotation?.autoEscalateLocalToApi !== false);
       if (adequacy.inadequate) {
         let escalated = false;
@@ -2456,7 +2472,7 @@ export async function executeTaskLocally({
       }
     }
 
-    const adequacy = isLocalAiFailureOrInadequate(result.output, localErr);
+    const adequacy = isLocalAiFailureOrInadequate(result.output, localErr, { instruction });
     const canEscalate = Boolean(aiPool?.vault?.rotation?.autoEscalateLocalToApi !== false);
     if (adequacy.inadequate) {
       let escalated = false;
