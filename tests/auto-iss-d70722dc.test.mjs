@@ -76,3 +76,11 @@ test('frontend chan nodeId rong truoc khi goi emergency-stop', () => {
   assert.ok(chunk.indexOf('if (!targetNodeId)') >= 0);
   assert.ok(chunk.indexOf('JSON.stringify({ targetNodeId') >= 0);
 });
+
+test('emergency-stop resolves targetId safely when resolved.isSelf omits resolved.node', () => {
+  const idx = SERVER_SRC.indexOf("pathname === '/api/ai-control/emergency-stop'");
+  assert.ok(idx >= 0, 'Missing emergency-stop route');
+  const slice = SERVER_SRC.slice(idx, idx + 400);
+  assert.equal(/\bresolved\.node\.nodeId\b/.test(slice), false, 'Must not read resolved.node.nodeId without optional chaining when resolved.isSelf');
+  assert.match(slice, /resolved\.node\?\.nodeId\s*\|\|\s*resolved\.nodeId/);
+});

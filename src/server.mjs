@@ -320,7 +320,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.43';
+let APP_VERSION = '5.24.44';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -16276,7 +16276,7 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
-        const targetId = resolved.node.nodeId;
+        const targetId = resolved.node?.nodeId || resolved.nodeId || config.nodeId;
         const hubStoppedJobs = swarm.cancelActiveJobsForNode(targetId);
         const hubEndedFlows = matrix.endFlowsForNode(targetId);
         if (resolved.isSelf) {
