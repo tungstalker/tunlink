@@ -10797,9 +10797,7 @@ async function exportAllApiKeys(format = 'txt') {
   }
 }
 
-document.getElementById('btn-ap-export-txt')?.addEventListener('click', () => exportAllApiKeys('txt'));
-document.getElementById('btn-ap-export-csv')?.addEventListener('click', () => exportAllApiKeys('csv'));
-document.getElementById('btn-ap-copy-all-keys')?.addEventListener('click', async () => {
+async function apCopyAllKeysHandler() {
   try {
     const res = await fetch('/api/ai-pool/providers/export?format=txt', { cache: 'no-store' });
     if (!res.ok) return showToast('❌ Không đọc được danh sách Key.');
@@ -10811,6 +10809,18 @@ document.getElementById('btn-ap-copy-all-keys')?.addEventListener('click', async
   } catch (err) {
     showToast(`❌ Lỗi copy Key: ${err?.message || err}`);
   }
+}
+
+// 4 bảng đều có cụm Export/Copy API Key → gắn listener cho TẤT CẢ 12 nút qua data-ap-export
+// (trước đây dùng getElementById nên chỉ nhóm ID đầu hoạt động, 9 nút sau bị trùng ID và "chết").
+document.querySelectorAll('[data-ap-export="txt"]').forEach((btn) => {
+  btn.addEventListener('click', () => exportAllApiKeys('txt'));
+});
+document.querySelectorAll('[data-ap-export="csv"]').forEach((btn) => {
+  btn.addEventListener('click', () => exportAllApiKeys('csv'));
+});
+document.querySelectorAll('[data-ap-export="copy"]').forEach((btn) => {
+  btn.addEventListener('click', apCopyAllKeysHandler);
 });
 
 document.getElementById('btn-ap-sync-providers-mesh')?.addEventListener('click', async () => {
