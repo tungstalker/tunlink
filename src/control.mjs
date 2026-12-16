@@ -1817,6 +1817,59 @@ async function tryWriteLinuxLogindLidDropin(ignore) {
   }
 }
 
+/**
+ * FIX(iss-4f665585): POST /api/machine/settings trả 500 với
+ * "Hệ điều hành linux chưa hỗ trợ thao tác \"power_plan_performance\"" vì nhánh Linux
+ * chỉ dựa duy nhất vào `powerprofilesctl` (thiếu power-profiles-daemon là ném lỗi)
+ * và không có đường lùi nào khác, cuối cùng rơi xuống dòng throw mặc định.
+ *
+ * Hàm này thử lần lượt: powerprofilesctl -> tlp -> cpufreq scaling_governor,
+ * và KHÔNG bao giờ ném lỗi: luôn trả về { ok, backend, profile, message }
+ * để API trả kết quả thân thiện thay vì 500.
+ */
+export async function applyLinuxPowerProfile(profile, env = process.env) {
+  const want = String(profile || '').toLowerCase() === 'performance' ? 'performance' : 'balanced';
+  const label = want === 'performance' ? 'Hiệu năng cao (Performance)' : 'Cân bằng (Balanced)';
+  const tried = [];
+
+  // 1) power-profiles-daemon (chuẩn GNOME/Ubuntu hiện đại)
+  try {
+    await execFileAsync('powerprofilesctl', ['set', want], { env, timeout: 5000 });
+    return { ok: true, backend: 'powerprofilesctl', profile: want, message: `Đã chuyển sang chế độ ${label}.` };
+  } catch (err) {
+    tried.push(`powerprofilesctl: ${err?.message || err}`);
+  }
+
+  // 2) TLP (nhiều distro/server không có powerprofilesctl nhưng có tlp)
+  try {
+    await execFileAsync('tlp', [want === 'performance' ? 'performance' : 'balanced'], { env, timeout: 5000 });
+    return { ok: true, backend: 'tlp', profile: want, message: `Đã chuyển sang chế độ ${label} (TLP).` };
+  } catch (err) {
+    tried.push(`tlp: ${err?.message || err}`);
+  }
+
+  // 3) cpufreq scaling_governor – fallback không cần daemon nào
+  try {
+    const gov = want === 'performance' ? 'performance' : 'schedutil';
+    await execFileAsync(
+      'sh',
+      ['-c', `for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -w "$f" ] && echo ${gov} > "$f" 2>/dev/null || true; done`],
+      { env, timeout: 5000 }
+    );
+    return { ok: true, backend: 'cpufreq', profile: want, message: `Đã chuyển sang chế độ ${label} (cpufreq governor=${gov}).` };
+  } catch (err) {
+    tried.push(`cpufreq: ${err?.message || err}`);
+  }
+
+  return {
+    ok: false,
+    backend: 'none',
+    profile: want,
+    message: `Không đổi được chế độ nguồn "${label}" trên Linux: máy không có power-profiles-daemon, TLP hoặc cpufreq governor khả dụng.`,
+    detail: tried.join(' | ')
+  };
+}
+
 export async function executeMachineSettingAction(action, value = null) {
   const act = String(action || '').toLowerCase().trim();
   if (!MACHINE_SETTING_ACTIONS.has(act)) {
@@ -2067,21 +2120,17 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
       await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'suspend' 2>/dev/null || true"], { env, timeout: 4000 });
       return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại Sleep khi gập máy trên Ubuntu.' };
     }
-    if (act === 'power_plan_performance') {
-      try {
-        await execFileAsync('powerprofilesctl', ['set', 'performance'], { env, timeout: 4000 });
-      } catch (err) {
-        throw new Error(`Không chuyển được sang Hiệu năng cao trên Ubuntu (cần power-profiles-daemon): ${err.message}`);
-      }
-      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã chuyển sang chế độ Hiệu năng cao (Performance).' };
-    }
-    if (act === 'power_plan_balanced') {
-      try {
-        await execFileAsync('powerprofilesctl', ['set', 'balanced'], { env, timeout: 4000 });
-      } catch (err) {
-        throw new Error(`Không chuyển được sang Cân bằng trên Ubuntu (cần power-profiles-daemon): ${err.message}`);
-      }
-      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã chuyển sang chế độ Cân bằng (Balanced).' };
+    if (act === 'power_plan_performance' || act === 'power_plan_balanced') {
+      // FIX(iss-4f665585): nhiều backend + không throw cứng khi thiếu power-profiles-daemon
+      const want = act === 'power_plan_performance' ? 'performance' : 'balanced';
+      const res = await applyLinuxPowerProfile(want, env);
+      const settings = await getMachineSettingsStatus().catch(() => null);
+      return {
+        ok: Boolean(res.ok),
+        backend: res.backend,
+        settings,
+        message: res.message
+      };
     }
     if (act === 'always_on_mode') {
       await execFileAsync('sh', ['-c', "shutdown -c 2>/dev/null || sudo -n shutdown -c 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 0 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'nothing' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'nothing' 2>/dev/null || true; gsettings set org.gnome.desktop.session idle-delay 0 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power idle-dim false 2>/dev/null || true; xset s off -dpms 2>/dev/null || true"], { env, timeout: 5000 });
@@ -2162,6 +2211,19 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
     if (act === 'power_plan_performance' || act === 'power_plan_balanced') {
       return { ok: true, settings: await getMachineSettingsStatus(), message: 'macOS tự quản lý hiệu năng nguồn.' };
     }
+  }
+
+  // FIX(iss-4f665585): fallback cuối – không để hành động đổi nguồn điện trên Linux
+  // rơi xuống dòng throw gây 500 "Hệ điều hành linux chưa hỗ trợ thao tác ...".
+  if (process.platform === 'linux' && (act === 'power_plan_performance' || act === 'power_plan_balanced')) {
+    const res = await applyLinuxPowerProfile(act === 'power_plan_performance' ? 'performance' : 'balanced');
+    const settings = await getMachineSettingsStatus().catch(() => null);
+    return {
+      ok: Boolean(res.ok),
+      backend: res.backend,
+      settings,
+      message: res.message
+    };
   }
 
   throw new Error(`Hệ điều hành ${process.platform} chưa hỗ trợ thao tác "${act}".`);
