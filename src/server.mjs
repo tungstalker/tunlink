@@ -20239,6 +20239,7 @@ async function handleRequestInner(req, res) {
         req.setTimeout(0);
         res.setTimeout(0);
         const digest = String(url.searchParams.get('digest') || '').trim().toLowerCase();
+        if (!digest) return sendJson(res, 400, { ok: false, error: 'Thiếu tham số digest blob.' });
         const extraDirs = [path.resolve(ROOT_DIR, '..', 'OllamaModels')];
         if (process.env.OLLAMA_MODELS) extraDirs.unshift(process.env.OLLAMA_MODELS);
         const blobPath = resolveLocalBlobPath(digest, extraDirs);
@@ -20305,6 +20306,7 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/swarm/project-matrix') {
         try {
           const projectId = url.searchParams.get('projectId') || '';
+          if (!String(projectId).trim()) return sendJson(res, 400, { ok: false, error: 'Thiếu tham số projectId.' });
           const proj = (config.projects || []).find((p) => p.id === projectId || p.name === projectId);
           if (!proj) return sendJson(res, 404, { ok: false, error: `Không tìm thấy dự án "${projectId}" trên máy này.` });
           const out = analyzeProjectDependencyMatrix(proj.path);
