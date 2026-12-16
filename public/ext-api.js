@@ -463,7 +463,12 @@
                   <span>Hôm nay: ${todayReqs}${k.dailyReqLimit ? `/${k.dailyReqLimit}` : ''} lượt</span>
                   <span>Tổng: ${reqs} lượt (~${totalTok} tok)</span>
                   ${k.stats?.lastModel ? `<span>Model cuối: <code>${esc(k.stats.lastModel)}</code></span>` : ''}
-                  ${k.stats?.lastError ? `<span style="color:var(--danger-ink);">⚠️ ${esc(k.stats.lastError)}</span>` : ''}
+                  ${k.stats?.lastError ? (() => {
+                    const info = typeof window.formatCompactAiError === 'function'
+                      ? window.formatCompactAiError(k.stats.lastError, k.name || k.keyPrefix || 'API Key')
+                      : { kind: 'error', short: String(k.stats.lastError).slice(0, 48), full: String(k.stats.lastError) };
+                    return `<span class="ap-err-chip is-${esc(info.kind)}" title="${esc(info.full)}">${info.kind === 'quota' ? '⏳' : '⚠️'} ${esc(info.short)}</span>`;
+                  })() : ''}
                 </div>
               </div>
               <div class="btn-group">

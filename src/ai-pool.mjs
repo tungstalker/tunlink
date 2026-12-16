@@ -519,45 +519,61 @@ function normalizeWorkerPolicy(raw = {}) {
  */
 export function computeNodeAccountHealth(asgn = null, acc = null, apiProviders = [], nowMs = Date.now()) {
   const issues = [];
-  const nodeId = String(asgn?.nodeId || '').trim();
+  const rawCliId = String((asgn?.dedicatedCli && asgn.dedicatedCli !== 'auto' ? asgn.dedicatedCli : asgn?.effectiveCli) || acc?.engine || '').toLowerCase();
+  const cliOrServiceLabel = CLI_COMPACT_LABELS[rawCliId] || acc?.accountEmail || asgn?.accountEmail || 'AI CLI';
 
-  if (!asgn?.accountId || !acc) {
+  if (!acc && !asgn?.accountId && !asgn?.accountEmail) {
     issues.push({
       code: 'no_gmail',
       severity: 'error',
-      message: 'Máy này chưa được gán tài khoản Gmail.',
+      kind: 'error',
+      message: 'Chưa gán Gmail cho máy này',
+      detail: 'Máy này chưa được gán tài khoản Gmail. Bấm "Gán Gmail ngay" để phân bổ.',
       fixAction: 'assign_gmail'
     });
-  } else {
+  } else if (acc) {
     const cdMs = acc.stats?.cooldownUntil ? Math.max(0, new Date(acc.stats.cooldownUntil).getTime() - nowMs) : 0;
     if (acc.enabled === false) {
       issues.push({
         code: 'account_error',
         severity: 'error',
-        message: 'Tài khoản Gmail đang tạm ngưng — bật lại hoặc cấp API/Token thay thế.',
+        kind: 'error',
+        message: 'Gmail đang tạm ngưng',
+        detail: 'Tài khoản Gmail đang tạm ngưng — bật lại hoặc cấp API/Token thay thế.',
         fixAction: 'fix_account_or_api'
       });
     } else if (cdMs > 0) {
+      const cdMin = Math.ceil(cdMs / 60000);
+      const formatted = formatCompactAiError(acc.stats?.lastError || '', cliOrServiceLabel, { cooldownMin: cdMin });
       issues.push({
         code: 'account_error',
         severity: 'error',
-        message: `Gmail đang Cooldown (${Math.ceil(cdMs / 60000)}p) — có thể dùng Kho API / FreeLLMAPI hoặc Xóa lỗi.`,
+        kind: 'quota',
+        message: formatted.shortText,
+        detail: formatted.fullText || `Tài khoản đang trong thời gian chờ hồi quota (${cdMin} phút).`,
         fixAction: 'fix_account_or_api'
       });
-    } else if (acc.stats?.lastError) {
+    } else if (acc.stats?.lastError && !isMissingCliBinaryError(acc.stats.lastError)) {
+      const formatted = formatCompactAiError(acc.stats.lastError, cliOrServiceLabel);
       issues.push({
         code: 'account_error',
         severity: 'error',
-        message: String(acc.stats.lastError).slice(0, 180),
+        kind: formatted.kind,
+        message: formatted.shortText,
+        detail: formatted.fullText,
         fixAction: 'fix_account_or_api'
       });
     }
 
     if (acc.lastConnectionTest?.overallStatus === 'error') {
+      const connDetail = acc.lastConnectionTest.summary || 'Kiểm tra kết nối Gmail/CLI thất bại.';
+      const formattedConn = formatCompactAiError(connDetail, 'Kết nối Gmail');
       issues.push({
         code: 'connection_error',
         severity: 'warning',
-        message: acc.lastConnectionTest.summary || 'Kiểm tra kết nối Gmail/CLI thất bại.',
+        kind: formattedConn.kind,
+        message: formattedConn.shortText,
+        detail: connDetail,
         fixAction: 'test_connection'
       });
     }
@@ -566,12 +582,15 @@ export function computeNodeAccountHealth(asgn = null, acc = null, apiProviders =
       issues.push({
         code: 'missing_app_pass',
         severity: 'warning',
-        message: 'Chưa có Gmail App Password 16 ký tự để tự đọc OTP.',
+        kind: 'warning',
+        message: 'Thiếu App Pass OTP',
+        detail: 'Chưa có Gmail App Password 16 ký tự để tự đọc OTP.',
         fixAction: 'setup_app_pass'
       });
     }
   }
 
+  const nodeId = String(asgn?.nodeId || '').trim();
   const hasUsableApi = (Array.isArray(apiProviders) ? apiProviders : []).some((p) => {
     if (!p || p.enabled === false) return false;
     const assigned = String(p.assignedNodeId || '').trim();
@@ -583,7 +602,9 @@ export function computeNodeAccountHealth(asgn = null, acc = null, apiProviders =
     issues.push({
       code: 'missing_api_token',
       severity: 'warning',
-      message: 'Chưa có API Token / FreeLLMAPI nào sẵn sàng dùng chung cho máy này.',
+      kind: 'warning',
+      message: 'Thiếu API Token / FreeLLMAPI',
+      detail: 'Chưa có API Token / FreeLLMAPI nào sẵn sàng dùng chung cho máy này.',
       fixAction: 'provision_api'
     });
   }
@@ -653,6 +674,85 @@ const RATE_LIMIT_RE = /(429|rate[ _-]?limit|too[ _-]?many[ _-]?requests|resource
 
 export function isRateLimitError(text) {
   return RATE_LIMIT_RE.test(String(text || ''));
+}
+
+const CLI_COMPACT_LABELS = {
+  codex: 'Codex CLI',
+  gemini: 'Gemini CLI',
+  claude: 'Claude Code',
+  agy: 'Antigravity',
+  opencode: 'OpenCode',
+  openclaw: 'OpenClaw',
+  hermes: 'Hermes Agent'
+};
+
+const MISSING_CLI_BINARY_RE = /spawn\s+(\S+)\s+ENOENT|\bENOENT\b|command not found|not recognized as an internal or external command|chưa được cài đặt trên máy này/i;
+
+export function isMissingCliBinaryError(text) {
+  return MISSING_CLI_BINARY_RE.test(String(text || ''));
+}
+
+/**
+ * Format verbose AI/CLI/API error messages into concise badges while keeping full raw details for hover tooltips.
+ */
+export function formatCompactAiError(rawError, serviceLabel = '', { cooldownMin = 0 } = {}) {
+  const fullText = String(rawError || '').replace(/\s+/g, ' ').trim();
+  const svc = String(serviceLabel || '').trim();
+  const cdMin = Math.max(0, Number(cooldownMin) || 0);
+
+  if (!fullText && cdMin <= 0) {
+    return { kind: 'none', shortText: '', fullText: '', isQuota: false };
+  }
+
+  if (isMissingCliBinaryError(fullText)) {
+    const mSpawn = fullText.match(/spawn\s+([^\s]+)\s+ENOENT/i) || fullText.match(/lệnh\s+"([^"]+)"/i) || fullText.match(/^([a-z0-9_-]+)\s+chưa được cài/i);
+    const binRaw = mSpawn ? path.basename(String(mSpawn[1] || ''), '.cmd').replace(/\.exe$/i, '').toLowerCase() : '';
+    const cliLabel = CLI_COMPACT_LABELS[binRaw] || (svc || (binRaw ? binRaw.toUpperCase() : 'CLI'));
+    return {
+      kind: 'not_installed',
+      shortText: `${cliLabel} • Chưa cài CLI`,
+      fullText: fullText || `${cliLabel} chưa được cài đặt hoặc không có trong PATH.`,
+      isQuota: false
+    };
+  }
+
+  if (isRateLimitError(fullText) || (cdMin > 0 && !/(401|403|unauthorized|invalid api key)/i.test(fullText))) {
+    const suffix = cdMin > 0 ? ` (${cdMin}p)` : '';
+    return {
+      kind: 'quota',
+      shortText: `${svc ? `${svc} • ` : ''}Hết quota${suffix}`,
+      fullText: fullText || `${svc || 'Dịch vụ'} đang hết quota / cooldown${suffix}`,
+      isQuota: true
+    };
+  }
+
+  if (/\b(401|403)\b|unauthorized|invalid[_ ]?api[_ ]?key|authentication|forbidden|key.*?invalid|incorrect api key/i.test(fullText)) {
+    return {
+      kind: 'auth',
+      shortText: `${svc ? `${svc} • ` : ''}Lỗi xác thực / Key`,
+      fullText,
+      isQuota: false
+    };
+  }
+
+  if (/timed?\s*out|timeout|ETIMEDOUT|AbortError|quá thời gian/i.test(fullText)) {
+    return {
+      kind: 'timeout',
+      shortText: `${svc ? `${svc} • ` : ''}Quá thời gian`,
+      fullText,
+      isQuota: false
+    };
+  }
+
+  const prefix = svc ? `${svc}: ` : '';
+  const maxBody = Math.max(24, 60 - prefix.length);
+  const clipped = fullText.length > maxBody ? `${fullText.slice(0, maxBody - 1).trim()}…` : fullText;
+  return {
+    kind: 'error',
+    shortText: `${prefix}${clipped}`,
+    fullText,
+    isQuota: false
+  };
 }
 
 function getOrCreateVaultKey() {
@@ -1469,7 +1569,12 @@ export class AiPoolManager {
         activeLocalLease: raw.activeLocalLease && typeof raw.activeLocalLease === 'object' ? raw.activeLocalLease : null,
         apiProviders: Array.isArray(raw.apiProviders) ? raw.apiProviders : [],
         webAiChannels: Array.isArray(raw.webAiChannels) ? raw.webAiChannels : [],
-        cliAccounts: Array.isArray(raw.cliAccounts) ? raw.cliAccounts : [],
+        cliAccounts: (Array.isArray(raw.cliAccounts) ? raw.cliAccounts : []).map((a) => {
+          if (a?.stats?.lastError && isMissingCliBinaryError(a.stats.lastError)) {
+            return { ...a, stats: { ...a.stats, lastError: null } };
+          }
+          return a;
+        }),
         rotationLog: Array.isArray(raw.rotationLog) ? raw.rotationLog : []
       };
     } catch (err) {
@@ -4562,7 +4667,11 @@ export class AiPoolManager {
         const rest = installedPool.filter((e) => e !== reqEng);
         const nonColliding = rest.filter((e) => !otherNodeDedicatedClis.has(e));
         const colliding = rest.filter((e) => otherNodeDedicatedClis.has(e));
-        engineOrder = [reqEng, ...nonColliding, ...colliding];
+        if (installedSet.size > 0 && !installedSet.has(reqEng)) {
+          engineOrder = [...nonColliding, ...colliding];
+        } else {
+          engineOrder = [reqEng, ...nonColliding, ...colliding];
+        }
       } else {
         engineOrder = [reqEng];
       }
@@ -4676,19 +4785,22 @@ export class AiPoolManager {
     return plan;
   }
 
-  reportCliResult({ engine, accountId = null, ok, output = '', durationMs = 0 }) {
+  reportCliResult({ engine, accountId = null, ok, missingBinary = false, output = '', durationMs = 0 }) {
     const acc = accountId ? this.vault.cliAccounts.find((a) => a.id === accountId) : null;
-    const hitLimit = !ok && isRateLimitError(output);
+    const isMissingBin = !ok && (Boolean(missingBinary) || isMissingCliBinaryError(output));
+    const hitLimit = !ok && !isMissingBin && isRateLimitError(output);
     const cdMin = Math.max(5, Number(this.vault.rotation.cooldownMinutes) || 30);
 
     if (acc) {
       acc.stats = acc.stats || { runs: 0, success: 0, rateLimits: 0, errors: 0 };
-      acc.stats.runs += 1;
-      acc.stats.lastUsedAt = new Date().toISOString();
+      if (!isMissingBin) {
+        acc.stats.runs += 1;
+        acc.stats.lastUsedAt = new Date().toISOString();
+      }
       if (ok) {
         acc.stats.success += 1;
         acc.stats.lastError = null;
-      } else {
+      } else if (!isMissingBin) {
         acc.stats.errors += 1;
         acc.stats.lastError = String(output || 'CLI error').slice(0, 220);
         if (hitLimit) {
@@ -4705,6 +4817,12 @@ export class AiPoolManager {
       this.breakers.success(cbKey);
       this.breakers.success(cliAccountKey(engine, ''));
       this.telemetry.record({ key: `cli:${engine}${acc ? `:${acc.id}` : ''}`, ok: true, latencyMs: duration });
+    } else if (isMissingBin) {
+      this.breakers.failure(cliAccountKey(engine, ''), {
+        rateLimit: false,
+        cooldownMs: 0,
+        error: `${engine} chưa cài trên máy này — bỏ qua`
+      });
     } else {
       this.breakers.failure(cbKey, {
         rateLimit: hitLimit,
@@ -4735,14 +4853,16 @@ export class AiPoolManager {
       kind: 'cli-rotate',
       engine,
       target: acc ? `${acc.label} (${engine})` : `${engine} (mặc định)`,
-      status: ok ? 'ok' : (hitLimit ? 'rate-limit' : 'error'),
+      status: ok ? 'ok' : (isMissingBin ? 'skipped' : (hitLimit ? 'rate-limit' : 'error')),
       durationMs,
       message: ok
         ? 'Hoàn thành bằng CLI'
-        : (hitLimit ? 'Chạm giới hạn token/quota → đưa vào cooldown & xoay vòng' : String(output || '').slice(0, 140))
+        : (isMissingBin
+          ? `${engine} chưa cài trên máy này — bỏ qua`
+          : (hitLimit ? 'Chạm giới hạn token/quota → đưa vào cooldown & xoay vòng' : String(output || '').slice(0, 140)))
     });
 
-    return { hitLimit };
+    return { hitLimit, missingBinary: isMissingBin };
   }
 
   saveGeneratedImageBase64({ base64, mimeType = 'image/png' } = {}) {

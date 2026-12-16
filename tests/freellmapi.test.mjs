@@ -14,7 +14,12 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const TEST_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-flm-aipool-'));
 process.env.TUNLINK_DATA_DIR = TEST_DATA_DIR;
 
-const { AiPoolManager, computeNodeAccountHealth } = await import('../src/ai-pool.mjs');
+const {
+  AiPoolManager,
+  computeNodeAccountHealth,
+  formatCompactAiError,
+  isMissingCliBinaryError
+} = await import('../src/ai-pool.mjs');
 const {
   FreeLlmApiManager,
   extractProviderKeysFromText,
@@ -316,4 +321,62 @@ test('ESM modules compile cleanly without duplicate top-level declarations', () 
     ['--experimental-vm-modules', '--input-type=module', '-e', script],
     { cwd: ROOT_DIR, stdio: 'pipe' }
   );
+});
+
+test('formatCompactAiError & reportCliResult compact quota/ENOENT errors and skip missing CLI binaries', () => {
+  const qErr = formatCompactAiError('429 Resource exhausted: Quota exceeded for quota metric RequestsPerMinute', 'Gemini API', { cooldownMin: 30 });
+  assert.equal(qErr.kind, 'quota');
+  assert.equal(qErr.shortText, 'Gemini API • Hết quota (30p)');
+  assert.match(qErr.fullText, /Resource exhausted/);
+
+  const enoentErr = formatCompactAiError('spawn codex ENOENT', 'Codex');
+  assert.equal(enoentErr.kind, 'not_installed');
+  assert.equal(enoentErr.shortText, 'Codex CLI • Chưa cài CLI');
+  assert.equal(isMissingCliBinaryError('spawn codex ENOENT'), true);
+
+  // Synced Hub lease with accountEmail only must not flag missing_gmail
+  const syncedHealth = computeNodeAccountHealth(
+    { nodeId: 'n-sync', accountId: 'acc-hub', accountEmail: 'synced@gmail.com', effectiveCli: 'gemini' },
+    null,
+    [{ id: 'p-shared', enabled: true, shareWithMesh: true, apiKeyEnc: 'enc:v1:ok' }]
+  );
+  assert.equal(syncedHealth.status, 'ok');
+  assert.equal(syncedHealth.issues.length, 0);
+
+  // Quota cooldown surfaces concise "<Service> • Hết quota" with full detail preserved
+  const quotaHealth = computeNodeAccountHealth(
+    { nodeId: 'n-q', accountId: 'acc-q', effectiveCli: 'gemini' },
+    {
+      id: 'acc-q',
+      enabled: true,
+      gmailAppPasswordEnc: 'enc:v1:apppass',
+      stats: { lastError: 'Rate limit exceeded (429 Too Many Requests)', cooldownUntil: new Date(Date.now() + 25 * 60000).toISOString() }
+    },
+    [{ id: 'p-shared', enabled: true, shareWithMesh: true, apiKeyEnc: 'enc:v1:ok' }]
+  );
+  assert.equal(quotaHealth.status, 'error');
+  assert.match(quotaHealth.issues[0].message, /Gemini CLI • Hết quota/);
+  assert.match(quotaHealth.issues[0].detail, /Too Many Requests/);
+
+  // reportCliResult must NOT pollute account.stats.lastError on spawn ENOENT, and plan skips uninstalled reqEng
+  const pool = new AiPoolManager();
+  const acc = pool.upsertCliAccount({ engine: 'all', accountEmail: 'clean.enoent@gmail.com' });
+  const rep = pool.reportCliResult({ engine: 'codex', accountId: acc.id, ok: false, missingBinary: true, output: 'spawn codex ENOENT' });
+  assert.equal(rep.missingBinary, true);
+  const accAfter = pool.getPublicState().cliAccounts.find((a) => a.id === acc.id);
+  assert.equal(accAfter.stats.lastError, null);
+
+  const plan = pool.buildCliRotationPlan({
+    requestedEngine: 'codex',
+    availableClis: ['gemini', 'agy'],
+    nodeId: 'n-no-codex',
+    instruction: 'Fix bug'
+  });
+  assert.ok(plan.length > 0);
+  assert.ok(plan.every((step) => step.engine !== 'codex'), 'Uninstalled codex should be skipped from rotation plan');
+
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+  assert.match(appJs, /function formatCompactAiError/);
+  assert.match(appJs, /ap-err-summary-bar/);
+  assert.match(appJs, /ap-err-group/);
 });

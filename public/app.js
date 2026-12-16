@@ -9394,6 +9394,82 @@ document.getElementById('btn-detail-software')?.addEventListener('click', () => 
 // =========================================================
 // EXTERNAL API POOL, CLI ROTATION & MULTI-ACCOUNT MANAGER
 // =========================================================
+let apProvErrGroupOpen = false;
+let apAccErrGroupOpen = false;
+
+const AP_CLI_COMPACT_LABELS = {
+  codex: 'Codex CLI',
+  gemini: 'Gemini CLI',
+  claude: 'Claude Code',
+  agy: 'Antigravity',
+  opencode: 'OpenCode',
+  openclaw: 'OpenClaw',
+  hermes: 'Hermes Agent'
+};
+
+function formatCompactAiError(rawErr, serviceName = '', { cooldownMin = 0 } = {}) {
+  const full = String(rawErr || '').replace(/\s+/g, ' ').trim();
+  const svc = String(serviceName || '').trim();
+  const cdMin = Math.max(0, Number(cooldownMin) || 0);
+
+  if (!full && cdMin <= 0) {
+    return { kind: 'none', short: '', full: '' };
+  }
+
+  if (/spawn\s+(\S+)\s+ENOENT|\bENOENT\b|command not found|not recognized as an internal or external command|chưa được cài đặt trên máy này/i.test(full)) {
+    const m = full.match(/spawn\s+([^\s]+)\s+ENOENT/i) || full.match(/lệnh\s+"([^"]+)"/i) || full.match(/^([a-z0-9_-]+)\s+chưa được cài/i);
+    const bin = m ? String(m[1] || '').split(/[/\\]/).pop().replace(/\.(cmd|exe)$/i, '').toLowerCase() : '';
+    const cliLabel = AP_CLI_COMPACT_LABELS[bin] || svc || (bin ? bin.toUpperCase() : 'CLI');
+    return {
+      kind: 'not_installed',
+      short: `${cliLabel} • Chưa cài CLI`,
+      full: full || `${cliLabel} chưa được cài đặt hoặc không có trong PATH.`
+    };
+  }
+
+  const isQuota = /(429|rate[ _-]?limit|too[ _-]?many[ _-]?requests|resource[ _-]?exhausted|quota|out of quota|usage[ _-]?limit|credit balance|insufficient[ _-]?quota|limit reached|exhausted|cooldown|hết quota|hết hạn mức|chạm giới hạn)/i.test(full);
+  if (isQuota || (cdMin > 0 && !/\b(401|403)\b|unauthorized|invalid[_ ]?api[_ ]?key/i.test(full))) {
+    const suffix = cdMin > 0 ? ` (${cdMin}p)` : '';
+    return {
+      kind: 'quota',
+      short: `${svc ? `${svc} • ` : ''}Hết quota${suffix}`,
+      full: full || `${svc || 'Dịch vụ'} đang hết quota${suffix}`
+    };
+  }
+
+  if (/\b(401|403)\b|unauthorized|invalid[_ ]?api[_ ]?key|authentication|forbidden|incorrect api key/i.test(full)) {
+    return {
+      kind: 'auth',
+      short: `${svc ? `${svc} • ` : ''}Lỗi Key / Xác thực`,
+      full
+    };
+  }
+
+  if (/timed?\s*out|timeout|ETIMEDOUT|AbortError|quá thời gian/i.test(full)) {
+    return {
+      kind: 'timeout',
+      short: `${svc ? `${svc} • ` : ''}Quá thời gian`,
+      full
+    };
+  }
+
+  const prefix = svc ? `${svc}: ` : '';
+  const maxBody = Math.max(22, 58 - prefix.length);
+  const clipped = full.length > maxBody ? `${full.slice(0, maxBody - 1).trim()}…` : full;
+  return {
+    kind: 'error',
+    short: `${prefix}${clipped}`,
+    full
+  };
+}
+window.formatCompactAiError = formatCompactAiError;
+
+function renderCompactErrChip(rawErr, serviceName = '', opts = {}) {
+  const info = formatCompactAiError(rawErr, serviceName, opts);
+  if (info.kind === 'none' || !info.short) return '';
+  const icon = info.kind === 'quota' ? '⏳' : (info.kind === 'not_installed' ? 'ℹ️' : '⚠️');
+  return `<span class="ap-err-chip is-${escapeHtml(info.kind)}" title="${escapeHtml(info.full)}">${icon} ${escapeHtml(info.short)}</span>`;
+}
 const AP_PROVIDER_DEFAULTS = {
   freellmapi: { baseUrl: 'http://127.0.0.1:3001/v1', model: 'auto' },
   openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
@@ -9708,9 +9784,21 @@ function renderWorkerAllocation(pool, force = false) {
         ).join('');
 
         const healthIssues = Array.isArray(w.accountHealth?.issues) ? w.accountHealth.issues : [];
+        const issueServiceFallback = AP_CLI_ENGINE_LABELS[effCliKey] || emailDisplay || w.nodeName;
+        const formatIssueChip = (iss) => {
+          const rawFull = iss.detail || iss.message || '';
+          const parsed = formatCompactAiError(rawFull, iss.kind === 'quota' ? issueServiceFallback : '');
+          const label = parsed.kind === 'quota' ? parsed.short : (iss.message || parsed.short);
+          const fullTip = parsed.full || iss.detail || iss.message || '';
+          const chipCls = iss.kind === 'quota' ? 'is-quota' : (iss.severity === 'error' ? 'is-err' : 'is-warn');
+          const icon = iss.kind === 'quota' ? '⏳' : '⚠️';
+          return `<span class="ap-err-chip ${chipCls}" title="${escapeHtml(fullTip)}">${icon} ${escapeHtml(label)}</span>`;
+        };
         const issueHtml = healthIssues.length > 0
           ? `<div class="ap-worker-issue-box ${w.accountHealth?.status === 'error' ? 'is-error' : 'is-warn'}">
-              ${healthIssues.map((iss) => `<div>⚠️ ${escapeHtml(iss.message)}</div>`).join('')}
+              ${healthIssues.length >= 2
+                ? `<div class="ap-issue-chips-row">${healthIssues.map(formatIssueChip).join('')}</div>`
+                : `<div>${formatIssueChip(healthIssues[0])}</div>`}
               <div class="ap-worker-issue-actions">
                 ${w.accountId
                   ? `<button type="button" class="btn btn-xs btn-primary" data-action="fix-worker-flm" data-node-id="${escapeHtml(w.nodeId)}" data-account-id="${escapeHtml(w.accountId)}">🚀 1-Click Cấp Token</button>`
@@ -9919,7 +10007,7 @@ function renderAiPool(force = false) {
         countsByProvider[key] = (countsByProvider[key] || 0) + 1;
       }
       const seenByProvider = {};
-      provEl.innerHTML = list.map((p, idx) => {
+      const renderProviderCard = (p, idx) => {
         const provKey = p.provider || 'custom';
         seenByProvider[provKey] = (seenByProvider[provKey] || 0) + 1;
         const multiTokenBadge = countsByProvider[provKey] > 1
@@ -9931,13 +10019,18 @@ function renderAiPool(force = false) {
         const workerScopeBadge = p.assignedNodeId
           ? `<span class="pill pill-worker-pin" title="API Token này gán riêng cho máy Worker">🖥️ Riêng: ${escapeHtml(assignedLabel)}</span>`
           : '<span class="pill pill-idle" title="API Token dùng chung & tự xoay vòng cho cả cụm">🌐 Xoay vòng cả cụm</span>';
+        const cdMins = Math.ceil((p.cooldownSecLeft || 0) / 60);
         const stBadge = !p.enabled
           ? '<span class="pill pill-off">⏸ Đang tạm ngưng</span>'
           : (p.inCooldown
-            ? `<span class="pill pill-busy">⏳ Cooldown ${Math.ceil((p.cooldownSecLeft || 0) / 60)}p</span>`
+            ? `<span class="pill pill-busy" title="${escapeHtml(p.stats?.lastError || `Đang cooldown ${cdMins} phút`)}">⏳ Hết quota (${cdMins}p)</span>`
             : '<span class="pill pill-ok">🟢 Đang hoạt động</span>');
         const riskWarn = p.enabled && p.risk && p.risk.level !== 'low'
           ? `<div class="risk-inline-warn ${p.risk.level === 'medium' ? 'medium' : ''}">⚠️ ${escapeHtml(p.risk.reasons?.[0] || p.risk.title)}</div>`
+          : '';
+        const svcLabel = p.name || AP_PROVIDER_LABELS[provKey] || provKey;
+        const errChip = (p.stats?.lastError || p.inCooldown)
+          ? `<div style="margin-top:4px;">${renderCompactErrChip(p.stats?.lastError || '', svcLabel, { cooldownMin: cdMins })}</div>`
           : '';
         return `
           <div class="file-item ap-item draggable-card" draggable="true" data-drag-kind="apiProviders" data-drag-id="${escapeHtml(p.id)}">
@@ -9955,7 +10048,7 @@ function renderAiPool(force = false) {
               </div>
               <div class="proj-path">Model: <code>${escapeHtml(p.model)}</code> • Key: <code>${escapeHtml(p.keyPreview || 'Chưa có')}</code> • ${p.stats?.requests || 0} lượt (~${p.stats?.estTokens || 0} tok)</div>
               ${riskWarn}
-              ${p.stats?.lastError ? `<div class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(p.stats.lastError)}</div>` : ''}
+              ${errChip}
             </div>
             <div class="btn-group">
               <button type="button" class="btn btn-xs btn-secondary" onclick="testAiProvider('${escapeHtml(p.id)}')">🧪 Test</button>
@@ -9963,7 +10056,30 @@ function renderAiPool(force = false) {
               <button type="button" class="btn btn-danger-xs" onclick="deleteAiProvider('${escapeHtml(p.id)}')">Xoá</button>
             </div>
           </div>`;
-      }).join('');
+      };
+
+      const indexed = list.map((p, idx) => ({ p, idx }));
+      const healthyItems = indexed.filter(({ p }) => !p.stats?.lastError && !p.inCooldown);
+      const erroredItems = indexed.filter(({ p }) => Boolean(p.stats?.lastError || p.inCooldown));
+      const summaryBarHtml = erroredItems.length >= 2
+        ? `<div class="ap-err-summary-bar">
+            <span class="small-text"><strong>⚠️ ${erroredItems.length} dịch vụ báo lỗi / hết quota</strong> (trỏ chuột xem chi tiết):</span>
+            <div class="ap-issue-chips-row">${erroredItems.map(({ p }) => renderCompactErrChip(p.stats?.lastError || '', p.name || AP_PROVIDER_LABELS[p.provider] || p.provider, { cooldownMin: Math.ceil((p.cooldownSecLeft || 0) / 60) })).join('')}</div>
+          </div>`
+        : '';
+      if (erroredItems.length >= 3) {
+        provEl.innerHTML = summaryBarHtml
+          + healthyItems.map(({ p, idx }) => renderProviderCard(p, idx)).join('')
+          + `<details class="ap-err-group" data-ap-err-group="providers" ${apProvErrGroupOpen ? 'open' : ''}>
+              <summary>⚠️ ${erroredItems.length} dịch vụ đang lỗi / hết quota (bấm để xem hoặc sửa từng key)</summary>
+              <div class="ap-err-group-list">${erroredItems.map(({ p, idx }) => renderProviderCard(p, idx)).join('')}</div>
+            </details>`;
+        provEl.querySelector('details[data-ap-err-group="providers"]')?.addEventListener('toggle', (ev) => {
+          apProvErrGroupOpen = Boolean(ev.currentTarget?.open);
+        });
+      } else {
+        provEl.innerHTML = summaryBarHtml + indexed.map(({ p, idx }) => renderProviderCard(p, idx)).join('');
+      }
       bindCardDragReorder(provEl, 'apiProviders');
     }
   }
@@ -10014,11 +10130,12 @@ function renderAiPool(force = false) {
     if (list.length === 0) {
       accEl.innerHTML = '<p class="muted small-text">Chưa có tài khoản AI / Gmail nào. Thêm ID &amp; Mật khẩu Gmail ở trên để AI tự cấu hình &amp; hỗ trợ đăng nhập!</p>';
     } else {
-      accEl.innerHTML = list.map((a, idx) => {
+      const renderAccountCard = (a, idx) => {
+        const cdMins = Math.ceil((a.cooldownSecLeft || 0) / 60);
         const stBadge = !a.enabled
           ? '<span class="pill pill-off">⏸ Đang tạm ngưng</span>'
           : (a.inCooldown
-            ? `<span class="pill pill-busy">⏳ Cooldown ${Math.ceil((a.cooldownSecLeft || 0) / 60)}p</span>`
+            ? `<span class="pill pill-busy" title="${escapeHtml(a.stats?.lastError || `Đang cooldown ${cdMins} phút`)}">⏳ Hết quota (${cdMins}p)</span>`
             : (a.hasApiKey || a.hasSessionFiles || a.autoSetupDone
               ? '<span class="pill pill-ok">🟢 Sẵn sàng</span>'
               : '<span class="pill pill-busy">⚙️ Chưa setup</span>'));
@@ -10057,6 +10174,9 @@ function renderAiPool(force = false) {
         const leaseBadge = a.leasedToNodeName
           ? `<span class="pill pill-worker-pin" title="Gmail này đang được gán độc quyền cho máy Worker">🖥️ Đang gán cho: ${escapeHtml(a.leasedToNodeName)}</span>`
           : '';
+        const accErrChip = (a.stats?.lastError || a.inCooldown)
+          ? `<div style="margin-top:4px;">${renderCompactErrChip(a.stats?.lastError || '', displayEmail, { cooldownMin: cdMins })}</div>`
+          : '';
         return `
           <div class="file-item ap-item draggable-card" draggable="true" data-drag-kind="cliAccounts" data-drag-id="${escapeHtml(a.id)}">
             <div style="min-width:0;">
@@ -10079,7 +10199,7 @@ function renderAiPool(force = false) {
               ${connTestStrip}
               ${integStrip}
               ${riskWarn}
-              ${a.stats?.lastError ? `<div class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(a.stats.lastError)}</div>` : ''}
+              ${accErrChip}
             </div>
             <div class="btn-group">
               <button type="button" class="btn btn-xs btn-primary" onclick="openAccountSetupModal('${escapeJsAttr(a.id)}')" title="Mở Popup hướng dẫn thao tác tay từng bước, cấp App Password 2 bước &amp; Test tài khoản">🛡️ Hướng dẫn &amp; App Pass 2 bước</button>
@@ -10095,7 +10215,30 @@ function renderAiPool(force = false) {
               <button type="button" class="btn btn-danger-xs" onclick="deleteCliAccount('${escapeHtml(a.id)}')">Xoá</button>
             </div>
           </div>`;
-      }).join('');
+      };
+
+      const indexedAcc = list.map((a, idx) => ({ a, idx }));
+      const healthyAcc = indexedAcc.filter(({ a }) => !a.stats?.lastError && !a.inCooldown);
+      const erroredAcc = indexedAcc.filter(({ a }) => Boolean(a.stats?.lastError || a.inCooldown));
+      const accErrSummary = erroredAcc.length >= 2
+        ? `<div class="ap-err-summary-bar">
+            <span class="small-text"><strong>⚠️ ${erroredAcc.length} tài khoản đang lỗi / hết quota</strong> (trỏ chuột xem chi tiết):</span>
+            <div class="ap-issue-chips-row">${erroredAcc.map(({ a }) => renderCompactErrChip(a.stats?.lastError || '', a.accountEmail || a.label || a.id, { cooldownMin: Math.ceil((a.cooldownSecLeft || 0) / 60) })).join('')}</div>
+          </div>`
+        : '';
+      if (erroredAcc.length >= 3) {
+        accEl.innerHTML = accErrSummary
+          + healthyAcc.map(({ a, idx }) => renderAccountCard(a, idx)).join('')
+          + `<details class="ap-err-group" data-ap-err-group="accounts" ${apAccErrGroupOpen ? 'open' : ''}>
+              <summary>⚠️ ${erroredAcc.length} tài khoản đang lỗi / hết quota (bấm để xem chi tiết)</summary>
+              <div class="ap-err-group-list">${erroredAcc.map(({ a, idx }) => renderAccountCard(a, idx)).join('')}</div>
+            </details>`;
+        accEl.querySelector('details[data-ap-err-group="accounts"]')?.addEventListener('toggle', (ev) => {
+          apAccErrGroupOpen = Boolean(ev.currentTarget?.open);
+        });
+      } else {
+        accEl.innerHTML = accErrSummary + indexedAcc.map(({ a, idx }) => renderAccountCard(a, idx)).join('');
+      }
       bindCardDragReorder(accEl, 'cliAccounts');
     }
   }
@@ -10107,14 +10250,20 @@ function renderAiPool(force = false) {
     if (logs.length === 0) {
       logEl.innerHTML = '<p class="muted small-text">Chưa có lượt gọi API / xoay vòng CLI nào.</p>';
     } else {
-      logEl.innerHTML = logs.slice(0, 15).map((l) => `
-        <div class="file-item">
+      logEl.innerHTML = logs.slice(0, 15).map((l) => {
+        const isErrLike = l.status === 'error' || l.status === 'rate-limit' || l.status === 'failover' || /ENOENT|quota|hết hạn mức/i.test(l.message || '');
+        const parsedLog = isErrLike ? formatCompactAiError(l.message || '', l.target || l.engine || '') : null;
+        const msgTxt = parsedLog && parsedLog.short ? parsedLog.short : (l.message || '');
+        const fullTip = l.message || '';
+        return `
+        <div class="file-item" title="${escapeHtml(fullTip)}">
           <div>
             <strong>${l.status === 'ok' ? '✅' : (l.status === 'rate-limit' || l.status === 'failover' ? '🔄' : 'ℹ️')} ${escapeHtml(l.target || l.engine || '')}</strong>
-            <div class="proj-path">${escapeHtml(l.message || '')}${l.estTokens ? ` • ~${l.estTokens} tok` : ''}${l.durationMs ? ` • ${(l.durationMs / 1000).toFixed(1)}s` : ''}</div>
+            <div class="proj-path">${escapeHtml(msgTxt)}${l.estTokens ? ` • ~${l.estTokens} tok` : ''}${l.durationMs ? ` • ${(l.durationMs / 1000).toFixed(1)}s` : ''}</div>
           </div>
           <span class="muted small-text">${new Date(l.at).toLocaleTimeString('vi-VN')}</span>
-        </div>`).join('');
+        </div>`;
+      }).join('');
     }
   }
 }
@@ -24162,9 +24311,13 @@ function syncFreeLlmApiSelectors(pool) {
 
     if (chosenAcc) {
       const emailTxt = chosenAcc.accountEmail || chosenAcc.label || chosenAcc.id;
-      const errTxt = chosenAcc.stats?.lastError || (chosenAcc.inCooldown ? `Cooldown ${Math.ceil((chosenAcc.cooldownSecLeft || 0) / 60)}p` : '');
-      const statusBadge = errTxt
-        ? `<span class="pill pill-warn" title="${escapeHtml(errTxt)}">⚠️ ${escapeHtml(errTxt.slice(0, 42))}</span>`
+      const cdMins = Math.ceil((chosenAcc.cooldownSecLeft || 0) / 60);
+      const errTxt = chosenAcc.stats?.lastError || (chosenAcc.inCooldown ? `Hết quota (${cdMins}p)` : '');
+      const errInfo = (errTxt || chosenAcc.inCooldown)
+        ? formatCompactAiError(errTxt, emailTxt, { cooldownMin: cdMins })
+        : null;
+      const statusBadge = errInfo && errInfo.short
+        ? `<span class="pill pill-warn" title="${escapeHtml(errInfo.full)}">⚠️ ${escapeHtml(errInfo.short)}</span>`
         : '<span class="pill pill-ok">🛡️ Gmail cố định của máy</span>';
       pinnedEl.innerHTML = `<span>📧 <strong>${escapeHtml(emailTxt)}</strong></span> ${statusBadge}`;
     } else {

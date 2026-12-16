@@ -1074,7 +1074,11 @@ export async function runCliAgent({
 
   const execOnce = async (overrideModel) => {
     const { bin, args, useModel, withModel } = buildCommand(overrideModel);
-    const runEnv = customEnv ? { ...customEnv } : { ...getEnhancedEnv() };
+    const enhEnv = getEnhancedEnv();
+    const runEnv = customEnv ? { ...enhEnv, ...customEnv } : { ...enhEnv };
+    if (customEnv?.PATH && enhEnv.PATH && customEnv.PATH !== enhEnv.PATH) {
+      runEnv.PATH = `${customEnv.PATH}${path.delimiter}${enhEnv.PATH}`;
+    }
     if (useModel) {
       runEnv.TUNLINK_CLI_MODEL = useModel;
       if (engine === 'agy') runEnv.AGY_MODEL = useModel;
@@ -1128,13 +1132,26 @@ export async function runCliAgent({
             logs: stderr ? [stderr.trim()] : []
           };
         } catch (shErr) {
+          const shNotFound = shErr.code === 'ENOENT' || /not recognized|command not found/i.test(`${shErr.stderr || ''} ${shErr.message || ''}`);
           return {
             exitCode: typeof shErr.code === 'number' ? shErr.code : 1,
+            notInstalled: shNotFound,
             usedModel: useModel,
-            output: (shErr.stdout || shErr.stderr || shErr.message || `Lỗi chạy ${engine}`).trim(),
-            logs: shErr.stderr ? [shErr.stderr.trim()] : []
+            output: shNotFound
+              ? `${engine} chưa được cài đặt trên máy này (không tìm thấy lệnh "${bin}").`
+              : (shErr.stdout || shErr.stderr || shErr.message || `Lỗi chạy ${engine}`).trim(),
+            logs: shErr.stderr && !shNotFound ? [shErr.stderr.trim()] : []
           };
         }
+      }
+      if (err.code === 'ENOENT') {
+        return {
+          exitCode: 1,
+          notInstalled: true,
+          usedModel: useModel,
+          output: `${engine} chưa được cài đặt trên máy này (không tìm thấy lệnh "${bin}").`,
+          logs: []
+        };
       }
       return {
         exitCode: typeof err.code === 'number' ? err.code : 1,
@@ -1390,17 +1407,21 @@ export async function runCliWithRotation({
     }
 
     if (!stepSucceeded) {
+      const missingBinary = Boolean(lastRes?.notInstalled) || /spawn\s+\S+\s+ENOENT|\bENOENT\b|command not found|not recognized|chưa được cài đặt trên máy này/i.test(finalCombinedText);
       const { hitLimit } = aiPool.reportCliResult({
         engine: step.engine,
         accountId: step.account?.id || null,
         ok: false,
+        missingBinary,
         output: finalCombinedText,
         durationMs: finalDur
       });
       if (hitLimit) anyQuotaHit = true;
-      attemptedSteps.push({ engine: step.engine, accountId: step.account?.id || null, ok: false, rateLimited: Boolean(hitLimit) });
+      attemptedSteps.push({ engine: step.engine, accountId: step.account?.id || null, ok: false, rateLimited: Boolean(hitLimit), missingBinary });
       logs.push(
-        hitLimit
+        missingBinary
+          ? `ℹ️ ${step.engine} chưa được cài đặt trên máy này → bỏ qua & chuyển mục kế tiếp`
+          : hitLimit
           ? `⏳ ${baseLabel} chạm giới hạn token/quota → đưa vào cooldown & chuyển sang mục kế tiếp`
           : `⚠️ ${baseLabel} lỗi (exit=${lastRes?.exitCode ?? 1}) → thử phương án kế tiếp`
       );
