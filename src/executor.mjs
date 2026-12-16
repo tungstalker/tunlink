@@ -843,7 +843,24 @@ export async function pullOllamaModelWithProgress(
   }
 }
 
-export async function callOllamaChat(aiEndpoint, authHeaders, model, messages, options = {}) {
+/**
+ * AI Hub (Go) khai báo ChatRequest.Model là `string`. Nếu client gửi model dạng object
+ * (ví dụ { id, name } từ model picker) thì AI Hub trả 400:
+ * "json: cannot unmarshal object into Go struct field .ChatRequest.model of type string".
+ * Helper này ép mọi biến thể model (object lồng nhau / array / null) về đúng 1 chuỗi id.
+ */
+export function coerceModelName(value) {
+  let cur = value;
+  for (let i = 0; i < 5 && cur != null && typeof cur === 'object'; i++) {
+    if (Array.isArray(cur)) { cur = cur[0]; continue; }
+    cur = cur.id ?? cur.model ?? cur.modelId ?? cur.modelName ?? cur.model_name ?? cur.name ?? cur.slug ?? '';
+  }
+  if (cur == null) return '';
+  return String(cur).trim();
+}
+
+export async function callOllamaChat(aiEndpoint, authHeaders, rawModel, messages, options = {}) {
+  const model = coerceModelName(rawModel);
   const headers = { 'Content-Type': 'application/json', ...(authHeaders || {}) };
   const modelOpts = {
     temperature: typeof options.temperature === 'number' ? options.temperature : 0.2
@@ -1620,6 +1637,9 @@ export async function runIsolatedWorkerSubtask({
   deferLocalFallback = false,
   _cliRunner = null
 }) {
+  // Chuẩn hoá model về STRING trước khi gửi AI Hub/Ollama (AI Hub Go chỉ nhận string, không nhận object).
+  model = coerceModelName(model);
+
   let effectiveMemoryContext = String(memoryContext || '').trim();
   if (!effectiveMemoryContext && localMemory && typeof localMemory.buildPromptContext === 'function') {
     try {
@@ -1932,7 +1952,7 @@ export async function runIsolatedWorkerSubtask({
       output = wRes.reply;
       logs.push(`🌐 ${resolvedModel} (${wRes.mode})`);
     } else if (engine === 'local-ai') {
-      let useModel = model || config.activeModel || config.defaultModel || '';
+      let useModel = coerceModelName(model) || coerceModelName(config?.activeModel) || coerceModelName(config?.defaultModel) || '';
       const getNasHintForModel = (modName) =>
         cloudHub && typeof cloudHub.getNasPromptHint === 'function'
           ? cloudHub.getNasPromptHint({

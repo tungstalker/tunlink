@@ -198,7 +198,7 @@ import {
   verifyHostProject,
   getHostProjectFileDiff
 } from './swarm.mjs';
-import { runIsolatedWorkerSubtask, runCliAgent } from './executor.mjs';
+import { runIsolatedWorkerSubtask, runCliAgent, coerceModelName } from './executor.mjs';
 import { SwarmAllianceManager } from './alliance.mjs';
 import { WebAuthManager, parseCookies, parseUserAgent, findTrustedLanPeer } from './auth.mjs';
 import {
@@ -20028,6 +20028,8 @@ async function handleRequest(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/swarm/worker-run') {
         const body = await readJsonBody(req, 32 * 1024 * 1024);
+        // AI Hub (Go) chỉ nhận ChatRequest.model là string → ép buộc trước khi dispatch worker.
+        const workerModel = coerceModelName(body.model);
         const localProf = await getLocalProfile();
         const availableClis = Object.values(localProf.agents || {}).filter((a) => a && a.available).map((a) => a.id);
         // Resolve projectPath strictly from locally registered config.projects (never accept arbitrary raw path over network)
@@ -20041,7 +20043,7 @@ async function handleRequest(req, res) {
           targetFiles: body.targetFiles || [],
           seedPatches: Array.isArray(body.seedPatches) ? body.seedPatches : [],
           engine: body.engine || 'local-ai',
-          model: body.model || '',
+          model: workerModel,
           config,
           aiPool,
           cloudHub,
