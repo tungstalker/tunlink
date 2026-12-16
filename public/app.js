@@ -20336,6 +20336,44 @@ document.getElementById('msw-filter-bar')?.addEventListener('click', (e) => {
   renderMachineSoftwareItems();
 });
 
+// __SOFTWARE_INSTALL_HELPERS_START__
+// apt/dpkg lock (unattended-upgrade, snapd, một apt-get khác) là lỗi TẠM THỜI khi cài phần mềm
+// qua sudo trên máy đích. Phân loại lỗi + thông báo thân thiện + tham số retry backoff.
+const APT_LOCK_RETRY_DELAYS_MS = [0, 8000, 15000, 25000];
+
+function isAptLockBusyError(data) {
+  const raw = String(data?.error || data?.message || data?.detail || data?.stderr || '');
+  if (!raw) return false;
+  return (
+    /Could not get lock/i.test(raw) ||
+    /Could not open lock file/i.test(raw) ||
+    /Unable to lock directory/i.test(raw) ||
+    /is held by process/i.test(raw) ||
+    /dpkg frontends? running|another install process/i.test(raw) ||
+    /\/var\/lib\/(?:apt|dpkg)\/[^\s]*lock/i.test(raw)
+  );
+}
+
+function friendlySoftwareInstallError(data, fallback = 'Cài đặt thất bại.') {
+  const raw = String(data?.error || data?.message || data?.detail || '').trim();
+  if (isAptLockBusyError(data)) {
+    return 'Máy đích đang có tiến trình apt/dpkg khác chạy (thường là unattended-upgrade). TunLink đã tự thử lại — nếu vẫn lỗi, hãy đợi cập nhật nền hoàn tất rồi bấm "Cài đặt" lại.';
+  }
+  if (/a password is required|sudo:.*password|need a password/i.test(raw)) {
+    return 'Máy đích cần mật khẩu sudo — hãy nhập mật khẩu đăng nhập của máy đích khi được hỏi.';
+  }
+  if (/not in the sudoers file/i.test(raw)) {
+    return 'Tài khoản trên máy đích không có quyền sudo (không có trong sudoers).';
+  }
+  if (!raw) return fallback;
+  return raw.length > 300 ? `${raw.slice(0, 300)}…` : raw;
+}
+
+if (typeof globalThis !== 'undefined') {
+  globalThis.__TunlinkSoftwareInstallHelpers = { APT_LOCK_RETRY_DELAYS_MS, isAptLockBusyError, friendlySoftwareInstallError };
+}
+// __SOFTWARE_INSTALL_HELPERS_END__
+
 async function triggerMachineSoftwareInstall(pkgId, btnEl = null) {
   const targetNodeId = document.getElementById('ctrl-target-node')?.value;
   const statusEl = document.getElementById('msw-status-msg');
@@ -20348,14 +20386,15 @@ async function triggerMachineSoftwareInstall(pkgId, btnEl = null) {
     statusEl.classList.remove('hidden');
   }
 
-  const doPost = async (sudoPassword = '') => {
+  let sudoPassword = '';
+  const doPost = async (pw = '') => {
     const res = await meshOrLocalFetch(targetNodeId, {
       localPath: '/api/machine/software/install',
       meshPath: '/api/mesh/machine/software/install',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      localBody: JSON.stringify({ id: pkgId, sudoPassword }),
-      meshBody: JSON.stringify({ targetNodeId, id: pkgId, sudoPassword })
+      localBody: JSON.stringify({ id: pkgId, sudoPassword: pw }),
+      meshBody: JSON.stringify({ targetNodeId, id: pkgId, sudoPassword: pw })
     });
     const data = await res.json().catch(() => ({}));
     return { res, data };
@@ -20369,13 +20408,25 @@ async function triggerMachineSoftwareInstall(pkgId, btnEl = null) {
         showToast('Đã hủy cài đặt vì chưa nhập mật khẩu sudo.');
         return;
       }
+      sudoPassword = pw;
       ({ res, data } = await doPost(pw));
+    }
+
+    // apt/dpkg lock là lỗi tạm thời (unattended-upgrade/snapd/apt-get khác giữ
+    // /var/lib/apt/lists/lock) -> tự thử lại với backoff thay vì báo 500 thô.
+    for (let attempt = 1; attempt < APT_LOCK_RETRY_DELAYS_MS.length && isAptLockBusyError(data); attempt += 1) {
+      const waitMs = APT_LOCK_RETRY_DELAYS_MS[attempt];
+      if (statusEl) {
+        statusEl.textContent = `⏳ Máy đích đang bận với apt/dpkg (lock) — tự thử lại sau ${Math.round(waitMs / 1000)}s (lần ${attempt}/${APT_LOCK_RETRY_DELAYS_MS.length - 1})...`;
+      }
+      await new Promise((r) => setTimeout(r, waitMs));
+      ({ res, data } = await doPost(sudoPassword));
     }
     if (!res.ok || data.ok === false) {
       if (handleControlPermissionError(res, data, targetNodeId, '', () => triggerMachineSoftwareInstall(pkgId, null))) {
         return;
       }
-      const msg = data.error || 'Cài đặt thất bại.';
+      const msg = friendlySoftwareInstallError(data);
       if (statusEl) { statusEl.textContent = `❌ ${msg}`; statusEl.classList.remove('hidden'); }
       showToast(`❌ ${msg}`);
       return;
