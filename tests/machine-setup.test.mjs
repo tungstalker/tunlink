@@ -186,8 +186,13 @@ test('app.js defines installSingleMachineSoftware and sendMachineSetting handler
   assert.match(styleCss, /\.mset-opt-btn\.is-active\s*\{/);
   const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
   assert.match(indexHtml, /id="machine-settings-box"/);
+  assert.match(indexHtml, /sendMachineSetting\('screen_on'\)/);
   assert.match(indexHtml, /sendMachineSetting\('screen_off'\)/);
-  assert.match(indexHtml, /sendMachineSetting\('brightness_up'\)/);
+  assert.match(indexHtml, /sendMachineSetting\('disable_auto_screen_off'\)/);
+  assert.match(indexHtml, /sendMachineSetting\('enable_auto_screen_off'\)/);
+  assert.doesNotMatch(indexHtml, /sendMachineSetting\('brightness_up'\)/);
+  assert.doesNotMatch(indexHtml, /sendMachineSetting\('brightness_down'\)/);
+  assert.doesNotMatch(indexHtml, /id="mset-brightness-range"/);
   assert.match(indexHtml, /sendMachineSetting\('disable_auto_sleep'\)/);
   assert.match(indexHtml, /sendMachineSetting\('disable_auto_shutdown'\)/);
   assert.match(indexHtml, /sendMachineSetting\('lid_ignore'\)/);

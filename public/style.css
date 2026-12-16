@@ -3835,17 +3835,131 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   font-weight: 700;
   color: #e2e8f0;
 }
-.mset-brightness-row {
+.gpu-fan-warn-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.gpu-fan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.gpu-fan-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+.gpu-fan-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: #e2e8f0;
+}
+.gpu-fan-meta {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #94a3b8;
+}
+.gpu-fan-meta.is-cool { color: #6ee7b7; }
+.gpu-fan-meta.is-warm { color: #fcd34d; }
+.gpu-fan-meta.is-hot { color: #fca5a5; }
+.gpu-fan-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.gpu-fan-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.3);
+  color: #a7f3d0;
+}
+.gpu-fan-chip.is-stalled {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(248, 113, 113, 0.6);
+  color: #fecaca;
+}
+.gpu-fan-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.gpu-fan-ctrl-row {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  padding-top: 2px;
 }
-.mset-brightness-row input[type="range"] {
+.gpu-fan-ctrl-row input[type="range"] {
   flex: 1;
   min-width: 110px;
   accent-color: #3b82f6;
+}
+.gpu-fan-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 130px;
+  min-width: 110px;
+  font-size: 0.74rem;
+  color: #cbd5e1;
+}
+.gpu-fan-field select,
+.gpu-fan-field input[type="number"] {
+  padding: 4px 7px;
+  border-radius: 6px;
+  font-size: 0.76rem;
+}
+.gpu-fan-temp-field {
+  flex: 0 1 105px;
+  min-width: 90px;
+}
+.gpu-fan-temp-input {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.gpu-fan-temp-input input[type="number"] {
+  width: 64px;
+}
+.gpu-fan-presets {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.gpu-fan-sudo-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.gpu-fan-sudo-wrap input[type="password"] {
+  flex: 1 1 180px;
+  min-width: 150px;
+  padding: 5px 8px;
+  font-size: 0.76rem;
 }
 .mset-toggles {
   display: flex;

@@ -609,25 +609,11 @@
                   <button type="button" class="btn btn-xs btn-primary" id="btn-quick-autologin">🔑 Tự đăng nhập</button>
                 </div>
 
-                <!-- Quick Machine Display, Brightness, Power & Lid Settings -->
-                <div id="gpu-fan-box" class="machine-setup-panel mt-12">
-  <div class="panel-head"><strong>🌀 Điều khiển quạt GPU</strong><span id="gpu-fan-pill" class="pill pill-off">Đang kiểm tra...</span></div>
-  <div id="gpu-fan-gpus" class="telemetry-strip"><span class="muted small-text">Đang đọc nhiệt độ và tốc độ quạt...</span></div>
-  <div class="ai-tuning-grid">
-    <label><span>Chế độ</span><select id="gpu-fan-mode"><option value="auto">Tự động (sàn tối thiểu, quá ngưỡng là full)</option><option value="manual">Thủ công</option></select></label>
-    <label><span>Mức quạt <span id="gpu-fan-pct-val">70%</span></span><input id="gpu-fan-pct" type="range" min="30" max="100" step="1" value="70" /></label>
-  </div>
-  <div class="btn-group mt-8">
-    <button type="button" id="btn-gpu-fan-apply" class="btn btn-primary btn-xs">✅ Áp dụng</button>
-    <button type="button" id="btn-gpu-fan-refresh" class="btn btn-secondary btn-xs">🔄 Làm mới</button>
-    <button type="button" id="btn-gpu-fan-auto" class="btn btn-ghost btn-xs">↩️ Trả về Auto gốc</button>
-  </div>
-  <div id="gpu-fan-msg" class="muted small-text mt-6"></div>
-</div>
-<div id="machine-settings-box" class="machine-setup-panel mt-12">
+                <!-- Quick Machine Display, Power, Lid & Fan Settings -->
+                <div id="machine-settings-box" class="machine-setup-panel mt-12">
                   <div class="card-head" style="margin-bottom:8px;">
                     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                      <strong>⚙️ Cài đặt nhanh AI, Màn hình &amp; Nguồn máy</strong>
+                      <strong>⚙️ Cài đặt nhanh AI, Màn hình, Nguồn &amp; Quạt</strong>
                       <span id="mset-summary-pill" class="pill pill-off">Đang kiểm tra...</span>
                     </div>
                     <div class="btn-group">
@@ -669,29 +655,18 @@
                   <div class="mset-grid">
                     <div class="mset-group">
                       <div class="mset-group-title">
-                        <span>🖥️ Màn hình &amp; Độ sáng</span>
-                        <span id="mset-brightness-badge" class="pill pill-blue hidden">--%</span>
-                      </div>
-                      <div class="ctrl-actions">
-                        <button type="button" id="btn-mset-display-off" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('screen_off')">🌑 Tắt màn hình</button>
-                        <button type="button" id="btn-mset-display-on" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('screen_on')">💡 Bật màn hình</button>
-                        <button type="button" class="btn btn-xs btn-ghost" onclick="sendMachineSetting('brightness_down')">🔅 -15% Sáng</button>
-                        <button type="button" class="btn btn-xs btn-ghost" onclick="sendMachineSetting('brightness_up')">🔆 +15% Sáng</button>
-                        <button type="button" class="btn btn-xs btn-secondary" onclick="sendMachineSetting('brightness_max')">☀️ Sáng 100%</button>
-                      </div>
-                      <div class="mset-brightness-row">
-                        <span class="muted small-text">Mức sáng:</span>
-                        <input id="mset-brightness-range" type="range" min="10" max="100" step="5" value="80" />
-                        <span id="mset-brightness-val" class="muted small-text" style="min-width:34px;text-align:right;">80%</span>
-                        <button type="button" id="btn-mset-brightness-apply" class="btn btn-xs btn-secondary">Áp dụng</button>
-                      </div>
-                    </div>
-
-                    <div class="mset-group">
-                      <div class="mset-group-title">
-                        <span>🔋 Auto Sleep • Auto Shutdown • Gập máy</span>
+                        <span>🖥️ Màn hình • 🔋 Nguồn &amp; Tự tắt</span>
                       </div>
                       <div class="mset-toggles">
+                        <div class="mset-toggle-row">
+                          <span id="mset-screen-state" class="mset-state-lbl">Màn hình • Tự tắt MH: --</span>
+                          <div class="btn-group">
+                            <button type="button" id="btn-mset-display-on" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('screen_on')">💡 Bật MH</button>
+                            <button type="button" id="btn-mset-display-off" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('screen_off')">🌑 Tắt MH</button>
+                            <button type="button" id="btn-mset-screen-off" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('disable_auto_screen_off')">🖥️ Không tự tắt</button>
+                            <button type="button" id="btn-mset-screen-on" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('enable_auto_screen_off')">⏱️ Tắt sau 15p</button>
+                          </div>
+                        </div>
                         <div class="mset-toggle-row">
                           <span id="mset-sleep-state" class="mset-state-lbl">Auto Sleep: --</span>
                           <div class="btn-group">
@@ -704,13 +679,6 @@
                           <div class="btn-group">
                             <button type="button" id="btn-mset-shutdown-off" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('disable_auto_shutdown')">🛑 Tắt Auto Shutdown</button>
                             <button type="button" id="btn-mset-shutdown-on" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('enable_auto_shutdown')">⏱️ Bật Hibernate</button>
-                          </div>
-                        </div>
-                        <div class="mset-toggle-row">
-                          <span id="mset-screen-state" class="mset-state-lbl">Tự tắt màn hình: --</span>
-                          <div class="btn-group">
-                            <button type="button" id="btn-mset-screen-off" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('disable_auto_screen_off')">🖥️ Không tự tắt MH</button>
-                            <button type="button" id="btn-mset-screen-on" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('enable_auto_screen_off')">⏱️ Tắt sau 15p</button>
                           </div>
                         </div>
                         <div class="mset-toggle-row">
@@ -728,6 +696,62 @@
                           </div>
                         </div>
                       </div>
+                    </div>
+
+                    <div id="gpu-fan-box" class="mset-group">
+                      <div class="mset-group-title">
+                        <span>🌀 Quạt GPU &amp; Hệ thống</span>
+                        <span id="gpu-fan-pill" class="pill pill-off">Đang kiểm tra...</span>
+                      </div>
+                      <div id="gpu-fan-warnings" class="gpu-fan-warn-box hidden"></div>
+                      <div id="gpu-fan-gpus" class="gpu-fan-list">
+                        <span class="muted small-text">Đang đọc nhiệt độ và tốc độ từng quạt...</span>
+                      </div>
+                      <div class="gpu-fan-controls">
+                        <div class="gpu-fan-ctrl-row">
+                          <label class="gpu-fan-field">
+                            <span>Card áp dụng</span>
+                            <select id="gpu-fan-target">
+                              <option value="all">Tất cả GPU</option>
+                            </select>
+                          </label>
+                          <label class="gpu-fan-field">
+                            <span>Chế độ quạt</span>
+                            <select id="gpu-fan-mode">
+                              <option value="auto">Tự động (Sàn % → Full khi nóng)</option>
+                              <option value="manual">Thủ công (Cố định %)</option>
+                            </select>
+                          </label>
+                          <label class="gpu-fan-field gpu-fan-temp-field">
+                            <span>Full 100% khi &gt;</span>
+                            <div class="gpu-fan-temp-input">
+                              <input id="gpu-fan-full-temp" type="number" min="55" max="90" step="1" value="75" />
+                              <span>°C</span>
+                            </div>
+                          </label>
+                        </div>
+                        <div class="gpu-fan-ctrl-row">
+                          <span class="muted small-text">Tốc độ quạt:</span>
+                          <input id="gpu-fan-pct" type="range" min="30" max="100" step="1" value="70" />
+                          <strong id="gpu-fan-pct-val" style="min-width:38px;text-align:right;">70%</strong>
+                          <div class="gpu-fan-presets">
+                            <button type="button" class="btn btn-xs btn-ghost" data-fan-preset="50">50%</button>
+                            <button type="button" class="btn btn-xs btn-ghost" data-fan-preset="70">70%</button>
+                            <button type="button" class="btn btn-xs btn-ghost" data-fan-preset="85">85%</button>
+                            <button type="button" class="btn btn-xs btn-secondary" data-fan-preset="100">100%</button>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="btn-group">
+                        <button type="button" id="btn-gpu-fan-apply" class="btn btn-primary btn-xs">✅ Áp dụng</button>
+                        <button type="button" id="btn-gpu-fan-refresh" class="btn btn-secondary btn-xs">🔄 Làm mới</button>
+                        <button type="button" id="btn-gpu-fan-auto" class="btn btn-ghost btn-xs">↩️ Auto gốc</button>
+                      </div>
+                      <div id="gpu-fan-sudo-wrap" class="gpu-fan-sudo-wrap hidden">
+                        <input id="gpu-fan-sudo-pass" type="password" placeholder="Nhập mật khẩu sudo Ubuntu để chỉnh quạt qua NVML..." />
+                        <button type="button" id="btn-gpu-fan-sudo-apply" class="btn btn-accent btn-xs">🔐 Áp dụng với sudo</button>
+                      </div>
+                      <div id="gpu-fan-msg" class="muted small-text"></div>
                     </div>
                   </div>
                   <div id="mset-android-keepalive-box" class="mset-group mt-8 hidden">

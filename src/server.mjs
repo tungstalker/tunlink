@@ -1,4 +1,4 @@
-import { handleGpuFanRequest } from './gpu-fan.mjs';
+import { handleGpuFanRequest, initGpuFanOnStartup, stopGpuFanLoop } from './gpu-fan.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -319,7 +319,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.18';
+let APP_VERSION = '5.24.19';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -8976,6 +8976,8 @@ async function handleRequest(req, res) {
       '/api/mesh/machine/autologin',
       '/api/mesh/machine/credentials',
       '/api/mesh/machine/settings',
+      '/api/mesh/gpu/fan',
+      '/api/gpu/fan',
       '/api/mesh/vms/overview',
       '/api/mesh/vms/install-engine',
       '/api/mesh/vms/create',
@@ -14238,6 +14240,41 @@ async function handleRequest(req, res) {
         return sendJson(res, remoteRes.status, parsedRemote || (await safeParseJsonResponse(remoteRes)));
       }
 
+      // Inspect & Control GPU / System Fans on Local or Remote Machine
+      if (pathname === '/api/mesh/gpu/fan') {
+        const fanNodeId = url.searchParams.get('nodeId') || (req.method === 'GET' ? config.nodeId : '');
+        const body0 = req.method === 'GET' ? {} : await readJsonBody(req);
+        const targetId = fanNodeId || body0.targetNodeId || config.nodeId;
+        const resolved = findLinkedTarget(targetId, null);
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          try {
+            return await handleGpuFanRequest(req, res, url, sendJson, async () => body0);
+          } catch (err) {
+            return sendJson(res, 400, { ok: false, error: err && err.message ? err.message : 'GPU fan error' });
+          }
+        }
+        if (!resolved.node.online) {
+          return sendJson(res, 200, { ok: true, offline: true, gpus: [], systemFans: [], warnings: [] });
+        }
+        try {
+          const rr = req.method === 'GET'
+            ? await peerFetch(resolved, '/api/gpu/fan')
+            : await peerFetch(resolved, '/api/gpu/fan', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body0)
+              });
+          if (rr.ok) return sendJson(res, 200, await rr.json());
+          if (rr.status === 404) {
+            return sendJson(res, 200, { ok: true, peerNeedsUpdate: true, gpus: [], systemFans: [], warnings: [] });
+          }
+          return sendJson(res, rr.status, await safeParseJsonResponse(rr));
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: 'Lỗi kết nối máy đích: ' + (err && err.message ? err.message : 'network') });
+        }
+      }
+
       // Live Remote Desktop Screen Frame (JPEG)
       if (req.method === 'GET' && pathname === '/api/mesh/remote/screen') {
         const nodeId = url.searchParams.get('nodeId') || config.nodeId;
@@ -18053,23 +18090,6 @@ async function handleRequest(req, res) {
         try { return await handleGpuFanRequest(req, res, url, sendJson, readJsonBody); }
         catch (err) { return sendJson(res, 400, { ok: false, error: err && err.message ? err.message : 'GPU fan error' }); }
       }
-      if (pathname === '/api/mesh/gpu/fan') {
-        const fanNodeId = url.searchParams.get('nodeId') || (req.method === 'GET' ? config.nodeId : '');
-        const body0 = req.method === 'GET' ? {} : await readJsonBody(req);
-        const targetId = fanNodeId || body0.targetNodeId || config.nodeId;
-        const resolved = findLinkedTarget(targetId, null);
-        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
-        if (resolved.isSelf) return await handleGpuFanRequest(req, res, url, sendJson, async () => body0);
-        try {
-          const rr = req.method === 'GET'
-            ? await peerFetch(resolved, '/api/gpu/fan')
-            : await peerFetch(resolved, '/api/gpu/fan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body0) });
-          if (rr.ok) return sendJson(res, 200, await rr.json());
-          return sendJson(res, rr.status, await safeParseJsonResponse(rr));
-        } catch (err) {
-          return sendJson(res, 502, { ok: false, error: 'Lỗi kết nối máy đích: ' + (err && err.message ? err.message : 'network') });
-        }
-      }
       if (req.method === 'GET' && pathname === '/api/machine/settings') {
         return sendJson(res, 200, await getMachineSettingsStatus());
       }
@@ -20475,6 +20495,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
       verifyPendingUpdateAfterBoot().catch(() => {});
     });
   restorePowerGuardOnStartup().catch(() => {});
+  initGpuFanOnStartup();
   const reconcileLocalEngineOnStartup = async () => {
     const pref = String(config.preferredLocalEngine || 'auto').toLowerCase();
     const strataUrl = config.strataUrl || 'http://127.0.0.1:11435';
@@ -20698,6 +20719,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { discovery.stop(); } catch {}
     try { stopLocalVoiceWorker(); } catch {}
     try { stopPowerGuard(); } catch {}
+    try { stopGpuFanLoop(); } catch {}
     try { integrationHub.flush?.(); } catch {}
     try { tunnel.stop(); } catch {}
     clearTimeout(forceTimer);

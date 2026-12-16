@@ -4362,16 +4362,18 @@ async function loadTelemetry() {
         for (const g of gpuList) {
           const gShort = shortGpuName(g.name || 'GPU');
           const gTemp = g.tempC != null ? ` • 🌡️ ${g.tempC}°C` : '';
+          const gFan = g.fanPct != null ? ` • 🌀 ${g.fanPct}%` : '';
           chips.push(
-            `<span class="tele-chip green">VGA #${g.index ?? 0}: ${escapeHtml(gShort)} • ${g.utilPercent ?? 0}%${gTemp} • ${g.vramUsedGb ?? 0}/${g.vramTotalGb ?? 0} GB</span>`
+            `<span class="tele-chip green">VGA #${g.index ?? 0}: ${escapeHtml(gShort)} • ${g.utilPercent ?? 0}%${gTemp}${gFan} • ${g.vramUsedGb ?? 0}/${g.vramTotalGb ?? 0} GB</span>`
           );
         }
         chips.push(
           `<span class="tele-chip green">Tổng ${gpuList.length} VGA: VRAM ${data.gpu.vramUsedGb}/${data.gpu.vramTotalGb} GB</span>`
         );
       } else {
+        const gFan = data.gpu.fanPct != null ? ` • 🌀 ${data.gpu.fanPct}%` : '';
         chips.push(
-          `<span class="tele-chip green">VGA: ${escapeHtml(data.gpu.name || 'GPU')} • ${data.gpu.utilPercent}% • 🌡️ ${data.gpu.tempC}°C • VRAM ${data.gpu.vramUsedGb}/${data.gpu.vramTotalGb} GB</span>`
+          `<span class="tele-chip green">VGA: ${escapeHtml(data.gpu.name || 'GPU')} • ${data.gpu.utilPercent}% • 🌡️ ${data.gpu.tempC}°C${gFan} • VRAM ${data.gpu.vramUsedGb}/${data.gpu.vramTotalGb} GB</span>`
         );
       }
     }
@@ -5520,7 +5522,10 @@ document.getElementById('btn-open-remote').addEventListener('click', () => {
   openRemoteDesktop(node.nodeId, node.nodeName);
 });
 
-document.getElementById('btn-refresh-telemetry').addEventListener('click', loadTelemetry);
+document.getElementById('btn-refresh-telemetry').addEventListener('click', () => {
+  loadTelemetry();
+  loadGpuFan();
+});
 document.getElementById('ctrl-target-node').addEventListener('change', loadTelemetry);
 
 document.getElementById('btn-ctrl-open-url').addEventListener('click', async () => {
@@ -19907,9 +19912,6 @@ function applyOptimisticMachineSettingUi(action) {
 function renderMachineSettings(data) {
   const box = document.getElementById('machine-settings-box');
   const pill = document.getElementById('mset-summary-pill');
-  const brightBadge = document.getElementById('mset-brightness-badge');
-  const brightRange = document.getElementById('mset-brightness-range');
-  const brightValEl = document.getElementById('mset-brightness-val');
   const sleepLbl = document.getElementById('mset-sleep-state');
   const shutLbl = document.getElementById('mset-shutdown-state');
   const scrLbl = document.getElementById('mset-screen-state');
@@ -19987,17 +19989,6 @@ function renderMachineSettings(data) {
   }
   if (alwaysBtn) alwaysBtn.classList.toggle('is-active', isAlwaysOn);
   if (alwaysOffBtn) alwaysOffBtn.classList.toggle('hidden', !(isAlwaysOn || guardActive));
-
-  if (brightBadge) {
-    if (data.brightness?.supported && typeof data.brightness?.percent === 'number') {
-      brightBadge.textContent = `☀️ ${data.brightness.percent}%`;
-      brightBadge.classList.remove('hidden');
-      if (brightRange) brightRange.value = String(data.brightness.percent);
-      if (brightValEl) brightValEl.textContent = `${data.brightness.percent}%`;
-    } else {
-      brightBadge.classList.add('hidden');
-    }
-  }
 
   if (sleepLbl) {
     const guardTag = data.autoSleep?.guardActive ? ' • OS Guard' : '';
@@ -20129,17 +20120,6 @@ window.sendMachineSetting = async function (action, value = null, overrideNodeId
     } else {
       applyOptimisticMachineSettingUi(action);
     }
-    if (typeof data.brightnessPercent === 'number') {
-      const brightBadge = document.getElementById('mset-brightness-badge');
-      const brightRange = document.getElementById('mset-brightness-range');
-      const brightValEl = document.getElementById('mset-brightness-val');
-      if (brightBadge) {
-        brightBadge.textContent = `☀️ ${data.brightnessPercent}%`;
-        brightBadge.classList.remove('hidden');
-      }
-      if (brightRange) brightRange.value = String(data.brightnessPercent);
-      if (brightValEl) brightValEl.textContent = `${data.brightnessPercent}%`;
-    }
     const okMsg = data.message || `Đã cập nhật cài đặt trên ${label}!`;
     if (statusEl) { statusEl.textContent = `✅ ${okMsg}`; statusEl.classList.remove('hidden'); }
     showToast(`⚙️ ${okMsg}`);
@@ -20159,19 +20139,10 @@ document.getElementById('btn-remote-screen-on')?.addEventListener('click', () =>
   if (remoteState?.nodeId) window.sendMachineSetting('screen_on', null, remoteState.nodeId);
 });
 
-document.getElementById('mset-brightness-range')?.addEventListener('input', (e) => {
-  const valEl = document.getElementById('mset-brightness-val');
-  if (valEl) valEl.textContent = `${e.target.value}%`;
-});
-
 document.getElementById('btn-mset-refresh')?.addEventListener('click', () => {
   loadMachineSettings();
-  showToast('🔄 Đã làm mới cài đặt màn hình & nguồn máy!');
-});
-
-document.getElementById('btn-mset-brightness-apply')?.addEventListener('click', () => {
-  const val = Number(document.getElementById('mset-brightness-range')?.value || 80);
-  window.sendMachineSetting('brightness_set', val);
+  loadGpuFan();
+  showToast('🔄 Đã làm mới cài đặt màn hình, nguồn & quạt máy!');
 });
 
 function toggleAutoLoginForm(forceOpen = null) {
@@ -23709,14 +23680,25 @@ bootWebPortal().then(() => {
   }
 });
 
-// ==== GPU FAN CONTROL (san 70%, >75C full, giu 10 phut) ====
+// ==== GPU & SYSTEM FAN MONITOR + CONTROL ====
+function formatGpuFanTempTone(tempC) {
+  if (tempC == null) return '';
+  if (tempC >= 80) return 'is-hot';
+  if (tempC >= 70) return 'is-warm';
+  return 'is-cool';
+}
+
 async function loadGpuFan(targetNodeId) {
   const box = document.getElementById('gpu-fan-box');
   if (!box) return;
   const pill = document.getElementById('gpu-fan-pill');
+  const warnEl = document.getElementById('gpu-fan-warnings');
   const listEl = document.getElementById('gpu-fan-gpus');
   const msg = document.getElementById('gpu-fan-msg');
+  const targetSel = document.getElementById('gpu-fan-target');
+  const sudoWrap = document.getElementById('gpu-fan-sudo-wrap');
   const id = targetNodeId || (document.getElementById('ctrl-target-node') || {}).value || (meshData && meshData.selfNodeId) || '';
+  if (!id) return;
   try {
     const res = await meshOrLocalFetch(id, {
       localPath: '/api/gpu/fan',
@@ -23724,43 +23706,155 @@ async function loadGpuFan(targetNodeId) {
     });
     const d = await res.json();
     if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+
+    if (d.offline) {
+      if (pill) { pill.className = 'pill pill-off'; pill.textContent = 'Máy Offline'; }
+      if (warnEl) { warnEl.classList.add('hidden'); warnEl.innerHTML = ''; }
+      if (listEl) listEl.innerHTML = '<span class="muted small-text">Máy đang Offline.</span>';
+      if (sudoWrap) sudoWrap.classList.add('hidden');
+      if (msg) msg.textContent = '';
+      return;
+    }
+    if (d.peerNeedsUpdate) {
+      if (pill) { pill.className = 'pill pill-blue'; pill.textContent = 'Cần cập nhật TunLink'; }
+      if (warnEl) { warnEl.classList.add('hidden'); warnEl.innerHTML = ''; }
+      if (listEl) listEl.innerHTML = '<span class="muted small-text">Máy đích cần cập nhật TunLink để xem/chỉnh từng quạt GPU.</span>';
+      if (sudoWrap) sudoWrap.classList.add('hidden');
+      if (msg) msg.textContent = '';
+      return;
+    }
+
     const c = d.config || {};
+    const warnings = Array.isArray(d.warnings) ? d.warnings : [];
     if (pill) {
-      pill.className = 'pill ' + (c.enabled ? 'pill-ok' : 'pill-off');
-      pill.textContent = c.enabled ? (c.mode === 'manual' ? 'Dang chay - thu cong' : 'Dang chay - tu dong') : 'Dang tat';
+      if (warnings.length > 0 && d.gpus?.some((g) => (g.fans || []).some((f) => f.stalled) || (g.tempC != null && g.tempC >= 80))) {
+        pill.className = 'pill pill-warn';
+        pill.textContent = c.enabled ? '⚠️ Cảnh báo quạt / nhiệt' : '⚠️ Có quạt bất thường';
+      } else {
+        pill.className = 'pill ' + (c.enabled ? 'pill-ok' : 'pill-off');
+        pill.textContent = c.enabled
+          ? (c.mode === 'manual' ? `Đang chạy • Thủ công ${c.manualPct || 70}%` : `Đang chạy • Sàn ${c.floor || 70}%`)
+          : 'Auto mặc định hãng';
+      }
     }
+
+    if (warnEl) {
+      if (warnings.length > 0) {
+        warnEl.innerHTML = warnings.map((w) => `<div>${escapeHtml(w)}</div>`).join('');
+        warnEl.classList.remove('hidden');
+      } else {
+        warnEl.innerHTML = '';
+        warnEl.classList.add('hidden');
+      }
+    }
+
     if (listEl) {
-      const chips = (d.gpus || []).map(function (g) {
-        var t = (g.tempC != null) ? (' - ' + g.tempC + ' do C') : ' - nhiet do N/A';
-        var f = (g.fanPct != null) ? (' - ' + g.fanPct + '% quat') : ' - quat N/A';
-        return '<span class="tele-chip green">VGA #' + g.index + ': ' + escapeHtml(g.name) + t + f + '</span>';
+      const gpuCards = (d.gpus || []).map((g) => {
+        const gShort = shortGpuName(g.name || `GPU #${g.index}`);
+        const tempCls = formatGpuFanTempTone(g.tempC);
+        const tempStr = g.tempC != null ? `${g.tempC}°C` : 'N/A';
+        const powerStr = g.powerW != null ? ` • ⚡ ${Math.round(g.powerW)}W` : '';
+        const utilStr = g.utilPct != null ? ` • Tải ${g.utilPct}%` : '';
+        const fans = Array.isArray(g.fans) && g.fans.length > 0
+          ? g.fans
+          : [{ fanIndex: 0, speedPct: g.fanPct, targetPct: null, rpm: null, stalled: false }];
+        const fanChips = fans.map((f) => {
+          const fanNo = (f.fanIndex ?? 0) + 1;
+          const pctTxt = f.speedPct != null ? `${f.speedPct}%` : '--%';
+          const rpmTxt = f.rpm != null ? ` (${f.rpm} RPM)` : '';
+          if (f.stalled) {
+            const tgtTxt = f.targetPct != null ? ` • Mục tiêu ${f.targetPct}%` : '';
+            return `<span class="gpu-fan-chip is-stalled">⚠️ Quạt #${fanNo}: ${pctTxt}${rpmTxt}${tgtTxt} — Không quay!</span>`;
+          }
+          return `<span class="gpu-fan-chip">🌀 Quạt #${fanNo}: ${pctTxt}${rpmTxt}</span>`;
+        }).join('');
+        return `
+          <div class="gpu-fan-card">
+            <div class="gpu-fan-card-head">
+              <strong>VGA #${g.index}: ${escapeHtml(gShort)}</strong>
+              <span class="gpu-fan-meta ${tempCls}">🌡️ ${tempStr}${powerStr}${utilStr}</span>
+            </div>
+            <div class="gpu-fan-chips">${fanChips}</div>
+          </div>
+        `;
       });
-      if (d.holdRemainSec > 0) chips.push('<span class="tele-chip">Giu full con ' + Math.ceil(d.holdRemainSec / 60) + ' phut</span>');
-      listEl.innerHTML = chips.join('') || '<span class="muted small-text">Khong thay GPU tren may nay.</span>';
+
+      const sysFans = Array.isArray(d.systemFans) ? d.systemFans : [];
+      if (sysFans.length > 0) {
+        const sysChips = sysFans.map((sf) => {
+          const pwmTxt = sf.pwmPct != null ? ` • ${sf.pwmPct}%` : '';
+          return `<span class="gpu-fan-chip">🌀 ${escapeHtml(sf.chip)}/${escapeHtml(sf.label)}: ${sf.rpm} RPM${pwmTxt}</span>`;
+        }).join('');
+        gpuCards.push(`
+          <div class="gpu-fan-card">
+            <div class="gpu-fan-card-head"><strong>🖥️ Quạt hệ thống / Case / CPU</strong></div>
+            <div class="gpu-fan-chips">${sysChips}</div>
+          </div>
+        `);
+      }
+
+      if (d.holdRemainSec > 0) {
+        gpuCards.push(`<div class="muted small-text">⏱️ Đang giữ Full 100% còn ${Math.ceil(d.holdRemainSec / 60)} phút.</div>`);
+      }
+      listEl.innerHTML = gpuCards.join('') || '<span class="muted small-text">Không phát hiện GPU NVIDIA hoặc cảm biến quạt trên máy này.</span>';
     }
+
+    if (targetSel && document.activeElement !== targetSel) {
+      const prevVal = String(c.targetGpu ?? targetSel.value ?? 'all');
+      const opts = ['<option value="all">Tất cả GPU</option>'];
+      for (const g of (d.gpus || [])) {
+        opts.push(`<option value="${g.index}">VGA #${g.index}: ${escapeHtml(shortGpuName(g.name || 'GPU'))}</option>`);
+      }
+      targetSel.innerHTML = opts.join('');
+      const hasPrev = Array.from(targetSel.options).some((o) => o.value === prevVal);
+      targetSel.value = hasPrev ? prevVal : 'all';
+    }
+
     const modeSel = document.getElementById('gpu-fan-mode');
     if (modeSel && document.activeElement !== modeSel) modeSel.value = c.mode || 'auto';
     const pctEl = document.getElementById('gpu-fan-pct');
-    if (pctEl && document.activeElement !== pctEl) pctEl.value = String(c.mode === 'manual' ? (c.manualPct || 70) : (c.floor || 70));
+    const desiredPct = c.mode === 'manual' ? (c.manualPct || 70) : (c.floor || 70);
+    if (pctEl && document.activeElement !== pctEl) pctEl.value = String(desiredPct);
     const lbl = document.getElementById('gpu-fan-pct-val');
-    if (lbl) lbl.textContent = String(pctEl ? pctEl.value : 70) + '%';
-    if (msg) msg.textContent = d.lastError ? ('Loi: ' + d.lastError) : (d.supported ? '' : ('Thong tin: ' + (d.readOnlyReason || '')));
+    if (lbl && pctEl) lbl.textContent = String(pctEl.value) + '%';
+    const fullTempEl = document.getElementById('gpu-fan-full-temp');
+    if (fullTempEl && document.activeElement !== fullTempEl) fullTempEl.value = String(c.fullTemp || 75);
+
+    if (sudoWrap) sudoWrap.classList.toggle('hidden', !d.needsSudoPassword);
+    if (msg) {
+      msg.textContent = d.lastError
+        ? ('⚠️ ' + d.lastError)
+        : (d.supported ? '' : ('ℹ️ ' + (d.readOnlyReason || '')));
+    }
   } catch (err) {
-    if (pill) { pill.className = 'pill pill-err'; pill.textContent = 'Loi'; }
-    if (msg) msg.textContent = 'Loi: ' + err.message;
+    if (pill) { pill.className = 'pill pill-err'; pill.textContent = 'Lỗi'; }
+    if (msg) msg.textContent = '❌ Lỗi: ' + err.message;
   }
 }
 
-async function saveGpuFan(action) {
+async function saveGpuFan(action, sudoPassword = '') {
   const msg = document.getElementById('gpu-fan-msg');
   const id = (document.getElementById('ctrl-target-node') || {}).value || (meshData && meshData.selfNodeId) || '';
+  const targetGpu = ((document.getElementById('gpu-fan-target') || {}).value) || 'all';
   const mode = ((document.getElementById('gpu-fan-mode') || {}).value) || 'auto';
   const pct = Number(((document.getElementById('gpu-fan-pct') || {}).value) || 70);
+  const fullTemp = Number(((document.getElementById('gpu-fan-full-temp') || {}).value) || 75);
   const body = (action === 'reset')
-    ? { action: 'reset', targetNodeId: id }
-    : { action: 'save', targetNodeId: id, enabled: true, mode: mode, manualPct: pct, floor: pct, fullTemp: 75, holdMinutes: 10 };
+    ? { action: 'reset', targetNodeId: id, targetGpu, ...(sudoPassword ? { sudoPassword } : {}) }
+    : {
+        action: 'save',
+        targetNodeId: id,
+        targetGpu,
+        enabled: true,
+        mode,
+        manualPct: pct,
+        floor: pct,
+        fullTemp,
+        holdMinutes: 10,
+        ...(sudoPassword ? { sudoPassword } : {})
+      };
   try {
-    if (msg) msg.textContent = 'Dang ap dung...';
+    if (msg) msg.textContent = '⏳ Đang áp dụng cài đặt quạt...';
     const res = await meshOrLocalFetch(id, {
       localPath: '/api/gpu/fan',
       meshPath: '/api/mesh/gpu/fan',
@@ -23772,9 +23866,17 @@ async function saveGpuFan(action) {
     const d = await res.json();
     if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
     await loadGpuFan(id);
-    if (msg) msg.textContent = (action === 'reset') ? 'Da tra quat ve che do mac dinh cua hang.' : ('Da ap dung. ' + (d.lastError ? ('Loi: ' + d.lastError) : ''));
+    if (msg) {
+      if (d.lastError) {
+        msg.textContent = '⚠️ ' + d.lastError;
+      } else {
+        msg.textContent = action === 'reset'
+          ? '✅ Đã trả quạt GPU về chế độ Auto mặc định của hãng.'
+          : `✅ Đã áp dụng tốc độ quạt (${pct}%, full >${fullTemp}°C).`;
+      }
+    }
   } catch (err) {
-    if (msg) msg.textContent = 'Loi: ' + err.message;
+    if (msg) msg.textContent = '❌ Lỗi: ' + err.message;
   }
 }
 
@@ -23782,6 +23884,19 @@ document.getElementById('gpu-fan-pct')?.addEventListener('input', function (e) {
   const l = document.getElementById('gpu-fan-pct-val');
   if (l) l.textContent = e.target.value + '%';
 });
+document.querySelectorAll('[data-fan-preset]')?.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const val = btn.getAttribute('data-fan-preset');
+    const pctEl = document.getElementById('gpu-fan-pct');
+    const lbl = document.getElementById('gpu-fan-pct-val');
+    if (pctEl && val) pctEl.value = val;
+    if (lbl && val) lbl.textContent = val + '%';
+  });
+});
 document.getElementById('btn-gpu-fan-apply')?.addEventListener('click', function () { saveGpuFan('save'); });
 document.getElementById('btn-gpu-fan-auto')?.addEventListener('click', function () { saveGpuFan('reset'); });
 document.getElementById('btn-gpu-fan-refresh')?.addEventListener('click', function () { loadGpuFan(); });
+document.getElementById('btn-gpu-fan-sudo-apply')?.addEventListener('click', function () {
+  const pass = String((document.getElementById('gpu-fan-sudo-pass') || {}).value || '');
+  saveGpuFan('save', pass);
+});
