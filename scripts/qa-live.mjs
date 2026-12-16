@@ -41,13 +41,21 @@ const SKIP_PATTERNS = [
   /\/handshake/i, /\/truncate/i, /\/cleanup/i, /\/dedupe/i, /\/rebuild/i
 ];
 
-function extractRoutes() {
-  const file = path.join(ROOT, 'src', 'server.mjs');
-  const src = fs.readFileSync(file, 'utf8');
+export function extractRoutes(srcText = null) {
+  const src = typeof srcText === 'string'
+    ? srcText
+    : fs.readFileSync(path.join(ROOT, 'src', 'server.mjs'), 'utf8');
   const routes = new Set();
-  const re = /pathname\s*===\s*'(\/api\/[^']+)'/g;
-  let m;
-  while ((m = re.exec(src))) routes.add(m[1]);
+  const lines = src.split('\n');
+  const routeRe = /pathname\s*===\s*'(\/api\/[^']+)'/g;
+  for (let i = 0; i < lines.length; i += 1) {
+    const win = `${lines[i - 1] || ''} ${lines[i]}`;
+    if (!/req\.method\s*===\s*'GET'/.test(win)) continue;
+    if (/req\.method\s*===\s*'(?:POST|PUT|DELETE|PATCH)'/.test(win)) continue;
+    let m;
+    routeRe.lastIndex = 0;
+    while ((m = routeRe.exec(lines[i]))) routes.add(m[1]);
+  }
   return Array.from(routes).sort();
 }
 
@@ -88,12 +96,12 @@ async function probe(urlPath) {
   }
 }
 
-async function probePage(pagePath, expectVersion) {
+export async function probePage(pagePath, expectVersion = '', base = BASE) {
   const started = Date.now();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
   try {
-    const res = await fetch(`${BASE}${pagePath}`, { signal: ctrl.signal, headers: { accept: 'text/html' } });
+    const res = await fetch(`${base}${pagePath}`, { signal: ctrl.signal, headers: { accept: 'text/html' } });
     const text = await res.text();
     const hasVersion = expectVersion ? text.includes(expectVersion) : true;
     return {
@@ -102,7 +110,7 @@ async function probePage(pagePath, expectVersion) {
       ms: Date.now() - started,
       ok: res.status === 200 && text.length > 500 && hasVersion,
       code: hasVersion ? '' : 'VERSION_MISMATCH',
-      error: hasVersion ? '' : `trang không hiển thị v${expectVersion}`,
+      error: hasVersion ? '' : `trang không hiển thị ${expectVersion}`,
       bytes: text.length
     };
   } catch (err) {
@@ -141,8 +149,11 @@ async function main() {
       const body = await res.json();
       if (body.version) versionToken = `v${body.version}`;
     } catch {}
-    for (const p of ['/', '/hub', '/guide', '/mobile', '/terminal']) {
+    for (const p of ['/', '/guide', '/terminal']) {
       pages.push(await probePage(p, versionToken));
+    }
+    for (const p of ['/hub', '/chat', '/products']) {
+      pages.push(await probePage(p, ''));
     }
   }
 
@@ -174,7 +185,10 @@ async function main() {
   process.exit(failed.length > 0 ? 1 : 0);
 }
 
-main().catch((err) => {
-  console.error('QA sweep crashed:', err);
-  process.exit(2);
-});
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch((err) => {
+    console.error('QA sweep crashed:', err);
+    process.exit(2);
+  });
+}

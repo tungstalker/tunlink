@@ -58,7 +58,7 @@ export function resolveSelfEvolveAiTarget(cfg = {}) {
   return { targetNodeId, engine, model };
 }
 
-export function extractContextWindows(toolkit, relPath, issue = {}, locJson = null, maxTotalLines = 360) {
+export function extractContextWindows(toolkit, relPath, issue = {}, locJson = null, maxTotalLines = 240) {
   const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
   const baseName = path.posix.basename(cleanRel);
   const textBlob = [issue?.title, issue?.detail, issue?.stack].filter(Boolean).join('\n');
