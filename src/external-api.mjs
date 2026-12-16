@@ -6,6 +6,75 @@ import { Readable } from 'node:stream';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
 import { isNodeInSwarm, getActiveSwarmId } from './swarm-membership.mjs';
 import { runCliWithRotation } from './executor.mjs';
+import { redactMediaDataUrls } from './secret-guard.mjs';
+
+const INTERNAL_MEDIA_URL_RE = /(^file:\/\/|\/api\/chat\/attachments\/|\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|[^/:]+\.local)(?::\d+)?(?:\/|$))/i;
+
+/**
+ * Validate external API multimodal messages:
+ * - Allows inline base64 data URLs (`data:image/...;base64,...`) in RAM only.
+ * - Blocks internal/private URLs (`file://`, `/api/chat/attachments/`, loopback, LAN/SSRF targets)
+ *   so external/alliance API users can NEVER probe or view internal stored media.
+ */
+export function sanitizeExternalMultimodalMessages(messages = []) {
+  const arr = Array.isArray(messages) ? messages : [];
+  let hasMedia = false;
+  const sanitizedMessages = [];
+  for (const m of arr) {
+    if (!m || typeof m !== 'object') continue;
+    if (!Array.isArray(m.content)) {
+      const str = String(m.content || '');
+      if (/\/api\/chat\/attachments\/att-/i.test(str) || /file:\/\/\/[^\s]+/i.test(str)) {
+        return {
+          ok: false,
+          code: 'INTERNAL_MEDIA_URL_BLOCKED',
+          error: 'Blocked internal attachment or file:// reference in External API request.'
+        };
+      }
+      sanitizedMessages.push(m);
+      continue;
+    }
+    const cleanParts = [];
+    for (const part of m.content) {
+      if (!part || typeof part !== 'object') {
+        cleanParts.push(part);
+        continue;
+      }
+      const pType = String(part.type || '').toLowerCase();
+      if (pType === 'image_url' || pType === 'input_image') {
+        hasMedia = true;
+        const rawUrl = String(typeof part.image_url === 'string' ? part.image_url : (part.image_url?.url || part.url || '')).trim();
+        if (INTERNAL_MEDIA_URL_RE.test(rawUrl)) {
+          return {
+            ok: false,
+            code: 'INTERNAL_MEDIA_URL_BLOCKED',
+            error: 'Blocked internal/private media URL in External API request.'
+          };
+        }
+        if (rawUrl && !/^data:image\//i.test(rawUrl) && !/^https:\/\//i.test(rawUrl)) {
+          return {
+            ok: false,
+            code: 'UNSAFE_MEDIA_URL_BLOCKED',
+            error: 'Only inline base64 data:image/* or HTTPS media URLs are permitted on External API.'
+          };
+        }
+      } else if (pType === 'image') {
+        hasMedia = true;
+        const srcUrl = String(part.source?.url || '');
+        if (srcUrl && INTERNAL_MEDIA_URL_RE.test(srcUrl)) {
+          return {
+            ok: false,
+            code: 'INTERNAL_MEDIA_URL_BLOCKED',
+            error: 'Blocked internal/private image source URL in External API request.'
+          };
+        }
+      }
+      cleanParts.push(part);
+    }
+    sanitizedMessages.push({ ...m, content: cleanParts });
+  }
+  return { ok: true, hasMedia, sanitizedMessages };
+}
 
 const AI_UPSTREAM_TIMEOUT_MS = Math.max(60000, Number(process.env.TUNLINK_AI_UPSTREAM_TIMEOUT_MS || 900000));
 const aiUpstreamSignal = () => AbortSignal.timeout(AI_UPSTREAM_TIMEOUT_MS);
@@ -1077,7 +1146,8 @@ export class ExternalApiManager {
     key.stats.lastIp = String(clientIp || '');
     key.stats.lastUserAgent = String(userAgent || '').slice(0, 80);
     if (model) key.stats.lastModel = String(model);
-    key.stats.lastError = ok ? '' : String(error || '').slice(0, 180);
+    const safeError = ok ? '' : redactMediaDataUrls(String(error || '')).slice(0, 180);
+    key.stats.lastError = safeError;
 
     this.vault.recentLogs.unshift({
       id: `extlog-${crypto.randomBytes(4).toString('hex')}`,
@@ -1092,7 +1162,7 @@ export class ExternalApiManager {
       tokens: totalTok,
       latencyMs: Math.round(Number(latencyMs) || 0),
       ip: String(clientIp || ''),
-      error: ok ? '' : String(error || '').slice(0, 140)
+      error: safeError.slice(0, 140)
     });
     this.save();
   }
@@ -1671,12 +1741,21 @@ export class ExternalApiManager {
   async handleChatCompletions({ key, body, req, res, clientIp = '', deps }) {
     const startedAt = Date.now();
     const userAgent = String(req?.headers?.['user-agent'] || '');
-    const messages = Array.isArray(body?.messages) ? body.messages : [];
-    if (messages.length === 0) {
+    const rawMessages = Array.isArray(body?.messages) ? body.messages : [];
+    if (rawMessages.length === 0) {
       const err = buildOpenAiError(400, 'Field "messages" must be a non-empty array.');
-      res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify(err.body));
     }
+
+    const mediaCheck = sanitizeExternalMultimodalMessages(rawMessages);
+    if (!mediaCheck.ok) {
+      const err = buildOpenAiError(403, mediaCheck.error, 'permission_error', mediaCheck.code || 'INTERNAL_MEDIA_URL_BLOCKED');
+      this.recordUsage(key, { model: String(body?.model || 'auto'), promptTokens: 0, status: 403, ok: false, clientIp, userAgent, error: err.body.error.message });
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify(err.body));
+    }
+    const messages = mediaCheck.sanitizedMessages;
 
     const defaultModel = key.scopeType === 'swarm' ? 'swarm/auto' : 'auto';
     const requestedModel = String(body?.model || defaultModel).trim() || defaultModel;
@@ -1712,8 +1791,10 @@ export class ExternalApiManager {
           content: replyText,
           skipHead: skipStreamHead,
           headers: {
+            'Cache-Control': 'no-store',
             'X-TunLink-Served-By': servedBy,
             'X-TunLink-Scope': key.scopeType,
+            'X-TunLink-Media-Privacy': 'ram-only-zero-disk',
             ...extraHeaders
           }
         });
@@ -1738,9 +1819,11 @@ export class ExternalApiManager {
       };
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
         'Access-Control-Allow-Origin': '*',
         'X-TunLink-Served-By': servedBy,
         'X-TunLink-Scope': key.scopeType,
+        'X-TunLink-Media-Privacy': 'ram-only-zero-disk',
         ...extraHeaders
       });
       return res.end(JSON.stringify(payload));
@@ -2093,11 +2176,13 @@ export class ExternalApiManager {
 
           res.writeHead(200, {
             'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
             'Access-Control-Allow-Origin': '*',
             'X-TunLink-Served-By': targetNode.nodeName || targetNode.nodeId,
             'X-TunLink-Model': data?.model || targetModel,
             'X-TunLink-Engine': targetEngine,
-            'X-TunLink-Scope': key.scopeType
+            'X-TunLink-Scope': key.scopeType,
+            'X-TunLink-Media-Privacy': 'ram-only-zero-disk'
           });
           return res.end(JSON.stringify(data));
         };

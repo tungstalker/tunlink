@@ -13514,6 +13514,7 @@ function renderStorageSettings() {
     const chips = [
       { label: '📋 Log công việc', count: c.worklog || 0, sz: s.worklog || 0 },
       { label: '💬 Chat AI', count: c.chat || 0, sz: s.chat || 0 },
+      { label: '🖼️ Ảnh/Video tạm', count: c.chatMedia || 0, sz: s.chatMedia || 0 },
       { label: '⚡ Lịch sử tác vụ', count: c.tasks || 0, sz: s.tasks || 0 },
       { label: '🧠 Swarm Jobs', count: c.jobs || 0, sz: s.jobs || 0 },
       { label: '📡 AI Bus', count: c.bus || 0, sz: s.bus || 0 },
@@ -13536,6 +13537,38 @@ function renderStorageSettings() {
       ? `Lần dọn gần nhất: ${new Date(ret.lastCleanupAt).toLocaleString('vi-VN')}`
       : (ret.enabled ? `Đang bật tự dọn (giữ ${ret.days} ngày gần nhất)` : 'Chế độ tự làm sạch đang tắt');
   }
+
+  renderMediaStorageSettings(st.mediaStorage);
+}
+
+function renderMediaStorageSettings(ms) {
+  if (!ms || typeof ms !== 'object') return;
+  const pol = ms.policy || {};
+  const pill = document.getElementById('media-storage-pill');
+  const sumEl = document.getElementById('media-storage-summary');
+  const dirInp = document.getElementById('media-storage-dir');
+  const selHours = document.getElementById('sel-media-retention-hours');
+  const selMaxMb = document.getElementById('sel-media-max-mb');
+  const chkAuto = document.getElementById('chk-media-auto-cleanup');
+  const chkAfterAi = document.getElementById('chk-media-delete-after-ai');
+  const chkEncrypt = document.getElementById('chk-media-encrypt-at-rest');
+  const chkBlockCloud = document.getElementById('chk-media-block-cloud');
+
+  if (pill) {
+    pill.textContent = pol.encryptAtRest !== false ? '🔐 Mã hóa AES-256-GCM' : '🔓 Không mã hóa';
+    pill.className = `pill ${pol.encryptAtRest !== false ? 'pill-emerald' : 'pill-warn'}`;
+  }
+  if (sumEl) {
+    const lastStr = pol.lastCleanupAt ? ` • Dọn gần nhất: ${new Date(pol.lastCleanupAt).toLocaleString('vi-VN')}` : '';
+    sumEl.innerHTML = `📁 Thư mục đang dùng: <code>${escapeHtml(ms.dir || 'data/chat-attachments')}</code> • <strong>${Number(ms.attachmentCount) || 0}</strong> tệp (${formatBytes(ms.totalBytes || 0)}, đã mã hóa: <strong>${Number(ms.encryptedCount) || 0}</strong>)${escapeHtml(lastStr)}`;
+  }
+  if (dirInp && document.activeElement !== dirInp) dirInp.value = pol.customDir || '';
+  if (selHours && document.activeElement !== selHours) selHours.value = String(Number(pol.retentionHours) || 24);
+  if (selMaxMb && document.activeElement !== selMaxMb) selMaxMb.value = String(Number(pol.maxStorageMb) || 512);
+  if (chkAuto && document.activeElement !== chkAuto) chkAuto.checked = pol.autoCleanup !== false;
+  if (chkAfterAi && document.activeElement !== chkAfterAi) chkAfterAi.checked = Boolean(pol.deleteAfterAiRead);
+  if (chkEncrypt && document.activeElement !== chkEncrypt) chkEncrypt.checked = pol.encryptAtRest !== false;
+  if (chkBlockCloud && document.activeElement !== chkBlockCloud) chkBlockCloud.checked = pol.blockMediaToCloudApi !== false;
 }
 
 function getSelectedRetentionDays() {
@@ -13616,6 +13649,74 @@ document.getElementById('retention-settings-form')?.addEventListener('submit', a
     fetchMesh();
   } else {
     showToast(`❌ ${data.error || 'Không lưu được cài đặt'}`);
+  }
+});
+
+document.getElementById('media-storage-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const payload = {
+    customDir: (document.getElementById('media-storage-dir')?.value || '').trim(),
+    retentionHours: Number(document.getElementById('sel-media-retention-hours')?.value || 24),
+    maxStorageMb: Number(document.getElementById('sel-media-max-mb')?.value || 512),
+    autoCleanup: Boolean(document.getElementById('chk-media-auto-cleanup')?.checked),
+    deleteAfterAiRead: Boolean(document.getElementById('chk-media-delete-after-ai')?.checked),
+    encryptAtRest: Boolean(document.getElementById('chk-media-encrypt-at-rest')?.checked),
+    blockMediaToCloudApi: Boolean(document.getElementById('chk-media-block-cloud')?.checked),
+    runNow: true
+  };
+  const res = await slotApiFetch('/api/storage/media-config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok && data?.ok) {
+    lastStorageFp = '';
+    focusedSlotSettings = null;
+    if (data.mediaStorage) renderMediaStorageSettings(data.mediaStorage);
+    showToast('✅ Đã lưu cấu hình lưu trữ tạm ảnh/video & bảo mật dữ liệu nội bộ!');
+    fetchMesh();
+  } else {
+    showToast(`❌ ${data?.error || 'Không lưu được cấu hình media.'}`);
+  }
+});
+
+document.getElementById('btn-media-cleanup-policy')?.addEventListener('click', async () => {
+  const retentionHours = Number(document.getElementById('sel-media-retention-hours')?.value || 24);
+  const maxStorageMb = Number(document.getElementById('sel-media-max-mb')?.value || 512);
+  const res = await slotApiFetch('/api/storage/media-cleanup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'policy', retentionHours, maxStorageMb })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok && data?.ok) {
+    lastStorageFp = '';
+    focusedSlotSettings = null;
+    if (data.stats) renderMediaStorageSettings(data.stats);
+    showToast(`🧹 Đã dọn ${data.removedAttachments || 0} ảnh/video cũ • Giải phóng ${formatBytes(data.freedBytes || 0)}`);
+    fetchMesh();
+  } else {
+    showToast(`❌ ${data?.error || 'Không dọn được ảnh/video tạm.'}`);
+  }
+});
+
+document.getElementById('btn-media-cleanup-all')?.addEventListener('click', async () => {
+  if (!confirm('Xóa TOÀN BỘ ảnh/video tạm trong kho chat để giải phóng bộ nhớ và bảo mật tuyệt đối?\n(Lịch sử chữ chat vẫn được giữ nguyên.)')) return;
+  const res = await slotApiFetch('/api/storage/media-cleanup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'all' })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok && data?.ok) {
+    lastStorageFp = '';
+    focusedSlotSettings = null;
+    if (data.stats) renderMediaStorageSettings(data.stats);
+    showToast(`🗑️ Đã xóa toàn bộ ${data.removedAttachments || 0} ảnh/video tạm • Giải phóng ${formatBytes(data.freedBytes || 0)}`);
+    fetchMesh();
+  } else {
+    showToast(`❌ ${data?.error || 'Không xóa được ảnh/video tạm.'}`);
   }
 });
 

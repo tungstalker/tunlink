@@ -30,6 +30,9 @@ const FORBIDDEN_PATH_PATTERNS = [
   { re: /(^|\/)swarm-alliance\.(wallet|chain|state)\.json$/i, reason: 'Ví mật mã Ed25519 & sổ cái Blockchain Liên minh Swarm cục bộ' },
   { re: /(^|\/)(tasks|files|notes)\.history\.json$/i, reason: 'Lịch sử tác vụ/file/ghi chú cá nhân' },
   { re: /(^|\/)(chat\.messages|swarm\.jobs|aibus\.messages)\.json$/i, reason: 'Lịch sử chat & AI Swarm cá nhân' },
+  { re: /(^|\/)chat-attachments(\/|$)/i, reason: 'Thư mục ảnh/video chat tạm nội bộ' },
+  { re: /(^|\/)chat-media\.key$/i, reason: 'Khóa mã hóa AES-256-GCM ảnh/video chat cục bộ' },
+  { re: /\.tlenc$/i, reason: 'File media mã hóa cục bộ TunLink' },
   { re: /(^|\/)\.env(\..+)?$/i, reason: 'File biến môi trường .env' },
   { re: /(^|\/)\.cloudflared(\/|$)/i, reason: 'Thông tin xác thực Cloudflare Tunnel' },
   { re: /(^|\/)local\.properties$/i, reason: 'Đường dẫn SDK cục bộ' },
@@ -128,8 +131,16 @@ export function redactPii(text = '') {
   return out;
 }
 
+export function redactMediaDataUrls(text = '') {
+  let out = String(text ?? '');
+  if (!out) return '';
+  out = out.replace(/data:(image|video)\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]{64,}/gi, '[REDACTED_MEDIA_BASE64]');
+  out = out.replace(/\/api\/chat\/attachments\/att-[a-f0-9]{12,24}(?:\/[^\s"'<>)]*)?/gi, '[REDACTED_INTERNAL_ATTACHMENT]');
+  return out;
+}
+
 export function sanitizeTextForStorage(text = '', { redactPii: usePii = false } = {}) {
-  let out = redactSecrets(text);
+  let out = redactMediaDataUrls(redactSecrets(text));
   if (usePii) {
     out = redactPii(out);
   }

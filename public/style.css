@@ -6075,4 +6075,39 @@ html[data-theme="light"] .msw-ver-pill.is-latest {
   border: 1px dashed rgba(245, 158, 11, 0.45);
   background: rgba(245, 158, 11, 0.08);
 }
+.media-storage-summary {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  word-break: break-all;
+}
+.media-storage-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 2fr) minmax(140px, 1fr) minmax(140px, 1fr);
+  gap: 10px;
+}
+@media (max-width: 780px) {
+  .media-storage-grid { grid-template-columns: 1fr; }
+}
+.field-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.media-flags-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.media-security-notice {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.08);
+  font-size: 0.78rem;
+  color: #a7f3d0;
+  line-height: 1.45;
+}
+
 

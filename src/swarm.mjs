@@ -2819,6 +2819,9 @@ export class SwarmOrchestrator {
     }
 
     if (engine === 'external-api') {
+      if (validImageParts.length > 0 && cfg?.mediaStorage?.blockMediaToCloudApi !== false) {
+        throw new Error('🛡️ Bảo mật nội bộ: đang bật chế độ chỉ xử lý ảnh/video bằng AI Cục bộ — chặn gửi ảnh sang External API bên thứ 3 (có thể thay đổi trong Cài đặt Bộ nhớ & Media).');
+      }
       if (!this.callMeshExternalApi) throw new Error('External API Pool chưa sẵn sàng.');
       const extTargetId = targetNodeId || cfg.nodeId;
       try {
@@ -2853,6 +2856,9 @@ export class SwarmOrchestrator {
     }
 
     if (engine === 'web-ai') {
+      if (validImageParts.length > 0 && cfg?.mediaStorage?.blockMediaToCloudApi !== false) {
+        throw new Error('🛡️ Bảo mật nội bộ: đang bật chế độ chỉ xử lý ảnh/video bằng AI Cục bộ — chặn gửi ảnh lên AI Bản Web bên ngoài.');
+      }
       if (!this.aiPool || typeof this.aiPool.callWebAiChannel !== 'function') {
         throw new Error('Kênh Web AI chưa sẵn sàng.');
       }
@@ -4274,8 +4280,9 @@ export class SwarmOrchestrator {
     const effectivePreferred = explicitPin
       ? candidatePreferred
       : (mode === 'auto' ? null : candidatePreferred);
+    const mediaLocalOnly = resolvedImageParts.length > 0 && cfg?.mediaStorage?.blockMediaToCloudApi !== false;
     const smart = selectSmartComputeStrategy({
-      instruction: cleanText,
+      instruction: mediaLocalOnly ? `${cleanText} (local privacy only)` : cleanText,
       roster,
       aiPool: this.aiPool,
       preferredLead: effectivePreferred,
@@ -4283,6 +4290,9 @@ export class SwarmOrchestrator {
       hasMedia: resolvedImageParts.length > 0,
       needsVision: resolvedImageParts.length > 0
     });
+    if (mediaLocalOnly && smart?.intent) {
+      smart.intent.wantsLocalPrivacy = true;
+    }
     const chosenLead = smart.leadAi || this.pickDefaultLeadAi(roster, effectivePreferred);
     if (!chosenLead) {
       throw new Error('Chưa có máy nào đang bật Local AI (Ollama), External API Pool hoặc AI CLI. Hãy bật Ollama hoặc thêm API Key!');
@@ -4846,8 +4856,11 @@ export class SwarmOrchestrator {
       const workspaceKey = makeWorkspaceKey(job.hostNodeId, job.projectId);
       let allianceFallbackNote = '';
 
-      // Optional Secure Alliance Assistance (ONLY when explicitly requested & project checkbox ticked ON!)
-      if (job.allianceRequest?.requested && this.swarmAlliance) {
+      // Optional Secure Alliance Assistance (ONLY when explicitly requested, project checkbox ticked ON, AND job contains ZERO private media!)
+      const hasJobMedia = (Array.isArray(job.attachments) && job.attachments.length > 0) || (Array.isArray(job.imageParts) && job.imageParts.length > 0);
+      if (job.allianceRequest?.requested && hasJobMedia) {
+        allianceFallbackNote = '> 🛡️ *Bảo mật nội bộ: Không gửi ảnh/video sang Liên minh Swarm hoặc Nhóm bạn — đang xử lý trực tiếp trên máy AI của bạn.*\n\n';
+      } else if (job.allianceRequest?.requested && this.swarmAlliance) {
         const allyRes = await this.swarmAlliance.requestProjectAssistance({
           workspaceKey,
           projectName: job.projectName || '',
@@ -5520,10 +5533,15 @@ export class SwarmOrchestrator {
       ? this.modelCatalog.getPromptSummaryForAgents(18)
       : '';
     // Optional Secure Alliance Advisory Support in Auto/Swarm Mode:
-    // Remote Alliance peer ONLY receives sanitized prompt text (ZERO raw file access, ZERO shell, secrets auto-redacted!),
-    // while your local Lead AI retains 100% control over reading/applying patches on your project!
+    // NEVER dispatch media jobs to external Alliance or Friend Group peers!
     let allianceAdvisoryHint = '';
-    if (job.allianceRequest?.requested && this.swarmAlliance) {
+    const hasPlannerMedia = (Array.isArray(job.attachments) && job.attachments.length > 0) || (Array.isArray(job.imageParts) && job.imageParts.length > 0);
+    if (job.allianceRequest?.requested && hasPlannerMedia) {
+      this.postBusMessage({
+        from: 'alliance',
+        content: '🛡️ Bỏ qua Liên minh Swarm vì yêu cầu có đính kèm ảnh/video nội bộ.'
+      });
+    } else if (job.allianceRequest?.requested && this.swarmAlliance) {
       const workspaceKey = makeWorkspaceKey(job.hostNodeId, job.projectId);
       const allyRes = await this.swarmAlliance.requestProjectAssistance({
         workspaceKey,

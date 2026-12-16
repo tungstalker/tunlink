@@ -57,6 +57,8 @@ const ALLOWED_PORTAL_SLOT_EXACT = new Set([
   '/api/storage/stats',
   '/api/storage/cleanup',
   '/api/storage/retention',
+  '/api/storage/media-config',
+  '/api/storage/media-cleanup',
   '/api/watchdog/status',
   '/api/watchdog/settings',
   '/api/watchdog/scan',

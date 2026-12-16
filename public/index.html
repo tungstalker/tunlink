@@ -2435,6 +2435,82 @@
                   </div>
                 </div>
               </form>
+
+              <hr class="soft-hr" />
+
+              <div class="media-storage-section" id="media-storage-section">
+                <div class="card-head" style="margin-bottom:6px;">
+                  <div>
+                    <h3 style="margin:0;font-size:0.98rem;">🖼️ Lưu trữ tạm Ảnh/Video Chat &amp; Bảo mật Dữ liệu Nội bộ</h3>
+                    <span class="muted small-text">Tùy chỉnh nơi lưu tạm ảnh/video dán vào khung chat, tự động xóa để nhẹ máy và bật lớp bảo vệ chống lộ dữ liệu nội bộ.</span>
+                  </div>
+                  <span id="media-storage-pill" class="pill pill-emerald">🔐 AES-256-GCM</span>
+                </div>
+
+                <div id="media-storage-summary" class="media-storage-summary muted small-text">Đang tải thông tin lưu trữ tạm ảnh/video...</div>
+
+                <form id="media-storage-form" class="task-form mt-8">
+                  <div class="media-storage-grid">
+                    <label class="field-col">
+                      <span class="small-text"><strong>📁 Thư mục lưu trữ tạm ảnh/video</strong> <span class="muted">(để trống = mặc định trong <code>data/chat-attachments</code>)</span></span>
+                      <input type="text" id="media-storage-dir" placeholder="Ví dụ: /tmp/tunlink-media-temp (hoặc để trống dùng mặc định)" />
+                    </label>
+                    <label class="field-col">
+                      <span class="small-text"><strong>⏱️ Tự động xóa ảnh/video cũ hơn</strong></span>
+                      <select id="sel-media-retention-hours">
+                        <option value="1">1 giờ</option>
+                        <option value="6">6 giờ</option>
+                        <option value="24" selected>24 giờ (Khuyên dùng)</option>
+                        <option value="72">3 ngày (72 giờ)</option>
+                        <option value="168">7 ngày (168 giờ)</option>
+                        <option value="720">30 ngày (720 giờ)</option>
+                      </select>
+                    </label>
+                    <label class="field-col">
+                      <span class="small-text"><strong>💾 Giới hạn dung lượng tối đa</strong></span>
+                      <select id="sel-media-max-mb">
+                        <option value="64">64 MB</option>
+                        <option value="128">128 MB</option>
+                        <option value="256">256 MB</option>
+                        <option value="512" selected>512 MB (Mặc định)</option>
+                        <option value="1024">1,024 MB (1 GB)</option>
+                        <option value="2048">2,048 MB (2 GB)</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div class="media-flags-col mt-8">
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="chk-media-auto-cleanup" checked />
+                      <span><strong>♻️ Tự động xóa ảnh/video tạm</strong> khi quá hạn hoặc vượt giới hạn dung lượng (quét tự động mỗi 15 phút)</span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="chk-media-delete-after-ai" />
+                      <span><strong>⚡ Xóa ngay sau khi AI đọc xong (Zero-Persistence)</strong> — xóa vĩnh viễn ảnh tạm ngay khi phiên xử lý kết thúc</span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="chk-media-encrypt-at-rest" checked />
+                      <span><strong>🔐 Mã hóa AES-256-GCM trên ổ đĩa</strong> — ảnh/video tạm được mã hóa tại chỗ bằng khóa cục bộ <code>chat-media.key</code></span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="chk-media-block-cloud" checked />
+                      <span><strong>🛡️ Chỉ xử lý ảnh/video bằng AI Cục bộ</strong> — chặn gửi ảnh nội bộ lên Cloud External API / AI Bản Web bên thứ 3</span>
+                    </label>
+                  </div>
+
+                  <div class="media-security-notice mt-8">
+                    🛡️ <strong>Bảo mật Liên minh, Nhóm bạn &amp; External API (/v1):</strong> Ảnh chat nội bộ <strong>không bao giờ</strong> được gửi sang Liên minh hoặc Nhóm bạn; mọi request hình ảnh đi qua External API <code>/v1</code> chỉ xử lý trên RAM (zero-disk) và bị chặn hoàn toàn việc truy cập thư mục ảnh nội bộ hay URL cục bộ.
+                  </div>
+
+                  <div class="form-footer mt-8">
+                    <div class="btn-group" style="flex-wrap:wrap;">
+                      <button type="button" id="btn-media-cleanup-policy" class="btn btn-secondary btn-xs">🧹 Dọn ảnh cũ ngay</button>
+                      <button type="button" id="btn-media-cleanup-all" class="btn btn-danger-xs" style="padding:6px 10px;">🗑️ Xóa toàn bộ ảnh tạm</button>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-xs">💾 Lưu cấu hình Media &amp; Bảo mật</button>
+                  </div>
+                </form>
+              </div>
             </section>
           </div>
 

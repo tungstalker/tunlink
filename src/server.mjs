@@ -44,6 +44,7 @@ import {
 } from './pairing.mjs';
 import { executeTaskLocally } from './executor.mjs';
 import { CHAT_MEDIA_MIME_EXT, inferChatMediaMime, normalizeLocalMediaPath } from './chat-media-utils.mjs';
+import { ChatMediaVault, sanitizeChatAttachmentId } from './chat-media-vault.mjs';
 import {
   saveIncomingStream,
   listInboxFiles,
@@ -315,7 +316,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.15';
+let APP_VERSION = '5.24.16';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1853,19 +1854,14 @@ const pouwSystem = getPouwSystem({
   }
 });
 
-const CHAT_ATTACHMENTS_DIR = path.join(DATA_DIR, 'chat-attachments');
-const CHAT_ATTACHMENT_ID_RE = /^att-[a-f0-9]{12,24}$/;
+const chatMediaVault = new ChatMediaVault({
+  dataDir: DATA_DIR,
+  getConfig: () => config,
+  saveConfig
+});
 
 function ensureChatAttachmentsDir() {
-  if (!fs.existsSync(CHAT_ATTACHMENTS_DIR)) {
-    fs.mkdirSync(CHAT_ATTACHMENTS_DIR, { recursive: true });
-  }
-  return CHAT_ATTACHMENTS_DIR;
-}
-
-function sanitizeChatAttachmentId(raw = '') {
-  const clean = String(raw || '').trim();
-  return CHAT_ATTACHMENT_ID_RE.test(clean) ? clean : '';
+  return chatMediaVault.getStorageDir();
 }
 
 function stripBase64DataUrl(raw = '') {
@@ -1876,20 +1872,11 @@ function stripBase64DataUrl(raw = '') {
 }
 
 function readAttachmentMeta(id) {
-  const safeId = sanitizeChatAttachmentId(id);
-  if (!safeId) return null;
-  const metaPath = path.join(CHAT_ATTACHMENTS_DIR, `${safeId}.meta.json`);
-  if (!fs.existsSync(metaPath)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-  } catch {
-    return null;
-  }
+  return chatMediaVault.readMeta(id);
 }
 
 function writeAttachmentMeta(id, meta) {
-  const dir = ensureChatAttachmentsDir();
-  fs.writeFileSync(path.join(dir, `${id}.meta.json`), JSON.stringify(meta, null, 2), 'utf8');
+  return chatMediaVault.writeMeta(id, meta);
 }
 
 async function saveChatAttachmentBuffer({ buf, mimeType, rawName = '', width = 0, height = 0, durationSec = 0, clientFrames = [] }) {
@@ -1899,10 +1886,10 @@ async function saveChatAttachmentBuffer({ buf, mimeType, rawName = '', width = 0
   const kind = mimeType.startsWith('video/') ? 'video' : 'image';
   const safeName = sanitizeFileName(rawName || `${kind}.${ext}`);
   const fileName = `${id}.${ext}`;
-  const filePath = path.join(dir, fileName);
-  fs.writeFileSync(filePath, buf);
+  chatMediaVault.writeMediaFile(fileName, buf);
 
   const frameFiles = [];
+  let hasThumb = false;
   if (kind === 'video') {
     const arr = Array.isArray(clientFrames) ? clientFrames : [];
     for (let i = 0; i < Math.min(6, arr.length); i += 1) {
@@ -1912,21 +1899,24 @@ async function saveChatAttachmentBuffer({ buf, mimeType, rawName = '', width = 0
       const fBuf = Buffer.from(stripped.base64, 'base64');
       if (fBuf.length === 0 || fBuf.length > 2 * 1024 * 1024) continue;
       const fName = `${id}-frame-${frameFiles.length}.jpg`;
-      fs.writeFileSync(path.join(dir, fName), fBuf);
+      chatMediaVault.writeMediaFile(fName, fBuf);
+      if (frameFiles.length === 0) {
+        chatMediaVault.writeMediaFile(`${id}-thumb.jpg`, fBuf);
+        hasThumb = true;
+      }
       frameFiles.push({ fileName: fName, timestampSec: Number(f?.timestampSec) || 0 });
     }
-    if (frameFiles.length > 0) {
-      fs.copyFileSync(path.join(dir, frameFiles[0].fileName), path.join(dir, `${id}-thumb.jpg`));
-    } else {
-      const ffRes = await extractVideoKeyframesWithFfmpeg(filePath, id, 4);
+    if (frameFiles.length === 0) {
+      const ffRes = await extractVideoKeyframesFromFfmpeg(buf, ext, id, 4);
       if (!durationSec && ffRes.durationSec) durationSec = ffRes.durationSec;
       frameFiles.push(...ffRes.frames);
+      hasThumb = ffRes.frames.length > 0;
     }
   }
 
   const thumbUrl = kind === 'image'
     ? `/api/chat/attachments/${id}`
-    : (fs.existsSync(path.join(dir, `${id}-thumb.jpg`)) ? `/api/chat/attachments/${id}/thumb` : '');
+    : ((hasThumb || fs.existsSync(path.join(dir, `${id}-thumb.jpg`))) ? `/api/chat/attachments/${id}/thumb` : '');
   const frameUrls = frameFiles.map((_f, idx) => `/api/chat/attachments/${id}/frame/${idx}`);
   const meta = {
     id,
@@ -1943,9 +1933,13 @@ async function saveChatAttachmentBuffer({ buf, mimeType, rawName = '', width = 0
     thumbUrl,
     frameUrls,
     frameCount: frameFiles.length,
+    encryptedAtRest: chatMediaVault.getPolicy().encryptAtRest,
     createdAt: new Date().toISOString()
   };
   writeAttachmentMeta(id, meta);
+  if (chatMediaVault.getPolicy().autoCleanup) {
+    try { chatMediaVault.cleanup({ mode: 'policy' }); } catch {}
+  }
   return {
     id: meta.id,
     kind: meta.kind,
@@ -1987,15 +1981,17 @@ async function saveAndMaybeForwardLocalChatAttachment({ buf, mimeType, fileName 
   return saveChatAttachmentBuffer({ buf, mimeType, rawName: fileName });
 }
 
-async function extractVideoKeyframesWithFfmpeg(videoPath, id, maxFrames = 4) {
+async function extractVideoKeyframesWithFfmpeg(videoBuf, ext, id, maxFrames = 4) {
+  const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-ff-'));
   try {
-    const dir = ensureChatAttachmentsDir();
+    const tmpVideoPath = path.join(scratchDir, `${id}.${ext || 'mp4'}`);
+    fs.writeFileSync(tmpVideoPath, videoBuf, { mode: 0o600 });
     const env = getEnhancedEnv();
     let durationSec = 0;
     try {
       const { stdout } = await execFileAsync(
         'ffprobe',
-        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', videoPath],
+        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', tmpVideoPath],
         { env, timeout: 6000 }
       );
       durationSec = Math.max(0, Number(String(stdout || '').trim()) || 0);
@@ -2006,23 +2002,26 @@ async function extractVideoKeyframesWithFfmpeg(videoPath, id, maxFrames = 4) {
       : [0];
     for (let i = 0; i < stamps.length; i += 1) {
       const frameName = `${id}-frame-${i}.jpg`;
-      const framePath = path.join(dir, frameName);
+      const tmpFramePath = path.join(scratchDir, frameName);
       await execFileAsync(
         'ffmpeg',
-        ['-y', '-ss', String(stamps[i]), '-i', videoPath, '-vframes', '1', '-vf', 'scale=\'min(960,iw)\':-2', '-q:v', '4', framePath],
+        ['-y', '-ss', String(stamps[i]), '-i', tmpVideoPath, '-vframes', '1', '-vf', 'scale=\'min(960,iw)\':-2', '-q:v', '4', tmpFramePath],
         { env, timeout: 10000 }
       );
-      if (fs.existsSync(framePath)) {
-        outFiles.push({ fileName: frameName, timestampSec: stamps[i] });
+      if (fs.existsSync(tmpFramePath)) {
+        const fBuf = fs.readFileSync(tmpFramePath);
+        if (fBuf.length > 0) {
+          chatMediaVault.writeMediaFile(frameName, fBuf);
+          if (outFiles.length === 0) chatMediaVault.writeMediaFile(`${id}-thumb.jpg`, fBuf);
+          outFiles.push({ fileName: frameName, timestampSec: stamps[i] });
+        }
       }
-    }
-    if (outFiles.length > 0) {
-      const thumbPath = path.join(dir, `${id}-thumb.jpg`);
-      fs.copyFileSync(path.join(dir, outFiles[0].fileName), thumbPath);
     }
     return { durationSec, frames: outFiles };
   } catch {
     return { durationSec: 0, frames: [] };
+  } finally {
+    try { fs.rmSync(scratchDir, { recursive: true, force: true }); } catch {}
   }
 }
 
@@ -2037,10 +2036,8 @@ async function loadChatAttachmentsAsImages(attachments = []) {
     const meta = readAttachmentMeta(safeId);
     if (!meta) continue;
     if (meta.kind === 'image' && meta.fileName) {
-      const imgPath = path.resolve(CHAT_ATTACHMENTS_DIR, meta.fileName);
-      if (!imgPath.startsWith(path.resolve(CHAT_ATTACHMENTS_DIR) + path.sep) || !fs.existsSync(imgPath)) continue;
-      const buf = fs.readFileSync(imgPath);
-      if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) continue;
+      const buf = chatMediaVault.readMediaFile(meta.fileName, meta._dir || null);
+      if (!buf || buf.length === 0 || buf.length > MAX_IMAGE_BYTES) continue;
       out.push({
         attachmentId: safeId,
         kind: 'image',
@@ -2053,10 +2050,8 @@ async function loadChatAttachmentsAsImages(attachments = []) {
         if (out.length >= MAX_PARTS) break;
         const fName = typeof f === 'string' ? f : f?.fileName;
         if (!fName) continue;
-        const fPath = path.resolve(CHAT_ATTACHMENTS_DIR, path.basename(fName));
-        if (!fPath.startsWith(path.resolve(CHAT_ATTACHMENTS_DIR) + path.sep) || !fs.existsSync(fPath)) continue;
-        const buf = fs.readFileSync(fPath);
-        if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) continue;
+        const buf = chatMediaVault.readMediaFile(path.basename(fName), meta._dir || null);
+        if (!buf || buf.length === 0 || buf.length > MAX_IMAGE_BYTES) continue;
         const tsLabel = typeof f === 'object' && f?.timestampSec != null ? ` @ ${Number(f.timestampSec).toFixed(1)}s` : '';
         out.push({
           attachmentId: safeId,
@@ -2071,15 +2066,17 @@ async function loadChatAttachmentsAsImages(attachments = []) {
   return out;
 }
 
-function serveChatAttachmentFile(req, res, filePath, mimeType) {
-  const stat = fs.statSync(filePath);
-  const total = stat.size;
+function serveChatAttachmentBuffer(req, res, plainBuf, mimeType) {
+  const total = plainBuf.length;
   const rangeHdr = String(req.headers.range || '').trim();
   const baseHeaders = {
     'Content-Type': mimeType || 'application/octet-stream',
     'Accept-Ranges': 'bytes',
-    'Cache-Control': 'private, max-age=86400',
-    'Access-Control-Allow-Origin': '*',
+    'Cache-Control': 'private, no-store, no-cache, must-revalidate',
+    'Pragma': 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Referrer-Policy': 'no-referrer',
     ...(res.__tunlinkCorsHeaders || {})
   };
   if (rangeHdr) {
@@ -2101,14 +2098,14 @@ function serveChatAttachmentFile(req, res, filePath, mimeType) {
         'Content-Range': `bytes ${start}-${end}/${total}`,
         'Content-Length': end - start + 1
       });
-      return fs.createReadStream(filePath, { start, end }).pipe(res);
+      return res.end(plainBuf.subarray(start, end + 1));
     }
   }
   res.writeHead(200, {
     ...baseHeaders,
     'Content-Length': total
   });
-  return fs.createReadStream(filePath).pipe(res);
+  return res.end(plainBuf);
 }
 
 const swarm = new SwarmOrchestrator({
@@ -2141,6 +2138,12 @@ const swarm = new SwarmOrchestrator({
   getToolsStatus: () => getToolsStatus(),
   pouw: pouwSystem.engine,
   onJobFinished: (job) => {
+    if (chatMediaVault.getPolicy().deleteAfterAiRead && Array.isArray(job?.attachments) && job.attachments.length > 0) {
+      const ids = job.attachments.map((a) => a?.id).filter(Boolean);
+      if (ids.length > 0) {
+        try { chatMediaVault.cleanup({ mode: 'ids', attachmentIds: ids }); } catch {}
+      }
+    }
     dailyTasks?.onSwarmJobFinished(job);
     chatBridge?.mirrorWebReply({
       sender: job?.sender || 'Web Chat',
@@ -2710,9 +2713,15 @@ let cachedStorageStats = { at: 0, data: null };
 
 function getStorageStats(force = false) {
   const now = Date.now();
+  const mediaStats = chatMediaVault.getStats();
   if (!force && cachedStorageStats.data && now - cachedStorageStats.at < 5000) {
     return {
       ...cachedStorageStats.data,
+      totalBytes: (cachedStorageStats.data._baseTotalBytes || 0) + (mediaStats.totalBytes || 0),
+      sizes: {
+        ...cachedStorageStats.data.sizes,
+        chatMedia: mediaStats.totalBytes || 0
+      },
       counts: {
         worklog: worklog.entries.length,
         tasks: history.length,
@@ -2720,8 +2729,10 @@ function getStorageStats(force = false) {
         chat: swarm.chatMessages.length,
         jobs: swarm.jobs.length,
         bus: swarm.busMessages.length,
-        notes: bridge.notes.length
-      }
+        notes: bridge.notes.length,
+        chatMedia: mediaStats.attachmentCount || 0
+      },
+      mediaStorage: mediaStats
     };
   }
   const files = {
@@ -2734,13 +2745,16 @@ function getStorageStats(force = false) {
     notes: path.join(DATA_DIR, 'notes.history.json')
   };
   const sizes = {};
-  let totalBytes = 0;
+  let baseTotalBytes = 0;
   for (const [k, fp] of Object.entries(files)) {
     const sz = getFileSizeSafe(fp);
     sizes[k] = sz;
-    totalBytes += sz;
+    baseTotalBytes += sz;
   }
+  sizes.chatMedia = mediaStats.totalBytes || 0;
+  const totalBytes = baseTotalBytes + (mediaStats.totalBytes || 0);
   const stats = {
+    _baseTotalBytes: baseTotalBytes,
     totalBytes,
     sizes,
     counts: {
@@ -2750,13 +2764,15 @@ function getStorageStats(force = false) {
       chat: swarm.chatMessages.length,
       jobs: swarm.jobs.length,
       bus: swarm.busMessages.length,
-      notes: bridge.notes.length
+      notes: bridge.notes.length,
+      chatMedia: mediaStats.attachmentCount || 0
     },
     retention: {
       enabled: Boolean(config.logRetention?.enabled),
       days: Number(config.logRetention?.days) || 14,
       lastCleanupAt: config.logRetention?.lastCleanupAt || null
-    }
+    },
+    mediaStorage: mediaStats
   };
   cachedStorageStats = { at: now, data: stats };
   return stats;
@@ -2764,10 +2780,13 @@ function getStorageStats(force = false) {
 
 function runStorageCleanup({ mode = 'retention', days = null } = {}) {
   const beforeStats = getStorageStats(true);
-  const removed = { worklog: 0, tasks: 0, filesLog: 0, chat: 0, jobs: 0, bus: 0, notes: 0 };
+  const removed = { worklog: 0, tasks: 0, filesLog: 0, chat: 0, jobs: 0, bus: 0, notes: 0, chatMedia: 0 };
 
   if (mode === 'clear-worklog') {
     removed.worklog = worklog.clearAll();
+  } else if (mode === 'clear-media') {
+    const mRes = chatMediaVault.cleanup({ mode: 'all' });
+    removed.chatMedia = mRes.removedAttachments || 0;
   } else if (mode === 'clear-all') {
     removed.worklog = worklog.clearAll();
     removed.tasks = history.length;
@@ -2782,6 +2801,8 @@ function runStorageCleanup({ mode = 'retention', days = null } = {}) {
     removed.bus = sw.bus;
     removed.notes = bridge.clearNotes();
     matrix.clearHistory();
+    const mRes = chatMediaVault.cleanup({ mode: 'all' });
+    removed.chatMedia = mRes.removedAttachments || 0;
   } else {
     const keepDays = [7, 14, 30].includes(Number(days))
       ? Number(days)
@@ -2808,6 +2829,8 @@ function runStorageCleanup({ mode = 'retention', days = null } = {}) {
     removed.jobs = sw.jobs;
     removed.bus = sw.bus;
     removed.notes = bridge.pruneOlderThanDays(keepDays);
+    const mRes = chatMediaVault.cleanup({ mode: 'policy' });
+    removed.chatMedia = mRes.removedAttachments || 0;
   }
 
   config.logRetention = {
@@ -7545,7 +7568,7 @@ async function handleRequest(req, res) {
         const meta = readAttachmentMeta(safeId);
         if (!meta) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy tệp đính kèm.' });
         const body = await readJsonOrPreRead(req, preReadBodyBuf, 20 * 1024 * 1024);
-        const dir = ensureChatAttachmentsDir();
+        ensureChatAttachmentsDir();
         const incoming = Array.isArray(body.frames) ? body.frames.slice(0, 6) : [];
         const frameFiles = [];
         for (const f of incoming) {
@@ -7554,11 +7577,11 @@ async function handleRequest(req, res) {
           const fBuf = Buffer.from(stripped.base64, 'base64');
           if (fBuf.length === 0 || fBuf.length > 2 * 1024 * 1024) continue;
           const fName = `${safeId}-frame-${frameFiles.length}.jpg`;
-          fs.writeFileSync(path.join(dir, fName), fBuf);
+          chatMediaVault.writeMediaFile(fName, fBuf);
+          if (frameFiles.length === 0) chatMediaVault.writeMediaFile(`${safeId}-thumb.jpg`, fBuf);
           frameFiles.push({ fileName: fName, timestampSec: Number(f?.timestampSec) || 0 });
         }
         if (frameFiles.length > 0) {
-          fs.copyFileSync(path.join(dir, frameFiles[0].fileName), path.join(dir, `${safeId}-thumb.jpg`));
           meta.frameFiles = frameFiles;
           meta.frameCount = frameFiles.length;
           meta.frameUrls = frameFiles.map((_f, idx) => `/api/chat/attachments/${safeId}/frame/${idx}`);
@@ -7605,11 +7628,11 @@ async function handleRequest(req, res) {
           targetName = path.basename(fEntry.fileName);
           outMime = 'image/jpeg';
         }
-        const resolvedFile = path.resolve(CHAT_ATTACHMENTS_DIR, String(targetName || ''));
-        if (!resolvedFile.startsWith(path.resolve(CHAT_ATTACHMENTS_DIR) + path.sep) || !fs.existsSync(resolvedFile)) {
+        const plainBuf = chatMediaVault.readMediaFile(targetName, meta._dir || null);
+        if (!plainBuf) {
           return sendJson(res, 404, { ok: false, error: 'Không tìm thấy file media.' });
         }
-        return serveChatAttachmentFile(req, res, resolvedFile, outMime);
+        return serveChatAttachmentBuffer(req, res, plainBuf, outMime);
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/stop') {
@@ -8931,6 +8954,8 @@ async function handleRequest(req, res) {
       '/api/storage/stats',
       '/api/storage/cleanup',
       '/api/storage/retention',
+      '/api/storage/media-config',
+      '/api/storage/media-cleanup',
       '/api/ui/sidebar',
       '/api/remote/config',
       '/api/remote/quick-tunnel',
@@ -12464,6 +12489,41 @@ async function handleRequest(req, res) {
           retention: config.logRetention,
           cleanup: cleanupResult,
           storage: getStorageStats()
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/storage/media-config') {
+        const body = await readJsonBody(req);
+        try {
+          const nextPolicy = chatMediaVault.updatePolicy(body || {});
+          let cleanupResult = null;
+          if (body?.runNow !== false && nextPolicy.autoCleanup) {
+            cleanupResult = chatMediaVault.cleanup({ mode: 'policy' });
+          }
+          cachedStorageStats = { at: 0, data: null };
+          return sendJson(res, 200, {
+            ok: true,
+            mediaStorage: chatMediaVault.getStats(),
+            cleanup: cleanupResult,
+            storage: getStorageStats(true)
+          });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Cấu hình lưu trữ ảnh/video tạm không hợp lệ.' });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/storage/media-cleanup') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const mode = body?.mode === 'all' ? 'all' : 'policy';
+        const result = chatMediaVault.cleanup({
+          mode,
+          retentionHours: body?.retentionHours,
+          maxStorageMb: body?.maxStorageMb
+        });
+        cachedStorageStats = { at: 0, data: null };
+        return sendJson(res, 200, {
+          ...result,
+          storage: getStorageStats(true)
         });
       }
 
@@ -20547,6 +20607,16 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   };
   setTimeout(runAutoRetentionTick, 15000);
   setInterval(runAutoRetentionTick, 6 * 60 * 60 * 1000);
+  // Periodic auto-cleanup for temporary chat images & videos (enforces retentionHours & maxStorageMb)
+  const runAutoMediaCleanupTick = () => {
+    try {
+      if (chatMediaVault.getPolicy().autoCleanup) {
+        chatMediaVault.cleanup({ mode: 'policy' });
+      }
+    } catch {}
+  };
+  setTimeout(runAutoMediaCleanupTick, 10000).unref();
+  setInterval(runAutoMediaCleanupTick, 15 * 60 * 1000).unref();
   // Automatic per-worker Gmail assignment & 5-10h timed rotation scheduler
   const runWorkerLeaseTick = async () => {
     try {

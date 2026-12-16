@@ -24,6 +24,19 @@ import {
 
 export const ALLIANCE_STATE_FILENAME = 'swarm-alliance.state.json';
 
+/**
+ * Strip any base64 media payloads, internal `/api/chat/attachments/` URLs, or `file://` URIs
+ * so owner media NEVER leaves the private Swarm when dispatching to Alliance or Friend Groups.
+ */
+export function stripMediaPayloadsForAlliance(text = '') {
+  let out = String(text ?? '');
+  if (!out) return '';
+  out = out.replace(/data:(image|video)\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]{32,}/gi, '[INTERNAL_MEDIA_STRIPPED]');
+  out = out.replace(/\/api\/chat\/attachments\/att-[a-f0-9]{12,24}(?:\/[^\s"'<>)]*)?/gi, '[INTERNAL_MEDIA_STRIPPED]');
+  out = out.replace(/file:\/\/\/[^\s"'<>)]+\.(png|jpe?g|webp|gif|bmp|avif|mp4|webm|mov|mkv)/gi, '[INTERNAL_FILE_STRIPPED]');
+  return out;
+}
+
 export const DEFAULT_ALLIANCE_POLICY = {
   preset: 'local-only',
   blockAllPaidResources: true, // Default ON: 0-cost Local AI only, cuts off ALL paid CLIs & APIs
@@ -1358,6 +1371,14 @@ export class SwarmAllianceManager {
       return { status: 400, body: { ok: false, code: 'INVALID_JOB_REQUEST', error: 'Thiếu yêu cầu công việc hoặc prompt.' } };
     }
 
+    // 0. Zero-trust media boundary: never expose internal image/video URLs or files on incoming P2P Alliance/Friend Group compute
+    if (/\/api\/chat\/attachments\/att-/i.test(String(prompt)) || /file:\/\/\/[^\s]+/i.test(String(prompt))) {
+      return {
+        status: 403,
+        body: { ok: false, code: 'INTERNAL_MEDIA_BLOCKED', error: 'Không cho phép truyền tham chiếu media nội bộ qua Liên minh / Nhóm bạn.' }
+      };
+    }
+
     const reqGroupId = String(groupId || jobRequest.groupId || '').trim();
     const isPrivateGroup = Boolean(reqGroupId);
     let activeGroup = null;
@@ -2034,9 +2055,20 @@ export class SwarmAllianceManager {
     swarmPeersCount = 2,
     groupId = '',
     projectName = '',
-    projectPath = ''
+    projectPath = '',
+    hasMedia = false,
+    attachments = [],
+    images = []
   } = {}) {
-    const cleanPrompt = String(prompt || '').trim();
+    if (hasMedia || (Array.isArray(attachments) && attachments.length > 0) || (Array.isArray(images) && images.length > 0)) {
+      return {
+        ok: false,
+        code: 'MEDIA_BLOCKED_FOR_ALLIANCE',
+        error: '🛡️ Bảo mật nội bộ: Ảnh/video chat không bao giờ được gửi ra Liên minh hoặc Nhóm bạn.'
+      };
+    }
+    const cleanPrompt = stripMediaPayloadsForAlliance(String(prompt || '').trim());
+    const cleanSystemPrompt = stripMediaPayloadsForAlliance(String(systemPrompt || ''));
     if (!cleanPrompt) {
       return { ok: false, code: 'EMPTY_PROMPT', error: 'Vui lòng nhập yêu cầu cần Liên minh hỗ trợ.' };
     }
@@ -2112,7 +2144,7 @@ export class SwarmAllianceManager {
         const job = await this._dispatchSinglePeer({
           peer: candidates[0],
           prompt: cleanPrompt,
-          systemPrompt,
+          systemPrompt: cleanSystemPrompt,
           taskType,
           preferredModel,
           engineType,
@@ -2151,7 +2183,7 @@ export class SwarmAllianceManager {
         this._dispatchSinglePeer({
           peer,
           prompt: `[Vai trò Swarm #${idx + 1}: ${roles[idx % roles.length]}]\n\nYêu cầu:\n${cleanPrompt}`,
-          systemPrompt,
+          systemPrompt: cleanSystemPrompt,
           taskType,
           preferredModel,
           engineType,
@@ -2794,8 +2826,18 @@ export class SwarmAllianceManager {
     scope = '',
     groupId = '',
     preferredModel = '',
-    maxTokenBudget = null
+    maxTokenBudget = null,
+    hasMedia = false,
+    attachments = [],
+    images = []
   } = {}) {
+    if (hasMedia || (Array.isArray(attachments) && attachments.length > 0) || (Array.isArray(images) && images.length > 0)) {
+      return {
+        ok: false,
+        code: 'MEDIA_BLOCKED_FOR_ALLIANCE',
+        error: '🛡️ Bảo mật nội bộ: Không gửi yêu cầu có ảnh/video sang Liên minh / Nhóm bạn.'
+      };
+    }
     const def = this.getDefaultChatAlliance();
     // 1. HARD PER-PROJECT SECURITY GATE: Honors explicit per-project override OR inherited global default!
     let effectiveScope = scope || def.defaultScope || 'private-only';
