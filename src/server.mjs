@@ -16280,6 +16280,17 @@ async function handleRequestInner(req, res) {
       }
 
       if (req.method === 'GET' && pathname === '/api/mesh/fs/read') {
+        {
+          const __meshFsReadUrl = new URL(req.url, 'http://localhost');
+          const __meshFsReadPath = String(
+            __meshFsReadUrl.searchParams.get('path') ||
+            __meshFsReadUrl.searchParams.get('filePath') ||
+            ''
+          ).trim();
+          if (!__meshFsReadPath) {
+            return sendJson(res, 400, { ok: false, error: 'Thiếu tham số path cần đọc.' });
+          }
+        }
         const nodeId = url.searchParams.get('nodeId') || config.nodeId;
         const filePath = url.searchParams.get('path') || '';
         const resolved = findLinkedTarget(nodeId, null);

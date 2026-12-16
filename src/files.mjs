@@ -118,6 +118,9 @@ export function listInboxFiles(config) {
 }
 
 export function resolveDownloadableFile(config, { fileName, projectId, relPath }) {
+  if (!String(fileName || '').trim() && !String(relPath || '').trim()) {
+    throw new Error('Thiếu tham số fileName hoặc relPath.');
+  }
   if (projectId && projectId !== '__inbox__') {
     const project = (config.projects || []).find((p) => p.id === projectId || p.name === projectId);
     if (!project) throw new Error(`Không tìm thấy dự án: ${projectId}`);

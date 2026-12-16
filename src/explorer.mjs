@@ -372,11 +372,19 @@ export function listDirectory(rawPath, { refreshDrives = false } = {}) {
 }
 
 export function readExplorerTextFile(rawPath) {
-  const target = path.resolve(String(rawPath || '').trim());
-  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+  const raw = String(rawPath || '').trim();
+  if (!raw) throw new Error('Thiếu tham số path cần đọc.');
+  const target = path.resolve(raw);
+  if (!fs.existsSync(target)) {
     throw new Error(`File không tồn tại: ${target}`);
   }
   const stat = fs.statSync(target);
+  if (stat.isDirectory()) {
+    throw new Error('Đường dẫn là thư mục, không phải tệp văn bản.');
+  }
+  if (!stat.isFile()) {
+    throw new Error(`File không tồn tại: ${target}`);
+  }
   if (stat.size > 512 * 1024) {
     throw new Error('File lớn hơn 512 KB — hãy dùng nút Tải về thay vì mở trình sửa trực tiếp.');
   }
