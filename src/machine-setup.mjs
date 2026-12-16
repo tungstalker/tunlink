@@ -1099,8 +1099,174 @@ async function checkIsElevated() {
   return typeof process.getuid === 'function' ? process.getuid() === 0 : false;
 }
 
-async function runLinuxAdminShell(command, sudoPassword = '', timeoutMs = 180000) {
-  return runLinuxAdminCommand(command, sudoPassword, timeoutMs);
+// __APT_DPKG_LOCK_HELPERS_START__
+// unattended-upgrade / snapd / một lệnh apt-get khác có thể giữ /var/lib/apt/lists/lock và
+// /var/lib/dpkg/lock-frontend. Mọi lệnh apt-get của TunLink phải đi qua helper chung này:
+//   1) chờ lock nhả (probe bằng flock/fuser) trước khi chạy apt
+//   2) thêm -o DPkg::Lock::Timeout=60 để apt/dpkg tự chờ thay vì fail ngay
+//   3) nếu vẫn bận -> ném lỗi thân thiện (code APT_LOCK_BUSY, HTTP 409) thay vì lỗi thô.
+export const APT_LOCK_TIMEOUT_SECONDS = 60;
+export const APT_LOCK_WAIT_TIMEOUT_MS = 90000;
+const APT_LOCK_PROBE_TIMEOUT_MS = 2500;
+const APT_LOCK_POLL_INTERVAL_MS = 1500;
+export const APT_LOCK_FILES = [
+  '/var/lib/apt/lists/lock',
+  '/var/lib/dpkg/lock-frontend',
+  '/var/lib/dpkg/lock'
+];
+const APT_LOCK_BUSY_PATTERNS = [
+  /Could not get lock/i,
+  /Could not open lock file/i,
+  /Unable to lock directory/i,
+  /Unable to acquire the dpkg frontend lock/i,
+  /frontend is locked/i,
+  /is held by process/i,
+  /dpkg frontends? running/i,
+  /another install process/i,
+  /Waiting for cache lock/i,
+  /\/var\/lib\/(?:apt|dpkg)\/[^\s]*lock/i
+];
+
+export function isAptLockBusyText(text) {
+  const raw = String(text || '');
+  if (!raw.trim()) return false;
+  return APT_LOCK_BUSY_PATTERNS.some((re) => re.test(raw));
+}
+
+export function isAptLockBusyError(err) {
+  if (!err) return false;
+  if (err.code === 'APT_LOCK_BUSY' || err.aptLockBusy === true) return true;
+  return isAptLockBusyText(`${err.message || ''} ${err.stderr || ''} ${err.stdout || ''}`);
+}
+
+export function friendlyAptLockMessage(detail = '') {
+  const base = 'Máy đang có tiến trình apt/dpkg khác chạy (thường là unattended-upgrade hoặc một lệnh apt-get khác) nên chưa cài được phần mềm ngay lúc này.';
+  const hint = `TunLink đã tự chờ lock nhả tối đa ${Math.round(APT_LOCK_WAIT_TIMEOUT_MS / 1000)}s và thêm -o DPkg::Lock::Timeout=${APT_LOCK_TIMEOUT_SECONDS} cho apt-get. Nếu vẫn báo lỗi, hãy đợi cập nhật nền hoàn tất rồi bấm "Cài đặt" lại.`;
+  const extra = String(detail || '').trim().replace(/\s+/g, ' ');
+  return extra ? `${base} ${hint} Chi tiết: ${extra.slice(0, 200)}` : `${base} ${hint}`;
+}
+
+export function createAptLockBusyError(detail = '') {
+  const err = new Error(friendlyAptLockMessage(detail));
+  err.code = 'APT_LOCK_BUSY';
+  err.status = 409;
+  err.retryable = true;
+  err.aptLockBusy = true;
+  err.detail = String(detail || '').slice(0, 500);
+  return err;
+}
+
+export function isAptPackageCommand(command) {
+  return /(?:^|[\s;&|(])(?:sudo\s+(?:-S\s+)?|pkexec\s+|doas\s+)?(?:apt-get|apt|aptitude|dpkg)(?:\s|$)/.test(String(command || ''));
+}
+
+export function withAptLockTimeoutOptions(command) {
+  const raw = String(command || '');
+  if (!raw || raw.includes('DPkg::Lock::Timeout')) return raw;
+  const opt = `-o DPkg::Lock::Timeout=${APT_LOCK_TIMEOUT_SECONDS}`;
+  return raw.replace(
+    /\b(apt-get|apt)(\s+(?:-y\b|-[A-Za-z]|install|update|upgrade|full-upgrade|dist-upgrade|remove|purge|autoremove|clean))/g,
+    (_m, bin, rest) => `${bin} ${opt}${rest}`
+  );
+}
+
+export function buildAptLockProbeCommand(lockFile) {
+  const safe = String(lockFile);
+  return [
+    'if command -v flock >/dev/null 2>&1; then',
+    `if flock -n "${safe}" -c true >/dev/null 2>&1; then echo ""; else echo "held"; fi;`,
+    'elif command -v fuser >/dev/null 2>&1; then',
+    `fuser "${safe}" 2>/dev/null || true;`,
+    'else echo ""; fi'
+  ].join(' ');
+}
+
+export async function waitForAptLocks({
+  timeoutMs = APT_LOCK_WAIT_TIMEOUT_MS,
+  lockFiles = APT_LOCK_FILES,
+  execImpl = execFileAsync,
+  sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  platform = process.platform
+} = {}) {
+  const info = { waited: false, waitedMs: 0, heldBy: '', locked: false, probes: 0 };
+  if (normalizePlatform(platform) !== 'linux') return info;
+  const files = Array.isArray(lockFiles) && lockFiles.length ? lockFiles : APT_LOCK_FILES;
+  const budget = Math.max(0, Number(timeoutMs) || 0);
+  const started = Date.now();
+  for (;;) {
+    let heldBy = '';
+    for (const lockFile of files) {
+      info.probes += 1;
+      let stdout = '';
+      try {
+        const res = await execImpl('/bin/sh', ['-c', buildAptLockProbeCommand(lockFile)], { timeout: APT_LOCK_PROBE_TIMEOUT_MS });
+        stdout = res?.stdout ?? '';
+      } catch {
+        // Không probe được (thiếu flock/fuser, sandbox...) -> để apt tự xử lý lock.
+        break;
+      }
+      const holder = String(stdout || '').trim().replace(/\s+/g, ' ');
+      if (holder) {
+        heldBy = `${lockFile} ${holder}`.trim();
+        break;
+      }
+    }
+    if (!heldBy) {
+      info.locked = false;
+      info.waitedMs = Date.now() - started;
+      return info;
+    }
+    info.waited = true;
+    info.heldBy = heldBy;
+    const remain = started + budget - Date.now();
+    if (remain <= 0) return info;
+    await sleepImpl(Math.min(APT_LOCK_POLL_INTERVAL_MS, remain));
+  }
+}
+
+export function toSoftwareInstallHttpResponse(result = {}) {
+  const res = result && typeof result === 'object' ? result : {};
+  if (res.aptLockBusy === true || res.code === 'APT_LOCK_BUSY') {
+    const message = String(res.message || res.error || friendlyAptLockMessage(res.detail));
+    return { status: 409, body: { ...res, ok: false, aptLockBusy: true, retryable: true, error: message, message } };
+  }
+  if (res.needsSudoPassword || res.ok === false) {
+    const message = String(res.error || res.message || 'Cài đặt phần mềm thất bại trên máy đích.');
+    return { status: 400, body: { ...res, ok: false, error: message, message } };
+  }
+  return { status: 200, body: res };
+}
+// __APT_DPKG_LOCK_HELPERS_END__
+
+async function runLinuxAdminShell(command, sudoPassword = '', timeoutMs = 180000, options = {}) {
+  const raw = String(command || '');
+  const opts = options && typeof options === 'object' ? options : {};
+  const isApt = isAptPackageCommand(raw);
+  if (isApt) {
+    try {
+      const lockInfo = await waitForAptLocks({
+        timeoutMs: opts.lockWaitMs ?? APT_LOCK_WAIT_TIMEOUT_MS,
+        lockFiles: opts.lockFiles,
+        execImpl: opts.execImpl,
+        sleepImpl: opts.sleepImpl
+      });
+      if (lockInfo?.waited) {
+        console.log(`[machine-setup] apt/dpkg lock đang bị giữ (${lockInfo.heldBy}) — đã chờ ${lockInfo.waitedMs}ms trước khi chạy lệnh apt.`);
+      }
+    } catch {}
+  }
+  const finalCommand = isApt ? withAptLockTimeoutOptions(raw) : raw;
+  let result;
+  try {
+    result = await runLinuxAdminCommand(finalCommand, sudoPassword, timeoutMs);
+  } catch (err) {
+    if (isAptLockBusyError(err)) throw createAptLockBusyError(err?.stderr || err?.message || err);
+    throw err;
+  }
+  if (isApt && result && typeof result === 'object' && result.ok === false && isAptLockBusyText(`${result.stderr || ''} ${result.stdout || ''}`)) {
+    throw createAptLockBusyError(result.stderr || result.stdout || result.error || '');
+  }
+  return result;
 }
 
 function getLinuxGuiSessionEnv() {
@@ -1706,7 +1872,29 @@ export async function installMagnitudeOnThisMachine({ forceUpdate = false } = {}
   };
 }
 
-export async function installMachineSoftware({ id, sudoPassword = '', forceUpdate = false } = {}) {
+export async function installMachineSoftware(options = {}) {
+  try {
+    const result = await installMachineSoftwareInternal(options);
+    if (
+      result && typeof result === 'object' && result.ok === false && !result.aptLockBusy &&
+      isAptLockBusyText(`${result.error || ''} ${result.message || ''} ${result.detail || ''}`)
+    ) {
+      const message = friendlyAptLockMessage(result.error || result.detail || '');
+      return { ...result, ok: false, aptLockBusy: true, retryable: true, status: 409, code: 'APT_LOCK_BUSY', error: message, message };
+    }
+    return result;
+  } catch (err) {
+    // apt/dpkg lock (unattended-upgrade) là lỗi TẠM THỜI -> trả 409 + thông báo thân thiện,
+    // không để route trả 500 với lỗi thô "Could not get lock /var/lib/dpkg/lock-frontend".
+    if (isAptLockBusyError(err)) {
+      const message = friendlyAptLockMessage(err?.detail || err?.stderr || err?.message || '');
+      return { ok: false, aptLockBusy: true, retryable: true, status: 409, code: 'APT_LOCK_BUSY', error: message, message };
+    }
+    throw err;
+  }
+}
+
+async function installMachineSoftwareInternal({ id, sudoPassword = '', forceUpdate = false } = {}) {
   const pkgId = String(id || '').trim().toLowerCase();
   if (!pkgId) throw new Error('Thiếu mã phần mềm cần cài đặt.');
 
