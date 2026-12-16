@@ -250,11 +250,46 @@ export const API_PROVIDER_PRESETS = {
     models: ['qwen-plus', 'qwen-max', 'qwen-turbo', 'qwen3-coder-plus']
   },
   zhipu: {
-    label: 'Zhipu GLM (BigModel Token)',
+    label: 'Z.ai (Zhipu GLM)',
     protocol: 'openai',
-    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    defaultModel: 'glm-4-plus',
-    models: ['glm-4-plus', 'glm-4-flash', 'glm-4-air']
+    baseUrl: 'https://api.z.ai/api/paas/v4',
+    defaultModel: 'glm-4.5-flash',
+    models: ['glm-4.5-flash', 'glm-4-flash', 'glm-4-plus']
+  },
+  nvidia: {
+    label: 'NVIDIA NIM',
+    protocol: 'openai',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    defaultModel: 'meta/llama-3.3-70b-instruct',
+    models: ['meta/llama-3.3-70b-instruct', 'deepseek-ai/deepseek-r1', 'qwen/qwen2.5-coder-32b-instruct']
+  },
+  cloudflare: {
+    label: 'Cloudflare Workers AI',
+    protocol: 'openai',
+    baseUrl: 'https://api.cloudflare.com/client/v4/ai/v1',
+    defaultModel: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    models: ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/qwen/qwen2.5-coder-32b-instruct']
+  },
+  cohere: {
+    label: 'Cohere (Command A / R)',
+    protocol: 'openai',
+    baseUrl: 'https://api.cohere.ai/compatibility/v1',
+    defaultModel: 'command-a-03-2025',
+    models: ['command-a-03-2025', 'command-r-plus-08-2024', 'command-r7b-12-2024']
+  },
+  onomeo: {
+    label: 'onomeo',
+    protocol: 'openai',
+    baseUrl: 'https://onomeo.com/v1',
+    defaultModel: 'auto',
+    models: ['auto']
+  },
+  iteracompute: {
+    label: 'IteraCompute',
+    protocol: 'openai',
+    baseUrl: 'https://api.iteracompute.com/v1',
+    defaultModel: 'auto',
+    models: ['auto']
   },
   cerebras: {
     label: 'Cerebras (Siêu tốc / Token)',
@@ -1021,6 +1056,10 @@ function defaultVaultState() {
     rotation: {
       strategy: 'round-robin', // round-robin | least-used | priority-failover
       cliOrder: ['gemini', 'claude', 'codex', 'agy', 'opencode'],
+      freeLlmApiOrder: [
+        'google', 'nvidia', 'openrouter', 'cloudflare', 'cohere',
+        'zhipu', 'alibaba', 'onomeo', 'iteracompute', 'fireworks', 'keyless'
+      ],
       cooldownMinutes: 30,
       safeAntiBan: true,
       autoDisableDuplicateGemini: true,
@@ -1560,7 +1599,10 @@ export class AiPoolManager {
           ...base.rotation,
           ...(raw.rotation || {}),
           rrAccountCursors: { ...(raw.rotation?.rrAccountCursors || {}) },
-          rrBucketCursors: { ...(raw.rotation?.rrBucketCursors || {}) }
+          rrBucketCursors: { ...(raw.rotation?.rrBucketCursors || {}) },
+          freeLlmApiOrder: Array.isArray(raw.rotation?.freeLlmApiOrder) && raw.rotation.freeLlmApiOrder.length > 0
+            ? raw.rotation.freeLlmApiOrder.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
+            : [...base.rotation.freeLlmApiOrder]
         },
         workerPolicy: normalizeWorkerPolicy(raw.workerPolicy || {}),
         nodeAssignments,
@@ -2744,6 +2786,7 @@ export class AiPoolManager {
         provider: String(p.provider || 'custom').toLowerCase(),
         name: p.name || '',
         baseUrl: p.baseUrl || '',
+        model: p.model || '',
         apiKey: decryptSecret(p.apiKeyEnc)
       }))
       .filter((p) => Boolean(p.apiKey));
@@ -2806,18 +2849,76 @@ export class AiPoolManager {
       shareWithMesh: true,
       dailyLimit: p.dailyLimit || 0
     }));
+    const freeLlmApiOrder = this.getFreeLlmApiOrder();
     const key = crypto.createHash('sha256').update(`tunlink-providers-sync:${token}`).digest();
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-    const enc = Buffer.concat([cipher.update(JSON.stringify({ providers: plainItems }), 'utf8'), cipher.final()]);
+    const enc = Buffer.concat([cipher.update(JSON.stringify({ providers: plainItems, freeLlmApiOrder }), 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
     return {
       v: 1,
       count: plainItems.length,
+      hasOrder: freeLlmApiOrder.length > 0,
       iv: iv.toString('hex'),
       tag: tag.toString('hex'),
       data: enc.toString('hex')
     };
+  }
+
+  /**
+   * Returns saved left-to-right External API priority order for FreeLLMAPI cards.
+   */
+  getFreeLlmApiOrder() {
+    const def = [
+      'google', 'nvidia', 'openrouter', 'cloudflare', 'cohere',
+      'zhipu', 'alibaba', 'onomeo', 'iteracompute', 'fireworks', 'keyless'
+    ];
+    const saved = Array.isArray(this.vault.rotation?.freeLlmApiOrder) ? this.vault.rotation.freeLlmApiOrder : [];
+    const out = [];
+    for (const raw of saved) {
+      const id = String(raw || '').trim().toLowerCase();
+      if (id && !out.includes(id)) out.push(id);
+    }
+    for (const id of def) {
+      if (!out.includes(id)) out.push(id);
+    }
+    return out;
+  }
+
+  /**
+   * Persists left-to-right External API priority order and syncs matching apiProviders priority weights.
+   */
+  setFreeLlmApiOrder(order = [], { notify = true } = {}) {
+    const allowed = new Set([
+      'google', 'nvidia', 'openrouter', 'cloudflare', 'cohere',
+      'zhipu', 'alibaba', 'onomeo', 'iteracompute', 'fireworks', 'keyless'
+    ]);
+    const cleaned = [];
+    for (const raw of Array.isArray(order) ? order : []) {
+      const id = String(raw || '').trim().toLowerCase();
+      if (id && allowed.has(id) && !cleaned.includes(id)) cleaned.push(id);
+    }
+    for (const id of allowed) {
+      if (!cleaned.includes(id)) cleaned.push(id);
+    }
+    this.vault.rotation.freeLlmApiOrder = cleaned;
+    const providerAliases = { google: ['google', 'gemini'], alibaba: ['alibaba', 'qwen'], zhipu: ['zhipu'] };
+    for (let idx = 0; idx < cleaned.length; idx += 1) {
+      const slug = cleaned[idx];
+      const aliases = providerAliases[slug] || [slug];
+      const rankPriority = idx + 1;
+      for (const p of this.vault.apiProviders || []) {
+        if (!p) continue;
+        const pProv = String(p.provider || '').toLowerCase();
+        const pName = String(p.name || '').toLowerCase();
+        const isFreeLlmTagged = pName.includes('freellmapi') || String(p.notes || '').toLowerCase().includes('freellmapi');
+        if (aliases.includes(pProv) || (isFreeLlmTagged && aliases.some((a) => pName.includes(a)))) {
+          p.priority = rankPriority;
+        }
+      }
+    }
+    this.save();
+    return cleaned;
   }
 
   /**
@@ -2847,7 +2948,10 @@ export class AiPoolManager {
       });
       imported.push(saved);
     }
-    return { ok: true, count: imported.length, providers: imported };
+    if (Array.isArray(parsed.freeLlmApiOrder) && parsed.freeLlmApiOrder.length > 0) {
+      this.setFreeLlmApiOrder(parsed.freeLlmApiOrder, { notify: false });
+    }
+    return { ok: true, count: imported.length, providers: imported, freeLlmApiOrder: this.getFreeLlmApiOrder() };
   }
 
   deleteCliAccount(id) {

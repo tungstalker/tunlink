@@ -62,25 +62,22 @@ test('extractProviderKeysFromText extracts and deduplicates known provider API k
   assert.equal(mistralKeys[0].platform, 'mistral');
 });
 
-test('mapAiPoolProviderToFreeLlmApi & FREELMAPI_PLAYBOOKS cover 18 upstream FreeLLMAPI providers', () => {
-  assert.ok(FREELMAPI_PLAYBOOKS.length >= 18);
-  for (const slug of ['google', 'groq', 'cerebras', 'openrouter', 'mistral', 'huggingface', 'nvidia', 'sambanova', 'cohere', 'cloudflare', 'zhipu', 'opencode', 'siliconflow', 'sealion', 'routeway', 'requesty', 'bazaarlink', 'tavily']) {
+test('mapAiPoolProviderToFreeLlmApi & FREELMAPI_PLAYBOOKS cover 11 curated VN external providers', () => {
+  assert.equal(FREELMAPI_PLAYBOOKS.length, 11);
+  for (const slug of ['google', 'nvidia', 'openrouter', 'cloudflare', 'cohere', 'zhipu', 'alibaba', 'onomeo', 'iteracompute', 'fireworks', 'keyless']) {
     assert.ok(FREELMAPI_PLAYBOOKS.some((p) => p.platform === slug), `Missing playbook: ${slug}`);
   }
   assert.equal(mapAiPoolProviderToFreeLlmApi('gemini'), 'google');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('groq'), 'groq');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('cerebras'), 'cerebras');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('nvidia'), 'nvidia');
   assert.equal(mapAiPoolProviderToFreeLlmApi('openrouter'), 'openrouter');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('mistral'), 'mistral');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('huggingface'), 'huggingface');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('zhipu'), 'zhipu');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('sambanova'), 'sambanova');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('cohere'), 'cohere');
   assert.equal(mapAiPoolProviderToFreeLlmApi('cloudflare'), 'cloudflare');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('opencode'), 'opencode');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('siliconflow'), 'siliconflow');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('sealion'), 'sealion');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('tavily'), 'tavily');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('cohere'), 'cohere');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('zhipu'), 'zhipu');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('qwen'), 'alibaba');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('alibaba'), 'alibaba');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('onomeo'), 'onomeo');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('iteracompute'), 'iteracompute');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('fireworks'), 'fireworks');
   assert.equal(mapAiPoolProviderToFreeLlmApi('unknown-xyz'), '');
 });
 
@@ -552,18 +549,18 @@ test('FreeLlmApiManager harvests hidden <input> keys via evalJs, submits manual 
     assert.equal(upsertedProviders[0].apiKey, fakeInputKey);
 
     // Standalone submit-manual opens URL in target Chrome
-    const linkOut = await mgr.handleProvisionAction({ action: 'submit-manual', text: 'https://console.groq.com/keys' });
+    const linkOut = await mgr.handleProvisionAction({ action: 'submit-manual', text: 'https://openrouter.ai/settings/keys' });
     assert.equal(linkOut.ok, true);
-    assert.equal(linkOut.openedUrl, 'https://console.groq.com/keys');
-    assert.ok(openedUrls.includes('https://console.groq.com/keys'));
+    assert.equal(linkOut.openedUrl, 'https://openrouter.ai/settings/keys');
+    assert.ok(openedUrls.includes('https://openrouter.ai/settings/keys'));
 
     // Standalone submit-manual imports pasted API key directly
-    const fakeGroqKey = 'gsk_' + 'z9y8x7'.repeat(8);
-    const keyOut = await mgr.handleProvisionAction({ action: 'submit-manual', text: fakeGroqKey, platform: 'groq' });
+    const fakeFireworksKey = 'fw_' + 'z9y8x7'.repeat(6);
+    const keyOut = await mgr.handleProvisionAction({ action: 'submit-manual', text: fakeFireworksKey, platform: 'fireworks' });
     assert.equal(keyOut.ok, true);
     assert.equal(keyOut.imported, 1);
-    assert.equal(upsertedProviders[1].provider, 'groq');
-    assert.equal(upsertedProviders[1].apiKey, fakeGroqKey);
+    assert.equal(upsertedProviders[1].provider, 'fireworks');
+    assert.equal(upsertedProviders[1].apiKey, fakeFireworksKey);
 
     const html = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
@@ -575,6 +572,146 @@ test('FreeLlmApiManager harvests hidden <input> keys via evalJs, submits manual 
     assert.match(appJs, /function getFreeLlmApiTargetNodeId\(\)[\s\S]*getFocusedSlotNode/);
     assert.match(appJs, /function getActualCurrentMachineNodeId\(\)[\s\S]*localBrowserAgent/);
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('FreeLLMAPI curates 11 VN external providers, verifies live health-check ping, keyless-no-Chrome, and drag priority Swarm sync', async () => {
+  const { FREELMAPI_PLAYBOOKS } = await import('../src/freellmapi.mjs');
+  const slugs = FREELMAPI_PLAYBOOKS.map((p) => p.platform);
+  assert.deepEqual(slugs, [
+    'google', 'nvidia', 'openrouter', 'cloudflare', 'cohere',
+    'zhipu', 'alibaba', 'onomeo', 'iteracompute', 'fireworks', 'keyless'
+  ]);
+  for (const excluded of ['groq', 'cerebras', 'mistral', 'huggingface', 'ollama', 'strata']) {
+    assert.equal(slugs.includes(excluded), false, `${excluded} must not be in FreeLLMAPI playbooks`);
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-flm-health-'));
+  let chatMode = 'ok';
+  let chromeOpens = 0;
+
+  const mockSrv = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api/ping') {
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    if (req.url === '/api/auth/status') {
+      return res.end(JSON.stringify({ setupComplete: true }));
+    }
+    if (req.url === '/api/auth/login' && req.method === 'POST') {
+      return res.end(JSON.stringify({ token: 'sess-tok-1' }));
+    }
+    if (req.url === '/api/client-profiles' && req.method === 'POST') {
+      return res.end(JSON.stringify({ key: 'flm-unified-key-1' }));
+    }
+    if (req.url === '/api/keys') {
+      return res.end(JSON.stringify({ keys: [{ platform: 'nvidia', enabled: true }] }));
+    }
+    if (req.url === '/api/keys/keyless-available/enable' && req.method === 'POST') {
+      return res.end(JSON.stringify({ ok: true, enabled: ['kilo', 'ovh', 'aihorde'] }));
+    }
+    if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+      if (chatMode === 'ok') {
+        res.statusCode = 200;
+        return res.end(JSON.stringify({ id: 'chatcmpl-test', choices: [{ message: { content: 'ok' } }] }));
+      }
+      res.statusCode = 401;
+      return res.end(JSON.stringify({ error: { message: 'Invalid or expired API key' } }));
+    }
+    res.statusCode = 404;
+    return res.end(JSON.stringify({ error: 'Not found' }));
+  });
+
+  await new Promise((resolve) => mockSrv.listen(0, '127.0.0.1', resolve));
+  const mockPort = mockSrv.address().port;
+
+  try {
+    const poolA = new AiPoolManager({ vaultPath: path.join(tmpDir, 'poolA.json') });
+    const poolB = new AiPoolManager({ vaultPath: path.join(tmpDir, 'poolB.json') });
+
+    const nvKey = 'nvapi-' + 'testKey9'.repeat(6);
+    poolA.upsertApiProvider({
+      provider: 'nvidia',
+      name: 'NVIDIA Test',
+      baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+      model: 'meta/llama-3.3-70b-instruct',
+      apiKey: nvKey,
+      shareWithMesh: true,
+      priority: 9
+    });
+
+    const mgr = new FreeLlmApiManager({
+      dataDir: tmpDir,
+      installDir: path.join(tmpDir, 'nonexistent'),
+      aiPool: poolA,
+      browserAgent: {
+        async open() { chromeOpens += 1; return { url: 'about:blank', elements: [] }; }
+      },
+      getConfig: () => ({ nodeId: 'node-v52429', nodeName: 'Rig3080' })
+    });
+    mgr.vault.port = mockPort;
+    mgr.vault.sessionTokenEnc = mgr._crypto.encrypt('sess-tok-1');
+    mgr.vault.unifiedKeyEnc = mgr._crypto.encrypt('flm-unified-key-1');
+    mgr._saveVault();
+
+    // 1. Healthy ping turns nvidia lit (healthy: true); unconfigured google stays dim
+    const stOk = await mgr.getStatus({ probe: true });
+    assert.equal(stOk.health.nvidia.configured, true);
+    assert.equal(stOk.health.nvidia.healthy, true);
+    assert.equal(stOk.health.google.configured, false);
+    assert.equal(stOk.health.google.healthy, false);
+
+    // 2. Failing ping flips nvidia back to dim with exact error tooltip
+    chatMode = 'fail';
+    const stFail = await mgr.getStatus({ probe: true });
+    assert.equal(stFail.health.nvidia.configured, true);
+    assert.equal(stFail.health.nvidia.healthy, false);
+    assert.match(stFail.health.nvidia.error, /Invalid or expired API key/);
+
+    // 3. Keyless Auto activates without opening Chrome and lights up on HTTP 200 ping
+    chatMode = 'ok';
+    const keylessOut = await mgr.startAutoProvision({ providers: ['keyless'], email: 'ignored@gmail.com' });
+    assert.equal(keylessOut.ok, true);
+    assert.equal(keylessOut.keylessEnabled, true);
+    assert.equal(keylessOut.health.healthy, true);
+    assert.equal(chromeOpens, 0, 'Keyless Auto must never open Chrome');
+
+    // 4. Priority reorder persists on local aiPool + syncs to Swarm peer vault
+    const newOrder = ['fireworks', 'nvidia', 'google', 'openrouter', 'cloudflare', 'cohere', 'zhipu', 'alibaba', 'onomeo', 'iteracompute', 'keyless'];
+    const reordered = await mgr.controlService({ action: 'reorder', order: newOrder });
+    assert.equal(reordered.ok, true);
+    assert.deepEqual(reordered.order, newOrder);
+    assert.deepEqual(reordered.status.providerOrder, newOrder);
+    const nvEntryA = poolA.getPublicState().apiProviders.find((p) => p.provider === 'nvidia');
+    assert.equal(nvEntryA.priority, 2, 'nvidia dragged to #2 must get priority=2 in aiPool');
+
+    const bundle = poolA.exportSwarmProvidersSyncPayload('pair-tok-sync');
+    assert.equal(bundle.hasOrder, true);
+    const imp = poolB.importSwarmProvidersSyncPayload('pair-tok-sync', bundle);
+    assert.equal(imp.ok, true);
+    assert.deepEqual(imp.freeLlmApiOrder, newOrder);
+    assert.deepEqual(poolB.getFreeLlmApiOrder(), newOrder);
+
+    // 5. Verify UI & CSS artifacts contain Sáng/Tối and touch+desktop drag-drop handlers
+    const html = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+    const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+    const styleCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'style.css'), 'utf8');
+    assert.match(html, /Kéo thả từ trái qua phải/);
+    assert.match(html, /data-flm-provider="keyless"/);
+    assert.doesNotMatch(html, /data-flm-provider="groq"/);
+    assert.match(appJs, /function bindFreeLlmApiProviderDrag/);
+    assert.match(appJs, /enableFreeLlmApiKeyless/);
+    assert.match(styleCss, /\.ap-flm-prov-card\.is-lit/);
+    assert.match(styleCss, /\.ap-flm-prov-card\.is-dim/);
+
+    // 6. Regression guard: fetchMesh must not throw ReferenceError on undeclared pinned before renderAll()
+    const fetchMeshBody = appJs.match(/async function fetchMesh\(\)[\s\S]*?\n\}/)?.[0] || '';
+    assert.ok(fetchMeshBody.includes('renderAll()'), 'fetchMesh must invoke renderAll()');
+    assert.doesNotMatch(fetchMeshBody, /\bpinned\b/, 'fetchMesh must never reference undeclared variable pinned');
+    assert.match(fetchMeshBody, /try\s*\{\s*ensureLocalMachineIdentityProbe\(\);\s*\}\s*catch/);
+  } finally {
+    await new Promise((resolve) => mockSrv.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

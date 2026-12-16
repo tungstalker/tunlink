@@ -6275,27 +6275,118 @@ html[data-theme="light"] .msw-ver-pill.is-latest {
 .ap-flm-provider-grid {
   display: flex;
   flex-wrap: wrap;
+  gap: 8px;
+  align-items: stretch;
+}
+.ap-flm-prov-card {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
-}
-.ap-flm-prov-btn {
-  font-size: 0.75rem;
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 0.76rem;
   font-weight: 600;
-  padding: 5px 10px;
+  cursor: pointer;
+  user-select: none;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, background 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
 }
-.ap-flm-prov-btn.is-running {
-  border-color: rgba(96, 165, 250, 0.85);
+.ap-flm-prov-card.is-dim {
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(100, 116, 139, 0.28);
+  color: #94a3b8;
+  opacity: 0.74;
+}
+.ap-flm-prov-card.is-dim:hover {
+  opacity: 0.98;
+  border-color: rgba(148, 163, 184, 0.6);
+  color: #e2e8f0;
+}
+.ap-flm-prov-card.is-dim.is-error {
+  background: rgba(127, 29, 29, 0.24);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+  opacity: 0.88;
+}
+.ap-flm-prov-card.is-lit {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(5, 150, 105, 0.16));
+  border: 1px solid rgba(52, 211, 153, 0.85);
+  color: #ecfdf5;
+  opacity: 1;
+  box-shadow: 0 0 12px rgba(16, 185, 129, 0.24), inset 0 1px 0 rgba(167, 243, 208, 0.2);
+}
+.ap-flm-prov-card.is-lit:hover {
+  box-shadow: 0 0 16px rgba(16, 185, 129, 0.38), inset 0 1px 0 rgba(167, 243, 208, 0.28);
+  transform: translateY(-1px);
+}
+.ap-flm-prov-card.is-running {
+  border-color: rgba(96, 165, 250, 0.9);
   background: rgba(59, 130, 246, 0.25);
   color: #eff6ff;
+  opacity: 1;
 }
-.ap-flm-prov-btn.is-waiting {
-  border-color: rgba(251, 191, 36, 0.75);
+.ap-flm-prov-card.is-waiting {
+  border-color: rgba(251, 191, 36, 0.85);
   background: rgba(245, 158, 11, 0.22);
   color: #fde68a;
+  opacity: 1;
 }
-.ap-flm-prov-btn.is-done {
-  border-color: rgba(74, 222, 128, 0.65);
-  background: rgba(34, 197, 94, 0.18);
-  color: #bbf7d0;
+.ap-flm-prov-card.dragging {
+  opacity: 0.45;
+  transform: scale(0.96);
+}
+.ap-flm-prov-card.drag-over {
+  outline: 2px dashed rgba(56, 189, 248, 0.95);
+  outline-offset: 2px;
+  transform: translateY(-2px);
+}
+.ap-flm-card-grip {
+  cursor: grab;
+  color: rgba(148, 163, 184, 0.72);
+  font-weight: 700;
+  letter-spacing: -1px;
+  padding-right: 2px;
+  touch-action: none;
+}
+.ap-flm-card-grip:active {
+  cursor: grabbing;
+}
+.ap-flm-card-rank {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(2, 6, 23, 0.45);
+  color: #cbd5e1;
+}
+.ap-flm-prov-card.is-lit .ap-flm-card-rank {
+  background: rgba(6, 78, 59, 0.65);
+  color: #a7f3d0;
+}
+.ap-flm-card-label {
+  white-space: nowrap;
+}
+.ap-flm-card-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+}
+.ap-flm-card-badge.is-ok {
+  background: rgba(16, 185, 129, 0.92);
+  color: #022c22;
+}
+.ap-flm-card-badge.is-err {
+  background: rgba(239, 68, 68, 0.85);
+  color: #fff;
+}
+.ap-flm-card-badge.is-busy,
+.ap-flm-card-badge.is-warn {
+  background: transparent;
 }
 .ap-flm-provision-box {
   padding: 10px 12px;

@@ -2553,7 +2553,7 @@
               <div class="card-head">
                 <div>
                   <h2>⚡ FreeLLMAPI — Gom 87+ hãng AI miễn phí vào 1 Endpoint <code>/v1</code></h2>
-                  <span class="muted small-text">Cài đặt lên máy chỉ với 1 bấm, tự động đăng nhập Email &amp; điền API Token (Google AI Studio, Groq, Cerebras, OpenRouter, Mistral, Hugging Face...) dùng chung toàn cụm.</span>
+                  <span class="muted small-text">Nguồn API bên ngoài (External Workers) giúp Swarm TunLink mở rộng &amp; chạy song song phụ trợ cho cụm Local AI (Ollama/llama.cpp).</span>
                 </div>
                 <div class="btn-group">
                   <span id="ap-flm-status-pill" class="pill pill-idle">Đang kiểm tra...</span>
@@ -2579,8 +2579,8 @@
 
               <div id="ap-flm-provision-box" class="ap-flm-provision-box mt-10">
                 <div class="ap-flm-prov-head">
-                  <strong>🚀 Bấm tên Hãng API để Tự động Login &amp; Cài Key cho máy đích</strong>
-                  <span class="muted small-text">1) Chọn <strong>máy đích</strong> ở trên → 2) Chọn <strong>tài khoản Email</strong> cho máy đó → 3) <strong>Bấm thẳng tên Hãng API</strong> bên dưới để tự động mở Chrome ngay trên máy đích, chọn Email/Accept/Continue &amp; quét Key (chỉ tạm dừng khi cần vượt CAPTCHA hoặc Copy Key bị ẩn).</span>
+                  <strong>🚀 Thứ tự Ưu tiên External Workers &amp; Auto-Login API</strong>
+                  <span class="muted small-text">Nút <strong>SÁNG (✓)</strong> = Đã cài &amp; Test OK | Nút <strong>TỐI</strong> = Chưa cài / Lỗi | <strong>Kéo thả từ trái qua phải (#1 → #11)</strong> để xếp thứ tự ưu tiên gọi trước. Bấm vào hãng để auto-login Chrome trên máy đích (hoặc bật trực tiếp 🆓 Keyless Auto).</span>
                 </div>
                 <div class="ap-flm-pinned-row mt-8">
                   <div id="ap-flm-pinned-gmail" class="ap-flm-pinned-gmail">
@@ -2594,36 +2594,32 @@
                   </div>
                 </div>
                 <div id="ap-flm-provider-buttons" class="ap-flm-provider-grid mt-8">
-                  <button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn" data-flm-provider="google">✨ Google AI Studio</button>
-                  <button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn" data-flm-provider="groq">⚡ Groq</button>
-                  <button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn" data-flm-provider="cerebras">🚀 Cerebras</button>
-                  <button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn" data-flm-provider="openrouter">🧭 OpenRouter</button>
-                  <button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn" data-flm-provider="mistral">🌊 Mistral AI</button>
-                  <button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn" data-flm-provider="huggingface">🤗 Hugging Face</button>
-                  <button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn" data-flm-provider="nvidia">🟢 NVIDIA NIM</button>
+                  <div role="button" tabindex="0" draggable="true" class="ap-flm-prov-card is-dim" data-flm-provider="google"><span class="ap-flm-card-grip">⋮⋮</span><span class="ap-flm-card-rank">#1</span><span class="ap-flm-card-label">✨ Google AI Studio</span></div>
+                  <div role="button" tabindex="0" draggable="true" class="ap-flm-prov-card is-dim" data-flm-provider="nvidia"><span class="ap-flm-card-grip">⋮⋮</span><span class="ap-flm-card-rank">#2</span><span class="ap-flm-card-label">🟢 NVIDIA NIM</span></div>
+                  <div role="button" tabindex="0" draggable="true" class="ap-flm-prov-card is-dim" data-flm-provider="openrouter"><span class="ap-flm-card-grip">⋮⋮</span><span class="ap-flm-card-rank">#3</span><span class="ap-flm-card-label">🧭 OpenRouter</span></div>
+                  <div role="button" tabindex="0" draggable="true" class="ap-flm-prov-card is-dim" data-flm-provider="cloudflare"><span class="ap-flm-card-grip">⋮⋮</span><span class="ap-flm-card-rank">#4</span><span class="ap-flm-card-label">☁️ Cloudflare Workers AI</span></div>
+                  <div role="button" tabindex="0" draggable="true" class="ap-flm-prov-card is-dim" data-flm-provider="cohere"><span class="ap-flm-card-grip">⋮⋮</span><span class="ap-flm-card-rank">#5</span><span class="ap-flm-card-label">🧠 Cohere</span></div>
+                  <div role="button" tabindex="0" draggable="true" class="ap-flm-prov-card is-dim" data-flm-provider="zhipu"><span class="ap-flm-card-grip">⋮⋮</span><span class="ap-flm-card-rank">#6</span><span class="ap-flm-card-label">⚡ Z.ai (Zhipu)</span></div>
+                  <div role="button" tabindex="0" draggable="true" class="ap-flm-prov-card is-dim" data-flm-provider="alibaba"><span class="ap-flm-card-grip">⋮⋮</span><span class="ap-flm-card-rank">#7</span><span class="ap-flm-card-label">🌏 Alibaba Model Studio</span></div>
+                  <div role="button" tabindex="0" draggable="true" class="ap-flm-prov-card is-dim" data-flm-provider="onomeo"><span class="ap-flm-card-grip">⋮⋮</span><span class="ap-flm-card-rank">#8</span><span class="ap-flm-card-label">🔮 onomeo</span></div>
+                  <div role="button" tabindex="0" draggable="true" class="ap-flm-prov-card is-dim" data-flm-provider="iteracompute"><span class="ap-flm-card-grip">⋮⋮</span><span class="ap-flm-card-rank">#9</span><span class="ap-flm-card-label">🚀 IteraCompute</span></div>
+                  <div role="button" tabindex="0" draggable="true" class="ap-flm-prov-card is-dim" data-flm-provider="fireworks"><span class="ap-flm-card-grip">⋮⋮</span><span class="ap-flm-card-rank">#10</span><span class="ap-flm-card-label">🔥 Fireworks AI</span></div>
+                  <div role="button" tabindex="0" draggable="true" class="ap-flm-prov-card is-dim" data-flm-provider="keyless"><span class="ap-flm-card-grip">⋮⋮</span><span class="ap-flm-card-rank">#11</span><span class="ap-flm-card-label">🆓 Keyless Auto</span></div>
                 </div>
                 <div class="ap-flm-manual-row mt-8">
-                  <input id="ap-flm-manual-input" type="text" placeholder="Dán API Key (AIza..., gsk_..., csk-...) hoặc Link https:// cần mở trên Chrome máy đích..." />
+                  <input id="ap-flm-manual-input" type="text" placeholder="Dán API Key (AIza..., nvapi-..., sk-or-v1-..., fw_...) hoặc Link https:// cần mở trên Chrome máy đích..." />
                   <select id="ap-flm-manual-platform" title="Chọn hãng nếu key không có tiền tố đặc trưng">
                     <option value="">🤖 Tự nhận diện hãng</option>
                     <option value="google">✨ Google AI Studio</option>
-                    <option value="groq">⚡ Groq</option>
-                    <option value="cerebras">🚀 Cerebras</option>
-                    <option value="openrouter">🧭 OpenRouter</option>
-                    <option value="mistral">🌊 Mistral AI</option>
-                    <option value="huggingface">🤗 Hugging Face</option>
                     <option value="nvidia">🟢 NVIDIA NIM</option>
-                    <option value="sambanova">🔥 SambaNova</option>
-                    <option value="cohere">💎 Cohere</option>
-                    <option value="cloudflare">☁️ Cloudflare AI</option>
-                    <option value="zhipu">🧠 Zhipu GLM</option>
-                    <option value="opencode">⚡ OpenCode Zen</option>
-                    <option value="siliconflow">🎨 SiliconFlow</option>
-                    <option value="sealion">🦁 SEA-LION</option>
-                    <option value="routeway">🛣️ Routeway</option>
-                    <option value="requesty">🔀 Requesty</option>
-                    <option value="bazaarlink">🌐 BazaarLink</option>
-                    <option value="tavily">🔍 Tavily Search</option>
+                    <option value="openrouter">🧭 OpenRouter</option>
+                    <option value="cloudflare">☁️ Cloudflare Workers AI</option>
+                    <option value="cohere">🧠 Cohere</option>
+                    <option value="zhipu">⚡ Z.ai (Zhipu)</option>
+                    <option value="alibaba">🌏 Alibaba Model Studio</option>
+                    <option value="onomeo">🔮 onomeo</option>
+                    <option value="iteracompute">🚀 IteraCompute</option>
+                    <option value="fireworks">🔥 Fireworks AI</option>
                   </select>
                   <button type="button" id="btn-ap-flm-manual-submit" class="btn btn-secondary btn-xs">💾 Nạp Key / Mở Link</button>
                   <button type="button" id="btn-ap-flm-harvest-clip" class="btn btn-ghost btn-xs" title="Quét Key từ tab Chrome hiện tại &amp; Clipboard trên máy đích">📋 Quét Key / Clipboard</button>

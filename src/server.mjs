@@ -320,7 +320,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.28';
+let APP_VERSION = '5.24.29';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1376,7 +1376,7 @@ async function syncProvidersToTrustedPeers({ providerId = '', onlyNodeId = '' } 
       const resolved = { isSelf: false, node: peerNode, peer: peerCfg, baseUrl: getPeerBaseUrl(peerNode, peerCfg) };
       try {
         const payload = aiPool.exportSwarmProvidersSyncPayload(peerCfg.token, { providerId });
-        if (!payload.count) return;
+        if (!payload.count && !payload.hasOrder) return;
         const res = await peerFetch(resolved, '/api/peer-ai/providers/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -10124,7 +10124,7 @@ async function handleRequest(req, res) {
             const resolved = findLinkedTarget(nodeId, null);
             if (!resolved) return { nodeId, ok: false, error: 'Không tìm thấy máy đích.' };
             if (resolved.isSelf) {
-              if (subPath === 'status') return { nodeId: config.nodeId, nodeName: config.nodeName, ...(await freeLlmApi.getStatus()) };
+              if (subPath === 'status') return { nodeId: config.nodeId, nodeName: config.nodeName, ...(await freeLlmApi.getStatus({ probe: payload?.probe === true })) };
               if (subPath === 'install') return { nodeId: config.nodeId, nodeName: config.nodeName, ...(await freeLlmApi.startInstall(payload)) };
               if (subPath === 'control') return { nodeId: config.nodeId, nodeName: config.nodeName, ...(await freeLlmApi.controlService(payload)) };
               if (subPath === 'provision') return { nodeId: config.nodeId, nodeName: config.nodeName, ...(await freeLlmApi.startAutoProvision(payload)) };
@@ -10133,13 +10133,15 @@ async function handleRequest(req, res) {
             if (!resolved.node.online) {
               return { nodeId: resolved.node.nodeId, nodeName: resolved.node.nodeName, ok: true, offline: true };
             }
+            const peerPath = subPath === 'status' && payload?.probe ? 'status?probe=1' : subPath;
+            const peerTimeout = payload?.probe || payload?.action === 'probe-health' || payload?.action === 'sync-keys' ? 18000 : 12000;
             const rr = method === 'GET'
-              ? await peerFetch(resolved, `/api/freellmapi/${subPath}`, { timeoutMs: 8000 })
+              ? await peerFetch(resolved, `/api/freellmapi/${peerPath}`, { timeoutMs: payload?.probe ? 18000 : 8000 })
               : await peerFetch(resolved, `/api/freellmapi/${subPath}`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify(payload || {}),
-                  timeoutMs: 12000
+                  timeoutMs: peerTimeout
                 });
             if (rr.status === 404) {
               return { nodeId: resolved.node.nodeId, nodeName: resolved.node.nodeName, ok: true, peerNeedsUpdate: true };
@@ -10149,12 +10151,13 @@ async function handleRequest(req, res) {
           };
 
           if (req.method === 'GET' && sub === 'status') {
+            const wantProbe = url.searchParams.get('probe') === '1';
             if (url.searchParams.get('all') === '1') {
               const allNodes = await getLinkedNodes();
               const desktopNodes = allNodes.filter((n) => n.online && isDesktopNode(n));
               const results = await Promise.all(
                 desktopNodes.map((n) =>
-                  dispatchToNode(n.nodeId, 'status', 'GET', {}).catch((e) => ({
+                  dispatchToNode(n.nodeId, 'status', 'GET', { probe: wantProbe }).catch((e) => ({
                     nodeId: n.nodeId,
                     nodeName: n.nodeName,
                     ok: false,
@@ -10167,7 +10170,7 @@ async function handleRequest(req, res) {
               return sendJson(res, 200, { ...selected, nodes: results });
             }
             const targetId = url.searchParams.get('nodeId') || config.nodeId;
-            return sendJson(res, 200, await dispatchToNode(targetId, 'status', 'GET', {}));
+            return sendJson(res, 200, await dispatchToNode(targetId, 'status', 'GET', { probe: wantProbe }));
           }
 
           if (req.method === 'POST' && (sub === 'install' || sub === 'control' || sub === 'provision' || sub === 'provision/action')) {
@@ -10202,6 +10205,10 @@ async function handleRequest(req, res) {
               return sendJson(res, 200, { ok: true, all: true, results });
             }
             const out = await dispatchToNode(targetId, sub, 'POST', body0);
+            if (out.ok !== false && sub === 'control' && (body0?.action === 'sync-keys' || body0?.action === 'reorder')) {
+              const swarmSync = await syncProvidersToTrustedPeers().catch(() => null);
+              if (swarmSync) out.swarmSync = swarmSync;
+            }
             return sendJson(res, out.ok === false ? 400 : 200, out);
           }
           return sendJson(res, 404, { ok: false, error: 'Route FreeLLMAPI không tồn tại.' });
@@ -18285,7 +18292,7 @@ async function handleRequest(req, res) {
         try {
           const sub = pathname.slice('/api/freellmapi/'.length);
           if (req.method === 'GET' && sub === 'status') {
-            return sendJson(res, 200, await freeLlmApi.getStatus());
+            return sendJson(res, 200, await freeLlmApi.getStatus({ probe: url.searchParams.get('probe') === '1' }));
           }
           const body = await readJsonBody(req).catch(() => ({}));
           if (req.method === 'POST' && sub === 'install') {

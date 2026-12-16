@@ -880,11 +880,7 @@ async function fetchMesh() {
       } else {
         focusedSlotSettings = null;
       }
-      if (!pinned && typeof window.probeLocalTunLinkAgent === 'function') {
-        ensureLocalMachineIdentityProbe();
-      } else {
-        ensureLocalMachineIdentityProbe();
-      }
+      try { ensureLocalMachineIdentityProbe(); } catch {}
       renderAll();
       if (pendingAutoRedirectToast) {
         const msg = pendingAutoRedirectToast;
@@ -24397,25 +24393,21 @@ document.getElementById('btn-gpu-fan-sudo-apply')?.addEventListener('click', fun
 // ==== FREELMAPI 1-CLICK INSTALLER & PER-PROVIDER AUTO-PROVISIONING ====
 const FLM_DEFAULT_PLAYBOOKS = [
   { platform: 'google', icon: '✨', label: 'Google AI Studio' },
-  { platform: 'groq', icon: '⚡', label: 'Groq' },
-  { platform: 'cerebras', icon: '🚀', label: 'Cerebras' },
-  { platform: 'openrouter', icon: '🧭', label: 'OpenRouter' },
-  { platform: 'mistral', icon: '🌊', label: 'Mistral AI' },
-  { platform: 'huggingface', icon: '🤗', label: 'Hugging Face' },
   { platform: 'nvidia', icon: '🟢', label: 'NVIDIA NIM' },
-  { platform: 'sambanova', icon: '🔥', label: 'SambaNova' },
-  { platform: 'cohere', icon: '💎', label: 'Cohere' },
-  { platform: 'cloudflare', icon: '☁️', label: 'Cloudflare AI' },
-  { platform: 'zhipu', icon: '🧠', label: 'Zhipu GLM' },
-  { platform: 'opencode', icon: '⚡', label: 'OpenCode Zen' },
-  { platform: 'siliconflow', icon: '🎨', label: 'SiliconFlow' },
-  { platform: 'sealion', icon: '🦁', label: 'SEA-LION' },
-  { platform: 'routeway', icon: '🛣️', label: 'Routeway' },
-  { platform: 'requesty', icon: '🔀', label: 'Requesty' },
-  { platform: 'bazaarlink', icon: '🌐', label: 'BazaarLink' },
-  { platform: 'tavily', icon: '🔍', label: 'Tavily Search' }
+  { platform: 'openrouter', icon: '🧭', label: 'OpenRouter' },
+  { platform: 'cloudflare', icon: '☁️', label: 'Cloudflare Workers AI' },
+  { platform: 'cohere', icon: '🧠', label: 'Cohere' },
+  { platform: 'zhipu', icon: '⚡', label: 'Z.ai (Zhipu)' },
+  { platform: 'alibaba', icon: '🌏', label: 'Alibaba Model Studio' },
+  { platform: 'onomeo', icon: '🔮', label: 'onomeo' },
+  { platform: 'iteracompute', icon: '🚀', label: 'IteraCompute' },
+  { platform: 'fireworks', icon: '🔥', label: 'Fireworks AI' },
+  { platform: 'keyless', icon: '🆓', label: 'Keyless Auto', isKeyless: true, description: 'Bật Kilo Code, OVH, AI Horde (không cần key)' }
 ];
-let flmPlaybooks = FLM_DEFAULT_PLAYBOOKS;
+let flmPlaybooks = [...FLM_DEFAULT_PLAYBOOKS];
+let flmLastStatusData = null;
+let flmDragActive = false;
+let flmSuppressClickUntil = 0;
 let flmPollTimer = null;
 let flmSelectedNodeId = '';
 let flmUserPickedNode = false;
@@ -24444,9 +24436,9 @@ function ensureLocalMachineIdentityProbe() {
       const focused = typeof getFocusedSlotNode === 'function' ? getFocusedSlotNode() : null;
       flmSelectedNodeId = focused?.nodeId || agent.nodeId;
     }
-    syncFreeLlmApiSelectors(meshData?.aiPool);
-    renderWorkerAllocation(meshData?.aiPool, true);
-    loadFreeLlmApiStatus();
+    if (typeof syncFreeLlmApiSelectors === 'function') syncFreeLlmApiSelectors(meshData?.aiPool);
+    if (typeof renderWorkerAllocation === 'function') renderWorkerAllocation(meshData?.aiPool, true);
+    if (typeof loadFreeLlmApiStatus === 'function') loadFreeLlmApiStatus();
   }).catch(() => {});
 }
 
@@ -24462,26 +24454,225 @@ function getFreeLlmApiTargetNodeName(nodeId = '') {
   return n?.nodeName || (targetId === localBrowserAgent?.nodeId ? localBrowserAgent?.nodeName : '') || (targetId === meshData?.selfNodeId ? meshData?.selfNodeName : '') || targetId || 'Máy hiện tại';
 }
 
+async function commitFreeLlmApiOrder(nextOrder) {
+  const clean = Array.isArray(nextOrder) ? nextOrder.filter(Boolean) : [];
+  if (!clean.length) return;
+  const bySlug = new Map(flmPlaybooks.map((pb) => [pb.platform, pb]));
+  const reordered = [];
+  for (const slug of clean) {
+    if (bySlug.has(slug)) {
+      reordered.push(bySlug.get(slug));
+      bySlug.delete(slug);
+    }
+  }
+  for (const rest of bySlug.values()) reordered.push(rest);
+  flmPlaybooks = reordered;
+  if (flmLastStatusData) {
+    flmLastStatusData.providerOrder = clean;
+    flmLastStatusData.playbooks = reordered.map((pb, idx) => ({ ...pb, rank: idx + 1 }));
+  }
+  renderFreeLlmApiProviderButtons(flmLastStatusData);
+
+  const targetNodeId = getFreeLlmApiTargetNodeId() || meshData?.selfNodeId || '';
+  try {
+    const res = await fetch('/api/mesh/freellmapi/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, action: 'reorder', order: clean })
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d.ok === false) {
+      return showToast(`❌ ${d.error || 'Không lưu được thứ tự ưu tiên'}`);
+    }
+    showToast('✅ Đã lưu & đồng bộ thứ tự ưu tiên External Workers (#1 → #11)!');
+    await fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi lưu thứ tự ưu tiên: ${err?.message || err}`);
+  }
+}
+
+function bindFreeLlmApiProviderDrag(grid) {
+  if (!grid || grid.dataset.dragBound === '1') return;
+  grid.dataset.dragBound = '1';
+  let draggedSlug = null;
+  let touchDragging = false;
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchOverSlug = null;
+
+  const getCurrentOrder = () =>
+    [...grid.querySelectorAll('.ap-flm-prov-card')].map((el) => el.getAttribute('data-flm-provider')).filter(Boolean);
+
+  const applyReorder = (fromSlug, toSlug) => {
+    if (!fromSlug || !toSlug || fromSlug === toSlug) return;
+    const order = getCurrentOrder();
+    const fromIdx = order.indexOf(fromSlug);
+    const toIdx = order.indexOf(toSlug);
+    if (fromIdx < 0 || toIdx < 0) return;
+    order.splice(fromIdx, 1);
+    order.splice(toIdx, 0, fromSlug);
+    commitFreeLlmApiOrder(order);
+  };
+
+  grid.addEventListener('dragstart', (e) => {
+    const card = e.target.closest('.ap-flm-prov-card');
+    if (!card) return;
+    flmDragActive = true;
+    draggedSlug = card.getAttribute('data-flm-provider');
+    card.classList.add('dragging');
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', draggedSlug || '');
+    }
+  });
+
+  grid.addEventListener('dragover', (e) => {
+    const card = e.target.closest('.ap-flm-prov-card');
+    if (!draggedSlug) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    grid.querySelectorAll('.ap-flm-prov-card.drag-over').forEach((el) => {
+      if (el !== card) el.classList.remove('drag-over');
+    });
+    if (card && card.getAttribute('data-flm-provider') !== draggedSlug) {
+      card.classList.add('drag-over');
+    }
+  });
+
+  grid.addEventListener('dragleave', (e) => {
+    const card = e.target.closest('.ap-flm-prov-card');
+    if (card) card.classList.remove('drag-over');
+  });
+
+  grid.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const card = e.target.closest('.ap-flm-prov-card');
+    grid.querySelectorAll('.ap-flm-prov-card.drag-over, .ap-flm-prov-card.dragging').forEach((el) => el.classList.remove('drag-over', 'dragging'));
+    const targetSlug = card?.getAttribute('data-flm-provider') || '';
+    const fromSlug = draggedSlug;
+    flmDragActive = false;
+    draggedSlug = null;
+    if (fromSlug && targetSlug && fromSlug !== targetSlug) {
+      flmSuppressClickUntil = Date.now() + 250;
+      applyReorder(fromSlug, targetSlug);
+    }
+  });
+
+  grid.addEventListener('dragend', () => {
+    flmDragActive = false;
+    draggedSlug = null;
+    grid.querySelectorAll('.ap-flm-prov-card.drag-over, .ap-flm-prov-card.dragging').forEach((el) => el.classList.remove('drag-over', 'dragging'));
+  });
+
+  // Mobile Touch Drag-and-Drop (smooth grip or 10px+ slide)
+  grid.addEventListener('touchstart', (e) => {
+    const card = e.target.closest('.ap-flm-prov-card');
+    if (!card || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    draggedSlug = card.getAttribute('data-flm-provider');
+    touchStartX = t.clientX;
+    touchStartY = t.clientY;
+    touchDragging = Boolean(e.target.closest('.ap-flm-card-grip'));
+    touchOverSlug = null;
+    if (touchDragging) {
+      flmDragActive = true;
+      card.classList.add('dragging');
+    }
+  }, { passive: true });
+
+  grid.addEventListener('touchmove', (e) => {
+    if (!draggedSlug || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    if (!touchDragging) {
+      const dist = Math.hypot(t.clientX - touchStartX, t.clientY - touchStartY);
+      if (dist < 12) return;
+      touchDragging = true;
+      flmDragActive = true;
+      grid.querySelector(`[data-flm-provider="${draggedSlug}"]`)?.classList.add('dragging');
+    }
+    e.preventDefault();
+    const hovered = document.elementFromPoint(t.clientX, t.clientY)?.closest('.ap-flm-prov-card');
+    const hoverSlug = hovered?.getAttribute('data-flm-provider') || null;
+    touchOverSlug = hoverSlug && hoverSlug !== draggedSlug ? hoverSlug : touchOverSlug;
+    grid.querySelectorAll('.ap-flm-prov-card.drag-over').forEach((el) => {
+      if (el !== hovered) el.classList.remove('drag-over');
+    });
+    if (hovered && hoverSlug !== draggedSlug) hovered.classList.add('drag-over');
+  }, { passive: false });
+
+  grid.addEventListener('touchend', () => {
+    const fromSlug = draggedSlug;
+    const toSlug = touchOverSlug;
+    const wasDragging = touchDragging;
+    draggedSlug = null;
+    touchOverSlug = null;
+    touchDragging = false;
+    flmDragActive = false;
+    grid.querySelectorAll('.ap-flm-prov-card.drag-over, .ap-flm-prov-card.dragging').forEach((el) => el.classList.remove('drag-over', 'dragging'));
+    if (wasDragging && fromSlug && toSlug && fromSlug !== toSlug) {
+      flmSuppressClickUntil = Date.now() + 350;
+      applyReorder(fromSlug, toSlug);
+    }
+  });
+}
+
 function renderFreeLlmApiProviderButtons(statusData = null) {
   const grid = document.getElementById('ap-flm-provider-buttons');
-  if (!grid) return;
+  if (!grid || flmDragActive) return;
+  if (statusData) flmLastStatusData = statusData;
   const provStatuses = new Map(
     (statusData?.provisionJob?.providers || []).map((p) => [p.platform, p])
   );
-  grid.innerHTML = flmPlaybooks.map((pb) => {
+  const healthMap = statusData?.health || {};
+
+  grid.innerHTML = flmPlaybooks.map((pb, idx) => {
+    const rank = idx + 1;
     const st = provStatuses.get(pb.platform)?.status || '';
-    const cls = st === 'imported' ? 'is-done' : (st === 'waiting-user' ? 'is-waiting' : (st === 'running' ? 'is-running' : ''));
-    const stIcon = st === 'imported' ? '✅ ' : (st === 'waiting-user' ? '⏸️ ' : (st === 'running' ? '⏳ ' : ''));
+    const h = healthMap[pb.platform] || {
+      configured: Boolean(pb.configured),
+      healthy: Boolean(pb.healthy),
+      error: pb.error || '',
+      latencyMs: pb.latencyMs || 0
+    };
+    const isLit = Boolean(h.healthy);
+    const isBusy = st === 'running';
+    const isWait = st === 'waiting-user';
+    const hasErr = Boolean(h.configured && !isLit && h.error);
+
+    const stateClasses = [
+      isLit ? 'is-lit' : 'is-dim',
+      isBusy ? 'is-running' : '',
+      isWait ? 'is-waiting' : '',
+      hasErr ? 'is-error' : ''
+    ].filter(Boolean).join(' ');
+
+    let badgeHtml = '';
+    if (isBusy) badgeHtml = '<span class="ap-flm-card-badge is-busy">⏳</span>';
+    else if (isWait) badgeHtml = '<span class="ap-flm-card-badge is-warn">⏸️</span>';
+    else if (isLit) badgeHtml = '<span class="ap-flm-card-badge is-ok">✓</span>';
+    else if (hasErr) badgeHtml = '<span class="ap-flm-card-badge is-err">!</span>';
+
     const icon = pb.icon || '🔌';
-    return `<button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn ${cls}" data-flm-provider="${escapeHtml(pb.platform)}" title="Bấm để mở Chrome trên máy đích, tự login bằng Email đã chọn &amp; cài API Key ${escapeHtml(pb.label)} (${escapeHtml(pb.url || '')})">${stIcon}${escapeHtml(icon)} ${escapeHtml(pb.label)}</button>`;
+    const tip = isLit
+      ? `✓ Sẵn sàng — Test /v1/chat/completions OK${h.latencyMs ? ` (${h.latencyMs}ms)` : ''} • Ưu tiên #${rank}. Bấm để cập nhật/lấy thêm key, kéo ⋮⋮ trái-phải để đổi thứ tự.`
+      : (hasErr
+          ? `✗ Lỗi / Tối (${h.error}) — Ưu tiên #${rank}. Bấm để sửa/lấy lại key hoặc kéo ⋮⋮ để xếp thứ tự.`
+          : (pb.isKeyless
+              ? `🆓 Keyless Auto (Kilo Code, OVH, AI Horde) — Bấm để bật trực tiếp không cần mở Chrome • Ưu tiên #${rank}.`
+              : `Chưa nạp Key — Bấm để mở Chrome trên máy đích, tự login & cài ${pb.label} (${pb.url || ''}). Kéo ⋮⋮ để đổi thứ tự.`));
+
+    return `<div role="button" tabindex="0" draggable="true" class="ap-flm-prov-card ${stateClasses}" data-flm-provider="${escapeHtml(pb.platform)}" title="${escapeHtml(tip)}"><span class="ap-flm-card-grip" title="Kéo thả trái ↔ phải để xếp thứ tự ưu tiên">⋮⋮</span><span class="ap-flm-card-rank">#${rank}</span><span class="ap-flm-card-label">${escapeHtml(icon)} ${escapeHtml(pb.label)}</span>${badgeHtml}</div>`;
   }).join('');
+
+  bindFreeLlmApiProviderDrag(grid);
 
   const manSel = document.getElementById('ap-flm-manual-platform');
   if (manSel && document.activeElement !== manSel) {
     const prev = manSel.value;
-    manSel.innerHTML = `<option value="">🤖 Tự nhận diện hãng</option>` + flmPlaybooks.map((pb) =>
-      `<option value="${escapeHtml(pb.platform)}">${escapeHtml(pb.icon || '🔌')} ${escapeHtml(pb.label)}</option>`
-    ).join('');
+    manSel.innerHTML = `<option value="">🤖 Tự nhận diện hãng</option>` + flmPlaybooks
+      .filter((pb) => !pb.isKeyless)
+      .map((pb) => `<option value="${escapeHtml(pb.platform)}">${escapeHtml(pb.icon || '🔌')} ${escapeHtml(pb.label)}</option>`)
+      .join('');
     if (prev && Array.from(manSel.options).some((o) => o.value === prev)) manSel.value = prev;
   }
 }
@@ -24652,7 +24843,7 @@ function renderFreeLlmApiJob(d) {
   box.classList.remove('hidden');
 }
 
-async function loadFreeLlmApiStatus() {
+async function loadFreeLlmApiStatus({ probe = false } = {}) {
   const pill = document.getElementById('ap-flm-status-pill');
   const openBtn = document.getElementById('btn-ap-flm-open');
   const startBtn = document.getElementById('btn-ap-flm-start');
@@ -24661,7 +24852,8 @@ async function loadFreeLlmApiStatus() {
   const strip = document.getElementById('ap-flm-nodes-strip');
   const queryId = getFreeLlmApiTargetNodeId();
   try {
-    const res = await fetch(`/api/mesh/freellmapi/status?all=1${queryId ? `&nodeId=${encodeURIComponent(queryId)}` : ''}`);
+    const probeParam = probe ? '&probe=1' : '';
+    const res = await fetch(`/api/mesh/freellmapi/status?all=1${queryId ? `&nodeId=${encodeURIComponent(queryId)}` : ''}${probeParam}`);
     const d = await res.json();
     if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
 
@@ -24772,15 +24964,41 @@ async function controlFreeLlmApi(action) {
   }
 }
 
+async function enableFreeLlmApiKeyless() {
+  const targetNodeId = getFreeLlmApiTargetNodeId();
+  if (!targetNodeId) return showToast('⚠️ Vui lòng chọn máy đích trước!');
+  const targetNodeName = getFreeLlmApiTargetNodeName(targetNodeId);
+  showToast(`🆓 Đang bật Keyless Auto (Kilo Code, OVH, AI Horde) & test ping trên ${targetNodeName}...`);
+  try {
+    const res = await fetch('/api/mesh/freellmapi/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, action: 'enable-keyless' })
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d.ok === false) return showToast(`❌ ${d.error || 'Không bật được Keyless Auto'}`);
+    if (d.health?.healthy) {
+      showToast(`✅ Keyless Auto đã SÁNG trên ${targetNodeName} (Test /v1 OK${d.health.latencyMs ? ` • ${d.health.latencyMs}ms` : ''})!`);
+    } else {
+      showToast(`⚠️ Đã bật Keyless Auto trên ${targetNodeName}, nhưng test ping lỗi: ${d.health?.error || 'chưa phản hồi'}`);
+    }
+    await loadFreeLlmApiStatus();
+  } catch (err) {
+    showToast(`❌ Lỗi bật Keyless Auto: ${err?.message || err}`);
+  }
+}
+
 async function startFreeLlmApiProvision(providerPlatform = '') {
+  const cleanProv = String(providerPlatform || '').trim().toLowerCase();
+  if (cleanProv === 'keyless') {
+    return await enableFreeLlmApiKeyless();
+  }
   const targetNodeId = getFreeLlmApiTargetNodeId();
   if (!targetNodeId) return showToast('⚠️ Vui lòng chọn máy đích trước!');
   const targetNodeName = getFreeLlmApiTargetNodeName(targetNodeId);
   const accSel = document.getElementById('ap-flm-account');
   const accountId = accSel?.value || '';
-  const providers = providerPlatform
-    ? [String(providerPlatform).trim().toLowerCase()]
-    : ['google', 'groq', 'cerebras', 'openrouter'];
+  const providers = cleanProv ? [cleanProv] : ['google', 'nvidia', 'openrouter'];
 
   const accounts = meshData?.aiPool?.cliAccounts || [];
   if (accounts.length === 0) {
@@ -24860,7 +25078,7 @@ async function submitFreeLlmApiManualInput() {
   if (inp) inp.value = '';
 }
 
-document.getElementById('btn-ap-flm-refresh')?.addEventListener('click', loadFreeLlmApiStatus);
+document.getElementById('btn-ap-flm-refresh')?.addEventListener('click', () => loadFreeLlmApiStatus({ probe: true }));
 document.getElementById('ap-flm-node')?.addEventListener('change', (e) => {
   flmUserPickedNode = true;
   flmSelectedNodeId = e.target?.value || '';
@@ -24882,8 +25100,18 @@ document.getElementById('btn-ap-flm-start')?.addEventListener('click', () => con
 document.getElementById('btn-ap-flm-stop')?.addEventListener('click', () => controlFreeLlmApi('stop'));
 document.getElementById('btn-ap-flm-sync')?.addEventListener('click', () => controlFreeLlmApi('sync-keys'));
 document.getElementById('ap-flm-provider-buttons')?.addEventListener('click', (e) => {
+  if (Date.now() < flmSuppressClickUntil) return;
+  if (e.target.closest('.ap-flm-card-grip')) return;
   const btn = e.target.closest('[data-flm-provider]');
   if (!btn) return;
+  const prov = btn.getAttribute('data-flm-provider') || '';
+  if (prov) startFreeLlmApiProvision(prov);
+});
+document.getElementById('ap-flm-provider-buttons')?.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const btn = e.target.closest('[data-flm-provider]');
+  if (!btn) return;
+  e.preventDefault();
   const prov = btn.getAttribute('data-flm-provider') || '';
   if (prov) startFreeLlmApiProvision(prov);
 });

@@ -27,26 +27,15 @@ export const FREELMAPI_PLAYBOOKS = [
     createButtonHints: ['create api key', 'tạo khóa api', 'new api key', 'generate api key']
   },
   {
-    platform: 'groq',
-    icon: '⚡',
-    label: 'Groq',
-    aiPoolType: 'groq',
-    baseUrl: 'https://api.groq.com/openai/v1',
-    defaultModel: 'llama-3.3-70b-versatile',
-    url: 'https://console.groq.com/keys',
-    keyRegex: /\b(gsk_[0-9A-Za-z]{40,})\b/g,
-    createButtonHints: ['create api key', 'create key', 'new api key']
-  },
-  {
-    platform: 'cerebras',
-    icon: '🚀',
-    label: 'Cerebras',
-    aiPoolType: 'cerebras',
-    baseUrl: 'https://api.cerebras.ai/v1',
-    defaultModel: 'llama-3.3-70b',
-    url: 'https://cloud.cerebras.ai/',
-    keyRegex: /\b(csk-[0-9A-Za-z_-]{30,})\b/g,
-    createButtonHints: ['create api key', 'generate api key', 'new key']
+    platform: 'nvidia',
+    icon: '🟢',
+    label: 'NVIDIA NIM',
+    aiPoolType: 'nvidia',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    defaultModel: 'meta/llama-3.3-70b-instruct',
+    url: 'https://build.nvidia.com/',
+    keyRegex: /\b(nvapi-[0-9A-Za-z_-]{40,})\b/g,
+    createButtonHints: ['get api key', 'generate key', 'create api key']
   },
   {
     platform: 'openrouter',
@@ -60,65 +49,10 @@ export const FREELMAPI_PLAYBOOKS = [
     createButtonHints: ['create api key', 'create key']
   },
   {
-    platform: 'mistral',
-    icon: '🌊',
-    label: 'Mistral AI',
-    aiPoolType: 'mistral',
-    baseUrl: 'https://api.mistral.ai/v1',
-    defaultModel: 'mistral-large-latest',
-    url: 'https://console.mistral.ai/api-keys',
-    keyRegex: null,
-    createButtonHints: ['create new key', 'create api key', 'new key']
-  },
-  {
-    platform: 'huggingface',
-    icon: '🤗',
-    label: 'Hugging Face',
-    aiPoolType: 'huggingface',
-    baseUrl: 'https://router.huggingface.co/v1',
-    defaultModel: 'Qwen/Qwen2.5-72B-Instruct',
-    url: 'https://huggingface.co/settings/tokens',
-    keyRegex: /\b(hf_[0-9A-Za-z]{25,})\b/g,
-    createButtonHints: ['create new token', 'new token', 'generate a token']
-  },
-  {
-    platform: 'nvidia',
-    icon: '🟢',
-    label: 'NVIDIA NIM',
-    aiPoolType: 'custom',
-    baseUrl: 'https://integrate.api.nvidia.com/v1',
-    defaultModel: 'meta/llama-3.3-70b-instruct',
-    url: 'https://build.nvidia.com/',
-    keyRegex: /\b(nvapi-[0-9A-Za-z_-]{40,})\b/g,
-    createButtonHints: ['get api key', 'generate key', 'create api key']
-  },
-  {
-    platform: 'sambanova',
-    icon: '🔥',
-    label: 'SambaNova',
-    aiPoolType: 'custom',
-    baseUrl: 'https://api.sambanova.ai/v1',
-    defaultModel: 'Meta-Llama-3.3-70B-Instruct',
-    url: 'https://cloud.sambanova.ai/apis',
-    keyRegex: null,
-    createButtonHints: ['create api key', 'generate new key', 'new key']
-  },
-  {
-    platform: 'cohere',
-    icon: '💎',
-    label: 'Cohere',
-    aiPoolType: 'custom',
-    baseUrl: 'https://api.cohere.ai/compatibility/v1',
-    defaultModel: 'command-a-03-2025',
-    url: 'https://dashboard.cohere.com/api-keys',
-    keyRegex: null,
-    createButtonHints: ['new trial key', 'create key', 'generate api key']
-  },
-  {
     platform: 'cloudflare',
     icon: '☁️',
-    label: 'Cloudflare AI',
-    aiPoolType: 'custom',
+    label: 'Cloudflare Workers AI',
+    aiPoolType: 'cloudflare',
     baseUrl: 'https://api.cloudflare.com/client/v4/ai/v1',
     defaultModel: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     url: 'https://dash.cloudflare.com/profile/api-tokens',
@@ -126,92 +60,84 @@ export const FREELMAPI_PLAYBOOKS = [
     createButtonHints: ['create token', 'create api token']
   },
   {
-    platform: 'zhipu',
+    platform: 'cohere',
     icon: '🧠',
-    label: 'Zhipu GLM',
-    aiPoolType: 'zhipu',
-    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    defaultModel: 'glm-4-flash',
-    url: 'https://open.bigmodel.cn/usercenter/apikeys',
+    label: 'Cohere',
+    aiPoolType: 'cohere',
+    baseUrl: 'https://api.cohere.ai/compatibility/v1',
+    defaultModel: 'command-a-03-2025',
+    url: 'https://dashboard.cohere.com/api-keys',
     keyRegex: null,
-    createButtonHints: ['create api key', '添加新的 api key', 'new key']
+    createButtonHints: ['new trial key', 'create key', 'generate api key']
   },
   {
-    platform: 'opencode',
+    platform: 'zhipu',
     icon: '⚡',
-    label: 'OpenCode Zen',
-    aiPoolType: 'custom',
-    baseUrl: 'https://opencode.ai/zen/v1',
+    label: 'Z.ai (Zhipu)',
+    aiPoolType: 'zhipu',
+    baseUrl: 'https://api.z.ai/api/paas/v4',
+    defaultModel: 'glm-4.5-flash',
+    url: 'https://z.ai/manage-apikey/apikey-list',
+    keyRegex: null,
+    createButtonHints: ['create api key', '添加新的 api key', 'new key', 'create a new api key']
+  },
+  {
+    platform: 'alibaba',
+    icon: '🌏',
+    label: 'Alibaba Model Studio',
+    aiPoolType: 'qwen',
+    baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+    defaultModel: 'qwen-plus',
+    url: 'https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key',
+    keyRegex: /\b(sk-[0-9A-Za-z]{28,})\b/g,
+    createButtonHints: ['create api-key', 'create api key', 'tạo khóa api']
+  },
+  {
+    platform: 'onomeo',
+    icon: '🔮',
+    label: 'onomeo',
+    aiPoolType: 'onomeo',
+    baseUrl: 'https://onomeo.com/v1',
     defaultModel: 'auto',
-    url: 'https://opencode.ai/auth',
+    url: 'https://onomeo.com/',
     keyRegex: null,
-    createButtonHints: ['create api key', 'generate key', 'new key']
+    createButtonHints: ['create api key', 'api key', 'generate key']
   },
   {
-    platform: 'siliconflow',
-    icon: '🎨',
-    label: 'SiliconFlow',
-    aiPoolType: 'custom',
-    baseUrl: 'https://api.siliconflow.com/v1',
-    defaultModel: 'Qwen/Qwen2.5-7B-Instruct',
-    url: 'https://cloud.siliconflow.com/account/ak',
-    keyRegex: null,
-    createButtonHints: ['new api key', 'create api key', '新建 api 密钥']
-  },
-  {
-    platform: 'sealion',
-    icon: '🦁',
-    label: 'SEA-LION',
-    aiPoolType: 'custom',
-    baseUrl: 'https://api.sea-lion.ai/v1',
-    defaultModel: 'aisingapore/Gemma-SEA-LION-v3-9B-IT',
-    url: 'https://playground.sea-lion.ai/',
-    keyRegex: null,
-    createButtonHints: ['create api key', 'generate api key', 'api keys']
-  },
-  {
-    platform: 'routeway',
-    icon: '🛣️',
-    label: 'Routeway',
-    aiPoolType: 'custom',
-    baseUrl: 'https://api.routeway.ai/v1',
+    platform: 'iteracompute',
+    icon: '🚀',
+    label: 'IteraCompute',
+    aiPoolType: 'iteracompute',
+    baseUrl: 'https://api.iteracompute.com/v1',
     defaultModel: 'auto',
-    url: 'https://routeway.ai/',
+    url: 'https://iteracompute.com/',
     keyRegex: null,
-    createButtonHints: ['create api key', 'create key', 'api keys']
+    createButtonHints: ['create api key', 'generate key', 'api key']
   },
   {
-    platform: 'requesty',
-    icon: '🔀',
-    label: 'Requesty',
-    aiPoolType: 'custom',
-    baseUrl: 'https://router.requesty.ai/v1',
-    defaultModel: 'auto',
-    url: 'https://app.requesty.ai/api-keys',
-    keyRegex: null,
-    createButtonHints: ['create api key', 'new key', 'add key']
-  },
-  {
-    platform: 'bazaarlink',
-    icon: '🌐',
-    label: 'BazaarLink',
-    aiPoolType: 'custom',
-    baseUrl: 'https://api.bazaarlink.ai/v1',
-    defaultModel: 'auto:free',
-    url: 'https://bazaarlink.ai/',
-    keyRegex: null,
-    createButtonHints: ['create api key', 'new key', 'api key']
-  },
-  {
-    platform: 'tavily',
-    icon: '🔍',
-    label: 'Tavily Search',
-    aiPoolType: 'custom',
-    baseUrl: 'https://api.tavily.com',
-    defaultModel: 'tavily-search',
-    url: 'https://app.tavily.com/home',
-    keyRegex: /\b(tvly-[0-9A-Za-z_-]{20,})\b/g,
+    platform: 'fireworks',
+    icon: '🔥',
+    label: 'Fireworks AI',
+    aiPoolType: 'fireworks',
+    baseUrl: 'https://api.fireworks.ai/inference/v1',
+    defaultModel: 'accounts/fireworks/models/deepseek-v3',
+    url: 'https://fireworks.ai/account/api-keys',
+    keyRegex: /\b(fw_[0-9A-Za-z_-]{20,})\b/g,
     createButtonHints: ['create api key', 'new api key', 'generate key']
+  },
+  {
+    platform: 'keyless',
+    icon: '🆓',
+    label: 'Keyless Auto',
+    aiPoolType: 'freellmapi',
+    baseUrl: 'http://127.0.0.1:3001/v1',
+    defaultModel: 'auto',
+    url: '',
+    isKeyless: true,
+    keylessProviders: ['kilo', 'ovh', 'aihorde'],
+    description: 'Bật Kilo Code, OVH, AI Horde (không cần key)',
+    keyRegex: null,
+    createButtonHints: []
   }
 ];
 
@@ -222,22 +148,28 @@ const KEY_EXTRACT_PATTERNS = [
   { platform: 'openrouter', regex: /\b(sk-or-v1-[0-9a-fA-F]{40,})\b/g },
   { platform: 'huggingface', regex: /\b(hf_[0-9A-Za-z]{25,})\b/g },
   { platform: 'nvidia', regex: /\b(nvapi-[0-9A-Za-z_-]{40,})\b/g },
+  { platform: 'fireworks', regex: /\b(fw_[0-9A-Za-z_-]{20,})\b/g },
   { platform: 'tavily', regex: /\b(tvly-[0-9A-Za-z_-]{20,})\b/g }
 ];
 
 const AI_POOL_TO_FREELMAPI_MAP = {
   gemini: 'google',
   google: 'google',
+  nvidia: 'nvidia',
+  openrouter: 'openrouter',
+  cloudflare: 'cloudflare',
+  cohere: 'cohere',
+  zhipu: 'zhipu',
+  qwen: 'alibaba',
+  alibaba: 'alibaba',
+  onomeo: 'onomeo',
+  iteracompute: 'iteracompute',
+  fireworks: 'fireworks',
   groq: 'groq',
   cerebras: 'cerebras',
-  openrouter: 'openrouter',
   mistral: 'mistral',
   huggingface: 'huggingface',
-  zhipu: 'zhipu',
   sambanova: 'sambanova',
-  cohere: 'cohere',
-  cloudflare: 'cloudflare',
-  nvidia: 'nvidia',
   opencode: 'opencode',
   siliconflow: 'siliconflow',
   sealion: 'sealion',
@@ -426,7 +358,10 @@ export class FreeLlmApiManager {
       adminPasswordEnc: '',
       sessionTokenEnc: '',
       unifiedKeyEnc: '',
-      lastSyncedAt: null
+      lastSyncedAt: null,
+      providerOrder: [],
+      providerHealth: {},
+      keylessEnabled: false
     };
     try {
       if (fs.existsSync(this._crypto.vaultPath)) {
@@ -473,10 +408,282 @@ export class FreeLlmApiManager {
     return { running: true, setupComplete, authStatus: authSt.data };
   }
 
-  async getStatus() {
+  getOrderedPlaybooks() {
+    const rawOrder = (typeof this.aiPool?.getFreeLlmApiOrder === 'function' ? this.aiPool.getFreeLlmApiOrder() : null)
+      || (Array.isArray(this.vault.providerOrder) ? this.vault.providerOrder : []);
+    const map = new Map(FREELMAPI_PLAYBOOKS.map((pb) => [pb.platform, pb]));
+    const ordered = [];
+    for (const rawId of rawOrder) {
+      const id = String(rawId || '').trim().toLowerCase();
+      if (id && map.has(id)) {
+        ordered.push(map.get(id));
+        map.delete(id);
+      }
+    }
+    for (const pb of map.values()) ordered.push(pb);
+    return ordered;
+  }
+
+  setProviderOrder(order = []) {
+    const allowed = new Set(FREELMAPI_PLAYBOOKS.map((pb) => pb.platform));
+    const cleaned = [];
+    for (const raw of Array.isArray(order) ? order : []) {
+      const id = String(raw || '').trim().toLowerCase();
+      if (id && allowed.has(id) && !cleaned.includes(id)) cleaned.push(id);
+    }
+    for (const pb of FREELMAPI_PLAYBOOKS) {
+      if (!cleaned.includes(pb.platform)) cleaned.push(pb.platform);
+    }
+    this.vault.providerOrder = cleaned;
+    this._saveVault();
+    if (typeof this.aiPool?.setFreeLlmApiOrder === 'function') {
+      this.aiPool.setFreeLlmApiOrder(cleaned, { notify: false });
+    }
+    try { this.onProvidersUpdated?.(); } catch {}
+    return { ok: true, order: cleaned };
+  }
+
+  _findLocalProviderConfig(platform) {
+    const slug = String(platform || '').trim().toLowerCase();
+    const pb = getPlaybook(slug);
+    if (!pb || typeof this.aiPool?.getDecryptedApiProvidersForSync !== 'function') return null;
+    const all = this.aiPool.getDecryptedApiProvidersForSync();
+    return all.find((p) => {
+      const pType = String(p.provider || '').toLowerCase();
+      const mapped = mapAiPoolProviderToFreeLlmApi(pType);
+      const baseLow = String(p.baseUrl || '').toLowerCase();
+      const pbHost = pb.baseUrl ? new URL(pb.baseUrl).hostname : '';
+      return mapped === slug || pType === slug || (pbHost && baseLow.includes(pbHost));
+    }) || null;
+  }
+
+  _buildPingEndpoint(baseUrl) {
+    const trimmed = String(baseUrl || '').trim().replace(/\/+$/, '');
+    if (!trimmed) return '';
+    return trimmed.endsWith('/chat/completions') ? trimmed : `${trimmed}/chat/completions`;
+  }
+
+  async pingTestProvider(platform, { apiKey = '', baseUrl = '', model = '', remotePlatforms = null } = {}) {
+    const slug = String(platform || '').trim().toLowerCase();
+    const pb = getPlaybook(slug);
+    if (!pb) return { platform: slug, configured: false, healthy: false, error: 'Hãng không hợp lệ', checkedAt: new Date().toISOString() };
+
+    const t0 = Date.now();
+    const checkedAt = new Date().toISOString();
+    this.vault.providerHealth = this.vault.providerHealth && typeof this.vault.providerHealth === 'object'
+      ? { ...this.vault.providerHealth }
+      : {};
+
+    if (pb.isKeyless) {
+      const probe = await this._probeServer();
+      const unifiedKey = this._crypto.decrypt(this.vault.unifiedKeyEnc);
+      const isEnabled = Boolean(this.vault.keylessEnabled || (remotePlatforms && pb.keylessProviders?.some((k) => remotePlatforms.has(k))));
+      if (!probe.running || !unifiedKey || !isEnabled) {
+        const entry = {
+          configured: isEnabled,
+          healthy: false,
+          error: !probe.running
+            ? 'FreeLLMAPI chưa chạy trên máy đích'
+            : (!isEnabled ? 'Chưa bật Keyless Auto' : 'Chưa kết nối Unified Key'),
+          latencyMs: Date.now() - t0,
+          checkedAt
+        };
+        this.vault.providerHealth[slug] = entry;
+        this._saveVault();
+        return { platform: slug, ...entry };
+      }
+      const res = await fetchJsonWithTimeout(`${this._baseUrl()}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${unifiedKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          model: pb.defaultModel || 'auto',
+          max_tokens: 4,
+          temperature: 0,
+          stream: false,
+          messages: [{ role: 'user', content: 'hi' }]
+        })
+      }, 9000);
+      const entry = res.ok
+        ? { configured: true, healthy: true, error: '', latencyMs: Date.now() - t0, checkedAt }
+        : {
+            configured: true,
+            healthy: false,
+            error: String(res.data?.error?.message || res.data?.error || (res.status ? `HTTP ${res.status}` : 'Lỗi kết nối /v1/chat/completions')),
+            latencyMs: Date.now() - t0,
+            checkedAt
+          };
+      this.vault.providerHealth[slug] = entry;
+      this._saveVault();
+      return { platform: slug, ...entry };
+    }
+
+    const localProv = this._findLocalProviderConfig(slug);
+    const activeKey = String(apiKey || localProv?.apiKey || '').trim();
+    const hasRemote = Boolean(remotePlatforms && remotePlatforms.has(slug));
+    const unifiedKey = this._crypto.decrypt(this.vault.unifiedKeyEnc);
+
+    if (!activeKey && !hasRemote) {
+      const entry = { configured: false, healthy: false, error: 'Chưa nạp API key', latencyMs: 0, checkedAt };
+      this.vault.providerHealth[slug] = entry;
+      this._saveVault();
+      return { platform: slug, ...entry };
+    }
+
+    let endpoint = this._buildPingEndpoint(baseUrl || localProv?.baseUrl || pb.baseUrl);
+    let bearerKey = activeKey;
+    let targetModel = String(model || localProv?.model || pb.defaultModel || 'auto').trim();
+
+    if (!bearerKey && hasRemote && unifiedKey) {
+      endpoint = `${this._baseUrl()}/v1/chat/completions`;
+      bearerKey = unifiedKey;
+    }
+
+    if (!endpoint || !bearerKey) {
+      const entry = { configured: true, healthy: false, error: 'Chưa có key/endpoint cục bộ để test ping', latencyMs: 0, checkedAt };
+      this.vault.providerHealth[slug] = entry;
+      this._saveVault();
+      return { platform: slug, ...entry };
+    }
+
+    const res = await fetchJsonWithTimeout(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${bearerKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        model: targetModel,
+        max_tokens: 4,
+        temperature: 0,
+        stream: false,
+        messages: [{ role: 'user', content: 'hi' }]
+      })
+    }, 9000);
+
+    const errMsg = res.ok
+      ? ''
+      : String(res.data?.error?.message || (typeof res.data?.error === 'string' ? res.data.error : '') || (res.status ? `HTTP ${res.status}` : 'Không gọi được /v1/chat/completions'));
+
+    const entry = {
+      configured: true,
+      healthy: Boolean(res.ok),
+      error: errMsg.slice(0, 220),
+      latencyMs: Date.now() - t0,
+      checkedAt
+    };
+    this.vault.providerHealth[slug] = entry;
+    this._saveVault();
+    return { platform: slug, ...entry };
+  }
+
+  async _getRemoteConfiguredPlatforms(token) {
+    const set = new Set();
+    if (!token) return set;
+    const keysRes = await fetchJsonWithTimeout(`${this._baseUrl()}/api/keys`, {
+      headers: { Authorization: `Bearer ${token}` }
+    }, 2500);
+    const list = Array.isArray(keysRes.data)
+      ? keysRes.data
+      : (Array.isArray(keysRes.data?.keys) ? keysRes.data.keys : []);
+    for (const item of list) {
+      const plat = String(item?.platform || item?.provider || '').trim().toLowerCase();
+      if (plat && item?.enabled !== false) set.add(plat);
+    }
+    return set;
+  }
+
+  async probeAllConfiguredProviders() {
+    const probe = await this._probeServer();
+    let token = this._crypto.decrypt(this.vault.sessionTokenEnc);
+    if (probe.running && !token && this.vault.adminEmail && this.vault.adminPasswordEnc) {
+      try {
+        token = await this._loginExisting(this.vault.adminEmail, this._crypto.decrypt(this.vault.adminPasswordEnc));
+      } catch {}
+    }
+    const remotePlatforms = probe.running && token
+      ? await this._getRemoteConfiguredPlatforms(token)
+      : new Set();
+
+    const ordered = this.getOrderedPlaybooks();
+    await Promise.all(ordered.map(async (pb) => {
+      if (pb.isKeyless) {
+        const isEnabled = Boolean(this.vault.keylessEnabled || pb.keylessProviders?.some((k) => remotePlatforms.has(k)));
+        if (isEnabled && probe.running) {
+          await this.pingTestProvider(pb.platform, { remotePlatforms });
+        } else {
+          this.vault.providerHealth = {
+            ...(this.vault.providerHealth || {}),
+            [pb.platform]: {
+              configured: isEnabled,
+              healthy: false,
+              error: isEnabled ? 'FreeLLMAPI chưa chạy trên máy đích' : 'Chưa bật Keyless Auto',
+              latencyMs: 0,
+              checkedAt: new Date().toISOString()
+            }
+          };
+        }
+        return;
+      }
+      const localProv = this._findLocalProviderConfig(pb.platform);
+      const hasRemote = remotePlatforms.has(pb.platform);
+      if (localProv || hasRemote) {
+        await this.pingTestProvider(pb.platform, {
+          apiKey: localProv?.apiKey || '',
+          baseUrl: localProv?.baseUrl || pb.baseUrl,
+          model: localProv?.model || pb.defaultModel,
+          remotePlatforms
+        });
+      } else {
+        this.vault.providerHealth = {
+          ...(this.vault.providerHealth || {}),
+          [pb.platform]: {
+            configured: false,
+            healthy: false,
+            error: 'Chưa nạp API key',
+            latencyMs: 0,
+            checkedAt: new Date().toISOString()
+          }
+        };
+      }
+    }));
+    this._saveVault();
+    return this.vault.providerHealth;
+  }
+
+  async enableKeylessProviders() {
+    const st = await this.getStatus();
+    if (!st.running) {
+      if (st.installed) {
+        await this.controlService({ action: 'start' });
+      } else {
+        throw new Error('Cần cài & chạy FreeLLMAPI trên máy đích trước khi bật Keyless Auto.');
+      }
+    }
+    const authOut = await this.ensureAdminAndUnifiedKey();
+    const res = await fetchJsonWithTimeout(`${this._baseUrl()}/api/keys/keyless-available/enable`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authOut.token}` }
+    }, 6000);
+    if (!res.ok) {
+      throw new Error(String(res.data?.error?.message || res.data?.error || 'Không bật được Keyless Auto trên FreeLLMAPI.'));
+    }
+    this.vault.keylessEnabled = true;
+    this._saveVault();
+    const health = await this.pingTestProvider('keyless', { remotePlatforms: new Set(['kilo', 'ovh', 'aihorde']) });
+    return { ok: true, platform: 'keyless', keylessEnabled: true, health, status: await this.getStatus() };
+  }
+
+  async getStatus({ probe: shouldProbe = false } = {}) {
+    if (shouldProbe) {
+      await this.probeAllConfiguredProviders().catch(() => {});
+    }
     const installed = this._isInstalled();
     const [hasDocker, probe] = await Promise.all([this._hasDocker(), this._probeServer()]);
     let keyCount = null;
+    let remotePlatforms = new Set();
     let token = this._crypto.decrypt(this.vault.sessionTokenEnc);
     if (probe.running && !token && this.vault.adminEmail && this.vault.adminPasswordEnc) {
       try {
@@ -488,11 +695,52 @@ export class FreeLlmApiManager {
         headers: { Authorization: `Bearer ${token}` }
       }, 2500);
       if (keysRes.ok) {
-        if (Array.isArray(keysRes.data)) keyCount = keysRes.data.length;
-        else if (Array.isArray(keysRes.data?.keys)) keyCount = keysRes.data.keys.length;
+        const list = Array.isArray(keysRes.data) ? keysRes.data : (Array.isArray(keysRes.data?.keys) ? keysRes.data.keys : null);
+        if (list) {
+          keyCount = list.length;
+          for (const item of list) {
+            const plat = String(item?.platform || item?.provider || '').trim().toLowerCase();
+            if (plat && item?.enabled !== false) remotePlatforms.add(plat);
+          }
+        }
       }
     }
     const port = Number(this.vault.port) || FREELMAPI_DEFAULT_PORT;
+    const savedHealth = this.vault.providerHealth && typeof this.vault.providerHealth === 'object' ? this.vault.providerHealth : {};
+    const orderedPlaybooks = this.getOrderedPlaybooks();
+    const healthMap = {};
+    const playbooksOut = orderedPlaybooks.map((pb, idx) => {
+      const isKeyless = Boolean(pb.isKeyless);
+      const localProv = isKeyless ? null : this._findLocalProviderConfig(pb.platform);
+      const hasRemote = isKeyless
+        ? Boolean(this.vault.keylessEnabled || pb.keylessProviders?.some((k) => remotePlatforms.has(k)))
+        : remotePlatforms.has(pb.platform);
+      const configured = Boolean(localProv || hasRemote);
+      const prev = savedHealth[pb.platform] || {};
+      const healthy = configured ? Boolean(prev.healthy) : false;
+      const error = configured
+        ? (healthy ? '' : String(prev.error || 'Chưa test ping thành công'))
+        : 'Chưa nạp API key';
+      const statusEntry = {
+        configured,
+        healthy,
+        error,
+        latencyMs: Number(prev.latencyMs) || 0,
+        checkedAt: prev.checkedAt || null
+      };
+      healthMap[pb.platform] = statusEntry;
+      return {
+        platform: pb.platform,
+        icon: pb.icon || '🔌',
+        label: pb.label,
+        url: pb.url,
+        aiPoolType: pb.aiPoolType,
+        isKeyless,
+        description: pb.description || '',
+        rank: idx + 1,
+        ...statusEntry
+      };
+    });
     return {
       ok: true,
       installed,
@@ -505,16 +753,19 @@ export class FreeLlmApiManager {
       setupComplete: probe.setupComplete,
       keyCount,
       unifiedKeyLinked: Boolean(this._crypto.decrypt(this.vault.unifiedKeyEnc)),
+      keylessEnabled: Boolean(this.vault.keylessEnabled),
       adminEmail: this.vault.adminEmail || '',
       hasDocker,
       lastSyncedAt: this.vault.lastSyncedAt || null,
+      providerOrder: orderedPlaybooks.map((p) => p.platform),
+      health: healthMap,
       installJob: this.installJob ? { ...this.installJob, logs: [...(this.installJob.logs || [])] } : null,
       provisionJob: this.provisionJob ? {
         ...this.provisionJob,
         providers: (this.provisionJob.providers || []).map((p) => ({ ...p })),
         logs: [...(this.provisionJob.logs || [])]
       } : null,
-      playbooks: FREELMAPI_PLAYBOOKS.map(({ platform, icon, label, url, aiPoolType }) => ({ platform, icon: icon || '🔌', label, url, aiPoolType }))
+      playbooks: playbooksOut
     };
   }
 
@@ -902,14 +1153,29 @@ export class FreeLlmApiManager {
     return { syncedCount, platforms };
   }
 
-  async controlService({ action = 'status', sudoPassword = '' } = {}) {
+  async controlService({ action = 'status', sudoPassword = '', order = null } = {}) {
     const act = String(action || '').toLowerCase().trim();
     const dir = this.vault.installDir || this.defaultInstallDir;
     const port = Number(this.vault.port) || FREELMAPI_DEFAULT_PORT;
 
+    if (act === 'reorder') {
+      const saved = this.setProviderOrder(order);
+      return { ok: true, ...saved, status: await this.getStatus() };
+    }
+
+    if (act === 'enable-keyless') {
+      return await this.enableKeylessProviders();
+    }
+
+    if (act === 'probe-health') {
+      const health = await this.probeAllConfiguredProviders();
+      return { ok: true, health, status: await this.getStatus() };
+    }
+
     if (act === 'sync-keys') {
       const authOut = await this.ensureAdminAndUnifiedKey();
       const syncOut = await this.syncExistingAiPoolKeys(authOut.token);
+      await this.probeAllConfiguredProviders().catch(() => {});
       return { ok: true, ...syncOut, unifiedKeyLinked: Boolean(authOut.unifiedKey), status: await this.getStatus() };
     }
 
@@ -1026,7 +1292,7 @@ export class FreeLlmApiManager {
           res('resume');
         }
       }
-      return { ok: true, imported, platforms, provisionJob: this.provisionJob };
+      return { ok: true, imported, platforms, provisionJob: this.provisionJob, status: await this.getStatus() };
     }
 
     if (act === 'harvest-current') {
@@ -1059,7 +1325,7 @@ export class FreeLlmApiManager {
           res('resume');
         }
       }
-      return { ok: true, imported, found: found.map((x) => ({ platform: x.platform })), provisionJob: this.provisionJob };
+      return { ok: true, imported, found: found.map((x) => ({ platform: x.platform })), provisionJob: this.provisionJob, status: await this.getStatus() };
     }
 
     if (!this.provisionJob) {
@@ -1137,10 +1403,12 @@ export class FreeLlmApiManager {
 
   async _importDiscoveredKey(token, platform, key) {
     const pb = getPlaybook(platform);
-    const label = `${pb?.label || platform} (${this.provisionJob?.email || 'Gmail'})`;
+    const label = `${pb?.label || platform} (${this.provisionJob?.email || 'Email'})`;
     if (token) {
       await this.pushKeyToFreeLlmApi(token, { platform, key, label });
     }
+    const orderIdx = this.getOrderedPlaybooks().findIndex((p) => p.platform === platform);
+    const priority = orderIdx >= 0 ? orderIdx + 1 : 8;
     if (this.aiPool && pb?.aiPoolType) {
       this.aiPool.upsertApiProvider({
         provider: pb.aiPoolType,
@@ -1149,12 +1417,13 @@ export class FreeLlmApiManager {
         model: pb.defaultModel,
         apiKey: key,
         shareWithMesh: true,
-        priority: 8,
+        priority,
         enabled: true,
-        notes: 'Tự động điền từ FreeLLMAPI 1-Click Gmail'
+        notes: 'Tự động điền từ FreeLLMAPI External Worker'
       });
       try { this.onProvidersUpdated?.(); } catch {}
     }
+    return await this.pingTestProvider(platform, { apiKey: key, baseUrl: pb?.baseUrl, model: pb?.defaultModel }).catch(() => null);
   }
 
   async _suggestButtonWithLocalAi(page, goalText) {
@@ -1338,6 +1607,11 @@ export class FreeLlmApiManager {
       }
     }
 
+    const reqProviders = Array.isArray(providers) && providers.length ? providers.map((p) => String(p || '').trim().toLowerCase()) : ['google', 'nvidia', 'openrouter'];
+    if (reqProviders.length === 1 && reqProviders[0] === 'keyless') {
+      return await this.enableKeylessProviders();
+    }
+
     let resolvedEmail = String(email || '').trim();
     let resolvedPassword = String(password || '');
     let resolvedAppPass = String(appPassword || '');
@@ -1389,9 +1663,9 @@ export class FreeLlmApiManager {
       } catch {}
     }
 
-    const selectedPlatforms = (Array.isArray(providers) && providers.length ? providers : ['google', 'groq', 'cerebras', 'openrouter'])
+    const selectedPlatforms = reqProviders
       .map((p) => getPlaybook(p))
-      .filter(Boolean);
+      .filter((pb) => pb && !pb.isKeyless);
 
     const targetNodeId = String(this.getConfig?.()?.nodeId || '').trim();
     const targetNodeName = String(this.getConfig?.()?.nodeName || os.hostname() || targetNodeId || 'local').trim();
