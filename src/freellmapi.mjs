@@ -24,7 +24,7 @@ export const FREELMAPI_PLAYBOOKS = [
     defaultModel: 'gemini-3.5-flash-lite',
     fallbackModels: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash'],
     url: 'https://aistudio.google.com/apikey',
-    keyRegex: /\b(AIza[0-9A-Za-z_-]{33,45})\b/g,
+    keyRegex: /(?<![0-9A-Za-z_.-])(AIza[0-9A-Za-z_-]{33,45}|AQ\.[0-9A-Za-z_-]{30,128})(?![0-9A-Za-z_.-])/g,
     createButtonHints: ['create api key', 'tạo khóa api', 'new api key', 'generate api key']
   },
   {
@@ -143,7 +143,7 @@ export const FREELMAPI_PLAYBOOKS = [
 ];
 
 const KEY_EXTRACT_PATTERNS = [
-  { platform: 'google', regex: /\b(AIza[0-9A-Za-z_-]{33,45})\b/g },
+  { platform: 'google', regex: /(?<![0-9A-Za-z_.-])(AIza[0-9A-Za-z_-]{33,45}|AQ\.[0-9A-Za-z_-]{30,128})(?![0-9A-Za-z_.-])/g },
   { platform: 'groq', regex: /\b(gsk_[0-9A-Za-z]{40,})\b/g },
   { platform: 'cerebras', regex: /\b(csk-[0-9A-Za-z_-]{30,})\b/g },
   { platform: 'openrouter', regex: /\b(sk-or-v1-[0-9a-fA-F]{40,})\b/g },

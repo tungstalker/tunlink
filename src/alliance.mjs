@@ -252,7 +252,7 @@ export function sanitizeTextForAlliance(rawText, { projectPath = '' } = {}) {
   // 2. Cloud / AI / GitHub / Slack / AWS tokens & keys
   applyRedaction(/\b(sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,})\b/g, 'API_KEY', '[REDACTED_API_KEY]');
   applyRedaction(/\b(ghp_[A-Za-z0-9]{24,}|github_pat_[A-Za-z0-9_]{24,}|gho_[A-Za-z0-9]{24,}|ghu_[A-Za-z0-9]{24,}|ghs_[A-Za-z0-9]{24,})\b/g, 'GITHUB_TOKEN', '[REDACTED_GITHUB_TOKEN]');
-  applyRedaction(/\bAIza[0-9A-Za-z_-]{30,}\b/g, 'GOOGLE_KEY', '[REDACTED_GOOGLE_KEY]');
+  applyRedaction(/\b(?:AIza[0-9A-Za-z_-]{30,}|AQ\.[0-9A-Za-z_-]{30,128})\b/g, 'GOOGLE_KEY', '[REDACTED_GOOGLE_KEY]');
   applyRedaction(/\bAKIA[0-9A-Z]{16}\b/g, 'AWS_KEY', '[REDACTED_AWS_KEY]');
   applyRedaction(/\bxox[baprs]-[0-9A-Za-z-]{16,}\b/g, 'SLACK_TOKEN', '[REDACTED_SLACK_TOKEN]');
   applyRedaction(/\beyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b/g, 'JWT_TOKEN', '[REDACTED_JWT]');

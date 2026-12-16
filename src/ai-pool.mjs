@@ -932,7 +932,7 @@ export function assessApiProviderRisk(prov, allProviders = [], rotation = {}) {
 
   // 2. Sending official vendor API keys to unofficial custom third-party proxy URLs
   if (provider === 'custom' && baseUrl && rawKey) {
-    const looksOfficialKey = /^(sk-ant-|AIza|sk-proj-|gsk_)/i.test(rawKey);
+    const looksOfficialKey = /^(sk-ant-|AIza|AQ\.|sk-proj-|gsk_)/i.test(rawKey);
     if (looksOfficialKey) {
       elevate('high');
       reasons.push('Phát hiện API Key chính chủ (Claude/Gemini/OpenAI/Groq) gửi tới Custom Base URL không chính thức — nguy cơ lộ key hoặc bị hãng khóa tài khoản!');
@@ -2720,7 +2720,7 @@ export class AiPoolManager {
     }
 
     // 2. If Gemini API Key present, run free metadata probe (/v1beta/models)
-    if (apiKey && /^AIza/i.test(apiKey)) {
+    if (apiKey && /^(AIza|AQ\.)/i.test(apiKey)) {
       try {
         const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`, {
           signal: AbortSignal.timeout(6000)

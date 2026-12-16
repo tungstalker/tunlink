@@ -51,7 +51,7 @@ const SECRET_CONTENT_PATTERNS = [
   { name: 'Private Key', re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
   { name: 'GitHub Token', re: /\b(ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|gho_[A-Za-z0-9]{30,}|ghu_[A-Za-z0-9]{30,}|ghs_[A-Za-z0-9]{30,})\b/ },
   { name: 'OpenAI / Anthropic Key', re: /\b(sk-(proj-|ant-)?[A-Za-z0-9_-]{28,})\b/ },
-  { name: 'Google API Key', re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+  { name: 'Google API Key', re: /\b(?:AIza[0-9A-Za-z_-]{35}|AQ\.[0-9A-Za-z_-]{30,128})\b/ },
   { name: 'AWS Access Key', re: /\bAKIA[0-9A-Z]{16}\b/ },
   { name: 'Cloudflare Tunnel Token', re: /\beyJhIjoi[A-Za-z0-9_-]{30,}\b/ },
   { name: 'TunLink sharedSecret', re: /"sharedSecret"\s*:\s*"[a-fA-F0-9]{32,}"/ },

@@ -35,6 +35,7 @@ test.after(() => {
 
 test('extractProviderKeysFromText extracts and deduplicates known provider API keys', () => {
   const fakeGoogle = 'AIza' + 'SyD4xExampleKey'.padEnd(39, '0');
+  const fakeGoogleAq = 'AQ.' + 'Ab8TestGoogleKey_'.padEnd(50, 'x');
   const fakeGroq = 'gsk_' + 'a'.repeat(44);
   const fakeCerebras = 'csk-' + 'b'.repeat(34);
   const fakeOpenRouter = 'sk-or-' + 'v1-' + '0123456789abcdef'.repeat(4);
@@ -42,7 +43,9 @@ test('extractProviderKeysFromText extracts and deduplicates known provider API k
   const fakeNvidia = 'nvapi-' + 'c'.repeat(44);
   const sampleText = [
     `Google Key: ${fakeGoogle}`,
+    `Google AQ Key: ${fakeGoogleAq}`,
     `Duplicate: ${fakeGoogle}`,
+    `Duplicate AQ: ${fakeGoogleAq}`,
     `Groq: ${fakeGroq}`,
     `Cerebras: ${fakeCerebras}`,
     `OpenRouter: ${fakeOpenRouter}`,
@@ -51,11 +54,12 @@ test('extractProviderKeysFromText extracts and deduplicates known provider API k
   ].join('\n');
 
   const keys = extractProviderKeysFromText(sampleText);
-  assert.equal(keys.length, 6);
+  assert.equal(keys.length, 7);
   assert.deepEqual(
     keys.map((k) => k.platform),
-    ['google', 'groq', 'cerebras', 'openrouter', 'huggingface', 'nvidia']
+    ['google', 'google', 'groq', 'cerebras', 'openrouter', 'huggingface', 'nvidia']
   );
+  assert.equal(keys[1].key, fakeGoogleAq);
 
   const mistralKeys = extractProviderKeysFromText('Your API key: AbCdEfGhIjKlMnOpQrStUvWxYz123456', 'mistral');
   assert.equal(mistralKeys.length, 1);
@@ -982,6 +986,29 @@ test('Google AI Studio 404 array-error unwrapping, fallback model healing, probe
       const storedErrProv = subOut.aiPool.apiProviders.find((p) => p.id === subOut.savedProviderIds[0]);
       assert.ok(storedErrProv);
       assert.match(storedErrProv.stats.lastError, /no longer available/i);
+    } finally {
+      googlePb.baseUrl = prevBase;
+    }
+
+    // 3b) New Google AI Studio AQ.* key auto-detects without platform selector and passes test
+    mode = 'fallback_works';
+    const fakeAqKey = 'AQ.' + 'Ab8TestKeyForAutoDetect-'.padEnd(50, '9');
+    googlePb.baseUrl = `http://127.0.0.1:${port}/v1beta/openai`;
+    try {
+      const aqOut = await mgr.handleProvisionAction({
+        action: 'submit-manual',
+        platform: '',
+        text: fakeAqKey,
+        accountEmail: 'aqtest@gmail.com'
+      });
+      assert.equal(aqOut.ok, true);
+      assert.equal(aqOut.imported, 1);
+      assert.deepEqual(aqOut.platforms, ['google']);
+      assert.equal(aqOut.testResults[0].healthy, true);
+      const savedAq = aqOut.aiPool.apiProviders.find((p) => p.id === aqOut.savedProviderIds[0]);
+      assert.ok(savedAq);
+      assert.equal(savedAq.provider, 'gemini');
+      assert.equal(savedAq.accountEmail, 'aqtest@gmail.com');
     } finally {
       googlePb.baseUrl = prevBase;
     }
