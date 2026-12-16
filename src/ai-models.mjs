@@ -731,6 +731,31 @@ function fmtPullBytes(bytes = 0) {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+// Danh sách onComplete cho mỗi model đang tải: nhiều người gọi có thể cùng chờ
+// 1 pull (vd: _pullModelAndWait gọi lần 2 trong khi pull cũ vẫn đang chạy).
+const pullListeners = new Map();
+
+function registerPullListener(name, onComplete) {
+  if (typeof onComplete !== 'function') return;
+  const list = pullListeners.get(name);
+  if (Array.isArray(list)) {
+    if (!list.includes(onComplete)) list.push(onComplete);
+  } else {
+    pullListeners.set(name, [onComplete]);
+  }
+}
+
+function flushPullListeners(name, state) {
+  const list = pullListeners.get(name);
+  pullListeners.delete(name);
+  if (!Array.isArray(list)) return;
+  for (const cb of list) {
+    try {
+      Promise.resolve(cb({ ...state })).catch(() => {});
+    } catch {}
+  }
+}
+
 export function startPullOllamaModel(ollamaUrl, modelName, { onComplete, connectTimeoutMs = 30000, stallTimeoutMs = 120000 } = {}) {
   const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const name = String(modelName || '').trim();
@@ -738,6 +763,9 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete, connect
 
   const existing = pullProgress.get(name);
   if (existing && existing.status !== 'success' && existing.status !== 'error' && existing.status !== 'cancelled') {
+    // Pull đang chạy: VẪN phải đăng ký onComplete của người gọi mới, nếu không
+    // _pullModelAndWait() sẽ chờ mãi mãi dù pull đã success (treo test).
+    registerPullListener(name, onComplete);
     return { ok: true, pull: existing, alreadyRunning: true };
   }
 
@@ -869,11 +897,8 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete, connect
       if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
       if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
       if (pullControllers.get(name) === ac) pullControllers.delete(name);
-      if (typeof onComplete === 'function') {
-        try {
-          Promise.resolve(onComplete({ ...state })).catch(() => {});
-        } catch {}
-      }
+      if (typeof onComplete === 'function') registerPullListener(name, onComplete);
+      flushPullListeners(name, state);
       const cleanupTimer = setTimeout(() => {
         if (pullProgress.get(name) === state) {
           pullProgress.delete(name);

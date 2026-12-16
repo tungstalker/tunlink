@@ -2990,16 +2990,30 @@ export class ModelLabManager {
     if (resolved.isSelf) {
       return new Promise((resolve, reject) => {
         let timer = null;
+        let settled = false;
+        const finish = (st) => {
+          if (settled) return;
+          settled = true;
+          if (timer) { clearInterval(timer); timer = null; }
+          if (st?.status === 'success') resolve({ ok: true, pull: st });
+          else reject(new Error(st?.error || `Tải online model "${targetModel}" thất bại`));
+        };
         const { pull } = startPullOllamaModel(cfg.ollamaUrl, targetModel, {
-          onComplete: (st) => {
-            if (timer) clearInterval(timer);
-            if (st?.status === 'success') resolve({ ok: true, pull: st });
-            else reject(new Error(st?.error || `Tải online model "${targetModel}" thất bại`));
-          }
+          onComplete: (st) => finish(st)
         });
+        // Pull có thể đã kết thúc ngay trước khi onComplete kịp đăng ký
+        // (gọi lần 2 khi pull cũ vừa xong) -> phải tự kiểm tra trạng thái,
+        // tuyệt đối KHÔNG dùng timeout ngắn: model 20GB thật mất nhiều phút.
+        if (pull && (pull.status === 'success' || pull.status === 'error' || pull.status === 'cancelled')) {
+          finish(pull);
+          return;
+        }
         timer = setInterval(() => {
           if (typeof onProgress === 'function') {
             onProgress({ percent: pull.percent || 0, status: pull.status || 'pulling' });
+          }
+          if (pull.status === 'success' || pull.status === 'error' || pull.status === 'cancelled') {
+            finish(pull);
           }
         }, 400);
         timer.unref?.();
