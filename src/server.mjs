@@ -320,7 +320,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.21';
+let APP_VERSION = '5.24.22';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1300,45 +1300,6 @@ async function syncNasConfigToPeers(onlyNodeId = '') {
           publicUrl: tunnel.getActivePublicUrl() || config.publicUrl || ''
         });
         const res = await peerFetch(resolved, '/api/peer-ai/nas/sync', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(10000)
-        });
-        if (res.ok) syncedNodes.push(peerNode.nodeName || peerNode.nodeId);
-        else failedNodes.push(peerNode.nodeName || peerNode.nodeId);
-      } catch {
-        failedNodes.push(peerNode.nodeName || peerNode.nodeId);
-      }
-    })
-  );
-  return { ok: true, syncedNodes, skippedNodes, failedNodes };
-}
-
-/**
- * Push encrypted shared API providers (FreeLLMAPI, Strata, provider keys) to online trusted peers.
- */
-async function syncProvidersToTrustedPeers({ providerId = '', onlyNodeId = '' } = {}) {
-  const nodes = await getLinkedNodes();
-  const syncedNodes = [];
-  const skippedNodes = [];
-  const failedNodes = [];
-
-  await Promise.all(
-    nodes.map(async (peerNode) => {
-      if (!peerNode?.nodeId || peerNode.nodeId === config.nodeId || peerNode.isSelf) return;
-      if (onlyNodeId && peerNode.nodeId !== onlyNodeId) return;
-      if (!peerNode.online || peerNode.deviceType === 'browser') return;
-      const peerCfg = config.trustedPeers?.[peerNode.nodeId];
-      if (!peerCfg?.token) {
-        skippedNodes.push(peerNode.nodeId);
-        return;
-      }
-      const resolved = { isSelf: false, node: peerNode, peer: peerCfg, baseUrl: getPeerBaseUrl(peerNode, peerCfg) };
-      try {
-        const payload = aiPool.exportSwarmProvidersSyncPayload(peerCfg.token, { providerId });
-        if (!payload.count) return;
-        const res = await peerFetch(resolved, '/api/peer-ai/providers/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),

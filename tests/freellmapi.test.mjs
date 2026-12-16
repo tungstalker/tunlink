@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -300,4 +301,19 @@ test('tab-aipool unifies Gmail pool, removes duplicate email inputs, and fixes m
   assert.match(extApiJs, /'aipool-freellmapi-card'/);
   assert.match(extApiJs, /'aipool-imagegen-card'/);
   assert.match(extApiJs, /'aipool-android-gemini-card'/);
+});
+
+test('ESM modules compile cleanly without duplicate top-level declarations', () => {
+  const script = [
+    "import fs from 'node:fs';",
+    "import vm from 'node:vm';",
+    "for (const f of ['src/server.mjs', 'src/ai-pool.mjs', 'src/freellmapi.mjs']) {",
+    "  new vm.SourceTextModule(fs.readFileSync(f, 'utf8'), { identifier: f });",
+    "}"
+  ].join('\n');
+  execFileSync(
+    process.execPath,
+    ['--experimental-vm-modules', '--input-type=module', '-e', script],
+    { cwd: ROOT_DIR, stdio: 'pipe' }
+  );
 });
