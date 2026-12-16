@@ -6,6 +6,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR } from './config.mjs';
 import { runLinuxAdminCommand } from './machine-credentials.mjs';
+import { getEnhancedEnv } from './ai-models.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -223,6 +224,7 @@ async function runCmd(cmd, args, { cwd, timeoutMs = 180000 } = {}) {
       cwd,
       timeout: timeoutMs,
       maxBuffer: 8 * 1024 * 1024,
+      env: getEnhancedEnv(),
       windowsHide: true
     });
     return { ok: true, stdout: String(stdout || ''), stderr: String(stderr || ''), code: 0 };
@@ -409,7 +411,7 @@ export class FreeLlmApiManager {
       cwd: dir,
       detached: true,
       stdio: ['ignore', outFd, outFd],
-      env: { ...process.env, PORT: String(port), HOST: '0.0.0.0' },
+      env: { ...getEnhancedEnv(), PORT: String(port), HOST: '0.0.0.0' },
       windowsHide: true
     });
     child.unref();
@@ -417,6 +419,19 @@ export class FreeLlmApiManager {
     if (child.pid) {
       fs.writeFileSync(path.join(this.dataDir, 'freellmapi.pid'), String(child.pid), 'utf8');
     }
+  }
+
+  async _runDockerCompose(args, { cwd, sudoPassword = '', timeoutMs = 180000 } = {}) {
+    let r = await runCmd('docker', ['compose', ...args], { cwd, timeoutMs });
+    if (!r.ok && /unknown shorthand flag|is not a docker command|compose.*not found|ENOENT/i.test(`${r.stderr} ${r.code}`)) {
+      r = await runCmd('docker-compose', args, { cwd, timeoutMs });
+    }
+    if (!r.ok && process.platform === 'linux' && /permission denied|got permission denied/i.test(r.stderr)) {
+      const cmdStr = args.map((a) => (/[^a-zA-Z0-9._:/-]/.test(a) ? JSON.stringify(a) : a)).join(' ');
+      const adm = await runLinuxAdminCommand(`cd "${cwd}" && (docker compose ${cmdStr} || docker-compose ${cmdStr})`, sudoPassword, timeoutMs);
+      r = { ok: adm.ok, stderr: adm.error || adm.stderr || '', stdout: adm.stdout || '', code: adm.ok ? 0 : 1 };
+    }
+    return r;
   }
 
   async startInstall({ mode = 'auto', port = FREELMAPI_DEFAULT_PORT, hostBind = '0.0.0.0', sudoPassword = '' } = {}) {
@@ -449,12 +464,16 @@ export class FreeLlmApiManager {
         this.installJob.step = 'Đang tải mã nguồn FreeLLMAPI từ GitHub...';
         if (fs.existsSync(path.join(dir, '.git'))) {
           this._logInstall(`Cập nhật repo tại ${dir}...`);
-          await runCmd('git', ['pull', '--ff-only'], { cwd: dir, timeoutMs: 120000 });
+          const pullRes = await runCmd('git', ['pull', '--ff-only'], { cwd: dir, timeoutMs: 120000 });
+          if (!pullRes.ok) {
+            this._logInstall(`git pull bỏ qua (${(pullRes.stderr || pullRes.stdout || '').trim().slice(0, 120)}), giữ nguyên mã nguồn hiện có.`);
+          }
         } else {
           if (fs.existsSync(dir) && fs.readdirSync(dir).length > 0 && !this._isInstalled()) {
             throw new Error(`Thư mục ${dir} đã tồn tại nhưng không phải repo FreeLLMAPI.`);
           }
           if (!fs.existsSync(dir)) {
+            fs.mkdirSync(path.dirname(dir), { recursive: true });
             this._logInstall(`Clone ${FREELMAPI_REPO_URL} -> ${dir}...`);
             const cloneRes = await runCmd('git', ['clone', '--depth', '1', FREELMAPI_REPO_URL, dir], { timeoutMs: 180000 });
             if (!cloneRes.ok) throw new Error(`git clone thất bại: ${cloneRes.stderr || cloneRes.stdout}`);
@@ -465,34 +484,47 @@ export class FreeLlmApiManager {
         this._ensureEnvFile(dir, cleanPort, hostBind);
         this._logInstall('Đã kiểm tra/tạo .env với ENCRYPTION_KEY an toàn.');
 
-        if (chosenMode === 'docker') {
-          this.installJob.step = 'Đang kéo image & khởi chạy Docker container...';
-          let upRes = await runCmd('docker', ['compose', 'up', '-d'], { cwd: dir, timeoutMs: 300000 });
-          if (!upRes.ok && process.platform === 'linux' && /permission denied/i.test(upRes.stderr)) {
-            this._logInstall('Thử docker compose qua sudo...');
-            const adm = await runLinuxAdminCommand(`cd "${dir}" && docker compose up -d`, sudoPassword, 300000);
-            upRes = { ok: adm.ok, stderr: adm.error || adm.stderr || '', stdout: adm.stdout || '' };
-          }
-          if (!upRes.ok) throw new Error(`docker compose up thất bại: ${upRes.stderr || upRes.stdout}`);
-        } else {
+        const installNodeMode = async () => {
+          const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
           this.installJob.step = 'Đang cài npm dependencies (có thể mất 1-3 phút)...';
           this._logInstall('Chạy npm install...');
-          const instRes = await runCmd(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install'], { cwd: dir, timeoutMs: 300000 });
+          const instRes = await runCmd(npmBin, ['install'], { cwd: dir, timeoutMs: 300000 });
           if (!instRes.ok) throw new Error(`npm install thất bại: ${instRes.stderr.slice(-400)}`);
 
           this.installJob.step = 'Đang build server & dashboard...';
           this._logInstall('Chạy npm run build...');
-          const buildRes = await runCmd(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'build'], { cwd: dir, timeoutMs: 300000 });
+          const buildRes = await runCmd(npmBin, ['run', 'build'], { cwd: dir, timeoutMs: 300000 });
           if (!buildRes.ok) throw new Error(`npm run build thất bại: ${buildRes.stderr.slice(-400)}`);
 
           this.installJob.step = 'Đang khởi động server FreeLLMAPI...';
           await this._spawnNodeServer(dir, cleanPort);
+        };
+
+        if (chosenMode === 'docker') {
+          this.installJob.step = 'Đang kéo image & khởi chạy Docker container...';
+          let upRes = await this._runDockerCompose(['up', '-d'], { cwd: dir, sudoPassword, timeoutMs: 300000 });
+          if (!upRes.ok) {
+            this._logInstall('Kéo image sẵn thất bại — thử build Docker image tại máy...');
+            upRes = await this._runDockerCompose(['up', '-d', '--build'], { cwd: dir, sudoPassword, timeoutMs: 300000 });
+          }
+          if (!upRes.ok) {
+            if (mode === 'auto') {
+              this._logInstall(`Docker Compose lỗi (${(upRes.stderr || upRes.stdout || '').trim().slice(0, 120)}) — tự chuyển sang Node.js bản địa...`);
+              this.vault.mode = 'node';
+              this._saveVault();
+              await installNodeMode();
+            } else {
+              throw new Error(`docker compose up thất bại: ${upRes.stderr || upRes.stdout}`);
+            }
+          }
+        } else {
+          await installNodeMode();
         }
 
         this.installJob.step = 'Đang chờ FreeLLMAPI phản hồi cổng :' + cleanPort + '...';
-        const ready = await this._waitUntilReady(45000);
+        const ready = await this._waitUntilReady(90000);
         if (!ready) {
-          throw new Error(`FreeLLMAPI chưa phản hồi tại ${this._baseUrl()} sau 45 giây.`);
+          throw new Error(`FreeLLMAPI chưa phản hồi tại ${this._baseUrl()} sau 90 giây.`);
         }
 
         this._logInstall('FreeLLMAPI đã chạy thành công!');
@@ -688,10 +720,7 @@ export class FreeLlmApiManager {
     const useDocker = this.vault.mode === 'docker' || (fs.existsSync(path.join(dir, 'docker-compose.yml')) && await this._hasDocker());
     if (act === 'stop') {
       if (useDocker) {
-        let r = await runCmd('docker', ['compose', 'stop'], { cwd: dir, timeoutMs: 45000 });
-        if (!r.ok && process.platform === 'linux' && /permission denied/i.test(r.stderr)) {
-          await runLinuxAdminCommand(`cd "${dir}" && docker compose stop`, sudoPassword, 45000);
-        }
+        await this._runDockerCompose(['stop'], { cwd: dir, sudoPassword, timeoutMs: 45000 });
       } else {
         const pidFile = path.join(this.dataDir, 'freellmapi.pid');
         if (fs.existsSync(pidFile)) {
@@ -710,12 +739,9 @@ export class FreeLlmApiManager {
         await this.controlService({ action: 'stop', sudoPassword });
       }
       if (useDocker) {
-        let r = await runCmd('docker', ['compose', 'up', '-d'], { cwd: dir, timeoutMs: 120000 });
-        if (!r.ok && process.platform === 'linux' && /permission denied/i.test(r.stderr)) {
-          const adm = await runLinuxAdminCommand(`cd "${dir}" && docker compose up -d`, sudoPassword, 120000);
-          if (!adm.ok) throw new Error(adm.error || 'docker compose up thất bại');
-        } else if (!r.ok) {
-          throw new Error(r.stderr || 'docker compose up thất bại');
+        const r = await this._runDockerCompose(['up', '-d'], { cwd: dir, sudoPassword, timeoutMs: 120000 });
+        if (!r.ok) {
+          throw new Error(r.stderr || r.stdout || 'docker compose up thất bại');
         }
       } else {
         await this._spawnNodeServer(dir, port);

@@ -320,7 +320,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.24';
+let APP_VERSION = '5.24.25';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -10150,7 +10150,8 @@ async function handleRequest(req, res) {
 
           if (req.method === 'GET' && sub === 'status') {
             if (url.searchParams.get('all') === '1') {
-              const desktopNodes = getLinkedNodes().filter((n) => n.online && isDesktopNode(n));
+              const allNodes = await getLinkedNodes();
+              const desktopNodes = allNodes.filter((n) => n.online && isDesktopNode(n));
               const results = await Promise.all(
                 desktopNodes.map((n) =>
                   dispatchToNode(n.nodeId, 'status', 'GET', {}).catch((e) => ({
@@ -10186,7 +10187,8 @@ async function handleRequest(req, res) {
               }
             }
             if (targetId === 'all' && (sub === 'install' || sub === 'control')) {
-              const desktopNodes = getLinkedNodes().filter((n) => n.online && isDesktopNode(n));
+              const allNodes = await getLinkedNodes();
+              const desktopNodes = allNodes.filter((n) => n.online && isDesktopNode(n));
               const results = await Promise.all(
                 desktopNodes.map((n) =>
                   dispatchToNode(n.nodeId, sub, 'POST', body0).catch((e) => ({

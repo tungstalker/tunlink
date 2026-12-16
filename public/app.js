@@ -24519,7 +24519,7 @@ function renderFreeLlmApiJob(d) {
       : '';
     parts.push(`
       <div class="ap-flm-job-head">
-        <span><strong>🤖 Auto Gmail (${escapeHtml(prov.email || '')}):</strong> ${escapeHtml(prov.step || '')}</span>
+        <span><strong>🤖 Auto Email (${escapeHtml(prov.email || '')}):</strong> ${escapeHtml(prov.step || '')}</span>
         <span class="pill ${pBadge}">${escapeHtml(provStatusLabel)}</span>
       </div>
       <div class="ap-flm-prov-chips">${chips}</div>
@@ -24577,14 +24577,21 @@ async function loadFreeLlmApiStatus() {
     }
 
     renderFreeLlmApiJob(d);
+    const nodeNodes = Array.isArray(d.nodes) ? d.nodes : [];
+    const anyNodeBusy = nodeNodes.some((n) =>
+      n?.installJob?.status === 'running' ||
+      n?.provisionJob?.status === 'running' ||
+      n?.provisionJob?.status === 'waiting-user'
+    );
     const shouldPoll = Boolean(
+      anyNodeBusy ||
       d.installJob?.status === 'running' ||
       d.provisionJob?.status === 'running' ||
       d.provisionJob?.status === 'waiting-user'
     );
     scheduleFreeLlmApiPoll(shouldPoll);
   } catch (err) {
-    if (pill) { pill.className = 'pill pill-err'; pill.textContent = 'Lỗi kiểm tra'; }
+    if (pill) { pill.className = 'pill pill-err'; pill.textContent = 'Lỗi kiểm tra'; pill.title = err?.message || ''; }
     scheduleFreeLlmApiPoll(false);
   }
 }
@@ -24592,29 +24599,59 @@ window.loadFreeLlmApiStatus = loadFreeLlmApiStatus;
 
 async function installFreeLlmApi() {
   const targetNodeId = document.getElementById('ap-flm-node')?.value || meshData?.selfNodeId || '';
-  const res = await fetch('/api/mesh/freellmapi/install', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId, mode: 'auto' })
-  });
-  const d = await res.json().catch(() => ({}));
-  if (!res.ok) return showToast(`❌ ${d.error || 'Không khởi chạy được cài đặt FreeLLMAPI'}`);
-  showToast(targetNodeId === 'all' ? '⚡ Đang cài FreeLLMAPI trên tất cả máy Online...' : '⚡ Đang cài FreeLLMAPI...');
-  loadFreeLlmApiStatus();
+  const btn = document.getElementById('btn-ap-flm-install');
+  const prevText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang gửi lệnh cài...';
+  }
+  try {
+    const res = await fetch('/api/mesh/freellmapi/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, mode: 'auto' })
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d.ok === false) {
+      return showToast(`❌ ${d.error || `Không khởi chạy được cài đặt FreeLLMAPI (HTTP ${res.status})`}`);
+    }
+    if (d.all && Array.isArray(d.results)) {
+      const failed = d.results.filter((r) => r && r.ok === false);
+      if (failed.length > 0) {
+        showToast(`⚠️ Đã gửi lệnh cài nhưng ${failed.length} máy báo lỗi: ${failed[0].nodeName || failed[0].nodeId} (${failed[0].error || 'Lỗi'})`);
+      } else {
+        showToast(`⚡ Đang cài FreeLLMAPI trên ${d.results.length} máy Online...`);
+      }
+    } else {
+      showToast('⚡ Đang cài FreeLLMAPI... Vui lòng theo dõi tiến trình bên dưới.');
+    }
+    await loadFreeLlmApiStatus();
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi cài FreeLLMAPI: ${err?.message || err}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      if (btn.textContent === '⏳ Đang gửi lệnh cài...') btn.textContent = prevText || '⚡ Cài FreeLLMAPI';
+    }
+  }
 }
 
 async function controlFreeLlmApi(action) {
   const targetNodeId = document.getElementById('ap-flm-node')?.value || meshData?.selfNodeId || '';
-  const res = await fetch('/api/mesh/freellmapi/control', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId, action })
-  });
-  const d = await res.json().catch(() => ({}));
-  if (!res.ok) return showToast(`❌ ${d.error || 'Thao tác FreeLLMAPI thất bại'}`);
-  showToast(action === 'sync-keys' ? `🔁 Đã đồng bộ ${d.syncedCount || 0} key & Unified Key vào Kho API!` : `✅ Đã thực hiện lệnh ${action} FreeLLMAPI.`);
-  if (typeof fetchMeshOverview === 'function') await fetchMeshOverview();
-  await loadFreeLlmApiStatus();
+  try {
+    const res = await fetch('/api/mesh/freellmapi/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, action })
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d.ok === false) return showToast(`❌ ${d.error || 'Thao tác FreeLLMAPI thất bại'}`);
+    showToast(action === 'sync-keys' ? `🔁 Đã đồng bộ ${d.syncedCount || 0} key & Unified Key vào Kho API!` : `✅ Đã thực hiện lệnh ${action} FreeLLMAPI.`);
+    await fetchMesh();
+    await loadFreeLlmApiStatus();
+  } catch (err) {
+    showToast(`❌ Lỗi điều khiển FreeLLMAPI: ${err?.message || err}`);
+  }
 }
 
 async function startFreeLlmApiProvision() {
@@ -24625,44 +24662,52 @@ async function startFreeLlmApiProvision() {
 
   const accounts = meshData?.aiPool?.cliAccounts || [];
   if (!accountId && accounts.length === 0) {
-    showToast('⚠️ Chưa có tài khoản Gmail nào. Hãy thêm 1 Gmail dùng chung trong mục "Gmail, CLI & OTP" trước!');
+    showToast('⚠️ Chưa có tài khoản Email nào. Hãy thêm 1 Email trong mục "Email, CLI & OTP" trước!');
     if (window.TunLinkExtApi && typeof window.TunLinkExtApi.setSubview === 'function') {
       window.TunLinkExtApi.setSubview('accounts');
     }
     return;
   }
 
-  const res = await fetch('/api/mesh/freellmapi/provision', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      targetNodeId,
-      accountId,
-      providers,
-      autoInstall: true
-    })
-  });
-  const d = await res.json().catch(() => ({}));
-  if (!res.ok) return showToast(`❌ ${d.error || 'Không khởi chạy được 1-Click FreeLLMAPI'}`);
-  showToast('🚀 Đang dùng Gmail của máy để tự động cài/kết nối FreeLLMAPI & điền Token...');
-  loadFreeLlmApiStatus();
+  try {
+    const res = await fetch('/api/mesh/freellmapi/provision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetNodeId,
+        accountId,
+        providers,
+        autoInstall: true
+      })
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d.ok === false) return showToast(`❌ ${d.error || 'Không khởi chạy được 1-Click FreeLLMAPI'}`);
+    showToast('🚀 Đang dùng Email của máy để tự động cài/kết nối FreeLLMAPI & điền Token...');
+    await loadFreeLlmApiStatus();
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối 1-Click FreeLLMAPI: ${err?.message || err}`);
+  }
 }
 
 window.sendFreeLlmApiProvisionAction = async function (action) {
   const nodeVal = document.getElementById('ap-flm-node')?.value || '';
   const targetNodeId = (nodeVal && nodeVal !== 'all') ? nodeVal : (meshData?.selfNodeId || '');
-  const res = await fetch('/api/mesh/freellmapi/provision/action', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId, action })
-  });
-  const d = await res.json().catch(() => ({}));
-  if (!res.ok) return showToast(`❌ ${d.error || 'Thao tác thất bại'}`);
-  if (action === 'harvest-current') {
-    showToast(d.imported > 0 ? `✅ Đã quét & lưu ${d.imported} API key mới!` : 'ℹ️ Chưa thấy chuỗi API key mới trên trang.');
-    if (d.imported > 0 && typeof fetchMeshOverview === 'function') await fetchMeshOverview();
+  try {
+    const res = await fetch('/api/mesh/freellmapi/provision/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, action })
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d.ok === false) return showToast(`❌ ${d.error || 'Thao tác thất bại'}`);
+    if (action === 'harvest-current') {
+      showToast(d.imported > 0 ? `✅ Đã quét & lưu ${d.imported} API key mới!` : 'ℹ️ Chưa thấy chuỗi API key mới trên trang.');
+      if (d.imported > 0) await fetchMesh();
+    }
+    await loadFreeLlmApiStatus();
+  } catch (err) {
+    showToast(`❌ Lỗi thao tác FreeLLMAPI: ${err?.message || err}`);
   }
-  loadFreeLlmApiStatus();
 };
 
 document.getElementById('btn-ap-flm-refresh')?.addEventListener('click', loadFreeLlmApiStatus);

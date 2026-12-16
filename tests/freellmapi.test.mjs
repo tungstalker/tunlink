@@ -417,4 +417,8 @@ test('Email Pool mode switcher toggles Independent (keeps pinned Email even in c
   assert.match(html, /data-ap-email-mode="independent"/);
   assert.match(appJs, /async function applyEmailMode/);
   assert.match(appJs, /ap-acc-node-assign/);
+
+  const serverMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+  assert.doesNotMatch(serverMjs, /getLinkedNodes\(\)\.filter\(/, 'getLinkedNodes() is async and must always be awaited before .filter()');
+  assert.doesNotMatch(appJs, /fetchMeshOverview\(/, 'app.js should call fetchMesh(), not undefined fetchMeshOverview()');
 });
