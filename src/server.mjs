@@ -186,7 +186,10 @@ import {
   setLocalEngineAutostart,
   updateLinuxStrataServiceUnit,
   applyOllamaRuntimeEnvToSystem,
-  getEffectiveOllamaRuntimeSettings
+  getEffectiveOllamaRuntimeSettings,
+  classifyOllamaLoadFailure,
+  noteModelLoadFailure,
+  clearModelLoadFailure
 } from './ai-models.mjs';
 import { ModelLabManager, runLocalBenchmark, classifyModelLoadFailure } from './model-lab.mjs';
 import {
@@ -1526,17 +1529,45 @@ function clearRecentActivityForNode(nodeId) {
   }
 }
 
+// Chuẩn hoá lỗi khi đổi/nạp model thành lỗi có cấu trúc (statusCode + code + message
+// hành động được) để endpoint trả 4xx thay vì 500 trần, đồng thời ghi nhận model hỏng
+// vào cache để lần sau không cố nạp lại (VD: GGUF thiếu split -> illegal split file idx).
+function normalizeAiSwitchError(err, model) {
+  const raw = String((err && err.message) || err || '');
+  const info = classifyOllamaLoadFailure(raw, { model });
+  if (info) {
+    noteModelLoadFailure(model, info);
+    const wrapped = new Error(info.hint || raw);
+    wrapped.code = info.code;
+    wrapped.statusCode = info.statusCode || 422;
+    wrapped.modelLoadFailure = info;
+    wrapped.model = String(model || '');
+    return wrapped;
+  }
+  if (err && typeof err === 'object' && Number(err.statusCode)) return err;
+  const wrapped = new Error(raw || 'Đổi model thất bại.');
+  wrapped.statusCode = 500;
+  return wrapped;
+}
+
 const switchNodeModelShared = async ({ targetNodeId, model, persistDefault = true }) => {
   const resolved = findLinkedTarget(targetNodeId || config.nodeId, null);
   if (!resolved) throw new Error('Không tìm thấy máy để đổi model.');
   if (resolved.isSelf) {
-    const out = await switchOllamaModel(config.ollamaUrl, {
-      model,
-      preload: true,
-      unloadOthers: true,
-      numCtx: Number(config.ollamaNumCtx) || 0,
-      keepAlive: config.localAiConfig?.ollama?.keepAlive || ''
-    });
+    let out;
+    try {
+      out = await switchOllamaModel(config.ollamaUrl, {
+        model,
+        preload: true,
+        unloadOthers: true,
+        numCtx: Number(config.ollamaNumCtx) || 0,
+        keepAlive: config.localAiConfig?.ollama?.keepAlive || ''
+      });
+    } catch (err) {
+      // Model hỏng/hết VRAM: ném lỗi 4xx có message hướng dẫn, không để văng 500.
+      throw normalizeAiSwitchError(err, model);
+    }
+    clearModelLoadFailure(model);
     config.activeModel = model;
     if (persistDefault !== false) {
       config.defaultModel = model;
@@ -8469,13 +8500,26 @@ async function handleRequestInner(req, res) {
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
         if (resolved.isSelf) {
-          const out = await switchOllamaModel(config.ollamaUrl, {
-            model: body.model,
-            preload: body.preload !== false,
-            unloadOthers: body.unloadOthers !== false,
-            numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0,
-            keepAlive: body.keepAlive ?? config.localAiConfig?.ollama?.keepAlive ?? ''
-          });
+          let out;
+          try {
+            out = await switchOllamaModel(config.ollamaUrl, {
+              model: body.model,
+              preload: body.preload !== false,
+              unloadOthers: body.unloadOthers !== false,
+              numCtx: Number(body.numCtx ?? config.ollamaNumCtx) || 0,
+              keepAlive: body.keepAlive ?? config.localAiConfig?.ollama?.keepAlive ?? ''
+            });
+          } catch (err) {
+            const normalized = normalizeAiSwitchError(err, body.model);
+            const status = Number(normalized.statusCode) || 500;
+            return sendJson(res, status, {
+              ok: false,
+              error: normalized.message,
+              code: normalized.code || 'MODEL_SWITCH_FAILED',
+              model: String(body.model || '')
+            });
+          }
+          clearModelLoadFailure(body.model);
           config.activeModel = body.model;
           config.defaultModel = body.model;
           if (body.syncLeadAi || config.leadAi?.nodeId === config.nodeId) {
@@ -8483,7 +8527,7 @@ async function handleRequestInner(req, res) {
           }
           saveConfig(config);
           invalidateSystemProfileCache();
-          activityMatrix.clearNodeRecentActivity(config.nodeId);
+          clearRecentActivityForNode(config.nodeId);
           desktopTunnelClient.pushProfilesNow().catch(() => {});
           return sendJson(res, 200, { ...out, nodeId: config.nodeId, leadAi: config.leadAi });
         }
