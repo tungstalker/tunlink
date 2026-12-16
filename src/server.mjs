@@ -3501,7 +3501,9 @@ async function readJsonBody(req, maxBytes = 10 * 1024 * 1024) {
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
-  return raw ? JSON.parse(raw) : {};
+  // FIX(iss-d70722dc): chuẩn hoá body cho các endpoint /api/ai-control/* để handler
+  // không còn đọc 'nodeId' của undefined (gây 500 ở POST /api/ai-control/emergency-stop).
+  return normalizeAiControlTargetBody(req, raw ? JSON.parse(raw) : {});
 }
 
 async function readStreamLimited(readable, maxBytes = 11 * 1024 * 1024) {
@@ -3525,13 +3527,55 @@ async function readBodyBufOrPreRead(req, preReadBuf, maxBytes = 11 * 1024 * 1024
   return readStreamLimited(req, maxBytes);
 }
 
+// FIX(iss-d70722dc): POST /api/ai-control/emergency-stop từng trả 500 với lỗi
+// 'Cannot read properties of undefined (reading nodeId)' khi payload thiếu hoặc sai cấu trúc
+// (body rỗng, {}, { target: null }, hoặc body không phải object). Các handler AI-control
+// thường truy cập thẳng body.target.nodeId / body.node.nodeId mà không kiểm tra tồn tại.
+// Helper này chuẩn hoá body thành object an toàn và luôn đảm bảo có targetNodeId hợp lệ
+// (fallback là nodeId của chính node) trước khi chuyển cho handler.
+function normalizeAiControlTargetBody(req, parsed) {
+  const obj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  let urlPath = String(req && req.url ? req.url : '/');
+  const qIdx = urlPath.indexOf('?');
+  if (qIdx >= 0) urlPath = urlPath.slice(0, qIdx);
+  if (urlPath.indexOf('/api/ai-control/') < 0) return obj;
+  const pickId = (value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
+    return String(value.nodeId || value.id || '').trim();
+  };
+  const candidates = [obj.targetNodeId, obj.nodeId, pickId(obj.target), pickId(obj.node), pickId(obj.peer)];
+  let targetNodeId = '';
+  for (const cand of candidates) {
+    const text = String(cand === null || cand === undefined ? '' : cand).trim();
+    if (text && text !== 'undefined' && text !== 'null') {
+      targetNodeId = text;
+      break;
+    }
+  }
+  if (!targetNodeId) {
+    try {
+      targetNodeId = String((config && config.nodeId) || '').trim();
+    } catch (err) {
+      targetNodeId = '';
+    }
+  }
+  obj.targetNodeId = targetNodeId;
+  if (!obj.nodeId) obj.nodeId = targetNodeId;
+  if (!obj.target || typeof obj.target !== 'object') obj.target = { nodeId: targetNodeId };
+  if (!obj.node || typeof obj.node !== 'object') obj.node = { nodeId: targetNodeId };
+  return obj;
+}
+
 async function readJsonOrPreRead(req, preReadBuf, maxBytes = 10 * 1024 * 1024) {
+  let parsed;
   if (Buffer.isBuffer(preReadBuf)) {
     if (preReadBuf.length > maxBytes) throw new Error('Payload too large');
     const raw = preReadBuf.toString('utf8').trim();
-    return raw ? JSON.parse(raw) : {};
+    parsed = raw ? JSON.parse(raw) : {};
+  } else {
+    parsed = await readJsonBody(req, maxBytes);
   }
-  return readJsonBody(req, maxBytes);
+  return normalizeAiControlTargetBody(req, parsed);
 }
 
 async function safeParseJsonResponse(res) {

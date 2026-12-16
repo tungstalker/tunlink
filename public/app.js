@@ -6930,11 +6930,19 @@ window.unloadNodeModel = async function (nodeId) {
 };
 
 window.emergencyStopAndCleanNode = async function (nodeId, nodeName = '') {
+  // FIX(iss-d70722dc): không gửi request khi không xác định được máy đích.
+  // Trước đây nodeId undefined làm body thành {} khiến server trả 500
+  // 'Cannot read properties of undefined (reading nodeId)'.
+  const targetNodeId = String(nodeId || '').trim();
+  if (!targetNodeId) {
+    showToast('❌ Không xác định được máy cần dừng khẩn cấp (thiếu nodeId).');
+    return;
+  }
   try {
-    const res = await nodeControlFetch(nodeId, '/api/ai-control/emergency-stop', {
+    const res = await nodeControlFetch(targetNodeId, '/api/ai-control/emergency-stop', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId: nodeId })
+      body: JSON.stringify({ targetNodeId, nodeId: targetNodeId, target: { nodeId: targetNodeId } })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -6942,7 +6950,7 @@ window.emergencyStopAndCleanNode = async function (nodeId, nodeName = '') {
       return;
     }
     const stoppedCount = (data.stoppedJobs?.length || 0) + (data.endedFlows?.length || 0);
-    const label = nodeName || data.nodeName || nodeId;
+    const label = nodeName || data.nodeName || targetNodeId;
     showToast(data.message || `🛑 Đã dừng ${stoppedCount} tác vụ & dọn RAM/VRAM trên ${label}!`);
     lastAiFleetFp = '';
     lastHomeGridFp = '';
