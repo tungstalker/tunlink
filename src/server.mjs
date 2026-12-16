@@ -316,7 +316,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.16';
+let APP_VERSION = '5.24.17';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -19435,7 +19435,8 @@ async function handleRequest(req, res) {
           verifyCommand: body.verifyCommand || '',
           maxRepairRounds: body.maxRepairRounds ?? 2,
           images: Array.isArray(body.images) ? body.images : [],
-          imageParts: Array.isArray(body.imageParts) ? body.imageParts : []
+          imageParts: Array.isArray(body.imageParts) ? body.imageParts : [],
+          deferLocalFallback: Boolean(body.deferLocalFallback)
         });
         return sendJson(res, 200, result);
       }

@@ -22,7 +22,7 @@ import {
   annotateLeadWithCapabilities,
   isCapabilityRoutingEnabled
 } from './capability-routing.mjs';
-import { getSharedCircuitBreakers, nodeEngineKey } from './circuit-breaker.mjs';
+import { getSharedCircuitBreakers, nodeEngineKey, cliAccountKey } from './circuit-breaker.mjs';
 export { isLocalAiFailureOrInadequate };
 
 const execFileAsync = promisify(execFile);
@@ -765,13 +765,17 @@ function selectSmartComputeStrategyCore({
     ? aiPool.buildCliQuotaGraph({ nodes: roster })
     : null;
   const quotaById = new Map((quotaGraph?.items || []).map((it) => [it.id, it]));
-  const isHealthyCli = (cliId) => {
+  const isHealthyCli = (cliId, nodeId = '') => {
     const q = quotaById.get(cliId);
-    if (!q) return true;
-    return q.status !== 'exhausted' && q.remainingPct > 5;
+    if (q && (q.status === 'exhausted' || q.remainingPct <= 5)) return false;
+    if (nodeId && breakers.state(nodeEngineKey(nodeId, cliId)).state === 'open') return false;
+    if (aiPool?.breakers?.state?.(cliAccountKey(cliId, ''))?.state === 'open') return false;
+    return true;
   };
   const pickBestCliForNode = (node) => {
-    const healthy = (node?.clis || []).filter((c) => isHealthyCli(c));
+    if (!node) return '';
+    if (breakers.state(nodeEngineKey(node.nodeId, 'auto-rotate')).state === 'open') return '';
+    const healthy = (node?.clis || []).filter((c) => isHealthyCli(c, node.nodeId));
     if (healthy.length === 0) return '';
     healthy.sort((a, b) => (quotaById.get(b)?.remainingPct ?? 100) - (quotaById.get(a)?.remainingPct ?? 100));
     return healthy[0];
@@ -779,7 +783,6 @@ function selectSmartComputeStrategyCore({
   const healthyCliNodes = cliNodes
     .map((n) => ({ node: n, bestCli: pickBestCliForNode(n) }))
     .filter((x) => Boolean(x.bestCli))
-    .filter((x) => breakers.state(nodeEngineKey(x.node.nodeId, x.bestCli)).state !== 'open')
     .sort((a, b) => (quotaById.get(b.bestCli)?.remainingPct ?? 100) - (quotaById.get(a.bestCli)?.remainingPct ?? 100));
 
   const bestLocal = ollamaNodes[0] || null;
@@ -842,7 +845,28 @@ function selectSmartComputeStrategyCore({
         (effEngine === 'basalt' && !matched.basaltAvailable) ||
         (effEngine === 'magnitude' && !matched.magnitudeAvailable) ||
         (effEngine === 'local-ai' && !matched.ollamaAvailable);
-      if (pinnedLocalDead && !intent.wantsLocalPrivacy) {
+      const isPinnedCli = ['auto-rotate', 'gemini', 'claude', 'codex', 'agy', 'opencode', 'openclaw', 'hermes'].includes(effEngine);
+      const altLocalCli = pickBestCliForNode(matched);
+      const pinnedCliDead = isPinnedCli && (
+        effEngine === 'auto-rotate'
+          ? !altLocalCli
+          : !isHealthyCli(effEngine, matched.nodeId)
+      );
+      if (pinnedCliDead) {
+        if (altLocalCli) {
+          effEngine = 'auto-rotate';
+          effModel = altLocalCli;
+        } else if (healthyCliNodes.length > 0) {
+          effEngine = 'auto-rotate';
+          effModel = healthyCliNodes[0].bestCli;
+        } else if (bestLocal) {
+          effEngine = 'local-ai';
+          effModel = bestLocal.activeModel || bestLocal.models?.[0] || '';
+        } else if (onlineApis.length > 0 && selfNode && !intent.wantsLocalPrivacy) {
+          effEngine = 'external-api';
+          effModel = onlineApis[0].model || onlineApis[0].name;
+        }
+      } else if (pinnedLocalDead && !intent.wantsLocalPrivacy) {
         if (matched.ollamaAvailable && effEngine !== 'local-ai') {
           effEngine = 'local-ai';
           effModel = matched.activeModel || matched.models?.[0] || '';
@@ -872,14 +896,24 @@ function selectSmartComputeStrategyCore({
         heaviness,
         escalationChain,
         leadAi: {
-          nodeId: (effEngine === 'auto-rotate' && healthyCliNodes[0]) ? healthyCliNodes[0].node.nodeId : matched.nodeId,
-          nodeName: (effEngine === 'auto-rotate' && healthyCliNodes[0]) ? healthyCliNodes[0].node.nodeName : matched.nodeName,
+          nodeId: pinnedCliDead && effEngine === 'local-ai' && bestLocal
+            ? bestLocal.nodeId
+            : (pinnedCliDead && !altLocalCli && effEngine === 'auto-rotate' && healthyCliNodes[0]
+                ? healthyCliNodes[0].node.nodeId
+                : ((!pinnedCliDead && effEngine === 'auto-rotate' && healthyCliNodes[0]) ? healthyCliNodes[0].node.nodeId : matched.nodeId)),
+          nodeName: pinnedCliDead && effEngine === 'local-ai' && bestLocal
+            ? bestLocal.nodeName
+            : (pinnedCliDead && !altLocalCli && effEngine === 'auto-rotate' && healthyCliNodes[0]
+                ? healthyCliNodes[0].node.nodeName
+                : ((!pinnedCliDead && effEngine === 'auto-rotate' && healthyCliNodes[0]) ? healthyCliNodes[0].node.nodeName : matched.nodeName)),
           engine: effEngine,
           model: effModel
         },
-        reason: pinnedLocalDead
-          ? `Kênh ${preferredLead.engine} trên ${matched.nodeName} đang tắt → tự chuyển sang ${effEngine}`
-          : `Dùng AI điều phối đã chọn (${matched.nodeName} • ${effEngine})`,
+        reason: pinnedCliDead
+          ? `CLI ${preferredLead.engine} trên ${matched.nodeName} đang hết quota/cooldown → tự chuyển sang ${effEngine}`
+          : (pinnedLocalDead
+              ? `Kênh ${preferredLead.engine} trên ${matched.nodeName} đang tắt → tự chuyển sang ${effEngine}`
+              : `Dùng AI điều phối đã chọn (${matched.nodeName} • ${effEngine})`),
         recommendedWorkerEngine: effEngine
       };
     }

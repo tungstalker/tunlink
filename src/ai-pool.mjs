@@ -555,7 +555,7 @@ function normalizeQuota(acc) {
 }
 
 // Patterns indicating token/rate/quota exhaustion (triggers automatic cooldown & rotation!)
-const RATE_LIMIT_RE = /(429|rate[ _-]?limit|too many requests|quota[ _-]?exceeded|usage[ _-]?limit|credit balance|insufficient[ _-]?quota|limit reached|overloaded|exhausted|billing|try again in|token limit|out of credits|exceeded your current quota)/i;
+const RATE_LIMIT_RE = /(429|rate[ _-]?limit|too[ _-]?many[ _-]?requests|resource[ _-]?exhausted|quota(?:[ _-]?(?:exceeded|limit|reached|exhausted|depleted|full))?|out of quota|usage[ _-]?limit|credit balance|insufficient[ _-]?quota|limit reached|hit your limit|reached (?:your |the )?limit|(?:daily|weekly|hourly|5-hour|session|window|message|usage|spend|monthly)[ _-]?(?:limit|cap|quota)|resets? (?:in|at)\b|at capacity|capacity[ _-]?exhausted|service[ _-]?unavailable|overloaded|exhausted|billing|try again in|token limit|out of credits|exceeded your current quota|hết quota|hết hạn mức|chạm giới hạn|đang cooldown|không có phần mềm cli|thất bại hoặc hết hạn mức)/i;
 
 export function isRateLimitError(text) {
   return RATE_LIMIT_RE.test(String(text || ''));
@@ -952,8 +952,9 @@ export function computeCliQuotaGraph({
     const installedOnNodes = [];
     for (const n of desktopNodes) {
       const ag = n.agents?.[meta.id];
-      if (ag?.available) {
-        installedOnNodes.push({ nodeId: n.nodeId, nodeName: n.nodeName || n.nodeId, version: ag.version || 'installed' });
+      const inClis = Array.isArray(n.clis) && n.clis.some((c) => String(c || '').toLowerCase() === meta.id);
+      if (ag?.available || inClis) {
+        installedOnNodes.push({ nodeId: n.nodeId, nodeName: n.nodeName || n.nodeId, version: ag?.version || 'installed' });
       }
     }
     const eco = ecoBuiltins.get(meta.id);
@@ -4247,8 +4248,9 @@ export class AiPoolManager {
    * - Respects per-machine dedicated CLI, exclusive Gmail lease (no two machines on same Gmail),
    *   and automatic CLI model rotation (token-saving / task-fit).
    */
-  buildCliRotationPlan({ requestedEngine = 'auto-rotate', availableClis = [], nodeId = '', instruction = '' } = {}) {
-    const installedSet = new Set(availableClis);
+  buildCliRotationPlan({ requestedEngine = 'auto-rotate', availableClis = [], nodeId = '', instruction = '', allowCrossCliFailover = true } = {}) {
+    const ALL_CLI_ENGINES = [...SUPPORTED_CLI_ENGINES, 'openclaw', 'hermes'];
+    const installedSet = new Set((Array.isArray(availableClis) ? availableClis : []).map((c) => String(c || '').trim().toLowerCase()).filter(Boolean));
     const plan = [];
     const now = Date.now();
     const nid = String(nodeId || '').trim();
@@ -4267,19 +4269,33 @@ export class AiPoolManager {
       }
       if (policy.enforceExclusiveCliPerNode !== false) {
         const otherCli = (asgn.dedicatedCli && asgn.dedicatedCli !== 'auto') ? asgn.dedicatedCli : asgn.effectiveCli;
-        if (otherCli && SUPPORTED_CLI_ENGINES.includes(otherCli)) {
+        if (otherCli && ALL_CLI_ENGINES.includes(otherCli)) {
           otherNodeDedicatedClis.add(otherCli);
         }
       }
     }
 
-    let engineOrder = [];
-    if (requestedEngine === 'auto-rotate') {
-      const configuredOrder = (this.vault.rotation.cliOrder || SUPPORTED_CLI_ENGINES).filter(
-        (e) => installedSet.size === 0 || installedSet.has(e)
-      );
-      const list = configuredOrder.length > 0 ? configuredOrder : [...installedSet].filter((e) => SUPPORTED_CLI_ENGINES.includes(e));
+    const baseCliOrder = [...(this.vault.rotation.cliOrder || SUPPORTED_CLI_ENGINES)];
+    for (const e of ALL_CLI_ENGINES) {
+      if (!baseCliOrder.includes(e)) baseCliOrder.push(e);
+    }
 
+    const installedPool = [];
+    for (const e of baseCliOrder) {
+      if (installedSet.size === 0 ? SUPPORTED_CLI_ENGINES.includes(e) : installedSet.has(e)) {
+        installedPool.push(e);
+      }
+    }
+    for (const e of installedSet) {
+      if (ALL_CLI_ENGINES.includes(e) && !installedPool.includes(e)) {
+        installedPool.push(e);
+      }
+    }
+
+    let engineOrder = [];
+    const reqEng = String(requestedEngine || 'auto-rotate').trim().toLowerCase();
+    if (reqEng === 'auto-rotate') {
+      const list = installedPool;
       const workerDedicatedCli =
         assignment?.dedicatedCli && assignment.dedicatedCli !== 'auto'
           ? assignment.dedicatedCli
@@ -4305,8 +4321,53 @@ export class AiPoolManager {
           engineOrder = nonColliding.length > 0 ? [...orderedPrimary, ...colliding] : orderedPrimary;
         }
       }
-    } else if (SUPPORTED_CLI_ENGINES.includes(requestedEngine)) {
-      engineOrder = [requestedEngine];
+    } else if (ALL_CLI_ENGINES.includes(reqEng)) {
+      if (allowCrossCliFailover !== false) {
+        const rest = installedPool.filter((e) => e !== reqEng);
+        const nonColliding = rest.filter((e) => !otherNodeDedicatedClis.has(e));
+        const colliding = rest.filter((e) => otherNodeDedicatedClis.has(e));
+        engineOrder = [reqEng, ...nonColliding, ...colliding];
+      } else {
+        engineOrder = [reqEng];
+      }
+    }
+
+    const isEngineBreakerOpen = (eng) => {
+      try {
+        return this.breakers?.state?.(cliAccountKey(eng, ''))?.state === 'open';
+      } catch {
+        return false;
+      }
+    };
+    const matchingEnabledAccountsFor = (eng) =>
+      (this.vault.cliAccounts || []).filter((a) => {
+        if (!a || a.enabled === false) return false;
+        if (otherNodeLeasedAccountIds.has(a.id)) return false;
+        return a.engine === 'all' || a.engine === eng || Boolean(normalizeAccountPlatforms(a)[eng]);
+      });
+    const hasConfiguredAccounts = (eng) => matchingEnabledAccountsFor(eng).length > 0;
+    const allConfiguredAccountsInCooldown = (eng) => {
+      const accs = matchingEnabledAccountsFor(eng);
+      if (accs.length === 0) return false;
+      return accs.every((a) => {
+        const cd = a.stats?.cooldownUntil ? new Date(a.stats.cooldownUntil).getTime() : 0;
+        if (cd > now) return true;
+        return this.breakers?.state?.(cliAccountKey(eng, a.id))?.state === 'open';
+      });
+    };
+
+    // Stable re-ordering: deprioritize engines whose circuit breaker is open or all configured accounts are cooling down
+    if (engineOrder.length > 1) {
+      const healthyOrder = [];
+      const degradedOrder = [];
+      for (const eng of engineOrder) {
+        if (isEngineBreakerOpen(eng) || allConfiguredAccountsInCooldown(eng)) {
+          degradedOrder.push(eng);
+        } else {
+          healthyOrder.push(eng);
+        }
+      }
+      engineOrder = [...healthyOrder, ...degradedOrder];
     }
 
     const safeAntiBan = this.vault.rotation.safeAntiBan !== false;
@@ -4339,7 +4400,7 @@ export class AiPoolManager {
         if (candidate && candidate.enabled !== false && !otherNodeLeasedAccountIds.has(candidate.id)) {
           const cd = candidate.stats?.cooldownUntil ? new Date(candidate.stats.cooldownUntil).getTime() : 0;
           const matchesEng = candidate.engine === 'all' || candidate.engine === eng || normalizeAccountPlatforms(candidate)[eng];
-          if (cd <= now && matchesEng) {
+          if (cd <= now && matchesEng && this.breakers?.state?.(cliAccountKey(eng, candidate.id))?.state !== 'open') {
             leasedAcc = candidate;
           }
         }
@@ -4369,7 +4430,7 @@ export class AiPoolManager {
               picked = this.selectAccountForEngine(eng, usedAccIds);
             }
           }
-        } else {
+        } else if (!allConfiguredAccountsInCooldown(eng) && !isEngineBreakerOpen(eng) && !hasConfiguredAccounts(eng)) {
           plan.push(attachModel(null));
         }
       }
@@ -4382,6 +4443,7 @@ export class AiPoolManager {
   reportCliResult({ engine, accountId = null, ok, output = '', durationMs = 0 }) {
     const acc = accountId ? this.vault.cliAccounts.find((a) => a.id === accountId) : null;
     const hitLimit = !ok && isRateLimitError(output);
+    const cdMin = Math.max(5, Number(this.vault.rotation.cooldownMinutes) || 30);
 
     if (acc) {
       acc.stats = acc.stats || { runs: 0, success: 0, rateLimits: 0, errors: 0 };
@@ -4395,7 +4457,6 @@ export class AiPoolManager {
         acc.stats.lastError = String(output || 'CLI error').slice(0, 220);
         if (hitLimit) {
           acc.stats.rateLimits = (acc.stats.rateLimits || 0) + 1;
-          const cdMin = Math.max(5, Number(this.vault.rotation.cooldownMinutes) || 30);
           acc.stats.cooldownUntil = new Date(Date.now() + cdMin * 60 * 1000).toISOString();
         }
       }
@@ -4406,13 +4467,31 @@ export class AiPoolManager {
     const duration = Math.max(0, Number(durationMs) || 0);
     if (ok) {
       this.breakers.success(cbKey);
+      this.breakers.success(cliAccountKey(engine, ''));
       this.telemetry.record({ key: `cli:${engine}${acc ? `:${acc.id}` : ''}`, ok: true, latencyMs: duration });
     } else {
       this.breakers.failure(cbKey, {
         rateLimit: hitLimit,
-        cooldownMs: hitLimit ? Math.max(5, Number(this.vault.rotation.cooldownMinutes) || 30) * 60 * 1000 : 0,
+        cooldownMs: hitLimit ? cdMin * 60 * 1000 : 0,
         error: String(output || 'CLI error')
       });
+      if (acc && hitLimit) {
+        const now = Date.now();
+        const remainingHealthy = (this.vault.cliAccounts || []).some((a) => {
+          if (!a || a.enabled === false || a.id === acc.id) return false;
+          const matches = a.engine === 'all' || a.engine === engine || Boolean(normalizeAccountPlatforms(a)[engine]);
+          if (!matches) return false;
+          const cd = a.stats?.cooldownUntil ? new Date(a.stats.cooldownUntil).getTime() : 0;
+          return cd <= now && this.breakers?.state?.(cliAccountKey(engine, a.id))?.state !== 'open';
+        });
+        if (!remainingHealthy) {
+          this.breakers.failure(cliAccountKey(engine, ''), {
+            rateLimit: true,
+            cooldownMs: cdMin * 60 * 1000,
+            error: String(output || 'CLI quota exhausted')
+          });
+        }
+      }
       this.telemetry.record({ key: `cli:${engine}${acc ? `:${acc.id}` : ''}`, ok: false, latencyMs: duration, error: output });
     }
 

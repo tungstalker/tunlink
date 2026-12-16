@@ -37,7 +37,8 @@ import {
   pullOllamaModelWithProgress,
   validateWorkerPatch,
   hasPlaceholderOrMissingTool,
-  isLocalAiFailureOrInadequate
+  isLocalAiFailureOrInadequate,
+  isCliQuotaError
 } from './executor.mjs';
 import { openUrlOnMachine, setClipboardText } from './control.mjs';
 import { getStrataLocalApiKey } from './ai-models.mjs';
@@ -562,9 +563,12 @@ export function buildInterAiHandoffBlock(job, sub, subById, roster = []) {
 }
 
 const FAILOVER_ELIGIBLE_ENGINES = new Set([
-  'claude', 'codex', 'gemini', 'agy', 'opencode', 'auto-rotate', 'external-api', 'shell'
+  'claude', 'codex', 'gemini', 'agy', 'opencode', 'openclaw', 'hermes', 'auto-rotate', 'external-api', 'shell'
 ]);
-const CLI_OR_SHELL_ERROR_RE = /(not logged in|authentication required|authentication failed|not trusted|approval mode overridden|quota|rate limit|not found|syntax error|exit code 1)/i;
+const CLI_ENGINE_SET = new Set([
+  'auto-rotate', 'claude', 'codex', 'gemini', 'agy', 'opencode', 'openclaw', 'hermes'
+]);
+const CLI_OR_SHELL_ERROR_RE = /(not logged in|authentication required|authentication failed|not trusted|approval mode overridden|429|rate[ _-]?limit|too[ _-]?many[ _-]?requests|resource[ _-]?exhausted|quota(?:[ _-]?(?:exceeded|limit|reached|exhausted|depleted|full))?|out of quota|usage[ _-]?limit|credit balance|insufficient[ _-]?quota|limit reached|hit your limit|reached (?:your |the )?limit|(?:daily|weekly|hourly|5-hour|session|window|message|usage|spend|monthly)[ _-]?(?:limit|cap|quota)|resets? (?:in|at)\b|at capacity|capacity[ _-]?exhausted|service[ _-]?unavailable|hết quota|hết hạn mức|chạm giới hạn|đang cooldown|không có phần mềm cli|thất bại hoặc hết hạn mức|not found|syntax error|exit code 1)/i;
 
 const THIRD_PARTY_AUTH_ERROR_RE = /(not logged in|login required|log in to continue|please (?:log|sign) ?in|sign[- ]?in required|authentication (?:required|failed|error)|unauthenticated|unauthori[sz]ed|\b401\b|\b403\b|forbidden|invalid (?:api[- ]?key|token|credentials?|grant)|incorrect api key|api key (?:not found|missing|invalid|expired)|expired (?:token|session|credentials?)|token (?:expired|revoked|invalid)|session (?:expired|invalid)|oauth|invalid_grant|permission denied|access denied|credentials? (?:missing|required|invalid)|please set an auth method|verify (?:it'?s|that) you|captcha|two[- ]factor|2fa|chưa đăng nhập|hết hạn (?:phiên|token)|sai (?:mật khẩu|api key)|cần đăng nhập|xác thực)/i;
 export function isThirdPartyAuthError(text) {
@@ -583,8 +587,9 @@ export function isCliOrShellFailoverEligible(engine, workerRes) {
   const out = String(workerRes?.output || '') + ' ' + String(workerRes?.error || '');
   if (isThirdPartyAuthError(out)) return true;
   if (!FAILOVER_ELIGIBLE_ENGINES.has(eng)) return false;
-  if (workerRes?.ok === false) return true;
-  return CLI_OR_SHELL_ERROR_RE.test(String(workerRes?.output || ''));
+  if (workerRes?.ok === false || workerRes?.quotaExhausted === true) return true;
+  const rawOut = String(workerRes?.output || '');
+  return rawOut.length <= 1200 && CLI_OR_SHELL_ERROR_RE.test(rawOut);
 }
 
 const KNOWN_CODE_FILE_EXT_RE = /\.(?:mjs|cjs|js|jsx|ts|tsx|json|html|css|md|py|sh|bat|ps1|yml|yaml|toml|rs|swift|java|kt|go|txt)$/i;
@@ -2708,16 +2713,19 @@ export class SwarmOrchestrator {
     this.localEngineCooldown.delete(`${nodeId}:${engine}`);
   }
 
-  // Public guarded entry: circuit breaker + telemetry + local->cloud failover.
+  // Public guarded entry: circuit breaker + telemetry + local->cloud & CLI->CLI/LocalAI failover.
   async callNodeAi(args = {}) {
     const startedAt = Date.now();
     const engine = String(args.engine || 'local-ai');
+    const isCliEng = CLI_ENGINE_SET.has(engine.toLowerCase());
     const targetId = args.targetNodeId || this.getConfig().nodeId;
     const cbKey = nodeEngineKey(targetId, engine);
     const msgOf = (err) => String(err?.message || err || '').slice(0, 220);
 
     if (!this.breakers.allow(cbKey)) {
-      const fail = await this._tryCloudFailover(args, `circuit breaker mở cho ${cbKey}`);
+      const fail = isCliEng
+        ? await this._tryCliFailover(args, `circuit breaker mở cho ${cbKey}`)
+        : await this._tryCloudFailover(args, `circuit breaker mở cho ${cbKey}`);
       if (fail) return fail;
       const err = new Error(`Nguồn ${cbKey} đang tạm ngắt sau lỗi liên tiếp; thử lại sau ít giây.`);
       err.code = 'CIRCUIT_OPEN';
@@ -2725,7 +2733,10 @@ export class SwarmOrchestrator {
     }
 
     try {
-      const res = await this._callNodeAiCore(args);
+      const invokeArgs = isCliEng && !args.failoverFrom && args.deferLocalFallback === undefined
+        ? { ...args, deferLocalFallback: true }
+        : args;
+      const res = await this._callNodeAiCore(invokeArgs);
       this.breakers.success(cbKey);
       this.telemetry.record({ key: cbKey, ok: true, latencyMs: Date.now() - startedAt });
       this.warmPool.touch(targetId, { nodeName: res?.nodeName || '', latencyMs: Date.now() - startedAt });
@@ -2737,7 +2748,7 @@ export class SwarmOrchestrator {
         this.breakers.releaseProbe?.(cbKey);
         throw err;
       }
-      const rateLimited = /\b429\b|rate.?limit|quota|too many requests/i.test(message);
+      const rateLimited = Boolean(err?.isQuotaError) || isCliQuotaError(message) || /\b429\b|rate.?limit|quota|too many requests/i.test(message);
       this.breakers.failure(cbKey, {
         rateLimit: rateLimited,
         cooldownMs: Math.max(0, Number(err?.retryAfterMs) || 0),
@@ -2745,10 +2756,171 @@ export class SwarmOrchestrator {
       });
       this.telemetry.record({ key: cbKey, ok: false, latencyMs: Date.now() - startedAt, error: message });
       this.warmPool.markCold(targetId, message);
-      const fail = await this._tryCloudFailover(args, message);
+      const fail = isCliEng
+        ? await this._tryCliFailover(args, message, err)
+        : await this._tryCloudFailover(args, message);
       if (fail) return fail;
       throw err;
     }
+  }
+
+  async _tryCliFailover(args = {}, reason = '', origErr = null) {
+    const engine = String(args.engine || '').trim().toLowerCase();
+    if (!CLI_ENGINE_SET.has(engine)) return null;
+    if (args.noFailover || args.failoverFrom || args.signal?.aborted) return null;
+
+    const cfg = this.getConfig();
+    const failedNodeId = origErr?.failedNodeId || args.targetNodeId || cfg.nodeId;
+    const rawImages = (Array.isArray(args.images) && args.images.length > 0
+      ? args.images
+      : (Array.isArray(args.imageParts) ? args.imageParts.map((p) => p?.base64) : []))
+      .filter((img) => typeof img === 'string' && img.length > 0);
+    const hasMedia = rawImages.length > 0;
+    const blockCloudForMedia = hasMedia && cfg?.mediaStorage?.blockMediaToCloudApi !== false;
+    const promptText = String(args.prompt || args.messages?.[args.messages?.length - 1]?.content || '');
+
+    let roster = [];
+    try {
+      const nodes = await this.getLinkedNodes();
+      roster = buildAiRoster(Array.isArray(nodes) ? nodes : []);
+    } catch {}
+
+    // 1. Try other online desktop Swarm machines that still have healthy CLIs
+    const peerCliNodes = roster.filter((r) => {
+      if (!r || r.online === false || r.nodeId === failedNodeId) return false;
+      if (r.deviceType === 'mobile' || r.platform === 'android') return false;
+      const clis = Array.isArray(r.clis) ? r.clis : [];
+      if (clis.length === 0) return false;
+      if (this.breakers.state(nodeEngineKey(r.nodeId, 'auto-rotate')).state === 'open') return false;
+      return clis.some((c) => this.breakers.state(nodeEngineKey(r.nodeId, c)).state !== 'open');
+    });
+
+    for (const cliNode of peerCliNodes) {
+      if (args.signal?.aborted) return null;
+      try {
+        const res = await this._callNodeAiCore({
+          ...args,
+          targetNodeId: cliNode.nodeId,
+          engine: 'auto-rotate',
+          model: '',
+          deferLocalFallback: true,
+          failoverFrom: `cli-failover:${failedNodeId}:${engine}`
+        });
+        if (res?.reply && res?.ok !== false) {
+          this.breakers.success(nodeEngineKey(cliNode.nodeId, 'auto-rotate'));
+          try {
+            this.recordLog?.({
+              kind: 'failover',
+              engine,
+              status: 'cli-peer',
+              message: `CLI ${engine} (${failedNodeId}) hết quota/lỗi → chuyển CLI trên ${cliNode.nodeName} (${res.engine})`
+            });
+          } catch {}
+          return { ...res, failover: true, failoverFromEngine: engine, failoverReason: reason };
+        }
+      } catch (peerErr) {
+        this.breakers.failure(nodeEngineKey(cliNode.nodeId, 'auto-rotate'), {
+          rateLimit: isCliQuotaError(peerErr?.message),
+          error: peerErr?.message || 'peer CLI failover failed'
+        });
+      }
+    }
+
+    // 2. Try External API Pool (respecting wantsLocalPrivacy and blockMediaToCloudApi)
+    const poolState = this.aiPool?.getPublicState?.();
+    const allowExt =
+      !args.wantsLocalPrivacy &&
+      !blockCloudForMedia &&
+      poolState?.rotation?.fallbackToExternalApi !== false &&
+      typeof this.callMeshExternalApi === 'function' &&
+      (poolState?.apiProviders || []).some((p) => p.enabled && p.provider !== 'strata' && (p.hasKey || p.provider === 'custom') && !p.inCooldown);
+    if (allowExt) {
+      try {
+        const res = await this._callNodeAiCore({
+          ...args,
+          targetNodeId: cfg.nodeId,
+          engine: 'external-api',
+          model: '',
+          failoverFrom: `cli-failover:${failedNodeId}:${engine}`
+        });
+        if (res?.reply) {
+          try {
+            this.recordLog?.({
+              kind: 'failover',
+              engine,
+              status: 'cloud',
+              message: `CLI ${engine} hết quota/lỗi (${reason.slice(0, 80)}) → chuyển External API (${res.model})`
+            });
+          } catch {}
+          return { ...res, failover: true, failoverFromEngine: engine, failoverReason: reason };
+        }
+      } catch {}
+    }
+
+    // 3. Guarantee Local AI failover: iterate across ALL healthy online Local AI Swarm nodes & local engines
+    const localNodes = roster
+      .filter((r) => isLocalCapableRosterNode(r))
+      .sort((a, b) => {
+        const aBusy = Number(Boolean(!a.busy));
+        const bBusy = Number(Boolean(!b.busy));
+        if (bBusy !== aBusy) return bBusy - aBusy;
+        const aSelf = a.nodeId === failedNodeId ? 1 : 0;
+        const bSelf = b.nodeId === failedNodeId ? 1 : 0;
+        if ((b.vramGb || 0) !== (a.vramGb || 0)) return (b.vramGb || 0) - (a.vramGb || 0);
+        return bSelf - aSelf;
+      });
+
+    for (const r of localNodes) {
+      if (args.signal?.aborted) return null;
+      const nodeEngines = [];
+      if (r.ollamaAvailable && Array.isArray(r.models) && r.models.length > 0) {
+        const pickedMod = r.activeModel || pickBestModelForTask(promptText, r.models, r.activeModel)?.recommendedModel || r.models[0];
+        nodeEngines.push({ engine: 'local-ai', model: pickedMod });
+      }
+      if (r.strataAvailable) {
+        nodeEngines.push({ engine: 'strata', model: r.strataModels?.[0] || 'auto' });
+      }
+      if (r.basaltAvailable) {
+        nodeEngines.push({ engine: 'basalt', model: r.basaltModels?.[0] || 'auto' });
+      }
+      if (r.magnitudeAvailable) {
+        nodeEngines.push({ engine: 'magnitude', model: r.magnitudeModels?.[0] || 'auto' });
+      }
+
+      for (const spec of nodeEngines) {
+        if (args.signal?.aborted) return null;
+        if (this.breakers.state(nodeEngineKey(r.nodeId, spec.engine)).state === 'open') continue;
+        try {
+          const res = await this._callNodeAiCore({
+            ...args,
+            targetNodeId: r.nodeId,
+            engine: spec.engine,
+            model: spec.model,
+            pinEngine: true,
+            deferLocalFallback: false,
+            failoverFrom: `cli-failover:${failedNodeId}:${engine}`
+          });
+          if (res?.reply) {
+            this.breakers.success(nodeEngineKey(r.nodeId, spec.engine));
+            try {
+              this.recordLog?.({
+                kind: 'failover',
+                engine,
+                status: 'local-ai',
+                message: `CLI ${engine} hết quota/lỗi → tự động điều phối sang Local AI ${r.nodeName} (${res.model || spec.model})`
+              });
+            } catch {}
+            return { ...res, failover: true, failoverFromEngine: engine, failoverReason: reason };
+          }
+        } catch (localErr) {
+          this.breakers.failure(nodeEngineKey(r.nodeId, spec.engine), {
+            error: localErr?.message || 'Local AI failover failed'
+          });
+        }
+      }
+    }
+
+    return null;
   }
 
   async _tryCloudFailover(args = {}, reason = '') {
@@ -2780,7 +2952,7 @@ export class SwarmOrchestrator {
     }
   }
 
-  async _callNodeAiCore({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], imageParts = [], signal = null, onDelta = null, pinEngine = false }) {
+  async _callNodeAiCore({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], imageParts = [], signal = null, onDelta = null, pinEngine = false, deferLocalFallback = false }) {
     const cfg = this.getConfig();
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
     if (!resolved) throw new Error(`Không tìm thấy máy AI: ${targetNodeId}`);
@@ -3354,49 +3526,55 @@ export class SwarmOrchestrator {
       }
     }
 
-    // CLI Engine & Auto-Rotate CLI (auto-rotate, agy, claude, opencode, codex, gemini)
+    // CLI Engine & Auto-Rotate CLI (auto-rotate, agy, claude, opencode, codex, gemini, openclaw, hermes)
     const sysMsg = (messages || []).find((m) => m && m.role === 'system' && m.content)?.content || '';
     const promptText = prompt
       ? (sysMsg ? `${sysMsg}\n\n---\n\n${prompt}` : prompt)
       : messages.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n');
     const cliTargetId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
     const cliTargetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
-    let effectiveCliEngine = engine;
-    if (effectiveCliEngine === 'auto-rotate') {
-      const assign = this.aiPool?.getPublicState()?.nodeAssignmentsMap?.[cliTargetId];
-      const assignedCli = assign?.effectiveCli || (assign?.dedicatedCli && assign.dedicatedCli !== 'auto' ? assign.dedicatedCli : '');
-      const nodeClis = Object.values(resolved.node?.agents || {}).filter((a) => a && a.available).map((a) => String(a.id || '').toLowerCase());
-      const qGraph = this.aiPool?.buildCliQuotaGraph ? this.aiPool.buildCliQuotaGraph({ nodes: [resolved.node].filter(Boolean) }) : null;
-      const healthyQ = (qGraph?.items || []).filter((it) => it.status !== 'exhausted' && it.remainingPct > 5 && (nodeClis.length === 0 || nodeClis.includes(it.id)));
-      effectiveCliEngine = (assignedCli && (nodeClis.length === 0 || nodeClis.includes(assignedCli)))
-        ? assignedCli
-        : (healthyQ[0]?.id || nodeClis[0] || this.aiPool?.getPublicState()?.rotation?.cliOrder?.[0] || 'claude');
-    }
     try {
       const workerRes = await this.dispatchWorkerSubtask({
         targetNodeId: cliTargetId,
-        engine: effectiveCliEngine,
+        engine,
         model,
         instruction: promptText,
         projectTree: [],
         filesContext: [],
-        targetFiles: []
+        targetFiles: [],
+        images: rawImages,
+        imageParts: validImageParts,
+        deferLocalFallback: Boolean(deferLocalFallback)
       });
-      this.matrix?.recordChannelSignal(cliTargetId, effectiveCliEngine, { status: 'ok', engine: effectiveCliEngine, model: workerRes.model || effectiveCliEngine });
+      const cliFailed =
+        workerRes?.ok === false ||
+        !String(workerRes?.output || '').trim() ||
+        isCliOrShellFailoverEligible(engine, workerRes);
+      if (cliFailed) {
+        const failMsg = String(workerRes?.error || workerRes?.output || `CLI ${engine} thất bại hoặc hết quota`).slice(0, 320);
+        const cliErr = new Error(failMsg);
+        cliErr.isCliFailure = true;
+        cliErr.isQuotaError = Boolean(workerRes?.quotaExhausted || isCliQuotaError(failMsg));
+        cliErr.failedEngine = workerRes?.usedEngine || workerRes?.engine || engine;
+        cliErr.failedNodeId = cliTargetId;
+        throw cliErr;
+      }
+      const servedEngine = workerRes?.usedEngine || workerRes?.engine || engine;
+      this.matrix?.recordChannelSignal(cliTargetId, servedEngine, { status: 'ok', engine: servedEngine, model: workerRes.model || servedEngine });
       return {
-        ok: workerRes.ok,
+        ok: true,
         nodeId: cliTargetId,
         nodeName: cliTargetName,
-        engine: effectiveCliEngine,
-        model: workerRes.model || effectiveCliEngine,
+        engine: servedEngine,
+        model: workerRes.model || servedEngine,
         reply: workerRes.output
       };
     } catch (err) {
-      this.matrix?.recordChannelSignal(cliTargetId, effectiveCliEngine, {
+      this.matrix?.recordChannelSignal(cliTargetId, engine, {
         status: 'no-signal',
         error: err.message,
-        hint: `Kiểm tra đăng nhập tài khoản hoặc quota cho ${effectiveCliEngine.toUpperCase()} trên ${cliTargetName}.`,
-        engine: effectiveCliEngine,
+        hint: `Kiểm tra đăng nhập tài khoản hoặc quota cho ${engine.toUpperCase()} trên ${cliTargetName}.`,
+        engine,
         model
       });
       throw err;
@@ -3599,6 +3777,7 @@ export class SwarmOrchestrator {
     maxRepairRounds = 2,
     images = [],
     imageParts = [],
+    deferLocalFallback = false,
     onProgress = null,
     onDownload = null,
     onDelta = null
@@ -3858,16 +4037,7 @@ export class SwarmOrchestrator {
     if (!resolved) throw new Error(`Không tìm thấy máy worker: ${targetNodeId}`);
 
     const resolvedNodeId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
-    // Honor worker's dedicated CLI assignment when dispatching auto-rotate to prevent multi-machine CLI collision
-    let effectiveEng = eng;
-    if (effectiveEng === 'auto-rotate' && this.aiPool) {
-      const assign = this.aiPool.getPublicState()?.nodeAssignmentsMap?.[resolvedNodeId];
-      const assignedCli = assign?.effectiveCli || (assign?.dedicatedCli && assign.dedicatedCli !== 'auto' ? assign.dedicatedCli : '');
-      const nodeClis = Object.values(resolved.node?.agents || {}).filter((a) => a && a.available).map((a) => a.id);
-      if (assignedCli && (nodeClis.length === 0 || nodeClis.includes(assignedCli))) {
-        effectiveEng = assignedCli;
-      }
-    }
+    const effectiveEng = eng;
 
     if (resolved.isSelf) {
       const selfClis = Object.values(resolved.node?.agents || {}).filter((a) => a && a.available).map((a) => a.id);
@@ -3897,6 +4067,7 @@ export class SwarmOrchestrator {
         maxRepairRounds,
         images,
         imageParts,
+        deferLocalFallback,
         onProgress,
         onDownload,
         onDelta,
@@ -3927,7 +4098,8 @@ export class SwarmOrchestrator {
         verifyCommand,
         maxRepairRounds,
         images,
-        imageParts
+        imageParts,
+        deferLocalFallback
       })
     });
     const data = await res.json();
@@ -3963,12 +4135,249 @@ export class SwarmOrchestrator {
     }
   }
 
+  // Failover a failed/quota-exhausted non-local worker subtask across healthy Swarm CLIs, External API, and ALL online Local AI nodes.
+  async _failoverWorkerSubtask({
+    job,
+    sub,
+    roster = [],
+    effectiveInstruction,
+    projectTree = [],
+    filesContext = [],
+    seedPatchesForSub = [],
+    nasHydrated = null,
+    effectiveHarness = null,
+    subVerifyCmd = '',
+    subMaxRepairs = 2,
+    jobAbort = null,
+    renderLiveProgressText = null,
+    triedNodeIds = null,
+    prevEngine = '',
+    failReason = ''
+  }) {
+    const failedEngine = prevEngine || sub.engine;
+    const cfg = this.getConfig();
+    const jobImages = Array.isArray(job?.imageParts) ? job.imageParts.map((p) => p?.base64).filter(Boolean) : [];
+    const jobImageParts = Array.isArray(job?.imageParts) ? job.imageParts : [];
+    const blockCloudForMedia = jobImages.length > 0 && cfg?.mediaStorage?.blockMediaToCloudApi !== false;
+    const notifyProgress = (msg) => {
+      try {
+        this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', msg);
+        if (typeof renderLiveProgressText === 'function') {
+          this.updateChatByJobId(job.id, {
+            text: renderLiveProgressText(msg),
+            meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
+          });
+        }
+      } catch {}
+    };
+    const onWorkerProg = (msg) => {
+      if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
+        notifyProgress(msg);
+      }
+    };
+
+    // 1. Try other online desktop Swarm nodes with healthy CLIs
+    const peerCliNodes = (roster || []).filter((r) => {
+      if (!r || r.online === false || r.nodeId === sub.targetNodeId) return false;
+      if (triedNodeIds?.has?.(r.nodeId)) return false;
+      if (r.deviceType === 'mobile' || r.platform === 'android') return false;
+      const clis = Array.isArray(r.clis) ? r.clis : [];
+      if (clis.length === 0) return false;
+      return this.breakers.state(nodeEngineKey(r.nodeId, 'auto-rotate')).state !== 'open';
+    });
+
+    for (const cliNode of peerCliNodes) {
+      if (this.cancelledJobs.has(job.id) || jobAbort?.signal?.aborted) break;
+      triedNodeIds?.add?.(cliNode.nodeId);
+      notifyProgress(`🔄 ${failedEngine} hết quota/lỗi → chuyển sang CLI trên ${cliNode.nodeName}...`);
+      const cliProjPath = cliNode.nodeId === job.hostNodeId ? (job.projectPath || '') : '';
+      const cliRes = await this.dispatchWorkerSubtask({
+        targetNodeId: cliNode.nodeId,
+        engine: 'auto-rotate',
+        model: '',
+        instruction: effectiveInstruction,
+        projectTree,
+        filesContext,
+        targetFiles: sub.targetFiles,
+        seedPatches: seedPatchesForSub,
+        actions: null,
+        leadAi: job.leadAi,
+        nasTaskDir: nasHydrated?.localDir || '',
+        projectId: cliNode.nodeId === job.hostNodeId ? (job.projectId || '') : '',
+        projectPath: cliProjPath,
+        harness: effectiveHarness,
+        verifyCommand: subVerifyCmd,
+        maxRepairRounds: subMaxRepairs,
+        images: jobImages,
+        imageParts: jobImageParts,
+        deferLocalFallback: true,
+        onProgress: onWorkerProg
+      }).catch(() => null);
+      if (cliRes && cliRes.ok !== false && !isCliOrShellFailoverEligible('auto-rotate', cliRes)) {
+        sub.engine = cliRes.usedEngine || 'auto-rotate';
+        sub.model = cliRes.model || sub.engine;
+        sub.targetNodeId = cliNode.nodeId;
+        sub.targetNodeName = cliNode.nodeName;
+        this.postBusMessage({
+          from: 'orchestrator',
+          channel: job.id,
+          content: `🔄 "${sub.title}" (${failedEngine}) hết quota/lỗi → đã chuyển sang CLI ${sub.engine} trên ${cliNode.nodeName}`
+        });
+        return {
+          recovered: true,
+          result: {
+            ...cliRes,
+            output: `🔄 *(${failedEngine} hết quota/lỗi → đã chuyển sang CLI ${sub.engine} @ ${cliNode.nodeName})*\n\n${cliRes.output || ''}`
+          }
+        };
+      }
+    }
+
+    // 2. Try External API Pool if allowed (privacy & media shield respected)
+    const poolState = this.aiPool?.getPublicState?.();
+    const allowExt =
+      failedEngine !== 'external-api' &&
+      !job?.intent?.wantsLocalPrivacy &&
+      !blockCloudForMedia &&
+      poolState?.rotation?.fallbackToExternalApi !== false &&
+      ((poolState?.activeApiCount || 0) > 0 || (roster || []).some((r) => (r.engines || []).includes('external-api')));
+    if (allowExt) {
+      notifyProgress(`☁️ ${failedEngine} hết quota/lỗi → chuyển sang External API Pool...`);
+      const extRes = await this.dispatchWorkerSubtask({
+        targetNodeId: sub.targetNodeId || cfg.nodeId,
+        engine: 'external-api',
+        model: '',
+        instruction: effectiveInstruction,
+        projectTree,
+        filesContext,
+        targetFiles: sub.targetFiles,
+        seedPatches: seedPatchesForSub,
+        actions: null,
+        leadAi: job.leadAi,
+        nasTaskDir: nasHydrated?.localDir || '',
+        projectId: sub.targetNodeId === job.hostNodeId ? (job.projectId || '') : '',
+        projectPath: sub.targetNodeId === job.hostNodeId ? (job.projectPath || '') : '',
+        harness: effectiveHarness,
+        verifyCommand: subVerifyCmd,
+        maxRepairRounds: subMaxRepairs,
+        images: jobImages,
+        imageParts: jobImageParts,
+        onProgress: onWorkerProg
+      }).catch(() => null);
+      if (extRes && extRes.ok !== false && !isCliOrShellFailoverEligible('external-api', extRes)) {
+        sub.engine = 'external-api';
+        sub.model = extRes.model || 'external-api';
+        this.postBusMessage({
+          from: 'orchestrator',
+          channel: job.id,
+          content: `☁️ "${sub.title}" (${failedEngine}) hết quota/lỗi → đã chuyển sang External API (${sub.model})`
+        });
+        return {
+          recovered: true,
+          result: {
+            ...extRes,
+            output: `☁️ *(${failedEngine} hết quota/lỗi → đã chuyển sang External API ${sub.model})*\n\n${extRes.output || ''}`
+          }
+        };
+      }
+    }
+
+    // 3. Iterate across ALL healthy online Local AI Swarm nodes & local engines (Ollama, Strata, Basalt, Magnitude)
+    const localCandidates = (roster || [])
+      .filter((r) => isLocalCapableRosterNode(r))
+      .sort((a, b) => {
+        const aBusy = Number(Boolean(!a.busy));
+        const bBusy = Number(Boolean(!b.busy));
+        if (bBusy !== aBusy) return bBusy - aBusy;
+        const aHost = a.nodeId === (job.hostNodeId || job.leadAi?.nodeId) && (a.vramGb || 0) >= 8 ? 1 : 0;
+        const bHost = b.nodeId === (job.hostNodeId || job.leadAi?.nodeId) && (b.vramGb || 0) >= 8 ? 1 : 0;
+        if (bHost !== aHost) return bHost - aHost;
+        return (b.vramGb || 0) - (a.vramGb || 0);
+      });
+
+    for (const fbNode of localCandidates) {
+      if (this.cancelledJobs.has(job.id) || jobAbort?.signal?.aborted) break;
+      const engineSpecs = [];
+      if (fbNode.ollamaAvailable && Array.isArray(fbNode.models) && fbNode.models.length > 0) {
+        const pickedFb = pickBestModelForTask(effectiveInstruction, fbNode.models, fbNode.activeModel);
+        const fbModel = fbNode.activeModel || pickedFb?.recommendedModel || fbNode.models[0] || 'auto';
+        engineSpecs.push({ engine: 'local-ai', model: fbModel });
+      }
+      if (fbNode.strataAvailable) {
+        engineSpecs.push({ engine: 'strata', model: fbNode.strataModels?.[0] || 'auto' });
+      }
+      if (fbNode.basaltAvailable) {
+        engineSpecs.push({ engine: 'basalt', model: fbNode.basaltModels?.[0] || 'auto' });
+      }
+      if (fbNode.magnitudeAvailable) {
+        engineSpecs.push({ engine: 'magnitude', model: fbNode.magnitudeModels?.[0] || 'auto' });
+      }
+
+      for (const spec of engineSpecs) {
+        if (this.cancelledJobs.has(job.id) || jobAbort?.signal?.aborted) break;
+        notifyProgress(`🦙 ${failedEngine} hết quota/lỗi (${failReason.slice(0, 60)}) → tự chuyển sang ${fbNode.nodeName} (${spec.model})...`);
+        const fbProjectPath = fbNode.nodeId === job.hostNodeId ? (job.projectPath || '') : '';
+        const fbRes = await this.dispatchWorkerSubtask({
+          targetNodeId: fbNode.nodeId,
+          engine: spec.engine,
+          model: spec.model,
+          instruction: effectiveInstruction,
+          projectTree,
+          filesContext,
+          targetFiles: sub.targetFiles,
+          seedPatches: seedPatchesForSub,
+          actions: null,
+          leadAi: { nodeId: fbNode.nodeId, nodeName: fbNode.nodeName, engine: spec.engine, model: spec.model },
+          nasTaskDir: nasHydrated?.localDir || '',
+          projectId: fbNode.nodeId === job.hostNodeId ? (job.projectId || '') : '',
+          projectPath: fbProjectPath,
+          harness: effectiveHarness,
+          verifyCommand: subVerifyCmd,
+          maxRepairRounds: subMaxRepairs,
+          images: jobImages,
+          imageParts: jobImageParts,
+          onProgress: onWorkerProg
+        }).catch(() => null);
+
+        if (fbRes && fbRes.ok !== false && String(fbRes.output || '').trim()) {
+          sub.engine = spec.engine;
+          sub.model = fbRes.model || spec.model;
+          sub.targetNodeId = fbNode.nodeId;
+          sub.targetNodeName = fbNode.nodeName;
+          this.postBusMessage({
+            from: 'orchestrator',
+            channel: job.id,
+            content: `🦙 "${sub.title}" (${failedEngine}) hết quota/lỗi → tự động điều phối sang Local AI ${fbNode.nodeName} (${sub.model})`
+          });
+          return {
+            recovered: true,
+            result: {
+              ...fbRes,
+              output: `🔄 *(${failedEngine} chưa sẵn sàng/hết quota → đã chuyển liền mạch sang Local AI ${fbNode.nodeName} • ${sub.model})*\n\n${fbRes.output || ''}`
+            }
+          };
+        }
+      }
+    }
+
+    return { recovered: false, result: null };
+  }
+
   // Escalate automatically across ALL channels (External API <-> CLI Rotation <-> Healthy Local Ollama/Strata <-> Web AI Bridge)
   async escalateFromLocalAi({ job, roster = [], messages = [], prompt = '', images = [], imageParts = [], reason = '', failedEngine = 'local-ai', bridgeOnly = true, signal = null, onDelta = null } = {}) {
-    if (job?.intent?.wantsLocalPrivacy) return { escalated: false, attemptedFailures: [] };
-    if (this.aiPool?.vault?.rotation?.autoEscalateLocalToApi === false) return { escalated: false, attemptedFailures: [] };
+    const failedEngNorm = String(failedEngine || '').toLowerCase();
+    const isCliFailed = CLI_ENGINE_SET.has(failedEngNorm);
+    if (!isCliFailed && job?.intent?.wantsLocalPrivacy) return { escalated: false, attemptedFailures: [] };
+    if (!isCliFailed && this.aiPool?.vault?.rotation?.autoEscalateLocalToApi === false) return { escalated: false, attemptedFailures: [] };
     const escImages = (Array.isArray(images) && images.length > 0) ? images : (Array.isArray(job?.imageParts) ? job.imageParts.map((p) => p?.base64).filter(Boolean) : []);
     const escImageParts = (Array.isArray(imageParts) && imageParts.length > 0) ? imageParts : (Array.isArray(job?.imageParts) ? job.imageParts : []);
+    const blockCloudForMedia = escImages.length > 0 && this.getConfig?.()?.mediaStorage?.blockMediaToCloudApi !== false;
+    const allowCloud =
+      !job?.intent?.wantsLocalPrivacy &&
+      !blockCloudForMedia &&
+      (isCliFailed
+        ? this.aiPool?.vault?.rotation?.fallbackToExternalApi !== false
+        : this.aiPool?.vault?.rotation?.autoEscalateLocalToApi !== false);
 
     const attemptedFailures = [];
     const poolState = this.aiPool ? this.aiPool.getPublicState() : null;
@@ -3979,7 +4388,7 @@ export class SwarmOrchestrator {
     );
 
     const authFailure = isThirdPartyAuthError(reason);
-    if (!authFailure && failedEngine !== 'external-api' && hasOnlineApi) {
+    if (allowCloud && !authFailure && failedEngine !== 'external-api' && hasOnlineApi) {
       try {
         const res = await this.callNodeAi({
           targetNodeId: job?.leadAi?.nodeId || this.getConfig()?.nodeId,
@@ -4010,42 +4419,51 @@ export class SwarmOrchestrator {
       }
     }
 
-    const desktopCliHost = roster.find((r) => r.deviceType !== 'mobile' && r.platform !== 'android' && (r.clis?.length || 0) > 0);
-    if (!authFailure && failedEngine !== 'auto-rotate' && desktopCliHost) {
-      try {
-        const res = await this.callNodeAi({
-          targetNodeId: desktopCliHost.nodeId,
-          engine: 'auto-rotate',
-          model: '',
-          messages,
-          prompt,
-          signal
-        });
-        if (res?.ok && res?.reply) {
-          this.postBusMessage({
-            from: 'orchestrator',
-            channel: job?.id || 'global',
-            content: `🔄 Kênh ${failedEngine} gián đoạn (${reason || 'quá tải'}) → Đã xoay vòng sang CLI (${res.engine}) trên ${desktopCliHost.nodeName}`
+    const desktopCliHosts = roster.filter((r) => {
+      if (!r || r.online === false || r.deviceType === 'mobile' || r.platform === 'android') return false;
+      if ((r.clis?.length || 0) === 0) return false;
+      if (isCliFailed && r.nodeId === job?.leadAi?.nodeId) return false;
+      return true;
+    });
+    if (!authFailure) {
+      for (const desktopCliHost of desktopCliHosts) {
+        try {
+          const res = await this.callNodeAi({
+            targetNodeId: desktopCliHost.nodeId,
+            engine: 'auto-rotate',
+            model: '',
+            messages,
+            prompt,
+            images: escImages,
+            imageParts: escImageParts,
+            deferLocalFallback: true,
+            signal
           });
-          return {
-            escalated: true,
-            res,
-            attemptedFailures,
-            note: `> 🔄 *${failedEngine} chưa xử lý được (${reason || 'tác vụ nặng'}) → Đã xoay vòng sang **CLI ${res.engine} (${desktopCliHost.nodeName})***\n\n`
-          };
+          if (res?.ok && res?.reply) {
+            this.postBusMessage({
+              from: 'orchestrator',
+              channel: job?.id || 'global',
+              content: `🔄 Kênh ${failedEngine} gián đoạn (${reason || 'quá tải'}) → Đã xoay vòng sang CLI (${res.engine}) trên ${desktopCliHost.nodeName}`
+            });
+            return {
+              escalated: true,
+              res,
+              attemptedFailures,
+              note: `> 🔄 *${failedEngine} chưa xử lý được (${reason || 'tác vụ nặng'}) → Đã xoay vòng sang **CLI ${res.engine} (${desktopCliHost.nodeName})***\n\n`
+            };
+          }
+        } catch (err) {
+          attemptedFailures.push({ channel: `cli@${desktopCliHost.nodeName}`, error: err.message });
         }
-      } catch (err) {
-        attemptedFailures.push({ channel: `cli@${desktopCliHost.nodeName}`, error: err.message });
       }
     }
 
-    // If an online API, CLI, or a local engine failed, try healthy Local AI (Basalt, Magnitude, Strata, or Ollama) as fallback!
+    // If an online API, CLI, or a local engine failed, iterate healthy Local AI (Basalt, Magnitude, Strata, and ALL Ollama GPU/CPU nodes) as fallback!
     const failedNodeId = job?.leadAi?.nodeId || '';
     const canTryLocalFallback = (candidateNodeId, candidateEngine) =>
       !(candidateNodeId === failedNodeId && candidateEngine === failedEngine);
     {
-      const basaltNode = roster.find((r) => r.basaltAvailable && canTryLocalFallback(r.nodeId, 'basalt'));
-      if (basaltNode) {
+      for (const basaltNode of roster.filter((r) => r.online !== false && r.basaltAvailable && canTryLocalFallback(r.nodeId, 'basalt'))) {
         try {
           const res = await this.callNodeAi({
             targetNodeId: basaltNode.nodeId,
@@ -4070,8 +4488,7 @@ export class SwarmOrchestrator {
           attemptedFailures.push({ channel: `basalt@${basaltNode.nodeName}`, error: err.message });
         }
       }
-      const magnitudeNode = roster.find((r) => r.magnitudeAvailable && canTryLocalFallback(r.nodeId, 'magnitude'));
-      if (magnitudeNode) {
+      for (const magnitudeNode of roster.filter((r) => r.online !== false && r.magnitudeAvailable && canTryLocalFallback(r.nodeId, 'magnitude'))) {
         try {
           const res = await this.callNodeAi({
             targetNodeId: magnitudeNode.nodeId,
@@ -4096,8 +4513,7 @@ export class SwarmOrchestrator {
           attemptedFailures.push({ channel: `magnitude@${magnitudeNode.nodeName}`, error: err.message });
         }
       }
-      const strataNode = roster.find((r) => r.strataAvailable && canTryLocalFallback(r.nodeId, 'strata'));
-      if (strataNode) {
+      for (const strataNode of roster.filter((r) => r.online !== false && r.strataAvailable && canTryLocalFallback(r.nodeId, 'strata'))) {
         try {
           const res = await this.callNodeAi({
             targetNodeId: strataNode.nodeId,
@@ -4123,14 +4539,15 @@ export class SwarmOrchestrator {
         }
       }
       const ollamaCandidates = roster
-        .filter((r) => r.ollamaAvailable && (r.models?.length || 0) > 0 && canTryLocalFallback(r.nodeId, 'local-ai'))
+        .filter((r) => r.online !== false && r.ollamaAvailable && (r.models?.length || 0) > 0 && canTryLocalFallback(r.nodeId, 'local-ai'))
         .sort((a, b) => {
+          if ((b.vramGb || 0) !== (a.vramGb || 0)) return (b.vramGb || 0) - (a.vramGb || 0);
+          if (Number(Boolean(!b.busy)) !== Number(Boolean(!a.busy))) return Number(Boolean(!b.busy)) - Number(Boolean(!a.busy));
           if (a.nodeId === failedNodeId && b.nodeId !== failedNodeId) return -1;
           if (b.nodeId === failedNodeId && a.nodeId !== failedNodeId) return 1;
-          return ((b.vramGb || 0) - (a.vramGb || 0)) || (Number(Boolean(!b.busy)) - Number(Boolean(!a.busy)));
+          return 0;
         });
-      const ollamaNode = ollamaCandidates[0];
-      if (ollamaNode) {
+      for (const ollamaNode of ollamaCandidates) {
         try {
           const fbModel = ollamaNode.activeModel || ollamaNode.models[0];
           const res = await this.callNodeAi({
@@ -4149,7 +4566,7 @@ export class SwarmOrchestrator {
               escalated: true,
               res,
               attemptedFailures,
-              note: `> 🦙 *${failedEngine} gián đoạn (${reason || 'mất tín hiệu'}) → Đã dự phòng qua **Local AI Ollama (${ollamaNode.nodeName} • ${fbModel})***\n\n`
+              note: `> 🦙 *${failedEngine} gián đoạn (${reason || 'mất tín hiệu'}) → Đã dự phòng qua **Local AI Ollama (${ollamaNode.nodeName} • ${res.model || fbModel})***\n\n`
             };
           }
         } catch (err) {
@@ -4160,7 +4577,7 @@ export class SwarmOrchestrator {
 
     const rotateWithWeb = poolState?.rotation?.rotateWithWebAi !== false;
     const webBridges = (poolState?.webAiChannels || []).filter((w) => w.enabled && (!bridgeOnly || w.hasBridge));
-    if (failedEngine !== 'web-ai' && rotateWithWeb && webBridges.length > 0 && this.aiPool?.callWebAiChannel) {
+    if (allowCloud && failedEngine !== 'web-ai' && rotateWithWeb && webBridges.length > 0 && this.aiPool?.callWebAiChannel) {
       try {
         const wRes = await this.aiPool.callWebAiChannel({
           messages,
@@ -4972,9 +5389,21 @@ export class SwarmOrchestrator {
       }
 
       const isLocalLead = job.leadAi.engine === 'local-ai' || job.leadAi.engine === 'strata' || job.leadAi.engine === 'basalt' || job.leadAi.engine === 'magnitude';
+      if (res?.failover && res?.reply && !/^\s*>\s*(?:🔄|⚡|🦙)/u.test(res.reply)) {
+        const fromEng = res.failoverFromEngine || job.leadAi.engine;
+        res.reply = `> 🔄 *Kênh **${fromEng}** hết quota/gián đoạn → tự động điều phối sang **${res.nodeName || job.leadAi.nodeName} (${res.model || res.engine})***\n\n${res.reply}`;
+      }
       const adequacy = isLocalLead
         ? isLocalAiFailureOrInadequate(res?.reply || '', directErr)
-        : { inadequate: Boolean(directErr || !String(res?.reply || '').trim()), reason: directErr?.message || 'Kênh không có phản hồi' };
+        : {
+            inadequate: Boolean(
+              directErr ||
+              res?.ok === false ||
+              !String(res?.reply || '').trim() ||
+              isCliOrShellFailoverEligible(res?.engine || job.leadAi.engine, { ok: res?.ok !== false, output: res?.reply || '' })
+            ),
+            reason: directErr?.message || (res?.ok === false ? String(res?.reply || 'Kênh CLI gặp lỗi/hết quota').slice(0, 180) : 'Kênh không có phản hồi')
+          };
       if (directErr || adequacy.inadequate) {
         const failReason = directErr?.message || adequacy.reason || 'Kênh không phản hồi';
         this.updateChatByJobId(job.id, {
@@ -4986,6 +5415,8 @@ export class SwarmOrchestrator {
           roster,
           messages: [...directMessages, { role: 'user', content: directUserPrompt }],
           prompt: directUserPrompt,
+          images: Array.isArray(job.imageParts) ? job.imageParts.map((p) => p?.base64).filter(Boolean) : [],
+          imageParts: Array.isArray(job.imageParts) ? job.imageParts : [],
           reason: failReason,
           failedEngine: job.leadAi.engine,
           bridgeOnly: true,
@@ -5727,13 +6158,15 @@ export class SwarmOrchestrator {
             { role: 'user', content: plannerUser }
           ],
           prompt: plannerUser,
+          images: Array.isArray(job.imageParts) ? job.imageParts.map((p) => p?.base64).filter(Boolean) : [],
+          imageParts: Array.isArray(job.imageParts) ? job.imageParts : [],
           reason: err.message,
           failedEngine: job.leadAi.engine,
           bridgeOnly: true
         });
         if (escPlan.escalated && escPlan.res) {
           this.updateChatByJobId(job.id, {
-            text: `⚠️ Local AI Lead gặp lỗi (${err.message}).\n⚡ Tự động đẩy lập kế hoạch sang **${escPlan.res.model}**...`,
+            text: `⚠️ Lead ${job.leadAi.engine} gặp lỗi (${err.message}).\n⚡ Tự động đẩy lập kế hoạch sang **${escPlan.res.nodeName} (${escPlan.res.model})**...`,
             meta: { status: 'planning' }
           });
           job.leadAi = { nodeId: escPlan.res.nodeId, nodeName: escPlan.res.nodeName, engine: escPlan.res.engine, model: escPlan.res.model };
@@ -6251,65 +6684,27 @@ export class SwarmOrchestrator {
 
               if (sub.engine !== 'local-ai' && isCliOrShellFailoverEligible(sub.engine, workerRes)) {
                 const prevEngine = sub.engine;
-                const localCandidates = (roster || [])
-                  .filter((r) => isLocalCapableRosterNode(r))
-                  .sort((a, b) => {
-                    const aHost = a.nodeId === (job.hostNodeId || job.leadAi?.nodeId) ? 1 : 0;
-                    const bHost = b.nodeId === (job.hostNodeId || job.leadAi?.nodeId) ? 1 : 0;
-                    if (bHost !== aHost) return bHost - aHost;
-                    return (b.vramGb || 0) - (a.vramGb || 0);
-                  });
-                const fbNode = localCandidates[0];
-                if (fbNode) {
-                  const pickedFb = Array.isArray(fbNode.models) && fbNode.models.length > 0
-                    ? pickBestModelForTask(effectiveInstruction, fbNode.models, fbNode.activeModel)
-                    : null;
-                  const fbModel = fbNode.activeModel || pickedFb?.recommendedModel || fbNode.models?.[0] || 'auto';
-                  try {
-                    this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', `🔄 ${prevEngine} không khả dụng → tự chuyển liền mạch sang Local AI (${fbNode.nodeName} • ${fbModel})...`);
-                    this.updateChatByJobId(job.id, {
-                      text: renderLiveProgressText(`🔄 ${prevEngine} lỗi/chưa đăng nhập → tự chuyển sang ${fbNode.nodeName} (${fbModel})`),
-                      meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
-                    });
-                  } catch {}
-                  const fbProjectPath = fbNode.nodeId === job.hostNodeId ? (job.projectPath || '') : '';
-                  const fbRes = await this.dispatchWorkerSubtask({
-                    targetNodeId: fbNode.nodeId,
-                    engine: 'local-ai',
-                    model: fbModel,
-                    instruction: effectiveInstruction,
-                    projectTree,
-                    filesContext,
-                    targetFiles: sub.targetFiles,
-                    seedPatches: seedPatchesForSub,
-                    actions: null,
-                    leadAi: { nodeId: fbNode.nodeId, nodeName: fbNode.nodeName, engine: 'local-ai', model: fbModel },
-                    nasTaskDir: nasHydrated?.localDir || '',
-                    projectId: fbNode.nodeId === job.hostNodeId ? (job.projectId || '') : '',
-                    projectPath: fbProjectPath,
-                    harness: effectiveHarness,
-                    verifyCommand: subVerifyCmd,
-                    maxRepairRounds: subMaxRepairs,
-                    onProgress: (msg) => {
-                      if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
-                        this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', msg);
-                        this.updateChatByJobId(job.id, {
-                          text: renderLiveProgressText(msg),
-                          meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
-                        });
-                      }
-                    }
-                  }).catch(() => null);
-                  if (fbRes && fbRes.ok !== false) {
-                    sub.engine = 'local-ai';
-                    sub.model = fbRes.model || fbModel;
-                    sub.targetNodeId = fbNode.nodeId;
-                    sub.targetNodeName = fbNode.nodeName;
-                    workerRes = {
-                      ...fbRes,
-                      output: `🔄 *(${prevEngine} chưa sẵn sàng → đã chuyển liền mạch sang Local AI ${fbNode.nodeName} • ${sub.model})*\n\n${fbRes.output || ''}`
-                    };
-                  }
+                const failReason = String(workerRes?.error || workerRes?.output || 'CLI hết quota/lỗi').slice(0, 160);
+                const recovered = await this._failoverWorkerSubtask({
+                  job,
+                  sub,
+                  roster,
+                  effectiveInstruction,
+                  projectTree,
+                  filesContext,
+                  seedPatchesForSub,
+                  nasHydrated,
+                  effectiveHarness,
+                  subVerifyCmd,
+                  subMaxRepairs,
+                  jobAbort,
+                  renderLiveProgressText,
+                  triedNodeIds,
+                  prevEngine,
+                  failReason
+                });
+                if (recovered.recovered && recovered.result) {
+                  workerRes = recovered.result;
                 }
               }
 
@@ -6426,6 +6821,49 @@ export class SwarmOrchestrator {
               break;
             } catch (err) {
               if (workerFlow) this.matrix?.endFlow(workerFlow, { status: 'error', detail: err.message });
+              if (sub.engine !== 'local-ai' && isCliOrShellFailoverEligible(sub.engine, { ok: false, error: err.message })) {
+                const prevEngine = sub.engine;
+                const recovered = await this._failoverWorkerSubtask({
+                  job,
+                  sub,
+                  roster,
+                  effectiveInstruction,
+                  projectTree,
+                  filesContext,
+                  seedPatchesForSub,
+                  nasHydrated,
+                  effectiveHarness,
+                  subVerifyCmd,
+                  subMaxRepairs,
+                  jobAbort,
+                  renderLiveProgressText,
+                  triedNodeIds,
+                  prevEngine,
+                  failReason: err.message
+                }).catch(() => ({ recovered: false, result: null }));
+                if (recovered.recovered && recovered.result) {
+                  const recRes = recovered.result;
+                  sub.output = recRes.output || '(Hoàn tất)';
+                  sub.handoffNote = recRes.handoffNote || '';
+                  sub.durationMs = recRes.durationMs || 0;
+                  sub.worktreeMode = recRes.worktreeMode || 'stage-dir';
+                  sub.verification = recRes.verification || null;
+                  sub.gitDiff = recRes.gitDiff || '';
+                  const verifyBlocked = Boolean(recRes.verification && recRes.verification.ok === false);
+                  sub.status = (verifyBlocked || recRes.ok === false) ? 'error' : 'done';
+                  sub.blockedByVerify = verifyBlocked;
+                  if (!verifyBlocked && Array.isArray(recRes.patches) && recRes.patches.length > 0) {
+                    sub.patchesCount = recRes.patches.length;
+                    sub.modifiedFiles = recRes.patches.map((p) => p.path);
+                    for (const p of recRes.patches) {
+                      const existIdx = allPatches.findIndex((ap) => ap.path === p.path);
+                      if (existIdx !== -1) allPatches[existIdx] = p;
+                      else allPatches.push(p);
+                    }
+                  }
+                  if (sub.status === 'done') break;
+                }
+              }
               if ((sub.engine === 'computer-control' || sub.engine === 'browser-control' || sub.engine === 'shell') && attempt < maxRetries) {
                 const localNode = roster.find((r) => r.nodeId === sub.targetNodeId && r.ollamaAvailable)
                   || desktopNodes.find((d) => d.ollamaAvailable);

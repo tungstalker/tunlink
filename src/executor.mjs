@@ -967,7 +967,11 @@ export function extractJsonObject(text) {
 }
 
 const CLI_MODEL_FLAG_ERROR_RE = /unknown option|unrecognized (option|argument)|unexpected argument.*(--model|-m)|invalid option/i;
-const CLI_RATE_LIMIT_RE = /(429|rate[ _-]?limit|too many requests|quota[ _-]?exceeded|usage[ _-]?limit|credit balance|insufficient[ _-]?quota|limit reached|overloaded|exhausted|billing|try again in|token limit|out of credits|exceeded your current quota)/i;
+const CLI_RATE_LIMIT_RE = /(429|rate[ _-]?limit|too[ _-]?many[ _-]?requests|resource[ _-]?exhausted|quota(?:[ _-]?(?:exceeded|limit|reached|exhausted|depleted|full))?|out of quota|usage[ _-]?limit|credit balance|insufficient[ _-]?quota|limit reached|hit your limit|reached (?:your |the )?limit|(?:daily|weekly|hourly|5-hour|session|window|message|usage|spend|monthly)[ _-]?(?:limit|cap|quota)|resets? (?:in|at)\b|at capacity|capacity[ _-]?exhausted|service[ _-]?unavailable|overloaded|exhausted|billing|try again in|token limit|out of credits|exceeded your current quota|hết quota|hết hạn mức|chạm giới hạn|đang cooldown|không có phần mềm cli|thất bại hoặc hết hạn mức)/i;
+
+export function isCliQuotaError(text) {
+  return CLI_RATE_LIMIT_RE.test(String(text || ''));
+}
 
 // Run ANY external AI Coding CLI: agy | claude | opencode | codex | gemini
 // Supports optional `customEnv` for multi-account isolated profiles & `model` for automatic CLI model rotation!
@@ -1166,34 +1170,83 @@ export async function runCliWithRotation({
   timeoutMs = 300000,
   aiPool = null,
   availableClis = [],
-  nodeId = ''
+  nodeId = '',
+  allowCrossCliFailover = true,
+  _runCliAgent = null
 }) {
   const logs = [];
-  if (!aiPool) {
-    const eng = requestedEngine === 'auto-rotate' ? (availableClis[0] || 'gemini') : requestedEngine;
-    const res = await runCliAgent({ engine: eng, instruction, cwd, continueLast, timeoutMs });
-    return { ...res, usedEngine: eng, usedAccount: null, model: '', rotationNote: `${eng} [mặc định]` };
-  }
+  const execCli = typeof _runCliAgent === 'function' ? _runCliAgent : runCliAgent;
 
-  const plan = aiPool.buildCliRotationPlan({ requestedEngine, availableClis, nodeId, instruction });
-  if (plan.length === 0) {
+  if (!aiPool) {
+    const reqEng = String(requestedEngine || 'auto-rotate').trim().toLowerCase();
+    const candidates = reqEng === 'auto-rotate'
+      ? (Array.isArray(availableClis) && availableClis.length > 0 ? availableClis : ['gemini', 'claude', 'codex'])
+      : (allowCrossCliFailover !== false && Array.isArray(availableClis) && availableClis.length > 0
+          ? [reqEng, ...availableClis.filter((c) => c !== reqEng)]
+          : [reqEng]);
+    let lastNoPoolRes = null;
+    let anyQuotaNoPool = false;
+    const attemptedSteps = [];
+    for (const eng of candidates) {
+      logs.push(`🔄 Thử CLI: ${eng}`);
+      const res = await execCli({ engine: eng, instruction, cwd, continueLast, timeoutMs });
+      const combinedText = `${res.output || ''}\n${(res.logs || []).join('\n')}`;
+      const rateLimited = CLI_RATE_LIMIT_RE.test(combinedText);
+      const silentQuota = res.exitCode === 0 && rateLimited && String(res.output || '').trim().length < 900;
+      const ok = res.exitCode === 0 && !silentQuota && !/not recognized|command not found|ENOENT/i.test(combinedText);
+      if (rateLimited) anyQuotaNoPool = true;
+      attemptedSteps.push({ engine: eng, ok, rateLimited });
+      lastNoPoolRes = res;
+      if (ok) {
+        return {
+          ...res,
+          logs: [...logs, ...(res.logs || [])],
+          usedEngine: eng,
+          usedAccount: null,
+          model: '',
+          rotationNote: `${eng} [mặc định]`,
+          quotaExhausted: false,
+          attemptedSteps
+        };
+      }
+      logs.push(rateLimited ? `⏳ ${eng} chạm giới hạn quota → chuyển CLI kế tiếp` : `⚠️ ${eng} lỗi → chuyển CLI kế tiếp`);
+    }
     return {
-      exitCode: 1,
-      output: 'Không có phần mềm CLI nào khả dụng để xoay vòng trên máy này.',
-      logs: ['Không có CLI khả dụng trong hàng xoay vòng.'],
+      exitCode: lastNoPoolRes?.exitCode || 1,
+      output: lastNoPoolRes?.output || 'Tất cả CLI đều thất bại hoặc hết quota.',
+      logs,
       usedEngine: requestedEngine,
       usedAccount: null,
       model: '',
-      rotationNote: `${requestedEngine} [không khả dụng]`
+      rotationNote: `${requestedEngine} [thất bại]`,
+      quotaExhausted: anyQuotaNoPool || CLI_RATE_LIMIT_RE.test(lastNoPoolRes?.output || ''),
+      attemptedSteps
+    };
+  }
+
+  const plan = aiPool.buildCliRotationPlan({ requestedEngine, availableClis, nodeId, instruction, allowCrossCliFailover });
+  if (plan.length === 0) {
+    return {
+      exitCode: 1,
+      output: 'Tất cả CLI trên máy này đều đang hết quota/cooldown hoặc chưa cài đặt.',
+      logs: ['Không có CLI khả dụng trong hàng xoay vòng (đang cooldown hoặc chưa cài đặt).'],
+      usedEngine: requestedEngine,
+      usedAccount: null,
+      model: '',
+      rotationNote: `${requestedEngine} [hết quota/cooldown]`,
+      quotaExhausted: true,
+      attemptedSteps: []
     };
   }
 
   let lastRes = null;
+  let anyQuotaHit = false;
+  const attemptedSteps = [];
   for (const step of plan) {
     const accountTag = step.account ? (step.account.accountEmail || step.account.label) : 'mặc định';
     const baseLabel = `${step.engine} [${accountTag}]`;
     const candidateModels = step.model
-      ? [step.model, ...(Array.isArray(step.fallbackModels) ? step.fallbackModels.slice(0, 1) : [])]
+      ? [step.model, ...(Array.isArray(step.fallbackModels) ? step.fallbackModels.slice(0, 2) : [])]
       : [''];
     const customEnv = step.account ? aiPool.buildAccountEnv(step.account) : null;
 
@@ -1206,7 +1259,7 @@ export async function runCliWithRotation({
       const label = tryModel ? `${baseLabel} [${tryModel}]` : baseLabel;
       logs.push(`🔄 Xoay vòng thử: ${label}`);
       const t0 = Date.now();
-      const res = await runCliAgent({
+      const res = await execCli({
         engine: step.engine,
         instruction,
         cwd,
@@ -1246,10 +1299,13 @@ export async function runCliWithRotation({
       });
       const dur = Date.now() - t0;
       const combinedText = `${res.output || ''}\n${(res.logs || []).join('\n')}`;
-      const ok = res.exitCode === 0 && !/not recognized|command not found|ENOENT/i.test(combinedText);
+      const rateLimited = CLI_RATE_LIMIT_RE.test(combinedText);
+      const silentQuotaFailure = res.exitCode === 0 && rateLimited && String(res.output || '').trim().length < 900;
+      const ok = res.exitCode === 0 && !silentQuotaFailure && !/not recognized|command not found|ENOENT/i.test(combinedText);
       finalCombinedText = combinedText;
       finalDur = dur;
-      lastRes = res;
+      lastRes = silentQuotaFailure ? { ...res, exitCode: 1 } : res;
+      if (rateLimited) anyQuotaHit = true;
 
       if (ok) {
         aiPool.reportCliResult({
@@ -1262,6 +1318,7 @@ export async function runCliWithRotation({
         const rotationNote = tryModel ? `${baseLabel} [${tryModel}]` : baseLabel;
         logs.push(`✅ Thành công với ${rotationNote} (${(dur / 1000).toFixed(1)}s)`);
         stepSucceeded = true;
+        attemptedSteps.push({ engine: step.engine, accountId: step.account?.id || null, model: tryModel, ok: true });
         return {
           exitCode: 0,
           output: res.output,
@@ -1269,11 +1326,12 @@ export async function runCliWithRotation({
           usedEngine: step.engine,
           usedAccount: step.account?.label || null,
           model: tryModel,
-          rotationNote
+          rotationNote,
+          quotaExhausted: false,
+          attemptedSteps
         };
       }
 
-      const rateLimited = CLI_RATE_LIMIT_RE.test(combinedText);
       const nextModel = candidateModels[mIdx + 1];
       if (rateLimited && nextModel) {
         logs.push(`⏳ ${label} chạm giới hạn model → xoay sang model dự phòng [${nextModel}] trước khi đổi tài khoản`);
@@ -1291,6 +1349,8 @@ export async function runCliWithRotation({
         output: finalCombinedText,
         durationMs: finalDur
       });
+      if (hitLimit) anyQuotaHit = true;
+      attemptedSteps.push({ engine: step.engine, accountId: step.account?.id || null, ok: false, rateLimited: Boolean(hitLimit) });
       logs.push(
         hitLimit
           ? `⏳ ${baseLabel} chạm giới hạn token/quota → đưa vào cooldown & chuyển sang mục kế tiếp`
@@ -1300,13 +1360,15 @@ export async function runCliWithRotation({
   }
 
   return {
-    exitCode: lastRes?.exitCode ?? 1,
+    exitCode: lastRes?.exitCode || 1,
     output: lastRes?.output || 'Tất cả CLI/tài khoản trong vòng xoay đều thất bại hoặc hết hạn mức.',
     logs,
     usedEngine: requestedEngine,
     usedAccount: null,
     model: '',
-    rotationNote: `${requestedEngine} [thất bại]`
+    rotationNote: `${requestedEngine} [thất bại]`,
+    quotaExhausted: anyQuotaHit || CLI_RATE_LIMIT_RE.test(lastRes?.output || ''),
+    attemptedSteps
   };
 }
 
@@ -1470,6 +1532,7 @@ export async function runIsolatedWorkerSubtask({
   memoryContext = '',
   images = [],
   imageParts = [],
+  deferLocalFallback = false,
   _cliRunner = null
 }) {
   let effectiveMemoryContext = String(memoryContext || '').trim();
@@ -1485,7 +1548,7 @@ export async function runIsolatedWorkerSubtask({
   }
   const startedAt = Date.now();
   const effectiveNodeId = String(nodeId || config?.nodeId || '').trim();
-  const isCliEngine = engine === 'auto-rotate' || ['agy', 'claude', 'opencode', 'codex', 'gemini'].includes(engine);
+  const isCliEngine = engine === 'auto-rotate' || ['agy', 'claude', 'opencode', 'codex', 'gemini', 'openclaw', 'hermes'].includes(engine);
   const effectiveUseWorktree = useGitWorktree !== false && harness?.worktreeIsolation !== false;
   const canUseWorktree = Boolean(
     effectiveUseWorktree &&
@@ -1910,9 +1973,11 @@ export async function runIsolatedWorkerSubtask({
         timeoutMs: 300000,
         aiPool,
         availableClis,
-        nodeId: effectiveNodeId
+        nodeId: effectiveNodeId,
+        allowCrossCliFailover: true
       });
       if (cliRes.usedEngine) lastUsedCliEngine = cliRes.usedEngine;
+      var cliQuotaExhaustedFlag = Boolean(cliRes.quotaExhausted || (cliRes.exitCode !== 0 && isCliQuotaError(cliRes.output)));
       exitCode = cliRes.exitCode;
       output = cliRes.output;
       logs.push(...(cliRes.logs || []));
@@ -1921,8 +1986,11 @@ export async function runIsolatedWorkerSubtask({
           ? `${cliRes.usedEngine} (${cliRes.usedAccount})${cliRes.model ? ` [${cliRes.model}]` : ''}`
           : `${cliRes.usedEngine || engine}${cliRes.model ? ` [${cliRes.model}]` : ''}`);
 
+      const hasPrivateMedia = (Array.isArray(images) && images.length > 0) || (Array.isArray(imageParts) && imageParts.length > 0);
+      const blockCloudForMedia = hasPrivateMedia && config?.mediaStorage?.blockMediaToCloudApi !== false;
+
       // Seamless fallback to External API if all CLIs hit quota/unavailable and fallback is enabled!
-      if (exitCode !== 0 && aiPool?.vault?.rotation?.fallbackToExternalApi && (callExternalApiFn || aiPool.getPublicState().activeApiCount > 0)) {
+      if (exitCode !== 0 && !blockCloudForMedia && aiPool?.vault?.rotation?.fallbackToExternalApi && (callExternalApiFn || aiPool.getPublicState().activeApiCount > 0)) {
         try {
           logs.push('☁️ Tất cả CLI bận/hết quota → tự động chuyển sang External API Pool...');
           await runApiWorkerPrompt(async (msgs) => {
@@ -1935,6 +2003,41 @@ export async function runIsolatedWorkerSubtask({
           exitCode = 0;
         } catch (fbErr) {
           logs.push(`⚠️ Fallback External API thất bại: ${fbErr.message}`);
+        }
+      }
+
+      // Automatic fallback to Local AI (Ollama) right on this worker if all CLIs are exhausted
+      if (exitCode !== 0 && !deferLocalFallback && aiPool?.vault?.rotation?.fallbackToLocalAi !== false && config?.ollamaUrl) {
+        try {
+          let localModel = String(config.activeModel || config.defaultModel || '').trim();
+          if (!localModel) {
+            try {
+              const tRes = await fetch(`${config.ollamaUrl}/api/tags`, { signal: AbortSignal.timeout(3000) });
+              if (tRes.ok) {
+                const tJson = await tRes.json().catch(() => null);
+                const names = (tJson?.models || []).map((m) => m?.name).filter(Boolean);
+                localModel = names.find((n) => /qwen4|35b|32b|27b|24b/i.test(n)) || names[0] || '';
+              }
+            } catch {}
+          }
+          if (localModel) {
+            logs.push(`🦙 Tất cả CLI hết quota/lỗi → tự động điều phối sang Local AI (${localModel})...`);
+            try { onProgress?.(`🦙 CLI hết quota → tự chuyển sang Local AI (${localModel})...`); } catch {}
+            await runApiWorkerPrompt(async (msgs) => {
+              const reply = await callOllamaChat(
+                `${config.ollamaUrl}/api/chat`,
+                null,
+                localModel,
+                msgs,
+                { numCtx: Number(config?.ollamaNumCtx) || 0, onDelta }
+              );
+              resolvedModel = `Fallback Local AI: ${localModel}`;
+              return reply;
+            }, localModel);
+            exitCode = 0;
+          }
+        } catch (fbLocalErr) {
+          logs.push(`⚠️ Fallback Local AI cục bộ thất bại: ${fbLocalErr.message}`);
         }
       }
 
@@ -2152,6 +2255,7 @@ export async function runIsolatedWorkerSubtask({
       ok: exitCode === 0 && !verifyFailed,
       warning: warningFlag,
       exitCode,
+      quotaExhausted: exitCode !== 0 && Boolean(typeof cliQuotaExhaustedFlag !== 'undefined' ? cliQuotaExhaustedFlag : false),
       engine,
       model: resolvedModel || (engine === 'local-ai' ? (model || config.activeModel || config.defaultModel) : engine),
       output,

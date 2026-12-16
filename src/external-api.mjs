@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
 import { isNodeInSwarm, getActiveSwarmId } from './swarm-membership.mjs';
-import { runCliWithRotation } from './executor.mjs';
+import { runCliWithRotation, isCliQuotaError } from './executor.mjs';
 import { redactMediaDataUrls } from './secret-guard.mjs';
 
 const INTERNAL_MEDIA_URL_RE = /(^file:\/\/|\/api\/chat\/attachments\/|\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|[^/:]+\.local)(?::\d+)?(?:\/|$))/i;
@@ -1829,6 +1829,9 @@ export class ExternalApiManager {
       return res.end(JSON.stringify(payload));
     };
 
+    let cliFailoverFrom = '';
+    let effectiveModelRoute = requestedModel;
+
     try {
       // 1. Multi-machine Swarm Orchestration (`swarm/orchestrate` or Swarm key configured with routingMode === 'orchestrate')
       const wantsOrchestrate =
@@ -1902,35 +1905,54 @@ export class ExternalApiManager {
         }
       }
 
-      // 2. CLI Pool route (`cli/...`)
-      if (requestedModel.startsWith('cli/')) {
+      // 2. CLI Pool route (`cli/...`) with automatic Swarm Local AI / API Pool failover when quota-exhausted
+      if (effectiveModelRoute.startsWith('cli/')) {
         if (!key.allowCliPool) {
           const err = buildOpenAiError(403, 'API key does not have permission for cli/* models.', 'permission_error', 'CLI_POOL_FORBIDDEN');
           this.recordUsage(key, { model: requestedModel, promptTokens: promptTokensEst, status: 403, ok: false, clientIp, userAgent, error: err.body.error.message });
           res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
           return res.end(JSON.stringify(err.body));
         }
-        const reqEng = requestedModel.slice('cli/'.length).trim() || 'auto-rotate';
+        const reqEng = effectiveModelRoute.slice('cli/'.length).trim() || 'auto-rotate';
         const localProf = linkedNodes.find((n) => n.isSelf);
         const availableClis = Object.values(localProf?.agents || {}).filter((a) => a && a.available).map((a) => a.id);
         const sandboxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-extapi-'));
+        let cliOut = null;
         try {
           const promptText = normalizeMessagesToPrompt(messages);
-          const out = await runCliWithRotation({
+          cliOut = await runCliWithRotation({
             requestedEngine: reqEng === 'auto' ? 'auto-rotate' : reqEng,
             instruction: promptText,
             cwd: sandboxDir,
             timeoutMs: 180000,
             aiPool,
             availableClis,
-            nodeId: config.nodeId
+            nodeId: config.nodeId,
+            allowCrossCliFailover: true
           });
-          if (out.exitCode !== 0 && !out.output) {
-            throw new Error('CLI agent execution failed.');
-          }
-          return sendOpenAiJsonReply(out.output || '', `cli/${out.usedEngine || reqEng}`, config.nodeName);
         } finally {
           try { fs.rmSync(sandboxDir, { recursive: true, force: true }); } catch {}
+        }
+        const cliFailed =
+          !cliOut ||
+          cliOut.exitCode !== 0 ||
+          !String(cliOut.output || '').trim() ||
+          Boolean(cliOut.quotaExhausted) ||
+          (String(cliOut.output || '').length < 900 && isCliQuotaError(cliOut.output));
+        if (!cliFailed) {
+          return sendOpenAiJsonReply(cliOut.output || '', `cli/${cliOut.usedEngine || reqEng}`, config.nodeName);
+        }
+        if (key.allowLocalAi !== false) {
+          cliFailoverFrom = requestedModel;
+          effectiveModelRoute = 'swarm/auto';
+        } else {
+          const hasPool = Number(aiPoolState?.activeApiCount || 0) > 0 || linkedNodes.some((n) => !n.isSelf && n.online && Number(n.aiPoolSummary?.sharedApiCount || 0) > 0);
+          const blockCloudForMedia = mediaCheck.hasMedia && config?.mediaStorage?.blockMediaToCloudApi !== false;
+          if (key.allowApiPool && hasPool && !blockCloudForMedia) {
+            const out = await callMeshExternalApi({ messages, model: '', preferredProvider: '', targetNodeId: key.scopeType === 'machine' ? (key.targetNodeId || config.nodeId) : '' });
+            return sendOpenAiJsonReply(out.reply || '', out.model || 'api/auto', out.servedByNodeName || 'API Pool', null, { 'X-TunLink-Failover-From': requestedModel });
+          }
+          throw Object.assign(new Error(cliOut?.output || 'All CLI engines exhausted or failed.'), { statusCode: 503, code: 'CLI_QUOTA_EXHAUSTED' });
         }
       }
 
@@ -1991,15 +2013,15 @@ export class ExternalApiManager {
       }
 
       const pinnedEngine = normalizeEnginePreference(key.enginePreference);
-      const isVirtualRoute = ['auto', 'machine/auto', 'swarm/auto', 'swarm/fast', 'swarm/coding', 'swarm/round-robin'].includes(requestedModel);
+      const isVirtualRoute = ['auto', 'machine/auto', 'swarm/auto', 'swarm/fast', 'swarm/coding', 'swarm/round-robin'].includes(effectiveModelRoute);
       const pinnedModelPref = String(key.modelPreference || '').trim();
-      const effectiveRequestedModel = pinnedModelPref && isVirtualRoute ? pinnedModelPref : requestedModel;
+      const effectiveRequestedModel = pinnedModelPref && isVirtualRoute ? pinnedModelPref : effectiveModelRoute;
 
       let candidates = this.resolveLocalModelCandidates({ key, requestedModel: effectiveRequestedModel, config, linkedNodes, nodeToSlot, modelLab });
       // If a stale pinned modelPreference (e.g. removed model or switched engine) matched nothing on a virtual route like swarm/auto,
       // fall back to resolving the virtual route across all available Swarm nodes and local engines!
       if (candidates.length === 0 && pinnedModelPref && isVirtualRoute) {
-        candidates = this.resolveLocalModelCandidates({ key, requestedModel, config, linkedNodes, nodeToSlot, modelLab });
+        candidates = this.resolveLocalModelCandidates({ key, requestedModel: effectiveModelRoute, config, linkedNodes, nodeToSlot, modelLab });
       }
       if (candidates.length === 0) {
         if (key.allowApiPool && isVirtualRoute && hasMeshApiPool) {
@@ -2182,7 +2204,8 @@ export class ExternalApiManager {
             'X-TunLink-Model': data?.model || targetModel,
             'X-TunLink-Engine': targetEngine,
             'X-TunLink-Scope': key.scopeType,
-            'X-TunLink-Media-Privacy': 'ram-only-zero-disk'
+            'X-TunLink-Media-Privacy': 'ram-only-zero-disk',
+            ...(cliFailoverFrom ? { 'X-TunLink-Failover-From': cliFailoverFrom } : {})
           });
           return res.end(JSON.stringify(data));
         };
