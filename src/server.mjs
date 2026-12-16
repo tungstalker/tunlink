@@ -4995,6 +4995,15 @@ function renderJoinSwarmHtml({ hubUrl, hubName, hubNodeId, invite, uiNonce, loca
 }
 
 async function handleRequest(req, res) {
+  // FIX(iss-c5627665): trước đây `webCtx` chỉ được khai báo bằng `const` bên trong khối auth,
+  // nên các handler khác (vd. GET /api/mesh/nodes) tham chiếu tới nó sẽ ném
+  // ReferenceError "webCtx is not defined" -> server trả 500.
+  // Khai báo ở phạm vi hàm với mặc định an toàn: coi như thiết bị từ xa (không phải local),
+  // không bị chặn điều khiển, và không tự ý từ chối yêu cầu.
+  let webCtx = { ok: true, isLocal: false, authMethod: 'unresolved', controlDenied: false };
+  try {
+    webCtx.isLocal = isLocalRequest(req);
+  } catch {}
   const rawReqUrl = String(req.url || '/');
   const qIdx = rawReqUrl.indexOf('?');
   const rawReqPath = qIdx >= 0 ? rawReqUrl.slice(0, qIdx) : rawReqUrl;
@@ -9267,7 +9276,9 @@ async function handleRequest(req, res) {
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
       const isLocalCompanionRoute = isLocalRequest(req) && pathname.startsWith('/api/studio/companions/');
-      const webCtx = isLocalCompanionRoute
+      // Gán vào biến cấp hàm (đã khai báo ở đầu handleRequest) thay vì khai báo `const` mới,
+      // để mọi nhánh route đọc được đúng ngữ cảnh xác thực mà không gây ReferenceError.
+      webCtx = isLocalCompanionRoute
         ? { ok: true, isLocal: true, authMethod: 'localhost-companion', controlDenied: false }
         : getWebAuthContext(req, pathname);
       if (!webCtx.ok) {
