@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { DATA_DIR } from './config.mjs';
 import { runLinuxAdminCommand } from './machine-credentials.mjs';
 import { getEnhancedEnv } from './ai-models.mjs';
+import { getClipboardText } from './control.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -828,35 +829,104 @@ export class FreeLlmApiManager {
     });
   }
 
-  async handleProvisionAction({ action = 'resume' } = {}) {
+  async handleProvisionAction({ action = 'resume', text = '', platform = '' } = {}) {
     const act = String(action || '').toLowerCase().trim();
-    if (!this.provisionJob) {
-      throw new Error('Không có phiên tự động đăng nhập / lấy token nào đang chạy.');
+
+    if (act === 'submit-manual') {
+      const rawText = String(text || '').trim();
+      if (!rawText) {
+        throw new Error('Vui lòng dán API Key hoặc Link trang web cần mở.');
+      }
+      if (/^https?:\/\//i.test(rawText)) {
+        if (!this.browserAgent) throw new Error('Browser Agent chưa sẵn sàng để mở link trên máy này.');
+        await this.browserAgent.open({ url: rawText, headless: false });
+        if (this.provisionJob) {
+          this._logProvision(`🌐 Đã mở link người dùng dán trên Chrome máy này: ${rawText}`);
+          this.provisionJob.updatedAt = new Date().toISOString();
+        }
+        return { ok: true, openedUrl: rawText, provisionJob: this.provisionJob };
+      }
+
+      const currentProv = this.provisionJob?.providers?.find((p) => p.status === 'running' || p.status === 'waiting-user') || null;
+      const cleanPlatform = String(platform || currentProv?.platform || '').trim().toLowerCase();
+      let found = extractProviderKeysFromText(rawText, cleanPlatform);
+      if (found.length === 0 && cleanPlatform && !/\s/.test(rawText) && rawText.length >= 16) {
+        found = [{ platform: cleanPlatform, key: rawText }];
+      }
+      if (found.length === 0) {
+        throw new Error('Không nhận diện được định dạng API Key hợp lệ. Hãy chọn đúng Hãng API ở ô bên cạnh hoặc dán Link https://...');
+      }
+
+      let token = this._crypto.decrypt(this.vault.sessionTokenEnc);
+      if (!token) {
+        const authOut = await this.ensureAdminAndUnifiedKey().catch(() => null);
+        if (authOut?.token) token = authOut.token;
+      }
+      let imported = 0;
+      const platforms = [];
+      for (const item of found) {
+        await this._importDiscoveredKey(token, item.platform, item.key);
+        imported += 1;
+        if (!platforms.includes(item.platform)) platforms.push(item.platform);
+        if (this.provisionJob) {
+          this.provisionJob.importedCount = (this.provisionJob.importedCount || 0) + 1;
+          const matched = (this.provisionJob.providers || []).find((p) => p.platform === item.platform);
+          if (matched) {
+            matched.status = 'imported';
+            matched.message = 'Đã nạp từ ô dán thủ công';
+          }
+        }
+      }
+      if (this.provisionJob) {
+        if (currentProv && currentProv.status !== 'imported') {
+          currentProv.status = 'imported';
+          currentProv.message = `Đã nạp ${imported} key thủ công`;
+        }
+        this._logProvision(`✅ Đã nạp ${imported} API key thủ công (${platforms.join(', ')}) vào Kho API & FreeLLMAPI!`);
+        if (this._waitResolver) {
+          const res = this._waitResolver;
+          this._waitResolver = null;
+          res('resume');
+        }
+      }
+      return { ok: true, imported, platforms, provisionJob: this.provisionJob };
     }
 
     if (act === 'harvest-current') {
       if (!this.browserAgent) throw new Error('Browser Agent chưa sẵn sàng.');
-      const page = await this.browserAgent.readPage({ includeElements: true }).catch(() => null);
-      const token = this._crypto.decrypt(this.vault.sessionTokenEnc);
-      const currentProv = this.provisionJob.providers.find((p) => p.status === 'running' || p.status === 'waiting-user');
-      const hintPlat = currentProv?.platform || '';
-      const found = extractProviderKeysFromText(`${page?.text || ''}`, hintPlat);
+      let token = this._crypto.decrypt(this.vault.sessionTokenEnc);
+      if (!token) {
+        const authOut = await this.ensureAdminAndUnifiedKey().catch(() => null);
+        if (authOut?.token) token = authOut.token;
+      }
+      const currentProv = this.provisionJob?.providers?.find((p) => p.status === 'running' || p.status === 'waiting-user') || null;
+      const cleanPlatform = String(platform || currentProv?.platform || '').trim().toLowerCase();
+      const found = await this._harvestKeysFromBrowserAndClipboard(cleanPlatform, { clickCopy: true });
       let imported = 0;
       for (const item of found) {
         await this._importDiscoveredKey(token, item.platform, item.key);
         imported += 1;
+        if (this.provisionJob) {
+          this.provisionJob.importedCount = (this.provisionJob.importedCount || 0) + 1;
+        }
       }
-      if (imported > 0 && currentProv) {
-        currentProv.status = 'imported';
-        currentProv.message = `Đã quét & lưu ${imported} key`;
-      }
-      this._logProvision(imported > 0 ? `✅ Quét tab hiện tại: đã lưu ${imported} API key!` : 'ℹ️ Chưa thấy chuỗi API key mới trên trang hiện tại.');
-      if (this._waitResolver && imported > 0) {
-        const res = this._waitResolver;
-        this._waitResolver = null;
-        res('resume');
+      if (this.provisionJob) {
+        if (imported > 0 && currentProv) {
+          currentProv.status = 'imported';
+          currentProv.message = `Đã quét DOM/Clipboard & lưu ${imported} key`;
+        }
+        this._logProvision(imported > 0 ? `✅ Quét tab & Clipboard: đã lưu ${imported} API key!` : 'ℹ️ Chưa thấy chuỗi API key mới trong trang hoặc Clipboard.');
+        if (this._waitResolver && imported > 0) {
+          const res = this._waitResolver;
+          this._waitResolver = null;
+          res('resume');
+        }
       }
       return { ok: true, imported, found: found.map((x) => ({ platform: x.platform })), provisionJob: this.provisionJob };
+    }
+
+    if (!this.provisionJob) {
+      throw new Error('Không có phiên tự động đăng nhập / lấy token nào đang chạy.');
     }
 
     if (act === 'cancel') {
@@ -881,6 +951,51 @@ export class FreeLlmApiManager {
     }
 
     return { ok: true, provisionJob: this.provisionJob };
+  }
+
+  async _harvestKeysFromBrowserAndClipboard(hintPlatform = '', { clickCopy = false } = {}) {
+    const chunks = [];
+    let page = null;
+    const readDomTexts = async () => {
+      if (!this.browserAgent) return;
+      page = await this.browserAgent.readPage({ includeElements: true }).catch(() => null);
+      if (page?.text) chunks.push(String(page.text));
+      if (typeof this.browserAgent.evalJs === 'function') {
+        const domOut = await this.browserAgent.evalJs({
+          expression: `(() => {
+            const vals = [];
+            document.querySelectorAll('input, textarea, code, pre, [data-clipboard-text]').forEach((el) => {
+              const v = (el.value !== undefined ? String(el.value) : '') + ' ' + (el.getAttribute('data-clipboard-text') || '') + ' ' + (el.textContent || '');
+              if (v.trim()) vals.push(v.trim());
+            });
+            return vals.join('\\n');
+          })()`
+        }).catch(() => null);
+        const rawDom = typeof domOut === 'string' ? domOut : (domOut?.result ?? domOut?.value ?? '');
+        if (rawDom) chunks.push(String(rawDom));
+      }
+    };
+
+    await readDomTexts();
+    const clipBefore = await getClipboardText().catch(() => '');
+    if (clipBefore) chunks.push(clipBefore);
+
+    let found = extractProviderKeysFromText(chunks.join('\n'), hintPlatform);
+    if (found.length === 0 && clickCopy && this.browserAgent && Array.isArray(page?.elements)) {
+      const copyOrRevealBtn = page.elements.find((e) => {
+        const txt = `${e.text || ''} ${e.ariaLabel || ''}`.toLowerCase().trim();
+        return /^(copy|copy key|copy api key|sao chép|reveal|show key|view key)/.test(txt) || /\b(copy api key|copy key|sao chép key)\b/.test(txt);
+      });
+      if (copyOrRevealBtn) {
+        await this.browserAgent.click({ idx: copyOrRevealBtn.idx }).catch(() => {});
+        await new Promise((r) => setTimeout(r, 550));
+        await readDomTexts();
+        const clipAfter = await getClipboardText().catch(() => '');
+        if (clipAfter) chunks.push(clipAfter);
+        found = extractProviderKeysFromText(chunks.join('\n'), hintPlatform);
+      }
+    }
+    return found;
   }
 
   async _importDiscoveredKey(token, platform, key) {
@@ -925,55 +1040,139 @@ export class FreeLlmApiManager {
     }
   }
 
-  async _attemptGuidedLogin(page, creds, pb) {
-    const textLow = String(page?.text || '').toLowerCase();
-    const els = Array.isArray(page?.elements) ? page.elements : [];
+  async _progressConsentAndContinue(page, creds) {
+    if (!this.browserAgent) return { page, needsHuman: false };
+    let cur = page || await this.browserAgent.readPage({ includeElements: true }).catch(() => null);
+    const emailLow = String(creds?.email || '').trim().toLowerCase();
 
-    // Click Google OAuth button if present on provider login screen
-    const googleBtn = els.find((e) => /google|gmail/i.test(`${e.text} ${e.ariaLabel}`) && /sign in|log in|continue|đăng nhập|tiếp tục/i.test(`${e.text} ${e.ariaLabel}`));
-    if (googleBtn) {
-      await this.browserAgent.click({ idx: googleBtn.idx }).catch(() => {});
-      await new Promise((r) => setTimeout(r, 1400));
-      page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
-    }
-
-    const emailInput = (page?.elements || []).find((e) =>
-      e.tag === 'input' && /email|identifier|tên đăng nhập/i.test(`${e.type} ${e.name} ${e.placeholder} ${e.ariaLabel}`)
-    );
-    if (emailInput && creds.email) {
-      await this.browserAgent.fill({ idx: emailInput.idx, value: creds.email, submit: true }).catch(() => {});
-      await new Promise((r) => setTimeout(r, 1500));
-      page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
-    }
-
-    const passInput = (page?.elements || []).find((e) =>
-      e.tag === 'input' && (e.type === 'password' || /password|mật khẩu/i.test(`${e.name} ${e.placeholder} ${e.ariaLabel}`))
-    );
-    if (passInput && creds.password) {
-      await this.browserAgent.fill({ idx: passInput.idx, value: creds.password, submit: true }).catch(() => {});
-      await new Promise((r) => setTimeout(r, 1800));
-      page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
-    }
-
-    const otpInput = (page?.elements || []).find((e) =>
-      e.tag === 'input' && /otp|code|verification|mã xác nhận/i.test(`${e.name} ${e.placeholder} ${e.ariaLabel}`)
-    );
-    if (otpInput && typeof this.readAccountOtpInternal === 'function') {
-      const otpOut = await this.readAccountOtpInternal({
-        accountId: creds.accountId || '',
-        email: creds.email,
-        requestedBy: 'ai'
-      }).catch(() => null);
-      if (otpOut?.ok && otpOut.code) {
-        await this.browserAgent.fill({ idx: otpInput.idx, value: otpOut.code, submit: true }).catch(() => {});
-        await new Promise((r) => setTimeout(r, 1500));
-        page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
+    for (let round = 0; round < 5; round++) {
+      if (!cur) break;
+      const urlLow = String(cur.url || '').toLowerCase();
+      const textLow = String(cur.text || '').toLowerCase();
+      const needsHuman = Boolean(
+        cur.hasCaptcha ||
+        /2-step|two-step|verify it.s you|confirm on your phone|tap yes on your phone|xác minh danh tính|nhấn vào điện thoại|enter a phone number|verify your phone|captcha|turnstile/i.test(textLow)
+      );
+      if (needsHuman) {
+        return { page: cur, needsHuman: true };
       }
+
+      const els = Array.isArray(cur.elements) ? cur.elements : [];
+      let acted = false;
+
+      // 1. Auto-click matching Email on Google/OAuth Account Chooser
+      if (emailLow) {
+        const emailTile = els.find((e) => {
+          const hay = `${e.text || ''} ${e.ariaLabel || ''}`.toLowerCase();
+          return hay.includes(emailLow) && !/use another|thêm tài khoản|remove|xóa/i.test(hay);
+        });
+        if (emailTile) {
+          await this.browserAgent.click({ idx: emailTile.idx }).catch(() => {});
+          await new Promise((r) => setTimeout(r, 1400));
+          cur = await this.browserAgent.readPage({ includeElements: true }).catch(() => cur);
+          acted = true;
+          continue;
+        }
+      }
+
+      // 2. Click "Continue with Google" / "Sign in with Google"
+      const googleBtn = els.find((e) => {
+        const hay = `${e.text || ''} ${e.ariaLabel || ''}`.toLowerCase();
+        return /google|gmail/.test(hay) && /(continue|sign in|log in|đăng nhập|tiếp tục)/.test(hay);
+      });
+      if (googleBtn && !/accounts\.google\.com/.test(urlLow)) {
+        await this.browserAgent.click({ idx: googleBtn.idx }).catch(() => {});
+        await new Promise((r) => setTimeout(r, 1500));
+        cur = await this.browserAgent.readPage({ includeElements: true }).catch(() => cur);
+        acted = true;
+        continue;
+      }
+
+      // 3. Fill Email / Password / OTP if prompt inputs are visible
+      const emailInput = els.find((e) =>
+        e.tag === 'input' && e.type !== 'password' && e.type !== 'hidden' &&
+        /email|identifier|tên đăng nhập/i.test(`${e.type} ${e.name} ${e.placeholder} ${e.ariaLabel}`)
+      );
+      if (emailInput && creds?.email) {
+        await this.browserAgent.fill({ idx: emailInput.idx, value: creds.email, submit: true }).catch(() => {});
+        await new Promise((r) => setTimeout(r, 1500));
+        cur = await this.browserAgent.readPage({ includeElements: true }).catch(() => cur);
+        acted = true;
+        continue;
+      }
+
+      const passInput = els.find((e) =>
+        e.tag === 'input' && (e.type === 'password' || /password|mật khẩu/i.test(`${e.name} ${e.placeholder} ${e.ariaLabel}`))
+      );
+      if (passInput && creds?.password) {
+        await this.browserAgent.fill({ idx: passInput.idx, value: creds.password, submit: true }).catch(() => {});
+        await new Promise((r) => setTimeout(r, 1800));
+        cur = await this.browserAgent.readPage({ includeElements: true }).catch(() => cur);
+        acted = true;
+        continue;
+      }
+
+      const otpInput = els.find((e) =>
+        e.tag === 'input' && /otp|code|verification|mã xác nhận/i.test(`${e.name} ${e.placeholder} ${e.ariaLabel}`)
+      );
+      if (otpInput && typeof this.readAccountOtpInternal === 'function') {
+        const otpOut = await this.readAccountOtpInternal({
+          accountId: creds.accountId || '',
+          email: creds.email,
+          requestedBy: 'ai'
+        }).catch(() => null);
+        if (otpOut?.ok && otpOut.code) {
+          await this.browserAgent.fill({ idx: otpInput.idx, value: otpOut.code, submit: true }).catch(() => {});
+          await new Promise((r) => setTimeout(r, 1500));
+          cur = await this.browserAgent.readPage({ includeElements: true }).catch(() => cur);
+          acted = true;
+          continue;
+        }
+      }
+
+      // 4. Tick unchecked Terms/Agreement checkboxes if consent language is present
+      const uncheckedConsentBox = els.find((e) =>
+        e.tag === 'input' && e.type === 'checkbox' && e.checked !== true &&
+        /agree|terms|policy|accept|consent|privacy|điều khoản|đồng ý/i.test(`${e.text} ${e.ariaLabel} ${e.name}`)
+      );
+      if (uncheckedConsentBox) {
+        await this.browserAgent.click({ idx: uncheckedConsentBox.idx }).catch(() => {});
+        await new Promise((r) => setTimeout(r, 400));
+        acted = true;
+      }
+
+      // 5. Auto-click safe Accept / Agree / Allow / Continue / Next / Confirm buttons
+      const safeAdvanceBtn = els.find((e) => {
+        const label = `${e.text || ''} ${e.ariaLabel || ''}`.replace(/\s+/g, ' ').trim();
+        if (!label || label.length > 48) return false;
+        const low = label.toLowerCase();
+        if (/(delete|revoke|remove|cancel|deny|reject|decline|skip for now|sign out|log out|back|previous|hủy|xóa|từ chối|quay lại)/i.test(low)) {
+          return false;
+        }
+        return /^(i\s+accept|accept(\s+all)?|i\s+agree|agree|allow|continue|next|confirm|got\s+it|get\s+started|done|ok|finish|tiếp tục|chấp nhận|đồng ý|cho phép|xác nhận|hoàn tất)$/i.test(low)
+          || /(^|\b)(accept|i agree|allow access|continue|next step)(\b|$)/i.test(low);
+      });
+      if (safeAdvanceBtn) {
+        await this.browserAgent.click({ idx: safeAdvanceBtn.idx }).catch(() => {});
+        await new Promise((r) => setTimeout(r, 1400));
+        cur = await this.browserAgent.readPage({ includeElements: true }).catch(() => cur);
+        acted = true;
+      }
+
+      if (!acted) break;
     }
 
-    const afterLow = String(page?.text || '').toLowerCase();
-    const needs2faOrVerify = page?.hasCaptcha || /2-step|two-step|verify it.s you|confirm on your phone|xác minh danh tính|nhấn vào điện thoại|choose an account/i.test(afterLow) || /sign in|log in|đăng nhập/i.test(textLow) && /accounts\.google\.com/i.test(page?.url || '');
-    return { page, needsHuman: Boolean(needs2faOrVerify) };
+    const finalLow = String(cur?.text || '').toLowerCase();
+    const stillNeedsLogin = Boolean(
+      cur?.hasCaptcha ||
+      /2-step|two-step|verify it.s you|confirm on your phone|tap yes on your phone|choose an account|use another account|enter your password|xác minh danh tính|nhấn vào điện thoại/i.test(finalLow) ||
+      (/sign in|log in|đăng nhập/i.test(finalLow) && /accounts\.google\.com/i.test(cur?.url || ''))
+    );
+    return { page: cur, needsHuman: stillNeedsLogin };
+  }
+
+  async _attemptGuidedLogin(page, creds, pb) {
+    return this._progressConsentAndContinue(page, creds, pb);
   }
 
   async startAutoProvision({
@@ -1045,11 +1244,15 @@ export class FreeLlmApiManager {
       .map((p) => getPlaybook(p))
       .filter(Boolean);
 
+    const targetNodeId = String(this.getConfig?.()?.nodeId || '').trim();
+    const targetNodeName = String(this.getConfig?.()?.nodeName || os.hostname() || targetNodeId || 'local').trim();
     this.provisionJob = {
       id: `flm-prov-${Date.now()}`,
       status: 'running',
+      nodeId: targetNodeId,
+      nodeName: targetNodeName,
       email: resolvedEmail,
-      step: 'Đang chuẩn bị FreeLLMAPI & tài khoản Gmail...',
+      step: `Đang chuẩn bị FreeLLMAPI & tài khoản Email trên ${targetNodeName}...`,
       error: '',
       authSessionId: '',
       importedCount: 0,
@@ -1101,10 +1304,15 @@ export class FreeLlmApiManager {
           return;
         }
 
-        this.provisionJob.step = 'Đang mở trình duyệt Chrome để đăng nhập Gmail...';
+        this.provisionJob.step = `Đang mở trình duyệt Chrome trên ${targetNodeName} để đăng nhập ${resolvedEmail}...`;
         try {
-          await this.browserAgent.open({ url: 'https://accounts.google.com/', headless: false });
-          this._logProvision('🌐 Đã mở Chrome cho phiên Gmail.');
+          let googlePage = await this.browserAgent.open({ url: 'https://accounts.google.com/', headless: false });
+          this._logProvision(`🌐 Đã mở Chrome trên ${targetNodeName} cho phiên Email ${resolvedEmail}.`);
+          await this._progressConsentAndContinue(googlePage, {
+            accountId,
+            email: resolvedEmail,
+            password: resolvedPassword
+          });
         } catch (browserErr) {
           this._logProvision(`⚠️ Không mở được Chrome (${browserErr.message}). Hoàn tất phần đồng bộ FreeLLMAPI.`);
           this.provisionJob.status = 'done';
@@ -1119,7 +1327,7 @@ export class FreeLlmApiManager {
 
           item.status = 'running';
           item.message = `Đang mở ${pb.label}...`;
-          this.provisionJob.step = `Đang xử lý ${pb.label} (${pb.url})...`;
+          this.provisionJob.step = `Đang xử lý ${pb.label} trên ${targetNodeName}...`;
           this._logProvision(`🔎 Mở ${pb.label}: ${pb.url}`);
 
           let page = await this.browserAgent.open({ url: pb.url, headless: false }).catch((e) => ({ error: e.message }));
@@ -1129,15 +1337,20 @@ export class FreeLlmApiManager {
             continue;
           }
           await new Promise((r) => setTimeout(r, 1200));
-          page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
+          const prog1 = await this._progressConsentAndContinue(page, {
+            accountId,
+            email: resolvedEmail,
+            password: resolvedPassword
+          }, pb);
+          page = prog1.page;
 
-          // Check CAPTCHA immediately (NEVER bypass)
-          if (page?.hasCaptcha) {
+          // Check CAPTCHA or human verification (NEVER bypass)
+          if (prog1.needsHuman || page?.hasCaptcha) {
             this.provisionJob.status = 'waiting-user';
             item.status = 'waiting-user';
-            item.message = page.captchaReason || 'Cần bạn xác minh CAPTCHA / bảo mật trên trình duyệt';
-            this.provisionJob.step = `⏸️ ${pb.label} yêu cầu xác minh người dùng trên Chrome.`;
-            this._logProvision(`⏸️ ${pb.label}: Phát hiện CAPTCHA/xác minh — vui lòng hoàn thành trên trình duyệt rồi bấm Tiếp tục.`);
+            item.message = page?.captchaReason || `Cần bạn xác minh/đăng nhập ${pb.label} trên Chrome của ${targetNodeName}`;
+            this.provisionJob.step = `⏸️ ${pb.label} chờ bạn xác minh trên Chrome (${targetNodeName}), rồi bấm Tiếp tục / Quét Key hoặc dán Key vào ô bên dưới.`;
+            this._logProvision(`⏸️ ${pb.label}: Cần bạn xác nhận trên trình duyệt — có thể bấm Tiếp tục, Quét Key/Clipboard hoặc dán Key/Link bên dưới.`);
             if (this.authAssist) {
               const sess = this.authAssist.createSession({
                 accountId,
@@ -1161,38 +1374,12 @@ export class FreeLlmApiManager {
             page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
           }
 
-          // Try guided login if login screen appears
-          const pageLow = String(page?.text || '').toLowerCase();
-          if (/sign in|log in|continue with google|accounts\.google|đăng nhập/i.test(`${pageLow} ${page?.url || ''}`)) {
-            const loginRes = await this._attemptGuidedLogin(page, {
-              accountId,
-              email: resolvedEmail,
-              password: resolvedPassword
-            }, pb);
-            page = loginRes.page;
-            if (loginRes.needsHuman) {
-              this.provisionJob.status = 'waiting-user';
-              item.status = 'waiting-user';
-              item.message = 'Chờ xác minh Google / 2FA trên trình duyệt';
-              this.provisionJob.step = `⏸️ Hoàn tất đăng nhập Google cho ${pb.label} trên Chrome rồi bấm "Tiếp tục" hoặc "Quét Key".`;
-              this._logProvision(`⏸️ ${pb.label}: Cần bạn xác nhận đăng nhập/2FA trên trình duyệt.`);
-              const decision = await this._waitForUserDecision();
-              if (decision === 'cancel' || this.provisionJob.status === 'cancelled') break;
-              if (decision === 'skip') {
-                item.status = 'skipped';
-                item.message = 'Đã bỏ qua';
-                this.provisionJob.status = 'running';
-                continue;
-              }
-              this.provisionJob.status = 'running';
-              page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
-            }
-          }
+          // Extract keys from DOM / <input> / Clipboard
+          let found = item.status === 'imported'
+            ? [{ platform: pb.platform, key: '__already_imported__' }]
+            : await this._harvestKeysFromBrowserAndClipboard(pb.platform, { clickCopy: true });
 
-          // Extract keys visible on page
-          let found = extractProviderKeysFromText(page?.text || '', pb.platform);
-
-          // If none visible yet, try clicking Create API Key button (heuristic or Local AI)
+          // If none visible yet, try clicking Create API Key button then re-run consent + harvest
           if (found.length === 0) {
             const els = Array.isArray(page?.elements) ? page.elements : [];
             let btn = els.find((e) => pb.createButtonHints.some((h) => `${e.text} ${e.ariaLabel}`.toLowerCase().includes(h)));
@@ -1202,13 +1389,41 @@ export class FreeLlmApiManager {
             }
             if (btn) {
               await this.browserAgent.click({ idx: btn.idx }).catch(() => {});
-              await new Promise((r) => setTimeout(r, 1400));
-              page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
-              found = extractProviderKeysFromText(page?.text || '', pb.platform);
+              await new Promise((r) => setTimeout(r, 1500));
+              const prog2 = await this._progressConsentAndContinue(null, {
+                accountId,
+                email: resolvedEmail,
+                password: resolvedPassword
+              }, pb);
+              page = prog2.page;
+              found = await this._harvestKeysFromBrowserAndClipboard(pb.platform, { clickCopy: true });
             }
           }
 
-          if (found.length > 0) {
+          // If still not found (e.g. key is masked or modal requires manual click/copy), pause so user can Copy or Paste directly
+          if (found.length === 0 && item.status !== 'imported') {
+            this.provisionJob.status = 'waiting-user';
+            item.status = 'waiting-user';
+            item.message = `Chờ copy/dán API Key của ${pb.label}`;
+            this.provisionJob.step = `⏸️ ${pb.label}: hãy tạo & bấm Copy API Key trên Chrome (${targetNodeName}), rồi bấm "📋 Quét Key / Clipboard" hoặc dán thẳng vào ô bên dưới.`;
+            this._logProvision(`⏸️ ${pb.label}: Chưa đọc được key tự động (có thể key bị ẩn hoặc cần chọn Project) — hãy Copy key rồi bấm Quét Key/Clipboard hoặc dán vào ô bên dưới.`);
+            const decision = await this._waitForUserDecision();
+            if (decision === 'cancel' || this.provisionJob.status === 'cancelled') break;
+            if (decision === 'skip') {
+              item.status = 'skipped';
+              item.message = 'Đã bỏ qua';
+              this.provisionJob.status = 'running';
+              continue;
+            }
+            this.provisionJob.status = 'running';
+            if (item.status !== 'imported') {
+              found = await this._harvestKeysFromBrowserAndClipboard(pb.platform, { clickCopy: true });
+            }
+          }
+
+          if (item.status === 'imported') {
+            this._logProvision(`✅ ${pb.label}: Đã lưu API key.`);
+          } else if (found.length > 0 && found[0].key !== '__already_imported__') {
             for (const f of found) {
               await this._importDiscoveredKey(token, f.platform, f.key);
               this.provisionJob.importedCount += 1;
@@ -1216,10 +1431,10 @@ export class FreeLlmApiManager {
             item.status = 'imported';
             item.message = `Đã điền ${found.length} key`;
             this._logProvision(`✅ ${pb.label}: Đã tự động điền ${found.length} key vào FreeLLMAPI & Kho API.`);
-          } else {
+          } else if (item.status !== 'imported') {
             item.status = 'skipped';
-            item.message = 'Chưa thấy key hiển thị (có thể bấm Quét Key khi tạo xong)';
-            this._logProvision(`ℹ️ ${pb.label}: Chưa thấy API key tự động trên trang.`);
+            item.message = 'Chưa thấy key hiển thị (có thể dán thủ công hoặc bấm Quét Key sau)';
+            this._logProvision(`ℹ️ ${pb.label}: Bỏ qua vì chưa có API key.`);
           }
         }
 

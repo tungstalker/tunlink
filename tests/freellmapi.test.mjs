@@ -498,3 +498,69 @@ test('extractSetupCodeFromLogs & FreeLlmApiManager auto-read setupCode from serv
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('FreeLlmApiManager harvests hidden <input> keys via evalJs, submits manual key/URL, and pins target machine UI', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-flm-harvest-'));
+  const openedUrls = [];
+  const upsertedProviders = [];
+  const fakeInputKey = 'AIza' + 'SyHiddenInputKey1234567890abcdefghijk';
+
+  const mockBrowserAgent = {
+    async open({ url }) {
+      openedUrls.push(url);
+      return { url, text: 'Click Copy to reveal', elements: [], hasCaptcha: false };
+    },
+    async readPage() {
+      return { url: 'https://aistudio.google.com/apikey', text: 'Your API key is masked', elements: [], hasCaptcha: false };
+    },
+    async evalJs() {
+      return { result: fakeInputKey };
+    },
+    async click() { return { ok: true }; },
+    async fill() { return { ok: true }; }
+  };
+
+  try {
+    const mgr = new FreeLlmApiManager({
+      dataDir: tmpDir,
+      installDir: path.join(tmpDir, 'nonexistent'),
+      browserAgent: mockBrowserAgent,
+      aiPool: {
+        upsertApiProvider(p) { upsertedProviders.push(p); return p; }
+      },
+      getConfig: () => ({ nodeId: 'node-3080', nodeName: 'tun-ubun-3080' })
+    });
+
+    // Standalone harvest-current detects hidden key in <input> via evalJs
+    const harvOut = await mgr.handleProvisionAction({ action: 'harvest-current', platform: 'google' });
+    assert.equal(harvOut.ok, true);
+    assert.equal(harvOut.imported, 1);
+    assert.equal(upsertedProviders[0].provider, 'gemini');
+    assert.equal(upsertedProviders[0].apiKey, fakeInputKey);
+
+    // Standalone submit-manual opens URL in target Chrome
+    const linkOut = await mgr.handleProvisionAction({ action: 'submit-manual', text: 'https://console.groq.com/keys' });
+    assert.equal(linkOut.ok, true);
+    assert.equal(linkOut.openedUrl, 'https://console.groq.com/keys');
+    assert.ok(openedUrls.includes('https://console.groq.com/keys'));
+
+    // Standalone submit-manual imports pasted API key directly
+    const fakeGroqKey = 'gsk_' + 'z9y8x7'.repeat(8);
+    const keyOut = await mgr.handleProvisionAction({ action: 'submit-manual', text: fakeGroqKey, platform: 'groq' });
+    assert.equal(keyOut.ok, true);
+    assert.equal(keyOut.imported, 1);
+    assert.equal(upsertedProviders[1].provider, 'groq');
+    assert.equal(upsertedProviders[1].apiKey, fakeGroqKey);
+
+    const html = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+    const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+    const flmNodeSelect = html.match(/<select id="ap-flm-node"[\s\S]*?<\/select>/)?.[0] || '';
+    assert.ok(flmNodeSelect.length > 0, '#ap-flm-node select should exist');
+    assert.doesNotMatch(flmNodeSelect, /value="all"/);
+    assert.match(html, /id="ap-flm-manual-input"/);
+    assert.match(html, /id="btn-ap-flm-manual-submit"/);
+    assert.match(appJs, /function getFreeLlmApiTargetNodeId\(\)[\s\S]*getFocusedSlotNode/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

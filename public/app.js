@@ -24389,52 +24389,87 @@ document.getElementById('btn-gpu-fan-sudo-apply')?.addEventListener('click', fun
   saveGpuFan('save', pass);
 });
 
-// ==== FREELMAPI 1-CLICK INSTALLER & GMAIL AUTO-PROVISIONING ====
+// ==== FREELMAPI 1-CLICK INSTALLER & EMAIL AUTO-PROVISIONING ====
 let flmPollTimer = null;
+let flmSelectedNodeId = '';
+let flmLastSyncedAccountNodeId = '';
+
+function getFreeLlmApiTargetNodeId() {
+  const focused = typeof getFocusedSlotNode === 'function' ? getFocusedSlotNode() : null;
+  const selVal = document.getElementById('ap-flm-node')?.value || '';
+  return flmSelectedNodeId || (selVal && selVal !== 'all' ? selVal : '') || focused?.nodeId || meshData?.selfNodeId || '';
+}
+
+function getFreeLlmApiTargetNodeName(nodeId = '') {
+  const targetId = nodeId || getFreeLlmApiTargetNodeId();
+  const n = (meshData?.nodes || []).find((x) => x && x.nodeId === targetId);
+  return n?.nodeName || (targetId === meshData?.selfNodeId ? meshData?.selfNodeName : '') || targetId || 'Máy hiện tại';
+}
 
 function syncFreeLlmApiSelectors(pool) {
   const activePool = pool || meshData?.aiPool;
   const nodeSel = document.getElementById('ap-flm-node');
-  if (nodeSel && document.activeElement !== nodeSel) {
-    const prev = nodeSel.value;
-    const nodes = (meshData?.nodes || []).filter((n) => n && n.online && n.platform !== 'android' && n.platform !== 'browser');
-    const opts = [
-      `<option value="">🖥️ Máy hiện tại (${escapeHtml(meshData?.selfNodeName || 'Local')})</option>`,
-      '<option value="all">🌐 Tất cả máy tính Online</option>'
-    ];
-    for (const n of nodes) {
-      if (n.nodeId === meshData?.selfNodeId) continue;
-      opts.push(`<option value="${escapeHtml(n.nodeId)}">🖥️ ${escapeHtml(n.nodeName || n.nodeId)}</option>`);
-    }
-    nodeSel.innerHTML = opts.join('');
-    if (prev && Array.from(nodeSel.options).some((o) => o.value === prev)) nodeSel.value = prev;
+  const focused = typeof getFocusedSlotNode === 'function' ? getFocusedSlotNode() : null;
+  const rawDesktopNodes = (meshData?.nodes || []).filter((n) => n && n.online && n.platform !== 'android' && n.platform !== 'browser');
+  const desktopNodes = rawDesktopNodes.length > 0
+    ? rawDesktopNodes
+    : (meshData?.selfNodeId ? [{ nodeId: meshData.selfNodeId, nodeName: meshData.selfNodeName || 'Local', isSelf: true }] : []);
+
+  if (!flmSelectedNodeId || !desktopNodes.some((n) => n.nodeId === flmSelectedNodeId)) {
+    const preferred = (focused?.nodeId && desktopNodes.some((n) => n.nodeId === focused.nodeId))
+      ? focused.nodeId
+      : (meshData?.selfNodeId && desktopNodes.some((n) => n.nodeId === meshData.selfNodeId)
+          ? meshData.selfNodeId
+          : (desktopNodes[0]?.nodeId || ''));
+    flmSelectedNodeId = preferred;
   }
 
+  if (nodeSel && document.activeElement !== nodeSel) {
+    nodeSel.innerHTML = desktopNodes.map((n) => {
+      const selfTag = n.nodeId === meshData?.selfNodeId ? ' • Máy hiện tại' : '';
+      return `<option value="${escapeHtml(n.nodeId)}">🖥️ ${escapeHtml(n.nodeName || n.nodeId)}${selfTag}</option>`;
+    }).join('');
+    if (flmSelectedNodeId && Array.from(nodeSel.options).some((o) => o.value === flmSelectedNodeId)) {
+      nodeSel.value = flmSelectedNodeId;
+    }
+  }
+
+  const targetNodeId = getFreeLlmApiTargetNodeId();
+  const targetNodeName = getFreeLlmApiTargetNodeName(targetNodeId);
   const accSel = document.getElementById('ap-flm-account');
   const accounts = Array.isArray(activePool?.cliAccounts) ? activePool.cliAccounts : [];
+  const asgn = activePool?.nodeAssignmentsMap?.[targetNodeId] || (activePool?.nodeAssignments || []).find((x) => x.nodeId === targetNodeId) || null;
+  const machineSwitched = flmLastSyncedAccountNodeId !== targetNodeId;
+
   if (accSel && document.activeElement !== accSel) {
     const prevAcc = accSel.value;
-    const opts = ['<option value="">🤖 Dùng Email đã phân bổ cho máy</option>'];
+    const opts = ['<option value="">— Chọn tài khoản Email cho máy đích —</option>'];
     for (const a of accounts) {
       const emailTxt = a.accountEmail || a.label || a.id;
       const ownerTag = a.leasedToNodeName ? ` (${a.leasedToNodeName})` : '';
       opts.push(`<option value="${escapeHtml(a.id)}">${escapeHtml(emailTxt + ownerTag)}</option>`);
     }
     accSel.innerHTML = opts.join('');
-    if (prevAcc && Array.from(accSel.options).some((o) => o.value === prevAcc)) accSel.value = prevAcc;
+    if (machineSwitched) {
+      accSel.value = (asgn?.accountId && accounts.some((a) => a.id === asgn.accountId)) ? asgn.accountId : '';
+      flmLastSyncedAccountNodeId = targetNodeId;
+    } else if (prevAcc && Array.from(accSel.options).some((o) => o.value === prevAcc)) {
+      accSel.value = prevAcc;
+    } else if (!prevAcc && asgn?.accountId && accounts.some((a) => a.id === asgn.accountId)) {
+      accSel.value = asgn.accountId;
+    }
   }
 
   const pinnedEl = document.getElementById('ap-flm-pinned-gmail');
   if (pinnedEl) {
-    const nodeVal = nodeSel?.value || '';
-    const targetNodeId = (nodeVal && nodeVal !== 'all') ? nodeVal : (meshData?.selfNodeId || '');
-    const overrideAccId = accSel?.value || '';
-    const asgn = activePool?.nodeAssignmentsMap?.[targetNodeId] || (activePool?.nodeAssignments || []).find((x) => x.nodeId === targetNodeId) || null;
-    const chosenAcc = overrideAccId
-      ? accounts.find((a) => a.id === overrideAccId)
-      : (asgn?.accountId ? accounts.find((a) => a.id === asgn.accountId) : accounts[0]);
+    const chosenAccId = accSel?.value || '';
+    const chosenAcc = chosenAccId ? accounts.find((a) => a.id === chosenAccId) : null;
 
-    if (chosenAcc) {
+    if (accounts.length === 0) {
+      pinnedEl.innerHTML = `<span class="pill pill-warn">⚠️ Chưa có Email trong Kho Tài khoản</span> <button type="button" class="btn btn-xs btn-secondary" onclick="window.TunLinkExtApi?.setSubview?.('accounts')">➕ Thêm Email ngay</button>`;
+    } else if (!chosenAcc) {
+      pinnedEl.innerHTML = `<span>🖥️ <strong>${escapeHtml(targetNodeName)}</strong></span> <span class="pill pill-warn">⚠️ Hãy chọn 1 tài khoản Email ở ô bên phải trước khi bấm 1-Click</span>`;
+    } else {
       const emailTxt = chosenAcc.accountEmail || chosenAcc.label || chosenAcc.id;
       const cdMins = Math.ceil((chosenAcc.cooldownSecLeft || 0) / 60);
       const errTxt = chosenAcc.stats?.lastError || (chosenAcc.inCooldown ? `Hết quota (${cdMins}p)` : '');
@@ -24444,10 +24479,8 @@ function syncFreeLlmApiSelectors(pool) {
       const isSticky = activePool?.workerPolicy?.stickyOneGmailPerMachine !== false;
       const statusBadge = errInfo && errInfo.short
         ? `<span class="pill pill-warn" title="${escapeHtml(errInfo.full)}">⚠️ ${escapeHtml(errInfo.short)}</span>`
-        : (isSticky ? '<span class="pill pill-ok">🛡️ Email cố định của máy</span>' : '<span class="pill pill-blue">🔄 Email xoay vòng</span>');
-      pinnedEl.innerHTML = `<span>📧 <strong>${escapeHtml(emailTxt)}</strong></span> ${statusBadge}`;
-    } else {
-      pinnedEl.innerHTML = `<span class="pill pill-warn">⚠️ Chưa có Email trong Kho Tài khoản</span> <button type="button" class="btn btn-xs btn-secondary" onclick="window.TunLinkExtApi?.setSubview?.('accounts')">➕ Thêm Email ngay</button>`;
+        : (isSticky ? `<span class="pill pill-ok">🛡️ Sẽ chạy Chrome trên ${escapeHtml(targetNodeName)}</span>` : `<span class="pill pill-blue">🔄 Sẽ chạy Chrome trên ${escapeHtml(targetNodeName)}</span>`);
+      pinnedEl.innerHTML = `<span>🖥️ <strong>${escapeHtml(targetNodeName)}</strong> • 📧 <strong>${escapeHtml(emailTxt)}</strong></span> ${statusBadge}`;
     }
   }
 }
@@ -24519,7 +24552,7 @@ function renderFreeLlmApiJob(d) {
       : '';
     parts.push(`
       <div class="ap-flm-job-head">
-        <span><strong>🤖 Auto Email (${escapeHtml(prov.email || '')}):</strong> ${escapeHtml(prov.step || '')}</span>
+        <span><strong>🤖 Auto Email (${escapeHtml(prov.nodeName || d?.nodeName || '')} • ${escapeHtml(prov.email || '')}):</strong> ${escapeHtml(prov.step || '')}</span>
         <span class="pill ${pBadge}">${escapeHtml(provStatusLabel)}</span>
       </div>
       <div class="ap-flm-prov-chips">${chips}</div>
@@ -24540,23 +24573,23 @@ async function loadFreeLlmApiStatus() {
   const stopBtn = document.getElementById('btn-ap-flm-stop');
   const instBtn = document.getElementById('btn-ap-flm-install');
   const strip = document.getElementById('ap-flm-nodes-strip');
-  const nodeVal = document.getElementById('ap-flm-node')?.value || '';
-  const queryId = nodeVal && nodeVal !== 'all' ? nodeVal : (meshData?.selfNodeId || '');
+  const queryId = getFreeLlmApiTargetNodeId();
   try {
     const res = await fetch(`/api/mesh/freellmapi/status?all=1${queryId ? `&nodeId=${encodeURIComponent(queryId)}` : ''}`);
     const d = await res.json();
     if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
 
     if (pill) {
+      const hostTag = d.nodeName ? `${d.nodeName} • ` : '';
       if (d.running) {
         pill.className = 'pill pill-ok';
-        pill.textContent = `🟢 Đang chạy :${d.port || 3001}${d.keyCount != null ? ` • ${d.keyCount} key` : ''}`;
+        pill.textContent = `🟢 ${hostTag}Đang chạy :${d.port || 3001}${d.keyCount != null ? ` • ${d.keyCount} key` : ''}`;
       } else if (d.installed) {
         pill.className = 'pill pill-busy';
-        pill.textContent = '🟡 Đã cài (Đang dừng)';
+        pill.textContent = `🟡 ${hostTag}Đã cài (Đang dừng)`;
       } else {
         pill.className = 'pill pill-idle';
-        pill.textContent = d.hasDocker ? 'Chưa cài (Sẵn sàng Docker)' : 'Chưa cài (Node 20+)';
+        pill.textContent = `${hostTag}${d.hasDocker ? 'Chưa cài (Sẵn sàng Docker)' : 'Chưa cài (Node 20+)'}`;
       }
     }
 
@@ -24571,8 +24604,9 @@ async function loadFreeLlmApiStatus() {
     if (strip && Array.isArray(d.nodes)) {
       strip.innerHTML = d.nodes.map((n) => {
         const cls = n.running ? 'pill-ok' : (n.installed ? 'pill-busy' : 'pill-idle');
+        const selCls = n.nodeId === queryId ? ' is-selected' : '';
         const txt = n.offline ? 'Offline' : (n.peerNeedsUpdate ? 'Cần update TunLink' : (n.running ? `Chạy :${n.port || 3001}` : (n.installed ? 'Đã cài' : 'Chưa cài')));
-        return `<span class="pill ${cls} ap-flm-node-chip">🖥️ ${escapeHtml(n.nodeName || n.nodeId)}: ${txt}</span>`;
+        return `<button type="button" class="pill ${cls} ap-flm-node-chip${selCls}" data-flm-pick-node="${escapeHtml(n.nodeId)}" title="Bấm để chọn cài & chạy trên ${escapeHtml(n.nodeName || n.nodeId)}">🖥️ ${escapeHtml(n.nodeName || n.nodeId)}: ${txt}</button>`;
       }).join('');
     }
 
@@ -24598,12 +24632,14 @@ async function loadFreeLlmApiStatus() {
 window.loadFreeLlmApiStatus = loadFreeLlmApiStatus;
 
 async function installFreeLlmApi() {
-  const targetNodeId = document.getElementById('ap-flm-node')?.value || meshData?.selfNodeId || '';
+  const targetNodeId = getFreeLlmApiTargetNodeId();
+  if (!targetNodeId) return showToast('⚠️ Vui lòng chọn máy đích cần cài FreeLLMAPI!');
+  const targetNodeName = getFreeLlmApiTargetNodeName(targetNodeId);
   const btn = document.getElementById('btn-ap-flm-install');
   const prevText = btn ? btn.textContent : '';
   if (btn) {
     btn.disabled = true;
-    btn.textContent = '⏳ Đang gửi lệnh cài...';
+    btn.textContent = `⏳ Đang cài trên ${targetNodeName}...`;
   }
   try {
     const res = await fetch('/api/mesh/freellmapi/install', {
@@ -24615,29 +24651,21 @@ async function installFreeLlmApi() {
     if (!res.ok || d.ok === false) {
       return showToast(`❌ ${d.error || `Không khởi chạy được cài đặt FreeLLMAPI (HTTP ${res.status})`}`);
     }
-    if (d.all && Array.isArray(d.results)) {
-      const failed = d.results.filter((r) => r && r.ok === false);
-      if (failed.length > 0) {
-        showToast(`⚠️ Đã gửi lệnh cài nhưng ${failed.length} máy báo lỗi: ${failed[0].nodeName || failed[0].nodeId} (${failed[0].error || 'Lỗi'})`);
-      } else {
-        showToast(`⚡ Đang cài FreeLLMAPI trên ${d.results.length} máy Online...`);
-      }
-    } else {
-      showToast('⚡ Đang cài FreeLLMAPI... Vui lòng theo dõi tiến trình bên dưới.');
-    }
+    showToast(`⚡ Đang cài FreeLLMAPI trên máy ${targetNodeName}...`);
     await loadFreeLlmApiStatus();
   } catch (err) {
     showToast(`❌ Lỗi kết nối khi cài FreeLLMAPI: ${err?.message || err}`);
   } finally {
     if (btn) {
       btn.disabled = false;
-      if (btn.textContent === '⏳ Đang gửi lệnh cài...') btn.textContent = prevText || '⚡ Cài FreeLLMAPI';
+      if (btn.textContent.startsWith('⏳ Đang cài trên')) btn.textContent = prevText || '⚡ Cài FreeLLMAPI';
     }
   }
 }
 
 async function controlFreeLlmApi(action) {
-  const targetNodeId = document.getElementById('ap-flm-node')?.value || meshData?.selfNodeId || '';
+  const targetNodeId = getFreeLlmApiTargetNodeId();
+  if (!targetNodeId) return showToast('⚠️ Vui lòng chọn máy đích!');
   try {
     const res = await fetch('/api/mesh/freellmapi/control', {
       method: 'POST',
@@ -24646,7 +24674,7 @@ async function controlFreeLlmApi(action) {
     });
     const d = await res.json().catch(() => ({}));
     if (!res.ok || d.ok === false) return showToast(`❌ ${d.error || 'Thao tác FreeLLMAPI thất bại'}`);
-    showToast(action === 'sync-keys' ? `🔁 Đã đồng bộ ${d.syncedCount || 0} key & Unified Key vào Kho API!` : `✅ Đã thực hiện lệnh ${action} FreeLLMAPI.`);
+    showToast(action === 'sync-keys' ? `🔁 Đã đồng bộ ${d.syncedCount || 0} key & Unified Key từ ${getFreeLlmApiTargetNodeName(targetNodeId)} vào Kho API!` : `✅ Đã thực hiện lệnh ${action} FreeLLMAPI trên ${getFreeLlmApiTargetNodeName(targetNodeId)}.`);
     await fetchMesh();
     await loadFreeLlmApiStatus();
   } catch (err) {
@@ -24655,17 +24683,24 @@ async function controlFreeLlmApi(action) {
 }
 
 async function startFreeLlmApiProvision() {
-  const nodeVal = document.getElementById('ap-flm-node')?.value || '';
-  const targetNodeId = (nodeVal && nodeVal !== 'all') ? nodeVal : (meshData?.selfNodeId || '');
-  const accountId = document.getElementById('ap-flm-account')?.value || '';
+  const targetNodeId = getFreeLlmApiTargetNodeId();
+  if (!targetNodeId) return showToast('⚠️ Vui lòng chọn máy đích trước!');
+  const targetNodeName = getFreeLlmApiTargetNodeName(targetNodeId);
+  const accSel = document.getElementById('ap-flm-account');
+  const accountId = accSel?.value || '';
   const providers = Array.from(document.querySelectorAll('#ap-flm-providers-checks input[type="checkbox"]:checked')).map((el) => el.value);
 
   const accounts = meshData?.aiPool?.cliAccounts || [];
-  if (!accountId && accounts.length === 0) {
-    showToast('⚠️ Chưa có tài khoản Email nào. Hãy thêm 1 Email trong mục "Email, CLI & OTP" trước!');
+  if (accounts.length === 0) {
+    showToast('⚠️ Chưa có tài khoản Email nào. Hãy thêm Email trong mục "Email, CLI & OTP" trước!');
     if (window.TunLinkExtApi && typeof window.TunLinkExtApi.setSubview === 'function') {
       window.TunLinkExtApi.setSubview('accounts');
     }
+    return;
+  }
+  if (!accountId) {
+    showToast(`⚠️ Hãy chọn tài khoản Email cho máy ${targetNodeName} trước khi bấm 1-Click!`);
+    accSel?.focus();
     return;
   }
 
@@ -24682,27 +24717,34 @@ async function startFreeLlmApiProvision() {
     });
     const d = await res.json().catch(() => ({}));
     if (!res.ok || d.ok === false) return showToast(`❌ ${d.error || 'Không khởi chạy được 1-Click FreeLLMAPI'}`);
-    showToast('🚀 Đang dùng Email của máy để tự động cài/kết nối FreeLLMAPI & điền Token...');
+    showToast(`🚀 Đang mở Chrome & tự động điền Token ngay trên máy ${targetNodeName}...`);
     await loadFreeLlmApiStatus();
   } catch (err) {
     showToast(`❌ Lỗi kết nối 1-Click FreeLLMAPI: ${err?.message || err}`);
   }
 }
 
-window.sendFreeLlmApiProvisionAction = async function (action) {
-  const nodeVal = document.getElementById('ap-flm-node')?.value || '';
-  const targetNodeId = (nodeVal && nodeVal !== 'all') ? nodeVal : (meshData?.selfNodeId || '');
+window.sendFreeLlmApiProvisionAction = async function (action, extra = {}) {
+  const targetNodeId = getFreeLlmApiTargetNodeId();
+  if (!targetNodeId) return showToast('⚠️ Chưa xác định máy đích.');
   try {
     const res = await fetch('/api/mesh/freellmapi/provision/action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId, action })
+      body: JSON.stringify({ targetNodeId, action, ...extra })
     });
     const d = await res.json().catch(() => ({}));
     if (!res.ok || d.ok === false) return showToast(`❌ ${d.error || 'Thao tác thất bại'}`);
     if (action === 'harvest-current') {
-      showToast(d.imported > 0 ? `✅ Đã quét & lưu ${d.imported} API key mới!` : 'ℹ️ Chưa thấy chuỗi API key mới trên trang.');
+      showToast(d.imported > 0 ? `✅ Đã quét tab/Clipboard & lưu ${d.imported} API key mới!` : 'ℹ️ Chưa thấy API key mới trên trang hoặc Clipboard của máy đích.');
       if (d.imported > 0) await fetchMesh();
+    } else if (action === 'submit-manual') {
+      if (d.openedUrl) {
+        showToast(`🌐 Đã mở link trên Chrome máy ${getFreeLlmApiTargetNodeName(targetNodeId)}: ${d.openedUrl}`);
+      } else {
+        showToast(`✅ Đã nạp ${d.imported || 1} API Key vào Kho API & FreeLLMAPI!`);
+        await fetchMesh();
+      }
     }
     await loadFreeLlmApiStatus();
   } catch (err) {
@@ -24710,8 +24752,31 @@ window.sendFreeLlmApiProvisionAction = async function (action) {
   }
 };
 
+async function submitFreeLlmApiManualInput() {
+  const inp = document.getElementById('ap-flm-manual-input');
+  const plat = document.getElementById('ap-flm-manual-platform')?.value || '';
+  const text = String(inp?.value || '').trim();
+  if (!text) {
+    showToast('⚠️ Hãy dán API Key hoặc Link https:// cần mở vào ô trước.');
+    inp?.focus();
+    return;
+  }
+  await window.sendFreeLlmApiProvisionAction('submit-manual', { text, platform: plat });
+  if (inp) inp.value = '';
+}
+
 document.getElementById('btn-ap-flm-refresh')?.addEventListener('click', loadFreeLlmApiStatus);
-document.getElementById('ap-flm-node')?.addEventListener('change', () => {
+document.getElementById('ap-flm-node')?.addEventListener('change', (e) => {
+  flmSelectedNodeId = e.target?.value || '';
+  syncFreeLlmApiSelectors(meshData?.aiPool);
+  loadFreeLlmApiStatus();
+});
+document.getElementById('ap-flm-nodes-strip')?.addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-flm-pick-node]');
+  if (!chip) return;
+  const pickId = chip.getAttribute('data-flm-pick-node') || '';
+  if (!pickId) return;
+  flmSelectedNodeId = pickId;
   syncFreeLlmApiSelectors(meshData?.aiPool);
   loadFreeLlmApiStatus();
 });
@@ -24720,3 +24785,13 @@ document.getElementById('btn-ap-flm-start')?.addEventListener('click', () => con
 document.getElementById('btn-ap-flm-stop')?.addEventListener('click', () => controlFreeLlmApi('stop'));
 document.getElementById('btn-ap-flm-sync')?.addEventListener('click', () => controlFreeLlmApi('sync-keys'));
 document.getElementById('btn-ap-flm-provision')?.addEventListener('click', startFreeLlmApiProvision);
+document.getElementById('btn-ap-flm-manual-submit')?.addEventListener('click', submitFreeLlmApiManualInput);
+document.getElementById('ap-flm-manual-input')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    submitFreeLlmApiManualInput();
+  }
+});
+document.getElementById('btn-ap-flm-harvest-clip')?.addEventListener('click', () => {
+  window.sendFreeLlmApiProvisionAction('harvest-current');
+});
