@@ -9499,7 +9499,7 @@ const AP_PROVIDER_DEFAULTS = {
   freellmapi: { baseUrl: 'http://127.0.0.1:3001/v1', model: 'auto' },
   openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   anthropic: { baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-20250514' },
-  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
+  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.5-flash-lite' },
   grok: { baseUrl: 'https://api.x.ai/v1', model: 'grok-3-mini' },
   kimi: { baseUrl: 'https://api.moonshot.ai/v1', model: 'kimi-k2-0711-preview' },
   deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
@@ -9677,7 +9677,7 @@ const FLM_CHILD_META = {
   iteracompute: { icon: '🚀', label: 'IteraCompute' },
   fireworks: { icon: '🔥', label: 'Fireworks AI' }
 };
-let flmKhoApiDrawerOpen = false;
+let flmKhoApiDrawerOpen = true;
 let flmEditingProviderId = '';
 const flmInlineTestState = new Map();
 const flmRevealedKeys = new Map();
@@ -9692,7 +9692,7 @@ function isFlmChildProvider(p) {
 window.toggleFlmKhoApiDrawer = function (forceOpen = null) {
   flmKhoApiDrawerOpen = forceOpen !== null ? Boolean(forceOpen) : !flmKhoApiDrawerOpen;
   if (meshData?.aiPool && typeof renderAiPool === 'function') {
-    renderAiPool(meshData.aiPool);
+    renderAiPool(true);
   }
 };
 
@@ -10106,7 +10106,7 @@ function renderAiPool(force = false) {
 
   // Render External API Providers list (Draggable to reorder priority!)
   const provEl = document.getElementById('aipool-providers-list');
-  if (provEl && !apDragActive) {
+  if (provEl && !apDragActive && (force || (!provEl.contains(document.activeElement) && !flmEditingProviderId))) {
     const list = pool.apiProviders || [];
     if (list.length === 0) {
       provEl.innerHTML = '<p class="muted small-text">Chưa có External API nào. Thêm API Key ở form trên hoặc dán Key từ FreeLLMAPI để cả mạng TunLink dùng chung.</p>';
@@ -10777,6 +10777,7 @@ document.getElementById('aipool-provider-form')?.addEventListener('submit', asyn
     }
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
+      if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
       renderAiPool(true);
     }
     showToast(`✅ Đã lưu API "${data.provider?.name}" (${data.provider?.risk?.badge || 'OK'})!`);
@@ -10837,6 +10838,7 @@ document.getElementById('btn-ap-add-bulk')?.addEventListener('click', async () =
     document.getElementById('ap-bulk-box')?.classList.add('hidden');
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
+      if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
       renderAiPool(true);
     }
     const addedCount = data.count ?? (Array.isArray(data.added) ? data.added.length : lines.length);
@@ -10868,6 +10870,7 @@ async function applyEmailMode(mode, { rotateHours } = {}) {
     if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi chuyển chế độ Email'}`);
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
+      if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
       renderAiPool(true);
     }
     showToast(isIndependent
@@ -10912,6 +10915,7 @@ document.getElementById('aipool-accounts-list')?.addEventListener('click', async
     if (!res.ok) return showToast(`❌ ${data.error || 'Không gỡ được Email khỏi máy'}`);
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
+      if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
       renderAiPool(true);
     }
     showToast(`🔓 Đã gỡ Email ${email} khỏi máy!`);
@@ -10943,6 +10947,7 @@ document.getElementById('aipool-accounts-list')?.addEventListener('change', asyn
     if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi chỉ định máy Swarm'}`);
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
+      if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
       renderAiPool(true);
     }
     showToast(targetNodeId
@@ -10976,6 +10981,7 @@ document.getElementById('btn-ap-wp-save')?.addEventListener('click', async () =>
     if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu chính sách Worker'}`);
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
+      if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
       renderAiPool(true);
     }
     showToast(stickyGmail
@@ -10998,6 +11004,7 @@ document.getElementById('btn-ap-wp-reconcile')?.addEventListener('click', async 
     if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi tự phân bổ Worker'}`);
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
+      if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
       renderAiPool(true);
     }
     const ch = Array.isArray(data.changes) ? data.changes.length : 0;
@@ -11019,6 +11026,7 @@ document.getElementById('btn-ap-wp-rotate-all')?.addEventListener('click', async
     if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi đổi Gmail hàng loạt'}`);
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
+      if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
       renderAiPool(true);
     }
     const ch = Array.isArray(data.changes) ? data.changes.length : 0;
@@ -11055,6 +11063,7 @@ document.getElementById('ap-worker-matrix')?.addEventListener('change', async (e
     if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu phân bổ Worker'}`);
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
+      if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
       renderAiPool(true);
     }
     showToast(`✅ Đã cập nhật CLI / Email / API cho máy ${nodeName}!`);
@@ -11157,6 +11166,7 @@ document.getElementById('ap-worker-matrix')?.addEventListener('click', async (e)
     if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi đổi Gmail cho máy Worker'}`);
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
+      if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
       renderAiPool(true);
     }
     const ch = Array.isArray(data.changes) ? data.changes.find((c) => c.nodeId === nodeId) || data.changes[0] : null;
@@ -11195,6 +11205,7 @@ document.getElementById('ap-cli-models-grid')?.addEventListener('click', async (
     if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu danh sách Model CLI'}`);
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
+      if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
       renderAiPool(true);
     }
     showToast(`✅ Đã lưu danh sách xoay vòng Model cho ${AP_CLI_ENGINE_LABELS[engine] || engine}!`);
@@ -11207,7 +11218,7 @@ document.getElementById('ap-cli-models-grid')?.addEventListener('click', async (
 window.revealAiProviderKey = async (id) => {
   if (flmRevealedKeys.has(id)) {
     flmRevealedKeys.delete(id);
-    if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(meshData.aiPool);
+    if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(true);
     return;
   }
   try {
@@ -11215,7 +11226,7 @@ window.revealAiProviderKey = async (id) => {
     const d = await res.json().catch(() => ({}));
     if (!res.ok || !d.ok) return showToast(`❌ ${d.error || 'Không đọc được Key'}`);
     flmRevealedKeys.set(id, d.apiKey || '');
-    if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(meshData.aiPool);
+    if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(true);
   } catch (err) {
     showToast(`❌ Lỗi đọc Key: ${err?.message || err}`);
   }
@@ -11231,7 +11242,19 @@ window.toggleEditAiProvider = async (id, forceState = null) => {
       if (res.ok && d.ok && d.apiKey) flmRevealedKeys.set(id, d.apiKey);
     } catch {}
   }
-  if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(meshData.aiPool);
+  if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(true);
+};
+
+window.focusAndEditAiProvider = async (id = '', openEdit = true) => {
+  flmKhoApiDrawerOpen = true;
+  if (openEdit && id) {
+    await window.toggleEditAiProvider(id, true);
+  } else if (meshData?.aiPool && typeof renderAiPool === 'function') {
+    renderAiPool(true);
+  }
+  const targetEl = (id ? document.querySelector(`[data-provider-id="${CSS.escape(id)}"]`) : null)
+    || document.getElementById('aipool-providers-list');
+  if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 };
 
 window.saveEditedAiProvider = async (id) => {
@@ -11273,7 +11296,7 @@ window.saveEditedAiProvider = async (id) => {
 
 window.testAiProvider = async (id) => {
   flmInlineTestState.set(id, { loading: true });
-  if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(meshData.aiPool);
+  if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(true);
   try {
     const res = await fetch(`/api/ai-pool/providers/${encodeURIComponent(id)}/test`, { method: 'POST' });
     const data = await res.json().catch(() => ({}));
@@ -11294,12 +11317,12 @@ window.testAiProvider = async (id) => {
       showToast(`❌ Lỗi API: ${data.error || 'Không kết nối được'}`);
     }
     if (data.aiPool && meshData) meshData.aiPool = data.aiPool;
-    if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(meshData.aiPool);
+    if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(true);
     await fetchMesh();
     if (typeof loadFreeLlmApiStatus === 'function') loadFreeLlmApiStatus();
   } catch (err) {
     flmInlineTestState.set(id, { loading: false, ok: false, error: err?.message || 'Lỗi mạng' });
-    if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(meshData.aiPool);
+    if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(true);
   }
 };
 
@@ -25420,22 +25443,41 @@ window.sendFreeLlmApiProvisionAction = async function (action, extra = {}) {
       return showToast(`❌ ${errMsg}`);
     }
     if (action === 'submit-manual') {
+      flmKhoApiDrawerOpen = true;
+      if (d.aiPool && meshData) meshData.aiPool = d.aiPool;
       const tr = Array.isArray(d.testResults) && d.testResults[0] ? d.testResults[0] : null;
+      const savedId = (tr?.providerId) || (Array.isArray(d.savedProviderIds) && d.savedProviderIds[0]) || '';
+      const savedIdEsc = escapeHtml(savedId);
       if (tr && !tr.healthy) {
-        flmKhoApiDrawerOpen = true;
+        if (savedId) {
+          flmInlineTestState.set(savedId, {
+            loading: false,
+            ok: false,
+            error: tr.error || 'Không kết nối được'
+          });
+        }
         setFreeLlmApiManualFeedback(
-          `⚠️ Đã lưu Key <strong>${escapeHtml(tr.platform || '')}</strong> nhưng Test lỗi: <code>${escapeHtml(tr.error || 'Không kết nối được')}</code> — Đã mở mục <strong>⚡ FreeLLMAPI</strong> ở Kho API bên dưới để anh kiểm tra/sửa!`,
+          `⚠️ Đã lưu Key <strong>${escapeHtml(tr.platform || '')}</strong> nhưng Test lỗi: <code>${escapeHtml(tr.error || 'Không kết nối được')}</code> — Đã mở mục <strong>⚡ FreeLLMAPI</strong> ở Kho API bên dưới để anh kiểm tra/sửa! <button type="button" class="btn btn-xs btn-secondary" style="margin-left:6px;" onclick="focusAndEditAiProvider('${savedIdEsc}', true)">✏️ Xem &amp; Sửa API ngay</button>`,
           'error'
         );
         showToast(`⚠️ Đã lưu Key nhưng Test lỗi: ${tr.error || 'Xem chi tiết dưới Kho API'}`);
       } else {
+        if (savedId) {
+          flmInlineTestState.set(savedId, {
+            loading: false,
+            ok: true,
+            durationMs: tr?.latencyMs || 0,
+            reply: tr?.model ? `Model ${tr.model} OK` : 'OK'
+          });
+        }
         const msTxt = tr?.latencyMs ? ` (${tr.latencyMs}ms)` : '';
         setFreeLlmApiManualFeedback(
-          `✅ Đã lưu &amp; Test Key <strong>${escapeHtml((d.platforms || []).join(', '))}</strong> OK${msTxt}! (Nút đã chuyển <strong>SÁNG ✓</strong>)`,
+          `✅ Đã lưu &amp; Test Key <strong>${escapeHtml((d.platforms || []).join(', '))}</strong> OK${msTxt}! (Nút đã chuyển <strong>SÁNG ✓</strong>) <button type="button" class="btn btn-xs btn-ghost" style="margin-left:6px;" onclick="focusAndEditAiProvider('${savedIdEsc}', false)">👁️ Xem trong Kho API</button>`,
           'ok'
         );
         showToast(`✅ Đã lưu & Test Key thành công${msTxt}!`);
       }
+      if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(true);
       await fetchMesh();
     }
     await loadFreeLlmApiStatus();

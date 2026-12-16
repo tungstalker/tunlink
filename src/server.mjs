@@ -320,7 +320,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.31';
+let APP_VERSION = '5.24.32';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -10288,6 +10288,9 @@ async function handleRequest(req, res) {
               return sendJson(res, 200, { ok: true, all: true, results });
             }
             const out = await dispatchToNode(targetId, sub, 'POST', body0);
+            if (out.ok !== false && sub === 'provision/action' && body0?.action === 'submit-manual' && !out.aiPool) {
+              out.aiPool = aiPool.getPublicState();
+            }
             if (out.ok !== false && sub === 'control' && (body0?.action === 'sync-keys' || body0?.action === 'reorder')) {
               const swarmSync = await syncProvidersToTrustedPeers().catch(() => null);
               if (swarmSync) out.swarmSync = swarmSync;

@@ -885,3 +885,115 @@ test('Strict 1-Email-per-machine lock, Export Note/CSV plain keys, and <details>
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Google AI Studio 404 array-error unwrapping, fallback model healing, probe sync & UI visibility', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-google-404-fix-'));
+  let mode = 'fallback_works';
+
+  const mockGoogle = http.createServer(async (req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/v1beta/openai/chat/completions' && req.method === 'POST') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const parsed = JSON.parse(body || '{}');
+      if (parsed.model === 'gemini-2.5-flash' || mode === 'all_404') {
+        res.statusCode = 404;
+        return res.end(JSON.stringify([{
+          error: {
+            code: 404,
+            message: `This model models/${parsed.model} is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite.`,
+            status: 'NOT_FOUND'
+          }
+        }]));
+      }
+      res.statusCode = 200;
+      return res.end(JSON.stringify({
+        choices: [{ message: { content: 'OK Gemini' } }],
+        usage: { total_tokens: 11 }
+      }));
+    }
+    res.statusCode = 404;
+    return res.end(JSON.stringify({ error: 'Unknown route' }));
+  });
+
+  await new Promise((resolve) => mockGoogle.listen(0, '127.0.0.1', resolve));
+  const port = mockGoogle.address().port;
+
+  try {
+    const pool = new AiPoolManager({ vaultPath: path.join(tmpDir, 'pool.json') });
+    const mgr = new FreeLlmApiManager({
+      dataDir: tmpDir,
+      installDir: path.join(tmpDir, 'nonexistent'),
+      aiPool: pool
+    });
+
+    // Default playbook for Google uses gemini-3.5-flash-lite
+    const googlePb = FREELMAPI_PLAYBOOKS.find((p) => p.platform === 'google');
+    assert.equal(googlePb.defaultModel, 'gemini-3.5-flash-lite');
+
+    // 1) pingTestProvider unwraps array-wrapped 404 and auto-heals saved provider to fallback model
+    const gKey = 'AIzaSy' + 'A1b2C3d4E5f6'.repeat(3);
+    const saved = pool.upsertApiProvider({
+      provider: 'gemini',
+      name: 'Google AI Studio (legacy@gmail.com)',
+      baseUrl: `http://127.0.0.1:${port}/v1beta/openai`,
+      model: 'gemini-2.5-flash',
+      apiKey: gKey,
+      accountEmail: 'legacy@gmail.com',
+      notes: 'FreeLLMAPI External Worker'
+    });
+
+    const pingOk = await mgr.pingTestProvider('google', {
+      apiKey: gKey,
+      baseUrl: `http://127.0.0.1:${port}/v1beta/openai`,
+      model: 'gemini-2.5-flash',
+      providerId: saved.id
+    });
+    assert.equal(pingOk.healthy, true);
+    assert.equal(pingOk.model, 'gemini-3.5-flash-lite');
+    const healed = pool.getPublicState().apiProviders.find((p) => p.id === saved.id);
+    assert.equal(healed.model, 'gemini-3.5-flash-lite');
+
+    // 2) callExternalApi also auto-heals legacy gemini-2.5-flash entries on HTTP 404
+    pool.upsertApiProvider({ id: saved.id, provider: 'gemini', model: 'gemini-2.5-flash' });
+    const callOut = await pool.callExternalApi({ providerId: saved.id, strictProviderId: true, prompt: 'hi' });
+    assert.equal(callOut.ok, true);
+    assert.equal(callOut.model, 'gemini-3.5-flash-lite');
+    assert.equal(pool.getPublicState().apiProviders.find((p) => p.id === saved.id).model, 'gemini-3.5-flash-lite');
+
+    // 3) When all models fail during submit-manual, clean error is synced to aiPool stats.lastError & returned
+    mode = 'all_404';
+    const gKeyBad = 'AIzaSy' + 'Z9y8X7w6V5u4'.repeat(3);
+    const prevBase = googlePb.baseUrl;
+    googlePb.baseUrl = `http://127.0.0.1:${port}/v1beta/openai`;
+    try {
+      const subOut = await mgr.handleProvisionAction({
+        action: 'submit-manual',
+        platform: 'google',
+        text: gKeyBad,
+        accountEmail: 'failtest@gmail.com'
+      });
+      assert.equal(subOut.ok, true);
+      assert.equal(subOut.imported, 1);
+      assert.equal(subOut.savedProviderIds.length, 1);
+      assert.ok(subOut.aiPool);
+      assert.equal(subOut.testResults[0].healthy, false);
+      assert.match(subOut.testResults[0].error, /no longer available/i);
+      const storedErrProv = subOut.aiPool.apiProviders.find((p) => p.id === subOut.savedProviderIds[0]);
+      assert.ok(storedErrProv);
+      assert.match(storedErrProv.stats.lastError, /no longer available/i);
+    } finally {
+      googlePb.baseUrl = prevBase;
+    }
+
+    // 4) UI defaults drawer open, preserves edit form across polls, and exposes focusAndEditAiProvider
+    const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+    assert.match(appJs, /let flmKhoApiDrawerOpen = true;/);
+    assert.match(appJs, /window\.focusAndEditAiProvider\s*=/);
+    assert.match(appJs, /!provEl\.contains\(document\.activeElement\)\s*&&\s*!flmEditingProviderId/);
+    assert.match(appJs, /gemini:\s*\{\s*baseUrl:\s*'https:\/\/generativelanguage\.googleapis\.com\/v1beta\/openai',\s*model:\s*'gemini-3\.5-flash-lite'\s*\}/);
+  } finally {
+    await new Promise((resolve) => mockGoogle.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -204,8 +204,8 @@ export const API_PROVIDER_PRESETS = {
     label: 'Google Gemini API',
     protocol: 'openai',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    defaultModel: 'gemini-2.5-flash',
-    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']
+    defaultModel: 'gemini-3.5-flash-lite',
+    models: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-2.5-flash']
   },
   openrouter: {
     label: 'OpenRouter (Nhiều model / Free)',
@@ -2031,6 +2031,26 @@ export class AiPoolManager {
       model: p.model,
       apiKey: decryptSecret(p.apiKeyEnc || '')
     };
+  }
+
+  recordApiProviderProbeResult(id, { ok = false, error = '', durationMs = 0, model = '' } = {}) {
+    const cleanId = String(id || '').trim();
+    const p = (this.vault.apiProviders || []).find((x) => x && x.id === cleanId);
+    if (!p) return null;
+    p.stats = p.stats || { requests: 0, success: 0, errors: 0, estTokens: 0 };
+    p.stats.lastLatencyMs = Math.max(0, Number(durationMs) || 0);
+    if (ok) {
+      p.stats.lastError = null;
+      p.stats.cooldownUntil = null;
+      try { this.breakers.success(apiProviderKey(p.id)); } catch {}
+      const nextModel = String(model || '').trim();
+      if (nextModel && nextModel !== p.model) p.model = nextModel;
+    } else {
+      p.stats.lastError = String(error || 'Test ping lỗi').slice(0, 220);
+      p.stats.errors = (p.stats.errors || 0) + 1;
+    }
+    this.save();
+    return this.getPublicState().apiProviders.find((x) => x.id === p.id) || null;
   }
 
   /**
@@ -4576,7 +4596,14 @@ export class AiPoolManager {
           });
           const rawText = await res.text();
           if (!res.ok) {
-            throw new HttpStatusError(res.status, `HTTP ${res.status}: ${rawText.slice(0, 300)}`, {
+            let errDetail = rawText.slice(0, 300);
+            try {
+              const parsed = JSON.parse(rawText);
+              const first = Array.isArray(parsed) ? parsed[0] : parsed;
+              const msg = first?.error?.message || (typeof first?.error === 'string' ? first.error : '') || first?.message;
+              if (msg) errDetail = String(msg).slice(0, 300);
+            } catch {}
+            throw new HttpStatusError(res.status, `HTTP ${res.status}: ${errDetail}`, {
               retryAfterMs: parseRetryAfterMs(res.headers.get('retry-after'))
             });
           }
@@ -4607,7 +4634,14 @@ export class AiPoolManager {
           });
           const rawText = await res.text();
           if (!res.ok) {
-            throw new HttpStatusError(res.status, `HTTP ${res.status}: ${rawText.slice(0, 300)}`, {
+            let errDetail = rawText.slice(0, 300);
+            try {
+              const parsed = JSON.parse(rawText);
+              const first = Array.isArray(parsed) ? parsed[0] : parsed;
+              const msg = first?.error?.message || (typeof first?.error === 'string' ? first.error : '') || first?.message;
+              if (msg) errDetail = String(msg).slice(0, 300);
+            } catch {}
+            throw new HttpStatusError(res.status, `HTTP ${res.status}: ${errDetail}`, {
               retryAfterMs: parseRetryAfterMs(res.headers.get('retry-after'))
             });
           }
@@ -4683,21 +4717,56 @@ export class AiPoolManager {
       }
 
       const apiKey = decryptSecret(prov.apiKeyEnc);
-      const useModel = (attempt === 0 && model) ? model : prov.model;
+      let activeModel = (attempt === 0 && model) ? model : prov.model;
       const startedAt = Date.now();
       prov.stats = prov.stats || { requests: 0, success: 0, errors: 0, estTokens: 0 };
       prov.stats.requests += 1;
       prov.stats.lastUsedAt = new Date().toISOString();
 
       try {
-        const { reply, estTokens } = await this.requestProviderChat({
-          prov,
-          apiKey,
-          useModel,
-          chatMessages,
-          imageParts,
-          temperature
-        });
+        let chatOut;
+        try {
+          chatOut = await this.requestProviderChat({
+            prov,
+            apiKey,
+            useModel: activeModel,
+            chatMessages,
+            imageParts,
+            temperature
+          });
+        } catch (firstErr) {
+          const msg = String(firstErr?.message || '');
+          const isGemini404Unavailable = prov.provider === 'gemini'
+            && !model
+            && /HTTP 404/i.test(msg)
+            && /no longer available|NOT_FOUND|not found/i.test(msg);
+          if (!isGemini404Unavailable) throw firstErr;
+          const candidates = (API_PROVIDER_PRESETS.gemini?.models || ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'])
+            .filter((m) => m && m !== activeModel);
+          let resolvedOut = null;
+          for (const fbModel of candidates) {
+            try {
+              resolvedOut = await this.requestProviderChat({
+                prov,
+                apiKey,
+                useModel: fbModel,
+                chatMessages,
+                imageParts,
+                temperature
+              });
+              activeModel = fbModel;
+              prov.model = fbModel;
+              break;
+            } catch (fbErr) {
+              if (!/HTTP 404/i.test(String(fbErr?.message || ''))) {
+                throw fbErr;
+              }
+            }
+          }
+          if (!resolvedOut) throw firstErr;
+          chatOut = resolvedOut;
+        }
+        const { reply, estTokens } = chatOut;
 
         const elapsedMs = Math.max(1, Date.now() - startedAt);
         prov.stats.success += 1;
@@ -4718,7 +4787,7 @@ export class AiPoolManager {
         this.recordLog({
           kind: 'external-api',
           engine: prov.provider,
-          target: `${prov.name} (${useModel})${workerTag}`,
+          target: `${prov.name} (${activeModel})${workerTag}`,
           status: 'ok',
           durationMs: Date.now() - startedAt,
           estTokens,
@@ -4732,7 +4801,7 @@ export class AiPoolManager {
           providerId: prov.id,
           providerName: prov.name,
           provider: prov.provider,
-          model: useModel,
+          model: activeModel,
           reply,
           estTokens,
           durationMs: Date.now() - startedAt
@@ -4764,7 +4833,7 @@ export class AiPoolManager {
         this.recordLog({
           kind: 'external-api',
           engine: prov.provider,
-          target: `${prov.name} (${useModel})${workerTag}`,
+          target: `${prov.name} (${activeModel})${workerTag}`,
           status: 'failover',
           message: `Chuyển xoay vòng${workerTag} do lỗi: ${prov.stats.lastError}`
         });

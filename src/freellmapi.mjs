@@ -21,7 +21,8 @@ export const FREELMAPI_PLAYBOOKS = [
     label: 'Google AI Studio',
     aiPoolType: 'gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
+    fallbackModels: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash'],
     url: 'https://aistudio.google.com/apikey',
     keyRegex: /\b(AIza[0-9A-Za-z_-]{33,45})\b/g,
     createButtonHints: ['create api key', 'tạo khóa api', 'new api key', 'generate api key']
@@ -288,6 +289,15 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 4500) {
   }
 }
 
+function extractHttpErrorMessage(data, status, fallback = 'Lỗi kết nối') {
+  const item = Array.isArray(data) ? data[0] : data;
+  const raw = item?.error?.message
+    || (typeof item?.error === 'string' ? item.error : '')
+    || item?.message
+    || (status ? `HTTP ${status}` : fallback);
+  return String(raw || fallback).trim();
+}
+
 export function extractSetupCodeFromLogs(text = '') {
   const clean = String(text || '').replace(/\u001b\[[0-9;]*m/g, '');
   let lastCode = '';
@@ -463,7 +473,7 @@ export class FreeLlmApiManager {
     return trimmed.endsWith('/chat/completions') ? trimmed : `${trimmed}/chat/completions`;
   }
 
-  async pingTestProvider(platform, { apiKey = '', baseUrl = '', model = '', remotePlatforms = null } = {}) {
+  async pingTestProvider(platform, { apiKey = '', baseUrl = '', model = '', remotePlatforms = null, providerId = '' } = {}) {
     const slug = String(platform || '').trim().toLowerCase();
     const pb = getPlaybook(slug);
     if (!pb) return { platform: slug, configured: false, healthy: false, error: 'Hãng không hợp lệ', checkedAt: new Date().toISOString() };
@@ -511,7 +521,7 @@ export class FreeLlmApiManager {
         : {
             configured: true,
             healthy: false,
-            error: String(res.data?.error?.message || res.data?.error || (res.status ? `HTTP ${res.status}` : 'Lỗi kết nối /v1/chat/completions')),
+            error: extractHttpErrorMessage(res.data, res.status, 'Lỗi kết nối /v1/chat/completions'),
             latencyMs: Date.now() - t0,
             checkedAt
           };
@@ -521,6 +531,7 @@ export class FreeLlmApiManager {
     }
 
     const localProv = this._findLocalProviderConfig(slug);
+    const resolvedProviderId = String(providerId || localProv?.id || '').trim();
     const activeKey = String(apiKey || localProv?.apiKey || '').trim();
     const hasRemote = Boolean(remotePlatforms && remotePlatforms.has(slug));
     const unifiedKey = this._crypto.decrypt(this.vault.unifiedKeyEnc);
@@ -548,14 +559,14 @@ export class FreeLlmApiManager {
       return { platform: slug, ...entry };
     }
 
-    const res = await fetchJsonWithTimeout(endpoint, {
+    const sendPing = (m) => fetchJsonWithTimeout(endpoint, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${bearerKey}`,
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        model: targetModel,
+        model: m,
         max_tokens: 4,
         temperature: 0,
         stream: false,
@@ -563,9 +574,27 @@ export class FreeLlmApiManager {
       })
     }, 9000);
 
+    let res = await sendPing(targetModel);
+    if (!res.ok && res.status === 404 && Array.isArray(pb.fallbackModels) && pb.fallbackModels.length > 0 && endpoint !== `${this._baseUrl()}/v1/chat/completions`) {
+      for (const fbModel of pb.fallbackModels) {
+        if (!fbModel || fbModel === targetModel) continue;
+        const res2 = await sendPing(fbModel);
+        if (res2.ok) {
+          res = res2;
+          targetModel = fbModel;
+          if (resolvedProviderId && typeof this.aiPool?.upsertApiProvider === 'function' && pb.aiPoolType) {
+            try {
+              this.aiPool.upsertApiProvider({ id: resolvedProviderId, provider: pb.aiPoolType, model: fbModel });
+            } catch {}
+          }
+          break;
+        }
+      }
+    }
+
     const errMsg = res.ok
       ? ''
-      : String(res.data?.error?.message || (typeof res.data?.error === 'string' ? res.data.error : '') || (res.status ? `HTTP ${res.status}` : 'Không gọi được /v1/chat/completions'));
+      : extractHttpErrorMessage(res.data, res.status, 'Không gọi được /v1/chat/completions');
 
     const entry = {
       configured: true,
@@ -576,7 +605,7 @@ export class FreeLlmApiManager {
     };
     this.vault.providerHealth[slug] = entry;
     this._saveVault();
-    return { platform: slug, ...entry };
+    return { platform: slug, model: targetModel, providerId: resolvedProviderId, ...entry };
   }
 
   async _getRemoteConfiguredPlatforms(token) {
@@ -1268,9 +1297,15 @@ export class FreeLlmApiManager {
       let imported = 0;
       const platforms = [];
       const testResults = [];
+      const savedProviderIds = [];
       for (const item of found) {
         const pingOut = await this._importDiscoveredKey(token, item.platform, item.key, { accountEmail });
-        if (pingOut) testResults.push(pingOut);
+        if (pingOut) {
+          testResults.push(pingOut);
+          if (pingOut.providerId && !savedProviderIds.includes(pingOut.providerId)) {
+            savedProviderIds.push(pingOut.providerId);
+          }
+        }
         imported += 1;
         if (!platforms.includes(item.platform)) platforms.push(item.platform);
         if (this.provisionJob) {
@@ -1298,8 +1333,10 @@ export class FreeLlmApiManager {
         ok: true,
         imported,
         platforms,
+        savedProviderIds,
         testResults,
         health: this.vault.providerHealth || {},
+        aiPool: typeof this.aiPool?.getPublicState === 'function' ? this.aiPool.getPublicState() : undefined,
         provisionJob: this.provisionJob,
         status: await this.getStatus()
       };
@@ -1438,8 +1475,9 @@ export class FreeLlmApiManager {
     }
     const orderIdx = this.getOrderedPlaybooks().findIndex((p) => p.platform === platform);
     const priority = orderIdx >= 0 ? orderIdx + 1 : 8;
+    let savedProv = null;
     if (this.aiPool && pb?.aiPoolType) {
-      this.aiPool.upsertApiProvider({
+      savedProv = this.aiPool.upsertApiProvider({
         provider: pb.aiPoolType,
         name: label,
         baseUrl: pb.baseUrl,
@@ -1453,7 +1491,23 @@ export class FreeLlmApiManager {
       });
       try { this.onProvidersUpdated?.(); } catch {}
     }
-    return await this.pingTestProvider(platform, { apiKey: key, baseUrl: pb?.baseUrl, model: pb?.defaultModel }).catch(() => null);
+    const pingOut = await this.pingTestProvider(platform, {
+      apiKey: key,
+      baseUrl: pb?.baseUrl,
+      model: pb?.defaultModel,
+      providerId: savedProv?.id || ''
+    }).catch(() => null);
+    if (savedProv?.id && pingOut && typeof this.aiPool?.recordApiProviderProbeResult === 'function') {
+      try {
+        this.aiPool.recordApiProviderProbeResult(savedProv.id, {
+          ok: Boolean(pingOut.healthy),
+          error: pingOut.error || '',
+          durationMs: pingOut.latencyMs || 0,
+          model: pingOut.model || ''
+        });
+      } catch {}
+    }
+    return pingOut ? { ...pingOut, providerId: savedProv?.id || pingOut.providerId || '' } : null;
   }
 
   async _suggestButtonWithLocalAi(page, goalText) {
