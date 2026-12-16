@@ -210,6 +210,40 @@ test('validateWorkerPatch and applyHostProjectPatches block placeholders, bogus 
   }
 });
 
+// Helper dừng child process an toàn: SIGTERM -> đợi event 'exit' tối đa 1500ms -> fallback SIGKILL.
+// Tránh tình trạng rmSync thư mục data ngay khi child còn giữ file handle (Windows EPERM) hoặc test treo.
+const trackedChildren = new Set();
+
+async function stopChild(child, timeoutMs = 1500) {
+  if (!child) return;
+  trackedChildren.add(child);
+  if (child.exitCode !== null || child.signalCode !== null) {
+    trackedChildren.delete(child);
+    return;
+  }
+  const exited = new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    child.once('exit', () => { clearTimeout(timer); resolve(true); });
+    child.once('error', () => { clearTimeout(timer); resolve(false); });
+  });
+  try { child.kill('SIGTERM'); } catch {}
+  const exitedOk = await exited;
+  trackedChildren.delete(child);
+  if (!exitedOk) {
+    try { child.kill('SIGKILL'); } catch {}
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 500);
+      child.once('exit', () => { clearTimeout(timer); resolve(); });
+    });
+  }
+}
+
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => {
+    for (const c of trackedChildren) { try { c.kill(sig); } catch {} }
+  });
+}
+
 test('runComputerControlSequence propagates shell failure ok=false and ModelCatalog uses worklog.addReport', async () => {
   const res = await runComputerControlSequence({
     actions: [{ action: 'shell', command: 'node -e "process.exit(2)"' }]
@@ -221,10 +255,15 @@ test('runComputerControlSequence propagates shell failure ok=false and ModelCata
     storagePath: path.join(tempDataDir, 'mcat.json'),
     markdownPath: path.join(tempDataDir, 'mcat.md'),
     getConfig: () => ({ nodeId: 'n1', nodeName: 'N1', ollamaUrl: 'http://127.0.0.1:1' }),
+    getLinkedNodes: async () => [],
     worklog: {
       addReport: (entry) => logged.push(entry)
     }
   });
+  // Stub probeLocalMachine: refreshAll() bình thường gọi detectAllAiClis(true) + probeCliEngineModels()
+  // quét mọi CLI thật trên máy (~29.8s). Test này chỉ cần xác nhận worklog.addReport được gọi
+  // với source === 'model-catalog', nên stub trả về rỗng để chạy trong ~5ms.
+  mc.probeLocalMachine = async () => ({ entries: [] });
   await mc.refreshAll({ includePeers: false, reason: 'test' });
   assert.equal(logged.length, 1);
   assert.equal(logged[0].source, 'model-catalog');
