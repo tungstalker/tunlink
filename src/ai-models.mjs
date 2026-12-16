@@ -519,6 +519,107 @@ export async function getOllamaDetails(ollamaUrl) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Phân loại lỗi nạp model (GGUF hỏng/thiếu split, hết VRAM, model chưa pull...)
+// Trước đây mọi lỗi từ llama-server đều bị ném thô -> HTTP 500 cho
+// POST /api/peer-ai/switch-model và UI không biết phải làm gì tiếp.
+// ---------------------------------------------------------------------------
+const MODEL_LOAD_FAILURE_TTL_MS = 10 * 60 * 1000;
+const modelLoadFailures = new Map();
+
+const OLLAMA_LOAD_FAILURE_RULES = [
+  {
+    code: 'MODEL_BLOB_CORRUPT',
+    statusCode: 422,
+    retryable: false,
+    test: (s) => /illegal split file idx|invalid magic|unexpected eof|tensor data|corrupt|blob (is )?missing|no such file or directory|cannot read blob|split file/i.test(s),
+    message: (m) => `Model ${m} bị hỏng hoặc thiếu file split (GGUF). Hãy xoá và pull lại model này, hoặc chọn model khác.`
+  },
+  {
+    code: 'INSUFFICIENT_MEMORY',
+    statusCode: 422,
+    retryable: false,
+    test: (s) => /out of memory|requires more system memory|failed to allocate|cuda malloc|not enough vram|insufficient memory/i.test(s),
+    message: (m) => `Không đủ VRAM/RAM để nạp ${m}. Hãy giảm num_ctx, unload model khác hoặc chọn model nhỏ hơn.`
+  },
+  {
+    code: 'MODEL_NOT_FOUND',
+    statusCode: 404,
+    retryable: true,
+    test: (s) => /model .*not found|not found: |manifest unknown|pull failed/i.test(s),
+    message: (m) => `Model ${m} chưa có trên máy này. Hãy pull model trước khi chuyển.`
+  },
+  {
+    code: 'LLAMA_SERVER_CRASH',
+    statusCode: 422,
+    retryable: false,
+    test: (s) => /llama-server process has terminated|llama runner process has terminated|exit status|segfault|signal: killed/i.test(s),
+    message: (m) => `llama-server sập khi nạp ${m}. Hãy kiểm tra log Ollama; nếu còn lặp lại thì pull lại model.`
+  },
+  {
+    code: 'UNSUPPORTED_ARCH',
+    statusCode: 422,
+    retryable: false,
+    test: (s) => /unsupported model architecture|unknown architecture|invalid model|failed to load model/i.test(s),
+    message: (m) => `Model ${m} không được runtime hiện tại hỗ trợ.`
+  }
+];
+
+export function classifyOllamaLoadFailure(raw, opts = {}) {
+  const text = String(raw || '');
+  if (!text.trim()) return null;
+  const model = String(opts.model || '').trim();
+  for (const rule of OLLAMA_LOAD_FAILURE_RULES) {
+    let hit = false;
+    try { hit = Boolean(rule.test(text)); } catch { hit = false; }
+    if (!hit) continue;
+    return {
+      code: rule.code,
+      statusCode: rule.statusCode,
+      retryable: rule.retryable !== false,
+      model,
+      hint: rule.message(model || '(model)'),
+      raw: text.slice(0, 1500),
+      at: Date.now()
+    };
+  }
+  return null;
+}
+
+export function noteModelLoadFailure(model, info) {
+  const key = normalizeOllamaModelName(model);
+  if (!key) return null;
+  const rec = { ...(info || {}), model: key, at: Date.now() };
+  modelLoadFailures.set(key, rec);
+  if (modelLoadFailures.size > 200) {
+    let oldestKey = '';
+    let oldestAt = Infinity;
+    for (const [k, v] of modelLoadFailures) {
+      if (v.at < oldestAt) { oldestAt = v.at; oldestKey = k; }
+    }
+    if (oldestKey) modelLoadFailures.delete(oldestKey);
+  }
+  return rec;
+}
+
+export function getModelLoadFailure(model) {
+  const key = normalizeOllamaModelName(model);
+  if (!key) return null;
+  const rec = modelLoadFailures.get(key);
+  if (!rec) return null;
+  if (Date.now() - Number(rec.at || 0) > MODEL_LOAD_FAILURE_TTL_MS) {
+    modelLoadFailures.delete(key);
+    return null;
+  }
+  return rec;
+}
+
+export function clearModelLoadFailure(model) {
+  const key = normalizeOllamaModelName(model);
+  if (!key) return false;
+  return modelLoadFailures.delete(key);
+}
+
 export async function switchOllamaModel(ollamaUrl, { model, preload = true, unloadOthers = true, numCtx = 0, keepAlive = '' }) {
   const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const target = String(model || '').trim();
@@ -531,6 +632,20 @@ export async function switchOllamaModel(ollamaUrl, { model, preload = true, unlo
   }
 
   const targetNorm = normalizeOllamaModelName(target);
+
+  // Pre-flight: model vừa thất bại với lỗi không thể tự phục hồi (blob GGUF hỏng/thiếu split,
+  // sai kiến trúc, hết VRAM) thì KHÔNG cố nạp lại — tránh spam llama-server và trả 500 lặp lại.
+  const priorFailure = getModelLoadFailure(targetNorm);
+  if (priorFailure && priorFailure.retryable === false) {
+    const blocked = new Error(
+      `${priorFailure.hint || `Không nạp được model ${target}.`} (mã: ${priorFailure.code || 'MODEL_LOAD_BLOCKED'})`
+    );
+    blocked.code = priorFailure.code || 'MODEL_LOAD_BLOCKED';
+    blocked.statusCode = priorFailure.statusCode || 422;
+    blocked.modelLoadFailure = priorFailure;
+    blocked.model = target;
+    throw blocked;
+  }
 
   // Unload other active models to free VRAM cleanly before loading the new one
   if (unloadOthers && details.loadedModels.length > 0) {
