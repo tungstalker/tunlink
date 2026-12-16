@@ -191,6 +191,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://api.openai.com/v1',
     defaultModel: 'gpt-4o-mini',
+    portalUrl: 'https://platform.openai.com/api-keys',
     models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4.1', 'o3-mini']
   },
   anthropic: {
@@ -198,6 +199,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'anthropic',
     baseUrl: 'https://api.anthropic.com/v1',
     defaultModel: 'claude-sonnet-4-20250514',
+    portalUrl: 'https://console.anthropic.com/settings/keys',
     models: ['claude-sonnet-4-20250514', 'claude-3-7-sonnet-latest', 'claude-3-5-haiku-latest']
   },
   gemini: {
@@ -205,6 +207,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     defaultModel: 'gemini-3.5-flash-lite',
+    portalUrl: 'https://aistudio.google.com/apikey',
     models: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-2.5-flash']
   },
   openrouter: {
@@ -212,6 +215,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://openrouter.ai/api/v1',
     defaultModel: 'google/gemini-2.5-flash:free',
+    portalUrl: 'https://openrouter.ai/settings/keys',
     models: ['google/gemini-2.5-flash:free', 'deepseek/deepseek-chat-v3-0324:free', 'openai/gpt-4o-mini', 'anthropic/claude-sonnet-4']
   },
   groq: {
@@ -219,6 +223,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://api.groq.com/openai/v1',
     defaultModel: 'llama-3.3-70b-versatile',
+    portalUrl: 'https://console.groq.com/keys',
     models: ['llama-3.3-70b-versatile', 'qwen-qwq-32b', 'llama-3.1-8b-instant']
   },
   deepseek: {
@@ -226,6 +231,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://api.deepseek.com/v1',
     defaultModel: 'deepseek-chat',
+    portalUrl: 'https://platform.deepseek.com/api_keys',
     models: ['deepseek-chat', 'deepseek-reasoner']
   },
   grok: {
@@ -233,6 +239,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://api.x.ai/v1',
     defaultModel: 'grok-3-mini',
+    portalUrl: 'https://console.x.ai/',
     models: ['grok-3-mini', 'grok-3', 'grok-2-latest']
   },
   kimi: {
@@ -240,6 +247,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://api.moonshot.ai/v1',
     defaultModel: 'kimi-k2-0711-preview',
+    portalUrl: 'https://platform.moonshot.ai/console/api-keys',
     models: ['kimi-k2-0711-preview', 'moonshot-v1-auto', 'moonshot-v1-128k']
   },
   qwen: {
@@ -247,6 +255,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
     defaultModel: 'qwen-plus',
+    portalUrl: 'https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key',
     models: ['qwen-plus', 'qwen-max', 'qwen-turbo', 'qwen3-coder-plus']
   },
   zhipu: {
@@ -254,6 +263,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://api.z.ai/api/paas/v4',
     defaultModel: 'glm-4.5-flash',
+    portalUrl: 'https://z.ai/manage-apikey/apikey-list',
     models: ['glm-4.5-flash', 'glm-4-flash', 'glm-4-plus']
   },
   nvidia: {
@@ -261,6 +271,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     defaultModel: 'meta/llama-3.3-70b-instruct',
+    portalUrl: 'https://build.nvidia.com/',
     models: ['meta/llama-3.3-70b-instruct', 'deepseek-ai/deepseek-r1', 'qwen/qwen2.5-coder-32b-instruct']
   },
   cloudflare: {
@@ -268,6 +279,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://api.cloudflare.com/client/v4/ai/v1',
     defaultModel: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    portalUrl: 'https://dash.cloudflare.com/profile/api-tokens',
     models: ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/qwen/qwen2.5-coder-32b-instruct']
   },
   cohere: {
@@ -275,6 +287,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://api.cohere.ai/compatibility/v1',
     defaultModel: 'command-a-03-2025',
+    portalUrl: 'https://dashboard.cohere.com/api-keys',
     models: ['command-a-03-2025', 'command-r-plus-08-2024', 'command-r7b-12-2024']
   },
   onomeo: {
@@ -282,6 +295,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://onomeo.com/v1',
     defaultModel: 'auto',
+    portalUrl: 'https://onomeo.com/',
     models: ['auto']
   },
   iteracompute: {
@@ -289,6 +303,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://api.iteracompute.com/v1',
     defaultModel: 'auto',
+    portalUrl: 'https://iteracompute.com/',
     models: ['auto']
   },
   cerebras: {
@@ -296,6 +311,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://api.cerebras.ai/v1',
     defaultModel: 'llama-3.3-70b',
+    portalUrl: 'https://cloud.cerebras.ai/',
     models: ['llama-3.3-70b', 'qwen-3-32b']
   },
   fireworks: {
@@ -303,6 +319,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://api.fireworks.ai/inference/v1',
     defaultModel: 'accounts/fireworks/models/deepseek-v3',
+    portalUrl: 'https://fireworks.ai/account/api-keys',
     models: ['accounts/fireworks/models/deepseek-v3', 'accounts/fireworks/models/qwen2p5-coder-32b-instruct']
   },
   together: {
@@ -310,6 +327,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://api.together.xyz/v1',
     defaultModel: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    portalUrl: 'https://api.together.xyz/settings/api-keys',
     models: ['meta-llama/Llama-3.3-70B-Instruct-Turbo', 'deepseek-ai/DeepSeek-V3']
   },
   mistral: {
@@ -317,6 +335,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://api.mistral.ai/v1',
     defaultModel: 'mistral-large-latest',
+    portalUrl: 'https://console.mistral.ai/api-keys',
     models: ['mistral-large-latest', 'codestral-latest', 'mistral-small-latest']
   },
   perplexity: {
@@ -324,6 +343,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://api.perplexity.ai',
     defaultModel: 'sonar-pro',
+    portalUrl: 'https://www.perplexity.ai/settings/api',
     models: ['sonar-pro', 'sonar', 'sonar-reasoning-pro']
   },
   huggingface: {
@@ -331,6 +351,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'https://router.huggingface.co/v1',
     defaultModel: 'Qwen/Qwen2.5-72B-Instruct',
+    portalUrl: 'https://huggingface.co/settings/tokens',
     models: ['Qwen/Qwen2.5-72B-Instruct', 'meta-llama/Llama-3.3-70B-Instruct']
   },
   freellmapi: {
@@ -338,6 +359,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'http://127.0.0.1:3001/v1',
     defaultModel: 'auto',
+    portalUrl: '',
     models: ['auto', 'fusion']
   },
   strata: {
@@ -345,6 +367,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: 'http://127.0.0.1:11435/v1',
     defaultModel: 'auto',
+    portalUrl: '',
     models: []
   },
   custom: {
@@ -352,6 +375,7 @@ export const API_PROVIDER_PRESETS = {
     protocol: 'openai',
     baseUrl: '',
     defaultModel: '',
+    portalUrl: '',
     models: []
   }
 };
@@ -1705,6 +1729,9 @@ export class AiPoolManager {
         baseUrl: p.baseUrl,
         model: p.model,
         accountEmail: extractedEmail,
+        addedByNodeId: String(p.addedByNodeId || '').trim(),
+        addedByNodeName: String(p.addedByNodeName || '').trim(),
+        portalUrl: String(p.portalUrl || API_PROVIDER_PRESETS[p.provider]?.portalUrl || '').trim(),
         hasKey: Boolean(plain),
         keyPreview: maskSecret(plain),
         assignedNodeId,
@@ -1971,6 +1998,15 @@ export class AiPoolManager {
     const accountEmail = payload.accountEmail !== undefined
       ? String(payload.accountEmail || '').trim()
       : String(existing?.accountEmail || '').trim();
+    const addedByNodeId = payload.addedByNodeId !== undefined
+      ? String(payload.addedByNodeId || '').trim()
+      : String(existing?.addedByNodeId || '').trim();
+    const addedByNodeName = payload.addedByNodeName !== undefined
+      ? String(payload.addedByNodeName || '').trim()
+      : String(existing?.addedByNodeName || '').trim();
+    const portalUrl = payload.portalUrl !== undefined
+      ? String(payload.portalUrl || '').trim()
+      : String(existing?.portalUrl || preset.portalUrl || '').trim();
 
     const stats = existing?.stats
       ? { ...existing.stats }
@@ -1998,6 +2034,9 @@ export class AiPoolManager {
       model,
       apiKeyEnc,
       accountEmail,
+      addedByNodeId,
+      addedByNodeName,
+      portalUrl,
       assignedNodeId: payload.assignedNodeId !== undefined ? String(payload.assignedNodeId || '').trim() : String(existing?.assignedNodeId || '').trim(),
       notes: payload.notes !== undefined ? String(payload.notes || '').trim() : String(existing?.notes || '').trim(),
       priority: Math.max(1, Math.min(100, Number(payload.priority ?? existing?.priority ?? 10) || 10)),
@@ -2180,6 +2219,10 @@ export class AiPoolManager {
         baseUrl,
         model,
         apiKey: key,
+        accountEmail: payload.accountEmail || '',
+        addedByNodeId: payload.addedByNodeId || '',
+        addedByNodeName: payload.addedByNodeName || '',
+        portalUrl: payload.portalUrl || preset.portalUrl || '',
         assignedNodeId,
         shareWithMesh,
         priority,
@@ -2891,7 +2934,7 @@ export class AiPoolManager {
   /**
    * Encrypts shared API providers (FreeLLMAPI, Strata, provider keys) for trusted Swarm peers.
    */
-  exportSwarmProvidersSyncPayload(peerToken, { providerId = '' } = {}) {
+  exportSwarmProvidersSyncPayload(peerToken, { providerId = '', defaultSourceNodeId = '', defaultSourceNodeName = '' } = {}) {
     const token = String(peerToken || '').trim();
     if (!token) throw new Error('Thiếu pairToken của máy đích để mã hóa đồng bộ API.');
     const targetProviders = (this.vault.apiProviders || []).filter((p) => {
@@ -2911,12 +2954,16 @@ export class AiPoolManager {
       model: p.model || '',
       apiKey: decryptSecret(p.apiKeyEnc || ''),
       accountEmail: String(p.accountEmail || '').trim(),
+      addedByNodeId: String(p.addedByNodeId || defaultSourceNodeId || '').trim(),
+      addedByNodeName: String(p.addedByNodeName || defaultSourceNodeName || '').trim(),
+      portalUrl: String(p.portalUrl || API_PROVIDER_PRESETS[p.provider]?.portalUrl || '').trim(),
       assignedNodeId: p.assignedNodeId || '',
       notes: p.notes || '',
       priority: p.priority ?? 10,
       enabled: p.enabled !== false,
       shareWithMesh: true,
-      dailyLimit: p.dailyLimit || 0
+      dailyLimit: p.dailyLimit || 0,
+      lastError: p.stats?.lastError || null
     }));
     const freeLlmApiOrder = this.getFreeLlmApiOrder();
     const key = crypto.createHash('sha256').update(`tunlink-providers-sync:${token}`).digest();
@@ -2993,7 +3040,7 @@ export class AiPoolManager {
   /**
    * Decrypts shared API provider bundle from a trusted peer and saves locally.
    */
-  importSwarmProvidersSyncPayload(peerToken, payload = {}) {
+  importSwarmProvidersSyncPayload(peerToken, payload = {}, { fallbackSourceNodeId = '', fallbackSourceNodeName = '' } = {}) {
     const token = String(peerToken || '').trim();
     if (!token || !payload?.iv || !payload?.tag || !payload?.data) {
       throw new Error('Payload đồng bộ API không hợp lệ.');
@@ -3007,12 +3054,21 @@ export class AiPoolManager {
     const imported = [];
     for (const item of items) {
       if (!item || !item.baseUrl || !item.model) continue;
-      const existing = this.vault.apiProviders.find(
-        (x) => x && (x.id === item.id || (x.provider === item.provider && x.baseUrl === item.baseUrl && x.name === item.name))
-      );
+      const itemKey = String(item.apiKey || '').trim();
+      const existing = this.vault.apiProviders.find((x) => {
+        if (!x) return false;
+        if (x.id === item.id) return true;
+        if (itemKey && x.provider === item.provider) {
+          return decryptSecret(x.apiKeyEnc || '') === itemKey;
+        }
+        return !itemKey && x.provider === item.provider && x.baseUrl === item.baseUrl && x.name === item.name;
+      });
       const saved = this.upsertApiProvider({
         ...item,
         id: existing?.id || item.id,
+        addedByNodeId: String(item.addedByNodeId || existing?.addedByNodeId || fallbackSourceNodeId || '').trim(),
+        addedByNodeName: String(item.addedByNodeName || existing?.addedByNodeName || fallbackSourceNodeName || '').trim(),
+        portalUrl: String(item.portalUrl || existing?.portalUrl || '').trim(),
         shareWithMesh: true
       });
       imported.push(saved);
@@ -3034,6 +3090,8 @@ export class AiPoolManager {
           provider: String(p.provider || 'custom').toLowerCase(),
           name: p.name || '',
           accountEmail: extractedEmail,
+          addedByNodeName: String(p.addedByNodeName || '').trim(),
+          portalUrl: String(p.portalUrl || API_PROVIDER_PRESETS[p.provider]?.portalUrl || '').trim(),
           baseUrl: p.baseUrl || '',
           model: p.model || '',
           apiKey: decryptSecret(p.apiKeyEnc || ''),

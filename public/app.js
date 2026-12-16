@@ -9664,18 +9664,43 @@ const FLM_CHILD_PROVIDER_TYPES = new Set([
   'zhipu', 'qwen', 'alibaba', 'onomeo', 'iteracompute', 'fireworks'
 ]);
 const FLM_CHILD_META = {
-  gemini: { icon: '✨', label: 'Google AI Studio' },
-  google: { icon: '✨', label: 'Google AI Studio' },
-  nvidia: { icon: '🟢', label: 'NVIDIA NIM' },
-  openrouter: { icon: '🧭', label: 'OpenRouter' },
-  cloudflare: { icon: '☁️', label: 'Cloudflare Workers AI' },
-  cohere: { icon: '🧠', label: 'Cohere' },
-  zhipu: { icon: '⚡', label: 'Z.ai (Zhipu)' },
-  qwen: { icon: '🌏', label: 'Alibaba Model Studio' },
-  alibaba: { icon: '🌏', label: 'Alibaba Model Studio' },
-  onomeo: { icon: '🔮', label: 'onomeo' },
-  iteracompute: { icon: '🚀', label: 'IteraCompute' },
-  fireworks: { icon: '🔥', label: 'Fireworks AI' }
+  gemini: { icon: '✨', label: 'Google AI Studio', portalUrl: 'https://aistudio.google.com/apikey' },
+  google: { icon: '✨', label: 'Google AI Studio', portalUrl: 'https://aistudio.google.com/apikey' },
+  nvidia: { icon: '🟢', label: 'NVIDIA NIM', portalUrl: 'https://build.nvidia.com/' },
+  openrouter: { icon: '🧭', label: 'OpenRouter', portalUrl: 'https://openrouter.ai/settings/keys' },
+  cloudflare: { icon: '☁️', label: 'Cloudflare Workers AI', portalUrl: 'https://dash.cloudflare.com/profile/api-tokens' },
+  cohere: { icon: '🧠', label: 'Cohere', portalUrl: 'https://dashboard.cohere.com/api-keys' },
+  zhipu: { icon: '⚡', label: 'Z.ai (Zhipu)', portalUrl: 'https://z.ai/manage-apikey/apikey-list' },
+  qwen: { icon: '🌏', label: 'Alibaba Model Studio', portalUrl: 'https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key' },
+  alibaba: { icon: '🌏', label: 'Alibaba Model Studio', portalUrl: 'https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key' },
+  onomeo: { icon: '🔮', label: 'onomeo', portalUrl: 'https://onomeo.com/' },
+  iteracompute: { icon: '🚀', label: 'IteraCompute', portalUrl: 'https://iteracompute.com/' },
+  fireworks: { icon: '🔥', label: 'Fireworks AI', portalUrl: 'https://fireworks.ai/account/api-keys' }
+};
+const AP_PROVIDER_PORTAL_URLS = {
+  openai: 'https://platform.openai.com/api-keys',
+  anthropic: 'https://console.anthropic.com/settings/keys',
+  gemini: 'https://aistudio.google.com/apikey',
+  google: 'https://aistudio.google.com/apikey',
+  openrouter: 'https://openrouter.ai/settings/keys',
+  groq: 'https://console.groq.com/keys',
+  deepseek: 'https://platform.deepseek.com/api_keys',
+  grok: 'https://console.x.ai/',
+  kimi: 'https://platform.moonshot.ai/console/api-keys',
+  qwen: 'https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key',
+  alibaba: 'https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key',
+  zhipu: 'https://z.ai/manage-apikey/apikey-list',
+  nvidia: 'https://build.nvidia.com/',
+  cloudflare: 'https://dash.cloudflare.com/profile/api-tokens',
+  cohere: 'https://dashboard.cohere.com/api-keys',
+  onomeo: 'https://onomeo.com/',
+  iteracompute: 'https://iteracompute.com/',
+  cerebras: 'https://cloud.cerebras.ai/',
+  fireworks: 'https://fireworks.ai/account/api-keys',
+  together: 'https://api.together.xyz/settings/api-keys',
+  mistral: 'https://console.mistral.ai/api-keys',
+  perplexity: 'https://www.perplexity.ai/settings/api',
+  huggingface: 'https://huggingface.co/settings/tokens'
 };
 let flmKhoApiDrawerOpen = true;
 let flmEditingProviderId = '';
@@ -10120,6 +10145,29 @@ function renderAiPool(force = false) {
       const hasFreeLlmGateway = list.some((x) => x && x.provider === 'freellmapi');
       const flmChildren = hasFreeLlmGateway ? list.filter(isFlmChildProvider) : [];
       const topLevelList = hasFreeLlmGateway ? list.filter((x) => !isFlmChildProvider(x)) : list;
+      const firstFlmGatewayId = topLevelList.find((x) => x && x.provider === 'freellmapi')?.id || '';
+
+      const resolveProviderSourceMachine = (p) => {
+        if (!p) return '';
+        if (p.addedByNodeName) return p.addedByNodeName;
+        if (p.addedByNodeId) return nodeNameById.get(p.addedByNodeId) || p.addedByNodeId;
+        if (p.assignedNodeId) return nodeNameById.get(p.assignedNodeId) || p.assignedNodeName || p.assignedNodeId;
+        if (p.provider === 'freellmapi') {
+          const m = String(p.name || '').match(/^FreeLLMAPI\s*\(([^)]+)\)/i);
+          if (m?.[1]) return m[1].trim();
+        }
+        return meshData?.selfNodeName || 'Swarm';
+      };
+
+      const resolveProviderPortalUrl = (p) => {
+        if (!p) return '';
+        const pType = String(p.provider || '').toLowerCase();
+        if (p.portalUrl) return String(p.portalUrl).trim();
+        if (pType === 'freellmapi' && p.baseUrl) {
+          return String(p.baseUrl).replace(/\/v1\/?$/i, '');
+        }
+        return FLM_CHILD_META[pType]?.portalUrl || AP_PROVIDER_PORTAL_URLS[pType] || '';
+      };
 
       const renderInlineFeedbackAndEdit = (p) => {
         const idEsc = escapeHtml(p.id);
@@ -10179,6 +10227,11 @@ function renderAiPool(force = false) {
           const idEsc = escapeHtml(cp.id);
           const meta = FLM_CHILD_META[String(cp.provider || '').toLowerCase()] || { icon: '🔌', label: AP_PROVIDER_LABELS[cp.provider] || cp.provider };
           const emailTxt = cp.accountEmail || 'Chưa gắn email';
+          const sourceMachine = resolveProviderSourceMachine(cp);
+          const portalUrl = resolveProviderPortalUrl(cp);
+          const portalBtnHtml = portalUrl
+            ? `<a href="${escapeHtml(portalUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-ghost" onclick="event.stopPropagation()" title="Mở trang cấp / quản lý API Key của hãng">🔗 Trang cấp API ↗</a>`
+            : '';
           const revealed = flmRevealedKeys.get(cp.id);
           const keyDisplay = revealed ? revealed : (cp.keyPreview || 'Chưa có');
           const tState = flmInlineTestState.get(cp.id);
@@ -10196,6 +10249,7 @@ function renderAiPool(force = false) {
                     <strong>${escapeHtml(meta.icon)} ${escapeHtml(meta.label)}</strong>
                     <span class="cli-drag-rank">#${cp.priority ?? 10}</span>
                     ${stPill}
+                    <span class="pill pill-idle" title="Máy trong Swarm đã thêm API Key này">🖥️ ${escapeHtml(sourceMachine)}</span>
                     <span class="pill pill-blue" title="Tài khoản Email sở hữu Key">📧 ${escapeHtml(emailTxt)}</span>
                   </div>
                   <div class="proj-path mt-4">
@@ -10205,6 +10259,7 @@ function renderAiPool(force = false) {
                   </div>
                 </div>
                 <div class="btn-group">
+                  ${portalBtnHtml}
                   <button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); testAiProvider('${idEsc}')">🧪 Test</button>
                   <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleEditAiProvider('${idEsc}')">✏️ Sửa</button>
                   <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleAiProvider('${idEsc}', ${!cp.enabled})">${cp.enabled ? '⏸' : '▶'}</button>
@@ -10244,14 +10299,20 @@ function renderAiPool(force = false) {
           : '';
 
         const isFlmGateway = provKey === 'freellmapi';
-        const flmErrCount = isFlmGateway
+        const isPrimaryFlmGateway = isFlmGateway && p.id === firstFlmGatewayId;
+        const flmErrCount = isPrimaryFlmGateway
           ? flmChildren.filter((c) => Boolean(c.stats?.lastError || c.inCooldown || flmInlineTestState.get(c.id)?.error)).length
           : 0;
-        const flmOkCount = isFlmGateway ? (flmChildren.length - flmErrCount) : 0;
-        const flmExpandPill = isFlmGateway
-          ? `<span class="pill ${flmErrCount > 0 ? 'pill-warn' : 'pill-blue'} ap-flm-expand-pill">📂 ${flmChildren.length} Hãng API (${flmOkCount} OK${flmErrCount ? ` • ${flmErrCount} lỗi` : ''}) ${flmKhoApiDrawerOpen ? '▲ Thu gọn' : '▼ Bấm xem Key, Test & Sửa'}</span>`
+        const flmOkCount = isPrimaryFlmGateway ? (flmChildren.length - flmErrCount) : 0;
+        const flmExpandPill = isPrimaryFlmGateway
+          ? `<span class="pill ${flmErrCount > 0 ? 'pill-warn' : 'pill-blue'} ap-flm-expand-pill">📂 ${flmChildren.length} Hãng API toàn Swarm (${flmOkCount} OK${flmErrCount ? ` • ${flmErrCount} lỗi` : ''}) ${flmKhoApiDrawerOpen ? '▲ Thu gọn' : '▼ Bấm xem Key, Test & Sửa'}</span>`
           : '';
-        const cardClickAttr = isFlmGateway ? ' onclick="toggleFlmKhoApiDrawer()" style="cursor:pointer;"' : '';
+        const cardClickAttr = isPrimaryFlmGateway ? ' onclick="toggleFlmKhoApiDrawer()" style="cursor:pointer;"' : '';
+        const sourceMachine = resolveProviderSourceMachine(p);
+        const portalUrl = resolveProviderPortalUrl(p);
+        const portalLinkBtn = portalUrl
+          ? `<a href="${escapeHtml(portalUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-ghost" onclick="event.stopPropagation()" title="Mở trang cấp / quản lý API Key">${isFlmGateway ? '🌐 Mở UI' : '🔗 Trang cấp API ↗'}</a>`
+          : '';
         const revealedSelf = flmRevealedKeys.get(p.id);
         const idEsc = escapeHtml(p.id);
 
@@ -10267,6 +10328,8 @@ function renderAiPool(force = false) {
                     <span class="pill pill-blue">${escapeHtml(p.provider)}</span>
                     ${flmExpandPill}
                     ${multiTokenBadge}
+                    <span class="pill pill-idle" title="Máy trong Swarm đã thêm API Key này">🖥️ Thêm bởi: ${escapeHtml(sourceMachine)}</span>
+                    ${p.accountEmail ? `<span class="pill pill-blue" title="Tài khoản Email sở hữu Key">📧 ${escapeHtml(p.accountEmail)}</span>` : ''}
                     ${workerScopeBadge}
                     ${stBadge}
                     ${renderRiskBadge(p.risk)}
@@ -10281,13 +10344,14 @@ function renderAiPool(force = false) {
                   ${errChip}
                 </div>
                 <div class="btn-group">
+                  ${portalLinkBtn}
                   <button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); testAiProvider('${idEsc}')">🧪 Test</button>
                   <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleEditAiProvider('${idEsc}')">✏️ Sửa</button>
                   <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleAiProvider('${idEsc}', ${!p.enabled})">${p.enabled ? '⏸ Tạm ngưng' : '▶ Bật lại'}</button>
                   <button type="button" class="btn btn-danger-xs" onclick="event.stopPropagation(); deleteAiProvider('${idEsc}')">Xoá</button>
                 </div>
               </div>
-              ${isFlmGateway ? renderInlineFeedbackAndEdit(p) + renderFlmChildrenDrawer() : renderInlineFeedbackAndEdit(p)}
+              ${isPrimaryFlmGateway ? renderInlineFeedbackAndEdit(p) + renderFlmChildrenDrawer() : renderInlineFeedbackAndEdit(p)}
             </div>
           </div>`;
       };

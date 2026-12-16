@@ -320,7 +320,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.33';
+let APP_VERSION = '5.24.34';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1273,6 +1273,8 @@ async function syncWorkerLeasesToPeers(assignments = [], linkedNodes = null, onl
   return { syncedNodes };
 }
 
+const getPeerSyncSecret = (peer) => String(peer?.sharedSecret || peer?.token || '').trim();
+
 // Push encrypted WebDAV NAS drive configs to online peers in the active Swarm.
 // Each peer's password payload is encrypted with AES-256-GCM derived from that peer's pair token.
 async function syncNasConfigToPeers(onlyNodeId = '') {
@@ -1289,13 +1291,14 @@ async function syncNasConfigToPeers(onlyNodeId = '') {
         return;
       }
       const peerCfg = config.trustedPeers?.[peerNode.nodeId];
-      if (!peerCfg?.token) {
+      const peerSecret = getPeerSyncSecret(peerCfg);
+      if (!peerSecret) {
         skippedNodes.push(peerNode.nodeId);
         return;
       }
       const resolved = { isSelf: false, node: peerNode, peer: peerCfg, baseUrl: getPeerBaseUrl(peerNode, peerCfg) };
       try {
-        const payload = cloudHub.exportSwarmNasSyncPayload(peerCfg.token, {
+        const payload = cloudHub.exportSwarmNasSyncPayload(peerSecret, {
           lanIp: getPrimaryLanIp(),
           publicUrl: tunnel.getActivePublicUrl() || config.publicUrl || ''
         });
@@ -1303,7 +1306,7 @@ async function syncNasConfigToPeers(onlyNodeId = '') {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(10000)
+          timeoutMs: 10000
         });
         if (res.ok) syncedNodes.push(peerNode.nodeName || peerNode.nodeId);
         else failedNodes.push(peerNode.nodeName || peerNode.nodeId);
@@ -1330,19 +1333,20 @@ async function syncAccountsToTrustedPeers({ accountId = '', onlyNodeId = '' } = 
       if (onlyNodeId && peerNode.nodeId !== onlyNodeId) return;
       if (!peerNode.online || peerNode.deviceType === 'browser') return;
       const peerCfg = config.trustedPeers?.[peerNode.nodeId];
-      if (!peerCfg?.token) {
+      const peerSecret = getPeerSyncSecret(peerCfg);
+      if (!peerSecret) {
         skippedNodes.push(peerNode.nodeId);
         return;
       }
       const resolved = { isSelf: false, node: peerNode, peer: peerCfg, baseUrl: getPeerBaseUrl(peerNode, peerCfg) };
       try {
-        const payload = aiPool.exportSwarmAccountsSyncPayload(peerCfg.token, { accountId });
+        const payload = aiPool.exportSwarmAccountsSyncPayload(peerSecret, { accountId });
         if (!payload.count) return;
         const res = await peerFetch(resolved, '/api/peer-ai/accounts/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(10000)
+          timeoutMs: 10000
         });
         if (res.ok) syncedNodes.push(peerNode.nodeName || peerNode.nodeId);
         else failedNodes.push(peerNode.nodeName || peerNode.nodeId);
@@ -1369,19 +1373,24 @@ async function syncProvidersToTrustedPeers({ providerId = '', onlyNodeId = '' } 
       if (onlyNodeId && peerNode.nodeId !== onlyNodeId) return;
       if (!peerNode.online || peerNode.deviceType === 'browser') return;
       const peerCfg = config.trustedPeers?.[peerNode.nodeId];
-      if (!peerCfg?.token) {
+      const peerSecret = getPeerSyncSecret(peerCfg);
+      if (!peerSecret) {
         skippedNodes.push(peerNode.nodeId);
         return;
       }
       const resolved = { isSelf: false, node: peerNode, peer: peerCfg, baseUrl: getPeerBaseUrl(peerNode, peerCfg) };
       try {
-        const payload = aiPool.exportSwarmProvidersSyncPayload(peerCfg.token, { providerId });
+        const payload = aiPool.exportSwarmProvidersSyncPayload(peerSecret, {
+          providerId,
+          defaultSourceNodeId: config.nodeId,
+          defaultSourceNodeName: config.nodeName
+        });
         if (!payload.count && !payload.hasOrder) return;
         const res = await peerFetch(resolved, '/api/peer-ai/providers/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(10000)
+          timeoutMs: 10000
         });
         if (res.ok) syncedNodes.push(peerNode.nodeName || peerNode.nodeId);
         else failedNodes.push(peerNode.nodeName || peerNode.nodeId);
@@ -1391,6 +1400,63 @@ async function syncProvidersToTrustedPeers({ providerId = '', onlyNodeId = '' } 
     })
   );
   return { ok: true, syncedNodes, skippedNodes, failedNodes };
+}
+
+/**
+ * Pull encrypted shared API providers from online trusted peers so the whole Swarm stays converged.
+ */
+async function pullProvidersFromTrustedPeers({ onlyNodeId = '' } = {}) {
+  const nodes = await getLinkedNodes();
+  const pulledNodes = [];
+  const failedNodes = [];
+  let importedCount = 0;
+
+  await Promise.all(
+    nodes.map(async (peerNode) => {
+      if (!peerNode?.nodeId || peerNode.nodeId === config.nodeId || peerNode.isSelf) return;
+      if (onlyNodeId && peerNode.nodeId !== onlyNodeId) return;
+      if (!peerNode.online || peerNode.deviceType === 'browser' || peerNode.deviceType === 'mobile' || peerNode.platform === 'android') return;
+      const peerCfg = config.trustedPeers?.[peerNode.nodeId];
+      const peerSecret = getPeerSyncSecret(peerCfg);
+      if (!peerSecret) return;
+      const resolved = { isSelf: false, node: peerNode, peer: peerCfg, baseUrl: getPeerBaseUrl(peerNode, peerCfg) };
+      try {
+        const res = await peerFetch(resolved, '/api/peer-ai/providers/pull', { timeoutMs: 8000 });
+        if (!res.ok) {
+          failedNodes.push(peerNode.nodeName || peerNode.nodeId);
+          return;
+        }
+        const parsed = await safeParseJsonResponse(res);
+        if (parsed?.ok && parsed.data) {
+          const imp = aiPool.importSwarmProvidersSyncPayload(peerSecret, parsed, {
+            fallbackSourceNodeId: peerNode.nodeId,
+            fallbackSourceNodeName: parsed.nodeName || peerNode.nodeName || peerNode.nodeId
+          });
+          importedCount += Number(imp?.count || 0);
+          pulledNodes.push(peerNode.nodeName || peerNode.nodeId);
+        }
+      } catch {
+        failedNodes.push(peerNode.nodeName || peerNode.nodeId);
+      }
+    })
+  );
+  return { ok: true, pulledNodes, importedCount, failedNodes };
+}
+
+let lastSwarmProvidersSyncAt = 0;
+let swarmProvidersSyncInFlight = null;
+function maybeBackgroundSwarmProvidersSync() {
+  const now = Date.now();
+  if (swarmProvidersSyncInFlight || now - lastSwarmProvidersSyncAt < 30000) return;
+  lastSwarmProvidersSyncAt = now;
+  swarmProvidersSyncInFlight = (async () => {
+    try {
+      await pullProvidersFromTrustedPeers();
+      await syncProvidersToTrustedPeers();
+    } catch {}
+  })().finally(() => {
+    swarmProvidersSyncInFlight = null;
+  });
 }
 
 const worklog = new WorkLogManager({
@@ -9489,10 +9555,13 @@ async function handleRequest(req, res) {
           hostInstallers: getHostInstallersCatalog({ repoDir: ROOT_DIR, mobileDistDir: MOBILE_DIST_DIR }),
           lastIncident: readSystemIncident(DATA_DIR),
           autoPush: autoPush.getState(),
-          aiPool: {
-            ...aiPool.getPublicState(),
-            quotaGraph: aiPool.buildCliQuotaGraph({ nodes: activeSwarmNodes, ecosystemState })
-          },
+          aiPool: (() => {
+            maybeBackgroundSwarmProvidersSync();
+            return {
+              ...aiPool.getPublicState(),
+              quotaGraph: aiPool.buildCliQuotaGraph({ nodes: activeSwarmNodes, ecosystemState })
+            };
+          })(),
           cloudHub: cloudHubState,
           ecosystem: ecosystemState,
           chatBridge: chatBridge.getPublicState(),
@@ -9769,12 +9838,17 @@ async function handleRequest(req, res) {
       // AI API Pool, CLI Rotation & Multi-Account Management
       // =========================================================
       if (req.method === 'GET' && pathname === '/api/ai-pool') {
+        maybeBackgroundSwarmProvidersSync();
         return sendJson(res, 200, aiPool.getPublicState());
       }
       if (req.method === 'POST' && pathname === '/api/ai-pool/providers') {
         const body = await readJsonBody(req);
         try {
-          const item = aiPool.upsertApiProvider(body);
+          const item = aiPool.upsertApiProvider({
+            ...body,
+            addedByNodeId: body.addedByNodeId || config.nodeId,
+            addedByNodeName: body.addedByNodeName || config.nodeName
+          });
           if (item?.shareWithMesh !== false) {
             syncProvidersToTrustedPeers({ providerId: item.id }).catch(() => {});
           }
@@ -9786,7 +9860,11 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/ai-pool/providers/bulk') {
         const body = await readJsonBody(req);
         try {
-          const out = aiPool.upsertManyApiTokens(body);
+          const out = aiPool.upsertManyApiTokens({
+            ...body,
+            addedByNodeId: body.addedByNodeId || config.nodeId,
+            addedByNodeName: body.addedByNodeName || config.nodeName
+          });
           if (body?.shareWithMesh !== false) {
             syncProvidersToTrustedPeers().catch(() => {});
           }
@@ -9798,11 +9876,12 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/ai-pool/providers/sync-devices') {
         try {
           const body = await readJsonBody(req).catch(() => ({}));
+          const pullOut = await pullProvidersFromTrustedPeers({ onlyNodeId: body?.targetNodeId || '' }).catch(() => null);
           const syncOut = await syncProvidersToTrustedPeers({
             providerId: body?.providerId || '',
             onlyNodeId: body?.targetNodeId || ''
           });
-          return sendJson(res, 200, { ...syncOut, aiPool: aiPool.getPublicState() });
+          return sendJson(res, 200, { ...syncOut, pullOut, aiPool: aiPool.getPublicState() });
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi đồng bộ API.' });
         }
@@ -10288,12 +10367,20 @@ async function handleRequest(req, res) {
               return sendJson(res, 200, { ok: true, all: true, results });
             }
             const out = await dispatchToNode(targetId, sub, 'POST', body0);
-            if (out.ok !== false && sub === 'provision/action' && body0?.action === 'submit-manual' && !out.aiPool) {
+            if (out.ok !== false && sub === 'provision/action' && body0?.action === 'submit-manual') {
+              if (targetId && targetId !== config.nodeId) {
+                await pullProvidersFromTrustedPeers({ onlyNodeId: targetId }).catch(() => null);
+              }
+              syncProvidersToTrustedPeers().catch(() => {});
               out.aiPool = aiPool.getPublicState();
             }
             if (out.ok !== false && sub === 'control' && (body0?.action === 'sync-keys' || body0?.action === 'reorder')) {
+              if (targetId && targetId !== config.nodeId) {
+                await pullProvidersFromTrustedPeers({ onlyNodeId: targetId }).catch(() => null);
+              }
               const swarmSync = await syncProvidersToTrustedPeers().catch(() => null);
               if (swarmSync) out.swarmSync = swarmSync;
+              out.aiPool = aiPool.getPublicState();
             }
             return sendJson(res, out.ok === false ? 400 : 200, out);
           }
@@ -19521,7 +19608,7 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/peer-ai/accounts/sync') {
         const body = await readJsonBody(req);
         const peerRec = config.trustedPeers?.[auth.peerNodeId];
-        const candidateToken = peerRec?.token || config.pairPassword || '';
+        const candidateToken = getPeerSyncSecret(peerRec) || config.pairPassword || '';
         const imported = aiPool.importSwarmAccountsSyncPayload(candidateToken, body);
         return sendJson(res, 200, imported);
       }
@@ -19529,9 +19616,22 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/peer-ai/providers/sync') {
         const body = await readJsonBody(req);
         const peerRec = config.trustedPeers?.[auth.peerNodeId];
-        const candidateToken = peerRec?.token || config.pairPassword || '';
-        const imported = aiPool.importSwarmProvidersSyncPayload(candidateToken, body);
+        const candidateToken = getPeerSyncSecret(peerRec) || config.pairPassword || '';
+        const imported = aiPool.importSwarmProvidersSyncPayload(candidateToken, body, {
+          fallbackSourceNodeId: auth.peerNodeId || '',
+          fallbackSourceNodeName: peerRec?.nodeName || auth.peerNodeId || ''
+        });
         return sendJson(res, 200, imported);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/peer-ai/providers/pull') {
+        const peerRec = config.trustedPeers?.[auth.peerNodeId];
+        const candidateToken = getPeerSyncSecret(peerRec) || config.pairPassword || '';
+        const payload = aiPool.exportSwarmProvidersSyncPayload(candidateToken, {
+          defaultSourceNodeId: config.nodeId,
+          defaultSourceNodeName: config.nodeName
+        });
+        return sendJson(res, 200, { ok: true, nodeId: config.nodeId, nodeName: config.nodeName, ...payload });
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/login-assist') {
@@ -19547,7 +19647,7 @@ async function handleRequest(req, res) {
         const body = await readJsonBody(req);
         const peerRec = config.trustedPeers?.[auth.peerNodeId];
         const applied = cloudHub.applySwarmNasSyncPayload(body, {
-          peerToken: peerRec?.token || '',
+          peerToken: getPeerSyncSecret(peerRec),
           fromNodeId: auth.peerNodeId || body.fromNodeId || '',
           fromNodeName: peerRec?.nodeName || body.fromNodeName || ''
         });

@@ -1024,3 +1024,62 @@ test('Google AI Studio 404 array-error unwrapping, fallback model healing, probe
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Swarm API sync preserves addedByNodeId/Name, accountEmail & portalUrl across machines without key clobbering', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-swarm-api-meta-'));
+  try {
+    const poolA = new AiPoolManager({ vaultPath: path.join(tmpDir, 'poolA.json') });
+    const poolB = new AiPoolManager({ vaultPath: path.join(tmpDir, 'poolB.json') });
+    const sharedSecret = 'peer-shared-secret-xyz';
+
+    const key1 = 'AQ.' + 'Ab8PeerOneKey-'.padEnd(50, '1');
+    const key2 = 'AQ.' + 'Ab8PeerTwoKey-'.padEnd(50, '2');
+
+    poolA.upsertApiProvider({
+      provider: 'gemini',
+      name: 'Google AI Studio (one@gmail.com)',
+      model: 'gemini-3.5-flash-lite',
+      apiKey: key1,
+      accountEmail: 'one@gmail.com',
+      addedByNodeId: 'node-3080',
+      addedByNodeName: 'tun-ubun-3080',
+      portalUrl: 'https://aistudio.google.com/apikey'
+    });
+    poolB.upsertApiProvider({
+      provider: 'gemini',
+      name: 'Google AI Studio (two@gmail.com)',
+      model: 'gemini-3.5-flash-lite',
+      apiKey: key2,
+      accountEmail: 'two@gmail.com',
+      addedByNodeId: 'node-ub24',
+      addedByNodeName: 'tungstalker-ubuntu24',
+      portalUrl: 'https://aistudio.google.com/apikey'
+    });
+
+    const payloadFromA = poolA.exportSwarmProvidersSyncPayload(sharedSecret);
+    const imp = poolB.importSwarmProvidersSyncPayload(sharedSecret, payloadFromA);
+    assert.equal(imp.count, 1);
+
+    const allOnB = poolB.getPublicState().apiProviders;
+    assert.equal(allOnB.length, 2, 'Distinct keys from two machines must both remain in Swarm list');
+    const fromA = allOnB.find((p) => p.accountEmail === 'one@gmail.com');
+    const fromB = allOnB.find((p) => p.accountEmail === 'two@gmail.com');
+    assert.ok(fromA && fromB);
+    assert.equal(fromA.addedByNodeId, 'node-3080');
+    assert.equal(fromA.addedByNodeName, 'tun-ubun-3080');
+    assert.equal(fromA.portalUrl, 'https://aistudio.google.com/apikey');
+    assert.equal(fromB.addedByNodeName, 'tungstalker-ubuntu24');
+
+    const serverMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+    const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+    assert.match(serverMjs, /getPeerSyncSecret/);
+    assert.match(serverMjs, /\/api\/peer-ai\/providers\/pull/);
+    assert.match(serverMjs, /pullProvidersFromTrustedPeers/);
+    assert.match(appJs, /resolveProviderSourceMachine/);
+    assert.match(appJs, /resolveProviderPortalUrl/);
+    assert.match(appJs, /Trang cấp API/);
+    assert.match(appJs, /isPrimaryFlmGateway/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

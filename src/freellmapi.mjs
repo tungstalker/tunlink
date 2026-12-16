@@ -1120,6 +1120,9 @@ export class FreeLlmApiManager {
         baseUrl: lanUrl,
         model: 'auto',
         apiKey: unifiedKey,
+        addedByNodeId: nodeId,
+        addedByNodeName: String(this.getConfig?.()?.nodeName || os.hostname()).trim(),
+        portalUrl: this._lanUrl(),
         assignedNodeId: '',
         shareWithMesh: true,
         priority: 4,
@@ -1475,6 +1478,8 @@ export class FreeLlmApiManager {
     }
     const orderIdx = this.getOrderedPlaybooks().findIndex((p) => p.platform === platform);
     const priority = orderIdx >= 0 ? orderIdx + 1 : 8;
+    const sourceNodeId = String(this.getConfig?.()?.nodeId || '').trim();
+    const sourceNodeName = String(this.getConfig?.()?.nodeName || os.hostname()).trim();
     let savedProv = null;
     if (this.aiPool && pb?.aiPoolType) {
       savedProv = this.aiPool.upsertApiProvider({
@@ -1484,12 +1489,14 @@ export class FreeLlmApiManager {
         model: pb.defaultModel,
         apiKey: key,
         accountEmail: cleanEmail,
+        addedByNodeId: sourceNodeId,
+        addedByNodeName: sourceNodeName,
+        portalUrl: pb.url || '',
         shareWithMesh: true,
         priority,
         enabled: true,
         notes: 'FreeLLMAPI External Worker'
       });
-      try { this.onProvidersUpdated?.(); } catch {}
     }
     const pingOut = await this.pingTestProvider(platform, {
       apiKey: key,
@@ -1506,6 +1513,9 @@ export class FreeLlmApiManager {
           model: pingOut.model || ''
         });
       } catch {}
+    }
+    if (savedProv) {
+      try { this.onProvidersUpdated?.(); } catch {}
     }
     return pingOut ? { ...pingOut, providerId: savedProv?.id || pingOut.providerId || '' } : null;
   }
