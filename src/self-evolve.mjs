@@ -97,7 +97,11 @@ export function extractContextWindows(toolkit, relPath, issue = {}, locJson = nu
   for (const m of textBlob.matchAll(/(\/api\/[A-Za-z0-9_./-]{2,80})/g)) {
     primaryTerms.add(m[1]);
   }
-  for (const term of [...primaryTerms].slice(0, 5)) {
+  // Extract camelCase / snake_case code symbols mentioned in title/detail (e.g. describeFetchFailure, aiProxyErr)
+  for (const m of textBlob.matchAll(/\b([a-z][A-Za-z0-9]*[A-Z][A-Za-z0-9]*|[a-z]+_[a-z0-9_]+)\b/g)) {
+    if (m[1].length >= 5 && m[1].length <= 60) primaryTerms.add(m[1]);
+  }
+  for (const term of [...primaryTerms].slice(0, 7)) {
     try {
       const hits = toolkit.grepSearch(term, { dir: cleanRel, maxMatches: 4 });
       hits.forEach((h, idx) => addWindow(h.line, 25, 35, 95 - idx * 3));

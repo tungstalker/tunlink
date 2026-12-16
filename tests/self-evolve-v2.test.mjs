@@ -281,6 +281,16 @@ test('SelfEvolve v2 targets deep lines (>400) via stack line & symbol grep and r
   );
   assert.ok(tightWin.content.includes('deepMissingVar'), 'deep error symbol should not be starved by early stack line');
 
+  // Unquoted camelCase function names mentioned in detail (e.g. brokenDeepFn) must also be grepped
+  const camelWin = extractContextWindows(
+    tk,
+    'src/big.mjs',
+    { title: 'Fix brokenDeepFn', detail: 'Use brokenDeepFn when handling errors' },
+    null,
+    120
+  );
+  assert.ok(camelWin.content.includes('brokenDeepFn'), 'camelCase symbol in detail should be captured');
+
   const res = await mgr.runSelfHealV2(issue.id, { mode: 'review', autoPublish: false });
   assert.equal(res.ok, true);
   assert.equal(seenDeepContext, true);
