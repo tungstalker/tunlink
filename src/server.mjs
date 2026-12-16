@@ -320,7 +320,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.41';
+let APP_VERSION = '5.24.42';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -956,6 +956,9 @@ const agentTunnel = new AgentTunnelManager({
         peer.version = profile.version;
         dirty = true;
       }
+      if (profile.version && typeof updater !== 'undefined') {
+        try { updater.notifyPeerVersion(profile.version, { peerName: profile.nodeName || nodeId }); } catch {}
+      }
       if (profile.lanIp && (peer.lanIp !== profile.lanIp || String(peer.lanIp || '').startsWith('192.168.137.'))) {
         peer.lanIp = profile.lanIp;
         peer.lanUrl = `http://${profile.lanIp}:${profile.httpPort || peer.httpPort || 48788}`;
@@ -1023,6 +1026,10 @@ const desktopTunnelClient = new DesktopOutboundTunnelClient({
       if (syncSwarmKnownPeers(config, peerId, { swarmMembers: msg.swarmMembers })) {
         saveConfig(config);
       }
+    }
+    const peerVer = msg?.profile?.version || msg?.version;
+    if (peerVer && typeof updater !== 'undefined') {
+      try { updater.notifyPeerVersion(peerVer, { peerName: msg?.profile?.nodeName || peerId }); } catch {}
     }
   }
 });
@@ -3228,6 +3235,16 @@ const updater = new AutoUpdater({
   isBusy: () => busyState.busy,
   dataDir: DATA_DIR,
   getAppVersion: () => APP_VERSION,
+  getPeerVersions: () => {
+    try {
+      return discovery
+        .getTrustedNodes()
+        .filter((n) => n.online && n.version)
+        .map((n) => ({ nodeId: n.nodeId, nodeName: n.nodeName || n.nodeId, version: n.version }));
+    } catch {
+      return [];
+    }
+  },
   getTunnelSnapshot: () => {
     const tState = tunnel.getState();
     const tMode = config.tunnelMode || 'manual';
@@ -9061,6 +9078,7 @@ async function handleRequest(req, res) {
       '/api/peers/update-remote',
       '/api/peers/update-mac',
       '/api/update/check',
+      '/api/update/broadcast',
       '/api/update/versions',
       '/api/update/rollback',
       '/api/update/stage-cache',
@@ -9796,6 +9814,77 @@ async function handleRequest(req, res) {
           trigger: 'manual'
         });
         return sendJson(res, 200, result);
+      }
+
+      // Broadcast update check/apply to online Swarm peers (Host + workers)
+      if (req.method === 'POST' && pathname === '/api/update/broadcast') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const apply = body?.apply !== false;
+        const includeSelf = Boolean(body?.includeSelf);
+        const targetFilter = Array.isArray(body?.targetNodeIds) && body.targetNodeIds.length > 0
+          ? new Set(body.targetNodeIds.map((x) => String(x || '').trim()).filter(Boolean))
+          : null;
+        const nodes = discovery.getTrustedNodes().filter((n) => {
+          if (!n?.online) return false;
+          if (n.platform === 'android') return false;
+          if (targetFilter && !targetFilter.has(n.nodeId)) return false;
+          return true;
+        });
+
+        const tasks = nodes.map(async (n) => {
+          const resolved = findLinkedTarget(n.nodeId, null);
+          if (!resolved || resolved.isSelf) {
+            return { nodeId: n.nodeId, nodeName: n.nodeName || n.nodeId, ok: false, error: 'Không phân giải được peer.' };
+          }
+          try {
+            const r = await peerFetch(resolved, '/api/update/check', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ apply }),
+              timeoutMs: 25000
+            });
+            const data = await readJsonSafe(r);
+            return {
+              nodeId: n.nodeId,
+              nodeName: n.nodeName || n.nodeId,
+              ok: Boolean(r?.ok && data?.ok !== false),
+              status: r?.status || 0,
+              updated: Boolean(data?.updated),
+              restarting: Boolean(data?.restarting),
+              deferred: Boolean(data?.deferred),
+              skippedPublisher: Boolean(data?.skippedPublisher),
+              version: data?.version || data?.state?.currentCommit || '',
+              message: data?.message || '',
+              error: r?.ok ? '' : (data?.error || `HTTP ${r?.status || 0}`)
+            };
+          } catch (err) {
+            return {
+              nodeId: n.nodeId,
+              nodeName: n.nodeName || n.nodeId,
+              ok: false,
+              status: 0,
+              error: err?.message || 'Lỗi kết nối peer'
+            };
+          }
+        });
+
+        const settled = await Promise.all(tasks);
+        if (includeSelf) {
+          const selfRes = await updater.checkAndMaybeUpdate({ forceApply: apply, trigger: 'broadcast' }).catch((e) => ({ ok: false, error: e.message }));
+          settled.unshift({
+            nodeId: config.nodeId,
+            nodeName: config.nodeName,
+            isSelf: true,
+            ok: Boolean(selfRes?.ok !== false),
+            updated: Boolean(selfRes?.updated),
+            restarting: Boolean(selfRes?.restarting),
+            version: selfRes?.version || APP_VERSION,
+            message: selfRes?.message || '',
+            error: selfRes?.error || ''
+          });
+        }
+        const triggered = settled.filter((x) => x.ok && (x.updated || x.restarting || x.deferred)).length;
+        return sendJson(res, 200, { ok: true, total: settled.length, triggered, results: settled });
       }
 
       // List GitHub version history for Rollback

@@ -24,6 +24,7 @@ import {
   dismissSystemIncident
 } from '../src/update-mirror.mjs';
 import { isControlProtectedPeerPath } from '../src/control-acl.mjs';
+import { AutoUpdater } from '../src/updater.mjs';
 
 test('packDataDirectory and verifyAndUnpackDataArchive preserve JSON, subdirs, binary files, and reject tampering', () => {
   const srcDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-mig-src-'));
@@ -181,4 +182,51 @@ test('stageHostUpdateBundle creates a valid git bundle cache & update transactio
     fs.rmSync(repoDir, { recursive: true, force: true });
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('AutoUpdater.notifyPeerVersion triggers instant update when peer runs a newer semver, respects cooldown and autoUpdate=false', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-upd-peer-'));
+  try {
+    let cfg = { autoUpdate: true };
+    const up = new AutoUpdater({
+      getConfig: () => cfg,
+      isBusy: () => false,
+      repoDir: dir,
+      dataDir: dir,
+      getAppVersion: () => '5.24.37'
+    });
+    const calls = [];
+    up.checkAndMaybeUpdate = async (opts) => {
+      calls.push(opts);
+      return { ok: true, updated: false };
+    };
+
+    // Equal or older version is ignored
+    assert.equal(up.notifyPeerVersion('5.24.37').triggered, false);
+    assert.equal(up.notifyPeerVersion('5.24.36').triggered, false);
+    assert.equal(calls.length, 0);
+
+    // Newer peer version triggers immediately
+    const trig = up.notifyPeerVersion('5.24.42', { peerName: 'tun-ubun-3080', cooldownMs: 60_000 });
+    assert.equal(trig.triggered, true);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].trigger, 'peer-version');
+
+    // Cooldown suppresses duplicate trigger
+    assert.equal(up.notifyPeerVersion('5.24.43', { cooldownMs: 60_000 }).reason, 'cooldown');
+
+    // Disabled autoUpdate ignores trigger
+    up._lastPeerVersionTriggerAt = 0;
+    cfg.autoUpdate = false;
+    assert.equal(up.notifyPeerVersion('5.24.44').reason, 'auto_update_disabled');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('src/server.mjs exposes POST /api/update/broadcast and hooks notifyPeerVersion', () => {
+  const srvSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'server.mjs'), 'utf8');
+  assert.match(srvSrc, /\/api\/update\/broadcast/);
+  assert.match(srvSrc, /notifyPeerVersion\(/);
 });

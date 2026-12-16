@@ -268,6 +268,7 @@ export class AutoUpdater {
     getHostUpdateSource = null,
     getTunnelSnapshot = null,
     getAppVersion = null,
+    getPeerVersions = null,
     defaultRemoteUrl = DEFAULT_UPDATE_REPO_URL,
     defaultBranch = DEFAULT_UPDATE_BRANCH,
     zipDownloadUrl = '',
@@ -282,6 +283,7 @@ export class AutoUpdater {
     this.getHostUpdateSource = getHostUpdateSource;
     this.getTunnelSnapshot = getTunnelSnapshot;
     this.getAppVersion = getAppVersion;
+    this.getPeerVersions = typeof getPeerVersions === 'function' ? getPeerVersions : null;
     this.defaultRemoteUrl = String(defaultRemoteUrl || DEFAULT_UPDATE_REPO_URL).trim();
     this.defaultBranch = String(defaultBranch || DEFAULT_UPDATE_BRANCH).trim() || 'main';
     this.zipDownloadUrl = String(zipDownloadUrl || '').trim();
@@ -291,6 +293,7 @@ export class AutoUpdater {
     this.pendingApply = false;
     this._pendingHostManifest = null;
     this._lastScheduledCheckAt = Date.now();
+    this._lastPeerVersionTriggerAt = 0;
     this._retryAtMs = 0;
     this.state = {
       available: false,
@@ -470,6 +473,17 @@ export class AutoUpdater {
         return;
       }
       if (this.getConfig().autoUpdate === false) return;
+      if (this.getPeerVersions) {
+        try {
+          const peers = this.getPeerVersions() || [];
+          for (const p of peers) {
+            if (p?.version) {
+              const out = this.notifyPeerVersion(p.version, { peerName: p.nodeName || p.nodeId || '' });
+              if (out?.triggered) return;
+            }
+          }
+        } catch {}
+      }
       const now = Date.now();
       const intervalMs = Math.max(1, Number(this.getConfig().autoUpdateIntervalMin) || 10) * 60 * 1000;
       const dueScheduled = (now - (this._lastScheduledCheckAt || 0)) >= intervalMs;
@@ -1716,6 +1730,42 @@ export class AutoUpdater {
     console.log(`[TunLink Updater] Phát hiện bản mới từ GitHub (+${info.behindCount} commit, trigger=${trigger}): ${info.latestMessage || ''}`);
     const applyRes = await this.applyUpdateNow({ forceApply, skipRestart });
     return { ...applyRes, updated: Boolean(applyRes.ok), state: this.getState() };
+  }
+
+  /**
+   * Immediately kick off an auto-update when a Swarm peer reports a newer semver
+   * so Host and workers stay in sync without waiting for the polling interval.
+   */
+  notifyPeerVersion(peerVersion, { peerName = '', cooldownMs = 45_000 } = {}) {
+    const cleanPeerVer = String(peerVersion || '').trim().replace(/^v/i, '');
+    if (!/^\d+\.\d+\.\d+/.test(cleanPeerVer)) {
+      return { triggered: false, reason: 'invalid_version' };
+    }
+    if (this.getConfig()?.autoUpdate === false) {
+      return { triggered: false, reason: 'auto_update_disabled' };
+    }
+    if (this._isPublisherSourceMachine()) {
+      return { triggered: false, reason: 'publisher_source_machine' };
+    }
+    const runningVer = String(
+      (typeof this.getAppVersion === 'function' ? this.getAppVersion() : '') ||
+      this._readLocalPackageVersion() ||
+      ''
+    ).trim().replace(/^v/i, '');
+    if (!runningVer || compareSemver(cleanPeerVer, runningVer) <= 0) {
+      return { triggered: false, reason: 'not_newer', peerVersion: cleanPeerVer, runningVer };
+    }
+    if (this.checking || this.isBusy?.()) {
+      return { triggered: false, reason: 'busy' };
+    }
+    const now = Date.now();
+    if (this._lastPeerVersionTriggerAt && (now - this._lastPeerVersionTriggerAt) < cooldownMs) {
+      return { triggered: false, reason: 'cooldown' };
+    }
+    this._lastPeerVersionTriggerAt = now;
+    console.log(`[TunLink Updater] Peer ${peerName || 'Swarm'} đang chạy v${cleanPeerVer} (> v${runningVer}) — kích hoạt tự cập nhật ngay...`);
+    Promise.resolve(this.checkAndMaybeUpdate({ trigger: 'peer-version' })).catch(() => {});
+    return { triggered: true, peerVersion: cleanPeerVer, runningVer };
   }
 
   onTaskFinished() {
