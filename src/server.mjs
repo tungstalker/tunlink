@@ -20347,13 +20347,26 @@ async function handleRequestInner(req, res) {
           });
           return res.end(text);
         } catch (aiProxyErr) {
-          if (flowId) matrix.endFlow(flowId, { status: 'error', detail: aiProxyErr?.message || 'Upstream failed' });
-          const isTimeout = aiProxyErr && (aiProxyErr.name === 'TimeoutError' || /aborted due to timeout/i.test(String(aiProxyErr.message)));
+          // FIX(iss-8731e844): undici ném TypeError "fetch failed" mỗi khi TCP/DNS tới
+          // peer / Ollama / External API thất bại. Trả nguyên thông điệp thô khiến
+          // client (chat.js, OpenAI SDK) không đọc được nguyên nhân. Chuẩn hoá qua
+          // describeFetchFailure() -> thông điệp rõ nguyên nhân + code ổn định
+          // (upstream_timeout / peer_unreachable / peer_dns / peer_closed / ...).
+          const aiProxyInfo = describeFetchFailure(aiProxyErr);
+          const aiProxyMessage = aiProxyInfo.message || `Local AI (${reqEngine}) upstream failed.`;
+          if (flowId) matrix.endFlow(flowId, { status: 'error', detail: aiProxyMessage });
+          const isTimeout = aiProxyInfo.code === 'upstream_timeout';
           return sendJson(res, isTimeout ? 504 : 502, {
+            ok: false,
+            code: aiProxyInfo.code,
             error: {
-              message: aiProxyErr?.message || `Local AI (${reqEngine}) upstream failed.`,
+              message: aiProxyMessage,
               type: 'api_error',
-              code: isTimeout ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_ERROR'
+              code: aiProxyInfo.code,
+              codeUpper: String(aiProxyInfo.code || '').toUpperCase(),
+              upstream: true,
+              engine: String(reqEngine || ''),
+              param: null
             }
           });
         }
