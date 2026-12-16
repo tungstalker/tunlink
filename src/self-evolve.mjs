@@ -13,6 +13,8 @@ const execFileAsync = promisify(execFile);
 // Extra hard-protected paths that autonomous self-heal must NEVER overwrite blindly
 export const PROTECTED_SELF_HEAL_RE = /(^|\/)(data\/|\.git\/|\.env\b|keys\/|vault|src\/auth\.mjs|src\/secret-guard\.mjs|src\/self-evolve\.mjs|package-lock\.json)/i;
 const CANARY_WINDOW_MS = 5 * 60 * 1000;
+export const SELF_EVOLVE_LOCATE_TIMEOUT_MS = 180_000;
+export const SELF_EVOLVE_ROUND_TIMEOUT_MS = 300_000;
 
 export function safeRepoPath(relPath, repoRoot = ROOT_DIR) {
   const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
@@ -815,7 +817,7 @@ export class SelfEvolveManager {
       const cfg = this.getConfig ? this.getConfig() : {};
 
       // Step 1: Locate candidate files using grepSearch + repo tree
-      const files = listProjectFiles(wt.wtDir, 150).filter((f) => /^(src|public|tests)\//.test(f));
+      const files = listProjectFiles(wt.wtDir, 150).filter((f) => /^(src|public|tests|scripts)\//.test(f));
       const hintHits = issue.title
         ? toolkit.grepSearch(issue.title.split(/\s+/).slice(0, 3).join('|'), { maxMatches: 8 })
         : [];
@@ -831,14 +833,20 @@ export class SelfEvolveManager {
       ].filter(Boolean).join('\n');
 
       const aiTarget = resolveSelfEvolveAiTarget(cfg);
-      const locResp = await this.swarm.callNodeAi({
-        targetNodeId: aiTarget.targetNodeId,
-        engine: aiTarget.engine,
-        model: aiTarget.model,
-        prompt: locatePrompt
-      });
-      const locJson = extractJsonObject(locResp.reply || '');
-      const candidateFiles = Array.isArray(locJson?.readFiles)
+      let locJson = null;
+      try {
+        const locResp = await this.swarm.callNodeAi({
+          targetNodeId: aiTarget.targetNodeId,
+          engine: aiTarget.engine,
+          model: aiTarget.model,
+          prompt: locatePrompt,
+          signal: AbortSignal.timeout(SELF_EVOLVE_LOCATE_TIMEOUT_MS)
+        });
+        locJson = extractJsonObject(locResp.reply || '');
+      } catch (locErr) {
+        runRec.steps.push(`⚠️ Locate timeout/lỗi (${locErr?.message || locErr}), fallback theo fileHint.`);
+      }
+      const candidateFiles = Array.isArray(locJson?.readFiles) && locJson.readFiles.length > 0
         ? locJson.readFiles.slice(0, 3)
         : (issue.fileHint ? [issue.fileHint] : []);
 
@@ -872,12 +880,21 @@ export class SelfEvolveManager {
           '}'
         ].filter(Boolean).join('\n');
 
-        const patchResp = await this.swarm.callNodeAi({
-          targetNodeId: aiTarget.targetNodeId,
-          engine: aiTarget.engine,
-          model: aiTarget.model,
-          prompt: patchPrompt
-        });
+        let patchResp;
+        try {
+          patchResp = await this.swarm.callNodeAi({
+            targetNodeId: aiTarget.targetNodeId,
+            engine: aiTarget.engine,
+            model: aiTarget.model,
+            prompt: patchPrompt,
+            signal: AbortSignal.timeout(SELF_EVOLVE_ROUND_TIMEOUT_MS)
+          });
+        } catch (aiErr) {
+          const msg = aiErr?.message || String(aiErr || 'AI timeout');
+          lastVerify = { ok: false, logs: [], error: `AI timeout/lỗi ở vòng ${round}: ${msg}` };
+          runRec.steps.push(`⏱️ Vòng ${round}: ${lastVerify.error}`);
+          continue;
+        }
         const plan = extractJsonObject(patchResp.reply || '');
         if (!plan || !plan.canFix || !Array.isArray(plan.edits) || plan.edits.length === 0) {
           if (round === 1) {

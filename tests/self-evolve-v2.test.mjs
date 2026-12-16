@@ -338,3 +338,50 @@ test('SelfEvolve v2 does not abort Round 1 when an edit has empty find (recovers
   assert.equal(res.ok, true);
   assert.equal(patchRound, 2);
 });
+
+test('SelfEvolve v2 includes scripts/ in tree and passes AbortSignal timeout per AI call', async () => {
+  const { repoRoot, dataDir } = makeTempGitRepo();
+  fs.mkdirSync(path.join(repoRoot, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(repoRoot, 'scripts', 'helper.mjs'), 'export const val = 1 - 1;\n', 'utf8');
+  execFileSync('git', ['add', 'scripts/helper.mjs'], { cwd: repoRoot });
+  execFileSync('git', ['commit', '-m', 'add script'], { cwd: repoRoot });
+
+  let sawScriptInLocate = false;
+  let signalsCount = 0;
+  let roundCount = 0;
+  const fakeSwarm = {
+    async callNodeAi({ prompt, signal }) {
+      assert.ok(signal instanceof AbortSignal, 'callNodeAi must receive AbortSignal');
+      signalsCount += 1;
+      if (prompt.includes('"readFiles"')) {
+        sawScriptInLocate = prompt.includes('scripts/helper.mjs');
+        return { reply: JSON.stringify({ readFiles: ['scripts/helper.mjs'], hypothesis: 'val is 0' }) };
+      }
+      roundCount += 1;
+      if (roundCount === 1) {
+        const err = new Error('The operation timed out');
+        err.name = 'TimeoutError';
+        throw err;
+      }
+      return {
+        reply: JSON.stringify({
+          canFix: true,
+          summary: 'Fix script value',
+          edits: [{ path: 'scripts/helper.mjs', find: 'export const val = 1 - 1;', replace: 'export const val = 1 + 1;' }]
+        })
+      };
+    }
+  };
+  const mgr = new SelfEvolveManager({
+    getConfig: () => ({ nodeId: 'hub' }),
+    swarm: fakeSwarm,
+    dataDir,
+    repoRoot
+  });
+  const issue = mgr.reportIssue({ kind: 'bug', severity: 'medium', title: 'fix script val', fileHint: 'scripts/helper.mjs' });
+  const res = await mgr.runSelfHealV2(issue.id, { mode: 'review', maxRounds: 3, autoPublish: false });
+  assert.equal(res.ok, true);
+  assert.equal(sawScriptInLocate, true);
+  assert.equal(signalsCount, 3);
+  assert.equal(roundCount, 2);
+});
