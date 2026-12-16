@@ -9231,8 +9231,21 @@ function initGlobalModalClickHardening() {
   }, true);
 
   document.addEventListener('keydown', (e) => {
-    if (e.key !== ' ' && e.code !== 'Space') return;
     const el = document.activeElement;
+    if ((e.key === 'Enter' || e.key === ' ' || e.code === 'Space') && el?.tagName === 'SUMMARY') {
+      const detailsEl = el.closest?.('details');
+      if (detailsEl) {
+        const beforeOpen = Boolean(detailsEl.open);
+        setTimeout(() => {
+          if (detailsEl.open === beforeOpen) {
+            detailsEl.open = !beforeOpen;
+            detailsEl.dispatchEvent(new Event('toggle'));
+          }
+        }, 0);
+        return;
+      }
+    }
+    if (e.key !== ' ' && e.code !== 'Space') return;
     if (!el || el.tagName !== 'INPUT' || (el.type !== 'checkbox' && el.type !== 'radio') || el.disabled) return;
     const before = Boolean(el.checked);
     let sawChange = false;
@@ -9262,6 +9275,17 @@ function initGlobalModalClickHardening() {
       return;
     }
     backdropDownTarget = null;
+    const summaryEl = t?.closest?.('summary');
+    const detailsEl = summaryEl?.closest?.('details');
+    if (summaryEl && detailsEl && !t?.closest?.('button, a, input, select, .ql-help-dot')) {
+      const beforeOpen = Boolean(detailsEl.open);
+      setTimeout(() => {
+        if (detailsEl.open === beforeOpen) {
+          detailsEl.open = !beforeOpen;
+          detailsEl.dispatchEvent(new Event('toggle'));
+        }
+      }, 0);
+    }
     const dlMenuLink = t?.closest?.('#btn-sidebar-download-sw, a[href="/download"]');
     if (
       dlMenuLink &&
@@ -9482,7 +9506,12 @@ const AP_PROVIDER_DEFAULTS = {
   openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash:free' },
   groq: { baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
   qwen: { baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
-  zhipu: { baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-plus' },
+  zhipu: { baseUrl: 'https://api.z.ai/api/paas/v4', model: 'glm-4.5-flash' },
+  nvidia: { baseUrl: 'https://integrate.api.nvidia.com/v1', model: 'meta/llama-3.3-70b-instruct' },
+  cloudflare: { baseUrl: 'https://api.cloudflare.com/client/v4/ai/v1', model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
+  cohere: { baseUrl: 'https://api.cohere.ai/compatibility/v1', model: 'command-a-03-2025' },
+  onomeo: { baseUrl: 'https://onomeo.com/v1', model: 'auto' },
+  iteracompute: { baseUrl: 'https://api.iteracompute.com/v1', model: 'auto' },
   cerebras: { baseUrl: 'https://api.cerebras.ai/v1', model: 'llama-3.3-70b' },
   fireworks: { baseUrl: 'https://api.fireworks.ai/inference/v1', model: 'accounts/fireworks/models/deepseek-v3' },
   together: { baseUrl: 'https://api.together.xyz/v1', model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo' },
@@ -9514,8 +9543,13 @@ const AP_PROVIDER_LABELS = {
   deepseek: '🐋 DeepSeek',
   openrouter: '🧭 OpenRouter',
   groq: '⚡ Groq',
-  qwen: '🟣 Qwen',
-  zhipu: '🧠 Zhipu GLM',
+  qwen: '🌏 Alibaba / Qwen',
+  zhipu: '⚡ Z.ai (Zhipu)',
+  nvidia: '🟢 NVIDIA NIM',
+  cloudflare: '☁️ Cloudflare AI',
+  cohere: '🧠 Cohere',
+  onomeo: '🔮 onomeo',
+  iteracompute: '🚀 IteraCompute',
   cerebras: '⚡ Cerebras',
   fireworks: '🔥 Fireworks',
   together: '🤝 Together',
@@ -9805,11 +9839,15 @@ function renderWorkerAllocation(pool, force = false) {
           `<option value="${opt.value}" ${(w.dedicatedCli || 'auto') === opt.value ? 'selected' : ''}>${opt.label}</option>`
         ).join('');
 
-        const accOptionsHtml = `<option value="">🤖 Tự động</option>` + cliAccounts.map((acc) => {
+        const accOptionsHtml = `<option value="">🤖 Chưa chọn Email</option>` + cliAccounts.map((acc) => {
           const emailText = acc.accountEmail || acc.label || acc.id;
-          const leaseTag = acc.leasedToNodeName && acc.leasedToNodeId !== w.nodeId ? ` (đang ở ${acc.leasedToNodeName})` : '';
+          const usedElsewhere = Boolean(acc.leasedToNodeId && acc.leasedToNodeId !== w.nodeId);
+          const leaseTag = acc.leasedToNodeName && acc.leasedToNodeId !== w.nodeId
+            ? ` (đã dùng bởi ${acc.leasedToNodeName})`
+            : '';
           const offTag = acc.enabled === false ? ' [Tạm ngưng]' : '';
-          return `<option value="${escapeHtml(acc.id)}" ${w.accountId === acc.id ? 'selected' : ''}>${escapeHtml(emailText + leaseTag + offTag)}</option>`;
+          const disAttr = usedElsewhere ? 'disabled' : '';
+          return `<option value="${escapeHtml(acc.id)}" ${w.accountId === acc.id ? 'selected' : ''} ${disAttr}>${usedElsewhere ? '🔒 ' : ''}${escapeHtml(emailText + leaseTag + offTag)}</option>`;
         }).join('');
 
         const groupMap = new Map();
@@ -9885,14 +9923,18 @@ function renderWorkerAllocation(pool, force = false) {
                 <div class="ap-worker-email-line">
                   ${emailDisplay
                     ? `<strong>📧 ${escapeHtml(emailDisplay)}</strong>`
-                    : '<span class="muted small-text">Chưa gán — bấm <strong>⚡ Tự phân bổ ngay</strong></span>'}
+                    : '<span class="muted small-text">Chưa gán — chọn 1 Email trống bên dưới</span>'}
                 </div>
-                <div class="ap-worker-inline-ctrl">
-                  <select class="ap-w-account" data-node-id="${escapeHtml(w.nodeId)}" data-node-name="${escapeHtml(w.nodeName)}">
-                    ${accOptionsHtml}
-                  </select>
-                  <button type="button" class="btn btn-secondary btn-xs" data-action="rotate-worker-gmail" data-node-id="${escapeHtml(w.nodeId)}" data-node-name="${escapeHtml(w.nodeName)}">🔄 Đổi Email</button>
-                </div>
+                ${(w.accountId && emailDisplay)
+                  ? `<div class="ap-worker-locked-row">
+                      <span class="pill pill-ok" title="Mỗi máy chỉ cố định 1 Email duy nhất; muốn đổi phải gỡ Email cũ ra trước">🔒 Cố định 1 Email</span>
+                      <button type="button" class="btn btn-danger-xs" data-action="unassign-worker-gmail" data-node-id="${escapeHtml(w.nodeId)}" data-node-name="${escapeHtml(w.nodeName)}" data-account-id="${escapeHtml(w.accountId)}" data-email="${escapeHtml(emailDisplay)}">🗑️ Gỡ Email cũ để đổi</button>
+                    </div>`
+                  : `<div class="ap-worker-inline-ctrl">
+                      <select class="ap-w-account" data-node-id="${escapeHtml(w.nodeId)}" data-node-name="${escapeHtml(w.nodeName)}">
+                        ${accOptionsHtml}
+                      </select>
+                    </div>`}
               </div>
 
               <div class="ap-worker-row">
@@ -10372,15 +10414,25 @@ function renderAiPool(force = false) {
         if (a.leasedToNodeId && !swarmNodeOpts.some((n) => n.nodeId === a.leasedToNodeId)) {
           swarmNodeOpts.push({ nodeId: a.leasedToNodeId, nodeName: a.leasedToNodeName || a.leasedToNodeId, online: false });
         }
-        const swarmPinRow = isIndependentMode
+        const nodeAssignmentsMap = pool.nodeAssignmentsMap || {};
+        const swarmPinRow = a.leasedToNodeId
           ? `<div class="ap-acc-swarm-pin-row">
-              <span class="small-text muted">🖥️ Chỉ định máy Swarm (1 Email/máy):</span>
-              <select class="ap-acc-node-assign" data-account-id="${escapeHtml(a.id)}" data-email="${escapeHtml(displayEmail)}" data-prev-node-id="${escapeHtml(a.leasedToNodeId || '')}">
-                <option value="">— Chưa chỉ định máy —</option>
-                ${swarmNodeOpts.map((n) => `<option value="${escapeHtml(n.nodeId)}" ${a.leasedToNodeId === n.nodeId ? 'selected' : ''}>${escapeHtml(n.nodeName || n.nodeId)}${n.isSelf ? ' (Máy này)' : ''}${n.online === false ? ' [Offline]' : ''}</option>`).join('')}
-              </select>
+              <span class="small-text">🔒 Đã cố định cho máy: <strong>${escapeHtml(a.leasedToNodeName || a.leasedToNodeId)}</strong></span>
+              <button type="button" class="btn btn-danger-xs" data-action="unassign-acc-node" data-node-id="${escapeHtml(a.leasedToNodeId)}" data-email="${escapeHtml(displayEmail)}">🔓 Gỡ khỏi máy</button>
             </div>`
-          : '';
+          : `<div class="ap-acc-swarm-pin-row">
+              <span class="small-text muted">🖥️ Chọn máy Swarm trống (1 Email/máy):</span>
+              <select class="ap-acc-node-assign" data-account-id="${escapeHtml(a.id)}" data-email="${escapeHtml(displayEmail)}" data-prev-node-id="">
+                <option value="">— Chưa chỉ định máy —</option>
+                ${swarmNodeOpts.map((n) => {
+                  const assignedOther = nodeAssignmentsMap[n.nodeId]?.accountId;
+                  const assignedEmail = nodeAssignmentsMap[n.nodeId]?.accountEmail || '';
+                  const dis = assignedOther ? 'disabled' : '';
+                  const lockTxt = assignedOther ? ` [🔒 Đã có: ${assignedEmail || 'Email khác'}]` : '';
+                  return `<option value="${escapeHtml(n.nodeId)}" ${dis}>${escapeHtml(n.nodeName || n.nodeId)}${n.isSelf ? ' (Máy này)' : ''}${n.online === false ? ' [Offline]' : ''}${escapeHtml(lockTxt)}</option>`;
+                }).join('')}
+              </select>
+            </div>`;
         const accErrChip = (a.stats?.lastError || a.inCooldown)
           ? `<div style="margin-top:4px;">${renderCompactErrChip(a.stats?.lastError || '', displayEmail, { cooldownMin: cdMins })}</div>`
           : '';
@@ -10558,8 +10610,10 @@ function openManualApiFormForNode(nodeId = '', providerType = '') {
     if (nodeSel) nodeSel.value = nodeId;
   }
   const form = document.getElementById('aipool-provider-form');
-  form?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  setTimeout(() => document.getElementById('ap-provider-key')?.focus(), 80);
+  setTimeout(() => {
+    details?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    document.getElementById('ap-provider-key')?.focus();
+  }, 80);
 }
 window.openManualApiFormForNode = openManualApiFormForNode;
 
@@ -10570,6 +10624,50 @@ document.getElementById('btn-ap-open-manual-form')?.addEventListener('click', ()
     openManualApiFormForNode('');
   } else {
     details.open = false;
+  }
+});
+
+async function exportAllApiKeys(format = 'txt') {
+  const cleanFmt = format === 'csv' ? 'csv' : 'txt';
+  try {
+    const res = await fetch(`/api/ai-pool/providers/export?format=${cleanFmt}`, { cache: 'no-store' });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      return showToast(`❌ ${errData.error || `Không xuất được file (${res.status})`}`);
+    }
+    const text = await res.text();
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    const fileName = `tunlink-api-keys-${stamp}.${cleanFmt}`;
+    const mime = cleanFmt === 'csv' ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8';
+    const blob = new Blob([text], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      try { document.body.removeChild(a); URL.revokeObjectURL(url); } catch {}
+    }, 500);
+    showToast(`✅ Đã xuất ${fileName} (mở trực tiếp bằng ${cleanFmt === 'csv' ? 'Excel' : 'Note/Notepad'})!`);
+  } catch (err) {
+    showToast(`❌ Lỗi xuất file Key: ${err?.message || err}`);
+  }
+}
+
+document.getElementById('btn-ap-export-txt')?.addEventListener('click', () => exportAllApiKeys('txt'));
+document.getElementById('btn-ap-export-csv')?.addEventListener('click', () => exportAllApiKeys('csv'));
+document.getElementById('btn-ap-copy-all-keys')?.addEventListener('click', async () => {
+  try {
+    const res = await fetch('/api/ai-pool/providers/export?format=txt', { cache: 'no-store' });
+    if (!res.ok) return showToast('❌ Không đọc được danh sách Key.');
+    const txt = await res.text();
+    const ok = typeof window.tunlinkCopyText === 'function'
+      ? await window.tunlinkCopyText(txt)
+      : Boolean(await navigator.clipboard?.writeText?.(txt).then(() => true).catch(() => false));
+    showToast(ok ? '📋 Đã copy toàn bộ API Key vào Clipboard để dán sang máy khác!' : '⚠️ Không thể tự copy — hãy bấm nút Export Note (.txt) bên cạnh.');
+  } catch (err) {
+    showToast(`❌ Lỗi copy Key: ${err?.message || err}`);
   }
 });
 
@@ -10797,6 +10895,32 @@ document.getElementById('btn-ap-acc-auto-assign')?.addEventListener('click', () 
   document.getElementById('btn-ap-wp-reconcile')?.click();
 });
 
+document.getElementById('aipool-accounts-list')?.addEventListener('click', async (e) => {
+  const unassignBtn = e.target.closest('[data-action="unassign-acc-node"]');
+  if (!unassignBtn) return;
+  const nodeId = unassignBtn.getAttribute('data-node-id') || '';
+  const email = unassignBtn.getAttribute('data-email') || '';
+  if (!nodeId) return;
+  if (!confirm(`Gỡ Email "${email}" khỏi máy để chọn Email mới?`)) return;
+  try {
+    const res = await fetch('/api/ai-pool/worker-assignments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId, accountId: '', manualAccountLock: false })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không gỡ được Email khỏi máy'}`);
+    if (data.aiPool && meshData) {
+      meshData.aiPool = data.aiPool;
+      renderAiPool(true);
+    }
+    showToast(`🔓 Đã gỡ Email ${email} khỏi máy!`);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi gỡ Email: ${err.message}`);
+  }
+});
+
 document.getElementById('aipool-accounts-list')?.addEventListener('change', async (e) => {
   const sel = e.target;
   if (!sel || !sel.matches('.ap-acc-node-assign')) return;
@@ -10916,9 +11040,11 @@ document.getElementById('ap-worker-matrix')?.addEventListener('change', async (e
     nodeId,
     nodeName,
     dedicatedCli: card.querySelector('.ap-w-cli')?.value || 'auto',
-    accountId: card.querySelector('.ap-w-account')?.value || '',
     preferredApiProvider: card.querySelector('.ap-w-api-provider')?.value || ''
   };
+  if (target.matches('.ap-w-account')) {
+    payload.accountId = target.value || '';
+  }
   try {
     const res = await fetch('/api/ai-pool/worker-assignments', {
       method: 'POST',
@@ -10994,6 +11120,29 @@ document.getElementById('ap-worker-matrix')?.addEventListener('click', async (e)
 
   if (action === 'fix-worker-assign-gmail') {
     document.getElementById('btn-ap-wp-reconcile')?.click();
+    return;
+  }
+
+  if (action === 'unassign-worker-gmail' && nodeId) {
+    const emailTxt = btn.dataset.email || '';
+    if (!confirm(`Gỡ Email "${emailTxt}" khỏi máy "${nodeName}"? (Phải gỡ Email cũ trước khi gán Email khác)`)) return;
+    try {
+      const res = await fetch('/api/ai-pool/worker-assignments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nodeId, accountId: '', manualAccountLock: false })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return showToast(`❌ ${data.error || 'Không gỡ được Email'}`);
+      if (data.aiPool && meshData) {
+        meshData.aiPool = data.aiPool;
+        renderAiPool(true);
+      }
+      showToast(`🔓 Đã gỡ Email cũ khỏi máy ${nodeName}. Giờ anh có thể chọn Email mới cho máy này!`);
+      fetchMesh();
+    } catch (err) {
+      showToast(`❌ Lỗi gỡ Email: ${err.message}`);
+    }
     return;
   }
 
@@ -24973,8 +25122,10 @@ function syncFreeLlmApiSelectors(pool) {
     const opts = ['<option value="">📧 Email gắn với Key (tùy chọn)</option>'];
     for (const a of accounts) {
       const emailTxt = a.accountEmail || a.label || a.id;
+      const usedElsewhere = Boolean(a.leasedToNodeId && a.leasedToNodeId !== targetNodeId);
       const ownerTag = a.leasedToNodeName ? ` (${a.leasedToNodeName})` : '';
-      opts.push(`<option value="${escapeHtml(a.id)}">${escapeHtml(emailTxt + ownerTag)}</option>`);
+      const dis = usedElsewhere ? 'disabled' : '';
+      opts.push(`<option value="${escapeHtml(a.id)}" ${dis}>${usedElsewhere ? '🔒 ' : ''}${escapeHtml(emailTxt + ownerTag)}</option>`);
     }
     accSel.innerHTML = opts.join('');
     if (machineSwitched) {

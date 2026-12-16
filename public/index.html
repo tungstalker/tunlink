@@ -2675,18 +2675,23 @@
                     <span>Kênh API / Token</span>
                     <select id="ap-provider-type">
                       <option value="freellmapi">⚡ FreeLLMAPI (1.300+ Free Models)</option>
+                      <option value="gemini">✨ Google AI Studio / Gemini API</option>
+                      <option value="nvidia">🟢 NVIDIA NIM</option>
+                      <option value="openrouter">🧭 OpenRouter (Nhiều model / Free)</option>
+                      <option value="cloudflare">☁️ Cloudflare Workers AI</option>
+                      <option value="cohere">🧠 Cohere</option>
+                      <option value="zhipu">⚡ Z.ai (Zhipu GLM)</option>
+                      <option value="qwen">🌏 Alibaba Model Studio / Qwen</option>
+                      <option value="onomeo">🔮 onomeo</option>
+                      <option value="iteracompute">🚀 IteraCompute</option>
+                      <option value="fireworks">🔥 Fireworks AI</option>
                       <option value="openai">OpenAI (GPT-4o / 4.1 / o3)</option>
                       <option value="anthropic">Anthropic Claude API</option>
-                      <option value="gemini">Google Gemini API</option>
                       <option value="grok">⚡ xAI Grok API (Token)</option>
                       <option value="kimi">🌙 Kimi / Kiwi (Moonshot AI Token)</option>
                       <option value="deepseek">DeepSeek API</option>
-                      <option value="openrouter">OpenRouter (Nhiều model / Free)</option>
                       <option value="groq">Groq (Siêu nhanh / Miễn phí)</option>
-                      <option value="qwen">🟣 Qwen / DashScope (Alibaba Token)</option>
-                      <option value="zhipu">🧠 Zhipu GLM (BigModel Token)</option>
                       <option value="cerebras">⚡ Cerebras (Siêu tốc / Token)</option>
-                      <option value="fireworks">🔥 Fireworks AI (Token)</option>
                       <option value="together">🤝 Together AI (Token)</option>
                       <option value="mistral">🌊 Mistral AI (Token)</option>
                       <option value="perplexity">🔍 Perplexity Sonar (Token)</option>
@@ -2751,6 +2756,15 @@
                 <div id="ap-provider-form-msg" class="muted small-text mt-6 hidden"></div>
               </form>
               </details>
+
+              <div class="ap-export-bar mt-12">
+                <span class="muted small-text"><strong>📦 Xuất toàn bộ Key (để lưu hoặc dán sang máy khác):</strong></span>
+                <div class="btn-group">
+                  <button type="button" id="btn-ap-export-txt" class="btn btn-secondary btn-xs">📄 Export Note (.txt)</button>
+                  <button type="button" id="btn-ap-export-csv" class="btn btn-accent btn-xs">📊 Export Excel (.csv)</button>
+                  <button type="button" id="btn-ap-copy-all-keys" class="btn btn-ghost btn-xs">📋 Copy toàn bộ Key</button>
+                </div>
+              </div>
             </section>
 
             <section id="aipool-webai-card" class="card mt-12 hidden">
@@ -3583,6 +3597,15 @@
                   </div>
                 </form>
               </details>
+
+              <div class="ap-export-bar mt-12">
+                <span class="muted small-text"><strong>📦 Xuất toàn bộ Key (để lưu hoặc dán sang máy khác):</strong></span>
+                <div class="btn-group">
+                  <button type="button" id="btn-ap-export-txt" class="btn btn-secondary btn-xs">📄 Export Note (.txt)</button>
+                  <button type="button" id="btn-ap-export-csv" class="btn btn-accent btn-xs">📊 Export Excel (.csv)</button>
+                  <button type="button" id="btn-ap-copy-all-keys" class="btn btn-ghost btn-xs">📋 Copy toàn bộ Key</button>
+                </div>
+              </div>
             </section>
 
             <!-- 3. Encrypted Device Backup & 1-Click Disaster Recovery -->
@@ -4617,6 +4640,15 @@
                   <button type="submit" class="btn btn-secondary btn-xs">📨 Lưu vào Log chung</button>
                 </form>
               </details>
+
+              <div class="ap-export-bar mt-12">
+                <span class="muted small-text"><strong>📦 Xuất toàn bộ Key (để lưu hoặc dán sang máy khác):</strong></span>
+                <div class="btn-group">
+                  <button type="button" id="btn-ap-export-txt" class="btn btn-secondary btn-xs">📄 Export Note (.txt)</button>
+                  <button type="button" id="btn-ap-export-csv" class="btn btn-accent btn-xs">📊 Export Excel (.csv)</button>
+                  <button type="button" id="btn-ap-copy-all-keys" class="btn btn-ghost btn-xs">📋 Copy toàn bộ Key</button>
+                </div>
+              </div>
             </section>
 
             <!-- MODULE 4: Zero-Trust Control PIN & Per-Machine Control ACL -->
@@ -4685,6 +4717,15 @@
                   <button type="submit" class="btn btn-ghost btn-xs">Đổi tên máy</button>
                 </form>
               </details>
+
+              <div class="ap-export-bar mt-12">
+                <span class="muted small-text"><strong>📦 Xuất toàn bộ Key (để lưu hoặc dán sang máy khác):</strong></span>
+                <div class="btn-group">
+                  <button type="button" id="btn-ap-export-txt" class="btn btn-secondary btn-xs">📄 Export Note (.txt)</button>
+                  <button type="button" id="btn-ap-export-csv" class="btn btn-accent btn-xs">📊 Export Excel (.csv)</button>
+                  <button type="button" id="btn-ap-copy-all-keys" class="btn btn-ghost btn-xs">📋 Copy toàn bộ Key</button>
+                </div>
+              </div>
             </section>
 
             <!-- MODULE 5.5: Multi-Swarm Memberships Manager -->

@@ -819,3 +819,69 @@ test('Kho API FreeLLMAPI drawer: dedup, accountEmail, key reveal, inline strict 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Strict 1-Email-per-machine lock, Export Note/CSV plain keys, and <details><summary> fallback', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-strict-email-export-'));
+  try {
+    const pool = new AiPoolManager({ vaultPath: path.join(tmpDir, 'pool.json') });
+    const accA = pool.upsertCliAccount({ engine: 'all', accountEmail: 'alpha@gmail.com' });
+    const accB = pool.upsertCliAccount({ engine: 'all', accountEmail: 'beta@gmail.com' });
+
+    // Assign Email A to Machine 1
+    const a1 = pool.updateWorkerAssignment('node-1', { nodeName: 'May-1', accountId: accA.id });
+    assert.equal(a1.accountId, accA.id);
+    assert.equal(a1.manualAccountLock, true);
+
+    // Trying to swap Machine 1 directly to Email B must throw (must remove Email A first)
+    assert.throws(
+      () => pool.updateWorkerAssignment('node-1', { nodeName: 'May-1', accountId: accB.id }),
+      /Không cho phép đổi trực tiếp/
+    );
+
+    // Trying to assign Email A to Machine 2 must throw (already used by Machine 1)
+    assert.throws(
+      () => pool.updateWorkerAssignment('node-2', { nodeName: 'May-2', accountId: accA.id }),
+      /đã được dùng cố định bởi máy/
+    );
+
+    // Explicit unassign unlocks Machine 1 and frees Email A
+    const cleared = pool.updateWorkerAssignment('node-1', { nodeName: 'May-1', accountId: '' });
+    assert.equal(cleared.accountId, '');
+    assert.equal(cleared.manualAccountLock, false);
+
+    // Now Machine 1 can assign Email B and Machine 2 can assign Email A
+    const a1b = pool.updateWorkerAssignment('node-1', { nodeName: 'May-1', accountId: accB.id });
+    const a2a = pool.updateWorkerAssignment('node-2', { nodeName: 'May-2', accountId: accA.id });
+    assert.equal(a1b.accountId, accB.id);
+    assert.equal(a2a.accountId, accA.id);
+
+    // Export plain keys helper includes decrypted key + accountEmail
+    const testKey = 'sk-or-v1-' + 'ef56'.repeat(12);
+    pool.upsertApiProvider({
+      provider: 'openrouter',
+      name: 'OpenRouter Export Test',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      model: 'google/gemini-2.5-flash:free',
+      apiKey: testKey,
+      accountEmail: 'beta@gmail.com'
+    });
+    const exported = pool.exportAllApiKeysPlain();
+    assert.equal(exported.length, 1);
+    assert.equal(exported[0].apiKey, testKey);
+    assert.equal(exported[0].accountEmail, 'beta@gmail.com');
+
+    const serverMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+    const html = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+    const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+    assert.match(serverMjs, /\/api\/ai-pool\/providers\/export/);
+    assert.match(serverMjs, /\\uFEFF/);
+    assert.match(html, /id="btn-ap-export-txt"/);
+    assert.match(html, /id="btn-ap-export-csv"/);
+    assert.match(html, /id="btn-ap-copy-all-keys"/);
+    assert.match(appJs, /unassign-worker-gmail/);
+    assert.match(appJs, /summaryEl\s*&&\s*detailsEl/);
+    assert.match(appJs, /exportAllApiKeys/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

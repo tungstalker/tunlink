@@ -320,7 +320,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.30';
+let APP_VERSION = '5.24.31';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -9858,6 +9858,67 @@ async function handleRequest(req, res) {
           matrix.endFlow(flowId, { status: 'error', detail: err.message });
           return sendJson(res, 400, { ok: false, error: err.message });
         }
+      }
+      if (req.method === 'GET' && pathname === '/api/ai-pool/providers/export') {
+        const format = String(url.searchParams.get('format') || 'txt').trim().toLowerCase();
+        const rows = aiPool.exportAllApiKeysPlain();
+        const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+        if (format === 'json') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+          return res.end(JSON.stringify({ ok: true, count: rows.length, items: rows }, null, 2));
+        }
+        if (format === 'csv') {
+          const csvCell = (val) => {
+            const str = String(val ?? '');
+            return `"${str.replace(/"/g, '""')}"`;
+          };
+          const header = ['Provider', 'Ten', 'Email', 'Model', 'Base URL', 'API Key', 'Uu tien', 'Trang thai', 'Ghi chu', 'Loi gan nhat'];
+          const lines = [header.map(csvCell).join(',')];
+          for (const r of rows) {
+            lines.push([
+              r.provider,
+              r.name,
+              r.accountEmail,
+              r.model,
+              r.baseUrl,
+              r.apiKey,
+              r.priority,
+              r.enabled ? 'active' : 'paused',
+              r.notes,
+              r.lastError
+            ].map(csvCell).join(','));
+          }
+          res.writeHead(200, {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': `attachment; filename="tunlink-api-keys-${stamp}.csv"`,
+            'Cache-Control': 'no-store'
+          });
+          return res.end(`\uFEFF${lines.join('\r\n')}`);
+        }
+        const txtLines = [
+          `# TunLink Kho API Keys Export (${new Date().toISOString()})`,
+          `# Tong so key: ${rows.length}`,
+          ''
+        ];
+        rows.forEach((r, idx) => {
+          txtLines.push(`[${idx + 1}] ${r.provider.toUpperCase()} — ${r.name}`);
+          txtLines.push(`  Email   : ${r.accountEmail || '(chua gan)'}`);
+          txtLines.push(`  API Key : ${r.apiKey || '(chua co)'}`);
+          txtLines.push(`  Model   : ${r.model}`);
+          txtLines.push(`  BaseURL : ${r.baseUrl}`);
+          txtLines.push(`  Status  : ${r.enabled ? 'active' : 'paused'} | Priority: ${r.priority}${r.lastError ? ` | Error: ${r.lastError}` : ''}`);
+          txtLines.push('');
+        });
+        txtLines.push('# === DAN HANG LOAT SANG MAY KHAC (Ten | API Key) ===');
+        rows.filter((r) => Boolean(r.apiKey)).forEach((r) => {
+          txtLines.push(`${r.name || r.provider} | ${r.apiKey}`);
+        });
+        res.writeHead(200, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Content-Disposition': `attachment; filename="tunlink-api-keys-${stamp}.txt"`,
+          'Cache-Control': 'no-store'
+        });
+        return res.end(txtLines.join('\n'));
       }
       if (req.method === 'GET' && pathname.startsWith('/api/ai-pool/providers/') && pathname.endsWith('/reveal')) {
         const id = decodeURIComponent(pathname.slice('/api/ai-pool/providers/'.length, -'/reveal'.length));

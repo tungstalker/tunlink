@@ -3003,6 +3003,29 @@ export class AiPoolManager {
     return { ok: true, count: imported.length, providers: imported, freeLlmApiOrder: this.getFreeLlmApiOrder() };
   }
 
+  exportAllApiKeysPlain() {
+    return (this.vault.apiProviders || [])
+      .filter(Boolean)
+      .map((p) => {
+        const extractedEmail = String(p.accountEmail || '').trim()
+          || (String(p.name || '').match(/\(([^()\s]+@[^()\s]+)\)/)?.[1] || '');
+        return {
+          id: p.id,
+          provider: String(p.provider || 'custom').toLowerCase(),
+          name: p.name || '',
+          accountEmail: extractedEmail,
+          baseUrl: p.baseUrl || '',
+          model: p.model || '',
+          apiKey: decryptSecret(p.apiKeyEnc || ''),
+          priority: p.priority ?? 10,
+          enabled: p.enabled !== false,
+          shareWithMesh: p.shareWithMesh !== false,
+          notes: p.notes || '',
+          lastError: p.stats?.lastError || ''
+        };
+      });
+  }
+
   deleteCliAccount(id) {
     const target = this.vault.cliAccounts.find((a) => a.id === id);
     this.vault.cliAccounts = this.vault.cliAccounts.filter((a) => a.id !== id);
@@ -3011,6 +3034,7 @@ export class AiPoolManager {
         asgn.accountId = '';
         asgn.accountEmail = '';
         asgn.rotateAt = null;
+        asgn.manualAccountLock = false;
       }
     }
     this.save();
@@ -4116,7 +4140,8 @@ export class AiPoolManager {
     if (patch.accountId !== undefined) {
       const nextAccId = String(patch.accountId || '').trim();
       const prevAccId = existing.accountId || '';
-      const timedRotationEnabled = !this.vault.workerPolicy?.stickyOneGmailPerMachine && Number(this.vault.workerPolicy?.rotateIntervalHours) > 0;
+      const isStrictSticky = this.vault.workerPolicy?.stickyOneGmailPerMachine !== false;
+      const timedRotationEnabled = !isStrictSticky && Number(this.vault.workerPolicy?.rotateIntervalHours) > 0;
       const intervalMs = Math.max(1, Math.min(72, Number(this.vault.workerPolicy?.rotateIntervalHours) || 6)) * 3600 * 1000;
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
@@ -4132,12 +4157,27 @@ export class AiPoolManager {
         existing.accountId = '';
         existing.accountEmail = '';
         existing.rotateAt = null;
+        existing.manualAccountLock = false;
       } else {
         const targetAcc = this.vault.cliAccounts.find((a) => a.id === nextAccId);
         if (!targetAcc) throw new Error(`Không tìm thấy tài khoản CLI/Gmail: ${nextAccId}`);
 
-        // Enforce exclusive Gmail lease across nodes by unassigning any other node holding this account
-        if (this.vault.workerPolicy?.enforceExclusiveGmailPerNode !== false) {
+        if (prevAccId && prevAccId !== nextAccId) {
+          const prevAcc = this.vault.cliAccounts.find((a) => a.id === prevAccId);
+          if (prevAcc) {
+            throw new Error(`Máy "${existing.nodeName}" đã cố định Email "${prevAcc.accountEmail || prevAcc.label}". Không cho phép đổi trực tiếp — hãy gỡ/xóa Email cũ khỏi máy trước rồi mới chọn Email mới.`);
+          }
+        }
+        const conflictingEntry = Object.entries(this.vault.nodeAssignments || {}).find(
+          ([otherId, otherAsgn]) => otherId !== nid && otherAsgn && otherAsgn.accountId === nextAccId
+        );
+        if (conflictingEntry || (targetAcc.leasedToNodeId && targetAcc.leasedToNodeId !== nid)) {
+          const ownerName = conflictingEntry?.[1]?.nodeName || targetAcc.leasedToNodeName || conflictingEntry?.[0] || targetAcc.leasedToNodeId;
+          throw new Error(`Email "${targetAcc.accountEmail || targetAcc.label}" đã được dùng cố định bởi máy "${ownerName}". Máy khác không được chọn Email này (phải gỡ/xóa khỏi máy cũ trước).`);
+        }
+
+        // Enforce exclusive Gmail lease across nodes by unassigning any other node holding this account (rotate mode)
+        if (!isStrictSticky && this.vault.workerPolicy?.enforceExclusiveGmailPerNode !== false) {
           for (const [otherId, otherAsgn] of Object.entries(this.vault.nodeAssignments)) {
             if (otherId !== nid && otherAsgn && otherAsgn.accountId === nextAccId) {
               otherAsgn.accountId = '';
@@ -4168,6 +4208,9 @@ export class AiPoolManager {
         existing.accountEmail = targetAcc.accountEmail || targetAcc.label || '';
         existing.assignedAt = nowIso;
         existing.rotateAt = timedRotationEnabled ? new Date(nowMs + intervalMs).toISOString() : null;
+        if (isStrictSticky && patch.manualAccountLock !== false) {
+          existing.manualAccountLock = true;
+        }
         targetAcc.lastLeasedAt = nowIso;
         targetAcc.leasedToNodeId = nid;
         targetAcc.leasedToNodeName = existing.nodeName || nid;
