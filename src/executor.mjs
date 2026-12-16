@@ -859,6 +859,51 @@ export function coerceModelName(value) {
   return String(cur).trim();
 }
 
+/**
+ * Local AI (Ollama) đôi khi nhận kết nối nhưng không bao giờ đẩy dòng NDJSON đầu tiên
+ * (model đang tải, scheduler kẹt, VRAM tràn) -> client treo đúng `idleTimeoutMs` (300s)
+ * rồi swarm worker trả 500. Wrapper này probe nhanh /api/version trước khi gọi và chuẩn hoá
+ * lỗi thành code (LOCAL_AI_UNAVAILABLE / LOCAL_AI_TIMEOUT) để tầng điều phối biết đường
+ * fallback/escalate thay vì sập cứng.
+ */
+export async function callOllamaChatGuarded(aiEndpoint, authHeaders, rawModel, messages, options = {}) {
+  const opts = (options && typeof options === 'object') ? { ...options } : {};
+  const base = String(aiEndpoint || '').replace(/\/api\/chat\/?$/, '');
+  const probeTimeoutMs = Math.max(1000, Number(opts.probeTimeoutMs) || 5000);
+  if (opts.skipHealthProbe !== true && base) {
+    try {
+      const probe = await fetch(`${base}/api/version`, { signal: AbortSignal.timeout(probeTimeoutMs) });
+      if (!probe.ok) {
+        const pe = new Error(`Local AI (${base}) trả về HTTP ${probe.status} khi kiểm tra kết nối.`);
+        pe.code = 'LOCAL_AI_UNAVAILABLE';
+        throw pe;
+      }
+    } catch (probeErr) {
+      if (probeErr && probeErr.code === 'LOCAL_AI_UNAVAILABLE') throw probeErr;
+      const pe = new Error(
+        (probeErr && probeErr.name === 'AbortError')
+          ? `Local AI (${base}) không phản hồi sau ${Math.round(probeTimeoutMs / 1000)}s (server treo hoặc đang bận xử lý request khác).`
+          : `Không kết nối được Local AI (${base}): ${(probeErr && probeErr.message) || probeErr}`
+      );
+      pe.code = 'LOCAL_AI_UNAVAILABLE';
+      throw pe;
+    }
+  }
+  try {
+    return await callOllamaChat(aiEndpoint, authHeaders, rawModel, messages, opts);
+  } catch (err) {
+    const msg = String((err && err.message) || '');
+    const cancelled = /user-cancelled|Đã dừng Local AI/i.test(msg) || (err && err.code === 'JOB_CANCELLED');
+    if (!cancelled && /thời gian chờ|quá thời gian|timeout|idle|ECONNREFUSED|ECONNRESET|fetch failed|socket hang up/i.test(msg)) {
+      const te = new Error(`Local AI (${base}) không trả về dữ liệu trong thời gian cho phép — model có thể đang tải hoặc server bị kẹt.`);
+      te.code = 'LOCAL_AI_TIMEOUT';
+      te.cause = err;
+      throw te;
+    }
+    throw err;
+  }
+}
+
 export async function callOllamaChat(aiEndpoint, authHeaders, rawModel, messages, options = {}) {
   const model = coerceModelName(rawModel);
   const headers = { 'Content-Type': 'application/json', ...(authHeaders || {}) };
@@ -1972,12 +2017,37 @@ export async function runIsolatedWorkerSubtask({
       };
       try {
         await runApiWorkerPrompt(
-          (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, useModel, msgs, { numCtx: config?.ollamaNumCtx || 0, onDelta: forwardLocalDelta }),
+          (msgs) => callOllamaChatGuarded(`${config.ollamaUrl}/api/chat`, null, useModel, msgs, { numCtx: config?.ollamaNumCtx || 0, onDelta: forwardLocalDelta, probeTimeoutMs: 5000 }),
           useModel,
           getNasHintForModel(useModel)
         );
       } catch (err) {
-        if (/404|not found/i.test(String(err?.message || '')) && config?.ollamaUrl) {
+        const errText = String(err?.message || '');
+        const isLocalAiStall = err?.code === 'LOCAL_AI_TIMEOUT' || err?.code === 'LOCAL_AI_UNAVAILABLE'
+          || /thời gian chờ|quá thời gian|timeout|ECONNREFUSED|ECONNRESET|fetch failed/i.test(errText);
+        if (isLocalAiStall) {
+          // Ollama kẹt/treo: thử lại 1 lần với model nhẹ + không ép num_ctx (tránh reload model)
+          // thay vì để lỗi thô đi lên swarm worker thành 500.
+          let retryModel = '';
+          try {
+            const tRes = await fetch(`${config.ollamaUrl}/api/tags`, { signal: AbortSignal.timeout(4000) });
+            const tJson = (tRes && tRes.ok) ? await tRes.json().catch(() => null) : null;
+            const names = (tJson?.models || []).map((m) => m?.name).filter(Boolean);
+            retryModel = names.find((n) => n !== useModel && /1b|3b|4b|7b|8b|9b/i.test(n)) || names.find((n) => n !== useModel) || '';
+          } catch {}
+          if (retryModel) {
+            logs.push(`🔄 Local AI không phản hồi (${errText.slice(0, 90)}) → thử lại với model nhẹ "${retryModel}".`);
+            try { onProgress?.(`⏳ Local AI treo → tự thử lại với model nhẹ (${retryModel})...`); } catch {}
+            await runApiWorkerPrompt(
+              (msgs) => callOllamaChatGuarded(`${config.ollamaUrl}/api/chat`, null, retryModel, msgs, { numCtx: 0, onDelta: forwardLocalDelta }),
+              retryModel,
+              getNasHintForModel(retryModel)
+            );
+            useModel = retryModel;
+          } else {
+            localErr = err;
+          }
+        } else if (/404|not found/i.test(errText) && config?.ollamaUrl) {
           const tagsRes = await fetch(`${config.ollamaUrl}/api/tags`).catch(() => null);
           const tagsJson = tagsRes && tagsRes.ok ? await tagsRes.json().catch(() => null) : null;
           const liveModels = (tagsJson?.models || []).map((m) => m?.name).filter(Boolean);
@@ -2129,7 +2199,7 @@ export async function runIsolatedWorkerSubtask({
             logs.push(`🦙 Tất cả CLI hết quota/lỗi → tự động điều phối sang Local AI (${localModel})...`);
             try { onProgress?.(`🦙 CLI hết quota → tự chuyển sang Local AI (${localModel})...`); } catch {}
             await runApiWorkerPrompt(async (msgs) => {
-              const reply = await callOllamaChat(
+              const reply = await callOllamaChatGuarded(
                 `${config.ollamaUrl}/api/chat`,
                 null,
                 localModel,
