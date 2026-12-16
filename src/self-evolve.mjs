@@ -39,6 +39,131 @@ async function execGit(args, cwd, timeoutMs = 20000) {
   return { stdout: String(stdout || ''), stderr: String(stderr || '') };
 }
 
+function escapeRegExpStr(s) {
+  return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function resolveSelfEvolveAiTarget(cfg = {}) {
+  const rawNode = String(cfg?.leadAi?.nodeId || '').trim();
+  const targetNodeId = (!rawNode || rawNode === '__auto__' || rawNode === 'auto')
+    ? String(cfg?.nodeId || '').trim()
+    : rawNode;
+  const rawEng = String(cfg?.leadAi?.engine || '').trim();
+  const engine = (!rawEng || rawEng === 'auto-smart' || rawEng === 'auto')
+    ? 'local-ai'
+    : rawEng;
+  const model = String(cfg?.leadAi?.model || cfg?.activeModel || '').trim();
+  return { targetNodeId, engine, model };
+}
+
+export function extractContextWindows(toolkit, relPath, issue = {}, locJson = null, maxTotalLines = 280) {
+  const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  const baseName = path.posix.basename(cleanRel);
+  const textBlob = [issue?.title, issue?.detail, issue?.stack].filter(Boolean).join('\n');
+  const candidateLines = [];
+
+  if (baseName) {
+    const lineRe = new RegExp(`(?:^|[\\\\/\\s(:])${escapeRegExpStr(baseName)}(?:\\?[^:\\s)]*)?:(\\d{1,6})(?::\\d+)?`, 'gi');
+    let m;
+    while ((m = lineRe.exec(textBlob)) !== null) {
+      const ln = Number(m[1]);
+      if (Number.isFinite(ln) && ln >= 1) candidateLines.push(ln);
+      if (candidateLines.length >= 6) break;
+    }
+  }
+
+  const explicitRanges = [];
+  if (Array.isArray(locJson?.readRanges)) {
+    for (const r of locJson.readRanges) {
+      if (!r?.path) continue;
+      const rClean = String(r.path).replace(/\\/g, '/').replace(/^\.\//, '');
+      if (rClean === cleanRel || path.posix.basename(rClean) === baseName) {
+        const s = Math.max(1, Number(r.startLine) || 1);
+        const e = Math.max(s, Number(r.endLine) || s + 120);
+        explicitRanges.push([s, e]);
+      }
+    }
+  }
+
+  const searchTerms = new Set();
+  if (Array.isArray(locJson?.searchTerms)) {
+    for (const t of locJson.searchTerms) {
+      const s = String(t || '').trim();
+      if (s.length >= 3) searchTerms.add(s);
+    }
+  }
+  for (const m of textBlob.matchAll(/['"`]([A-Za-z_$][A-Za-z0-9_$-]{2,60})['"`]/g)) {
+    searchTerms.add(m[1]);
+  }
+  for (const m of textBlob.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]{2,50})\s+is not defined\b/g)) {
+    searchTerms.add(m[1]);
+  }
+  for (const m of textBlob.matchAll(/(\/api\/[A-Za-z0-9_./-]{2,80})/g)) {
+    searchTerms.add(m[1]);
+  }
+  for (const m of textBlob.matchAll(/\bat\s+([A-Za-z_$][A-Za-z0-9_$.]{2,60})\s*\(/g)) {
+    const fn = m[1].split('.').pop();
+    if (fn && fn.length >= 3) searchTerms.add(fn);
+  }
+
+  for (const term of [...searchTerms].slice(0, 6)) {
+    try {
+      const hits = toolkit.grepSearch(term, { dir: cleanRel, maxMatches: 3 });
+      for (const h of hits) {
+        if (Number.isFinite(h.line) && h.line >= 1) candidateLines.push(h.line);
+      }
+    } catch {}
+  }
+
+  const rawRanges = [...explicitRanges];
+  for (const ln of candidateLines) {
+    rawRanges.push([Math.max(1, ln - 55), ln + 75]);
+  }
+
+  if (rawRanges.length === 0) {
+    return toolkit.readLines(cleanRel, 1, 220);
+  }
+
+  rawRanges.sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const [s, e] of rawRanges) {
+    const last = merged[merged.length - 1];
+    if (last && s <= last[1] + 6) {
+      last[1] = Math.max(last[1], e);
+    } else {
+      merged.push([s, e]);
+    }
+  }
+
+  const parts = [];
+  let usedLines = 0;
+  let totalLines = 0;
+  let firstStart = 1;
+  let lastEnd = 1;
+  let outPath = cleanRel;
+
+  for (const [s, e] of merged) {
+    const remaining = maxTotalLines - usedLines;
+    if (remaining <= 0) break;
+    const cappedEnd = Math.min(e, s + remaining - 1);
+    const slice = toolkit.readLines(cleanRel, s, cappedEnd);
+    outPath = slice.path;
+    totalLines = slice.totalLines;
+    if (parts.length === 0) firstStart = slice.startLine;
+    lastEnd = slice.endLine;
+    usedLines += Math.max(1, slice.endLine - slice.startLine + 1);
+    parts.push(slice.content);
+  }
+
+  return {
+    path: outPath,
+    totalLines,
+    startLine: firstStart,
+    endLine: lastEnd,
+    content: parts.join('\n... (omitted lines) ...\n')
+  };
+}
+
 export function createWorktreeToolkit(worktreeDir) {
   const root = path.resolve(worktreeDir);
 
@@ -662,13 +787,14 @@ export class SelfEvolveManager {
         issue.fileHint ? `Gợi ý file: ${issue.fileHint}` : '',
         hintHits.length ? `Grep hits:\n${hintHits.map((h) => `${h.file}:${h.line}: ${h.text}`).join('\n')}` : '',
         `\nDanh sách file:\n${files.join('\n')}`,
-        '\nTrả về JSON: {"readFiles":["tối đa 3 đường dẫn"], "hypothesis":"..."}'
+        '\nTrả về JSON: {"readFiles":["tối đa 3 đường dẫn"], "searchTerms":["tên hàm/biến/route cần tìm nếu file dài"], "hypothesis":"..."}'
       ].filter(Boolean).join('\n');
 
+      const aiTarget = resolveSelfEvolveAiTarget(cfg);
       const locResp = await this.swarm.callNodeAi({
-        targetNodeId: cfg.leadAi?.nodeId || cfg.nodeId,
-        engine: cfg.leadAi?.engine || 'local-ai',
-        model: cfg.leadAi?.model || cfg.activeModel || '',
+        targetNodeId: aiTarget.targetNodeId,
+        engine: aiTarget.engine,
+        model: aiTarget.model,
         prompt: locatePrompt
       });
       const locJson = extractJsonObject(locResp.reply || '');
@@ -685,8 +811,8 @@ export class SelfEvolveManager {
         const contextBlocks = [];
         for (const rel of candidateFiles) {
           try {
-            const slice = toolkit.readLines(rel, 1, 220);
-            contextBlocks.push(`=== FILE: ${slice.path} (1-${slice.endLine}/${slice.totalLines}) ===\n${slice.content}`);
+            const slice = extractContextWindows(toolkit, rel, issue, locJson);
+            contextBlocks.push(`=== FILE: ${slice.path} (${slice.startLine}-${slice.endLine}/${slice.totalLines}) ===\n${slice.content}`);
           } catch {}
         }
 
@@ -707,9 +833,9 @@ export class SelfEvolveManager {
         ].filter(Boolean).join('\n');
 
         const patchResp = await this.swarm.callNodeAi({
-          targetNodeId: cfg.leadAi?.nodeId || cfg.nodeId,
-          engine: cfg.leadAi?.engine || 'local-ai',
-          model: cfg.leadAi?.model || cfg.activeModel || '',
+          targetNodeId: aiTarget.targetNodeId,
+          engine: aiTarget.engine,
+          model: aiTarget.model,
           prompt: patchPrompt
         });
         const plan = extractJsonObject(patchResp.reply || '');
@@ -1009,10 +1135,11 @@ export class SelfEvolveManager {
         '\nTrả về DUY NHẤT JSON: {"readFiles":["tối đa 3 đường dẫn file liên quan nhất"],"hypothesis":"nguyên nhân dự đoán"}'
       ].filter(Boolean).join('\n');
 
+      const aiTarget = resolveSelfEvolveAiTarget(cfg);
       const locResp = await this.swarm.callNodeAi({
-        targetNodeId: cfg.leadAi?.nodeId || cfg.nodeId,
-        engine: cfg.leadAi?.engine || 'local-ai',
-        model: cfg.leadAi?.model || cfg.activeModel || '',
+        targetNodeId: aiTarget.targetNodeId,
+        engine: aiTarget.engine,
+        model: aiTarget.model,
         prompt: locatePrompt
       });
       const locJson = extractJsonObject(locResp.reply || '');
@@ -1053,9 +1180,9 @@ export class SelfEvolveManager {
       ].filter(Boolean).join('\n');
 
       const patchResp = await this.swarm.callNodeAi({
-        targetNodeId: cfg.leadAi?.nodeId || cfg.nodeId,
-        engine: cfg.leadAi?.engine || 'local-ai',
-        model: cfg.leadAi?.model || cfg.activeModel || '',
+        targetNodeId: aiTarget.targetNodeId,
+        engine: aiTarget.engine,
+        model: aiTarget.model,
         prompt: patchPrompt
       });
       const patchPlan = extractJsonObject(patchResp.reply || '');

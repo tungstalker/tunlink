@@ -9,7 +9,9 @@ import {
   PROTECTED_SELF_HEAL_RE,
   safeRepoPath,
   createWorktreeToolkit,
-  evaluateCanaryWatchdog
+  evaluateCanaryWatchdog,
+  resolveSelfEvolveAiTarget,
+  extractContextWindows
 } from '../src/self-evolve.mjs';
 import { LearningSignalsManager } from '../src/learning-signals.mjs';
 
@@ -189,4 +191,87 @@ test('collectPriorityBacklog imports incidents, feedback forum upvotes, and lear
   assert.equal(out.ok, true);
   assert.equal(out.imported, 3);
   assert.ok(out.backlog[0].priorityScore >= out.backlog[1].priorityScore);
+});
+
+test('resolveSelfEvolveAiTarget falls back from __auto__/auto-smart to local nodeId and local-ai', () => {
+  assert.deepEqual(
+    resolveSelfEvolveAiTarget({
+      nodeId: 'node-679f1574',
+      activeModel: 'qwen4:35b-a3b',
+      leadAi: { nodeId: '__auto__', engine: 'auto-smart', model: '' }
+    }),
+    { targetNodeId: 'node-679f1574', engine: 'local-ai', model: 'qwen4:35b-a3b' }
+  );
+  assert.deepEqual(
+    resolveSelfEvolveAiTarget({
+      nodeId: 'hub',
+      leadAi: { nodeId: 'worker-1', engine: 'external-api', model: 'gpt-4o-mini' }
+    }),
+    { targetNodeId: 'worker-1', engine: 'external-api', model: 'gpt-4o-mini' }
+  );
+});
+
+test('SelfEvolve v2 targets deep lines (>400) via stack line & symbol grep and resolves __auto__ leadAi', async () => {
+  const { repoRoot, dataDir } = makeTempGitRepo();
+  const padding = Array.from({ length: 420 }, (_, i) => `// padding line ${i + 1}`).join('\n');
+  fs.writeFileSync(
+    path.join(repoRoot, 'src', 'big.mjs'),
+    `${padding}\nexport function brokenDeepFn() {\n  return deepMissingVar + 1;\n}\n`,
+    'utf8'
+  );
+  execFileSync('git', ['add', '-A'], { cwd: repoRoot });
+  execFileSync('git', ['commit', '-m', 'add big file'], { cwd: repoRoot });
+
+  const calls = [];
+  let seenDeepContext = false;
+  const fakeSwarm = {
+    async callNodeAi(args) {
+      calls.push(args);
+      if (args.prompt.includes('"readFiles"')) {
+        return { reply: JSON.stringify({ readFiles: ['src/big.mjs'], searchTerms: ['brokenDeepFn'], hypothesis: 'TDZ/undef' }) };
+      }
+      if (args.prompt.includes('deepMissingVar')) {
+        seenDeepContext = true;
+      }
+      return {
+        reply: JSON.stringify({
+          canFix: true,
+          summary: 'Define deepMissingVar default',
+          edits: [{ path: 'src/big.mjs', find: 'return deepMissingVar + 1;', replace: 'const deepMissingVar = 41;\n  return deepMissingVar + 1;' }]
+        })
+      };
+    }
+  };
+
+  const mgr = new SelfEvolveManager({
+    getConfig: () => ({
+      nodeId: 'node-local-gpu',
+      activeModel: 'qwen4:35b-a3b',
+      leadAi: { nodeId: '__auto__', engine: 'auto-smart', model: '' }
+    }),
+    swarm: fakeSwarm,
+    dataDir,
+    repoRoot
+  });
+
+  const issue = mgr.reportIssue({
+    kind: 'error',
+    severity: 'high',
+    source: 'server',
+    title: 'deepMissingVar is not defined',
+    stack: 'ReferenceError: deepMissingVar is not defined\n    at brokenDeepFn (http://127.0.0.1:48788/src/big.mjs?v=123:423:3)',
+    fileHint: 'src/big.mjs'
+  });
+
+  const tk = createWorktreeToolkit(repoRoot);
+  const win = extractContextWindows(tk, 'src/big.mjs', issue);
+  assert.ok(win.content.includes('deepMissingVar'));
+
+  const res = await mgr.runSelfHealV2(issue.id, { mode: 'review', autoPublish: false });
+  assert.equal(res.ok, true);
+  assert.equal(seenDeepContext, true);
+  assert.ok(calls.length >= 2);
+  assert.equal(calls[0].targetNodeId, 'node-local-gpu');
+  assert.equal(calls[0].engine, 'local-ai');
+  assert.equal(calls[0].model, 'qwen4:35b-a3b');
 });
