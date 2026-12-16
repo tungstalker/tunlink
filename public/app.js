@@ -9503,7 +9503,7 @@ const AP_PROVIDER_DEFAULTS = {
   grok: { baseUrl: 'https://api.x.ai/v1', model: 'grok-3-mini' },
   kimi: { baseUrl: 'https://api.moonshot.ai/v1', model: 'kimi-k2-0711-preview' },
   deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-  openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash:free' },
+  openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'openrouter/free' },
   groq: { baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
   qwen: { baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
   zhipu: { baseUrl: 'https://api.z.ai/api/paas/v4', model: 'glm-4.5-flash' },
@@ -9515,7 +9515,7 @@ const AP_PROVIDER_DEFAULTS = {
   cerebras: { baseUrl: 'https://api.cerebras.ai/v1', model: 'llama-3.3-70b' },
   fireworks: { baseUrl: 'https://api.fireworks.ai/inference/v1', model: 'accounts/fireworks/models/deepseek-v3' },
   together: { baseUrl: 'https://api.together.xyz/v1', model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo' },
-  mistral: { baseUrl: 'https://api.mistral.ai/v1', model: 'mistral-large-latest' },
+  mistral: { baseUrl: 'https://api.mistral.ai/v1', model: 'mistral-small-latest' },
   perplexity: { baseUrl: 'https://api.perplexity.ai', model: 'sonar-pro' },
   huggingface: { baseUrl: 'https://router.huggingface.co/v1', model: 'Qwen/Qwen2.5-72B-Instruct' },
   custom: { baseUrl: '', model: '' }
@@ -9660,16 +9660,19 @@ function syncProviderNodeSelect(pool) {
 }
 
 const FLM_CHILD_PROVIDER_TYPES = new Set([
-  'gemini', 'google', 'nvidia', 'openrouter', 'cloudflare', 'cohere',
-  'zhipu', 'qwen', 'alibaba', 'onomeo', 'iteracompute', 'fireworks'
+  'gemini', 'google', 'openrouter', 'groq', 'cerebras', 'nvidia', 'mistral', 'cohere',
+  'cloudflare', 'zhipu', 'qwen', 'alibaba', 'onomeo', 'iteracompute', 'fireworks'
 ]);
 const FLM_CHILD_META = {
   gemini: { icon: '✨', label: 'Google AI Studio', portalUrl: 'https://aistudio.google.com/apikey' },
   google: { icon: '✨', label: 'Google AI Studio', portalUrl: 'https://aistudio.google.com/apikey' },
+  openrouter: { icon: '🧭', label: 'OpenRouter Free', portalUrl: 'https://openrouter.ai/settings/keys' },
+  groq: { icon: '⚡', label: 'Groq', portalUrl: 'https://console.groq.com/keys' },
+  cerebras: { icon: '🚀', label: 'Cerebras', portalUrl: 'https://cloud.cerebras.ai/' },
   nvidia: { icon: '🟢', label: 'NVIDIA NIM', portalUrl: 'https://build.nvidia.com/' },
-  openrouter: { icon: '🧭', label: 'OpenRouter', portalUrl: 'https://openrouter.ai/settings/keys' },
-  cloudflare: { icon: '☁️', label: 'Cloudflare Workers AI', portalUrl: 'https://dash.cloudflare.com/profile/api-tokens' },
+  mistral: { icon: '🌊', label: 'Mistral AI', portalUrl: 'https://console.mistral.ai/api-keys' },
   cohere: { icon: '🧠', label: 'Cohere', portalUrl: 'https://dashboard.cohere.com/api-keys' },
+  cloudflare: { icon: '☁️', label: 'Cloudflare Workers AI', portalUrl: 'https://dash.cloudflare.com/profile/api-tokens' },
   zhipu: { icon: '⚡', label: 'Z.ai (Zhipu)', portalUrl: 'https://z.ai/manage-apikey/apikey-list' },
   qwen: { icon: '🌏', label: 'Alibaba Model Studio', portalUrl: 'https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key' },
   alibaba: { icon: '🌏', label: 'Alibaba Model Studio', portalUrl: 'https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key' },
@@ -24974,16 +24977,12 @@ document.getElementById('btn-gpu-fan-sudo-apply')?.addEventListener('click', fun
 // ==== FREELMAPI 1-CLICK INSTALLER & PER-PROVIDER AUTO-PROVISIONING ====
 const FLM_DEFAULT_PLAYBOOKS = [
   { platform: 'google', icon: '✨', label: 'Google AI Studio', url: 'https://aistudio.google.com/apikey' },
+  { platform: 'openrouter', icon: '🧭', label: 'OpenRouter Free', url: 'https://openrouter.ai/settings/keys' },
+  { platform: 'groq', icon: '⚡', label: 'Groq', url: 'https://console.groq.com/keys' },
+  { platform: 'cerebras', icon: '🚀', label: 'Cerebras', url: 'https://cloud.cerebras.ai/' },
   { platform: 'nvidia', icon: '🟢', label: 'NVIDIA NIM', url: 'https://build.nvidia.com/' },
-  { platform: 'openrouter', icon: '🧭', label: 'OpenRouter', url: 'https://openrouter.ai/settings/keys' },
-  { platform: 'cloudflare', icon: '☁️', label: 'Cloudflare Workers AI', url: 'https://dash.cloudflare.com/profile/api-tokens' },
-  { platform: 'cohere', icon: '🧠', label: 'Cohere', url: 'https://dashboard.cohere.com/api-keys' },
-  { platform: 'zhipu', icon: '⚡', label: 'Z.ai (Zhipu)', url: 'https://z.ai/manage-apikey/apikey-list' },
-  { platform: 'alibaba', icon: '🌏', label: 'Alibaba Model Studio', url: 'https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key' },
-  { platform: 'onomeo', icon: '🔮', label: 'onomeo', url: 'https://onomeo.com/' },
-  { platform: 'iteracompute', icon: '🚀', label: 'IteraCompute', url: 'https://iteracompute.com/' },
-  { platform: 'fireworks', icon: '🔥', label: 'Fireworks AI', url: 'https://fireworks.ai/account/api-keys' },
-  { platform: 'keyless', icon: '🆓', label: 'Keyless Auto', url: '', isKeyless: true, description: 'Bật Kilo Code, OVH, AI Horde (không cần key)' }
+  { platform: 'mistral', icon: '🌊', label: 'Mistral AI', url: 'https://console.mistral.ai/api-keys' },
+  { platform: 'cohere', icon: '🧠', label: 'Cohere', url: 'https://dashboard.cohere.com/api-keys' }
 ];
 let flmPlaybooks = [...FLM_DEFAULT_PLAYBOOKS];
 let flmLastStatusData = null;

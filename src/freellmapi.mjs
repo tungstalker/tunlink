@@ -22,10 +22,45 @@ export const FREELMAPI_PLAYBOOKS = [
     aiPoolType: 'gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     defaultModel: 'gemini-3.5-flash-lite',
-    fallbackModels: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash'],
+    fallbackModels: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'],
     url: 'https://aistudio.google.com/apikey',
     keyRegex: /(?<![0-9A-Za-z_.-])(AIza[0-9A-Za-z_-]{33,45}|AQ\.[0-9A-Za-z_-]{30,128})(?![0-9A-Za-z_.-])/g,
     createButtonHints: ['create api key', 'tạo khóa api', 'new api key', 'generate api key']
+  },
+  {
+    platform: 'openrouter',
+    icon: '🧭',
+    label: 'OpenRouter Free',
+    aiPoolType: 'openrouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'openrouter/free',
+    fallbackModels: ['openrouter/free'],
+    url: 'https://openrouter.ai/settings/keys',
+    keyRegex: /\b(sk-or-v1-[0-9a-fA-F]{40,})\b/g,
+    createButtonHints: ['create api key', 'create key']
+  },
+  {
+    platform: 'groq',
+    icon: '⚡',
+    label: 'Groq',
+    aiPoolType: 'groq',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    defaultModel: 'llama-3.3-70b-versatile',
+    fallbackModels: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
+    url: 'https://console.groq.com/keys',
+    keyRegex: /\b(gsk_[0-9A-Za-z]{40,})\b/g,
+    createButtonHints: ['create api key', 'submit']
+  },
+  {
+    platform: 'cerebras',
+    icon: '🚀',
+    label: 'Cerebras',
+    aiPoolType: 'cerebras',
+    baseUrl: 'https://api.cerebras.ai/v1',
+    defaultModel: 'llama-3.3-70b',
+    url: 'https://cloud.cerebras.ai/',
+    keyRegex: /\b(csk-[0-9A-Za-z_-]{30,})\b/g,
+    createButtonHints: ['create api key', 'generate api key']
   },
   {
     platform: 'nvidia',
@@ -39,26 +74,15 @@ export const FREELMAPI_PLAYBOOKS = [
     createButtonHints: ['get api key', 'generate key', 'create api key']
   },
   {
-    platform: 'openrouter',
-    icon: '🧭',
-    label: 'OpenRouter',
-    aiPoolType: 'openrouter',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    defaultModel: 'google/gemini-2.5-flash:free',
-    url: 'https://openrouter.ai/settings/keys',
-    keyRegex: /\b(sk-or-v1-[0-9a-fA-F]{40,})\b/g,
-    createButtonHints: ['create api key', 'create key']
-  },
-  {
-    platform: 'cloudflare',
-    icon: '☁️',
-    label: 'Cloudflare Workers AI',
-    aiPoolType: 'cloudflare',
-    baseUrl: 'https://api.cloudflare.com/client/v4/ai/v1',
-    defaultModel: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-    url: 'https://dash.cloudflare.com/profile/api-tokens',
+    platform: 'mistral',
+    icon: '🌊',
+    label: 'Mistral AI',
+    aiPoolType: 'mistral',
+    baseUrl: 'https://api.mistral.ai/v1',
+    defaultModel: 'mistral-small-latest',
+    url: 'https://console.mistral.ai/api-keys',
     keyRegex: null,
-    createButtonHints: ['create token', 'create api token']
+    createButtonHints: ['create new key', 'create api key']
   },
   {
     platform: 'cohere',
@@ -70,75 +94,6 @@ export const FREELMAPI_PLAYBOOKS = [
     url: 'https://dashboard.cohere.com/api-keys',
     keyRegex: null,
     createButtonHints: ['new trial key', 'create key', 'generate api key']
-  },
-  {
-    platform: 'zhipu',
-    icon: '⚡',
-    label: 'Z.ai (Zhipu)',
-    aiPoolType: 'zhipu',
-    baseUrl: 'https://api.z.ai/api/paas/v4',
-    defaultModel: 'glm-4.5-flash',
-    url: 'https://z.ai/manage-apikey/apikey-list',
-    keyRegex: null,
-    createButtonHints: ['create api key', '添加新的 api key', 'new key', 'create a new api key']
-  },
-  {
-    platform: 'alibaba',
-    icon: '🌏',
-    label: 'Alibaba Model Studio',
-    aiPoolType: 'qwen',
-    baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
-    defaultModel: 'qwen-plus',
-    url: 'https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key',
-    keyRegex: /\b(sk-[0-9A-Za-z]{28,})\b/g,
-    createButtonHints: ['create api-key', 'create api key', 'tạo khóa api']
-  },
-  {
-    platform: 'onomeo',
-    icon: '🔮',
-    label: 'onomeo',
-    aiPoolType: 'onomeo',
-    baseUrl: 'https://onomeo.com/v1',
-    defaultModel: 'auto',
-    url: 'https://onomeo.com/',
-    keyRegex: null,
-    createButtonHints: ['create api key', 'api key', 'generate key']
-  },
-  {
-    platform: 'iteracompute',
-    icon: '🚀',
-    label: 'IteraCompute',
-    aiPoolType: 'iteracompute',
-    baseUrl: 'https://api.iteracompute.com/v1',
-    defaultModel: 'auto',
-    url: 'https://iteracompute.com/',
-    keyRegex: null,
-    createButtonHints: ['create api key', 'generate key', 'api key']
-  },
-  {
-    platform: 'fireworks',
-    icon: '🔥',
-    label: 'Fireworks AI',
-    aiPoolType: 'fireworks',
-    baseUrl: 'https://api.fireworks.ai/inference/v1',
-    defaultModel: 'accounts/fireworks/models/deepseek-v3',
-    url: 'https://fireworks.ai/account/api-keys',
-    keyRegex: /\b(fw_[0-9A-Za-z_-]{20,})\b/g,
-    createButtonHints: ['create api key', 'new api key', 'generate key']
-  },
-  {
-    platform: 'keyless',
-    icon: '🆓',
-    label: 'Keyless Auto',
-    aiPoolType: 'freellmapi',
-    baseUrl: 'http://127.0.0.1:3001/v1',
-    defaultModel: 'auto',
-    url: '',
-    isKeyless: true,
-    keylessProviders: ['kilo', 'ovh', 'aihorde'],
-    description: 'Bật Kilo Code, OVH, AI Horde (không cần key)',
-    keyRegex: null,
-    createButtonHints: []
   }
 ];
 
@@ -575,14 +530,15 @@ export class FreeLlmApiManager {
     }, 9000);
 
     let res = await sendPing(targetModel);
-    if (!res.ok && res.status === 404 && Array.isArray(pb.fallbackModels) && pb.fallbackModels.length > 0 && endpoint !== `${this._baseUrl()}/v1/chat/completions`) {
+    const initStatus = res.status;
+    if (!res.ok && (initStatus === 404 || initStatus === 503) && Array.isArray(pb.fallbackModels) && pb.fallbackModels.length > 0 && endpoint !== `${this._baseUrl()}/v1/chat/completions`) {
       for (const fbModel of pb.fallbackModels) {
         if (!fbModel || fbModel === targetModel) continue;
         const res2 = await sendPing(fbModel);
         if (res2.ok) {
           res = res2;
           targetModel = fbModel;
-          if (resolvedProviderId && typeof this.aiPool?.upsertApiProvider === 'function' && pb.aiPoolType) {
+          if (initStatus === 404 && resolvedProviderId && typeof this.aiPool?.upsertApiProvider === 'function' && pb.aiPoolType) {
             try {
               this.aiPool.upsertApiProvider({ id: resolvedProviderId, provider: pb.aiPoolType, model: fbModel });
             } catch {}
@@ -701,7 +657,9 @@ export class FreeLlmApiManager {
     }
     this.vault.keylessEnabled = true;
     this._saveVault();
-    const health = await this.pingTestProvider('keyless', { remotePlatforms: new Set(['kilo', 'ovh', 'aihorde']) });
+    const health = getPlaybook('keyless')
+      ? await this.pingTestProvider('keyless', { remotePlatforms: new Set(['kilo', 'ovh', 'aihorde']) })
+      : { platform: 'keyless', configured: true, healthy: false, error: 'Keyless Auto đã được ẩn khỏi danh sách mặc định.' };
     return { ok: true, platform: 'keyless', keylessEnabled: true, health, status: await this.getStatus() };
   }
 
@@ -1083,12 +1041,6 @@ export class FreeLlmApiManager {
     this.vault.adminEmail = cleanEmail;
     this.vault.adminPasswordEnc = this._crypto.encrypt(cleanPass);
     this.vault.sessionTokenEnc = this._crypto.encrypt(token);
-
-    // Enable built-in keyless providers (best effort)
-    await fetchJsonWithTimeout(`${base}/api/keys/keyless-available/enable`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` }
-    }, 5000).catch(() => {});
 
     let unifiedKey = this._crypto.decrypt(this.vault.unifiedKeyEnc);
     if (!unifiedKey) {

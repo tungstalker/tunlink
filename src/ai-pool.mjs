@@ -214,9 +214,9 @@ export const API_PROVIDER_PRESETS = {
     label: 'OpenRouter (Nhiều model / Free)',
     protocol: 'openai',
     baseUrl: 'https://openrouter.ai/api/v1',
-    defaultModel: 'google/gemini-2.5-flash:free',
+    defaultModel: 'openrouter/free',
     portalUrl: 'https://openrouter.ai/settings/keys',
-    models: ['google/gemini-2.5-flash:free', 'deepseek/deepseek-chat-v3-0324:free', 'openai/gpt-4o-mini', 'anthropic/claude-sonnet-4']
+    models: ['openrouter/free', 'meta-llama/llama-3.3-70b-instruct:free', 'deepseek/deepseek-chat-v3-0324:free', 'openai/gpt-4o-mini']
   },
   groq: {
     label: 'Groq (Siêu nhanh / Miễn phí)',
@@ -334,9 +334,9 @@ export const API_PROVIDER_PRESETS = {
     label: 'Mistral AI (Token)',
     protocol: 'openai',
     baseUrl: 'https://api.mistral.ai/v1',
-    defaultModel: 'mistral-large-latest',
+    defaultModel: 'mistral-small-latest',
     portalUrl: 'https://console.mistral.ai/api-keys',
-    models: ['mistral-large-latest', 'codestral-latest', 'mistral-small-latest']
+    models: ['mistral-small-latest', 'mistral-large-latest', 'codestral-latest']
   },
   perplexity: {
     label: 'Perplexity Sonar (Token)',
@@ -2985,15 +2985,13 @@ export class AiPoolManager {
    * Returns saved left-to-right External API priority order for FreeLLMAPI cards.
    */
   getFreeLlmApiOrder() {
-    const def = [
-      'google', 'nvidia', 'openrouter', 'cloudflare', 'cohere',
-      'zhipu', 'alibaba', 'onomeo', 'iteracompute', 'fireworks', 'keyless'
-    ];
+    const def = ['google', 'openrouter', 'groq', 'cerebras', 'nvidia', 'mistral', 'cohere'];
+    const allowed = new Set(def);
     const saved = Array.isArray(this.vault.rotation?.freeLlmApiOrder) ? this.vault.rotation.freeLlmApiOrder : [];
     const out = [];
     for (const raw of saved) {
       const id = String(raw || '').trim().toLowerCase();
-      if (id && !out.includes(id)) out.push(id);
+      if (id && allowed.has(id) && !out.includes(id)) out.push(id);
     }
     for (const id of def) {
       if (!out.includes(id)) out.push(id);
@@ -3005,10 +3003,7 @@ export class AiPoolManager {
    * Persists left-to-right External API priority order and syncs matching apiProviders priority weights.
    */
   setFreeLlmApiOrder(order = [], { notify = true } = {}) {
-    const allowed = new Set([
-      'google', 'nvidia', 'openrouter', 'cloudflare', 'cohere',
-      'zhipu', 'alibaba', 'onomeo', 'iteracompute', 'fireworks', 'keyless'
-    ]);
+    const allowed = new Set(['google', 'openrouter', 'groq', 'cerebras', 'nvidia', 'mistral', 'cohere']);
     const cleaned = [];
     for (const raw of Array.isArray(order) ? order : []) {
       const id = String(raw || '').trim().toLowerCase();
@@ -4794,13 +4789,15 @@ export class AiPoolManager {
           });
         } catch (firstErr) {
           const msg = String(firstErr?.message || '');
-          const isGemini404Unavailable = prov.provider === 'gemini'
+          const isModelUnavailable404 = (prov.provider === 'gemini' || prov.provider === 'openrouter')
             && !model
             && /HTTP 404/i.test(msg)
-            && /no longer available|NOT_FOUND|not found/i.test(msg);
-          if (!isGemini404Unavailable) throw firstErr;
-          const candidates = (API_PROVIDER_PRESETS.gemini?.models || ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'])
-            .filter((m) => m && m !== activeModel);
+            && /no longer available|NOT_FOUND|not found|no provider serves/i.test(msg);
+          if (!isModelUnavailable404) throw firstErr;
+          const fallbackPool = prov.provider === 'openrouter'
+            ? (API_PROVIDER_PRESETS.openrouter?.models || ['openrouter/free'])
+            : (API_PROVIDER_PRESETS.gemini?.models || ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest']);
+          const candidates = fallbackPool.filter((m) => m && m !== activeModel);
           let resolvedOut = null;
           for (const fbModel of candidates) {
             try {

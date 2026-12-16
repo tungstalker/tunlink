@@ -66,22 +66,18 @@ test('extractProviderKeysFromText extracts and deduplicates known provider API k
   assert.equal(mistralKeys[0].platform, 'mistral');
 });
 
-test('mapAiPoolProviderToFreeLlmApi & FREELMAPI_PLAYBOOKS cover 11 curated VN external providers', () => {
-  assert.equal(FREELMAPI_PLAYBOOKS.length, 11);
-  for (const slug of ['google', 'nvidia', 'openrouter', 'cloudflare', 'cohere', 'zhipu', 'alibaba', 'onomeo', 'iteracompute', 'fireworks', 'keyless']) {
+test('mapAiPoolProviderToFreeLlmApi & FREELMAPI_PLAYBOOKS cover 7 genuine free no-card external providers', () => {
+  assert.equal(FREELMAPI_PLAYBOOKS.length, 7);
+  for (const slug of ['google', 'openrouter', 'groq', 'cerebras', 'nvidia', 'mistral', 'cohere']) {
     assert.ok(FREELMAPI_PLAYBOOKS.some((p) => p.platform === slug), `Missing playbook: ${slug}`);
   }
   assert.equal(mapAiPoolProviderToFreeLlmApi('gemini'), 'google');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('nvidia'), 'nvidia');
   assert.equal(mapAiPoolProviderToFreeLlmApi('openrouter'), 'openrouter');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('cloudflare'), 'cloudflare');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('groq'), 'groq');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('cerebras'), 'cerebras');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('nvidia'), 'nvidia');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('mistral'), 'mistral');
   assert.equal(mapAiPoolProviderToFreeLlmApi('cohere'), 'cohere');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('zhipu'), 'zhipu');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('qwen'), 'alibaba');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('alibaba'), 'alibaba');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('onomeo'), 'onomeo');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('iteracompute'), 'iteracompute');
-  assert.equal(mapAiPoolProviderToFreeLlmApi('fireworks'), 'fireworks');
   assert.equal(mapAiPoolProviderToFreeLlmApi('unknown-xyz'), '');
 });
 
@@ -255,7 +251,7 @@ test('FreeLlmApiManager provisions admin, unified key, syncs Kho API keys, and r
     const authOut = await mgr.ensureAdminAndUnifiedKey({ email: 'tester@gmail.com', password: 'password123' });
     assert.equal(authOut.ok, true);
     assert.equal(setupCalled, true);
-    assert.equal(keylessEnabled, true);
+    assert.equal(keylessEnabled, false);
     assert.equal(authOut.unifiedKey, 'freellmapi-unified-test-key-123');
     assert.equal(upsertedProviders.length, 1);
     assert.equal(upsertedProviders[0].provider, 'freellmapi');
@@ -559,12 +555,12 @@ test('FreeLlmApiManager harvests hidden <input> keys via evalJs, submits manual 
     assert.ok(openedUrls.includes('https://openrouter.ai/settings/keys'));
 
     // Standalone submit-manual imports pasted API key directly
-    const fakeFireworksKey = 'fw_' + 'z9y8x7'.repeat(6);
-    const keyOut = await mgr.handleProvisionAction({ action: 'submit-manual', text: fakeFireworksKey, platform: 'fireworks' });
+    const fakeGroqKey = 'gsk_' + 'z9y8x7'.repeat(8);
+    const keyOut = await mgr.handleProvisionAction({ action: 'submit-manual', text: fakeGroqKey, platform: 'groq' });
     assert.equal(keyOut.ok, true);
     assert.equal(keyOut.imported, 1);
-    assert.equal(upsertedProviders[1].provider, 'fireworks');
-    assert.equal(upsertedProviders[1].apiKey, fakeFireworksKey);
+    assert.equal(upsertedProviders[1].provider, 'groq');
+    assert.equal(upsertedProviders[1].apiKey, fakeGroqKey);
 
     const html = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
@@ -580,22 +576,23 @@ test('FreeLlmApiManager harvests hidden <input> keys via evalJs, submits manual 
   }
 });
 
-test('FreeLLMAPI curates 11 VN external providers, verifies live health-check ping, keyless-no-Chrome, and drag priority Swarm sync', async () => {
+test('FreeLLMAPI curates 7 free no-card providers, verifies live health-check ping, OpenRouter openrouter/free fallback, and drag priority Swarm sync', async () => {
   const { FREELMAPI_PLAYBOOKS } = await import('../src/freellmapi.mjs');
   const slugs = FREELMAPI_PLAYBOOKS.map((p) => p.platform);
   assert.deepEqual(slugs, [
-    'google', 'nvidia', 'openrouter', 'cloudflare', 'cohere',
-    'zhipu', 'alibaba', 'onomeo', 'iteracompute', 'fireworks', 'keyless'
+    'google', 'openrouter', 'groq', 'cerebras', 'nvidia', 'mistral', 'cohere'
   ]);
-  for (const excluded of ['groq', 'cerebras', 'mistral', 'huggingface', 'ollama', 'strata']) {
-    assert.equal(slugs.includes(excluded), false, `${excluded} must not be in FreeLLMAPI playbooks`);
+  for (const excluded of ['cloudflare', 'zhipu', 'alibaba', 'onomeo', 'iteracompute', 'fireworks', 'keyless', 'ollama', 'strata']) {
+    assert.equal(slugs.includes(excluded), false, `${excluded} must not be in curated 7 free no-card playbooks`);
   }
+  const orPb = FREELMAPI_PLAYBOOKS.find((p) => p.platform === 'openrouter');
+  assert.equal(orPb.defaultModel, 'openrouter/free');
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-flm-health-'));
   let chatMode = 'ok';
   let chromeOpens = 0;
 
-  const mockSrv = http.createServer((req, res) => {
+  const mockSrv = http.createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/api/ping') {
       return res.end(JSON.stringify({ ok: true }));
@@ -612,10 +609,14 @@ test('FreeLLMAPI curates 11 VN external providers, verifies live health-check pi
     if (req.url === '/api/keys') {
       return res.end(JSON.stringify({ keys: [{ platform: 'nvidia', enabled: true }] }));
     }
-    if (req.url === '/api/keys/keyless-available/enable' && req.method === 'POST') {
-      return res.end(JSON.stringify({ ok: true, enabled: ['kilo', 'ovh', 'aihorde'] }));
-    }
     if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+      let raw = '';
+      for await (const c of req) raw += c;
+      const body = JSON.parse(raw || '{}');
+      if (body.model === 'google/gemini-2.5-flash:free') {
+        res.statusCode = 404;
+        return res.end(JSON.stringify({ error: { message: 'google/gemini-2.5-flash:free is no longer available on OpenRouter: no provider serves this model anymore.' } }));
+      }
       if (chatMode === 'ok') {
         res.statusCode = 200;
         return res.end(JSON.stringify({ id: 'chatcmpl-test', choices: [{ message: { content: 'ok' } }] }));
@@ -652,7 +653,7 @@ test('FreeLLMAPI curates 11 VN external providers, verifies live health-check pi
       browserAgent: {
         async open() { chromeOpens += 1; return { url: 'about:blank', elements: [] }; }
       },
-      getConfig: () => ({ nodeId: 'node-v52429', nodeName: 'Rig3080' })
+      getConfig: () => ({ nodeId: 'node-v52436', nodeName: 'Rig3080' })
     });
     mgr.vault.port = mockPort;
     mgr.vault.sessionTokenEnc = mgr._crypto.encrypt('sess-tok-1');
@@ -673,16 +674,24 @@ test('FreeLLMAPI curates 11 VN external providers, verifies live health-check pi
     assert.equal(stFail.health.nvidia.healthy, false);
     assert.match(stFail.health.nvidia.error, /Invalid or expired API key/);
 
-    // 3. Keyless Auto activates without opening Chrome and lights up on HTTP 200 ping
+    // 3. OpenRouter legacy google/gemini-2.5-flash:free auto-heals to openrouter/free on 404
     chatMode = 'ok';
-    const keylessOut = await mgr.startAutoProvision({ providers: ['keyless'], email: 'ignored@gmail.com' });
-    assert.equal(keylessOut.ok, true);
-    assert.equal(keylessOut.keylessEnabled, true);
-    assert.equal(keylessOut.health.healthy, true);
-    assert.equal(chromeOpens, 0, 'Keyless Auto must never open Chrome');
+    const orKey = 'sk-or-v1-' + 'ab12'.repeat(12);
+    const orSaved = poolA.upsertApiProvider({
+      provider: 'openrouter',
+      name: 'OpenRouter Legacy',
+      baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+      model: 'google/gemini-2.5-flash:free',
+      apiKey: orKey
+    });
+    const orCall = await poolA.callExternalApi({ providerId: orSaved.id, strictProviderId: true, prompt: 'hi' });
+    assert.equal(orCall.ok, true);
+    assert.equal(orCall.model, 'openrouter/free');
+    assert.equal(poolA.getPublicState().apiProviders.find((p) => p.id === orSaved.id).model, 'openrouter/free');
+    assert.equal(chromeOpens, 0);
 
     // 4. Priority reorder persists on local aiPool + syncs to Swarm peer vault
-    const newOrder = ['fireworks', 'nvidia', 'google', 'openrouter', 'cloudflare', 'cohere', 'zhipu', 'alibaba', 'onomeo', 'iteracompute', 'keyless'];
+    const newOrder = ['groq', 'nvidia', 'google', 'openrouter', 'cerebras', 'mistral', 'cohere'];
     const reordered = await mgr.controlService({ action: 'reorder', order: newOrder });
     assert.equal(reordered.ok, true);
     assert.deepEqual(reordered.order, newOrder);
@@ -697,15 +706,16 @@ test('FreeLLMAPI curates 11 VN external providers, verifies live health-check pi
     assert.deepEqual(imp.freeLlmApiOrder, newOrder);
     assert.deepEqual(poolB.getFreeLlmApiOrder(), newOrder);
 
-    // 5. Verify UI & CSS artifacts contain Sáng/Tối and touch+desktop drag-drop handlers
+    // 5. Verify UI & CSS artifacts contain curated 7 free no-card providers and drop card-gated/keyless
     const html = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
     const styleCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'style.css'), 'utf8');
     assert.match(html, /Kéo thả.*từ trái qua phải/);
-    assert.match(html, /data-flm-provider="keyless"/);
-    assert.doesNotMatch(html, /data-flm-provider="groq"/);
+    assert.match(html, /data-flm-provider="groq"/);
+    assert.doesNotMatch(html, /data-flm-provider="keyless"/);
+    assert.doesNotMatch(html, /data-flm-provider="cloudflare"/);
     assert.match(appJs, /function bindFreeLlmApiProviderDrag/);
-    assert.match(appJs, /enableFreeLlmApiKeyless/);
+    assert.match(appJs, /openrouter:\s*\{\s*baseUrl:\s*'https:\/\/openrouter\.ai\/api\/v1',\s*model:\s*'openrouter\/free'\s*\}/);
     assert.match(styleCss, /\.ap-flm-prov-card\.is-lit/);
     assert.match(styleCss, /\.ap-flm-prov-card\.is-dim/);
 
