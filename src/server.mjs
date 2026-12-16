@@ -9391,10 +9391,16 @@ async function handleRequestInner(req, res) {
       '/api/worklog/audit/retest',
       '/api/worklog/audit/dispatch',
       '/api/feedback',
+      '/api/feedback/export',
       '/api/feedback/comment',
       '/api/feedback/status',
       '/api/feedback/vote',
       '/api/feedback/ai-analyze',
+      '/api/auth-assist',
+      '/api/browser-agent',
+      '/api/desktop-agent',
+      '/api/cli-autopilot',
+      '/api/ai-control/auto-model-switch',
       '/api/ai-pool/probe-all-channels',
       '/api/storage/stats',
       '/api/storage/cleanup',
@@ -9530,6 +9536,7 @@ async function handleRequestInner(req, res) {
       pathname === '/api/mcp' ||
       pathname.startsWith('/api/mcp/') ||
       pathname.startsWith('/api/studio/') ||
+      pathname.startsWith('/api/feedback/') ||
       pathname.startsWith('/api/help/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
