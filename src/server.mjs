@@ -5181,7 +5181,57 @@ function sendNormalizedError(req, res, err) {
   return { handled: true, status, code: info.code, payload };
 }
 
+// FIX(iss-4d4df39c): Ánh xạ kết quả cài đặt phần mềm -> HTTP status, khớp thiết kế iss-6ea81311.
+// Khi apt/dpkg đang giữ lock thì đó là xung đột tài nguyên TẠM thời (retry được),
+// không phải request sai => phải là 409 + code "aptLockBusy" thay vì 400/200 lẫn lộn,
+// để UI/CLI và peer proxy phân biệt được mà tự động thử lại.
+function toSoftwareInstallHttpResponse(out) {
+  const payload = out && typeof out === 'object' ? { ...out } : {};
+  // FIX(iss-4d4df39c): khi kết quả đi qua peer proxy (JSON) `aptLockBusy` có thể thành chuỗi
+  // "true"; nếu chỉ so sánh === true thì lock bị nhận nhầm là lỗi thường (400) và UI không tự retry.
+  const rawLockFlag = payload.aptLockBusy;
+  const lockBusy =
+    rawLockFlag === true ||
+    rawLockFlag === 1 ||
+    ['true', '1'].includes(String(rawLockFlag ?? '').trim().toLowerCase());
+  if (lockBusy) {
+    return {
+      status: 409,
+      payload: {
+        ...payload,
+        ok: false,
+        code: 'aptLockBusy',
+        error: String(payload.error || '').trim() || 'Trình quản lý gói của hệ thống đang bận (apt/dpkg lock). Vui lòng thử lại sau ít phút.'
+      }
+    };
+  }
+  // Giữ nguyên ngữ nghĩa cũ: cần mật khẩu sudo vẫn là 200 (không phải lỗi).
+  const ok = payload.ok === true || payload.needsSudoPassword === true;
+  // FIX(iss-4d4df39c): chuẩn hoá payload để client (UI/CLI/peer proxy) không phải đoán `undefined`.
+  // Trước đây kết quả rỗng khiến `payload.ok` là undefined nên UI hiển thị nhầm "thành công"
+  // và nhánh lỗi không có `error` để hiện thông điệp.
+  payload.ok = ok;
+  if (!ok && !String(payload.error || '').trim()) {
+    payload.error = 'Cài đặt phần mềm thất bại (không rõ nguyên nhân). Vui lòng thử lại.';
+  }
+  return { status: ok ? 200 : 400, payload };
+}
+
 async function handleRequest(req, res) {
+  // FIX(iss-4d4df39c): GET /api/health là 'nhịp tim' của UI/CLI/peer-proxy và là nguồn phát hiện
+  // phiên bản sau khi cập nhật. Nếu Cloudflare hoặc trình duyệt cache lại phản hồi cũ thì
+  // update-reload-guard đọc nhầm bootId/appVersion cũ -> reload sai hoặc lặp vô hạn.
+  // Đặt header no-store ở entry point sớm nhất (res.setHeader) để MỌI nhánh trả lời của
+  // /api/health (sendJson mặc định, 503 khi bảo trì, lỗi bắt ngoài) đều không bị cache.
+  try {
+    const healthPath = String((req && req.url) || '').split('?')[0].replace(/\/+$/, '');
+    if (healthPath === '/api/health') {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('CDN-Cache-Control', 'no-store');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+  } catch {}
   try {
     return await handleRequestInner(req, res);
   } catch (err) {
@@ -14367,7 +14417,9 @@ async function handleRequestInner(req, res) {
             }
             desktopTunnelClient.pushProfilesNow().catch(() => {});
           }
-          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+          // FIX(iss-4d4df39c): apt/dpkg lock => HTTP 409 (aptLockBusy) theo iss-6ea81311.
+        const softwareInstallResponse = toSoftwareInstallHttpResponse(out);
+        return sendJson(res, softwareInstallResponse.status, softwareInstallResponse.payload);
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
         const peerPlatform = normalizePlatform(resolved.node.platform);
@@ -14400,6 +14452,11 @@ async function handleRequestInner(req, res) {
           return sendJson(res, 400, { error: `Máy "${resolved.node.nodeName}" đang chạy phiên bản TunLink cũ. Hãy cập nhật máy đó lên v5.10.0 trong tab Cập nhật trước.` });
         }
         const data = await remoteRes.json().catch(() => ({}));
+        // FIX(iss-4d4df39c): peer cũ/proxy cache có thể trả 200 kèm aptLockBusy dạng chuỗi "true"
+        // (JSON) -> bắt buộc chuẩn hoá lại thành 409 + code aptLockBusy, nếu không UI/CLI sẽ báo
+        // "cài đặt thành công" trong khi apt/dpkg vẫn đang giữ lock và không hề retry.
+        const proxiedInstall = toSoftwareInstallHttpResponse(data);
+        if (proxiedInstall.status === 409) return sendJson(res, 409, proxiedInstall.payload);
         const idLow = String(body.id || '').toLowerCase();
         if (remoteRes.ok && (idLow === 'strata' || idLow === 'basalt' || idLow === 'ollama')) {
           syncPeerProfileAfterAiControl(resolved.node.nodeId, {
