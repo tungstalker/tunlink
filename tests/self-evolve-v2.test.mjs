@@ -385,3 +385,53 @@ test('SelfEvolve v2 includes scripts/ in tree and passes AbortSignal timeout per
   assert.equal(signalsCount, 3);
   assert.equal(roundCount, 2);
 });
+
+test('SelfEvolve v2 exposes modified regression test in round 2 context and allows test-only repair', async () => {
+  const { repoRoot, dataDir } = makeTempGitRepo();
+  let roundCount = 0;
+  let round2SawBrokenTest = false;
+  const fakeSwarm = {
+    async callNodeAi({ prompt }) {
+      if (prompt.includes('"readFiles"')) {
+        return { reply: JSON.stringify({ readFiles: ['src/calc.mjs'], hypothesis: 'wrong op' }) };
+      }
+      roundCount += 1;
+      if (roundCount === 1) {
+        return {
+          reply: JSON.stringify({
+            canFix: true,
+            summary: 'Fix calc and add broken test',
+            edits: [{ path: 'src/calc.mjs', find: 'return a - b;', replace: 'return a + b;' }],
+            regressionTest: {
+              path: 'tests/auto-calc-round2.test.mjs',
+              content: "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('broken', () => { assert.equal(1, 2); });\n"
+            }
+          })
+        };
+      }
+      round2SawBrokenTest = prompt.includes('tests/auto-calc-round2.test.mjs') && prompt.includes('assert.equal(1, 2)');
+      return {
+        reply: JSON.stringify({
+          canFix: true,
+          summary: 'Fix regressionTest only in round 2',
+          edits: [],
+          regressionTest: {
+            path: 'tests/auto-calc-round2.test.mjs',
+            content: "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/calc.mjs';\ntest('fixed', () => { assert.equal(add(1, 2), 3); });\n"
+          }
+        })
+      };
+    }
+  };
+  const mgr = new SelfEvolveManager({
+    getConfig: () => ({ nodeId: 'hub' }),
+    swarm: fakeSwarm,
+    dataDir,
+    repoRoot
+  });
+  const issue = mgr.reportIssue({ kind: 'bug', severity: 'high', title: 'fix add op', fileHint: 'src/calc.mjs' });
+  const res = await mgr.runSelfHealV2(issue.id, { mode: 'review', maxRounds: 3, autoPublish: false });
+  assert.equal(res.ok, true);
+  assert.equal(roundCount, 2);
+  assert.equal(round2SawBrokenTest, true);
+});

@@ -856,10 +856,16 @@ export class SelfEvolveManager {
       let fixSummary = '';
 
       for (let round = 1; round <= roundsLimit; round += 1) {
+        const roundFiles = round > 1
+          ? [...new Set([...candidateFiles, ...modifiedSet])].slice(0, 5)
+          : candidateFiles;
         const contextBlocks = [];
-        for (const rel of candidateFiles) {
+        for (const rel of roundFiles) {
           try {
-            const slice = extractContextWindows(toolkit, rel, issue, locJson);
+            const cleanRel = String(rel || '').replace(/\\/g, '/');
+            const slice = (round > 1 && /^tests\//.test(cleanRel) && modifiedSet.has(cleanRel))
+              ? toolkit.readLines(cleanRel, 1, 180)
+              : extractContextWindows(toolkit, rel, issue, locJson);
             contextBlocks.push(`=== FILE: ${slice.path} (${slice.startLine}-${slice.endLine}/${slice.totalLines}) ===\n${slice.content}`);
           } catch {}
         }
@@ -896,7 +902,10 @@ export class SelfEvolveManager {
           continue;
         }
         const plan = extractJsonObject(patchResp.reply || '');
-        if (!plan || !plan.canFix || !Array.isArray(plan.edits) || plan.edits.length === 0) {
+        const hasEdits = Array.isArray(plan?.edits) && plan.edits.length > 0;
+        const canTestOnlyRepair = round > 1 && modifiedSet.size > 0
+          && Boolean(plan?.regressionTest?.path && plan?.regressionTest?.content);
+        if (!plan || !plan.canFix || (!hasEdits && !canTestOnlyRepair)) {
           if (round === 1) {
             const reason = plan?.summary || 'AI chưa tạo được bản vá an toàn.';
             await this._cleanupWorktree(wt.wtDir, wt.branch);
@@ -914,7 +923,7 @@ export class SelfEvolveManager {
         }
 
         fixSummary = plan.summary || fixSummary;
-        for (const ed of plan.edits.slice(0, 6)) {
+        for (const ed of (plan.edits || []).slice(0, 6)) {
           if (!ed?.path || typeof ed.find !== 'string' || typeof ed.replace !== 'string') continue;
           try {
             if (!ed.find) {
