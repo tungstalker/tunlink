@@ -270,9 +270,9 @@ export const API_PROVIDER_PRESETS = {
     label: 'NVIDIA NIM',
     protocol: 'openai',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
-    defaultModel: 'meta/llama-3.3-70b-instruct',
+    defaultModel: 'nvidia/nemotron-3.5-lightning-30b-a3b',
     portalUrl: 'https://build.nvidia.com/',
-    models: ['meta/llama-3.3-70b-instruct', 'deepseek-ai/deepseek-r1', 'qwen/qwen2.5-coder-32b-instruct']
+    models: ['nvidia/nemotron-3.5-lightning-30b-a3b', 'qwen/qwen4-35b-a3b', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'nvidia/nemotron-3-ultra-550b-a55b']
   },
   cloudflare: {
     label: 'Cloudflare Workers AI',
@@ -4691,7 +4691,7 @@ export class AiPoolManager {
             try {
               const parsed = JSON.parse(rawText);
               const first = Array.isArray(parsed) ? parsed[0] : parsed;
-              const msg = first?.error?.message || (typeof first?.error === 'string' ? first.error : '') || first?.message;
+              const msg = first?.error?.message || (typeof first?.error === 'string' ? first.error : '') || first?.detail || first?.message;
               if (msg) errDetail = String(msg).slice(0, 300);
             } catch {}
             throw new HttpStatusError(res.status, `HTTP ${res.status}: ${errDetail}`, {
@@ -4699,7 +4699,7 @@ export class AiPoolManager {
             });
           }
           const data = parseProviderJson(rawText, res);
-          const content = data.choices?.[0]?.message?.content ?? data.message?.content ?? '';
+          const content = data.choices?.[0]?.message?.content ?? data.choices?.[0]?.message?.reasoning_content ?? data.message?.content ?? '';
           reply = Array.isArray(content) ? content.map((part) => part?.text || '').join('') : String(content || '');
           estTokens = data.usage?.total_tokens
             || Math.ceil((JSON.stringify(built.messages).length + reply.length) / 4);
@@ -4789,14 +4789,12 @@ export class AiPoolManager {
           });
         } catch (firstErr) {
           const msg = String(firstErr?.message || '');
-          const isModelUnavailable404 = (prov.provider === 'gemini' || prov.provider === 'openrouter')
+          const isModelUnavailable = (prov.provider === 'gemini' || prov.provider === 'openrouter' || prov.provider === 'nvidia')
             && !model
-            && /HTTP 404/i.test(msg)
-            && /no longer available|NOT_FOUND|not found|no provider serves/i.test(msg);
-          if (!isModelUnavailable404) throw firstErr;
-          const fallbackPool = prov.provider === 'openrouter'
-            ? (API_PROVIDER_PRESETS.openrouter?.models || ['openrouter/free'])
-            : (API_PROVIDER_PRESETS.gemini?.models || ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest']);
+            && /HTTP (404|410)/i.test(msg)
+            && /no longer available|end of life|gone|NOT_FOUND|not found|no provider serves/i.test(msg);
+          if (!isModelUnavailable) throw firstErr;
+          const fallbackPool = API_PROVIDER_PRESETS[prov.provider]?.models || ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'];
           const candidates = fallbackPool.filter((m) => m && m !== activeModel);
           let resolvedOut = null;
           for (const fbModel of candidates) {
@@ -4813,7 +4811,7 @@ export class AiPoolManager {
               prov.model = fbModel;
               break;
             } catch (fbErr) {
-              if (!/HTTP 404/i.test(String(fbErr?.message || ''))) {
+              if (!/HTTP (404|410)/i.test(String(fbErr?.message || ''))) {
                 throw fbErr;
               }
             }

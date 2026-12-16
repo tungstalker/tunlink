@@ -264,15 +264,15 @@ test('FreeLlmApiManager provisions admin, unified key, syncs Kho API keys, and r
     assert.deepEqual(syncOut.platforms, ['google', 'groq']);
     assert.equal(postedKeys.length, 2);
 
-    // Calling startAutoProvision with NO email resolves pinned Gmail automatically
-    const provOut = await mgr.startAutoProvision({ autoInstall: false });
-    assert.equal(provOut.ok, true);
-    assert.equal(provOut.provisionJob.email, 'pinned.worker@gmail.com');
-
     const status = await mgr.getStatus();
     assert.equal(status.running, true);
     assert.equal(status.keyCount, 2);
     assert.equal(status.unifiedKeyLinked, true);
+
+    // Calling startAutoProvision with NO email resolves pinned Gmail automatically
+    const provOut = await mgr.startAutoProvision({ autoInstall: false });
+    assert.equal(provOut.ok, true);
+    assert.equal(provOut.provisionJob.email, 'pinned.worker@gmail.com');
   } finally {
     await new Promise((resolve) => mockServer.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -640,7 +640,7 @@ test('FreeLLMAPI curates 7 free no-card providers, verifies live health-check pi
       provider: 'nvidia',
       name: 'NVIDIA Test',
       baseUrl: `http://127.0.0.1:${mockPort}/v1`,
-      model: 'meta/llama-3.3-70b-instruct',
+      model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
       apiKey: nvKey,
       shareWithMesh: true,
       priority: 9
@@ -1105,6 +1105,87 @@ test('Swarm API sync preserves addedByNodeId/Name, accountEmail & portalUrl acro
     assert.match(css, /\.ap-filter-bar/);
     assert.match(css, /\.ap-pill-trunc/);
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('NVIDIA NIM HTTP 410 Gone RFC 7807 detail parsing & auto-fallback to nemotron-3.5-lightning-30b-a3b', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-nv-410-'));
+  let mode = 'heal';
+
+  const mockNv = http.createServer(async (req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+      let raw = '';
+      for await (const c of req) raw += c;
+      const body = JSON.parse(raw || '{}');
+      if (body.model === 'meta/llama-3.3-70b-instruct' || mode === 'all_410') {
+        res.statusCode = 410;
+        return res.end(JSON.stringify({
+          type: 'about:blank',
+          title: 'Gone',
+          status: 410,
+          detail: `The model '${body.model}' has reached its end of life and is no longer available.`
+        }));
+      }
+      res.statusCode = 200;
+      return res.end(JSON.stringify({
+        choices: [{ message: { content: 'OK NV' } }],
+        usage: { total_tokens: 7 }
+      }));
+    }
+    res.statusCode = 404;
+    return res.end(JSON.stringify({ error: 'Not found' }));
+  });
+
+  await new Promise((resolve) => mockNv.listen(0, '127.0.0.1', resolve));
+  const port = mockNv.address().port;
+
+  try {
+    const nvPb = FREELMAPI_PLAYBOOKS.find((p) => p.platform === 'nvidia');
+    assert.equal(nvPb.defaultModel, 'nvidia/nemotron-3.5-lightning-30b-a3b');
+
+    const pool = new AiPoolManager({ vaultPath: path.join(tmpDir, 'pool.json') });
+    const mgr = new FreeLlmApiManager({ dataDir: tmpDir, installDir: path.join(tmpDir, 'none'), aiPool: pool });
+    const fakeNvKey = 'nvapi-' + 'MockNvKey410Test'.repeat(3);
+
+    const saved = pool.upsertApiProvider({
+      provider: 'nvidia',
+      name: 'NVIDIA Legacy',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      model: 'meta/llama-3.3-70b-instruct',
+      apiKey: fakeNvKey
+    });
+
+    // 1) pingTestProvider heals 410 -> nvidia/nemotron-3.5-lightning-30b-a3b
+    const pingOut = await mgr.pingTestProvider('nvidia', {
+      apiKey: fakeNvKey,
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      model: 'meta/llama-3.3-70b-instruct',
+      providerId: saved.id
+    });
+    assert.equal(pingOut.healthy, true);
+    assert.equal(pingOut.model, 'nvidia/nemotron-3.5-lightning-30b-a3b');
+    assert.equal(pool.getPublicState().apiProviders.find((p) => p.id === saved.id).model, 'nvidia/nemotron-3.5-lightning-30b-a3b');
+
+    // 2) callExternalApi also auto-heals legacy meta/llama-3.3-70b-instruct on 410
+    pool.upsertApiProvider({ id: saved.id, provider: 'nvidia', model: 'meta/llama-3.3-70b-instruct' });
+    const callOut = await pool.callExternalApi({ providerId: saved.id, strictProviderId: true, prompt: 'hi' });
+    assert.equal(callOut.ok, true);
+    assert.equal(callOut.model, 'nvidia/nemotron-3.5-lightning-30b-a3b');
+
+    // 3) When 410 persists on all models, RFC 7807 detail message is extracted cleanly
+    mode = 'all_410';
+    const failPing = await mgr.pingTestProvider('nvidia', {
+      apiKey: fakeNvKey,
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      model: 'meta/llama-3.3-70b-instruct',
+      providerId: saved.id
+    });
+    assert.equal(failPing.healthy, false);
+    assert.match(failPing.error, /reached its end of life/i);
+  } finally {
+    await new Promise((resolve) => mockNv.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

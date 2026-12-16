@@ -9507,7 +9507,7 @@ const AP_PROVIDER_DEFAULTS = {
   groq: { baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
   qwen: { baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
   zhipu: { baseUrl: 'https://api.z.ai/api/paas/v4', model: 'glm-4.5-flash' },
-  nvidia: { baseUrl: 'https://integrate.api.nvidia.com/v1', model: 'meta/llama-3.3-70b-instruct' },
+  nvidia: { baseUrl: 'https://integrate.api.nvidia.com/v1', model: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
   cloudflare: { baseUrl: 'https://api.cloudflare.com/client/v4/ai/v1', model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
   cohere: { baseUrl: 'https://api.cohere.ai/compatibility/v1', model: 'command-a-03-2025' },
   onomeo: { baseUrl: 'https://onomeo.com/v1', model: 'auto' },

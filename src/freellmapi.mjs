@@ -68,7 +68,8 @@ export const FREELMAPI_PLAYBOOKS = [
     label: 'NVIDIA NIM',
     aiPoolType: 'nvidia',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
-    defaultModel: 'meta/llama-3.3-70b-instruct',
+    defaultModel: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    fallbackModels: ['nvidia/nemotron-3.5-lightning-30b-a3b', 'qwen/qwen4-35b-a3b', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'nvidia/nemotron-3-ultra-550b-a55b'],
     url: 'https://build.nvidia.com/',
     keyRegex: /\b(nvapi-[0-9A-Za-z_-]{40,})\b/g,
     createButtonHints: ['get api key', 'generate key', 'create api key']
@@ -248,6 +249,7 @@ function extractHttpErrorMessage(data, status, fallback = 'Lỗi kết nối') {
   const item = Array.isArray(data) ? data[0] : data;
   const raw = item?.error?.message
     || (typeof item?.error === 'string' ? item.error : '')
+    || item?.detail
     || item?.message
     || (status ? `HTTP ${status}` : fallback);
   return String(raw || fallback).trim();
@@ -531,14 +533,14 @@ export class FreeLlmApiManager {
 
     let res = await sendPing(targetModel);
     const initStatus = res.status;
-    if (!res.ok && (initStatus === 404 || initStatus === 503) && Array.isArray(pb.fallbackModels) && pb.fallbackModels.length > 0 && endpoint !== `${this._baseUrl()}/v1/chat/completions`) {
+    if (!res.ok && (initStatus === 404 || initStatus === 410 || initStatus === 503) && Array.isArray(pb.fallbackModels) && pb.fallbackModels.length > 0 && endpoint !== `${this._baseUrl()}/v1/chat/completions`) {
       for (const fbModel of pb.fallbackModels) {
         if (!fbModel || fbModel === targetModel) continue;
         const res2 = await sendPing(fbModel);
         if (res2.ok) {
           res = res2;
           targetModel = fbModel;
-          if (initStatus === 404 && resolvedProviderId && typeof this.aiPool?.upsertApiProvider === 'function' && pb.aiPoolType) {
+          if ((initStatus === 404 || initStatus === 410) && resolvedProviderId && typeof this.aiPool?.upsertApiProvider === 'function' && pb.aiPoolType) {
             try {
               this.aiPool.upsertApiProvider({ id: resolvedProviderId, provider: pb.aiPoolType, model: fbModel });
             } catch {}
