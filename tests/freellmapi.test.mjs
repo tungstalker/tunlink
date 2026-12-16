@@ -23,7 +23,8 @@ const {
 const {
   FreeLlmApiManager,
   extractProviderKeysFromText,
-  mapAiPoolProviderToFreeLlmApi
+  mapAiPoolProviderToFreeLlmApi,
+  extractSetupCodeFromLogs
 } = await import('../src/freellmapi.mjs');
 const { isAllowedGatewayApiPath, isAllowedPortalSlotApiPath } = await import('../src/slots.mjs');
 
@@ -421,4 +422,79 @@ test('Email Pool mode switcher toggles Independent (keeps pinned Email even in c
   const serverMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
   assert.doesNotMatch(serverMjs, /getLinkedNodes\(\)\.filter\(/, 'getLinkedNodes() is async and must always be awaited before .filter()');
   assert.doesNotMatch(appJs, /fetchMeshOverview\(/, 'app.js should call fetchMesh(), not undefined fetchMeshOverview()');
+});
+
+test('extractSetupCodeFromLogs & FreeLlmApiManager auto-read setupCode from server logs when /api/auth/setup returns 403', async () => {
+  const sampleLogs = [
+    '\u001b[32m  First-run setup code: OLD-CODE-111\u001b[0m',
+    'Server running on http://0.0.0.0:3001',
+    '\u001b[33m  First-run setup code: FRESH-9X2Z\u001b[0m',
+    '  Enter this code in the dashboard to create the first account.'
+  ].join('\n');
+  assert.equal(extractSetupCodeFromLogs(sampleLogs), 'FRESH-9X2Z');
+  assert.equal(extractSetupCodeFromLogs('no code here'), '');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-flm-setupcode-'));
+  fs.writeFileSync(path.join(tmpDir, 'freellmapi.log'), 'Booting...\n  First-run setup code: ABCD-1234\nReady!\n', 'utf8');
+  let setupComplete = false;
+  let capturedSetupCode = '';
+
+  const srv = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const ch of req) chunks.push(ch);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+    res.setHeader('Content-Type', 'application/json');
+
+    if (req.method === 'GET' && req.url === '/api/ping') {
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    if (req.method === 'GET' && req.url === '/api/auth/status') {
+      return res.end(JSON.stringify({ needsSetup: !setupComplete, setupComplete }));
+    }
+    if (req.method === 'POST' && req.url === '/api/auth/setup') {
+      if (body.setupCode !== 'ABCD-1234') {
+        res.statusCode = 403;
+        return res.end(JSON.stringify({
+          error: {
+            message: 'Enter the setup code from the server logs to create the first account.',
+            type: 'setup_code_required'
+          }
+        }));
+      }
+      capturedSetupCode = body.setupCode;
+      setupComplete = true;
+      res.statusCode = 201;
+      return res.end(JSON.stringify({ token: 'jwt-setupcode-ok', email: body.email }));
+    }
+    if (req.method === 'POST' && req.url === '/api/keys/keyless-available/enable') {
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    if (req.method === 'POST' && req.url === '/api/client-profiles') {
+      res.statusCode = 201;
+      return res.end(JSON.stringify({ id: 1, name: body.name, key: 'freellmapi-setupcode-unified-key' }));
+    }
+    res.statusCode = 404;
+    return res.end(JSON.stringify({ error: 'Not found' }));
+  });
+
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const port = srv.address().port;
+
+  try {
+    const mgr = new FreeLlmApiManager({
+      dataDir: tmpDir,
+      installDir: path.join(tmpDir, 'nonexistent-repo'),
+      getConfig: () => ({ nodeId: 'node-setupcode', nodeName: 'SetupPC' })
+    });
+    mgr.vault.port = port;
+    mgr._saveVault();
+
+    const out = await mgr.ensureAdminAndUnifiedKey({ email: 'setup.user@gmail.com', password: 'password123' });
+    assert.equal(out.ok, true);
+    assert.equal(capturedSetupCode, 'ABCD-1234');
+    assert.equal(out.unifiedKey, 'freellmapi-setupcode-unified-key');
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -218,6 +218,17 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 4500) {
   }
 }
 
+export function extractSetupCodeFromLogs(text = '') {
+  const clean = String(text || '').replace(/\u001b\[[0-9;]*m/g, '');
+  let lastCode = '';
+  const re = /First-run setup code:\s*([A-Za-z0-9_-]+)/gi;
+  let m;
+  while ((m = re.exec(clean)) !== null) {
+    if (m[1]) lastCode = String(m[1]).trim();
+  }
+  return lastCode;
+}
+
 async function runCmd(cmd, args, { cwd, timeoutMs = 180000 } = {}) {
   try {
     const { stdout, stderr } = await execFileAsync(cmd, args, {
@@ -558,14 +569,46 @@ export class FreeLlmApiManager {
     return res.data.token;
   }
 
-  async ensureAdminAndUnifiedKey({ email = '', password = '' } = {}) {
+  async _readSetupCodeFromLogs({ sudoPassword = '' } = {}) {
+    const dir = this.vault.installDir || this.defaultInstallDir;
+    if (fs.existsSync(dir)) {
+      const r = await this._runDockerCompose(['logs', '--no-color', '--tail', '200', 'freellmapi'], { cwd: dir, sudoPassword, timeoutMs: 12000 });
+      const code1 = extractSetupCodeFromLogs(`${r.stdout || ''}\n${r.stderr || ''}`);
+      if (code1) return code1;
+      if (!r.ok || (!r.stdout && !r.stderr)) {
+        const r2 = await this._runDockerCompose(['logs', '--no-color', '--tail', '200'], { cwd: dir, sudoPassword, timeoutMs: 12000 });
+        const code2 = extractSetupCodeFromLogs(`${r2.stdout || ''}\n${r2.stderr || ''}`);
+        if (code2) return code2;
+      }
+    }
+    const logPath = path.join(this.dataDir, 'freellmapi.log');
+    if (fs.existsSync(logPath)) {
+      try {
+        const stat = fs.statSync(logPath);
+        const start = Math.max(0, stat.size - 32768);
+        const fd = fs.openSync(logPath, 'r');
+        try {
+          const buf = Buffer.alloc(stat.size - start);
+          fs.readSync(fd, buf, 0, buf.length, start);
+          const code3 = extractSetupCodeFromLogs(buf.toString('utf8'));
+          if (code3) return code3;
+        } finally {
+          try { fs.closeSync(fd); } catch {}
+        }
+      } catch {}
+    }
+    return '';
+  }
+
+  async ensureAdminAndUnifiedKey({ email = '', password = '', setupCode = '', sudoPassword = '' } = {}) {
     const base = this._baseUrl();
     const probe = await this._probeServer();
     if (!probe.running) {
       throw new Error('FreeLLMAPI chưa chạy trên máy này.');
     }
 
-    const cleanEmail = String(email || this.vault.adminEmail || 'admin@tunlink.local').trim();
+    const rawEmail = String(email || this.vault.adminEmail || '').trim();
+    const cleanEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : 'admin@tunlink.local';
     const savedPass = this._crypto.decrypt(this.vault.adminPasswordEnc);
     let cleanPass = String(password || savedPass || '').trim();
     if (cleanPass.length < 8) {
@@ -583,11 +626,30 @@ export class FreeLlmApiManager {
     if (!token) {
       const needsSetup = probe.setupComplete === false || probe.authStatus?.needsSetup === true;
       if (needsSetup) {
-        const setupRes = await fetchJsonWithTimeout(`${base}/api/auth/setup`, {
+        let activeSetupCode = String(setupCode || '').trim();
+        const postSetup = (codeVal) => fetchJsonWithTimeout(`${base}/api/auth/setup`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: cleanEmail, password: cleanPass })
+          body: JSON.stringify({
+            email: cleanEmail,
+            password: cleanPass,
+            ...(codeVal ? { setupCode: codeVal } : {})
+          })
         }, 6000);
+
+        let setupRes = await postSetup(activeSetupCode);
+        const setupErrMsg = String(setupRes.data?.error?.message || setupRes.data?.error || '');
+        if (
+          setupRes.status === 403 &&
+          (!activeSetupCode || setupRes.data?.error?.type === 'setup_code_required' || /setup code/i.test(setupErrMsg))
+        ) {
+          const discoveredCode = await this._readSetupCodeFromLogs({ sudoPassword });
+          if (discoveredCode && discoveredCode !== activeSetupCode) {
+            activeSetupCode = discoveredCode;
+            setupRes = await postSetup(activeSetupCode);
+          }
+        }
+
         if (setupRes.ok && setupRes.data?.token) {
           token = setupRes.data.token;
         } else if (setupRes.status === 409) {
