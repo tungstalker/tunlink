@@ -4411,7 +4411,115 @@ export class ModelLabManager {
   // ---------------------------------------------------------
   // Dynamic Rotation Recommendation, Apply & Swarm Integration
   // ---------------------------------------------------------
-  async recommendRotation({ instruction = '', prompt = '', category = '', taskType = '', nodeId = '', mode = '', allowCrossNode = undefined } = {}) {
+  // ---------------------------------------------------------
+  // Trọng số & điểm phù hợp theo chế độ xoay model.
+  // Mỗi mode phải dùng tiêu chí riêng, không được để
+  // efficiencyScore chung quyết định thắng/thua.
+  // ---------------------------------------------------------
+  _rotationModeWeights(mode) {
+    switch (String(mode || '').trim()) {
+      case 'speed_first':
+        // Tốc độ là tiêu chí quyết định: speedScore + tok/s áp đảo chất lượng.
+        return { speed: 0.55, tokensPerSec: 0.15, quality: 0.1, category: 0.1, resource: 0.1, efficiency: 0 };
+      case 'quality_first':
+        return { speed: 0.15, tokensPerSec: 0, quality: 0.45, category: 0.25, resource: 0, efficiency: 0.15 };
+      case 'resource_saver':
+        return { speed: 0.15, tokensPerSec: 0, quality: 0.15, category: 0.1, resource: 0.5, efficiency: 0.1 };
+      case 'auto_smart':
+        return { speed: 0.2, tokensPerSec: 0.05, quality: 0.2, category: 0.1, resource: 0.1, efficiency: 0.35 };
+      default:
+        // manual / bandit_adaptive: giữ nguyên hành vi cũ.
+        return null;
+    }
+  }
+
+  _rotationCandidateMetrics(cand = {}) {
+    const num = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : 0;
+    };
+    let bench = null;
+    try {
+      if (typeof this.getBenchmarkRecord === 'function' && cand?.nodeId && cand?.model) {
+        bench = this.getBenchmarkRecord(cand.nodeId, cand.model) || null;
+      }
+    } catch {
+      bench = null;
+    }
+    const src = bench || (cand?.benchmark && typeof cand.benchmark === 'object' ? cand.benchmark : {}) || {};
+    const catScores = (src.categoryScores && typeof src.categoryScores === 'object') ? src.categoryScores : {};
+    return {
+      efficiency: num(src.efficiencyScore ?? cand?.score ?? cand?.finalScore ?? 0),
+      quality: num(src.qualityScore ?? cand?.qualityScore ?? 0),
+      speed: num(src.speedScore ?? cand?.speedScore ?? 0),
+      resource: num(src.resourceScore ?? cand?.resourceScore ?? 0),
+      tokensPerSec: num(src.tokensPerSec ?? cand?.tokensPerSec ?? 0),
+      categoryScores: catScores
+    };
+  }
+
+  // Điểm phù hợp theo mode — dùng để chấm điểm/xếp hạng ứng viên xoay model.
+  _rotationFitScore(cand, mode, category) {
+    const weights = this._rotationModeWeights(mode);
+    if (!weights) return 0;
+    const m = this._rotationCandidateMetrics(cand);
+    const catKey = normalizeTaskCat(category);
+    const catScore = (catKey && Number.isFinite(Number(m.categoryScores[catKey])))
+      ? Number(m.categoryScores[catKey])
+      : m.efficiency;
+    const tpsScore = Math.max(0, Math.min(100, m.tokensPerSec));
+    const total =
+      m.speed * weights.speed +
+      tpsScore * weights.tokensPerSec +
+      m.quality * weights.quality +
+      catScore * weights.category +
+      m.resource * weights.resource +
+      m.efficiency * weights.efficiency;
+    return Math.round(total * 10) / 10;
+  }
+
+  // Chỉ speed_first bị xếp hạng lại: đây là mode từng trả nhầm
+  // smart-node (efficiency 91, 14 tok/s) thay vì fast-node (98 tok/s).
+  // quality_first / resource_saver / auto_smart / manual giữ nguyên kết quả cũ.
+  _rerankRotationResult(result, args = {}) {
+    if (!result || typeof result !== 'object') return result;
+    const mode = String(result.mode || args?.mode || this.state?.rotation?.mode || '').trim();
+    if (mode !== 'speed_first') return result;
+    const rec = result.recommendation;
+    if (!rec || rec.pinned) return result;
+    const cands = (Array.isArray(result.candidates) ? result.candidates : [])
+      .filter((c) => c && c.nodeId && c.model);
+    if (cands.length < 2) return result;
+    const cat = result.category || '';
+    const scored = cands
+      .map((cand) => ({ cand, fit: this._rotationFitScore(cand, mode, cat) }))
+      .sort((a, b) => b.fit - a.fit);
+    result.candidates = scored.map((x) => x.cand);
+    const best = scored[0];
+    if (!best || !best.cand) return result;
+    if (best.cand.nodeId === rec.nodeId && best.cand.model === rec.model) return result;
+    const bestMetrics = this._rotationCandidateMetrics(best.cand);
+    result.recommendation = {
+      ...rec,
+      nodeId: best.cand.nodeId ?? rec.nodeId,
+      nodeName: best.cand.nodeName ?? rec.nodeName,
+      model: best.cand.model ?? rec.model,
+      score: best.fit,
+      finalScore: best.fit,
+      fitScore: best.fit,
+      speedScore: bestMetrics.speed,
+      tokensPerSec: bestMetrics.tokensPerSec,
+      reason: `Chế độ speed_first: ${best.cand.model} nhanh nhất (${bestMetrics.tokensPerSec} tok/s, điểm tốc độ ${bestMetrics.speed}).`
+    };
+    return result;
+  }
+
+  async recommendRotation(args = {}) {
+    const result = await this._recommendRotationCore(args);
+    return this._rerankRotationResult(result, args);
+  }
+
+  async _recommendRotationCore({ instruction = '', prompt = '', category = '', taskType = '', nodeId = '', mode = '', allowCrossNode = undefined } = {}) {
     const text = String(instruction || prompt || '').trim();
     const catOverride = normalizeTaskCat(category || taskType);
     const nodes = await this.getLinkedNodes();
