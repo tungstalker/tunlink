@@ -299,3 +299,42 @@ test('SelfEvolve v2 targets deep lines (>400) via stack line & symbol grep and r
   assert.equal(calls[0].engine, 'local-ai');
   assert.equal(calls[0].model, 'qwen4:35b-a3b');
 });
+
+test('SelfEvolve v2 does not abort Round 1 when an edit has empty find (recovers in Round 2)', async () => {
+  const { repoRoot, dataDir } = makeTempGitRepo();
+  let patchRound = 0;
+  const fakeSwarm = {
+    async callNodeAi({ prompt }) {
+      if (prompt.includes('"readFiles"')) {
+        return { reply: JSON.stringify({ readFiles: ['src/calc.mjs'], hypothesis: 'Wrong operator' }) };
+      }
+      patchRound += 1;
+      if (patchRound === 1) {
+        return {
+          reply: JSON.stringify({
+            canFix: true,
+            summary: 'Round 1 empty find',
+            edits: [{ path: 'src/calc.mjs', find: '', replace: 'export function add(a,b){return a+b;}' }]
+          })
+        };
+      }
+      return {
+        reply: JSON.stringify({
+          canFix: true,
+          summary: 'Round 2 valid find/replace',
+          edits: [{ path: 'src/calc.mjs', find: 'return a - b;', replace: 'return a + b;' }]
+        })
+      };
+    }
+  };
+  const mgr = new SelfEvolveManager({
+    getConfig: () => ({ nodeId: 'hub' }),
+    swarm: fakeSwarm,
+    dataDir,
+    repoRoot
+  });
+  const issue = mgr.reportIssue({ kind: 'error', severity: 'high', title: 'add broken', fileHint: 'src/calc.mjs' });
+  const res = await mgr.runSelfHealV2(issue.id, { mode: 'review', maxRounds: 3, autoPublish: false });
+  assert.equal(res.ok, true);
+  assert.equal(patchRound, 2);
+});

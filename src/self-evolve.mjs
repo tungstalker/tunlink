@@ -899,11 +899,24 @@ export class SelfEvolveManager {
         fixSummary = plan.summary || fixSummary;
         for (const ed of plan.edits.slice(0, 6)) {
           if (!ed?.path || typeof ed.find !== 'string' || typeof ed.replace !== 'string') continue;
-          const res = toolkit.applyExactEdit(ed.path, ed.find, ed.replace);
-          if (res.ok) {
-            modifiedSet.add(res.path);
-          } else {
-            runRec.steps.push(`⚠️ ${res.reason}`);
+          try {
+            if (!ed.find) {
+              if (/^tests\/.+\.(?:test\.)?mjs$/i.test(String(ed.path).replace(/\\/g, '/').trim()) && ed.replace) {
+                const tRes = toolkit.createRegressionTest(ed.path, ed.replace);
+                if (tRes.ok) modifiedSet.add(tRes.path);
+              } else {
+                runRec.steps.push(`⚠️ Bỏ qua edit thiếu trường find cho ${ed.path}`);
+              }
+              continue;
+            }
+            const res = toolkit.applyExactEdit(ed.path, ed.find, ed.replace);
+            if (res.ok) {
+              modifiedSet.add(res.path);
+            } else {
+              runRec.steps.push(`⚠️ ${res.reason}`);
+            }
+          } catch (edErr) {
+            runRec.steps.push(`⚠️ Bỏ qua edit (${ed.path}): ${edErr.message}`);
           }
         }
         if (plan.regressionTest?.path && plan.regressionTest?.content) {
