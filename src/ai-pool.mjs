@@ -1695,6 +1695,8 @@ export class AiPoolManager {
         grp.assignedNodes.push(assignedNodeId);
       }
 
+      const extractedEmail = String(p.accountEmail || '').trim()
+        || (String(p.name || '').match(/\(([^()\s]+@[^()\s]+)\)/)?.[1] || '');
       return {
         id: p.id,
         name: p.name,
@@ -1702,6 +1704,7 @@ export class AiPoolManager {
         protocol: p.protocol || API_PROVIDER_PRESETS[p.provider]?.protocol || 'openai',
         baseUrl: p.baseUrl,
         model: p.model,
+        accountEmail: extractedEmail,
         hasKey: Boolean(plain),
         keyPreview: maskSecret(plain),
         assignedNodeId,
@@ -1943,8 +1946,14 @@ export class AiPoolManager {
   upsertApiProvider(payload) {
     const providerType = String(payload.provider || 'openai').toLowerCase();
     const preset = API_PROVIDER_PRESETS[providerType] || API_PROVIDER_PRESETS.custom;
-    const id = payload.id || `api-${crypto.randomBytes(4).toString('hex')}`;
-    const existing = this.vault.apiProviders.find((p) => p.id === id);
+    const rawKey = typeof payload.apiKey === 'string' ? payload.apiKey.trim() : '';
+    let existing = payload.id ? this.vault.apiProviders.find((p) => p.id === payload.id) : null;
+    if (!existing && !payload.id && rawKey) {
+      existing = (this.vault.apiProviders || []).find(
+        (p) => p && String(p.provider || '').toLowerCase() === providerType && decryptSecret(p.apiKeyEnc || '') === rawKey
+      ) || null;
+    }
+    const id = existing?.id || payload.id || `api-${crypto.randomBytes(4).toString('hex')}`;
 
     const baseUrl = String(payload.baseUrl || existing?.baseUrl || preset.baseUrl || '').trim().replace(/\/+$/, '');
     const model = String(payload.model || existing?.model || preset.defaultModel || '').trim();
@@ -1953,27 +1962,49 @@ export class AiPoolManager {
     if (!baseUrl) throw new Error('Thiếu Base URL của API.');
     if (!model) throw new Error('Thiếu tên Model cần gọi.');
 
-    const rawKey = typeof payload.apiKey === 'string' ? payload.apiKey.trim() : '';
+    const prevKey = existing?.apiKeyEnc ? decryptSecret(existing.apiKeyEnc) : '';
     const apiKeyEnc = rawKey ? encryptSecret(rawKey) : (existing?.apiKeyEnc || '');
     if (!apiKeyEnc && providerType !== 'custom' && providerType !== 'strata' && providerType !== 'freellmapi') {
       throw new Error('Thiếu API Key.');
+    }
+
+    const accountEmail = payload.accountEmail !== undefined
+      ? String(payload.accountEmail || '').trim()
+      : String(existing?.accountEmail || '').trim();
+
+    const stats = existing?.stats
+      ? { ...existing.stats }
+      : { requests: 0, success: 0, errors: 0, estTokens: 0, lastUsedAt: null, cooldownUntil: null, lastError: null };
+    const shouldClearErr = Boolean(
+      existing && (
+        (rawKey && rawKey !== prevKey) ||
+        (payload.model && payload.model !== existing.model) ||
+        (payload.baseUrl && payload.baseUrl !== existing.baseUrl) ||
+        payload.enabled === true
+      )
+    );
+    if (shouldClearErr) {
+      stats.lastError = null;
+      stats.cooldownUntil = null;
+      try { this.breakers.success(apiProviderKey(id)); } catch {}
     }
 
     const record = {
       id,
       name,
       provider: providerType,
-      protocol: payload.protocol || preset.protocol || 'openai',
+      protocol: payload.protocol || existing?.protocol || preset.protocol || 'openai',
       baseUrl,
       model,
       apiKeyEnc,
+      accountEmail,
       assignedNodeId: payload.assignedNodeId !== undefined ? String(payload.assignedNodeId || '').trim() : String(existing?.assignedNodeId || '').trim(),
       notes: payload.notes !== undefined ? String(payload.notes || '').trim() : String(existing?.notes || '').trim(),
       priority: Math.max(1, Math.min(100, Number(payload.priority ?? existing?.priority ?? 10) || 10)),
       enabled: payload.enabled !== undefined ? Boolean(payload.enabled) : (existing ? existing.enabled : true),
       shareWithMesh: payload.shareWithMesh !== undefined ? Boolean(payload.shareWithMesh) : (existing ? existing.shareWithMesh : true),
       dailyLimit: Math.max(0, Number(payload.dailyLimit ?? existing?.dailyLimit ?? 0) || 0),
-      stats: existing?.stats || { requests: 0, success: 0, errors: 0, estTokens: 0, lastUsedAt: null, cooldownUntil: null, lastError: null }
+      stats
     };
 
     if (existing) {
@@ -1983,6 +2014,23 @@ export class AiPoolManager {
     }
     this.save();
     return this.getPublicState().apiProviders.find((p) => p.id === id);
+  }
+
+  getRevealedApiProviderKey(id) {
+    const cleanId = String(id || '').trim();
+    const p = (this.vault.apiProviders || []).find((x) => x && x.id === cleanId);
+    if (!p) throw new Error('Không tìm thấy API Provider.');
+    const extractedEmail = String(p.accountEmail || '').trim()
+      || (String(p.name || '').match(/\(([^()\s]+@[^()\s]+)\)/)?.[1] || '');
+    return {
+      id: p.id,
+      provider: p.provider,
+      name: p.name,
+      accountEmail: extractedEmail,
+      baseUrl: p.baseUrl,
+      model: p.model,
+      apiKey: decryptSecret(p.apiKeyEnc || '')
+    };
   }
 
   /**
@@ -2842,6 +2890,7 @@ export class AiPoolManager {
       baseUrl: p.baseUrl || '',
       model: p.model || '',
       apiKey: decryptSecret(p.apiKeyEnc || ''),
+      accountEmail: String(p.accountEmail || '').trim(),
       assignedNodeId: p.assignedNodeId || '',
       notes: p.notes || '',
       priority: p.priority ?? 10,
@@ -4558,6 +4607,7 @@ export class AiPoolManager {
     preferredProvider = '',
     workerNodeId = '',
     meshRequest = false,
+    strictProviderId = false,
     temperature = 0.2
   } = {}) {
     const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: String(prompt || '') }];
@@ -4565,19 +4615,26 @@ export class AiPoolManager {
     let lastErr = null;
     const workerTag = workerNodeId ? ` [${workerNodeId}]` : '';
 
-    for (let attempt = 0; attempt < Math.max(1, this.vault.apiProviders.length); attempt++) {
-      const prov = this.selectNextApiProvider({
-        preferredId: attempt === 0 ? providerId : '',
-        preferredProvider,
-        workerNodeId,
-        meshOnly: meshRequest,
-        excludeIds: triedIds
-      });
-      if (!prov) break;
+    const maxAttempts = strictProviderId && providerId ? 1 : Math.max(1, this.vault.apiProviders.length);
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      let prov = null;
+      if (strictProviderId && providerId) {
+        prov = (this.vault.apiProviders || []).find((p) => p && p.id === providerId) || null;
+        if (!prov) throw new Error('Không tìm thấy API Provider để kiểm tra.');
+      } else {
+        prov = this.selectNextApiProvider({
+          preferredId: attempt === 0 ? providerId : '',
+          preferredProvider,
+          workerNodeId,
+          meshOnly: meshRequest,
+          excludeIds: triedIds
+        });
+        if (!prov) break;
+      }
       triedIds.push(prov.id);
 
       const cbKey = apiProviderKey(prov.id);
-      if (!this.breakers.allow(cbKey)) {
+      if (!strictProviderId && !this.breakers.allow(cbKey)) {
         lastErr = new Error(`Nguồn ${prov.name} đang tạm ngắt bởi circuit breaker; chuyển nguồn khác.`);
         continue;
       }
@@ -4610,6 +4667,7 @@ export class AiPoolManager {
           prov.stats.tokensPerSec = Math.round(((estTokens / elapsedMs) * 1000) * 10) / 10;
         }
         prov.stats.lastError = null;
+        prov.stats.cooldownUntil = null;
         this.save();
         this.breakers.success(cbKey);
         this.telemetry.record({ key: `api:${prov.id}`, ok: true, latencyMs: elapsedMs, tokens: estTokens });

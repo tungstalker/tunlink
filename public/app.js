@@ -9625,6 +9625,43 @@ function syncProviderNodeSelect(pool) {
   syncTarget('ap-web-node', `<option value="">🌐 Dùng chung cả cụm</option>`);
 }
 
+const FLM_CHILD_PROVIDER_TYPES = new Set([
+  'gemini', 'google', 'nvidia', 'openrouter', 'cloudflare', 'cohere',
+  'zhipu', 'qwen', 'alibaba', 'onomeo', 'iteracompute', 'fireworks'
+]);
+const FLM_CHILD_META = {
+  gemini: { icon: '✨', label: 'Google AI Studio' },
+  google: { icon: '✨', label: 'Google AI Studio' },
+  nvidia: { icon: '🟢', label: 'NVIDIA NIM' },
+  openrouter: { icon: '🧭', label: 'OpenRouter' },
+  cloudflare: { icon: '☁️', label: 'Cloudflare Workers AI' },
+  cohere: { icon: '🧠', label: 'Cohere' },
+  zhipu: { icon: '⚡', label: 'Z.ai (Zhipu)' },
+  qwen: { icon: '🌏', label: 'Alibaba Model Studio' },
+  alibaba: { icon: '🌏', label: 'Alibaba Model Studio' },
+  onomeo: { icon: '🔮', label: 'onomeo' },
+  iteracompute: { icon: '🚀', label: 'IteraCompute' },
+  fireworks: { icon: '🔥', label: 'Fireworks AI' }
+};
+let flmKhoApiDrawerOpen = false;
+let flmEditingProviderId = '';
+const flmInlineTestState = new Map();
+const flmRevealedKeys = new Map();
+
+function isFlmChildProvider(p) {
+  if (!p || p.provider === 'freellmapi') return false;
+  const pType = String(p.provider || '').toLowerCase();
+  if (FLM_CHILD_PROVIDER_TYPES.has(pType)) return true;
+  return /freellmapi/i.test(String(p.notes || ''));
+}
+
+window.toggleFlmKhoApiDrawer = function (forceOpen = null) {
+  flmKhoApiDrawerOpen = forceOpen !== null ? Boolean(forceOpen) : !flmKhoApiDrawerOpen;
+  if (meshData?.aiPool && typeof renderAiPool === 'function') {
+    renderAiPool(meshData.aiPool);
+  }
+};
+
 function renderProviderGroupsBar(pool) {
   const barEl = document.getElementById('ap-provider-groups-bar');
   if (!barEl) return;
@@ -9659,8 +9696,10 @@ function renderProviderGroupsBar(pool) {
     const label = g.label || AP_PROVIDER_LABELS[g.provider] || g.provider;
     const statusCls = (g.active || 0) > 0 ? 'is-ready' : 'is-warn';
     const cdText = (g.cooldown || 0) > 0 ? `, ${g.cooldown} cooldown` : '';
+    const isFlmChip = g.provider === 'freellmapi';
+    const extraAttr = isFlmChip ? ` onclick="toggleFlmKhoApiDrawer(true); document.getElementById('aipool-providers-list')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });" style="cursor:pointer;"` : '';
     return `
-      <span class="ap-group-chip ${statusCls}" title="${escapeHtml(label)}: ${g.total || 0} token (${g.active || 0} sẵn sàng${cdText})">
+      <span class="ap-group-chip ${statusCls}"${extraAttr} title="${escapeHtml(label)}: ${g.total || 0} token (${g.active || 0} sẵn sàng${cdText})${isFlmChip ? ' • Bấm để mở danh sách Hãng & API Key' : ''}">
         <strong>${escapeHtml(label)}:</strong>
         <span>${g.total || 0} token (${g.active || 0} sẵn sàng${cdText})</span>
       </span>`;
@@ -10028,7 +10067,7 @@ function renderAiPool(force = false) {
   if (provEl && !apDragActive) {
     const list = pool.apiProviders || [];
     if (list.length === 0) {
-      provEl.innerHTML = '<p class="muted small-text">Chưa có External API nào. Thêm API Key ở form trên để cả mạng TunLink dùng chung mà không tốn RAM/GPU.</p>';
+      provEl.innerHTML = '<p class="muted small-text">Chưa có External API nào. Thêm API Key ở form trên hoặc dán Key từ FreeLLMAPI để cả mạng TunLink dùng chung.</p>';
     } else {
       const countsByProvider = {};
       for (const item of list) {
@@ -10036,6 +10075,106 @@ function renderAiPool(force = false) {
         countsByProvider[key] = (countsByProvider[key] || 0) + 1;
       }
       const seenByProvider = {};
+      const hasFreeLlmGateway = list.some((x) => x && x.provider === 'freellmapi');
+      const flmChildren = hasFreeLlmGateway ? list.filter(isFlmChildProvider) : [];
+      const topLevelList = hasFreeLlmGateway ? list.filter((x) => !isFlmChildProvider(x)) : list;
+
+      const renderInlineFeedbackAndEdit = (p) => {
+        const idEsc = escapeHtml(p.id);
+        const tState = flmInlineTestState.get(p.id);
+        const errText = tState?.error || (tState?.ok === true ? '' : (p.stats?.lastError || ''));
+        let feedbackHtml = '';
+        if (tState?.loading) {
+          feedbackHtml = `<div class="ap-flm-child-msg is-busy">⏳ Đang gọi thử <code>${escapeHtml(p.baseUrl)}</code>...</div>`;
+        } else if (tState?.ok === true) {
+          feedbackHtml = `<div class="ap-flm-child-ok">✅ Test OK (${tState.durationMs || 0}ms): ${escapeHtml((tState.reply || 'Hoạt động bình thường').slice(0, 120))}</div>`;
+        } else if (errText) {
+          feedbackHtml = `
+            <div class="ap-flm-child-error">
+              <span>❌ <strong>Lỗi API:</strong> ${escapeHtml(errText)}</span>
+              <button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); toggleEditAiProvider('${idEsc}', true)">✏️ Sửa lỗi / Đổi Key</button>
+            </div>`;
+        }
+
+        let editHtml = '';
+        if (flmEditingProviderId === p.id) {
+          const revealedVal = flmRevealedKeys.get(p.id) || '';
+          editHtml = `
+            <div class="ap-flm-edit-form" onclick="event.stopPropagation()">
+              <div class="ap-flm-edit-grid">
+                <label>
+                  <span>API Key ${revealedVal ? '(đang hiện)' : '(để trống nếu giữ nguyên)'}</span>
+                  <input id="ap-edit-key-${idEsc}" type="text" value="${escapeHtml(revealedVal)}" placeholder="Dán API Key mới..." />
+                </label>
+                <label>
+                  <span>Email tài khoản</span>
+                  <input id="ap-edit-email-${idEsc}" type="email" value="${escapeHtml(p.accountEmail || '')}" placeholder="vd: name@gmail.com" />
+                </label>
+                <label>
+                  <span>Model</span>
+                  <input id="ap-edit-model-${idEsc}" type="text" value="${escapeHtml(p.model || '')}" />
+                </label>
+                <label>
+                  <span>Base URL</span>
+                  <input id="ap-edit-baseurl-${idEsc}" type="text" value="${escapeHtml(p.baseUrl || '')}" />
+                </label>
+              </div>
+              <div class="btn-group mt-6">
+                <button type="button" class="btn btn-xs btn-primary" onclick="saveEditedAiProvider('${idEsc}')">💾 Lưu &amp; Test lại</button>
+                <button type="button" class="btn btn-xs btn-ghost" onclick="toggleEditAiProvider('${idEsc}', false)">Hủy</button>
+              </div>
+            </div>`;
+        }
+        return feedbackHtml + editHtml;
+      };
+
+      const renderFlmChildrenDrawer = () => {
+        if (!flmKhoApiDrawerOpen) return '';
+        if (flmChildren.length === 0) {
+          return `<div class="ap-flm-kho-drawer" onclick="event.stopPropagation()"><p class="muted small-text" style="margin:0;">Chưa có Hãng API con nào thuộc FreeLLMAPI. Hãy bấm vào một hãng ở khung <strong>FreeLLMAPI</strong> bên trên để lấy Key rồi dán lưu.</p></div>`;
+        }
+        const rowsHtml = flmChildren.map((cp) => {
+          const idEsc = escapeHtml(cp.id);
+          const meta = FLM_CHILD_META[String(cp.provider || '').toLowerCase()] || { icon: '🔌', label: AP_PROVIDER_LABELS[cp.provider] || cp.provider };
+          const emailTxt = cp.accountEmail || 'Chưa gắn email';
+          const revealed = flmRevealedKeys.get(cp.id);
+          const keyDisplay = revealed ? revealed : (cp.keyPreview || 'Chưa có');
+          const tState = flmInlineTestState.get(cp.id);
+          const hasErr = Boolean((tState && !tState.loading && tState.ok === false) || (!tState?.ok && (cp.stats?.lastError || cp.inCooldown)));
+          const stPill = !cp.enabled
+            ? '<span class="pill pill-off">⏸ Đang tắt</span>'
+            : (hasErr
+                ? '<span class="pill pill-err">🔴 Lỗi / Hết quota</span>'
+                : '<span class="pill pill-ok">🟢 Sẵn sàng</span>');
+          return `
+            <div class="ap-flm-child-row ${hasErr ? 'has-error' : ''}" data-provider-id="${idEsc}">
+              <div class="ap-flm-child-top">
+                <div style="min-width:0; flex:1 1 auto;">
+                  <div class="ap-flm-child-title-row">
+                    <strong>${escapeHtml(meta.icon)} ${escapeHtml(meta.label)}</strong>
+                    <span class="cli-drag-rank">#${cp.priority ?? 10}</span>
+                    ${stPill}
+                    <span class="pill pill-blue" title="Tài khoản Email sở hữu Key">📧 ${escapeHtml(emailTxt)}</span>
+                  </div>
+                  <div class="proj-path mt-4">
+                    🔑 Key: <code>${escapeHtml(keyDisplay)}</code>
+                    <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); revealAiProviderKey('${idEsc}')" title="Hiện / Ẩn API Key">${revealed ? '🙈 Ẩn' : '👁 Hiện'}</button>
+                    • Model: <code>${escapeHtml(cp.model || '')}</code>
+                  </div>
+                </div>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); testAiProvider('${idEsc}')">🧪 Test</button>
+                  <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleEditAiProvider('${idEsc}')">✏️ Sửa</button>
+                  <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleAiProvider('${idEsc}', ${!cp.enabled})">${cp.enabled ? '⏸' : '▶'}</button>
+                  <button type="button" class="btn btn-danger-xs" onclick="event.stopPropagation(); deleteAiProvider('${idEsc}')">Xoá</button>
+                </div>
+              </div>
+              ${renderInlineFeedbackAndEdit(cp)}
+            </div>`;
+        }).join('');
+        return `<div class="ap-flm-kho-drawer" onclick="event.stopPropagation()">${rowsHtml}</div>`;
+      };
+
       const renderProviderCard = (p, idx) => {
         const provKey = p.provider || 'custom';
         seenByProvider[provKey] = (seenByProvider[provKey] || 0) + 1;
@@ -10058,36 +10197,60 @@ function renderAiPool(force = false) {
           ? `<div class="risk-inline-warn ${p.risk.level === 'medium' ? 'medium' : ''}">⚠️ ${escapeHtml(p.risk.reasons?.[0] || p.risk.title)}</div>`
           : '';
         const svcLabel = p.name || AP_PROVIDER_LABELS[provKey] || provKey;
-        const errChip = (p.stats?.lastError || p.inCooldown)
+        const errChip = (!hasFreeLlmGateway || provKey !== 'freellmapi') && (p.stats?.lastError || p.inCooldown)
           ? `<div style="margin-top:4px;">${renderCompactErrChip(p.stats?.lastError || '', svcLabel, { cooldownMin: cdMins })}</div>`
           : '';
+
+        const isFlmGateway = provKey === 'freellmapi';
+        const flmErrCount = isFlmGateway
+          ? flmChildren.filter((c) => Boolean(c.stats?.lastError || c.inCooldown || flmInlineTestState.get(c.id)?.error)).length
+          : 0;
+        const flmOkCount = isFlmGateway ? (flmChildren.length - flmErrCount) : 0;
+        const flmExpandPill = isFlmGateway
+          ? `<span class="pill ${flmErrCount > 0 ? 'pill-warn' : 'pill-blue'} ap-flm-expand-pill">📂 ${flmChildren.length} Hãng API (${flmOkCount} OK${flmErrCount ? ` • ${flmErrCount} lỗi` : ''}) ${flmKhoApiDrawerOpen ? '▲ Thu gọn' : '▼ Bấm xem Key, Test & Sửa'}</span>`
+          : '';
+        const cardClickAttr = isFlmGateway ? ' onclick="toggleFlmKhoApiDrawer()" style="cursor:pointer;"' : '';
+        const revealedSelf = flmRevealedKeys.get(p.id);
+        const idEsc = escapeHtml(p.id);
+
         return `
-          <div class="file-item ap-item draggable-card" draggable="true" data-drag-kind="apiProviders" data-drag-id="${escapeHtml(p.id)}">
-            <div style="min-width:0;">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <span class="drag-grip" title="Kéo thả để đổi thứ tự ưu tiên">⋮⋮</span>
-                <span class="cli-drag-rank">#${idx + 1}</span>
-                <strong>${escapeHtml(p.name)}</strong>
-                <span class="pill pill-blue">${escapeHtml(p.provider)}</span>
-                ${multiTokenBadge}
-                ${workerScopeBadge}
-                ${stBadge}
-                ${renderRiskBadge(p.risk)}
-                ${p.shareWithMesh ? '<span class="pill pill-idle">🌐 Chia sẻ mạng</span>' : ''}
+          <div class="file-item ap-item draggable-card ${isFlmGateway ? 'ap-flm-gateway-card' : ''}" draggable="true" data-drag-kind="apiProviders" data-drag-id="${idEsc}">
+            <div style="width:100%; min-width:0;">
+              <div class="ap-flm-gateway-head"${cardClickAttr}>
+                <div style="min-width:0;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span class="drag-grip" title="Kéo thả để đổi thứ tự ưu tiên">⋮⋮</span>
+                    <span class="cli-drag-rank">#${idx + 1}</span>
+                    <strong>${escapeHtml(p.name)}</strong>
+                    <span class="pill pill-blue">${escapeHtml(p.provider)}</span>
+                    ${flmExpandPill}
+                    ${multiTokenBadge}
+                    ${workerScopeBadge}
+                    ${stBadge}
+                    ${renderRiskBadge(p.risk)}
+                    ${p.shareWithMesh ? '<span class="pill pill-idle">🌐 Chia sẻ mạng</span>' : ''}
+                  </div>
+                  <div class="proj-path">
+                    Model: <code>${escapeHtml(p.model)}</code> • Key: <code>${escapeHtml(revealedSelf || p.keyPreview || 'Chưa có')}</code>
+                    ${p.accountEmail ? `• Email: <code>${escapeHtml(p.accountEmail)}</code>` : ''}
+                    • ${p.stats?.requests || 0} lượt (~${p.stats?.estTokens || 0} tok)
+                  </div>
+                  ${riskWarn}
+                  ${errChip}
+                </div>
+                <div class="btn-group">
+                  <button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); testAiProvider('${idEsc}')">🧪 Test</button>
+                  <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleEditAiProvider('${idEsc}')">✏️ Sửa</button>
+                  <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleAiProvider('${idEsc}', ${!p.enabled})">${p.enabled ? '⏸ Tạm ngưng' : '▶ Bật lại'}</button>
+                  <button type="button" class="btn btn-danger-xs" onclick="event.stopPropagation(); deleteAiProvider('${idEsc}')">Xoá</button>
+                </div>
               </div>
-              <div class="proj-path">Model: <code>${escapeHtml(p.model)}</code> • Key: <code>${escapeHtml(p.keyPreview || 'Chưa có')}</code> • ${p.stats?.requests || 0} lượt (~${p.stats?.estTokens || 0} tok)</div>
-              ${riskWarn}
-              ${errChip}
-            </div>
-            <div class="btn-group">
-              <button type="button" class="btn btn-xs btn-secondary" onclick="testAiProvider('${escapeHtml(p.id)}')">🧪 Test</button>
-              <button type="button" class="btn btn-xs btn-ghost" onclick="toggleAiProvider('${escapeHtml(p.id)}', ${!p.enabled})">${p.enabled ? '⏸ Tạm ngưng' : '▶ Bật lại'}</button>
-              <button type="button" class="btn btn-danger-xs" onclick="deleteAiProvider('${escapeHtml(p.id)}')">Xoá</button>
+              ${isFlmGateway ? renderInlineFeedbackAndEdit(p) + renderFlmChildrenDrawer() : renderInlineFeedbackAndEdit(p)}
             </div>
           </div>`;
       };
 
-      const indexed = list.map((p, idx) => ({ p, idx }));
+      const indexed = topLevelList.map((p, idx) => ({ p, idx }));
       const healthyItems = indexed.filter(({ p }) => !p.stats?.lastError && !p.inCooldown);
       const erroredItems = indexed.filter(({ p }) => Boolean(p.stats?.lastError || p.inCooldown));
       const summaryBarHtml = erroredItems.length >= 2
@@ -10892,16 +11055,103 @@ document.getElementById('ap-cli-models-grid')?.addEventListener('click', async (
   }
 });
 
-window.testAiProvider = async (id) => {
-  showToast('🧪 Đang gọi thử External API...');
-  const res = await fetch(`/api/ai-pool/providers/${encodeURIComponent(id)}/test`, { method: 'POST' });
-  const data = await res.json();
-  if (data.ok) {
-    showToast(`✅ API OK (${data.durationMs}ms): ${(data.reply || '').slice(0, 80)}`);
-  } else {
-    showToast(`❌ Lỗi API: ${data.error || 'Không kết nối được'}`);
+window.revealAiProviderKey = async (id) => {
+  if (flmRevealedKeys.has(id)) {
+    flmRevealedKeys.delete(id);
+    if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(meshData.aiPool);
+    return;
   }
-  fetchMesh();
+  try {
+    const res = await fetch(`/api/ai-pool/providers/${encodeURIComponent(id)}/reveal`);
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.ok) return showToast(`❌ ${d.error || 'Không đọc được Key'}`);
+    flmRevealedKeys.set(id, d.apiKey || '');
+    if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(meshData.aiPool);
+  } catch (err) {
+    showToast(`❌ Lỗi đọc Key: ${err?.message || err}`);
+  }
+};
+
+window.toggleEditAiProvider = async (id, forceState = null) => {
+  const next = forceState !== null ? (forceState ? id : '') : (flmEditingProviderId === id ? '' : id);
+  flmEditingProviderId = next;
+  if (next && !flmRevealedKeys.has(id)) {
+    try {
+      const res = await fetch(`/api/ai-pool/providers/${encodeURIComponent(id)}/reveal`);
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.ok && d.apiKey) flmRevealedKeys.set(id, d.apiKey);
+    } catch {}
+  }
+  if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(meshData.aiPool);
+};
+
+window.saveEditedAiProvider = async (id) => {
+  const existing = (meshData?.aiPool?.apiProviders || []).find((x) => x.id === id);
+  if (!existing) return;
+  const keyVal = String(document.getElementById(`ap-edit-key-${id}`)?.value || '').trim();
+  const emailVal = String(document.getElementById(`ap-edit-email-${id}`)?.value || '').trim();
+  const modelVal = String(document.getElementById(`ap-edit-model-${id}`)?.value || '').trim();
+  const baseUrlVal = String(document.getElementById(`ap-edit-baseurl-${id}`)?.value || '').trim();
+  const body = {
+    id,
+    provider: existing.provider,
+    model: modelVal || existing.model,
+    baseUrl: baseUrlVal || existing.baseUrl,
+    accountEmail: emailVal,
+    enabled: true
+  };
+  if (keyVal) body.apiKey = keyVal;
+  if (emailVal) {
+    const meta = FLM_CHILD_META[String(existing.provider || '').toLowerCase()];
+    body.name = `${meta?.label || existing.provider} (${emailVal})`;
+  }
+  try {
+    const res = await fetch('/api/ai-pool/providers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || d.error) return showToast(`❌ ${d.error || 'Không lưu được thay đổi'}`);
+    if (keyVal) flmRevealedKeys.set(id, keyVal);
+    flmEditingProviderId = '';
+    if (d.aiPool && meshData) meshData.aiPool = d.aiPool;
+    await window.testAiProvider(id);
+  } catch (err) {
+    showToast(`❌ Lỗi lưu API Provider: ${err?.message || err}`);
+  }
+};
+
+window.testAiProvider = async (id) => {
+  flmInlineTestState.set(id, { loading: true });
+  if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(meshData.aiPool);
+  try {
+    const res = await fetch(`/api/ai-pool/providers/${encodeURIComponent(id)}/test`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (data.ok) {
+      flmInlineTestState.set(id, {
+        loading: false,
+        ok: true,
+        durationMs: data.durationMs || 0,
+        reply: data.reply || 'OK'
+      });
+      showToast(`✅ API OK (${data.durationMs || 0}ms): ${(data.reply || '').slice(0, 80)}`);
+    } else {
+      flmInlineTestState.set(id, {
+        loading: false,
+        ok: false,
+        error: data.error || 'Không kết nối được'
+      });
+      showToast(`❌ Lỗi API: ${data.error || 'Không kết nối được'}`);
+    }
+    if (data.aiPool && meshData) meshData.aiPool = data.aiPool;
+    if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(meshData.aiPool);
+    await fetchMesh();
+    if (typeof loadFreeLlmApiStatus === 'function') loadFreeLlmApiStatus();
+  } catch (err) {
+    flmInlineTestState.set(id, { loading: false, ok: false, error: err?.message || 'Lỗi mạng' });
+    if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(meshData.aiPool);
+  }
 };
 
 window.toggleAiProvider = async (id, enabled) => {
@@ -24392,17 +24642,17 @@ document.getElementById('btn-gpu-fan-sudo-apply')?.addEventListener('click', fun
 
 // ==== FREELMAPI 1-CLICK INSTALLER & PER-PROVIDER AUTO-PROVISIONING ====
 const FLM_DEFAULT_PLAYBOOKS = [
-  { platform: 'google', icon: '✨', label: 'Google AI Studio' },
-  { platform: 'nvidia', icon: '🟢', label: 'NVIDIA NIM' },
-  { platform: 'openrouter', icon: '🧭', label: 'OpenRouter' },
-  { platform: 'cloudflare', icon: '☁️', label: 'Cloudflare Workers AI' },
-  { platform: 'cohere', icon: '🧠', label: 'Cohere' },
-  { platform: 'zhipu', icon: '⚡', label: 'Z.ai (Zhipu)' },
-  { platform: 'alibaba', icon: '🌏', label: 'Alibaba Model Studio' },
-  { platform: 'onomeo', icon: '🔮', label: 'onomeo' },
-  { platform: 'iteracompute', icon: '🚀', label: 'IteraCompute' },
-  { platform: 'fireworks', icon: '🔥', label: 'Fireworks AI' },
-  { platform: 'keyless', icon: '🆓', label: 'Keyless Auto', isKeyless: true, description: 'Bật Kilo Code, OVH, AI Horde (không cần key)' }
+  { platform: 'google', icon: '✨', label: 'Google AI Studio', url: 'https://aistudio.google.com/apikey' },
+  { platform: 'nvidia', icon: '🟢', label: 'NVIDIA NIM', url: 'https://build.nvidia.com/' },
+  { platform: 'openrouter', icon: '🧭', label: 'OpenRouter', url: 'https://openrouter.ai/settings/keys' },
+  { platform: 'cloudflare', icon: '☁️', label: 'Cloudflare Workers AI', url: 'https://dash.cloudflare.com/profile/api-tokens' },
+  { platform: 'cohere', icon: '🧠', label: 'Cohere', url: 'https://dashboard.cohere.com/api-keys' },
+  { platform: 'zhipu', icon: '⚡', label: 'Z.ai (Zhipu)', url: 'https://z.ai/manage-apikey/apikey-list' },
+  { platform: 'alibaba', icon: '🌏', label: 'Alibaba Model Studio', url: 'https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key' },
+  { platform: 'onomeo', icon: '🔮', label: 'onomeo', url: 'https://onomeo.com/' },
+  { platform: 'iteracompute', icon: '🚀', label: 'IteraCompute', url: 'https://iteracompute.com/' },
+  { platform: 'fireworks', icon: '🔥', label: 'Fireworks AI', url: 'https://fireworks.ai/account/api-keys' },
+  { platform: 'keyless', icon: '🆓', label: 'Keyless Auto', url: '', isKeyless: true, description: 'Bật Kilo Code, OVH, AI Horde (không cần key)' }
 ];
 let flmPlaybooks = [...FLM_DEFAULT_PLAYBOOKS];
 let flmLastStatusData = null;
@@ -24654,12 +24904,12 @@ function renderFreeLlmApiProviderButtons(statusData = null) {
 
     const icon = pb.icon || '🔌';
     const tip = isLit
-      ? `✓ Sẵn sàng — Test /v1/chat/completions OK${h.latencyMs ? ` (${h.latencyMs}ms)` : ''} • Ưu tiên #${rank}. Bấm để cập nhật/lấy thêm key, kéo ⋮⋮ trái-phải để đổi thứ tự.`
+      ? `✓ Sẵn sàng — Test /v1/chat/completions OK${h.latencyMs ? ` (${h.latencyMs}ms)` : ''} • Ưu tiên #${rank}. Bấm để mở trang lấy/thay key mới, kéo ⋮⋮ trái-phải để đổi thứ tự.`
       : (hasErr
-          ? `✗ Lỗi / Tối (${h.error}) — Ưu tiên #${rank}. Bấm để sửa/lấy lại key hoặc kéo ⋮⋮ để xếp thứ tự.`
+          ? `✗ Lỗi / Tối (${h.error}) — Bấm vào ⚡ FreeLLMAPI ở Kho API bên dưới để Test hoặc Sửa lỗi. Kéo ⋮⋮ để xếp thứ tự.`
           : (pb.isKeyless
-              ? `🆓 Keyless Auto (Kilo Code, OVH, AI Horde) — Bấm để bật trực tiếp không cần mở Chrome • Ưu tiên #${rank}.`
-              : `Chưa nạp Key — Bấm để mở Chrome trên máy đích, tự login & cài ${pb.label} (${pb.url || ''}). Kéo ⋮⋮ để đổi thứ tự.`));
+              ? `🆓 Keyless Auto (Kilo Code, OVH, AI Horde) — Bấm để bật trực tiếp không cần key • Ưu tiên #${rank}.`
+              : `Chưa nạp Key — Bấm để mở trang ${pb.label} lấy API Key rồi dán vào ô bên dưới. Kéo ⋮⋮ để đổi thứ tự.`));
 
     return `<div role="button" tabindex="0" draggable="true" class="ap-flm-prov-card ${stateClasses}" data-flm-provider="${escapeHtml(pb.platform)}" title="${escapeHtml(tip)}"><span class="ap-flm-card-grip" title="Kéo thả trái ↔ phải để xếp thứ tự ưu tiên">⋮⋮</span><span class="ap-flm-card-rank">#${rank}</span><span class="ap-flm-card-label">${escapeHtml(icon)} ${escapeHtml(pb.label)}</span>${badgeHtml}</div>`;
   }).join('');
@@ -24720,7 +24970,7 @@ function syncFreeLlmApiSelectors(pool) {
 
   if (accSel && document.activeElement !== accSel) {
     const prevAcc = accSel.value;
-    const opts = ['<option value="">— Chọn tài khoản Email cho máy đích —</option>'];
+    const opts = ['<option value="">📧 Email gắn với Key (tùy chọn)</option>'];
     for (const a of accounts) {
       const emailTxt = a.accountEmail || a.label || a.id;
       const ownerTag = a.leasedToNodeName ? ` (${a.leasedToNodeName})` : '';
@@ -24734,30 +24984,6 @@ function syncFreeLlmApiSelectors(pool) {
       accSel.value = prevAcc;
     } else if (!prevAcc && asgn?.accountId && accounts.some((a) => a.id === asgn.accountId)) {
       accSel.value = asgn.accountId;
-    }
-  }
-
-  const pinnedEl = document.getElementById('ap-flm-pinned-gmail');
-  if (pinnedEl) {
-    const chosenAccId = accSel?.value || '';
-    const chosenAcc = chosenAccId ? accounts.find((a) => a.id === chosenAccId) : null;
-
-    if (accounts.length === 0) {
-      pinnedEl.innerHTML = `<span class="pill pill-warn">⚠️ Chưa có Email trong Kho Tài khoản</span> <button type="button" class="btn btn-xs btn-secondary" onclick="window.TunLinkExtApi?.setSubview?.('accounts')">➕ Thêm Email ngay</button>`;
-    } else if (!chosenAcc) {
-      pinnedEl.innerHTML = `<span>🖥️ <strong>${escapeHtml(targetNodeName)}</strong></span> <span class="pill pill-warn">⚠️ Hãy chọn 1 tài khoản Email ở ô bên phải trước khi bấm 1-Click</span>`;
-    } else {
-      const emailTxt = chosenAcc.accountEmail || chosenAcc.label || chosenAcc.id;
-      const cdMins = Math.ceil((chosenAcc.cooldownSecLeft || 0) / 60);
-      const errTxt = chosenAcc.stats?.lastError || (chosenAcc.inCooldown ? `Hết quota (${cdMins}p)` : '');
-      const errInfo = (errTxt || chosenAcc.inCooldown)
-        ? formatCompactAiError(errTxt, emailTxt, { cooldownMin: cdMins })
-        : null;
-      const isSticky = activePool?.workerPolicy?.stickyOneGmailPerMachine !== false;
-      const statusBadge = errInfo && errInfo.short
-        ? `<span class="pill pill-warn" title="${escapeHtml(errInfo.full)}">⚠️ ${escapeHtml(errInfo.short)}</span>`
-        : (isSticky ? `<span class="pill pill-ok">🛡️ Sẽ chạy Chrome trên ${escapeHtml(targetNodeName)}</span>` : `<span class="pill pill-blue">🔄 Sẽ chạy Chrome trên ${escapeHtml(targetNodeName)}</span>`);
-      pinnedEl.innerHTML = `<span>🖥️ <strong>${escapeHtml(targetNodeName)}</strong> • 📧 <strong>${escapeHtml(emailTxt)}</strong></span> ${statusBadge}`;
     }
   }
 }
@@ -24988,52 +25214,42 @@ async function enableFreeLlmApiKeyless() {
   }
 }
 
-async function startFreeLlmApiProvision(providerPlatform = '') {
+function setFreeLlmApiManualFeedback(html, level = 'info') {
+  const box = document.getElementById('ap-flm-manual-feedback');
+  if (!box) return;
+  if (!html) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  box.className = `ap-flm-manual-feedback mt-8 is-${level}`;
+  box.innerHTML = html;
+}
+
+function openFreeLlmApiProviderPage(providerPlatform = '') {
   const cleanProv = String(providerPlatform || '').trim().toLowerCase();
+  if (!cleanProv) return;
   if (cleanProv === 'keyless') {
-    return await enableFreeLlmApiKeyless();
+    return enableFreeLlmApiKeyless();
   }
-  const targetNodeId = getFreeLlmApiTargetNodeId();
-  if (!targetNodeId) return showToast('⚠️ Vui lòng chọn máy đích trước!');
-  const targetNodeName = getFreeLlmApiTargetNodeName(targetNodeId);
-  const accSel = document.getElementById('ap-flm-account');
-  const accountId = accSel?.value || '';
-  const providers = cleanProv ? [cleanProv] : ['google', 'nvidia', 'openrouter'];
-
-  const accounts = meshData?.aiPool?.cliAccounts || [];
-  if (accounts.length === 0) {
-    showToast('⚠️ Chưa có tài khoản Email nào. Hãy thêm Email trong mục "Email, CLI & OTP" trước!');
-    if (window.TunLinkExtApi && typeof window.TunLinkExtApi.setSubview === 'function') {
-      window.TunLinkExtApi.setSubview('accounts');
-    }
-    return;
+  const pb = flmPlaybooks.find((x) => x.platform === cleanProv)
+    || FLM_DEFAULT_PLAYBOOKS.find((x) => x.platform === cleanProv);
+  const pbLabel = pb?.label || cleanProv;
+  const platSel = document.getElementById('ap-flm-manual-platform');
+  if (platSel && Array.from(platSel.options).some((o) => o.value === cleanProv)) {
+    platSel.value = cleanProv;
   }
-  if (!accountId) {
-    showToast(`⚠️ Hãy chọn tài khoản Email cho máy ${targetNodeName} trước khi bấm hãng API!`);
-    accSel?.focus();
-    return;
-  }
-
-  const pbMeta = flmPlaybooks.find((x) => x.platform === providers[0]);
-  const pbLabel = pbMeta?.label || providers[0];
-  try {
-    const res = await fetch('/api/mesh/freellmapi/provision', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        targetNodeId,
-        accountId,
-        providers,
-        autoInstall: true,
-        forceRestart: true
-      })
-    });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok || d.ok === false) return showToast(`❌ ${d.error || `Không khởi chạy được cài ${pbLabel}`}`);
-    showToast(`🚀 Đang mở Chrome trên ${targetNodeName} để tự động login & cài API Key ${pbLabel}...`);
-    await loadFreeLlmApiStatus();
-  } catch (err) {
-    showToast(`❌ Lỗi kết nối khi mở ${pbLabel}: ${err?.message || err}`);
+  const inp = document.getElementById('ap-flm-manual-input');
+  if (inp) inp.focus();
+  if (pb?.url) {
+    window.open(pb.url, '_blank', 'noopener,noreferrer');
+    setFreeLlmApiManualFeedback(
+      `🌐 Đã mở trang lấy API Key <strong>${escapeHtml(pbLabel)}</strong> (<a href="${escapeHtml(pb.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(pb.url)}</a>) — Hãy copy Key rồi dán vào ô ở trên để Lưu &amp; Test!`,
+      'info'
+    );
+    showToast(`🌐 Đã mở trang lấy Key ${pbLabel} — dán Key vào ô bên dưới nhé!`);
+  } else {
+    showToast(`ℹ️ Chọn ${pbLabel} và dán API Key vào ô bên dưới.`);
   }
 }
 
@@ -25047,20 +25263,33 @@ window.sendFreeLlmApiProvisionAction = async function (action, extra = {}) {
       body: JSON.stringify({ targetNodeId, action, ...extra })
     });
     const d = await res.json().catch(() => ({}));
-    if (!res.ok || d.ok === false) return showToast(`❌ ${d.error || 'Thao tác thất bại'}`);
-    if (action === 'harvest-current') {
-      showToast(d.imported > 0 ? `✅ Đã quét tab/Clipboard & lưu ${d.imported} API key mới!` : 'ℹ️ Chưa thấy API key mới trên trang hoặc Clipboard của máy đích.');
-      if (d.imported > 0) await fetchMesh();
-    } else if (action === 'submit-manual') {
-      if (d.openedUrl) {
-        showToast(`🌐 Đã mở link trên Chrome máy ${getFreeLlmApiTargetNodeName(targetNodeId)}: ${d.openedUrl}`);
+    if (!res.ok || d.ok === false) {
+      const errMsg = d.error || 'Thao tác thất bại';
+      if (action === 'submit-manual') setFreeLlmApiManualFeedback(`❌ ${escapeHtml(errMsg)}`, 'error');
+      return showToast(`❌ ${errMsg}`);
+    }
+    if (action === 'submit-manual') {
+      const tr = Array.isArray(d.testResults) && d.testResults[0] ? d.testResults[0] : null;
+      if (tr && !tr.healthy) {
+        flmKhoApiDrawerOpen = true;
+        setFreeLlmApiManualFeedback(
+          `⚠️ Đã lưu Key <strong>${escapeHtml(tr.platform || '')}</strong> nhưng Test lỗi: <code>${escapeHtml(tr.error || 'Không kết nối được')}</code> — Đã mở mục <strong>⚡ FreeLLMAPI</strong> ở Kho API bên dưới để anh kiểm tra/sửa!`,
+          'error'
+        );
+        showToast(`⚠️ Đã lưu Key nhưng Test lỗi: ${tr.error || 'Xem chi tiết dưới Kho API'}`);
       } else {
-        showToast(`✅ Đã nạp ${d.imported || 1} API Key vào Kho API & FreeLLMAPI!`);
-        await fetchMesh();
+        const msTxt = tr?.latencyMs ? ` (${tr.latencyMs}ms)` : '';
+        setFreeLlmApiManualFeedback(
+          `✅ Đã lưu &amp; Test Key <strong>${escapeHtml((d.platforms || []).join(', '))}</strong> OK${msTxt}! (Nút đã chuyển <strong>SÁNG ✓</strong>)`,
+          'ok'
+        );
+        showToast(`✅ Đã lưu & Test Key thành công${msTxt}!`);
       }
+      await fetchMesh();
     }
     await loadFreeLlmApiStatus();
   } catch (err) {
+    if (action === 'submit-manual') setFreeLlmApiManualFeedback(`❌ Lỗi kết nối: ${escapeHtml(err?.message || err)}`, 'error');
     showToast(`❌ Lỗi thao tác FreeLLMAPI: ${err?.message || err}`);
   }
 };
@@ -25068,13 +25297,17 @@ window.sendFreeLlmApiProvisionAction = async function (action, extra = {}) {
 async function submitFreeLlmApiManualInput() {
   const inp = document.getElementById('ap-flm-manual-input');
   const plat = document.getElementById('ap-flm-manual-platform')?.value || '';
+  const accId = document.getElementById('ap-flm-account')?.value || '';
+  const matchedAcc = accId ? (meshData?.aiPool?.cliAccounts || []).find((a) => a.id === accId) : null;
+  const accountEmail = matchedAcc?.accountEmail || '';
   const text = String(inp?.value || '').trim();
   if (!text) {
-    showToast('⚠️ Hãy dán API Key hoặc Link https:// cần mở vào ô trước.');
+    showToast('⚠️ Hãy dán API Key vào ô trước.');
     inp?.focus();
     return;
   }
-  await window.sendFreeLlmApiProvisionAction('submit-manual', { text, platform: plat });
+  setFreeLlmApiManualFeedback('⏳ Đang lưu &amp; Test API Key...', 'info');
+  await window.sendFreeLlmApiProvisionAction('submit-manual', { text, platform: plat, accountEmail });
   if (inp) inp.value = '';
 }
 
@@ -25105,7 +25338,7 @@ document.getElementById('ap-flm-provider-buttons')?.addEventListener('click', (e
   const btn = e.target.closest('[data-flm-provider]');
   if (!btn) return;
   const prov = btn.getAttribute('data-flm-provider') || '';
-  if (prov) startFreeLlmApiProvision(prov);
+  if (prov) openFreeLlmApiProviderPage(prov);
 });
 document.getElementById('ap-flm-provider-buttons')?.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -25113,7 +25346,7 @@ document.getElementById('ap-flm-provider-buttons')?.addEventListener('keydown', 
   if (!btn) return;
   e.preventDefault();
   const prov = btn.getAttribute('data-flm-provider') || '';
-  if (prov) startFreeLlmApiProvision(prov);
+  if (prov) openFreeLlmApiProviderPage(prov);
 });
 document.getElementById('btn-ap-flm-manual-submit')?.addEventListener('click', submitFreeLlmApiManualInput);
 document.getElementById('ap-flm-manual-input')?.addEventListener('keydown', (e) => {
@@ -25121,7 +25354,4 @@ document.getElementById('ap-flm-manual-input')?.addEventListener('keydown', (e) 
     e.preventDefault();
     submitFreeLlmApiManualInput();
   }
-});
-document.getElementById('btn-ap-flm-harvest-clip')?.addEventListener('click', () => {
-  window.sendFreeLlmApiProvisionAction('harvest-current');
 });

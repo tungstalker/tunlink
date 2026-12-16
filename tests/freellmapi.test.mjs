@@ -697,7 +697,7 @@ test('FreeLLMAPI curates 11 VN external providers, verifies live health-check pi
     const html = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
     const styleCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'style.css'), 'utf8');
-    assert.match(html, /Kéo thả từ trái qua phải/);
+    assert.match(html, /Kéo thả.*từ trái qua phải/);
     assert.match(html, /data-flm-provider="keyless"/);
     assert.doesNotMatch(html, /data-flm-provider="groq"/);
     assert.match(appJs, /function bindFreeLlmApiProviderDrag/);
@@ -710,6 +710,110 @@ test('FreeLLMAPI curates 11 VN external providers, verifies live health-check pi
     assert.ok(fetchMeshBody.includes('renderAll()'), 'fetchMesh must invoke renderAll()');
     assert.doesNotMatch(fetchMeshBody, /\bpinned\b/, 'fetchMesh must never reference undeclared variable pinned');
     assert.match(fetchMeshBody, /try\s*\{\s*ensureLocalMachineIdentityProbe\(\);\s*\}\s*catch/);
+  } finally {
+    await new Promise((resolve) => mockSrv.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Kho API FreeLLMAPI drawer: dedup, accountEmail, key reveal, inline strict test & fix error flow', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-flm-kho-drawer-'));
+  let failKey = true;
+
+  const mockSrv = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+      if (failKey) {
+        res.statusCode = 401;
+        return res.end(JSON.stringify({ error: { message: 'User not found or invalid key' } }));
+      }
+      res.statusCode = 200;
+      return res.end(JSON.stringify({ id: 'cmpl-1', choices: [{ message: { content: 'OK TunLink' } }], usage: { total_tokens: 9 } }));
+    }
+    res.statusCode = 404;
+    return res.end(JSON.stringify({ error: 'Not found' }));
+  });
+
+  await new Promise((resolve) => mockSrv.listen(0, '127.0.0.1', resolve));
+  const port = mockSrv.address().port;
+
+  try {
+    const pool = new AiPoolManager({ vaultPath: path.join(tmpDir, 'pool.json') });
+    const mgr = new FreeLlmApiManager({
+      dataDir: tmpDir,
+      installDir: path.join(tmpDir, 'nonexistent'),
+      aiPool: pool
+    });
+
+    const keyV1 = 'sk-or-v1-' + 'ab12'.repeat(12);
+    const saved1 = pool.upsertApiProvider({
+      provider: 'openrouter',
+      name: 'OpenRouter (tungstalkerubuntu2@gmail.com)',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      model: 'google/gemini-2.5-flash:free',
+      apiKey: keyV1,
+      accountEmail: 'tungstalkerubuntu2@gmail.com',
+      notes: 'FreeLLMAPI External Worker'
+    });
+    // Dedup when importing identical key without id
+    const savedDup = pool.upsertApiProvider({
+      provider: 'openrouter',
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      model: 'google/gemini-2.5-flash:free',
+      apiKey: keyV1,
+      accountEmail: 'tungstalkerubuntu2@gmail.com'
+    });
+    assert.equal(savedDup.id, saved1.id, 'Identical provider + apiKey must deduplicate');
+    assert.equal(pool.getPublicState().apiProviders.length, 1);
+    assert.equal(savedDup.accountEmail, 'tungstalkerubuntu2@gmail.com');
+
+    // Reveal returns raw key + accountEmail
+    const revealed = pool.getRevealedApiProviderKey(saved1.id);
+    assert.equal(revealed.apiKey, keyV1);
+    assert.equal(revealed.accountEmail, 'tungstalkerubuntu2@gmail.com');
+
+    // Strict provider test catches error & syncs health error to FreeLLMAPI
+    await assert.rejects(
+      () => pool.callExternalApi({ providerId: saved1.id, strictProviderId: true, prompt: 'test' }),
+      /User not found or invalid key/
+    );
+    const pubErr = pool.getPublicState().apiProviders.find((p) => p.id === saved1.id);
+    assert.match(pubErr.stats.lastError, /User not found or invalid key/);
+    const syncedErr = mgr.syncExternalHealthFromPoolTest('openrouter', { ok: false, error: pubErr.stats.lastError });
+    assert.equal(syncedErr.healthy, false);
+
+    // Fix key & re-test strictly (even though previous failure triggered cooldown)
+    failKey = false;
+    const keyV2 = 'sk-or-v1-' + 'cd34'.repeat(12);
+    const fixed = pool.upsertApiProvider({
+      id: saved1.id,
+      provider: 'openrouter',
+      apiKey: keyV2,
+      accountEmail: 'tungstalkerubuntu2@gmail.com',
+      enabled: true
+    });
+    assert.equal(fixed.stats.lastError, null);
+    assert.equal(fixed.inCooldown, false);
+
+    const testOut = await pool.callExternalApi({ providerId: saved1.id, strictProviderId: true, prompt: 'test' });
+    assert.equal(testOut.ok, true);
+    assert.equal(testOut.reply, 'OK TunLink');
+    const syncedOk = mgr.syncExternalHealthFromPoolTest('openrouter', { ok: true, durationMs: testOut.durationMs });
+    assert.equal(syncedOk.healthy, true);
+
+    // Verify manual-open UI and Kho API drawer controls exist cleanly
+    const serverMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+    const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+    const html = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+    assert.match(serverMjs, /pathname\.endsWith\('\/reveal'\)/);
+    assert.match(serverMjs, /strictProviderId:\s*true/);
+    assert.match(appJs, /function openFreeLlmApiProviderPage/);
+    assert.match(appJs, /toggleFlmKhoApiDrawer/);
+    assert.match(appJs, /revealAiProviderKey/);
+    assert.match(appJs, /saveEditedAiProvider/);
+    assert.match(appJs, /ap-flm-child-error/);
+    assert.match(html, /id="ap-flm-manual-feedback"/);
+    assert.doesNotMatch(html, /id="btn-ap-flm-harvest-clip"/);
   } finally {
     await new Promise((resolve) => mockSrv.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });

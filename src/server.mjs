@@ -320,7 +320,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.29';
+let APP_VERSION = '5.24.30';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -9859,6 +9859,14 @@ async function handleRequest(req, res) {
           return sendJson(res, 400, { ok: false, error: err.message });
         }
       }
+      if (req.method === 'GET' && pathname.startsWith('/api/ai-pool/providers/') && pathname.endsWith('/reveal')) {
+        const id = decodeURIComponent(pathname.slice('/api/ai-pool/providers/'.length, -'/reveal'.length));
+        try {
+          return sendJson(res, 200, { ok: true, ...aiPool.getRevealedApiProviderKey(id) });
+        } catch (err) {
+          return sendJson(res, 404, { ok: false, error: err?.message || 'Không tìm thấy API Provider.' });
+        }
+      }
       if (req.method === 'DELETE' && pathname.startsWith('/api/ai-pool/providers/')) {
         const id = decodeURIComponent(pathname.slice('/api/ai-pool/providers/'.length));
         aiPool.deleteApiProvider(id);
@@ -9866,13 +9874,27 @@ async function handleRequest(req, res) {
       }
       if (req.method === 'POST' && pathname.startsWith('/api/ai-pool/providers/') && pathname.endsWith('/test')) {
         const id = decodeURIComponent(pathname.slice('/api/ai-pool/providers/'.length, -'/test'.length));
+        const provMeta = aiPool.getPublicState().apiProviders.find((x) => x.id === id) || null;
         try {
           const out = await aiPool.callExternalApi({
             providerId: id,
+            strictProviderId: true,
             prompt: 'Trả lời đúng 1 dòng ngắn: OK TunLink API hoạt động!'
           });
+          if (provMeta?.provider) {
+            freeLlmApi.syncExternalHealthFromPoolTest(provMeta.provider, {
+              ok: true,
+              durationMs: out.durationMs || 0
+            });
+          }
           return sendJson(res, 200, { ok: true, ...out, aiPool: aiPool.getPublicState() });
         } catch (err) {
+          if (provMeta?.provider) {
+            freeLlmApi.syncExternalHealthFromPoolTest(provMeta.provider, {
+              ok: false,
+              error: err.message
+            });
+          }
           return sendJson(res, 502, { ok: false, error: err.message, aiPool: aiPool.getPublicState() });
         }
       }

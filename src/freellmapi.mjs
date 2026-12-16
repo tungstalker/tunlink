@@ -1232,7 +1232,7 @@ export class FreeLlmApiManager {
     });
   }
 
-  async handleProvisionAction({ action = 'resume', text = '', platform = '' } = {}) {
+  async handleProvisionAction({ action = 'resume', text = '', platform = '', accountEmail = '' } = {}) {
     const act = String(action || '').toLowerCase().trim();
 
     if (act === 'submit-manual') {
@@ -1267,8 +1267,10 @@ export class FreeLlmApiManager {
       }
       let imported = 0;
       const platforms = [];
+      const testResults = [];
       for (const item of found) {
-        await this._importDiscoveredKey(token, item.platform, item.key);
+        const pingOut = await this._importDiscoveredKey(token, item.platform, item.key, { accountEmail });
+        if (pingOut) testResults.push(pingOut);
         imported += 1;
         if (!platforms.includes(item.platform)) platforms.push(item.platform);
         if (this.provisionJob) {
@@ -1292,7 +1294,15 @@ export class FreeLlmApiManager {
           res('resume');
         }
       }
-      return { ok: true, imported, platforms, provisionJob: this.provisionJob, status: await this.getStatus() };
+      return {
+        ok: true,
+        imported,
+        platforms,
+        testResults,
+        health: this.vault.providerHealth || {},
+        provisionJob: this.provisionJob,
+        status: await this.getStatus()
+      };
     }
 
     if (act === 'harvest-current') {
@@ -1401,9 +1411,28 @@ export class FreeLlmApiManager {
     return found;
   }
 
-  async _importDiscoveredKey(token, platform, key) {
+  syncExternalHealthFromPoolTest(providerType, { ok = false, error = '', durationMs = 0 } = {}) {
+    const slug = mapAiPoolProviderToFreeLlmApi(providerType);
+    if (!slug) return null;
+    this.vault.providerHealth = this.vault.providerHealth && typeof this.vault.providerHealth === 'object'
+      ? { ...this.vault.providerHealth }
+      : {};
+    const entry = {
+      configured: true,
+      healthy: Boolean(ok),
+      error: ok ? '' : String(error || 'Test ping lỗi').slice(0, 220),
+      latencyMs: Number(durationMs) || 0,
+      checkedAt: new Date().toISOString()
+    };
+    this.vault.providerHealth[slug] = entry;
+    this._saveVault();
+    return { platform: slug, ...entry };
+  }
+
+  async _importDiscoveredKey(token, platform, key, { accountEmail = '' } = {}) {
     const pb = getPlaybook(platform);
-    const label = `${pb?.label || platform} (${this.provisionJob?.email || 'Email'})`;
+    const cleanEmail = String(accountEmail || this.provisionJob?.email || '').trim();
+    const label = cleanEmail ? `${pb?.label || platform} (${cleanEmail})` : `${pb?.label || platform}`;
     if (token) {
       await this.pushKeyToFreeLlmApi(token, { platform, key, label });
     }
@@ -1416,10 +1445,11 @@ export class FreeLlmApiManager {
         baseUrl: pb.baseUrl,
         model: pb.defaultModel,
         apiKey: key,
+        accountEmail: cleanEmail,
         shareWithMesh: true,
         priority,
         enabled: true,
-        notes: 'Tự động điền từ FreeLLMAPI External Worker'
+        notes: 'FreeLLMAPI External Worker'
       });
       try { this.onProvidersUpdated?.(); } catch {}
     }
