@@ -56,77 +56,118 @@ export function resolveSelfEvolveAiTarget(cfg = {}) {
   return { targetNodeId, engine, model };
 }
 
-export function extractContextWindows(toolkit, relPath, issue = {}, locJson = null, maxTotalLines = 280) {
+export function extractContextWindows(toolkit, relPath, issue = {}, locJson = null, maxTotalLines = 360) {
   const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
   const baseName = path.posix.basename(cleanRel);
   const textBlob = [issue?.title, issue?.detail, issue?.stack].filter(Boolean).join('\n');
-  const candidateLines = [];
+  const prioritized = []; // { start, end, score }
 
-  if (baseName) {
-    const lineRe = new RegExp(`(?:^|[\\\\/\\s(:])${escapeRegExpStr(baseName)}(?:\\?[^:\\s)]*)?:(\\d{1,6})(?::\\d+)?`, 'gi');
-    let m;
-    while ((m = lineRe.exec(textBlob)) !== null) {
-      const ln = Number(m[1]);
-      if (Number.isFinite(ln) && ln >= 1) candidateLines.push(ln);
-      if (candidateLines.length >= 6) break;
-    }
-  }
+  const addWindow = (ln, before, after, score) => {
+    if (!Number.isFinite(ln) || ln < 1) return;
+    prioritized.push({ start: Math.max(1, ln - before), end: ln + after, score });
+  };
 
-  const explicitRanges = [];
+  // 1) Explicit ranges returned by locate step (highest priority)
   if (Array.isArray(locJson?.readRanges)) {
     for (const r of locJson.readRanges) {
       if (!r?.path) continue;
       const rClean = String(r.path).replace(/\\/g, '/').replace(/^\.\//, '');
       if (rClean === cleanRel || path.posix.basename(rClean) === baseName) {
         const s = Math.max(1, Number(r.startLine) || 1);
-        const e = Math.max(s, Number(r.endLine) || s + 120);
-        explicitRanges.push([s, e]);
+        const e = Math.max(s, Number(r.endLine) || s + 90);
+        prioritized.push({ start: s, end: e, score: 100 });
       }
     }
   }
 
-  const searchTerms = new Set();
+  // 2) Primary error symbols (quoted identifiers, "<x> is not defined", /api/..., locate searchTerms)
+  const primaryTerms = new Set();
   if (Array.isArray(locJson?.searchTerms)) {
     for (const t of locJson.searchTerms) {
       const s = String(t || '').trim();
-      if (s.length >= 3) searchTerms.add(s);
+      if (s.length >= 3) primaryTerms.add(s);
     }
   }
   for (const m of textBlob.matchAll(/['"`]([A-Za-z_$][A-Za-z0-9_$-]{2,60})['"`]/g)) {
-    searchTerms.add(m[1]);
+    primaryTerms.add(m[1]);
   }
   for (const m of textBlob.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]{2,50})\s+is not defined\b/g)) {
-    searchTerms.add(m[1]);
+    primaryTerms.add(m[1]);
   }
   for (const m of textBlob.matchAll(/(\/api\/[A-Za-z0-9_./-]{2,80})/g)) {
-    searchTerms.add(m[1]);
+    primaryTerms.add(m[1]);
   }
-  for (const m of textBlob.matchAll(/\bat\s+([A-Za-z_$][A-Za-z0-9_$.]{2,60})\s*\(/g)) {
-    const fn = m[1].split('.').pop();
-    if (fn && fn.length >= 3) searchTerms.add(fn);
-  }
-
-  for (const term of [...searchTerms].slice(0, 6)) {
+  for (const term of [...primaryTerms].slice(0, 5)) {
     try {
-      const hits = toolkit.grepSearch(term, { dir: cleanRel, maxMatches: 3 });
-      for (const h of hits) {
-        if (Number.isFinite(h.line) && h.line >= 1) candidateLines.push(h.line);
-      }
+      const hits = toolkit.grepSearch(term, { dir: cleanRel, maxMatches: 4 });
+      hits.forEach((h, idx) => addWindow(h.line, 25, 35, 95 - idx * 3));
     } catch {}
   }
 
-  const rawRanges = [...explicitRanges];
-  for (const ln of candidateLines) {
-    rawRanges.push([Math.max(1, ln - 55), ln + 75]);
+  // 3) Explicit line numbers from stack trace / detail mentioning this file (top frame first)
+  if (baseName) {
+    const lineRe = new RegExp(`(?:^|[\\\\/\\s(:])${escapeRegExpStr(baseName)}(?:\\?[^:\\s)]*)?:(\\d{1,6})(?::\\d+)?`, 'gi');
+    let m;
+    let frameIdx = 0;
+    while ((m = lineRe.exec(textBlob)) !== null) {
+      const ln = Number(m[1]);
+      if (Number.isFinite(ln) && ln >= 1) {
+        addWindow(ln, 30, 45, 85 - frameIdx * 5);
+        frameIdx += 1;
+      }
+      if (frameIdx >= 5) break;
+    }
   }
 
-  if (rawRanges.length === 0) {
+  // 4) Secondary stack function names
+  const secondaryTerms = new Set();
+  for (const m of textBlob.matchAll(/\bat\s+([A-Za-z_$][A-Za-z0-9_$.]{2,60})\s*\(/g)) {
+    const fn = m[1].split('.').pop();
+    if (fn && fn.length >= 3 && !primaryTerms.has(fn)) secondaryTerms.add(fn);
+  }
+  for (const term of [...secondaryTerms].slice(0, 3)) {
+    try {
+      const hits = toolkit.grepSearch(term, { dir: cleanRel, maxMatches: 2 });
+      hits.forEach((h) => addWindow(h.line, 20, 30, 55));
+    } catch {}
+  }
+
+  if (prioritized.length === 0) {
     return toolkit.readLines(cleanRel, 1, 220);
   }
 
-  rawRanges.sort((a, b) => a[0] - b[0]);
+  // Select ranges in descending priority order within maxTotalLines budget
+  prioritized.sort((a, b) => b.score - a.score || a.start - b.start);
+  const selected = [];
+  let budgetLeft = maxTotalLines;
+
+  for (const win of prioritized) {
+    if (budgetLeft <= 0) break;
+    let s = win.start;
+    let e = win.end;
+    // Skip or trim if completely covered by existing selected intervals
+    const overlaps = selected.filter((x) => !(e < x[0] || s > x[1]));
+    let estNew = e - s + 1;
+    if (overlaps.length > 0) {
+      let covered = 0;
+      for (const ov of overlaps) {
+        covered += Math.max(0, Math.min(e, ov[1]) - Math.max(s, ov[0]) + 1);
+      }
+      estNew = Math.max(0, estNew - covered);
+      if (estNew === 0) continue;
+    }
+    if (estNew > budgetLeft) {
+      e = Math.max(s, s + budgetLeft - 1);
+      estNew = e - s + 1;
+    }
+    selected.push([s, e]);
+    budgetLeft -= estNew;
+  }
+
+  // Sort selected ranges top-to-bottom and merge overlapping/adjacent windows
+  selected.sort((a, b) => a[0] - b[0]);
   const merged = [];
-  for (const [s, e] of rawRanges) {
+  for (const [s, e] of selected) {
     const last = merged[merged.length - 1];
     if (last && s <= last[1] + 6) {
       last[1] = Math.max(last[1], e);
@@ -136,22 +177,17 @@ export function extractContextWindows(toolkit, relPath, issue = {}, locJson = nu
   }
 
   const parts = [];
-  let usedLines = 0;
   let totalLines = 0;
   let firstStart = 1;
   let lastEnd = 1;
   let outPath = cleanRel;
 
   for (const [s, e] of merged) {
-    const remaining = maxTotalLines - usedLines;
-    if (remaining <= 0) break;
-    const cappedEnd = Math.min(e, s + remaining - 1);
-    const slice = toolkit.readLines(cleanRel, s, cappedEnd);
+    const slice = toolkit.readLines(cleanRel, s, e);
     outPath = slice.path;
     totalLines = slice.totalLines;
     if (parts.length === 0) firstStart = slice.startLine;
     lastEnd = slice.endLine;
-    usedLines += Math.max(1, slice.endLine - slice.startLine + 1);
     parts.push(slice.content);
   }
 

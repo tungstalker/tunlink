@@ -267,6 +267,20 @@ test('SelfEvolve v2 targets deep lines (>400) via stack line & symbol grep and r
   const win = extractContextWindows(tk, 'src/big.mjs', issue);
   assert.ok(win.content.includes('deepMissingVar'));
 
+  // Even when an earlier stack frame (line 15) appears alongside a deep error symbol (line 423),
+  // priority windowing must retain the deep symbol & declaration/usage lines within a tight budget.
+  const tightWin = extractContextWindows(
+    tk,
+    'src/big.mjs',
+    {
+      title: "Cannot access 'deepMissingVar' before initialization",
+      stack: 'ReferenceError\n    at brokenDeepFn (src/big.mjs:423:3)\n    at earlyCaller (src/big.mjs:15:1)'
+    },
+    null,
+    140
+  );
+  assert.ok(tightWin.content.includes('deepMissingVar'), 'deep error symbol should not be starved by early stack line');
+
   const res = await mgr.runSelfHealV2(issue.id, { mode: 'review', autoPublish: false });
   assert.equal(res.ok, true);
   assert.equal(seenDeepContext, true);
