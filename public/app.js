@@ -9704,6 +9704,9 @@ const AP_PROVIDER_PORTAL_URLS = {
 };
 let flmKhoApiDrawerOpen = true;
 let flmEditingProviderId = '';
+let apFilterMachine = '';
+let apFilterEmail = '';
+let apFilterModel = '';
 const flmInlineTestState = new Map();
 const flmRevealedKeys = new Map();
 
@@ -10131,8 +10134,96 @@ function renderAiPool(force = false) {
 
   // Render External API Providers list (Draggable to reorder priority!)
   const provEl = document.getElementById('aipool-providers-list');
+  const filterBarEl = document.getElementById('ap-providers-filter-bar');
   if (provEl && !apDragActive && (force || (!provEl.contains(document.activeElement) && !flmEditingProviderId))) {
     const list = pool.apiProviders || [];
+    const resolveProviderSourceMachine = (p) => {
+      if (!p) return '';
+      if (p.addedByNodeName) return p.addedByNodeName;
+      if (p.addedByNodeId) return nodeNameById.get(p.addedByNodeId) || p.addedByNodeId;
+      if (p.assignedNodeId) return nodeNameById.get(p.assignedNodeId) || p.assignedNodeName || p.assignedNodeId;
+      if (p.provider === 'freellmapi') {
+        const m = String(p.name || '').match(/^FreeLLMAPI\s*\(([^)]+)\)/i);
+        if (m?.[1]) return m[1].trim();
+      }
+      return meshData?.selfNodeName || 'Swarm';
+    };
+
+    const resolveProviderPortalUrl = (p) => {
+      if (!p) return '';
+      const pType = String(p.provider || '').toLowerCase();
+      if (p.portalUrl) return String(p.portalUrl).trim();
+      if (pType === 'freellmapi' && p.baseUrl) {
+        return String(p.baseUrl).replace(/\/v1\/?$/i, '');
+      }
+      return FLM_CHILD_META[pType]?.portalUrl || AP_PROVIDER_PORTAL_URLS[pType] || '';
+    };
+
+    const syncSelectOptions = (sel, defaultLabel, entries, currentVal) => {
+      if (!sel || document.activeElement === sel) return currentVal;
+      const html = `<option value="">${escapeHtml(defaultLabel)}</option>`
+        + entries.map(([v, label]) => `<option value="${escapeHtml(v)}">${escapeHtml(label)}</option>`).join('');
+      if (sel.getAttribute('data-opt-sig') !== html) {
+        sel.innerHTML = html;
+        sel.setAttribute('data-opt-sig', html);
+      }
+      const valid = !currentVal || entries.some(([v]) => v === currentVal);
+      const nextVal = valid ? currentVal : '';
+      if (sel.value !== nextVal) sel.value = nextVal;
+      return nextVal;
+    };
+
+    if (filterBarEl) {
+      filterBarEl.classList.toggle('hidden', list.length === 0);
+      if (list.length > 0) {
+        const machineSet = new Set();
+        const emailSet = new Set();
+        const modelSet = new Set();
+        let hasNoEmail = false;
+        for (const item of list) {
+          const m = resolveProviderSourceMachine(item);
+          if (m) machineSet.add(m);
+          if (item.accountEmail) emailSet.add(String(item.accountEmail).trim());
+          else hasNoEmail = true;
+          if (item.model) modelSet.add(String(item.model).trim());
+        }
+        const machineEntries = [...machineSet].sort().map((m) => [m, `🖥️ ${m}`]);
+        const emailEntries = [
+          ...[...emailSet].sort().map((em) => [em, `📧 ${em}`]),
+          ...(hasNoEmail ? [['__none__', '📧 Chưa gắn Email']] : [])
+        ];
+        const modelEntries = [...modelSet].sort().map((mo) => [mo, `🤖 ${mo}`]);
+
+        apFilterMachine = syncSelectOptions(document.getElementById('ap-filter-machine'), '🖥️ Tất cả máy', machineEntries, apFilterMachine);
+        apFilterEmail = syncSelectOptions(document.getElementById('ap-filter-email'), '📧 Tất cả Email', emailEntries, apFilterEmail);
+        apFilterModel = syncSelectOptions(document.getElementById('ap-filter-model'), '🤖 Tất cả Model', modelEntries, apFilterModel);
+      }
+    }
+
+    const hasActiveFilter = Boolean(apFilterMachine || apFilterEmail || apFilterModel);
+    const matchesApiFilter = (p) => {
+      if (!p) return false;
+      if (apFilterMachine && resolveProviderSourceMachine(p) !== apFilterMachine) return false;
+      if (apFilterEmail) {
+        if (apFilterEmail === '__none__') {
+          if (p.accountEmail) return false;
+        } else if (String(p.accountEmail || '').trim() !== apFilterEmail) {
+          return false;
+        }
+      }
+      if (apFilterModel && String(p.model || '').trim() !== apFilterModel) return false;
+      return true;
+    };
+    const filteredList = hasActiveFilter ? list.filter(matchesApiFilter) : list;
+
+    const filterCountEl = document.getElementById('ap-filter-count');
+    if (filterCountEl) {
+      filterCountEl.textContent = hasActiveFilter ? `Hiện ${filteredList.length}/${list.length} API` : `${list.length} API`;
+      filterCountEl.className = `pill ${hasActiveFilter ? 'pill-blue' : 'pill-idle'}`;
+    }
+    const resetBtnEl = document.getElementById('btn-ap-filter-reset');
+    if (resetBtnEl) resetBtnEl.classList.toggle('hidden', !hasActiveFilter);
+
     if (list.length === 0) {
       provEl.innerHTML = '<p class="muted small-text">Chưa có External API nào. Thêm API Key ở form trên hoặc dán Key từ FreeLLMAPI để cả mạng TunLink dùng chung.</p>';
     } else {
@@ -10146,28 +10237,6 @@ function renderAiPool(force = false) {
       const flmChildren = hasFreeLlmGateway ? list.filter(isFlmChildProvider) : [];
       const topLevelList = hasFreeLlmGateway ? list.filter((x) => !isFlmChildProvider(x)) : list;
       const firstFlmGatewayId = topLevelList.find((x) => x && x.provider === 'freellmapi')?.id || '';
-
-      const resolveProviderSourceMachine = (p) => {
-        if (!p) return '';
-        if (p.addedByNodeName) return p.addedByNodeName;
-        if (p.addedByNodeId) return nodeNameById.get(p.addedByNodeId) || p.addedByNodeId;
-        if (p.assignedNodeId) return nodeNameById.get(p.assignedNodeId) || p.assignedNodeName || p.assignedNodeId;
-        if (p.provider === 'freellmapi') {
-          const m = String(p.name || '').match(/^FreeLLMAPI\s*\(([^)]+)\)/i);
-          if (m?.[1]) return m[1].trim();
-        }
-        return meshData?.selfNodeName || 'Swarm';
-      };
-
-      const resolveProviderPortalUrl = (p) => {
-        if (!p) return '';
-        const pType = String(p.provider || '').toLowerCase();
-        if (p.portalUrl) return String(p.portalUrl).trim();
-        if (pType === 'freellmapi' && p.baseUrl) {
-          return String(p.baseUrl).replace(/\/v1\/?$/i, '');
-        }
-        return FLM_CHILD_META[pType]?.portalUrl || AP_PROVIDER_PORTAL_URLS[pType] || '';
-      };
 
       const renderInlineFeedbackAndEdit = (p) => {
         const idEsc = escapeHtml(p.id);
@@ -10218,58 +10287,57 @@ function renderAiPool(force = false) {
         return feedbackHtml + editHtml;
       };
 
+      const renderCompactApiRow = (cp) => {
+        const idEsc = escapeHtml(cp.id);
+        const pType = String(cp.provider || '').toLowerCase();
+        const meta = FLM_CHILD_META[pType] || { icon: '🔌', label: cp.name || AP_PROVIDER_LABELS[cp.provider] || cp.provider };
+        const titleLabel = FLM_CHILD_META[pType] ? `${meta.icon} ${meta.label}` : (cp.name || meta.label);
+        const emailTxt = cp.accountEmail || 'Chưa gắn email';
+        const sourceMachine = resolveProviderSourceMachine(cp);
+        const portalUrl = resolveProviderPortalUrl(cp);
+        const portalBtnHtml = portalUrl
+          ? `<a href="${escapeHtml(portalUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-ghost" onclick="event.stopPropagation()" title="Mở trang cấp / quản lý API Key của hãng (Trang cấp API)">🔗 Trang cấp API ↗</a>`
+          : '';
+        const revealed = flmRevealedKeys.get(cp.id);
+        const keyDisplay = revealed ? revealed : (cp.keyPreview || 'Chưa có');
+        const tState = flmInlineTestState.get(cp.id);
+        const hasErr = Boolean((tState && !tState.loading && tState.ok === false) || (!tState?.ok && (cp.stats?.lastError || cp.inCooldown)));
+        const stPill = !cp.enabled
+          ? '<span class="pill pill-off" title="Đang tắt">⏸</span>'
+          : (hasErr
+              ? '<span class="pill pill-err" title="Lỗi / Hết quota">🔴 Lỗi</span>'
+              : '<span class="pill pill-ok" title="Sẵn sàng">🟢</span>');
+        return `
+          <div class="ap-flm-child-row ${hasErr ? 'has-error' : ''}" data-provider-id="${idEsc}">
+            <div class="ap-flm-child-top">
+              <div style="min-width:0; flex:1 1 auto;">
+                <div class="ap-flm-child-title-row">
+                  ${stPill}
+                  <strong>${escapeHtml(titleLabel)}</strong>
+                  <span class="pill pill-idle ap-pill-trunc" title="Máy thêm API: ${escapeHtml(sourceMachine)}">🖥️ ${escapeHtml(sourceMachine)}</span>
+                  <span class="pill pill-blue ap-pill-trunc" title="Email sở hữu Key: ${escapeHtml(emailTxt)}">📧 ${escapeHtml(emailTxt)}</span>
+                  <code class="ap-pill-trunc" title="Model mặc định: ${escapeHtml(cp.model || '')}">${escapeHtml(cp.model || '')}</code>
+                  <span><code>${escapeHtml(keyDisplay)}</code> <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); revealAiProviderKey('${idEsc}')" title="Hiện / Ẩn API Key">${revealed ? '🙈' : '👁'}</button></span>
+                </div>
+              </div>
+              <div class="btn-group">
+                ${portalBtnHtml}
+                <button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); testAiProvider('${idEsc}')" title="Test gọi API">🧪 Test</button>
+                <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleEditAiProvider('${idEsc}')" title="Sửa Key / Email / Model">✏️ Sửa</button>
+                <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleAiProvider('${idEsc}', ${!cp.enabled})" title="${cp.enabled ? 'Tạm ngưng' : 'Bật lại'}">${cp.enabled ? '⏸' : '▶'}</button>
+                <button type="button" class="btn btn-danger-xs" onclick="event.stopPropagation(); deleteAiProvider('${idEsc}')" title="Xoá API">Xoá</button>
+              </div>
+            </div>
+            ${renderInlineFeedbackAndEdit(cp)}
+          </div>`;
+      };
+
       const renderFlmChildrenDrawer = () => {
         if (!flmKhoApiDrawerOpen) return '';
         if (flmChildren.length === 0) {
           return `<div class="ap-flm-kho-drawer" onclick="event.stopPropagation()"><p class="muted small-text" style="margin:0;">Chưa có Hãng API con nào thuộc FreeLLMAPI. Hãy bấm vào một hãng ở khung <strong>FreeLLMAPI</strong> bên trên để lấy Key rồi dán lưu.</p></div>`;
         }
-        const rowsHtml = flmChildren.map((cp) => {
-          const idEsc = escapeHtml(cp.id);
-          const meta = FLM_CHILD_META[String(cp.provider || '').toLowerCase()] || { icon: '🔌', label: AP_PROVIDER_LABELS[cp.provider] || cp.provider };
-          const emailTxt = cp.accountEmail || 'Chưa gắn email';
-          const sourceMachine = resolveProviderSourceMachine(cp);
-          const portalUrl = resolveProviderPortalUrl(cp);
-          const portalBtnHtml = portalUrl
-            ? `<a href="${escapeHtml(portalUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-ghost" onclick="event.stopPropagation()" title="Mở trang cấp / quản lý API Key của hãng">🔗 Trang cấp API ↗</a>`
-            : '';
-          const revealed = flmRevealedKeys.get(cp.id);
-          const keyDisplay = revealed ? revealed : (cp.keyPreview || 'Chưa có');
-          const tState = flmInlineTestState.get(cp.id);
-          const hasErr = Boolean((tState && !tState.loading && tState.ok === false) || (!tState?.ok && (cp.stats?.lastError || cp.inCooldown)));
-          const stPill = !cp.enabled
-            ? '<span class="pill pill-off">⏸ Đang tắt</span>'
-            : (hasErr
-                ? '<span class="pill pill-err">🔴 Lỗi / Hết quota</span>'
-                : '<span class="pill pill-ok">🟢 Sẵn sàng</span>');
-          return `
-            <div class="ap-flm-child-row ${hasErr ? 'has-error' : ''}" data-provider-id="${idEsc}">
-              <div class="ap-flm-child-top">
-                <div style="min-width:0; flex:1 1 auto;">
-                  <div class="ap-flm-child-title-row">
-                    <strong>${escapeHtml(meta.icon)} ${escapeHtml(meta.label)}</strong>
-                    <span class="cli-drag-rank">#${cp.priority ?? 10}</span>
-                    ${stPill}
-                    <span class="pill pill-idle" title="Máy trong Swarm đã thêm API Key này">🖥️ ${escapeHtml(sourceMachine)}</span>
-                    <span class="pill pill-blue" title="Tài khoản Email sở hữu Key">📧 ${escapeHtml(emailTxt)}</span>
-                  </div>
-                  <div class="proj-path mt-4">
-                    🔑 Key: <code>${escapeHtml(keyDisplay)}</code>
-                    <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); revealAiProviderKey('${idEsc}')" title="Hiện / Ẩn API Key">${revealed ? '🙈 Ẩn' : '👁 Hiện'}</button>
-                    • Model: <code>${escapeHtml(cp.model || '')}</code>
-                  </div>
-                </div>
-                <div class="btn-group">
-                  ${portalBtnHtml}
-                  <button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); testAiProvider('${idEsc}')">🧪 Test</button>
-                  <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleEditAiProvider('${idEsc}')">✏️ Sửa</button>
-                  <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleAiProvider('${idEsc}', ${!cp.enabled})">${cp.enabled ? '⏸' : '▶'}</button>
-                  <button type="button" class="btn btn-danger-xs" onclick="event.stopPropagation(); deleteAiProvider('${idEsc}')">Xoá</button>
-                </div>
-              </div>
-              ${renderInlineFeedbackAndEdit(cp)}
-            </div>`;
-        }).join('');
-        return `<div class="ap-flm-kho-drawer" onclick="event.stopPropagation()">${rowsHtml}</div>`;
+        return `<div class="ap-flm-kho-drawer" onclick="event.stopPropagation()">${flmChildren.map(renderCompactApiRow).join('')}</div>`;
       };
 
       const renderProviderCard = (p, idx) => {
@@ -10281,17 +10349,14 @@ function renderAiPool(force = false) {
         const assignedLabel = p.assignedNodeId
           ? (nodeNameById.get(p.assignedNodeId) || p.assignedNodeName || p.assignedNodeId)
           : '';
-        const workerScopeBadge = p.assignedNodeId
-          ? `<span class="pill pill-worker-pin" title="API Token này gán riêng cho máy Worker">🖥️ Riêng: ${escapeHtml(assignedLabel)}</span>`
-          : '<span class="pill pill-idle" title="API Token dùng chung & tự xoay vòng cho cả cụm">🌐 Xoay vòng cả cụm</span>';
         const cdMins = Math.ceil((p.cooldownSecLeft || 0) / 60);
         const stBadge = !p.enabled
-          ? '<span class="pill pill-off">⏸ Đang tạm ngưng</span>'
+          ? '<span class="pill pill-off" title="Đang tạm ngưng">⏸ Tắt</span>'
           : (p.inCooldown
-            ? `<span class="pill pill-busy" title="${escapeHtml(p.stats?.lastError || `Đang cooldown ${cdMins} phút`)}">⏳ Hết quota (${cdMins}p)</span>`
-            : '<span class="pill pill-ok">🟢 Đang hoạt động</span>');
+            ? `<span class="pill pill-busy" title="${escapeHtml(p.stats?.lastError || `Đang cooldown ${cdMins} phút`)}">⏳ ${cdMins}p</span>`
+            : '<span class="pill pill-ok" title="Đang hoạt động">🟢</span>');
         const riskWarn = p.enabled && p.risk && p.risk.level !== 'low'
-          ? `<div class="risk-inline-warn ${p.risk.level === 'medium' ? 'medium' : ''}">⚠️ ${escapeHtml(p.risk.reasons?.[0] || p.risk.title)}</div>`
+          ? `<span class="pill ${p.risk.level === 'high' ? 'pill-err' : 'pill-busy'}" title="${escapeHtml((p.risk.reasons || []).join(' '))}">⚠️ ${escapeHtml(p.risk.badge || p.risk.level)}</span>`
           : '';
         const svcLabel = p.name || AP_PROVIDER_LABELS[provKey] || provKey;
         const errChip = (!hasFreeLlmGateway || provKey !== 'freellmapi') && (p.stats?.lastError || p.inCooldown)
@@ -10305,49 +10370,45 @@ function renderAiPool(force = false) {
           : 0;
         const flmOkCount = isPrimaryFlmGateway ? (flmChildren.length - flmErrCount) : 0;
         const flmExpandPill = isPrimaryFlmGateway
-          ? `<span class="pill ${flmErrCount > 0 ? 'pill-warn' : 'pill-blue'} ap-flm-expand-pill">📂 ${flmChildren.length} Hãng API toàn Swarm (${flmOkCount} OK${flmErrCount ? ` • ${flmErrCount} lỗi` : ''}) ${flmKhoApiDrawerOpen ? '▲ Thu gọn' : '▼ Bấm xem Key, Test & Sửa'}</span>`
+          ? `<span class="pill ${flmErrCount > 0 ? 'pill-warn' : 'pill-blue'} ap-flm-expand-pill">📂 ${flmChildren.length} API (${flmOkCount} OK${flmErrCount ? ` • ${flmErrCount} lỗi` : ''}) ${flmKhoApiDrawerOpen ? '▲' : '▼'}</span>`
           : '';
         const cardClickAttr = isPrimaryFlmGateway ? ' onclick="toggleFlmKhoApiDrawer()" style="cursor:pointer;"' : '';
         const sourceMachine = resolveProviderSourceMachine(p);
         const portalUrl = resolveProviderPortalUrl(p);
         const portalLinkBtn = portalUrl
-          ? `<a href="${escapeHtml(portalUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-ghost" onclick="event.stopPropagation()" title="Mở trang cấp / quản lý API Key">${isFlmGateway ? '🌐 Mở UI' : '🔗 Trang cấp API ↗'}</a>`
+          ? `<a href="${escapeHtml(portalUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-ghost" onclick="event.stopPropagation()" title="${isFlmGateway ? 'Mở giao diện FreeLLMAPI' : 'Trang cấp API'}">${isFlmGateway ? '🌐 UI' : '🔗 Trang cấp API ↗'}</a>`
           : '';
         const revealedSelf = flmRevealedKeys.get(p.id);
         const idEsc = escapeHtml(p.id);
+        const scopeTitle = p.assignedNodeId
+          ? `Riêng máy ${assignedLabel}`
+          : (p.shareWithMesh ? 'Dùng chung & xoay vòng cả Swarm' : 'Chỉ dùng trên máy này');
 
         return `
           <div class="file-item ap-item draggable-card ${isFlmGateway ? 'ap-flm-gateway-card' : ''}" draggable="true" data-drag-kind="apiProviders" data-drag-id="${idEsc}">
             <div style="width:100%; min-width:0;">
               <div class="ap-flm-gateway-head"${cardClickAttr}>
-                <div style="min-width:0;">
-                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <div style="min-width:0; flex:1 1 auto;">
+                  <div class="ap-compact-inline">
                     <span class="drag-grip" title="Kéo thả để đổi thứ tự ưu tiên">⋮⋮</span>
                     <span class="cli-drag-rank">#${idx + 1}</span>
-                    <strong>${escapeHtml(p.name)}</strong>
-                    <span class="pill pill-blue">${escapeHtml(p.provider)}</span>
+                    ${stBadge}
+                    <strong style="color:var(--ink);" title="${escapeHtml(scopeTitle)} • ${p.stats?.requests || 0} lượt (~${p.stats?.estTokens || 0} tok)">${escapeHtml(p.name)}</strong>
                     ${flmExpandPill}
                     ${multiTokenBadge}
-                    <span class="pill pill-idle" title="Máy trong Swarm đã thêm API Key này">🖥️ Thêm bởi: ${escapeHtml(sourceMachine)}</span>
-                    ${p.accountEmail ? `<span class="pill pill-blue" title="Tài khoản Email sở hữu Key">📧 ${escapeHtml(p.accountEmail)}</span>` : ''}
-                    ${workerScopeBadge}
-                    ${stBadge}
-                    ${renderRiskBadge(p.risk)}
-                    ${p.shareWithMesh ? '<span class="pill pill-idle">🌐 Chia sẻ mạng</span>' : ''}
+                    <span class="pill pill-idle ap-pill-trunc" title="Thêm bởi máy: ${escapeHtml(sourceMachine)} (${escapeHtml(scopeTitle)})">🖥️ ${escapeHtml(sourceMachine)}</span>
+                    ${p.accountEmail ? `<span class="pill pill-blue ap-pill-trunc" title="Email: ${escapeHtml(p.accountEmail)}">📧 ${escapeHtml(p.accountEmail)}</span>` : ''}
+                    ${riskWarn}
+                    <code class="ap-pill-trunc" title="Model: ${escapeHtml(p.model)}">${escapeHtml(p.model)}</code>
+                    <span><code>${escapeHtml(revealedSelf || p.keyPreview || 'Chưa có')}</code> <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); revealAiProviderKey('${idEsc}')" title="Hiện / Ẩn API Key">${revealedSelf ? '🙈' : '👁'}</button></span>
                   </div>
-                  <div class="proj-path">
-                    Model: <code>${escapeHtml(p.model)}</code> • Key: <code>${escapeHtml(revealedSelf || p.keyPreview || 'Chưa có')}</code>
-                    ${p.accountEmail ? `• Email: <code>${escapeHtml(p.accountEmail)}</code>` : ''}
-                    • ${p.stats?.requests || 0} lượt (~${p.stats?.estTokens || 0} tok)
-                  </div>
-                  ${riskWarn}
                   ${errChip}
                 </div>
                 <div class="btn-group">
                   ${portalLinkBtn}
                   <button type="button" class="btn btn-xs btn-secondary" onclick="event.stopPropagation(); testAiProvider('${idEsc}')">🧪 Test</button>
                   <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleEditAiProvider('${idEsc}')">✏️ Sửa</button>
-                  <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleAiProvider('${idEsc}', ${!p.enabled})">${p.enabled ? '⏸ Tạm ngưng' : '▶ Bật lại'}</button>
+                  <button type="button" class="btn btn-xs btn-ghost" onclick="event.stopPropagation(); toggleAiProvider('${idEsc}', ${!p.enabled})">${p.enabled ? '⏸' : '▶'}</button>
                   <button type="button" class="btn btn-danger-xs" onclick="event.stopPropagation(); deleteAiProvider('${idEsc}')">Xoá</button>
                 </div>
               </div>
@@ -10356,29 +10417,35 @@ function renderAiPool(force = false) {
           </div>`;
       };
 
-      const indexed = topLevelList.map((p, idx) => ({ p, idx }));
-      const healthyItems = indexed.filter(({ p }) => !p.stats?.lastError && !p.inCooldown);
-      const erroredItems = indexed.filter(({ p }) => Boolean(p.stats?.lastError || p.inCooldown));
-      const summaryBarHtml = erroredItems.length >= 2
-        ? `<div class="ap-err-summary-bar">
-            <span class="small-text"><strong>⚠️ ${erroredItems.length} dịch vụ báo lỗi / hết quota</strong> (trỏ chuột xem chi tiết):</span>
-            <div class="ap-issue-chips-row">${erroredItems.map(({ p }) => renderCompactErrChip(p.stats?.lastError || '', p.name || AP_PROVIDER_LABELS[p.provider] || p.provider, { cooldownMin: Math.ceil((p.cooldownSecLeft || 0) / 60) })).join('')}</div>
-          </div>`
-        : '';
-      if (erroredItems.length >= 3) {
-        provEl.innerHTML = summaryBarHtml
-          + healthyItems.map(({ p, idx }) => renderProviderCard(p, idx)).join('')
-          + `<details class="ap-err-group" data-ap-err-group="providers" ${apProvErrGroupOpen ? 'open' : ''}>
-              <summary>⚠️ ${erroredItems.length} dịch vụ đang lỗi / hết quota (bấm để xem hoặc sửa từng key)</summary>
-              <div class="ap-err-group-list">${erroredItems.map(({ p, idx }) => renderProviderCard(p, idx)).join('')}</div>
-            </details>`;
-        provEl.querySelector('details[data-ap-err-group="providers"]')?.addEventListener('toggle', (ev) => {
-          apProvErrGroupOpen = Boolean(ev.currentTarget?.open);
-        });
+      if (hasActiveFilter) {
+        provEl.innerHTML = filteredList.length === 0
+          ? `<p class="muted small-text">Không có API nào khớp bộ lọc. <button type="button" class="btn btn-xs btn-ghost" onclick="resetApiProviderFilters()">✕ Xóa lọc</button></p>`
+          : `<div class="ap-flm-kho-drawer" style="margin-top:0;padding-top:0;border-top:none;">${filteredList.map(renderCompactApiRow).join('')}</div>`;
       } else {
-        provEl.innerHTML = summaryBarHtml + indexed.map(({ p, idx }) => renderProviderCard(p, idx)).join('');
+        const indexed = topLevelList.map((p, idx) => ({ p, idx }));
+        const healthyItems = indexed.filter(({ p }) => !p.stats?.lastError && !p.inCooldown);
+        const erroredItems = indexed.filter(({ p }) => Boolean(p.stats?.lastError || p.inCooldown));
+        const summaryBarHtml = erroredItems.length >= 2
+          ? `<div class="ap-err-summary-bar">
+              <span class="small-text"><strong>⚠️ ${erroredItems.length} dịch vụ báo lỗi / hết quota</strong> (trỏ chuột xem chi tiết):</span>
+              <div class="ap-issue-chips-row">${erroredItems.map(({ p }) => renderCompactErrChip(p.stats?.lastError || '', p.name || AP_PROVIDER_LABELS[p.provider] || p.provider, { cooldownMin: Math.ceil((p.cooldownSecLeft || 0) / 60) })).join('')}</div>
+            </div>`
+          : '';
+        if (erroredItems.length >= 3) {
+          provEl.innerHTML = summaryBarHtml
+            + healthyItems.map(({ p, idx }) => renderProviderCard(p, idx)).join('')
+            + `<details class="ap-err-group" data-ap-err-group="providers" ${apProvErrGroupOpen ? 'open' : ''}>
+                <summary>⚠️ ${erroredItems.length} dịch vụ đang lỗi / hết quota (bấm để xem hoặc sửa từng key)</summary>
+                <div class="ap-err-group-list">${erroredItems.map(({ p, idx }) => renderProviderCard(p, idx)).join('')}</div>
+              </details>`;
+          provEl.querySelector('details[data-ap-err-group="providers"]')?.addEventListener('toggle', (ev) => {
+            apProvErrGroupOpen = Boolean(ev.currentTarget?.open);
+          });
+        } else {
+          provEl.innerHTML = summaryBarHtml + indexed.map(({ p, idx }) => renderProviderCard(p, idx)).join('');
+        }
+        bindCardDragReorder(provEl, 'apiProviders');
       }
-      bindCardDragReorder(provEl, 'apiProviders');
     }
   }
 
@@ -11309,8 +11376,36 @@ window.toggleEditAiProvider = async (id, forceState = null) => {
   if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(true);
 };
 
+window.resetApiProviderFilters = () => {
+  apFilterMachine = '';
+  apFilterEmail = '';
+  apFilterModel = '';
+  if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(true);
+};
+
+document.getElementById('ap-filter-machine')?.addEventListener('change', (e) => {
+  apFilterMachine = e.target?.value || '';
+  if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(true);
+});
+document.getElementById('ap-filter-email')?.addEventListener('change', (e) => {
+  apFilterEmail = e.target?.value || '';
+  if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(true);
+});
+document.getElementById('ap-filter-model')?.addEventListener('change', (e) => {
+  apFilterModel = e.target?.value || '';
+  if (meshData?.aiPool && typeof renderAiPool === 'function') renderAiPool(true);
+});
+document.getElementById('btn-ap-filter-reset')?.addEventListener('click', () => {
+  window.resetApiProviderFilters();
+});
+
 window.focusAndEditAiProvider = async (id = '', openEdit = true) => {
   flmKhoApiDrawerOpen = true;
+  if (id && (apFilterMachine || apFilterEmail || apFilterModel)) {
+    apFilterMachine = '';
+    apFilterEmail = '';
+    apFilterModel = '';
+  }
   if (openEdit && id) {
     await window.toggleEditAiProvider(id, true);
   } else if (meshData?.aiPool && typeof renderAiPool === 'function') {

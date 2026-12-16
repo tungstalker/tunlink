@@ -2665,6 +2665,19 @@
               </div>
 
               <div id="ap-provider-groups-bar" class="ap-provider-groups-bar mt-10 hidden"></div>
+              <div id="ap-providers-filter-bar" class="ap-filter-bar mt-8 hidden">
+                <select id="ap-filter-machine" title="Lọc theo máy thêm API trong Swarm">
+                  <option value="">🖥️ Tất cả máy</option>
+                </select>
+                <select id="ap-filter-email" title="Lọc theo Email sở hữu Key">
+                  <option value="">📧 Tất cả Email</option>
+                </select>
+                <select id="ap-filter-model" title="Lọc theo Model mặc định">
+                  <option value="">🤖 Tất cả Model</option>
+                </select>
+                <span id="ap-filter-count" class="pill pill-idle">0 API</span>
+                <button type="button" id="btn-ap-filter-reset" class="btn btn-xs btn-ghost hidden">✕ Xóa lọc</button>
+              </div>
               <div id="aipool-providers-list" class="files-list mt-10"></div>
 
               <details id="ap-provider-form-details" class="ap-collapsible-form mt-12">

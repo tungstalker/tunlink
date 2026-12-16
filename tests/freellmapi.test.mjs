@@ -1079,6 +1079,21 @@ test('Swarm API sync preserves addedByNodeId/Name, accountEmail & portalUrl acro
     assert.match(appJs, /resolveProviderPortalUrl/);
     assert.match(appJs, /Trang cấp API/);
     assert.match(appJs, /isPrimaryFlmGateway/);
+
+    // Filter bar & compact UI assertions
+    const html = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+    const css = fs.readFileSync(path.join(ROOT_DIR, 'public', 'style.css'), 'utf8');
+    assert.match(html, /id="ap-providers-filter-bar"/);
+    assert.match(html, /id="ap-filter-machine"/);
+    assert.match(html, /id="ap-filter-email"/);
+    assert.match(html, /id="ap-filter-model"/);
+    assert.match(html, /id="btn-ap-filter-reset"/);
+    assert.match(appJs, /apFilterMachine/);
+    assert.match(appJs, /apFilterEmail/);
+    assert.match(appJs, /apFilterModel/);
+    assert.match(appJs, /resetApiProviderFilters/);
+    assert.match(css, /\.ap-filter-bar/);
+    assert.match(css, /\.ap-pill-trunc/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
