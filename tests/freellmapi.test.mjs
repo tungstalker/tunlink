@@ -380,3 +380,41 @@ test('formatCompactAiError & reportCliResult compact quota/ENOENT errors and ski
   assert.match(appJs, /ap-err-summary-bar/);
   assert.match(appJs, /ap-err-group/);
 });
+
+test('Email Pool mode switcher toggles Independent (keeps pinned Email even in cooldown) vs Rotate (unlocks & schedules rotateAt)', () => {
+  const pool = new AiPoolManager();
+  const a1 = pool.upsertCliAccount({ engine: 'all', accountEmail: 'indep1@example.com' });
+  const a2 = pool.upsertCliAccount({ engine: 'all', accountEmail: 'indep2@example.com' });
+  const nodes = [
+    { nodeId: 'node-swarm-1', nodeName: 'Swarm-1', platform: 'linux', deviceType: 'desktop', online: true, agents: { gemini: { id: 'gemini', available: true } } },
+    { nodeId: 'node-swarm-2', nodeName: 'Swarm-2', platform: 'linux', deviceType: 'desktop', online: true, agents: { agy: { id: 'agy', available: true } } }
+  ];
+
+  pool.updateWorkerPolicy({ stickyOneGmailPerMachine: true });
+  pool.updateWorkerAssignment('node-swarm-1', { nodeName: 'Swarm-1', accountId: a1.id, manualAccountLock: true });
+  pool.reconcileWorkerLeases(nodes);
+
+  // Even when a1 hits cooldown, Independent mode must keep node-swarm-1 pinned to a1 (no jump to another Email)
+  pool.reportCliResult({ engine: 'gemini', accountId: a1.id, ok: false, output: '429 Rate limit reached' });
+  const stickyRec = pool.reconcileWorkerLeases(nodes);
+  const w1Sticky = stickyRec.assignments.find((x) => x.nodeId === 'node-swarm-1');
+  assert.equal(w1Sticky.accountId, a1.id, 'Independent 1-Email mode must keep pinned account even during cooldown');
+  assert.equal(w1Sticky.rotateAt, null);
+
+  // Switching to Rotate mode unlocks manualAccountLock and schedules rotateAt
+  pool.updateWorkerPolicy({ stickyOneGmailPerMachine: false, rotateIntervalHours: 6 });
+  assert.equal(pool.getPublicState().workerPolicy.stickyOneGmailPerMachine, false);
+  assert.equal(pool.getPublicState().workerPolicy.rotateIntervalHours, 6);
+  const rotAsgn = pool.getPublicState().nodeAssignments.find((x) => x.nodeId === 'node-swarm-1');
+  assert.equal(rotAsgn.manualAccountLock, false);
+  assert.ok(rotAsgn.rotateAt, 'Rotate mode must schedule rotateAt');
+  assert.ok(a2.id);
+
+  const html = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+  assert.match(html, /Kho Tài khoản Email/);
+  assert.match(html, /data-ap-email-mode="rotate"/);
+  assert.match(html, /data-ap-email-mode="independent"/);
+  assert.match(appJs, /async function applyEmailMode/);
+  assert.match(appJs, /ap-acc-node-assign/);
+});

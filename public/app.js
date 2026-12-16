@@ -9739,8 +9739,8 @@ function renderWorkerAllocation(pool, force = false) {
   if (summaryPill) {
     const onlineCount = mergedWorkers.filter((w) => w.online).length;
     summaryPill.textContent = stickyGmail
-      ? `${mergedWorkers.length} máy (${onlineCount} online) • 🛡️ 1 Gmail cố định / máy`
-      : `${mergedWorkers.length} máy (${onlineCount} online) • Xoay Gmail ${rotateHrs}g`;
+      ? `${mergedWorkers.length} máy (${onlineCount} online) • 🛡️ Độc lập 1 Email / máy`
+      : `${mergedWorkers.length} máy (${onlineCount} online) • 🔄 Xoay Email ${rotateHrs}g`;
     summaryPill.className = `pill ${onlineCount > 0 ? 'pill-ok' : 'pill-idle'}`;
   }
 
@@ -9802,7 +9802,7 @@ function renderWorkerAllocation(pool, force = false) {
               <div class="ap-worker-issue-actions">
                 ${w.accountId
                   ? `<button type="button" class="btn btn-xs btn-primary" data-action="fix-worker-flm" data-node-id="${escapeHtml(w.nodeId)}" data-account-id="${escapeHtml(w.accountId)}">🚀 1-Click Cấp Token</button>`
-                  : `<button type="button" class="btn btn-xs btn-primary" data-action="fix-worker-assign-gmail" data-node-id="${escapeHtml(w.nodeId)}">📧 Gán Gmail ngay</button>`}
+                  : `<button type="button" class="btn btn-xs btn-primary" data-action="fix-worker-assign-gmail" data-node-id="${escapeHtml(w.nodeId)}">📧 Gán Email ngay</button>`}
                 <button type="button" class="btn btn-xs btn-secondary" data-action="fix-worker-manual-api" data-node-id="${escapeHtml(w.nodeId)}">➕ Nạp API Key</button>
                 ${w.accountId ? `<button type="button" class="btn btn-xs btn-ghost" data-action="fix-worker-app-pass" data-account-id="${escapeHtml(w.accountId)}">🗝️ App Pass OTP</button>` : ''}
                 ${w.accountId ? `<button type="button" class="btn btn-xs btn-ghost" data-action="fix-worker-test-conn" data-account-id="${escapeHtml(w.accountId)}" data-email="${escapeHtml(emailDisplay)}">🧪 Test</button>` : ''}
@@ -9836,7 +9836,7 @@ function renderWorkerAllocation(pool, force = false) {
 
               <div class="ap-worker-row">
                 <div class="ap-worker-label-row">
-                  <span class="ap-worker-label">Gmail đang gán (chống trùng máy)</span>
+                  <span class="ap-worker-label">Email đang gán (chống trùng máy)</span>
                   <span class="ap-worker-rot-meta">
                     ${countdown ? `<span class="pill pill-busy">${escapeHtml(countdown)}</span>` : ''}
                     <span class="muted small-text">Đã xoay: <strong>${rotCount}</strong> lần</span>
@@ -9851,7 +9851,7 @@ function renderWorkerAllocation(pool, force = false) {
                   <select class="ap-w-account" data-node-id="${escapeHtml(w.nodeId)}" data-node-name="${escapeHtml(w.nodeName)}">
                     ${accOptionsHtml}
                   </select>
-                  <button type="button" class="btn btn-secondary btn-xs" data-action="rotate-worker-gmail" data-node-id="${escapeHtml(w.nodeId)}" data-node-name="${escapeHtml(w.nodeName)}">🔄 Đổi Gmail</button>
+                  <button type="button" class="btn btn-secondary btn-xs" data-action="rotate-worker-gmail" data-node-id="${escapeHtml(w.nodeId)}" data-node-name="${escapeHtml(w.nodeName)}">🔄 Đổi Email</button>
                 </div>
               </div>
 
@@ -9937,8 +9937,36 @@ function renderAiPool(force = false) {
   }
   const accPill = document.getElementById('aipool-acc-pill');
   if (accPill) {
-    accPill.textContent = `${pool.activeAccountCount || 0}/${(pool.cliAccounts || []).length} tài khoản CLI`;
+    accPill.textContent = `${pool.activeAccountCount || 0}/${(pool.cliAccounts || []).length} tài khoản Email`;
     accPill.className = `pill ${pool.activeAccountCount > 0 ? 'pill-ok' : 'pill-idle'}`;
+  }
+
+  const wpMode = pool.workerPolicy || {};
+  const isIndependentEmailMode = wpMode.stickyOneGmailPerMachine !== false;
+  document.querySelectorAll('.ap-email-mode-btn').forEach((btn) => {
+    const m = btn.getAttribute('data-ap-email-mode');
+    btn.classList.toggle('is-active', (isIndependentEmailMode && m === 'independent') || (!isIndependentEmailMode && m === 'rotate'));
+  });
+  const accRotCtrl = document.getElementById('ap-email-mode-rotate-ctrl');
+  if (accRotCtrl) accRotCtrl.classList.toggle('hidden', isIndependentEmailMode);
+  const accAutoBtn = document.getElementById('btn-ap-acc-auto-assign');
+  if (accAutoBtn) accAutoBtn.classList.toggle('hidden', !isIndependentEmailMode);
+  const accRotSel = document.getElementById('ap-acc-rotate-hours');
+  const wpRotHrs = Number(wpMode.rotateIntervalHours) || 6;
+  if (accRotSel && (force || document.activeElement !== accRotSel)) {
+    if (![...accRotSel.options].some((o) => Number(o.value) === wpRotHrs)) {
+      const opt = document.createElement('option');
+      opt.value = String(wpRotHrs);
+      opt.textContent = `${wpRotHrs} giờ`;
+      accRotSel.appendChild(opt);
+    }
+    accRotSel.value = String(wpRotHrs);
+  }
+  const modeHintEl = document.getElementById('ap-email-mode-hint');
+  if (modeHintEl) {
+    modeHintEl.textContent = isIndependentEmailMode
+      ? '🛡️ Chế độ Độc lập đang bật: mỗi máy trong Swarm chỉ dùng cố định 1 tài khoản Email duy nhất (chọn máy Swarm ngay trên từng thẻ Email bên dưới).'
+      : `🔄 Chế độ Xoay vòng đang bật: các tài khoản Email tự động xoay giữa các máy Swarm mỗi ${wpRotHrs} giờ hoặc khi chạm giới hạn quota.`;
   }
 
   syncProviderNodeSelect(pool);
@@ -10125,11 +10153,13 @@ function renderAiPool(force = false) {
 
   // Render CLI Accounts list (Draggable to reorder priority!)
   const accEl = document.getElementById('aipool-accounts-list');
-  if (accEl && !apDragActive) {
+  if (accEl && !apDragActive && (force || !accEl.contains(document.activeElement))) {
     const list = pool.cliAccounts || [];
     if (list.length === 0) {
-      accEl.innerHTML = '<p class="muted small-text">Chưa có tài khoản AI / Gmail nào. Thêm ID &amp; Mật khẩu Gmail ở trên để AI tự cấu hình &amp; hỗ trợ đăng nhập!</p>';
+      accEl.innerHTML = '<p class="muted small-text">Chưa có tài khoản Email / AI nào. Thêm Email ở trên để AI tự cấu hình &amp; hỗ trợ đăng nhập!</p>';
     } else {
+      const isIndependentMode = pool.workerPolicy?.stickyOneGmailPerMachine !== false;
+      const swarmDesktopNodes = getKnownWorkerNodes(pool).filter((n) => isDesktopWorkerNode(n));
       const renderAccountCard = (a, idx) => {
         const cdMins = Math.ceil((a.cooldownSecLeft || 0) / 60);
         const stBadge = !a.enabled
@@ -10172,7 +10202,20 @@ function renderAiPool(force = false) {
             }).join('')}</div>`
           : '';
         const leaseBadge = a.leasedToNodeName
-          ? `<span class="pill pill-worker-pin" title="Gmail này đang được gán độc quyền cho máy Worker">🖥️ Đang gán cho: ${escapeHtml(a.leasedToNodeName)}</span>`
+          ? `<span class="pill pill-worker-pin" title="${isIndependentMode ? 'Email này đang chạy độc lập cho máy Swarm' : 'Email đang tạm phân bổ cho máy Swarm'}">${isIndependentMode ? '🛡️ Độc lập' : '🖥️ Đang ở'}: ${escapeHtml(a.leasedToNodeName)}</span>`
+          : (!isIndependentMode ? '<span class="pill pill-blue" title="Tự động xoay vòng cho các máy Swarm">🔄 Xoay vòng Swarm</span>' : '');
+        const swarmNodeOpts = [...swarmDesktopNodes];
+        if (a.leasedToNodeId && !swarmNodeOpts.some((n) => n.nodeId === a.leasedToNodeId)) {
+          swarmNodeOpts.push({ nodeId: a.leasedToNodeId, nodeName: a.leasedToNodeName || a.leasedToNodeId, online: false });
+        }
+        const swarmPinRow = isIndependentMode
+          ? `<div class="ap-acc-swarm-pin-row">
+              <span class="small-text muted">🖥️ Chỉ định máy Swarm (1 Email/máy):</span>
+              <select class="ap-acc-node-assign" data-account-id="${escapeHtml(a.id)}" data-email="${escapeHtml(displayEmail)}" data-prev-node-id="${escapeHtml(a.leasedToNodeId || '')}">
+                <option value="">— Chưa chỉ định máy —</option>
+                ${swarmNodeOpts.map((n) => `<option value="${escapeHtml(n.nodeId)}" ${a.leasedToNodeId === n.nodeId ? 'selected' : ''}>${escapeHtml(n.nodeName || n.nodeId)}${n.isSelf ? ' (Máy này)' : ''}${n.online === false ? ' [Offline]' : ''}</option>`).join('')}
+              </select>
+            </div>`
           : '';
         const accErrChip = (a.stats?.lastError || a.inCooldown)
           ? `<div style="margin-top:4px;">${renderCompactErrChip(a.stats?.lastError || '', displayEmail, { cooldownMin: cdMins })}</div>`
@@ -10196,6 +10239,7 @@ function renderAiPool(force = false) {
                 ${linkedDrive ? '<span class="pill pill-ok" title="Tài khoản này đã kết nối Google Drive trong Cloud Hub">🟢 Đã gắn Drive</span>' : ''}
               </div>
               <div class="proj-path">${a.hasApiKey ? `Token/Key: <code>${escapeHtml(a.keyPreview)}</code>` : `Profile riêng: <code>${escapeHtml(a.profileDir)}</code>`} • ${a.stats?.runs || 0} lượt (${a.stats?.rateLimits || 0} lần hết quota)</div>
+              ${swarmPinRow}
               ${connTestStrip}
               ${integStrip}
               ${riskWarn}
@@ -10541,6 +10585,87 @@ document.getElementById('btn-ap-add-bulk')?.addEventListener('click', async () =
   }
 });
 
+async function applyEmailMode(mode, { rotateHours } = {}) {
+  const isIndependent = mode === 'independent';
+  const hrs = isIndependent
+    ? 0
+    : (Number(rotateHours) || Number(document.getElementById('ap-acc-rotate-hours')?.value) || Number(document.getElementById('ap-wp-rotate-hours')?.value) || 6);
+  const body = {
+    autoAssignGmail: true,
+    stickyOneGmailPerMachine: isIndependent,
+    rotateIntervalHours: hrs,
+    enforceExclusiveGmailPerNode: true
+  };
+  try {
+    const res = await fetch('/api/ai-pool/worker-policy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi chuyển chế độ Email'}`);
+    if (data.aiPool && meshData) {
+      meshData.aiPool = data.aiPool;
+      renderAiPool(true);
+    }
+    showToast(isIndependent
+      ? '🛡️ Đã chuyển sang chế độ Độc lập (mỗi máy Swarm chỉ dùng 1 Email cố định)!'
+      : `🔄 Đã chuyển sang chế độ Xoay vòng Email (đổi mỗi ${hrs} giờ)!`);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi chuyển chế độ Email: ${err.message}`);
+  }
+}
+
+document.querySelectorAll('.ap-email-mode-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const mode = btn.getAttribute('data-ap-email-mode') || 'independent';
+    applyEmailMode(mode);
+  });
+});
+
+document.getElementById('ap-acc-rotate-hours')?.addEventListener('change', (e) => {
+  const hrs = Number(e.target?.value) || 6;
+  applyEmailMode('rotate', { rotateHours: hrs });
+});
+
+document.getElementById('btn-ap-acc-auto-assign')?.addEventListener('click', () => {
+  document.getElementById('btn-ap-wp-reconcile')?.click();
+});
+
+document.getElementById('aipool-accounts-list')?.addEventListener('change', async (e) => {
+  const sel = e.target;
+  if (!sel || !sel.matches('.ap-acc-node-assign')) return;
+  const accountId = sel.getAttribute('data-account-id') || '';
+  const email = sel.getAttribute('data-email') || accountId;
+  const targetNodeId = sel.value || '';
+  const prevNodeId = sel.getAttribute('data-prev-node-id') || '';
+  if (!targetNodeId && !prevNodeId) return;
+  const selectedOptText = sel.selectedOptions?.[0]?.textContent || targetNodeId;
+  try {
+    const payload = targetNodeId
+      ? { nodeId: targetNodeId, nodeName: selectedOptText.replace(/\s*\(Máy này\)|\s*\[Offline\]/g, '').trim(), accountId, manualAccountLock: true }
+      : { nodeId: prevNodeId, accountId: '', manualAccountLock: false };
+    const res = await fetch('/api/ai-pool/worker-assignments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi chỉ định máy Swarm'}`);
+    if (data.aiPool && meshData) {
+      meshData.aiPool = data.aiPool;
+      renderAiPool(true);
+    }
+    showToast(targetNodeId
+      ? `🛡️ Đã chỉ định máy ${payload.nodeName} chạy độc lập 1 Email: ${email}!`
+      : `🔓 Đã bỏ chỉ định máy cho Email ${email}.`);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi chỉ định máy: ${err.message}`);
+  }
+});
+
 document.getElementById('btn-ap-wp-save')?.addEventListener('click', async () => {
   const autoGmail = document.getElementById('ap-wp-auto-gmail')?.checked !== false;
   const stickyGmail = document.getElementById('ap-wp-sticky-gmail')?.checked !== false;
@@ -10566,8 +10691,8 @@ document.getElementById('btn-ap-wp-save')?.addEventListener('click', async () =>
       renderAiPool(true);
     }
     showToast(stickyGmail
-      ? '✅ Đã lưu: Cố định 1 Gmail / máy (chống BAN, dùng chung mọi dịch vụ)!'
-      : `✅ Đã lưu chính sách xoay Gmail mỗi ${body.rotateIntervalHours} giờ!`);
+      ? '✅ Đã lưu: Độc lập 1 Email / máy (chống BAN, dùng chung mọi dịch vụ)!'
+      : `✅ Đã lưu chính sách xoay Email mỗi ${body.rotateIntervalHours} giờ!`);
     fetchMesh();
   } catch (err) {
     showToast(`❌ Lỗi lưu chính sách Worker: ${err.message}`);
@@ -10588,7 +10713,7 @@ document.getElementById('btn-ap-wp-reconcile')?.addEventListener('click', async 
       renderAiPool(true);
     }
     const ch = Array.isArray(data.changes) ? data.changes.length : 0;
-    showToast(ch > 0 ? `⚡ Đã tự động phân bổ xong (${ch} thay đổi)!` : '⚡ Phân bổ CLI & Gmail các máy đang ở trạng thái tối ưu.');
+    showToast(ch > 0 ? `⚡ Đã tự động phân bổ xong (${ch} thay đổi)!` : '⚡ Phân bổ CLI & Email các máy đang ở trạng thái tối ưu.');
     fetchMesh();
   } catch (err) {
     showToast(`❌ Lỗi phân bổ: ${err.message}`);
@@ -10609,10 +10734,10 @@ document.getElementById('btn-ap-wp-rotate-all')?.addEventListener('click', async
       renderAiPool(true);
     }
     const ch = Array.isArray(data.changes) ? data.changes.length : 0;
-    showToast(`🔄 Đã xoay vòng đổi Gmail mới cho ${ch || 'tất cả'} máy Worker!`);
+    showToast(`🔄 Đã xoay vòng đổi Email mới cho ${ch || 'tất cả'} máy Worker!`);
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi đổi Gmail: ${err.message}`);
+    showToast(`❌ Lỗi đổi Email: ${err.message}`);
   }
 });
 
@@ -10642,7 +10767,7 @@ document.getElementById('ap-worker-matrix')?.addEventListener('change', async (e
       meshData.aiPool = data.aiPool;
       renderAiPool(true);
     }
-    showToast(`✅ Đã cập nhật CLI / Gmail / API cho máy ${nodeName}!`);
+    showToast(`✅ Đã cập nhật CLI / Email / API cho máy ${nodeName}!`);
     fetchMesh();
   } catch (err) {
     showToast(`❌ Lỗi cập nhật Worker: ${err.message}`);
@@ -10723,10 +10848,10 @@ document.getElementById('ap-worker-matrix')?.addEventListener('click', async (e)
     }
     const ch = Array.isArray(data.changes) ? data.changes.find((c) => c.nodeId === nodeId) || data.changes[0] : null;
     const newEmail = ch?.accountEmail || ch?.toEmail || ch?.newEmail || '';
-    showToast(newEmail ? `🔄 ${nodeName} đã chuyển sang Gmail: ${newEmail}` : `🔄 Đã xoay vòng Gmail cho máy ${nodeName}!`);
+    showToast(newEmail ? `🔄 ${nodeName} đã chuyển sang Email: ${newEmail}` : `🔄 Đã xoay vòng Email cho máy ${nodeName}!`);
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi đổi Gmail: ${err.message}`);
+    showToast(`❌ Lỗi đổi Email: ${err.message}`);
   }
 });
 
@@ -24289,7 +24414,7 @@ function syncFreeLlmApiSelectors(pool) {
   const accounts = Array.isArray(activePool?.cliAccounts) ? activePool.cliAccounts : [];
   if (accSel && document.activeElement !== accSel) {
     const prevAcc = accSel.value;
-    const opts = ['<option value="">🤖 Dùng Gmail đã phân bổ cho máy</option>'];
+    const opts = ['<option value="">🤖 Dùng Email đã phân bổ cho máy</option>'];
     for (const a of accounts) {
       const emailTxt = a.accountEmail || a.label || a.id;
       const ownerTag = a.leasedToNodeName ? ` (${a.leasedToNodeName})` : '';
@@ -24316,12 +24441,13 @@ function syncFreeLlmApiSelectors(pool) {
       const errInfo = (errTxt || chosenAcc.inCooldown)
         ? formatCompactAiError(errTxt, emailTxt, { cooldownMin: cdMins })
         : null;
+      const isSticky = activePool?.workerPolicy?.stickyOneGmailPerMachine !== false;
       const statusBadge = errInfo && errInfo.short
         ? `<span class="pill pill-warn" title="${escapeHtml(errInfo.full)}">⚠️ ${escapeHtml(errInfo.short)}</span>`
-        : '<span class="pill pill-ok">🛡️ Gmail cố định của máy</span>';
+        : (isSticky ? '<span class="pill pill-ok">🛡️ Email cố định của máy</span>' : '<span class="pill pill-blue">🔄 Email xoay vòng</span>');
       pinnedEl.innerHTML = `<span>📧 <strong>${escapeHtml(emailTxt)}</strong></span> ${statusBadge}`;
     } else {
-      pinnedEl.innerHTML = `<span class="pill pill-warn">⚠️ Chưa có Gmail trong Kho Tài khoản</span> <button type="button" class="btn btn-xs btn-secondary" onclick="window.TunLinkExtApi?.setSubview?.('accounts')">➕ Thêm Gmail ngay</button>`;
+      pinnedEl.innerHTML = `<span class="pill pill-warn">⚠️ Chưa có Email trong Kho Tài khoản</span> <button type="button" class="btn btn-xs btn-secondary" onclick="window.TunLinkExtApi?.setSubview?.('accounts')">➕ Thêm Email ngay</button>`;
     }
   }
 }

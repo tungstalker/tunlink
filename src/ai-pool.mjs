@@ -3654,6 +3654,7 @@ export class AiPoolManager {
       return cd <= nowMs;
     });
     const eligibleById = new Map(eligibleAccounts.map((a) => [a.id, a]));
+    const allAccountsById = new Map(this.vault.cliAccounts.map((a) => [a.id, a]));
 
     const matchesCli = (acc, cli) => {
       if (!cli) return true;
@@ -3671,7 +3672,17 @@ export class AiPoolManager {
     for (const node of activeNodes) {
       const asgn = this.vault.nodeAssignments[node.nodeId];
       const forced = Boolean(forceRotateAll || (forceRotateNodeId && forceRotateNodeId === node.nodeId));
-      const curAcc = asgn.accountId ? eligibleById.get(asgn.accountId) : null;
+      const rawPinnedAcc = (policy.stickyOneGmailPerMachine && !forced && asgn.accountId)
+        ? allAccountsById.get(asgn.accountId)
+        : null;
+      const pinnedHealthyKeep = Boolean(
+        rawPinnedAcc &&
+        rawPinnedAcc.enabled !== false &&
+        !(policy.enforceExclusiveGmailPerNode && usedAccountIds.has(rawPinnedAcc.id))
+      );
+      const curAcc = pinnedHealthyKeep
+        ? rawPinnedAcc
+        : (asgn.accountId ? eligibleById.get(asgn.accountId) : null);
       const collision = Boolean(curAcc && policy.enforceExclusiveGmailPerNode && usedAccountIds.has(curAcc.id));
       const rotateAtMs = asgn.rotateAt ? new Date(asgn.rotateAt).getTime() : 0;
       const dueForRotation = Boolean(timedRotationEnabled && !asgn.manualAccountLock && rotateAtMs > 0 && rotateAtMs <= nowMs);
@@ -3874,6 +3885,8 @@ export class AiPoolManager {
     };
     if (patch?.stickyOneGmailPerMachine === undefined && Number(patch?.rotateIntervalHours) > 0) {
       merged.stickyOneGmailPerMachine = false;
+    } else if (patch?.stickyOneGmailPerMachine === false && !(Number(merged.rotateIntervalHours) > 0)) {
+      merged.rotateIntervalHours = 6;
     }
     const next = normalizeWorkerPolicy(merged);
     this.vault.workerPolicy = next;
@@ -3882,11 +3895,15 @@ export class AiPoolManager {
       for (const asgn of Object.values(this.vault.nodeAssignments || {})) {
         if (asgn) asgn.rotateAt = null;
       }
-    } else if (next.rotateIntervalHours !== prevHours) {
+    } else {
       const intervalMs = next.rotateIntervalHours * 3600 * 1000;
       const nowMs = Date.now();
       for (const asgn of Object.values(this.vault.nodeAssignments || {})) {
-        if (asgn && asgn.accountId) {
+        if (!asgn) continue;
+        if (patch?.keepManualLocks !== true) {
+          asgn.manualAccountLock = false;
+        }
+        if (asgn.accountId && (next.rotateIntervalHours !== prevHours || !asgn.rotateAt)) {
           const baseMs = asgn.assignedAt ? new Date(asgn.assignedAt).getTime() : nowMs;
           asgn.rotateAt = new Date(baseMs + intervalMs).toISOString();
         }

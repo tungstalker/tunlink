@@ -2543,7 +2543,7 @@
             <div class="extapi-subnav" role="tablist" aria-label="Chế độ API Pool & External Gateway">
               <button type="button" class="extapi-subnav-btn active" data-aipool-subview="pool">☁️ Kho API &amp; FreeLLMAPI</button>
               <button type="button" class="extapi-subnav-btn" data-aipool-subview="gateway">🌐 Cấp API Ra Ngoài</button>
-              <button type="button" class="extapi-subnav-btn" data-aipool-subview="accounts">👤 Gmail, CLI &amp; OTP</button>
+              <button type="button" class="extapi-subnav-btn" data-aipool-subview="accounts">👤 Email, CLI &amp; OTP</button>
               <button type="button" class="extapi-subnav-btn" data-aipool-subview="workers">🤖 Worker &amp; Quota</button>
               <button type="button" class="extapi-subnav-btn" data-aipool-subview="tools">🧩 Công cụ AI</button>
               <button type="button" class="extapi-subnav-btn" data-aipool-subview="all">📋 Tất cả</button>
@@ -2553,7 +2553,7 @@
               <div class="card-head">
                 <div>
                   <h2>⚡ FreeLLMAPI — Gom 87+ hãng AI miễn phí vào 1 Endpoint <code>/v1</code></h2>
-                  <span class="muted small-text">Cài đặt lên máy chỉ với 1 bấm, tự động đăng nhập Gmail &amp; điền API Token (Google AI Studio, Groq, Cerebras, OpenRouter, Mistral, Hugging Face...) dùng chung toàn cụm.</span>
+                  <span class="muted small-text">Cài đặt lên máy chỉ với 1 bấm, tự động đăng nhập Email &amp; điền API Token (Google AI Studio, Groq, Cerebras, OpenRouter, Mistral, Hugging Face...) dùng chung toàn cụm.</span>
                 </div>
                 <div class="btn-group">
                   <span id="ap-flm-status-pill" class="pill pill-idle">Đang kiểm tra...</span>
@@ -2582,18 +2582,18 @@
 
               <div id="ap-flm-provision-box" class="ap-flm-provision-box mt-10">
                 <div class="ap-flm-prov-head">
-                  <strong>🤖 1-Click Tự động Login &amp; Điền Token bằng Gmail đã phân bổ</strong>
-                  <span class="muted small-text">Dùng ngay tài khoản Gmail mà AI đã gán cố định cho máy này (không cần nhập lại Email). Khi gặp CAPTCHA/2FA sẽ tạm dừng để bạn bấm xác minh trên Chrome.</span>
+                  <strong>🤖 1-Click Tự động Login &amp; Điền Token bằng Email đã phân bổ</strong>
+                  <span class="muted small-text">Dùng ngay tài khoản Email mà AI đã gán cho máy này (không cần nhập lại Email). Khi gặp CAPTCHA/2FA sẽ tạm dừng để bạn bấm xác minh trên Chrome.</span>
                 </div>
                 <div class="ap-flm-pinned-row mt-8">
                   <div id="ap-flm-pinned-gmail" class="ap-flm-pinned-gmail">
-                    <span class="muted small-text">Đang kiểm tra Gmail đã phân bổ cho máy...</span>
+                    <span class="muted small-text">Đang kiểm tra Email đã phân bổ cho máy...</span>
                   </div>
                   <div class="btn-group">
-                    <select id="ap-flm-account" title="Đổi sang Gmail khác trong Kho (tùy chọn)">
-                      <option value="">🤖 Dùng Gmail đã phân bổ cho máy</option>
+                    <select id="ap-flm-account" title="Đổi sang Email khác trong Kho (tùy chọn)">
+                      <option value="">🤖 Dùng Email đã phân bổ cho máy</option>
                     </select>
-                    <button type="button" id="btn-ap-flm-manage-gmail" class="btn btn-ghost btn-xs">📧 Quản lý Gmail</button>
+                    <button type="button" id="btn-ap-flm-manage-gmail" class="btn btn-ghost btn-xs">📧 Quản lý Email</button>
                   </div>
                 </div>
                 <details class="ap-flm-adv mt-6">
@@ -2913,22 +2913,22 @@
 
             <section id="aipool-worker-card" class="card mt-12 hidden">
               <div class="card-head">
-                <h2>🖥️ Phân bổ 1 Gmail / Máy (AI tự chia • Chống BAN • Dùng nhiều dịch vụ)</h2>
+                <h2>🖥️ Phân bổ Email / Máy (Xoay vòng hoặc Độc lập 1 Email / máy)</h2>
                 <span id="ap-worker-summary-pill" class="pill pill-idle">Đang tải máy Worker...</span>
               </div>
               <p class="muted small-text">
-                Mỗi máy dùng <strong>1 tài khoản Gmail cố định duy nhất</strong> cho toàn bộ dịch vụ (FreeLLMAPI, Gemini, Antigravity, Claude, Codex, OpenCode...) để tránh BAN tài khoản. Khi máy nào gặp lỗi tài khoản/thiếu Token, hệ thống sẽ báo ngay tại ô máy đó để xử lý trực tiếp.
+                Chọn <strong>Xoay vòng Email</strong> (đổi luân phiên giữa các máy) hoặc <strong>Độc lập 1 Email / máy</strong> (mỗi máy dùng cố định 1 tài khoản Email duy nhất — chống BAN). Khi máy nào gặp lỗi tài khoản/thiếu Token, hệ thống sẽ báo ngay tại ô máy đó để xử lý trực tiếp.
               </p>
 
               <div class="ap-worker-policy-bar mt-12">
                 <div class="ap-wp-toggles">
                   <label class="checkbox-inline">
                     <input type="checkbox" id="ap-wp-auto-gmail" checked />
-                    <span>🤖 AI tự gán 1 Gmail riêng cho từng máy</span>
+                    <span>🤖 AI tự gán 1 Email riêng cho từng máy</span>
                   </label>
                   <label class="checkbox-inline">
                     <input type="checkbox" id="ap-wp-sticky-gmail" checked />
-                    <span>🛡️ Cố định 1 Gmail / máy (Không tự xoay Gmail — chống BAN)</span>
+                    <span>🛡️ Chạy độc lập 1 Email / máy (Không tự xoay — chống BAN)</span>
                   </label>
                   <label class="checkbox-inline">
                     <input type="checkbox" id="ap-wp-exclusive-cli" />
@@ -2942,7 +2942,7 @@
 
                 <div class="ap-wp-controls">
                   <label class="ap-wp-field">
-                    <span>⏱️ Tự đổi Gmail mỗi:</span>
+                    <span>⏱️ Tự đổi Email mỗi:</span>
                     <select id="ap-wp-rotate-hours">
                       <option value="5">5 giờ</option>
                       <option value="6" selected>6 giờ (Khuyên dùng)</option>
@@ -2964,7 +2964,7 @@
                   <div class="btn-group ap-wp-actions">
                     <button type="button" id="btn-ap-wp-save" class="btn btn-primary btn-xs">💾 Lưu chính sách tự động</button>
                     <button type="button" id="btn-ap-wp-reconcile" class="btn btn-secondary btn-xs">⚡ Tự phân bổ ngay</button>
-                    <button type="button" id="btn-ap-wp-rotate-all" class="btn btn-accent btn-xs">🔄 Đổi Gmail tất cả máy</button>
+                    <button type="button" id="btn-ap-wp-rotate-all" class="btn btn-accent btn-xs">🔄 Đổi Email tất cả máy</button>
                   </div>
                 </div>
               </div>
@@ -2979,15 +2979,40 @@
 
             <section id="aipool-cli-card" class="card mt-12 hidden">
               <div class="card-head">
-                <h2>📧 Kho Tài khoản Gmail Dùng chung (1 Máy = 1 Gmail • Dùng nhiều dịch vụ)</h2>
+                <h2>📧 Kho Tài khoản Email (Xoay vòng hoặc Độc lập 1 Email / máy)</h2>
                 <div class="btn-group">
-                  <span id="aipool-acc-pill" class="pill pill-idle">0 tài khoản Gmail</span>
+                  <span id="aipool-acc-pill" class="pill pill-idle">0 tài khoản Email</span>
                   <button type="button" id="btn-ap-reset-cooldown" class="btn btn-ghost btn-xs">♻️ Reset Cooldown</button>
                 </div>
               </div>
               <p class="muted small-text">
-                Chỉ cần nhập mỗi tài khoản Gmail <strong>1 lần tại đây</strong>. AI sẽ tự phân bổ <strong>mỗi máy 1 Gmail cố định</strong> để dùng chung cho FreeLLMAPI, AI CLI, Web AI &amp; đọc OTP (không xoay Gmail giữa các máy để tránh BAN).
+                Chỉ cần nhập mỗi tài khoản Email <strong>1 lần tại đây</strong> để dùng chung cho FreeLLMAPI, AI CLI, Web AI &amp; đọc OTP. Chọn chế độ <strong>Xoay vòng</strong> hoặc <strong>Độc lập (1 Email / máy)</strong> để chỉ định cố định từng Email cho từng máy Swarm.
               </p>
+
+              <div class="ap-email-mode-bar mt-10">
+                <div class="ap-email-mode-left">
+                  <span class="small-text"><strong>🔀 Chế độ dùng Email:</strong></span>
+                  <div class="btn-group">
+                    <button type="button" id="btn-ap-email-mode-rotate" class="btn btn-xs btn-ghost ap-email-mode-btn" data-ap-email-mode="rotate">🔄 Xoay vòng Email</button>
+                    <button type="button" id="btn-ap-email-mode-independent" class="btn btn-xs btn-ghost ap-email-mode-btn" data-ap-email-mode="independent">🛡️ Độc lập (1 Email / máy)</button>
+                  </div>
+                </div>
+                <div class="ap-email-mode-right">
+                  <label id="ap-email-mode-rotate-ctrl" class="ap-wp-field hidden">
+                    <span>⏱️ Đổi mỗi:</span>
+                    <select id="ap-acc-rotate-hours">
+                      <option value="5">5 giờ</option>
+                      <option value="6" selected>6 giờ</option>
+                      <option value="8">8 giờ</option>
+                      <option value="10">10 giờ</option>
+                      <option value="12">12 giờ</option>
+                      <option value="24">24 giờ</option>
+                    </select>
+                  </label>
+                  <button type="button" id="btn-ap-acc-auto-assign" class="btn btn-secondary btn-xs hidden">⚡ Tự phân bổ cho các máy</button>
+                </div>
+                <div id="ap-email-mode-hint" class="muted small-text ap-email-mode-hint"></div>
+              </div>
 
               <details id="ap-rotation-details" class="ap-collapsible-form mt-10">
                 <summary class="clickable small-text"><strong>⚙️ Tùy chỉnh chiến lược xoay vòng &amp; Anti-Ban nâng cao</strong></summary>
@@ -3044,13 +3069,13 @@
               </details>
 
               <details id="ap-account-form-details" class="ap-collapsible-form mt-10" open>
-                <summary class="clickable small-text"><strong>➕ Thêm tài khoản Gmail / AI CLI mới</strong></summary>
+                <summary class="clickable small-text"><strong>➕ Thêm tài khoản Email / AI CLI mới</strong></summary>
               <form id="aipool-account-form" class="task-form mt-10">
                 <div class="form-row">
                   <label>
                     <span>Áp dụng cho phần mềm AI CLI</span>
                     <select id="ap-acc-engine">
-                      <option value="all">🌐 Dùng chung Gmail cho nhiều CLI (Tự động setup)</option>
+                      <option value="all">🌐 Dùng chung Email cho nhiều CLI (Tự động setup)</option>
                       <option value="gemini">Gemini CLI (gemini)</option>
                       <option value="claude">Claude Code CLI (claude)</option>
                       <option value="codex">Codex CLI (codex)</option>
@@ -3069,7 +3094,7 @@
                 </div>
                 <div class="form-row">
                   <label>
-                    <span>Mật khẩu Gmail / Tài khoản (Mã hóa AES-256 cục bộ)</span>
+                    <span>Mật khẩu Email / Tài khoản (Mã hóa AES-256 cục bộ)</span>
                     <input id="ap-acc-password" type="password" placeholder="Lưu sẵn để AI tự cấu hình & hỗ trợ đăng nhập..." />
                   </label>
                   <label>
@@ -3105,7 +3130,7 @@
                   <span class="muted small-text">🔒 ID, Mật khẩu &amp; App Password được mã hóa <strong>AES-256-GCM tại máy</strong> (chặn tuyệt đối đẩy lên GitHub) và đồng bộ mã hóa sang các máy đáng tin cậy.</span>
                   <div class="btn-group">
                     <button type="button" id="btn-ap-sync-accounts-devices" class="btn btn-secondary btn-xs" title="Đồng bộ mã hóa toàn bộ tài khoản tới các máy PC / Laptop / Điện thoại đang online">📲 Đồng bộ đa máy</button>
-                    <button type="submit" class="btn btn-primary btn-xs">➕ Thêm tài khoản AI / Gmail</button>
+                    <button type="submit" class="btn btn-primary btn-xs">➕ Thêm tài khoản Email / AI</button>
                   </div>
                 </div>
               </form>

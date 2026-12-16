@@ -6436,5 +6436,46 @@ html[data-theme="light"] .msw-ver-pill.is-latest {
   gap: 8px;
   margin-top: 8px;
 }
+.ap-email-mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+.ap-email-mode-left,
+.ap-email-mode-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ap-email-mode-btn.is-active {
+  background: rgba(59, 130, 246, 0.3);
+  border-color: rgba(96, 165, 250, 0.8);
+  color: #eff6ff;
+  font-weight: 700;
+}
+.ap-email-mode-hint {
+  flex-basis: 100%;
+  font-size: 0.75rem;
+}
+.ap-acc-swarm-pin-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.ap-acc-node-assign {
+  font-size: 0.78rem;
+  padding: 3px 8px;
+  border-radius: 7px;
+  min-width: 190px;
+}
 
 
