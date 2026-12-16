@@ -13,8 +13,8 @@ const execFileAsync = promisify(execFile);
 // Extra hard-protected paths that autonomous self-heal must NEVER overwrite blindly
 export const PROTECTED_SELF_HEAL_RE = /(^|\/)(data\/|\.git\/|\.env\b|keys\/|vault|src\/auth\.mjs|src\/secret-guard\.mjs|src\/self-evolve\.mjs|package-lock\.json)/i;
 const CANARY_WINDOW_MS = 5 * 60 * 1000;
-export const SELF_EVOLVE_LOCATE_TIMEOUT_MS = 180_000;
-export const SELF_EVOLVE_ROUND_TIMEOUT_MS = 300_000;
+export const SELF_EVOLVE_LOCATE_TIMEOUT_MS = 240_000;
+export const SELF_EVOLVE_ROUND_TIMEOUT_MS = 600_000;
 
 export function safeRepoPath(relPath, repoRoot = ROOT_DIR) {
   const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
