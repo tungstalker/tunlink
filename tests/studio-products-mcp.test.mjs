@@ -143,7 +143,7 @@ test('Server, Dashboard/Chat menus, standalone Products UI & Bridge script are p
   assert.match(serverJs, /\/api\/studio\/overview/);
   assert.match(serverJs, /\/api\/studio\/bridge\/download/);
   assert.match(serverJs, /'products\.html'/);
-  assert.match(serverJs, /const webCtx = isLocalCompanionRoute/);
+  assert.match(serverJs, /(?:const\s+)?webCtx\s*=\s*isLocalCompanionRoute/);
   assert.match(serverJs, /login-version\|badge-version/);
 
   assert.match(indexHtml, /href="\/products"[^>]*>.*Sản phẩm khác/s);
