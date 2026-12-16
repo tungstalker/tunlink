@@ -631,6 +631,11 @@ const nasHost = new LocalNasHost({
   }
 });
 const matrix = new ActivityMatrix();
+const activityMatrix = matrix;
+// Alias ở trên giữ tương thích với các handler cũ vẫn gọi activityMatrix.* —
+// trước đây binding này không tồn tại nên JS ném ReferenceError và route trả HTTP 500
+// (đã xảy ra với POST /api/peer-ai/switch-model). Trỏ đúng cùng một instance để
+// không nhân bản trạng thái activity và không phải sửa lẻ 7 điểm gọi trong file.
 
 function getLocalBeacon() {
   const macInfo = syncSelfMacToConfig();
@@ -1478,6 +1483,21 @@ const ecosystem = new EcosystemManager({
 });
 let chatBridge = null;
 let dailyTasks = null;
+
+// Instance ActivityMatrix duy nhất trong file này có tên là `matrix` (xem `const matrix = new ActivityMatrix();`).
+// Trước đây switchNodeModelShared gọi `activityMatrix.clearNodeRecentActivity(...)` — một binding không tồn tại —
+// gây ReferenceError và trả 500 cho POST /api/peer-ai/switch-model. Helper dưới đây gom việc xoá activity
+// recent vào một chỗ, dùng optional chaining + try/catch để không bao giờ làm hỏng luồng đổi model.
+function clearRecentActivityForNode(nodeId) {
+  const id = String(nodeId || '').trim();
+  if (!id) return;
+  try {
+    matrix?.clearNodeRecentActivity?.(id);
+  } catch {
+    // Activity bookkeeping là phụ trợ: bỏ qua lỗi, không làm fail việc switch model.
+  }
+}
+
 const switchNodeModelShared = async ({ targetNodeId, model, persistDefault = true }) => {
   const resolved = findLinkedTarget(targetNodeId || config.nodeId, null);
   if (!resolved) throw new Error('Không tìm thấy máy để đổi model.');
@@ -1495,7 +1515,7 @@ const switchNodeModelShared = async ({ targetNodeId, model, persistDefault = tru
     }
     saveConfig(config);
     invalidateSystemProfileCache();
-    activityMatrix.clearNodeRecentActivity(config.nodeId);
+    clearRecentActivityForNode(config.nodeId);
     desktopTunnelClient.pushProfilesNow().catch(() => {});
     return out;
   }
@@ -1508,7 +1528,7 @@ const switchNodeModelShared = async ({ targetNodeId, model, persistDefault = tru
   const data = await readJsonSafe(r);
   if (!r.ok) throw new Error(data?.error || `Đổi model trên ${resolved.node.nodeName} thất bại (${r.status})`);
   syncPeerProfileAfterAiControl(resolved.node.nodeId, { activeModel: model, ollama: data?.ollama });
-  activityMatrix.clearNodeRecentActivity(resolved.node.nodeId);
+  clearRecentActivityForNode(resolved.node.nodeId);
   await discovery.pollTrustedPeers().catch(() => {});
   return data;
 };
