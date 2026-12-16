@@ -289,6 +289,7 @@ import { readLatestOtpForAccount, runAccountConnectionTest } from './email-otp-r
 import { AuthAssistManager } from './auth-assist.mjs';
 import { BrowserAgentManager } from './browser-agent.mjs';
 import { CliAutoPilotManager } from './cli-autopilot.mjs';
+import { FreeLlmApiManager } from './freellmapi.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { saveOsCredentials } from './machine-credentials.mjs';
 import {
@@ -319,7 +320,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.19';
+let APP_VERSION = '5.24.20';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1813,6 +1814,32 @@ const cliAutoPilot = new CliAutoPilotManager({
   browserAgent,
   authAssist,
   readAccountOtpFn: readAccountOtpInternal
+});
+const freeLlmApi = new FreeLlmApiManager({
+  dataDir: DATA_DIR,
+  getPrimaryLanIp,
+  aiPool,
+  browserAgent,
+  authAssist,
+  readAccountOtpInternal,
+  getConfig: () => config,
+  callLocalAiFn: async (prompt) => {
+    try {
+      const base = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+      const model = config.activeModel || config.defaultModel || 'qwen2.5:3b';
+      const r = await fetch(`${base}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, prompt, stream: false }),
+        signal: AbortSignal.timeout(8000)
+      });
+      if (!r.ok) return '';
+      const d = await r.json().catch(() => ({}));
+      return d?.response || '';
+    } catch {
+      return '';
+    }
+  }
 });
 
 function resolveCliAutoPilotInvocation(account = null, { targetEngine = '', command = '', args = [] } = {}) {
@@ -9067,6 +9094,8 @@ async function handleRequest(req, res) {
       pathname.startsWith('/api/browser-agent/') ||
       pathname.startsWith('/api/desktop-agent/') ||
       pathname.startsWith('/api/cli-autopilot/') ||
+      pathname.startsWith('/api/mesh/freellmapi/') ||
+      pathname.startsWith('/api/freellmapi/') ||
       pathname.startsWith('/api/ext-api/') ||
       pathname.startsWith('/api/cloud/') ||
       pathname.startsWith('/api/ecosystem/') ||
@@ -10016,6 +10045,84 @@ async function handleRequest(req, res) {
           }
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi điều khiển trình duyệt tự động.' });
+        }
+      }
+      if (pathname.startsWith('/api/mesh/freellmapi/')) {
+        try {
+          const sub = pathname.slice('/api/mesh/freellmapi/'.length);
+          const body0 = req.method === 'GET' ? {} : await readJsonBody(req).catch(() => ({}));
+          const isDesktopNode = (n) => n && !isAndroidNode(n) && String(n.platform || '').toLowerCase() !== 'browser';
+          const dispatchToNode = async (nodeId, subPath, method, payload) => {
+            const resolved = findLinkedTarget(nodeId, null);
+            if (!resolved) return { nodeId, ok: false, error: 'Không tìm thấy máy đích.' };
+            if (resolved.isSelf) {
+              if (subPath === 'status') return { nodeId: config.nodeId, nodeName: config.nodeName, ...(await freeLlmApi.getStatus()) };
+              if (subPath === 'install') return { nodeId: config.nodeId, nodeName: config.nodeName, ...(await freeLlmApi.startInstall(payload)) };
+              if (subPath === 'control') return { nodeId: config.nodeId, nodeName: config.nodeName, ...(await freeLlmApi.controlService(payload)) };
+              if (subPath === 'provision') return { nodeId: config.nodeId, nodeName: config.nodeName, ...(await freeLlmApi.startAutoProvision(payload)) };
+              if (subPath === 'provision/action') return { nodeId: config.nodeId, nodeName: config.nodeName, ...(await freeLlmApi.handleProvisionAction(payload)) };
+            }
+            if (!resolved.node.online) {
+              return { nodeId: resolved.node.nodeId, nodeName: resolved.node.nodeName, ok: true, offline: true };
+            }
+            const rr = method === 'GET'
+              ? await peerFetch(resolved, `/api/freellmapi/${subPath}`, { timeoutMs: 8000 })
+              : await peerFetch(resolved, `/api/freellmapi/${subPath}`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(payload || {}),
+                  timeoutMs: 12000
+                });
+            if (rr.status === 404) {
+              return { nodeId: resolved.node.nodeId, nodeName: resolved.node.nodeName, ok: true, peerNeedsUpdate: true };
+            }
+            const parsed = await safeParseJsonResponse(rr);
+            return { nodeId: resolved.node.nodeId, nodeName: resolved.node.nodeName, ...parsed };
+          };
+
+          if (req.method === 'GET' && sub === 'status') {
+            if (url.searchParams.get('all') === '1') {
+              const desktopNodes = getLinkedNodes().filter((n) => n.online && isDesktopNode(n));
+              const results = await Promise.all(
+                desktopNodes.map((n) =>
+                  dispatchToNode(n.nodeId, 'status', 'GET', {}).catch((e) => ({
+                    nodeId: n.nodeId,
+                    nodeName: n.nodeName,
+                    ok: false,
+                    error: e?.message || 'network'
+                  }))
+                )
+              );
+              const targetId = url.searchParams.get('nodeId') || config.nodeId;
+              const selected = results.find((r) => r.nodeId === targetId) || results[0] || { ok: true };
+              return sendJson(res, 200, { ...selected, nodes: results });
+            }
+            const targetId = url.searchParams.get('nodeId') || config.nodeId;
+            return sendJson(res, 200, await dispatchToNode(targetId, 'status', 'GET', {}));
+          }
+
+          if (req.method === 'POST' && (sub === 'install' || sub === 'control' || sub === 'provision' || sub === 'provision/action')) {
+            const targetId = String(body0?.targetNodeId || config.nodeId).trim();
+            if (targetId === 'all' && (sub === 'install' || sub === 'control')) {
+              const desktopNodes = getLinkedNodes().filter((n) => n.online && isDesktopNode(n));
+              const results = await Promise.all(
+                desktopNodes.map((n) =>
+                  dispatchToNode(n.nodeId, sub, 'POST', body0).catch((e) => ({
+                    nodeId: n.nodeId,
+                    nodeName: n.nodeName,
+                    ok: false,
+                    error: e?.message || 'network'
+                  }))
+                )
+              );
+              return sendJson(res, 200, { ok: true, all: true, results });
+            }
+            const out = await dispatchToNode(targetId, sub, 'POST', body0);
+            return sendJson(res, out.ok === false ? 400 : 200, out);
+          }
+          return sendJson(res, 404, { ok: false, error: 'Route FreeLLMAPI không tồn tại.' });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi FreeLLMAPI mesh.' });
         }
       }
       if (pathname === '/api/desktop-agent' || pathname.startsWith('/api/desktop-agent/')) {
@@ -18089,6 +18196,30 @@ async function handleRequest(req, res) {
       if (pathname === '/api/gpu/fan') {
         try { return await handleGpuFanRequest(req, res, url, sendJson, readJsonBody); }
         catch (err) { return sendJson(res, 400, { ok: false, error: err && err.message ? err.message : 'GPU fan error' }); }
+      }
+      if (pathname.startsWith('/api/freellmapi/')) {
+        try {
+          const sub = pathname.slice('/api/freellmapi/'.length);
+          if (req.method === 'GET' && sub === 'status') {
+            return sendJson(res, 200, await freeLlmApi.getStatus());
+          }
+          const body = await readJsonBody(req).catch(() => ({}));
+          if (req.method === 'POST' && sub === 'install') {
+            return sendJson(res, 200, await freeLlmApi.startInstall(body));
+          }
+          if (req.method === 'POST' && sub === 'control') {
+            return sendJson(res, 200, await freeLlmApi.controlService(body));
+          }
+          if (req.method === 'POST' && sub === 'provision') {
+            return sendJson(res, 200, await freeLlmApi.startAutoProvision(body));
+          }
+          if (req.method === 'POST' && sub === 'provision/action') {
+            return sendJson(res, 200, await freeLlmApi.handleProvisionAction(body));
+          }
+          return sendJson(res, 404, { ok: false, error: 'Route FreeLLMAPI không tồn tại.' });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'FreeLLMAPI error' });
+        }
       }
       if (req.method === 'GET' && pathname === '/api/machine/settings') {
         return sendJson(res, 200, await getMachineSettingsStatus());

@@ -2541,14 +2541,97 @@
           <!-- ==================== TAB: EXTERNAL API POOL & CLI ACCOUNT ROTATION ==================== -->
           <div id="tab-aipool" class="tab-pane hidden">
             <div class="extapi-subnav" role="tablist" aria-label="Chế độ API Pool & External Gateway">
-              <button type="button" class="extapi-subnav-btn active" data-aipool-subview="all">📋 Tất cả</button>
-              <button type="button" class="extapi-subnav-btn" data-aipool-subview="gateway">🌐 Cấp API Ra Ngoài (Gateway / Hermes)</button>
-              <button type="button" class="extapi-subnav-btn" data-aipool-subview="pool">☁️ Kho API Vào (Pool)</button>
-              <button type="button" class="extapi-subnav-btn" data-aipool-subview="accounts">👤 Tài khoản Gmail, CLI &amp; OTP</button>
-              <button type="button" class="extapi-subnav-btn" data-aipool-subview="workers">🤖 Worker &amp; CLI</button>
+              <button type="button" class="extapi-subnav-btn active" data-aipool-subview="pool">☁️ Kho API &amp; FreeLLMAPI</button>
+              <button type="button" class="extapi-subnav-btn" data-aipool-subview="gateway">🌐 Cấp API Ra Ngoài</button>
+              <button type="button" class="extapi-subnav-btn" data-aipool-subview="accounts">👤 Gmail, CLI &amp; OTP</button>
+              <button type="button" class="extapi-subnav-btn" data-aipool-subview="workers">🤖 Worker &amp; Quota</button>
+              <button type="button" class="extapi-subnav-btn" data-aipool-subview="tools">🧩 Công cụ AI</button>
+              <button type="button" class="extapi-subnav-btn" data-aipool-subview="all">📋 Tất cả</button>
             </div>
 
-            <section id="ext-api-gateway-section" class="card extapi-card">
+            <section id="aipool-freellmapi-card" class="card ap-flm-hero">
+              <div class="card-head">
+                <div>
+                  <h2>⚡ FreeLLMAPI — Gom 87+ hãng AI miễn phí vào 1 Endpoint <code>/v1</code></h2>
+                  <span class="muted small-text">Cài đặt lên máy chỉ với 1 bấm, tự động đăng nhập Gmail &amp; điền API Token (Google AI Studio, Groq, Cerebras, OpenRouter, Mistral, Hugging Face...) dùng chung toàn cụm.</span>
+                </div>
+                <div class="btn-group">
+                  <span id="ap-flm-status-pill" class="pill pill-idle">Đang kiểm tra...</span>
+                  <a id="btn-ap-flm-open" href="http://127.0.0.1:3001" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-xs hidden">🌐 Mở UI :3001</a>
+                  <button type="button" id="btn-ap-flm-refresh" class="btn btn-ghost btn-xs">🔄 Làm mới</button>
+                </div>
+              </div>
+
+              <div class="ap-flm-bar mt-8">
+                <label class="ap-flm-node-select">
+                  <span>Máy cài đặt / điều khiển</span>
+                  <select id="ap-flm-node">
+                    <option value="">🖥️ Máy hiện tại</option>
+                    <option value="all">🌐 Tất cả máy tính Online</option>
+                  </select>
+                </label>
+                <div class="btn-group">
+                  <button type="button" id="btn-ap-flm-install" class="btn btn-primary btn-xs">⚡ Cài FreeLLMAPI</button>
+                  <button type="button" id="btn-ap-flm-start" class="btn btn-secondary btn-xs hidden">▶️ Bật</button>
+                  <button type="button" id="btn-ap-flm-stop" class="btn btn-ghost btn-xs hidden">⏹️ Tắt</button>
+                  <button type="button" id="btn-ap-flm-sync" class="btn btn-accent btn-xs">🔁 Đồng bộ Key</button>
+                </div>
+              </div>
+
+              <div id="ap-flm-nodes-strip" class="ap-flm-nodes-strip mt-8"></div>
+
+              <div id="ap-flm-provision-box" class="ap-flm-provision-box mt-10">
+                <div class="ap-flm-prov-head">
+                  <strong>🤖 1-Click Gmail → Tự động Login &amp; Điền Token cho FreeLLMAPI</strong>
+                  <span class="muted small-text">Tự mở Chrome đăng nhập Gmail, hỗ trợ đọc OTP, dừng chờ bạn bấm nếu gặp CAPTCHA/2FA, và tự lưu Key vào cả FreeLLMAPI &amp; Kho API.</span>
+                </div>
+                <div class="form-row mt-8">
+                  <label>
+                    <span>Chọn tài khoản Gmail đã lưu</span>
+                    <select id="ap-flm-account">
+                      <option value="">✍️ Nhập tài khoản Gmail mới bên cạnh</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Email Gmail *</span>
+                    <input id="ap-flm-email" type="email" placeholder="tenban@gmail.com" />
+                  </label>
+                  <label>
+                    <span>Mật khẩu Gmail (tùy chọn — lưu mã hóa cục bộ)</span>
+                    <input id="ap-flm-password" type="password" placeholder="Để trống nếu đã lưu hoặc tự bấm trên Chrome" />
+                  </label>
+                </div>
+                <details class="ap-flm-adv mt-6">
+                  <summary class="muted clickable small-text">⚙️ Tùy chọn hãng tự lấy Key &amp; Gmail App Password đọc OTP</summary>
+                  <div class="form-row mt-8">
+                    <label>
+                      <span>📩 Gmail App Password 16 ký tự (tùy chọn)</span>
+                      <input id="ap-flm-app-pass" type="password" placeholder="abcd efgh ijkl mnop" />
+                    </label>
+                    <label style="justify-content:flex-end;">
+                      <label class="checkbox-inline"><input type="checkbox" id="ap-flm-save-account" checked /><span>💾 Lưu tài khoản Gmail mã hóa vào Kho API</span></label>
+                    </label>
+                  </div>
+                  <div id="ap-flm-providers-checks" class="ap-flm-providers-grid mt-8">
+                    <label class="checkbox-inline"><input type="checkbox" value="google" checked /><span>✨ Google AI Studio</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" value="groq" checked /><span>⚡ Groq</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" value="cerebras" checked /><span>🚀 Cerebras</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" value="openrouter" checked /><span>🧭 OpenRouter</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" value="mistral" /><span>🌊 Mistral AI</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" value="huggingface" /><span>🤗 Hugging Face</span></label>
+                    <label class="checkbox-inline"><input type="checkbox" value="nvidia" /><span>🟢 NVIDIA NIM</span></label>
+                  </div>
+                </details>
+                <div class="form-footer mt-8">
+                  <span id="ap-flm-meta-hint" class="muted small-text">Tự động bật sẵn các provider không cần key + tạo Unified Key <code>freellmapi-...</code> cho toàn Swarm.</span>
+                  <button type="button" id="btn-ap-flm-provision" class="btn btn-primary btn-xs">🚀 1-Click Tự động Login &amp; Điền Token</button>
+                </div>
+              </div>
+
+              <div id="ap-flm-job-box" class="ap-flm-job-box mt-10 hidden"></div>
+            </section>
+
+            <section id="ext-api-gateway-section" class="card extapi-card hidden">
               <div class="card-head">
                 <div>
                   <h2>🌐 Cấp API Ra Ngoài — Từng Máy &amp; Toàn Swarm (Chuẩn OpenAI <code>/v1</code>)</h2>
@@ -2571,14 +2654,20 @@
                 <span id="aipool-api-pill" class="pill pill-idle">0 API sẵn sàng</span>
               </div>
               <p class="muted small-text">
-                Nhập API Key hoặc Access Token (OpenAI, Claude, Gemini, <strong>xAI Grok, Kimi/Kiwi, Qwen, Zhipu GLM, DeepSeek, Groq, OpenRouter, Mistral, Perplexity, Hugging Face</strong> hoặc Custom Token) <strong>mã hóa AES-256-GCM tại máy</strong> (chặn tuyệt đối đẩy lên GitHub). Mọi máy tính yếu hoặc điện thoại trong mạng TunLink đều có thể dùng chung!
+                Quản lý tập trung toàn bộ API Key &amp; FreeLLMAPI <strong>mã hóa AES-256-GCM tại máy</strong> (OpenAI, Claude, Gemini, Grok, Kimi, Qwen, DeepSeek, Groq, OpenRouter, Cerebras, FreeLLMAPI...).
               </p>
 
-              <form id="aipool-provider-form" class="task-form mt-12">
+              <div id="ap-provider-groups-bar" class="ap-provider-groups-bar mt-10 hidden"></div>
+              <div id="aipool-providers-list" class="files-list mt-10"></div>
+
+              <details id="ap-provider-form-details" class="ap-collapsible-form mt-12">
+                <summary class="clickable small-text"><strong>➕ Thêm API Key / Token thủ công hoặc nhập hàng loạt</strong></summary>
+                <form id="aipool-provider-form" class="task-form mt-10">
                 <div class="form-row">
                   <label>
                     <span>Kênh API / Token</span>
                     <select id="ap-provider-type">
+                      <option value="freellmapi">⚡ FreeLLMAPI (1.300+ Free Models)</option>
                       <option value="openai">OpenAI (GPT-4o / 4.1 / o3)</option>
                       <option value="anthropic">Anthropic Claude API</option>
                       <option value="gemini">Google Gemini API</option>
@@ -2653,12 +2742,10 @@
                   </div>
                 </div>
               </form>
-
-              <div id="ap-provider-groups-bar" class="ap-provider-groups-bar mt-12 hidden"></div>
-              <div id="aipool-providers-list" class="files-list mt-12"></div>
+              </details>
             </section>
 
-            <section id="aipool-webai-card" class="card mt-12">
+            <section id="aipool-webai-card" class="card mt-12 hidden">
               <div class="card-head">
                 <h2>🌐 Kênh AI Bản Web (Gemini Web, AI Studio, ChatGPT Web, Claude Web...)</h2>
                 <span id="aipool-webai-pill" class="pill pill-idle">0 kênh Bản Web</span>
@@ -2674,7 +2761,9 @@
                 <button type="button" class="btn btn-secondary btn-xs" data-webai-quick="deepseek-web">🐋 + DeepSeek Web</button>
                 <button type="button" class="btn btn-secondary btn-xs" data-webai-quick="perplexity-web">🔍 + Perplexity Web</button>
               </div>
-              <form id="aipool-webai-form" class="task-form mt-12">
+              <details id="ap-webai-form-details" class="ap-collapsible-form mt-10">
+                <summary class="clickable small-text"><strong>➕ Cấu hình Kênh AI Bản Web mới</strong></summary>
+              <form id="aipool-webai-form" class="task-form mt-10">
                 <div class="form-row">
                   <label>
                     <span>Loại Bản Web</span>
@@ -2717,10 +2806,11 @@
                   <button type="submit" class="btn btn-primary btn-xs">➕ Lưu kênh Bản Web</button>
                 </div>
               </form>
+              </details>
               <div id="aipool-webai-list" class="files-list mt-12"></div>
             </section>
 
-            <section id="aipool-imagegen-card" class="card mt-12">
+            <section id="aipool-imagegen-card" class="card mt-12 hidden">
               <div class="card-head">
                 <div>
                   <h2>🎨 Tạo ảnh AI (Gemini / Imagen API miễn phí &amp; Kênh Web)</h2>
@@ -2761,7 +2851,7 @@
               <div id="ap-img-gallery" class="ap-img-gallery mt-12"></div>
             </section>
 
-            <section id="aipool-android-gemini-card" class="card mt-12">
+            <section id="aipool-android-gemini-card" class="card mt-12 hidden">
               <div class="card-head">
                 <div>
                   <h2>📱 Android Gemini Worker (Tận dụng app Gemini trên điện thoại)</h2>
@@ -2806,7 +2896,7 @@
               <div id="ap-andgem-result" class="mt-12 hidden"></div>
             </section>
 
-            <section id="aipool-quota-card" class="card mt-12">
+            <section id="aipool-quota-card" class="card mt-12 hidden">
               <div class="card-head">
                 <div>
                   <h2>📊 Biểu đồ Quota CLI &amp; AI Toàn Cụm</h2>
@@ -2822,7 +2912,7 @@
               </div>
             </section>
 
-            <section id="aipool-worker-card" class="card mt-12">
+            <section id="aipool-worker-card" class="card mt-12 hidden">
               <div class="card-head">
                 <h2>🖥️ Tự động Phân bổ CLI, Gmail (5–10h) &amp; API theo từng Máy Worker</h2>
                 <span id="ap-worker-summary-pill" class="pill pill-idle">Đang tải máy Worker...</span>
@@ -2884,7 +2974,7 @@
               </details>
             </section>
 
-            <section id="aipool-cli-card" class="card mt-12">
+            <section id="aipool-cli-card" class="card mt-12 hidden">
               <div class="card-head">
                 <h2>🔄 Xoay vòng CLI &amp; Quản lý nhiều Tài khoản AI (Tiết kiệm Token)</h2>
                 <div class="btn-group">
@@ -2896,7 +2986,9 @@
                 Tự động luân phiên giữa nhiều phần mềm CLI (<code>gemini</code>, <code>claude</code>, <code>codex</code>, <code>agy</code>, <code>opencode</code>) và nhiều tài khoản riêng biệt. Mỗi tài khoản có <strong>thư mục đăng nhập tách biệt hoàn toàn</strong> — khi 1 tài khoản hết quota/429, hệ thống tự chuyển sang tài khoản hoặc CLI kế tiếp!
               </p>
 
-              <form id="aipool-rotation-form" class="task-form mt-12">
+              <details id="ap-rotation-details" class="ap-collapsible-form mt-10">
+                <summary class="clickable small-text"><strong>⚙️ Tùy chỉnh chiến lược xoay vòng &amp; Anti-Ban nâng cao</strong></summary>
+              <form id="aipool-rotation-form" class="task-form mt-10">
                 <div class="form-row">
                   <label>
                     <span>Chiến lược xoay vòng</span>
@@ -2946,10 +3038,11 @@
                   <button type="submit" class="btn btn-accent btn-xs">💾 Lưu cấu hình xoay vòng</button>
                 </div>
               </form>
+              </details>
 
-              <hr class="soft-hr" />
-
-              <form id="aipool-account-form" class="task-form mt-12">
+              <details id="ap-account-form-details" class="ap-collapsible-form mt-10" open>
+                <summary class="clickable small-text"><strong>➕ Thêm tài khoản Gmail / AI CLI mới</strong></summary>
+              <form id="aipool-account-form" class="task-form mt-10">
                 <div class="form-row">
                   <label>
                     <span>Áp dụng cho phần mềm AI CLI</span>
@@ -3013,12 +3106,13 @@
                   </div>
                 </div>
               </form>
+              </details>
 
               <div id="ap-auth-assist-panel" class="ap-auth-assist-panel mt-10 hidden"></div>
               <div id="aipool-accounts-list" class="files-list mt-12"></div>
             </section>
 
-            <section id="aipool-log-card" class="card mt-12">
+            <section id="aipool-log-card" class="card mt-12 hidden">
               <div class="card-head">
                 <h2>📜 Nhật ký xoay vòng CLI &amp; gọi API gần đây</h2>
                 <span class="muted small-text">Tự động cập nhật</span>

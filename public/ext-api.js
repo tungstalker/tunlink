@@ -539,15 +539,27 @@
   }
 
   const AIPOOL_SUBVIEW_MAP = {
+    pool: ['aipool-freellmapi-card', 'aipool-in-providers-card'],
     gateway: ['ext-api-gateway-section'],
-    pool: ['aipool-in-providers-card', 'aipool-webai-card', 'aipool-quota-card'],
-    accounts: ['aipool-cli-card', 'aipool-worker-card'],
-    workers: ['aipool-worker-card', 'aipool-cli-card', 'aipool-log-card'],
-    all: ['ext-api-gateway-section', 'aipool-in-providers-card', 'aipool-webai-card', 'aipool-quota-card', 'aipool-worker-card', 'aipool-cli-card', 'aipool-log-card']
+    accounts: ['aipool-cli-card'],
+    workers: ['aipool-quota-card', 'aipool-worker-card'],
+    tools: ['aipool-webai-card', 'aipool-imagegen-card', 'aipool-android-gemini-card', 'aipool-log-card'],
+    all: [
+      'aipool-freellmapi-card',
+      'aipool-in-providers-card',
+      'ext-api-gateway-section',
+      'aipool-cli-card',
+      'aipool-quota-card',
+      'aipool-worker-card',
+      'aipool-webai-card',
+      'aipool-imagegen-card',
+      'aipool-android-gemini-card',
+      'aipool-log-card'
+    ]
   };
 
-  function applyAipoolSubview(view = 'all') {
-    const cleanView = Object.prototype.hasOwnProperty.call(AIPOOL_SUBVIEW_MAP, view) ? view : 'all';
+  function applyAipoolSubview(view = 'pool') {
+    const cleanView = Object.prototype.hasOwnProperty.call(AIPOOL_SUBVIEW_MAP, view) ? view : 'pool';
     document.querySelectorAll('[data-aipool-subview]').forEach((b) => {
       b.classList.toggle('active', b.getAttribute('data-aipool-subview') === cleanView);
     });

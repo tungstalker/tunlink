@@ -1,0 +1,1130 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { DATA_DIR } from './config.mjs';
+import { runLinuxAdminCommand } from './machine-credentials.mjs';
+
+const execFileAsync = promisify(execFile);
+
+export const FREELMAPI_REPO_URL = 'https://github.com/tashfeenahmed/freellmapi.git';
+export const FREELMAPI_DEFAULT_PORT = 3001;
+
+export const FREELMAPI_PLAYBOOKS = [
+  {
+    platform: 'google',
+    label: 'Google AI Studio',
+    aiPoolType: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    defaultModel: 'gemini-2.5-flash',
+    url: 'https://aistudio.google.com/apikey',
+    keyRegex: /\b(AIza[0-9A-Za-z_-]{33,45})\b/g,
+    createButtonHints: ['create api key', 'tạo khóa api', 'new api key', 'generate api key']
+  },
+  {
+    platform: 'groq',
+    label: 'Groq',
+    aiPoolType: 'groq',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    defaultModel: 'llama-3.3-70b-versatile',
+    url: 'https://console.groq.com/keys',
+    keyRegex: /\b(gsk_[0-9A-Za-z]{40,})\b/g,
+    createButtonHints: ['create api key', 'create key', 'new api key']
+  },
+  {
+    platform: 'cerebras',
+    label: 'Cerebras',
+    aiPoolType: 'cerebras',
+    baseUrl: 'https://api.cerebras.ai/v1',
+    defaultModel: 'llama-3.3-70b',
+    url: 'https://cloud.cerebras.ai/',
+    keyRegex: /\b(csk-[0-9A-Za-z_-]{30,})\b/g,
+    createButtonHints: ['create api key', 'generate api key', 'new key']
+  },
+  {
+    platform: 'openrouter',
+    label: 'OpenRouter',
+    aiPoolType: 'openrouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'google/gemini-2.5-flash:free',
+    url: 'https://openrouter.ai/settings/keys',
+    keyRegex: /\b(sk-or-v1-[0-9a-fA-F]{40,})\b/g,
+    createButtonHints: ['create api key', 'create key']
+  },
+  {
+    platform: 'mistral',
+    label: 'Mistral AI',
+    aiPoolType: 'mistral',
+    baseUrl: 'https://api.mistral.ai/v1',
+    defaultModel: 'mistral-large-latest',
+    url: 'https://console.mistral.ai/api-keys',
+    keyRegex: null, // Matched only inside explicit key-reveal context
+    createButtonHints: ['create new key', 'create api key', 'new key']
+  },
+  {
+    platform: 'huggingface',
+    label: 'Hugging Face',
+    aiPoolType: 'huggingface',
+    baseUrl: 'https://router.huggingface.co/v1',
+    defaultModel: 'Qwen/Qwen2.5-72B-Instruct',
+    url: 'https://huggingface.co/settings/tokens',
+    keyRegex: /\b(hf_[0-9A-Za-z]{25,})\b/g,
+    createButtonHints: ['create new token', 'new token', 'generate a token']
+  },
+  {
+    platform: 'nvidia',
+    label: 'NVIDIA NIM',
+    aiPoolType: 'custom',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    defaultModel: 'meta/llama-3.3-70b-instruct',
+    url: 'https://build.nvidia.com/',
+    keyRegex: /\b(nvapi-[0-9A-Za-z_-]{40,})\b/g,
+    createButtonHints: ['get api key', 'generate key', 'create api key']
+  }
+];
+
+const KEY_EXTRACT_PATTERNS = [
+  { platform: 'google', regex: /\b(AIza[0-9A-Za-z_-]{33,45})\b/g },
+  { platform: 'groq', regex: /\b(gsk_[0-9A-Za-z]{40,})\b/g },
+  { platform: 'cerebras', regex: /\b(csk-[0-9A-Za-z_-]{30,})\b/g },
+  { platform: 'openrouter', regex: /\b(sk-or-v1-[0-9a-fA-F]{40,})\b/g },
+  { platform: 'huggingface', regex: /\b(hf_[0-9A-Za-z]{25,})\b/g },
+  { platform: 'nvidia', regex: /\b(nvapi-[0-9A-Za-z_-]{40,})\b/g }
+];
+
+const AI_POOL_TO_FREELMAPI_MAP = {
+  gemini: 'google',
+  google: 'google',
+  groq: 'groq',
+  cerebras: 'cerebras',
+  openrouter: 'openrouter',
+  mistral: 'mistral',
+  huggingface: 'huggingface',
+  zhipu: 'zhipu',
+  cloudflare: 'cloudflare',
+  cohere: 'cohere',
+  nvidia: 'nvidia'
+};
+
+/**
+ * Map a TunLink Kho API provider identifier to the corresponding FreeLLMAPI platform slug.
+ */
+export function mapAiPoolProviderToFreeLlmApi(providerType = '') {
+  const key = String(providerType || '').trim().toLowerCase();
+  return AI_POOL_TO_FREELMAPI_MAP[key] || '';
+}
+
+/**
+ * Extract and deduplicate known provider API keys from arbitrary page/DOM/clipboard text.
+ */
+export function extractProviderKeysFromText(text = '', hintPlatform = '') {
+  const src = String(text || '');
+  if (!src) return [];
+  const seen = new Set();
+  const out = [];
+
+  for (const { platform, regex } of KEY_EXTRACT_PATTERNS) {
+    regex.lastIndex = 0;
+    let match;
+    while ((match = regex.exec(src)) !== null) {
+      const key = match[1];
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ platform, key });
+    }
+  }
+
+  if (String(hintPlatform || '').toLowerCase() === 'mistral') {
+    const modalMatch = src.match(/(?:api\s*key|secret\s*key|your\s*key|copy)[^A-Za-z0-9]{0,24}([A-Za-z0-9]{32})\b/i);
+    if (modalMatch && !seen.has(modalMatch[1])) {
+      seen.add(modalMatch[1]);
+      out.push({ platform: 'mistral', key: modalMatch[1] });
+    }
+  }
+  return out;
+}
+
+function getPlaybook(platform) {
+  const p = String(platform || '').toLowerCase().trim();
+  return FREELMAPI_PLAYBOOKS.find((x) => x.platform === p) || null;
+}
+
+function createVaultCrypto(dataDir) {
+  const dir = path.resolve(String(dataDir || DATA_DIR));
+  const vaultPath = path.join(dir, 'freellmapi.vault.json');
+  const keyPath = path.join(dir, 'freellmapi.key');
+
+  const ensureDir = () => {
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  };
+
+  const getKey = () => {
+    ensureDir();
+    if (fs.existsSync(keyPath)) {
+      try {
+        const hex = fs.readFileSync(keyPath, 'utf8').trim();
+        if (/^[a-fA-F0-9]{64}$/.test(hex)) return Buffer.from(hex, 'hex');
+      } catch {}
+    }
+    const key = crypto.randomBytes(32);
+    fs.writeFileSync(keyPath, key.toString('hex'), { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(keyPath, 0o600); } catch {}
+    return key;
+  };
+
+  const encrypt = (plain) => {
+    const s = String(plain || '');
+    if (!s) return '';
+    const key = getKey();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const enc = Buffer.concat([cipher.update(s, 'utf8'), cipher.final()]);
+    return `enc:v1:${iv.toString('hex')}:${cipher.getAuthTag().toString('hex')}:${enc.toString('hex')}`;
+  };
+
+  const decrypt = (stored) => {
+    const s = String(stored || '');
+    if (!s) return '';
+    if (!s.startsWith('enc:v1:')) return s;
+    try {
+      const [, , ivHex, tagHex, dataHex] = s.split(':');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', getKey(), Buffer.from(ivHex, 'hex'));
+      decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+      return Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]).toString('utf8');
+    } catch {
+      return '';
+    }
+  };
+
+  return { vaultPath, ensureDir, encrypt, decrypt };
+}
+
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 4500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    const text = await res.text();
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
+    return { ok: res.ok, status: res.status, data };
+  } catch (err) {
+    return { ok: false, status: 0, data: { error: err?.message || 'network' } };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runCmd(cmd, args, { cwd, timeoutMs = 180000 } = {}) {
+  try {
+    const { stdout, stderr } = await execFileAsync(cmd, args, {
+      cwd,
+      timeout: timeoutMs,
+      maxBuffer: 8 * 1024 * 1024,
+      windowsHide: true
+    });
+    return { ok: true, stdout: String(stdout || ''), stderr: String(stderr || ''), code: 0 };
+  } catch (err) {
+    return {
+      ok: false,
+      stdout: String(err?.stdout || ''),
+      stderr: String(err?.stderr || err?.message || ''),
+      code: err?.code ?? 1
+    };
+  }
+}
+
+export class FreeLlmApiManager {
+  constructor({
+    dataDir = DATA_DIR,
+    installDir = path.join(os.homedir(), 'freellmapi'),
+    getPrimaryLanIp = () => '127.0.0.1',
+    aiPool = null,
+    browserAgent = null,
+    authAssist = null,
+    readAccountOtpInternal = null,
+    getConfig = () => ({ nodeId: 'local' }),
+    callLocalAiFn = null
+  } = {}) {
+    this.dataDir = path.resolve(String(dataDir || DATA_DIR));
+    this.defaultInstallDir = path.resolve(String(installDir || path.join(os.homedir(), 'freellmapi')));
+    this.getPrimaryLanIp = getPrimaryLanIp;
+    this.aiPool = aiPool;
+    this.browserAgent = browserAgent;
+    this.authAssist = authAssist;
+    this.readAccountOtpInternal = readAccountOtpInternal;
+    this.getConfig = getConfig;
+    this.callLocalAiFn = callLocalAiFn;
+    this._crypto = createVaultCrypto(this.dataDir);
+    this.vault = this._loadVault();
+    this.installJob = null;
+    this.provisionJob = null;
+    this._waitResolver = null;
+  }
+
+  _loadVault() {
+    const defaults = {
+      installDir: this.defaultInstallDir,
+      port: FREELMAPI_DEFAULT_PORT,
+      mode: '',
+      adminEmail: '',
+      adminPasswordEnc: '',
+      sessionTokenEnc: '',
+      unifiedKeyEnc: '',
+      lastSyncedAt: null
+    };
+    try {
+      if (fs.existsSync(this._crypto.vaultPath)) {
+        const parsed = JSON.parse(fs.readFileSync(this._crypto.vaultPath, 'utf8'));
+        return { ...defaults, ...parsed };
+      }
+    } catch {}
+    return defaults;
+  }
+
+  _saveVault() {
+    this._crypto.ensureDir();
+    fs.writeFileSync(this._crypto.vaultPath, JSON.stringify(this.vault, null, 2), { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(this._crypto.vaultPath, 0o600); } catch {}
+  }
+
+  _baseUrl() {
+    const port = Number(this.vault.port) || FREELMAPI_DEFAULT_PORT;
+    return `http://127.0.0.1:${port}`;
+  }
+
+  _lanUrl() {
+    const port = Number(this.vault.port) || FREELMAPI_DEFAULT_PORT;
+    const ip = String(this.getPrimaryLanIp?.() || '127.0.0.1').trim() || '127.0.0.1';
+    return `http://${ip}:${port}`;
+  }
+
+  _isInstalled() {
+    const dir = this.vault.installDir || this.defaultInstallDir;
+    return fs.existsSync(path.join(dir, 'package.json')) || fs.existsSync(path.join(dir, 'docker-compose.yml'));
+  }
+
+  async _hasDocker() {
+    const r = await runCmd('docker', ['info'], { timeoutMs: 3500 });
+    return r.ok;
+  }
+
+  async _probeServer() {
+    const base = this._baseUrl();
+    const ping = await fetchJsonWithTimeout(`${base}/api/ping`, {}, 2500);
+    if (!ping.ok) return { running: false, setupComplete: null };
+    const authSt = await fetchJsonWithTimeout(`${base}/api/auth/status`, {}, 2500);
+    const setupComplete = authSt.ok ? Boolean(authSt.data?.setupComplete ?? authSt.data?.initialized ?? (authSt.data?.needsSetup === false)) : null;
+    return { running: true, setupComplete, authStatus: authSt.data };
+  }
+
+  async getStatus() {
+    const installed = this._isInstalled();
+    const [hasDocker, probe] = await Promise.all([this._hasDocker(), this._probeServer()]);
+    let keyCount = null;
+    let token = this._crypto.decrypt(this.vault.sessionTokenEnc);
+    if (probe.running && !token && this.vault.adminEmail && this.vault.adminPasswordEnc) {
+      try {
+        token = await this._loginExisting(this.vault.adminEmail, this._crypto.decrypt(this.vault.adminPasswordEnc));
+      } catch {}
+    }
+    if (probe.running && token) {
+      const keysRes = await fetchJsonWithTimeout(`${this._baseUrl()}/api/keys`, {
+        headers: { Authorization: `Bearer ${token}` }
+      }, 2500);
+      if (keysRes.ok) {
+        if (Array.isArray(keysRes.data)) keyCount = keysRes.data.length;
+        else if (Array.isArray(keysRes.data?.keys)) keyCount = keysRes.data.keys.length;
+      }
+    }
+    const port = Number(this.vault.port) || FREELMAPI_DEFAULT_PORT;
+    return {
+      ok: true,
+      installed,
+      running: probe.running,
+      mode: this.vault.mode || (hasDocker ? 'docker' : 'node'),
+      port,
+      url: this._baseUrl(),
+      lanUrl: this._lanUrl(),
+      installDir: this.vault.installDir || this.defaultInstallDir,
+      setupComplete: probe.setupComplete,
+      keyCount,
+      unifiedKeyLinked: Boolean(this._crypto.decrypt(this.vault.unifiedKeyEnc)),
+      adminEmail: this.vault.adminEmail || '',
+      hasDocker,
+      lastSyncedAt: this.vault.lastSyncedAt || null,
+      installJob: this.installJob ? { ...this.installJob, logs: [...(this.installJob.logs || [])] } : null,
+      provisionJob: this.provisionJob ? {
+        ...this.provisionJob,
+        providers: (this.provisionJob.providers || []).map((p) => ({ ...p })),
+        logs: [...(this.provisionJob.logs || [])]
+      } : null,
+      playbooks: FREELMAPI_PLAYBOOKS.map(({ platform, label, url, aiPoolType }) => ({ platform, label, url, aiPoolType }))
+    };
+  }
+
+  _logInstall(line) {
+    if (!this.installJob) return;
+    this.installJob.logs.push(`[${new Date().toLocaleTimeString('vi-VN')}] ${line}`);
+    if (this.installJob.logs.length > 60) this.installJob.logs = this.installJob.logs.slice(-60);
+    this.installJob.updatedAt = new Date().toISOString();
+  }
+
+  _ensureEnvFile(dir, port, hostBind) {
+    const envPath = path.join(dir, '.env');
+    if (fs.existsSync(envPath)) {
+      const existing = fs.readFileSync(envPath, 'utf8');
+      if (/ENCRYPTION_KEY=[0-9a-fA-F]{32,}/.test(existing)) {
+        return;
+      }
+    }
+    const encKey = crypto.randomBytes(32).toString('hex');
+    const content = `ENCRYPTION_KEY=${encKey}\nPORT=${port}\nHOST_BIND=${hostBind}\n`;
+    fs.writeFileSync(envPath, content, { encoding: 'utf8', mode: 0o600 });
+  }
+
+  async _waitUntilReady(timeoutMs = 45000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const probe = await this._probeServer();
+      if (probe.running) return true;
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    return false;
+  }
+
+  async _spawnNodeServer(dir, port) {
+    const distEntry = path.join(dir, 'server', 'dist', 'index.js');
+    if (!fs.existsSync(distEntry)) {
+      throw new Error('Không tìm thấy server/dist/index.js sau khi build FreeLLMAPI.');
+    }
+    const logPath = path.join(this.dataDir, 'freellmapi.log');
+    this._crypto.ensureDir();
+    const outFd = fs.openSync(logPath, 'a');
+    const child = spawn(process.execPath, [distEntry], {
+      cwd: dir,
+      detached: true,
+      stdio: ['ignore', outFd, outFd],
+      env: { ...process.env, PORT: String(port), HOST: '0.0.0.0' },
+      windowsHide: true
+    });
+    child.unref();
+    try { fs.closeSync(outFd); } catch {}
+    if (child.pid) {
+      fs.writeFileSync(path.join(this.dataDir, 'freellmapi.pid'), String(child.pid), 'utf8');
+    }
+  }
+
+  async startInstall({ mode = 'auto', port = FREELMAPI_DEFAULT_PORT, hostBind = '0.0.0.0', sudoPassword = '' } = {}) {
+    if (this.installJob && this.installJob.status === 'running') {
+      return { ok: true, alreadyRunning: true, installJob: this.installJob };
+    }
+    const cleanPort = Math.max(1024, Math.min(65535, Number(port) || FREELMAPI_DEFAULT_PORT));
+    const dir = this.vault.installDir || this.defaultInstallDir;
+    this.vault.port = cleanPort;
+    this.vault.installDir = dir;
+
+    this.installJob = {
+      id: `flm-inst-${Date.now()}`,
+      status: 'running',
+      step: 'Đang kiểm tra môi trường...',
+      error: '',
+      logs: [],
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+
+    const runInstallAsync = async () => {
+      try {
+        const hasDocker = mode === 'node' ? false : await this._hasDocker();
+        const chosenMode = mode === 'docker' ? 'docker' : (mode === 'node' ? 'node' : (hasDocker ? 'docker' : 'node'));
+        this.vault.mode = chosenMode;
+        this._saveVault();
+        this._logInstall(`Chế độ cài đặt: ${chosenMode === 'docker' ? 'Docker Compose' : 'Node.js bản địa'}`);
+
+        this.installJob.step = 'Đang tải mã nguồn FreeLLMAPI từ GitHub...';
+        if (fs.existsSync(path.join(dir, '.git'))) {
+          this._logInstall(`Cập nhật repo tại ${dir}...`);
+          await runCmd('git', ['pull', '--ff-only'], { cwd: dir, timeoutMs: 120000 });
+        } else {
+          if (fs.existsSync(dir) && fs.readdirSync(dir).length > 0 && !this._isInstalled()) {
+            throw new Error(`Thư mục ${dir} đã tồn tại nhưng không phải repo FreeLLMAPI.`);
+          }
+          if (!fs.existsSync(dir)) {
+            this._logInstall(`Clone ${FREELMAPI_REPO_URL} -> ${dir}...`);
+            const cloneRes = await runCmd('git', ['clone', '--depth', '1', FREELMAPI_REPO_URL, dir], { timeoutMs: 180000 });
+            if (!cloneRes.ok) throw new Error(`git clone thất bại: ${cloneRes.stderr || cloneRes.stdout}`);
+          }
+        }
+
+        this.installJob.step = 'Đang tạo .env & khóa mã hóa AES-256...';
+        this._ensureEnvFile(dir, cleanPort, hostBind);
+        this._logInstall('Đã kiểm tra/tạo .env với ENCRYPTION_KEY an toàn.');
+
+        if (chosenMode === 'docker') {
+          this.installJob.step = 'Đang kéo image & khởi chạy Docker container...';
+          let upRes = await runCmd('docker', ['compose', 'up', '-d'], { cwd: dir, timeoutMs: 300000 });
+          if (!upRes.ok && process.platform === 'linux' && /permission denied/i.test(upRes.stderr)) {
+            this._logInstall('Thử docker compose qua sudo...');
+            const adm = await runLinuxAdminCommand(`cd "${dir}" && docker compose up -d`, sudoPassword, 300000);
+            upRes = { ok: adm.ok, stderr: adm.error || adm.stderr || '', stdout: adm.stdout || '' };
+          }
+          if (!upRes.ok) throw new Error(`docker compose up thất bại: ${upRes.stderr || upRes.stdout}`);
+        } else {
+          this.installJob.step = 'Đang cài npm dependencies (có thể mất 1-3 phút)...';
+          this._logInstall('Chạy npm install...');
+          const instRes = await runCmd(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install'], { cwd: dir, timeoutMs: 300000 });
+          if (!instRes.ok) throw new Error(`npm install thất bại: ${instRes.stderr.slice(-400)}`);
+
+          this.installJob.step = 'Đang build server & dashboard...';
+          this._logInstall('Chạy npm run build...');
+          const buildRes = await runCmd(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'build'], { cwd: dir, timeoutMs: 300000 });
+          if (!buildRes.ok) throw new Error(`npm run build thất bại: ${buildRes.stderr.slice(-400)}`);
+
+          this.installJob.step = 'Đang khởi động server FreeLLMAPI...';
+          await this._spawnNodeServer(dir, cleanPort);
+        }
+
+        this.installJob.step = 'Đang chờ FreeLLMAPI phản hồi cổng :' + cleanPort + '...';
+        const ready = await this._waitUntilReady(45000);
+        if (!ready) {
+          throw new Error(`FreeLLMAPI chưa phản hồi tại ${this._baseUrl()} sau 45 giây.`);
+        }
+
+        this._logInstall('FreeLLMAPI đã chạy thành công!');
+        this.installJob.status = 'done';
+        this.installJob.step = 'Hoàn tất cài đặt & đang chạy!';
+        this.installJob.updatedAt = new Date().toISOString();
+      } catch (err) {
+        this._logInstall(`Lỗi: ${err?.message || err}`);
+        this.installJob.status = 'error';
+        this.installJob.error = err?.message || 'Lỗi cài đặt FreeLLMAPI';
+        this.installJob.step = 'Cài đặt thất bại';
+        this.installJob.updatedAt = new Date().toISOString();
+      }
+    };
+
+    runInstallAsync();
+    return { ok: true, started: true, installJob: this.installJob };
+  }
+
+  async _loginExisting(email, password) {
+    const res = await fetchJsonWithTimeout(`${this._baseUrl()}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password })
+    }, 5000);
+    if (!res.ok || !res.data?.token) {
+      throw new Error(res.data?.error?.message || res.data?.error || 'Đăng nhập FreeLLMAPI thất bại.');
+    }
+    this.vault.sessionTokenEnc = this._crypto.encrypt(res.data.token);
+    this._saveVault();
+    return res.data.token;
+  }
+
+  async ensureAdminAndUnifiedKey({ email = '', password = '' } = {}) {
+    const base = this._baseUrl();
+    const probe = await this._probeServer();
+    if (!probe.running) {
+      throw new Error('FreeLLMAPI chưa chạy trên máy này.');
+    }
+
+    const cleanEmail = String(email || this.vault.adminEmail || 'admin@tunlink.local').trim();
+    const savedPass = this._crypto.decrypt(this.vault.adminPasswordEnc);
+    let cleanPass = String(password || savedPass || '').trim();
+    if (cleanPass.length < 8) {
+      cleanPass = crypto.randomBytes(12).toString('base64url');
+    }
+
+    let token = this._crypto.decrypt(this.vault.sessionTokenEnc);
+    if (token) {
+      const meCheck = await fetchJsonWithTimeout(`${base}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${token}` }
+      }, 3000);
+      if (!meCheck.ok) token = '';
+    }
+
+    if (!token) {
+      const needsSetup = probe.setupComplete === false || probe.authStatus?.needsSetup === true;
+      if (needsSetup) {
+        const setupRes = await fetchJsonWithTimeout(`${base}/api/auth/setup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail, password: cleanPass })
+        }, 6000);
+        if (setupRes.ok && setupRes.data?.token) {
+          token = setupRes.data.token;
+        } else if (setupRes.status === 409) {
+          token = await this._loginExisting(cleanEmail, cleanPass);
+        } else {
+          throw new Error(setupRes.data?.error?.message || setupRes.data?.error || 'Setup tài khoản FreeLLMAPI thất bại.');
+        }
+      } else {
+        token = await this._loginExisting(cleanEmail, cleanPass);
+      }
+    }
+
+    this.vault.adminEmail = cleanEmail;
+    this.vault.adminPasswordEnc = this._crypto.encrypt(cleanPass);
+    this.vault.sessionTokenEnc = this._crypto.encrypt(token);
+
+    // Enable built-in keyless providers (best effort)
+    await fetchJsonWithTimeout(`${base}/api/keys/keyless-available/enable`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` }
+    }, 5000).catch(() => {});
+
+    let unifiedKey = this._crypto.decrypt(this.vault.unifiedKeyEnc);
+    if (!unifiedKey) {
+      const profRes = await fetchJsonWithTimeout(`${base}/api/client-profiles`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ name: 'TunLink Swarm' })
+      }, 5000);
+      if (profRes.ok && profRes.data?.key) {
+        unifiedKey = String(profRes.data.key).trim();
+        this.vault.unifiedKeyEnc = this._crypto.encrypt(unifiedKey);
+      }
+    }
+
+    this.vault.lastSyncedAt = new Date().toISOString();
+    this._saveVault();
+
+    if (unifiedKey && this.aiPool) {
+      const nodeId = String(this.getConfig?.()?.nodeId || os.hostname() || 'local').trim();
+      const lanUrl = `${this._lanUrl()}/v1`;
+      this.aiPool.upsertApiProvider({
+        id: `prov-freellmapi-${nodeId}`,
+        provider: 'freellmapi',
+        name: `FreeLLMAPI (${this.getConfig?.()?.nodeName || os.hostname()})`,
+        protocol: 'openai',
+        baseUrl: lanUrl,
+        model: 'auto',
+        apiKey: unifiedKey,
+        assignedNodeId: '',
+        shareWithMesh: true,
+        priority: 4,
+        enabled: true,
+        notes: 'Tự động kết nối FreeLLMAPI (/v1 auto router)'
+      });
+    }
+
+    return { ok: true, token, unifiedKey, adminEmail: cleanEmail };
+  }
+
+  async pushKeyToFreeLlmApi(token, { platform, key, label = '' }) {
+    const cleanPlatform = String(platform || '').trim().toLowerCase();
+    const cleanKey = String(key || '').trim();
+    if (!cleanPlatform || !cleanKey) return { ok: false, error: 'Thiếu platform hoặc key' };
+
+    const res = await fetchJsonWithTimeout(`${this._baseUrl()}/api/keys`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        platform: cleanPlatform,
+        key: cleanKey,
+        label: label || `TunLink (${cleanPlatform})`
+      })
+    }, 6000);
+    return {
+      ok: res.ok || res.status === 409,
+      status: res.status,
+      error: res.ok ? '' : (res.data?.error?.message || res.data?.error || `HTTP ${res.status}`)
+    };
+  }
+
+  async syncExistingAiPoolKeys(token) {
+    if (!this.aiPool || typeof this.aiPool.getDecryptedApiProvidersForSync !== 'function') {
+      return { syncedCount: 0, platforms: [] };
+    }
+    const providers = this.aiPool.getDecryptedApiProvidersForSync();
+    let syncedCount = 0;
+    const platforms = [];
+    for (const p of providers) {
+      if (p.provider === 'freellmapi' || p.provider === 'strata') continue;
+      const targetPlat = mapAiPoolProviderToFreeLlmApi(p.provider);
+      if (!targetPlat) continue;
+      const r = await this.pushKeyToFreeLlmApi(token, {
+        platform: targetPlat,
+        key: p.apiKey,
+        label: p.name || `TunLink-${p.provider}`
+      });
+      if (r.ok) {
+        syncedCount += 1;
+        if (!platforms.includes(targetPlat)) platforms.push(targetPlat);
+      }
+    }
+    this.vault.lastSyncedAt = new Date().toISOString();
+    this._saveVault();
+    return { syncedCount, platforms };
+  }
+
+  async controlService({ action = 'status', sudoPassword = '' } = {}) {
+    const act = String(action || '').toLowerCase().trim();
+    const dir = this.vault.installDir || this.defaultInstallDir;
+    const port = Number(this.vault.port) || FREELMAPI_DEFAULT_PORT;
+
+    if (act === 'sync-keys') {
+      const authOut = await this.ensureAdminAndUnifiedKey();
+      const syncOut = await this.syncExistingAiPoolKeys(authOut.token);
+      return { ok: true, ...syncOut, unifiedKeyLinked: Boolean(authOut.unifiedKey), status: await this.getStatus() };
+    }
+
+    if (!this._isInstalled()) {
+      throw new Error('Chưa cài đặt FreeLLMAPI trên máy này.');
+    }
+
+    const useDocker = this.vault.mode === 'docker' || (fs.existsSync(path.join(dir, 'docker-compose.yml')) && await this._hasDocker());
+    if (act === 'stop') {
+      if (useDocker) {
+        let r = await runCmd('docker', ['compose', 'stop'], { cwd: dir, timeoutMs: 45000 });
+        if (!r.ok && process.platform === 'linux' && /permission denied/i.test(r.stderr)) {
+          await runLinuxAdminCommand(`cd "${dir}" && docker compose stop`, sudoPassword, 45000);
+        }
+      } else {
+        const pidFile = path.join(this.dataDir, 'freellmapi.pid');
+        if (fs.existsSync(pidFile)) {
+          const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+          if (pid > 0) {
+            try { process.kill(pid, 'SIGTERM'); } catch {}
+          }
+          try { fs.unlinkSync(pidFile); } catch {}
+        }
+      }
+      return { ok: true, status: await this.getStatus() };
+    }
+
+    if (act === 'start' || act === 'restart') {
+      if (act === 'restart') {
+        await this.controlService({ action: 'stop', sudoPassword });
+      }
+      if (useDocker) {
+        let r = await runCmd('docker', ['compose', 'up', '-d'], { cwd: dir, timeoutMs: 120000 });
+        if (!r.ok && process.platform === 'linux' && /permission denied/i.test(r.stderr)) {
+          const adm = await runLinuxAdminCommand(`cd "${dir}" && docker compose up -d`, sudoPassword, 120000);
+          if (!adm.ok) throw new Error(adm.error || 'docker compose up thất bại');
+        } else if (!r.ok) {
+          throw new Error(r.stderr || 'docker compose up thất bại');
+        }
+      } else {
+        await this._spawnNodeServer(dir, port);
+      }
+      await this._waitUntilReady(30000);
+      return { ok: true, status: await this.getStatus() };
+    }
+
+    return { ok: true, status: await this.getStatus() };
+  }
+
+  _logProvision(line) {
+    if (!this.provisionJob) return;
+    this.provisionJob.logs.push(`[${new Date().toLocaleTimeString('vi-VN')}] ${line}`);
+    if (this.provisionJob.logs.length > 80) this.provisionJob.logs = this.provisionJob.logs.slice(-80);
+    this.provisionJob.updatedAt = new Date().toISOString();
+  }
+
+  _waitForUserDecision() {
+    return new Promise((resolve) => {
+      this._waitResolver = resolve;
+    });
+  }
+
+  async handleProvisionAction({ action = 'resume' } = {}) {
+    const act = String(action || '').toLowerCase().trim();
+    if (!this.provisionJob) {
+      throw new Error('Không có phiên tự động đăng nhập / lấy token nào đang chạy.');
+    }
+
+    if (act === 'harvest-current') {
+      if (!this.browserAgent) throw new Error('Browser Agent chưa sẵn sàng.');
+      const page = await this.browserAgent.readPage({ includeElements: true }).catch(() => null);
+      const token = this._crypto.decrypt(this.vault.sessionTokenEnc);
+      const currentProv = this.provisionJob.providers.find((p) => p.status === 'running' || p.status === 'waiting-user');
+      const hintPlat = currentProv?.platform || '';
+      const found = extractProviderKeysFromText(`${page?.text || ''}`, hintPlat);
+      let imported = 0;
+      for (const item of found) {
+        await this._importDiscoveredKey(token, item.platform, item.key);
+        imported += 1;
+      }
+      if (imported > 0 && currentProv) {
+        currentProv.status = 'imported';
+        currentProv.message = `Đã quét & lưu ${imported} key`;
+      }
+      this._logProvision(imported > 0 ? `✅ Quét tab hiện tại: đã lưu ${imported} API key!` : 'ℹ️ Chưa thấy chuỗi API key mới trên trang hiện tại.');
+      if (this._waitResolver && imported > 0) {
+        const res = this._waitResolver;
+        this._waitResolver = null;
+        res('resume');
+      }
+      return { ok: true, imported, found: found.map((x) => ({ platform: x.platform })), provisionJob: this.provisionJob };
+    }
+
+    if (act === 'cancel') {
+      this.provisionJob.status = 'cancelled';
+      this.provisionJob.step = 'Đã dừng theo yêu cầu người dùng.';
+      this._logProvision('⏹️ Người dùng đã dừng phiên tự động.');
+      if (this._waitResolver) {
+        const res = this._waitResolver;
+        this._waitResolver = null;
+        res('cancel');
+      }
+      return { ok: true, provisionJob: this.provisionJob };
+    }
+
+    if (act === 'skip' || act === 'resume') {
+      if (this._waitResolver) {
+        const res = this._waitResolver;
+        this._waitResolver = null;
+        res(act);
+      }
+      return { ok: true, provisionJob: this.provisionJob };
+    }
+
+    return { ok: true, provisionJob: this.provisionJob };
+  }
+
+  async _importDiscoveredKey(token, platform, key) {
+    const pb = getPlaybook(platform);
+    const label = `${pb?.label || platform} (${this.provisionJob?.email || 'Gmail'})`;
+    if (token) {
+      await this.pushKeyToFreeLlmApi(token, { platform, key, label });
+    }
+    if (this.aiPool && pb?.aiPoolType) {
+      this.aiPool.upsertApiProvider({
+        provider: pb.aiPoolType,
+        name: label,
+        baseUrl: pb.baseUrl,
+        model: pb.defaultModel,
+        apiKey: key,
+        shareWithMesh: true,
+        priority: 8,
+        enabled: true,
+        notes: 'Tự động điền từ FreeLLMAPI 1-Click Gmail'
+      });
+    }
+  }
+
+  async _suggestButtonWithLocalAi(page, goalText) {
+    if (typeof this.callLocalAiFn !== 'function' || !Array.isArray(page?.elements) || page.elements.length === 0) {
+      return null;
+    }
+    try {
+      const compactEls = page.elements.slice(0, 35).map((e) => ({
+        idx: e.idx,
+        tag: e.tag,
+        text: (e.text || '').slice(0, 50),
+        aria: (e.ariaLabel || '').slice(0, 40)
+      }));
+      const prompt = `Chọn 1 idx nút bấm phù hợp nhất cho mục tiêu: "${goalText}". Chỉ trả lời JSON {"idx": số} hoặc {"idx": null}.\nElements: ${JSON.stringify(compactEls)}`;
+      const ans = await this.callLocalAiFn(prompt);
+      const m = String(ans || '').match(/\{\s*"idx"\s*:\s*(\d+)\s*\}/);
+      return m ? Number(m[1]) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async _attemptGuidedLogin(page, creds, pb) {
+    const textLow = String(page?.text || '').toLowerCase();
+    const els = Array.isArray(page?.elements) ? page.elements : [];
+
+    // Click Google OAuth button if present on provider login screen
+    const googleBtn = els.find((e) => /google|gmail/i.test(`${e.text} ${e.ariaLabel}`) && /sign in|log in|continue|đăng nhập|tiếp tục/i.test(`${e.text} ${e.ariaLabel}`));
+    if (googleBtn) {
+      await this.browserAgent.click({ idx: googleBtn.idx }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 1400));
+      page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
+    }
+
+    const emailInput = (page?.elements || []).find((e) =>
+      e.tag === 'input' && /email|identifier|tên đăng nhập/i.test(`${e.type} ${e.name} ${e.placeholder} ${e.ariaLabel}`)
+    );
+    if (emailInput && creds.email) {
+      await this.browserAgent.fill({ idx: emailInput.idx, value: creds.email, submit: true }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 1500));
+      page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
+    }
+
+    const passInput = (page?.elements || []).find((e) =>
+      e.tag === 'input' && (e.type === 'password' || /password|mật khẩu/i.test(`${e.name} ${e.placeholder} ${e.ariaLabel}`))
+    );
+    if (passInput && creds.password) {
+      await this.browserAgent.fill({ idx: passInput.idx, value: creds.password, submit: true }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 1800));
+      page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
+    }
+
+    const otpInput = (page?.elements || []).find((e) =>
+      e.tag === 'input' && /otp|code|verification|mã xác nhận/i.test(`${e.name} ${e.placeholder} ${e.ariaLabel}`)
+    );
+    if (otpInput && typeof this.readAccountOtpInternal === 'function') {
+      const otpOut = await this.readAccountOtpInternal({
+        accountId: creds.accountId || '',
+        email: creds.email,
+        requestedBy: 'ai'
+      }).catch(() => null);
+      if (otpOut?.ok && otpOut.code) {
+        await this.browserAgent.fill({ idx: otpInput.idx, value: otpOut.code, submit: true }).catch(() => {});
+        await new Promise((r) => setTimeout(r, 1500));
+        page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
+      }
+    }
+
+    const afterLow = String(page?.text || '').toLowerCase();
+    const needs2faOrVerify = page?.hasCaptcha || /2-step|two-step|verify it.s you|confirm on your phone|xác minh danh tính|nhấn vào điện thoại|choose an account/i.test(afterLow) || /sign in|log in|đăng nhập/i.test(textLow) && /accounts\.google\.com/i.test(page?.url || '');
+    return { page, needsHuman: Boolean(needs2faOrVerify) };
+  }
+
+  async startAutoProvision({
+    accountId = '',
+    email = '',
+    password = '',
+    appPassword = '',
+    providers = ['google', 'groq', 'cerebras', 'openrouter'],
+    autoInstall = true,
+    saveAccount = false,
+    sudoPassword = ''
+  } = {}) {
+    if (this.provisionJob && (this.provisionJob.status === 'running' || this.provisionJob.status === 'waiting-user')) {
+      return { ok: true, alreadyRunning: true, provisionJob: this.provisionJob };
+    }
+
+    let resolvedEmail = String(email || '').trim();
+    let resolvedPassword = String(password || '');
+    let resolvedAppPass = String(appPassword || '');
+
+    if (accountId && this.aiPool && typeof this.aiPool.getDecryptedAccountForLocalSetup === 'function') {
+      try {
+        const creds = this.aiPool.getDecryptedAccountForLocalSetup(accountId);
+        if (!resolvedEmail) resolvedEmail = creds.accountEmail || '';
+        if (!resolvedPassword) resolvedPassword = creds.accountPassword || '';
+      } catch {}
+    }
+
+    if (!resolvedEmail) {
+      throw new Error('Vui lòng chọn hoặc nhập tài khoản Gmail trước khi chạy 1-Click.');
+    }
+
+    if (saveAccount && !accountId && this.aiPool && typeof this.aiPool.upsertCliAccount === 'function') {
+      try {
+        const saved = this.aiPool.upsertCliAccount({
+          engine: 'all',
+          accountEmail: resolvedEmail,
+          accountPassword: resolvedPassword,
+          gmailAppPassword: resolvedAppPass,
+          allowAutoOtpRead: true
+        });
+        accountId = saved?.id || '';
+      } catch {}
+    }
+
+    const selectedPlatforms = (Array.isArray(providers) && providers.length ? providers : ['google', 'groq', 'cerebras', 'openrouter'])
+      .map((p) => getPlaybook(p))
+      .filter(Boolean);
+
+    this.provisionJob = {
+      id: `flm-prov-${Date.now()}`,
+      status: 'running',
+      email: resolvedEmail,
+      step: 'Đang chuẩn bị FreeLLMAPI & tài khoản Gmail...',
+      error: '',
+      authSessionId: '',
+      importedCount: 0,
+      providers: selectedPlatforms.map((pb) => ({
+        platform: pb.platform,
+        label: pb.label,
+        status: 'pending',
+        message: 'Chờ xử lý'
+      })),
+      logs: [],
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+
+    const runWorkflow = async () => {
+      try {
+        // Step 1: Ensure FreeLLMAPI is installed & running
+        let st = await this.getStatus();
+        if (!st.running) {
+          if (!st.installed && autoInstall) {
+            this._logProvision('Chưa thấy FreeLLMAPI — tự động cài đặt trước...');
+            await this.startInstall({ mode: 'auto', sudoPassword });
+            while (this.installJob && this.installJob.status === 'running') {
+              this.provisionJob.step = this.installJob.step || 'Đang cài FreeLLMAPI...';
+              await new Promise((r) => setTimeout(r, 1500));
+            }
+            if (this.installJob?.status === 'error') {
+              throw new Error(this.installJob.error || 'Cài đặt FreeLLMAPI thất bại.');
+            }
+          } else if (st.installed) {
+            this.provisionJob.step = 'Đang khởi động FreeLLMAPI...';
+            await this.controlService({ action: 'start', sudoPassword });
+          } else {
+            throw new Error('FreeLLMAPI chưa được cài đặt.');
+          }
+        }
+
+        // Step 2: Setup/login FreeLLMAPI + mint unified key + sync existing Kho API keys
+        this.provisionJob.step = 'Đang tạo/kết nối Unified Key & đồng bộ Kho API...';
+        const authOut = await this.ensureAdminAndUnifiedKey({ email: resolvedEmail, password: resolvedPassword });
+        const token = authOut.token;
+        const syncOut = await this.syncExistingAiPoolKeys(token);
+        this._logProvision(`✅ Đã kết nối FreeLLMAPI (${authOut.adminEmail}) • Đồng bộ ${syncOut.syncedCount} key sẵn có.`);
+
+        // Step 3: Browser automation across selected free providers
+        if (!this.browserAgent) {
+          this.provisionJob.status = 'done';
+          this.provisionJob.step = 'Đã cấu hình FreeLLMAPI & đồng bộ key sẵn có (không có Browser Agent).';
+          return;
+        }
+
+        this.provisionJob.step = 'Đang mở trình duyệt Chrome để đăng nhập Gmail...';
+        try {
+          await this.browserAgent.open({ url: 'https://accounts.google.com/', headless: false });
+          this._logProvision('🌐 Đã mở Chrome cho phiên Gmail.');
+        } catch (browserErr) {
+          this._logProvision(`⚠️ Không mở được Chrome (${browserErr.message}). Hoàn tất phần đồng bộ FreeLLMAPI.`);
+          this.provisionJob.status = 'done';
+          this.provisionJob.step = 'Đã cài & đồng bộ FreeLLMAPI (cần Chrome/Chromium để tự động đăng nhập web).';
+          return;
+        }
+
+        for (const item of this.provisionJob.providers) {
+          if (this.provisionJob.status === 'cancelled') break;
+          const pb = getPlaybook(item.platform);
+          if (!pb) continue;
+
+          item.status = 'running';
+          item.message = `Đang mở ${pb.label}...`;
+          this.provisionJob.step = `Đang xử lý ${pb.label} (${pb.url})...`;
+          this._logProvision(`🔎 Mở ${pb.label}: ${pb.url}`);
+
+          let page = await this.browserAgent.open({ url: pb.url, headless: false }).catch((e) => ({ error: e.message }));
+          if (page?.error) {
+            item.status = 'failed';
+            item.message = page.error;
+            continue;
+          }
+          await new Promise((r) => setTimeout(r, 1200));
+          page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
+
+          // Check CAPTCHA immediately (NEVER bypass)
+          if (page?.hasCaptcha) {
+            this.provisionJob.status = 'waiting-user';
+            item.status = 'waiting-user';
+            item.message = page.captchaReason || 'Cần bạn xác minh CAPTCHA / bảo mật trên trình duyệt';
+            this.provisionJob.step = `⏸️ ${pb.label} yêu cầu xác minh người dùng trên Chrome.`;
+            this._logProvision(`⏸️ ${pb.label}: Phát hiện CAPTCHA/xác minh — vui lòng hoàn thành trên trình duyệt rồi bấm Tiếp tục.`);
+            if (this.authAssist) {
+              const sess = this.authAssist.createSession({
+                accountId,
+                accountEmail: resolvedEmail,
+                service: `FreeLLMAPI • ${pb.label}`,
+                verifyUrl: pb.url,
+                requestedBy: 'ai',
+                notes: item.message
+              });
+              this.provisionJob.authSessionId = sess.id;
+            }
+            const decision = await this._waitForUserDecision();
+            if (decision === 'cancel' || this.provisionJob.status === 'cancelled') break;
+            if (decision === 'skip') {
+              item.status = 'skipped';
+              item.message = 'Đã bỏ qua';
+              this.provisionJob.status = 'running';
+              continue;
+            }
+            this.provisionJob.status = 'running';
+            page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
+          }
+
+          // Try guided login if login screen appears
+          const pageLow = String(page?.text || '').toLowerCase();
+          if (/sign in|log in|continue with google|accounts\.google|đăng nhập/i.test(`${pageLow} ${page?.url || ''}`)) {
+            const loginRes = await this._attemptGuidedLogin(page, {
+              accountId,
+              email: resolvedEmail,
+              password: resolvedPassword
+            }, pb);
+            page = loginRes.page;
+            if (loginRes.needsHuman) {
+              this.provisionJob.status = 'waiting-user';
+              item.status = 'waiting-user';
+              item.message = 'Chờ xác minh Google / 2FA trên trình duyệt';
+              this.provisionJob.step = `⏸️ Hoàn tất đăng nhập Google cho ${pb.label} trên Chrome rồi bấm "Tiếp tục" hoặc "Quét Key".`;
+              this._logProvision(`⏸️ ${pb.label}: Cần bạn xác nhận đăng nhập/2FA trên trình duyệt.`);
+              const decision = await this._waitForUserDecision();
+              if (decision === 'cancel' || this.provisionJob.status === 'cancelled') break;
+              if (decision === 'skip') {
+                item.status = 'skipped';
+                item.message = 'Đã bỏ qua';
+                this.provisionJob.status = 'running';
+                continue;
+              }
+              this.provisionJob.status = 'running';
+              page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
+            }
+          }
+
+          // Extract keys visible on page
+          let found = extractProviderKeysFromText(page?.text || '', pb.platform);
+
+          // If none visible yet, try clicking Create API Key button (heuristic or Local AI)
+          if (found.length === 0) {
+            const els = Array.isArray(page?.elements) ? page.elements : [];
+            let btn = els.find((e) => pb.createButtonHints.some((h) => `${e.text} ${e.ariaLabel}`.toLowerCase().includes(h)));
+            if (!btn) {
+              const aiIdx = await this._suggestButtonWithLocalAi(page, `Create or reveal API key on ${pb.label}`);
+              if (aiIdx != null) btn = els.find((e) => e.idx === aiIdx);
+            }
+            if (btn) {
+              await this.browserAgent.click({ idx: btn.idx }).catch(() => {});
+              await new Promise((r) => setTimeout(r, 1400));
+              page = await this.browserAgent.readPage({ includeElements: true }).catch(() => page);
+              found = extractProviderKeysFromText(page?.text || '', pb.platform);
+            }
+          }
+
+          if (found.length > 0) {
+            for (const f of found) {
+              await this._importDiscoveredKey(token, f.platform, f.key);
+              this.provisionJob.importedCount += 1;
+            }
+            item.status = 'imported';
+            item.message = `Đã điền ${found.length} key`;
+            this._logProvision(`✅ ${pb.label}: Đã tự động điền ${found.length} key vào FreeLLMAPI & Kho API.`);
+          } else {
+            item.status = 'skipped';
+            item.message = 'Chưa thấy key hiển thị (có thể bấm Quét Key khi tạo xong)';
+            this._logProvision(`ℹ️ ${pb.label}: Chưa thấy API key tự động trên trang.`);
+          }
+        }
+
+        if (this.provisionJob.status !== 'cancelled') {
+          this.provisionJob.status = 'done';
+          this.provisionJob.step = `Hoàn tất! Đã điền ${this.provisionJob.importedCount} key mới + đồng bộ ${syncOut.syncedCount} key sẵn có vào FreeLLMAPI.`;
+          this._logProvision('🎉 Hoàn tất quy trình 1-Click FreeLLMAPI.');
+        }
+      } catch (err) {
+        this._logProvision(`❌ Lỗi: ${err?.message || err}`);
+        this.provisionJob.status = 'error';
+        this.provisionJob.error = err?.message || 'Lỗi quy trình tự động';
+        this.provisionJob.step = 'Thất bại';
+      } finally {
+        this.provisionJob.updatedAt = new Date().toISOString();
+      }
+    };
+
+    runWorkflow();
+    return { ok: true, started: true, provisionJob: this.provisionJob };
+  }
+}

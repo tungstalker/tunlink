@@ -298,6 +298,13 @@ export const API_PROVIDER_PRESETS = {
     defaultModel: 'Qwen/Qwen2.5-72B-Instruct',
     models: ['Qwen/Qwen2.5-72B-Instruct', 'meta-llama/Llama-3.3-70B-Instruct']
   },
+  freellmapi: {
+    label: 'FreeLLMAPI (1,300+ Free Models)',
+    protocol: 'openai',
+    baseUrl: 'http://127.0.0.1:3001/v1',
+    defaultModel: 'auto',
+    models: ['auto', 'fusion']
+  },
   strata: {
     label: 'Strata AI (Local :11435)',
     protocol: 'openai',
@@ -672,7 +679,7 @@ export function assessApiProviderRisk(prov, allProviders = [], rotation = {}) {
   const isStrictFreeProvider = provider === 'gemini' || provider === 'groq';
   const isTokenFriendlyProvider = [
     'kimi', 'grok', 'deepseek', 'qwen', 'zhipu', 'cerebras', 'fireworks',
-    'together', 'mistral', 'perplexity', 'huggingface', 'openrouter',
+    'together', 'mistral', 'perplexity', 'huggingface', 'openrouter', 'freellmapi',
     'openai', 'anthropic', 'custom'
   ].includes(provider);
 
@@ -2534,6 +2541,19 @@ export class AiPoolManager {
       profileDir: a.profileDir,
       browserProfileDir: path.join(a.profileDir, 'browser-profile')
     };
+  }
+
+  getDecryptedApiProvidersForSync() {
+    return (this.vault.apiProviders || [])
+      .filter((p) => p && p.enabled !== false)
+      .map((p) => ({
+        id: p.id,
+        provider: String(p.provider || 'custom').toLowerCase(),
+        name: p.name || '',
+        baseUrl: p.baseUrl || '',
+        apiKey: decryptSecret(p.apiKeyEnc)
+      }))
+      .filter((p) => Boolean(p.apiKey));
   }
 
   deleteCliAccount(id) {
