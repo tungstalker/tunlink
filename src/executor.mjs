@@ -658,7 +658,7 @@ export async function downloadFileWithProgress(
 export async function pullOllamaModelWithProgress(
   ollamaUrl,
   modelName,
-  { nodeName = '', headers = null, onDownload = null, signal = null } = {}
+  { nodeName = '', headers = null, onDownload = null, signal = null, connectTimeoutMs = 30000, stallTimeoutMs = 120000 } = {}
 ) {
   const baseUrl = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const cleanModel = String(modelName || '').trim();
@@ -691,13 +691,44 @@ export async function pullOllamaModelWithProgress(
     detail: `Đang kết nối Ollama (${cleanModel})...`
   });
 
+  const ac = new AbortController();
+  let timedOutReason = '';
+  let connectTimer = null;
+  let stallTimer = null;
+  const resetStallTimer = () => {
+    if (stallTimer) clearTimeout(stallTimer);
+    if (stallTimeoutMs > 0) {
+      stallTimer = setTimeout(() => {
+        timedOutReason = 'stall';
+        try { ac.abort(); } catch {}
+      }, stallTimeoutMs);
+      stallTimer.unref?.();
+    }
+  };
+  const onExtAbort = () => {
+    try { ac.abort(signal?.reason || Object.assign(new Error('Đã dừng tải model.'), { code: 'JOB_CANCELLED' })); } catch {}
+  };
+  if (signal) {
+    if (signal.aborted) onExtAbort();
+    else signal.addEventListener('abort', onExtAbort, { once: true });
+  }
+
   try {
+    if (connectTimeoutMs > 0) {
+      connectTimer = setTimeout(() => {
+        timedOutReason = 'connect';
+        try { ac.abort(); } catch {}
+      }, connectTimeoutMs);
+      connectTimer.unref?.();
+    }
     const res = await fetch(`${baseUrl}/api/pull`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(headers || {}) },
       body: JSON.stringify({ name: cleanModel, stream: true }),
-      ...(signal ? { signal } : {})
+      signal: ac.signal
     });
+    if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
+
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => '');
       throw new Error(`Ollama pull HTTP ${res.status}: ${errText.slice(0, 200)}`);
@@ -747,7 +778,9 @@ export async function pullOllamaModelWithProgress(
       }
     };
 
+    resetStallTimer();
     for await (const chunk of res.body) {
+      resetStallTimer();
       buffer += decoder.decode(chunk, { stream: true });
       let idx;
       while ((idx = buffer.indexOf('\n')) !== -1) {
@@ -770,12 +803,27 @@ export async function pullOllamaModelWithProgress(
     });
     return { ok: true, model: cleanModel, status: lastStatus, durationMs };
   } catch (err) {
+    let finalErr = err;
+    if (timedOutReason === 'connect') {
+      finalErr = new Error(`Ollama (${baseUrl}) không phản hồi sau ${Math.round(connectTimeoutMs / 1000)}s.`);
+    } else if (timedOutReason === 'stall') {
+      finalErr = new Error(`Tải model "${cleanModel}" bị treo (không có dữ liệu mới sau ${Math.round(stallTimeoutMs / 1000)}s).`);
+    } else if (signal?.aborted) {
+      finalErr = Object.assign(new Error('Đã dừng tải model.'), { code: 'JOB_CANCELLED' });
+    }
     emit({
       percent: null,
-      status: 'error',
-      detail: err?.message || 'Lỗi tải model Ollama'
+      status: finalErr?.code === 'JOB_CANCELLED' ? 'cancelled' : 'error',
+      error: finalErr.message,
+      detail: finalErr?.message || 'Lỗi tải model Ollama'
     });
-    throw err;
+    throw finalErr;
+  } finally {
+    if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
+    if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+    if (signal) {
+      try { signal.removeEventListener('abort', onExtAbort); } catch {}
+    }
   }
 }
 
@@ -2047,7 +2095,7 @@ export async function runIsolatedWorkerSubtask({
       }
     } else {
       const shCwd = projectPath && fs.existsSync(projectPath) ? projectPath : workDir;
-      const pullMatch = String(instruction || '').match(/(?:ollama\s+pull|tải\s+model(?:\s+ollama)?|pull\s+model)\s+([a-z0-9._:-]+)/i);
+      const pullMatch = String(instruction || '').match(/(?:ollama\s+pull|(?:cài(?:\s+đặt)?|install|tải|pull)\s+model(?:\s+ollama)?)\s+([a-z0-9._:-]+)/i);
       const urlMatch = String(instruction || '').match(/https?:\/\/\S+/i);
       const wantsDl = /(?:^|\s)(tải|download|tải về|lưu file)(?:\s|$)/i.test(String(instruction || ''));
 

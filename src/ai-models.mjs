@@ -17,7 +17,8 @@ const execFileAsync = promisify(execFile);
 const SHA256_DIGEST_RE = /^sha256:[a-f0-9]{64}$/i;
 
 let cachedClis = { at: 0, data: null };
-const pullProgress = new Map(); // modelName -> { model, status, percent, error, startedAt, updatedAt }
+const pullProgress = new Map(); // modelName -> { model, status, percent, downloadedBytes, totalBytes, speedBytesPerSec, etaSeconds, detail, error, startedAt, updatedAt }
+const pullControllers = new Map(); // modelName -> AbortController
 const lastKnownOllamaSnapshot = new Map(); // baseUrl -> { at, models, loadedModels }
 const OLLAMA_SNAPSHOT_TTL_MS = 5 * 60 * 1000;
 
@@ -143,6 +144,45 @@ export function readLinuxOllamaServiceEnv() {
 
 export function getPullProgress() {
   return Array.from(pullProgress.values());
+}
+
+export function getPullProgressByModel(modelName = '') {
+  const name = String(modelName || '').trim();
+  if (!name) return null;
+  return pullProgress.get(name) || null;
+}
+
+export function cancelPullOllamaModel(modelName = '') {
+  const name = String(modelName || '').trim();
+  if (name) {
+    const ac = pullControllers.get(name);
+    if (ac) {
+      try { ac.abort(new Error('Đã hủy tải model.')); } catch {}
+      pullControllers.delete(name);
+    }
+    const st = pullProgress.get(name);
+    if (st && st.status !== 'success' && st.status !== 'error') {
+      st.status = 'cancelled';
+      st.error = 'Đã hủy tải model';
+      st.detail = 'Đã hủy tải model';
+      st.updatedAt = Date.now();
+    }
+    return { ok: true, cancelled: true, model: name };
+  }
+  const cancelledIds = [];
+  for (const [mName, ac] of pullControllers.entries()) {
+    cancelledIds.push(mName);
+    try { ac.abort(new Error('Đã hủy tải model.')); } catch {}
+    pullControllers.delete(mName);
+    const st = pullProgress.get(mName);
+    if (st && st.status !== 'success' && st.status !== 'error') {
+      st.status = 'cancelled';
+      st.error = 'Đã hủy tải model';
+      st.detail = 'Đã hủy tải model';
+      st.updatedAt = Date.now();
+    }
+  }
+  return { ok: true, cancelled: cancelledIds };
 }
 
 function getDynamicOllamaDirs() {
@@ -568,26 +608,78 @@ export async function unloadOllamaModel(ollamaUrl, model) {
   return { ok: true, unloaded: targets };
 }
 
-export function startPullOllamaModel(ollamaUrl, modelName, { onComplete } = {}) {
+function fmtPullBytes(bytes = 0) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function startPullOllamaModel(ollamaUrl, modelName, { onComplete, connectTimeoutMs = 30000, stallTimeoutMs = 120000 } = {}) {
   const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const name = String(modelName || '').trim();
   if (!name) throw new Error('Thiếu tên model cần tải (vd: qwen2.5-coder:7b).');
 
+  const existing = pullProgress.get(name);
+  if (existing && existing.status !== 'success' && existing.status !== 'error' && existing.status !== 'cancelled') {
+    return { ok: true, pull: existing, alreadyRunning: true };
+  }
+
   const now = Date.now();
-  const state = { model: name, status: 'starting', percent: 0, error: null, startedAt: now, updatedAt: now };
+  const state = {
+    model: name,
+    status: 'starting',
+    percent: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    speedBytesPerSec: 0,
+    etaSeconds: null,
+    detail: `Đang kết nối Ollama (${name})...`,
+    error: null,
+    startedAt: now,
+    updatedAt: now
+  };
   pullProgress.set(name, state);
+
+  const ac = new AbortController();
+  pullControllers.set(name, ac);
+  let timeoutReason = '';
+  let connectTimer = null;
+  let stallTimer = null;
+  const resetStallTimer = () => {
+    if (stallTimer) clearTimeout(stallTimer);
+    if (stallTimeoutMs > 0) {
+      stallTimer = setTimeout(() => {
+        timeoutReason = 'stall';
+        try { ac.abort(new Error(`Tiến trình tải model bị treo/không có dữ liệu mới trong ${Math.round(stallTimeoutMs / 1000)} giây.`)); } catch {}
+      }, stallTimeoutMs);
+      stallTimer.unref?.();
+    }
+  };
 
   const handleLine = (line) => {
     if (!line || !line.trim()) return;
     try {
       const j = JSON.parse(line);
       if (j.status) state.status = j.status;
+      if (typeof j.completed === 'number') state.downloadedBytes = j.completed;
+      if (typeof j.total === 'number') state.totalBytes = j.total;
       if (j.total > 0 && typeof j.completed === 'number') {
         state.percent = Math.min(100, Math.round((j.completed / j.total) * 100));
+        const elapsedSec = Math.max(0.1, (Date.now() - state.startedAt) / 1000);
+        state.speedBytesPerSec = j.completed > 0 ? Math.round(j.completed / elapsedSec) : 0;
+        state.etaSeconds = state.speedBytesPerSec > 0
+          ? Math.max(0, Math.round((j.total - j.completed) / state.speedBytesPerSec))
+          : null;
+        state.detail = `${state.status} • ${fmtPullBytes(j.completed)} / ${fmtPullBytes(j.total)}${state.speedBytesPerSec > 0 ? ` • ${fmtPullBytes(state.speedBytesPerSec)}/s` : ''}`;
+      } else if (j.status) {
+        state.detail = String(j.status);
       }
       if (j.error) {
         state.status = 'error';
         state.error = j.error;
+        state.detail = String(j.error);
       }
       state.updatedAt = Date.now();
     } catch {}
@@ -595,11 +687,21 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete } = {}) 
 
   (async () => {
     try {
+      if (connectTimeoutMs > 0) {
+        connectTimer = setTimeout(() => {
+          timeoutReason = 'connect';
+          try { ac.abort(new Error(`Ollama không phản hồi trong ${Math.round(connectTimeoutMs / 1000)} giây.`)); } catch {}
+        }, connectTimeoutMs);
+        connectTimer.unref?.();
+      }
       const res = await fetch(`${base}/api/pull`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, model: name, stream: true })
+        body: JSON.stringify({ name, model: name, stream: true }),
+        signal: ac.signal
       });
+      if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
+
       if (!res.ok || !res.body) {
         let errTxt = `HTTP ${res.status}`;
         try {
@@ -608,14 +710,17 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete } = {}) 
         } catch {}
         state.status = 'error';
         state.error = errTxt;
+        state.detail = errTxt;
         state.updatedAt = Date.now();
       } else {
+        resetStallTimer();
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buf = '';
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
+          resetStallTimer();
           buf += decoder.decode(value, { stream: true });
           const lines = buf.split('\n');
           buf = lines.pop() || '';
@@ -624,17 +729,31 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete } = {}) 
         buf += decoder.decode();
         if (buf.trim()) handleLine(buf);
 
-        if (state.status !== 'error') {
+        if (state.status !== 'error' && state.status !== 'cancelled') {
           state.status = 'success';
           state.percent = 100;
+          state.detail = `Đã tải xong ${name}`;
           state.updatedAt = Date.now();
+          invalidateOllamaSnapshot(base);
         }
       }
     } catch (err) {
-      state.status = 'error';
-      state.error = err.message || 'Lỗi tải model Ollama';
-      state.updatedAt = Date.now();
+      if (state.status !== 'cancelled') {
+        const msg =
+          timeoutReason === 'connect'
+            ? `Ollama không phản hồi trong ${Math.round(connectTimeoutMs / 1000)} giây.`
+            : timeoutReason === 'stall'
+              ? `Tiến trình tải model bị treo/không có dữ liệu mới trong ${Math.round(stallTimeoutMs / 1000)} giây.`
+              : (ac.signal.aborted && ac.signal.reason?.message ? ac.signal.reason.message : (err.message || 'Lỗi tải model Ollama'));
+        state.status = 'error';
+        state.error = msg;
+        state.detail = msg;
+        state.updatedAt = Date.now();
+      }
     } finally {
+      if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
+      if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+      if (pullControllers.get(name) === ac) pullControllers.delete(name);
       if (typeof onComplete === 'function') {
         try {
           Promise.resolve(onComplete({ ...state })).catch(() => {});

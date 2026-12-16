@@ -157,6 +157,9 @@ import {
   unloadOllamaModel,
   stopLocalOllama,
   startPullOllamaModel,
+  getPullProgress,
+  getPullProgressByModel,
+  cancelPullOllamaModel,
   startLocalOllama,
   deleteOllamaModel,
   inspectLocalOllamaModelBlobs,
@@ -316,7 +319,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.17';
+let APP_VERSION = '5.24.18';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -3860,7 +3863,9 @@ async function peerFetch(resolved, apiPath, options = {}) {
         apiPath.includes('/unload-model') ||
         apiPath.includes('/emergency-stop') ||
         apiPath.includes('/set-strata-idle') ||
-        apiPath.includes('/pull-model')
+        apiPath.includes('/pull-model') ||
+        apiPath.includes('/pull-status') ||
+        apiPath.includes('/pull-cancel')
       ? 35000
       : 12000;
   const effectiveTimeout = Number(explicitTimeoutMs) || defaultHttpTimeout;
@@ -18559,6 +18564,20 @@ async function handleRequest(req, res) {
       if (req.method === 'POST' && pathname === '/api/peer-ai/pull-model') {
         const body = await readJsonBody(req);
         return sendJson(res, 200, startPullOllamaModel(config.ollamaUrl, body.model));
+      }
+
+      if (req.method === 'GET' && pathname === '/api/peer-ai/pull-status') {
+        const reqModel = String(url.searchParams.get('model') || '').trim();
+        return sendJson(res, 200, {
+          ok: true,
+          progress: reqModel ? getPullProgressByModel(reqModel) : null,
+          all: getPullProgress()
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/pull-cancel') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        return sendJson(res, 200, cancelPullOllamaModel(body?.model || ''));
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/engine-chat') {

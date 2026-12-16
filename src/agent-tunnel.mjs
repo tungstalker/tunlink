@@ -532,7 +532,9 @@ export class AgentTunnelManager {
           apiPath.includes('/toggle-engine') ||
           apiPath.includes('/engine-chat') ||
           apiPath.includes('/unload-model') ||
-          apiPath.includes('/pull-model')
+          apiPath.includes('/pull-model') ||
+          apiPath.includes('/pull-status') ||
+          apiPath.includes('/pull-cancel')
         ? 35000
         : 25000;
     const timeoutMs = Number(options.timeoutMs) || defaultTimeout;
