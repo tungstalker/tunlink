@@ -66,7 +66,18 @@ test('endpoint ngoai /api/ai-control/ khong bi thay doi body', () => {
 
 test('duong doc body cua server deu di qua normalize', () => {
   assert.ok(SERVER_SRC.indexOf('return normalizeAiControlTargetBody(req, parsed);') >= 0);
-  assert.ok(SERVER_SRC.indexOf('normalizeAiControlTargetBody(req, raw ? JSON.parse(raw) : {})') >= 0);
+  // FIX(iss-fc3a7ca1): body duoc doc qua readJsonRaw/readJsonBody roi moi normalize,
+  // khong con chuan hoa truc tiep tren 'raw ? JSON.parse(raw) : {}' nua.
+  assert.ok(SERVER_SRC.indexOf('async function readJsonRaw(') >= 0, 'Thieu ham readJsonRaw');
+  assert.ok(SERVER_SRC.indexOf('async function readJsonBody(') >= 0, 'Thieu ham readJsonBody');
+  assert.ok(SERVER_SRC.indexOf('normalizeAiControlTargetBody(req, parsed)') >= 0);
+  assert.equal(SERVER_SRC.indexOf('normalizeAiControlTargetBody(req, raw ? JSON.parse(raw) : {})'), -1);
+  const bodyHelpers = SERVER_SRC.slice(
+    SERVER_SRC.indexOf('async function readJsonRaw('),
+    SERVER_SRC.indexOf('async function safeParseJsonResponse(')
+  );
+  assert.ok(bodyHelpers.length > 0, 'Khong xac dinh duoc vung helper doc body');
+  assert.equal(bodyHelpers.indexOf('raw ? JSON.parse(raw) : {}'), -1);
 });
 
 test('frontend chan nodeId rong truoc khi goi emergency-stop', () => {

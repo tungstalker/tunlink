@@ -3544,18 +3544,44 @@ function sendJson(res, status, data, extraHeaders = {}) {
   res.end(body);
 }
 
-async function readJsonBody(req, maxBytes = 10 * 1024 * 1024) {
+// FIX(iss-fc3a7ca1): readJsonBody trước đây ném Error thô ('Payload too large' /
+// SyntaxError từ JSON.parse) nên body hỏng hoặc quá cỡ luôn bị catch cuối
+// handleRequestInner biến thành 500 + selfEvolve.reportIssue(...). Giờ lỗi mang
+// statusCode/code rõ ràng để trả 4xx đúng semantics cho client:
+//   * 413 PAYLOAD_TOO_LARGE khi vượt maxBytes
+//   * 400 INVALID_JSON      khi body không phải JSON hợp lệ
+async function readJsonRaw(req, maxBytes = 10 * 1024 * 1024) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > maxBytes) throw new Error('Payload too large');
+    if (total > maxBytes) {
+      const err = new Error('Payload too large');
+      err.statusCode = 413;
+      err.code = 'PAYLOAD_TOO_LARGE';
+      throw err;
+    }
     chunks.push(chunk);
   }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  return Buffer.concat(chunks).toString('utf8').trim();
+}
+
+async function readJsonBody(req, maxBytes = 10 * 1024 * 1024) {
+  const raw = await readJsonRaw(req, maxBytes);
+  let parsed = {};
+  if (raw) {
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      const e = new Error('Invalid JSON body: ' + String((err && err.message) || err));
+      e.statusCode = 400;
+      e.code = 'INVALID_JSON';
+      throw e;
+    }
+  }
   // FIX(iss-d70722dc): chuẩn hoá body cho các endpoint /api/ai-control/* để handler
   // không còn đọc 'nodeId' của undefined (gây 500 ở POST /api/ai-control/emergency-stop).
-  return normalizeAiControlTargetBody(req, raw ? JSON.parse(raw) : {});
+  return normalizeAiControlTargetBody(req, parsed);
 }
 
 async function readStreamLimited(readable, maxBytes = 11 * 1024 * 1024) {
@@ -3621,9 +3647,27 @@ function normalizeAiControlTargetBody(req, parsed) {
 async function readJsonOrPreRead(req, preReadBuf, maxBytes = 10 * 1024 * 1024) {
   let parsed;
   if (Buffer.isBuffer(preReadBuf)) {
-    if (preReadBuf.length > maxBytes) throw new Error('Payload too large');
+    if (preReadBuf.length > maxBytes) {
+      // FIX(iss-fc3a7ca1): 413 thay vì 500 khi body pre-read vượt giới hạn.
+      const err = new Error('Payload too large');
+      err.statusCode = 413;
+      err.code = 'PAYLOAD_TOO_LARGE';
+      throw err;
+    }
     const raw = preReadBuf.toString('utf8').trim();
-    parsed = raw ? JSON.parse(raw) : {};
+    if (raw) {
+      try {
+        parsed = JSON.parse(raw);
+      } catch (err) {
+        // FIX(iss-fc3a7ca1): 400 INVALID_JSON thay vì SyntaxError -> 500.
+        const e = new Error('Invalid JSON body: ' + String((err && err.message) || err));
+        e.statusCode = 400;
+        e.code = 'INVALID_JSON';
+        throw e;
+      }
+    } else {
+      parsed = {};
+    }
   } else {
     parsed = await readJsonBody(req, maxBytes);
   }
@@ -5159,6 +5203,26 @@ function sendNormalizedError(req, res, err) {
       if (res && typeof res.destroy === 'function') res.destroy();
     } catch { }
     return { handled: false, pathname };
+  }
+  // FIX(iss-fc3a7ca1): lỗi phía client (4xx) không phải lỗi upstream — giữ nguyên
+  // status gốc (400 INVALID_JSON / 413 PAYLOAD_TOO_LARGE ...) thay vì ép thành 502/504.
+  const passthroughStatus = Number(err && err.statusCode);
+  if (Number.isFinite(passthroughStatus) && passthroughStatus >= 400 && passthroughStatus < 500) {
+    const clientCode = String((err && err.code) || 'BAD_REQUEST');
+    const clientMessage = String((err && err.message) || 'Bad request');
+    try {
+      console.error(`[tunlink] ${String((req && req.method) || '?')} ${pathname} -> ${passthroughStatus} (${clientCode}) ${clientMessage}`);
+    } catch { }
+    const clientPayload = { ok: false, code: clientCode, error: clientMessage };
+    try {
+      res.writeHead(passthroughStatus, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(clientPayload));
+    } catch {
+      try {
+        if (res && typeof res.destroy === 'function') res.destroy();
+      } catch { }
+    }
+    return { handled: true, status: passthroughStatus, code: clientCode, payload: clientPayload };
   }
   const info = describeFetchFailure(err);
   const isAbort = String((err && err.name) || '') === 'AbortError';
@@ -21098,6 +21162,14 @@ async function handleRequestInner(req, res) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('Not Found');
   } catch (err) {
+    // FIX(iss-fc3a7ca1): catch nay chay TRUOC lớp sendNormalizedError trong handleRequest,
+    // nên lỗi phía client (400 INVALID_JSON từ readJsonBody, 413 PAYLOAD_TOO_LARGE, ...)
+    // nếu không chặn ở đây sẽ bị selfEvolve.reportIssue(...) ghi nhận và trả 500.
+    // Giữ nguyên semantics 4xx cho client và không phát sinh issue giả.
+    const clientStatus = Number(err && err.statusCode);
+    if (Number.isFinite(clientStatus) && clientStatus >= 400 && clientStatus < 500) {
+      return sendJson(res, clientStatus, { ok: false, code: String((err && err.code) || 'BAD_REQUEST'), error: String((err && err.message) || 'Bad request') });
+    }
     try {
       selfEvolve.reportIssue({
         kind: 'error',
