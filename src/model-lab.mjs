@@ -1313,6 +1313,60 @@ async function streamBenchmarkOpenAiChat(apiBaseUrl, { model = 'auto', messages 
   };
 }
 
+const MODEL_LOAD_FAILURE_RULES = [
+  {
+    code: 'ILLEGAL_SPLIT_FILE',
+    re: /illegal split file/i,
+    corrupt: true,
+    hint: '⚠️ File GGUF nhiều phần (split) bị hỏng hoặc tải thiếu. Hãy xoá model này rồi pull/tải lại TOÀN BỘ blob (kể cả các phần -00001-of-0000N).'
+  },
+  {
+    code: 'CORRUPT_MODEL_BLOB',
+    re: /error loading model|invalid magic|failed to load model|unexpected end of file|tensor\b.*not found|missing (?:tensor|metadata)/i,
+    corrupt: true,
+    hint: '⚠️ Blob model GGUF không hợp lệ (hỏng hoặc tải thiếu). Hãy xoá model và tải lại từ đầu.'
+  },
+  {
+    code: 'MODEL_FILE_MISSING',
+    re: /no such file or directory|blob .*not found|cannot open|file not found/i,
+    corrupt: true,
+    hint: '⚠️ Không tìm thấy file/blob model trên đĩa. Hãy xoá model và pull lại.'
+  },
+  {
+    code: 'INSUFFICIENT_MEMORY',
+    re: /out of memory|cuda (?:malloc|error)|hip out of memory|failed to allocate|not enough memory/i,
+    corrupt: false,
+    hint: '⚠️ Không đủ VRAM/RAM để nạp model. Hãy giảm ctx, dùng bản quant nhỏ hơn hoặc chọn máy khác.'
+  },
+  {
+    code: 'LLAMA_SERVER_CRASH',
+    re: /llama-server process has terminated|process has terminated|exit status/i,
+    corrupt: false,
+    hint: '⚠️ llama-server thoát khi khởi động. Kiểm tra log engine, unload model rồi thử lại.'
+  }
+];
+
+export function classifyModelLoadFailure(rawError, modelName = '') {
+  const msg = String(rawError || '').replace(/\s+/g, ' ').trim();
+  const details = { model: String(modelName || '') };
+  if (!msg) {
+    return { fatal: false, code: 'BENCHMARK_FAILED', corruptModel: false, message: '', hint: '', details };
+  }
+  for (const rule of MODEL_LOAD_FAILURE_RULES) {
+    if (rule.re.test(msg)) {
+      return {
+        fatal: true,
+        code: rule.code,
+        corruptModel: Boolean(rule.corrupt),
+        message: msg,
+        hint: rule.hint,
+        details
+      };
+    }
+  }
+  return { fatal: false, code: 'BENCHMARK_FAILED', corruptModel: false, message: msg, hint: '', details };
+}
+
 export async function runLocalBenchmark({
   ollamaUrl,
   strataUrl = 'http://127.0.0.1:11435',
@@ -1456,13 +1510,28 @@ export async function runLocalBenchmark({
         evalCount: 0,
         error: err.message
       });
+      // Model hỏng (GGUF split sai, thiếu blob...) → dừng sớm, không chạy tiếp các prompt còn lại
+      if (classifyModelLoadFailure(err.message, targetModel).fatal) break;
     }
   }
 
   const succeeded = tests.filter((t) => t.ok);
   if (succeeded.length === 0) {
     const firstErr = tests[0]?.error || `Không chạy được benchmark trên ${rtMeta.label}.`;
-    throw new Error(`Benchmark "${targetModel}" (${rtMeta.label}) thất bại: ${firstErr}`);
+    const diag = classifyModelLoadFailure(firstErr, targetModel);
+    const err = new Error(
+      diag.fatal
+        ? `Benchmark "${targetModel}" (${rtMeta.label}) thất bại: ${diag.message}${diag.hint ? `\n${diag.hint}` : ''}`
+        : `Benchmark "${targetModel}" (${rtMeta.label}) thất bại: ${firstErr}`
+    );
+    err.code = diag.fatal ? diag.code : 'BENCHMARK_FAILED';
+    err.model = targetModel;
+    err.runtime = rtId;
+    err.fatal = diag.fatal;
+    err.corruptModel = Boolean(diag.corruptModel);
+    err.hint = diag.hint || '';
+    err.details = diag.details || {};
+    throw err;
   }
 
   const showInfo = rtId === 'ollama' ? await showOllamaModel(base, targetModel).catch(() => null) : null;
@@ -3360,7 +3429,12 @@ export class ModelLabManager {
                 data = await res.json().catch(() => ({}));
               }
               if (!ok || !data.ok) {
-                throw new Error(data.error || `Peer ${node.nodeName} benchmark lỗi HTTP ${status}`);
+                const baseMsg = data.error || `Peer ${node.nodeName} benchmark lỗi HTTP ${status}`;
+                const peerErr = new Error(data.hint ? `${baseMsg}\n${data.hint}` : baseMsg);
+                peerErr.code = data.code || 'BENCHMARK_FAILED';
+                peerErr.corruptModel = Boolean(data.corruptModel);
+                peerErr.nodeName = node.nodeName;
+                throw peerErr;
               }
               record = {
                 ...data,

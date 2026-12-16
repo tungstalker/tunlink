@@ -188,7 +188,7 @@ import {
   applyOllamaRuntimeEnvToSystem,
   getEffectiveOllamaRuntimeSettings
 } from './ai-models.mjs';
-import { ModelLabManager, runLocalBenchmark } from './model-lab.mjs';
+import { ModelLabManager, runLocalBenchmark, classifyModelLoadFailure } from './model-lab.mjs';
 import {
   SwarmOrchestrator,
   buildAiRoster,
@@ -19960,24 +19960,41 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/peer-ai/model-lab/benchmark-local') {
         const body = await readJsonBody(req);
         const localProf = await getLocalProfile();
-        const record = await runLocalBenchmark({
-          ollamaUrl: config.ollamaUrl,
-          strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
-          basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
-          magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
-          runtime: body.runtime || 'ollama',
-          model: body.model,
-          profile: body.profile || 'quick',
-          numCtx: Number(body.numCtx) || 0,
-          nodeId: config.nodeId,
-          nodeName: config.nodeName,
-          gpuName: localProf?.gpu?.name || '',
-          gpuCount: Number(localProf?.gpu?.count) || 1,
-          gpus: Array.isArray(localProf?.gpu?.gpus) ? localProf.gpu.gpus : [],
-          gpuVramGb: localProf?.gpu?.vramGb || 0,
-          ramTotalGb: localProf?.ram?.totalGb || 0
-        });
-        return sendJson(res, 200, record);
+        try {
+          const record = await runLocalBenchmark({
+            ollamaUrl: config.ollamaUrl,
+            strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+            basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+            magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+            runtime: body.runtime || 'ollama',
+            model: body.model,
+            profile: body.profile || 'quick',
+            numCtx: Number(body.numCtx) || 0,
+            nodeId: config.nodeId,
+            nodeName: config.nodeName,
+            gpuName: localProf?.gpu?.name || '',
+            gpuCount: Number(localProf?.gpu?.count) || 1,
+            gpus: Array.isArray(localProf?.gpu?.gpus) ? localProf.gpu.gpus : [],
+            gpuVramGb: localProf?.gpu?.vramGb || 0,
+            ramTotalGb: localProf?.ram?.totalGb || 0
+          });
+          return sendJson(res, 200, record);
+        } catch (err) {
+          const diag = classifyModelLoadFailure(err?.message || '', body.model || '');
+          const code = err?.code || diag.code || 'BENCHMARK_FAILED';
+          const fatal = Boolean(diag.fatal || err?.fatal);
+          const corruptModel = Boolean(diag.corruptModel || err?.corruptModel);
+          return sendJson(res, fatal ? 422 : 500, {
+            ok: false,
+            error: err?.message || 'Benchmark thất bại',
+            code,
+            fatal,
+            corruptModel,
+            model: body.model || '',
+            runtime: body.runtime || 'ollama',
+            hint: err?.hint || diag.hint || ''
+          });
+        }
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/model-lab/delete-model') {
