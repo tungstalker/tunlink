@@ -1548,8 +1548,10 @@ export class SwarmOrchestrator {
     const self = this;
     const wrapped = Object.create(hub);
     wrapped.resolveNasFolderFromPrompt = async (...args) => {
+      const explicitFolder = String(args?.[1]?.explicitFolder || '').trim();
+      if (explicitFolder) return hub.resolveNasFolderFromPrompt(...args);
       const prompt = typeof args?.[0] === 'string' ? args[0] : '';
-      const mentionsNas = /(nas|webdav|onedrive|dropbox|google\s*drive|cloud\s*folder|thư\s*mục\s*(đám\s*mây|mây|chia\s*sẻ))/i.test(prompt);
+      const mentionsNas = /(nas|webdav|onedrive|dropbox|google\s*drive|cloud\s*folder|\bfolder\b|thư\s*mục)/i.test(prompt);
       if (!mentionsNas) return null;
       return self._resolveFastOptional(() => hub.resolveNasFolderFromPrompt(...args), budgetMs);
     };

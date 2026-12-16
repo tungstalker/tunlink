@@ -81,3 +81,32 @@ test('process exits immediately after a hanging auto-title AI call (no 20s hang)
   assert.equal(code, 0);
   assert.ok(elapsed < 5000, `child took ${elapsed}ms to exit (expected < 5000ms)`);
 });
+
+test('_wrapCloudHubFast preserves explicitFolder and folder prompt keywords', async () => {
+  const calls = [];
+  const hub = {
+    resolveNasFolderFromPrompt: async (prompt, opts = {}) => {
+      calls.push({ prompt, opts });
+      if (opts?.explicitFolder) {
+        await new Promise((r) => setTimeout(r, 30));
+        return { folderName: opts.explicitFolder };
+      }
+      return /bao-cao-q4/.test(prompt) ? { folderName: 'bao-cao-q4' } : null;
+    }
+  };
+  const { orch, tmpDir } = makeOrch({ cloudHub: hub });
+  try {
+    assert.equal(await orch.cloudHub.resolveNasFolderFromPrompt('Chào buổi sáng', { explicitFolder: '' }), null);
+    assert.equal(calls.length, 0);
+
+    const byKeyword = await orch.cloudHub.resolveNasFolderFromPrompt('Làm việc với folder bao-cao-q4');
+    assert.deepEqual(byKeyword, { folderName: 'bao-cao-q4' });
+    assert.equal(calls.length, 1);
+
+    const byExplicit = await orch.cloudHub.resolveNasFolderFromPrompt('Xem file giúp tôi', { explicitFolder: 'Docs-Q4' });
+    assert.deepEqual(byExplicit, { folderName: 'Docs-Q4' });
+    assert.equal(calls.length, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
