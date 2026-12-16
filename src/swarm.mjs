@@ -1439,7 +1439,7 @@ export class SwarmOrchestrator {
     this.peerFetch = peerFetch;
     this.switchNodeModel = switchNodeModel;
     this.aiPool = aiPool;
-    this.cloudHub = cloudHub;
+    this.cloudHub = this._wrapCloudHubFast(cloudHub);
     this.ecosystem = ecosystem;
     this.modelLab = modelLab;
     this.modelCatalog = modelCatalog;
@@ -1458,12 +1458,13 @@ export class SwarmOrchestrator {
     this.readAccountOtpFn = readAccountOtpFn;
     this.browserAgent = browserAgent;
     this.cliAutoPilot = cliAutoPilot;
-    this.getVmClusterOverview = getVmClusterOverview;
+    this._rawGetToolsStatus = getToolsStatus || (() => defaultGetToolsStatus());
+    this.getVmClusterOverview = this._wrapFastOptional(getVmClusterOverview, 15);
     this.runVmClusterOperation = runVmClusterOperation;
-    this.getToolsStatus = getToolsStatus || (() => defaultGetToolsStatus());
+    this.getToolsStatus = this._wrapFastOptional(this._rawGetToolsStatus, 15);
     this.obsidianVault = obsidianVault;
     this.learningSignals = learningSignals;
-    this.localMemory = localMemory;
+    this.localMemory = this._wrapLocalMemoryFast(localMemory);
     this.loraTrainer = loraTrainer;
     this.helpRequests = helpRequests;
     this.pouw = pouw;
@@ -1487,6 +1488,72 @@ export class SwarmOrchestrator {
     this._ensureDefaultConversation();
     this._normalizeAndGroupConversations();
     this._reconcileInterruptedJobs();
+  }
+
+  // Resolve an OPTIONAL, non-critical async source with a hard wall-clock budget.
+  // Cold caches (GPU/tool probing, VM cluster overview, memory context, NAS folder
+  // lookup) must never delay the first token of a chat turn: if the source is slower
+  // than `budgetMs` we skip it for THIS turn and let it keep running in the background
+  // so the next turn hits a warm cache. Never throws, never blocks the caller.
+  async _resolveFastOptional(promiseOrFn, budgetMs = 15) {
+    const TIMEOUT = Symbol('fast-optional-timeout');
+    let timer = null;
+    try {
+      const maybe = typeof promiseOrFn === 'function' ? promiseOrFn() : promiseOrFn;
+      if (!maybe || typeof maybe.then !== 'function') return maybe ?? null;
+      const timeoutPromise = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(TIMEOUT), Math.max(1, Number(budgetMs) || 15));
+        timer.unref?.();
+      });
+      const guarded = Promise.resolve(maybe).catch(() => null);
+      const res = await Promise.race([guarded, timeoutPromise]);
+      return res === TIMEOUT ? null : res;
+    } catch {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  _wrapFastOptional(fn, budgetMs = 15) {
+    if (typeof fn !== 'function') return fn;
+    const self = this;
+    return async function wrappedFastOptional(...args) {
+      return self._resolveFastOptional(() => fn.apply(self, args), budgetMs);
+    };
+  }
+
+  // Full-fidelity accessor for callers that MUST have the complete tools snapshot
+  // (e.g. /api/tools). The chat/direct path uses the budgeted `this.getToolsStatus`.
+  async getToolsStatusRaw(opts = {}) {
+    const fn = this._rawGetToolsStatus || (() => defaultGetToolsStatus());
+    return fn(opts);
+  }
+
+  _wrapLocalMemoryFast(memory, budgetMs = 15) {
+    if (!memory || typeof memory !== 'object') return memory;
+    if (typeof memory.buildPromptContext !== 'function') return memory;
+    const self = this;
+    const wrapped = Object.create(memory);
+    wrapped.buildPromptContext = async (...args) => self._resolveFastOptional(
+      () => memory.buildPromptContext(...args),
+      budgetMs
+    );
+    return wrapped;
+  }
+
+  _wrapCloudHubFast(hub, budgetMs = 15) {
+    if (!hub || typeof hub !== 'object') return hub;
+    if (typeof hub.resolveNasFolderFromPrompt !== 'function') return hub;
+    const self = this;
+    const wrapped = Object.create(hub);
+    wrapped.resolveNasFolderFromPrompt = async (...args) => {
+      const prompt = typeof args?.[0] === 'string' ? args[0] : '';
+      const mentionsNas = /(nas|webdav|onedrive|dropbox|google\s*drive|cloud\s*folder|thư\s*mục\s*(đám\s*mây|mây|chia\s*sẻ))/i.test(prompt);
+      if (!mentionsNas) return null;
+      return self._resolveFastOptional(() => hub.resolveNasFolderFromPrompt(...args), budgetMs);
+    };
+    return wrapped;
   }
 
   isJobActiveInMemory(jobId) {
@@ -2238,8 +2305,17 @@ export class SwarmOrchestrator {
           ]
         }).catch(() => null);
 
-        const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 20000));
-        const resp = await Promise.race([aiPromise, timeoutPromise]);
+        let titleTimer = null;
+        const timeoutPromise = new Promise((resolve) => {
+          titleTimer = setTimeout(() => resolve(null), 20000);
+          titleTimer.unref?.();
+        });
+        let resp = null;
+        try {
+          resp = await Promise.race([aiPromise, timeoutPromise]);
+        } finally {
+          if (titleTimer) clearTimeout(titleTimer);
+        }
         const cleaned = sanitizeGeneratedTitle(resp?.reply || '', { maxLen: 60 });
         if (cleaned && !isLowInfoTitle(cleaned)) {
           nextTitle = cleaned;
