@@ -1053,25 +1053,46 @@ async function callMeshExternalApi({ messages = [], prompt = '', imageParts = []
   const localState = aiPool.getPublicState();
   const tryRemotePeer = async (peerNode) => {
     const peerCfg = config.trustedPeers?.[peerNode.nodeId];
-    const baseUrl = getPeerBaseUrl(peerNode, peerCfg);
-    if (!peerCfg || !baseUrl) throw new Error('Không tìm thấy địa chỉ máy chia sẻ API.');
-    const res = await fetch(`${baseUrl}/api/ai-pool/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(peerCfg) },
-      body: JSON.stringify({
-        messages,
-        prompt,
-        imageParts,
-        model,
-        providerId,
-        preferredProvider,
-        workerNodeId: effectiveWorkerId
-      }),
-      signal: AbortSignal.timeout(95000)
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `Lỗi gọi External API từ ${peerNode.nodeName}`);
-    return { ...data, servedByNodeId: peerNode.nodeId, servedByNodeName: peerNode.nodeName };
+    if (!peerCfg) throw new Error('Không tìm thấy địa chỉ máy chia sẻ API.');
+    // FIX(iss-26b0f18f): thử lần lượt các địa chỉ của peer (LAN -> Tailscale -> remote)
+    // và chuẩn hoá lỗi mạng ("fetch failed") thành Error có .code/.upstream để route
+    // trả về 502 rõ nghĩa thay vì 500 + text thô.
+    const bases = peerBaseCandidates(peerNode, peerCfg);
+    if (!bases.length) throw new Error('Không tìm thấy địa chỉ máy chia sẻ API.');
+    let lastErr = null;
+    for (const baseUrl of bases) {
+      try {
+        const res = await fetch(`${baseUrl}/api/ai-pool/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...peerAuthHeaders(peerCfg) },
+          body: JSON.stringify({
+            messages,
+            prompt,
+            imageParts,
+            model,
+            providerId,
+            preferredProvider,
+            workerNodeId: effectiveWorkerId
+          }),
+          signal: AbortSignal.timeout(95000)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const httpErr = new Error(data.error || `Lỗi gọi External API từ ${peerNode.nodeName}`);
+          httpErr.code = 'peer_http';
+          throw httpErr;
+        }
+        return { ...data, servedByNodeId: peerNode.nodeId, servedByNodeName: peerNode.nodeName };
+      } catch (err) {
+        lastErr = err;
+        if (err && err.code === 'peer_http') throw err;
+      }
+    }
+    const info = describeFetchFailure(lastErr);
+    const netErr = new Error((lastErr && lastErr.message) || info.message);
+    netErr.code = info.code;
+    netErr.upstream = true;
+    throw netErr;
   };
 
   if (targetNodeId && targetNodeId !== config.nodeId) {
@@ -5038,7 +5059,106 @@ function renderJoinSwarmHtml({ hubUrl, hubName, hubNodeId, invite, uiNonce, loca
 </html>`;
 }
 
+// ---------------------------------------------------------------------------
+// FIX(iss-26b0f18f): Server từng trả 500 kèm thông điệp thô "fetch failed" tại
+// POST /api/ai/v1/chat/completions (và các route proxy AI khác) mỗi khi không
+// gọi được peer / Ollama / External API. "fetch failed" là TypeError của undici
+// khi TCP/DNS thất bại; nó bị ném thẳng lên trên và biến thành 500 + text/plain
+// nên client OpenAI-compatible lẫn chat.js đều không đọc được nguyên nhân.
+//
+// Cách sửa: đổi tên handler cũ thành handleRequestInner và bọc lại bằng một lớp
+// chuẩn hoá lỗi. Mọi lỗi mạng giờ được dịch thành phản hồi JSON có cấu trúc:
+//   * route OpenAI-compatible (/.../v1/chat/completions, /v1/completions, ...)
+//       -> 502 { error: { message, type, code, param } }
+//   * route nội bộ khác -> 502 { ok: false, error, code }
+// ---------------------------------------------------------------------------
+function describeFetchFailure(err) {
+  const cause = err && typeof err === 'object' ? err.cause : null;
+  const code = String((cause && cause.code) || (err && err.code) || '').toUpperCase();
+  const name = String((err && err.name) || '');
+  const raw = String((err && err.message) || err || '');
+  if (name === 'AbortError' || name === 'TimeoutError') {
+    return { code: 'upstream_timeout', message: 'Máy chia sẻ AI không phản hồi kịp thời (hết thời gian chờ).' };
+  }
+  if (code === 'ECONNREFUSED') {
+    return { code: 'peer_unreachable', message: 'Không kết nối được máy chia sẻ AI (cổng bị từ chối).' };
+  }
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'ERR_NAME_NOT_RESOLVED') {
+    return { code: 'peer_dns', message: 'Không phân giải được tên/địa chỉ máy chia sẻ AI (DNS).' };
+  }
+  if (code === 'ECONNRESET' || code === 'EPIPE' || code === 'UND_ERR_SOCKET') {
+    return { code: 'peer_closed', message: 'Máy chia sẻ AI đóng kết nối giữa chừng khi đang trả phản hồi.' };
+  }
+  if (code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'UND_ERR_HEADERS_TIMEOUT' || code === 'UND_ERR_BODY_TIMEOUT') {
+    return { code: 'upstream_timeout', message: 'Hết thời gian chờ khi gọi máy chia sẻ AI / External API.' };
+  }
+  if (/fetch failed/i.test(raw)) {
+    return { code: 'upstream_unreachable', message: 'Không gọi được máy chia sẻ AI / External API (peer offline hoặc mất mạng).' };
+  }
+  return { code: 'upstream_error', message: raw || 'Lỗi không xác định khi gọi upstream.' };
+}
+
+// Gom các địa chỉ khả dụng của một peer (LAN -> Tailscale -> remote) để proxy AI
+// không "fetch failed" chỉ vì một địa chỉ cũ của máy chia sẻ.
+function peerBaseCandidates(peerNode, peerCfg) {
+  const raw = [];
+  try {
+    raw.push(getPeerBaseUrl(peerNode, peerCfg));
+  } catch {
+    raw.push('');
+  }
+  const port = Number(peerCfg && peerCfg.httpPort) || 48788;
+  raw.push(peerCfg && peerCfg.lanUrl);
+  raw.push(peerCfg && peerCfg.lanIp ? `http://${peerCfg.lanIp}:${port}` : '');
+  raw.push(peerCfg && peerCfg.tailscaleIp ? `http://${peerCfg.tailscaleIp}:${port}` : '');
+  raw.push(peerCfg && peerCfg.remoteUrl);
+  return [...new Set(raw.map((u) => String(u || '').trim().replace(/\/+$/, '')).filter(Boolean))];
+}
+
+function sendNormalizedError(req, res, err) {
+  let pathname = String((req && req.url) || '/');
+  try {
+    pathname = new URL(pathname, `http://${(req && req.headers && req.headers.host) || 'localhost'}`).pathname;
+  } catch {
+    const q = pathname.indexOf('?');
+    if (q >= 0) pathname = pathname.slice(0, q);
+  }
+  if (!res || res.headersSent || res.writableEnded) {
+    try {
+      if (res && typeof res.destroy === 'function') res.destroy();
+    } catch { }
+    return { handled: false, pathname };
+  }
+  const info = describeFetchFailure(err);
+  const isAbort = String((err && err.name) || '') === 'AbortError';
+  const status = isAbort ? 504 : 502;
+  const isOpenAiRoute = /\/v1\/(chat\/completions|completions|embeddings|images\/generations)$/.test(pathname);
+  try {
+    console.error(`[tunlink] ${String((req && req.method) || '?')} ${pathname} -> ${status} (${info.code}) ${String((err && err.message) || err)}`);
+  } catch { }
+  const payload = isOpenAiRoute
+    ? { error: { message: info.message, type: 'server_error', code: info.code, param: null } }
+    : { ok: false, error: info.message, code: info.code };
+  try {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(payload));
+  } catch {
+    try {
+      if (res && typeof res.destroy === 'function') res.destroy();
+    } catch { }
+  }
+  return { handled: true, status, code: info.code, payload };
+}
+
 async function handleRequest(req, res) {
+  try {
+    return await handleRequestInner(req, res);
+  } catch (err) {
+    return sendNormalizedError(req, res, err);
+  }
+}
+
+async function handleRequestInner(req, res) {
   // FIX(iss-c5627665): trước đây `webCtx` chỉ được khai báo bằng `const` bên trong khối auth,
   // nên các handler khác (vd. GET /api/mesh/nodes) tham chiếu tới nó sẽ ném
   // ReferenceError "webCtx is not defined" -> server trả 500.
