@@ -22,6 +22,7 @@ const {
 } = await import('../src/ai-pool.mjs');
 const {
   FreeLlmApiManager,
+  FREELMAPI_PLAYBOOKS,
   extractProviderKeysFromText,
   mapAiPoolProviderToFreeLlmApi,
   extractSetupCodeFromLogs
@@ -61,7 +62,11 @@ test('extractProviderKeysFromText extracts and deduplicates known provider API k
   assert.equal(mistralKeys[0].platform, 'mistral');
 });
 
-test('mapAiPoolProviderToFreeLlmApi maps TunLink providers to FreeLLMAPI platform slugs', () => {
+test('mapAiPoolProviderToFreeLlmApi & FREELMAPI_PLAYBOOKS cover 18 upstream FreeLLMAPI providers', () => {
+  assert.ok(FREELMAPI_PLAYBOOKS.length >= 18);
+  for (const slug of ['google', 'groq', 'cerebras', 'openrouter', 'mistral', 'huggingface', 'nvidia', 'sambanova', 'cohere', 'cloudflare', 'zhipu', 'opencode', 'siliconflow', 'sealion', 'routeway', 'requesty', 'bazaarlink', 'tavily']) {
+    assert.ok(FREELMAPI_PLAYBOOKS.some((p) => p.platform === slug), `Missing playbook: ${slug}`);
+  }
   assert.equal(mapAiPoolProviderToFreeLlmApi('gemini'), 'google');
   assert.equal(mapAiPoolProviderToFreeLlmApi('groq'), 'groq');
   assert.equal(mapAiPoolProviderToFreeLlmApi('cerebras'), 'cerebras');
@@ -69,6 +74,13 @@ test('mapAiPoolProviderToFreeLlmApi maps TunLink providers to FreeLLMAPI platfor
   assert.equal(mapAiPoolProviderToFreeLlmApi('mistral'), 'mistral');
   assert.equal(mapAiPoolProviderToFreeLlmApi('huggingface'), 'huggingface');
   assert.equal(mapAiPoolProviderToFreeLlmApi('zhipu'), 'zhipu');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('sambanova'), 'sambanova');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('cohere'), 'cohere');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('cloudflare'), 'cloudflare');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('opencode'), 'opencode');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('siliconflow'), 'siliconflow');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('sealion'), 'sealion');
+  assert.equal(mapAiPoolProviderToFreeLlmApi('tavily'), 'tavily');
   assert.equal(mapAiPoolProviderToFreeLlmApi('unknown-xyz'), '');
 });
 
@@ -289,7 +301,8 @@ test('tab-aipool unifies Gmail pool, removes duplicate email inputs, and fixes m
 
   assert.match(html, /id="aipool-freellmapi-card"/);
   assert.match(html, /id="btn-ap-flm-install"/);
-  assert.match(html, /id="btn-ap-flm-provision"/);
+  assert.match(html, /id="ap-flm-provider-buttons"/);
+  assert.match(html, /data-flm-provider="google"/);
   assert.match(html, /id="ap-flm-pinned-gmail"/);
   assert.doesNotMatch(html, /id="ap-flm-email"/);
   assert.match(html, /id="btn-ap-open-manual-form"/);
@@ -560,6 +573,7 @@ test('FreeLlmApiManager harvests hidden <input> keys via evalJs, submits manual 
     assert.match(html, /id="ap-flm-manual-input"/);
     assert.match(html, /id="btn-ap-flm-manual-submit"/);
     assert.match(appJs, /function getFreeLlmApiTargetNodeId\(\)[\s\S]*getFocusedSlotNode/);
+    assert.match(appJs, /function getActualCurrentMachineNodeId\(\)[\s\S]*localBrowserAgent/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -2579,8 +2579,8 @@
 
               <div id="ap-flm-provision-box" class="ap-flm-provision-box mt-10">
                 <div class="ap-flm-prov-head">
-                  <strong>🤖 1-Click Tự động Login &amp; Điền Token đúng máy đã chọn</strong>
-                  <span class="muted small-text">1) Chọn <strong>máy đích</strong> ở trên → 2) Chọn <strong>tài khoản Email</strong> cho máy đó → 3) Bấm <strong>1-Click</strong> để mở Chrome tại đúng máy, tự chọn Email/Accept/Continue &amp; quét Key (chỉ tạm dừng khi cần vượt CAPTCHA hoặc Copy Key bị ẩn).</span>
+                  <strong>🚀 Bấm tên Hãng API để Tự động Login &amp; Cài Key cho máy đích</strong>
+                  <span class="muted small-text">1) Chọn <strong>máy đích</strong> ở trên → 2) Chọn <strong>tài khoản Email</strong> cho máy đó → 3) <strong>Bấm thẳng tên Hãng API</strong> bên dưới để tự động mở Chrome ngay trên máy đích, chọn Email/Accept/Continue &amp; quét Key (chỉ tạm dừng khi cần vượt CAPTCHA hoặc Copy Key bị ẩn).</span>
                 </div>
                 <div class="ap-flm-pinned-row mt-8">
                   <div id="ap-flm-pinned-gmail" class="ap-flm-pinned-gmail">
@@ -2593,6 +2593,15 @@
                     <button type="button" id="btn-ap-flm-manage-gmail" class="btn btn-ghost btn-xs">📧 Quản lý Email</button>
                   </div>
                 </div>
+                <div id="ap-flm-provider-buttons" class="ap-flm-provider-grid mt-8">
+                  <button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn" data-flm-provider="google">✨ Google AI Studio</button>
+                  <button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn" data-flm-provider="groq">⚡ Groq</button>
+                  <button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn" data-flm-provider="cerebras">🚀 Cerebras</button>
+                  <button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn" data-flm-provider="openrouter">🧭 OpenRouter</button>
+                  <button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn" data-flm-provider="mistral">🌊 Mistral AI</button>
+                  <button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn" data-flm-provider="huggingface">🤗 Hugging Face</button>
+                  <button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn" data-flm-provider="nvidia">🟢 NVIDIA NIM</button>
+                </div>
                 <div class="ap-flm-manual-row mt-8">
                   <input id="ap-flm-manual-input" type="text" placeholder="Dán API Key (AIza..., gsk_..., csk-...) hoặc Link https:// cần mở trên Chrome máy đích..." />
                   <select id="ap-flm-manual-platform" title="Chọn hãng nếu key không có tiền tố đặc trưng">
@@ -2604,25 +2613,23 @@
                     <option value="mistral">🌊 Mistral AI</option>
                     <option value="huggingface">🤗 Hugging Face</option>
                     <option value="nvidia">🟢 NVIDIA NIM</option>
+                    <option value="sambanova">🔥 SambaNova</option>
+                    <option value="cohere">💎 Cohere</option>
+                    <option value="cloudflare">☁️ Cloudflare AI</option>
+                    <option value="zhipu">🧠 Zhipu GLM</option>
+                    <option value="opencode">⚡ OpenCode Zen</option>
+                    <option value="siliconflow">🎨 SiliconFlow</option>
+                    <option value="sealion">🦁 SEA-LION</option>
+                    <option value="routeway">🛣️ Routeway</option>
+                    <option value="requesty">🔀 Requesty</option>
+                    <option value="bazaarlink">🌐 BazaarLink</option>
+                    <option value="tavily">🔍 Tavily Search</option>
                   </select>
                   <button type="button" id="btn-ap-flm-manual-submit" class="btn btn-secondary btn-xs">💾 Nạp Key / Mở Link</button>
                   <button type="button" id="btn-ap-flm-harvest-clip" class="btn btn-ghost btn-xs" title="Quét Key từ tab Chrome hiện tại &amp; Clipboard trên máy đích">📋 Quét Key / Clipboard</button>
                 </div>
-                <details class="ap-flm-adv mt-6">
-                  <summary class="muted clickable small-text">⚙️ Chọn các hãng API miễn phí muốn tự lấy Key &amp; điền vào FreeLLMAPI</summary>
-                  <div id="ap-flm-providers-checks" class="ap-flm-providers-grid mt-8">
-                    <label class="checkbox-inline"><input type="checkbox" value="google" checked /><span>✨ Google AI Studio</span></label>
-                    <label class="checkbox-inline"><input type="checkbox" value="groq" checked /><span>⚡ Groq</span></label>
-                    <label class="checkbox-inline"><input type="checkbox" value="cerebras" checked /><span>🚀 Cerebras</span></label>
-                    <label class="checkbox-inline"><input type="checkbox" value="openrouter" checked /><span>🧭 OpenRouter</span></label>
-                    <label class="checkbox-inline"><input type="checkbox" value="mistral" /><span>🌊 Mistral AI</span></label>
-                    <label class="checkbox-inline"><input type="checkbox" value="huggingface" /><span>🤗 Hugging Face</span></label>
-                    <label class="checkbox-inline"><input type="checkbox" value="nvidia" /><span>🟢 NVIDIA NIM</span></label>
-                  </div>
-                </details>
                 <div class="form-footer mt-8">
-                  <span id="ap-flm-meta-hint" class="muted small-text">Mỗi máy cài &amp; mở Chrome riêng tại máy đó; tự bật provider không cần key &amp; đồng bộ sang toàn cụm.</span>
-                  <button type="button" id="btn-ap-flm-provision" class="btn btn-primary btn-xs">🚀 1-Click Tự động Login &amp; Điền Token</button>
+                  <span id="ap-flm-meta-hint" class="muted small-text">Mỗi máy cài &amp; mở Chrome riêng tại máy đó; tự bật provider không cần key, tạo Unified Key &amp; đồng bộ sang toàn cụm.</span>
                 </div>
               </div>
 

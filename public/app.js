@@ -880,6 +880,11 @@ async function fetchMesh() {
       } else {
         focusedSlotSettings = null;
       }
+      if (!pinned && typeof window.probeLocalTunLinkAgent === 'function') {
+        ensureLocalMachineIdentityProbe();
+      } else {
+        ensureLocalMachineIdentityProbe();
+      }
       renderAll();
       if (pendingAutoRedirectToast) {
         const msg = pendingAutoRedirectToast;
@@ -9817,7 +9822,7 @@ function renderWorkerAllocation(pool, force = false) {
               <div class="ap-worker-title">
                 <span class="ap-worker-icon">${icon}</span>
                 <div style="min-width:0;">
-                  <div class="ap-worker-name">${escapeHtml(w.nodeName)}${w.isSelf ? ' <span class="tag">Máy này</span>' : ''}</div>
+                  <div class="ap-worker-name">${escapeHtml(w.nodeName)}${w.nodeId === getActualCurrentMachineNodeId() ? ' <span class="tag">Máy này</span>' : (w.isSelf ? ' <span class="tag">Hub</span>' : '')}</div>
                 </div>
               </div>
               <div class="ap-worker-badges">
@@ -24389,45 +24394,126 @@ document.getElementById('btn-gpu-fan-sudo-apply')?.addEventListener('click', fun
   saveGpuFan('save', pass);
 });
 
-// ==== FREELMAPI 1-CLICK INSTALLER & EMAIL AUTO-PROVISIONING ====
+// ==== FREELMAPI 1-CLICK INSTALLER & PER-PROVIDER AUTO-PROVISIONING ====
+const FLM_DEFAULT_PLAYBOOKS = [
+  { platform: 'google', icon: '✨', label: 'Google AI Studio' },
+  { platform: 'groq', icon: '⚡', label: 'Groq' },
+  { platform: 'cerebras', icon: '🚀', label: 'Cerebras' },
+  { platform: 'openrouter', icon: '🧭', label: 'OpenRouter' },
+  { platform: 'mistral', icon: '🌊', label: 'Mistral AI' },
+  { platform: 'huggingface', icon: '🤗', label: 'Hugging Face' },
+  { platform: 'nvidia', icon: '🟢', label: 'NVIDIA NIM' },
+  { platform: 'sambanova', icon: '🔥', label: 'SambaNova' },
+  { platform: 'cohere', icon: '💎', label: 'Cohere' },
+  { platform: 'cloudflare', icon: '☁️', label: 'Cloudflare AI' },
+  { platform: 'zhipu', icon: '🧠', label: 'Zhipu GLM' },
+  { platform: 'opencode', icon: '⚡', label: 'OpenCode Zen' },
+  { platform: 'siliconflow', icon: '🎨', label: 'SiliconFlow' },
+  { platform: 'sealion', icon: '🦁', label: 'SEA-LION' },
+  { platform: 'routeway', icon: '🛣️', label: 'Routeway' },
+  { platform: 'requesty', icon: '🔀', label: 'Requesty' },
+  { platform: 'bazaarlink', icon: '🌐', label: 'BazaarLink' },
+  { platform: 'tavily', icon: '🔍', label: 'Tavily Search' }
+];
+let flmPlaybooks = FLM_DEFAULT_PLAYBOOKS;
 let flmPollTimer = null;
 let flmSelectedNodeId = '';
+let flmUserPickedNode = false;
 let flmLastSyncedAccountNodeId = '';
+let flmLocalProbeStarted = false;
+
+function getActualCurrentMachineNodeId() {
+  const nodes = Array.isArray(meshData?.nodes) ? meshData.nodes : [];
+  if (localBrowserAgent?.nodeId) {
+    if (nodes.length === 0 || nodes.some((n) => n && n.nodeId === localBrowserAgent.nodeId)) {
+      return localBrowserAgent.nodeId;
+    }
+  }
+  const focused = typeof getFocusedSlotNode === 'function' ? getFocusedSlotNode() : null;
+  if (focused?.nodeId) return focused.nodeId;
+  return meshData?.selfNodeId || '';
+}
+
+function ensureLocalMachineIdentityProbe() {
+  if (localBrowserAgent?.nodeId || flmLocalProbeStarted || typeof probeLocalTunLinkAgent !== 'function') return;
+  flmLocalProbeStarted = true;
+  probeLocalTunLinkAgent([48788]).then((agent) => {
+    if (!agent?.nodeId) return;
+    localBrowserAgent = agent;
+    if (!flmUserPickedNode) {
+      const focused = typeof getFocusedSlotNode === 'function' ? getFocusedSlotNode() : null;
+      flmSelectedNodeId = focused?.nodeId || agent.nodeId;
+    }
+    syncFreeLlmApiSelectors(meshData?.aiPool);
+    renderWorkerAllocation(meshData?.aiPool, true);
+    loadFreeLlmApiStatus();
+  }).catch(() => {});
+}
 
 function getFreeLlmApiTargetNodeId() {
   const focused = typeof getFocusedSlotNode === 'function' ? getFocusedSlotNode() : null;
   const selVal = document.getElementById('ap-flm-node')?.value || '';
-  return flmSelectedNodeId || (selVal && selVal !== 'all' ? selVal : '') || focused?.nodeId || meshData?.selfNodeId || '';
+  return flmSelectedNodeId || (selVal && selVal !== 'all' ? selVal : '') || focused?.nodeId || getActualCurrentMachineNodeId() || meshData?.selfNodeId || '';
 }
 
 function getFreeLlmApiTargetNodeName(nodeId = '') {
   const targetId = nodeId || getFreeLlmApiTargetNodeId();
   const n = (meshData?.nodes || []).find((x) => x && x.nodeId === targetId);
-  return n?.nodeName || (targetId === meshData?.selfNodeId ? meshData?.selfNodeName : '') || targetId || 'Máy hiện tại';
+  return n?.nodeName || (targetId === localBrowserAgent?.nodeId ? localBrowserAgent?.nodeName : '') || (targetId === meshData?.selfNodeId ? meshData?.selfNodeName : '') || targetId || 'Máy hiện tại';
+}
+
+function renderFreeLlmApiProviderButtons(statusData = null) {
+  const grid = document.getElementById('ap-flm-provider-buttons');
+  if (!grid) return;
+  const provStatuses = new Map(
+    (statusData?.provisionJob?.providers || []).map((p) => [p.platform, p])
+  );
+  grid.innerHTML = flmPlaybooks.map((pb) => {
+    const st = provStatuses.get(pb.platform)?.status || '';
+    const cls = st === 'imported' ? 'is-done' : (st === 'waiting-user' ? 'is-waiting' : (st === 'running' ? 'is-running' : ''));
+    const stIcon = st === 'imported' ? '✅ ' : (st === 'waiting-user' ? '⏸️ ' : (st === 'running' ? '⏳ ' : ''));
+    const icon = pb.icon || '🔌';
+    return `<button type="button" class="btn btn-xs btn-secondary ap-flm-prov-btn ${cls}" data-flm-provider="${escapeHtml(pb.platform)}" title="Bấm để mở Chrome trên máy đích, tự login bằng Email đã chọn &amp; cài API Key ${escapeHtml(pb.label)} (${escapeHtml(pb.url || '')})">${stIcon}${escapeHtml(icon)} ${escapeHtml(pb.label)}</button>`;
+  }).join('');
+
+  const manSel = document.getElementById('ap-flm-manual-platform');
+  if (manSel && document.activeElement !== manSel) {
+    const prev = manSel.value;
+    manSel.innerHTML = `<option value="">🤖 Tự nhận diện hãng</option>` + flmPlaybooks.map((pb) =>
+      `<option value="${escapeHtml(pb.platform)}">${escapeHtml(pb.icon || '🔌')} ${escapeHtml(pb.label)}</option>`
+    ).join('');
+    if (prev && Array.from(manSel.options).some((o) => o.value === prev)) manSel.value = prev;
+  }
 }
 
 function syncFreeLlmApiSelectors(pool) {
+  ensureLocalMachineIdentityProbe();
   const activePool = pool || meshData?.aiPool;
   const nodeSel = document.getElementById('ap-flm-node');
   const focused = typeof getFocusedSlotNode === 'function' ? getFocusedSlotNode() : null;
+  const actualCurrentId = getActualCurrentMachineNodeId();
   const rawDesktopNodes = (meshData?.nodes || []).filter((n) => n && n.online && n.platform !== 'android' && n.platform !== 'browser');
   const desktopNodes = rawDesktopNodes.length > 0
     ? rawDesktopNodes
-    : (meshData?.selfNodeId ? [{ nodeId: meshData.selfNodeId, nodeName: meshData.selfNodeName || 'Local', isSelf: true }] : []);
+    : (actualCurrentId ? [{ nodeId: actualCurrentId, nodeName: getFreeLlmApiTargetNodeName(actualCurrentId), isSelf: true }] : []);
 
-  if (!flmSelectedNodeId || !desktopNodes.some((n) => n.nodeId === flmSelectedNodeId)) {
+  if (!flmSelectedNodeId || !desktopNodes.some((n) => n.nodeId === flmSelectedNodeId) || !flmUserPickedNode) {
     const preferred = (focused?.nodeId && desktopNodes.some((n) => n.nodeId === focused.nodeId))
       ? focused.nodeId
-      : (meshData?.selfNodeId && desktopNodes.some((n) => n.nodeId === meshData.selfNodeId)
-          ? meshData.selfNodeId
+      : (actualCurrentId && desktopNodes.some((n) => n.nodeId === actualCurrentId)
+          ? actualCurrentId
           : (desktopNodes[0]?.nodeId || ''));
-    flmSelectedNodeId = preferred;
+    if (!flmUserPickedNode || !flmSelectedNodeId || !desktopNodes.some((n) => n.nodeId === flmSelectedNodeId)) {
+      flmSelectedNodeId = preferred;
+    }
   }
 
   if (nodeSel && document.activeElement !== nodeSel) {
     nodeSel.innerHTML = desktopNodes.map((n) => {
-      const selfTag = n.nodeId === meshData?.selfNodeId ? ' • Máy hiện tại' : '';
-      return `<option value="${escapeHtml(n.nodeId)}">🖥️ ${escapeHtml(n.nodeName || n.nodeId)}${selfTag}</option>`;
+      const roleTag = n.nodeId === actualCurrentId
+        ? ' • Máy hiện tại'
+        : (n.nodeId === meshData?.selfNodeId ? ' • Hub' : '');
+      return `<option value="${escapeHtml(n.nodeId)}">🖥️ ${escapeHtml(n.nodeName || n.nodeId)}${roleTag}</option>`;
     }).join('');
     if (flmSelectedNodeId && Array.from(nodeSel.options).some((o) => o.value === flmSelectedNodeId)) {
       nodeSel.value = flmSelectedNodeId;
@@ -24610,6 +24696,10 @@ async function loadFreeLlmApiStatus() {
       }).join('');
     }
 
+    if (Array.isArray(d.playbooks) && d.playbooks.length > 0) {
+      flmPlaybooks = d.playbooks;
+    }
+    renderFreeLlmApiProviderButtons(d);
     renderFreeLlmApiJob(d);
     const nodeNodes = Array.isArray(d.nodes) ? d.nodes : [];
     const anyNodeBusy = nodeNodes.some((n) =>
@@ -24682,13 +24772,15 @@ async function controlFreeLlmApi(action) {
   }
 }
 
-async function startFreeLlmApiProvision() {
+async function startFreeLlmApiProvision(providerPlatform = '') {
   const targetNodeId = getFreeLlmApiTargetNodeId();
   if (!targetNodeId) return showToast('⚠️ Vui lòng chọn máy đích trước!');
   const targetNodeName = getFreeLlmApiTargetNodeName(targetNodeId);
   const accSel = document.getElementById('ap-flm-account');
   const accountId = accSel?.value || '';
-  const providers = Array.from(document.querySelectorAll('#ap-flm-providers-checks input[type="checkbox"]:checked')).map((el) => el.value);
+  const providers = providerPlatform
+    ? [String(providerPlatform).trim().toLowerCase()]
+    : ['google', 'groq', 'cerebras', 'openrouter'];
 
   const accounts = meshData?.aiPool?.cliAccounts || [];
   if (accounts.length === 0) {
@@ -24699,11 +24791,13 @@ async function startFreeLlmApiProvision() {
     return;
   }
   if (!accountId) {
-    showToast(`⚠️ Hãy chọn tài khoản Email cho máy ${targetNodeName} trước khi bấm 1-Click!`);
+    showToast(`⚠️ Hãy chọn tài khoản Email cho máy ${targetNodeName} trước khi bấm hãng API!`);
     accSel?.focus();
     return;
   }
 
+  const pbMeta = flmPlaybooks.find((x) => x.platform === providers[0]);
+  const pbLabel = pbMeta?.label || providers[0];
   try {
     const res = await fetch('/api/mesh/freellmapi/provision', {
       method: 'POST',
@@ -24712,15 +24806,16 @@ async function startFreeLlmApiProvision() {
         targetNodeId,
         accountId,
         providers,
-        autoInstall: true
+        autoInstall: true,
+        forceRestart: true
       })
     });
     const d = await res.json().catch(() => ({}));
-    if (!res.ok || d.ok === false) return showToast(`❌ ${d.error || 'Không khởi chạy được 1-Click FreeLLMAPI'}`);
-    showToast(`🚀 Đang mở Chrome & tự động điền Token ngay trên máy ${targetNodeName}...`);
+    if (!res.ok || d.ok === false) return showToast(`❌ ${d.error || `Không khởi chạy được cài ${pbLabel}`}`);
+    showToast(`🚀 Đang mở Chrome trên ${targetNodeName} để tự động login & cài API Key ${pbLabel}...`);
     await loadFreeLlmApiStatus();
   } catch (err) {
-    showToast(`❌ Lỗi kết nối 1-Click FreeLLMAPI: ${err?.message || err}`);
+    showToast(`❌ Lỗi kết nối khi mở ${pbLabel}: ${err?.message || err}`);
   }
 }
 
@@ -24767,6 +24862,7 @@ async function submitFreeLlmApiManualInput() {
 
 document.getElementById('btn-ap-flm-refresh')?.addEventListener('click', loadFreeLlmApiStatus);
 document.getElementById('ap-flm-node')?.addEventListener('change', (e) => {
+  flmUserPickedNode = true;
   flmSelectedNodeId = e.target?.value || '';
   syncFreeLlmApiSelectors(meshData?.aiPool);
   loadFreeLlmApiStatus();
@@ -24776,6 +24872,7 @@ document.getElementById('ap-flm-nodes-strip')?.addEventListener('click', (e) => 
   if (!chip) return;
   const pickId = chip.getAttribute('data-flm-pick-node') || '';
   if (!pickId) return;
+  flmUserPickedNode = true;
   flmSelectedNodeId = pickId;
   syncFreeLlmApiSelectors(meshData?.aiPool);
   loadFreeLlmApiStatus();
@@ -24784,7 +24881,12 @@ document.getElementById('btn-ap-flm-install')?.addEventListener('click', install
 document.getElementById('btn-ap-flm-start')?.addEventListener('click', () => controlFreeLlmApi('start'));
 document.getElementById('btn-ap-flm-stop')?.addEventListener('click', () => controlFreeLlmApi('stop'));
 document.getElementById('btn-ap-flm-sync')?.addEventListener('click', () => controlFreeLlmApi('sync-keys'));
-document.getElementById('btn-ap-flm-provision')?.addEventListener('click', startFreeLlmApiProvision);
+document.getElementById('ap-flm-provider-buttons')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-flm-provider]');
+  if (!btn) return;
+  const prov = btn.getAttribute('data-flm-provider') || '';
+  if (prov) startFreeLlmApiProvision(prov);
+});
 document.getElementById('btn-ap-flm-manual-submit')?.addEventListener('click', submitFreeLlmApiManualInput);
 document.getElementById('ap-flm-manual-input')?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {

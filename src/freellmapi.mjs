@@ -17,6 +17,7 @@ export const FREELMAPI_DEFAULT_PORT = 3001;
 export const FREELMAPI_PLAYBOOKS = [
   {
     platform: 'google',
+    icon: '✨',
     label: 'Google AI Studio',
     aiPoolType: 'gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
@@ -27,6 +28,7 @@ export const FREELMAPI_PLAYBOOKS = [
   },
   {
     platform: 'groq',
+    icon: '⚡',
     label: 'Groq',
     aiPoolType: 'groq',
     baseUrl: 'https://api.groq.com/openai/v1',
@@ -37,6 +39,7 @@ export const FREELMAPI_PLAYBOOKS = [
   },
   {
     platform: 'cerebras',
+    icon: '🚀',
     label: 'Cerebras',
     aiPoolType: 'cerebras',
     baseUrl: 'https://api.cerebras.ai/v1',
@@ -47,6 +50,7 @@ export const FREELMAPI_PLAYBOOKS = [
   },
   {
     platform: 'openrouter',
+    icon: '🧭',
     label: 'OpenRouter',
     aiPoolType: 'openrouter',
     baseUrl: 'https://openrouter.ai/api/v1',
@@ -57,16 +61,18 @@ export const FREELMAPI_PLAYBOOKS = [
   },
   {
     platform: 'mistral',
+    icon: '🌊',
     label: 'Mistral AI',
     aiPoolType: 'mistral',
     baseUrl: 'https://api.mistral.ai/v1',
     defaultModel: 'mistral-large-latest',
     url: 'https://console.mistral.ai/api-keys',
-    keyRegex: null, // Matched only inside explicit key-reveal context
+    keyRegex: null,
     createButtonHints: ['create new key', 'create api key', 'new key']
   },
   {
     platform: 'huggingface',
+    icon: '🤗',
     label: 'Hugging Face',
     aiPoolType: 'huggingface',
     baseUrl: 'https://router.huggingface.co/v1',
@@ -77,6 +83,7 @@ export const FREELMAPI_PLAYBOOKS = [
   },
   {
     platform: 'nvidia',
+    icon: '🟢',
     label: 'NVIDIA NIM',
     aiPoolType: 'custom',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
@@ -84,6 +91,127 @@ export const FREELMAPI_PLAYBOOKS = [
     url: 'https://build.nvidia.com/',
     keyRegex: /\b(nvapi-[0-9A-Za-z_-]{40,})\b/g,
     createButtonHints: ['get api key', 'generate key', 'create api key']
+  },
+  {
+    platform: 'sambanova',
+    icon: '🔥',
+    label: 'SambaNova',
+    aiPoolType: 'custom',
+    baseUrl: 'https://api.sambanova.ai/v1',
+    defaultModel: 'Meta-Llama-3.3-70B-Instruct',
+    url: 'https://cloud.sambanova.ai/apis',
+    keyRegex: null,
+    createButtonHints: ['create api key', 'generate new key', 'new key']
+  },
+  {
+    platform: 'cohere',
+    icon: '💎',
+    label: 'Cohere',
+    aiPoolType: 'custom',
+    baseUrl: 'https://api.cohere.ai/compatibility/v1',
+    defaultModel: 'command-a-03-2025',
+    url: 'https://dashboard.cohere.com/api-keys',
+    keyRegex: null,
+    createButtonHints: ['new trial key', 'create key', 'generate api key']
+  },
+  {
+    platform: 'cloudflare',
+    icon: '☁️',
+    label: 'Cloudflare AI',
+    aiPoolType: 'custom',
+    baseUrl: 'https://api.cloudflare.com/client/v4/ai/v1',
+    defaultModel: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    url: 'https://dash.cloudflare.com/profile/api-tokens',
+    keyRegex: null,
+    createButtonHints: ['create token', 'create api token']
+  },
+  {
+    platform: 'zhipu',
+    icon: '🧠',
+    label: 'Zhipu GLM',
+    aiPoolType: 'zhipu',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    defaultModel: 'glm-4-flash',
+    url: 'https://open.bigmodel.cn/usercenter/apikeys',
+    keyRegex: null,
+    createButtonHints: ['create api key', '添加新的 api key', 'new key']
+  },
+  {
+    platform: 'opencode',
+    icon: '⚡',
+    label: 'OpenCode Zen',
+    aiPoolType: 'custom',
+    baseUrl: 'https://opencode.ai/zen/v1',
+    defaultModel: 'auto',
+    url: 'https://opencode.ai/auth',
+    keyRegex: null,
+    createButtonHints: ['create api key', 'generate key', 'new key']
+  },
+  {
+    platform: 'siliconflow',
+    icon: '🎨',
+    label: 'SiliconFlow',
+    aiPoolType: 'custom',
+    baseUrl: 'https://api.siliconflow.com/v1',
+    defaultModel: 'Qwen/Qwen2.5-7B-Instruct',
+    url: 'https://cloud.siliconflow.com/account/ak',
+    keyRegex: null,
+    createButtonHints: ['new api key', 'create api key', '新建 api 密钥']
+  },
+  {
+    platform: 'sealion',
+    icon: '🦁',
+    label: 'SEA-LION',
+    aiPoolType: 'custom',
+    baseUrl: 'https://api.sea-lion.ai/v1',
+    defaultModel: 'aisingapore/Gemma-SEA-LION-v3-9B-IT',
+    url: 'https://playground.sea-lion.ai/',
+    keyRegex: null,
+    createButtonHints: ['create api key', 'generate api key', 'api keys']
+  },
+  {
+    platform: 'routeway',
+    icon: '🛣️',
+    label: 'Routeway',
+    aiPoolType: 'custom',
+    baseUrl: 'https://api.routeway.ai/v1',
+    defaultModel: 'auto',
+    url: 'https://routeway.ai/',
+    keyRegex: null,
+    createButtonHints: ['create api key', 'create key', 'api keys']
+  },
+  {
+    platform: 'requesty',
+    icon: '🔀',
+    label: 'Requesty',
+    aiPoolType: 'custom',
+    baseUrl: 'https://router.requesty.ai/v1',
+    defaultModel: 'auto',
+    url: 'https://app.requesty.ai/api-keys',
+    keyRegex: null,
+    createButtonHints: ['create api key', 'new key', 'add key']
+  },
+  {
+    platform: 'bazaarlink',
+    icon: '🌐',
+    label: 'BazaarLink',
+    aiPoolType: 'custom',
+    baseUrl: 'https://api.bazaarlink.ai/v1',
+    defaultModel: 'auto:free',
+    url: 'https://bazaarlink.ai/',
+    keyRegex: null,
+    createButtonHints: ['create api key', 'new key', 'api key']
+  },
+  {
+    platform: 'tavily',
+    icon: '🔍',
+    label: 'Tavily Search',
+    aiPoolType: 'custom',
+    baseUrl: 'https://api.tavily.com',
+    defaultModel: 'tavily-search',
+    url: 'https://app.tavily.com/home',
+    keyRegex: /\b(tvly-[0-9A-Za-z_-]{20,})\b/g,
+    createButtonHints: ['create api key', 'new api key', 'generate key']
   }
 ];
 
@@ -93,7 +221,8 @@ const KEY_EXTRACT_PATTERNS = [
   { platform: 'cerebras', regex: /\b(csk-[0-9A-Za-z_-]{30,})\b/g },
   { platform: 'openrouter', regex: /\b(sk-or-v1-[0-9a-fA-F]{40,})\b/g },
   { platform: 'huggingface', regex: /\b(hf_[0-9A-Za-z]{25,})\b/g },
-  { platform: 'nvidia', regex: /\b(nvapi-[0-9A-Za-z_-]{40,})\b/g }
+  { platform: 'nvidia', regex: /\b(nvapi-[0-9A-Za-z_-]{40,})\b/g },
+  { platform: 'tavily', regex: /\b(tvly-[0-9A-Za-z_-]{20,})\b/g }
 ];
 
 const AI_POOL_TO_FREELMAPI_MAP = {
@@ -105,9 +234,17 @@ const AI_POOL_TO_FREELMAPI_MAP = {
   mistral: 'mistral',
   huggingface: 'huggingface',
   zhipu: 'zhipu',
-  cloudflare: 'cloudflare',
+  sambanova: 'sambanova',
   cohere: 'cohere',
-  nvidia: 'nvidia'
+  cloudflare: 'cloudflare',
+  nvidia: 'nvidia',
+  opencode: 'opencode',
+  siliconflow: 'siliconflow',
+  sealion: 'sealion',
+  routeway: 'routeway',
+  requesty: 'requesty',
+  bazaarlink: 'bazaarlink',
+  tavily: 'tavily'
 };
 
 /**
@@ -377,7 +514,7 @@ export class FreeLlmApiManager {
         providers: (this.provisionJob.providers || []).map((p) => ({ ...p })),
         logs: [...(this.provisionJob.logs || [])]
       } : null,
-      playbooks: FREELMAPI_PLAYBOOKS.map(({ platform, label, url, aiPoolType }) => ({ platform, label, url, aiPoolType }))
+      playbooks: FREELMAPI_PLAYBOOKS.map(({ platform, icon, label, url, aiPoolType }) => ({ platform, icon: icon || '🔌', label, url, aiPoolType }))
     };
   }
 
@@ -1183,10 +1320,22 @@ export class FreeLlmApiManager {
     providers = ['google', 'groq', 'cerebras', 'openrouter'],
     autoInstall = true,
     saveAccount = false,
+    forceRestart = false,
     sudoPassword = ''
   } = {}) {
     if (this.provisionJob && (this.provisionJob.status === 'running' || this.provisionJob.status === 'waiting-user')) {
-      return { ok: true, alreadyRunning: true, provisionJob: this.provisionJob };
+      const wantSingle = Array.isArray(providers) && providers.length === 1 ? String(providers[0] || '').toLowerCase() : '';
+      const activeList = (this.provisionJob.providers || []).map((p) => p.platform);
+      const isSameJob = !forceRestart && (!wantSingle || (activeList.length === 1 && activeList[0] === wantSingle));
+      if (isSameJob) {
+        return { ok: true, alreadyRunning: true, provisionJob: this.provisionJob };
+      }
+      this.provisionJob.status = 'cancelled';
+      if (this._waitResolver) {
+        const res = this._waitResolver;
+        this._waitResolver = null;
+        res('cancel');
+      }
     }
 
     let resolvedEmail = String(email || '').trim();
