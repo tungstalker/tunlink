@@ -3444,16 +3444,23 @@ document.getElementById('nodename-form').addEventListener('submit', async (e) =>
   e.preventDefault();
   const nodeName = document.getElementById('input-node-name').value.trim();
   if (!nodeName) return;
-  const res = await slotApiFetch('/api/config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ nodeName })
-  });
-  if (res.ok) {
-    document.getElementById('input-node-name').value = '';
-    showToast(`✅ Đã đổi tên máy thành "${nodeName}"`);
-    focusedSlotSettings = null;
-    fetchMesh();
+  try {
+    const res = await slotApiFetch('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeName })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      document.getElementById('input-node-name').value = '';
+      showToast(`✅ Đã đổi tên máy thành "${nodeName}"`);
+      focusedSlotSettings = null;
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi đổi tên máy: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi đổi tên máy: ${err?.message || 'Network error'}`, 'error');
   }
 });
 
