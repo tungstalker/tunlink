@@ -24569,13 +24569,21 @@ function renderFeedbackForum() {
 }
 
 window.voteFeedbackPost = async function (postId) {
-  const res = await slotApiFetch('/api/feedback/vote', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ postId })
-  });
-  const out = await res.json().catch(() => ({}));
-  if (res.ok && out.ok) fetchFeedbackForum();
+  try {
+    const res = await slotApiFetch('/api/feedback/vote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ postId })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok) {
+      fetchFeedbackForum();
+    } else {
+      showToast(`❌ ${out?.error || `Bình chọn thất bại (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi bình chọn'}`);
+  }
 };
 
 window.updateFeedbackPostStatus = async function (postId, status) {
