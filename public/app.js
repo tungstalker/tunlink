@@ -3898,7 +3898,8 @@ async function refreshHelpBadge() {
   try {
     const res = await fetch('/api/help/requests?status=pending', { cache: 'no-store' });
     if (!res.ok) return;
-    const data = await res.json();
+    const data = await safeReadJson(res);
+    if (!data) return;
     const n = Number(data?.counts?.pending || 0);
     document.querySelectorAll('.help-badge').forEach((el) => {
       el.textContent = String(n);
