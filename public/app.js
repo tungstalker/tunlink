@@ -14783,11 +14783,18 @@ function renderWorklog() {
 }
 
 window.deleteWorklogEntry = async function (id) {
-  const res = await fetch(`/api/worklog/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  if (res.ok) {
-    lastWorklogFp = '';
-    showToast('🗑️ Đã xóa báo cáo khỏi Log công việc.');
-    fetchMesh();
+  try {
+    const res = await fetch(`/api/worklog/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      lastWorklogFp = '';
+      showToast('🗑️ Đã xóa báo cáo khỏi Log công việc.');
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi xóa mục Worklog: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi xóa Worklog: ${err?.message || 'Network error'}`, 'error');
   }
 };
 
