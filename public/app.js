@@ -3294,17 +3294,17 @@ window.rollbackToGitHubVersion = async function (sha, label, isLatest = false) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ref: sha, version: label })
         });
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      return showToast(`❌ ${data.error || 'Không chuyển được phiên bản'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || !data.ok) {
+      return showToast(`❌ ${data?.error || 'Không chuyển được phiên bản'}`);
     }
-    showToast(`✅ ${data.message}`);
+    showToast(`✅ ${data.message || 'Đã chuyển phiên bản!'}`);
     if (data.restarting && !isRemoteSlotFocused()) {
       safeReloadAfterUpdate({
         reason: 'rollback-or-update',
         minDelayMs: 6500,
         expectedBootChange: true,
-        message: `✅ ${data.message}`
+        message: `✅ ${data.message || 'Đã chuyển phiên bản!'}`
       });
     } else {
       focusedSlotSettings = null;
@@ -3312,7 +3312,7 @@ window.rollbackToGitHubVersion = async function (sha, label, isLatest = false) {
       setTimeout(() => loadGitHubVersions(false), 3200);
     }
   } catch (err) {
-    showToast(`❌ ${err.message}`);
+    showToast(`❌ ${err?.message || 'Không chuyển được phiên bản'}`);
   }
 };
 
