@@ -22044,6 +22044,7 @@ async function loadMachineSettings(nodeId) {
       return;
     }
     renderMachineSettings(data);
+    loadSystemPowerStatus(targetId);
   } catch {
     pill.textContent = 'Lỗi kết nối';
   }
@@ -22106,9 +22107,99 @@ document.getElementById('btn-remote-screen-on')?.addEventListener('click', () =>
 
 document.getElementById('btn-mset-refresh')?.addEventListener('click', () => {
   loadMachineSettings();
+  loadSystemPowerStatus();
   loadGpuFan();
   showToast('🔄 Đã làm mới cài đặt màn hình, nguồn & quạt máy!');
 });
+
+function renderSystemPowerStatus(data) {
+  const badge = document.getElementById('power-manager-status-badge');
+  const cbAwake = document.getElementById('cb-power-keep-awake');
+  const selSec = document.getElementById('input-power-screen-off-sec');
+  if (cbAwake && typeof data?.keepAwake === 'boolean') cbAwake.checked = data.keepAwake;
+  if (selSec && data?.screenOffSeconds !== undefined) {
+    const valStr = String(data.screenOffSeconds);
+    if (!Array.from(selSec.options).some((o) => o.value === valStr)) {
+      const opt = document.createElement('option');
+      opt.value = valStr;
+      opt.textContent = `Tắt MH: ${valStr}s`;
+      selSec.appendChild(opt);
+    }
+    selSec.value = valStr;
+  }
+  if (badge) {
+    const active = Boolean(data?.inhibitorActive);
+    const session = data?.sessionType || data?.platform || '';
+    badge.className = `pill ${active ? 'pill-ok' : 'pill-off'}`;
+    badge.textContent = active
+      ? `🟢 Awake (${data.backend || 'active'} • ${session})`
+      : `⚪ Sleep mặc định (${session})`;
+  }
+}
+
+async function loadSystemPowerStatus(nodeId) {
+  const targetId = nodeId || document.getElementById('ctrl-target-node')?.value;
+  if (!targetId) return;
+  try {
+    const res = await meshOrLocalFetch(targetId, {
+      localPath: '/api/v1/system/power',
+      meshPath: '/api/v1/system/power'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.ok !== false) {
+      renderSystemPowerStatus(data);
+    }
+  } catch {}
+}
+
+window.saveSystemPowerConfig = async function () {
+  const targetId = document.getElementById('ctrl-target-node')?.value;
+  if (!targetId) return;
+  const keepAwake = Boolean(document.getElementById('cb-power-keep-awake')?.checked);
+  const screenOffSeconds = Number(document.getElementById('input-power-screen-off-sec')?.value ?? 300);
+  try {
+    const res = await meshOrLocalFetch(targetId, {
+      localPath: '/api/v1/system/power',
+      meshPath: '/api/v1/system/power',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify({ keepAwake, screenOffSeconds }),
+      meshBody: JSON.stringify({ keepAwake, screenOffSeconds })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.ok === false) {
+      showToast(`❌ ${data?.error || 'Không lưu được Power Manager'}`);
+      return;
+    }
+    renderSystemPowerStatus(data);
+    showToast(`⚡ Đã cập nhật Power Guard (Chống Sleep: ${keepAwake ? 'Bật' : 'Tắt'}, Tắt MH: ${screenOffSeconds}s)`);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi kết nối'}`);
+  }
+};
+
+window.triggerSystemScreenOffNow = async function () {
+  const targetId = document.getElementById('ctrl-target-node')?.value;
+  if (!targetId) return;
+  try {
+    const res = await meshOrLocalFetch(targetId, {
+      localPath: '/api/v1/system/power',
+      meshPath: '/api/v1/system/power',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify({ screenOffNow: true }),
+      meshBody: JSON.stringify({ screenOffNow: true })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.ok === false) {
+      showToast(`❌ ${data?.error || 'Không tắt được màn hình'}`);
+      return;
+    }
+    showToast('🌑 Đã gửi lệnh tắt màn hình!');
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi kết nối'}`);
+  }
+};
 
 function toggleAutoLoginForm(forceOpen = null) {
   const wrap = document.getElementById('mal-form-wrap');

@@ -134,6 +134,10 @@ export class PowerGuardManager {
     this.recentRestarts = [];
     this.stopped = false;
     this.lastError = null;
+    this._exitHandler = () => {
+      this.stop();
+    };
+    process.once('exit', this._exitHandler);
   }
 
   loadState() {
@@ -267,6 +271,12 @@ export class PowerGuardManager {
   stop() {
     this.stopped = true;
     this.killChild();
+    if (this._exitHandler) {
+      try {
+        process.removeListener('exit', this._exitHandler);
+      } catch {}
+      this._exitHandler = null;
+    }
   }
 
   getStatus() {

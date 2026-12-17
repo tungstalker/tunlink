@@ -72,7 +72,8 @@ const ALLOWED_PORTAL_SLOT_EXACT = new Set([
   '/api/mobile/version',
   '/api/mobile/apk',
   '/api/mcp',
-  '/api/help/requests'
+  '/api/help/requests',
+  '/api/v1/system/power'
 ]);
 
 const ALLOWED_PORTAL_SLOT_PREFIXES = [

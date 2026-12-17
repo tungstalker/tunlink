@@ -695,6 +695,27 @@
                             <button type="button" id="btn-mset-plan-bal" class="btn btn-xs btn-ghost mset-opt-btn" onclick="sendMachineSetting('power_plan_balanced')">⚖️ Cân bằng</button>
                           </div>
                         </div>
+                        <div class="mset-toggle-row" id="power-manager-row">
+                          <span class="mset-state-lbl">
+                            ⚡ Node Power Guard:
+                            <span id="power-manager-status-badge" class="pill pill-off">Đang kiểm tra...</span>
+                          </span>
+                          <div class="btn-group" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+                            <label class="checkbox-inline" style="margin:0;">
+                              <input type="checkbox" id="cb-power-keep-awake" checked />
+                              <span>Chống Sleep (vẫn tắt MH)</span>
+                            </label>
+                            <select id="input-power-screen-off-sec" class="btn btn-xs btn-ghost" title="Thời gian tự tắt màn hình (giây)">
+                              <option value="60">Tắt MH: 1p (60s)</option>
+                              <option value="300" selected>Tắt MH: 5p (300s)</option>
+                              <option value="600">Tắt MH: 10p (600s)</option>
+                              <option value="900">Tắt MH: 15p (900s)</option>
+                              <option value="0">Không tự tắt (0s)</option>
+                            </select>
+                            <button type="button" id="btn-power-apply" class="btn btn-xs btn-primary" onclick="saveSystemPowerConfig()">💾 Lưu Power</button>
+                            <button type="button" id="btn-power-screen-off-now" class="btn btn-xs btn-ghost" onclick="triggerSystemScreenOffNow()">🌑 Tắt MH ngay</button>
+                          </div>
+                        </div>
                       </div>
                     </div>
 

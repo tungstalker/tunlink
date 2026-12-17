@@ -112,6 +112,13 @@ import { TunnelManager, clearCloudflaredCache, setupCloudflareNamedDomain } from
 import { getVoiceCapabilities, transcribeAudio, synthesizeSpeech, stopLocalVoiceWorker, VoiceEngineError } from './voice.mjs';
 import { sendWakeOnLan, sendWakeOnLanMany, normalizeMac } from './wol.mjs';
 import {
+  powerManager,
+  startPowerManager,
+  stopPowerManager,
+  getSystemPowerStatus,
+  updateSystemPowerConfig
+} from './power-manager.mjs';
+import {
   getLiveTelemetry,
   getTopProcesses,
   killProcessById,
@@ -19016,6 +19023,22 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/machine/settings') {
         return sendJson(res, 200, await getMachineSettingsStatus());
       }
+      if (req.method === 'GET' && pathname === '/api/v1/system/power') {
+        return sendJson(res, 200, { ok: true, ...getSystemPowerStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/v1/system/power') {
+        const body = await readJsonBody(req);
+        try {
+          const updated = await updateSystemPowerConfig({
+            keepAwake: body?.keepAwake,
+            screenOffSeconds: body?.screenOffSeconds,
+            screenOffNow: Boolean(body?.screenOffNow)
+          });
+          return sendJson(res, 200, { ok: true, ...updated });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Power manager update failed.' });
+        }
+      }
       if (req.method === 'GET' && pathname === '/api/vms/status') {
         return sendJson(res, 200, await getLocalVmStatus({ nodeId: config.nodeId, nodeName: config.nodeName }));
       }
@@ -21482,6 +21505,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
       verifyPendingUpdateAfterBoot().catch(() => {});
     });
   restorePowerGuardOnStartup().catch(() => {});
+  startPowerManager({ applyDisplay: true }).catch(() => {});
   initGpuFanOnStartup();
   const reconcileLocalEngineOnStartup = async () => {
     const pref = String(config.preferredLocalEngine || 'auto').toLowerCase();
@@ -21706,6 +21730,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { discovery.stop(); } catch {}
     try { stopLocalVoiceWorker(); } catch {}
     try { stopPowerGuard(); } catch {}
+    try { stopPowerManager(); } catch {}
     try { stopGpuFanLoop(); } catch {}
     try { studioModules.stopAll(); } catch {}
     try { integrationHub.flush?.(); } catch {}
