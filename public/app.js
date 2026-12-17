@@ -5677,20 +5677,21 @@ document.getElementById('btn-load-procs').addEventListener('click', async () => 
   const nodeId = document.getElementById('ctrl-target-node').value;
   const list = document.getElementById('procs-list');
   list.innerHTML = '<p class="muted">Đang tải danh sách tiến trình...</p>';
-  const res = await meshOrLocalFetch(nodeId, {
-    localPath: '/api/control/processes',
-    meshPath: `/api/mesh/processes?nodeId=${encodeURIComponent(nodeId)}`
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    handleControlPermissionError(res, data, nodeId, '', () => document.getElementById('btn-load-procs')?.click());
-    list.innerHTML = `<p class="muted">⚠️ ${escapeHtml(data.error)}</p>`;
-    return;
-  }
-  const procs = data.processes || [];
-  list.innerHTML = procs
-    .map(
-      (p) => `
+  try {
+    const res = await meshOrLocalFetch(nodeId, {
+      localPath: '/api/control/processes',
+      meshPath: `/api/mesh/processes?nodeId=${encodeURIComponent(nodeId)}`
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      handleControlPermissionError(res, data || {}, nodeId, '', () => document.getElementById('btn-load-procs')?.click());
+      list.innerHTML = `<p class="muted">⚠️ ${escapeHtml(data?.error || 'Không tải được tiến trình')}</p>`;
+      return;
+    }
+    const procs = data.processes || [];
+    list.innerHTML = procs
+      .map(
+        (p) => `
       <div class="file-item">
         <div>
           <strong>${escapeHtml(p.name)}</strong> <span class="muted">(PID ${p.pid})</span>
@@ -5698,8 +5699,11 @@ document.getElementById('btn-load-procs').addEventListener('click', async () => 
         </div>
         <button type="button" class="btn btn-danger-xs" onclick="killRemoteProcess(${p.pid}, '${escapeJsAttr(p.name)}')">Dừng</button>
       </div>`
-    )
-    .join('');
+      )
+      .join('');
+  } catch (err) {
+    list.innerHTML = `<p class="muted">⚠️ ${escapeHtml(err?.message || 'Lỗi tải danh sách tiến trình')}</p>`;
+  }
 });
 
 document.getElementById('wol-manual-form').addEventListener('submit', async (e) => {
