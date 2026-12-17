@@ -12445,11 +12445,18 @@ document.getElementById('wd-settings-form')?.addEventListener('submit', async (e
 
 document.getElementById('btn-wd-scan')?.addEventListener('click', async () => {
   showToast('🩺 Watchdog đang quét sức khỏe toàn mạng & tự sửa lỗi...');
-  const res = await slotApiFetch('/api/watchdog/scan', { method: 'POST' });
-  if (res.ok) {
-    showToast('✅ Watchdog đã hoàn tất kiểm tra toàn cụm!');
-    focusedSlotSettings = null;
-    fetchMesh();
+  try {
+    const res = await slotApiFetch('/api/watchdog/scan', { method: 'POST' });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      showToast('✅ Watchdog đã hoàn tất kiểm tra toàn cụm!');
+      focusedSlotSettings = null;
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi quét Watchdog: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối Watchdog: ${err?.message || 'Network error'}`, 'error');
   }
 });
 
