@@ -6102,8 +6102,8 @@ window.togglePinConversation = async function (convId) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ conversationId: convId, pinned: !conv.pinned })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không cập nhật được'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không cập nhật được'}`);
     lastWorkspaceTreeFingerprint = '';
     await fetchChatState();
     showToast(!conv.pinned ? '📌 Đã ghim hội thoại lên đầu!' : '📌 Đã bỏ ghim hội thoại.');
@@ -6122,8 +6122,8 @@ window.toggleStarConversation = async function (convId) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ conversationId: convId, starred: !conv.starred })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không cập nhật được'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không cập nhật được'}`);
     lastWorkspaceTreeFingerprint = '';
     await fetchChatState();
     showToast(!conv.starred ? '⭐ Đã đánh dấu sao hội thoại!' : '⭐ Đã bỏ dấu sao.');
@@ -6143,8 +6143,8 @@ window.toggleArchiveConversation = async function (convId) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ conversationId: convId, archived: nextArchived })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không cập nhật được'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không cập nhật được'}`);
     if (nextArchived && activeConversationId === convId) {
       activeConversationId = '';
       saveActiveConversationForWorkspace(getActiveWorkspaceKey(), '');
@@ -6200,9 +6200,9 @@ window.commitInlineRenameConversation = async function (convId, newTitleRaw) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ conversationId: convId, title: clean })
     });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(`❌ ${data.error}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      showToast(`❌ ${data?.error || 'Không đổi tên được hội thoại'}`);
     } else {
       showToast('✅ Đã đổi tên hội thoại!');
     }
@@ -6223,8 +6223,8 @@ window.autoTitleConversationAction = async function (convId) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ conversationId: convId })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không tự đặt tiêu đề được'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không tự đặt tiêu đề được'}`);
     lastWorkspaceTreeFingerprint = '';
     await fetchChatState();
     showToast(`✨ Tiêu đề mới: "${data.conversation?.title || ''}"`);
