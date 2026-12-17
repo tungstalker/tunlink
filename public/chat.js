@@ -7611,7 +7611,7 @@ async function fetchSkillsRulesState() {
     const wsKey = getCurrentWorkspaceKeyForSkills();
     const res = await fetch(`/api/chat/skills-rules?workspaceKey=${encodeURIComponent(wsKey)}`, { cache: 'no-store' });
     if (!res.ok) return;
-    const data = await res.json();
+    const data = await safeReadJson(res);
     if (data && data.ok) {
       srState = data;
       updateSkillsRulesBadges();
@@ -8431,27 +8431,31 @@ function initSkillsRulesControls() {
     if (scope === 'project' && wsKey === '__global__') {
       return showToast('⚠️ Bạn đang ở chế độ ngoài dự án — chọn phạm vi Toàn cục hoặc mở 1 Dự án.');
     }
-    const res = await fetch('/api/chat/skills-rules/skill', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: document.getElementById('sr-skill-id')?.value || '',
-        name: document.getElementById('sr-skill-name')?.value || '',
-        icon: document.getElementById('sr-skill-icon')?.value || '⚡',
-        scope,
-        projectKey: scope === 'project' ? wsKey : '',
-        triggerKeywords: document.getElementById('sr-skill-triggers')?.value || '',
-        description: document.getElementById('sr-skill-desc')?.value || '',
-        content: document.getElementById('sr-skill-content')?.value || '',
-        workspaceKey: wsKey
-      })
-    });
-    const out = await res.json();
-    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Lưu Skill thất bại'}`);
-    if (out.state) srState = out.state;
-    resetSkillForm();
-    renderSkillsRulesModal();
-    showToast(`✅ Đã lưu Skill "${out.item?.name}"!`);
+    try {
+      const res = await fetch('/api/chat/skills-rules/skill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: document.getElementById('sr-skill-id')?.value || '',
+          name: document.getElementById('sr-skill-name')?.value || '',
+          icon: document.getElementById('sr-skill-icon')?.value || '⚡',
+          scope,
+          projectKey: scope === 'project' ? wsKey : '',
+          triggerKeywords: document.getElementById('sr-skill-triggers')?.value || '',
+          description: document.getElementById('sr-skill-desc')?.value || '',
+          content: document.getElementById('sr-skill-content')?.value || '',
+          workspaceKey: wsKey
+        })
+      });
+      const out = await safeReadJson(res);
+      if (!res.ok || !out || !out.ok) return showToast(`❌ ${out?.error || 'Lưu Skill thất bại'}`);
+      if (out.state) srState = out.state;
+      resetSkillForm();
+      renderSkillsRulesModal();
+      showToast(`✅ Đã lưu Skill "${out.item?.name}"!`);
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Lưu Skill thất bại'}`);
+    }
   });
 
   document.getElementById('sr-rule-form')?.addEventListener('submit', async (e) => {
