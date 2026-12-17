@@ -326,9 +326,12 @@
     try {
       const res = await fetch('/api/chat/voice/capabilities', { cache: 'no-store' });
       if (res.ok) {
-        cachedCapabilities = await res.json();
-        cachedCapsAt = now;
-        return cachedCapabilities;
+        const parsed = await res.json().catch(() => null);
+        if (parsed && typeof parsed === 'object' && parsed.ok !== false) {
+          cachedCapabilities = parsed;
+          cachedCapsAt = now;
+          return cachedCapabilities;
+        }
       }
     } catch {}
     return cachedCapabilities || { stt: { available: false, providers: [] }, tts: { available: false, providers: [] } };

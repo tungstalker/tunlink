@@ -423,8 +423,8 @@
     modal.querySelector('#btn-ql-lib-sync')?.addEventListener('click', async () => {
       try {
         const res = await fetch('/api/guide/sync-library', { method: 'POST' });
-        const data = await res.json();
-        if (data?.ok) {
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.ok) {
           notify(`✅ Đã đồng bộ Hướng dẫn (${data.entriesCount || state.entries.length} mục) v${data.version || state.version}!`);
         } else {
           notify('❌ Không thể đồng bộ tài liệu.');
@@ -464,7 +464,7 @@
     try {
       const res = await fetch('/api/guide/library', { cache: 'no-store' });
       if (!res.ok) return;
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!data?.ok || !Array.isArray(data.entries)) return;
       state.version = String(data.version || '');
       state.hash = String(data.hash || '');
