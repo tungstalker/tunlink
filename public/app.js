@@ -20770,8 +20770,8 @@ async function loadMachineSoftware(nodeId) {
       localPath: `/api/machine/software${androidIncludeSystemApps ? '?includeSystem=1' : ''}`,
       meshPath: `/api/mesh/machine/software?nodeId=${encodeURIComponent(targetId)}${swPathSuffix}`
     });
-    const data = await res.json();
-    if (!res.ok) {
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
       if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
         const node = (meshData?.nodes || []).find((n) => n.nodeId === targetId);
         const safeId = escapeHtml(targetId).replace(/'/g, "\\'");
