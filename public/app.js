@@ -12635,7 +12635,8 @@ function renderAiMatrix(mat) {
       try {
         const res = await fetch('/api/matrix');
         if (!res.ok) return;
-        const fresh = await res.json();
+        const fresh = await safeReadJson(res);
+        if (!fresh) return;
         renderAiMatrix(fresh);
         if ((fresh.activeCount || 0) === 0 && matrixFastTimer) {
           clearInterval(matrixFastTimer);
