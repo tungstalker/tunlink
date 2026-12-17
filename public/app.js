@@ -24579,15 +24579,21 @@ window.voteFeedbackPost = async function (postId) {
 };
 
 window.updateFeedbackPostStatus = async function (postId, status) {
-  const res = await slotApiFetch('/api/feedback/status', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ postId, status })
-  });
-  const out = await res.json().catch(() => ({}));
-  if (res.ok && out.ok) {
-    showToast(`✅ Đã chuyển trạng thái sang "${status}".`);
-    fetchFeedbackForum();
+  try {
+    const res = await slotApiFetch('/api/feedback/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ postId, status })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok) {
+      showToast(`✅ Đã chuyển trạng thái sang "${status}".`);
+      fetchFeedbackForum();
+    } else {
+      showToast(`❌ ${out?.error || `Cập nhật trạng thái thất bại (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi cập nhật trạng thái'}`);
   }
 };
 
