@@ -15609,13 +15609,18 @@ window.toggleCloudDriveFlag = async function (driveId, field, value) {
 
 window.deleteCloudDrive = async function (driveId) {
   if (!confirm('Gỡ ổ Cloud này khỏi TunLink? (Không xóa file thật trên Google Drive/OneDrive)')) return;
-  const res = await fetch(`/api/cloud/drives/${encodeURIComponent(driveId)}`, { method: 'DELETE' });
-  const data = await res.json();
-  if (res.ok) {
+  try {
+    const res = await fetch(`/api/cloud/drives/${encodeURIComponent(driveId)}`, { method: 'DELETE' });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      return showToast(`❌ ${data?.error || 'Không thể gỡ ổ Cloud'}`);
+    }
     if (meshData) meshData.cloudHub = data.cloudHub;
     lastCloudHubFp = '';
     renderCloudHub();
     showToast('🗑️ Đã gỡ ổ Cloud.');
+  } catch (err) {
+    showToast(`❌ Lỗi gỡ ổ Cloud: ${err?.message || 'Không thể gỡ ổ Cloud'}`);
   }
 };
 
