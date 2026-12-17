@@ -8306,11 +8306,11 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ challengeToken: pending2faChallengeToken, code })
       });
-      const data = await res.json();
-      if (!res.ok) {
-        errEl.textContent = data.error || 'Mã 2FA không đúng!';
+      const data = await safeReadJson(res);
+      if (!res.ok || !data) {
+        errEl.textContent = data?.error || `Mã 2FA không đúng (HTTP ${res.status})!`;
         errEl.classList.remove('hidden');
-        if (/hết hạn|quá 5 lần|không tồn tại/i.test(String(data.error || ''))) {
+        if (/hết hạn|quá 5 lần|không tồn tại/i.test(String(data?.error || ''))) {
           resetLogin2faState();
         }
         return;
@@ -8337,8 +8337,8 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
             })
           });
           if (invRes.ok) {
-            const invData = await invRes.json();
-            const tok = invData.invite?.token || invData.token || invData.inviteToken || '';
+            const invData = await safeReadJson(invRes);
+            const tok = invData?.invite?.token || invData?.token || invData?.inviteToken || '';
             if (tok) {
               const joinUrl = `${localAgentToJoin.localBaseUrl}/join-swarm?hubUrl=${encodeURIComponent(window.location.origin)}&hubName=${encodeURIComponent(data.nodeName || lastLoginSession?.nodeName || '')}&hubNodeId=${encodeURIComponent(lastLoginSession?.nodeId || '')}&invite=${encodeURIComponent(tok)}`;
               const pop = window.open(joinUrl, 'tunlinkJoinSwarm', 'width=520,height=640');
@@ -8387,12 +8387,12 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const data = await res.json();
-    if (!res.ok) {
-      if (data.code === 'SETUP_REQUIRED') {
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      if (data?.code === 'SETUP_REQUIRED') {
         applyLoginGateMode(true, false);
       }
-      errEl.textContent = data.error || 'Mật khẩu không đúng!';
+      errEl.textContent = data?.error || `Mật khẩu không đúng (HTTP ${res.status})!`;
       errEl.classList.remove('hidden');
       return;
     }
