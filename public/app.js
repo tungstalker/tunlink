@@ -24763,20 +24763,26 @@ window.startCliAutoPilotForAccount = async function (accountId, emailLabel = '',
 };
 
 window.confirmAuthAssistSession = async function (sessionId, approved = true) {
-  const res = await slotApiFetch('/api/auth-assist/confirm', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      sessionId,
-      approved,
-      nodeId: meshData?.selfNodeId || '',
-      nodeName: meshData?.selfNodeName || ''
-    })
-  });
-  const out = await res.json().catch(() => ({}));
-  if (res.ok && out.ok) {
-    showToast(approved ? '✅ Đã bấm xác nhận đăng nhập!' : '✖ Đã từ chối phiên đăng nhập.');
-    pollAuthAssistSessions();
+  try {
+    const res = await slotApiFetch('/api/auth-assist/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId,
+        approved,
+        nodeId: meshData?.selfNodeId || '',
+        nodeName: meshData?.selfNodeName || ''
+      })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok) {
+      showToast(approved ? '✅ Đã bấm xác nhận đăng nhập!' : '✖ Đã từ chối phiên đăng nhập.');
+      pollAuthAssistSessions();
+    } else {
+      showToast(`❌ ${out?.error || `Xác nhận thất bại (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi xác nhận đăng nhập'}`);
   }
 };
 
