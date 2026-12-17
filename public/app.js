@@ -4014,12 +4014,17 @@ window.browseExplorerPath = function (p) {
 let editorContext = { nodeId: '', path: '' };
 window.openRemoteEditor = async function (filePath) {
   const nodeId = document.getElementById('exp-target-node').value;
-  const res = await meshOrLocalFetch(nodeId, {
-    localPath: `/api/fs/read?path=${encodeURIComponent(filePath)}`,
-    meshPath: `/api/mesh/fs/read?nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(filePath)}`
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`⚠️ ${data.error}`);
+  let res;
+  try {
+    res = await meshOrLocalFetch(nodeId, {
+      localPath: `/api/fs/read?path=${encodeURIComponent(filePath)}`,
+      meshPath: `/api/mesh/fs/read?nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(filePath)}`
+    });
+  } catch (err) {
+    return showToast(`⚠️ Không đọc được file: ${err.message}`);
+  }
+  const data = await safeReadJson(res);
+  if (!res.ok || !data) return showToast(`⚠️ ${data?.error || `Không đọc được file (HTTP ${res.status}).`}`);
   editorContext = { nodeId, path: data.path };
   document.getElementById('editor-title').textContent = `✏️ ${data.name}`;
   document.getElementById('editor-path').textContent = data.path;
@@ -4032,16 +4037,21 @@ document.getElementById('btn-editor-close').addEventListener('click', () => {
 });
 document.getElementById('btn-editor-save').addEventListener('click', async () => {
   const content = document.getElementById('editor-content').value;
-  const res = await meshOrLocalFetch(editorContext.nodeId, {
-    localPath: '/api/fs/write',
-    meshPath: '/api/mesh/fs/write',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    localBody: JSON.stringify({ path: editorContext.path, content }),
-    meshBody: JSON.stringify({ targetNodeId: editorContext.nodeId, path: editorContext.path, content })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
+  let res;
+  try {
+    res = await meshOrLocalFetch(editorContext.nodeId, {
+      localPath: '/api/fs/write',
+      meshPath: '/api/mesh/fs/write',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify({ path: editorContext.path, content }),
+      meshBody: JSON.stringify({ targetNodeId: editorContext.nodeId, path: editorContext.path, content })
+    });
+  } catch (err) {
+    return showToast(`❌ Không ghi được file: ${err.message}`);
+  }
+  const data = await safeReadJson(res);
+  if (!res.ok || !data) return showToast(`❌ ${data?.error || `Không lưu được file (HTTP ${res.status}).`}`);
   showToast(`💾 Đã lưu file ${data.name} (${formatBytes(data.size)})!`);
   loadExplorerDir(explorerState.currentPath);
 });
@@ -4050,16 +4060,21 @@ window.renameRemoteEntry = async function (oldPath, currentName) {
   const newName = prompt(`Đổi tên "${currentName}" thành:`, currentName);
   if (!newName || newName.trim() === currentName) return;
   const targetNodeId = document.getElementById('exp-target-node').value;
-  const res = await meshOrLocalFetch(targetNodeId, {
-    localPath: '/api/fs/rename',
-    meshPath: '/api/mesh/fs/rename',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    localBody: JSON.stringify({ oldPath, newName: newName.trim() }),
-    meshBody: JSON.stringify({ targetNodeId, oldPath, newName: newName.trim() })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
+  let res;
+  try {
+    res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/fs/rename',
+      meshPath: '/api/mesh/fs/rename',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify({ oldPath, newName: newName.trim() }),
+      meshBody: JSON.stringify({ targetNodeId, oldPath, newName: newName.trim() })
+    });
+  } catch (err) {
+    return showToast(`❌ Không đổi được tên: ${err.message}`);
+  }
+  const data = await safeReadJson(res);
+  if (!res.ok || !data) return showToast(`❌ ${data?.error || `Không đổi được tên (HTTP ${res.status}).`}`);
   showToast(`✅ Đã đổi tên thành ${data.name}`);
   loadExplorerDir(explorerState.currentPath);
 };
@@ -4067,16 +4082,21 @@ window.renameRemoteEntry = async function (oldPath, currentName) {
 window.deleteRemoteEntry = async function (targetPath, name) {
   if (!confirm(`Xóa vĩnh viễn "${name}" trên máy đích?`)) return;
   const targetNodeId = document.getElementById('exp-target-node').value;
-  const res = await meshOrLocalFetch(targetNodeId, {
-    localPath: '/api/fs/delete',
-    meshPath: '/api/mesh/fs/delete',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    localBody: JSON.stringify({ path: targetPath }),
-    meshBody: JSON.stringify({ targetNodeId, path: targetPath })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
+  let res;
+  try {
+    res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/fs/delete',
+      meshPath: '/api/mesh/fs/delete',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify({ path: targetPath }),
+      meshBody: JSON.stringify({ targetNodeId, path: targetPath })
+    });
+  } catch (err) {
+    return showToast(`❌ Không xoá được file: ${err.message}`);
+  }
+  const data = await safeReadJson(res);
+  if (!res.ok || !data) return showToast(`❌ ${data?.error || `Không xoá được file (HTTP ${res.status}).`}`);
   showToast(`🗑️ Đã xóa ${name}`);
   loadExplorerDir(explorerState.currentPath);
 };
