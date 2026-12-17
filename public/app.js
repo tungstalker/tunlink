@@ -11747,9 +11747,18 @@ window.toggleAiProvider = async (id, enabled) => {
 
 window.deleteAiProvider = async (id) => {
   if (!confirm('Xoá External API này khỏi kho?')) return;
-  await fetch(`/api/ai-pool/providers/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  showToast('🗑️ Đã xoá External API.');
-  fetchMesh();
+  try {
+    const res = await fetch(`/api/ai-pool/providers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      showToast('🗑️ Đã xoá External API.');
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi xoá External API: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi xoá External API: ${err?.message || 'Network error'}`, 'error');
+  }
 };
 
 const WEB_AI_CLIENT_PRESETS = {
