@@ -14827,17 +14827,24 @@ document.getElementById('worklog-add-form')?.addEventListener('submit', async (e
   const report = (reportEl?.value || '').trim();
   if (!title || !report) return;
 
-  const res = await fetch('/api/worklog/report', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ agent: 'Ghi chú / Báo cáo', title, report, status: 'info', source: 'manual' })
-  });
-  if (res.ok) {
-    if (titleEl) titleEl.value = '';
-    if (reportEl) reportEl.value = '';
-    lastWorklogFp = '';
-    showToast('✅ Đã lưu báo cáo vào Log công việc chung!');
-    fetchMesh();
+  try {
+    const res = await fetch('/api/worklog/report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agent: 'Ghi chú / Báo cáo', title, report, status: 'info', source: 'manual' })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      if (titleEl) titleEl.value = '';
+      if (reportEl) reportEl.value = '';
+      lastWorklogFp = '';
+      showToast('✅ Đã lưu báo cáo vào Log công việc chung!');
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi lưu báo cáo Worklog: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi lưu Worklog: ${err?.message || 'Network error'}`, 'error');
   }
 });
 
