@@ -18350,18 +18350,22 @@ document.getElementById('memory-add-form')?.addEventListener('submit', async (e)
   const tagsRaw = document.getElementById('memory-add-tags')?.value.trim() || '';
   if (!title || !content) return;
   const tags = tagsRaw.split(',').map((t) => t.trim()).filter(Boolean);
-  const res = await fetch('/api/memory/add', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title, content, tags, source: 'manual' })
-  });
-  const data = await res.json();
-  if (res.ok && data.ok) {
-    e.target.reset();
-    showToast('💾 Đã lưu ký ức (Secrets tự động bảo vệ).');
-    refreshMemoryRagUi(true);
-  } else {
-    showToast(`❌ ${data.error || 'Lỗi lưu ký ức'}`);
+  try {
+    const res = await fetch('/api/memory/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, content, tags, source: 'manual' })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      e.target.reset();
+      showToast('💾 Đã lưu ký ức (Secrets tự động bảo vệ).');
+      refreshMemoryRagUi(true);
+    } else {
+      showToast(`❌ ${data?.error || `Lỗi lưu ký ức (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi kết nối lưu ký ức'}`);
   }
 });
 
