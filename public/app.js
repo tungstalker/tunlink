@@ -1833,36 +1833,44 @@ window.initiatePairing = async function (event, targetNodeId, targetNodeName, ta
   const targetPassword = input ? input.value.trim() : '';
   if (!targetPassword) return showToast('Vui lòng nhập mật khẩu của máy đích.');
 
-  const res = await fetch('/api/pair/initiate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId, targetNodeName, targetUrl, targetPassword })
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    showToast(`❌ ${data.error || 'Kết nối thất bại'}`);
-    return;
+  try {
+    const res = await fetch('/api/pair/initiate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, targetNodeName, targetUrl, targetPassword })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      showToast(`❌ ${data?.error || 'Kết nối thất bại'}`);
+      return;
+    }
+    if (input) input.value = '';
+    lastPendingFingerprint = '';
+    lastDiscoveredFingerprint = '';
+    showToast(data.paired ? `🎉 ${data.message || 'Đã liên kết thành công!'}` : `✅ ${data.message}`);
+    fetchMesh();
+    if (data.paired) setTimeout(fetchMesh, 1400);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Kết nối thất bại'}`);
   }
-  if (input) input.value = '';
-  lastPendingFingerprint = '';
-  lastDiscoveredFingerprint = '';
-  showToast(data.paired ? `🎉 ${data.message || 'Đã liên kết thành công!'}` : `✅ ${data.message}`);
-  fetchMesh();
-  if (data.paired) setTimeout(fetchMesh, 1400);
 };
 
 window.editPeerRemote = async function (nodeId, nodeName, currentUrl) {
   const next = prompt(`Nhập Domain từ xa cho máy "${nodeName}" (vd: pc2.yourdomain.com hoặc tunlink.yourdomain.com/2, để trống để xóa):`, currentUrl || '');
   if (next === null) return;
-  const res = await fetch('/api/peers/update-remote', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ nodeId, remoteUrl: next.trim() })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(data.remoteUrl ? `🌐 Đã gán Domain cho ${nodeName}: ${data.remoteUrl}` : `Đã xóa Domain từ xa của ${nodeName}.`);
-  fetchMesh();
+  try {
+    const res = await fetch('/api/peers/update-remote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId, remoteUrl: next.trim() })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không cập nhật được Domain'}`);
+    showToast(data.remoteUrl ? `🌐 Đã gán Domain cho ${nodeName}: ${data.remoteUrl}` : `Đã xóa Domain từ xa của ${nodeName}.`);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không cập nhật được Domain'}`);
+  }
 };
 
 window.approvePairing = async function (event, reqId) {
@@ -1871,24 +1879,28 @@ window.approvePairing = async function (event, reqId) {
   const requesterPassword = input ? input.value.trim() : '';
   if (!requesterPassword) return showToast('Vui lòng nhập mật khẩu của máy gửi yêu cầu.');
 
-  const res = await fetch('/api/pair/approve', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ reqId, requesterPassword })
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    showToast(`❌ ${data.error || 'Mật khẩu không đúng!'}`);
-    return;
+  try {
+    const res = await fetch('/api/pair/approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reqId, requesterPassword })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      showToast(`❌ ${data?.error || 'Mật khẩu không đúng!'}`);
+      return;
+    }
+    if (data.waitingClaim) {
+      showToast(`⏳ ${data.message}`);
+    } else {
+      showToast(`🎉 Đã liên kết thành công với ${data.peer?.nodeName || 'máy kia'}! Từ giờ không cần nhập mật khẩu nữa.`);
+    }
+    lastPendingFingerprint = '';
+    lastDiscoveredFingerprint = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không thể phê duyệt yêu cầu liên kết'}`);
   }
-  if (data.waitingClaim) {
-    showToast(`⏳ ${data.message}`);
-  } else {
-    showToast(`🎉 Đã liên kết thành công với ${data.peer?.nodeName || 'máy kia'}! Từ giờ không cần nhập mật khẩu nữa.`);
-  }
-  lastPendingFingerprint = '';
-  lastDiscoveredFingerprint = '';
-  fetchMesh();
 };
 
 window.rejectPairing = async function (reqId) {
