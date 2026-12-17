@@ -4644,8 +4644,8 @@ function initDockInteractions() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ channel, from, content })
       });
-      const data = await res.json();
-      if (!res.ok) return showToast(`❌ ${data.error || 'Không gửi được AI Bus'}`);
+      const data = await safeReadJson(res);
+      if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không gửi được AI Bus'}`);
       msgInput.value = '';
       const triggered = data.tickResult?.triggered?.length || 0;
       showToast(triggered > 0 ? `📡 Đã gửi lên Bus & kích hoạt ${triggered} Daily Task!` : '📡 Đã gửi tin lên AI Bus!');
@@ -5684,9 +5684,9 @@ async function triggerLiveModelCatalogRefresh() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ includePeers: true, reason: 'manual-chat' })
     });
-    const data = await res.json();
-    if (!res.ok || data.ok === false) {
-      return showToast(`❌ ${data.error || 'Không quét được danh mục model'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || data.ok === false) {
+      return showToast(`❌ ${data?.error || 'Không quét được danh mục model'}`);
     }
     lastDockAuxFingerprint = '';
     if (data.catalog && chatState) {
