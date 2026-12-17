@@ -16189,9 +16189,9 @@ async function loadNasHostState(force = false) {
   const prefix = getNasHostApiPrefix(targetNodeId);
   try {
     const res = await fetch(`${prefix}/api/cloud/nas/host/disks${force ? '?refresh=1' : ''}`);
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || `HTTP ${res.status}`);
     }
     nasHostState = {
       nodeId: data.nodeId || targetNodeId,
@@ -16212,7 +16212,7 @@ async function loadNasHostState(force = false) {
     nasHostState = {
       ...nasHostState,
       loading: false,
-      error: `Không tải được danh sách ổ đĩa: ${err.message}`,
+      error: `Không tải được danh sách ổ đĩa: ${err?.message || 'Lỗi mạng'}`,
       fetchedAt: Date.now(),
       fetchedNodeId: targetNodeId
     };
