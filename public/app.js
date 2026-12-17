@@ -16849,16 +16849,20 @@ window.rotateNasSpaceToken = async function (spaceId) {
 window.deleteNasSpace = async function (spaceId) {
   const delFiles = confirm('Xóa phân vùng NAS này khỏi TunLink?\nBấm OK để xóa đăng ký (file trên NAS giữ nguyên).');
   if (!delFiles) return;
-  const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(spaceId)}`, { method: 'DELETE' });
-  const data = await res.json();
-  if (res.ok) {
-    if (nasActiveSpaceId === spaceId) exitNasSpaceBrowse();
-    if (meshData) meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
-    showToast('🗑️ Đã xóa phân vùng NAS.');
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(spaceId)}`, { method: 'DELETE' });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (nasActiveSpaceId === spaceId) exitNasSpaceBrowse();
+      if (meshData) meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      showToast('🗑️ Đã xóa phân vùng NAS.');
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể xóa phân vùng NAS'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi xóa phân vùng NAS: ${err?.message || 'Không thể xóa phân vùng NAS'}`);
   }
 };
 
