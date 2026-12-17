@@ -18110,27 +18110,31 @@ document.getElementById('evolve-settings-form')?.addEventListener('submit', asyn
 
 window.runSelfEvolveFix = async function (issueId, autoPublish, mode = null) {
   showToast(mode === 'review' ? '🌿 AI đang chạy Self-Evolve v2 trong Worktree cô lập...' : (autoPublish ? '🛠️ AI đang tự phân tích, sửa lỗi, Test & Publish GitHub...' : '🧪 AI đang tự sửa & chạy kiểm thử...'));
-  const res = await fetch('/api/evolve/fix', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ issueId, autoPublish, mode })
-  });
-  const data = await res.json();
-  if (meshData && data.selfEvolve) {
-    meshData.selfEvolve = data.selfEvolve;
-    lastSelfEvolveFp = '';
-    renderSelfEvolve();
-  }
-  if (res.ok && data.ok) {
-    if (data.awaitingReview) {
-      showToast('👀 Bản vá đã vượt qua Test Gate! Hãy xem Git Diff và bấm Duyệt hoặc Hủy.');
-    } else {
-      showToast(data.issue?.publishedCommit
-        ? `🚀 Sửa & Test ĐẠT! Đã Publish GitHub (${data.issue.publishedCommit}) để các máy khác cập nhật!`
-        : `✅ AI đã sửa & Test ĐẠT (${(data.issue?.modifiedFiles || []).join(', ')})!`);
+  try {
+    const res = await fetch('/api/evolve/fix', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ issueId, autoPublish, mode })
+    });
+    const data = await safeReadJson(res);
+    if (meshData && data?.selfEvolve) {
+      meshData.selfEvolve = data.selfEvolve;
+      lastSelfEvolveFp = '';
+      renderSelfEvolve();
     }
-  } else {
-    showToast(`⚠️ ${data.error || data.message || 'Chưa tự sửa được sự cố này'}`);
+    if (res.ok && data?.ok) {
+      if (data.awaitingReview) {
+        showToast('👀 Bản vá đã vượt qua Test Gate! Hãy xem Git Diff và bấm Duyệt hoặc Hủy.');
+      } else {
+        showToast(data.issue?.publishedCommit
+          ? `🚀 Sửa & Test ĐẠT! Đã Publish GitHub (${data.issue.publishedCommit}) để các máy khác cập nhật!`
+          : `✅ AI đã sửa & Test ĐẠT (${(data.issue?.modifiedFiles || []).join(', ')})!`);
+      }
+    } else {
+      showToast(`⚠️ ${data?.error || data?.message || 'Chưa tự sửa được sự cố này'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi Self-Evolve: ${err?.message || 'Chưa tự sửa được sự cố này'}`);
   }
 };
 
