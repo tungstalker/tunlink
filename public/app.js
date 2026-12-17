@@ -17943,14 +17943,18 @@ document.getElementById('chk-auto-model-switch')?.addEventListener('change', asy
 
 document.getElementById('btn-wd-mobile-update')?.addEventListener('click', async () => {
   showToast('📲 Đang gửi lệnh kiểm tra & cập nhật APK tới tất cả điện thoại Android...');
-  const res = await fetch('/api/watchdog/mobile-update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  const data = await res.json();
-  if (res.ok) {
-    const okCount = (data.results || []).filter((r) => r.ok).length;
-    showToast(`📲 Đã gửi lệnh kiểm tra cập nhật cho ${okCount}/${(data.results || []).length} điện thoại Android!`);
-    fetchMesh();
-  } else {
-    showToast(`⚠️ ${data.error || 'Chưa có điện thoại Android online'}`);
+  try {
+    const res = await fetch('/api/watchdog/mobile-update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      const okCount = (data.results || []).filter((r) => r.ok).length;
+      showToast(`📲 Đã gửi lệnh kiểm tra cập nhật cho ${okCount}/${(data.results || []).length} điện thoại Android!`);
+      fetchMesh();
+    } else {
+      showToast(`⚠️ ${data?.error || 'Chưa có điện thoại Android online'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi cập nhật APK: ${err?.message || 'Không thể gửi lệnh cập nhật Android'}`);
   }
 });
 
