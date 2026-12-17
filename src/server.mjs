@@ -302,6 +302,7 @@ import {
   TUNLINK_MCP_TOOLS,
   handleTunLinkMcpRpc
 } from './studio-products.mjs';
+import { StudioModuleManager } from './studio-modules.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
@@ -323,7 +324,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.24.97';
+let APP_VERSION = '5.24.98';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1920,6 +1921,7 @@ try { obsidianVault.ensureVaultStructure(); } catch {}
 const feedbackForum = new FeedbackForumManager({ dataDir: DATA_DIR });
 const authAssist = new AuthAssistManager();
 const studioCompanions = new StudioCompanionManager();
+const studioModules = new StudioModuleManager({ modulesRoot: path.join(DATA_DIR, 'modules') });
 const helpRequests = new HelpRequestManager({
   dataDir: DATA_DIR,
   verifier: buildHelpVerifier({ callAi: async (opts) => (await buildTunLinkMcpCtx()).callAi(opts) }),
@@ -15616,15 +15618,17 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, rpcRes);
       }
       if (req.method === 'GET' && pathname === '/api/studio/overview') {
-        const [nodes, apps] = await Promise.all([
+        const [nodes, apps, optionalModules] = await Promise.all([
           getLinkedNodes().catch(() => []),
-          detectLocalStudioApps().catch(() => [])
+          detectLocalStudioApps().catch(() => []),
+          studioModules.listModules().catch(() => [])
         ]);
         return sendJson(res, 200, {
           ok: true,
           appVersion: APP_VERSION,
           hubNode: { nodeId: config.nodeId, nodeName: config.nodeName },
           products: STUDIO_PRODUCTS,
+          optionalModules,
           localApps: apps,
           companions: studioCompanions.listCompanions(),
           recentJobs: studioCompanions.listJobs({ limit: 30 }),
@@ -15674,6 +15678,47 @@ async function handleRequestInner(req, res) {
           const jobId = decodeURIComponent(parts[2] || '');
           const body = await readJsonBody(req);
           return sendJson(res, 200, { ok: true, job: studioCompanions.completeJob(companionId, jobId, body || {}) });
+        }
+      }
+
+      // Optional on-demand Studio modules (e.g. OpenMotion by Nexu.io)
+      if (pathname === '/api/studio/modules' && req.method === 'GET') {
+        const modules = await studioModules.listModules().catch(() => []);
+        return sendJson(res, 200, { ok: true, modules });
+      }
+      if (pathname.startsWith('/api/studio/modules/')) {
+        const parts = pathname.slice('/api/studio/modules/'.length).split('/').filter(Boolean);
+        const modId = decodeURIComponent(parts[0] || '');
+        const action = parts[1] || 'status';
+        try {
+          if (action === 'status' && req.method === 'GET') {
+            const mod = await studioModules.getModuleStatus(modId);
+            if (!mod) return sendJson(res, 404, { ok: false, error: `Không tìm thấy module: ${modId}` });
+            return sendJson(res, 200, { ok: true, module: mod });
+          }
+          if (action === 'install' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const result = await studioModules.installModule(modId, { mode: body?.mode, port: body?.port });
+            return sendJson(res, 202, { ok: true, started: true, mode: result.mode, module: result.module });
+          }
+          if (action === 'start' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const mod = await studioModules.startModule(modId, { port: body?.port });
+            return sendJson(res, 200, { ok: true, module: mod });
+          }
+          if (action === 'stop' && req.method === 'POST') {
+            const mod = await studioModules.stopModule(modId);
+            return sendJson(res, 200, { ok: true, module: mod });
+          }
+          if (action === 'uninstall' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const mod = await studioModules.uninstallModule(modId, { target: body?.target });
+            return sendJson(res, 200, { ok: true, module: mod });
+          }
+          return sendJson(res, 404, { ok: false, error: 'Endpoint module không hợp lệ.' });
+        } catch (err) {
+          const code = err?.statusCode || 400;
+          return sendJson(res, code, { ok: false, error: err?.message || 'Lỗi xử lý module.' });
         }
       }
 
@@ -21080,6 +21125,7 @@ async function handleRequestInner(req, res) {
         ['/products/game', 'products.html'],
         ['/products/admin', 'products.html'],
         ['/products/bridge', 'products.html'],
+        ['/products/openmotion', 'products.html'],
         ['/products.html', 'products.html'],
         ['/products.js', 'products.js'],
         ['/products.css', 'products.css'],
@@ -21661,6 +21707,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { stopLocalVoiceWorker(); } catch {}
     try { stopPowerGuard(); } catch {}
     try { stopGpuFanLoop(); } catch {}
+    try { studioModules.stopAll(); } catch {}
     try { integrationHub.flush?.(); } catch {}
     try { tunnel.stop(); } catch {}
     clearTimeout(forceTimer);

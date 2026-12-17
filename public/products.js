@@ -5,11 +5,13 @@
   let overviewState = {
     appVersion: '',
     products: [],
+    optionalModules: [],
     nodes: [],
     localApps: [],
     companions: [],
     recentJobs: []
   };
+  let openMotionPollTimer = null;
   let mcpManifest = { tools: [] };
   const wireLog = [];
 
@@ -81,17 +83,23 @@
     try { return JSON.parse(txt); } catch { return { text: txt }; }
   }
 
+  function withSlotPrefix(apiPath) {
+    const match = String(window.location.pathname || '').match(/^(\/\d+)(?=\/|$)/);
+    return match ? `${match[1]}${apiPath}` : apiPath;
+  }
+
   function resolveViewFromPath(pathname = window.location.pathname) {
     const clean = String(pathname || '').replace(/^\/\d+(?=\/|$)/, '').replace(/\/+$/, '');
     if (clean === '/products/video') return 'video';
     if (clean === '/products/game') return 'game';
     if (clean === '/products/admin') return 'admin';
     if (clean === '/products/bridge') return 'bridge';
+    if (clean === '/products/openmotion') return 'openmotion';
     return 'launcher';
   }
 
   function navigateProduct(viewId, { pushState = true } = {}) {
-    const valid = ['launcher', 'video', 'game', 'admin', 'bridge'].includes(viewId) ? viewId : 'launcher';
+    const valid = ['launcher', 'video', 'game', 'admin', 'bridge', 'openmotion'].includes(viewId) ? viewId : 'launcher';
     document.querySelectorAll('.studio-view').forEach((v) => {
       v.classList.toggle('hidden', v.id !== `view-${valid}`);
     });
@@ -110,6 +118,7 @@
     if (valid === 'game') refreshStudioAppsForView('game');
     if (valid === 'admin') renderAdminNodesGrid();
     if (valid === 'bridge') renderBridgeHub();
+    if (valid === 'openmotion') refreshOpenMotionStatus();
   }
 
   function populateNodeSelects() {
@@ -163,6 +172,75 @@
           <div class="product-tools-row">${toolsHtml}</div>
           <div>
             <a href="${esc(p.path)}" class="studio-btn studio-btn-primary" style="width:100%;justify-content:center;" data-product-nav="${esc(p.id)}">Mở ${esc(p.shortName || p.name)} →</a>
+          </div>
+        </article>`;
+    }).join('');
+
+    renderOptionalModulesGrid();
+  }
+
+  function formatModuleStateLabel(mod) {
+    if (!mod) return { cls: 'is-none', text: '⚪ Chưa cài đặt' };
+    if (mod.state === 'installing') return { cls: 'is-busy', text: `⏳ ${mod.step || 'Đang cài đặt...'}` };
+    if (mod.state === 'uninstalling') return { cls: 'is-busy', text: '⏳ Đang gỡ cài đặt...' };
+    if (mod.state === 'running') return { cls: 'is-running', text: `🟢 Đang chạy (Port ${mod.port})` };
+    if (mod.state === 'installed') {
+      const parts = [];
+      if (mod.localInstalled) parts.push(`Local (${mod.installedMb || 0} MB)`);
+      if (mod.skillInstalled) parts.push('Agent Skill');
+      return { cls: 'is-installed', text: `✅ Đã cài: ${parts.join(' + ') || 'Sẵn sàng'}` };
+    }
+    if (mod.state === 'error') return { cls: 'is-error', text: '⚠️ Có cảnh báo/lỗi' };
+    return { cls: 'is-none', text: '⚪ Chưa cài — 0 MB' };
+  }
+
+  function buildModuleBrowserUrl(mod) {
+    const port = Number(mod?.port) || 48795;
+    const proto = window.location.protocol === 'https:' ? 'https:' : 'http:';
+    const host = window.location.hostname || '127.0.0.1';
+    return `${proto}//${host}:${port}`;
+  }
+
+  function renderOptionalModulesGrid() {
+    const host = document.getElementById('launcher-optional-modules-grid');
+    if (!host) return;
+    const mods = overviewState.optionalModules || [];
+    if (mods.length === 0) {
+      host.innerHTML = '<div class="studio-muted-note">Chưa có module mở rộng nào được đăng ký.</div>';
+      return;
+    }
+    host.innerHTML = mods.map((m) => {
+      const st = formatModuleStateLabel(m);
+      const featsHtml = (m.features || []).map((f) => `<li>${esc(f)}</li>`).join('');
+      const primaryActionBtn = m.busy
+        ? `<button type="button" class="studio-btn studio-btn-outline" disabled>⏳ Đang xử lý...</button>`
+        : m.state === 'running'
+          ? `<a href="${esc(buildModuleBrowserUrl(m))}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-primary">🚀 Mở OpenMotion</a>
+             <button type="button" class="studio-btn studio-btn-outline" data-mod-action="stop" data-mod-id="${esc(m.id)}">⏹️ Dừng</button>`
+          : m.localInstalled
+            ? `<button type="button" class="studio-btn studio-btn-success" data-mod-action="start" data-mod-id="${esc(m.id)}" ${m.prereqs?.nodeOk === false ? 'title="Cần Node >= ' + esc(m.minNodeVersion) + '"' : ''}>▶️ Khởi chạy</button>
+               <button type="button" class="studio-btn studio-btn-danger" data-mod-action="uninstall" data-mod-id="${esc(m.id)}">🗑️ Gỡ</button>`
+            : `<button type="button" class="studio-btn studio-btn-primary" data-mod-action="install-local" data-mod-id="${esc(m.id)}">⬇️ Cài đặt ${esc(m.shortName)}</button>
+               <button type="button" class="studio-btn studio-btn-amber" data-mod-action="install-skill" data-mod-id="${esc(m.id)}">⚡ Skill (~50 KB)</button>`;
+      return `
+        <article class="product-card module-card" style="--card-accent:${esc(m.accent || '#ec4899')};">
+          <div>
+            <div class="product-card-top">
+              <div class="product-card-ic">${esc(m.icon || '🧩')}</div>
+              <span class="module-status-pill ${esc(st.cls)}">${esc(st.text)}</span>
+            </div>
+            <h3>${esc(m.name)}</h3>
+            <p>${esc(m.tagline)}</p>
+          </div>
+          <ul class="product-features">${featsHtml}</ul>
+          <div class="product-tools-row">
+            <span class="mcp-chip">${esc(m.vendor || 'Open Source')}</span>
+            <span class="mcp-chip">${esc(m.license || 'Apache-2.0')}</span>
+            <span class="mcp-chip">Dung lượng: ${esc(m.installedMb || 0)} MB</span>
+          </div>
+          <div class="module-card-actions">
+            ${primaryActionBtn}
+            <a href="${esc(m.path)}" class="studio-btn studio-btn-ghost" data-product-nav="${esc(m.id)}">⚙️ Quản lý →</a>
           </div>
         </article>`;
     }).join('');
@@ -287,6 +365,169 @@
     const curView = resolveViewFromPath();
     if (curView === 'admin') renderAdminNodesGrid();
     if (curView === 'bridge') renderBridgeHub();
+    if (curView === 'openmotion') {
+      const om = (overviewState.optionalModules || []).find((m) => m.id === 'openmotion');
+      if (om) renderOpenMotionView(om);
+    }
+  }
+
+  function scheduleOpenMotionPolling(active) {
+    if (openMotionPollTimer) {
+      clearInterval(openMotionPollTimer);
+      openMotionPollTimer = null;
+    }
+    if (!active) return;
+    openMotionPollTimer = setInterval(() => {
+      refreshOpenMotionStatus().catch(() => {});
+    }, 1500);
+  }
+
+  function updateCachedModule(mod) {
+    if (!mod || !mod.id) return;
+    const list = Array.isArray(overviewState.optionalModules) ? [...overviewState.optionalModules] : [];
+    const idx = list.findIndex((m) => m.id === mod.id);
+    if (idx >= 0) list[idx] = mod;
+    else list.push(mod);
+    overviewState.optionalModules = list;
+    renderOptionalModulesGrid();
+    if (mod.id === 'openmotion') renderOpenMotionView(mod);
+    scheduleOpenMotionPolling(Boolean(mod.busy));
+  }
+
+  function renderOpenMotionView(mod) {
+    if (!mod) return;
+    const st = formatModuleStateLabel(mod);
+    const pillEl = document.getElementById('openmotion-status-pill');
+    if (pillEl) {
+      pillEl.className = `module-status-pill ${st.cls}`;
+      pillEl.textContent = st.text;
+    }
+    const sizeEl = document.getElementById('openmotion-size-badge');
+    if (sizeEl) sizeEl.textContent = `Dung lượng: ${mod.installedMb || 0} MB`;
+    const commitEl = document.getElementById('openmotion-commit-tag');
+    if (commitEl) {
+      commitEl.textContent = mod.gitCommit
+        ? `data/modules/openmotion @ ${mod.gitCommit}`
+        : 'data/modules/openmotion';
+    }
+
+    const prereqHost = document.getElementById('openmotion-prereqs-strip');
+    if (prereqHost && mod.prereqs) {
+      const pr = mod.prereqs;
+      const nodeLabel = pr.preferredNodeVersion || pr.currentNodeVersion || '?';
+      prereqHost.innerHTML = [
+        `<span class="app-badge ${pr.nodeOk ? 'is-ok' : 'is-miss'}">${pr.nodeOk ? '✅' : '⚠️'} Node.js: v${esc(nodeLabel)} (yêu cầu >= ${esc(mod.minNodeVersion || '22.18.0')})</span>`,
+        `<span class="app-badge ${pr.git ? 'is-ok' : 'is-miss'}">${pr.git ? '✅' : '⚪'} Git</span>`,
+        `<span class="app-badge ${pr.npm ? 'is-ok' : 'is-miss'}">${pr.npm ? '✅' : '⚪'} npm</span>`,
+        `<span class="app-badge ${pr.ffmpeg ? 'is-ok' : 'is-miss'}">${pr.ffmpeg ? '✅' : '⚪'} FFmpeg (tùy chọn render MP4)</span>`,
+        `<span class="app-badge ${mod.skillInstalled ? 'is-ok' : 'is-miss'}">${mod.skillInstalled ? '✅' : '⚪'} Agent Skill</span>`
+      ].join('');
+    }
+
+    const hintEl = document.getElementById('openmotion-hint-box');
+    if (hintEl) {
+      const msgs = [];
+      if (mod.lastError) msgs.push(mod.lastError);
+      else if (mod.prereqs && !mod.prereqs.nodeOk) {
+        msgs.push(`Máy hiện đang dùng Node v${mod.prereqs.currentNodeVersion || '?'}. OpenMotion Local Studio yêu cầu Node.js >= ${mod.minNodeVersion || '22.18.0'} (có thể dùng "⚡ Cài nhanh Agent Skill" hoặc "☁️ OpenDesign Cloud" ngay, không cần nâng Node).`);
+      }
+      if (msgs.length > 0) {
+        hintEl.textContent = msgs.join(' ');
+        hintEl.classList.remove('hidden');
+      } else {
+        hintEl.classList.add('hidden');
+      }
+    }
+
+    const btnInstallLocal = document.getElementById('btn-openmotion-install-local');
+    const btnInstallSkill = document.getElementById('btn-openmotion-install-skill');
+    const btnStart = document.getElementById('btn-openmotion-start');
+    const btnOpen = document.getElementById('btn-openmotion-open-local');
+    const btnStop = document.getElementById('btn-openmotion-stop');
+    const btnUninstall = document.getElementById('btn-openmotion-uninstall');
+
+    if (btnInstallLocal) {
+      btnInstallLocal.disabled = Boolean(mod.busy);
+      btnInstallLocal.textContent = mod.localInstalled ? '🔄 Cập nhật Module Local' : '⬇️ Cài Module Local (Full Studio)';
+    }
+    if (btnInstallSkill) {
+      btnInstallSkill.disabled = Boolean(mod.busy);
+      btnInstallSkill.textContent = mod.skillInstalled ? '🔄 Cập nhật Agent Skill' : '⚡ Cài nhanh Agent Skill (~50 KB)';
+    }
+    if (btnStart) {
+      btnStart.disabled = Boolean(mod.busy || !mod.localInstalled || mod.state === 'running');
+      btnStart.classList.toggle('hidden', mod.state === 'running');
+    }
+    if (btnOpen) {
+      btnOpen.href = buildModuleBrowserUrl(mod);
+      btnOpen.classList.toggle('hidden', mod.state !== 'running');
+    }
+    if (btnStop) btnStop.disabled = Boolean(mod.busy || mod.state !== 'running');
+    if (btnUninstall) btnUninstall.disabled = Boolean(mod.busy || !mod.installed);
+
+    const logEl = document.getElementById('openmotion-log-output');
+    if (logEl) {
+      const lines = Array.isArray(mod.logs) ? mod.logs : [];
+      logEl.textContent = lines.length > 0
+        ? lines.join('\n')
+        : 'Chưa có thao tác cài đặt nào. Bấm "⬇️ Cài Module Local" hoặc "⚡ Cài nhanh Agent Skill" để bắt đầu.';
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  }
+
+  async function refreshOpenMotionStatus() {
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/modules/openmotion/status'), { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.module) return null;
+      updateCachedModule(data.module);
+      return data.module;
+    } catch {
+      return null;
+    }
+  }
+
+  async function callModuleEndpoint(modId, action, payload = {}) {
+    try {
+      const res = await fetch(withSlotPrefix(`/api/studio/modules/${encodeURIComponent(modId)}/${action}`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      if (data.module) updateCachedModule(data.module);
+      return data;
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Lỗi xử lý module'}`);
+      return null;
+    }
+  }
+
+  async function triggerModuleInstall(modId, mode) {
+    const portVal = Number(document.getElementById('openmotion-port-input')?.value) || 48795;
+    showToast(mode === 'skill' ? '⚡ Đang cài OpenMotion Agent Skill...' : '⬇️ Đang bắt đầu cài OpenMotion Local...');
+    const res = await callModuleEndpoint(modId, 'install', { mode, port: portVal });
+    if (res) scheduleOpenMotionPolling(true);
+  }
+
+  async function triggerModuleStart(modId) {
+    const portVal = Number(document.getElementById('openmotion-port-input')?.value) || 48795;
+    const res = await callModuleEndpoint(modId, 'start', { port: portVal });
+    if (res) showToast(`🚀 Đã khởi chạy OpenMotion tại port ${res.module?.port || portVal}!`);
+  }
+
+  async function triggerModuleStop(modId) {
+    const res = await callModuleEndpoint(modId, 'stop', {});
+    if (res) showToast('⏹️ Đã dừng OpenMotion.');
+  }
+
+  async function triggerModuleUninstall(modId) {
+    if (!window.confirm('Gỡ cài đặt OpenMotion khỏi data/modules/ để giải phóng dung lượng?')) return;
+    const res = await callModuleEndpoint(modId, 'uninstall', { target: 'all' });
+    if (res) showToast('🗑️ Đã gỡ cài đặt OpenMotion sạch sẽ!');
   }
 
   function wireActions() {
@@ -305,6 +546,18 @@
     }, true);
 
     document.body.addEventListener('click', (e) => {
+      const modBtn = e.target.closest?.('[data-mod-action]');
+      if (modBtn) {
+        e.preventDefault();
+        const modId = modBtn.getAttribute('data-mod-id') || 'openmotion';
+        const act = modBtn.getAttribute('data-mod-action');
+        if (act === 'install-local') triggerModuleInstall(modId, 'local');
+        else if (act === 'install-skill') triggerModuleInstall(modId, 'skill');
+        else if (act === 'start') triggerModuleStart(modId);
+        else if (act === 'stop') triggerModuleStop(modId);
+        else if (act === 'uninstall') triggerModuleUninstall(modId);
+        return;
+      }
       const navLink = e.target.closest?.('[data-product-nav]');
       if (navLink) {
         e.preventDefault();
@@ -608,6 +861,21 @@
       } finally {
         btn.disabled = false;
       }
+    });
+
+    // OPENMOTION MODULE CONTROLS
+    document.getElementById('btn-openmotion-install-local')?.addEventListener('click', () => triggerModuleInstall('openmotion', 'local'));
+    document.getElementById('btn-openmotion-install-skill')?.addEventListener('click', () => triggerModuleInstall('openmotion', 'skill'));
+    document.getElementById('btn-openmotion-start')?.addEventListener('click', () => triggerModuleStart('openmotion'));
+    document.getElementById('btn-openmotion-stop')?.addEventListener('click', () => triggerModuleStop('openmotion'));
+    document.getElementById('btn-openmotion-uninstall')?.addEventListener('click', () => triggerModuleUninstall('openmotion'));
+    document.getElementById('btn-openmotion-refresh')?.addEventListener('click', () => {
+      refreshOpenMotionStatus().then(() => showToast('🔄 Đã làm mới trạng thái OpenMotion.'));
+    });
+    document.getElementById('btn-openmotion-copy-skill')?.addEventListener('click', async () => {
+      const txt = document.getElementById('openmotion-skill-cmd')?.textContent || '';
+      await navigator.clipboard?.writeText(txt).catch(() => {});
+      showToast('📋 Đã copy lệnh cài OpenMotion Skill!');
     });
   }
 

@@ -24,6 +24,7 @@
           <a href="/products/game" class="studio-nav-link" data-product-nav="game">🎮 Game &amp; 3D</a>
           <a href="/products/admin" class="studio-nav-link" data-product-nav="admin">🛡️ Quản trị</a>
           <a href="/products/bridge" class="studio-nav-link" data-product-nav="bridge">🌉 Studio Bridge</a>
+          <a href="/products/openmotion" class="studio-nav-link" data-product-nav="openmotion">🎞️ OpenMotion</a>
         </nav>
       </div>
       <div class="studio-topbar-right">
@@ -68,6 +69,17 @@
         </div>
 
         <div id="launcher-products-grid" class="products-grid"></div>
+
+        <div class="optional-modules-section">
+          <div class="optional-modules-head">
+            <div>
+              <span class="studio-kicker">OPTIONAL MODULES • ZERO-BLOAT ARCHITECTURE</span>
+              <h2>🧩 Module mở rộng (Cài đặt khi cần — TunLink luôn nhẹ)</h2>
+              <p>Các công cụ bên thứ ba chỉ tải &amp; cài riêng vào <code>data/modules/</code> khi anh bấm nút cài đặt. Mặc định <strong>0 MB</strong> trong nhân TunLink và có thể gỡ sạch bất kỳ lúc nào.</p>
+            </div>
+          </div>
+          <div id="launcher-optional-modules-grid" class="products-grid"></div>
+        </div>
       </section>
 
       <!-- VIEW 2: VIDEO STUDIO -->
@@ -353,6 +365,78 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
               </div>
               <pre id="mcp-test-output" class="studio-terminal">Chọn 1 MCP tool và bấm "Gọi MCP" để xem response JSON-RPC 2.0 thực tế.</pre>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 6: OPENMOTION BY NEXU.IO (OPTIONAL MODULE) -->
+      <section id="view-openmotion" class="studio-view hidden" data-accent="openmotion">
+        <div class="studio-banner" style="--banner-accent:#ec4899;">
+          <div>
+            <span class="studio-kicker">OPTIONAL MODULE • NEXU.IO / OPENDESIGN (APACHE 2.0)</span>
+            <h2>🎞️ OpenMotion by Nexu.io</h2>
+            <p>Studio làm Video AI mã nguồn mở (thay thế Claude Motion &amp; CapCut) với format <code>Motion.md</code>, dựng lại từng phân cảnh &amp; render MP4. Cài tách biệt để giữ TunLink luôn nhẹ.</p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+              <span id="openmotion-status-pill" class="module-status-pill is-none">⚪ Chưa cài đặt</span>
+              <span id="openmotion-size-badge" class="studio-tag">Dung lượng: 0 MB</span>
+            </div>
+          </div>
+          <div class="studio-banner-controls">
+            <a href="https://apps.open-design.ai/?utm_source=tunlink&utm_medium=module_hub" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-primary">☁️ OpenDesign Cloud</a>
+            <a href="https://github.com/nexu-io/openmotion/releases" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-outline">💻 Desktop App</a>
+            <a href="https://github.com/nexu-io/openmotion" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-ghost">🐙 GitHub</a>
+          </div>
+        </div>
+
+        <div id="openmotion-prereqs-strip" class="apps-strip"></div>
+
+        <div class="studio-split-grid">
+          <div class="studio-panel">
+            <div class="studio-card-head">
+              <strong>📦 Cài đặt &amp; Điều khiển Module On-Demand</strong>
+              <span id="openmotion-commit-tag" class="studio-tag">data/modules/openmotion</span>
+            </div>
+            <div id="openmotion-hint-box" class="module-hint-box hidden"></div>
+            <div class="studio-form-stack">
+              <div class="studio-btn-row">
+                <button type="button" id="btn-openmotion-install-local" class="studio-btn studio-btn-primary">⬇️ Cài Module Local (Full Studio)</button>
+                <button type="button" id="btn-openmotion-install-skill" class="studio-btn studio-btn-amber">⚡ Cài nhanh Agent Skill (~50 KB)</button>
+              </div>
+              <div class="studio-form-row">
+                <label class="studio-field">
+                  <span>Port OpenMotion Local Studio</span>
+                  <input id="openmotion-port-input" type="number" min="1024" max="65535" class="studio-input" value="48795" />
+                </label>
+                <div class="studio-field">
+                  <span>Điều khiển tiến trình</span>
+                  <div class="studio-btn-row">
+                    <button type="button" id="btn-openmotion-start" class="studio-btn studio-btn-success">▶️ Khởi chạy</button>
+                    <a id="btn-openmotion-open-local" href="http://127.0.0.1:48795" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-primary hidden">🚀 Mở OpenMotion Studio</a>
+                    <button type="button" id="btn-openmotion-stop" class="studio-btn studio-btn-outline" disabled>⏹️ Dừng</button>
+                    <button type="button" id="btn-openmotion-uninstall" class="studio-btn studio-btn-danger" disabled>🗑️ Gỡ cài đặt</button>
+                  </div>
+                </div>
+              </div>
+              <div class="studio-muted-note">
+                <strong>2 lựa chọn cài đặt:</strong><br />
+                • <strong>Agent Skill (~50 KB):</strong> Siêu nhẹ, cài tức thì để Agent dùng OpenMotion Cloud MCP qua OAuth.<br />
+                • <strong>Module Local (Full Studio):</strong> Shallow clone từ <code>nexu-io/openmotion</code> (bỏ qua Git LFS) vào <code>data/modules/openmotion</code>, cài gói &amp; chạy Studio độc lập.
+              </div>
+            </div>
+          </div>
+
+          <div class="studio-panel">
+            <div class="studio-card-head">
+              <strong>📜 Nhật ký Cài đặt &amp; Runtime Live</strong>
+              <button type="button" id="btn-openmotion-refresh" class="studio-btn studio-btn-ghost">🔄 Làm mới trạng thái</button>
+            </div>
+            <pre id="openmotion-log-output" class="studio-terminal">Chưa có thao tác cài đặt nào. Bấm "⬇️ Cài Module Local" hoặc "⚡ Cài nhanh Agent Skill" để bắt đầu.</pre>
+            <div class="studio-divider"></div>
+            <div class="studio-card-head">
+              <strong>⚡ Lệnh cài Skill cho CLI Agent (Claude Code / Codex / OpenCode)</strong>
+              <button type="button" id="btn-openmotion-copy-skill" class="studio-btn studio-btn-ghost">📋 Copy lệnh</button>
+            </div>
+            <pre id="openmotion-skill-cmd" class="studio-code">npx --yes skills add nexu-io/openmotion --skill openmotion</pre>
           </div>
         </div>
       </section>
