@@ -12048,9 +12048,18 @@ window.toggleWebAiChannel = async (id, enabled) => {
 
 window.deleteWebAiChannel = async (id) => {
   if (!confirm('Xoá kênh AI Bản Web này?')) return;
-  await fetch(`/api/ai-pool/web-channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  showToast('🗑️ Đã xoá kênh AI Bản Web.');
-  fetchMesh();
+  try {
+    const res = await fetch(`/api/ai-pool/web-channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      showToast('🗑️ Đã xoá kênh AI Bản Web.');
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi xoá kênh Web AI: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi xoá kênh Web AI: ${err?.message || 'Network error'}`, 'error');
+  }
 };
 
 let apDragActive = false;
