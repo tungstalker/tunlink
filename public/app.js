@@ -17665,14 +17665,18 @@ document.getElementById('btn-eco-refresh')?.addEventListener('click', async () =
 });
 
 window.launchEcoApp = async function (id) {
-  const res = await fetch('/api/ecosystem/launch', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id })
-  });
-  const data = await res.json();
-  if (meshData && data.ecosystem) { meshData.ecosystem = data.ecosystem; lastEcoFp = ''; renderEcosystemPanel(); }
-  showToast(res.ok ? `▶ ${data.message}` : `❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/ecosystem/launch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id })
+    });
+    const data = await safeReadJson(res);
+    if (meshData && data?.ecosystem) { meshData.ecosystem = data.ecosystem; lastEcoFp = ''; renderEcosystemPanel(); }
+    showToast(res.ok && data ? `▶ ${data.message || 'Đã khởi chạy ứng dụng'}` : `❌ ${data?.error || `Không khởi chạy được ứng dụng (HTTP ${res.status})`}`);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi kết nối khởi chạy ứng dụng'}`);
+  }
 };
 
 window.installEcoApp = async function (id) {
