@@ -2825,21 +2825,25 @@ document.getElementById('remote-config-form').addEventListener('submit', async (
   const curRem = getEffectiveSettingsSource()?.remote;
   const tunnelMode = cfTunnelToken ? 'named' : (curRem?.hasCfToken && curRem?.configuredMode === 'named' ? 'named' : 'manual');
 
-  const res = await slotApiFetch('/api/remote/config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ publicUrl, cfTunnelToken, tunnelMode })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  document.getElementById('input-cf-token').value = '';
-  if (data.remote?.status === 'error') {
-    showToast(`⚠️ Đã lưu Domain nhưng Tunnel báo lỗi: ${data.remote.lastError}`);
-  } else {
-    showToast(data.remote?.activePublicUrl ? `🌐 Đã lưu Domain từ xa: ${data.remote.activePublicUrl}` : 'Đã xóa cấu hình Domain từ xa.');
+  try {
+    const res = await slotApiFetch('/api/remote/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ publicUrl, cfTunnelToken, tunnelMode })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không lưu được cấu hình Domain từ xa'}`);
+    document.getElementById('input-cf-token').value = '';
+    if (data.remote?.status === 'error') {
+      showToast(`⚠️ Đã lưu Domain nhưng Tunnel báo lỗi: ${data.remote.lastError}`);
+    } else {
+      showToast(data.remote?.activePublicUrl ? `🌐 Đã lưu Domain từ xa: ${data.remote.activePublicUrl}` : 'Đã xóa cấu hình Domain từ xa.');
+    }
+    focusedSlotSettings = null;
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không lưu được cấu hình Domain từ xa'}`);
   }
-  focusedSlotSettings = null;
-  fetchMesh();
 });
 
 document.getElementById('btn-quick-tunnel').addEventListener('click', async () => {
