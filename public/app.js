@@ -3949,8 +3949,8 @@ async function loadExplorerDir(dirPath) {
       localPath: `/api/fs/list?path=${encodeURIComponent(dirPath || '')}`,
       meshPath: `/api/mesh/fs/list?nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(dirPath || '')}`
     });
-    const data = await res.json();
-    if (!res.ok) {
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
       if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
         const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
         const safeId = escapeHtml(nodeId).replace(/'/g, "\\'");
@@ -3977,7 +3977,7 @@ async function loadExplorerDir(dirPath) {
         handleControlPermissionError(res, data, nodeId, node?.nodeName || '', () => loadExplorerDir(dirPath));
         return;
       }
-      listEl.innerHTML = `<p class="muted">⚠️ ${escapeHtml(data.error || 'Không mở được thư mục')}</p>`;
+      listEl.innerHTML = `<p class="muted">⚠️ ${escapeHtml(data?.error || `Không mở được thư mục (HTTP ${res.status})`)}</p>`;
       return;
     }
     explorerState.loaded = true;
@@ -4029,7 +4029,7 @@ async function loadExplorerDir(dirPath) {
       })
       .join('');
   } catch (err) {
-    listEl.innerHTML = `<p class="muted">⚠️ Lỗi: ${escapeHtml(err.message)}</p>`;
+    listEl.innerHTML = `<p class="muted">⚠️ Lỗi: ${escapeHtml(err?.message || 'Không mở được thư mục')}</p>`;
   }
 }
 
