@@ -26036,8 +26036,8 @@ async function loadFreeLlmApiStatus({ probe = false } = {}) {
   try {
     const probeParam = probe ? '&probe=1' : '';
     const res = await fetch(`/api/mesh/freellmapi/status?all=1${queryId ? `&nodeId=${encodeURIComponent(queryId)}` : ''}${probeParam}`);
-    const d = await res.json();
-    if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
+    const d = await safeReadJson(res);
+    if (!res.ok || !d) throw new Error(d?.error || `HTTP ${res.status}`);
 
     if (pill) {
       const hostTag = d.nodeName ? `${d.nodeName} • ` : '';
