@@ -4242,12 +4242,12 @@ async function executeTerminalCommand(cmd) {
         cwd: termCwds[targetNodeId] || ''
       })
     });
-    const data = await res.json();
-    if (!res.ok) {
-      handleControlPermissionError(res, data, targetNodeId, label, () => executeTerminalCommand(cmd));
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      handleControlPermissionError(res, data || {}, targetNodeId, label, () => executeTerminalCommand(cmd));
       const errDiv = document.createElement('div');
       errDiv.className = 'term-stderr';
-      errDiv.textContent = `Lỗi: ${data.error}`;
+      errDiv.textContent = `Lỗi: ${data?.error || 'Không thực thi được lệnh'}`;
       outEl.appendChild(errDiv);
     } else {
       if (data.cwd) {
@@ -4271,7 +4271,7 @@ async function executeTerminalCommand(cmd) {
   } catch (err) {
     const errDiv = document.createElement('div');
     errDiv.className = 'term-stderr';
-    errDiv.textContent = `Lỗi mạng: ${err.message}`;
+    errDiv.textContent = `Lỗi mạng: ${err?.message || 'Lỗi kết nối'}`;
     outEl.appendChild(errDiv);
   } finally {
     btn.disabled = false;
