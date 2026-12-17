@@ -2903,13 +2903,15 @@ document.getElementById('btn-test-remote').addEventListener('click', async () =>
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({})
     });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(`❌ ${data.error}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      showToast(`❌ ${data?.error || 'Không kiểm tra được kết nối Domain'}`);
     } else {
       const shield = data.dashboardProtected ? 'Bảo vệ Dashboard: OK (403)' : 'Cảnh báo: kiểm tra lại header proxy';
       showToast(`✅ Kết nối Domain thành công tới ${data.nodeName}! ${shield}`);
     }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không kiểm tra được kết nối Domain'}`);
   } finally {
     btn.disabled = false;
     btn.textContent = '🧪 Kiểm tra';
