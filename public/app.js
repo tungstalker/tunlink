@@ -3117,15 +3117,22 @@ document.getElementById('sel-update-source')?.addEventListener('change', async (
 
 document.getElementById('sel-autoupdate-interval')?.addEventListener('change', async (e) => {
   const autoUpdateIntervalMin = Number(e.target.value) || 10;
-  const res = await slotApiFetch('/api/config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ autoUpdateIntervalMin })
-  });
-  if (res.ok) {
-    showToast(`⏱️ Đã đặt chu kỳ kiểm tra GitHub mỗi ${autoUpdateIntervalMin} phút.`);
-    focusedSlotSettings = null;
-    fetchMesh();
+  try {
+    const res = await slotApiFetch('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ autoUpdateIntervalMin })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      showToast(`⏱️ Đã đặt chu kỳ kiểm tra GitHub mỗi ${autoUpdateIntervalMin} phút.`);
+      focusedSlotSettings = null;
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi đặt chu kỳ kiểm tra cập nhật: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi đặt chu kỳ cập nhật: ${err?.message || 'Network error'}`, 'error');
   }
 });
 
