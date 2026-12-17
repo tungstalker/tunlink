@@ -16820,14 +16820,18 @@ window.cycleNasSpaceScope = async function (spaceId, currentScope) {
 };
 
 window.revealNasSpaceToken = async function (spaceId) {
-  const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(spaceId)}/reveal-token`, { method: 'POST' });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  const ok = await window.tunlinkCopyText(data.token);
-  if (ok) {
-    showToast(`📋 Đã copy NAS Token vào clipboard! (API: ${data.apiBaseUrl})`);
-  } else {
-    prompt(`Token NAS riêng cho phân vùng (${data.rootRelPath}):`, data.token);
+  try {
+    const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(spaceId)}/reveal-token`, { method: 'POST' });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không thể lấy NAS Token'}`);
+    const ok = await window.tunlinkCopyText(data.token);
+    if (ok) {
+      showToast(`📋 Đã copy NAS Token vào clipboard! (API: ${data.apiBaseUrl})`);
+    } else {
+      prompt(`Token NAS riêng cho phân vùng (${data.rootRelPath}):`, data.token);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi lấy NAS Token: ${err?.message || 'Không thể lấy NAS Token'}`);
   }
 };
 
