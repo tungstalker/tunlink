@@ -22459,9 +22459,9 @@ async function confirmLeaveSwarm(swarmId, swarmName) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ swarmId })
     });
-    const data = await res.json();
-    if (!res.ok || data.ok === false) {
-      return showToast(`❌ ${data.error || 'Không thể rời Swarm.'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || data.ok === false) {
+      return showToast(`❌ ${data?.error || `Không thể rời Swarm (HTTP ${res.status}).`}`);
     }
     const unpairedCount = Array.isArray(data.unpaired) ? data.unpaired.length : 0;
     lastSwarmsUiFp = '';
@@ -22473,7 +22473,7 @@ async function confirmLeaveSwarm(swarmId, swarmName) {
     );
     await fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi khi rời Swarm: ${err.message}`);
+    showToast(`❌ Lỗi khi rời Swarm: ${err?.message || 'Lỗi kết nối'}`);
   }
 }
 
