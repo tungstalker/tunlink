@@ -8465,26 +8465,30 @@ function initSkillsRulesControls() {
     if (scope === 'project' && wsKey === '__global__') {
       return showToast('⚠️ Bạn đang ở chế độ ngoài dự án — chọn phạm vi Toàn cục hoặc mở 1 Dự án.');
     }
-    const res = await fetch('/api/chat/skills-rules/rule', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: document.getElementById('sr-rule-id')?.value || '',
-        name: document.getElementById('sr-rule-name')?.value || '',
-        icon: document.getElementById('sr-rule-icon')?.value || '🛡️',
-        priority: document.getElementById('sr-rule-priority')?.value || 'high',
-        scope,
-        projectKey: scope === 'project' ? wsKey : '',
-        content: document.getElementById('sr-rule-content')?.value || '',
-        workspaceKey: wsKey
-      })
-    });
-    const out = await res.json();
-    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Lưu Rule thất bại'}`);
-    if (out.state) srState = out.state;
-    resetRuleForm();
-    renderSkillsRulesModal();
-    showToast(`✅ Đã lưu Rule "${out.item?.name}"!`);
+    try {
+      const res = await fetch('/api/chat/skills-rules/rule', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: document.getElementById('sr-rule-id')?.value || '',
+          name: document.getElementById('sr-rule-name')?.value || '',
+          icon: document.getElementById('sr-rule-icon')?.value || '🛡️',
+          priority: document.getElementById('sr-rule-priority')?.value || 'high',
+          scope,
+          projectKey: scope === 'project' ? wsKey : '',
+          content: document.getElementById('sr-rule-content')?.value || '',
+          workspaceKey: wsKey
+        })
+      });
+      const out = await safeReadJson(res);
+      if (!res.ok || !out || !out.ok) return showToast(`❌ ${out?.error || 'Lưu Rule thất bại'}`);
+      if (out.state) srState = out.state;
+      resetRuleForm();
+      renderSkillsRulesModal();
+      showToast(`✅ Đã lưu Rule "${out.item?.name}"!`);
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Lưu Rule thất bại'}`);
+    }
   });
 
   const wireMdImport = (btnId, inputId, kind, scopeSelId) => {
@@ -8496,26 +8500,30 @@ function initSkillsRulesControls() {
       const file = inp.files?.[0];
       inp.value = '';
       if (!file) return;
-      const content = await file.text();
-      const wsKey = getCurrentWorkspaceKeyForSkills();
-      const scope = document.getElementById(scopeSelId)?.value || 'global';
-      const res = await fetch('/api/chat/skills-rules/import-md', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          kind,
-          filename: file.name,
-          content,
-          scope,
-          projectKey: scope === 'project' ? wsKey : '',
-          workspaceKey: wsKey
-        })
-      });
-      const out = await res.json();
-      if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Không nạp được file .md'}`);
-      if (out.state) srState = out.state;
-      renderSkillsRulesModal();
-      showToast(`📂 Đã nhập ${kind === 'rule' ? 'Rule' : 'Skill'} "${out.item?.name}" từ ${file.name}!`);
+      try {
+        const content = await file.text();
+        const wsKey = getCurrentWorkspaceKeyForSkills();
+        const scope = document.getElementById(scopeSelId)?.value || 'global';
+        const res = await fetch('/api/chat/skills-rules/import-md', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind,
+            filename: file.name,
+            content,
+            scope,
+            projectKey: scope === 'project' ? wsKey : '',
+            workspaceKey: wsKey
+          })
+        });
+        const out = await safeReadJson(res);
+        if (!res.ok || !out || !out.ok) return showToast(`❌ ${out?.error || 'Không nạp được file .md'}`);
+        if (out.state) srState = out.state;
+        renderSkillsRulesModal();
+        showToast(`📂 Đã nhập ${kind === 'rule' ? 'Rule' : 'Skill'} "${out.item?.name}" từ ${file.name}!`);
+      } catch (err) {
+        showToast(`❌ ${err?.message || 'Không nạp được file .md'}`);
+      }
     });
   };
   wireMdImport('btn-sr-import-skill-md', 'inp-sr-import-skill-md', 'skill', 'sr-skill-scope');
@@ -8529,7 +8537,9 @@ function initSkillsRulesControls() {
     try {
       const res = await fetch('/api/help/requests?status=pending', { cache: 'no-store' });
       if (!res.ok) return;
-      const n = Number((await res.json())?.counts?.pending || 0);
+      const data = await safeReadJson(res);
+      if (!data) return;
+      const n = Number(data?.counts?.pending || 0);
       document.querySelectorAll('.help-badge').forEach((el) => {
         el.textContent = String(n);
         el.classList.toggle('hidden', n <= 0);
