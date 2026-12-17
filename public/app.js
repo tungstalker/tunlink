@@ -17034,13 +17034,17 @@ window.copyTextValue = async function (txt, msg = 'Đã copy!') {
 
 window.deleteNasDropFolderUi = async function (folderName, driveId = '') {
   if (!confirm(`Xóa Drop Folder "${folderName}" và toàn bộ file bên trong trên NAS?`)) return;
-  const res = await fetch(`/api/cloud/nas/drops/${encodeURIComponent(folderName)}?driveId=${encodeURIComponent(driveId)}`, { method: 'DELETE' });
-  const data = await res.json();
-  if (res.ok) {
-    showToast(`🗑️ Đã xóa folder NAS "${folderName}".`);
-    refreshNasDropsList(true);
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch(`/api/cloud/nas/drops/${encodeURIComponent(folderName)}?driveId=${encodeURIComponent(driveId)}`, { method: 'DELETE' });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      showToast(`🗑️ Đã xóa folder NAS "${folderName}".`);
+      refreshNasDropsList(true);
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể xóa folder NAS'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi xóa folder NAS: ${err?.message || 'Không thể xóa folder NAS'}`);
   }
 };
 
