@@ -15475,13 +15475,20 @@ document.getElementById('btn-cloud-rclone-auth')?.addEventListener('click', asyn
   if (!name) return;
   const type = prompt('Loại Cloud rclone (drive = Google Drive, onedrive = OneDrive, dropbox, mega, s3):', 'drive');
   if (!type) return;
-  const res = await fetch('/api/cloud/rclone/action', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'quick-create', remoteName: name, remoteType: type })
-  });
-  const data = await res.json();
-  showToast(data.ok ? `🔗 ${data.message}` : `⚠️ ${data.error}`);
+  try {
+    const res = await fetch('/api/cloud/rclone/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'quick-create', remoteName: name, remoteType: type })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || !data.ok) {
+      return showToast(`⚠️ ${data?.error || 'Không thể cấu hình remote rclone'}`);
+    }
+    showToast(`🔗 ${data.message || 'Đã tạo cấu hình remote rclone.'}`);
+  } catch (err) {
+    showToast(`❌ Lỗi cấu hình rclone: ${err?.message || 'Không thể cấu hình remote rclone'}`);
+  }
 });
 
 document.getElementById('cloud-google-oauth-form')?.addEventListener('submit', async (e) => {
