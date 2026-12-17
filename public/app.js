@@ -7420,15 +7420,21 @@ document.getElementById('btn-copy-pin')?.addEventListener('click', async () => {
 });
 
 document.getElementById('btn-regen-pin')?.addEventListener('click', async () => {
-  const res = await fetch('/api/chat/pin', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ revokeSessions: false })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    showToast(`🔄 Mã PIN điện thoại mới: ${data.mobilePin}`);
-    fetchMesh();
+  try {
+    const res = await fetch('/api/chat/pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revokeSessions: false })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      showToast(`🔄 Mã PIN điện thoại mới: ${data.mobilePin}`);
+      fetchMesh();
+    } else {
+      showToast(`❌ ${data?.error || 'Không tạo lại được mã PIN điện thoại'}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không tạo lại được mã PIN điện thoại'}`);
   }
 });
 
