@@ -3012,8 +3012,10 @@ document.getElementById('btn-check-update').addEventListener('click', async () =
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ apply: true })
     });
-    const data = await res.json();
-    if (data.restarting) {
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      showToast(`⚠️ ${data?.error || `Lỗi kiểm tra cập nhật (HTTP ${res.status})`}`);
+    } else if (data.restarting) {
       showToast(`🚀 ${data.message}`);
       if (!isRemoteSlotFocused()) {
         safeReloadAfterUpdate({
@@ -3065,7 +3067,7 @@ document.getElementById('btn-check-update').addEventListener('click', async () =
     focusedSlotSettings = null;
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi kiểm tra cập nhật: ${err.message}`);
+    showToast(`❌ Lỗi kiểm tra cập nhật: ${err?.message || 'Lỗi mạng'}`);
   } finally {
     btn.disabled = false;
     btn.textContent = '🔄 Kiểm tra cập nhật';
