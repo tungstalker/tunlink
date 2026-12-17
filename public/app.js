@@ -22433,9 +22433,9 @@ async function submitRenameSwarm(swarmId) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ swarmId, name })
     });
-    const data = await res.json();
-    if (!res.ok || data.ok === false) {
-      return showToast(`❌ ${data.error || 'Không đổi được tên Swarm.'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || data.ok === false) {
+      return showToast(`❌ ${data?.error || `Không đổi được tên Swarm (HTTP ${res.status}).`}`);
     }
     editingSwarmId = '';
     lastSwarmsUiFp = '';
@@ -22443,7 +22443,7 @@ async function submitRenameSwarm(swarmId) {
     showToast(`✅ Đã đổi tên Swarm thành "${name}"`);
     await fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi đổi tên Swarm: ${err.message}`);
+    showToast(`❌ Lỗi đổi tên Swarm: ${err?.message || 'Lỗi kết nối'}`);
   }
 }
 
