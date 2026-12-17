@@ -3348,16 +3348,16 @@ document.getElementById('btn-autopush-now')?.addEventListener('click', async () 
       headers: { 'Content-Type': 'application/json' },
       body: '{}'
     });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(`❌ ${data.error || 'Push thất bại'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      showToast(`❌ ${data?.error || 'Push thất bại'}`);
     } else {
       showToast(data.message || '✅ Đã đồng bộ GitHub!');
     }
     focusedSlotSettings = null;
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi kết nối: ${err.message}`);
+    showToast(`❌ Lỗi kết nối: ${err?.message || 'Push thất bại'}`);
   } finally {
     btn.disabled = false;
   }
