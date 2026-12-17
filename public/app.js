@@ -15656,12 +15656,13 @@ async function browseCloudCurrent(driveIdOverride = '', pathOverride = null) {
   const listEl = document.getElementById('cloud-browser-list');
   if (listEl) listEl.innerHTML = '<p class="muted small-text">⏳ Đang tải danh sách file...</p>';
 
-  const res = await fetch(`/api/cloud/browse?driveId=${encodeURIComponent(driveId)}&path=${encodeURIComponent(folder)}`);
-  const data = await res.json();
-  if (!res.ok) {
-    if (listEl) listEl.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data.error || 'Không mở được thư mục Cloud/NAS')}</p>`;
-    return;
-  }
+  try {
+    const res = await fetch(`/api/cloud/browse?driveId=${encodeURIComponent(driveId)}&path=${encodeURIComponent(folder)}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      if (listEl) listEl.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data?.error || `Không mở được thư mục Cloud/NAS (HTTP ${res.status})`)}</p>`;
+      return;
+    }
 
   const entries = data.entries || [];
   if (entries.length === 0) {
@@ -15683,6 +15684,9 @@ async function browseCloudCurrent(driveIdOverride = '', pathOverride = null) {
         <button type="button" class="btn btn-danger-xs" onclick="deleteCloudFileEntry('${escapeJsAttr(driveId)}', '${escapeJsAttr(ent.path)}', '${escapeJsAttr(ent.id || '')}')">Xoá</button>
       </div>
     </div>`).join('');
+  } catch (err) {
+    if (listEl) listEl.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(err?.message || 'Không mở được thư mục Cloud/NAS')}</p>`;
+  }
 }
 
 window.selectAndBrowseCloudDrive = function (driveId, folderPath = '') {
