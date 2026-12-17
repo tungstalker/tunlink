@@ -6843,8 +6843,8 @@ function initProjectWorkspaceControls() {
           name: folderName.trim()
         })
       });
-      const data = await res.json();
-      if (!res.ok) return showToast(`❌ ${data.error || 'Không tạo được thư mục'}`);
+      const data = await safeReadJson(res);
+      if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không tạo được thư mục'}`);
       projBrowserState.nameEditedManually = false;
       showToast(`📁 Đã tạo thư mục: ${data.name}`);
       loadProjectBrowserDir(data.path);
@@ -6875,8 +6875,8 @@ function initProjectWorkspaceControls() {
           createIfMissing
         })
       });
-      const data = await res.json();
-      if (!res.ok) return showToast(`❌ ${data.error || 'Không tạo được Project'}`);
+      const data = await safeReadJson(res);
+      if (!res.ok || !data || !data.project) return showToast(`❌ ${data?.error || 'Không tạo được Project'}`);
 
       closeProjectBrowserModal();
       const createdProj = data.project;
