@@ -18589,7 +18589,7 @@ function schedulePeerTelemetryFallback(node) {
   if (cached && (cached.pending || now - cached.at < 12000)) return;
   peerLiveTelemetryCache[node.nodeId] = { at: now, data: cached?.data || null, pending: true };
   fetch(`/api/mesh/telemetry?nodeId=${encodeURIComponent(node.nodeId)}`)
-    .then((r) => (r.ok ? r.json() : null))
+    .then((r) => (r.ok ? safeReadJson(r) : null))
     .then((data) => {
       peerLiveTelemetryCache[node.nodeId] = { at: Date.now(), data: data || cached?.data || null, pending: false };
       if (data && meshData?.nodes) renderHomeMachineTiles(meshData.nodes);
