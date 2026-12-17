@@ -17369,21 +17369,25 @@ window.inspectGitHubRepos = async function (channelId) {
   if (!box) return;
   box.classList.remove('hidden');
   box.innerHTML = '<p class="muted small-text">⏳ Đang tải danh sách GitHub Repositories...</p>';
-  const res = await fetch(`/api/cloud/github/repos?channelId=${encodeURIComponent(channelId)}`);
-  const data = await res.json();
-  if (!res.ok) {
-    box.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data.error)}</p>`;
-    return;
+  try {
+    const res = await fetch(`/api/cloud/github/repos?channelId=${encodeURIComponent(channelId)}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      box.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data?.error || 'Không thể tải GitHub Repositories')}</p>`;
+      return;
+    }
+    box.innerHTML = `<div class="small-text" style="margin-bottom:6px;"><strong>🐙 GitHub Repositories (${(data.repos || []).length}):</strong></div>` +
+      (data.repos || []).slice(0, 12).map((r) => `
+        <div class="file-item">
+          <div>
+            <strong>${r.private ? '🔒' : '🌐'} ${escapeHtml(r.fullName)}</strong>
+            <div class="proj-path">${escapeHtml(r.description || 'Không có mô tả')} • Branch: <code>${escapeHtml(r.defaultBranch)}</code></div>
+          </div>
+          <a class="btn btn-xs btn-ghost" href="${escapeHtml(r.url)}" target="_blank" rel="noopener">Mở GitHub</a>
+        </div>`).join('');
+  } catch (err) {
+    box.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ Lỗi tải GitHub: ${escapeHtml(err?.message || 'Không thể tải GitHub Repositories')}</p>`;
   }
-  box.innerHTML = `<div class="small-text" style="margin-bottom:6px;"><strong>🐙 GitHub Repositories (${(data.repos || []).length}):</strong></div>` +
-    (data.repos || []).slice(0, 12).map((r) => `
-      <div class="file-item">
-        <div>
-          <strong>${r.private ? '🔒' : '🌐'} ${escapeHtml(r.fullName)}</strong>
-          <div class="proj-path">${escapeHtml(r.description || 'Không có mô tả')} • Branch: <code>${escapeHtml(r.defaultBranch)}</code></div>
-        </div>
-        <a class="btn btn-xs btn-ghost" href="${escapeHtml(r.url)}" target="_blank" rel="noopener">Mở GitHub</a>
-      </div>`).join('');
 };
 
 window.inspectGmailInbox = async function (channelId) {
