@@ -3560,9 +3560,9 @@ document.getElementById('file-form').addEventListener('submit', async (e) => {
         },
         body: file
       });
-      const data = await res.json();
-      if (!res.ok) {
-        showToast(`❌ Lỗi gửi ${file.name}: ${data.error}`);
+      const data = await safeReadJson(res);
+      if (!res.ok || !data) {
+        showToast(`❌ Lỗi gửi ${file.name}: ${data?.error || 'Phản hồi không hợp lệ'}`);
       } else {
         successCount += 1;
       }
@@ -3575,7 +3575,7 @@ document.getElementById('file-form').addEventListener('submit', async (e) => {
       fetchMesh();
     }
   } catch (err) {
-    showToast(`❌ Lỗi truyền file: ${err.message}`);
+    showToast(`❌ Lỗi truyền file: ${err?.message || 'Lỗi mạng'}`);
   } finally {
     prog.textContent = '';
     btn.disabled = false;
