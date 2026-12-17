@@ -3261,15 +3261,15 @@ async function loadGitHubVersions(refresh = true) {
   if (btn) btn.disabled = true;
   try {
     const res = await slotApiFetch(`/api/update/versions?limit=60&refresh=${refresh ? '1' : '0'}`);
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      if (listEl) listEl.innerHTML = `<p class="muted small-text">⚠️ ${escapeHtml(data.error || 'Không tải được lịch sử GitHub.')}</p>`;
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || !data.ok) {
+      if (listEl) listEl.innerHTML = `<p class="muted small-text">⚠️ ${escapeHtml(data?.error || 'Không tải được lịch sử GitHub.')}</p>`;
       return;
     }
     cachedGhVersions = data.versions || [];
     renderGitHubVersionsList();
   } catch (err) {
-    if (listEl) listEl.innerHTML = `<p class="muted small-text">❌ Lỗi kết nối: ${escapeHtml(err.message)}</p>`;
+    if (listEl) listEl.innerHTML = `<p class="muted small-text">❌ Lỗi kết nối: ${escapeHtml(err?.message || 'Không tải được lịch sử GitHub.')}</p>`;
   } finally {
     if (btn) btn.disabled = false;
   }
