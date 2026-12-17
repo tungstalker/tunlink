@@ -22134,9 +22134,9 @@ document.getElementById('btn-save-ally-defaults')?.addEventListener('click', asy
         applyToAllExistingProjects: Boolean(applyAll?.checked)
       })
     });
-    const data = await res.json();
-    if (!res.ok || data.ok === false) {
-      return showToast(`❌ ${data.error || 'Không lưu được cài đặt mặc định Liên minh.'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || data.ok === false) {
+      return showToast(`❌ ${data?.error || `Không lưu được cài đặt mặc định Liên minh (HTTP ${res.status}).`}`);
     }
     if (applyAll) applyAll.checked = false;
     await loadAllianceDefaultSettings();
@@ -22146,7 +22146,7 @@ document.getElementById('btn-save-ally-defaults')?.addEventListener('click', asy
         : `🔒 Đã đặt mặc định TẮT nhờ Liên minh cho Chat mới & Dự án mới!`
     );
   } catch (err) {
-    showToast(`❌ ${err.message}`);
+    showToast(`❌ ${err?.message || 'Lỗi kết nối lưu cài đặt mặc định Liên minh.'}`);
   }
 });
 
