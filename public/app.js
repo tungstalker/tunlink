@@ -25516,8 +25516,8 @@ async function saveGpuFan(action, sudoPassword = '') {
       localBody: JSON.stringify(body),
       meshBody: JSON.stringify(body)
     });
-    const d = await res.json();
-    if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+    const d = await safeReadJson(res);
+    if (!res.ok || !d) throw new Error(d?.error || ('HTTP ' + res.status));
     await loadGpuFan(id);
     if (msg) {
       if (d.lastError) {
@@ -25529,7 +25529,7 @@ async function saveGpuFan(action, sudoPassword = '') {
       }
     }
   } catch (err) {
-    if (msg) msg.textContent = '❌ Lỗi: ' + err.message;
+    if (msg) msg.textContent = '❌ Lỗi: ' + (err?.message || 'Không lưu được cài đặt quạt');
   }
 }
 
