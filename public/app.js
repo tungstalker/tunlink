@@ -12928,10 +12928,10 @@ async function submitPairKeypad() {
         })
       });
     }
-    const data = await res.json();
-    if (!res.ok) {
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
       if (errEl) {
-        errEl.textContent = `❌ ${data.error || (keypadState.mode === 'control-unlock' ? 'Mã PIN điều khiển không đúng' : 'Mã số không đúng hoặc kết nối thất bại')}`;
+        errEl.textContent = `❌ ${data?.error || (keypadState.mode === 'control-unlock' ? `Mã PIN điều khiển không đúng (HTTP ${res.status})` : `Mã số không đúng hoặc kết nối thất bại (HTTP ${res.status})`)}`;
         errEl.classList.remove('hidden');
       }
       return;
@@ -12960,7 +12960,7 @@ async function submitPairKeypad() {
     if (data.paired) setTimeout(fetchMesh, 1400);
   } catch (err) {
     if (errEl) {
-      errEl.textContent = `❌ Lỗi mạng: ${err.message}`;
+      errEl.textContent = `❌ Lỗi mạng: ${err?.message || 'Không thể kết nối'}`;
       errEl.classList.remove('hidden');
     }
   } finally {
