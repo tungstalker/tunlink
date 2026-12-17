@@ -14816,54 +14816,72 @@ function getSelectedRetentionDays() {
 
 document.getElementById('btn-quick-clear-worklog')?.addEventListener('click', async () => {
   if (!confirm('Xóa toàn bộ Log công việc AI để giải phóng bộ nhớ?')) return;
-  const res = await slotApiFetch('/api/storage/cleanup', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode: 'clear-worklog' })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    lastWorklogFp = '';
-    lastStorageFp = '';
-    focusedSlotSettings = null;
-    showToast(`🧹 Đã xóa ${data.totalRemoved || 0} log công việc (giải phóng ${formatBytes(data.freedBytes || 0)})!`);
-    fetchMesh();
+  try {
+    const res = await slotApiFetch('/api/storage/cleanup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'clear-worklog' })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      lastWorklogFp = '';
+      lastStorageFp = '';
+      focusedSlotSettings = null;
+      showToast(`🧹 Đã xóa ${data.totalRemoved || 0} log công việc (giải phóng ${formatBytes(data.freedBytes || 0)})!`);
+      fetchMesh();
+    } else {
+      showToast(`❌ ${data?.error || 'Không xóa được log công việc'}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không xóa được log công việc'}`);
   }
 });
 
 document.getElementById('btn-quick-clear-all-memory')?.addEventListener('click', async () => {
   if (!confirm('Xóa TOÀN BỘ Log công việc, Lịch sử chat, Swarm Jobs, AI Bus, Ghi chú và Lịch sử File để giải phóng tối đa bộ nhớ?\n(Không ảnh hưởng đến các máy đã liên kết, mật khẩu hay dự án.)')) return;
-  const res = await slotApiFetch('/api/storage/cleanup', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode: 'clear-all' })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    lastWorklogFp = '';
-    lastQchatMsgFp = '';
-    lastStorageFp = '';
-    focusedSlotSettings = null;
-    showToast(`🧹 Đã dọn sạch ${data.totalRemoved || 0} bản ghi cũ (giải phóng ${formatBytes(data.freedBytes || 0)})!`);
-    fetchMesh();
+  try {
+    const res = await slotApiFetch('/api/storage/cleanup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'clear-all' })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      lastWorklogFp = '';
+      lastQchatMsgFp = '';
+      lastStorageFp = '';
+      focusedSlotSettings = null;
+      showToast(`🧹 Đã dọn sạch ${data.totalRemoved || 0} bản ghi cũ (giải phóng ${formatBytes(data.freedBytes || 0)})!`);
+      fetchMesh();
+    } else {
+      showToast(`❌ ${data?.error || 'Không dọn được bộ nhớ'}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không dọn được bộ nhớ'}`);
   }
 });
 
 document.getElementById('btn-retention-run-now')?.addEventListener('click', async () => {
   const days = getSelectedRetentionDays();
-  const res = await slotApiFetch('/api/storage/cleanup', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode: 'retention', days })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    lastWorklogFp = '';
-    lastQchatMsgFp = '';
-    lastStorageFp = '';
-    focusedSlotSettings = null;
-    showToast(`♻️ Đã dọn dữ liệu cũ hơn ${days} ngày: xóa ${data.totalRemoved || 0} mục (giải phóng ${formatBytes(data.freedBytes || 0)})!`);
-    fetchMesh();
+  try {
+    const res = await slotApiFetch('/api/storage/cleanup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'retention', days })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      lastWorklogFp = '';
+      lastQchatMsgFp = '';
+      lastStorageFp = '';
+      focusedSlotSettings = null;
+      showToast(`♻️ Đã dọn dữ liệu cũ hơn ${days} ngày: xóa ${data.totalRemoved || 0} mục (giải phóng ${formatBytes(data.freedBytes || 0)})!`);
+      fetchMesh();
+    } else {
+      showToast(`❌ ${data?.error || 'Không dọn được dữ liệu cũ'}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không dọn được dữ liệu cũ'}`);
   }
 });
 
@@ -14871,22 +14889,26 @@ document.getElementById('retention-settings-form')?.addEventListener('submit', a
   e.preventDefault();
   const enabled = Boolean(document.getElementById('chk-retention-enabled')?.checked);
   const days = getSelectedRetentionDays();
-  const res = await slotApiFetch('/api/storage/retention', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ enabled, days, runNow: enabled })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    lastStorageFp = '';
-    lastWorklogFp = '';
-    focusedSlotSettings = null;
-    showToast(enabled
-      ? `✅ Đã bật tự làm sạch bộ nhớ: chỉ giữ lại lịch sử ${days} ngày gần nhất!`
-      : '✅ Đã tắt chế độ tự làm sạch bộ nhớ.');
-    fetchMesh();
-  } else {
-    showToast(`❌ ${data.error || 'Không lưu được cài đặt'}`);
+  try {
+    const res = await slotApiFetch('/api/storage/retention', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled, days, runNow: enabled })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      lastStorageFp = '';
+      lastWorklogFp = '';
+      focusedSlotSettings = null;
+      showToast(enabled
+        ? `✅ Đã bật tự làm sạch bộ nhớ: chỉ giữ lại lịch sử ${days} ngày gần nhất!`
+        : '✅ Đã tắt chế độ tự làm sạch bộ nhớ.');
+      fetchMesh();
+    } else {
+      showToast(`❌ ${data?.error || 'Không lưu được cài đặt'}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không lưu được cài đặt'}`);
   }
 });
 
