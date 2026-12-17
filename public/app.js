@@ -25329,14 +25329,18 @@ function initAccountSetupModalListeners() {
     if (!activeSetupAccountId) return;
     const targetEngine = document.getElementById('acc-setup-cli-engine')?.value || '';
     showToast('🖥️ Đang mở cửa sổ Login tay cho CLI...');
-    const res = await slotApiFetch(`/api/ai-pool/accounts/${encodeURIComponent(activeSetupAccountId)}/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetEngine })
-    });
-    const data = await res.json().catch(() => ({}));
-    showToast(res.ok ? `✅ Đã mở cửa sổ Login (${data.engine || targetEngine || 'CLI'})!` : `❌ ${data.error || 'Không mở được'}`);
-    fetchMesh();
+    try {
+      const res = await slotApiFetch(`/api/ai-pool/accounts/${encodeURIComponent(activeSetupAccountId)}/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetEngine })
+      });
+      const data = await safeReadJson(res);
+      showToast(res.ok ? `✅ Đã mở cửa sổ Login (${data?.engine || targetEngine || 'CLI'})!` : `❌ ${data?.error || `Không mở được (HTTP ${res.status})`}`);
+      fetchMesh();
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Không mở được cửa sổ Login'}`);
+    }
   });
   document.getElementById('btn-acc-setup-autopilot')?.addEventListener('click', () => {
     if (!activeSetupAccountId) return;
