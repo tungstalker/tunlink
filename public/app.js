@@ -11794,20 +11794,24 @@ document.getElementById('aipool-webai-form')?.addEventListener('submit', async (
   const bridgeEndpoint = document.getElementById('ap-web-bridge')?.value.trim() || '';
   const assignedNodeId = document.getElementById('ap-web-node')?.value || '';
   const shareWithMesh = document.getElementById('ap-web-share')?.checked !== false;
-  const res = await fetch('/api/ai-pool/web-channels', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ preset, name, url, bridgeEndpoint, assignedNodeId, shareWithMesh })
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu kênh Web AI'}`);
-  e.target.reset();
-  showToast(`✅ Đã lưu kênh Bản Web: ${data.channel?.name || name}`);
-  if (data.aiPool && meshData) {
-    meshData.aiPool = data.aiPool;
-    renderAiPool(true);
+  try {
+    const res = await fetch('/api/ai-pool/web-channels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preset, name, url, bridgeEndpoint, assignedNodeId, shareWithMesh })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || data?.ok === false) return showToast(`❌ ${data?.error || `Lỗi lưu kênh Web AI (HTTP ${res.status})`}`, 'error');
+    e.target.reset();
+    showToast(`✅ Đã lưu kênh Bản Web: ${data?.channel?.name || name}`);
+    if (data?.aiPool && meshData) {
+      meshData.aiPool = data.aiPool;
+      renderAiPool(true);
+    }
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi lưu kênh Web AI: ${err?.message || 'Network error'}`, 'error');
   }
-  fetchMesh();
 });
 
 window.testWebAiChannel = async (id) => {
