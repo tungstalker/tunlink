@@ -11363,8 +11363,8 @@ document.getElementById('btn-ap-wp-reconcile')?.addEventListener('click', async 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reconcileOnly: true })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi tự phân bổ Worker'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Lỗi tự phân bổ Worker'}`);
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
       if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
@@ -11374,7 +11374,7 @@ document.getElementById('btn-ap-wp-reconcile')?.addEventListener('click', async 
     showToast(ch > 0 ? `⚡ Đã tự động phân bổ xong (${ch} thay đổi)!` : '⚡ Phân bổ CLI & Email các máy đang ở trạng thái tối ưu.');
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi phân bổ: ${err.message}`);
+    showToast(`❌ Lỗi phân bổ: ${err?.message || 'Lỗi tự phân bổ Worker'}`);
   }
 });
 
