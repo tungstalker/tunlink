@@ -15804,35 +15804,39 @@ document.getElementById('cloud-write-file-form')?.addEventListener('submit', asy
   const relPath = document.getElementById('cloud-write-path').value.trim();
   const content = document.getElementById('cloud-write-content').value;
 
-  if (nasActiveSpaceId) {
-    const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(nasActiveSpaceId)}/write`, {
+  try {
+    if (nasActiveSpaceId) {
+      const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(nasActiveSpaceId)}/write`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ area: nasActiveSpaceArea, path: relPath, content })
+      });
+      const data = await safeReadJson(res);
+      if (res.ok && data) {
+        showToast(`✅ Đã ghi "${relPath}" vào kho NAS (${formatBytes(data.size || 0)})!`);
+        browseNasSpace(nasActiveSpaceId, nasActiveSpaceArea, cloudCurrentPath);
+      } else {
+        showToast(`❌ ${data?.error || 'Không thể ghi tệp vào kho NAS'}`);
+      }
+      return;
+    }
+
+    const driveId = document.getElementById('cloud-browser-drive')?.value;
+    if (!driveId) return showToast('⚠️ Hãy chọn ổ Cloud / NAS trước.');
+    const res = await fetch('/api/cloud/write', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ area: nasActiveSpaceArea, path: relPath, content })
+      body: JSON.stringify({ driveId, path: relPath, content })
     });
-    const data = await res.json();
-    if (res.ok) {
-      showToast(`✅ Đã ghi "${relPath}" vào kho NAS (${formatBytes(data.size || 0)})!`);
-      browseNasSpace(nasActiveSpaceId, nasActiveSpaceArea, cloudCurrentPath);
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      showToast(`✅ Đã ghi "${relPath}" lên Cloud/NAS (${formatBytes(data.size || 0)})!`);
+      browseCloudCurrent(driveId, cloudCurrentPath);
     } else {
-      showToast(`❌ ${data.error}`);
+      showToast(`❌ ${data?.error || 'Không thể ghi tệp lên Cloud/NAS'}`);
     }
-    return;
-  }
-
-  const driveId = document.getElementById('cloud-browser-drive')?.value;
-  if (!driveId) return showToast('⚠️ Hãy chọn ổ Cloud / NAS trước.');
-  const res = await fetch('/api/cloud/write', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ driveId, path: relPath, content })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    showToast(`✅ Đã ghi "${relPath}" lên Cloud/NAS (${formatBytes(data.size || 0)})!`);
-    browseCloudCurrent(driveId, cloudCurrentPath);
-  } else {
-    showToast(`❌ ${data.error}`);
+  } catch (err) {
+    showToast(`❌ Lỗi ghi tệp Cloud/NAS: ${err?.message || 'Không thể ghi tệp lên Cloud/NAS'}`);
   }
 });
 
