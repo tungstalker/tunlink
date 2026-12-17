@@ -270,12 +270,18 @@
   }
 
   async function refreshOverview() {
-    const [ovRes, mfRes] = await Promise.all([
-      fetch('/api/studio/overview', { cache: 'no-store' }),
-      fetch('/api/mcp/manifest', { cache: 'no-store' })
-    ]);
-    if (ovRes.ok) overviewState = await ovRes.json();
-    if (mfRes.ok) mcpManifest = await mfRes.json();
+    try {
+      const [ovRes, mfRes] = await Promise.all([
+        fetch('/api/studio/overview', { cache: 'no-store' }),
+        fetch('/api/mcp/manifest', { cache: 'no-store' })
+      ]);
+      const ov = ovRes.ok ? await ovRes.json().catch(() => null) : null;
+      const mf = mfRes.ok ? await mfRes.json().catch(() => null) : null;
+      if (ov && typeof ov === 'object') overviewState = ov;
+      if (mf && typeof mf === 'object') mcpManifest = mf;
+    } catch {
+      return;
+    }
     populateNodeSelects();
     renderLauncher();
     const curView = resolveViewFromPath();
