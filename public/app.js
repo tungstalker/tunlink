@@ -5604,24 +5604,28 @@ document.getElementById('btn-cd-install')?.addEventListener('click', async () =>
 });
 
 async function runTailscaleAction(action) {
-  const res = await slotApiFetch('/api/integrations/tailscale', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action })
-  });
-  const data = await res.json();
-  if (!res.ok || data.ok === false) return showToast(`⚠️ ${data.error || 'Lỗi Tailscale'}`);
-  if (action === 'scan') {
-    showToast(`🛡️ Đã quét ${data.scanned} máy Tailscale — tìm thấy ${data.found?.length || 0} máy TunLink!`);
-    lastDiscoveredFingerprint = '';
-  } else if (data.authUrl) {
-    window.open(data.authUrl, '_blank');
-    showToast(`🛡️ Mở link đăng nhập Tailscale: ${data.authUrl}`);
-  } else {
-    showToast(`🛡️ ${data.message || 'Hoàn tất!'}`);
+  try {
+    const res = await slotApiFetch('/api/integrations/tailscale', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || data.ok === false) return showToast(`⚠️ ${data?.error || 'Lỗi Tailscale'}`);
+    if (action === 'scan') {
+      showToast(`🛡️ Đã quét ${data.scanned} máy Tailscale — tìm thấy ${data.found?.length || 0} máy TunLink!`);
+      lastDiscoveredFingerprint = '';
+    } else if (data.authUrl) {
+      window.open(data.authUrl, '_blank');
+      showToast(`🛡️ Mở link đăng nhập Tailscale: ${data.authUrl}`);
+    } else {
+      showToast(`🛡️ ${data.message || 'Hoàn tất!'}`);
+    }
+    focusedSlotSettings = null;
+    fetchMesh();
+  } catch (err) {
+    showToast(`⚠️ ${err?.message || 'Lỗi Tailscale'}`);
   }
-  focusedSlotSettings = null;
-  fetchMesh();
 }
 
 document.getElementById('btn-ts-up').addEventListener('click', () => runTailscaleAction('up'));
