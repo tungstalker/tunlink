@@ -12128,14 +12128,21 @@ function bindCardDragReorder(container, kind) {
       ids.splice(fromIdx, 1);
       ids.splice(toIdx, 0, draggedId);
       apDragActive = false;
-      const res = await fetch('/api/ai-pool/reorder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind, order: ids })
-      });
-      if (res.ok) {
-        showToast('✅ Đã lưu thứ tự ưu tiên mới!');
-        fetchMesh();
+      try {
+        const res = await fetch('/api/ai-pool/reorder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind, order: ids })
+        });
+        const out = await safeReadJson(res);
+        if (res.ok && out?.ok !== false) {
+          showToast('✅ Đã lưu thứ tự ưu tiên mới!');
+          fetchMesh();
+        } else {
+          showToast(`❌ Lỗi lưu thứ tự ưu tiên: ${out?.error || `HTTP ${res.status}`}`, 'error');
+        }
+      } catch (err) {
+        showToast(`❌ Lỗi kết nối khi lưu thứ tự: ${err?.message || 'Network error'}`, 'error');
       }
     });
   });
