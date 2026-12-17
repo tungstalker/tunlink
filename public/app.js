@@ -4362,9 +4362,18 @@ window.copyNoteById = async function (id) {
 };
 
 window.deleteSharedNote = async function (id) {
-  await fetch(`/api/mesh/bridge/note/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  lastNotesFp = '';
-  fetchMesh();
+  try {
+    const res = await fetch(`/api/mesh/bridge/note/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      lastNotesFp = '';
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi xóa ghi chú chung: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi xóa ghi chú: ${err?.message || 'Network error'}`, 'error');
+  }
 };
 
 document.getElementById('note-form').addEventListener('submit', async (e) => {
