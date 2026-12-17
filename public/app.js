@@ -21156,8 +21156,8 @@ async function loadMachineAutoLogin(nodeId) {
       localPath: '/api/machine/autologin',
       meshPath: `/api/mesh/machine/autologin?nodeId=${encodeURIComponent(targetId)}`
     });
-    const data = await res.json();
-    if (!res.ok) {
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
       if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
         pill.className = 'pill pill-busy';
         pill.textContent = '🔒 Cần cấp quyền ĐK';
