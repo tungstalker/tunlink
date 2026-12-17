@@ -3042,15 +3042,24 @@ document.getElementById('btn-toggle-cfg')?.addEventListener('click', () => {
 document.getElementById('btn-clear-chat')?.addEventListener('click', async () => {
   closeMobileMenu();
   if (!confirm('Xóa toàn bộ tin nhắn trong hội thoại hiện tại? (Các dự án & hội thoại khác vẫn được giữ nguyên)')) return;
-  await fetch('/api/chat/clear', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ conversationId: activeConversationId || '' })
-  });
-  lastMsgFingerprint = '';
-  lastUpdatesFingerprint = '';
-  lastWorkspaceTreeFingerprint = '';
-  fetchChatState();
+  try {
+    const res = await fetch('/api/chat/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversationId: activeConversationId || '' })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      lastMsgFingerprint = '';
+      lastUpdatesFingerprint = '';
+      lastWorkspaceTreeFingerprint = '';
+      fetchChatState();
+    } else {
+      showToast(`❌ Lỗi xóa tin nhắn hội thoại: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi xóa hội thoại: ${err?.message || 'Network error'}`, 'error');
+  }
 });
 
 async function handleLeadOrModelSelectChange(rawVal, sourceEl = null) {
