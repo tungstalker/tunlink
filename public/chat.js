@@ -2721,8 +2721,8 @@ async function saveContextSettings(reloadModel = false) {
     showToast(`❌ ${err?.message || 'Lỗi kết nối khi lưu cài đặt ngữ cảnh.'}`);
     return;
   }
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error || 'Không lưu được cài đặt ngữ cảnh'}`);
+  const data = await safeReadJson(res);
+  if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không lưu được cài đặt ngữ cảnh'}`);
   lastCtxFingerprint = '';
   renderContextControls(data.contextConfig);
   const ctxLabel = formatCtxNumber(ollamaNumCtx);
@@ -2996,21 +2996,27 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
   const errEl = document.getElementById('login-err');
   errEl.textContent = '';
 
-  let res = await fetch('/api/auth/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: secret, remember: true })
-  });
-  if (!res.ok) {
-    res = await fetch('/api/chat/login', {
+  let data = null;
+  try {
+    let res = await fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin: secret })
+      body: JSON.stringify({ password: secret, remember: true })
     });
-  }
-  const data = await res.json();
-  if (!res.ok) {
-    errEl.textContent = data.error || 'Sai mật khẩu hoặc mã PIN!';
+    if (!res.ok) {
+      res = await fetch('/api/chat/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: secret })
+      });
+    }
+    data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      errEl.textContent = data?.error || 'Sai mật khẩu hoặc mã PIN!';
+      return;
+    }
+  } catch (err) {
+    errEl.textContent = err?.message || 'Lỗi kết nối máy chủ!';
     return;
   }
   document.getElementById('pin-input').value = '';
