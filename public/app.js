@@ -12700,11 +12700,16 @@ function renderSideAiMatrix(mat) {
 }
 
 document.getElementById('btn-matrix-clear')?.addEventListener('click', async () => {
-  const res = await fetch('/api/matrix/clear', { method: 'POST' });
-  if (res.ok) {
-    const data = await res.json();
+  try {
+    const res = await fetch('/api/matrix/clear', { method: 'POST' });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      return showToast(`❌ ${data?.error || 'Không thể xoá lịch sử luồng ma trận'}`);
+    }
     renderAiMatrix(data.liveMatrix);
     showToast('🧹 Đã xoá lịch sử luồng cũ trên bản đồ ma trận.');
+  } catch (err) {
+    showToast(`❌ Lỗi xoá lịch sử ma trận: ${err?.message || 'Không thể xoá lịch sử luồng ma trận'}`);
   }
 });
 
