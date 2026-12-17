@@ -8556,8 +8556,8 @@ document.getElementById('change-web-password-form')?.addEventListener('submit', 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ oldPassword, newPassword, hint, revokeOthers })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không đổi được mật khẩu'}`);
     document.getElementById('input-old-web-pw').value = '';
     document.getElementById('input-new-web-pw').value = '';
     document.getElementById('input-confirm-web-pw').value = '';
@@ -8566,6 +8566,8 @@ document.getElementById('change-web-password-form')?.addEventListener('submit', 
     showToast(`🔐 Đổi mật khẩu thành công!${data.revokedCount ? ` (Đã đăng xuất ${data.revokedCount} thiết bị khác)` : ''}`);
     lastSecurityFp = '';
     fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không đổi được mật khẩu'}`);
   } finally {
     btn.disabled = false;
   }
