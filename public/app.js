@@ -16531,19 +16531,23 @@ window.showNasHostMountGuide = async function (shareId) {
 window.rotateNasHostPassword = async function (shareId) {
   if (!confirm('Đổi mật khẩu truy cập WebDAV mới cho ổ NAS này? Các máy Swarm đang online sẽ tự đồng bộ mật khẩu mới.')) return;
   const prefix = getNasHostApiPrefix();
-  const res = await fetch(`${prefix}/api/cloud/nas/host/shares/${encodeURIComponent(shareId)}/rotate-password`, {
+  try {
+    const res = await fetch(`${prefix}/api/cloud/nas/host/shares/${encodeURIComponent(shareId)}/rotate-password`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({})
-  });
-  const data = await res.json();
-  if (res.ok && data.ok) {
-    nasHostState.shares = data.shares || nasHostState.shares;
-    renderNasHostSection();
-    showToast('🔑 Đã đổi mật khẩu WebDAV mới!');
-    showNasHostMountGuide(shareId);
-  } else {
-    showToast(`❌ ${data.error || 'Lỗi đổi mật khẩu'}`);
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      nasHostState.shares = data.shares || nasHostState.shares;
+      renderNasHostSection();
+      showToast('🔑 Đã đổi mật khẩu WebDAV mới!');
+      showNasHostMountGuide(shareId);
+    } else {
+      showToast(`❌ ${data?.error || `Lỗi đổi mật khẩu (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi kết nối đổi mật khẩu WebDAV'}`);
   }
 };
 
