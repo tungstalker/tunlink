@@ -5166,8 +5166,8 @@ window.toggleTaskMachineTick = async function (taskId, nodeId, checked) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: taskId, targetNodeIds: nextList })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không cập nhật được máy chạy task'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không cập nhật được máy chạy task'}`);
     lastDailyFingerprint = '';
     if (data.dailyTasks && chatState) {
       chatState.dailyTasks = data.dailyTasks;
@@ -5192,8 +5192,8 @@ window.toggleDailyTaskItem = async function (id, enabled) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, enabled })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi cập nhật'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Lỗi cập nhật'}`);
     lastDailyFingerprint = '';
     if (data.dailyTasks) {
       if (chatState) chatState.dailyTasks = data.dailyTasks;
@@ -5213,8 +5213,8 @@ window.runDailyTaskNow = async function (id) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, activeNodeId: getActiveSelectedNodeId() })
     });
-    const data = await res.json();
-    if (!res.ok || data.ok === false) return showToast(`❌ ${data.error || 'Không chạy được Daily Task'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || data.ok === false) return showToast(`❌ ${data?.error || 'Không chạy được Daily Task'}`);
     lastDailyFingerprint = '';
     lastMsgFingerprint = '';
     const cnt = data.dispatchedCount || 1;
@@ -5233,8 +5233,8 @@ window.deleteDailyTaskItem = async function (id) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không xóa được Daily Task'}`);
     lastDailyFingerprint = '';
     if (data.dailyTasks) {
       if (chatState) chatState.dailyTasks = data.dailyTasks;
