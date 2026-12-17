@@ -520,7 +520,7 @@ async function refreshLocalBrowserIdentityAndPin(force = false) {
         });
         clearTimeout(timer);
         if (res.ok) {
-          const data = await res.json();
+          const data = await safeReadJson(res);
           const pinVal = String(data?.controlPin || data?.pairPassword || '').trim();
           if (data?.pinVisible && pinVal) {
             localBrowserOwnPin = {
