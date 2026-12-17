@@ -2122,12 +2122,12 @@
         fetch('/api/dataset/state'),
         fetch('/api/lora/state')
       ]);
-      const ds = dsRes.ok ? await dsRes.json() : null;
-      const lora = loraRes.ok ? await loraRes.json() : null;
+      const ds = dsRes.ok ? await dsRes.json().catch(() => null) : null;
+      const lora = loraRes.ok ? await loraRes.json().catch(() => null) : null;
 
       const warnEl = $('mlab-dataset-warning');
       const dsListEl = $('mlab-dataset-list');
-      if (ds && dsListEl) {
+      if (ds && typeof ds === 'object' && dsListEl) {
         const datasets = ds.datasets || [];
         const latestWarn = datasets[0]?.warning || '';
         if (warnEl) {
@@ -2149,7 +2149,7 @@
       }
 
       const gpuPill = $('mlab-lora-gpu-pill');
-      if (gpuPill && lora?.gpu) {
+      if (gpuPill && lora && typeof lora === 'object' && lora.gpu) {
         const g = lora.gpu;
         gpuPill.textContent = g.available
           ? `GPU ${g.utilPct}% • ${g.ready ? 'Rảnh sẵn sàng train' : `Rảnh ${Math.round((g.idleElapsedMs || 0) / 1000)}s`}`
@@ -2158,7 +2158,7 @@
       }
 
       const jobsEl = $('mlab-lora-jobs-list');
-      if (jobsEl && lora) {
+      if (jobsEl && lora && typeof lora === 'object') {
         const jobs = lora.jobs || [];
         jobsEl.innerHTML = jobs.length === 0
           ? '<div class="mlab-empty">Chưa có job LoRA nào.</div>'
