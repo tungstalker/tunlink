@@ -12038,12 +12038,21 @@ document.getElementById('aipool-andgem-form')?.addEventListener('submit', async 
 });
 
 window.toggleWebAiChannel = async (id, enabled) => {
-  await fetch('/api/ai-pool/web-channels', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, enabled })
-  });
-  fetchMesh();
+  try {
+    const res = await fetch('/api/ai-pool/web-channels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, enabled })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi bật/tắt kênh Web AI: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi bật/tắt kênh Web AI: ${err?.message || 'Network error'}`, 'error');
+  }
 };
 
 window.deleteWebAiChannel = async (id) => {
