@@ -4372,16 +4372,23 @@ document.getElementById('note-form').addEventListener('submit', async (e) => {
   const inp = document.getElementById('note-input');
   const text = inp.value.trim();
   if (!text) return;
-  const res = await fetch('/api/mesh/bridge/note', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text })
-  });
-  if (res.ok) {
-    inp.value = '';
-    lastNotesFp = '';
-    showToast('📨 Đã gửi ghi chú tới tất cả các máy đã liên kết!');
-    fetchMesh();
+  try {
+    const res = await fetch('/api/mesh/bridge/note', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      inp.value = '';
+      lastNotesFp = '';
+      showToast('📨 Đã gửi ghi chú tới tất cả các máy đã liên kết!');
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi gửi ghi chú chung: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi gửi ghi chú: ${err?.message || 'Network error'}`, 'error');
   }
 });
 
