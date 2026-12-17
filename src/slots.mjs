@@ -1,6 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import { getActiveSwarmId, getSwarmMemberIds } from './swarm-membership.mjs';
+export { ZeroLeakSlotManager, DynamicSlotQueue, createSlotManager } from './slot-manager.mjs';
 
 const ALLOWED_GATEWAY_PREFIXES = [
   '/api/health',

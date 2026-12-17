@@ -2105,3 +2105,143 @@ export function estimatePouwTokenBudget(instruction = '', { localNode = null, co
 export function pouwRequiresEscrow(instruction = '', budget = 0, { threshold = 100 } = {}) {
   return Number(budget) >= Number(threshold);
 }
+
+// =========================================================
+// Tiered Routing (Right-Sizing to Minimize Token & VRAM Waste)
+// =========================================================
+export function classifyRoutingTier(instruction = '', { messages = [], contextLength = 0, projectFilesCount = 0 } = {}) {
+  const rawText = String(instruction || '').trim() || (
+    Array.isArray(messages) && messages.length > 0
+      ? String(messages[messages.length - 1]?.content || '').trim()
+      : ''
+  );
+  const lower = rawText.toLowerCase();
+  const totalCtxChars = Number(contextLength) || (
+    Array.isArray(messages)
+      ? messages.reduce((sum, m) => sum + String(m?.content || '').length, 0)
+      : rawText.length
+  );
+
+  const reasons = [];
+  let score = 0;
+
+  const isHeartbeatOrFormatting = /\b(ping|heartbeat|healthcheck|health check|status|classify|sentiment|tag|extract|format json|to json|csv|yaml|translate word|yes or no|ok\?)\b/i.test(lower);
+  const isDeepReasoningOrArch = /(architecture|kiến trúc|security audit|kiểm toán bảo mật|deep audit|full[- ]?repo|full[- ]?codebase|toàn bộ repo|rewrite|migrate|prove|theorem|chứng minh|multi-step|design system|thiết kế hệ thống|refactor|tối ưu hiệu năng)/i.test(lower);
+  const isStandardCodingOrSummary = /(code|function|bug|debug|test|unit test|summarize|tóm tắt|explain|giải thích|write a script|viết code|sửa lỗi|sql|regex)/i.test(lower);
+
+  if (totalCtxChars > 12000) {
+    score += 45;
+    reasons.push(`Long context (${totalCtxChars} chars)`);
+  } else if (totalCtxChars > 3000) {
+    score += 20;
+    reasons.push(`Medium context (${totalCtxChars} chars)`);
+  }
+
+  if ((Number(projectFilesCount) || 0) > 40) {
+    score += 20;
+    reasons.push(`Large project (${projectFilesCount} files)`);
+  }
+
+  if (isDeepReasoningOrArch) {
+    score += 45;
+    reasons.push('Deep architecture/security/multi-step reasoning');
+  } else if (isStandardCodingOrSummary) {
+    score += 22;
+    reasons.push('Standard coding or summarization task');
+  }
+
+  if (isHeartbeatOrFormatting && !isDeepReasoningOrArch && rawText.length < 360) {
+    score = Math.min(score, 15);
+    reasons.push('Heartbeat / formatting / classification task');
+  }
+
+  let tier = 'standard';
+  if (score >= 50) {
+    tier = 'heavy';
+  } else if (score <= 20 && rawText.length < 360 && totalCtxChars <= 2400) {
+    tier = 'light';
+  }
+
+  const recommendedModelPatterns = tier === 'light'
+    ? ['1b', '1.5b', '2b', '3b', '4b', 'mini', 'nano', 'tiny', 'flash-lite']
+    : tier === 'standard'
+      ? ['7b', '8b', '9b', '12b', '14b', 'tiny', 'coder', 'flash']
+      : ['32b', '70b', '72b', 'pro', 'opus', 'sonnet', 'reasoning'];
+
+  return {
+    tier,
+    score: Math.min(100, score),
+    reasons,
+    recommendedModelPatterns
+  };
+}
+
+export function selectTieredRoute({
+  instruction = '',
+  messages = [],
+  availableLocalModels = [],
+  cloudAvailable = false,
+  localVramGb = 0,
+  contextLength = 0,
+  projectFilesCount = 0
+} = {}) {
+  const classification = classifyRoutingTier(instruction, { messages, contextLength, projectFilesCount });
+  const models = (Array.isArray(availableLocalModels) ? availableLocalModels : [])
+    .map((m) => (typeof m === 'string' ? m : String(m?.name || m?.id || '')))
+    .filter(Boolean);
+
+  const parsed = models.map((name) => ({ name, billions: parseModelBillions(name) }));
+  const sortedAsc = [...parsed].sort((a, b) => (a.billions || 99) - (b.billions || 99));
+  const sortedDesc = [...parsed].sort((a, b) => (b.billions || 0) - (a.billions || 0));
+
+  if (classification.tier === 'light') {
+    const tiny = sortedAsc.find((m) => m.billions > 0 && m.billions <= 4) || sortedAsc[0];
+    if (tiny) {
+      return {
+        ...classification,
+        target: 'local',
+        model: tiny.name,
+        cloudBypassed: true
+      };
+    }
+  }
+
+  if (classification.tier === 'standard') {
+    const mid = sortedAsc.find((m) => m.billions > 4 && m.billions <= 14) || sortedAsc[0];
+    if (mid) {
+      return {
+        ...classification,
+        target: 'local',
+        model: mid.name,
+        cloudBypassed: true
+      };
+    }
+  }
+
+  if (classification.tier === 'heavy') {
+    const bigLocal = sortedDesc.find((m) => m.billions >= 14);
+    if (bigLocal && Number(localVramGb) >= 12) {
+      return {
+        ...classification,
+        target: 'local',
+        model: bigLocal.name,
+        cloudBypassed: true
+      };
+    }
+    if (cloudAvailable) {
+      return {
+        ...classification,
+        target: 'cloud',
+        model: sortedDesc[0]?.name || 'cloud/reasoning',
+        cloudBypassed: false
+      };
+    }
+  }
+
+  return {
+    ...classification,
+    target: sortedDesc[0] ? 'local' : (cloudAvailable ? 'cloud' : 'none'),
+    model: sortedDesc[0]?.name || '',
+    cloudBypassed: Boolean(sortedDesc[0])
+  };
+}

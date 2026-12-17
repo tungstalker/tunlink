@@ -7,6 +7,8 @@ import { DATA_DIR, ensureDataDir } from './config.mjs';
 import { isNodeInSwarm, getActiveSwarmId } from './swarm-membership.mjs';
 import { runCliWithRotation, isCliQuotaError } from './executor.mjs';
 import { redactMediaDataUrls } from './secret-guard.mjs';
+import { ResponseCache, compressMessages, extractMessageText } from './token-optimizer.mjs';
+import { classifyRoutingTier } from './autonomous-router.mjs';
 
 const INTERNAL_MEDIA_URL_RE = /(^file:\/\/|\/api\/chat\/attachments\/|\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|[^/:]+\.local)(?::\d+)?(?:\/|$))/i;
 
@@ -459,6 +461,11 @@ export class ExternalApiManager {
     this.inFlightByNode = new Map(); // nodeId -> active request count for load balancing
     this.inFlightByNodeEngine = new Map(); // `${nodeId}:${engine}` -> active count per engine
     this.roundRobinCursor = new Map(); // keyId -> monotonic counter for Round-Robin node rotation
+    this.responseCache = new ResponseCache({
+      maxEntries: 500,
+      ttlMs: 5 * 60 * 1000,
+      persistPath: path.join(this.dataDir, 'response-cache.json')
+    });
     this.vault = this.load();
   }
 
@@ -1755,12 +1762,30 @@ export class ExternalApiManager {
       res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify(err.body));
     }
-    const messages = mediaCheck.sanitizedMessages;
+    const sanitizedMessages = mediaCheck.sanitizedMessages;
 
     const defaultModel = key.scopeType === 'swarm' ? 'swarm/auto' : 'auto';
     const requestedModel = String(body?.model || defaultModel).trim() || defaultModel;
     const isStream = Boolean(body?.stream);
+    const compressed = body?.skipCompression === true
+      ? { messages: sanitizedMessages, originalTokens: estimateMessagesTokens(sanitizedMessages), compressedTokens: estimateMessagesTokens(sanitizedMessages), tokensSaved: 0 }
+      : compressMessages(sanitizedMessages);
+    const messages = compressed.messages.length > 0 ? compressed.messages : sanitizedMessages;
     const promptTokensEst = estimateMessagesTokens(messages);
+
+    const lastUserMsg = [...messages].reverse().find((m) => String(m?.role || '').toLowerCase() === 'user');
+    const lastUserText = extractMessageText(lastUserMsg?.content || '').trim();
+    const tierInfo = classifyRoutingTier(lastUserText, { messages });
+
+    const routingMode = normalizeRoutingMode(key.routingMode);
+    const cacheEligible = Boolean(
+      !body?.noCache &&
+      !body?.tools &&
+      lastUserText.length >= 8 &&
+      routingMode !== 'round-robin' &&
+      requestedModel !== 'swarm/round-robin' &&
+      (body?.temperature === undefined || Number(body.temperature) <= 0.4)
+    );
 
     if (!matchesAllowedModels(key.allowedModels, requestedModel)) {
       const err = buildOpenAiError(403, `Model "${requestedModel}" is not in this API key's allowedModels whitelist.`, 'permission_error', 'MODEL_NOT_ALLOWED');
@@ -2038,6 +2063,30 @@ export class ExternalApiManager {
         return res.end(JSON.stringify(err.body));
       }
 
+      if (cacheEligible) {
+        const hit = this.responseCache.get({
+          model: requestedModel,
+          messages,
+          temperature: body?.temperature,
+          noCache: Boolean(body?.noCache)
+        });
+        if (hit.hit) {
+          const totalSaved = (hit.tokensSaved || 0) + (compressed.tokensSaved || 0);
+          const cacheHeader = hit.matchType === 'exact' ? 'HIT-EXACT' : 'HIT-SEMANTIC';
+          return sendOpenAiJsonReply(
+            hit.value.content,
+            hit.cachedModel || requestedModel,
+            'tunlink-cache',
+            { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+            {
+              'X-TunLink-Cache': cacheHeader,
+              'X-TunLink-Tokens-Saved': String(totalSaved),
+              'X-TunLink-Tier': tierInfo.tier
+            }
+          );
+        }
+      }
+
       let lastErr = null;
       for (let i = 0; i < candidates.length; i += 1) {
         const targetNode = candidates[i].node;
@@ -2182,6 +2231,16 @@ export class ExternalApiManager {
           }
           const compTok = Number(data?.usage?.completion_tokens || estimateTextTokens(data?.choices?.[0]?.message?.content || ''));
           const promptTok = Number(data?.usage?.prompt_tokens || promptTokensEst);
+          const replyContent = String(data?.choices?.[0]?.message?.content || '');
+          const hasToolCalls = Array.isArray(data?.choices?.[0]?.message?.tool_calls) && data.choices[0].message.tool_calls.length > 0;
+          if (cacheEligible && replyContent.trim() && !hasToolCalls) {
+            this.responseCache.set({
+              model: requestedModel,
+              messages,
+              value: { content: replyContent, cachedModel: data?.model || targetModel },
+              tokensUsed: promptTok + compTok
+            });
+          }
           this.recordUsage(key, {
             model: data?.model || targetModel,
             promptTokens: promptTok,
@@ -2205,6 +2264,9 @@ export class ExternalApiManager {
             'X-TunLink-Engine': targetEngine,
             'X-TunLink-Scope': key.scopeType,
             'X-TunLink-Media-Privacy': 'ram-only-zero-disk',
+            'X-TunLink-Cache': 'MISS',
+            'X-TunLink-Tier': tierInfo.tier,
+            'X-TunLink-Tokens-Saved': String(compressed.tokensSaved || 0),
             ...(cliFailoverFrom ? { 'X-TunLink-Failover-From': cliFailoverFrom } : {})
           });
           return res.end(JSON.stringify(data));

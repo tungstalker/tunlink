@@ -6,9 +6,10 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
 import { getEnhancedEnv, detectAllAiClis } from './ai-models.mjs';
-import { classifyTaskCategory } from './autonomous-router.mjs';
+import { classifyTaskCategory, classifyRoutingTier, selectTieredRoute } from './autonomous-router.mjs';
 import { withRetry, parseRetryAfterMs, isRetryableError, HttpStatusError } from './concurrency-guard.mjs';
-import { ZeroLeakSlotManager } from './slot-manager.mjs';
+import { ZeroLeakSlotManager, DynamicSlotQueue } from './slot-manager.mjs';
+import { ResponseCache, compressMessages } from './token-optimizer.mjs';
 import { getSharedCircuitBreakers, apiProviderKey, cliAccountKey } from './circuit-breaker.mjs';
 import { getSharedTelemetry } from './telemetry-scoring.mjs';
 
@@ -1494,6 +1495,17 @@ export class AiPoolManager {
           });
         } catch {}
       }
+    });
+    this.responseCache = new ResponseCache({
+      maxEntries: 500,
+      ttlMs: 5 * 60 * 1000,
+      persistPath: this.isTest ? null : path.join(path.dirname(this.vaultPath), 'response-cache.json')
+    });
+    this.dynamicSlots = new DynamicSlotQueue({
+      limit,
+      name: 'ai-pool-dynamic',
+      leaseTimeoutMs: this.apiCallSlotTimeoutMs + 120000,
+      orphanSweepIntervalMs: 20000
     });
   }
 
@@ -4742,6 +4754,17 @@ export class AiPoolManager {
         } catch {}
       }
     });
+    this.responseCache = new ResponseCache({
+      maxEntries: 500,
+      ttlMs: 5 * 60 * 1000,
+      persistPath: this.isTest ? null : path.join(path.dirname(this.vaultPath), 'response-cache.json')
+    });
+    this.dynamicSlots = new DynamicSlotQueue({
+      limit,
+      name: 'ai-pool-dynamic',
+      leaseTimeoutMs: this.apiCallSlotTimeoutMs + 120000,
+      orphanSweepIntervalMs: 20000
+    });
   }
 
   async callExternalApi({
@@ -5602,5 +5625,43 @@ export class AiPoolManager {
         ? `Không tạo được ảnh (${lastErr.message}). Hãy thêm Google Gemini API key miễn phí hoặc bật kênh Gemini Web ở tab "🔑 API & Xoay vòng AI".`
         : 'Chưa có Google Gemini API key hoặc kênh AI Bản Web nào được bật để tạo ảnh. Hãy cấu hình tại tab "🔑 API & Xoay vòng AI".'
     );
+  }
+
+  optimizePromptAndRoute({
+    messages = [],
+    instruction = '',
+    model = 'auto',
+    temperature = 0,
+    noCache = false,
+    availableLocalModels = [],
+    cloudAvailable = false,
+    localVramGb = 0
+  } = {}) {
+    const compressed = compressMessages(messages);
+    const cacheCheck = this.responseCache.get({
+      model,
+      messages: compressed.messages,
+      temperature,
+      noCache
+    });
+    const route = selectTieredRoute({
+      instruction,
+      messages: compressed.messages,
+      availableLocalModels,
+      cloudAvailable,
+      localVramGb
+    });
+    return {
+      compressed,
+      cacheCheck,
+      route
+    };
+  }
+
+  getTokenOptimizationStats() {
+    return {
+      cache: this.responseCache.getStats(),
+      slots: this.dynamicSlots.stats
+    };
   }
 }
