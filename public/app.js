@@ -23303,8 +23303,8 @@ window.applyWorkflowPreset = async function (presetId) {
         projectName: proj ? `${proj.hostNodeName} / ${proj.projectName}` : ''
       })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không áp dụng được preset.'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không áp dụng được preset.'}`);
     showToast(
       data.recommendation?.summary
         ? `✨ ${data.recommendation.summary}`
@@ -23313,7 +23313,7 @@ window.applyWorkflowPreset = async function (presetId) {
     await loadWorkflowOverview(true);
     fetchMesh();
   } catch (err) {
-    showToast(`❌ ${err.message}`);
+    showToast(`❌ ${err?.message || 'Không áp dụng được preset.'}`);
   }
 };
 
