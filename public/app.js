@@ -8969,9 +8969,9 @@ document.getElementById('btn-sec-create-invite')?.addEventListener('click', asyn
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ label, ttlMinutes, multiUse, maxUses: multiUse ? 25 : 1 })
     });
-    const data = await res.json();
-    if (!res.ok || !data.ok || !data.invite?.token) {
-      return showToast(`❌ ${data.error || 'Không thể tạo mã mời Swarm'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || !data.ok || !data.invite?.token) {
+      return showToast(`❌ ${data?.error || 'Không thể tạo mã mời Swarm'}`);
     }
     const token = data.invite.token;
     const hub = data.pubBase || meshData?.remote?.activePublicUrl || window.location.origin;
