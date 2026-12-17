@@ -9280,7 +9280,7 @@ function openSoftwareDownloadModal() {
   });
   modal.classList.remove('hidden');
   fetch('/api/download/installers', { cache: 'no-store' })
-    .then((r) => (r.ok ? r.json() : null))
+    .then((r) => (r.ok ? safeReadJson(r) : null))
     .then((cat) => {
       const statusEl = document.getElementById('sw-dl-host-sync-status');
       if (!statusEl || !cat?.ok) return;
