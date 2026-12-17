@@ -7373,9 +7373,9 @@ function setLacBusy(busy, label = '') {
 
 async function refreshLocalAutoConfigStatus() {
   const res = await fetch('/api/chat/local-autoconfig/status');
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+  const data = await safeReadJson(res);
+  if (!res.ok || !data) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
   }
   lacStatusData = data;
   renderLacStatusGrid(data.snapshot);
