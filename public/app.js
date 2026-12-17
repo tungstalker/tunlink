@@ -5574,14 +5574,18 @@ document.getElementById('btn-cd-rescan')?.addEventListener('click', async () => 
 });
 
 document.getElementById('btn-cd-launch')?.addEventListener('click', async () => {
-  const res = await slotApiFetch('/api/integrations/crossdesk', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'launch-local' })
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) return showToast(`❌ ${data.error || 'Chưa cài CrossDesk trên máy này.'}`);
-  showToast(`💠 ${data.message || 'Đã mở CrossDesk!'}`);
+  try {
+    const res = await slotApiFetch('/api/integrations/crossdesk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'launch-local' })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || data?.ok === false) return showToast(`❌ ${data?.error || `Chưa cài CrossDesk trên máy này (HTTP ${res.status})`}`, 'error');
+    showToast(`💠 ${data?.message || 'Đã mở CrossDesk!'}`);
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi mở CrossDesk: ${err?.message || 'Network error'}`, 'error');
+  }
 });
 
 document.getElementById('btn-cd-install')?.addEventListener('click', async () => {
