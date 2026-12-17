@@ -23636,13 +23636,13 @@ function initWorkflowTabListeners() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ projectKey: wfSelectedProjectKey, profile: prof })
       });
-      const data = await res.json();
-      if (!res.ok) return showToast(`❌ ${data.error || 'Không lưu được Workflow.'}`);
+      const data = await safeReadJson(res);
+      if (!res.ok) return showToast(`❌ ${data?.error || `Không lưu được Workflow (HTTP ${res.status}).`}`);
       showToast('💾 Đã lưu cấu hình Workflow!');
       await loadWorkflowOverview(true);
       fetchMesh();
     } catch (err) {
-      showToast(`❌ ${err.message}`);
+      showToast(`❌ ${err?.message || 'Lỗi kết nối lưu cấu hình Workflow.'}`);
     }
   });
 
