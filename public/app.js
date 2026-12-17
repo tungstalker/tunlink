@@ -17354,13 +17354,19 @@ window.testCloudChannel = async function (id) {
 
 window.deleteCloudChannel = async function (id) {
   if (!confirm('Xóa kênh liên kết này?')) return;
-  const res = await fetch(`/api/cloud/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
-    showToast('🗑️ Đã xóa kênh.');
+  try {
+    const res = await fetch(`/api/cloud/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      showToast('🗑️ Đã xóa kênh.');
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể xóa kênh liên kết'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi xóa kênh: ${err?.message || 'Không thể xóa kênh liên kết'}`);
   }
 };
 
