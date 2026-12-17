@@ -4469,25 +4469,30 @@ window.sendControlAction = async function (action, needConfirm = false) {
   const label = node?.nodeName || targetNodeId;
   if (needConfirm && !confirm(`Xác nhận gửi lệnh "${action}" tới máy "${label}"?`)) return;
 
-  const res = await meshOrLocalFetch(targetNodeId, {
-    localPath: '/api/control/exec',
-    meshPath: '/api/mesh/control',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    localBody: JSON.stringify({ action }),
-    meshBody: JSON.stringify({ targetNodeId, action })
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    if (handleControlPermissionError(res, data, targetNodeId, label, () => window.sendControlAction(action, false))) return;
-    if (data?.needsPin && (action === 'unlock' || action === 'login')) {
-      toggleAutoLoginForm(true);
-      showToast('🔑 Hãy nhập & lưu Mã PIN hoặc Hình vẽ Pattern của điện thoại trước, sau đó bấm 🔓 Mở khóa!');
-      return;
+  try {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/control/exec',
+      meshPath: '/api/mesh/control',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify({ action }),
+      meshBody: JSON.stringify({ targetNodeId, action })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok) {
+      if (handleControlPermissionError(res, data || {}, targetNodeId, label, () => window.sendControlAction(action, false))) return;
+      if (data?.needsPin && (action === 'unlock' || action === 'login')) {
+        toggleAutoLoginForm(true);
+        showToast('🔑 Hãy nhập & lưu Mã PIN hoặc Hình vẽ Pattern của điện thoại trước, sau đó bấm 🔓 Mở khóa!');
+        return;
+      }
+      return showToast(`❌ ${data?.error || 'Thao tác thất bại'}`);
     }
-    return showToast(`❌ ${data.error}`);
+    if (!data) return showToast('❌ Phản hồi không hợp lệ từ máy đích');
+    showToast(`✅ ${data.message || `Đã gửi lệnh ${action} tới ${label}`}`);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Thao tác thất bại'}`);
   }
-  showToast(`✅ ${data.message || `Đã gửi lệnh ${action} tới ${label}`}`);
 };
 
 window.pushClipboardToTarget = async function (overrideNodeId = null) {
@@ -4499,37 +4504,51 @@ window.pushClipboardToTarget = async function (overrideNodeId = null) {
     text = prompt('Trình duyệt chặn đọc Clipboard tự động — dán nội dung muốn gửi sang máy kia:') || '';
   }
   if (!text) return showToast('Clipboard đang trống.');
-  const res = await meshOrLocalFetch(targetNodeId, {
-    localPath: '/api/control/exec',
-    meshPath: '/api/mesh/control',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    localBody: JSON.stringify({ action: 'clipboard_set', value: text }),
-    meshBody: JSON.stringify({ targetNodeId, action: 'clipboard_set', value: text })
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    if (handleControlPermissionError(res, data, targetNodeId, '', () => window.pushClipboardToTarget(overrideNodeId))) return;
-    return showToast(`❌ ${data.error}`);
+  let data = null;
+  try {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/control/exec',
+      meshPath: '/api/mesh/control',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify({ action: 'clipboard_set', value: text }),
+      meshBody: JSON.stringify({ targetNodeId, action: 'clipboard_set', value: text })
+    });
+    data = await safeReadJson(res);
+    if (!res.ok) {
+      if (handleControlPermissionError(res, data || {}, targetNodeId, '', () => window.pushClipboardToTarget(overrideNodeId))) return;
+      return showToast(`❌ ${data?.error || 'Thao tác thất bại'}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Thao tác thất bại'}`);
+    return;
   }
+  if (!data) return showToast('❌ Phản hồi không hợp lệ từ máy đích');
   showToast(`📋 Đã gửi Clipboard (${text.length} ký tự) sang máy đích!`);
 };
 
 window.pullClipboardFromTarget = async function (overrideNodeId = null) {
   const targetNodeId = overrideNodeId || document.getElementById('ctrl-target-node').value;
-  const res = await meshOrLocalFetch(targetNodeId, {
-    localPath: '/api/control/exec',
-    meshPath: '/api/mesh/control',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    localBody: JSON.stringify({ action: 'clipboard_get' }),
-    meshBody: JSON.stringify({ targetNodeId, action: 'clipboard_get' })
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    if (handleControlPermissionError(res, data, targetNodeId, '', () => window.pullClipboardFromTarget(overrideNodeId))) return;
-    return showToast(`❌ ${data.error}`);
+  let data = null;
+  try {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/control/exec',
+      meshPath: '/api/mesh/control',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify({ action: 'clipboard_get' }),
+      meshBody: JSON.stringify({ targetNodeId, action: 'clipboard_get' })
+    });
+    data = await safeReadJson(res);
+    if (!res.ok) {
+      if (handleControlPermissionError(res, data || {}, targetNodeId, '', () => window.pullClipboardFromTarget(overrideNodeId))) return;
+      return showToast(`❌ ${data?.error || 'Thao tác thất bại'}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Thao tác thất bại'}`);
+    return;
   }
+  if (!data) return showToast('❌ Phản hồi không hợp lệ từ máy đích');
   const ok = await window.tunlinkCopyText(data.text || '');
   if (ok) {
     showToast(`📥 Đã chép Clipboard máy kia về máy này (${(data.text || '').length} ký tự)!`);
