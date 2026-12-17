@@ -9109,8 +9109,8 @@ async function generateMobileQrInvite() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ttlMinutes: 30, multiUse, maxUses: multiUse ? 25 : 1 })
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Không tạo được mã mời.');
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) throw new Error(data?.error || `Không tạo được mã mời (HTTP ${res.status}).`);
     currentMobileJoinUri = data.joinUri || '';
     const ghApkUrl = data.apkGithubUrl || 'https://github.com/tungstalker/tunlink/releases/download/mobile-latest/tunlink-agent.apk';
     const ghRelUrl = data.apkGithubReleasesUrl || 'https://github.com/tungstalker/tunlink/releases';
@@ -9199,7 +9199,7 @@ async function generateMobileQrInvite() {
       metaEl.textContent = `Hết hạn lúc ${exp} • ${multiUse ? 'Tối đa 25 máy' : 'Dùng 1 lần'} • LAN: ${data.lanBase}${data.pubBase ? ` • Domain: ${data.pubBase}` : ''}`;
     }
   } catch (err) {
-    if (svgBox) svgBox.innerHTML = `<span style="color:var(--danger-ink);">${escapeHtml(err.message)}</span>`;
+    if (svgBox) svgBox.innerHTML = `<span style="color:var(--danger-ink);">${escapeHtml(err?.message || 'Không tạo được mã mời.')}</span>`;
   }
 }
 
