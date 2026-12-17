@@ -16701,19 +16701,23 @@ document.getElementById('btn-nas-autoprovision')?.addEventListener('click', asyn
   const driveId = document.getElementById('nas-space-drive')?.value || '';
   const scope = document.getElementById('nas-space-scope')?.value || '';
   showToast('⏳ Đang tạo thư mục & phân vùng NAS riêng cho các Local AI...');
-  const res = await fetch('/api/cloud/nas/spaces/auto-provision', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ driveId, scope, createFoldersOnNas: true })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
-    showToast(`✨ Đã cấp/đồng bộ ${data.count || 0} kho NAS riêng biệt cho các Local AI!`);
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/cloud/nas/spaces/auto-provision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ driveId, scope, createFoldersOnNas: true })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      showToast(`✨ Đã cấp/đồng bộ ${data.count || 0} kho NAS riêng biệt cho các Local AI!`);
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể tự cấp kho NAS cho Local AI'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi tự cấp kho NAS: ${err?.message || 'Không thể tự cấp kho NAS cho Local AI'}`);
   }
 });
 
