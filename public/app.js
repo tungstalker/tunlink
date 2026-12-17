@@ -18060,7 +18060,8 @@ document.getElementById('evolve-report-form')?.addEventListener('submit', async 
   const title = document.getElementById('evo-title').value.trim();
   if (!title) return;
   const runNow = Boolean(document.getElementById('evo-run-immediately')?.checked);
-  const res = await fetch('/api/evolve/report', {
+  try {
+    const res = await fetch('/api/evolve/report', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -18072,16 +18073,19 @@ document.getElementById('evolve-report-form')?.addEventListener('submit', async 
       fileHint: document.getElementById('evo-file')?.value.trim() || '',
       autoTrigger: runNow
     })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.selfEvolve = data.selfEvolve;
-    lastSelfEvolveFp = '';
-    renderSelfEvolve();
-    e.target.reset();
-    showToast(runNow ? '🛠️ Đã ghi Log và kích hoạt AI tự sửa → Test → Publish GitHub!' : '📝 Đã ghi Log sự cố vào kho Self-Evolve!');
-  } else {
-    showToast(`❌ ${data.error}`);
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData && data.selfEvolve) meshData.selfEvolve = data.selfEvolve;
+      lastSelfEvolveFp = '';
+      renderSelfEvolve();
+      e.target.reset();
+      showToast(runNow ? '🛠️ Đã ghi Log và kích hoạt AI tự sửa → Test → Publish GitHub!' : '📝 Đã ghi Log sự cố vào kho Self-Evolve!');
+    } else {
+      showToast(`❌ ${data?.error || `Lỗi ghi Log Self-Evolve (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi kết nối ghi Log Self-Evolve'}`);
   }
 });
 
