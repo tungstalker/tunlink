@@ -18317,13 +18317,17 @@ window.generateSkillSuggestions = async function () {
 };
 
 window.approveSkillSuggestion = async function (id) {
-  const res = await fetch(`/api/skills/suggestions/${encodeURIComponent(id)}/approve`, { method: 'POST' });
-  const data = await res.json();
-  if (res.ok && data.ok) {
-    showToast('✅ Đã duyệt và thêm vào danh sách Skill/Rule kích hoạt!');
-    refreshMemoryRagUi(true);
-  } else {
-    showToast(`❌ ${data.error || 'Lỗi duyệt đề xuất'}`);
+  try {
+    const res = await fetch(`/api/skills/suggestions/${encodeURIComponent(id)}/approve`, { method: 'POST' });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      showToast('✅ Đã duyệt và thêm vào danh sách Skill/Rule kích hoạt!');
+      refreshMemoryRagUi(true);
+    } else {
+      showToast(`❌ ${data?.error || `Lỗi duyệt đề xuất (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi kết nối duyệt đề xuất'}`);
   }
 };
 
