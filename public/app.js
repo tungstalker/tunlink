@@ -17676,13 +17676,17 @@ window.launchEcoApp = async function (id) {
 };
 
 window.installEcoApp = async function (id) {
-  const res = await fetch('/api/ecosystem/install', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id })
-  });
-  const data = await res.json();
-  showToast(data.ok ? `⬇️ ${data.message}` : `💡 ${data.error}`);
+  try {
+    const res = await fetch('/api/ecosystem/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id })
+    });
+    const data = await safeReadJson(res);
+    showToast(res.ok && data?.ok ? `⬇️ ${data.message}` : `💡 ${data?.error || 'Không thể cài đặt ứng dụng'}`);
+  } catch (err) {
+    showToast(`❌ Lỗi cài đặt: ${err?.message || 'Không thể cài đặt ứng dụng'}`);
+  }
 };
 
 window.configureEcoBuiltin = async function (id, curUrl, curModel) {
