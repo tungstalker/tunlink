@@ -8463,10 +8463,19 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
 
 document.getElementById('btn-web-logout')?.addEventListener('click', async () => {
   if (!confirm('Đăng xuất và xóa ghi nhớ thiết bị hiện tại khỏi TunLink?')) return;
-  await fetch('/api/auth/logout', { method: 'POST' });
-  const hasHint = Boolean(meshData?.webAuth?.hasPasswordHint || loginHasHint);
-  showWebLoginGate('Đã đăng xuất thiết bị này.', false, hasHint);
-  detectLoginGateSwarmState(lastLoginSession ? { ...lastLoginSession, isLocal: false } : null);
+  try {
+    const res = await fetch('/api/auth/logout', { method: 'POST' });
+    const out = await safeReadJson(res);
+    if (!res.ok || out?.ok === false) {
+      showToast(`❌ Lỗi đăng xuất: ${out?.error || `HTTP ${res.status}`}`, 'error');
+      return;
+    }
+    const hasHint = Boolean(meshData?.webAuth?.hasPasswordHint || loginHasHint);
+    showWebLoginGate('Đã đăng xuất thiết bị này.', false, hasHint);
+    detectLoginGateSwarmState(lastLoginSession ? { ...lastLoginSession, isLocal: false } : null);
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi đăng xuất: ${err?.message || 'Network error'}`, 'error');
+  }
 });
 
 // Trusted Devices Actions
