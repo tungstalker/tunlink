@@ -102,7 +102,9 @@
     const res = await fetch(`${API}${path}`, opt);
     let data = {};
     try {
-      data = await res.json();
+      // Body có thể là trang lỗi HTML (502/504) -> không được để SyntaxError thoát ra.
+      const parsed = await res.json().catch(() => null);
+      if (parsed && typeof parsed === 'object') data = parsed;
     } catch {}
     if (res.status === 401) {
       $('#authBanner').classList.remove('hidden');
@@ -113,6 +115,7 @@
       err.data = data;
       throw err;
     }
+    if (!data || typeof data !== 'object') return {};
     return data;
   }
 

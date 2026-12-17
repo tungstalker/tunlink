@@ -1053,7 +1053,9 @@ ${cleanHtml}
         return;
       }
       if (!res.ok) return;
-      const payload = await res.json();
+      // 502/504 từ proxy trả HTML -> res.json() ném SyntaxError, phải chặn lại.
+      const payload = await res.json().catch(() => null);
+      if (!payload || typeof payload !== 'object') return;
       state.backendMissing = false;
       state.data = payload;
       state.loadedOnce = true;
