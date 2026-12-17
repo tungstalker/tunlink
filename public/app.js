@@ -24782,18 +24782,22 @@ window.confirmAuthAssistSession = async function (sessionId, approved = true) {
 
 window.fetchOtpForAuthSession = async function (sessionId) {
   showToast('📩 Đang đọc Gmail để lấy mã OTP cho phiên xác minh...');
-  const res = await slotApiFetch('/api/auth-assist/fetch-otp', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId })
-  });
-  const out = await res.json().catch(() => ({}));
-  if (!res.ok || !out.ok) {
-    showToast(`⚠️ ${out.error || 'Chưa có mã OTP mới'}`);
-  } else if (out.code) {
-    window.tunlinkCopyText?.(out.code, `📩 Đã lấy mã OTP: ${out.code} (đã copy!)`);
+  try {
+    const res = await slotApiFetch('/api/auth-assist/fetch-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId })
+    });
+    const out = await safeReadJson(res);
+    if (!res.ok || !out?.ok) {
+      showToast(`⚠️ ${out?.error || `Chưa có mã OTP mới (HTTP ${res.status})`}`);
+    } else if (out?.code) {
+      window.tunlinkCopyText?.(out.code, `📩 Đã lấy mã OTP: ${out.code} (đã copy!)`);
+    }
+    pollAuthAssistSessions();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi đọc OTP'}`);
   }
-  pollAuthAssistSessions();
 };
 
 window.cancelAuthAssistSession = async function (sessionId) {
