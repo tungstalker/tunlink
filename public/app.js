@@ -15579,20 +15579,24 @@ document.getElementById('cloud-add-drive-form')?.addEventListener('submit', asyn
   if (kind === 'local-cloud') body.rootPath = target;
   else body.rcloneRemote = target;
 
-  const res = await fetch('/api/cloud/drives', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
-    e.target.reset();
-    showToast(`✅ Đã gắn ổ Cloud "${name}"!`);
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/cloud/drives', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      e.target.reset();
+      showToast(`✅ Đã gắn ổ Cloud "${name}"!`);
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể gắn ổ Cloud'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi gắn ổ Cloud: ${err?.message || 'Không thể gắn ổ Cloud'}`);
   }
 });
 
