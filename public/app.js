@@ -18272,13 +18272,17 @@ window.refreshMemoryRagUi = async function (force = false) {
 
 window.reindexMemoryRag = async function () {
   showToast('🔄 Đang đồng bộ Obsidian + Self-Evolve + Learning Signals...');
-  const res = await fetch('/api/memory/reindex', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  const data = await res.json();
-  if (res.ok && data.ok) {
-    showToast(`✅ Đã lập chỉ mục ${data.totalChunks} ký ức (${data.backend || 'bm25'})!`);
-    refreshMemoryRagUi(true);
-  } else {
-    showToast(`❌ ${data.error || 'Lỗi reindex bộ nhớ'}`);
+  try {
+    const res = await fetch('/api/memory/reindex', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      showToast(`✅ Đã lập chỉ mục ${data.totalChunks} ký ức (${data.backend || 'bm25'})!`);
+      refreshMemoryRagUi(true);
+    } else {
+      showToast(`❌ ${data?.error || `Lỗi reindex bộ nhớ (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi kết nối reindex bộ nhớ'}`);
   }
 };
 
