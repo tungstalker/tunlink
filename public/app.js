@@ -8350,7 +8350,7 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
         } catch {}
       }
     } catch (err) {
-      errEl.textContent = `Lỗi kết nối: ${err.message}`;
+      errEl.textContent = `Lỗi kết nối: ${err?.message || 'Không thể kết nối'}`;
       errEl.classList.remove('hidden');
     } finally {
       btn.disabled = false;
@@ -8443,8 +8443,8 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
           })
         });
         if (invRes.ok) {
-          const invData = await invRes.json();
-          const tok = invData.invite?.token || invData.token || invData.inviteToken || '';
+          const invData = await safeReadJson(invRes);
+          const tok = invData?.invite?.token || invData?.token || invData?.inviteToken || '';
           if (tok) {
             const joinUrl = `${localAgentToJoin.localBaseUrl}/join-swarm?hubUrl=${encodeURIComponent(window.location.origin)}&hubName=${encodeURIComponent(data.nodeName || lastLoginSession?.nodeName || '')}&hubNodeId=${encodeURIComponent(lastLoginSession?.nodeId || '')}&invite=${encodeURIComponent(tok)}`;
             const pop = window.open(joinUrl, 'tunlinkJoinSwarm', 'width=520,height=640');
@@ -8454,7 +8454,7 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
       } catch {}
     }
   } catch (err) {
-    errEl.textContent = `Lỗi kết nối: ${err.message}`;
+    errEl.textContent = `Lỗi kết nối: ${err?.message || 'Không thể kết nối'}`;
     errEl.classList.remove('hidden');
   } finally {
     btn.disabled = false;
