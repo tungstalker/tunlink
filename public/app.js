@@ -5391,48 +5391,60 @@ document.getElementById('local-rdp-form').addEventListener('submit', async (e) =
   e.preventDefault();
   const username = document.getElementById('local-rdp-user').value.trim();
   const password = document.getElementById('local-rdp-pass').value;
-  const res = await slotApiFetch('/api/integrations/rdp-creds', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  document.getElementById('local-rdp-pass').value = '';
-  showToast(`✅ ${data.message}`);
-  focusedSlotSettings = null;
-  fetchMesh();
+  try {
+    const res = await slotApiFetch('/api/integrations/rdp-creds', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không lưu được cấu hình RDP'}`);
+    document.getElementById('local-rdp-pass').value = '';
+    showToast(`✅ ${data.message || 'Đã lưu tài khoản RDP'}`);
+    focusedSlotSettings = null;
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không lưu được cấu hình RDP'}`);
+  }
 });
 
 document.getElementById('rustdesk-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const id = document.getElementById('input-rd-id').value.trim();
   const password = document.getElementById('input-rd-pass').value;
-  const res = await slotApiFetch('/api/integrations/rustdesk', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, password, applyToRustDesk: true })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  document.getElementById('input-rd-pass').value = '';
-  showToast(`🦀 ${data.message || `Đã lưu cấu hình RustDesk (ID: ${data.rustdesk?.id || 'tự động'})!`}`);
-  focusedSlotSettings = null;
-  fetchMesh();
+  try {
+    const res = await slotApiFetch('/api/integrations/rustdesk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, password, applyToRustDesk: true })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không lưu được cấu hình RustDesk'}`);
+    document.getElementById('input-rd-pass').value = '';
+    showToast(`🦀 ${data.message || `Đã lưu cấu hình RustDesk (ID: ${data.rustdesk?.id || 'tự động'})!`}`);
+    focusedSlotSettings = null;
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không lưu được cấu hình RustDesk'}`);
+  }
 });
 
 document.getElementById('btn-rd-rescan')?.addEventListener('click', async () => {
-  const res = await slotApiFetch('/api/integrations/rustdesk', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'detect' })
-  });
-  const data = await res.json();
-  if (res.ok && data.rustdesk?.id) {
-    const inp = document.getElementById('input-rd-id');
-    if (inp) inp.value = data.rustdesk.id;
+  try {
+    const res = await slotApiFetch('/api/integrations/rustdesk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'detect' })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.rustdesk?.id) {
+      const inp = document.getElementById('input-rd-id');
+      if (inp) inp.value = data.rustdesk.id;
+    }
+    showToast(res.ok && data?.ok ? `🦀 ${data.message}` : `❌ ${data?.error || 'Không quét được RustDesk'}`);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không quét được RustDesk'}`);
   }
-  showToast(data.ok ? `🦀 ${data.message}` : `❌ ${data.error}`);
   focusedSlotSettings = null;
   fetchMesh();
 });
@@ -5440,14 +5452,18 @@ document.getElementById('btn-rd-rescan')?.addEventListener('click', async () => 
 document.getElementById('btn-rd-autopass')?.addEventListener('click', async () => {
   if (!confirm('Tự tạo 1 mật khẩu cố định an toàn, cấp thẳng vào RustDesk trên máy này (có thể hiện hộp thoại UAC bấm Yes) và lưu vào TunLink để các máy khác tự đăng nhập 1 chạm?')) return;
   showToast('⏳ Đang tạo và cấp mật khẩu cố định cho RustDesk...');
-  const res = await slotApiFetch('/api/integrations/rustdesk', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'auto-password' })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(`🔐 ${data.message}`);
+  try {
+    const res = await slotApiFetch('/api/integrations/rustdesk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'auto-password' })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không cấp được mật khẩu RustDesk'}`);
+    showToast(`🔐 ${data.message || 'Đã cấp mật khẩu RustDesk'}`);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không cấp được mật khẩu RustDesk'}`);
+  }
   focusedSlotSettings = null;
   fetchMesh();
 });
