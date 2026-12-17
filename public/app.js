@@ -15451,12 +15451,20 @@ window.addEventListener('message', (ev) => {
 document.getElementById('btn-cloud-connect-google')?.addEventListener('click', () => startCloudOAuth('google'));
 document.getElementById('btn-cloud-connect-onedrive')?.addEventListener('click', () => startCloudOAuth('onedrive'));
 document.getElementById('btn-cloud-refresh')?.addEventListener('click', async () => {
-  const res = await fetch('/api/cloud/state?refresh=1');
-  if (res.ok && meshData) {
-    meshData.cloudHub = await res.json();
-    lastCloudHubFp = '';
-    renderCloudHub();
-    showToast('🔄 Đã quét lại ổ Cloud & rclone!');
+  try {
+    const res = await fetch('/api/cloud/state?refresh=1');
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      return showToast(`❌ ${data?.error || 'Không thể quét lại ổ Cloud & rclone'}`);
+    }
+    if (meshData) {
+      meshData.cloudHub = data;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      showToast('🔄 Đã quét lại ổ Cloud & rclone!');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi quét ổ Cloud: ${err?.message || 'Không thể quét lại ổ Cloud & rclone'}`);
   }
 });
 
