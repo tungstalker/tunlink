@@ -17735,21 +17735,25 @@ document.getElementById('eco-custom-agent-form')?.addEventListener('submit', asy
   if (mode === 'cli') body.cliCommand = target;
   else body.endpointUrl = target;
 
-  const res = await fetch('/api/ecosystem/agents', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.ecosystem = data.ecosystem;
-    lastEcoFp = '';
-    renderEcosystemPanel();
-    e.target.reset();
-    updateCustomAgentFormLabel();
-    showToast(`✅ Đã thêm Agent "${body.name}"!`);
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/ecosystem/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.ecosystem = data.ecosystem;
+      lastEcoFp = '';
+      renderEcosystemPanel();
+      e.target.reset();
+      updateCustomAgentFormLabel();
+      showToast(`✅ Đã thêm Agent "${body.name}"!`);
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể thêm Agent'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi thêm Agent: ${err?.message || 'Không thể thêm Agent'}`);
   }
 });
 
