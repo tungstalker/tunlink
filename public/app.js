@@ -18287,22 +18287,30 @@ window.searchMemoryRag = async function () {
   const outEl = document.getElementById('memory-search-results');
   const q = input?.value.trim() || '';
   if (!q || !outEl) return;
-  const res = await fetch(`/api/memory/search?q=${encodeURIComponent(q)}&topK=3`);
-  const data = await res.json();
-  const items = data.items || [];
-  outEl.innerHTML = items.length === 0
-    ? '<p class="muted small-text">Không tìm thấy ký ức phù hợp.</p>'
-    : items.map((m) => `
-      <div class="file-item">
-        <div style="min-width:0;">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <strong>${escapeHtml(m.title)}</strong>
-            <span class="pill pill-idle">${escapeHtml(m.source)} • score ${m.score ?? '-'}</span>
+  try {
+    const res = await fetch(`/api/memory/search?q=${encodeURIComponent(q)}&topK=3`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      outEl.innerHTML = `<p class="muted small-text">${escapeHtml(data?.error || `Lỗi tìm kiếm ký ức (HTTP ${res.status})`)}</p>`;
+      return;
+    }
+    const items = Array.isArray(data.items) ? data.items : [];
+    outEl.innerHTML = items.length === 0
+      ? '<p class="muted small-text">Không tìm thấy ký ức phù hợp.</p>'
+      : items.map((m) => `
+        <div class="file-item">
+          <div style="min-width:0;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <strong>${escapeHtml(m.title)}</strong>
+              <span class="pill pill-idle">${escapeHtml(m.source)} • score ${m.score ?? '-'}</span>
+            </div>
+            <div class="proj-path">${escapeHtml((m.content || '').slice(0, 320))}</div>
           </div>
-          <div class="proj-path">${escapeHtml((m.content || '').slice(0, 320))}</div>
         </div>
-      </div>
-    `).join('');
+      `).join('');
+  } catch (err) {
+    outEl.innerHTML = `<p class="muted small-text">${escapeHtml(err?.message || 'Lỗi kết nối tìm kiếm ký ức')}</p>`;
+  }
 };
 
 window.generateSkillSuggestions = async function () {
