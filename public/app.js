@@ -22397,9 +22397,9 @@ async function switchActiveSwarm(swarmId) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ swarmId })
     });
-    const data = await res.json();
-    if (!res.ok || data.ok === false) {
-      return showToast(`❌ ${data.error || 'Không chuyển được Swarm.'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || data.ok === false) {
+      return showToast(`❌ ${data?.error || `Không chuyển được Swarm (HTTP ${res.status}).`}`);
     }
     const sw = (data.swarms || []).find((s) => s.swarmId === swarmId);
     lastSwarmsUiFp = '';
@@ -22407,7 +22407,7 @@ async function switchActiveSwarm(swarmId) {
     showToast(`🐝 Đã chuyển sang Swarm: ${sw?.name || swarmId}`);
     await fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi chuyển Swarm: ${err.message}`);
+    showToast(`❌ Lỗi chuyển Swarm: ${err?.message || 'Lỗi kết nối'}`);
   }
 }
 
