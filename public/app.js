@@ -15486,24 +15486,28 @@ document.getElementById('btn-cloud-rclone-auth')?.addEventListener('click', asyn
 
 document.getElementById('cloud-google-oauth-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const res = await fetch('/api/cloud/oauth-app', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      provider: 'google',
-      clientId: document.getElementById('cloud-google-client-id')?.value.trim(),
-      clientSecret: document.getElementById('cloud-google-client-secret')?.value.trim()
-    })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
-    document.getElementById('cloud-google-client-secret').value = '';
-    showToast('✅ Đã lưu Google OAuth App mã hóa AES-256! Giờ bấm "🟢 Đăng nhập Google Drive + Gmail".');
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/cloud/oauth-app', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'google',
+        clientId: document.getElementById('cloud-google-client-id')?.value.trim(),
+        clientSecret: document.getElementById('cloud-google-client-secret')?.value.trim()
+      })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      document.getElementById('cloud-google-client-secret').value = '';
+      showToast('✅ Đã lưu Google OAuth App mã hóa AES-256! Giờ bấm "🟢 Đăng nhập Google Drive + Gmail".');
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể lưu Google OAuth App'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi lưu Google OAuth App: ${err?.message || 'Không thể lưu Google OAuth App'}`);
   }
 });
 
