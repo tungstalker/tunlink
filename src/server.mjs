@@ -111,6 +111,8 @@ import { LogAuditor } from './log-auditor.mjs';
 import { TunnelManager, clearCloudflaredCache, setupCloudflareNamedDomain } from './tunnel.mjs';
 import { getVoiceCapabilities, transcribeAudio, synthesizeSpeech, stopLocalVoiceWorker, VoiceEngineError } from './voice.mjs';
 import { sendWakeOnLan, sendWakeOnLanMany, normalizeMac } from './wol.mjs';
+import { WsEventHub } from './ws-events.mjs';
+import { buildAiNodeManifest } from './ai-node-manifest.mjs';
 import {
   SwarmCrdtLedger,
   calculateFairTaskPrice,
@@ -2501,6 +2503,19 @@ const swarmLedger = new SwarmCrdtLedger({
   nodeId: config.nodeId
 });
 
+const wsEventHub = new WsEventHub({
+  nodeId: config.nodeId,
+  getTelemetry: async () => ({
+    nodeId: config.nodeId,
+    nodeName: config.nodeName,
+    version: APP_VERSION,
+    power: getSystemPowerStatus(),
+    ledger: swarmLedger.getSummary(),
+    cache: externalApi.responseCache?.getStats?.() || null,
+    telemetry: getLiveTelemetry()
+  })
+});
+
 // =========================================================
 // TunLink Connect & Integration Hub
 // API keys per app + OpenAI-compatible /v1 + connectors + /hub studio.
@@ -4254,6 +4269,20 @@ async function buildTunLinkMcpCtx() {
   return {
     appVersion: APP_VERSION,
     companionManager: studioCompanions,
+    powerManager,
+    swarmLedger,
+    getAiNodeManifest: async () => {
+      const profile = await getLocalProfile().catch(() => null);
+      return buildAiNodeManifest({
+        config,
+        appVersion: APP_VERSION,
+        powerManager,
+        aiPool,
+        externalApi,
+        swarmLedger,
+        ollamaModels: profile?.ollama?.models || []
+      });
+    },
     getLinkedNodes: async () => linkedNodes,
     detectStudioApps: async ({ nodeId = '' } = {}) => {
       const targetId = String(nodeId || '').trim();
@@ -5648,6 +5677,27 @@ async function handleRequestInner(req, res) {
           }
         })()
       }, { 'Cache-Control': 'no-store' });
+    }
+
+    if (req.method === 'GET' && pathname === '/.well-known/ai-node.json') {
+      try {
+        const profile = await getLocalProfile().catch(() => null);
+        const manifest = await buildAiNodeManifest({
+          config,
+          appVersion: APP_VERSION,
+          powerManager,
+          aiPool,
+          externalApi,
+          swarmLedger,
+          ollamaModels: profile?.ollama?.models || []
+        });
+        return sendJson(res, 200, manifest, {
+          'Cache-Control': 'no-cache',
+          'Access-Control-Allow-Origin': '*'
+        });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: err?.message || 'Failed to build ai-node manifest' });
+      }
     }
 
     // =========================================================
@@ -21312,6 +21362,13 @@ const server = http.createServer(handleRequest);
 // Allow multi-GB P2P model blob transfers and long remote benchmarks without Node's default 300s requestTimeout abort
 server.requestTimeout = 0;
 server.on('upgrade', (req, socket, head) => {
+  try {
+    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    if (pathname === '/ws/events' || pathname === '/v1/ws') {
+      wsEventHub.handleUpgrade(req, socket, head);
+      return;
+    }
+  } catch {}
   agentTunnel.handleUpgrade(req, socket, head);
 });
 server.on('error', async (err) => {
@@ -21754,6 +21811,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
       ]);
     } catch {}
     try { agentTunnel.stop(); } catch {}
+    try { wsEventHub.closeAll(); } catch {}
     try { discovery.stop(); } catch {}
     try { stopLocalVoiceWorker(); } catch {}
     try { stopPowerGuard(); } catch {}

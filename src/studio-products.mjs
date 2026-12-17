@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { calculateFairTaskPrice } from './ledger.mjs';
 import { getEnhancedEnv } from './ai-models.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -364,6 +365,39 @@ export const TUNLINK_MCP_TOOLS = [
         dirPath: { type: 'string', description: 'Đường dẫn thư mục cần xem.' }
       }
     }
+  },
+  {
+    name: 'tunlink_system_power',
+    description: 'Inspect or configure host keep-awake inhibitor and screen-off timeout without blocking display blanking.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'update', 'screen_off'] },
+        keepAwake: { type: 'boolean' },
+        screenOffSeconds: { type: 'number' }
+      }
+    }
+  },
+  {
+    name: 'tunlink_node_capabilities',
+    description: 'Return live AI node capability discovery manifest (hardware, VRAM, loaded models, economics, reliability, power).',
+    inputSchema: {
+      type: 'object',
+      properties: {}
+    }
+  },
+  {
+    name: 'tunlink_ledger_quote',
+    description: 'Quote fair outcome-to-cost Swarm Token pricing and physical kWh floor for a task.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        deliverableType: { type: 'string' },
+        complexityScore: { type: 'number' },
+        hardwareTier: { type: 'string', enum: ['edge', 'consumer_gpu', 'workstation_gpu', 'datacenter'] },
+        estimatedDurationSec: { type: 'number' }
+      }
+    }
   }
 ];
 
@@ -657,6 +691,53 @@ export async function handleTunLinkMcpRpc({ body = {}, ctx = {} } = {}) {
           dirPath: String(args.dirPath || '')
         });
         return { jsonrpc: '2.0', id, result: formatMcpToolResult(out, out?.ok === false) };
+      }
+
+      if (toolName === 'tunlink_system_power') {
+        const action = String(args.action || 'status').trim().toLowerCase();
+        const pm = ctx.powerManager;
+        if (!pm) {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'PowerManager not attached to MCP context.' }, true) };
+        }
+        if (action === 'update') {
+          const out = await pm.updateConfig({
+            keepAwake: args.keepAwake,
+            screenOffSeconds: args.screenOffSeconds
+          });
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: true, ...out }) };
+        }
+        if (action === 'screen_off') {
+          const out = await pm.turnScreenOffNow();
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult(out, out?.ok === false) };
+        }
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: true, ...pm.getStatus() }) };
+      }
+
+      if (toolName === 'tunlink_node_capabilities') {
+        if (typeof ctx.getAiNodeManifest === 'function') {
+          const manifest = await ctx.getAiNodeManifest();
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: true, manifest }) };
+        }
+        const raw = typeof ctx.getLinkedNodes === 'function' ? await ctx.getLinkedNodes() : [];
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: formatMcpToolResult({
+            ok: true,
+            manifest: {
+              schemaVersion: '1.0.0',
+              version: String(ctx.appVersion || '5.24.99'),
+              nodes: raw.map(summarizeNodeForMcp)
+            }
+          })
+        };
+      }
+
+      if (toolName === 'tunlink_ledger_quote') {
+        const quote = typeof ctx.quoteLedgerPrice === 'function'
+          ? ctx.quoteLedgerPrice(args)
+          : calculateFairTaskPrice(args);
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: true, quote }) };
       }
 
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown MCP tool: ${toolName}` } };

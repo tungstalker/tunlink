@@ -150,20 +150,24 @@ export function computeRevenueSplit({ lockedAmount = 0, contributions = [], feeB
 
   let assigned = 0;
   const payouts = workers.map((w) => {
-    const amount = Math.floor((distributable * w.weight) / totalWeight);
+    const exact = (distributable * w.weight) / totalWeight;
+    const amount = Math.floor(exact);
     assigned += amount;
     return {
       workerAddress: w.workerAddress,
       weight: Number(w.weight.toFixed(6)),
       stages: w.stages,
-      amount
+      amount,
+      _frac: exact - amount
     };
   });
 
-  // Assign deterministic integer remainder to highest-weight contributor
+  // Assign deterministic integer remainder by largest fractional remainder (Hamilton method)
   let remainder = distributable - assigned;
   if (remainder > 0 && payouts.length > 0) {
-    const ranked = [...payouts].sort((a, b) => b.weight - a.weight || a.workerAddress.localeCompare(b.workerAddress));
+    const ranked = [...payouts].sort(
+      (a, b) => (b._frac - a._frac) || (b.weight - a.weight) || a.workerAddress.localeCompare(b.workerAddress)
+    );
     let idx = 0;
     while (remainder > 0) {
       ranked[idx % ranked.length].amount += 1;
@@ -171,6 +175,7 @@ export function computeRevenueSplit({ lockedAmount = 0, contributions = [], feeB
       idx += 1;
     }
   }
+  for (const p of payouts) delete p._frac;
 
   return {
     lockedAmount: total,
