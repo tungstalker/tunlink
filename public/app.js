@@ -25357,8 +25357,8 @@ async function loadGpuFan(targetNodeId) {
       localPath: '/api/gpu/fan',
       meshPath: '/api/mesh/gpu/fan?nodeId=' + encodeURIComponent(id)
     });
-    const d = await res.json();
-    if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+    const d = await safeReadJson(res);
+    if (!res.ok || !d) throw new Error(d?.error || ('HTTP ' + res.status));
 
     if (d.offline) {
       if (pill) { pill.className = 'pill pill-off'; pill.textContent = 'Máy Offline'; }
