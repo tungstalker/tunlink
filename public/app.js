@@ -5510,33 +5510,41 @@ document.getElementById('crossdesk-form')?.addEventListener('submit', async (e) 
   const id = document.getElementById('input-cd-id').value.trim();
   const password = document.getElementById('input-cd-pass').value;
   const directPort = Number(document.getElementById('input-cd-port')?.value) || 52888;
-  const res = await slotApiFetch('/api/integrations/crossdesk', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, password, directPort })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  document.getElementById('input-cd-pass').value = '';
-  showToast(`💠 ${data.message || `Đã lưu cấu hình CrossDesk (ID: ${data.crossdesk?.id || 'đã lưu'})!`}`);
-  focusedSlotSettings = null;
-  fetchMesh();
+  try {
+    const res = await slotApiFetch('/api/integrations/crossdesk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, password, directPort })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không lưu được cấu hình CrossDesk'}`);
+    document.getElementById('input-cd-pass').value = '';
+    showToast(`💠 ${data.message || `Đã lưu cấu hình CrossDesk (ID: ${data.crossdesk?.id || 'đã lưu'})!`}`);
+    focusedSlotSettings = null;
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không lưu được cấu hình CrossDesk'}`);
+  }
 });
 
 document.getElementById('btn-cd-rescan')?.addEventListener('click', async () => {
-  const res = await slotApiFetch('/api/integrations/crossdesk', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'detect' })
-  });
-  const data = await res.json();
-  if (res.ok && data.crossdesk?.id) {
-    const inp = document.getElementById('input-cd-id');
-    if (inp) inp.value = data.crossdesk.id;
+  try {
+    const res = await slotApiFetch('/api/integrations/crossdesk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'detect' })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.crossdesk?.id) {
+      const inp = document.getElementById('input-cd-id');
+      if (inp) inp.value = data.crossdesk.id;
+    }
+    showToast(data?.ok ? `💠 ${data.message}` : `❌ ${data?.error || 'Không quét được CrossDesk'}`);
+    focusedSlotSettings = null;
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không quét được CrossDesk'}`);
   }
-  showToast(data.ok ? `💠 ${data.message}` : `❌ ${data.error}`);
-  focusedSlotSettings = null;
-  fetchMesh();
 });
 
 document.getElementById('btn-cd-launch')?.addEventListener('click', async () => {
