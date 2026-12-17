@@ -16550,9 +16550,10 @@ window.rotateNasHostPassword = async function (shareId) {
 window.deleteNasHostShare = async function (shareId) {
   if (!confirm('Tắt chia sẻ NAS cho ổ đĩa này?\n(Dữ liệu thật trên ổ cứng vẫn được giữ nguyên 100%, không xóa file nào).')) return;
   const prefix = getNasHostApiPrefix();
-  const res = await fetch(`${prefix}/api/cloud/nas/host/shares/${encodeURIComponent(shareId)}`, { method: 'DELETE' });
-  const data = await res.json();
-  if (res.ok && data.ok) {
+  try {
+    const res = await fetch(`${prefix}/api/cloud/nas/host/shares/${encodeURIComponent(shareId)}`, { method: 'DELETE' });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
     nasHostState.shares = data.shares || [];
     nasHostState.disks = data.disks || [];
     if (meshData && data.cloudHub && !prefix) meshData.cloudHub = data.cloudHub;
@@ -16562,7 +16563,10 @@ window.deleteNasHostShare = async function (shareId) {
     renderNasHostSection();
     showToast('🗑️ Đã tắt chia sẻ NAS (dữ liệu ổ cứng giữ nguyên).');
   } else {
-    showToast(`❌ ${data.error || 'Lỗi tắt chia sẻ'}`);
+    showToast(`❌ ${data?.error || `Lỗi tắt chia sẻ (HTTP ${res.status})`}`);
+  }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi kết nối tắt chia sẻ NAS'}`);
   }
 };
 
