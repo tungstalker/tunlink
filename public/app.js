@@ -17755,13 +17755,19 @@ document.getElementById('eco-custom-agent-form')?.addEventListener('submit', asy
 
 window.deleteEcoCustomAgent = async function (id) {
   if (!confirm('Xóa Agent tùy chỉnh này?')) return;
-  const res = await fetch(`/api/ecosystem/agents/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.ecosystem = data.ecosystem;
-    lastEcoFp = '';
-    renderEcosystemPanel();
-    showToast('🗑️ Đã xóa Agent.');
+  try {
+    const res = await fetch(`/api/ecosystem/agents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.ecosystem = data.ecosystem;
+      lastEcoFp = '';
+      renderEcosystemPanel();
+      showToast('🗑️ Đã xóa Agent.');
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể xóa Agent'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi xóa Agent: ${err?.message || 'Không thể xóa Agent'}`);
   }
 };
 
