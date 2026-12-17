@@ -22786,9 +22786,9 @@ async function ensureJoinModalCliInvite(forceNew = false, prefillInvite = '') {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ label: '1-Line Join', ttlMinutes: 20, multiUse: true, maxUses: 10 })
     });
-    const data = await res.json();
-    if (!res.ok || !data.ok || !data.invite?.token) {
-      shEl.textContent = `❌ ${data.error || 'Hãy đăng nhập TunLink để tạo mã mời.'}`;
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok || !data?.invite?.token) {
+      shEl.textContent = `❌ ${data?.error || `Hãy đăng nhập TunLink để tạo mã mời (HTTP ${res.status}).`}`;
       ps1El.textContent = shEl.textContent;
       return;
     }
@@ -22798,7 +22798,7 @@ async function ensureJoinModalCliInvite(forceNew = false, prefillInvite = '') {
     joinCliInviteCache = { token, hubUrl: hub, expStr };
     applyCommands(token, hub, expStr);
   } catch (err) {
-    shEl.textContent = `❌ Lỗi tạo mã mời: ${err.message}`;
+    shEl.textContent = `❌ Lỗi tạo mã mời: ${err?.message || 'Lỗi kết nối'}`;
     ps1El.textContent = shEl.textContent;
   }
 }
