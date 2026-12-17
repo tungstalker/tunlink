@@ -15076,20 +15076,24 @@ document.getElementById('btn-media-cleanup-policy')?.addEventListener('click', a
 
 document.getElementById('btn-media-cleanup-all')?.addEventListener('click', async () => {
   if (!confirm('Xóa TOÀN BỘ ảnh/video tạm trong kho chat để giải phóng bộ nhớ và bảo mật tuyệt đối?\n(Lịch sử chữ chat vẫn được giữ nguyên.)')) return;
-  const res = await slotApiFetch('/api/storage/media-cleanup', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode: 'all' })
-  });
-  const data = await res.json().catch(() => ({}));
-  if (res.ok && data?.ok) {
-    lastStorageFp = '';
-    focusedSlotSettings = null;
-    if (data.stats) renderMediaStorageSettings(data.stats);
-    showToast(`🗑️ Đã xóa toàn bộ ${data.removedAttachments || 0} ảnh/video tạm • Giải phóng ${formatBytes(data.freedBytes || 0)}`);
-    fetchMesh();
-  } else {
-    showToast(`❌ ${data?.error || 'Không xóa được ảnh/video tạm.'}`);
+  try {
+    const res = await slotApiFetch('/api/storage/media-cleanup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'all' })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      lastStorageFp = '';
+      focusedSlotSettings = null;
+      if (data.stats) renderMediaStorageSettings(data.stats);
+      showToast(`🗑️ Đã xóa toàn bộ ${data.removedAttachments || 0} ảnh/video tạm • Giải phóng ${formatBytes(data.freedBytes || 0)}`);
+      fetchMesh();
+    } else {
+      showToast(`❌ ${data?.error || `Không xóa được ảnh/video tạm (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi xóa ảnh/video tạm.'}`);
   }
 });
 
