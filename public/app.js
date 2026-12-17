@@ -17875,14 +17875,18 @@ document.getElementById('cb-dc-form')?.addEventListener('submit', async (e) => {
 });
 
 async function triggerBridgePairing(platform) {
-  const res = await fetch('/api/chat-bridge/pair', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ platform, durationSec: 90 })
-  });
-  const data = await res.json();
-  if (meshData && data.chatBridge) { meshData.chatBridge = data.chatBridge; lastChatBridgeFp = ''; renderChatBridgePanel(); }
-  showToast(res.ok ? `🔓 ${data.message}` : `❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/chat-bridge/pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform, durationSec: 90 })
+    });
+    const data = await safeReadJson(res);
+    if (meshData && data?.chatBridge) { meshData.chatBridge = data.chatBridge; lastChatBridgeFp = ''; renderChatBridgePanel(); }
+    showToast(res.ok && data ? `🔓 ${data.message}` : `❌ ${data?.error || 'Không thể bật ghép nối Bot'}`);
+  } catch (err) {
+    showToast(`❌ Lỗi ghép nối Bot: ${err?.message || 'Không thể bật ghép nối Bot'}`);
+  }
 }
 
 async function triggerBridgeTest(platform) {
