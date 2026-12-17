@@ -953,7 +953,11 @@ async function init() {
 
   try {
     const res = await fetch('/api/chat/session');
-    const sess = await res.json();
+    const sess = await res.json().catch(() => null);
+    if (!res.ok || !sess || typeof sess !== 'object') {
+      showToast(`Lỗi kết nối máy chủ (HTTP ${res.status}).`);
+      return;
+    }
     isLocalClient = Boolean(sess.isLocal);
     if (!sess.authenticated) {
       document.getElementById('login-sub').textContent = `Máy chủ: ${sess.nodeName} • Nhập mật khẩu trang quản trị hoặc mã PIN để kết nối.`;
@@ -1036,7 +1040,8 @@ async function fetchChatState() {
         return;
       }
       if (!res.ok) return;
-      const incoming = await res.json();
+      const incoming = await res.json().catch(() => null);
+      if (!incoming || typeof incoming !== 'object') return;
       if (optimisticPendingTurn && optimisticPendingTurn.convId === (activeConversationId || incoming?.activeConversationId)) {
         const alreadyInServer = (incoming.messages || []).some((m) => m.role === 'user' && m.text === optimisticPendingTurn.userMsg.text && Math.abs(new Date(m.createdAt).getTime() - optimisticPendingTurn.createdAt) < 15000);
         if (!alreadyInServer && Array.isArray(incoming.messages)) {
