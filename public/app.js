@@ -4394,14 +4394,23 @@ document.getElementById('note-input').addEventListener('keydown', (e) => {
 
 document.getElementById('chk-clipboard-sync').addEventListener('change', async (e) => {
   const enabled = e.target.checked;
-  const res = await fetch('/api/mesh/bridge/clipboard-sync', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ enabled })
-  });
-  if (res.ok) {
-    showToast(enabled ? '🔄 Đã bật tự động đồng bộ Clipboard 2 chiều!' : '⏸️ Đã tắt tự động đồng bộ Clipboard.');
-    fetchMesh();
+  try {
+    const res = await fetch('/api/mesh/bridge/clipboard-sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      showToast(enabled ? '🔄 Đã bật tự động đồng bộ Clipboard 2 chiều!' : '⏸️ Đã tắt tự động đồng bộ Clipboard.');
+      fetchMesh();
+    } else {
+      e.target.checked = !enabled;
+      showToast(`❌ Lỗi cấu hình Clipboard Sync: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    e.target.checked = !enabled;
+    showToast(`❌ Lỗi kết nối khi cấu hình Clipboard Sync: ${err?.message || 'Network error'}`, 'error');
   }
 });
 
