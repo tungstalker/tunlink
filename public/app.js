@@ -728,8 +728,8 @@ async function maybeAutoRedirectSecondaryMachine(sess) {
       try {
         const r = await fetch(`/api/slots/resolve?nodeId=${encodeURIComponent(localAgent.nodeId)}`);
         if (r.ok) {
-          const info = await r.json();
-          if (info.matched && info.slot && (info.slot > 1 || !info.isSelf)) {
+          const info = await safeReadJson(r);
+          if (info?.matched && info.slot && (info.slot > 1 || !info.isSelf)) {
             return applyAutoRedirectSlot(info.slot, info.nodeName || localAgent.nodeName || '');
           }
         }
