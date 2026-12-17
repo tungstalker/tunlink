@@ -6489,8 +6489,8 @@ window.selectWorkspaceProject = async function (hostNodeId, projectId) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ hostNodeId, projectId, title: 'Hội thoại mới' })
       });
-      const data = await res.json();
-      if (res.ok && data.conversation?.id) {
+      const data = await safeReadJson(res);
+      if (res.ok && data?.conversation?.id) {
         activeConversationId = data.conversation.id;
         saveActiveConversationForWorkspace(wsKey, activeConversationId);
       }
@@ -6528,8 +6528,8 @@ window.deleteWorkspaceProject = async function (targetNodeId, projectId, project
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targetNodeId, projectId })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không xóa được dự án'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không xóa được dự án'}`);
     const ap = getActiveWorkspaceProject();
     if (ap && ap.hostNodeId === targetNodeId && ap.projectId === projectId) {
       localStorage.removeItem('tunlink_chat_active_project_v1');
@@ -6602,9 +6602,9 @@ async function loadProjectBrowserDir(dirPath = '', { refresh = false } = {}) {
     if (dirPath) qs.set('path', dirPath);
     if (refresh) qs.set('refresh', '1');
     const res = await fetch(`/api/chat/fs/list?${qs.toString()}`);
-    const data = await res.json();
-    if (!res.ok) {
-      if (entriesEl) entriesEl.innerHTML = `<div class="dock-empty">❌ ${esc(data.error || 'Không mở được thư mục')}</div>`;
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      if (entriesEl) entriesEl.innerHTML = `<div class="dock-empty">❌ ${esc(data?.error || 'Không mở được thư mục')}</div>`;
       return;
     }
 
