@@ -6237,8 +6237,8 @@ window.copyConversationMarkdown = async function (convId) {
   closeConvActionMenu();
   try {
     const res = await fetch(`/api/chat/conversations/export?conversationId=${encodeURIComponent(convId)}`);
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không sao chép được'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không sao chép được'}`);
     const ok = await window.tunlinkCopyText(data.markdown || '');
     if (!ok) return showToast('❌ Trình duyệt chặn copy tự động, hãy dùng Xuất Markdown.');
     showToast(`📋 Đã sao chép toàn bộ hội thoại (${data.messageCount || 0} tin nhắn)!`);
@@ -6251,8 +6251,8 @@ window.downloadConversationMarkdown = async function (convId) {
   closeConvActionMenu();
   try {
     const res = await fetch(`/api/chat/conversations/export?conversationId=${encodeURIComponent(convId)}`);
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không xuất được file'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không xuất được file'}`);
     const blob = new Blob([data.markdown || ''], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -6314,8 +6314,8 @@ window.confirmMoveConversation = async function (hostNodeId, projectId, projectN
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ conversationId: convId, hostNodeId, projectId, projectName, nodeName })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không di chuyển được'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không di chuyển được'}`);
     const wsKey = hostNodeId && projectId ? `${hostNodeId}:${projectId}` : '';
     expandedWorkspaceKeys.add(wsKey);
     if (activeConversationId === convId) {
