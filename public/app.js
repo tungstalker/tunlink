@@ -24596,15 +24596,21 @@ window.submitFeedbackComment = async function (ev, postId) {
   const inp = ev.target.querySelector('input');
   const body = String(inp?.value || '').trim();
   if (!body) return false;
-  const res = await slotApiFetch('/api/feedback/comment', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ postId, authorType: 'user', authorName: meshData?.selfNodeName || 'Người dùng', body })
-  });
-  const out = await res.json().catch(() => ({}));
-  if (res.ok && out.ok) {
-    inp.value = '';
-    fetchFeedbackForum();
+  try {
+    const res = await slotApiFetch('/api/feedback/comment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ postId, authorType: 'user', authorName: meshData?.selfNodeName || 'Người dùng', body })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok) {
+      inp.value = '';
+      fetchFeedbackForum();
+    } else {
+      showToast(`❌ ${out?.error || `Gửi bình luận thất bại (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Gửi bình luận thất bại'}`);
   }
   return false;
 };
