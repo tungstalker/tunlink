@@ -17216,8 +17216,8 @@ document.getElementById('cloud-backup-now-form')?.addEventListener('submit', asy
         passphrase: document.getElementById('cloud-bak-pass')?.value || ''
       })
     });
-    const data = await res.json();
-    if (res.ok) {
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
       if (meshData) meshData.cloudHub = data.cloudHub;
       lastCloudHubFp = '';
       renderCloudHub();
@@ -17225,8 +17225,10 @@ document.getElementById('cloud-backup-now-form')?.addEventListener('submit', asy
       const okClouds = (data.backup?.cloudCopies || []).filter((c) => c.ok).length;
       showToast(`🛡️ Đã sao lưu thiết bị & đẩy lên ${okClouds} ổ Cloud thành công!`);
     } else {
-      showToast(`❌ ${data.error}`);
+      showToast(`❌ ${data?.error || 'Không thể tạo bản sao lưu thiết bị'}`);
     }
+  } catch (err) {
+    showToast(`❌ Lỗi sao lưu thiết bị: ${err?.message || 'Không thể tạo bản sao lưu thiết bị'}`);
   } finally {
     if (btn) btn.disabled = false;
   }
