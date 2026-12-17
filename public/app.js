@@ -23124,7 +23124,9 @@ async function loadWorkflowOverview(force = false) {
   try {
     const res = await fetch('/api/workflows/overview');
     if (!res.ok) return;
-    wfOverviewData = await res.json();
+    const data = await safeReadJson(res);
+    if (!data) return;
+    wfOverviewData = data;
     renderWorkflowTab();
     refreshWorkflowReadinessPill();
   } catch {}
