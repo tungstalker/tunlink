@@ -18402,10 +18402,17 @@ window.approveSkillSuggestion = async function (id) {
 };
 
 window.rejectSkillSuggestion = async function (id) {
-  const res = await fetch(`/api/skills/suggestions/${encodeURIComponent(id)}/reject`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  if (res.ok) {
-    showToast('🗑️ Đã bỏ qua đề xuất.');
-    refreshMemoryRagUi(true);
+  try {
+    const res = await fetch(`/api/skills/suggestions/${encodeURIComponent(id)}/reject`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      showToast('🗑️ Đã bỏ qua đề xuất.');
+      refreshMemoryRagUi(true);
+    } else {
+      showToast(`❌ ${out?.error || `Không thể bỏ qua đề xuất (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi bỏ qua đề xuất'}`);
   }
 };
 
