@@ -14804,11 +14804,18 @@ document.getElementById('worklog-filter-status')?.addEventListener('change', () 
 
 document.getElementById('btn-worklog-clear')?.addEventListener('click', async () => {
   if (!confirm('Xóa toàn bộ Log công việc AI để giải phóng bộ nhớ?')) return;
-  const res = await fetch('/api/worklog/clear', { method: 'POST' });
-  if (res.ok) {
-    lastWorklogFp = '';
-    showToast('🧹 Đã xóa sạch Log công việc AI!');
-    fetchMesh();
+  try {
+    const res = await fetch('/api/worklog/clear', { method: 'POST' });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      lastWorklogFp = '';
+      showToast('🧹 Đã xóa sạch Log công việc AI!');
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi xóa Log công việc: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi xóa Log công việc: ${err?.message || 'Network error'}`, 'error');
   }
 });
 
