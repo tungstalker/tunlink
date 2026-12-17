@@ -12709,11 +12709,16 @@ document.getElementById('btn-matrix-clear')?.addEventListener('click', async () 
 });
 
 document.getElementById('btn-side-matrix-clear')?.addEventListener('click', async () => {
-  const res = await fetch('/api/matrix/clear', { method: 'POST' });
-  if (res.ok) {
-    const data = await res.json();
+  try {
+    const res = await fetch('/api/matrix/clear', { method: 'POST' });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      return showToast(`❌ ${data?.error || 'Không thể xoá luồng ma trận hệ thống'}`);
+    }
     renderAiMatrix(data.liveMatrix);
     showToast('🧹 Đã xoá luồng cũ trên ma trận hệ thống.');
+  } catch (err) {
+    showToast(`❌ Lỗi xoá luồng ma trận: ${err?.message || 'Không thể xoá luồng ma trận hệ thống'}`);
   }
 });
 
