@@ -12164,9 +12164,18 @@ document.getElementById('aipool-rotation-form')?.addEventListener('submit', asyn
 });
 
 document.getElementById('btn-ap-reset-cooldown')?.addEventListener('click', async () => {
-  await fetch('/api/ai-pool/reset-cooldown', { method: 'POST' });
-  showToast('♻️ Đã mở khóa cooldown tất cả API & tài khoản CLI!');
-  fetchMesh();
+  try {
+    const res = await fetch('/api/ai-pool/reset-cooldown', { method: 'POST' });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      showToast('♻️ Đã mở khóa cooldown tất cả API & tài khoản CLI!');
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi mở khóa cooldown: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi mở khóa cooldown: ${err?.message || 'Network error'}`, 'error');
+  }
 });
 
 document.getElementById('aipool-account-form')?.addEventListener('submit', async (e) => {
