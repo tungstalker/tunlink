@@ -7026,17 +7026,21 @@ window.switchNodeModel = async function (nodeId, explicitModel = '', opts = {}) 
 };
 
 window.unloadNodeModel = async function (nodeId) {
-  const res = await fetch('/api/ai-control/unload-model', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId: nodeId })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(`🧹 Đã xả VRAM (${(data.unloaded || []).join(', ') || 'trống'})!`);
-  lastAiFleetFp = '';
-  lastHomeGridFp = '';
-  fetchMesh();
+  try {
+    const res = await fetch('/api/ai-control/unload-model', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không xả được VRAM'}`);
+    showToast(`🧹 Đã xả VRAM (${(data.unloaded || []).join(', ') || 'trống'})!`);
+    lastAiFleetFp = '';
+    lastHomeGridFp = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không xả được VRAM'}`);
+  }
 };
 
 window.emergencyStopAndCleanNode = async function (nodeId, nodeName = '') {
@@ -7078,16 +7082,20 @@ window.submitPullNodeModel = async function (nodeId, nodeName, presetModel = '')
   const inp = document.getElementById(`pull-input-${nodeId}`);
   const model = String(presetModel || inp?.value || '').trim();
   if (!model) return showToast('Vui lòng nhập tên model cần tải (vd: qwen3:8b).');
-  const res = await fetch('/api/ai-control/pull-model', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId: nodeId, model })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  if (inp) inp.value = '';
-  document.getElementById(`pull-box-${nodeId}`)?.classList.add('hidden');
-  showToast(`⬇️ Đang tải model "${model}" về ${nodeName} ở chế độ nền...`);
+  try {
+    const res = await fetch('/api/ai-control/pull-model', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, model })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không tải được model'}`);
+    if (inp) inp.value = '';
+    document.getElementById(`pull-box-${nodeId}`)?.classList.add('hidden');
+    showToast(`⬇️ Đang tải model "${model}" về ${nodeName} ở chế độ nền...`);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không tải được model'}`);
+  }
 };
 
 window.pullNodeModel = async function (nodeId, nodeName) {
