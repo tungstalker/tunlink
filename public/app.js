@@ -3098,20 +3098,27 @@ document.getElementById('chk-autoupdate-main')?.addEventListener('change', (e) =
 
 document.getElementById('sel-update-source')?.addEventListener('change', async (e) => {
   const updateSourcePreference = String(e.target.value || 'auto').trim();
-  const res = await slotApiFetch('/api/config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ updateSourcePreference })
-  });
-  if (res.ok) {
-    const labelMap = {
-      auto: 'Tự động (ưu tiên Host trước, rồi GitHub)',
-      host: 'Ưu tiên máy Host',
-      github: 'Trực tiếp từ GitHub'
-    };
-    showToast(`🌐 Nguồn cập nhật đã chuyển sang: ${labelMap[updateSourcePreference] || updateSourcePreference}.`);
-    focusedSlotSettings = null;
-    fetchMesh();
+  try {
+    const res = await slotApiFetch('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ updateSourcePreference })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      const labelMap = {
+        auto: 'Tự động (ưu tiên Host trước, rồi GitHub)',
+        host: 'Ưu tiên máy Host',
+        github: 'Trực tiếp từ GitHub'
+      };
+      showToast(`🌐 Nguồn cập nhật đã chuyển sang: ${labelMap[updateSourcePreference] || updateSourcePreference}.`);
+      focusedSlotSettings = null;
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi đổi nguồn cập nhật: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi đổi nguồn cập nhật: ${err?.message || 'Network error'}`, 'error');
   }
 });
 
