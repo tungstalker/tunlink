@@ -23324,13 +23324,13 @@ window.cancelWorkflowJob = async function (jobId) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'cancel', jobId })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không dừng được Workflow.'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không dừng được Workflow.'}`);
     showToast('⏹️ Đã dừng Workflow.');
     await loadWorkflowOverview(true);
     fetchMesh();
   } catch (err) {
-    showToast(`❌ ${err.message}`);
+    showToast(`❌ ${err?.message || 'Không dừng được Workflow.'}`);
   }
 };
 
