@@ -18147,14 +18147,22 @@ window.approveEvolveReview = async function (issueId) {
 };
 
 window.discardEvolveReview = async function (issueId) {
-  const res = await fetch(`/api/evolve/review/${encodeURIComponent(issueId)}/discard`, { method: 'POST' });
-  const data = await res.json();
-  if (meshData && data.selfEvolve) {
-    meshData.selfEvolve = data.selfEvolve;
-    lastSelfEvolveFp = '';
-    renderSelfEvolve();
+  try {
+    const res = await fetch(`/api/evolve/review/${encodeURIComponent(issueId)}/discard`, { method: 'POST' });
+    const data = await safeReadJson(res);
+    if (meshData && data?.selfEvolve) {
+      meshData.selfEvolve = data.selfEvolve;
+      lastSelfEvolveFp = '';
+      renderSelfEvolve();
+    }
+    if (res.ok && data) {
+      showToast('🗑️ Đã hủy Worktree chờ duyệt.');
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể hủy Worktree chờ duyệt'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi hủy Worktree: ${err?.message || 'Không thể hủy Worktree chờ duyệt'}`);
   }
-  showToast('🗑️ Đã hủy Worktree chờ duyệt.');
 };
 
 window.collectEvolveBacklog = async function () {
