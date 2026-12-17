@@ -3598,17 +3598,24 @@ document.getElementById('project-form').addEventListener('submit', async (e) => 
   e.preventDefault();
   const name = document.getElementById('proj-name').value.trim();
   const p = document.getElementById('proj-path').value.trim();
-  const res = await slotApiFetch('/api/projects', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, path: p })
-  });
-  if (res.ok) {
-    document.getElementById('proj-name').value = '';
-    document.getElementById('proj-path').value = '';
-    showToast(`Đã thêm dự án "${name}"!`);
-    focusedSlotSettings = null;
-    fetchMesh();
+  try {
+    const res = await slotApiFetch('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, path: p })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      document.getElementById('proj-name').value = '';
+      document.getElementById('proj-path').value = '';
+      showToast(`Đã thêm dự án "${name}"!`);
+      focusedSlotSettings = null;
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi thêm dự án: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi thêm dự án: ${err?.message || 'Network error'}`, 'error');
   }
 });
 
