@@ -5706,14 +5706,18 @@ document.getElementById('wol-manual-form').addEventListener('submit', async (e) 
   e.preventDefault();
   const macAddress = document.getElementById('wol-mac-input').value.trim();
   const relayNodeId = document.getElementById('wol-relay-node').value;
-  const res = await fetch('/api/mesh/wol', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ macAddress, relayNodeId })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(`⚡ Đã gửi gói Magic Packet tới ${data.mac}${data.relayedBy ? ` qua ${data.relayedBy}` : ''}!`);
+  try {
+    const res = await fetch('/api/mesh/wol', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ macAddress, relayNodeId })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không gửi được gói Wake-on-LAN'}`);
+    showToast(`⚡ Đã gửi gói Magic Packet tới ${data.mac}${data.relayedBy ? ` qua ${data.relayedBy}` : ''}!`);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không gửi được gói Wake-on-LAN'}`);
+  }
 });
 
 // ==========================================
