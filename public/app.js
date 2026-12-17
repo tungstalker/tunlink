@@ -11525,8 +11525,8 @@ document.getElementById('ap-worker-matrix')?.addEventListener('click', async (e)
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ nodeId })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi đổi Gmail cho máy Worker'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Lỗi đổi Gmail cho máy Worker'}`);
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
       if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
@@ -11537,7 +11537,7 @@ document.getElementById('ap-worker-matrix')?.addEventListener('click', async (e)
     showToast(newEmail ? `🔄 ${nodeName} đã chuyển sang Email: ${newEmail}` : `🔄 Đã xoay vòng Email cho máy ${nodeName}!`);
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi đổi Email: ${err.message}`);
+    showToast(`❌ Lỗi đổi Email: ${err?.message || 'Lỗi đổi Gmail cho máy Worker'}`);
   }
 });
 
