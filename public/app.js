@@ -4572,21 +4572,25 @@ window.pullClipboardFromTarget = async function (overrideNodeId = null) {
 window.killRemoteProcess = async function (pid, name) {
   const targetNodeId = document.getElementById('ctrl-target-node').value;
   if (!confirm(`Dừng tiến trình "${name}" (PID ${pid})?`)) return;
-  const res = await meshOrLocalFetch(targetNodeId, {
-    localPath: '/api/control/exec',
-    meshPath: '/api/mesh/control',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    localBody: JSON.stringify({ action: 'kill_process', pid }),
-    meshBody: JSON.stringify({ targetNodeId, action: 'kill_process', pid })
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    if (handleControlPermissionError(res, data, targetNodeId, '', () => window.killRemoteProcess(pid, name))) return;
-    return showToast(`❌ ${data.error}`);
+  try {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/control/exec',
+      meshPath: '/api/mesh/control',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify({ action: 'kill_process', pid }),
+      meshBody: JSON.stringify({ targetNodeId, action: 'kill_process', pid })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      if (handleControlPermissionError(res, data || {}, targetNodeId, '', () => window.killRemoteProcess(pid, name))) return;
+      return showToast(`❌ ${data?.error || 'Không dừng được tiến trình'}`);
+    }
+    showToast(`✅ Đã dừng ${name} (PID ${pid}).`);
+    document.getElementById('btn-load-procs').click();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không dừng được tiến trình'}`);
   }
-  showToast(`✅ Đã dừng ${name} (PID ${pid}).`);
-  document.getElementById('btn-load-procs').click();
 };
 
 // Remote Desktop Viewer State
