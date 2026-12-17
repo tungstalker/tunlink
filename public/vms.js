@@ -575,8 +575,9 @@
     try {
       const res = await fetch('/api/mesh/vms/overview');
       if (!res.ok) return;
-      const data = await res.json();
-      if (data && data.ok) {
+      // Proxy/gateway có thể trả HTML 502/504 -> res.json() ném SyntaxError.
+      const data = await res.json().catch(() => null);
+      if (data && typeof data === 'object' && data.ok) {
         vmOverview = data;
         renderAll();
       }
