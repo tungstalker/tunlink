@@ -22588,8 +22588,8 @@ async function triggerQuickJoinCurrentSwarm() {
           body: JSON.stringify({ ttlMinutes: 5, multiUse: false, label: '1-Click Full Agent' })
         });
         if (invRes.ok) {
-          const invData = await invRes.json();
-          tok = invData.invite?.token || invData.token || '';
+          const invData = await safeReadJson(invRes);
+          tok = invData?.invite?.token || invData?.token || '';
         }
       } catch {}
       if (!tok) {
@@ -22630,9 +22630,9 @@ async function triggerQuickJoinCurrentSwarm() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ browserNodeId: existingId })
       });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        showToast(`❌ ${data.error || 'Không thể gia nhập Swarm.'}`);
+      const data = await safeReadJson(res);
+      if (!res.ok || !data?.ok) {
+        showToast(`❌ ${data?.error || `Không thể gia nhập Swarm (HTTP ${res.status}).`}`);
         return;
       }
       try { localStorage.setItem('tunlink_browser_node_id', data.nodeId); } catch {}
@@ -22642,7 +22642,7 @@ async function triggerQuickJoinCurrentSwarm() {
       lastHomeGridFp = '';
       await fetchMesh();
     } catch (err) {
-      showToast(`❌ Lỗi kết nối: ${err.message}`);
+      showToast(`❌ Lỗi kết nối: ${err?.message || 'Không thể kết nối Swarm'}`);
     } finally {
       if (headerBtn) headerBtn.disabled = false;
       if (bannerBtn) bannerBtn.disabled = false;
