@@ -15057,20 +15057,24 @@ document.getElementById('media-storage-form')?.addEventListener('submit', async 
 document.getElementById('btn-media-cleanup-policy')?.addEventListener('click', async () => {
   const retentionHours = Number(document.getElementById('sel-media-retention-hours')?.value || 24);
   const maxStorageMb = Number(document.getElementById('sel-media-max-mb')?.value || 512);
-  const res = await slotApiFetch('/api/storage/media-cleanup', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode: 'policy', retentionHours, maxStorageMb })
-  });
-  const data = await res.json().catch(() => ({}));
-  if (res.ok && data?.ok) {
-    lastStorageFp = '';
-    focusedSlotSettings = null;
-    if (data.stats) renderMediaStorageSettings(data.stats);
-    showToast(`🧹 Đã dọn ${data.removedAttachments || 0} ảnh/video cũ • Giải phóng ${formatBytes(data.freedBytes || 0)}`);
-    fetchMesh();
-  } else {
-    showToast(`❌ ${data?.error || 'Không dọn được ảnh/video tạm.'}`);
+  try {
+    const res = await slotApiFetch('/api/storage/media-cleanup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'policy', retentionHours, maxStorageMb })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      lastStorageFp = '';
+      focusedSlotSettings = null;
+      if (data.stats) renderMediaStorageSettings(data.stats);
+      showToast(`🧹 Đã dọn ${data.removedAttachments || 0} ảnh/video cũ • Giải phóng ${formatBytes(data.freedBytes || 0)}`);
+      fetchMesh();
+    } else {
+      showToast(`❌ ${data?.error || `Không dọn được ảnh/video tạm (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi dọn ảnh/video tạm.'}`);
   }
 });
 
