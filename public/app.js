@@ -15706,17 +15706,21 @@ window.deleteCloudFileEntry = async function (driveId, relPath, fileId) {
   const payload = nasActiveSpaceId
     ? { area: nasActiveSpaceArea, path: relPath }
     : { driveId, path: relPath, fileId };
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-  const data = await res.json();
-  if (res.ok) {
-    showToast(`🗑️ Đã xóa ${relPath}`);
-    browseCloudCurrent(driveId, cloudCurrentPath);
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      showToast(`🗑️ Đã xóa ${relPath}`);
+      browseCloudCurrent(driveId, cloudCurrentPath);
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể xóa tệp trên Cloud/NAS'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi xóa tệp: ${err?.message || 'Không thể xóa tệp trên Cloud/NAS'}`);
   }
 };
 
