@@ -18136,14 +18136,18 @@ window.runSelfEvolveFix = async function (issueId, autoPublish, mode = null) {
 
 window.approveEvolveReview = async function (issueId) {
   showToast('🚀 Đang Merge Worktree vào main...');
-  const res = await fetch(`/api/evolve/review/${encodeURIComponent(issueId)}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  const data = await res.json();
-  if (meshData && data.selfEvolve) {
-    meshData.selfEvolve = data.selfEvolve;
-    lastSelfEvolveFp = '';
-    renderSelfEvolve();
+  try {
+    const res = await fetch(`/api/evolve/review/${encodeURIComponent(issueId)}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const data = await safeReadJson(res);
+    if (meshData && data?.selfEvolve) {
+      meshData.selfEvolve = data.selfEvolve;
+      lastSelfEvolveFp = '';
+      renderSelfEvolve();
+    }
+    showToast(res.ok && data ? '✅ Đã Merge bản vá thành công!' : `❌ ${data?.error || 'Lỗi Merge'}`);
+  } catch (err) {
+    showToast(`❌ Lỗi Merge: ${err?.message || 'Lỗi Merge'}`);
   }
-  showToast(res.ok ? '✅ Đã Merge bản vá thành công!' : `❌ ${data.error || 'Lỗi Merge'}`);
 };
 
 window.discardEvolveReview = async function (issueId) {
