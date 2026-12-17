@@ -18410,10 +18410,17 @@ window.rejectSkillSuggestion = async function (id) {
 };
 
 window.deleteMemoryItem = async function (id) {
-  const res = await fetch(`/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  if (res.ok) {
-    showToast('🗑️ Đã xóa ký ức.');
-    refreshMemoryRagUi(true);
+  try {
+    const res = await fetch(`/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      showToast('🗑️ Đã xóa ký ức.');
+      refreshMemoryRagUi(true);
+    } else {
+      showToast(`❌ ${out?.error || `Không thể xóa ký ức (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi xóa ký ức'}`);
   }
 };
 
