@@ -9024,16 +9024,20 @@ window.assignMachineSlot = async function (nodeId, currentSlot) {
   if (!Number.isInteger(slot) || slot < 1 || slot > 99) {
     return showToast('❌ Vui lòng nhập số nguyên từ 1 đến 99.');
   }
-  const res = await fetch('/api/slots/assign', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ nodeId, slot })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(`✅ Đã gán máy vào đường dẫn /${slot}!`);
-  lastSecurityFp = '';
-  fetchMesh();
+  try {
+    const res = await fetch('/api/slots/assign', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId, slot })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không gán được số đường dẫn'}`);
+    showToast(`✅ Đã gán máy vào đường dẫn /${slot}!`);
+    lastSecurityFp = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không gán được số đường dẫn'}`);
+  }
 };
 
 // Mobile Bottom Nav Switching
