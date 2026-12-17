@@ -2856,9 +2856,9 @@ document.getElementById('btn-quick-tunnel').addEventListener('click', async () =
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'start' })
     });
-    const data = await res.json();
-    if (!data.ok) {
-      showToast(`❌ ${data.error || data.remote?.lastError || 'Không mở được Quick Tunnel'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || !data.ok) {
+      showToast(`❌ ${data?.error || data?.remote?.lastError || 'Không mở được Quick Tunnel'}`);
     } else if (data.remote?.lastError) {
       showToast(`⚠️ ${data.remote.activePublicUrl} — ${data.remote.lastError}`);
     } else {
@@ -2866,6 +2866,8 @@ document.getElementById('btn-quick-tunnel').addEventListener('click', async () =
     }
     focusedSlotSettings = null;
     fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không mở được Quick Tunnel'}`);
   } finally {
     btn.disabled = false;
     btn.textContent = '🚀 Quick Tunnel miễn phí';
