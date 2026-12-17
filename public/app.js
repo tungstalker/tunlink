@@ -11827,19 +11827,23 @@ window.testWebAiChannel = async (id) => {
 };
 
 window.openWebAiChannel = async (id) => {
-  const res = await fetch(`/api/ai-pool/web-channels/${encodeURIComponent(id)}/open`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({})
-  });
-  const data = await res.json().catch(() => ({}));
-  if (data.ok) {
-    showToast(`🌐 Đã mở ${data.channelName || 'Web AI'}!`);
-    if (data.url) window.open(data.url, '_blank', 'noopener,noreferrer');
-  } else {
-    showToast(`❌ ${data.error || 'Không mở được kênh Web AI'}`);
+  try {
+    const res = await fetch(`/api/ai-pool/web-channels/${encodeURIComponent(id)}/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      showToast(`🌐 Đã mở ${data.channelName || 'Web AI'}!`);
+      if (data.url) window.open(data.url, '_blank', 'noopener,noreferrer');
+    } else {
+      showToast(`❌ ${data?.error || `Không mở được kênh Web AI (HTTP ${res.status})`}`, 'error');
+    }
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi mở Web AI: ${err?.message || 'Network error'}`, 'error');
   }
-  fetchMesh();
 };
 
 // =========================================================
