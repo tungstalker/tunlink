@@ -2875,15 +2875,20 @@ document.getElementById('btn-quick-tunnel').addEventListener('click', async () =
 });
 
 document.getElementById('btn-stop-tunnel').addEventListener('click', async () => {
-  const res = await slotApiFetch('/api/remote/quick-tunnel', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'stop' })
-  });
-  if (!res.ok) return;
-  showToast('⏹️ Đã dừng Cloudflare Tunnel.');
-  focusedSlotSettings = null;
-  fetchMesh();
+  try {
+    const res = await slotApiFetch('/api/remote/quick-tunnel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'stop' })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok) return showToast(`❌ ${data?.error || 'Không dừng được Cloudflare Tunnel'}`);
+    showToast('⏹️ Đã dừng Cloudflare Tunnel.');
+    focusedSlotSettings = null;
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không dừng được Cloudflare Tunnel'}`);
+  }
 });
 
 document.getElementById('btn-copy-remote').addEventListener('click', async () => {
