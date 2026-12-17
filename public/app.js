@@ -7494,11 +7494,13 @@ document.getElementById('swarm-form')?.addEventListener('submit', async (e) => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, mode, leadAi, hostNodeId: proj.hostNodeId || '', projectId: proj.projectId || '', swarmId, sender: 'Bạn (PC)' })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không thể gửi lệnh tới AI Điều phối trưởng'}`);
     document.getElementById('swarm-instruction').value = '';
     showToast('🚀 Đã giao cho AI Điều phối trưởng! Theo dõi tiến độ trực tiếp bên dưới hoặc trên điện thoại.');
     fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi giao việc Swarm: ${err?.message || 'Không thể gửi lệnh tới AI Điều phối trưởng'}`);
   } finally {
     btn.disabled = false;
   }
