@@ -15037,20 +15037,24 @@ document.getElementById('media-storage-form')?.addEventListener('submit', async 
     blockMediaToCloudApi: Boolean(document.getElementById('chk-media-block-cloud')?.checked),
     runNow: true
   };
-  const res = await slotApiFetch('/api/storage/media-config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-  const data = await res.json().catch(() => ({}));
-  if (res.ok && data?.ok) {
-    lastStorageFp = '';
-    focusedSlotSettings = null;
-    if (data.mediaStorage) renderMediaStorageSettings(data.mediaStorage);
-    showToast('✅ Đã lưu cấu hình lưu trữ tạm ảnh/video & bảo mật dữ liệu nội bộ!');
-    fetchMesh();
-  } else {
-    showToast(`❌ ${data?.error || 'Không lưu được cấu hình media.'}`);
+  try {
+    const res = await slotApiFetch('/api/storage/media-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      lastStorageFp = '';
+      focusedSlotSettings = null;
+      if (data.mediaStorage) renderMediaStorageSettings(data.mediaStorage);
+      showToast('✅ Đã lưu cấu hình lưu trữ tạm ảnh/video & bảo mật dữ liệu nội bộ!');
+      fetchMesh();
+    } else {
+      showToast(`❌ ${data?.error || `Không lưu được cấu hình media (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi lưu cấu hình media.'}`);
   }
 });
 
