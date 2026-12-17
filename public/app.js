@@ -17247,20 +17247,24 @@ document.getElementById('cloud-backup-policy-form')?.addEventListener('submit', 
   const pass = document.getElementById('cloud-pol-pass')?.value || '';
   if (pass.trim()) payload.passphrase = pass.trim();
 
-  const res = await fetch('/api/cloud/backup/policy', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
-    document.getElementById('cloud-pol-pass').value = '';
-    showToast('✅ Đã lưu chính sách tự động sao lưu thiết bị!');
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/cloud/backup/policy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      document.getElementById('cloud-pol-pass').value = '';
+      showToast('✅ Đã lưu chính sách tự động sao lưu thiết bị!');
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể lưu chính sách sao lưu'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi lưu chính sách sao lưu: ${err?.message || 'Không thể lưu chính sách sao lưu'}`);
   }
 });
 
