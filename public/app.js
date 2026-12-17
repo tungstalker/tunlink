@@ -17691,19 +17691,23 @@ window.configureEcoBuiltin = async function (id, curUrl, curModel) {
   const model = prompt(`Model mặc định cho ${id.toUpperCase()} (để trống = tự nhận):`, curModel || '');
   if (model === null) return;
   const apiKey = prompt(`API Key / Gateway Token cho ${id.toUpperCase()} (để trống nếu không cần hoặc giữ cũ):`, '') || '';
-  const res = await fetch('/api/ecosystem/builtin', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, endpointUrl, model, apiKey })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.ecosystem = data.ecosystem;
-    lastEcoFp = '';
-    renderEcosystemPanel();
-    showToast(`✅ Đã lưu cấu hình kết nối ${id.toUpperCase()}!`);
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/ecosystem/builtin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, endpointUrl, model, apiKey })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.ecosystem = data.ecosystem;
+      lastEcoFp = '';
+      renderEcosystemPanel();
+      showToast(`✅ Đã lưu cấu hình kết nối ${id.toUpperCase()}!`);
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể lưu cấu hình kết nối'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi lưu cấu hình: ${err?.message || 'Không thể lưu cấu hình kết nối'}`);
   }
 };
 
