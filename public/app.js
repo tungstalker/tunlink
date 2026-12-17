@@ -22202,7 +22202,7 @@ async function fetchSwarmMembershipsFallback() {
   try {
     const res = await fetch('/api/swarm/memberships');
     if (!res.ok) return;
-    const data = await res.json();
+    const data = await safeReadJson(res);
     if (Array.isArray(data?.swarms)) {
       swarmMembershipsFallback = data;
       renderMultiSwarmUI();
