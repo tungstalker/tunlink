@@ -17783,13 +17783,17 @@ document.getElementById('eco-dispatch-form')?.addEventListener('submit', async (
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ agentId, prompt: promptText })
     });
-    const data = await res.json();
-    if (res.ok) {
-      outBox.innerHTML = `<div class="file-item"><div style="white-space:pre-wrap;width:100%;"><strong>✅ ${escapeHtml(data.agentName || agentId)} (${escapeHtml(data.model || '')}):</strong>\n${escapeHtml(data.reply || '')}</div></div>`;
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (outBox) outBox.innerHTML = `<div class="file-item"><div style="white-space:pre-wrap;width:100%;"><strong>✅ ${escapeHtml(data.agentName || agentId)} (${escapeHtml(data.model || '')}):</strong>\n${escapeHtml(data.reply || '')}</div></div>`;
       document.getElementById('eco-dispatch-prompt').value = '';
-      showToast(`✅ ${data.agentName} đã phản hồi!`);
-    } else {
-      outBox.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data.error || 'Agent lỗi')}</p>`;
+      showToast(`✅ ${data.agentName || agentId} đã phản hồi!`);
+    } else if (outBox) {
+      outBox.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data?.error || 'Agent lỗi')}</p>`;
+    }
+  } catch (err) {
+    if (outBox) {
+      outBox.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ Lỗi gửi lệnh: ${escapeHtml(err?.message || 'Agent lỗi')}</p>`;
     }
   } finally {
     if (btn) btn.disabled = false;
