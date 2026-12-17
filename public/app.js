@@ -12143,23 +12143,30 @@ function bindCardDragReorder(container, kind) {
 
 document.getElementById('aipool-rotation-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const res = await fetch('/api/ai-pool/rotation', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      strategy: document.getElementById('ap-rot-strategy').value,
-      cliOrder: currentCliOrderList,
-      cooldownMinutes: Number(document.getElementById('ap-rot-cooldown').value) || 30,
-      safeAntiBan: document.getElementById('ap-rot-safe-antiban').checked,
-      fallbackToExternalApi: document.getElementById('ap-rot-fallback-api').checked,
-      autoEscalateLocalToApi: document.getElementById('ap-rot-auto-escalate')?.checked !== false,
-      preferExternalApiOverLocal: Boolean(document.getElementById('ap-rot-prefer-api')?.checked),
-      rotateWithWebAi: document.getElementById('ap-rot-web-ai')?.checked !== false
-    })
-  });
-  if (res.ok) {
-    showToast('✅ Đã lưu cấu hình xoay vòng CLI & Tài khoản!');
-    fetchMesh();
+  try {
+    const res = await fetch('/api/ai-pool/rotation', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        strategy: document.getElementById('ap-rot-strategy').value,
+        cliOrder: currentCliOrderList,
+        cooldownMinutes: Number(document.getElementById('ap-rot-cooldown').value) || 30,
+        safeAntiBan: document.getElementById('ap-rot-safe-antiban').checked,
+        fallbackToExternalApi: document.getElementById('ap-rot-fallback-api').checked,
+        autoEscalateLocalToApi: document.getElementById('ap-rot-auto-escalate')?.checked !== false,
+        preferExternalApiOverLocal: Boolean(document.getElementById('ap-rot-prefer-api')?.checked),
+        rotateWithWebAi: document.getElementById('ap-rot-web-ai')?.checked !== false
+      })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      showToast('✅ Đã lưu cấu hình xoay vòng CLI & Tài khoản!');
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi lưu cấu hình xoay vòng: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi lưu xoay vòng: ${err?.message || 'Network error'}`, 'error');
   }
 });
 
