@@ -16803,19 +16803,23 @@ document.getElementById('nas-add-space-form')?.addEventListener('submit', async 
 window.cycleNasSpaceScope = async function (spaceId, currentScope) {
   const order = ['private', 'private+shared-ro', 'private+shared-rw'];
   const nextScope = order[(order.indexOf(currentScope) + 1) % order.length];
-  const res = await fetch('/api/cloud/nas/spaces', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: spaceId, scope: nextScope })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
-    showToast(`🔀 Đã chuyển quyền kho sang: ${nextScope}`);
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/cloud/nas/spaces', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: spaceId, scope: nextScope })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      showToast(`🔀 Đã chuyển quyền kho sang: ${nextScope}`);
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể đổi quyền kho NAS'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi đổi quyền kho NAS: ${err?.message || 'Không thể đổi quyền kho NAS'}`);
   }
 };
 
