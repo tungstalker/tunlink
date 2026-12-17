@@ -22948,20 +22948,20 @@ function initMultiSwarmListeners() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ targetUrl, targetPassword })
       });
-      const data = await res.json();
+      const data = await safeReadJson(res);
       if (!res.ok) {
         if (errEl) {
-          errEl.textContent = data.error || 'Không ghép đôi được tới địa chỉ đó.';
+          errEl.textContent = data?.error || `Không ghép đôi được tới địa chỉ đó (HTTP ${res.status}).`;
           errEl.classList.remove('hidden');
         }
         return;
       }
       closeJoinSwarmModal();
-      showToast(data.paired ? '🎉 Đã ghép đôi & thêm máy vào Swarm thành công!' : '📨 Đã gửi yêu cầu ghép đôi tới máy đích!');
+      showToast(data?.paired ? '🎉 Đã ghép đôi & thêm máy vào Swarm thành công!' : '📨 Đã gửi yêu cầu ghép đôi tới máy đích!');
       fetchMesh();
     } catch (err) {
       if (errEl) {
-        errEl.textContent = `Lỗi kết nối: ${err.message}`;
+        errEl.textContent = `Lỗi kết nối: ${err?.message || 'Không thể kết nối máy đích'}`;
         errEl.classList.remove('hidden');
       }
     } finally {
