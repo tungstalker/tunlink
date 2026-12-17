@@ -16719,22 +16719,26 @@ document.getElementById('btn-nas-autoprovision')?.addEventListener('click', asyn
 
 document.getElementById('btn-nas-sync-swarm')?.addEventListener('click', async () => {
   showToast('🔁 Đang đồng bộ cấu hình NAS (mã hóa theo peer) sang các máy Swarm...');
-  const res = await fetch('/api/cloud/nas/sync-swarm', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({})
-  });
-  const data = await res.json();
-  if (res.ok) {
-    const okCount = (data.syncedNodes || []).length;
-    const failCount = (data.failedNodes || []).length;
-    showToast(
-      okCount > 0
-        ? `✅ Đã đồng bộ NAS sang ${okCount} máy Swarm (${data.syncedNodes.join(', ')})${failCount ? ` • ${failCount} máy lỗi` : ''}!`
-        : 'ℹ️ Chưa có máy Swarm khác đang online để đồng bộ.'
-    );
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/cloud/nas/sync-swarm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      const okCount = (data.syncedNodes || []).length;
+      const failCount = (data.failedNodes || []).length;
+      showToast(
+        okCount > 0
+          ? `✅ Đã đồng bộ NAS sang ${okCount} máy Swarm (${data.syncedNodes.join(', ')})${failCount ? ` • ${failCount} máy lỗi` : ''}!`
+          : 'ℹ️ Chưa có máy Swarm khác đang online để đồng bộ.'
+      );
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể đồng bộ cấu hình NAS sang Swarm'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi đồng bộ NAS: ${err?.message || 'Không thể đồng bộ cấu hình NAS sang Swarm'}`);
   }
 });
 
