@@ -65,9 +65,14 @@ test('HTTP API: /api/guide serves, saves, persists, blocks secrets, and serves U
     stdio: ['ignore', 'pipe', 'pipe']
   });
 
-  t.after(() => {
+  t.after(async () => {
     try { child.kill('SIGTERM'); } catch {}
-    fs.rmSync(dir, { recursive: true, force: true });
+    await new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode) return resolve();
+      const timer = setTimeout(resolve, 3000);
+      child.once('exit', () => { clearTimeout(timer); resolve(); });
+    });
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
   });
 
   await waitForReady(baseUrl, 15000);
