@@ -8870,7 +8870,8 @@ async function loadSecSwarmInvites() {
   try {
     const res = await fetch('/api/pair/invites');
     if (!res.ok) return;
-    const data = await res.json();
+    const data = await safeReadJson(res);
+    if (!data) return;
     const invites = Array.isArray(data.invites) ? data.invites : [];
     const active = invites.filter((i) => !i.expired && (i.usedCount || 0) < (i.maxUses || 1));
     if (pillEl) {
