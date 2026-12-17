@@ -8395,37 +8395,49 @@ document.getElementById('btn-web-logout')?.addEventListener('click', async () =>
 // Trusted Devices Actions
 window.revokeTrustedDevice = async function (deviceId, name) {
   if (!confirm(`Xóa quyền truy cập của thiết bị "${name}"?\nTrình duyệt này sẽ phải nhập lại mật khẩu mới vào được.`)) return;
-  const res = await fetch(`/api/auth/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(`🗑️ Đã xóa quyền truy cập của "${name}"!`);
-  lastSecurityFp = '';
-  fetchMesh();
+  try {
+    const res = await fetch(`/api/auth/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không xóa được thiết bị'}`);
+    showToast(`🗑️ Đã xóa quyền truy cập của "${name}"!`);
+    lastSecurityFp = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không xóa được thiết bị'}`);
+  }
 };
 
 window.renameTrustedDevice = async function (deviceId, currentName) {
   const name = prompt('Đặt tên mới cho thiết bị này:', currentName);
   if (!name || !name.trim() || name.trim() === currentName) return;
-  const res = await fetch('/api/auth/devices/rename', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ deviceId, name: name.trim() })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(`✅ Đã đổi tên thiết bị thành "${name.trim()}"`);
-  lastSecurityFp = '';
-  fetchMesh();
+  try {
+    const res = await fetch('/api/auth/devices/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId, name: name.trim() })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không đổi tên được thiết bị'}`);
+    showToast(`✅ Đã đổi tên thiết bị thành "${name.trim()}"`);
+    lastSecurityFp = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không đổi tên được thiết bị'}`);
+  }
 };
 
 document.getElementById('btn-revoke-other-devices')?.addEventListener('click', async () => {
   if (!confirm('Thu hồi quyền truy cập của TẤT CẢ thiết bị khác (chỉ giữ lại thiết bị hiện tại)?')) return;
-  const res = await fetch('/api/auth/devices/revoke-others', { method: 'POST' });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(`🧹 Đã xóa ${data.removedCount || 0} thiết bị khác!`);
-  lastSecurityFp = '';
-  fetchMesh();
+  try {
+    const res = await fetch('/api/auth/devices/revoke-others', { method: 'POST' });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không thu hồi được thiết bị'}`);
+    showToast(`🧹 Đã xóa ${data.removedCount || 0} thiết bị khác!`);
+    lastSecurityFp = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không thu hồi được thiết bị'}`);
+  }
 });
 
 document.getElementById('input-web-pw-hint')?.addEventListener('input', (e) => {
@@ -8434,17 +8446,22 @@ document.getElementById('input-web-pw-hint')?.addEventListener('input', (e) => {
 
 document.getElementById('btn-save-pw-hint-only')?.addEventListener('click', async () => {
   const hint = document.getElementById('input-web-pw-hint')?.value.trim() || '';
-  const res = await fetch('/api/auth/update-hint', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ hint })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  delete document.getElementById('input-web-pw-hint').dataset.touched;
-  loginHasHint = Boolean(data.hint);
-  showToast(data.hint ? '💡 Đã lưu thanh gợi ý mật khẩu!' : '🧹 Đã xóa gợi ý mật khẩu.');
-  fetchMesh();
+  try {
+    const res = await fetch('/api/auth/update-hint', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hint })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không lưu được gợi ý mật khẩu'}`);
+    const hintEl = document.getElementById('input-web-pw-hint');
+    if (hintEl) delete hintEl.dataset.touched;
+    loginHasHint = Boolean(data.hint);
+    showToast(data.hint ? '💡 Đã lưu thanh gợi ý mật khẩu!' : '🧹 Đã xóa gợi ý mật khẩu.');
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không lưu được gợi ý mật khẩu'}`);
+  }
 });
 
 // Change Web Password Form (requires old password once password exists!)
