@@ -3024,8 +3024,17 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
 });
 
 document.getElementById('btn-logout')?.addEventListener('click', async () => {
-  await fetch('/api/auth/logout', { method: 'POST' });
-  window.location.reload();
+  try {
+    const res = await fetch('/api/auth/logout', { method: 'POST' });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      window.location.reload();
+    } else {
+      showToast(`❌ Lỗi đăng xuất: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi đăng xuất: ${err?.message || 'Network error'}`, 'error');
+  }
 });
 
 document.getElementById('btn-toggle-cfg')?.addEventListener('click', () => {
