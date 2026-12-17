@@ -23344,13 +23344,13 @@ window.retryWorkflowSubtask = async function (jobId, subtaskId) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'retry-subtask', jobId, subtaskId, targetNodeId })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không chạy lại được.'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không chạy lại được.'}`);
     showToast('✅ Đã chạy lại bước thành công!');
     await loadWorkflowOverview(true);
     fetchMesh();
   } catch (err) {
-    showToast(`❌ ${err.message}`);
+    showToast(`❌ ${err?.message || 'Không chạy lại được.'}`);
   }
 };
 
