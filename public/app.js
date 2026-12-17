@@ -15539,25 +15539,29 @@ document.getElementById('cloud-google-oauth-form')?.addEventListener('submit', a
 
 document.getElementById('cloud-onedrive-oauth-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const res = await fetch('/api/cloud/oauth-app', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      provider: 'onedrive',
-      clientId: document.getElementById('cloud-onedrive-client-id')?.value.trim(),
-      clientSecret: document.getElementById('cloud-onedrive-client-secret')?.value.trim(),
-      tenant: document.getElementById('cloud-onedrive-tenant')?.value.trim() || 'common'
-    })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
-    document.getElementById('cloud-onedrive-client-secret').value = '';
-    showToast('✅ Đã lưu OneDrive OAuth App! Giờ bấm "☁️ Đăng nhập OneDrive API".');
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/cloud/oauth-app', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'onedrive',
+        clientId: document.getElementById('cloud-onedrive-client-id')?.value.trim(),
+        clientSecret: document.getElementById('cloud-onedrive-client-secret')?.value.trim(),
+        tenant: document.getElementById('cloud-onedrive-tenant')?.value.trim() || 'common'
+      })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      document.getElementById('cloud-onedrive-client-secret').value = '';
+      showToast('✅ Đã lưu OneDrive OAuth App! Giờ bấm "☁️ Đăng nhập OneDrive API".');
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể lưu OneDrive OAuth App'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi lưu OneDrive OAuth App: ${err?.message || 'Không thể lưu OneDrive OAuth App'}`);
   }
 });
 
