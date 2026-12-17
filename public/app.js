@@ -14500,14 +14500,14 @@ async function submitQuickChat(e, { fromVoice = false } = {}) {
         sender: fromVoice ? '🎙️ Bạn (Voice Chat nhanh)' : 'Bạn (Chat nhanh)'
       })
     });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(`❌ ${data.error || 'Không gửi được lệnh AI'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      showToast(`❌ ${data?.error || `Không gửi được lệnh AI (HTTP ${res.status})`}`);
       if (statusEl) statusEl.textContent = '⚠️ Lỗi gửi lệnh';
       return;
     }
     if (fromVoice || qchatVoiceCallActive) {
-      qchatWaitingVoiceJobId = data.job?.id || null;
+      qchatWaitingVoiceJobId = data?.job?.id || null;
     }
     if (input) {
       input.value = '';
@@ -14519,7 +14519,7 @@ async function submitQuickChat(e, { fromVoice = false } = {}) {
     lastQchatMsgFp = '';
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi mạng: ${err.message}`);
+    showToast(`❌ Lỗi mạng: ${err?.message || 'Lỗi kết nối'}`);
     if (statusEl) statusEl.textContent = '⚠️ Lỗi kết nối';
   } finally {
     if (btn) btn.disabled = false;
