@@ -17318,21 +17318,25 @@ document.getElementById('cloud-channel-form')?.addEventListener('submit', async 
   if (kind === 'github') body.defaultRepo = extraVal;
   if (kind === 'telegram') body.chatId = extraVal;
 
-  const res = await fetch('/api/cloud/channels', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
-    e.target.reset();
-    updateCloudChannelFormLabels();
-    showToast(`✅ Đã lưu kênh ${kind.toUpperCase()} mã hóa AES-256!`);
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/cloud/channels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      e.target.reset();
+      updateCloudChannelFormLabels();
+      showToast(`✅ Đã lưu kênh ${kind.toUpperCase()} mã hóa AES-256!`);
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể lưu kênh liên kết'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi lưu kênh: ${err?.message || 'Không thể lưu kênh liên kết'}`);
   }
 });
 
