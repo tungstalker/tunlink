@@ -15683,19 +15683,23 @@ window.readCloudFileToEditor = async function (driveId, relPath, fileId) {
   const payload = nasActiveSpaceId
     ? { area: nasActiveSpaceArea, path: relPath }
     : { driveId, path: relPath, fileId };
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  const pInp = document.getElementById('cloud-write-path');
-  const cInp = document.getElementById('cloud-write-content');
-  if (pInp) pInp.value = relPath;
-  if (cInp) cInp.value = data.content || '';
-  pInp?.closest('details')?.setAttribute('open', 'open');
-  showToast(`📄 Đã tải "${data.name}" vào trình xem/sửa bên dưới!`);
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không thể đọc tệp từ Cloud/NAS'}`);
+    const pInp = document.getElementById('cloud-write-path');
+    const cInp = document.getElementById('cloud-write-content');
+    if (pInp) pInp.value = relPath;
+    if (cInp) cInp.value = data.content || '';
+    pInp?.closest('details')?.setAttribute('open', 'open');
+    showToast(`📄 Đã tải "${data.name || relPath}" vào trình xem/sửa bên dưới!`);
+  } catch (err) {
+    showToast(`❌ Lỗi đọc tệp Cloud/NAS: ${err?.message || 'Không thể đọc tệp từ Cloud/NAS'}`);
+  }
 };
 
 window.deleteCloudFileEntry = async function (driveId, relPath, fileId) {
