@@ -5156,28 +5156,32 @@ window.launchRustDeskPeer = async function (nodeId, nodeName) {
   }
   let targetId = node?.rustdesk?.id || node?.rustdeskId || '';
   const viewerOnHost = isViewingOnSameNode(meshData?.selfNodeId);
-  const res = await fetch('/api/mesh/remote/rustdesk', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId: nodeId, targetId, allowUriFallback: true, clientSideOnly: !viewerOnHost })
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    if (handleControlPermissionError(res, data, nodeId, nodeName || node?.nodeName || '', () => window.launchRustDeskPeer(nodeId, nodeName))) return;
-    return showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/mesh/remote/rustdesk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, targetId, allowUriFallback: true, clientSideOnly: !viewerOnHost })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      if (handleControlPermissionError(res, data || {}, nodeId, nodeName || node?.nodeName || '', () => window.launchRustDeskPeer(nodeId, nodeName))) return;
+      return showToast(`❌ ${data?.error || 'Không mở được RustDesk'}`);
+    }
+    if (data.password) {
+      window.tunlinkCopyText(data.password);
+    } else if (data.targetId) {
+      window.tunlinkCopyText(data.targetId);
+    }
+    if (data.clientSideOnly) {
+      if (data.uri) triggerRustDeskUri(data.uri);
+      const clipInfo = data.password ? ' (đã copy sẵn mật khẩu)' : (data.targetId ? ' (đã copy ID)' : '');
+      showToast(`🦀 Đang mở RustDesk tới ${nodeName || data.nodeName} (${data.target})${clipInfo}!`);
+      return;
+    }
+    showToast(`🦀 Đã mở RustDesk kết nối tới ${nodeName || data.nodeName} (${data.target})!`);
+  } catch (err) {
+    showToast(`❌ Không mở được RustDesk: ${err?.message || err}`);
   }
-  if (data.password) {
-    window.tunlinkCopyText(data.password);
-  } else if (data.targetId) {
-    window.tunlinkCopyText(data.targetId);
-  }
-  if (data.clientSideOnly) {
-    if (data.uri) triggerRustDeskUri(data.uri);
-    const clipInfo = data.password ? ' (đã copy sẵn mật khẩu)' : (data.targetId ? ' (đã copy ID)' : '');
-    showToast(`🦀 Đang mở RustDesk tới ${nodeName || data.nodeName} (${data.target})${clipInfo}!`);
-    return;
-  }
-  showToast(`🦀 Đã mở RustDesk kết nối tới ${nodeName || data.nodeName} (${data.target})!`);
 };
 
 document.getElementById('btn-remote-rdp').addEventListener('click', () => {
