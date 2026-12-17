@@ -8843,8 +8843,8 @@ document.getElementById('btn-2fa-disable')?.addEventListener('click', async () =
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password, code })
     });
-    const data = await res.json();
-    if (!res.ok || !data.ok) return showToast(`❌ ${data.error || 'Không thể tắt 2FA'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || !data.ok) return showToast(`❌ ${data?.error || 'Không thể tắt 2FA'}`);
     document.getElementById('input-2fa-manage-pw').value = '';
     document.getElementById('input-2fa-manage-code').value = '';
     renderTotpRecoveryCodes([]);
@@ -8852,7 +8852,7 @@ document.getElementById('btn-2fa-disable')?.addEventListener('click', async () =
     lastSecurityFp = '';
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi: ${err.message}`);
+    showToast(`❌ Lỗi: ${err?.message || 'Không thể tắt 2FA'}`);
   } finally {
     btn.disabled = false;
   }
