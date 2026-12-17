@@ -12082,14 +12082,21 @@ function renderCliOrderTagsRtl(order) {
       next.splice(toIdx, 0, draggedCli);
       apDragActive = false;
       renderCliOrderTagsRtl(next);
-      const res = await fetch('/api/ai-pool/reorder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind: 'cliOrder', order: next })
-      });
-      if (res.ok) {
-        showToast(`✅ Đã lưu thứ tự xoay vòng CLI: ${next.join(' ← ')}`);
-        fetchMesh();
+      try {
+        const res = await fetch('/api/ai-pool/reorder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'cliOrder', order: next })
+        });
+        const out = await safeReadJson(res);
+        if (res.ok && out?.ok !== false) {
+          showToast(`✅ Đã lưu thứ tự xoay vòng CLI: ${next.join(' ← ')}`);
+          fetchMesh();
+        } else {
+          showToast(`❌ Lỗi lưu thứ tự CLI: ${out?.error || `HTTP ${res.status}`}`, 'error');
+        }
+      } catch (err) {
+        showToast(`❌ Lỗi kết nối khi lưu thứ tự CLI: ${err?.message || 'Network error'}`, 'error');
       }
     });
   });
