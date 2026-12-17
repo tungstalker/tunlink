@@ -12423,23 +12423,30 @@ function renderWatchdog() {
 
 document.getElementById('wd-settings-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const res = await slotApiFetch('/api/watchdog/settings', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      enabled: document.getElementById('wd-enabled').checked,
-      autoHealSelf: document.getElementById('wd-heal-self').checked,
-      autoHealPeers: document.getElementById('wd-heal-peers').checked,
-      autoWolOfflinePeers: document.getElementById('wd-auto-wol').checked,
-      autoUpdateMobile: Boolean(document.getElementById('wd-auto-mobile')?.checked),
-      intervalSec: Number(document.getElementById('wd-interval').value) || 45,
-      maxTaskHungMin: Number(document.getElementById('wd-hung-min').value) || 15
-    })
-  });
-  if (res.ok) {
-    showToast('✅ Đã lưu cấu hình chế độ Watchdog!');
-    focusedSlotSettings = null;
-    fetchMesh();
+  try {
+    const res = await slotApiFetch('/api/watchdog/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        enabled: document.getElementById('wd-enabled').checked,
+        autoHealSelf: document.getElementById('wd-heal-self').checked,
+        autoHealPeers: document.getElementById('wd-heal-peers').checked,
+        autoWolOfflinePeers: document.getElementById('wd-auto-wol').checked,
+        autoUpdateMobile: Boolean(document.getElementById('wd-auto-mobile')?.checked),
+        intervalSec: Number(document.getElementById('wd-interval').value) || 45,
+        maxTaskHungMin: Number(document.getElementById('wd-hung-min').value) || 15
+      })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      showToast('✅ Đã lưu cấu hình chế độ Watchdog!');
+      focusedSlotSettings = null;
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi lưu cấu hình Watchdog: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi lưu Watchdog: ${err?.message || 'Network error'}`, 'error');
   }
 });
 
