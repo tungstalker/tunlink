@@ -12376,53 +12376,67 @@ document.querySelectorAll('.wd-preset-btn').forEach((btn) => {
 
 document.getElementById('wd-app-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const res = await slotApiFetch('/api/watchdog/apps', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      name: document.getElementById('wd-app-name').value.trim(),
-      processName: document.getElementById('wd-app-proc').value.trim(),
-      startCommand: document.getElementById('wd-app-cmd').value.trim(),
-      checkUrl: document.getElementById('wd-app-url').value.trim()
-    })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi thêm ứng dụng'}`);
-  document.getElementById('wd-app-name').value = '';
-  document.getElementById('wd-app-proc').value = '';
-  document.getElementById('wd-app-cmd').value = '';
-  document.getElementById('wd-app-url').value = '';
-  showToast(`🛡️ Watchdog đã bắt đầu bảo vệ "${data.app?.name}" khỏi treo & văng!`);
-  focusedSlotSettings = null;
-  fetchMesh();
+  try {
+    const res = await slotApiFetch('/api/watchdog/apps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: document.getElementById('wd-app-name').value.trim(),
+        processName: document.getElementById('wd-app-proc').value.trim(),
+        startCommand: document.getElementById('wd-app-cmd').value.trim(),
+        checkUrl: document.getElementById('wd-app-url').value.trim()
+      })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Lỗi thêm ứng dụng'}`);
+    document.getElementById('wd-app-name').value = '';
+    document.getElementById('wd-app-proc').value = '';
+    document.getElementById('wd-app-cmd').value = '';
+    document.getElementById('wd-app-url').value = '';
+    showToast(`🛡️ Watchdog đã bắt đầu bảo vệ "${data.app?.name}" khỏi treo & văng!`);
+    focusedSlotSettings = null;
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi thêm ứng dụng'}`);
+  }
 });
 
 window.deleteWatchedApp = async (id) => {
-  await fetch(`/api/watchdog/apps/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  showToast('🗑️ Đã gỡ ứng dụng khỏi danh sách Watchdog.');
-  fetchMesh();
+  try {
+    const res = await fetch(`/api/watchdog/apps/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const data = await safeReadJson(res);
+    if (!res.ok) return showToast(`❌ ${data?.error || 'Không gỡ được ứng dụng khỏi Watchdog'}`);
+    showToast('🗑️ Đã gỡ ứng dụng khỏi danh sách Watchdog.');
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không gỡ được ứng dụng khỏi Watchdog'}`);
+  }
 };
 
 window.healNodeAction = async (targetNodeId, action) => {
   showToast(`🛠️ Đang gửi lệnh cứu hộ [${action}]...`);
-  const res = await fetch('/api/watchdog/heal-node', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId, action })
-  });
-  const data = await res.json();
-  if (res.ok && data.ok !== false) {
-    showToast(`✅ ${data.message || 'Đã gửi lệnh tự sửa lỗi thành công!'}`);
-    if (data.restarting) {
-      safeReloadAfterUpdate({
-        reason: 'watchdog-heal',
-        minDelayMs: 6500,
-        expectedBootChange: true,
-        message: `🛠️ ${data.message || 'Đang khởi động lại TunLink...'}`
-      });
+  try {
+    const res = await fetch('/api/watchdog/heal-node', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, action })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok !== false) {
+      showToast(`✅ ${data?.message || 'Đã gửi lệnh tự sửa lỗi thành công!'}`);
+      if (data?.restarting) {
+        safeReloadAfterUpdate({
+          reason: 'watchdog-heal',
+          minDelayMs: 6500,
+          expectedBootChange: true,
+          message: `🛠️ ${data?.message || 'Đang khởi động lại TunLink...'}`
+        });
+      }
+    } else {
+      showToast(`❌ ${data?.error || data?.message || 'Không gửi được lệnh sửa lỗi'}`);
     }
-  } else {
-    showToast(`❌ ${data.error || data.message || 'Không gửi được lệnh sửa lỗi'}`);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không gửi được lệnh sửa lỗi'}`);
   }
   fetchMesh();
 };
