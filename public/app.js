@@ -16678,22 +16678,26 @@ window.testSavedNasDrive = async function (driveId) {
 document.getElementById('nas-drive-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const payload = readNasFormPayload();
-  const res = await fetch('/api/cloud/nas/drives', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
-    resetNasForm();
-    const det = document.getElementById('nas-add-details');
-    if (det) det.open = false;
-    showToast(`✅ Đã lưu kho NAS "${data.drive?.name || payload.name}"!`);
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/cloud/nas/drives', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      resetNasForm();
+      const det = document.getElementById('nas-add-details');
+      if (det) det.open = false;
+      showToast(`✅ Đã lưu kho NAS "${data.drive?.name || payload.name}"!`);
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể lưu kho NAS'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi lưu kho NAS: ${err?.message || 'Không thể lưu kho NAS'}`);
   }
 });
 
