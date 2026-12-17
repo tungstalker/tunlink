@@ -11385,8 +11385,8 @@ document.getElementById('btn-ap-wp-rotate-all')?.addEventListener('click', async
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ forceAll: true })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi đổi Gmail hàng loạt'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Lỗi đổi Gmail hàng loạt'}`);
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
       if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
@@ -11396,7 +11396,7 @@ document.getElementById('btn-ap-wp-rotate-all')?.addEventListener('click', async
     showToast(`🔄 Đã xoay vòng đổi Email mới cho ${ch || 'tất cả'} máy Worker!`);
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi đổi Email: ${err.message}`);
+    showToast(`❌ Lỗi đổi Email: ${err?.message || 'Lỗi đổi Gmail hàng loạt'}`);
   }
 });
 
