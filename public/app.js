@@ -8585,8 +8585,8 @@ document.getElementById('btn-request-human-reset')?.addEventListener('click', as
     // Ensure we have a fresh localhost browser UI nonce
     if (!localUiNonce) {
       const sRes = await fetch('/api/auth/session');
-      const sData = await sRes.json();
-      localUiNonce = sData.localUiNonce || null;
+      const sData = await safeReadJson(sRes);
+      localUiNonce = sData?.localUiNonce || null;
     }
     const res = await fetch('/api/auth/localhost-reset/request', {
       method: 'POST',
@@ -8596,9 +8596,9 @@ document.getElementById('btn-request-human-reset')?.addEventListener('click', as
       },
       body: '{}'
     });
-    const data = await res.json();
-    if (!res.ok) {
-      return showToast(`❌ ${data.error || 'Không mở được cửa sổ xác nhận.'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      return showToast(`❌ ${data?.error || 'Không mở được cửa sổ xác nhận.'}`);
     }
     activeHumanResetChallengeId = data.challengeId;
     document.getElementById('localhost-reset-confirm-form')?.classList.remove('hidden');
@@ -8621,6 +8621,8 @@ document.getElementById('btn-request-human-reset')?.addEventListener('click', as
       }
     }, 1000);
     showToast('🪟 Đã bật cửa sổ xác nhận trên màn hình máy tính! Nhập mã 1 lần để đặt mật khẩu mới.');
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không mở được cửa sổ xác nhận.'}`);
   } finally {
     btn.disabled = false;
   }
