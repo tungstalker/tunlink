@@ -1880,7 +1880,8 @@ async function runVmClusterOperation({ targetNodeId = '', op = 'list', payload =
   };
   const targetPath = routeMap[cleanOp];
   if (!targetPath) {
-    throw new Error(`Thao tác máy ảo "${cleanOp}" không hợp lệ.`);
+    // FIX(iss-fa8fc518): op lạ là lỗi tham số từ client -> 400, không phải 500.
+    throw makeBadRequestError(`Thao tác máy ảo "${cleanOp}" không hợp lệ.`, 'INVALID_VM_OP');
   }
 
   const remoteBody = cleanOp === 'exec'
@@ -3544,6 +3545,17 @@ function sendJson(res, status, data, extraHeaders = {}) {
   res.end(body);
 }
 
+// FIX(iss-fa8fc518): gom việc tạo lỗi validate tham số đầu vào thành lỗi có cấu trúc
+// (statusCode=400 + code) để guard 4xx ở catch cuối handleRequestInner trả HTTP 400
+// đúng semantics cho client, thay vì 500 + báo lỗi giả. Đây là function declaration
+// top-level nên được hoist: dùng được ở mọi nơi trong module, kể cả trước dòng định nghĩa.
+function makeBadRequestError(message, code = 'INVALID_PARAM') {
+  const err = new Error(String(message || 'Tham số không hợp lệ.'));
+  err.statusCode = 400;
+  err.code = String(code || 'INVALID_PARAM');
+  return err;
+}
+
 // FIX(iss-fc3a7ca1): readJsonBody trước đây ném Error thô ('Payload too large' /
 // SyntaxError từ JSON.parse) nên body hỏng hoặc quá cỡ luôn bị catch cuối
 // handleRequestInner biến thành 500 + selfEvolve.reportIssue(...). Giờ lỗi mang
@@ -4456,7 +4468,7 @@ async function handleLocalControlAction(body) {
     await sendRemoteInput({ cmd: 'key', key: act });
     return { ok: true, message: `Đã gửi lệnh ${act}` };
   }
-  throw new Error(`Hành động điều khiển không hợp lệ: ${act}`);
+  throw makeBadRequestError(`Hành động điều khiển không hợp lệ: ${act}`, 'INVALID_CONTROL_ACTION');
 }
 
 function extractCloudflaredBundle(cfg) {
@@ -4494,7 +4506,8 @@ function extractCloudflaredBundle(cfg) {
 function installCloudflaredBundle({ tunnelName, configYml, credentialsJson, credentialsFilename, httpPort = 48788 }) {
   const cleanName = String(tunnelName || '').trim();
   if (!cleanName || !configYml || !credentialsJson) {
-    throw new Error('Thiếu dữ liệu cấu hình Cloudflare Tunnel để tiếp quản Host.');
+    // FIX(iss-fa8fc518): thiếu payload takeover là lỗi tham số client -> 400.
+    throw makeBadRequestError('Thiếu dữ liệu cấu hình Cloudflare Tunnel để tiếp quản Host.', 'MISSING_TUNNEL_CONFIG');
   }
   const cfDir = path.join(os.homedir(), '.cloudflared');
   if (!fs.existsSync(cfDir)) fs.mkdirSync(cfDir, { recursive: true });
@@ -17200,14 +17213,16 @@ async function handleRequestInner(req, res) {
         if (body.ollamaNumCtx !== undefined) {
           const rawCtx = Number(body.ollamaNumCtx);
           if (!Number.isFinite(rawCtx) || rawCtx < 0 || rawCtx > 1048576 || (rawCtx > 0 && rawCtx < 1024)) {
-            throw new Error('Giá trị num_ctx phải là 0 (Auto) hoặc từ 1024 đến 1048576 (1M).');
+            // FIX(iss-fa8fc518): num_ctx ngoài khoảng -> 400 thay vì 500.
+            throw makeBadRequestError('Giá trị num_ctx phải là 0 (Auto) hoặc từ 1024 đến 1048576 (1M).', 'INVALID_NUM_CTX');
           }
           config.ollamaNumCtx = Math.round(rawCtx);
         }
         if (body.chatContextMessages !== undefined) {
           const rawTurns = Number(body.chatContextMessages);
           if (!Number.isFinite(rawTurns) || rawTurns < 2 || rawTurns > 60) {
-            throw new Error('Số tin nhắn nhớ ngữ cảnh phải từ 2 đến 60.');
+            // FIX(iss-fa8fc518): số tin nhắn ngữ cảnh ngoài khoảng -> 400 thay vì 500.
+            throw makeBadRequestError('Số tin nhắn nhớ ngữ cảnh phải từ 2 đến 60.', 'INVALID_CONTEXT_TURNS');
           }
           config.chatContextMessages = Math.round(rawTurns);
         }
