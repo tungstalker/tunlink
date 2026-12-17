@@ -12329,9 +12329,18 @@ window.toggleCliAccount = async (id, enabled) => {
 
 window.deleteCliAccount = async (id) => {
   if (!confirm('Xoá tài khoản CLI và thư mục phiên đăng nhập riêng của nó?')) return;
-  await fetch(`/api/ai-pool/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  showToast('🗑️ Đã xoá tài khoản CLI.');
-  fetchMesh();
+  try {
+    const res = await fetch(`/api/ai-pool/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      showToast('🗑️ Đã xoá tài khoản CLI.');
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi xoá tài khoản CLI: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi xoá tài khoản CLI: ${err?.message || 'Network error'}`, 'error');
+  }
 };
 
 // =========================================================
