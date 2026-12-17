@@ -11765,25 +11765,29 @@ document.getElementById('webai-preset-strip')?.addEventListener('click', async (
   const presets = meshData?.aiPool?.webAiPresets || WEB_AI_CLIENT_PRESETS;
   const meta = presets[preset] || WEB_AI_CLIENT_PRESETS[preset];
   if (!meta || !meta.url) return;
-  const res = await fetch('/api/ai-pool/web-channels', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      preset,
-      name: meta.label || meta.name,
-      url: meta.url,
-      assignedNodeId: document.getElementById('ap-web-node')?.value || '',
-      shareWithMesh: document.getElementById('ap-web-share')?.checked !== false
-    })
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) return showToast(`❌ ${data.error || 'Không thêm được kênh Web AI'}`);
-  showToast(`✅ Đã thêm ${meta.label || meta.name} vào hệ thống!`);
-  if (data.aiPool && meshData) {
-    meshData.aiPool = data.aiPool;
-    renderAiPool(true);
+  try {
+    const res = await fetch('/api/ai-pool/web-channels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        preset,
+        name: meta.label || meta.name,
+        url: meta.url,
+        assignedNodeId: document.getElementById('ap-web-node')?.value || '',
+        shareWithMesh: document.getElementById('ap-web-share')?.checked !== false
+      })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || data?.ok === false) return showToast(`❌ ${data?.error || `Không thêm được kênh Web AI (HTTP ${res.status})`}`, 'error');
+    showToast(`✅ Đã thêm ${meta.label || meta.name} vào hệ thống!`);
+    if (data?.aiPool && meshData) {
+      meshData.aiPool = data.aiPool;
+      renderAiPool(true);
+    }
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi thêm kênh Web AI: ${err?.message || 'Network error'}`, 'error');
   }
-  fetchMesh();
 });
 
 document.getElementById('aipool-webai-form')?.addEventListener('submit', async (e) => {
