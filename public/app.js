@@ -16967,7 +16967,8 @@ async function refreshNasDropsList(force = false) {
   const driveId = document.getElementById('nas-upload-drive')?.value || '';
   const res = await fetch(`/api/cloud/nas/drops?driveId=${encodeURIComponent(driveId)}${force ? '&refresh=1' : ''}`).catch(() => null);
   if (!res || !res.ok) return;
-  const data = await res.json();
+  const data = await safeReadJson(res);
+  if (!data) return;
 
   const inetEl = document.getElementById('nas-internet-info');
   if (inetEl) {
