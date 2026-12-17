@@ -5656,21 +5656,25 @@ document.getElementById('btn-ctrl-open-url').addEventListener('click', async () 
   const targetNodeId = document.getElementById('ctrl-target-node').value;
   const val = document.getElementById('ctrl-open-url').value.trim();
   if (!val) return showToast('Vui lòng nhập URL cần mở (https://...)');
-  const res = await meshOrLocalFetch(targetNodeId, {
-    localPath: '/api/control/exec',
-    meshPath: '/api/mesh/control',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    localBody: JSON.stringify({ action: 'open_url', value: val }),
-    meshBody: JSON.stringify({ targetNodeId, action: 'open_url', value: val })
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    if (handleControlPermissionError(res, data, targetNodeId, '', () => document.getElementById('btn-ctrl-open-url')?.click())) return;
-    return showToast(`❌ ${data.error}`);
+  try {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/control/exec',
+      meshPath: '/api/mesh/control',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify({ action: 'open_url', value: val }),
+      meshBody: JSON.stringify({ targetNodeId, action: 'open_url', value: val })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      if (handleControlPermissionError(res, data || {}, targetNodeId, '', () => document.getElementById('btn-ctrl-open-url')?.click())) return;
+      return showToast(`❌ ${data?.error || 'Không mở được URL'}`);
+    }
+    document.getElementById('ctrl-open-url').value = '';
+    showToast(`🌐 Đã mở ${val} trên máy đích!`);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không mở được URL'}`);
   }
-  document.getElementById('ctrl-open-url').value = '';
-  showToast(`🌐 Đã mở ${val} trên máy đích!`);
 });
 
 document.getElementById('btn-load-procs').addEventListener('click', async () => {
