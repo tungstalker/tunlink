@@ -7824,7 +7824,7 @@ function renderDownloadModalBody(osKey) {
         <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd').textContent, '📋 Đã copy link tải APK!')">📋 Copy</button>
       </div>`;
     fetch('/api/mobile/version')
-      .then((r) => r.json())
+      .then((r) => (r.ok ? safeReadJson(r) : null))
       .then((ver) => {
         const metaEl = document.getElementById('dl-modal-apk-meta');
         const slotEl = document.getElementById('dl-modal-lan-apk-slot');
