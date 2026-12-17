@@ -5098,15 +5098,15 @@ document.getElementById('rdp-connect-form').addEventListener('submit', async (e)
         saveForPeer: document.getElementById('rdp-save-peer').checked
       })
     });
-    const data = await res.json();
-    if (!res.ok) {
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
       if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
         const savedNodeId = rdpModalNodeId;
         document.getElementById('rdp-modal').classList.add('hidden');
-        handleControlPermissionError(res, data, savedNodeId, '', () => window.openRdpModal(savedNodeId));
+        handleControlPermissionError(res, data || {}, savedNodeId, '', () => window.openRdpModal(savedNodeId));
         return;
       }
-      return showToast(`❌ ${data.error}`);
+      return showToast(`❌ ${data?.error || 'Không kết nối được Remote Desktop'}`);
     }
     if (data.clientSideOnly && data.rdpFileUrl) {
       const targetHost = document.getElementById('rdp-host')?.value.trim() || '';
@@ -5135,6 +5135,8 @@ document.getElementById('rdp-connect-form').addEventListener('submit', async (e)
     const extra = data.provisionedMsg ? ` • ${data.provisionedMsg}` : '';
     showToast(`⚡ Đã mở ${data.client} tới ${data.nodeName} (${data.target})${data.autoLogin ? ' [Tự đăng nhập]' : ''}${extra}`);
     fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không kết nối được Remote Desktop'}`);
   } finally {
     btn.disabled = false;
   }
