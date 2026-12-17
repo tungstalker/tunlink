@@ -16661,18 +16661,22 @@ document.getElementById('btn-nas-test-form')?.addEventListener('click', async ()
 
 window.testSavedNasDrive = async function (driveId) {
   showToast('⏳ Đang kiểm tra kết nối WebDAV NAS...');
-  const res = await fetch('/api/cloud/nas/test', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ driveId })
-  });
-  const data = await res.json();
-  if (data.cloudHub && meshData) {
-    meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
+  try {
+    const res = await fetch('/api/cloud/nas/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ driveId })
+    });
+    const data = await safeReadJson(res);
+    if (data?.cloudHub && meshData) {
+      meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+    }
+    showToast(res.ok && data ? `✅ NAS sẵn sàng (${data.latencyMs}ms)!` : `❌ ${data?.error || 'Kết nối NAS thất bại'}`);
+  } catch (err) {
+    showToast(`❌ Lỗi kiểm tra NAS: ${err?.message || 'Kết nối NAS thất bại'}`);
   }
-  showToast(res.ok ? `✅ NAS sẵn sàng (${data.latencyMs}ms)!` : `❌ ${data.error}`);
 };
 
 document.getElementById('nas-drive-form')?.addEventListener('submit', async (e) => {
