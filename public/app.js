@@ -10936,10 +10936,21 @@ document.getElementById('btn-risk-delete')?.addEventListener('click', async () =
     const url = pendingRiskItem.kind === 'provider'
       ? `/api/ai-pool/providers/${encodeURIComponent(pendingRiskItem.id)}`
       : `/api/ai-pool/accounts/${encodeURIComponent(pendingRiskItem.id)}`;
-    await fetch(url, { method: 'DELETE' });
-    showToast(`🗑️ Đã XOÁ "${pendingRiskItem.name}" khỏi hệ thống.`);
-    pendingRiskItem = null;
-    fetchMesh();
+    try {
+      const res = await fetch(url, { method: 'DELETE' });
+      const out = await safeReadJson(res);
+      if (res.ok && out?.ok !== false) {
+        showToast(`🗑️ Đã XOÁ "${pendingRiskItem.name}" khỏi hệ thống.`);
+        pendingRiskItem = null;
+        fetchMesh();
+        modal?.classList.add('hidden');
+      } else {
+        showToast(`❌ Lỗi xóa mục rủi ro: ${out?.error || `HTTP ${res.status}`}`, 'error');
+      }
+    } catch (err) {
+      showToast(`❌ Lỗi kết nối khi xóa mục rủi ro: ${err?.message || 'Network error'}`, 'error');
+    }
+    return;
   }
   modal?.classList.add('hidden');
 });
