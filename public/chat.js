@@ -5302,33 +5302,42 @@ function initDailyTaskControls() {
   // Master auto-run switch
   document.getElementById('chk-dt-master')?.addEventListener('change', async (e) => {
     const schedulerEnabled = Boolean(e.target.checked);
-    const res = await fetch('/api/chat/daily-tasks/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ schedulerEnabled })
-    });
-    const data = await res.json();
-    if (res.ok && data.dailyTasks) {
-      lastDailyFingerprint = '';
-      if (chatState) chatState.dailyTasks = data.dailyTasks;
-      renderDailyTasksModule(data.dailyTasks);
+    try {
+      const res = await fetch('/api/chat/daily-tasks/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ schedulerEnabled })
+      });
+      const data = await safeReadJson(res);
+      if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không cập nhật được bộ lập lịch'}`);
+      if (data.dailyTasks) {
+        lastDailyFingerprint = '';
+        if (chatState) chatState.dailyTasks = data.dailyTasks;
+        renderDailyTasksModule(data.dailyTasks);
+      }
       showToast(schedulerEnabled ? '🟢 Đã bật bộ lập lịch Daily Task tự động!' : '⏸️ Đã tạm dừng tự động chạy Daily Task.');
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Không cập nhật được bộ lập lịch'}`);
     }
   });
 
   // Manual evaluation tick
   document.getElementById('btn-dt-tick')?.addEventListener('click', async () => {
     showToast('🔄 Đang kiểm tra điều kiện các Daily Task...');
-    const res = await fetch('/api/chat/daily-tasks/tick', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi kiểm tra'}`);
-    const count = data.tickResult?.triggered?.length || 0;
-    lastDailyFingerprint = '';
-    if (data.dailyTasks && chatState) {
-      chatState.dailyTasks = data.dailyTasks;
-      renderDailyTasksModule(data.dailyTasks);
+    try {
+      const res = await fetch('/api/chat/daily-tasks/tick', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const data = await safeReadJson(res);
+      if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Lỗi kiểm tra'}`);
+      const count = data.tickResult?.triggered?.length || 0;
+      lastDailyFingerprint = '';
+      if (data.dailyTasks && chatState) {
+        chatState.dailyTasks = data.dailyTasks;
+        renderDailyTasksModule(data.dailyTasks);
+      }
+      showToast(count > 0 ? `🚀 Đã tự kích hoạt ${count} Daily Task thỏa điều kiện!` : '✅ Đã kiểm tra xong — hiện chưa có task nào tới lượt.');
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Lỗi kiểm tra'}`);
     }
-    showToast(count > 0 ? `🚀 Đã tự kích hoạt ${count} Daily Task thỏa điều kiện!` : '✅ Đã kiểm tra xong — hiện chưa có task nào tới lượt.');
   });
 
   // Time range quick presets inside modal
