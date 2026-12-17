@@ -18169,13 +18169,19 @@ window.collectEvolveBacklog = async function () {
 };
 
 window.deleteSelfEvolveIssue = async function (issueId) {
-  const res = await fetch(`/api/evolve/issues/${encodeURIComponent(issueId)}`, { method: 'DELETE' });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.selfEvolve = data.selfEvolve;
-    lastSelfEvolveFp = '';
-    renderSelfEvolve();
-    showToast('🗑️ Đã xóa log sự cố.');
+  try {
+    const res = await fetch(`/api/evolve/issues/${encodeURIComponent(issueId)}`, { method: 'DELETE' });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.selfEvolve = data.selfEvolve;
+      lastSelfEvolveFp = '';
+      renderSelfEvolve();
+      showToast('🗑️ Đã xóa log sự cố.');
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể xóa log sự cố'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi xóa sự cố: ${err?.message || 'Không thể xóa log sự cố'}`);
   }
 };
 
