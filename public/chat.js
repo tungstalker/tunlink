@@ -5427,8 +5427,8 @@ function initDailyTaskControls() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      const data = await res.json();
-      if (!res.ok) return showToast(`❌ ${data.error || 'Không lưu được Daily Task'}`);
+      const data = await safeReadJson(res);
+      if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không lưu được Daily Task'}`);
       closeDailyTaskModal();
       lastDailyFingerprint = '';
       if (data.dailyTasks && chatState) {
@@ -5458,8 +5458,8 @@ function initDailyTaskControls() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ kind, source, title, detail, evaluateNow: true })
       });
-      const data = await res.json();
-      if (!res.ok) return showToast(`❌ ${data.error || 'Không gửi được tín hiệu'}`);
+      const data = await safeReadJson(res);
+      if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không gửi được tín hiệu'}`);
       document.getElementById('dt-ev-title').value = '';
       document.getElementById('dt-ev-detail').value = '';
       lastDailyFingerprint = '';
