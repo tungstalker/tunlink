@@ -17338,17 +17338,21 @@ document.getElementById('cloud-channel-form')?.addEventListener('submit', async 
 
 window.testCloudChannel = async function (id) {
   showToast('🧪 Đang kiểm tra kết nối kênh...');
-  const res = await fetch(`/api/cloud/channels/${encodeURIComponent(id)}/test`, { method: 'POST' });
-  const data = await res.json();
-  if (meshData && data.cloudHub) {
-    meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
-  }
-  if (res.ok) {
-    showToast(`✅ Kênh hoạt động tốt! ${data.result?.login ? `(GitHub: ${data.result.login})` : ''}`);
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch(`/api/cloud/channels/${encodeURIComponent(id)}/test`, { method: 'POST' });
+    const data = await safeReadJson(res);
+    if (meshData && data?.cloudHub) {
+      meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+    }
+    if (res.ok && data) {
+      showToast(`✅ Kênh hoạt động tốt! ${data.result?.login ? `(GitHub: ${data.result.login})` : ''}`);
+    } else {
+      showToast(`❌ ${data?.error || 'Kiểm tra kênh thất bại'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kiểm tra kênh: ${err?.message || 'Kiểm tra kênh thất bại'}`);
   }
 };
 
