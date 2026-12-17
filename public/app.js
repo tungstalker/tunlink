@@ -11737,12 +11737,21 @@ window.testAiProvider = async (id) => {
 };
 
 window.toggleAiProvider = async (id, enabled) => {
-  await fetch('/api/ai-pool/providers', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, enabled })
-  });
-  fetchMesh();
+  try {
+    const res = await fetch('/api/ai-pool/providers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, enabled })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi bật/tắt External API: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi bật/tắt External API: ${err?.message || 'Network error'}`, 'error');
+  }
 };
 
 window.deleteAiProvider = async (id) => {
