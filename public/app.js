@@ -3601,17 +3601,21 @@ document.getElementById('peer-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const url = document.getElementById('input-peer-url').value.trim();
   if (!url) return;
-  const res = await fetch('/api/peers/probe', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  document.getElementById('input-peer-url').value = '';
-  showToast(`📡 Đã tìm thấy máy "${data.peer.nodeName}"! Nhập mật khẩu của máy đó để liên kết.`);
-  lastDiscoveredFingerprint = '';
-  fetchMesh();
+  try {
+    const res = await fetch('/api/peers/probe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || !data.peer) return showToast(`❌ ${data?.error || 'Không tìm thấy máy'}`);
+    document.getElementById('input-peer-url').value = '';
+    showToast(`📡 Đã tìm thấy máy "${data.peer.nodeName}"! Nhập mật khẩu của máy đó để liên kết.`);
+    lastDiscoveredFingerprint = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không tìm thấy máy'}`);
+  }
 });
 
 // ==========================================
@@ -3623,61 +3627,69 @@ window.wakePeer = async function (nodeId, nodeName, macAddress) {
   const relayNodeId = document.getElementById('wol-relay-node')?.value || '';
 
   // Try sending immediately using server's auto-saved MAC first — zero prompt!
-  const res = await fetch('/api/mesh/wol', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId: nodeId, macAddress: mac, relayNodeId })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    const relayText = Array.isArray(data.relayedBy)
-      ? data.relayedBy.filter(Boolean).join(', ')
-      : String(data.relayedBy || '');
-    const via = relayText ? ` (qua ${relayText})` : '';
-    showToast(data.message || `⚡ Đã gửi gói Wake-on-LAN tới ${nodeName} [${data.mac}]${via}! Đợi máy khởi động...`);
-    return;
-  }
-
-  // Fallback prompt ONLY if the machine truly never reported any MAC yet
-  if (!mac && res.status === 400 && matched?.platform !== 'android') {
-    const entered = prompt(`Máy "${nodeName}" chưa từng báo MAC khi online. Nhập MAC 1 lần để lưu vĩnh viễn (vd: AA:BB:CC:DD:EE:FF):`);
-    if (!entered || !entered.trim()) return;
-    await fetch('/api/peers/update-mac', {
+  try {
+    const res = await fetch('/api/mesh/wol', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nodeId, macAddress: entered.trim() })
+      body: JSON.stringify({ targetNodeId: nodeId, macAddress: mac, relayNodeId })
     });
-    const retryRes = await fetch('/api/mesh/wol', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId: nodeId, macAddress: entered.trim(), relayNodeId })
-    });
-    const retryData = await retryRes.json();
-    if (!retryRes.ok) return showToast(`❌ ${retryData.error}`);
-    const relayText = Array.isArray(retryData.relayedBy)
-      ? retryData.relayedBy.filter(Boolean).join(', ')
-      : String(retryData.relayedBy || '');
-    const via = relayText ? ` (qua ${relayText})` : '';
-    showToast(`⚡ Đã lưu MAC & gửi gói Wake-on-LAN tới ${nodeName} [${retryData.mac}]${via}!`);
-    fetchMesh();
-    return;
-  }
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      const relayText = Array.isArray(data.relayedBy)
+        ? data.relayedBy.filter(Boolean).join(', ')
+        : String(data.relayedBy || '');
+      const via = relayText ? ` (qua ${relayText})` : '';
+      showToast(data.message || `⚡ Đã gửi gói Wake-on-LAN tới ${nodeName} [${data.mac}]${via}! Đợi máy khởi động...`);
+      return;
+    }
 
-  showToast(`❌ ${data.error || 'Không gửi được gói Wake-on-LAN.'}`);
+    // Fallback prompt ONLY if the machine truly never reported any MAC yet
+    if (!mac && res.status === 400 && matched?.platform !== 'android') {
+      const entered = prompt(`Máy "${nodeName}" chưa từng báo MAC khi online. Nhập MAC 1 lần để lưu vĩnh viễn (vd: AA:BB:CC:DD:EE:FF):`);
+      if (!entered || !entered.trim()) return;
+      await fetch('/api/peers/update-mac', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nodeId, macAddress: entered.trim() })
+      });
+      const retryRes = await fetch('/api/mesh/wol', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetNodeId: nodeId, macAddress: entered.trim(), relayNodeId })
+      });
+      const retryData = await safeReadJson(retryRes);
+      if (!retryRes.ok || !retryData) return showToast(`❌ ${retryData?.error || 'Không gửi được gói Wake-on-LAN.'}`);
+      const relayText = Array.isArray(retryData.relayedBy)
+        ? retryData.relayedBy.filter(Boolean).join(', ')
+        : String(retryData.relayedBy || '');
+      const via = relayText ? ` (qua ${relayText})` : '';
+      showToast(`⚡ Đã lưu MAC & gửi gói Wake-on-LAN tới ${nodeName} [${retryData.mac}]${via}!`);
+      fetchMesh();
+      return;
+    }
+
+    showToast(`❌ ${data?.error || 'Không gửi được gói Wake-on-LAN.'}`);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không gửi được gói Wake-on-LAN.'}`);
+  }
 };
 
 window.editPeerMac = async function (nodeId, nodeName, currentMac) {
   const next = prompt(`Nhập địa chỉ MAC cho "${nodeName}" (vd: AA:BB:CC:DD:EE:FF):`, currentMac || '');
   if (next === null) return;
-  const res = await fetch('/api/peers/update-mac', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ nodeId, macAddress: next.trim() })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(data.macAddress ? `✅ Đã lưu MAC cho ${nodeName}: ${data.macAddress}` : `Đã xóa MAC của ${nodeName}.`);
-  fetchMesh();
+  try {
+    const res = await fetch('/api/peers/update-mac', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId, macAddress: next.trim() })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không lưu được MAC'}`);
+    showToast(data.macAddress ? `✅ Đã lưu MAC cho ${nodeName}: ${data.macAddress}` : `Đã xóa MAC của ${nodeName}.`);
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không lưu được MAC'}`);
+  }
 };
 
 window.focusControlNode = function (nodeId) {
