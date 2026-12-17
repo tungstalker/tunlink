@@ -8230,8 +8230,8 @@ window.toggleLocalSkill = async function (id, enabled) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, enabled, workspaceKey: getCurrentWorkspaceKeyForSkills() })
     });
-    const out = await res.json();
-    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Lỗi bật/tắt Skill'}`);
+    const out = await safeReadJson(res);
+    if (!res.ok || !out || !out.ok) return showToast(`❌ ${out?.error || 'Lỗi bật/tắt Skill'}`);
     if (out.state) srState = out.state;
     renderSkillsRulesModal();
   } catch (err) {
@@ -8260,8 +8260,8 @@ window.deleteLocalSkill = async function (id) {
     const res = await fetch(`/api/chat/skills-rules/skill/${encodeURIComponent(id)}?workspaceKey=${encodeURIComponent(wsKey)}`, {
       method: 'DELETE'
     });
-    const out = await res.json();
-    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Không xóa được Skill'}`);
+    const out = await safeReadJson(res);
+    if (!res.ok || !out || !out.ok) return showToast(`❌ ${out?.error || 'Không xóa được Skill'}`);
     if (out.state) srState = out.state;
     if (document.getElementById('sr-skill-id')?.value === id) resetSkillForm();
     renderSkillsRulesModal();
@@ -8278,8 +8278,8 @@ window.toggleLocalRule = async function (id, enabled) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, enabled, workspaceKey: getCurrentWorkspaceKeyForSkills() })
     });
-    const out = await res.json();
-    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Lỗi bật/tắt Rule'}`);
+    const out = await safeReadJson(res);
+    if (!res.ok || !out || !out.ok) return showToast(`❌ ${out?.error || 'Lỗi bật/tắt Rule'}`);
     if (out.state) srState = out.state;
     renderSkillsRulesModal();
   } catch (err) {
@@ -8307,8 +8307,8 @@ window.deleteLocalRule = async function (id) {
     const res = await fetch(`/api/chat/skills-rules/rule/${encodeURIComponent(id)}?workspaceKey=${encodeURIComponent(wsKey)}`, {
       method: 'DELETE'
     });
-    const out = await res.json();
-    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Không xóa được Rule'}`);
+    const out = await safeReadJson(res);
+    if (!res.ok || !out || !out.ok) return showToast(`❌ ${out?.error || 'Không xóa được Rule'}`);
     if (out.state) srState = out.state;
     if (document.getElementById('sr-rule-id')?.value === id) resetRuleForm();
     renderSkillsRulesModal();
@@ -8336,8 +8336,8 @@ window.installBuiltinSkillOrRule = async function (kind, templateId) {
         workspaceKey: wsKey
       })
     });
-    const out = await res.json();
-    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Không cài được mẫu'}`);
+    const out = await safeReadJson(res);
+    if (!res.ok || !out || !out.ok) return showToast(`❌ ${out?.error || 'Không cài được mẫu'}`);
     if (out.state) srState = out.state;
     renderSkillsRulesModal();
     showToast(`✅ Đã cài đặt "${out.item?.name || templateId}" cho Local AI!`);
