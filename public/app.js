@@ -3335,17 +3335,24 @@ document.querySelector('.tab-btn[data-tab="tab-security"]')?.addEventListener('c
 
 document.getElementById('chk-autopush')?.addEventListener('change', async (e) => {
   const autoPush = e.target.checked;
-  const res = await slotApiFetch('/api/config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ autoPush })
-  });
-  if (res.ok) {
-    showToast(autoPush ? '🚀 Đã bật tự động Push lên GitHub (chặn dữ liệu tài khoản & bảo mật).' : '⏸️ Đã tắt tự động Push GitHub.');
-    focusedSlotSettings = null;
-    fetchMesh();
-  } else {
+  try {
+    const res = await slotApiFetch('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ autoPush })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      showToast(autoPush ? '🚀 Đã bật tự động Push lên GitHub (chặn dữ liệu tài khoản & bảo mật).' : '⏸️ Đã tắt tự động Push GitHub.');
+      focusedSlotSettings = null;
+      fetchMesh();
+    } else {
+      e.target.checked = !autoPush;
+      showToast(`❌ Lỗi cấu hình Auto-Push: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
     e.target.checked = !autoPush;
+    showToast(`❌ Lỗi kết nối khi cấu hình Auto-Push: ${err?.message || 'Network error'}`, 'error');
   }
 });
 
