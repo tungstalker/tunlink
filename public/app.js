@@ -11340,8 +11340,8 @@ document.getElementById('btn-ap-wp-save')?.addEventListener('click', async () =>
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu chính sách Worker'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Lỗi lưu chính sách Worker'}`);
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
       if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
@@ -11352,7 +11352,7 @@ document.getElementById('btn-ap-wp-save')?.addEventListener('click', async () =>
       : `✅ Đã lưu chính sách xoay Email mỗi ${body.rotateIntervalHours} giờ!`);
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi lưu chính sách Worker: ${err.message}`);
+    showToast(`❌ Lỗi lưu chính sách Worker: ${err?.message || 'Lỗi lưu chính sách Worker'}`);
   }
 });
 
