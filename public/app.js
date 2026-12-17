@@ -192,33 +192,37 @@ async function syncFocusedSlotSettings(force = false) {
           cache: 'no-store'
         });
         if (localRes.ok) {
-          const data = await localRes.json();
-          focusedSlotSettings = {
-            slot: focused.slot,
-            nodeId: focused.nodeId,
-            nodeName: focused.nodeName,
-            data,
-            error: '',
-            unsupported: false,
-            fetchedAt: Date.now()
-          };
-          return data;
+          const data = await safeReadJson(localRes);
+          if (data) {
+            focusedSlotSettings = {
+              slot: focused.slot,
+              nodeId: focused.nodeId,
+              nodeName: focused.nodeName,
+              data,
+              error: '',
+              unsupported: false,
+              fetchedAt: Date.now()
+            };
+            return data;
+          }
         }
       } catch {}
     }
     const res = await fetch(`/${focused.slot}/api/node/settings-snapshot`);
     if (res.ok) {
-      const data = await res.json();
-      focusedSlotSettings = {
-        slot: focused.slot,
-        nodeId: focused.nodeId,
-        nodeName: focused.nodeName,
-        data,
-        error: '',
-        unsupported: false,
-        fetchedAt: Date.now()
-      };
-      return data;
+      const data = await safeReadJson(res);
+      if (data) {
+        focusedSlotSettings = {
+          slot: focused.slot,
+          nodeId: focused.nodeId,
+          nodeName: focused.nodeName,
+          data,
+          error: '',
+          unsupported: false,
+          fetchedAt: Date.now()
+        };
+        return data;
+      }
     }
     const errBody = await res.json().catch(() => ({}));
     focusedSlotSettings = {
@@ -374,6 +378,15 @@ function showThrottledOfflineSlotToast(focused) {
   showToast(`⚠️ ${msg}`);
 }
 
+async function safeReadJson(res) {
+  try {
+    const data = await res.json();
+    return (data && typeof data === "object") ? data : null;
+  } catch {
+    return null;
+  }
+}
+
 async function slotApiFetch(apiPath, opts = {}) {
   const focused = getFocusedSlotNode();
   if (!focused || focused.isSelf) {
@@ -431,7 +444,7 @@ async function probeLocalTunLinkAgent(ports = [48788]) {
       const res = await fetch(endpoint, { mode: 'cors', cache: 'no-store', signal: ctrl.signal });
       clearTimeout(timer);
       if (!res.ok) throw new Error('not ok');
-      const data = await res.json();
+      const data = await safeReadJson(res);
       if (data && data.app === 'TunLink' && data.nodeId) {
         let localPort = 48788;
         try { localPort = Number(new URL(endpoint).port) || 48788; } catch {}
