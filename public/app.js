@@ -17269,34 +17269,39 @@ window.restoreCloudBackup = async function (backupId, encryption) {
   if (encryption === 'passphrase-scrypt-aes256gcm') {
     passphrase = prompt('Nhập Mật khẩu khôi phục (Passphrase) của bản backup này (để trống nếu trùng passphrase đã lưu):', '') || '';
   }
-  const previewRes = await fetch('/api/cloud/backup/restore', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ backupId, passphrase, dryRun: true })
-  });
-  const preview = await previewRes.json();
-  if (!previewRes.ok) return showToast(`❌ ${preview.error}`);
+  try {
+    const previewRes = await fetch('/api/cloud/backup/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backupId, passphrase, dryRun: true })
+    });
+    const preview = await safeReadJson(previewRes);
+    if (!previewRes.ok || !preview) return showToast(`❌ ${preview?.error || 'Không thể xem trước bản sao lưu'}`);
 
-  const ok = confirm(
-    `♻️ XÁC NHẬN KHÔI PHỤC / SỬA THIẾT BỊ\n\n` +
-    `• Máy gốc: ${preview.device?.nodeName || 'Unknown'} (${preview.device?.platform || ''})\n` +
-    `• Thời điểm backup: ${new Date(preview.createdAt).toLocaleString('vi-VN')}\n` +
-    `• Gồm ${preview.availableFiles.length} file: ${preview.availableFiles.join(', ')}\n\n` +
-    `TunLink sẽ tự tạo 1 bản sao dự phòng an toàn trước khi khôi phục. Tiếp tục?`
-  );
-  if (!ok) return;
+    const files = Array.isArray(preview.availableFiles) ? preview.availableFiles : [];
+    const ok = confirm(
+      `♻️ XÁC NHẬN KHÔI PHỤC / SỬA THIẾT BỊ\n\n` +
+      `• Máy gốc: ${preview.device?.nodeName || 'Unknown'} (${preview.device?.platform || ''})\n` +
+      `• Thời điểm backup: ${new Date(preview.createdAt).toLocaleString('vi-VN')}\n` +
+      `• Gồm ${files.length} file: ${files.join(', ')}\n\n` +
+      `TunLink sẽ tự tạo 1 bản sao dự phòng an toàn trước khi khôi phục. Tiếp tục?`
+    );
+    if (!ok) return;
 
-  const res = await fetch('/api/cloud/backup/restore', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ backupId, passphrase, dryRun: false })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    showToast(`✅ ${data.message}`);
-    fetchMesh();
-  } else {
-    showToast(`❌ ${data.error}`);
+    const res = await fetch('/api/cloud/backup/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backupId, passphrase, dryRun: false })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      showToast(`✅ ${data.message || 'Đã khôi phục bản sao lưu'}`);
+      fetchMesh();
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể khôi phục bản sao lưu'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi khôi phục: ${err?.message || err}`);
   }
 };
 
