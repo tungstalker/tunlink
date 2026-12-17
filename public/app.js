@@ -15461,13 +15461,20 @@ document.getElementById('btn-cloud-refresh')?.addEventListener('click', async ()
 });
 
 document.getElementById('btn-cloud-rclone-install')?.addEventListener('click', async () => {
-  const res = await fetch('/api/cloud/rclone/action', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'install' })
-  });
-  const data = await res.json();
-  showToast(data.ok ? `⬇️ ${data.message}` : `⚠️ ${data.error}`);
+  try {
+    const res = await fetch('/api/cloud/rclone/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'install' })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || !data.ok) {
+      return showToast(`⚠️ ${data?.error || 'Không thể cài đặt rclone'}`);
+    }
+    showToast(`⬇️ ${data.message || 'Đã gửi yêu cầu cài đặt rclone.'}`);
+  } catch (err) {
+    showToast(`❌ Lỗi cài đặt rclone: ${err?.message || 'Không thể cài đặt rclone'}`);
+  }
 });
 
 document.getElementById('btn-cloud-rclone-auth')?.addEventListener('click', async () => {
