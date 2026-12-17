@@ -8747,8 +8747,8 @@ document.getElementById('btn-2fa-confirm-setup')?.addEventListener('click', asyn
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code })
     });
-    const data = await res.json();
-    if (!res.ok || !data.ok) return showToast(`❌ ${data.error || 'Mã 2FA không đúng!'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || !data.ok) return showToast(`❌ ${data?.error || 'Mã 2FA không đúng!'}`);
     document.getElementById('sec-2fa-setup-box')?.classList.add('hidden');
     const inp = document.getElementById('input-2fa-setup-code');
     if (inp) inp.value = '';
@@ -8757,7 +8757,7 @@ document.getElementById('btn-2fa-confirm-setup')?.addEventListener('click', asyn
     lastSecurityFp = '';
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi xác nhận 2FA: ${err.message}`);
+    showToast(`❌ Lỗi xác nhận 2FA: ${err?.message || 'Mã 2FA không đúng!'}`);
   } finally {
     btn.disabled = false;
   }
