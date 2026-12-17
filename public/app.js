@@ -22062,7 +22062,8 @@ async function loadAllianceDefaultSettings() {
   try {
     const res = await fetch('/api/alliance/defaults');
     if (!res.ok) return;
-    const data = await res.json();
+    const data = await safeReadJson(res);
+    if (!data) return;
     const def = data.defaultChatAlliance || {};
     const groups = (data.privateGroups || []).filter((g) => g && g.active);
 
