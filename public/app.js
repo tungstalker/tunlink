@@ -18158,14 +18158,22 @@ window.discardEvolveReview = async function (issueId) {
 };
 
 window.collectEvolveBacklog = async function () {
-  const res = await fetch('/api/evolve/backlog/collect', { method: 'POST' });
-  const data = await res.json();
-  if (meshData && data.selfEvolve) {
-    meshData.selfEvolve = data.selfEvolve;
-    lastSelfEvolveFp = '';
-    renderSelfEvolve();
+  try {
+    const res = await fetch('/api/evolve/backlog/collect', { method: 'POST' });
+    const data = await safeReadJson(res);
+    if (meshData && data?.selfEvolve) {
+      meshData.selfEvolve = data?.selfEvolve;
+      lastSelfEvolveFp = '';
+      renderSelfEvolve();
+    }
+    if (res.ok && data) {
+      showToast(`📥 Đã thu thập ${data.imported || 0} sự cố ưu tiên vào Self-Evolve!`);
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể thu thập backlog Self-Evolve'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi thu thập backlog: ${err?.message || 'Không thể thu thập backlog Self-Evolve'}`);
   }
-  showToast(`📥 Đã thu thập ${data.imported || 0} sự cố ưu tiên vào Self-Evolve!`);
 };
 
 window.deleteSelfEvolveIssue = async function (issueId) {
