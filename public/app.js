@@ -18306,13 +18306,17 @@ window.searchMemoryRag = async function () {
 };
 
 window.generateSkillSuggestions = async function () {
-  const res = await fetch('/api/skills/suggestions/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  const data = await res.json();
-  if (res.ok && data.ok) {
-    showToast(`✨ Đã tạo ${(data.created || []).length} đề xuất Skill/Rule mới!`);
-    refreshMemoryRagUi(true);
-  } else {
-    showToast(`❌ ${data.error || 'Không trích xuất được đề xuất'}`);
+  try {
+    const res = await fetch('/api/skills/suggestions/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      showToast(`✨ Đã tạo ${(data.created || []).length} đề xuất Skill/Rule mới!`);
+      refreshMemoryRagUi(true);
+    } else {
+      showToast(`❌ ${data?.error || `Không trích xuất được đề xuất (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi kết nối trích xuất đề xuất'}`);
   }
 };
 
