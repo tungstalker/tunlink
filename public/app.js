@@ -15415,24 +15415,28 @@ function renderCloudHub() {
 
 async function startCloudOAuth(provider, { emailHint = '', linkedAccountId = '' } = {}) {
   const scopesMode = document.getElementById('cloud-google-scope-mode')?.value || 'drive-and-gmail';
-  const res = await fetch(`/api/cloud/oauth/${provider}/start`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      emailHint: emailHint || document.getElementById('cloud-google-email-hint')?.value.trim() || '',
-      scopesMode,
-      linkedAccountId: linkedAccountId || pendingGmailLinkAccountId || ''
-    })
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    const details = document.getElementById('cloud-oauth-details');
-    if (details) details.open = true;
-    showToast(`⚠️ ${data.error || 'Chưa cấu hình OAuth App'}`);
-    return;
+  try {
+    const res = await fetch(`/api/cloud/oauth/${provider}/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        emailHint: emailHint || document.getElementById('cloud-google-email-hint')?.value.trim() || '',
+        scopesMode,
+        linkedAccountId: linkedAccountId || pendingGmailLinkAccountId || ''
+      })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || !data.authUrl) {
+      const details = document.getElementById('cloud-oauth-details');
+      if (details) details.open = true;
+      showToast(`⚠️ ${data?.error || 'Chưa cấu hình OAuth App'}`);
+      return;
+    }
+    window.open(data.authUrl, 'tunlink_cloud_oauth', 'width=560,height=720');
+    showToast('🌐 Đã mở cửa sổ đăng nhập OAuth2 — hoàn tất cấp quyền xong TunLink sẽ tự cập nhật!');
+  } catch (err) {
+    showToast(`❌ Lỗi khởi tạo OAuth2: ${err?.message || 'Chưa cấu hình OAuth App'}`);
   }
-  window.open(data.authUrl, 'tunlink_cloud_oauth', 'width=560,height=720');
-  showToast('🌐 Đã mở cửa sổ đăng nhập OAuth2 — hoàn tất cấp quyền xong TunLink sẽ tự cập nhật!');
 }
 
 window.connectGoogleDriveForGmail = function (accountId, email) {
