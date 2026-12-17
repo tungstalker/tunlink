@@ -17099,8 +17099,8 @@ async function uploadFilesToNasChunked() {
         }),
         signal
       });
-      const initData = await initRes.json();
-      if (!initRes.ok) throw new Error(initData.error || 'Khởi tạo upload NAS thất bại.');
+      const initData = await safeReadJson(initRes);
+      if (!initRes.ok || !initData) throw new Error(initData?.error || `Khởi tạo upload NAS thất bại (HTTP ${initRes.status}).`);
       activeUploadId = initData.uploadId;
 
       for (let ci = 0; ci < totalChunks; ci++) {
@@ -17154,8 +17154,8 @@ async function uploadFilesToNasChunked() {
         body: JSON.stringify({ uploadId: activeUploadId }),
         signal
       });
-      const compData = await compRes.json();
-      if (!compRes.ok) throw new Error(compData.error || 'Đẩy file lên NAS thất bại.');
+      const compData = await safeReadJson(compRes);
+      if (!compRes.ok || !compData) throw new Error(compData?.error || `Đẩy file lên NAS thất bại (HTTP ${compRes.status}).`);
       activeUploadId = '';
       if (compData.cloudHub && meshData) meshData.cloudHub = compData.cloudHub;
     }
@@ -17176,8 +17176,9 @@ async function uploadFilesToNasChunked() {
         body: JSON.stringify({ uploadId: activeUploadId })
       }).catch(() => {});
     }
-    if (statusEl) statusEl.textContent = `❌ ${err.message}`;
-    showToast(`❌ ${err.message}`);
+    const errMsg = err?.message || 'Lỗi tải file lên NAS';
+    if (statusEl) statusEl.textContent = `❌ ${errMsg}`;
+    showToast(`❌ ${errMsg}`);
   } finally {
     nasUploadAbortCtrl = null;
     if (startBtn) startBtn.disabled = false;
