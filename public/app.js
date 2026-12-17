@@ -13880,12 +13880,12 @@ document.getElementById('qchat-ctx-select')?.addEventListener('change', async (e
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ollamaNumCtx: numCtx })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không đổi được context'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không đổi được context'}`);
     showToast(`📏 Đã đổi Context Model: ${numCtx === 0 ? 'Auto (khớp Ollama)' : `${numCtx.toLocaleString('en-US')} tokens`}`);
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi đổi context: ${err.message}`);
+    showToast(`❌ Lỗi đổi context: ${err?.message || 'Không đổi được context'}`);
   }
 });
 
