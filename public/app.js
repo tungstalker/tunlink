@@ -12099,13 +12099,18 @@ document.getElementById('aipool-account-form')?.addEventListener('submit', async
     allowAiOtpRead: document.getElementById('ap-acc-allow-otp')?.checked !== false,
     autoSyncToDevices: document.getElementById('ap-acc-auto-sync')?.checked !== false
   };
-  const res = await fetch('/api/ai-pool/accounts', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi thêm tài khoản'}`);
+  let data = null;
+  try {
+    const res = await fetch('/api/ai-pool/accounts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Lỗi thêm tài khoản'}`);
+  } catch (err) {
+    return showToast(`❌ ${err?.message || 'Lỗi thêm tài khoản'}`);
+  }
   document.getElementById('ap-acc-label').value = '';
   document.getElementById('ap-acc-email').value = '';
   document.getElementById('ap-acc-password').value = '';
@@ -12126,14 +12131,19 @@ document.getElementById('aipool-account-form')?.addEventListener('submit', async
 
 window.loginCliAccount = async (id) => {
   showToast('⚙️ Đang chạy Tự Setup, Login & Test ứng dụng đi kèm (CLI, Google Drive, GitHub)...');
-  const res = await fetch(`/api/ai-pool/accounts/${encodeURIComponent(id)}/login`, { method: 'POST' });
-  const data = await res.json();
-  if (res.ok) {
-    const checkMsg = data.integrationCheck?.summary ? ` • ${data.integrationCheck.summary}` : '';
-    showToast(`✅ Đã mở Setup/Login cho ${data.accountEmail || data.label}${checkMsg}`);
-    fetchMesh();
-  } else {
-    showToast(`❌ ${data.error || 'Không mở được cửa sổ đăng nhập'}`);
+  let data = null;
+  try {
+    const res = await fetch(`/api/ai-pool/accounts/${encodeURIComponent(id)}/login`, { method: 'POST' });
+    data = await safeReadJson(res);
+    if (res.ok && data) {
+      const checkMsg = data.integrationCheck?.summary ? ` • ${data.integrationCheck.summary}` : '';
+      showToast(`✅ Đã mở Setup/Login cho ${data.accountEmail || data.label}${checkMsg}`);
+      fetchMesh();
+    } else {
+      showToast(`❌ ${data?.error || 'Không mở được cửa sổ đăng nhập'}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không mở được cửa sổ đăng nhập'}`);
   }
 };
 
@@ -12143,13 +12153,18 @@ window.changeCliAccountPassword = async (id, emailLabel) => {
   if (nextPw.trim().length < 3) {
     return showToast('⚠️ Mật khẩu mới phải có ít nhất 3 ký tự.');
   }
-  const res = await fetch(`/api/ai-pool/accounts/${encodeURIComponent(id)}/password`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ newPassword: nextPw.trim() })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi đổi mật khẩu'}`);
+  let data = null;
+  try {
+    const res = await fetch(`/api/ai-pool/accounts/${encodeURIComponent(id)}/password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ newPassword: nextPw.trim() })
+    });
+    data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Lỗi đổi mật khẩu'}`);
+  } catch (err) {
+    return showToast(`❌ ${err?.message || 'Lỗi đổi mật khẩu'}`);
+  }
   showToast(`✅ Đã đổi mật khẩu (mã hóa AES-256) cho ${emailLabel}!`);
   fetchMesh();
 };
