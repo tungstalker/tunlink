@@ -23681,12 +23681,14 @@ function initWorkflowTabListeners() {
           sender: 'Bạn (Workflow)'
         })
       });
-      const data = await res.json();
-      if (!res.ok) return showToast(`❌ ${data.error || 'Không chạy được Workflow.'}`);
+      const data = await safeReadJson(res);
+      if (!res.ok) return showToast(`❌ ${data?.error || `Không chạy được Workflow (HTTP ${res.status}).`}`);
       if (inp) inp.value = '';
       showToast('🚀 Đã khởi chạy Workflow!');
       await loadWorkflowOverview(true);
       fetchMesh();
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Lỗi kết nối khi chạy Workflow.'}`);
     } finally {
       if (btn) btn.disabled = false;
     }
