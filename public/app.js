@@ -17655,12 +17655,19 @@ function renderChatBridgePanel() {
 }
 
 document.getElementById('btn-eco-refresh')?.addEventListener('click', async () => {
-  const res = await fetch('/api/ecosystem/state?refresh=1');
-  if (res.ok && meshData) {
-    meshData.ecosystem = await res.json();
-    lastEcoFp = '';
-    renderEcosystemPanel();
-    showToast('🔄 Đã quét lại NOD, Unsloth, OpenClaw & Hermes!');
+  try {
+    const res = await fetch('/api/ecosystem/state?refresh=1');
+    const data = await safeReadJson(res);
+    if (res.ok && data && meshData) {
+      meshData.ecosystem = data;
+      lastEcoFp = '';
+      renderEcosystemPanel();
+      showToast('🔄 Đã quét lại NOD, Unsloth, OpenClaw & Hermes!');
+    } else if (!res.ok) {
+      showToast(`❌ ${data?.error || `Không quét lại được Hệ sinh thái (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi kết nối quét lại Hệ sinh thái'}`);
   }
 });
 
