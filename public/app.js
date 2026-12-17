@@ -16367,9 +16367,9 @@ async function submitNasHostSharePayload(payload) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+  const data = await safeReadJson(res);
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
   }
 
   // If sharing a disk on a remote Swarm peer, also register it into this Hub's CloudHub
@@ -16377,7 +16377,7 @@ async function submitNasHostSharePayload(payload) {
     const credRes = await fetch(`${prefix}/api/cloud/nas/host/shares/${encodeURIComponent(data.share.id)}/reveal-credentials`, {
       method: 'POST'
     }).catch(() => null);
-    const cred = credRes && credRes.ok ? await credRes.json() : null;
+    const cred = credRes && credRes.ok ? await safeReadJson(credRes) : null;
     if (cred?.lanUrl) {
       const hubRegRes = await fetch('/api/cloud/nas/drives', {
         method: 'POST',
@@ -16399,8 +16399,8 @@ async function submitNasHostSharePayload(payload) {
         })
       }).catch(() => null);
       if (hubRegRes && hubRegRes.ok) {
-        const hubRegData = await hubRegRes.json();
-        if (meshData && hubRegData.cloudHub) meshData.cloudHub = hubRegData.cloudHub;
+        const hubRegData = await safeReadJson(hubRegRes);
+        if (meshData && hubRegData?.cloudHub) meshData.cloudHub = hubRegData.cloudHub;
       }
     }
   } else if (meshData && data.cloudHub) {
