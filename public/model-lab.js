@@ -2186,12 +2186,12 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ format })
     });
-    const data = await res.json();
-    if (res.ok && data.ok) {
-      toast(data.warning ? `📦 Xuất ${data.count} mẫu (${data.format}). ⚠️ ${data.warning}` : `✅ Đã xuất ${data.count} mẫu (${data.format})!`);
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok) {
+      toast(data?.warning ? `📦 Xuất ${data?.count} mẫu (${data?.format}). ⚠️ ${data?.warning}` : `✅ Đã xuất ${data?.count} mẫu (${data?.format})!`);
       refreshDatasetAndLora();
     } else {
-      toast(`❌ ${data.error || 'Lỗi xuất Dataset'}`);
+      toast(`❌ ${data?.error || 'Lỗi xuất Dataset'}`);
     }
   }
 
@@ -2203,19 +2203,19 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ baseModel, tag })
     });
-    const data = await res.json();
-    if (res.ok && data.ok) {
-      toast(`⚙️ Đã tạo scripts train QLoRA & Modelfile (${data.job?.ollamaModel})!`);
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok) {
+      toast(`⚙️ Đã tạo scripts train QLoRA & Modelfile (${data?.job?.ollamaModel})!`);
       refreshDatasetAndLora();
     } else {
-      toast(`❌ ${data.error || 'Lỗi tạo job LoRA'}`);
+      toast(`❌ ${data?.error || 'Lỗi tạo job LoRA'}`);
     }
   }
 
   async function abortLoraTraining() {
     const res = await fetch('/api/lora/abort', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    const data = await res.json();
-    toast(data.aborted ? '⛔ Đã dừng tiến trình LoRA training.' : 'ℹ️ Không có job training nào đang chạy.');
+    const data = await res.json().catch(() => null);
+    toast(data?.aborted ? '⛔ Đã dừng tiến trình LoRA training.' : 'ℹ️ Không có job training nào đang chạy.');
     refreshDatasetAndLora();
   }
 
@@ -2225,11 +2225,11 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jobId, force })
     });
-    const data = await res.json();
-    if (res.ok && data.started) {
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.started) {
       toast('🚀 Đã bắt đầu huấn luyện QLoRA!');
     } else {
-      toast(`⏳ ${data.message || data.error || 'GPU chưa đạt ngưỡng rảnh 10 phút'}`);
+      toast(`⏳ ${data?.message || data?.error || 'GPU chưa đạt ngưỡng rảnh 10 phút'}`);
     }
     refreshDatasetAndLora();
   };
@@ -2240,8 +2240,8 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jobId })
     });
-    const data = await res.json();
-    toast(data.promoted ? `🏆 Đã Promote model ${data.promotedModel}!` : `⚠️ ${data.error || data.job?.error || 'Chưa đạt điểm promote'}`);
+    const data = await res.json().catch(() => null);
+    toast(data?.promoted ? `🏆 Đã Promote model ${data?.promotedModel}!` : `⚠️ ${data?.error || data?.job?.error || 'Chưa đạt điểm promote'}`);
     refreshDatasetAndLora();
   };
 
