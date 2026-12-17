@@ -17856,21 +17856,25 @@ document.getElementById('cb-dc-form')?.addEventListener('submit', async (e) => {
   };
   const wh = document.getElementById('cb-dc-webhook')?.value.trim();
   if (wh) payload.webhookUrl = wh;
-  const res = await fetch('/api/chat-bridge/discord', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.chatBridge = data.chatBridge;
-    lastChatBridgeFp = '';
-    renderChatBridgePanel();
-    document.getElementById('cb-dc-token').value = '';
-    document.getElementById('cb-dc-webhook').value = '';
-    showToast('✅ Đã lưu & áp dụng cầu nối Discord 2 chiều!');
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/chat-bridge/discord', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.chatBridge = data.chatBridge;
+      lastChatBridgeFp = '';
+      renderChatBridgePanel();
+      document.getElementById('cb-dc-token').value = '';
+      document.getElementById('cb-dc-webhook').value = '';
+      showToast('✅ Đã lưu & áp dụng cầu nối Discord 2 chiều!');
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể lưu cấu hình Discord Bot'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi lưu Discord Bot: ${err?.message || 'Không thể lưu cấu hình Discord Bot'}`);
   }
 });
 
