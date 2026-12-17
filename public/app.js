@@ -8817,14 +8817,14 @@ document.getElementById('btn-2fa-regen-recovery')?.addEventListener('click', asy
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password, code })
     });
-    const data = await res.json();
-    if (!res.ok || !data.ok) return showToast(`❌ ${data.error || 'Không thể tạo lại mã khôi phục'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || !data.ok) return showToast(`❌ ${data?.error || 'Không thể tạo lại mã khôi phục'}`);
     renderTotpRecoveryCodes(data.recoveryCodes || []);
     showToast('🔄 Đã tạo 8 mã khôi phục mới (các mã cũ đã bị hủy).');
     lastSecurityFp = '';
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi: ${err.message}`);
+    showToast(`❌ Lỗi: ${err?.message || 'Không thể tạo lại mã khôi phục'}`);
   } finally {
     btn.disabled = false;
   }
