@@ -11564,8 +11564,8 @@ document.getElementById('ap-cli-models-grid')?.addEventListener('click', async (
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu danh sách Model CLI'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Lỗi lưu danh sách Model CLI'}`);
     if (data.aiPool && meshData) {
       meshData.aiPool = data.aiPool;
       if (data.provider && isFlmChildProvider(data.provider)) flmKhoApiDrawerOpen = true;
@@ -11574,7 +11574,7 @@ document.getElementById('ap-cli-models-grid')?.addEventListener('click', async (
     showToast(`✅ Đã lưu danh sách xoay vòng Model cho ${AP_CLI_ENGINE_LABELS[engine] || engine}!`);
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi lưu Model CLI: ${err.message}`);
+    showToast(`❌ Lỗi lưu Model CLI: ${err?.message || 'Lỗi lưu danh sách Model CLI'}`);
   }
 });
 
