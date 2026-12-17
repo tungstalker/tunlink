@@ -8400,26 +8400,30 @@ function initSkillsRulesControls() {
     const wsKey = getCurrentWorkspaceKeyForSkills();
     const scope = document.getElementById('sr-harness-scope')?.value || 'global';
     const targetKey = (scope === 'project' && wsKey !== '__global__') ? wsKey : '__global__';
-    const res = await fetch('/api/chat/skills-rules/profile', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        workspaceKey: targetKey,
-        userNotes: document.getElementById('sr-user-notes')?.value || '',
-        includeMatrixInPrompt: document.getElementById('sr-harness-include-matrix')?.checked !== false,
-        harness: {
-          testCommand: document.getElementById('sr-harness-test')?.value || '',
-          buildCommand: document.getElementById('sr-harness-build')?.value || '',
-          lintCommand: document.getElementById('sr-harness-lint')?.value || '',
-          verifyChecklist: document.getElementById('sr-harness-checklist')?.value || '',
-          autoVerify: document.getElementById('sr-harness-auto-verify')?.checked !== false
-        }
-      })
-    });
-    const out = await res.json().catch(() => ({}));
-    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Lưu Harness & Lưu ý thất bại'}`);
-    await fetchSkillsRulesState();
-    showToast('✅ Đã lưu Harness & Lưu ý — áp dụng cho Local AI, API và CLI!');
+    try {
+      const res = await fetch('/api/chat/skills-rules/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workspaceKey: targetKey,
+          userNotes: document.getElementById('sr-user-notes')?.value || '',
+          includeMatrixInPrompt: document.getElementById('sr-harness-include-matrix')?.checked !== false,
+          harness: {
+            testCommand: document.getElementById('sr-harness-test')?.value || '',
+            buildCommand: document.getElementById('sr-harness-build')?.value || '',
+            lintCommand: document.getElementById('sr-harness-lint')?.value || '',
+            verifyChecklist: document.getElementById('sr-harness-checklist')?.value || '',
+            autoVerify: document.getElementById('sr-harness-auto-verify')?.checked !== false
+          }
+        })
+      });
+      const out = await safeReadJson(res);
+      if (!res.ok || !out?.ok) return showToast(`❌ ${out?.error || `Lưu Harness & Lưu ý thất bại (HTTP ${res.status})`}`, 'error');
+      await fetchSkillsRulesState();
+      showToast('✅ Đã lưu Harness & Lưu ý — áp dụng cho Local AI, API và CLI!');
+    } catch (err) {
+      showToast(`❌ Lỗi kết nối khi lưu Harness: ${err?.message || 'Network error'}`, 'error');
+    }
   });
   document.getElementById('btn-sr-skill-reset')?.addEventListener('click', resetSkillForm);
   document.getElementById('btn-sr-rule-reset')?.addEventListener('click', resetRuleForm);
