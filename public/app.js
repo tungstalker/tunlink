@@ -16462,22 +16462,26 @@ document.getElementById('nas-host-form')?.addEventListener('submit', async (e) =
 
 window.toggleNasHostShare = async function (shareId, patch) {
   const prefix = getNasHostApiPrefix();
-  const res = await fetch(`${prefix}/api/cloud/nas/host/shares/${encodeURIComponent(shareId)}/toggle`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch || {})
-  });
-  const data = await res.json();
-  if (res.ok && data.ok) {
-    nasHostState.shares = data.shares || nasHostState.shares;
-    nasHostState.disks = data.disks || nasHostState.disks;
-    if (meshData && data.cloudHub && !prefix) meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
-    renderNasHostSection();
-    showToast(`✅ Đã cập nhật trạng thái ổ NAS "${data.share?.name}".`);
-  } else {
-    showToast(`❌ ${data.error || 'Lỗi cập nhật'}`);
+  try {
+    const res = await fetch(`${prefix}/api/cloud/nas/host/shares/${encodeURIComponent(shareId)}/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch || {})
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      nasHostState.shares = data.shares || nasHostState.shares;
+      nasHostState.disks = data.disks || nasHostState.disks;
+      if (meshData && data.cloudHub && !prefix) meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      renderNasHostSection();
+      showToast(`✅ Đã cập nhật trạng thái ổ NAS "${data.share?.name}".`);
+    } else {
+      showToast(`❌ ${data?.error || `Lỗi cập nhật (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi cập nhật'}`);
   }
 };
 
