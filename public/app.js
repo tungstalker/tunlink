@@ -16642,20 +16642,27 @@ document.getElementById('btn-nas-test-form')?.addEventListener('click', async ()
     box.className = 'nas-test-banner mt-8';
     box.textContent = '⏳ Đang kiểm tra kết nối WebDAV NAS...';
   }
-  const res = await fetch('/api/cloud/nas/test', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(readNasFormPayload())
-  });
-  const data = await res.json();
-  if (res.ok && data.ok) {
-    if (box) {
-      box.className = 'nas-test-banner is-ok mt-8';
-      box.textContent = `✅ Kết nối WebDAV thành công! HTTP ${data.status} • ${data.latencyMs}ms${data.serverHeader ? ` • Server: ${data.serverHeader}` : ''}`;
+  try {
+    const res = await fetch('/api/cloud/nas/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(readNasFormPayload())
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data && data.ok) {
+      if (box) {
+        box.className = 'nas-test-banner is-ok mt-8';
+        box.textContent = `✅ Kết nối WebDAV thành công! HTTP ${data.status} • ${data.latencyMs}ms${data.serverHeader ? ` • Server: ${data.serverHeader}` : ''}`;
+      }
+    } else if (box) {
+      box.className = 'nas-test-banner is-err mt-8';
+      box.textContent = `❌ ${data?.error || 'Kết nối NAS thất bại'}`;
     }
-  } else if (box) {
-    box.className = 'nas-test-banner is-err mt-8';
-    box.textContent = `❌ ${data.error || 'Kết nối NAS thất bại'}`;
+  } catch (err) {
+    if (box) {
+      box.className = 'nas-test-banner is-err mt-8';
+      box.textContent = `❌ Lỗi kiểm tra NAS: ${err?.message || 'Kết nối NAS thất bại'}`;
+    }
   }
 });
 
