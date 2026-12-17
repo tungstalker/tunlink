@@ -7115,28 +7115,39 @@ window.pullNodeModel = async function (nodeId, nodeName) {
 
 window.startNodeOllama = async function (nodeId) {
   showToast('⏳ Đang khởi động Ollama...');
-  const res = await fetch('/api/ai-control/start-ollama', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId: nodeId })
-  });
-  const data = await res.json();
-  if (!res.ok || data.ok === false) return showToast(`❌ ${data.error}`);
-  showToast(`✅ ${data.message}`);
-  lastAiFleetFp = '';
-  fetchMesh();
+  try {
+    const res = await fetch('/api/ai-control/start-ollama', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || data.ok === false) return showToast(`❌ ${data?.error || 'Không khởi động được Ollama'}`);
+    showToast(`✅ ${data.message || 'Đã khởi động Ollama!'}`);
+    lastAiFleetFp = '';
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không khởi động được Ollama'}`);
+  }
 };
 
 window.setNodeAiRole = async function (nodeId, aiRole) {
-  const res = await fetch('/api/ai-control/set-role', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId: nodeId, aiRole })
-  });
-  if (res.ok) {
-    showToast(`✅ Đã đặt vai trò AI: ${aiRole}`);
-    lastAiFleetFp = '';
-    fetchMesh();
+  try {
+    const res = await fetch('/api/ai-control/set-role', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, aiRole })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok) {
+      showToast(`✅ Đã đặt vai trò AI: ${aiRole}`);
+      lastAiFleetFp = '';
+      fetchMesh();
+    } else {
+      showToast(`❌ ${data?.error || 'Không đặt được vai trò AI'}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không đặt được vai trò AI'}`);
   }
 };
 
