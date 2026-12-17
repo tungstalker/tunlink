@@ -17990,13 +17990,22 @@ window.addEventListener('unhandledrejection', (ev) => {
 
 document.getElementById('chk-auto-model-switch')?.addEventListener('change', async (e) => {
   const enabled = Boolean(e.target.checked);
-  const res = await fetch('/api/ai-control/auto-model-switch', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ enabled })
-  });
-  if (res.ok) {
-    showToast(enabled ? '🎛️ Đã bật AI tự đổi model theo công việc!' : '⏸️ Đã tắt tự đổi model tự động.');
+  try {
+    const res = await fetch('/api/ai-control/auto-model-switch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      showToast(enabled ? '🎛️ Đã bật AI tự đổi model theo công việc!' : '⏸️ Đã tắt tự đổi model tự động.');
+    } else {
+      e.target.checked = !enabled;
+      showToast(`❌ ${out?.error || `Không lưu được cài đặt (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    e.target.checked = !enabled;
+    showToast(`❌ ${err?.message || 'Lỗi kết nối'}`);
   }
 });
 
