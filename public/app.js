@@ -24654,7 +24654,8 @@ function initFeedbackForumListeners() {
   });
   document.getElementById('fb-create-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const res = await slotApiFetch('/api/feedback', {
+    try {
+      const res = await slotApiFetch('/api/feedback', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -24670,11 +24671,14 @@ function initFeedbackForumListeners() {
         authorName: meshData?.selfNodeName || 'Người dùng'
       })
     });
-    const out = await res.json().catch(() => ({}));
-    if (!res.ok || !out.ok) return showToast(`❌ ${out.error || 'Đăng bài thất bại'}`);
-    e.target.reset();
-    showToast('📢 Đã đăng góp ý lên Diễn đàn TunLink!');
-    fetchFeedbackForum();
+      const out = await safeReadJson(res);
+      if (!res.ok || !out?.ok) return showToast(`❌ ${out?.error || `Đăng bài thất bại (HTTP ${res.status})`}`);
+      e.target.reset();
+      showToast('📢 Đã đăng góp ý lên Diễn đàn TunLink!');
+      fetchFeedbackForum();
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Đăng bài thất bại'}`);
+    }
   });
   fetchFeedbackForum();
 }
