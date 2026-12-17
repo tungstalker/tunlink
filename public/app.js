@@ -12319,12 +12319,21 @@ window.changeCliAccountPassword = async (id, emailLabel) => {
 };
 
 window.toggleCliAccount = async (id, enabled) => {
-  await fetch('/api/ai-pool/accounts', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, enabled })
-  });
-  fetchMesh();
+  try {
+    const res = await fetch('/api/ai-pool/accounts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, enabled })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok !== false) {
+      fetchMesh();
+    } else {
+      showToast(`❌ Lỗi bật/tắt tài khoản CLI: ${out?.error || `HTTP ${res.status}`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi bật/tắt tài khoản CLI: ${err?.message || 'Network error'}`, 'error');
+  }
 };
 
 window.deleteCliAccount = async (id) => {
