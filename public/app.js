@@ -16783,20 +16783,24 @@ document.getElementById('nas-add-space-form')?.addEventListener('submit', async 
     quotaMb: Number(document.getElementById('nas-space-quota')?.value || 0),
     createFoldersOnNas: true
   };
-  const res = await fetch('/api/cloud/nas/spaces', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
-    document.getElementById('nas-space-agent').value = '';
-    showToast(`🔒 Đã cấp kho NAS riêng biệt cho "${rawAgent}"!`);
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/cloud/nas/spaces', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      document.getElementById('nas-space-agent').value = '';
+      showToast(`🔒 Đã cấp kho NAS riêng biệt cho "${rawAgent}"!`);
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể cấp kho NAS'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi cấp kho NAS: ${err?.message || 'Không thể cấp kho NAS'}`);
   }
 });
 
