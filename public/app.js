@@ -15771,35 +15771,39 @@ document.getElementById('btn-cloud-mkdir')?.addEventListener('click', async () =
   const cur = (document.getElementById('cloud-browser-path')?.value || '').trim();
   const full = cur ? `${cur}/${name}` : name;
 
-  if (nasActiveSpaceId) {
-    const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(nasActiveSpaceId)}/mkdir`, {
+  try {
+    if (nasActiveSpaceId) {
+      const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(nasActiveSpaceId)}/mkdir`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ area: nasActiveSpaceArea, path: full })
+      });
+      const data = await safeReadJson(res);
+      if (res.ok) {
+        showToast(`📁 Đã tạo thư mục ${full}`);
+        browseNasSpace(nasActiveSpaceId, nasActiveSpaceArea, cur);
+      } else {
+        showToast(`❌ ${data?.error || `Lỗi tạo thư mục (HTTP ${res.status})`}`);
+      }
+      return;
+    }
+
+    const driveId = document.getElementById('cloud-browser-drive')?.value;
+    if (!driveId) return showToast('⚠️ Chọn ổ Cloud / NAS trước.');
+    const res = await fetch('/api/cloud/mkdir', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ area: nasActiveSpaceArea, path: full })
+      body: JSON.stringify({ driveId, path: full })
     });
-    const data = await res.json();
+    const data = await safeReadJson(res);
     if (res.ok) {
       showToast(`📁 Đã tạo thư mục ${full}`);
-      browseNasSpace(nasActiveSpaceId, nasActiveSpaceArea, cur);
+      browseCloudCurrent(driveId, cur);
     } else {
-      showToast(`❌ ${data.error}`);
+      showToast(`❌ ${data?.error || `Lỗi tạo thư mục (HTTP ${res.status})`}`);
     }
-    return;
-  }
-
-  const driveId = document.getElementById('cloud-browser-drive')?.value;
-  if (!driveId) return showToast('⚠️ Chọn ổ Cloud / NAS trước.');
-  const res = await fetch('/api/cloud/mkdir', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ driveId, path: full })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    showToast(`📁 Đã tạo thư mục ${full}`);
-    browseCloudCurrent(driveId, cur);
-  } else {
-    showToast(`❌ ${data.error}`);
+  } catch (err) {
+    showToast(`❌ Lỗi tạo thư mục: ${err?.message || 'Không thể tạo thư mục'}`);
   }
 });
 
