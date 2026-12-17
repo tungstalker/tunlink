@@ -6383,8 +6383,8 @@ window.createNewConversation = async function (hostNodeId = '', projectId = '') 
         title: 'Hội thoại mới'
       })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Không tạo được hội thoại mới'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || !data.conversation) return showToast(`❌ ${data?.error || 'Không tạo được hội thoại mới'}`);
 
     const conv = data.conversation;
     const sel = document.getElementById('sel-project');
@@ -6427,8 +6427,8 @@ window.renameConversationPrompt = async function (convId, oldTitle) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ conversationId: convId, title: nextTitle.trim() })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không đổi tên được hội thoại'}`);
     lastWorkspaceTreeFingerprint = '';
     await fetchChatState();
     showToast('✅ Đã đổi tên hội thoại!');
@@ -6445,8 +6445,8 @@ window.deleteConversationItem = async function (convId, title) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ conversationId: convId })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không xóa được hội thoại'}`);
     if (openConvMenuId === convId) closeConvActionMenu();
     if (inlineRenamingConvId === convId) inlineRenamingConvId = '';
     if (activeConversationId === convId) {
