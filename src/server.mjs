@@ -112,6 +112,11 @@ import { TunnelManager, clearCloudflaredCache, setupCloudflareNamedDomain } from
 import { getVoiceCapabilities, transcribeAudio, synthesizeSpeech, stopLocalVoiceWorker, VoiceEngineError } from './voice.mjs';
 import { sendWakeOnLan, sendWakeOnLanMany, normalizeMac } from './wol.mjs';
 import {
+  SwarmCrdtLedger,
+  calculateFairTaskPrice,
+  decomposeMapReducePlan
+} from './ledger.mjs';
+import {
   powerManager,
   startPowerManager,
   stopPowerManager,
@@ -2489,6 +2494,11 @@ swarm.setSwarmAlliance(swarmAlliance);
 const externalApi = new ExternalApiManager({
   dataDir: DATA_DIR,
   getConfig: () => config
+});
+
+const swarmLedger = new SwarmCrdtLedger({
+  dataDir: DATA_DIR,
+  nodeId: config.nodeId
 });
 
 // =========================================================
@@ -19038,6 +19048,23 @@ async function handleRequestInner(req, res) {
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err?.message || 'Power manager update failed.' });
         }
+      }
+      if (req.method === 'GET' && pathname === '/api/v1/ledger/status') {
+        return sendJson(res, 200, { ok: true, ...swarmLedger.getSummary() });
+      }
+      if (req.method === 'POST' && pathname === '/api/v1/ledger/price') {
+        const body = await readJsonBody(req);
+        const quote = calculateFairTaskPrice(body || {});
+        const mapReducePlan = body?.includePlan ? decomposeMapReducePlan({ jobId: body?.jobId || '', totalBudget: quote.totalTokens }) : null;
+        return sendJson(res, 200, { ok: true, quote, ...(mapReducePlan ? { mapReducePlan } : {}) });
+      }
+      if (req.method === 'GET' && pathname === '/api/v1/ledger/crdt/snapshot') {
+        return sendJson(res, 200, { ok: true, ...swarmLedger.exportSnapshot() });
+      }
+      if (req.method === 'POST' && pathname === '/api/v1/ledger/crdt/merge') {
+        const body = await readJsonBody(req);
+        const merged = swarmLedger.merge(body || {});
+        return sendJson(res, 200, merged);
       }
       if (req.method === 'GET' && pathname === '/api/vms/status') {
         return sendJson(res, 200, await getLocalVmStatus({ nodeId: config.nodeId, nodeName: config.nodeName }));

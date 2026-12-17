@@ -100,7 +100,8 @@ const ALLOWED_PORTAL_SLOT_PREFIXES = [
   '/api/cli-autopilot/',
   '/api/mcp/',
   '/api/studio/',
-  '/api/help/requests/'
+  '/api/help/requests/',
+  '/api/v1/ledger/'
 ];
 
 export function isAllowedGatewayApiPath(apiPath) {
