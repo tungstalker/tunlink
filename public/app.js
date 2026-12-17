@@ -10910,22 +10910,26 @@ function openRiskWarningModal({ kind, id, name, risk }) {
 document.getElementById('btn-risk-pause')?.addEventListener('click', async () => {
   const modal = document.getElementById('risk-warning-modal');
   if (pendingRiskItem) {
-    if (pendingRiskItem.kind === 'provider') {
-      await fetch('/api/ai-pool/providers', {
+    const url = pendingRiskItem.kind === 'provider' ? '/api/ai-pool/providers' : '/api/ai-pool/accounts';
+    try {
+      const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: pendingRiskItem.id, enabled: false })
       });
-    } else {
-      await fetch('/api/ai-pool/accounts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: pendingRiskItem.id, enabled: false })
-      });
+      const out = await safeReadJson(res);
+      if (res.ok && out?.ok !== false) {
+        showToast(`⏸️ Đã TẠM NGƯNG "${pendingRiskItem.name}" để bảo vệ tài khoản khỏi bị BAN.`);
+        pendingRiskItem = null;
+        fetchMesh();
+        modal?.classList.add('hidden');
+      } else {
+        showToast(`❌ Lỗi tạm ngưng mục rủi ro: ${out?.error || `HTTP ${res.status}`}`, 'error');
+      }
+    } catch (err) {
+      showToast(`❌ Lỗi kết nối khi tạm ngưng mục rủi ro: ${err?.message || 'Network error'}`, 'error');
     }
-    showToast(`⏸️ Đã TẠM NGƯNG "${pendingRiskItem.name}" để bảo vệ tài khoản khỏi bị BAN.`);
-    pendingRiskItem = null;
-    fetchMesh();
+    return;
   }
   modal?.classList.add('hidden');
 });
