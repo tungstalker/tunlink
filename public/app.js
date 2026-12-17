@@ -24797,12 +24797,20 @@ window.fetchOtpForAuthSession = async function (sessionId) {
 };
 
 window.cancelAuthAssistSession = async function (sessionId) {
-  await slotApiFetch('/api/auth-assist/cancel', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId })
-  });
-  pollAuthAssistSessions();
+  try {
+    const res = await slotApiFetch('/api/auth-assist/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId })
+    });
+    const out = await safeReadJson(res);
+    if (!res.ok || out?.ok === false) {
+      showToast(`❌ ${out?.error || `Lỗi hủy phiên xác minh (HTTP ${res.status})`}`);
+    }
+    pollAuthAssistSessions();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi hủy phiên xác minh'}`);
+  }
 };
 
 function renderAuthAssistUi() {
