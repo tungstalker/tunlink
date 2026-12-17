@@ -15593,17 +15593,22 @@ document.getElementById('cloud-add-drive-form')?.addEventListener('submit', asyn
 });
 
 window.toggleCloudDriveFlag = async function (driveId, field, value) {
-  const res = await fetch('/api/cloud/drives', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: driveId, [field]: value })
-  });
-  const data = await res.json();
-  if (res.ok) {
+  try {
+    const res = await fetch('/api/cloud/drives', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: driveId, [field]: value })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      return showToast(`❌ ${data?.error || 'Không thể cập nhật quyền ổ Cloud'}`);
+    }
     if (meshData) meshData.cloudHub = data.cloudHub;
     lastCloudHubFp = '';
     renderCloudHub();
     showToast('✅ Đã cập nhật quyền ổ Cloud!');
+  } catch (err) {
+    showToast(`❌ Lỗi cập nhật quyền ổ Cloud: ${err?.message || 'Không thể cập nhật quyền ổ Cloud'}`);
   }
 };
 
