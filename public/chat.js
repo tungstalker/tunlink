@@ -2566,9 +2566,9 @@ async function openCodeReviewPanel({ path, files = [], hostNodeId = '', projectI
         jobId: jobId || ''
       })
     });
-    const out = await res.json();
+    const out = await safeReadJson(res);
     if (codeReviewState.path !== cleanPath) return;
-    if (!res.ok || out?.ok === false) {
+    if (!res.ok || !out || out.ok === false) {
       codeReviewState.loading = false;
       codeReviewState.error = out?.error || 'Không tải được diff của file.';
       renderCodeReviewPanel();
@@ -2619,7 +2619,8 @@ document.getElementById('btn-crp-copy')?.addEventListener('click', async () => {
 window.__TunLinkChatUi = {
   parseAssistantResponse,
   renderSafeMarkdown,
-  parseUnifiedDiffLines
+  parseUnifiedDiffLines,
+  safeReadJson
 };
 
 window.toggleSpeakMsg = function (msgId) {
@@ -2631,6 +2632,15 @@ window.toggleSpeakMsg = function (msgId) {
   if (!msg) return;
   speakText(msg.text, msgId);
 };
+
+async function safeReadJson(res) {
+  try {
+    const data = await res.json();
+    return (data && typeof data === "object") ? data : null;
+  } catch {
+    return null;
+  }
+}
 
 window.fillPrompt = function (txt) {
   const inp = document.getElementById('chat-input');
@@ -2645,31 +2655,39 @@ window.switchModelOn = async function (nodeId, explicitModel = '') {
   if (!model) return;
   if (sel && sel.value !== model) sel.value = model;
   showToast(`⏳ Đang nạp mô hình ${model}...`);
-  const res = await fetch('/api/chat/switch-model', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId: nodeId, model, preload: true, unloadOthers: true })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(`✅ Đã chuyển sang mô hình ${model}!`);
-  lastRosterFingerprint = '';
-  lastCtxFingerprint = '';
-  fetchChatState();
+  try {
+    const res = await fetch('/api/chat/switch-model', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, model, preload: true, unloadOthers: true })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không chuyển được mô hình.'}`);
+    showToast(`✅ Đã chuyển sang mô hình ${model}!`);
+    lastRosterFingerprint = '';
+    lastCtxFingerprint = '';
+    fetchChatState();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi khi chuyển mô hình.'}`);
+  }
 };
 
 window.startOllamaOn = async function (nodeId) {
   showToast('⏳ Đang khởi động Ollama...');
-  const res = await fetch('/api/chat/start-ollama', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetNodeId: nodeId })
-  });
-  const data = await res.json();
-  if (!res.ok || data.ok === false) return showToast(`❌ ${data.error}`);
-  showToast(`✅ ${data.message}`);
-  lastRosterFingerprint = '';
-  fetchChatState();
+  try {
+    const res = await fetch('/api/chat/start-ollama', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || data.ok === false) return showToast(`❌ ${data?.error || 'Không khởi động được Ollama.'}`);
+    showToast(`✅ ${data.message || 'Đã gửi lệnh khởi động Ollama.'}`);
+    lastRosterFingerprint = '';
+    fetchChatState();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi khi khởi động Ollama.'}`);
+  }
 };
 
 // Context Controls Handlers
@@ -2692,11 +2710,17 @@ async function saveContextSettings(reloadModel = false) {
     return showToast('❌ Hãy nhập số token ngữ cảnh từ 1,024 đến 1,048,576!');
   }
   showToast(reloadModel ? '⏳ Đang lưu cài đặt ngữ cảnh và nạp lại mô hình...' : '⏳ Đang lưu cài đặt ngữ cảnh...');
-  const res = await fetch('/api/chat/context', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ollamaNumCtx, chatContextMessages, reloadModel })
-  });
+  let res;
+  try {
+    res = await fetch('/api/chat/context', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ollamaNumCtx, chatContextMessages, reloadModel })
+    });
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi kết nối khi lưu cài đặt ngữ cảnh.'}`);
+    return;
+  }
   const data = await res.json();
   if (!res.ok) return showToast(`❌ ${data.error || 'Không lưu được cài đặt ngữ cảnh'}`);
   lastCtxFingerprint = '';
