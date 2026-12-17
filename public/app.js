@@ -18087,7 +18087,8 @@ document.getElementById('evolve-report-form')?.addEventListener('submit', async 
 
 document.getElementById('evolve-settings-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const res = await fetch('/api/evolve/settings', {
+  try {
+    const res = await fetch('/api/evolve/settings', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -18098,13 +18099,18 @@ document.getElementById('evolve-settings-form')?.addEventListener('submit', asyn
       verifyCommand: document.getElementById('evo-set-cmd')?.value.trim() || '',
       mode: document.getElementById('evo-set-mode')?.value || 'review'
     })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.selfEvolve = data.selfEvolve;
-    lastSelfEvolveFp = '';
-    renderSelfEvolve();
-    showToast('✅ Đã lưu cấu hình AI Tự sửa & Tự Publish GitHub!');
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData && data.selfEvolve) meshData.selfEvolve = data.selfEvolve;
+      lastSelfEvolveFp = '';
+      renderSelfEvolve();
+      showToast('✅ Đã lưu cấu hình AI Tự sửa & Tự Publish GitHub!');
+    } else {
+      showToast(`❌ ${data?.error || `Không lưu được cấu hình Self-Evolve (HTTP ${res.status})`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi kết nối lưu cấu hình Self-Evolve'}`);
   }
 });
 
