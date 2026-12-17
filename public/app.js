@@ -18223,7 +18223,8 @@ window.refreshMemoryRagUi = async function (force = false) {
   try {
     const res = await fetch('/api/memory/state');
     if (!res.ok) return;
-    const data = await res.json();
+    const data = await safeReadJson(res);
+    if (!data) return;
     pillEl.textContent = `${data.totalChunks || 0} ký ức • ${data.backend || 'bm25'}`;
     pillEl.className = `pill ${data.pendingSuggestionsCount > 0 ? 'pill-busy' : 'pill-ok'}`;
 
