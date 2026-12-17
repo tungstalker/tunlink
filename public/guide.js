@@ -559,9 +559,9 @@
     render();
     try {
       const res = await fetch('/api/guide');
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
+        throw new Error(data?.error || (res.ok ? 'Phản hồi không phải JSON (proxy/CDN trả HTML lỗi).' : `HTTP ${res.status}`));
       }
       state.doc = {
         path: data.path || 'docs/USER_GUIDE.md',
@@ -594,9 +594,9 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content: String(content || '') })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
+        throw new Error(data?.error || (res.ok ? 'Phản hồi không phải JSON (proxy/CDN trả HTML lỗi).' : `HTTP ${res.status}`));
       }
       state.doc = {
         ...state.doc,
@@ -631,9 +631,9 @@
           autoSave: state.autoSaveAi
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
+        throw new Error(data?.error || (res.ok ? 'Phản hồi không phải JSON (proxy/CDN trả HTML lỗi).' : `HTTP ${res.status}`));
       }
       const draft = String(data.draft || '');
       state.draftText = draft;
@@ -675,9 +675,9 @@
     render();
     try {
       const res = await fetch('/api/guide/sync-library', { method: 'POST' });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
-        throw new Error(data?.error || `HTTP ${res.status}`);
+        throw new Error(data?.error || (res.ok ? 'Phản hồi không phải JSON (proxy/CDN trả HTML lỗi).' : `HTTP ${res.status}`));
       }
       if (data.state) {
         state.doc = {
