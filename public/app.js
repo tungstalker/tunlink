@@ -4113,18 +4113,22 @@ document.getElementById('btn-exp-mkdir').addEventListener('click', async () => {
   const name = prompt('Tên thư mục mới:');
   if (!name || !name.trim()) return;
   const targetNodeId = document.getElementById('exp-target-node').value;
-  const res = await meshOrLocalFetch(targetNodeId, {
-    localPath: '/api/fs/mkdir',
-    meshPath: '/api/mesh/fs/mkdir',
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    localBody: JSON.stringify({ parentPath: explorerState.currentPath, name: name.trim() }),
-    meshBody: JSON.stringify({ targetNodeId, parentPath: explorerState.currentPath, name: name.trim() })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast(`❌ ${data.error}`);
-  showToast(`📁 Đã tạo thư mục ${data.name}`);
-  loadExplorerDir(explorerState.currentPath);
+  try {
+    const res = await meshOrLocalFetch(targetNodeId, {
+      localPath: '/api/fs/mkdir',
+      meshPath: '/api/mesh/fs/mkdir',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      localBody: JSON.stringify({ parentPath: explorerState.currentPath, name: name.trim() }),
+      meshBody: JSON.stringify({ targetNodeId, parentPath: explorerState.currentPath, name: name.trim() })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không tạo được thư mục'}`);
+    showToast(`📁 Đã tạo thư mục ${data.name}`);
+    loadExplorerDir(explorerState.currentPath);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không tạo được thư mục'}`);
+  }
 });
 
 const expUploadInput = document.getElementById('exp-upload-input');
@@ -4133,30 +4137,44 @@ expUploadInput.addEventListener('change', async () => {
   const files = Array.from(expUploadInput.files || []);
   if (files.length === 0) return;
   const targetNodeId = document.getElementById('exp-target-node').value;
-  for (const f of files) {
-    showToast(`⬆️ Đang upload ${f.name}...`);
-    const res = await meshOrLocalFetch(targetNodeId, {
-      localPath: '/api/fs/upload',
-      meshPath: '/api/mesh/fs/upload',
-      method: 'POST',
-      localHeaders: {
-        'X-Target-Dir': encodeURIComponent(explorerState.currentPath),
-        'X-File-Name': encodeURIComponent(f.name)
-      },
-      meshHeaders: {
-        'X-Target-Node': encodeURIComponent(targetNodeId),
-        'X-Target-Dir': encodeURIComponent(explorerState.currentPath),
-        'X-File-Name': encodeURIComponent(f.name)
-      },
-      localBody: f,
-      meshBody: f
-    });
-    const data = await res.json();
-    if (!res.ok) showToast(`❌ Lỗi upload ${f.name}: ${data.error}`);
+  try {
+    let okCount = 0;
+    for (const f of files) {
+      showToast(`⬆️ Đang upload ${f.name}...`);
+      try {
+        const res = await meshOrLocalFetch(targetNodeId, {
+          localPath: '/api/fs/upload',
+          meshPath: '/api/mesh/fs/upload',
+          method: 'POST',
+          localHeaders: {
+            'X-Target-Dir': encodeURIComponent(explorerState.currentPath),
+            'X-File-Name': encodeURIComponent(f.name)
+          },
+          meshHeaders: {
+            'X-Target-Node': encodeURIComponent(targetNodeId),
+            'X-Target-Dir': encodeURIComponent(explorerState.currentPath),
+            'X-File-Name': encodeURIComponent(f.name)
+          },
+          localBody: f,
+          meshBody: f
+        });
+        const data = await safeReadJson(res);
+        if (!res.ok || !data) {
+          showToast(`❌ Lỗi upload ${f.name}: ${data?.error || ('HTTP ' + res.status)}`);
+        } else {
+          okCount += 1;
+        }
+      } catch (err) {
+        showToast(`❌ Lỗi upload ${f.name}: ${err?.message || 'Lỗi kết nối'}`);
+      }
+    }
+    if (okCount > 0) {
+      showToast(`✅ Đã upload xong ${okCount}/${files.length} file vào ${explorerState.currentPath}!`);
+      loadExplorerDir(explorerState.currentPath);
+    }
+  } finally {
+    expUploadInput.value = '';
   }
-  expUploadInput.value = '';
-  showToast(`✅ Đã upload xong ${files.length} file vào ${explorerState.currentPath}!`);
-  loadExplorerDir(explorerState.currentPath);
 });
 
 // ==========================================
