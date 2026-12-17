@@ -8707,8 +8707,8 @@ document.getElementById('btn-2fa-start-setup')?.addEventListener('click', async 
   btn.disabled = true;
   try {
     const res = await fetch('/api/auth/2fa/setup', { method: 'POST' });
-    const data = await res.json();
-    if (!res.ok || !data.ok) return showToast(`❌ ${data.error || 'Không thể khởi tạo 2FA'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || !data.ok) return showToast(`❌ ${data?.error || 'Không thể khởi tạo 2FA'}`);
     const qrBox = document.getElementById('sec-2fa-qr-box');
     const secText = document.getElementById('sec-2fa-secret-text');
     const setupBox = document.getElementById('sec-2fa-setup-box');
@@ -8719,7 +8719,7 @@ document.getElementById('btn-2fa-start-setup')?.addEventListener('click', async 
     setupBox?.classList.remove('hidden');
     document.getElementById('input-2fa-setup-code')?.focus();
   } catch (err) {
-    showToast(`❌ Lỗi khởi tạo 2FA: ${err.message}`);
+    showToast(`❌ Lỗi khởi tạo 2FA: ${err?.message || 'Không thể khởi tạo 2FA'}`);
   } finally {
     btn.disabled = false;
   }
