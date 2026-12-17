@@ -17887,14 +17887,18 @@ async function triggerBridgePairing(platform) {
 
 async function triggerBridgeTest(platform) {
   showToast(`🧪 Đang kiểm tra kết nối Bot ${platform}...`);
-  const res = await fetch('/api/chat-bridge/test', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ platform })
-  });
-  const data = await res.json();
-  if (meshData && data.chatBridge) { meshData.chatBridge = data.chatBridge; lastChatBridgeFp = ''; renderChatBridgePanel(); }
-  showToast(res.ok ? `✅ ${data.message}` : `❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/chat-bridge/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform })
+    });
+    const data = await safeReadJson(res);
+    if (meshData && data?.chatBridge) { meshData.chatBridge = data.chatBridge; lastChatBridgeFp = ''; renderChatBridgePanel(); }
+    showToast(res.ok && data ? `✅ ${data.message}` : `❌ ${data?.error || 'Kiểm tra kết nối Bot thất bại'}`);
+  } catch (err) {
+    showToast(`❌ Lỗi kiểm tra Bot: ${err?.message || 'Kiểm tra kết nối Bot thất bại'}`);
+  }
 }
 
 document.getElementById('btn-cb-tg-pair')?.addEventListener('click', () => triggerBridgePairing('telegram'));
