@@ -17391,20 +17391,24 @@ window.inspectGmailInbox = async function (channelId) {
   if (!box) return;
   box.classList.remove('hidden');
   box.innerHTML = '<p class="muted small-text">⏳ Đang tải 10 email Gmail gần nhất...</p>';
-  const res = await fetch(`/api/cloud/gmail/messages?channelId=${encodeURIComponent(channelId)}&max=10`);
-  const data = await res.json();
-  if (!res.ok) {
-    box.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data.error)}</p>`;
-    return;
+  try {
+    const res = await fetch(`/api/cloud/gmail/messages?channelId=${encodeURIComponent(channelId)}&max=10`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      box.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(data?.error || 'Không thể tải email Gmail')}</p>`;
+      return;
+    }
+    box.innerHTML = `<div class="small-text" style="margin-bottom:6px;"><strong>📧 Gmail (${escapeHtml(data.email || '')}) — 10 thư gần nhất:</strong></div>` +
+      (data.messages || []).map((m) => `
+        <div class="file-item">
+          <div>
+            <strong>${escapeHtml(m.subject)}</strong>
+            <div class="proj-path">${escapeHtml(m.from)} • ${escapeHtml(m.snippet || '').slice(0, 140)}</div>
+          </div>
+        </div>`).join('');
+  } catch (err) {
+    box.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ Lỗi tải Gmail: ${escapeHtml(err?.message || 'Không thể tải email Gmail')}</p>`;
   }
-  box.innerHTML = `<div class="small-text" style="margin-bottom:6px;"><strong>📧 Gmail (${escapeHtml(data.email || '')}) — 10 thư gần nhất:</strong></div>` +
-    (data.messages || []).map((m) => `
-      <div class="file-item">
-        <div>
-          <strong>${escapeHtml(m.subject)}</strong>
-          <div class="proj-path">${escapeHtml(m.from)} • ${escapeHtml(m.snippet || '').slice(0, 140)}</div>
-        </div>
-      </div>`).join('');
 };
 
 // =========================================================
