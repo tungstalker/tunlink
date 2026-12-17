@@ -11193,8 +11193,8 @@ document.getElementById('btn-ap-add-bulk')?.addEventListener('click', async () =
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error || 'Lỗi lưu hàng loạt API Token'}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Lỗi lưu hàng loạt API Token'}`);
     if (bulkEl) bulkEl.value = '';
     document.getElementById('ap-bulk-box')?.classList.add('hidden');
     if (data.aiPool && meshData) {
@@ -11206,7 +11206,7 @@ document.getElementById('btn-ap-add-bulk')?.addEventListener('click', async () =
     showToast(`✅ Đã lưu hàng loạt ${addedCount} API Token vào kho mã hóa!`);
     fetchMesh();
   } catch (err) {
-    showToast(`❌ Lỗi kết nối khi lưu hàng loạt Token: ${err.message}`);
+    showToast(`❌ Lỗi kết nối khi lưu hàng loạt Token: ${err?.message || 'Lỗi không xác định'}`);
   }
 });
 
