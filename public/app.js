@@ -11812,14 +11812,18 @@ document.getElementById('aipool-webai-form')?.addEventListener('submit', async (
 
 window.testWebAiChannel = async (id) => {
   showToast('🧪 Đang kiểm tra kết nối Bản Web...');
-  const res = await fetch(`/api/ai-pool/web-channels/${encodeURIComponent(id)}/test`, { method: 'POST' });
-  const data = await res.json().catch(() => ({}));
-  if (data.ok) {
-    showToast(`✅ ${data.detail || 'Kênh Bản Web hoạt động tốt!'}`);
-  } else {
-    showToast(`⚠️ ${data.detail || data.error || 'Không kiểm tra được kênh Bản Web'}`);
+  try {
+    const res = await fetch(`/api/ai-pool/web-channels/${encodeURIComponent(id)}/test`, { method: 'POST' });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      showToast(`✅ ${data.detail || 'Kênh Bản Web hoạt động tốt!'}`);
+    } else {
+      showToast(`⚠️ ${data?.detail || data?.error || `Không kiểm tra được kênh Bản Web (HTTP ${res.status})`}`);
+    }
+    fetchMesh();
+  } catch (err) {
+    showToast(`❌ Lỗi kết nối khi kiểm tra Bản Web: ${err?.message || 'Network error'}`, 'error');
   }
-  fetchMesh();
 };
 
 window.openWebAiChannel = async (id) => {
