@@ -16488,14 +16488,15 @@ window.showNasHostMountGuide = async function (shareId) {
   box.innerHTML = '<p class="muted small-text">⏳ Đang lấy thông tin kết nối WebDAV...</p>';
 
   const prefix = getNasHostApiPrefix();
-  const res = await fetch(`${prefix}/api/cloud/nas/host/shares/${encodeURIComponent(shareId)}/reveal-credentials`, {
-    method: 'POST'
-  });
-  const c = await res.json();
-  if (!res.ok || !c.ok) {
-    box.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(c.error || 'Không lấy được thông tin kết nối')}</p>`;
-    return;
-  }
+  try {
+    const res = await fetch(`${prefix}/api/cloud/nas/host/shares/${encodeURIComponent(shareId)}/reveal-credentials`, {
+      method: 'POST'
+    });
+    const c = await safeReadJson(res);
+    if (!res.ok || !c?.ok) {
+      box.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(c?.error || `Không lấy được thông tin kết nối (HTTP ${res.status})`)}</p>`;
+      return;
+    }
 
   box.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
@@ -16526,6 +16527,9 @@ window.showNasHostMountGuide = async function (shareId) {
       <button type="button" class="btn btn-xs btn-ghost" onclick="copyTextValue('${escapeJsAttr(c.linuxCmd)}', 'Đã copy lệnh rclone Linux/macOS!')">📋 Copy lệnh</button>
     </div>
   `;
+  } catch (err) {
+    box.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">❌ ${escapeHtml(err?.message || 'Lỗi kết nối WebDAV')}</p>`;
+  }
 };
 
 window.rotateNasHostPassword = async function (shareId) {
