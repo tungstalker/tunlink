@@ -17821,26 +17821,30 @@ document.getElementById('eco-dispatch-form')?.addEventListener('submit', async (
 // Telegram & Discord 2-Way Bot Forms
 document.getElementById('cb-tg-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const res = await fetch('/api/chat-bridge/telegram', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      botToken: document.getElementById('cb-tg-token')?.value.trim(),
-      allowedChatIds: document.getElementById('cb-tg-chats')?.value.trim(),
-      defaultMode: document.getElementById('cb-tg-mode')?.value || 'swarm',
-      enabled: Boolean(document.getElementById('cb-tg-enabled')?.checked),
-      mirrorWebChat: Boolean(document.getElementById('cb-tg-mirror')?.checked)
-    })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.chatBridge = data.chatBridge;
-    lastChatBridgeFp = '';
-    renderChatBridgePanel();
-    document.getElementById('cb-tg-token').value = '';
-    showToast('✅ Đã lưu & áp dụng cầu nối Telegram 2 chiều!');
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch('/api/chat-bridge/telegram', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        botToken: document.getElementById('cb-tg-token')?.value.trim(),
+        allowedChatIds: document.getElementById('cb-tg-chats')?.value.trim(),
+        defaultMode: document.getElementById('cb-tg-mode')?.value || 'swarm',
+        enabled: Boolean(document.getElementById('cb-tg-enabled')?.checked),
+        mirrorWebChat: Boolean(document.getElementById('cb-tg-mirror')?.checked)
+      })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.chatBridge = data.chatBridge;
+      lastChatBridgeFp = '';
+      renderChatBridgePanel();
+      document.getElementById('cb-tg-token').value = '';
+      showToast('✅ Đã lưu & áp dụng cầu nối Telegram 2 chiều!');
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể lưu cấu hình Telegram Bot'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi lưu Telegram Bot: ${err?.message || 'Không thể lưu cấu hình Telegram Bot'}`);
   }
 });
 
