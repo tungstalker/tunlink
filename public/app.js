@@ -8649,8 +8649,8 @@ document.getElementById('localhost-reset-confirm-form')?.addEventListener('submi
         revokeOthers
       })
     });
-    const data = await res.json();
-    if (!res.ok) return showToast(`❌ ${data.error}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không đặt lại được mật khẩu'}`);
 
     clearInterval(humanResetTimer);
     activeHumanResetChallengeId = null;
@@ -8664,6 +8664,8 @@ document.getElementById('localhost-reset-confirm-form')?.addEventListener('submi
     showToast(`🛡️ Đã đặt lại mật khẩu mới thành công trên Localhost!${data.revokedCount ? ` (Đã đăng xuất ${data.revokedCount} thiết bị khác)` : ''}`);
     lastSecurityFp = '';
     fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không đặt lại được mật khẩu'}`);
   } finally {
     btn.disabled = false;
   }
