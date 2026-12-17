@@ -8257,9 +8257,9 @@ document.getElementById('btn-show-pw-hint')?.addEventListener('click', async () 
   }
   try {
     const res = await fetch('/api/auth/hint');
-    const data = await res.json();
-    if (!res.ok) {
-      box.textContent = `⚠️ ${data.error || 'Không tải được gợi ý.'}`;
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      box.textContent = `⚠️ ${data?.error || 'Không tải được gợi ý.'}`;
     } else if (data.hasHint && data.hint) {
       box.textContent = `💡 Gợi ý mật khẩu: ${data.hint}`;
     } else {
