@@ -16833,16 +16833,20 @@ window.revealNasSpaceToken = async function (spaceId) {
 
 window.rotateNasSpaceToken = async function (spaceId) {
   if (!confirm('Đổi Token mới cho kho AI này? Token cũ sẽ bị vô hiệu hóa ngay lập tức.')) return;
-  const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(spaceId)}/rotate-token`, { method: 'POST' });
-  const data = await res.json();
-  if (res.ok) {
-    if (meshData) meshData.cloudHub = data.cloudHub;
-    lastCloudHubFp = '';
-    renderCloudHub();
-    await window.tunlinkCopyText(data.token);
-    showToast('🔑 Đã xoay vòng Token mới & copy vào clipboard!');
-  } else {
-    showToast(`❌ ${data.error}`);
+  try {
+    const res = await fetch(`/api/cloud/nas/spaces/${encodeURIComponent(spaceId)}/rotate-token`, { method: 'POST' });
+    const data = await safeReadJson(res);
+    if (res.ok && data) {
+      if (meshData) meshData.cloudHub = data.cloudHub;
+      lastCloudHubFp = '';
+      renderCloudHub();
+      await window.tunlinkCopyText(data.token);
+      showToast('🔑 Đã xoay vòng Token mới & copy vào clipboard!');
+    } else {
+      showToast(`❌ ${data?.error || 'Không thể xoay vòng NAS Token'}`);
+    }
+  } catch (err) {
+    showToast(`❌ Lỗi xoay vòng NAS Token: ${err?.message || 'Không thể xoay vòng NAS Token'}`);
   }
 };
 
