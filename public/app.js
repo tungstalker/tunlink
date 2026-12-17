@@ -3471,14 +3471,14 @@ document.getElementById('task-form')?.addEventListener('submit', async (e) => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ targetNodeId, projectId, engine, instruction, continueLast })
     });
-    const data = await res.json();
+    const data = await safeReadJson(res);
     const box = document.getElementById('live-result');
     box.classList.remove('hidden');
 
-    if (!res.ok) {
+    if (!res.ok || !data) {
       document.getElementById('res-title').textContent = '❌ Có lỗi xảy ra';
       document.getElementById('res-meta').textContent = '';
-      document.getElementById('res-output').textContent = data.error || 'Unknown error';
+      document.getElementById('res-output').textContent = data?.error || 'Unknown error';
       document.getElementById('res-git').classList.add('hidden');
       pill.className = 'pill pill-err';
       pill.textContent = 'Lỗi';
