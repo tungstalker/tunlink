@@ -3588,6 +3588,23 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 }
 
 @media (max-width: 640px) {
+  .header-inner { padding: 7px 10px; gap: 6px; flex-wrap: nowrap; }
+  .header-inner .brand h1 { font-size: 1.05rem; }
+  .header-inner .top-actions {
+    gap: 4px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    max-width: 100%;
+    justify-content: flex-start;
+  }
+  .header-inner .top-actions::-webkit-scrollbar { display: none; }
+  .header-inner .top-actions .btn,
+  .header-inner .top-actions .ui-mode-btn {
+    padding: 5px 8px;
+    font-size: 0.78rem;
+    white-space: nowrap;
+  }
   .ap-worker-matrix,
   .ap-cli-models-grid {
     grid-template-columns: 1fr;

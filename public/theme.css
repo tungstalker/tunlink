@@ -762,43 +762,27 @@ textarea:focus {
 }
 
 @media (max-width: 600px) {
-  .chat-header {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .hdr-left {
-    flex: 0 0 auto;
-    width: 100%;
-  }
-  .hdr-right {
-    width: 100%;
-    justify-content: flex-start;
-  }
   [data-lang-toggle].chat-hdr-lang {
     display: none;
-  }
-  #btn-hdr-new-conv {
-    padding: 5px 8px;
   }
   .chat-header .hdr-sub {
     display: none;
   }
   .chat-stream {
-    padding: 12px 10px 16px;
-    gap: 11px;
+    padding: 10px 8px 14px;
+    gap: 10px;
   }
   .msg .bubble {
-    padding: 10px 13px;
+    padding: 10px 12px;
     font-size: 0.92rem;
   }
   .composer-wrap {
-    padding: 8px 10px calc(10px + env(safe-area-inset-bottom));
+    padding: 6px 8px calc(8px + env(safe-area-inset-bottom));
   }
   .send-btn,
   .mic-btn,
   .voice-call-btn {
-    padding: 10px 12px;
-    min-height: 42px;
+    min-height: 36px;
   }
 }
 

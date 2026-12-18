@@ -8,6 +8,16 @@
   const STYLE_ID = 'tunlink-failsafe-bar-style';
   const CRASH_ID = 'tl-fs-crash-banner';
   const BAR_HEIGHT_PX = 38;
+  const MOBILE_BAR_HEIGHT_PX = 32;
+
+  function getTargetBarHeightPx() {
+    try {
+      if (window.matchMedia && window.matchMedia('(max-width: 600px)').matches) {
+        return MOBILE_BAR_HEIGHT_PX;
+      }
+    } catch {}
+    return BAR_HEIGHT_PX;
+  }
 
   function hasNativeDesktopTopBar() {
     try {
@@ -164,9 +174,10 @@
         line-height: 1.45;
       }
       #${CRASH_ID}.hidden { display: none !important; }
-      @media (max-width: 560px) {
-        #${BAR_ID} { padding: 0 8px; gap: 5px; }
-        #${BAR_ID} .tl-fs-btn { padding: 0 8px; font-size: 11.5px; }
+      @media (max-width: 600px) {
+        #${BAR_ID} { height: ${MOBILE_BAR_HEIGHT_PX}px !important; padding: 0 8px; gap: 5px; }
+        #${BAR_ID} .tl-fs-btn { height: 24px; padding: 0 7px; font-size: 11px; }
+        #${BAR_ID} .tl-fs-ver { font-size: 10.5px; padding: 1px 6px; }
         #${BAR_ID} .tl-fs-status { display: none; }
       }
     `;
@@ -200,8 +211,10 @@
   function syncBarVisibility() {
     const bar = document.getElementById(BAR_ID);
     const native = hasNativeDesktopTopBar();
-    document.documentElement.style.setProperty('--tl-topbar-h', native ? '0px' : `${BAR_HEIGHT_PX}px`);
+    const h = getTargetBarHeightPx();
+    document.documentElement.style.setProperty('--tl-topbar-h', native ? '0px' : `${h}px`);
     if (bar) {
+      bar.style.height = `${h}px`;
       bar.style.display = native ? 'none' : 'flex';
     }
     return !native;
@@ -464,6 +477,11 @@
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', wireBarControls);
   }
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(syncBarVisibility, 80);
+  });
   setTimeout(syncBarVisibility, 50);
   setTimeout(syncBarVisibility, 600);
   refreshHealthMeta();

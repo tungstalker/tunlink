@@ -1192,7 +1192,7 @@ function renderChatContextMeter(usage) {
   btn.classList.remove('is-ok', 'is-warn', 'is-crit');
   btn.classList.add(status === 'critical' ? 'is-crit' : (status === 'warn' ? 'is-warn' : 'is-ok'));
   const remInt = Math.round(remPct);
-  label.textContent = `Còn ${remInt}%`;
+  label.innerHTML = `<span class="ctx-lbl-prefix">Còn </span>${remInt}%`;
   btn.title = `Ngữ cảnh Swarm còn ${remPct}% (${formatCompactTokens(remTok)} / ${formatCompactTokens(maxTok)} token)`;
 
   const popPct = document.getElementById('chat-ctx-pop-pct');
@@ -1347,6 +1347,9 @@ function renderLatestUpdates(updates) {
   if (!updates || updates.length === 0) {
     mainEl.innerHTML = `<span class="pill pill-done">🆕 Cập nhật mới nhất</span><span class="latest-text">Chưa có cập nhật mới — hãy nhắn tin hoặc bấm nút Nói để bắt đầu.</span>`;
     listEl.innerHTML = '';
+    const mobUpdText = document.getElementById('mob-sheet-updates-text');
+    if (mobUpdText) mobUpdText.textContent = 'Chưa có cập nhật mới';
+    document.getElementById('mob-more-dot')?.classList.add('hidden');
     return;
   }
 
@@ -1357,6 +1360,9 @@ function renderLatestUpdates(updates) {
     <span class="pill ${pillCls}">${stIcon} Cập nhật lúc ${esc(formatTime(top.at) || 'mới nhất')}</span>
     <span class="latest-text"><strong>${esc(top.actor)}:</strong> ${esc(top.summary)}</span>
   `;
+  const mobUpdText = document.getElementById('mob-sheet-updates-text');
+  if (mobUpdText) mobUpdText.textContent = `${top.actor || 'Swarm'}: ${top.summary || ''}`;
+  document.getElementById('mob-more-dot')?.classList.toggle('hidden', top.status !== 'running' && top.status !== 'planning');
 
   listEl.innerHTML = updates.slice(0, 6).map((u) => {
     const ic = u.status === 'error' ? '❌' : (u.status === 'running' || u.status === 'planning' ? '⏳' : (u.kind === 'swarm' ? '🔀' : (u.kind === 'worklog' ? '📋' : '💬')));
@@ -1481,6 +1487,8 @@ window.addEventListener('keydown', (e) => {
   ) {
     closeMobileMenu();
   }
+  closeMobileToolsSheet();
+  setMobileComposerExtrasOpen(false);
 }, true);
 
 document.getElementById('btn-toggle-matrix')?.addEventListener('click', () => {
@@ -1709,6 +1717,7 @@ function renderRosterControls(roster, leadAi) {
       activeAiPill.classList.remove('hidden');
     }
   }
+  syncMobileSheetState();
 
   const projSel = document.getElementById('sel-project');
   const savedProjStr = localStorage.getItem('tunlink_chat_active_project_v1') || '';
@@ -1782,6 +1791,7 @@ function renderChatNasFolderBar(nasDrops) {
   if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
     sel.value = prev;
   }
+  syncMobileExtrasIndicator();
 }
 
 const SHELL_CMD_LINE_RE = /^\s*(?:\$\s+)?(?:git|npm|npx|node|curl|wget|sudo|systemctl|docker|docker-compose|python3?|pip3?|bash|sh|chmod|chown|mkdir|rm|cp|mv|ls|cat|grep|rg|sed|awk|tail|head|cd|export|adb|gradle|\.\/gradlew)\s+.+$/i;
@@ -2374,6 +2384,11 @@ window.retryAssistantMsg = async function (msgId) {
 };
 
 document.getElementById('composer-active-ai-pill')?.addEventListener('click', () => {
+  if (window.innerWidth <= 768) {
+    openMobileToolsSheet();
+    setTimeout(() => document.getElementById('mob-sheet-model-select')?.focus(), 60);
+    return;
+  }
   const quick = document.getElementById('hdr-quick-model');
   if (quick && quick.offsetParent !== null) {
     quick.focus();
@@ -4335,6 +4350,7 @@ function applyDockLayout() {
   if (countBadge) {
     countBadge.textContent = String(dockConfig.activeIds.length);
   }
+  syncMobileSheetState();
 
   if (!container) return;
   const modMap = new Map();
@@ -7047,6 +7063,7 @@ function syncProjectAllianceBar() {
       ? '🛡️ BẬT bảo vệ: Tự ẩn bí mật • Chỉ gửi văn bản • Cấm Shell/File'
       : '🔒 ĐANG TẮT: 100% xử lý nội bộ trên máy của bạn';
   }
+  syncMobileExtrasIndicator();
 }
 
 async function saveProjectAllianceBarSelection() {
@@ -7064,6 +7081,7 @@ async function saveProjectAllianceBarSelection() {
       ? '🛡️ BẬT bảo vệ: Tự ẩn bí mật • Chỉ gửi văn bản • Cấm Shell/File'
       : '🔒 ĐANG TẮT: 100% xử lý nội bộ trên máy của bạn';
   }
+  syncMobileExtrasIndicator();
 
   if (!wsKey) {
     freeChatAllianceOverride = { ...choice };
@@ -7570,6 +7588,157 @@ function initLocalAutoConfigControls() {
   });
 }
 
+function syncMobileExtrasIndicator() {
+  const dot = document.getElementById('mob-extras-active-dot');
+  if (!dot) return;
+  const allyOn = Boolean(document.getElementById('chk-project-alliance')?.checked);
+  const nasSelected = Boolean((document.getElementById('sel-chat-nas-folder')?.value || '').trim());
+  dot.classList.toggle('hidden', !allyOn && !nasSelected);
+}
+
+function syncMobileSheetState() {
+  const hdrSel = document.getElementById('hdr-quick-model');
+  const mobSel = document.getElementById('mob-sheet-model-select');
+  if (hdrSel && mobSel) {
+    if (mobSel.innerHTML !== hdrSel.innerHTML) {
+      mobSel.innerHTML = hdrSel.innerHTML;
+    }
+    if (document.activeElement !== mobSel && hdrSel.value) {
+      mobSel.value = hdrSel.value;
+    }
+  }
+  const modCount = document.getElementById('right-dock-count-badge')?.textContent || '0';
+  const mobModCount = document.getElementById('mob-sheet-mod-count');
+  if (mobModCount) mobModCount.textContent = modCount;
+  const srCount = document.getElementById('skills-rules-count-badge')?.textContent || '0';
+  const mobSrCount = document.getElementById('mob-sheet-sr-count');
+  if (mobSrCount) mobSrCount.textContent = srCount;
+}
+
+function openMobileToolsSheet() {
+  closeMobileMenu();
+  setMobileComposerExtrasOpen(false);
+  syncMobileSheetState();
+  const sheet = document.getElementById('mob-chat-tools-sheet');
+  const backdrop = document.getElementById('mob-sheet-backdrop');
+  const btn = document.getElementById('btn-mob-header-more');
+  sheet?.classList.add('mob-open');
+  sheet?.setAttribute('aria-hidden', 'false');
+  backdrop?.classList.add('mob-open');
+  btn?.setAttribute('aria-expanded', 'true');
+}
+
+function closeMobileToolsSheet() {
+  const sheet = document.getElementById('mob-chat-tools-sheet');
+  const backdrop = document.getElementById('mob-sheet-backdrop');
+  const btn = document.getElementById('btn-mob-header-more');
+  sheet?.classList.remove('mob-open');
+  sheet?.setAttribute('aria-hidden', 'true');
+  backdrop?.classList.remove('mob-open');
+  btn?.setAttribute('aria-expanded', 'false');
+}
+
+function setMobileComposerExtrasOpen(open) {
+  const wrap = document.getElementById('composer-extras-wrap');
+  const btn = document.getElementById('btn-mob-composer-extras');
+  if (!wrap) return;
+  const next = typeof open === 'boolean' ? open : !wrap.classList.contains('mob-open');
+  wrap.classList.toggle('mob-open', next);
+  btn?.setAttribute('aria-expanded', next ? 'true' : 'false');
+}
+
+function initMobileChatUx() {
+  document.getElementById('btn-mob-header-more')?.addEventListener('click', () => {
+    const sheet = document.getElementById('mob-chat-tools-sheet');
+    if (sheet?.classList.contains('mob-open')) {
+      closeMobileToolsSheet();
+    } else {
+      openMobileToolsSheet();
+    }
+  });
+  document.getElementById('btn-close-mob-sheet')?.addEventListener('click', closeMobileToolsSheet);
+  document.getElementById('mob-sheet-backdrop')?.addEventListener('click', closeMobileToolsSheet);
+
+  document.getElementById('hdr-conv-title')?.addEventListener('click', () => {
+    if (window.innerWidth <= 768 && typeof toggleWorkspacePanel === 'function') {
+      toggleWorkspacePanel();
+    }
+  });
+
+  document.getElementById('mob-sheet-model-select')?.addEventListener('change', (e) => {
+    const hdrSel = document.getElementById('hdr-quick-model');
+    if (!hdrSel) return;
+    hdrSel.value = e.target.value;
+    hdrSel.dispatchEvent(new Event('change', { bubbles: true }));
+    closeMobileToolsSheet();
+  });
+
+  const delegateSheetClick = (mobId, targetId) => {
+    document.getElementById(mobId)?.addEventListener('click', () => {
+      closeMobileToolsSheet();
+      document.getElementById(targetId)?.click();
+    });
+  };
+  delegateSheetClick('btn-mob-sheet-modules', 'btn-toggle-right-dock');
+  delegateSheetClick('btn-mob-sheet-skills', 'btn-open-skills-rules');
+  delegateSheetClick('btn-mob-sheet-cfg', 'btn-toggle-cfg');
+  delegateSheetClick('btn-mob-sheet-matrix', 'btn-toggle-matrix');
+  delegateSheetClick('btn-mob-sheet-autoconfig', 'btn-local-autoconfig');
+  delegateSheetClick('btn-mob-sheet-theme', 'btn-chat-theme-toggle');
+  delegateSheetClick('btn-mob-sheet-clear-ctx', 'btn-clear-context');
+
+  document.getElementById('btn-mob-mode-easy')?.addEventListener('click', () => setTimeout(closeMobileToolsSheet, 40));
+  document.getElementById('btn-mob-mode-advanced')?.addEventListener('click', () => setTimeout(closeMobileToolsSheet, 40));
+
+  document.getElementById('mob-sheet-updates-btn')?.addEventListener('click', () => {
+    closeMobileToolsSheet();
+    const strip = document.getElementById('latest-updates-strip');
+    if (!strip) return;
+    const shown = strip.classList.toggle('mob-force-show');
+    if (shown) {
+      document.getElementById('latest-updates-list')?.classList.remove('hidden');
+    }
+  });
+
+  document.getElementById('btn-mob-composer-extras')?.addEventListener('click', () => {
+    closeMobileToolsSheet();
+    setMobileComposerExtrasOpen();
+  });
+  document.getElementById('btn-close-mob-extras')?.addEventListener('click', () => setMobileComposerExtrasOpen(false));
+  document.getElementById('btn-mob-paste-extra')?.addEventListener('click', () => {
+    setMobileComposerExtrasOpen(false);
+    document.getElementById('btn-paste-clipboard')?.click();
+  });
+  document.getElementById('sel-chat-nas-folder')?.addEventListener('change', syncMobileExtrasIndicator);
+  document.querySelectorAll('#composer-extras-wrap .q-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      if (window.innerWidth <= 768) setMobileComposerExtrasOpen(false);
+    });
+  });
+  document.getElementById('chat-input')?.addEventListener('focus', () => {
+    if (window.innerWidth <= 768) setMobileComposerExtrasOpen(false);
+  });
+
+  const syncViewportHeight = () => {
+    const shell = document.getElementById('chat-view');
+    if (!shell) return;
+    if (window.innerWidth > 768 || !window.visualViewport) {
+      shell.style.removeProperty('--mob-vvh');
+      return;
+    }
+    const topbarH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tl-topbar-h')) || 0;
+    const vh = Math.max(260, Math.round(window.visualViewport.height - topbarH));
+    shell.style.setProperty('--mob-vvh', `${vh}px`);
+  };
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncViewportHeight);
+  }
+  window.addEventListener('resize', syncViewportHeight);
+
+  syncMobileSheetState();
+  syncMobileExtrasIndicator();
+}
+
 initDockInteractions();
 initDailyTaskControls();
 initProjectWorkspaceControls();
@@ -7577,6 +7746,7 @@ initProjectAllianceControls();
 initLocalAutoConfigControls();
 initSkillsRulesControls();
 initVoiceControls();
+initMobileChatUx();
 init();
 
 // =====================================================================
@@ -7614,6 +7784,7 @@ function updateSkillsRulesBadges() {
   const scopePill = document.getElementById('sr-scope-pill');
   const total = Number(srState?.activeCounts?.total) || 0;
   if (badge) badge.textContent = String(total);
+  if (typeof syncMobileSheetState === 'function') syncMobileSheetState();
   if (cntSkills) cntSkills.textContent = String((srState?.skills || []).length);
   if (cntRules) cntRules.textContent = String((srState?.rules || []).length);
   if (scopePill) {

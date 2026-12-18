@@ -77,6 +77,41 @@
     <!-- Mobile/Overlay Backdrop -->
     <div id="menu-backdrop" class="menu-backdrop hidden"></div>
 
+    <!-- Mobile Tools & Settings Bottom Sheet -->
+    <div id="mob-sheet-backdrop" class="mob-sheet-backdrop" aria-hidden="true"></div>
+    <section id="mob-chat-tools-sheet" class="mob-chat-tools-sheet" role="dialog" aria-modal="true" aria-label="Công cụ &amp; Cài đặt nhanh" aria-hidden="true">
+      <div class="mob-sheet-handle" aria-hidden="true"></div>
+      <div class="mob-sheet-head">
+        <strong>🧰 Công cụ &amp; Cài đặt nhanh</strong>
+        <button type="button" id="btn-close-mob-sheet" class="btn btn-xs btn-ghost" aria-label="Đóng bảng công cụ">✕</button>
+      </div>
+      <label class="mob-sheet-row" for="mob-sheet-model-select">
+        <span>✨ Trợ lý AI:</span>
+        <select id="mob-sheet-model-select" class="mob-sheet-select" aria-label="Chọn Trợ lý AI hoặc Model"></select>
+      </label>
+      <div class="mob-sheet-row mob-sheet-mode-row">
+        <span>🎨 Chế độ:</span>
+        <div id="mob-sheet-mode-switcher" class="ui-mode-switcher" role="group" aria-label="Chế độ Easy hoặc Advanced">
+          <button type="button" id="btn-mob-mode-easy" class="ui-mode-btn" data-ui-mode="easy">✨ <span>Easy</span></button>
+          <button type="button" id="btn-mob-mode-advanced" class="ui-mode-btn active" data-ui-mode="advanced">🛠️ <span>Advanced</span></button>
+        </div>
+      </div>
+      <div class="mob-sheet-grid">
+        <button type="button" id="btn-mob-sheet-modules" class="mob-sheet-tile">🧩 Module <span id="mob-sheet-mod-count" class="mini-count">0</span></button>
+        <button type="button" id="btn-mob-sheet-skills" class="mob-sheet-tile">⚡ Skill • Rule <span id="mob-sheet-sr-count" class="mini-count">0</span></button>
+        <button type="button" id="btn-mob-sheet-cfg" class="mob-sheet-tile">⚙️ Cài đặt AI</button>
+        <button type="button" id="btn-mob-sheet-matrix" class="mob-sheet-tile">🗺️ Ma trận AI</button>
+        <button type="button" id="btn-mob-sheet-autoconfig" class="mob-sheet-tile">🛠️ Tự cài 24/24</button>
+        <button type="button" id="btn-mob-sheet-theme" class="mob-sheet-tile">🌓 Sáng / Tối</button>
+        <button type="button" id="btn-mob-sheet-clear-ctx" class="mob-sheet-tile">🧹 Xóa ngữ cảnh</button>
+        <a href="/feedback" class="mob-sheet-tile">📢 Góp ý</a>
+      </div>
+      <button type="button" id="mob-sheet-updates-btn" class="mob-sheet-updates-card">
+        <span class="mob-sheet-upd-title">🆕 Cập nhật hệ thống</span>
+        <span id="mob-sheet-updates-text" class="mob-sheet-upd-text">Xem thanh cập nhật mới nhất</span>
+      </button>
+    </section>
+
     <!-- Left-Side Menu Panel -->
     <aside id="chat-menu-aside" class="chat-menu-aside" aria-label="Menu điều khiển trò chuyện">
       <div class="menu-aside-head">
@@ -225,8 +260,8 @@
       <header class="chat-header">
         <div class="hdr-left">
           <button type="button" id="btn-easy-chat-menu" class="btn btn-xs btn-ghost easy-chat-only" title="Mở / Đóng danh sách Dự án &amp; Hội thoại">☰</button>
-          <button type="button" id="btn-open-menu" class="btn btn-xs btn-ghost" title="Ẩn / Hiện bảng Menu điều khiển bên trái">☰ Menu</button>
-          <button type="button" id="btn-toggle-ws-panel" class="btn btn-xs btn-accent" title="Ẩn / Hiện cột Dự án & Hội thoại">📁 Dự án</button>
+          <button type="button" id="btn-open-menu" class="btn btn-xs btn-ghost" title="Ẩn / Hiện bảng Menu điều khiển bên trái">☰ <span class="mob-hide-lbl">Menu</span></button>
+          <button type="button" id="btn-toggle-ws-panel" class="btn btn-xs btn-accent" title="Ẩn / Hiện cột Dự án & Hội thoại">📁 <span class="mob-hide-lbl">Dự án</span></button>
           <img src="/logo.svg" alt="TunLink" class="chat-brand-logo" width="24" height="24" />
           <div class="hdr-title-wrap">
             <div class="hdr-title" id="hdr-conv-title">TunLink AI Swarm</div>
@@ -235,7 +270,8 @@
         </div>
         <div class="hdr-right">
           <select id="hdr-quick-model" class="hdr-model-select" title="Đổi nhanh Model Ollama hoặc Trợ lý AI điều phối (1 chạm)"></select>
-          <button type="button" id="btn-hdr-new-conv" class="btn btn-xs btn-primary" title="Tạo hội thoại mới tinh trong dự án hiện tại để AI không phải đọc lại lịch sử dài">＋ Hội thoại mới</button>
+          <button type="button" id="btn-hdr-new-conv" class="btn btn-xs btn-primary" title="Tạo hội thoại mới tinh trong dự án hiện tại để AI không phải đọc lại lịch sử dài">＋ <span class="mob-hide-lbl">Hội thoại </span><span>mới</span></button>
+          <button type="button" id="btn-mob-header-more" class="btn btn-xs btn-ghost mob-only-btn" title="Thêm công cụ, Module, Skill, Chế độ &amp; Cập nhật" aria-label="Thêm công cụ" aria-expanded="false" aria-controls="mob-chat-tools-sheet">⋯<span id="mob-more-dot" class="mob-more-dot hidden" aria-hidden="true"></span></button>
           <button type="button" id="active-workspace-pill" class="ctx-badge ws-hdr-pill" title="Bấm để mở hoặc tạo Project mới trên máy tính / USB / SSD gắn rời">🖥️ Theo máy (Chưa chọn dự án)</button>
           <span id="ctx-badge" class="ctx-badge" title="Bấm để mở cài đặt số lượng ngữ cảnh">📏 Ngữ cảnh: Tự động</span>
           <span id="dt-header-badge" class="ctx-badge dt-hdr-pill" title="Trạng thái bộ lập lịch Daily Task">📅 Daily: 0 bật</span>
@@ -479,35 +515,44 @@
           </div>
         </div>
 
-        <div class="quick-bar">
-          <button type="button" class="q-chip" onclick="fillPrompt('Kiểm tra tình trạng các máy AI, bộ xử lý, bộ nhớ, card đồ họa và điện thoại Android đang trực tuyến')">📊 Trạng thái các máy</button>
-          <button type="button" class="q-chip" onclick="fillPrompt('Mở trình duyệt trên máy tính và tìm kiếm tin tức công nghệ AI mới nhất')">🌐 Mở trình duyệt web</button>
-          <button type="button" class="q-chip" onclick="fillPrompt('Đọc thông báo gần đây trên điện thoại Android của tôi')">📱 Thông báo điện thoại</button>
-          <button type="button" class="q-chip" onclick="fillPrompt('Sao lưu thiết bị này lên Google Drive hoặc OneDrive ngay bây giờ')">🛡️ Sao lưu đám mây</button>
-        </div>
+        <div id="composer-extras-wrap" class="composer-extras-wrap">
+          <div class="mob-extras-head mob-only-flex">
+            <strong>🎛️ Gợi ý nhanh • Liên minh • NAS</strong>
+            <div class="mob-extras-head-actions">
+              <button type="button" id="btn-mob-paste-extra" class="btn btn-xs btn-ghost">📋 Dán ảnh</button>
+              <button type="button" id="btn-close-mob-extras" class="btn btn-xs btn-ghost" aria-label="Thu gọn tiện ích">✕</button>
+            </div>
+          </div>
+          <div class="quick-bar">
+            <button type="button" class="q-chip" onclick="fillPrompt('Kiểm tra tình trạng các máy AI, bộ xử lý, bộ nhớ, card đồ họa và điện thoại Android đang trực tuyến')">📊 Trạng thái các máy</button>
+            <button type="button" class="q-chip" onclick="fillPrompt('Mở trình duyệt trên máy tính và tìm kiếm tin tức công nghệ AI mới nhất')">🌐 Mở trình duyệt web</button>
+            <button type="button" class="q-chip" onclick="fillPrompt('Đọc thông báo gần đây trên điện thoại Android của tôi')">📱 Thông báo điện thoại</button>
+            <button type="button" class="q-chip" onclick="fillPrompt('Sao lưu thiết bị này lên Google Drive hoặc OneDrive ngay bây giờ')">🛡️ Sao lưu đám mây</button>
+          </div>
 
-        <!-- Per-Project Swarm Alliance Opt-in & Security Bar -->
-        <div id="project-alliance-bar" class="proj-ally-bar">
-          <label class="proj-ally-toggle" title="Mặc định TẮT để bảo mật. Chỉ khi tick bật, dự án này mới được phép gửi yêu cầu đã lọc bí mật tới Nhóm Bạn Riêng hoặc Liên minh Swarm.">
-            <input type="checkbox" id="chk-project-alliance" />
-            <span>🤝 <strong id="proj-ally-label">Nhờ Liên minh hỗ trợ dự án này</strong></span>
-          </label>
-          <select id="sel-project-alliance-scope" class="proj-ally-scope" disabled title="Chọn phạm vi Liên minh cho dự án này">
-            <option value="private-only">🔒 Chỉ Nhóm Bạn Riêng (0 Token • Bảo mật nhất)</option>
-            <option value="auto-private-first">🌐 Nhóm Bạn ưu tiên + Liên minh Toàn cầu</option>
-            <option value="public">⛓️ Liên minh Toàn cầu (Blockchain Token)</option>
-          </select>
-          <button type="button" id="btn-proj-ally-reset" class="btn btn-xs btn-ghost hidden" title="Đưa dự án này về theo Cài đặt mặc định chung">↩ Theo mặc định</button>
-          <span id="proj-ally-shield-pill" class="proj-ally-shield" title="Tự động ẩn API Key, Password, Token, đường dẫn máy cục bộ; cấm máy ngoài đọc file hoặc chạy Shell trên dự án của bạn.">🛡️ Tự ẩn bí mật • Cấm Shell/File</span>
-        </div>
+          <!-- Per-Project Swarm Alliance Opt-in & Security Bar -->
+          <div id="project-alliance-bar" class="proj-ally-bar">
+            <label class="proj-ally-toggle" title="Mặc định TẮT để bảo mật. Chỉ khi tick bật, dự án này mới được phép gửi yêu cầu đã lọc bí mật tới Nhóm Bạn Riêng hoặc Liên minh Swarm.">
+              <input type="checkbox" id="chk-project-alliance" />
+              <span>🤝 <strong id="proj-ally-label">Nhờ Liên minh hỗ trợ dự án này</strong></span>
+            </label>
+            <select id="sel-project-alliance-scope" class="proj-ally-scope" disabled title="Chọn phạm vi Liên minh cho dự án này">
+              <option value="private-only">🔒 Chỉ Nhóm Bạn Riêng (0 Token • Bảo mật nhất)</option>
+              <option value="auto-private-first">🌐 Nhóm Bạn ưu tiên + Liên minh Toàn cầu</option>
+              <option value="public">⛓️ Liên minh Toàn cầu (Blockchain Token)</option>
+            </select>
+            <button type="button" id="btn-proj-ally-reset" class="btn btn-xs btn-ghost hidden" title="Đưa dự án này về theo Cài đặt mặc định chung">↩ Theo mặc định</button>
+            <span id="proj-ally-shield-pill" class="proj-ally-shield" title="Tự động ẩn API Key, Password, Token, đường dẫn máy cục bộ; cấm máy ngoài đọc file hoặc chạy Shell trên dự án của bạn.">🛡️ Tự ẩn bí mật • Cấm Shell/File</span>
+          </div>
 
-        <!-- Optional NAS Drop Folder Context Picker -->
-        <div id="chat-nas-folder-bar" class="chat-nas-bar hidden">
-          <span class="chat-nas-label">🗄️ NAS Folder:</span>
-          <select id="sel-chat-nas-folder" class="chat-nas-select" title="Chọn sẵn thư mục trên NAS hoặc chỉ cần gõ tên folder vào tin nhắn">
-            <option value="">✨ Tự nhận tên folder NAS từ tin nhắn (vd: folder bao-cao-q4)</option>
-          </select>
-          <a href="/?tab=tab-cloud#nas-dropzone" class="btn btn-xs btn-ghost" title="Tải file dung lượng lớn qua Internet lên NAS">📤 Gửi file lớn lên NAS</a>
+          <!-- Optional NAS Drop Folder Context Picker -->
+          <div id="chat-nas-folder-bar" class="chat-nas-bar hidden">
+            <span class="chat-nas-label">🗄️ NAS Folder:</span>
+            <select id="sel-chat-nas-folder" class="chat-nas-select" title="Chọn sẵn thư mục trên NAS hoặc chỉ cần gõ tên folder vào tin nhắn">
+              <option value="">✨ Tự nhận tên folder NAS từ tin nhắn (vd: folder bao-cao-q4)</option>
+            </select>
+            <a href="/?tab=tab-cloud#nas-dropzone" class="btn btn-xs btn-ghost" title="Tải file dung lượng lớn qua Internet lên NAS">📤 Gửi file lớn lên NAS</a>
+          </div>
         </div>
 
         <!-- Live Downloads & Model Pull Progress Bar -->
@@ -532,6 +577,7 @@
           <textarea id="chat-input" rows="1" placeholder="Nhập yêu cầu, Ctrl+V dán ảnh/video, kéo thả file hoặc bấm micro để nói..."></textarea>
           <div class="composer-toolbar">
             <div class="composer-tools-left">
+              <button type="button" id="btn-mob-composer-extras" class="composer-icon-btn mob-extras-toggle-btn mob-only-btn" title="Mở Gợi ý nhanh, Liên minh Swarm &amp; NAS Folder" aria-label="Tiện ích mở rộng" aria-expanded="false" aria-controls="composer-extras-wrap">＋<span id="mob-extras-active-dot" class="mob-extras-dot hidden" aria-hidden="true"></span></button>
               <button type="button" id="btn-attach-media" class="composer-icon-btn attach-media-btn icon-tip-btn" data-tooltip="Đính kèm ảnh / video (hoặc Ctrl+V / kéo thả)" title="Đính kèm ảnh / video (hoặc Ctrl+V / kéo thả)" aria-label="Đính kèm ảnh hoặc video"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg></button>
               <button type="button" id="btn-paste-clipboard" class="composer-icon-btn paste-media-btn icon-tip-btn" data-tooltip="Dán ảnh từ Clipboard (Ctrl+V)" title="Dán ảnh từ Clipboard (Ctrl+V)" aria-label="Dán ảnh từ Clipboard">📋</button>
               <button type="button" id="btn-mic" class="composer-icon-btn mic-btn icon-tip-btn" data-tooltip="Nói để nhập chữ (Voice-to-Text)" title="Nói để nhập chữ (Voice-to-Text)" aria-label="Nói để nhập chữ"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="21"></line><line x1="8" y1="21" x2="16" y2="21"></line></svg></button>
@@ -1545,7 +1591,7 @@
           if (ic) ic.textContent = m === 'easy' ? '✨' : '🛠️';
           if (txt) txt.textContent = m === 'easy' ? 'Giao diện: Easy Mode' : 'Giao diện: Advanced Mode';
         }
-        var headerBtns = document.querySelectorAll('#chat-ui-mode-switcher [data-ui-mode]');
+        var headerBtns = document.querySelectorAll('#chat-ui-mode-switcher [data-ui-mode], #mob-sheet-mode-switcher [data-ui-mode]');
         for (var i = 0; i < headerBtns.length; i++) {
           var b = headerBtns[i];
           var isAct = b.getAttribute('data-ui-mode') === m;
@@ -1566,7 +1612,7 @@
 
       syncChatUiModeControls();
 
-      var switcherBtns = document.querySelectorAll('#chat-ui-mode-switcher [data-ui-mode]');
+      var switcherBtns = document.querySelectorAll('#chat-ui-mode-switcher [data-ui-mode], #mob-sheet-mode-switcher [data-ui-mode]');
       for (var j = 0; j < switcherBtns.length; j++) {
         switcherBtns[j].addEventListener('click', function () {
           setChatUiMode(this.getAttribute('data-ui-mode'), true);
