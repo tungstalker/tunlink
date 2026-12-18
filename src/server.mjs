@@ -313,6 +313,7 @@ import {
   STUDIO_PRODUCTS,
   StudioCompanionManager,
   detectLocalStudioApps,
+  buildStudioToolsCatalog,
   TUNLINK_MCP_TOOLS,
   handleTunLinkMcpRpc
 } from './studio-products.mjs';
@@ -338,7 +339,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.2';
+let APP_VERSION = '5.25.3';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -15711,6 +15712,33 @@ async function handleRequestInner(req, res) {
             preferredLocalEngine: n.preferredLocalEngine || 'auto',
             activeEngine: n.basalt?.available ? 'basalt' : (n.magnitude?.available ? 'magnitude' : (n.strata?.available ? 'strata' : (n.ollama?.available ? 'ollama' : 'none')))
           }))
+        });
+      }
+      if (req.method === 'GET' && pathname === '/api/studio/tools-catalog') {
+        const force = url.searchParams.get('refresh') === '1';
+        const [localApps, toolsStatus, optionalModules] = await Promise.all([
+          detectLocalStudioApps().catch(() => []),
+          getToolsStatus({ force }).catch(() => null),
+          studioModules.listModules().catch(() => [])
+        ]);
+        const tools = buildStudioToolsCatalog({
+          localApps,
+          toolsStatus,
+          optionalModules,
+          companions: studioCompanions.listCompanions()
+        });
+        return sendJson(res, 200, { ok: true, tools });
+      }
+      if (req.method === 'GET' && pathname === '/api/studio/guide') {
+        const guidePath = path.join(ROOT_DIR, 'docs', 'STUDIO_PRODUCTS_SETUP_GUIDE.md');
+        const markdown = fs.existsSync(guidePath)
+          ? fs.readFileSync(guidePath, 'utf8')
+          : '# Hướng dẫn cấu hình TunLink Studio Hub\n\nTài liệu đang được cập nhật.';
+        return sendJson(res, 200, {
+          ok: true,
+          title: 'Hướng dẫn cấu hình TunLink Sản phẩm khác',
+          path: 'docs/STUDIO_PRODUCTS_SETUP_GUIDE.md',
+          markdown
         });
       }
       if (req.method === 'GET' && pathname === '/api/studio/bridge/download') {

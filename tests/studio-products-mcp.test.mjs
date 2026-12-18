@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   STUDIO_PRODUCTS,
+  STUDIO_TOOL_CATALOG,
+  buildStudioToolsCatalog,
   StudioCompanionManager,
   TUNLINK_MCP_TOOLS,
   handleTunLinkMcpRpc,
@@ -170,4 +172,49 @@ test('Sản phẩm khác navigation, mobile drawer href & /slot MCP proxy routes
   assert.match(appJs, /href === '\/products' \|\| href\.startsWith\('\/products\/'\)/);
   assert.match(chatJs, /#btn-menu-products/);
   assert.match(chatJs, /a\[href="\/products"\]/);
+});
+
+test('STUDIO_TOOL_CATALOG and buildStudioToolsCatalog merge live tool, app, bridge & module statuses', () => {
+  assert.ok(STUDIO_TOOL_CATALOG.length >= 10);
+  const catalog = buildStudioToolsCatalog({
+    localApps: [{ id: 'blender', installed: true, version: 'Blender 4.2.0' }],
+    toolsStatus: {
+      tools: [
+        { id: 'ffmpeg', installed: true, version: 'ffmpeg 7.0', installing: false },
+        { id: 'edge-tts', installed: false, version: '', installing: true }
+      ]
+    },
+    optionalModules: [
+      { id: 'openmotion', localInstalled: true, skillInstalled: false, state: 'installed', installedMb: 120, busy: false }
+    ],
+    companions: [
+      { id: 'br-1', name: 'Render-PC', online: true }
+    ]
+  });
+
+  const byId = new Map(catalog.map((t) => [t.id, t]));
+  assert.equal(byId.get('ffmpeg').installed, true);
+  assert.equal(byId.get('ffmpeg').version, 'ffmpeg 7.0');
+  assert.equal(byId.get('edge-tts').installing, true);
+  assert.equal(byId.get('blender').installed, true);
+  assert.equal(byId.get('blender').version, 'Blender 4.2.0');
+  assert.equal(byId.get('openmotion').installed, true);
+  assert.equal(byId.get('studio-bridge').installed, true);
+  assert.match(byId.get('studio-bridge').note, /Render-PC/);
+});
+
+test('Studio tools-catalog, guide route, UI hooks & setup guide doc are wired', () => {
+  const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+  const prodHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'products.html'), 'utf8');
+  const prodJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'products.js'), 'utf8');
+  const guidePath = path.join(ROOT_DIR, 'docs', 'STUDIO_PRODUCTS_SETUP_GUIDE.md');
+
+  assert.match(serverJs, /\/api\/studio\/tools-catalog/);
+  assert.match(serverJs, /\/api\/studio\/guide/);
+  assert.match(prodHtml, /id="launcher-tools-grid"/);
+  assert.match(prodHtml, /id="studio-guide-modal"/);
+  assert.match(prodHtml, /id="video-tools-bar"/);
+  assert.match(prodJs, /\/api\/studio\/tools-catalog/);
+  assert.match(prodJs, /\/api\/studio\/guide/);
+  assert.equal(fs.existsSync(guidePath), true, 'Missing docs/STUDIO_PRODUCTS_SETUP_GUIDE.md');
 });

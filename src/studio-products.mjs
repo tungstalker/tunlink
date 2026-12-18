@@ -132,6 +132,199 @@ export async function detectLocalStudioApps({ execFn = execFileAsync } = {}) {
   return results;
 }
 
+export const STUDIO_TOOL_CATALOG = [
+  {
+    id: 'ffmpeg',
+    name: 'FFmpeg & FFprobe',
+    icon: '🎬',
+    products: ['video', 'openmotion', 'bridge'],
+    installKind: 'manifest',
+    manifestId: 'ffmpeg',
+    localAppId: 'ffmpeg',
+    requiresGpu: false,
+    officialUrl: 'https://ffmpeg.org/download.html',
+    description: 'Cắt ghép video, trộn âm thanh lồng tiếng, gắn phụ đề .srt/.ass và encode NVENC.'
+  },
+  {
+    id: 'edge-tts',
+    name: 'Edge-TTS (Voice AI)',
+    icon: '🎙️',
+    products: ['video', 'bridge'],
+    installKind: 'manifest',
+    manifestId: 'edge-tts',
+    localAppId: 'edge-tts',
+    requiresGpu: false,
+    officialUrl: 'https://github.com/rany2/edge-tts',
+    description: 'Tổng hợp giọng đọc tiếng Việt/Anh tự nhiên miễn phí và xuất file phụ đề .srt.'
+  },
+  {
+    id: 'remotion',
+    name: 'Remotion CLI',
+    icon: '🎞️',
+    products: ['video', 'bridge'],
+    installKind: 'manifest',
+    manifestId: 'remotion',
+    localAppId: null,
+    requiresGpu: false,
+    officialUrl: 'https://www.remotion.dev/docs/',
+    description: 'Render video motion graphics và animation lập trình bằng React/TypeScript.'
+  },
+  {
+    id: 'playwright',
+    name: 'Playwright + Chromium',
+    icon: '🎭',
+    products: ['video', 'admin', 'bridge'],
+    installKind: 'manifest',
+    manifestId: 'playwright',
+    localAppId: null,
+    requiresGpu: false,
+    officialUrl: 'https://playwright.dev/',
+    description: 'Tự động hóa trình duyệt Chromium cho workflow web và cầu nối Gemini Web Chat.'
+  },
+  {
+    id: 'comfyui',
+    name: 'ComfyUI (Docker NVIDIA GPU)',
+    icon: '🎨',
+    products: ['video', 'game'],
+    installKind: 'manifest',
+    manifestId: 'comfyui',
+    localAppId: null,
+    requiresGpu: true,
+    officialUrl: 'https://github.com/comfyanonymous/ComfyUI',
+    description: 'Render ảnh & video AI cục bộ chất lượng cao qua Docker NVIDIA GPU (port 8188).'
+  },
+  {
+    id: 'blender',
+    name: 'Blender 3D',
+    icon: '🧊',
+    products: ['game', 'video', 'bridge'],
+    installKind: 'external',
+    manifestId: null,
+    localAppId: 'blender',
+    requiresGpu: false,
+    officialUrl: 'https://www.blender.org/download/',
+    description: 'Dựng cảnh 3D, chạy script Python headless (bpy) và render Cycles/VSE.'
+  },
+  {
+    id: 'godot',
+    name: 'Godot Engine 4',
+    icon: '🎮',
+    products: ['game', 'bridge'],
+    installKind: 'external',
+    manifestId: null,
+    localAppId: 'godot',
+    requiresGpu: false,
+    officialUrl: 'https://godotengine.org/download/',
+    description: 'Game engine mã nguồn mở chạy GDScript 2.0 và export game đa nền tảng.'
+  },
+  {
+    id: 'obs',
+    name: 'OBS Studio',
+    icon: '📹',
+    products: ['video', 'bridge'],
+    installKind: 'external',
+    manifestId: null,
+    localAppId: 'obs',
+    requiresGpu: false,
+    officialUrl: 'https://obsproject.com/download',
+    description: 'Quay màn hình, livestream và điều khiển scene qua TunLink Studio Bridge.'
+  },
+  {
+    id: 'docker',
+    name: 'Docker Engine',
+    icon: '🐳',
+    products: ['admin', 'video'],
+    installKind: 'external',
+    manifestId: null,
+    localAppId: 'docker',
+    requiresGpu: false,
+    officialUrl: 'https://docs.docker.com/get-docker/',
+    description: 'Quản lý container dịch vụ, ComfyUI GPU và hạ tầng triển khai trên Swarm.'
+  },
+  {
+    id: 'studio-bridge',
+    name: 'TunLink Studio Bridge',
+    icon: '🌉',
+    products: ['bridge', 'video', 'game', 'admin'],
+    installKind: 'download',
+    manifestId: null,
+    localAppId: null,
+    downloadUrl: '/api/studio/bridge/download',
+    requiresGpu: false,
+    officialUrl: '/products/bridge',
+    description: 'Phần mềm vệ tinh Node.js chạy trên máy có Blender/FFmpeg/Godot để nhận job MCP.'
+  },
+  {
+    id: 'openmotion',
+    name: 'OpenMotion by Nexu.io',
+    icon: '✨',
+    products: ['openmotion', 'video'],
+    installKind: 'module',
+    manifestId: null,
+    localAppId: null,
+    moduleId: 'openmotion',
+    requiresGpu: false,
+    officialUrl: 'https://github.com/nexu-io/openmotion/releases',
+    description: 'Studio video AI mã nguồn mở cài theo nhu cầu (Full Local Studio hoặc Agent Skill).'
+  }
+];
+
+export function buildStudioToolsCatalog({
+  localApps = [],
+  toolsStatus = null,
+  optionalModules = [],
+  companions = []
+} = {}) {
+  const localById = new Map((Array.isArray(localApps) ? localApps : []).map((a) => [a.id, a]));
+  const manifestById = new Map((Array.isArray(toolsStatus?.tools) ? toolsStatus.tools : []).map((t) => [t.id, t]));
+  const modById = new Map((Array.isArray(optionalModules) ? optionalModules : []).map((m) => [m.id, m]));
+  const onlineBridges = (Array.isArray(companions) ? companions : []).filter((c) => c.online);
+
+  return STUDIO_TOOL_CATALOG.map((spec) => {
+    const manifestEntry = spec.manifestId ? manifestById.get(spec.manifestId) : null;
+    const localEntry = spec.localAppId ? localById.get(spec.localAppId) : null;
+    const modEntry = spec.moduleId ? modById.get(spec.moduleId) : null;
+
+    let installed = false;
+    let version = '';
+    let installing = false;
+    let note = '';
+
+    if (manifestEntry) {
+      installed = Boolean(manifestEntry.installed);
+      version = String(manifestEntry.version || '');
+      installing = Boolean(manifestEntry.installing);
+    }
+    if (localEntry && localEntry.installed) {
+      installed = true;
+      if (!version) version = String(localEntry.version || '');
+    }
+    if (spec.id === 'studio-bridge') {
+      installed = onlineBridges.length > 0;
+      version = onlineBridges.length > 0 ? `${onlineBridges.length} bridge online` : '';
+      note = onlineBridges.length > 0
+        ? `Đang kết nối: ${onlineBridges.map((c) => c.name).join(', ')}`
+        : 'Tải script tunlink-studio-bridge.mjs về máy render để chạy.';
+    }
+    if (modEntry) {
+      installed = Boolean(modEntry.localInstalled || modEntry.skillInstalled);
+      version = modEntry.state === 'running'
+        ? `Running :${modEntry.port}`
+        : (modEntry.localInstalled ? `${modEntry.installedMb || 0} MB` : (modEntry.skillInstalled ? 'Agent Skill' : ''));
+      installing = Boolean(modEntry.busy);
+    }
+
+    return {
+      ...spec,
+      installed,
+      version,
+      installing,
+      note,
+      canOneClickInstall: spec.installKind === 'manifest' || spec.installKind === 'module' || spec.installKind === 'download'
+    };
+  });
+}
+
 export class StudioCompanionManager {
   constructor({ maxJobs = 120 } = {}) {
     this.companions = new Map();

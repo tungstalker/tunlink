@@ -13,6 +13,8 @@
   };
   let openMotionPollTimer = null;
   let mcpManifest = { tools: [] };
+  let toolsCatalog = [];
+  let guideMarkdownCache = '';
   const wireLog = [];
 
   function esc(str) {
@@ -119,6 +121,7 @@
     if (valid === 'admin') renderAdminNodesGrid();
     if (valid === 'bridge') renderBridgeHub();
     if (valid === 'openmotion') refreshOpenMotionStatus();
+    renderToolsBars();
   }
 
   function populateNodeSelects() {
@@ -177,6 +180,207 @@
     }).join('');
 
     renderOptionalModulesGrid();
+    renderToolsCatalogGrid();
+    renderToolsBars();
+  }
+
+  function renderToolsCatalogGrid() {
+    const grid = document.getElementById('launcher-tools-grid');
+    if (!grid) return;
+    if (!Array.isArray(toolsCatalog) || toolsCatalog.length === 0) {
+      grid.innerHTML = '<div class="studio-muted-note">Đang tải danh sách công cụ Studio...</div>';
+      return;
+    }
+    grid.innerHTML = toolsCatalog.map((t) => {
+      const statusBadge = t.installing
+        ? '<span class="module-status-pill is-busy">⏳ Đang cài</span>'
+        : t.installed
+          ? '<span class="module-status-pill is-installed">✅ Đã có</span>'
+          : '<span class="module-status-pill is-none">⚪ Chưa cài</span>';
+      let actionHtml = '';
+      if (t.installKind === 'manifest') {
+        actionHtml = `<button type="button" class="studio-btn ${t.installed ? 'studio-btn-ghost' : 'studio-btn-primary'}" data-install-tool="${esc(t.manifestId || t.id)}" ${t.installing ? 'disabled' : ''}>${t.installed ? '🔄 Cập nhật' : '⬇️ Cài 1-Click'}</button>`;
+      } else if (t.installKind === 'download' && t.downloadUrl) {
+        actionHtml = `<a href="${esc(withSlotPrefix(t.downloadUrl))}" class="studio-btn studio-btn-amber" download="tunlink-studio-bridge.mjs">⬇️ Tải Bridge</a>`;
+      } else if (t.installKind === 'module' && t.moduleId) {
+        actionHtml = `<a href="/products/${esc(t.moduleId)}" class="studio-btn studio-btn-primary" data-product-nav="${esc(t.moduleId)}">⚙️ Cài / Mở</a>`;
+      }
+      const officialHtml = t.officialUrl
+        ? `<a href="${esc(t.officialUrl)}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-outline">🌐 Tải / Trang chủ</a>`
+        : '';
+      const verText = t.version ? `<div class="studio-muted-note"><code>${esc(t.version)}</code></div>` : '';
+      return `
+        <article class="tool-card">
+          <div>
+            <div class="tool-card-head">
+              <div class="tool-card-title"><span>${esc(t.icon || '🧰')}</span><span>${esc(t.name)}</span></div>
+              ${statusBadge}
+            </div>
+            <p class="tool-card-desc" style="margin-top:6px;">${esc(t.description || '')}</p>
+            ${verText}
+          </div>
+          <div class="tool-card-actions">
+            ${actionHtml}
+            ${officialHtml}
+          </div>
+        </article>`;
+    }).join('');
+  }
+
+  function renderToolsBars() {
+    const viewIds = ['video', 'game', 'admin', 'bridge', 'openmotion'];
+    for (const viewId of viewIds) {
+      const host = document.getElementById(`${viewId}-tools-bar`);
+      if (!host) continue;
+      const items = (toolsCatalog || []).filter((t) => Array.isArray(t.products) && t.products.includes(viewId));
+      if (items.length === 0) {
+        host.innerHTML = '<span class="studio-muted-note">Đang tải danh sách công cụ...</span>';
+        continue;
+      }
+      const chips = items.map((t) => {
+        let act = '';
+        if (t.installKind === 'manifest' && !t.installed) {
+          act = `<button type="button" data-install-tool="${esc(t.manifestId || t.id)}">⬇️ Cài 1-Click</button>`;
+        } else if (t.installKind === 'download' && t.downloadUrl) {
+          act = `<a href="${esc(withSlotPrefix(t.downloadUrl))}" download="tunlink-studio-bridge.mjs">⬇️ Tải</a>`;
+        } else if (t.installKind === 'module' && t.moduleId) {
+          act = `<a href="/products/${esc(t.moduleId)}" data-product-nav="${esc(t.moduleId)}">⚙️ Mở</a>`;
+        } else if (!t.installed && t.officialUrl) {
+          act = `<a href="${esc(t.officialUrl)}" target="_blank" rel="noopener noreferrer">🌐 Tải về</a>`;
+        }
+        return `<span class="studio-tool-chip ${t.installed ? 'is-ok' : ''}" title="${esc(t.version || t.description || '')}">${t.installed ? '✅' : '⚪'} ${esc(t.icon || '')} ${esc(t.name)} ${act}</span>`;
+      }).join('');
+      host.innerHTML = `<strong style="font-size:0.78rem;color:var(--muted);">🧰 Công cụ:</strong> ${chips}`;
+    }
+  }
+
+  async function refreshToolsCatalog(force = false) {
+    try {
+      const url = withSlotPrefix(`/api/studio/tools-catalog${force ? '?refresh=1' : ''}`);
+      const res = await fetch(url, { cache: 'no-store' });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      if (data && typeof data === 'object' && Array.isArray(data.tools)) {
+        toolsCatalog = data.tools;
+        renderToolsCatalogGrid();
+        renderToolsBars();
+      }
+    } catch {}
+  }
+
+  async function triggerToolInstall(toolId) {
+    const cleanId = String(toolId || '').trim();
+    if (!cleanId) return;
+    const box = document.getElementById('studio-tool-install-box');
+    const titleEl = document.getElementById('studio-tool-install-title');
+    const logEl = document.getElementById('studio-tool-install-log');
+    if (box) box.classList.remove('hidden');
+    if (titleEl) titleEl.textContent = `⏳ Đang cài đặt "${cleanId}"...`;
+    if (logEl) logEl.textContent = `Bắt đầu cài đặt ${cleanId}...\n`;
+    try {
+      const res = await fetch(withSlotPrefix(`/api/tools/install/${encodeURIComponent(cleanId)}`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+      if (!res.ok || !res.body) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.error || `HTTP ${res.status}`);
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          if (line.startsWith('data:')) {
+            const raw = line.slice(5).trim();
+            try {
+              const evt = JSON.parse(raw);
+              const msg = evt.line || evt.message || evt.status || '';
+              if (msg && logEl) {
+                logEl.textContent += `${msg}\n`;
+                logEl.scrollTop = logEl.scrollHeight;
+              }
+            } catch {}
+          }
+        }
+      }
+      if (titleEl) titleEl.textContent = `✅ Hoàn tất thao tác cài đặt "${cleanId}"`;
+      showToast(`✅ Đã cập nhật công cụ ${cleanId}`);
+      await refreshToolsCatalog(true);
+      await refreshOverview();
+    } catch (err) {
+      if (titleEl) titleEl.textContent = `❌ Lỗi cài đặt "${cleanId}"`;
+      if (logEl) logEl.textContent += `\n❌ ${err?.message || 'Cài đặt thất bại'}`;
+      showToast(`❌ Lỗi cài ${cleanId}: ${err?.message || ''}`);
+    }
+  }
+
+  function renderSimpleMarkdown(md) {
+    const src = String(md || '');
+    const blocks = src.split(/```/);
+    return blocks.map((part, idx) => {
+      if (idx % 2 === 1) {
+        const nl = part.indexOf('\n');
+        const codeBody = nl >= 0 ? part.slice(nl + 1) : part;
+        return `<pre><code>${esc(codeBody)}</code></pre>`;
+      }
+      const lines = part.split(/\r?\n/);
+      const out = [];
+      let inList = false;
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) {
+          if (inList) { out.push('</ul>'); inList = false; }
+          continue;
+        }
+        const inlineFmt = (s) => esc(s)
+          .replace(/`([^`]+)`/g, '<code>$1</code>')
+          .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+        if (line.startsWith('### ')) {
+          if (inList) { out.push('</ul>'); inList = false; }
+          out.push(`<h3>${inlineFmt(line.slice(4))}</h3>`);
+        } else if (line.startsWith('## ')) {
+          if (inList) { out.push('</ul>'); inList = false; }
+          out.push(`<h2>${inlineFmt(line.slice(3))}</h2>`);
+        } else if (line.startsWith('# ')) {
+          if (inList) { out.push('</ul>'); inList = false; }
+          out.push(`<h1>${inlineFmt(line.slice(2))}</h1>`);
+        } else if (/^[-*]\s+/.test(line)) {
+          if (!inList) { out.push('<ul>'); inList = true; }
+          out.push(`<li>${inlineFmt(line.replace(/^[-*]\s+/, ''))}</li>`);
+        } else {
+          if (inList) { out.push('</ul>'); inList = false; }
+          out.push(`<p>${inlineFmt(line)}</p>`);
+        }
+      }
+      if (inList) out.push('</ul>');
+      return out.join('\n');
+    }).join('\n');
+  }
+
+  async function openStudioGuideModal() {
+    const modal = document.getElementById('studio-guide-modal');
+    const bodyEl = document.getElementById('studio-guide-body');
+    if (modal) modal.classList.remove('hidden');
+    if (guideMarkdownCache && bodyEl) {
+      bodyEl.innerHTML = renderSimpleMarkdown(guideMarkdownCache);
+      return;
+    }
+    if (bodyEl) bodyEl.textContent = '⏳ Đang tải tài liệu hướng dẫn cấu hình...';
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/guide'), { cache: 'no-store' });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      if (!data || !data.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      guideMarkdownCache = String(data.markdown || '');
+      if (bodyEl) bodyEl.innerHTML = renderSimpleMarkdown(guideMarkdownCache);
+    } catch (err) {
+      if (bodyEl) bodyEl.textContent = `❌ Không tải được hướng dẫn: ${err?.message || ''}`;
+    }
   }
 
   function formatModuleStateLabel(mod) {
@@ -558,6 +762,12 @@
         else if (act === 'uninstall') triggerModuleUninstall(modId);
         return;
       }
+      const installToolBtn = e.target.closest?.('[data-install-tool]');
+      if (installToolBtn) {
+        e.preventDefault();
+        triggerToolInstall(installToolBtn.getAttribute('data-install-tool'));
+        return;
+      }
       const navLink = e.target.closest?.('[data-product-nav]');
       if (navLink) {
         e.preventDefault();
@@ -566,6 +776,25 @@
     });
     window.addEventListener('popstate', () => {
       navigateProduct(resolveViewFromPath(), { pushState: false });
+    });
+
+    document.getElementById('btn-refresh-tools-catalog')?.addEventListener('click', () => {
+      refreshToolsCatalog(true).then(() => showToast('🔄 Đã quét lại trạng thái công cụ Studio.'));
+    });
+    document.getElementById('btn-close-tool-install-box')?.addEventListener('click', () => {
+      document.getElementById('studio-tool-install-box')?.classList.add('hidden');
+    });
+    document.getElementById('btn-open-studio-guide')?.addEventListener('click', () => openStudioGuideModal());
+    document.getElementById('btn-close-studio-guide')?.addEventListener('click', () => {
+      document.getElementById('studio-guide-modal')?.classList.add('hidden');
+    });
+    document.getElementById('studio-guide-modal')?.addEventListener('click', (e) => {
+      if (e.target?.id === 'studio-guide-modal') e.target.classList.add('hidden');
+    });
+    document.getElementById('btn-copy-studio-guide')?.addEventListener('click', async () => {
+      if (!guideMarkdownCache) return;
+      await navigator.clipboard?.writeText(guideMarkdownCache).catch(() => {});
+      showToast('📋 Đã copy nội dung Hướng dẫn cấu hình!');
     });
 
     document.getElementById('btn-toggle-wirelog')?.addEventListener('click', () => {
@@ -886,6 +1115,7 @@
       const pill = document.getElementById('mcp-status-pill');
       if (pill) pill.textContent = `⚠️ ${err.message || 'Chưa kết nối MCP'}`;
     });
+    refreshToolsCatalog().catch(() => {});
     await callMcp('initialize', {
       protocolVersion: '2024-11-05',
       clientInfo: { name: 'tunlink-studio-web', version: '1.0.0' }
