@@ -318,6 +318,7 @@ import {
   handleTunLinkMcpRpc
 } from './studio-products.mjs';
 import { StudioModuleManager } from './studio-modules.mjs';
+import { StudioStorageManager } from './studio-storage.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
@@ -339,7 +340,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.3';
+let APP_VERSION = '5.25.4';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1937,6 +1938,7 @@ const feedbackForum = new FeedbackForumManager({ dataDir: DATA_DIR });
 const authAssist = new AuthAssistManager();
 const studioCompanions = new StudioCompanionManager();
 const studioModules = new StudioModuleManager({ modulesRoot: path.join(DATA_DIR, 'modules') });
+const studioStorage = new StudioStorageManager({ dataDir: DATA_DIR });
 const helpRequests = new HelpRequestManager({
   dataDir: DATA_DIR,
   verifier: buildHelpVerifier({ callAi: async (opts) => (await buildTunLinkMcpCtx()).callAi(opts) }),
@@ -15817,6 +15819,82 @@ async function handleRequestInner(req, res) {
         }
       }
 
+      // Studio Storage Routing, Inbox Upload, Project Export & Swarm NAS Integration
+      if (req.method === 'GET' && pathname === '/api/studio/routing') {
+        const projectId = url.searchParams.get('projectId') || 'default';
+        const productId = url.searchParams.get('productId') || 'video';
+        return sendJson(res, 200, { ok: true, routing: studioStorage.getRouting({ projectId, productId }) });
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/routing') {
+        try {
+          const body = await readJsonBody(req);
+          const routing = studioStorage.setRouting(body || {});
+          return sendJson(res, 200, { ok: true, routing });
+        } catch (err) {
+          return sendJson(res, err?.statusCode || 400, { ok: false, code: err?.code || 'ROUTING_ERROR', error: err?.message || 'Lỗi lưu cấu hình thư mục.' });
+        }
+      }
+      if (req.method === 'GET' && pathname === '/api/studio/folders') {
+        const targets = await studioStorage.listAvailableTargets({
+          projects: config.projects || [],
+          cloudHub,
+          nasHost
+        });
+        return sendJson(res, 200, { ok: true, ...targets });
+      }
+      if (req.method === 'GET' && pathname === '/api/studio/files') {
+        const projectId = url.searchParams.get('projectId') || '';
+        const productId = url.searchParams.get('productId') || '';
+        const role = url.searchParams.get('role') || '';
+        const limit = Number(url.searchParams.get('limit') || 50);
+        return sendJson(res, 200, { ok: true, files: studioStorage.listSavedFiles({ projectId, productId, role, limit }) });
+      }
+      if (req.method === 'POST' && (pathname === '/api/studio/upload' || pathname === '/api/studio/export')) {
+        const role = pathname === '/api/studio/export' ? 'export' : 'inbox';
+        try {
+          const ctype = String(req.headers['content-type'] || '').toLowerCase();
+          let payload = {};
+          if (ctype.includes('application/json')) {
+            payload = await readJsonBody(req, 32 * 1024 * 1024);
+          } else {
+            const rawBuf = await readStreamLimited(req, 32 * 1024 * 1024);
+            payload = {
+              projectId: url.searchParams.get('projectId') || 'default',
+              productId: url.searchParams.get('productId') || 'video',
+              filename: decodeURIComponent(String(req.headers['x-filename'] || url.searchParams.get('filename') || 'upload.bin')),
+              mimeType: String(req.headers['content-type'] || url.searchParams.get('mimeType') || 'application/octet-stream'),
+              prompt: url.searchParams.get('prompt') || '',
+              buffer: rawBuf
+            };
+          }
+          const saved = await studioStorage.saveFile({
+            ...payload,
+            role,
+            projects: config.projects || [],
+            cloudHub,
+            nasHost
+          });
+          return sendJson(res, 200, saved);
+        } catch (err) {
+          return sendJson(res, err?.statusCode || 400, { ok: false, code: err?.code || 'STUDIO_FILE_ERROR', error: err?.message || 'Lỗi lưu file Studio.' });
+        }
+      }
+      if (req.method === 'GET' && pathname === '/api/studio/files/preview') {
+        const fileId = url.searchParams.get('id') || '';
+        const loaded = await studioStorage.readSavedFile(fileId, { cloudHub }).catch(() => null);
+        if (!loaded) {
+          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy file Studio.' });
+        }
+        const safeName = String(loaded.entry.filename || 'file').replace(/["\r\n]/g, '_');
+        res.writeHead(200, {
+          'Content-Type': loaded.entry.mimeType || 'application/octet-stream',
+          'Content-Length': loaded.buffer.length,
+          'Content-Disposition': `inline; filename="${safeName}"`,
+          'Cache-Control': 'private, max-age=300'
+        });
+        return res.end(loaded.buffer);
+      }
+
       // Download portable .rdp connection file (works for ANY OS / remote browser viewer / Hub / peer!)
       if (req.method === 'GET' && pathname === '/api/mesh/remote/rdp-file') {
         const nodeId = url.searchParams.get('nodeId') || config.nodeId;
@@ -18102,6 +18180,9 @@ async function handleRequestInner(req, res) {
       }
 
       // Projects CRUD on this node
+      if (req.method === 'GET' && pathname === '/api/projects') {
+        return sendJson(res, 200, { ok: true, projects: config.projects || [] });
+      }
       if (req.method === 'POST' && pathname === '/api/projects') {
         const body = await readJsonBody(req);
         if (!body.name || !body.path) {
