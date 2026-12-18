@@ -517,3 +517,36 @@ html[data-ui-mode="easy"] #chat-view.review-open .composer-wrap {
     padding-right: 10px;
   }
 }
+
+@media (max-width: 540px) {
+  .easy-hero {
+    padding: 13px 14px;
+    gap: 10px;
+  }
+  .easy-quick-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .easy-quick-tile {
+    padding: 10px 10px;
+    gap: 8px;
+    min-width: 0;
+  }
+  .easy-quick-tile > div {
+    min-width: 0;
+    flex: 1;
+  }
+  .easy-quick-tile .eq-ic {
+    font-size: 1.25rem;
+  }
+  .easy-quick-tile strong {
+    font-size: 0.85rem;
+    line-height: 1.25;
+  }
+  .easy-quick-tile span.eq-sub {
+    font-size: 0.72rem;
+  }
+  .easy-quick-tile:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}

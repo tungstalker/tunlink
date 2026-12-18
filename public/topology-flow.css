@@ -1025,12 +1025,33 @@ html[data-theme="light"] .topo-signal-chip { background: #ffffff; color: #991b1b
 
 @media (max-width: 680px) {
   .topo-stage {
-    height: 330px;
+    height: 270px;
   }
   .topo-card {
     padding: 12px !important;
   }
+  .topo-title-wrap > .muted.small-text,
   .topo-legend-hint {
     display: none;
+  }
+  .topo-controls {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 6px;
+    padding-bottom: 2px;
+  }
+  .topo-controls::-webkit-scrollbar {
+    display: none;
+  }
+  .topo-controls > * {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .topo-legend-items {
+    gap: 6px 10px;
+    font-size: 0.7rem;
   }
 }

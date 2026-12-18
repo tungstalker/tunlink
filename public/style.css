@@ -3588,22 +3588,55 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 }
 
 @media (max-width: 640px) {
-  .header-inner { padding: 7px 10px; gap: 6px; flex-wrap: nowrap; }
-  .header-inner .brand h1 { font-size: 1.05rem; }
-  .header-inner .top-actions {
-    gap: 4px;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    max-width: 100%;
-    justify-content: flex-start;
+  .mobile-bottom-nav {
+    padding: 4px 2px calc(6px + env(safe-area-inset-bottom));
+    gap: 2px;
   }
-  .header-inner .top-actions::-webkit-scrollbar { display: none; }
-  .header-inner .top-actions .btn,
-  .header-inner .top-actions .ui-mode-btn {
-    padding: 5px 8px;
-    font-size: 0.78rem;
+  .mob-nav-btn {
+    min-width: 0;
+    overflow: hidden;
+    padding: 5px 2px;
+    gap: 2px;
+    min-height: 46px;
+  }
+  .mob-nav-btn .mob-ic {
+    font-size: 1.1rem;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+  .mob-nav-btn > span:last-child {
+    font-size: clamp(9.5px, 2.6vw, 11px);
+    line-height: 1.15;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+    display: block;
+  }
+  .mob-strip-left {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .mob-strip-sync {
+    flex-shrink: 0;
+    font-size: 0.7rem;
+    padding: 2px 7px;
+  }
+  .mob-strip-actions {
+    flex-shrink: 0;
+    gap: 5px;
+  }
+  .card-head {
+    gap: 8px;
+  }
+  .card-head .btn-group {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .hmc-top {
+    gap: 6px;
   }
   .ap-worker-matrix,
   .ap-cli-models-grid {

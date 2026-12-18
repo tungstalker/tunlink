@@ -397,3 +397,13 @@ html[data-theme="light"] .ql-pop-foot {
     max-height: 74vh;
   }
 }
+
+@media (max-width: 680px) {
+  .site-header .ql-help-dot,
+  .topo-controls .ql-help-dot,
+  .mobile-quick-strip .ql-help-dot,
+  .mobile-bottom-nav .ql-help-dot,
+  .ctrl-actions .ql-help-dot {
+    display: none !important;
+  }
+}

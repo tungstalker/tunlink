@@ -2177,8 +2177,11 @@ html[data-theme="light"] .icon-tip-btn[data-tooltip]:focus-visible::after {
   border-color: rgba(148, 163, 184, 0.35);
 }
 
-/* Mobile Single-Row Header, Quick Strip & Drawer Light/Dark Overrides */
+/* Mobile Responsive Header (Clean 2-Row Wrap, Zero Icon Overlap) & Drawer Overrides */
 @media (max-width: 919px) {
+  html, body {
+    overflow-x: clip;
+  }
   .mob-hide-header {
     display: none !important;
   }
@@ -2186,19 +2189,48 @@ html[data-theme="light"] .icon-tip-btn[data-tooltip]:focus-visible::after {
     display: none !important;
   }
   .header-inner {
-    flex-wrap: nowrap !important;
-    padding: 8px 12px !important;
-    gap: 8px !important;
+    flex-wrap: wrap !important;
+    align-items: center;
+    padding: 7px 10px !important;
+    gap: 6px 8px !important;
+  }
+  .header-inner .brand {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
   }
   .header-inner .top-actions {
-    flex: 0 0 auto !important;
-    flex-wrap: nowrap !important;
-    justify-content: flex-end !important;
-    margin-left: auto !important;
+    flex: 1 1 100% !important;
+    width: 100%;
+    min-width: 0;
+    flex-wrap: wrap !important;
+    justify-content: flex-start !important;
+    align-items: center;
+    margin-left: 0 !important;
     gap: 6px !important;
+  }
+  #btn-mobile-menu-toggle {
+    margin-left: auto;
   }
   .header-domain-pill {
     display: none !important;
+  }
+}
+
+@media (max-width: 640px) {
+  #btn-header-theme-toggle,
+  #btn-web-logout,
+  .header-inner .badge-ver {
+    display: none !important;
+  }
+  #btn-check-update,
+  #btn-header-quick-help,
+  .swarm-switcher-btn,
+  .mob-menu-trigger {
+    min-height: 32px;
+    padding: 4px 8px;
+    font-size: 0.75rem;
   }
 }
 
