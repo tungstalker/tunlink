@@ -319,6 +319,7 @@ import {
 } from './studio-products.mjs';
 import { StudioModuleManager } from './studio-modules.mjs';
 import { StudioStorageManager } from './studio-storage.mjs';
+import { StudioChatManager, buildStudioSystemPrompt } from './studio-chat.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
@@ -340,7 +341,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.4';
+let APP_VERSION = '5.25.5';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1939,6 +1940,7 @@ const authAssist = new AuthAssistManager();
 const studioCompanions = new StudioCompanionManager();
 const studioModules = new StudioModuleManager({ modulesRoot: path.join(DATA_DIR, 'modules') });
 const studioStorage = new StudioStorageManager({ dataDir: DATA_DIR });
+const studioChat = new StudioChatManager({ dataDir: DATA_DIR });
 const helpRequests = new HelpRequestManager({
   dataDir: DATA_DIR,
   verifier: buildHelpVerifier({ callAi: async (opts) => (await buildTunLinkMcpCtx()).callAi(opts) }),
@@ -15893,6 +15895,100 @@ async function handleRequestInner(req, res) {
           'Cache-Control': 'private, max-age=300'
         });
         return res.end(loaded.buffer);
+      }
+
+      // Studio Project-Scoped Chat (/api/studio/chat/*)
+      if (req.method === 'GET' && pathname === '/api/studio/chat/state') {
+        const projectId = url.searchParams.get('projectId') || 'default';
+        const productId = url.searchParams.get('productId') || 'video';
+        const conversationId = url.searchParams.get('conversationId') || '';
+        const conversations = studioChat.listConversations({ projectId, productId });
+        const activeConversation = conversationId
+          ? studioChat.getConversation(conversationId)
+          : (conversations[0] ? studioChat.getConversation(conversations[0].id) : null);
+        return sendJson(res, 200, {
+          ok: true,
+          projectId,
+          productId,
+          conversations: conversations.map(({ messages: _m, ...summary }) => summary),
+          activeConversation
+        });
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/chat/conversations') {
+        const body = await readJsonBody(req);
+        const conv = studioChat.createConversation({
+          projectId: body?.projectId || 'default',
+          productId: body?.productId || 'video',
+          title: body?.title || ''
+        });
+        return sendJson(res, 200, { ok: true, conversation: conv });
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/studio/chat/conversations/')) {
+        const cid = decodeURIComponent(pathname.slice('/api/studio/chat/conversations/'.length));
+        const deleted = studioChat.deleteConversation(cid);
+        return sendJson(res, 200, { ok: true, deleted });
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/chat/clear') {
+        const body = await readJsonBody(req);
+        const conv = studioChat.clearConversation(body?.conversationId || '');
+        if (!conv) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy phiên chat.' });
+        return sendJson(res, 200, { ok: true, conversation: conv });
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/chat/send') {
+        try {
+          const body = await readJsonBody(req);
+          const projectId = String(body?.projectId || 'default').trim() || 'default';
+          const productId = String(body?.productId || 'video').trim().toLowerCase() || 'video';
+          const message = String(body?.message || body?.prompt || '').trim();
+          const attachments = Array.isArray(body?.attachments) ? body.attachments : [];
+          if (!message && attachments.length === 0) {
+            return sendJson(res, 400, { ok: false, error: 'Vui lòng nhập nội dung hoặc đính kèm file/hình ảnh.' });
+          }
+          const conv = studioChat.ensureConversation({
+            conversationId: body?.conversationId || '',
+            projectId,
+            productId
+          });
+          const promptWithHistory = studioChat.formatPromptWithHistory(conv, message || 'Phân tích các tệp đính kèm.', attachments);
+          const userMsg = studioChat.appendMessage(conv.id, {
+            role: 'user',
+            content: message || '(Đã gửi tệp đính kèm)',
+            attachments
+          });
+          const project = (config.projects || []).find((p) => p.id === projectId) || null;
+          const routing = studioStorage.getRouting({ projectId, productId });
+          const systemPrompt = buildStudioSystemPrompt({ productId, project, routing });
+          const mcpCtx = await buildTunLinkMcpCtx();
+          const aiOut = await mcpCtx.callAi({
+            product: productId,
+            systemPrompt,
+            prompt: promptWithHistory,
+            nodeId: String(body?.nodeId || ''),
+            model: String(body?.model || '')
+          });
+          const replyText = aiOut?.reply || aiOut?.error || 'Không nhận được phản hồi từ AI.';
+          const assistantMsg = studioChat.appendMessage(conv.id, {
+            role: 'assistant',
+            content: replyText,
+            meta: {
+              engine: aiOut?.engine || 'local-ai',
+              model: aiOut?.model || '',
+              nodeId: aiOut?.nodeId || '',
+              nodeName: aiOut?.nodeName || '',
+              ok: aiOut?.ok !== false
+            }
+          });
+          return sendJson(res, 200, {
+            ok: aiOut?.ok !== false,
+            conversation: studioChat.getConversation(conv.id),
+            userMessage: userMsg,
+            assistantMessage: assistantMsg,
+            reply: replyText,
+            meta: assistantMsg.meta
+          });
+        } catch (err) {
+          return sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Lỗi gửi tin nhắn Studio.' });
+        }
       }
 
       // Download portable .rdp connection file (works for ANY OS / remote browser viewer / Hub / peer!)

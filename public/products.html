@@ -11,6 +11,7 @@
   <div class="studio-app" id="studio-app">
     <header class="studio-topbar">
       <div class="studio-topbar-left">
+        <button type="button" id="btn-toggle-studio-sidebar" class="studio-btn studio-btn-ghost" title="Ẩn/hiện danh sách Dự án &amp; Hội thoại">☰ Dự án</button>
         <a href="/products" class="studio-brand" data-product-nav="launcher">
           <span class="studio-brand-mark">🚀</span>
           <div>
@@ -35,7 +36,37 @@
       </div>
     </header>
 
-    <main class="studio-main">
+    <div class="studio-shell" id="studio-shell">
+      <aside id="studio-sidebar" class="studio-sidebar" aria-label="Dự án và Phiên trò chuyện Studio">
+        <div class="studio-sidebar-section">
+          <div class="studio-card-head">
+            <strong>📁 Dự án (Projects)</strong>
+            <button type="button" id="btn-studio-new-project-toggle" class="studio-btn studio-btn-ghost" style="padding:3px 8px;font-size:0.74rem;">+ Tạo</button>
+          </div>
+          <div id="studio-new-project-form" class="studio-new-project-form hidden">
+            <input id="studio-new-proj-name" type="text" class="studio-input" placeholder="Tên dự án (vd: Video AI Q4)..." />
+            <input id="studio-new-proj-path" type="text" class="studio-input" placeholder="Đường dẫn thư mục (vd: /home/tun/Videos/AI)..." />
+            <div style="display:flex;gap:6px;">
+              <button type="button" id="btn-studio-create-project" class="studio-btn studio-btn-primary" style="flex:1;justify-content:center;">Lưu</button>
+              <button type="button" id="btn-studio-cancel-project" class="studio-btn studio-btn-ghost">Hủy</button>
+            </div>
+          </div>
+          <div id="studio-project-list" class="studio-sidebar-list"></div>
+        </div>
+
+        <div class="studio-divider"></div>
+
+        <div class="studio-sidebar-section" style="flex:1;min-height:0;display:flex;flex-direction:column;">
+          <div class="studio-card-head">
+            <strong>💬 Hội thoại Studio</strong>
+            <button type="button" id="btn-studio-new-chat" class="studio-btn studio-btn-ghost" style="padding:3px 8px;font-size:0.74rem;">+ Chat mới</button>
+          </div>
+          <div id="studio-active-routing-summary" class="studio-muted-note">Inbox: Local • Export: Local • 0001</div>
+          <div id="studio-conv-list" class="studio-sidebar-list" style="overflow:auto;flex:1;"></div>
+        </div>
+      </aside>
+
+      <main class="studio-main">
       <!-- VIEW 1: PRODUCT LAUNCHER -->
       <section id="view-launcher" class="studio-view">
         <div class="launcher-hero">
@@ -465,7 +496,92 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
           </div>
         </div>
       </section>
+
+      <!-- SHARED STUDIO STORAGE ROUTING, UPLOAD & TUNLINK-STYLE CHAT WORKSPACE -->
+      <section id="studio-workspace-dock" class="studio-workspace-dock hidden" aria-label="Lưu trữ dự án, Upload &amp; Chat Studio">
+        <div class="studio-panel" id="studio-routing-panel">
+          <div class="studio-card-head">
+            <div>
+              <strong>📂 Định tuyến Thư mục (Inbox / Export / NAS Swarm) &amp; Gửi File/Ảnh</strong>
+              <span id="studio-routing-badge" class="studio-tag">Auto 0001 • AI tự chọn thư mục</span>
+            </div>
+            <button type="button" id="btn-save-studio-routing" class="studio-btn studio-btn-primary">💾 Lưu cấu hình thư mục</button>
+          </div>
+
+          <div class="studio-routing-grid">
+            <div class="studio-routing-box">
+              <strong style="font-size:0.8rem;">📥 Thư mục nhận file/ảnh gửi đến (Inbox)</strong>
+              <select id="studio-inbox-target" class="studio-select"></select>
+              <div class="studio-inline-input">
+                <input id="studio-inbox-subpath" type="text" class="studio-input" placeholder="Thư mục con (vd: inputs)" value="inputs" />
+                <label class="studio-check-pill"><input id="studio-inbox-autoai" type="checkbox" checked /> 🤖 AI tự chọn</label>
+              </div>
+            </div>
+
+            <div class="studio-routing-box">
+              <strong style="font-size:0.8rem;">📤 Thư mục xuất kết quả dự án (Export)</strong>
+              <select id="studio-export-target" class="studio-select"></select>
+              <div class="studio-inline-input">
+                <input id="studio-export-subpath" type="text" class="studio-input" placeholder="Thư mục con (vd: exports)" value="exports" />
+                <label class="studio-check-pill"><input id="studio-export-autoai" type="checkbox" checked /> 🤖 AI tự chọn</label>
+              </div>
+            </div>
+
+            <div class="studio-routing-box">
+              <strong style="font-size:0.8rem;">🔢 Quy tắc đặt tên file</strong>
+              <select id="studio-naming-mode" class="studio-select">
+                <option value="sequence">Tự động đánh số (0001, 0002, ...)</option>
+                <option value="custom">Theo tên người dùng ghi</option>
+                <option value="template">Theo mẫu ({index}_{slug})</option>
+              </select>
+              <div class="studio-inline-input">
+                <input id="studio-naming-prefix" type="text" class="studio-input" placeholder="Tiền tố (vd: clip_)" />
+                <input id="studio-naming-custom" type="text" class="studio-input" placeholder="Tên tùy chỉnh / mẫu..." />
+              </div>
+            </div>
+          </div>
+
+          <div id="studio-dropzone" class="studio-dropzone" tabindex="0">
+            <div>
+              <strong>📎 Kéo-thả, dán ảnh (Ctrl+V) hoặc chọn File / Hình ảnh để gửi vào thư mục đã chọn</strong>
+              <div class="studio-muted-note">Hệ thống tự lưu vào Dự án / NAS Swarm với tên <code>0001</code>, <code>0002</code>... hoặc tên bạn đặt, và đính kèm ngay vào Chat AI.</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <input id="studio-file-input" type="file" multiple class="hidden" />
+              <button type="button" id="btn-studio-pick-files" class="studio-btn studio-btn-amber">🖼️ Chọn Ảnh / File</button>
+            </div>
+          </div>
+          <div id="studio-attachments-strip" class="studio-attachments-strip"></div>
+        </div>
+
+        <div class="studio-panel studio-chat-panel" id="studio-chat-panel">
+          <div class="studio-card-head">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong>💬 Bảng Chat TunLink Studio</strong>
+              <span id="studio-chat-project-badge" class="studio-tag">Dự án: Mặc định</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <select id="studio-chat-node" class="studio-select" style="min-width:210px;max-width:300px;"></select>
+              <button type="button" id="btn-studio-chat-export-last" class="studio-btn studio-btn-outline">📤 Xuất phản hồi cuối</button>
+              <button type="button" id="btn-studio-chat-clear" class="studio-btn studio-btn-ghost">🧹 Xóa chat</button>
+            </div>
+          </div>
+
+          <div id="studio-chat-messages" class="studio-chat-messages">
+            <div class="studio-muted-note">Chọn Dự án ở cột bên trái, tải file/ảnh nếu cần rồi nhập yêu cầu bên dưới để trò chuyện với AI Swarm.</div>
+          </div>
+
+          <div id="studio-chat-pending" class="studio-chat-pending hidden"></div>
+
+          <div class="studio-chat-composer">
+            <button type="button" id="btn-studio-chat-attach" class="studio-btn studio-btn-ghost" title="Đính kèm file hoặc hình ảnh">📎</button>
+            <textarea id="studio-chat-input" rows="2" class="studio-input" placeholder="Nhập câu hỏi, kịch bản, lệnh Blender/FFmpeg hoặc dán ảnh (Ctrl+V)..."></textarea>
+            <button type="button" id="btn-studio-chat-send" class="studio-btn studio-btn-primary">🚀 Gửi</button>
+          </div>
+        </div>
+      </section>
     </main>
+    </div>
 
     <!-- MCP WIRE LOG DRAWER -->
     <aside id="wirelog-drawer" class="wirelog-drawer hidden" aria-label="Nhật ký TunLink MCP JSON-RPC">

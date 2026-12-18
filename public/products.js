@@ -15,6 +15,15 @@
   let mcpManifest = { tools: [] };
   let toolsCatalog = [];
   let guideMarkdownCache = '';
+  let currentViewId = 'launcher';
+  let projectsList = [];
+  let activeProjectId = localStorage.getItem('tunlink_studio_project_v1') || 'default';
+  let availableTargets = [];
+  let currentRouting = null;
+  let studioFiles = [];
+  let pendingAttachments = [];
+  let studioConversations = [];
+  let activeConversation = null;
   const wireLog = [];
 
   function esc(str) {
@@ -102,12 +111,15 @@
 
   function navigateProduct(viewId, { pushState = true } = {}) {
     const valid = ['launcher', 'video', 'game', 'admin', 'bridge', 'openmotion'].includes(viewId) ? viewId : 'launcher';
+    currentViewId = valid;
     document.querySelectorAll('.studio-view').forEach((v) => {
       v.classList.toggle('hidden', v.id !== `view-${valid}`);
     });
     document.querySelectorAll('.studio-nav-link[data-product-nav]').forEach((a) => {
       a.classList.toggle('active', a.getAttribute('data-product-nav') === valid);
     });
+    const dock = document.getElementById('studio-workspace-dock');
+    if (dock) dock.classList.toggle('hidden', valid === 'launcher');
     if (pushState) {
       const prefixMatch = window.location.pathname.match(/^(\/\d+)(?=\/)/);
       const slotPrefix = prefixMatch ? prefixMatch[1] : '';
@@ -122,6 +134,10 @@
     if (valid === 'bridge') renderBridgeHub();
     if (valid === 'openmotion') refreshOpenMotionStatus();
     renderToolsBars();
+    if (valid !== 'launcher') {
+      loadStudioFoldersAndRouting().catch(() => {});
+      loadStudioChatState().catch(() => {});
+    }
   }
 
   function populateNodeSelects() {
@@ -129,7 +145,7 @@
     const optsHtml = nodes.length > 0
       ? nodes.map((n) => `<option value="${esc(n.nodeId)}">${n.isSelf ? '⭐ ' : ''}${esc(n.nodeName)} • ${esc(n.gpu || 'CPU')} (${esc(n.activeEngine)})</option>`).join('')
       : '<option value="">Máy hiện tại (Local)</option>';
-    for (const selId of ['video-node-select', 'game-node-select', 'admin-node-select']) {
+    for (const selId of ['video-node-select', 'game-node-select', 'admin-node-select', 'studio-chat-node']) {
       const sel = document.getElementById(selId);
       if (!sel) continue;
       const prev = sel.value;
@@ -1106,6 +1122,551 @@
       await navigator.clipboard?.writeText(txt).catch(() => {});
       showToast('📋 Đã copy lệnh cài OpenMotion Skill!');
     });
+
+    // SIDEBAR, ROUTING, FILE/IMAGE UPLOAD & STUDIO CHAT
+    document.getElementById('btn-toggle-studio-sidebar')?.addEventListener('click', () => {
+      document.getElementById('studio-sidebar')?.classList.toggle('is-collapsed');
+    });
+    document.getElementById('btn-studio-new-project-toggle')?.addEventListener('click', () => {
+      document.getElementById('studio-new-project-form')?.classList.toggle('hidden');
+    });
+    document.getElementById('btn-studio-cancel-project')?.addEventListener('click', () => {
+      document.getElementById('studio-new-project-form')?.classList.add('hidden');
+    });
+    document.getElementById('btn-studio-create-project')?.addEventListener('click', () => createStudioProject());
+    document.getElementById('btn-studio-new-chat')?.addEventListener('click', () => createStudioConversation());
+    document.getElementById('btn-save-studio-routing')?.addEventListener('click', () => saveStudioRouting());
+
+    document.getElementById('btn-studio-pick-files')?.addEventListener('click', () => {
+      document.getElementById('studio-file-input')?.click();
+    });
+    document.getElementById('btn-studio-chat-attach')?.addEventListener('click', () => {
+      document.getElementById('studio-file-input')?.click();
+    });
+    document.getElementById('studio-file-input')?.addEventListener('change', (e) => {
+      const files = e.target?.files;
+      if (files && files.length > 0) uploadStudioFiles(files);
+      e.target.value = '';
+    });
+
+    const dropzone = document.getElementById('studio-dropzone');
+    if (dropzone) {
+      dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('is-drag'); });
+      dropzone.addEventListener('dragleave', () => dropzone.classList.remove('is-drag'));
+      dropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('is-drag');
+        if (e.dataTransfer?.files?.length) uploadStudioFiles(e.dataTransfer.files);
+      });
+    }
+
+    const handlePasteFiles = (e) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const files = [];
+      for (const it of items) {
+        if (it.kind === 'file') {
+          const f = it.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length > 0) {
+        e.preventDefault();
+        uploadStudioFiles(files);
+      }
+    };
+    dropzone?.addEventListener('paste', handlePasteFiles);
+    document.getElementById('studio-chat-input')?.addEventListener('paste', handlePasteFiles);
+
+    document.getElementById('btn-studio-chat-send')?.addEventListener('click', () => sendStudioChat());
+    document.getElementById('studio-chat-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendStudioChat();
+      }
+    });
+    document.getElementById('btn-studio-chat-clear')?.addEventListener('click', () => clearStudioChat());
+    document.getElementById('btn-studio-chat-export-last')?.addEventListener('click', () => exportLastAssistantReply());
+
+    document.getElementById('studio-project-list')?.addEventListener('click', (e) => {
+      const btn = e.target.closest?.('[data-select-project]');
+      if (!btn) return;
+      selectStudioProject(btn.getAttribute('data-select-project') || 'default');
+    });
+    document.getElementById('studio-conv-list')?.addEventListener('click', (e) => {
+      const btn = e.target.closest?.('[data-select-conv]');
+      if (!btn) return;
+      loadStudioChatState(btn.getAttribute('data-select-conv') || '');
+    });
+    document.getElementById('studio-chat-messages')?.addEventListener('click', (e) => {
+      const expBtn = e.target.closest?.('[data-export-msg-idx]');
+      if (expBtn) {
+        const idx = Number(expBtn.getAttribute('data-export-msg-idx'));
+        const msg = activeConversation?.messages?.[idx];
+        if (msg) exportTextToProject(`reply_${currentViewId}.md`, msg.content);
+        return;
+      }
+      const copyBtn = e.target.closest?.('[data-copy-msg-idx]');
+      if (copyBtn) {
+        const idx = Number(copyBtn.getAttribute('data-copy-msg-idx'));
+        const msg = activeConversation?.messages?.[idx];
+        if (msg) {
+          navigator.clipboard?.writeText(msg.content || '').catch(() => {});
+          showToast('📋 Đã copy nội dung phản hồi!');
+        }
+      }
+    });
+    document.getElementById('studio-chat-pending')?.addEventListener('click', (e) => {
+      const rm = e.target.closest?.('[data-remove-pending]');
+      if (!rm) return;
+      const id = rm.getAttribute('data-remove-pending');
+      pendingAttachments = pendingAttachments.filter((a) => a.id !== id);
+      renderPendingAttachments();
+    });
+  }
+
+  function targetValueKey(target) {
+    if (!target) return 'local::default';
+    if (target.kind === 'nas-share' && target.shareId) return `nas-share::${target.shareId}`;
+    if (target.kind === 'nas-drive' && target.driveId) return `nas-drive::${target.driveId}`;
+    if (target.projectId) return `local::${target.projectId}`;
+    return 'local::default';
+  }
+
+  function parseTargetValueKey(val) {
+    const [kind, id] = String(val || 'local::default').split('::');
+    if (kind === 'nas-share') return { kind: 'nas-share', shareId: id || '', driveId: '', projectId: '' };
+    if (kind === 'nas-drive') return { kind: 'nas-drive', driveId: id || '', shareId: '', projectId: '' };
+    return { kind: 'local', projectId: id || activeProjectId || 'default', shareId: '', driveId: '' };
+  }
+
+  function renderStudioSidebar() {
+    const projHost = document.getElementById('studio-project-list');
+    if (projHost) {
+      const items = [
+        { id: 'default', name: '⭐ Không gian Mặc định', path: 'data/studio-files/default' },
+        ...(Array.isArray(projectsList) ? projectsList : [])
+      ];
+      if (!items.some((p) => p.id === activeProjectId)) activeProjectId = 'default';
+      projHost.innerHTML = items.map((p) => `
+        <button type="button" class="studio-sidebar-item ${p.id === activeProjectId ? 'active' : ''}" data-select-project="${esc(p.id)}">
+          <strong>📁 ${esc(p.name)}</strong>
+          <small>${esc(p.path || '')}</small>
+        </button>`).join('');
+      const badge = document.getElementById('studio-chat-project-badge');
+      const activeProj = items.find((p) => p.id === activeProjectId);
+      if (badge && activeProj) badge.textContent = `Dự án: ${activeProj.name}`;
+    }
+
+    const convHost = document.getElementById('studio-conv-list');
+    if (convHost) {
+      if (!Array.isArray(studioConversations) || studioConversations.length === 0) {
+        convHost.innerHTML = '<div class="studio-muted-note">Chưa có phiên chat nào cho dự án này.</div>';
+      } else {
+        convHost.innerHTML = studioConversations.map((c) => `
+          <button type="button" class="studio-sidebar-item ${activeConversation?.id === c.id ? 'active' : ''}" data-select-conv="${esc(c.id)}">
+            <strong>💬 ${esc(c.title || 'Phiên Studio')}</strong>
+            <small>${esc(c.productId || '')} • ${c.messageCount || 0} tin</small>
+          </button>`).join('');
+      }
+    }
+  }
+
+  function selectStudioProject(projId) {
+    activeProjectId = String(projId || 'default').trim() || 'default';
+    localStorage.setItem('tunlink_studio_project_v1', activeProjectId);
+    renderStudioSidebar();
+    if (currentViewId !== 'launcher') {
+      loadStudioFoldersAndRouting().catch(() => {});
+      loadStudioChatState().catch(() => {});
+    }
+  }
+
+  async function loadStudioProjects() {
+    try {
+      const res = await fetch(withSlotPrefix('/api/projects'), { cache: 'no-store' });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      if (data && typeof data === 'object' && Array.isArray(data.projects)) {
+        projectsList = data.projects;
+      }
+    } catch {}
+    renderStudioSidebar();
+  }
+
+  async function createStudioProject() {
+    const name = document.getElementById('studio-new-proj-name')?.value?.trim() || '';
+    const projPath = document.getElementById('studio-new-proj-path')?.value?.trim() || '';
+    if (!name || !projPath) return showToast('⚠️ Nhập đủ tên dự án và đường dẫn thư mục.');
+    try {
+      const res = await fetch(withSlotPrefix('/api/projects'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, path: projPath })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      projectsList = data.projects || projectsList;
+      document.getElementById('studio-new-proj-name').value = '';
+      document.getElementById('studio-new-proj-path').value = '';
+      document.getElementById('studio-new-project-form')?.classList.add('hidden');
+      selectStudioProject(data.project?.id || 'default');
+      showToast(`✅ Đã thêm dự án "${name}"!`);
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Không tạo được dự án'}`);
+    }
+  }
+
+  function renderRoutingControls() {
+    const inboxSel = document.getElementById('studio-inbox-target');
+    const exportSel = document.getElementById('studio-export-target');
+    const optsHtml = (availableTargets || []).map((t) => {
+      const val = t.kind === 'nas-share'
+        ? `nas-share::${t.shareId}`
+        : (t.kind === 'nas-drive' ? `nas-drive::${t.driveId}` : `local::${t.projectId || 'default'}`);
+      return `<option value="${esc(val)}">${esc(t.name)} (${esc(t.path || '')})</option>`;
+    }).join('') || '<option value="local::default">Kho mặc định Studio (Local)</option>';
+
+    if (inboxSel) inboxSel.innerHTML = optsHtml;
+    if (exportSel) exportSel.innerHTML = optsHtml;
+    if (!currentRouting) return;
+
+    if (inboxSel) inboxSel.value = targetValueKey(currentRouting.inboxTarget);
+    if (exportSel) exportSel.value = targetValueKey(currentRouting.exportTarget);
+    const inSub = document.getElementById('studio-inbox-subpath');
+    const outSub = document.getElementById('studio-export-subpath');
+    const inAi = document.getElementById('studio-inbox-autoai');
+    const outAi = document.getElementById('studio-export-autoai');
+    const nMode = document.getElementById('studio-naming-mode');
+    const nPref = document.getElementById('studio-naming-prefix');
+    const nCust = document.getElementById('studio-naming-custom');
+    if (inSub) inSub.value = currentRouting.inboxTarget?.relPath ?? 'inputs';
+    if (outSub) outSub.value = currentRouting.exportTarget?.relPath ?? 'exports';
+    if (inAi) inAi.checked = currentRouting.inboxTarget?.autoAi !== false;
+    if (outAi) outAi.checked = currentRouting.exportTarget?.autoAi !== false;
+    if (nMode) nMode.value = currentRouting.naming?.mode || 'sequence';
+    if (nPref) nPref.value = currentRouting.naming?.prefix || '';
+    if (nCust) nCust.value = currentRouting.naming?.mode === 'template' ? (currentRouting.naming?.template || '') : (currentRouting.naming?.customName || '');
+
+    const summary = `Inbox: ${currentRouting.inboxTarget?.kind || 'local'} • Export: ${currentRouting.exportTarget?.kind || 'local'} • ${currentRouting.naming?.mode || '0001'}`;
+    const sumEl = document.getElementById('studio-active-routing-summary');
+    const badgeEl = document.getElementById('studio-routing-badge');
+    if (sumEl) sumEl.textContent = summary;
+    if (badgeEl) badgeEl.textContent = `${currentRouting.naming?.mode === 'custom' ? 'Tên tùy chỉnh' : 'Auto 0001'} • ${currentRouting.exportTarget?.autoAi ? 'AI tự chọn thư mục' : 'Thư mục cố định'}`;
+  }
+
+  function renderStudioAttachmentsStrip() {
+    const strip = document.getElementById('studio-attachments-strip');
+    if (!strip) return;
+    if (!Array.isArray(studioFiles) || studioFiles.length === 0) {
+      strip.innerHTML = '';
+      return;
+    }
+    strip.innerHTML = studioFiles.slice(0, 10).map((f) => {
+      const thumb = f.isImage && f.previewUrl
+        ? `<img src="${esc(withSlotPrefix(f.previewUrl))}" alt="${esc(f.filename)}" />`
+        : '<span style="font-size:1.25rem;">📄</span>';
+      return `
+        <a class="studio-att-chip" href="${esc(withSlotPrefix(f.previewUrl || '#'))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:inherit;">
+          ${thumb}
+          <div class="att-meta">
+            <strong>${f.role === 'export' ? '📤' : '📥'} ${esc(f.filename)}</strong>
+            <span>${esc(f.savedLocation || f.relPath || '')}</span>
+          </div>
+        </a>`;
+    }).join('');
+  }
+
+  function renderPendingAttachments() {
+    const host = document.getElementById('studio-chat-pending');
+    if (!host) return;
+    if (!Array.isArray(pendingAttachments) || pendingAttachments.length === 0) {
+      host.classList.add('hidden');
+      host.innerHTML = '';
+      return;
+    }
+    host.classList.remove('hidden');
+    host.innerHTML = pendingAttachments.map((f) => {
+      const thumb = f.isImage && f.previewUrl
+        ? `<img src="${esc(withSlotPrefix(f.previewUrl))}" alt="${esc(f.filename)}" />`
+        : '<span>📎</span>';
+      return `
+        <div class="studio-att-chip">
+          ${thumb}
+          <div class="att-meta">
+            <strong>${esc(f.filename)}</strong>
+            <span>${esc(f.savedLocation || '')}</span>
+          </div>
+          <button type="button" class="studio-btn studio-btn-ghost" data-remove-pending="${esc(f.id)}" style="padding:2px 6px;">✕</button>
+        </div>`;
+    }).join('');
+  }
+
+  async function loadStudioFoldersAndRouting() {
+    const prod = currentViewId === 'launcher' ? 'video' : currentViewId;
+    try {
+      const [fRes, rRes, filesRes] = await Promise.all([
+        fetch(withSlotPrefix('/api/studio/folders'), { cache: 'no-store' }),
+        fetch(withSlotPrefix(`/api/studio/routing?projectId=${encodeURIComponent(activeProjectId)}&productId=${encodeURIComponent(prod)}`), { cache: 'no-store' }),
+        fetch(withSlotPrefix(`/api/studio/files?projectId=${encodeURIComponent(activeProjectId)}&productId=${encodeURIComponent(prod)}&limit=12`), { cache: 'no-store' })
+      ]);
+      const fData = fRes.ok ? await fRes.json().catch(() => null) : null;
+      const rData = rRes.ok ? await rRes.json().catch(() => null) : null;
+      const filesData = filesRes.ok ? await filesRes.json().catch(() => null) : null;
+      if (fData && Array.isArray(fData.allTargets)) availableTargets = fData.allTargets;
+      if (rData && rData.routing) currentRouting = rData.routing;
+      if (filesData && Array.isArray(filesData.files)) studioFiles = filesData.files;
+      renderRoutingControls();
+      renderStudioAttachmentsStrip();
+    } catch {}
+  }
+
+  async function saveStudioRouting() {
+    const prod = currentViewId === 'launcher' ? 'video' : currentViewId;
+    const inTarget = parseTargetValueKey(document.getElementById('studio-inbox-target')?.value);
+    const outTarget = parseTargetValueKey(document.getElementById('studio-export-target')?.value);
+    const mode = document.getElementById('studio-naming-mode')?.value || 'sequence';
+    const customOrTpl = document.getElementById('studio-naming-custom')?.value?.trim() || '';
+    const payload = {
+      projectId: activeProjectId,
+      productId: prod,
+      inboxTarget: {
+        ...inTarget,
+        relPath: document.getElementById('studio-inbox-subpath')?.value?.trim() || 'inputs',
+        autoAi: Boolean(document.getElementById('studio-inbox-autoai')?.checked)
+      },
+      exportTarget: {
+        ...outTarget,
+        relPath: document.getElementById('studio-export-subpath')?.value?.trim() || 'exports',
+        autoAi: Boolean(document.getElementById('studio-export-autoai')?.checked)
+      },
+      naming: {
+        mode,
+        padWidth: 4,
+        prefix: document.getElementById('studio-naming-prefix')?.value?.trim() || '',
+        customName: mode === 'custom' ? customOrTpl : '',
+        template: mode === 'template' ? (customOrTpl || '{index}_{slug}') : '{index}_{slug}'
+      }
+    };
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/routing'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      currentRouting = data.routing;
+      renderRoutingControls();
+      showToast('✅ Đã lưu cấu hình thư mục Inbox/Export & đặt tên file!');
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Lỗi lưu cấu hình'}`);
+    }
+  }
+
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Không đọc được file'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function uploadStudioFiles(fileList) {
+    const prod = currentViewId === 'launcher' ? 'video' : currentViewId;
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+    for (const file of files) {
+      try {
+        const contentBase64 = await readFileAsBase64(file);
+        const promptHint = document.getElementById('studio-chat-input')?.value?.trim() || '';
+        const res = await fetch(withSlotPrefix('/api/studio/upload'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            projectId: activeProjectId,
+            productId: prod,
+            filename: file.name || `paste_${Date.now()}.png`,
+            mimeType: file.type || 'application/octet-stream',
+            prompt: promptHint,
+            contentBase64
+          })
+        });
+        const saved = await res.json().catch(() => null);
+        if (!res.ok || !saved?.ok) throw new Error(saved?.error || `HTTP ${res.status}`);
+        studioFiles.unshift(saved);
+        pendingAttachments.push(saved);
+        showToast(`📥 Đã lưu ${saved.filename} → ${saved.savedLocation}`);
+      } catch (err) {
+        showToast(`❌ Upload "${file.name}" lỗi: ${err?.message || ''}`);
+      }
+    }
+    renderStudioAttachmentsStrip();
+    renderPendingAttachments();
+  }
+
+  async function exportTextToProject(filename, contentText) {
+    const prod = currentViewId === 'launcher' ? 'video' : currentViewId;
+    if (!String(contentText || '').trim()) return showToast('⚠️ Không có nội dung để xuất.');
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/export'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: activeProjectId,
+          productId: prod,
+          filename: filename || `${prod}_output.md`,
+          mimeType: 'text/markdown',
+          contentText: String(contentText)
+        })
+      });
+      const saved = await res.json().catch(() => null);
+      if (!res.ok || !saved?.ok) throw new Error(saved?.error || `HTTP ${res.status}`);
+      studioFiles.unshift(saved);
+      renderStudioAttachmentsStrip();
+      showToast(`📤 Đã xuất ${saved.filename} → ${saved.savedLocation}`);
+    } catch (err) {
+      showToast(`❌ Lỗi xuất file: ${err?.message || ''}`);
+    }
+  }
+
+  function exportLastAssistantReply() {
+    const msgs = activeConversation?.messages || [];
+    const lastAst = [...msgs].reverse().find((m) => m.role === 'assistant');
+    if (!lastAst) return showToast('⚠️ Chưa có phản hồi AI nào để xuất.');
+    exportTextToProject(`${currentViewId}_output.md`, lastAst.content);
+  }
+
+  function renderStudioChatMessages() {
+    const host = document.getElementById('studio-chat-messages');
+    if (!host) return;
+    const msgs = activeConversation?.messages || [];
+    if (msgs.length === 0) {
+      host.innerHTML = '<div class="studio-muted-note">Chọn Dự án ở cột bên trái, tải file/ảnh nếu cần rồi nhập yêu cầu bên dưới để trò chuyện với AI Swarm.</div>';
+      return;
+    }
+    host.innerHTML = msgs.map((m, idx) => {
+      const attsHtml = (m.attachments || []).length > 0
+        ? `<div class="studio-attachments-strip" style="margin-top:6px;">${m.attachments.map((a) => `
+            <a class="studio-att-chip" href="${esc(withSlotPrefix(a.previewUrl || '#'))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:inherit;">
+              ${a.isImage && a.previewUrl ? `<img src="${esc(withSlotPrefix(a.previewUrl))}" alt="${esc(a.filename)}" />` : '<span>📎</span>'}
+              <div class="att-meta"><strong>${esc(a.filename)}</strong><span>${esc(a.savedLocation || '')}</span></div>
+            </a>`).join('')}</div>`
+        : '';
+      const metaLabel = m.role === 'assistant'
+        ? `🤖 ${esc(m.meta?.nodeName || 'Swarm AI')} ${m.meta?.model ? `(${esc(m.meta.model)})` : ''}`
+        : '👤 Bạn';
+      const actionsHtml = m.role === 'assistant'
+        ? `<div class="studio-msg-actions">
+            <button type="button" class="studio-btn studio-btn-ghost" data-copy-msg-idx="${idx}" style="padding:3px 8px;font-size:0.74rem;">📋 Copy</button>
+            <button type="button" class="studio-btn studio-btn-outline" data-export-msg-idx="${idx}" style="padding:3px 8px;font-size:0.74rem;">📤 Xuất vào Dự án</button>
+          </div>`
+        : '';
+      return `
+        <div class="studio-msg ${m.role === 'user' ? 'is-user' : 'is-assistant'}">
+          <div class="studio-msg-head">
+            <strong>${metaLabel}</strong>
+            <span>${m.createdAt ? esc(new Date(m.createdAt).toLocaleTimeString('vi-VN')) : ''}</span>
+          </div>
+          <div class="studio-msg-body">${renderSimpleMarkdown(m.content || '')}</div>
+          ${attsHtml}
+          ${actionsHtml}
+        </div>`;
+    }).join('');
+    host.scrollTop = host.scrollHeight;
+  }
+
+  async function loadStudioChatState(conversationId = '') {
+    const prod = currentViewId === 'launcher' ? 'video' : currentViewId;
+    try {
+      const qs = `projectId=${encodeURIComponent(activeProjectId)}&productId=${encodeURIComponent(prod)}${conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : ''}`;
+      const res = await fetch(withSlotPrefix(`/api/studio/chat/state?${qs}`), { cache: 'no-store' });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      if (data && data.ok) {
+        studioConversations = data.conversations || [];
+        activeConversation = data.activeConversation || null;
+        renderStudioSidebar();
+        renderStudioChatMessages();
+      }
+    } catch {}
+  }
+
+  async function createStudioConversation() {
+    const prod = currentViewId === 'launcher' ? 'video' : currentViewId;
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/chat/conversations'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: activeProjectId, productId: prod })
+      });
+      const data = await res.json().catch(() => null);
+      if (data && data.ok && data.conversation) {
+        activeConversation = data.conversation;
+        await loadStudioChatState(data.conversation.id);
+      }
+    } catch {}
+  }
+
+  async function clearStudioChat() {
+    if (!activeConversation?.id) return;
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/chat/clear'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversationId: activeConversation.id })
+      });
+      const data = await res.json().catch(() => null);
+      if (data && data.ok) {
+        activeConversation = data.conversation;
+        renderStudioChatMessages();
+        showToast('🧹 Đã xóa nội dung phiên chat.');
+      }
+    } catch {}
+  }
+
+  async function sendStudioChat() {
+    const input = document.getElementById('studio-chat-input');
+    const sendBtn = document.getElementById('btn-studio-chat-send');
+    const message = input?.value?.trim() || '';
+    if (!message && pendingAttachments.length === 0) {
+      return showToast('⚠️ Nhập nội dung hoặc đính kèm file/hình ảnh trước.');
+    }
+    const prod = currentViewId === 'launcher' ? 'video' : currentViewId;
+    const nodeId = document.getElementById('studio-chat-node')?.value || '';
+    const sentAtts = [...pendingAttachments];
+    if (input) input.value = '';
+    pendingAttachments = [];
+    renderPendingAttachments();
+    if (sendBtn) {
+      sendBtn.disabled = true;
+      sendBtn.textContent = '⏳ Đang trả lời...';
+    }
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/chat/send'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversationId: activeConversation?.id || '',
+          projectId: activeProjectId,
+          productId: prod,
+          nodeId,
+          message,
+          attachments: sentAtts
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (!data) throw new Error(`HTTP ${res.status}`);
+      if (data.conversation) activeConversation = data.conversation;
+      renderStudioChatMessages();
+      loadStudioChatState(activeConversation?.id || '').catch(() => {});
+    } catch (err) {
+      showToast(`❌ Chat lỗi: ${err?.message || ''}`);
+    } finally {
+      if (sendBtn) {
+        sendBtn.disabled = false;
+        sendBtn.textContent = '🚀 Gửi';
+      }
+    }
   }
 
   async function init() {
@@ -1115,6 +1676,7 @@
       const pill = document.getElementById('mcp-status-pill');
       if (pill) pill.textContent = `⚠️ ${err.message || 'Chưa kết nối MCP'}`;
     });
+    loadStudioProjects().catch(() => {});
     refreshToolsCatalog().catch(() => {});
     await callMcp('initialize', {
       protocolVersion: '2024-11-05',
