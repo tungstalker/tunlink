@@ -1198,3 +1198,33 @@ code, pre {
   font-size: 0.74rem;
   white-space: pre-wrap;
 }
+
+@media (max-width: 640px) {
+  .studio-topbar {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .studio-brand {
+    border-right: none;
+    padding-right: 0;
+  }
+  .studio-main {
+    padding: 14px 12px 36px;
+  }
+  .studio-inline-input,
+  .studio-chat-composer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .studio-routing-grid,
+  .products-grid,
+  .tools-catalog-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .studio-modal {
+    padding: 10px;
+  }
+  .studio-modal-card {
+    max-height: 92vh;
+  }
+}

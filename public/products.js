@@ -1304,6 +1304,9 @@
       loadStudioFoldersAndRouting().catch(() => {});
       loadStudioChatState().catch(() => {});
     }
+    if (window.innerWidth <= 960) {
+      document.getElementById('studio-sidebar')?.classList.add('is-collapsed');
+    }
   }
 
   async function loadStudioProjects() {
@@ -1849,6 +1852,9 @@
   }
 
   async function init() {
+    if (window.innerWidth <= 960) {
+      document.getElementById('studio-sidebar')?.classList.add('is-collapsed');
+    }
     wireActions();
     navigateProduct(resolveViewFromPath(), { pushState: false });
     await refreshOverview().catch((err) => {
