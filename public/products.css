@@ -1169,3 +1169,32 @@ code, pre {
     max-width: 98%;
   }
 }
+
+.studio-wf-output {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(6, 9, 17, 0.78);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.studio-wf-step {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(15, 22, 35, 0.8);
+  border: 1px solid var(--border);
+  font-size: 0.8rem;
+}
+
+.studio-wf-step pre {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: #04060c;
+  max-height: 150px;
+  overflow: auto;
+  font-size: 0.74rem;
+  white-space: pre-wrap;
+}

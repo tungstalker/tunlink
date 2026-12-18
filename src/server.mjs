@@ -320,6 +320,7 @@ import {
 import { StudioModuleManager } from './studio-modules.mjs';
 import { StudioStorageManager } from './studio-storage.mjs';
 import { StudioChatManager, buildStudioSystemPrompt } from './studio-chat.mjs';
+import { StudioWorkflowManager, planWorkflowFromPrompt } from './studio-workflows.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
@@ -341,7 +342,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.5';
+let APP_VERSION = '5.25.6';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1941,6 +1942,7 @@ const studioCompanions = new StudioCompanionManager();
 const studioModules = new StudioModuleManager({ modulesRoot: path.join(DATA_DIR, 'modules') });
 const studioStorage = new StudioStorageManager({ dataDir: DATA_DIR });
 const studioChat = new StudioChatManager({ dataDir: DATA_DIR });
+const studioWorkflows = new StudioWorkflowManager({ dataDir: DATA_DIR });
 const helpRequests = new HelpRequestManager({
   dataDir: DATA_DIR,
   verifier: buildHelpVerifier({ callAi: async (opts) => (await buildTunLinkMcpCtx()).callAi(opts) }),
@@ -4407,6 +4409,26 @@ async function buildTunLinkMcpCtx() {
         return await runTerminalCommand({ command: 'godot --version' });
       }
       return { ok: false, error: `Tác vụ ${cleanApp}.${cleanAct} cần TunLink Studio Bridge hoặc công cụ cài trên máy.` };
+    },
+    listStudioWorkflows: async ({ productId = '' } = {}) => ({
+      templates: studioWorkflows.listTemplates(productId),
+      saved: studioWorkflows.listSavedAutomations(productId)
+    }),
+    runStudioWorkflow: async ({ productId = 'video', projectId = 'default', prompt = '', templateId = '', nodeId = '' } = {}) => {
+      const routing = studioStorage.getRouting({ projectId, productId });
+      const plan = await planWorkflowFromPrompt({ productId, prompt, templateId, routing });
+      const mcpCtx = await buildTunLinkMcpCtx();
+      return await studioWorkflows.executeWorkflow({
+        plan,
+        projectId,
+        productId,
+        nodeId,
+        projects: config.projects || [],
+        cloudHub,
+        nasHost,
+        storageManager: studioStorage,
+        mcpCtx
+      });
     }
   };
 }
@@ -15988,6 +16010,96 @@ async function handleRequestInner(req, res) {
           });
         } catch (err) {
           return sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Lỗi gửi tin nhắn Studio.' });
+        }
+      }
+
+      // Studio 1-Prompt Workflows & Automations (/api/studio/workflows/*)
+      if (req.method === 'GET' && pathname === '/api/studio/workflows/templates') {
+        const productId = url.searchParams.get('productId') || '';
+        return sendJson(res, 200, {
+          ok: true,
+          templates: studioWorkflows.listTemplates(productId),
+          saved: studioWorkflows.listSavedAutomations(productId)
+        });
+      }
+      if (req.method === 'GET' && pathname === '/api/studio/workflows/saved') {
+        const productId = url.searchParams.get('productId') || '';
+        return sendJson(res, 200, { ok: true, saved: studioWorkflows.listSavedAutomations(productId) });
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/workflows/saved') {
+        try {
+          const body = await readJsonBody(req);
+          const item = studioWorkflows.saveAutomation(body || {});
+          return sendJson(res, 200, { ok: true, automation: item, saved: studioWorkflows.listSavedAutomations(body?.productId || '') });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Không lưu được automation.' });
+        }
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/studio/workflows/saved/')) {
+        const id = decodeURIComponent(pathname.slice('/api/studio/workflows/saved/'.length));
+        return sendJson(res, 200, { ok: true, deleted: studioWorkflows.deleteAutomation(id) });
+      }
+      if (req.method === 'GET' && pathname === '/api/studio/workflows/runs') {
+        const projectId = url.searchParams.get('projectId') || '';
+        const productId = url.searchParams.get('productId') || '';
+        const limit = Number(url.searchParams.get('limit') || 20);
+        return sendJson(res, 200, { ok: true, runs: studioWorkflows.listRuns({ projectId, productId, limit }) });
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/workflows/plan') {
+        try {
+          const body = await readJsonBody(req);
+          const productId = String(body?.productId || 'video');
+          const projectId = String(body?.projectId || 'default');
+          const routing = studioStorage.getRouting({ projectId, productId });
+          const mcpCtx = body?.useAiPlanner ? await buildTunLinkMcpCtx() : null;
+          const plan = await planWorkflowFromPrompt({
+            productId,
+            prompt: body?.prompt || '',
+            templateId: body?.templateId || '',
+            attachments: Array.isArray(body?.attachments) ? body.attachments : [],
+            routing,
+            askLocalAiFn: mcpCtx ? async (p) => mcpCtx.callAi({ product: productId, prompt: p, nodeId: body?.nodeId || '' }) : null
+          });
+          return sendJson(res, 200, { ok: true, plan });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi lập kế hoạch workflow.' });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/workflows/run') {
+        try {
+          const body = await readJsonBody(req);
+          const productId = String(body?.productId || 'video').trim().toLowerCase() || 'video';
+          const projectId = String(body?.projectId || 'default').trim() || 'default';
+          const attachments = Array.isArray(body?.attachments) ? body.attachments : [];
+          const routing = studioStorage.getRouting({ projectId, productId });
+          const mcpCtx = await buildTunLinkMcpCtx();
+          const plan = (body?.plan && Array.isArray(body.plan.steps) && body.plan.steps.length > 0)
+            ? body.plan
+            : await planWorkflowFromPrompt({
+                productId,
+                prompt: body?.prompt || '',
+                templateId: body?.templateId || '',
+                attachments,
+                routing,
+                askLocalAiFn: body?.useAiPlanner
+                  ? async (p) => mcpCtx.callAi({ product: productId, prompt: p, nodeId: body?.nodeId || '' })
+                  : null
+              });
+          const run = await studioWorkflows.executeWorkflow({
+            plan,
+            projectId,
+            productId,
+            attachments,
+            nodeId: String(body?.nodeId || ''),
+            projects: config.projects || [],
+            cloudHub,
+            nasHost,
+            storageManager: studioStorage,
+            mcpCtx
+          });
+          return sendJson(res, 200, { ok: run.status !== 'error', run });
+        } catch (err) {
+          return sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Lỗi chạy workflow 1-prompt.' });
         }
       }
 

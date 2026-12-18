@@ -591,6 +591,31 @@ export const TUNLINK_MCP_TOOLS = [
         estimatedDurationSec: { type: 'number' }
       }
     }
+  },
+  {
+    name: 'tunlink_studio_list_workflows',
+    description: 'Liệt kê các mẫu Workflow 1-Prompt và các Automation đã lưu cho từng TunLink Studio.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        productId: { type: 'string', description: 'Lọc theo studio (video, game, admin, bridge, openmotion).' }
+      }
+    }
+  },
+  {
+    name: 'tunlink_studio_run_workflow',
+    description: 'Chạy tự động một Workflow Studio chỉ từ 1 prompt đầu vào và xuất kết quả ra thư mục Dự án / NAS.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        productId: { type: 'string', enum: ['video', 'game', 'admin', 'bridge', 'openmotion'] },
+        projectId: { type: 'string', description: 'ID dự án đích.' },
+        prompt: { type: 'string', description: 'Yêu cầu 1-prompt của người dùng.' },
+        templateId: { type: 'string', description: 'ID mẫu workflow tùy chọn.' },
+        nodeId: { type: 'string', description: 'Node AI ưu tiên.' }
+      },
+      required: ['prompt']
+    }
   }
 ];
 
@@ -931,6 +956,32 @@ export async function handleTunLinkMcpRpc({ body = {}, ctx = {} } = {}) {
           ? ctx.quoteLedgerPrice(args)
           : calculateFairTaskPrice(args);
         return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: true, quote }) };
+      }
+
+      if (toolName === 'tunlink_studio_list_workflows') {
+        if (typeof ctx.listStudioWorkflows !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: true, templates: [], saved: [] }) };
+        }
+        const out = await ctx.listStudioWorkflows({ productId: String(args.productId || '') });
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: true, ...out }) };
+      }
+
+      if (toolName === 'tunlink_studio_run_workflow') {
+        const prompt = String(args.prompt || '').trim();
+        if (!prompt) {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'Thiếu prompt để chạy workflow.' }, true) };
+        }
+        if (typeof ctx.runStudioWorkflow !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'Studio workflow runner chưa được gắn vào MCP context.' }, true) };
+        }
+        const run = await ctx.runStudioWorkflow({
+          productId: String(args.productId || 'video'),
+          projectId: String(args.projectId || 'default'),
+          prompt,
+          templateId: String(args.templateId || ''),
+          nodeId: String(args.nodeId || '')
+        });
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: run?.status !== 'error', run }, run?.status === 'error') };
       }
 
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown MCP tool: ${toolName}` } };

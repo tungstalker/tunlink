@@ -137,6 +137,7 @@
     if (valid !== 'launcher') {
       loadStudioFoldersAndRouting().catch(() => {});
       loadStudioChatState().catch(() => {});
+      loadStudioWorkflows().catch(() => {});
     }
   }
 
@@ -1223,6 +1224,26 @@
       pendingAttachments = pendingAttachments.filter((a) => a.id !== id);
       renderPendingAttachments();
     });
+
+    // 1-PROMPT STUDIO WORKFLOWS
+    document.getElementById('studio-wf-template')?.addEventListener('change', (e) => {
+      const selId = e.target.value;
+      const tpl = (window.__studioWfTemplates || []).find((t) => t.id === selId);
+      const inp = document.getElementById('studio-wf-prompt');
+      if (tpl && inp && !inp.value.trim()) inp.value = tpl.samplePrompt || '';
+    });
+    document.getElementById('btn-studio-wf-plan')?.addEventListener('click', () => planStudioWorkflow());
+    document.getElementById('btn-studio-wf-run')?.addEventListener('click', () => runStudioWorkflow());
+    document.getElementById('btn-studio-wf-save')?.addEventListener('click', () => saveStudioAutomation());
+    document.getElementById('studio-wf-saved-bar')?.addEventListener('click', (e) => {
+      const btn = e.target.closest?.('[data-run-saved-wf]');
+      if (!btn) return;
+      const prompt = btn.getAttribute('data-wf-prompt') || '';
+      const tplId = btn.getAttribute('data-wf-tpl') || '';
+      const inp = document.getElementById('studio-wf-prompt');
+      if (inp) inp.value = prompt;
+      runStudioWorkflow(tplId);
+    });
   }
 
   function targetValueKey(target) {
@@ -1666,6 +1687,145 @@
         sendBtn.disabled = false;
         sendBtn.textContent = '🚀 Gửi';
       }
+    }
+  }
+
+  async function loadStudioWorkflows() {
+    const prod = currentViewId === 'launcher' ? 'video' : currentViewId;
+    try {
+      const res = await fetch(withSlotPrefix(`/api/studio/workflows/templates?productId=${encodeURIComponent(prod)}`), { cache: 'no-store' });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      if (!data || !data.ok) return;
+      const templates = data.templates || [];
+      window.__studioWfTemplates = templates;
+      const sel = document.getElementById('studio-wf-template');
+      if (sel) {
+        sel.innerHTML = `<option value="">🤖 AI tự lập kế hoạch từ Prompt</option>`
+          + templates.map((t) => `<option value="${esc(t.id)}">${esc(t.icon || '⚡')} ${esc(t.title)}</option>`).join('');
+      }
+      const savedHost = document.getElementById('studio-wf-saved-bar');
+      if (savedHost) {
+        const saved = data.saved || [];
+        savedHost.innerHTML = [
+          ...templates.map((t) => `<button type="button" class="studio-chip-btn" data-run-saved-wf="1" data-wf-tpl="${esc(t.id)}" data-wf-prompt="${esc(t.samplePrompt || '')}">⚡ Mẫu: ${esc(t.title)}</button>`),
+          ...saved.slice(0, 6).map((s) => `<button type="button" class="studio-chip-btn" data-run-saved-wf="1" data-wf-tpl="${esc(s.templateId || '')}" data-wf-prompt="${esc(s.prompt || '')}">⭐ ${esc(s.name)}</button>`)
+        ].join('');
+      }
+    } catch {}
+  }
+
+  async function planStudioWorkflow() {
+    const prompt = document.getElementById('studio-wf-prompt')?.value?.trim() || '';
+    if (!prompt) return showToast('⚠️ Nhập prompt workflow trước.');
+    const prod = currentViewId === 'launcher' ? 'video' : currentViewId;
+    const templateId = document.getElementById('studio-wf-template')?.value || '';
+    const outEl = document.getElementById('studio-wf-output');
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/workflows/plan'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productId: prod,
+          projectId: activeProjectId,
+          prompt,
+          templateId,
+          useAiPlanner: !templateId,
+          attachments: pendingAttachments
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data.plan) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (outEl) {
+        outEl.classList.remove('hidden');
+        outEl.innerHTML = `<strong>🧭 Kế hoạch ${data.plan.steps.length} bước (${esc(data.plan.plannerSource || 'auto')}):</strong>`
+          + data.plan.steps.map((s, idx) => `<div class="studio-wf-step"><strong>${idx + 1}. ${esc(s.title)}</strong> <code>${esc(s.action)}</code></div>`).join('');
+      }
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Lỗi lập kế hoạch'}`);
+    }
+  }
+
+  async function runStudioWorkflow(overrideTemplateId = '') {
+    const prompt = document.getElementById('studio-wf-prompt')?.value?.trim() || '';
+    if (!prompt) return showToast('⚠️ Nhập prompt để chạy automation.');
+    const prod = currentViewId === 'launcher' ? 'video' : currentViewId;
+    const templateId = overrideTemplateId || document.getElementById('studio-wf-template')?.value || '';
+    const nodeId = document.getElementById('studio-chat-node')?.value || '';
+    const pill = document.getElementById('studio-wf-status-pill');
+    const outEl = document.getElementById('studio-wf-output');
+    const runBtn = document.getElementById('btn-studio-wf-run');
+    if (runBtn) runBtn.disabled = true;
+    if (pill) pill.textContent = '⏳ Đang chạy Workflow...';
+    if (outEl) {
+      outEl.classList.remove('hidden');
+      outEl.innerHTML = '<div class="studio-muted-note">⏳ Đang điều phối các bước Automation &amp; xuất kết quả vào Dự án / NAS...</div>';
+    }
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/workflows/run'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productId: prod,
+          projectId: activeProjectId,
+          prompt,
+          templateId,
+          useAiPlanner: !templateId,
+          nodeId,
+          attachments: pendingAttachments
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (!data || !data.run) throw new Error(data?.error || `HTTP ${res.status}`);
+      const run = data.run;
+      if (pill) pill.textContent = run.status === 'done' ? '✅ Hoàn tất' : '⚠️ Có lỗi';
+      if (outEl) {
+        const expHtml = (run.exportedFiles || []).length > 0
+          ? `<div class="studio-muted-note">📤 File đã xuất: ${run.exportedFiles.map((f) => `<code>${esc(f.savedLocation || f.filename)}</code>`).join(', ')}</div>`
+          : '';
+        outEl.innerHTML = `<strong>${run.status === 'done' ? '✅' : '⚠️'} ${esc(run.title)} (${run.stepResults.length} bước)</strong>`
+          + expHtml
+          + run.stepResults.map((st, idx) => `
+              <div class="studio-wf-step">
+                <strong>${idx + 1}. ${esc(st.title)}</strong> <code>${esc(st.action)}</code>
+                ${st.output ? `<pre>${esc(st.output.slice(0, 1400))}</pre>` : ''}
+              </div>`).join('')
+          + (run.error ? `<div style="color:#fca5a5;">❌ ${esc(run.error)}</div>` : '');
+      }
+      if ((run.exportedFiles || []).length > 0) {
+        studioFiles = [...run.exportedFiles, ...studioFiles];
+        renderStudioAttachmentsStrip();
+      }
+      showToast(run.status === 'done' ? '✅ Workflow 1-Prompt đã chạy xong!' : `⚠️ ${run.error || 'Workflow gặp lỗi'}`);
+    } catch (err) {
+      if (pill) pill.textContent = '❌ Lỗi';
+      showToast(`❌ ${err?.message || 'Lỗi chạy workflow'}`);
+    } finally {
+      if (runBtn) runBtn.disabled = false;
+    }
+  }
+
+  async function saveStudioAutomation() {
+    const prompt = document.getElementById('studio-wf-prompt')?.value?.trim() || '';
+    if (!prompt) return showToast('⚠️ Nhập prompt trước khi lưu Preset.');
+    const prod = currentViewId === 'launcher' ? 'video' : currentViewId;
+    const templateId = document.getElementById('studio-wf-template')?.value || '';
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/workflows/saved'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productId: prod,
+          projectId: activeProjectId,
+          templateId,
+          prompt
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      showToast('⭐ Đã lưu thành Preset 1-Prompt!');
+      loadStudioWorkflows().catch(() => {});
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Lỗi lưu Preset'}`);
     }
   }
 

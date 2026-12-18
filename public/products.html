@@ -554,6 +554,30 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
           <div id="studio-attachments-strip" class="studio-attachments-strip"></div>
         </div>
 
+        <div class="studio-panel" id="studio-workflow-panel">
+          <div class="studio-card-head">
+            <div>
+              <strong>⚡ Workflow &amp; Automation 1-Prompt (Nhập 1 lệnh — Chạy trọn gói &amp; Xuất dự án)</strong>
+              <span id="studio-wf-status-pill" class="studio-tag">Sẵn sàng</span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <select id="studio-wf-template" class="studio-select" style="min-width:220px;"></select>
+              <button type="button" id="btn-studio-wf-save" class="studio-btn studio-btn-ghost">⭐ Lưu thành Preset</button>
+            </div>
+          </div>
+
+          <div id="studio-wf-saved-bar" class="studio-preset-row"></div>
+
+          <div class="studio-form-stack">
+            <textarea id="studio-wf-prompt" rows="2" class="studio-input" placeholder="Nhập 1 prompt duy nhất (vd: Tạo kịch bản video 45s giới thiệu TunLink, gợi ý FFmpeg &amp; lưu vào thư mục Export dự án)..."></textarea>
+            <div class="studio-btn-row">
+              <button type="button" id="btn-studio-wf-plan" class="studio-btn studio-btn-outline">🧭 Xem kế hoạch bước</button>
+              <button type="button" id="btn-studio-wf-run" class="studio-btn studio-btn-primary">⚡ Chạy Automation 1-Prompt</button>
+            </div>
+          </div>
+          <div id="studio-wf-output" class="studio-wf-output hidden"></div>
+        </div>
+
         <div class="studio-panel studio-chat-panel" id="studio-chat-panel">
           <div class="studio-card-head">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
