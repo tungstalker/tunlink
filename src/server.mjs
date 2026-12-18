@@ -321,6 +321,7 @@ import { StudioModuleManager } from './studio-modules.mjs';
 import { StudioStorageManager } from './studio-storage.mjs';
 import { StudioChatManager, buildStudioSystemPrompt } from './studio-chat.mjs';
 import { StudioWorkflowManager, planWorkflowFromPrompt } from './studio-workflows.mjs';
+import { GeminiWebBridge } from './studio-gemini-bridge.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
@@ -342,7 +343,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.6';
+let APP_VERSION = '5.25.7';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2019,6 +2020,7 @@ async function readAccountOtpInternal({ accountId = '', email = '', senderFilter
 }
 
 const browserAgent = new BrowserAgentManager({ dataDir: DATA_DIR });
+const geminiWebBridge = new GeminiWebBridge({ dataDir: DATA_DIR, browserAgent });
 const cliAutoPilot = new CliAutoPilotManager({
   browserAgent,
   authAssist,
@@ -15980,14 +15982,26 @@ async function handleRequestInner(req, res) {
           const project = (config.projects || []).find((p) => p.id === projectId) || null;
           const routing = studioStorage.getRouting({ projectId, productId });
           const systemPrompt = buildStudioSystemPrompt({ productId, project, routing });
-          const mcpCtx = await buildTunLinkMcpCtx();
-          const aiOut = await mcpCtx.callAi({
-            product: productId,
-            systemPrompt,
-            prompt: promptWithHistory,
-            nodeId: String(body?.nodeId || ''),
-            model: String(body?.model || '')
-          });
+          const useGeminiWeb = body?.engine === 'gemini-web' || body?.nodeId === '__gemini_web__';
+          let aiOut;
+          if (useGeminiWeb) {
+            const gw = await geminiWebBridge.askGeminiWebChat({
+              prompt: `${systemPrompt}\n\n${promptWithHistory}`,
+              timeoutMs: Number(body?.timeoutMs) || 45000
+            });
+            aiOut = gw.ok
+              ? { ok: true, engine: 'gemini-web', model: 'Gemini Web Chat', nodeName: 'Browser Bridge', reply: gw.reply }
+              : { ok: false, engine: 'gemini-web', model: 'Gemini Web Chat', nodeName: 'Browser Bridge', error: gw.error, status: gw.status };
+          } else {
+            const mcpCtx = await buildTunLinkMcpCtx();
+            aiOut = await mcpCtx.callAi({
+              product: productId,
+              systemPrompt,
+              prompt: promptWithHistory,
+              nodeId: String(body?.nodeId || ''),
+              model: String(body?.model || '')
+            });
+          }
           const replyText = aiOut?.reply || aiOut?.error || 'Không nhận được phản hồi từ AI.';
           const assistantMsg = studioChat.appendMessage(conv.id, {
             role: 'assistant',
@@ -16100,6 +16114,32 @@ async function handleRequestInner(req, res) {
           return sendJson(res, 200, { ok: run.status !== 'error', run });
         } catch (err) {
           return sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Lỗi chạy workflow 1-prompt.' });
+        }
+      }
+
+      // Studio <-> Gemini Web Chat Browser Bridge (/api/studio/gemini-web/*)
+      if (req.method === 'GET' && pathname === '/api/studio/gemini-web/status') {
+        return sendJson(res, 200, geminiWebBridge.getStatus());
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/gemini-web/open-login') {
+        try {
+          const out = await geminiWebBridge.openLoginWindow();
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 500, { ok: false, error: err?.message || 'Không mở được cửa sổ Gemini Web.' });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/gemini-web/ask') {
+        try {
+          const body = await readJsonBody(req);
+          const out = await geminiWebBridge.askGeminiWebChat({
+            prompt: body?.prompt || body?.message || '',
+            timeoutMs: Number(body?.timeoutMs) || 45000,
+            skipCache: Boolean(body?.skipCache)
+          });
+          return sendJson(res, out.ok ? 200 : 200, out);
+        } catch (err) {
+          return sendJson(res, 500, { ok: false, error: err?.message || 'Lỗi gọi Gemini Web Chat Bridge.' });
         }
       }
 

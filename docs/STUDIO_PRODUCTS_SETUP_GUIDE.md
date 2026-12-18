@@ -87,5 +87,9 @@ Mỗi trang Studio đều hiển thị thanh **🧰 Công cụ** ngay phía trê
 
 - **Bảng Chat tích hợp ngay trong từng Studio**: Giữ nguyên trải nghiệm chat TunLink (chọn Dự án ở sidebar trái, đính kèm file/ảnh kéo-thả hoặc `Ctrl+V`, chọn node GPU Local AI trong Swarm).
 - **Cầu nối Gemini Web Chat qua trình duyệt**:
-  - Cho phép Local AI trên Swarm tham khảo/trao đổi luồng thông tin với **Gemini Web (`https://gemini.google.com/app`)** thông qua profile trình duyệt Chromium riêng của TunLink, hạn chế tối đa tiêu tốn token cloud trả phí.
-  - **Lưu ý đăng nhập**: Lần đầu sử dụng, hãy đăng nhập tài khoản Google của bạn trực tiếp trên cửa sổ trình duyệt Chromium hiện ra (hệ thống không tự vượt CAPTCHA hay màn hình xác minh). Sau khi đăng nhập 1 lần, phiên được lưu lại trong `data/browser-profiles/` để tái sử dụng.
+  - Cho phép Local AI trên Swarm hoặc Bảng Chat Studio chọn `🌐 Gemini Web Chat (Browser Bridge • 0 Token API)` để trao đổi luồng thông tin trực tiếp với **Gemini Web (`https://gemini.google.com/app`)** thông qua profile trình duyệt Chromium riêng (`data/browser-profiles/gemini-web`), hạn chế tối đa tiêu tốn token cloud API.
+  - **API dành cho Local AI trên Swarm**:
+    - `GET /api/studio/gemini-web/status` — Kiểm tra trạng thái profile Chromium và kết nối CDP.
+    - `POST /api/studio/gemini-web/open-login` — Mở cửa sổ trình duyệt để người dùng đăng nhập Google thủ công.
+    - `POST /api/studio/gemini-web/ask` (`{ "prompt": "..." }`) — Gửi câu hỏi qua tab Gemini Web (có bộ nhớ đệm 30 phút để tránh hỏi lặp).
+  - **Lưu ý đăng nhập & bảo mật**: Bấm nút **🌐 Gemini Web** trên Bảng Chat Studio để đăng nhập tài khoản Google của bạn 1 lần trực tiếp trên cửa sổ Chromium (hệ thống không tự vượt CAPTCHA hay màn hình xác minh bảo mật). Sau khi đăng nhập, phiên được giữ lại trong `data/browser-profiles/gemini-web`.

@@ -150,7 +150,9 @@
       const sel = document.getElementById(selId);
       if (!sel) continue;
       const prev = sel.value;
-      sel.innerHTML = optsHtml;
+      sel.innerHTML = selId === 'studio-chat-node'
+        ? `${optsHtml}<option value="__gemini_web__">🌐 Gemini Web Chat (Browser Bridge • 0 Token API)</option>`
+        : optsHtml;
       if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
     }
   }
@@ -1188,6 +1190,7 @@
     });
     document.getElementById('btn-studio-chat-clear')?.addEventListener('click', () => clearStudioChat());
     document.getElementById('btn-studio-chat-export-last')?.addEventListener('click', () => exportLastAssistantReply());
+    document.getElementById('btn-studio-gemini-login')?.addEventListener('click', () => openGeminiWebLoginWindow());
 
     document.getElementById('studio-project-list')?.addEventListener('click', (e) => {
       const btn = e.target.closest?.('[data-select-project]');
@@ -1801,6 +1804,22 @@
       showToast(`❌ ${err?.message || 'Lỗi chạy workflow'}`);
     } finally {
       if (runBtn) runBtn.disabled = false;
+    }
+  }
+
+  async function openGeminiWebLoginWindow() {
+    try {
+      showToast('🌐 Đang mở cửa sổ Gemini Web (profile gemini-web)...');
+      const res = await fetch(withSlotPrefix('/api/studio/gemini-web/open-login'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+      const data = await res.json().catch(() => null);
+      if (!data) throw new Error(`HTTP ${res.status}`);
+      showToast(data.ok ? '✅ Gemini Web đã sẵn sàng!' : `⚠️ ${data.message || 'Hãy đăng nhập trong cửa sổ Chromium.'}`);
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Không mở được Gemini Web'}`);
     }
   }
 
