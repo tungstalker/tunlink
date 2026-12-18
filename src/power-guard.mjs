@@ -3,6 +3,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { DATA_DIR } from './config.mjs';
 import { getEnhancedEnv } from './ai-models.mjs';
+import { LinuxAutoScreenOffEnforcer } from './linux-dpms-guard.mjs';
 
 export const POWER_GUARD_STATE_PATH = path.join(DATA_DIR, 'power-guard.state.json');
 
@@ -13,6 +14,7 @@ export function defaultPowerGuardPolicy() {
     disableAutoShutdown: false,
     lidIgnore: false,
     alwaysOn247: false,
+    autoScreenOffSeconds: null,
     scheduledShutdownAt: null,
     updatedAt: null
   };
@@ -122,7 +124,9 @@ export class PowerGuardManager {
   constructor({
     statePath = POWER_GUARD_STATE_PATH,
     platform = process.platform,
-    spawnImpl = spawn
+    spawnImpl = spawn,
+    dpmsEnforcer = null,
+    enableDpmsEnforcer = (spawnImpl === spawn)
   } = {}) {
     this.statePath = statePath;
     this.platform = platform;
@@ -134,6 +138,11 @@ export class PowerGuardManager {
     this.recentRestarts = [];
     this.stopped = false;
     this.lastError = null;
+    this.dpmsEnforcer = dpmsEnforcer || (
+      enableDpmsEnforcer && this.platform === 'linux'
+        ? new LinuxAutoScreenOffEnforcer({ platform: this.platform })
+        : null
+    );
     this._exitHandler = () => {
       this.stop();
     };
@@ -180,8 +189,24 @@ export class PowerGuardManager {
     }
   }
 
+  syncDpmsEnforcer() {
+    if (!this.dpmsEnforcer) return;
+    const secs = Number(this.policy.autoScreenOffSeconds);
+    const wantsAutoOff =
+      !this.stopped &&
+      !this.policy.disableAutoScreenOff &&
+      !this.policy.alwaysOn247 &&
+      Number.isFinite(secs) &&
+      secs > 0;
+    this.dpmsEnforcer.configure({
+      enabled: wantsAutoOff,
+      timeoutSeconds: wantsAutoOff ? secs : 0
+    });
+  }
+
   reconcile() {
     if (this.stopped) return this.getStatus();
+    this.syncDpmsEnforcer();
     const spec = buildKeeperSpec(this.platform, this.policy);
     if (!spec) {
       this.killChild();
@@ -262,14 +287,25 @@ export class PowerGuardManager {
     return this.reconcile();
   }
 
-  restoreOnStartup() {
+  restoreOnStartup({ probeOsIdle = false } = {}) {
     this.stopped = false;
     this.policy = this.loadState();
-    return this.reconcile();
+    const status = this.reconcile();
+    if (
+      probeOsIdle &&
+      this.dpmsEnforcer &&
+      !this.policy.disableAutoScreenOff &&
+      !this.policy.alwaysOn247 &&
+      this.policy.autoScreenOffSeconds == null
+    ) {
+      this.dpmsEnforcer.syncTimeoutFromOsIfUnset().catch(() => {});
+    }
+    return status;
   }
 
   stop() {
     this.stopped = true;
+    this.dpmsEnforcer?.stop();
     this.killChild();
     if (this._exitHandler) {
       try {
@@ -289,6 +325,7 @@ export class PowerGuardManager {
       locks,
       policy: { ...this.policy },
       backend: active || locks.length > 0 ? resolveBackendName(this.platform) : 'none',
+      dpmsEnforcer: this.dpmsEnforcer ? this.dpmsEnforcer.getStatus() : null,
       lastError: this.lastError
     };
   }
@@ -305,7 +342,7 @@ export function updatePowerGuardPolicy(patch = {}) {
 }
 
 export async function restorePowerGuardOnStartup() {
-  return powerGuard.restoreOnStartup();
+  return powerGuard.restoreOnStartup({ probeOsIdle: true });
 }
 
 export function stopPowerGuard() {

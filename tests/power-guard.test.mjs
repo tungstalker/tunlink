@@ -11,6 +11,11 @@ import {
   getRequestedLocks
 } from '../src/power-guard.mjs';
 import {
+  LinuxAutoScreenOffEnforcer,
+  parseMutterIdleTimeMs,
+  parseXsetDpmsOutput
+} from '../src/linux-dpms-guard.mjs';
+import {
   MACHINE_SETTING_ACTIONS,
   buildRemoteMachineSettingCommand,
   parsePowercfgIndices
@@ -179,4 +184,256 @@ test('UI wires disable_always_on_mode, remote modal power buttons, overrideNodeI
   assert.match(appJs, /btn-remote-always-on[\s\S]*sendMachineSetting\('always_on_mode',\s*null,\s*remoteState\.nodeId\)/);
   assert.match(appJs, /btn-remote-lid-ignore[\s\S]*sendMachineSetting\('lid_ignore',\s*null,\s*remoteState\.nodeId\)/);
   assert.match(appJs, /getElementById\('ctrl-target-node'\)\?\.addEventListener\('change'[\s\S]*loadMachineSetupPanel\(nextId\)/);
+});
+
+test('parseXsetDpmsOutput and parseMutterIdleTimeMs parse DPMS and idle outputs accurately', () => {
+  const xsetOnZero = `
+DPMS (Display Power Management Signaling):
+  Standby: 0    Suspend: 0    Off: 0
+  DPMS is Enabled
+  Monitor is On
+  `;
+  assert.deepEqual(parseXsetDpmsOutput(xsetOnZero), {
+    dpmsEnabled: true,
+    monitorState: 'on',
+    standby: 0,
+    suspend: 0,
+    off: 0
+  });
+
+  const xsetOff900 = `
+DPMS (Display Power Management Signaling):
+  Standby: 900    Suspend: 900    Off: 900
+  DPMS is Disabled
+  Monitor is Off
+  `;
+  assert.deepEqual(parseXsetDpmsOutput(xsetOff900), {
+    dpmsEnabled: false,
+    monitorState: 'off',
+    standby: 900,
+    suspend: 900,
+    off: 900
+  });
+
+  const xsetStandby = `
+  DPMS is Enabled
+  Monitor is in Standby
+  `;
+  assert.equal(parseXsetDpmsOutput(xsetStandby).monitorState, 'off');
+
+  assert.equal(parseMutterIdleTimeMs('(uint64 912345,)'), 912345);
+  assert.equal(parseMutterIdleTimeMs('0'), 0);
+  assert.equal(parseMutterIdleTimeMs('invalid'), null);
+});
+
+test('LinuxAutoScreenOffEnforcer X11 lifecycle forces DPMS Off after idle, respects media inhibitors, and resets on activity', async () => {
+  const state = {
+    idleMs: 120_000,
+    dpmsEnabled: false,
+    monitorState: 'On',
+    screenSaverActive: false,
+    inhibited: false
+  };
+  const calls = [];
+
+  const execImpl = async (bin, args) => {
+    const cmd = `${bin} ${args.join(' ')}`;
+    calls.push(cmd);
+    if (bin === 'gdbus' && args.includes('org.gnome.Mutter.IdleMonitor.GetIdletime')) {
+      return { stdout: `(uint64 ${state.idleMs},)` };
+    }
+    if (bin === 'gdbus' && args.includes('org.gnome.ScreenSaver.GetActive')) {
+      return { stdout: `(${state.screenSaverActive},)` };
+    }
+    if (bin === 'gdbus' && args.includes('org.gnome.SessionManager.IsInhibited')) {
+      return { stdout: `(${state.inhibited},)` };
+    }
+    if (bin === 'xset' && args[0] === 'q') {
+      return {
+        stdout: [
+          'DPMS (Display Power Management Signaling):',
+          '  Standby: 0    Suspend: 0    Off: 0',
+          `  DPMS is ${state.dpmsEnabled ? 'Enabled' : 'Disabled'}`,
+          `  Monitor is ${state.monitorState}`
+        ].join('\n')
+      };
+    }
+    if (bin === 'xset' && args[0] === '+dpms') {
+      state.dpmsEnabled = true;
+      return { stdout: '' };
+    }
+    if (bin === 'sh' && cmd.includes('xset dpms force off')) {
+      state.dpmsEnabled = true;
+      state.monitorState = 'Off';
+      return { stdout: '' };
+    }
+    return { stdout: '' };
+  };
+
+  const enforcer = new LinuxAutoScreenOffEnforcer({
+    platform: 'linux',
+    checkIntervalMs: 60_000,
+    forceCooldownMs: 45_000,
+    envProvider: () => ({ XDG_SESSION_TYPE: 'x11', DISPLAY: ':0' }),
+    execImpl
+  });
+  enforcer.configure({ enabled: true, timeoutSeconds: 900 });
+
+  // 1. Active user (< 900s): does NOT force off, re-arms xset +dpms if disabled
+  let res = await enforcer.checkOnce();
+  assert.equal(res.action, 'active');
+  assert.ok(calls.includes('xset +dpms'));
+  assert.equal(state.monitorState, 'On');
+
+  // 2. Idle >= 900s with active inhibitor and ScreenSaver NOT active (watching video) -> skips DPMS off
+  state.idleMs = 910_000;
+  state.inhibited = true;
+  state.screenSaverActive = false;
+  res = await enforcer.checkOnce();
+  assert.equal(res.action, 'inhibited');
+  assert.equal(state.monitorState, 'On');
+
+  // 3. Idle >= 900s with ScreenSaver active (GNOME already blanked screen black) -> forces DPMS off
+  state.screenSaverActive = true;
+  res = await enforcer.checkOnce();
+  assert.equal(res.action, 'dpms_off_x11');
+  assert.equal(state.monitorState, 'Off');
+  assert.ok(calls.some((c) => c.includes('xset +dpms && xset dpms force off')));
+
+  // 4. Cooldown prevents redundant calls, and Monitor is Off avoids re-triggering after cooldown
+  res = await enforcer.checkOnce();
+  assert.equal(res.action, 'cooldown');
+  enforcer.lastForcedOffAt = 0;
+  res = await enforcer.checkOnce();
+  assert.equal(res.action, 'already_off');
+
+  // 5. User moves mouse / presses key (idleMs drops) -> resets cooldown so next idle cycle works
+  state.idleMs = 200;
+  state.monitorState = 'On';
+  state.inhibited = false;
+  state.screenSaverActive = false;
+  res = await enforcer.checkOnce();
+  assert.equal(res.action, 'active');
+  assert.equal(enforcer.lastForcedOffAt, 0);
+
+  state.idleMs = 905_000;
+  res = await enforcer.checkOnce();
+  assert.equal(res.action, 'dpms_off_x11');
+  assert.equal(state.monitorState, 'Off');
+
+  enforcer.stop();
+});
+
+test('LinuxAutoScreenOffEnforcer Wayland lifecycle uses PowerSaveMode 3 (OFF) and wakes immediately with 0 (ON)', async () => {
+  const state = {
+    idleMs: 915_000,
+    powerSaveMode: 0
+  };
+  const modeChanges = [];
+
+  const execImpl = async (bin, args) => {
+    if (bin === 'gdbus' && args.includes('org.gnome.Mutter.IdleMonitor.GetIdletime')) {
+      return { stdout: `(uint64 ${state.idleMs},)` };
+    }
+    if (bin === 'gdbus' && args.includes('org.gnome.ScreenSaver.GetActive')) {
+      return { stdout: '(false,)' };
+    }
+    if (bin === 'gdbus' && args.includes('org.gnome.SessionManager.IsInhibited')) {
+      return { stdout: '(false,)' };
+    }
+    if (bin === 'busctl' && args.includes('get-property')) {
+      return { stdout: `i ${state.powerSaveMode}` };
+    }
+    if (bin === 'busctl' && args.includes('Set') && args.includes('PowerSaveMode')) {
+      const nextMode = Number(args[args.length - 1]);
+      state.powerSaveMode = nextMode;
+      modeChanges.push(nextMode);
+      return { stdout: '' };
+    }
+    return { stdout: '' };
+  };
+
+  const enforcer = new LinuxAutoScreenOffEnforcer({
+    platform: 'linux',
+    checkIntervalMs: 60_000,
+    waylandWakePollMs: 60_000,
+    envProvider: () => ({ XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' }),
+    execImpl
+  });
+  enforcer.configure({ enabled: true, timeoutSeconds: 900 });
+
+  const offRes = await enforcer.checkOnce();
+  assert.equal(offRes.action, 'dpms_off_wayland');
+  assert.equal(state.powerSaveMode, 3);
+  assert.deepEqual(modeChanges, [3]);
+
+  // Simulate mouse move / keyboard press
+  state.idleMs = 150;
+  const wakeRes = await enforcer.checkOnce();
+  assert.equal(wakeRes.action, 'active');
+  assert.equal(state.powerSaveMode, 0);
+  assert.deepEqual(modeChanges, [3, 0]);
+
+  enforcer.stop();
+});
+
+test('PowerGuardManager configures dpmsEnforcer for autoScreenOffSeconds and disables it under alwaysOn247/disableAutoScreenOff', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-pg-dpms-'));
+  const statePath = path.join(tmpDir, 'power-guard.state.json');
+  try {
+    const dpmsCalls = [];
+    const fakeDpmsEnforcer = {
+      configure(opts) {
+        dpmsCalls.push(opts);
+        this.last = opts;
+      },
+      stop() {
+        this.stopped = true;
+      },
+      getStatus() {
+        return { active: Boolean(this.last?.enabled), timeoutSeconds: this.last?.timeoutSeconds || 0 };
+      }
+    };
+
+    const { spawnImpl } = makeMockSpawner();
+    const mgr = new PowerGuardManager({
+      statePath,
+      platform: 'linux',
+      spawnImpl,
+      dpmsEnforcer: fakeDpmsEnforcer
+    });
+
+    let st = mgr.applyPolicyPatch({ disableAutoScreenOff: false, alwaysOn247: false, autoScreenOffSeconds: 900 });
+    assert.deepEqual(dpmsCalls.at(-1), { enabled: true, timeoutSeconds: 900 });
+    assert.equal(st.dpmsEnforcer.active, true);
+    assert.equal(st.dpmsEnforcer.timeoutSeconds, 900);
+
+    st = mgr.applyPolicyPatch({ disableAutoScreenOff: true, autoScreenOffSeconds: 0 });
+    assert.deepEqual(dpmsCalls.at(-1), { enabled: false, timeoutSeconds: 0 });
+    assert.equal(st.dpmsEnforcer.active, false);
+
+    st = mgr.applyPolicyPatch({ disableAutoScreenOff: false, autoScreenOffSeconds: 900, alwaysOn247: true });
+    assert.deepEqual(dpmsCalls.at(-1), { enabled: false, timeoutSeconds: 0 });
+    assert.equal(st.dpmsEnforcer.active, false);
+
+    mgr.stop();
+    assert.equal(fakeDpmsEnforcer.stopped, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('buildRemoteMachineSettingCommand linux display commands set real DPMS timeouts and PowerSaveMode 3/0', () => {
+  const autoOff = buildRemoteMachineSettingCommand('linux', 'enable_auto_screen_off');
+  assert.match(autoOff.command, /idle-delay 900/);
+  assert.match(autoOff.command, /xset s off && xset \+dpms && xset dpms 900 900 900/);
+
+  const screenOff = buildRemoteMachineSettingCommand('linux', 'screen_off');
+  assert.match(screenOff.command, /xset \+dpms && xset dpms force off/);
+  assert.match(screenOff.command, /PowerSaveMode i 3/);
+  assert.doesNotMatch(screenOff.command, /PowerSaveMode i 1\b/);
+
+  const screenOn = buildRemoteMachineSettingCommand('linux', 'screen_on');
+  assert.match(screenOn.command, /xset dpms force on/);
+  assert.match(screenOn.command, /PowerSaveMode i 0/);
 });

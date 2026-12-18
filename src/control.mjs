@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { getEnhancedEnv } from './ai-models.mjs';
 import { runLinuxAdminCommand } from './machine-credentials.mjs';
 import { powerGuard, restorePowerGuardOnStartup, stopPowerGuard } from './power-guard.mjs';
+import { parseXsetDpmsOutput, resolveLinuxGuiEnv } from './linux-dpms-guard.mjs';
 import { CHAT_MEDIA_MIME_EXT, inferChatMediaMime, normalizeLocalMediaPath } from './chat-media-utils.mjs';
 
 export { restorePowerGuardOnStartup, stopPowerGuard };
@@ -890,45 +891,7 @@ export function stopRemoteWorkers() {
 
 // Linux GUI display auto-detection (works even under systemd --user on Ubuntu 24.04!)
 function linuxGuiEnv() {
-  const env = getEnhancedEnv(process.env);
-  const uid = typeof process.getuid === 'function' ? process.getuid() : 1000;
-  const runtimeDir = env.XDG_RUNTIME_DIR || `/run/user/${uid}`;
-  if (fs.existsSync(runtimeDir)) {
-    env.XDG_RUNTIME_DIR = runtimeDir;
-    const busSock = path.join(runtimeDir, 'bus');
-    if (!env.DBUS_SESSION_BUS_ADDRESS && fs.existsSync(busSock)) {
-      env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${busSock}`;
-    }
-    if (!env.WAYLAND_DISPLAY) {
-      try {
-        const wl = fs.readdirSync(runtimeDir).find((f) => /^wayland-\d+$/.test(f));
-        if (wl) env.WAYLAND_DISPLAY = wl;
-      } catch {}
-    }
-    if (!env.XAUTHORITY) {
-      const candidates = [
-        path.join(os.homedir(), '.Xauthority'),
-        path.join(runtimeDir, 'gdm', 'Xauthority')
-      ];
-      try {
-        for (const f of fs.readdirSync(runtimeDir)) {
-          if (f.startsWith('.mutter-Xwaylandauth')) candidates.unshift(path.join(runtimeDir, f));
-        }
-      } catch {}
-      const found = candidates.find((p) => fs.existsSync(p));
-      if (found) env.XAUTHORITY = found;
-    }
-  }
-  if (!env.DISPLAY) {
-    try {
-      const xSockets = fs.existsSync('/tmp/.X11-unix') ? fs.readdirSync('/tmp/.X11-unix') : [];
-      const firstX = xSockets.find((s) => /^X\d+$/.test(s));
-      env.DISPLAY = firstX ? `:${firstX.slice(1)}` : ':0';
-    } catch {
-      env.DISPLAY = ':0';
-    }
-  }
-  return env;
+  return resolveLinuxGuiEnv(process.env);
 }
 
 async function linuxScreenSize() {
@@ -1426,6 +1389,30 @@ export const MACHINE_SETTING_ACTIONS = new Set([
   'disable_always_on_mode'
 ]);
 
+function buildLinuxScreenOffCmd() {
+  return (
+    'if [ "$XDG_SESSION_TYPE" = "wayland" ] || [ -n "$WAYLAND_DISPLAY" ]; then ' +
+    'busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 3 2>/dev/null || (xset +dpms && xset dpms force off) 2>/dev/null || true; ' +
+    'else ' +
+    '(xset +dpms && xset dpms force off) 2>/dev/null || busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 3 2>/dev/null || true; ' +
+    'fi'
+  );
+}
+
+function buildLinuxScreenOnCmd() {
+  return '(xset +dpms && xset dpms force on && xset s reset) 2>/dev/null || true; busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 0 2>/dev/null || true';
+}
+
+function buildLinuxEnableAutoScreenOffCmd(seconds = 900) {
+  const sec = Math.max(60, Math.min(86400, Math.round(Number(seconds) || 900)));
+  return (
+    `gsettings set org.gnome.desktop.session idle-delay ${sec} 2>/dev/null || true; ` +
+    'gsettings set org.gnome.desktop.screensaver idle-activation-enabled true 2>/dev/null || true; ' +
+    'gsettings set org.gnome.settings-daemon.plugins.power idle-dim true 2>/dev/null || true; ' +
+    `(xset s off && xset +dpms && xset dpms ${sec} ${sec} ${sec}) 2>/dev/null || true`
+  );
+}
+
 /**
  * Parse AC and DC hex values from `powercfg /query` output (English + localized fallback).
  */
@@ -1639,6 +1626,7 @@ async function getLinuxMachineSettingsStatus() {
   let idleDelay = null;
   let lidAc = '';
   let powerProfileRaw = '';
+  let dpmsRaw = '';
   try {
     const { stdout } = await execFileAsync(
       'sh',
@@ -1649,7 +1637,8 @@ async function getLinuxMachineSettingsStatus() {
         'echo "SLEEPB=$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 2>/dev/null || true)"; ' +
         'echo "IDLE=$(gsettings get org.gnome.desktop.session idle-delay 2>/dev/null || true)"; ' +
         'echo "LID=$(gsettings get org.gnome.settings-daemon.plugins.power lid-close-ac-action 2>/dev/null || true)"; ' +
-        'echo "PROF=$(powerprofilesctl get 2>/dev/null || true)"'
+        'echo "PROF=$(powerprofilesctl get 2>/dev/null || true)"; ' +
+        'echo "DPMS=$(xset q 2>/dev/null | grep -E \'Standby:|DPMS is\' | tr \'\\n\' \' \' || true)"'
       ],
       { env, timeout: 3000 }
     );
@@ -1665,6 +1654,8 @@ async function getLinuxMachineSettingsStatus() {
     if (lMatch) lidAc = lMatch[1].trim();
     const pMatch = stdout.match(/PROF=([^\r\n]+)/);
     if (pMatch) powerProfileRaw = pMatch[1].trim();
+    const dMatch = stdout.match(/DPMS=([^\r\n]+)/);
+    if (dMatch) dpmsRaw = dMatch[1].trim();
   } catch {}
 
   let hasBattery = false;
@@ -1678,6 +1669,14 @@ async function getLinuxMachineSettingsStatus() {
   const scheduledShutdownIso = readLinuxScheduledShutdown();
   const guard = powerGuard.getStatus();
   const mappedPlan = mapLinuxPowerProfile(powerProfileRaw);
+  if (idleDelay === null) {
+    const dpmsParsed = parseXsetDpmsOutput(dpmsRaw);
+    if (dpmsParsed.dpmsEnabled && dpmsParsed.off > 0) {
+      idleDelay = dpmsParsed.off;
+    } else if (Number(guard.policy?.autoScreenOffSeconds) > 0) {
+      idleDelay = Number(guard.policy.autoScreenOffSeconds);
+    }
+  }
 
   const sleepDisabled = sleepAcType === 'nothing' || guard.locks.includes('sleep');
   const screenDisabled = idleDelay === 0 || guard.locks.includes('idle');
@@ -1702,6 +1701,7 @@ async function getLinuxMachineSettingsStatus() {
       supported: true,
       disabled: screenDisabled,
       guardActive: guard.locks.includes('idle'),
+      dpmsEnforcerActive: Boolean(guard.dpmsEnforcer?.active),
       acMinutes: screenDisabled ? 0 : (idleDelay !== null ? Math.round(idleDelay / 60) : null),
       dcMinutes: null
     },
@@ -2042,11 +2042,11 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
   if (process.platform === 'linux') {
     const env = linuxGuiEnv();
     if (act === 'screen_off') {
-      await execFileAsync('sh', ['-c', 'xset dpms force off 2>/dev/null || busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 1 2>/dev/null || true'], { env, timeout: 4000 });
-      return { ok: true, message: 'Đã tắt màn hình Linux/Ubuntu.' };
+      await execFileAsync('sh', ['-c', buildLinuxScreenOffCmd()], { env, timeout: 4000 });
+      return { ok: true, message: 'Đã tắt hẳn màn hình Linux/Ubuntu (DPMS Off).' };
     }
     if (act === 'screen_on') {
-      await execFileAsync('sh', ['-c', '(xset dpms force on && xset s reset) 2>/dev/null || busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 0 2>/dev/null || true'], { env, timeout: 4000 });
+      await execFileAsync('sh', ['-c', buildLinuxScreenOnCmd()], { env, timeout: 4000 });
       return { ok: true, message: 'Đã bật / đánh thức màn hình Linux/Ubuntu.' };
     }
     if (act.startsWith('brightness_')) {
@@ -2082,13 +2082,16 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
     }
     if (act === 'disable_auto_screen_off') {
       await execFileAsync('sh', ['-c', 'gsettings set org.gnome.desktop.session idle-delay 0 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power idle-dim false 2>/dev/null || true; xset s off -dpms 2>/dev/null || true'], { env, timeout: 4000 });
-      powerGuard.applyPolicyPatch({ disableAutoScreenOff: true });
+      powerGuard.applyPolicyPatch({ disableAutoScreenOff: true, autoScreenOffSeconds: 0 });
       return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt tự động tắt màn hình trên Ubuntu (GNOME + OS Guard).' };
     }
     if (act === 'enable_auto_screen_off') {
-      await execFileAsync('sh', ['-c', 'gsettings set org.gnome.desktop.session idle-delay 900 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power idle-dim true 2>/dev/null || true; xset +dpms 2>/dev/null || true'], { env, timeout: 4000 });
-      powerGuard.applyPolicyPatch({ disableAutoScreenOff: false, alwaysOn247: false });
-      return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã bật lại tự động tắt màn hình Ubuntu (15 phút).' };
+      const minsVal = Number(value);
+      const secs = Number.isFinite(minsVal) && minsVal >= 1 ? Math.round(minsVal) * 60 : 900;
+      const minsLabel = Math.round(secs / 60);
+      await execFileAsync('sh', ['-c', buildLinuxEnableAutoScreenOffCmd(secs)], { env, timeout: 4000 });
+      powerGuard.applyPolicyPatch({ disableAutoScreenOff: false, alwaysOn247: false, autoScreenOffSeconds: secs });
+      return { ok: true, settings: await getMachineSettingsStatus(), message: `Đã bật tự động tắt hẳn màn hình (DPMS Off) sau ${minsLabel} phút trên Ubuntu — di chuột hoặc bấm phím sẽ sáng lại ngay.` };
     }
     if (act === 'disable_auto_shutdown') {
       await execFileAsync('sh', ['-c', 'shutdown -c 2>/dev/null || sudo -n shutdown -c 2>/dev/null || true; cur=$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 2>/dev/null || true); if echo "$cur" | grep -qiE "hibernate|poweroff"; then gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type "nothing" 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type "nothing" 2>/dev/null || true; fi'], { env, timeout: 4000 });
@@ -2141,6 +2144,7 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
         disableAutoScreenOff: true,
         disableAutoShutdown: true,
         lidIgnore: true,
+        autoScreenOffSeconds: 0,
         scheduledShutdownAt: null
       });
       return { ok: true, settings: await getMachineSettingsStatus(), message: '⚡ Đã bật Chế độ Treo máy 24/7 trên Ubuntu (systemd-inhibit khóa sleep/idle/lid + GNOME)!' };
@@ -2151,10 +2155,11 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
         disableAutoSleep: false,
         disableAutoScreenOff: false,
         disableAutoShutdown: false,
-        lidIgnore: false
+        lidIgnore: false,
+        autoScreenOffSeconds: 900
       });
       await tryWriteLinuxLogindLidDropin(false);
-      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 1800 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 900 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.desktop.session idle-delay 900 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power idle-dim true 2>/dev/null || true; xset +dpms 2>/dev/null || true"], { env, timeout: 5000 });
+      await execFileAsync('sh', ['-c', "gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 1800 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 900 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.desktop.session idle-delay 900 2>/dev/null || true; gsettings set org.gnome.desktop.screensaver idle-activation-enabled true 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power idle-dim true 2>/dev/null || true; (xset s off && xset +dpms && xset dpms 900 900 900) 2>/dev/null || true"], { env, timeout: 5000 });
       return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt chế độ Treo máy 24/7 và khôi phục cài đặt nguồn Ubuntu.' };
     }
   }
@@ -2397,11 +2402,11 @@ export function buildRemoteMachineSettingCommand(rawPlatform, action, value = nu
     const mins = Number(value);
     const map = {
       screen_off: {
-        cmd: `${envPrefix} sh -c 'xset dpms force off 2>/dev/null || busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 1 2>/dev/null || true'`,
-        successMessage: 'Đã tắt màn hình Linux/Ubuntu.'
+        cmd: `${envPrefix} sh -c '${buildLinuxScreenOffCmd()}'`,
+        successMessage: 'Đã tắt hẳn màn hình Linux/Ubuntu (DPMS Off).'
       },
       screen_on: {
-        cmd: `${envPrefix} sh -c '(xset dpms force on && xset s reset) 2>/dev/null || busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 0 2>/dev/null || true'`,
+        cmd: `${envPrefix} sh -c '${buildLinuxScreenOnCmd()}'`,
         successMessage: 'Đã bật / đánh thức màn hình Linux/Ubuntu.'
       },
       brightness_up: { cmd: `brightnessctl set "${bArg}"`, successMessage: `Đã chỉnh độ sáng màn hình Ubuntu (${bArg}).` },
@@ -2422,8 +2427,8 @@ export function buildRemoteMachineSettingCommand(rawPlatform, action, value = nu
         successMessage: 'Đã tắt tự động tắt màn hình trên Ubuntu.'
       },
       enable_auto_screen_off: {
-        cmd: `${envPrefix} sh -c 'gsettings set org.gnome.desktop.session idle-delay 900 2>/dev/null || true; xset +dpms 2>/dev/null || true'`,
-        successMessage: 'Đã bật lại tự động tắt màn hình Ubuntu (15 phút).'
+        cmd: `${envPrefix} sh -c '${buildLinuxEnableAutoScreenOffCmd(900)}'`,
+        successMessage: 'Đã bật lại tự động tắt hẳn màn hình Ubuntu (DPMS Off sau 15 phút).'
       },
       disable_auto_shutdown: {
         cmd: `${envPrefix} sh -c 'shutdown -c 2>/dev/null || sudo -n shutdown -c 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type "nothing" 2>/dev/null || true'`,
@@ -2458,7 +2463,7 @@ export function buildRemoteMachineSettingCommand(rawPlatform, action, value = nu
         successMessage: '⚡ Đã bật Chế độ Treo máy 24/7 trên Ubuntu!'
       },
       disable_always_on_mode: {
-        cmd: `${envPrefix} sh -c "pkill -f 'TunLink-Remote-Guard' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.desktop.session idle-delay 900 2>/dev/null || true; xset +dpms 2>/dev/null || true"`,
+        cmd: `${envPrefix} sh -c "pkill -f 'TunLink-Remote-Guard' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-ac-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.settings-daemon.plugins.power lid-close-battery-action 'suspend' 2>/dev/null || true; gsettings set org.gnome.desktop.session idle-delay 900 2>/dev/null || true; gsettings set org.gnome.desktop.screensaver idle-activation-enabled true 2>/dev/null || true; (xset s off && xset +dpms && xset dpms 900 900 900) 2>/dev/null || true"`,
         successMessage: 'Đã tắt chế độ Treo máy 24/7 trên Ubuntu.'
       }
     };
