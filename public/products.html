@@ -616,15 +616,59 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
           <div id="studio-wf-output" class="studio-wf-output hidden"></div>
         </div>
 
+        <details class="studio-panel studio-evolve-panel" id="studio-evolve-panel">
+          <summary class="studio-evolve-summary">
+            <div class="studio-evolve-summary-left">
+              <strong>🧬 Tự tiến hóa Swarm (VM + NAS)</strong>
+              <span id="studio-evolve-status-pill" class="studio-tag">Sẵn sàng</span>
+              <span id="studio-escalate-stats-tag" class="studio-tag">Leo thang: 0</span>
+            </div>
+            <span class="studio-evolve-caret">▾ Mở / Thu gọn</span>
+          </summary>
+          <div class="studio-evolve-body">
+            <div class="studio-evolve-controls">
+              <select id="studio-evolve-template" class="studio-select" aria-label="Chọn template tiến hóa">
+                <option value="local-first-escalate-evolve">🧬 Local-First Self-Evolve Loop</option>
+                <option value="vm-sandbox-evolve">🧪 VM Sandbox Verification &amp; Evolve</option>
+                <option value="nas-knowledge-sync">🗄️ NAS Swarm Knowledge Sync</option>
+              </select>
+              <input id="studio-evolve-cmd" type="text" class="studio-input" placeholder="Lệnh kiểm tra VM tùy chọn (vd: node --version)" />
+              <button type="button" id="btn-studio-evolve-refresh" class="studio-btn studio-btn-ghost">🔄 Làm mới</button>
+            </div>
+            <div class="studio-form-stack">
+              <textarea id="studio-evolve-goal" rows="2" class="studio-input" placeholder="Nhập mục tiêu tự tiến hóa (vd: Tối ưu hiệu năng chat mobile hoặc đồng bộ tri thức mới lên NAS Swarm)..."></textarea>
+              <div class="studio-btn-row">
+                <button type="button" id="btn-studio-evolve-run" class="studio-btn studio-btn-primary">🧬 Chạy Evolve</button>
+              </div>
+            </div>
+            <div id="studio-evolve-output" class="studio-wf-output hidden"></div>
+            <div class="studio-evolve-lists">
+              <div class="studio-evolve-col">
+                <div class="studio-evolve-col-title">📋 Lần chạy Evolve gần đây</div>
+                <div id="studio-evolve-runs" class="studio-evolve-list">
+                  <div class="studio-muted-note">Chưa có lần chạy Evolve nào.</div>
+                </div>
+              </div>
+              <div class="studio-evolve-col">
+                <div class="studio-evolve-col-title">⚡ Lịch sử Leo thang (Local → Web AI → Antigravity)</div>
+                <div id="studio-escalate-history" class="studio-evolve-list">
+                  <div class="studio-muted-note">Chưa có lịch sử leo thang nào.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
+
         <div class="studio-panel studio-chat-panel" id="studio-chat-panel">
           <div class="studio-card-head">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <strong>💬 Bảng Chat TunLink Studio</strong>
               <span id="studio-chat-project-badge" class="studio-tag">Dự án: Mặc định</span>
             </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <select id="studio-chat-node" class="studio-select" style="min-width:210px;max-width:300px;"></select>
+            <div class="studio-chat-toolbar">
+              <select id="studio-chat-node" class="studio-select" style="min-width:210px;max-width:300px;" aria-label="Chọn chế độ AI"></select>
               <button type="button" id="btn-studio-gemini-login" class="studio-btn studio-btn-ghost" title="Mở tab Gemini Web trên Chromium để đăng nhập 1 lần">🌐 Gemini Web</button>
+              <button type="button" id="btn-studio-chatgpt-login" class="studio-btn studio-btn-ghost" title="Mở tab ChatGPT Web trên Chromium để đăng nhập 1 lần">💬 ChatGPT Web</button>
               <button type="button" id="btn-studio-chat-export-last" class="studio-btn studio-btn-outline">📤 Xuất phản hồi cuối</button>
               <button type="button" id="btn-studio-chat-clear" class="studio-btn studio-btn-ghost">🧹 Xóa chat</button>
             </div>

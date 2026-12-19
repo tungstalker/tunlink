@@ -154,7 +154,7 @@
       if (!sel) continue;
       const prev = sel.value;
       sel.innerHTML = selId === 'studio-chat-node'
-        ? `${optsHtml}<option value="__gemini_web__">🌐 Gemini Web Chat (Browser Bridge • 0 Token API)</option>`
+        ? `<option value="__auto_escalate__">⚡ Auto-Escalate (Local → Web AI → Antigravity)</option>${optsHtml}<option value="__gemini_web__">🌐 Gemini Web Chat (Browser Bridge • 0 Token API)</option><option value="__chatgpt_web__">💬 ChatGPT Web Chat (Browser Bridge • 0 Token API)</option><option value="__antigravity__">🚀 Antigravity (Chuyển giao tác vụ khó)</option>`
         : optsHtml;
       if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
     }
@@ -1193,7 +1193,13 @@
     });
     document.getElementById('btn-studio-chat-clear')?.addEventListener('click', () => clearStudioChat());
     document.getElementById('btn-studio-chat-export-last')?.addEventListener('click', () => exportLastAssistantReply());
-    document.getElementById('btn-studio-gemini-login')?.addEventListener('click', () => openGeminiWebLoginWindow());
+    document.getElementById('btn-studio-gemini-login')?.addEventListener('click', () => openWebAiLoginWindow('gemini-web'));
+    document.getElementById('btn-studio-chatgpt-login')?.addEventListener('click', () => openWebAiLoginWindow('chatgpt-web'));
+    document.getElementById('btn-studio-evolve-refresh')?.addEventListener('click', () => refreshSwarmEvolvePanel());
+    document.getElementById('btn-studio-evolve-run')?.addEventListener('click', () => runSwarmEvolveFromUi());
+    document.getElementById('studio-evolve-panel')?.addEventListener('toggle', (e) => {
+      if (e.target?.open) refreshSwarmEvolvePanel().catch(() => {});
+    });
 
     // SKYDIVE COMPUTER-USE PANEL
     document.getElementById('btn-skydive-refresh')?.addEventListener('click', () => refreshSkyDiveStatus());
@@ -1680,23 +1686,74 @@
       sendBtn.textContent = '⏳ Đang trả lời...';
     }
     try {
-      const res = await fetch(withSlotPrefix('/api/studio/chat/send'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          conversationId: activeConversation?.id || '',
-          projectId: activeProjectId,
-          productId: prod,
-          nodeId,
-          message,
-          attachments: sentAtts
-        })
-      });
-      const data = await res.json().catch(() => null);
-      if (!data) throw new Error(`HTTP ${res.status}`);
-      if (data.conversation) activeConversation = data.conversation;
-      renderStudioChatMessages();
-      loadStudioChatState(activeConversation?.id || '').catch(() => {});
+      if (nodeId === '__auto_escalate__' || nodeId === '__antigravity__') {
+        const mode = nodeId === '__antigravity__' ? 'antigravity' : 'auto';
+        const res = await fetch(withSlotPrefix('/api/swarm/escalate/run'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: message || 'Phân tích các tệp đính kèm.',
+            projectId: activeProjectId,
+            productId: prod,
+            mode,
+            filesCount: sentAtts.length
+          })
+        });
+        const data = await res.json().catch(() => null);
+        if (!data) throw new Error(`HTTP ${res.status}`);
+        const rec = data.record || {};
+        appendLocalStudioMessages({
+          userContent: message || '(Đã gửi tệp đính kèm)',
+          attachments: sentAtts,
+          assistantContent: rec.reply || rec.error || data.error || 'Không nhận được phản hồi.',
+          meta: {
+            nodeName: mode === 'antigravity' ? 'Antigravity Bridge' : `Auto-Escalate (${rec.resolvedTier || 'auto'})`,
+            model: rec.distilled ? 'Đã chưng cất' : (rec.ok === false ? 'Lỗi' : 'Swarm Escalation'),
+            ok: Boolean(data.ok)
+          }
+        });
+        refreshSwarmEvolvePanel().catch(() => {});
+      } else if (nodeId === '__chatgpt_web__') {
+        const res = await fetch(withSlotPrefix('/api/studio/web-ai/ask'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: 'chatgpt-web',
+            prompt: message || 'Phân tích các tệp đính kèm.',
+            timeoutMs: 45000
+          })
+        });
+        const data = await res.json().catch(() => null);
+        if (!data) throw new Error(`HTTP ${res.status}`);
+        appendLocalStudioMessages({
+          userContent: message || '(Đã gửi tệp đính kèm)',
+          attachments: sentAtts,
+          assistantContent: data.reply || data.error || 'Không nhận được phản hồi từ ChatGPT Web.',
+          meta: {
+            nodeName: 'Browser Bridge',
+            model: 'ChatGPT Web',
+            ok: Boolean(data.ok)
+          }
+        });
+      } else {
+        const res = await fetch(withSlotPrefix('/api/studio/chat/send'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            conversationId: activeConversation?.id || '',
+            projectId: activeProjectId,
+            productId: prod,
+            nodeId,
+            message,
+            attachments: sentAtts
+          })
+        });
+        const data = await res.json().catch(() => null);
+        if (!data) throw new Error(`HTTP ${res.status}`);
+        if (data.conversation) activeConversation = data.conversation;
+        renderStudioChatMessages();
+        loadStudioChatState(activeConversation?.id || '').catch(() => {});
+      }
     } catch (err) {
       showToast(`❌ Chat lỗi: ${err?.message || ''}`);
     } finally {
@@ -1821,19 +1878,145 @@
     }
   }
 
-  async function openGeminiWebLoginWindow() {
+  function appendLocalStudioMessages({ userContent, attachments = [], assistantContent, meta = {} }) {
+    if (!activeConversation) {
+      activeConversation = { id: '', projectId: activeProjectId, productId: currentViewId, messages: [] };
+    }
+    if (!Array.isArray(activeConversation.messages)) activeConversation.messages = [];
+    const now = new Date().toISOString();
+    activeConversation.messages.push({ role: 'user', content: userContent, attachments, createdAt: now });
+    activeConversation.messages.push({ role: 'assistant', content: assistantContent, meta, createdAt: now });
+    renderStudioChatMessages();
+  }
+
+  async function openWebAiLoginWindow(provider = 'gemini-web') {
+    const label = provider === 'chatgpt-web' ? 'ChatGPT Web' : 'Gemini Web';
     try {
-      showToast('🌐 Đang mở cửa sổ Gemini Web (profile gemini-web)...');
-      const res = await fetch(withSlotPrefix('/api/studio/gemini-web/open-login'), {
+      showToast(`🌐 Đang mở cửa sổ ${label} (profile ${provider})...`);
+      const res = await fetch(withSlotPrefix('/api/studio/web-ai/open-login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: '{}'
+        body: JSON.stringify({ provider })
       });
       const data = await res.json().catch(() => null);
       if (!data) throw new Error(`HTTP ${res.status}`);
-      showToast(data.ok ? '✅ Gemini Web đã sẵn sàng!' : `⚠️ ${data.message || 'Hãy đăng nhập trong cửa sổ Chromium.'}`);
+      showToast(data.ok ? `✅ ${label} đã sẵn sàng!` : `⚠️ ${data.message || data.error || 'Hãy đăng nhập trong cửa sổ Chromium.'}`);
     } catch (err) {
-      showToast(`❌ ${err?.message || 'Không mở được Gemini Web'}`);
+      showToast(`❌ ${err?.message || `Không mở được ${label}`}`);
+    }
+  }
+
+  function renderSwarmEvolveState({ templates = null, runs = null, escStatus = null } = {}) {
+    const tplSel = document.getElementById('studio-evolve-template');
+    if (tplSel && Array.isArray(templates) && templates.length > 0) {
+      const prev = tplSel.value;
+      tplSel.innerHTML = templates.map((t) => `<option value="${esc(t.id)}">${esc(t.icon || '🧬')} ${esc(t.title || t.id)}</option>`).join('');
+      if (prev && Array.from(tplSel.options).some((o) => o.value === prev)) tplSel.value = prev;
+    }
+
+    const statsTag = document.getElementById('studio-escalate-stats-tag');
+    const escHost = document.getElementById('studio-escalate-history');
+    if (escStatus && typeof escStatus === 'object') {
+      const total = Number(escStatus.totalRuns || 0);
+      const distilled = Number(escStatus.distilledCount || 0);
+      if (statsTag) statsTag.textContent = `Leo thang: ${total} • Chưng cất: ${distilled}`;
+      if (escHost) {
+        const recent = Array.isArray(escStatus.recent) ? escStatus.recent : [];
+        escHost.innerHTML = recent.length > 0
+          ? recent.slice(0, 6).map((item) => {
+            const okBadge = item.ok === false ? '⚠️' : '✅';
+            const tier = esc(item.resolvedTier || 'local');
+            const time = item.createdAt ? esc(new Date(item.createdAt).toLocaleTimeString('vi-VN')) : '';
+            return `<div class="studio-evolve-item">
+              <div class="studio-evolve-item-head"><strong>${okBadge} ${tier}</strong><span>${time}</span></div>
+              <div class="studio-evolve-item-desc">${esc(String(item.prompt || '').slice(0, 110))}</div>
+            </div>`;
+          }).join('')
+          : '<div class="studio-muted-note">Chưa có lịch sử leo thang nào.</div>';
+      }
+    }
+
+    const runsHost = document.getElementById('studio-evolve-runs');
+    if (runsHost && Array.isArray(runs)) {
+      runsHost.innerHTML = runs.length > 0
+        ? runs.slice(0, 6).map((r) => {
+          const okBadge = r.ok === false ? '⚠️' : '✅';
+          const time = r.createdAt ? esc(new Date(r.createdAt).toLocaleTimeString('vi-VN')) : '';
+          return `<div class="studio-evolve-item">
+            <div class="studio-evolve-item-head"><strong>${okBadge} ${esc(r.workflowId || 'evolve')}</strong><span>${time}</span></div>
+            <div class="studio-evolve-item-desc">${esc(String(r.goal || r.summary || '').slice(0, 120))}</div>
+          </div>`;
+        }).join('')
+        : '<div class="studio-muted-note">Chưa có lần chạy Evolve nào.</div>';
+    }
+  }
+
+  async function refreshSwarmEvolvePanel() {
+    const pill = document.getElementById('studio-evolve-status-pill');
+    try {
+      const [tplRes, runsRes, escRes] = await Promise.all([
+        fetch(withSlotPrefix('/api/evolve/workflows/templates'), { cache: 'no-store' }),
+        fetch(withSlotPrefix('/api/evolve/workflows/runs?limit=8'), { cache: 'no-store' }),
+        fetch(withSlotPrefix('/api/swarm/escalate/status'), { cache: 'no-store' })
+      ]);
+      const tplData = tplRes.ok ? await tplRes.json().catch(() => null) : null;
+      const runsData = runsRes.ok ? await runsRes.json().catch(() => null) : null;
+      const escData = escRes.ok ? await escRes.json().catch(() => null) : null;
+      renderSwarmEvolveState({
+        templates: tplData && Array.isArray(tplData.templates) ? tplData.templates : null,
+        runs: runsData && Array.isArray(runsData.runs) ? runsData.runs : null,
+        escStatus: escData && typeof escData === 'object' ? escData : null
+      });
+      if (pill) pill.textContent = 'Sẵn sàng';
+    } catch {
+      if (pill) pill.textContent = '⚠️ Chưa tải được trạng thái';
+    }
+  }
+
+  async function runSwarmEvolveFromUi() {
+    const btn = document.getElementById('btn-studio-evolve-run');
+    const pill = document.getElementById('studio-evolve-status-pill');
+    const outEl = document.getElementById('studio-evolve-output');
+    const workflowId = document.getElementById('studio-evolve-template')?.value || 'local-first-escalate-evolve';
+    const goal = document.getElementById('studio-evolve-goal')?.value?.trim() || '';
+    const command = document.getElementById('studio-evolve-cmd')?.value?.trim() || '';
+    if (btn) btn.disabled = true;
+    if (pill) pill.textContent = '⏳ Đang chạy...';
+    if (outEl) {
+      outEl.classList.remove('hidden');
+      outEl.innerHTML = `<div class="studio-muted-note">Đang thực thi <strong>${esc(workflowId)}</strong>...</div>`;
+    }
+    try {
+      const res = await fetch(withSlotPrefix('/api/evolve/workflows/run'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workflowId, goal, command })
+      });
+      const data = await res.json().catch(() => null);
+      if (!data) throw new Error(`HTTP ${res.status}`);
+      const run = data.run || data;
+      const steps = Array.isArray(run.steps) ? run.steps : [];
+      if (outEl) {
+        outEl.innerHTML = `
+          <div class="studio-wf-step">
+            <strong>${run.ok === false ? '⚠️' : '✅'} ${esc(run.workflowId || workflowId)}</strong>
+            <div>${esc(run.summary || run.error || (run.ok === false ? 'Hoàn tất kèm cảnh báo.' : 'Hoàn tất.'))}</div>
+          </div>
+          ${steps.map((s) => `<div class="studio-wf-step">
+            <strong>${s.ok === false ? '⚠️' : '✅'} ${esc(s.step || s.id || 'step')}</strong>
+            ${s.output || s.error ? `<pre>${esc(String(s.output || s.error).slice(0, 800))}</pre>` : ''}
+          </div>`).join('')}
+        `;
+      }
+      if (pill) pill.textContent = run.ok === false ? '⚠️ Có cảnh báo' : '✅ Hoàn tất';
+      showToast(run.ok === false ? '⚠️ Evolve xong kèm cảnh báo.' : '🧬 Đã chạy xong workflow Evolve!');
+      refreshSwarmEvolvePanel().catch(() => {});
+    } catch (err) {
+      if (pill) pill.textContent = '❌ Lỗi';
+      if (outEl) outEl.innerHTML = `<div class="studio-wf-step">❌ ${esc(err?.message || 'Lỗi chạy Evolve')}</div>`;
+      showToast(`❌ ${err?.message || 'Lỗi chạy Evolve'}`);
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -2000,6 +2183,7 @@
     });
     loadStudioProjects().catch(() => {});
     refreshToolsCatalog().catch(() => {});
+    refreshSwarmEvolvePanel().catch(() => {});
     await callMcp('initialize', {
       protocolVersion: '2024-11-05',
       clientInfo: { name: 'tunlink-studio-web', version: '1.0.0' }

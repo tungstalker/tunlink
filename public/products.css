@@ -1247,3 +1247,128 @@ code, pre {
   object-fit: contain;
   border-radius: 8px;
 }
+
+.studio-chat-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.studio-evolve-panel {
+  padding: 0;
+  overflow: hidden;
+}
+
+.studio-evolve-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 13px 16px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.studio-evolve-summary::-webkit-details-marker {
+  display: none;
+}
+
+.studio-evolve-summary-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.studio-evolve-caret {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.studio-evolve-body {
+  padding: 0 16px 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.studio-evolve-controls {
+  padding-top: 12px;
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) minmax(180px, 1.2fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.studio-evolve-lists {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.studio-evolve-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.studio-evolve-col-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.studio-evolve-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.studio-evolve-item {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: rgba(6, 9, 17, 0.72);
+  font-size: 0.76rem;
+}
+
+.studio-evolve-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+
+.studio-evolve-item-head span {
+  color: var(--muted);
+  font-size: 0.71rem;
+}
+
+.studio-evolve-item-desc {
+  color: var(--text);
+  opacity: 0.9;
+  word-break: break-word;
+}
+
+@media (max-width: 640px) {
+  .studio-chat-toolbar {
+    width: 100%;
+  }
+  .studio-chat-toolbar select {
+    width: 100%;
+    max-width: none !important;
+    min-width: 0 !important;
+  }
+  .studio-evolve-controls,
+  .studio-evolve-lists {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

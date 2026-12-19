@@ -58,7 +58,7 @@ Người dùng / Task Tự động
 
 ---
 
-## 4. Lộ Trình Triển Khai Tự Động (`E1` → `E7` đến Tối Mai `2026-12-20 22:00 +07:00`)
+## 4. Lộ Trình Triển Khai Tự Động (`E1` → `E10` đến Tối Mai `2026-12-20 22:00 +07:00`)
 
 - **E1 (`v5.25.10`)**: Xuất bản bảng đánh giá & kiến trúc tiến hóa này (`docs/TUNLINK_EVALUATION_AND_EVOLUTION_PLAN.md`) + `GET /api/studio/evolution-plan`.
 - **E2**: Hợp nhất `src/web-ai-bridge.mjs` hỗ trợ cả **Gemini Web** và **ChatGPT Web** (cache 30 phút, tuân thủ đăng nhập/CAPTCHA thủ công).
@@ -66,7 +66,11 @@ Người dùng / Task Tự động
 - **E4**: Xây dựng `src/swarm-evolve-workflows.mjs` (3 workflow tự tiến hóa dùng **VM Sandbox** & **NAS Swarm**) + MCP tool `tunlink_evolve_run_workflow`.
 - **E5**: Tối ưu trang **Sản phẩm khác (`/products`)** — thêm lựa chọn `Auto-Escalate`, `ChatGPT Web`, `Antigravity CLI`, nút mở đăng nhập Gemini/ChatGPT Web và panel **🧬 Tự tiến hóa Swarm (VM + NAS)**.
 - **E6**: Tối ưu trang **Chat AI (`/chat`)** — thanh gọn `Swarm Auto-Escalate & Evolve` (toggle Local-First Auto-Escalate, nút hỏi nhanh Gemini Web / ChatGPT Web, mở VM/NAS Evolve, chuyển nhanh sang `/products` giữ nguyên Dự án).
-- **E7**: Kiểm thử hồi quy toàn diện, smoke check HTTP 200 trên toàn bộ route, xuất báo cáo `docs/TUNLINK_EVOLUTION_SPRINT_REPORT.md` và tắt lịch chạy tự động.
+- **E7**: Kiểm thử hồi quy toàn diện, smoke check HTTP 200 trên toàn bộ route, xuất báo cáo checkpoint giai đoạn 2 `docs/TUNLINK_EVOLUTION_SPRINT_REPORT.md`.
+- **E8 — AI Compute Economy Spec & `x402` / USDC Pricing Gateway**: Tạo `docs/SWARM_CRYPTO_ECONOMY_SPEC.md` + module `src/swarm-economy-gateway.mjs` quy đổi `TLA ↔ USDC` (dựa trên `calculateFairTaskPrice` trong `src/ledger.mjs` + `ledger/pouw-escrow.mjs`), hỗ trợ header chuẩn `HTTP 402 (x402)` + báo giá USDC trên Base/Solana và điểm uy tín/anti-sybil.
+- **E9 — Non-Custodial P2P Compute & Token Marketplace**: Tạo `src/swarm-marketplace.mjs` + API `/api/marketplace/*` (Orderbook mua/bán Compute & `TLA` credit, ký quỹ Non-Custodial Escrow xác thực PoUW, phí giao thức 0.5%–1% về `TLA1_TREASURY`) + tích hợp giao diện Marketplace & Ví doanh thu AI vào `/alliance` (hoặc panel liên kết từ `/products`).
+- **E10 — On-Chain Settlement Bridge Adapter (Base Sepolia / Solana Devnet) & Merkle Batch Claim**: Tạo `src/swarm-settlement-bridge.mjs` sinh Merkle Proof từ `pouw-ledger.anchor.json`, hỗ trợ adapter kết nối ví tự quản (EVM/Solana) ở chế độ testnet/dry-run an toàn để rút batch `TLA → USDC / wTLA` và xuất smart-contract escrow spec/ABI.
+- **E11+ — Continuous Autonomous Evolution**: Sau khi hoàn thành `E1..E10`, mỗi chu kỳ 2 giờ Swarm + Antigravity tự đề xuất và triển khai thêm cải tiến an toàn cho đến hạn `2026-12-20 22:00 +07:00`.
 
 ---
 
@@ -75,3 +79,4 @@ Người dùng / Task Tự động
 - **Không bao giờ tự vượt CAPTCHA, Cloudflare Turnstile hay màn hình đăng nhập** trên Gemini Web / ChatGPT Web.
 - **Không commit `data/`, khóa bí mật, `.env`, `docs/USER_GUIDE.md` hay file untracked sẵn có**.
 - **Luôn giữ tương thích ngược** với `tests/auto-products-modellab-json-guard.test.mjs`, `tests/auto-chat-*.test.mjs` và `/api/studio/gemini-web/*`.
+- **Kinh tế Crypto & P2P Marketplace bắt buộc phi lưu ký (Non-Custodial)**: Không giữ hộ private key/tiền người dùng trên server trung tâm, không tích hợp nạp/rút fiat trực tiếp (tránh rủi ro pháp lý VASP/KYC/AML), chỉ phát sinh phần thưởng từ nhu cầu thực qua PoUW Escrow.
