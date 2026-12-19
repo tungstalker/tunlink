@@ -325,6 +325,7 @@ import { GeminiWebBridge } from './studio-gemini-bridge.mjs';
 import { UnifiedWebAiBridge } from './web-ai-bridge.mjs';
 import { SkyDiveAgentManager } from './skydive-agent.mjs';
 import { AntigravityBridgeManager } from './antigravity-bridge.mjs';
+import { SwarmEscalationManager } from './swarm-escalation.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
@@ -346,7 +347,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.13';
+let APP_VERSION = '5.25.14';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2027,6 +2028,7 @@ const geminiWebBridge = new GeminiWebBridge({ dataDir: DATA_DIR, browserAgent })
 const unifiedWebAiBridge = new UnifiedWebAiBridge({ dataDir: DATA_DIR });
 const skyDiveAgent = new SkyDiveAgentManager({ dataDir: DATA_DIR });
 const antigravityBridge = new AntigravityBridgeManager({ dataDir: DATA_DIR });
+const swarmEscalation = new SwarmEscalationManager({ dataDir: DATA_DIR });
 const cliAutoPilot = new CliAutoPilotManager({
   browserAgent,
   authAssist,
@@ -9672,6 +9674,10 @@ async function handleRequestInner(req, res) {
       '/api/antigravity/notify',
       '/api/antigravity/dispatch',
       '/api/antigravity/tasks',
+      '/api/swarm/escalate/status',
+      '/api/swarm/escalate/history',
+      '/api/swarm/escalate/policy',
+      '/api/swarm/escalate/run',
       '/api/slots',
       '/api/slots/assign',
       '/api/node/settings-snapshot',
@@ -18548,6 +18554,55 @@ async function handleRequestInner(req, res) {
           })
         });
         return sendJson(res, 202, dispatched);
+      }
+
+      // 3-Tier Local-First Swarm Escalation & Distillation (/api/swarm/escalate/*)
+      if (req.method === 'GET' && pathname === '/api/swarm/escalate/status') {
+        return sendJson(res, 200, swarmEscalation.getStatus());
+      }
+      if (req.method === 'GET' && pathname === '/api/swarm/escalate/history') {
+        const limit = Number(url.searchParams.get('limit') || 30);
+        return sendJson(res, 200, { ok: true, history: swarmEscalation.getHistory(limit) });
+      }
+      if (req.method === 'POST' && pathname === '/api/swarm/escalate/policy') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { ok: true, policy: swarmEscalation.setPolicy(body || {}) });
+      }
+      if (req.method === 'POST' && pathname === '/api/swarm/escalate/run') {
+        try {
+          const body = await readJsonBody(req);
+          const mcpCtx = await buildTunLinkMcpCtx();
+          const record = await swarmEscalation.runEscalatedTask({
+            prompt: body?.prompt || body?.message || '',
+            systemPrompt: String(body?.systemPrompt || ''),
+            projectId: String(body?.projectId || 'default'),
+            productId: String(body?.productId || 'admin'),
+            mode: String(body?.mode || ''),
+            preferredWebProvider: String(body?.preferredWebProvider || ''),
+            filesCount: Number(body?.filesCount || 0),
+            callLocalAiFn: ({ prompt, systemPrompt }) => mcpCtx.callAi({
+              product: String(body?.productId || 'admin'),
+              prompt,
+              systemPrompt,
+              nodeId: String(body?.nodeId || ''),
+              model: String(body?.model || '')
+            }),
+            askWebAiFn: ({ provider, prompt }) => unifiedWebAiBridge.ask({
+              provider,
+              prompt,
+              timeoutMs: Number(body?.timeoutMs) || 45000
+            }),
+            callAntigravityFn: (opts) => antigravityBridge.notifyAntigravity(opts),
+            memoryManager: localMemory,
+            storageManager: studioStorage,
+            projects: config.projects || [],
+            cloudHub,
+            nasHost
+          });
+          return sendJson(res, 200, { ok: record.ok, record });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi chạy Swarm Escalation.' });
+        }
       }
 
       // Hide/Block an unpaired discovered peer

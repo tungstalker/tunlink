@@ -101,7 +101,8 @@ const ALLOWED_PORTAL_SLOT_PREFIXES = [
   '/api/mcp/',
   '/api/studio/',
   '/api/help/requests/',
-  '/api/v1/ledger/'
+  '/api/v1/ledger/',
+  '/api/swarm/escalate/'
 ];
 
 export function isAllowedGatewayApiPath(apiPath) {
