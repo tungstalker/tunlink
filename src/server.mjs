@@ -343,7 +343,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.9';
+let APP_VERSION = '5.25.10';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -15766,6 +15766,18 @@ async function handleRequestInner(req, res) {
           ok: true,
           title: 'Hướng dẫn cấu hình TunLink Sản phẩm khác',
           path: 'docs/STUDIO_PRODUCTS_SETUP_GUIDE.md',
+          markdown
+        });
+      }
+      if (req.method === 'GET' && pathname === '/api/studio/evolution-plan') {
+        const planPath = path.join(ROOT_DIR, 'docs', 'TUNLINK_EVALUATION_AND_EVOLUTION_PLAN.md');
+        const markdown = fs.existsSync(planPath)
+          ? fs.readFileSync(planPath, 'utf8')
+          : '# Kế hoạch đánh giá & tiến hóa TunLink\n\nĐang cập nhật.';
+        return sendJson(res, 200, {
+          ok: true,
+          title: 'Đánh giá TunLink & Kế hoạch Tự tiến hóa Swarm',
+          path: 'docs/TUNLINK_EVALUATION_AND_EVOLUTION_PLAN.md',
           markdown
         });
       }
