@@ -4559,3 +4559,45 @@ html[data-theme="light"] .msg-retry-btn {
   font-weight: 600;
 }
 
+.chat-evolve-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  font-size: 0.78rem;
+}
+.chat-evolve-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.chat-evolve-status {
+  color: var(--muted);
+  font-size: 0.73rem;
+  margin-left: auto;
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 768px) {
+  .composer-extras-wrap .chat-evolve-strip {
+    margin-bottom: 0;
+  }
+  .chat-evolve-status {
+    margin-left: 0;
+    width: 100%;
+    max-width: 100%;
+    white-space: normal;
+  }
+}
+

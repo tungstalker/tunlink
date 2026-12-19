@@ -7747,7 +7747,152 @@ initLocalAutoConfigControls();
 initSkillsRulesControls();
 initVoiceControls();
 initMobileChatUx();
+initChatSwarmEvolveStrip();
 init();
+
+function initChatSwarmEvolveStrip() {
+  const chkAuto = document.getElementById('chk-chat-auto-escalate');
+  const btnGemini = document.getElementById('btn-chat-ask-gemini-web');
+  const btnChatGpt = document.getElementById('btn-chat-ask-chatgpt-web');
+  const btnEvolve = document.getElementById('btn-chat-run-evolve');
+  const lnkProducts = document.getElementById('lnk-chat-open-products');
+  const statusEl = document.getElementById('chat-evolve-strip-status');
+  const projSel = document.getElementById('sel-project');
+  if (!chkAuto && !btnGemini && !btnChatGpt && !btnEvolve && !lnkProducts) return;
+
+  const LS_KEY = 'tunlink_chat_auto_escalate_v1';
+  const setStatus = (msg) => {
+    if (statusEl) statusEl.textContent = String(msg || '').slice(0, 140);
+  };
+
+  const getSelectedProjectId = () => {
+    try {
+      if (projSel && projSel.value) {
+        const parsed = JSON.parse(projSel.value);
+        if (parsed?.projectId) return String(parsed.projectId);
+      }
+    } catch {}
+    try {
+      if (typeof activeProj !== 'undefined' && activeProj?.projectId) {
+        return String(activeProj.projectId);
+      }
+    } catch {}
+    return '';
+  };
+
+  const syncProductsLink = () => {
+    if (!lnkProducts) return;
+    const pid = getSelectedProjectId();
+    lnkProducts.setAttribute('href', pid ? `/products?projectId=${encodeURIComponent(pid)}` : '/products');
+  };
+
+  if (projSel) projSel.addEventListener('change', syncProductsLink);
+  if (lnkProducts) lnkProducts.addEventListener('click', syncProductsLink);
+  syncProductsLink();
+
+  if (chkAuto) {
+    try {
+      chkAuto.checked = localStorage.getItem(LS_KEY) === '1';
+    } catch {}
+    (async () => {
+      try {
+        const res = await fetch('/api/swarm/escalate/status', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await safeReadJson(res);
+        if (data && typeof data === 'object' && data.policy) {
+          const isAuto = data.policy.mode === 'auto';
+          chkAuto.checked = isAuto;
+          try { localStorage.setItem(LS_KEY, isAuto ? '1' : '0'); } catch {}
+        }
+      } catch {}
+    })();
+
+    chkAuto.addEventListener('change', async () => {
+      const mode = chkAuto.checked ? 'auto' : 'local';
+      try { localStorage.setItem(LS_KEY, chkAuto.checked ? '1' : '0'); } catch {}
+      setStatus(chkAuto.checked ? 'Đang bật Auto-Escalate...' : 'Đang chuyển Local-only...');
+      try {
+        const res = await fetch('/api/swarm/escalate/policy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode })
+        });
+        const data = await safeReadJson(res);
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+        setStatus(chkAuto.checked ? '⚡ Auto-Escalate: BẬT (Local → Web AI → Antigravity)' : 'Local-only: Đã tắt tự leo thang');
+      } catch (err) {
+        setStatus(`⚠️ Lưu chế độ thất bại: ${err?.message || ''}`);
+      }
+    });
+  }
+
+  const askWebAiQuick = async (provider, label) => {
+    const inp = document.getElementById('chat-input');
+    const prompt = inp?.value?.trim() || '';
+    if (!prompt) {
+      setStatus(`Nhập nội dung vào ô chat trước khi hỏi ${label}.`);
+      inp?.focus();
+      return;
+    }
+    setStatus(`⏳ Đang hỏi ${label}...`);
+    const btn = provider === 'chatgpt-web' ? btnChatGpt : btnGemini;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/studio/web-ai/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider, prompt, timeoutMs: 45000 })
+      });
+      const data = await safeReadJson(res);
+      if (!data) throw new Error(`HTTP ${res.status}`);
+      if (data.status === 'LOGIN_REQUIRED' || data.status === 'CHALLENGE_DETECTED') {
+        setStatus(`⚠️ ${label} cần đăng nhập / xác minh thủ công trong tab trình duyệt.`);
+        return;
+      }
+      if (!data.ok || !data.reply) {
+        setStatus(`⚠️ ${label}: ${data.error || 'Chưa có phản hồi'}`);
+        return;
+      }
+      const snippet = String(data.reply).replace(/\s+/g, ' ').slice(0, 100);
+      setStatus(`✅ ${label}: ${snippet}${data.reply.length > 100 ? '…' : ''}`);
+      if (typeof showToast === 'function') {
+        showToast(`✅ ${label} đã trả lời — đã đưa vào ô soạn thảo/clipboard.`);
+      }
+      try { await navigator.clipboard?.writeText(String(data.reply)); } catch {}
+    } catch (err) {
+      setStatus(`❌ ${label}: ${err?.message || 'Lỗi kết nối'}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  btnGemini?.addEventListener('click', () => askWebAiQuick('gemini-web', 'Gemini Web'));
+  btnChatGpt?.addEventListener('click', () => askWebAiQuick('chatgpt-web', 'ChatGPT Web'));
+
+  btnEvolve?.addEventListener('click', async () => {
+    const inp = document.getElementById('chat-input');
+    const goal = inp?.value?.trim() || 'Kiểm tra sức khỏe TunLink và đồng bộ tri thức mới lên NAS Swarm';
+    setStatus('⏳ Đang chạy VM/NAS Evolve...');
+    btnEvolve.disabled = true;
+    try {
+      const res = await fetch('/api/evolve/workflows/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workflowId: 'local-first-escalate-evolve', goal })
+      });
+      const data = await safeReadJson(res);
+      if (!data) throw new Error(`HTTP ${res.status}`);
+      const run = data.run || data;
+      setStatus(run.ok === false
+        ? `⚠️ Evolve có cảnh báo: ${String(run.summary || run.error || '').slice(0, 90)}`
+        : `🧬 Evolve hoàn tất: ${String(run.workflowId || 'local-first-escalate-evolve')}`);
+    } catch (err) {
+      setStatus(`❌ Evolve lỗi: ${err?.message || 'Không kết nối được'}`);
+    } finally {
+      btnEvolve.disabled = false;
+    }
+  });
+}
 
 // =====================================================================
 // Local AI Skills & Rules Studio (Advanced Chat)

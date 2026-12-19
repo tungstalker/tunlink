@@ -17,7 +17,7 @@
   let guideMarkdownCache = '';
   let currentViewId = 'launcher';
   let projectsList = [];
-  let activeProjectId = localStorage.getItem('tunlink_studio_project_v1') || 'default';
+  let activeProjectId = new URLSearchParams(window.location.search).get('projectId') || localStorage.getItem('tunlink_studio_project_v1') || 'default';
   let availableTargets = [];
   let currentRouting = null;
   let studioFiles = [];

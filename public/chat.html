@@ -553,6 +553,19 @@
             </select>
             <a href="/?tab=tab-cloud#nas-dropzone" class="btn btn-xs btn-ghost" title="Tải file dung lượng lớn qua Internet lên NAS">📤 Gửi file lớn lên NAS</a>
           </div>
+
+          <!-- Swarm Auto-Escalate & Evolve Strip -->
+          <div id="chat-evolve-strip" class="chat-evolve-strip">
+            <label class="chat-evolve-toggle" title="Tự động thử Local AI trước, nếu khó hoặc lỗi thì leo thang sang Gemini Web / ChatGPT Web / Antigravity rồi chưng cất bài học.">
+              <input type="checkbox" id="chk-chat-auto-escalate" />
+              <span>⚡ Auto-Escalate</span>
+            </label>
+            <button type="button" id="btn-chat-ask-gemini-web" class="btn btn-xs btn-ghost" title="Hỏi nhanh Gemini Web bằng nội dung trong ô chat">🌐 Gemini Web</button>
+            <button type="button" id="btn-chat-ask-chatgpt-web" class="btn btn-xs btn-ghost" title="Hỏi nhanh ChatGPT Web bằng nội dung trong ô chat">💬 ChatGPT Web</button>
+            <button type="button" id="btn-chat-run-evolve" class="btn btn-xs btn-ghost" title="Chạy nhanh vòng lặp tự tiến hóa Swarm (VM + NAS)">🧬 VM/NAS Evolve</button>
+            <a id="lnk-chat-open-products" href="/products" class="btn btn-xs btn-ghost" title="Mở Sản phẩm khác và giữ nguyên Dự án đang chọn">🚀 Mở Sản phẩm khác</a>
+            <span id="chat-evolve-strip-status" class="chat-evolve-status"></span>
+          </div>
         </div>
 
         <!-- Live Downloads & Model Pull Progress Bar -->
