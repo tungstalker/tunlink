@@ -2395,7 +2395,13 @@
     escrowsBody: document.getElementById('mkt-escrows-body'),
     form: document.getElementById('mkt-create-form'),
     btnQuote: document.getElementById('btn-mkt-x402-quote'),
-    btnRefresh: document.getElementById('btn-mkt-refresh')
+    btnRefresh: document.getElementById('btn-mkt-refresh'),
+    stlViewer: document.getElementById('mkt-settlement-viewer'),
+    stlCount: document.getElementById('stl-batches-count'),
+    stlWallet: document.getElementById('stl-wallet-input'),
+    stlRefresh: document.getElementById('btn-stl-refresh'),
+    stlBody: document.getElementById('stl-batches-body'),
+    stlProofOut: document.getElementById('stl-proof-output')
   };
 
   function escHtml(s) {
@@ -2475,7 +2481,42 @@
     }
   }
 
-  els.btnRefresh?.addEventListener('click', () => refreshMarketplace());
+  async function refreshSettlementBatches() {
+    if (!els.stlBody) return;
+    try {
+      const res = await fetch('/api/settlement/batches?limit=12', { cache: 'no-store' });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      if (!data || !data.ok) return;
+      const batches = Array.isArray(data.batches) ? data.batches : [];
+      if (els.stlCount) els.stlCount.textContent = `${batches.length} batches`;
+      els.stlBody.innerHTML = batches.length === 0
+        ? '<div class="mkt-empty">Chưa có settlement batch nào.</div>'
+        : batches.map((b) => `
+          <div class="mkt-row">
+            <div class="mkt-row-main">
+              <strong>${escHtml(b.id)} • ${escHtml(b.rail)}</strong>
+              <span>Root: ${escHtml(String(b.merkleRoot || '').slice(0, 16))}… • Anchor #${escHtml(b.anchor?.height || 0)} • ${escHtml(b.claimedCount)}/${escHtml(b.claimsCount)} claimed • ${escHtml(b.totalUsdc)} USDC</span>
+            </div>
+            <div class="mkt-row-actions">
+              <span class="mkt-pill">${escHtml(b.status)}</span>
+              <button type="button" class="btn btn-xs btn-ghost" data-stl-proof="${escHtml(b.id)}">Xem Proof</button>
+              <button type="button" class="btn btn-xs btn-primary" data-stl-claim="${escHtml(b.id)}">Xác minh (Dry-Run)</button>
+            </div>
+          </div>`).join('');
+    } catch {
+      setMsg('⚠️ Chưa tải được danh sách settlement batch.');
+    }
+  }
+
+  els.stlRefresh?.addEventListener('click', () => refreshSettlementBatches());
+  els.stlViewer?.addEventListener('toggle', (ev) => {
+    if (ev.target?.open) refreshSettlementBatches();
+  });
+
+  els.btnRefresh?.addEventListener('click', () => {
+    refreshMarketplace();
+    if (els.stlViewer?.open) refreshSettlementBatches();
+  });
 
   els.btnQuote?.addEventListener('click', async () => {
     const rail = document.getElementById('mkt-rail')?.value || 'base-sepolia';
@@ -2536,8 +2577,42 @@
     const matchBtn = ev.target.closest?.('[data-mkt-match]');
     const settleBtn = ev.target.closest?.('[data-mkt-settle]');
     const refundBtn = ev.target.closest?.('[data-mkt-refund]');
+    const proofBtn = ev.target.closest?.('[data-stl-proof]');
+    const claimBtn = ev.target.closest?.('[data-stl-claim]');
     try {
-      if (matchBtn) {
+      if (proofBtn) {
+        const batchId = proofBtn.getAttribute('data-stl-proof');
+        const wallet = els.stlWallet?.value?.trim() || window.prompt('Nhập địa chỉ ví cần xem Merkle Proof:', '') || '';
+        if (!wallet) return;
+        if (els.stlWallet) els.stlWallet.value = wallet.trim();
+        const res = await fetch(`/api/settlement/proof?batchId=${encodeURIComponent(batchId)}&wallet=${encodeURIComponent(wallet.trim())}`, { cache: 'no-store' });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+        if (els.stlProofOut) {
+          els.stlProofOut.classList.remove('hidden');
+          els.stlProofOut.textContent = JSON.stringify(data, null, 2);
+        }
+        setMsg(`🌳 Đã tải Merkle Proof cho ví ${wallet.trim()} (batch ${batchId}).`);
+      } else if (claimBtn) {
+        const batchId = claimBtn.getAttribute('data-stl-claim');
+        const wallet = els.stlWallet?.value?.trim() || window.prompt('Nhập địa chỉ ví cần xác minh Claim (Dry-Run):', '') || '';
+        if (!wallet) return;
+        if (els.stlWallet) els.stlWallet.value = wallet.trim();
+        const res = await fetch('/api/settlement/claim/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ batchId, walletAddress: wallet.trim() })
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+        if (els.stlProofOut) {
+          els.stlProofOut.classList.remove('hidden');
+          els.stlProofOut.textContent = JSON.stringify(data, null, 2);
+        }
+        setMsg(`✅ Đã xác minh claim (dry-run) cho ${wallet.trim()}!`);
+        refreshSettlementBatches();
+        refreshMarketplace();
+      } else if (matchBtn) {
         const listingId = matchBtn.getAttribute('data-mkt-match');
         const buyerWallet = window.prompt('Nhập địa chỉ ví người mua (tự quản, khác ví bán):', '');
         if (!buyerWallet) return;
