@@ -2389,10 +2389,12 @@
     openCount: document.getElementById('mkt-open-count'),
     settledCount: document.getElementById('mkt-settled-count'),
     volUsdc: document.getElementById('mkt-volume-usdc'),
+    healthPill: document.getElementById('mkt-health-pill'),
     statusMsg: document.getElementById('mkt-status-msg'),
     listingsBody: document.getElementById('mkt-listings-body'),
     escrowsBody: document.getElementById('mkt-escrows-body'),
     form: document.getElementById('mkt-create-form'),
+    btnQuote: document.getElementById('btn-mkt-x402-quote'),
     btnRefresh: document.getElementById('btn-mkt-refresh')
   };
 
@@ -2410,7 +2412,22 @@
 
   async function refreshMarketplace() {
     try {
-      const res = await fetch('/api/marketplace/status', { cache: 'no-store' });
+      const [res, healthRes] = await Promise.all([
+        fetch('/api/marketplace/status', { cache: 'no-store' }),
+        fetch('/api/economy/health', { cache: 'no-store' }).catch(() => null)
+      ]);
+      if (els.healthPill && healthRes) {
+        const h = await healthRes.json().catch(() => null);
+        if (h && typeof h === 'object') {
+          const isHealthy = Boolean(h.ok && h.status === 'healthy');
+          const anchorH = Number(h.checks?.settlementBridge?.anchorHeight || 0);
+          els.healthPill.classList.toggle('is-healthy', isHealthy);
+          els.healthPill.classList.toggle('is-degraded', !isHealthy);
+          els.healthPill.textContent = isHealthy
+            ? `🟢 Healthy${anchorH > 0 ? ` • Anchor #${anchorH}` : ''}`
+            : '🟡 Degraded';
+        }
+      }
       const data = res.ok ? await res.json().catch(() => null) : null;
       if (!data || !data.ok) return;
       if (els.openCount) els.openCount.textContent = String(data.openListings ?? 0);
@@ -2459,6 +2476,35 @@
   }
 
   els.btnRefresh?.addEventListener('click', () => refreshMarketplace());
+
+  els.btnQuote?.addEventListener('click', async () => {
+    const rail = document.getElementById('mkt-rail')?.value || 'base-sepolia';
+    const tlaEl = document.getElementById('mkt-amount-tla');
+    const usdcEl = document.getElementById('mkt-price-usdc');
+    els.btnQuote.disabled = true;
+    try {
+      const res = await fetch('/api/economy/quote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rail,
+          deliverableType: 'code',
+          hardwareTier: 'consumer_gpu',
+          complexityScore: 60
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data?.quote) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (tlaEl) tlaEl.value = String(data.quote.tlaAmount);
+      if (usdcEl) usdcEl.value = String(data.quote.usdcAmount);
+      const nonce = data.challenge?.nonce ? ` • nonce ${data.challenge.nonce}` : '';
+      setMsg(`⚡ Báo giá x402: ${data.quote.tlaAmount} TLA ≈ ${data.quote.usdcAmount} USDC (phí 1% → TLA1_TREASURY)${nonce}.`);
+    } catch (err) {
+      setMsg(`❌ ${err?.message || 'Không lấy được báo giá x402'}`);
+    } finally {
+      els.btnQuote.disabled = false;
+    }
+  });
 
   els.form?.addEventListener('submit', async (ev) => {
     ev.preventDefault();

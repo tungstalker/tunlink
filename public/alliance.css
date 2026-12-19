@@ -1073,6 +1073,16 @@
   background: var(--panel-2);
   color: var(--text);
 }
+.mkt-health-pill.is-healthy {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+.mkt-health-pill.is-degraded {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+}
 .mkt-form-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

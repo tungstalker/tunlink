@@ -108,6 +108,11 @@ test('server.mjs and /alliance UI wire /api/marketplace/* endpoints and panel', 
 
   assert.match(indexHtml, /id="alliance-marketplace-panel"/);
   assert.match(indexHtml, /id="mkt-create-form"/);
+  assert.match(indexHtml, /id="mkt-health-pill"/);
+  assert.match(indexHtml, /id="btn-mkt-x402-quote"/);
   assert.match(allianceJs, /initAllianceMarketplacePanel/);
+  assert.match(allianceJs, /\/api\/economy\/health/);
+  assert.match(allianceJs, /\/api\/economy\/quote/);
   assert.match(allianceCss, /\.mkt-panel/);
+  assert.match(allianceCss, /\.mkt-health-pill\.is-healthy/);
 });
