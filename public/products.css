@@ -1228,3 +1228,22 @@ code, pre {
     max-height: 92vh;
   }
 }
+
+.skydive-frame-box {
+  min-height: 190px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: #04060c;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 8px;
+}
+
+.skydive-frame-box img {
+  width: 100%;
+  max-height: 280px;
+  object-fit: contain;
+  border-radius: 8px;
+}

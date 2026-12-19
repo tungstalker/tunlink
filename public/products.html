@@ -360,6 +360,44 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
             </div>
           </div>
         </div>
+
+        <div class="studio-panel" id="skydive-panel">
+          <div class="studio-card-head">
+            <div>
+              <strong>🪂 SkyDive — Local AI Điều Khiển Máy Tính Real-Time</strong>
+              <span id="skydive-status-pill" class="studio-tag">Sẵn sàng</span>
+            </div>
+            <button type="button" id="btn-skydive-refresh" class="studio-btn studio-btn-ghost">🔄 Làm mới</button>
+          </div>
+          <div class="studio-split-grid">
+            <div class="studio-form-stack">
+              <textarea id="skydive-goal-input" rows="2" class="studio-input" placeholder="Nhập mục tiêu cho Local AI (vd: Mở trình duyệt kiểm tra trạng thái trang TunLink hoặc mở cửa sổ Terminal)..."></textarea>
+              <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+                <label class="studio-check-pill"><input id="skydive-dryrun-chk" type="checkbox" checked /> 🛡️ Dry-Run (mô phỏng an toàn)</label>
+                <label class="studio-check-pill"><input id="skydive-approval-chk" type="checkbox" /> ✋ Hỏi duyệt từng bước</label>
+                <label class="studio-inline-field"><span>Bước tối đa</span><input id="skydive-max-steps" type="number" min="1" max="25" value="8" class="studio-input" style="width:72px;" /></label>
+              </div>
+              <div class="studio-btn-row">
+                <button type="button" id="btn-skydive-start" class="studio-btn studio-btn-primary">▶️ Bắt đầu SkyDive</button>
+                <button type="button" id="btn-skydive-approve" class="studio-btn studio-btn-success">✅ Duyệt bước</button>
+                <button type="button" id="btn-skydive-reject" class="studio-btn studio-btn-outline">⏭️ Bỏ qua</button>
+                <button type="button" id="btn-skydive-stop" class="studio-btn studio-btn-danger">🛑 Dừng khẩn cấp</button>
+              </div>
+              <div class="studio-inline-input">
+                <input id="skydive-interrupt-input" type="text" class="studio-input" placeholder="Gửi chỉ dẫn đổi hướng giữa chừng cho SkyDive..." />
+                <button type="button" id="btn-skydive-interrupt" class="studio-btn studio-btn-amber">💬 Đổi hướng</button>
+              </div>
+              <pre id="skydive-steps-log" class="studio-terminal">Chưa có phiên SkyDive nào. Mặc định bật Dry-Run để bạn xem trước kế hoạch thao tác của Local AI.</pre>
+            </div>
+            <div class="studio-form-stack">
+              <strong style="font-size:0.8rem;">🖥️ Frame màn hình gần nhất</strong>
+              <div class="skydive-frame-box">
+                <img id="skydive-frame-img" class="hidden" alt="SkyDive live frame" />
+                <div id="skydive-frame-empty" class="studio-muted-note">Ảnh chụp màn hình sẽ xuất hiện khi SkyDive chạy bước quan sát.</div>
+              </div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- VIEW 5: STUDIO BRIDGE & MCP HUB -->

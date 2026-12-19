@@ -93,3 +93,14 @@ Mỗi trang Studio đều hiển thị thanh **🧰 Công cụ** ngay phía trê
     - `POST /api/studio/gemini-web/open-login` — Mở cửa sổ trình duyệt để người dùng đăng nhập Google thủ công.
     - `POST /api/studio/gemini-web/ask` (`{ "prompt": "..." }`) — Gửi câu hỏi qua tab Gemini Web (có bộ nhớ đệm 30 phút để tránh hỏi lặp).
   - **Lưu ý đăng nhập & bảo mật**: Bấm nút **🌐 Gemini Web** trên Bảng Chat Studio để đăng nhập tài khoản Google của bạn 1 lần trực tiếp trên cửa sổ Chromium (hệ thống không tự vượt CAPTCHA hay màn hình xác minh bảo mật). Sau khi đăng nhập, phiên được giữ lại trong `data/browser-profiles/gemini-web`.
+
+---
+
+## 7. SkyDive Computer-Use Engine (Local AI Điều khiển Máy tính Real-Time)
+
+- **Tích hợp sẵn tại `/products/admin`** (kèm 4 MCP tools: `tunlink_skydive_start`, `tunlink_skydive_status`, `tunlink_skydive_interrupt`, `tunlink_skydive_stop`).
+- **Cơ chế an toàn mặc định**:
+  - Bật sẵn **🛡️ Dry-Run** để mô phỏng kế hoạch thao tác chuột/bàn phím/cửa sổ trước khi cho chạy thật.
+  - Tự động yêu cầu duyệt bước khi thao tác chạm cửa sổ nhạy cảm (mật khẩu, thanh toán, OTP) hoặc phím tắt nhạy cảm (`Alt+F4`, `Ctrl+Alt+Del`, `Super+L`).
+  - Tự chặn nhập lệnh phá hủy (`rm -rf /`, `mkfs`, `format`) và dừng ngay khi gặp CAPTCHA.
+- **Đổi hướng giữa chừng & Dừng khẩn cấp**: Có thể gửi chỉ dẫn mới trong lúc phiên đang chạy mà không cần khởi động lại, hoặc bấm **🛑 Dừng khẩn cấp**.

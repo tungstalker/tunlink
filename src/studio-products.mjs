@@ -266,6 +266,18 @@ export const STUDIO_TOOL_CATALOG = [
     requiresGpu: false,
     officialUrl: 'https://github.com/nexu-io/openmotion/releases',
     description: 'Studio video AI mã nguồn mở cài theo nhu cầu (Full Local Studio hoặc Agent Skill).'
+  },
+  {
+    id: 'skydive',
+    name: 'SkyDive Computer-Use Engine',
+    icon: '🪂',
+    products: ['admin', 'bridge', 'video', 'game'],
+    installKind: 'builtin',
+    manifestId: null,
+    localAppId: null,
+    requiresGpu: false,
+    officialUrl: 'https://github.com/lymvista/DeskDive',
+    description: 'Tích hợp sẵn trong TunLink: cho phép Local AI xem màn hình, điều khiển chuột/bàn phím/cửa sổ real-time (hỗ trợ Dry-Run, duyệt bước & ngắt giữa chừng).'
   }
 ];
 
@@ -305,6 +317,11 @@ export function buildStudioToolsCatalog({
       note = onlineBridges.length > 0
         ? `Đang kết nối: ${onlineBridges.map((c) => c.name).join(', ')}`
         : 'Tải script tunlink-studio-bridge.mjs về máy render để chạy.';
+    }
+    if (spec.id === 'skydive') {
+      installed = true;
+      version = 'Built-in';
+      note = 'Dùng trực tiếp tại /products/admin hoặc MCP tools tunlink_skydive_*.';
     }
     if (modEntry) {
       installed = Boolean(modEntry.localInstalled || modEntry.skillInstalled);
@@ -615,6 +632,54 @@ export const TUNLINK_MCP_TOOLS = [
         nodeId: { type: 'string', description: 'Node AI ưu tiên.' }
       },
       required: ['prompt']
+    }
+  },
+  {
+    name: 'tunlink_skydive_start',
+    description: 'Khởi chạy phiên SkyDive để Local AI quan sát màn hình và điều khiển máy tính real-time (mặc định bật Dry-Run an toàn).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string', description: 'Mục tiêu thao tác máy tính cần thực hiện.' },
+        nodeId: { type: 'string', description: 'Node Local AI lập kế hoạch.' },
+        model: { type: 'string', description: 'Model AI cụ thể.' },
+        maxSteps: { type: 'number', description: 'Số bước tối đa (mặc định 8).' },
+        dryRun: { type: 'boolean', description: 'Chỉ mô phỏng bước không gửi chuột/phím (mặc định true).' },
+        requireApproval: { type: 'boolean', description: 'Chờ người dùng duyệt trước mỗi thao tác thật.' }
+      },
+      required: ['goal']
+    }
+  },
+  {
+    name: 'tunlink_skydive_status',
+    description: 'Xem trạng thái và các bước thực thi gần nhất của SkyDive Computer-Use Engine.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'ID phiên SkyDive (tùy chọn).' }
+      }
+    }
+  },
+  {
+    name: 'tunlink_skydive_interrupt',
+    description: 'Gửi chỉ dẫn đổi hướng giữa chừng cho phiên SkyDive đang chạy.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        instruction: { type: 'string' }
+      },
+      required: ['sessionId', 'instruction']
+    }
+  },
+  {
+    name: 'tunlink_skydive_stop',
+    description: 'Dừng một phiên SkyDive hoặc dừng khẩn cấp toàn bộ phiên SkyDive.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'Bỏ trống để dừng khẩn cấp toàn bộ.' }
+      }
     }
   }
 ];
@@ -982,6 +1047,52 @@ export async function handleTunLinkMcpRpc({ body = {}, ctx = {} } = {}) {
           nodeId: String(args.nodeId || '')
         });
         return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: run?.status !== 'error', run }, run?.status === 'error') };
+      }
+
+      if (toolName === 'tunlink_skydive_start') {
+        const goal = String(args.goal || '').trim();
+        if (!goal) {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'Thiếu goal cho SkyDive.' }, true) };
+        }
+        if (typeof ctx.startSkyDive !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'SkyDive engine chưa được gắn vào MCP context.' }, true) };
+        }
+        const session = ctx.startSkyDive({
+          goal,
+          nodeId: String(args.nodeId || ''),
+          model: String(args.model || ''),
+          maxSteps: Number(args.maxSteps) || 8,
+          dryRun: args.dryRun !== false,
+          requireApproval: Boolean(args.requireApproval)
+        });
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: true, session }) };
+      }
+
+      if (toolName === 'tunlink_skydive_status') {
+        const mgr = ctx.skyDiveAgent;
+        if (!mgr) {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'SkyDive chưa sẵn sàng.' }, true) };
+        }
+        const session = args.sessionId ? mgr.getSession(args.sessionId) : null;
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: true, status: mgr.getStatus(), ...(session ? { session } : {}) }) };
+      }
+
+      if (toolName === 'tunlink_skydive_interrupt') {
+        const mgr = ctx.skyDiveAgent;
+        if (!mgr) {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'SkyDive chưa sẵn sàng.' }, true) };
+        }
+        const session = mgr.interruptSession(args.sessionId, args.instruction);
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: Boolean(session), session }, !session) };
+      }
+
+      if (toolName === 'tunlink_skydive_stop') {
+        const mgr = ctx.skyDiveAgent;
+        if (!mgr) {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'SkyDive chưa sẵn sàng.' }, true) };
+        }
+        const out = args.sessionId ? { ok: Boolean(mgr.stopSession(args.sessionId)), sessionId: args.sessionId } : mgr.emergencyStopAll();
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult(out) };
       }
 
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown MCP tool: ${toolName}` } };

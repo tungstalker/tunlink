@@ -323,6 +323,7 @@ import { StudioChatManager, buildStudioSystemPrompt } from './studio-chat.mjs';
 import { StudioWorkflowManager, planWorkflowFromPrompt } from './studio-workflows.mjs';
 import { GeminiWebBridge } from './studio-gemini-bridge.mjs';
 import { UnifiedWebAiBridge } from './web-ai-bridge.mjs';
+import { SkyDiveAgentManager } from './skydive-agent.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
@@ -344,7 +345,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.11';
+let APP_VERSION = '5.25.12';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2023,6 +2024,7 @@ async function readAccountOtpInternal({ accountId = '', email = '', senderFilter
 const browserAgent = new BrowserAgentManager({ dataDir: DATA_DIR });
 const geminiWebBridge = new GeminiWebBridge({ dataDir: DATA_DIR, browserAgent });
 const unifiedWebAiBridge = new UnifiedWebAiBridge({ dataDir: DATA_DIR });
+const skyDiveAgent = new SkyDiveAgentManager({ dataDir: DATA_DIR });
 const cliAutoPilot = new CliAutoPilotManager({
   browserAgent,
   authAssist,
@@ -4432,6 +4434,18 @@ async function buildTunLinkMcpCtx() {
         nasHost,
         storageManager: studioStorage,
         mcpCtx
+      });
+    },
+    skyDiveAgent,
+    startSkyDive: ({ goal, nodeId = '', model = '', maxSteps = 8, dryRun = true, requireApproval = false } = {}) => {
+      return skyDiveAgent.startSession({
+        goal,
+        nodeId,
+        model,
+        maxSteps,
+        dryRun,
+        requireApproval,
+        callAiFn: async (opts) => (await buildTunLinkMcpCtx()).callAi(opts)
       });
     }
   };
@@ -16184,6 +16198,68 @@ async function handleRequestInner(req, res) {
         } catch (err) {
           return sendJson(res, 500, { ok: false, error: err?.message || 'Lỗi gọi Web AI Bridge.' });
         }
+      }
+
+      // SkyDive Real-Time Computer-Use Engine (/api/studio/skydive/*)
+      if (req.method === 'GET' && pathname === '/api/studio/skydive/status') {
+        return sendJson(res, 200, skyDiveAgent.getStatus());
+      }
+      if (req.method === 'GET' && pathname === '/api/studio/skydive/sessions') {
+        const limit = Number(url.searchParams.get('limit') || 20);
+        return sendJson(res, 200, { ok: true, sessions: skyDiveAgent.listSessions(limit) });
+      }
+      if (req.method === 'GET' && pathname === '/api/studio/skydive/frame') {
+        const sessionId = url.searchParams.get('sessionId') || '';
+        const frame = skyDiveAgent.getLatestFrame(sessionId);
+        if (!frame || !frame.base64) {
+          return sendJson(res, 404, { ok: false, error: 'Chưa có frame màn hình SkyDive.' });
+        }
+        const buf = Buffer.from(frame.base64, 'base64');
+        res.writeHead(200, {
+          'Content-Type': frame.mimeType || 'image/jpeg',
+          'Content-Length': buf.length,
+          'Cache-Control': 'no-store'
+        });
+        return res.end(buf);
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/skydive/start') {
+        try {
+          const body = await readJsonBody(req);
+          const mcpCtx = await buildTunLinkMcpCtx();
+          const session = skyDiveAgent.startSession({
+            goal: body?.goal || body?.prompt || '',
+            nodeId: String(body?.nodeId || ''),
+            model: String(body?.model || ''),
+            maxSteps: Number(body?.maxSteps) || 8,
+            dryRun: body?.dryRun !== false,
+            requireApproval: Boolean(body?.requireApproval),
+            callAiFn: async (opts) => mcpCtx.callAi(opts)
+          });
+          return sendJson(res, 200, { ok: true, session });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Không thể khởi chạy SkyDive.' });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/skydive/interrupt') {
+        const body = await readJsonBody(req);
+        const session = skyDiveAgent.interruptSession(body?.sessionId || '', body?.instruction || '');
+        if (!session) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy phiên SkyDive.' });
+        return sendJson(res, 200, { ok: true, session });
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/skydive/approve') {
+        const body = await readJsonBody(req);
+        const session = skyDiveAgent.approveStep(body?.sessionId || '', body?.approved !== false);
+        if (!session) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy phiên SkyDive.' });
+        return sendJson(res, 200, { ok: true, session });
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/skydive/stop') {
+        const body = await readJsonBody(req);
+        const session = skyDiveAgent.stopSession(body?.sessionId || '');
+        if (!session) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy phiên SkyDive.' });
+        return sendJson(res, 200, { ok: true, session });
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/skydive/emergency-stop') {
+        return sendJson(res, 200, skyDiveAgent.emergencyStopAll());
       }
 
       // Download portable .rdp connection file (works for ANY OS / remote browser viewer / Hub / peer!)

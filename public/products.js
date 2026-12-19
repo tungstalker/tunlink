@@ -130,7 +130,10 @@
     }
     if (valid === 'video') refreshStudioAppsForView('video');
     if (valid === 'game') refreshStudioAppsForView('game');
-    if (valid === 'admin') renderAdminNodesGrid();
+    if (valid === 'admin') {
+      renderAdminNodesGrid();
+      refreshSkyDiveStatus().catch(() => {});
+    }
     if (valid === 'bridge') renderBridgeHub();
     if (valid === 'openmotion') refreshOpenMotionStatus();
     renderToolsBars();
@@ -1192,6 +1195,14 @@
     document.getElementById('btn-studio-chat-export-last')?.addEventListener('click', () => exportLastAssistantReply());
     document.getElementById('btn-studio-gemini-login')?.addEventListener('click', () => openGeminiWebLoginWindow());
 
+    // SKYDIVE COMPUTER-USE PANEL
+    document.getElementById('btn-skydive-refresh')?.addEventListener('click', () => refreshSkyDiveStatus());
+    document.getElementById('btn-skydive-start')?.addEventListener('click', () => startSkyDiveFromUi());
+    document.getElementById('btn-skydive-approve')?.addEventListener('click', () => actSkyDiveApproval(true));
+    document.getElementById('btn-skydive-reject')?.addEventListener('click', () => actSkyDiveApproval(false));
+    document.getElementById('btn-skydive-interrupt')?.addEventListener('click', () => sendSkyDiveInterrupt());
+    document.getElementById('btn-skydive-stop')?.addEventListener('click', () => emergencyStopSkyDive());
+
     document.getElementById('studio-project-list')?.addEventListener('click', (e) => {
       const btn = e.target.closest?.('[data-select-project]');
       if (!btn) return;
@@ -1824,6 +1835,132 @@
     } catch (err) {
       showToast(`❌ ${err?.message || 'Không mở được Gemini Web'}`);
     }
+  }
+
+  let activeSkyDiveSessionId = '';
+  let skyDivePollTimer = null;
+
+  function renderSkyDiveSession(session) {
+    const pill = document.getElementById('skydive-status-pill');
+    const logEl = document.getElementById('skydive-steps-log');
+    if (!session) return;
+    activeSkyDiveSessionId = session.id || activeSkyDiveSessionId;
+    if (pill) {
+      pill.textContent = `${session.status} • ${session.currentStep || 0}/${session.maxSteps || 0}${session.dryRun ? ' • DRY-RUN' : ''}`;
+    }
+    if (logEl) {
+      const lines = [`Phiên: ${session.id} | Mục tiêu: ${session.goal}`];
+      if (session.summary) lines.push(`Tóm tắt: ${session.summary}`);
+      if (session.error) lines.push(`Lỗi: ${session.error}`);
+      if (session.pendingAction) {
+        lines.push(`⏳ Đang chờ duyệt bước #${session.pendingAction.index}: ${session.pendingAction.spec?.action} — ${session.pendingAction.risk?.reason || ''}`);
+      }
+      for (const st of session.steps || []) {
+        lines.push(`#${st.index} [${st.status}] ${st.action?.action || '?'} -> ${st.result || ''}`);
+      }
+      logEl.textContent = lines.join('\n');
+    }
+    const imgEl = document.getElementById('skydive-frame-img');
+    const emptyEl = document.getElementById('skydive-frame-empty');
+    if (imgEl && session.id) {
+      imgEl.src = withSlotPrefix(`/api/studio/skydive/frame?sessionId=${encodeURIComponent(session.id)}&t=${Date.now()}`);
+      imgEl.onload = () => {
+        imgEl.classList.remove('hidden');
+        emptyEl?.classList.add('hidden');
+      };
+      imgEl.onerror = () => {
+        imgEl.classList.add('hidden');
+        emptyEl?.classList.remove('hidden');
+      };
+    }
+  }
+
+  function scheduleSkyDivePoll(active) {
+    if (skyDivePollTimer) {
+      clearInterval(skyDivePollTimer);
+      skyDivePollTimer = null;
+    }
+    if (active) {
+      skyDivePollTimer = setInterval(() => refreshSkyDiveStatus().catch(() => {}), 2000);
+    }
+  }
+
+  async function refreshSkyDiveStatus() {
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/skydive/status'), { cache: 'no-store' });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      if (!data || !data.ok) return;
+      const latest = (data.sessions || []).find((s) => s.id === activeSkyDiveSessionId) || (data.sessions || [])[0];
+      if (latest) renderSkyDiveSession(latest);
+      scheduleSkyDivePoll((data.activeCount || 0) > 0);
+    } catch {}
+  }
+
+  async function startSkyDiveFromUi() {
+    const goal = document.getElementById('skydive-goal-input')?.value?.trim() || '';
+    if (!goal) return showToast('⚠️ Nhập mục tiêu cho SkyDive trước.');
+    const dryRun = Boolean(document.getElementById('skydive-dryrun-chk')?.checked);
+    const requireApproval = Boolean(document.getElementById('skydive-approval-chk')?.checked);
+    const maxSteps = Number(document.getElementById('skydive-max-steps')?.value) || 8;
+    const nodeId = document.getElementById('admin-node-select')?.value || '';
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/skydive/start'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ goal, nodeId, dryRun, requireApproval, maxSteps })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      renderSkyDiveSession(data.session);
+      scheduleSkyDivePoll(true);
+      showToast(`🪂 Đã khởi chạy SkyDive (${dryRun ? 'Dry-Run' : 'Live'})!`);
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Lỗi khởi chạy SkyDive'}`);
+    }
+  }
+
+  async function actSkyDiveApproval(approved) {
+    if (!activeSkyDiveSessionId) return showToast('⚠️ Chưa có phiên SkyDive.');
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/skydive/approve'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: activeSkyDiveSessionId, approved })
+      });
+      const data = await res.json().catch(() => null);
+      if (data?.session) renderSkyDiveSession(data.session);
+      showToast(approved ? '✅ Đã duyệt bước SkyDive.' : '⏭️ Đã từ chối bước.');
+    } catch {}
+  }
+
+  async function sendSkyDiveInterrupt() {
+    const instruction = document.getElementById('skydive-interrupt-input')?.value?.trim() || '';
+    if (!activeSkyDiveSessionId || !instruction) return showToast('⚠️ Nhập chỉ dẫn đổi hướng.');
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/skydive/interrupt'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: activeSkyDiveSessionId, instruction })
+      });
+      const data = await res.json().catch(() => null);
+      if (data?.session) renderSkyDiveSession(data.session);
+      document.getElementById('skydive-interrupt-input').value = '';
+      showToast('💬 Đã gửi chỉ dẫn đổi hướng cho SkyDive!');
+    } catch {}
+  }
+
+  async function emergencyStopSkyDive() {
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/skydive/emergency-stop'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+      const data = await res.json().catch(() => null);
+      scheduleSkyDivePoll(false);
+      await refreshSkyDiveStatus();
+      showToast(`🛑 Đã dừng khẩn cấp (${data?.stopped || 0} phiên SkyDive).`);
+    } catch {}
   }
 
   async function saveStudioAutomation() {
