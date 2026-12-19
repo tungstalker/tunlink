@@ -1376,6 +1376,51 @@
           <!-- TAB 2.2: Swarm Alliance (Global Internet Swarm Federation + Tamper-Proof Blockchain Token Ledger) -->
           <div id="tab-alliance" class="tab-pane hidden">
             <div id="ally-root"></div>
+            <section id="alliance-marketplace-panel" class="mkt-panel">
+              <div class="mkt-head">
+                <div>
+                  <h3>💱 Chợ P2P Compute &amp; Token (Phi lưu ký • Testnet)</h3>
+                  <div class="mkt-sub">
+                    <span class="mkt-badge">🛡️ Non-Custodial • Không giữ tiền hộ • Testnet</span>
+                    <span class="mkt-pill">Lệnh mở: <strong id="mkt-open-count">0</strong></span>
+                    <span class="mkt-pill">Đã quyết toán: <strong id="mkt-settled-count">0</strong></span>
+                    <span class="mkt-pill">Volume: <strong id="mkt-volume-usdc">0</strong> USDC</span>
+                  </div>
+                </div>
+                <button type="button" id="btn-mkt-refresh" class="btn btn-xs btn-ghost">🔄 Làm mới</button>
+              </div>
+              <form id="mkt-create-form" class="mkt-form-grid">
+                <select id="mkt-category" aria-label="Loại giao dịch">
+                  <option value="compute">⚙️ Compute AI</option>
+                  <option value="token">🪙 Token TLA</option>
+                </select>
+                <select id="mkt-side" aria-label="Chiều giao dịch">
+                  <option value="sell">Bán (Sell)</option>
+                  <option value="buy">Mua (Buy)</option>
+                </select>
+                <select id="mkt-rail" aria-label="Mạng thanh toán">
+                  <option value="base-sepolia">Base Sepolia (USDC Testnet)</option>
+                  <option value="solana-devnet">Solana Devnet (USDC Testnet)</option>
+                  <option value="internal-pouw">TunLink PoUW Nội bộ (TLA)</option>
+                </select>
+                <input id="mkt-wallet" type="text" placeholder="Ví tự quản (TLA1_... / 0x...)" required />
+                <input id="mkt-amount-tla" type="number" min="1" step="1" placeholder="Số lượng TLA" value="100" />
+                <input id="mkt-price-usdc" type="number" min="0.0001" step="0.0001" placeholder="Giá USDC" value="0.05" />
+                <input id="mkt-title" type="text" placeholder="Mô tả ngắn (vd: RTX 3080 code task)" />
+                <button type="submit" id="btn-mkt-create" class="btn btn-xs btn-primary">+ Đăng lệnh P2P</button>
+              </form>
+              <div id="mkt-status-msg" class="mkt-status-msg"></div>
+              <div class="mkt-grid">
+                <div class="mkt-col">
+                  <div class="mkt-col-title">📋 Sổ lệnh (Loại giao dịch • Số lượng TLA • Giá USDC • Mạng thanh toán)</div>
+                  <div id="mkt-listings-body" class="mkt-list"></div>
+                </div>
+                <div class="mkt-col">
+                  <div class="mkt-col-title">🔒 Escrow đang khóa &amp; gần đây (Trạng thái Escrow)</div>
+                  <div id="mkt-escrows-body" class="mkt-list"></div>
+                </div>
+              </div>
+            </section>
           </div>
 
           <!-- TAB 2.5: Test Local AI Model (Multi-Node Benchmark, Top-3 Quota + Lock/Unlock, P2P, Search/Pull & Rotation) -->

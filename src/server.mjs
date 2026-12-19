@@ -35,6 +35,7 @@ import {
   SwarmEconomyGateway,
   computeNodeReputation
 } from './swarm-economy-gateway.mjs';
+import { SwarmMarketplaceManager } from './swarm-marketplace.mjs';
 import { MeshDiscovery } from './discovery.mjs';
 import {
   PairingManager,
@@ -352,7 +353,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.19';
+let APP_VERSION = '5.25.20';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2036,6 +2037,7 @@ const antigravityBridge = new AntigravityBridgeManager({ dataDir: DATA_DIR });
 const swarmEscalation = new SwarmEscalationManager({ dataDir: DATA_DIR });
 const swarmEvolveWorkflows = new SwarmEvolveWorkflowManager({ dataDir: DATA_DIR });
 const swarmEconomy = new SwarmEconomyGateway({ dataDir: DATA_DIR });
+const swarmMarketplace = new SwarmMarketplaceManager({ dataDir: DATA_DIR });
 const cliAutoPilot = new CliAutoPilotManager({
   browserAgent,
   authAssist,
@@ -9760,6 +9762,7 @@ async function handleRequestInner(req, res) {
       pathname.startsWith('/api/alliance/') ||
       pathname.startsWith('/api/pouw/') ||
       pathname.startsWith('/api/economy/') ||
+      pathname.startsWith('/api/marketplace/') ||
       pathname === '/api/tools/status' ||
       pathname.startsWith('/api/tools/') ||
       pathname === '/api/mcp' ||
@@ -18385,6 +18388,57 @@ async function handleRequestInner(req, res) {
           }
         }
         return sendJson(res, 404, { ok: false, error: 'Economy endpoint not found' });
+      }
+
+      // Non-Custodial P2P Compute & Token Marketplace (/api/marketplace/*)
+      if (pathname.startsWith('/api/marketplace/')) {
+        try {
+          if (req.method === 'GET' && pathname === '/api/marketplace/status') {
+            return sendJson(res, 200, swarmMarketplace.getStatus());
+          }
+          if (req.method === 'GET' && pathname === '/api/marketplace/listings') {
+            const listings = swarmMarketplace.listListings({
+              category: url.searchParams.get('category') || '',
+              side: url.searchParams.get('side') || '',
+              status: url.searchParams.get('status') || '',
+              rail: url.searchParams.get('rail') || '',
+              limit: Number(url.searchParams.get('limit') || 50)
+            });
+            return sendJson(res, 200, { ok: true, custodial: false, fiatEnabled: false, networkMode: 'testnet', listings });
+          }
+          if (req.method === 'POST' && pathname === '/api/marketplace/listings') {
+            const body = await readJsonBody(req);
+            const listing = swarmMarketplace.createListing(body || {});
+            return sendJson(res, 201, { ok: true, listing });
+          }
+          if (req.method === 'POST' && pathname === '/api/marketplace/listings/cancel') {
+            const body = await readJsonBody(req);
+            const listing = swarmMarketplace.cancelListing(body || {});
+            return sendJson(res, 200, { ok: true, listing });
+          }
+          if (req.method === 'POST' && pathname === '/api/marketplace/escrow/match') {
+            const body = await readJsonBody(req);
+            const out = swarmMarketplace.matchListing(body || {});
+            return sendJson(res, 200, { ok: true, ...out });
+          }
+          if (req.method === 'POST' && pathname === '/api/marketplace/escrow/settle') {
+            const body = await readJsonBody(req);
+            const out = swarmMarketplace.settleEscrow(body || {});
+            return sendJson(res, 200, { ok: true, ...out });
+          }
+          if (req.method === 'POST' && pathname === '/api/marketplace/escrow/refund') {
+            const body = await readJsonBody(req);
+            const out = swarmMarketplace.refundEscrow(body || {});
+            return sendJson(res, 200, { ok: true, ...out });
+          }
+          if (req.method === 'GET' && pathname === '/api/marketplace/wallet') {
+            const addr = url.searchParams.get('address') || '';
+            return sendJson(res, 200, swarmMarketplace.getWalletSummary(addr));
+          }
+          return sendJson(res, 404, { ok: false, error: 'Marketplace endpoint not found' });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi xử lý Marketplace P2P.' });
+        }
       }
 
       if (pathname.startsWith('/api/alliance/')) {

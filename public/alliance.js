@@ -2380,3 +2380,166 @@
     bootIfActive();
   }
 })();
+
+(function initAllianceMarketplacePanel() {
+  const panel = document.getElementById('alliance-marketplace-panel');
+  if (!panel) return;
+
+  const els = {
+    openCount: document.getElementById('mkt-open-count'),
+    settledCount: document.getElementById('mkt-settled-count'),
+    volUsdc: document.getElementById('mkt-volume-usdc'),
+    statusMsg: document.getElementById('mkt-status-msg'),
+    listingsBody: document.getElementById('mkt-listings-body'),
+    escrowsBody: document.getElementById('mkt-escrows-body'),
+    form: document.getElementById('mkt-create-form'),
+    btnRefresh: document.getElementById('btn-mkt-refresh')
+  };
+
+  function escHtml(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function setMsg(text) {
+    if (els.statusMsg) els.statusMsg.textContent = String(text || '');
+  }
+
+  async function refreshMarketplace() {
+    try {
+      const res = await fetch('/api/marketplace/status', { cache: 'no-store' });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      if (!data || !data.ok) return;
+      if (els.openCount) els.openCount.textContent = String(data.openListings ?? 0);
+      if (els.settledCount) els.settledCount.textContent = String(data.settledTrades ?? 0);
+      if (els.volUsdc) els.volUsdc.textContent = String(data.totalVolumeUsdc ?? 0);
+
+      if (els.listingsBody) {
+        const items = Array.isArray(data.listings) ? data.listings : [];
+        els.listingsBody.innerHTML = items.length === 0
+          ? '<div class="mkt-empty">Chưa có lệnh niêm yết nào.</div>'
+          : items.map((l) => `
+            <div class="mkt-row">
+              <div class="mkt-row-main">
+                <strong>${escHtml(l.title)}</strong>
+                <span>${escHtml(l.category.toUpperCase())} • ${escHtml(l.side.toUpperCase())} • ${escHtml(l.amountTla)} TLA • ${escHtml(l.priceUsdc)} USDC • ${escHtml(l.rail)}</span>
+              </div>
+              <div class="mkt-row-actions">
+                <span class="mkt-pill">${escHtml(l.status)}</span>
+                ${l.status === 'open' ? `<button type="button" class="btn btn-xs btn-primary" data-mkt-match="${escHtml(l.id)}">Khớp lệnh (Escrow)</button>` : ''}
+              </div>
+            </div>`).join('');
+      }
+
+      if (els.escrowsBody) {
+        const escrows = Array.isArray(data.escrows) ? data.escrows : [];
+        els.escrowsBody.innerHTML = escrows.length === 0
+          ? '<div class="mkt-empty">Chưa có giao dịch Escrow nào.</div>'
+          : escrows.map((e) => `
+            <div class="mkt-row">
+              <div class="mkt-row-main">
+                <strong>${escHtml(e.id)}</strong>
+                <span>${escHtml(e.amountTla)} TLA • ${escHtml(e.priceUsdc)} USDC (phí ${escHtml(e.feeUsdc)} USDC) • ${escHtml(e.rail)}</span>
+              </div>
+              <div class="mkt-row-actions">
+                <span class="mkt-pill">${escHtml(e.status)}</span>
+                ${e.status === 'locked' ? `
+                  <button type="button" class="btn btn-xs btn-primary" data-mkt-settle="${escHtml(e.id)}">Xác thực PoUW &amp; Giải ngân</button>
+                  <button type="button" class="btn btn-xs btn-ghost" data-mkt-refund="${escHtml(e.id)}">Hoàn tiền</button>
+                ` : ''}
+              </div>
+            </div>`).join('');
+      }
+    } catch {
+      setMsg('⚠️ Chưa tải được dữ liệu Marketplace P2P.');
+    }
+  }
+
+  els.btnRefresh?.addEventListener('click', () => refreshMarketplace());
+
+  els.form?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const payload = {
+      category: document.getElementById('mkt-category')?.value || 'compute',
+      side: document.getElementById('mkt-side')?.value || 'sell',
+      rail: document.getElementById('mkt-rail')?.value || 'base-sepolia',
+      sellerWallet: document.getElementById('mkt-wallet')?.value?.trim() || '',
+      amountTla: Number(document.getElementById('mkt-amount-tla')?.value || 0),
+      priceUsdc: Number(document.getElementById('mkt-price-usdc')?.value || 0),
+      title: document.getElementById('mkt-title')?.value?.trim() || ''
+    };
+    try {
+      const res = await fetch('/api/marketplace/listings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      setMsg(`✅ Đã đăng lệnh ${data.listing.id} (${data.listing.priceUsdc} USDC • Non-Custodial).`);
+      refreshMarketplace();
+    } catch (err) {
+      setMsg(`❌ ${err?.message || 'Lỗi đăng lệnh'}`);
+    }
+  });
+
+  panel.addEventListener('click', async (ev) => {
+    const matchBtn = ev.target.closest?.('[data-mkt-match]');
+    const settleBtn = ev.target.closest?.('[data-mkt-settle]');
+    const refundBtn = ev.target.closest?.('[data-mkt-refund]');
+    try {
+      if (matchBtn) {
+        const listingId = matchBtn.getAttribute('data-mkt-match');
+        const buyerWallet = window.prompt('Nhập địa chỉ ví người mua (tự quản, khác ví bán):', '');
+        if (!buyerWallet) return;
+        const res = await fetch('/api/marketplace/escrow/match', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ listingId, buyerWallet: buyerWallet.trim() })
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+        setMsg(`🔒 Đã khóa Escrow ${data.escrow.id} (testnet dry-run).`);
+        refreshMarketplace();
+      } else if (settleBtn) {
+        const escrowId = settleBtn.getAttribute('data-mkt-settle');
+        const pouwOutputHash = window.prompt('Nhập hash bằng chứng PoUW (SHA-256 >= 8 ký tự):', '');
+        if (!pouwOutputHash) return;
+        const res = await fetch('/api/marketplace/escrow/settle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ escrowId, pouwOutputHash: pouwOutputHash.trim() })
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+        setMsg(`✅ Đã giải ngân Escrow ${data.escrow.id} (phí 1% → TLA1_TREASURY).`);
+        refreshMarketplace();
+      } else if (refundBtn) {
+        const escrowId = refundBtn.getAttribute('data-mkt-refund');
+        const res = await fetch('/api/marketplace/escrow/refund', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ escrowId, reason: 'Hoàn tiền thủ công trên /alliance' })
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+        setMsg(`↩ Đã hoàn tiền Escrow ${data.escrow.id} và mở lại lệnh.`);
+        refreshMarketplace();
+      }
+    } catch (err) {
+      setMsg(`❌ ${err?.message || 'Lỗi thao tác Escrow'}`);
+    }
+  });
+
+  const origShown = window.onAllianceTabShown;
+  window.onAllianceTabShown = function () {
+    if (typeof origShown === 'function') origShown();
+    refreshMarketplace();
+  };
+  if (document.getElementById('tab-alliance') && !document.getElementById('tab-alliance').classList.contains('hidden')) {
+    refreshMarketplace();
+  }
+})();
