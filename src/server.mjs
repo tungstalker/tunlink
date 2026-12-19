@@ -36,6 +36,10 @@ import {
   computeNodeReputation
 } from './swarm-economy-gateway.mjs';
 import { SwarmMarketplaceManager } from './swarm-marketplace.mjs';
+import {
+  SwarmSettlementBridge,
+  SETTLEMENT_CONTRACT_SPEC
+} from './swarm-settlement-bridge.mjs';
 import { MeshDiscovery } from './discovery.mjs';
 import {
   PairingManager,
@@ -353,7 +357,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.20';
+let APP_VERSION = '5.25.21';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2038,6 +2042,7 @@ const swarmEscalation = new SwarmEscalationManager({ dataDir: DATA_DIR });
 const swarmEvolveWorkflows = new SwarmEvolveWorkflowManager({ dataDir: DATA_DIR });
 const swarmEconomy = new SwarmEconomyGateway({ dataDir: DATA_DIR });
 const swarmMarketplace = new SwarmMarketplaceManager({ dataDir: DATA_DIR });
+const swarmSettlementBridge = new SwarmSettlementBridge({ dataDir: DATA_DIR });
 const cliAutoPilot = new CliAutoPilotManager({
   browserAgent,
   authAssist,
@@ -9763,6 +9768,7 @@ async function handleRequestInner(req, res) {
       pathname.startsWith('/api/pouw/') ||
       pathname.startsWith('/api/economy/') ||
       pathname.startsWith('/api/marketplace/') ||
+      pathname.startsWith('/api/settlement/') ||
       pathname === '/api/tools/status' ||
       pathname.startsWith('/api/tools/') ||
       pathname === '/api/mcp' ||
@@ -18438,6 +18444,50 @@ async function handleRequestInner(req, res) {
           return sendJson(res, 404, { ok: false, error: 'Marketplace endpoint not found' });
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi xử lý Marketplace P2P.' });
+        }
+      }
+
+      // On-Chain Settlement Bridge Adapter & Merkle Batch Claim (/api/settlement/*)
+      if (pathname.startsWith('/api/settlement/')) {
+        try {
+          if (req.method === 'GET' && pathname === '/api/settlement/status') {
+            return sendJson(res, 200, swarmSettlementBridge.getStatus());
+          }
+          if (req.method === 'GET' && pathname === '/api/settlement/contract-spec') {
+            return sendJson(res, 200, { ok: true, contractSpec: SETTLEMENT_CONTRACT_SPEC });
+          }
+          if (req.method === 'GET' && pathname === '/api/settlement/batches') {
+            const limit = Number(url.searchParams.get('limit') || 20);
+            return sendJson(res, 200, {
+              ok: true,
+              custodial: false,
+              dryRunOnly: true,
+              networkMode: 'testnet',
+              batches: swarmSettlementBridge.listBatches(limit)
+            });
+          }
+          if (req.method === 'POST' && pathname === '/api/settlement/batches') {
+            const body = await readJsonBody(req);
+            const batch = swarmSettlementBridge.createBatch(body || {});
+            return sendJson(res, 201, { ok: true, batch });
+          }
+          if (req.method === 'GET' && pathname === '/api/settlement/proof') {
+            const out = swarmSettlementBridge.getClaimProof({
+              batchId: url.searchParams.get('batchId') || '',
+              walletAddress: url.searchParams.get('wallet') || ''
+            });
+            return out
+              ? sendJson(res, 200, out)
+              : sendJson(res, 404, { ok: false, error: 'Không tìm thấy Merkle proof cho batch/ví này.' });
+          }
+          if (req.method === 'POST' && pathname === '/api/settlement/claim/verify') {
+            const body = await readJsonBody(req);
+            const out = swarmSettlementBridge.verifyAndRecordClaim(body || {});
+            return sendJson(res, out.ok ? 200 : 400, out);
+          }
+          return sendJson(res, 404, { ok: false, error: 'Settlement endpoint not found' });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi xử lý Settlement Bridge.' });
         }
       }
 

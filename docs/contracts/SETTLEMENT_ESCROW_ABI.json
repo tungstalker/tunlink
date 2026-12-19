@@ -1,0 +1,59 @@
+{
+  "contractName": "TunLinkMerkleClaim",
+  "status": "spec_only_not_deployed",
+  "custodial": false,
+  "networkMode": "testnet",
+  "targetNetworks": [
+    "base-sepolia",
+    "solana-devnet"
+  ],
+  "notes": "Reference ABI specification for future independently audited deployment. TunLink backend never stores private keys and executes dry-run verification only.",
+  "abi": [
+    {
+      "type": "function",
+      "name": "batchRoots",
+      "stateMutability": "view",
+      "inputs": [{ "name": "batchId", "type": "bytes32" }],
+      "outputs": [{ "name": "merkleRoot", "type": "bytes32" }]
+    },
+    {
+      "type": "function",
+      "name": "isClaimed",
+      "stateMutability": "view",
+      "inputs": [
+        { "name": "batchId", "type": "bytes32" },
+        { "name": "account", "type": "address" }
+      ],
+      "outputs": [{ "name": "claimed", "type": "bool" }]
+    },
+    {
+      "type": "function",
+      "name": "claim",
+      "stateMutability": "nonpayable",
+      "inputs": [
+        { "name": "batchId", "type": "bytes32" },
+        { "name": "amountUsdcMicro", "type": "uint256" },
+        { "name": "proof", "type": "bytes32[]" }
+      ],
+      "outputs": []
+    },
+    {
+      "type": "event",
+      "name": "BatchRootCommitted",
+      "inputs": [
+        { "name": "batchId", "type": "bytes32", "indexed": true },
+        { "name": "merkleRoot", "type": "bytes32", "indexed": false },
+        { "name": "ledgerHeight", "type": "uint256", "indexed": false }
+      ]
+    },
+    {
+      "type": "event",
+      "name": "ClaimSettled",
+      "inputs": [
+        { "name": "batchId", "type": "bytes32", "indexed": true },
+        { "name": "account", "type": "address", "indexed": true },
+        { "name": "amountUsdcMicro", "type": "uint256", "indexed": false }
+      ]
+    }
+  ]
+}
