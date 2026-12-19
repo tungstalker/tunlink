@@ -324,6 +324,7 @@ import { StudioWorkflowManager, planWorkflowFromPrompt } from './studio-workflow
 import { GeminiWebBridge } from './studio-gemini-bridge.mjs';
 import { UnifiedWebAiBridge } from './web-ai-bridge.mjs';
 import { SkyDiveAgentManager } from './skydive-agent.mjs';
+import { AntigravityBridgeManager } from './antigravity-bridge.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
@@ -345,7 +346,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.12';
+let APP_VERSION = '5.25.13';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2025,6 +2026,7 @@ const browserAgent = new BrowserAgentManager({ dataDir: DATA_DIR });
 const geminiWebBridge = new GeminiWebBridge({ dataDir: DATA_DIR, browserAgent });
 const unifiedWebAiBridge = new UnifiedWebAiBridge({ dataDir: DATA_DIR });
 const skyDiveAgent = new SkyDiveAgentManager({ dataDir: DATA_DIR });
+const antigravityBridge = new AntigravityBridgeManager({ dataDir: DATA_DIR });
 const cliAutoPilot = new CliAutoPilotManager({
   browserAgent,
   authAssist,
@@ -4447,7 +4449,8 @@ async function buildTunLinkMcpCtx() {
         requireApproval,
         callAiFn: async (opts) => (await buildTunLinkMcpCtx()).callAi(opts)
       });
-    }
+    },
+    notifyAntigravity: async (opts = {}) => antigravityBridge.notifyAntigravity(opts)
   };
 }
 
@@ -9664,6 +9667,11 @@ async function handleRequestInner(req, res) {
       '/api/ai-bus/swarm',
       '/api/ai-bus/jobs',
       '/api/ai-bus/messages',
+      '/api/antigravity/status',
+      '/api/antigravity/register',
+      '/api/antigravity/notify',
+      '/api/antigravity/dispatch',
+      '/api/antigravity/tasks',
       '/api/slots',
       '/api/slots/assign',
       '/api/node/settings-snapshot',
@@ -16139,6 +16147,15 @@ async function handleRequestInner(req, res) {
             storageManager: studioStorage,
             mcpCtx
           });
+          if (body?.notifyAntigravity || body?.callbackConversationId) {
+            const exportedList = (run.exportedFiles || []).map((f) => f.savedLocation || f.filename).join(', ');
+            antigravityBridge.notifyAntigravity({
+              title: `Workflow ${run.status === 'done' ? 'Done' : 'Error'}: ${run.title}`,
+              message: `Workflow 1-Prompt "${run.prompt}" kết thúc với trạng thái **${run.status}** (${run.stepResults.length} bước).${exportedList ? `\nFile xuất: ${exportedList}` : ''}${run.error ? `\nLỗi: ${run.error}` : ''}`,
+              conversationId: String(body?.callbackConversationId || ''),
+              metadata: { runId: run.id, productId, projectId, status: run.status }
+            }).catch(() => {});
+          }
           return sendJson(res, 200, { ok: run.status !== 'error', run });
         } catch (err) {
           return sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Lỗi chạy workflow 1-prompt.' });
@@ -18445,6 +18462,14 @@ async function handleRequestInner(req, res) {
           channel: 'direct',
           content: String(body.prompt || body.instruction || '').slice(0, 300)
         });
+        if (body.notifyAntigravity || body.callbackConversationId) {
+          antigravityBridge.notifyAntigravity({
+            title: String(body.taskTitle || `Local AI done (${result.nodeName})`),
+            message: `Kết quả từ ${result.nodeName} (${result.model}):\n\n${String(result.reply || result.error || '').slice(0, 1800)}${body.nextActionHint ? `\n\nBước tiếp theo: ${body.nextActionHint}` : ''}`,
+            conversationId: String(body.callbackConversationId || ''),
+            metadata: { nodeId: result.nodeId, model: result.model, ok: result.ok !== false }
+          }).catch(() => {});
+        }
         return sendJson(res, 200, result);
       }
 
@@ -18479,6 +18504,50 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req);
         const msg = swarm.postBusMessage(body);
         return sendJson(res, 200, { ok: true, message: msg });
+      }
+
+      // Bidirectional Antigravity <-> TunLink Local AI Bridge (/api/antigravity/*)
+      if (req.method === 'GET' && pathname === '/api/antigravity/status') {
+        return sendJson(res, 200, antigravityBridge.getStatus());
+      }
+      if (req.method === 'GET' && pathname === '/api/antigravity/tasks') {
+        const limit = Number(url.searchParams.get('limit') || 25);
+        return sendJson(res, 200, { ok: true, tasks: antigravityBridge.listTasks(limit) });
+      }
+      if (req.method === 'POST' && pathname === '/api/antigravity/register') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, antigravityBridge.registerSession(body || {}));
+      }
+      if (req.method === 'POST' && pathname === '/api/antigravity/notify') {
+        const body = await readJsonBody(req);
+        const out = await antigravityBridge.notifyAntigravity(body || {});
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      if (req.method === 'POST' && pathname === '/api/antigravity/dispatch') {
+        const body = await readJsonBody(req);
+        const prompt = String(body?.prompt || body?.instruction || '').trim();
+        if (!prompt) {
+          return sendJson(res, 400, { ok: false, error: 'Thiếu prompt để giao việc cho Local AI.' });
+        }
+        const targetNodeId = String(body?.targetNodeId || config.nodeId);
+        const model = String(body?.model || '');
+        const dispatched = antigravityBridge.dispatchAsyncTask({
+          taskTitle: body?.taskTitle || 'Local AI Swarm Task',
+          prompt,
+          targetNodeId,
+          model,
+          conversationId: String(body?.callbackConversationId || body?.conversationId || ''),
+          nextActionHint: String(body?.nextActionHint || ''),
+          runTaskFn: async () => swarm.callNodeAi({
+            targetNodeId,
+            engine: body?.engine || 'local-ai',
+            pinEngine: true,
+            model,
+            messages: Array.isArray(body?.messages) ? body.messages : [],
+            prompt
+          })
+        });
+        return sendJson(res, 202, dispatched);
       }
 
       // Hide/Block an unpaired discovered peer

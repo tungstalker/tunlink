@@ -104,3 +104,15 @@ Mỗi trang Studio đều hiển thị thanh **🧰 Công cụ** ngay phía trê
   - Tự động yêu cầu duyệt bước khi thao tác chạm cửa sổ nhạy cảm (mật khẩu, thanh toán, OTP) hoặc phím tắt nhạy cảm (`Alt+F4`, `Ctrl+Alt+Del`, `Super+L`).
   - Tự chặn nhập lệnh phá hủy (`rm -rf /`, `mkfs`, `format`) và dừng ngay khi gặp CAPTCHA.
 - **Đổi hướng giữa chừng & Dừng khẩn cấp**: Có thể gửi chỉ dẫn mới trong lúc phiên đang chạy mà không cần khởi động lại, hoặc bấm **🛑 Dừng khẩn cấp**.
+
+---
+
+## 8. Liên Thông 2 Chiều Antigravity ↔ Local AI Swarm
+
+- Cho phép **Antigravity** giao việc bất đồng bộ cho **Local AI** (`POST /api/antigravity/dispatch`), và khi Local AI / Studio Workflow hoàn tất hoặc gặp lỗi, TunLink tự động gọi ngược về cuộc hội thoại Antigravity (`agentapi send-message` hoặc `ConversationService/CreateConversation`) để tiếp tục công việc.
+- Các endpoint chính:
+  - `POST /api/antigravity/register` — Đăng ký `conversationId`, `projectId`, `lsAddress`, `csrfToken` (lưu an toàn chế độ `0600`, không bao giờ trả `csrfToken` ra API).
+  - `GET /api/antigravity/status` — Kiểm tra trạng thái liên thông & lịch sử callback gần nhất.
+  - `POST /api/antigravity/dispatch` — Giao task cho Local AI chạy nền và tự báo về Antigravity khi xong.
+  - `POST /api/antigravity/notify` — Gửi thông báo/bàn giao trực tiếp (hoặc qua MCP tool `tunlink_notify_antigravity`).
+- Ngoài ra có thể truyền `notifyAntigravity: true` (hoặc `callbackConversationId`) vào `POST /api/ai-bus/ask` và `POST /api/studio/workflows/run`.

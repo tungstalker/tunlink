@@ -681,6 +681,20 @@ export const TUNLINK_MCP_TOOLS = [
         sessionId: { type: 'string', description: 'Bỏ trống để dừng khẩn cấp toàn bộ.' }
       }
     }
+  },
+  {
+    name: 'tunlink_notify_antigravity',
+    description: 'Gửi báo cáo hoàn thành, lỗi hoặc bàn giao công việc từ Local AI / Studio Workflow về cuộc hội thoại Antigravity để tiếp tục.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Tiêu đề ngắn gọn.' },
+        message: { type: 'string', description: 'Nội dung kết quả hoặc vướng mắc cần Antigravity tiếp tục xử lý.' },
+        conversationId: { type: 'string', description: 'ID cuộc hội thoại Antigravity đích (bỏ trống = phiên đã đăng ký).' },
+        metadata: { type: 'object', description: 'Thông tin đính kèm tùy chọn.' }
+      },
+      required: ['message']
+    }
   }
 ];
 
@@ -1093,6 +1107,23 @@ export async function handleTunLinkMcpRpc({ body = {}, ctx = {} } = {}) {
         }
         const out = args.sessionId ? { ok: Boolean(mgr.stopSession(args.sessionId)), sessionId: args.sessionId } : mgr.emergencyStopAll();
         return { jsonrpc: '2.0', id, result: formatMcpToolResult(out) };
+      }
+
+      if (toolName === 'tunlink_notify_antigravity') {
+        const msg = String(args.message || '').trim();
+        if (!msg) {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'Thiếu message gửi về Antigravity.' }, true) };
+        }
+        if (typeof ctx.notifyAntigravity !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'Antigravity bridge chưa được gắn vào MCP context.' }, true) };
+        }
+        const out = await ctx.notifyAntigravity({
+          title: String(args.title || 'TunLink Local AI Report'),
+          message: msg,
+          conversationId: String(args.conversationId || ''),
+          metadata: args.metadata && typeof args.metadata === 'object' ? args.metadata : {}
+        });
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult(out, out?.ok === false) };
       }
 
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown MCP tool: ${toolName}` } };
