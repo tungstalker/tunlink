@@ -31,6 +31,10 @@ import {
 import { getSystemProfile, getPrimaryLanIp, getPhysicalMacInfo, invalidateSystemProfileCache, detectGpu } from './system.mjs';
 import { getPouwSystem, localKeystorePassphrase } from '../ledger/index.mjs';
 import { handlePouwApi } from '../ledger/pouw-api.mjs';
+import {
+  SwarmEconomyGateway,
+  computeNodeReputation
+} from './swarm-economy-gateway.mjs';
 import { MeshDiscovery } from './discovery.mjs';
 import {
   PairingManager,
@@ -348,7 +352,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.18';
+let APP_VERSION = '5.25.19';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2031,6 +2035,7 @@ const skyDiveAgent = new SkyDiveAgentManager({ dataDir: DATA_DIR });
 const antigravityBridge = new AntigravityBridgeManager({ dataDir: DATA_DIR });
 const swarmEscalation = new SwarmEscalationManager({ dataDir: DATA_DIR });
 const swarmEvolveWorkflows = new SwarmEvolveWorkflowManager({ dataDir: DATA_DIR });
+const swarmEconomy = new SwarmEconomyGateway({ dataDir: DATA_DIR });
 const cliAutoPilot = new CliAutoPilotManager({
   browserAgent,
   authAssist,
@@ -9754,6 +9759,7 @@ async function handleRequestInner(req, res) {
       pathname.startsWith('/api/model-lab/') ||
       pathname.startsWith('/api/alliance/') ||
       pathname.startsWith('/api/pouw/') ||
+      pathname.startsWith('/api/economy/') ||
       pathname === '/api/tools/status' ||
       pathname.startsWith('/api/tools/') ||
       pathname === '/api/mcp' ||
@@ -18336,6 +18342,49 @@ async function handleRequestInner(req, res) {
           sendJson,
           logger: console
         });
+      }
+
+      // Non-Custodial AI Compute Economy & x402 Testnet Pricing Gateway (/api/economy/*)
+      if (pathname.startsWith('/api/economy/')) {
+        if (req.method === 'GET' && pathname === '/api/economy/status') {
+          return sendJson(res, 200, swarmEconomy.getStatus());
+        }
+        if (req.method === 'POST' && pathname === '/api/economy/quote') {
+          try {
+            const body = await readJsonBody(req);
+            const { quote, challenge } = swarmEconomy.createQuoteAndChallenge(body || {});
+            const status = body?.asHttp402 ? 402 : 200;
+            if (status === 402) {
+              res.setHeader('X-PAYMENT-REQUIRED', challenge.headers['X-PAYMENT-REQUIRED']);
+              res.setHeader('PAYMENT-REQUIRED', challenge.headers['PAYMENT-REQUIRED']);
+            }
+            return sendJson(res, status, { ok: true, quote, challenge });
+          } catch (err) {
+            return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi tạo báo giá x402.' });
+          }
+        }
+        if (req.method === 'POST' && pathname === '/api/economy/x402/verify') {
+          try {
+            const body = await readJsonBody(req);
+            const out = swarmEconomy.verifyProof({
+              nonce: body?.nonce || '',
+              paymentProof: body?.paymentProof || req.headers['x-payment'] || req.headers['payment-signature'] || null,
+              challenge: body?.challenge || null
+            });
+            return sendJson(res, out.ok ? 200 : 402, out);
+          } catch (err) {
+            return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi xác minh proof x402.' });
+          }
+        }
+        if (req.method === 'POST' && pathname === '/api/economy/reputation') {
+          try {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, { ok: true, reputation: computeNodeReputation(body || {}) });
+          } catch (err) {
+            return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi tính điểm uy tín.' });
+          }
+        }
+        return sendJson(res, 404, { ok: false, error: 'Economy endpoint not found' });
       }
 
       if (pathname.startsWith('/api/alliance/')) {
