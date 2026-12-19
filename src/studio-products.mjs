@@ -695,6 +695,19 @@ export const TUNLINK_MCP_TOOLS = [
       },
       required: ['message']
     }
+  },
+  {
+    name: 'tunlink_evolve_run_workflow',
+    description: 'Chạy workflow tự tiến hóa TunLink dùng VM Sandbox & NAS Swarm (vm-sandbox-evolve | nas-knowledge-sync | local-first-escalate-evolve).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workflowId: { type: 'string', enum: ['vm-sandbox-evolve', 'nas-knowledge-sync', 'local-first-escalate-evolve'] },
+        goal: { type: 'string', description: 'Mục tiêu cải tiến hoặc ghi chú.' },
+        vmName: { type: 'string', description: 'Tên máy ảo sandbox (tùy chọn).' },
+        command: { type: 'string', description: 'Lệnh kiểm tra an toàn (tùy chọn).' }
+      }
+    }
   }
 ];
 
@@ -1124,6 +1137,19 @@ export async function handleTunLinkMcpRpc({ body = {}, ctx = {} } = {}) {
           metadata: args.metadata && typeof args.metadata === 'object' ? args.metadata : {}
         });
         return { jsonrpc: '2.0', id, result: formatMcpToolResult(out, out?.ok === false) };
+      }
+
+      if (toolName === 'tunlink_evolve_run_workflow') {
+        if (typeof ctx.runEvolveWorkflow !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'SwarmEvolveWorkflowManager chưa được gắn vào MCP context.' }, true) };
+        }
+        const run = await ctx.runEvolveWorkflow({
+          workflowId: String(args.workflowId || 'local-first-escalate-evolve'),
+          goal: String(args.goal || ''),
+          vmName: String(args.vmName || ''),
+          command: String(args.command || '')
+        });
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: run?.status !== 'error', run }, run?.status === 'error') };
       }
 
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown MCP tool: ${toolName}` } };

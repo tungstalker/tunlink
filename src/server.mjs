@@ -326,6 +326,7 @@ import { UnifiedWebAiBridge } from './web-ai-bridge.mjs';
 import { SkyDiveAgentManager } from './skydive-agent.mjs';
 import { AntigravityBridgeManager } from './antigravity-bridge.mjs';
 import { SwarmEscalationManager } from './swarm-escalation.mjs';
+import { SwarmEvolveWorkflowManager } from './swarm-evolve-workflows.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
@@ -347,7 +348,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.14';
+let APP_VERSION = '5.25.15';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2029,6 +2030,7 @@ const unifiedWebAiBridge = new UnifiedWebAiBridge({ dataDir: DATA_DIR });
 const skyDiveAgent = new SkyDiveAgentManager({ dataDir: DATA_DIR });
 const antigravityBridge = new AntigravityBridgeManager({ dataDir: DATA_DIR });
 const swarmEscalation = new SwarmEscalationManager({ dataDir: DATA_DIR });
+const swarmEvolveWorkflows = new SwarmEvolveWorkflowManager({ dataDir: DATA_DIR });
 const cliAutoPilot = new CliAutoPilotManager({
   browserAgent,
   authAssist,
@@ -4452,7 +4454,23 @@ async function buildTunLinkMcpCtx() {
         callAiFn: async (opts) => (await buildTunLinkMcpCtx()).callAi(opts)
       });
     },
-    notifyAntigravity: async (opts = {}) => antigravityBridge.notifyAntigravity(opts)
+    notifyAntigravity: async (opts = {}) => antigravityBridge.notifyAntigravity(opts),
+    runEvolveWorkflow: async (opts = {}) => {
+      const mcpCtx = await buildTunLinkMcpCtx();
+      return await swarmEvolveWorkflows.runWorkflow({
+        ...opts,
+        projects: config.projects || [],
+        storageManager: studioStorage,
+        swarmEscalation,
+        callLocalAiFn: ({ prompt, systemPrompt }) => mcpCtx.callAi({ product: 'admin', prompt, systemPrompt }),
+        askWebAiFn: ({ provider, prompt }) => unifiedWebAiBridge.ask({ provider, prompt }),
+        callAntigravityFn: (o) => antigravityBridge.notifyAntigravity(o),
+        memoryManager: localMemory,
+        cloudHub,
+        nasHost,
+        notifyAntigravityFn: (o) => antigravityBridge.notifyAntigravity(o)
+      });
+    }
   };
 }
 
@@ -13104,6 +13122,44 @@ async function handleRequestInner(req, res) {
         const id = decodeURIComponent(pathname.slice('/api/evolve/issues/'.length));
         selfEvolve.deleteIssue(id);
         return sendJson(res, 200, { ok: true, selfEvolve: selfEvolve.getPublicState() });
+      }
+      if (req.method === 'GET' && pathname === '/api/evolve/workflows/templates') {
+        return sendJson(res, 200, { ok: true, templates: swarmEvolveWorkflows.listTemplates() });
+      }
+      if (req.method === 'GET' && pathname === '/api/evolve/workflows/runs') {
+        const limit = Number(url.searchParams.get('limit') || 20);
+        return sendJson(res, 200, { ok: true, runs: swarmEvolveWorkflows.listRuns(limit) });
+      }
+      if (req.method === 'POST' && pathname === '/api/evolve/workflows/run') {
+        try {
+          const body = await readJsonBody(req);
+          const mcpCtx = await buildTunLinkMcpCtx();
+          const run = await swarmEvolveWorkflows.runWorkflow({
+            workflowId: body?.workflowId || 'local-first-escalate-evolve',
+            goal: body?.goal || '',
+            vmName: body?.vmName || '',
+            command: body?.command || '',
+            projects: config.projects || [],
+            storageManager: studioStorage,
+            swarmEscalation,
+            callLocalAiFn: ({ prompt, systemPrompt }) => mcpCtx.callAi({
+              product: 'admin',
+              prompt,
+              systemPrompt,
+              nodeId: String(body?.nodeId || ''),
+              model: String(body?.model || '')
+            }),
+            askWebAiFn: ({ provider, prompt }) => unifiedWebAiBridge.ask({ provider, prompt }),
+            callAntigravityFn: (o) => antigravityBridge.notifyAntigravity(o),
+            memoryManager: localMemory,
+            cloudHub,
+            nasHost,
+            notifyAntigravityFn: body?.notifyAntigravity ? (o) => antigravityBridge.notifyAntigravity(o) : null
+          });
+          return sendJson(res, 200, { ok: run.status !== 'error', run });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi chạy Evolve Workflow.' });
+        }
       }
 
       // =========================================================
