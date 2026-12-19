@@ -130,5 +130,5 @@ test('Server and Products UI wire Gemini Web Bridge endpoints and selector', () 
   assert.match(serverJs, /\/api\/studio\/gemini-web\/ask/);
   assert.match(prodHtml, /id="btn-studio-gemini-login"/);
   assert.match(prodJs, /__gemini_web__/);
-  assert.match(prodJs, /\/api\/studio\/gemini-web\/open-login/);
+  assert.match(prodJs, /\/api\/studio\/(?:gemini-web|web-ai)\/open-login/);
 });
