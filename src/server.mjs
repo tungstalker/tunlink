@@ -322,6 +322,7 @@ import { StudioStorageManager } from './studio-storage.mjs';
 import { StudioChatManager, buildStudioSystemPrompt } from './studio-chat.mjs';
 import { StudioWorkflowManager, planWorkflowFromPrompt } from './studio-workflows.mjs';
 import { GeminiWebBridge } from './studio-gemini-bridge.mjs';
+import { UnifiedWebAiBridge } from './web-ai-bridge.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
@@ -343,7 +344,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.10';
+let APP_VERSION = '5.25.11';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2021,6 +2022,7 @@ async function readAccountOtpInternal({ accountId = '', email = '', senderFilter
 
 const browserAgent = new BrowserAgentManager({ dataDir: DATA_DIR });
 const geminiWebBridge = new GeminiWebBridge({ dataDir: DATA_DIR, browserAgent });
+const unifiedWebAiBridge = new UnifiedWebAiBridge({ dataDir: DATA_DIR });
 const cliAutoPilot = new CliAutoPilotManager({
   browserAgent,
   authAssist,
@@ -16152,6 +16154,35 @@ async function handleRequestInner(req, res) {
           return sendJson(res, out.ok ? 200 : 200, out);
         } catch (err) {
           return sendJson(res, 500, { ok: false, error: err?.message || 'Lỗi gọi Gemini Web Chat Bridge.' });
+        }
+      }
+
+      // Unified Web AI Browser Bridge: Gemini Web + ChatGPT Web (/api/studio/web-ai/*)
+      if (req.method === 'GET' && pathname === '/api/studio/web-ai/status') {
+        const provider = url.searchParams.get('provider') || '';
+        return sendJson(res, 200, unifiedWebAiBridge.getStatus(provider));
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/web-ai/open-login') {
+        try {
+          const body = await readJsonBody(req);
+          const out = await unifiedWebAiBridge.openLoginWindow(body?.provider || 'gemini-web');
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 500, { ok: false, error: err?.message || 'Không mở được cửa sổ Web AI.' });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/web-ai/ask') {
+        try {
+          const body = await readJsonBody(req);
+          const out = await unifiedWebAiBridge.ask({
+            provider: body?.provider || 'gemini-web',
+            prompt: body?.prompt || body?.message || '',
+            timeoutMs: Number(body?.timeoutMs) || 45000,
+            skipCache: Boolean(body?.skipCache)
+          });
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 500, { ok: false, error: err?.message || 'Lỗi gọi Web AI Bridge.' });
         }
       }
 
