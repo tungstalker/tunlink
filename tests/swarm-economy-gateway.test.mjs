@@ -10,7 +10,8 @@ import {
   buildX402PaymentChallenge,
   verifyX402PaymentProof,
   decodeX402Header,
-  SwarmEconomyGateway
+  SwarmEconomyGateway,
+  buildEconomyHealthReport
 } from '../src/swarm-economy-gateway.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -120,7 +121,31 @@ test('server.mjs wires /api/economy/* routes and spec doc exists', () => {
   const specExists = fs.existsSync(path.join(ROOT_DIR, 'docs', 'SWARM_CRYPTO_ECONOMY_SPEC.md'));
   assert.equal(specExists, true);
   assert.match(serverJs, /\/api\/economy\/status/);
+  assert.match(serverJs, /\/api\/economy\/health/);
   assert.match(serverJs, /\/api\/economy\/quote/);
   assert.match(serverJs, /\/api\/economy\/x402\/verify/);
   assert.match(serverJs, /\/api\/economy\/reputation/);
+});
+
+test('buildEconomyHealthReport aggregates subsystems & degrades safely on failure', () => {
+  const healthy = buildEconomyHealthReport({
+    economy: { getStatus: () => ({ custodial: false, fiatEnabled: false, quotesCount: 3, verifiedCount: 2, rails: [{}, {}] }) },
+    marketplace: { getStatus: () => ({ custodial: false, fiatEnabled: false, openListings: 4, activeEscrows: 1, settledTrades: 2 }) },
+    settlement: { getStatus: () => ({ custodial: false, fiatEnabled: false, batchesCount: 1, stats: { claimsVerified: 1 }, anchor: { found: true, height: 10 } }) }
+  });
+  assert.equal(healthy.ok, true);
+  assert.equal(healthy.status, 'healthy');
+  assert.equal(healthy.invariants.enforced, true);
+  assert.equal(healthy.checks.x402Gateway.quotesCount, 3);
+  assert.equal(healthy.checks.settlementBridge.anchorHeight, 10);
+
+  const degraded = buildEconomyHealthReport({
+    economy: { getStatus: () => { throw new Error('disk busy'); } },
+    marketplace: { getStatus: () => ({ custodial: false, fiatEnabled: false, openListings: 0, activeEscrows: 0, settledTrades: 0 }) },
+    settlement: { getStatus: () => ({ custodial: false, fiatEnabled: false, batchesCount: 0, stats: {}, anchor: { found: false } }) }
+  });
+  assert.equal(degraded.ok, false);
+  assert.equal(degraded.status, 'degraded');
+  assert.equal(degraded.checks.x402Gateway.ok, false);
+  assert.match(degraded.checks.x402Gateway.error, /disk busy/);
 });

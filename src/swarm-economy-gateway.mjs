@@ -385,3 +385,73 @@ export class SwarmEconomyGateway {
     return result;
   }
 }
+
+export function buildEconomyHealthReport({
+  economy = null,
+  marketplace = null,
+  settlement = null,
+  nowIso = new Date().toISOString()
+} = {}) {
+  const safeCheck = (fn) => {
+    try {
+      const res = fn();
+      return { ok: true, data: res };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Subsystem error' };
+    }
+  };
+
+  const eco = economy ? safeCheck(() => economy.getStatus()) : { ok: false, error: 'Missing economy gateway' };
+  const mkt = marketplace ? safeCheck(() => marketplace.getStatus()) : { ok: false, error: 'Missing marketplace manager' };
+  const stl = settlement ? safeCheck(() => settlement.getStatus()) : { ok: false, error: 'Missing settlement bridge' };
+
+  const custodialOk = (
+    eco.data?.custodial !== true &&
+    mkt.data?.custodial !== true &&
+    stl.data?.custodial !== true &&
+    eco.data?.fiatEnabled !== true &&
+    mkt.data?.fiatEnabled !== true &&
+    stl.data?.fiatEnabled !== true
+  );
+
+  const allOk = Boolean(eco.ok && mkt.ok && stl.ok && custodialOk);
+  return {
+    ok: allOk,
+    status: allOk ? 'healthy' : 'degraded',
+    checkedAt: nowIso,
+    invariants: {
+      custodial: false,
+      fiatEnabled: false,
+      networkMode: 'testnet',
+      dryRunOnly: true,
+      enforced: custodialOk
+    },
+    checks: {
+      x402Gateway: eco.ok
+        ? {
+            ok: true,
+            quotesCount: Number(eco.data?.quotesCount || 0),
+            verifiedCount: Number(eco.data?.verifiedCount || 0),
+            railsCount: Array.isArray(eco.data?.rails) ? eco.data.rails.length : 0
+          }
+        : { ok: false, error: eco.error },
+      marketplace: mkt.ok
+        ? {
+            ok: true,
+            openListings: Number(mkt.data?.openListings || 0),
+            activeEscrows: Number(mkt.data?.activeEscrows || 0),
+            settledTrades: Number(mkt.data?.settledTrades || 0)
+          }
+        : { ok: false, error: mkt.error },
+      settlementBridge: stl.ok
+        ? {
+            ok: true,
+            batchesCount: Number(stl.data?.batchesCount || 0),
+            claimsVerified: Number(stl.data?.stats?.claimsVerified || 0),
+            anchorFound: Boolean(stl.data?.anchor?.found),
+            anchorHeight: Number(stl.data?.anchor?.height || 0)
+          }
+        : { ok: false, error: stl.error }
+    }
+  };
+}

@@ -33,7 +33,8 @@ import { getPouwSystem, localKeystorePassphrase } from '../ledger/index.mjs';
 import { handlePouwApi } from '../ledger/pouw-api.mjs';
 import {
   SwarmEconomyGateway,
-  computeNodeReputation
+  computeNodeReputation,
+  buildEconomyHealthReport
 } from './swarm-economy-gateway.mjs';
 import { SwarmMarketplaceManager } from './swarm-marketplace.mjs';
 import {
@@ -357,7 +358,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.21';
+let APP_VERSION = '5.25.22';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -18357,6 +18358,14 @@ async function handleRequestInner(req, res) {
       if (pathname.startsWith('/api/economy/')) {
         if (req.method === 'GET' && pathname === '/api/economy/status') {
           return sendJson(res, 200, swarmEconomy.getStatus());
+        }
+        if (req.method === 'GET' && pathname === '/api/economy/health') {
+          const report = buildEconomyHealthReport({
+            economy: swarmEconomy,
+            marketplace: swarmMarketplace,
+            settlement: swarmSettlementBridge
+          });
+          return sendJson(res, report.ok ? 200 : 503, report);
         }
         if (req.method === 'POST' && pathname === '/api/economy/quote') {
           try {
