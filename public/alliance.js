@@ -2741,4 +2741,9 @@
   if (document.getElementById('tab-alliance') && !document.getElementById('tab-alliance').classList.contains('hidden')) {
     refreshMarketplace();
   }
+  if (window.location.hash === '#alliance-marketplace-panel') {
+    setTimeout(() => {
+      try { panel.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch {}
+    }, 250);
+  }
 })();

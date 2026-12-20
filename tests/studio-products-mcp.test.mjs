@@ -216,5 +216,9 @@ test('Studio tools-catalog, guide route, UI hooks & setup guide doc are wired', 
   assert.match(prodHtml, /id="video-tools-bar"/);
   assert.match(prodJs, /\/api\/studio\/tools-catalog/);
   assert.match(prodJs, /\/api\/studio\/guide/);
+  assert.match(prodHtml, /id="lnk-products-marketplace"/);
+  assert.match(prodHtml, /id="btn-launcher-open-marketplace"/);
+  assert.match(prodHtml, /\/alliance#alliance-marketplace-panel/);
+  assert.match(prodJs, /refreshProductsEconomyBadge/);
   assert.equal(fs.existsSync(guidePath), true, 'Missing docs/STUDIO_PRODUCTS_SETUP_GUIDE.md');
 });

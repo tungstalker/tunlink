@@ -2171,6 +2171,21 @@
     }
   }
 
+  async function refreshProductsEconomyBadge() {
+    const badge = document.getElementById('products-economy-badge');
+    if (!badge) return;
+    try {
+      const res = await fetch(withSlotPrefix('/api/economy/health'), { cache: 'no-store' });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      if (data && typeof data === 'object') {
+        const open = Number(data.checks?.marketplace?.openListings || 0);
+        badge.textContent = data.ok && data.status === 'healthy'
+          ? (open > 0 ? `${open} lệnh mở` : 'Healthy')
+          : 'Degraded';
+      }
+    } catch {}
+  }
+
   async function init() {
     if (window.innerWidth <= 960) {
       document.getElementById('studio-sidebar')?.classList.add('is-collapsed');
@@ -2184,6 +2199,7 @@
     loadStudioProjects().catch(() => {});
     refreshToolsCatalog().catch(() => {});
     refreshSwarmEvolvePanel().catch(() => {});
+    refreshProductsEconomyBadge().catch(() => {});
     await callMcp('initialize', {
       protocolVersion: '2024-11-05',
       clientInfo: { name: 'tunlink-studio-web', version: '1.0.0' }
