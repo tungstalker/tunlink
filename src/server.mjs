@@ -358,7 +358,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.26';
+let APP_VERSION = '5.25.27';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -4483,7 +4483,14 @@ async function buildTunLinkMcpCtx() {
         nasHost,
         notifyAntigravityFn: (o) => antigravityBridge.notifyAntigravity(o)
       });
-    }
+    },
+    economyHealthFn: () => buildEconomyHealthReport({
+      economy: swarmEconomy,
+      marketplace: swarmMarketplace,
+      settlement: swarmSettlementBridge
+    }),
+    economyQuoteFn: (opts = {}) => swarmEconomy.createQuoteAndChallenge(opts),
+    marketplaceListFn: (opts = {}) => swarmMarketplace.listListings(opts)
   };
 }
 

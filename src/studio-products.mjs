@@ -708,6 +708,43 @@ export const TUNLINK_MCP_TOOLS = [
         command: { type: 'string', description: 'Lệnh kiểm tra an toàn (tùy chọn).' }
       }
     }
+  },
+  {
+    name: 'tunlink_economy_health',
+    description: 'Kiểm tra sức khỏe tổng hợp hệ thống Kinh tế phi lưu ký TunLink (x402 Gateway, Marketplace P2P, Settlement Bridge & ledger anchor). Chỉ đọc, không chứa private key.',
+    inputSchema: {
+      type: 'object',
+      properties: {}
+    }
+  },
+  {
+    name: 'tunlink_economy_quote',
+    description: 'Tạo báo giá TLA ↔ USDC kèm challenge chuẩn x402 (HTTP 402, testnet, phi lưu ký) cho một tác vụ AI Compute.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        deliverableType: { type: 'string', enum: ['classification', 'extraction', 'verification', 'summarization', 'synthesis', 'code', 'reasoning'] },
+        hardwareTier: { type: 'string', enum: ['edge', 'consumer_gpu', 'workstation_gpu', 'datacenter'] },
+        complexityScore: { type: 'number', minimum: 0, maximum: 100 },
+        estimatedDurationSec: { type: 'number', minimum: 0.2 },
+        rail: { type: 'string', enum: ['base-sepolia', 'solana-devnet', 'internal-pouw'] },
+        resource: { type: 'string', description: 'Đường dẫn API cần báo giá (mặc định /v1/chat/completions).' }
+      }
+    }
+  },
+  {
+    name: 'tunlink_marketplace_list',
+    description: 'Liệt kê các lệnh niêm yết trên Chợ P2P Compute & Token (phi lưu ký, testnet). Hỗ trợ lọc theo category, side, status, rail.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        category: { type: 'string', enum: ['compute', 'token'] },
+        side: { type: 'string', enum: ['sell', 'buy'] },
+        status: { type: 'string', enum: ['open', 'escrowed', 'filled', 'cancelled'] },
+        rail: { type: 'string', enum: ['base-sepolia', 'solana-devnet', 'internal-pouw'] },
+        limit: { type: 'number', minimum: 1, maximum: 100 }
+      }
+    }
   }
 ];
 
@@ -1150,6 +1187,50 @@ export async function handleTunLinkMcpRpc({ body = {}, ctx = {} } = {}) {
           command: String(args.command || '')
         });
         return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: run?.status !== 'error', run }, run?.status === 'error') };
+      }
+
+      if (toolName === 'tunlink_economy_health') {
+        if (typeof ctx.economyHealthFn !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'Economy health check chưa được gắn vào MCP context.' }, true) };
+        }
+        const report = await ctx.economyHealthFn();
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult(report, report?.ok === false) };
+      }
+
+      if (toolName === 'tunlink_economy_quote') {
+        if (typeof ctx.economyQuoteFn !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'SwarmEconomyGateway chưa được gắn vào MCP context.' }, true) };
+        }
+        const complexity = args.complexityScore !== undefined ? Math.max(0, Math.min(100, Number(args.complexityScore) || 50)) : 50;
+        const duration = args.estimatedDurationSec !== undefined ? Math.max(0.2, Number(args.estimatedDurationSec) || 10) : 10;
+        const out = await ctx.economyQuoteFn({
+          deliverableType: String(args.deliverableType || 'code'),
+          hardwareTier: String(args.hardwareTier || 'consumer_gpu'),
+          complexityScore: complexity,
+          estimatedDurationSec: duration,
+          rail: String(args.rail || 'base-sepolia'),
+          resource: String(args.resource || '/v1/chat/completions')
+        });
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: true, custodial: false, networkMode: 'testnet', ...out }, false) };
+      }
+
+      if (toolName === 'tunlink_marketplace_list') {
+        if (typeof ctx.marketplaceListFn !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'SwarmMarketplaceManager chưa được gắn vào MCP context.' }, true) };
+        }
+        const limit = Math.max(1, Math.min(100, Math.floor(Number(args.limit) || 20)));
+        const listings = await ctx.marketplaceListFn({
+          category: String(args.category || ''),
+          side: String(args.side || ''),
+          status: String(args.status || ''),
+          rail: String(args.rail || ''),
+          limit
+        });
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: formatMcpToolResult({ ok: true, custodial: false, fiatEnabled: false, networkMode: 'testnet', count: listings.length, listings }, false)
+        };
       }
 
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown MCP tool: ${toolName}` } };

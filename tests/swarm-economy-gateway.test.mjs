@@ -13,6 +13,7 @@ import {
   SwarmEconomyGateway,
   buildEconomyHealthReport
 } from '../src/swarm-economy-gateway.mjs';
+import { handleTunLinkMcpRpc } from '../src/studio-products.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -148,4 +149,30 @@ test('buildEconomyHealthReport aggregates subsystems & degrades safely on failur
   assert.equal(degraded.status, 'degraded');
   assert.equal(degraded.checks.x402Gateway.ok, false);
   assert.match(degraded.checks.x402Gateway.error, /disk busy/);
+});
+
+test('MCP exposes read/quote-only non-custodial Economy & Marketplace tools', async () => {
+  const listRes = await handleTunLinkMcpRpc({ body: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, ctx: {} });
+  const names = (listRes.result?.tools || []).map((t) => t.name);
+  for (const name of ['tunlink_economy_health', 'tunlink_economy_quote', 'tunlink_marketplace_list']) {
+    assert.ok(names.includes(name), `Missing MCP tool ${name}`);
+  }
+
+  const ctx = {
+    economyHealthFn: () => ({ ok: true, status: 'healthy', invariants: { custodial: false, fiatEnabled: false } }),
+    economyQuoteFn: (o) => ({ quote: quoteComputeTask(o), challenge: buildX402PaymentChallenge({ quote: quoteComputeTask(o) }) }),
+    marketplaceListFn: (o) => [{ id: 'lst_1', category: o.category || 'compute', status: 'open', custodial: false }]
+  };
+
+  const h = await handleTunLinkMcpRpc({ body: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'tunlink_economy_health', arguments: {} } }, ctx });
+  assert.equal(h.result?.structuredContent?.status, 'healthy');
+
+  const q = await handleTunLinkMcpRpc({ body: { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'tunlink_economy_quote', arguments: { deliverableType: 'code', complexityScore: 999, rail: 'solana-devnet' } } }, ctx });
+  assert.equal(q.result?.structuredContent?.custodial, false);
+  assert.equal(q.result?.structuredContent?.quote?.rail?.id, 'solana-devnet');
+  assert.equal(q.result?.structuredContent?.quote?.pricing?.complexityScore, 100);
+
+  const l = await handleTunLinkMcpRpc({ body: { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'tunlink_marketplace_list', arguments: { category: 'token', limit: 500 } } }, ctx });
+  assert.equal(l.result?.structuredContent?.custodial, false);
+  assert.equal(l.result?.structuredContent?.count, 1);
 });
