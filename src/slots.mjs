@@ -102,7 +102,10 @@ const ALLOWED_PORTAL_SLOT_PREFIXES = [
   '/api/studio/',
   '/api/help/requests/',
   '/api/v1/ledger/',
-  '/api/swarm/escalate/'
+  '/api/swarm/escalate/',
+  '/api/economy/',
+  '/api/marketplace/',
+  '/api/settlement/'
 ];
 
 export function isAllowedGatewayApiPath(apiPath) {
