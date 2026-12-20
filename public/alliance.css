@@ -1101,6 +1101,23 @@
 .mkt-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .mkt-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .mkt-col-title { font-size: 0.78rem; font-weight: 600; color: var(--muted); }
+.mkt-filter-bar {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.4fr) repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.mkt-filter-bar input,
+.mkt-filter-bar select {
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 0.74rem;
+}
+@media (max-width: 640px) {
+  .mkt-filter-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .mkt-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow: auto; }
 .mkt-row {
   display: flex;

@@ -1415,6 +1415,27 @@
               <div class="mkt-grid">
                 <div class="mkt-col">
                   <div class="mkt-col-title">📋 Sổ lệnh (Loại giao dịch • Số lượng TLA • Giá USDC • Mạng thanh toán)</div>
+                  <div class="mkt-filter-bar">
+                    <input id="mkt-filter-q" type="text" placeholder="Tìm tiêu đề / ví..." aria-label="Tìm lệnh P2P" />
+                    <select id="mkt-filter-category" aria-label="Lọc theo loại">
+                      <option value="">Tất cả loại</option>
+                      <option value="compute">Compute</option>
+                      <option value="token">Token TLA</option>
+                    </select>
+                    <select id="mkt-filter-rail" aria-label="Lọc theo mạng">
+                      <option value="">Tất cả mạng</option>
+                      <option value="base-sepolia">Base Sepolia</option>
+                      <option value="solana-devnet">Solana Devnet</option>
+                      <option value="internal-pouw">Internal PoUW</option>
+                    </select>
+                    <select id="mkt-filter-status" aria-label="Lọc theo trạng thái">
+                      <option value="">Tất cả trạng thái</option>
+                      <option value="open">Open</option>
+                      <option value="escrowed">Escrowed</option>
+                      <option value="filled">Filled</option>
+                      <option value="cancelled">Cancelled</option>
+                    </select>
+                  </div>
                   <div id="mkt-listings-body" class="mkt-list"></div>
                 </div>
                 <div class="mkt-col">

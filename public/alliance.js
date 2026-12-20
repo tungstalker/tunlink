@@ -2401,8 +2401,47 @@
     stlWallet: document.getElementById('stl-wallet-input'),
     stlRefresh: document.getElementById('btn-stl-refresh'),
     stlBody: document.getElementById('stl-batches-body'),
-    stlProofOut: document.getElementById('stl-proof-output')
+    stlProofOut: document.getElementById('stl-proof-output'),
+    filterQ: document.getElementById('mkt-filter-q'),
+    filterCat: document.getElementById('mkt-filter-category'),
+    filterRail: document.getElementById('mkt-filter-rail'),
+    filterStatus: document.getElementById('mkt-filter-status')
   };
+
+  let cachedListings = [];
+
+  function renderFilteredListings() {
+    if (!els.listingsBody) return;
+    const q = String(els.filterQ?.value || '').trim().toLowerCase();
+    const cat = String(els.filterCat?.value || '').trim().toLowerCase();
+    const rail = String(els.filterRail?.value || '').trim().toLowerCase();
+    const st = String(els.filterStatus?.value || '').trim().toLowerCase();
+
+    const filtered = cachedListings.filter((l) => {
+      if (cat && l.category !== cat) return false;
+      if (rail && l.rail !== rail) return false;
+      if (st && l.status !== st) return false;
+      if (q) {
+        const hay = `${l.title || ''} ${l.sellerWallet || ''} ${l.id || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    els.listingsBody.innerHTML = filtered.length === 0
+      ? '<div class="mkt-empty">Không có lệnh nào khớp bộ lọc.</div>'
+      : filtered.map((l) => `
+        <div class="mkt-row">
+          <div class="mkt-row-main">
+            <strong>${escHtml(l.title)}</strong>
+            <span>${escHtml(l.category.toUpperCase())} • ${escHtml(l.side.toUpperCase())} • ${escHtml(l.amountTla)} TLA • ${escHtml(l.priceUsdc)} USDC • ${escHtml(l.rail)}</span>
+          </div>
+          <div class="mkt-row-actions">
+            <span class="mkt-pill">${escHtml(l.status)}</span>
+            ${l.status === 'open' ? `<button type="button" class="btn btn-xs btn-primary" data-mkt-match="${escHtml(l.id)}">Khớp lệnh (Escrow)</button>` : ''}
+          </div>
+        </div>`).join('');
+  }
 
   function escHtml(s) {
     return String(s ?? '')
@@ -2441,20 +2480,8 @@
       if (els.volUsdc) els.volUsdc.textContent = String(data.totalVolumeUsdc ?? 0);
 
       if (els.listingsBody) {
-        const items = Array.isArray(data.listings) ? data.listings : [];
-        els.listingsBody.innerHTML = items.length === 0
-          ? '<div class="mkt-empty">Chưa có lệnh niêm yết nào.</div>'
-          : items.map((l) => `
-            <div class="mkt-row">
-              <div class="mkt-row-main">
-                <strong>${escHtml(l.title)}</strong>
-                <span>${escHtml(l.category.toUpperCase())} • ${escHtml(l.side.toUpperCase())} • ${escHtml(l.amountTla)} TLA • ${escHtml(l.priceUsdc)} USDC • ${escHtml(l.rail)}</span>
-              </div>
-              <div class="mkt-row-actions">
-                <span class="mkt-pill">${escHtml(l.status)}</span>
-                ${l.status === 'open' ? `<button type="button" class="btn btn-xs btn-primary" data-mkt-match="${escHtml(l.id)}">Khớp lệnh (Escrow)</button>` : ''}
-              </div>
-            </div>`).join('');
+        cachedListings = Array.isArray(data.listings) ? data.listings : [];
+        renderFilteredListings();
       }
 
       if (els.escrowsBody) {
@@ -2509,6 +2536,10 @@
   }
 
   els.stlRefresh?.addEventListener('click', () => refreshSettlementBatches());
+  els.filterQ?.addEventListener('input', () => renderFilteredListings());
+  els.filterCat?.addEventListener('change', () => renderFilteredListings());
+  els.filterRail?.addEventListener('change', () => renderFilteredListings());
+  els.filterStatus?.addEventListener('change', () => renderFilteredListings());
   els.stlViewer?.addEventListener('toggle', (ev) => {
     if (ev.target?.open) refreshSettlementBatches();
   });
