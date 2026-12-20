@@ -87,6 +87,17 @@ test('SwarmMarketplaceManager enforces non-custodial invariants, anti-wash-tradi
     assert.equal(mkt.markEscrowsBatched(pending.escrowIds, 'batch_test_01'), 1);
     assert.equal(mkt.listSettledEscrowsForBatch({ rail: 'base-sepolia' }).claims.length, 0);
 
+    // Safe CSV export + formula injection neutralization
+    const csv = mkt.exportEscrowsCsv({ status: 'settled', wallet: 'TLA1_SELLER_GPU_001' });
+    assert.match(csv, /^escrow_id,listing_id,category,side,rail,status,seller_wallet/);
+    assert.match(csv, /TLA1_SELLER_GPU_001/);
+    assert.match(csv, /batch_test_01/);
+    const formulaLst = mkt.createListing({ category: 'token', side: 'sell', sellerWallet: '=SUM(1,2)', amountTla: 10, priceUsdc: 0.01 });
+    const formulaMatch = mkt.matchListing({ listingId: formulaLst.id, buyerWallet: 'TLA1_SAFE_BUYER' });
+    mkt.settleEscrow({ escrowId: formulaMatch.escrow.id, pouwOutputHash: 'sha256_formula_test_01' });
+    const formulaCsv = mkt.exportEscrowsCsv({ status: 'settled', wallet: '=SUM(1,2)' });
+    assert.match(formulaCsv, /"'=SUM\(1,2\)"/);
+
     // Refund re-opens listing
     const match2 = mkt.matchListing({ listingId: tokenLst.id, buyerWallet: 'TLA1_BUYER_888' });
     const refunded = mkt.refundEscrow({ escrowId: match2.escrow.id, reason: 'timeout' });
@@ -113,8 +124,10 @@ test('server.mjs and /alliance UI wire /api/marketplace/* endpoints and panel', 
   assert.match(serverJs, /\/api\/marketplace\/escrow\/settle/);
   assert.match(serverJs, /\/api\/marketplace\/escrow\/refund/);
   assert.match(serverJs, /\/api\/marketplace\/wallet/);
+  assert.match(serverJs, /\/api\/marketplace\/escrows\/export\.csv/);
 
   assert.match(indexHtml, /id="alliance-marketplace-panel"/);
+  assert.match(indexHtml, /id="lnk-mkt-export-csv"/);
   assert.match(indexHtml, /id="mkt-create-form"/);
   assert.match(indexHtml, /id="mkt-health-pill"/);
   assert.match(indexHtml, /id="btn-mkt-x402-quote"/);

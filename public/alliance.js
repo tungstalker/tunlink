@@ -2401,6 +2401,7 @@
     stlWallet: document.getElementById('stl-wallet-input'),
     stlWalletBtn: document.getElementById('btn-stl-wallet-summary'),
     stlBatchFromEscrowsBtn: document.getElementById('btn-stl-create-from-escrows'),
+    exportCsvLink: document.getElementById('lnk-mkt-export-csv'),
     stlRefresh: document.getElementById('btn-stl-refresh'),
     stlBody: document.getElementById('stl-batches-body'),
     stlProofOut: document.getElementById('stl-proof-output'),
@@ -2538,6 +2539,11 @@
   }
 
   els.stlRefresh?.addEventListener('click', () => refreshSettlementBatches());
+  els.exportCsvLink?.addEventListener('click', () => {
+    const w = els.stlWallet?.value?.trim() || '';
+    const base = '/api/marketplace/escrows/export.csv?status=settled';
+    els.exportCsvLink.setAttribute('href', w ? `${base}&wallet=${encodeURIComponent(w)}` : base);
+  });
 
   els.stlWalletBtn?.addEventListener('click', async () => {
     const wallet = els.stlWallet?.value?.trim() || '';

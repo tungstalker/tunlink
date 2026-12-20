@@ -358,7 +358,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.29';
+let APP_VERSION = '5.25.30';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -18456,6 +18456,19 @@ async function handleRequestInner(req, res) {
           if (req.method === 'GET' && pathname === '/api/marketplace/wallet') {
             const addr = url.searchParams.get('address') || '';
             return sendJson(res, 200, swarmMarketplace.getWalletSummary(addr));
+          }
+          if (req.method === 'GET' && pathname === '/api/marketplace/escrows/export.csv') {
+            const csv = swarmMarketplace.exportEscrowsCsv({
+              status: url.searchParams.get('status') || '',
+              wallet: url.searchParams.get('wallet') || ''
+            });
+            res.writeHead(200, {
+              'Content-Type': 'text/csv; charset=utf-8',
+              'Content-Disposition': 'attachment; filename="tunlink-marketplace-report.csv"',
+              'X-Content-Type-Options': 'nosniff'
+            });
+            res.end(csv);
+            return;
           }
           return sendJson(res, 404, { ok: false, error: 'Marketplace endpoint not found' });
         } catch (err) {

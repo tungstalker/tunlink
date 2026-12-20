@@ -384,4 +384,56 @@ export class SwarmMarketplaceManager {
     if (updated > 0) this._save();
     return updated;
   }
+
+  exportEscrowsCsv({ status = '', wallet = '' } = {}) {
+    const filterStatus = String(status || '').trim().toLowerCase();
+    const filterWallet = String(wallet || '').trim();
+    const safeCell = (raw) => {
+      let s = String(raw ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      if (/[",\n\r]/.test(s)) s = `"${s.replace(/"/g, '""')}"`;
+      return s;
+    };
+
+    const header = [
+      'escrow_id',
+      'listing_id',
+      'category',
+      'side',
+      'rail',
+      'status',
+      'seller_wallet',
+      'buyer_wallet',
+      'amount_tla',
+      'price_usdc',
+      'fee_usdc',
+      'seller_net_usdc',
+      'pouw_proof_hash',
+      'batch_id',
+      'settled_at'
+    ].join(',');
+
+    const rows = this.state.escrows
+      .filter((e) => (!filterStatus || e.status === filterStatus))
+      .filter((e) => (!filterWallet || e.sellerWallet === filterWallet || e.buyerWallet === filterWallet))
+      .map((e) => [
+        e.id,
+        e.listingId,
+        e.category,
+        e.side,
+        e.rail,
+        e.status,
+        e.sellerWallet,
+        e.buyerWallet,
+        e.amountTla,
+        e.priceUsdc,
+        e.feeUsdc,
+        e.sellerNetUsdc,
+        e.pouwProofHash || '',
+        e.batchId || '',
+        e.settledAt || ''
+      ].map(safeCell).join(','));
+
+    return [header, ...rows].join('\n') + '\n';
+  }
 }

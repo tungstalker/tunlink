@@ -1388,7 +1388,10 @@
                     <span class="mkt-pill">Volume: <strong id="mkt-volume-usdc">0</strong> USDC</span>
                   </div>
                 </div>
-                <button type="button" id="btn-mkt-refresh" class="btn btn-xs btn-ghost">🔄 Làm mới</button>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <a id="lnk-mkt-export-csv" href="/api/marketplace/escrows/export.csv?status=settled" class="btn btn-xs btn-ghost" download="tunlink-marketplace-report.csv" title="Tải báo cáo CSV các lệnh đã quyết toán">📥 Xuất CSV</a>
+                  <button type="button" id="btn-mkt-refresh" class="btn btn-xs btn-ghost">🔄 Làm mới</button>
+                </div>
               </div>
               <form id="mkt-create-form" class="mkt-form-grid">
                 <select id="mkt-category" aria-label="Loại giao dịch">
