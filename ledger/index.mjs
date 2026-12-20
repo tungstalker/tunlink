@@ -19,11 +19,17 @@ import {
 } from './crypto-wallet.mjs';
 import { SurvivalLedger, POUW_CHAIN_ID } from './survival-ledger.mjs';
 import { PouwEscrowEngine, DEFAULT_FEE_BPS } from './pouw-escrow.mjs';
+import { PouwAntiAbuseGuard } from './pouw-guard.mjs';
 import { estimatePouwTokenBudget } from '../src/autonomous-router.mjs';
 
 export * from './crypto-wallet.mjs';
 export * from './survival-ledger.mjs';
 export * from './pouw-escrow.mjs';
+export * from './pouw-provenance.mjs';
+export * from './pouw-loop-guard.mjs';
+export * from './pouw-verifier.mjs';
+export * from './pouw-vesting-ledger.mjs';
+export * from './pouw-guard.mjs';
 
 export const POUW_WALLET_FILENAME = 'pouw-wallet.keystore.json';
 export const LEGACY_WALLET_FILENAME = 'swarm-alliance.wallet.json';
@@ -117,9 +123,19 @@ export function openPouwSystem({
     walletCreated = true;
   }
 
+  const guard = new PouwAntiAbuseGuard({
+    dataDir: dir,
+    mode: 'shadow',
+    gatewayPublicKey: wallet?.publicKeyPem || '',
+    requireSignature: Boolean(wallet?.publicKeyPem),
+    offlineSingleNode: activeNodes <= 1,
+    clock
+  });
+
   const engine = new PouwEscrowEngine({
     ledger,
     wallet,
+    guard,
     feeBps,
     faucet,
     now: clock,
@@ -130,6 +146,7 @@ export function openPouwSystem({
   return {
     ledger,
     engine,
+    guard,
     wallet,
     keystorePath,
     legacyPath,

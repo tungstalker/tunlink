@@ -212,6 +212,79 @@ export async function handlePouwApi({
       return sendJson(res, out.ok ? 200 : 400, out);
     }
 
+    // ---- Shadow-mode Anti-Abuse Guard endpoints ----
+    if (req.method === 'GET' && pathname === '/api/pouw/guard/status') {
+      return sendJson(res, 200, { ok: true, ...(system.guard ? system.guard.status() : { mode: 'disabled' }) });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pouw/guard/validate-task') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      if (!system.guard) return jsonError(sendJson, res, 503, 'GUARD_UNAVAILABLE', 'PoUW anti-abuse guard chưa khởi tạo.');
+      const out = system.guard.admitTask({
+        envelope: body.envelope,
+        prompt: String(body.prompt || ''),
+        embedding: Array.isArray(body.embedding) ? body.embedding : null,
+        budget: body.budget || null,
+        expectedWorkerId: String(body.expectedWorkerId || ''),
+        requireSignature: body.requireSignature
+      });
+      return sendJson(res, out.ok ? 200 : 400, out);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pouw/guard/verify/commit') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      if (!system.guard) return jsonError(sendJson, res, 503, 'GUARD_UNAVAILABLE', 'PoUW anti-abuse guard chưa khởi tạo.');
+      const out = system.guard.commitReveal.commit({
+        task_id: String(body.task_id || ''),
+        verifier_id: String(body.verifier_id || ''),
+        commit_hash: String(body.commit_hash || '')
+      });
+      return sendJson(res, out.ok ? 200 : 400, out);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pouw/guard/verify/reveal') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      if (!system.guard) return jsonError(sendJson, res, 503, 'GUARD_UNAVAILABLE', 'PoUW anti-abuse guard chưa khởi tạo.');
+      const out = system.guard.commitReveal.reveal({
+        task_id: String(body.task_id || ''),
+        verifier_id: String(body.verifier_id || ''),
+        verdictObj: body.verdict,
+        salt: String(body.salt || ''),
+        verifierPublicKey: String(body.verifierPublicKey || '')
+      });
+      return sendJson(res, out.ok ? 200 : 400, {
+        ...out,
+        consensus: system.guard.commitReveal.getConsensus(String(body.task_id || ''))
+      });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/pouw/guard/vesting/status') {
+      if (!system.guard) return jsonError(sendJson, res, 503, 'GUARD_UNAVAILABLE', 'PoUW anti-abuse guard chưa khởi tạo.');
+      const nodeIdParam = url.searchParams.get('nodeId');
+      return sendJson(res, 200, {
+        ok: true,
+        vesting: system.guard.vesting.status(),
+        ...(nodeIdParam ? { node: system.guard.vesting.getNodeStatus(nodeIdParam) } : {})
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pouw/guard/vesting/confirm') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      if (!system.guard) return jsonError(sendJson, res, 503, 'GUARD_UNAVAILABLE', 'PoUW anti-abuse guard chưa khởi tạo.');
+      const out = body.rewardId
+        ? system.guard.vesting.confirmReward(String(body.rewardId))
+        : system.guard.vesting.confirmMatured();
+      return sendJson(res, out.ok ? 200 : 400, out);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pouw/guard/local-credit/convert') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const out = system.guard
+        ? system.guard.vesting.convertLocalCreditToSwarmToken({ nodeId: body.nodeId, amount: body.amount })
+        : { ok: false, code: 'LOCAL_CREDIT_NON_CONVERTIBLE', error: 'local_credit không thể quy đổi thẳng sang swarm_token.' };
+      return sendJson(res, 403, out);
+    }
+
     if (req.method === 'POST' && pathname === '/api/pouw/faucet/pow') {
       const body = await readJsonBody(req).catch(() => ({}));
       const { findFaucetPowNonce, faucetPowHash } = await import('./survival-ledger.mjs');

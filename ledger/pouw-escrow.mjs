@@ -62,11 +62,13 @@ export class PouwEscrowEngine {
     now = () => Date.now(),
     requireWorkerSignature = true,
     estimateBudget = null,
-    treasuryAddress = ''
+    treasuryAddress = '',
+    guard = null
   } = {}) {
     if (!ledger) throw new Error('PouwEscrowEngine cần một SurvivalLedger.');
     this.ledger = ledger;
     this.wallet = wallet || null;
+    this.guard = guard || null;
     this.feeBps = Math.max(0, Math.min(5000, Math.floor(Number(feeBps) || 0)));
     this.now = typeof now === 'function' ? now : () => Date.now();
     this.requireWorkerSignature = Boolean(requireWorkerSignature);
@@ -111,13 +113,22 @@ export class PouwEscrowEngine {
     return 100;
   }
 
-  async lockJob({ jobId, amount, requestHash = '', wallet = null } = {}) {
+  async lockJob({ jobId, amount, requestHash = '', wallet = null, provenance = null, prompt = '', budget = null } = {}) {
     const signer = wallet || this.wallet;
     if (!signer) {
       return { ok: false, code: 'SIGNER_REQUIRED', error: 'Chưa mở khóa ví để khóa escrow.' };
     }
     const id = String(jobId || '').trim();
     if (!id) return { ok: false, code: 'INVALID_JOB_ID', error: 'Thiếu jobId.' };
+    if (provenance && this.guard) {
+      const admit = this.guard.admitTask({
+        envelope: provenance,
+        prompt,
+        budget,
+        nowMs: this.now()
+      });
+      if (!admit.ok) return admit;
+    }
     const amt = Math.max(1, Math.floor(Number(amount) || 0));
     const res = await this.ledger.escrowLock({
       wallet: signer,
@@ -145,7 +156,8 @@ export class PouwEscrowEngine {
     output,
     outputHash = '',
     requireWorkerSignature = this.requireWorkerSignature,
-    meta = {}
+    meta = {},
+    guardContext = null
   } = {}) {
     const id = String(jobId || '').trim();
     const escrow = this.ledger.getEscrow(id);
@@ -196,6 +208,20 @@ export class PouwEscrowEngine {
 
     const amount = Math.max(1, Number(escrow.amount) || 0);
     const fee = this.computeFee(amount);
+    let shadowGuard = null;
+    if (guardContext && this.guard) {
+      const guardRes = this.guard.verifyAndCredit({
+        task: guardContext.task || { task_id: id },
+        output,
+        workerId: worker,
+        amount: amount - fee,
+        durationMs: guardContext.durationMs ?? null,
+        offline: Boolean(guardContext.offline),
+        nowMs: this.now()
+      });
+      if (!guardRes.ok) return guardRes;
+      shadowGuard = guardRes;
+    }
     const settlement = await this.ledger.escrowSettle({
       jobId: id,
       workerAddress: worker,
@@ -215,7 +241,8 @@ export class PouwEscrowEngine {
       evidenceHash: computedHash,
       block: settlement.block,
       workerAccount: this.ledger.accountOf(worker),
-      requesterAccount: this.ledger.accountOf(escrow.requester)
+      requesterAccount: this.ledger.accountOf(escrow.requester),
+      ...(shadowGuard ? { shadowGuard } : {})
     };
   }
 
@@ -292,7 +319,8 @@ export class PouwEscrowEngine {
         maxPerAddress: this.ledger.maxFaucetPerAddress
       },
       openEscrows: this.ledger.listEscrows().filter((e) => e.status === 'open').length,
-      recentEvents: this.events.slice(-20)
+      recentEvents: this.events.slice(-20),
+      guard: this.guard ? this.guard.status(this.now()) : null
     };
   }
 

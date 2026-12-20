@@ -24,6 +24,9 @@ function envInt(name, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.round(raw)));
 }
 
+export const POUW_MAX_FANOUT = 5;
+export const POUW_MAX_DEPTH = 2;
+
 export function isMapReduceEnabled() {
   return envFlag('TUNLINK_MAP_REDUCE', false);
 }
@@ -86,10 +89,15 @@ function buildPart(index, total, title, body, context) {
   };
 }
 
-export function splitInstruction(instruction = '', { maxParts = 4 } = {}) {
+export function splitInstruction(instruction = '', { maxParts = 4, provenance = null } = {}) {
   const text = String(instruction || '').trim();
   if (!text) return [];
-  const limit = Math.max(2, Math.min(8, Number(maxParts) || 4));
+  const rawLimit = provenance ? Math.min(POUW_MAX_FANOUT, Number(maxParts) || POUW_MAX_FANOUT) : (Number(maxParts) || 4);
+  const limit = Math.max(2, Math.min(provenance ? POUW_MAX_FANOUT : 8, rawLimit));
+  const nextDepth = provenance ? Number(provenance.depth || 0) + 1 : 0;
+  if (provenance && nextDepth > Math.min(POUW_MAX_DEPTH, Number(provenance.max_depth ?? POUW_MAX_DEPTH))) {
+    return [];
+  }
   const context = contextHeader(text);
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const bullets = lines.map((l) => l.match(BULLET_RE)?.[1]).filter(Boolean);
@@ -134,14 +142,45 @@ export function splitInstruction(instruction = '', { maxParts = 4 } = {}) {
 
   bodies = bodies.map((b) => String(b || '').trim()).filter(Boolean);
   if (bodies.length < 2) return [];
-  return bodies.map((body, i) => buildPart(i, bodies.length, titles[i], body, context));
+  const parts = bodies.map((body, i) => buildPart(i, bodies.length, titles[i], body, context));
+  if (!provenance) return parts;
+  const parentPool = Math.max(0, Math.floor(Number(provenance.remaining_reward ?? provenance.reward_pool ?? 0)));
+  const perPartReward = parentPool > 0 ? Math.floor(parentPool / parts.length) : 0;
+  return parts.map((p) => ({
+    ...p,
+    provenance: {
+      root_task_id: String(provenance.root_task_id || provenance.task_id || ''),
+      parent_id: String(provenance.task_id || ''),
+      origin_type: 'AGENT_INTERNAL',
+      owner_id: String(provenance.owner_id || ''),
+      depth: nextDepth,
+      max_depth: Math.min(POUW_MAX_DEPTH, Number(provenance.max_depth ?? POUW_MAX_DEPTH)),
+      max_fanout: Math.min(POUW_MAX_FANOUT, Number(provenance.max_fanout ?? POUW_MAX_FANOUT)),
+      reward_pool: 0,
+      allocated_reward: perPartReward
+    }
+  }));
 }
 
-export function decomposeTask(instruction = '', { maxParts = mapReduceMaxParts(), minChars = 700 } = {}) {
+export function decomposeTask(instruction = '', { maxParts = mapReduceMaxParts(), minChars = 700, provenance = null } = {}) {
+  if (provenance) {
+    const nextDepth = Number(provenance.depth || 0) + 1;
+    const maxDepth = Math.min(POUW_MAX_DEPTH, Number(provenance.max_depth ?? POUW_MAX_DEPTH));
+    if (nextDepth > maxDepth) {
+      return {
+        enabled: isMapReduceEnabled(),
+        parts: [],
+        blocked: true,
+        code: 'MAX_DEPTH_EXCEEDED',
+        reason: `Không thể chia nhỏ: depth (${nextDepth}) vượt quá max_depth (${maxDepth}).`
+      };
+    }
+  }
   if (!isDecomposable(instruction, { minChars })) {
     return { enabled: isMapReduceEnabled(), parts: [], reason: 'Yêu cầu ngắn hoặc không có cấu trúc để chia nhỏ.' };
   }
-  const parts = splitInstruction(instruction, { maxParts });
+  const effectiveMax = provenance ? Math.min(POUW_MAX_FANOUT, maxParts) : maxParts;
+  const parts = splitInstruction(instruction, { maxParts: effectiveMax, provenance });
   return {
     enabled: isMapReduceEnabled(),
     parts,

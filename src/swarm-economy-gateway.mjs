@@ -390,6 +390,7 @@ export function buildEconomyHealthReport({
   economy = null,
   marketplace = null,
   settlement = null,
+  pouwGuard = null,
   nowIso = new Date().toISOString()
 } = {}) {
   const safeCheck = (fn) => {
@@ -451,7 +452,23 @@ export function buildEconomyHealthReport({
             anchorFound: Boolean(stl.data?.anchor?.found),
             anchorHeight: Number(stl.data?.anchor?.height || 0)
           }
-        : { ok: false, error: stl.error }
+        : { ok: false, error: stl.error },
+      ...(pouwGuard
+        ? (() => {
+            const grd = safeCheck(() => pouwGuard.status());
+            return {
+              pouwGuard: grd.ok
+                ? {
+                    ok: true,
+                    mode: grd.data?.mode || 'shadow',
+                    dailyCap: Number(grd.data?.loopGuard?.daily?.dailyCap ?? 0),
+                    dailyUsed: Number(grd.data?.loopGuard?.daily?.used ?? 0),
+                    quarantinedCount: Number(grd.data?.vesting?.quarantinedCount ?? 0)
+                  }
+                : { ok: false, error: grd.error }
+            };
+          })()
+        : {})
     }
   };
 }
