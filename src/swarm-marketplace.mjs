@@ -338,4 +338,50 @@ export class SwarmMarketplaceManager {
       activeEscrows
     };
   }
+
+  listSettledEscrowsForBatch({ rail = '', limit = 100 } = {}) {
+    const filterRail = String(rail || '').trim().toLowerCase();
+    const cap = Math.max(1, Math.min(this.maxRecords, Number(limit) || 100));
+    const eligible = this.state.escrows
+      .filter((e) => e.status === 'settled' && !e.batchId)
+      .filter((e) => !filterRail || e.rail === filterRail)
+      .slice(0, cap);
+
+    const byWallet = new Map();
+    const escrowIds = [];
+    for (const e of eligible) {
+      escrowIds.push(e.id);
+      const cur = byWallet.get(e.sellerWallet) || {
+        walletAddress: e.sellerWallet,
+        destinationAddress: e.sellerWallet,
+        amountTla: 0,
+        escrowIds: []
+      };
+      cur.amountTla += Math.floor(Number(e.amountTla) || 0);
+      cur.escrowIds.push(e.id);
+      byWallet.set(e.sellerWallet, cur);
+    }
+
+    return {
+      escrowIds,
+      claims: Array.from(byWallet.values()).filter((c) => c.amountTla > 0)
+    };
+  }
+
+  markEscrowsBatched(escrowIds = [], batchId = '') {
+    const idSet = new Set((Array.isArray(escrowIds) ? escrowIds : []).map(String));
+    const cleanBatchId = String(batchId || '').trim();
+    if (!cleanBatchId || idSet.size === 0) return 0;
+    let updated = 0;
+    const now = new Date().toISOString();
+    for (const e of this.state.escrows) {
+      if (idSet.has(e.id) && e.status === 'settled' && !e.batchId) {
+        e.batchId = cleanBatchId;
+        e.batchedAt = now;
+        updated += 1;
+      }
+    }
+    if (updated > 0) this._save();
+    return updated;
+  }
 }

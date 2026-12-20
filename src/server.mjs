@@ -358,7 +358,7 @@ import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 
-let APP_VERSION = '5.25.25';
+let APP_VERSION = '5.25.26';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -18479,6 +18479,17 @@ async function handleRequestInner(req, res) {
             const body = await readJsonBody(req);
             const batch = swarmSettlementBridge.createBatch(body || {});
             return sendJson(res, 201, { ok: true, batch });
+          }
+          if (req.method === 'POST' && pathname === '/api/settlement/batches/from-escrows') {
+            const body = await readJsonBody(req);
+            const rail = String(body?.rail || 'base-sepolia').trim().toLowerCase();
+            const pending = swarmMarketplace.listSettledEscrowsForBatch({ rail, limit: Number(body?.limit || 100) });
+            if (pending.claims.length === 0) {
+              return sendJson(res, 400, { ok: false, error: `Chưa có escrow nào ở trạng thái settled chưa xuất batch cho mạng ${rail}.` });
+            }
+            const batch = swarmSettlementBridge.createBatch({ claims: pending.claims, rail });
+            const batchedEscrowsCount = swarmMarketplace.markEscrowsBatched(pending.escrowIds, batch.id);
+            return sendJson(res, 201, { ok: true, batch, batchedEscrowsCount });
           }
           if (req.method === 'GET' && pathname === '/api/settlement/proof') {
             const out = swarmSettlementBridge.getClaimProof({

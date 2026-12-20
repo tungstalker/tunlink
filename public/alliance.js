@@ -2399,6 +2399,8 @@
     stlViewer: document.getElementById('mkt-settlement-viewer'),
     stlCount: document.getElementById('stl-batches-count'),
     stlWallet: document.getElementById('stl-wallet-input'),
+    stlWalletBtn: document.getElementById('btn-stl-wallet-summary'),
+    stlBatchFromEscrowsBtn: document.getElementById('btn-stl-create-from-escrows'),
     stlRefresh: document.getElementById('btn-stl-refresh'),
     stlBody: document.getElementById('stl-batches-body'),
     stlProofOut: document.getElementById('stl-proof-output'),
@@ -2536,6 +2538,51 @@
   }
 
   els.stlRefresh?.addEventListener('click', () => refreshSettlementBatches());
+
+  els.stlWalletBtn?.addEventListener('click', async () => {
+    const wallet = els.stlWallet?.value?.trim() || '';
+    if (!wallet) {
+      setMsg('⚠️ Nhập địa chỉ ví vào ô tra cứu trước.');
+      els.stlWallet?.focus();
+      return;
+    }
+    try {
+      const res = await fetch(`/api/marketplace/wallet?address=${encodeURIComponent(wallet)}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (els.stlProofOut) {
+        els.stlProofOut.classList.remove('hidden');
+        els.stlProofOut.textContent = JSON.stringify(data, null, 2);
+      }
+      setMsg(`💰 Ví ${wallet}: ${data.settledTrades} lệnh settled • ${data.earnedTla} TLA • ${data.earnedUsdc} USDC.`);
+    } catch (err) {
+      setMsg(`❌ ${err?.message || 'Lỗi tra cứu doanh thu ví'}`);
+    }
+  });
+
+  els.stlBatchFromEscrowsBtn?.addEventListener('click', async () => {
+    const rail = document.getElementById('mkt-rail')?.value || 'base-sepolia';
+    els.stlBatchFromEscrowsBtn.disabled = true;
+    try {
+      const res = await fetch('/api/settlement/batches/from-escrows', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rail })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (els.stlProofOut) {
+        els.stlProofOut.classList.remove('hidden');
+        els.stlProofOut.textContent = JSON.stringify({ batchId: data.batch.id, merkleRoot: data.batch.merkleRoot, batchedEscrowsCount: data.batchedEscrowsCount }, null, 2);
+      }
+      setMsg(`📦 Đã xuất batch ${data.batch.id} từ ${data.batchedEscrowsCount} escrow (dry-run).`);
+      refreshSettlementBatches();
+    } catch (err) {
+      setMsg(`❌ ${err?.message || 'Không xuất được batch từ escrow'}`);
+    } finally {
+      els.stlBatchFromEscrowsBtn.disabled = false;
+    }
+  });
   els.filterQ?.addEventListener('input', () => renderFilteredListings());
   els.filterCat?.addEventListener('change', () => renderFilteredListings());
   els.filterRail?.addEventListener('change', () => renderFilteredListings());

@@ -123,12 +123,17 @@ test('server.mjs wires /api/settlement/* and ABI spec marks spec_only_not_deploy
   assert.match(serverJs, /\/api\/settlement\/proof/);
   assert.match(serverJs, /\/api\/settlement\/claim\/verify/);
   assert.match(serverJs, /\/api\/settlement\/contract-spec/);
+  assert.match(serverJs, /\/api\/settlement\/batches\/from-escrows/);
 
   const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
   const allianceJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'alliance.js'), 'utf8');
   assert.match(indexHtml, /id="mkt-settlement-viewer"/);
   assert.match(indexHtml, /id="stl-batches-body"/);
   assert.match(indexHtml, /id="stl-proof-output"/);
+  assert.match(indexHtml, /id="btn-stl-wallet-summary"/);
+  assert.match(indexHtml, /id="btn-stl-create-from-escrows"/);
+  assert.match(allianceJs, /\/api\/settlement\/batches\/from-escrows/);
+  assert.match(allianceJs, /\/api\/marketplace\/wallet/);
   assert.match(allianceJs, /\/api\/settlement\/batches/);
   assert.match(allianceJs, /\/api\/settlement\/proof/);
   assert.match(allianceJs, /\/api\/settlement\/claim\/verify/);

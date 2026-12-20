@@ -79,6 +79,14 @@ test('SwarmMarketplaceManager enforces non-custodial invariants, anti-wash-tradi
     assert.equal(wallet.earnedTla, 200);
     assert.ok(wallet.earnedUsdc > 0);
 
+    // Export settled escrows into batch candidates & block double-batching
+    const pending = mkt.listSettledEscrowsForBatch({ rail: 'base-sepolia' });
+    assert.equal(pending.claims.length, 1);
+    assert.equal(pending.claims[0].walletAddress, 'TLA1_SELLER_GPU_001');
+    assert.equal(pending.claims[0].amountTla, 200);
+    assert.equal(mkt.markEscrowsBatched(pending.escrowIds, 'batch_test_01'), 1);
+    assert.equal(mkt.listSettledEscrowsForBatch({ rail: 'base-sepolia' }).claims.length, 0);
+
     // Refund re-opens listing
     const match2 = mkt.matchListing({ listingId: tokenLst.id, buyerWallet: 'TLA1_BUYER_888' });
     const refunded = mkt.refundEscrow({ escrowId: match2.escrow.id, reason: 'timeout' });
