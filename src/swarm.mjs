@@ -72,7 +72,13 @@ import {
   mapReduceMaxParts,
   runMapReduce
 } from './task-decomposer.mjs';
-import { parseModelContextLimit, routeTaskWithFallback } from './capability-routing.mjs';
+import {
+  parseModelContextLimit,
+  routeTaskWithFallback,
+  isVisionModel,
+  getVisionModelsForNode,
+  VISION_MODEL_MISSING_HINT
+} from './capability-routing.mjs';
 
 export function estimateTextTokens(text = '') {
   const s = String(text || '');
@@ -3666,10 +3672,27 @@ export class SwarmOrchestrator {
 
     if (engine === 'local-ai') {
       const baseMessages = messages.length > 0 ? messages.map((m) => ({ ...m })) : [{ role: 'user', content: prompt }];
+      const trimmedPrompt = String(prompt || '').trim();
+      if (trimmedPrompt) {
+        const lastMsg = baseMessages[baseMessages.length - 1];
+        if (!lastMsg || lastMsg.role !== 'user') {
+          baseMessages.push({ role: 'user', content: trimmedPrompt });
+        }
+      }
       const validImages = rawImages;
       if (validImages.length > 0 && baseMessages.length > 0) {
-        const lastIdx = baseMessages.length - 1;
-        baseMessages[lastIdx] = { ...baseMessages[lastIdx], images: validImages };
+        let imgTargetIdx = -1;
+        for (let i = baseMessages.length - 1; i >= 0; i -= 1) {
+          if (baseMessages[i]?.role === 'user') {
+            imgTargetIdx = i;
+            break;
+          }
+        }
+        if (imgTargetIdx === -1) {
+          baseMessages.push({ role: 'user', content: trimmedPrompt || 'Hãy mô tả chi tiết hình ảnh đính kèm.', images: validImages });
+        } else {
+          baseMessages[imgTargetIdx] = { ...baseMessages[imgTargetIdx], images: validImages };
+        }
       }
       const chatMessages = baseMessages;
       const targetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
@@ -3690,13 +3713,54 @@ export class SwarmOrchestrator {
         };
         return [...clean].sort((a, b) => scoreMod(b) - scoreMod(a))[0];
       };
-      const nodeModelsList = (resolved.node?.ollama?.models || []).map((m) => m?.name || m).filter(Boolean);
+      const nodeModelsRaw = Array.isArray(resolved.node?.ollama?.models) ? resolved.node.ollama.models : [];
+      const nodeModelsList = nodeModelsRaw.map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean);
+      const fallbackModelsList = Array.isArray(resolved.node?.models) ? resolved.node.models.map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean) : [];
+      const effectiveNodeModels = nodeModelsList.length > 0 ? nodeModelsList : fallbackModelsList;
       let useModel = resolved.isSelf
-        ? (model || cfg.activeModel || cfg.defaultModel || pickBestModelName(nodeModelsList) || '')
-        : (model || resolved.node.activeModel || pickBestModelName(nodeModelsList) || cfg.defaultModel || '');
-      if (validImages.length > 0 && !/(vl|vision|llava|minicpm-v|pixtral|moondream|gemma3|qwen4|qwen3\.5|mimo)/i.test(String(useModel || ''))) {
-        const visionCandidate = nodeModelsList.find((n) => /(vl|vision|llava|minicpm-v|pixtral|moondream|gemma3|qwen4|qwen3\.5|mimo)/i.test(String(n)));
-        if (visionCandidate) useModel = visionCandidate;
+        ? (model || cfg.activeModel || cfg.defaultModel || pickBestModelName(effectiveNodeModels) || '')
+        : (model || resolved.node.activeModel || pickBestModelName(effectiveNodeModels) || cfg.defaultModel || '');
+      if (validImages.length > 0) {
+        const activeEntry = nodeModelsRaw.find((m) => (m?.name || m) === useModel) || useModel;
+        if (!isVisionModel(activeEntry)) {
+          const localVisionList = getVisionModelsForNode(resolved.node);
+          if (localVisionList.length > 0) {
+            useModel = localVisionList[0];
+          } else {
+            // Target node has NO Vision model → try auto-rerouting to another online Vision node in the cluster
+            const linkedNodes = typeof this.getLinkedNodes === 'function'
+              ? await Promise.resolve(this.getLinkedNodes()).catch(() => [])
+              : [];
+            const visionPeer = (Array.isArray(linkedNodes) ? linkedNodes : [])
+              .filter((ln) => ln && ln.online && ln.nodeId !== targetId && ln.ollama?.available && getVisionModelsForNode(ln).length > 0)
+              .sort((a, b) => Number(b.gpu?.vramGb || b.vramGb || 0) - Number(a.gpu?.vramGb || a.vramGb || 0))[0];
+            if (visionPeer) {
+              const rerouteModel = getVisionModelsForNode(visionPeer)[0];
+              const rerouted = await this._callNodeAiCore({
+                targetNodeId: visionPeer.nodeId,
+                engine: 'local-ai',
+                model: rerouteModel,
+                messages: chatMessages,
+                prompt: '',
+                images: validImages,
+                imageParts: validImageParts,
+                signal,
+                onDelta,
+                pinEngine: true,
+                deferLocalFallback
+              });
+              return {
+                ...rerouted,
+                failover: true,
+                failoverFromEngine: `${targetName}:${useModel || 'text-only'}`,
+                failoverReason: `Model "${useModel || 'text-only'}" trên ${targetName} chỉ hỗ trợ text → tự động chuyển sang ${visionPeer.nodeName} (${rerouteModel}) có Vision`
+              };
+            }
+            const vErr = new Error(VISION_MODEL_MISSING_HINT);
+            vErr.code = 'VISION_MODEL_REQUIRED';
+            throw vErr;
+          }
+        }
       }
       const flowId = this.matrix?.beginFlow({
         fromNodeId: cfg.nodeId,
@@ -3758,7 +3822,8 @@ export class SwarmOrchestrator {
           const pRaw = await pRes.text();
           if (!pRes.ok) throw new Error(`HTTP ${pRes.status}: ${pRaw.slice(0, 220)}`);
           const pJson = JSON.parse(pRaw || '{}');
-          return String(pJson?.message?.content || pJson?.response || '').trim();
+          const contentTxt = String(pJson?.message?.content || pJson?.response || '').trim();
+          return contentTxt || String(pJson?.message?.thinking || '').trim();
         };
         try {
           if (resolved.baseUrl) {
@@ -5187,6 +5252,9 @@ export class SwarmOrchestrator {
     if (mediaLocalOnly && smart?.intent) {
       smart.intent.wantsLocalPrivacy = true;
     }
+    if (smart.visionUnavailable && !smart.leadAi) {
+      throw new Error(smart.reason || VISION_MODEL_MISSING_HINT);
+    }
     const chosenLead = smart.leadAi || this.pickDefaultLeadAi(roster, effectivePreferred);
     if (!chosenLead) {
       throw new Error('Chưa có máy nào đang bật Local AI (Ollama), External API Pool hoặc AI CLI. Hãy bật Ollama hoặc thêm API Key!');
@@ -5949,7 +6017,7 @@ export class SwarmOrchestrator {
                 meta: { status: 'running', streaming: true, steps: job.progressSteps }
               });
             },
-            messages: directMessages,
+            messages: [...directMessages, { role: 'user', content: directUserPrompt }],
             prompt: directUserPrompt
           });
         } catch (err) {

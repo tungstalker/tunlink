@@ -470,6 +470,7 @@ export async function getOllamaDetails(ollamaUrl) {
             parameterSize: m.details?.parameter_size || '',
             quantization: m.details?.quantization_level || '',
             maxContext: Number(m.details?.context_length) || 0,
+            capabilities: Array.isArray(m.capabilities) ? m.capabilities.map((c) => String(c).toLowerCase()) : [],
             loaded: Boolean(loaded),
             vramGb: loaded?.vramGb || 0,
             contextLength: loaded?.contextLength || 0

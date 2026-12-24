@@ -20,7 +20,10 @@ import {
   inferNodeCapabilities,
   rankNodesForTask,
   annotateLeadWithCapabilities,
-  isCapabilityRoutingEnabled
+  isCapabilityRoutingEnabled,
+  isVisionModel,
+  getVisionModelsForNode,
+  VISION_MODEL_MISSING_HINT
 } from './capability-routing.mjs';
 import { getSharedCircuitBreakers, nodeEngineKey, cliAccountKey } from './circuit-breaker.mjs';
 export { isLocalAiFailureOrInadequate };
@@ -611,7 +614,8 @@ export function assessTaskHeaviness(instruction = '', { localNode = null, contex
     }
   }
 
-  const hasVisionModel = models.some((m) => /(vl|vision|llava|minicpm-v|pixtral|moondream|gemma3|gemma-3|mistral-small3\.1)/i.test(m));
+  const hasVisionModel = (Array.isArray(localNode?.ollama?.models) && localNode.ollama.models.some((m) => isVisionModel(m))) ||
+    models.some((m) => isVisionModel(m));
   const visionUnsupported = category === 'vision' && ollamaOn && !hasVisionModel;
   if (visionUnsupported) {
     reasons.push('Local AI chưa có model xử lý hình ảnh (Vision)');
@@ -801,10 +805,66 @@ function selectSmartComputeStrategyCore({
   if (healthyCliNodes.length > 0 || activeCliAccounts.length > 0) escalationChain.push('auto-rotate');
   if (rotateWithWebAi && activeWebChannels.length > 0) escalationChain.push('web-ai');
 
+  const visionLocalNodes = localCandidates.filter((r) => getVisionModelsForNode(r).length > 0);
+  const visionRequired = Boolean(needsVision || hasMedia);
+  if (visionRequired && visionLocalNodes.length === 0) {
+    const canUseCloudVision = !intent.wantsLocalPrivacy && onlineApis.length > 0;
+    if (!canUseCloudVision) {
+      return {
+        intent,
+        heaviness: { ...heaviness, category: 'vision', visionUnsupported: true },
+        escalationChain: [],
+        visionUnavailable: true,
+        leadAi: null,
+        reason: VISION_MODEL_MISSING_HINT,
+        recommendedWorkerEngine: 'none'
+      };
+    }
+  }
+
   // Respect explicit user choice if they pinned a specific non-auto lead (unless user explicitly requested online models/CLIs or pinned local engine is offline)
   if (preferredLead?.nodeId && preferredLead.nodeId !== '__auto__' && preferredLead.engine && preferredLead.engine !== 'auto-smart') {
     const matched = roster.find((r) => r.nodeId === preferredLead.nodeId);
     if (matched) {
+      // If the user sent an image/media and the pinned local node/model is text-only, auto-route to a Vision-capable node.
+      const matchedVisionModels = getVisionModelsForNode(matched);
+      const pinnedIsLocalText = ['local-ai', 'strata', 'basalt', 'magnitude'].includes(String(preferredLead.engine || '').toLowerCase());
+      const pinnedModelIsVision = isVisionModel(preferredLead.model || matched.activeModel || '');
+      if (visionRequired && pinnedIsLocalText && !pinnedModelIsVision) {
+        if (matchedVisionModels.length > 0) {
+          const pickedLocalVision = matchedVisionModels[0];
+          return {
+            intent,
+            heaviness: { ...heaviness, category: 'vision', visionUnsupported: false },
+            escalationChain,
+            leadAi: {
+              nodeId: matched.nodeId,
+              nodeName: matched.nodeName,
+              engine: 'local-ai',
+              model: pickedLocalVision
+            },
+            reason: `👁️ Model đang chọn chỉ hỗ trợ text → tự động chuyển sang model Vision **${pickedLocalVision}** trên **${matched.nodeName}**`,
+            recommendedWorkerEngine: 'local-ai'
+          };
+        }
+        if (visionLocalNodes.length > 0) {
+          const vNode = [...visionLocalNodes].sort((a, b) => (b.vramGb || 0) - (a.vramGb || 0))[0];
+          const vModel = getVisionModelsForNode(vNode)[0];
+          return {
+            intent,
+            heaviness: { ...heaviness, category: 'vision', visionUnsupported: false },
+            escalationChain,
+            leadAi: {
+              nodeId: vNode.nodeId,
+              nodeName: vNode.nodeName,
+              engine: 'local-ai',
+              model: vModel
+            },
+            reason: `👁️ Máy **${matched.nodeName}** chỉ có model text → tự động chuyển sang **${vNode.nodeName} (${vModel})** có Vision`,
+            recommendedWorkerEngine: 'local-ai'
+          };
+        }
+      }
       let effEngine = preferredLead.engine;
       let effModel = preferredLead.model || matched.activeModel || matched.models?.[0] || '';
       const matchedPrefLocal = String(matched.preferredLocalEngine || 'auto').toLowerCase();

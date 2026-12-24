@@ -10,7 +10,42 @@
 
 const TIER_ORDER = { thin: 0, cpu: 1, 'gpu-light': 2, 'gpu-heavy': 3 };
 
-const VISION_MODEL_RE = /(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|qwen2\.5-vl|qwen2-vl|llama3\.2-vision|gemma3|gemma-3|qwen4|qwen3\.5|mimo)/i;
+export const VISION_MODEL_RE = /(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|qwen2\.5-vl|qwen2-vl|llama3\.2-vision|gemma3|gemma-3|gemma4|gemma-4|llama4|qwen4|qwen3\.5|mimo|mistral-small3\.1|inkling)/i;
+export const RECOMMENDED_LIGHT_VISION_MODELS = [
+  { name: 'moondream', approxSize: '~1.7 GB', note: 'Siêu nhẹ, chạy tốt cả máy 4GB VRAM / CPU' },
+  { name: 'qwen2.5vl:3b', approxSize: '~3.2 GB', note: 'Đọc ảnh & OCR tiếng Việt/Anh tốt, nhẹ' },
+  { name: 'gemma3:4b', approxSize: '~3.3 GB', note: 'Đa phương thức cân bằng, hiểu ảnh & text tốt' }
+];
+export const VISION_MODEL_MISSING_HINT = '⚠️ Không có máy nào trong cụm TunLink đang cài model Vision (đọc ảnh). Model đang chọn chỉ hỗ trợ text nên không thể hiểu hình ảnh. Hãy tải 1 model Vision nhẹ (ví dụ: `moondream` ~1.7 GB, `qwen2.5vl:3b` ~3.2 GB, hoặc `gemma3:4b` ~3.3 GB) rồi gửi lại ảnh.';
+
+export function isVisionModel(entry) {
+  if (!entry) return false;
+  if (typeof entry === 'object') {
+    if (Array.isArray(entry.capabilities) && entry.capabilities.some((c) => /vision|image/i.test(String(c)))) {
+      return true;
+    }
+    const name = String(entry.name || entry.model || '');
+    return Boolean(name && VISION_MODEL_RE.test(name));
+  }
+  return VISION_MODEL_RE.test(String(entry));
+}
+
+export function getVisionModelsForNode(node = {}) {
+  const details = Array.isArray(node.ollama?.models) ? node.ollama.models : [];
+  const rawNames = Array.isArray(node.models) ? node.models : [];
+  const combined = [...details, ...rawNames];
+  const seen = new Set();
+  const out = [];
+  for (const item of combined) {
+    const name = typeof item === 'string' ? item : String(item?.name || item?.model || '');
+    if (!name || seen.has(name)) continue;
+    if (isVisionModel(item)) {
+      seen.add(name);
+      out.push(name);
+    }
+  }
+  return out;
+}
 const CODER_MODEL_RE = /(coder|codestral|devstral|starcoder|codellama|deepseek-coder|qwen2\.5-coder|qwen3-coder|qwen4|35b)/i;
 const REASON_MODEL_RE = /(r1|qwq|think|reason|deepseek-r1|qwen4|qwen3|phi4|llama3\.3|qwen2\.5|gemma3|mistral|70b|72b|35b|32b|27b|24b|14b)/i;
 const FAST_MODEL_RE = /(mini|flash|small|lite|(^|[:\-_])(?:0\.5|1|1\.5|2|3|4|7|8|9)b\b)/i;
@@ -150,7 +185,7 @@ export function inferNodeCapabilities(node = {}) {
   const capabilities = new Set();
   if (hasLocalLlm) capabilities.add('local-llm');
   if (isLocalGPU) capabilities.add('gpu');
-  if (allModels.some((m) => VISION_MODEL_RE.test(m))) capabilities.add('vision');
+  if (allModels.some((m) => VISION_MODEL_RE.test(m)) || (Array.isArray(node.ollama?.models) && node.ollama.models.some((m) => isVisionModel(m)))) capabilities.add('vision');
   if (allModels.some((m) => CODER_MODEL_RE.test(m))) capabilities.add('coding');
   if (allModels.some((m) => REASON_MODEL_RE.test(m))) capabilities.add('reasoning');
   if (allModels.some((m) => FAST_MODEL_RE.test(m))) capabilities.add('fast-chat');
