@@ -269,6 +269,8 @@ export class AutoUpdater {
     getTunnelSnapshot = null,
     getAppVersion = null,
     getPeerVersions = null,
+    isSwarmHost = null,
+    onAfterHostUpdateReady = null,
     defaultRemoteUrl = DEFAULT_UPDATE_REPO_URL,
     defaultBranch = DEFAULT_UPDATE_BRANCH,
     zipDownloadUrl = '',
@@ -284,6 +286,8 @@ export class AutoUpdater {
     this.getTunnelSnapshot = getTunnelSnapshot;
     this.getAppVersion = getAppVersion;
     this.getPeerVersions = typeof getPeerVersions === 'function' ? getPeerVersions : null;
+    this.isSwarmHost = typeof isSwarmHost === 'function' ? isSwarmHost : null;
+    this.onAfterHostUpdateReady = typeof onAfterHostUpdateReady === 'function' ? onAfterHostUpdateReady : null;
     this.defaultRemoteUrl = String(defaultRemoteUrl || DEFAULT_UPDATE_REPO_URL).trim();
     this.defaultBranch = String(defaultBranch || DEFAULT_UPDATE_BRANCH).trim() || 'main';
     this.zipDownloadUrl = String(zipDownloadUrl || '').trim();
@@ -292,6 +296,7 @@ export class AutoUpdater {
     this.checking = false;
     this.pendingApply = false;
     this._pendingHostManifest = null;
+    this._pendingPeerUpdate = null;
     this._lastScheduledCheckAt = Date.now();
     this._lastPeerVersionTriggerAt = 0;
     this._retryAtMs = 0;
@@ -451,11 +456,25 @@ export class AutoUpdater {
     return res;
   }
 
+  _isHostMandatoryAutoUpdate() {
+    if (process.env.TUNLINK_DISABLE_AUTOUPDATE === '1') return false;
+    if (this._isPublisherSourceMachine()) return false;
+    try {
+      return Boolean(this.isSwarmHost?.());
+    } catch {
+      return false;
+    }
+  }
+
   start() {
     // Initial check shortly after startup (12s delay so startup stays fast)
     setTimeout(() => {
-      if (this.getConfig().autoUpdate !== false) {
-        this.checkAndMaybeUpdate({ trigger: 'startup' }).catch(() => {});
+      const hostMandatory = this._isHostMandatoryAutoUpdate();
+      if (this.getConfig().autoUpdate !== false || hostMandatory) {
+        this.checkAndMaybeUpdate({
+          trigger: hostMandatory ? 'host-startup' : 'startup',
+          allowWhenAutoUpdateDisabled: hostMandatory
+        }).catch(() => {});
       } else {
         this.checkForUpdates().catch(() => {});
       }
@@ -468,30 +487,49 @@ export class AutoUpdater {
     if (this.timer) clearInterval(this.timer);
     // 60s wall-clock heartbeat so Linux/macOS sleep/suspend drift or transient errors self-heal promptly
     this.timer = setInterval(() => {
-      if (this.pendingApply && !this.isBusy()) {
-        this.applyUpdateNow().catch(() => {});
-        return;
+      if (!this.isBusy() && !this.checking) {
+        if (this.pendingApply) {
+          this.applyUpdateNow().catch(() => {});
+          return;
+        }
+        if (this._pendingPeerUpdate) {
+          const pending = this._pendingPeerUpdate;
+          this._pendingPeerUpdate = null;
+          this.checkAndMaybeUpdate({
+            trigger: pending.fromHost ? 'host-work-sync' : 'peer-version',
+            allowWhenAutoUpdateDisabled: Boolean(pending.fromHost)
+          }).catch(() => {});
+          return;
+        }
       }
-      if (this.getConfig().autoUpdate === false) return;
+      const hostMandatory = this._isHostMandatoryAutoUpdate();
+      if (this.getConfig().autoUpdate === false && !hostMandatory) return;
       if (this.getPeerVersions) {
         try {
           const peers = this.getPeerVersions() || [];
           for (const p of peers) {
             if (p?.version) {
-              const out = this.notifyPeerVersion(p.version, { peerName: p.nodeName || p.nodeId || '' });
+              const out = this.notifyPeerVersion(p.version, {
+                peerName: p.nodeName || p.nodeId || '',
+                fromHost: Boolean(p?.isHost)
+              });
               if (out?.triggered) return;
             }
           }
         } catch {}
       }
       const now = Date.now();
-      const intervalMs = Math.max(1, Number(this.getConfig().autoUpdateIntervalMin) || 10) * 60 * 1000;
+      const configuredIntervalMs = Math.max(1, Number(this.getConfig().autoUpdateIntervalMin) || 10) * 60 * 1000;
+      const intervalMs = hostMandatory ? Math.min(configuredIntervalMs, 2 * 60 * 1000) : configuredIntervalMs;
       const dueScheduled = (now - (this._lastScheduledCheckAt || 0)) >= intervalMs;
       const dueRetry = this._retryAtMs > 0 && now >= this._retryAtMs;
       if (!dueScheduled && !dueRetry) return;
       this._lastScheduledCheckAt = now;
       this._retryAtMs = 0;
-      this.checkAndMaybeUpdate({ trigger: dueRetry ? 'retry' : 'scheduled' })
+      this.checkAndMaybeUpdate({
+        trigger: dueRetry ? 'retry' : (hostMandatory ? 'host-scheduled' : 'scheduled'),
+        allowWhenAutoUpdateDisabled: hostMandatory
+      })
         .then((res) => {
           if (res?.state?.status === 'error' || res?.ok === false) {
             this._retryAtMs = Date.now() + 90_000;
@@ -1696,16 +1734,22 @@ export class AutoUpdater {
     }
   }
 
-  async checkAndMaybeUpdate({ forceApply = false, trigger = 'manual', skipRestart = false } = {}) {
+  async checkAndMaybeUpdate({ forceApply = false, trigger = 'manual', skipRestart = false, allowWhenAutoUpdateDisabled = false } = {}) {
     const info = await this.checkForUpdates();
     if (!forceApply && this._isPublisherSourceMachine()) {
       return { ok: true, updated: false, skippedPublisher: true, state: info };
     }
+    const allowAuto = Boolean(
+      forceApply ||
+      allowWhenAutoUpdateDisabled ||
+      this.getConfig().autoUpdate !== false ||
+      this._isHostMandatoryAutoUpdate()
+    );
     const shouldBootstrapNonGit = Boolean(forceApply && !info.isGitRepo && info.gitFound && info.status !== 'error');
     if (!info.available && !info.detached && !shouldBootstrapNonGit) {
       const diskVer = this._readLocalPackageVersion();
       const runningVer = typeof this.getAppVersion === 'function' ? String(this.getAppVersion() || '').trim() : '';
-      const canRestartStale = (forceApply || this.getConfig().autoUpdate !== false) && !this.isBusy() && !skipRestart;
+      const canRestartStale = allowAuto && !this.isBusy() && !skipRestart;
       if (diskVer && runningVer && compareSemver(diskVer, runningVer) > 0 && canRestartStale) {
         this._restoreExecPermissions();
         await this._syncDesktopAppAfterUpdate(diskVer).catch(() => {});
@@ -1723,8 +1767,7 @@ export class AutoUpdater {
       }
       return { ok: true, updated: false, state: info };
     }
-    const shouldApply = forceApply || this.getConfig().autoUpdate !== false;
-    if (!shouldApply) {
+    if (!allowAuto) {
       return { ok: true, updated: false, state: info };
     }
     console.log(`[TunLink Updater] Phát hiện bản mới từ GitHub (+${info.behindCount} commit, trigger=${trigger}): ${info.latestMessage || ''}`);
@@ -1735,13 +1778,18 @@ export class AutoUpdater {
   /**
    * Immediately kick off an auto-update when a Swarm peer reports a newer semver
    * so Host and workers stay in sync without waiting for the polling interval.
+   * When `fromHost` is true, workers interacting with the Swarm Host bypass
+   * `config.autoUpdate === false` and defer cleanly if busy until `onTaskFinished()`.
    */
-  notifyPeerVersion(peerVersion, { peerName = '', cooldownMs = 45_000 } = {}) {
+  notifyPeerVersion(peerVersion, { peerName = '', cooldownMs = 45_000, fromHost = false } = {}) {
     const cleanPeerVer = String(peerVersion || '').trim().replace(/^v/i, '');
     if (!/^\d+\.\d+\.\d+/.test(cleanPeerVer)) {
       return { triggered: false, reason: 'invalid_version' };
     }
-    if (this.getConfig()?.autoUpdate === false) {
+    if (process.env.TUNLINK_DISABLE_AUTOUPDATE === '1') {
+      return { triggered: false, reason: 'auto_update_env_disabled' };
+    }
+    if (!fromHost && this.getConfig()?.autoUpdate === false) {
       return { triggered: false, reason: 'auto_update_disabled' };
     }
     if (this._isPublisherSourceMachine()) {
@@ -1756,21 +1804,42 @@ export class AutoUpdater {
       return { triggered: false, reason: 'not_newer', peerVersion: cleanPeerVer, runningVer };
     }
     if (this.checking || this.isBusy?.()) {
-      return { triggered: false, reason: 'busy' };
+      this._pendingPeerUpdate = {
+        version: cleanPeerVer,
+        peerName,
+        fromHost: Boolean(fromHost || this._pendingPeerUpdate?.fromHost)
+      };
+      return { triggered: false, deferred: true, reason: 'busy', peerVersion: cleanPeerVer, runningVer };
     }
     const now = Date.now();
     if (this._lastPeerVersionTriggerAt && (now - this._lastPeerVersionTriggerAt) < cooldownMs) {
       return { triggered: false, reason: 'cooldown' };
     }
     this._lastPeerVersionTriggerAt = now;
-    console.log(`[TunLink Updater] Peer ${peerName || 'Swarm'} đang chạy v${cleanPeerVer} (> v${runningVer}) — kích hoạt tự cập nhật ngay...`);
-    Promise.resolve(this.checkAndMaybeUpdate({ trigger: 'peer-version' })).catch(() => {});
-    return { triggered: true, peerVersion: cleanPeerVer, runningVer };
+    console.log(`[TunLink Updater] ${fromHost ? 'Host' : 'Peer'} ${peerName || 'Swarm'} đang chạy v${cleanPeerVer} (> v${runningVer}) — kích hoạt tự cập nhật ngay...`);
+    Promise.resolve(this.checkAndMaybeUpdate({
+      trigger: fromHost ? 'host-work-sync' : 'peer-version',
+      allowWhenAutoUpdateDisabled: Boolean(fromHost)
+    })).catch(() => {});
+    return { triggered: true, fromHost: Boolean(fromHost), peerVersion: cleanPeerVer, runningVer };
+  }
+
+  notifyHostWorkVersion(hostVersion, opts = {}) {
+    return this.notifyPeerVersion(hostVersion, { ...opts, fromHost: true });
   }
 
   onTaskFinished() {
     if (this.pendingApply && !this.isBusy()) {
       this.applyUpdateNow().catch(() => {});
+      return;
+    }
+    if (this._pendingPeerUpdate && !this.isBusy() && !this.checking) {
+      const pending = this._pendingPeerUpdate;
+      this._pendingPeerUpdate = null;
+      Promise.resolve(this.checkAndMaybeUpdate({
+        trigger: pending.fromHost ? 'host-work-sync' : 'peer-version',
+        allowWhenAutoUpdateDisabled: Boolean(pending.fromHost)
+      })).catch(() => {});
     }
   }
 }

@@ -74,7 +74,7 @@ import {
 } from './explorer.mjs';
 import { runTerminalCommand } from './terminal.mjs';
 import { BridgeManager } from './bridge.mjs';
-import { AutoUpdater } from './updater.mjs';
+import { AutoUpdater, compareSemver } from './updater.mjs';
 import {
   getHostUpdateManifest,
   getHostUpdateBundlePath,
@@ -364,7 +364,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.36';
+let APP_VERSION = '5.25.37';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1037,7 +1037,13 @@ const agentTunnel = new AgentTunnelManager({
         dirty = true;
       }
       if (profile.version && typeof updater !== 'undefined') {
-        try { updater.notifyPeerVersion(profile.version, { peerName: profile.nodeName || nodeId }); } catch {}
+        try {
+          syncSwarmVersionOnHostInteraction({
+            peerNodeId: nodeId,
+            peerName: profile.nodeName || nodeId,
+            peerVersion: profile.version
+          });
+        } catch {}
       }
       if (profile.lanIp && (peer.lanIp !== profile.lanIp || String(peer.lanIp || '').startsWith('192.168.137.'))) {
         peer.lanIp = profile.lanIp;
@@ -1109,7 +1115,13 @@ const desktopTunnelClient = new DesktopOutboundTunnelClient({
     }
     const peerVer = msg?.profile?.version || msg?.version;
     if (peerVer && typeof updater !== 'undefined') {
-      try { updater.notifyPeerVersion(peerVer, { peerName: msg?.profile?.nodeName || peerId }); } catch {}
+      try {
+        syncSwarmVersionOnHostInteraction({
+          peerNodeId: peerId,
+          peerName: msg?.profile?.nodeName || peerId,
+          peerVersion: peerVer
+        });
+      } catch {}
     }
   }
 });
@@ -2459,6 +2471,7 @@ const swarm = new SwarmOrchestrator({
       instruction: job?.instruction || '',
       reply: job?.finalSummary || ''
     });
+    try { updater?.onTaskFinished?.(); } catch {}
   },
   callMeshExternalApi,
   callMeshGenerateImage,
@@ -3392,18 +3405,81 @@ const logAuditor = new LogAuditor({
   watchdog
 });
 
+const hostPeerUpdateNudgeAt = new Map();
+
+function isThisMachineSwarmHost() {
+  try {
+    const activeId = getActiveSwarmId(config);
+    const hostId = resolveSwarmHostNodeId(config, activeId, []);
+    return hostId === config.nodeId;
+  } catch {
+    return false;
+  }
+}
+
+function triggerHostPeerAutoUpdate(targetNodeId, peerVersion = '', peerName = '') {
+  if (!isThisMachineSwarmHost()) return false;
+  if (process.env.TUNLINK_DISABLE_AUTOUPDATE === '1') return false;
+  const cleanPeerVer = String(peerVersion || '').trim().replace(/^v/i, '');
+  if (!/^\d+\.\d+\.\d+/.test(cleanPeerVer)) return false;
+  if (compareSemver(APP_VERSION, cleanPeerVer) <= 0) return false;
+  const resolved = findLinkedTarget(targetNodeId, null);
+  if (!resolved || resolved.isSelf || !resolved.node?.online) return false;
+  if (resolved.node.platform === 'android' || resolved.node.deviceType === 'mobile') return false;
+  const key = resolved.node.nodeId || String(targetNodeId || '');
+  const now = Date.now();
+  const lastAt = hostPeerUpdateNudgeAt.get(key) || 0;
+  if (now - lastAt < 90_000) return false;
+  hostPeerUpdateNudgeAt.set(key, now);
+  peerFetch(resolved, '/api/update/check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      apply: true,
+      trigger: 'host-sync',
+      fromHost: true,
+      hostVersion: APP_VERSION
+    }),
+    timeoutMs: 20000
+  }).catch(() => {});
+  console.log(`[Swarm Host Sync] Đẩy lệnh tự cập nhật sang ${peerName || resolved.node.nodeName || key} (v${cleanPeerVer} -> v${APP_VERSION})`);
+  return true;
+}
+
+function syncSwarmVersionOnHostInteraction({ peerNodeId = '', peerName = '', peerVersion = '', peerClaimsHost = false } = {}) {
+  const cleanPeerVer = String(peerVersion || '').trim().replace(/^v/i, '');
+  if (!/^\d+\.\d+\.\d+/.test(cleanPeerVer) || typeof updater === 'undefined') return;
+  const activeId = getActiveSwarmId(config);
+  const hostId = resolveSwarmHostNodeId(config, activeId, []);
+  const peerIsHost = Boolean(peerClaimsHost || (peerNodeId && hostId && peerNodeId === hostId));
+  if (peerIsHost && compareSemver(cleanPeerVer, APP_VERSION) > 0) {
+    updater.notifyHostWorkVersion(cleanPeerVer, { peerName: peerName || peerNodeId || 'Swarm Host' });
+  } else if (isThisMachineSwarmHost() && peerNodeId && peerNodeId !== config.nodeId && compareSemver(APP_VERSION, cleanPeerVer) > 0) {
+    triggerHostPeerAutoUpdate(peerNodeId, cleanPeerVer, peerName);
+  } else if (compareSemver(cleanPeerVer, APP_VERSION) > 0) {
+    updater.notifyPeerVersion(cleanPeerVer, { peerName: peerName || peerNodeId || 'Swarm' });
+  }
+}
+
 const updater = new AutoUpdater({
   getConfig: () => config,
   saveConfig,
   isBusy: () => busyState.busy,
   dataDir: DATA_DIR,
   getAppVersion: () => APP_VERSION,
+  isSwarmHost: () => isThisMachineSwarmHost(),
   getPeerVersions: () => {
     try {
+      const hostId = resolveSwarmHostNodeId(config, getActiveSwarmId(config), []);
       return discovery
         .getTrustedNodes()
         .filter((n) => n.online && n.version)
-        .map((n) => ({ nodeId: n.nodeId, nodeName: n.nodeName || n.nodeId, version: n.version }));
+        .map((n) => ({
+          nodeId: n.nodeId,
+          nodeName: n.nodeName || n.nodeId,
+          version: n.version,
+          isHost: Boolean(hostId && n.nodeId === hostId)
+        }));
     } catch {
       return [];
     }
@@ -3642,13 +3718,19 @@ const claimPoller = setInterval(() => {
 
 function sendJson(res, status, data, extraHeaders = {}) {
   const body = JSON.stringify(data, null, 2);
+  const swarmHeaders = {
+    'X-TunLink-Version': APP_VERSION,
+    'X-TunLink-Node': config.nodeId,
+    ...(isThisMachineSwarmHost() ? { 'X-TunLink-Swarm-Host': '1' } : {})
+  };
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Private-Network': 'true',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-TunLink-Chat-Proxy, X-TunLink-Chat-Local, Range, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Version, X-TunLink-Swarm-Host, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-TunLink-Chat-Proxy, X-TunLink-Chat-Local, Range, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-File-Name',
+    'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-File-Name, X-TunLink-Version, X-TunLink-Node, X-TunLink-Swarm-Host',
+    ...swarmHeaders,
     ...(res.__tunlinkCorsHeaders || {}),
     ...extraHeaders
   });
@@ -4019,6 +4101,8 @@ function authenticatePeer(req) {
 function peerAuthHeaders(peer) {
   return {
     'X-TunLink-Node': config.nodeId,
+    'X-TunLink-Version': APP_VERSION,
+    ...(isThisMachineSwarmHost() ? { 'X-TunLink-Swarm-Host': '1' } : {}),
     Authorization: `Bearer ${peer.sharedSecret}`
   };
 }
@@ -4308,11 +4392,27 @@ async function peerFetch(resolved, apiPath, options = {}) {
   if (!fetchOpts.signal && (explicitTimeoutMs || hasWs || effectiveTimeout > 12000)) {
     fetchOpts.signal = AbortSignal.timeout(effectiveTimeout);
   }
+  const inspectPeerResVersion = (resp) => {
+    if (!resp || apiPath.startsWith('/api/update/')) return resp;
+    try {
+      const peerVer = resp.headers?.get?.('x-tunlink-version') || '';
+      const peerClaimsHost = resp.headers?.get?.('x-tunlink-swarm-host') === '1';
+      if (peerVer) {
+        syncSwarmVersionOnHostInteraction({
+          peerNodeId: nodeId,
+          peerName: resolved?.node?.nodeName || resolved?.peer?.nodeName || nodeId,
+          peerVersion: peerVer,
+          peerClaimsHost
+        });
+      }
+    } catch {}
+    return resp;
+  };
   try {
-    return await fetch(`${baseUrl}${apiPath}`, fetchOpts);
+    return inspectPeerResVersion(await fetch(`${baseUrl}${apiPath}`, fetchOpts));
   } catch (err) {
     if (hasWs) {
-      return agentTunnel.fetchLike(nodeId, apiPath, options);
+      return inspectPeerResVersion(await agentTunnel.fetchLike(nodeId, apiPath, options));
     }
     throw err;
   }
@@ -10408,10 +10508,17 @@ async function handleRequestInner(req, res) {
 
       // Check & apply GitHub auto-update immediately
       if (req.method === 'POST' && pathname === '/api/update/check') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const trigger = String(body?.trigger || 'manual');
+        const fromHost = Boolean(body?.fromHost || trigger === 'host-sync');
+        if (fromHost && updater.isBusy?.() && body?.hostVersion) {
+          updater.notifyHostWorkVersion(body.hostVersion, { peerName: 'Swarm Host' });
+          return sendJson(res, 200, { ok: true, deferred: true, updated: false, version: APP_VERSION });
+        }
         const result = await updater.checkAndMaybeUpdate({
-          forceApply: Boolean(body.apply),
-          trigger: 'manual'
+          forceApply: Boolean(body.apply && !fromHost),
+          allowWhenAutoUpdateDisabled: fromHost,
+          trigger
         });
         return sendJson(res, 200, result);
       }
@@ -19560,6 +19667,20 @@ async function handleRequestInner(req, res) {
       if (!auth.ok) {
         return sendJson(res, 401, { error: auth.error, code: auth.code, responderNodeId: config.nodeId });
       }
+      if (!auth.isLocal && !pathname.startsWith('/api/update/')) {
+        const hdrVer = String(req.headers['x-tunlink-version'] || '').trim();
+        const hdrHost = req.headers['x-tunlink-swarm-host'] === '1';
+        if (hdrVer) {
+          try {
+            syncSwarmVersionOnHostInteraction({
+              peerNodeId: auth.peerNodeId || String(req.headers['x-tunlink-node'] || ''),
+              peerName: auth.peer?.nodeName || '',
+              peerVersion: hdrVer,
+              peerClaimsHost: hdrHost
+            });
+          } catch {}
+        }
+      }
 
       // Cluster-wide diagnostics: capabilities, slots, telemetry scores and
       // circuit breaker states in one payload (behind peer/portal auth).
@@ -22863,6 +22984,16 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   }
   if (process.env.TUNLINK_DISABLE_AUTOUPDATE !== '1') {
     updater.start();
+    setTimeout(() => {
+      if (!isThisMachineSwarmHost()) return;
+      try {
+        for (const p of discovery.getTrustedNodes()) {
+          if (p?.online && p.version) {
+            triggerHostPeerAutoUpdate(p.nodeId, p.version, p.nodeName || p.nodeId);
+          }
+        }
+      } catch {}
+    }, 22000).unref();
   }
   autoPush.start();
   watchdog.start();
