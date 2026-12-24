@@ -13097,6 +13097,123 @@ window.healNodeAction = async (targetNodeId, action) => {
 // =========================================================
 let matrixFastTimer = null;
 
+function shortDashMatrixModel(model) {
+  const raw = String(model || '').trim();
+  if (!raw) return '';
+  const cleaned = raw.replace(/^hf\.co\/[^/]+\//i, '').replace(/^https?:\/\/[^/]+\//i, '');
+  return cleaned.length > 34 ? `${cleaned.slice(0, 31)}…` : cleaned;
+}
+
+function formatDashMatrixDuration(ms) {
+  const val = Math.max(0, Number(ms) || 0);
+  if (val >= 60000) {
+    const totalSec = Math.floor(val / 1000);
+    return `${Math.floor(totalSec / 60)}:${String(totalSec % 60).padStart(2, '0')}`;
+  }
+  return `${(val / 1000).toFixed(1)}s`;
+}
+
+function buildDashboardMatrixView(mat) {
+  const now = Date.now();
+  const flows = Array.isArray(mat?.flows) ? mat.flows : [];
+  const runningFlows = flows.filter((f) => f && f.status === 'running');
+  const activeJobs = Array.isArray(mat?.activeJobs) ? mat.activeJobs : [];
+
+  const running = [];
+  const errored = [];
+  const ready = [];
+
+  for (const n of (mat?.nodes || [])) {
+    if (!n || n.online === false || n.state === 'offline') continue;
+
+    const nodeRunningFlows = runningFlows.filter((f) => f.fromNodeId === n.nodeId || f.toNodeId === n.nodeId);
+    const nodeRunningSubtasks = [];
+    const nodeLeadJobs = [];
+    for (const j of activeJobs) {
+      if (!j) continue;
+      if (j.leadNodeId && j.leadNodeId === n.nodeId) nodeLeadJobs.push(j);
+      for (const st of (j.subtasks || [])) {
+        if (st && st.status === 'running' && st.nodeId === n.nodeId) {
+          nodeRunningSubtasks.push(st);
+        }
+      }
+    }
+
+    const isRunning = n.state === 'running' || Boolean(n.busy) || nodeRunningFlows.length > 0 || nodeRunningSubtasks.length > 0;
+    const isError = !isRunning && n.state === 'error';
+    const isVirtual = n.deviceType === 'cloud' || n.deviceType === 'world';
+    if (isVirtual && !isRunning && !isError) continue;
+
+    const primaryFlow = nodeRunningFlows[0] || null;
+    const primarySub = nodeRunningSubtasks[0] || null;
+    const primaryJob = nodeLeadJobs[0] || null;
+
+    if (isRunning) {
+      const taskTitle = String(
+        primarySub?.title ||
+        primaryJob?.prompt ||
+        primaryFlow?.actionLabel ||
+        n.actionLabel ||
+        'Đang xử lý tác vụ AI'
+      ).trim();
+      const rawDetail = String(primaryFlow?.detail || n.detail || '').trim();
+      const taskDetail = rawDetail && rawDetail !== taskTitle ? rawDetail : '';
+      const model = String(
+        primaryFlow?.model ||
+        primarySub?.model ||
+        primaryJob?.leadModel ||
+        n.activeModel ||
+        n.activeEngine ||
+        ''
+      ).trim();
+      let durationMs = 0;
+      for (const f of nodeRunningFlows) {
+        const d = Number(f.liveDurationMs || f.durationMs || 0);
+        if (d > durationMs) durationMs = d;
+      }
+      if (!durationMs && primaryJob?.createdAt) {
+        const started = new Date(primaryJob.createdAt).getTime();
+        if (Number.isFinite(started)) durationMs = Math.max(0, now - started);
+      }
+      running.push({
+        ...n,
+        state: 'running',
+        taskTitle,
+        taskDetail,
+        taskModel: model,
+        taskModelShort: shortDashMatrixModel(model),
+        durationMs,
+        taskEngine: primaryFlow?.engine || primarySub?.engine || n.activeEngine || 'ai'
+      });
+    } else if (isError) {
+      const model = String(n.activeModel || '').trim();
+      errored.push({
+        ...n,
+        state: 'error',
+        taskTitle: String(n.actionLabel || n.detail || 'Gặp lỗi khi xử lý').trim(),
+        taskDetail: String(n.detail || '').trim(),
+        taskModel: model,
+        taskModelShort: shortDashMatrixModel(model),
+        durationMs: 0,
+        taskEngine: n.activeEngine || 'error'
+      });
+    } else {
+      const model = String(n.activeModel || '').trim();
+      ready.push({
+        ...n,
+        taskModel: model,
+        taskModelShort: shortDashMatrixModel(model)
+      });
+    }
+  }
+
+  const orderedFlows = [
+    ...runningFlows,
+    ...flows.filter((f) => f && f.status !== 'running')
+  ];
+  return { running, errored, ready, orderedFlows };
+}
+
 function renderAiMatrix(mat) {
   if (!mat) return;
   const pill = document.getElementById('matrix-live-pill');
@@ -13104,79 +13221,97 @@ function renderAiMatrix(mat) {
   const flowsEl = document.getElementById('ai-matrix-flows');
   const countEl = document.getElementById('matrix-flow-count');
 
-  if (pill) {
-    pill.textContent = mat.summary || '🟢 Cụm sẵn sàng';
-    pill.className = `pill ${mat.activeCount > 0 ? 'pill-busy' : 'pill-ok'}`;
-  }
+  const view = buildDashboardMatrixView(mat);
+  const activeNodes = [...view.running, ...view.errored];
 
-  if (nodesEl) {
-    const list = mat.nodes || [];
-    if (list.length === 0) {
-      nodesEl.innerHTML = '<p class="muted small-text">Chưa có máy nào trong mạng.</p>';
+  if (pill) {
+    if (view.running.length > 0) {
+      pill.textContent = `⚡ ${view.running.length} máy đang chạy`;
+      pill.className = 'pill pill-busy';
+    } else if (view.errored.length > 0) {
+      pill.textContent = `⚠️ ${view.errored.length} máy lỗi`;
+      pill.className = 'pill pill-err';
     } else {
-      nodesEl.innerHTML = list.map((n) => {
-        const stLabel =
-          n.state === 'running'
-            ? '<span class="pill pill-busy">⚡ Đang chạy</span>'
-            : (n.state === 'error'
-              ? '<span class="pill pill-err">⚠️ Lỗi</span>'
-              : (n.state === 'offline'
-                ? '<span class="pill pill-off">Offline</span>'
-                : '<span class="pill pill-ok">🟢 Sẵn sàng</span>'));
-        const hwStr = n.deviceType === 'cloud'
-          ? '0% RAM/GPU máy'
-          : (n.deviceType === 'mobile'
-            ? 'Android Agent'
-            : `${n.vramGb ? `${n.vramGb}GB VRAM` : `${n.ramGb || 0}GB RAM`}`);
-        const cliStr = (n.clis || []).length > 0 ? `CLIs: ${n.clis.slice(0, 4).join(', ')}` : '';
-        return `
-          <div class="matrix-node state-${escapeHtml(n.state)} color-${escapeHtml(n.actionColor || 'blue')}">
-            <div class="matrix-node-top">
-              <div class="matrix-node-id">
-                <span class="matrix-node-icon">${escapeHtml(n.icon || '💻')}</span>
-                <div style="min-width:0;">
-                  <div class="matrix-node-name">${escapeHtml(n.nodeName)}${n.isSelf ? ' ★' : ''}</div>
-                  <div class="muted" style="font-size:0.71rem;">${escapeHtml(n.activeEngine || 'idle')}</div>
-                </div>
-              </div>
-              ${stLabel}
-            </div>
-            <div class="matrix-model-tag" title="${escapeHtml(n.activeModel || '')}">🧠 ${escapeHtml(n.activeModel || 'Sẵn sàng')}</div>
-            <div class="matrix-action-box">
-              <div class="matrix-action-label">${escapeHtml(n.actionIcon || '💤')} <span>${escapeHtml(n.actionLabel || 'Đang rảnh')}</span></div>
-              ${n.detail ? `<div class="matrix-action-detail" title="${escapeHtml(n.detail)}">${escapeHtml(n.detail)}</div>` : ''}
-            </div>
-            <div class="matrix-node-foot">
-              <span>${escapeHtml(hwStr)}</span>
-              <span>${escapeHtml(cliStr)}</span>
-            </div>
-          </div>`;
-      }).join('');
+      pill.textContent = `🟢 ${view.ready.length} máy trực tuyến • Rảnh`;
+      pill.className = 'pill pill-ok';
     }
   }
 
-  const flows = mat.flows || [];
+  if (nodesEl) {
+    if (activeNodes.length === 0 && view.ready.length === 0) {
+      nodesEl.innerHTML = '<p class="muted small-text">⚪ Chưa có máy nào đang trực tuyến.</p>';
+    } else {
+      const blocks = [];
+      if (activeNodes.length > 0) {
+        blocks.push(activeNodes.map((n) => {
+          const stLabel = n.state === 'running'
+            ? `<span class="pill pill-busy">⚡ ${formatDashMatrixDuration(n.durationMs)}</span>`
+            : '<span class="pill pill-err">⚠️ Lỗi</span>';
+          const hwStr = n.deviceType === 'cloud'
+            ? '0% RAM/GPU máy'
+            : (n.deviceType === 'mobile'
+              ? 'Android Agent'
+              : `${n.vramGb ? `${n.vramGb}GB VRAM` : `${n.ramGb || 0}GB RAM`}`);
+          return `
+            <div class="matrix-node state-${escapeHtml(n.state)} color-${escapeHtml(n.actionColor || 'blue')}">
+              <div class="matrix-node-top">
+                <div class="matrix-node-id">
+                  <span class="matrix-node-icon">${escapeHtml(n.icon || '💻')}</span>
+                  <div style="min-width:0;">
+                    <div class="matrix-node-name">${escapeHtml(n.nodeName)}${n.isSelf ? ' ★' : ''}</div>
+                    <div class="muted" style="font-size:0.71rem;">${escapeHtml(n.taskEngine || 'ai')}</div>
+                  </div>
+                </div>
+                ${stLabel}
+              </div>
+              <div class="matrix-action-box">
+                <div class="matrix-action-label">${escapeHtml(n.actionIcon || '⚡')} <span>${escapeHtml(n.taskTitle)}</span></div>
+                ${n.taskDetail ? `<div class="matrix-action-detail" title="${escapeHtml(n.taskDetail)}">${escapeHtml(n.taskDetail)}</div>` : ''}
+              </div>
+              ${n.taskModel ? `<div class="matrix-model-tag" title="${escapeHtml(n.taskModel)}">🧠 ${escapeHtml(n.taskModelShort)}</div>` : ''}
+              <div class="matrix-node-foot">
+                <span>${escapeHtml(hwStr)}</span>
+                <span>${n.state === 'running' ? 'Đang xử lý' : 'Cần kiểm tra'}</span>
+              </div>
+            </div>`;
+        }).join(''));
+      }
+      if (view.ready.length > 0) {
+        blocks.push(`
+          <div class="matrix-ready-strip" style="grid-column: 1 / -1;">
+            <span class="matrix-ready-label">🟢 Online sẵn sàng (${view.ready.length}):</span>
+            ${view.ready.map((n) => {
+              const tip = [n.taskModel || 'Sẵn sàng', n.activeEngine || '', n.vramGb ? `${n.vramGb}GB VRAM` : ''].filter(Boolean).join(' • ');
+              return `<span class="matrix-ready-chip" title="${escapeHtml(tip)}">${escapeHtml(n.icon || '💻')} <strong>${escapeHtml(n.nodeName)}${n.isSelf ? ' ★' : ''}</strong>${n.taskModelShort ? ` <span class="muted">· ${escapeHtml(n.taskModelShort)}</span>` : ''}</span>`;
+            }).join('')}
+          </div>`);
+      }
+      nodesEl.innerHTML = blocks.join('');
+    }
+  }
+
+  const flows = view.orderedFlows;
   if (countEl) {
-    countEl.textContent = `${mat.activeCount || 0} đang chạy • ${flows.length} gần nhất`;
+    countEl.textContent = `${view.running.length} máy chạy • ${flows.length} luồng`;
   }
   if (flowsEl) {
     if (flows.length === 0) {
-      flowsEl.innerHTML = '<p class="muted small-text">Chưa có luồng hoạt động nào. Khi anh giao lệnh cho AI, toàn bộ đường đi dữ liệu (lấy file, gọi API, chạy model, gửi patch...) sẽ hiện trực tiếp tại đây!</p>';
+      flowsEl.innerHTML = '<p class="muted small-text">Chưa có luồng hoạt động nào. Khi anh giao lệnh cho AI, toàn bộ đường đi dữ liệu sẽ hiện trực tiếp tại đây!</p>';
     } else {
-      flowsEl.innerHTML = flows.slice(0, 14).map((f) => {
+      flowsEl.innerHTML = flows.slice(0, 10).map((f) => {
         const cls = f.status === 'running' ? 'is-running' : (f.status === 'error' ? 'is-error' : 'is-done');
-        const durSec = ((f.liveDurationMs || f.durationMs || 0) / 1000).toFixed(1);
+        const durSec = formatDashMatrixDuration(f.liveDurationMs || f.durationMs || 0);
         const stBadge = f.status === 'running'
-          ? `<span class="pill pill-busy">⏳ ${durSec}s</span>`
+          ? `<span class="pill pill-busy">⏳ ${durSec}</span>`
           : (f.status === 'error'
-            ? `<span class="pill pill-err">❌ ${durSec}s</span>`
-            : `<span class="pill pill-ok">✅ ${durSec}s</span>`);
+            ? `<span class="pill pill-err">❌ ${durSec}</span>`
+            : `<span class="pill pill-ok">✅ ${durSec}</span>`);
         const sameNode = f.fromNodeId && f.fromNodeId === f.toNodeId;
         return `
           <div class="matrix-flow-row ${cls}">
             <div class="matrix-flow-endpoint" title="${escapeHtml(f.fromNodeName)}">🔹 ${escapeHtml(f.fromNodeName)}</div>
             <div class="matrix-flow-beam">
-              <div class="matrix-flow-badge">${escapeHtml(f.icon || '⚡')} ${escapeHtml(f.actionLabel)}${f.model ? ` • <code>${escapeHtml(f.model)}</code>` : ''}</div>
+              <div class="matrix-flow-badge">${escapeHtml(f.icon || '⚡')} ${escapeHtml(f.actionLabel)}${f.model ? ` • <code>${escapeHtml(shortDashMatrixModel(f.model))}</code>` : ''}</div>
               <div class="matrix-flow-line"></div>
               ${f.detail ? `<div class="matrix-flow-sub" title="${escapeHtml(f.detail)}">${escapeHtml(f.detail)}</div>` : ''}
             </div>
@@ -13219,35 +13354,49 @@ function renderSideAiMatrix(mat) {
   const flowsEl = document.getElementById('side-matrix-flows');
   const countEl = document.getElementById('side-matrix-flow-count');
 
+  const view = buildDashboardMatrixView(mat);
+  const activeNodes = [...view.running, ...view.errored];
+
   if (pill) {
-    pill.textContent = mat.activeCount > 0 ? `⚡ ${mat.activeCount} đang chạy` : '🟢 Sẵn sàng';
-    pill.className = `pill ${mat.activeCount > 0 ? 'pill-busy' : 'pill-ok'}`;
+    if (view.running.length > 0) {
+      pill.textContent = `⚡ ${view.running.length} đang chạy`;
+      pill.className = 'pill pill-busy';
+    } else if (view.errored.length > 0) {
+      pill.textContent = `⚠️ ${view.errored.length} lỗi`;
+      pill.className = 'pill pill-err';
+    } else {
+      pill.textContent = `🟢 ${view.ready.length} online`;
+      pill.className = 'pill pill-ok';
+    }
   }
   if (nodesEl) {
-    const list = mat.nodes || [];
-    if (list.length === 0) {
-      nodesEl.innerHTML = '<p class="muted small-text">Chưa có máy nào trong cụm.</p>';
+    if (activeNodes.length === 0 && view.ready.length === 0) {
+      nodesEl.innerHTML = '<p class="muted small-text">⚪ Chưa có máy nào đang trực tuyến.</p>';
     } else {
-      nodesEl.innerHTML = list.map((n) => {
-        const dot = n.state === 'running' ? '⚡' : (n.state === 'error' ? '⚠️' : (n.online ? '🟢' : '⚪'));
-        return `
+      const parts = [];
+      if (activeNodes.length > 0) {
+        parts.push(activeNodes.map((n) => `
           <div class="side-mnode state-${escapeHtml(n.state)}">
             <div class="side-mnode-top">
               <span class="side-mnode-name" title="${escapeHtml(n.nodeName)}">${escapeHtml(n.icon || '💻')} ${escapeHtml(n.nodeName)}${n.isSelf ? ' ★' : ''}</span>
-              <span>${dot}</span>
+              <span>${n.state === 'running' ? `⚡ ${formatDashMatrixDuration(n.durationMs)}` : '⚠️'}</span>
             </div>
-            <div class="side-mnode-meta">
-              <span title="${escapeHtml(n.activeModel || '')}">🧠 ${escapeHtml(n.activeModel || 'Sẵn sàng')}</span>
-              <span class="muted">${escapeHtml(n.activeEngine || 'idle')}</span>
-            </div>
-            <div class="side-mnode-act" title="${escapeHtml(n.detail || n.actionLabel || '')}">${escapeHtml(n.actionIcon || '💤')} ${escapeHtml(n.actionLabel || 'Đang rảnh')}${n.detail ? ` — ${escapeHtml(n.detail)}` : ''}</div>
-          </div>`;
-      }).join('');
+            <div class="side-mnode-act" title="${escapeHtml(n.taskDetail || n.taskTitle)}"><strong>${escapeHtml(n.taskTitle)}</strong>${n.taskDetail ? ` — ${escapeHtml(n.taskDetail)}` : ''}</div>
+            ${n.taskModel ? `<div class="side-mnode-meta"><span title="${escapeHtml(n.taskModel)}">🧠 ${escapeHtml(n.taskModelShort)}</span><span class="muted">${escapeHtml(n.taskEngine)}</span></div>` : ''}
+          </div>`).join(''));
+      }
+      if (view.ready.length > 0) {
+        parts.push(`<div class="side-ready-strip">
+          <span class="muted small-text">🟢 Sẵn sàng (${view.ready.length}):</span>
+          ${view.ready.map((n) => `<span class="side-ready-chip" title="${escapeHtml(n.taskModel || 'Sẵn sàng')}">${escapeHtml(n.icon || '💻')} ${escapeHtml(n.nodeName)}${n.isSelf ? ' ★' : ''}</span>`).join('')}
+        </div>`);
+      }
+      nodesEl.innerHTML = parts.join('');
     }
   }
-  const flows = mat.flows || [];
+  const flows = view.orderedFlows;
   if (countEl) {
-    countEl.textContent = `${mat.activeCount || 0} chạy • ${flows.length} gần đây`;
+    countEl.textContent = `${view.running.length} chạy • ${flows.length} luồng`;
   }
   if (flowsEl) {
     if (flows.length === 0) {
@@ -13255,12 +13404,12 @@ function renderSideAiMatrix(mat) {
     } else {
       flowsEl.innerHTML = flows.slice(0, 6).map((f) => {
         const cls = f.status === 'running' ? 'is-running' : (f.status === 'error' ? 'is-error' : 'is-done');
-        const durSec = ((f.liveDurationMs || f.durationMs || 0) / 1000).toFixed(1);
+        const durSec = formatDashMatrixDuration(f.liveDurationMs || f.durationMs || 0);
         const stIcon = f.status === 'running' ? '⏳' : (f.status === 'error' ? '❌' : '✅');
         return `
           <div class="side-mflow ${cls}" title="${escapeHtml(f.detail || f.actionLabel || '')}">
             <span class="side-mflow-text">${escapeHtml(f.icon || '⚡')} <strong>${escapeHtml(f.fromNodeName)}</strong> → <strong>${escapeHtml(f.toNodeName)}</strong>: ${escapeHtml(f.actionLabel)}</span>
-            <span class="muted" style="flex-shrink:0;">${stIcon} ${durSec}s</span>
+            <span class="muted" style="flex-shrink:0;">${stIcon} ${durSec}</span>
           </div>`;
       }).join('');
     }

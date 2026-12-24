@@ -1964,6 +1964,44 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   font-size: 0.72rem;
   color: var(--muted);
 }
+.matrix-ready-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.5);
+  border: 1px dashed rgba(148, 163, 184, 0.2);
+  font-size: 0.76rem;
+}
+.matrix-ready-label {
+  font-weight: 600;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+.matrix-ready-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid rgba(34, 197, 94, 0.28);
+  color: #e2e8f0;
+  font-size: 0.74rem;
+}
+html[data-theme="light"] .matrix-ready-strip,
+html[data-theme="light"] .matrix-ready-chip,
+html[data-theme="light"] .side-ready-strip,
+html[data-theme="light"] .side-ready-chip {
+  background: var(--panel);
+  border-color: var(--border);
+  color: var(--text);
+}
+html[data-theme="light"] .matrix-ready-label {
+  color: var(--text-strong);
+}
 
 /* Live Directional Data-Flow Lanes */
 .matrix-flows-wrap {
@@ -2255,6 +2293,27 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.side-ready-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 7px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px dashed rgba(148, 163, 184, 0.2);
+}
+.side-ready-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(34, 197, 94, 0.26);
+  color: #e2e8f0;
+  font-size: 0.72rem;
 }
 .side-matrix-flows {
   display: flex;

@@ -187,7 +187,7 @@
         </button>
         <button type="button" id="btn-toggle-matrix" class="menu-item">
           <span class="mi-ic">🗺️</span>
-          <span class="mi-txt">Ma trận hoạt động AI</span>
+          <span class="mi-txt">Ma trận hoạt động AI <span id="matrix-menu-badge" class="nav-badge hidden">0</span></span>
         </button>
         <a href="/?tab=tab-ecosystem" id="chat-bridge-badge" class="menu-item menu-link">
           <span class="mi-ic">✈️</span>
@@ -302,6 +302,15 @@
         </div>
         <div id="latest-updates-list" class="latest-updates-list hidden"></div>
       </section>
+
+      <!-- Live AI Activity Matrix Mini Strip (shown only when collapsed & machines are actively running) -->
+      <div id="chat-matrix-mini-strip" class="chat-matrix-mini-strip hidden" role="button" tabindex="0" title="Bấm để mở rộng Ma trận hoạt động AI trực tiếp">
+        <div class="cmm-left">
+          <span class="cmm-pulse" aria-hidden="true"></span>
+          <span id="chat-matrix-mini-text" class="cmm-text">⚡ Đang chạy...</span>
+        </div>
+        <button type="button" id="btn-expand-matrix" class="btn btn-xs btn-ghost">Mở rộng ▼</button>
+      </div>
 
       <!-- Live AI Activity Matrix Strip -->
       <section id="chat-matrix-drawer" class="chat-matrix-drawer hidden">

@@ -1476,8 +1476,7 @@ window.addEventListener('keydown', (e) => {
   }
   const matDrawer = document.getElementById('chat-matrix-drawer');
   if (matDrawer && !matDrawer.classList.contains('hidden')) {
-    matDrawer.classList.add('hidden');
-    document.getElementById('btn-toggle-matrix')?.classList.remove('active-item');
+    setChatMatrixDrawerOpen(false);
   }
   if (codeReviewState.open) closeCodeReviewPanel();
   if (
@@ -1491,20 +1490,227 @@ window.addEventListener('keydown', (e) => {
   setMobileComposerExtrasOpen(false);
 }, true);
 
-document.getElementById('btn-toggle-matrix')?.addEventListener('click', () => {
+const MATRIX_DRAWER_PREF_KEY = 'tunlink_chat_matrix_drawer_pref_v1';
+let chatMatrixDrawerPref = (() => {
+  try { return localStorage.getItem(MATRIX_DRAWER_PREF_KEY) || 'collapsed'; } catch { return 'collapsed'; }
+})();
+let chatMatrixRecentFlowsOpen = false;
+
+function shortMatrixModel(model) {
+  const raw = String(model || '').trim();
+  if (!raw) return '';
+  const cleaned = raw.replace(/^hf\.co\/[^/]+\//i, '').replace(/^https?:\/\/[^/]+\//i, '');
+  return cleaned.length > 34 ? `${cleaned.slice(0, 31)}…` : cleaned;
+}
+
+function formatMatrixDuration(ms) {
+  const val = Math.max(0, Number(ms) || 0);
+  if (val >= 60000) {
+    const totalSec = Math.floor(val / 1000);
+    const min = Math.floor(totalSec / 60);
+    const sec = totalSec % 60;
+    return `${min}:${String(sec).padStart(2, '0')}`;
+  }
+  return `${(val / 1000).toFixed(1)}s`;
+}
+
+function buildActiveMatrixView(mat) {
+  const now = Date.now();
+  const flows = Array.isArray(mat?.flows) ? mat.flows : [];
+  const runningFlows = flows.filter((f) => f && f.status === 'running');
+  const recentFinishedFlows = flows.filter((f) => f && f.status !== 'running').slice(0, 4);
+  const activeJobs = Array.isArray(mat?.activeJobs) ? mat.activeJobs : [];
+
+  const running = [];
+  const errored = [];
+  const ready = [];
+
+  for (const n of (mat?.nodes || [])) {
+    if (!n || n.online === false || n.state === 'offline') continue;
+
+    const nodeRunningFlows = runningFlows.filter((f) => f.fromNodeId === n.nodeId || f.toNodeId === n.nodeId);
+    const nodeRunningSubtasks = [];
+    const nodeLeadJobs = [];
+    for (const j of activeJobs) {
+      if (!j) continue;
+      if (j.leadNodeId && j.leadNodeId === n.nodeId) nodeLeadJobs.push(j);
+      for (const st of (j.subtasks || [])) {
+        if (st && st.status === 'running' && st.nodeId === n.nodeId) {
+          nodeRunningSubtasks.push({ ...st, parentPrompt: j.prompt || '' });
+        }
+      }
+    }
+
+    const isRunning = n.state === 'running' || Boolean(n.busy) || nodeRunningFlows.length > 0 || nodeRunningSubtasks.length > 0;
+    const isError = !isRunning && n.state === 'error';
+    const isVirtual = n.deviceType === 'cloud' || n.deviceType === 'world';
+
+    // Hide idle virtual nodes (External API Cloud / World API) unless actively running or errored
+    if (isVirtual && !isRunning && !isError) continue;
+
+    const primaryFlow = nodeRunningFlows[0] || null;
+    const primarySub = nodeRunningSubtasks[0] || null;
+    const primaryJob = nodeLeadJobs[0] || null;
+
+    if (isRunning) {
+      const taskTitle = String(
+        primarySub?.title ||
+        primaryJob?.prompt ||
+        primaryFlow?.actionLabel ||
+        n.actionLabel ||
+        'Đang xử lý tác vụ AI'
+      ).trim();
+
+      const metaParts = [];
+      if (primaryFlow && primaryFlow.fromNodeName && primaryFlow.toNodeName && primaryFlow.fromNodeId !== primaryFlow.toNodeId) {
+        metaParts.push(`${primaryFlow.fromNodeName} → ${primaryFlow.toNodeName}`);
+      }
+      const rawDetail = String(primaryFlow?.detail || n.detail || '').trim();
+      if (rawDetail && rawDetail !== taskTitle) metaParts.push(rawDetail);
+      const taskDetail = metaParts.join(' • ');
+
+      const model = String(
+        primaryFlow?.model ||
+        primarySub?.model ||
+        primaryJob?.leadModel ||
+        n.activeModel ||
+        n.activeEngine ||
+        'AI'
+      ).trim();
+
+      let durationMs = 0;
+      for (const f of nodeRunningFlows) {
+        const d = Number(f.liveDurationMs || f.durationMs || 0);
+        if (d > durationMs) durationMs = d;
+      }
+      if (!durationMs && primaryJob?.createdAt) {
+        const started = new Date(primaryJob.createdAt).getTime();
+        if (Number.isFinite(started)) durationMs = Math.max(0, now - started);
+      }
+      if (!durationMs && n.updatedAt) {
+        const updated = new Date(n.updatedAt).getTime();
+        if (Number.isFinite(updated)) durationMs = Math.max(0, now - updated);
+      }
+
+      running.push({
+        nodeId: n.nodeId,
+        nodeName: n.nodeName || n.nodeId,
+        icon: n.icon || '💻',
+        isSelf: Boolean(n.isSelf),
+        engine: primaryFlow?.engine || primarySub?.engine || n.activeEngine || 'ai',
+        taskTitle,
+        taskDetail,
+        subtaskCount: nodeRunningSubtasks.length,
+        flowCount: nodeRunningFlows.length,
+        model,
+        modelShort: shortMatrixModel(model),
+        durationMs,
+        state: 'running'
+      });
+    } else if (isError) {
+      const errTask = String(n.actionLabel || n.detail || 'Gặp lỗi khi xử lý').trim();
+      const model = String(n.activeModel || n.activeEngine || '').trim();
+      errored.push({
+        nodeId: n.nodeId,
+        nodeName: n.nodeName || n.nodeId,
+        icon: n.icon || '💻',
+        isSelf: Boolean(n.isSelf),
+        engine: n.activeEngine || 'error',
+        taskTitle: errTask,
+        taskDetail: String(n.detail || '').trim(),
+        subtaskCount: 0,
+        flowCount: 0,
+        model,
+        modelShort: shortMatrixModel(model),
+        durationMs: 0,
+        state: 'error'
+      });
+    } else {
+      const model = String(n.activeModel || '').trim();
+      ready.push({
+        nodeId: n.nodeId,
+        nodeName: n.nodeName || n.nodeId,
+        icon: n.icon || '💻',
+        isSelf: Boolean(n.isSelf),
+        engine: n.activeEngine || 'idle',
+        model,
+        modelShort: shortMatrixModel(model),
+        vramGb: Number(n.vramGb || 0)
+      });
+    }
+  }
+
+  return { running, errored, ready, runningFlows, recentFinishedFlows };
+}
+
+function updateChatMatrixMiniStrip(view) {
   const drawer = document.getElementById('chat-matrix-drawer');
-  const hidden = drawer?.classList.toggle('hidden');
-  document.getElementById('btn-toggle-matrix')?.classList.toggle('active-item', !hidden);
-  if (!hidden) {
+  const miniStrip = document.getElementById('chat-matrix-mini-strip');
+  const miniText = document.getElementById('chat-matrix-mini-text');
+  const menuBadge = document.getElementById('matrix-menu-badge');
+  const running = view?.running || [];
+
+  if (menuBadge) {
+    menuBadge.textContent = String(running.length);
+    menuBadge.classList.toggle('hidden', running.length === 0);
+  }
+  if (!miniStrip) return;
+
+  const isCollapsed = !drawer || drawer.classList.contains('hidden');
+  if (isCollapsed && running.length > 0) {
+    const preview = running.slice(0, 2).map((r) => `${r.nodeName} (${r.taskTitle})`).join(' • ');
+    const extra = running.length > 2 ? ` +${running.length - 2}` : '';
+    if (miniText) miniText.textContent = `⚡ ${running.length} máy đang chạy: ${preview}${extra}`;
+    miniStrip.classList.remove('hidden');
+  } else {
+    miniStrip.classList.add('hidden');
+  }
+}
+
+function setChatMatrixDrawerOpen(open, { persist = true } = {}) {
+  const drawer = document.getElementById('chat-matrix-drawer');
+  const isOpen = Boolean(open);
+  chatMatrixDrawerPref = isOpen ? 'open' : 'collapsed';
+  if (persist) {
+    try { localStorage.setItem(MATRIX_DRAWER_PREF_KEY, chatMatrixDrawerPref); } catch {}
+  }
+  drawer?.classList.toggle('hidden', !isOpen);
+  document.getElementById('btn-toggle-matrix')?.classList.toggle('active-item', isOpen);
+  if (isOpen) {
     document.getElementById('config-drawer')?.classList.add('hidden');
     document.getElementById('btn-toggle-cfg')?.classList.remove('active-item');
+    document.getElementById('chat-matrix-mini-strip')?.classList.add('hidden');
+  } else {
+    updateChatMatrixMiniStrip(buildActiveMatrixView(chatState?.liveMatrix));
   }
+}
+
+setChatMatrixDrawerOpen(chatMatrixDrawerPref === 'open', { persist: false });
+
+document.getElementById('btn-toggle-matrix')?.addEventListener('click', () => {
+  const drawer = document.getElementById('chat-matrix-drawer');
+  setChatMatrixDrawerOpen(drawer ? drawer.classList.contains('hidden') : true);
   closeMobileMenu();
 });
 
 document.getElementById('btn-close-matrix')?.addEventListener('click', () => {
-  document.getElementById('chat-matrix-drawer')?.classList.add('hidden');
-  document.getElementById('btn-toggle-matrix')?.classList.remove('active-item');
+  setChatMatrixDrawerOpen(false);
+});
+
+document.getElementById('btn-expand-matrix')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setChatMatrixDrawerOpen(true);
+});
+
+document.getElementById('chat-matrix-mini-strip')?.addEventListener('click', () => {
+  setChatMatrixDrawerOpen(true);
+});
+
+document.getElementById('chat-matrix-mini-strip')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    setChatMatrixDrawerOpen(true);
+  }
 });
 
 document.getElementById('btn-expand-updates')?.addEventListener('click', () => {
@@ -1520,8 +1726,7 @@ document.getElementById('latest-strip-summary')?.addEventListener('click', () =>
 });
 
 function openSettingsDrawer() {
-  document.getElementById('chat-matrix-drawer')?.classList.add('hidden');
-  document.getElementById('btn-toggle-matrix')?.classList.remove('active-item');
+  setChatMatrixDrawerOpen(false);
   document.getElementById('config-drawer')?.classList.remove('hidden');
   document.getElementById('btn-toggle-cfg')?.classList.add('active-item');
   closeMobileMenu();
@@ -1554,33 +1759,83 @@ function renderChatMatrix(mat) {
   const flowsEl = document.getElementById('chat-matrix-flows');
   if (!drawer || !nodesEl || !flowsEl) return;
 
-  if ((mat.activeCount || 0) > 0 && drawer.classList.contains('hidden')) {
-    drawer.classList.remove('hidden');
-  }
+  // Never auto-open the drawer during polling — respect user's collapse choice.
+  const view = buildActiveMatrixView(mat);
+  updateChatMatrixMiniStrip(view);
 
   if (pill) {
-    pill.textContent = mat.summary || '🟢 Sẵn sàng';
-    pill.className = `pill ${(mat.activeCount || 0) > 0 ? 'pill-run' : 'pill-done'}`;
+    if (view.running.length > 0) {
+      pill.textContent = `⚡ ${view.running.length} máy đang chạy`;
+      pill.className = 'pill pill-run';
+    } else if (view.errored.length > 0) {
+      pill.textContent = `⚠️ ${view.errored.length} máy gặp lỗi`;
+      pill.className = 'pill pill-err';
+    } else {
+      pill.textContent = `🟢 ${view.ready.length} máy trực tuyến • Rảnh`;
+      pill.className = 'pill pill-done';
+    }
   }
 
-  nodesEl.innerHTML = (mat.nodes || []).map((n) => `
-    <div class="cm-node ${n.state === 'running' ? 'running' : ''}">
-      <div class="cm-node-top">
-        <span>${esc(n.icon || '💻')} ${esc(n.nodeName)}</span>
-        <span>${n.state === 'running' ? '⚡' : (n.online ? '🟢' : '⚪')}</span>
-      </div>
-      <div class="cm-model">🧠 ${esc(n.activeModel || 'Sẵn sàng')}</div>
-      <div class="cm-act">${esc(n.actionIcon || '💤')} ${esc(n.actionLabel || 'Đang rảnh')}</div>
-    </div>
-  `).join('');
+  const activeRows = [...view.running, ...view.errored];
+  const parts = [];
+  if (activeRows.length > 0) {
+    parts.push(`<div class="cm-active-list">${activeRows.map((r) => `
+      <div class="cm-task-row ${r.state}">
+        <div class="cm-col-node">
+          <span class="cm-live-dot ${r.state}" aria-hidden="true"></span>
+          <div class="cm-node-info">
+            <div class="cm-node-name" title="${esc(r.nodeName)}">${esc(r.icon)} ${esc(r.nodeName)}${r.isSelf ? ' ★' : ''}</div>
+            <div class="cm-node-engine">${esc(r.engine)}</div>
+          </div>
+        </div>
+        <div class="cm-col-task">
+          <div class="cm-task-title" title="${esc(r.taskTitle)}">${esc(r.taskTitle)}</div>
+          ${(r.taskDetail || r.subtaskCount > 1) ? `
+            <div class="cm-task-meta">
+              ${r.taskDetail ? `<span>${esc(r.taskDetail)}</span>` : ''}
+              ${r.subtaskCount > 1 ? `<span class="cm-subtask-pill">${r.subtaskCount} tác vụ con</span>` : ''}
+            </div>` : ''}
+        </div>
+        <div class="cm-col-model">
+          ${r.model ? `<span class="cm-model-chip" title="${esc(r.model)}">🧠 ${esc(r.modelShort)}</span>` : ''}
+        </div>
+        <div class="cm-col-time">
+          <span class="cm-time-badge ${r.state}">${r.state === 'error' ? '⚠️ Lỗi' : `⏳ ${formatMatrixDuration(r.durationMs)}`}</span>
+        </div>
+      </div>`).join('')}</div>`);
+  } else {
+    parts.push('<div class="cm-idle-banner">🟢 Hiện không có tác vụ AI nào đang chạy.</div>');
+  }
 
-  const flows = (mat.flows || []).slice(0, 4);
-  flowsEl.innerHTML = flows.length === 0 ? '' : flows.map((f) => `
-    <div class="cm-flow ${f.status === 'running' ? 'running' : ''}">
-      <span>${esc(f.icon || '⚡')} <strong>${esc(f.fromNodeName)}</strong> → <strong>${esc(f.toNodeName)}</strong>: ${esc(f.actionLabel)}${f.model ? ` (${esc(f.model)})` : ''}</span>
-      <span>${f.status === 'running' ? '⏳' : (f.status === 'error' ? '❌' : '✅')} ${(((f.liveDurationMs || f.durationMs || 0) / 1000).toFixed(1))} giây</span>
-    </div>
-  `).join('');
+  if (view.ready.length > 0) {
+    parts.push(`<div class="cm-ready-strip">
+      <span class="cm-ready-label">🟢 Online sẵn sàng (${view.ready.length}):</span>
+      ${view.ready.map((n) => {
+        const tip = [n.model || 'Sẵn sàng', n.engine, n.vramGb ? `${n.vramGb}GB VRAM` : ''].filter(Boolean).join(' • ');
+        return `<span class="cm-ready-chip" title="${esc(tip)}">${esc(n.icon)} <span>${esc(n.nodeName)}${n.isSelf ? ' ★' : ''}</span>${n.modelShort ? `<span class="cm-rc-model">${esc(n.modelShort)}</span>` : ''}</span>`;
+      }).join('')}
+    </div>`);
+  } else if (activeRows.length === 0) {
+    parts.push('<div class="cm-ready-strip muted">⚪ Chưa có máy nào đang trực tuyến.</div>');
+  }
+  nodesEl.innerHTML = parts.join('');
+
+  if (view.recentFinishedFlows.length === 0) {
+    flowsEl.innerHTML = '';
+  } else {
+    flowsEl.innerHTML = `
+      <details class="cm-recent-flows"${chatMatrixRecentFlowsOpen ? ' open' : ''}>
+        <summary>📜 ${view.recentFinishedFlows.length} luồng vừa hoàn tất</summary>
+        <div class="cm-flow-list">${view.recentFinishedFlows.map((f) => `
+          <div class="cm-flow">
+            <span>${esc(f.icon || '⚡')} <strong>${esc(f.fromNodeName)}</strong> → <strong>${esc(f.toNodeName)}</strong>: ${esc(f.actionLabel)}${f.model ? ` (${esc(shortMatrixModel(f.model))})` : ''}</span>
+            <span>${f.status === 'error' ? '❌' : '✅'} ${formatMatrixDuration(f.liveDurationMs || f.durationMs || 0)}</span>
+          </div>`).join('')}
+        </div>
+      </details>`;
+    const det = flowsEl.querySelector('.cm-recent-flows');
+    det?.addEventListener('toggle', () => { chatMatrixRecentFlowsOpen = det.open; });
+  }
 }
 
 const lastRosterActiveModelMap = new Map();
@@ -3057,8 +3312,7 @@ document.getElementById('btn-toggle-cfg')?.addEventListener('click', () => {
   const hidden = drawer?.classList.toggle('hidden');
   document.getElementById('btn-toggle-cfg')?.classList.toggle('active-item', !hidden);
   if (!hidden) {
-    document.getElementById('chat-matrix-drawer')?.classList.add('hidden');
-    document.getElementById('btn-toggle-matrix')?.classList.remove('active-item');
+    setChatMatrixDrawerOpen(false);
   }
   closeMobileMenu();
 });
@@ -5585,25 +5839,51 @@ function renderDockAuxModules(state) {
     }
   }
 
-  // 2. Docked Live Matrix Module (scoped to project host when inside a project)
+  // 2. Docked Live Matrix Module (online-only, running tasks first)
   const dockMatPill = document.getElementById('dock-matrix-pill');
   const dockMatFlows = document.getElementById('dock-matrix-flows');
+  const dockMatView = buildActiveMatrixView(mat);
+  const scopedRunning = activeProj
+    ? dockMatView.running.filter((r) => r.nodeId === activeProj.hostNodeId || dockMatView.running.length > 0)
+    : dockMatView.running;
   const scopedFlows = activeProj
-    ? (mat.flows || []).filter((f) => f.fromNodeId === activeProj.hostNodeId || f.toNodeId === activeProj.hostNodeId).slice(0, 8)
-    : (mat.flows || []).slice(0, 8);
-  const runningScopedCount = scopedFlows.filter((f) => f.status === 'running').length;
+    ? (mat.flows || []).filter((f) => f.fromNodeId === activeProj.hostNodeId || f.toNodeId === activeProj.hostNodeId).slice(0, 6)
+    : (mat.flows || []).slice(0, 6);
+  const recentDoneFlows = scopedFlows.filter((f) => f.status !== 'running').slice(0, 4);
   if (dockMatPill) {
-    dockMatPill.textContent = runningScopedCount > 0 ? `⚡ ${runningScopedCount} luồng` : '🟢 Sẵn sàng';
-    dockMatPill.className = `pill ${runningScopedCount > 0 ? 'pill-run' : 'pill-done'}`;
+    if (scopedRunning.length > 0) {
+      dockMatPill.textContent = `⚡ ${scopedRunning.length} máy chạy`;
+      dockMatPill.className = 'pill pill-run';
+    } else {
+      dockMatPill.textContent = `🟢 ${dockMatView.ready.length} online`;
+      dockMatPill.className = 'pill pill-done';
+    }
   }
   if (dockMatFlows) {
-    dockMatFlows.innerHTML = scopedFlows.length === 0
-      ? `<div class="dock-empty">${activeProj ? `Chưa có luồng xử lý nào trên máy dự án "${esc(activeProj.projectName)}".` : 'Hiện chưa có luồng xử lý nào.'}</div>`
-      : scopedFlows.map((f) => `
-          <div class="cm-flow ${f.status === 'running' ? 'running' : ''}">
-            <span>${esc(f.icon || '⚡')} <strong>${esc(f.fromNodeName)}</strong> → <strong>${esc(f.toNodeName)}</strong>: ${esc(f.actionLabel)}</span>
-            <span>${f.status === 'running' ? '⏳' : (f.status === 'error' ? '❌' : '✅')}</span>
-          </div>`).join('');
+    const dockParts = [];
+    for (const r of scopedRunning) {
+      dockParts.push(`
+        <div class="cm-flow running" style="flex-direction:column;align-items:stretch;gap:3px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.icon)} ${esc(r.nodeName)}</strong>
+            <span class="cm-time-badge running">⏳ ${formatMatrixDuration(r.durationMs)}</span>
+          </div>
+          <div style="font-weight:600;color:#f1f5f9;">${esc(r.taskTitle)}</div>
+          ${r.model ? `<div class="cm-node-engine">🧠 ${esc(r.modelShort)}</div>` : ''}
+        </div>`);
+    }
+    for (const f of recentDoneFlows) {
+      dockParts.push(`
+        <div class="cm-flow">
+          <span>${esc(f.icon || '⚡')} <strong>${esc(f.fromNodeName)}</strong> → <strong>${esc(f.toNodeName)}</strong>: ${esc(f.actionLabel)}</span>
+          <span>${f.status === 'error' ? '❌' : '✅'} ${formatMatrixDuration(f.liveDurationMs || f.durationMs || 0)}</span>
+        </div>`);
+    }
+    if (dockParts.length === 0) {
+      dockMatFlows.innerHTML = `<div class="dock-empty">${dockMatView.ready.length > 0 ? `🟢 ${dockMatView.ready.length} máy đang trực tuyến • Chưa có tác vụ nào đang chạy.` : '⚪ Chưa có máy nào đang trực tuyến.'}</div>`;
+    } else {
+      dockMatFlows.innerHTML = dockParts.join('');
+    }
   }
 
   // 3. AI Bus & Open Fix Issues Module (scoped to project when open)

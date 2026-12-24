@@ -1972,11 +1972,32 @@ html[data-theme="light"] .dt-card,
 html[data-theme="light"] .cm-node,
 html[data-theme="light"] .cm-flow,
 html[data-theme="light"] .chat-matrix-drawer,
+html[data-theme="light"] .chat-matrix-mini-strip,
+html[data-theme="light"] .cm-task-row,
+html[data-theme="light"] .cm-ready-chip,
+html[data-theme="light"] .cm-idle-banner,
+html[data-theme="light"] .cm-recent-flows,
 html[data-theme="light"] .mod-picker-item,
 html[data-theme="light"] .sb-proj-item {
   background: var(--panel);
   border-color: var(--border);
   color: var(--text);
+}
+html[data-theme="light"] .cm-task-row.running {
+  background: #eff6ff;
+  border-color: rgba(59, 130, 246, 0.45);
+  border-left-color: #2563eb;
+}
+html[data-theme="light"] .cm-node-name,
+html[data-theme="light"] .cm-task-title,
+html[data-theme="light"] .cmm-text,
+html[data-theme="light"] .cm-ready-label {
+  color: var(--text-strong);
+}
+html[data-theme="light"] .cm-time-badge {
+  background: #dbeafe;
+  border-color: #93c5fd;
+  color: #1e3a8a;
 }
 html[data-theme="light"] .dt-card-title,
 html[data-theme="light"] .proj-dir-row.is-dir {
@@ -1991,7 +2012,8 @@ html[data-theme="light"] .sb-proj-item.active {
 html[data-theme="light"] .dt-badge-cat,
 html[data-theme="light"] .dt-preset-btn,
 html[data-theme="light"] .dt-var-chip,
-html[data-theme="light"] .cm-model {
+html[data-theme="light"] .cm-model,
+html[data-theme="light"] .cm-model-chip {
   background: var(--primary-soft);
   color: var(--primary-ink);
   border-color: var(--primary-border);
