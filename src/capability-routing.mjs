@@ -179,10 +179,16 @@ export function inferNodeCapabilities(node = {}) {
   let tier = 'thin';
   if (isMobile) tier = 'thin';
   else if (vramGb >= 12) tier = 'gpu-heavy';
-  else if (vramGb >= 6) tier = 'gpu-light';
+  else if (vramGb >= 4) tier = 'gpu-light';
   else if (ramGb >= 16) tier = 'cpu';
 
+  const swarmTier = isMobile
+    ? 'thin'
+    : (tier === 'gpu-heavy' ? 'heavy' : (hasLocalLlm || tier === 'gpu-light' || tier === 'cpu' ? 'light' : 'thin'));
+
   const capabilities = new Set();
+  if (swarmTier === 'heavy') capabilities.add('heavy');
+  if (swarmTier === 'light') capabilities.add('light');
   if (hasLocalLlm) capabilities.add('local-llm');
   if (isLocalGPU) capabilities.add('gpu');
   if (allModels.some((m) => VISION_MODEL_RE.test(m)) || (Array.isArray(node.ollama?.models) && node.ollama.models.some((m) => isVisionModel(m)))) capabilities.add('vision');
@@ -213,6 +219,7 @@ export function inferNodeCapabilities(node = {}) {
     nodeId: String(node.nodeId || ''),
     nodeName: String(node.nodeName || ''),
     tier,
+    swarmTier,
     tierRank: TIER_ORDER[tier] ?? 0,
     capabilities: [...capabilities].sort(),
     maxContext,
@@ -462,4 +469,122 @@ export function capabilitySummary(nodes = [], options = {}) {
     score: r.score,
     reasons: r.reasons
   }));
+}
+
+const LIGHT_TASK_RE = /(lọc log|log filter|tóm tắt|summarize|summary|unit test|boilerplate|format|lint|verify|kiểm tra nhanh|health check|draft|soạn nhanh|trả lời ngắn|pong|ping|translate|dịch ngắn|readme|docstring|comment|json schema|extract|liệt kê)/i;
+const HEAVY_TASK_RE = /(refactor toàn bộ|kiến trúc|architecture|migration|multi-file|đa file|thiết kế hệ thống|deep debug|phân tích sâu|chứng minh|algorithm|toàn hệ thống|security audit|tối ưu hiệu năng)/i;
+
+export function classifyTaskWeight(instruction = '', {
+  category = '',
+  contextLength = 0,
+  hasMedia = false,
+  needsVision = false,
+  explicitWeight = ''
+} = {}) {
+  const ew = String(explicitWeight || '').trim().toLowerCase();
+  if (ew === 'light' || ew === 'heavy' || ew === 'vision') return ew;
+  if (needsVision || hasMedia || category === 'vision') return 'vision';
+  const text = String(instruction || '').trim();
+  const ctxLen = Number(contextLength) || 0;
+  if (ctxLen >= 8000 || HEAVY_TASK_RE.test(text)) return 'heavy';
+  if (LIGHT_TASK_RE.test(text)) return 'light';
+  if (text.length > 0 && text.length <= 280 && ctxLen < 6000 && !HEAVY_TASK_RE.test(text)) {
+    const cat = category || classifyRoutingCategory(text);
+    if (cat === 'fast_chat') return 'light';
+    if (cat === 'coding' && /(test|boilerplate|snippet|regex|json|helper|format|check)/i.test(text)) return 'light';
+  }
+  const cat = category || classifyRoutingCategory(text);
+  if (cat === 'reasoning') return 'heavy';
+  return ctxLen >= 6000 ? 'heavy' : 'light';
+}
+
+export function pickBalancedNodeForTask(nodes = [], options = {}, state = {}) {
+  const {
+    instruction = '',
+    category = '',
+    contextLength = 0,
+    hasMedia = false,
+    needsVision = false,
+    explicitWeight = '',
+    excludeNodeIds = []
+  } = options || {};
+  const roundRobinState = state?.roundRobinState || { lightCursor: 0 };
+  const activeWorkByNode = state?.activeWorkByNode || null;
+  const excluded = new Set(Array.isArray(excludeNodeIds) ? excludeNodeIds.map((id) => String(id || '')).filter(Boolean) : []);
+  const weight = classifyTaskWeight(instruction, { category, contextLength, hasMedia, needsVision, explicitWeight });
+
+  const getActiveCount = (nodeId) => {
+    if (!activeWorkByNode) return 0;
+    const entry = activeWorkByNode instanceof Map ? activeWorkByNode.get(nodeId) : activeWorkByNode[nodeId];
+    if (!entry) return 0;
+    if (typeof entry === 'number') return entry;
+    if (typeof entry.size === 'number') return entry.size;
+    if (typeof entry.count === 'number') return entry.count;
+    return 0;
+  };
+
+  const candidates = (Array.isArray(nodes) ? nodes : [])
+    .filter((n) => n && n.nodeId && n.online !== false && !excluded.has(String(n.nodeId)))
+    .map((n) => {
+      const cap = inferNodeCapabilities(n);
+      const activeCount = getActiveCount(n.nodeId);
+      return { node: n, cap, activeCount };
+    })
+    .filter((item) => item.cap.hasLocalLlm && !item.cap.isDrained);
+
+  if (candidates.length === 0) {
+    return { node: null, weight, reason: 'Không có node Local AI nào online và sẵn sàng.', activeCount: 0 };
+  }
+
+  if (weight === 'vision') {
+    const visionPool = candidates.filter((c) => c.cap.capabilities.includes('vision'));
+    if (visionPool.length === 0) {
+      return { node: null, weight, visionUnavailable: true, reason: VISION_MODEL_MISSING_HINT, activeCount: 0 };
+    }
+    visionPool.sort((a, b) => a.activeCount - b.activeCount || b.cap.vramGb - a.cap.vramGb);
+    const chosen = visionPool[0];
+    return {
+      node: chosen.node,
+      cap: chosen.cap,
+      weight,
+      activeCount: chosen.activeCount,
+      reason: `👁️ Tác vụ Vision → chọn ${chosen.node.nodeName || chosen.node.nodeId} (active=${chosen.activeCount}, VRAM=${chosen.cap.vramGb}GB)`
+    };
+  }
+
+  if (weight === 'light') {
+    const lightPool = candidates.filter((c) => c.cap.swarmTier === 'light');
+    if (lightPool.length > 0) {
+      // Strictly avoid overloading heavy GPU nodes with light work when light nodes are online.
+      const minActive = Math.min(...lightPool.map((c) => c.activeCount));
+      const tied = lightPool
+        .filter((c) => c.activeCount === minActive)
+        .sort((a, b) => String(a.node.nodeId).localeCompare(String(b.node.nodeId)));
+      const idx = Math.abs(Number(roundRobinState.lightCursor) || 0) % tied.length;
+      const chosen = tied[idx];
+      roundRobinState.lightCursor = (idx + 1) % tied.length;
+      return {
+        node: chosen.node,
+        cap: chosen.cap,
+        weight,
+        activeCount: chosen.activeCount,
+        reason: `⚖️ Tác vụ nhẹ (light) → chia vòng sang node yếu/phụ ${chosen.node.nodeName || chosen.node.nodeId} (active=${chosen.activeCount}, rr=${idx}/${tied.length})`
+      };
+    }
+  }
+
+  // Heavy task (or fallback when zero light nodes exist)
+  const heavyPool = candidates.filter((c) => c.cap.swarmTier === 'heavy');
+  const pool = heavyPool.length > 0 ? heavyPool : candidates;
+  pool.sort((a, b) => a.activeCount - b.activeCount || b.cap.vramGb - a.cap.vramGb);
+  const chosen = pool[0];
+  return {
+    node: chosen.node,
+    cap: chosen.cap,
+    weight,
+    activeCount: chosen.activeCount,
+    reason: weight === 'heavy'
+      ? `💪 Tác vụ nặng (heavy) → chọn ${chosen.node.nodeName || chosen.node.nodeId} (active=${chosen.activeCount}, VRAM=${chosen.cap.vramGb}GB)`
+      : `ℹ️ Không có node nhẹ khả dụng → fallback sang ${chosen.node.nodeName || chosen.node.nodeId} (active=${chosen.activeCount})`
+  };
 }
