@@ -72,7 +72,7 @@ import {
   mapReduceMaxParts,
   runMapReduce
 } from './task-decomposer.mjs';
-import { parseModelContextLimit } from './capability-routing.mjs';
+import { parseModelContextLimit, routeTaskWithFallback } from './capability-routing.mjs';
 
 export function estimateTextTokens(text = '') {
   const s = String(text || '');
@@ -436,6 +436,11 @@ export function buildAiRoster(nodes) {
         activeModel: n.activeModel || n.ollama?.loadedModels?.[0]?.name || n.ollama?.models?.[0]?.name || '',
         models: (n.ollama?.models || []).map((m) => m.name),
         clis: cliList,
+        hostSensor: n.hostSensor || null,
+        node_state: n.hostSensor?.node_state || n.node_state || 'READY',
+        vram_free: n.hostSensor?.vram_free ?? n.vram_free ?? n.gpu?.vramGb ?? 0,
+        max_ctx: n.hostSensor?.max_ctx || n.max_ctx || 0,
+        active_model_tier: n.hostSensor?.active_model_tier || n.active_model_tier || '',
         webAiChannels: Array.isArray(n.aiPoolSummary?.webAiChannels) ? n.aiPoolSummary.webAiChannels : [],
         configuredApis: Array.isArray(n.aiPoolSummary?.configuredApis) ? n.aiPoolSummary.configuredApis : [],
         engines,
@@ -577,6 +582,8 @@ export function isThirdPartyAuthError(text) {
 
 export function isLocalCapableRosterNode(r) {
   if (!r || r.online === false || r.deviceType === 'mobile' || r.platform === 'android') return false;
+  const nodeState = String(r.node_state || r.hostSensor?.node_state || '').trim().toUpperCase();
+  if (nodeState === 'DRAINED' || nodeState === 'OFFLINE') return false;
   if (r.ollamaAvailable && Array.isArray(r.models) && r.models.length > 0) return true;
   return Boolean(r.magnitudeAvailable || r.strataAvailable || r.basaltAvailable);
 }
@@ -1426,7 +1433,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -1468,6 +1475,8 @@ export class SwarmOrchestrator {
     this.loraTrainer = loraTrainer;
     this.helpRequests = helpRequests;
     this.pouw = pouw;
+    this.hostSensor = hostSensor;
+    this.taskLeaseManager = taskLeaseManager;
     this.breakers = getSharedCircuitBreakers();
     this.telemetry = getSharedTelemetry();
     this.warmPool = new WarmPool();
@@ -1560,6 +1569,21 @@ export class SwarmOrchestrator {
 
   isJobActiveInMemory(jobId) {
     return this.activeJobIds.has(jobId);
+  }
+
+  routeCapabilityTask(nodes = [], taskSpec = {}) {
+    const roster = Array.isArray(nodes) ? nodes : [];
+    const decision = routeTaskWithFallback(roster, {
+      ...taskSpec,
+      breakers: taskSpec.breakers || this.breakers
+    });
+    if (this.taskLeaseManager && taskSpec.taskId) {
+      return this.taskLeaseManager.dispatchTask(taskSpec.taskId, roster, {
+        ...taskSpec,
+        breakers: taskSpec.breakers || this.breakers
+      });
+    }
+    return decision;
   }
 
   // Proof-of-Useful-Work hooks. Every call is optional and failure-isolated: a

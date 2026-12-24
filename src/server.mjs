@@ -357,8 +357,10 @@ import { LoraTrainer } from './lora-trainer.mjs';
 import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
+import { HostSensorManager } from './host-sensor.mjs';
+import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.33';
+let APP_VERSION = '5.25.34';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -917,6 +919,35 @@ setInterval(() => {
   checkStrataIdleAutoStop().catch(() => {});
 }, 30000).unref();
 
+const hostSensor = new HostSensorManager({
+  config: config.hostSensor || {},
+  ollamaUrl: () => config.ollamaUrl,
+  unloadOllamaModel: (url) => unloadOllamaModel(url),
+  onStateChange: () => {
+    try { invalidateSystemProfileCache(); } catch {}
+  }
+});
+if (process.env.TUNLINK_HOST_SENSOR !== '0' && config.hostSensor?.enabled !== false) {
+  hostSensor.start();
+}
+
+const taskLeaseManager = new TaskLeaseManager({
+  dataDir: DATA_DIR,
+  config: config.taskLease || {},
+  onNodeOffline: (nodeId, reason) => {
+    try { discovery?.markPeerOffline?.(nodeId, reason || 'LEASE_EXPIRED'); } catch {}
+  },
+  onLeaseExpired: ({ jobId, escrowId, reason }) => {
+    if (jobId && pouwSystem?.engine?.failJob) {
+      pouwSystem.engine.failJob({ jobId, reason: reason || 'lease_expired' }).catch(() => {});
+    }
+    if (escrowId && swarmMarketplace?.refundEscrow) {
+      try { swarmMarketplace.refundEscrow({ escrowId, reason: reason || 'lease_expired' }); } catch {}
+    }
+  }
+});
+taskLeaseManager.startSweeper();
+
 async function getLocalProfile() {
   const base = await getSystemProfile(config, busyState);
   const publicUrl = tunnel.getActivePublicUrl();
@@ -949,12 +980,18 @@ async function getLocalProfile() {
   const strataIdleRemainingSec = (strataIdleAutoStopMin > 0 && base?.strata?.available)
     ? Math.max(0, Math.round((strataIdleAutoStopMin * 60 * 1000 - (Date.now() - lastStrataActivityAt)) / 1000))
     : null;
+  const hostSensorPayload = hostSensor.getHeartbeatPayload();
   return {
     ...base,
     version: APP_VERSION,
     lanUrl: `http://${base.lanIp}:${base.httpPort}`,
     publicUrl,
     remoteUrl: publicUrl,
+    hostSensor: hostSensorPayload,
+    node_state: hostSensorPayload.node_state,
+    vram_free: hostSensorPayload.vram_free,
+    max_ctx: hostSensorPayload.max_ctx,
+    active_model_tier: hostSensorPayload.active_model_tier,
     aiPoolSummary: aiPool.getMeshSummary(),
     ecosystemSummary,
     strataIdleAutoStopMin,
@@ -973,6 +1010,7 @@ const agentTunnel = new AgentTunnelManager({
   onPeerDisconnected: (nodeId, reason) => {
     try { discovery?.markPeerOffline?.(nodeId, reason || 'WS_DISCONNECTED'); } catch {}
     try { matrix?.cancelFlowsForNode?.(nodeId, reason || 'WS_DISCONNECTED'); } catch {}
+    try { taskLeaseManager?.handleNodeDisconnected?.(nodeId, reason || 'WS_DISCONNECTED'); } catch {}
   },
   onPeerUpdated: (nodeId, profile) => {
     const peer = config.trustedPeers?.[nodeId];
@@ -2402,6 +2440,8 @@ const swarm = new SwarmOrchestrator({
   runVmClusterOperation,
   getToolsStatus: () => getToolsStatus(),
   pouw: pouwSystem.engine,
+  hostSensor,
+  taskLeaseManager,
   onJobFinished: (job) => {
     if (chatMediaVault.getPolicy().deleteAfterAiRead && Array.isArray(job?.attachments) && job.attachments.length > 0) {
       const ids = job.attachments.map((a) => a?.id).filter(Boolean);
@@ -9707,6 +9747,13 @@ async function handleRequestInner(req, res) {
       '/api/ai-bus/swarm',
       '/api/ai-bus/jobs',
       '/api/ai-bus/messages',
+      '/api/ai-bus/leases',
+      '/api/ai-bus/lease/acquire',
+      '/api/ai-bus/lease/heartbeat',
+      '/api/ai-bus/lease/checkpoint',
+      '/api/ai-bus/lease/complete',
+      '/api/host-sensor/status',
+      '/api/host-sensor/config',
       '/api/antigravity/status',
       '/api/antigravity/register',
       '/api/antigravity/notify',
@@ -18761,6 +18808,64 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, { ok: true, message: msg });
       }
 
+      // === HOST SENSOR & ADAPTIVE MODEL SWITCHING ===
+      if (req.method === 'GET' && pathname === '/api/host-sensor/status') {
+        return sendJson(res, 200, { ok: true, ...hostSensor.getStatus() });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/host-sensor/config') {
+        const body = await readJsonBody(req);
+        const status = hostSensor.updateConfig(body || {});
+        config.hostSensor = { ...status.config };
+        saveConfig(config);
+        try { invalidateSystemProfileCache(); } catch {}
+        return sendJson(res, 200, { ok: true, ...status });
+      }
+
+      // === TASK LEASE, HEARTBEAT, CHECKPOINT & FENCING TOKEN ===
+      if (req.method === 'GET' && pathname === '/api/ai-bus/leases') {
+        const limit = Number(url.searchParams.get('limit') || 50);
+        return sendJson(res, 200, {
+          ok: true,
+          status: taskLeaseManager.getStatus(),
+          tasks: taskLeaseManager.listTasks(limit)
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-bus/lease/acquire') {
+        const body = await readJsonBody(req);
+        const created = taskLeaseManager.createTask(body || {});
+        if (created.deduplicated) {
+          return sendJson(res, 200, { ok: true, deduplicated: true, task: created.task, result: created.result });
+        }
+        const taskId = created.task.taskId;
+        if (body?.nodeId) {
+          const lease = taskLeaseManager.acquireLease(taskId, String(body.nodeId));
+          return sendJson(res, lease.ok ? 200 : 409, { ...lease, taskId });
+        }
+        const nodes = await getLinkedNodes();
+        const dispatched = taskLeaseManager.dispatchTask(taskId, nodes);
+        return sendJson(res, 200, { ok: true, taskId, ...dispatched });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-bus/lease/heartbeat') {
+        const body = await readJsonBody(req);
+        const out = taskLeaseManager.heartbeat(body?.taskId, body?.attemptId, body || {});
+        return sendJson(res, out.ok ? 200 : 409, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-bus/lease/checkpoint') {
+        const body = await readJsonBody(req);
+        const out = taskLeaseManager.saveCheckpoint(body?.taskId, body?.attemptId, body?.checkpoint || {});
+        return sendJson(res, out.ok ? 200 : 409, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-bus/lease/complete') {
+        const body = await readJsonBody(req);
+        const out = taskLeaseManager.submitResult(body?.taskId, body?.attemptId, body?.result ?? null);
+        return sendJson(res, out.ok ? 200 : 409, out);
+      }
+
       // Bidirectional Antigravity <-> TunLink Local AI Bridge (/api/antigravity/*)
       if (req.method === 'GET' && pathname === '/api/antigravity/status') {
         return sendJson(res, 200, antigravityBridge.getStatus());
@@ -22666,6 +22771,8 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { stopPowerGuard(); } catch {}
     try { stopPowerManager(); } catch {}
     try { stopGpuFanLoop(); } catch {}
+    try { hostSensor.stop(); } catch {}
+    try { taskLeaseManager.stopSweeper(); } catch {}
     try { studioModules.stopAll(); } catch {}
     try { integrationHub.flush?.(); } catch {}
     try { tunnel.stop(); } catch {}

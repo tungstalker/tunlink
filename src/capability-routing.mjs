@@ -93,6 +93,33 @@ function totalVramGb(node = {}) {
   );
 }
 
+function normalizeNodeState(node = {}) {
+  const raw = String(
+    node?.hostSensor?.node_state ??
+    node?.node_state ??
+    node?.nodeState ??
+    ''
+  ).trim().toUpperCase();
+  if (raw === 'DRAINED' || raw === 'OFFLINE' || raw === 'CPU_ONLY' || raw === 'LIGHT' || raw === 'READY') {
+    return raw;
+  }
+  return node?.online === false ? 'OFFLINE' : 'READY';
+}
+
+function sensorNumber(node, sensorKey, topKey) {
+  const fromSensor = node?.hostSensor?.[sensorKey];
+  if (fromSensor !== undefined && fromSensor !== null && fromSensor !== '') {
+    const n = Number(fromSensor);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  const fromTop = node?.[topKey];
+  if (fromTop !== undefined && fromTop !== null && fromTop !== '') {
+    const n = Number(fromTop);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  return null;
+}
+
 export function inferNodeCapabilities(node = {}) {
   const allModels = collectModelNames(node);
   const clis = collectCliNames(node);
@@ -102,6 +129,17 @@ export function inferNodeCapabilities(node = {}) {
   const isMobile = node.deviceType === 'mobile' || String(node.platform || '').toLowerCase() === 'android';
   const hasLocalLlm = Boolean(node.ollamaAvailable || node.ollama?.available || node.strataAvailable || node.strata?.available) && allModels.length > 0;
   const isLocalGPU = !isMobile && hasLocalLlm && vramGb >= 6;
+  const nodeState = normalizeNodeState(node);
+  const sensorVramFree = sensorNumber(node, 'vram_free', 'vram_free');
+  const vramFreeGb = sensorVramFree !== null ? sensorVramFree : vramGb;
+  const activeModelTier = String(
+    node?.hostSensor?.active_model_tier ??
+    node?.active_model_tier ??
+    node?.activeModelTier ??
+    ''
+  ).trim().toLowerCase();
+  const sensorMaxCtx = sensorNumber(node, 'max_ctx', 'max_ctx');
+  const isDrained = nodeState === 'DRAINED' || nodeState === 'OFFLINE';
 
   let tier = 'thin';
   if (isMobile) tier = 'thin';
@@ -129,7 +167,12 @@ export function inferNodeCapabilities(node = {}) {
   }
   if (capabilities.size === 0) capabilities.add('thin-client');
 
-  const maxContext = allModels.reduce((max, m) => Math.max(max, parseModelContextLimit(m)), 0) || (hasLocalLlm ? 8192 : 0);
+  const inferredMaxContext = allModels.reduce((max, m) => Math.max(max, parseModelContextLimit(m)), 0) || (hasLocalLlm ? 8192 : 0);
+  const maxContext = (sensorMaxCtx !== null && sensorMaxCtx > 0)
+    ? (nodeState === 'LIGHT' || nodeState === 'CPU_ONLY'
+      ? Math.min(inferredMaxContext || sensorMaxCtx, sensorMaxCtx)
+      : Math.min(inferredMaxContext || sensorMaxCtx, sensorMaxCtx))
+    : inferredMaxContext;
 
   return {
     nodeId: String(node.nodeId || ''),
@@ -141,7 +184,11 @@ export function inferNodeCapabilities(node = {}) {
     isLocalGPU,
     hasLocalLlm,
     vramGb,
+    vramFreeGb,
     ramGb,
+    nodeState,
+    activeModelTier,
+    isDrained,
     isMobile,
     cliCount: clis.length,
     modelCount: allModels.length,
@@ -161,6 +208,8 @@ export function scoreNodeForCapabilityTask(cap, {
   category = 'fast_chat',
   heavyScore = 0,
   contextLength = 0,
+  minVramFreeGb = 0,
+  requiredModelTier = '',
   needsVision = false,
   requireLocal = false
 } = {}) {
@@ -168,6 +217,16 @@ export function scoreNodeForCapabilityTask(cap, {
   let score = cap.tierRank * 12 + Math.min(14, cap.vramGb) + Math.min(8, cap.ramGb / 6);
   if (cap.hasLocalLlm) score += 10;
   if (cap.capabilities.includes('fast-chat')) score += 14;
+  if (cap.isDrained) {
+    score -= 1000;
+    reasons.push(`node_state=${cap.nodeState}`);
+  } else if (cap.nodeState === 'LIGHT') {
+    score -= 10;
+    reasons.push('host đang dùng nhẹ (LIGHT)');
+  } else if (cap.nodeState === 'CPU_ONLY') {
+    score -= 25;
+    reasons.push('host đang chạy chế độ CPU_ONLY');
+  }
   // Keep the big GPU free for heavy work: light chat can land on a capable cpu/gpu-light node first,
   // but do NOT push normal chat onto an underpowered 'thin' node (<6GB VRAM & <16GB RAM) running tiny <=3B models.
   if (heavyScore <= 20 && cap.tier === 'gpu-heavy') {
@@ -223,10 +282,27 @@ export function scoreNodeForCapabilityTask(cap, {
     reasons.push('tác vụ nhẹ → máy phụ');
   }
 
+  const vramNeeded = Number(minVramFreeGb) || 0;
+  const vramFree = Number.isFinite(cap.vramFreeGb) ? cap.vramFreeGb : cap.vramGb;
+  if (vramNeeded > 0 && vramFree < vramNeeded) {
+    score -= 50;
+    reasons.push(`vram_free ${vramFree}GB < ${vramNeeded}GB`);
+  }
+
+  const reqTier = String(requiredModelTier || '').trim().toLowerCase();
+  const tierMismatch = reqTier === 'full' && (cap.activeModelTier === 'light' || cap.activeModelTier === 'cpu-only');
+  if (tierMismatch) {
+    score -= 40;
+    reasons.push(`model_tier ${cap.activeModelTier} < full`);
+  }
+
   const eligible =
+    !cap.isDrained &&
     !(needsVision && !cap.capabilities.includes('vision')) &&
     !(requireLocal && !cap.hasLocalLlm) &&
-    !(contextLength > 0 && cap.maxContext > 0 && cap.maxContext < contextLength);
+    !(contextLength > 0 && cap.maxContext > 0 && cap.maxContext < contextLength) &&
+    !(vramNeeded > 0 && vramFree < vramNeeded) &&
+    !tierMismatch;
 
   return { score: Math.round(score), reasons, eligible };
 }
@@ -236,20 +312,31 @@ export function rankNodesForTask(nodes = [], {
   category = '',
   heavyScore = 0,
   contextLength = 0,
+  requiredContext = 0,
+  minVramFreeGb = 0,
+  requiredModelTier = '',
   needsVision = false,
   requireLocal = false,
+  excludeNodeIds = [],
   breakers = null,
   nowMs = Date.now()
 } = {}) {
   const cat = category || classifyRoutingCategory(instruction);
+  const excluded = excludeNodeIds instanceof Set
+    ? excludeNodeIds
+    : new Set(Array.isArray(excludeNodeIds) ? excludeNodeIds.map((id) => String(id || '')).filter(Boolean) : []);
+  const effectiveContext = Math.max(Number(contextLength) || 0, Number(requiredContext) || 0);
   const ranked = [];
   for (const node of Array.isArray(nodes) ? nodes : []) {
     if (!node || !node.nodeId) continue;
+    if (excluded.has(String(node.nodeId))) continue;
     const cap = inferNodeCapabilities(node);
     const scored = scoreNodeForCapabilityTask(cap, {
       category: cat,
       heavyScore,
-      contextLength: Number(contextLength) || 0,
+      contextLength: effectiveContext,
+      minVramFreeGb,
+      requiredModelTier,
       needsVision: needsVision || cat === 'vision',
       requireLocal
     });
@@ -280,6 +367,40 @@ export function rankNodesForTask(nodes = [], {
 export function selectCapabilityRoute(nodes = [], options = {}) {
   const ranked = rankNodesForTask(nodes, options);
   return ranked[0] || null;
+}
+
+export function routeTaskWithFallback(nodes = [], options = {}) {
+  const ranked = rankNodesForTask(nodes, options);
+  if (ranked.length > 0) {
+    return {
+      target: 'local',
+      node: ranked[0],
+      candidates: ranked,
+      reason: 'CAPABILITY_MATCH'
+    };
+  }
+  if (options.allowCloudFallback !== false && !options.requireLocal) {
+    return {
+      target: 'cloud',
+      node: null,
+      candidates: [],
+      reason: 'NO_QUALIFIED_LOCAL_NODE'
+    };
+  }
+  if (options.queueIfNoLocal) {
+    return {
+      target: 'queue',
+      node: null,
+      candidates: [],
+      reason: 'QUEUED_WAITING_LOCAL_NODE'
+    };
+  }
+  return {
+    target: 'none',
+    node: null,
+    candidates: [],
+    reason: 'NO_QUALIFIED_LOCAL_NODE'
+  };
 }
 
 export function annotateLeadWithCapabilities(leadAi = null, node = null) {
