@@ -650,7 +650,8 @@ async function meshOrLocalFetch(targetNodeId, {
   localHeaders,
   meshHeaders,
   localBody,
-  meshBody
+  meshBody,
+  signal
 } = {}) {
   const cleanId = String(targetNodeId || '').trim();
   if (cleanId && cleanId !== meshData?.selfNodeId && localPath) {
@@ -662,18 +663,22 @@ async function meshOrLocalFetch(targetNodeId, {
           headers: localHeaders || headers,
           body: localBody,
           mode: 'cors',
-          cache: 'no-store'
+          cache: 'no-store',
+          ...(signal ? { signal } : {})
         });
         if (localRes.status !== 401 && localRes.status !== 403 && localRes.status !== 404) {
           return localRes;
         }
-      } catch {}
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+      }
     }
   }
   return fetch(meshPath, {
     method,
     headers: meshHeaders || headers,
-    body: meshBody
+    body: meshBody,
+    ...(signal ? { signal } : {})
   });
 }
 window.meshOrLocalFetch = meshOrLocalFetch;
@@ -4715,6 +4720,21 @@ window.openRemoteDesktop = function (nodeId, nodeName) {
 function closeRemoteDesktop() {
   remoteState.open = false;
   clearTimeout(remoteState.timer);
+  remoteState.timer = null;
+  if (remoteState.abortCtrl) {
+    try { remoteState.abortCtrl.abort(); } catch {}
+    remoteState.abortCtrl = null;
+  }
+  remoteState.fetching = false;
+  if (remoteState.lastBlobUrl) {
+    try { URL.revokeObjectURL(remoteState.lastBlobUrl); } catch {}
+    remoteState.lastBlobUrl = '';
+  }
+  const img = document.getElementById('remote-img');
+  if (img) {
+    img.removeAttribute('src');
+    img.classList.add('hidden');
+  }
   if (document.fullscreenElement) {
     document.exitFullscreen().catch(() => {});
   }
@@ -4729,11 +4749,14 @@ async function scheduleRemoteFrame(immediate = false) {
     if (!remoteState.open || remoteState.fetching) return;
     remoteState.fetching = true;
     const t0 = performance.now();
+    const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+    remoteState.abortCtrl = abortCtrl;
     try {
       const [q, mw] = (document.getElementById('remote-quality').value || '65|1280').split('|');
       const res = await meshOrLocalFetch(remoteState.nodeId, {
         localPath: `/api/remote/screen?quality=${q}&maxWidth=${mw}`,
-        meshPath: `/api/mesh/remote/screen?nodeId=${encodeURIComponent(remoteState.nodeId)}&quality=${q}&maxWidth=${mw}`
+        meshPath: `/api/mesh/remote/screen?nodeId=${encodeURIComponent(remoteState.nodeId)}&quality=${q}&maxWidth=${mw}`,
+        ...(abortCtrl ? { signal: abortCtrl.signal } : {})
       });
       if (!res.ok) {
         let err = {};
@@ -4789,8 +4812,10 @@ async function scheduleRemoteFrame(immediate = false) {
         document.getElementById('remote-meta').textContent = `${remoteState.width}×${remoteState.height} • ${ms}ms • ${(blob.size / 1024).toFixed(0)} KB`;
       }
     } catch (err) {
+      if (err?.name === 'AbortError' || !remoteState.open) return;
       document.getElementById('remote-meta').textContent = `Mất kết nối: ${err.message}`;
     } finally {
+      if (remoteState.abortCtrl === abortCtrl) remoteState.abortCtrl = null;
       remoteState.fetching = false;
       if (remoteState.open) scheduleRemoteFrame(false);
     }
