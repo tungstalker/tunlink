@@ -182,6 +182,7 @@ import {
   unloadOllamaModel,
   stopLocalOllama,
   startPullOllamaModel,
+  startPullOllamaModelVerified,
   getPullProgress,
   getPullProgressByModel,
   cancelPullOllamaModel,
@@ -363,7 +364,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.35';
+let APP_VERSION = '5.25.36';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -9758,6 +9759,8 @@ async function handleRequestInner(req, res) {
       '/api/ai-control/unload-model',
       '/api/ai-control/emergency-stop',
       '/api/ai-control/pull-model',
+      '/api/ai-control/pull-status',
+      '/api/ai-control/pull-cancel',
       '/api/ai-control/start-ollama',
       '/api/ai-control/start-strata',
       '/api/ai-control/stop-strata',
@@ -17495,14 +17498,59 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/ai-control/pull-model') {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
-        if (resolved.isSelf) return sendJson(res, 200, startPullOllamaModel(config.ollamaUrl, body.model));
-        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const out = await startPullOllamaModelVerified(config.ollamaUrl, body.model, {
+            ollamaConfig: config.localAiConfig?.ollama || null
+          });
+          return sendJson(res, out.ok ? 200 : 400, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
         const remoteRes = await peerFetch(resolved, '/api/peer-ai/pull-model', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           timeoutMs: 30000,
           body: JSON.stringify(body)
+        });
+        const data = await readJsonSafe(remoteRes);
+        const status = remoteRes.ok && data?.ok !== false ? 200 : (remoteRes.ok ? 400 : remoteRes.status);
+        return sendJson(res, status, data);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/ai-control/pull-status') {
+        const targetNodeId = url.searchParams.get('nodeId') || url.searchParams.get('targetNodeId') || config.nodeId;
+        const reqModel = String(url.searchParams.get('model') || '').trim();
+        const resolved = findLinkedTarget(targetNodeId, null);
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, {
+            ok: true,
+            progress: reqModel ? getPullProgressByModel(reqModel) : null,
+            all: getPullProgress()
+          });
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(
+          resolved,
+          `/api/peer-ai/pull-status${reqModel ? `?model=${encodeURIComponent(reqModel)}` : ''}`,
+          { method: 'GET', timeoutMs: 12000 }
+        );
+        return sendJson(res, remoteRes.status, await readJsonSafe(remoteRes));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-control/pull-cancel') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, cancelPullOllamaModel(body?.model || ''));
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/pull-cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 12000,
+          body: JSON.stringify({ model: body?.model || '' })
         });
         return sendJson(res, remoteRes.status, await readJsonSafe(remoteRes));
       }
@@ -20712,7 +20760,10 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/pull-model') {
         const body = await readJsonBody(req);
-        return sendJson(res, 200, startPullOllamaModel(config.ollamaUrl, body.model));
+        const out = await startPullOllamaModelVerified(config.ollamaUrl, body.model, {
+          ollamaConfig: config.localAiConfig?.ollama || null
+        });
+        return sendJson(res, out.ok ? 200 : 400, out);
       }
 
       if (req.method === 'GET' && pathname === '/api/peer-ai/pull-status') {

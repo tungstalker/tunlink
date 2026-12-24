@@ -331,7 +331,7 @@
     const targetName = state.targetNode?.nodeName || state.nodeId;
     toast(`⬇️ Đang chuẩn bị tải "${clean}" cho ${targetName}...`);
     try {
-      await apiJson('/api/model-lab/pull', {
+      const out = await apiJson('/api/model-lab/pull', {
         method: 'POST',
         body: JSON.stringify({
           nodeId: state.nodeId,
@@ -344,7 +344,10 @@
           benchmarkAfter: autoBenchmark
         })
       });
-      toast(`✅ Đã bắt đầu tải "${clean}" về ${targetName}${lock ? ' (🔒 Tự khóa Top-3)' : ''}!`);
+      if (!out || out.ok === false || out.pull?.status === 'error') {
+        throw new Error(out?.error || out?.pull?.error || 'Ollama từ chối tải model.');
+      }
+      toast(`✅ Ollama đã nhận lệnh tải "${clean}" về ${targetName}${lock ? ' (🔒 Tự khóa Top-3)' : ''}!`);
       await refreshLiveJobs();
       scheduleJobPoll();
     } catch (err) {

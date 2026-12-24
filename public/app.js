@@ -6213,6 +6213,7 @@ function renderMobileChatAndSwarm() {
                       <button type="submit" class="btn btn-primary btn-xs">⬇️ Bắt đầu tải</button>
                       <button type="button" class="btn btn-ghost btn-xs" onclick="hidePullNodeModel('${safeNodeIdAttr}')">✖</button>
                     </form>
+                    <div id="ollama-pulls-${safeNodeId}">${renderNodeOllamaPullsHtml(n)}</div>
                   ` : `
                     <div class="btn-group">
                       <button type="button" class="btn btn-accent btn-xs" ${!isOnline ? 'disabled' : ''} onclick="startNodeOllama('${safeNodeIdAttr}')">▶ Bật Ollama (:11434)</button>
@@ -7338,14 +7339,166 @@ window.emergencyStopAndCleanNode = async function (nodeId, nodeName = '') {
   }
 };
 
+const activeOllamaPullsByNode = new Map(); // nodeId -> Map<model, pullObj>
+const ollamaPullPollTimers = new Map(); // nodeId -> intervalId
+
+function getMergedOllamaPulls(nodeId, node = null) {
+  const merged = new Map();
+  const baseNode = node || (meshData?.nodes || []).find((n) => n.nodeId === nodeId) || null;
+  for (const p of Array.isArray(baseNode?.ollama?.pulls) ? baseNode.ollama.pulls : []) {
+    if (p?.model) merged.set(String(p.model), p);
+  }
+  const localMap = activeOllamaPullsByNode.get(nodeId);
+  if (localMap) {
+    for (const [k, v] of localMap.entries()) {
+      if (v) merged.set(String(k), v);
+    }
+  }
+  return Array.from(merged.values());
+}
+
+function renderNodeOllamaPullsHtml(node) {
+  const nodeId = node?.nodeId || '';
+  if (!nodeId) return '';
+  const pulls = getMergedOllamaPulls(nodeId, node);
+  if (pulls.length === 0) return '';
+  const safeNodeIdAttr = escapeJsAttr(nodeId);
+  return `<div class="ai-pull-list mt-6">${pulls.map((p) => {
+    const model = String(p.model || '');
+    const safeModelAttr = escapeJsAttr(model);
+    const status = String(p.status || 'starting').toLowerCase();
+    const isErr = status === 'error';
+    const isDone = status === 'success';
+    const isCancelled = status === 'cancelled';
+    const isActive = !isErr && !isDone && !isCancelled;
+    const pct = Math.max(0, Math.min(100, Math.round(Number(p.percent) || (isDone ? 100 : 0))));
+    const fillCls = isDone ? 'is-done' : (isErr ? 'is-error' : 'is-running');
+    const detail = isErr
+      ? `❌ ${p.error || p.detail || 'Lỗi tải model'}`
+      : isDone
+        ? `✅ Đã tải xong ${model}`
+        : isCancelled
+          ? `⛔ Đã hủy tải ${model}`
+          : (p.detail || status);
+    return `<div class="msw-progress-wrap" data-ollama-pull="${escapeHtml(model)}">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+        <span class="small-text"><strong>${escapeHtml(model)}</strong></span>
+        ${isActive ? `<button type="button" class="btn btn-danger-xs btn-xs" onclick="cancelPullNodeModel('${safeNodeIdAttr}', '${safeModelAttr}')">✖ Hủy</button>` : ''}
+      </div>
+      <div class="msw-progress-track"><div class="msw-progress-fill ${fillCls}" style="width:${pct}%"></div></div>
+      <div class="msw-progress-meta">
+        <span class="msw-progress-stage" title="${escapeHtml(detail)}">${escapeHtml(detail)}</span>
+        <span class="msw-progress-pct">${pct}%</span>
+      </div>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function updateNodeOllamaPullsDom(nodeId) {
+  const el = document.getElementById(`ollama-pulls-${nodeId}`);
+  if (!el) return;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId) || { nodeId };
+  el.innerHTML = renderNodeOllamaPullsHtml(node);
+}
+
+function setLocalOllamaPullState(nodeId, pullObj) {
+  if (!nodeId || !pullObj?.model) return;
+  let map = activeOllamaPullsByNode.get(nodeId);
+  if (!map) {
+    map = new Map();
+    activeOllamaPullsByNode.set(nodeId, map);
+  }
+  map.set(String(pullObj.model), { ...pullObj });
+  updateNodeOllamaPullsDom(nodeId);
+}
+
+function stopPollingNodePullStatus(nodeId) {
+  const t = ollamaPullPollTimers.get(nodeId);
+  if (t) {
+    clearInterval(t);
+    ollamaPullPollTimers.delete(nodeId);
+  }
+}
+
+function startPollingNodePullStatus(nodeId, nodeName, modelName) {
+  stopPollingNodePullStatus(nodeId);
+  const timer = setInterval(async () => {
+    try {
+      const qs = `nodeId=${encodeURIComponent(nodeId)}${modelName ? `&model=${encodeURIComponent(modelName)}` : ''}`;
+      const res = await fetch(`/api/ai-control/pull-status?${qs}`, { cache: 'no-store' });
+      const data = await safeReadJson(res);
+      if (!res.ok || !data || data.ok === false) return;
+      const all = Array.isArray(data.all) ? data.all : [];
+      const prog = data.progress || all.find((p) => p?.model === modelName) || null;
+      if (all.length > 0) {
+        let map = activeOllamaPullsByNode.get(nodeId);
+        if (!map) {
+          map = new Map();
+          activeOllamaPullsByNode.set(nodeId, map);
+        }
+        for (const p of all) {
+          if (p?.model) map.set(String(p.model), p);
+        }
+      }
+      if (prog) {
+        setLocalOllamaPullState(nodeId, prog);
+        const st = String(prog.status || '').toLowerCase();
+        if (st === 'success') {
+          stopPollingNodePullStatus(nodeId);
+          showToast(`✅ Đã tải xong model "${prog.model}" về ${nodeName}!`);
+          fetchMesh(true);
+          return;
+        }
+        if (st === 'error') {
+          stopPollingNodePullStatus(nodeId);
+          showToast(`❌ Tải model "${prog.model}" thất bại: ${prog.error || prog.detail || 'Lỗi Ollama'}`);
+          return;
+        }
+        if (st === 'cancelled') {
+          stopPollingNodePullStatus(nodeId);
+          return;
+        }
+      } else if (all.length === 0) {
+        stopPollingNodePullStatus(nodeId);
+      }
+    } catch {}
+  }, 1500);
+  ollamaPullPollTimers.set(nodeId, timer);
+}
+
+window.cancelPullNodeModel = async function (nodeId, model) {
+  try {
+    const res = await fetch('/api/ai-control/pull-cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, model })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || data?.ok === false) {
+      return showToast(`❌ ${data?.error || 'Không hủy được tiến trình tải.'}`);
+    }
+    setLocalOllamaPullState(nodeId, { model, status: 'cancelled', percent: 0, detail: `Đã hủy tải ${model}` });
+    stopPollingNodePullStatus(nodeId);
+    showToast(`⛔ Đã gửi lệnh hủy tải "${model}".`);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi hủy tải model.'}`);
+  }
+};
+
 window.hidePullNodeModel = function (nodeId) {
   document.getElementById(`pull-box-${nodeId}`)?.classList.add('hidden');
 };
 
 window.submitPullNodeModel = async function (nodeId, nodeName, presetModel = '') {
   const inp = document.getElementById(`pull-input-${nodeId}`);
+  const submitBtn = document.querySelector(`#pull-box-${nodeId} button[type="submit"]`);
   const model = String(presetModel || inp?.value || '').trim();
   if (!model) return showToast('Vui lòng nhập tên model cần tải (vd: qwen3:8b).');
+  const origBtnText = submitBtn ? submitBtn.textContent : '';
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = '⏳ Đang xác nhận Ollama...';
+  }
   try {
     const res = await fetch('/api/ai-control/pull-model', {
       method: 'POST',
@@ -7353,12 +7506,42 @@ window.submitPullNodeModel = async function (nodeId, nodeName, presetModel = '')
       body: JSON.stringify({ targetNodeId: nodeId, model })
     });
     const data = await safeReadJson(res);
-    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không tải được model'}`);
+    if (!res.ok || !data || data.ok === false || data.pull?.status === 'error') {
+      const errMsg = data?.error || data?.pull?.error || data?.pull?.detail || `Không tải được model (HTTP ${res.status})`;
+      setLocalOllamaPullState(nodeId, {
+        model: data?.pull?.model || model,
+        status: 'error',
+        percent: 100,
+        error: errMsg,
+        detail: errMsg
+      });
+      showToast(`❌ ${errMsg}`);
+      return;
+    }
     if (inp) inp.value = '';
-    document.getElementById(`pull-box-${nodeId}`)?.classList.add('hidden');
-    showToast(`⬇️ Đang tải model "${model}" về ${nodeName} ở chế độ nền...`);
+    const pullObj = data.pull || { model, status: 'starting', percent: 0, detail: `Đang kết nối Ollama (${model})...` };
+    setLocalOllamaPullState(nodeId, pullObj);
+    startPollingNodePullStatus(nodeId, nodeName, pullObj.model || model);
+    if (data.pendingVerify) {
+      showToast(`⏳ Đã gửi lệnh tải "${pullObj.model || model}" tới ${nodeName} — đang chờ Ollama phản hồi (xem tiến trình bên dưới)...`);
+    } else {
+      showToast(`⬇️ Ollama trên ${nodeName} đang tải "${pullObj.model || model}" (${pullObj.status || 'pulling'}) — xem tiến trình ngay dưới thẻ!`);
+    }
   } catch (err) {
-    showToast(`❌ ${err?.message || 'Không tải được model'}`);
+    const errMsg = err?.message || 'Không tải được model';
+    setLocalOllamaPullState(nodeId, {
+      model,
+      status: 'error',
+      percent: 100,
+      error: errMsg,
+      detail: errMsg
+    });
+    showToast(`❌ ${errMsg}`);
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = origBtnText || '⬇️ Bắt đầu tải';
+    }
   }
 };
 

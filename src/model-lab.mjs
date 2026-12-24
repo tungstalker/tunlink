@@ -11,6 +11,7 @@ import {
   showOllamaModel,
   deleteOllamaModel,
   startPullOllamaModel,
+  startPullOllamaModelVerified,
   getPullProgress,
   streamBenchmarkOllamaChat,
   inspectLocalOllamaModelBlobs,
@@ -3909,7 +3910,8 @@ export class ModelLabManager {
     }
 
     if (resolved.isSelf) {
-      const out = startPullOllamaModel(cfg.ollamaUrl, targetModel, {
+      const out = await startPullOllamaModelVerified(cfg.ollamaUrl, targetModel, {
+        ollamaConfig: cfg.localAiConfig?.ollama || null,
         onComplete: (pullState) => {
           if (pullState?.status === 'success' && autoBenchmark) {
             this.startBenchmarkJob({
@@ -3922,6 +3924,9 @@ export class ModelLabManager {
           }
         }
       });
+      if (!out.ok) {
+        throw new Error(out.error || `Không thể bắt đầu tải model "${targetModel}" trên Ollama.`);
+      }
       return {
         ok: true,
         deliveryMethod: 'online_pull',
@@ -3947,8 +3952,8 @@ export class ModelLabManager {
       signal: AbortSignal.timeout(20000)
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || `Không gửi được lệnh tải model sang ${resolvedName} (HTTP ${res.status})`);
+    if (!res.ok || data.ok === false || data.pull?.status === 'error') {
+      throw new Error(data.error || data.pull?.error || `Không gửi được lệnh tải model sang ${resolvedName} (HTTP ${res.status})`);
     }
 
     if (typeof this.refreshPeers === 'function') {

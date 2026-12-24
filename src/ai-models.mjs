@@ -756,17 +756,46 @@ function flushPullListeners(name, state) {
   }
 }
 
-export function startPullOllamaModel(ollamaUrl, modelName, { onComplete, connectTimeoutMs = 30000, stallTimeoutMs = 120000 } = {}) {
-  const base = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-  const name = String(modelName || '').trim();
-  if (!name) throw new Error('Thiếu tên model cần tải (vd: qwen2.5-coder:7b).');
+export function normalizePullModelInput(raw = '') {
+  let s = String(raw ?? '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+  s = s.replace(/^ollama\s+(?:pull|run)\s+/i, '').trim();
+  s = s.replace(/^["'`]+|["'`]+$/g, '').trim();
+
+  if (!s) {
+    throw new Error('Thiếu tên model cần tải (vd: qwen2.5-coder:7b).');
+  }
+
+  const ollamaLibMatch = s.match(/^https?:\/\/(?:www\.)?ollama\.com\/library\/([^/?#]+)(?:[/?#].*)?$/i);
+  if (ollamaLibMatch && ollamaLibMatch[1]) {
+    s = decodeURIComponent(ollamaLibMatch[1]).trim();
+  }
+
+  const hfMatch = s.match(/^https?:\/\/(?:www\.)?huggingface\.co\/([^/\s]+\/[^/?#\s]+)(?:[/?#].*)?$/i);
+  if (hfMatch && hfMatch[1]) {
+    s = `hf.co/${hfMatch[1].trim()}`;
+  }
+
+  if (!s || /\s/.test(s)) {
+    throw new Error(`Tên model không hợp lệ: "${String(raw).trim()}". Chỉ nhập tên model (vd: qwen3:8b hoặc hf.co/owner/repo).`);
+  }
+  return s;
+}
+
+export function startPullOllamaModel(ollamaUrl, modelName, { onComplete, connectTimeoutMs = 30000, stallTimeoutMs = 120000, autoStartOllama = false, ollamaConfig = null } = {}) {
+  const candidates = getOllamaCandidateUrls(ollamaUrl);
+  const name = normalizePullModelInput(modelName);
 
   const existing = pullProgress.get(name);
   if (existing && existing.status !== 'success' && existing.status !== 'error' && existing.status !== 'cancelled') {
     // Pull đang chạy: VẪN phải đăng ký onComplete của người gọi mới, nếu không
     // _pullModelAndWait() sẽ chờ mãi mãi dù pull đã success (treo test).
     registerPullListener(name, onComplete);
-    return { ok: true, pull: existing, alreadyRunning: true };
+    const out = { ok: true, pull: existing, alreadyRunning: true };
+    Object.defineProperty(out, 'readyPromise', {
+      value: Promise.resolve({ ok: true, verified: true, alreadyRunning: true, pull: existing }),
+      enumerable: false
+    });
+    return out;
   }
 
   const now = Date.now();
@@ -790,6 +819,18 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete, connect
   let timeoutReason = '';
   let connectTimer = null;
   let stallTimer = null;
+  let activeBase = candidates[0] || String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  let readySettled = false;
+  let resolveReady;
+  const readyPromise = new Promise((resolve) => {
+    resolveReady = resolve;
+  });
+  const settleReady = (payload) => {
+    if (readySettled) return;
+    readySettled = true;
+    resolveReady(payload);
+  };
+
   const resetStallTimer = () => {
     if (stallTimer) clearTimeout(stallTimer);
     if (stallTimeoutMs > 0) {
@@ -821,11 +862,34 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete, connect
       }
       if (j.error) {
         state.status = 'error';
-        state.error = j.error;
+        state.error = String(j.error);
         state.detail = String(j.error);
+        settleReady({ ok: false, error: state.error, pull: state });
+      } else if (j.status) {
+        settleReady({ ok: true, verified: true, baseUrl: activeBase, pull: state });
       }
       state.updatedAt = Date.now();
     } catch {}
+  };
+
+  const tryConnectPull = async (urls) => {
+    let lastErr = null;
+    for (const candidate of urls) {
+      try {
+        const resp = await fetch(`${candidate}/api/pull`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, model: name, stream: true }),
+          signal: ac.signal
+        });
+        activeBase = candidate;
+        return resp;
+      } catch (err) {
+        lastErr = err;
+        if (ac.signal.aborted) throw err;
+      }
+    }
+    throw lastErr || new Error('Không thể kết nối Ollama.');
   };
 
   (async () => {
@@ -837,12 +901,20 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete, connect
         }, connectTimeoutMs);
         connectTimer.unref?.();
       }
-      const res = await fetch(`${base}/api/pull`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, model: name, stream: true }),
-        signal: ac.signal
-      });
+      let res;
+      try {
+        res = await tryConnectPull(candidates);
+      } catch (connErr) {
+        const primaryHost = (() => {
+          try { return new URL(activeBase).hostname; } catch { return ''; }
+        })();
+        if (autoStartOllama && !ac.signal.aborted && isLocalOllamaHostname(primaryHost)) {
+          await startLocalOllama(ollamaUrl, { ollamaConfig }).catch(() => null);
+          res = await tryConnectPull(candidates);
+        } else {
+          throw connErr;
+        }
+      }
       if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
 
       if (!res.ok || !res.body) {
@@ -855,6 +927,7 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete, connect
         state.error = errTxt;
         state.detail = errTxt;
         state.updatedAt = Date.now();
+        settleReady({ ok: false, error: errTxt, pull: state });
       } else {
         resetStallTimer();
         const reader = res.body.getReader();
@@ -877,7 +950,10 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete, connect
           state.percent = 100;
           state.detail = `Đã tải xong ${name}`;
           state.updatedAt = Date.now();
-          invalidateOllamaSnapshot(base);
+          invalidateOllamaSnapshot(activeBase);
+          settleReady({ ok: true, verified: true, baseUrl: activeBase, pull: state });
+        } else if (state.status === 'error') {
+          settleReady({ ok: false, error: state.error || state.detail || 'Lỗi tải model Ollama', pull: state });
         }
       }
     } catch (err) {
@@ -892,6 +968,9 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete, connect
         state.error = msg;
         state.detail = msg;
         state.updatedAt = Date.now();
+        settleReady({ ok: false, error: msg, pull: state });
+      } else {
+        settleReady({ ok: false, error: 'Đã hủy tải model.', pull: state });
       }
     } finally {
       if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
@@ -899,16 +978,93 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete, connect
       if (pullControllers.get(name) === ac) pullControllers.delete(name);
       if (typeof onComplete === 'function') registerPullListener(name, onComplete);
       flushPullListeners(name, state);
+      const retainMs = state.status === 'error' ? 180000 : 60000;
       const cleanupTimer = setTimeout(() => {
         if (pullProgress.get(name) === state) {
           pullProgress.delete(name);
         }
-      }, 60000);
+      }, retainMs);
       cleanupTimer.unref?.();
     }
   })();
 
-  return { ok: true, pull: state };
+  const out = { ok: true, pull: state };
+  Object.defineProperty(out, 'readyPromise', {
+    value: readyPromise,
+    enumerable: false
+  });
+  return out;
+}
+
+export async function startPullOllamaModelVerified(
+  ollamaUrl,
+  modelName,
+  { verifyTimeoutMs = 6000, autoStartOllama = true, ollamaConfig = null, ...rest } = {}
+) {
+  let started;
+  try {
+    started = startPullOllamaModel(ollamaUrl, modelName, {
+      ...rest,
+      autoStartOllama,
+      ollamaConfig
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      verified: false,
+      error: err?.message || 'Tên model không hợp lệ.'
+    };
+  }
+  if (started.alreadyRunning) {
+    return {
+      ok: true,
+      verified: true,
+      alreadyRunning: true,
+      pull: started.pull
+    };
+  }
+  let timer = null;
+  try {
+    const verdict = await Promise.race([
+      started.readyPromise,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ pending: true }), Math.max(200, Number(verifyTimeoutMs) || 6000));
+        timer.unref?.();
+      })
+    ]);
+    if (verdict?.pending) {
+      if (started.pull?.status === 'error') {
+        return {
+          ok: false,
+          verified: false,
+          error: started.pull.error || started.pull.detail || 'Lỗi tải model Ollama',
+          pull: started.pull
+        };
+      }
+      return {
+        ok: true,
+        verified: false,
+        pendingVerify: true,
+        pull: started.pull
+      };
+    }
+    if (verdict?.ok === false) {
+      return {
+        ok: false,
+        verified: false,
+        error: verdict.error || started.pull?.error || 'Ollama từ chối tải model.',
+        pull: started.pull
+      };
+    }
+    return {
+      ok: true,
+      verified: true,
+      baseUrl: verdict?.baseUrl || '',
+      pull: started.pull
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function buildOllamaEnvMap(ollamaConfig = {}) {
