@@ -345,9 +345,9 @@ function saveJsonArray(filePath, arr, max = 120) {
   }
 }
 
-export function buildAiRoster(nodes) {
+export function buildAiRoster(nodes, { includeOffline = false } = {}) {
   return (nodes || [])
-    .filter((n) => n.online)
+    .filter((n) => n && (includeOffline || n.online))
     .map((n) => {
       const cliList = Array.from(new Set([
         ...Object.values(n.agents || {}).filter((a) => a && a.available).map((a) => String(a.id || '').toLowerCase()),
@@ -434,7 +434,13 @@ export function buildAiRoster(nodes) {
         localAiRecommendation: n.localAiRecommendation || null,
         localAiConfig: n.localAiConfig || null,
         activeModel: n.activeModel || n.ollama?.loadedModels?.[0]?.name || n.ollama?.models?.[0]?.name || '',
-        models: (n.ollama?.models || []).map((m) => m.name),
+        models: (() => {
+          const fromOllama = (n.ollama?.models || []).map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean);
+          if (fromOllama.length > 0) return fromOllama;
+          return (Array.isArray(n.models) ? n.models : []).map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean);
+        })(),
+        ollamaPulls: Array.isArray(n.ollama?.pulls) ? n.ollama.pulls : [],
+        probeError: n.probeError || n.error || '',
         clis: cliList,
         hostSensor: n.hostSensor || null,
         node_state: n.hostSensor?.node_state || n.node_state || 'READY',

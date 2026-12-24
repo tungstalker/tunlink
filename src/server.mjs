@@ -364,7 +364,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.38';
+let APP_VERSION = '5.25.39';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -10116,6 +10116,11 @@ async function handleRequestInner(req, res) {
       // Full cluster overview for Website Portal, Mobile & NOD
       if (req.method === 'GET' && pathname === '/api/mesh/nodes') {
         ensureSwarmState(config);
+        const forceRefresh = url.searchParams.get('refresh') === '1';
+        if (forceRefresh) {
+          hostSwarmSummaryCache = { at: 0, hostNodeId: '', data: null };
+          discovery.syncAll().catch(() => {});
+        }
         const activeSwarmId = getActiveSwarmId(config);
         const rawNodes = await getLinkedNodes();
         const [aiHub, localRustDesk, localCrossDesk, localTailscale, cloudHubState, ecosystemState] = await Promise.all([
@@ -10197,7 +10202,15 @@ async function handleRequestInner(req, res) {
               macAddresses: Array.isArray(kp?.macAddresses) ? kp.macAddresses : [],
               physicalHostId: kp?.physicalHostId || '',
               activeModel: kp?.activeModel || '',
-              ollama: kp?.ollamaAvailable !== undefined ? { available: Boolean(kp.ollamaAvailable), models: [] } : undefined,
+              ollama: kp?.ollamaAvailable !== undefined
+                ? {
+                    available: Boolean(kp.ollamaAvailable),
+                    models: Array.isArray(kp?.models)
+                      ? kp.models.map((m) => (typeof m === 'string' ? { name: m } : m)).filter((m) => m?.name)
+                      : (kp?.activeModel ? [{ name: kp.activeModel }] : []),
+                    loadedModels: []
+                  }
+                : undefined,
               gpu: kp?.vramGb ? { name: 'GPU', vramGb: Number(kp.vramGb) } : undefined,
               projects: Array.isArray(kp?.projects) ? kp.projects : [],
               routeType: 'hub-relay',
@@ -19020,12 +19033,18 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/ai-bus/roster') {
         ensureSwarmState(config);
         const requestedSwarmId = String(url.searchParams.get('swarmId') || '').trim();
+        const includeOffline = url.searchParams.get('includeOffline') === '1' || url.searchParams.get('includeOffline') === 'true';
+        const forceRefresh = url.searchParams.get('refresh') === '1';
+        if (forceRefresh) {
+          hostSwarmSummaryCache = { at: 0, hostNodeId: '', data: null };
+          discovery.syncAll().catch(() => {});
+        }
         const targetSwarmId = (requestedSwarmId && config.swarms?.[requestedSwarmId]) ? requestedSwarmId : getActiveSwarmId(config);
         const nodes = (await getLinkedNodes()).filter((n) => isNodeInSwarm(config, n.nodeId, targetSwarmId));
         return sendJson(res, 200, {
           swarmId: targetSwarmId,
           leadAi: config.leadAi,
-          roster: buildAiRoster(nodes)
+          roster: buildAiRoster(nodes, { includeOffline })
         });
       }
 
