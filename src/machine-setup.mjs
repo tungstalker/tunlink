@@ -1872,15 +1872,99 @@ export async function installMagnitudeOnThisMachine({ forceUpdate = false } = {}
   };
 }
 
+const installProgressMap = new Map();
+
+export function reportMachineSoftwareProgress(pkgId, patch = {}) {
+  const key = String(pkgId || '').trim().toLowerCase();
+  if (!key) return null;
+  const prev = installProgressMap.get(key) || {
+    id: key,
+    status: 'idle',
+    percent: 0,
+    stage: '',
+    message: '',
+    updatedAt: 0
+  };
+  const next = {
+    ...prev,
+    ...(patch && typeof patch === 'object' ? patch : {}),
+    id: key,
+    percent: Math.max(0, Math.min(100, Number(patch?.percent ?? prev.percent) || 0)),
+    updatedAt: Date.now()
+  };
+  installProgressMap.set(key, next);
+  return { ...next };
+}
+
+export function getMachineSoftwareInstallProgress(pkgId = '') {
+  const key = String(pkgId || '').trim().toLowerCase();
+  if (key) {
+    return installProgressMap.get(key) || null;
+  }
+  const items = {};
+  for (const [k, v] of installProgressMap.entries()) {
+    items[k] = { ...v };
+  }
+  return { items };
+}
+
 export async function installMachineSoftware(options = {}) {
+  const pkgId = String(options?.id || '').trim().toLowerCase();
+  if (pkgId) {
+    reportMachineSoftwareProgress(pkgId, {
+      status: 'installing',
+      percent: 10,
+      stage: 'Đang chuẩn bị cài đặt...',
+      message: ''
+    });
+  }
   try {
+    if (pkgId) {
+      reportMachineSoftwareProgress(pkgId, {
+        status: 'installing',
+        percent: 35,
+        stage: 'Đang tải gói cài đặt...'
+      });
+    }
     const result = await installMachineSoftwareInternal(options);
     if (
       result && typeof result === 'object' && result.ok === false && !result.aptLockBusy &&
       isAptLockBusyText(`${result.error || ''} ${result.message || ''} ${result.detail || ''}`)
     ) {
       const message = friendlyAptLockMessage(result.error || result.detail || '');
+      if (pkgId) {
+        reportMachineSoftwareProgress(pkgId, {
+          status: 'error',
+          percent: 100,
+          stage: 'apt/dpkg đang bận',
+          message
+        });
+      }
       return { ...result, ok: false, aptLockBusy: true, retryable: true, status: 409, code: 'APT_LOCK_BUSY', error: message, message };
+    }
+    if (pkgId) {
+      if (result?.needsSudoPassword) {
+        reportMachineSoftwareProgress(pkgId, {
+          status: 'idle',
+          percent: 0,
+          stage: 'Cần mật khẩu sudo',
+          message: result.error || ''
+        });
+      } else if (result?.ok === false) {
+        reportMachineSoftwareProgress(pkgId, {
+          status: 'error',
+          percent: 100,
+          stage: 'Cài đặt lỗi',
+          message: result.error || result.message || 'Cài đặt thất bại'
+        });
+      } else {
+        reportMachineSoftwareProgress(pkgId, {
+          status: 'done',
+          percent: 100,
+          stage: 'Hoàn tất cài đặt!',
+          message: result?.message || 'Đã cài đặt xong!'
+        });
+      }
     }
     return result;
   } catch (err) {
@@ -1888,7 +1972,23 @@ export async function installMachineSoftware(options = {}) {
     // không để route trả 500 với lỗi thô "Could not get lock /var/lib/dpkg/lock-frontend".
     if (isAptLockBusyError(err)) {
       const message = friendlyAptLockMessage(err?.detail || err?.stderr || err?.message || '');
+      if (pkgId) {
+        reportMachineSoftwareProgress(pkgId, {
+          status: 'error',
+          percent: 100,
+          stage: 'apt/dpkg đang bận',
+          message
+        });
+      }
       return { ok: false, aptLockBusy: true, retryable: true, status: 409, code: 'APT_LOCK_BUSY', error: message, message };
+    }
+    if (pkgId) {
+      reportMachineSoftwareProgress(pkgId, {
+        status: 'error',
+        percent: 100,
+        stage: 'Cài đặt lỗi',
+        message: err?.message || 'Cài đặt thất bại'
+      });
     }
     throw err;
   }
@@ -1905,7 +2005,13 @@ async function installMachineSoftwareInternal({ id, sudoPassword = '', forceUpda
       return { ok: true, alreadyInstalled: true, message: 'Tất cả phần mềm thiết yếu đã được cài đặt sẵn trên máy này!', results: [] };
     }
     const results = [];
-    for (const item of missing) {
+    for (let idx = 0; idx < missing.length; idx += 1) {
+      const item = missing[idx];
+      reportMachineSoftwareProgress('all-essentials', {
+        status: 'installing',
+        percent: Math.min(95, Math.round(10 + (idx / missing.length) * 80)),
+        stage: `Đang cài ${item.name} (${idx + 1}/${missing.length})...`
+      });
       try {
         const r = await installMachineSoftware({ id: item.id, sudoPassword });
         results.push({ id: item.id, name: item.name, ok: Boolean(r.ok), message: r.message || r.error || '' });
@@ -2561,12 +2667,28 @@ export async function updateMachineSoftware({ id = 'all-updates', sudoPassword =
   }
 
   latestSoftwareVersionCache.delete(pkgId);
+  reportMachineSoftwareProgress(pkgId, {
+    status: 'installing',
+    percent: 15,
+    stage: 'Đang cập nhật phần mềm...'
+  });
   const out = await installMachineSoftware({ id: pkgId, sudoPassword, forceUpdate: true });
   if (out?.needsSudoPassword || out?.ok === false) {
     return out;
   }
+  reportMachineSoftwareProgress(pkgId, {
+    status: 'installing',
+    percent: 85,
+    stage: 'Đang kiểm tra phiên bản sau cập nhật...'
+  });
   const afterStatus = await checkMachineSoftwareUpdates({ force: true }).catch(() => null);
   const refreshedItem = afterStatus?.items?.find((i) => i.id === pkgId) || null;
+  reportMachineSoftwareProgress(pkgId, {
+    status: 'done',
+    percent: 100,
+    stage: 'Hoàn tất cập nhật!',
+    message: out?.message || `Đã cập nhật ${pkgId} thành công!`
+  });
   return {
     ...out,
     ok: true,

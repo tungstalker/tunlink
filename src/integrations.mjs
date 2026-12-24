@@ -1357,3 +1357,128 @@ export function buildRdpFileContent({ host, port = 3389, username = '', targetPl
   ].filter(Boolean);
   return lines.join('\r\n') + '\r\n';
 }
+
+/**
+ * Generate a strong random password for unattended remote access (RustDesk / CrossDesk / RDP).
+ */
+export function generateAutoRemotePassword() {
+  return `TL${crypto.randomBytes(6).toString('base64url').slice(0, 10)}`;
+}
+
+/**
+ * Auto-detect and auto-provision remote access IDs & fixed passwords on this machine
+ * so linked swarm peers can connect with 1 click and zero manual entry.
+ */
+export async function autoProvisionRemoteCredentials({ kind = 'all', config, saveConfig } = {}) {
+  if (!config || typeof config !== 'object') {
+    return { ok: false, changed: false, error: 'Missing config' };
+  }
+  const rawKind = String(kind || 'all').trim().toLowerCase();
+  const kinds = rawKind === 'all'
+    ? ['rustdesk', 'crossdesk', 'rdp']
+    : rawKind === 'remote-tools'
+      ? ['rdp']
+      : [rawKind];
+
+  let changed = false;
+  let rdInfo = null;
+  let cdInfo = null;
+
+  if (kinds.includes('rustdesk')) {
+    config.rustdesk = config.rustdesk && typeof config.rustdesk === 'object'
+      ? config.rustdesk
+      : { id: '', password: '' };
+    let rd = await detectRustDesk(config, true).catch(() => ({ installed: false, id: '' }));
+    if (rd.id && !config.rustdesk.id) {
+      config.rustdesk.id = rd.id;
+      changed = true;
+    }
+    if (rd.installed && !config.rustdesk.password) {
+      const pw = generateAutoRemotePassword();
+      await applyLocalRustDeskPassword(pw).catch(() => {});
+      config.rustdesk.password = pw;
+      changed = true;
+      if (!config.rustdesk.id) {
+        rd = await detectRustDesk(config, true).catch(() => rd);
+        if (rd.id) config.rustdesk.id = rd.id;
+      }
+    }
+    rdInfo = {
+      installed: Boolean(rd.installed),
+      id: config.rustdesk.id || rd.id || '',
+      hasPassword: Boolean(config.rustdesk.password)
+    };
+  }
+
+  if (kinds.includes('crossdesk')) {
+    config.crossdesk = config.crossdesk && typeof config.crossdesk === 'object'
+      ? config.crossdesk
+      : { id: '', password: '', directPort: 52888, serverHost: '', serverPort: 9099, webUrl: 'https://web.crossdesk.cn/' };
+    const cd = await detectCrossDesk(config, true).catch(() => ({ installed: false, id: '', directPort: 52888 }));
+    if (cd.id && !config.crossdesk.id) {
+      config.crossdesk.id = cd.id;
+      changed = true;
+    }
+    if (cd.installed && !config.crossdesk.password) {
+      const detectedPw = String(cd.detectedPassword || cd.password || '').trim();
+      config.crossdesk.password = detectedPw || generateAutoRemotePassword();
+      changed = true;
+    }
+    cdInfo = {
+      installed: Boolean(cd.installed),
+      id: config.crossdesk.id || cd.id || '',
+      hasPassword: Boolean(config.crossdesk.password),
+      directPort: Number(config.crossdesk.directPort) || cd.directPort || 52888,
+      webUrl: normalizeCrossDeskWebUrl(config.crossdesk.webUrl || cd.webUrl)
+    };
+  }
+
+  if (kinds.includes('rdp')) {
+    config.rdpCredentials = config.rdpCredentials && typeof config.rdpCredentials === 'object'
+      ? config.rdpCredentials
+      : { username: getOsUsername(), password: '', port: process.platform === 'darwin' ? 5900 : 3389 };
+    if (!config.rdpCredentials.username) {
+      const u = getOsUsername();
+      if (u) {
+        config.rdpCredentials.username = u;
+        changed = true;
+      }
+    }
+    if (process.platform === 'linux' && !config.rdpCredentials.password) {
+      const pw = generateAutoRemotePassword();
+      await applyLocalRdpCredentials({
+        username: config.rdpCredentials.username,
+        password: pw,
+        port: Number(config.rdpCredentials.port) || 3389
+      }).catch(() => {});
+      config.rdpCredentials.password = pw;
+      changed = true;
+    }
+  }
+
+  if (changed && typeof saveConfig === 'function') {
+    try { saveConfig(config); } catch {}
+  }
+
+  return {
+    ok: true,
+    changed,
+    rustdesk: rdInfo || {
+      installed: Boolean(config.rustdesk?.id || config.rustdesk?.password),
+      id: config.rustdesk?.id || '',
+      hasPassword: Boolean(config.rustdesk?.password)
+    },
+    crossdesk: cdInfo || {
+      installed: Boolean(config.crossdesk?.id || config.crossdesk?.password),
+      id: config.crossdesk?.id || '',
+      hasPassword: Boolean(config.crossdesk?.password),
+      directPort: Number(config.crossdesk?.directPort) || 52888,
+      webUrl: normalizeCrossDeskWebUrl(config.crossdesk?.webUrl)
+    },
+    rdp: {
+      username: config.rdpCredentials?.username || getOsUsername() || '',
+      hasPassword: Boolean(config.rdpCredentials?.password),
+      port: Number(config.rdpCredentials?.port) || (process.platform === 'darwin' ? 5900 : 3389)
+    }
+  };
+}

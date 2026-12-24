@@ -573,7 +573,7 @@ export class WebAuthManager {
 
   setupInitialPassword({ password, confirmPassword, hint = '' }) {
     if (!this.needsPasswordSetup()) {
-      return { ok: false, status: 403, error: 'Mật khẩu đã được tạo trước đó rồi! Vui lòng đăng nhập.' };
+      return { ok: false, status: 403, code: 'PASSWORD_ALREADY_SET', error: 'Mật khẩu đã được tạo trước đó rồi! Vui lòng đăng nhập.' };
     }
     const clean = String(password || '');
     if (clean.length < 6) {
@@ -866,9 +866,8 @@ export class WebAuthManager {
     this.saveDevices();
 
     const cookieVal = encodeURIComponent(`${id}.${rawToken}`);
-    const isHttps =
-      String(req.headers['x-forwarded-proto'] || '').toLowerCase().includes('https') ||
-      Boolean(req.socket?.encrypted);
+    const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    const isHttps = proto === 'https' || Boolean(req.socket?.encrypted);
     const parts = [
       `${COOKIE_NAME}=${cookieVal}`,
       'Path=/',
@@ -885,9 +884,8 @@ export class WebAuthManager {
   }
 
   buildLogoutCookie(req) {
-    const isHttps =
-      String(req.headers['x-forwarded-proto'] || '').toLowerCase().includes('https') ||
-      Boolean(req.socket?.encrypted);
+    const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    const isHttps = proto === 'https' || Boolean(req.socket?.encrypted);
     const parts = [
       `${COOKIE_NAME}=`,
       'Path=/',

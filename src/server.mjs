@@ -170,7 +170,8 @@ import {
   controlTailscale,
   applyLocalRdpCredentials,
   launchRdpWithCredentials,
-  buildRdpFileContent
+  buildRdpFileContent,
+  autoProvisionRemoteCredentials
 } from './integrations.mjs';
 import {
   detectAllAiClis,
@@ -276,6 +277,8 @@ import {
   getEssentialSoftwareCatalog,
   detectMachineSoftwareStatus,
   installMachineSoftware,
+  getMachineSoftwareInstallProgress,
+  reportMachineSoftwareProgress,
   checkMachineSoftwareUpdates,
   updateMachineSoftware,
   getAutoLoginStatus,
@@ -360,7 +363,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.34';
+let APP_VERSION = '5.25.35';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -3873,7 +3876,9 @@ function isLocalRequest(req) {
     hostname === 'localhost' ||
     hostname === '127.0.0.1' ||
     hostname === '[::1]' ||
-    hostname === 'tunlink.localhost'
+    hostname === 'tunlink.localhost' ||
+    ownIps.has(hostname) ||
+    hostname === os.hostname().toLowerCase()
   );
 }
 
@@ -7499,7 +7504,7 @@ async function handleRequestInner(req, res) {
         hint: body.hint || ''
       });
       if (!setupRes.ok) {
-        return sendJson(res, setupRes.status || 400, { error: setupRes.error });
+        return sendJson(res, setupRes.status || 400, { error: setupRes.error, code: setupRes.code });
       }
       pairing.clearFailures(clientIp);
       const { cookieHeader, device } = webAuth.createTrustedDevice(req, {
@@ -7510,7 +7515,7 @@ async function handleRequestInner(req, res) {
       return sendJson(
         res,
         200,
-        { ok: true, authenticated: true, setupCompleted: true, device, hint: setupRes.hint, nodeName: config.nodeName },
+        { ok: true, authenticated: true, setupCompleted: true, needsPasswordSetup: false, device, hint: setupRes.hint, nodeName: config.nodeName },
         { 'Set-Cookie': cookieHeader }
       );
     }
@@ -7674,6 +7679,7 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/auth/change-password') {
         const body = await readJsonBody(req);
+        const wasSetup = webAuth.needsPasswordSetup();
         const result = webAuth.changePassword({
           oldPassword: body.oldPassword,
           newPassword: body.newPassword,
@@ -7684,7 +7690,29 @@ async function handleRequestInner(req, res) {
         if (!result.ok) {
           return sendJson(res, result.status || 400, { error: result.error });
         }
-        return sendJson(res, 200, { ...result, devices: webAuth.listDevices(ctx.deviceId) });
+        const extraHeaders = {};
+        let newDevice = null;
+        if (wasSetup && !ctx.deviceId) {
+          const created = webAuth.createTrustedDevice(req, {
+            deviceName: body.deviceName || '',
+            remember: true,
+            clientIp
+          });
+          extraHeaders['Set-Cookie'] = created.cookieHeader;
+          newDevice = created.device;
+        }
+        return sendJson(
+          res,
+          200,
+          {
+            ...result,
+            needsPasswordSetup: false,
+            setupCompleted: wasSetup,
+            ...(newDevice ? { device: newDevice } : {}),
+            devices: webAuth.listDevices(newDevice?.id || ctx.deviceId)
+          },
+          extraHeaders
+        );
       }
 
       if (req.method === 'POST' && pathname === '/api/auth/update-hint') {
@@ -14741,6 +14769,31 @@ async function handleRequestInner(req, res) {
       }
 
       // Install Essential Software on Local or Remote Target Machine (OS-Aware)
+      if (req.method === 'GET' && pathname === '/api/mesh/machine/software/progress') {
+        const nodeId = url.searchParams.get('nodeId') || config.nodeId;
+        const pkgId = url.searchParams.get('id') || '';
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved) return sendJson(res, 200, { ok: true, progress: null });
+        if (resolved.isSelf) {
+          const raw = getMachineSoftwareInstallProgress(pkgId);
+          return sendJson(res, 200, { ok: true, ...(pkgId ? { progress: raw } : raw) });
+        }
+        if (!resolved.node?.online) {
+          return sendJson(res, 200, { ok: true, progress: null, offline: true });
+        }
+        try {
+          const remoteRes = await peerFetch(resolved, `/api/machine/software/progress${pkgId ? `?id=${encodeURIComponent(pkgId)}` : ''}`, {
+            method: 'GET'
+          });
+          if (!remoteRes.ok) {
+            return sendJson(res, 200, { ok: true, progress: null });
+          }
+          return sendJson(res, 200, await remoteRes.json().catch(() => ({ ok: true, progress: null })));
+        } catch {
+          return sendJson(res, 200, { ok: true, progress: null });
+        }
+      }
+
       if (req.method === 'POST' && pathname === '/api/mesh/machine/software/install') {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
@@ -14748,6 +14801,24 @@ async function handleRequestInner(req, res) {
         if (resolved.isSelf) {
           const out = await installMachineSoftware({ id: body.id, sudoPassword: body.sudoPassword || '' });
           const idLow = String(body.id || '').toLowerCase();
+          if (out.ok && ['rustdesk', 'crossdesk', 'remote-tools', 'tailscale'].includes(idLow)) {
+            reportMachineSoftwareProgress(idLow, {
+              status: 'installing',
+              percent: 88,
+              stage: 'Đang tự cấp ID/Pass Remote...'
+            });
+            const prov = await autoProvisionRemoteCredentials({ kind: idLow, config, saveConfig }).catch(() => null);
+            out.autoProvisioned = Boolean(prov?.ok);
+            if (prov) out.remoteProvision = prov;
+            reportMachineSoftwareProgress(idLow, {
+              status: 'done',
+              percent: 100,
+              stage: 'Hoàn tất cài đặt & tự cấp ID/Pass!',
+              message: out.message || ''
+            });
+            invalidateSystemProfileCache();
+            desktopTunnelClient.pushProfilesNow().catch(() => {});
+          }
           if ((idLow === 'strata' || idLow === 'basalt' || idLow === 'ollama') && out.ok) {
             invalidateSystemProfileCache();
             if (idLow === 'strata' && out.strata?.available) {
@@ -14796,6 +14867,9 @@ async function handleRequestInner(req, res) {
         const proxiedInstall = toSoftwareInstallHttpResponse(data);
         if (proxiedInstall.status === 409) return sendJson(res, 409, proxiedInstall.payload);
         const idLow = String(body.id || '').toLowerCase();
+        if (remoteRes.ok && ['rustdesk', 'crossdesk', 'remote-tools', 'tailscale'].includes(idLow)) {
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
         if (remoteRes.ok && (idLow === 'strata' || idLow === 'basalt' || idLow === 'ollama')) {
           syncPeerProfileAfterAiControl(resolved.node.nodeId, {
             ...(data.strata ? { strata: data.strata } : {}),
@@ -14957,6 +15031,9 @@ async function handleRequestInner(req, res) {
         }
         const data = await remoteRes.json().catch(() => ({}));
         const idLow = String(body.id || '').toLowerCase();
+        if (remoteRes.ok && ['rustdesk', 'crossdesk', 'remote-tools', 'tailscale'].includes(idLow)) {
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
         if (remoteRes.ok && (idLow === 'strata' || idLow === 'basalt' || idLow === 'ollama')) {
           syncPeerProfileAfterAiControl(resolved.node.nodeId, {
             ...(data.strata ? { strata: data.strata } : {}),
@@ -15067,6 +15144,9 @@ async function handleRequestInner(req, res) {
         }
         const data = await remoteRes.json().catch(() => ({}));
         const idLow = String(body.id || '').toLowerCase();
+        if (remoteRes.ok && ['rustdesk', 'crossdesk', 'remote-tools', 'tailscale'].includes(idLow)) {
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
         if (remoteRes.ok && (idLow === 'strata' || idLow === 'basalt' || idLow === 'ollama')) {
           syncPeerProfileAfterAiControl(resolved.node.nodeId, {
             ...(data.strata ? { strata: data.strata } : {}),
@@ -16538,11 +16618,9 @@ async function handleRequestInner(req, res) {
           } else {
             if (peer?.savedRdp?.username) username = username || peer.savedRdp.username;
             if (peer?.savedRdp?.password) password = password || peer.savedRdp.password;
-            if ((!username || !password) && baseUrl && node?.online) {
+            if ((!username || !password) && node?.online) {
               try {
-                const credRes = await fetch(`${baseUrl}/api/integrations/peer-creds`, {
-                  headers: peerAuthHeaders(peer)
-                });
+                const credRes = await peerFetch(resolved, '/api/integrations/peer-creds?autoProvision=1');
                 if (credRes.status === 403) {
                   return sendJson(res, 403, await credRes.json().catch(() => ({})));
                 }
@@ -16551,10 +16629,25 @@ async function handleRequestInner(req, res) {
                   if (!username && creds.rdp?.username) username = creds.rdp.username;
                   if (!password && creds.rdp?.password) password = creds.rdp.password;
                   if (!body.port && creds.rdp?.port) port = creds.rdp.port;
+                  if (peer && (username || password)) {
+                    peer.savedRdp = { username, password, port };
+                    saveConfig(config);
+                  }
                 }
               } catch {}
             }
           }
+        }
+
+        if (body.quickConnect && !password && targetPlatform === 'win32') {
+          return sendJson(res, 200, {
+            ok: false,
+            needsManualCredentials: true,
+            host,
+            port,
+            username,
+            nodeName: node?.nodeName || peer?.nodeName || config.nodeName
+          });
         }
 
         if (body.saveForPeer && peer && (username || password)) {
@@ -16627,12 +16720,23 @@ async function handleRequestInner(req, res) {
           const out = process.platform === 'win32'
             ? await installRustDeskOnThisMachine()
             : await installMachineSoftware({ id: 'rustdesk', sudoPassword: body.sudoPassword || '' });
+          let remoteProvision = null;
+          if (out.ok) {
+            remoteProvision = await autoProvisionRemoteCredentials({ kind: 'rustdesk', config, saveConfig }).catch(() => null);
+            invalidateSystemProfileCache();
+            desktopTunnelClient.pushProfilesNow().catch(() => {});
+          }
           const rd = await detectRustDesk(config, true);
           if (rd.id && !config.rustdesk.id) {
             config.rustdesk.id = rd.id;
             saveConfig(config);
           }
-          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, { ...out, rustdesk: rd });
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, {
+            ...out,
+            autoProvisioned: Boolean(remoteProvision?.ok),
+            remoteProvision,
+            rustdesk: rd
+          });
         }
         if (body.action === 'detect' || body.action === 'rescan') {
           const rd = await detectRustDesk(config, true);
@@ -16726,9 +16830,9 @@ async function handleRequestInner(req, res) {
           } catch {}
         }
 
-        if (!resolved.isSelf && (!targetId || !password) && baseUrl && node?.online) {
+        if (!resolved.isSelf && (!targetId || !password) && node?.online) {
           try {
-            const credRes = await fetch(`${baseUrl}/api/integrations/peer-creds`, { headers: peerAuthHeaders(peer) });
+            const credRes = await peerFetch(resolved, '/api/integrations/peer-creds?autoProvision=1');
             if (credRes.status === 403) {
               return sendJson(res, 403, await credRes.json().catch(() => ({})));
             }
@@ -16736,6 +16840,11 @@ async function handleRequestInner(req, res) {
               const creds = await credRes.json();
               if (!targetId && creds.rustdesk?.id) targetId = creds.rustdesk.id;
               if (!password && creds.rustdesk?.password) password = creds.rustdesk.password;
+              if (peer && (targetId || password)) {
+                if (targetId) peer.rustdeskId = targetId;
+                if (password) peer.savedRustDeskPassword = password;
+                saveConfig(config);
+              }
             }
           } catch {}
         }
@@ -16806,12 +16915,23 @@ async function handleRequestInner(req, res) {
         };
         if (body.action === 'install') {
           const out = await installMachineSoftware({ id: 'crossdesk', sudoPassword: body.sudoPassword || '' });
+          let remoteProvision = null;
+          if (out.ok) {
+            remoteProvision = await autoProvisionRemoteCredentials({ kind: 'crossdesk', config, saveConfig }).catch(() => null);
+            invalidateSystemProfileCache();
+            desktopTunnelClient.pushProfilesNow().catch(() => {});
+          }
           const cd = await detectCrossDesk(config, true);
           if (cd.id && !config.crossdesk.id) {
             config.crossdesk.id = cd.id;
             saveConfig(config);
           }
-          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, { ...out, crossdesk: cd });
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, {
+            ...out,
+            autoProvisioned: Boolean(remoteProvision?.ok),
+            remoteProvision,
+            crossdesk: cd
+          });
         }
         if (body.action === 'detect' || body.action === 'rescan') {
           const cd = await detectCrossDesk(config, true);
@@ -16921,9 +17041,9 @@ async function handleRequestInner(req, res) {
           } catch {}
         }
 
-        if (!resolved.isSelf && (!targetId || !password) && baseUrl && node?.online) {
+        if (!resolved.isSelf && (!targetId || !password) && node?.online) {
           try {
-            const credRes = await fetch(`${baseUrl}/api/integrations/peer-creds`, { headers: peerAuthHeaders(peer) });
+            const credRes = await peerFetch(resolved, '/api/integrations/peer-creds?autoProvision=1');
             if (credRes.status === 403) {
               return sendJson(res, 403, await credRes.json().catch(() => ({})));
             }
@@ -16933,6 +17053,12 @@ async function handleRequestInner(req, res) {
               if (!password && creds.crossdesk?.password) password = creds.crossdesk.password;
               if (!body.directPort && creds.crossdesk?.directPort) directPort = Number(creds.crossdesk.directPort) || directPort;
               if (!body.webUrl && creds.crossdesk?.webUrl) webUrl = normalizeCrossDeskWebUrl(creds.crossdesk.webUrl);
+              if (peer && (targetId || password)) {
+                if (targetId) peer.crossdeskId = targetId;
+                if (password) peer.savedCrossDeskPassword = password;
+                if (directPort >= 1 && directPort <= 65535) peer.crossdeskDirectPort = directPort;
+                saveConfig(config);
+              }
             }
           } catch {}
         }
@@ -19949,6 +20075,11 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/machine/software') {
         return sendJson(res, 200, await detectMachineSoftwareStatus());
       }
+      if (req.method === 'GET' && pathname === '/api/machine/software/progress') {
+        const pkgId = url.searchParams.get('id') || '';
+        const raw = getMachineSoftwareInstallProgress(pkgId);
+        return sendJson(res, 200, { ok: true, ...(pkgId ? { progress: raw } : raw) });
+      }
       if ((req.method === 'GET' || req.method === 'POST') && pathname === '/api/machine/software/check-updates') {
         const force = url.searchParams.get('force') === '1';
         return sendJson(res, 200, await checkMachineSoftwareUpdates({ force }));
@@ -19957,6 +20088,24 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req);
         const out = await installMachineSoftware({ id: body.id, sudoPassword: body.sudoPassword || '' });
         const idLow = String(body.id || '').toLowerCase();
+        if (out.ok && ['rustdesk', 'crossdesk', 'remote-tools', 'tailscale'].includes(idLow)) {
+          reportMachineSoftwareProgress(idLow, {
+            status: 'installing',
+            percent: 88,
+            stage: 'Đang tự cấp ID/Pass Remote...'
+          });
+          const prov = await autoProvisionRemoteCredentials({ kind: idLow, config, saveConfig }).catch(() => null);
+          out.autoProvisioned = Boolean(prov?.ok);
+          if (prov) out.remoteProvision = prov;
+          reportMachineSoftwareProgress(idLow, {
+            status: 'done',
+            percent: 100,
+            stage: 'Hoàn tất cài đặt & tự cấp ID/Pass!',
+            message: out.message || ''
+          });
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+        }
         if ((idLow === 'strata' || idLow === 'basalt' || idLow === 'ollama') && out.ok) {
           invalidateSystemProfileCache();
           if (idLow === 'strata' && out.strata?.available) {
@@ -20245,6 +20394,9 @@ async function handleRequestInner(req, res) {
 
       // Trusted Peer Credentials Exchange (for 1-click Auto-Login RDP, RustDesk & CrossDesk!)
       if (req.method === 'GET' && pathname === '/api/integrations/peer-creds') {
+        if (url.searchParams.get('autoProvision') !== '0') {
+          await autoProvisionRemoteCredentials({ kind: 'all', config, saveConfig }).catch(() => null);
+        }
         const [rd, cd] = await Promise.all([detectRustDesk(config), detectCrossDesk(config)]);
         return sendJson(res, 200, {
           rdp: config.rdpCredentials || { username: getOsUsername() || '', password: '', port: os.platform() === 'darwin' ? 5900 : 3389 },

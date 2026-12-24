@@ -853,6 +853,7 @@ async function readJsonResponseSafe(res, fallback = {}) {
 }
 
 let meshFetchInFlight = null;
+let meshFetchSeq = 0;
 let meshNextPollAt = 0;
 
 function scheduleMeshPoll(delayMs = null) {
@@ -868,19 +869,32 @@ function scheduleMeshPoll(delayMs = null) {
   }, waitMs);
 }
 
-async function fetchMesh() {
-  if (meshFetchInFlight) return meshFetchInFlight;
-  meshFetchInFlight = (async () => {
+async function fetchMesh(force = false) {
+  if (meshFetchInFlight && !force) return meshFetchInFlight;
+  const reqSeq = ++meshFetchSeq;
+  const run = (async () => {
     try {
-      const res = await fetch('/api/mesh/nodes', { cache: 'no-store' });
+      const res = await fetch('/api/mesh/nodes', { cache: 'no-store', credentials: 'same-origin' });
+      if (reqSeq !== meshFetchSeq) return;
       if (res.status === 401) {
         clearTimeout(meshPollTimer);
         meshPollTimer = null;
-        showWebLoginGate('🔒 Phiên thiết bị đã hết hạn hoặc bị thu hồi. Vui lòng nhập mật khẩu để đăng nhập lại.');
+        let needsSetup = null;
+        let hasHint = null;
+        try {
+          const sRes = await fetch('/api/auth/session', { cache: 'no-store', credentials: 'same-origin' });
+          const sData = await readJsonResponseSafe(sRes, null);
+          if (sData && typeof sData.needsPasswordSetup === 'boolean') {
+            needsSetup = sData.needsPasswordSetup;
+            hasHint = Boolean(sData.hasPasswordHint);
+          }
+        } catch {}
+        showWebLoginGate('🔒 Phiên thiết bị đã hết hạn hoặc bị thu hồi. Vui lòng nhập mật khẩu để đăng nhập lại.', needsSetup, hasHint);
         return;
       }
       if (!res.ok) return;
       const parsed = await readJsonResponseSafe(res, null);
+      if (reqSeq !== meshFetchSeq) return;
       if (!parsed || typeof parsed !== 'object') return;
       meshData = parsed;
       if (Array.isArray(meshData.swarms)) {
@@ -912,11 +926,14 @@ async function fetchMesh() {
     } catch {
       // ignore transient poll error
     } finally {
-      meshFetchInFlight = null;
-      scheduleMeshPoll();
+      if (reqSeq === meshFetchSeq) {
+        meshFetchInFlight = null;
+        scheduleMeshPoll();
+      }
     }
   })();
-  return meshFetchInFlight;
+  meshFetchInFlight = run;
+  return run;
 }
 
 function renderPending(pending) {
@@ -5223,7 +5240,7 @@ window.launchRustDeskPeer = async function (nodeId, nodeName) {
     const res = await fetch('/api/mesh/remote/rustdesk', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId: nodeId, targetId, allowUriFallback: true, clientSideOnly: !viewerOnHost })
+      body: JSON.stringify({ targetNodeId: nodeId, targetId, allowUriFallback: true, clientSideOnly: !viewerOnHost, saveForPeer: true })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) {
@@ -5314,6 +5331,139 @@ let crossdeskModalState = {
   nodeName: '',
   directPort: 52888,
   webUrl: 'https://web.crossdesk.cn/'
+};
+
+window.quickConnectCrossDesk = async function (nodeId, nodeName, mode = 'desktop') {
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  if (!node) return showToast('Không tìm thấy máy này để kết nối CrossDesk.');
+  if (isViewingOnSameNode(node.nodeId) && mode === 'desktop') {
+    return showToast('Bạn đang ngồi trực tiếp trên máy này rồi — chọn máy khác để remote bằng CrossDesk.');
+  }
+  try {
+    const res = await fetch('/api/mesh/remote/crossdesk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, mode, autoProvision: true, saveForPeer: true })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      if (handleControlPermissionError(res, data || {}, nodeId, nodeName || node.nodeName || '', () => window.quickConnectCrossDesk(nodeId, nodeName, mode))) return;
+      return window.openCrossDeskModal(nodeId, nodeName || node.nodeName);
+    }
+    const clipTarget = data.password || data.targetId || data.directAddress || '';
+    if (clipTarget) window.tunlinkCopyText(clipTarget);
+    if (data.targetId || data.directAddress) {
+      if (mode === 'web') {
+        window.open(data.webUrl || 'https://web.crossdesk.cn/', '_blank', 'noopener');
+        showToast(`🌐 Đã mở CrossDesk Web tới ${nodeName || data.nodeName}${data.targetId ? ` (ID: ${data.targetId})` : ''}${data.password ? ' • đã copy Pass' : ''}!`);
+        return;
+      }
+      if (!data.clientSideOnly) {
+        showToast(`💠 Đã mở CrossDesk tới ${nodeName || data.nodeName}${data.targetId ? ` (ID: ${data.targetId})` : ''}${data.password ? ' • đã copy Pass' : ''}!`);
+        return;
+      }
+    }
+    window.openCrossDeskModal(nodeId, nodeName || node.nodeName);
+  } catch {
+    window.openCrossDeskModal(nodeId, nodeName || node.nodeName);
+  }
+};
+
+window.quickConnectRdp = async function (nodeId) {
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  if (!node) return showToast('Không tìm thấy máy này trong mạng.');
+  if (isViewingOnSameNode(node.nodeId)) {
+    return showToast('Bạn đang ngồi trực tiếp trên máy này rồi — chọn máy khác để mở RDP.');
+  }
+  try {
+    const res = await fetch('/api/mesh/remote/rdp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, autoProvision: true, quickConnect: true, saveForPeer: true })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
+        handleControlPermissionError(res, data, nodeId, node.nodeName || '', () => window.quickConnectRdp(nodeId));
+        return;
+      }
+      return window.openRdpModal(nodeId);
+    }
+    if (data.needsManualCredentials) {
+      return window.openRdpModal(nodeId);
+    }
+    if (data.clientSideOnly && data.rdpFileUrl) {
+      if (window.__TUNLINK_DESKTOP__?.launchRdp && data.host) {
+        window.__TUNLINK_DESKTOP__.launchRdp(data.host, Number(data.port) || 3389);
+        showToast(`⚡ Đã mở Remote Desktop (mstsc) tới ${data.nodeName} (${data.target})!`);
+        return;
+      }
+      const a = document.createElement('a');
+      a.href = data.rdpFileUrl;
+      a.download = `tunlink-${data.nodeName || 'remote'}.rdp`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast(`⬇️ Đã tải file .rdp tới ${data.nodeName} (${data.target})!`);
+      return;
+    }
+    showToast(`⚡ Đã mở ${data.client} tới ${data.nodeName} (${data.target})${data.autoLogin ? ' [Tự đăng nhập]' : ''}!`);
+  } catch {
+    window.openRdpModal(nodeId);
+  }
+};
+
+window.provisionAndCopyRemoteCreds = async function (nodeId, kind = 'rustdesk') {
+  const isSelf = isViewingOnSameNode(nodeId);
+  try {
+    if (kind === 'rustdesk') {
+      if (isSelf) {
+        const res = await fetch('/api/integrations/rustdesk', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'auto-password' })
+        });
+        const data = await safeReadJson(res);
+        if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không tự cấp được ID/Pass RustDesk.'}`);
+        const idTxt = data.rustdesk?.id || '';
+        const pwTxt = data.generatedPassword || '';
+        const summary = [idTxt ? `ID: ${idTxt}` : '', pwTxt ? `Pass: ${pwTxt}` : ''].filter(Boolean).join(' | ');
+        if (summary) window.tunlinkCopyText(summary);
+        showToast(`🔐 Đã tự cấp RustDesk (${summary || 'OK'}) — đã copy!`);
+        fetchMesh(true);
+        return;
+      }
+      const res = await fetch('/api/mesh/remote/rustdesk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetNodeId: nodeId, clientSideOnly: true, saveForPeer: true })
+      });
+      const data = await safeReadJson(res);
+      if (!res.ok || !data) {
+        if (handleControlPermissionError(res, data || {}, nodeId, '', () => window.provisionAndCopyRemoteCreds(nodeId, kind))) return;
+        return showToast(`❌ ${data?.error || 'Không lấy được ID/Pass RustDesk từ máy đích.'}`);
+      }
+      const summary = [data.targetId ? `ID: ${data.targetId}` : '', data.password ? `Pass: ${data.password}` : ''].filter(Boolean).join(' | ');
+      if (summary) window.tunlinkCopyText(summary);
+      showToast(summary ? `📋 Đã lấy & copy RustDesk: ${summary}` : '⚠️ Máy đích chưa có RustDesk ID (hãy mở app 1 lần).');
+      return;
+    }
+    const res = await fetch('/api/mesh/remote/crossdesk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId, mode: 'info', autoProvision: true, saveForPeer: true })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      if (handleControlPermissionError(res, data || {}, nodeId, '', () => window.provisionAndCopyRemoteCreds(nodeId, kind))) return;
+      return showToast(`❌ ${data?.error || 'Không lấy được ID/Pass CrossDesk từ máy đích.'}`);
+    }
+    const summary = [data.targetId ? `ID: ${data.targetId}` : (data.directAddress ? `IP: ${data.directAddress}` : ''), data.password ? `Pass: ${data.password}` : ''].filter(Boolean).join(' | ');
+    if (summary) window.tunlinkCopyText(summary);
+    showToast(summary ? `📋 Đã lấy & copy CrossDesk: ${summary}` : '⚠️ Máy đích chưa có CrossDesk ID.');
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi lấy ID/Pass remote.'}`);
+  }
 };
 
 window.openCrossDeskModal = async function (nodeId, nodeName) {
@@ -8057,7 +8207,7 @@ async function bootWebPortal() {
   while (!sess && Date.now() < bootDeadline) {
     bootAttempt += 1;
     try {
-      const res = await fetch('/api/auth/session', { cache: 'no-store' });
+      const res = await fetch('/api/auth/session', { cache: 'no-store', credentials: 'same-origin' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json().catch(() => null);
       if (!data || typeof data.authenticated !== 'boolean') throw new Error('invalid session payload');
@@ -8206,6 +8356,7 @@ function renderWebPortalV5() {
   if (oldPwWrap) oldPwWrap.classList.toggle('hidden', needsSetup);
   if (oldPwInp) oldPwInp.required = !needsSetup;
   if (changePwBtn) changePwBtn.textContent = needsSetup ? '✨ Tạo mật khẩu Website' : '🔐 Đổi mật khẩu';
+  document.getElementById('btn-save-pw-hint-only')?.classList.toggle('hidden', needsSetup);
   if (hintInp && document.activeElement !== hintInp && !hintInp.dataset.touched) {
     hintInp.value = wa.passwordHint || '';
   }
@@ -8450,6 +8601,7 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
 
     const res = await fetch(endpoint, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
@@ -8457,6 +8609,11 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
     if (!res.ok || !data) {
       if (data?.code === 'SETUP_REQUIRED') {
         applyLoginGateMode(true, false);
+      } else if (data?.code === 'PASSWORD_ALREADY_SET' || (loginNeedsSetup && res.status === 403)) {
+        applyLoginGateMode(false, loginHasHint);
+        errEl.textContent = 'Mật khẩu đã được tạo trước đó — hãy nhập mật khẩu vừa tạo để đăng nhập.';
+        errEl.classList.remove('hidden');
+        return;
       }
       errEl.textContent = data?.error || `Mật khẩu không đúng (HTTP ${res.status})!`;
       errEl.classList.remove('hidden');
@@ -8488,7 +8645,14 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
     const shouldJoinAfterLogin = Boolean(!wasSetup && localAgentToJoin?.localBaseUrl && document.getElementById('login-join-with-login')?.checked);
     loginNeedsSetup = false;
     loginHasHint = Boolean(data.hint || loginHasHint);
+    applyLoginGateMode(false, loginHasHint);
+    if (meshData?.webAuth) {
+      meshData.webAuth.needsPasswordSetup = false;
+      if (data.hint !== undefined) meshData.webAuth.passwordHint = data.hint;
+    }
+    document.getElementById('default-pw-banner')?.classList.add('hidden');
     showWebShell({ authenticated: true, isLocal: false, authMethod: 'device' });
+    fetchMesh(true);
     showToast(
       data.setupCompleted
         ? `✨ Đã tạo mật khẩu & lưu thiết bị "${data.device?.name || 'Thiết bị này'}"!`
@@ -8635,6 +8799,7 @@ document.getElementById('change-web-password-form')?.addEventListener('submit', 
   try {
     const res = await fetch('/api/auth/change-password', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ oldPassword, newPassword, hint, revokeOthers })
     });
@@ -8644,10 +8809,23 @@ document.getElementById('change-web-password-form')?.addEventListener('submit', 
     document.getElementById('input-new-web-pw').value = '';
     document.getElementById('input-confirm-web-pw').value = '';
     delete document.getElementById('input-web-pw-hint').dataset.touched;
+    loginNeedsSetup = false;
     loginHasHint = Boolean(data.hint);
+    applyLoginGateMode(false, loginHasHint);
+    if (meshData?.webAuth) {
+      meshData.webAuth.needsPasswordSetup = false;
+      meshData.webAuth.passwordHint = data.hint || '';
+    }
+    document.getElementById('default-pw-banner')?.classList.add('hidden');
+    document.getElementById('old-web-pw-wrap')?.classList.remove('hidden');
+    const oldPwInp = document.getElementById('input-old-web-pw');
+    if (oldPwInp) oldPwInp.required = true;
+    const changePwBtn = document.getElementById('btn-change-web-pw');
+    if (changePwBtn) changePwBtn.textContent = '🔐 Đổi mật khẩu';
+    document.getElementById('btn-save-pw-hint-only')?.classList.remove('hidden');
     showToast(`🔐 Đổi mật khẩu thành công!${data.revokedCount ? ` (Đã đăng xuất ${data.revokedCount} thiết bị khác)` : ''}`);
     lastSecurityFp = '';
-    fetchMesh();
+    fetchMesh(true);
   } catch (err) {
     showToast(`❌ ${err?.message || 'Không đổi được mật khẩu'}`);
   } finally {
@@ -20880,9 +21058,112 @@ async function loadMachineSetupPanel(nodeId) {
 }
 
 let lastMachineSoftwareData = null;
+let lastMachineSoftwareNodeId = '';
 let currentMachineSoftwareFilter = 'all';
 let androidAppSearchQuery = '';
 let androidIncludeSystemApps = false;
+const mswProgressState = new Map(); // `${nodeId}:${pkgId}` -> { status, percent, stage, message }
+
+function mswProgressKey(nodeId, pkgId) {
+  return `${String(nodeId || '')}:${String(pkgId || '').toLowerCase()}`;
+}
+
+function renderMswInlineProgressHtml(nodeId, pkgId) {
+  const st = mswProgressState.get(mswProgressKey(nodeId, pkgId));
+  if (!st || st.status === 'idle') {
+    return `<div class="msw-progress-wrap hidden" data-msw-progress="${escapeHtml(pkgId)}">
+      <div class="msw-progress-track"><div class="msw-progress-fill" style="width:0%"></div></div>
+      <div class="msw-progress-meta"><span class="msw-progress-stage"></span><span class="msw-progress-pct">0%</span></div>
+    </div>`;
+  }
+  const pct = Math.max(0, Math.min(100, Number(st.percent) || 0));
+  const cls = st.status === 'done' ? 'is-done' : (st.status === 'error' ? 'is-error' : 'is-running');
+  return `<div class="msw-progress-wrap" data-msw-progress="${escapeHtml(pkgId)}">
+    <div class="msw-progress-track"><div class="msw-progress-fill ${cls}" style="width:${pct}%"></div></div>
+    <div class="msw-progress-meta"><span class="msw-progress-stage">${escapeHtml(st.stage || '')}</span><span class="msw-progress-pct">${pct}%</span></div>
+  </div>`;
+}
+
+function updateMswCardProgressDom(nodeId, pkgId, state) {
+  const key = mswProgressKey(nodeId, pkgId);
+  if (!state || state.status === 'idle') {
+    mswProgressState.delete(key);
+  } else {
+    mswProgressState.set(key, state);
+  }
+  const currentTarget = document.getElementById('ctrl-target-node')?.value || activeHomeDetailNodeId || '';
+  if (nodeId && currentTarget && nodeId !== currentTarget) return;
+  const card = document.querySelector(`#msw-grid [data-msw-card="${CSS.escape(String(pkgId))}"]`);
+  if (!card) return;
+  const wrap = card.querySelector(`[data-msw-progress="${CSS.escape(String(pkgId))}"]`);
+  if (!wrap) return;
+  if (!state || state.status === 'idle') {
+    wrap.classList.add('hidden');
+    return;
+  }
+  wrap.classList.remove('hidden');
+  const pct = Math.max(0, Math.min(100, Math.round(Number(state.percent) || 0)));
+  const fill = wrap.querySelector('.msw-progress-fill');
+  const stageEl = wrap.querySelector('.msw-progress-stage');
+  const pctEl = wrap.querySelector('.msw-progress-pct');
+  if (fill) {
+    fill.className = `msw-progress-fill ${state.status === 'done' ? 'is-done' : (state.status === 'error' ? 'is-error' : 'is-running')}`;
+    fill.style.width = `${pct}%`;
+  }
+  if (stageEl) stageEl.textContent = state.stage || '';
+  if (pctEl) pctEl.textContent = `${pct}%`;
+}
+
+function buildInstalledSoftwareActionsHtml(item, { targetNode, targetNodeId, offline } = {}) {
+  if (!item?.installed) return '';
+  const id = String(item.id || '').toLowerCase();
+  const isSelf = isViewingOnSameNode(targetNodeId);
+  const dis = offline ? 'disabled' : '';
+  const btns = [];
+
+  if (id === 'rustdesk') {
+    if (!isSelf) {
+      btns.push(`<button type="button" class="btn btn-primary btn-xs" data-msw-action="rustdesk-connect" ${dis}>🦀 Kết nối ngay</button>`);
+    }
+    btns.push(`<button type="button" class="btn btn-secondary btn-xs" data-msw-action="rustdesk-provision" ${dis}>🔐 Tự cấp ID/Pass</button>`);
+    btns.push(`<button type="button" class="btn btn-ghost btn-xs" data-msw-action="rustdesk-copy" ${dis}>📋 Copy ID/Pass</button>`);
+  } else if (id === 'crossdesk') {
+    if (!isSelf) {
+      btns.push(`<button type="button" class="btn btn-primary btn-xs" data-msw-action="crossdesk-connect" ${dis}>💠 Kết nối ngay</button>`);
+      btns.push(`<button type="button" class="btn btn-secondary btn-xs" data-msw-action="crossdesk-web" ${dis}>🌐 Mở Web</button>`);
+    } else {
+      btns.push(`<button type="button" class="btn btn-primary btn-xs" data-msw-action="crossdesk-launch" ${dis}>▶️ Mở App</button>`);
+    }
+    btns.push(`<button type="button" class="btn btn-ghost btn-xs" data-msw-action="crossdesk-copy" ${dis}>📋 Copy ID/Pass</button>`);
+  } else if (id === 'remote-tools') {
+    if (!isSelf) {
+      btns.push(`<button type="button" class="btn btn-primary btn-xs" data-msw-action="rdp-connect" ${dis}>⚡ Kết nối RDP</button>`);
+      btns.push(`<button type="button" class="btn btn-secondary btn-xs" data-msw-action="rdp-modal" ${dis}>⚙️ Tùy chỉnh RDP</button>`);
+    } else {
+      btns.push(`<button type="button" class="btn btn-secondary btn-xs" data-msw-action="open-integrations" ${dis}>⚙️ Cấu hình RDP</button>`);
+    }
+  } else if (id === 'tailscale') {
+    btns.push(`<button type="button" class="btn btn-primary btn-xs" data-msw-action="tailscale-up" ${dis}>🌐 Bật VPN</button>`);
+    btns.push(`<button type="button" class="btn btn-secondary btn-xs" data-msw-action="tailscale-down" ${dis}>⏹️ Tắt VPN</button>`);
+    if (targetNode?.tailscale?.selfIp || targetNode?.tailscaleIp) {
+      btns.push(`<button type="button" class="btn btn-ghost btn-xs" data-msw-action="tailscale-copy-ip">📋 Copy IP</button>`);
+    }
+  } else if (id === 'ollama' || id === 'strata' || id === 'basalt' || id === 'magnitude') {
+    btns.push(`<button type="button" class="btn btn-secondary btn-xs" data-msw-action="open-model-lab">📦 Model Lab</button>`);
+  } else if (id === 'cloudflared') {
+    btns.push(`<button type="button" class="btn btn-secondary btn-xs" data-msw-action="open-security">🌍 Mở Tunnel</button>`);
+  } else if (id === 'git' || id === 'python-pillow' || id === 'tunlink-autostart') {
+    btns.push(`<button type="button" class="btn btn-secondary btn-xs" data-msw-action="open-terminal" ${dis}>💻 Terminal</button>`);
+  } else if (id.startsWith('cli-') || id === 'app-nod') {
+    btns.push(`<button type="button" class="btn btn-primary btn-xs" data-msw-action="open-ai-pool">💬 Dùng AI</button>`);
+    btns.push(`<button type="button" class="btn btn-secondary btn-xs" data-msw-action="open-terminal" ${dis}>💻 Terminal</button>`);
+  } else if (id === 'obsidian') {
+    btns.push(`<button type="button" class="btn btn-secondary btn-xs" data-msw-action="open-explorer" ${dis}>📓 Mở Explorer</button>`);
+  }
+
+  if (btns.length === 0) return '';
+  return `<div class="msw-quick-actions">${btns.join('')}</div>`;
+}
 
 function renderMachineSoftwareItems() {
   const grid = document.getElementById('msw-grid');
@@ -21018,8 +21299,13 @@ function renderMachineSoftwareItems() {
       ? `<button type="button" class="btn ${activeLocalEng === item.id ? 'btn-primary' : 'btn-secondary'} btn-xs" data-msw-use-engine="${escapeHtml(item.id)}" ${data.offline ? 'disabled' : ''}>${activeLocalEng === item.id ? '✓ Đang chọn' : '⚡ Chọn chạy'}</button>`
       : '';
 
+    const quickActionsHtml = data.platform !== 'android'
+      ? buildInstalledSoftwareActionsHtml(item, { targetNode, targetNodeId, offline: data.offline })
+      : '';
+    const progressHtml = renderMswInlineProgressHtml(targetNodeId, item.id);
+
     return `
-      <div class="msw-card ${installed ? 'is-installed' : ''}">
+      <div class="msw-card ${installed ? 'is-installed' : ''}" data-msw-card="${escapeHtml(item.id)}">
         <div class="msw-card-top">
           <div class="msw-title">
             <span class="msw-icon">${escapeHtml(item.icon || '📦')}</span>
@@ -21044,6 +21330,8 @@ function renderMachineSoftwareItems() {
         </div>
         <div class="msw-desc">${escapeHtml(item.description || '')}</div>
         ${item.detail ? `<div class="msw-detail">${escapeHtml(item.detail)}</div>` : ''}
+        ${quickActionsHtml}
+        ${progressHtml}
       </div>
     `;
   }).join('');
@@ -21065,7 +21353,7 @@ function updateMachineSoftwareUpdateAllButton(data = lastMachineSoftwareData) {
   }
 }
 
-async function loadMachineSoftware(nodeId) {
+async function loadMachineSoftware(nodeId, { silent = false } = {}) {
   const targetId = nodeId || document.getElementById('ctrl-target-node')?.value;
   const grid = document.getElementById('msw-grid');
   const osPill = document.getElementById('msw-os-pill');
@@ -21073,8 +21361,11 @@ async function loadMachineSoftware(nodeId) {
   const allBtn = document.getElementById('btn-msw-install-all');
   if (!grid || !targetId) return;
 
-  grid.innerHTML = '<span class="muted small-text">Đang quét phần mềm &amp; AI CLI theo hệ điều hành của máy...</span>';
-  if (statusEl) { statusEl.classList.add('hidden'); statusEl.textContent = ''; }
+  const hasExistingCards = lastMachineSoftwareNodeId === targetId && Boolean(grid.querySelector('.msw-card'));
+  if (!silent && !hasExistingCards) {
+    grid.innerHTML = '<span class="muted small-text">Đang quét phần mềm &amp; AI CLI theo hệ điều hành của máy...</span>';
+  }
+  if (!silent && statusEl) { statusEl.classList.add('hidden'); statusEl.textContent = ''; }
 
   try {
     const swPathSuffix = androidIncludeSystemApps ? '&includeSystem=1' : '';
@@ -21122,6 +21413,7 @@ async function loadMachineSoftware(nodeId) {
     }
 
     lastMachineSoftwareData = data;
+    lastMachineSoftwareNodeId = targetId;
     currentMachineSoftwarePlatform = data.platform || '';
     if (osPill) {
       osPill.className = `pill ${data.offline ? 'pill-off' : 'pill-blue'}`;
@@ -21215,9 +21507,39 @@ async function triggerMachineSoftwareInstall(pkgId, btnEl = null) {
   const origText = btnEl ? btnEl.textContent : '';
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang cài...'; }
   if (statusEl) {
-    statusEl.textContent = `⏳ Đang gửi lệnh cài "${pkgId}" tới máy đang chọn (có thể mất 15-90 giây nếu tải gói mới)...`;
+    statusEl.textContent = `⏳ Đang gửi lệnh cài "${pkgId}" tới máy đang chọn (xem thanh tiến trình ngay dưới thẻ phần mềm)...`;
     statusEl.classList.remove('hidden');
   }
+
+  let estPct = 12;
+  updateMswCardProgressDom(targetNodeId, pkgId, {
+    status: 'installing',
+    percent: estPct,
+    stage: 'Đang gửi lệnh cài đặt...'
+  });
+
+  const pollTimer = setInterval(async () => {
+    try {
+      const pRes = await fetch(`/api/mesh/machine/software/progress?nodeId=${encodeURIComponent(targetNodeId)}&id=${encodeURIComponent(pkgId)}`, { cache: 'no-store' });
+      const pData = pRes.ok ? await pRes.json().catch(() => null) : null;
+      const prog = pData?.progress;
+      if (prog && prog.status === 'installing') {
+        estPct = Math.max(estPct, Number(prog.percent) || estPct);
+        updateMswCardProgressDom(targetNodeId, pkgId, {
+          status: 'installing',
+          percent: Math.min(96, estPct),
+          stage: prog.stage || 'Đang tải & cài đặt...'
+        });
+        return;
+      }
+    } catch {}
+    estPct = Math.min(85, estPct + (estPct < 55 ? 6 : 2));
+    updateMswCardProgressDom(targetNodeId, pkgId, {
+      status: 'installing',
+      percent: estPct,
+      stage: 'Đang tải & cài đặt trên máy đích...'
+    });
+  }, 1200);
 
   let sudoPassword = '';
   const doPost = async (pw = '') => {
@@ -21233,14 +21555,21 @@ async function triggerMachineSoftwareInstall(pkgId, btnEl = null) {
     return { res, data };
   };
 
+  let succeeded = false;
   try {
     let { res, data } = await doPost('');
     if (data?.needsSudoPassword) {
+      updateMswCardProgressDom(targetNodeId, pkgId, { status: 'idle', percent: 0, stage: '' });
       const pw = prompt('Máy Ubuntu/Linux cần mật khẩu sudo (mật khẩu đăng nhập máy đích) để cài phần mềm này:');
       if (!pw) {
         showToast('Đã hủy cài đặt vì chưa nhập mật khẩu sudo.');
         return;
       }
+      updateMswCardProgressDom(targetNodeId, pkgId, {
+        status: 'installing',
+        percent: 20,
+        stage: 'Đang cài đặt với quyền sudo...'
+      });
       sudoPassword = pw;
       ({ res, data } = await doPost(pw));
     }
@@ -21249,30 +21578,46 @@ async function triggerMachineSoftwareInstall(pkgId, btnEl = null) {
     // /var/lib/apt/lists/lock) -> tự thử lại với backoff thay vì báo 500 thô.
     for (let attempt = 1; attempt < APT_LOCK_RETRY_DELAYS_MS.length && isAptLockBusyError(data); attempt += 1) {
       const waitMs = APT_LOCK_RETRY_DELAYS_MS[attempt];
-      if (statusEl) {
-        statusEl.textContent = `⏳ Máy đích đang bận với apt/dpkg (lock) — tự thử lại sau ${Math.round(waitMs / 1000)}s (lần ${attempt}/${APT_LOCK_RETRY_DELAYS_MS.length - 1})...`;
-      }
+      const msg = `Máy đích đang bận apt/dpkg — thử lại sau ${Math.round(waitMs / 1000)}s (lần ${attempt}/${APT_LOCK_RETRY_DELAYS_MS.length - 1})...`;
+      updateMswCardProgressDom(targetNodeId, pkgId, { status: 'installing', percent: Math.min(80, estPct), stage: msg });
+      if (statusEl) statusEl.textContent = `⏳ ${msg}`;
       await new Promise((r) => setTimeout(r, waitMs));
       ({ res, data } = await doPost(sudoPassword));
     }
     if (!res.ok || data.ok === false) {
       if (handleControlPermissionError(res, data, targetNodeId, '', () => triggerMachineSoftwareInstall(pkgId, null))) {
+        updateMswCardProgressDom(targetNodeId, pkgId, { status: 'idle', percent: 0, stage: '' });
         return;
       }
       const msg = friendlySoftwareInstallError(data);
+      updateMswCardProgressDom(targetNodeId, pkgId, { status: 'error', percent: 100, stage: `❌ ${msg.slice(0, 90)}` });
       if (statusEl) { statusEl.textContent = `❌ ${msg}`; statusEl.classList.remove('hidden'); }
       showToast(`❌ ${msg}`);
       return;
     }
+    succeeded = true;
     const okMsg = data.message || 'Đã hoàn tất cài đặt!';
+    updateMswCardProgressDom(targetNodeId, pkgId, { status: 'done', percent: 100, stage: '✅ Đã cài đặt xong!' });
     if (statusEl) { statusEl.textContent = `✅ ${okMsg}`; statusEl.classList.remove('hidden'); }
     showToast(`✅ ${okMsg}`);
-    await loadMachineSoftware(targetNodeId);
+    await loadMachineSoftware(targetNodeId, { silent: true });
+    if (['rustdesk', 'crossdesk', 'remote-tools', 'tailscale'].includes(String(pkgId).toLowerCase())) {
+      fetchMesh(true);
+    }
+    setTimeout(() => {
+      const cur = mswProgressState.get(mswProgressKey(targetNodeId, pkgId));
+      if (cur?.status === 'done') updateMswCardProgressDom(targetNodeId, pkgId, { status: 'idle', percent: 0, stage: '' });
+    }, 6000);
   } catch (err) {
+    updateMswCardProgressDom(targetNodeId, pkgId, { status: 'error', percent: 100, stage: `❌ ${String(err.message || 'Lỗi cài đặt').slice(0, 90)}` });
     if (statusEl) { statusEl.textContent = `❌ ${err.message}`; statusEl.classList.remove('hidden'); }
     showToast(`❌ ${err.message}`);
   } finally {
-    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
+    clearInterval(pollTimer);
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = succeeded ? '🔁 Cài lại' : origText;
+    }
   }
 }
 
@@ -21624,6 +21969,52 @@ document.getElementById('msw-grid')?.addEventListener('click', async (e) => {
       const syncLead = Boolean(targetNode?.isSelf || targetNodeId === meshData?.swarm?.leadAi?.nodeId);
       window.setNodeLocalEngine(targetNodeId, eng, { manageRuntime: true, syncLeadAi: syncLead });
     }
+    return;
+  }
+
+  const actionBtn = e.target.closest('button[data-msw-action]');
+  if (actionBtn && !actionBtn.disabled) {
+    const action = actionBtn.dataset.mswAction;
+    const targetNodeId = document.getElementById('ctrl-target-node')?.value || activeHomeDetailNodeId;
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === targetNodeId) || null;
+    const nodeName = targetNode?.nodeName || targetNodeId;
+    if (action === 'rustdesk-connect') return window.launchRustDeskPeer(targetNodeId, nodeName);
+    if (action === 'rustdesk-provision' || action === 'rustdesk-copy') return window.provisionAndCopyRemoteCreds(targetNodeId, 'rustdesk');
+    if (action === 'crossdesk-connect') return window.quickConnectCrossDesk(targetNodeId, nodeName, 'desktop');
+    if (action === 'crossdesk-web') return window.quickConnectCrossDesk(targetNodeId, nodeName, 'web');
+    if (action === 'crossdesk-launch') {
+      const res = await fetch('/api/integrations/crossdesk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'launch-local' })
+      }).catch(() => null);
+      const data = res ? await safeReadJson(res) : null;
+      return showToast(res?.ok && data?.ok !== false ? '💠 Đã mở CrossDesk!' : `❌ ${data?.error || 'Không mở được CrossDesk.'}`);
+    }
+    if (action === 'crossdesk-copy') return window.provisionAndCopyRemoteCreds(targetNodeId, 'crossdesk');
+    if (action === 'rdp-connect') return window.quickConnectRdp(targetNodeId);
+    if (action === 'rdp-modal') return window.openRdpModal(targetNodeId);
+    if (action === 'open-integrations') {
+      document.getElementById('rustdesk-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    if (action === 'tailscale-up' || action === 'tailscale-down') {
+      const tsAct = action === 'tailscale-up' ? 'up' : 'down';
+      return runTailscaleAction(tsAct);
+    }
+    if (action === 'tailscale-copy-ip') {
+      const ip = targetNode?.tailscale?.selfIp || targetNode?.tailscaleIp || '';
+      if (ip) {
+        window.tunlinkCopyText(ip);
+        showToast(`📋 Đã copy Tailscale IP: ${ip}`);
+      }
+      return;
+    }
+    if (action === 'open-model-lab') return switchWorkspaceTab('tab-model-lab');
+    if (action === 'open-security') return switchWorkspaceTab('tab-security');
+    if (action === 'open-terminal') return window.openTerminalFor(targetNodeId);
+    if (action === 'open-explorer') return window.openExplorerFor(targetNodeId);
+    if (action === 'open-ai-pool') return switchWorkspaceTab('tab-aipool');
     return;
   }
 

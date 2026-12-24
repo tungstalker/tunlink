@@ -4,6 +4,81 @@
   let lastStatus = null;
   let isFetchingStatus = false;
   const installingIds = new Set();
+  const toolProgressMap = new Map(); // toolId -> { status, percent, stage }
+
+  function renderToolProgressHtml(toolId) {
+    const st = toolProgressMap.get(String(toolId || ''));
+    if (!st || st.status === 'idle') {
+      return `<div class="tool-progress-wrap hidden" data-tool-progress="${esc(toolId)}">
+        <div class="tool-progress-track"><div class="tool-progress-fill" style="width:0%"></div></div>
+        <div class="tool-progress-meta"><span class="tool-progress-stage"></span><span class="tool-progress-pct">0%</span></div>
+      </div>`;
+    }
+    const pct = Math.max(0, Math.min(100, Math.round(Number(st.percent) || 0)));
+    const cls = st.status === 'done' ? 'is-done' : (st.status === 'error' ? 'is-error' : 'is-running');
+    return `<div class="tool-progress-wrap" data-tool-progress="${esc(toolId)}">
+      <div class="tool-progress-track"><div class="tool-progress-fill ${cls}" style="width:${pct}%"></div></div>
+      <div class="tool-progress-meta"><span class="tool-progress-stage">${esc(st.stage || '')}</span><span class="tool-progress-pct">${pct}%</span></div>
+    </div>`;
+  }
+
+  function updateToolCardProgressDom(toolId, state) {
+    const cleanId = String(toolId || '').trim();
+    if (!cleanId) return;
+    if (!state || state.status === 'idle') toolProgressMap.delete(cleanId);
+    else toolProgressMap.set(cleanId, state);
+
+    const card = document.querySelector(`#tool-installer-grid .tool-card[data-tool-id="${CSS.escape(cleanId)}"]`);
+    if (!card) return;
+    const wrap = card.querySelector(`[data-tool-progress="${CSS.escape(cleanId)}"]`);
+    if (wrap) {
+      if (!state || state.status === 'idle') {
+        wrap.classList.add('hidden');
+      } else {
+        wrap.classList.remove('hidden');
+        const pct = Math.max(0, Math.min(100, Math.round(Number(state.percent) || 0)));
+        const fill = wrap.querySelector('.tool-progress-fill');
+        const stageEl = wrap.querySelector('.tool-progress-stage');
+        const pctEl = wrap.querySelector('.tool-progress-pct');
+        if (fill) {
+          fill.className = `tool-progress-fill ${state.status === 'done' ? 'is-done' : (state.status === 'error' ? 'is-error' : 'is-running')}`;
+          fill.style.width = `${pct}%`;
+        }
+        if (stageEl) stageEl.textContent = state.stage || '';
+        if (pctEl) pctEl.textContent = `${pct}%`;
+      }
+    }
+    const installBtn = card.querySelector(`[data-install-tool="${CSS.escape(cleanId)}"]`);
+    const pill = card.querySelector('.tool-card-top .pill');
+    if (state?.status === 'installing') {
+      card.classList.add('is-installing');
+      if (installBtn) {
+        installBtn.disabled = true;
+        installBtn.textContent = '⏳ Đang cài đặt...';
+      }
+      if (pill) {
+        pill.className = 'pill pill-warn';
+        pill.textContent = '⏳ Đang cài đặt...';
+      }
+    } else if (state?.status === 'done') {
+      card.classList.remove('is-installing');
+      card.classList.add('is-installed');
+      if (installBtn) {
+        installBtn.disabled = false;
+        installBtn.textContent = '🔄 Cài lại';
+      }
+      if (pill) {
+        pill.className = 'pill pill-ok';
+        pill.textContent = '✅ Đã cài đặt';
+      }
+    } else if (state?.status === 'error') {
+      card.classList.remove('is-installing');
+      if (installBtn) {
+        installBtn.disabled = false;
+        installBtn.textContent = '⬇️ Cài đặt';
+      }
+    }
+  }
 
   function esc(str) {
     return String(str ?? '')
@@ -165,6 +240,13 @@
                   ${btnDisabled}
                 >${btnLabel}</button>
               </div>
+              ${isInstalled ? `
+              <div class="tool-quick-actions">
+                <button type="button" class="btn btn-ghost btn-xs" data-tool-action="recheck" data-tool-id="${esc(tool.id)}">🔍 Kiểm tra lại</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-tool-action="copy-id" data-tool-id="${esc(tool.id)}">📋 Copy ID</button>
+                ${tool.detail && /[\\/]/.test(String(tool.detail)) ? `<button type="button" class="btn btn-ghost btn-xs" data-tool-action="copy-path" data-tool-path="${esc(tool.detail)}">📂 Copy đường dẫn</button>` : ''}
+              </div>` : ''}
+              ${renderToolProgressHtml(tool.id)}
             </div>
           </article>
         `;
@@ -172,12 +254,12 @@
       .join('');
   }
 
-  async function loadStatus({ force = false } = {}) {
+  async function loadStatus({ force = false, silent = false } = {}) {
     if (isFetchingStatus) return lastStatus;
     isFetchingStatus = true;
     const { grid, refreshBtn } = getEls();
     if (refreshBtn) refreshBtn.disabled = true;
-    if (grid && !lastStatus) {
+    if (grid && !lastStatus && !silent) {
       grid.innerHTML = '<p class="muted small-text">⏳ Đang kiểm tra các công cụ trên máy...</p>';
     }
     try {
@@ -218,7 +300,8 @@
     const displayName = toolObj?.name || cleanId;
 
     installingIds.add(cleanId);
-    if (lastStatus) renderStatus(lastStatus);
+    let estPct = 10;
+    updateToolCardProgressDom(cleanId, { status: 'installing', percent: estPct, stage: 'Đang chuẩn bị cài đặt...' });
 
     const { termLog } = getEls();
     if (termLog) termLog.textContent = '';
@@ -268,22 +351,47 @@
         }
 
         if (eventName === 'start' || payload.type === 'start') {
+          estPct = Math.max(estPct, 15);
+          updateToolCardProgressDom(cleanId, { status: 'installing', percent: estPct, stage: 'Đang khởi chạy cài đặt...' });
           if (payload.command) {
             appendTerminalLine(`$ ${payload.command}`, 'sys');
           }
         } else if (eventName === 'log' || payload.type === 'log') {
-          appendTerminalLine(payload.line || '', payload.stream === 'stderr' ? 'stderr' : 'stdout');
+          const lineTxt = String(payload.line || '');
+          const pctMatch = lineTxt.match(/(\d{1,3})\s*%/);
+          if (pctMatch) {
+            const p = Number(pctMatch[1]);
+            if (p >= 0 && p <= 99) estPct = Math.max(estPct, p);
+          } else {
+            estPct = Math.min(90, estPct + 2);
+          }
+          const stageTxt = /download|fetching|tải/i.test(lineTxt)
+            ? 'Đang tải gói...'
+            : /extract|unpack|giải nén/i.test(lineTxt)
+              ? 'Đang giải nén...'
+              : /install|setting up|cài/i.test(lineTxt)
+                ? 'Đang cài đặt...'
+                : 'Đang xử lý...';
+          updateToolCardProgressDom(cleanId, { status: 'installing', percent: estPct, stage: stageTxt });
+          appendTerminalLine(lineTxt, payload.stream === 'stderr' ? 'stderr' : 'stdout');
         } else if (eventName === 'error' || payload.type === 'error') {
+          updateToolCardProgressDom(cleanId, { status: 'error', percent: 100, stage: `❌ ${String(payload.message || 'Lỗi cài đặt').slice(0, 80)}` });
           setTerminalHeader(`Lỗi cài đặt: ${displayName}`, 'err');
           appendTerminalLine(`❌ ${payload.message || 'Lỗi không xác định'}`, 'stderr');
           notify(`❌ ${displayName}: ${payload.message || 'Cài đặt lỗi'}`);
         } else if (eventName === 'done' || payload.type === 'done') {
           finishedEvent = payload;
           if (payload.ok && payload.installed) {
+            updateToolCardProgressDom(cleanId, { status: 'done', percent: 100, stage: '✅ Cài đặt hoàn tất!' });
             setTerminalHeader(`✅ Cài đặt hoàn tất: ${displayName}`, 'ok');
             appendTerminalLine(`✅ Đã cài đặt thành công ${displayName}!`, 'ok');
             notify(`✅ Đã cài đặt xong ${displayName}`);
+            setTimeout(() => {
+              const cur = toolProgressMap.get(cleanId);
+              if (cur?.status === 'done') updateToolCardProgressDom(cleanId, { status: 'idle', percent: 0, stage: '' });
+            }, 6000);
           } else {
+            updateToolCardProgressDom(cleanId, { status: 'error', percent: 100, stage: `❌ Exit ${payload.exitCode}` });
             setTerminalHeader(`⚠️ Cài đặt kết thúc (exit=${payload.exitCode})`, 'err');
             appendTerminalLine(
               `❌ Quá trình cài đặt kết thúc với mã lỗi ${payload.exitCode}. Kiểm tra log ở trên để biết chi tiết.`,
@@ -314,12 +422,13 @@
         setTerminalHeader(`Hoàn tất stream: ${displayName}`, 'idle');
       }
     } catch (err) {
+      updateToolCardProgressDom(cleanId, { status: 'error', percent: 100, stage: `❌ ${String(err.message || 'Lỗi SSE').slice(0, 80)}` });
       setTerminalHeader(`Lỗi kết nối: ${displayName}`, 'err');
       appendTerminalLine(`❌ Lỗi kết nối SSE: ${err.message}`, 'stderr');
       notify(`❌ Lỗi kết nối khi cài ${displayName}`);
     } finally {
       installingIds.delete(cleanId);
-      await loadStatus({ force: true });
+      await loadStatus({ force: true, silent: true });
     }
   }
 
@@ -328,6 +437,27 @@
     if (grid && grid.dataset.bound !== '1') {
       grid.dataset.bound = '1';
       grid.addEventListener('click', (e) => {
+        const actBtn = e.target.closest('[data-tool-action]');
+        if (actBtn) {
+          const act = actBtn.getAttribute('data-tool-action');
+          if (act === 'recheck') {
+            loadStatus({ force: true, silent: true });
+            notify('🔍 Đã kiểm tra lại trạng thái công cụ.');
+            return;
+          }
+          if (act === 'copy-id') {
+            const tid = actBtn.getAttribute('data-tool-id') || '';
+            if (tid && typeof window.tunlinkCopyText === 'function') window.tunlinkCopyText(tid);
+            notify(`📋 Đã copy ID: ${tid}`);
+            return;
+          }
+          if (act === 'copy-path') {
+            const p = actBtn.getAttribute('data-tool-path') || '';
+            if (p && typeof window.tunlinkCopyText === 'function') window.tunlinkCopyText(p);
+            notify(`📂 Đã copy đường dẫn công cụ!`);
+            return;
+          }
+        }
         const btn = e.target.closest('[data-install-tool]');
         if (!btn || btn.disabled) return;
         const toolId = btn.getAttribute('data-install-tool');
