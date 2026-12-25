@@ -115,6 +115,7 @@ import {
 import { SelfEvolveManager } from './self-evolve.mjs';
 import { AutoBugTracker } from './verification-harness.mjs';
 import { SelfControlEngine } from './self-control.mjs';
+import { computeMetricsFromEntries } from './metrics-ring.mjs';
 import { DailyTaskManager } from './daily-tasks.mjs';
 import { ModelCatalogManager } from './model-catalog.mjs';
 import { MeshWatchdog } from './watchdog.mjs';
@@ -367,7 +368,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.62';
+let APP_VERSION = '5.25.63';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -9922,6 +9923,7 @@ async function handleRequestInner(req, res) {
       '/api/ai-bus/messages',
       '/api/ai-bus/telemetry',
       '/api/ai-bus/drain',
+      '/api/metrics',
       '/api/ai-bus/leases',
       '/api/ai-bus/lease/acquire',
       '/api/ai-bus/lease/heartbeat',
@@ -19287,6 +19289,12 @@ async function handleRequestInner(req, res) {
         });
         const rebalanceAdvice = shouldRebalanceSwarmLoad(enrichedNodes.map((n) => ({ ...n, ollamaAvailable: true })));
         return sendJson(res, 200, { ok: true, count: entries.length, nodeLoads: enrichedNodes, rebalanceAdvice, entries });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/metrics') {
+        const entries = swarm.getDispatchTelemetry(150);
+        const summary = computeMetricsFromEntries(entries);
+        return sendJson(res, 200, { ok: true, version: APP_VERSION, ...summary });
       }
 
       if (req.method === 'GET' && pathname === '/api/ai-bus/drain') {
