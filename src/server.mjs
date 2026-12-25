@@ -101,6 +101,7 @@ import { LocalNasHost } from './nas-host.mjs';
 import { EcosystemManager } from './ecosystem.mjs';
 import { ChatBridgeManager } from './chat-bridge.mjs';
 import { runComputerControlSequence, runAndroidAutonomousTask, selectBestLocalModelAcrossMesh } from './autonomous-router.mjs';
+import { pickBalancedNodeForTask, classifyTaskWeight } from './capability-routing.mjs';
 import {
   ANDROID_TOOL_DEFINITIONS,
   isAllowedMobileProxyPath,
@@ -364,7 +365,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.38';
+let APP_VERSION = '5.25.42';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -9878,6 +9879,7 @@ async function handleRequestInner(req, res) {
       '/api/ai-bus/swarm',
       '/api/ai-bus/jobs',
       '/api/ai-bus/messages',
+      '/api/ai-bus/telemetry',
       '/api/ai-bus/leases',
       '/api/ai-bus/lease/acquire',
       '/api/ai-bus/lease/heartbeat',
@@ -10116,6 +10118,11 @@ async function handleRequestInner(req, res) {
       // Full cluster overview for Website Portal, Mobile & NOD
       if (req.method === 'GET' && pathname === '/api/mesh/nodes') {
         ensureSwarmState(config);
+        const forceRefresh = url.searchParams.get('refresh') === '1';
+        if (forceRefresh) {
+          hostSwarmSummaryCache = { at: 0, hostNodeId: '', data: null };
+          discovery.syncAll().catch(() => {});
+        }
         const activeSwarmId = getActiveSwarmId(config);
         const rawNodes = await getLinkedNodes();
         const [aiHub, localRustDesk, localCrossDesk, localTailscale, cloudHubState, ecosystemState] = await Promise.all([
@@ -10197,7 +10204,15 @@ async function handleRequestInner(req, res) {
               macAddresses: Array.isArray(kp?.macAddresses) ? kp.macAddresses : [],
               physicalHostId: kp?.physicalHostId || '',
               activeModel: kp?.activeModel || '',
-              ollama: kp?.ollamaAvailable !== undefined ? { available: Boolean(kp.ollamaAvailable), models: [] } : undefined,
+              ollama: kp?.ollamaAvailable !== undefined
+                ? {
+                    available: Boolean(kp.ollamaAvailable),
+                    models: Array.isArray(kp?.models)
+                      ? kp.models.map((m) => (typeof m === 'string' ? { name: m } : m)).filter((m) => m?.name)
+                      : (kp?.activeModel ? [{ name: kp.activeModel }] : []),
+                    loadedModels: []
+                  }
+                : undefined,
               gpu: kp?.vramGb ? { name: 'GPU', vramGb: Number(kp.vramGb) } : undefined,
               projects: Array.isArray(kp?.projects) ? kp.projects : [],
               routeType: 'hub-relay',
@@ -19020,30 +19035,76 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/ai-bus/roster') {
         ensureSwarmState(config);
         const requestedSwarmId = String(url.searchParams.get('swarmId') || '').trim();
+        const includeOffline = url.searchParams.get('includeOffline') === '1' || url.searchParams.get('includeOffline') === 'true';
+        const forceRefresh = url.searchParams.get('refresh') === '1';
+        if (forceRefresh) {
+          hostSwarmSummaryCache = { at: 0, hostNodeId: '', data: null };
+          discovery.syncAll().catch(() => {});
+        }
         const targetSwarmId = (requestedSwarmId && config.swarms?.[requestedSwarmId]) ? requestedSwarmId : getActiveSwarmId(config);
         const nodes = (await getLinkedNodes()).filter((n) => isNodeInSwarm(config, n.nodeId, targetSwarmId));
         return sendJson(res, 200, {
           swarmId: targetSwarmId,
           leadAi: config.leadAi,
-          roster: buildAiRoster(nodes)
+          roster: buildAiRoster(nodes, { includeOffline, activeWorkByNode: swarm.activeWorkByNode })
         });
       }
 
       if (req.method === 'POST' && pathname === '/api/ai-bus/ask') {
         const body = await readJsonBody(req);
+        const promptText = body.prompt || body.instruction || '';
+        const rootTaskId = String(body.rootTaskId || `ask-${crypto.randomBytes(4).toString('hex')}`);
+        const shouldAutoRoute = body.targetNodeId === 'auto' || (!body.targetNodeId && (body.autoRoute === true || Boolean(body.taskWeight)));
+        let targetNodeId = body.targetNodeId || config.nodeId;
+        let modelToUse = body.model || '';
+        let weight = classifyTaskWeight(promptText, { explicitWeight: body.taskWeight || '' });
+        let routingReason = '';
+
+        if (shouldAutoRoute) {
+          const allNodes = await getLinkedNodes();
+          const roster = buildAiRoster(allNodes, { activeWorkByNode: swarm.activeWorkByNode });
+          const pick = pickBalancedNodeForTask(
+            roster,
+            { instruction: promptText, explicitWeight: body.taskWeight || '' },
+            { roundRobinState: swarm.roundRobinState, activeWorkByNode: swarm.activeWorkByNode }
+          );
+          if (!pick.node) {
+            return sendJson(res, 400, { ok: false, error: pick.reason, root_task_id: rootTaskId, weight: pick.weight });
+          }
+          targetNodeId = pick.node.nodeId;
+          modelToUse = modelToUse || pick.node.activeModel || pick.node.models?.[0] || '';
+          weight = pick.weight;
+          routingReason = pick.reason;
+        }
+
+        const t0 = Date.now();
         const result = await swarm.callNodeAi({
-          targetNodeId: body.targetNodeId || config.nodeId,
+          targetNodeId,
           engine: body.engine || 'local-ai',
           pinEngine: true,
-          model: body.model || '',
+          model: modelToUse,
           messages: Array.isArray(body.messages) ? body.messages : [],
-          prompt: body.prompt || body.instruction || ''
+          prompt: promptText,
+          rootTaskId
+        });
+        const duration_ms = Date.now() - t0;
+        const tokens = Math.ceil((String(promptText).length + String(result.reply || '').length) / 3.2);
+        swarm.recordDispatchTelemetry({
+          root_task_id: rootTaskId,
+          subtask_id: 'ask',
+          node_id: result.nodeId || targetNodeId,
+          node_name: result.nodeName || '',
+          model: result.model || modelToUse,
+          weight,
+          duration_ms,
+          tokens,
+          ok: result.ok !== false
         });
         swarm.postBusMessage({
           from: body.from || 'external-ai',
           to: `${result.nodeName} (${result.model})`,
           channel: 'direct',
-          content: String(body.prompt || body.instruction || '').slice(0, 300)
+          content: String(promptText).slice(0, 300)
         });
         if (body.notifyAntigravity || body.callbackConversationId) {
           antigravityBridge.notifyAntigravity({
@@ -19053,11 +19114,29 @@ async function handleRequestInner(req, res) {
             metadata: { nodeId: result.nodeId, model: result.model, ok: result.ok !== false }
           }).catch(() => {});
         }
-        return sendJson(res, 200, result);
+        return sendJson(res, 200, {
+          ...result,
+          root_task_id: rootTaskId,
+          node_id: result.nodeId || targetNodeId,
+          duration_ms,
+          tokens,
+          weight,
+          ...(routingReason ? { routingReason } : {})
+        });
       }
 
       if (req.method === 'POST' && pathname === '/api/ai-bus/swarm') {
         const body = await readJsonBody(req);
+        if (body.fanOut === true || Array.isArray(body.subtasks)) {
+          const fanRes = await swarm.runParallelFanOut({
+            rootTaskId: body.rootTaskId || '',
+            instruction: body.instruction || body.text || body.prompt || '',
+            subtasks: Array.isArray(body.subtasks) ? body.subtasks : null,
+            from: body.from || 'AI Agent',
+            swarmId: body.swarmId || ''
+          });
+          return sendJson(res, 200, fanRes);
+        }
         const result = await swarm.submitChatRequest({
           text: body.instruction || body.text || body.prompt,
           mode: 'swarm',
@@ -19068,6 +19147,12 @@ async function handleRequestInner(req, res) {
           sender: body.from || 'AI Agent'
         });
         return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/ai-bus/telemetry') {
+        const limit = Number(url.searchParams.get('limit') || 50) || 50;
+        const entries = swarm.getDispatchTelemetry(limit);
+        return sendJson(res, 200, { ok: true, count: entries.length, entries });
       }
 
       if (req.method === 'GET' && pathname === '/api/ai-bus/jobs') {
@@ -20881,8 +20966,11 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/pull-model') {
         const body = await readJsonBody(req);
+        const localProf = await getLocalProfile().catch(() => null);
         const out = await startPullOllamaModelVerified(config.ollamaUrl, body.model, {
-          ollamaConfig: config.localAiConfig?.ollama || null
+          ollamaConfig: config.localAiConfig?.ollama || null,
+          vramGb: Number(localProf?.gpu?.vramGb || 0),
+          force: Boolean(body.force)
         });
         return sendJson(res, out.ok ? 200 : 400, out);
       }

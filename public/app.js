@@ -650,7 +650,8 @@ async function meshOrLocalFetch(targetNodeId, {
   localHeaders,
   meshHeaders,
   localBody,
-  meshBody
+  meshBody,
+  signal
 } = {}) {
   const cleanId = String(targetNodeId || '').trim();
   if (cleanId && cleanId !== meshData?.selfNodeId && localPath) {
@@ -662,18 +663,22 @@ async function meshOrLocalFetch(targetNodeId, {
           headers: localHeaders || headers,
           body: localBody,
           mode: 'cors',
-          cache: 'no-store'
+          cache: 'no-store',
+          ...(signal ? { signal } : {})
         });
         if (localRes.status !== 401 && localRes.status !== 403 && localRes.status !== 404) {
           return localRes;
         }
-      } catch {}
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+      }
     }
   }
   return fetch(meshPath, {
     method,
     headers: meshHeaders || headers,
-    body: meshBody
+    body: meshBody,
+    ...(signal ? { signal } : {})
   });
 }
 window.meshOrLocalFetch = meshOrLocalFetch;
@@ -869,12 +874,13 @@ function scheduleMeshPoll(delayMs = null) {
   }, waitMs);
 }
 
-async function fetchMesh(force = false) {
+async function fetchMesh(force = false, opts = {}) {
   if (meshFetchInFlight && !force) return meshFetchInFlight;
   const reqSeq = ++meshFetchSeq;
   const run = (async () => {
     try {
-      const res = await fetch('/api/mesh/nodes', { cache: 'no-store', credentials: 'same-origin' });
+      const qs = opts?.refresh ? '?refresh=1' : '';
+      const res = await fetch(`/api/mesh/nodes${qs}`, { cache: 'no-store', credentials: 'same-origin' });
       if (reqSeq !== meshFetchSeq) return;
       if (res.status === 401) {
         clearTimeout(meshPollTimer);
@@ -4714,6 +4720,21 @@ window.openRemoteDesktop = function (nodeId, nodeName) {
 function closeRemoteDesktop() {
   remoteState.open = false;
   clearTimeout(remoteState.timer);
+  remoteState.timer = null;
+  if (remoteState.abortCtrl) {
+    try { remoteState.abortCtrl.abort(); } catch {}
+    remoteState.abortCtrl = null;
+  }
+  remoteState.fetching = false;
+  if (remoteState.lastBlobUrl) {
+    try { URL.revokeObjectURL(remoteState.lastBlobUrl); } catch {}
+    remoteState.lastBlobUrl = '';
+  }
+  const img = document.getElementById('remote-img');
+  if (img) {
+    img.removeAttribute('src');
+    img.classList.add('hidden');
+  }
   if (document.fullscreenElement) {
     document.exitFullscreen().catch(() => {});
   }
@@ -4728,11 +4749,14 @@ async function scheduleRemoteFrame(immediate = false) {
     if (!remoteState.open || remoteState.fetching) return;
     remoteState.fetching = true;
     const t0 = performance.now();
+    const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+    remoteState.abortCtrl = abortCtrl;
     try {
       const [q, mw] = (document.getElementById('remote-quality').value || '65|1280').split('|');
       const res = await meshOrLocalFetch(remoteState.nodeId, {
         localPath: `/api/remote/screen?quality=${q}&maxWidth=${mw}`,
-        meshPath: `/api/mesh/remote/screen?nodeId=${encodeURIComponent(remoteState.nodeId)}&quality=${q}&maxWidth=${mw}`
+        meshPath: `/api/mesh/remote/screen?nodeId=${encodeURIComponent(remoteState.nodeId)}&quality=${q}&maxWidth=${mw}`,
+        ...(abortCtrl ? { signal: abortCtrl.signal } : {})
       });
       if (!res.ok) {
         let err = {};
@@ -4788,8 +4812,10 @@ async function scheduleRemoteFrame(immediate = false) {
         document.getElementById('remote-meta').textContent = `${remoteState.width}×${remoteState.height} • ${ms}ms • ${(blob.size / 1024).toFixed(0)} KB`;
       }
     } catch (err) {
+      if (err?.name === 'AbortError' || !remoteState.open) return;
       document.getElementById('remote-meta').textContent = `Mất kết nối: ${err.message}`;
     } finally {
+      if (remoteState.abortCtrl === abortCtrl) remoteState.abortCtrl = null;
       remoteState.fetching = false;
       if (remoteState.open) scheduleRemoteFrame(false);
     }
@@ -6043,7 +6069,6 @@ function renderMobileChatAndSwarm() {
     );
 
     if (fleetEl && !isEditingFleet) {
-      lastAiFleetFp = fleetFp;
       fleetEl.querySelectorAll('details[data-ai-panel]').forEach((d) => {
         const key = d.getAttribute('data-ai-panel');
         if (!key) return;
@@ -6051,11 +6076,50 @@ function renderMobileChatAndSwarm() {
         else openAiTuningPanels.delete(key);
       });
 
-      const desktopRoster = roster.filter((r) => r.deviceType !== 'mobile' && r.platform !== 'android');
-      fleetEl.innerHTML = desktopRoster.length === 0
+      const seenIds = new Set();
+      const desktopRoster = [];
+      for (const r of roster) {
+        if (!r || !r.nodeId || r.deviceType === 'mobile' || r.platform === 'android') continue;
+        seenIds.add(r.nodeId);
+        desktopRoster.push(r);
+      }
+      for (const mn of (meshData?.nodes || [])) {
+        if (!mn || !mn.nodeId || seenIds.has(mn.nodeId)) continue;
+        if (mn.deviceType === 'mobile' || mn.platform === 'android' || mn.deviceType === 'browser') continue;
+        seenIds.add(mn.nodeId);
+        const mnModels = Array.isArray(mn.ollama?.models) && mn.ollama.models.length > 0
+          ? mn.ollama.models.map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean)
+          : (Array.isArray(mn.models) ? mn.models.filter(Boolean) : (mn.activeModel ? [mn.activeModel] : []));
+        desktopRoster.push({
+          nodeId: mn.nodeId,
+          nodeName: mn.nodeName || mn.name || mn.nodeId,
+          isSelf: Boolean(mn.isSelf),
+          online: Boolean(mn.online),
+          platform: mn.platform || 'unknown',
+          deviceType: mn.deviceType || 'desktop',
+          aiRole: mn.aiRole || 'auto',
+          preferredLocalEngine: mn.preferredLocalEngine || 'auto',
+          gpu: mn.gpu?.name || 'CPU',
+          gpuCount: Number(mn.gpu?.count) || 0,
+          gpus: Array.isArray(mn.gpu?.gpus) ? mn.gpu.gpus : [],
+          vramGb: Number(mn.gpu?.vramGb) || 0,
+          ramGb: Number(mn.ram?.totalGb) || 0,
+          ollamaAvailable: Boolean(mn.ollama?.available),
+          loadedModels: Array.isArray(mn.ollama?.loadedModels) ? mn.ollama.loadedModels : [],
+          ollamaPulls: Array.isArray(mn.ollama?.pulls) ? mn.ollama.pulls : [],
+          activeModel: mn.activeModel || mnModels[0] || '',
+          models: mnModels,
+          clis: Array.isArray(mn.clis) ? mn.clis : [],
+          probeError: mn.probeError || mn.error || ''
+        });
+      }
+      desktopRoster.sort((a, b) => Number(Boolean(b.online)) - Number(Boolean(a.online)));
+
+      const renderedCards = desktopRoster.length === 0
         ? '<p class="muted small-text">Chưa có máy tính nào khả dụng trong Swarm.</p>'
         : desktopRoster
             .map((r) => {
+              try {
               const rawNode = meshNodesById.get(r.nodeId) || {};
               const isOnline = r.online !== false && rawNode.online !== false;
               const pref = String(rawNode.preferredLocalEngine || r.preferredLocalEngine || 'auto').toLowerCase();
@@ -6082,7 +6146,13 @@ function renderMobileChatAndSwarm() {
               const switchingEntry = switchingModelNodes.get(r.nodeId);
               const isSwitching = Boolean(switchingEntry);
               const displayActiveModel = switchingEntry?.model || r.activeModel || '';
-              const installedModels = r.models || [];
+              const rawOllamaModels = Array.isArray(rawNode.ollama?.models)
+                ? rawNode.ollama.models.map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean)
+                : [];
+              const installedModels = (Array.isArray(r.models) && r.models.length > 0) ? r.models : rawOllamaModels;
+              const pullSourceNode = rawNode.nodeId
+                ? { ...rawNode, ollama: rawNode.ollama || { pulls: r.ollamaPulls || [] } }
+                : { nodeId: r.nodeId, ollama: { pulls: r.ollamaPulls || [] } };
               const loadedModels = rawNode.ollama?.loadedModels || r.loadedModels || [];
               const hasExactMatch = installedModels.includes(displayActiveModel);
               const modelChipsHtml = installedModels.length > 0
@@ -6213,7 +6283,7 @@ function renderMobileChatAndSwarm() {
                       <button type="submit" class="btn btn-primary btn-xs">⬇️ Bắt đầu tải</button>
                       <button type="button" class="btn btn-ghost btn-xs" onclick="hidePullNodeModel('${safeNodeIdAttr}')">✖</button>
                     </form>
-                    <div id="ollama-pulls-${safeNodeId}">${renderNodeOllamaPullsHtml(n)}</div>
+                    <div id="ollama-pulls-${safeNodeId}">${renderNodeOllamaPullsHtml(pullSourceNode)}</div>
                   ` : `
                     <div class="btn-group">
                       <button type="button" class="btn btn-accent btn-xs" ${!isOnline ? 'disabled' : ''} onclick="startNodeOllama('${safeNodeIdAttr}')">▶ Bật Ollama (:11434)</button>
@@ -6496,8 +6566,15 @@ function renderMobileChatAndSwarm() {
                   ${basaltSubpanel}
                   ${magnitudeSubpanel}
                 </div>`;
+              } catch (cardErr) {
+                const errName = escapeHtml(r?.nodeName || r?.nodeId || 'Unknown');
+                const errMsg = escapeHtml(cardErr?.message || String(cardErr));
+                return `<div class="ai-station-card offline"><div class="ai-station-head"><span class="node-title">🤖 ${errName}</span><span class="pill pill-err">⚠️ Lỗi hiển thị</span></div><div class="muted small-text mt-6">${errMsg}</div></div>`;
+              }
             })
             .join('');
+      fleetEl.innerHTML = renderedCards;
+      lastAiFleetFp = fleetFp;
     }
 
     // 2. Populate Lead AI selector (Ollama + Strata + CLIs)

@@ -470,6 +470,7 @@ export async function getOllamaDetails(ollamaUrl) {
             parameterSize: m.details?.parameter_size || '',
             quantization: m.details?.quantization_level || '',
             maxContext: Number(m.details?.context_length) || 0,
+            capabilities: Array.isArray(m.capabilities) ? m.capabilities.map((c) => String(c).toLowerCase()) : [],
             loaded: Boolean(loaded),
             vramGb: loaded?.vramGb || 0,
             contextLength: loaded?.contextLength || 0
@@ -996,11 +997,119 @@ export function startPullOllamaModel(ollamaUrl, modelName, { onComplete, connect
   return out;
 }
 
+export function estimateOllamaPullSizeGb(modelName = '') {
+  const low = String(modelName || '').toLowerCase();
+  if (/405b/.test(low)) return 240;
+  if (/120b|123b/.test(low)) return 72;
+  if (/70b|72b/.test(low)) return 42;
+  if (/32b|34b|35b/.test(low)) return 22;
+  if (/24b|27b/.test(low)) return 16;
+  if (/14b|12b|13b|11b/.test(low)) return 9.5;
+  if (/7b|8b|9b/.test(low)) return 5.5;
+  if (/3b|4b/.test(low)) return 2.8;
+  if (/moondream|0\.5b|1b|1\.5b|1\.7b|2b/.test(low)) return 1.7;
+  return 2.0;
+}
+
+export function checkModelPullResources(modelName = '', {
+  diskFreeBytes = null,
+  ramTotalGb = null,
+  ramFreeGb = null,
+  vramGb = 0,
+  modelsDir = '',
+  force = false
+} = {}) {
+  const estimatedSizeGb = estimateOllamaPullSizeGb(modelName);
+  const requiredDiskGb = Math.round((estimatedSizeGb + 2.0) * 10) / 10;
+  let freeDiskGb = null;
+  if (diskFreeBytes !== null && diskFreeBytes !== undefined && Number.isFinite(Number(diskFreeBytes)) && Number(diskFreeBytes) >= 0) {
+    freeDiskGb = Math.round((Number(diskFreeBytes) / (1024 ** 3)) * 10) / 10;
+  } else {
+    try {
+      const targetPath = (modelsDir && fs.existsSync(modelsDir)) ? modelsDir : os.homedir();
+      const st = fs.statfsSync(targetPath);
+      freeDiskGb = Math.round(((st.bavail * st.bsize) / (1024 ** 3)) * 10) / 10;
+    } catch {
+      freeDiskGb = null;
+    }
+  }
+  const totalRamGb = ramTotalGb !== null && ramTotalGb !== undefined && Number.isFinite(Number(ramTotalGb)) && Number(ramTotalGb) > 0
+    ? Number(ramTotalGb)
+    : Math.round((os.totalmem() / (1024 ** 3)) * 10) / 10;
+  const freeRamGb = ramFreeGb !== null && ramFreeGb !== undefined && Number.isFinite(Number(ramFreeGb)) && Number(ramFreeGb) >= 0
+    ? Number(ramFreeGb)
+    : Math.round((os.freemem() / (1024 ** 3)) * 10) / 10;
+  const totalVramGb = Math.max(0, Number(vramGb) || 0);
+  const memoryCapacityGb = Math.round((totalVramGb + totalRamGb * 0.85) * 10) / 10;
+  const recommendations = ['qwen2.5:3b', 'gemma3:4b', 'moondream'];
+
+  if (force) {
+    return { ok: true, blocked: false, overridden: true, estimatedSizeGb, requiredDiskGb, diskFreeGb: freeDiskGb, ramTotalGb: totalRamGb, ramFreeGb: freeRamGb, vramGb: totalVramGb, memoryCapacityGb, recommendations };
+  }
+  if (freeDiskGb !== null && freeDiskGb < requiredDiskGb) {
+    return {
+      ok: false,
+      blocked: true,
+      reason: `⛔ Không đủ ổ đĩa để tải "${modelName}" (ước tính ~${estimatedSizeGb} GB + 2 GB đệm = ${requiredDiskGb} GB, còn trống ${freeDiskGb} GB). Khuyên dùng model nhẹ: ${recommendations.join(', ')}.`,
+      estimatedSizeGb,
+      requiredDiskGb,
+      diskFreeGb: freeDiskGb,
+      ramTotalGb: totalRamGb,
+      ramFreeGb: freeRamGb,
+      vramGb: totalVramGb,
+      memoryCapacityGb,
+      recommendations
+    };
+  }
+  if (estimatedSizeGb >= 8 && estimatedSizeGb > memoryCapacityGb) {
+    return {
+      ok: false,
+      blocked: true,
+      reason: `⛔ Model "${modelName}" quá nặng (~${estimatedSizeGb} GB) so với RAM+VRAM hiện có (${totalVramGb} GB VRAM + ${totalRamGb} GB RAM ≈ ${memoryCapacityGb} GB khả dụng). Khuyên dùng model nhẹ: ${recommendations.join(', ')}.`,
+      estimatedSizeGb,
+      requiredDiskGb,
+      diskFreeGb: freeDiskGb,
+      ramTotalGb: totalRamGb,
+      ramFreeGb: freeRamGb,
+      vramGb: totalVramGb,
+      memoryCapacityGb,
+      recommendations
+    };
+  }
+  return {
+    ok: true,
+    blocked: false,
+    estimatedSizeGb,
+    requiredDiskGb,
+    diskFreeGb: freeDiskGb,
+    ramTotalGb: totalRamGb,
+    ramFreeGb: freeRamGb,
+    vramGb: totalVramGb,
+    memoryCapacityGb,
+    recommendations
+  };
+}
+
 export async function startPullOllamaModelVerified(
   ollamaUrl,
   modelName,
-  { verifyTimeoutMs = 6000, autoStartOllama = true, ollamaConfig = null, ...rest } = {}
+  { verifyTimeoutMs = 6000, autoStartOllama = true, ollamaConfig = null, force = false, vramGb = 0, resourceOverrides = null, ...rest } = {}
 ) {
+  const resCheck = checkModelPullResources(modelName, {
+    modelsDir: ollamaConfig?.modelsDir || '',
+    vramGb,
+    force,
+    ...(resourceOverrides && typeof resourceOverrides === 'object' ? resourceOverrides : {})
+  });
+  if (resCheck.blocked) {
+    return {
+      ok: false,
+      verified: false,
+      blockedByResourceGuard: true,
+      error: resCheck.reason,
+      resourceCheck: resCheck
+    };
+  }
   let started;
   try {
     started = startPullOllamaModel(ollamaUrl, modelName, {

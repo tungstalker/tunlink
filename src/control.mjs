@@ -895,8 +895,17 @@ function linuxGuiEnv() {
 }
 
 async function linuxScreenSize() {
+  const env = linuxGuiEnv();
+  // Prefer xrandr virtual framebuffer size so multi-monitor X11 desktops match full scrot captures 1:1.
   try {
-    const { stdout } = await execFileAsync('xdotool', ['getdisplaygeometry'], { env: linuxGuiEnv(), timeout: 2000 });
+    const { stdout } = await execFileAsync('xrandr', ['--current'], { env, timeout: 2000 });
+    const m = /current\s+(\d+)\s*x\s*(\d+)/i.exec(stdout);
+    const w = Number(m?.[1]);
+    const h = Number(m?.[2]);
+    if (w > 0 && h > 0) return { width: w, height: h };
+  } catch {}
+  try {
+    const { stdout } = await execFileAsync('xdotool', ['getdisplaygeometry'], { env, timeout: 2000 });
     const [w, h] = stdout.trim().split(/\s+/).map(Number);
     if (w > 0 && h > 0) return { width: w, height: h };
   } catch {}
@@ -978,6 +987,7 @@ export function normalizeRemoteInputPayload(payload = {}, screenSize = { width: 
   let button = String(raw.button || 'left').trim().toLowerCase();
 
   if (cmd === 'text') cmd = 'type';
+  else if (cmd === 'mousemove' || cmd === 'mouse_move') cmd = 'move';
   else if (cmd === 'scroll') cmd = 'wheel';
   else if (cmd === 'right_click' || cmd === 'rightclick') {
     cmd = 'click';

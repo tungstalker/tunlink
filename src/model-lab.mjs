@@ -1038,7 +1038,7 @@ function hasVisionSupport(modelName, capabilities = []) {
   if (Array.isArray(capabilities) && capabilities.some((c) => /vision|image/i.test(String(c)))) {
     return true;
   }
-  return /(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|gemma3|gemma-3|gemma4|gemma-4|llama4|inkling)/i.test(String(modelName || ''));
+  return /(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|gemma3|gemma-3|gemma4|gemma-4|llama4|qwen4|qwen3\.5|mimo|mistral-small3\.1|inkling)/i.test(String(modelName || ''));
 }
 
 function estimateModelParamsGb(modelName = '', sizeGb = 0) {
