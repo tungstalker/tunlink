@@ -90,3 +90,10 @@ test('callNodeAi auto-continues truncated replies and resumeInterruptedJob prese
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('public/chat.js renders stalled heartbeat warning and resume button after 60s inactivity', () => {
+  const src = fs.readFileSync(new URL('../public/chat.js', import.meta.url), 'utf8');
+  assert.match(src, /isStalled\s*=\s*activeRun\s*&&\s*idleSec\s*>=\s*60/);
+  assert.match(src, /resumeChatJob/);
+  assert.match(src, /chưa có nhịp mới/);
+});

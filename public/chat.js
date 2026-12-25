@@ -2468,11 +2468,14 @@ function renderMessages(messages, jobs) {
         const doneStepCnt = steps.filter((st) => st.status === 'done' || st.status === 'warning').length;
         const pctSteps = steps.length > 0 ? Math.round((doneStepCnt / steps.length) * 100) : 0;
         const elapsedSec = activeRun && job?.startedAt ? Math.max(0, Math.round((Date.now() - Date.parse(job.startedAt)) / 1000)) : 0;
+        const lastBeatTs = activeRun ? Date.parse(job?.lastActivityAt || job?.startedAt || '') : NaN;
+        const idleSec = Number.isFinite(lastBeatTs) ? Math.max(0, Math.round((Date.now() - lastBeatTs) / 1000)) : 0;
+        const isStalled = activeRun && idleSec >= 60;
         const stepsRowsHtml = steps.length > 0 && (activeRun || expandedMsgIds.has(m.id))
           ? `${steps.length > 1 || activeRun ? `
             <div class="msg-steps-head">
-              <span>${activeRun ? '⚡ Đang thực thi' : '📋 Tiến độ'}: <strong>${doneStepCnt}/${steps.length} bước</strong>${elapsedSec > 0 ? ` • ${elapsedSec}s` : ''}</span>
-              ${activeRun ? '<button type="button" class="btn btn-xs btn-danger" onclick="stopActiveChatJob()">⏹ Dừng</button>' : ''}
+              <span>${activeRun ? (isStalled ? '⚠️ Tạm chậm' : '⚡ Đang thực thi') : '📋 Tiến độ'}: <strong>${doneStepCnt}/${steps.length} bước</strong>${elapsedSec > 0 ? ` • ${elapsedSec}s` : ''}${isStalled ? ` • chưa có nhịp mới ${idleSec}s` : ''}</span>
+              ${activeRun ? `<span style="display:inline-flex;gap:4px;">${isStalled && job?.id ? `<button type="button" class="btn btn-xs btn-secondary" onclick="resumeChatJob('${esc(job.id)}', '${esc(activeConversationId || '')}')" title="Tiếp tục hoàn thành từ checkpoint">▶️ Tiếp tục</button>` : ''}<button type="button" class="btn btn-xs btn-danger" onclick="stopActiveChatJob()">⏹ Dừng</button></span>` : ''}
             </div>
             <div class="msg-steps-bar"><div class="msg-steps-bar-fill${activeRun && pctSteps < 15 ? ' indeterminate' : ''}" style="width:${Math.max(8, pctSteps)}%"></div></div>` : ''}
             ${steps.map((st) => {

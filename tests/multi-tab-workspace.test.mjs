@@ -30,3 +30,9 @@ test('command-palette.js exposes Ctrl+K palette and index.html loads it', () => 
   const idx = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   assert.match(idx, /<script src="\/command-palette\.js"><\/script>/);
 });
+
+test('workspace-tabs-bar.js exposes 1-click resetTabs helper', () => {
+  const src = fs.readFileSync(new URL('../public/workspace-tabs-bar.js', import.meta.url), 'utf8');
+  assert.match(src, /function resetTabs\(\)/);
+  assert.match(src, /tl-ws-btn-reset/);
+});

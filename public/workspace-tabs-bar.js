@@ -136,6 +136,7 @@
         <button type="button" class="tl-ws-btn" id="tl-ws-btn-cmd" title="Tìm nhanh mọi chức năng (Ctrl+K)">⌘K Tìm</button>
         <button type="button" class="tl-ws-btn" id="tl-ws-btn-new" title="Mở tab mới (Ctrl+Alt+T)">＋ Tab mới</button>
         <button type="button" class="tl-ws-btn ${splitActive ? 'active' : ''}" id="tl-ws-btn-split" title="Chia đôi màn hình 2 tab cạnh nhau" ${state.tabs.length === 0 ? 'disabled' : ''}>◫ Chia đôi</button>
+        ${state.tabs.length > 0 ? '<button type="button" class="tl-ws-btn" id="tl-ws-btn-reset" title="Đóng toàn bộ tab phụ & quay về màn hình chính">↺ Đóng tab phụ</button>' : ''}
       </div>
     `;
 
@@ -199,6 +200,7 @@
     barEl.querySelector('#tl-ws-btn-cmd')?.addEventListener('click', () => window.TunLinkCommandPalette?.open?.());
     barEl.querySelector('#tl-ws-btn-new')?.addEventListener('click', toggleLauncher);
     barEl.querySelector('#tl-ws-btn-split')?.addEventListener('click', toggleSplit);
+    barEl.querySelector('#tl-ws-btn-reset')?.addEventListener('click', resetTabs);
     const presEl = barEl.querySelector('#tl-ws-presence');
     if (presEl && window.TunLinkTabLock) {
       const cnt = window.TunLinkTabLock.getOpenTabCount?.() || 1;
@@ -242,6 +244,18 @@
       state.activeId = state.tabs[Math.max(0, idx - 1)]?.id || 'main';
     }
     if (state.splitId === id) state.splitId = '';
+    renderTabs();
+  }
+
+  function resetTabs() {
+    for (const el of frameEls.values()) {
+      try { el.remove(); } catch {}
+    }
+    frameEls.clear();
+    state.tabs = [];
+    state.activeId = 'main';
+    state.splitId = '';
+    hideLauncher();
     renderTabs();
   }
 
@@ -380,6 +394,7 @@
     closeTab,
     activateTab,
     toggleSplit,
+    resetTabs,
     toggleLauncher,
     getState: () => ({ ...state, tabs: [...state.tabs] })
   };
