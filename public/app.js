@@ -867,7 +867,9 @@ function scheduleMeshPoll(delayMs = null) {
   if (!meshData && document.getElementById('web-shell')?.classList.contains('hidden')) return;
   if (document.hidden) return;
   const activeCount = Number(meshData?.liveMatrix?.activeCount) || 0;
-  const waitMs = delayMs !== null ? delayMs : (activeCount > 0 ? 2200 : 4000);
+  const isLeaderTab = !window.TunLinkTabLock || window.TunLinkTabLock.isLeader();
+  const baseWaitMs = activeCount > 0 ? 2200 : 4000;
+  const waitMs = delayMs !== null ? delayMs : (isLeaderTab ? baseWaitMs : Math.max(baseWaitMs, 12000));
   meshNextPollAt = Date.now() + waitMs;
   meshPollTimer = setTimeout(() => {
     fetchMesh();
@@ -910,6 +912,7 @@ async function fetchMesh(force = false, opts = {}) {
       if (reqSeq !== meshFetchSeq) return;
       if (!parsed || typeof parsed !== 'object') return;
       meshData = parsed;
+      try { window.TunLinkTabLock?.publishMeshSnapshot?.(meshData); } catch {}
       if (Array.isArray(meshData.swarms)) {
         swarmMembershipsFallback = null;
       } else if (!swarmFallbackAttempted) {
