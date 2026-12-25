@@ -132,3 +132,11 @@ test('_reconcileInterruptedJobs flags resumable jobs and autoResumeInterruptedJo
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('chat.html and chat.js wire resumable interrupted jobs banner', () => {
+  const html = fs.readFileSync(new URL('../public/chat.html', import.meta.url), 'utf8');
+  assert.match(html, /id="chat-resumable-banner"/);
+  const js = fs.readFileSync(new URL('../public/chat.js', import.meta.url), 'utf8');
+  assert.match(js, /window\.refreshResumableBanner/);
+  assert.match(js, /\/api\/chat\/resumable/);
+});

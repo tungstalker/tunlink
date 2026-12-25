@@ -9200,3 +9200,33 @@ function initSkillsRulesControls() {
   setTimeout(refresh, 1500);
   setInterval(refresh, 15000);
 })();
+
+// Pulse 9: Resumable interrupted jobs banner on /chat
+window.refreshResumableBanner = async function () {
+  const el = document.getElementById('chat-resumable-banner');
+  if (!el) return;
+  try {
+    const qs = activeConversationId ? `?conversationId=${encodeURIComponent(activeConversationId)}` : '';
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 6000);
+    let res;
+    try { res = await fetch(`/api/chat/resumable${qs}`, { cache: 'no-store', signal: ctrl.signal }); }
+    finally { clearTimeout(t); }
+    const data = await res.json().catch(() => ({}));
+    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+    if (jobs.length === 0) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    const top = jobs[0];
+    el.classList.remove('hidden');
+    el.innerHTML = `<span>⏸️ Có <strong>${jobs.length}</strong> tác vụ bị gián đoạn${top.interruptedByRestart ? ' do khởi động lại' : ''}: <em>${esc(String(top.instruction || '').slice(0, 70))}</em> (${top.completedSteps}/${top.totalSteps} bước)</span>`
+      + `<span style="display:inline-flex;gap:6px;"><button type="button" class="btn btn-xs btn-primary" onclick="resumeChatJob('${esc(top.id)}', '${esc(top.conversationId || '')}').then(() => window.refreshResumableBanner?.())">▶️ Tiếp tục ngay</button><button type="button" class="btn btn-xs btn-ghost" onclick="document.getElementById('chat-resumable-banner')?.classList.add('hidden')">✕</button></span>`;
+  } catch {}
+};
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => setTimeout(() => window.refreshResumableBanner?.(), 800));
+} else {
+  setTimeout(() => window.refreshResumableBanner?.(), 800);
+}
