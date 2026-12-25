@@ -35,8 +35,9 @@ const safeReadJson = async (res) => {
   }
 };
 
-function runFn(name, { fetchImpl, documentImpl = { getElementById: () => null } } = {}) {
+function runFn(name, { fetchImpl, documentImpl = { getElementById: () => null, querySelector: () => null } } = {}) {
   const toasts = [];
+  const pullStates = [];
   const window = {};
   const body = extractFn(name);
   const factory = new Function(
@@ -48,6 +49,8 @@ function runFn(name, { fetchImpl, documentImpl = { getElementById: () => null } 
     'fetchMesh',
     'lastAiFleetFp',
     'lastHomeGridFp',
+    'setLocalOllamaPullState',
+    'startPollingNodePullStatus',
     `${body}\nreturn window.${name};`
   );
   const fn = factory(
@@ -58,9 +61,11 @@ function runFn(name, { fetchImpl, documentImpl = { getElementById: () => null } 
     documentImpl,
     async () => {},
     'fp-old',
-    'fp-old'
+    'fp-old',
+    (nid, st) => pullStates.push({ nid, st }),
+    () => {}
   );
-  return { fn, toasts };
+  return { fn, toasts, pullStates };
 }
 
 test('helper safeReadJson vẫn còn trong public/app.js', () => {
@@ -128,25 +133,22 @@ test('submitPullNodeModel: server trả body không phải JSON -> toast mặc �
   assert.match(toasts[0], /Không tải được model/);
 });
 
-test('submitPullNodeModel: thành công vẫn xoá input + ẩn pull-box', async () => {
+test('submitPullNodeModel: thành công xoá input và ghi trạng thái tiến trình inline', async () => {
   const input = { value: 'qwen3:8b' };
-  const box = { added: [], classList: { add(c) { box.added.push(c); } } };
   const documentImpl = {
-    getElementById: (id) => {
-      if (id === 'pull-input-node-1') return input;
-      if (id === 'pull-box-node-1') return box;
-      return null;
-    }
+    getElementById: (id) => (id === 'pull-input-node-1' ? input : null),
+    querySelector: () => null
   };
-  const { fn, toasts } = runFn('submitPullNodeModel', {
+  const { fn, toasts, pullStates } = runFn('submitPullNodeModel', {
     fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true }) }),
     documentImpl
   });
   await fn('node-1', 'Máy 1', '');
   assert.equal(input.value, '');
-  assert.deepEqual(box.added, ['hidden']);
+  assert.equal(pullStates.length, 1);
+  assert.equal(pullStates[0].st.model, 'qwen3:8b');
   assert.equal(toasts.length, 1);
-  assert.match(toasts[0], /Đang tải model/);
+  assert.match(toasts[0], /đang tải/i);
 });
 
 test('submitPullNodeModel: model rỗng vẫn chặn sớm, không gọi fetch', async () => {

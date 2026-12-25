@@ -720,7 +720,7 @@ test('FreeLLMAPI curates 7 free no-card providers, verifies live health-check pi
     assert.match(styleCss, /\.ap-flm-prov-card\.is-dim/);
 
     // 6. Regression guard: fetchMesh must not throw ReferenceError on undeclared pinned before renderAll()
-    const fetchMeshBody = appJs.match(/async function fetchMesh\(\)[\s\S]*?\n\}/)?.[0] || '';
+    const fetchMeshBody = appJs.match(/async function fetchMesh\([^)]*\)[\s\S]*?\n\}/)?.[0] || '';
     assert.ok(fetchMeshBody.includes('renderAll()'), 'fetchMesh must invoke renderAll()');
     assert.doesNotMatch(fetchMeshBody, /\bpinned\b/, 'fetchMesh must never reference undeclared variable pinned');
     assert.match(fetchMeshBody, /try\s*\{\s*ensureLocalMachineIdentityProbe\(\);\s*\}\s*catch/);

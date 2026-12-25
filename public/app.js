@@ -7586,7 +7586,9 @@ window.hidePullNodeModel = function (nodeId) {
 
 window.submitPullNodeModel = async function (nodeId, nodeName, presetModel = '') {
   const inp = document.getElementById(`pull-input-${nodeId}`);
-  const submitBtn = document.querySelector(`#pull-box-${nodeId} button[type="submit"]`);
+  const submitBtn = typeof document.querySelector === 'function'
+    ? document.querySelector(`#pull-box-${nodeId} button[type="submit"]`)
+    : null;
   const model = String(presetModel || inp?.value || '').trim();
   if (!model) return showToast('Vui lòng nhập tên model cần tải (vd: qwen3:8b).');
   const origBtnText = submitBtn ? submitBtn.textContent : '';

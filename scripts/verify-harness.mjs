@@ -40,9 +40,14 @@ async function run() {
     const srv = fs.readFileSync(path.join(ROOT, 'src', 'server.mjs'), 'utf8');
     const m = srv.match(/(?:const|let)\s+APP_VERSION\s*=\s*'([^']+)';/);
     const srvVer = m ? m[1] : '';
-    if (!pkg.version || pkg.version !== srvVer) {
+    const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+    const hm = html.match(/<span id="login-version"[^>]*>v([^<]+)<\/span>/);
+    const bm = html.match(/<span id="badge-version"[^>]*>v([^<]+)<\/span>/);
+    const htmlVer = hm ? hm[1] : '';
+    const badgeVer = bm ? bm[1] : '';
+    if (!pkg.version || pkg.version !== srvVer || (htmlVer && htmlVer !== pkg.version) || (badgeVer && badgeVer !== pkg.version)) {
       versionOk = false;
-      versionDetail = `mismatch: package.json=${pkg.version} vs src/server.mjs=${srvVer}`;
+      versionDetail = `mismatch: package.json=${pkg.version} vs server=${srvVer} vs login=${htmlVer} vs badge=${badgeVer}`;
     } else {
       versionDetail = `synced at v${pkg.version}`;
     }
