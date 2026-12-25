@@ -97,3 +97,38 @@ test('public/chat.js renders stalled heartbeat warning and resume button after 6
   assert.match(src, /resumeChatJob/);
   assert.match(src, /chưa có nhịp mới/);
 });
+
+test('_reconcileInterruptedJobs flags resumable jobs and autoResumeInterruptedJobs resumes once', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-restart-'));
+  try {
+    const sw = new SwarmOrchestrator({
+      jobsFile: path.join(tmp, 'jobs.json'),
+      getConfig: () => ({ nodeId: 'n1', nodeName: 'N1' })
+    });
+    sw.jobs = [{
+      id: 'job-rst-1',
+      status: 'running',
+      conversationId: 'conv-1',
+      instruction: 'Finish task',
+      subtasks: [
+        { id: 's1', title: 'Part 1', status: 'done', output: 'ok' },
+        { id: 's2', title: 'Part 2', status: 'running' }
+      ]
+    }];
+    sw._reconcileInterruptedJobs();
+    assert.equal(sw.jobs[0].status, 'error');
+    assert.equal(sw.jobs[0].interruptedByRestart, true);
+    assert.equal(sw.jobs[0].resumable, true);
+    const list = sw.getResumableJobs('conv-1');
+    assert.equal(list.length, 1);
+    assert.equal(list[0].completedSteps, 1);
+    assert.equal(list[0].totalSteps, 2);
+
+    const autoRes = await sw.autoResumeInterruptedJobs({ maxCount: 2 });
+    assert.equal(autoRes.count, 1);
+    assert.equal(autoRes.resumed[0].ok, true);
+    assert.equal(sw.getResumableJobs('conv-1').length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

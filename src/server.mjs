@@ -367,7 +367,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.57';
+let APP_VERSION = '5.25.58';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -8506,6 +8506,12 @@ async function handleRequestInner(req, res) {
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err?.message || 'Không thể dừng tác vụ AI.' });
         }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/chat/resumable') {
+        const convId = url.searchParams.get('conversationId') || '';
+        const jobs = typeof swarm?.getResumableJobs === 'function' ? swarm.getResumableJobs(convId) : [];
+        return sendJson(res, 200, { ok: true, count: jobs.length, jobs });
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/resume') {

@@ -1684,6 +1684,8 @@ export class SwarmOrchestrator {
       if (!job || !activeStatuses.has(job.status) || this.activeJobIds.has(job.id)) continue;
       job.status = 'error';
       job.error = job.error || 'Bị gián đoạn do khởi động lại máy chủ TunLink';
+      job.interruptedByRestart = true;
+      job.resumable = true;
       job.finishedAt = job.finishedAt || nowIso;
       for (const sub of job.subtasks || []) {
         if (sub && (sub.status === 'pending' || sub.status === 'running')) {
@@ -1695,6 +1697,41 @@ export class SwarmOrchestrator {
       changed = true;
     }
     if (changed) this.saveJobs();
+  }
+
+  getResumableJobs(conversationId = '') {
+    const targetConv = String(conversationId || '').trim();
+    return (this.jobs || [])
+      .filter((j) => j && j.resumable && !j.resumedByJobId && ['error', 'cancelled', 'warning'].includes(j.status))
+      .filter((j) => !targetConv || (j.conversationId || 'default') === targetConv)
+      .slice(0, 10)
+      .map((j) => ({
+        id: j.id,
+        conversationId: j.conversationId || 'default',
+        instruction: String(j.instruction || '').slice(0, 180),
+        error: String(j.error || ''),
+        interruptedByRestart: Boolean(j.interruptedByRestart),
+        completedSteps: (j.subtasks || []).filter((s) => s?.status === 'done').length,
+        totalSteps: (j.subtasks || []).length,
+        finishedAt: j.finishedAt || null
+      }));
+  }
+
+  async autoResumeInterruptedJobs({ maxCount = 2 } = {}) {
+    const candidates = this.getResumableJobs('').filter((j) => j.interruptedByRestart).slice(0, Math.max(1, Number(maxCount) || 2));
+    const resumed = [];
+    for (const c of candidates) {
+      try {
+        const out = await this.resumeInterruptedJob(c.id, c.conversationId);
+        const orig = this.jobs.find((j) => j && j.id === c.id);
+        if (orig) orig.resumedByJobId = out?.job?.id || out?.resumedFromJobId || 'resumed';
+        resumed.push({ jobId: c.id, ok: true, result: out });
+      } catch (err) {
+        resumed.push({ jobId: c.id, ok: false, error: err?.message || String(err) });
+      }
+    }
+    if (resumed.some((r) => r.ok)) this.saveJobs();
+    return { ok: true, count: resumed.length, resumed };
   }
 
   touchJobActivity(job) {
