@@ -1031,7 +1031,14 @@ async function fetchChatState() {
   chatFetchInFlight = (async () => {
     try {
       const qs = activeConversationId ? `?conversationId=${encodeURIComponent(activeConversationId)}` : '';
-      const res = await fetch(`/api/chat/state${qs}`, { cache: 'no-store' });
+      const stateCtrl = new AbortController();
+      const stateTimer = setTimeout(() => stateCtrl.abort(), 12000);
+      let res;
+      try {
+        res = await fetch(`/api/chat/state${qs}`, { cache: 'no-store', signal: stateCtrl.signal });
+      } finally {
+        clearTimeout(stateTimer);
+      }
       if (res.status === 401) {
         clearTimeout(pollTimer);
         pollTimer = null;

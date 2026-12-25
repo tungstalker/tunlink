@@ -66,4 +66,14 @@ test('public/app.js renderMobileChatAndSwarm does not reference undefined n and 
   const renderIdx = src.indexOf('fleetEl.innerHTML = renderedCards;');
   const fpIdx = src.indexOf('lastAiFleetFp = fleetFp;', renderIdx);
   assert.ok(renderIdx > 0 && fpIdx > renderIdx, 'lastAiFleetFp must only update after innerHTML assignment');
+  assert.match(src, /meshCtrl\s*=\s*new AbortController\(\)/);
+  assert.match(src, /Swarm chưa trả dữ liệu danh sách AI/);
+});
+
+test('public/model-lab.js and public/chat.js enforce fetch timeout on list/state loaders', () => {
+  const mlab = fs.readFileSync(new URL('../public/model-lab.js', import.meta.url), 'utf8');
+  assert.match(mlab, /new AbortController\(\)/);
+  assert.match(mlab, /Chưa tải được danh sách máy & model Local AI/);
+  const chat = fs.readFileSync(new URL('../public/chat.js', import.meta.url), 'utf8');
+  assert.match(chat, /stateCtrl\s*=\s*new AbortController\(\)/);
 });

@@ -880,7 +880,14 @@ async function fetchMesh(force = false, opts = {}) {
   const run = (async () => {
     try {
       const qs = opts?.refresh ? '?refresh=1' : '';
-      const res = await fetch(`/api/mesh/nodes${qs}`, { cache: 'no-store', credentials: 'same-origin' });
+      const meshCtrl = new AbortController();
+      const meshTimer = setTimeout(() => meshCtrl.abort(), opts?.refresh ? 15000 : 10000);
+      let res;
+      try {
+        res = await fetch(`/api/mesh/nodes${qs}`, { cache: 'no-store', credentials: 'same-origin', signal: meshCtrl.signal });
+      } finally {
+        clearTimeout(meshTimer);
+      }
       if (reqSeq !== meshFetchSeq) return;
       if (res.status === 401) {
         clearTimeout(meshPollTimer);
@@ -929,8 +936,13 @@ async function fetchMesh(force = false, opts = {}) {
       if (window.TunLinkCustomizations && typeof window.TunLinkCustomizations.onMeshUpdated === 'function') {
         try { window.TunLinkCustomizations.onMeshUpdated(meshData); } catch {}
       }
-    } catch {
-      // ignore transient poll error
+    } catch (err) {
+      if (reqSeq === meshFetchSeq && !meshData) {
+        const fleetEl = document.getElementById('ai-fleet-list');
+        if (fleetEl && /Đang tải danh sách AI/.test(fleetEl.textContent || '')) {
+          fleetEl.innerHTML = `<div class="muted small-text" style="padding:12px;">⚠️ Chưa tải được danh sách AI (${escapeHtml(err?.name === 'AbortError' ? 'quá thời gian chờ' : (err?.message || 'lỗi mạng'))}). <button type="button" class="btn btn-xs btn-secondary" onclick="lastAiFleetFp=''; fetchMesh(true, { refresh: true });">🔄 Thử lại</button></div>`;
+        }
+      }
     } finally {
       if (reqSeq === meshFetchSeq) {
         meshFetchInFlight = null;
@@ -6037,7 +6049,13 @@ function renderMobileChatAndSwarm() {
   }
 
   const sw = meshData?.swarm;
-  if (!sw) return;
+  if (!sw) {
+    const fleetEl = document.getElementById('ai-fleet-list');
+    if (fleetEl && /Đang tải danh sách AI/.test(fleetEl.textContent || '')) {
+      fleetEl.innerHTML = `<div class="muted small-text" style="padding:12px;">⚠️ Swarm chưa trả dữ liệu danh sách AI. <button type="button" class="btn btn-xs btn-secondary" onclick="lastAiFleetFp=''; fetchMesh(true, { refresh: true });">🔄 Thử lại</button></div>`;
+    }
+    return;
+  }
   const roster = sw.roster || [];
   const meshNodesById = new Map((meshData?.nodes || []).map((n) => [n.nodeId, n]));
   const fleetFp = JSON.stringify({

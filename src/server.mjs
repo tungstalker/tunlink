@@ -365,7 +365,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.43';
+let APP_VERSION = '5.25.44';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -14749,7 +14749,30 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/mesh/telemetry') {
         const nodeId = url.searchParams.get('nodeId') || config.nodeId;
         const resolved = findLinkedTarget(nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (!resolved) {
+          const kp = typeof swarm?.getKnownPeer === 'function' ? swarm.getKnownPeer(nodeId) : null;
+          if (kp) {
+            return sendJson(res, 200, {
+              ok: true,
+              viaHub: true,
+              degraded: true,
+              unsupported: true,
+              nodeId: kp.nodeId || nodeId,
+              nodeName: kp.nodeName || nodeId,
+              platform: kp.platform || 'unknown',
+              telemetry: null,
+              message: 'Máy kết nối qua hub-relay, không hỗ trợ telemetry trực tiếp từ node này.'
+            });
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            degraded: true,
+            unsupported: true,
+            nodeId,
+            telemetry: null,
+            message: 'Máy chưa ghép đôi trực tiếp hoặc đang đồng bộ qua hub-relay.'
+          });
+        }
         if (resolved.isSelf) {
           return sendJson(res, 200, await getLiveTelemetry());
         }

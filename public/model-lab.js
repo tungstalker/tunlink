@@ -177,10 +177,19 @@
   }
 
   async function apiJson(url, opts = {}) {
-    const res = await fetch(url, {
-      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-      ...opts
-    });
+    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 12000;
+    const ctrl = opts.signal ? null : new AbortController();
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    let res;
+    try {
+      res = await fetch(url, {
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        ...opts,
+        signal: opts.signal || ctrl?.signal
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     const text = await res.text();
     let data = {};
     try {
@@ -600,6 +609,12 @@
       if (state.meshFallbackNodes.length > 0 && !state.overview) {
         applyOverviewData({ nodes: state.meshFallbackNodes });
         renderAllSections();
+      } else if (!state.overview) {
+        const grid = $('mlab-nodes-grid');
+        if (grid && /Đang tải danh sách/.test(grid.textContent || '')) {
+          const msg = err?.name === 'AbortError' ? 'quá thời gian chờ (12s)' : (err?.message || 'lỗi mạng');
+          grid.innerHTML = `<div class="mlab-empty">⚠️ Chưa tải được danh sách máy & model Local AI (${esc(msg)}). <button type="button" class="btn btn-xs btn-secondary" onclick="window.ModelLab?.refresh?.()">🔄 Thử lại</button></div>`;
+        }
       }
       if (!silent) {
         toast(`⚠️ Chưa tải được Model Lab: ${err.message}`);
