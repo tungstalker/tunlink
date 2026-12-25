@@ -9,6 +9,7 @@ import { runCliWithRotation, isCliQuotaError } from './executor.mjs';
 import { redactMediaDataUrls } from './secret-guard.mjs';
 import { ResponseCache, compressMessages, extractMessageText } from './token-optimizer.mjs';
 import { classifyRoutingTier } from './autonomous-router.mjs';
+import { extractPromptPreview } from './activity-matrix.mjs';
 
 const INTERNAL_MEDIA_URL_RE = /(^file:\/\/|\/api\/chat\/attachments\/|\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|[^/:]+\.local)(?::\d+)?(?:\/|$))/i;
 
@@ -1643,7 +1644,11 @@ export class ExternalApiManager {
           actionLabel,
           engine: 'local-ai',
           model: w.model,
-          detail: isLongContext ? `${chunks[idx].length} chars` : `${messages.length} msgs`
+          detail: (() => {
+            const p = extractPromptPreview({ messages }, 95);
+            const meta = isLongContext ? `${chunks[idx].length} chars` : `${messages.length} msgs`;
+            return p ? `${p} (${meta})` : meta;
+          })()
         });
         this.trackNodeInFlight(nodeId, 1);
         try {
@@ -2108,7 +2113,11 @@ export class ExternalApiManager {
           actionLabel: i > 0 ? `External API failover (${key.scopeType})` : `External API (${key.scopeType})`,
           engine: targetEngine === 'ollama' ? 'local-ai' : targetEngine,
           model: targetModel,
-          detail: `${messages.length} msgs${isStream ? ' • stream' : ''}`
+          detail: (() => {
+            const p = extractPromptPreview({ messages }, 95);
+            const meta = `${messages.length} msgs${isStream ? ' • stream' : ''}`;
+            return p ? `${p} (${meta})` : meta;
+          })()
         });
 
         this.trackNodeInFlight(targetNode.nodeId, 1, targetEngine);

@@ -59,6 +59,7 @@
     theme: loadSavedTheme(),
     transform: { x: 24, y: 18, scale: 0.76 },
     selectedNodeId: '',
+    hoverTip: null, // { nodeId, clientX, clientY }
     expanded: false,
     demoSparkUntil: 0,
     dragNode: null, // { id, startClientX, startClientY, origX, origY, moved }
@@ -1575,6 +1576,7 @@
   function buildTelemetryHoverHtml(node) {
     if (!node) return '';
     const taskInfo = collectNodeTaskInfo(node);
+    const targetId = node.nodeId || (node.kind === 'cloud' ? '__external_api__' : (node.kind === 'world' ? '__external_client__' : ''));
     const activeFlow = taskInfo.runningFlows[0] || null;
     const activeJob = taskInfo.activeJobs[0] || null;
     const q = node.meta?.quota || null;
@@ -1592,9 +1594,61 @@
     const modelRow = modelInUse
       ? `<div class="topo-tip-row"><span>🤖 Model:</span><strong>${esc(modelInUse)}</strong></div>`
       : '';
-    const taskRow = (activeFlow || activeJob)
-      ? `<div class="topo-tip-row is-hot"><span>⚡ Đang chạy:</span><strong>${esc(activeFlow?.actionLabel || activeJob?.prompt || 'Task AI')}</strong></div>`
-      : '';
+
+    const taskSections = [];
+    if (taskInfo.runningFlows.length > 0) {
+      const flowItems = taskInfo.runningFlows.slice(0, 3).map((f) => {
+        const isIncoming = f.toNodeId === targetId && f.fromNodeId !== targetId;
+        const isOutgoing = f.fromNodeId === targetId && f.toNodeId !== targetId;
+        const roleBadge = isIncoming ? '📥 Nhận xử lý' : (isOutgoing ? '📤 Gửi đi' : '⚡ Tự chạy');
+        const elapsed = formatElapsedSec(f.liveDurationMs || (Date.now() - Date.parse(f.startedAt || '')) || 0);
+        const routeTxt = f.fromNodeName && f.toNodeName && f.fromNodeId !== f.toNodeId
+          ? `${f.fromNodeName} → ${f.toNodeName}`
+          : (f.fromNodeName || f.toNodeName || '');
+        const detailTxt = f.detail || f.actionLabel || 'Task AI';
+        return `<div class="topo-tip-task-box">
+          <div class="topo-tip-task-meta"><span>${roleBadge} • ${esc(f.actionLabel || f.engine || 'AI')}</span><strong>⏱ ${esc(elapsed)}</strong></div>
+          <div class="topo-tip-task-detail">${esc(detailTxt)}</div>
+          <div class="topo-tip-sub">${esc(routeTxt)}${f.model ? ` • ${esc(f.model)}` : ''}</div>
+        </div>`;
+      }).join('');
+      taskSections.push(`<div class="topo-tip-row is-hot"><span>⚡ Task đang chạy (${taskInfo.runningFlows.length}):</span></div>${flowItems}`);
+    }
+    if (taskInfo.activeJobs.length > 0) {
+      const jobItems = taskInfo.activeJobs.slice(0, 2).map((j) => {
+        const sub = Array.isArray(j.subtasks) ? j.subtasks.find((s) => s && s.nodeId === targetId && s.status !== 'done') : null;
+        const txt = sub?.title || j.prompt || 'Swarm Job';
+        return `<div class="topo-tip-task-box">
+          <div class="topo-tip-task-meta"><span>🧩 Swarm Job</span><strong>${esc(sub?.status || j.status || 'running')}</strong></div>
+          <div class="topo-tip-task-detail">${esc(txt)}</div>
+        </div>`;
+      }).join('');
+      taskSections.push(jobItems);
+    }
+    if (taskInfo.runningFlows.length === 0 && taskInfo.activeJobs.length === 0 && taskInfo.activeWorkTasks.length > 0) {
+      taskSections.push(`<div class="topo-tip-task-box"><div class="topo-tip-task-meta"><span>⚡ Active Work</span><strong>${taskInfo.activeWorkTasks.length}</strong></div><div class="topo-tip-task-detail">${esc(taskInfo.activeWorkTasks.slice(0, 2).map((t) => t.title || t.rootTaskId || t.model || 'task').join(' • '))}</div></div>`);
+    }
+    if (taskInfo.loopWarning) {
+      const lw = taskInfo.loopWarning;
+      taskSections.push(`<div class="topo-tip-loop">
+        <div><strong>🔁 Nghi bị loop: lặp ${lw.count} lần / 5 phút (~${esc(formatElapsedSec(lw.avgMs))}/lần)</strong></div>
+        <div class="topo-tip-sub">${esc(lw.fromNodeName)} → ${esc(lw.toNodeName)}${lw.model ? ` • ${esc(lw.model)}` : ''}</div>
+        <div class="topo-tip-task-detail">${esc(lw.detail || lw.label || '')}</div>
+      </div>`);
+    }
+    if (taskSections.length === 0) {
+      if (taskInfo.recentFlows.length > 0) {
+        const recentHtml = taskInfo.recentFlows.slice(0, 2).map((f) => {
+          const agoMs = Math.max(0, Date.now() - Date.parse(f.finishedAt || f.startedAt || ''));
+          const icon = f.status === 'error' ? '❌' : '✅';
+          return `<div class="topo-tip-recent">${icon} <strong>${esc(formatElapsedSec(f.durationMs || f.liveDurationMs || 0))}</strong> (${esc(formatElapsedSec(agoMs))} trước) — ${esc(f.detail || f.actionLabel || 'Task')}</div>`;
+        }).join('');
+        taskSections.push(`<div class="topo-tip-sub"><strong>🕒 Đang rảnh • Vừa chạy gần đây:</strong></div>${recentHtml}`);
+      } else {
+        taskSections.push('<div class="topo-tip-sub">💤 Đang rảnh (chưa có task nào gần đây)</div>');
+      }
+    }
+    const taskBlock = taskSections.join('');
     const compRow = comp
       ? `<div class="topo-tip-row ${comp.ok ? 'is-ok' : 'is-warn'}"><span>${esc(comp.label || '')}</span>${comp.detail ? `<span>${esc(comp.detail)}</span>` : ''}</div>`
       : '';
@@ -1606,11 +1660,21 @@
 
     return `
       <div class="topo-tip-title">${esc(node.title)}</div>
-      ${taskRow}
+      ${taskBlock}
       ${modelRow}
       ${quotaRow}
       ${compRow}
       ${sigRow}`;
+  }
+
+  function positionHoverTip(tip, stage, clientX, clientY) {
+    const rect = stage.getBoundingClientRect();
+    const w = tip.offsetWidth || 340;
+    const h = tip.offsetHeight || 220;
+    const relX = Math.max(12, Math.min(rect.width - w - 12, clientX - rect.left + 16));
+    const relY = Math.max(12, Math.min(rect.height - h - 12, clientY - rect.top + 14));
+    tip.style.left = `${relX}px`;
+    tip.style.top = `${relY}px`;
   }
 
   function showHoverTip(nodeId, clientX, clientY) {
@@ -1619,19 +1683,18 @@
     if (!tip || !stage) return;
     const node = state.nodes.find((n) => n.id === nodeId);
     if (!node) {
+      state.hoverTip = null;
       tip.classList.add('hidden');
       return;
     }
+    state.hoverTip = { nodeId, clientX, clientY };
     tip.innerHTML = buildTelemetryHoverHtml(node);
     tip.classList.remove('hidden');
-    const rect = stage.getBoundingClientRect();
-    const relX = Math.max(12, Math.min(rect.width - 280, clientX - rect.left + 16));
-    const relY = Math.max(12, Math.min(rect.height - 170, clientY - rect.top + 14));
-    tip.style.left = `${relX}px`;
-    tip.style.top = `${relY}px`;
+    positionHoverTip(tip, stage, clientX, clientY);
   }
 
   function hideHoverTip() {
+    state.hoverTip = null;
     const tip = document.getElementById('topo-hover-tip');
     if (tip) tip.classList.add('hidden');
   }
@@ -1657,14 +1720,48 @@
       ? allJobs.filter((j) => j && (j.leadNodeId === targetId || (Array.isArray(j.subtasks) && j.subtasks.some((s) => s && s.nodeId === targetId))))
       : [];
     const now = Date.now();
-    const recentFlow = (runningFlows.length === 0 && targetId)
-      ? allFlows.find((f) => {
-          if (!f || f.status === 'running') return false;
-          if (f.fromNodeId !== targetId && f.toNodeId !== targetId) return false;
+    const windowFlows = targetId
+      ? allFlows.filter((f) => {
+          if (!f || (f.fromNodeId !== targetId && f.toNodeId !== targetId)) return false;
           const ts = new Date(f.finishedAt || f.startedAt || 0).getTime();
-          return Number.isFinite(ts) && now - ts < 120000;
-        }) || null
+          return Number.isFinite(ts) && now - ts < 300000;
+        })
+      : [];
+    const recentFlows = windowFlows.filter((f) => f.status !== 'running').slice(0, 4);
+    const recentFlow = (runningFlows.length === 0 && recentFlows.length > 0) ? recentFlows[0] : null;
+
+    // Detect potential loop: same flow signature repeating >= 3 times within 5 minutes
+    let loopWarning = null;
+    if (windowFlows.length >= 3) {
+      const groups = new Map();
+      for (const f of windowFlows) {
+        const sigKey = `${f.fromNodeId}|${f.toNodeId}|${f.actionType}|${f.model}|${String(f.detail || '').slice(0, 48).toLowerCase()}`;
+        const g = groups.get(sigKey) || { count: 0, totalMs: 0, sample: f };
+        g.count += 1;
+        g.totalMs += Number(f.durationMs || f.liveDurationMs || 0);
+        groups.set(sigKey, g);
+      }
+      let top = null;
+      for (const g of groups.values()) {
+        if (g.count >= 3 && (!top || g.count > top.count)) top = g;
+      }
+      if (top) {
+        loopWarning = {
+          count: top.count,
+          avgMs: Math.round(top.totalMs / top.count),
+          label: top.sample.actionLabel || top.sample.engine || 'Task',
+          detail: top.sample.detail || '',
+          fromNodeName: top.sample.fromNodeName || top.sample.fromNodeId || '',
+          toNodeName: top.sample.toNodeName || top.sample.toNodeId || '',
+          model: top.sample.model || ''
+        };
+      }
+    }
+
+    const rosterEntry = targetId && Array.isArray(state.meshData?.swarm?.roster)
+      ? state.meshData.swarm.roster.find((r) => r && r.nodeId === targetId)
       : null;
+    const activeWorkTasks = Array.isArray(rosterEntry?.active_work?.tasks) ? rosterEntry.active_work.tasks : [];
 
     const matNode = targetId && Array.isArray(state.liveMatrix?.nodes)
       ? state.liveMatrix.nodes.find((m) => m.nodeId === targetId)
@@ -1686,7 +1783,10 @@
     return {
       runningFlows,
       activeJobs,
+      activeWorkTasks,
       recentFlow,
+      recentFlows,
+      loopWarning,
       loadedSummary,
       isActiveNow: runningFlows.length > 0 || activeJobs.length > 0
     };
@@ -2205,6 +2305,9 @@
     if (meshData) state.meshData = meshData;
     if (liveMatrix) state.liveMatrix = liveMatrix;
     refreshGraphFromState();
+    if (state.hoverTip?.nodeId) {
+      showHoverTip(state.hoverTip.nodeId, state.hoverTip.clientX, state.hoverTip.clientY);
+    }
   }
 
   function bindStageInteractions() {

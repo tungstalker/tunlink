@@ -927,7 +927,8 @@ html[data-theme="light"] .topo-insp-actions .btn-danger {
   position: absolute;
   z-index: 30;
   pointer-events: none;
-  width: 270px;
+  width: 340px;
+  max-width: min(360px, calc(100vw - 24px));
   background: rgba(9, 14, 28, 0.96);
   border: 1px solid rgba(56, 189, 248, 0.45);
   border-radius: 11px;
@@ -938,7 +939,47 @@ html[data-theme="light"] .topo-insp-actions .btn-danger {
   box-shadow: 0 12px 28px rgba(2, 6, 23, 0.72);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
+}
+.topo-tip-task-box {
+  padding: 5px 7px;
+  border-radius: 8px;
+  background: rgba(14, 165, 233, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.topo-tip-task-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.69rem;
+  color: #7dd3fc;
+}
+.topo-tip-task-detail {
+  color: #f1f5f9;
+  font-size: 0.72rem;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.topo-tip-loop {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.topo-tip-recent {
+  font-size: 0.7rem;
+  color: #cbd5e1;
+  word-break: break-word;
 }
 .topo-tip-title {
   font-weight: 700;

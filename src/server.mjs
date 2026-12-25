@@ -119,7 +119,7 @@ import { computeMetricsFromEntries } from './metrics-ring.mjs';
 import { DailyTaskManager } from './daily-tasks.mjs';
 import { ModelCatalogManager } from './model-catalog.mjs';
 import { MeshWatchdog } from './watchdog.mjs';
-import { ActivityMatrix } from './activity-matrix.mjs';
+import { ActivityMatrix, extractPromptPreview } from './activity-matrix.mjs';
 import { WorkLogManager, WORKLOG_PATH, MAX_WORKLOG_ENTRIES, getFileSizeSafe } from './worklog.mjs';
 import { LogAuditor } from './log-auditor.mjs';
 import { TunnelManager, clearCloudflaredCache, setupCloudflareNamedDomain } from './tunnel.mjs';
@@ -368,7 +368,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.72';
+let APP_VERSION = '5.25.73';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -22111,6 +22111,8 @@ async function handleRequestInner(req, res) {
         const originNodeId = String(req.headers['x-tunlink-node'] || req.headers['x-tunlink-origin-node'] || '').trim() || '__external_client__';
         const originNodeName = config.trustedPeers?.[originNodeId]?.nodeName || (originNodeId === '__external_client__' ? 'Swarm Gateway' : originNodeId);
         const matrixEngine = reqEngine === 'ollama' ? 'local-ai' : reqEngine;
+        const flowMsgMeta = `${Array.isArray(parsedBody?.messages) ? parsedBody.messages.length : 1} msgs${parsedBody?.stream ? ' • stream' : ''}`;
+        const flowPromptPreview = isInferencePost ? extractPromptPreview(parsedBody, 110) : '';
         const flowId = isInferencePost
           ? matrix.beginFlow({
               fromNodeId: originNodeId,
@@ -22121,7 +22123,8 @@ async function handleRequestInner(req, res) {
               actionLabel: `Local AI (${reqEngine})`,
               engine: matrixEngine,
               model: String(parsedBody?.model || reqEngine),
-              detail: `${Array.isArray(parsedBody?.messages) ? parsedBody.messages.length : 1} msgs${parsedBody?.stream ? ' • stream' : ''}`
+              source: String(req.headers['x-tunlink-source'] || '').trim(),
+              detail: flowPromptPreview ? `${flowPromptPreview} (${flowMsgMeta})` : flowMsgMeta
             })
           : null;
         try {

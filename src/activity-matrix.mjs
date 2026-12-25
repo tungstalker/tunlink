@@ -561,6 +561,51 @@ export function getPlatformIcon(platform, deviceType) {
   return '💻';
 }
 
+export function extractPromptPreview(payload, maxLen = 110) {
+  let raw = '';
+  if (typeof payload === 'string') {
+    raw = payload;
+  } else if (payload && typeof payload === 'object') {
+    const pickContent = (c) => {
+      if (typeof c === 'string') return c;
+      if (Array.isArray(c)) {
+        return c
+          .map((part) => (typeof part === 'string' ? part : (part?.type === 'text' ? part.text : '')))
+          .filter(Boolean)
+          .join(' ');
+      }
+      return '';
+    };
+    if (Array.isArray(payload.messages) && payload.messages.length > 0) {
+      for (let i = payload.messages.length - 1; i >= 0; i -= 1) {
+        const m = payload.messages[i];
+        if (m && m.role === 'user') {
+          const txt = pickContent(m.content);
+          if (txt.trim()) {
+            raw = txt;
+            break;
+          }
+        }
+      }
+      if (!raw) {
+        const last = payload.messages[payload.messages.length - 1];
+        raw = pickContent(last?.content);
+      }
+    }
+    if (!raw && typeof payload.prompt === 'string') raw = payload.prompt;
+    if (!raw && typeof payload.input === 'string') raw = payload.input;
+  }
+  const cleaned = String(raw || '')
+    .replace(/\b(?:sk-[a-zA-Z0-9_-]{12,}|AIza[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{16,})\b/g, '[REDACTED]')
+    .replace(/\bBearer\s+[a-zA-Z0-9._-]{12,}/gi, 'Bearer [REDACTED]')
+    .replace(/\s+/g, ' ')
+    .replace(/^[#>*`\s-]+/, '')
+    .trim();
+  if (!cleaned) return '';
+  const limit = Math.max(20, Number(maxLen) || 110);
+  return cleaned.length > limit ? `${cleaned.slice(0, limit - 1).trimEnd()}…` : cleaned;
+}
+
 export class ActivityMatrix {
   constructor() {
     this.flows = []; // newest first, max 40
@@ -675,7 +720,7 @@ export class ActivityMatrix {
       engine: engine || '',
       model: model || '',
       source: cleanSource,
-      detail: String(detail || '').slice(0, 180),
+      detail: String(detail || '').slice(0, 220),
       status: 'running', // running | done | error
       startedAt: now,
       finishedAt: null,
