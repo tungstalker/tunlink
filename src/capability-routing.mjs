@@ -610,3 +610,80 @@ export function pickBalancedNodeForTask(nodes = [], options = {}, state = {}) {
       : `ℹ️ Không có node nhẹ khả dụng → fallback sang ${chosen.node.nodeName || chosen.node.nodeId} (active=${chosen.activeCount})`
   };
 }
+
+export function computeNormalizedNodeLoad({
+  activeCount = 0,
+  avgLatencyMs = 0,
+  queueDepth = 0,
+  vramGb = 0,
+  ramGb = 0,
+  swarmTier = 'light'
+} = {}) {
+  const v = Number(vramGb) || 0;
+  const r = Number(ramGb) || 0;
+  const capacity = swarmTier === 'heavy'
+    ? Math.max(2, v / 8)
+    : Math.max(1, v >= 4 ? v / 4 : (r >= 16 ? 1.5 : 1));
+  const latNorm = Number(avgLatencyMs) > 0 ? Math.min(3, Number(avgLatencyMs) / 4000) : 0;
+  const rawLoad = (Math.max(0, Number(activeCount) || 0) * 1.0)
+    + (latNorm * 0.5)
+    + (Math.max(0, Number(queueDepth) || 0) * 0.8);
+  return {
+    capacity: Number(capacity.toFixed(2)),
+    load: Number((rawLoad / capacity).toFixed(3)),
+    rawLoad: Number(rawLoad.toFixed(3))
+  };
+}
+
+export function shouldRebalanceSwarmLoad(nodes = [], {
+  imbalanceThreshold = 0.25,
+  lastRebalanceAt = 0,
+  cooldownMs = 15000,
+  nowMs = Date.now(),
+  maxMoves = 2
+} = {}) {
+  const list = (Array.isArray(nodes) ? nodes : []).filter((n) => n && n.nodeId && n.online !== false);
+  if (list.length < 2) {
+    return { shouldRebalance: false, imbalance: 0, maxMoves: 0, reason: 'Cần ít nhất 2 node online để cân tải.' };
+  }
+  if (lastRebalanceAt > 0 && nowMs - lastRebalanceAt < cooldownMs) {
+    return { shouldRebalance: false, imbalance: 0, maxMoves: 0, reason: 'Đang trong thời gian hysteresis cooldown chống thrashing.' };
+  }
+  const scored = list.map((n) => {
+    const cap = inferNodeCapabilities(n);
+    const info = computeNormalizedNodeLoad({
+      activeCount: n.activeCount ?? n.active_work?.count ?? 0,
+      avgLatencyMs: n.avgLatencyMs ?? n.ewmaLatencyMs ?? 0,
+      queueDepth: n.queueDepth ?? 0,
+      vramGb: cap.vramGb,
+      ramGb: cap.ramGb,
+      swarmTier: cap.swarmTier
+    });
+    return { nodeId: n.nodeId, nodeName: n.nodeName || n.nodeId, ...info };
+  }).sort((a, b) => b.load - a.load);
+
+  const highest = scored[0];
+  const lowest = scored[scored.length - 1];
+  const imbalance = Number((highest.load - lowest.load).toFixed(3));
+  if (imbalance <= imbalanceThreshold) {
+    return {
+      shouldRebalance: false,
+      imbalance,
+      maxLoad: highest.load,
+      minLoad: lowest.load,
+      maxMoves: 0,
+      reason: `Độ lệch tải (${imbalance}) <= ngưỡng (${imbalanceThreshold}).`
+    };
+  }
+  const moves = Math.max(1, Math.min(Number(maxMoves) || 2, Math.floor(imbalance / Math.max(0.25, imbalanceThreshold))));
+  return {
+    shouldRebalance: true,
+    imbalance,
+    maxLoad: highest.load,
+    minLoad: lowest.load,
+    maxMoves: moves,
+    donorNodeId: highest.nodeId,
+    receiverNodeId: lowest.nodeId,
+    reason: `Lệch tải ${imbalance} > ${imbalanceThreshold}: chuyển tối đa ${moves} tác vụ từ ${highest.nodeName} → ${lowest.nodeName}.`
+  };
+}

@@ -66,3 +66,31 @@ test('SwarmOrchestrator._callNodeAiCore transparently forwards viaHub peer throu
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('computeNormalizedNodeLoad and shouldRebalanceSwarmLoad enforce hysteresis and bounded moves', async () => {
+  const { computeNormalizedNodeLoad, shouldRebalanceSwarmLoad } = await import('../src/capability-routing.mjs');
+  const heavy = computeNormalizedNodeLoad({ activeCount: 2, avgLatencyMs: 2000, vramGb: 24, swarmTier: 'heavy' });
+  const light = computeNormalizedNodeLoad({ activeCount: 2, avgLatencyMs: 6000, vramGb: 4, swarmTier: 'light' });
+  assert.ok(light.load > heavy.load, 'light saturated node must have higher normalized load than heavy node');
+
+  const now = 100000;
+  const nodes = [
+    { nodeId: 'n-busy', nodeName: 'BusyLight', online: true, ollamaAvailable: true, vramGb: 4, ramGb: 16, activeCount: 3, avgLatencyMs: 6000 },
+    { nodeId: 'n-idle', nodeName: 'IdleHeavy', online: true, ollamaAvailable: true, vramGb: 24, ramGb: 64, activeCount: 0, avgLatencyMs: 1000 }
+  ];
+  const cooled = shouldRebalanceSwarmLoad(nodes, { lastRebalanceAt: now - 5000, cooldownMs: 15000, nowMs: now });
+  assert.equal(cooled.shouldRebalance, false);
+  assert.match(cooled.reason, /cooldown/);
+
+  const trigger = shouldRebalanceSwarmLoad(nodes, { lastRebalanceAt: now - 20000, cooldownMs: 15000, nowMs: now, maxMoves: 2 });
+  assert.equal(trigger.shouldRebalance, true);
+  assert.equal(trigger.donorNodeId, 'n-busy');
+  assert.equal(trigger.receiverNodeId, 'n-idle');
+  assert.ok(trigger.maxMoves >= 1 && trigger.maxMoves <= 2);
+
+  const balanced = shouldRebalanceSwarmLoad([
+    { nodeId: 'a', online: true, ollamaAvailable: true, vramGb: 4, activeCount: 0 },
+    { nodeId: 'b', online: true, ollamaAvailable: true, vramGb: 4, activeCount: 0 }
+  ]);
+  assert.equal(balanced.shouldRebalance, false);
+});
