@@ -94,3 +94,10 @@ test('computeNormalizedNodeLoad and shouldRebalanceSwarmLoad enforce hysteresis 
   ]);
   assert.equal(balanced.shouldRebalance, false);
 });
+
+test('server /api/ai-bus/telemetry exposes nodeLoads and rebalanceAdvice', () => {
+  const srv = fs.readFileSync(new URL('../src/server.mjs', import.meta.url), 'utf8');
+  assert.match(srv, /computeNormalizedNodeLoad/);
+  assert.match(srv, /shouldRebalanceSwarmLoad/);
+  assert.match(srv, /nodeLoads:\s*enrichedNodes,\s*rebalanceAdvice/);
+});

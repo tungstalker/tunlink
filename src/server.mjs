@@ -101,7 +101,7 @@ import { LocalNasHost } from './nas-host.mjs';
 import { EcosystemManager } from './ecosystem.mjs';
 import { ChatBridgeManager } from './chat-bridge.mjs';
 import { runComputerControlSequence, runAndroidAutonomousTask, selectBestLocalModelAcrossMesh } from './autonomous-router.mjs';
-import { pickBalancedNodeForTask, classifyTaskWeight } from './capability-routing.mjs';
+import { pickBalancedNodeForTask, classifyTaskWeight, computeNormalizedNodeLoad, shouldRebalanceSwarmLoad } from './capability-routing.mjs';
 import {
   ANDROID_TOOL_DEFINITIONS,
   isAllowedMobileProxyPath,
@@ -367,7 +367,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.54';
+let APP_VERSION = '5.25.55';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -19246,7 +19246,40 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/ai-bus/telemetry') {
         const limit = Number(url.searchParams.get('limit') || 50) || 50;
         const entries = swarm.getDispatchTelemetry(limit);
-        return sendJson(res, 200, { ok: true, count: entries.length, entries });
+        const nodes = await getLinkedNodes().catch(() => []);
+        const roster = buildAiRoster(nodes, { includeOffline: false, activeWorkByNode: swarm.activeWorkByNode });
+        const latByNode = new Map();
+        for (const e of entries) {
+          if (!e?.node_id || !Number.isFinite(Number(e.duration_ms)) || Number(e.duration_ms) <= 0) continue;
+          const prev = latByNode.get(e.node_id) || { sum: 0, count: 0 };
+          prev.sum += Number(e.duration_ms);
+          prev.count += 1;
+          latByNode.set(e.node_id, prev);
+        }
+        const enrichedNodes = roster.map((r) => {
+          const lp = latByNode.get(r.nodeId);
+          const avgLatencyMs = lp && lp.count > 0 ? Math.round(lp.sum / lp.count) : 0;
+          const activeCount = Number(r.active_work?.count) || 0;
+          const loadInfo = computeNormalizedNodeLoad({
+            activeCount,
+            avgLatencyMs,
+            vramGb: r.vramGb,
+            ramGb: r.ramGb,
+            swarmTier: r.tier
+          });
+          return {
+            nodeId: r.nodeId,
+            nodeName: r.nodeName,
+            online: r.online,
+            tier: r.tier,
+            activeCount,
+            avgLatencyMs,
+            capacity: loadInfo.capacity,
+            load: loadInfo.load
+          };
+        });
+        const rebalanceAdvice = shouldRebalanceSwarmLoad(enrichedNodes.map((n) => ({ ...n, ollamaAvailable: true })));
+        return sendJson(res, 200, { ok: true, count: entries.length, nodeLoads: enrichedNodes, rebalanceAdvice, entries });
       }
 
       if (req.method === 'GET' && pathname === '/api/ai-bus/jobs') {
