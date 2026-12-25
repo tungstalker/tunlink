@@ -27705,11 +27705,29 @@ window.refreshSwarmLoadBanner = async function () {
     const metricsPill = mData?.count > 0
       ? `<span class="pill ${(mData.alerts?.length || 0) > 0 ? 'pill-busy' : 'pill-idle'}">📊 p50=${mData.p50Ms}ms • p95=${mData.p95Ms}ms • err=${Math.round((mData.errorRate || 0) * 100)}%${(mData.alerts?.length || 0) > 0 ? ` • ⚠️${mData.alerts.length}` : ''}</span>`
       : '';
-    const drainPill = dData?.draining
+    const isDraining = Boolean(dData?.draining);
+    const drainPill = isDraining
       ? `<span class="pill pill-err">🛑 DRAIN MODE</span>`
       : '';
-    el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>⚖️ Tải Swarm:</strong>${pills || '<span class="muted">Chưa có node online</span>'}${metricsPill}${drainPill}</div><span class="muted small-text">${escapeHtml(advice)}</span>`;
+    const drainBtn = `<button type="button" class="btn btn-xs ${isDraining ? 'btn-primary' : 'btn-ghost'}" onclick="window.toggleSwarmDrainMode?.(${!isDraining})">${isDraining ? '▶️ Mở lại Swarm' : '⏸️ Drain bảo trì'}</button>`;
+    el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>⚖️ Tải Swarm:</strong>${pills || '<span class="muted">Chưa có node online</span>'}${metricsPill}${drainPill}</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span class="muted small-text">${escapeHtml(advice)}</span>${drainBtn}</div>`;
   } catch {}
+};
+
+window.toggleSwarmDrainMode = async function (nextDraining) {
+  try {
+    const res = await fetch('/api/ai-bus/drain', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ draining: Boolean(nextDraining), reason: nextDraining ? 'manual-maintenance' : '' })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+    if (typeof showToast === 'function') showToast(nextDraining ? '⏸️ Đã bật Drain Mode (job đang chạy đã checkpoint an toàn).' : '▶️ Đã mở lại Swarm nhận tác vụ.');
+    await window.refreshSwarmLoadBanner?.();
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(`⚠️ Không đổi được Drain Mode: ${err.message}`);
+  }
 };
 
 // Pulse 16: auto-refresh Swarm Load & Auto-Bug-Loop panels when their tab is visible (leader-safe)

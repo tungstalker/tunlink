@@ -35,3 +35,10 @@ test('public/app.js Swarm banner displays live /api/metrics p50/p95 alerts and d
   assert.match(appJs, /\/api\/ai-bus\/drain/);
   assert.match(appJs, /DRAIN MODE/);
 });
+
+test('public/app.js exposes 1-click toggleSwarmDrainMode handler', async () => {
+  const fs = await import('node:fs');
+  const appJs = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(appJs, /window\.toggleSwarmDrainMode\s*=\s*async function/);
+  assert.match(appJs, /Drain bảo trì/);
+});
