@@ -7090,26 +7090,7 @@ html[data-theme="light"] .msw-ver-pill.is-latest {
   background: rgba(59, 130, 246, 0.18);
   border-color: rgba(96, 165, 250, 0.5);
 }
-.tl-ws-host {
-  width: 100%;
-  min-height: 78vh;
-}
-.tl-ws-host.tl-ws-split-mode {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-.tl-ws-pane {
-  width: 100%;
-  min-height: 78vh;
-}
-.tl-ws-iframe {
-  width: 100%;
-  height: 82vh;
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
-  border-radius: 12px;
-  background: var(--bg, #0b1020);
-}
+.tl-ws-host.hidden { display: none !important; }
 .tl-ws-pane-hidden { display: none !important; }
 html.tl-embed-mode #tunlink-failsafe-topbar,
 html.tl-embed-mode #left-sidebar,
@@ -7126,9 +7107,6 @@ html.tl-embed-mode .tl-ws-launcher {
 }
 html.tl-embed-mode .main-grid {
   grid-template-columns: 1fr !important;
-}
-@media (max-width: 900px) {
-  .tl-ws-host.tl-ws-split-mode { grid-template-columns: 1fr; }
 }
 #workspace-tabs a.tab-btn .tl-ws-pop-tab {
   margin-left: auto;

@@ -19,8 +19,8 @@ test('index.html, chat.html, and style.css wire workspace tabs bar and embed CSS
   assert.match(chat, /tl-embed-mode/);
   const css = fs.readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
   assert.match(css, /\.tl-ws-tabbar/);
-  assert.match(css, /\.tl-ws-split-mode/);
   assert.match(css, /html\.tl-embed-mode/);
+  assert.doesNotMatch(css, /\.tl-ws-iframe\s*\{[^}]*height:\s*82vh/);
 });
 
 test('command-palette.js exposes Ctrl+K palette and index.html loads it', () => {
