@@ -27687,15 +27687,27 @@ window.refreshSwarmLoadBanner = async function () {
   const el = document.getElementById('ai-swarm-load-banner');
   if (!el) return;
   try {
-    const res = await fetch('/api/ai-bus/telemetry?limit=30', { cache: 'no-store' });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.ok === false) return;
+    const [tRes, mRes, dRes] = await Promise.all([
+      fetch('/api/ai-bus/telemetry?limit=30', { cache: 'no-store' }),
+      fetch('/api/metrics', { cache: 'no-store' }),
+      fetch('/api/ai-bus/drain', { cache: 'no-store' })
+    ]);
+    const data = await tRes.json().catch(() => ({}));
+    const mData = await mRes.json().catch(() => ({}));
+    const dData = await dRes.json().catch(() => ({}));
+    if (!tRes.ok || data.ok === false) return;
     const loads = Array.isArray(data.nodeLoads) ? data.nodeLoads : [];
     const advice = data.rebalanceAdvice?.reason || 'Cân bằng tải ổn định.';
     const pills = loads.map((n) => {
       const lat = n.avgLatencyMs ? ` • ${n.avgLatencyMs}ms` : '';
       return `<span class="pill ${n.load > 1 ? 'pill-err' : (n.activeCount > 0 ? 'pill-busy' : 'pill-ok')}">${escapeHtml(n.nodeName)}: active=${n.activeCount}, load=${n.load}/${n.capacity}${lat}</span>`;
     }).join(' ');
-    el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>⚖️ Tải Swarm:</strong>${pills || '<span class="muted">Chưa có node online</span>'}</div><span class="muted small-text">${escapeHtml(advice)}</span>`;
+    const metricsPill = mData?.count > 0
+      ? `<span class="pill ${(mData.alerts?.length || 0) > 0 ? 'pill-busy' : 'pill-idle'}">📊 p50=${mData.p50Ms}ms • p95=${mData.p95Ms}ms • err=${Math.round((mData.errorRate || 0) * 100)}%${(mData.alerts?.length || 0) > 0 ? ` • ⚠️${mData.alerts.length}` : ''}</span>`
+      : '';
+    const drainPill = dData?.draining
+      ? `<span class="pill pill-err">🛑 DRAIN MODE</span>`
+      : '';
+    el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>⚖️ Tải Swarm:</strong>${pills || '<span class="muted">Chưa có node online</span>'}${metricsPill}${drainPill}</div><span class="muted small-text">${escapeHtml(advice)}</span>`;
   } catch {}
 };

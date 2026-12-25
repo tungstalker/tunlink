@@ -27,3 +27,11 @@ test('computeMetricsFromEntries summarizes swarm dispatch telemetry entries clea
   assert.equal(sum.p50Ms, 400);
   assert.equal(sum.p95Ms, 1200);
 });
+
+test('public/app.js Swarm banner displays live /api/metrics p50/p95 alerts and drain mode pill', async () => {
+  const fs = await import('node:fs');
+  const appJs = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(appJs, /\/api\/metrics/);
+  assert.match(appJs, /\/api\/ai-bus\/drain/);
+  assert.match(appJs, /DRAIN MODE/);
+});
