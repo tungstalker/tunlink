@@ -365,7 +365,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.44';
+let APP_VERSION = '5.25.45';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -8482,6 +8482,18 @@ async function handleRequestInner(req, res) {
           return sendJson(res, 200, { ok: true, stoppedJobIds });
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err?.message || 'Không thể dừng tác vụ AI.' });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/resume') {
+        try {
+          const body = await readJsonBody(req).catch(() => ({}));
+          const jobId = String(body?.jobId || '').trim();
+          const conversationId = String(body?.conversationId || '').trim();
+          const out = await swarm.resumeInterruptedJob(jobId, conversationId);
+          return sendJson(res, 200, { ok: true, ...out });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Không thể tiếp tục tác vụ AI.' });
         }
       }
 

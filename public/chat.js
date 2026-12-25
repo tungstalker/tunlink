@@ -2519,6 +2519,11 @@ function renderMessages(messages, jobs) {
         );
       }
       if (!activeRun && ['error', 'warning', 'cancelled'].includes(msgStatus)) {
+        if (job?.id) {
+          actions.push(
+            `<button type="button" class="msg-resume-btn" onclick="resumeChatJob('${esc(job.id)}', '${esc(activeConversationId || '')}')" title="Tiếp tục hoàn thành từ checkpoint cũ">▶️ Tiếp tục</button>`
+          );
+        }
         actions.push(
           `<button type="button" class="msg-retry-btn" onclick="retryAssistantMsg('${esc(m.id)}')" title="Gửi lại yêu cầu này">🔄 Thử lại</button>`
         );
@@ -4236,6 +4241,24 @@ function syncComposerRunState() {
   }
   wasConvBusy = isBusy;
 }
+
+window.resumeChatJob = async function (jobId, conversationId = '') {
+  try {
+    const res = await fetch('/api/chat/resume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId, conversationId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    if (typeof showToast === 'function') showToast('▶️ Đang tiếp tục hoàn thành công việc từ checkpoint...');
+    if (typeof fetchChatState === 'function') fetchChatState();
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(`⚠️ Không thể tiếp tục: ${err.message}`);
+  }
+};
 
 document.getElementById('btn-stop-ai')?.addEventListener('click', () => stopActiveChatJob());
 

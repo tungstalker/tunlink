@@ -660,6 +660,45 @@ export function extractPreferredQuantFromText(text = '') {
   return '';
 }
 
+export const MAX_AUTO_CONTINUATIONS = 3;
+
+export function detectTruncatedReply(text = '', meta = {}) {
+  const raw = String(text || '');
+  const trimmed = raw.trimEnd();
+  if (!trimmed) return false;
+  const doneReason = String(meta?.doneReason || meta?.done_reason || meta?.finishReason || meta?.finish_reason || meta?.stopReason || meta?.stop_reason || '').toLowerCase();
+  if (doneReason === 'length' || doneReason === 'max_tokens' || doneReason === 'truncated') {
+    return true;
+  }
+  const fenceMatches = trimmed.match(/```/g) || [];
+  if (fenceMatches.length % 2 === 1) {
+    return true;
+  }
+  if (/(?:^|\n)\s*(?:[-*•]|\d+[.)])\s*$/.test(trimmed)) {
+    return true;
+  }
+  if (trimmed.length >= 120 && /(?:[:,;]|\.\.\.|…|->|=>|\\)$/.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+export function stitchContinuationText(base = '', extra = '') {
+  const left = String(base || '');
+  const right = String(extra || '');
+  if (!right.trim()) return left;
+  if (!left) return right;
+  const cleanRight = right.replace(/^\s*(?:\.\.\.|…)\s*/, '');
+  const maxOverlap = Math.min(120, left.length, cleanRight.length);
+  for (let len = maxOverlap; len >= 16; len -= 1) {
+    if (left.endsWith(cleanRight.slice(0, len))) {
+      return left + cleanRight.slice(len);
+    }
+  }
+  const needsGap = !/\s$/.test(left) && !/^[\s,.;:!?)\]}]/.test(cleanRight);
+  return `${left}${needsGap ? '\n' : ''}${cleanRight}`;
+}
+
 export function parseDirectOllamaPullIntent(text = '') {
   const s = String(text || '').trim();
   if (!s) return null;
@@ -1658,19 +1697,30 @@ export class SwarmOrchestrator {
     if (changed) this.saveJobs();
   }
 
-  reapStaleJobs(maxAgeMs = 20 * 60 * 1000) {
+  touchJobActivity(job) {
+    if (!job) return;
+    job.lastActivityAt = new Date().toISOString();
+  }
+
+  reapStaleJobs(maxAgeMs = 20 * 60 * 1000, { inactivityMs = 5 * 60 * 1000 } = {}) {
     const activeStatuses = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
+    const hardMaxAgeMs = Math.max(maxAgeMs * 3, 60 * 60 * 1000);
     let reaped = 0;
     for (const job of this.jobs) {
       if (!job || !activeStatuses.has(job.status)) continue;
       const inMem = this.activeJobIds.has(job.id);
       const startedMs = new Date(job.startedAt || 0).getTime();
-      const timedOut = Number.isFinite(startedMs) && startedMs > 0 && nowMs - startedMs > maxAgeMs;
-      if (!inMem || timedOut) {
+      const lastActMs = new Date(job.lastActivityAt || job.startedAt || 0).getTime();
+      const idleTooLong = Number.isFinite(lastActMs) && lastActMs > 0 && nowMs - lastActMs > inactivityMs;
+      const hardTimedOut = Number.isFinite(startedMs) && startedMs > 0 && nowMs - startedMs > hardMaxAgeMs;
+      if (!inMem || idleTooLong || hardTimedOut) {
         job.status = 'error';
-        job.error = timedOut ? 'Quá thời gian xử lý (auto-reaped)' : 'Phiên job không còn chạy trong bộ nhớ';
+        job.error = hardTimedOut
+          ? 'Quá thời gian xử lý tối đa (auto-reaped)'
+          : (idleTooLong ? 'Bị treo không có tín hiệu hoạt động mới (auto-reaped)' : 'Phiên job không còn chạy trong bộ nhớ');
+        job.resumable = true;
         job.finishedAt = nowIso;
         this.cancelledJobs.add(job.id);
         this.activeJobIds.delete(job.id);
@@ -1681,6 +1731,50 @@ export class SwarmOrchestrator {
     }
     if (reaped > 0) this.saveJobs();
     return reaped;
+  }
+
+  async resumeInterruptedJob(jobId = '', conversationId = '') {
+    let prev = null;
+    if (jobId) {
+      prev = this.jobs.find((j) => j && j.id === jobId) || null;
+    } else if (conversationId) {
+      prev = this.jobs.find((j) => j && (j.conversationId || 'default') === conversationId && ['error', 'cancelled', 'warning'].includes(j.status)) || null;
+    }
+    if (!prev) {
+      throw new Error('Không tìm thấy tác vụ bị gián đoạn để tiếp tục.');
+    }
+    const doneSubs = (prev.subtasks || []).filter((s) => s && s.status === 'done');
+    const pendingSubs = (prev.subtasks || []).filter((s) => s && s.status !== 'done');
+    const checkpointLines = [];
+    if (doneSubs.length > 0) {
+      checkpointLines.push('## Checkpoint các bước đã hoàn thành (KHÔNG làm lại):');
+      for (const ds of doneSubs.slice(0, 12)) {
+        checkpointLines.push(`- ✅ ${ds.title}: ${String(ds.output || 'Đã xong').replace(/\s+/g, ' ').slice(0, 260)}`);
+      }
+    }
+    if (pendingSubs.length > 0) {
+      checkpointLines.push('## Các bước còn dang dở cần tiếp tục hoàn thành:');
+      for (const ps of pendingSubs.slice(0, 12)) {
+        checkpointLines.push(`- ⏳ ${ps.title}${ps.error ? ` (lỗi cũ: ${String(ps.error).slice(0, 140)})` : ''}`);
+      }
+    }
+    const resumeInstruction = [
+      `Tiếp tục hoàn thành công việc từ checkpoint cũ (không bỏ dở):`,
+      String(prev.instruction || '').trim().slice(0, 2400),
+      checkpointLines.length > 0 ? `\n${checkpointLines.join('\n')}` : '',
+      prev.finalSummary ? `\n## Kết quả dang dở trước đó:\n${String(prev.finalSummary).slice(-1200)}` : ''
+    ].filter(Boolean).join('\n');
+    if (typeof this.submitChatMessage === 'function') {
+      return await this.submitChatMessage({
+        text: resumeInstruction,
+        conversationId: prev.conversationId || conversationId || undefined,
+        projectId: prev.projectId || undefined,
+        hostNodeId: prev.hostNodeId || undefined,
+        leadAi: prev.leadAi || undefined,
+        resumedFromJobId: prev.id
+      });
+    }
+    return { ok: true, resumedFromJobId: prev.id, resumeInstruction, completedCount: doneSubs.length, pendingCount: pendingSubs.length };
   }
 
   _setWorkflowStage(job, stageId, status, detail = '') {
@@ -1706,6 +1800,7 @@ export class SwarmOrchestrator {
     };
     if (idx >= 0) job.progressSteps[idx] = { ...job.progressSteps[idx], ...entry };
     else job.progressSteps.push(entry);
+    this.touchJobActivity(job);
     return job.progressSteps;
   }
 
@@ -3300,10 +3395,44 @@ export class SwarmOrchestrator {
         ? { ...args, deferLocalFallback: true }
         : args;
       const res = await this._callNodeAiCore(invokeArgs);
+      let finalRes = res;
+      if (
+        args.autoContinue !== false
+        && !args.noContinue
+        && !args.signal?.aborted
+        && res
+        && typeof res.reply === 'string'
+        && detectTruncatedReply(res.reply, res)
+      ) {
+        let combined = res.reply;
+        let lastMeta = res;
+        let contCount = 0;
+        const maxCont = Math.max(0, Math.min(MAX_AUTO_CONTINUATIONS, Number(args.maxContinuations ?? MAX_AUTO_CONTINUATIONS)));
+        while (contCount < maxCont && !args.signal?.aborted && detectTruncatedReply(combined, lastMeta)) {
+          contCount += 1;
+          const tail = combined.slice(-600);
+          const baseMsgs = Array.isArray(invokeArgs.messages) && invokeArgs.messages.length > 0
+            ? invokeArgs.messages
+            : (invokeArgs.prompt ? [{ role: 'user', content: String(invokeArgs.prompt) }] : []);
+          const contRes = await this._callNodeAiCore({
+            ...invokeArgs,
+            messages: [
+              ...baseMsgs,
+              { role: 'assistant', content: tail },
+              { role: 'user', content: 'Hãy tiếp tục chính xác từ chỗ bạn vừa bị ngắt, không lặp lại phần trước, hoàn tất đầy đủ câu trả lời.' }
+            ],
+            prompt: ''
+          }).catch(() => null);
+          if (!contRes || !contRes.reply || !String(contRes.reply).trim()) break;
+          combined = stitchContinuationText(combined, contRes.reply);
+          lastMeta = contRes;
+        }
+        finalRes = { ...res, reply: combined, autoContinuations: contCount };
+      }
       this.breakers.success(cbKey);
       this.telemetry.record({ key: cbKey, ok: true, latencyMs: Date.now() - startedAt });
-      this.warmPool.touch(targetId, { nodeName: res?.nodeName || '', latencyMs: Date.now() - startedAt });
-      return res;
+      this.warmPool.touch(targetId, { nodeName: finalRes?.nodeName || '', latencyMs: Date.now() - startedAt });
+      return finalRes;
     } catch (err) {
       const aborted = err?.code === 'JOB_CANCELLED' || err?.name === 'AbortError' || args.signal?.aborted;
       const message = msgOf(err);
