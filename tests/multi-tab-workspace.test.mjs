@@ -22,3 +22,11 @@ test('index.html, chat.html, and style.css wire workspace tabs bar and embed CSS
   assert.match(css, /\.tl-ws-split-mode/);
   assert.match(css, /html\.tl-embed-mode/);
 });
+
+test('command-palette.js exposes Ctrl+K palette and index.html loads it', () => {
+  const cp = fs.readFileSync(new URL('../public/command-palette.js', import.meta.url), 'utf8');
+  assert.match(cp, /window\.TunLinkCommandPalette/);
+  assert.match(cp, /tl-cmd-palette/);
+  const idx = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  assert.match(idx, /<script src="\/command-palette\.js"><\/script>/);
+});

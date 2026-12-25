@@ -7144,3 +7144,65 @@ html.tl-embed-mode .main-grid {
   color: #fff;
   background: rgba(59, 130, 246, 0.35);
 }
+
+/* ===== Wave 7: Ctrl+K Quick Command Palette ===== */
+.tl-cmd-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(2, 6, 23, 0.68);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 10vh;
+}
+.tl-cmd-dialog {
+  width: min(560px, 92vw);
+  background: var(--bg-card, #0f172a);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+.tl-cmd-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+.tl-cmd-input-wrap input {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  outline: none;
+  color: var(--text, #f8fafc);
+  font-size: 14.5px;
+}
+.tl-cmd-list {
+  max-height: 55vh;
+  overflow-y: auto;
+  padding: 6px;
+}
+.tl-cmd-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text, #e2e8f0);
+  cursor: pointer;
+  text-align: left;
+  font-size: 13.5px;
+}
+.tl-cmd-item.active,
+.tl-cmd-item:hover {
+  background: rgba(59, 130, 246, 0.22);
+}
+.tl-cmd-lbl { flex: 1; }
+.tl-cmd-hint { font-size: 11px; color: var(--text-muted, #94a3b8); }
+.tl-cmd-empty { padding: 16px; text-align: center; color: var(--text-muted, #94a3b8); font-size: 13px; }

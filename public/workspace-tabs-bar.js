@@ -132,6 +132,7 @@
     barEl.innerHTML = `
       <div class="tl-ws-tab-strip">${tabsHtml}</div>
       <div class="tl-ws-actions">
+        <button type="button" class="tl-ws-btn" id="tl-ws-btn-cmd" title="Tìm nhanh mọi chức năng (Ctrl+K)">⌘K Tìm</button>
         <button type="button" class="tl-ws-btn" id="tl-ws-btn-new" title="Mở tab mới (Ctrl+Alt+T)">＋ Tab mới</button>
         <button type="button" class="tl-ws-btn ${splitActive ? 'active' : ''}" id="tl-ws-btn-split" title="Chia đôi màn hình 2 tab cạnh nhau" ${state.tabs.length === 0 ? 'disabled' : ''}>◫ Chia đôi</button>
       </div>
@@ -194,6 +195,7 @@
         if (t) window.open(stripEmbedUrl(t.url), '_blank', 'noopener');
       });
     });
+    barEl.querySelector('#tl-ws-btn-cmd')?.addEventListener('click', () => window.TunLinkCommandPalette?.open?.());
     barEl.querySelector('#tl-ws-btn-new')?.addEventListener('click', toggleLauncher);
     barEl.querySelector('#tl-ws-btn-split')?.addEventListener('click', toggleSplit);
     saveState();
