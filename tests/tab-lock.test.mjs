@@ -60,3 +60,17 @@ test('tab-lock gracefully falls back to self-leader when localStorage or Broadca
   assert.equal(t.lock.isLeader(), true);
   assert.equal(t.lock.tryAcquire(), true);
 });
+
+test('tab-lock reconciles multi-tab state with deterministic Lamport LWW tie-breaking', () => {
+  const t = loadTabLock();
+  assert.equal(t.lock.applySharedState('theme', { value: 'dark', clock: 5, tabId: 'tab-a' }), true);
+  assert.equal(t.lock.getSharedState('theme'), 'dark');
+  // Older clock rejected
+  assert.equal(t.lock.applySharedState('theme', { value: 'light', clock: 4, tabId: 'tab-z' }), false);
+  assert.equal(t.lock.getSharedState('theme'), 'dark');
+  // Equal clock tie-broken deterministically by tabId ('tab-z' > 'tab-a')
+  assert.equal(t.lock.applySharedState('theme', { value: 'light', clock: 5, tabId: 'tab-z' }), true);
+  assert.equal(t.lock.getSharedState('theme'), 'light');
+  assert.equal(t.lock.applySharedState('theme', { value: 'dim', clock: 5, tabId: 'tab-b' }), false);
+  assert.equal(t.lock.getSharedState('theme'), 'light');
+});

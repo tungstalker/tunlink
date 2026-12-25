@@ -27672,3 +27672,12 @@ window.runEvolutionCycleNow = async function () {
     if (box) box.textContent = `⚠️ Lỗi chu kỳ: ${err.message}`;
   }
 };
+
+// Pulse 2: follower tabs immediately accept leader mesh snapshots
+try {
+  window.TunLinkTabLock?.onMeshSnapshot?.((snap) => {
+    if (!snap || typeof snap !== 'object' || meshFetchInFlight) return;
+    meshData = snap;
+    try { renderAll(); } catch {}
+  });
+} catch {}

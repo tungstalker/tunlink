@@ -132,6 +132,7 @@
     barEl.innerHTML = `
       <div class="tl-ws-tab-strip">${tabsHtml}</div>
       <div class="tl-ws-actions">
+        <span id="tl-ws-presence" class="tl-ws-presence" title="Trạng thái điều phối giữa các tab trình duyệt"></span>
         <button type="button" class="tl-ws-btn" id="tl-ws-btn-cmd" title="Tìm nhanh mọi chức năng (Ctrl+K)">⌘K Tìm</button>
         <button type="button" class="tl-ws-btn" id="tl-ws-btn-new" title="Mở tab mới (Ctrl+Alt+T)">＋ Tab mới</button>
         <button type="button" class="tl-ws-btn ${splitActive ? 'active' : ''}" id="tl-ws-btn-split" title="Chia đôi màn hình 2 tab cạnh nhau" ${state.tabs.length === 0 ? 'disabled' : ''}>◫ Chia đôi</button>
@@ -198,6 +199,13 @@
     barEl.querySelector('#tl-ws-btn-cmd')?.addEventListener('click', () => window.TunLinkCommandPalette?.open?.());
     barEl.querySelector('#tl-ws-btn-new')?.addEventListener('click', toggleLauncher);
     barEl.querySelector('#tl-ws-btn-split')?.addEventListener('click', toggleSplit);
+    const presEl = barEl.querySelector('#tl-ws-presence');
+    if (presEl && window.TunLinkTabLock) {
+      const cnt = window.TunLinkTabLock.getOpenTabCount?.() || 1;
+      const leader = window.TunLinkTabLock.isLeader?.();
+      presEl.textContent = cnt > 1 ? `${leader ? '👑' : '🔗'} ${cnt} tab` : '';
+      presEl.style.display = cnt > 1 ? 'inline-flex' : 'none';
+    }
     saveState();
   }
 
@@ -359,6 +367,12 @@
     });
 
     renderTabs();
+    window.TunLinkTabLock?.onPresenceChange?.((info) => {
+      const presEl = barEl?.querySelector('#tl-ws-presence');
+      if (!presEl || !info) return;
+      presEl.textContent = info.tabCount > 1 ? `${info.isLeader ? '👑' : '🔗'} ${info.tabCount} tab` : '';
+      presEl.style.display = info.tabCount > 1 ? 'inline-flex' : 'none';
+    });
   }
 
   window.TunLinkWorkspaceTabs = {

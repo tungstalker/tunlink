@@ -11,6 +11,11 @@
   let storageOk = true;
   let channel = null;
   let timer = null;
+  let lamportClock = 0;
+  const sharedState = new Map();
+  const stateListeners = new Set();
+  const presenceListeners = new Set();
+  const peerLastSeen = new Map();
   const listeners = new Set();
 
   function now() { return Date.now(); }
@@ -93,6 +98,64 @@
     broadcast({ type: 'mesh-snapshot', data });
   }
 
+  function getOpenTabCount() {
+    const cutoff = now() - (LEASE_TTL_MS + 1500);
+    for (const [id, ts] of peerLastSeen.entries()) {
+      if (ts < cutoff) peerLastSeen.delete(id);
+    }
+    return 1 + peerLastSeen.size;
+  }
+
+  function notifyPresence() {
+    const info = { isLeader: isLeaderFlag, tabCount: getOpenTabCount(), tabId };
+    for (const fn of presenceListeners) {
+      try { fn(info); } catch {}
+    }
+  }
+
+  function shouldAcceptLww(existing, incoming) {
+    if (!incoming || !Number.isFinite(Number(incoming.clock))) return false;
+    if (!existing) return true;
+    const inClk = Number(incoming.clock);
+    const exClk = Number(existing.clock) || 0;
+    if (inClk !== exClk) return inClk > exClk;
+    return String(incoming.tabId || '') > String(existing.tabId || '');
+  }
+
+  function applySharedState(key, entry, { emit = true } = {}) {
+    if (!key || !shouldAcceptLww(sharedState.get(key), entry)) return false;
+    lamportClock = Math.max(lamportClock, Number(entry.clock) || 0);
+    sharedState.set(key, { value: entry.value, clock: Number(entry.clock), tabId: String(entry.tabId || '') });
+    if (emit) {
+      for (const fn of stateListeners) {
+        try { fn(key, entry.value, sharedState.get(key)); } catch {}
+      }
+    }
+    return true;
+  }
+
+  function setSharedState(key, value) {
+    lamportClock += 1;
+    const entry = { value, clock: lamportClock, tabId };
+    applySharedState(key, entry, { emit: true });
+    broadcast({ type: 'state-lww', key, entry });
+    return entry;
+  }
+
+  function getSharedState(key) {
+    return sharedState.has(key) ? sharedState.get(key).value : undefined;
+  }
+
+  function onSharedState(fn) {
+    if (typeof fn === 'function') stateListeners.add(fn);
+    return () => stateListeners.delete(fn);
+  }
+
+  function onPresenceChange(fn) {
+    if (typeof fn === 'function') presenceListeners.add(fn);
+    return () => presenceListeners.delete(fn);
+  }
+
   function onMeshSnapshot(fn) {
     if (typeof fn === 'function') listeners.add(fn);
     return () => listeners.delete(fn);
@@ -104,13 +167,19 @@
       channel.onmessage = (ev) => {
         const msg = ev?.data;
         if (!msg || msg.from === tabId) return;
+        peerLastSeen.set(msg.from, now());
         if (msg.type === 'leader-release' && !document.hidden) {
           tryAcquire();
         } else if (msg.type === 'mesh-snapshot' && msg.data && !isLeaderFlag) {
           for (const fn of listeners) {
             try { fn(msg.data); } catch {}
           }
+        } else if (msg.type === 'state-lww' && msg.key && msg.entry) {
+          applySharedState(msg.key, msg.entry, { emit: true });
+        } else if (msg.type === 'tab-bye') {
+          peerLastSeen.delete(msg.from);
         }
+        notifyPresence();
       };
     }
   } catch {
@@ -121,29 +190,50 @@
     window.addEventListener('storage', (ev) => {
       if (ev.key !== STORAGE_KEY) return;
       tryAcquire();
+      notifyPresence();
     });
-    window.addEventListener('pagehide', release);
-    window.addEventListener('beforeunload', release);
+    window.addEventListener('pagehide', () => {
+      broadcast({ type: 'tab-bye' });
+      release();
+    });
+    window.addEventListener('beforeunload', () => {
+      broadcast({ type: 'tab-bye' });
+      release();
+    });
     document.addEventListener?.('visibilitychange', () => {
       if (document.hidden) release();
       else tryAcquire();
+      notifyPresence();
     });
     tryAcquire();
+    broadcast({ type: 'presence-ping' });
     timer = setInterval(() => {
-      if (!document.hidden) tryAcquire();
+      if (!document.hidden) {
+        tryAcquire();
+        broadcast({ type: 'presence-ping' });
+        notifyPresence();
+      }
     }, HEARTBEAT_MS);
   }
 
   window.TunLinkTabLock = {
     tabId,
     isLeader: () => isLeaderFlag,
+    getOpenTabCount,
     tryAcquire,
     release,
+    setSharedState,
+    getSharedState,
+    applySharedState,
+    shouldAcceptLww,
+    onSharedState,
+    onPresenceChange,
     publishMeshSnapshot,
     onMeshSnapshot,
     destroy: () => {
       if (timer) clearInterval(timer);
       timer = null;
+      broadcast({ type: 'tab-bye' });
       release();
       try { channel?.close?.(); } catch {}
     }
