@@ -140,3 +140,24 @@ test('chat.html and chat.js wire resumable interrupted jobs banner', () => {
   assert.match(js, /window\.refreshResumableBanner/);
   assert.match(js, /\/api\/chat\/resumable/);
 });
+
+test('Swarm drain mode checkpoints active jobs cleanly for seamless restart-resume', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-drain-'));
+  try {
+    const sw = new SwarmOrchestrator({
+      jobsFile: path.join(tmp, 'jobs.json'),
+      getConfig: () => ({ nodeId: 'n1', nodeName: 'N1' })
+    });
+    sw.jobs = [{ id: 'job-dr-1', status: 'running', conversationId: 'c1', instruction: 'Deploy update', subtasks: [] }];
+    const st = sw.setDrainMode(true, { reason: 'rolling-update' });
+    assert.equal(st.draining, true);
+    assert.equal(st.activeJobs, 1);
+    assert.equal(sw.jobs[0].resumable, true);
+    assert.equal(sw.jobs[0].interruptedByRestart, true);
+    assert.ok(sw.jobs[0].lastCheckpointAt);
+    const cleared = sw.setDrainMode(false);
+    assert.equal(cleared.draining, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

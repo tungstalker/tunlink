@@ -1676,6 +1676,41 @@ export class SwarmOrchestrator {
     try { Promise.resolve(this.pouw.onJobFailed(job, reason)).catch(() => {}); } catch {}
   }
 
+  setDrainMode(enabled, { reason = '' } = {}) {
+    this._draining = Boolean(enabled);
+    this._drainReason = String(reason || '').slice(0, 200);
+    this._drainSince = this._draining ? new Date().toISOString() : null;
+    if (this._draining) this.checkpointActiveJobsForShutdown();
+    return this.getDrainStatus();
+  }
+
+  getDrainStatus() {
+    const activeStatuses = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
+    const activeJobs = (this.jobs || []).filter((j) => j && activeStatuses.has(j.status)).length;
+    return {
+      draining: Boolean(this._draining),
+      reason: this._drainReason || '',
+      since: this._drainSince || null,
+      activeJobs,
+      resumableJobs: this.getResumableJobs('').length
+    };
+  }
+
+  checkpointActiveJobsForShutdown() {
+    const activeStatuses = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
+    const nowIso = new Date().toISOString();
+    let checkpointed = 0;
+    for (const job of this.jobs || []) {
+      if (!job || !activeStatuses.has(job.status)) continue;
+      job.lastCheckpointAt = nowIso;
+      job.interruptedByRestart = true;
+      job.resumable = true;
+      checkpointed += 1;
+    }
+    if (checkpointed > 0) this.saveJobs();
+    return checkpointed;
+  }
+
   _reconcileInterruptedJobs() {
     const activeStatuses = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
     const nowIso = new Date().toISOString();

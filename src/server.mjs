@@ -367,7 +367,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.61';
+let APP_VERSION = '5.25.62';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -9921,6 +9921,7 @@ async function handleRequestInner(req, res) {
       '/api/ai-bus/jobs',
       '/api/ai-bus/messages',
       '/api/ai-bus/telemetry',
+      '/api/ai-bus/drain',
       '/api/ai-bus/leases',
       '/api/ai-bus/lease/acquire',
       '/api/ai-bus/lease/heartbeat',
@@ -19288,6 +19289,15 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, { ok: true, count: entries.length, nodeLoads: enrichedNodes, rebalanceAdvice, entries });
       }
 
+      if (req.method === 'GET' && pathname === '/api/ai-bus/drain') {
+        return sendJson(res, 200, { ok: true, ...swarm.getDrainStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-bus/drain') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const st = swarm.setDrainMode(Boolean(body?.draining), { reason: body?.reason || '' });
+        return sendJson(res, 200, { ok: true, ...st });
+      }
+
       if (req.method === 'GET' && pathname === '/api/ai-bus/jobs') {
         const jobId = url.searchParams.get('jobId');
         if (jobId) {
@@ -23319,6 +23329,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
         new Promise((r) => setTimeout(r, 750))
       ]);
     } catch {}
+    try { swarm.checkpointActiveJobsForShutdown?.(); } catch {}
     try { agentTunnel.stop(); } catch {}
     try { wsEventHub.closeAll(); } catch {}
     try { discovery.stop(); } catch {}
