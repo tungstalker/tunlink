@@ -1,11 +1,12 @@
 {
   "name": "tunlink",
-  "version": "5.25.42",
+  "version": "5.25.43",
   "description": "TunLink v5 — Zero-Dependency Multi-Machine AI Swarm, Tamper-Proof Blockchain Swarm Alliance, Zero-Token Private Friend Groups, Bilingual VI/EN Web/Mobile PWA, 60fps Remote & Model Lab",
   "type": "module",
   "main": "src/launcher.mjs",
   "scripts": {
     "start": "node src/launcher.mjs",
-    "start:raw": "node src/server.mjs"
+    "start:raw": "node src/server.mjs",
+    "verify:harness": "node scripts/verify-harness.mjs"
   }
 }

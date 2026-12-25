@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { DATA_DIR, ROOT_DIR, ensureDataDir } from './config.mjs';
 import { checkPathAllowed } from './secret-guard.mjs';
 import { extractJsonObject, listProjectFiles, runShell } from './executor.mjs';
+import { enforceNoLiesGate } from './verification-harness.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -683,8 +684,17 @@ export class SelfEvolveManager {
     }
     const testTargets = new Set();
     for (const rel of modifiedFiles) {
-      if (/\.(mjs|js|cjs)$/i.test(rel)) jsTargets.add(rel);
-      if (/^tests\/.+\.test\.mjs$/i.test(rel)) testTargets.add(rel);
+      const cleanRel = String(rel || '').replace(/\\/g, '/');
+      if (/\.(mjs|js|cjs)$/i.test(cleanRel)) jsTargets.add(cleanRel);
+      if (/^tests\/.+\.test\.mjs$/i.test(cleanRel)) {
+        testTargets.add(cleanRel);
+      } else {
+        const mSrc = cleanRel.match(/^src\/(.+?)\.(mjs|js|cjs)$/i);
+        if (mSrc) {
+          const autoTestRel = `tests/${mSrc[1]}.test.mjs`;
+          if (fs.existsSync(path.join(root, autoTestRel))) testTargets.add(autoTestRel);
+        }
+      }
     }
 
     for (const rel of jsTargets) {
@@ -986,7 +996,27 @@ export class SelfEvolveManager {
       issue.fixSummary = fixSummary || `Đã sửa ${modifiedFiles.length} file trong Worktree.`;
       issue.modifiedFiles = modifiedFiles;
       issue.reviewDiff = await this._getWorktreeDiff(wt.wtDir);
+      const antiLieGate = enforceNoLiesGate({
+        taskKind: 'code-fix',
+        worktreeDir: wt.wtDir,
+        modifiedFiles,
+        verifyResult: lastVerify,
+        gitDiff: issue.reviewDiff
+      });
+      if (!antiLieGate.passed) {
+        await this._cleanupWorktree(wt.wtDir, wt.branch);
+        issue.worktreeBranch = '';
+        issue.worktreeDir = '';
+        issue.status = 'failed';
+        issue.lastError = `Anti-Lie Harness chặn hoàn thành: ${antiLieGate.reasons.join(' | ')}`;
+        runRec.status = 'rolled-back';
+        runRec.steps.push(`🚫 ${issue.lastError}`);
+        runRec.finishedAt = new Date().toISOString();
+        this.save();
+        return { ok: false, rolledBack: true, rejectedAsDishonest: true, error: issue.lastError, issue, run: runRec };
+      }
       runRec.modifiedFiles = modifiedFiles;
+      runRec.harnessEvidence = antiLieGate.evidenceSummary;
 
       if (effectiveMode === 'review') {
         issue.status = 'awaiting_review';

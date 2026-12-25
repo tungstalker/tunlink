@@ -42,6 +42,7 @@ import {
 } from './executor.mjs';
 import { openUrlOnMachine, setClipboardText } from './control.mjs';
 import { getStrataLocalApiKey } from './ai-models.mjs';
+import { enforceNoLiesGate, detectDishonestNoOpClaim } from './verification-harness.mjs';
 import {
   selectSmartComputeStrategy,
   pickBestModelForTask,
@@ -7670,17 +7671,56 @@ export class SwarmOrchestrator {
               sub.verification = workerRes.verification || null;
               sub.gitDiff = workerRes.gitDiff || '';
               const verifyBlocked = Boolean(workerRes.verification && workerRes.verification.ok === false);
-              const isWarnWorker = !verifyBlocked && workerRes.ok !== false && (Boolean(workerRes.warning) || hasPlaceholderOrMissingTool(sub.output));
-              sub.status = (verifyBlocked || workerRes.ok === false) ? 'error' : (isWarnWorker ? 'warning' : 'done');
-              sub.blockedByVerify = verifyBlocked;
+              const subKindLower = `${sub.role || ''} ${sub.title || ''}`.toLowerCase();
+              const isCodeOrFixSub = sub.engine !== 'local-ai'
+                && /(code|fix|sửa|implement|refactor|patch|test|module|feature|tính năng)/.test(subKindLower)
+                && !/(review|audit|plan|phân tích|tóm tắt|summary|brainstorm|docs|hướng dẫn)/.test(subKindLower);
+              let dishonestBlocked = false;
+              let dishonestReason = '';
+              if (!verifyBlocked && workerRes.ok !== false && isCodeOrFixSub) {
+                const modPatches = Array.isArray(workerRes.patches) ? workerRes.patches.map((p) => p.path) : [];
+                const execCmds = Array.isArray(workerRes.executedCommands) ? workerRes.executedCommands : [];
+                const noOp = detectDishonestNoOpClaim({
+                  taskKind: 'code-fix',
+                  modifiedFiles: modPatches,
+                  executedCommands: execCmds,
+                  gitDiff: workerRes.gitDiff || '',
+                  output: sub.output
+                });
+                if (noOp) {
+                  dishonestBlocked = true;
+                  dishonestReason = 'Bị chặn chống gian dối: subtask code/fix báo hoàn thành nhưng không có diff/patch hay lệnh kiểm chứng nào thành công.';
+                } else if (workerRes.verification && Array.isArray(workerRes.verification.checks) && workerRes.verification.checks.length > 0) {
+                  const gate = enforceNoLiesGate({
+                    taskKind: 'code-fix',
+                    modifiedFiles: modPatches,
+                    executedCommands: execCmds,
+                    verifyResult: workerRes.verification,
+                    gitDiff: workerRes.gitDiff || ''
+                  });
+                  if (!gate.passed) {
+                    dishonestBlocked = true;
+                    dishonestReason = `Bị chặn chống gian dối (Harness): ${gate.reasons.join(' | ')}`;
+                  }
+                }
+              }
+              const isWarnWorker = !verifyBlocked && !dishonestBlocked && workerRes.ok !== false && (Boolean(workerRes.warning) || hasPlaceholderOrMissingTool(sub.output));
+              sub.status = (verifyBlocked || dishonestBlocked || workerRes.ok === false) ? 'error' : (isWarnWorker ? 'warning' : 'done');
+              sub.blockedByVerify = verifyBlocked || dishonestBlocked;
+              sub.dishonestCompletionBlocked = dishonestBlocked;
+              if (dishonestBlocked) {
+                sub.error = dishonestReason;
+                sub.output = `🚫 ${dishonestReason}\n\n${sub.output}`;
+              }
 
-              if (verifyBlocked) {
+              if (verifyBlocked || dishonestBlocked) {
                 job.blockedVerifySubtasks = job.blockedVerifySubtasks || [];
                 job.blockedVerifySubtasks.push({
                   id: sub.id,
                   title: sub.title,
                   repairRounds: workerRes.verification?.repairRounds || 0,
-                  failureSummary: workerRes.verification?.failureSummary || ''
+                  failureSummary: dishonestReason || workerRes.verification?.failureSummary || '',
+                  dishonestCompletionBlocked: dishonestBlocked
                 });
               } else if (Array.isArray(workerRes.patches) && workerRes.patches.length > 0) {
                 sub.patchesCount = workerRes.patches.length;

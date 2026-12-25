@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { exec, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { checkPathAllowed, checkTextForSecrets } from './secret-guard.mjs';
+import { validateTestContentNotVacuous } from './verification-harness.mjs';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -705,6 +706,29 @@ export async function runHarnessVerification(
   }
 
   if (jsonErrors.length === 0) {
+    for (const rel of (changedFiles || [])) {
+      const cleanRel = normalizeRelPath(rel);
+      if (!/^tests\/.*\.test\.(?:mjs|js|cjs)$/i.test(cleanRel)) continue;
+      const fullTest = path.join(worktreeDir, cleanRel);
+      if (!fs.existsSync(fullTest)) continue;
+      try {
+        const vCheck = validateTestContentNotVacuous(fs.readFileSync(fullTest, 'utf8'));
+        if (!vCheck.ok) {
+          checks.push({
+            label: `Anti-Lie Test Guard: ${cleanRel}`,
+            kind: 'syntax',
+            command: `validateTestContentNotVacuous(${cleanRel})`,
+            exitCode: 1,
+            ok: false,
+            output: vCheck.reason,
+            durationMs: 0
+          });
+        }
+      } catch {}
+    }
+  }
+
+  if (jsonErrors.length === 0 && checks.every((c) => c.ok)) {
     for (const cmdObj of commands) {
       const res = await execVerifyCommand(worktreeDir, cmdObj, timeoutMs);
       checks.push(res);
