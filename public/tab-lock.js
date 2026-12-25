@@ -5,6 +5,7 @@
   const CHANNEL_NAME = 'tunlink_tab_sync_v1';
   const LEASE_TTL_MS = 5000;
   const HEARTBEAT_MS = 2000;
+  const MAX_SKEW_MS = 60000;
 
   const tabId = 'tab-' + Math.random().toString(36).slice(2, 10) + '-' + Date.now().toString(36);
   let isLeaderFlag = false;
@@ -12,6 +13,9 @@
   let channel = null;
   let timer = null;
   let lamportClock = 0;
+  let hlcPhysMs = 0;
+  let hlcLogical = 0;
+  let skewRejects = 0;
   const sharedState = new Map();
   const stateListeners = new Set();
   const presenceListeners = new Set();
@@ -113,30 +117,77 @@
     }
   }
 
+  function nextHlc() {
+    const pt = now();
+    if (pt > hlcPhysMs) {
+      hlcPhysMs = pt;
+      hlcLogical = 0;
+    } else {
+      hlcLogical += 1;
+    }
+    lamportClock += 1;
+    return { physMs: hlcPhysMs, logical: hlcLogical, clock: lamportClock, tabId };
+  }
+
+  function isSkewRejected(entry) {
+    if (!entry || !Number.isFinite(Number(entry.physMs))) return false;
+    return Number(entry.physMs) > now() + MAX_SKEW_MS;
+  }
+
   function shouldAcceptLww(existing, incoming) {
     if (!incoming || !Number.isFinite(Number(incoming.clock))) return false;
+    if (isSkewRejected(incoming)) {
+      skewRejects += 1;
+      return false;
+    }
     if (!existing) return true;
-    const inClk = Number(incoming.clock);
-    const exClk = Number(existing.clock) || 0;
-    if (inClk !== exClk) return inClk > exClk;
+    const hasHlcBoth = Number.isFinite(Number(incoming.physMs)) && Number.isFinite(Number(existing.physMs));
+    if (hasHlcBoth) {
+      const inPhys = Number(incoming.physMs);
+      const exPhys = Number(existing.physMs);
+      if (inPhys !== exPhys) return inPhys > exPhys;
+      const inLog = Number(incoming.logical) || 0;
+      const exLog = Number(existing.logical) || 0;
+      if (inLog !== exLog) return inLog > exLog;
+    } else {
+      const inClk = Number(incoming.clock);
+      const exClk = Number(existing.clock) || 0;
+      if (inClk !== exClk) return inClk > exClk;
+    }
     return String(incoming.tabId || '') > String(existing.tabId || '');
   }
 
   function applySharedState(key, entry, { emit = true } = {}) {
     if (!key || !shouldAcceptLww(sharedState.get(key), entry)) return false;
     lamportClock = Math.max(lamportClock, Number(entry.clock) || 0);
-    sharedState.set(key, { value: entry.value, clock: Number(entry.clock), tabId: String(entry.tabId || '') });
+    if (Number.isFinite(Number(entry.physMs))) {
+      const p = Number(entry.physMs);
+      const l = Number(entry.logical) || 0;
+      if (p > hlcPhysMs) {
+        hlcPhysMs = p;
+        hlcLogical = l;
+      } else if (p === hlcPhysMs) {
+        hlcLogical = Math.max(hlcLogical, l);
+      }
+    }
+    const stored = {
+      value: entry.value,
+      clock: Number(entry.clock),
+      tabId: String(entry.tabId || ''),
+      ...(Number.isFinite(Number(entry.physMs)) ? { physMs: Number(entry.physMs), logical: Number(entry.logical) || 0 } : {})
+    };
+    sharedState.set(key, stored);
     if (emit) {
       for (const fn of stateListeners) {
-        try { fn(key, entry.value, sharedState.get(key)); } catch {}
+        try { fn(key, entry.value, stored); } catch {}
       }
     }
     return true;
   }
 
   function setSharedState(key, value) {
-    lamportClock += 1;
-    const entry = { value, clock: lamportClock, tabId };
+    const hlc = nextHlc();
+    const entry = { value, ...hlc };
     applySharedState(key, entry, { emit: true });
     broadcast({ type: 'state-lww', key, entry });
     return entry;
@@ -226,6 +277,7 @@
     getSharedState,
     applySharedState,
     shouldAcceptLww,
+    getSkewRejects: () => skewRejects,
     onSharedState,
     onPresenceChange,
     publishMeshSnapshot,

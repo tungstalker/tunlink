@@ -74,3 +74,19 @@ test('tab-lock reconciles multi-tab state with deterministic Lamport LWW tie-bre
   assert.equal(t.lock.applySharedState('theme', { value: 'dim', clock: 5, tabId: 'tab-b' }), false);
   assert.equal(t.lock.getSharedState('theme'), 'light');
 });
+
+test('tab-lock HLC rejects extreme future clock-skew and breaks ties deterministically', () => {
+  const t = loadTabLock();
+  const baseNow = Date.now();
+  assert.equal(t.lock.applySharedState('mode', { value: 'easy', clock: 1, physMs: baseNow, logical: 0, tabId: 'tab-a' }), true);
+  // Extreme future skew (>60s) must be rejected
+  assert.equal(t.lock.applySharedState('mode', { value: 'evil', clock: 99, physMs: baseNow + 120000, logical: 0, tabId: 'tab-z' }), false);
+  assert.equal(t.lock.getSharedState('mode'), 'easy');
+  assert.equal(t.lock.getSkewRejects(), 1);
+  // Same physMs, higher logical wins
+  assert.equal(t.lock.applySharedState('mode', { value: 'adv', clock: 2, physMs: baseNow, logical: 1, tabId: 'tab-a' }), true);
+  assert.equal(t.lock.getSharedState('mode'), 'adv');
+  // Same physMs + logical, lexicographical tabId tie-break
+  assert.equal(t.lock.applySharedState('mode', { value: 'pro', clock: 2, physMs: baseNow, logical: 1, tabId: 'tab-z' }), true);
+  assert.equal(t.lock.getSharedState('mode'), 'pro');
+});
