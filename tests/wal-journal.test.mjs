@@ -50,3 +50,24 @@ test('WriteAheadJournal replays idempotently, truncates corrupted crash tail, an
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('WriteAheadJournal compactVerified checks CRC and maybeAutoCompact bounds journal growth', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-wal-cmp-'));
+  try {
+    const journalPath = path.join(tmp, 'ops.wal.jsonl');
+    const wal = new WriteAheadJournal({ journalPath });
+    wal.append({ op: 'x', val: 'a'.repeat(400) });
+    assert.ok(wal.getJournalSizeBytes() > 300);
+
+    const skipped = wal.maybeAutoCompact({ x: 1 }, { maxBytes: 10000 });
+    assert.equal(skipped.compacted, false);
+
+    const compacted = wal.maybeAutoCompact({ x: 1 }, { maxBytes: 100 });
+    assert.equal(compacted.compacted, true);
+    assert.equal(wal.getJournalSizeBytes(), 0);
+    assert.match(compacted.crc, /^[0-9a-f]{8}$/);
+    assert.deepEqual(wal.readCheckpoint().snapshot, { x: 1 });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

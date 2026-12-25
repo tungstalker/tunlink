@@ -266,8 +266,10 @@ export class AutoBugTracker {
       fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2) + '\n', 'utf8');
       fs.renameSync(tmp, this.storePath);
       if (this._walWrites >= 20) {
-        this.wal.compact({ bugCount: this.state.bugs.length, stats: this.state.stats });
+        this.wal.compactVerified({ bugCount: this.state.bugs.length, stats: this.state.stats });
         this._walWrites = 0;
+      } else {
+        this.wal.maybeAutoCompact({ bugCount: this.state.bugs.length, stats: this.state.stats }, { maxBytes: 256 * 1024 });
       }
     } catch {}
   }

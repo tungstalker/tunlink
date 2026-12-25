@@ -150,4 +150,45 @@ export class WriteAheadJournal {
     }
     return cp;
   }
+
+  getJournalSizeBytes() {
+    try {
+      return fs.existsSync(this.journalPath) ? fs.statSync(this.journalPath).size : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  compactVerified(snapshot = {}) {
+    this._ensureDir(this.checkpointPath);
+    const preSeq = this.seq;
+    const cp = {
+      lastSeq: preSeq,
+      updatedAt: new Date().toISOString(),
+      crc: crc32Hex(JSON.stringify({ lastSeq: preSeq, snapshot })),
+      snapshot
+    };
+    const tmp = `${this.checkpointPath}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(cp, null, 2) + '\n', 'utf8');
+    // Verify checkpoint integrity before truncating the journal
+    const check = JSON.parse(fs.readFileSync(tmp, 'utf8'));
+    if (Number(check.lastSeq) !== preSeq || check.crc !== cp.crc) {
+      try { fs.unlinkSync(tmp); } catch {}
+      throw new Error('WAL checkpoint verification failed — journal NOT truncated.');
+    }
+    fs.renameSync(tmp, this.checkpointPath);
+    if (fs.existsSync(this.journalPath)) {
+      const jTmp = `${this.journalPath}.empty.tmp`;
+      fs.writeFileSync(jTmp, '', 'utf8');
+      fs.renameSync(jTmp, this.journalPath);
+    }
+    return { ok: true, lastSeq: preSeq, crc: cp.crc, truncatedBytes: 0 };
+  }
+
+  maybeAutoCompact(snapshot = {}, { maxBytes = 256 * 1024 } = {}) {
+    const size = this.getJournalSizeBytes();
+    if (size < maxBytes) return { compacted: false, sizeBytes: size };
+    const res = this.compactVerified(snapshot);
+    return { compacted: true, prevSizeBytes: size, ...res };
+  }
 }
