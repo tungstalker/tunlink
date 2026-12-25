@@ -6967,3 +6967,180 @@ html[data-theme="light"] .msw-ver-pill.is-latest {
 }
 
 
+
+/* ===== Wave 5: Native Multi-Tab & Split-Screen Workspace ===== */
+.tl-ws-tabbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  background: var(--bg-card, rgba(20, 26, 40, 0.85));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: 12px;
+  overflow-x: auto;
+}
+.tl-ws-tab-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.tl-ws-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text, #e5e7eb);
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tl-ws-tab.active {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.65);
+  font-weight: 600;
+}
+.tl-ws-tab.is-split {
+  border-color: rgba(16, 185, 129, 0.6);
+}
+.tl-ws-tab-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  font: inherit;
+}
+.tl-ws-tab-x {
+  background: none;
+  border: 0;
+  color: var(--text-muted, #9ca3af);
+  cursor: pointer;
+  padding: 0 3px;
+  font-size: 13px;
+  line-height: 1;
+  border-radius: 4px;
+}
+.tl-ws-tab-x:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.12);
+}
+.tl-ws-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.tl-ws-btn {
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text, #e5e7eb);
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.tl-ws-btn.active {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: rgba(52, 211, 153, 0.65);
+}
+.tl-ws-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.tl-ws-launcher {
+  margin-bottom: 10px;
+  padding: 12px;
+  background: var(--bg-card, #111827);
+  border: 1px solid rgba(96, 165, 250, 0.4);
+  border-radius: 12px;
+}
+.tl-ws-launcher-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+.tl-ws-launcher-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px;
+}
+.tl-ws-launch-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text, #f3f4f6);
+  cursor: pointer;
+  font-size: 12.5px;
+  text-align: left;
+}
+.tl-ws-launch-item:hover {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(96, 165, 250, 0.5);
+}
+.tl-ws-host {
+  width: 100%;
+  min-height: 78vh;
+}
+.tl-ws-host.tl-ws-split-mode {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.tl-ws-pane {
+  width: 100%;
+  min-height: 78vh;
+}
+.tl-ws-iframe {
+  width: 100%;
+  height: 82vh;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  border-radius: 12px;
+  background: var(--bg, #0b1020);
+}
+.tl-ws-pane-hidden { display: none !important; }
+html.tl-embed-mode #left-sidebar,
+html.tl-embed-mode #failsafe-bar,
+html.tl-embed-mode #section-stats,
+html.tl-embed-mode #mobile-quick-strip,
+html.tl-embed-mode .top-bar,
+html.tl-embed-mode .tl-ws-tabbar,
+html.tl-embed-mode .tl-ws-launcher {
+  display: none !important;
+}
+html.tl-embed-mode .main-grid {
+  grid-template-columns: 1fr !important;
+}
+@media (max-width: 900px) {
+  .tl-ws-host.tl-ws-split-mode { grid-template-columns: 1fr; }
+}
+#workspace-tabs a.tab-btn .tl-ws-pop-tab {
+  margin-left: auto;
+  opacity: 0;
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  color: var(--text-muted, #94a3b8);
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+#workspace-tabs a.tab-btn:hover .tl-ws-pop-tab,
+#workspace-tabs a.tab-btn:focus-within .tl-ws-pop-tab {
+  opacity: 0.85;
+}
+#workspace-tabs a.tab-btn .tl-ws-pop-tab:hover {
+  opacity: 1;
+  color: #fff;
+  background: rgba(59, 130, 246, 0.35);
+}
