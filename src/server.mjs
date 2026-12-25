@@ -113,6 +113,8 @@ import {
   handleMcpJsonRpc
 } from './android-testbed.mjs';
 import { SelfEvolveManager } from './self-evolve.mjs';
+import { AutoBugTracker } from './verification-harness.mjs';
+import { SelfControlEngine } from './self-control.mjs';
 import { DailyTaskManager } from './daily-tasks.mjs';
 import { ModelCatalogManager } from './model-catalog.mjs';
 import { MeshWatchdog } from './watchdog.mjs';
@@ -365,7 +367,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.47';
+let APP_VERSION = '5.25.48';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -3336,6 +3338,27 @@ const selfEvolve = new SelfEvolveManager({
   onVersionBump: (nextVer) => {
     if (nextVer) APP_VERSION = nextVer;
   }
+});
+
+const autoBugTracker = new AutoBugTracker({ repoRoot: ROOT_DIR });
+const selfControlEngine = new SelfControlEngine({
+  repoRoot: ROOT_DIR,
+  bugTracker: autoBugTracker,
+  selfEvolve,
+  swarm,
+  getHealth: async () => ({
+    ok: true,
+    version: APP_VERSION,
+    nodeId: config.nodeId,
+    nodeName: config.nodeName,
+    updaterStatus: updater.getStatus?.().status || 'unknown',
+    openBugs: autoBugTracker.getSummary().open
+  }),
+  getRoster: async () => {
+    const nodes = await getLinkedNodes();
+    return { roster: buildAiRoster(nodes, { includeOffline: true, activeWorkByNode: swarm.activeWorkByNode }) };
+  },
+  getBaseUrl: () => `http://127.0.0.1:${config.port || 48788}`
 });
 
 setInterval(() => {
@@ -9955,6 +9978,7 @@ async function handleRequestInner(req, res) {
       pathname.startsWith('/api/ecosystem/') ||
       pathname.startsWith('/api/chat-bridge/') ||
       pathname.startsWith('/api/evolve/') ||
+      pathname.startsWith('/api/self-evolve/') ||
       pathname.startsWith('/api/learning/') ||
       pathname.startsWith('/api/bandit/') ||
       pathname.startsWith('/api/memory/') ||
@@ -13357,6 +13381,41 @@ async function handleRequestInner(req, res) {
         const id = decodeURIComponent(pathname.slice('/api/evolve/issues/'.length));
         selfEvolve.deleteIssue(id);
         return sendJson(res, 200, { ok: true, selfEvolve: selfEvolve.getPublicState() });
+      }
+      if (req.method === 'POST' && pathname === '/api/self-evolve/self-control') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await selfControlEngine.execute(body?.action, body?.params || {}, { actor: body?.actor || 'local-ai' });
+        return sendJson(res, out.ok ? 200 : (out.blocked ? 403 : 400), out);
+      }
+      if (req.method === 'GET' && pathname === '/api/self-evolve/roadmap') {
+        return sendJson(res, 200, { ok: true, roadmap: selfEvolve.getRoadmap() });
+      }
+      if (req.method === 'POST' && pathname === '/api/self-evolve/plan-roadmap') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await selfEvolve.planEvolutionRoadmap({ bugTracker: autoBugTracker, notes: body?.notes || '' });
+        return sendJson(res, 200, out);
+      }
+      if (req.method === 'POST' && pathname === '/api/self-evolve/run-cycle') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await selfEvolve.runAutonomousEvolutionCycle({
+          proposalId: body?.proposalId || '',
+          bugTracker: autoBugTracker,
+          mode: body?.mode || 'review'
+        });
+        return sendJson(res, 200, out);
+      }
+      if (req.method === 'GET' && pathname === '/api/self-evolve/bugs') {
+        const status = url.searchParams.get('status') || '';
+        return sendJson(res, 200, { ok: true, summary: autoBugTracker.getSummary(), bugs: autoBugTracker.listBugs({ status }) });
+      }
+      if (req.method === 'POST' && pathname === '/api/self-evolve/bugs/scan') {
+        const out = await autoBugTracker.scanCodebaseBugs({
+          repoRoot: ROOT_DIR,
+          baseUrl: `http://127.0.0.1:${config.port || 48788}`,
+          logAuditor,
+          checkEndpoints: ['/api/health', '/api/ai-bus/roster']
+        });
+        return sendJson(res, 200, out);
       }
       if (req.method === 'GET' && pathname === '/api/evolve/workflows/templates') {
         return sendJson(res, 200, { ok: true, templates: swarmEvolveWorkflows.listTemplates() });

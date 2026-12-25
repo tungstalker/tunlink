@@ -16,6 +16,7 @@ export const PROTECTED_SELF_HEAL_RE = /(^|\/)(data\/|\.git\/|\.env\b|keys\/|vaul
 const CANARY_WINDOW_MS = 5 * 60 * 1000;
 export const SELF_EVOLVE_LOCATE_TIMEOUT_MS = 240_000;
 export const SELF_EVOLVE_ROUND_TIMEOUT_MS = 600_000;
+export const ROADMAP_PATH = path.join(DATA_DIR, 'evolution-roadmap.json');
 
 export function safeRepoPath(relPath, repoRoot = ROOT_DIR) {
   const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
@@ -1428,5 +1429,147 @@ export class SelfEvolveManager {
     } finally {
       this.fixingIssueId = null;
     }
+  }
+
+  getRoadmap(roadmapPath = ROADMAP_PATH) {
+    try {
+      if (fs.existsSync(roadmapPath)) {
+        const parsed = JSON.parse(fs.readFileSync(roadmapPath, 'utf8'));
+        if (parsed && Array.isArray(parsed.proposals)) return parsed;
+      }
+    } catch {}
+    return { updatedAt: null, proposals: [], lastPlanSource: 'none' };
+  }
+
+  saveRoadmap(roadmap, roadmapPath = ROADMAP_PATH) {
+    try {
+      ensureDataDir();
+      fs.mkdirSync(path.dirname(roadmapPath), { recursive: true });
+      fs.writeFileSync(roadmapPath, JSON.stringify(roadmap, null, 2) + '\n', 'utf8');
+    } catch {}
+    return roadmap;
+  }
+
+  async planEvolutionRoadmap({ bugTracker = null, notes = '', roadmapPath = ROADMAP_PATH } = {}) {
+    const openBugs = bugTracker && typeof bugTracker.listBugs === 'function'
+      ? bugTracker.listBugs({ status: 'open' }).slice(0, 8)
+      : this.state.issues.filter((i) => i.status === 'open').slice(0, 8);
+    const existing = this.getRoadmap(roadmapPath);
+    let proposals = [];
+    let source = 'deterministic-fallback';
+
+    if (this.swarm && typeof this.swarm.callNodeAi === 'function') {
+      const cfg = this.getConfig ? this.getConfig() : {};
+      const aiTarget = resolveSelfEvolveAiTarget(cfg);
+      const prompt = [
+        'Bạn là kiến trúc sư tiến hóa tự động của TunLink (Node.js ESM).',
+        `Số lỗi đang mở: ${openBugs.length}`,
+        openBugs.length ? `Lỗi ưu tiên:\n${openBugs.map((b) => `- [${b.severity || 'medium'}] ${b.title} (${b.file || 'unknown'})`).join('\n')}` : '',
+        notes ? `Ghi chú người dùng: ${notes}` : '',
+        'Đề xuất tối đa 4 cải tiến cụ thể, an toàn, có kiểm thử. Trả về JSON:',
+        '{"proposals":[{"id":"prop-1","title":"...","priority":"high","category":"reliability|ux|swarm|perf","files":["src/..."],"acceptanceTest":"tests/...","summary":"..."}]}'
+      ].filter(Boolean).join('\n');
+      try {
+        const resp = await this.swarm.callNodeAi({
+          targetNodeId: aiTarget.targetNodeId,
+          engine: aiTarget.engine,
+          model: aiTarget.model,
+          prompt,
+          signal: AbortSignal.timeout(45000)
+        });
+        const parsed = extractJsonObject(resp?.reply || '');
+        if (Array.isArray(parsed?.proposals) && parsed.proposals.length > 0) {
+          proposals = parsed.proposals.slice(0, 6).map((p, idx) => ({
+            id: String(p.id || `prop-${Date.now()}-${idx + 1}`),
+            title: String(p.title || 'Cải tiến TunLink').slice(0, 140),
+            priority: ['critical', 'high', 'medium', 'low'].includes(p.priority) ? p.priority : 'medium',
+            category: String(p.category || 'reliability'),
+            files: Array.isArray(p.files) ? p.files.slice(0, 5) : [],
+            acceptanceTest: String(p.acceptanceTest || ''),
+            summary: String(p.summary || '').slice(0, 400),
+            status: 'pending',
+            createdAt: new Date().toISOString()
+          }));
+          source = `swarm:${aiTarget.engine}:${aiTarget.model || 'auto'}`;
+        }
+      } catch {}
+    }
+
+    if (proposals.length === 0) {
+      proposals = openBugs.length > 0
+        ? openBugs.slice(0, 4).map((b, idx) => ({
+            id: `bugprop-${b.id || idx + 1}`,
+            title: `Khắc phục lỗi: ${b.title}`,
+            priority: b.severity || 'high',
+            category: 'reliability',
+            files: b.file ? [b.file] : [],
+            acceptanceTest: 'node scripts/verify-harness.mjs',
+            summary: b.detail || b.title,
+            status: 'pending',
+            createdAt: new Date().toISOString()
+          }))
+        : [{
+            id: `prop-health-${Date.now()}`,
+            title: 'Mở rộng kiểm thử hồi quy cho các endpoint Swarm & Multi-Tab',
+            priority: 'medium',
+            category: 'reliability',
+            files: ['scripts/verify-harness.mjs'],
+            acceptanceTest: 'node scripts/verify-harness.mjs',
+            summary: 'Đảm bảo toàn bộ endpoint trọng yếu và giao diện đa tab không có lỗi hồi quy.',
+            status: 'pending',
+            createdAt: new Date().toISOString()
+          }];
+    }
+
+    const roadmap = {
+      updatedAt: new Date().toISOString(),
+      lastPlanSource: source,
+      openBugsCount: openBugs.length,
+      proposals: [...proposals, ...(existing.proposals || []).filter((e) => e.status === 'done')].slice(0, 20)
+    };
+    this.saveRoadmap(roadmap, roadmapPath);
+    return { ok: true, roadmap };
+  }
+
+  async runAutonomousEvolutionCycle({ proposalId = '', bugTracker = null, mode = 'review', roadmapPath = ROADMAP_PATH } = {}) {
+    const roadmap = this.getRoadmap(roadmapPath);
+    const openBugs = bugTracker && typeof bugTracker.listBugs === 'function'
+      ? bugTracker.listBugs({ status: 'open' })
+      : [];
+    let targetProp = proposalId
+      ? (roadmap.proposals || []).find((p) => p.id === proposalId)
+      : (roadmap.proposals || []).find((p) => p.status === 'pending');
+
+    let issue = null;
+    if (openBugs.length > 0 && !proposalId) {
+      const topBug = openBugs[0];
+      issue = this.reportIssue({
+        kind: 'bug',
+        severity: topBug.severity || 'high',
+        source: `auto-bug:${topBug.source || 'scan'}`,
+        title: topBug.title,
+        detail: topBug.detail || '',
+        fileHint: topBug.file || ''
+      });
+    } else if (targetProp) {
+      issue = this.reportIssue({
+        kind: 'evolution',
+        severity: targetProp.priority || 'medium',
+        source: 'evolution-roadmap',
+        title: targetProp.title,
+        detail: targetProp.summary || '',
+        fileHint: (targetProp.files || [])[0] || ''
+      });
+    } else {
+      return { ok: true, idle: true, message: 'Không có lỗi mở hay đề xuất tiến hóa nào đang chờ.' };
+    }
+
+    const res = await this.runSelfHealV2(issue.id, { mode });
+    if (targetProp && res.ok) {
+      targetProp.status = res.awaitingReview ? 'awaiting_review' : 'done';
+      targetProp.lastRunAt = new Date().toISOString();
+      this.saveRoadmap(roadmap, roadmapPath);
+    }
+    return { ok: Boolean(res.ok), issueId: issue.id, proposalId: targetProp?.id || '', result: res };
   }
 }

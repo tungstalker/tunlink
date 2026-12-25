@@ -27602,3 +27602,68 @@ document.getElementById('ap-flm-manual-input')?.addEventListener('keydown', (e) 
     submitFreeLlmApiManualInput();
   }
 });
+
+// ===== Wave 6: Auto-Bug-Loop & Autonomous Evolution Controls =====
+window.refreshAutoEvolvePanel = async function () {
+  const pill = document.getElementById('evo-bug-count-pill');
+  const box = document.getElementById('evo-roadmap-status');
+  if (!pill && !box) return;
+  try {
+    const [bRes, rRes] = await Promise.all([
+      fetch('/api/self-evolve/bugs', { cache: 'no-store' }),
+      fetch('/api/self-evolve/roadmap', { cache: 'no-store' })
+    ]);
+    const bData = await bRes.json().catch(() => ({}));
+    const rData = await rRes.json().catch(() => ({}));
+    const openCnt = Number(bData?.summary?.open) || 0;
+    if (pill) {
+      pill.textContent = `${openCnt} lỗi mở`;
+      pill.className = `pill ${openCnt === 0 ? 'pill-ok' : 'pill-err'}`;
+    }
+    if (box) {
+      const props = Array.isArray(rData?.roadmap?.proposals) ? rData.roadmap.proposals : [];
+      const pending = props.filter((p) => p.status === 'pending');
+      box.innerHTML = pending.length > 0
+        ? `<strong>${pending.length} đề xuất tiến hóa đang chờ:</strong><br/>` + pending.slice(0, 4).map((p) => `• [${escapeHtml(p.priority || 'medium')}] ${escapeHtml(p.title)}`).join('<br/>')
+        : '✅ Không có đề xuất lỗi/tiến hóa tồn đọng. Nhấn "Lập kế hoạch tiến hóa" để Local AI phân tích.';
+    }
+  } catch (err) {
+    if (box) box.textContent = `⚠️ Không tải được trạng thái tiến hóa: ${err.message}`;
+  }
+};
+window.scanAutoBugsNow = async function () {
+  const box = document.getElementById('evo-roadmap-status');
+  if (box) box.textContent = '🔎 Đang quét cú pháp, version sync & endpoint live...';
+  try {
+    const res = await fetch('/api/self-evolve/bugs/scan', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (typeof showToast === 'function') showToast(`🔎 Quét xong: ${data.openCount ?? 0} lỗi đang mở`);
+    await window.refreshAutoEvolvePanel();
+  } catch (err) {
+    if (box) box.textContent = `⚠️ Lỗi quét: ${err.message}`;
+  }
+};
+window.planEvolutionRoadmapNow = async function () {
+  const box = document.getElementById('evo-roadmap-status');
+  if (box) box.textContent = '🗺️ Local AI Swarm đang lập kế hoạch tiến hóa...';
+  try {
+    const res = await fetch('/api/self-evolve/plan-roadmap', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const data = await res.json().catch(() => ({}));
+    if (typeof showToast === 'function') showToast(`🗺️ Đã cập nhật ${data?.roadmap?.proposals?.length || 0} đề xuất tiến hóa`);
+    await window.refreshAutoEvolvePanel();
+  } catch (err) {
+    if (box) box.textContent = `⚠️ Lỗi lập kế hoạch: ${err.message}`;
+  }
+};
+window.runEvolutionCycleNow = async function () {
+  const box = document.getElementById('evo-roadmap-status');
+  if (box) box.textContent = '⚡ Đang chạy 1 chu kỳ tiến hóa trong Worktree cô lập...';
+  try {
+    const res = await fetch('/api/self-evolve/run-cycle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'review' }) });
+    const data = await res.json().catch(() => ({}));
+    if (typeof showToast === 'function') showToast(data.idle ? '✅ Không có lỗi hay đề xuất cần xử lý.' : (data.ok ? '✅ Chu kỳ hoàn tất (qua Anti-Lie Harness)!' : '⚠️ Chu kỳ rollback an toàn'));
+    await window.refreshAutoEvolvePanel();
+  } catch (err) {
+    if (box) box.textContent = `⚠️ Lỗi chu kỳ: ${err.message}`;
+  }
+};

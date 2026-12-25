@@ -4043,6 +4043,19 @@
 
           <!-- ==================== TAB: MESH WATCHDOG & AUTO-HEALING ==================== -->
           <div id="tab-watchdog" class="tab-pane hidden">
+            <section class="card mb-14" id="auto-evolve-harness-card">
+              <div class="card-head">
+                <h2>🧬 Tiến hóa tự động &amp; Danh sách lỗi (Auto-Bug-Loop)</h2>
+                <div class="btn-group">
+                  <span id="evo-bug-count-pill" class="pill pill-idle">0 lỗi mở</span>
+                  <button type="button" class="btn btn-secondary btn-xs" onclick="window.scanAutoBugsNow?.()">🔎 Quét lỗi ngay</button>
+                  <button type="button" class="btn btn-secondary btn-xs" onclick="window.planEvolutionRoadmapNow?.()">🗺️ Lập kế hoạch tiến hóa</button>
+                  <button type="button" class="btn btn-primary btn-xs" onclick="window.runEvolutionCycleNow?.()">⚡ Chạy 1 chu kỳ</button>
+                </div>
+              </div>
+              <p class="muted small-text">Mọi sửa đổi của Local AI đều bị chặn bởi <strong>Anti-Lie Harness</strong>: bắt buộc có diff thực, pass cú pháp &amp; test thật (chặn test giả <code>assert.ok(true)</code>).</p>
+              <div id="evo-roadmap-status" class="muted small-text mt-8">Chưa quét lỗi trong phiên này.</div>
+            </section>
             <section class="card">
               <div class="card-head">
                 <h2>🐕 Chế độ Watchdog Liên Máy (Tự kiểm tra &amp; Sửa lỗi cho nhau)</h2>
