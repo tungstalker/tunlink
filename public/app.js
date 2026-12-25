@@ -27731,9 +27731,8 @@ window.toggleSwarmDrainMode = async function (nextDraining) {
 };
 
 // Pulse 16: auto-refresh Swarm Load & Auto-Bug-Loop panels when their tab is visible (leader-safe)
-setInterval(() => {
+const _refreshVisiblePanels = () => {
   if (document.hidden) return;
-  if (window.TunLinkTabLock && !window.TunLinkTabLock.isLeader()) return;
   const aiPane = document.getElementById('tab-ai');
   if (aiPane && !aiPane.classList.contains('hidden')) {
     try { window.refreshSwarmLoadBanner?.(); } catch {}
@@ -27742,4 +27741,9 @@ setInterval(() => {
   if (wdPane && !wdPane.classList.contains('hidden')) {
     try { window.refreshAutoEvolvePanel?.(); } catch {}
   }
+};
+setTimeout(_refreshVisiblePanels, 1500);
+setInterval(() => {
+  if (window.TunLinkTabLock && !window.TunLinkTabLock.isLeader()) return;
+  _refreshVisiblePanels();
 }, 15000);
