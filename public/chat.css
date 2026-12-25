@@ -4859,6 +4859,7 @@ html[data-theme="light"] .msg-retry-btn {
 }
 
 
+html.tl-embed-mode #tunlink-failsafe-topbar,
 html.tl-embed-mode #failsafe-bar,
 html.tl-embed-mode .failsafe-bar {
   display: none !important;

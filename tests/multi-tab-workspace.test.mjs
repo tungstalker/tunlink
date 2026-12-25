@@ -36,3 +36,50 @@ test('workspace-tabs-bar.js exposes 1-click resetTabs helper', () => {
   assert.match(src, /function resetTabs\(\)/);
   assert.match(src, /tl-ws-btn-reset/);
 });
+
+test('failsafe-bar skips rendering in embed=1 mode and workspace-tabs-bar loads on all standalone pages', () => {
+  const fsBar = fs.readFileSync(new URL('../public/failsafe-bar.js', import.meta.url), 'utf8');
+  assert.match(fsBar, /get\('embed'\)\s*===\s*'1'/);
+  assert.match(fsBar, /tl-embed-mode/);
+
+  const wsBar = fs.readFileSync(new URL('../public/workspace-tabs-bar.js', import.meta.url), 'utf8');
+  assert.match(wsBar, /tl-ws-tabs-style/);
+  assert.match(wsBar, /#tunlink-failsafe-topbar/);
+  assert.match(wsBar, /\.site-header/);
+  assert.match(wsBar, /tl-ws-split-left/);
+  assert.match(wsBar, /tl-ws-split-right/);
+  assert.match(wsBar, /data-ws-reload/);
+
+  for (const page of ['index.html', 'chat.html', 'hub.html', 'products.html', 'help.html']) {
+    const html = fs.readFileSync(new URL(`../public/${page}`, import.meta.url), 'utf8');
+    assert.match(html, /\/workspace-tabs-bar\.js/, `${page} must load workspace-tabs-bar.js`);
+  }
+});
+
+test('readSystemIncident auto-dismisses stale update_rollback incident superseded by newer version', async () => {
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { recordSystemIncident, readSystemIncident } = await import('../src/update-mirror.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-inc-'));
+  try {
+    recordSystemIncident(tmp, {
+      type: 'update_rollback',
+      title: 'Rollback 5.24.3',
+      failedVersion: '5.24.3',
+      reason: 'crash'
+    });
+    // Same or older version keeps incident visible
+    const same = readSystemIncident(tmp, { currentVersion: '5.24.3' });
+    assert.equal(same.dismissed, false);
+
+    // Newer version auto-dismisses stale incident and persists it
+    const newer = readSystemIncident(tmp, { currentVersion: '5.25.70' });
+    assert.equal(newer.dismissed, true);
+    assert.equal(newer.autoDismissedReason, 'superseded-by-5.25.70');
+
+    const reread = readSystemIncident(tmp);
+    assert.equal(reread.dismissed, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

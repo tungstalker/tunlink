@@ -368,7 +368,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.69';
+let APP_VERSION = '5.25.70';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -10352,7 +10352,7 @@ async function handleRequestInner(req, res) {
           updater: updater.getState(),
           hostUpdateCache: getHostUpdateManifest(DATA_DIR),
           hostInstallers: getHostInstallersCatalog({ repoDir: ROOT_DIR, mobileDistDir: MOBILE_DIST_DIR }),
-          lastIncident: readSystemIncident(DATA_DIR),
+          lastIncident: readSystemIncident(DATA_DIR, { currentVersion: APP_VERSION }),
           autoPush: autoPush.getState(),
           aiPool: (() => {
             maybeBackgroundSwarmProvidersSync();
@@ -10688,7 +10688,7 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/system/incidents') {
         return sendJson(res, 200, {
           ok: true,
-          incident: readSystemIncident(DATA_DIR),
+          incident: readSystemIncident(DATA_DIR, { currentVersion: APP_VERSION }),
           transaction: readUpdateTransaction(DATA_DIR)
         });
       }

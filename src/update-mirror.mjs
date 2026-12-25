@@ -545,11 +545,36 @@ export function getIncidentPath(dataDir) {
   return path.join(dataDir, 'update-incident.json');
 }
 
-export function readSystemIncident(dataDir) {
+function compareSemverSimple(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i += 1) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+
+export function readSystemIncident(dataDir, { currentVersion = '' } = {}) {
   const p = getIncidentPath(dataDir);
   if (!fs.existsSync(p)) return null;
   try {
-    return JSON.parse(fs.readFileSync(p, 'utf8'));
+    const entry = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (
+      entry &&
+      entry.type === 'update_rollback' &&
+      !entry.dismissed &&
+      currentVersion &&
+      entry.failedVersion &&
+      compareSemverSimple(currentVersion, entry.failedVersion) > 0
+    ) {
+      entry.dismissed = true;
+      entry.dismissedAt = new Date().toISOString();
+      entry.autoDismissedReason = `superseded-by-${currentVersion}`;
+      try {
+        fs.writeFileSync(p, JSON.stringify(entry, null, 2), 'utf8');
+      } catch {}
+    }
+    return entry;
   } catch {
     return null;
   }

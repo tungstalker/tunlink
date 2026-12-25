@@ -4,6 +4,27 @@
   if (window.__TUNLINK_FAILSAFE_INIT__) return;
   window.__TUNLINK_FAILSAFE_INIT__ = true;
 
+  const IS_EMBED = (() => {
+    try {
+      return new URLSearchParams(window.location.search || '').get('embed') === '1';
+    } catch {
+      return false;
+    }
+  })();
+  if (IS_EMBED) {
+    document.documentElement.classList.add('tl-embed-mode');
+    document.documentElement.style.setProperty('--tl-topbar-h', '0px');
+    const existing = document.getElementById('tunlink-failsafe-topbar');
+    if (existing) existing.style.display = 'none';
+    window.TunLinkFailsafeBar = {
+      triggerUpdate: () => {},
+      goHome: () => {},
+      setStatus: () => {},
+      syncBarVisibility: () => false
+    };
+    return;
+  }
+
   const BAR_ID = 'tunlink-failsafe-topbar';
   const STYLE_ID = 'tunlink-failsafe-bar-style';
   const CRASH_ID = 'tl-fs-crash-banner';

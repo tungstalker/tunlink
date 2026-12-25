@@ -7111,10 +7111,14 @@ html[data-theme="light"] .msw-ver-pill.is-latest {
   background: var(--bg, #0b1020);
 }
 .tl-ws-pane-hidden { display: none !important; }
+html.tl-embed-mode #tunlink-failsafe-topbar,
 html.tl-embed-mode #left-sidebar,
+html.tl-embed-mode #side-dock,
+html.tl-embed-mode .side-dock,
 html.tl-embed-mode #failsafe-bar,
 html.tl-embed-mode #section-stats,
 html.tl-embed-mode #mobile-quick-strip,
+html.tl-embed-mode .site-header,
 html.tl-embed-mode .top-bar,
 html.tl-embed-mode .tl-ws-tabbar,
 html.tl-embed-mode .tl-ws-launcher {

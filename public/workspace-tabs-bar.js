@@ -1,12 +1,377 @@
 (function () {
   'use strict';
 
+  if (window.__TUNLINK_WS_TABS_INIT__) return;
+  window.__TUNLINK_WS_TABS_INIT__ = true;
+
   const STORAGE_KEY = 'tunlink_workspace_tabs_v1';
+  const STYLE_ID = 'tl-ws-tabs-style';
+  const TABBAR_HEIGHT_PX = 40;
   const params = new URLSearchParams(window.location.search || '');
   const IS_EMBED = params.get('embed') === '1';
 
+  function injectStyles() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      html.tl-embed-mode {
+        --tl-topbar-h: 0px !important;
+      }
+      html.tl-embed-mode #tunlink-failsafe-topbar,
+      html.tl-embed-mode #failsafe-bar,
+      html.tl-embed-mode .failsafe-bar,
+      html.tl-embed-mode .site-header,
+      html.tl-embed-mode .top-bar,
+      html.tl-embed-mode #section-stats,
+      html.tl-embed-mode #left-sidebar,
+      html.tl-embed-mode #side-dock,
+      html.tl-embed-mode .side-dock,
+      html.tl-embed-mode #mobile-quick-strip,
+      html.tl-embed-mode .tl-ws-tabbar,
+      html.tl-embed-mode .tl-ws-launcher,
+      html.tl-embed-mode .tl-ws-host {
+        display: none !important;
+      }
+      html.tl-embed-mode body {
+        padding-top: 0 !important;
+        margin-top: 0 !important;
+      }
+      html.tl-embed-mode .main-grid {
+        grid-template-columns: 1fr !important;
+      }
+      html.tl-embed-mode .chat-app,
+      html.tl-embed-mode .app-shell {
+        height: 100vh !important;
+        max-height: 100vh !important;
+      }
+
+      body.tl-has-ws-tabs {
+        padding-top: calc(var(--tl-topbar-h, 0px) + ${TABBAR_HEIGHT_PX}px) !important;
+      }
+      body.tl-has-ws-tabs .site-header {
+        top: calc(var(--tl-topbar-h, 0px) + ${TABBAR_HEIGHT_PX}px) !important;
+      }
+      body.tl-has-ws-tabs .chat-app {
+        height: calc(100vh - var(--tl-topbar-h, 0px) - ${TABBAR_HEIGHT_PX}px) !important;
+      }
+
+      #tl-ws-tabbar.tl-ws-tabbar {
+        position: fixed;
+        top: var(--tl-topbar-h, 0px);
+        left: 0;
+        right: 0;
+        height: ${TABBAR_HEIGHT_PX}px;
+        z-index: 2147482000;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 0 10px;
+        margin: 0;
+        background: rgba(11, 17, 32, 0.96);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border: 0;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+        border-radius: 0;
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+        font-size: 12.5px;
+        color: #e5e7eb;
+        box-sizing: border-box;
+      }
+      html[data-theme="light"] #tl-ws-tabbar.tl-ws-tabbar {
+        background: rgba(241, 245, 249, 0.96);
+        color: #0f172a;
+        border-bottom-color: rgba(15, 23, 42, 0.14);
+      }
+      #tl-ws-tabbar.hidden {
+        display: none !important;
+      }
+      .tl-ws-tab-strip {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        min-width: 0;
+        flex: 1;
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+      .tl-ws-tab-strip::-webkit-scrollbar {
+        display: none;
+      }
+      .tl-ws-tab {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        height: 29px;
+        padding: 0 8px;
+        border-radius: 8px;
+        border: 1px solid rgba(148, 163, 184, 0.16);
+        background: rgba(255, 255, 255, 0.04);
+        color: inherit;
+        font-size: 12px;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: background 0.14s ease, border-color 0.14s ease;
+      }
+      html[data-theme="light"] .tl-ws-tab {
+        background: rgba(15, 23, 42, 0.05);
+      }
+      .tl-ws-tab:hover {
+        background: rgba(59, 130, 246, 0.14);
+        border-color: rgba(96, 165, 250, 0.4);
+      }
+      .tl-ws-tab.active {
+        background: rgba(59, 130, 246, 0.24);
+        border-color: rgba(96, 165, 250, 0.72);
+        font-weight: 600;
+      }
+      .tl-ws-tab.is-split {
+        border-color: rgba(16, 185, 129, 0.72);
+        background: rgba(16, 185, 129, 0.14);
+      }
+      .tl-ws-tab-main {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        background: none;
+        border: 0;
+        color: inherit;
+        cursor: pointer;
+        padding: 0;
+        font: inherit;
+      }
+      .tl-ws-tab-x {
+        background: none;
+        border: 0;
+        color: #94a3b8;
+        cursor: pointer;
+        padding: 1px 4px;
+        font-size: 13px;
+        line-height: 1;
+        border-radius: 4px;
+      }
+      .tl-ws-tab-x:hover {
+        color: #fff;
+        background: rgba(255, 255, 255, 0.16);
+      }
+      html[data-theme="light"] .tl-ws-tab-x:hover {
+        color: #0f172a;
+        background: rgba(15, 23, 42, 0.12);
+      }
+      .tl-ws-plus-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        border: 1px dashed rgba(96, 165, 250, 0.55);
+        background: rgba(59, 130, 246, 0.08);
+        color: inherit;
+        font-size: 15px;
+        font-weight: 600;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .tl-ws-plus-btn:hover {
+        background: rgba(59, 130, 246, 0.22);
+      }
+      .tl-ws-actions {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+      .tl-ws-btn {
+        height: 28px;
+        border: 1px solid rgba(148, 163, 184, 0.24);
+        background: rgba(255, 255, 255, 0.05);
+        color: inherit;
+        border-radius: 8px;
+        padding: 0 9px;
+        font-size: 12px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      html[data-theme="light"] .tl-ws-btn {
+        background: rgba(15, 23, 42, 0.05);
+      }
+      .tl-ws-btn:hover:not(:disabled) {
+        background: rgba(59, 130, 246, 0.18);
+        border-color: rgba(96, 165, 250, 0.5);
+      }
+      .tl-ws-btn.active {
+        background: rgba(16, 185, 129, 0.26);
+        border-color: rgba(52, 211, 153, 0.72);
+      }
+      .tl-ws-btn:disabled {
+        opacity: 0.42;
+        cursor: not-allowed;
+      }
+      .tl-ws-presence {
+        display: none;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        color: #93c5fd;
+        background: rgba(59, 130, 246, 0.16);
+        border: 1px solid rgba(96, 165, 250, 0.35);
+        white-space: nowrap;
+      }
+
+      /* Floating Launcher Modal */
+      #tl-ws-launcher.tl-ws-launcher {
+        position: fixed;
+        top: calc(var(--tl-topbar-h, 0px) + ${TABBAR_HEIGHT_PX + 8}px);
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 2147482500;
+        width: min(680px, 94vw);
+        max-height: calc(100vh - var(--tl-topbar-h, 0px) - ${TABBAR_HEIGHT_PX + 28}px);
+        overflow-y: auto;
+        padding: 14px;
+        background: rgba(15, 23, 42, 0.98);
+        color: #f8fafc;
+        border: 1px solid rgba(96, 165, 250, 0.5);
+        border-radius: 14px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      }
+      html[data-theme="light"] #tl-ws-launcher.tl-ws-launcher {
+        background: rgba(255, 255, 255, 0.98);
+        color: #0f172a;
+      }
+      #tl-ws-launcher.hidden {
+        display: none !important;
+      }
+      .tl-ws-launcher-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+        font-size: 13.5px;
+      }
+      .tl-ws-launcher-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+        gap: 8px;
+      }
+      .tl-ws-launch-item {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 8px 10px;
+        border-radius: 9px;
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        background: rgba(255, 255, 255, 0.05);
+        color: inherit;
+        cursor: pointer;
+        font-size: 12.5px;
+        text-align: left;
+      }
+      html[data-theme="light"] .tl-ws-launch-item {
+        background: rgba(15, 23, 42, 0.04);
+      }
+      .tl-ws-launch-item:hover {
+        background: rgba(59, 130, 246, 0.22);
+        border-color: rgba(96, 165, 250, 0.58);
+      }
+
+      /* Full-viewport keep-alive host overlay */
+      #tl-ws-host.tl-ws-host {
+        position: fixed;
+        top: calc(var(--tl-topbar-h, 0px) + ${TABBAR_HEIGHT_PX}px);
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 2147481500;
+        background: var(--bg, #0b1020);
+        display: block;
+      }
+      #tl-ws-host.hidden {
+        display: none !important;
+      }
+      #tl-ws-host.tl-ws-split-right {
+        left: 50vw;
+        border-left: 2px solid rgba(96, 165, 250, 0.45);
+      }
+      #tl-ws-host.tl-ws-split-dual {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 2px;
+        background: rgba(96, 165, 250, 0.35);
+      }
+      .tl-ws-pane {
+        width: 100%;
+        height: 100%;
+        min-height: 0;
+      }
+      .tl-ws-pane.hidden {
+        display: none !important;
+      }
+      .tl-ws-iframe {
+        width: 100%;
+        height: 100%;
+        border: 0;
+        display: block;
+        background: var(--bg, #0b1020);
+      }
+
+      /* Clean 50/50 split for current page (left) + embedded tab (right) */
+      html.tl-ws-split-left body {
+        width: 50vw !important;
+        max-width: 50vw !important;
+        overflow-x: hidden !important;
+        box-sizing: border-box !important;
+      }
+      html.tl-ws-split-left #left-sidebar,
+      html.tl-ws-split-left #side-dock,
+      html.tl-ws-split-left .side-dock {
+        display: none !important;
+      }
+      html.tl-ws-split-left .main-grid {
+        grid-template-columns: 1fr !important;
+      }
+      html.tl-ws-split-left .site-header {
+        width: 50vw !important;
+      }
+
+      @media (max-width: 900px) {
+        #tl-ws-host.tl-ws-split-right {
+          left: 0;
+          border-left: 0;
+        }
+        #tl-ws-host.tl-ws-split-dual {
+          grid-template-columns: 1fr;
+          grid-template-rows: 1fr 1fr;
+        }
+        html.tl-ws-split-left body {
+          width: 100vw !important;
+          max-width: 100vw !important;
+        }
+      }
+      @media (max-width: 640px) {
+        #tl-ws-btn-cmd span.lbl-hide-sm,
+        #tl-ws-btn-new span.lbl-hide-sm,
+        #tl-ws-btn-split span.lbl-hide-sm {
+          display: none;
+        }
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  injectStyles();
+
   if (IS_EMBED) {
     document.documentElement.classList.add('tl-embed-mode');
+    document.documentElement.style.setProperty('--tl-topbar-h', '0px');
     document.addEventListener('DOMContentLoaded', () => {
       document.body?.classList.add('tl-embed-mode');
     });
@@ -15,6 +380,7 @@
 
   const QUICK_DESTS = [
     { label: 'Chat AI', icon: '💬', url: '/chat' },
+    { label: 'Trang chủ', icon: '🏠', url: '/' },
     { label: 'AI Swarm', icon: '🧠', url: '/ai' },
     { label: 'Test Model', icon: '🧪', url: '/models' },
     { label: 'Workflow', icon: '🔀', url: '/workflow' },
@@ -22,9 +388,43 @@
     { label: 'Watchdog', icon: '🐕', url: '/watchdog' },
     { label: 'Terminal', icon: '💻', url: '/terminal' },
     { label: 'Duyệt File', icon: '🗂️', url: '/explorer' },
+    { label: 'Kho API', icon: '🔑', url: '/aipool' },
     { label: 'Integration Hub', icon: '🛰️', url: '/hub' },
-    { label: 'Kho API', icon: '🔑', url: '/aipool' }
+    { label: 'Sản phẩm khác', icon: '🚀', url: '/products' },
+    { label: 'Cần hỗ trợ', icon: '🙋', url: '/help' }
   ];
+
+  function detectCurrentTabMeta() {
+    const p = (window.location.pathname || '/').replace(/^\/\d+(?=\/|$)/, '') || '/';
+    const map = [
+      ['/chat', '💬', 'Chat AI'],
+      ['/ai', '🧠', 'AI Swarm'],
+      ['/models', '🧪', 'Test Model'],
+      ['/workflow', '🔀', 'Workflow'],
+      ['/daily', '📅', 'Daily Task'],
+      ['/worklog', '📋', 'Log việc'],
+      ['/audit', '🩺', 'Kiểm chứng'],
+      ['/watchdog', '🐕', 'Watchdog'],
+      ['/terminal', '💻', 'Terminal'],
+      ['/explorer', '🗂️', 'Duyệt File'],
+      ['/aipool', '🔑', 'Kho API'],
+      ['/hub', '🛰️', 'Hub'],
+      ['/products', '🚀', 'Sản phẩm'],
+      ['/help', '🙋', 'Hỗ trợ'],
+      ['/security', '⚙️', 'Bảo mật'],
+      ['/vms', '🖥️', 'Máy ảo'],
+      ['/alliance', '🤝', 'Liên minh'],
+      ['/cloud', '☁️', 'Cloud/NAS'],
+      ['/bridge', '📦', 'Gửi File'],
+      ['/customize', '🎨', 'Tùy biến'],
+      ['/guide', '📖', 'Hướng dẫn'],
+      ['/feedback', '📢', 'Góp ý']
+    ];
+    for (const [prefix, icon, label] of map) {
+      if (p === prefix || p.startsWith(`${prefix}/`)) return { icon, label };
+    }
+    return { icon: '🏠', label: 'Chính' };
+  }
 
   function toEmbedUrl(rawUrl) {
     try {
@@ -79,8 +479,6 @@
   let barEl = null;
   let hostEl = null;
   let launcherEl = null;
-  let mainGrid = null;
-  let origMainParent = null;
 
   function esc(str) {
     return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -102,17 +500,37 @@
     return wrap;
   }
 
+  function isLoginScreenVisible() {
+    const shell = document.getElementById('web-shell');
+    if (shell && shell.classList.contains('hidden')) return true;
+    const loginView = document.getElementById('login-view');
+    if (loginView && !loginView.classList.contains('hidden') && !shell) return true;
+    return false;
+  }
+
+  function syncBarVisibility() {
+    if (!barEl) return;
+    const hide = isLoginScreenVisible();
+    barEl.classList.toggle('hidden', hide);
+    document.body?.classList.toggle('tl-has-ws-tabs', !hide);
+    if (hide && hostEl) {
+      hostEl.classList.add('hidden');
+      document.documentElement.classList.remove('tl-ws-split-left');
+    }
+  }
+
   function renderTabs() {
-    if (!barEl || !hostEl || !mainGrid) return;
+    if (!barEl || !hostEl) return;
     const validIds = new Set(['main', ...state.tabs.map((t) => t.id)]);
     if (!validIds.has(state.activeId)) state.activeId = 'main';
     if (state.splitId && (!validIds.has(state.splitId) || state.splitId === state.activeId)) {
       state.splitId = '';
     }
 
+    const mainMeta = detectCurrentTabMeta();
     const tabsHtml = [
-      `<button type="button" class="tl-ws-tab ${state.activeId === 'main' ? 'active' : ''}" data-ws-id="main" title="Màn hình chính">
-        <span class="tl-ws-tab-ic">🏠</span><span class="tl-ws-tab-lbl">Chính</span>
+      `<button type="button" class="tl-ws-tab ${state.activeId === 'main' ? 'active' : ''} ${state.splitId === 'main' ? 'is-split' : ''}" data-ws-id="main" title="Trang hiện tại (${esc(window.location.pathname)})">
+        <span class="tl-ws-tab-ic">${esc(mainMeta.icon)}</span><span class="tl-ws-tab-lbl">${esc(mainMeta.label)}</span>
       </button>`,
       ...state.tabs.map((t) => {
         const isAct = state.activeId === t.id;
@@ -122,10 +540,12 @@
             <span class="tl-ws-tab-ic">${esc(t.icon || '📄')}</span>
             <span class="tl-ws-tab-lbl">${esc(t.label || 'Tab')}</span>
           </button>
+          <button type="button" class="tl-ws-tab-x" data-ws-reload="${esc(t.id)}" title="Tải lại tab này">↻</button>
           <button type="button" class="tl-ws-tab-x" data-ws-popout="${esc(t.id)}" title="Mở cửa sổ riêng">↗</button>
           <button type="button" class="tl-ws-tab-x" data-ws-close="${esc(t.id)}" title="Đóng tab">×</button>
         </div>`;
-      })
+      }),
+      `<button type="button" class="tl-ws-plus-btn" id="tl-ws-btn-plus" title="Mở tab mới (Ctrl+Alt+T)">＋</button>`
     ].join('');
 
     const splitActive = Boolean(state.splitId);
@@ -133,48 +553,44 @@
       <div class="tl-ws-tab-strip">${tabsHtml}</div>
       <div class="tl-ws-actions">
         <span id="tl-ws-presence" class="tl-ws-presence" title="Trạng thái điều phối giữa các tab trình duyệt"></span>
-        <button type="button" class="tl-ws-btn" id="tl-ws-btn-cmd" title="Tìm nhanh mọi chức năng (Ctrl+K)">⌘K Tìm</button>
-        <button type="button" class="tl-ws-btn" id="tl-ws-btn-new" title="Mở tab mới (Ctrl+Alt+T)">＋ Tab mới</button>
-        <button type="button" class="tl-ws-btn ${splitActive ? 'active' : ''}" id="tl-ws-btn-split" title="Chia đôi màn hình 2 tab cạnh nhau" ${state.tabs.length === 0 ? 'disabled' : ''}>◫ Chia đôi</button>
-        ${state.tabs.length > 0 ? '<button type="button" class="tl-ws-btn" id="tl-ws-btn-reset" title="Đóng toàn bộ tab phụ & quay về màn hình chính">↺ Đóng tab phụ</button>' : ''}
+        <button type="button" class="tl-ws-btn" id="tl-ws-btn-cmd" title="Tìm nhanh mọi chức năng (Ctrl+K)">⌘K<span class="lbl-hide-sm"> Tìm</span></button>
+        <button type="button" class="tl-ws-btn" id="tl-ws-btn-new" title="Mở tab mới (Ctrl+Alt+T)">＋<span class="lbl-hide-sm"> Tab mới</span></button>
+        <button type="button" class="tl-ws-btn ${splitActive ? 'active' : ''}" id="tl-ws-btn-split" title="Chia đôi màn hình 2 tab cạnh nhau" ${state.tabs.length === 0 ? 'disabled' : ''}>◫<span class="lbl-hide-sm"> Chia đôi</span></button>
+        ${state.tabs.length > 0 ? '<button type="button" class="tl-ws-btn" id="tl-ws-btn-reset" title="Đóng toàn bộ tab phụ & quay về màn hình chính">↺<span class="lbl-hide-sm"> Đóng tab phụ</span></button>' : ''}
       </div>
     `;
 
-    // Sync visible panes (keep-alive!)
-    for (const tab of state.tabs) {
-      ensureFrame(tab);
-    }
-    const splitOn = Boolean(state.splitId);
-    hostEl.classList.toggle('tl-ws-split-mode', splitOn);
-    if (splitOn) {
+    for (const tab of state.tabs) ensureFrame(tab);
+
+    const hideAll = isLoginScreenVisible();
+    const splitOn = Boolean(state.splitId) && !hideAll;
+    const includesMain = state.activeId === 'main' || state.splitId === 'main';
+
+    hostEl.classList.remove('tl-ws-split-right', 'tl-ws-split-dual');
+    document.documentElement.classList.toggle('tl-ws-split-left', splitOn && includesMain);
+
+    if (hideAll) {
+      hostEl.classList.add('hidden');
+    } else if (splitOn) {
       hostEl.classList.remove('hidden');
-      mainGrid.classList.toggle('tl-ws-pane-hidden', state.activeId !== 'main' && state.splitId !== 'main');
-      mainGrid.classList.toggle('tl-ws-pane-split', state.activeId === 'main' || state.splitId === 'main');
-      for (const [id, wrap] of frameEls.entries()) {
-        const show = id === state.activeId || id === state.splitId;
-        wrap.classList.toggle('hidden', !show);
-        wrap.classList.toggle('tl-ws-pane-split', show);
-      }
-      if (state.activeId === 'main' || state.splitId === 'main') {
-        if (mainGrid.parentElement !== hostEl) hostEl.prepend(mainGrid);
-      } else if (mainGrid.parentElement === hostEl && origMainParent) {
-        origMainParent.insertBefore(mainGrid, hostEl);
-      }
-    } else {
-      if (mainGrid.parentElement === hostEl && origMainParent) {
-        origMainParent.insertBefore(mainGrid, hostEl);
-      }
-      mainGrid.classList.remove('tl-ws-pane-split');
-      if (state.activeId === 'main') {
-        mainGrid.classList.remove('tl-ws-pane-hidden');
-        hostEl.classList.add('hidden');
-      } else {
-        mainGrid.classList.add('tl-ws-pane-hidden');
-        hostEl.classList.remove('hidden');
+      if (includesMain) {
+        hostEl.classList.add('tl-ws-split-right');
+        const rightId = state.activeId === 'main' ? state.splitId : state.activeId;
         for (const [id, wrap] of frameEls.entries()) {
-          wrap.classList.toggle('hidden', id !== state.activeId);
-          wrap.classList.remove('tl-ws-pane-split');
+          wrap.classList.toggle('hidden', id !== rightId);
         }
+      } else {
+        hostEl.classList.add('tl-ws-split-dual');
+        for (const [id, wrap] of frameEls.entries()) {
+          wrap.classList.toggle('hidden', id !== state.activeId && id !== state.splitId);
+        }
+      }
+    } else if (state.activeId === 'main') {
+      hostEl.classList.add('hidden');
+    } else {
+      hostEl.classList.remove('hidden');
+      for (const [id, wrap] of frameEls.entries()) {
+        wrap.classList.toggle('hidden', id !== state.activeId);
       }
     }
 
@@ -183,6 +599,14 @@
     });
     barEl.querySelectorAll('[data-ws-activate]').forEach((el) => {
       el.addEventListener('click', () => activateTab(el.dataset.wsActivate));
+    });
+    barEl.querySelectorAll('[data-ws-reload]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const wrap = frameEls.get(el.dataset.wsReload);
+        const iframe = wrap?.querySelector('iframe');
+        if (iframe) iframe.src = iframe.src;
+      });
     });
     barEl.querySelectorAll('[data-ws-close]').forEach((el) => {
       el.addEventListener('click', (e) => {
@@ -198,9 +622,11 @@
       });
     });
     barEl.querySelector('#tl-ws-btn-cmd')?.addEventListener('click', () => window.TunLinkCommandPalette?.open?.());
+    barEl.querySelector('#tl-ws-btn-plus')?.addEventListener('click', toggleLauncher);
     barEl.querySelector('#tl-ws-btn-new')?.addEventListener('click', toggleLauncher);
     barEl.querySelector('#tl-ws-btn-split')?.addEventListener('click', toggleSplit);
     barEl.querySelector('#tl-ws-btn-reset')?.addEventListener('click', resetTabs);
+
     const presEl = barEl.querySelector('#tl-ws-presence');
     if (presEl && window.TunLinkTabLock) {
       const cnt = window.TunLinkTabLock.getOpenTabCount?.() || 1;
@@ -208,6 +634,7 @@
       presEl.textContent = cnt > 1 ? `${leader ? '👑' : '🔗'} ${cnt} tab` : '';
       presEl.style.display = cnt > 1 ? 'inline-flex' : 'none';
     }
+    syncBarVisibility();
     saveState();
   }
 
@@ -292,7 +719,7 @@
     const allItems = [...QUICK_DESTS, ...slotItems];
     launcherEl.innerHTML = `
       <div class="tl-ws-launcher-head">
-        <strong>Mở màn hình mới trong TunLink</strong>
+        <strong>＋ Mở màn hình mới trong TunLink</strong>
         <button type="button" class="tl-ws-tab-x" id="tl-ws-launcher-close">×</button>
       </div>
       <div class="tl-ws-launcher-grid">
@@ -311,9 +738,8 @@
   }
 
   function init() {
-    mainGrid = document.getElementById('main-grid');
-    if (!mainGrid || !mainGrid.parentElement) return;
-    origMainParent = mainGrid.parentElement;
+    if (!document.body) return;
+    injectStyles();
 
     barEl = document.createElement('div');
     barEl.id = 'tl-ws-tabbar';
@@ -328,9 +754,22 @@
     hostEl.id = 'tl-ws-host';
     hostEl.className = 'tl-ws-host hidden';
 
-    origMainParent.insertBefore(barEl, mainGrid);
-    origMainParent.insertBefore(launcherEl, mainGrid);
-    origMainParent.insertBefore(hostEl, mainGrid.nextSibling);
+    document.body.appendChild(barEl);
+    document.body.appendChild(launcherEl);
+    document.body.appendChild(hostEl);
+
+    // Watch #web-shell visibility on index.html so login screen hides tab bar cleanly
+    const webShell = document.getElementById('web-shell');
+    if (webShell && typeof MutationObserver === 'function') {
+      const obs = new MutationObserver(() => renderTabs());
+      obs.observe(webShell, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    // Update Tab 1 label when SPA switches views
+    window.addEventListener('popstate', () => renderTabs());
+    document.getElementById('workspace-tabs')?.addEventListener('click', () => {
+      setTimeout(() => renderTabs(), 50);
+    });
 
     // Middle-click / Ctrl+Click on sidebar links opens inside a new in-app tab
     document.getElementById('workspace-tabs')?.addEventListener('auxclick', (e) => {
@@ -338,7 +777,7 @@
       const a = e.target?.closest?.('a.tab-btn[href]');
       if (!a) return;
       e.preventDefault();
-      openTab(a.getAttribute('href'), a.textContent.trim().slice(0, 22), a.querySelector('.nav-ic')?.textContent || '📄');
+      openTab(a.getAttribute('href'), a.textContent.replace('↗', '').trim().slice(0, 22), a.querySelector('.nav-ic')?.textContent || '📄');
     });
     document.getElementById('workspace-tabs')?.addEventListener('click', (e) => {
       if (!(e.ctrlKey || e.metaKey || e.shiftKey)) return;
@@ -346,7 +785,7 @@
       if (!a) return;
       e.preventDefault();
       e.stopPropagation();
-      openTab(a.getAttribute('href'), a.textContent.trim().slice(0, 22), a.querySelector('.nav-ic')?.textContent || '📄');
+      openTab(a.getAttribute('href'), a.textContent.replace('↗', '').trim().slice(0, 22), a.querySelector('.nav-ic')?.textContent || '📄');
     }, true);
 
     // Subtle ↗ "Mở ở tab mới" button on sidebar links
@@ -371,6 +810,13 @@
       a.appendChild(btn);
     });
 
+    document.addEventListener('click', (e) => {
+      if (!launcherEl || launcherEl.classList.contains('hidden')) return;
+      if (launcherEl.contains(e.target)) return;
+      if (e.target?.closest?.('#tl-ws-btn-plus, #tl-ws-btn-new')) return;
+      hideLauncher();
+    });
+
     document.addEventListener('keydown', (e) => {
       if (e.ctrlKey && e.altKey && (e.key === 't' || e.key === 'T')) {
         e.preventDefault();
@@ -380,13 +826,14 @@
       }
     });
 
-    renderTabs();
     window.TunLinkTabLock?.onPresenceChange?.((info) => {
       const presEl = barEl?.querySelector('#tl-ws-presence');
       if (!presEl || !info) return;
       presEl.textContent = info.tabCount > 1 ? `${info.isLeader ? '👑' : '🔗'} ${info.tabCount} tab` : '';
       presEl.style.display = info.tabCount > 1 ? 'inline-flex' : 'none';
     });
+
+    renderTabs();
   }
 
   window.TunLinkWorkspaceTabs = {
