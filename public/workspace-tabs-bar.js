@@ -8,7 +8,13 @@
   const STYLE_ID = 'tl-ws-tabs-style';
   const TABBAR_HEIGHT_PX = 40;
   const params = new URLSearchParams(window.location.search || '');
-  const IS_EMBED = params.get('embed') === '1';
+  const IS_EMBED = (() => {
+    try {
+      return params.get('embed') === '1' || window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
 
   function injectStyles() {
     if (document.getElementById(STYLE_ID)) return;
@@ -23,11 +29,6 @@
       html.tl-embed-mode .failsafe-bar,
       html.tl-embed-mode .site-header,
       html.tl-embed-mode .top-bar,
-      html.tl-embed-mode #section-stats,
-      html.tl-embed-mode #left-sidebar,
-      html.tl-embed-mode #side-dock,
-      html.tl-embed-mode .side-dock,
-      html.tl-embed-mode #mobile-quick-strip,
       html.tl-embed-mode .tl-ws-tabbar,
       html.tl-embed-mode .tl-ws-launcher,
       html.tl-embed-mode .tl-ws-host {
@@ -36,9 +37,6 @@
       html.tl-embed-mode body {
         padding-top: 0 !important;
         margin-top: 0 !important;
-      }
-      html.tl-embed-mode .main-grid {
-        grid-template-columns: 1fr !important;
       }
       html.tl-embed-mode .chat-app,
       html.tl-embed-mode .app-shell {
@@ -411,8 +409,8 @@
     { label: 'Cần hỗ trợ', icon: '🙋', url: '/help' }
   ];
 
-  function detectCurrentTabMeta() {
-    const p = (window.location.pathname || '/').replace(/^\/\d+(?=\/|$)/, '') || '/';
+  function detectTabMetaForPath(rawPath) {
+    const p = String(rawPath || '/').replace(/^\/\d+(?=\/|$)/, '') || '/';
     const map = [
       ['/chat', '💬', 'Chat AI'],
       ['/ai', '🧠', 'AI Swarm'],
@@ -440,7 +438,11 @@
     for (const [prefix, icon, label] of map) {
       if (p === prefix || p.startsWith(`${prefix}/`)) return { icon, label };
     }
-    return { icon: '🏠', label: 'Chính' };
+    return { icon: '🏠', label: 'Trang chủ' };
+  }
+
+  function detectCurrentTabMeta() {
+    return detectTabMetaForPath(window.location.pathname || '/');
   }
 
   function toEmbedUrl(rawUrl) {
@@ -501,6 +503,30 @@
     return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
+  function syncTabFromIframe(tab, iframe) {
+    if (!tab || !iframe) return;
+    try {
+      const loc = iframe.contentWindow?.location;
+      if (!loc || loc.origin !== window.location.origin) return;
+      const cleanPath = stripEmbedUrl(`${loc.pathname}${loc.search || ''}${loc.hash || ''}`);
+      const meta = detectTabMetaForPath(loc.pathname);
+      if (tab.url === cleanPath && tab.label === meta.label && tab.icon === meta.icon) return;
+      tab.url = cleanPath;
+      tab.label = meta.label;
+      tab.icon = meta.icon;
+      const tabNode = barEl?.querySelector(`.tl-ws-tab[data-ws-id="${tab.id}"]`);
+      if (tabNode) {
+        const ic = tabNode.querySelector('.tl-ws-tab-ic');
+        const lbl = tabNode.querySelector('.tl-ws-tab-lbl');
+        const mainBtn = tabNode.querySelector('.tl-ws-tab-main');
+        if (ic) ic.textContent = meta.icon;
+        if (lbl) lbl.textContent = meta.label;
+        if (mainBtn) mainBtn.title = cleanPath;
+      }
+      saveState();
+    } catch {}
+  }
+
   function ensureFrame(tab) {
     if (frameEls.has(tab.id)) return frameEls.get(tab.id);
     const wrap = document.createElement('div');
@@ -511,6 +537,7 @@
     iframe.src = toEmbedUrl(tab.url);
     iframe.title = tab.label || 'TunLink Tab';
     iframe.setAttribute('loading', 'eager');
+    iframe.addEventListener('load', () => syncTabFromIframe(tab, iframe));
     wrap.appendChild(iframe);
     hostEl.appendChild(wrap);
     frameEls.set(tab.id, wrap);
@@ -562,7 +589,7 @@
           <button type="button" class="tl-ws-tab-x" data-ws-close="${esc(t.id)}" title="Đóng tab">×</button>
         </div>`;
       }),
-      `<button type="button" class="tl-ws-plus-btn" id="tl-ws-btn-plus" title="Mở tab mới (Ctrl+Alt+T)">＋</button>`
+      `<button type="button" class="tl-ws-plus-btn" id="tl-ws-btn-plus" title="Mở tab mới (Trang chủ) — Ctrl+Alt+T">＋</button>`
     ].join('');
 
     const splitActive = Boolean(state.splitId);
@@ -571,7 +598,6 @@
       <div class="tl-ws-actions">
         <span id="tl-ws-presence" class="tl-ws-presence" title="Trạng thái điều phối giữa các tab trình duyệt"></span>
         <button type="button" class="tl-ws-btn" id="tl-ws-btn-cmd" title="Tìm nhanh mọi chức năng (Ctrl+K)">⌘K<span class="lbl-hide-sm"> Tìm</span></button>
-        <button type="button" class="tl-ws-btn" id="tl-ws-btn-new" title="Mở tab mới (Ctrl+Alt+T)">＋<span class="lbl-hide-sm"> Tab mới</span></button>
         <button type="button" class="tl-ws-btn ${splitActive ? 'active' : ''}" id="tl-ws-btn-split" title="Chia đôi màn hình 2 tab cạnh nhau" ${state.tabs.length === 0 ? 'disabled' : ''}>◫<span class="lbl-hide-sm"> Chia đôi</span></button>
         ${state.tabs.length > 0 ? '<button type="button" class="tl-ws-btn" id="tl-ws-btn-reset" title="Đóng toàn bộ tab phụ & quay về màn hình chính">↺<span class="lbl-hide-sm"> Đóng tab phụ</span></button>' : ''}
       </div>
@@ -639,8 +665,7 @@
       });
     });
     barEl.querySelector('#tl-ws-btn-cmd')?.addEventListener('click', () => window.TunLinkCommandPalette?.open?.());
-    barEl.querySelector('#tl-ws-btn-plus')?.addEventListener('click', toggleLauncher);
-    barEl.querySelector('#tl-ws-btn-new')?.addEventListener('click', toggleLauncher);
+    barEl.querySelector('#tl-ws-btn-plus')?.addEventListener('click', () => openTab('/', 'Trang chủ', '🏠'));
     barEl.querySelector('#tl-ws-btn-split')?.addEventListener('click', toggleSplit);
     barEl.querySelector('#tl-ws-btn-reset')?.addEventListener('click', resetTabs);
 
@@ -837,11 +862,22 @@
     document.addEventListener('keydown', (e) => {
       if (e.ctrlKey && e.altKey && (e.key === 't' || e.key === 'T')) {
         e.preventDefault();
-        toggleLauncher();
+        openTab('/', 'Trang chủ', '🏠');
       } else if (e.key === 'Escape' && launcherEl && !launcherEl.classList.contains('hidden')) {
         hideLauncher();
       }
     });
+
+    setInterval(() => {
+      if (document.hidden) return;
+      for (const tab of state.tabs) {
+        const wrap = frameEls.get(tab.id);
+        const iframe = wrap?.querySelector('iframe');
+        if (iframe && wrap && !wrap.classList.contains('hidden')) {
+          syncTabFromIframe(tab, iframe);
+        }
+      }
+    }, 1200);
 
     window.TunLinkTabLock?.onPresenceChange?.((info) => {
       const presEl = barEl?.querySelector('#tl-ws-presence');
@@ -859,7 +895,7 @@
     activateTab,
     toggleSplit,
     resetTabs,
-    toggleLauncher,
+    toggleLauncher: () => openTab('/', 'Trang chủ', '🏠'),
     getState: () => ({ ...state, tabs: [...state.tabs] })
   };
 

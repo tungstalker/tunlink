@@ -83,3 +83,19 @@ test('readSystemIncident auto-dismisses stale update_rollback incident supersede
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('v5.25.72: + opens Home tab directly, iframe auto-detects embed mode, and keeps sidebar navigable', () => {
+  const fsBar = fs.readFileSync(new URL('../public/failsafe-bar.js', import.meta.url), 'utf8');
+  assert.match(fsBar, /window\.self\s*!==\s*window\.top/);
+  assert.match(fsBar, /tl-embed-hide-fs/);
+  assert.match(fsBar, /activateTab\?\.\('main'\)/);
+
+  const wsBar = fs.readFileSync(new URL('../public/workspace-tabs-bar.js', import.meta.url), 'utf8');
+  assert.match(wsBar, /window\.self\s*!==\s*window\.top/);
+  assert.match(wsBar, /openTab\('\/',\s*'Trang chủ',\s*'🏠'\)/);
+  assert.match(wsBar, /syncTabFromIframe/);
+  assert.doesNotMatch(wsBar, /html\.tl-embed-mode #left-sidebar/);
+
+  const css = fs.readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(css, /html\.tl-embed-mode #left-sidebar/);
+});

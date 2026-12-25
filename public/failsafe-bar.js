@@ -6,14 +6,20 @@
 
   const IS_EMBED = (() => {
     try {
-      return new URLSearchParams(window.location.search || '').get('embed') === '1';
+      return new URLSearchParams(window.location.search || '').get('embed') === '1' || window.self !== window.top;
     } catch {
-      return false;
+      return true;
     }
   })();
   if (IS_EMBED) {
     document.documentElement.classList.add('tl-embed-mode');
     document.documentElement.style.setProperty('--tl-topbar-h', '0px');
+    if (!document.getElementById('tl-embed-hide-fs')) {
+      const st = document.createElement('style');
+      st.id = 'tl-embed-hide-fs';
+      st.textContent = 'html.tl-embed-mode #tunlink-failsafe-topbar,html.tl-embed-mode #failsafe-bar,html.tl-embed-mode .failsafe-bar{display:none!important;}html.tl-embed-mode body{padding-top:0!important;}';
+      (document.head || document.documentElement)?.appendChild(st);
+    }
     const existing = document.getElementById('tunlink-failsafe-topbar');
     if (existing) existing.style.display = 'none';
     window.TunLinkFailsafeBar = {
@@ -264,6 +270,14 @@
 
   function goHome(ev) {
     try {
+      try {
+        const ws = window.TunLinkWorkspaceTabs;
+        if (ws) {
+          const st = ws.getState?.();
+          if (st?.splitId) ws.toggleSplit?.();
+          if (st?.activeId && st.activeId !== 'main') ws.activateTab?.('main');
+        }
+      } catch {}
       const webShell = document.getElementById('web-shell');
       const onDashboard = Boolean(webShell && !webShell.classList.contains('hidden') && typeof window.switchWorkspaceTab === 'function');
       if (onDashboard) {
