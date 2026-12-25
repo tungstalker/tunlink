@@ -27711,3 +27711,17 @@ window.refreshSwarmLoadBanner = async function () {
     el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>⚖️ Tải Swarm:</strong>${pills || '<span class="muted">Chưa có node online</span>'}${metricsPill}${drainPill}</div><span class="muted small-text">${escapeHtml(advice)}</span>`;
   } catch {}
 };
+
+// Pulse 16: auto-refresh Swarm Load & Auto-Bug-Loop panels when their tab is visible (leader-safe)
+setInterval(() => {
+  if (document.hidden) return;
+  if (window.TunLinkTabLock && !window.TunLinkTabLock.isLeader()) return;
+  const aiPane = document.getElementById('tab-ai');
+  if (aiPane && !aiPane.classList.contains('hidden')) {
+    try { window.refreshSwarmLoadBanner?.(); } catch {}
+  }
+  const wdPane = document.getElementById('tab-watchdog');
+  if (wdPane && !wdPane.classList.contains('hidden')) {
+    try { window.refreshAutoEvolvePanel?.(); } catch {}
+  }
+}, 15000);
