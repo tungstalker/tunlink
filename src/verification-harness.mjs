@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, ROOT_DIR, ensureDataDir } from './config.mjs';
+import { WriteAheadJournal } from './wal-journal.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -209,24 +210,65 @@ export class AutoBugTracker {
   constructor({ storePath = AUTO_BUG_LIST_PATH, repoRoot = ROOT_DIR } = {}) {
     this.storePath = storePath;
     this.repoRoot = path.resolve(repoRoot || ROOT_DIR);
+    this.wal = new WriteAheadJournal({ journalPath: `${storePath}.wal.jsonl` });
+    this._walWrites = 0;
     this.state = this._load();
   }
 
   _load() {
+    let loaded = null;
     try {
       if (fs.existsSync(this.storePath)) {
         const parsed = JSON.parse(fs.readFileSync(this.storePath, 'utf8'));
-        if (parsed && Array.isArray(parsed.bugs)) return parsed;
+        if (parsed && Array.isArray(parsed.bugs)) loaded = parsed;
       }
     } catch {}
-    return { bugs: [], lastScanAt: null, stats: { totalDetected: 0, totalVerifiedFixed: 0, totalRejectedDishonest: 0 } };
+    if (!loaded) {
+      loaded = { bugs: [], lastScanAt: null, stats: { totalDetected: 0, totalVerifiedFixed: 0, totalRejectedDishonest: 0 } };
+      try {
+        const replay = this.wal.replay({
+          onEntry: (ev) => {
+            if (!ev || !ev.type) return;
+            if (ev.type === 'register' && ev.bug?.id) {
+              if (!loaded.bugs.some((b) => b.id === ev.bug.id)) {
+                loaded.bugs.unshift(ev.bug);
+                loaded.stats.totalDetected = (loaded.stats.totalDetected || 0) + 1;
+              }
+            } else if (ev.type === 'fix-attempt' && ev.bugId) {
+              const target = loaded.bugs.find((b) => b.id === ev.bugId);
+              if (target && ev.attempt) {
+                target.attempts = Array.isArray(target.attempts) ? target.attempts : [];
+                target.attempts.push(ev.attempt);
+                if (ev.attempt.verified) {
+                  target.status = 'verified_fixed';
+                  target.verifiedFixedAt = ev.attempt.at;
+                  loaded.stats.totalVerifiedFixed = (loaded.stats.totalVerifiedFixed || 0) + 1;
+                }
+              }
+            }
+          }
+        });
+        if (replay.appliedCount > 0) loaded.recoveredFromWal = replay.appliedCount;
+      } catch {}
+    }
+    return loaded;
   }
 
-  _save() {
+  _save(walEvent = null) {
     try {
       ensureDataDir();
       fs.mkdirSync(path.dirname(this.storePath), { recursive: true });
-      fs.writeFileSync(this.storePath, JSON.stringify(this.state, null, 2) + '\n', 'utf8');
+      if (walEvent) {
+        this.wal.append(walEvent);
+        this._walWrites += 1;
+      }
+      const tmp = `${this.storePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2) + '\n', 'utf8');
+      fs.renameSync(tmp, this.storePath);
+      if (this._walWrites >= 20) {
+        this.wal.compact({ bugCount: this.state.bugs.length, stats: this.state.stats });
+        this._walWrites = 0;
+      }
     } catch {}
   }
 
@@ -269,7 +311,7 @@ export class AutoBugTracker {
     };
     this.state.bugs.unshift(bug);
     this.state.stats.totalDetected = (this.state.stats.totalDetected || 0) + 1;
-    this._save();
+    this._save({ type: 'register', bug });
     return bug;
   }
 
@@ -314,7 +356,7 @@ export class AutoBugTracker {
       bug.status = 'open';
       this.state.stats.totalRejectedDishonest = (this.state.stats.totalRejectedDishonest || 0) + 1;
     }
-    this._save();
+    this._save({ type: 'fix-attempt', bugId, attempt });
     return { ok: true, bug, verified };
   }
 

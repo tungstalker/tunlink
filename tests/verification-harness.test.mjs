@@ -114,3 +114,24 @@ test('detectDishonestNoOpClaim and parseNodeTestSummary work accurately', () => 
   const parsed = parseNodeTestSummary('ℹ tests 5\nℹ pass 4\nℹ fail 1');
   assert.deepEqual(parsed, { found: true, passCount: 4, failCount: 1 });
 });
+
+test('AutoBugTracker recovers bugs and verified fixes from WAL after corrupted JSON store', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-bug-wal-'));
+  try {
+    const storePath = path.join(tmp, 'bugs.json');
+    const t1 = new AutoBugTracker({ storePath, repoRoot: tmp });
+    const bug = t1.registerBug({ source: 'http-probe', severity: 'high', title: 'Timeout /api/x', file: '/api/x' });
+    t1.recordFixAttempt(bug.id, { harnessResult: { passed: true, evidenceSummary: 'ok' }, retestPassed: true });
+
+    // Corrupt primary JSON store to simulate sudden crash mid-write
+    fs.writeFileSync(storePath, '{"bugs":[corrupted', 'utf8');
+
+    const t2 = new AutoBugTracker({ storePath, repoRoot: tmp });
+    assert.equal(t2.listBugs().length, 1);
+    assert.equal(t2.listBugs()[0].title, 'Timeout /api/x');
+    assert.equal(t2.listBugs()[0].status, 'verified_fixed');
+    assert.equal(t2.state.recoveredFromWal, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
