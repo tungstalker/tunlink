@@ -28,7 +28,7 @@ export const POUW_MAX_FANOUT = 5;
 export const POUW_MAX_DEPTH = 2;
 
 export function isMapReduceEnabled() {
-  return envFlag('TUNLINK_MAP_REDUCE', false);
+  return envFlag('TUNLINK_MAP_REDUCE', true);
 }
 
 export function mapReduceMaxParts() {

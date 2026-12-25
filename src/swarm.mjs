@@ -3649,7 +3649,45 @@ export class SwarmOrchestrator {
   async _callNodeAiCore({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], imageParts = [], signal = null, onDelta = null, pinEngine = false, deferLocalFallback = false }) {
     const cfg = this.getConfig();
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
-    if (!resolved) throw new Error(`Không tìm thấy máy AI: ${targetNodeId}`);
+    if (!resolved || (resolved.node?.viaHub && !resolved.baseUrl)) {
+      const relayMeta = resolved?.node || (typeof this.getKnownPeer === 'function' ? this.getKnownPeer(targetNodeId) : null);
+      const hubNodeId = relayMeta?.hubNodeId || relayMeta?.viaHubNodeId || '';
+      const hubResolved = hubNodeId && hubNodeId !== cfg.nodeId ? this.resolveTarget(hubNodeId, null) : null;
+      if (hubResolved && hubResolved.baseUrl && !hubResolved.isSelf) {
+        const relayRes = await peerRpcFetch(
+          `${hubResolved.baseUrl}/api/ai-bus/ask`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(typeof this.peerAuthHeaders === 'function' ? this.peerAuthHeaders(hubResolved.peer) : {})
+            },
+            body: JSON.stringify({
+              targetNodeId: relayMeta?.nodeId || targetNodeId,
+              engine,
+              model,
+              messages,
+              prompt,
+              from: 'hub-relay',
+              noRelay: true
+            }),
+            signal: signal || undefined
+          },
+          60000,
+          `Hub-relay ${hubResolved.node?.nodeName || hubNodeId}`
+        );
+        const relayData = await relayRes.json().catch(() => ({}));
+        if (!relayRes.ok || relayData.ok === false) {
+          throw new Error(relayData.error || `Hub-relay HTTP ${relayRes.status}`);
+        }
+        return {
+          ...relayData,
+          relayedViaHub: hubNodeId,
+          nodeName: relayData.nodeName || relayMeta?.nodeName || targetNodeId
+        };
+      }
+      if (!resolved) throw new Error(`Không tìm thấy máy AI: ${targetNodeId}`);
+    }
 
     const rawImages = (Array.isArray(images) && images.length > 0
       ? images

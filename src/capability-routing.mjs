@@ -510,6 +510,13 @@ export function pickBalancedNodeForTask(nodes = [], options = {}, state = {}) {
   } = options || {};
   const roundRobinState = state?.roundRobinState || { lightCursor: 0 };
   const activeWorkByNode = state?.activeWorkByNode || null;
+  const ewmaLatencyByNode = state?.ewmaLatencyByNode || null;
+  const getLatencyMs = (nodeId) => {
+    if (!ewmaLatencyByNode) return 0;
+    const v = ewmaLatencyByNode instanceof Map ? ewmaLatencyByNode.get(nodeId) : ewmaLatencyByNode[nodeId];
+    return Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0;
+  };
+  const isWarm = (n) => Array.isArray(n?.loadedModels) && n.loadedModels.length > 0 ? 1 : 0;
   const excluded = new Set(Array.isArray(excludeNodeIds) ? excludeNodeIds.map((id) => String(id || '')).filter(Boolean) : []);
   const weight = classifyTaskWeight(instruction, { category, contextLength, hasMedia, needsVision, explicitWeight });
 
@@ -559,7 +566,14 @@ export function pickBalancedNodeForTask(nodes = [], options = {}, state = {}) {
       const minActive = Math.min(...lightPool.map((c) => c.activeCount));
       const tied = lightPool
         .filter((c) => c.activeCount === minActive)
-        .sort((a, b) => String(a.node.nodeId).localeCompare(String(b.node.nodeId)));
+        .sort((a, b) => {
+          const latA = getLatencyMs(a.node.nodeId);
+          const latB = getLatencyMs(b.node.nodeId);
+          if (latA > 0 && latB > 0 && Math.abs(latA - latB) > 1500) return latA - latB;
+          const wDiff = isWarm(b.node) - isWarm(a.node);
+          if (wDiff !== 0) return wDiff;
+          return String(a.node.nodeId).localeCompare(String(b.node.nodeId));
+        });
       const idx = Math.abs(Number(roundRobinState.lightCursor) || 0) % tied.length;
       const chosen = tied[idx];
       roundRobinState.lightCursor = (idx + 1) % tied.length;
@@ -576,7 +590,15 @@ export function pickBalancedNodeForTask(nodes = [], options = {}, state = {}) {
   // Heavy task (or fallback when zero light nodes exist)
   const heavyPool = candidates.filter((c) => c.cap.swarmTier === 'heavy');
   const pool = heavyPool.length > 0 ? heavyPool : candidates;
-  pool.sort((a, b) => a.activeCount - b.activeCount || b.cap.vramGb - a.cap.vramGb);
+  pool.sort((a, b) => {
+    if (a.activeCount !== b.activeCount) return a.activeCount - b.activeCount;
+    const wDiff = isWarm(b.node) - isWarm(a.node);
+    if (wDiff !== 0) return wDiff;
+    const latA = getLatencyMs(a.node.nodeId);
+    const latB = getLatencyMs(b.node.nodeId);
+    if (latA > 0 && latB > 0 && Math.abs(latA - latB) > 2000) return latA - latB;
+    return b.cap.vramGb - a.cap.vramGb;
+  });
   const chosen = pool[0];
   return {
     node: chosen.node,
