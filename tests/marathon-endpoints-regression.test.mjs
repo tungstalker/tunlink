@@ -50,3 +50,10 @@ test('4-way version sync matches across package.json, server.mjs, and index.html
   assert.equal(loginMatch[1], pkg.version);
   assert.equal(badgeMatch[1], pkg.version);
 });
+
+test('chat.html includes Ctrl+K command palette script and styles', () => {
+  const chatHtml = fs.readFileSync(new URL('../public/chat.html', import.meta.url), 'utf8');
+  assert.match(chatHtml, /<script src="\/command-palette\.js"><\/script>/);
+  const chatCss = fs.readFileSync(new URL('../public/chat.css', import.meta.url), 'utf8');
+  assert.match(chatCss, /\.tl-cmd-backdrop/);
+});
