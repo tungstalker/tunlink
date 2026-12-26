@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   validateVmName,
   validateVmImage,
   detectHostVmCapabilities,
   extractVmActionsFromReply,
-  buildVmSummaryForAiPrompt
+  buildVmSummaryForAiPrompt,
+  cleanupTestContainers
 } from '../src/vm-manager.mjs';
 import {
   isControlProtectedPeerPath,
@@ -142,4 +144,78 @@ test('UI and Swarm wire Máy ảo sidebar menu, /vms SPA route, and vm-agent', (
   assert.match(serverMjs, /'vms',\s*'vm'/);
   assert.match(swarmMjs, /eng === 'vm-agent'/);
   assert.match(swarmMjs, /extractVmActionsFromReply/);
+});
+
+test('cleanupTestContainers enforces dryRun default, -tunlink-test suffix, ownership, running guard, hex ID & CRLF safety', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-vm-clean-'));
+  try {
+    const oldTs = '2026-12-20 10:00:00 +0700 +07';
+    const newTs = '2026-12-26 17:00:00 +0700 +07';
+    const nowMs = Date.parse('2026-12-26T17:30:00+07:00');
+    const sampleRows = [
+      { ID: 'a1b2c3d4e5f6', Names: '/prod-app', Labels: 'tunlink.vm=1', State: 'exited', CreatedAt: oldTs },
+      { ID: 'b1b2c3d4e5f6', Names: 'rogue-tunlink-test\r', Labels: '', State: 'exited', CreatedAt: oldTs },
+      { ID: 'not-hex-id!!', Names: 'bad-id-tunlink-test', Labels: 'tunlink.vm=1', State: 'exited', CreatedAt: oldTs },
+      { ID: 'c1b2c3d4e5f6', Names: 'run-tunlink-test', Labels: 'tunlink.vm=1', State: 'running', CreatedAt: oldTs },
+      { ID: 'd1b2c3d4e5f6', Names: 'fresh-tunlink-test', Labels: 'tunlink.vm=1', State: 'exited', CreatedAt: newTs },
+      { ID: 'e1b2c3d4e5f6', Names: '/old-tunlink-test\r', Labels: 'tunlink.vm=1', State: 'exited', CreatedAt: oldTs }
+    ].map((r) => JSON.stringify(r)).join('\r\n');
+
+    const calls = [];
+    const dockerRunner = async (args) => {
+      calls.push(args);
+      if (args[0] === 'ps') return { ok: true, stdout: sampleRows, stderr: '' };
+      if (args[0] === 'rm') return { ok: true, stdout: '', stderr: '' };
+      return { ok: false, stdout: '', stderr: 'unexpected' };
+    };
+
+    // 1. Default omitted dryRun is strictly true (zero rm calls)
+    const dryRes = await cleanupTestContainers({ dataDir: tmpDir, dockerRunner, nowMs, maxAgeHours: 24 });
+    assert.equal(dryRes.ok, true);
+    assert.equal(dryRes.dryRun, true);
+    assert.equal(dryRes.scanned, 5);
+    assert.equal(dryRes.removed.length, 0);
+    assert.equal(dryRes.wouldRemove.length, 1);
+    assert.equal(dryRes.wouldRemove[0].name, 'old-tunlink-test');
+    assert.equal(dryRes.skipped.find((s) => s.name === 'rogue-tunlink-test')?.reason, 'not_owned');
+    assert.equal(dryRes.skipped.find((s) => s.name === 'bad-id-tunlink-test')?.reason, 'invalid_id');
+    assert.equal(dryRes.skipped.find((s) => s.name === 'run-tunlink-test')?.reason, 'running');
+    assert.equal(dryRes.skipped.find((s) => s.name === 'fresh-tunlink-test')?.reason, 'too_new');
+    assert.equal(calls.filter((c) => c[0] === 'rm').length, 0);
+
+    // 2. Live delete without force removes only old exited owned test container
+    const rmRes = await cleanupTestContainers({ dryRun: false, force: false, dataDir: tmpDir, dockerRunner, nowMs, maxAgeHours: 24 });
+    assert.equal(rmRes.ok, true);
+    assert.equal(rmRes.removed.length, 1);
+    assert.equal(rmRes.removed[0].name, 'old-tunlink-test');
+    assert.deepEqual(calls.filter((c) => c[0] === 'rm'), [['rm', 'e1b2c3d4e5f6']]);
+
+    // 3. force=true removes running test container with rm -f
+    calls.length = 0;
+    const forceRes = await cleanupTestContainers({ dryRun: false, force: true, dataDir: tmpDir, dockerRunner, nowMs, maxAgeHours: 24 });
+    assert.equal(forceRes.ok, true);
+    assert.equal(forceRes.removed.length, 2);
+    assert.ok(calls.some((c) => c[0] === 'rm' && c[1] === '-f' && c[2] === 'c1b2c3d4e5f6'));
+
+    // 4. Zero matches and validation errors
+    const zeroRes = await cleanupTestContainers({
+      dataDir: tmpDir,
+      dockerRunner: async () => ({ ok: true, stdout: '', stderr: '' })
+    });
+    assert.deepEqual(zeroRes, { ok: true, dryRun: true, scanned: 0, wouldRemove: [], removed: [], skipped: [] });
+
+    const badAge = await cleanupTestContainers({ maxAgeHours: -5, dataDir: tmpDir, dockerRunner });
+    assert.equal(badAge.ok, false);
+    assert.equal(badAge.validationError, true);
+
+    const badLimit = await cleanupTestContainers({ limit: 0, dataDir: tmpDir, dockerRunner });
+    assert.equal(badLimit.ok, false);
+    assert.equal(badLimit.validationError, true);
+
+    const serverMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+    assert.match(serverMjs, /pathname === '\/api\/vms\/cleanup-tests'/);
+    assert.match(serverMjs, /cleanupTestContainers\(/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

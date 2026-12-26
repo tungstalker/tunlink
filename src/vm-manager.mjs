@@ -1262,3 +1262,130 @@ export function extractVmActionsFromReply(replyText = '', maxActions = 4) {
   }
   return actions.slice(0, maxActions);
 }
+
+let cleanupTestsInFlight = false;
+
+function parseDockerCreatedAtMs(raw) {
+  const s = String(raw || '').replace(/\r/g, '').trim();
+  if (!s) return NaN;
+  const direct = Date.parse(s);
+  if (Number.isFinite(direct)) return direct;
+  // Docker often emits "YYYY-MM-DD HH:MM:SS +0700 +07" or "YYYY-MM-DD HH:MM:SS +0000 UTC"
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+([+-]\d{2})(\d{2})/);
+  if (m) {
+    return Date.parse(`${m[1]}T${m[2]}${m[3]}:${m[4]}`);
+  }
+  return NaN;
+}
+
+/**
+ * Safely scan and optionally delete TunLink-owned Docker test containers matching *-tunlink-test.
+ * Defaults strictly to dryRun=true and skips running containers unless force=true.
+ */
+export async function cleanupTestContainers({
+  dryRun = true,
+  maxAgeHours = 24,
+  limit = 50,
+  force = false,
+  dataDir = DATA_DIR,
+  dockerRunner = execDocker,
+  nowMs = Date.now()
+} = {}) {
+  if (cleanupTestsInFlight) {
+    return { ok: false, busy: true, error: 'Đang có phiên dọn container test khác chạy.' };
+  }
+
+  const isDryRun = dryRun !== false;
+  const maxAgeHoursNum = Number(maxAgeHours);
+  if (!Number.isFinite(maxAgeHoursNum) || maxAgeHoursNum < 0) {
+    return { ok: false, validationError: true, error: 'maxAgeHours phải là số >= 0.' };
+  }
+  const limitNum = Number(limit);
+  if (!Number.isFinite(limitNum) || limitNum < 1) {
+    return { ok: false, validationError: true, error: 'limit phải là số >= 1.' };
+  }
+  const safeLimit = Math.min(Math.max(1, Math.floor(limitNum)), 50);
+
+  cleanupTestsInFlight = true;
+  try {
+    const psRes = await dockerRunner(['ps', '-a', '--format', '{{json .}}'], 8000);
+    if (!psRes?.ok) {
+      return { ok: false, dryRun: isDryRun, error: psRes?.stderr || psRes?.error || 'Docker daemon không khả dụng.' };
+    }
+
+    const meta = loadVmsMeta(dataDir);
+    const lines = String(psRes.stdout || '').split(/\r?\n/).filter((l) => l.trim());
+    let scanned = 0;
+    const candidates = [];
+    const skipped = [];
+
+    for (const line of lines) {
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const name = String(row?.Names || '').replace(/^\//, '').replace(/\r/g, '').trim();
+      const id = String(row?.ID || '').replace(/\r/g, '').trim();
+      if (!name || !/-tunlink-test$/i.test(name)) continue;
+
+      scanned += 1;
+      const labelsStr = String(row?.Labels || '');
+      const owned = labelsStr.includes('tunlink.vm=1') || Boolean(meta.vms?.[makeVmKey('docker', name)]);
+      if (!owned) {
+        skipped.push({ id, name, reason: 'not_owned' });
+        continue;
+      }
+      if (!/^[0-9a-f]{12,64}$/i.test(id)) {
+        skipped.push({ id, name, reason: 'invalid_id' });
+        continue;
+      }
+      const state = normalizeVmState(row?.State || row?.Status || '');
+      if (state === 'running' && !force) {
+        skipped.push({ id, name, reason: 'running' });
+        continue;
+      }
+      if (maxAgeHoursNum > 0) {
+        const createdMs = parseDockerCreatedAtMs(row?.CreatedAt);
+        if (Number.isFinite(createdMs) && nowMs - createdMs < maxAgeHoursNum * 3600_000) {
+          skipped.push({ id, name, reason: 'too_new' });
+          continue;
+        }
+      }
+      if (candidates.length >= safeLimit) {
+        skipped.push({ id, name, reason: 'limit_reached' });
+        continue;
+      }
+      candidates.push({ id, name, state });
+    }
+
+    if (isDryRun) {
+      return { ok: true, dryRun: true, scanned, wouldRemove: candidates, removed: [], skipped };
+    }
+
+    const removed = [];
+    let metaDirty = false;
+    for (const c of candidates) {
+      const rmArgs = force ? ['rm', '-f', c.id] : ['rm', c.id];
+      const rmRes = await dockerRunner(rmArgs, 10000);
+      if (rmRes?.ok) {
+        removed.push({ id: c.id, name: c.name });
+        const key = makeVmKey('docker', c.name);
+        if (meta.vms?.[key]) {
+          delete meta.vms[key];
+          metaDirty = true;
+        }
+      } else {
+        skipped.push({ id: c.id, name: c.name, reason: rmRes?.stderr || rmRes?.error || 'rm_failed' });
+      }
+    }
+    if (metaDirty) saveVmsMeta(meta, dataDir);
+
+    return { ok: true, dryRun: false, scanned, removed, skipped };
+  } catch (err) {
+    return { ok: false, dryRun: isDryRun, error: err?.message || String(err) };
+  } finally {
+    cleanupTestsInFlight = false;
+  }
+}

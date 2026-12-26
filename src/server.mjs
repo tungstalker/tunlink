@@ -306,7 +306,8 @@ import {
   createLocalVm,
   controlLocalVm,
   execInLocalVm,
-  connectLocalVmToTunLink
+  connectLocalVmToTunLink,
+  cleanupTestContainers
 } from './vm-manager.mjs';
 import { WorkflowEngine } from './workflow-engine.mjs';
 import {
@@ -378,7 +379,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.100';
+let APP_VERSION = '5.25.101';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -21055,6 +21056,17 @@ async function handleRequestInner(req, res) {
           testContainers,
           userVms: { count: userCount, running: userRunning }
         });
+      }
+      if (req.method === 'POST' && pathname === '/api/vms/cleanup-tests') {
+        const body = await readJsonBody(req);
+        const out = await cleanupTestContainers({
+          dryRun: body?.dryRun !== false,
+          maxAgeHours: body?.maxAgeHours ?? 24,
+          limit: body?.limit ?? 50,
+          force: Boolean(body?.force)
+        });
+        const status = out.busy ? 409 : out.validationError ? 400 : out.ok ? 200 : 500;
+        return sendJson(res, status, out);
       }
       if (req.method === 'POST' && pathname === '/api/vms/install-engine') {
         const body = await readJsonBody(req);
