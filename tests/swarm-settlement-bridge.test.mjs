@@ -138,3 +138,32 @@ test('server.mjs wires /api/settlement/* and ABI spec marks spec_only_not_deploy
   assert.match(allianceJs, /\/api\/settlement\/proof/);
   assert.match(allianceJs, /\/api\/settlement\/claim\/verify/);
 });
+
+test('SwarmSettlementBridge sanitizes NaN/Infinity config and corrupt stats, and saves atomically', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-stl-nan-'));
+  try {
+    const storePath = path.join(tmpDir, 'swarm-settlement-bridge.json');
+    fs.writeFileSync(storePath, JSON.stringify({
+      batches: [],
+      claimedKeys: [],
+      stats: { batchesCreated: 'bad', claimsVerified: 'oops', totalClaimedUsdcMicro: 'NaN' }
+    }), 'utf8');
+    const bridge = new SwarmSettlementBridge({
+      dataDir: tmpDir,
+      tokenUsdRate: 'abc',
+      maxBatches: Infinity
+    });
+    assert.equal(Number.isFinite(bridge.tokenUsdRate) && bridge.tokenUsdRate > 0, true);
+    assert.equal(bridge.maxBatches, 100);
+    const status = bridge.getStatus();
+    assert.equal(status.stats.batchesCreated, 0);
+    assert.equal(status.stats.claimsVerified, 0);
+    assert.equal(status.stats.totalClaimedUsdcMicro, 0);
+    assert.equal(status.stats.totalClaimedUsdc, 0);
+    bridge._save();
+    const files = fs.readdirSync(tmpDir);
+    assert.deepEqual(files, ['swarm-settlement-bridge.json']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

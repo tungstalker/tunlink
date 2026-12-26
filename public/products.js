@@ -1850,8 +1850,12 @@
       if (data && data.ok && data.conversation) {
         activeConversation = data.conversation;
         await loadStudioChatState(data.conversation.id);
+      } else {
+        showToast(`❌ Không tạo được phiên chat: ${data?.error || `HTTP ${res.status}`}`);
       }
-    } catch {}
+    } catch (err) {
+      showToast(`❌ Lỗi tạo phiên chat: ${err?.message || 'mất kết nối'}`);
+    }
   }
 
   async function clearStudioChat() {
@@ -1867,8 +1871,12 @@
         activeConversation = data.conversation;
         renderStudioChatMessages();
         showToast('🧹 Đã xóa nội dung phiên chat.');
+      } else {
+        showToast(`❌ Không xóa được phiên chat: ${data?.error || `HTTP ${res.status}`}`);
       }
-    } catch {}
+    } catch (err) {
+      showToast(`❌ Lỗi xóa phiên chat: ${err?.message || 'mất kết nối'}`);
+    }
   }
 
   async function sendStudioChat() {

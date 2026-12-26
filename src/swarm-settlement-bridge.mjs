@@ -12,6 +12,11 @@ import {
 
 const MICRO_SCALE = 10 ** USDC_DECIMALS;
 
+function finiteNumber(value, fallback = 0) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 function sha256(bufOrStr) {
   return crypto.createHash('sha256').update(bufOrStr).digest('hex');
 }
@@ -126,8 +131,9 @@ export class SwarmSettlementBridge {
   } = {}) {
     this.dataDir = path.resolve(dataDir || DATA_DIR);
     this.storePath = path.join(this.dataDir, 'swarm-settlement-bridge.json');
-    this.tokenUsdRate = Math.max(0.00001, Number(tokenUsdRate) || DEFAULT_TOKEN_USD_RATE);
-    this.maxBatches = Math.max(20, Number(maxBatches) || 100);
+    const rate = finiteNumber(tokenUsdRate, DEFAULT_TOKEN_USD_RATE);
+    this.tokenUsdRate = Math.max(0.00001, rate > 0 ? rate : DEFAULT_TOKEN_USD_RATE);
+    this.maxBatches = Math.max(20, Math.floor(finiteNumber(maxBatches, 100)));
     this.state = this._load();
   }
 
@@ -145,15 +151,14 @@ export class SwarmSettlementBridge {
 
   _load() {
     try {
-      if (!fs.existsSync(this.storePath)) return this._defaultState();
       const parsed = JSON.parse(fs.readFileSync(this.storePath, 'utf8'));
       return {
         batches: Array.isArray(parsed?.batches) ? parsed.batches.slice(0, this.maxBatches) : [],
         claimedKeys: Array.isArray(parsed?.claimedKeys) ? parsed.claimedKeys.slice(-5000) : [],
         stats: {
-          batchesCreated: Number(parsed?.stats?.batchesCreated || 0),
-          claimsVerified: Number(parsed?.stats?.claimsVerified || 0),
-          totalClaimedUsdcMicro: Number(parsed?.stats?.totalClaimedUsdcMicro || 0)
+          batchesCreated: Math.max(0, Math.floor(finiteNumber(parsed?.stats?.batchesCreated, 0))),
+          claimsVerified: Math.max(0, Math.floor(finiteNumber(parsed?.stats?.claimsVerified, 0))),
+          totalClaimedUsdcMicro: Math.max(0, Math.floor(finiteNumber(parsed?.stats?.totalClaimedUsdcMicro, 0)))
         }
       };
     } catch {
@@ -163,9 +168,14 @@ export class SwarmSettlementBridge {
 
   _save() {
     fs.mkdirSync(path.dirname(this.storePath), { recursive: true });
-    const tmp = `${this.storePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
-    fs.renameSync(tmp, this.storePath);
+    const tmp = `${this.storePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
+      fs.renameSync(tmp, this.storePath);
+    } catch (err) {
+      try { fs.unlinkSync(tmp); } catch {}
+      throw err;
+    }
   }
 
   getStatus() {
