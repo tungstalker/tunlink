@@ -34,6 +34,8 @@ const FORBIDDEN_PATH_PATTERNS = [
   { re: /(^|\/)chat-media\.key$/i, reason: 'Khóa mã hóa AES-256-GCM ảnh/video chat cục bộ' },
   { re: /\.tlenc$/i, reason: 'File media mã hóa cục bộ TunLink' },
   { re: /(^|\/)\.env(\..+)?$/i, reason: 'File biến môi trường .env' },
+  { re: /(^|\/)\.npmrc$/i, reason: 'File cấu hình .npmrc có thể chứa auth token' },
+  { re: /(^|\/)(id_rsa|id_ed25519|id_ecdsa|id_dsa)(\.priv)?$/i, reason: 'Khóa SSH riêng tư' },
   { re: /(^|\/)\.cloudflared(\/|$)/i, reason: 'Thông tin xác thực Cloudflare Tunnel' },
   { re: /(^|\/)local\.properties$/i, reason: 'Đường dẫn SDK cục bộ' },
   { re: /\.(pem|key|secret|p12|pfx|jks|keystore)$/i, reason: 'Khóa bảo mật / chứng chỉ' },
@@ -42,6 +44,7 @@ const FORBIDDEN_PATH_PATTERNS = [
   { re: /(^|\/)mobile\/(rust\/target|android\/\.gradle|android\/build|android\/app\/build|android\/app\/src\/main\/jniLibs|dist)(\/|$)/i, reason: 'Thư mục build/cache nặng của Mobile' },
   { re: /(^|\/)desktop\/src-tauri\/target(\/|$)/i, reason: 'Thư mục build/cache nặng của Desktop Rust' },
   { re: /\.(apk|aab|so|exe|dll|bak|log)$/i, reason: 'File nhị phân / log / backup cục bộ' },
+  { re: /(?:~|\.tmp|\.swp|\.bak(?:\.[^/]+)?)$/i, reason: 'File tạm / bản sao lưu cục bộ' },
   { re: /\.corrupt/i, reason: 'File backup cấu hình hỏng' },
   { re: /(^|\/)(Thumbs\.db|\.DS_Store)$/i, reason: 'File rác hệ điều hành' }
 ];
@@ -72,7 +75,7 @@ const ALLOWED_INSTALLER_BINARIES = new Set([
 ]);
 
 export function checkPathAllowed(relPath) {
-  const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  const norm = String(relPath || '').trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
   if (ALLOWED_INSTALLER_BINARIES.has(norm)) {
     return { allowed: true };
   }
