@@ -378,7 +378,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.91';
+let APP_VERSION = '5.25.92';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -20908,11 +20908,15 @@ async function handleRequestInner(req, res) {
       }
       if (req.method === 'GET' && pathname === '/api/vms/health') {
         const st = await getLocalVmStatus({ nodeId: config.nodeId, nodeName: config.nodeName });
-        const engines = st?.capabilities?.engines || {};
+        const rawEngines = st?.capabilities?.engines;
         const compactEngines = {};
-        for (const [k, v] of Object.entries(engines)) {
+        const entries = Array.isArray(rawEngines)
+          ? rawEngines.map((v, idx) => [String(v?.id || v?.engine || idx), v])
+          : Object.entries(rawEngines || {});
+        for (const [k, v] of entries) {
           compactEngines[k] = {
-            up: Boolean(v?.available || v?.installed),
+            up: Boolean(v?.runnable ?? v?.available ?? v?.installed),
+            installed: Boolean(v?.installed ?? v?.available),
             ...(v?.version ? { version: String(v.version).slice(0, 48) } : {})
           };
         }

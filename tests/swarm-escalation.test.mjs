@@ -100,6 +100,7 @@ test('server.mjs and slots.mjs wire /api/swarm/escalate/* routes', () => {
   assert.match(serverJs, /callHeavyLocalAiFn:/);
   assert.match(serverJs, /\/api\/vms\/health/);
   assert.match(serverJs, /-tunlink-test\$/);
+  assert.match(serverJs, /Array\.isArray\(rawEngines\)/);
 });
 
 test('structured abstain detection, Unicode Vietnamese escalation, and Tier 1.5 local-heavy resolution', async () => {

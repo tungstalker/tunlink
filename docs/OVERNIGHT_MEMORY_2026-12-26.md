@@ -169,6 +169,9 @@
 - **Wired Tier 1.5 `callHeavyLocalAiFn` live** into `POST /api/swarm/escalate/run` (`src/server.mjs`): automatically selects an online `tier === 'heavy'` Local AI GPU node (preferring a distinct node from Tier 1, sorted by lowest active work & highest VRAM) before touching Web AI/cloud.
 - **Added `GET /api/vms/health`** (`src/server.mjs`): minimal non-secret VM health endpoint exposing `engines`, `testContainers` (strictly `-tunlink-test` owned Docker containers), and aggregate `userVms: { count, running }`.
 
+## Wave 16 Fix (`v5.25.92`)
+- **Fixed `GET /api/vms/health` engine array keying** (`src/server.mjs`): mapped `capabilities.engines` array entries by `id` (`docker`, `multipass`, `kvm`) instead of numeric indices `"0"/"1"/"2"`, and distinguished `up` (`runnable`) from `installed`.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):
