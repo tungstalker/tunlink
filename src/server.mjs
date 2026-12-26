@@ -378,7 +378,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.99';
+let APP_VERSION = '5.25.100';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -798,7 +798,13 @@ function buildOwnSwarmMembersForPeer(peerNodeId) {
         online: Boolean(live?.online),
         activeModel: live?.activeModel || '',
         ollamaAvailable: Boolean(live?.ollama?.available),
+        models: (live?.ollama?.models || [])
+          .map((m) => (typeof m === 'string' ? m : m?.name || m?.model))
+          .filter(Boolean)
+          .slice(0, 24),
         vramGb: Number(live?.gpu?.vramGb || 0),
+        gpuName: String(live?.gpu?.name || ''),
+        ramGb: Number(live?.ram?.totalGb || live?.ramGb || live?.memory?.totalGb || 0),
         projects: Array.isArray(live?.projects)
           ? live.projects.slice(0, 32).map((pr) => ({
               id: String(pr.id || pr.name || ''),
@@ -2444,7 +2450,8 @@ function serveChatAttachmentBuffer(req, res, plainBuf, mimeType) {
 const swarm = new SwarmOrchestrator({
   helpRequests,
   getConfig: () => config,
-  getLinkedNodes: () => getLinkedNodes(),
+  getLinkedNodes: () => getLinkedNodes({ includeHubSiblings: true }),
+  getKnownPeer: (id) => findKnownHubPeer(id),
   resolveTarget: (nodeId, projectId) => findLinkedTarget(nodeId, projectId),
   peerAuthHeaders,
   peerFetch,
@@ -4505,10 +4512,94 @@ async function peerFetch(resolved, apiPath, options = {}) {
   }
 }
 
-async function getLinkedNodes() {
+function getHubSiblingNodes(baseNodes = [], swarmId = '') {
+  ensureSwarmState(config);
+  const activeSwarmId = String(swarmId || '').trim() || getActiveSwarmId(config);
+  const activeSwarmCfg = config.swarms?.[activeSwarmId];
+  if (!activeSwarmCfg || activeSwarmCfg.role !== 'member' || !activeSwarmCfg.knownPeers || typeof activeSwarmCfg.knownPeers !== 'object') {
+    return [];
+  }
+  const existingIds = new Set((baseNodes || []).map((n) => n?.nodeId).filter(Boolean));
+  const hubNode = (baseNodes || []).find((n) => n?.nodeId === activeSwarmCfg.hubNodeId) || null;
+  const hubPeerCfg = config.trustedPeers?.[activeSwarmCfg.hubNodeId] || null;
+  const hubOnline = Boolean(hubNode?.online);
+  const hubName = hubNode?.nodeName || hubPeerCfg?.nodeName || activeSwarmCfg.hubNodeName || activeSwarmCfg.hubNodeId || 'Hub';
+  const out = [];
+  for (const [sibId, kp] of Object.entries(activeSwarmCfg.knownPeers)) {
+    if (!sibId || existingIds.has(sibId) || isBlocked(sibId)) continue;
+    const ramGb = Number(kp?.ramGb || 0);
+    const kpModels = Array.isArray(kp?.models) && kp.models.length > 0
+      ? kp.models.map((m) => (typeof m === 'string' ? { name: m } : m)).filter((m) => m?.name)
+      : (kp?.activeModel ? [{ name: kp.activeModel }] : []);
+    out.push({
+      nodeId: sibId,
+      nodeName: String(kp?.nodeName || sibId),
+      platform: String(kp?.platform || 'unknown'),
+      online: Boolean(hubOnline && kp?.online),
+      isSelf: false,
+      paired: false,
+      viaHub: true,
+      hubNodeId: activeSwarmCfg.hubNodeId,
+      hubNodeName: hubName,
+      inActiveSwarm: true,
+      swarmIds: [activeSwarmId],
+      routeType: 'hub-relay',
+      activeModel: kp?.activeModel || '',
+      ...(ramGb > 0 ? { ramGb, ram: { totalGb: ramGb } } : {}),
+      ollama: kp?.ollamaAvailable !== undefined
+        ? {
+            available: Boolean(kp.ollamaAvailable),
+            models: kpModels,
+            loadedModels: []
+          }
+        : undefined,
+      gpu: kp?.vramGb ? { name: kp?.gpuName || 'GPU', vramGb: Number(kp.vramGb) } : undefined,
+      projects: Array.isArray(kp?.projects) ? kp.projects : []
+    });
+    existingIds.add(sibId);
+  }
+  return out;
+}
+
+function findKnownHubPeer(targetNodeId, swarmId = '') {
+  const needle = String(targetNodeId || '').trim();
+  if (!needle) return null;
+  ensureSwarmState(config);
+  const needleLower = needle.toLowerCase();
+  const preferredId = String(swarmId || '').trim() || getActiveSwarmId(config);
+  const swarmsMap = config.swarms || {};
+  const orderedIds = [
+    ...(preferredId && swarmsMap[preferredId] ? [preferredId] : []),
+    ...Object.keys(swarmsMap).filter((id) => id !== preferredId)
+  ];
+  for (const sid of orderedIds) {
+    const sw = swarmsMap[sid];
+    if (!sw || sw.role !== 'member' || !sw.knownPeers || typeof sw.knownPeers !== 'object') continue;
+    for (const [sibId, kp] of Object.entries(sw.knownPeers)) {
+      if (!sibId || isBlocked(sibId)) continue;
+      const kpName = String(kp?.nodeName || '').trim();
+      if (sibId === needle || (kpName && kpName.toLowerCase() === needleLower)) {
+        return {
+          nodeId: sibId,
+          nodeName: kpName || sibId,
+          platform: String(kp?.platform || 'unknown'),
+          viaHub: true,
+          hubNodeId: sw.hubNodeId,
+          hubNodeName: sw.hubNodeName || sw.hubNodeId || 'Hub',
+          online: Boolean(kp?.online)
+        };
+      }
+    }
+  }
+  return null;
+}
+
+async function getLinkedNodes({ includeHubSiblings = false, swarmId = '' } = {}) {
   const local = await getLocalProfile();
   const trusted = discovery.getTrustedNodes().map((p) => ({ ...p, isSelf: false }));
-  return [{ ...local, isSelf: true, online: true, paired: true, routeType: 'self', source: 'self' }, ...trusted];
+  const base = [{ ...local, isSelf: true, online: true, paired: true, routeType: 'self', source: 'self' }, ...trusted];
+  if (!includeHubSiblings) return base;
+  return [...base, ...getHubSiblingNodes(base, swarmId)];
 }
 
 async function buildAndroidToolCtx() {
@@ -8121,7 +8212,7 @@ async function handleRequestInner(req, res) {
       }
 
       if (req.method === 'GET' && pathname === '/api/chat/state') {
-        const nodes = await getLinkedNodes();
+        const nodes = await getLinkedNodes({ includeHubSiblings: true });
         const selfNode = nodes.find((n) => n.isSelf);
         const loadedCtx = Number(selfNode?.ollama?.loadedModels?.[0]?.contextLength) || 0;
         const reqConvId = url.searchParams.get('conversationId') || '';
@@ -8337,7 +8428,7 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/chat/conversations/auto-title') {
         const body = await readJsonBody(req);
         try {
-          const nodes = await getLinkedNodes();
+          const nodes = await getLinkedNodes({ includeHubSiblings: true });
           const conv = await swarm.autoTitleConversation(body.conversationId, {
             leadAi: config.leadAi,
             roster: buildAiRoster(nodes),
@@ -8997,7 +9088,7 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/chat/context/clear') {
         const body = await readJsonOrPreRead(req, preReadBodyBuf).catch(() => ({}));
         const cleared = swarm.clearConversationContext(body?.conversationId || '');
-        const nodes = await getLinkedNodes();
+        const nodes = await getLinkedNodes({ includeHubSiblings: true });
         const chatRoster = buildAiRoster(nodes);
         const syncedLeadAi = reconcileLeadAiWithRoster(chatRoster);
         const selfNode = nodes.find((n) => n.isSelf);
@@ -9502,7 +9593,7 @@ async function handleRequestInner(req, res) {
 
         const buildLocalAiPlannerFn = async () => {
           try {
-            const nodes = await getLinkedNodes();
+            const nodes = await getLinkedNodes({ includeHubSiblings: true });
             const roster = buildAiRoster(nodes);
             const chosen = swarm.pickDefaultLeadAi(roster, config.leadAi);
             if (!chosen) return null;
@@ -10092,6 +10183,9 @@ async function handleRequestInner(req, res) {
       webCtx = isLocalCompanionRoute
         ? { ok: true, isLocal: true, authMethod: 'localhost-companion', controlDenied: false }
         : getWebAuthContext(req, pathname);
+      if (!webCtx.ok && req.method === 'POST' && pathname === '/api/ai-bus/ask' && isSwarmPeerAuthorized(req)) {
+        webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-relay', controlDenied: false };
+      }
       if (!webCtx.ok) {
         if (webCtx.controlDenied) {
           return sendJson(res, 403, {
@@ -10333,7 +10427,9 @@ async function handleRequestInner(req, res) {
                     loadedModels: []
                   }
                 : undefined,
-              gpu: kp?.vramGb ? { name: 'GPU', vramGb: Number(kp.vramGb) } : undefined,
+              ramGb: Number(kp?.ramGb || 0),
+              ...(Number(kp?.ramGb || 0) > 0 ? { ram: { totalGb: Number(kp.ramGb) } } : {}),
+              gpu: kp?.vramGb ? { name: kp?.gpuName || 'GPU', vramGb: Number(kp.vramGb) } : undefined,
               projects: Array.isArray(kp?.projects) ? kp.projects : [],
               routeType: 'hub-relay',
               canControl: false,
@@ -19302,7 +19398,7 @@ async function handleRequestInner(req, res) {
           discovery.syncAll().catch(() => {});
         }
         const targetSwarmId = (requestedSwarmId && config.swarms?.[requestedSwarmId]) ? requestedSwarmId : getActiveSwarmId(config);
-        const nodes = (await getLinkedNodes()).filter((n) => isNodeInSwarm(config, n.nodeId, targetSwarmId));
+        const nodes = (await getLinkedNodes({ includeHubSiblings: true, swarmId: targetSwarmId })).filter((n) => isNodeInSwarm(config, n.nodeId, targetSwarmId, { includeKnownPeers: true }));
         return sendJson(res, 200, {
           swarmId: targetSwarmId,
           leadAi: config.leadAi,
@@ -19312,6 +19408,10 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/ai-bus/ask') {
         const body = await readJsonBody(req);
+        const requestedEngine = String(body.engine || 'local-ai').trim().toLowerCase();
+        if (webCtx?.authMethod === 'swarm-peer-relay' && !['local-ai', 'strata', 'basalt', 'magnitude'].includes(requestedEngine)) {
+          return sendJson(res, 403, { ok: false, error: 'Hub-relay chỉ cho phép Local AI engine.' });
+        }
         const promptText = body.prompt || body.instruction || '';
         const rootTaskId = String(body.rootTaskId || `ask-${crypto.randomBytes(4).toString('hex')}`);
         const shouldAutoRoute = body.targetNodeId === 'auto' || (!body.targetNodeId && (body.autoRoute === true || Boolean(body.taskWeight)));
@@ -19321,7 +19421,7 @@ async function handleRequestInner(req, res) {
         let routingReason = '';
 
         if (shouldAutoRoute) {
-          const allNodes = await getLinkedNodes();
+          const allNodes = await getLinkedNodes({ includeHubSiblings: true });
           const roster = buildAiRoster(allNodes, { activeWorkByNode: swarm.activeWorkByNode });
           const pick = pickBalancedNodeForTask(
             roster,
@@ -19345,7 +19445,8 @@ async function handleRequestInner(req, res) {
           model: modelToUse,
           messages: Array.isArray(body.messages) ? body.messages : [],
           prompt: promptText,
-          rootTaskId
+          rootTaskId,
+          noRelay: Boolean(body.noRelay)
         });
         const duration_ms = Date.now() - t0;
         const tokens = Math.ceil((String(promptText).length + String(result.reply || '').length) / 3.2);
@@ -19454,7 +19555,7 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/ai-bus/telemetry') {
         const limit = Number(url.searchParams.get('limit') || 50) || 50;
         const entries = swarm.getDispatchTelemetry(limit);
-        const nodes = await getLinkedNodes().catch(() => []);
+        const nodes = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
         const roster = buildAiRoster(nodes, { includeOffline: false, activeWorkByNode: swarm.activeWorkByNode });
         const latByNode = new Map();
         for (const e of entries) {
@@ -19717,7 +19818,7 @@ async function handleRequestInner(req, res) {
               model: String(body?.model || '')
             }),
             callHeavyLocalAiFn: async ({ prompt, systemPrompt, priorLocalReply }) => {
-              const linked = await getLinkedNodes().catch(() => []);
+              const linked = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
               const roster = buildAiRoster(linked, { includeOffline: false, activeWorkByNode: swarm.activeWorkByNode });
               const firstNodeId = String(body?.nodeId || '');
               const heavyCandidates = roster
@@ -20210,7 +20311,7 @@ async function handleRequestInner(req, res) {
         if (process.env.TUNLINK_DIAGNOSTICS === '0') {
           return sendJson(res, 404, { error: 'Endpoint chẩn đoán đã tắt (TUNLINK_DIAGNOSTICS=0).' });
         }
-        const nodes = await getLinkedNodes().catch(() => []);
+        const nodes = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
         const payload = buildClusterDiagnostics({
           nodes,
           roster: buildAiRoster(nodes),

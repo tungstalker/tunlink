@@ -417,6 +417,9 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
         nodeName: n.nodeName,
         isSelf: Boolean(n.isSelf),
         online: Boolean(n.online),
+        viaHub: Boolean(n.viaHub),
+        hubNodeId: n.hubNodeId || '',
+        routeType: n.routeType || (n.isSelf ? 'self' : 'direct'),
         active_work: {
           count: activeTasks.length,
           busy: activeTasks.length > 0,
@@ -1504,7 +1507,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -1512,6 +1515,7 @@ export class SwarmOrchestrator {
     this.busPath = path.join(this.dataDir, 'aibus.messages.json');
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
+    this.getKnownPeer = typeof getKnownPeer === 'function' ? getKnownPeer : null;
     this.resolveTarget = resolveTarget;
     this.peerAuthHeaders = peerAuthHeaders;
     this.peerFetch = peerFetch;
@@ -2031,7 +2035,7 @@ export class SwarmOrchestrator {
     const allNodes = await this.getLinkedNodes();
     const targetSwarmId = job.swarmId || getActiveSwarmId(cfg);
     const hasSwarms = Boolean(cfg.swarms && typeof cfg.swarms === 'object' && Object.keys(cfg.swarms).length > 0);
-    const nodes = hasSwarms ? allNodes.filter((n) => n && isNodeInSwarm(cfg, n.nodeId, targetSwarmId)) : allNodes;
+    const nodes = hasSwarms ? allNodes.filter((n) => n && isNodeInSwarm(cfg, n.nodeId, targetSwarmId, { includeKnownPeers: true })) : allNodes;
     const roster = buildAiRoster(nodes);
 
     if (targetNodeId && targetNodeId !== sub.targetNodeId) {
@@ -3268,7 +3272,7 @@ export class SwarmOrchestrator {
     const targetSwarmId = swarmId || getActiveSwarmId(cfg);
     const hasSwarms = Boolean(cfg.swarms && typeof cfg.swarms === 'object' && Object.keys(cfg.swarms).length > 0);
     const scopedNodes = hasSwarms
-      ? allNodes.filter((n) => n && isNodeInSwarm(cfg, n.nodeId, targetSwarmId))
+      ? allNodes.filter((n) => n && isNodeInSwarm(cfg, n.nodeId, targetSwarmId, { includeKnownPeers: true }))
       : allNodes;
     const roster = buildAiRoster(scopedNodes, { activeWorkByNode: this.activeWorkByNode });
 
@@ -3333,15 +3337,25 @@ export class SwarmOrchestrator {
     const assignments = plan.map((st, idx) => {
       const subId = String(st.id || `s${idx + 1}`);
       const subPrompt = String(st.prompt || st.instruction || st.title || '');
-      const pick = pickBalancedNodeForTask(
-        roster,
-        { instruction: subPrompt, explicitWeight: st.weight || '' },
-        { roundRobinState: this.roundRobinState, activeWorkByNode: plannedCounts }
-      );
+      const explicitWeight = String(st.weight || st.tier || '').trim().toLowerCase();
+      const explicitNode = st.targetNodeId
+        ? roster.find((r) => r && r.online !== false && (r.nodeId === st.targetNodeId || String(r.nodeName || '').toLowerCase() === String(st.targetNodeId).toLowerCase()) && (r.ollamaAvailable || r.strataAvailable || r.basaltAvailable || r.magnitudeAvailable))
+        : null;
+      const pick = explicitNode
+        ? {
+            node: explicitNode,
+            weight: ['light', 'heavy', 'vision'].includes(explicitWeight) ? explicitWeight : classifyTaskWeight(subPrompt),
+            reason: `caller targetNodeId (${explicitNode.nodeName})`
+          }
+        : pickBalancedNodeForTask(
+            roster,
+            { instruction: subPrompt, explicitWeight },
+            { roundRobinState: this.roundRobinState, activeWorkByNode: plannedCounts }
+          );
       if (pick.node?.nodeId) {
         plannedCounts.set(pick.node.nodeId, (plannedCounts.get(pick.node.nodeId) || 0) + 1);
       }
-      return { subId, title: String(st.title || subId), prompt: subPrompt, weight: st.weight || '', pick };
+      return { subId, title: String(st.title || subId), prompt: subPrompt, weight: explicitWeight, pick };
     });
 
     const runWithTimeout = async (fn, timeoutMs) => {
@@ -3854,45 +3868,47 @@ export class SwarmOrchestrator {
     }
   }
 
-  async _callNodeAiCore({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], imageParts = [], signal = null, onDelta = null, pinEngine = false, deferLocalFallback = false }) {
+  async _callNodeAiCore({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], imageParts = [], signal = null, onDelta = null, pinEngine = false, deferLocalFallback = false, noRelay = false }) {
     const cfg = this.getConfig();
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
     if (!resolved || (resolved.node?.viaHub && !resolved.baseUrl)) {
-      const relayMeta = resolved?.node || (typeof this.getKnownPeer === 'function' ? this.getKnownPeer(targetNodeId) : null);
-      const hubNodeId = relayMeta?.hubNodeId || relayMeta?.viaHubNodeId || '';
-      const hubResolved = hubNodeId && hubNodeId !== cfg.nodeId ? this.resolveTarget(hubNodeId, null) : null;
-      if (hubResolved && hubResolved.baseUrl && !hubResolved.isSelf) {
-        const relayRes = await peerRpcFetch(
-          `${hubResolved.baseUrl}/api/ai-bus/ask`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(typeof this.peerAuthHeaders === 'function' ? this.peerAuthHeaders(hubResolved.peer) : {})
+      if (!noRelay) {
+        const relayMeta = resolved?.node || (typeof this.getKnownPeer === 'function' ? this.getKnownPeer(targetNodeId) : null);
+        const hubNodeId = relayMeta?.hubNodeId || relayMeta?.viaHubNodeId || '';
+        const hubResolved = hubNodeId && hubNodeId !== cfg.nodeId ? this.resolveTarget(hubNodeId, null) : null;
+        if (hubResolved && hubResolved.baseUrl && !hubResolved.isSelf) {
+          const relayRes = await peerRpcFetch(
+            `${hubResolved.baseUrl}/api/ai-bus/ask`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(typeof this.peerAuthHeaders === 'function' ? this.peerAuthHeaders(hubResolved.peer) : {})
+              },
+              body: JSON.stringify({
+                targetNodeId: relayMeta?.nodeId || targetNodeId,
+                engine,
+                model,
+                messages,
+                prompt,
+                from: 'hub-relay',
+                noRelay: true
+              }),
+              signal: signal || undefined
             },
-            body: JSON.stringify({
-              targetNodeId: relayMeta?.nodeId || targetNodeId,
-              engine,
-              model,
-              messages,
-              prompt,
-              from: 'hub-relay',
-              noRelay: true
-            }),
-            signal: signal || undefined
-          },
-          60000,
-          `Hub-relay ${hubResolved.node?.nodeName || hubNodeId}`
-        );
-        const relayData = await relayRes.json().catch(() => ({}));
-        if (!relayRes.ok || relayData.ok === false) {
-          throw new Error(relayData.error || `Hub-relay HTTP ${relayRes.status}`);
+            120000,
+            `Hub-relay ${hubResolved.node?.nodeName || hubNodeId}`
+          );
+          const relayData = await relayRes.json().catch(() => ({}));
+          if (!relayRes.ok || relayData.ok === false) {
+            throw new Error(relayData.error || `Hub-relay HTTP ${relayRes.status}`);
+          }
+          return {
+            ...relayData,
+            relayedViaHub: hubNodeId,
+            nodeName: relayData.nodeName || relayMeta?.nodeName || targetNodeId
+          };
         }
-        return {
-          ...relayData,
-          relayedViaHub: hubNodeId,
-          nodeName: relayData.nodeName || relayMeta?.nodeName || targetNodeId
-        };
       }
       if (!resolved) throw new Error(`Không tìm thấy máy AI: ${targetNodeId}`);
     }
@@ -5866,7 +5882,7 @@ export class SwarmOrchestrator {
 
     const allNodes = await this.getLinkedNodes();
     const nodes = hasSwarms
-      ? allNodes.filter((n) => n && isNodeInSwarm(cfg, n.nodeId, targetSwarmId))
+      ? allNodes.filter((n) => n && isNodeInSwarm(cfg, n.nodeId, targetSwarmId, { includeKnownPeers: true }))
       : allNodes;
     const roster = buildAiRoster(nodes);
     const previewProjectKey = (hostNodeId && projectId) ? makeWorkspaceKey(hostNodeId, projectId) : '__global__';

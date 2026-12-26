@@ -377,7 +377,7 @@ export function autoSelectJoinedSwarmIfOwnEmpty(config) {
   };
 }
 
-export function isNodeInSwarm(config, nodeId, swarmId) {
+export function isNodeInSwarm(config, nodeId, swarmId, { includeKnownPeers = false } = {}) {
   if (!isPlainObject(config) || !nodeId) return false;
   const targetId = String(swarmId || '').trim() || getActiveSwarmId(config);
   const hasSwarms = isPlainObject(config.swarms) && Object.keys(config.swarms).length > 0;
@@ -385,8 +385,16 @@ export function isNodeInSwarm(config, nodeId, swarmId) {
     return hasSwarms ? Boolean(config.swarms[targetId]) : targetId === ownSwarmId(config);
   }
   const peer = config.trustedPeers?.[nodeId];
-  if (!isPlainObject(peer)) return false;
-  return getPeerSwarmIds(config, nodeId).includes(targetId);
+  if (isPlainObject(peer)) {
+    return getPeerSwarmIds(config, nodeId).includes(targetId);
+  }
+  if (includeKnownPeers) {
+    const sw = config.swarms?.[targetId];
+    if (isPlainObject(sw) && sw.role === 'member' && isPlainObject(sw.knownPeers?.[nodeId])) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function getSwarmMemberIds(config, swarmId) {

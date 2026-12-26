@@ -201,3 +201,105 @@ test('recordDispatchTelemetry rotates dispatch log atomically when exceeding max
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('isNodeInSwarm supports opt-in includeKnownPeers without changing default ACL behavior', async () => {
+  const { isNodeInSwarm } = await import('../src/swarm-membership.mjs');
+  const cfg = {
+    nodeId: 'self-1',
+    trustedPeers: { 'hub-1': { nodeId: 'hub-1', swarmIds: ['swarm-hub-1'] } },
+    swarms: {
+      'swarm-hub-1': {
+        swarmId: 'swarm-hub-1',
+        role: 'member',
+        hubNodeId: 'hub-1',
+        knownPeers: {
+          'node-sibling': { nodeId: 'node-sibling', nodeName: 'DESKTOP-NNDGK3C', online: true }
+        }
+      }
+    }
+  };
+  assert.equal(isNodeInSwarm(cfg, 'node-sibling', 'swarm-hub-1'), false);
+  assert.equal(isNodeInSwarm(cfg, 'node-sibling', 'swarm-hub-1', { includeKnownPeers: true }), true);
+  assert.equal(isNodeInSwarm(cfg, 'unknown-node', 'swarm-hub-1', { includeKnownPeers: true }), false);
+});
+
+test('SwarmOrchestrator runParallelFanOut includes viaHub sibling, honors tier/targetNodeId, and respects noRelay', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-relay-3n-'));
+  const origFetch = globalThis.fetch;
+  try {
+    let relayCalls = 0;
+    globalThis.fetch = async (url, opts) => {
+      relayCalls += 1;
+      const body = JSON.parse(String(opts.body || '{}'));
+      assert.equal(String(url), 'http://hub.local:48788/api/ai-bus/ask');
+      assert.equal(body.noRelay, true);
+      assert.equal(body.targetNodeId, 'node-nndgk3c');
+      return new Response(JSON.stringify({ ok: true, reply: 'PONG_NNDGK3C', nodeId: 'node-nndgk3c', nodeName: 'DESKTOP-NNDGK3C' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    };
+
+    const sw = new SwarmOrchestrator({
+      dataDir: tmp,
+      getConfig: () => ({
+        nodeId: 'node-heavy',
+        nodeName: 'tun-ubun-3080',
+        activeSwarmId: 'swarm-hub-1',
+        trustedPeers: { 'hub-1': { nodeId: 'hub-1', swarmIds: ['swarm-hub-1'] } },
+        swarms: {
+          'swarm-hub-1': {
+            swarmId: 'swarm-hub-1',
+            role: 'member',
+            hubNodeId: 'hub-1',
+            knownPeers: {
+              'node-nndgk3c': { nodeId: 'node-nndgk3c', nodeName: 'DESKTOP-NNDGK3C', online: true }
+            }
+          }
+        }
+      }),
+      getLinkedNodes: async () => [
+        { nodeId: 'node-heavy', nodeName: 'tun-ubun-3080', isSelf: true, online: true, ollama: { available: true, models: [{ name: 'qwen4:35b-a3b' }] }, gpu: { name: 'RTX 3080', vramGb: 24 }, ram: { totalGb: 62 } },
+        { nodeId: 'hub-1', nodeName: 'tungstalker-ubuntu24', online: true, ollama: { available: true, models: [{ name: 'qwen2.5:3b' }] }, gpu: { name: 'GTX 1050', vramGb: 4 }, ram: { totalGb: 11 } },
+        { nodeId: 'node-nndgk3c', nodeName: 'DESKTOP-NNDGK3C', online: true, viaHub: true, hubNodeId: 'hub-1', routeType: 'hub-relay', ollama: { available: true, models: [{ name: 'qwen3.5:4b' }] }, gpu: { name: 'GPU', vramGb: 8 }, ram: { totalGb: 16 } }
+      ],
+      getKnownPeer: (id) => id === 'node-nndgk3c' ? { nodeId: 'node-nndgk3c', nodeName: 'DESKTOP-NNDGK3C', viaHub: true, hubNodeId: 'hub-1' } : null,
+      resolveTarget: (id) => id === 'hub-1' ? { isSelf: false, baseUrl: 'http://hub.local:48788', peer: { token: 't' }, node: { nodeId: 'hub-1', nodeName: 'tungstalker-ubuntu24', online: true } } : null
+    });
+
+    await assert.rejects(
+      () => sw._callNodeAiCore({ targetNodeId: 'node-nndgk3c', engine: 'local-ai', prompt: 'ping', noRelay: true }),
+      /Không tìm thấy máy AI/
+    );
+    assert.equal(relayCalls, 0);
+
+    sw.callNodeAi = async (args) => {
+      if (args.targetNodeId === 'node-nndgk3c') return sw._callNodeAiCore(args);
+      return { ok: true, nodeId: args.targetNodeId, nodeName: args.targetNodeId, model: args.model, reply: 'OK' };
+    };
+    const out = await sw.runParallelFanOut({
+      rootTaskId: 'fan-3n',
+      swarmId: 'swarm-hub-1',
+      subtasks: [
+        { id: 's1', title: 'Win sibling', tier: 'light', targetNodeId: 'node-nndgk3c', prompt: 'ping win' },
+        { id: 's2', title: 'Heavy', weight: 'heavy', targetNodeId: 'node-heavy', prompt: 'deep work' }
+      ]
+    });
+    assert.equal(out.succeededCount, 2);
+    assert.equal(relayCalls, 1);
+    const s1 = out.results.find((r) => r.subtask_id === 's1');
+    assert.equal(s1.node_id, 'node-nndgk3c');
+    assert.match(s1.routingReason, /targetNodeId/);
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('server.mjs wires getKnownPeer, includeHubSiblings, and local-AI-only swarm-peer-relay guard', () => {
+  const srv = fs.readFileSync(new URL('../src/server.mjs', import.meta.url), 'utf8');
+  assert.match(srv, /getKnownPeer:\s*\(id\)\s*=>\s*findKnownHubPeer\(id\)/);
+  assert.match(srv, /getLinkedNodes\(\{\s*includeHubSiblings:\s*true/);
+  assert.match(srv, /authMethod:\s*'swarm-peer-relay'/);
+  assert.match(srv, /Hub-relay chỉ cho phép Local AI engine/);
+});
