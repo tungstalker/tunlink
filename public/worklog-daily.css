@@ -104,8 +104,13 @@
 
 .wld-toolbar select,
 .wld-toolbar input[type="date"] {
+  color-scheme: dark;
   flex: 0 1 auto;
   min-width: 140px;
+}
+.wld-toolbar select option {
+  background-color: #0f172a;
+  color: #f8fafc;
 }
 
 /* Composer form card */

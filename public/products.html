@@ -214,6 +214,8 @@
               <button type="button" class="studio-chip-btn" data-video-preset="tts-sample">🗣️ Thử Edge-TTS Tiếng Việt</button>
               <button type="button" class="studio-chip-btn" data-video-preset="blender-ver">🧊 Kiểm tra Blender VSE</button>
               <button type="button" class="studio-chip-btn" data-video-preset="gpu-enc">⚡ Kiểm tra GPU NVENC</button>
+              <button type="button" class="studio-chip-btn" data-video-preset="ytdlp-check">📥 Kiểm tra yt-dlp</button>
+              <button type="button" class="studio-chip-btn" data-video-preset="sharp-check">🖼️ Kiểm tra Sharp WebP</button>
             </div>
             <div class="studio-form-stack">
               <label class="studio-field">
@@ -271,6 +273,7 @@
               <label class="studio-field">
                 <span>Chế độ sáng tạo</span>
                 <select id="game-mode" class="studio-select">
+                  <option value="sculta">🪨 Sculta 3D Pipe DSL (Siêu nhẹ ~3MB, thay Blender)</option>
                   <option value="bpy">🧊 Blender 3D Python Script (import bpy)</option>
                   <option value="gdd">📘 Game Design Document (GDD &amp; Mechanics)</option>
                   <option value="gdscript">🎮 Godot 4 GDScript Controller</option>
@@ -298,6 +301,8 @@
               <button type="button" class="studio-chip-btn" id="btn-game-check-blender">🧊 Kiểm tra Blender Version</button>
               <button type="button" class="studio-chip-btn" id="btn-game-check-godot">🎮 Kiểm tra Godot</button>
               <button type="button" class="studio-chip-btn" id="btn-game-sample-bpy">📦 Nạp mẫu bpy Cube &amp; Render Info</button>
+              <button type="button" class="studio-chip-btn" id="btn-game-check-sculta">🪨 Test Sculta 3D</button>
+              <button type="button" class="studio-chip-btn" id="btn-game-check-resvg">✒️ Test resvg SVG→PNG</button>
             </div>
             <div class="studio-form-stack">
               <label class="studio-field">
@@ -368,6 +373,9 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
                 <button type="button" class="studio-chip-btn" data-ops-cmd="nvidia-smi --query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total --format=csv,noheader 2>/dev/null || echo 'No NVIDIA GPU'">🎮 GPU Telemetry</button>
                 <button type="button" class="studio-chip-btn" data-ops-cmd="docker ps --format 'table {{.Names}}\t{{.Status}}' 2>/dev/null || echo 'Docker chưa chạy'">🐳 Docker</button>
                 <button type="button" class="studio-chip-btn" data-ops-cmd="ss -tulnp 2>/dev/null | head -n 18">🌐 Port đang mở</button>
+                <button type="button" class="studio-chip-btn" data-ops-cmd="duckdb -c 'SELECT 40+2 AS ok;' 2>&1">🦆 DuckDB SQL</button>
+                <button type="button" class="studio-chip-btn" data-ops-cmd="printf '{\"tunlink\":\"ok\"}' | jq -r .tunlink 2>&1">🧩 jq JSON</button>
+                <button type="button" class="studio-chip-btn" data-ops-cmd="typst --version && d2 --version && pandoc --version | head -n 1">📄 Typst/D2/Pandoc</button>
               </div>
               <div class="studio-inline-input">
                 <input id="admin-cmd-input" type="text" class="studio-input" placeholder="Nhập lệnh kiểm tra an toàn (chặn lệnh phá hủy)..." value="uname -a && free -h" />

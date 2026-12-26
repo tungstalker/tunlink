@@ -51,3 +51,18 @@ test('compact multi-page section pill navigator and cooperative swarm badge are 
   assert.match(styleCss, /\.tl-sec-nav-bar/);
   assert.match(themeCss, /html\[data-theme="light"\]\s+\.tl-sec-nav-bar/);
 });
+
+test('Wave 2: Game Studio offers Sculta 3D mode, VRAM pressure badges & secondary CSS select guards', () => {
+  const productsHtml = fs.readFileSync(path.join(ROOT_DIR, 'public/products.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public/app.js'), 'utf8');
+  const allyCss = fs.readFileSync(path.join(ROOT_DIR, 'public/alliance.css'), 'utf8');
+  const hubCss = fs.readFileSync(path.join(ROOT_DIR, 'public/hub.css'), 'utf8');
+  const wldCss = fs.readFileSync(path.join(ROOT_DIR, 'public/worklog-daily.css'), 'utf8');
+  assert.match(productsHtml, /<option value="sculta">/);
+  assert.match(productsHtml, /id="btn-game-check-sculta"/);
+  assert.match(appJs, /vramPressurePct/);
+  assert.match(appJs, /vramAlert/);
+  assert.match(allyCss, /\.mkt-form-grid select option/);
+  assert.match(hubCss, /\.field select option/);
+  assert.match(wldCss, /\.wld-toolbar select option/);
+});

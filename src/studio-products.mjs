@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { calculateFairTaskPrice } from './ledger.mjs';
-import { getEnhancedEnv } from './ai-models.mjs';
+import { buildToolProcessEnv } from './tool-installer.mjs';
 import { LIGHTWEIGHT_ALTERNATIVE_CATALOG, loadToolBenchmarks } from './tool-benchmarks.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -95,18 +95,27 @@ export function isDestructiveCommand(cmd = '') {
 
 const STUDIO_APP_PROBES = [
   { id: 'ffmpeg', name: 'FFmpeg', category: 'video', bin: 'ffmpeg', args: ['-version'] },
-  { id: 'blender', name: 'Blender 3D', category: 'game', bin: 'blender', args: ['--version'] },
   { id: 'edge-tts', name: 'Edge-TTS', category: 'video', bin: 'edge-tts', args: ['--version'] },
+  { id: 'yt-dlp', name: 'yt-dlp', category: 'video', bin: 'yt-dlp', args: ['--version'] },
+  { id: 'sharp-img', name: 'Sharp Image', category: 'video', bin: 'sharp-img', args: ['--version'] },
+  { id: 'sculta', name: 'Sculta 3D', category: 'game', bin: 'sculta-3d', args: ['--help'] },
+  { id: 'resvg', name: 'resvg', category: 'game', bin: 'resvg', args: ['--version'] },
+  { id: 'blender', name: 'Blender 3D', category: 'game', bin: 'blender', args: ['--version'] },
   { id: 'godot', name: 'Godot Engine', category: 'game', bin: 'godot', args: ['--version'] },
   { id: 'unity', name: 'Unity Editor', category: 'game', bin: 'unity-editor', args: ['-version'] },
   { id: 'obs', name: 'OBS Studio', category: 'video', bin: 'obs', args: ['--version'] },
+  { id: 'typst', name: 'Typst PDF', category: 'admin', bin: 'typst', args: ['--version'] },
+  { id: 'd2', name: 'D2 Diagrams', category: 'admin', bin: 'd2', args: ['--version'] },
+  { id: 'duckdb', name: 'DuckDB SQL', category: 'admin', bin: 'duckdb', args: ['--version'] },
+  { id: 'jq', name: 'jq JSON', category: 'admin', bin: 'jq', args: ['--version'] },
+  { id: 'pandoc', name: 'Pandoc', category: 'admin', bin: 'pandoc', args: ['--version'] },
   { id: 'docker', name: 'Docker', category: 'admin', bin: 'docker', args: ['--version'] },
   { id: 'python3', name: 'Python 3', category: 'game', bin: process.platform === 'win32' ? 'python' : 'python3', args: ['--version'] },
   { id: 'node', name: 'Node.js', category: 'admin', bin: 'node', args: ['--version'] }
 ];
 
 export async function detectLocalStudioApps({ execFn = execFileAsync } = {}) {
-  const env = getEnhancedEnv(process.env);
+  const env = buildToolProcessEnv();
   const results = await Promise.all(STUDIO_APP_PROBES.map(async (spec) => {
     try {
       const { stdout, stderr } = await execFn(spec.bin, spec.args, { timeout: 2200, windowsHide: true, env });

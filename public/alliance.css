@@ -1090,12 +1090,18 @@
 }
 .mkt-form-grid input,
 .mkt-form-grid select {
+  color-scheme: dark;
   padding: 7px 9px;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: var(--panel-2);
+  background-color: var(--panel-2);
   color: var(--text);
   font-size: 0.8rem;
+}
+.mkt-form-grid select option,
+.mkt-filter-bar select option {
+  background-color: #0f172a;
+  color: #f8fafc;
 }
 .mkt-status-msg { font-size: 0.78rem; color: var(--muted); min-height: 16px; }
 .mkt-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }

@@ -6209,7 +6209,12 @@ function renderMobileChatAndSwarm() {
               || (itemOnline ? 'Sẵn sàng' : 'Offline');
             const rawCtx = Number(rn.localAiConfig?.ollama?.ollamaNumCtx ?? item.localAiConfig?.ollama?.ollamaNumCtx ?? rn.max_ctx ?? item.max_ctx ?? 0) || 0;
             const ctxShort = rawCtx >= 1024 ? `ctx ${Math.round(rawCtx / 1024)}K` : '';
-            const specsLine = `${vramNum > 0 ? `${vramNum}GB VRAM • ` : ''}${ramNum}GB RAM • ${shortGpu}${ctxShort ? ` • ${ctxShort}` : ''}`;
+            const vramFreeVal = Number(rn.hostSensor?.vram_free ?? rn.vram_free ?? item.vram_free ?? vramNum);
+            const vramPressurePct = vramNum > 0
+              ? Math.max(0, Math.min(100, Math.round(((vramNum - vramFreeVal) / vramNum) * 100)))
+              : 0;
+            const vramWarn = vramNum > 0 && vramPressurePct >= 85 ? ` • ⚠️ VRAM ${vramPressurePct}%` : '';
+            const specsLine = `${vramNum > 0 ? `${vramNum}GB VRAM • ` : ''}${ramNum}GB RAM • ${shortGpu}${ctxShort ? ` • ${ctxShort}` : ''}${vramWarn}`;
             return `<button type="button" role="tab" aria-selected="${isSel ? 'true' : 'false'}" class="ai-node-pill-card ${isSel ? 'is-selected' : ''} ${itemOnline ? '' : 'offline'}" onclick="selectAiStationNode('${escapeJsAttr(item.nodeId)}')" title="Bấm để mở cấu hình máy ${escapeHtml(item.nodeName)}">
               <div class="ai-node-pill-top">
                 <span class="ai-node-pill-name">${dot} ${osIcon} ${escapeHtml(item.nodeName)}</span>
@@ -27810,7 +27815,8 @@ window.refreshSwarmLoadBanner = async function () {
     const advice = data.rebalanceAdvice?.reason || 'Cân bằng tải ổn định.';
     const pills = loads.map((n) => {
       const lat = n.avgLatencyMs ? ` • ${n.avgLatencyMs}ms` : '';
-      return `<span class="pill ${n.load > 1 ? 'pill-err' : (n.activeCount > 0 ? 'pill-busy' : 'pill-ok')}">${escapeHtml(n.nodeName)}: active=${n.activeCount}, load=${n.load}/${n.capacity}${lat}</span>`;
+      const vramTag = n.vramAlert ? ` • ⚠️VRAM ${n.vramPressurePct}%` : '';
+      return `<span class="pill ${n.load > 1 || n.vramAlert ? 'pill-err' : (n.activeCount > 0 ? 'pill-busy' : 'pill-ok')}">${escapeHtml(n.nodeName)}: active=${n.activeCount}, load=${n.load}/${n.capacity}${lat}${vramTag}</span>`;
     }).join(' ');
     const metricsPill = mData?.count > 0
       ? `<span class="pill ${(mData.alerts?.length || 0) > 0 ? 'pill-busy' : 'pill-idle'}">📊 p50=${mData.p50Ms}ms • p95=${mData.p95Ms}ms • err=${Math.round((mData.errorRate || 0) * 100)}%${(mData.alerts?.length || 0) > 0 ? ` • ⚠️${mData.alerts.length}` : ''}</span>`

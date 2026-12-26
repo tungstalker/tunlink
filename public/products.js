@@ -972,7 +972,9 @@
         const map = {
           'ffmpeg-check': 'ffmpeg -version | head -n 4',
           'blender-ver': 'blender --version 2>/dev/null || echo "Chưa cài Blender trên máy này"',
-          'gpu-enc': 'nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null; ffmpeg -hide_banner -encoders 2>/dev/null | grep -i nvenc || true'
+          'gpu-enc': 'nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null; ffmpeg -hide_banner -encoders 2>/dev/null | grep -i nvenc || true',
+          'ytdlp-check': 'yt-dlp --version',
+          'sharp-check': 'sharp-img --version && sharp-img smoke'
         };
         if (p === 'tts-sample') {
           document.getElementById('btn-video-run-tts')?.click();
@@ -1033,6 +1035,7 @@
       const nodeId = document.getElementById('game-node-select')?.value || '';
       const outEl = document.getElementById('game-ai-output');
       const sysMap = {
+        sculta: 'Bạn là Kỹ sư 3D Sculta (pure-Rust headless polyhedral DSL). Viết biểu thức ngắn gọn dùng box(w, d, h), cylinder(r, h), sphere(r), ghép bằng toán tử pipe hợp lệ và kèm lệnh render: `sculta-3d render --out preview.png model.sculta`.',
         bpy: 'Bạn là Kỹ sư Blender 3D Python (bpy) cho Blender 4.x. Chỉ viết code Python sạch, chạy headless `blender -b --python` để tạo mesh, material, ánh sáng & camera. Luôn in log tiến độ.',
         gdd: 'Bạn là Lead Game Designer. Viết GDD súc tích: Core Loop, Hệ thống Gameplay, Chỉ số cân bằng, Asset 3D cần tạo trong Blender.',
         gdscript: 'Bạn là Senior Godot 4 Developer. Viết mã GDScript 2.0 chuẩn kiểu tĩnh, dễ gắn vào Node.',
@@ -1099,6 +1102,36 @@
           arguments: { product: 'game', app: 'godot', action: 'version', args: {} }
         });
         if (outEl) outEl.textContent = JSON.stringify(extractStructured(res), null, 2);
+      } catch (err) {
+        if (outEl) outEl.textContent = `❌ ${err.message}`;
+      }
+    });
+    document.getElementById('btn-game-check-sculta')?.addEventListener('click', async () => {
+      const outEl = document.getElementById('game-run-output');
+      if (outEl) outEl.textContent = '⏳ Đang test Sculta 3D headless render via MCP...';
+      try {
+        const nodeId = document.getElementById('game-node-select')?.value || '';
+        const res = await callMcp('tools/call', {
+          name: 'tunlink_run_command',
+          arguments: { nodeId, command: "printf 'box(2, 1.5, 1)\\n' | sculta-3d draw --out /tmp/tl-game-sculta.svg && ls -lh /tmp/tl-game-sculta.svg && rm -f /tmp/tl-game-sculta.svg" }
+        });
+        const data = extractStructured(res);
+        if (outEl) outEl.textContent = data.stdout || data.stderr || JSON.stringify(data, null, 2);
+      } catch (err) {
+        if (outEl) outEl.textContent = `❌ ${err.message}`;
+      }
+    });
+    document.getElementById('btn-game-check-resvg')?.addEventListener('click', async () => {
+      const outEl = document.getElementById('game-run-output');
+      if (outEl) outEl.textContent = '⏳ Đang test resvg SVG→PNG via MCP...';
+      try {
+        const nodeId = document.getElementById('game-node-select')?.value || '';
+        const res = await callMcp('tools/call', {
+          name: 'tunlink_run_command',
+          arguments: { nodeId, command: "resvg --version && printf '<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\"><circle cx=\"16\" cy=\"16\" r=\"14\" fill=\"#a855f7\"/></svg>' > /tmp/tl-game-r.svg && resvg /tmp/tl-game-r.svg /tmp/tl-game-r.png && ls -lh /tmp/tl-game-r.png && rm -f /tmp/tl-game-r.svg /tmp/tl-game-r.png" }
+        });
+        const data = extractStructured(res);
+        if (outEl) outEl.textContent = data.stdout || data.stderr || JSON.stringify(data, null, 2);
       } catch (err) {
         if (outEl) outEl.textContent = `❌ ${err.message}`;
       }

@@ -86,7 +86,16 @@
   | `ffmpeg` (`N-130785`) | Video / Audio | Premiere / DaVinci CLI | **88/100 [A]** | 47ms |
   | `marp-cli` (`v4.5.1`) | Slides | PowerPoint / Keynote | **84/100 [A]** | 190ms |
 
-## Overnight Backlog (Wave 2+)
+## Wave 2 Overnight Update (`v5.25.77`)
+- **Local AI Swarm Fan-Out (`overnight-w2`)**: 2/2 OK in 21s (`331` local tokens, 0 cloud tokens) — `tungstalker-ubuntu24` drafted Sculta DSL hints, `tun-ubun-3080` prioritized Wave 3 reliability checks (failover, auto-update rollback, Mobile PWA offline).
+- **Studio App Strips & Workspaces Upgraded**:
+  - `src/studio-products.mjs`: switched `detectLocalStudioApps()` to `buildToolProcessEnv()` and added 9 lightweight probes (`sculta`, `resvg`, `sharp-img`, `yt-dlp`, `typst`, `d2`, `duckdb`, `jq`, `pandoc`) so all `data/tools/` installs appear green!
+  - `public/products.html` & `public/products.js`: added `🪨 Sculta 3D Pipe DSL` mode + `Test Sculta 3D` / `Test resvg SVG→PNG` in Game & 3D Studio, `yt-dlp` / `Sharp WebP` presets in Video Studio, and `DuckDB SQL` / `jq JSON` / `Typst/D2/Pandoc` presets in Ops Studio.
+- **VRAM Pressure Early-Warning**: enriched `/api/ai-bus/telemetry` (`vramGb`, `vramFreeGb`, `vramPressurePct`, `vramAlert`) and displayed `⚠️ VRAM XX%` in `#tab-ai` machine picker & load banner.
+- **CSS Contrast Sweep**: added `color-scheme: dark` + dark `option` guards in `public/alliance.css`, `public/hub.css`, and `public/worklog-daily.css`.
+- **3rd Multi-OS Sandbox VM Verified**: `ubuntu-tunlink-test` (`Ubuntu 24.04.5 LTS`, `x86_64`) created, exec'd, stopped cleanly in 11s.
+
+## Overnight Backlog (Wave 3+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):
    - `tungstalker-ubuntu24` (4GB GTX 1050): pull `qwen2.5-coder:3b` or `gemma3:4b` (vision!) via `POST /api/ai-control/pull-model`.

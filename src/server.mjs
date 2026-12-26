@@ -377,7 +377,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.76';
+let APP_VERSION = '5.25.77';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -19348,6 +19348,11 @@ async function handleRequestInner(req, res) {
             ramGb: r.ramGb,
             swarmTier: r.tier
           });
+          const vramGb = Number(r.vramGb) || 0;
+          const vramFreeGb = Number(r.vram_free ?? r.hostSensor?.vram_free ?? vramGb) || 0;
+          const vramPressurePct = vramGb > 0
+            ? Math.max(0, Math.min(100, Math.round(((vramGb - vramFreeGb) / vramGb) * 100)))
+            : 0;
           return {
             nodeId: r.nodeId,
             nodeName: r.nodeName,
@@ -19356,7 +19361,11 @@ async function handleRequestInner(req, res) {
             activeCount,
             avgLatencyMs,
             capacity: loadInfo.capacity,
-            load: loadInfo.load
+            load: loadInfo.load,
+            vramGb,
+            vramFreeGb,
+            vramPressurePct,
+            vramAlert: vramPressurePct >= 85
           };
         });
         const rebalanceAdvice = shouldRebalanceSwarmLoad(enrichedNodes.map((n) => ({ ...n, ollamaAvailable: true })));
