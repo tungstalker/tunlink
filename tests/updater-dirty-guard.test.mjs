@@ -324,6 +324,29 @@ describe('AutoUpdater non-Git & ZIP fallback support', () => {
       const staleRes = inspectGitRepoLockState(root, { nowMs: Date.now() + 6 * 60_000, staleLockMs: 5 * 60_000 });
       assert.equal(staleRes.blocked, false);
       assert.equal(staleRes.staleIndexLock, true);
+
+      // Future clock-skew mtime (>60s ahead) is treated as stale rather than locking forever
+      const futureRes = inspectGitRepoLockState(root, { nowMs: Date.now() - 120_000, staleLockMs: 5 * 60_000 });
+      assert.equal(futureRes.blocked, false);
+      assert.equal(futureRes.staleIndexLock, true);
+      fs.unlinkSync(lockFile);
+
+      // Git worktree/submodule .git pointer file support + REVERT_HEAD & HEAD.lock
+      const wtDir = path.join(root, 'wt');
+      const actualGitDir = path.join(root, 'real-gitdir');
+      fs.mkdirSync(wtDir, { recursive: true });
+      fs.mkdirSync(actualGitDir, { recursive: true });
+      fs.writeFileSync(path.join(wtDir, '.git'), `gitdir: ${actualGitDir}\n`, 'utf8');
+      fs.writeFileSync(path.join(actualGitDir, 'REVERT_HEAD'), 'cafebabe\n');
+      const revRes = inspectGitRepoLockState(wtDir);
+      assert.equal(revRes.blocked, true);
+      assert.equal(revRes.marker, 'REVERT_HEAD');
+      fs.unlinkSync(path.join(actualGitDir, 'REVERT_HEAD'));
+
+      fs.writeFileSync(path.join(actualGitDir, 'HEAD.lock'), '');
+      const headLockRes = inspectGitRepoLockState(wtDir, { staleLockMs: 5 * 60_000 });
+      assert.equal(headLockRes.blocked, true);
+      assert.equal(headLockRes.marker, 'HEAD.lock');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

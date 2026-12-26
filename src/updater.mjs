@@ -257,12 +257,43 @@ function parseGitHubOwnerRepo(remoteUrl) {
   return { owner: m[1], repo: m[2] };
 }
 
+function resolveGitMetadataDir(repoDir) {
+  const dotGit = path.join(repoDir, '.git');
+  let st;
+  try {
+    st = fs.statSync(dotGit);
+  } catch {
+    return '';
+  }
+  if (st.isDirectory()) return dotGit;
+  if (st.isFile()) {
+    try {
+      const content = fs.readFileSync(dotGit, 'utf8');
+      const m = content.match(/^gitdir:\s*(.+)$/im);
+      if (!m) return '';
+      const target = path.resolve(repoDir, m[1].trim());
+      if (fs.statSync(target).isDirectory()) return target;
+    } catch {}
+  }
+  return '';
+}
+
 export function inspectGitRepoLockState(repoDir, { nowMs = Date.now(), staleLockMs = 5 * 60_000 } = {}) {
-  const gitDir = path.join(repoDir, '.git');
-  if (!fs.existsSync(gitDir) || !fs.statSync(gitDir).isDirectory()) {
+  const gitDir = resolveGitMetadataDir(repoDir);
+  if (!gitDir) {
     return { blocked: false, reason: '', marker: '', staleIndexLock: false, indexLockAgeMs: 0 };
   }
-  const inProgressMarkers = ['MERGE_HEAD', 'REBASE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD'];
+  const effectiveStaleMs = Math.max(1000, Number.isFinite(Number(staleLockMs)) ? Number(staleLockMs) : 5 * 60_000);
+  const inProgressMarkers = [
+    'MERGE_HEAD',
+    'REBASE_HEAD',
+    'rebase-merge',
+    'rebase-apply',
+    'CHERRY_PICK_HEAD',
+    'REVERT_HEAD',
+    'BISECT_LOG',
+    'sequencer'
+  ];
   for (const m of inProgressMarkers) {
     if (fs.existsSync(path.join(gitDir, m))) {
       return {
@@ -274,29 +305,37 @@ export function inspectGitRepoLockState(repoDir, { nowMs = Date.now(), staleLock
       };
     }
   }
-  const lockPath = path.join(gitDir, 'index.lock');
-  if (fs.existsSync(lockPath)) {
-    let ageMs = 0;
+  for (const lockName of ['index.lock', 'HEAD.lock']) {
+    const lockPath = path.join(gitDir, lockName);
+    let lst;
     try {
-      ageMs = Math.max(0, nowMs - fs.statSync(lockPath).mtimeMs);
-    } catch {}
-    if (ageMs >= staleLockMs) {
+      lst = fs.statSync(lockPath);
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue;
+      continue;
+    }
+    const rawAge = nowMs - lst.mtimeMs;
+    const isFutureSkew = rawAge < -60_000;
+    const ageMs = isFutureSkew ? effectiveStaleMs : Math.max(0, rawAge);
+    if (isFutureSkew || ageMs >= effectiveStaleMs) {
       return {
         blocked: false,
-        marker: 'index.lock',
+        marker: lockName,
         lockPath,
         staleIndexLock: true,
         indexLockAgeMs: ageMs,
-        reason: `Phát hiện .git/index.lock cũ (${Math.round(ageMs / 1000)}s) từ tiến trình Git bị ngắt.`
+        reason: isFutureSkew
+          ? `Phát hiện .git/${lockName} có mtime lệch tương lai (${Math.round(Math.abs(rawAge) / 1000)}s) — xem như lock cũ.`
+          : `Phát hiện .git/${lockName} cũ (${Math.round(ageMs / 1000)}s) từ tiến trình Git bị ngắt.`
       };
     }
     return {
       blocked: true,
-      marker: 'index.lock',
+      marker: lockName,
       lockPath,
       staleIndexLock: false,
       indexLockAgeMs: ageMs,
-      reason: `Repo đang có tiến trình Git chạy (.git/index.lock mới ${Math.round(ageMs / 1000)}s).`
+      reason: `Repo đang có tiến trình Git chạy (.git/${lockName} mới ${Math.round(ageMs / 1000)}s).`
     };
   }
   return { blocked: false, reason: '', marker: '', staleIndexLock: false, indexLockAgeMs: 0 };
@@ -1620,7 +1659,11 @@ export class AutoUpdater {
         try {
           fs.unlinkSync(lockState.lockPath);
           console.warn(`[TunLink Updater] Đã dọn ${lockState.reason}`);
-        } catch {}
+        } catch (err) {
+          if (err?.code !== 'ENOENT') {
+            console.warn(`[TunLink Updater] Không thể dọn lock ${lockState.lockPath}: ${err?.message || err}`);
+          }
+        }
       }
       const { branch, detached } = await this._resolveBranch(gitBin);
       this.state.branch = branch;
