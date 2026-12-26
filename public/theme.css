@@ -2385,6 +2385,16 @@ html[data-theme="light"] .ap-flm-hero {
   border-color: rgba(37, 99, 235, 0.28);
   color: #0f172a;
 }
+html[data-theme="light"] .ap-flm-provision-box {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+}
+html[data-theme="light"] .ap-flm-job-box {
+  background: #eff6ff;
+  border-color: rgba(37, 99, 235, 0.32);
+  color: #0f172a;
+}
 html[data-theme="light"] .ap-flm-node-select {
   color: #334155;
 }
