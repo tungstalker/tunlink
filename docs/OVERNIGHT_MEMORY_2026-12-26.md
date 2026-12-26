@@ -152,6 +152,10 @@
 - **2 New Optimizing Pipelines (`sculta_to_oxipng`, `d2_to_svgo`)** (`src/tool-benchmarks.mjs`, `src/studio-products.mjs`, `public/products.html`, `public/products.js`): returns real `beforeBytes`, `afterBytes`, `savedPct`, and `stages`, wired into MCP `tunlink_run_lightweight_pipeline` and `/products` 1-click try bar.
 - **MCP PolicyGate Guards** (`src/tool-benchmarks.mjs`): caps pipeline `input` at `64 KB`, confines `outputPath` strictly inside `os.tmpdir()` or `DATA_DIR`, enforces `maxBuffer: 4MB`, and clamps `timeoutMs` (`1s–60s`).
 
+## Wave 12→13 Watchdog Anti-Loop (`v5.25.88`)
+- **Sliding-Window Circuit Breaker in `MeshWatchdog`** (`src/watchdog.mjs`): guards `restart-ollama`, `restart-tunnel`, `restart-apps`, `restart-tunlink` to `maxHealAttempts = 3` per `60 min` window (`canRunHealAction` / `recordHealAction`, bypassable with explicit `force: true`), logging a warning instead of causing infinite overnight restart loops.
+- Added unit test `tests/watchdog-circuit-breaker.test.mjs`.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

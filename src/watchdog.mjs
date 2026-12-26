@@ -166,7 +166,9 @@ export class MeshWatchdog {
     getTunnelStatus,
     restartTunnel,
     restartTunLink,
-    onIncident
+    onIncident,
+    maxHealAttempts = 3,
+    healWindowMs = 60 * 60_000
   }) {
     this.getConfig = getConfig;
     this.getLinkedNodes = getLinkedNodes;
@@ -181,6 +183,9 @@ export class MeshWatchdog {
     this.restartTunnel = restartTunnel;
     this.restartTunLink = restartTunLink;
     this.onIncident = onIncident;
+    this.maxHealAttempts = Math.max(1, Number(maxHealAttempts) || 3);
+    this.healWindowMs = Math.max(1000, Number(healWindowMs) || 60 * 60_000);
+    this._healHistory = new Map();
 
     const loaded = this.loadDisk();
     this.settings = loaded.settings;
@@ -545,9 +550,61 @@ export class MeshWatchdog {
   // =========================================================
   // Execute a Healing Action on THIS machine (triggered locally OR by a Trusted Peer Watchdog!)
   // =========================================================
-  async executeLocalHealAction(action, requestedBy = 'local') {
+  canRunHealAction(action, { nowMs = Date.now(), force = false } = {}) {
+    const act = String(action || '').toLowerCase();
+    const list = (this._healHistory.get(act) || []).filter((ts) => (nowMs - ts) < this.healWindowMs);
+    this._healHistory.set(act, list);
+    if (force || list.length < this.maxHealAttempts) {
+      return { allowed: true, recentCount: list.length, maxAttempts: this.maxHealAttempts, retryAfterMs: 0 };
+    }
+    const oldest = list[0];
+    return {
+      allowed: false,
+      recentCount: list.length,
+      maxAttempts: this.maxHealAttempts,
+      retryAfterMs: Math.max(0, this.healWindowMs - (nowMs - oldest))
+    };
+  }
+
+  recordHealAction(action, nowMs = Date.now()) {
+    const act = String(action || '').toLowerCase();
+    const list = (this._healHistory.get(act) || []).filter((ts) => (nowMs - ts) < this.healWindowMs);
+    list.push(nowMs);
+    this._healHistory.set(act, list);
+  }
+
+  async executeLocalHealAction(action, requestedBy = 'local', { force = false } = {}) {
     const cfg = this.getConfig();
     const act = String(action || 'auto-heal').toLowerCase();
+    const guardedActions = new Set(['restart-ollama', 'restart-tunnel', 'restart-apps', 'restart-tunlink']);
+
+    if (guardedActions.has(act)) {
+      const gate = this.canRunHealAction(act, { force });
+      if (!gate.allowed) {
+        const minsLeft = Math.max(1, Math.ceil(gate.retryAfterMs / 60_000));
+        const msg = `Circuit breaker mở — tạm ngưng "${act}" (${gate.recentCount}/${gate.maxAttempts} lần trong ${Math.round(this.healWindowMs / 60_000)}p) để tránh restart loop. Thử lại sau ~${minsLeft}p.`;
+        this.logIncident({
+          severity: 'warn',
+          sourceNode: requestedBy,
+          targetNode: cfg.nodeName,
+          issue: `Phát hiện lặp lỗi "${act}"`,
+          action: 'Mở circuit breaker chống restart loop',
+          healed: false,
+          detail: msg
+        });
+        return {
+          ok: false,
+          skipped: true,
+          circuitOpen: true,
+          action: act,
+          recentCount: gate.recentCount,
+          maxAttempts: gate.maxAttempts,
+          retryAfterMs: gate.retryAfterMs,
+          message: msg
+        };
+      }
+      this.recordHealAction(act);
+    }
 
     if (act === 'restart-ollama') {
       const prefEngine = String(cfg.preferredLocalEngine || 'auto').toLowerCase();
