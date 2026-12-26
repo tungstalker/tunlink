@@ -20,7 +20,35 @@ export const TOOL_CATEGORIES = Object.freeze([
   { id: 'automation', label: 'Automation', icon: '🤖' }
 ]);
 
-export const LIGHTWEIGHT_ALTERNATIVE_CATALOG = Object.freeze([
+export function deepFreeze(obj) {
+  if (obj && typeof obj === 'object' && !Object.isFrozen(obj)) {
+    Object.freeze(obj);
+    for (const v of Object.values(obj)) deepFreeze(v);
+  }
+  return obj;
+}
+
+export function assertCatalogValid(catalog) {
+  if (!Array.isArray(catalog)) {
+    throw new Error('Tool catalog must be an array');
+  }
+  const cats = new Set(TOOL_CATEGORIES.map((c) => c.id).filter((id) => id !== 'all'));
+  const seen = new Set();
+  for (const t of catalog) {
+    const { id, category, approxMb, manifestId, installKind } = t ?? {};
+    if (typeof id !== 'string' || !id.trim()) throw new Error(`bad id: ${id}`);
+    if (seen.has(id)) throw new Error(`duplicate id: ${id}`);
+    seen.add(id);
+    if (!cats.has(category)) throw new Error(`${id}: unknown category ${category}`);
+    if (!Number.isFinite(approxMb) || approxMb < 0) throw new Error(`${id}: bad approxMb`);
+    if (!manifestId && installKind !== 'external') {
+      throw new Error(`${id}: needs manifestId or installKind "external"`);
+    }
+  }
+  return deepFreeze(catalog);
+}
+
+export const LIGHTWEIGHT_ALTERNATIVE_CATALOG = assertCatalogValid([
   {
     id: 'sculta',
     name: 'Sculta 3D',

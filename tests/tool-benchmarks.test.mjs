@@ -6,6 +6,8 @@ import path from 'node:path';
 import {
   LIGHTWEIGHT_ALTERNATIVE_CATALOG,
   TOOL_CATEGORIES,
+  deepFreeze,
+  assertCatalogValid,
   computeToolScore,
   scoreToGrade,
   runToolBenchmark,
@@ -142,4 +144,26 @@ test('tool-doctor CLI script and /vms compact health chip are wired', async () =
   const vmsCss = fs.readFileSync(new URL('../public/vms.css', import.meta.url), 'utf8');
   assert.match(vmsCss, /\.vms-create-grid input/);
   assert.match(vmsCss, /color-scheme:\s*dark/);
+});
+
+test('deepFreeze and assertCatalogValid protect LIGHTWEIGHT_ALTERNATIVE_CATALOG integrity', () => {
+  const sample = assertCatalogValid([
+    { id: 't1', category: '3d', approxMb: 5, manifestId: 't1', products: ['mesh'] }
+  ]);
+  assert.equal(Object.isFrozen(sample), true);
+  assert.equal(Object.isFrozen(sample[0]), true);
+  assert.equal(Object.isFrozen(sample[0].products), true);
+  assert.throws(() => { sample[0].products.push('x'); }, TypeError);
+
+  const firstWithArray = LIGHTWEIGHT_ALTERNATIVE_CATALOG.find((t) => Array.isArray(t.products));
+  if (firstWithArray) {
+    assert.throws(() => { firstWithArray.products.push('tamper'); }, TypeError);
+  }
+  assert.throws(() => assertCatalogValid([{ category: '3d', approxMb: 1, installKind: 'external' }]), /bad id/);
+  assert.throws(() => assertCatalogValid([
+    { id: 'dup', category: '3d', approxMb: 1, installKind: 'external' },
+    { id: 'dup', category: '3d', approxMb: 1, installKind: 'external' }
+  ]), /duplicate id/);
+  assert.throws(() => assertCatalogValid([{ id: 'x', category: 'nope', approxMb: 1, installKind: 'external' }]), /unknown category/);
+  assert.throws(() => assertCatalogValid([{ id: 'x', category: '3d', approxMb: -2, installKind: 'external' }]), /bad approxMb/);
 });

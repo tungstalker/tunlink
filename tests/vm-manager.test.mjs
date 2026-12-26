@@ -218,6 +218,8 @@ test('cleanupTestContainers enforces dryRun default, -tunlink-test suffix, owner
 
     const vmsJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'vms.js'), 'utf8');
     assert.match(vmsJs, /id="btn-vms-cleanup-tests"/);
+    assert.match(vmsJs, /fetchJsonWithTimeout/);
+    assert.match(vmsJs, /AbortController/);
     assert.match(vmsJs, /\/api\/vms\/cleanup-tests[\s\S]{0,180}dryRun:\s*true/);
     assert.match(vmsJs, /window\.confirm\(/);
   } finally {

@@ -200,20 +200,43 @@
       notify('🔄 Đã làm mới danh sách máy ảo!');
     });
 
+    async function fetchJsonWithTimeout(url, opts = {}, ms = 15000) {
+      const ctrl = new AbortController();
+      const tId = setTimeout(() => ctrl.abort(), ms);
+      try {
+        const res = await fetch(url, { ...opts, signal: ctrl.signal });
+        const data = await res.json().catch(() => ({}));
+        return { ok: res.ok, status: res.status, timedOut: false, error: '', data };
+      } catch (err) {
+        return {
+          ok: false,
+          status: 0,
+          timedOut: err?.name === 'AbortError',
+          error: err?.message || String(err),
+          data: null
+        };
+      } finally {
+        clearTimeout(tId);
+      }
+    }
+
     const cleanupBtn = document.getElementById('btn-vms-cleanup-tests');
     if (cleanupBtn) {
       cleanupBtn.addEventListener('click', async () => {
         if (cleanupBtn.disabled) return;
+        const origLabel = cleanupBtn.textContent || '🧹 Dọn test';
         cleanupBtn.disabled = true;
+        cleanupBtn.textContent = '⏳ Đang quét...';
         try {
-          const dryRes = await fetch('/api/vms/cleanup-tests', {
+          const dryRes = await fetchJsonWithTimeout('/api/vms/cleanup-tests', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ dryRun: true, maxAgeHours: 24 })
-          });
-          const dryData = await dryRes.json().catch(() => ({}));
+          }, 15000);
+          const dryData = dryRes.data || {};
           if (!dryRes.ok || !dryData?.ok) {
-            notify(`⚠️ Lỗi quét container test: ${dryData?.error || dryRes.status}`);
+            const msg = dryRes.timedOut ? 'Quá thời gian chờ (15s)' : (dryData?.error || dryRes.error || dryRes.status);
+            notify(`⚠️ Lỗi quét container test: ${msg}`);
             return;
           }
           const targets = Array.isArray(dryData.wouldRemove) ? dryData.wouldRemove : [];
@@ -227,14 +250,16 @@
             notify('↩️ Đã hủy dọn container test.');
             return;
           }
-          const rmRes = await fetch('/api/vms/cleanup-tests', {
+          cleanupBtn.textContent = '⏳ Đang dọn...';
+          const rmRes = await fetchJsonWithTimeout('/api/vms/cleanup-tests', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ dryRun: false, maxAgeHours: 24 })
-          });
-          const rmData = await rmRes.json().catch(() => ({}));
+          }, 20000);
+          const rmData = rmRes.data || {};
           if (!rmRes.ok || !rmData?.ok) {
-            notify(`⚠️ Lỗi dọn container test: ${rmData?.error || rmRes.status}`);
+            const msg = rmRes.timedOut ? 'Quá thời gian chờ (20s)' : (rmData?.error || rmRes.error || rmRes.status);
+            notify(`⚠️ Lỗi dọn container test: ${msg}`);
             return;
           }
           const removedCount = Array.isArray(rmData.removed) ? rmData.removed.length : 0;
@@ -245,6 +270,7 @@
           notify(`⚠️ Lỗi kết nối khi dọn container test: ${err?.message || err}`);
         } finally {
           cleanupBtn.disabled = false;
+          cleanupBtn.textContent = origLabel;
         }
       });
     }
