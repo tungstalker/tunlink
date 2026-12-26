@@ -550,9 +550,13 @@ export class MeshWatchdog {
   // =========================================================
   // Execute a Healing Action on THIS machine (triggered locally OR by a Trusted Peer Watchdog!)
   // =========================================================
+  _pruneHealTimestamps(rawList, nowMs = Date.now()) {
+    return (rawList || []).filter((ts) => Number.isFinite(ts) && ts <= nowMs + 60_000 && (nowMs - ts) < this.healWindowMs);
+  }
+
   canRunHealAction(action, { nowMs = Date.now(), force = false } = {}) {
     const act = String(action || '').toLowerCase();
-    const list = (this._healHistory.get(act) || []).filter((ts) => (nowMs - ts) < this.healWindowMs);
+    const list = this._pruneHealTimestamps(this._healHistory.get(act), nowMs);
     this._healHistory.set(act, list);
     if (force || list.length < this.maxHealAttempts) {
       return { allowed: true, recentCount: list.length, maxAttempts: this.maxHealAttempts, retryAfterMs: 0 };
@@ -568,7 +572,7 @@ export class MeshWatchdog {
 
   recordHealAction(action, nowMs = Date.now()) {
     const act = String(action || '').toLowerCase();
-    const list = (this._healHistory.get(act) || []).filter((ts) => (nowMs - ts) < this.healWindowMs);
+    const list = this._pruneHealTimestamps(this._healHistory.get(act), nowMs);
     list.push(nowMs);
     this._healHistory.set(act, list);
   }
@@ -577,7 +581,7 @@ export class MeshWatchdog {
     const actions = {};
     const openActions = [];
     for (const [act, rawList] of this._healHistory.entries()) {
-      const recent = (rawList || []).filter((ts) => (nowMs - ts) < this.healWindowMs);
+      const recent = this._pruneHealTimestamps(rawList, nowMs);
       this._healHistory.set(act, recent);
       const open = recent.length >= this.maxHealAttempts;
       if (open) openActions.push(act);

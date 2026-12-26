@@ -50,4 +50,13 @@ test('MeshWatchdog circuit breaker blocks restart loops after maxHealAttempts wi
   const futureGate = wd.canRunHealAction('restart-tunnel', { nowMs: Date.now() + 61_000 });
   assert.equal(futureGate.allowed, true);
   assert.equal(futureGate.recentCount, 0);
+
+  // Future clock-skew timestamps (>60s ahead) are pruned so breaker cannot lock permanently
+  const baseNow = Date.now();
+  wd.recordHealAction('restart-ollama', baseNow + 120_000);
+  wd.recordHealAction('restart-ollama', baseNow + 130_000);
+  wd.recordHealAction('restart-ollama', baseNow + 140_000);
+  const skewSnap = wd.getCircuitBreakerSnapshot(baseNow);
+  assert.equal(skewSnap.actions['restart-ollama'].open, false);
+  assert.equal(skewSnap.actions['restart-ollama'].recentCount, 0);
 });

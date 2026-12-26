@@ -484,3 +484,35 @@ test('checkStalledTasks marks stale running tasks, notifies, and watchdog toggle
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('recoverInterruptedTasks isolates notifyAntigravity throws and recovers remaining orphans', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-agy-rec-iso-'));
+  try {
+    const nowIso = new Date().toISOString();
+    fs.writeFileSync(path.join(tmpDir, 'antigravity-bridge.json'), JSON.stringify({
+      session: { conversationId: 'conv-iso', defaultModel: 'flash', autoNotify: true },
+      callbacks: [],
+      tasks: [
+        { id: 't-orph-1', title: 'Orphan 1', conversationId: 'conv-iso', status: 'running', createdAt: nowIso },
+        { id: 't-orph-2', title: 'Orphan 2', conversationId: 'conv-iso', status: 'running', createdAt: nowIso }
+      ]
+    }, null, 2));
+    const mgr = new AntigravityBridgeManager({ dataDir: tmpDir });
+    let callNum = 0;
+    mgr.notifyAntigravity = async () => {
+      callNum += 1;
+      if (callNum === 1) throw new Error('boom on first orphan');
+      return { ok: true, method: 'mock' };
+    };
+    const out = await mgr.recoverInterruptedTasks();
+    assert.equal(out.checked, 2);
+    assert.equal(out.notifiedInterrupted, 2);
+    assert.equal(mgr.getTask('t-orph-1').status, 'interrupted');
+    assert.equal(mgr.getTask('t-orph-1').callbackResult.ok, false);
+    assert.match(mgr.getTask('t-orph-1').callbackResult.error, /boom on first orphan/);
+    assert.equal(mgr.getTask('t-orph-2').status, 'interrupted');
+    assert.equal(mgr.getTask('t-orph-2').callbackResult.ok, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

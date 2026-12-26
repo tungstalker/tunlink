@@ -575,12 +575,17 @@ export class AntigravityBridgeManager {
       task.error = 'Tác vụ bị ngắt do TunLink khởi động lại giữa chừng trước khi gửi callback.';
       task.finishedAt = new Date().toISOString();
       this._save();
-      const cb = await this.notifyAntigravity({
-        title: `⚠️ Interrupted: ${task.title}`,
-        message: `Task **${task.title}** (${task.id}) bị ngắt do TunLink khởi động lại trước khi hoàn tất/gửi callback.${task.nextActionHint ? `\n\nGợi ý tiếp tục: ${task.nextActionHint}` : ''}`,
-        conversationId: task.conversationId,
-        metadata: { taskId: task.id, status: 'interrupted' }
-      });
+      let cb;
+      try {
+        cb = await this.notifyAntigravity({
+          title: `⚠️ Interrupted: ${task.title}`,
+          message: `Task **${task.title}** (${task.id}) bị ngắt do TunLink khởi động lại trước khi hoàn tất/gửi callback.${task.nextActionHint ? `\n\nGợi ý tiếp tục: ${task.nextActionHint}` : ''}`,
+          conversationId: task.conversationId,
+          metadata: { taskId: task.id, status: 'interrupted' }
+        });
+      } catch (err) {
+        cb = { ok: false, error: String(err?.message || err) };
+      }
       task.callbackResult = cb;
       this._save();
       notifiedInterrupted += 1;
