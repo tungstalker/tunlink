@@ -261,6 +261,22 @@
         "darwin": "set -euo pipefail\nmkdir -p \"$TUNLINK_TOOLS_DIR/bin\"\nif command -v oxipng >/dev/null 2>&1; then oxipng --version; exit 0; fi\nARCH_RAW=\"$(uname -m)\"\ncase \"$ARCH_RAW\" in x86_64) OARCH=\"x86_64-apple-darwin\" ;; arm64) OARCH=\"aarch64-apple-darwin\" ;; *) exit 1 ;; esac\nURL=\"$(curl -fsSL -H 'User-Agent: TunLink' https://api.github.com/repos/oxipng/oxipng/releases/latest | node -e 'const d=JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")); const a=(d.assets||[]).find(x=>x.name.endsWith(\"-\"+process.argv[1]+\".tar.gz\")); console.log(a?a.browser_download_url:\"\");' \"$OARCH\")\"\n[ -n \"$URL\" ]\nTMP_DIR=\"$(mktemp -d)\"; trap 'rm -rf \"$TMP_DIR\"' EXIT\ncurl -fL --retry 3 \"$URL\" -o \"$TMP_DIR/oxipng.tar.gz\"\ntar -xzf \"$TMP_DIR/oxipng.tar.gz\" -C \"$TMP_DIR\"\ncp \"$(find \"$TMP_DIR\" -type f -name oxipng | head -n 1)\" \"$TUNLINK_TOOLS_DIR/bin/oxipng\" && chmod +x \"$TUNLINK_TOOLS_DIR/bin/oxipng\"\n\"$TUNLINK_TOOLS_DIR/bin/oxipng\" --version",
         "win32": "$ErrorActionPreference = 'Stop'\n$binDir = Join-Path $env:TUNLINK_TOOLS_DIR 'bin'\nNew-Item -ItemType Directory -Force -Path $binDir | Out-Null\nif (Get-Command oxipng -ErrorAction SilentlyContinue) { oxipng --version; exit 0 }\n$rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/oxipng/oxipng/releases/latest' -Headers @{ 'User-Agent' = 'TunLink' }\n$asset = $rel.assets | Where-Object { $_.name -like '*x86_64-pc-windows-msvc.zip' } | Select-Object -First 1\n$tmp = Join-Path ([System.IO.Path]::GetTempPath()) (\"tunlink-oxipng-\" + [System.Guid]::NewGuid().ToString('N'))\nNew-Item -ItemType Directory -Force -Path $tmp | Out-Null\ntry { Invoke-WebRequest -Uri $asset.browser_download_url -OutFile \"$tmp\\o.zip\" -UseBasicParsing; Expand-Archive \"$tmp\\o.zip\" $tmp -Force; $exe = Get-ChildItem $tmp -Recurse -Filter 'oxipng.exe' | Select-Object -First 1; Copy-Item $exe.FullName (Join-Path $binDir 'oxipng.exe') -Force; & (Join-Path $binDir 'oxipng.exe') --version } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }"
       }
+    },
+    {
+      "id": "svgo",
+      "name": "SVGO",
+      "icon": "✨",
+      "category": "graphics",
+      "optional": true,
+      "requires_gpu": false,
+      "description": "Trình tối ưu file vector SVG tự động (svg/svgo) loại bỏ metadata dư thừa cho pipeline AI & web.",
+      "role_for_ai": "Nén & làm sạch SVG qua lệnh `svgo input.svg -o output.svg`.",
+      "check_cmd": "svgo --version",
+      "install_cmds": {
+        "linux": "set -euo pipefail\nmkdir -p \"$TUNLINK_TOOLS_DIR/node\" \"$TUNLINK_TOOLS_DIR/bin\"\nnpm install --prefix \"$TUNLINK_TOOLS_DIR/node\" --no-fund --no-audit svgo\nln -sf \"$TUNLINK_TOOLS_DIR/node/node_modules/.bin/svgo\" \"$TUNLINK_TOOLS_DIR/bin/svgo\"\n\"$TUNLINK_TOOLS_DIR/bin/svgo\" --version",
+        "darwin": "set -euo pipefail\nmkdir -p \"$TUNLINK_TOOLS_DIR/node\" \"$TUNLINK_TOOLS_DIR/bin\"\nnpm install --prefix \"$TUNLINK_TOOLS_DIR/node\" --no-fund --no-audit svgo\nln -sf \"$TUNLINK_TOOLS_DIR/node/node_modules/.bin/svgo\" \"$TUNLINK_TOOLS_DIR/bin/svgo\"\n\"$TUNLINK_TOOLS_DIR/bin/svgo\" --version",
+        "win32": "$ErrorActionPreference = 'Stop'\n$nodeDir = Join-Path $env:TUNLINK_TOOLS_DIR 'node'\n$binDir = Join-Path $env:TUNLINK_TOOLS_DIR 'bin'\nNew-Item -ItemType Directory -Force -Path $nodeDir, $binDir | Out-Null\nnpm install --prefix $nodeDir --no-fund --no-audit svgo\nSet-Content -Path (Join-Path $binDir 'svgo.cmd') -Value '@\"%~dp0..\\node\\node_modules\\.bin\\svgo.cmd\" %*' -Encoding ASCII\n& (Join-Path $binDir 'svgo.cmd') --version"
+      }
     }
   ]
 }

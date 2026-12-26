@@ -7402,4 +7402,12 @@ html.tl-embed-mode .tl-ws-launcher {
     flex-wrap: wrap;
     width: 100%;
   }
+  .tl-sec-pill {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
+}
+
+.tab-pane:has(> .tl-sec-nav-bar) > .card {
+  padding: 12px 14px;
 }

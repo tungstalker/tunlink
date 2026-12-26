@@ -144,6 +144,10 @@
 - **Live proof of 4GB overflow cooperation**: Wave 9 (`agytask-5874497db7`, 2 `light` subtasks) automatically ran `w9-vm-audit` on `tungstalker-ubuntu24` (`25.5s`) and overflowed `w9-audio-cad-tools` to `tun-ubun-3080` (`34.3s`) in parallel!
 - **Added 13th live lightweight GitHub tool — `oxipng` v10.2.1** (`oxipng/oxipng`, Rust static musl `1.1 MB` uncompressed, 0 dependency, lossless PNG optimizer): wired into `tools_manifest.json`, `src/tool-benchmarks.mjs`, `src/studio-products.mjs`, and installed/benchmarked in `data/tools/bin/oxipng`.
 
+## Wave 10→11 Update (`v5.25.86`)
+- **Added 14th live lightweight GitHub tool — `svgo` v4.1.0** (`svg/svgo`, zero-sudo SVG optimizer): wired into `tools_manifest.json`, `src/tool-benchmarks.mjs`, `src/studio-products.mjs`, installed in `data/tools/bin/svgo`, and live-benchmarked.
+- **Compact Section Pill Bar & Card Density** (`public/style.css`): added 36px touch targets on `@media (max-width: 640px)` for `.tl-sec-pill` and tighter card padding (`12px 14px`) inside tabbed panes using `.tl-sec-nav-bar`.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

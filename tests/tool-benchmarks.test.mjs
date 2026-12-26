@@ -19,7 +19,7 @@ import {
 
 test('catalog includes sculta, typst, d2, marp-cli, resvg, yt-dlp, sox, and cli-anything', () => {
   const ids = new Set(LIGHTWEIGHT_ALTERNATIVE_CATALOG.map((t) => t.id));
-  for (const required of ['sculta', 'typst', 'd2', 'marp-cli', 'resvg', 'yt-dlp', 'ffmpeg', 'edge-tts', 'sox', 'cli-anything', 'pandoc', 'duckdb', 'jq', 'sharp-img', 'oxipng']) {
+  for (const required of ['sculta', 'typst', 'd2', 'marp-cli', 'resvg', 'yt-dlp', 'ffmpeg', 'edge-tts', 'sox', 'cli-anything', 'pandoc', 'duckdb', 'jq', 'sharp-img', 'oxipng', 'svgo']) {
     assert.ok(ids.has(required), `Missing lightweight alternative: ${required}`);
   }
   const resvgSpec = LIGHTWEIGHT_ALTERNATIVE_CATALOG.find((t) => t.id === 'resvg');
