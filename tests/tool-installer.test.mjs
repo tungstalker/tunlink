@@ -22,7 +22,7 @@ test('tools_manifest.json defines all 5 required AI video/media tools with multi
   const manifest = loadToolsManifest(path.join(ROOT_DIR, 'tools_manifest.json'));
   assert.ok(Array.isArray(manifest.tools));
 
-  const requiredIds = ['ffmpeg', 'edge-tts', 'playwright', 'remotion', 'comfyui'];
+  const requiredIds = ['ffmpeg', 'edge-tts', 'playwright', 'remotion', 'comfyui', 'sculta', 'typst', 'd2', 'marp-cli', 'yt-dlp'];
   const byId = new Map(manifest.tools.map((t) => [t.id, t]));
 
   for (const id of requiredIds) {
@@ -60,7 +60,7 @@ test('getToolsStatus probes all 5 tools and NVIDIA GPU safely on current host', 
   assert.equal(typeof status.gpu?.available, 'boolean');
   assert.ok(Array.isArray(status.gpu?.gpus));
   assert.equal(typeof status.gpu?.summary, 'string');
-  assert.equal(status.tools.length, 5);
+  assert.ok(status.tools.length >= 5, `expected at least 5 tools, got ${status.tools.length}`);
 
   for (const t of status.tools) {
     assert.equal(typeof t.installed, 'boolean');

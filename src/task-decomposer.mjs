@@ -57,15 +57,28 @@ export function extractMentionedFiles(instruction = '') {
   return unique(found);
 }
 
-export function isDecomposable(instruction = '', { minChars = 700, minParts = 2 } = {}) {
+export function classifyPartWeight(text = '') {
+  const lower = String(text || '').toLowerCase();
+  if (/(kiến trúc|architecture|refactor|multi-file|nhiều file|toàn bộ|tối ưu sâu|debug phức tạp|thuật toán|algorithm|backend|database|security|bảo mật)/i.test(lower)) {
+    return 'heavy';
+  }
+  if (/(tóm tắt|summary|review|kiểm tra|ghi chú|docs?|readme|test|unit test|format|css|html|ui|label|dịch|translate|boilerplate|checklist|liệt kê|so sánh ngắn|góp ý)/i.test(lower)) {
+    return 'light';
+  }
+  return lower.length >= 280 ? 'heavy' : 'light';
+}
+
+export function isDecomposable(instruction = '', { minChars = 700, minParts = 2, multiNode = false } = {}) {
   const text = String(instruction || '').trim();
-  if (text.length < minChars) return false;
+  const effectiveMinChars = multiNode ? Math.min(minChars, 180) : minChars;
+  if (text.length < effectiveMinChars) return false;
   const lines = text.split(/\r?\n/).filter((l) => l.trim());
   const bullets = lines.filter((l) => BULLET_RE.test(l)).length;
   const paragraphs = text.split(/\n\s*\n+/).filter((p) => p.trim().length > 0).length;
   const files = extractMentionedFiles(text).length;
   const sentences = (text.match(/[.!?;](?:\s|$)/g) || []).length;
-  return bullets >= minParts || paragraphs >= minParts || files >= minParts || sentences >= 6;
+  const hasMultiClause = multiNode && /(?:^|[\s,.;])(đồng thời|ngoài ra|cũng như|sau đó|song song|alongside|meanwhile|additionally)(?:$|[\s,.;])/i.test(text);
+  return bullets >= minParts || paragraphs >= minParts || files >= minParts || sentences >= (multiNode ? 3 : 6) || hasMultiClause;
 }
 
 function contextHeader(instruction = '', maxChars = 500) {
@@ -79,6 +92,7 @@ function buildPart(index, total, title, body, context) {
     id: `map-${index + 1}`,
     title: String(title || `Phần ${index + 1}`).slice(0, 120),
     role: 'map',
+    weight: classifyPartWeight(body),
     instruction: [
       `Bạn đang xử lý PHẦN ${index + 1}/${total} của một yêu cầu lớn.`,
       'Chỉ trả lời đúng phần này, ngắn gọn và đầy đủ; không nhắc lại toàn bộ yêu cầu.',
@@ -128,13 +142,13 @@ export function splitInstruction(instruction = '', { maxParts = 4, provenance = 
         bodies = bodies.map((g) => g.join('\n\n'));
         titles = bodies.map((b, i) => `Nhóm nội dung ${i + 1}`);
       } else {
-        const sentences = text.split(/(?<=[.!?;])\s+/).map((s) => s.trim()).filter(Boolean);
-        if (sentences.length >= 4) {
-          const groups = Math.min(limit, Math.max(2, Math.ceil(sentences.length / 3)));
+        const clauses = text.split(/(?:;\s+|(?:\s*,\s*|\s+)(?:đồng thời|ngoài ra|cũng như|alongside|meanwhile|additionally)\s+|(?<=[.!?])\s+)/i).map((s) => s.trim()).filter((s) => s.length >= 16);
+        if (clauses.length >= 2) {
+          const groups = Math.min(limit, clauses.length);
           bodies = Array.from({ length: groups }, () => []);
-          sentences.forEach((s, i) => bodies[i % groups].push(s));
+          clauses.forEach((s, i) => bodies[i % groups].push(s));
           bodies = bodies.map((g) => g.join(' '));
-          titles = bodies.map((b, i) => `Đoạn suy luận ${i + 1}`);
+          titles = bodies.map((b, i) => b.split(/[.:;,–-]/)[0].slice(0, 60) || `Đoạn suy luận ${i + 1}`);
         }
       }
     }
@@ -162,7 +176,7 @@ export function splitInstruction(instruction = '', { maxParts = 4, provenance = 
   }));
 }
 
-export function decomposeTask(instruction = '', { maxParts = mapReduceMaxParts(), minChars = 700, provenance = null } = {}) {
+export function decomposeTask(instruction = '', { maxParts = mapReduceMaxParts(), minChars = 700, multiNode = false, provenance = null } = {}) {
   if (provenance) {
     const nextDepth = Number(provenance.depth || 0) + 1;
     const maxDepth = Math.min(POUW_MAX_DEPTH, Number(provenance.max_depth ?? POUW_MAX_DEPTH));
@@ -176,7 +190,7 @@ export function decomposeTask(instruction = '', { maxParts = mapReduceMaxParts()
       };
     }
   }
-  if (!isDecomposable(instruction, { minChars })) {
+  if (!isDecomposable(instruction, { minChars, multiNode })) {
     return { enabled: isMapReduceEnabled(), parts: [], reason: 'Yêu cầu ngắn hoặc không có cấu trúc để chia nhỏ.' };
   }
   const effectiveMax = provenance ? Math.min(POUW_MAX_FANOUT, maxParts) : maxParts;

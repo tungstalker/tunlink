@@ -85,6 +85,86 @@
         "darwin": "echo \"macOS không hỗ trợ Docker NVIDIA GPU passthrough (--gpus all). Trên Mac Apple Silicon hãy cài ComfyUI bản native dùng MPS.\" >&2\nexit 1",
         "win32": "$ErrorActionPreference = 'Stop'\nif (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw 'Chua tim thay Docker CLI. Hay cai Docker Desktop truoc.' }\nif (-not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) { throw 'Khong phat hien NVIDIA GPU (nvidia-smi khong kha dung).' }\n$comfyDir = Join-Path $env:TUNLINK_TOOLS_DIR 'comfyui'\nNew-Item -ItemType Directory -Force -Path (Join-Path $comfyDir 'models'), (Join-Path $comfyDir 'output'), (Join-Path $comfyDir 'input') | Out-Null\nWrite-Host 'Dang tai Docker image yanwk/comfyui-boot:cu124-slim...'\ndocker pull yanwk/comfyui-boot:cu124-slim\ndocker rm -f tunlink-comfyui 2>$null | Out-Null\nWrite-Host 'Dang khoi chay container tunlink-comfyui tai cong 8188...'\ndocker run -d --name tunlink-comfyui --restart unless-stopped --gpus all -p 8188:8188 -v \"$($comfyDir)\\models:/root/ComfyUI/models\" -v \"$($comfyDir)\\output:/root/ComfyUI/output\" -v \"$($comfyDir)\\input:/root/ComfyUI/input\" yanwk/comfyui-boot:cu124-slim\nWrite-Host 'ComfyUI da san sang tai http://127.0.0.1:8188'"
       }
+    },
+    {
+      "id": "sculta",
+      "name": "Sculta 3D",
+      "icon": "🪨",
+      "category": "3d",
+      "optional": true,
+      "requires_gpu": false,
+      "description": "Engine tạo mô hình 3D polyhedral bằng Rust (~2-3 MB), pipe DSL & MCP-native thay thế Blender cho tác vụ AI headless.",
+      "role_for_ai": "Dựng hình 3D nhanh bằng pipe DSL & render PNG/SVG không cần GPU qua `sculta-3d` CLI / MCP.",
+      "check_cmd": "sculta-3d --help",
+      "install_cmds": {
+        "linux": "set -euo pipefail\nif ! command -v npm >/dev/null 2>&1; then echo \"Cần có Node.js / npm để cài sculta-3d.\" >&2; exit 1; fi\nmkdir -p \"$TUNLINK_TOOLS_DIR/node\"\nnpm install --prefix \"$TUNLINK_TOOLS_DIR/node\" --no-fund --no-audit sculta-3d\n\"$TUNLINK_TOOLS_DIR/node/node_modules/.bin/sculta-3d\" --help | head -n 5",
+        "darwin": "set -euo pipefail\nif ! command -v npm >/dev/null 2>&1; then echo \"Cần có Node.js / npm để cài sculta-3d.\" >&2; exit 1; fi\nmkdir -p \"$TUNLINK_TOOLS_DIR/node\"\nnpm install --prefix \"$TUNLINK_TOOLS_DIR/node\" --no-fund --no-audit sculta-3d\n\"$TUNLINK_TOOLS_DIR/node/node_modules/.bin/sculta-3d\" --help | head -n 5",
+        "win32": "$ErrorActionPreference = 'Stop'\nif (-not (Get-Command npm -ErrorAction SilentlyContinue)) { throw 'Can co Node.js / npm de cai sculta-3d.' }\n$nodeDir = Join-Path $env:TUNLINK_TOOLS_DIR 'node'\nNew-Item -ItemType Directory -Force -Path $nodeDir | Out-Null\nnpm install --prefix $nodeDir --no-fund --no-audit sculta-3d\n& (Join-Path $nodeDir 'node_modules\\.bin\\sculta-3d.cmd') --help | Select-Object -First 5"
+      }
+    },
+    {
+      "id": "typst",
+      "name": "Typst",
+      "icon": "📄",
+      "category": "docs",
+      "optional": true,
+      "requires_gpu": false,
+      "description": "Biên dịch tài liệu PDF & slide báo cáo siêu tốc (1 binary Rust) thay thế LaTeX nặng hàng GB / MS Word.",
+      "role_for_ai": "Xuất báo cáo, sách kỹ thuật, hóa đơn và slide PDF chuyên nghiệp bằng lệnh `typst compile input.typ output.pdf`.",
+      "check_cmd": "typst --version",
+      "install_cmds": {
+        "linux": "set -euo pipefail\nmkdir -p \"$TUNLINK_TOOLS_DIR/bin\"\nif command -v typst >/dev/null 2>&1; then typst --version; exit 0; fi\nARCH_RAW=\"$(uname -m)\"\ncase \"$ARCH_RAW\" in\n  x86_64|amd64) TARCH=\"x86_64-unknown-linux-musl\" ;;\n  aarch64|arm64) TARCH=\"aarch64-unknown-linux-musl\" ;;\n  *) echo \"Unsupported arch: $ARCH_RAW\" >&2; exit 1 ;;\nesac\nTMP_DIR=\"$(mktemp -d)\"; trap 'rm -rf \"$TMP_DIR\"' EXIT\nURL=\"https://github.com/typst/typst/releases/latest/download/typst-${TARCH}.tar.xz\"\necho \"Đang tải Typst từ $URL...\"\ncurl -fL --retry 3 \"$URL\" -o \"$TMP_DIR/typst.tar.xz\"\ntar -xJf \"$TMP_DIR/typst.tar.xz\" -C \"$TMP_DIR\"\nBIN=\"$(find \"$TMP_DIR\" -type f -name typst | head -n 1)\"\ncp \"$BIN\" \"$TUNLINK_TOOLS_DIR/bin/typst\"\nchmod +x \"$TUNLINK_TOOLS_DIR/bin/typst\"\n\"$TUNLINK_TOOLS_DIR/bin/typst\" --version",
+        "darwin": "set -euo pipefail\nmkdir -p \"$TUNLINK_TOOLS_DIR/bin\"\nif command -v typst >/dev/null 2>&1; then typst --version; exit 0; fi\nif command -v brew >/dev/null 2>&1; then brew install typst && typst --version; exit 0; fi\nARCH_RAW=\"$(uname -m)\"\ncase \"$ARCH_RAW\" in x86_64) TARCH=\"x86_64-apple-darwin\" ;; arm64) TARCH=\"aarch64-apple-darwin\" ;; *) exit 1 ;; esac\nTMP_DIR=\"$(mktemp -d)\"; trap 'rm -rf \"$TMP_DIR\"' EXIT\ncurl -fL --retry 3 \"https://github.com/typst/typst/releases/latest/download/typst-${TARCH}.tar.xz\" -o \"$TMP_DIR/typst.tar.xz\"\ntar -xJf \"$TMP_DIR/typst.tar.xz\" -C \"$TMP_DIR\"\nBIN=\"$(find \"$TMP_DIR\" -type f -name typst | head -n 1)\"\ncp \"$BIN\" \"$TUNLINK_TOOLS_DIR/bin/typst\" && chmod +x \"$TUNLINK_TOOLS_DIR/bin/typst\"\n\"$TUNLINK_TOOLS_DIR/bin/typst\" --version",
+        "win32": "$ErrorActionPreference = 'Stop'\n$binDir = Join-Path $env:TUNLINK_TOOLS_DIR 'bin'\nNew-Item -ItemType Directory -Force -Path $binDir | Out-Null\nif (Get-Command typst -ErrorAction SilentlyContinue) { typst --version; exit 0 }\n$tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) (\"tunlink-typst-\" + [System.Guid]::NewGuid().ToString('N'))\nNew-Item -ItemType Directory -Force -Path $tmpDir | Out-Null\ntry {\n  $zip = Join-Path $tmpDir 'typst.zip'\n  Invoke-WebRequest -Uri 'https://github.com/typst/typst/releases/latest/download/typst-x86_64-pc-windows-msvc.zip' -OutFile $zip -UseBasicParsing\n  Expand-Archive -Path $zip -DestinationPath $tmpDir -Force\n  $exe = Get-ChildItem -Path $tmpDir -Recurse -Filter 'typst.exe' | Select-Object -First 1\n  Copy-Item $exe.FullName (Join-Path $binDir 'typst.exe') -Force\n  & (Join-Path $binDir 'typst.exe') --version\n} finally { Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }"
+      }
+    },
+    {
+      "id": "d2",
+      "name": "D2 Diagrams",
+      "icon": "🗺️",
+      "category": "diagram",
+      "optional": true,
+      "requires_gpu": false,
+      "description": "Vẽ sơ đồ kiến trúc, flowchart & ERD ra SVG/PNG tự động bằng 1 binary Go thay thế Visio / Draw.io.",
+      "role_for_ai": "Vẽ sơ đồ hệ thống & quy trình bằng lệnh `d2 input.d2 output.svg`.",
+      "check_cmd": "d2 --version",
+      "install_cmds": {
+        "linux": "set -euo pipefail\nmkdir -p \"$TUNLINK_TOOLS_DIR/bin\"\nif command -v d2 >/dev/null 2>&1; then d2 --version; exit 0; fi\ncurl -fsSL https://d2lang.com/install.sh | PREFIX=\"$TUNLINK_TOOLS_DIR\" sh -s --\nif [ -x \"$TUNLINK_TOOLS_DIR/bin/d2\" ]; then \"$TUNLINK_TOOLS_DIR/bin/d2\" --version; else d2 --version; fi",
+        "darwin": "set -euo pipefail\nmkdir -p \"$TUNLINK_TOOLS_DIR/bin\"\nif command -v d2 >/dev/null 2>&1; then d2 --version; exit 0; fi\ncurl -fsSL https://d2lang.com/install.sh | PREFIX=\"$TUNLINK_TOOLS_DIR\" sh -s --\nd2 --version",
+        "win32": "$ErrorActionPreference = 'Stop'\nif (Get-Command d2 -ErrorAction SilentlyContinue) { d2 --version; exit 0 }\nInvoke-RestMethod -Uri https://d2lang.com/install.ps1 | Invoke-Expression\nd2 --version"
+      }
+    },
+    {
+      "id": "marp-cli",
+      "name": "Marp CLI",
+      "icon": "📽️",
+      "category": "docs",
+      "optional": true,
+      "requires_gpu": false,
+      "description": "Chuyển Markdown thành slide thuyết trình HTML/PDF/PPTX thay thế PowerPoint / Keynote.",
+      "role_for_ai": "Tạo slide thuyết trình bằng lệnh `marp slides.md -o slides.html` hoặc `.pdf`/`.pptx`.",
+      "check_cmd": "marp --version",
+      "install_cmds": {
+        "linux": "set -euo pipefail\nif ! command -v npm >/dev/null 2>&1; then echo \"Cần có Node.js / npm để cài @marp-team/marp-cli.\" >&2; exit 1; fi\nmkdir -p \"$TUNLINK_TOOLS_DIR/node\"\nnpm install --prefix \"$TUNLINK_TOOLS_DIR/node\" --no-fund --no-audit @marp-team/marp-cli\n\"$TUNLINK_TOOLS_DIR/node/node_modules/.bin/marp\" --version",
+        "darwin": "set -euo pipefail\nif ! command -v npm >/dev/null 2>&1; then echo \"Cần có Node.js / npm để cài @marp-team/marp-cli.\" >&2; exit 1; fi\nmkdir -p \"$TUNLINK_TOOLS_DIR/node\"\nnpm install --prefix \"$TUNLINK_TOOLS_DIR/node\" --no-fund --no-audit @marp-team/marp-cli\n\"$TUNLINK_TOOLS_DIR/node/node_modules/.bin/marp\" --version",
+        "win32": "$ErrorActionPreference = 'Stop'\nif (-not (Get-Command npm -ErrorAction SilentlyContinue)) { throw 'Can co Node.js / npm de cai @marp-team/marp-cli.' }\n$nodeDir = Join-Path $env:TUNLINK_TOOLS_DIR 'node'\nNew-Item -ItemType Directory -Force -Path $nodeDir | Out-Null\nnpm install --prefix $nodeDir --no-fund --no-audit @marp-team/marp-cli\n& (Join-Path $nodeDir 'node_modules\\.bin\\marp.cmd') --version"
+      }
+    },
+    {
+      "id": "yt-dlp",
+      "name": "yt-dlp",
+      "icon": "📥",
+      "category": "video",
+      "optional": true,
+      "requires_gpu": false,
+      "description": "Tải & trích xuất audio, phụ đề, metadata video bằng 1 binary nhẹ cho Video Studio.",
+      "role_for_ai": "Tải media/audio/phụ đề bằng lệnh `yt-dlp`.",
+      "check_cmd": "yt-dlp --version",
+      "install_cmds": {
+        "linux": "set -euo pipefail\nmkdir -p \"$TUNLINK_TOOLS_DIR/bin\"\nif command -v yt-dlp >/dev/null 2>&1; then yt-dlp --version; exit 0; fi\ncurl -fL --retry 3 https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o \"$TUNLINK_TOOLS_DIR/bin/yt-dlp\"\nchmod +x \"$TUNLINK_TOOLS_DIR/bin/yt-dlp\"\n\"$TUNLINK_TOOLS_DIR/bin/yt-dlp\" --version",
+        "darwin": "set -euo pipefail\nmkdir -p \"$TUNLINK_TOOLS_DIR/bin\"\nif command -v yt-dlp >/dev/null 2>&1; then yt-dlp --version; exit 0; fi\ncurl -fL --retry 3 https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos -o \"$TUNLINK_TOOLS_DIR/bin/yt-dlp\"\nchmod +x \"$TUNLINK_TOOLS_DIR/bin/yt-dlp\"\n\"$TUNLINK_TOOLS_DIR/bin/yt-dlp\" --version",
+        "win32": "$ErrorActionPreference = 'Stop'\n$binDir = Join-Path $env:TUNLINK_TOOLS_DIR 'bin'\nNew-Item -ItemType Directory -Force -Path $binDir | Out-Null\nif (Get-Command yt-dlp -ErrorAction SilentlyContinue) { yt-dlp --version; exit 0 }\n$dst = Join-Path $binDir 'yt-dlp.exe'\nInvoke-WebRequest -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile $dst -UseBasicParsing\n& $dst --version"
+      }
     }
   ]
 }

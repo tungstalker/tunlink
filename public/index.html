@@ -1055,8 +1055,8 @@
             <section class="card mt-12">
               <div class="card-head">
                 <div>
-                  <h2>🎛️ Máy chạy AI &amp; Cấu hình chuyên sâu Ollama / Strata từng máy</h2>
-                  <span class="muted small-text">Chọn độc quyền Ollama hoặc Strata cho từng máy, chọn VGA (Multi-GPU), ngữ cảnh (Context), KV Cache, Flash Attention và chế độ tự dọn RAM.</span>
+                  <h2>🎛️ Máy chạy AI (Bấm chọn máy để đổi cấu hình)</h2>
+                  <span class="muted small-text">Mặc định chọn máy anh đang dùng. Chỉ hiển thị biểu tượng, tên máy &amp; cấu hình tóm tắt — bấm vào máy để mở bảng chỉnh Ollama / Strata / Basalt / Magnitude.</span>
                 </div>
                 <button type="button" class="btn btn-ghost btn-xs" onclick="lastAiFleetFp=''; fetchMesh(true, { refresh: true }); window.refreshSwarmLoadBanner?.();">🔄 Làm mới</button>
               </div>
@@ -1077,7 +1077,7 @@
             </section>
 
             <!-- Project-Aware Harness & Allocation -->
-            <details class="card mt-12" id="project-harness-card" open>
+            <details class="card mt-12" id="project-harness-card">
               <summary class="clickable card-head" style="margin-bottom:0;">
                 <span><strong>🧪 Harness &amp; Phân bổ Cài đặt Bám sát Dự án</strong></span>
                 <span id="harness-stack-badge" class="pill pill-blue">Chưa chọn dự án</span>
@@ -1153,7 +1153,7 @@
             </details>
 
             <!-- Obsidian Knowledge Vault Integration -->
-            <details class="card mt-12" id="obsidian-vault-card" open>
+            <details class="card mt-12" id="obsidian-vault-card">
               <summary class="clickable card-head" style="margin-bottom:0;">
                 <span><strong>🟣 Obsidian Knowledge Vault — Bộ nhớ liền mạch AI</strong></span>
                 <span id="obs-status-pill" class="pill pill-ok">Đang kiểm tra...</span>
@@ -3210,7 +3210,7 @@
               </form>
               </details>
 
-              <details id="ap-account-form-details" class="ap-collapsible-form mt-10" open>
+              <details id="ap-account-form-details" class="ap-collapsible-form mt-10">
                 <summary class="clickable small-text"><strong>➕ Thêm tài khoản Email / AI CLI mới</strong></summary>
               <form id="aipool-account-form" class="task-form mt-10">
                 <div class="form-row">

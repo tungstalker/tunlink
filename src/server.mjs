@@ -345,6 +345,15 @@ import { SkyDiveAgentManager } from './skydive-agent.mjs';
 import { AntigravityBridgeManager } from './antigravity-bridge.mjs';
 import { SwarmEscalationManager } from './swarm-escalation.mjs';
 import { SwarmEvolveWorkflowManager } from './swarm-evolve-workflows.mjs';
+import {
+  LIGHTWEIGHT_ALTERNATIVE_CATALOG,
+  TOOL_CATEGORIES,
+  loadToolBenchmarks,
+  runToolBenchmark,
+  runAllInstalledBenchmarks,
+  rateTool,
+  getBestToolByCategory
+} from './tool-benchmarks.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
 import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
@@ -368,7 +377,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.73';
+let APP_VERSION = '5.25.74';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -4661,7 +4670,16 @@ async function buildTunLinkMcpCtx() {
       settlement: swarmSettlementBridge
     }),
     economyQuoteFn: (opts = {}) => swarmEconomy.createQuoteAndChallenge(opts),
-    marketplaceListFn: (opts = {}) => swarmMarketplace.listListings(opts)
+    marketplaceListFn: (opts = {}) => swarmMarketplace.listListings(opts),
+    runToolBenchmarkFn: async ({ toolId = '' } = {}) => {
+      const cleanId = String(toolId || '').trim().toLowerCase();
+      if (cleanId) {
+        const result = await runToolBenchmark(cleanId, { dataDir: DATA_DIR });
+        return { ok: true, result, leaderboard: getBestToolByCategory(DATA_DIR) };
+      }
+      return await runAllInstalledBenchmarks({ dataDir: DATA_DIR });
+    },
+    getToolLeaderboardFn: () => getBestToolByCategory(DATA_DIR)
   };
 }
 
@@ -8964,8 +8982,8 @@ async function handleRequestInner(req, res) {
         }
         if (body.chatContextMessages !== undefined) {
           const rawTurns = Number(body.chatContextMessages);
-          if (!Number.isFinite(rawTurns) || rawTurns < 2 || rawTurns > 60) {
-            return sendJson(res, 400, { error: 'Số tin nhắn nhớ ngữ cảnh phải từ 2 đến 60.' });
+          if (!Number.isFinite(rawTurns) || rawTurns < 2 || rawTurns > 120) {
+            return sendJson(res, 400, { error: 'Số tin nhắn nhớ ngữ cảnh phải từ 2 đến 120.' });
           }
           config.chatContextMessages = Math.round(rawTurns);
         }
@@ -16213,13 +16231,65 @@ async function handleRequestInner(req, res) {
           getToolsStatus({ force }).catch(() => null),
           studioModules.listModules().catch(() => [])
         ]);
+        const benchmarks = loadToolBenchmarks(DATA_DIR);
         const tools = buildStudioToolsCatalog({
           localApps,
           toolsStatus,
           optionalModules,
-          companions: studioCompanions.listCompanions()
+          companions: studioCompanions.listCompanions(),
+          benchmarks
         });
-        return sendJson(res, 200, { ok: true, tools });
+        return sendJson(res, 200, {
+          ok: true,
+          categories: TOOL_CATEGORIES,
+          tools,
+          leaderboard: getBestToolByCategory(DATA_DIR)
+        });
+      }
+      if (req.method === 'GET' && pathname === '/api/studio/tool-benchmarks') {
+        return sendJson(res, 200, {
+          ok: true,
+          categories: TOOL_CATEGORIES,
+          catalog: LIGHTWEIGHT_ALTERNATIVE_CATALOG,
+          benchmarks: loadToolBenchmarks(DATA_DIR),
+          leaderboard: getBestToolByCategory(DATA_DIR)
+        });
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/tool-benchmarks/run') {
+        try {
+          const body = await readJsonBody(req).catch(() => ({}));
+          const cleanId = String(body?.toolId || '').trim().toLowerCase();
+          if (cleanId) {
+            const result = await runToolBenchmark(cleanId, { dataDir: DATA_DIR });
+            return sendJson(res, 200, {
+              ok: true,
+              result,
+              leaderboard: getBestToolByCategory(DATA_DIR)
+            });
+          }
+          const out = await runAllInstalledBenchmarks({ dataDir: DATA_DIR });
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi benchmark công cụ.' });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/tool-benchmarks/rate') {
+        try {
+          const body = await readJsonBody(req);
+          const record = rateTool({
+            toolId: body?.toolId,
+            rating: body?.rating,
+            note: body?.note || '',
+            dataDir: DATA_DIR
+          });
+          return sendJson(res, 200, {
+            ok: true,
+            record,
+            leaderboard: getBestToolByCategory(DATA_DIR)
+          });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi đánh giá công cụ.' });
+        }
       }
       if (req.method === 'GET' && pathname === '/api/studio/guide') {
         const guidePath = path.join(ROOT_DIR, 'docs', 'STUDIO_PRODUCTS_SETUP_GUIDE.md');
@@ -18353,9 +18423,9 @@ async function handleRequestInner(req, res) {
         }
         if (body.chatContextMessages !== undefined) {
           const rawTurns = Number(body.chatContextMessages);
-          if (!Number.isFinite(rawTurns) || rawTurns < 2 || rawTurns > 60) {
+          if (!Number.isFinite(rawTurns) || rawTurns < 2 || rawTurns > 120) {
             // FIX(iss-fa8fc518): số tin nhắn ngữ cảnh ngoài khoảng -> 400 thay vì 500.
-            throw makeBadRequestError('Số tin nhắn nhớ ngữ cảnh phải từ 2 đến 60.', 'INVALID_CONTEXT_TURNS');
+            throw makeBadRequestError('Số tin nhắn nhớ ngữ cảnh phải từ 2 đến 120.', 'INVALID_CONTEXT_TURNS');
           }
           config.chatContextMessages = Math.round(rawTurns);
         }
@@ -21507,8 +21577,8 @@ async function handleRequestInner(req, res) {
           }
           if (body.chatContextMessages !== undefined) {
             const rawTurns = Number(body.chatContextMessages);
-            if (!Number.isFinite(rawTurns) || rawTurns < 2 || rawTurns > 60) {
-              return sendJson(res, 400, { error: 'Số tin nhắn nhớ ngữ cảnh phải từ 2 đến 60.' });
+            if (!Number.isFinite(rawTurns) || rawTurns < 2 || rawTurns > 120) {
+              return sendJson(res, 400, { error: 'Số tin nhắn nhớ ngữ cảnh phải từ 2 đến 120.' });
             }
             config.chatContextMessages = Math.round(rawTurns);
           }

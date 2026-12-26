@@ -6013,8 +6013,41 @@ document.getElementById('wol-manual-form').addEventListener('submit', async (e) 
 // AI Swarm Hub, Per-Machine Model Switcher & Mobile Chat PIN
 // ==========================================
 let lastAiFleetFp = '';
+let selectedAiStationNodeId = '';
+const selectedAiStationEngineTab = new Map(); // nodeId -> 'ollama' | 'strata' | 'basalt' | 'magnitude'
 const switchingModelNodes = new Map();
 const openAiTuningPanels = new Set();
+
+window.selectAiStationNode = function selectAiStationNode(nodeId) {
+  selectedAiStationNodeId = String(nodeId || '');
+  lastAiFleetFp = '';
+  renderMobileChatAndSwarm();
+};
+
+window.selectAiStationEngineTab = function selectAiStationEngineTab(nodeId, engineKey) {
+  const cleanId = String(nodeId || '');
+  const cleanEng = ['ollama', 'strata', 'basalt', 'magnitude'].includes(String(engineKey)) ? String(engineKey) : 'ollama';
+  if (cleanId) selectedAiStationEngineTab.set(cleanId, cleanEng);
+  lastAiFleetFp = '';
+  renderMobileChatAndSwarm();
+};
+
+window.quickSetNodeOllamaCtx = function quickSetNodeOllamaCtx(nodeId, numCtx) {
+  const sel = document.getElementById(`ol-ctx-${nodeId}`);
+  if (sel) {
+    const val = String(Number(numCtx) || 0);
+    if (!Array.from(sel.options).some((o) => o.value === val)) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = `${Math.round(Number(val) / 1024)}K (${Number(val).toLocaleString('en-US')})`;
+      sel.appendChild(opt);
+    }
+    sel.value = val;
+    const det = sel.closest('details');
+    if (det) det.open = true;
+    if (typeof toast === 'function') toast(`⚡ Đã chọn Context ${Math.round(Number(val) / 1024)}K — bấm "Lưu cấu hình Ollama" để áp dụng!`);
+  }
+};
 
 function renderMobileChatAndSwarm() {
   const mc = meshData?.mobileChat;
@@ -6064,6 +6097,8 @@ function renderMobileChatAndSwarm() {
   const fleetFp = JSON.stringify({
     roster,
     leadAi: sw.leadAi,
+    selectedNodeId: selectedAiStationNodeId,
+    selectedEngineTabs: Array.from(selectedAiStationEngineTab.entries()),
     switching: Array.from(switchingModelNodes.entries()),
     nodesMeta: (meshData?.nodes || []).map((n) => [
       n.nodeId,
@@ -6134,11 +6169,60 @@ function renderMobileChatAndSwarm() {
           probeError: mn.probeError || mn.error || ''
         });
       }
-      desktopRoster.sort((a, b) => Number(Boolean(b.online)) - Number(Boolean(a.online)));
+      desktopRoster.sort((a, b) => {
+        const aSelf = Number(Boolean(a.isSelf || meshNodesById.get(a.nodeId)?.isSelf));
+        const bSelf = Number(Boolean(b.isSelf || meshNodesById.get(b.nodeId)?.isSelf));
+        if (bSelf !== aSelf) return bSelf - aSelf;
+        return Number(Boolean(b.online)) - Number(Boolean(a.online));
+      });
 
-      const renderedCards = desktopRoster.length === 0
+      const hasSelected = selectedAiStationNodeId && desktopRoster.some((x) => x.nodeId === selectedAiStationNodeId);
+      const selectedNode = hasSelected
+        ? desktopRoster.find((x) => x.nodeId === selectedAiStationNodeId)
+        : (desktopRoster.find((x) => x.isSelf || meshNodesById.get(x.nodeId)?.isSelf)
+          || desktopRoster.find((x) => x.online !== false)
+          || desktopRoster[0]
+          || null);
+      if (selectedNode?.nodeId) {
+        selectedAiStationNodeId = selectedNode.nodeId;
+      }
+
+      const pickerHtml = desktopRoster.length === 0
+        ? ''
+        : `<div class="ai-node-picker-grid" role="tablist" aria-label="Danh sách máy AI Swarm">${desktopRoster.map((item) => {
+            const rn = meshNodesById.get(item.nodeId) || {};
+            const itemOnline = item.online !== false && rn.online !== false;
+            const itemSelf = Boolean(item.isSelf || rn.isSelf);
+            const plat = String(rn.platform || item.platform || '').toLowerCase();
+            const osIcon = plat.includes('win') ? '🪟' : (plat.includes('darwin') || plat.includes('mac') ? '🍎' : (plat.includes('linux') ? '🐧' : '🖥️'));
+            const dot = itemOnline ? '🟢' : '⚫';
+            const isSel = selectedNode && selectedNode.nodeId === item.nodeId;
+            const vramNum = Number(rn.gpu?.vramGb ?? item.vramGb ?? 0);
+            const ramNum = Number(rn.ram?.totalGb ?? item.ramGb ?? 0);
+            const shortGpu = shortGpuName(rn.gpu?.name || item.gpu || 'CPU');
+            const activeModelLabel = switchingModelNodes.get(item.nodeId)?.model
+              || rn.basalt?.activeModel
+              || rn.magnitude?.activeModel
+              || rn.strata?.activeModel
+              || item.activeModel
+              || rn.activeModel
+              || (itemOnline ? 'Sẵn sàng' : 'Offline');
+            const rawCtx = Number(rn.localAiConfig?.ollama?.ollamaNumCtx ?? item.localAiConfig?.ollama?.ollamaNumCtx ?? rn.max_ctx ?? item.max_ctx ?? 0) || 0;
+            const ctxShort = rawCtx >= 1024 ? `ctx ${Math.round(rawCtx / 1024)}K` : '';
+            const specsLine = `${vramNum > 0 ? `${vramNum}GB VRAM • ` : ''}${ramNum}GB RAM • ${shortGpu}${ctxShort ? ` • ${ctxShort}` : ''}`;
+            return `<button type="button" role="tab" aria-selected="${isSel ? 'true' : 'false'}" class="ai-node-pill-card ${isSel ? 'is-selected' : ''} ${itemOnline ? '' : 'offline'}" onclick="selectAiStationNode('${escapeJsAttr(item.nodeId)}')" title="Bấm để mở cấu hình máy ${escapeHtml(item.nodeName)}">
+              <div class="ai-node-pill-top">
+                <span class="ai-node-pill-name">${dot} ${osIcon} ${escapeHtml(item.nodeName)}</span>
+                ${itemSelf ? '<span class="ai-node-self-tag">⭐ Máy này</span>' : (rn.slot ? `<span class="node-slot-tag">/${escapeHtml(rn.slot)}</span>` : '')}
+              </div>
+              <div class="ai-node-pill-specs">${escapeHtml(specsLine)}</div>
+              <div class="ai-node-pill-model">🤖 ${escapeHtml(activeModelLabel)}</div>
+            </button>`;
+          }).join('')}</div>`;
+
+      const renderedDetail = !selectedNode
         ? '<p class="muted small-text">Chưa có máy tính nào khả dụng trong Swarm.</p>'
-        : desktopRoster
+        : [selectedNode]
             .map((r) => {
               try {
               const rawNode = meshNodesById.get(r.nodeId) || {};
@@ -6319,7 +6403,7 @@ function renderMobileChatAndSwarm() {
                       </label>
                       <label>
                         <span>Nhớ hội thoại (số tin)</span>
-                        <input id="ol-turns-${safeNodeId}" type="number" min="2" max="60" value="${curChatTurns}" />
+                        <input id="ol-turns-${safeNodeId}" type="number" min="2" max="120" value="${curChatTurns}" />
                       </label>
                       <label>
                         <span>Flash Attention</span>
@@ -6555,10 +6639,37 @@ function renderMobileChatAndSwarm() {
                   </details>
                 </div>`;
 
+              const defaultEngTab = (() => {
+                if (selectedAiStationEngineTab.has(r.nodeId)) return selectedAiStationEngineTab.get(r.nodeId);
+                if (['strata', 'basalt', 'magnitude', 'ollama'].includes(pref)) return pref;
+                if (basaltOn && !ollamaOn) return 'basalt';
+                if (magnitudeOn && !ollamaOn) return 'magnitude';
+                if (strataOn && !ollamaOn) return 'strata';
+                return 'ollama';
+              })();
+              const activeEngTab = defaultEngTab;
+              const engineTabsHtml = `
+                <div class="ai-engine-tabs" role="tablist" aria-label="Chọn engine Local AI">
+                  <button type="button" class="ai-engine-tab-btn ${activeEngTab === 'ollama' ? 'is-active' : ''}" onclick="selectAiStationEngineTab('${safeNodeIdAttr}', 'ollama')">🦙 Ollama ${ollamaOn ? '●' : ''}</button>
+                  <button type="button" class="ai-engine-tab-btn ${activeEngTab === 'strata' ? 'is-active' : ''}" onclick="selectAiStationEngineTab('${safeNodeIdAttr}', 'strata')">⚡ Strata ${strataOn ? '●' : (strataInstalled ? '○' : '')}</button>
+                  <button type="button" class="ai-engine-tab-btn ${activeEngTab === 'basalt' ? 'is-active' : ''}" onclick="selectAiStationEngineTab('${safeNodeIdAttr}', 'basalt')">🪨 Basalt ${basaltOn ? '●' : (basaltInstalled ? '○' : '')}</button>
+                  <button type="button" class="ai-engine-tab-btn ${activeEngTab === 'magnitude' ? 'is-active' : ''}" onclick="selectAiStationEngineTab('${safeNodeIdAttr}', 'magnitude')">🧲 Magnitude ${magnitudeOn ? '●' : (magnitudeInstalled ? '○' : '')}</button>
+                </div>`;
+              const ctxQuickRow = `
+                <div class="ai-ctx-presets">
+                  <span class="muted small-text">Context nhanh:</span>
+                  ${[32768, 65536, 131072, 262144].map((v) => `<button type="button" class="btn btn-xs ${curNumCtx === v ? 'btn-primary' : 'btn-ghost'}" ${!isOnline ? 'disabled' : ''} onclick="quickSetNodeOllamaCtx('${safeNodeIdAttr}', ${v})">${Math.round(v / 1024)}K</button>`).join('')}
+                </div>`;
+              const activeEnginePanel = activeEngTab === 'strata'
+                ? strataSubpanel
+                : (activeEngTab === 'basalt'
+                  ? basaltSubpanel
+                  : (activeEngTab === 'magnitude' ? magnitudeSubpanel : `${ctxQuickRow}${ollamaSubpanel}`));
+
               return `
                 <div class="ai-station-card ${isOnline ? '' : 'offline'}">
                   <div class="ai-station-head">
-                    <span class="node-title">${rawNode.slot ? `<span class="node-slot-tag">/${rawNode.slot}</span> ` : ''}🤖 ${escapeHtml(r.nodeName)}</span>
+                    <span class="node-title">${rawNode.slot ? `<span class="node-slot-tag">/${rawNode.slot}</span> ` : ''}🤖 ${escapeHtml(r.nodeName)}${(r.isSelf || rawNode.isSelf) ? ' <span class="ai-node-self-tag">⭐ Máy này</span>' : ''}</span>
                     ${enginePill}
                   </div>
                   <div class="node-meta">
@@ -6582,10 +6693,8 @@ function renderMobileChatAndSwarm() {
                       <button type="button" class="btn btn-danger btn-xs" ${!isOnline ? 'disabled' : ''} onclick="emergencyStopAndCleanNode('${safeNodeIdAttr}', '${safeNodeNameAttr}')" title="Ngắt ngay mọi tác vụ AI & dọn RAM/VRAM nếu máy quá tải">🛑 Dừng khẩn cấp (Quá tải)</button>
                     </div>
                   </div>
-                  ${ollamaSubpanel}
-                  ${strataSubpanel}
-                  ${basaltSubpanel}
-                  ${magnitudeSubpanel}
+                  ${engineTabsHtml}
+                  ${activeEnginePanel}
                 </div>`;
               } catch (cardErr) {
                 const errName = escapeHtml(r?.nodeName || r?.nodeId || 'Unknown');
@@ -6594,6 +6703,7 @@ function renderMobileChatAndSwarm() {
               }
             })
             .join('');
+      const renderedCards = `${pickerHtml}<div class="ai-station-detail-wrap">${renderedDetail}</div>`;
       fleetEl.innerHTML = renderedCards;
       lastAiFleetFp = fleetFp;
     }

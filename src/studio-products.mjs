@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { calculateFairTaskPrice } from './ledger.mjs';
 import { getEnhancedEnv } from './ai-models.mjs';
+import { LIGHTWEIGHT_ALTERNATIVE_CATALOG, loadToolBenchmarks } from './tool-benchmarks.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -278,19 +279,41 @@ export const STUDIO_TOOL_CATALOG = [
     requiresGpu: false,
     officialUrl: 'https://github.com/lymvista/DeskDive',
     description: 'Tích hợp sẵn trong TunLink: cho phép Local AI xem màn hình, điều khiển chuột/bàn phím/cửa sổ real-time (hỗ trợ Dry-Run, duyệt bước & ngắt giữa chừng).'
-  }
+  },
+  ...LIGHTWEIGHT_ALTERNATIVE_CATALOG
+    .filter((t) => !['ffmpeg', 'edge-tts'].includes(t.id))
+    .map((t) => ({
+      id: t.id,
+      name: t.name,
+      icon: t.icon,
+      category: t.category,
+      replaces: t.replaces,
+      repo: t.repo,
+      approxMb: t.approxMb,
+      mcpNative: t.mcpNative,
+      products: t.products,
+      installKind: t.installKind,
+      manifestId: t.manifestId || null,
+      localAppId: null,
+      requiresGpu: false,
+      officialUrl: t.officialUrl,
+      description: t.description
+    }))
 ];
 
 export function buildStudioToolsCatalog({
   localApps = [],
   toolsStatus = null,
   optionalModules = [],
-  companions = []
+  companions = [],
+  benchmarks = null
 } = {}) {
   const localById = new Map((Array.isArray(localApps) ? localApps : []).map((a) => [a.id, a]));
   const manifestById = new Map((Array.isArray(toolsStatus?.tools) ? toolsStatus.tools : []).map((t) => [t.id, t]));
   const modById = new Map((Array.isArray(optionalModules) ? optionalModules : []).map((m) => [m.id, m]));
   const onlineBridges = (Array.isArray(companions) ? companions : []).filter((c) => c.online);
+  const benchTools = benchmarks?.tools || loadToolBenchmarks()?.tools || {};
+  const altById = new Map(LIGHTWEIGHT_ALTERNATIVE_CATALOG.map((t) => [t.id, t]));
 
   return STUDIO_TOOL_CATALOG.map((spec) => {
     const manifestEntry = spec.manifestId ? manifestById.get(spec.manifestId) : null;
@@ -331,12 +354,33 @@ export function buildStudioToolsCatalog({
       installing = Boolean(modEntry.busy);
     }
 
+    const altMeta = altById.get(spec.id);
+    const benchRec = benchTools[spec.id] || null;
+    if (benchRec && benchRec.installed && !installed) {
+      installed = true;
+      if (!version && benchRec.version) version = String(benchRec.version);
+    }
+
     return {
       ...spec,
+      category: spec.category || altMeta?.category || (spec.products?.[0] === 'video' ? 'video' : (spec.products?.[0] === 'game' ? '3d' : 'automation')),
+      replaces: spec.replaces || altMeta?.replaces || '',
+      repo: spec.repo || altMeta?.repo || '',
+      approxMb: spec.approxMb || altMeta?.approxMb || null,
+      mcpNative: Boolean(spec.mcpNative || altMeta?.mcpNative),
       installed,
       version,
       installing,
       note,
+      benchmark: benchRec ? {
+        score: benchRec.score,
+        grade: benchRec.grade,
+        latencyMs: benchRec.latencyMs,
+        ok: Boolean(benchRec.ok),
+        userRating: benchRec.userRating || null,
+        testedAt: benchRec.testedAt || null
+      } : null,
+      canBenchmark: Boolean(altMeta?.smokeCmd || altMeta?.realSmoke),
       canOneClickInstall: spec.installKind === 'manifest' || spec.installKind === 'module' || spec.installKind === 'download'
     };
   });
@@ -743,6 +787,26 @@ export const TUNLINK_MCP_TOOLS = [
         status: { type: 'string', enum: ['open', 'escrowed', 'filled', 'cancelled'] },
         rail: { type: 'string', enum: ['base-sepolia', 'solana-devnet', 'internal-pouw'] },
         limit: { type: 'number', minimum: 1, maximum: 100 }
+      }
+    }
+  },
+  {
+    name: 'tunlink_benchmark_tools',
+    description: 'Chạy smoke-test benchmark và chấm điểm (0-100, hạng S/A/B/C/D) cho 1 hoặc toàn bộ công cụ sáng tạo gọn nhẹ (sculta, typst, d2, marp-cli, ffmpeg, edge-tts, yt-dlp).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        toolId: { type: 'string', description: 'ID công cụ cần benchmark (bỏ trống = test toàn bộ).' }
+      }
+    }
+  },
+  {
+    name: 'tunlink_recommend_tool',
+    description: 'Trả về bảng xếp hạng công cụ gọn nhẹ tốt nhất theo từng danh mục (3D, docs, diagram, graphics, video, audio, automation) kèm điểm benchmark.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        category: { type: 'string', description: 'Lọc theo danh mục (tùy chọn).' }
       }
     }
   }
@@ -1231,6 +1295,26 @@ export async function handleTunLinkMcpRpc({ body = {}, ctx = {} } = {}) {
           id,
           result: formatMcpToolResult({ ok: true, custodial: false, fiatEnabled: false, networkMode: 'testnet', count: listings.length, listings }, false)
         };
+      }
+
+      if (toolName === 'tunlink_benchmark_tools') {
+        if (typeof ctx.runToolBenchmarkFn !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'Tool benchmark engine chưa được gắn vào MCP context.' }, true) };
+        }
+        const out = await ctx.runToolBenchmarkFn({ toolId: String(args.toolId || '') });
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult(out, out?.ok === false) };
+      }
+
+      if (toolName === 'tunlink_recommend_tool') {
+        if (typeof ctx.getToolLeaderboardFn !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'Tool leaderboard chưa sẵn sàng.' }, true) };
+        }
+        const lb = ctx.getToolLeaderboardFn();
+        const cat = String(args.category || '').trim().toLowerCase();
+        const payload = cat
+          ? { ok: true, category: cat, best: lb.best?.[cat] || null, ranked: lb.rankedByCategory?.[cat] || [] }
+          : { ok: true, ...lb };
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult(payload, false) };
       }
 
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown MCP tool: ${toolName}` } };

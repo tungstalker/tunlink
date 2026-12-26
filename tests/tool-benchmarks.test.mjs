@@ -1,0 +1,92 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  LIGHTWEIGHT_ALTERNATIVE_CATALOG,
+  TOOL_CATEGORIES,
+  computeToolScore,
+  scoreToGrade,
+  runToolBenchmark,
+  runAllInstalledBenchmarks,
+  rateTool,
+  getBestToolByCategory,
+  buildToolRecommendationsPromptBlock
+} from '../src/tool-benchmarks.mjs';
+
+test('catalog includes sculta, typst, d2, marp-cli, resvg, yt-dlp, sox, and cli-anything', () => {
+  const ids = new Set(LIGHTWEIGHT_ALTERNATIVE_CATALOG.map((t) => t.id));
+  for (const required of ['sculta', 'typst', 'd2', 'marp-cli', 'resvg', 'yt-dlp', 'ffmpeg', 'edge-tts', 'sox', 'cli-anything']) {
+    assert.ok(ids.has(required), `Missing lightweight alternative: ${required}`);
+  }
+  assert.ok(TOOL_CATEGORIES.length >= 6);
+});
+
+test('computeToolScore and scoreToGrade return deterministic 0-100 grades', () => {
+  const top = computeToolScore({
+    installed: true,
+    passRate: 1,
+    latencyMs: 80,
+    footprintMb: 3,
+    mcpNative: true,
+    cliFriendly: true
+  });
+  assert.equal(top.score, 100);
+  assert.equal(top.grade, 'S');
+
+  const slowNotInstalled = computeToolScore({
+    installed: false,
+    passRate: 0,
+    latencyMs: 0,
+    footprintMb: 200,
+    mcpNative: false,
+    cliFriendly: true
+  });
+  assert.ok(slowNotInstalled.score < 35);
+  assert.equal(slowNotInstalled.grade, 'D');
+  assert.equal(scoreToGrade(90), 'S');
+  assert.equal(scoreToGrade(80), 'A');
+  assert.equal(scoreToGrade(68), 'B');
+  assert.equal(scoreToGrade(55), 'C');
+});
+
+test('runToolBenchmark, rateTool, getBestToolByCategory, and prompt block persist cleanly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-tool-bench-'));
+  try {
+    const rec = await runToolBenchmark('sculta', {
+      dataDir: tmpDir,
+      execOverride: async () => ({ ok: true, exitCode: 0, latencyMs: 65, output: 'sculta-3d 0.1.0' })
+    });
+    assert.equal(rec.ok, true);
+    assert.equal(rec.installed, true);
+    assert.ok(rec.score >= 90);
+    assert.equal(rec.grade, 'S');
+
+    const rated = rateTool({ toolId: 'sculta', rating: 5, note: 'Fast Rust 3D engine', dataDir: tmpDir });
+    assert.equal(rated.userRating, 5);
+    assert.ok(rated.score >= 90);
+
+    const all = await runAllInstalledBenchmarks({
+      dataDir: tmpDir,
+      execOverride: async (_cmd, _env, spec) => ({
+        ok: spec.id === 'typst' || spec.id === 'sculta',
+        exitCode: spec.id === 'typst' || spec.id === 'sculta' ? 0 : 127,
+        latencyMs: 110,
+        output: `${spec.id} ok`
+      })
+    });
+    assert.ok(all.passedCount >= 2);
+
+    const lb = getBestToolByCategory(tmpDir);
+    assert.equal(lb.best['3d'].id, 'sculta');
+    assert.equal(lb.best['docs'].id, 'typst');
+
+    const block = buildToolRecommendationsPromptBlock(tmpDir);
+    assert.match(block, /sculta/);
+    assert.match(block, /typst/);
+    assert.match(block, /\[CÔNG CỤ GỌN NHẸ/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

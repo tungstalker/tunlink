@@ -72,20 +72,30 @@ export function isCapabilityRoutingEnabled() {
 export function parseModelContextLimit(name = '') {
   const raw = String(name || '').toLowerCase();
   if (!raw) return 0;
+  if (/(?:^|[:\-_/\s])1m\b/.test(raw)) return 1048576;
   const explicitK = raw.match(/(\d{2,3})\s*k\b/);
-  if (explicitK) return clamp(Number(explicitK[1]) * 1024, 2048, 262144);
+  if (explicitK) return clamp(Number(explicitK[1]) * 1024, 2048, 1048576);
+  if (/512k/.test(raw)) return 524288;
+  if (/256k/.test(raw)) return 262144;
   if (/128k/.test(raw)) return 131072;
-  if (/long[-_ ]?context/.test(raw)) return 32768;
+  if (/long[-_ ]?context/.test(raw)) return 65536;
+  const isModernLongCtx = /(qwen4|qwen3|qwen2\.5|gemma3|gemma4|deepseek-r1|llama3\.3|llama4|mistral-small3|phi4)/i.test(raw);
   const billions = raw.match(/(\d+(?:\.\d+)?)b\b/);
   if (billions) {
     const size = Number(billions[1]);
-    if (size >= 70) return 32768;
-    if (size >= 30) return 32768;
-    if (size >= 12) return 16384;
-    if (size >= 7) return 8192;
-    return 4096;
+    if (isModernLongCtx) {
+      if (size >= 30) return 131072;
+      if (size >= 7) return 65536;
+      if (size >= 3) return 32768;
+      return 16384;
+    }
+    if (size >= 70) return 65536;
+    if (size >= 30) return 65536;
+    if (size >= 12) return 32768;
+    if (size >= 7) return 16384;
+    return 8192;
   }
-  return 8192;
+  return isModernLongCtx ? 32768 : 16384;
 }
 
 function numberFrom(...values) {

@@ -59,6 +59,7 @@ import { analyzeProjectDependencyMatrix } from './project-matrix.mjs';
 import { extractNasActionsFromReply } from './nas-webdav.mjs';
 import { buildVmSummaryForAiPrompt, extractVmActionsFromReply } from './vm-manager.mjs';
 import { getToolsStatus as defaultGetToolsStatus, buildInstalledToolsPromptBlock } from './tool-installer.mjs';
+import { buildToolRecommendationsPromptBlock } from './tool-benchmarks.mjs';
 import { extractTextFromMessageContent, buildProviderMultimodalMessages } from './ai-pool.mjs';
 import { applyVietnameseTechGlossary, buildVoiceRefinePrompt, extractProjectVoiceTerms, sanitizeRefinedTranscript } from './voice.mjs';
 import { queryGuideLibraryForAi } from './guide-library.mjs';
@@ -6913,17 +6914,36 @@ export class SwarmOrchestrator {
     if (isMapReduceEnabled() && job.mode !== 'direct' && !job.mapReduceTried) {
       job.mapReduceTried = true;
       try {
-        const dec = decomposeTask(job.instruction, { maxParts: mapReduceMaxParts() });
+        const dec = decomposeTask(job.instruction, { maxParts: mapReduceMaxParts(), multiNode: true });
         const localWorkers = roster.filter((r) => r.nodeId && r.ollamaAvailable && (r.models?.length || 0) > 0);
         if (dec.parts.length >= 2 && localWorkers.length > 0) {
-          const sortedWorkers = [...localWorkers].sort((a, b) => (b.vramGb || 0) - (a.vramGb || 0));
+          const heavyWorkers = [...localWorkers].filter((w) => (w.vramGb || 0) >= 12 || w.tier === 'heavy').sort((a, b) => (b.vramGb || 0) - (a.vramGb || 0));
+          const lightWorkers = [...localWorkers].filter((w) => !heavyWorkers.includes(w)).sort((a, b) => (b.ramGb || 0) - (a.ramGb || 0));
+          const sortedWorkers = [...heavyWorkers, ...lightWorkers];
           this._setWorkflowStage(job, 'plan', 'done', dec.reason);
           this.pushJobStep(job, 'plan', `🧩 Chia ${dec.parts.length} phần để chạy song song`, 'done', dec.reason);
           this.updateChatByJobId(job.id, {
             text: `🧩 Đã chia yêu cầu thành ${dec.parts.length} phần, đang chạy song song trên ${sortedWorkers.length} máy...`,
             meta: { status: job.status, steps: job.progressSteps }
           });
-          const workerForIndex = (index) => sortedWorkers[index % sortedWorkers.length];
+          const assignedCount = new Map();
+          const workerForPart = (part, index) => {
+            if (sortedWorkers.length === 1) return sortedWorkers[0];
+            const wantsLight = part?.weight === 'light';
+            const pool = wantsLight && lightWorkers.length > 0
+              ? lightWorkers
+              : (!wantsLight && heavyWorkers.length > 0 ? heavyWorkers : sortedWorkers);
+            // Prefer least-loaded machine across the pool, breaking ties with overall least-assigned node so BOTH machines cooperate!
+            const ranked = [...pool].sort((a, b) => (assignedCount.get(a.nodeId) || 0) - (assignedCount.get(b.nodeId) || 0));
+            const globalMinNode = [...sortedWorkers].sort((a, b) => (assignedCount.get(a.nodeId) || 0) - (assignedCount.get(b.nodeId) || 0))[0];
+            const chosen = (assignedCount.get(ranked[0].nodeId) || 0) > (assignedCount.get(globalMinNode.nodeId) || 0) + 1
+              ? globalMinNode
+              : (ranked[0] || sortedWorkers[index % sortedWorkers.length]);
+            assignedCount.set(chosen.nodeId, (assignedCount.get(chosen.nodeId) || 0) + 1);
+            return chosen;
+          };
+          const assignedWorkers = dec.parts.map((part, idx) => workerForPart(part, idx));
+          const workerForIndex = (index) => assignedWorkers[index] || sortedWorkers[index % sortedWorkers.length];
           const mr = await runMapReduce({
             tasks: dec.parts,
             concurrency: mapReduceConcurrency(),
@@ -7058,6 +7078,17 @@ export class SwarmOrchestrator {
     const vmHint = buildVmSummaryForAiPrompt(vmOverview);
     const toolsStatus = this.getToolsStatus ? await this.getToolsStatus().catch(() => null) : null;
     const toolsHint = buildInstalledToolsPromptBlock(toolsStatus);
+    const toolBenchHint = (() => {
+      try {
+        return buildToolRecommendationsPromptBlock();
+      } catch {
+        return '';
+      }
+    })();
+    const onlineDesktopCount = roster.filter((r) => r.online !== false && r.deviceType !== 'mobile' && r.platform !== 'android').length;
+    const cooperativeSwarmRule = onlineDesktopCount >= 2
+      ? `9. **CHIA TẢI ĐA MÁY BẮT BUỘC (${onlineDesktopCount} máy online)**: Luôn tận dụng TẤT CẢ máy đang online cùng làm việc song song để giảm tải — giao việc nặng/kiến trúc/code dài cho máy GPU mạnh nhất, đồng thời tách việc nhẹ (nghiên cứu, review, viết test, tài liệu, tóm tắt, hoặc CLI \`agy\`) sang các máy phụ đang rảnh.`
+      : '';
     const preferLocalOnly = job.leadAi?.engine === 'local-ai' && !job.intent?.explicitCli && !job.intent?.wantsOnlineModel;
 
     const plannerSystem = [
@@ -7077,7 +7108,9 @@ export class SwarmOrchestrator {
       '6. Việc chuyên biệt cho phần mềm/Agent ngoài (NOD, Unsloth, OpenClaw, Hermes hoặc Agent tùy chỉnh) → dùng engine="ecosystem:<id>".',
       '7. Backup thiết bị lên Google Drive/OneDrive hoặc thao tác Cloud/GitHub → dùng engine="cloud-action".',
       '8. Khi cần tạo/bật/tắt/kiểm tra máy ảo hoặc chạy thử nghiệm code/lệnh trong môi trường cô lập (sandbox/VM) → dùng engine="vm-agent" kèm mảng "actions" (op: "list"|"create"|"start"|"stop"|"restart"|"exec", hostNodeId, name, engine, template, command).',
+      cooperativeSwarmRule,
       toolsHint ? `\n${toolsHint}` : '',
+      toolBenchHint ? `\n${toolBenchHint}` : '',
       '',
       'Khi cần thực thi/chia việc, trả về DUY NHẤT 1 JSON hợp lệ:',
       '{',

@@ -896,13 +896,20 @@ body {
   font-size: 0.81rem;
 }
 .machine-row select {
-  background: #0b1120;
-  color: #fff;
+  background-color: #0b1120;
+  color: #f8fafc;
+  color-scheme: dark;
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 5px 8px;
   font-size: 0.79rem;
   max-width: 210px;
+}
+.machine-row select option,
+.chat-nas-select option,
+.cfg-field select option {
+  background-color: #0f172a;
+  color: #f8fafc;
 }
 
 /* Chat Messages Stream */

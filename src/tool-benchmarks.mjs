@@ -1,0 +1,541 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { DATA_DIR } from './config.mjs';
+import { buildToolProcessEnv, getToolsRuntimeDir } from './tool-installer.mjs';
+
+const execFileAsync = promisify(execFile);
+
+export const TOOL_CATEGORIES = Object.freeze([
+  { id: 'all', label: 'Tất cả', icon: '🧰' },
+  { id: '3d', label: '3D & CAD', icon: '🧊' },
+  { id: 'docs', label: 'Docs & Slides', icon: '📄' },
+  { id: 'diagram', label: 'Diagrams', icon: '📊' },
+  { id: 'graphics', label: 'Vector & Ảnh', icon: '🎨' },
+  { id: 'video', label: 'Video', icon: '🎬' },
+  { id: 'audio', label: 'Audio', icon: '🎙️' },
+  { id: 'automation', label: 'Automation', icon: '🤖' }
+]);
+
+export const LIGHTWEIGHT_ALTERNATIVE_CATALOG = Object.freeze([
+  {
+    id: 'sculta',
+    name: 'Sculta 3D',
+    icon: '🪨',
+    category: '3d',
+    replaces: 'Blender 3D (code/parametric)',
+    repo: 'wrong-nebula/sculta',
+    officialUrl: 'https://github.com/wrong-nebula/sculta',
+    approxMb: 3,
+    mcpNative: true,
+    cliFriendly: true,
+    products: ['game', 'video', 'bridge'],
+    installKind: 'manifest',
+    manifestId: 'sculta',
+    description: 'Engine tạo mô hình 3D polyhedral bằng Rust (~2-3 MB), pipe DSL, render PNG/SVG không cần GPU & tích hợp sẵn MCP.',
+    smokeCmd: 'sculta-3d --help',
+    realSmoke: 'sculta',
+    smokeArgs: ['--help']
+  },
+  {
+    id: 'sculptgl',
+    name: 'SculptGL (WebGL)',
+    icon: '🗿',
+    category: '3d',
+    replaces: 'ZBrush / Blender Sculpt',
+    repo: 'stephomi/sculptgl',
+    officialUrl: 'https://github.com/stephomi/sculptgl',
+    approxMb: 2,
+    mcpNative: false,
+    cliFriendly: false,
+    products: ['game'],
+    installKind: 'external',
+    description: 'Ứng dụng điêu khắc 3D WebGL mã nguồn mở chạy thẳng trên trình duyệt (0 MB cài đặt).'
+  },
+  {
+    id: 'typst',
+    name: 'Typst',
+    icon: '📄',
+    category: 'docs',
+    replaces: 'LaTeX / Word / InDesign / Slides',
+    repo: 'typst/typst',
+    officialUrl: 'https://github.com/typst/typst',
+    approxMb: 38,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['video', 'admin', 'bridge'],
+    installKind: 'manifest',
+    manifestId: 'typst',
+    description: 'Biên dịch tài liệu PDF & slide báo cáo siêu tốc (mili-giây) bằng 1 binary Rust duy nhất thay LaTeX nặng hàng GB.',
+    smokeCmd: 'typst compile --input test=1',
+    realSmoke: 'typst'
+  },
+  {
+    id: 'd2',
+    name: 'D2 Diagrams',
+    icon: '🗺️',
+    category: 'diagram',
+    replaces: 'Visio / Lucidchart / Draw.io',
+    repo: 'terrastruct/d2',
+    officialUrl: 'https://github.com/terrastruct/d2',
+    approxMb: 42,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['admin', 'video', 'game'],
+    installKind: 'manifest',
+    manifestId: 'd2',
+    description: 'Vẽ sơ đồ kiến trúc, flowchart & ERD ra SVG/PNG đẹp mắt bằng ngôn ngữ khai báo ngắn gọn (1 binary Go).',
+    smokeCmd: 'd2 --version',
+    realSmoke: 'd2'
+  },
+  {
+    id: 'mermaid-cli',
+    name: 'Mermaid CLI (mmdc)',
+    icon: '🧜',
+    category: 'diagram',
+    replaces: 'Draw.io / Flowchart GUI',
+    repo: 'mermaid-js/mermaid-cli',
+    officialUrl: 'https://github.com/mermaid-js/mermaid-cli',
+    approxMb: 120,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['admin', 'video'],
+    installKind: 'external',
+    description: 'Xuất sơ đồ Mermaid (sequence, flowchart, class, ER) sang SVG/PNG tự động qua CLI.'
+  },
+  {
+    id: 'marp-cli',
+    name: 'Marp CLI',
+    icon: '📽️',
+    category: 'docs',
+    replaces: 'PowerPoint / Keynote',
+    repo: 'marp-team/marp-cli',
+    officialUrl: 'https://github.com/marp-team/marp-cli',
+    approxMb: 65,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['video', 'admin'],
+    installKind: 'manifest',
+    manifestId: 'marp-cli',
+    description: 'Biến file Markdown thành slide thuyết trình HTML/PDF/PPTX chuyên nghiệp chỉ bằng 1 lệnh CLI.',
+    smokeCmd: 'marp --version'
+  },
+  {
+    id: 'resvg',
+    name: 'resvg',
+    icon: '✒️',
+    category: 'graphics',
+    replaces: 'Inkscape (headless SVG→PNG)',
+    repo: 'linebender/resvg',
+    officialUrl: 'https://github.com/linebender/resvg',
+    approxMb: 6,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['video', 'game'],
+    installKind: 'external',
+    description: 'Trình render SVG sang PNG cực nhẹ bằng Rust (~6 MB), tốc độ nhanh gấp nhiều lần Inkscape.'
+  },
+  {
+    id: 'imagemagick',
+    name: 'ImageMagick / libvips',
+    icon: '🖼️',
+    category: 'graphics',
+    replaces: 'GIMP / Photoshop (batch CLI)',
+    repo: 'ImageMagick/ImageMagick',
+    officialUrl: 'https://github.com/ImageMagick/ImageMagick',
+    approxMb: 35,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['video', 'game', 'admin'],
+    installKind: 'external',
+    description: 'Cắt, resize, ghép layer, chuyển đổi hàng loạt ảnh raster nhanh chóng qua dòng lệnh không cần mở GUI.'
+  },
+  {
+    id: 'yt-dlp',
+    name: 'yt-dlp',
+    icon: '📥',
+    category: 'video',
+    replaces: 'Trình tải media GUI',
+    repo: 'yt-dlp/yt-dlp',
+    officialUrl: 'https://github.com/yt-dlp/yt-dlp',
+    approxMb: 18,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['video', 'bridge'],
+    installKind: 'manifest',
+    manifestId: 'yt-dlp',
+    description: 'Tải, trích xuất audio/phụ đề & metadata video từ hàng nghìn nền tảng bằng 1 binary duy nhất.',
+    smokeCmd: 'yt-dlp --version'
+  },
+  {
+    id: 'ffmpeg',
+    name: 'FFmpeg & FFprobe',
+    icon: '🎬',
+    category: 'video',
+    replaces: 'Premiere / DaVinci (pipeline CLI)',
+    repo: 'yt-dlp/FFmpeg-Builds',
+    officialUrl: 'https://ffmpeg.org/download.html',
+    approxMb: 110,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['video', 'openmotion', 'bridge'],
+    installKind: 'manifest',
+    manifestId: 'ffmpeg',
+    description: 'Cắt ghép video, trộn âm thanh lồng tiếng, gắn phụ đề .srt/.ass và encode GPU NVENC.',
+    realSmoke: 'ffmpeg'
+  },
+  {
+    id: 'edge-tts',
+    name: 'Edge-TTS (Voice AI)',
+    icon: '🎙️',
+    category: 'audio',
+    replaces: 'TTS Studio / Thu âm cơ bản',
+    repo: 'rany2/edge-tts',
+    officialUrl: 'https://github.com/rany2/edge-tts',
+    approxMb: 12,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['video', 'bridge'],
+    installKind: 'manifest',
+    manifestId: 'edge-tts',
+    description: 'Tổng hợp giọng đọc tiếng Việt/Anh tự nhiên miễn phí kèm phụ đề .srt đồng bộ.',
+    smokeCmd: 'edge-tts --version'
+  },
+  {
+    id: 'sox',
+    name: 'SoX Audio',
+    icon: '🎧',
+    category: 'audio',
+    replaces: 'Audacity (batch audio CLI)',
+    repo: 'chirlu/sox',
+    officialUrl: 'https://sourceforge.net/projects/sox/',
+    approxMb: 4,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['video', 'audio'],
+    installKind: 'external',
+    description: 'Xử lý, lọc nhiễu, cắt nối và chuẩn hóa âm thanh siêu nhẹ (~4 MB) thay Audacity khi tự động hóa.'
+  },
+  {
+    id: 'cli-anything',
+    name: 'CLI-Anything Hub',
+    icon: '🔌',
+    category: 'automation',
+    replaces: 'Click GUI thủ công (Computer-Use)',
+    repo: 'HKUDS/CLI-Anything',
+    officialUrl: 'https://github.com/HKUDS/CLI-Anything',
+    approxMb: 15,
+    mcpNative: true,
+    cliFriendly: true,
+    products: ['game', 'video', 'admin', 'bridge'],
+    installKind: 'external',
+    description: 'Khung bọc JSON CLI cho AI agent điều khiển headless Blender, GIMP, Inkscape & Audacity cực nhanh và chuẩn xác.'
+  }
+]);
+
+export function scoreToGrade(score = 0) {
+  const n = Number(score) || 0;
+  if (n >= 90) return 'S';
+  if (n >= 78) return 'A';
+  if (n >= 65) return 'B';
+  if (n >= 50) return 'C';
+  return 'D';
+}
+
+export function computeToolScore({
+  installed = false,
+  passRate = 0,
+  latencyMs = 0,
+  footprintMb = 50,
+  mcpNative = false,
+  cliFriendly = true,
+  userRating = null
+} = {}) {
+  const reliabilityPts = installed ? Math.max(0, Math.min(1, Number(passRate) || 0)) * 35 : 0;
+
+  let speedPts = 0;
+  if (installed && latencyMs > 0) {
+    if (latencyMs <= 150) speedPts = 25;
+    else if (latencyMs <= 500) speedPts = 21;
+    else if (latencyMs <= 1500) speedPts = 17;
+    else if (latencyMs <= 4000) speedPts = 12;
+    else speedPts = 7;
+  } else if (installed) {
+    speedPts = 15;
+  }
+
+  const mb = Math.max(0.5, Number(footprintMb) || 50);
+  let footprintPts = 6;
+  if (mb <= 10) footprintPts = 20;
+  else if (mb <= 50) footprintPts = 17;
+  else if (mb <= 120) footprintPts = 13;
+  else if (mb <= 300) footprintPts = 9;
+
+  const autoPts = (cliFriendly ? 12 : 3) + (mcpNative ? 8 : 3);
+  const baseScore = Math.max(0, Math.min(100, Math.round(reliabilityPts + speedPts + footprintPts + autoPts)));
+
+  let finalScore = baseScore;
+  const ratingNum = Number(userRating);
+  if (Number.isFinite(ratingNum) && ratingNum >= 1 && ratingNum <= 5) {
+    const ratingScaled = ratingNum * 20;
+    finalScore = Math.max(0, Math.min(100, Math.round(baseScore * 0.75 + ratingScaled * 0.25)));
+  }
+
+  return {
+    score: finalScore,
+    baseScore,
+    grade: scoreToGrade(finalScore),
+    breakdown: {
+      reliability: Math.round(reliabilityPts),
+      speed: Math.round(speedPts),
+      footprint: Math.round(footprintPts),
+      automation: Math.round(autoPts)
+    }
+  };
+}
+
+function getStorePath(dataDir = DATA_DIR) {
+  return path.join(path.resolve(dataDir || DATA_DIR), 'tool-benchmarks.json');
+}
+
+export function loadToolBenchmarks(dataDir = DATA_DIR) {
+  const filePath = getStorePath(dataDir);
+  try {
+    if (!fs.existsSync(filePath)) return { updatedAt: null, tools: {} };
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (parsed && typeof parsed.tools === 'object') {
+      return { updatedAt: parsed.updatedAt || null, tools: parsed.tools };
+    }
+  } catch {}
+  return { updatedAt: null, tools: {} };
+}
+
+export function saveToolBenchmarks(state, dataDir = DATA_DIR) {
+  const filePath = getStorePath(dataDir);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const payload = {
+    updatedAt: new Date().toISOString(),
+    tools: state?.tools || {}
+  };
+  const tmp = `${filePath}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+  fs.renameSync(tmp, filePath);
+  return payload;
+}
+
+export function rateTool({ toolId, rating, note = '', dataDir = DATA_DIR } = {}) {
+  const cleanId = String(toolId || '').trim().toLowerCase();
+  const r = Number(rating);
+  if (!cleanId) throw new Error('Thiếu toolId.');
+  if (!Number.isFinite(r) || r < 1 || r > 5) throw new Error('Điểm đánh giá (rating) phải từ 1 đến 5 sao.');
+
+  const spec = LIGHTWEIGHT_ALTERNATIVE_CATALOG.find((t) => t.id === cleanId) || {
+    id: cleanId,
+    approxMb: 50,
+    mcpNative: false,
+    cliFriendly: true
+  };
+  const state = loadToolBenchmarks(dataDir);
+  const prev = state.tools[cleanId] || {};
+  const computed = computeToolScore({
+    installed: Boolean(prev.installed),
+    passRate: prev.passRate ?? (prev.ok ? 1 : 0),
+    latencyMs: prev.latencyMs || 0,
+    footprintMb: spec.approxMb,
+    mcpNative: spec.mcpNative,
+    cliFriendly: spec.cliFriendly,
+    userRating: Math.round(r)
+  });
+
+  state.tools[cleanId] = {
+    ...prev,
+    id: cleanId,
+    userRating: Math.round(r),
+    note: String(note || prev.note || '').slice(0, 300),
+    score: computed.score,
+    grade: computed.grade,
+    breakdown: computed.breakdown,
+    ratedAt: new Date().toISOString()
+  };
+  saveToolBenchmarks(state, dataDir);
+  return state.tools[cleanId];
+}
+
+async function runShell(cmd, env, timeout = 15000) {
+  const isWin = process.platform === 'win32';
+  const file = isWin ? 'powershell.exe' : (fs.existsSync('/bin/bash') ? '/bin/bash' : 'bash');
+  const args = isWin
+    ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd]
+    : ['-lc', cmd];
+  const t0 = Date.now();
+  try {
+    const { stdout, stderr } = await execFileAsync(file, args, { timeout, env, maxBuffer: 512 * 1024 });
+    return {
+      ok: true,
+      exitCode: 0,
+      latencyMs: Math.max(1, Date.now() - t0),
+      output: `${stdout || ''}\n${stderr || ''}`.trim().slice(0, 300)
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      exitCode: typeof err?.code === 'number' ? err.code : 1,
+      latencyMs: Math.max(1, Date.now() - t0),
+      output: `${err?.stdout || ''}\n${err?.stderr || ''}\n${err?.message || ''}`.trim().slice(0, 300)
+    };
+  }
+}
+
+function getSmokeCommandForTool(spec) {
+  if (spec.realSmoke === 'ffmpeg') {
+    return 'ffmpeg -hide_banner -f lavfi -i testsrc=duration=0.1:size=64x64:rate=10 -frames:v 1 -f null - 2>&1';
+  }
+  if (spec.realSmoke === 'sculta') {
+    const tmpSvg = path.join(os.tmpdir(), 'tunlink-sculta-bench.svg').replace(/\\/g, '/');
+    return `printf 'box(2, 1.5, 1)\\n' | sculta-3d draw --out "${tmpSvg}" && ls -s "${tmpSvg}" && rm -f "${tmpSvg}"`;
+  }
+  if (spec.realSmoke === 'typst') {
+    const tmpDir = os.tmpdir();
+    const inFile = path.join(tmpDir, 'tunlink-bench.typ').replace(/\\/g, '/');
+    const outFile = path.join(tmpDir, 'tunlink-bench.pdf').replace(/\\/g, '/');
+    return `printf '= TunLink OK\\nHello Typst benchmark.' > "${inFile}" && typst compile "${inFile}" "${outFile}" && ls -s "${outFile}" && rm -f "${inFile}" "${outFile}"`;
+  }
+  if (spec.realSmoke === 'd2') {
+    const tmpDir = os.tmpdir();
+    const inFile = path.join(tmpDir, 'tunlink-bench.d2').replace(/\\/g, '/');
+    const outFile = path.join(tmpDir, 'tunlink-bench.svg').replace(/\\/g, '/');
+    return `printf 'a -> b: OK\\n' > "${inFile}" && d2 "${inFile}" "${outFile}" && ls -s "${outFile}" && rm -f "${inFile}" "${outFile}"`;
+  }
+  if (spec.smokeCmd) return spec.smokeCmd;
+  return `${spec.id} --version`;
+}
+
+export async function runToolBenchmark(toolId, { dataDir = DATA_DIR, toolsDir = '', env = null, execOverride = null } = {}) {
+  const cleanId = String(toolId || '').trim().toLowerCase();
+  const spec = LIGHTWEIGHT_ALTERNATIVE_CATALOG.find((t) => t.id === cleanId);
+  if (!spec) {
+    throw new Error(`Không tìm thấy công cụ "${cleanId}" trong danh mục benchmark.`);
+  }
+  const procEnv = env || buildToolProcessEnv({ toolsDir: toolsDir || getToolsRuntimeDir() });
+  const cmd = getSmokeCommandForTool(spec);
+  const res = typeof execOverride === 'function'
+    ? await execOverride(cmd, procEnv, spec)
+    : await runShell(cmd, procEnv, 20000);
+
+  const state = loadToolBenchmarks(dataDir);
+  const prev = state.tools[cleanId] || {};
+  const runs = (Number(prev.runs) || 0) + 1;
+  const passes = (Number(prev.passes) || 0) + (res.ok ? 1 : 0);
+  const passRate = passes / runs;
+
+  const computed = computeToolScore({
+    installed: Boolean(res.ok),
+    passRate: res.ok ? Math.max(0.9, passRate) : passRate * 0.5,
+    latencyMs: res.latencyMs,
+    footprintMb: spec.approxMb,
+    mcpNative: spec.mcpNative,
+    cliFriendly: spec.cliFriendly,
+    userRating: prev.userRating ?? null
+  });
+
+  const record = {
+    ...prev,
+    id: cleanId,
+    name: spec.name,
+    category: spec.category,
+    replaces: spec.replaces,
+    repo: spec.repo,
+    installed: Boolean(res.ok),
+    ok: Boolean(res.ok),
+    exitCode: res.exitCode,
+    latencyMs: res.latencyMs,
+    version: String(res.output || '').split(/\r?\n/)[0].slice(0, 100),
+    runs,
+    passes,
+    passRate: Number(passRate.toFixed(3)),
+    score: computed.score,
+    baseScore: computed.baseScore,
+    grade: computed.grade,
+    breakdown: computed.breakdown,
+    testedAt: new Date().toISOString()
+  };
+
+  state.tools[cleanId] = record;
+  saveToolBenchmarks(state, dataDir);
+  return record;
+}
+
+export async function runAllInstalledBenchmarks({ dataDir = DATA_DIR, toolsDir = '', env = null, execOverride = null } = {}) {
+  const procEnv = env || buildToolProcessEnv({ toolsDir: toolsDir || getToolsRuntimeDir() });
+  const results = [];
+  for (const spec of LIGHTWEIGHT_ALTERNATIVE_CATALOG) {
+    if (!spec.smokeCmd && !spec.realSmoke && spec.installKind === 'external') {
+      continue;
+    }
+    const rec = await runToolBenchmark(spec.id, { dataDir, toolsDir, env: procEnv, execOverride }).catch((err) => ({
+      id: spec.id,
+      ok: false,
+      installed: false,
+      score: 0,
+      grade: 'D',
+      error: err?.message || String(err)
+    }));
+    results.push(rec);
+  }
+  return {
+    ok: true,
+    testedCount: results.length,
+    passedCount: results.filter((r) => r.ok).length,
+    results,
+    leaderboard: getBestToolByCategory(dataDir)
+  };
+}
+
+export function getBestToolByCategory(dataDir = DATA_DIR) {
+  const state = loadToolBenchmarks(dataDir);
+  const byCat = {};
+  for (const spec of LIGHTWEIGHT_ALTERNATIVE_CATALOG) {
+    const rec = state.tools[spec.id];
+    const score = rec ? Number(rec.score || 0) : 0;
+    const entry = {
+      id: spec.id,
+      name: spec.name,
+      category: spec.category,
+      replaces: spec.replaces,
+      repo: spec.repo,
+      installed: Boolean(rec?.installed),
+      score,
+      grade: rec?.grade || '—',
+      latencyMs: rec?.latencyMs || 0,
+      approxMb: spec.approxMb,
+      mcpNative: spec.mcpNative,
+      userRating: rec?.userRating || null,
+      testedAt: rec?.testedAt || null
+    };
+    if (!byCat[spec.category]) byCat[spec.category] = [];
+    byCat[spec.category].push(entry);
+  }
+  const best = {};
+  for (const [cat, list] of Object.entries(byCat)) {
+    list.sort((a, b) => Number(b.installed) - Number(a.installed) || b.score - a.score || a.approxMb - b.approxMb);
+    best[cat] = list[0];
+  }
+  return { best, rankedByCategory: byCat, updatedAt: state.updatedAt };
+}
+
+export function buildToolRecommendationsPromptBlock(dataDir = DATA_DIR) {
+  const { best } = getBestToolByCategory(dataDir);
+  const lines = [];
+  for (const [cat, item] of Object.entries(best)) {
+    if (!item || !item.installed || item.score <= 0) continue;
+    lines.push(`- ${cat}: \`${item.id}\` (${item.name}, thay ${item.replaces}, điểm ${item.score}/100 [${item.grade}], ${item.latencyMs}ms${item.mcpNative ? ', MCP-native' : ''})`);
+  }
+  if (lines.length === 0) return '';
+  return [
+    '[CÔNG CỤ GỌN NHẸ ĐÃ CHẤM ĐIỂM CAO NHẤT THEO TÁC VỤ]',
+    'Ưu tiên gọi các CLI gọn nhẹ đã vượt benchmark dưới đây thay vì phần mềm GUI nặng:',
+    ...lines
+  ].join('\n');
+}

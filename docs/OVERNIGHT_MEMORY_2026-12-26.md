@@ -1,0 +1,53 @@
+# TunLink Overnight Evolution Memory — 2026-12-26
+
+## Checkpoint Summary
+- **Release**: `v5.25.74` (bumped from `v5.25.73`)
+- **Session Window**: 2026-12-26 13:35 → 13:45 (+07:00)
+- **Swarm Status**:
+  - `node-679f1574` (`tun-ubun-3080`, 24GB VRAM RTX 3080+3060, 62GB RAM): `ollamaNumCtx: 65536`, `chatContextMessages: 40`, `flashAttention: "1"`, `kvCacheType: "q8_0"`, `hostSensor: { lightTierMaxCtx: 65536, fullTierMaxCtx: 131072 }`
+  - `node-9888bc6c` (`tungstalker-ubuntu24`, 4GB VRAM GTX 1050, 11.1GB RAM, CLIs: `agy, opencode, gemini, openclaw, hermes`): `ollamaNumCtx: 32768`, `chatContextMessages: 32`, `flashAttention: "1"`, `kvCacheType: "q8_0"`
+  - Verified live dual-machine collaboration:
+    - Remote **Antigravity (`agy`)** on `tungstalker-ubuntu24` answered via `POST /api/ai-bus/ask` (`engine: "agy"`, `28.3s`, `ok: true`, `Gemini Neon (Low)`).
+    - Parallel **Swarm Fan-Out** (`evo-sprint-1`) succeeded `2/2` (`tungstalker-ubuntu24` `qwen2.5:3b` light CSS draft + `tun-ubun-3080` `Qwen4-35B-A3B` heavy tool matrix).
+  - Disk check: `/` 50GB free (77%), `/mnt/Games_NVMe` 35GB free (93% — clean before pulling huge models!).
+  - VM readiness: Docker running (7 containers), `qemu-system-x86_64 8.2.2` installed.
+
+## Completed Changes (`v5.25.74`)
+1. **White-on-white `<select>` contrast fix** (Video Studio screenshot & global):
+   - `public/products.css`: `color-scheme: dark`, `appearance: none` + inline SVG chevron, explicit `#0b1220` / `#f8fafc` on `.studio-select` & `select option`, focus ring.
+   - `public/style.css`, `public/chat.css`, `public/theme.css`, `public/discover-models.css`: dark/light explicit `select` & `option` contrast guards.
+2. **Compact UI & AI Swarm Machine Picker**:
+   - `public/app.js`, `public/style.css`, `public/theme.css`: replaced long stacked machine cards in `#tab-ai` with compact `.ai-node-picker-grid` (icon + status dot + name + `⭐ Máy này` + compact specs/model/ctx). Defaults to local host (`isSelf === true`). Clicking any machine displays only that machine's config with 4 engine tabs (`Ollama | Strata | Basalt | Magnitude`) + context quick-presets (`32K/64K/128K/256K`).
+   - `public/index.html`: collapsed heavy secondary drawers (`#project-harness-card`, `#obsidian-vault-card`, `#ap-account-form-details`) by default.
+3. **Larger Context & Multi-Machine Cooperative Load Sharing**:
+   - `src/config.mjs`: default `chatContextMessages` 16 → 32.
+   - `src/server.mjs` & `src/local-autoconfig.mjs`: raised max `chatContextMessages` 60 → 120.
+   - `src/capability-routing.mjs`: upgraded `parseModelContextLimit()` for modern long-context families (`qwen4/qwen3/qwen2.5/gemma3/gemma4/deepseek-r1/llama3.3/llama4/mistral-small3/phi4`).
+   - `src/host-sensor.mjs`: high-VRAM (`>=16GB`) workstations preserve up to `65536` ctx in `ACTIVE_LIGHT` when no explicit smaller override is set.
+   - `src/task-decomposer.mjs`: `multiNode: true` lowers decomposition threshold (`180` chars), recognizes Vietnamese/English multi-clause conjunctions (Unicode-safe, fixed `\b` before `đ`), tags each part `light`/`heavy`.
+   - `src/swarm.mjs`: load- and weight-aware multi-node map-reduce distribution + `cooperativeSwarmRule` in `plannerSystem` + `buildToolRecommendationsPromptBlock()` injection.
+4. **Lightweight GitHub Alternative Tools ("Sản phẩm khác") & Automated Benchmark Scoring**:
+   - New `src/tool-benchmarks.mjs`: catalog (`sculta`, `sculptgl`, `typst`, `d2`, `mermaid-cli`, `marp-cli`, `resvg`, `imagemagick`, `yt-dlp`, `ffmpeg`, `edge-tts`, `sox`, `cli-anything`), deterministic 0–100 / S–D scoring, real smoke-test runner, 1–5★ rating, category leaderboard, AI planner prompt injection.
+   - `tools_manifest.json`: added zero-sudo multi-OS 1-click installs for `sculta`, `typst`, `d2`, `marp-cli`, `yt-dlp`.
+   - `src/studio-products.mjs`: merged catalog & benchmark scores, added MCP tools `tunlink_benchmark_tools` & `tunlink_recommend_tool`.
+   - `src/server.mjs`: added `GET /api/studio/tool-benchmarks`, `POST /api/studio/tool-benchmarks/run`, `POST /api/studio/tool-benchmarks/rate`, enriched `/api/studio/tools-catalog`.
+   - `public/products.html`, `public/products.js`, `public/products.css`: added category filter pills, `🏆 Chấm điểm tất cả`, `🧪 Test`, `↪ Thay:` badge, score/latency badge, 1–5★ rating stars.
+
+## Live Installed & Benchmarked Tools (`data/tools/`)
+| Tool | Category | Replaces | Score | Latency | Notes |
+|---|---|---|---|---|---|
+| `sculta` (`sculta-3d` 0.5.1 WASM) | 3D & CAD | Blender 3D (code/parametric) | **100/100 [S]** | 104ms SVG / 16.26ms PNG | Real `box(2,1.5,1)` rendered 7.6KB PNG (`WT=ok`, MCP-native) |
+| `typst` (0.15.1) | Docs & Slides | LaTeX / Word / InDesign | **92/100 [S]** | 80ms | Real `.typ` → `.pdf` compiled (12 KB) |
+| `d2` (v0.12.0) | Diagrams | Visio / Draw.io | **92/100 [S]** | 28ms | Real `.d2` → `.svg` rendered |
+| `yt-dlp` (2026.12.12) | Video | GUI media downloaders | **88/100 [A]** | 358ms | Standalone binary |
+| `ffmpeg`, `edge-tts`, `marp-cli` | Video/Audio/Docs | Premiere/TTS/PowerPoint | Not yet installed | — | Honest `ok=false` until installed |
+
+## Overnight Backlog (Next Run)
+1. **Install & benchmark remaining lightweight tools**: `ffmpeg`, `edge-tts`, `marp-cli`, `resvg`, `sox`, `imagemagick` (or `libvips`), plus evaluate `openscad`/`build123d` & `HKUDS/CLI-Anything` for Blender/GIMP/Inkscape/Audacity.
+2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):
+   - `tungstalker-ubuntu24` (4GB GTX 1050): pull `qwen2.5-coder:3b` or `gemma3:4b` (vision!) via `POST /api/ai-control/pull-model`.
+   - `tun-ubun-3080` (24GB): test `qwen4:35b-a3b` latency/VRAM at `65536` vs `131072` ctx; consider `qwen2.5-coder:14b` or `gemma3:12b` if space cleared.
+3. **Create & verify multi-OS test VMs** using `src/vm-manager.mjs` / Docker / QEMU 8.2.2 (`alpine-lite`, `ubuntu-ai`, `node-dev`) and test TunLink auto-update & isolated execution inside them.
+4. **Full UI compactness & contrast sweep** across remaining tabs (`/models`, `/workflow`, `/vms`, `/aipool`, `/explorer`, `/cloud`, `/security`) on both dark & light themes + mobile viewport.
+5. **Dual-Antigravity evolution loop**: pair `tun-ubun-3080` Pro + `tungstalker-ubuntu24` `agy` Pro to run end-to-end review → patch → test → release cycles with real verification on both machines.
+6. **Note on local pre-existing untracked files** (do NOT commit blindly): `package-lock.json`, `src/02-Swarm-Memory/`, `src/l`, `src/lib/`, `src/machine-display.mjs`, `src/package-lock.json`, `src/utils.js`, and modified `docs/USER_GUIDE.md`.

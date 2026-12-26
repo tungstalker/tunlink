@@ -223,7 +223,7 @@ body {
 
 label { display: flex; flex-direction: column; gap: 6px; font-size: 0.84rem; color: var(--muted); min-width: 0; }
 select, input[type="text"], input[type="password"], textarea {
-  background: var(--panel-2);
+  background-color: var(--panel-2);
   border: 1px solid var(--border);
   border-radius: 10px;
   color: var(--text);
@@ -234,6 +234,16 @@ select, input[type="text"], input[type="password"], textarea {
   width: 100%;
   min-width: 0;
   max-width: 100%;
+}
+select {
+  color-scheme: dark;
+  background-color: #0f172a;
+  color: #f8fafc;
+}
+select option,
+select optgroup {
+  background-color: #0f172a;
+  color: #f8fafc;
 }
 select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 
@@ -3073,13 +3083,135 @@ html[data-theme="light"] .matrix-ready-label {
 .ai-station-grid {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+}
+.ai-node-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+  gap: 10px;
+}
+.ai-node-pill-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.55);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+}
+.ai-node-pill-card:hover {
+  border-color: rgba(96, 165, 250, 0.55);
+  background: rgba(30, 41, 59, 0.65);
+  transform: translateY(-1px);
+}
+.ai-node-pill-card.is-selected {
+  border-color: #3b82f6;
+  background: rgba(37, 99, 235, 0.16);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.28);
+}
+.ai-node-pill-card.offline {
+  opacity: 0.68;
+}
+.ai-node-pill-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ai-node-pill-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: #f8fafc;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-node-self-tag {
+  font-size: 0.67rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+  white-space: nowrap;
+}
+.ai-node-pill-specs {
+  font-size: 0.74rem;
+  color: var(--muted);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  width: 100%;
+}
+.ai-node-pill-model {
+  font-size: 0.72rem;
+  color: #93c5fd;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-station-detail-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ai-engine-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 10px;
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid var(--border);
+}
+.ai-engine-tab-btn {
+  flex: 1 1 auto;
+  min-width: 96px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.ai-engine-tab-btn:hover {
+  color: var(--text);
+  background: rgba(148, 163, 184, 0.1);
+}
+.ai-engine-tab-btn.is-active {
+  background: linear-gradient(135deg, #2563eb, #4f46e5);
+  color: #ffffff;
+  border-color: rgba(96, 165, 250, 0.5);
+}
+.ai-ctx-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
 }
 .ai-station-card {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px;
+  padding: 13px 14px;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: rgba(15, 23, 42, 0.45);

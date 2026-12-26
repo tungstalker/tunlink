@@ -349,7 +349,7 @@ export function loadConfig() {
         changed = true;
       }
       if (typeof parsed.chatContextMessages !== 'number' || !Number.isFinite(parsed.chatContextMessages) || parsed.chatContextMessages < 2) {
-        parsed.chatContextMessages = 16;
+        parsed.chatContextMessages = 32;
         changed = true;
       }
       if (typeof parsed.nodeName !== 'string' || !parsed.nodeName.trim()) {
@@ -523,7 +523,7 @@ export function loadConfig() {
     defaultModel: 'qwen3.6',
     activeModel: 'qwen3.6',
     ollamaNumCtx: 0,
-    chatContextMessages: 16,
+    chatContextMessages: 32,
     aiRole: 'auto',
     preferredLocalEngine: 'auto',
     localEngines: {},

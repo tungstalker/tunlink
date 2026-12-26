@@ -327,6 +327,7 @@ export class HostSensorManager {
     onStateChange = null,
     platform = process.platform
   } = {}) {
+    this._explicitLightTierMaxCtx = Boolean(config && typeof config === 'object' && config.lightTierMaxCtx !== undefined);
     this.config = normalizeConfig(config);
     this._ollamaUrl = ollamaUrl;
     this._unloadOllamaModel = unloadOllamaModel;
@@ -660,14 +661,24 @@ export class HostSensorManager {
           this.state = HOST_STATES.ACTIVE_LIGHT;
           this.nodeState = NODE_ROUTING_STATES.LIGHT;
           this.activeModelTier = cfg.lightModelTier;
-          this.effectiveMaxCtx = cfg.lightTierMaxCtx;
+          const highVramHeadroom = Boolean(
+            vram.available &&
+            Number(vram.vramTotalMb) >= 16384 &&
+            Number(vram.externalVramMb || 0) < cfg.externalVramLightMb &&
+            cfg.autoHighVramCtx !== false &&
+            !this._explicitLightTierMaxCtx
+          );
+          const activeLightCtx = highVramHeadroom
+            ? Math.max(cfg.lightTierMaxCtx, Math.min(65536, Math.max(cfg.fullTierMaxCtx, 65536)))
+            : cfg.lightTierMaxCtx;
+          this.effectiveMaxCtx = activeLightCtx;
           this.lastActiveAt = nowMs;
           this.evictedForEpisode = false;
           if (!this.lightPriorityApplied) {
             this.lightPriorityApplied = true;
             await Promise.resolve(this._actions.applyLightMode({
               model: cfg.lightModel,
-              numCtx: cfg.lightTierMaxCtx,
+              numCtx: activeLightCtx,
               ollamaUrl: this._resolveOllamaUrl()
             })).catch(() => {});
           }
@@ -751,7 +762,7 @@ export class HostSensorManager {
     if (this.state === HOST_STATES.ACTIVE_LIGHT) {
       return {
         blocked: false,
-        num_ctx: this.config.lightTierMaxCtx,
+        num_ctx: this.effectiveMaxCtx || this.config.lightTierMaxCtx,
         model_tier: this.config.lightModelTier
       };
     }
@@ -806,6 +817,9 @@ export class HostSensorManager {
 
   updateConfig(patch = {}) {
     const wasRunning = Boolean(this._timer);
+    if (patch && typeof patch === 'object' && patch.lightTierMaxCtx !== undefined) {
+      this._explicitLightTierMaxCtx = true;
+    }
     this.config = normalizeConfig({ ...this.config, ...(patch && typeof patch === 'object' ? patch : {}) });
     if (wasRunning && !this.config.enabled) {
       this.stop();

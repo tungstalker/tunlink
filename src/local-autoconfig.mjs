@@ -375,7 +375,7 @@ export function buildHeuristicAutoConfigPlan(idea = '', snapshot = {}, overrides
 
   const turnsMatch = lower.match(/(?:nhớ|lưu)\s*(\d{1,2})\s*(?:tin nhắn|câu|lượt)/i);
   if (turnsMatch) {
-    cfgPatch.chatContextMessages = Math.max(2, Math.min(60, Number(turnsMatch[1])));
+    cfgPatch.chatContextMessages = Math.max(2, Math.min(120, Number(turnsMatch[1])));
   }
 
   const modelMatch = sanitizedIdea.match(/(?:model|mô hình)\s+(?:mặc định\s+)?([a-z0-9._-]+:[a-z0-9._-]+|qwen[0-9a-z._-]+|llama[0-9a-z._-]+|gemma[0-9a-z._-]+|deepseek[0-9a-z._-]+)/i);
@@ -741,7 +741,7 @@ function sanitizeParamsForAction(action, rawParams = {}, secrets = {}) {
       }
       if (p.chatContextMessages !== undefined) {
         const n = Math.round(Number(p.chatContextMessages));
-        if (Number.isFinite(n) && n >= 2 && n <= 60) {
+        if (Number.isFinite(n) && n >= 2 && n <= 120) {
           out.chatContextMessages = n;
         }
       }

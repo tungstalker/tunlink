@@ -118,12 +118,26 @@
         <div class="optional-modules-section" id="launcher-tools-section">
           <div class="optional-modules-head" style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;">
             <div>
-              <span class="studio-kicker">STUDIO TOOLKIT • 1-CLICK INSTALL &amp; OFFICIAL DOWNLOADS</span>
-              <h2>🧰 Kho công cụ cần tải cho từng Studio</h2>
-              <p>Cài đặt trực tiếp 1-click vào môi trường TunLink (<code>data/tools/</code>) hoặc mở trang tải chính thức cho ứng dụng desktop (Blender, Godot, OBS).</p>
+              <span class="studio-kicker">STUDIO TOOLKIT • 1-CLICK INSTALL &amp; BENCHMARK SCORING</span>
+              <h2>🧰 Kho công cụ gọn nhẹ &amp; Chấm điểm tự động</h2>
+              <p>Cài đặt trực tiếp 1-click các công cụ mã nguồn mở gọn nhẹ (<code>sculta</code>, <code>typst</code>, <code>d2</code>, <code>marp-cli</code>, <code>ffmpeg</code>...) thay phần mềm GUI nặng, kèm smoke-test chấm điểm tự động để AI Swarm chọn đúng tool tốt nhất.</p>
             </div>
-            <button type="button" id="btn-refresh-tools-catalog" class="studio-btn studio-btn-outline">🔄 Quét lại công cụ</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" id="btn-benchmark-all-tools" class="studio-btn studio-btn-amber">🏆 Chấm điểm tất cả</button>
+              <button type="button" id="btn-refresh-tools-catalog" class="studio-btn studio-btn-outline">🔄 Quét lại công cụ</button>
+            </div>
           </div>
+          <div id="tool-category-filter-bar" class="tool-filter-bar" role="tablist" aria-label="Lọc công cụ theo danh mục">
+            <button type="button" class="tool-filter-pill active" data-tool-cat="all">🧰 Tất cả</button>
+            <button type="button" class="tool-filter-pill" data-tool-cat="3d">🧊 3D &amp; CAD</button>
+            <button type="button" class="tool-filter-pill" data-tool-cat="docs">📄 Docs &amp; Slides</button>
+            <button type="button" class="tool-filter-pill" data-tool-cat="diagram">🗺️ Diagrams</button>
+            <button type="button" class="tool-filter-pill" data-tool-cat="graphics">🎨 Vector &amp; Ảnh</button>
+            <button type="button" class="tool-filter-pill" data-tool-cat="video">🎬 Video</button>
+            <button type="button" class="tool-filter-pill" data-tool-cat="audio">🎙️ Audio</button>
+            <button type="button" class="tool-filter-pill" data-tool-cat="automation">🤖 Automation</button>
+          </div>
+          <div id="tool-leaderboard-strip" class="studio-muted-note"></div>
           <div id="studio-tool-install-box" class="studio-panel hidden">
             <div class="studio-card-head">
               <strong id="studio-tool-install-title">⏳ Đang cài đặt công cụ...</strong>

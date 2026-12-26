@@ -14,6 +14,8 @@
   let openMotionPollTimer = null;
   let mcpManifest = { tools: [] };
   let toolsCatalog = [];
+  let activeToolCategoryFilter = 'all';
+  let toolLeaderboard = null;
   let guideMarkdownCache = '';
   let currentViewId = 'launcher';
   let projectsList = [];
@@ -208,12 +210,26 @@
 
   function renderToolsCatalogGrid() {
     const grid = document.getElementById('launcher-tools-grid');
+    const lbEl = document.getElementById('tool-leaderboard-strip');
+    if (lbEl && toolLeaderboard?.best) {
+      const topItems = Object.entries(toolLeaderboard.best)
+        .filter(([, it]) => it && it.installed && it.score > 0)
+        .map(([cat, it]) => `<span class="studio-tag" title="Thay thế: ${esc(it.replaces || '')}">🏆 ${esc(cat)}: ${esc(it.name)} (${it.score}/100 • ${esc(it.grade)})</span>`);
+      lbEl.innerHTML = topItems.length > 0 ? `Bảng xếp hạng tốt nhất: ${topItems.join(' ')}` : '';
+    }
     if (!grid) return;
     if (!Array.isArray(toolsCatalog) || toolsCatalog.length === 0) {
       grid.innerHTML = '<div class="studio-muted-note">Đang tải danh sách công cụ Studio...</div>';
       return;
     }
-    grid.innerHTML = toolsCatalog.map((t) => {
+    const filtered = activeToolCategoryFilter === 'all'
+      ? toolsCatalog
+      : toolsCatalog.filter((t) => String(t.category || '').toLowerCase() === activeToolCategoryFilter);
+    if (filtered.length === 0) {
+      grid.innerHTML = '<div class="studio-muted-note">Không có công cụ nào trong danh mục này.</div>';
+      return;
+    }
+    grid.innerHTML = filtered.map((t) => {
       const statusBadge = t.installing
         ? '<span class="module-status-pill is-busy">⏳ Đang cài</span>'
         : t.installed
@@ -227,8 +243,23 @@
       } else if (t.installKind === 'module' && t.moduleId) {
         actionHtml = `<a href="/products/${esc(t.moduleId)}" class="studio-btn studio-btn-primary" data-product-nav="${esc(t.moduleId)}">⚙️ Cài / Mở</a>`;
       }
+      const benchBtn = t.canBenchmark
+        ? `<button type="button" class="studio-btn studio-btn-ghost" data-bench-tool="${esc(t.id)}" title="Chạy smoke-test &amp; chấm điểm công cụ này">🧪 Test</button>`
+        : '';
       const officialHtml = t.officialUrl
-        ? `<a href="${esc(t.officialUrl)}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-outline">🌐 Tải / Trang chủ</a>`
+        ? `<a href="${esc(t.officialUrl)}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-outline">🌐 Repo</a>`
+        : '';
+      const replacesBadge = t.replaces ? `<span class="tool-replaces-badge">↪ Thay: ${esc(t.replaces)}</span>` : '';
+      const sizeBadge = t.approxMb ? `<span class="mcp-chip">~${esc(t.approxMb)} MB</span>` : '';
+      const mcpBadge = t.mcpNative ? '<span class="mcp-chip">MCP-native</span>' : '';
+      const bench = t.benchmark;
+      const gradeCls = bench?.grade === 'B' ? 'grade-b' : (['C', 'D'].includes(bench?.grade) ? 'grade-c' : '');
+      const scoreBadge = bench
+        ? `<span class="tool-score-badge ${gradeCls}" title="Độ trễ: ${esc(bench.latencyMs || 0)}ms">🏆 ${esc(bench.score)}/100 • ${esc(bench.grade)}${bench.latencyMs ? ` (${esc(bench.latencyMs)}ms)` : ''}</span>`
+        : '';
+      const userStars = Number(bench?.userRating || 0);
+      const rateHtml = t.canBenchmark
+        ? `<span class="tool-rate-row" aria-label="Chấm sao">${[1, 2, 3, 4, 5].map((s) => `<button type="button" class="tool-star-btn ${s <= userStars ? 'is-lit' : ''}" data-rate-tool="${esc(t.id)}" data-rate-val="${s}" title="Đánh giá ${s} sao">★</button>`).join('')}</span>`
         : '';
       const verText = t.version ? `<div class="studio-muted-note"><code>${esc(t.version)}</code></div>` : '';
       return `
@@ -238,11 +269,13 @@
               <div class="tool-card-title"><span>${esc(t.icon || '🧰')}</span><span>${esc(t.name)}</span></div>
               ${statusBadge}
             </div>
+            <div class="tool-score-row">${replacesBadge}${sizeBadge}${mcpBadge}${scoreBadge}${rateHtml}</div>
             <p class="tool-card-desc" style="margin-top:6px;">${esc(t.description || '')}</p>
             ${verText}
           </div>
           <div class="tool-card-actions">
             ${actionHtml}
+            ${benchBtn}
             ${officialHtml}
           </div>
         </article>`;
@@ -283,10 +316,49 @@
       const data = res.ok ? await res.json().catch(() => null) : null;
       if (data && typeof data === 'object' && Array.isArray(data.tools)) {
         toolsCatalog = data.tools;
+        if (data.leaderboard) toolLeaderboard = data.leaderboard;
         renderToolsCatalogGrid();
         renderToolsBars();
       }
     } catch {}
+  }
+
+  async function runToolBenchmarkFromUi(toolId = '') {
+    try {
+      showToast(toolId ? `🧪 Đang test & chấm điểm ${toolId}...` : '🏆 Đang benchmark toàn bộ công cụ đã cài...');
+      const res = await fetch(withSlotPrefix('/api/studio/tool-benchmarks/run'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(toolId ? { toolId } : {})
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (data.leaderboard) toolLeaderboard = data.leaderboard;
+      await refreshToolsCatalog(false);
+      if (toolId && data.result) {
+        showToast(`${data.result.ok ? '✅' : '⚠️'} ${toolId}: ${data.result.score}/100 (${data.result.grade}) • ${data.result.latencyMs}ms`);
+      } else {
+        showToast(`🏆 Hoàn tất benchmark: ${data.passedCount}/${data.testedCount} công cụ đạt chuẩn!`);
+      }
+    } catch (err) {
+      showToast(`❌ Lỗi benchmark: ${err?.message || ''}`);
+    }
+  }
+
+  async function rateToolFromUi(toolId, rating) {
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/tool-benchmarks/rate'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toolId, rating: Number(rating) })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      showToast(`⭐ Đã chấm ${rating} sao cho ${toolId} (Điểm mới: ${data.record?.score || 0}/100)`);
+      await refreshToolsCatalog(false);
+    } catch (err) {
+      showToast(`❌ Lỗi lưu đánh giá: ${err?.message || ''}`);
+    }
   }
 
   async function triggerToolInstall(toolId) {
@@ -790,6 +862,28 @@
         triggerToolInstall(installToolBtn.getAttribute('data-install-tool'));
         return;
       }
+      const benchToolBtn = e.target.closest?.('[data-bench-tool]');
+      if (benchToolBtn) {
+        e.preventDefault();
+        runToolBenchmarkFromUi(benchToolBtn.getAttribute('data-bench-tool'));
+        return;
+      }
+      const rateToolBtn = e.target.closest?.('[data-rate-tool]');
+      if (rateToolBtn) {
+        e.preventDefault();
+        rateToolFromUi(rateToolBtn.getAttribute('data-rate-tool'), rateToolBtn.getAttribute('data-rate-val'));
+        return;
+      }
+      const catBtn = e.target.closest?.('[data-tool-cat]');
+      if (catBtn) {
+        e.preventDefault();
+        activeToolCategoryFilter = catBtn.getAttribute('data-tool-cat') || 'all';
+        document.querySelectorAll('.tool-filter-pill[data-tool-cat]').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-tool-cat') === activeToolCategoryFilter);
+        });
+        renderToolsCatalogGrid();
+        return;
+      }
       const navLink = e.target.closest?.('[data-product-nav]');
       if (navLink) {
         e.preventDefault();
@@ -800,6 +894,9 @@
       navigateProduct(resolveViewFromPath(), { pushState: false });
     });
 
+    document.getElementById('btn-benchmark-all-tools')?.addEventListener('click', () => {
+      runToolBenchmarkFromUi('');
+    });
     document.getElementById('btn-refresh-tools-catalog')?.addEventListener('click', () => {
       refreshToolsCatalog(true).then(() => showToast('🔄 Đã quét lại trạng thái công cụ Studio.'));
     });
