@@ -631,13 +631,15 @@ export function computeNormalizedNodeLoad({
 } = {}) {
   const v = Number(vramGb) || 0;
   const r = Number(ramGb) || 0;
+  const active = Math.max(0, Number(activeCount) || 0);
+  const queue = Math.max(0, Number(queueDepth) || 0);
   const capacity = swarmTier === 'heavy'
     ? Math.max(2, v / 8)
     : Math.max(1, v >= 4 ? v / 4 : (r >= 16 ? 1.5 : 1));
-  const latNorm = Number(avgLatencyMs) > 0 ? Math.min(3, Number(avgLatencyMs) / 4000) : 0;
-  const rawLoad = (Math.max(0, Number(activeCount) || 0) * 1.0)
+  const latNorm = (active > 0 || queue > 0) && Number(avgLatencyMs) > 0 ? Math.min(3, Number(avgLatencyMs) / 4000) : 0;
+  const rawLoad = (active * 1.0)
     + (latNorm * 0.5)
-    + (Math.max(0, Number(queueDepth) || 0) * 0.8);
+    + (queue * 0.8);
   return {
     capacity: Number(capacity.toFixed(2)),
     load: Number((rawLoad / capacity).toFixed(3)),
@@ -661,20 +663,32 @@ export function shouldRebalanceSwarmLoad(nodes = [], {
   }
   const scored = list.map((n) => {
     const cap = inferNodeCapabilities(n);
+    const activeCount = Number(n.activeCount ?? n.active_work?.count ?? 0) || 0;
+    const queueDepth = Number(n.queueDepth ?? 0) || 0;
     const info = computeNormalizedNodeLoad({
-      activeCount: n.activeCount ?? n.active_work?.count ?? 0,
+      activeCount,
       avgLatencyMs: n.avgLatencyMs ?? n.ewmaLatencyMs ?? 0,
-      queueDepth: n.queueDepth ?? 0,
+      queueDepth,
       vramGb: cap.vramGb,
       ramGb: cap.ramGb,
       swarmTier: cap.swarmTier
     });
-    return { nodeId: n.nodeId, nodeName: n.nodeName || n.nodeId, ...info };
+    return { nodeId: n.nodeId, nodeName: n.nodeName || n.nodeId, activeCount, queueDepth, ...info };
   }).sort((a, b) => b.load - a.load);
 
   const highest = scored[0];
   const lowest = scored[scored.length - 1];
   const imbalance = Number((highest.load - lowest.load).toFixed(3));
+  if (highest.activeCount <= 0 && highest.queueDepth <= 0) {
+    return {
+      shouldRebalance: false,
+      imbalance,
+      maxLoad: highest.load,
+      minLoad: lowest.load,
+      maxMoves: 0,
+      reason: 'Các node đang rảnh — cân bằng tải ổn định.'
+    };
+  }
   if (imbalance <= imbalanceThreshold) {
     return {
       shouldRebalance: false,

@@ -3252,7 +3252,7 @@ export class SwarmOrchestrator {
     }
   }
 
-  async runParallelFanOut({ rootTaskId = '', instruction = '', subtasks = null, from = 'AI Agent', swarmId = '' } = {}) {
+  async runParallelFanOut({ rootTaskId = '', instruction = '', subtasks = null, from = 'AI Agent', swarmId = '', subtaskTimeoutMs = 180_000 } = {}) {
     const rid = rootTaskId || `fanout-${crypto.randomBytes(4).toString('hex')}`;
     const cfg = this.getConfig() || {};
     const allNodes = await this.getLinkedNodes();
@@ -3332,11 +3332,39 @@ export class SwarmOrchestrator {
       if (pick.node?.nodeId) {
         plannedCounts.set(pick.node.nodeId, (plannedCounts.get(pick.node.nodeId) || 0) + 1);
       }
-      return { subId, title: String(st.title || subId), prompt: subPrompt, pick };
+      return { subId, title: String(st.title || subId), prompt: subPrompt, weight: st.weight || '', pick };
+    });
+
+    const runWithTimeout = async (fn, timeoutMs) => {
+      const ms = Math.max(0, Number(timeoutMs) || 0);
+      if (ms <= 0) return fn();
+      let timer = null;
+      try {
+        return await Promise.race([
+          Promise.resolve().then(() => fn()),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              const e = new Error(`Subtask timeout sau ${Math.round(ms / 1000)}s`);
+              e.code = 'FANOUT_SUBTASK_TIMEOUT';
+              reject(e);
+            }, ms);
+            if (typeof timer.unref === 'function') timer.unref();
+          })
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    this.postBusMessage({
+      from,
+      to: `Swarm (${assignments.length} subtasks)`,
+      channel: 'fan-out',
+      content: `[${rid}] Khởi chạy ${assignments.length} tác vụ song song: ${assignments.map((a) => `${a.subId}→${a.pick.node?.nodeName || 'none'}`).join(', ')}`
     });
 
     const settled = await Promise.allSettled(
-      assignments.map(async ({ subId, title, prompt: subPrompt, pick }) => {
+      assignments.map(async ({ subId, title, prompt: subPrompt, weight: explicitWeight, pick }) => {
         const t0 = Date.now();
         if (!pick.node) {
           const rec = this.recordDispatchTelemetry({
@@ -3355,14 +3383,17 @@ export class SwarmOrchestrator {
         }
         const chosenModel = pick.node.activeModel || pick.node.models?.[0] || '';
         try {
-          const r = await this.callNodeAi({
+          const r = await runWithTimeout(() => this.callNodeAi({
             targetNodeId: pick.node.nodeId,
             engine: 'local-ai',
             model: chosenModel,
             prompt: subPrompt,
             pinEngine: true,
             rootTaskId: rid
-          });
+          }), subtaskTimeoutMs);
+          if (r?.ok === false) {
+            throw new Error(r?.error || 'Local AI returned ok=false');
+          }
           const duration_ms = Date.now() - t0;
           const tokens = estimateTextTokens(subPrompt) + estimateTextTokens(r?.reply || '');
           const rec = this.recordDispatchTelemetry({
@@ -3374,7 +3405,7 @@ export class SwarmOrchestrator {
             weight: pick.weight,
             duration_ms,
             tokens,
-            ok: r?.ok !== false
+            ok: true
           });
           this.postBusMessage({
             from,
@@ -3397,32 +3428,125 @@ export class SwarmOrchestrator {
             telemetry: rec
           };
         } catch (err) {
-          const duration_ms = Date.now() - t0;
-          const rec = this.recordDispatchTelemetry({
+          const firstErr = String(err?.message || err || 'Primary node failed');
+          const primaryDur = Date.now() - t0;
+          const primaryRec = this.recordDispatchTelemetry({
             root_task_id: rid,
             subtask_id: subId,
             node_id: pick.node.nodeId,
             node_name: pick.node.nodeName,
             model: chosenModel,
             weight: pick.weight,
-            duration_ms,
+            duration_ms: primaryDur,
             tokens: estimateTextTokens(subPrompt),
             ok: false,
-            error: err?.message || String(err)
+            error: firstErr
           });
+
+          const fallbackRoster = roster.filter((n) => n && n.online !== false && n.nodeId !== pick.node.nodeId);
+          if (fallbackRoster.length > 0) {
+            const fbPick = pickBalancedNodeForTask(
+              fallbackRoster,
+              { instruction: subPrompt, explicitWeight: explicitWeight || '' },
+              { roundRobinState: this.roundRobinState, activeWorkByNode: this.activeWorkByNode }
+            );
+            if (fbPick.node) {
+              const fbModel = fbPick.node.activeModel || fbPick.node.models?.[0] || '';
+              const fbStart = Date.now();
+              try {
+                const fbRes = await runWithTimeout(() => this.callNodeAi({
+                  targetNodeId: fbPick.node.nodeId,
+                  engine: 'local-ai',
+                  model: fbModel,
+                  prompt: subPrompt,
+                  pinEngine: true,
+                  rootTaskId: rid
+                }), subtaskTimeoutMs);
+                if (fbRes?.ok === false) {
+                  throw new Error(fbRes?.error || 'Fallback Local AI returned ok=false');
+                }
+                const duration_ms = Date.now() - t0;
+                const tokens = estimateTextTokens(subPrompt) + estimateTextTokens(fbRes?.reply || '');
+                const fbRec = this.recordDispatchTelemetry({
+                  root_task_id: rid,
+                  subtask_id: `${subId}-fb`,
+                  node_id: fbRes?.nodeId || fbPick.node.nodeId,
+                  node_name: fbRes?.nodeName || fbPick.node.nodeName,
+                  model: fbRes?.model || fbModel,
+                  weight: pick.weight,
+                  duration_ms: Date.now() - fbStart,
+                  tokens,
+                  ok: true
+                });
+                this.postBusMessage({
+                  from,
+                  to: `${fbRec.node_name} (${fbRec.model})`,
+                  channel: 'fan-out',
+                  content: `🔁 Failover [${rid}/${subId}] ${pick.node.nodeName} → ${fbRec.node_name} (${firstErr.slice(0, 80)})`
+                });
+                return {
+                  subtask_id: subId,
+                  title,
+                  ok: true,
+                  node_id: fbRec.node_id,
+                  node_name: fbRec.node_name,
+                  model: fbRec.model,
+                  weight: pick.weight,
+                  duration_ms,
+                  tokens,
+                  routingReason: pick.reason,
+                  failoverFrom: pick.node.nodeName,
+                  failoverError: firstErr,
+                  reply: fbRes?.reply || '',
+                  telemetry: fbRec
+                };
+              } catch (fbErr) {
+                const fbErrMsg = String(fbErr?.message || fbErr || 'Fallback failed');
+                const fbFailRec = this.recordDispatchTelemetry({
+                  root_task_id: rid,
+                  subtask_id: `${subId}-fb`,
+                  node_id: fbPick.node.nodeId,
+                  node_name: fbPick.node.nodeName,
+                  model: fbModel,
+                  weight: pick.weight,
+                  duration_ms: Date.now() - fbStart,
+                  tokens: estimateTextTokens(subPrompt),
+                  ok: false,
+                  error: fbErrMsg
+                });
+                return {
+                  subtask_id: subId,
+                  title,
+                  ok: false,
+                  node_id: fbFailRec.node_id,
+                  node_name: fbFailRec.node_name,
+                  model: fbFailRec.model,
+                  weight: pick.weight,
+                  duration_ms: Date.now() - t0,
+                  tokens: fbFailRec.tokens,
+                  routingReason: pick.reason,
+                  failoverAttempted: true,
+                  failoverNode: fbPick.node.nodeName,
+                  error: `${firstErr} | failover(${fbPick.node.nodeName}): ${fbErrMsg}`,
+                  telemetry: fbFailRec
+                };
+              }
+            }
+          }
+
           return {
             subtask_id: subId,
             title,
             ok: false,
-            node_id: rec.node_id,
-            node_name: rec.node_name,
-            model: rec.model,
+            node_id: primaryRec.node_id,
+            node_name: primaryRec.node_name,
+            model: primaryRec.model,
             weight: pick.weight,
-            duration_ms,
-            tokens: rec.tokens,
+            duration_ms: primaryDur,
+            tokens: primaryRec.tokens,
             routingReason: pick.reason,
-            error: err?.message || String(err),
-            telemetry: rec
+            error: firstErr,
+            telemetry: primaryRec
           };
         }
       })
@@ -3437,6 +3561,8 @@ export class SwarmOrchestrator {
       decomposedBy,
       subtaskCount: results.length,
       succeededCount: results.filter((r) => r.ok).length,
+      failedCount: results.filter((r) => !r.ok).length,
+      failoverCount: results.filter((r) => Boolean(r.failoverFrom)).length,
       total_duration_ms: Date.now() - fanStart,
       total_tokens: totalTokens,
       results

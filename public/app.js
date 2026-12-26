@@ -27814,21 +27814,25 @@ window.refreshSwarmLoadBanner = async function () {
   const el = document.getElementById('ai-swarm-load-banner');
   if (!el) return;
   try {
-    const [tRes, mRes, dRes] = await Promise.all([
+    const [tRes, mRes, dRes, aRes] = await Promise.all([
       fetch('/api/ai-bus/telemetry?limit=30', { cache: 'no-store' }),
       fetch('/api/metrics', { cache: 'no-store' }),
-      fetch('/api/ai-bus/drain', { cache: 'no-store' })
+      fetch('/api/ai-bus/drain', { cache: 'no-store' }),
+      fetch('/api/antigravity/status', { cache: 'no-store' }).catch(() => null)
     ]);
     const data = await tRes.json().catch(() => ({}));
     const mData = await mRes.json().catch(() => ({}));
     const dData = await dRes.json().catch(() => ({}));
+    const aData = aRes ? await aRes.json().catch(() => ({})) : {};
     if (!tRes.ok || data.ok === false) return;
     const loads = Array.isArray(data.nodeLoads) ? data.nodeLoads : [];
     const advice = data.rebalanceAdvice?.reason || 'Cân bằng tải ổn định.';
     const pills = loads.map((n) => {
       const lat = n.avgLatencyMs ? ` • ${n.avgLatencyMs}ms` : '';
       const vramTag = n.vramAlert ? ` • ⚠️VRAM ${n.vramPressurePct}%` : '';
-      return `<span class="pill ${n.load > 1 || n.vramAlert ? 'pill-err' : (n.activeCount > 0 ? 'pill-busy' : 'pill-ok')}">${escapeHtml(n.nodeName)}: active=${n.activeCount}, load=${n.load}/${n.capacity}${lat}${vramTag}</span>`;
+      const isErr = Boolean(n.vramAlert || (n.activeCount > 0 && n.load > 1));
+      const cls = isErr ? 'pill-err' : (n.activeCount > 0 ? 'pill-busy' : 'pill-ok');
+      return `<span class="pill ${cls}">${escapeHtml(n.nodeName)}: active=${n.activeCount}, load=${n.load}/${n.capacity}${lat}${vramTag}</span>`;
     }).join(' ');
     const metricsPill = mData?.count > 0
       ? `<span class="pill ${(mData.alerts?.length || 0) > 0 ? 'pill-busy' : 'pill-idle'}">📊 p50=${mData.p50Ms}ms • p95=${mData.p95Ms}ms • err=${Math.round((mData.errorRate || 0) * 100)}%${(mData.alerts?.length || 0) > 0 ? ` • ⚠️${mData.alerts.length}` : ''}</span>`
@@ -27841,9 +27845,42 @@ window.refreshSwarmLoadBanner = async function () {
     const coopPill = onlineCount >= 2
       ? `<span class="pill pill-blue" title="Tất cả máy online cùng chia tải song song">🤝 Chia tải đa máy: BẬT (${onlineCount} máy)</span>`
       : '';
+    let bridgePill = '';
+    if (aRes && aRes.ok) {
+      const connected = Boolean(aData?.connected);
+      const actCnt = Number(aData?.activeTaskCount) || 0;
+      const lastOk = aData?.lastCallbackOk;
+      let cbTime = '';
+      if (aData?.lastCallbackAt) {
+        try {
+          const dt = new Date(aData.lastCallbackAt);
+          if (!Number.isNaN(dt.getTime())) {
+            cbTime = ` ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+          }
+        } catch {}
+      }
+      const actTxt = actCnt > 0 ? ` • ⚙️ ${actCnt} đang chạy` : '';
+      const cbTxt = lastOk === true ? ` • ✅${cbTime}` : (lastOk === false ? ' • ⚠️ Callback lỗi' : '');
+      const bCls = !connected || lastOk === false ? 'pill-err' : (actCnt > 0 ? 'pill-busy' : 'pill-ok');
+      bridgePill = `<span class="pill ${bCls}" title="Trạng thái cầu nối callback TunLink Swarm ↔ Antigravity">${connected ? '🤖 Antigravity: KẾT NỐI' : '⚠️ Antigravity: Chưa nối'}${actTxt}${cbTxt}</span>`;
+    }
+    const recoverBtn = `<button type="button" class="btn btn-xs btn-ghost" onclick="window.recoverAntigravityBridge?.()">♻️ Check Bridge</button>`;
     const drainBtn = `<button type="button" class="btn btn-xs ${isDraining ? 'btn-primary' : 'btn-ghost'}" onclick="window.toggleSwarmDrainMode?.(${!isDraining})">${isDraining ? '▶️ Mở lại Swarm' : '⏸️ Drain bảo trì'}</button>`;
-    el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>⚖️ Tải Swarm:</strong>${coopPill}${pills || '<span class="muted">Chưa có node online</span>'}${metricsPill}${drainPill}</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span class="muted small-text">${escapeHtml(advice)}</span>${drainBtn}</div>`;
+    el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>⚖️ Tải Swarm:</strong>${coopPill}${bridgePill}${pills || '<span class="muted">Chưa có node online</span>'}${metricsPill}${drainPill}</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span class="muted small-text">${escapeHtml(advice)}</span>${recoverBtn}${drainBtn}</div>`;
   } catch {}
+};
+
+window.recoverAntigravityBridge = async function () {
+  try {
+    const res = await fetch('/api/antigravity/recover', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+    const summary = `stalled=${data.stalledCount || 0}, resumed=${data.resumed || 0}, interrupted=${data.notifiedInterrupted || 0}`;
+    if (typeof showToast === 'function') showToast(`♻️ Bridge OK (${summary})`);
+    await window.refreshSwarmLoadBanner?.();
+  } catch (err) {
+    if (typeof showToast === 'function') showToast(`⚠️ Check Bridge lỗi: ${err.message}`);
+  }
 };
 
 window.toggleSwarmDrainMode = async function (nextDraining) {

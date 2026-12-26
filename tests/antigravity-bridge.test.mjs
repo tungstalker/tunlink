@@ -399,3 +399,88 @@ test('server.mjs wires busy guard, settled hook, recovery route, and AutoUpdater
     fs.rmSync(tmpData, { recursive: true, force: true });
   }
 });
+
+test('taskTimeoutMs marks hanging task as timeout, notifies once, and ignores late resolve', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-agy-timeout-'));
+  try {
+    const fakeExe = path.join(tmpDir, 'agentapi');
+    fs.writeFileSync(fakeExe, '#!/bin/sh\n', { mode: 0o755 });
+    const callbacks = [];
+    const settled = [];
+    let lateResolve;
+    const mgr = new AntigravityBridgeManager({
+      dataDir: tmpDir,
+      taskTimeoutMs: 40,
+      execFileFn: async (_exe, args) => {
+        callbacks.push(args.join(' '));
+        return { stdout: 'ok', stderr: '' };
+      }
+    });
+    mgr.setOnTaskSettled((t) => settled.push(t.id));
+    mgr.registerSession({ conversationId: 'conv-to', agentapiExe: fakeExe });
+
+    const disp = mgr.dispatchAsyncTask({
+      taskTitle: 'Hanging Task',
+      runTaskFn: () => new Promise((r) => { lateResolve = r; })
+    });
+    assert.equal(mgr.hasActiveTasks(), true);
+    await new Promise((r) => setTimeout(r, 90));
+
+    const t = mgr.getTask(disp.taskId);
+    assert.equal(t.status, 'timeout');
+    assert.equal(t.callbackResult.ok, true);
+    assert.equal(mgr.hasActiveTasks(), false);
+    assert.deepEqual(settled, [disp.taskId]);
+    assert.equal(callbacks.length, 1);
+    assert.match(callbacks[0], /Timeout:/);
+
+    lateResolve({ ok: true, reply: 'too late' });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(mgr.getTask(disp.taskId).status, 'timeout');
+    assert.equal(callbacks.length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('checkStalledTasks marks stale running tasks, notifies, and watchdog toggles cleanly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-agy-stall-'));
+  try {
+    const fakeExe = path.join(tmpDir, 'agentapi');
+    fs.writeFileSync(fakeExe, '#!/bin/sh\n', { mode: 0o755 });
+    const sent = [];
+    const settled = [];
+    const oldTs = new Date(Date.now() - 12 * 60_000).toISOString();
+    fs.writeFileSync(path.join(tmpDir, 'antigravity-bridge.json'), JSON.stringify({
+      session: { conversationId: 'conv-st', agentapiExe: fakeExe, defaultModel: 'flash', autoNotify: true },
+      callbacks: [],
+      tasks: [{ id: 't-stale', title: 'Stale Job', conversationId: 'conv-st', status: 'running', createdAt: oldTs, finishedAt: null }]
+    }, null, 2));
+
+    const mgr = new AntigravityBridgeManager({
+      dataDir: tmpDir,
+      execFileFn: async (_exe, args) => { sent.push(args.join(' ')); return { stdout: 'ok', stderr: '' }; }
+    });
+    mgr.setOnTaskSettled((t) => settled.push(t.id));
+    mgr.startWatchdog({ intervalMs: 60_000, staleAfterMs: 8 * 60_000 });
+    assert.equal(mgr.getStatus().watchdogActive, true);
+    mgr.stopWatchdog();
+    assert.equal(mgr.getStatus().watchdogActive, false);
+
+    const out = await mgr.checkStalledTasks({ staleAfterMs: 8 * 60_000 });
+    assert.equal(out.stalledCount, 1);
+    assert.equal(mgr.getTask('t-stale').status, 'stalled');
+    assert.equal(mgr.getTask('t-stale').callbackResult.ok, true);
+    assert.deepEqual(settled, ['t-stale']);
+    assert.match(sent[0], /Stalled:/);
+
+    const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+    assert.match(serverJs, /antigravityBridge\.startWatchdog\(/);
+    assert.match(serverJs, /antigravityBridge\.stopWatchdog\(/);
+    const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+    assert.match(appJs, /\/api\/antigravity\/status/);
+    assert.match(appJs, /window\.recoverAntigravityBridge\s*=/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

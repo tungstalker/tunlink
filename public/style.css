@@ -7371,3 +7371,35 @@ html.tl-embed-mode .tl-ws-launcher {
   border: 1px solid rgba(96, 165, 250, 0.35);
   white-space: nowrap;
 }
+
+/* Swarm load banner & narrow-viewport /ai responsiveness */
+#ai-swarm-load-banner .pill {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 1.3;
+}
+#ai-swarm-load-banner .btn {
+  min-height: 30px;
+}
+@media (max-width: 640px) {
+  .ai-node-picker-grid {
+    grid-template-columns: 1fr;
+  }
+  .ai-engine-tab,
+  #ai-swarm-load-banner .btn {
+    min-height: 36px;
+  }
+  #ai-swarm-load-banner {
+    gap: 8px;
+  }
+  #tab-ai .card-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  #tab-ai .card-head .btn-group {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+}

@@ -101,3 +101,81 @@ test('server /api/ai-bus/telemetry exposes nodeLoads and rebalanceAdvice', () =>
   assert.match(srv, /shouldRebalanceSwarmLoad/);
   assert.match(srv, /nodeLoads:\s*enrichedNodes,\s*rebalanceAdvice/);
 });
+
+test('idle nodes report load 0 and no false rebalance despite high historical latency', async () => {
+  const { computeNormalizedNodeLoad, shouldRebalanceSwarmLoad } = await import('../src/capability-routing.mjs');
+  const idleSlow = computeNormalizedNodeLoad({ activeCount: 0, avgLatencyMs: 15000, queueDepth: 0, vramGb: 4, swarmTier: 'light' });
+  assert.equal(idleSlow.load, 0);
+  assert.equal(idleSlow.rawLoad, 0);
+
+  const advice = shouldRebalanceSwarmLoad([
+    { nodeId: 'n1', nodeName: 'Light', online: true, ollamaAvailable: true, vramGb: 4, activeCount: 0, avgLatencyMs: 18000 },
+    { nodeId: 'n2', nodeName: 'Heavy', online: true, ollamaAvailable: true, vramGb: 24, activeCount: 0, avgLatencyMs: 22000 }
+  ]);
+  assert.equal(advice.shouldRebalance, false);
+  assert.match(advice.reason, /rảnh/);
+});
+
+test('runParallelFanOut fails over failed subtask to healthy peer node', async () => {
+  const { SwarmOrchestrator } = await import('../src/swarm.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-fanout-fb-'));
+  try {
+    const calls = [];
+    const fakeOrch = Object.create(SwarmOrchestrator.prototype);
+    fakeOrch.getConfig = () => ({ nodeId: 'node-heavy' });
+    fakeOrch.getLinkedNodes = async () => ([
+      {
+        nodeId: 'node-light',
+        nodeName: 'LightNode',
+        online: true,
+        ollama: { available: true, models: ['qwen2.5:3b'] },
+        gpu: { gpus: [{ name: 'GTX 1050', vramGb: 4 }] },
+        ram: { totalGb: 16 },
+        activeModel: 'qwen2.5:3b',
+        models: ['qwen2.5:3b']
+      },
+      {
+        nodeId: 'node-heavy',
+        nodeName: 'HeavyNode',
+        online: true,
+        ollama: { available: true, models: ['qwen2.5-coder:7b'] },
+        gpu: { gpus: [{ name: 'RTX 3080', vramGb: 24 }] },
+        ram: { totalGb: 64 },
+        activeModel: 'qwen2.5-coder:7b',
+        models: ['qwen2.5-coder:7b']
+      }
+    ]);
+    fakeOrch.activeWorkByNode = new Map();
+    fakeOrch.roundRobinState = new Map();
+    fakeOrch.dispatchLogPath = path.join(tmp, 'dispatch.jsonl');
+    fakeOrch.postBusMessage = () => {};
+    fakeOrch.callNodeAi = async ({ targetNodeId, model, prompt }) => {
+      calls.push({ targetNodeId, model, prompt });
+      if (targetNodeId === 'node-light') {
+        throw new Error('ECONNRESET peer dropped');
+      }
+      return { ok: true, nodeId: targetNodeId, nodeName: 'HeavyNode', model, reply: `handled:${prompt}` };
+    };
+
+    const res = await fakeOrch.runParallelFanOut({
+      rootTaskId: 'fb-test-1',
+      subtasks: [
+        { id: 's-light', title: 'Light audit', weight: 'light', prompt: 'short task' },
+        { id: 's-heavy', title: 'Heavy audit', weight: 'heavy', prompt: 'deep task' }
+      ],
+      from: 'Tester'
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.subtaskCount, 2);
+    assert.equal(res.succeededCount, 2);
+    assert.equal(res.failedCount, 0);
+    assert.equal(res.failoverCount, 1);
+    const sLight = res.results.find((r) => r.subtask_id === 's-light');
+    assert.equal(sLight.ok, true);
+    assert.equal(sLight.failoverFrom, 'LightNode');
+    assert.equal(sLight.node_id, 'node-heavy');
+    assert.equal(calls.filter((c) => c.targetNodeId === 'node-light').length, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -378,7 +378,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.81';
+let APP_VERSION = '5.25.82';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -3570,6 +3570,7 @@ const updater = new AutoUpdater({
     };
   },
   onBeforeRestart: async () => {
+    antigravityBridge.stopWatchdog();
     discovery.stop();
     agentTunnel.stop();
     autoPush.stop();
@@ -3591,7 +3592,8 @@ antigravityBridge.setOnTaskSettled(() => {
 });
 
 async function recoverAntigravityTasks() {
-  return antigravityBridge.recoverInterruptedTasks({
+  const stalled = await antigravityBridge.checkStalledTasks().catch(() => ({ stalledCount: 0 }));
+  const recovered = await antigravityBridge.recoverInterruptedTasks({
     runSwarmFn: (spec) => swarm.runParallelFanOut({
       rootTaskId: spec.rootTaskId || '',
       instruction: spec.instruction || '',
@@ -3607,6 +3609,7 @@ async function recoverAntigravityTasks() {
       prompt: spec.prompt || ''
     })
   });
+  return { ok: true, ...recovered, stalledCount: stalled.stalledCount || 0 };
 }
 
 // Poll outgoing NAT pairing requests so a machine behind NAT can complete pairing with a public-domain peer
@@ -23256,6 +23259,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   bridge.start();
   setTimeout(() => { restorePersistedLocalEngines().catch(() => null); }, 7000).unref();
   setTimeout(() => { recoverAntigravityTasks().catch(() => {}); }, 6000).unref();
+  antigravityBridge.startWatchdog({ intervalMs: 60_000, staleAfterMs: 8 * 60_000 });
 
   const verifyPendingUpdateAfterBoot = async () => {
     const tx = readUpdateTransaction(DATA_DIR);

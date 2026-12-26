@@ -125,6 +125,12 @@
   - `src/updater.mjs`: added `_pendingStaleRestart` deferral & drain in `scheduleLoop()` and `onTaskFinished()`.
   - `src/server.mjs`: added `isServerBusyForUpdate()` across `autoPush` & `updater`, wired `antigravityBridge.setOnTaskSettled(() => updater?.onTaskFinished?.())`, persisted `resumeSpec` on all 3 async dispatch routes, added `POST /api/antigravity/recover`, and scheduled startup `recoverAntigravityTasks()` 6s after listen.
 
+## Wave 6→7 Swarm Hardening (`v5.25.82`)
+- **Idle Load & False Rebalance Fix** (`src/capability-routing.mjs`): idle nodes (`activeCount === 0 && queueDepth === 0`) now report `load: 0` without historical latency inflating load or triggering false rebalance warnings.
+- **Fan-Out Cross-Node Failover & Timeout** (`src/swarm.mjs`): `runParallelFanOut()` now wraps each subtask with `subtaskTimeoutMs`, logs start/failover messages on the bus, treats `ok === false` as error, automatically retries failed subtasks on another healthy peer (`failoverFrom`, `failoverCount`, `failedCount`).
+- **Hard Task Timeout & Stalled-Task Watchdog** (`src/antigravity-bridge.mjs`, `src/server.mjs`): added `taskTimeoutMs`, late-resolve guard (`if (task.status !== 'running') return;`), `checkStalledTasks()`, `startWatchdog()`/`stopWatchdog()` wired to `server.listen` & `updater.onBeforeRestart`.
+- **Live Bridge Status & Mobile `/ai` Layout** (`public/app.js`, `public/style.css`): `#ai-swarm-load-banner` now displays live `🤖 Antigravity: KẾT NỐI` / active count / last callback time + `♻️ Check Bridge` button, fixed idle pill severity, and added narrow-viewport responsive rules (`@media (max-width: 640px)`).
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

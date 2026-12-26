@@ -39,7 +39,8 @@ export class AntigravityBridgeManager {
     execFileFn = null,
     fetchFn = null,
     onTaskSettled = null,
-    retryDelayMs = 1200
+    retryDelayMs = 1200,
+    taskTimeoutMs = 6 * 60_000
   } = {}) {
     this.dataDir = path.resolve(dataDir || DATA_DIR);
     this.storePath = path.join(this.dataDir, 'antigravity-bridge.json');
@@ -49,6 +50,8 @@ export class AntigravityBridgeManager {
     this._activeTaskIds = new Set();
     this._onTaskSettled = typeof onTaskSettled === 'function' ? onTaskSettled : null;
     this._retryDelayMs = Math.max(0, Number(retryDelayMs) || 0);
+    this._taskTimeoutMs = Math.max(0, Number(taskTimeoutMs) || 0);
+    this._watchdogTimer = null;
     this.state = this._load();
   }
 
@@ -164,8 +167,10 @@ export class AntigravityBridgeManager {
       updatedAt: eff.updatedAt,
       activeTaskCount: this.getActiveTaskCount(),
       runningPersistedCount: this.state.tasks.filter((t) => t.status === 'running').length,
+      watchdogActive: Boolean(this._watchdogTimer),
       lastCallbackOk: latestCb ? Boolean(latestCb.ok) : null,
       lastCallbackAt: latestCb?.at || null,
+      lastCallbackTitle: latestCb?.title || '',
       callbackCount: this.state.callbacks.length,
       taskCount: this.state.tasks.length,
       recentCallbacks: this.state.callbacks.slice(0, 10),
@@ -360,11 +365,27 @@ export class AntigravityBridgeManager {
     return { ok: false, error: rec.error, callback: rec };
   }
 
-  _executeTask(task, runTaskFn) {
+  _executeTask(task, runTaskFn, { timeoutMs = this._taskTimeoutMs } = {}) {
     this._activeTaskIds.add(task.id);
-    Promise.resolve()
-      .then(() => runTaskFn())
+    const ms = Math.max(0, Number(timeoutMs) || 0);
+    let timer = null;
+    const runPromise = ms > 0
+      ? Promise.race([
+          Promise.resolve().then(() => runTaskFn()),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              const e = new Error(`Tác vụ quá hạn sau ${Math.max(1, Math.round(ms / 1000))}s.`);
+              e.code = 'AGY_TASK_TIMEOUT';
+              reject(e);
+            }, ms);
+            if (typeof timer.unref === 'function') timer.unref();
+          })
+        ])
+      : Promise.resolve().then(() => runTaskFn());
+
+    runPromise
       .then(async (res) => {
+        if (task.status !== 'running') return;
         const ok = res?.ok !== false;
         let replyText = '';
         if (Array.isArray(res?.results)) {
@@ -372,9 +393,10 @@ export class AntigravityBridgeManager {
             const name = r?.node_name || r?.nodeName || r?.node_id || `worker-${i + 1}`;
             const mod = r?.model || '';
             const st = r?.ok !== false ? 'OK' : 'ERR';
-            const ms = r?.duration_ms ? `${r.duration_ms}ms` : '';
+            const dur = r?.duration_ms ? `${r.duration_ms}ms` : '';
+            const fb = r?.failoverFrom ? ` 🔁fb:${r.failoverFrom}` : '';
             const body = String(r?.reply || r?.error || '').trim().slice(0, 700);
-            return `### [${st}] ${r?.title || r?.subtask_id || `part-${i + 1}`} — ${name} (${mod} ${ms})\n${body}`;
+            return `### [${st}] ${r?.title || r?.subtask_id || `part-${i + 1}`} — ${name} (${mod} ${dur}${fb})\n${body}`;
           });
           replyText = `Swarm fan-out: ${res.succeededCount ?? res.results.filter((x) => x?.ok !== false).length}/${res.subtaskCount ?? res.results.length} OK (${res.total_duration_ms || 0}ms, ${res.total_tokens || 0} local tokens)\n\n${lines.join('\n\n')}`;
         } else {
@@ -405,23 +427,27 @@ export class AntigravityBridgeManager {
         this._save();
       })
       .catch(async (err) => {
-        task.status = 'error';
+        if (task.status !== 'running') return;
+        const isTimeout = err?.code === 'AGY_TASK_TIMEOUT';
+        task.status = isTimeout ? 'timeout' : 'error';
         task.error = String(err?.message || 'Task execution error');
         task.finishedAt = new Date().toISOString();
         const cb = await this.notifyAntigravity({
-          title: `❌ ${task.title}`,
-          message: `Task **${task.title}** (${task.id}) gặp lỗi: ${task.error}${task.nextActionHint ? `\n\nGợi ý tiếp tục: ${task.nextActionHint}` : ''}`,
+          title: `${isTimeout ? '⏰ Timeout:' : '❌'} ${task.title}`,
+          message: `Task **${task.title}** (${task.id}) ${isTimeout ? 'quá hạn' : 'gặp lỗi'}: ${task.error}${task.nextActionHint ? `\n\nGợi ý tiếp tục: ${task.nextActionHint}` : ''}`,
           conversationId: task.conversationId,
-          metadata: { taskId: task.id, status: 'error' }
+          metadata: { taskId: task.id, status: task.status }
         });
         task.callbackResult = cb;
         this._save();
       })
       .finally(() => {
-        this._activeTaskIds.delete(task.id);
-        try {
-          this._onTaskSettled?.(task);
-        } catch {}
+        if (timer) clearTimeout(timer);
+        if (this._activeTaskIds.delete(task.id)) {
+          try {
+            this._onTaskSettled?.(task);
+          } catch {}
+        }
       });
   }
 
@@ -433,6 +459,7 @@ export class AntigravityBridgeManager {
     conversationId = '',
     nextActionHint = '',
     resumeSpec = null,
+    timeoutMs = undefined,
     runTaskFn = null
   } = {}) {
     if (typeof runTaskFn !== 'function') {
@@ -462,9 +489,60 @@ export class AntigravityBridgeManager {
       this.state.tasks.length = this.maxHistory;
     }
     this._save();
-    this._executeTask(task, runTaskFn);
+    this._executeTask(task, runTaskFn, { timeoutMs: timeoutMs !== undefined ? timeoutMs : this._taskTimeoutMs });
 
     return { ok: true, taskId, status: 'queued', task };
+  }
+
+  async checkStalledTasks({ staleAfterMs = 8 * 60_000, nowMs = Date.now() } = {}) {
+    const threshold = Math.max(1, Number(staleAfterMs) || 8 * 60_000);
+    const stalled = this.state.tasks.filter((t) => {
+      if (!t || t.status !== 'running') return false;
+      const refMs = Date.parse(t.resumedAt || t.createdAt);
+      if (!Number.isFinite(refMs)) return false;
+      return (nowMs - refMs) >= threshold;
+    });
+    let stalledCount = 0;
+    for (const task of stalled) {
+      task.status = 'stalled';
+      task.error = `Tác vụ treo quá ${Math.max(1, Math.round(threshold / 60000))} phút không phản hồi.`;
+      task.finishedAt = new Date(nowMs).toISOString();
+      this._activeTaskIds.delete(task.id);
+      this._save();
+      const cb = await this.notifyAntigravity({
+        title: `⏰ Stalled: ${task.title}`,
+        message: `Task **${task.title}** (${task.id}) ${task.error}${task.nextActionHint ? `\n\nGợi ý tiếp tục: ${task.nextActionHint}` : ''}`,
+        conversationId: task.conversationId,
+        metadata: { taskId: task.id, status: 'stalled' }
+      });
+      task.callbackResult = cb;
+      this._save();
+      try {
+        this._onTaskSettled?.(task);
+      } catch {}
+      stalledCount += 1;
+      console.warn(`[AntigravityBridge] Marked stalled task ${task.id} and notified Antigravity (cb.ok=${cb?.ok})`);
+    }
+    return { ok: true, stalledCount };
+  }
+
+  startWatchdog({ intervalMs = 60_000, staleAfterMs = 8 * 60_000 } = {}) {
+    this.stopWatchdog();
+    const every = Math.max(5000, Number(intervalMs) || 60_000);
+    this._watchdogTimer = setInterval(() => {
+      this.checkStalledTasks({ staleAfterMs }).catch(() => {});
+    }, every);
+    if (typeof this._watchdogTimer.unref === 'function') {
+      this._watchdogTimer.unref();
+    }
+    return true;
+  }
+
+  stopWatchdog() {
+    if (this._watchdogTimer) {
+      clearInterval(this._watchdogTimer);
+      this._watchdogTimer = null;
+    }
   }
 
   async recoverInterruptedTasks({ runSwarmFn = null, runAskFn = null, maxResumeAttempts = 1 } = {}) {
