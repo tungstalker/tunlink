@@ -1128,6 +1128,14 @@ export function isCliQuotaError(text) {
   return CLI_RATE_LIMIT_RE.test(String(text || ''));
 }
 
+export function escapeWinCmdQuoted(value) {
+  return String(value ?? '')
+    .replace(/[\r\n\0]+/g, ' ')
+    .replace(/(\\*)"/g, '$1$1\\"')
+    .replace(/(\\+)$/, '$1$1')
+    .replace(/%/g, '%%');
+}
+
 // Run ANY external AI Coding CLI: agy | claude | opencode | codex | gemini
 // Supports optional `customEnv` for multi-account isolated profiles & `model` for automatic CLI model rotation!
 export async function runCliAgent({
@@ -1210,8 +1218,8 @@ export async function runCliAgent({
     } catch (err) {
       // Fallback on Windows when .cmd isn't resolved directly
       if (isWin && err.code === 'ENOENT') {
-        const safeInstr = instruction.replace(/"/g, '\\"');
-        const safeModel = useModel.replace(/"/g, '\\"');
+        const safeInstr = escapeWinCmdQuoted(instruction);
+        const safeModel = escapeWinCmdQuoted(useModel);
         let fullCmd = `${engine} "${safeInstr}"`;
         if (engine === 'agy') {
           fullCmd = `agy ${continueLast ? '-c ' : ''}-p "${safeInstr}" --mode accept-edits --output-format text${withModel ? ` --model "${safeModel}"` : ''}`;
@@ -1227,7 +1235,7 @@ export async function runCliAgent({
         try {
           const { stdout, stderr } = await execAsync(fullCmd, {
             cwd,
-            timeout: timeoutMs,
+            timeout: Math.max(1000, Number(timeoutMs) || 180000),
             maxBuffer: 4 * 1024 * 1024,
             windowsHide: true,
             env: runEnv

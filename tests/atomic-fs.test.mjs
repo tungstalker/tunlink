@@ -53,3 +53,12 @@ test('encrypted vault and auth stores do not perform bare fs.writeFileSync on va
     assert.equal(/fs\.writeFileSync\s*\(\s*(?:VAULT_PATH|DEVICES_PATH|NOTES_PATH|WORKLOG_PATH|canaryPath|this\.canaryPath|this\.vaultPath|this\._crypto\.vaultPath|vaultPath|this\.file|this\.filePath|this\.statePath|this\.storagePath|dataPath\(\)|getHostManifestPath\(|getIncidentPath\(|this\._getNonGitStatePath\()/.test(src), false, `${rel} must use atomicWriteFileSync`);
   }
 });
+
+test('escapeWinCmdQuoted neutralizes newlines, NULs, trailing backslashes, quotes, and % expansion', async () => {
+  const { escapeWinCmdQuoted } = await import('../src/executor.mjs');
+  assert.equal(escapeWinCmdQuoted('a\r\nb\0c'), 'a b c');
+  assert.equal(escapeWinCmdQuoted('path\\to\\dir\\'), 'path\\to\\dir\\\\');
+  assert.equal(escapeWinCmdQuoted('say "hi"'), 'say \\"hi\\"');
+  assert.equal(escapeWinCmdQuoted('echo %SECRET%'), 'echo %%SECRET%%');
+  assert.equal(escapeWinCmdQuoted('\\"quoted'), '\\\\\\"quoted');
+});

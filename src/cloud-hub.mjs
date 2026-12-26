@@ -3244,7 +3244,7 @@ export class CloudHubManager {
     const writeFileIfSelected = (key, enabled) => {
       if (!enabled || typeof payload.files?.[key] !== 'string') return;
       const dst = path.join(DATA_DIR, key);
-      fs.writeFileSync(dst, payload.files[key], { encoding: 'utf8', mode: 0o600 });
+      atomicWriteFileSync(dst, payload.files[key], { encoding: 'utf8', mode: 0o600 });
       restored.push(key);
     };
 
