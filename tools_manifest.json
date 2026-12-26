@@ -165,6 +165,22 @@
         "darwin": "set -euo pipefail\nmkdir -p \"$TUNLINK_TOOLS_DIR/bin\"\nif command -v yt-dlp >/dev/null 2>&1; then yt-dlp --version; exit 0; fi\ncurl -fL --retry 3 https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos -o \"$TUNLINK_TOOLS_DIR/bin/yt-dlp\"\nchmod +x \"$TUNLINK_TOOLS_DIR/bin/yt-dlp\"\n\"$TUNLINK_TOOLS_DIR/bin/yt-dlp\" --version",
         "win32": "$ErrorActionPreference = 'Stop'\n$binDir = Join-Path $env:TUNLINK_TOOLS_DIR 'bin'\nNew-Item -ItemType Directory -Force -Path $binDir | Out-Null\nif (Get-Command yt-dlp -ErrorAction SilentlyContinue) { yt-dlp --version; exit 0 }\n$dst = Join-Path $binDir 'yt-dlp.exe'\nInvoke-WebRequest -Uri 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile $dst -UseBasicParsing\n& $dst --version"
       }
+    },
+    {
+      "id": "resvg",
+      "name": "resvg",
+      "icon": "✒️",
+      "category": "graphics",
+      "optional": true,
+      "requires_gpu": false,
+      "description": "Trình render SVG sang PNG cực nhẹ bằng Rust thay thế Inkscape CLI.",
+      "role_for_ai": "Chuyển đổi/render file vector SVG sang PNG sắc nét qua `resvg input.svg output.png`.",
+      "check_cmd": "resvg --version",
+      "install_cmds": {
+        "linux": "set -euo pipefail\nmkdir -p \"$TUNLINK_TOOLS_DIR/bin\"\nif command -v resvg >/dev/null 2>&1; then resvg --version; exit 0; fi\nARCH_RAW=\"$(uname -m)\"\ncase \"$ARCH_RAW\" in x86_64|amd64) RARCH=\"x86_64\" ;; aarch64|arm64) RARCH=\"aarch64\" ;; *) echo \"Unsupported arch: $ARCH_RAW\" >&2; exit 1 ;; esac\nTMP_DIR=\"$(mktemp -d)\"; trap 'rm -rf \"$TMP_DIR\"' EXIT\ncurl -fL --retry 3 \"https://github.com/linebender/resvg/releases/latest/download/resvg-linux-${RARCH}.tar.gz\" -o \"$TMP_DIR/resvg.tar.gz\"\ntar -xzf \"$TMP_DIR/resvg.tar.gz\" -C \"$TMP_DIR\"\nBIN=\"$(find \"$TMP_DIR\" -type f -name resvg | head -n 1)\"\ncp \"$BIN\" \"$TUNLINK_TOOLS_DIR/bin/resvg\" && chmod +x \"$TUNLINK_TOOLS_DIR/bin/resvg\"\n\"$TUNLINK_TOOLS_DIR/bin/resvg\" --version",
+        "darwin": "set -euo pipefail\nmkdir -p \"$TUNLINK_TOOLS_DIR/bin\"\nif command -v resvg >/dev/null 2>&1; then resvg --version; exit 0; fi\nARCH_RAW=\"$(uname -m)\"\ncase \"$ARCH_RAW\" in x86_64) RARCH=\"x86_64\" ;; arm64) RARCH=\"aarch64\" ;; *) exit 1 ;; esac\nTMP_DIR=\"$(mktemp -d)\"; trap 'rm -rf \"$TMP_DIR\"' EXIT\ncurl -fL --retry 3 \"https://github.com/linebender/resvg/releases/latest/download/resvg-macos-${RARCH}.zip\" -o \"$TMP_DIR/resvg.zip\"\nunzip -oq \"$TMP_DIR/resvg.zip\" -d \"$TMP_DIR\"\nBIN=\"$(find \"$TMP_DIR\" -type f -name resvg | head -n 1)\"\ncp \"$BIN\" \"$TUNLINK_TOOLS_DIR/bin/resvg\" && chmod +x \"$TUNLINK_TOOLS_DIR/bin/resvg\"\n\"$TUNLINK_TOOLS_DIR/bin/resvg\" --version",
+        "win32": "$ErrorActionPreference = 'Stop'\n$binDir = Join-Path $env:TUNLINK_TOOLS_DIR 'bin'\nNew-Item -ItemType Directory -Force -Path $binDir | Out-Null\nif (Get-Command resvg -ErrorAction SilentlyContinue) { resvg --version; exit 0 }\n$tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) (\"tunlink-resvg-\" + [System.Guid]::NewGuid().ToString('N'))\nNew-Item -ItemType Directory -Force -Path $tmpDir | Out-Null\ntry {\n  $zip = Join-Path $tmpDir 'resvg.zip'\n  Invoke-WebRequest -Uri 'https://github.com/linebender/resvg/releases/latest/download/resvg-win-x86_64.zip' -OutFile $zip -UseBasicParsing\n  Expand-Archive -Path $zip -DestinationPath $tmpDir -Force\n  $exe = Get-ChildItem -Path $tmpDir -Recurse -Filter 'resvg.exe' | Select-Object -First 1\n  Copy-Item $exe.FullName (Join-Path $binDir 'resvg.exe') -Force\n  & (Join-Path $binDir 'resvg.exe') --version\n} finally { Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }"
+      }
     }
   ]
 }

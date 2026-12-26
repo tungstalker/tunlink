@@ -208,10 +208,21 @@ function detectHardwareVirt() {
   return { supported: false, kvmAvailable: false, vmxCount: 0, detail: 'Nền tảng không hỗ trợ' };
 }
 
+const VM_CAP_CACHE_TTL_MS = 15_000;
+let _vmCapCache = { at: 0, data: null };
+
+export function invalidateVmCapabilitiesCache() {
+  _vmCapCache = { at: 0, data: null };
+}
+
 /**
  * Detect host hardware virtualization and installed/runnable VM engines.
  */
-export async function detectHostVmCapabilities() {
+export async function detectHostVmCapabilities({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && _vmCapCache.data && now - _vmCapCache.at < VM_CAP_CACHE_TTL_MS) {
+    return _vmCapCache.data;
+  }
   const platform = process.platform;
   const arch = os.arch();
   const cpuCores = os.cpus().length || 1;
@@ -219,16 +230,27 @@ export async function detectHostVmCapabilities() {
   const ramFreeGb = Math.round((os.freemem() / 1024 / 1024 / 1024) * 10) / 10;
   const diskFreeGb = getFreeDiskGb();
   const hardwareVirt = detectHardwareVirt();
-  const hasSnap = platform === 'linux' ? (await safeExec('snap', ['--version'], 2500)).ok : false;
 
+  const [snapRes, dockerVer, mpVer, virshVer, qemuVer, vboxVer, wslRes, hvRes] = await Promise.all([
+    platform === 'linux' ? safeExec('snap', ['--version'], 2000) : Promise.resolve({ ok: false }),
+    safeExec('docker', ['--version'], 2000),
+    safeExec('multipass', ['version'], 2500),
+    platform === 'linux' ? safeExec('virsh', ['--version'], 2000) : Promise.resolve({ ok: false }),
+    platform === 'linux' ? safeExec('qemu-system-x86_64', ['--version'], 2000) : Promise.resolve({ ok: false }),
+    safeExec('VBoxManage', ['--version'], 2000),
+    platform === 'win32' ? safeExec('wsl', ['--status'], 2500) : Promise.resolve({ ok: false }),
+    platform === 'win32'
+      ? safeExec('powershell.exe', ['-NoProfile', '-Command', '(Get-Command Get-VM -ErrorAction SilentlyContinue) -ne $null'], 2500)
+      : Promise.resolve({ ok: false, stdout: '' })
+  ]);
+
+  const hasSnap = platform === 'linux' ? Boolean(snapRes.ok) : false;
   const engines = [];
 
   // 1. Docker Engine (AI Sandbox / Container VM)
-  const dockerVer = await safeExec('docker', ['--version'], 3000);
-  let dockerInfo = { ok: false, stdout: '' };
-  if (dockerVer.ok) {
-    dockerInfo = await execDocker(['info', '--format', '{{.ServerVersion}}'], 4000);
-  }
+  const dockerInfo = dockerVer.ok
+    ? await execDocker(['info', '--format', '{{.ServerVersion}}'], 3000)
+    : { ok: false, stdout: '' };
   engines.push({
     id: 'docker',
     name: 'Docker Sandbox (Linux VM nhẹ)',
@@ -245,7 +267,6 @@ export async function detectHostVmCapabilities() {
   });
 
   // 2. Multipass (Ubuntu Full VM on KVM / Hyper-V / Apple HV)
-  const mpVer = await safeExec('multipass', ['version'], 3500);
   engines.push({
     id: 'multipass',
     name: 'Multipass (Ubuntu Full VM)',
@@ -263,8 +284,6 @@ export async function detectHostVmCapabilities() {
 
   // 3. KVM / Libvirt (Linux)
   if (platform === 'linux') {
-    const virshVer = await safeExec('virsh', ['--version'], 3000);
-    const qemuVer = await safeExec('qemu-system-x86_64', ['--version'], 3000);
     const kvmRunnable = Boolean(virshVer.ok && hardwareVirt.kvmAvailable);
     engines.push({
       id: 'kvm',
@@ -281,7 +300,6 @@ export async function detectHostVmCapabilities() {
   }
 
   // 4. VirtualBox
-  const vboxVer = await safeExec('VBoxManage', ['--version'], 3000);
   if (vboxVer.ok) {
     engines.push({
       id: 'virtualbox',
@@ -297,7 +315,6 @@ export async function detectHostVmCapabilities() {
 
   // 5. Windows WSL2 & Hyper-V
   if (platform === 'win32') {
-    const wslRes = await safeExec('wsl', ['--status'], 3500);
     engines.push({
       id: 'wsl',
       name: 'WSL2 (Linux VM trên Windows)',
@@ -308,7 +325,6 @@ export async function detectHostVmCapabilities() {
       version: '',
       detail: wslRes.ok ? 'WSL2 sẵn sàng' : 'Chưa bật WSL2'
     });
-    const hvRes = await safeExec('powershell.exe', ['-NoProfile', '-Command', '(Get-Command Get-VM -ErrorAction SilentlyContinue) -ne $null'], 3500);
     const hvOk = hvRes.ok && /true/i.test(hvRes.stdout);
     engines.push({
       id: 'hyperv',
@@ -333,7 +349,7 @@ export async function detectHostVmCapabilities() {
     installableEngines[0]?.id ||
     '';
 
-  return {
+  const result = {
     platform,
     arch,
     cpuCores,
@@ -347,12 +363,15 @@ export async function detectHostVmCapabilities() {
     recommendedEngine,
     engines
   };
+  _vmCapCache = { at: Date.now(), data: result };
+  return result;
 }
 
 /**
  * Install or enable a VM engine on this host (using saved encrypted sudo password if available).
  */
 export async function installLocalVmEngine(engineId, { sudoPassword = '' } = {}) {
+  invalidateVmCapabilitiesCache();
   const eng = String(engineId || 'docker').toLowerCase().trim();
   const platform = process.platform;
 
@@ -721,6 +740,7 @@ export async function createLocalVm({
   dataDir = DATA_DIR
 } = {}) {
   const cleanName = validateVmName(name);
+  invalidateVmCapabilitiesCache();
   const tpl = VM_TEMPLATES[template] || VM_TEMPLATES['ubuntu-ai'];
   const caps = await detectHostVmCapabilities();
 
@@ -823,6 +843,7 @@ export async function createLocalVm({
  */
 export async function controlLocalVm({ name, engine, action, allowAiUse, dataDir = DATA_DIR } = {}) {
   const cleanName = validateVmName(name);
+  invalidateVmCapabilitiesCache();
   const eng = String(engine || '').toLowerCase().trim();
   const act = String(action || '').toLowerCase().trim();
 
@@ -940,6 +961,7 @@ export async function execInLocalVm({
   dataDir = DATA_DIR
 } = {}) {
   const cleanName = validateVmName(name);
+  invalidateVmCapabilitiesCache();
   const eng = String(engine || '').toLowerCase().trim();
   const cmd = String(command || '').trim();
   if (!cmd) throw new Error('Thiếu lệnh cần chạy trong máy ảo.');
@@ -1000,6 +1022,7 @@ export async function connectLocalVmToTunLink({
   dataDir = DATA_DIR
 } = {}) {
   const cleanName = validateVmName(name);
+  invalidateVmCapabilitiesCache();
   const eng = String(engine || '').toLowerCase().trim();
   if (!['docker', 'multipass'].includes(eng)) {
     throw new Error('Hiện chỉ hỗ trợ tự kết nối TunLink vào máy ảo Docker hoặc Multipass.');

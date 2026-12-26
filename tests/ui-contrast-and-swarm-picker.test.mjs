@@ -40,3 +40,14 @@ test('AI Swarm tab renders compact machine picker grid, defaults to local host, 
   assert.doesNotMatch(indexHtml, /id="obsidian-vault-card"\s+open/);
   assert.doesNotMatch(indexHtml, /id="ap-account-form-details"[^>]*\bopen\b/);
 });
+
+test('compact multi-page section pill navigator and cooperative swarm badge are wired', () => {
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public/app.js'), 'utf8');
+  const styleCss = fs.readFileSync(path.join(ROOT_DIR, 'public/style.css'), 'utf8');
+  const themeCss = fs.readFileSync(path.join(ROOT_DIR, 'public/theme.css'), 'utf8');
+  assert.match(appJs, /function initCompactTabSectionPills\(\)/);
+  assert.match(appJs, /Chia tải đa máy: BẬT/);
+  assert.match(appJs, /tl-sec-hidden/);
+  assert.match(styleCss, /\.tl-sec-nav-bar/);
+  assert.match(themeCss, /html\[data-theme="light"\]\s+\.tl-sec-nav-bar/);
+});

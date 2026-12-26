@@ -42,8 +42,27 @@
 | `yt-dlp` (2026.12.12) | Video | GUI media downloaders | **88/100 [A]** | 358ms | Standalone binary |
 | `ffmpeg`, `edge-tts`, `marp-cli` | Video/Audio/Docs | Premiere/TTS/PowerPoint | Not yet installed | — | Honest `ok=false` until installed |
 
+## Sprint 2 Update (`v5.25.75`)
+- **Dual-Antigravity review**: `tungstalker-ubuntu24` (`agy`, `Gemini Neon (High)`, 35.3s) confirmed `qwen2.5-coder:3b` (~1.9GB disk, 2.5–3.0GB VRAM) fits GTX 1050 4GB with zero CPU offload, and flagged 4 edge cases for the Section Pill Navigator (direct-child scan, CSS non-unmount hide, `resize` event for charts, sticky horizontal scroll + sessionStorage).
+- **VM Sandbox Optimization & Live Multi-OS Test**:
+  - `src/vm-manager.mjs`: parallelized `detectHostVmCapabilities()` via `Promise.all` + 15s cache (`invalidateVmCapabilitiesCache()`). Latency dropped from **>5000ms timeout → 60ms first / 0ms cached**.
+  - Created & tested real **Alpine Linux 3.20** sandbox VM (`alpine-tunlink-test`, Docker `alpine-lite`), ran `cat /etc/os-release && uname -a` inside it (`NAME="Alpine Linux"`), then stopped it cleanly.
+- **Compact Multi-Page Section Pill Navigator & Cooperative Badge**:
+  - `public/app.js`, `public/style.css`, `public/theme.css`: added `initCompactTabSectionPills()` (`.tl-sec-nav-bar`, `.tl-sec-pill`, `.tl-sec-hidden`) on tall tabs (`tab-security`, `tab-cloud`, `tab-watchdog`, `tab-audit`, `tab-workflow`, `tab-model-lab`, `tab-ecosystem`) + `🤝 Chia tải đa máy: BẬT (N máy)` badge in `#ai-swarm-load-banner`.
+- **Expanded Toolkit (`resvg`, `ffmpeg`, `marp-cli`) — 7/8 Real Benchmarks Passed**:
+  | Tool | Category | Replaces | Score | Latency | Status |
+  |---|---|---|---|---|---|
+  | `sculta` (`sculta-3d` 0.5.1 WASM) | 3D & CAD | Blender 3D (code/parametric) | **100/100 [S]** | 96ms SVG / 15.66ms PNG | Installed & Verified |
+  | `resvg` (0.51.0) | Vector SVG→PNG | Inkscape CLI | **95/100 [S]** | 15ms | Installed & Verified |
+  | `d2` (v0.12.0) | Diagrams | Visio / Draw.io | **92/100 [S]** | 33ms | Installed & Verified |
+  | `typst` (0.15.1) | Docs & Slides | LaTeX / Word / InDesign | **88/100 [A]** | 162ms | Installed & Verified |
+  | `yt-dlp` (2026.12.12) | Video | GUI media downloaders | **88/100 [A]** | 388ms | Installed & Verified |
+  | `ffmpeg` (N-130785) | Video / Audio | Premiere / DaVinci CLI | **88/100 [A]** | 27ms | Installed & Verified |
+  | `marp-cli` (v4.5.1) | Slides | PowerPoint / Keynote | **84/100 [A]** | 197ms | Installed & Verified |
+  | `edge-tts` | Audio / TTS | Voiceover Studio | Pending | — | Needs `sudo apt install python3.12-venv` (or `pipx`) |
+
 ## Overnight Backlog (Next Run)
-1. **Install & benchmark remaining lightweight tools**: `ffmpeg`, `edge-tts`, `marp-cli`, `resvg`, `sox`, `imagemagick` (or `libvips`), plus evaluate `openscad`/`build123d` & `HKUDS/CLI-Anything` for Blender/GIMP/Inkscape/Audacity.
+1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):
    - `tungstalker-ubuntu24` (4GB GTX 1050): pull `qwen2.5-coder:3b` or `gemma3:4b` (vision!) via `POST /api/ai-control/pull-model`.
    - `tun-ubun-3080` (24GB): test `qwen4:35b-a3b` latency/VRAM at `65536` vs `131072` ctx; consider `qwen2.5-coder:14b` or `gemma3:12b` if space cleared.

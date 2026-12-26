@@ -27819,8 +27819,12 @@ window.refreshSwarmLoadBanner = async function () {
     const drainPill = isDraining
       ? `<span class="pill pill-err">🛑 DRAIN MODE</span>`
       : '';
+    const onlineCount = loads.filter((n) => n.online !== false).length;
+    const coopPill = onlineCount >= 2
+      ? `<span class="pill pill-blue" title="Tất cả máy online cùng chia tải song song">🤝 Chia tải đa máy: BẬT (${onlineCount} máy)</span>`
+      : '';
     const drainBtn = `<button type="button" class="btn btn-xs ${isDraining ? 'btn-primary' : 'btn-ghost'}" onclick="window.toggleSwarmDrainMode?.(${!isDraining})">${isDraining ? '▶️ Mở lại Swarm' : '⏸️ Drain bảo trì'}</button>`;
-    el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>⚖️ Tải Swarm:</strong>${pills || '<span class="muted">Chưa có node online</span>'}${metricsPill}${drainPill}</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span class="muted small-text">${escapeHtml(advice)}</span>${drainBtn}</div>`;
+    el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>⚖️ Tải Swarm:</strong>${coopPill}${pills || '<span class="muted">Chưa có node online</span>'}${metricsPill}${drainPill}</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span class="muted small-text">${escapeHtml(advice)}</span>${drainBtn}</div>`;
   } catch {}
 };
 
@@ -27857,3 +27861,79 @@ setInterval(() => {
   if (window.TunLinkTabLock && !window.TunLinkTabLock.isLeader()) return;
   _refreshVisiblePanels();
 }, 15000);
+
+// Compact Auto Section Pill Navigator for tall multi-card tabs (non-destructive CSS hide, resize event, sessionStorage)
+function initCompactTabSectionPills() {
+  const targetTabs = ['tab-security', 'tab-cloud', 'tab-watchdog', 'tab-audit', 'tab-workflow', 'tab-model-lab', 'tab-ecosystem'];
+  const cleanTitle = (raw = '') => String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 34);
+  for (const tabId of targetTabs) {
+    const pane = document.getElementById(tabId);
+    if (!pane || pane.querySelector(':scope > .tl-sec-nav-bar')) continue;
+    const directCards = Array.from(pane.children).filter(
+      (el) => (el.tagName === 'SECTION' || el.tagName === 'DETAILS') && el.classList.contains('card') && !el.classList.contains('tl-sec-nav-bar')
+    );
+    const items = [];
+    directCards.forEach((card, idx) => {
+      const heading = card.querySelector(':scope > .card-head h2, :scope > .card-head h3, :scope > h2, :scope > h3, :scope > summary strong');
+      const title = cleanTitle(heading?.textContent || '');
+      if (!title) return;
+      const secId = card.id || `${tabId}-sec-${idx}`;
+      card.setAttribute('data-tl-sec-id', secId);
+      items.push({ secId, title, el: card });
+    });
+    if (items.length < 4) continue;
+
+    const bar = document.createElement('nav');
+    bar.className = 'tl-sec-nav-bar';
+    bar.setAttribute('aria-label', `Điều hướng mục trong ${tabId}`);
+    const storageKey = `tunlink_sec_filter_${tabId}`;
+    let activeSec = 'all';
+    try {
+      const saved = sessionStorage.getItem(storageKey) || 'all';
+      if (saved === 'all' || items.some((it) => it.secId === saved)) activeSec = saved;
+    } catch {}
+
+    const applyFilter = (nextId, { scroll = false } = {}) => {
+      activeSec = nextId === 'all' || items.some((it) => it.secId === nextId) ? nextId : 'all';
+      try { sessionStorage.setItem(storageKey, activeSec); } catch {}
+      for (const it of items) {
+        it.el.classList.toggle('tl-sec-hidden', activeSec !== 'all' && it.secId !== activeSec);
+      }
+      bar.querySelectorAll('.tl-sec-pill').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.secTarget === activeSec);
+      });
+      try { window.dispatchEvent(new Event('resize')); } catch {}
+      if (scroll) {
+        try { pane.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch {}
+      }
+    };
+
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'tl-sec-pill';
+    allBtn.dataset.secTarget = 'all';
+    allBtn.textContent = `📋 Tất cả (${items.length})`;
+    allBtn.addEventListener('click', () => applyFilter('all', { scroll: true }));
+    bar.appendChild(allBtn);
+
+    for (const it of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tl-sec-pill';
+      btn.dataset.secTarget = it.secId;
+      btn.textContent = it.title;
+      btn.title = it.title;
+      btn.addEventListener('click', () => applyFilter(it.secId, { scroll: true }));
+      bar.appendChild(btn);
+    }
+
+    pane.insertBefore(bar, pane.firstChild);
+    applyFilter(activeSec, { scroll: false });
+  }
+}
+window.initCompactTabSectionPills = initCompactTabSectionPills;
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => initCompactTabSectionPills(), { once: true });
+} else {
+  initCompactTabSectionPills();
+}

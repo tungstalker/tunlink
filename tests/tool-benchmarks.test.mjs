@@ -20,6 +20,9 @@ test('catalog includes sculta, typst, d2, marp-cli, resvg, yt-dlp, sox, and cli-
   for (const required of ['sculta', 'typst', 'd2', 'marp-cli', 'resvg', 'yt-dlp', 'ffmpeg', 'edge-tts', 'sox', 'cli-anything']) {
     assert.ok(ids.has(required), `Missing lightweight alternative: ${required}`);
   }
+  const resvgSpec = LIGHTWEIGHT_ALTERNATIVE_CATALOG.find((t) => t.id === 'resvg');
+  assert.equal(resvgSpec.installKind, 'manifest');
+  assert.equal(resvgSpec.realSmoke, 'resvg');
   assert.ok(TOOL_CATEGORIES.length >= 6);
 });
 

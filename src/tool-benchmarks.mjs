@@ -134,8 +134,11 @@ export const LIGHTWEIGHT_ALTERNATIVE_CATALOG = Object.freeze([
     mcpNative: false,
     cliFriendly: true,
     products: ['video', 'game'],
-    installKind: 'external',
-    description: 'Trình render SVG sang PNG cực nhẹ bằng Rust (~6 MB), tốc độ nhanh gấp nhiều lần Inkscape.'
+    installKind: 'manifest',
+    manifestId: 'resvg',
+    description: 'Trình render SVG sang PNG cực nhẹ bằng Rust (~6 MB), tốc độ nhanh gấp nhiều lần Inkscape.',
+    smokeCmd: 'resvg --version',
+    realSmoke: 'resvg'
   },
   {
     id: 'imagemagick',
@@ -407,6 +410,12 @@ function getSmokeCommandForTool(spec) {
     const inFile = path.join(tmpDir, 'tunlink-bench.d2').replace(/\\/g, '/');
     const outFile = path.join(tmpDir, 'tunlink-bench.svg').replace(/\\/g, '/');
     return `printf 'a -> b: OK\\n' > "${inFile}" && d2 "${inFile}" "${outFile}" && ls -s "${outFile}" && rm -f "${inFile}" "${outFile}"`;
+  }
+  if (spec.realSmoke === 'resvg') {
+    const tmpDir = os.tmpdir();
+    const inFile = path.join(tmpDir, 'tunlink-bench.svg').replace(/\\/g, '/');
+    const outFile = path.join(tmpDir, 'tunlink-bench-resvg.png').replace(/\\/g, '/');
+    return `printf '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="14" fill="#3b82f6"/></svg>' > "${inFile}" && resvg "${inFile}" "${outFile}" && ls -s "${outFile}" && rm -f "${inFile}" "${outFile}"`;
   }
   if (spec.smokeCmd) return spec.smokeCmd;
   return `${spec.id} --version`;

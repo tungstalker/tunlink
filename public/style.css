@@ -3216,6 +3216,49 @@ html[data-theme="light"] .matrix-ready-label {
   border: 1px solid var(--border);
   background: rgba(15, 23, 42, 0.45);
 }
+.tl-sec-nav-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  white-space: nowrap;
+  padding: 6px 8px;
+  margin-bottom: 10px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.85);
+  backdrop-filter: blur(8px);
+  position: sticky;
+  top: 4px;
+  z-index: 12;
+  scrollbar-width: thin;
+}
+.tl-sec-pill {
+  flex: 0 0 auto;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(30, 41, 59, 0.65);
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+.tl-sec-pill:hover {
+  color: #f8fafc;
+  border-color: rgba(96, 165, 250, 0.5);
+}
+.tl-sec-pill.is-active {
+  background: rgba(37, 99, 235, 0.25);
+  border-color: rgba(96, 165, 250, 0.65);
+  color: #bfdbfe;
+}
+.tl-sec-hidden {
+  display: none !important;
+}
 .ai-station-head {
   display: flex;
   flex-wrap: wrap;

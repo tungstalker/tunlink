@@ -829,6 +829,24 @@ html[data-theme="light"] .ai-engine-tab-btn {
 html[data-theme="light"] .ai-engine-tab-btn.is-active {
   color: #ffffff;
 }
+html[data-theme="light"] .tl-sec-nav-bar {
+  background: rgba(248, 250, 252, 0.94);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+html[data-theme="light"] .tl-sec-pill {
+  background: #ffffff;
+  color: #475569;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+html[data-theme="light"] .tl-sec-pill:hover {
+  color: #0f172a;
+  border-color: #3b82f6;
+}
+html[data-theme="light"] .tl-sec-pill.is-active {
+  background: #dbeafe;
+  border-color: #2563eb;
+  color: #1d4ed8;
+}
 html[data-theme="light"] ::-webkit-scrollbar-track {
   background: #edf2f7;
 }
