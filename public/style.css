@@ -2124,9 +2124,10 @@ html[data-theme="light"] .matrix-ready-label {
 
 .side-dock-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 10px;
   padding: 10px 14px;
   background: rgba(18, 24, 38, 0.92);
   border: 1px solid rgba(59, 130, 246, 0.28);
@@ -2141,6 +2142,7 @@ html[data-theme="light"] .matrix-ready-label {
 }
 .side-dock-title {
   display: flex;
+  flex: 1 1 160px;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
@@ -2148,6 +2150,18 @@ html[data-theme="light"] .matrix-ready-label {
 .side-dock-title strong {
   font-size: 0.9rem;
   color: #f1f5f9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.side-dock-title .muted.small-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#swarm-lead-select {
+  max-width: 100%;
+  text-overflow: ellipsis;
 }
 
 .side-modules-container {

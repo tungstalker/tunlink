@@ -113,4 +113,7 @@ test('telemetry exposes viaHub metadata and /ai renders high-contrast via Hub ba
   assert.match(appJs, /n\.viaHub[\s\S]{0,160}tl-via-hub-tag/);
   assert.match(styleCss, /#ai-swarm-load-banner\s+\.tl-via-hub-tag\s*\{/);
   assert.match(styleCss, /html\[data-theme="light"\]\s+#ai-swarm-load-banner\s+\.tl-via-hub-tag/);
+  assert.match(styleCss, /\.side-dock-toolbar\s*\{[^}]*flex-wrap:\s*wrap;/);
+  assert.match(styleCss, /\.side-dock-title\s*\{[^}]*flex:\s*1\s+1\s+160px;/);
+  assert.match(styleCss, /#swarm-lead-select\s*\{[^}]*max-width:\s*100%;/);
 });

@@ -959,18 +959,24 @@ export async function callOllamaChat(aiEndpoint, authHeaders, rawModel, messages
     : `Không nhận được dữ liệu trong ${Math.round(idleTimeoutMs / 1000)}s`);
   armIdle();
 
+  const payload = {
+    model,
+    messages,
+    stream: true,
+    options: modelOpts
+  };
+  const rawKeep = String(options.keepAlive ?? '').trim();
+  if (/^(-1|0|\d+[smhd])$/i.test(rawKeep)) {
+    payload.keep_alive = rawKeep === '-1' ? -1 : (rawKeep === '0' ? 0 : rawKeep);
+  }
+
   let res;
   try {
     res = await fetch(aiEndpoint, {
       method: 'POST',
       headers,
       signal: controller.signal,
-      body: JSON.stringify({
-        model,
-        messages,
-        stream: true,
-        options: modelOpts
-      })
+      body: JSON.stringify(payload)
     });
   } catch (err) {
     cleanup();

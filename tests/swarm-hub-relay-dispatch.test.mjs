@@ -326,3 +326,26 @@ test('filterFallbackRoster skips dead Hub and siblings on network errors and pre
   assert.ok(f3.some((n) => n.nodeId === 'hub-a'));
   assert.ok(f3.some((n) => n.nodeId === 'sib-a2'));
 });
+
+test('callOllamaChat forwards normalized keep_alive (default/explicit/numeric)', async () => {
+  const { callOllamaChat } = await import('../src/executor.mjs');
+  const origFetch = globalThis.fetch;
+  const seen = [];
+  try {
+    globalThis.fetch = async (_url, opts) => {
+      seen.push(JSON.parse(String(opts.body || '{}')));
+      const ndjson = JSON.stringify({ message: { content: 'ok' }, done: true }) + '\n';
+      return new Response(ndjson, { status: 200, headers: { 'Content-Type': 'application/x-ndjson' } });
+    };
+    await callOllamaChat('http://127.0.0.1:11434/api/chat', null, 'qwen2.5:3b', [{ role: 'user', content: 'hi' }], { keepAlive: '15m' });
+    await callOllamaChat('http://127.0.0.1:11434/api/chat', null, 'qwen2.5:3b', [{ role: 'user', content: 'hi' }], { keepAlive: '0' });
+    await callOllamaChat('http://127.0.0.1:11434/api/chat', null, 'qwen2.5:3b', [{ role: 'user', content: 'hi' }], { keepAlive: '-1' });
+    await callOllamaChat('http://127.0.0.1:11434/api/chat', null, 'qwen2.5:3b', [{ role: 'user', content: 'hi' }], {});
+    assert.equal(seen[0].keep_alive, '15m');
+    assert.equal(seen[1].keep_alive, 0);
+    assert.equal(seen[2].keep_alive, -1);
+    assert.equal('keep_alive' in seen[3], false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

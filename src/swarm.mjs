@@ -4466,18 +4466,19 @@ export class SwarmOrchestrator {
         }
       };
       try {
+        const effectiveKeepAlive = String(cfg.localAiConfig?.ollama?.keepAlive || '15m').trim();
         if (resolved.isSelf) {
           let activeMod = useModel;
           let reply;
           try {
-            reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx, signal, onDelta });
+            reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive });
           } catch (err) {
             if (err?.code === 'JOB_CANCELLED' || signal?.aborted) throw err;
             if (/404|not found/i.test(String(err?.message || ''))) {
               const fb = await resolveLiveOllamaFallback(`${cfg.ollamaUrl}/api/tags`, null, activeMod);
               if (!fb) throw err;
               activeMod = fb;
-              reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, fb, chatMessages, { numCtx, signal, onDelta });
+              reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, fb, chatMessages, { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive });
             } else {
               throw err;
             }
@@ -4495,7 +4496,7 @@ export class SwarmOrchestrator {
           const pRes = await this.peerFetch(resolved, '/api/ai/api/chat', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-tunlink-engine': 'ollama' },
-            body: JSON.stringify({ model: modelToRun, messages: chatMessages, stream: false, ...(numCtx >= 1024 ? { options: { num_ctx: numCtx } } : {}) }),
+            body: JSON.stringify({ model: modelToRun, messages: chatMessages, stream: false, keep_alive: effectiveKeepAlive, ...(numCtx >= 1024 ? { options: { num_ctx: numCtx } } : {}) }),
             timeoutMs: 320000
           });
           const pRaw = await pRes.text();
@@ -4511,7 +4512,7 @@ export class SwarmOrchestrator {
               this.peerAuthHeaders(resolved.peer),
               remoteMod,
               chatMessages,
-              { numCtx, signal, onDelta }
+              { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive }
             );
           } else {
             reply = await callPeerOllamaViaTunnel(remoteMod);
@@ -4534,7 +4535,7 @@ export class SwarmOrchestrator {
                   this.peerAuthHeaders(resolved.peer),
                   fb,
                   chatMessages,
-                  { numCtx, signal, onDelta }
+                  { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive }
                 )
               : await callPeerOllamaViaTunnel(fb);
           } else if (this.peerFetch && resolved.baseUrl) {
