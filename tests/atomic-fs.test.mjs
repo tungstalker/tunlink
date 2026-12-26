@@ -62,3 +62,27 @@ test('escapeWinCmdQuoted neutralizes newlines, NULs, trailing backslashes, quote
   assert.equal(escapeWinCmdQuoted('echo %SECRET%'), 'echo %%SECRET%%');
   assert.equal(escapeWinCmdQuoted('\\"quoted'), '\\\\\\"quoted');
 });
+
+test('SwarmCrdtLedger blocks prototype keys and clamps non-finite/negative vectorClock values on load', async () => {
+  const { SwarmCrdtLedger } = await import('../src/ledger.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-ledger-vc-'));
+  try {
+    const filePath = path.join(tmpDir, 'ledger.json');
+    fs.writeFileSync(
+      filePath,
+      '{"version":1,"nodeId":"n1","vectorClock":{"ok":3.9,"neg":-5,"bad":"abc","__proto__":99,"constructor":77,"toString":55},"entries":[]}',
+      'utf8'
+    );
+    const ledger = new SwarmCrdtLedger({ dataDir: tmpDir, filename: 'ledger.json', nodeId: 'n1' });
+    assert.equal(ledger.vectorClock.ok, 3);
+    assert.equal(ledger.vectorClock.neg, 0);
+    assert.equal(ledger.vectorClock.bad, 0);
+    assert.equal(Object.prototype.hasOwnProperty.call(ledger.vectorClock, 'constructor'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(ledger.vectorClock, 'toString'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(ledger.vectorClock, '__proto__'), false);
+    ledger._save();
+    assert.deepEqual(fs.readdirSync(tmpDir), ['ledger.json']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

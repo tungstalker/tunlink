@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import {
   generateWallet,
   canonicalJson,
@@ -233,11 +234,15 @@ export class SwarmCrdtLedger {
   _load() {
     if (!this.filePath) return;
     try {
-      if (!fs.existsSync(this.filePath)) return;
       const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
-      if (parsed?.vectorClock && typeof parsed.vectorClock === 'object') {
+      if (parsed?.vectorClock && typeof parsed.vectorClock === 'object' && !Array.isArray(parsed.vectorClock)) {
+        const forbidden = new Set([...Object.getOwnPropertyNames(Object.prototype), '__proto__', 'constructor', 'prototype']);
         for (const [nid, cnt] of Object.entries(parsed.vectorClock)) {
-          this.vectorClock[nid] = Math.max(this.vectorClock[nid] || 0, Number(cnt) || 0);
+          if (!nid || forbidden.has(nid)) continue;
+          const n = Number(cnt);
+          const safe = Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+          const prev = Object.prototype.hasOwnProperty.call(this.vectorClock, nid) ? (this.vectorClock[nid] || 0) : 0;
+          this.vectorClock[nid] = Math.max(prev, safe);
         }
       }
       for (const entry of Array.isArray(parsed?.entries) ? parsed.entries : []) {
@@ -252,8 +257,6 @@ export class SwarmCrdtLedger {
   _save() {
     if (!this.filePath) return;
     try {
-      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      const tmp = `${this.filePath}.tmp-${process.pid}-${Date.now()}`;
       const snapshot = {
         version: 1,
         nodeId: this.nodeId,
@@ -261,8 +264,7 @@ export class SwarmCrdtLedger {
         entries: [...this.entries.values()],
         stateHash: this.state.stateHash
       };
-      fs.writeFileSync(tmp, JSON.stringify(snapshot, null, 2), 'utf8');
-      fs.renameSync(tmp, this.filePath);
+      atomicWriteFileSync(this.filePath, JSON.stringify(snapshot, null, 2), 'utf8');
     } catch {}
   }
 
