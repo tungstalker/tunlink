@@ -108,7 +108,12 @@
   - `/products/video`: **FIXED** — `<select id="video-node-select">` confirmed dark navy background with crisp light text (no white-on-white!).
   - `/ai`: Caught & **FIXED** real duplicate `⭐ Máy này` bug (remote Hub roster relayed its own `isSelf: true`, causing `tungstalker-ubuntu24` to be auto-selected instead of `tun-ubun-3080`!). Fixed via `localSelfNodeId` / `isTrulySelf()` in `public/app.js`, wrapped `.ai-node-pill-top` so names don't clip sharply, and wrapped `#ai-cluster-routing-card .form-row`.
 
-## Overnight Backlog (Wave 4+)
+## Wave 4 Overnight Update (`v5.25.79`)
+- **Cron schedule cancelled** (`task-496` killed) per user directive: replaced timer polling with **true event-driven Swarm → Antigravity callback loop**!
+- **Fixed `language_server` vs `agentapi` subcommand bug** (`src/antigravity-bridge.mjs`): added `buildAgentApiArgs()`, prioritized `~/.gemini/antigravity/bin/agentapi`, and formatted multi-node `results[]` fan-out summaries.
+- **Wired event-driven callbacks** (`src/swarm.mjs`, `src/server.mjs`): `submitChatRequest` accepts `callback`, `onJobFinished` immediately calls `antigravityBridge.notifyAntigravity()`, `POST /api/ai-bus/swarm` supports `async: true` + callback, and added dedicated `POST /api/antigravity/dispatch-swarm`.
+
+## Overnight Backlog (Wave 5+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):
    - `tungstalker-ubuntu24` (4GB GTX 1050): pull `qwen2.5-coder:3b` or `gemma3:4b` (vision!) via `POST /api/ai-control/pull-model`.

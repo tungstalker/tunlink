@@ -378,7 +378,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.78';
+let APP_VERSION = '5.25.79';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2486,6 +2486,22 @@ const swarm = new SwarmOrchestrator({
       reply: job?.finalSummary || ''
     });
     try { updater?.onTaskFinished?.(); } catch {}
+    if (job?.callback?.notifyAntigravity || job?.callback?.conversationId) {
+      const subLines = Array.isArray(job?.subtasks)
+        ? job.subtasks.slice(0, 6).map((s) => `- [${s.status}] ${s.title || s.id} (${s.nodeName || s.targetNodeName || s.nodeId || ''})`).join('\n')
+        : '';
+      antigravityBridge.notifyAntigravity({
+        title: String(job.callback.taskTitle || `${job.status === 'done' ? '✅' : '⚠️'} Swarm job ${job.id} (${job.status})`),
+        message: [
+          `Swarm job **${job.id}** (${job.status}) đã hoàn tất.`,
+          subLines ? `Subtasks:\n${subLines}` : '',
+          `Tóm tắt:\n${String(job.finalSummary || job.error || '').slice(0, 2200)}`,
+          job.callback.nextActionHint ? `Bước tiếp theo đề xuất cho Antigravity: ${job.callback.nextActionHint}` : ''
+        ].filter(Boolean).join('\n\n'),
+        conversationId: String(job.callback.conversationId || ''),
+        metadata: { jobId: job.id, status: job.status }
+      }).catch(() => {});
+    }
   },
   callMeshExternalApi,
   callMeshGenerateImage,
@@ -9956,6 +9972,7 @@ async function handleRequestInner(req, res) {
       '/api/antigravity/register',
       '/api/antigravity/notify',
       '/api/antigravity/dispatch',
+      '/api/antigravity/dispatch-swarm',
       '/api/antigravity/tasks',
       '/api/swarm/escalate/status',
       '/api/swarm/escalate/history',
@@ -19317,7 +19334,26 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/ai-bus/swarm') {
         const body = await readJsonBody(req);
+        const wantsCallback = Boolean(body.notifyAntigravity || body.callbackConversationId);
         if (body.fanOut === true || Array.isArray(body.subtasks)) {
+          if (body.async === true) {
+            const dispatched = antigravityBridge.dispatchAsyncTask({
+              taskTitle: body.taskTitle || 'TunLink Swarm Fan-Out',
+              prompt: body.instruction || body.text || body.prompt || `${(body.subtasks || []).length} subtasks`,
+              targetNodeId: 'swarm',
+              model: 'multi-node',
+              conversationId: String(body.callbackConversationId || body.conversationId || ''),
+              nextActionHint: String(body.nextActionHint || ''),
+              runTaskFn: () => swarm.runParallelFanOut({
+                rootTaskId: body.rootTaskId || '',
+                instruction: body.instruction || body.text || body.prompt || '',
+                subtasks: Array.isArray(body.subtasks) ? body.subtasks : null,
+                from: body.from || 'AI Agent',
+                swarmId: body.swarmId || ''
+              })
+            });
+            return sendJson(res, 202, { ...dispatched, async: true });
+          }
           const fanRes = await swarm.runParallelFanOut({
             rootTaskId: body.rootTaskId || '',
             instruction: body.instruction || body.text || body.prompt || '',
@@ -19325,6 +19361,15 @@ async function handleRequestInner(req, res) {
             from: body.from || 'AI Agent',
             swarmId: body.swarmId || ''
           });
+          if (wantsCallback) {
+            const summary = (fanRes.results || []).map((r) => `- [${r.ok !== false ? 'OK' : 'ERR'}] ${r.title || r.subtask_id} (${r.node_name || ''}): ${String(r.reply || r.error || '').slice(0, 400)}`).join('\n');
+            antigravityBridge.notifyAntigravity({
+              title: String(body.taskTitle || `Swarm fan-out done (${fanRes.succeededCount}/${fanRes.subtaskCount})`),
+              message: `Kết quả Swarm fan-out:\n${summary}${body.nextActionHint ? `\n\nBước tiếp theo: ${body.nextActionHint}` : ''}`,
+              conversationId: String(body.callbackConversationId || body.conversationId || ''),
+              metadata: { rootTaskId: fanRes.root_task_id, succeededCount: fanRes.succeededCount, subtaskCount: fanRes.subtaskCount }
+            }).catch(() => {});
+          }
           return sendJson(res, 200, fanRes);
         }
         const result = await swarm.submitChatRequest({
@@ -19334,7 +19379,13 @@ async function handleRequestInner(req, res) {
           hostNodeId: body.hostNodeId || '',
           projectId: body.projectId || '',
           swarmId: body.swarmId || '',
-          sender: body.from || 'AI Agent'
+          sender: body.from || 'AI Agent',
+          callback: wantsCallback ? {
+            notifyAntigravity: true,
+            conversationId: String(body.callbackConversationId || body.conversationId || ''),
+            taskTitle: String(body.taskTitle || ''),
+            nextActionHint: String(body.nextActionHint || '')
+          } : null
         });
         return sendJson(res, 200, result);
       }
@@ -19521,6 +19572,30 @@ async function handleRequestInner(req, res) {
           })
         });
         return sendJson(res, 202, dispatched);
+      }
+      if (req.method === 'POST' && pathname === '/api/antigravity/dispatch-swarm') {
+        const body = await readJsonBody(req);
+        const subtasks = Array.isArray(body?.subtasks) ? body.subtasks : null;
+        const instruction = String(body?.instruction || body?.prompt || '').trim();
+        if (!instruction && (!subtasks || subtasks.length === 0)) {
+          return sendJson(res, 400, { ok: false, error: 'Thiếu instruction hoặc subtasks để giao cho Swarm.' });
+        }
+        const dispatched = antigravityBridge.dispatchAsyncTask({
+          taskTitle: body?.taskTitle || 'TunLink Swarm Fan-Out',
+          prompt: instruction || `${subtasks.length} subtasks`,
+          targetNodeId: 'swarm',
+          model: 'multi-node',
+          conversationId: String(body?.callbackConversationId || body?.conversationId || ''),
+          nextActionHint: String(body?.nextActionHint || ''),
+          runTaskFn: () => swarm.runParallelFanOut({
+            rootTaskId: body?.rootTaskId || '',
+            instruction,
+            subtasks,
+            from: body?.from || 'Antigravity',
+            swarmId: body?.swarmId || ''
+          })
+        });
+        return sendJson(res, 202, { ...dispatched, async: true });
       }
 
       // 3-Tier Local-First Swarm Escalation & Distillation (/api/swarm/escalate/*)

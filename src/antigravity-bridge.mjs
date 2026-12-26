@@ -11,8 +11,8 @@ const execFileAsync = promisify(execFile);
 export function detectAgentApiExecutable(customPath = '') {
   const candidates = [
     String(customPath || '').trim(),
-    String(process.env.ANTIGRAVITY_AGENTAPI_EXE || '').trim(),
-    path.join(os.homedir(), '.gemini', 'antigravity', 'bin', process.platform === 'win32' ? 'agentapi.exe' : 'agentapi')
+    path.join(os.homedir(), '.gemini', 'antigravity', 'bin', process.platform === 'win32' ? 'agentapi.exe' : 'agentapi'),
+    String(process.env.ANTIGRAVITY_AGENTAPI_EXE || '').trim()
   ].filter(Boolean);
 
   for (const cand of candidates) {
@@ -21,6 +21,15 @@ export function detectAgentApiExecutable(customPath = '') {
     } catch {}
   }
   return '';
+}
+
+export function buildAgentApiArgs(exePath = '', subArgs = []) {
+  const base = path.basename(String(exePath || '')).toLowerCase();
+  const list = Array.isArray(subArgs) ? subArgs : [];
+  if (base.startsWith('language_server') && list[0] !== 'agentapi') {
+    return ['agentapi', ...list];
+  }
+  return [...list];
 }
 
 export class AntigravityBridgeManager {
@@ -194,7 +203,7 @@ export class AntigravityBridgeManager {
       try {
         const { stdout, stderr } = await this._execFileFn(
           eff.agentapiExe,
-          ['send-message', `--title=${cleanTitle}`, targetConvId, formattedBody],
+          buildAgentApiArgs(eff.agentapiExe, ['send-message', `--title=${cleanTitle}`, targetConvId, formattedBody]),
           { timeout: 15000, env }
         );
         const rec = this._recordCallback({
@@ -280,7 +289,7 @@ export class AntigravityBridgeManager {
       try {
         const { stdout, stderr } = await this._execFileFn(
           eff.agentapiExe,
-          ['new-conversation', `--model=${targetModel}`, `--title=${cleanTitle}`, formattedBody],
+          buildAgentApiArgs(eff.agentapiExe, ['new-conversation', `--model=${targetModel}`, `--title=${cleanTitle}`, formattedBody]),
           { timeout: 15000, env }
         );
         const rec = this._recordCallback({
@@ -357,16 +366,31 @@ export class AntigravityBridgeManager {
       .then(() => runTaskFn())
       .then(async (res) => {
         const ok = res?.ok !== false;
-        const replyText = String(res?.reply || res?.summary || res?.error || JSON.stringify(res || {})).trim();
+        let replyText = '';
+        if (Array.isArray(res?.results)) {
+          const lines = res.results.map((r, i) => {
+            const name = r?.node_name || r?.nodeName || r?.node_id || `worker-${i + 1}`;
+            const mod = r?.model || '';
+            const st = r?.ok !== false ? 'OK' : 'ERR';
+            const ms = r?.duration_ms ? `${r.duration_ms}ms` : '';
+            const body = String(r?.reply || r?.error || '').trim().slice(0, 700);
+            return `### [${st}] ${r?.title || r?.subtask_id || `part-${i + 1}`} — ${name} (${mod} ${ms})\n${body}`;
+          });
+          replyText = `Swarm fan-out: ${res.succeededCount ?? res.results.filter((x) => x?.ok !== false).length}/${res.subtaskCount ?? res.results.length} OK (${res.total_duration_ms || 0}ms, ${res.total_tokens || 0} local tokens)\n\n${lines.join('\n\n')}`;
+        } else {
+          replyText = String(res?.reply || res?.summary || res?.error || JSON.stringify(res || {})).trim();
+        }
         task.status = ok ? 'done' : 'error';
-        task.replyPreview = replyText.slice(0, 800);
+        task.replyPreview = replyText.slice(0, 1200);
         task.error = ok ? '' : String(res?.error || 'Local AI task failed');
         task.finishedAt = new Date().toISOString();
 
         const msgParts = [
           `Task **${task.title}** (${task.id}) đã ${ok ? 'HOÀN TẤT' : 'GẶP LỖI'}.`,
-          `Node: ${res?.nodeName || task.targetNodeId || 'auto'} | Model: ${res?.model || task.model || 'auto'}`,
-          `Kết quả:\n${replyText.slice(0, 1800)}`
+          Array.isArray(res?.results)
+            ? `Mode: Swarm Fan-Out (${res.results.length} subtasks)`
+            : `Node: ${res?.nodeName || task.targetNodeId || 'auto'} | Model: ${res?.model || task.model || 'auto'}`,
+          `Kết quả:\n${replyText.slice(0, 2600)}`
         ];
         if (task.nextActionHint) {
           msgParts.push(`Bước tiếp theo đề xuất cho Antigravity: ${task.nextActionHint}`);

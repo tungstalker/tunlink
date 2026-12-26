@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AntigravityBridgeManager } from '../src/antigravity-bridge.mjs';
+import { AntigravityBridgeManager, buildAgentApiArgs } from '../src/antigravity-bridge.mjs';
 import { handleTunLinkMcpRpc } from '../src/studio-products.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -120,5 +120,52 @@ test('MCP tool tunlink_notify_antigravity and server routes are wired', async ()
   assert.match(serverJs, /\/api\/antigravity\/register/);
   assert.match(serverJs, /\/api\/antigravity\/notify/);
   assert.match(serverJs, /\/api\/antigravity\/dispatch/);
+  assert.match(serverJs, /\/api\/antigravity\/dispatch-swarm/);
   assert.match(serverJs, /\/api\/antigravity\/tasks/);
+  assert.match(serverJs, /job\?\.callback\?\.notifyAntigravity/);
+});
+
+test('buildAgentApiArgs prepends agentapi subcommand for language_server binary only and formats fan-out results', async () => {
+  assert.deepEqual(
+    buildAgentApiArgs('/snap/antigravity/102/opt/antigravity/resources/bin/language_server', ['send-message', 'c1', 'hi']),
+    ['agentapi', 'send-message', 'c1', 'hi']
+  );
+  assert.deepEqual(
+    buildAgentApiArgs('/home/tun/.gemini/antigravity/bin/agentapi', ['send-message', 'c1', 'hi']),
+    ['send-message', 'c1', 'hi']
+  );
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-agy-fanout-'));
+  try {
+    const sent = [];
+    const fakeExe = path.join(tmpDir, 'language_server');
+    fs.writeFileSync(fakeExe, '#!/bin/sh\n', { mode: 0o755 });
+    const mgr = new AntigravityBridgeManager({
+      dataDir: tmpDir,
+      execFileFn: async (_exe, args) => { sent.push(args); return { stdout: 'ok', stderr: '' }; }
+    });
+    mgr.registerSession({ conversationId: 'conv-fanout', agentapiExe: fakeExe });
+    mgr.dispatchAsyncTask({
+      taskTitle: 'Swarm Audit',
+      nextActionHint: 'Implement Wave 5',
+      runTaskFn: async () => ({
+        ok: true,
+        subtaskCount: 2,
+        succeededCount: 2,
+        total_duration_ms: 4200,
+        total_tokens: 300,
+        results: [
+          { subtask_id: 's1', title: 'Chat audit', node_name: 'ubu24', model: 'qwen2.5-coder:3b', ok: true, duration_ms: 1900, reply: 'No blockers' },
+          { subtask_id: 's2', title: 'Updater audit', node_name: 'pc3080', model: 'qwen2.5-coder:7b', ok: true, duration_ms: 4200, reply: 'Add retry' }
+        ]
+      })
+    });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0][0], 'agentapi');
+    assert.match(sent[0][4], /Chat audit/);
+    assert.match(sent[0][4], /Add retry/);
+    assert.match(sent[0][4], /Implement Wave 5/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

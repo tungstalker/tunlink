@@ -5687,7 +5687,7 @@ export class SwarmOrchestrator {
   }
 
   // Main Entry: Start a Chat / Auto-Swarm Job (returns immediately with jobId, runs async with live updates!)
-  async submitChatRequest({ text, attachments = [], mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', nasFolder = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', workflowOverride = null }) {
+  async submitChatRequest({ text, attachments = [], mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', nasFolder = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', workflowOverride = null, callback = null }) {
     const cleanAttachments = (Array.isArray(attachments) ? attachments : [])
       .filter((a) => a && typeof a === 'object' && a.id)
       .slice(0, 8)
@@ -6028,6 +6028,7 @@ export class SwarmOrchestrator {
         groupId: String(allianceGroupId || '')
       },
       allianceReport: null,
+      callback: callback && typeof callback === 'object' ? { ...callback } : null,
       reviewSummary: '',
       status: mode === 'direct' ? 'running' : 'planning',
       planSummary: '',
