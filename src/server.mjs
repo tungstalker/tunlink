@@ -378,7 +378,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.79';
+let APP_VERSION = '5.25.80';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -10621,11 +10621,18 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, result);
       }
 
-      // Broadcast update check/apply to online Swarm peers (Host + workers)
+      // Broadcast update check/apply to online Swarm peers (Host + workers) with staggered rolling updates
       if (req.method === 'POST' && pathname === '/api/update/broadcast') {
         const body = await readJsonBody(req).catch(() => ({}));
         const apply = body?.apply !== false;
         const includeSelf = Boolean(body?.includeSelf);
+        const rolling = body?.rolling !== false;
+        const maxConcurrent = rolling
+          ? Math.max(1, Math.min(8, Math.round(Number(body?.maxConcurrent) || 1)))
+          : 16;
+        const staggerMs = rolling
+          ? Math.max(0, Math.min(15000, Number.isFinite(Number(body?.staggerMs)) ? Number(body.staggerMs) : 1200))
+          : 0;
         const targetFilter = Array.isArray(body?.targetNodeIds) && body.targetNodeIds.length > 0
           ? new Set(body.targetNodeIds.map((x) => String(x || '').trim()).filter(Boolean))
           : null;
@@ -10636,7 +10643,7 @@ async function handleRequestInner(req, res) {
           return true;
         });
 
-        const tasks = nodes.map(async (n) => {
+        const runOneBroadcastNode = async (n) => {
           const resolved = findLinkedTarget(n.nodeId, null);
           if (!resolved || resolved.isSelf) {
             return { nodeId: n.nodeId, nodeName: n.nodeName || n.nodeId, ok: false, error: 'Không phân giải được peer.' };
@@ -10671,9 +10678,18 @@ async function handleRequestInner(req, res) {
               error: err?.message || 'Lỗi kết nối peer'
             };
           }
-        });
+        };
 
-        const settled = await Promise.all(tasks);
+        const settled = [];
+        for (let i = 0; i < nodes.length; i += maxConcurrent) {
+          const batch = nodes.slice(i, i + maxConcurrent);
+          const batchRes = await Promise.all(batch.map(runOneBroadcastNode));
+          settled.push(...batchRes);
+          const batchRestarting = batchRes.some((x) => x.ok && (x.updated || x.restarting));
+          if (batchRestarting && staggerMs > 0 && i + maxConcurrent < nodes.length) {
+            await new Promise((resolve) => setTimeout(resolve, staggerMs));
+          }
+        }
         if (includeSelf) {
           const selfRes = await updater.checkAndMaybeUpdate({ forceApply: apply, trigger: 'broadcast' }).catch((e) => ({ ok: false, error: e.message }));
           settled.unshift({
@@ -10689,7 +10705,7 @@ async function handleRequestInner(req, res) {
           });
         }
         const triggered = settled.filter((x) => x.ok && (x.updated || x.restarting || x.deferred)).length;
-        return sendJson(res, 200, { ok: true, total: settled.length, triggered, results: settled });
+        return sendJson(res, 200, { ok: true, rolling, maxConcurrent, staggerMs, total: settled.length, triggered, results: settled });
       }
 
       // List GitHub version history for Rollback

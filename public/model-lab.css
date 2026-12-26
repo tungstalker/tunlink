@@ -171,6 +171,8 @@
   gap: 8px;
   flex-wrap: wrap;
   font-size: 0.83rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .mlab-job-meta {
@@ -179,6 +181,7 @@
   flex-wrap: wrap;
   font-size: 0.76rem;
   color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 /* Progress Bars */

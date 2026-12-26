@@ -113,7 +113,12 @@
 - **Fixed `language_server` vs `agentapi` subcommand bug** (`src/antigravity-bridge.mjs`): added `buildAgentApiArgs()`, prioritized `~/.gemini/antigravity/bin/agentapi`, and formatted multi-node `results[]` fan-out summaries.
 - **Wired event-driven callbacks** (`src/swarm.mjs`, `src/server.mjs`): `submitChatRequest` accepts `callback`, `onJobFinished` immediately calls `antigravityBridge.notifyAntigravity()`, `POST /api/ai-bus/swarm` supports `async: true` + callback, and added dedicated `POST /api/antigravity/dispatch-swarm`.
 
-## Overnight Backlog (Wave 5+)
+## Wave 5 Overnight Update (`v5.25.80`) — Event-Driven Callback Verified!
+- **Swarm → Antigravity Callback (`agytask-a8050d07e9`) woke this conversation in `20.9s` (`2/2 OK`, `464` local tokens, ZERO cron/timers!)**.
+- **Implemented Swarm's #1 finding — Staggered Rolling Update Broadcast** (`src/server.mjs`): replaced simultaneous `await Promise.all(tasks)` with rolling batches (`rolling: true`, `maxConcurrent: 1`, `staggerMs: 1200`) to prevent full-cluster downtime.
+- **Model Lab Overflow Guard** (`public/model-lab.css`): added `min-width: 0` + `overflow-wrap: anywhere` on `.mlab-job-top` & `.mlab-job-meta` to prevent long model/node text overflow.
+
+## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):
    - `tungstalker-ubuntu24` (4GB GTX 1050): pull `qwen2.5-coder:3b` or `gemma3:4b` (vision!) via `POST /api/ai-control/pull-model`.
