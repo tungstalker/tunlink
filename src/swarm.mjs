@@ -356,6 +356,24 @@ function saveJsonArray(filePath, arr, max = 120) {
   }
 }
 
+export function filterFallbackRoster(roster, failedNode, errorMessage = '') {
+  const base = (roster || []).filter((n) => n && n.online !== false && n.nodeId !== failedNode?.nodeId);
+  const isHubNetErr = /hub-relay|hub|relay|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|socket hang up|timeout|50[234]/i.test(String(errorMessage || ''));
+  if (!isHubNetErr) return base;
+
+  let filtered = base;
+  if (failedNode?.viaHub && failedNode?.hubNodeId) {
+    const deadHubId = failedNode.hubNodeId;
+    filtered = base.filter((n) => n.nodeId !== deadHubId && !(n.viaHub && n.hubNodeId === deadHubId));
+  } else if (!failedNode?.viaHub && failedNode?.nodeId) {
+    const deadHubId = failedNode.nodeId;
+    filtered = base.filter((n) => !(n.viaHub && n.hubNodeId === deadHubId));
+  }
+
+  const directFirst = filtered.filter((n) => !n.viaHub);
+  return directFirst.length > 0 ? directFirst : filtered;
+}
+
 export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode = null } = {}) {
   return (nodes || [])
     .filter((n) => n && (includeOffline || n.online))
@@ -3466,7 +3484,7 @@ export class SwarmOrchestrator {
             error: firstErr
           });
 
-          const fallbackRoster = roster.filter((n) => n && n.online !== false && n.nodeId !== pick.node.nodeId);
+          const fallbackRoster = filterFallbackRoster(roster, pick.node, firstErr);
           if (fallbackRoster.length > 0) {
             const fbPick = pickBalancedNodeForTask(
               fallbackRoster,

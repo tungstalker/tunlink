@@ -63,6 +63,7 @@
               <span id="vms-sum-hosts" class="pill pill-blue">0 máy sẵn sàng VM</span>
               <span id="vms-sum-running" class="pill pill-ok">0 đang chạy</span>
               <span id="vms-sum-ai" class="pill pill-idle">0 AI được dùng</span>
+              <button type="button" id="btn-vms-cleanup-tests" class="btn btn-ghost btn-xs hidden" title="Quét &amp; dọn container *-tunlink-test (mặc định dry-run an toàn)">🧹 Dọn test</button>
               <button type="button" id="btn-vms-refresh" class="btn btn-secondary btn-xs">🔄 Làm mới</button>
             </div>
           </div>
@@ -198,6 +199,55 @@
       refresh(true);
       notify('🔄 Đã làm mới danh sách máy ảo!');
     });
+
+    const cleanupBtn = document.getElementById('btn-vms-cleanup-tests');
+    if (cleanupBtn) {
+      cleanupBtn.addEventListener('click', async () => {
+        if (cleanupBtn.disabled) return;
+        cleanupBtn.disabled = true;
+        try {
+          const dryRes = await fetch('/api/vms/cleanup-tests', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ dryRun: true, maxAgeHours: 24 })
+          });
+          const dryData = await dryRes.json().catch(() => ({}));
+          if (!dryRes.ok || !dryData?.ok) {
+            notify(`⚠️ Lỗi quét container test: ${dryData?.error || dryRes.status}`);
+            return;
+          }
+          const targets = Array.isArray(dryData.wouldRemove) ? dryData.wouldRemove : [];
+          const skippedCount = Array.isArray(dryData.skipped) ? dryData.skipped.length : 0;
+          if (targets.length === 0) {
+            notify(`ℹ️ Không có container test cũ (>24h) cần dọn (bỏ qua ${skippedCount}).`);
+            return;
+          }
+          const names = targets.map((t) => String(t?.name || t?.id || '')).filter(Boolean).join(', ');
+          if (!window.confirm(`Xác nhận xóa ${targets.length} container test cũ (>24h)?\n${names}`)) {
+            notify('↩️ Đã hủy dọn container test.');
+            return;
+          }
+          const rmRes = await fetch('/api/vms/cleanup-tests', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ dryRun: false, maxAgeHours: 24 })
+          });
+          const rmData = await rmRes.json().catch(() => ({}));
+          if (!rmRes.ok || !rmData?.ok) {
+            notify(`⚠️ Lỗi dọn container test: ${rmData?.error || rmRes.status}`);
+            return;
+          }
+          const removedCount = Array.isArray(rmData.removed) ? rmData.removed.length : 0;
+          notify(`✅ Đã dọn ${removedCount} container test.`);
+          if (typeof refreshLocalVmHealth === 'function') await refreshLocalVmHealth();
+          await refresh(true);
+        } catch (err) {
+          notify(`⚠️ Lỗi kết nối khi dọn container test: ${err?.message || err}`);
+        } finally {
+          cleanupBtn.disabled = false;
+        }
+      });
+    }
 
     document.getElementById('vms-filter-tabs')?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-vm-filter]');
@@ -585,6 +635,8 @@
       if (testCount > 0) parts.push(`🧪 ${testCount} test`);
       el.className = `pill ${upEngines.length > 0 ? 'pill-ok' : 'pill-idle'}`;
       el.textContent = parts.join(' • ');
+      const cleanupBtn = document.getElementById('btn-vms-cleanup-tests');
+      if (cleanupBtn) cleanupBtn.classList.toggle('hidden', testCount <= 0);
     } catch {}
   }
 

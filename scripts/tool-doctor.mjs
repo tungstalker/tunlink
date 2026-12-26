@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import {
   LIGHTWEIGHT_ALTERNATIVE_CATALOG,
@@ -6,6 +7,51 @@ import {
   runToolBenchmark,
   runLightweightPipeline
 } from '../src/tool-benchmarks.mjs';
+
+const OPTIONAL_CLI_CHECKS = [
+  {
+    id: 'jq',
+    cmd: 'jq',
+    args: ['-r', '.ok'],
+    input: '{"ok":true}',
+    expectStdout: 'true',
+    optional: true
+  },
+  {
+    id: 'dot',
+    cmd: 'dot',
+    args: ['-V'],
+    input: '',
+    expectStdout: '',
+    optional: true
+  }
+];
+
+function runOptionalCliChecks() {
+  return OPTIONAL_CLI_CHECKS.map((chk) => {
+    const t0 = Date.now();
+    const res = spawnSync(chk.cmd, chk.args, {
+      input: chk.input || undefined,
+      encoding: 'utf8',
+      timeout: 5000
+    });
+    const latencyMs = Date.now() - t0;
+    if (res.error && res.error.code === 'ENOENT') {
+      return { id: chk.id, ok: true, skipped: true, optional: chk.optional, latencyMs, note: 'not installed' };
+    }
+    const out = String(res.stdout || '').trim();
+    const err = String(res.stderr || '').trim();
+    const ok = res.status === 0 && (!chk.expectStdout || out === chk.expectStdout);
+    return {
+      id: chk.id,
+      ok,
+      skipped: false,
+      optional: chk.optional,
+      latencyMs,
+      ...(ok ? {} : { error: err || out || `exit ${res.status}` })
+    };
+  });
+}
 
 const PIPELINE_SAMPLE_INPUTS = {
   sculta_render: 'box(2, 1.5, 1)',
@@ -75,9 +121,11 @@ export async function runToolDoctor({ skipPipelines = false, dataDir = undefined
     }
   }
 
+  const optionalCli = runOptionalCliChecks();
+  const optionalPassed = optionalCli.every((c) => c.ok || c.optional);
   const toolsPassed = toolResults.filter((t) => t.ok).length;
   const pipesPassed = pipelineResults.filter((p) => p.ok).length;
-  const ok = toolsPassed === toolResults.length && (skipPipelines || pipesPassed === pipelineResults.length);
+  const ok = toolsPassed === toolResults.length && (skipPipelines || pipesPassed === pipelineResults.length) && optionalPassed;
 
   return {
     ok,
@@ -87,7 +135,8 @@ export async function runToolDoctor({ skipPipelines = false, dataDir = undefined
     pipelinesTotal: pipelineResults.length,
     pipelinesPassed: pipesPassed,
     tools: toolResults,
-    pipelines: pipelineResults
+    pipelines: pipelineResults,
+    optionalCli
   };
 }
 
@@ -107,6 +156,11 @@ async function main() {
     for (const p of report.pipelines) {
       const save = p.savedPct !== null ? ` (-${p.savedPct}%)` : '';
       console.log(`  [${p.ok ? 'OK' : 'FAIL'}] pipe:${p.pipeline.padEnd(17)} ${p.bytes}B${save} (${p.latencyMs}ms)${p.error ? ` — ${p.error}` : ''}`);
+    }
+    for (const c of report.optionalCli || []) {
+      const tag = c.skipped ? 'SKIP' : (c.ok ? 'OK' : 'FAIL');
+      const note = c.skipped ? ` (optional, ${c.note})` : (c.error ? ` — ${c.error}` : '');
+      console.log(`  [${tag}] cli:${c.id.padEnd(11)} (${c.latencyMs}ms)${note}`);
     }
   }
   process.exitCode = report.ok ? 0 : 1;

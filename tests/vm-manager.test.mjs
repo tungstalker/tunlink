@@ -215,6 +215,11 @@ test('cleanupTestContainers enforces dryRun default, -tunlink-test suffix, owner
     const serverMjs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
     assert.match(serverMjs, /pathname === '\/api\/vms\/cleanup-tests'/);
     assert.match(serverMjs, /cleanupTestContainers\(/);
+
+    const vmsJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'vms.js'), 'utf8');
+    assert.match(vmsJs, /id="btn-vms-cleanup-tests"/);
+    assert.match(vmsJs, /\/api\/vms\/cleanup-tests[\s\S]{0,180}dryRun:\s*true/);
+    assert.match(vmsJs, /window\.confirm\(/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

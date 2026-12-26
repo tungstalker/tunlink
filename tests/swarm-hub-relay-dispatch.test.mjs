@@ -303,3 +303,26 @@ test('server.mjs wires getKnownPeer, includeHubSiblings, and local-AI-only swarm
   assert.match(srv, /authMethod:\s*'swarm-peer-relay'/);
   assert.match(srv, /Hub-relay chỉ cho phép Local AI engine/);
 });
+
+test('filterFallbackRoster skips dead Hub and siblings on network errors and prefers direct nodes', async () => {
+  const { filterFallbackRoster } = await import('../src/swarm.mjs');
+  const hubA = { nodeId: 'hub-a', nodeName: 'HubA', online: true, viaHub: false, hubNodeId: '' };
+  const sibA1 = { nodeId: 'sib-a1', nodeName: 'WinA1', online: true, viaHub: true, hubNodeId: 'hub-a' };
+  const sibA2 = { nodeId: 'sib-a2', nodeName: 'WinA2', online: true, viaHub: true, hubNodeId: 'hub-a' };
+  const sibB1 = { nodeId: 'sib-b1', nodeName: 'WinB1', online: true, viaHub: true, hubNodeId: 'hub-b' };
+  const lan1 = { nodeId: 'lan-1', nodeName: 'Lan1', online: true, viaHub: false, hubNodeId: '' };
+  const roster = [hubA, sibA1, sibA2, sibB1, lan1];
+
+  // 1. viaHub node fails with Hub-relay HTTP 503 -> drops hubA & sibA2, prefers lan1 over sibB1
+  const f1 = filterFallbackRoster(roster, sibA1, 'Hub-relay HTTP 503');
+  assert.deepEqual(f1.map((n) => n.nodeId), ['lan-1']);
+
+  // 2. hubA itself fails with ETIMEDOUT -> drops sibA1 & sibA2 behind hubA, prefers lan1 over sibB1
+  const f2 = filterFallbackRoster(roster, hubA, 'ETIMEDOUT connecting to hub-a');
+  assert.deepEqual(f2.map((n) => n.nodeId), ['lan-1']);
+
+  // 3. Non-network 400 error -> keeps other healthy nodes on hubA
+  const f3 = filterFallbackRoster(roster, sibA1, 'HTTP 400 Bad Request: invalid model');
+  assert.ok(f3.some((n) => n.nodeId === 'hub-a'));
+  assert.ok(f3.some((n) => n.nodeId === 'sib-a2'));
+});
