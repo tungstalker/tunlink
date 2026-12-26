@@ -217,6 +217,33 @@
         .map(([cat, it]) => `<span class="studio-tag" title="Thay thế: ${esc(it.replaces || '')}">🏆 ${esc(cat)}: ${esc(it.name)} (${it.score}/100 • ${esc(it.grade)})</span>`);
       lbEl.innerHTML = topItems.length > 0 ? `Bảng xếp hạng tốt nhất: ${topItems.join(' ')}` : '';
     }
+    const cmpWrap = document.getElementById('tool-comparison-table-wrap');
+    if (cmpWrap && Array.isArray(toolsCatalog) && toolsCatalog.length > 0) {
+      const sorted = [...toolsCatalog]
+        .filter((t) => activeToolCategoryFilter === 'all' || String(t.category || '').toLowerCase() === activeToolCategoryFilter)
+        .sort((a, b) => (Number(b.benchmark?.score) || -1) - (Number(a.benchmark?.score) || -1));
+      const rows = sorted.map((t) => {
+        const b = t.benchmark;
+        const scoreCell = b ? `<strong>${esc(b.score)}/100</strong> <span class="studio-tag">${esc(b.grade || '-')}</span>` : '<span class="studio-muted-note">—</span>';
+        const latCell = b?.latencyMs ? `${esc(b.latencyMs)}ms` : '—';
+        const sizeCell = t.approxMb ? `~${esc(t.approxMb)} MB` : '—';
+        const statusCell = t.installed ? '✅ Đã cài' : '⚪ Chưa cài';
+        const starsCell = Number(b?.userRating || 0) > 0 ? '★'.repeat(Math.min(5, Number(b.userRating))) : '—';
+        return `<tr>
+          <td>${esc(t.icon || '🧰')} <strong>${esc(t.name)}</strong></td>
+          <td>${esc(t.replaces || '—')}</td>
+          <td>${statusCell}</td>
+          <td>${scoreCell}</td>
+          <td>${latCell}</td>
+          <td>${sizeCell}</td>
+          <td>${starsCell}</td>
+        </tr>`;
+      }).join('');
+      cmpWrap.innerHTML = `<table class="tool-comparison-table">
+        <thead><tr><th>Công cụ</th><th>Thay thế cho</th><th>Trạng thái</th><th>Điểm</th><th>Độ trễ</th><th>Dung lượng</th><th>Đánh giá</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+    }
     if (!grid) return;
     if (!Array.isArray(toolsCatalog) || toolsCatalog.length === 0) {
       grid.innerHTML = '<div class="studio-muted-note">Đang tải danh sách công cụ Studio...</div>';
@@ -342,6 +369,41 @@
       }
     } catch (err) {
       showToast(`❌ Lỗi benchmark: ${err?.message || ''}`);
+    }
+  }
+
+  async function runLightweightPipelineFromUi(pipelineName) {
+    const outBox = document.getElementById('tool-pipeline-result');
+    const samples = {
+      sculta_render: 'box(2, 1.5, 1)',
+      d2_to_webp: 'user -> tunlink -> swarm',
+      typst_pdf: '= TunLink Benchmark\nChạy thử pipeline Typst PDF 1-click.',
+      pandoc_html: '# TunLink\n\nPipeline **Pandoc HTML** hoạt động tốt.',
+      duckdb_sql: 'SELECT 1 AS ok, 42 AS score;'
+    };
+    const input = samples[pipelineName] || '';
+    if (outBox) {
+      outBox.classList.remove('hidden');
+      outBox.innerHTML = `<div class="studio-muted-note">⏳ Đang chạy thử pipeline <code>${esc(pipelineName)}</code>...</div>`;
+    }
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/tool-benchmarks/pipeline'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pipeline: pipelineName, input })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+      const detail = data.html || data.stdout || `Output: ${data.bytes || 0} bytes`;
+      if (outBox) {
+        outBox.innerHTML = `<div class="studio-card-head"><strong>✅ Pipeline <code>${esc(pipelineName)}</code> thành công (${esc(data.latencyMs || 0)}ms • ${esc(data.bytes || 0)} B)</strong><button type="button" class="studio-btn studio-btn-ghost" onclick="this.closest('#tool-pipeline-result')?.classList.add('hidden')">✕</button></div><pre class="studio-terminal">${esc(String(detail).slice(0, 500))}</pre>`;
+      }
+      showToast(`✅ ${pipelineName}: ${data.latencyMs || 0}ms (${data.bytes || 0} B)`);
+    } catch (err) {
+      if (outBox) {
+        outBox.innerHTML = `<div class="studio-card-head"><strong>❌ Pipeline <code>${esc(pipelineName)}</code> lỗi</strong><button type="button" class="studio-btn studio-btn-ghost" onclick="this.closest('#tool-pipeline-result')?.classList.add('hidden')">✕</button></div><pre class="studio-terminal">${esc(err?.message || '')}</pre>`;
+      }
+      showToast(`❌ Lỗi ${pipelineName}: ${err?.message || ''}`);
     }
   }
 
@@ -866,6 +928,12 @@
       if (benchToolBtn) {
         e.preventDefault();
         runToolBenchmarkFromUi(benchToolBtn.getAttribute('data-bench-tool'));
+        return;
+      }
+      const pipeBtn = e.target.closest?.('[data-run-pipeline]');
+      if (pipeBtn) {
+        e.preventDefault();
+        runLightweightPipelineFromUi(pipeBtn.getAttribute('data-run-pipeline'));
         return;
       }
       const rateToolBtn = e.target.closest?.('[data-rate-tool]');

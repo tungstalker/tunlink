@@ -2944,7 +2944,7 @@ export class SwarmOrchestrator {
       || DEFAULT_CONVERSATION_ID;
     const conv = this.conversations.find((c) => c.id === targetConvId) || null;
     const cfg = this.getConfig ? (this.getConfig() || {}) : {};
-    const historyWindow = Math.max(2, Math.min(60, Number(cfg.chatContextMessages) || 16));
+    const historyWindow = Math.max(2, Math.min(120, Number(cfg.chatContextMessages) || 32));
     const activeMsgs = this.getActiveContextMessages(targetConvId, { limit: historyWindow });
     const effLead = leadAi || cfg.leadAi || {};
     const maxTokens = inferContextWindowForLead({
@@ -6241,7 +6241,7 @@ export class SwarmOrchestrator {
 
   async _runExecuteJobAsync(job, roster, rawNodes = null, jobAbort = null) {
     const cfg = this.getConfig();
-    const historyWindow = Math.max(2, Math.min(60, Number(cfg.chatContextMessages) || 16));
+    const historyWindow = Math.max(2, Math.min(120, Number(cfg.chatContextMessages) || 32));
     const wf = job.workflow || {
       presetId: 'hardware-optimal',
       presetName: '⚡ Tối ưu phần cứng tự động',

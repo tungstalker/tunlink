@@ -1505,3 +1505,53 @@ select:focus {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.tool-pipeline-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border);
+}
+.tool-pipeline-label {
+  font-size: 0.78rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.tool-comparison-details {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.45);
+  padding: 8px 12px;
+}
+.tool-comparison-details > summary {
+  font-weight: 600;
+  font-size: 0.84rem;
+  color: var(--text-strong);
+  cursor: pointer;
+}
+.tool-comparison-table-wrap {
+  overflow-x: auto;
+  margin-top: 8px;
+}
+.tool-comparison-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+.tool-comparison-table th,
+.tool-comparison-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  text-align: left;
+  white-space: nowrap;
+}
+.tool-comparison-table th {
+  color: var(--muted);
+  font-weight: 600;
+}

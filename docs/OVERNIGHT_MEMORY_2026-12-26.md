@@ -131,6 +131,11 @@
 - **Hard Task Timeout & Stalled-Task Watchdog** (`src/antigravity-bridge.mjs`, `src/server.mjs`): added `taskTimeoutMs`, late-resolve guard (`if (task.status !== 'running') return;`), `checkStalledTasks()`, `startWatchdog()`/`stopWatchdog()` wired to `server.listen` & `updater.onBeforeRestart`.
 - **Live Bridge Status & Mobile `/ai` Layout** (`public/app.js`, `public/style.css`): `#ai-swarm-load-banner` now displays live `🤖 Antigravity: KẾT NỐI` / active count / last callback time + `♻️ Check Bridge` button, fixed idle pill severity, and added narrow-viewport responsive rules (`@media (max-width: 640px)`).
 
+## Wave 7→8 Evolution (`v5.25.83`)
+- **Long-Context Cap Fix** (`src/swarm.mjs`): raised `historyWindow` clamp in `getConversationContextUsage()` and `_runExecuteJobAsync()` from `60` (default `16`) to `120` (default `32`), matching `config.mjs` / `server.mjs` / `local-autoconfig.mjs`.
+- **Callback Preview Cap** (`src/antigravity-bridge.mjs`): increased per-worker reply preview `700 → 1200` and total callback preview `2600 → 4200` so multi-node audits aren't truncated prematurely.
+- **Studio Tools 1-Click Pipeline Try Bar & Benchmark Table** (`public/products.html`, `public/products.js`, `public/products.css`): added 5 1-click pipeline buttons (`sculta_render`, `d2_to_webp`, `typst_pdf`, `pandoc_html`, `duckdb_sql`) and a collapsible Benchmark Comparison Table.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

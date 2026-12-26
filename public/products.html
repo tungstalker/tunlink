@@ -139,6 +139,19 @@
             <button type="button" class="tool-filter-pill" data-tool-cat="automation">🤖 Automation</button>
           </div>
           <div id="tool-leaderboard-strip" class="studio-muted-note"></div>
+          <div class="tool-pipeline-bar" aria-label="Chạy thử pipeline gọn nhẹ 1-click">
+            <strong class="tool-pipeline-label">⚡ Chạy thử 1-Click:</strong>
+            <button type="button" class="studio-btn studio-btn-ghost" data-run-pipeline="sculta_render">🪨 Sculta 3D</button>
+            <button type="button" class="studio-btn studio-btn-ghost" data-run-pipeline="d2_to_webp">📊 D2→WebP</button>
+            <button type="button" class="studio-btn studio-btn-ghost" data-run-pipeline="typst_pdf">📄 Typst PDF</button>
+            <button type="button" class="studio-btn studio-btn-ghost" data-run-pipeline="pandoc_html">📝 Pandoc HTML</button>
+            <button type="button" class="studio-btn studio-btn-ghost" data-run-pipeline="duckdb_sql">🗄️ DuckDB SQL</button>
+          </div>
+          <div id="tool-pipeline-result" class="studio-panel hidden"></div>
+          <details id="tool-comparison-details" class="tool-comparison-details">
+            <summary class="clickable">📊 Bảng so sánh Benchmark &amp; Phần mềm thay thế</summary>
+            <div id="tool-comparison-table-wrap" class="tool-comparison-table-wrap"></div>
+          </details>
           <div id="studio-tool-install-box" class="studio-panel hidden">
             <div class="studio-card-head">
               <strong id="studio-tool-install-title">⏳ Đang cài đặt công cụ...</strong>

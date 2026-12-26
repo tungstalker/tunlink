@@ -106,3 +106,15 @@ test('runLightweightPipeline validates pipeline names and blocks unsafe DuckDB S
   );
   await assert.rejects(() => runLightweightPipeline({ pipeline: 'duckdb_sql', input: '' }), /Thiếu câu lệnh SQL/);
 });
+
+test('products UI exposes 1-click pipeline try bar and benchmark comparison table, and swarm honors 120-msg context cap', () => {
+  const html = fs.readFileSync(new URL('../public/products.html', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../public/products.js', import.meta.url), 'utf8');
+  const swarm = fs.readFileSync(new URL('../src/swarm.mjs', import.meta.url), 'utf8');
+  assert.match(html, /data-run-pipeline="sculta_render"/);
+  assert.match(html, /id="tool-comparison-table-wrap"/);
+  assert.match(js, /runLightweightPipelineFromUi/);
+  assert.match(js, /tool-comparison-table/);
+  assert.doesNotMatch(swarm, /Math\.min\(60,\s*Number\(cfg\.chatContextMessages\)/);
+  assert.match(swarm, /Math\.min\(120,\s*Number\(cfg\.chatContextMessages\)\s*\|\|\s*32\)/);
+});
