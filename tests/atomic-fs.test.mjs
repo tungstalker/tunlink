@@ -45,10 +45,11 @@ test('encrypted vault and auth stores do not perform bare fs.writeFileSync on va
     'src/worklog.mjs',
     'src/model-catalog.mjs',
     'src/updater.mjs',
-    'src/update-mirror.mjs'
+    'src/update-mirror.mjs',
+    'src/self-evolve.mjs'
   ];
   for (const rel of checked) {
     const src = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
-    assert.equal(/fs\.writeFileSync\s*\(\s*(?:VAULT_PATH|DEVICES_PATH|NOTES_PATH|WORKLOG_PATH|this\.vaultPath|this\._crypto\.vaultPath|vaultPath|this\.file|this\.filePath|this\.statePath|this\.storagePath|dataPath\(\)|getHostManifestPath\(|getIncidentPath\(|this\._getNonGitStatePath\()/.test(src), false, `${rel} must use atomicWriteFileSync`);
+    assert.equal(/fs\.writeFileSync\s*\(\s*(?:VAULT_PATH|DEVICES_PATH|NOTES_PATH|WORKLOG_PATH|canaryPath|this\.canaryPath|this\.vaultPath|this\._crypto\.vaultPath|vaultPath|this\.file|this\.filePath|this\.statePath|this\.storagePath|dataPath\(\)|getHostManifestPath\(|getIncidentPath\(|this\._getNonGitStatePath\()/.test(src), false, `${rel} must use atomicWriteFileSync`);
   }
 });

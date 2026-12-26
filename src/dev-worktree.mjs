@@ -34,10 +34,10 @@ const HARD_REASONING_RE = /(phân tích sâu|phan tich sau|thiết kế hệ th�
 
 function normalizeRelPath(rel) {
   return String(rel || '')
+    .trim()
     .replace(/\\/g, '/')
     .replace(/^\/+/, '')
-    .replace(/^\.\//, '')
-    .trim();
+    .replace(/^(?:\.\/)+/, '');
 }
 
 function sha256Buffer(buf) {

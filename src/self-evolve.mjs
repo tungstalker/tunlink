@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, ROOT_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { checkPathAllowed } from './secret-guard.mjs';
 import { extractJsonObject, listProjectFiles, runShell } from './executor.mjs';
 import { enforceNoLiesGate } from './verification-harness.mjs';
@@ -342,14 +343,14 @@ export async function evaluateCanaryWatchdog({
     canary.finishedAt = new Date(nowMs).toISOString();
     canary.reason = 'Health/crash detected within canary watchdog window';
     canary.revertError = revertError;
-    fs.writeFileSync(canaryPath, JSON.stringify(canary, null, 2), 'utf8');
+    atomicWriteFileSync(canaryPath, JSON.stringify(canary, null, 2), 'utf8');
     return { active: false, rolledBack: reverted, status: canary.status, canary };
   }
 
   if (elapsedMs >= (canary.windowMs || CANARY_WINDOW_MS)) {
     canary.status = 'promoted';
     canary.finishedAt = new Date(nowMs).toISOString();
-    fs.writeFileSync(canaryPath, JSON.stringify(canary, null, 2), 'utf8');
+    atomicWriteFileSync(canaryPath, JSON.stringify(canary, null, 2), 'utf8');
     return { active: false, promoted: true, status: 'promoted', canary };
   }
 
@@ -1074,7 +1075,7 @@ export class SelfEvolveManager {
         windowMs: CANARY_WINDOW_MS,
         status: 'monitoring'
       };
-      fs.writeFileSync(this.canaryPath, JSON.stringify(canaryState, null, 2), 'utf8');
+      atomicWriteFileSync(this.canaryPath, JSON.stringify(canaryState, null, 2), 'utf8');
       runRec.steps.push(`🐤 Canary Auto-Merge (${mergeCommit}) — Watchdog giám sát 5 phút.`);
     }
 
