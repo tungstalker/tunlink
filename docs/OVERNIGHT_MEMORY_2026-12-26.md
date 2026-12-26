@@ -172,6 +172,10 @@
 ## Wave 16 Fix (`v5.25.92`)
 - **Fixed `GET /api/vms/health` engine array keying** (`src/server.mjs`): mapped `capabilities.engines` array entries by `id` (`docker`, `multipass`, `kvm`) instead of numeric indices `"0"/"1"/"2"`, and distinguished `up` (`runnable`) from `installed`.
 
+## Wave 17→18 Tool Doctor & `/vms` Health Chip (`v5.25.93`)
+- **Added `scripts/tool-doctor.mjs`** (`npm run doctor:tools`, supports `--json` & `--skip-pipelines`): smoke-tests all 14 manifest lightweight tools + all 7 optimizing pipelines with exit code `0/1`.
+- **Added live `/api/vms/health` chip** (`#vms-sum-health`) in `public/vms.js` showing active engines (`docker 29.1.3`) and owned test sandbox count.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

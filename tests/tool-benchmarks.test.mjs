@@ -127,3 +127,15 @@ test('products UI exposes 1-click pipeline try bar and benchmark comparison tabl
   assert.doesNotMatch(swarm, /Math\.min\(60,\s*Number\(cfg\.chatContextMessages\)/);
   assert.match(swarm, /Math\.min\(120,\s*Number\(cfg\.chatContextMessages\)\s*\|\|\s*32\)/);
 });
+
+test('tool-doctor CLI script and /vms compact health chip are wired', async () => {
+  const doctorPath = new URL('../scripts/tool-doctor.mjs', import.meta.url);
+  assert.equal(fs.existsSync(doctorPath), true);
+  const { runToolDoctor } = await import('../scripts/tool-doctor.mjs');
+  assert.equal(typeof runToolDoctor, 'function');
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(pkg.scripts['doctor:tools'], 'node scripts/tool-doctor.mjs');
+  const vmsJs = fs.readFileSync(new URL('../public/vms.js', import.meta.url), 'utf8');
+  assert.match(vmsJs, /vms-sum-health/);
+  assert.match(vmsJs, /\/api\/vms\/health/);
+});

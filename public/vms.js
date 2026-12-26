@@ -59,6 +59,7 @@
               </p>
             </div>
             <div class="vms-summary-pills">
+              <span id="vms-sum-health" class="pill pill-idle" title="Trạng thái Engine &amp; Test Sandbox cục bộ">🩺 Health: ...</span>
               <span id="vms-sum-hosts" class="pill pill-blue">0 máy sẵn sàng VM</span>
               <span id="vms-sum-running" class="pill pill-ok">0 đang chạy</span>
               <span id="vms-sum-ai" class="pill pill-idle">0 AI được dùng</span>
@@ -569,9 +570,28 @@
     renderVmList();
   }
 
+  async function refreshLocalVmHealth() {
+    const el = document.getElementById('vms-sum-health');
+    if (!el) return;
+    try {
+      const res = await fetch('/api/vms/health', { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) return;
+      const upEngines = Object.entries(data.engines || {})
+        .filter(([, info]) => info?.up)
+        .map(([id, info]) => `${id}${info?.version ? ` ${info.version}` : ''}`);
+      const testCount = Array.isArray(data.testContainers) ? data.testContainers.length : 0;
+      const parts = upEngines.length > 0 ? [`🩺 ${upEngines.join(', ')}`] : ['🩺 Chưa bật engine'];
+      if (testCount > 0) parts.push(`🧪 ${testCount} test`);
+      el.className = `pill ${upEngines.length > 0 ? 'pill-ok' : 'pill-idle'}`;
+      el.textContent = parts.join(' • ');
+    } catch {}
+  }
+
   async function refresh(force = false) {
     if (isLoading && !force) return;
     isLoading = true;
+    if (typeof refreshLocalVmHealth === 'function') refreshLocalVmHealth().catch(() => {});
     try {
       const res = await fetch('/api/mesh/vms/overview');
       if (!res.ok) return;
