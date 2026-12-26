@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { DATA_DIR, ROOT_DIR, ensureDataDir } from './config.mjs';
 import { getEnhancedEnv } from './ai-models.mjs';
 import { getOrCreateVaultKeyFile, encryptVaultSecret, decryptVaultSecret } from './vault-crypto.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -239,7 +240,7 @@ export class EcosystemManager {
     ensureDataDir();
     if (!fs.existsSync(VAULT_PATH)) {
       const init = this.defaultVault();
-      fs.writeFileSync(VAULT_PATH, JSON.stringify(init, null, 2), { encoding: 'utf8', mode: 0o600 });
+      atomicWriteFileSync(VAULT_PATH, JSON.stringify(init, null, 2), { encoding: 'utf8', mode: 0o600 });
       return init;
     }
     try {
@@ -264,7 +265,7 @@ export class EcosystemManager {
   save() {
     ensureDataDir();
     this.vault.dispatchLog = (this.vault.dispatchLog || []).slice(0, 60);
-    fs.writeFileSync(VAULT_PATH, JSON.stringify(this.vault, null, 2), { encoding: 'utf8', mode: 0o600 });
+    atomicWriteFileSync(VAULT_PATH, JSON.stringify(this.vault, null, 2), { encoding: 'utf8', mode: 0o600 });
   }
 
   recordLog(entry) {

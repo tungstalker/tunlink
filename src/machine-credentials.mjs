@@ -6,6 +6,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, ensureDataDir, getOsUsername } from './config.mjs';
 import { getOrCreateVaultKeyFile, encryptVaultSecret, decryptVaultSecret } from './vault-crypto.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -101,8 +102,7 @@ export function saveOsCredentials({ username = '', password = '', domain = '', d
     passwordEnc: encryptSecret(cleanPass, dataDir),
     savedAt: new Date().toISOString()
   };
-  fs.writeFileSync(vaultPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
-  try { fs.chmodSync(vaultPath, 0o600); } catch {}
+  atomicWriteFileSync(vaultPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
   return getSavedOsCredentialsStatus({ dataDir });
 }
 

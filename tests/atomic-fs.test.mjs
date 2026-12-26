@@ -26,3 +26,19 @@ test('atomicWriteFileSync creates parent dirs, writes content cleanly, enforces 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('encrypted vault and auth stores do not perform bare fs.writeFileSync on vault/devices paths', () => {
+  const checked = [
+    'src/auth.mjs',
+    'src/chat-bridge.mjs',
+    'src/cloud-hub.mjs',
+    'src/ecosystem.mjs',
+    'src/external-api.mjs',
+    'src/freellmapi.mjs',
+    'src/machine-credentials.mjs'
+  ];
+  for (const rel of checked) {
+    const src = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+    assert.equal(/fs\.writeFileSync\s*\(\s*(?:VAULT_PATH|DEVICES_PATH|this\.vaultPath|this\._crypto\.vaultPath|vaultPath)\b/.test(src), false, `${rel} must use atomicWriteFileSync`);
+  }
+});

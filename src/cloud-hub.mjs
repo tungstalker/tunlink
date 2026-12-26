@@ -7,6 +7,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, CONFIG_PATH, ensureDataDir } from './config.mjs';
 import { getOrCreateVaultKeyFile, encryptVaultSecret, decryptVaultSecret } from './vault-crypto.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import {
   normalizeWebdavUrl,
   normalizeWebdavBasePath,
@@ -280,7 +281,7 @@ export class CloudHubManager {
     fs.mkdirSync(BACKUPS_DIR, { recursive: true });
     if (!fs.existsSync(VAULT_PATH)) {
       const init = this.defaultVault();
-      fs.writeFileSync(VAULT_PATH, JSON.stringify(init, null, 2), { encoding: 'utf8', mode: 0o600 });
+      atomicWriteFileSync(VAULT_PATH, JSON.stringify(init, null, 2), { encoding: 'utf8', mode: 0o600 });
       return init;
     }
     try {
@@ -311,7 +312,7 @@ export class CloudHubManager {
     fs.mkdirSync(BACKUPS_DIR, { recursive: true });
     this.vault.activityLog = (this.vault.activityLog || []).slice(0, 80);
     this.vault.backups = (this.vault.backups || []).slice(0, 60);
-    fs.writeFileSync(VAULT_PATH, JSON.stringify(this.vault, null, 2), { encoding: 'utf8', mode: 0o600 });
+    atomicWriteFileSync(VAULT_PATH, JSON.stringify(this.vault, null, 2), { encoding: 'utf8', mode: 0o600 });
   }
 
   encryptVaultSecret(plain) {

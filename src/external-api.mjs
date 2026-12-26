@@ -4,6 +4,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { isNodeInSwarm, getActiveSwarmId } from './swarm-membership.mjs';
 import { runCliWithRotation, isCliQuotaError } from './executor.mjs';
 import { redactMediaDataUrls } from './secret-guard.mjs';
@@ -529,7 +530,7 @@ export class ExternalApiManager {
     fs.mkdirSync(this.dataDir, { recursive: true });
     if (!fs.existsSync(this.vaultPath)) {
       const init = this.defaultVault();
-      fs.writeFileSync(this.vaultPath, JSON.stringify(init, null, 2), { encoding: 'utf8', mode: 0o600 });
+      atomicWriteFileSync(this.vaultPath, JSON.stringify(init, null, 2), { encoding: 'utf8', mode: 0o600 });
       return init;
     }
     try {
@@ -549,7 +550,7 @@ export class ExternalApiManager {
   save() {
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.vault.recentLogs = (this.vault.recentLogs || []).slice(0, 80);
-    fs.writeFileSync(this.vaultPath, JSON.stringify(this.vault, null, 2), { encoding: 'utf8', mode: 0o600 });
+    atomicWriteFileSync(this.vaultPath, JSON.stringify(this.vault, null, 2), { encoding: 'utf8', mode: 0o600 });
   }
 
   generateKeySecret(scopeType = 'machine') {

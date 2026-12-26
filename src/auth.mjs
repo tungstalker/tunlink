@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { DATA_DIR, ROOT_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const DEVICES_PATH = path.join(DATA_DIR, 'trusted.devices.json');
 const INITIAL_PASS_HINT_PATH = path.join(DATA_DIR, 'initial-web-password.txt');
@@ -385,7 +386,7 @@ export class WebAuthManager {
 
   saveDevices() {
     ensureDataDir();
-    fs.writeFileSync(DEVICES_PATH, JSON.stringify(this.devices, null, 2), 'utf8');
+    atomicWriteFileSync(DEVICES_PATH, JSON.stringify(this.devices, null, 2), { encoding: 'utf8', mode: 0o600 });
   }
 
   ensureWebAuthInitialized() {

@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { runLinuxAdminCommand } from './machine-credentials.mjs';
 import { getEnhancedEnv } from './ai-models.mjs';
 import { getClipboardText } from './control.mjs';
@@ -341,8 +342,7 @@ export class FreeLlmApiManager {
 
   _saveVault() {
     this._crypto.ensureDir();
-    fs.writeFileSync(this._crypto.vaultPath, JSON.stringify(this.vault, null, 2), { encoding: 'utf8', mode: 0o600 });
-    try { fs.chmodSync(this._crypto.vaultPath, 0o600); } catch {}
+    atomicWriteFileSync(this._crypto.vaultPath, JSON.stringify(this.vault, null, 2), { encoding: 'utf8', mode: 0o600 });
   }
 
   _baseUrl() {

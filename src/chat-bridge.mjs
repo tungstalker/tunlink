@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
 import { getOrCreateVaultKeyFile, encryptVaultSecret, decryptVaultSecret } from './vault-crypto.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const VAULT_PATH = path.join(DATA_DIR, 'chat-bridge.vault.json');
 const VAULT_KEY_PATH = path.join(DATA_DIR, 'chat-bridge.key');
@@ -110,7 +111,7 @@ export class ChatBridgeManager {
     ensureDataDir();
     if (!fs.existsSync(VAULT_PATH)) {
       const init = this.defaultVault();
-      fs.writeFileSync(VAULT_PATH, JSON.stringify(init, null, 2), { encoding: 'utf8', mode: 0o600 });
+      atomicWriteFileSync(VAULT_PATH, JSON.stringify(init, null, 2), { encoding: 'utf8', mode: 0o600 });
       return init;
     }
     try {
@@ -130,7 +131,7 @@ export class ChatBridgeManager {
   save() {
     ensureDataDir();
     this.vault.messageLog = (this.vault.messageLog || []).slice(0, 60);
-    fs.writeFileSync(VAULT_PATH, JSON.stringify(this.vault, null, 2), { encoding: 'utf8', mode: 0o600 });
+    atomicWriteFileSync(VAULT_PATH, JSON.stringify(this.vault, null, 2), { encoding: 'utf8', mode: 0o600 });
   }
 
   recordMessage(entry) {
