@@ -4,6 +4,7 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { getEnhancedEnv, detectAllAiClis } from './ai-models.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -436,10 +437,8 @@ export class ModelCatalogManager {
   }
 
   save() {
-    const dir = path.dirname(this.storagePath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     this.state.history = (this.state.history || []).slice(0, 40);
-    fs.writeFileSync(this.storagePath, JSON.stringify(this.state, null, 2), 'utf8');
+    atomicWriteFileSync(this.storagePath, JSON.stringify(this.state, null, 2), 'utf8');
     this.writeMarkdownReference();
   }
 

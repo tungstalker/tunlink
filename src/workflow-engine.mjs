@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 export const GLOBAL_WORKFLOW_KEY = '__global__';
 
@@ -563,8 +564,7 @@ export class WorkflowEngine {
 
   persist() {
     try {
-      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      fs.writeFileSync(this.filePath, JSON.stringify(this.state, null, 2), 'utf8');
+      atomicWriteFileSync(this.filePath, JSON.stringify(this.state, null, 2), 'utf8');
     } catch {
       // ignore write error
     }

@@ -351,7 +351,7 @@ function loadJsonArray(filePath) {
 function saveJsonArray(filePath, arr, max = 120) {
   try {
     ensureDataDir();
-    fs.writeFileSync(filePath, JSON.stringify(arr.slice(0, max), null, 2), 'utf8');
+    atomicWriteFileSync(filePath, JSON.stringify(arr.slice(0, max), null, 2), 'utf8');
   } catch (err) {
     // Never let a disk hiccup (ENOSPC, read-only data dir, deleted temp dir) crash the whole hub.
     console.error(`[SwarmOrchestrator] Không ghi được ${path.basename(filePath)}:`, err?.message || err);

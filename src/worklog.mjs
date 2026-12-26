@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 export const WORKLOG_PATH = path.join(DATA_DIR, 'worklog.json');
 export const MAX_WORKLOG_ENTRIES = 500;
@@ -130,7 +131,7 @@ export function loadWorklog() {
 
 export function saveWorklog(entries) {
   ensureDataDir();
-  fs.writeFileSync(WORKLOG_PATH, JSON.stringify((entries || []).slice(0, MAX_WORKLOG_ENTRIES), null, 2), 'utf8');
+  atomicWriteFileSync(WORKLOG_PATH, JSON.stringify((entries || []).slice(0, MAX_WORKLOG_ENTRIES), null, 2), 'utf8');
 }
 
 export function getFileSizeSafe(filePath) {

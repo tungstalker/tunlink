@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ROOT_DIR, DATA_DIR } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import {
   stageHostUpdateBundle,
   getHostUpdateManifest,
@@ -437,9 +438,7 @@ export class AutoUpdater {
 
   _writeNonGitState(stateObj) {
     try {
-      const dir = this.dataDir || DATA_DIR;
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(this._getNonGitStatePath(), JSON.stringify(stateObj, null, 2), 'utf8');
+      atomicWriteFileSync(this._getNonGitStatePath(), JSON.stringify(stateObj, null, 2), 'utf8');
     } catch {}
   }
 

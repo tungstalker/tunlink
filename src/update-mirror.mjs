@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -499,7 +500,7 @@ export async function stageHostUpdateBundle({ repoDir, dataDir, gitBin = 'git', 
       sizeBytes,
       stagedAt: new Date().toISOString()
     };
-    fs.writeFileSync(getHostManifestPath(dataDir), JSON.stringify(manifest, null, 2), 'utf8');
+    atomicWriteFileSync(getHostManifestPath(dataDir), JSON.stringify(manifest, null, 2), 'utf8');
     return manifest;
   } catch (err) {
     try {
@@ -528,9 +529,8 @@ export function readUpdateTransaction(dataDir) {
 }
 
 export function writeUpdateTransaction(dataDir, tx) {
-  if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
   const p = getTransactionPath(dataDir);
-  fs.writeFileSync(p, JSON.stringify(tx, null, 2), 'utf8');
+  atomicWriteFileSync(p, JSON.stringify(tx, null, 2), 'utf8');
   return tx;
 }
 
@@ -571,7 +571,7 @@ export function readSystemIncident(dataDir, { currentVersion = '' } = {}) {
       entry.dismissedAt = new Date().toISOString();
       entry.autoDismissedReason = `superseded-by-${currentVersion}`;
       try {
-        fs.writeFileSync(p, JSON.stringify(entry, null, 2), 'utf8');
+        atomicWriteFileSync(p, JSON.stringify(entry, null, 2), 'utf8');
       } catch {}
     }
     return entry;
@@ -589,7 +589,7 @@ export function recordSystemIncident(dataDir, incident) {
     createdAt: new Date().toISOString(),
     ...incident
   };
-  fs.writeFileSync(getIncidentPath(dataDir), JSON.stringify(entry, null, 2), 'utf8');
+  atomicWriteFileSync(getIncidentPath(dataDir), JSON.stringify(entry, null, 2), 'utf8');
   return entry;
 }
 
@@ -598,6 +598,6 @@ export function dismissSystemIncident(dataDir) {
   if (!cur) return null;
   cur.dismissed = true;
   cur.dismissedAt = new Date().toISOString();
-  fs.writeFileSync(getIncidentPath(dataDir), JSON.stringify(cur, null, 2), 'utf8');
+  atomicWriteFileSync(getIncidentPath(dataDir), JSON.stringify(cur, null, 2), 'utf8');
   return cur;
 }
