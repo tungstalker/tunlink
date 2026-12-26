@@ -121,3 +121,12 @@ test('all Content-Disposition routes in src/server.mjs include X-Content-Type-Op
   }
   assert.deepEqual(missing, []);
 });
+
+test('freellmapi sudo docker-compose uses POSIX single-quoting and machine-credentials guards stdin errors', () => {
+  const flmSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'freellmapi.mjs'), 'utf8');
+  assert.equal(flmSrc.includes('cd "${cwd}" && (docker compose'), false);
+  assert.match(flmSrc, /const shQuote = \(s\) =>/);
+  const credSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'machine-credentials.mjs'), 'utf8');
+  const errHandlers = credSrc.match(/child\.stdin\.on\('error', \(\) => \{\}\);/g) || [];
+  assert.equal(errHandlers.length >= 2, true);
+});

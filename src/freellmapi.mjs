@@ -816,8 +816,9 @@ export class FreeLlmApiManager {
       r = await runCmd('docker-compose', args, { cwd, timeoutMs });
     }
     if (!r.ok && process.platform === 'linux' && /permission denied|got permission denied/i.test(r.stderr)) {
-      const cmdStr = args.map((a) => (/[^a-zA-Z0-9._:/-]/.test(a) ? JSON.stringify(a) : a)).join(' ');
-      const adm = await runLinuxAdminCommand(`cd "${cwd}" && (docker compose ${cmdStr} || docker-compose ${cmdStr})`, sudoPassword, timeoutMs);
+      const shQuote = (s) => `'${String(s ?? '').replace(/'/g, "'\\''")}'`;
+      const cmdStr = args.map((a) => shQuote(a)).join(' ');
+      const adm = await runLinuxAdminCommand(`cd ${shQuote(cwd)} && (docker compose ${cmdStr} || docker-compose ${cmdStr})`, sudoPassword, timeoutMs);
       r = { ok: adm.ok, stderr: adm.error || adm.stderr || '', stdout: adm.stdout || '', code: adm.ok ? 0 : 1 };
     }
     return r;

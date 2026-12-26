@@ -150,34 +150,42 @@ export async function verifyLinuxSudoPassword(password, timeoutMs = 15000) {
     return { ok: false, needsSudoPassword: true, error: 'Thiếu mật khẩu sudo.' };
   }
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
     const child = spawn('sudo', ['-S', '-k', '-p', '', 'true'], {
       stdio: ['pipe', 'pipe', 'pipe']
     });
     let stderr = '';
     const timer = setTimeout(() => {
       try { child.kill('SIGTERM'); } catch {}
-      resolve({ ok: false, needsSudoPassword: true, error: 'Quá thời gian kiểm tra mật khẩu sudo.' });
+      finish({ ok: false, needsSudoPassword: true, error: 'Quá thời gian kiểm tra mật khẩu sudo.' });
     }, timeoutMs);
 
+    child.stdin.on('error', () => {});
     child.stderr.on('data', (d) => { stderr = (stderr + d.toString('utf8')).slice(-2000); });
     child.on('error', (err) => {
-      clearTimeout(timer);
-      resolve({ ok: false, needsSudoPassword: true, error: err.message });
+      finish({ ok: false, needsSudoPassword: true, error: err.message });
     });
     child.on('exit', (code) => {
-      clearTimeout(timer);
       if (code === 0) {
-        resolve({ ok: true });
+        finish({ ok: true });
       } else {
-        resolve({
+        finish({
           ok: false,
           needsSudoPassword: true,
           error: 'Mật khẩu sudo không đúng. Vui lòng kiểm tra lại mật khẩu đăng nhập Ubuntu.'
         });
       }
     });
-    child.stdin.write(`${pass}\n`, 'utf8');
-    child.stdin.end();
+    try {
+      child.stdin.write(`${pass}\n`, 'utf8');
+      child.stdin.end();
+    } catch {}
   });
 }
 
@@ -216,6 +224,13 @@ export async function runLinuxAdminCommand(command, sudoPassword = '', timeoutMs
   }
 
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
     const child = spawn('sudo', ['-S', '-p', '', '/bin/bash', '-c', command], {
       stdio: ['pipe', 'pipe', 'pipe']
     });
@@ -223,23 +238,22 @@ export async function runLinuxAdminCommand(command, sudoPassword = '', timeoutMs
     let stderr = '';
     const timer = setTimeout(() => {
       try { child.kill('SIGTERM'); } catch {}
-      resolve({ ok: false, error: 'Quá thời gian cài đặt trên Linux.' });
+      finish({ ok: false, error: 'Quá thời gian cài đặt trên Linux.' });
     }, timeoutMs);
 
+    child.stdin.on('error', () => {});
     child.stdout.on('data', (d) => { stdout = (stdout + d.toString('utf8')).slice(-8000); });
     child.stderr.on('data', (d) => { stderr = (stderr + d.toString('utf8')).slice(-4000); });
     child.on('error', (err) => {
-      clearTimeout(timer);
-      resolve({ ok: false, error: err.message });
+      finish({ ok: false, error: err.message });
     });
     child.on('exit', (code) => {
-      clearTimeout(timer);
       if (code === 0) {
-        resolve({ ok: true, stdout, stderr });
+        finish({ ok: true, stdout, stderr });
       } else {
         const wrongPass = /incorrect password|try again|authentication failure/i.test(stderr);
         if (wrongPass && source === 'vault') {
-          resolve({
+          finish({
             ok: false,
             needsSudoPassword: true,
             savedPasswordInvalid: true,
@@ -247,7 +261,7 @@ export async function runLinuxAdminCommand(command, sudoPassword = '', timeoutMs
           });
           return;
         }
-        resolve({
+        finish({
           ok: false,
           needsSudoPassword: wrongPass,
           error: wrongPass
@@ -256,7 +270,9 @@ export async function runLinuxAdminCommand(command, sudoPassword = '', timeoutMs
         });
       }
     });
-    child.stdin.write(`${effPass}\n`, 'utf8');
-    child.stdin.end();
+    try {
+      child.stdin.write(`${effPass}\n`, 'utf8');
+      child.stdin.end();
+    } catch {}
   });
 }
