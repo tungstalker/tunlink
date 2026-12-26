@@ -279,30 +279,38 @@ export class CloudHubManager {
   load() {
     ensureDataDir();
     fs.mkdirSync(BACKUPS_DIR, { recursive: true });
-    if (!fs.existsSync(VAULT_PATH)) {
-      const init = this.defaultVault();
-      atomicWriteFileSync(VAULT_PATH, JSON.stringify(init, null, 2), { encoding: 'utf8', mode: 0o600 });
-      return init;
+    let raw = '';
+    try {
+      raw = fs.readFileSync(VAULT_PATH, 'utf8');
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        const init = this.defaultVault();
+        atomicWriteFileSync(VAULT_PATH, JSON.stringify(init, null, 2), { encoding: 'utf8', mode: 0o600 });
+        return init;
+      }
+      console.warn('[CloudHub] Failed to read vault:', err?.code || err?.message || 'unknown');
+      return this.defaultVault();
     }
     try {
-      const parsed = JSON.parse(fs.readFileSync(VAULT_PATH, 'utf8'));
+      const parsed = JSON.parse(raw);
       const def = this.defaultVault();
       return {
         version: 1,
         oauthApps: {
-          google: { ...def.oauthApps.google, ...(parsed.oauthApps?.google || {}) },
-          onedrive: { ...def.oauthApps.onedrive, ...(parsed.oauthApps?.onedrive || {}) }
+          google: { ...def.oauthApps.google, ...(parsed?.oauthApps?.google || {}) },
+          onedrive: { ...def.oauthApps.onedrive, ...(parsed?.oauthApps?.onedrive || {}) }
         },
-        drives: Array.isArray(parsed.drives) ? parsed.drives : [],
-        nasSpaces: Array.isArray(parsed.nasSpaces) ? parsed.nasSpaces : [],
-        nasDropFolders: Array.isArray(parsed.nasDropFolders) ? parsed.nasDropFolders : [],
-        nasHostShares: Array.isArray(parsed.nasHostShares) ? parsed.nasHostShares : [],
-        channels: Array.isArray(parsed.channels) ? parsed.channels : [],
-        backupPolicy: { ...def.backupPolicy, ...(parsed.backupPolicy || {}) },
-        backups: Array.isArray(parsed.backups) ? parsed.backups : [],
-        activityLog: Array.isArray(parsed.activityLog) ? parsed.activityLog : []
+        drives: Array.isArray(parsed?.drives) ? parsed.drives : [],
+        nasSpaces: Array.isArray(parsed?.nasSpaces) ? parsed.nasSpaces : [],
+        nasDropFolders: Array.isArray(parsed?.nasDropFolders) ? parsed.nasDropFolders : [],
+        nasHostShares: Array.isArray(parsed?.nasHostShares) ? parsed.nasHostShares : [],
+        channels: Array.isArray(parsed?.channels) ? parsed.channels : [],
+        backupPolicy: { ...def.backupPolicy, ...(parsed?.backupPolicy || {}) },
+        backups: Array.isArray(parsed?.backups) ? parsed.backups : [],
+        activityLog: Array.isArray(parsed?.activityLog) ? parsed.activityLog : []
       };
-    } catch {
+    } catch (err) {
+      console.warn('[CloudHub] Failed to parse vault JSON:', err?.message || 'invalid JSON');
       return this.defaultVault();
     }
   }

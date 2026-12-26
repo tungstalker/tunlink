@@ -7,7 +7,7 @@ import path from 'node:path';
 const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-aipool-v530-'));
 process.env.TUNLINK_DATA_DIR = TMP_DIR;
 
-const { AiPoolManager, CLI_MODEL_DEFAULTS } = await import('../src/ai-pool.mjs');
+const { AiPoolManager, CLI_MODEL_DEFAULTS, assessApiProviderRisk } = await import('../src/ai-pool.mjs');
 
 const MOCK_NODES = [
   {
@@ -236,5 +236,16 @@ describe('TunLink v5.3.0 — Per-Worker CLI, Timed Gmail Rotation (5-10h), CLI M
     assert.equal(pub.activeLocalLease.accountEmail, 'remote.lease@gmail.com');
     assert.equal(pub.workerPolicy.cliModelMode, 'token_saver');
     assert.equal(pub.workerPolicy.rotateIntervalHours, 8);
+  });
+
+  it('6. assessApiProviderRisk safely handles null/non-object provider and allProviders entries', () => {
+    const nullRisk = assessApiProviderRisk(null, [null, { id: 'p1', provider: 'kimi', enabled: true }], null);
+    assert.equal(nullRisk.level, 'low');
+    const objRisk = assessApiProviderRisk(
+      { id: 'p1', provider: 'kimi', enabled: true },
+      [null, undefined, 'bad', { id: 'p1', provider: 'kimi', enabled: true }],
+      null
+    );
+    assert.equal(typeof objRisk.level, 'string');
   });
 });

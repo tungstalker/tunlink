@@ -852,6 +852,20 @@ function isLocalOrPrivateBaseUrl(urlStr) {
 }
 
 export function assessApiProviderRisk(prov, allProviders = [], rotation = {}) {
+  const safeProv = prov && typeof prov === 'object' ? prov : null;
+  if (!safeProv) {
+    return {
+      level: 'low',
+      badge: '🟢 An toàn (Nội bộ)',
+      title: 'Endpoint không xác định',
+      reasons: [],
+      recommendation: ''
+    };
+  }
+  const safeAllProviders = Array.isArray(allProviders)
+    ? allProviders.filter((p) => p && typeof p === 'object')
+    : [];
+  const safeRotation = rotation && typeof rotation === 'object' ? rotation : {};
   const reasons = [];
   let level = 'low';
   const elevate = (next) => {
@@ -859,11 +873,11 @@ export function assessApiProviderRisk(prov, allProviders = [], rotation = {}) {
     if (rank[next] > rank[level]) level = next;
   };
 
-  const provider = String(prov.provider || 'custom').toLowerCase();
-  const baseUrl = String(prov.baseUrl || '').trim();
-  const model = String(prov.model || '').toLowerCase();
-  const rawKey = prov.apiKeyEnc ? decryptSecret(prov.apiKeyEnc) : String(prov.apiKey || '');
-  const strategy = rotation.strategy || 'round-robin';
+  const provider = String(safeProv.provider || 'custom').toLowerCase();
+  const baseUrl = String(safeProv.baseUrl || '').trim();
+  const model = String(safeProv.model || '').toLowerCase();
+  const rawKey = safeProv.apiKeyEnc ? decryptSecret(safeProv.apiKeyEnc) : String(safeProv.apiKey || '');
+  const strategy = safeRotation.strategy || 'round-robin';
 
   if (isLocalOrPrivateBaseUrl(baseUrl)) {
     return {
@@ -880,8 +894,8 @@ export function assessApiProviderRisk(prov, allProviders = [], rotation = {}) {
     try { hostKey = new URL(baseUrl).hostname.toLowerCase(); } catch { hostKey = 'custom'; }
   }
 
-  const sameVendorList = allProviders.filter((p) => {
-    if (p.id === prov.id) return prov.enabled !== false;
+  const sameVendorList = safeAllProviders.filter((p) => {
+    if (p.id === safeProv.id) return safeProv.enabled !== false;
     if (p.enabled === false) return false;
     if (provider === 'custom') {
       try { return new URL(p.baseUrl || '').hostname.toLowerCase() === hostKey; } catch { return false; }
@@ -889,7 +903,7 @@ export function assessApiProviderRisk(prov, allProviders = [], rotation = {}) {
     return String(p.provider || '').toLowerCase() === provider;
   });
   const sameVendorEnabled = sameVendorList.length;
-  const provNodeScope = String(prov.assignedNodeId || '').trim();
+  const provNodeScope = String(safeProv.assignedNodeId || '').trim();
   const sameNodeSameVendor = sameVendorList.filter(
     (p) => String(p.assignedNodeId || '').trim() === provNodeScope
   ).length;
