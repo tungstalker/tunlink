@@ -49,7 +49,6 @@ export class SwarmEvolveWorkflowManager {
 
   _load() {
     try {
-      if (!fs.existsSync(this.storePath)) return [];
       const parsed = JSON.parse(fs.readFileSync(this.storePath, 'utf8'));
       return Array.isArray(parsed?.runs) ? parsed.runs.slice(0, this.maxRuns) : [];
     } catch {

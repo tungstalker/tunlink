@@ -232,6 +232,7 @@
 - **v5.25.129 `peerFetch` unconditional `AbortSignal.timeout` (from Wave 54)**: ensured default 12s HTTP peer requests without `explicitTimeoutMs`/`hasWs` always attach `AbortSignal.timeout(Math.max(1000, ...))` instead of hanging up to undici's 300s default (`src/server.mjs`).
 - **v5.25.130 `chat-media-utils` prototype-key MIME bypass & CR/NUL path guard (from Wave 55)**: froze `CHAT_MEDIA_MIME_EXT` & `EXT_TO_CHAT_MEDIA_MIME` with `Object.create(null)`, guarded lookups with `Object.prototype.hasOwnProperty.call(...)`, and rejected `\r`/`\n`/`\0` in `normalizeLocalMediaPath()`; added regression test in `tests/media-storage-and-privacy.test.mjs`.
 - **v5.25.131 `studio-modules` skill path containment & atomic writes (from Wave 56)**: validated `targetFile` stays strictly inside `path.resolve(skillDir) + path.sep` and switched both skill file writes and `manifest.json` in `_installSkillMode()` (`src/studio-modules.mjs`) to `atomicWriteFileSync()`.
+- **v5.25.132 `skydive-agent` JSON object guard & `swarm-evolve-workflows` TOCTOU removal (from Waves 57–58)**: rejected non-object/array JSON in `parseSkyDiveAction()` (`src/skydive-agent.mjs`) before reading `parsed.action`, and dropped `existsSync` TOCTOU in `SwarmEvolveWorkflowManager._load()` (`src/swarm-evolve-workflows.mjs`).
 
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.

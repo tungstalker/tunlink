@@ -58,6 +58,9 @@ export function parseSkyDiveAction(rawReply = '') {
   if (objMatch) {
     try {
       const parsed = JSON.parse(objMatch[0]);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { thought: '', action: 'ask_user', summary: 'Model trả về JSON không phải object hợp lệ.' };
+      }
       const action = String(parsed.action || 'ask_user').trim().toLowerCase();
       if (SKYDIVE_VALID_ACTIONS.has(action)) {
         return {
