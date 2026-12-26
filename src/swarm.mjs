@@ -43,6 +43,7 @@ import {
 } from './executor.mjs';
 import { openUrlOnMachine, setClipboardText } from './control.mjs';
 import { getStrataLocalApiKey } from './ai-models.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { enforceNoLiesGate, detectDishonestNoOpClaim } from './verification-harness.mjs';
 import {
   selectSmartComputeStrategy,
@@ -3263,9 +3264,7 @@ export class SwarmOrchestrator {
         const rawLines = fs.readFileSync(this.dispatchLogPath, 'utf8').trim().split('\n').filter(Boolean);
         const cap = Math.max(10, Number(keepLines) || 1000);
         const trimmed = `${rawLines.slice(-cap).join('\n')}\n`;
-        const tmpPath = `${this.dispatchLogPath}.tmp`;
-        fs.writeFileSync(tmpPath, trimmed, 'utf8');
-        fs.renameSync(tmpPath, this.dispatchLogPath);
+        atomicWriteFileSync(this.dispatchLogPath, trimmed, 'utf8');
       }
     } catch {}
     return rec;

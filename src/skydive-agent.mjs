@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import {
   captureScreenJpeg,
   sendRemoteInput,
@@ -184,11 +185,8 @@ export class SkyDiveAgentManager {
 
   _saveHistory() {
     try {
-      fs.mkdirSync(path.dirname(this.storePath), { recursive: true });
       const list = Array.from(this.sessions.values()).slice(0, this.maxSessions);
-      const tmp = `${this.storePath}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ sessions: list }, null, 2), 'utf8');
-      fs.renameSync(tmp, this.storePath);
+      atomicWriteFileSync(this.storePath, JSON.stringify({ sessions: list }, null, 2), 'utf8');
     } catch {}
   }
 

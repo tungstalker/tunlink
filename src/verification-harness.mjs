@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, ROOT_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { WriteAheadJournal } from './wal-journal.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -262,9 +263,7 @@ export class AutoBugTracker {
         this.wal.append(walEvent);
         this._walWrites += 1;
       }
-      const tmp = `${this.storePath}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2) + '\n', 'utf8');
-      fs.renameSync(tmp, this.storePath);
+      atomicWriteFileSync(this.storePath, JSON.stringify(this.state, null, 2) + '\n', 'utf8');
       if (this._walWrites >= 20) {
         this.wal.compactVerified({ bugCount: this.state.bugs.length, stats: this.state.stats });
         this._walWrites = 0;

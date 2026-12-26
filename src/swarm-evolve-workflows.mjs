@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { isDestructiveCommand } from './studio-products.mjs';
 import {
   detectHostVmCapabilities,
@@ -57,10 +58,7 @@ export class SwarmEvolveWorkflowManager {
   }
 
   _save() {
-    fs.mkdirSync(path.dirname(this.storePath), { recursive: true });
-    const tmp = `${this.storePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ runs: this.runs }, null, 2), 'utf8');
-    fs.renameSync(tmp, this.storePath);
+    atomicWriteFileSync(this.storePath, JSON.stringify({ runs: this.runs }, null, 2), 'utf8');
   }
 
   listTemplates() {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const UNCERTAINTY_PATTERNS = [
   /\b(?:i'?m not sure|i do not know|i don'?t know|cannot determine|unable to|please provide more context|need more information|insufficient context|let me think about it)\b/i,
@@ -120,10 +121,7 @@ export class SwarmEscalationManager {
   }
 
   _save() {
-    fs.mkdirSync(path.dirname(this.storePath), { recursive: true });
-    const tmp = `${this.storePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
-    fs.renameSync(tmp, this.storePath);
+    atomicWriteFileSync(this.storePath, JSON.stringify(this.state, null, 2), 'utf8');
   }
 
   getPolicy() {

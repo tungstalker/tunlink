@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 export const STUDIO_SYSTEM_PROMPTS = {
   video: 'Bạn là Đạo diễn & Kỹ sư Video AI của TunLink Video Studio. Hỗ trợ viết kịch bản, storyboard, Edge-TTS, FFmpeg, Remotion và quy trình xuất file MP4/audio vào thư mục dự án hoặc NAS.',
@@ -50,10 +51,7 @@ export class StudioChatManager {
   }
 
   _save() {
-    fs.mkdirSync(path.dirname(this.storePath), { recursive: true });
-    const tmp = `${this.storePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
-    fs.renameSync(tmp, this.storePath);
+    atomicWriteFileSync(this.storePath, JSON.stringify(this.state, null, 2), 'utf8');
   }
 
   listConversations({ projectId = '', productId = '' } = {}) {

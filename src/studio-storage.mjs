@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { resolveSafeShareFsPath } from './nas-host.mjs';
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.bmp', '.ico', '.avif']);
@@ -263,10 +264,7 @@ export class StudioStorageManager {
   }
 
   _saveJsonAtomic(filePath, payload) {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
-    fs.renameSync(tmp, filePath);
+    atomicWriteFileSync(filePath, JSON.stringify(payload, null, 2), 'utf8');
   }
 
   _profileKey(projectId = 'default', productId = 'video') {
