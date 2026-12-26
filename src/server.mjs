@@ -378,7 +378,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.90';
+let APP_VERSION = '5.25.91';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -19709,6 +19709,34 @@ async function handleRequestInner(req, res) {
               nodeId: String(body?.nodeId || ''),
               model: String(body?.model || '')
             }),
+            callHeavyLocalAiFn: async ({ prompt, systemPrompt, priorLocalReply }) => {
+              const linked = await getLinkedNodes().catch(() => []);
+              const roster = buildAiRoster(linked, { includeOffline: false, activeWorkByNode: swarm.activeWorkByNode });
+              const firstNodeId = String(body?.nodeId || '');
+              const heavyCandidates = roster
+                .filter((r) => r && r.online && r.ollamaAvailable && r.tier === 'heavy' && (r.models?.length || 0) > 0)
+                .sort((a, b) => {
+                  const aDiff = a.nodeId !== firstNodeId ? 0 : 1;
+                  const bDiff = b.nodeId !== firstNodeId ? 0 : 1;
+                  if (aDiff !== bDiff) return aDiff - bDiff;
+                  const aAct = Number(a.active_work?.count) || 0;
+                  const bAct = Number(b.active_work?.count) || 0;
+                  if (aAct !== bAct) return aAct - bAct;
+                  return (Number(b.vramGb) || 0) - (Number(a.vramGb) || 0);
+                });
+              const pick = heavyCandidates[0];
+              if (!pick) return { ok: false, error: 'NO_HEAVY_LOCAL_NODE' };
+              const heavyPrompt = priorLocalReply
+                ? `${prompt}\n\n[Ghi chú: Node nhẹ trước đó trả lời chưa chắc chắn / abstain. Hãy trả lời chính xác dựa trên ngữ cảnh.]`
+                : prompt;
+              return mcpCtx.callAi({
+                product: String(body?.productId || 'admin'),
+                prompt: heavyPrompt,
+                systemPrompt,
+                nodeId: pick.nodeId,
+                model: pick.activeModel || pick.models?.[0] || ''
+              });
+            },
             askWebAiFn: ({ provider, prompt }) => unifiedWebAiBridge.ask({
               provider,
               prompt,
@@ -20877,6 +20905,44 @@ async function handleRequestInner(req, res) {
       }
       if (req.method === 'GET' && pathname === '/api/vms/status') {
         return sendJson(res, 200, await getLocalVmStatus({ nodeId: config.nodeId, nodeName: config.nodeName }));
+      }
+      if (req.method === 'GET' && pathname === '/api/vms/health') {
+        const st = await getLocalVmStatus({ nodeId: config.nodeId, nodeName: config.nodeName });
+        const engines = st?.capabilities?.engines || {};
+        const compactEngines = {};
+        for (const [k, v] of Object.entries(engines)) {
+          compactEngines[k] = {
+            up: Boolean(v?.available || v?.installed),
+            ...(v?.version ? { version: String(v.version).slice(0, 48) } : {})
+          };
+        }
+        const vms = Array.isArray(st?.vms) ? st.vms : [];
+        const testContainers = [];
+        let userCount = 0;
+        let userRunning = 0;
+        for (const vm of vms) {
+          const vmName = String(vm?.name || '');
+          const isOwnedTest = vm?.engine === 'docker' && /-tunlink-test$/i.test(vmName);
+          if (isOwnedTest) {
+            testContainers.push({
+              name: vmName,
+              state: String(vm?.state || 'unknown'),
+              owned: true
+            });
+          } else {
+            userCount += 1;
+            if (String(vm?.state || '').toLowerCase() === 'running') userRunning += 1;
+          }
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          ts: new Date().toISOString(),
+          nodeId: config.nodeId,
+          nodeName: config.nodeName,
+          engines: compactEngines,
+          testContainers,
+          userVms: { count: userCount, running: userRunning }
+        });
       }
       if (req.method === 'POST' && pathname === '/api/vms/install-engine') {
         const body = await readJsonBody(req);

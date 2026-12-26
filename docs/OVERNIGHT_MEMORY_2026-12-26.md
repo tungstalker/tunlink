@@ -165,6 +165,10 @@
 - **Tier 1.5 (`local-heavy`) Escalation**: `runEscalatedTask()` accepts optional `callHeavyLocalAiFn` to escalate low-confidence/abstained 3B–7B replies to a heavy Local AI node (e.g. 24GB/35B MoE) before consuming Web AI or cloud quota; added `'local-heavy'` counter in `getStatus().byTier`.
 - Added unit tests in `tests/swarm-escalation.test.mjs`.
 
+## Wave 15→16 Wiring (`v5.25.91`)
+- **Wired Tier 1.5 `callHeavyLocalAiFn` live** into `POST /api/swarm/escalate/run` (`src/server.mjs`): automatically selects an online `tier === 'heavy'` Local AI GPU node (preferring a distinct node from Tier 1, sorted by lowest active work & highest VRAM) before touching Web AI/cloud.
+- **Added `GET /api/vms/health`** (`src/server.mjs`): minimal non-secret VM health endpoint exposing `engines`, `testContainers` (strictly `-tunlink-test` owned Docker containers), and aggregate `userVms: { count, running }`.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):
