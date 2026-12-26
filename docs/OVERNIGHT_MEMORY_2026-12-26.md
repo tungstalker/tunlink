@@ -136,6 +136,10 @@
 - **Callback Preview Cap** (`src/antigravity-bridge.mjs`): increased per-worker reply preview `700 → 1200` and total callback preview `2600 → 4200` so multi-node audits aren't truncated prematurely.
 - **Studio Tools 1-Click Pipeline Try Bar & Benchmark Table** (`public/products.html`, `public/products.js`, `public/products.css`): added 5 1-click pipeline buttons (`sculta_render`, `d2_to_webp`, `typst_pdf`, `pandoc_html`, `duckdb_sql`) and a collapsible Benchmark Comparison Table.
 
+## Wave 8→9 Overnight Resilience (`v5.25.84`)
+- **4GB VRAM Concurrency Guard & Overflow** (`src/capability-routing.mjs`): `pickBalancedNodeForTask()` caps `<8GB` light nodes at `1` concurrent task (`>=8GB` at `2`) and automatically overflows extra `light` subtasks to spare `heavy` GPU nodes (`🌊 Light node bão hòa ... → san tải sang ...`), preventing overnight OOM/thrashing on GTX 1050 4GB while still keeping heavy GPUs shielded when light nodes have spare capacity.
+- **Bounded Atomic Telemetry Log Rotation** (`src/swarm.mjs`): `recordDispatchTelemetry()` trims `data/swarm-dispatch.log.jsonl` atomically (`.tmp` + `renameSync`) to the newest `1000` lines when exceeding `512 KB`.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

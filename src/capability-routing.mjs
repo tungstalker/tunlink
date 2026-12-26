@@ -572,7 +572,53 @@ export function pickBalancedNodeForTask(nodes = [], options = {}, state = {}) {
   if (weight === 'light') {
     const lightPool = candidates.filter((c) => c.cap.swarmTier === 'light');
     if (lightPool.length > 0) {
-      // Strictly avoid overloading heavy GPU nodes with light work when light nodes are online.
+      const getLightCap = (c) => (c.cap.vramGb >= 8 ? 2 : 1);
+      const getHeavyCap = (c) => Math.max(2, Math.floor((c.cap.vramGb || 16) / 8));
+      const unsaturatedLight = lightPool.filter((c) => c.activeCount < getLightCap(c));
+      if (unsaturatedLight.length > 0) {
+        // Strictly avoid overloading heavy GPU nodes with light work when light nodes have spare capacity.
+        const minActive = Math.min(...unsaturatedLight.map((c) => c.activeCount));
+        const tied = unsaturatedLight
+          .filter((c) => c.activeCount === minActive)
+          .sort((a, b) => {
+            const latA = getLatencyMs(a.node.nodeId);
+            const latB = getLatencyMs(b.node.nodeId);
+            if (latA > 0 && latB > 0 && Math.abs(latA - latB) > 1500) return latA - latB;
+            const wDiff = isWarm(b.node) - isWarm(a.node);
+            if (wDiff !== 0) return wDiff;
+            return String(a.node.nodeId).localeCompare(String(b.node.nodeId));
+          });
+        const idx = Math.abs(Number(roundRobinState.lightCursor) || 0) % tied.length;
+        const chosen = tied[idx];
+        roundRobinState.lightCursor = (idx + 1) % tied.length;
+        return {
+          node: chosen.node,
+          cap: chosen.cap,
+          weight,
+          activeCount: chosen.activeCount,
+          reason: `⚖️ Tác vụ nhẹ (light) → chia vòng sang node yếu/phụ ${chosen.node.nodeName || chosen.node.nodeId} (active=${chosen.activeCount}, rr=${idx}/${tied.length})`
+        };
+      }
+      const minLightActive = Math.min(...lightPool.map((c) => c.activeCount));
+      const spareHeavy = candidates.filter(
+        (c) => c.cap.swarmTier === 'heavy' && c.activeCount < getHeavyCap(c) && c.activeCount < minLightActive
+      );
+      if (spareHeavy.length > 0) {
+        spareHeavy.sort((a, b) => {
+          if (a.activeCount !== b.activeCount) return a.activeCount - b.activeCount;
+          const wDiff = isWarm(b.node) - isWarm(a.node);
+          if (wDiff !== 0) return wDiff;
+          return b.cap.vramGb - a.cap.vramGb;
+        });
+        const chosen = spareHeavy[0];
+        return {
+          node: chosen.node,
+          cap: chosen.cap,
+          weight,
+          activeCount: chosen.activeCount,
+          reason: `🌊 Light node bão hòa (${minLightActive} active, tránh OOM VRAM thấp) → san tải sang ${chosen.node.nodeName || chosen.node.nodeId} (active=${chosen.activeCount}, VRAM=${chosen.cap.vramGb}GB)`
+        };
+      }
       const minActive = Math.min(...lightPool.map((c) => c.activeCount));
       const tied = lightPool
         .filter((c) => c.activeCount === minActive)

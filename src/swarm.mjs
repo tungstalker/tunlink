@@ -3218,7 +3218,7 @@ export class SwarmOrchestrator {
     if (bucket.size === 0) this.activeWorkByNode.delete(nodeId);
   }
 
-  recordDispatchTelemetry(entry = {}) {
+  recordDispatchTelemetry(entry = {}, { maxBytes = 512 * 1024, keepLines = 1000 } = {}) {
     const rec = {
       ts: new Date().toISOString(),
       root_task_id: String(entry.root_task_id || ''),
@@ -3235,6 +3235,15 @@ export class SwarmOrchestrator {
     try {
       fs.mkdirSync(path.dirname(this.dispatchLogPath), { recursive: true });
       fs.appendFileSync(this.dispatchLogPath, `${JSON.stringify(rec)}\n`, 'utf8');
+      const st = fs.statSync(this.dispatchLogPath);
+      if (st.size > Math.max(1024, Number(maxBytes) || 512 * 1024)) {
+        const rawLines = fs.readFileSync(this.dispatchLogPath, 'utf8').trim().split('\n').filter(Boolean);
+        const cap = Math.max(10, Number(keepLines) || 1000);
+        const trimmed = `${rawLines.slice(-cap).join('\n')}\n`;
+        const tmpPath = `${this.dispatchLogPath}.tmp`;
+        fs.writeFileSync(tmpPath, trimmed, 'utf8');
+        fs.renameSync(tmpPath, this.dispatchLogPath);
+      }
     } catch {}
     return rec;
   }

@@ -179,3 +179,25 @@ test('runParallelFanOut fails over failed subtask to healthy peer node', async (
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('recordDispatchTelemetry rotates dispatch log atomically when exceeding maxBytes', async () => {
+  const { SwarmOrchestrator } = await import('../src/swarm.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-log-rot-'));
+  try {
+    const fakeOrch = Object.create(SwarmOrchestrator.prototype);
+    fakeOrch.dispatchLogPath = path.join(tmp, 'dispatch.jsonl');
+    for (let i = 0; i < 30; i += 1) {
+      fakeOrch.recordDispatchTelemetry(
+        { root_task_id: `r-${i}`, subtask_id: `s-${i}`, node_id: 'n1', node_name: 'pc', model: 'qwen', weight: 'light', duration_ms: 100 + i, tokens: 10, ok: true },
+        { maxBytes: 1024, keepLines: 10 }
+      );
+    }
+    const lines = fs.readFileSync(fakeOrch.dispatchLogPath, 'utf8').trim().split('\n').filter(Boolean);
+    assert.ok(lines.length <= 12, `Expected rotated lines <= 12, got ${lines.length}`);
+    const parsed = lines.map((l) => JSON.parse(l));
+    assert.equal(parsed[parsed.length - 1].subtask_id, 's-29');
+    assert.equal(fs.existsSync(`${fakeOrch.dispatchLogPath}.tmp`), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

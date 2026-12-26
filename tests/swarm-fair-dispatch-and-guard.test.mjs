@@ -89,6 +89,35 @@ test('pickBalancedNodeForTask round-robins light tasks across light nodes and sh
   assert.equal(pHeavy.node.nodeId, 'node-heavy');
 });
 
+test('pickBalancedNodeForTask overflows light task to spare heavy GPU when 4GB light node is saturated', () => {
+  const nodes = [
+    {
+      nodeId: 'node-heavy',
+      nodeName: 'RTX-3080',
+      online: true,
+      gpu: { vramGb: 24 },
+      ram: { totalGb: 62 },
+      ollama: { available: true, models: [{ name: 'qwen4:35b-a3b' }] }
+    },
+    {
+      nodeId: 'node-light-4g',
+      nodeName: 'GTX-1050',
+      online: true,
+      gpu: { vramGb: 4 },
+      ram: { totalGb: 11.1 },
+      ollama: { available: true, models: [{ name: 'qwen2.5:3b' }] }
+    }
+  ];
+  const rr = { lightCursor: 0 };
+  const idlePick = pickBalancedNodeForTask(nodes, { instruction: 'Tóm tắt log ngắn' }, { roundRobinState: rr, activeWorkByNode: new Map() });
+  assert.equal(idlePick.node.nodeId, 'node-light-4g');
+
+  const busyMap = new Map([['node-light-4g', 1]]);
+  const overflowPick = pickBalancedNodeForTask(nodes, { instruction: 'Tóm tắt log ngắn thứ 2' }, { roundRobinState: rr, activeWorkByNode: busyMap });
+  assert.equal(overflowPick.node.nodeId, 'node-heavy');
+  assert.match(overflowPick.reason, /bão hòa/);
+});
+
 test('buildAiRoster separates online heartbeat from active_work and populates capabilities', () => {
   const activeWorkByNode = new Map();
   const bucket = new Map();
