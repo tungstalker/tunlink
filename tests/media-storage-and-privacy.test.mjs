@@ -21,6 +21,11 @@ import {
 } from '../src/secret-guard.mjs';
 import { SwarmOrchestrator } from '../src/swarm.mjs';
 import { isAllowedPortalSlotApiPath } from '../src/slots.mjs';
+import {
+  CHAT_MEDIA_MIME_EXT,
+  inferChatMediaMime,
+  normalizeLocalMediaPath
+} from '../src/chat-media-utils.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -246,4 +251,14 @@ test('validateCustomMediaDir blocks all forbidden system roots including /root, 
   assert.ok(validateCustomMediaDir('/tmp/tunlink-media-ok'));
   assert.equal(Object.isFrozen(DEFAULT_MEDIA_STORAGE_POLICY), true);
   assert.equal(Object.isFrozen(VALID_MEDIA_RETENTION_HOURS), true);
+});
+
+test('chat-media-utils blocks prototype-key MIME bypass and CR/NUL paths', () => {
+  assert.equal(Object.isFrozen(CHAT_MEDIA_MIME_EXT), true);
+  assert.equal(inferChatMediaMime('toString'), '');
+  assert.equal(inferChatMediaMime('constructor'), '');
+  assert.equal(inferChatMediaMime('__proto__'), '');
+  assert.equal(inferChatMediaMime('toString', 'shot.png'), 'image/png');
+  assert.equal(normalizeLocalMediaPath('/tmp/pic.png\r\n'), '');
+  assert.equal(normalizeLocalMediaPath('/tmp/pic.png\0'), '');
 });

@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-export const CHAT_MEDIA_MIME_EXT = {
+export const CHAT_MEDIA_MIME_EXT = Object.freeze(Object.assign(Object.create(null), {
   'image/png': 'png',
   'image/x-png': 'png',
   'image/jpeg': 'jpg',
@@ -20,9 +20,9 @@ export const CHAT_MEDIA_MIME_EXT = {
   'video/quicktime': 'mov',
   'video/x-matroska': 'mkv',
   'video/ogg': 'ogv'
-};
+}));
 
-const EXT_TO_CHAT_MEDIA_MIME = {
+const EXT_TO_CHAT_MEDIA_MIME = Object.freeze(Object.assign(Object.create(null), {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
@@ -40,7 +40,7 @@ const EXT_TO_CHAT_MEDIA_MIME = {
   '.mov': 'video/quicktime',
   '.mkv': 'video/x-matroska',
   '.ogv': 'video/ogg'
-};
+}));
 
 /**
  * Infer a canonical supported chat media MIME type from declared header/field,
@@ -48,7 +48,7 @@ const EXT_TO_CHAT_MEDIA_MIME = {
  */
 export function inferChatMediaMime(rawMime = '', fileName = '', buf = null) {
   const cleaned = String(rawMime || '').toLowerCase().split(';')[0].trim();
-  if (cleaned && CHAT_MEDIA_MIME_EXT[cleaned]) {
+  if (cleaned && Object.prototype.hasOwnProperty.call(CHAT_MEDIA_MIME_EXT, cleaned)) {
     if (cleaned === 'image/x-png') return 'image/png';
     if (cleaned === 'image/pjpeg' || cleaned === 'image/jpg') return 'image/jpeg';
     if (cleaned === 'image/x-ms-bmp') return 'image/bmp';
@@ -96,7 +96,7 @@ export function inferChatMediaMime(rawMime = '', fileName = '', buf = null) {
   }
 
   const ext = path.extname(String(fileName || '').trim()).toLowerCase();
-  if (ext && EXT_TO_CHAT_MEDIA_MIME[ext]) {
+  if (ext && Object.prototype.hasOwnProperty.call(EXT_TO_CHAT_MEDIA_MIME, ext)) {
     return EXT_TO_CHAT_MEDIA_MIME[ext];
   }
   return '';
@@ -107,8 +107,10 @@ export function inferChatMediaMime(rawMime = '', fileName = '', buf = null) {
  * or return '' if text does not look like a local media file reference.
  */
 export function normalizeLocalMediaPath(rawInput = '') {
-  let line = String(rawInput || '').trim();
-  if (!line || line.includes('\n')) return '';
+  const raw = String(rawInput || '');
+  if (!raw || /[\r\n\0]/.test(raw)) return '';
+  let line = raw.trim();
+  if (!line) return '';
   if ((line.startsWith('"') && line.endsWith('"')) || (line.startsWith("'") && line.endsWith("'"))) {
     line = line.slice(1, -1).trim();
   }
@@ -129,6 +131,6 @@ export function normalizeLocalMediaPath(rawInput = '') {
     line.startsWith('\\\\');
   if (!looksLikeAbsPath) return '';
   const ext = path.extname(line).toLowerCase();
-  if (!ext || !EXT_TO_CHAT_MEDIA_MIME[ext]) return '';
+  if (!ext || !Object.prototype.hasOwnProperty.call(EXT_TO_CHAT_MEDIA_MIME, ext)) return '';
   return line;
 }
