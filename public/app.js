@@ -6169,9 +6169,21 @@ function renderMobileChatAndSwarm() {
           probeError: mn.probeError || mn.error || ''
         });
       }
+      const localSelfNodeId = String(
+        meshData?.selfNodeId ||
+        meshData?.nodeId ||
+        (meshData?.nodes || []).find((n) => n && n.isSelf)?.nodeId ||
+        ''
+      ).trim();
+      const isTrulySelf = (nodeObj) => {
+        if (!nodeObj || !nodeObj.nodeId) return false;
+        if (localSelfNodeId) return nodeObj.nodeId === localSelfNodeId;
+        return Boolean(nodeObj.isSelf || meshNodesById.get(nodeObj.nodeId)?.isSelf);
+      };
+
       desktopRoster.sort((a, b) => {
-        const aSelf = Number(Boolean(a.isSelf || meshNodesById.get(a.nodeId)?.isSelf));
-        const bSelf = Number(Boolean(b.isSelf || meshNodesById.get(b.nodeId)?.isSelf));
+        const aSelf = Number(isTrulySelf(a));
+        const bSelf = Number(isTrulySelf(b));
         if (bSelf !== aSelf) return bSelf - aSelf;
         return Number(Boolean(b.online)) - Number(Boolean(a.online));
       });
@@ -6179,7 +6191,7 @@ function renderMobileChatAndSwarm() {
       const hasSelected = selectedAiStationNodeId && desktopRoster.some((x) => x.nodeId === selectedAiStationNodeId);
       const selectedNode = hasSelected
         ? desktopRoster.find((x) => x.nodeId === selectedAiStationNodeId)
-        : (desktopRoster.find((x) => x.isSelf || meshNodesById.get(x.nodeId)?.isSelf)
+        : (desktopRoster.find((x) => isTrulySelf(x))
           || desktopRoster.find((x) => x.online !== false)
           || desktopRoster[0]
           || null);
@@ -6192,7 +6204,7 @@ function renderMobileChatAndSwarm() {
         : `<div class="ai-node-picker-grid" role="tablist" aria-label="Danh sách máy AI Swarm">${desktopRoster.map((item) => {
             const rn = meshNodesById.get(item.nodeId) || {};
             const itemOnline = item.online !== false && rn.online !== false;
-            const itemSelf = Boolean(item.isSelf || rn.isSelf);
+            const itemSelf = isTrulySelf(item);
             const plat = String(rn.platform || item.platform || '').toLowerCase();
             const osIcon = plat.includes('win') ? '🪟' : (plat.includes('darwin') || plat.includes('mac') ? '🍎' : (plat.includes('linux') ? '🐧' : '🖥️'));
             const dot = itemOnline ? '🟢' : '⚫';
@@ -6674,7 +6686,7 @@ function renderMobileChatAndSwarm() {
               return `
                 <div class="ai-station-card ${isOnline ? '' : 'offline'}">
                   <div class="ai-station-head">
-                    <span class="node-title">${rawNode.slot ? `<span class="node-slot-tag">/${rawNode.slot}</span> ` : ''}🤖 ${escapeHtml(r.nodeName)}${(r.isSelf || rawNode.isSelf) ? ' <span class="ai-node-self-tag">⭐ Máy này</span>' : ''}</span>
+                    <span class="node-title">${rawNode.slot ? `<span class="node-slot-tag">/${rawNode.slot}</span> ` : ''}🤖 ${escapeHtml(r.nodeName)}${isTrulySelf(r) ? ' <span class="ai-node-self-tag">⭐ Máy này</span>' : ''}</span>
                     ${enginePill}
                   </div>
                   <div class="node-meta">

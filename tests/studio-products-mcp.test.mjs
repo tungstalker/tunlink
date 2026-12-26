@@ -7,6 +7,8 @@ import {
   STUDIO_PRODUCTS,
   STUDIO_TOOL_CATALOG,
   buildStudioToolsCatalog,
+  invalidateLocalStudioAppsCache,
+  detectLocalStudioApps,
   StudioCompanionManager,
   TUNLINK_MCP_TOOLS,
   handleTunLinkMcpRpc,
@@ -24,6 +26,16 @@ test('STUDIO_PRODUCTS defines video, game, admin, and bridge standalone apps', (
     assert.ok(p.path.startsWith('/products/'));
     assert.ok(Array.isArray(p.mcpTools) && p.mcpTools.length > 0);
   }
+});
+
+test('detectLocalStudioApps caches results and invalidateLocalStudioAppsCache clears cache', async () => {
+  invalidateLocalStudioAppsCache();
+  const a1 = await detectLocalStudioApps({ force: true });
+  const a2 = await detectLocalStudioApps();
+  assert.strictEqual(a2, a1);
+  invalidateLocalStudioAppsCache();
+  const a3 = await detectLocalStudioApps();
+  assert.notStrictEqual(a3, a1);
 });
 
 test('StudioCompanionManager handles register, heartbeat, enqueue, claim, and complete lifecycle', () => {

@@ -114,7 +114,18 @@ const STUDIO_APP_PROBES = [
   { id: 'node', name: 'Node.js', category: 'admin', bin: 'node', args: ['--version'] }
 ];
 
-export async function detectLocalStudioApps({ execFn = execFileAsync } = {}) {
+const LOCAL_APPS_CACHE_TTL_MS = 15_000;
+let _localAppsCache = { at: 0, data: null };
+
+export function invalidateLocalStudioAppsCache() {
+  _localAppsCache = { at: 0, data: null };
+}
+
+export async function detectLocalStudioApps({ execFn = execFileAsync, force = false } = {}) {
+  const isDefaultExec = execFn === execFileAsync;
+  if (isDefaultExec && !force && _localAppsCache.data && Date.now() - _localAppsCache.at < LOCAL_APPS_CACHE_TTL_MS) {
+    return _localAppsCache.data;
+  }
   const env = buildToolProcessEnv();
   const results = await Promise.all(STUDIO_APP_PROBES.map(async (spec) => {
     try {
@@ -139,6 +150,7 @@ export async function detectLocalStudioApps({ execFn = execFileAsync } = {}) {
       };
     }
   }));
+  if (isDefaultExec) _localAppsCache = { at: Date.now(), data: results };
   return results;
 }
 
@@ -818,6 +830,19 @@ export const TUNLINK_MCP_TOOLS = [
         category: { type: 'string', description: 'Lọc theo danh mục (tùy chọn).' }
       }
     }
+  },
+  {
+    name: 'tunlink_run_lightweight_pipeline',
+    description: 'Chạy pipeline sáng tạo/dữ liệu gọn nhẹ không cần GUI: sculta_render, d2_to_webp, typst_pdf, pandoc_html, duckdb_sql.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pipeline: { type: 'string', enum: ['sculta_render', 'd2_to_webp', 'typst_pdf', 'pandoc_html', 'duckdb_sql'] },
+        input: { type: 'string' },
+        cleanup: { type: 'boolean' }
+      },
+      required: ['pipeline']
+    }
   }
 ];
 
@@ -1324,6 +1349,18 @@ export async function handleTunLinkMcpRpc({ body = {}, ctx = {} } = {}) {
           ? { ok: true, category: cat, best: lb.best?.[cat] || null, ranked: lb.rankedByCategory?.[cat] || [] }
           : { ok: true, ...lb };
         return { jsonrpc: '2.0', id, result: formatMcpToolResult(payload, false) };
+      }
+
+      if (toolName === 'tunlink_run_lightweight_pipeline') {
+        if (typeof ctx.runLightweightPipelineFn !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'Lightweight pipeline runner chưa được gắn vào MCP context.' }, true) };
+        }
+        const out = await ctx.runLightweightPipelineFn({
+          pipeline: String(args.pipeline || ''),
+          input: String(args.input || ''),
+          cleanup: args.cleanup !== false
+        });
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult(out, out?.ok === false) };
       }
 
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown MCP tool: ${toolName}` } };

@@ -33,7 +33,7 @@ test('AI Swarm tab renders compact machine picker grid, defaults to local host, 
   assert.match(appJs, /ai-node-picker-grid/);
   assert.match(appJs, /ai-node-pill-card/);
   assert.match(appJs, /ai-engine-tabs/);
-  assert.match(appJs, /desktopRoster\.find\(\(x\)\s*=>\s*x\.isSelf/);
+  assert.match(appJs, /desktopRoster\.find\(\(x\)\s*=>\s*isTrulySelf\(x\)\)/);
 
   // Secondary heavy cards should start collapsed by default for cleaner UI
   assert.doesNotMatch(indexHtml, /id="project-harness-card"\s+open/);

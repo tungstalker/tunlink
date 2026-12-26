@@ -95,7 +95,20 @@
 - **CSS Contrast Sweep**: added `color-scheme: dark` + dark `option` guards in `public/alliance.css`, `public/hub.css`, and `public/worklog-daily.css`.
 - **3rd Multi-OS Sandbox VM Verified**: `ubuntu-tunlink-test` (`Ubuntu 24.04.5 LTS`, `x86_64`) created, exec'd, stopped cleanly in 11s.
 
-## Overnight Backlog (Wave 3+)
+## Wave 3 Overnight Update (`v5.25.78`)
+- **Local AI Swarm Fan-Out (`overnight-w3`)**: 2/2 OK in `11.0s` (`358` local tokens, `0` cloud tokens).
+- **Studio App Probe Cache**: `detectLocalStudioApps()` now caches for 15s (`invalidateLocalStudioAppsCache()`).
+- **5/5 Real Cross-Tool Lightweight Pipelines MCP (`tunlink_run_lightweight_pipeline` + `POST /api/studio/tool-benchmarks/pipeline`)**:
+  - `sculta_render`: `ok=true`, `7,780 B` PNG (`238ms`)
+  - `d2_to_webp` (`d2 -> resvg -> sharp-img`): `ok=true`, `1,636 B` WebP (`81ms`)
+  - `typst_pdf`: `ok=true`, `7,521 B` PDF (`68ms`)
+  - `pandoc_html`: `ok=true`, `68 B` HTML (`120ms`)
+  - `duckdb_sql`: `ok=true`, `16 B` JSON (`33ms`) + SQL file-write/extension guardrail.
+- **Browser Visual UI Check (verified live via browser subagent)**:
+  - `/products/video`: **FIXED** — `<select id="video-node-select">` confirmed dark navy background with crisp light text (no white-on-white!).
+  - `/ai`: Caught & **FIXED** real duplicate `⭐ Máy này` bug (remote Hub roster relayed its own `isSelf: true`, causing `tungstalker-ubuntu24` to be auto-selected instead of `tun-ubun-3080`!). Fixed via `localSelfNodeId` / `isTrulySelf()` in `public/app.js`, wrapped `.ai-node-pill-top` so names don't clip sharply, and wrapped `#ai-cluster-routing-card .form-row`.
+
+## Overnight Backlog (Wave 4+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):
    - `tungstalker-ubuntu24` (4GB GTX 1050): pull `qwen2.5-coder:3b` or `gemma3:4b` (vision!) via `POST /api/ai-control/pull-model`.

@@ -352,7 +352,8 @@ import {
   runToolBenchmark,
   runAllInstalledBenchmarks,
   rateTool,
-  getBestToolByCategory
+  getBestToolByCategory,
+  runLightweightPipeline
 } from './tool-benchmarks.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
@@ -377,7 +378,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.77';
+let APP_VERSION = '5.25.78';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -4679,7 +4680,8 @@ async function buildTunLinkMcpCtx() {
       }
       return await runAllInstalledBenchmarks({ dataDir: DATA_DIR });
     },
-    getToolLeaderboardFn: () => getBestToolByCategory(DATA_DIR)
+    getToolLeaderboardFn: () => getBestToolByCategory(DATA_DIR),
+    runLightweightPipelineFn: (opts = {}) => runLightweightPipeline(opts)
   };
 }
 
@@ -16290,6 +16292,19 @@ async function handleRequestInner(req, res) {
           });
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi đánh giá công cụ.' });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/tool-benchmarks/pipeline') {
+        try {
+          const body = await readJsonBody(req);
+          const out = await runLightweightPipeline({
+            pipeline: body?.pipeline,
+            input: body?.input || '',
+            cleanup: body?.cleanup !== false
+          });
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi chạy lightweight pipeline.' });
         }
       }
       if (req.method === 'GET' && pathname === '/api/studio/guide') {

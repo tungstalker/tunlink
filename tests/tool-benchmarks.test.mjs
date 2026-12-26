@@ -12,7 +12,9 @@ import {
   runAllInstalledBenchmarks,
   rateTool,
   getBestToolByCategory,
-  buildToolRecommendationsPromptBlock
+  buildToolRecommendationsPromptBlock,
+  LIGHTWEIGHT_PIPELINES,
+  runLightweightPipeline
 } from '../src/tool-benchmarks.mjs';
 
 test('catalog includes sculta, typst, d2, marp-cli, resvg, yt-dlp, sox, and cli-anything', () => {
@@ -92,4 +94,15 @@ test('runToolBenchmark, rateTool, getBestToolByCategory, and prompt block persis
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('runLightweightPipeline validates pipeline names and blocks unsafe DuckDB SQL', async () => {
+  assert.ok(LIGHTWEIGHT_PIPELINES.includes('d2_to_webp'));
+  assert.ok(LIGHTWEIGHT_PIPELINES.includes('sculta_render'));
+  await assert.rejects(() => runLightweightPipeline({ pipeline: 'unknown_pipe' }), /không hợp lệ/);
+  await assert.rejects(
+    () => runLightweightPipeline({ pipeline: 'duckdb_sql', input: "COPY (SELECT 1) TO '/tmp/x.csv';" }),
+    /bị chặn/
+  );
+  await assert.rejects(() => runLightweightPipeline({ pipeline: 'duckdb_sql', input: '' }), /Thiếu câu lệnh SQL/);
 });
