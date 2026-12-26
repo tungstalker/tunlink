@@ -20,6 +20,7 @@ import {
   sanitizeTextForStorage
 } from '../src/secret-guard.mjs';
 import { SwarmOrchestrator } from '../src/swarm.mjs';
+import { safeResolveInRoot } from '../src/files.mjs';
 import { isAllowedPortalSlotApiPath } from '../src/slots.mjs';
 import {
   CHAT_MEDIA_MIME_EXT,
@@ -279,4 +280,22 @@ test('ChatMediaVault refuses to overwrite corrupt key file and backup download s
   const block = serverSrc.slice(idx, idx + 700);
   assert.match(block, /\.replace\(\/\["\\r\\n\]\/g,\s*'_'\)/);
   assert.match(block, /'X-Content-Type-Options':\s*'nosniff'/);
+});
+
+test('safeResolveInRoot blocks ancestor symlink escape and dangling symlinks', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-files-symlink-'));
+  try {
+    const rootDir = path.join(tmpRoot, 'inbox');
+    const outsideDir = path.join(tmpRoot, 'outside');
+    fs.mkdirSync(rootDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.symlinkSync(outsideDir, path.join(rootDir, 'escape'), 'dir');
+    fs.symlinkSync(path.join(outsideDir, 'missing.txt'), path.join(rootDir, 'dangling.txt'));
+
+    assert.throws(() => safeResolveInRoot(rootDir, 'escape/nested/file.txt'), /symlink/i);
+    assert.throws(() => safeResolveInRoot(rootDir, 'dangling.txt'), /symlink/i);
+    assert.equal(safeResolveInRoot(rootDir, 'safe/sub/file.txt'), path.join(rootDir, 'safe', 'sub', 'file.txt'));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

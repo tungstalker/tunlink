@@ -386,13 +386,14 @@ export class AntigravityBridgeManager {
         const ok = res?.ok !== false;
         let replyText = '';
         if (Array.isArray(res?.results)) {
+          const perCap = Math.max(450, Math.min(1200, Math.floor(3800 / Math.max(1, res.results.length))));
           const lines = res.results.map((r, i) => {
             const name = r?.node_name || r?.nodeName || r?.node_id || `worker-${i + 1}`;
             const mod = r?.model || '';
             const st = r?.ok !== false ? 'OK' : 'ERR';
             const dur = r?.duration_ms ? `${r.duration_ms}ms` : '';
             const fb = r?.failoverFrom ? ` 🔁fb:${r.failoverFrom}` : '';
-            const body = String(r?.reply || r?.error || '').trim().slice(0, 1200);
+            const body = String(r?.reply || r?.error || '').trim().slice(0, perCap);
             return `### [${st}] ${r?.title || r?.subtask_id || `part-${i + 1}`} — ${name} (${mod} ${dur}${fb})\n${body}`;
           });
           replyText = `Swarm fan-out: ${res.succeededCount ?? res.results.filter((x) => x?.ok !== false).length}/${res.subtaskCount ?? res.results.length} OK (${res.total_duration_ms || 0}ms, ${res.total_tokens || 0} local tokens)\n\n${lines.join('\n\n')}`;
@@ -409,7 +410,7 @@ export class AntigravityBridgeManager {
           Array.isArray(res?.results)
             ? `Mode: Swarm Fan-Out (${res.results.length} subtasks)`
             : `Node: ${res?.nodeName || task.targetNodeId || 'auto'} | Model: ${res?.model || task.model || 'auto'}`,
-          `Kết quả:\n${replyText.slice(0, 4200)}`
+          `Kết quả:\n${replyText.slice(0, 5200)}`
         ];
         if (task.nextActionHint) {
           msgParts.push(`Bước tiếp theo đề xuất cho Antigravity: ${task.nextActionHint}`);

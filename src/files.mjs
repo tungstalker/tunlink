@@ -15,13 +15,42 @@ export function sanitizeFileName(rawName) {
   return cleaned.slice(0, 200);
 }
 
+export function assertPathWithinRealRoot(rootDir, targetPath, errMsg = 'Đường dẫn vượt ra ngoài thư mục cho phép.') {
+  const rootNorm = path.resolve(rootDir);
+  const full = path.resolve(targetPath);
+  if (full !== rootNorm && !full.startsWith(rootNorm + path.sep)) {
+    throw new Error(errMsg);
+  }
+  if (!fs.existsSync(rootNorm)) return full;
+  const realRoot = fs.realpathSync(rootNorm);
+  if (full !== rootNorm) {
+    try {
+      if (fs.lstatSync(full).isSymbolicLink()) {
+        throw new Error(`Từ chối symlink vượt ra ngoài thư mục cho phép: ${path.basename(full)}`);
+      }
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+  }
+  let probe = full;
+  while (probe && !fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  if (probe && fs.existsSync(probe)) {
+    const realProbe = fs.realpathSync(probe);
+    if (realProbe !== realRoot && !realProbe.startsWith(realRoot + path.sep)) {
+      throw new Error(`Từ chối symlink vượt ra ngoài thư mục cho phép: ${path.basename(full)}`);
+    }
+  }
+  return full;
+}
+
 export function safeResolveInRoot(rootDir, relPath = '') {
   const rootNorm = path.resolve(rootDir);
   const full = path.resolve(rootNorm, relPath || '.');
-  if (full !== rootNorm && !full.startsWith(rootNorm + path.sep)) {
-    throw new Error(`Đường dẫn vượt ra ngoài thư mục cho phép: ${relPath}`);
-  }
-  return full;
+  return assertPathWithinRealRoot(rootNorm, full, `Đường dẫn vượt ra ngoài thư mục cho phép: ${relPath}`);
 }
 
 function pickUniquePath(dir, fileName) {

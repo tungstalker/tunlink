@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { DATA_DIR, CONFIG_PATH, ensureDataDir } from './config.mjs';
 import { getOrCreateVaultKeyFile, encryptVaultSecret, decryptVaultSecret } from './vault-crypto.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
+import { assertPathWithinRealRoot } from './files.mjs';
 import {
   normalizeWebdavUrl,
   normalizeWebdavBasePath,
@@ -106,11 +107,7 @@ function safeJoinInside(rootDir, relPath = '') {
   const absRoot = path.resolve(rootDir);
   const cleanRel = sanitizeRelPath(relPath);
   const full = cleanRel ? path.resolve(absRoot, ...cleanRel.split('/')) : absRoot;
-  const rootPrefix = absRoot.endsWith(path.sep) ? absRoot : absRoot + path.sep;
-  if (full !== absRoot && !full.startsWith(rootPrefix)) {
-    throw new Error('Đường dẫn vượt ra ngoài ổ Cloud được cấp phép.');
-  }
-  return full;
+  return assertPathWithinRealRoot(absRoot, full, 'Đường dẫn vượt ra ngoài ổ Cloud được cấp phép.');
 }
 
 function encodeRfc2047(text) {
@@ -1567,7 +1564,7 @@ export class CloudHubManager {
     if (drive.kind === 'local-cloud') {
       const full = safeJoinInside(drive.rootPath, cleanRel);
       fs.mkdirSync(path.dirname(full), { recursive: true });
-      fs.writeFileSync(full, buf);
+      atomicWriteFileSync(full, buf);
       drive.stats.writes = (drive.stats.writes || 0) + 1;
       drive.stats.lastSyncAt = new Date().toISOString();
       this.save();

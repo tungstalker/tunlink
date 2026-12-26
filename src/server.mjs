@@ -379,7 +379,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.140';
+let APP_VERSION = '5.25.141';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -20711,6 +20711,7 @@ async function handleRequestInner(req, res) {
         res.writeHead(200, {
           'Content-Type': 'application/octet-stream',
           'Content-Length': file.size,
+          'X-Content-Type-Options': 'nosniff',
           'X-File-Name': encodeURIComponent(sanitizeFileName(file.name))
         });
         return fs.createReadStream(file.fullPath).pipe(res);
