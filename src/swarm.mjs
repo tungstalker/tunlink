@@ -31,6 +31,7 @@ import {
   getGitSnapshot,
   runShell,
   callOllamaChat,
+  isThinkingCapableOllamaModel,
   extractJsonObject,
   runCliAgent,
   runIsolatedWorkerSubtask,
@@ -3356,6 +3357,8 @@ export class SwarmOrchestrator {
       const subId = String(st.id || `s${idx + 1}`);
       const subPrompt = String(st.prompt || st.instruction || st.title || '');
       const explicitWeight = String(st.weight || st.tier || '').trim().toLowerCase();
+      const requestedModel = String(st.model || '').trim();
+      const think = typeof st.think === 'boolean' ? st.think : undefined;
       const explicitNode = st.targetNodeId
         ? roster.find((r) => r && r.online !== false && (r.nodeId === st.targetNodeId || String(r.nodeName || '').toLowerCase() === String(st.targetNodeId).toLowerCase()) && (r.ollamaAvailable || r.strataAvailable || r.basaltAvailable || r.magnitudeAvailable))
         : null;
@@ -3373,7 +3376,7 @@ export class SwarmOrchestrator {
       if (pick.node?.nodeId) {
         plannedCounts.set(pick.node.nodeId, (plannedCounts.get(pick.node.nodeId) || 0) + 1);
       }
-      return { subId, title: String(st.title || subId), prompt: subPrompt, weight: explicitWeight, pick };
+      return { subId, title: String(st.title || subId), prompt: subPrompt, weight: explicitWeight, requestedModel, think, pick };
     });
 
     const runWithTimeout = async (fn, timeoutMs) => {
@@ -3405,7 +3408,7 @@ export class SwarmOrchestrator {
     });
 
     const settled = await Promise.allSettled(
-      assignments.map(async ({ subId, title, prompt: subPrompt, weight: explicitWeight, pick }) => {
+      assignments.map(async ({ subId, title, prompt: subPrompt, weight: explicitWeight, requestedModel, think, pick }) => {
         const t0 = Date.now();
         if (!pick.node) {
           const rec = this.recordDispatchTelemetry({
@@ -3422,7 +3425,13 @@ export class SwarmOrchestrator {
           });
           return { subtask_id: subId, title, ok: false, weight: pick.weight, routingReason: pick.reason, error: pick.reason, telemetry: rec };
         }
-        const chosenModel = pick.node.activeModel || pick.node.models?.[0] || '';
+        const hasNodeModels = Array.isArray(pick.node.models) && pick.node.models.length > 0;
+        const canUseRequested = Boolean(requestedModel)
+          && requestedModel.toLowerCase() !== 'auto'
+          && (!hasNodeModels || pick.node.models.includes(requestedModel));
+        const chosenModel = canUseRequested
+          ? requestedModel
+          : (pick.node.activeModel || pick.node.models?.[0] || '');
         try {
           const r = await runWithTimeout(() => this.callNodeAi({
             targetNodeId: pick.node.nodeId,
@@ -3430,7 +3439,8 @@ export class SwarmOrchestrator {
             model: chosenModel,
             prompt: subPrompt,
             pinEngine: true,
-            rootTaskId: rid
+            rootTaskId: rid,
+            ...(typeof think === 'boolean' ? { think } : {})
           }), subtaskTimeoutMs);
           if (r?.ok === false) {
             throw new Error(r?.error || 'Local AI returned ok=false');
@@ -3501,7 +3511,8 @@ export class SwarmOrchestrator {
                   model: fbModel,
                   prompt: subPrompt,
                   pinEngine: true,
-                  rootTaskId: rid
+                  rootTaskId: rid,
+                  ...(typeof think === 'boolean' ? { think } : {})
                 }), subtaskTimeoutMs);
                 if (fbRes?.ok === false) {
                   throw new Error(fbRes?.error || 'Fallback Local AI returned ok=false');
@@ -3886,7 +3897,8 @@ export class SwarmOrchestrator {
     }
   }
 
-  async _callNodeAiCore({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], imageParts = [], signal = null, onDelta = null, pinEngine = false, deferLocalFallback = false, noRelay = false }) {
+  async _callNodeAiCore({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], imageParts = [], signal = null, onDelta = null, pinEngine = false, deferLocalFallback = false, noRelay = false, think = undefined }) {
+    const optThink = typeof think === 'boolean' ? think : undefined;
     const cfg = this.getConfig();
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
     if (!resolved || (resolved.node?.viaHub && !resolved.baseUrl)) {
@@ -3910,7 +3922,8 @@ export class SwarmOrchestrator {
                 messages,
                 prompt,
                 from: 'hub-relay',
-                noRelay: true
+                noRelay: true,
+                ...(optThink !== undefined ? { think: optThink } : {})
               }),
               signal: signal || undefined
             },
@@ -4471,14 +4484,14 @@ export class SwarmOrchestrator {
           let activeMod = useModel;
           let reply;
           try {
-            reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive });
+            reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
           } catch (err) {
             if (err?.code === 'JOB_CANCELLED' || signal?.aborted) throw err;
             if (/404|not found/i.test(String(err?.message || ''))) {
               const fb = await resolveLiveOllamaFallback(`${cfg.ollamaUrl}/api/tags`, null, activeMod);
               if (!fb) throw err;
               activeMod = fb;
-              reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, fb, chatMessages, { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive });
+              reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, fb, chatMessages, { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
             } else {
               throw err;
             }
@@ -4496,7 +4509,14 @@ export class SwarmOrchestrator {
           const pRes = await this.peerFetch(resolved, '/api/ai/api/chat', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-tunlink-engine': 'ollama' },
-            body: JSON.stringify({ model: modelToRun, messages: chatMessages, stream: false, keep_alive: effectiveKeepAlive, ...(numCtx >= 1024 ? { options: { num_ctx: numCtx } } : {}) }),
+            body: JSON.stringify({
+              model: modelToRun,
+              messages: chatMessages,
+              stream: false,
+              keep_alive: effectiveKeepAlive,
+              ...(optThink !== undefined && isThinkingCapableOllamaModel(modelToRun) ? { think: optThink } : {}),
+              ...(numCtx >= 1024 ? { options: { num_ctx: numCtx } } : {})
+            }),
             timeoutMs: 320000
           });
           const pRaw = await pRes.text();
@@ -4512,7 +4532,7 @@ export class SwarmOrchestrator {
               this.peerAuthHeaders(resolved.peer),
               remoteMod,
               chatMessages,
-              { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive }
+              { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) }
             );
           } else {
             reply = await callPeerOllamaViaTunnel(remoteMod);
@@ -4535,7 +4555,7 @@ export class SwarmOrchestrator {
                   this.peerAuthHeaders(resolved.peer),
                   fb,
                   chatMessages,
-                  { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive }
+                  { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) }
                 )
               : await callPeerOllamaViaTunnel(fb);
           } else if (this.peerFetch && resolved.baseUrl) {

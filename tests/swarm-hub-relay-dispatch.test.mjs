@@ -396,3 +396,126 @@ test('MeshDiscovery.syncAll coalesces concurrent calls and probePeerProfile guar
     globalThis.fetch = origFetch;
   }
 });
+
+test('isThinkingCapableOllamaModel detects reasoning models accurately', async () => {
+  const { isThinkingCapableOllamaModel } = await import('../src/executor.mjs');
+  assert.equal(isThinkingCapableOllamaModel('qwen3.5:4b'), true);
+  assert.equal(isThinkingCapableOllamaModel('qwen4:35b-a3b'), true);
+  assert.equal(isThinkingCapableOllamaModel('hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ4_XS'), true);
+  assert.equal(isThinkingCapableOllamaModel('deepseek-r1:8b'), true);
+  assert.equal(isThinkingCapableOllamaModel('qwq:32b'), true);
+  assert.equal(isThinkingCapableOllamaModel('qwen2.5-coder:7b'), false);
+  assert.equal(isThinkingCapableOllamaModel('llama3.2:3b'), false);
+  assert.equal(isThinkingCapableOllamaModel(''), false);
+});
+
+test('callOllamaChat threads think flag for reasoning models and retries once without think on HTTP 400', async () => {
+  const { callOllamaChat } = await import('../src/executor.mjs');
+  const origFetch = globalThis.fetch;
+  try {
+    const sentBodies = [];
+    globalThis.fetch = async (_url, opts) => {
+      const body = JSON.parse(String(opts.body || '{}'));
+      sentBodies.push(body);
+      if (sentBodies.length === 1) {
+        return new Response(JSON.stringify({ message: { content: 'FAST_OK' }, done_reason: 'stop' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (sentBodies.length === 2) {
+        return new Response(JSON.stringify({ message: { content: 'PLAIN_OK' }, done_reason: 'stop' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (sentBodies.length === 3) {
+        return new Response('model does not support thinking', { status: 400 });
+      }
+      return new Response(JSON.stringify({ message: { content: 'RETRY_OK' }, done_reason: 'stop' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    };
+
+    const r1 = await callOllamaChat('http://127.0.0.1:11434/api/chat', null, 'qwen3.5:4b', [{ role: 'user', content: 'hi' }], { think: false });
+    assert.equal(r1, 'FAST_OK');
+    assert.equal(sentBodies[0].think, false);
+
+    const r2 = await callOllamaChat('http://127.0.0.1:11434/api/chat', null, 'qwen2.5-coder:7b', [{ role: 'user', content: 'hi' }], { think: false });
+    assert.equal(r2, 'PLAIN_OK');
+    assert.equal('think' in sentBodies[1], false);
+
+    const r3 = await callOllamaChat('http://127.0.0.1:11434/api/chat', null, 'qwen3.5:4b', [{ role: 'user', content: 'hi' }], { think: false });
+    assert.equal(r3, 'RETRY_OK');
+    assert.equal(sentBodies[2].think, false);
+    assert.equal('think' in sentBodies[3], false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('runParallelFanOut honors explicit subtask.model and threads think flag through callNodeAi and hub-relay', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-fanout-model-'));
+  const origFetch = globalThis.fetch;
+  try {
+    const calls = [];
+    const fakeOrch = Object.create(SwarmOrchestrator.prototype);
+    fakeOrch.getConfig = () => ({ nodeId: 'node-heavy' });
+    fakeOrch.getLinkedNodes = async () => ([
+      {
+        nodeId: 'node-heavy',
+        nodeName: 'HeavyNode',
+        online: true,
+        ollama: { available: true, models: ['qwen4:35b-a3b', 'qwen2.5-coder:7b'] },
+        gpu: { gpus: [{ name: 'RTX 3080', vramGb: 24 }] },
+        ram: { totalGb: 64 },
+        activeModel: 'qwen4:35b-a3b',
+        models: ['qwen4:35b-a3b', 'qwen2.5-coder:7b']
+      }
+    ]);
+    fakeOrch.activeWorkByNode = new Map();
+    fakeOrch.roundRobinState = new Map();
+    fakeOrch.dispatchLogPath = path.join(tmp, 'dispatch.jsonl');
+    fakeOrch.postBusMessage = () => {};
+    fakeOrch.callNodeAi = async ({ targetNodeId, model, think }) => {
+      calls.push({ targetNodeId, model, think });
+      return { ok: true, nodeId: targetNodeId, nodeName: 'HeavyNode', model, reply: 'OK' };
+    };
+
+    const res = await fakeOrch.runParallelFanOut({
+      rootTaskId: 'model-pin-test',
+      subtasks: [
+        { id: 's1', targetNodeId: 'node-heavy', model: 'qwen2.5-coder:7b', think: false, prompt: 'code audit' },
+        { id: 's2', targetNodeId: 'node-heavy', model: 'nonexistent:99b', prompt: 'fallback model' }
+      ],
+      from: 'Tester'
+    });
+    assert.equal(res.succeededCount, 2);
+    assert.equal(calls.find((c) => c.model === 'qwen2.5-coder:7b')?.think, false);
+    assert.equal(calls.some((c) => c.model === 'qwen4:35b-a3b'), true);
+
+    let relayedBody = null;
+    globalThis.fetch = async (_url, opts) => {
+      relayedBody = JSON.parse(String(opts.body || '{}'));
+      return new Response(JSON.stringify({ ok: true, reply: 'PONG', nodeId: 'node-relay', nodeName: 'RelayPC' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    };
+    const sw = new SwarmOrchestrator({
+      jobsFile: path.join(tmp, 'jobs.json'),
+      getConfig: () => ({ nodeId: 'self-node', nodeName: 'Self' }),
+      resolveTarget: (id) => id === 'hub-1'
+        ? { isSelf: false, baseUrl: 'http://hub.local:48788', peer: { token: 't' }, node: { nodeId: 'hub-1', nodeName: 'Hub1', online: true } }
+        : null
+    });
+    sw.getKnownPeer = (id) => id === 'node-relay' ? { nodeId: 'node-relay', nodeName: 'RelayPC', viaHub: true, hubNodeId: 'hub-1' } : null;
+    await sw._callNodeAiCore({ targetNodeId: 'node-relay', engine: 'local-ai', model: 'qwen3.5:4b', prompt: 'ping', think: false });
+    assert.equal(relayedBody.think, false);
+    assert.equal(relayedBody.model, 'qwen3.5:4b');
+  } finally {
+    globalThis.fetch = origFetch;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

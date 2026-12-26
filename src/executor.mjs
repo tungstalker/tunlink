@@ -904,6 +904,12 @@ export async function callOllamaChatGuarded(aiEndpoint, authHeaders, rawModel, m
   }
 }
 
+const THINKING_OLLAMA_MODEL_RE = /(?:^|[/:_-])(qwen3(?:\.\d+)?|qwen4|deepseek-r1|qwq|magistral|gpt-oss|thinking)(?:[:/_-]|$)/i;
+
+export function isThinkingCapableOllamaModel(modelName = '') {
+  return THINKING_OLLAMA_MODEL_RE.test(String(modelName || '').trim());
+}
+
 export async function callOllamaChat(aiEndpoint, authHeaders, rawModel, messages, options = {}) {
   const model = coerceModelName(rawModel);
   const headers = { 'Content-Type': 'application/json', ...(authHeaders || {}) };
@@ -969,30 +975,47 @@ export async function callOllamaChat(aiEndpoint, authHeaders, rawModel, messages
   if (/^(-1|0|\d+[smhd])$/i.test(rawKeep)) {
     payload.keep_alive = rawKeep === '-1' ? -1 : (rawKeep === '0' ? 0 : rawKeep);
   }
-
-  let res;
-  try {
-    res = await fetch(aiEndpoint, {
-      method: 'POST',
-      headers,
-      signal: controller.signal,
-      body: JSON.stringify(payload)
-    });
-  } catch (err) {
-    cleanup();
-    if (abortReason === 'user-cancelled' || externalSignal?.aborted) {
-      throw makeCancelledError();
-    }
-    const detail = err?.name === 'AbortError'
-      ? `Quá thời gian chờ (${timeoutLabel()})`
-      : (err?.cause?.code || err?.cause?.message || err?.message || 'fetch failed');
-    throw new Error(`Không kết nối được AI (${aiEndpoint}): ${detail}`);
+  if (typeof options.think === 'boolean' && isThinkingCapableOllamaModel(model)) {
+    payload.think = options.think;
   }
 
+  const doOllamaFetch = async () => {
+    try {
+      return await fetch(aiEndpoint, {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify(payload)
+      });
+    } catch (err) {
+      cleanup();
+      if (abortReason === 'user-cancelled' || externalSignal?.aborted) {
+        throw makeCancelledError();
+      }
+      const detail = err?.name === 'AbortError'
+        ? `Quá thời gian chờ (${timeoutLabel()})`
+        : (err?.cause?.code || err?.cause?.message || err?.message || 'fetch failed');
+      throw new Error(`Không kết nối được AI (${aiEndpoint}): ${detail}`);
+    }
+  };
+
+  let res = await doOllamaFetch();
+
   if (!res.ok) {
-    cleanup();
-    const text = await res.text().catch(() => '');
-    throw new Error(`AI Hub error (${res.status}): ${text.slice(0, 300)}`);
+    let text = await res.text().catch(() => '');
+    if (res.status === 400 && payload.think !== undefined && /think/i.test(text)) {
+      delete payload.think;
+      armIdle();
+      res = await doOllamaFetch();
+      if (!res.ok) {
+        cleanup();
+        text = await res.text().catch(() => '');
+        throw new Error(`AI Hub error (${res.status}): ${text.slice(0, 300)}`);
+      }
+    } else {
+      cleanup();
+      throw new Error(`AI Hub error (${res.status}): ${text.slice(0, 300)}`);
+    }
   }
 
   const ct = String(res.headers.get('content-type') || '');
