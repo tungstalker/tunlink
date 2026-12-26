@@ -13,7 +13,7 @@ import { enforceNoLiesGate } from './verification-harness.mjs';
 const execFileAsync = promisify(execFile);
 
 // Extra hard-protected paths that autonomous self-heal must NEVER overwrite blindly
-export const PROTECTED_SELF_HEAL_RE = /(^|\/)(data\/|\.git\/|\.env\b|keys\/|vault|src\/auth\.mjs|src\/secret-guard\.mjs|src\/self-evolve\.mjs|package-lock\.json)/i;
+export const PROTECTED_SELF_HEAL_RE = /(^|\/)(data\/|\.git\/|\.env\b|keys\/|vault|src\/auth\.mjs|src\/secret-guard\.mjs|src\/self-evolve\.mjs|src\/owner-sovereignty\.mjs|src\/updater\.mjs|src\/antigravity-bridge\.mjs|package-lock\.json)/i;
 const CANARY_WINDOW_MS = 5 * 60 * 1000;
 export const SELF_EVOLVE_LOCATE_TIMEOUT_MS = 240_000;
 export const SELF_EVOLVE_ROUND_TIMEOUT_MS = 600_000;
@@ -371,6 +371,7 @@ export class SelfEvolveManager {
     worklog = null,
     onVersionBump = null,
     localMemory = null,
+    onEscalateAntigravity = null,
     dataDir = DATA_DIR,
     repoRoot = ROOT_DIR
   } = {}) {
@@ -381,6 +382,7 @@ export class SelfEvolveManager {
     this.worklog = worklog;
     this.onVersionBump = onVersionBump;
     this.localMemory = localMemory;
+    this.onEscalateAntigravity = typeof onEscalateAntigravity === 'function' ? onEscalateAntigravity : null;
     this.dataDir = dataDir || DATA_DIR;
     this.repoRoot = repoRoot || ROOT_DIR;
     this.issuesPath = path.join(this.dataDir, 'self-evolve.state.json');
@@ -992,7 +994,8 @@ export class SelfEvolveManager {
         runRec.status = 'rolled-back';
         runRec.finishedAt = new Date().toISOString();
         this.save();
-        return { ok: false, rolledBack: true, error: issue.lastError, issue, run: runRec };
+        try { this.onEscalateAntigravity?.({ issue, run: runRec, reason: issue.lastError }); } catch {}
+        return { ok: false, rolledBack: true, escalateToAntigravity: true, error: issue.lastError, issue, run: runRec };
       }
 
       issue.fixSummary = fixSummary || `Đã sửa ${modifiedFiles.length} file trong Worktree.`;

@@ -21,6 +21,7 @@ const FORBIDDEN_PATH_PATTERNS = [
   { re: /(^|\/)cloud-hub\.(vault\.json|key)$/i, reason: 'Kho lưu trữ Cloud Drive (Google Drive / OneDrive / GitHub) mã hóa' },
   { re: /(^|\/)ecosystem\.(vault\.json|key)$/i, reason: 'Kho cấu hình & API Key các Agent/Phần mềm (NOD/Unsloth/OpenClaw/Hermes)' },
   { re: /(^|\/)chat-bridge\.(vault\.json|key)$/i, reason: 'Kho Bot Token Telegram & Discord Chat Bridge mã hóa' },
+  { re: /(^|\/)owner-sovereignty\.(vault\.json|key|lock\.json)$/i, reason: 'Kho danh tính chủ sở hữu TunLink mã hóa (không được đẩy lên GitHub)' },
   { re: /(^|\/)backups(\/|$)/i, reason: 'Thư mục backup thiết bị cục bộ' },
   { re: /\.tlbak$/i, reason: 'File backup thiết bị TunLink (.tlbak)' },
   { re: /(^|\/)cli-profiles(\/|$)/i, reason: 'Thư mục phiên đăng nhập tài khoản CLI AI' },

@@ -1,4 +1,5 @@
 import { handleGpuFanRequest, initGpuFanOnStartup, stopGpuFanLoop } from './gpu-fan.mjs';
+import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -379,7 +380,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.145';
+let APP_VERSION = '5.25.147';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2114,6 +2115,7 @@ const geminiWebBridge = new GeminiWebBridge({ dataDir: DATA_DIR, browserAgent })
 const unifiedWebAiBridge = new UnifiedWebAiBridge({ dataDir: DATA_DIR });
 const skyDiveAgent = new SkyDiveAgentManager({ dataDir: DATA_DIR });
 const antigravityBridge = new AntigravityBridgeManager({ dataDir: DATA_DIR });
+const ownerSovereignty = new OwnerSovereigntyGuard({ dataDir: DATA_DIR });
 const swarmEscalation = new SwarmEscalationManager({ dataDir: DATA_DIR });
 const swarmEvolveWorkflows = new SwarmEvolveWorkflowManager({ dataDir: DATA_DIR });
 const swarmEconomy = new SwarmEconomyGateway({ dataDir: DATA_DIR });
@@ -3380,6 +3382,14 @@ const selfEvolve = new SelfEvolveManager({
   cloudHub,
   worklog,
   localMemory,
+  onEscalateAntigravity: ({ issue, reason }) => {
+    antigravityBridge.recordCallback?.({
+      title: `Self-Evolve Escalation: ${issue?.id || 'unknown'}`,
+      summary: String(reason || '').slice(0, 400),
+      source: 'self-evolve',
+      severity: 'high'
+    });
+  },
   onVersionBump: (nextVer) => {
     if (nextVer) APP_VERSION = nextVer;
   }
@@ -10155,6 +10165,7 @@ async function handleRequestInner(req, res) {
       pathname.startsWith('/api/chat-bridge/') ||
       pathname.startsWith('/api/evolve/') ||
       pathname.startsWith('/api/self-evolve/') ||
+      pathname.startsWith('/api/owner/') ||
       pathname.startsWith('/api/learning/') ||
       pathname.startsWith('/api/bandit/') ||
       pathname.startsWith('/api/memory/') ||
@@ -10757,6 +10768,8 @@ async function handleRequestInner(req, res) {
 
       // Broadcast update check/apply to online Swarm peers (Host + workers) with staggered rolling updates
       if (req.method === 'POST' && pathname === '/api/update/broadcast') {
+        const ownerGate = ownerSovereignty.requireOwnerSession(req.headers['x-tunlink-owner-token'], { allowWhenUnconfigured: true });
+        if (!ownerGate.ok) return sendJson(res, 403, ownerGate);
         const body = await readJsonBody(req).catch(() => ({}));
         const apply = body?.apply !== false;
         const includeSelf = Boolean(body?.includeSelf);
@@ -10852,6 +10865,8 @@ async function handleRequestInner(req, res) {
 
       // Rollback to any stored GitHub commit / version tag (keeps data/ intact & disables autoUpdate)
       if (req.method === 'POST' && pathname === '/api/update/rollback') {
+        const ownerGate = ownerSovereignty.requireOwnerSession(req.headers['x-tunlink-owner-token'], { allowWhenUnconfigured: true });
+        if (!ownerGate.ok) return sendJson(res, 403, ownerGate);
         const body = await readJsonBody(req);
         const result = await updater.rollbackToVersion(body.ref || body.sha || '', {
           versionLabel: body.version || ''
@@ -13513,12 +13528,54 @@ async function handleRequestInner(req, res) {
       }
 
       // =========================================================
+      // Owner Sovereignty Guard (Encrypted 2-Factor Owner Auth)
+      // =========================================================
+      if (req.method === 'GET' && pathname === '/api/owner/status') {
+        return sendJson(res, 200, { ok: true, ...ownerSovereignty.getStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/owner/enroll') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = ownerSovereignty.enrollOwner({
+          ownerName: body?.ownerName,
+          masterPassphrase: body?.masterPassphrase
+        });
+        return sendJson(res, out.ok ? 201 : (out.code === 'ALREADY_CONFIGURED' ? 409 : 400), out);
+      }
+      if (req.method === 'POST' && pathname === '/api/owner/verify') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = ownerSovereignty.verifyOwner({
+          ownerName: body?.ownerName,
+          masterPassphrase: body?.masterPassphrase,
+          ttlMs: body?.ttlMs
+        });
+        return sendJson(res, out.ok ? 200 : (out.code === 'OWNER_LOCKED_OUT' ? 429 : 401), out);
+      }
+      if (req.method === 'POST' && pathname === '/api/owner/rotate') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = ownerSovereignty.rotateCredentials({
+          currentName: body?.currentName,
+          currentPassphrase: body?.currentPassphrase,
+          newName: body?.newName,
+          newPassphrase: body?.newPassphrase
+        });
+        return sendJson(res, out.ok ? 200 : (out.code === 'OWNER_LOCKED_OUT' ? 429 : 401), out);
+      }
+      if (req.method === 'POST' && pathname === '/api/owner/lock') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const token = req.headers['x-tunlink-owner-token'] || body?.token || '';
+        const out = body?.all ? ownerSovereignty.revokeAllSessions() : ownerSovereignty.lockSession(token);
+        return sendJson(res, 200, out);
+      }
+
+      // =========================================================
       // Self-Evolve: Error/Friction Log -> AI Auto-Fix -> Test -> Publish GitHub
       // =========================================================
       if (req.method === 'GET' && pathname === '/api/evolve/state') {
         return sendJson(res, 200, selfEvolve.getPublicState());
       }
       if (req.method === 'POST' && pathname === '/api/evolve/settings') {
+        const ownerGate = ownerSovereignty.requireOwnerSession(req.headers['x-tunlink-owner-token'], { allowWhenUnconfigured: true });
+        if (!ownerGate.ok) return sendJson(res, 403, ownerGate);
         const body = await readJsonBody(req);
         return sendJson(res, 200, { ok: true, selfEvolve: selfEvolve.updateSettings(body) });
       }
@@ -13528,6 +13585,8 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, { ok: true, issue, selfEvolve: selfEvolve.getPublicState() });
       }
       if (req.method === 'POST' && pathname === '/api/evolve/fix') {
+        const ownerGate = ownerSovereignty.requireOwnerSession(req.headers['x-tunlink-owner-token'], { allowWhenUnconfigured: true });
+        if (!ownerGate.ok) return sendJson(res, 403, ownerGate);
         const body = await readJsonBody(req);
         try {
           const out = await selfEvolve.runSelfHealPipeline(body.issueId, {
@@ -13597,6 +13656,8 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, out);
       }
       if (req.method === 'POST' && pathname === '/api/self-evolve/run-cycle') {
+        const ownerGate = ownerSovereignty.requireOwnerSession(req.headers['x-tunlink-owner-token'], { allowWhenUnconfigured: true });
+        if (!ownerGate.ok) return sendJson(res, 403, ownerGate);
         const body = await readJsonBody(req).catch(() => ({}));
         const out = await selfEvolve.runAutonomousEvolutionCycle({
           proposalId: body?.proposalId || '',
