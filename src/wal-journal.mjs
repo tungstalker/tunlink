@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -119,9 +121,7 @@ export class WriteAheadJournal {
       }
 
       if (repairTruncated && truncatedCorruptLines > 0) {
-        const tmp = `${this.journalPath}.repair.tmp`;
-        fs.writeFileSync(tmp, validLines.length ? validLines.join('\n') + '\n' : '', 'utf8');
-        fs.renameSync(tmp, this.journalPath);
+        atomicWriteFileSync(this.journalPath, validLines.length ? validLines.join('\n') + '\n' : '', 'utf8');
       }
     }
 
@@ -142,11 +142,9 @@ export class WriteAheadJournal {
       updatedAt: new Date().toISOString(),
       snapshot
     };
-    const tmp = `${this.checkpointPath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(cp, null, 2) + '\n', 'utf8');
-    fs.renameSync(tmp, this.checkpointPath);
+    atomicWriteFileSync(this.checkpointPath, JSON.stringify(cp, null, 2) + '\n', 'utf8');
     if (fs.existsSync(this.journalPath)) {
-      fs.writeFileSync(this.journalPath, '', 'utf8');
+      atomicWriteFileSync(this.journalPath, '', 'utf8');
     }
     return cp;
   }
@@ -168,19 +166,21 @@ export class WriteAheadJournal {
       crc: crc32Hex(JSON.stringify({ lastSeq: preSeq, snapshot })),
       snapshot
     };
-    const tmp = `${this.checkpointPath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(cp, null, 2) + '\n', 'utf8');
-    // Verify checkpoint integrity before truncating the journal
-    const check = JSON.parse(fs.readFileSync(tmp, 'utf8'));
-    if (Number(check.lastSeq) !== preSeq || check.crc !== cp.crc) {
+    const tmp = `${this.checkpointPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(cp, null, 2) + '\n', 'utf8');
+      // Verify checkpoint integrity before truncating the journal
+      const check = JSON.parse(fs.readFileSync(tmp, 'utf8'));
+      if (Number(check.lastSeq) !== preSeq || check.crc !== cp.crc) {
+        throw new Error('WAL checkpoint verification failed — journal NOT truncated.');
+      }
+      fs.renameSync(tmp, this.checkpointPath);
+    } catch (err) {
       try { fs.unlinkSync(tmp); } catch {}
-      throw new Error('WAL checkpoint verification failed — journal NOT truncated.');
+      throw err;
     }
-    fs.renameSync(tmp, this.checkpointPath);
     if (fs.existsSync(this.journalPath)) {
-      const jTmp = `${this.journalPath}.empty.tmp`;
-      fs.writeFileSync(jTmp, '', 'utf8');
-      fs.renameSync(jTmp, this.journalPath);
+      atomicWriteFileSync(this.journalPath, '', 'utf8');
     }
     return { ok: true, lastSeq: preSeq, crc: cp.crc, truncatedBytes: 0 };
   }

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { routeTaskWithFallback } from './capability-routing.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 export const DEFAULT_LEASE_CONFIG = Object.freeze({
   leaseTtlMs: 25000,
@@ -90,11 +91,8 @@ export class TaskLeaseManager {
   _persistCheckpoint(taskId, checkpoints) {
     if (!this.checkpointDir) return;
     try {
-      fs.mkdirSync(this.checkpointDir, { recursive: true });
       const filePath = path.join(this.checkpointDir, `${sanitizeFileSegment(taskId)}.json`);
-      const tmpPath = `${filePath}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify({ taskId, checkpoints }, null, 2), 'utf8');
-      fs.renameSync(tmpPath, filePath);
+      atomicWriteFileSync(filePath, JSON.stringify({ taskId, checkpoints }, null, 2), 'utf8');
     } catch {}
   }
 

@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -100,11 +101,7 @@ export class AntigravityBridgeManager {
   }
 
   _save() {
-    fs.mkdirSync(path.dirname(this.storePath), { recursive: true });
-    const tmp = `${this.storePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmp, this.storePath);
-    try { fs.chmodSync(this.storePath, 0o600); } catch {}
+    atomicWriteFileSync(this.storePath, JSON.stringify(this.state, null, 2), { encoding: 'utf8', mode: 0o600 });
   }
 
   _resolveEffectiveSession() {

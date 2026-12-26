@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { atomicWriteFileSync } from '../src/atomic-fs.mjs';
+
+test('atomicWriteFileSync creates parent dirs, writes content cleanly, enforces mode, and leaves zero .tmp files', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-atomic-fs-'));
+  try {
+    const target = path.join(tmpDir, 'nested', 'state.json');
+    atomicWriteFileSync(target, '{"ok":true}', { encoding: 'utf8', mode: 0o600 });
+    assert.equal(fs.readFileSync(target, 'utf8'), '{"ok":true}');
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+    }
+    assert.deepEqual(fs.readdirSync(path.dirname(target)), ['state.json']);
+
+    // Overwriting an existing directory fails rename and MUST clean up temp file
+    const dirTarget = path.join(tmpDir, 'as-dir');
+    fs.mkdirSync(dirTarget);
+    assert.throws(() => atomicWriteFileSync(dirTarget, 'oops', 'utf8'));
+    const leftovers = fs.readdirSync(tmpDir).filter((f) => f.endsWith('.tmp'));
+    assert.deepEqual(leftovers, []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

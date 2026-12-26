@@ -312,9 +312,32 @@ export async function fetchRecentEmailsViaImap({
   const client = new SimpleImapClient(socket);
   try {
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`Không kết nối được ${host}:${port}.`)), timeoutMs);
-      socket.once('secureConnect', () => { clearTimeout(timer); resolve(); });
-      socket.once('error', (err) => { clearTimeout(timer); reject(err); });
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        socket.removeListener('secureConnect', onConnect);
+        socket.removeListener('error', onError);
+      };
+      const onConnect = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      };
+      const onError = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error(`Không kết nối được ${host}:${port}.`));
+      }, timeoutMs);
+      socket.once('secureConnect', onConnect);
+      socket.once('error', onError);
     });
     await client.waitGreeting(timeoutMs);
     await client.command(`LOGIN ${quoteImapString(cleanEmail)} ${quoteImapString(cleanPass)}`, timeoutMs);
