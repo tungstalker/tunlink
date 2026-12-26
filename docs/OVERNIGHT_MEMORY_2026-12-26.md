@@ -140,6 +140,10 @@
 - **4GB VRAM Concurrency Guard & Overflow** (`src/capability-routing.mjs`): `pickBalancedNodeForTask()` caps `<8GB` light nodes at `1` concurrent task (`>=8GB` at `2`) and automatically overflows extra `light` subtasks to spare `heavy` GPU nodes (`🌊 Light node bão hòa ... → san tải sang ...`), preventing overnight OOM/thrashing on GTX 1050 4GB while still keeping heavy GPUs shielded when light nodes have spare capacity.
 - **Bounded Atomic Telemetry Log Rotation** (`src/swarm.mjs`): `recordDispatchTelemetry()` trims `data/swarm-dispatch.log.jsonl` atomically (`.tmp` + `renameSync`) to the newest `1000` lines when exceeding `512 KB`.
 
+## Wave 9→10 Tool Expansion (`v5.25.85`)
+- **Live proof of 4GB overflow cooperation**: Wave 9 (`agytask-5874497db7`, 2 `light` subtasks) automatically ran `w9-vm-audit` on `tungstalker-ubuntu24` (`25.5s`) and overflowed `w9-audio-cad-tools` to `tun-ubun-3080` (`34.3s`) in parallel!
+- **Added 13th live lightweight GitHub tool — `oxipng` v10.2.1** (`oxipng/oxipng`, Rust static musl `1.1 MB` uncompressed, 0 dependency, lossless PNG optimizer): wired into `tools_manifest.json`, `src/tool-benchmarks.mjs`, `src/studio-products.mjs`, and installed/benchmarked in `data/tools/bin/oxipng`.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

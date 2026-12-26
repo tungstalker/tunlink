@@ -308,6 +308,24 @@ export const LIGHTWEIGHT_ALTERNATIVE_CATALOG = Object.freeze([
     description: 'CLI xử lý ảnh libvips siêu tốc (resize, convert PNG/JPG/WebP/AVIF) không cần mở GUI.',
     smokeCmd: 'sharp-img --version',
     realSmoke: 'sharp-img'
+  },
+  {
+    id: 'oxipng',
+    name: 'Oxipng',
+    icon: '🗜️',
+    category: 'graphics',
+    replaces: 'OptiPNG / GUI PNG compressors',
+    repo: 'oxipng/oxipng',
+    officialUrl: 'https://github.com/oxipng/oxipng',
+    approxMb: 1,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['video', 'game', 'admin'],
+    installKind: 'manifest',
+    manifestId: 'oxipng',
+    description: 'Tối ưu ảnh PNG không suy hao (lossless) bằng Rust (~1.1 MB static musl, 0 dependency).',
+    smokeCmd: 'oxipng --version',
+    realSmoke: 'oxipng'
   }
 ]);
 
@@ -501,6 +519,11 @@ function getSmokeCommandForTool(spec) {
   }
   if (spec.realSmoke === 'sharp-img') {
     return `sharp-img smoke`;
+  }
+  if (spec.realSmoke === 'oxipng') {
+    const tmpDir = os.tmpdir();
+    const inPng = path.join(tmpDir, 'tunlink-bench-oxi.png').replace(/\\/g, '/');
+    return `node -e "const fs=require('fs'),z=require('zlib');const crc=b=>{let c=~0;for(const x of b){c^=x;for(let k=0;k<8;k++)c=(c>>>1)^(0xedb88320&-(c&1));}return (~c)>>>0;};const ch=(t,d)=>{const tb=Buffer.from(t),l=Buffer.alloc(4);l.writeUInt32BE(d.length);const cb=Buffer.alloc(4);cb.writeUInt32BE(crc(Buffer.concat([tb,d])));return Buffer.concat([l,tb,d,cb]);};const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(8,0);ihdr.writeUInt32BE(8,4);ihdr[8]=8;ihdr[9]=2;const raw=Buffer.alloc(8*(1+8*3));fs.writeFileSync('${inPng}',Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),ch('IHDR',ihdr),ch('IDAT',z.deflateSync(raw)),ch('IEND',Buffer.alloc(0))]));" && oxipng -o 2 --strip safe "${inPng}" && rm -f "${inPng}" && oxipng --version`;
   }
   if (spec.smokeCmd) return spec.smokeCmd;
   return `${spec.id} --version`;

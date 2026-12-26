@@ -98,6 +98,7 @@ const STUDIO_APP_PROBES = [
   { id: 'edge-tts', name: 'Edge-TTS', category: 'video', bin: 'edge-tts', args: ['--version'] },
   { id: 'yt-dlp', name: 'yt-dlp', category: 'video', bin: 'yt-dlp', args: ['--version'] },
   { id: 'sharp-img', name: 'Sharp Image', category: 'video', bin: 'sharp-img', args: ['--version'] },
+  { id: 'oxipng', name: 'Oxipng', category: 'video', bin: 'oxipng', args: ['--version'] },
   { id: 'sculta', name: 'Sculta 3D', category: 'game', bin: 'sculta-3d', args: ['--help'] },
   { id: 'resvg', name: 'resvg', category: 'game', bin: 'resvg', args: ['--version'] },
   { id: 'blender', name: 'Blender 3D', category: 'game', bin: 'blender', args: ['--version'] },
