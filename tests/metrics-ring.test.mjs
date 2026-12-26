@@ -102,3 +102,15 @@ test('header/topbar offset and action button wrap guards prevent desktop clippin
   assert.match(styleCss, /\.header-inner\s+\.top-actions\s*\{[^}]*flex-shrink:\s*1;/);
   assert.match(productsCss, /\.studio-topbar\s*\{[^}]*top:\s*var\(--tl-topbar-h,\s*0px\);/);
 });
+
+test('telemetry exposes viaHub metadata and /ai renders high-contrast via Hub badge', async () => {
+  const fs = await import('node:fs');
+  const serverMjs = fs.readFileSync(new URL('../src/server.mjs', import.meta.url), 'utf8');
+  const appJs = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const styleCss = fs.readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+
+  assert.match(serverMjs, /viaHub:\s*Boolean\(r\.viaHub\)/);
+  assert.match(appJs, /n\.viaHub[\s\S]{0,160}tl-via-hub-tag/);
+  assert.match(styleCss, /#ai-swarm-load-banner\s+\.tl-via-hub-tag\s*\{/);
+  assert.match(styleCss, /html\[data-theme="light"\]\s+#ai-swarm-load-banner\s+\.tl-via-hub-tag/);
+});

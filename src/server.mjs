@@ -379,7 +379,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.101';
+let APP_VERSION = '5.25.102';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -19586,6 +19586,9 @@ async function handleRequestInner(req, res) {
             nodeId: r.nodeId,
             nodeName: r.nodeName,
             online: r.online,
+            viaHub: Boolean(r.viaHub),
+            hubNodeId: r.hubNodeId || '',
+            routeType: r.routeType || '',
             tier: r.tier,
             activeCount,
             avgLatencyMs,

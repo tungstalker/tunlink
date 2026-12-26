@@ -7418,3 +7418,22 @@ html.tl-embed-mode .tl-ws-launcher {
 .tab-pane:has(> .tl-sec-nav-bar) > .card {
   padding: 12px 14px;
 }
+
+#ai-swarm-load-banner .tl-via-hub-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  white-space: nowrap;
+}
+html[data-theme="light"] #ai-swarm-load-banner .tl-via-hub-tag {
+  background: rgba(2, 132, 199, 0.12);
+  color: #0369a1;
+  border-color: rgba(2, 132, 199, 0.32);
+}

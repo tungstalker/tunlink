@@ -27833,7 +27833,10 @@ window.refreshSwarmLoadBanner = async function () {
       const isErr = Boolean(n.activeCount > 0 && (n.load > 1 || n.vramAlert));
       const isWarn = Boolean(!isErr && (n.activeCount > 0 || n.vramAlert));
       const cls = isErr ? 'pill-err' : (isWarn ? 'pill-busy' : 'pill-ok');
-      return `<span class="pill ${cls}">${escapeHtml(n.nodeName)}: active=${n.activeCount}, load=${n.load}/${n.capacity}${lat}${vramTag}</span>`;
+      const viaHubBadge = n.viaHub
+        ? ` <span class="tl-via-hub-tag" title="Kết nối qua Hub relay">via Hub</span>`
+        : '';
+      return `<span class="pill ${cls}">${escapeHtml(n.nodeName)}: active=${n.activeCount}, load=${n.load}/${n.capacity}${lat}${vramTag}${viaHubBadge}</span>`;
     }).join(' ');
     const metricsPill = mData?.count > 0
       ? `<span class="pill ${(mData.alerts?.length || 0) > 0 ? 'pill-busy' : 'pill-idle'}">📊 p50=${mData.p50Ms}ms • p95=${mData.p95Ms}ms • err=${Math.round((mData.errorRate || 0) * 100)}%${(mData.alerts?.length || 0) > 0 ? ` • ⚠️${mData.alerts.length}` : ''}</span>`
