@@ -27837,6 +27837,13 @@ window.refreshSwarmLoadBanner = async function () {
     const metricsPill = mData?.count > 0
       ? `<span class="pill ${(mData.alerts?.length || 0) > 0 ? 'pill-busy' : 'pill-idle'}">📊 p50=${mData.p50Ms}ms • p95=${mData.p95Ms}ms • err=${Math.round((mData.errorRate || 0) * 100)}%${(mData.alerts?.length || 0) > 0 ? ` • ⚠️${mData.alerts.length}` : ''}</span>`
       : '';
+    const tokenSavePct = Math.round((Number(mData?.tokenSavingRatio) || 0) * 100);
+    const savingPill = (Number(mData?.totalTokens) || 0) > 0
+      ? `<span class="pill ${tokenSavePct >= 80 ? 'pill-ok' : 'pill-busy'}" title="Local=${mData.localTokens || 0} tok • Cloud=${mData.cloudFallbackTokens || 0} tok • Failover=${mData.failoverCount || 0}">💚 Local ${tokenSavePct}%</span>`
+      : '';
+    const breakerPill = mData?.watchdogBreakerOpen
+      ? `<span class="pill pill-err" title="${escapeHtml((mData.watchdogBreakers?.openActions || []).join(', '))}">🛡️ Breaker OPEN</span>`
+      : '';
     const isDraining = Boolean(dData?.draining);
     const drainPill = isDraining
       ? `<span class="pill pill-err">🛑 DRAIN MODE</span>`
@@ -27866,7 +27873,7 @@ window.refreshSwarmLoadBanner = async function () {
     }
     const recoverBtn = `<button type="button" class="btn btn-xs btn-ghost" onclick="window.recoverAntigravityBridge?.()">♻️ Check Bridge</button>`;
     const drainBtn = `<button type="button" class="btn btn-xs ${isDraining ? 'btn-primary' : 'btn-ghost'}" onclick="window.toggleSwarmDrainMode?.(${!isDraining})">${isDraining ? '▶️ Mở lại Swarm' : '⏸️ Drain bảo trì'}</button>`;
-    el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>⚖️ Tải Swarm:</strong>${coopPill}${bridgePill}${pills || '<span class="muted">Chưa có node online</span>'}${metricsPill}${drainPill}</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span class="muted small-text">${escapeHtml(advice)}</span>${recoverBtn}${drainBtn}</div>`;
+    el.innerHTML = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>⚖️ Tải Swarm:</strong>${coopPill}${bridgePill}${savingPill}${breakerPill}${pills || '<span class="muted">Chưa có node online</span>'}${metricsPill}${drainPill}</div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span class="muted small-text">${escapeHtml(advice)}</span>${recoverBtn}${drainBtn}</div>`;
   } catch {}
 };
 

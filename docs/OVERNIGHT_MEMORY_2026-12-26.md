@@ -180,6 +180,10 @@
 - **Extended `GET /api/metrics`** (`src/metrics-ring.mjs`, `src/watchdog.mjs`, `src/server.mjs`): added `localTokens`, `cloudFallbackTokens`, `totalTokens`, `tokenSavingRatio`, `failoverCount`, `watchdogBreakerOpen`, and `watchdogBreakers` snapshot.
 - **Static UI Contrast & Mobile Breakpoint Test Guard** (`tests/metrics-ring.test.mjs`): verifies `color-scheme: dark` and mobile `@media (max-width: ...)` breakpoints across `style.css`, `products.css`, and `chat.css`.
 
+## Wave 19→20 Banner Upgrade (`v5.25.95`)
+- **`#ai-swarm-load-banner` live badges** (`public/app.js`): renders `💚 Local XX%` (`tokenSavingRatio` with Local/Cloud/Failover tooltip) and `🛡️ Breaker OPEN` warning when `watchdogBreakerOpen` is true.
+- Live baseline at `v5.25.94`: `60` dispatches, `0%` errorRate, **`22,434` local tokens vs `319` cloud fallback (`98.6%` Local AI)**.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

@@ -34,6 +34,8 @@ test('public/app.js Swarm banner displays live /api/metrics p50/p95 alerts and d
   assert.match(appJs, /\/api\/metrics/);
   assert.match(appJs, /\/api\/ai-bus\/drain/);
   assert.match(appJs, /DRAIN MODE/);
+  assert.match(appJs, /tokenSavingRatio/);
+  assert.match(appJs, /watchdogBreakerOpen/);
 });
 
 test('public/app.js exposes 1-click toggleSwarmDrainMode handler', async () => {
