@@ -364,7 +364,7 @@ export function scoreNodeForSubtask(node, subtask = {}, hardwarePolicy = {}, act
 }
 
 function normalizeFilePath(p) {
-  return String(p || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+  return String(p || '').trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').toLowerCase();
 }
 
 export function buildExecutionWaves(subtasks = [], options = {}) {
@@ -379,7 +379,13 @@ export function buildExecutionWaves(subtasks = [], options = {}) {
   const order = [];
   for (let i = 0; i < list.length; i++) {
     const sub = list[i];
-    const id = String(sub.id || `sub-${i + 1}`);
+    const baseId = String(sub.id ?? '').trim() || `sub-${i + 1}`;
+    let id = baseId;
+    let dupIdx = 2;
+    while (byId.has(id)) {
+      id = `${baseId}-${dupIdx}`;
+      dupIdx += 1;
+    }
     byId.set(id, { ...sub, id });
     order.push(id);
   }
@@ -394,7 +400,9 @@ export function buildExecutionWaves(subtasks = [], options = {}) {
     for (const id of order) {
       if (!remaining.has(id)) continue;
       const sub = byId.get(id);
-      const validDeps = (Array.isArray(sub.deps) ? sub.deps : []).filter((d) => byId.has(d) && d !== id);
+      const validDeps = (Array.isArray(sub.deps) ? sub.deps : [])
+        .map((d) => String(d ?? '').trim())
+        .filter((d) => d && byId.has(d) && d !== id);
       if (validDeps.every((d) => completed.has(d))) {
         readyIds.push(id);
       }

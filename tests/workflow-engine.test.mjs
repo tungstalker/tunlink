@@ -47,6 +47,23 @@ test('buildExecutionWaves respects dependencies, breaks cycles, enforces file lo
   const cycWaves = buildExecutionWaves(cyclic, { maxParallelTotal: 2, maxParallelPerGpuNode: 1 });
   const totalScheduled = cycWaves.reduce((acc, w) => acc + w.subtaskIds.length, 0);
   assert.equal(totalScheduled, 2);
+
+  // 3. Duplicate IDs are disambiguated without dropping or double-scheduling subtasks
+  const dupWaves = buildExecutionWaves([
+    { id: 's1', title: 'A', targetNodeId: 'n1', engine: 'local-ai' },
+    { id: 's1', title: 'B', targetNodeId: 'n2', engine: 'local-ai' }
+  ]);
+  const dupIds = dupWaves.flatMap((w) => w.subtaskIds);
+  assert.deepEqual(dupIds, ['s1', 's1-2']);
+
+  // 4. Numeric and whitespace-padded deps are coerced before lookup
+  const coercedWaves = buildExecutionWaves([
+    { id: 1, targetNodeId: 'n1', engine: 'local-ai' },
+    { id: 2, targetNodeId: 'n2', engine: 'local-ai', deps: [1] },
+    { id: 3, targetNodeId: 'n3', engine: 'local-ai', deps: [' 2 '] }
+  ], { maxParallelTotal: 4, maxParallelPerGpuNode: 2 });
+  assert.equal(coercedWaves.length, 3);
+  assert.deepEqual(coercedWaves.map((w) => w.subtaskIds), [['1'], ['2'], ['3']]);
 });
 
 test('scoreNodeForSubtask prioritizes free VRAM, loaded model, and avoids hot or overloaded GPUs', () => {
