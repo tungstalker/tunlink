@@ -31,7 +31,7 @@ const SITES = [
   { label: 'control action không hợp lệ', inner: 'Hành động điều khiển không hợp lệ: ${act}' },
   { label: 'thiếu cấu hình Cloudflare Tunnel khi takeover Host', inner: 'Thiếu dữ liệu cấu hình Cloudflare Tunnel để tiếp quản Host.' },
   { label: 'num_ctx ngoài khoảng cho phép (localAiConfig)', inner: 'Giá trị num_ctx phải là 0 (Auto) hoặc từ 1024 đến 1048576 (1M).' },
-  { label: 'số tin nhắn nhớ ngữ cảnh ngoài khoảng (localAiConfig)', inner: 'Số tin nhắn nhớ ngữ cảnh phải từ 2 đến 60.' }
+  { label: 'số tin nhắn nhớ ngữ cảnh ngoài khoảng (localAiConfig)', inner: 'Số tin nhắn nhớ ngữ cảnh phải từ 2 đến 120.' }
 ];
 
 const QUOTES = ['`', "'", '"'];

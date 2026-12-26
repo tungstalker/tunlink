@@ -69,6 +69,7 @@ export const DEFAULT_HOST_SENSOR_CONFIG = Object.freeze({
   cpuOnlyMaxThreads: 4,
   lightTierMaxCtx: 4096,
   fullTierMaxCtx: 32768,
+  configuredNumCtx: 0,
   lightModelTier: 'light',
   fullModelTier: 'full',
   lightModel: '',
@@ -235,6 +236,7 @@ function normalizeConfig(input = {}) {
   merged.cpuOnlyMaxThreads = Math.max(1, Math.min(64, Number(merged.cpuOnlyMaxThreads) || DEFAULT_HOST_SENSOR_CONFIG.cpuOnlyMaxThreads));
   merged.lightTierMaxCtx = Math.max(512, Number(merged.lightTierMaxCtx) || DEFAULT_HOST_SENSOR_CONFIG.lightTierMaxCtx);
   merged.fullTierMaxCtx = Math.max(merged.lightTierMaxCtx, Number(merged.fullTierMaxCtx) || DEFAULT_HOST_SENSOR_CONFIG.fullTierMaxCtx);
+  merged.configuredNumCtx = Math.max(0, Math.round(Number(merged.configuredNumCtx) || 0));
   merged.processBlacklist = Array.isArray(merged.processBlacklist)
     ? merged.processBlacklist.map((s) => String(s || '').trim()).filter(Boolean)
     : [...DEFAULT_GAME_BLACKLIST];
@@ -661,16 +663,24 @@ export class HostSensorManager {
           this.state = HOST_STATES.ACTIVE_LIGHT;
           this.nodeState = NODE_ROUTING_STATES.LIGHT;
           this.activeModelTier = cfg.lightModelTier;
+          const vramTotalMb = Number(vram.vramTotalMb) || 0;
+          const extVramLowForCtx = !vram.available || Number(vram.externalVramMb || 0) < cfg.externalVramLightMb;
           const highVramHeadroom = Boolean(
             vram.available &&
-            Number(vram.vramTotalMb) >= 16384 &&
-            Number(vram.externalVramMb || 0) < cfg.externalVramLightMb &&
+            vramTotalMb >= 16384 &&
+            extVramLowForCtx &&
             cfg.autoHighVramCtx !== false &&
             !this._explicitLightTierMaxCtx
           );
-          const activeLightCtx = highVramHeadroom
-            ? Math.max(cfg.lightTierMaxCtx, Math.min(65536, Math.max(cfg.fullTierMaxCtx, 65536)))
-            : cfg.lightTierMaxCtx;
+          const safeConfiguredCeiling = vramTotalMb >= 16384 ? 65536 : 32768;
+          const configuredLightCtx = (!this._explicitLightTierMaxCtx && extVramLowForCtx && cfg.configuredNumCtx >= 8192)
+            ? Math.min(cfg.configuredNumCtx, safeConfiguredCeiling)
+            : 0;
+          const activeLightCtx = Math.max(
+            cfg.lightTierMaxCtx,
+            highVramHeadroom ? Math.min(65536, Math.max(cfg.fullTierMaxCtx, 65536)) : 0,
+            configuredLightCtx
+          );
           this.effectiveMaxCtx = activeLightCtx;
           this.lastActiveAt = nowMs;
           this.evictedForEpisode = false;

@@ -377,7 +377,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.75';
+let APP_VERSION = '5.25.76';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -937,7 +937,7 @@ setInterval(() => {
 }, 30000).unref();
 
 const hostSensor = new HostSensorManager({
-  config: config.hostSensor || {},
+  config: { configuredNumCtx: Number(config.ollamaNumCtx) || 0, ...(config.hostSensor || {}) },
   ollamaUrl: () => config.ollamaUrl,
   unloadOllamaModel: (url) => unloadOllamaModel(url),
   onStateChange: () => {
@@ -8979,6 +8979,7 @@ async function handleRequestInner(req, res) {
             return sendJson(res, 400, { error: 'Giá trị num_ctx tối thiểu là 1024 (hoặc 0 để Auto).' });
           }
           config.ollamaNumCtx = Math.round(rawCtx);
+          try { hostSensor.updateConfig({ configuredNumCtx: config.ollamaNumCtx }); } catch {}
         }
         if (body.chatContextMessages !== undefined) {
           const rawTurns = Number(body.chatContextMessages);
@@ -18420,6 +18421,7 @@ async function handleRequestInner(req, res) {
             throw makeBadRequestError('Giá trị num_ctx phải là 0 (Auto) hoặc từ 1024 đến 1048576 (1M).', 'INVALID_NUM_CTX');
           }
           config.ollamaNumCtx = Math.round(rawCtx);
+          try { hostSensor.updateConfig({ configuredNumCtx: config.ollamaNumCtx }); } catch {}
         }
         if (body.chatContextMessages !== undefined) {
           const rawTurns = Number(body.chatContextMessages);
@@ -21574,6 +21576,7 @@ async function handleRequestInner(req, res) {
               return sendJson(res, 400, { error: 'Giá trị num_ctx phải là 0 (Auto) hoặc từ 1024 đến 1048576 (1M).' });
             }
             config.ollamaNumCtx = Math.round(rawCtx);
+            try { hostSensor.updateConfig({ configuredNumCtx: config.ollamaNumCtx }); } catch {}
           }
           if (body.chatContextMessages !== undefined) {
             const rawTurns = Number(body.chatContextMessages);

@@ -263,3 +263,22 @@ test('Case 5: graceful fallback when all probes throw errors', async () => {
   assert.equal(sensor.stats.polls, 1);
   assert.equal(sensor.lastError, '');
 });
+
+test('Case 6: configuredNumCtx preserves higher context on 4GB VRAM node during ACTIVE_LIGHT when external VRAM is low', async () => {
+  const sensor = new HostSensorManager({
+    config: { configuredNumCtx: 32768, idleThresholdSec: 300 },
+    actions: {
+      evictVram: async () => {},
+      applyLightMode: async () => {},
+      restoreNormalPriority: async () => {}
+    }
+  });
+  const payload = await sensor.evaluateSample({
+    vram: { available: true, vramTotalMb: 4096, vramFreeMb: 3800, externalVramMb: 0 },
+    game: { fullscreenD3D: false, matchedProcesses: [], isGameOrHeavyApp: false },
+    idle: { available: true, idleSec: 20 }
+  }, 5000);
+  assert.equal(payload.host_state, HOST_STATES.ACTIVE_LIGHT);
+  assert.equal(payload.max_ctx, 32768);
+  assert.equal(payload.inference_overrides.num_ctx, 32768);
+});

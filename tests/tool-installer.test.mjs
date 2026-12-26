@@ -22,7 +22,7 @@ test('tools_manifest.json defines all 5 required AI video/media tools with multi
   const manifest = loadToolsManifest(path.join(ROOT_DIR, 'tools_manifest.json'));
   assert.ok(Array.isArray(manifest.tools));
 
-  const requiredIds = ['ffmpeg', 'edge-tts', 'playwright', 'remotion', 'comfyui', 'sculta', 'typst', 'd2', 'marp-cli', 'yt-dlp'];
+  const requiredIds = ['ffmpeg', 'edge-tts', 'playwright', 'remotion', 'comfyui', 'sculta', 'typst', 'd2', 'marp-cli', 'yt-dlp', 'resvg', 'pandoc', 'duckdb', 'jq', 'sharp-img'];
   const byId = new Map(manifest.tools.map((t) => [t.id, t]));
 
   for (const id of requiredIds) {

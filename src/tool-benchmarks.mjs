@@ -14,6 +14,7 @@ export const TOOL_CATEGORIES = Object.freeze([
   { id: 'docs', label: 'Docs & Slides', icon: '📄' },
   { id: 'diagram', label: 'Diagrams', icon: '📊' },
   { id: 'graphics', label: 'Vector & Ảnh', icon: '🎨' },
+  { id: 'data', label: 'Data & SQL', icon: '🗄️' },
   { id: 'video', label: 'Video', icon: '🎬' },
   { id: 'audio', label: 'Audio', icon: '🎙️' },
   { id: 'automation', label: 'Automation', icon: '🤖' }
@@ -235,6 +236,78 @@ export const LIGHTWEIGHT_ALTERNATIVE_CATALOG = Object.freeze([
     products: ['game', 'video', 'admin', 'bridge'],
     installKind: 'external',
     description: 'Khung bọc JSON CLI cho AI agent điều khiển headless Blender, GIMP, Inkscape & Audacity cực nhanh và chuẩn xác.'
+  },
+  {
+    id: 'pandoc',
+    name: 'Pandoc',
+    icon: '📚',
+    category: 'docs',
+    replaces: 'MS Office / LibreOffice (convert)',
+    repo: 'jgm/pandoc',
+    officialUrl: 'https://github.com/jgm/pandoc',
+    approxMb: 45,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['admin', 'video', 'bridge'],
+    installKind: 'manifest',
+    manifestId: 'pandoc',
+    description: 'Chuyển đổi đa năng Markdown/HTML/DOCX/EPUB/RTF/LaTeX bằng 1 binary duy nhất.',
+    smokeCmd: 'pandoc --version',
+    realSmoke: 'pandoc'
+  },
+  {
+    id: 'duckdb',
+    name: 'DuckDB CLI',
+    icon: '🦆',
+    category: 'data',
+    replaces: 'Excel / Tableau (SQL analytics)',
+    repo: 'duckdb/duckdb',
+    officialUrl: 'https://github.com/duckdb/duckdb',
+    approxMb: 32,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['admin', 'bridge'],
+    installKind: 'manifest',
+    manifestId: 'duckdb',
+    description: 'Engine SQL phân tích CSV/Parquet/JSON siêu tốc trong bộ nhớ bằng 1 binary gọn nhẹ.',
+    smokeCmd: 'duckdb --version',
+    realSmoke: 'duckdb'
+  },
+  {
+    id: 'jq',
+    name: 'jq JSON',
+    icon: '🧩',
+    category: 'data',
+    replaces: 'GUI JSON viewer / scripts nặng',
+    repo: 'jqlang/jq',
+    officialUrl: 'https://github.com/jqlang/jq',
+    approxMb: 2,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['admin', 'video', 'game', 'bridge'],
+    installKind: 'manifest',
+    manifestId: 'jq',
+    description: 'Lọc, truy xuất và biến đổi JSON tức thì (~2 MB) cho mọi pipeline tự động hóa AI.',
+    smokeCmd: 'jq --version',
+    realSmoke: 'jq'
+  },
+  {
+    id: 'sharp-img',
+    name: 'Sharp Image (libvips)',
+    icon: '🖼️',
+    category: 'graphics',
+    replaces: 'GIMP / Photoshop (batch resize/convert)',
+    repo: 'lovell/sharp',
+    officialUrl: 'https://github.com/lovell/sharp',
+    approxMb: 25,
+    mcpNative: false,
+    cliFriendly: true,
+    products: ['video', 'game', 'admin'],
+    installKind: 'manifest',
+    manifestId: 'sharp-img',
+    description: 'CLI xử lý ảnh libvips siêu tốc (resize, convert PNG/JPG/WebP/AVIF) không cần mở GUI.',
+    smokeCmd: 'sharp-img --version',
+    realSmoke: 'sharp-img'
   }
 ]);
 
@@ -416,6 +489,18 @@ function getSmokeCommandForTool(spec) {
     const inFile = path.join(tmpDir, 'tunlink-bench.svg').replace(/\\/g, '/');
     const outFile = path.join(tmpDir, 'tunlink-bench-resvg.png').replace(/\\/g, '/');
     return `printf '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="14" fill="#3b82f6"/></svg>' > "${inFile}" && resvg "${inFile}" "${outFile}" && ls -s "${outFile}" && rm -f "${inFile}" "${outFile}"`;
+  }
+  if (spec.realSmoke === 'pandoc') {
+    return `printf '# TunLink OK\\n' | pandoc -f markdown -t html`;
+  }
+  if (spec.realSmoke === 'duckdb') {
+    return `duckdb -c "SELECT 40+2 AS ans;"`;
+  }
+  if (spec.realSmoke === 'jq') {
+    return `printf '{"ok":true,"n":42}' | jq -r '.n'`;
+  }
+  if (spec.realSmoke === 'sharp-img') {
+    return `sharp-img smoke`;
   }
   if (spec.smokeCmd) return spec.smokeCmd;
   return `${spec.id} --version`;

@@ -61,7 +61,32 @@
   | `marp-cli` (v4.5.1) | Slides | PowerPoint / Keynote | **84/100 [A]** | 197ms | Installed & Verified |
   | `edge-tts` | Audio / TTS | Voiceover Studio | Pending | — | Needs `sudo apt install python3.12-venv` (or `pipx`) |
 
-## Overnight Backlog (Next Run)
+## Wave 1 Overnight Update (`v5.25.76`)
+- **Fixed all 3 baseline test failures**: `tests/auto-client-validation-400.test.mjs` (`60 -> 120`), 4-way version sync across `package.json`, `src/server.mjs`, `public/index.html` (`#login-version`, `#badge-version`).
+- **4GB Peer Context Cap Fixed** (`src/host-sensor.mjs`, `src/server.mjs`): added `configuredNumCtx` sync so `tungstalker-ubuntu24` preserves up to `32768` ctx in `ACTIVE_LIGHT` when external VRAM is low (plus Unit Test Case 6).
+- **Both New Coding Models Verified Live**:
+  - `tun-ubun-3080`: `qwen2.5-coder:7b` (`ok=true`, `7018ms` cold, `5689 MiB` VRAM on RTX 3060, RTX 3080 completely free `11922 MiB`).
+  - `tungstalker-ubuntu24`: `qwen2.5-coder:3b` pulled & live!
+- **Multi-OS Sandbox VMs Verified (Docker)**:
+  - `alpine-tunlink-test` (`Alpine Linux 3.20`) — created, exec'd, stopped.
+  - `node-tunlink-test` (`Debian GNU/Linux 12 bookworm` + `Node v20.20.2`) — created, exec'd, stopped.
+- **12/12 Lightweight Tools Installed & Benchmarked (`data/tools/`, zero-sudo)**:
+  | Tool | Category | Replaces | Score | Latency |
+  |---|---|---|---|---|
+  | `sculta` (`0.5.1 WASM`) | 3D & CAD | Blender 3D (code/parametric) | **100/100 [S]** | 98ms |
+  | `resvg` (`0.51.0`) | Vector SVG→PNG | Inkscape CLI | **95/100 [S]** | 23ms |
+  | `jq` (`1.8.2`) | Data & JSON | GUI JSON tools | **95/100 [S]** | 17ms |
+  | `typst` (`0.15.1`) | Docs & Slides | LaTeX / Word | **92/100 [S]** | 78ms |
+  | `d2` (`v0.12.0`) | Diagrams | Visio / Draw.io | **92/100 [S]** | 29ms |
+  | `edge-tts` (`7.4.2`) | Audio / TTS | Voiceover Studio | **92/100 [S]** | 139ms |
+  | `pandoc` (`3.15`) | Docs Convert | MS Office / LibreOffice | **92/100 [S]** | 17ms |
+  | `duckdb` (`v2.0.1`) | Data & SQL | Excel / Tableau | **92/100 [S]** | 38ms |
+  | `sharp-img` (`0.35.6`) | Raster Image | GIMP / Photoshop (batch) | **92/100 [S]** | 57ms |
+  | `yt-dlp` (`2026.12.12`) | Video | GUI downloaders | **88/100 [A]** | 374ms |
+  | `ffmpeg` (`N-130785`) | Video / Audio | Premiere / DaVinci CLI | **88/100 [A]** | 47ms |
+  | `marp-cli` (`v4.5.1`) | Slides | PowerPoint / Keynote | **84/100 [A]** | 190ms |
+
+## Overnight Backlog (Wave 2+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):
    - `tungstalker-ubuntu24` (4GB GTX 1050): pull `qwen2.5-coder:3b` or `gemma3:4b` (vision!) via `POST /api/ai-control/pull-model`.
