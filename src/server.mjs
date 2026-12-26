@@ -379,7 +379,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.136';
+let APP_VERSION = '5.25.137';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -16641,10 +16641,17 @@ async function handleRequestInner(req, res) {
           return sendJson(res, 404, { ok: false, error: 'Không tìm thấy file Studio.' });
         }
         const safeName = String(loaded.entry.filename || 'file').replace(/["\r\n]/g, '_');
+        const rawMime = String(loaded.entry.mimeType || 'application/octet-stream').trim().toLowerCase();
+        const isActiveMarkup =
+          /^(text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml)\b/i.test(rawMime) ||
+          /\.(html?|xhtml|svg|xml)$/i.test(safeName);
+        const disposition = isActiveMarkup ? 'attachment' : 'inline';
         res.writeHead(200, {
           'Content-Type': loaded.entry.mimeType || 'application/octet-stream',
           'Content-Length': loaded.buffer.length,
-          'Content-Disposition': `inline; filename="${safeName}"`,
+          'Content-Disposition': `${disposition}; filename="${safeName}"`,
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "sandbox; default-src 'none'",
           'Cache-Control': 'private, max-age=300'
         });
         return res.end(loaded.buffer);

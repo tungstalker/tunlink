@@ -92,3 +92,13 @@ test('Server and Products UI wire left project sidebar, routing/upload panel & S
   assert.match(prodJs, /\/api\/studio\/export/);
   assert.match(prodJs, /\/api\/studio\/routing/);
 });
+
+test('/api/studio/files/preview sets nosniff, sandbox CSP, and attachment for active markup', () => {
+  const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+  const idx = serverJs.indexOf("pathname === '/api/studio/files/preview'");
+  assert.ok(idx > 0);
+  const block = serverJs.slice(idx, idx + 1200);
+  assert.match(block, /'X-Content-Type-Options':\s*'nosniff'/);
+  assert.match(block, /'Content-Security-Policy':\s*"sandbox; default-src 'none'"/);
+  assert.match(block, /const disposition = isActiveMarkup \? 'attachment' : 'inline'/);
+});

@@ -238,11 +238,12 @@ export class ObsidianVaultManager {
   }
 
   updateConfig(patch = {}) {
-    if (typeof patch.enabled === 'boolean') this.config.enabled = patch.enabled;
-    if (typeof patch.autoSyncWorklog === 'boolean') this.config.autoSyncWorklog = patch.autoSyncWorklog;
-    if (typeof patch.autoInjectToAi === 'boolean') this.config.autoInjectToAi = patch.autoInjectToAi;
-    if (typeof patch.vaultPath === 'string' && patch.vaultPath.trim()) {
-      const clean = path.resolve(patch.vaultPath.trim());
+    const safePatch = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
+    if (typeof safePatch.enabled === 'boolean') this.config.enabled = safePatch.enabled;
+    if (typeof safePatch.autoSyncWorklog === 'boolean') this.config.autoSyncWorklog = safePatch.autoSyncWorklog;
+    if (typeof safePatch.autoInjectToAi === 'boolean') this.config.autoInjectToAi = safePatch.autoInjectToAi;
+    if (typeof safePatch.vaultPath === 'string' && safePatch.vaultPath.trim()) {
+      const clean = path.resolve(safePatch.vaultPath.trim());
       if (!path.isAbsolute(clean) || clean === '/' || clean.includes('\0')) {
         throw new Error('Đường dẫn Obsidian Vault phải là đường dẫn thư mục hợp lệ.');
       }
