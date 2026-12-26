@@ -3411,7 +3411,11 @@ html[data-theme="light"] .matrix-ready-label {
     max-height: calc(100dvh - var(--tl-topbar-h, 0px));
     overflow: hidden;
   }
-  .site-header { flex-shrink: 0; }
+  .site-header {
+    flex-shrink: 0;
+    position: relative;
+    top: 0;
+  }
   .app {
     flex: 1;
     min-height: 0;

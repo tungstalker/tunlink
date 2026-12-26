@@ -199,6 +199,7 @@
   - `public/style.css`: subtracted `var(--tl-topbar-h, 0px)` from desktop `.site-shell` height and set `flex-shrink: 1; min-width: 0; max-width: 100%;` on `.header-inner .top-actions` so `🔄 Cập nhật` wraps instead of clipping at `~1120px`.
   - `public/products.css`: subtracted `var(--tl-topbar-h, 0px)` from `.studio-app` and set `.studio-topbar` `top: var(--tl-topbar-h, 0px)`.
 - **Active overnight cadence**: keep Swarm continuously fed via Wave completion callbacks + 20m heartbeat (`task-747`) dispatching the next wave whenever `activeTaskCount === 0`. Wave 22 queued: `POST /api/vms/cleanup-tests` (strictly confined to owned `-tunlink-test` containers).
+- **v5.25.99 desktop `.site-header` double-offset fix**: fixed `-66px` `#section-stats` occlusion on `/vms` & `/ai` caused by `sticky top: 78px` inside `.site-shell` (`overflow: hidden` starting at `y=78px` → `y=156px`). Set desktop `@media (min-width: 920px)` `.site-header` to `position: relative; top: 0;` (preserving `z-index: 1200` for `#header-swarm-menu`) in `public/style.css` & `public/workspace-tabs-bar.js`.
 
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.

@@ -58,6 +58,10 @@
           height: calc(100dvh - var(--tl-topbar-h, 0px) - ${TABBAR_HEIGHT_PX}px) !important;
           max-height: calc(100dvh - var(--tl-topbar-h, 0px) - ${TABBAR_HEIGHT_PX}px) !important;
         }
+        body.tl-has-ws-tabs .site-header {
+          position: relative !important;
+          top: 0 !important;
+        }
       }
       body.tl-has-ws-tabs .studio-topbar {
         top: calc(var(--tl-topbar-h, 0px) + ${TABBAR_HEIGHT_PX}px) !important;

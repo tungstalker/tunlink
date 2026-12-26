@@ -96,7 +96,9 @@ test('header/topbar offset and action button wrap guards prevent desktop clippin
 
   assert.match(wsTabsJs, /body\.tl-has-ws-tabs\s+\.site-shell/);
   assert.match(wsTabsJs, /body\.tl-has-ws-tabs\s+\.studio-topbar/);
+  assert.match(wsTabsJs, /@media\s*\(min-width:\s*920px\)\s*\{[\s\S]*?body\.tl-has-ws-tabs\s+\.site-header\s*\{[\s\S]*?position:\s*relative\s*!important;[\s\S]*?top:\s*0\s*!important;/);
   assert.match(styleCss, /\.site-shell\s*\{[^}]*calc\(100dvh\s*-\s*var\(--tl-topbar-h,\s*0px\)\)/);
+  assert.match(styleCss, /\.site-header\s*\{\s*flex-shrink:\s*0;\s*position:\s*relative;\s*top:\s*0;\s*\}/);
   assert.match(styleCss, /\.header-inner\s+\.top-actions\s*\{[^}]*flex-shrink:\s*1;/);
   assert.match(productsCss, /\.studio-topbar\s*\{[^}]*top:\s*var\(--tl-topbar-h,\s*0px\);/);
 });
