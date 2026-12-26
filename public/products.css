@@ -39,14 +39,14 @@ code, pre {
 }
 
 .studio-app {
-  min-height: 100vh;
+  min-height: calc(100vh - var(--tl-topbar-h, 0px));
   display: flex;
   flex-direction: column;
 }
 
 .studio-topbar {
   position: sticky;
-  top: 0;
+  top: var(--tl-topbar-h, 0px);
   z-index: 40;
   display: flex;
   align-items: center;

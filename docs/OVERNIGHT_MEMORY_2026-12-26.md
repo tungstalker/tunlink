@@ -192,6 +192,14 @@
 - **Fixed low-contrast number inputs on `/vms`** (`public/vms.css`): explicit dark `color-scheme: dark`, `#0b1220` fill, `#f8fafc` text (with light-theme override).
 - **Fixed idle high-VRAM pill severity on `/ai`** (`public/app.js`): idle nodes with resident high VRAM (`active=0 && vramAlert`) now show amber `pill-busy` instead of red `pill-err`.
 
+## Desktop Header Occlusion & Overnight Swarm Reactivation (`v5.25.98`)
+- **Why Local AI looked stopped**: `ollama` never crashed (`active`, `23.21 GB` VRAM free); after `v5.25.97` shipped, ~73m passed without Swarm waves so Ollama's default 5m `keep_alive` unloaded models from VRAM. Re-activated **Wave 21** (`agytask-85af7f2907`, 2/2 OK, `27.2s`, `2,062` local tokens) across both nodes (`tungstalker-ubuntu24` + `tun-ubun-3080`) with automatic callback.
+- **Fixed header/topbar clipping defects**:
+  - `public/workspace-tabs-bar.js`: subtracted `TABBAR_HEIGHT_PX` from desktop `.site-shell` (`min-width: 920px`) and offset `body.tl-has-ws-tabs .studio-topbar` below `#tl-ws-tabbar`.
+  - `public/style.css`: subtracted `var(--tl-topbar-h, 0px)` from desktop `.site-shell` height and set `flex-shrink: 1; min-width: 0; max-width: 100%;` on `.header-inner .top-actions` so `🔄 Cập nhật` wraps instead of clipping at `~1120px`.
+  - `public/products.css`: subtracted `var(--tl-topbar-h, 0px)` from `.studio-app` and set `.studio-topbar` `top: var(--tl-topbar-h, 0px)`.
+- **Active overnight cadence**: keep Swarm continuously fed via Wave completion callbacks + 20m heartbeat (`task-747`) dispatching the next wave whenever `activeTaskCount === 0`. Wave 22 queued: `POST /api/vms/cleanup-tests` (strictly confined to owned `-tunlink-test` containers).
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

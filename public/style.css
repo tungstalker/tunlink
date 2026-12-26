@@ -2832,6 +2832,9 @@ html[data-theme="light"] .matrix-ready-label {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .slot-switcher-bar {
@@ -3404,8 +3407,8 @@ html[data-theme="light"] .matrix-ready-label {
 /* Desktop & Landscape Tablet (>= 920px): Full-Viewport Cockpit (Zero Outer Page Scroll) */
 @media (min-width: 920px) {
   .site-shell {
-    height: 100dvh;
-    max-height: 100dvh;
+    height: calc(100dvh - var(--tl-topbar-h, 0px));
+    max-height: calc(100dvh - var(--tl-topbar-h, 0px));
     overflow: hidden;
   }
   .site-header { flex-shrink: 0; }

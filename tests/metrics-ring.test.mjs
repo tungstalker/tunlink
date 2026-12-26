@@ -87,3 +87,16 @@ test('computeMetricsFromEntries tracks local vs cloud tokenSavingRatio, failover
     assert.match(css, /@media\s*\(\s*max-width:\s*(?:600|640|680|720)px\s*\)/i, `${rel} must include mobile breakpoint`);
   }
 });
+
+test('header/topbar offset and action button wrap guards prevent desktop clipping', async () => {
+  const fs = await import('node:fs');
+  const wsTabsJs = fs.readFileSync(new URL('../public/workspace-tabs-bar.js', import.meta.url), 'utf8');
+  const styleCss = fs.readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  const productsCss = fs.readFileSync(new URL('../public/products.css', import.meta.url), 'utf8');
+
+  assert.match(wsTabsJs, /body\.tl-has-ws-tabs\s+\.site-shell/);
+  assert.match(wsTabsJs, /body\.tl-has-ws-tabs\s+\.studio-topbar/);
+  assert.match(styleCss, /\.site-shell\s*\{[^}]*calc\(100dvh\s*-\s*var\(--tl-topbar-h,\s*0px\)\)/);
+  assert.match(styleCss, /\.header-inner\s+\.top-actions\s*\{[^}]*flex-shrink:\s*1;/);
+  assert.match(productsCss, /\.studio-topbar\s*\{[^}]*top:\s*var\(--tl-topbar-h,\s*0px\);/);
+});

@@ -53,6 +53,15 @@
       body.tl-has-ws-tabs .chat-app {
         height: calc(100vh - var(--tl-topbar-h, 0px) - ${TABBAR_HEIGHT_PX}px) !important;
       }
+      @media (min-width: 920px) {
+        body.tl-has-ws-tabs .site-shell {
+          height: calc(100dvh - var(--tl-topbar-h, 0px) - ${TABBAR_HEIGHT_PX}px) !important;
+          max-height: calc(100dvh - var(--tl-topbar-h, 0px) - ${TABBAR_HEIGHT_PX}px) !important;
+        }
+      }
+      body.tl-has-ws-tabs .studio-topbar {
+        top: calc(var(--tl-topbar-h, 0px) + ${TABBAR_HEIGHT_PX}px) !important;
+      }
 
       #tl-ws-tabbar.tl-ws-tabbar {
         position: fixed;
