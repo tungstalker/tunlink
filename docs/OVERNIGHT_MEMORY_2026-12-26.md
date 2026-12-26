@@ -209,6 +209,7 @@
 - **v5.25.106 `tool-benchmarks` scoring & persistence fixes (from 3-node Wave 28)**: stopped awarding `speedPts=15` to failed/timed-out smoke tests (`passRate <= 0`), logged non-`ENOENT` errors in `loadToolBenchmarks()`, and switched `saveToolBenchmarks()` to unique PID+timestamp atomic `.tmp` with cleanup on error.
 - **v5.25.107 `inspectGitRepoLockState` hardening (from 3-node Wave 29)**: resolved `.git` pointer files (worktrees/submodules), expanded markers (`REVERT_HEAD`, `BISECT_LOG`, `sequencer`), added `HEAD.lock` check, eliminated `existsSync→statSync` TOCTOU, clamped `staleLockMs`, and treated future clock-skew `mtime` (>60s) as stale.
 - **v5.25.108 bridge recovery isolation & watchdog clock-skew pruning (from 3-node Wave 30)**: wrapped per-orphan `notifyAntigravity()` in `try/catch` inside `recoverInterruptedTasks()` (`src/antigravity-bridge.mjs`) and added `_pruneHealTimestamps()` (`src/watchdog.mjs`) to drop future-skewed (>60s) & non-finite timestamps.
+- **v5.25.109 `MeshDiscovery` resilience & socket/timer cleanup (from 6-subtask Wave 31)**: coalesced `syncAll()` via `_syncInFlight` + `Promise.allSettled`, guarded missing `sharedSecret` in `probePeerProfile()`, moved `clearTimeout` into `finally`, and cancelled `res.body` on early `!res.ok` / invalid-proof returns.
 
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.

@@ -220,12 +220,20 @@ export class MeshDiscovery {
   }
 
   async syncAll() {
-    await Promise.all([this.pollTrustedPeers(), this.pollManualPeers()]);
+    if (this._syncInFlight) return this._syncInFlight;
+    this._syncInFlight = (async () => {
+      try {
+        await Promise.allSettled([this.pollTrustedPeers(), this.pollManualPeers()]);
+      } finally {
+        this._syncInFlight = null;
+      }
+    })();
+    return this._syncInFlight;
   }
 
   async probePeerProfile(baseUrl, peer, selfNodeId, timeoutMs = 3000) {
     const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
-    if (!cleanBase) return { status: 'offline' };
+    if (!cleanBase || !peer?.sharedSecret) return { status: 'offline' };
 
     const nonce = crypto.randomBytes(16).toString('hex');
     const controller = new AbortController();
@@ -238,7 +246,6 @@ export class MeshDiscovery {
         },
         signal: controller.signal
       });
-      clearTimeout(timer);
       if (res.status === 401) {
         let data = {};
         try { data = await res.json(); } catch {}
@@ -251,17 +258,22 @@ export class MeshDiscovery {
         }
         return { status: 'unpaired', code: data.code || 'UNAUTHORIZED', responderNodeId };
       }
-      if (!res.ok) return { status: 'error' };
+      if (!res.ok) {
+        await res.body?.cancel?.().catch(() => {});
+        return { status: 'error' };
+      }
       const proof = res.headers.get('x-tunlink-proof') || '';
       const expectedProof = computeNonceProof(peer.sharedSecret, nonce);
       if (!verifySecret(proof, expectedProof)) {
+        await res.body?.cancel?.().catch(() => {});
         return { status: 'invalid-proof' };
       }
       const profile = await res.json();
       return { status: 'ok', profile };
     } catch {
-      clearTimeout(timer);
       return { status: 'offline' };
+    } finally {
+      clearTimeout(timer);
     }
   }
 

@@ -349,3 +349,50 @@ test('callOllamaChat forwards normalized keep_alive (default/explicit/numeric)',
     globalThis.fetch = origFetch;
   }
 });
+
+test('MeshDiscovery.syncAll coalesces concurrent calls and probePeerProfile guards secret & cancels body', async () => {
+  const { MeshDiscovery } = await import('../src/discovery.mjs');
+  const d = Object.create(MeshDiscovery.prototype);
+  let trustedRuns = 0;
+  let manualRuns = 0;
+  d.pollTrustedPeers = async () => {
+    trustedRuns += 1;
+    await new Promise((r) => setTimeout(r, 25));
+    throw new Error('simulated poll error');
+  };
+  d.pollManualPeers = async () => {
+    manualRuns += 1;
+    await new Promise((r) => setTimeout(r, 25));
+  };
+  await Promise.all([d.syncAll(), d.syncAll()]);
+  assert.equal(trustedRuns, 1);
+  assert.equal(manualRuns, 1);
+  assert.equal(d._syncInFlight, null);
+
+  const origFetch = globalThis.fetch;
+  try {
+    let fetchCalls = 0;
+    let cancels = 0;
+    globalThis.fetch = async () => {
+      fetchCalls += 1;
+      return {
+        status: fetchCalls === 1 ? 500 : 200,
+        ok: fetchCalls !== 1,
+        headers: { get: () => 'bad-proof' },
+        body: { cancel: async () => { cancels += 1; } },
+        json: async () => ({})
+      };
+    };
+    const noSecret = await d.probePeerProfile('http://peer.local:48788', {}, 'self-1');
+    assert.equal(noSecret.status, 'offline');
+    assert.equal(fetchCalls, 0);
+
+    const errRes = await d.probePeerProfile('http://peer.local:48788', { sharedSecret: 'sec' }, 'self-1');
+    assert.equal(errRes.status, 'error');
+    const badProof = await d.probePeerProfile('http://peer.local:48788', { sharedSecret: 'sec' }, 'self-1');
+    assert.equal(badProof.status, 'invalid-proof');
+    assert.equal(cancels, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
