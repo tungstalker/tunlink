@@ -981,6 +981,21 @@ export function assessApiProviderRisk(prov, allProviders = [], rotation = {}) {
 }
 
 export function assessCliAccountRisk(acc, allAccounts = [], rotation = {}) {
+  const safeAcc = acc && typeof acc === 'object' ? acc : null;
+  if (!safeAcc) {
+    return {
+      level: 'low',
+      sameEngineCount: 0,
+      geminiOverlap: false,
+      strictOverlaps: [],
+      badge: '🟢 An toàn',
+      title: 'Tài khoản không xác định',
+      recommendation: ''
+    };
+  }
+  const safeAllAccounts = Array.isArray(allAccounts)
+    ? allAccounts.filter((a) => a && typeof a === 'object')
+    : [];
   const reasons = [];
   let level = 'low';
   const elevate = (next) => {
@@ -988,15 +1003,15 @@ export function assessCliAccountRisk(acc, allAccounts = [], rotation = {}) {
     if (rank[next] > rank[level]) level = next;
   };
 
-  const engine = String(acc.engine || 'all').toLowerCase();
-  const platforms = normalizeAccountPlatforms(acc);
-  const hasApiKey = Boolean(acc.apiKeyEnc ? decryptSecret(acc.apiKeyEnc) : acc.apiKey);
+  const engine = String(safeAcc.engine || 'all').toLowerCase();
+  const platforms = normalizeAccountPlatforms(safeAcc);
+  const hasApiKey = Boolean(safeAcc.apiKeyEnc ? decryptSecret(safeAcc.apiKeyEnc) : safeAcc.apiKey);
   const isOAuthSub = !hasApiKey;
   const geminiEnabledOnThis = Boolean(platforms.gemini);
 
   // Count how many OTHER enabled accounts ALSO have Gemini active simultaneously!
-  const geminiActiveCount = allAccounts.filter((a) => {
-    const enabled = a.id === acc.id ? acc.enabled !== false : a.enabled !== false;
+  const geminiActiveCount = safeAllAccounts.filter((a) => {
+    const enabled = a.id === safeAcc.id ? safeAcc.enabled !== false : a.enabled !== false;
     if (!enabled) return false;
     const p = normalizeAccountPlatforms(a);
     return Boolean(p.gemini);
@@ -1006,8 +1021,8 @@ export function assessCliAccountRisk(acc, allAccounts = [], rotation = {}) {
   const strictOverlaps = [];
   for (const strictEng of ['gemini', 'claude', 'codex', 'agy']) {
     if (!platforms[strictEng]) continue;
-    const cnt = allAccounts.filter((a) => {
-      const enabled = a.id === acc.id ? acc.enabled !== false : a.enabled !== false;
+    const cnt = safeAllAccounts.filter((a) => {
+      const enabled = a.id === safeAcc.id ? safeAcc.enabled !== false : a.enabled !== false;
       if (!enabled) return false;
       return Boolean(normalizeAccountPlatforms(a)[strictEng]);
     }).length;

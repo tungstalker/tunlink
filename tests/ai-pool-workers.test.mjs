@@ -7,7 +7,7 @@ import path from 'node:path';
 const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-aipool-v530-'));
 process.env.TUNLINK_DATA_DIR = TMP_DIR;
 
-const { AiPoolManager, CLI_MODEL_DEFAULTS, assessApiProviderRisk } = await import('../src/ai-pool.mjs');
+const { AiPoolManager, CLI_MODEL_DEFAULTS, assessApiProviderRisk, assessCliAccountRisk } = await import('../src/ai-pool.mjs');
 
 const MOCK_NODES = [
   {
@@ -247,5 +247,17 @@ describe('TunLink v5.3.0 — Per-Worker CLI, Timed Gmail Rotation (5-10h), CLI M
       null
     );
     assert.equal(typeof objRisk.level, 'string');
+  });
+
+  it('7. assessCliAccountRisk safely handles null/non-object account and allAccounts entries', () => {
+    const nullCliRisk = assessCliAccountRisk(null, [null, { id: 'a1', engine: 'gemini', enabled: true }], null);
+    assert.equal(nullCliRisk.level, 'low');
+    assert.equal(nullCliRisk.sameEngineCount, 0);
+    const objCliRisk = assessCliAccountRisk(
+      { id: 'a1', engine: 'gemini', enabled: true },
+      [null, undefined, 'bad', { id: 'a1', engine: 'gemini', enabled: true }],
+      null
+    );
+    assert.equal(typeof objCliRisk.level, 'string');
   });
 });

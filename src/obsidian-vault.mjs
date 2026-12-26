@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn, execFileSync } from 'node:child_process';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 
 export const OBSIDIAN_FOLDERS = [
@@ -120,7 +121,7 @@ export class ObsidianVaultManager {
   _saveConfig() {
     if (this.dataDir === DATA_DIR) ensureDataDir();
     else fs.mkdirSync(this.dataDir, { recursive: true });
-    fs.writeFileSync(this.configPath, JSON.stringify(this.config, null, 2), 'utf8');
+    atomicWriteFileSync(this.configPath, JSON.stringify(this.config, null, 2), 'utf8');
   }
 
   getVaultPath() {
@@ -370,7 +371,7 @@ export class ObsidianVaultManager {
     const { rel, full } = this._resolveSafeNotePath(relPath);
     const cleanContent = redactTextForVault(rawContent);
     fs.mkdirSync(path.dirname(full), { recursive: true });
-    fs.writeFileSync(full, cleanContent.endsWith('\n') ? cleanContent : `${cleanContent}\n`, 'utf8');
+    atomicWriteFileSync(full, cleanContent.endsWith('\n') ? cleanContent : `${cleanContent}\n`, 'utf8');
     return this.getNote(rel);
   }
 
