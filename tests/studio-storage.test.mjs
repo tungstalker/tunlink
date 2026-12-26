@@ -256,3 +256,41 @@ test('server.mjs wires M2 studio storage routes and GET /api/projects', () => {
   assert.match(serverJs, /\/api\/studio\/files\/preview/);
   assert.match(serverJs, /req\.method === 'GET' && pathname === '\/api\/projects'/);
 });
+
+test('StudioStorageManager blocks ancestor symlink escape and dangling symlinks', async () => {
+  const tmpRoot = makeTmpDir('tunlink-studio-symlink-');
+  try {
+    const dataDir = path.join(tmpRoot, 'data');
+    const projectDir = path.join(tmpRoot, 'project');
+    const outsideDir = path.join(tmpRoot, 'outside');
+    fs.mkdirSync(projectDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+
+    fs.symlinkSync(outsideDir, path.join(projectDir, 'escape'), 'dir');
+    fs.symlinkSync(path.join(outsideDir, 'missing.txt'), path.join(projectDir, 'dangling.txt'));
+
+    const mgr = new StudioStorageManager({ dataDir });
+    const projects = [{ id: 'proj-sym', name: 'Sym', path: projectDir }];
+
+    await assert.rejects(
+      () => mgr.saveFile({
+        projectId: 'proj-sym',
+        productId: 'video',
+        role: 'export',
+        filename: 'pwn.txt',
+        contentText: 'nope',
+        targetOverride: { kind: 'local', projectId: 'proj-sym', relPath: 'escape/nested', autoAi: false },
+        projects
+      }),
+      /symlink|PATH_TRAVERSAL/i
+    );
+    assert.deepEqual(fs.readdirSync(outsideDir), []);
+
+    assert.throws(
+      () => mgr._resolveSafeLocalDest(projectDir, 'dangling.txt', false),
+      (err) => err?.code === 'PATH_TRAVERSAL'
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

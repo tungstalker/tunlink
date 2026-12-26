@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { redactSecrets, checkTextForSecrets } from './secret-guard.mjs';
 
 const DEFAULT_OLLAMA_URL = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
@@ -146,9 +147,7 @@ export class LocalMemoryManager {
   _saveIndex() {
     this._ensureDir();
     this.index.updatedAt = new Date().toISOString();
-    const tmp = `${this.indexPath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.index, null, 2), 'utf8');
-    fs.renameSync(tmp, this.indexPath);
+    atomicWriteFileSync(this.indexPath, JSON.stringify(this.index, null, 2), 'utf8');
   }
 
   _loadSuggestions() {
@@ -163,9 +162,7 @@ export class LocalMemoryManager {
 
   _saveSuggestions() {
     this._ensureDir();
-    const tmp = `${this.suggestionsPath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.suggestions.slice(0, MAX_SUGGESTIONS), null, 2), 'utf8');
-    fs.renameSync(tmp, this.suggestionsPath);
+    atomicWriteFileSync(this.suggestionsPath, JSON.stringify(this.suggestions.slice(0, MAX_SUGGESTIONS), null, 2), 'utf8');
   }
 
   async _tryEmbed(text) {

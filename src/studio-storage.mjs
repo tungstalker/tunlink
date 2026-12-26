@@ -256,7 +256,6 @@ export class StudioStorageManager {
 
   _loadJson(filePath, fallback) {
     try {
-      if (!fs.existsSync(filePath)) return fallback;
       return JSON.parse(fs.readFileSync(filePath, 'utf8'));
     } catch {
       return fallback;
@@ -418,11 +417,29 @@ export class StudioStorageManager {
     if (!isInsideRoot(dest, absRoot)) {
       throw makeStorageError('Đường dẫn vượt ra ngoài thư mục gốc cho phép.', 'PATH_TRAVERSAL', 403);
     }
-    if (fs.existsSync(absRoot) && fs.existsSync(dest)) {
+    if (fs.existsSync(absRoot)) {
       const realRoot = fs.realpathSync(absRoot);
-      const realDest = fs.realpathSync(dest);
-      if (!isInsideRoot(realDest, realRoot)) {
-        throw makeStorageError('Từ chối symlink vượt ra ngoài thư mục dự án.', 'PATH_TRAVERSAL', 403);
+      // Reject direct symlink (including dangling symlink) at dest itself
+      try {
+        if (fs.lstatSync(dest).isSymbolicLink()) {
+          throw makeStorageError('Từ chối symlink vượt ra ngoài thư mục dự án.', 'PATH_TRAVERSAL', 403);
+        }
+      } catch (err) {
+        if (err?.code === 'PATH_TRAVERSAL') throw err;
+        if (err?.code !== 'ENOENT') throw err;
+      }
+      // Walk up to the nearest existing ancestor and verify its realpath stays inside realRoot
+      let probe = dest;
+      while (probe && !fs.existsSync(probe)) {
+        const parent = path.dirname(probe);
+        if (parent === probe) break;
+        probe = parent;
+      }
+      if (probe && fs.existsSync(probe)) {
+        const realProbe = fs.realpathSync(probe);
+        if (!isInsideRoot(realProbe, realRoot)) {
+          throw makeStorageError('Từ chối symlink vượt ra ngoài thư mục dự án.', 'PATH_TRAVERSAL', 403);
+        }
       }
     }
     return dest;
@@ -496,7 +513,7 @@ export class StudioStorageManager {
       const existingNames = fs.existsSync(destDir) ? fs.readdirSync(destDir) : [];
       finalName = generateNextFilename(existingNames, filename, naming);
       absFilePath = this._resolveSafeLocalDest(baseRoot, cleanRelDir ? `${cleanRelDir}/${finalName}` : finalName, useNasSafe);
-      fs.writeFileSync(absFilePath, dataBuf);
+      atomicWriteFileSync(absFilePath, dataBuf);
       savedLocation = `${label}/${cleanRelDir ? `${cleanRelDir}/` : ''}${finalName}`;
     }
 
