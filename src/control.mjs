@@ -810,6 +810,7 @@ class WindowsRemoteWorker {
       windowsHide: true,
       env: getEnhancedEnv()
     });
+    this.proc.stdin?.on('error', () => {});
     this.stderrBuf = '';
     this.proc.stderr.on('data', (chunk) => {
       this.stderrBuf = (this.stderrBuf + chunk.toString('utf8')).slice(-2000);
@@ -879,7 +880,15 @@ class WindowsRemoteWorker {
     if (this.busy || this.queue.length === 0 || !this.proc) return;
     this.busy = true;
     const item = this.queue[0];
-    this.proc.stdin.write(JSON.stringify(item.payload) + '\n', 'utf8');
+    try {
+      this.proc.stdin.write(JSON.stringify(item.payload) + '\n', 'utf8');
+    } catch (err) {
+      this.queue.shift();
+      clearTimeout(item.timer);
+      this.busy = false;
+      item.reject(new Error(`Remote desktop worker write failed: ${err?.message || err}`));
+      this.pump();
+    }
   }
 }
 

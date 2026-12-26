@@ -339,7 +339,7 @@ export class LinuxAutoScreenOffEnforcer {
       const idleMs = await this.getUserIdleMs(env);
       if (idleMs === null) {
         if (!isWayland) {
-          const sec = String(this.timeoutSeconds);
+          const sec = String(Math.max(1, Math.min(86400, Math.round(Number(this.timeoutSeconds) || 300))));
           await this.execImpl(
             'sh',
             ['-c', `xset s off && xset +dpms && xset dpms ${sec} ${sec} ${sec}`],

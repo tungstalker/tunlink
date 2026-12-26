@@ -1204,6 +1204,7 @@ class LocalWhisperWorker {
         env: getVoiceVenvEnv(pythonBin)
       });
       this.proc = proc;
+      proc.stdin?.on('error', () => {});
       proc.unref?.();
       let readySettled = false;
       const readyTimer = setTimeout(() => {
@@ -1286,7 +1287,13 @@ class LocalWhisperWorker {
         }, 45_000);
         timer.unref?.();
         this.pending.set(id, { resolve, reject, timer });
-        this.proc.stdin.write(JSON.stringify({ id, path: audioPath, language, initial_prompt: initialPrompt, mode: cleanMode }) + '\n');
+        try {
+          this.proc.stdin.write(JSON.stringify({ id, path: audioPath, language, initial_prompt: initialPrompt, mode: cleanMode }) + '\n');
+        } catch (err) {
+          this.pending.delete(id);
+          clearTimeout(timer);
+          reject(new Error(`Faster-Whisper worker write failed: ${err?.message || err}`));
+        }
       });
     };
     const next = this.queue.then(run, run);

@@ -197,6 +197,7 @@ export class CliAutoPilotManager {
       env: { ...env, TERM: 'xterm-256color', FORCE_COLOR: '0' },
       stdio: ['pipe', 'pipe', 'pipe']
     });
+    child.stdin?.on('error', () => {});
     session.child = child;
 
     const writeStdin = (data, logLabel = '') => {

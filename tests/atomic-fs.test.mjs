@@ -130,3 +130,15 @@ test('freellmapi sudo docker-compose uses POSIX single-quoting and machine-crede
   const errHandlers = credSrc.match(/child\.stdin\.on\('error', \(\) => \{\}\);/g) || [];
   assert.equal(errHandlers.length >= 2, true);
 });
+
+test('long-lived worker stdin pipes attach error handlers and linux-dpms-guard clamps xset seconds', () => {
+  for (const [rel, pattern] of [
+    ['src/cli-autopilot.mjs', /child\.stdin\?\.on\('error'/],
+    ['src/voice.mjs', /proc\.stdin\?\.on\('error'/],
+    ['src/control.mjs', /this\.proc\.stdin\?\.on\('error'/],
+    ['src/linux-dpms-guard.mjs', /Math\.max\(1,\s*Math\.min\(86400,\s*Math\.round\(Number\(this\.timeoutSeconds\)/]
+  ]) {
+    const src = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+    assert.match(src, pattern, `${rel} missing safety guard`);
+  }
+});
