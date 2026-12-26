@@ -2,48 +2,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { getOrCreateVaultKeyFile, encryptVaultSecret, decryptVaultSecret } from './vault-crypto.mjs';
 
 const VAULT_PATH = path.join(DATA_DIR, 'chat-bridge.vault.json');
 const VAULT_KEY_PATH = path.join(DATA_DIR, 'chat-bridge.key');
 
 function getOrCreateBridgeKey() {
-  ensureDataDir();
-  if (fs.existsSync(VAULT_KEY_PATH)) {
-    try {
-      const hex = fs.readFileSync(VAULT_KEY_PATH, 'utf8').trim();
-      if (/^[a-fA-F0-9]{64}$/.test(hex)) return Buffer.from(hex, 'hex');
-    } catch {}
-  }
-  const key = crypto.randomBytes(32);
-  fs.writeFileSync(VAULT_KEY_PATH, key.toString('hex'), { encoding: 'utf8', mode: 0o600 });
-  return key;
+  return getOrCreateVaultKeyFile(VAULT_KEY_PATH, ensureDataDir);
 }
 
 function encryptSecret(plain) {
-  const s = String(plain || '');
-  if (!s) return '';
-  const key = getOrCreateBridgeKey();
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const enc = Buffer.concat([cipher.update(s, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `enc:v1:${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
+  return encryptVaultSecret(String(plain || ''), VAULT_KEY_PATH, ensureDataDir);
 }
 
 function decryptSecret(stored) {
-  const s = String(stored || '');
-  if (!s) return '';
-  if (!s.startsWith('enc:v1:')) return s;
-  try {
-    const [, , ivHex, tagHex, dataHex] = s.split(':');
-    const key = getOrCreateBridgeKey();
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
-    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
-    const dec = Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]);
-    return dec.toString('utf8');
-  } catch {
-    return '';
-  }
+  return decryptVaultSecret(stored, VAULT_KEY_PATH);
 }
 
 function maskSecret(plain) {

@@ -418,3 +418,15 @@ test('Server, HTML modal, and UI wire guided App Password popup and 1-click conn
   assert.match(appJs, /saveAccountSetupAppPassword/);
   assert.match(appJs, /testAccountConnection/);
 });
+
+test('AuthAssistManager._pruneExpired drops sessions with invalid, missing, or far-future timestamps', () => {
+  const mgr = new AuthAssistManager({ ttlMs: 60_000 });
+  const valid = mgr.createSession({ accountEmail: 'ok@gmail.com', service: 'Gemini CLI' });
+  mgr.sessions.push(
+    { id: 'bad-ts', status: 'waiting-phone-confirm', updatedAt: 'not-a-date', createdAt: 'nope' },
+    { id: 'missing-ts', status: 'waiting-phone-confirm' },
+    { id: 'future-ts', status: 'waiting-phone-confirm', updatedAt: new Date(Date.now() + 10 * 60_000).toISOString() }
+  );
+  mgr._pruneExpired();
+  assert.deepEqual(mgr.sessions.map((s) => s.id), [valid.id]);
+});

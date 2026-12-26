@@ -6,6 +6,7 @@ import zlib from 'node:zlib';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, CONFIG_PATH, ensureDataDir } from './config.mjs';
+import { getOrCreateVaultKeyFile, encryptVaultSecret, decryptVaultSecret } from './vault-crypto.mjs';
 import {
   normalizeWebdavUrl,
   normalizeWebdavBasePath,
@@ -49,43 +50,15 @@ const TEXT_EXT_RE = /\.(txt|md|markdown|json|jsonl|yaml|yml|toml|ini|conf|cfg|en
 // Encryption Helpers (AES-256-GCM local vault + passphrase)
 // =========================================================
 function getOrCreateCloudVaultKey() {
-  ensureDataDir();
-  if (fs.existsSync(VAULT_KEY_PATH)) {
-    try {
-      const hex = fs.readFileSync(VAULT_KEY_PATH, 'utf8').trim();
-      if (/^[a-fA-F0-9]{64}$/.test(hex)) return Buffer.from(hex, 'hex');
-    } catch {}
-  }
-  const key = crypto.randomBytes(32);
-  fs.writeFileSync(VAULT_KEY_PATH, key.toString('hex'), { encoding: 'utf8', mode: 0o600 });
-  return key;
+  return getOrCreateVaultKeyFile(VAULT_KEY_PATH, ensureDataDir);
 }
 
 function encryptSecret(plain) {
-  const text = String(plain || '');
-  if (!text) return '';
-  const key = getOrCreateCloudVaultKey();
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const enc = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `enc:v1:${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
+  return encryptVaultSecret(String(plain || ''), VAULT_KEY_PATH, ensureDataDir);
 }
 
 function decryptSecret(stored) {
-  const s = String(stored || '');
-  if (!s) return '';
-  if (!s.startsWith('enc:v1:')) return s;
-  try {
-    const [, , ivHex, tagHex, dataHex] = s.split(':');
-    const key = getOrCreateCloudVaultKey();
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
-    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
-    const dec = Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]);
-    return dec.toString('utf8');
-  } catch {
-    return '';
-  }
+  return decryptVaultSecret(stored, VAULT_KEY_PATH);
 }
 
 function maskSecret(plain) {

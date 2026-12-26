@@ -5,6 +5,7 @@ import os from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, ensureDataDir, getOsUsername } from './config.mjs';
+import { getOrCreateVaultKeyFile, encryptVaultSecret, decryptVaultSecret } from './vault-crypto.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -32,50 +33,17 @@ function ensureTargetDataDir(dir) {
 
 function getOrCreateVaultKey(dataDir = DATA_DIR) {
   const { dir, keyPath } = getVaultPaths(dataDir);
-  ensureTargetDataDir(dir);
-  if (fs.existsSync(keyPath)) {
-    try {
-      const hex = fs.readFileSync(keyPath, 'utf8').trim();
-      if (/^[a-fA-F0-9]{64}$/.test(hex)) {
-        return Buffer.from(hex, 'hex');
-      }
-    } catch {}
-  }
-  const key = crypto.randomBytes(32);
-  fs.writeFileSync(keyPath, key.toString('hex'), { encoding: 'utf8', mode: 0o600 });
-  try { fs.chmodSync(keyPath, 0o600); } catch {}
-  return key;
+  return getOrCreateVaultKeyFile(keyPath, () => ensureTargetDataDir(dir));
 }
 
 function encryptSecret(plain, dataDir = DATA_DIR) {
-  const s = String(plain ?? '');
-  if (!s) return '';
-  const key = getOrCreateVaultKey(dataDir);
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const enc = Buffer.concat([cipher.update(s, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `enc:v1:${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
+  const { dir, keyPath } = getVaultPaths(dataDir);
+  return encryptVaultSecret(String(plain ?? ''), keyPath, () => ensureTargetDataDir(dir));
 }
 
 function decryptSecret(stored, dataDir = DATA_DIR) {
-  const s = String(stored || '');
-  if (!s) return '';
-  if (!s.startsWith('enc:v1:')) return s;
-  try {
-    const parts = s.split(':');
-    if (parts.length !== 5) return '';
-    const [, , ivHex, tagHex, dataHex] = parts;
-    const { keyPath } = getVaultPaths(dataDir);
-    if (!fs.existsSync(keyPath)) return '';
-    const key = getOrCreateVaultKey(dataDir);
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'));
-    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
-    const dec = Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]);
-    return dec.toString('utf8');
-  } catch {
-    return '';
-  }
+  const { keyPath } = getVaultPaths(dataDir);
+  return decryptVaultSecret(stored, keyPath);
 }
 
 /**

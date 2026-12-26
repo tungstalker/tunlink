@@ -14,8 +14,8 @@ export class AuthAssistManager {
     const kept = [];
     for (const s of this.sessions) {
       if (!s) continue;
-      const age = now - Date.parse(s.updatedAt || s.createdAt || 0);
-      const alive = Number.isFinite(age) ? age < this.ttlMs : true;
+      const age = now - Date.parse(s.updatedAt || s.createdAt || '');
+      const alive = Number.isFinite(age) && age >= -60_000 && age < this.ttlMs;
       if (alive) {
         kept.push(s);
       } else {
