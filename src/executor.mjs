@@ -1783,6 +1783,7 @@ export async function runIsolatedWorkerSubtask({
     let output = '';
     let exitCode = 0;
     let resolvedModel = model;
+    let usedFallbackApi = false;
     const logs = [];
     if (wtHandle) {
       logs.push(`🌿 Mở ${wtHandle.mode === 'git-worktree' ? 'Git Worktree cô lập' : 'Bản sao dự án đầy đủ'} (AI nhìn thấy 100% mã nguồn)`);
@@ -2210,6 +2211,7 @@ export async function runIsolatedWorkerSubtask({
               ? await callExternalApiFn({ messages: msgs, model, workerNodeId: effectiveNodeId })
               : await aiPool.callExternalApi({ messages: msgs, model, workerNodeId: effectiveNodeId });
             resolvedModel = `Fallback API: ${r.providerName || r.provider} (${r.model})`;
+            usedFallbackApi = true;
             return r.reply;
           });
           exitCode = 0;
@@ -2470,6 +2472,7 @@ export async function runIsolatedWorkerSubtask({
       quotaExhausted: exitCode !== 0 && Boolean(typeof cliQuotaExhaustedFlag !== 'undefined' ? cliQuotaExhaustedFlag : false),
       engine,
       model: resolvedModel || (engine === 'local-ai' ? (model || config.activeModel || config.defaultModel) : engine),
+      usedFallbackApi,
       output,
       handoffNote,
       downloads,
@@ -2570,6 +2573,7 @@ export async function executeTaskLocally({
         result.exitCode = 0;
         result.output = r.reply;
         result.model = `Fallback API: ${r.providerName || r.provider} (${r.model})`;
+        result.usedFallbackApi = true;
         result.logs.push(`☁️ Đã tự động chuyển sang External API: ${r.providerName || r.provider} (${r.model})`);
       } catch {}
     }

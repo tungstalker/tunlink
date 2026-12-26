@@ -519,3 +519,32 @@ test('runParallelFanOut honors explicit subtask.model and threads think flag thr
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('SwarmOrchestrator marks CLI-to-External-API fallbacks with usedFallbackApi/cliLogs and avoids false CLI breaker success', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-cli-fb-'));
+  try {
+    const sw = new SwarmOrchestrator({
+      jobsFile: path.join(tmp, 'jobs.json'),
+      getConfig: () => ({ nodeId: 'self-node', nodeName: 'Self' }),
+      resolveTarget: (id) => id === 'n1'
+        ? { isSelf: false, baseUrl: 'http://n1.local:48788', peer: { token: 't' }, node: { nodeId: 'n1', nodeName: 'PeerU24', online: true } }
+        : null
+    });
+    sw.dispatchWorkerSubtask = async () => ({
+      ok: true,
+      engine: 'agy',
+      model: 'Fallback API: OpenRouter (free)',
+      usedFallbackApi: true,
+      output: 'fallback-hi',
+      logs: ['agy exited 1']
+    });
+    const res = await sw.callNodeAi({ targetNodeId: 'n1', engine: 'agy', prompt: 'hi' });
+    assert.equal(res.usedFallbackApi, true);
+    assert.deepEqual(res.cliLogs, ['agy exited 1']);
+    const st = sw.breakers.state('node:n1:agy');
+    assert.equal(st.successes, 0);
+    assert.ok(st.failures >= 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

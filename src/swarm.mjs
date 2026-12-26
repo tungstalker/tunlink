@@ -3679,9 +3679,15 @@ export class SwarmOrchestrator {
         }
         finalRes = { ...res, reply: combined, autoContinuations: contCount };
       }
-      this.breakers.success(cbKey);
-      this.telemetry.record({ key: cbKey, ok: true, latencyMs: Date.now() - startedAt });
-      this.warmPool.touch(targetId, { nodeName: finalRes?.nodeName || '', latencyMs: Date.now() - startedAt });
+      if (finalRes?.usedFallbackApi) {
+        const fbErr = (Array.isArray(finalRes.cliLogs) && finalRes.cliLogs.length > 0 ? finalRes.cliLogs[finalRes.cliLogs.length - 1] : '') || 'CLI fell back to External API';
+        this.breakers.failure(cbKey, { rateLimit: false, error: String(fbErr).slice(0, 220) });
+        this.telemetry.record({ key: cbKey, ok: false, latencyMs: Date.now() - startedAt, error: String(fbErr).slice(0, 220) });
+      } else {
+        this.breakers.success(cbKey);
+        this.telemetry.record({ key: cbKey, ok: true, latencyMs: Date.now() - startedAt });
+        this.warmPool.touch(targetId, { nodeName: finalRes?.nodeName || '', latencyMs: Date.now() - startedAt });
+      }
       return finalRes;
     } catch (err) {
       const aborted = err?.code === 'JOB_CANCELLED' || err?.name === 'AbortError' || args.signal?.aborted;
@@ -4613,13 +4619,19 @@ export class SwarmOrchestrator {
         throw cliErr;
       }
       const servedEngine = workerRes?.usedEngine || workerRes?.engine || engine;
-      this.matrix?.recordChannelSignal(cliTargetId, servedEngine, { status: 'ok', engine: servedEngine, model: workerRes.model || servedEngine });
+      const usedFallbackApi = Boolean(workerRes?.usedFallbackApi || /^Fallback API:/i.test(String(workerRes?.model || '')));
+      const cliLogs = Array.isArray(workerRes?.logs) ? workerRes.logs.slice(-6) : [];
+      if (!usedFallbackApi) {
+        this.matrix?.recordChannelSignal(cliTargetId, servedEngine, { status: 'ok', engine: servedEngine, model: workerRes.model || servedEngine });
+      }
       return {
         ok: true,
         nodeId: cliTargetId,
         nodeName: cliTargetName,
         engine: servedEngine,
         model: workerRes.model || servedEngine,
+        usedFallbackApi,
+        cliLogs,
         reply: workerRes.output
       };
     } catch (err) {
