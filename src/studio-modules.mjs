@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getEnhancedEnv } from './ai-models.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -447,14 +448,19 @@ export class StudioModuleManager {
           continue;
         }
         const text = await res.text();
-        fs.writeFileSync(path.join(skillDir, item.file), text, 'utf8');
+        const skillRoot = path.resolve(skillDir);
+        const targetFile = path.resolve(skillRoot, String(item.file || ''));
+        if (!targetFile.startsWith(skillRoot + path.sep)) {
+          throw new Error(`Đường dẫn skill không hợp lệ: ${item.file}`);
+        }
+        atomicWriteFileSync(targetFile, text, 'utf8');
         savedFiles.push(item.file);
       } catch (err) {
         if (item.required) throw err;
       }
     }
 
-    fs.writeFileSync(path.join(skillDir, 'manifest.json'), JSON.stringify({
+    atomicWriteFileSync(path.join(skillDir, 'manifest.json'), JSON.stringify({
       id: def.id,
       name: def.name,
       mode: 'skill',
