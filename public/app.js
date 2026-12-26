@@ -27830,8 +27830,9 @@ window.refreshSwarmLoadBanner = async function () {
     const pills = loads.map((n) => {
       const lat = n.avgLatencyMs ? ` • ${n.avgLatencyMs}ms` : '';
       const vramTag = n.vramAlert ? ` • ⚠️VRAM ${n.vramPressurePct}%` : '';
-      const isErr = Boolean(n.vramAlert || (n.activeCount > 0 && n.load > 1));
-      const cls = isErr ? 'pill-err' : (n.activeCount > 0 ? 'pill-busy' : 'pill-ok');
+      const isErr = Boolean(n.activeCount > 0 && (n.load > 1 || n.vramAlert));
+      const isWarn = Boolean(!isErr && (n.activeCount > 0 || n.vramAlert));
+      const cls = isErr ? 'pill-err' : (isWarn ? 'pill-busy' : 'pill-ok');
       return `<span class="pill ${cls}">${escapeHtml(n.nodeName)}: active=${n.activeCount}, load=${n.load}/${n.capacity}${lat}${vramTag}</span>`;
     }).join(' ');
     const metricsPill = mData?.count > 0

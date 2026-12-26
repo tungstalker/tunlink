@@ -94,6 +94,23 @@
   font-size: 0.82rem;
 }
 
+.vms-create-grid input,
+.vms-create-grid select {
+  color-scheme: dark;
+  background: #0b1220;
+  color: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
+html[data-theme="light"] .vms-create-grid input,
+html[data-theme="light"] .vms-create-grid select {
+  color-scheme: light;
+  background: #ffffff;
+  color: #0f172a;
+}
+
 .vms-create-options {
   display: flex;
   flex-wrap: wrap;

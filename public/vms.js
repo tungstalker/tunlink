@@ -709,4 +709,18 @@
     vmAction,
     openExec
   };
+
+  function autoBootIfVisible() {
+    const pane = document.getElementById('tab-vms');
+    const isVmsUrl = /\/vms(?:\/|$)/i.test(String(window.location?.pathname || ''));
+    if (pane && (!pane.classList.contains('hidden') || isVmsUrl)) {
+      pane.classList.remove('hidden');
+      onTabShown();
+    }
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(autoBootIfVisible, 0), { once: true });
+  } else {
+    setTimeout(autoBootIfVisible, 0);
+  }
 })();

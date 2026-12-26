@@ -187,6 +187,11 @@
 ## Wave 20→21 Tail-Latency Diagnostic (`v5.25.96`)
 - **`topSlowest` in `GET /api/metrics`** (`src/metrics-ring.mjs`): returns the 5 slowest subtasks (`subtaskId`, `nodeName`, `model`, `durationMs`, `tokens`, `ok`, `ts`) sorted descending to diagnose `p95` tail latency instantly.
 
+## Browser Visual Audit Fixes (`v5.25.97`)
+- **Fixed direct `/vms` URL load blank panel** (`public/vms.js`): added `autoBootIfVisible()` so navigating directly to `/vms` renders `#vms-root` and fetches `/api/vms/health` immediately even if `vms.js` loads after initial tab routing.
+- **Fixed low-contrast number inputs on `/vms`** (`public/vms.css`): explicit dark `color-scheme: dark`, `#0b1220` fill, `#f8fafc` text (with light-theme override).
+- **Fixed idle high-VRAM pill severity on `/ai`** (`public/app.js`): idle nodes with resident high VRAM (`active=0 && vramAlert`) now show amber `pill-busy` instead of red `pill-err`.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

@@ -138,4 +138,8 @@ test('tool-doctor CLI script and /vms compact health chip are wired', async () =
   const vmsJs = fs.readFileSync(new URL('../public/vms.js', import.meta.url), 'utf8');
   assert.match(vmsJs, /vms-sum-health/);
   assert.match(vmsJs, /\/api\/vms\/health/);
+  assert.match(vmsJs, /autoBootIfVisible/);
+  const vmsCss = fs.readFileSync(new URL('../public/vms.css', import.meta.url), 'utf8');
+  assert.match(vmsCss, /\.vms-create-grid input/);
+  assert.match(vmsCss, /color-scheme:\s*dark/);
 });
