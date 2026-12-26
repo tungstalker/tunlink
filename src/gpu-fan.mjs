@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getEffectiveSudoPassword, runLinuxAdminCommand } from './machine-credentials.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const DEFAULTS = {
   enabled: false,
@@ -167,8 +168,7 @@ function loadConfig() {
 
 function saveConfig() {
   try {
-    fs.mkdirSync(path.dirname(dataPath()), { recursive: true });
-    fs.writeFileSync(dataPath(), JSON.stringify(cfg, null, 2));
+    atomicWriteFileSync(dataPath(), JSON.stringify(cfg, null, 2), 'utf8');
   } catch (err) {
     lastError = 'Không lưu được cấu hình: ' + err.message;
   }

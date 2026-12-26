@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { extractJsonObject } from './executor.mjs';
 import {
   CUSTOMIZATION_LIMITS,
@@ -392,7 +393,7 @@ export class CustomizationManager {
     this.ensureDir();
     this.state.updatedAt = new Date().toISOString();
     this.state.auditLog = (this.state.auditLog || []).slice(0, CUSTOMIZATION_LIMITS.maxAuditEntries);
-    fs.writeFileSync(this.statePath, JSON.stringify(this.state, null, 2), 'utf8');
+    atomicWriteFileSync(this.statePath, JSON.stringify(this.state, null, 2), 'utf8');
   }
 
   recordAudit({ action = 'update', status = 'allowed', detail = '', violations = [] } = {}) {

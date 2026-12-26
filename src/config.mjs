@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureControlAclConfig } from './control-acl.mjs';
 import { ensureSwarmState } from './swarm-membership.mjs';
 import { maybeInheritCanonicalData } from './machine-identity.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -591,7 +592,7 @@ export function loadHistory() {
 
 export function saveHistory(items) {
   ensureDataDir();
-  fs.writeFileSync(HISTORY_PATH, JSON.stringify(items.slice(0, 100), null, 2), 'utf8');
+  atomicWriteFileSync(HISTORY_PATH, JSON.stringify(items.slice(0, 100), null, 2), 'utf8');
 }
 
 export function loadFilesLog() {
@@ -606,5 +607,5 @@ export function loadFilesLog() {
 
 export function saveFilesLog(items) {
   ensureDataDir();
-  fs.writeFileSync(FILES_LOG_PATH, JSON.stringify(items.slice(0, 200), null, 2), 'utf8');
+  atomicWriteFileSync(FILES_LOG_PATH, JSON.stringify(items.slice(0, 200), null, 2), 'utf8');
 }

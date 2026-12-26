@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { isDestructiveCommand } from './studio-products.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const MAX_REQUESTS = 300;
 
@@ -39,8 +40,7 @@ export class HelpRequestManager {
 
   _save() {
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.writeFileSync(this.file, JSON.stringify({ items: this.items.slice(0, MAX_REQUESTS) }, null, 2), { mode: 0o600 });
+      atomicWriteFileSync(this.file, JSON.stringify({ items: this.items.slice(0, MAX_REQUESTS) }, null, 2), { encoding: 'utf8', mode: 0o600 });
     } catch {}
   }
 

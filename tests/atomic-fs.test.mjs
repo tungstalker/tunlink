@@ -35,10 +35,15 @@ test('encrypted vault and auth stores do not perform bare fs.writeFileSync on va
     'src/ecosystem.mjs',
     'src/external-api.mjs',
     'src/freellmapi.mjs',
-    'src/machine-credentials.mjs'
+    'src/machine-credentials.mjs',
+    'src/help-requests.mjs',
+    'src/bridge.mjs',
+    'src/customizations.mjs',
+    'src/daily-tasks.mjs',
+    'src/gpu-fan.mjs'
   ];
   for (const rel of checked) {
     const src = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
-    assert.equal(/fs\.writeFileSync\s*\(\s*(?:VAULT_PATH|DEVICES_PATH|this\.vaultPath|this\._crypto\.vaultPath|vaultPath)\b/.test(src), false, `${rel} must use atomicWriteFileSync`);
+    assert.equal(/fs\.writeFileSync\s*\(\s*(?:VAULT_PATH|DEVICES_PATH|NOTES_PATH|this\.vaultPath|this\._crypto\.vaultPath|vaultPath|this\.file|this\.statePath|this\.storagePath|dataPath\(\))\b/.test(src), false, `${rel} must use atomicWriteFileSync`);
   }
 });

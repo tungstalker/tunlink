@@ -57,7 +57,6 @@ export class LearningSignalsManager {
   }
 
   _readRawLines() {
-    if (!fs.existsSync(this.filePath)) return [];
     try {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       return raw.split(/\r?\n/).filter((l) => l.trim().length > 0);

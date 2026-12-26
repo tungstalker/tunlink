@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { getClipboardText, setClipboardText } from './control.mjs';
 
 const NOTES_PATH = path.join(DATA_DIR, 'notes.history.json');
@@ -22,7 +23,7 @@ export function loadNotes() {
 
 export function saveNotes(items) {
   ensureDataDir();
-  fs.writeFileSync(NOTES_PATH, JSON.stringify(items.slice(0, 100), null, 2), 'utf8');
+  atomicWriteFileSync(NOTES_PATH, JSON.stringify(items.slice(0, 100), null, 2), 'utf8');
 }
 
 export class BridgeManager {

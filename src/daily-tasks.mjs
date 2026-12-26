@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { analyzeWorklogEntryHealth, shiftLocalDateKey } from './worklog.mjs';
 
 export const DAILY_TASKS_PATH = path.join(DATA_DIR, 'daily-tasks.json');
@@ -551,9 +552,7 @@ export class DailyTaskManager {
   }
 
   _writeState(stateObj) {
-    const dir = path.dirname(this.storagePath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(this.storagePath, JSON.stringify(stateObj, null, 2), 'utf8');
+    atomicWriteFileSync(this.storagePath, JSON.stringify(stateObj, null, 2), 'utf8');
   }
 
   save() {
