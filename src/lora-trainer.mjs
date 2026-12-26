@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_IDLE_THRESHOLD_MS = 10 * 60 * 1000;
@@ -55,9 +56,7 @@ export class LoraTrainer {
 
   _saveJobs() {
     this._ensureDir();
-    const tmp = `${this.jobsPath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.jobs.slice(0, 40), null, 2), 'utf8');
-    fs.renameSync(tmp, this.jobsPath);
+    atomicWriteFileSync(this.jobsPath, JSON.stringify(this.jobs.slice(0, 40), null, 2), 'utf8');
   }
 
   async _probeGpu() {

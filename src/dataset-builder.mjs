@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { sanitizeTextForStorage } from './secret-guard.mjs';
 
 const MIN_RECOMMENDED_SAMPLES = 200;
@@ -37,9 +38,7 @@ export class DatasetBuilder {
 
   _saveManifest() {
     this._ensureDir();
-    const tmp = `${this.manifestPath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.manifest.slice(0, 50), null, 2), 'utf8');
-    fs.renameSync(tmp, this.manifestPath);
+    atomicWriteFileSync(this.manifestPath, JSON.stringify(this.manifest.slice(0, 50), null, 2), 'utf8');
   }
 
   buildDataset({
