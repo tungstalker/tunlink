@@ -377,20 +377,31 @@ export function autoSelectJoinedSwarmIfOwnEmpty(config) {
   };
 }
 
+const FORBIDDEN_SWARM_KEYS = new Set(Object.getOwnPropertyNames(Object.prototype).concat(['__proto__', 'constructor', 'prototype']));
+const hasOwnKey = (obj, k) => Boolean(
+  obj &&
+  typeof obj === 'object' &&
+  typeof k === 'string' &&
+  k &&
+  !FORBIDDEN_SWARM_KEYS.has(k) &&
+  Object.prototype.hasOwnProperty.call(obj, k)
+);
+
 export function isNodeInSwarm(config, nodeId, swarmId, { includeKnownPeers = false } = {}) {
-  if (!isPlainObject(config) || !nodeId) return false;
+  if (!isPlainObject(config) || typeof nodeId !== 'string' || !nodeId || FORBIDDEN_SWARM_KEYS.has(nodeId)) return false;
   const targetId = String(swarmId || '').trim() || getActiveSwarmId(config);
+  if (FORBIDDEN_SWARM_KEYS.has(targetId)) return false;
   const hasSwarms = isPlainObject(config.swarms) && Object.keys(config.swarms).length > 0;
   if (nodeId === config.nodeId) {
-    return hasSwarms ? Boolean(config.swarms[targetId]) : targetId === ownSwarmId(config);
+    return hasSwarms ? hasOwnKey(config.swarms, targetId) : targetId === ownSwarmId(config);
   }
-  const peer = config.trustedPeers?.[nodeId];
+  const peer = hasOwnKey(config.trustedPeers, nodeId) ? config.trustedPeers[nodeId] : null;
   if (isPlainObject(peer)) {
     return getPeerSwarmIds(config, nodeId).includes(targetId);
   }
   if (includeKnownPeers) {
-    const sw = config.swarms?.[targetId];
-    if (isPlainObject(sw) && sw.role === 'member' && isPlainObject(sw.knownPeers?.[nodeId])) {
+    const sw = hasOwnKey(config.swarms, targetId) ? config.swarms[targetId] : null;
+    if (isPlainObject(sw) && sw.role === 'member' && hasOwnKey(sw.knownPeers, nodeId) && isPlainObject(sw.knownPeers[nodeId])) {
       return true;
     }
   }

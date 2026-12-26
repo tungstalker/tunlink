@@ -654,3 +654,11 @@ test('Structural wiring: config load order, peer-portal PIN grant, and frontend 
   assert.match(indexHtml, new RegExp(`<span id="badge-version"[^>]*>v${pkg.version.replace(/\./g, '\\.')}</span>`));
 });
 
+test('ACL lookups reject Object.prototype keys (__proto__, constructor, prototype, toString, valueOf)', () => {
+  const cfg = makeMemberSwarmConfig();
+  for (const key of ['__proto__', 'constructor', 'prototype', 'toString', 'valueOf']) {
+    assert.equal(isPeerControlAllowed(cfg, key), false, `isPeerControlAllowed must reject ${key}`);
+    assert.equal(canGrantPeerControl(cfg, { nodeId: key, allowSwarmSibling: true }), false, `canGrantPeerControl must reject ${key}`);
+  }
+});
+

@@ -42,18 +42,27 @@ function isBlockedNode(config, nodeId) {
   return Boolean(nodeId && (config?.blockedPeers || []).some((b) => b?.nodeId === nodeId));
 }
 
+const FORBIDDEN_KEYS = new Set(Object.getOwnPropertyNames(Object.prototype).concat(['__proto__', 'constructor', 'prototype']));
+
+function getOwnEntry(obj, key) {
+  if (!obj || typeof obj !== 'object' || typeof key !== 'string' || !key || FORBIDDEN_KEYS.has(key)) {
+    return null;
+  }
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : null;
+}
+
 function isValidPeerNodeId(nodeId) {
   const id = String(nodeId || '').trim();
-  return Boolean(id && id.length <= 128 && !/[\s\x00-\x1f]/.test(id));
+  return Boolean(id && id.length <= 128 && !FORBIDDEN_KEYS.has(id) && !/[\s\x00-\x1f]/.test(id));
 }
 
 function isTrustedHubForSwarm(config, hubNodeId, swarmId = '') {
-  if (!hubNodeId || !config?.trustedPeers?.[hubNodeId] || isBlockedNode(config, hubNodeId)) {
+  if (!hubNodeId || !getOwnEntry(config?.trustedPeers, hubNodeId) || isBlockedNode(config, hubNodeId)) {
     return false;
   }
   const hasSwarms = Boolean(config?.swarms && typeof config.swarms === 'object' && Object.keys(config.swarms).length > 0);
   if (swarmId && hasSwarms) {
-    const sw = config.swarms[swarmId];
+    const sw = getOwnEntry(config.swarms, swarmId);
     return Boolean(sw && sw.role === 'member' && sw.hubNodeId === hubNodeId);
   }
   return true;
@@ -64,21 +73,23 @@ function findKnownSwarmSibling(config, nodeId) {
   for (const sw of Object.values(config?.swarms || {})) {
     if (!sw || sw.role !== 'member') continue;
     if (!isTrustedHubForSwarm(config, sw.hubNodeId, sw.swarmId)) continue;
-    if (sw.knownPeers && typeof sw.knownPeers === 'object' && sw.knownPeers[nodeId]) {
+    const kp = getOwnEntry(sw.knownPeers, nodeId);
+    if (kp) {
       return {
         swarmId: sw.swarmId,
         hubNodeId: sw.hubNodeId,
-        knownPeer: sw.knownPeers[nodeId]
+        knownPeer: kp
       };
     }
   }
   for (const [hubId, peer] of Object.entries(config?.trustedPeers || {})) {
     if (!hubId || isBlockedNode(config, hubId) || !peer) continue;
-    if (peer.knownPeers && typeof peer.knownPeers === 'object' && peer.knownPeers[nodeId]) {
+    const kp = getOwnEntry(peer.knownPeers, nodeId);
+    if (kp) {
       return {
         swarmId: '',
         hubNodeId: hubId,
-        knownPeer: peer.knownPeers[nodeId]
+        knownPeer: kp
       };
     }
   }
@@ -97,30 +108,31 @@ function resolveSwarmSiblingContext(config, { nodeId, viaHubNodeId = '', swarmId
   if (known) return known;
 
   if (cleanSwarmId) {
-    const sw = config?.swarms?.[cleanSwarmId];
+    const sw = getOwnEntry(config?.swarms, cleanSwarmId);
     if (sw?.role === 'member' && isTrustedHubForSwarm(config, sw.hubNodeId, cleanSwarmId)) {
       return {
         swarmId: cleanSwarmId,
         hubNodeId: sw.hubNodeId,
-        knownPeer: sw.knownPeers?.[cleanId] || null
+        knownPeer: getOwnEntry(sw.knownPeers, cleanId) || null
       };
     }
   }
 
-  if (cleanHubId && config?.trustedPeers?.[cleanHubId] && !isBlockedNode(config, cleanHubId)) {
+  const hubPeer = getOwnEntry(config?.trustedPeers, cleanHubId);
+  if (cleanHubId && hubPeer && !isBlockedNode(config, cleanHubId)) {
     const sw = Object.values(config?.swarms || {}).find(
       (s) => s && s.role === 'member' && s.hubNodeId === cleanHubId
     );
     return {
       swarmId: sw?.swarmId || '',
       hubNodeId: cleanHubId,
-      knownPeer: sw?.knownPeers?.[cleanId] || config.trustedPeers[cleanHubId]?.knownPeers?.[cleanId] || null
+      knownPeer: getOwnEntry(sw?.knownPeers, cleanId) || getOwnEntry(hubPeer?.knownPeers, cleanId) || null
     };
   }
 
   if (allowSwarmSibling === true) {
     const swarms = Object.values(config?.swarms || {});
-    const activeSwarm = config?.activeSwarmId ? config?.swarms?.[config.activeSwarmId] : null;
+    const activeSwarm = config?.activeSwarmId ? getOwnEntry(config?.swarms, config.activeSwarmId) : null;
     const candidateSwarm =
       activeSwarm?.role === 'member' && isTrustedHubForSwarm(config, activeSwarm.hubNodeId, activeSwarm.swarmId)
         ? activeSwarm
@@ -129,7 +141,7 @@ function resolveSwarmSiblingContext(config, { nodeId, viaHubNodeId = '', swarmId
       return {
         swarmId: candidateSwarm.swarmId,
         hubNodeId: candidateSwarm.hubNodeId,
-        knownPeer: candidateSwarm.knownPeers?.[cleanId] || null
+        knownPeer: getOwnEntry(candidateSwarm.knownPeers, cleanId) || null
       };
     }
     const legacyHubId = Object.keys(config?.trustedPeers || {}).find((id) => !isBlockedNode(config, id));
@@ -137,7 +149,7 @@ function resolveSwarmSiblingContext(config, { nodeId, viaHubNodeId = '', swarmId
       return {
         swarmId: '',
         hubNodeId: legacyHubId,
-        knownPeer: config.trustedPeers[legacyHubId]?.knownPeers?.[cleanId] || null
+        knownPeer: getOwnEntry(getOwnEntry(config?.trustedPeers, legacyHubId)?.knownPeers, cleanId) || null
       };
     }
   }
@@ -166,7 +178,7 @@ export function canGrantPeerControl(config, { nodeId, viaHubNodeId = '', swarmId
   if (!isValidPeerNodeId(cleanId) || cleanId === config?.nodeId || isBlockedNode(config, cleanId)) {
     return false;
   }
-  if (config?.trustedPeers?.[cleanId]) {
+  if (getOwnEntry(config?.trustedPeers, cleanId)) {
     return true;
   }
   return Boolean(resolveSwarmSiblingContext(config, { nodeId: cleanId, viaHubNodeId, swarmId, allowSwarmSibling }));
@@ -207,8 +219,8 @@ export function ensureControlAclConfig(config) {
 
   if (config.controlAclInitialized !== true) {
     for (const [nodeId, peer] of Object.entries(config.trustedPeers || {})) {
-      if (!nodeId) continue;
-      if (!config.controlAllowedPeers[nodeId]) {
+      if (!nodeId || FORBIDDEN_KEYS.has(nodeId)) continue;
+      if (!getOwnEntry(config.controlAllowedPeers, nodeId)) {
         config.controlAllowedPeers[nodeId] = {
           nodeId,
           nodeName: peer?.nodeName || nodeId,
@@ -227,7 +239,7 @@ export function ensureControlAclConfig(config) {
     if (
       blockedSet.has(nodeId) ||
       nodeId === config.nodeId ||
-      (!config.trustedPeers?.[nodeId] && !isValidSwarmSiblingEntry(config, nodeId, entry))
+      (!getOwnEntry(config.trustedPeers, nodeId) && !isValidSwarmSiblingEntry(config, nodeId, entry))
     ) {
       delete config.controlAllowedPeers[nodeId];
       changed = true;
@@ -238,11 +250,13 @@ export function ensureControlAclConfig(config) {
 }
 
 export function isPeerControlAllowed(config, peerNodeId) {
+  const entry = getOwnEntry(config?.controlAllowedPeers, peerNodeId);
   return Boolean(
     peerNodeId &&
+    !FORBIDDEN_KEYS.has(peerNodeId) &&
     !isBlockedNode(config, peerNodeId) &&
-    config?.controlAllowedPeers?.[peerNodeId] &&
-    (config?.trustedPeers?.[peerNodeId] || isValidSwarmSiblingEntry(config, peerNodeId, config.controlAllowedPeers[peerNodeId]))
+    entry &&
+    (getOwnEntry(config?.trustedPeers, peerNodeId) || isValidSwarmSiblingEntry(config, peerNodeId, entry))
   );
 }
 

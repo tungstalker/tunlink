@@ -503,3 +503,16 @@ test('Live HTTP smoke: /api/swarm/memberships*, /api/mesh/nodes, and /api/node/p
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
 });
+
+test('isNodeInSwarm rejects Object.prototype keys in both default and includeKnownPeers modes', () => {
+  const cfg = {
+    nodeId: 'self-1',
+    activeSwarmId: 'swarm-1',
+    trustedPeers: { 'hub-1': { nodeId: 'hub-1', swarmIds: ['swarm-1'] } },
+    swarms: { 'swarm-1': { swarmId: 'swarm-1', role: 'member', hubNodeId: 'hub-1', knownPeers: {} } }
+  };
+  for (const key of ['__proto__', 'constructor', 'prototype', 'toString', 'valueOf']) {
+    assert.equal(isNodeInSwarm(cfg, key, 'swarm-1'), false);
+    assert.equal(isNodeInSwarm(cfg, key, 'swarm-1', { includeKnownPeers: true }), false);
+  }
+});
