@@ -294,19 +294,23 @@ export class MeshWatchdog {
   }
 
   updateSettings(patch = {}) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return this.settings;
     if (typeof patch.enabled === 'boolean') this.settings.enabled = patch.enabled;
-    if (patch.intervalSec && Number(patch.intervalSec) >= 15) {
-      this.settings.intervalSec = Math.min(600, Math.round(Number(patch.intervalSec)));
+    const intervalSec = Number(patch.intervalSec);
+    if (patch.intervalSec !== undefined && Number.isFinite(intervalSec) && intervalSec >= 15) {
+      this.settings.intervalSec = Math.min(600, Math.round(intervalSec));
     }
-    if (patch.peerFailureThreshold && Number(patch.peerFailureThreshold) >= 1) {
-      this.settings.peerFailureThreshold = Math.min(10, Math.round(Number(patch.peerFailureThreshold)));
+    const peerThr = Number(patch.peerFailureThreshold);
+    if (patch.peerFailureThreshold !== undefined && Number.isFinite(peerThr) && peerThr >= 1) {
+      this.settings.peerFailureThreshold = Math.min(10, Math.round(peerThr));
     }
     if (typeof patch.autoHealSelf === 'boolean') this.settings.autoHealSelf = patch.autoHealSelf;
     if (typeof patch.autoHealPeers === 'boolean') this.settings.autoHealPeers = patch.autoHealPeers;
     if (typeof patch.autoWolOfflinePeers === 'boolean') this.settings.autoWolOfflinePeers = patch.autoWolOfflinePeers;
     if (typeof patch.autoUpdateMobile === 'boolean') this.settings.autoUpdateMobile = patch.autoUpdateMobile;
-    if (patch.maxTaskHungMin && Number(patch.maxTaskHungMin) >= 3) {
-      this.settings.maxTaskHungMin = Math.min(120, Math.round(Number(patch.maxTaskHungMin)));
+    const hungMin = Number(patch.maxTaskHungMin);
+    if (patch.maxTaskHungMin !== undefined && Number.isFinite(hungMin) && hungMin >= 3) {
+      this.settings.maxTaskHungMin = Math.min(120, Math.round(hungMin));
     }
     this.saveDisk();
     this.start();
