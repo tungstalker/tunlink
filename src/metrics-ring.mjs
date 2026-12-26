@@ -103,12 +103,26 @@ export function computeMetricsFromEntries(entries = [], opts = {}) {
   }
   const totalTokens = localTokens + cloudFallbackTokens;
   const tokenSavingRatio = totalTokens > 0 ? Number((localTokens / totalTokens).toFixed(3)) : 0;
+  const topSlowest = (Array.isArray(entries) ? entries : [])
+    .filter((e) => e && Number(e.duration_ms) > 0)
+    .map((e) => ({
+      subtaskId: String(e.subtask_id || ''),
+      nodeName: String(e.node_name || e.node_id || ''),
+      model: String(e.model || '').slice(0, 48),
+      durationMs: Math.round(Number(e.duration_ms) || 0),
+      tokens: Math.round(Number(e.tokens) || 0),
+      ok: e.ok !== false,
+      ts: e.ts || ''
+    }))
+    .sort((a, b) => b.durationMs - a.durationMs)
+    .slice(0, 5);
   return {
     ...ring.getSummary(),
     localTokens,
     cloudFallbackTokens,
     totalTokens,
     tokenSavingRatio,
-    failoverCount
+    failoverCount,
+    topSlowest
   };
 }

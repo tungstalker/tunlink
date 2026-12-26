@@ -57,6 +57,8 @@ test('computeMetricsFromEntries tracks local vs cloud tokenSavingRatio, failover
   assert.equal(sum.cloudFallbackTokens, 100);
   assert.equal(sum.tokenSavingRatio, 0.9);
   assert.equal(sum.failoverCount, 2);
+  assert.equal(sum.topSlowest.length, 3);
+  assert.equal(sum.topSlowest[0].durationMs, 1200);
 
   const wd = new MeshWatchdog({
     getConfig: () => ({ nodeId: 'n1', nodeName: 'TestPC' }),

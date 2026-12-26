@@ -184,6 +184,9 @@
 - **`#ai-swarm-load-banner` live badges** (`public/app.js`): renders `💚 Local XX%` (`tokenSavingRatio` with Local/Cloud/Failover tooltip) and `🛡️ Breaker OPEN` warning when `watchdogBreakerOpen` is true.
 - Live baseline at `v5.25.94`: `60` dispatches, `0%` errorRate, **`22,434` local tokens vs `319` cloud fallback (`98.6%` Local AI)**.
 
+## Wave 20→21 Tail-Latency Diagnostic (`v5.25.96`)
+- **`topSlowest` in `GET /api/metrics`** (`src/metrics-ring.mjs`): returns the 5 slowest subtasks (`subtaskId`, `nodeName`, `model`, `durationMs`, `tokens`, `ok`, `ts`) sorted descending to diagnose `p95` tail latency instantly.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):
