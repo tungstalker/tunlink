@@ -262,3 +262,21 @@ test('chat-media-utils blocks prototype-key MIME bypass and CR/NUL paths', () =>
   assert.equal(normalizeLocalMediaPath('/tmp/pic.png\r\n'), '');
   assert.equal(normalizeLocalMediaPath('/tmp/pic.png\0'), '');
 });
+
+test('ChatMediaVault refuses to overwrite corrupt key file and backup download strips CRLF', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-mediavault-key-'));
+  try {
+    const vault = new ChatMediaVault({ dataDir: tmpDir, getConfig: () => ({}) });
+    fs.writeFileSync(vault.keyPath, 'not-a-valid-hex-key', 'utf8');
+    assert.throws(() => vault.encryptBuffer(Buffer.from('secret')), /corrupt or invalid/);
+    assert.equal(fs.readFileSync(vault.keyPath, 'utf8'), 'not-a-valid-hex-key');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+  const idx = serverSrc.indexOf("pathname.startsWith('/api/cloud/backup/download/')");
+  assert.ok(idx > 0);
+  const block = serverSrc.slice(idx, idx + 700);
+  assert.match(block, /\.replace\(\/\["\\r\\n\]\/g,\s*'_'\)/);
+  assert.match(block, /'X-Content-Type-Options':\s*'nosniff'/);
+});

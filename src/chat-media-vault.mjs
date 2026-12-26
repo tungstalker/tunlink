@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
+import { getOrCreateVaultKeyFile } from './vault-crypto.mjs';
 
 export const CHAT_ATTACHMENT_ID_RE = /^att-[a-f0-9]{12,24}$/;
 export const VALID_MEDIA_RETENTION_HOURS = Object.freeze([1, 6, 24, 72, 168, 720]);
@@ -162,19 +164,7 @@ export class ChatMediaVault {
     if (this._cachedKey && Buffer.isBuffer(this._cachedKey) && this._cachedKey.length === 32) {
       return this._cachedKey;
     }
-    this._ensureDataDir();
-    if (fs.existsSync(this.keyPath)) {
-      try {
-        const raw = Buffer.from(fs.readFileSync(this.keyPath, 'utf8').trim(), 'hex');
-        if (raw.length === 32) {
-          this._cachedKey = raw;
-          return raw;
-        }
-      } catch {}
-    }
-    const key = crypto.randomBytes(32);
-    fs.writeFileSync(this.keyPath, key.toString('hex'), { encoding: 'utf8', mode: 0o600 });
-    try { fs.chmodSync(this.keyPath, 0o600); } catch {}
+    const key = getOrCreateVaultKeyFile(this.keyPath, () => this._ensureDataDir());
     this._cachedKey = key;
     return key;
   }
@@ -272,8 +262,7 @@ export class ChatMediaVault {
     }
     const pol = this.getPolicy();
     const payload = pol.encryptAtRest ? this.encryptBuffer(rawBuf) : Buffer.from(rawBuf);
-    fs.writeFileSync(fullPath, payload, { mode: 0o600 });
-    try { fs.chmodSync(fullPath, 0o600); } catch {}
+    atomicWriteFileSync(fullPath, payload, { mode: 0o600 });
     return { path: fullPath, encrypted: Boolean(pol.encryptAtRest), bytesWritten: payload.length };
   }
 
@@ -297,8 +286,7 @@ export class ChatMediaVault {
     const dir = this.getStorageDir();
     const metaPath = path.join(dir, `${safeId}.meta.json`);
     const payload = { ...meta, _dir: dir };
-    fs.writeFileSync(metaPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
-    try { fs.chmodSync(metaPath, 0o600); } catch {}
+    atomicWriteFileSync(metaPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
     return metaPath;
   }
 

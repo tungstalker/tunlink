@@ -379,7 +379,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.137';
+let APP_VERSION = '5.25.138';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -13184,10 +13184,11 @@ async function handleRequestInner(req, res) {
         try {
           const envObj = await cloudHub.loadBackupEnvelope({ backupId: id });
           const raw = JSON.stringify(envObj, null, 2);
-          const fname = envObj.fileName || `tunlink-backup-${id}.tlbak`;
+          const fname = String(envObj.fileName || `tunlink-backup-${id}.tlbak`).replace(/["\r\n]/g, '_');
           res.writeHead(200, {
             'Content-Type': 'application/json; charset=utf-8',
-            'Content-Disposition': `attachment; filename="${fname.replace(/"/g, '')}"`,
+            'Content-Disposition': `attachment; filename="${fname}"`,
+            'X-Content-Type-Options': 'nosniff',
             'Content-Length': Buffer.byteLength(raw, 'utf8')
           });
           return res.end(raw);

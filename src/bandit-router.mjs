@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const CTX_PRESETS = [4096, 8192, 16384, 32768, 65536];
 
@@ -60,9 +61,14 @@ export class BanditRouter {
   }
 
   _load() {
-    if (!fs.existsSync(this.statePath)) return this._defaultState();
+    let raw = '';
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf8'));
+      raw = fs.readFileSync(this.statePath, 'utf8');
+    } catch {
+      return this._defaultState();
+    }
+    try {
+      const parsed = JSON.parse(raw);
       const def = this._defaultState();
       return {
         ...def,
@@ -75,13 +81,8 @@ export class BanditRouter {
   }
 
   _save() {
-    if (!fs.existsSync(this.dataDir)) {
-      fs.mkdirSync(this.dataDir, { recursive: true });
-    }
     this.state.updatedAt = new Date().toISOString();
-    const tmp = `${this.statePath}.tmp.${process.pid}.${Date.now()}`;
-    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
-    fs.renameSync(tmp, this.statePath);
+    atomicWriteFileSync(this.statePath, JSON.stringify(this.state, null, 2), 'utf8');
   }
 
   makeArmKey({ taskCategory = 'fast_chat', nodeId = '', runtime = 'ollama', model = '' }) {
