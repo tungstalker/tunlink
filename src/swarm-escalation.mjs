@@ -5,10 +5,20 @@ import { DATA_DIR } from './config.mjs';
 
 const UNCERTAINTY_PATTERNS = [
   /\b(?:i'?m not sure|i do not know|i don'?t know|cannot determine|unable to|please provide more context|need more information|insufficient context|let me think about it)\b/i,
-  /\b(?:không chắc|không biết|không đủ thông tin|chưa thể xác định|cần thêm ngữ cảnh|không thể thực hiện)\b/i
+  /(?:^|[\s,.;:!?()[\]{}"'/-])(?:không chắc|không biết|không đủ thông tin|chưa thể xác định|cần thêm ngữ cảnh|không thể thực hiện)(?=$|[\s,.;:!?()[\]{}"'/-])/i
 ];
 
-const MULTI_FILE_OR_DEEP_RE = /\b(?:refactor|architecture|migration|multi-file|across files|entire codebase|security audit|race condition|deadlock|tái cấu trúc|kiến trúc|nhiều file|toàn bộ dự án)\b/i;
+const ABSTAIN_PATTERNS = [
+  /^\s*(?:NOT_FOUND|ABSTAIN|INSUFFICIENT_EVIDENCE|LOW_CONFIDENCE)\s*$/i,
+  /"(?:result|status|answer)"\s*:\s*"(?:NOT_FOUND|ABSTAIN|LOW_CONFIDENCE)"/i,
+  /\[(?:ABSTAIN|LOW_CONFIDENCE|NOT_FOUND)\]/i
+];
+
+const MULTI_FILE_OR_DEEP_RE = /\b(?:refactor|architecture|migration|multi-file|across files|entire codebase|security audit|race condition|deadlock)\b|(?:^|[\s,.;:!?()[\]{}"'/-])(?:tái cấu trúc|kiến trúc|nhiều file|toàn bộ dự án)(?=$|[\s,.;:!?()[\]{}"'/-])/i;
+
+export function buildGroundedAbstainInstruction() {
+  return 'Chỉ trả lời dựa trên NGỮ CẢNH được cung cấp. Không suy đoán hoặc tự bịa API/file. Nếu thiếu thông tin hoặc không chắc chắn, hãy trả đúng JSON: {"result":"NOT_FOUND"}';
+}
 
 export function assessEscalationNeed({
   prompt = '',
@@ -21,6 +31,7 @@ export function assessEscalationNeed({
   const cleanReply = String(localReply || '').trim();
   const reasons = [];
   let score = 0;
+  let abstained = false;
 
   if (localError) {
     score += 60;
@@ -29,6 +40,10 @@ export function assessEscalationNeed({
   if (!cleanReply) {
     score += 50;
     reasons.push('Empty reply from Local AI');
+  } else if (ABSTAIN_PATTERNS.some((re) => re.test(cleanReply))) {
+    score += 55;
+    abstained = true;
+    reasons.push('Structured abstain / NOT_FOUND signal from Local AI');
   } else if (cleanReply.length < 24 && cleanPrompt.length > 60) {
     score += 30;
     reasons.push('Reply too short for prompt complexity');
@@ -59,6 +74,7 @@ export function assessEscalationNeed({
 
   return {
     shouldEscalate: targetTier !== 'local',
+    abstained,
     targetTier,
     confidence,
     score,
@@ -148,7 +164,7 @@ export class SwarmEscalationManager {
 
   getStatus() {
     const h = this.state.history;
-    const byTier = { local: 0, 'gemini-web': 0, 'chatgpt-web': 0, antigravity: 0 };
+    const byTier = { local: 0, 'local-heavy': 0, 'gemini-web': 0, 'chatgpt-web': 0, antigravity: 0 };
     let distilledCount = 0;
     for (const item of h) {
       if (byTier[item.resolvedTier] !== undefined) byTier[item.resolvedTier] += 1;
@@ -211,6 +227,7 @@ export class SwarmEscalationManager {
     preferredWebProvider = '',
     filesCount = 0,
     callLocalAiFn = null,
+    callHeavyLocalAiFn = null,
     askWebAiFn = null,
     callAntigravityFn = null,
     memoryManager = null,
@@ -323,38 +340,92 @@ export class SwarmEscalationManager {
         ok = true;
         reply = loc.reply;
         resolvedTier = 'local';
-      } else if (escalationAssessment.targetTier === 'antigravity' && policy.allowAntigravityEscalation) {
-        const agy = await tryAntigravity();
-        if (agy?.ok) {
-          ok = true;
-          reply = agy.reply;
-          resolvedTier = 'antigravity';
-        } else {
-          error = agy?.error || loc?.error || 'Escalation to Antigravity failed';
-        }
       } else {
-        const w1 = await tryWeb(webPrimary);
-        if (w1?.ok && w1.reply) {
-          ok = true;
-          reply = w1.reply;
-          resolvedTier = webPrimary;
-        } else {
-          const w2 = await tryWeb(webFallback);
-          if (w2?.ok && w2.reply) {
+        // Tier 1.5: try heavy Local AI node (e.g. 24GB/35B MoE) before consuming Web AI or Antigravity cloud quota
+        if (typeof callHeavyLocalAiFn === 'function') {
+          const hStart = Date.now();
+          let heavyRes = null;
+          try {
+            const rawHeavy = await callHeavyLocalAiFn({
+              prompt: cleanPrompt,
+              systemPrompt,
+              priorLocalReply: loc?.reply || ''
+            });
+            const hTxt = String(rawHeavy?.reply || '').trim();
+            heavyRes = {
+              ok: rawHeavy?.ok !== false && Boolean(hTxt),
+              reply: hTxt,
+              model: rawHeavy?.model || '',
+              durationMs: Date.now() - hStart,
+              error: rawHeavy?.error || ''
+            };
+          } catch (err) {
+            heavyRes = {
+              ok: false,
+              reply: '',
+              model: '',
+              durationMs: Date.now() - hStart,
+              error: err?.message || 'Heavy Local AI failed'
+            };
+          }
+          trail.push({
+            tier: 'local-heavy',
+            ok: heavyRes.ok,
+            model: heavyRes.model,
+            durationMs: heavyRes.durationMs,
+            error: heavyRes.error
+          });
+          const heavyAssess = assessEscalationNeed({
+            prompt: cleanPrompt,
+            localReply: heavyRes.reply,
+            localError: heavyRes.error,
+            attemptCount: 2,
+            filesCount
+          });
+          if (heavyRes.ok && !heavyAssess.shouldEscalate && heavyAssess.confidence >= policy.minConfidenceThreshold) {
+            escalationAssessment = heavyAssess;
             ok = true;
-            reply = w2.reply;
-            resolvedTier = webFallback;
-          } else if (policy.allowAntigravityEscalation) {
+            reply = heavyRes.reply;
+            resolvedTier = 'local-heavy';
+          } else {
+            escalationAssessment = heavyAssess;
+          }
+        }
+        if (!ok) {
+          if (escalationAssessment.targetTier === 'antigravity' && policy.allowAntigravityEscalation) {
             const agy = await tryAntigravity();
             if (agy?.ok) {
               ok = true;
               reply = agy.reply;
               resolvedTier = 'antigravity';
             } else {
-              error = agy?.error || w2?.error || w1?.error || loc?.error || 'All tiers failed';
+              error = agy?.error || loc?.error || 'Escalation to Antigravity failed';
             }
           } else {
-            error = w2?.error || w1?.error || loc?.error || 'Local & Web AI failed';
+            const w1 = await tryWeb(webPrimary);
+            if (w1?.ok && w1.reply) {
+              ok = true;
+              reply = w1.reply;
+              resolvedTier = webPrimary;
+            } else {
+              const w2 = await tryWeb(webFallback);
+              if (w2?.ok && w2.reply) {
+                ok = true;
+                reply = w2.reply;
+                resolvedTier = webFallback;
+              } else if (policy.allowAntigravityEscalation) {
+                const agy = await tryAntigravity();
+                if (agy?.ok) {
+                  ok = true;
+                  reply = agy.reply;
+                  resolvedTier = 'antigravity';
+                } else {
+                  error = agy?.error || w2?.error || w1?.error || loc?.error || 'All tiers failed';
+                }
+              } else {
+                error = w2?.error || w1?.error || loc?.error || 'Local & Web AI failed';
+              }
+            }
           }
         }
       }

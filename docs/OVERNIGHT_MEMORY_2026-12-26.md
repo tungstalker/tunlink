@@ -160,6 +160,11 @@
 - **Pre-flight Git Lock & Mid-Merge Guard** (`src/updater.mjs`): exported `inspectGitRepoLockState()` and invoked it inside `applyUpdateNow()` to fail fast on `MERGE_HEAD`/`REBASE_HEAD`/`rebase-merge`/`rebase-apply`/`CHERRY_PICK_HEAD` and fresh `.git/index.lock`, while safely auto-cleaning stale `index.lock` (`>= 5 min`).
 - Added unit test in `tests/updater-dirty-guard.test.mjs`.
 
+## Wave 14→15 Escalation Upgrade (`v5.25.90`)
+- **Structured Abstain Detection & Unicode-Safe Vietnamese Matching** (`src/swarm-escalation.mjs`): fixed ASCII `\b` boundary bug for Vietnamese phrases (`không chắc`, `tái cấu trúc`, `nhiều file`, `toàn bộ dự án`), added `ABSTAIN_PATTERNS` (`NOT_FOUND`/`ABSTAIN`/`LOW_CONFIDENCE`, returning `abstained: true`), and exported `buildGroundedAbstainInstruction()`.
+- **Tier 1.5 (`local-heavy`) Escalation**: `runEscalatedTask()` accepts optional `callHeavyLocalAiFn` to escalate low-confidence/abstained 3B–7B replies to a heavy Local AI node (e.g. 24GB/35B MoE) before consuming Web AI or cloud quota; added `'local-heavy'` counter in `getStatus().byTier`.
+- Added unit tests in `tests/swarm-escalation.test.mjs`.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

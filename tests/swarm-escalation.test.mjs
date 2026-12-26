@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assessEscalationNeed, SwarmEscalationManager } from '../src/swarm-escalation.mjs';
+import { assessEscalationNeed, buildGroundedAbstainInstruction, SwarmEscalationManager } from '../src/swarm-escalation.mjs';
 import { isAllowedPortalSlotApiPath } from '../src/slots.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -97,4 +97,49 @@ test('server.mjs and slots.mjs wire /api/swarm/escalate/* routes', () => {
   assert.match(serverJs, /\/api\/swarm\/escalate\/history/);
   assert.match(serverJs, /\/api\/swarm\/escalate\/policy/);
   assert.match(serverJs, /\/api\/swarm\/escalate\/run/);
+});
+
+test('structured abstain detection, Unicode Vietnamese escalation, and Tier 1.5 local-heavy resolution', async () => {
+  assert.match(buildGroundedAbstainInstruction(), /NOT_FOUND/);
+
+  const absJson = assessEscalationNeed({ prompt: 'Extract port from config', localReply: '{"result":"NOT_FOUND"}' });
+  assert.equal(absJson.abstained, true);
+  assert.equal(absJson.shouldEscalate, true);
+
+  const absBare = assessEscalationNeed({ prompt: 'Summarize', localReply: 'ABSTAIN' });
+  assert.equal(absBare.abstained, true);
+  assert.equal(absBare.shouldEscalate, true);
+
+  const vnDeep = assessEscalationNeed({
+    prompt: 'Cần tái cấu trúc nhiều file trong toàn bộ dự án',
+    localReply: '',
+    localError: 'err',
+    filesCount: 0
+  });
+  assert.equal(vnDeep.targetTier, 'antigravity');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-esc-heavy-'));
+  try {
+    let webCalled = false;
+    const mgr = new SwarmEscalationManager({ dataDir: tmpDir });
+    const res = await mgr.runEscalatedTask({
+      prompt: 'Analyze edge case',
+      callLocalAiFn: async () => ({ ok: true, model: 'qwen2.5:3b', reply: '{"result":"NOT_FOUND"}' }),
+      callHeavyLocalAiFn: async () => ({
+        ok: true,
+        model: 'qwen4:35b-a3b',
+        reply: 'Verified root cause cleanly from context without touching cloud.'
+      }),
+      askWebAiFn: async () => {
+        webCalled = true;
+        return { ok: true, reply: 'cloud' };
+      }
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.resolvedTier, 'local-heavy');
+    assert.equal(webCalled, false);
+    assert.equal(mgr.getStatus().byTier['local-heavy'], 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
