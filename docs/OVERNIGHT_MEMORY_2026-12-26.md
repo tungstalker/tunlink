@@ -118,6 +118,13 @@
 - **Implemented Swarm's #1 finding — Staggered Rolling Update Broadcast** (`src/server.mjs`): replaced simultaneous `await Promise.all(tasks)` with rolling batches (`rolling: true`, `maxConcurrent: 1`, `staggerMs: 1200`) to prevent full-cluster downtime.
 - **Model Lab Overflow Guard** (`public/model-lab.css`): added `min-width: 0` + `overflow-wrap: anywhere` on `.mlab-job-top` & `.mlab-job-meta` to prevent long model/node text overflow.
 
+## Wave 6 Callback Resilience Fix (`v5.25.81`)
+- **Root cause of silent Wave 6 task (`agytask-fa7edab7b9`)**: local `:48788` auto-reloaded to `v5.25.80` 12s after dispatch because `updater`/`autoPush` only checked `busyState.busy` (ignoring active `antigravityBridge` tasks & `swarm` work), `updater` didn't record `_pendingStaleRestart` when busy, and `AntigravityBridgeManager` had no `resumeSpec`, `onTaskSettled`, or startup orphan recovery.
+- **Fixes**:
+  - `src/antigravity-bridge.mjs`: added `hasActiveTasks()`, `getActiveTaskCount()`, `setOnTaskSettled()`, `_executeTask()`, `resumeSpec` persistence, `recoverInterruptedTasks()`, single retry on transient `agentapi:send-message` failures, and status telemetry (`activeTaskCount`, `runningPersistedCount`, `lastCallbackOk`, `lastCallbackAt`).
+  - `src/updater.mjs`: added `_pendingStaleRestart` deferral & drain in `scheduleLoop()` and `onTaskFinished()`.
+  - `src/server.mjs`: added `isServerBusyForUpdate()` across `autoPush` & `updater`, wired `antigravityBridge.setOnTaskSettled(() => updater?.onTaskFinished?.())`, persisted `resumeSpec` on all 3 async dispatch routes, added `POST /api/antigravity/recover`, and scheduled startup `recoverAntigravityTasks()` 6s after listen.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

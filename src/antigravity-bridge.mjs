@@ -37,14 +37,31 @@ export class AntigravityBridgeManager {
     dataDir = DATA_DIR,
     maxHistory = 60,
     execFileFn = null,
-    fetchFn = null
+    fetchFn = null,
+    onTaskSettled = null,
+    retryDelayMs = 1200
   } = {}) {
     this.dataDir = path.resolve(dataDir || DATA_DIR);
     this.storePath = path.join(this.dataDir, 'antigravity-bridge.json');
     this.maxHistory = Math.max(10, Number(maxHistory) || 60);
     this._execFileFn = typeof execFileFn === 'function' ? execFileFn : execFileAsync;
     this._fetchFn = typeof fetchFn === 'function' ? fetchFn : fetch;
+    this._activeTaskIds = new Set();
+    this._onTaskSettled = typeof onTaskSettled === 'function' ? onTaskSettled : null;
+    this._retryDelayMs = Math.max(0, Number(retryDelayMs) || 0);
     this.state = this._load();
+  }
+
+  setOnTaskSettled(fn) {
+    this._onTaskSettled = typeof fn === 'function' ? fn : null;
+  }
+
+  hasActiveTasks() {
+    return this._activeTaskIds.size > 0;
+  }
+
+  getActiveTaskCount() {
+    return this._activeTaskIds.size;
   }
 
   _defaultState() {
@@ -132,6 +149,7 @@ export class AntigravityBridgeManager {
   getStatus() {
     const eff = this._resolveEffectiveSession();
     const connected = Boolean((eff.agentapiExe && (eff.conversationId || eff.lsAddress)) || (eff.lsAddress && eff.csrfToken));
+    const latestCb = this.state.callbacks[0] || null;
     return {
       ok: true,
       connected,
@@ -144,6 +162,10 @@ export class AntigravityBridgeManager {
       defaultModel: eff.defaultModel,
       autoNotify: eff.autoNotify,
       updatedAt: eff.updatedAt,
+      activeTaskCount: this.getActiveTaskCount(),
+      runningPersistedCount: this.state.tasks.filter((t) => t.status === 'running').length,
+      lastCallbackOk: latestCb ? Boolean(latestCb.ok) : null,
+      lastCallbackAt: latestCb?.at || null,
       callbackCount: this.state.callbacks.length,
       taskCount: this.state.tasks.length,
       recentCallbacks: this.state.callbacks.slice(0, 10),
@@ -198,40 +220,50 @@ export class AntigravityBridgeManager {
       : '';
     const formattedBody = `[TunLink Local AI Callback] ${cleanTitle}\n\n${cleanMsg}${metaLine}`;
 
-    // Strategy 1: agentapi send-message into existing conversation
+    // Strategy 1: agentapi send-message into existing conversation (up to 2 attempts)
     if (targetConvId && eff.agentapiExe && mode !== 'new-conversation') {
-      try {
-        const { stdout, stderr } = await this._execFileFn(
-          eff.agentapiExe,
-          buildAgentApiArgs(eff.agentapiExe, ['send-message', `--title=${cleanTitle}`, targetConvId, formattedBody]),
-          { timeout: 15000, env }
-        );
-        const rec = this._recordCallback({
-          id: `cb-${crypto.randomBytes(5).toString('hex')}`,
-          ok: true,
-          method: 'agentapi:send-message',
-          title: cleanTitle,
-          conversationId: targetConvId,
-          preview: cleanMsg.slice(0, 200),
-          output: `${stdout || ''}${stderr || ''}`.trim().slice(0, 300),
-          at: new Date().toISOString()
-        });
-        return { ok: true, callback: rec };
-      } catch (err) {
-        const errMsg = err?.stderr || err?.message || 'agentapi send-message failed';
-        // Fall through to CreateConversation if available
-        if (!(eff.lsAddress && eff.csrfToken)) {
+      let lastErrMsg = '';
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        try {
+          const { stdout, stderr } = await this._execFileFn(
+            eff.agentapiExe,
+            buildAgentApiArgs(eff.agentapiExe, ['send-message', `--title=${cleanTitle}`, targetConvId, formattedBody]),
+            { timeout: 20000, env }
+          );
           const rec = this._recordCallback({
             id: `cb-${crypto.randomBytes(5).toString('hex')}`,
-            ok: false,
+            ok: true,
             method: 'agentapi:send-message',
             title: cleanTitle,
             conversationId: targetConvId,
-            error: String(errMsg).slice(0, 300),
+            attempts: attempt,
+            preview: cleanMsg.slice(0, 200),
+            output: `${stdout || ''}${stderr || ''}`.trim().slice(0, 300),
             at: new Date().toISOString()
           });
-          return { ok: false, error: rec.error, callback: rec };
+          console.log(`[AntigravityBridge] callback OK (${rec.id}, attempt=${attempt}) -> ${cleanTitle}`);
+          return { ok: true, callback: rec };
+        } catch (err) {
+          lastErrMsg = String(err?.stderr || err?.message || 'agentapi send-message failed').slice(0, 300);
+          console.warn(`[AntigravityBridge] agentapi send-message attempt ${attempt}/2 failed for "${cleanTitle}": ${lastErrMsg}`);
+          if (attempt === 1 && this._retryDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, this._retryDelayMs));
+          }
         }
+      }
+      // Fall through to CreateConversation if available
+      if (!(eff.lsAddress && eff.csrfToken)) {
+        const rec = this._recordCallback({
+          id: `cb-${crypto.randomBytes(5).toString('hex')}`,
+          ok: false,
+          method: 'agentapi:send-message',
+          title: cleanTitle,
+          conversationId: targetConvId,
+          attempts: 2,
+          error: lastErrMsg,
+          at: new Date().toISOString()
+        });
+        return { ok: false, error: rec.error, callback: rec };
       }
     }
 
@@ -328,40 +360,8 @@ export class AntigravityBridgeManager {
     return { ok: false, error: rec.error, callback: rec };
   }
 
-  dispatchAsyncTask({
-    taskTitle = 'Local AI Task',
-    prompt = '',
-    targetNodeId = '',
-    model = '',
-    conversationId = '',
-    nextActionHint = '',
-    runTaskFn = null
-  } = {}) {
-    if (typeof runTaskFn !== 'function') {
-      throw new Error('Thiếu runTaskFn để chạy tác vụ Local AI bất đồng bộ.');
-    }
-    const taskId = `agytask-${crypto.randomBytes(5).toString('hex')}`;
-    const task = {
-      id: taskId,
-      title: String(taskTitle || 'Local AI Task').trim().slice(0, 120),
-      prompt: String(prompt || '').slice(0, 600),
-      targetNodeId: String(targetNodeId || ''),
-      model: String(model || ''),
-      conversationId: String(conversationId || this._resolveEffectiveSession().conversationId || ''),
-      nextActionHint: String(nextActionHint || '').slice(0, 400),
-      status: 'running',
-      replyPreview: '',
-      error: '',
-      callbackResult: null,
-      createdAt: new Date().toISOString(),
-      finishedAt: null
-    };
-    this.state.tasks.unshift(task);
-    if (this.state.tasks.length > this.maxHistory) {
-      this.state.tasks.length = this.maxHistory;
-    }
-    this._save();
-
+  _executeTask(task, runTaskFn) {
+    this._activeTaskIds.add(task.id);
     Promise.resolve()
       .then(() => runTaskFn())
       .then(async (res) => {
@@ -416,8 +416,99 @@ export class AntigravityBridgeManager {
         });
         task.callbackResult = cb;
         this._save();
+      })
+      .finally(() => {
+        this._activeTaskIds.delete(task.id);
+        try {
+          this._onTaskSettled?.(task);
+        } catch {}
       });
+  }
+
+  dispatchAsyncTask({
+    taskTitle = 'Local AI Task',
+    prompt = '',
+    targetNodeId = '',
+    model = '',
+    conversationId = '',
+    nextActionHint = '',
+    resumeSpec = null,
+    runTaskFn = null
+  } = {}) {
+    if (typeof runTaskFn !== 'function') {
+      throw new Error('Thiếu runTaskFn để chạy tác vụ Local AI bất đồng bộ.');
+    }
+    const taskId = `agytask-${crypto.randomBytes(5).toString('hex')}`;
+    const cleanResumeSpec = resumeSpec && typeof resumeSpec === 'object' ? { ...resumeSpec } : null;
+    const task = {
+      id: taskId,
+      title: String(taskTitle || 'Local AI Task').trim().slice(0, 120),
+      prompt: String(prompt || '').slice(0, 600),
+      targetNodeId: String(targetNodeId || ''),
+      model: String(model || ''),
+      conversationId: String(conversationId || this._resolveEffectiveSession().conversationId || ''),
+      nextActionHint: String(nextActionHint || '').slice(0, 400),
+      status: 'running',
+      replyPreview: '',
+      error: '',
+      callbackResult: null,
+      resumeSpec: cleanResumeSpec,
+      resumeAttempts: 0,
+      createdAt: new Date().toISOString(),
+      finishedAt: null
+    };
+    this.state.tasks.unshift(task);
+    if (this.state.tasks.length > this.maxHistory) {
+      this.state.tasks.length = this.maxHistory;
+    }
+    this._save();
+    this._executeTask(task, runTaskFn);
 
     return { ok: true, taskId, status: 'queued', task };
+  }
+
+  async recoverInterruptedTasks({ runSwarmFn = null, runAskFn = null, maxResumeAttempts = 1 } = {}) {
+    const orphans = this.state.tasks.filter((t) => t && t.status === 'running' && !this._activeTaskIds.has(t.id));
+    let resumed = 0;
+    let notifiedInterrupted = 0;
+
+    for (const task of orphans) {
+      const spec = task.resumeSpec && typeof task.resumeSpec === 'object' ? task.resumeSpec : null;
+      const attempts = Number(task.resumeAttempts) || 0;
+      if (spec?.kind === 'swarm' && typeof runSwarmFn === 'function' && attempts < maxResumeAttempts) {
+        task.resumeAttempts = attempts + 1;
+        task.resumedAt = new Date().toISOString();
+        this._save();
+        this._executeTask(task, () => runSwarmFn(spec, task));
+        resumed += 1;
+        console.log(`[AntigravityBridge] Auto-resuming interrupted swarm task ${task.id} (${task.title})`);
+        continue;
+      }
+      if (spec?.kind === 'ask' && typeof runAskFn === 'function' && attempts < maxResumeAttempts) {
+        task.resumeAttempts = attempts + 1;
+        task.resumedAt = new Date().toISOString();
+        this._save();
+        this._executeTask(task, () => runAskFn(spec, task));
+        resumed += 1;
+        console.log(`[AntigravityBridge] Auto-resuming interrupted ask task ${task.id} (${task.title})`);
+        continue;
+      }
+      task.status = 'interrupted';
+      task.error = 'Tác vụ bị ngắt do TunLink khởi động lại giữa chừng trước khi gửi callback.';
+      task.finishedAt = new Date().toISOString();
+      this._save();
+      const cb = await this.notifyAntigravity({
+        title: `⚠️ Interrupted: ${task.title}`,
+        message: `Task **${task.title}** (${task.id}) bị ngắt do TunLink khởi động lại trước khi hoàn tất/gửi callback.${task.nextActionHint ? `\n\nGợi ý tiếp tục: ${task.nextActionHint}` : ''}`,
+        conversationId: task.conversationId,
+        metadata: { taskId: task.id, status: 'interrupted' }
+      });
+      task.callbackResult = cb;
+      this._save();
+      notifiedInterrupted += 1;
+      console.warn(`[AntigravityBridge] Marked interrupted task ${task.id} and notified Antigravity (cb.ok=${cb?.ok})`);
+    }
+
+    return { ok: true, checked: orphans.length, resumed, notifiedInterrupted };
   }
 }

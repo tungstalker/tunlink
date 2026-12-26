@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AntigravityBridgeManager, buildAgentApiArgs } from '../src/antigravity-bridge.mjs';
+import { AutoUpdater } from '../src/updater.mjs';
 import { handleTunLinkMcpRpc } from '../src/studio-products.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -167,5 +168,234 @@ test('buildAgentApiArgs prepends agentapi subcommand for language_server binary 
     assert.match(sent[0][4], /Implement Wave 5/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('hasActiveTasks stays true until callback completes and invokes onTaskSettled afterward', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-agy-active-'));
+  try {
+    const events = [];
+    const fakeExe = path.join(tmpDir, 'agentapi');
+    fs.writeFileSync(fakeExe, '#!/bin/sh\n', { mode: 0o755 });
+    let releaseTask;
+    let releaseCallback;
+    const taskGate = new Promise((r) => { releaseTask = r; });
+    const cbGate = new Promise((r) => { releaseCallback = r; });
+
+    const mgr = new AntigravityBridgeManager({
+      dataDir: tmpDir,
+      execFileFn: async () => {
+        events.push('cb-start');
+        await cbGate;
+        events.push('cb-end');
+        return { stdout: 'ok', stderr: '' };
+      }
+    });
+    mgr.setOnTaskSettled((t) => {
+      events.push(`settled:${t.id}:active=${mgr.hasActiveTasks()}`);
+    });
+    mgr.registerSession({ conversationId: 'conv-act', agentapiExe: fakeExe });
+
+    const disp = mgr.dispatchAsyncTask({
+      taskTitle: 'Slow callback test',
+      runTaskFn: async () => {
+        await taskGate;
+        return { ok: true, reply: 'done' };
+      }
+    });
+    assert.equal(mgr.hasActiveTasks(), true);
+    assert.equal(mgr.getActiveTaskCount(), 1);
+    assert.equal(mgr.getStatus().activeTaskCount, 1);
+
+    releaseTask();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(mgr.hasActiveTasks(), true, 'Must stay active while callback is in flight');
+    assert.deepEqual(events, ['cb-start']);
+
+    releaseCallback();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(mgr.hasActiveTasks(), false);
+    assert.equal(mgr.getStatus().activeTaskCount, 0);
+    assert.equal(mgr.getStatus().runningPersistedCount, 0);
+    assert.equal(mgr.getStatus().lastCallbackOk, true);
+    assert.deepEqual(events, ['cb-start', 'cb-end', `settled:${disp.taskId}:active=false`]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('notifyAntigravity retries agentapi send-message once before falling back', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-agy-retry-'));
+  try {
+    const fakeExe = path.join(tmpDir, 'agentapi');
+    fs.writeFileSync(fakeExe, '#!/bin/sh\n', { mode: 0o755 });
+    let execCount = 0;
+    let fetchCount = 0;
+    const mgr = new AntigravityBridgeManager({
+      dataDir: tmpDir,
+      retryDelayMs: 10,
+      execFileFn: async () => {
+        execCount += 1;
+        if (execCount === 1) throw new Error('transient ECONNRESET');
+        return { stdout: 'recovered', stderr: '' };
+      },
+      fetchFn: async () => {
+        fetchCount += 1;
+        return { ok: true, json: async () => ({ conversation: { id: 'fallback' } }) };
+      }
+    });
+    mgr.registerSession({
+      conversationId: 'conv-retry',
+      lsAddress: '127.0.0.1:40000',
+      csrfToken: 'tok',
+      agentapiExe: fakeExe
+    });
+    const out = await mgr.notifyAntigravity({ title: 'Retry check', message: 'hello' });
+    assert.equal(out.ok, true);
+    assert.equal(out.callback.method, 'agentapi:send-message');
+    assert.equal(out.callback.attempts, 2);
+    assert.equal(execCount, 2);
+    assert.equal(fetchCount, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('recoverInterruptedTasks resumes tasks with resumeSpec once and notifies legacy/exhausted orphans', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-agy-recover-'));
+  try {
+    const fakeExe = path.join(tmpDir, 'agentapi');
+    fs.writeFileSync(fakeExe, '#!/bin/sh\n', { mode: 0o755 });
+    const now = new Date().toISOString();
+    const persisted = {
+      session: {
+        conversationId: 'conv-rec',
+        projectId: 'p1',
+        lsAddress: '127.0.0.1:38297',
+        csrfToken: 'secret',
+        agentapiExe: fakeExe,
+        defaultModel: 'flash',
+        autoNotify: true,
+        updatedAt: now
+      },
+      callbacks: [],
+      tasks: [
+        {
+          id: 't-swarm-resume',
+          title: 'Resumable Swarm',
+          conversationId: 'conv-rec',
+          status: 'running',
+          resumeSpec: { kind: 'swarm', instruction: 'audit', subtasks: [{ id: 's1', prompt: 'hi' }] },
+          resumeAttempts: 0,
+          createdAt: now,
+          finishedAt: null
+        },
+        {
+          id: 't-legacy-orphan',
+          title: 'Legacy Wave 6',
+          conversationId: 'conv-rec',
+          status: 'running',
+          nextActionHint: 'Re-run Wave 6',
+          createdAt: now,
+          finishedAt: null
+        },
+        {
+          id: 't-exhausted',
+          title: 'Already Retried',
+          conversationId: 'conv-rec',
+          status: 'running',
+          resumeSpec: { kind: 'swarm', instruction: 'loop' },
+          resumeAttempts: 1,
+          createdAt: now,
+          finishedAt: null
+        }
+      ]
+    };
+    fs.writeFileSync(path.join(tmpDir, 'antigravity-bridge.json'), JSON.stringify(persisted, null, 2));
+
+    const notified = [];
+    let swarmCalls = 0;
+    const mgr = new AntigravityBridgeManager({
+      dataDir: tmpDir,
+      execFileFn: async (_exe, args) => {
+        notified.push(args.join(' '));
+        return { stdout: 'ok', stderr: '' };
+      }
+    });
+    const rec = await mgr.recoverInterruptedTasks({
+      runSwarmFn: async (spec) => {
+        swarmCalls += 1;
+        return {
+          ok: true,
+          subtaskCount: 1,
+          succeededCount: 1,
+          results: [{ subtask_id: 's1', title: 's1', node_name: 'pc', model: 'qwen', ok: true, duration_ms: 10, reply: `resumed:${spec.instruction}` }]
+        };
+      }
+    });
+    assert.equal(rec.ok, true);
+    assert.equal(rec.checked, 3);
+    assert.equal(rec.resumed, 1);
+    assert.equal(rec.notifiedInterrupted, 2);
+
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(swarmCalls, 1);
+    assert.equal(mgr.getTask('t-swarm-resume').status, 'done');
+    assert.equal(mgr.getTask('t-swarm-resume').resumeAttempts, 1);
+    assert.equal(mgr.getTask('t-swarm-resume').callbackResult.ok, true);
+    assert.equal(mgr.getTask('t-legacy-orphan').status, 'interrupted');
+    assert.equal(mgr.getTask('t-legacy-orphan').callbackResult.ok, true);
+    assert.equal(mgr.getTask('t-exhausted').status, 'interrupted');
+    assert.equal(mgr.getTask('t-exhausted').callbackResult.ok, true);
+    assert.equal(notified.length, 3);
+    assert.ok(notified.some((n) => n.includes('resumed:audit')));
+    assert.ok(notified.some((n) => n.includes('Legacy Wave 6')));
+    assert.ok(notified.some((n) => n.includes('Already Retried')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('server.mjs wires busy guard, settled hook, recovery route, and AutoUpdater defers stale restarts', async () => {
+  const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+  assert.match(serverJs, /function isServerBusyForUpdate\(\)/);
+  assert.match(serverJs, /antigravityBridge\.hasActiveTasks\(\)/);
+  assert.match(serverJs, /isBusy:\s*\(\)\s*=>\s*isServerBusyForUpdate\(\)/);
+  assert.match(serverJs, /antigravityBridge\.setOnTaskSettled\(/);
+  assert.match(serverJs, /recoverInterruptedTasks\(/);
+  assert.match(serverJs, /\/api\/antigravity\/recover/);
+
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-upd-stale-'));
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-upd-data-'));
+  try {
+    fs.writeFileSync(path.join(tmpRepo, 'package.json'), JSON.stringify({ version: '5.25.81' }));
+    let busy = true;
+    const upd = new AutoUpdater({
+      getConfig: () => ({ autoUpdate: true }),
+      isBusy: () => busy,
+      repoDir: tmpRepo,
+      dataDir: tmpData,
+      getAppVersion: () => '5.25.80',
+      onBeforeRestart: async () => {}
+    });
+    let restarted = 0;
+    upd.checkForUpdates = async () => ({ available: false, detached: false, isGitRepo: true, gitFound: true, status: 'up-to-date' });
+    upd._scheduleRestart = () => { restarted += 1; };
+    upd._syncDesktopAppAfterUpdate = async () => {};
+    upd._restoreExecPermissions = () => {};
+
+    const first = await upd.checkAndMaybeUpdate({ trigger: 'test', allowWhenAutoUpdateDisabled: true });
+    assert.equal(first.deferred, true);
+    assert.equal(upd._pendingStaleRestart, true);
+    assert.equal(restarted, 0);
+
+    busy = false;
+    upd.onTaskFinished();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(upd._pendingStaleRestart, false);
+    assert.equal(restarted, 1);
+  } finally {
+    fs.rmSync(tmpRepo, { recursive: true, force: true });
+    fs.rmSync(tmpData, { recursive: true, force: true });
   }
 });

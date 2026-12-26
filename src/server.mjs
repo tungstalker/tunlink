@@ -378,7 +378,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.80';
+let APP_VERSION = '5.25.81';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -3347,9 +3347,19 @@ function isMobileOrLocalAuthorized(req) {
   return verifySecret(sig, expected);
 }
 
+function isServerBusyForUpdate() {
+  if (busyState.busy) return true;
+  if (antigravityBridge.hasActiveTasks()) return true;
+  try {
+    if (swarm?.activeWorkByNode?.size > 0) return true;
+    if ((swarm?.getDrainStatus?.()?.activeJobs || 0) > 0) return true;
+  } catch {}
+  return false;
+}
+
 const autoPush = new AutoPushManager({
   getConfig: () => config,
-  isBusy: () => busyState.busy,
+  isBusy: () => isServerBusyForUpdate(),
   onVersionBump: (nextVer) => {
     if (nextVer) APP_VERSION = nextVer;
   }
@@ -3515,7 +3525,7 @@ function syncSwarmVersionOnHostInteraction({ peerNodeId = '', peerName = '', pee
 const updater = new AutoUpdater({
   getConfig: () => config,
   saveConfig,
-  isBusy: () => busyState.busy,
+  isBusy: () => isServerBusyForUpdate(),
   dataDir: DATA_DIR,
   getAppVersion: () => APP_VERSION,
   isSwarmHost: () => isThisMachineSwarmHost(),
@@ -3575,6 +3585,29 @@ const updater = new AutoUpdater({
     });
   }
 });
+
+antigravityBridge.setOnTaskSettled(() => {
+  try { updater?.onTaskFinished?.(); } catch {}
+});
+
+async function recoverAntigravityTasks() {
+  return antigravityBridge.recoverInterruptedTasks({
+    runSwarmFn: (spec) => swarm.runParallelFanOut({
+      rootTaskId: spec.rootTaskId || '',
+      instruction: spec.instruction || '',
+      subtasks: Array.isArray(spec.subtasks) ? spec.subtasks : null,
+      from: spec.from || 'Antigravity',
+      swarmId: spec.swarmId || ''
+    }),
+    runAskFn: (spec) => swarm.callNodeAi({
+      targetNodeId: spec.targetNodeId || config.nodeId,
+      engine: spec.engine || 'local-ai',
+      pinEngine: true,
+      model: spec.model || '',
+      prompt: spec.prompt || ''
+    })
+  });
+}
 
 // Poll outgoing NAT pairing requests so a machine behind NAT can complete pairing with a public-domain peer
 async function pollOutgoingClaims() {
@@ -9973,6 +10006,7 @@ async function handleRequestInner(req, res) {
       '/api/antigravity/notify',
       '/api/antigravity/dispatch',
       '/api/antigravity/dispatch-swarm',
+      '/api/antigravity/recover',
       '/api/antigravity/tasks',
       '/api/swarm/escalate/status',
       '/api/swarm/escalate/history',
@@ -19360,6 +19394,14 @@ async function handleRequestInner(req, res) {
               model: 'multi-node',
               conversationId: String(body.callbackConversationId || body.conversationId || ''),
               nextActionHint: String(body.nextActionHint || ''),
+              resumeSpec: {
+                kind: 'swarm',
+                rootTaskId: body.rootTaskId || '',
+                instruction: body.instruction || body.text || body.prompt || '',
+                subtasks: Array.isArray(body.subtasks) ? body.subtasks : null,
+                from: body.from || 'AI Agent',
+                swarmId: body.swarmId || ''
+              },
               runTaskFn: () => swarm.runParallelFanOut({
                 rootTaskId: body.rootTaskId || '',
                 instruction: body.instruction || body.text || body.prompt || '',
@@ -19578,6 +19620,13 @@ async function handleRequestInner(req, res) {
           model,
           conversationId: String(body?.callbackConversationId || body?.conversationId || ''),
           nextActionHint: String(body?.nextActionHint || ''),
+          resumeSpec: {
+            kind: 'ask',
+            targetNodeId,
+            engine: body?.engine || 'local-ai',
+            model,
+            prompt
+          },
           runTaskFn: async () => swarm.callNodeAi({
             targetNodeId,
             engine: body?.engine || 'local-ai',
@@ -19603,6 +19652,14 @@ async function handleRequestInner(req, res) {
           model: 'multi-node',
           conversationId: String(body?.callbackConversationId || body?.conversationId || ''),
           nextActionHint: String(body?.nextActionHint || ''),
+          resumeSpec: {
+            kind: 'swarm',
+            rootTaskId: body?.rootTaskId || '',
+            instruction,
+            subtasks,
+            from: body?.from || 'Antigravity',
+            swarmId: body?.swarmId || ''
+          },
           runTaskFn: () => swarm.runParallelFanOut({
             rootTaskId: body?.rootTaskId || '',
             instruction,
@@ -19612,6 +19669,10 @@ async function handleRequestInner(req, res) {
           })
         });
         return sendJson(res, 202, { ...dispatched, async: true });
+      }
+      if (req.method === 'POST' && pathname === '/api/antigravity/recover') {
+        const out = await recoverAntigravityTasks();
+        return sendJson(res, 200, out);
       }
 
       // 3-Tier Local-First Swarm Escalation & Distillation (/api/swarm/escalate/*)
@@ -23194,6 +23255,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   desktopTunnelClient.start();
   bridge.start();
   setTimeout(() => { restorePersistedLocalEngines().catch(() => null); }, 7000).unref();
+  setTimeout(() => { recoverAntigravityTasks().catch(() => {}); }, 6000).unref();
 
   const verifyPendingUpdateAfterBoot = async () => {
     const tx = readUpdateTransaction(DATA_DIR);

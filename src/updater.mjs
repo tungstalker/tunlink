@@ -295,6 +295,7 @@ export class AutoUpdater {
     this.timer = null;
     this.checking = false;
     this.pendingApply = false;
+    this._pendingStaleRestart = false;
     this._pendingHostManifest = null;
     this._pendingPeerUpdate = null;
     this._lastScheduledCheckAt = Date.now();
@@ -490,6 +491,14 @@ export class AutoUpdater {
       if (!this.isBusy() && !this.checking) {
         if (this.pendingApply) {
           this.applyUpdateNow().catch(() => {});
+          return;
+        }
+        if (this._pendingStaleRestart) {
+          this._pendingStaleRestart = false;
+          this.checkAndMaybeUpdate({
+            trigger: 'deferred-stale-restart',
+            allowWhenAutoUpdateDisabled: true
+          }).catch(() => {});
           return;
         }
         if (this._pendingPeerUpdate) {
@@ -1749,8 +1758,19 @@ export class AutoUpdater {
     if (!info.available && !info.detached && !shouldBootstrapNonGit) {
       const diskVer = this._readLocalPackageVersion();
       const runningVer = typeof this.getAppVersion === 'function' ? String(this.getAppVersion() || '').trim() : '';
-      const canRestartStale = allowAuto && !this.isBusy() && !skipRestart;
-      if (diskVer && runningVer && compareSemver(diskVer, runningVer) > 0 && canRestartStale) {
+      if (diskVer && runningVer && compareSemver(diskVer, runningVer) > 0 && allowAuto && !skipRestart) {
+        if (this.isBusy()) {
+          this._pendingStaleRestart = true;
+          return {
+            ok: true,
+            updated: false,
+            deferred: true,
+            version: diskVer,
+            state: info,
+            message: 'Phát hiện bản mới trên đĩa — đang đợi tác vụ AI/callback hoàn tất rồi khởi động lại.'
+          };
+        }
+        this._pendingStaleRestart = false;
         this._restoreExecPermissions();
         await this._syncDesktopAppAfterUpdate(diskVer).catch(() => {});
         this.state.status = 'restarting';
@@ -1831,6 +1851,14 @@ export class AutoUpdater {
   onTaskFinished() {
     if (this.pendingApply && !this.isBusy()) {
       this.applyUpdateNow().catch(() => {});
+      return;
+    }
+    if (this._pendingStaleRestart && !this.isBusy() && !this.checking) {
+      this._pendingStaleRestart = false;
+      Promise.resolve(this.checkAndMaybeUpdate({
+        trigger: 'deferred-stale-restart',
+        allowWhenAutoUpdateDisabled: true
+      })).catch(() => {});
       return;
     }
     if (this._pendingPeerUpdate && !this.isBusy() && !this.checking) {
