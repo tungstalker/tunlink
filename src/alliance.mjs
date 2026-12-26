@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR, ROOT_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 import {
   ALLIANCE_CHAIN_ID,
   WELCOME_GRANT_TOKENS,
@@ -111,11 +112,7 @@ function asLedgerRows(result, key) {
 }
 
 function atomicWriteJson(filePath, data) {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmp, filePath);
+  atomicWriteFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
 }
 
 export function normalizeAlliancePeerUrl(raw) {

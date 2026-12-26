@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { DATA_DIR } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 export const ALLIANCE_CHAIN_ID = 'tunlink-swarm-alliance-mainnet-v1';
 export const WELCOME_GRANT_TOKENS = 10_000_000;
@@ -748,24 +749,7 @@ export function validateChain(blocks, opts = {}) {
 }
 
 function atomicWriteJson(filePath, data, { mode = null } = {}) {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-  const serialized = JSON.stringify(data, null, 2);
-  try {
-    fs.writeFileSync(tmpPath, serialized, mode ? { encoding: 'utf8', mode } : 'utf8');
-    fs.renameSync(tmpPath, filePath);
-    if (mode) {
-      try { fs.chmodSync(filePath, mode); } catch {}
-    }
-  } catch (err) {
-    try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch {}
-    throw err;
-  }
+  atomicWriteFileSync(filePath, JSON.stringify(data, null, 2), mode ? { encoding: 'utf8', mode } : 'utf8');
 }
 
 function deepClone(obj) {
