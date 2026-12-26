@@ -156,6 +156,10 @@
 - **Sliding-Window Circuit Breaker in `MeshWatchdog`** (`src/watchdog.mjs`): guards `restart-ollama`, `restart-tunnel`, `restart-apps`, `restart-tunlink` to `maxHealAttempts = 3` per `60 min` window (`canRunHealAction` / `recordHealAction`, bypassable with explicit `force: true`), logging a warning instead of causing infinite overnight restart loops.
 - Added unit test `tests/watchdog-circuit-breaker.test.mjs`.
 
+## Wave 13→14 Auto-Updater Lock Guard (`v5.25.89`)
+- **Pre-flight Git Lock & Mid-Merge Guard** (`src/updater.mjs`): exported `inspectGitRepoLockState()` and invoked it inside `applyUpdateNow()` to fail fast on `MERGE_HEAD`/`REBASE_HEAD`/`rebase-merge`/`rebase-apply`/`CHERRY_PICK_HEAD` and fresh `.git/index.lock`, while safely auto-cleaning stale `index.lock` (`>= 5 min`).
+- Added unit test in `tests/updater-dirty-guard.test.mjs`.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

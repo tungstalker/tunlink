@@ -257,6 +257,51 @@ function parseGitHubOwnerRepo(remoteUrl) {
   return { owner: m[1], repo: m[2] };
 }
 
+export function inspectGitRepoLockState(repoDir, { nowMs = Date.now(), staleLockMs = 5 * 60_000 } = {}) {
+  const gitDir = path.join(repoDir, '.git');
+  if (!fs.existsSync(gitDir) || !fs.statSync(gitDir).isDirectory()) {
+    return { blocked: false, reason: '', marker: '', staleIndexLock: false, indexLockAgeMs: 0 };
+  }
+  const inProgressMarkers = ['MERGE_HEAD', 'REBASE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD'];
+  for (const m of inProgressMarkers) {
+    if (fs.existsSync(path.join(gitDir, m))) {
+      return {
+        blocked: true,
+        marker: m,
+        staleIndexLock: false,
+        indexLockAgeMs: 0,
+        reason: `Repo Git đang kẹt trạng thái "${m}" — dừng auto-update để tránh hỏng code.`
+      };
+    }
+  }
+  const lockPath = path.join(gitDir, 'index.lock');
+  if (fs.existsSync(lockPath)) {
+    let ageMs = 0;
+    try {
+      ageMs = Math.max(0, nowMs - fs.statSync(lockPath).mtimeMs);
+    } catch {}
+    if (ageMs >= staleLockMs) {
+      return {
+        blocked: false,
+        marker: 'index.lock',
+        lockPath,
+        staleIndexLock: true,
+        indexLockAgeMs: ageMs,
+        reason: `Phát hiện .git/index.lock cũ (${Math.round(ageMs / 1000)}s) từ tiến trình Git bị ngắt.`
+      };
+    }
+    return {
+      blocked: true,
+      marker: 'index.lock',
+      lockPath,
+      staleIndexLock: false,
+      indexLockAgeMs: ageMs,
+      reason: `Repo đang có tiến trình Git chạy (.git/index.lock mới ${Math.round(ageMs / 1000)}s).`
+    };
+  }
+  return { blocked: false, reason: '', marker: '', staleIndexLock: false, indexLockAgeMs: 0 };
+}
+
 export class AutoUpdater {
   constructor({
     getConfig,
@@ -1565,6 +1610,18 @@ export class AutoUpdater {
     }
 
     try {
+      const lockState = inspectGitRepoLockState(this.repoDir);
+      if (lockState.blocked) {
+        this.state.status = 'error';
+        this.state.lastError = lockState.reason;
+        return { ok: false, blockedGitState: lockState.marker, error: lockState.reason };
+      }
+      if (lockState.staleIndexLock && lockState.lockPath) {
+        try {
+          fs.unlinkSync(lockState.lockPath);
+          console.warn(`[TunLink Updater] Đã dọn ${lockState.reason}`);
+        } catch {}
+      }
       const { branch, detached } = await this._resolveBranch(gitBin);
       this.state.branch = branch;
       const prevHeadFull = (await runGit(gitBin, ['rev-parse', 'HEAD'], this.repoDir)).stdout;

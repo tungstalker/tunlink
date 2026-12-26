@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { AutoUpdater, findGitBinary } from '../src/updater.mjs';
+import { AutoUpdater, findGitBinary, inspectGitRepoLockState } from '../src/updater.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -297,6 +297,34 @@ describe('AutoUpdater non-Git & ZIP fallback support', () => {
       assert.equal(fs.readFileSync(path.join(dataDir, 'tunlink.config.json'), 'utf8'), '{"nodeId":"preserve-me"}');
     } finally {
       if (server) await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('inspectGitRepoLockState blocks mid-merge and fresh index.lock while flagging stale index.lock', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-git-lock-'));
+    try {
+      const gitDir = path.join(root, '.git');
+      fs.mkdirSync(gitDir, { recursive: true });
+      assert.equal(inspectGitRepoLockState(root).blocked, false);
+
+      const mergeHead = path.join(gitDir, 'MERGE_HEAD');
+      fs.writeFileSync(mergeHead, 'deadbeef\n');
+      const mergeRes = inspectGitRepoLockState(root);
+      assert.equal(mergeRes.blocked, true);
+      assert.equal(mergeRes.marker, 'MERGE_HEAD');
+      fs.unlinkSync(mergeHead);
+
+      const lockFile = path.join(gitDir, 'index.lock');
+      fs.writeFileSync(lockFile, '');
+      const freshRes = inspectGitRepoLockState(root, { staleLockMs: 5 * 60_000 });
+      assert.equal(freshRes.blocked, true);
+      assert.equal(freshRes.staleIndexLock, false);
+
+      const staleRes = inspectGitRepoLockState(root, { nowMs: Date.now() + 6 * 60_000, staleLockMs: 5 * 60_000 });
+      assert.equal(staleRes.blocked, false);
+      assert.equal(staleRes.staleIndexLock, true);
+    } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
