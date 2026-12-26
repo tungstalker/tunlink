@@ -379,7 +379,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.128';
+let APP_VERSION = '5.25.129';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -4482,9 +4482,9 @@ async function peerFetch(resolved, apiPath, options = {}) {
         apiPath.includes('/pull-cancel')
       ? 35000
       : 12000;
-  const effectiveTimeout = Number(explicitTimeoutMs) || defaultHttpTimeout;
+  const effectiveTimeout = Math.max(1000, Number(explicitTimeoutMs) || defaultHttpTimeout);
   const fetchOpts = { ...restOptions, headers: mergedHeaders };
-  if (!fetchOpts.signal && (explicitTimeoutMs || hasWs || effectiveTimeout > 12000)) {
+  if (!fetchOpts.signal) {
     fetchOpts.signal = AbortSignal.timeout(effectiveTimeout);
   }
   const inspectPeerResVersion = (resp) => {
