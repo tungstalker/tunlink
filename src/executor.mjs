@@ -13,6 +13,8 @@ import {
 } from './model-catalog.mjs';
 import { openUrlOnMachine, setClipboardText } from './control.mjs';
 import { extractNasActionsFromReply } from './nas-webdav.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
+import { assertPathWithinRealRoot } from './files.mjs';
 import {
   createIsolatedWorktree,
   collectWorktreeChanges,
@@ -29,12 +31,9 @@ const IGNORE_DIRS = new Set([
 ]);
 
 export function safeResolve(projectRoot, relPath) {
-  const full = path.resolve(projectRoot, relPath);
   const rootNorm = path.resolve(projectRoot);
-  if (full !== rootNorm && !full.startsWith(rootNorm + path.sep)) {
-    throw new Error(`Path escapes project root: ${relPath}`);
-  }
-  return full;
+  const full = path.resolve(rootNorm, relPath);
+  return assertPathWithinRealRoot(rootNorm, full, `Path escapes project root: ${relPath}`);
 }
 
 const BOGUS_PATCH_PATH_RE = /^(đường\/dẫn|path\/to\/|example\/)/i;
@@ -1625,7 +1624,7 @@ async function runLocalAiAgent({ projectRoot, instruction, aiEndpoint, authHeade
           continue;
         }
         fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, actionObj.content, 'utf8');
+        atomicWriteFileSync(target, actionObj.content, 'utf8');
         if (!modifiedFiles.includes(actionObj.path)) modifiedFiles.push(actionObj.path);
         logs.push(`[Step ${step}] Đã ghi file: ${actionObj.path}`);
         messages.push({ role: 'user', content: `Đã ghi thành công file ${actionObj.path}. Tiếp tục hoặc trả về action "done".` });
@@ -1763,7 +1762,7 @@ export async function runIsolatedWorkerSubtask({
         try {
           const dst = safeResolve(workDir, sp.path);
           fs.mkdirSync(path.dirname(dst), { recursive: true });
-          fs.writeFileSync(dst, sp.content, 'utf8');
+          atomicWriteFileSync(dst, sp.content, 'utf8');
         } catch {}
       }
     }
@@ -1776,7 +1775,7 @@ export async function runIsolatedWorkerSubtask({
       const dst = safeResolve(workDir, f.path);
       if (wtHandle && fs.existsSync(dst)) continue;
       fs.mkdirSync(path.dirname(dst), { recursive: true });
-      fs.writeFileSync(dst, f.content, 'utf8');
+      atomicWriteFileSync(dst, f.content, 'utf8');
     }
 
     const before = wtHandle ? null : snapshotDirHashes(workDir);
@@ -1867,7 +1866,7 @@ export async function runIsolatedWorkerSubtask({
             }
             const dst = safeResolve(workDir, cleanPath);
             fs.mkdirSync(path.dirname(dst), { recursive: true });
-            fs.writeFileSync(dst, f.content, 'utf8');
+            atomicWriteFileSync(dst, f.content, 'utf8');
             logs.push(`Tạo/cập nhật: ${cleanPath}`);
           }
         }

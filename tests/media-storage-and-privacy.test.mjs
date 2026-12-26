@@ -21,6 +21,7 @@ import {
 } from '../src/secret-guard.mjs';
 import { SwarmOrchestrator } from '../src/swarm.mjs';
 import { safeResolveInRoot } from '../src/files.mjs';
+import { safeResolve } from '../src/executor.mjs';
 import { isAllowedPortalSlotApiPath } from '../src/slots.mjs';
 import {
   CHAT_MEDIA_MIME_EXT,
@@ -294,6 +295,8 @@ test('safeResolveInRoot blocks ancestor symlink escape and dangling symlinks', (
 
     assert.throws(() => safeResolveInRoot(rootDir, 'escape/nested/file.txt'), /symlink/i);
     assert.throws(() => safeResolveInRoot(rootDir, 'dangling.txt'), /symlink/i);
+    assert.throws(() => safeResolve(rootDir, 'escape/nested/file.txt'), /symlink/i);
+    assert.throws(() => safeResolve(rootDir, 'dangling.txt'), /symlink/i);
     assert.equal(safeResolveInRoot(rootDir, 'safe/sub/file.txt'), path.join(rootDir, 'safe', 'sub', 'file.txt'));
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });

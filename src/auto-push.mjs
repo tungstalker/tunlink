@@ -5,6 +5,8 @@ import { promisify } from 'node:util';
 import { ROOT_DIR } from './config.mjs';
 import { findGitBinary, verifyRepoJsSyntax } from './updater.mjs';
 import { checkPathAllowed, auditStagedChanges } from './secret-guard.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
+import { assertPathWithinRealRoot } from './files.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -260,7 +262,11 @@ function mirrorCleanSourceToPublishRepo(srcRoot, publishRoot) {
 
   // 1. Copy new / modified clean files into publishRoot
   for (const [rel, srcFull] of cleanFiles.entries()) {
-    const dstFull = path.join(publishRoot, ...rel.split('/'));
+    const dstFull = assertPathWithinRealRoot(
+      publishRoot,
+      path.join(publishRoot, ...rel.split('/')),
+      `Publish target escapes repo root: ${rel}`
+    );
     const srcBuf = fs.readFileSync(srcFull);
 
     let identical = false;
@@ -278,7 +284,7 @@ function mirrorCleanSourceToPublishRepo(srcRoot, publishRoot) {
 
     if (!identical) {
       fs.mkdirSync(path.dirname(dstFull), { recursive: true });
-      fs.writeFileSync(dstFull, srcBuf);
+      atomicWriteFileSync(dstFull, srcBuf);
       copied.push(rel);
     }
   }
