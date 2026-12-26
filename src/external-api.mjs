@@ -1759,6 +1759,12 @@ export class ExternalApiManager {
       res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify(err.body));
     }
+    const MAX_EXTERNAL_MESSAGES = 200;
+    if (rawMessages.length > MAX_EXTERNAL_MESSAGES) {
+      const err = buildOpenAiError(400, `Field "messages" exceeds maximum of ${MAX_EXTERNAL_MESSAGES} items.`);
+      res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify(err.body));
+    }
 
     const mediaCheck = sanitizeExternalMultimodalMessages(rawMessages);
     if (!mediaCheck.ok) {

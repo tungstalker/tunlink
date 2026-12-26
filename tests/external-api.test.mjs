@@ -1014,3 +1014,24 @@ test('swarm/auto with stale preferredNodeId/enginePreference/modelPreference fai
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('ExternalApiManager rejects chat completions exceeding 200 messages with HTTP 400', async () => {
+  const dir = makeTmpDir();
+  try {
+    const cfg = { nodeId: 'node-1', nodeName: 'Test-PC' };
+    const mgr = new ExternalApiManager({ dataDir: dir, getConfig: () => cfg });
+    const { key: keyObj } = mgr.createKey({ name: 'cap-test', scopeType: 'machine', targetNodeId: 'node-1' });
+    const messages = Array.from({ length: 201 }, (_, i) => ({ role: 'user', content: `m${i}` }));
+    let statusCode = 0;
+    let payload = '';
+    const res = {
+      writeHead(code) { statusCode = code; },
+      end(chunk) { payload = String(chunk || ''); }
+    };
+    await mgr.handleChatCompletions({ key: keyObj, body: { model: 'auto', messages }, req: { headers: {} }, res, deps: {} });
+    assert.equal(statusCode, 400);
+    assert.match(payload, /exceeds maximum of 200/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

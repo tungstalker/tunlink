@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, ROOT_DIR, ensureDataDir } from './config.mjs';
@@ -201,7 +202,6 @@ export class LogAuditor {
   _loadState() {
     ensureDataDir();
     const def = { findingsState: {}, lastScanAt: null, lastRetestAt: null, lastRetestResult: null };
-    if (!fs.existsSync(this.auditPath)) return def;
     try {
       const parsed = JSON.parse(fs.readFileSync(this.auditPath, 'utf8'));
       return {
@@ -216,8 +216,15 @@ export class LogAuditor {
   }
 
   _saveState() {
-    ensureDataDir();
-    fs.writeFileSync(this.auditPath, JSON.stringify(this.state, null, 2), 'utf8');
+    fs.mkdirSync(path.dirname(this.auditPath), { recursive: true });
+    const tmpPath = `${this.auditPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, JSON.stringify(this.state, null, 2), 'utf8');
+      fs.renameSync(tmpPath, this.auditPath);
+    } catch (err) {
+      try { fs.unlinkSync(tmpPath); } catch {}
+      throw err;
+    }
   }
 
   _collectSourceRecords() {
