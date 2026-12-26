@@ -86,3 +86,38 @@ test('SwarmCrdtLedger blocks prototype keys and clamps non-finite/negative vecto
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('PairingManager persists atomically with 0o600 and prunes NaN/missing timestamps', async () => {
+  const { PairingManager } = await import('../src/pairing.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-pairing-nan-'));
+  try {
+    const storePath = path.join(tmpDir, 'pairing.pending.json');
+    const pm = new PairingManager({ storePath });
+    pm.outgoing.set('bad-req', { reqId: 'bad-req', createdAt: NaN });
+    pm.invites.set('inv-nan', { token: 'inv-nan', expiresAt: undefined, multiUse: false, usedCount: 0, maxUses: 1 });
+    pm.invites.set('inv-ok', { token: 'inv-ok', expiresAt: Date.now() + 60_000, multiUse: false, usedCount: 0, maxUses: 1 });
+    pm.prune();
+    assert.equal(pm.outgoing.has('bad-req'), false);
+    assert.equal(pm.invites.has('inv-nan'), false);
+    assert.equal(pm.invites.has('inv-ok'), true);
+    if (process.platform !== 'win32' && fs.existsSync(storePath)) {
+      assert.equal(fs.statSync(storePath).mode & 0o777, 0o600);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('all Content-Disposition routes in src/server.mjs include X-Content-Type-Options: nosniff', () => {
+  const lines = fs.readFileSync(path.join(process.cwd(), 'src', 'server.mjs'), 'utf8').split('\n');
+  const missing = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].includes('Content-Disposition')) {
+      const win = lines.slice(Math.max(0, i - 8), Math.min(lines.length, i + 9)).join('\n');
+      if (!win.includes("'X-Content-Type-Options': 'nosniff'")) {
+        missing.push(`L${i + 1}: ${lines[i].trim()}`);
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+});

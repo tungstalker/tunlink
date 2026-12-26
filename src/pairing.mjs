@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const REQUEST_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const RATE_WINDOW_MS = 5 * 60 * 1000;  // 5 minutes
@@ -92,32 +93,34 @@ export class PairingManager {
   }
 
   load() {
+    let rawText = '';
     try {
-      if (!fs.existsSync(this.storePath)) return;
-      const raw = JSON.parse(fs.readFileSync(this.storePath, 'utf8'));
+      rawText = fs.readFileSync(this.storePath, 'utf8');
+    } catch {
+      return;
+    }
+    try {
+      const raw = JSON.parse(rawText);
       const now = Date.now();
-      for (const item of raw.outgoing || []) {
-        if (item?.reqId && now - (item.createdAt || 0) <= REQUEST_TTL_MS) {
-          this.outgoing.set(item.reqId, item);
-        }
+      const isFreshReq = (item) => {
+        const ts = Number(item?.createdAt);
+        return Boolean(item?.reqId) && Number.isFinite(ts) && now - ts <= REQUEST_TTL_MS;
+      };
+      for (const item of raw?.outgoing || []) {
+        if (isFreshReq(item)) this.outgoing.set(item.reqId, item);
       }
-      for (const item of raw.incoming || []) {
-        if (item?.reqId && now - (item.createdAt || 0) <= REQUEST_TTL_MS) {
-          this.incoming.set(item.reqId, item);
-        }
+      for (const item of raw?.incoming || []) {
+        if (isFreshReq(item)) this.incoming.set(item.reqId, item);
       }
-      for (const item of raw.joinOutgoing || []) {
-        if (item?.reqId && now - (item.createdAt || 0) <= REQUEST_TTL_MS) {
-          this.joinOutgoing.set(item.reqId, item);
-        }
+      for (const item of raw?.joinOutgoing || []) {
+        if (isFreshReq(item)) this.joinOutgoing.set(item.reqId, item);
       }
-      for (const item of raw.joinIncoming || []) {
-        if (item?.reqId && now - (item.createdAt || 0) <= REQUEST_TTL_MS) {
-          this.joinIncoming.set(item.reqId, item);
-        }
+      for (const item of raw?.joinIncoming || []) {
+        if (isFreshReq(item)) this.joinIncoming.set(item.reqId, item);
       }
-      for (const inv of raw.invites || []) {
-        if (inv?.token && (inv.expiresAt || 0) > now) {
+      for (const inv of raw?.invites || []) {
+        const exp = Number(inv?.expiresAt);
+        if (inv?.token && Number.isFinite(exp) && exp > now) {
           this.invites.set(inv.token, inv);
         }
       }
@@ -129,7 +132,7 @@ export class PairingManager {
   persist() {
     try {
       ensureDataDir();
-      fs.writeFileSync(
+      atomicWriteFileSync(
         this.storePath,
         JSON.stringify(
           {
@@ -142,7 +145,7 @@ export class PairingManager {
           null,
           2
         ),
-        'utf8'
+        { encoding: 'utf8', mode: 0o600 }
       );
     } catch {
       // ignore write errors
@@ -152,38 +155,44 @@ export class PairingManager {
   prune() {
     const now = Date.now();
     let changed = false;
+    const isExpiredReq = (item) => {
+      const ts = Number(item?.createdAt);
+      return !Number.isFinite(ts) || now - ts > REQUEST_TTL_MS;
+    };
     for (const [id, item] of this.outgoing.entries()) {
-      if (now - item.createdAt > REQUEST_TTL_MS) {
+      if (isExpiredReq(item)) {
         this.outgoing.delete(id);
         changed = true;
       }
     }
     for (const [id, item] of this.incoming.entries()) {
-      if (now - item.createdAt > REQUEST_TTL_MS) {
+      if (isExpiredReq(item)) {
         this.incoming.delete(id);
         changed = true;
       }
     }
     for (const [id, item] of this.joinOutgoing.entries()) {
-      if (now - item.createdAt > REQUEST_TTL_MS) {
+      if (isExpiredReq(item)) {
         this.joinOutgoing.delete(id);
         changed = true;
       }
     }
     for (const [id, item] of this.joinIncoming.entries()) {
-      if (now - item.createdAt > REQUEST_TTL_MS) {
+      if (isExpiredReq(item)) {
         this.joinIncoming.delete(id);
         changed = true;
       }
     }
     for (const [tok, inv] of this.invites.entries()) {
-      if (now > inv.expiresAt || (!inv.multiUse && inv.usedCount >= inv.maxUses)) {
+      const exp = Number(inv?.expiresAt);
+      if (!Number.isFinite(exp) || now > exp || (!inv?.multiUse && inv?.usedCount >= inv?.maxUses)) {
         this.invites.delete(tok);
         changed = true;
       }
     }
     for (const [ip, rec] of this.rateLimits.entries()) {
-      if (now > rec.resetAt) this.rateLimits.delete(ip);
+      const resetAt = Number(rec?.resetAt);
+      if (!Number.isFinite(resetAt) || now > resetAt) this.rateLimits.delete(ip);
     }
     if (changed) this.persist();
   }

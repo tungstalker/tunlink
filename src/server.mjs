@@ -379,7 +379,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.141';
+let APP_VERSION = '5.25.142';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -11035,6 +11035,7 @@ async function handleRequestInner(req, res) {
           res.writeHead(200, {
             'Content-Type': 'text/csv; charset=utf-8',
             'Content-Disposition': `attachment; filename="tunlink-api-keys-${stamp}.csv"`,
+            'X-Content-Type-Options': 'nosniff',
             'Cache-Control': 'no-store'
           });
           return res.end(`\uFEFF${lines.join('\r\n')}`);
@@ -11060,6 +11061,7 @@ async function handleRequestInner(req, res) {
         res.writeHead(200, {
           'Content-Type': 'text/plain; charset=utf-8',
           'Content-Disposition': `attachment; filename="tunlink-api-keys-${stamp}.txt"`,
+          'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'no-store'
         });
         return res.end(txtLines.join('\n'));
@@ -13347,7 +13349,8 @@ async function handleRequestInner(req, res) {
             const md = feedbackForum.exportMarkdownReport();
             res.writeHead(200, {
               'Content-Type': 'text/markdown; charset=utf-8',
-              'Content-Disposition': 'attachment; filename="tunlink-feedback-report.md"'
+              'Content-Disposition': 'attachment; filename="tunlink-feedback-report.md"',
+              'X-Content-Type-Options': 'nosniff'
             });
             res.end(md);
             return;
@@ -16509,6 +16512,7 @@ async function handleRequestInner(req, res) {
           'Content-Type': 'application/javascript; charset=utf-8',
           'Content-Disposition': 'attachment; filename="tunlink-studio-bridge.mjs"',
           'Content-Length': raw.length,
+          'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'no-store'
         });
         return res.end(raw);
@@ -17025,6 +17029,7 @@ async function handleRequestInner(req, res) {
         res.writeHead(200, {
           'Content-Type': 'application/x-rdp; charset=utf-8',
           'Content-Disposition': `attachment; filename="${safeFileName}"`,
+          'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'no-store'
         });
         return res.end(rdpText);
@@ -17736,6 +17741,7 @@ async function handleRequestInner(req, res) {
           res.writeHead(200, {
             'Content-Type': 'application/octet-stream',
             'Content-Length': f.size,
+            'X-Content-Type-Options': 'nosniff',
             'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`
           });
           return fs.createReadStream(f.fullPath).pipe(res);
@@ -17748,6 +17754,7 @@ async function handleRequestInner(req, res) {
         const fName = decodeURIComponent(remoteRes.headers.get('x-file-name') || path.basename(filePath));
         res.writeHead(200, {
           'Content-Type': 'application/octet-stream',
+          'X-Content-Type-Options': 'nosniff',
           'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(fName)}`
         });
         if (remoteRes.body) {
@@ -20279,6 +20286,7 @@ async function handleRequestInner(req, res) {
         res.writeHead(200, {
           'Content-Type': 'application/octet-stream',
           'Content-Length': file.size,
+          'X-Content-Type-Options': 'nosniff',
           'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`
         });
         return fs.createReadStream(file.fullPath).pipe(res);
@@ -21216,6 +21224,7 @@ async function handleRequestInner(req, res) {
           'Content-Type': 'application/octet-stream',
           'Content-Length': f.size,
           'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(sanitizeFileName(f.name))}`,
+          'X-Content-Type-Options': 'nosniff',
           'X-File-Name': encodeURIComponent(sanitizeFileName(f.name)),
           'Access-Control-Expose-Headers': 'X-File-Name',
           ...(res.__tunlinkCorsHeaders || {})
@@ -23155,6 +23164,7 @@ async function handleRequestInner(req, res) {
         res.writeHead(200, {
           'Content-Type': 'text/plain; charset=utf-8',
           'Content-Disposition': 'inline; filename="install-ubuntu.sh"',
+          'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'no-store',
           'CDN-Cache-Control': 'no-store'
         });
@@ -23184,6 +23194,7 @@ async function handleRequestInner(req, res) {
         res.writeHead(200, {
           'Content-Type': 'text/plain; charset=utf-8',
           'Content-Disposition': 'inline; filename="install-macos.sh"',
+          'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'no-store',
           'CDN-Cache-Control': 'no-store'
         });
