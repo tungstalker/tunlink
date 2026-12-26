@@ -10,6 +10,8 @@ import {
   assertCatalogValid,
   computeToolScore,
   scoreToGrade,
+  loadToolBenchmarks,
+  saveToolBenchmarks,
   runToolBenchmark,
   runAllInstalledBenchmarks,
   rateTool,
@@ -166,4 +168,27 @@ test('deepFreeze and assertCatalogValid protect LIGHTWEIGHT_ALTERNATIVE_CATALOG 
   ]), /duplicate id/);
   assert.throws(() => assertCatalogValid([{ id: 'x', category: 'nope', approxMb: 1, installKind: 'external' }]), /unknown category/);
   assert.throws(() => assertCatalogValid([{ id: 'x', category: '3d', approxMb: -2, installKind: 'external' }]), /bad approxMb/);
+});
+
+test('computeToolScore does not reward failed smoke tests with speedPts and save/load handles atomicity & corruption', () => {
+  const failed = computeToolScore({ installed: true, passRate: 0, latencyMs: 0 });
+  assert.equal(failed.breakdown.speed, 0);
+  assert.equal(failed.breakdown.reliability, 0);
+
+  const fallbackOk = computeToolScore({ installed: true, passRate: 1, latencyMs: 0 });
+  assert.equal(fallbackOk.breakdown.speed, 15);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-tb-atomic-'));
+  try {
+    saveToolBenchmarks({ tools: { jq: { score: 95 } } }, tmpDir);
+    const files = fs.readdirSync(tmpDir);
+    assert.deepEqual(files, ['tool-benchmarks.json']);
+    assert.equal(loadToolBenchmarks(tmpDir).tools.jq.score, 95);
+
+    fs.writeFileSync(path.join(tmpDir, 'tool-benchmarks.json'), '{not-json', 'utf8');
+    const corrupt = loadToolBenchmarks(tmpDir);
+    assert.deepEqual(corrupt, { updatedAt: null, tools: {} });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

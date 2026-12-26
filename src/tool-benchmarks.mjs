@@ -393,16 +393,17 @@ export function computeToolScore({
   cliFriendly = true,
   userRating = null
 } = {}) {
-  const reliabilityPts = installed ? Math.max(0, Math.min(1, Number(passRate) || 0)) * 35 : 0;
+  const safePassRate = Number.isFinite(Number(passRate)) ? Math.max(0, Math.min(1, Number(passRate))) : 0;
+  const reliabilityPts = installed ? safePassRate * 35 : 0;
 
   let speedPts = 0;
-  if (installed && latencyMs > 0) {
+  if (installed && safePassRate > 0 && latencyMs > 0) {
     if (latencyMs <= 150) speedPts = 25;
     else if (latencyMs <= 500) speedPts = 21;
     else if (latencyMs <= 1500) speedPts = 17;
     else if (latencyMs <= 4000) speedPts = 12;
     else speedPts = 7;
-  } else if (installed) {
+  } else if (installed && safePassRate > 0) {
     speedPts = 15;
   }
 
@@ -448,7 +449,11 @@ export function loadToolBenchmarks(dataDir = DATA_DIR) {
     if (parsed && typeof parsed.tools === 'object') {
       return { updatedAt: parsed.updatedAt || null, tools: parsed.tools };
     }
-  } catch {}
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      console.warn('[tool-benchmarks] Failed to load benchmarks:', err?.message || err);
+    }
+  }
   return { updatedAt: null, tools: {} };
 }
 
@@ -459,9 +464,14 @@ export function saveToolBenchmarks(state, dataDir = DATA_DIR) {
     updatedAt: new Date().toISOString(),
     tools: state?.tools || {}
   };
-  const tmp = `${filePath}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
-  fs.renameSync(tmp, filePath);
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw err;
+  }
   return payload;
 }
 
