@@ -3,11 +3,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 export const CHAT_ATTACHMENT_ID_RE = /^att-[a-f0-9]{12,24}$/;
-export const VALID_MEDIA_RETENTION_HOURS = [1, 6, 24, 72, 168, 720];
-export const VALID_MEDIA_MAX_MB = [64, 128, 256, 512, 1024, 2048];
+export const VALID_MEDIA_RETENTION_HOURS = Object.freeze([1, 6, 24, 72, 168, 720]);
+export const VALID_MEDIA_MAX_MB = Object.freeze([64, 128, 256, 512, 1024, 2048]);
 const ENC_MAGIC = Buffer.from('TLENC1', 'ascii'); // 6 bytes + 12-byte IV + 16-byte GCM tag + ciphertext
 
-export const DEFAULT_MEDIA_STORAGE_POLICY = {
+export const DEFAULT_MEDIA_STORAGE_POLICY = Object.freeze({
   customDir: '',
   encryptAtRest: true,
   autoCleanup: true,
@@ -17,10 +17,9 @@ export const DEFAULT_MEDIA_STORAGE_POLICY = {
   blockMediaToCloudApi: true,
   blockMediaToAlliance: true,
   lastCleanupAt: null
-};
+});
 
-const FORBIDDEN_SYSTEM_ROOTS = [
-  '/',
+const FORBIDDEN_SYSTEM_ROOTS = Object.freeze([
   '/bin',
   '/boot',
   '/dev',
@@ -37,7 +36,7 @@ const FORBIDDEN_SYSTEM_ROOTS = [
   '/var/lib',
   '/System',
   '/Library'
-];
+]);
 
 export function sanitizeChatAttachmentId(raw = '') {
   const clean = String(raw || '').trim();
@@ -47,6 +46,9 @@ export function sanitizeChatAttachmentId(raw = '') {
 export function validateCustomMediaDir(rawDir = '') {
   const clean = String(rawDir || '').trim();
   if (!clean) return '';
+  if (/^(?:\\\\[?.]\\|\/\/[?.]\/)/.test(clean)) {
+    throw new Error('Không được phép dùng đường dẫn thiết bị/UNC đặc biệt để lưu tạm ảnh/video.');
+  }
   if (!path.isAbsolute(clean)) {
     throw new Error('Thư mục lưu tạm ảnh/video phải là đường dẫn tuyệt đối (bắt đầu bằng "/" hoặc ổ đĩa Windows).');
   }
@@ -58,9 +60,7 @@ export function validateCustomMediaDir(rawDir = '') {
   for (const sysRoot of FORBIDDEN_SYSTEM_ROOTS) {
     const sysLower = sysRoot.toLowerCase();
     if (normLower === sysLower || normLower.startsWith(`${sysLower}/`)) {
-      if (sysLower === '/var/lib' || sysLower === '/etc' || sysLower === '/usr' || sysLower === '/bin' || sysLower === '/sbin' || sysLower === '/proc' || sysLower === '/sys' || sysLower === '/dev' || sysLower === '/boot' || sysLower === '/lib' || sysLower === '/lib64' || sysLower === '/system') {
-        throw new Error(`Không được phép dùng thư mục hệ thống "${resolved}" để lưu tạm ảnh/video.`);
-      }
+      throw new Error(`Không được phép dùng thư mục hệ thống "${resolved}" để lưu tạm ảnh/video.`);
     }
   }
   if (/^[a-z]:\/(windows|program files|program files \(x86\)|programdata)(\/|$)/i.test(normLower)) {

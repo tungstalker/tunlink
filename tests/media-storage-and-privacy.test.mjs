@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 import {
   ChatMediaVault,
+  DEFAULT_MEDIA_STORAGE_POLICY,
+  VALID_MEDIA_RETENTION_HOURS,
   validateCustomMediaDir,
   normalizeMediaStoragePolicy
 } from '../src/chat-media-vault.mjs';
@@ -222,4 +224,13 @@ test('Contract checks: storage media routes, CORS privacy hardening & Dashboard 
   assert.ok(appJs.includes('/api/storage/media-config'));
   assert.ok(appJs.includes('/api/storage/media-cleanup'));
   assert.ok(appJs.includes('renderMediaStorageSettings'));
+});
+
+test('validateCustomMediaDir blocks all forbidden system roots including /root, /run, /srv, /Library and defaults are frozen', () => {
+  for (const bad of ['/', '/root', '/root/.ssh', '/run', '/run/user/1000', '/srv', '/Library', '/etc']) {
+    assert.throws(() => validateCustomMediaDir(bad), `Expected rejection for ${bad}`);
+  }
+  assert.ok(validateCustomMediaDir('/tmp/tunlink-media-ok'));
+  assert.equal(Object.isFrozen(DEFAULT_MEDIA_STORAGE_POLICY), true);
+  assert.equal(Object.isFrozen(VALID_MEDIA_RETENTION_HOURS), true);
 });

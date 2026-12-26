@@ -34,14 +34,18 @@ function readRawOsMachineGuid() {
         ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'],
         { encoding: 'utf8', timeout: 2000, windowsHide: true }
       );
-      const m = /MachineGuid\s+REG_[A-Z0-9_]+\s+([^\r\n]+)/i.exec(out || '');
-      if (m && m[1].trim()) return m[1].trim();
+      const m = /^\s*MachineGuid\s+REG_[A-Z0-9_]+\s+([^\r\n]+)/im.exec(out || '');
+      if (m && m[1].trim() && !/^0+$/.test(m[1].trim())) {
+        return { value: m[1].trim(), isFallback: false };
+      }
     } else if (process.platform === 'linux') {
       for (const p of ['/etc/machine-id', '/var/lib/dbus/machine-id']) {
-        if (fs.existsSync(p)) {
+        try {
           const val = fs.readFileSync(p, 'utf8').trim();
-          if (val) return val;
-        }
+          if (val && !/^0+$/.test(val)) {
+            return { value: val, isFallback: false };
+          }
+        } catch {}
       }
     } else if (process.platform === 'darwin') {
       const out = execFileSync(
@@ -50,22 +54,30 @@ function readRawOsMachineGuid() {
         { encoding: 'utf8', timeout: 2000 }
       );
       const m = /"IOPlatformUUID"\s*=\s*"([^"]+)"/i.exec(out || '');
-      if (m && m[1].trim()) return m[1].trim();
+      if (m && m[1].trim() && !/^0+$/.test(m[1].trim())) {
+        return { value: m[1].trim(), isFallback: false };
+      }
     }
   } catch {}
-  return `${process.platform}|${os.arch()}|${os.hostname()}`;
+  return { value: `${process.platform}|${os.arch()}|${os.hostname()}`, isFallback: true };
 }
 
 export function getMachineHardwareId({ forceRefresh = false } = {}) {
   if (cachedMachineId && !forceRefresh) return cachedMachineId;
-  const rawId = readRawOsMachineGuid();
+  const raw = readRawOsMachineGuid();
+  if (raw.isFallback && cachedMachineId) {
+    return cachedMachineId;
+  }
   const hex = crypto
     .createHash('sha256')
-    .update(`tunlink-machine-hw-v1:${rawId}`)
+    .update(`tunlink-machine-hw-v1:${raw.value}`)
     .digest('hex')
     .slice(0, 16);
-  cachedMachineId = `hw-${hex}`;
-  return cachedMachineId;
+  const id = `hw-${hex}`;
+  if (!raw.isFallback) {
+    cachedMachineId = id;
+  }
+  return id;
 }
 
 export function getDefaultInstanceRegistryPath() {
