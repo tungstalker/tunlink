@@ -82,7 +82,17 @@ export class MetricsRingBuffer {
 
 export function computeMetricsFromEntries(entries = [], opts = {}) {
   const ring = new MetricsRingBuffer(opts);
+  let localTokens = 0;
+  let cloudFallbackTokens = 0;
+  let failoverCount = 0;
   for (const e of Array.isArray(entries) ? entries : []) {
+    const tokens = Math.max(0, Number(e?.tokens) || 0);
+    const modelStr = String(e?.model || '');
+    const subId = String(e?.subtask_id || '');
+    const isFallbackApi = /fallback\s*api|gemini-|gpt-|claude-/i.test(modelStr);
+    if (isFallbackApi) cloudFallbackTokens += tokens;
+    else localTokens += tokens;
+    if (/-fb$/i.test(subId) || /fallback/i.test(modelStr)) failoverCount += 1;
     ring.record({
       ts: e.ts ? Date.parse(e.ts) : Date.now(),
       kind: e.weight || 'swarm',
@@ -91,5 +101,14 @@ export function computeMetricsFromEntries(entries = [], opts = {}) {
       nodeId: e.node_id || e.nodeId || ''
     });
   }
-  return ring.getSummary();
+  const totalTokens = localTokens + cloudFallbackTokens;
+  const tokenSavingRatio = totalTokens > 0 ? Number((localTokens / totalTokens).toFixed(3)) : 0;
+  return {
+    ...ring.getSummary(),
+    localTokens,
+    cloudFallbackTokens,
+    totalTokens,
+    tokenSavingRatio,
+    failoverCount
+  };
 }

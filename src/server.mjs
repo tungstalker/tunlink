@@ -378,7 +378,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.93';
+let APP_VERSION = '5.25.94';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -19502,7 +19502,14 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/metrics') {
         const entries = swarm.getDispatchTelemetry(150);
         const summary = computeMetricsFromEntries(entries);
-        return sendJson(res, 200, { ok: true, version: APP_VERSION, ...summary });
+        const watchdogBreakers = watchdog.getCircuitBreakerSnapshot();
+        return sendJson(res, 200, {
+          ok: true,
+          version: APP_VERSION,
+          ...summary,
+          watchdogBreakerOpen: watchdogBreakers.openCount > 0,
+          watchdogBreakers
+        });
       }
 
       if (req.method === 'GET' && pathname === '/api/ai-bus/drain') {

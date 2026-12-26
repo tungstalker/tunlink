@@ -42,3 +42,44 @@ test('public/app.js exposes 1-click toggleSwarmDrainMode handler', async () => {
   assert.match(appJs, /window\.toggleSwarmDrainMode\s*=\s*async function/);
   assert.match(appJs, /Drain bảo trì/);
 });
+
+test('computeMetricsFromEntries tracks local vs cloud tokenSavingRatio, failoverCount & watchdog snapshot + static UI guards', async () => {
+  const fs = await import('node:fs');
+  const { MeshWatchdog } = await import('../src/watchdog.mjs');
+  const sum = computeMetricsFromEntries([
+    { ts: new Date().toISOString(), duration_ms: 500, ok: true, node_id: 'n1', model: 'qwen2.5:3b', tokens: 800, subtask_id: 's1' },
+    { ts: new Date().toISOString(), duration_ms: 900, ok: true, node_id: 'n2', model: 'qwen4:35b-a3b', tokens: 100, subtask_id: 's2-fb' },
+    { ts: new Date().toISOString(), duration_ms: 1200, ok: true, node_id: 'n1', model: 'Fallback API: Google AI Studio (gemini-3.5-flash-lite)', tokens: 100, subtask_id: 'ask' }
+  ]);
+  assert.equal(sum.localTokens, 900);
+  assert.equal(sum.cloudFallbackTokens, 100);
+  assert.equal(sum.tokenSavingRatio, 0.9);
+  assert.equal(sum.failoverCount, 2);
+
+  const wd = new MeshWatchdog({
+    getConfig: () => ({ nodeId: 'n1', nodeName: 'TestPC' }),
+    getLinkedNodes: () => [],
+    peerAuthHeaders: () => ({}),
+    getBusyState: () => ({ busy: false }),
+    clearHungBusyState: () => {},
+    getTunnelStatus: () => ({ status: 'running' }),
+    restartTunnel: async () => ({ ok: true }),
+    restartTunLink: () => {},
+    onIncident: () => {},
+    maxHealAttempts: 2,
+    healWindowMs: 60_000
+  });
+  wd.saveDisk = () => {};
+  wd.recordHealAction('restart-tunnel');
+  wd.recordHealAction('restart-tunnel');
+  const snap = wd.getCircuitBreakerSnapshot();
+  assert.equal(snap.openCount, 1);
+  assert.deepEqual(snap.openActions, ['restart-tunnel']);
+
+  // Static UI contrast & mobile breakpoint guard across primary stylesheets
+  for (const rel of ['../public/style.css', '../public/products.css', '../public/chat.css']) {
+    const css = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.match(css, /color-scheme:\s*dark/i, `${rel} must guard dark native controls`);
+    assert.match(css, /@media\s*\(\s*max-width:\s*(?:600|640|680|720)px\s*\)/i, `${rel} must include mobile breakpoint`);
+  }
+});

@@ -176,6 +176,10 @@
 - **Added `scripts/tool-doctor.mjs`** (`npm run doctor:tools`, supports `--json` & `--skip-pipelines`): smoke-tests all 14 manifest lightweight tools + all 7 optimizing pipelines with exit code `0/1`.
 - **Added live `/api/vms/health` chip** (`#vms-sum-health`) in `public/vms.js` showing active engines (`docker 29.1.3`) and owned test sandbox count.
 
+## Wave 18 Observability & UI Guard (`v5.25.94`)
+- **Extended `GET /api/metrics`** (`src/metrics-ring.mjs`, `src/watchdog.mjs`, `src/server.mjs`): added `localTokens`, `cloudFallbackTokens`, `totalTokens`, `tokenSavingRatio`, `failoverCount`, `watchdogBreakerOpen`, and `watchdogBreakers` snapshot.
+- **Static UI Contrast & Mobile Breakpoint Test Guard** (`tests/metrics-ring.test.mjs`): verifies `color-scheme: dark` and mobile `@media (max-width: ...)` breakpoints across `style.css`, `products.css`, and `chat.css`.
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

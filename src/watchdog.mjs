@@ -573,6 +573,25 @@ export class MeshWatchdog {
     this._healHistory.set(act, list);
   }
 
+  getCircuitBreakerSnapshot(nowMs = Date.now()) {
+    const actions = {};
+    const openActions = [];
+    for (const [act, rawList] of this._healHistory.entries()) {
+      const recent = (rawList || []).filter((ts) => (nowMs - ts) < this.healWindowMs);
+      this._healHistory.set(act, recent);
+      const open = recent.length >= this.maxHealAttempts;
+      if (open) openActions.push(act);
+      actions[act] = { recentCount: recent.length, open };
+    }
+    return {
+      maxAttempts: this.maxHealAttempts,
+      windowMs: this.healWindowMs,
+      openCount: openActions.length,
+      openActions,
+      actions
+    };
+  }
+
   async executeLocalHealAction(action, requestedBy = 'local', { force = false } = {}) {
     const cfg = this.getConfig();
     const act = String(action || 'auto-heal').toLowerCase();
