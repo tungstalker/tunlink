@@ -96,10 +96,14 @@ test('runToolBenchmark, rateTool, getBestToolByCategory, and prompt block persis
   }
 });
 
-test('runLightweightPipeline validates pipeline names and blocks unsafe DuckDB SQL', async () => {
+test('runLightweightPipeline validates pipeline names, PolicyGate confinement/size, and blocks unsafe DuckDB SQL', async () => {
   assert.ok(LIGHTWEIGHT_PIPELINES.includes('d2_to_webp'));
   assert.ok(LIGHTWEIGHT_PIPELINES.includes('sculta_render'));
+  assert.ok(LIGHTWEIGHT_PIPELINES.includes('sculta_to_oxipng'));
+  assert.ok(LIGHTWEIGHT_PIPELINES.includes('d2_to_svgo'));
   await assert.rejects(() => runLightweightPipeline({ pipeline: 'unknown_pipe' }), /không hợp lệ/);
+  await assert.rejects(() => runLightweightPipeline({ pipeline: 'sculta_render', input: 'x'.repeat(65_000) }), /64KB/);
+  await assert.rejects(() => runLightweightPipeline({ pipeline: 'sculta_render', outputPath: '/etc/passwd' }), /sandbox/);
   await assert.rejects(
     () => runLightweightPipeline({ pipeline: 'duckdb_sql', input: "COPY (SELECT 1) TO '/tmp/x.csv';" }),
     /bị chặn/
@@ -110,8 +114,13 @@ test('runLightweightPipeline validates pipeline names and blocks unsafe DuckDB S
 test('products UI exposes 1-click pipeline try bar and benchmark comparison table, and swarm honors 120-msg context cap', () => {
   const html = fs.readFileSync(new URL('../public/products.html', import.meta.url), 'utf8');
   const js = fs.readFileSync(new URL('../public/products.js', import.meta.url), 'utf8');
+  const studio = fs.readFileSync(new URL('../src/studio-products.mjs', import.meta.url), 'utf8');
   const swarm = fs.readFileSync(new URL('../src/swarm.mjs', import.meta.url), 'utf8');
   assert.match(html, /data-run-pipeline="sculta_render"/);
+  assert.match(html, /data-run-pipeline="sculta_to_oxipng"/);
+  assert.match(html, /data-run-pipeline="d2_to_svgo"/);
+  assert.match(studio, /'sculta_to_oxipng'/);
+  assert.match(studio, /'d2_to_svgo'/);
   assert.match(html, /id="tool-comparison-table-wrap"/);
   assert.match(js, /runLightweightPipelineFromUi/);
   assert.match(js, /tool-comparison-table/);

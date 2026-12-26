@@ -376,7 +376,9 @@
     const outBox = document.getElementById('tool-pipeline-result');
     const samples = {
       sculta_render: 'box(2, 1.5, 1)',
+      sculta_to_oxipng: 'box(2, 1.5, 1)',
       d2_to_webp: 'user -> tunlink -> swarm',
+      d2_to_svgo: 'user -> tunlink -> swarm',
       typst_pdf: '= TunLink Benchmark\nChạy thử pipeline Typst PDF 1-click.',
       pandoc_html: '# TunLink\n\nPipeline **Pandoc HTML** hoạt động tốt.',
       duckdb_sql: 'SELECT 1 AS ok, 42 AS score;'
@@ -394,7 +396,10 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
-      const detail = data.html || data.stdout || `Output: ${data.bytes || 0} bytes`;
+      const savingsTxt = Number(data.beforeBytes) > 0
+        ? `Optimization: ${data.beforeBytes} B → ${data.afterBytes} B (-${data.savedPct || 0}%)${Array.isArray(data.stages) ? ` • ${data.stages.join(' → ')}` : ''}`
+        : '';
+      const detail = data.html || data.stdout || savingsTxt || `Output: ${data.bytes || 0} bytes`;
       if (outBox) {
         outBox.innerHTML = `<div class="studio-card-head"><strong>✅ Pipeline <code>${esc(pipelineName)}</code> thành công (${esc(data.latencyMs || 0)}ms • ${esc(data.bytes || 0)} B)</strong><button type="button" class="studio-btn studio-btn-ghost" onclick="this.closest('#tool-pipeline-result')?.classList.add('hidden')">✕</button></div><pre class="studio-terminal">${esc(String(detail).slice(0, 500))}</pre>`;
       }

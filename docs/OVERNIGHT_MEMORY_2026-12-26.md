@@ -148,6 +148,10 @@
 - **Added 14th live lightweight GitHub tool — `svgo` v4.1.0** (`svg/svgo`, zero-sudo SVG optimizer): wired into `tools_manifest.json`, `src/tool-benchmarks.mjs`, `src/studio-products.mjs`, installed in `data/tools/bin/svgo`, and live-benchmarked.
 - **Compact Section Pill Bar & Card Density** (`public/style.css`): added 36px touch targets on `@media (max-width: 640px)` for `.tl-sec-pill` and tighter card padding (`12px 14px`) inside tabbed panes using `.tl-sec-nav-bar`.
 
+## Wave 11→12 Pipeline & PolicyGate Update (`v5.25.87`)
+- **2 New Optimizing Pipelines (`sculta_to_oxipng`, `d2_to_svgo`)** (`src/tool-benchmarks.mjs`, `src/studio-products.mjs`, `public/products.html`, `public/products.js`): returns real `beforeBytes`, `afterBytes`, `savedPct`, and `stages`, wired into MCP `tunlink_run_lightweight_pipeline` and `/products` 1-click try bar.
+- **MCP PolicyGate Guards** (`src/tool-benchmarks.mjs`): caps pipeline `input` at `64 KB`, confines `outputPath` strictly inside `os.tmpdir()` or `DATA_DIR`, enforces `maxBuffer: 4MB`, and clamps `timeoutMs` (`1s–60s`).
+
 ## Overnight Backlog (Wave 6+)
 1. **Install `edge-tts` & remaining alternatives**: run `sudo apt install python3.12-venv` to enable `edge-tts`, then evaluate `sox` (Audacity), `imagemagick`/`libvips` (GIMP), `openscad`/`build123d`, and `HKUDS/CLI-Anything`.
 2. **Pull & benchmark new models** (check `/mnt/Games_NVMe` free space first — only 35GB free! Prune unused duplicates before pulling):

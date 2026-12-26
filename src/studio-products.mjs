@@ -835,11 +835,11 @@ export const TUNLINK_MCP_TOOLS = [
   },
   {
     name: 'tunlink_run_lightweight_pipeline',
-    description: 'Chạy pipeline sáng tạo/dữ liệu gọn nhẹ không cần GUI: sculta_render, d2_to_webp, typst_pdf, pandoc_html, duckdb_sql.',
+    description: 'Chạy pipeline sáng tạo/dữ liệu gọn nhẹ không cần GUI: sculta_render, sculta_to_oxipng, d2_to_webp, d2_to_svgo, typst_pdf, pandoc_html, duckdb_sql.',
     inputSchema: {
       type: 'object',
       properties: {
-        pipeline: { type: 'string', enum: ['sculta_render', 'd2_to_webp', 'typst_pdf', 'pandoc_html', 'duckdb_sql'] },
+        pipeline: { type: 'string', enum: ['sculta_render', 'sculta_to_oxipng', 'd2_to_webp', 'd2_to_svgo', 'typst_pdf', 'pandoc_html', 'duckdb_sql'] },
         input: { type: 'string' },
         cleanup: { type: 'boolean' }
       },

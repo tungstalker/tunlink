@@ -683,13 +683,20 @@ export function buildToolRecommendationsPromptBlock(dataDir = DATA_DIR) {
 
 export const LIGHTWEIGHT_PIPELINES = Object.freeze([
   'sculta_render',
+  'sculta_to_oxipng',
   'd2_to_webp',
+  'd2_to_svgo',
   'typst_pdf',
   'pandoc_html',
   'duckdb_sql'
 ]);
 
 const UNSAFE_DUCKDB_SQL_RE = /\b(?:COPY\b[\s\S]*\bTO\b|ATTACH\b|DETACH\b|INSTALL\b|LOAD\b|CREATE\s+SECRET|EXPORT\s+DATABASE|IMPORT\s+DATABASE)\b/i;
+
+function isPathInsideDir(targetPath, baseDir) {
+  const rel = path.relative(path.resolve(baseDir), path.resolve(targetPath));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
 
 export async function runLightweightPipeline({
   pipeline = '',
@@ -703,6 +710,19 @@ export async function runLightweightPipeline({
   if (!LIGHTWEIGHT_PIPELINES.includes(name)) {
     throw new Error(`Pipeline "${name || '(trống)'}" không hợp lệ. Hỗ trợ: ${LIGHTWEIGHT_PIPELINES.join(', ')}`);
   }
+  const rawInput = String(input || '');
+  if (rawInput.length > 64_000) {
+    throw new Error('Input vượt quá giới hạn 64KB cho pipeline gọn nhẹ.');
+  }
+  if (outputPath && String(outputPath).trim()) {
+    const resolvedOut = path.resolve(String(outputPath).trim());
+    const allowedRoots = [os.tmpdir(), DATA_DIR];
+    if (!allowedRoots.some((root) => isPathInsideDir(resolvedOut, root))) {
+      throw new Error('outputPath nằm ngoài thư mục sandbox cho phép (tmp/data).');
+    }
+  }
+  const effTimeout = Math.max(1000, Math.min(60_000, Number(timeoutMs) || 15000));
+  const execOpts = (env) => ({ env, timeout: effTimeout, maxBuffer: 4 * 1024 * 1024 });
   const env = buildToolProcessEnv({ toolsDir: toolsDir || getToolsRuntimeDir() });
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-pipe-'));
   const t0 = Date.now();
@@ -712,54 +732,101 @@ export async function runLightweightPipeline({
 
   try {
     if (name === 'sculta_render') {
-      const dsl = String(input || '').trim() || 'box(2, 1.5, 1)';
+      const dsl = rawInput.trim() || 'box(2, 1.5, 1)';
       const inFile = path.join(workDir, 'model.sculta');
       const outFile = safeOut('model.png');
       fs.writeFileSync(inFile, dsl + '\n', 'utf8');
-      const { stdout, stderr } = await execFileAsync('sculta-3d', ['render', '--out', outFile, '--size', '256', inFile], { env, timeout: timeoutMs });
+      const { stdout, stderr } = await execFileAsync('sculta-3d', ['render', '--out', outFile, '--size', '256', inFile], execOpts(env));
       const bytes = fs.existsSync(outFile) ? fs.statSync(outFile).size : 0;
       return { ok: bytes > 0, pipeline: name, outputPath: cleanup ? '' : outFile, bytes, latencyMs: Math.max(1, Date.now() - t0), stdout: `${stdout || ''}${stderr || ''}`.trim().slice(0, 300) };
     }
 
+    if (name === 'sculta_to_oxipng') {
+      const dsl = rawInput.trim() || 'box(2, 1.5, 1)';
+      const inFile = path.join(workDir, 'model.sculta');
+      const outFile = safeOut('model.png');
+      fs.writeFileSync(inFile, dsl + '\n', 'utf8');
+      await execFileAsync('sculta-3d', ['render', '--out', outFile, '--size', '256', inFile], execOpts(env));
+      const beforeBytes = fs.existsSync(outFile) ? fs.statSync(outFile).size : 0;
+      await execFileAsync('oxipng', ['-o', '2', '--strip', 'safe', outFile], execOpts(env));
+      const afterBytes = fs.existsSync(outFile) ? fs.statSync(outFile).size : 0;
+      const savedPct = beforeBytes > 0 ? Number((((beforeBytes - afterBytes) / beforeBytes) * 100).toFixed(1)) : 0;
+      return {
+        ok: afterBytes > 0,
+        pipeline: name,
+        outputPath: cleanup ? '' : outFile,
+        bytes: afterBytes,
+        beforeBytes,
+        afterBytes,
+        savedPct,
+        latencyMs: Math.max(1, Date.now() - t0),
+        stages: ['sculta-3d', 'oxipng']
+      };
+    }
+
     if (name === 'd2_to_webp') {
-      const src = String(input || '').trim() || 'User -> TunLink -> Swarm: OK';
+      const src = rawInput.trim() || 'User -> TunLink -> Swarm: OK';
       const d2File = path.join(workDir, 'diagram.d2');
       const svgFile = path.join(workDir, 'diagram.svg');
       const pngFile = path.join(workDir, 'diagram.png');
       const outFile = safeOut('diagram.webp');
       fs.writeFileSync(d2File, src + '\n', 'utf8');
-      await execFileAsync('d2', [d2File, svgFile], { env, timeout: timeoutMs });
-      await execFileAsync('resvg', [svgFile, pngFile], { env, timeout: timeoutMs });
-      await execFileAsync('sharp-img', ['convert', pngFile, outFile], { env, timeout: timeoutMs });
+      await execFileAsync('d2', [d2File, svgFile], execOpts(env));
+      await execFileAsync('resvg', [svgFile, pngFile], execOpts(env));
+      await execFileAsync('sharp-img', ['convert', pngFile, outFile], execOpts(env));
       const bytes = fs.existsSync(outFile) ? fs.statSync(outFile).size : 0;
       return { ok: bytes > 0, pipeline: name, outputPath: cleanup ? '' : outFile, bytes, latencyMs: Math.max(1, Date.now() - t0), stages: ['d2', 'resvg', 'sharp-img'] };
     }
 
+    if (name === 'd2_to_svgo') {
+      const src = rawInput.trim() || 'User -> TunLink -> Swarm: OK';
+      const d2File = path.join(workDir, 'diagram.d2');
+      const svgFile = path.join(workDir, 'diagram.svg');
+      const outFile = safeOut('diagram.min.svg');
+      fs.writeFileSync(d2File, src + '\n', 'utf8');
+      await execFileAsync('d2', [d2File, svgFile], execOpts(env));
+      const beforeBytes = fs.existsSync(svgFile) ? fs.statSync(svgFile).size : 0;
+      await execFileAsync('svgo', [svgFile, '-o', outFile], execOpts(env));
+      const afterBytes = fs.existsSync(outFile) ? fs.statSync(outFile).size : 0;
+      const savedPct = beforeBytes > 0 ? Number((((beforeBytes - afterBytes) / beforeBytes) * 100).toFixed(1)) : 0;
+      return {
+        ok: afterBytes > 0,
+        pipeline: name,
+        outputPath: cleanup ? '' : outFile,
+        bytes: afterBytes,
+        beforeBytes,
+        afterBytes,
+        savedPct,
+        latencyMs: Math.max(1, Date.now() - t0),
+        stages: ['d2', 'svgo']
+      };
+    }
+
     if (name === 'typst_pdf') {
-      const doc = String(input || '').trim() || '= TunLink Report\nGenerated by Typst lightweight pipeline.';
+      const doc = rawInput.trim() || '= TunLink Report\nGenerated by Typst lightweight pipeline.';
       const inFile = path.join(workDir, 'doc.typ');
       const outFile = safeOut('doc.pdf');
       fs.writeFileSync(inFile, doc + '\n', 'utf8');
-      await execFileAsync('typst', ['compile', inFile, outFile], { env, timeout: timeoutMs });
+      await execFileAsync('typst', ['compile', inFile, outFile], execOpts(env));
       const bytes = fs.existsSync(outFile) ? fs.statSync(outFile).size : 0;
       return { ok: bytes > 0, pipeline: name, outputPath: cleanup ? '' : outFile, bytes, latencyMs: Math.max(1, Date.now() - t0) };
     }
 
     if (name === 'pandoc_html') {
-      const md = String(input || '').trim() || '# TunLink OK\nLightweight Markdown → HTML.';
+      const md = rawInput.trim() || '# TunLink OK\nLightweight Markdown → HTML.';
       const inFile = path.join(workDir, 'doc.md');
       fs.writeFileSync(inFile, md + '\n', 'utf8');
-      const { stdout } = await execFileAsync('pandoc', [inFile, '-f', 'markdown', '-t', 'html'], { env, timeout: timeoutMs });
+      const { stdout } = await execFileAsync('pandoc', [inFile, '-f', 'markdown', '-t', 'html'], execOpts(env));
       return { ok: true, pipeline: name, html: String(stdout || '').trim(), bytes: Buffer.byteLength(String(stdout || ''), 'utf8'), latencyMs: Math.max(1, Date.now() - t0) };
     }
 
     if (name === 'duckdb_sql') {
-      const sql = String(input || '').trim();
+      const sql = rawInput.trim();
       if (!sql) throw new Error('Thiếu câu lệnh SQL cho duckdb_sql.');
       if (UNSAFE_DUCKDB_SQL_RE.test(sql)) {
         throw new Error('Câu lệnh SQL bị chặn vì chứa thao tác ghi file hoặc mở rộng không an toàn.');
       }
-      const { stdout } = await execFileAsync('duckdb', ['-json', '-c', sql], { env, timeout: timeoutMs });
+      const { stdout } = await execFileAsync('duckdb', ['-json', '-c', sql], execOpts(env));
       return { ok: true, pipeline: name, stdout: String(stdout || '').trim(), bytes: Buffer.byteLength(String(stdout || ''), 'utf8'), latencyMs: Math.max(1, Date.now() - t0) };
     }
 
