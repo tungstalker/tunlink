@@ -10,6 +10,7 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { sanitizeSafeExtraArgs } from './config.mjs';
 import { runLinuxAdminCommand, getEffectiveSudoPassword } from './machine-credentials.mjs';
+import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2888,9 +2889,8 @@ export function ensureBasaltConfigFile({ port = 11436, access = 'lan', kvCache =
   const cfgPath = path.join(dir, 'basalt_config.json');
   let existing = {};
   try {
-    if (fs.existsSync(cfgPath)) {
-      existing = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    }
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) existing = parsed;
   } catch {
     existing = {};
   }
@@ -2899,9 +2899,9 @@ export function ensureBasaltConfigFile({ port = 11436, access = 'lan', kvCache =
     : 11436;
   const host = String(access || 'lan').trim().toLowerCase() === 'local' ? '127.0.0.1' : '0.0.0.0';
   const merged = {
-    ...(existing && typeof existing === 'object' ? existing : {}),
+    ...existing,
     server: {
-      ...((existing?.server && typeof existing.server === 'object') ? existing.server : {}),
+      ...((existing.server && typeof existing.server === 'object' && !Array.isArray(existing.server)) ? existing.server : {}),
       host,
       port: cleanPort
     }
@@ -2909,7 +2909,7 @@ export function ensureBasaltConfigFile({ port = 11436, access = 'lan', kvCache =
   if (kvCache && ['bf16', 'fp8', 'q8'].includes(String(kvCache).toLowerCase())) {
     merged.kv_cache = String(kvCache).toLowerCase();
   }
-  fs.writeFileSync(cfgPath, JSON.stringify(merged, null, 2), 'utf8');
+  atomicWriteFileSync(cfgPath, JSON.stringify(merged, null, 2), 'utf8');
   return { cfgPath, port: cleanPort, host };
 }
 

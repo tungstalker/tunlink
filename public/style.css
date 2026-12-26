@@ -3106,6 +3106,8 @@ html[data-theme="light"] .matrix-ready-label {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
   gap: 10px;
+  width: 100%;
+  min-width: 0;
 }
 .ai-node-pill-card {
   display: flex;
@@ -3113,6 +3115,11 @@ html[data-theme="light"] .matrix-ready-label {
   align-items: flex-start;
   gap: 5px;
   padding: 11px 13px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: rgba(15, 23, 42, 0.55);
@@ -7405,7 +7412,7 @@ html.tl-embed-mode .tl-ws-launcher {
 }
 @media (max-width: 640px) {
   .ai-node-picker-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .ai-engine-tab,
   #ai-swarm-load-banner .btn {

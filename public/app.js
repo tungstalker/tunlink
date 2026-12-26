@@ -3859,7 +3859,12 @@ function switchWorkspaceTab(tabId, { pushHistory = true, subview = '' } = {}) {
   const mobStripLabel = document.getElementById('mob-active-tab-label');
   if (mobStripLabel) {
     const srcBtn = document.querySelector(`.workspace-tabs .tab-btn.active[data-tab="${tabId}"]`) || document.querySelector(`.workspace-tabs .tab-btn[data-tab="${tabId}"]`);
-    const txt = srcBtn ? srcBtn.textContent.replace(/\s+/g, ' ').trim() : '';
+    const txt = srcBtn
+      ? Array.from(srcBtn.childNodes)
+          .map((n) => (n.textContent || '').replace(/\s+/g, ' ').trim())
+          .filter(Boolean)
+          .join(' ')
+      : '';
     if (txt) mobStripLabel.textContent = txt;
   }
   if (tabId === 'tab-explorer' && !explorerState.loaded) {
