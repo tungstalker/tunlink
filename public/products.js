@@ -20,6 +20,7 @@
   let currentViewId = 'launcher';
   let projectsList = [];
   let activeProjectId = new URLSearchParams(window.location.search).get('projectId') || localStorage.getItem('tunlink_studio_project_v1') || 'default';
+  let initialConvIdFromUrl = new URLSearchParams(window.location.search).get('conversationId') || '';
   let availableTargets = [];
   let currentRouting = null;
   let studioFiles = [];
@@ -2188,8 +2189,10 @@
 
   async function loadStudioChatState(conversationId = '') {
     const prod = currentViewId === 'launcher' ? 'video' : currentViewId;
+    const effectiveConvId = conversationId || initialConvIdFromUrl || '';
+    if (initialConvIdFromUrl && !conversationId) initialConvIdFromUrl = '';
     try {
-      const qs = `projectId=${encodeURIComponent(activeProjectId)}&productId=${encodeURIComponent(prod)}&scope=project${conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : ''}`;
+      const qs = `projectId=${encodeURIComponent(activeProjectId)}&productId=${encodeURIComponent(prod)}&scope=project${effectiveConvId ? `&conversationId=${encodeURIComponent(effectiveConvId)}` : ''}`;
       const res = await fetch(withSlotPrefix(`/api/studio/chat/state?${qs}`), { cache: 'no-store' });
       const data = res.ok ? await res.json().catch(() => null) : null;
       if (data && data.ok) {

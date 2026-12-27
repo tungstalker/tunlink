@@ -2327,7 +2327,8 @@ function renderMessages(messages, jobs) {
       (x.attachments || []).length,
       (x.meta?.fileChanges || []).length,
       (x.meta?.steps || []).map((s) => `${s.id}:${s.status}:${s.detail || ''}`).join('|'),
-      (x.meta?.downloads || []).map((d) => `${d.id}:${d.status}:${d.percent ?? ''}:${d.downloadedBytes || 0}`).join('|')
+      (x.meta?.downloads || []).map((d) => `${d.id}:${d.status}:${d.percent ?? ''}:${d.downloadedBytes || 0}`).join('|'),
+      x.meta?.orchestration ? `${x.meta.orchestration.id}:${x.meta.orchestration.status}:${x.meta.orchestration.pct}:${(x.meta.orchestration.subtasks || []).map((s) => `${s.id}:${s.status}:${s.pct}:${(s.artifacts || []).length}`).join(',')}` : ''
     ]),
     j: jobs.slice(0, 12).map((j) => [
       j.id, j.status, j.finishedAt, j.planSummary, j.error,
@@ -2452,6 +2453,9 @@ function renderMessages(messages, jobs) {
     let bubbleHtml = `<div class="bubble">${esc(m.text)}${userAttachmentsHtml}</div>`;
     let stepsHtml = '';
     let extraJobHtml = jobHtml;
+    if (m.meta?.orchestration && typeof m.meta.orchestration === 'object') {
+      extraJobHtml += renderOrchestrationCard(m.meta.orchestration);
+    }
     let footerHtml = '';
 
     if (isAssistant) {
@@ -2580,6 +2584,68 @@ function renderMessages(messages, jobs) {
   }
   updateJumpLatestButton();
   observeUnreadAiMessages();
+}
+
+window.openOrchestratedStudioTab = function (url, label = 'Studio', icon = '🚀') {
+  try {
+    const ws = window.TunLinkWorkspaceTabs || (window.top && window.top !== window && window.top.TunLinkWorkspaceTabs);
+    if (ws && typeof ws.openTab === 'function') {
+      ws.openTab(url, label, icon);
+      return;
+    }
+  } catch {}
+  window.open(url, '_blank', 'noopener');
+};
+
+function renderOrchestrationCard(orch) {
+  if (!orch || typeof orch !== 'object') return '';
+  const prodIcons = { design: '🎨', video: '🎬', web: '🌐', game: '🎮', admin: '🛡️' };
+  const modeLabel = orch.mode === 'delta_subtask' ? 'Sửa riêng 1 phần' : 'Toàn bộ dự án';
+  const statusPill = orch.status === 'done'
+    ? '<span class="pill pill-done">✅ Hoàn tất</span>'
+    : (orch.status === 'error'
+      ? '<span class="pill pill-err">❌ Có lỗi</span>'
+      : (orch.status === 'partial' ? '<span class="pill pill-run">⚠️ Hoàn tất 1 phần</span>' : `<span class="pill pill-run">⏳ ${Number(orch.pct) || 5}%</span>`));
+  const subsHtml = (Array.isArray(orch.subtasks) ? orch.subtasks : []).map((s) => {
+    const ic = prodIcons[s.productId] || '•';
+    const stIc = s.status === 'done' ? '✅' : (s.status === 'error' ? '❌' : (s.status === 'running' ? '⏳' : '🕒'));
+    const safeUrl = String(s.studioUrl || `/products/${s.productId || 'design'}`).replace(/'/g, "\\'");
+    const safeTitle = String(s.title || s.productId || 'Studio').replace(/'/g, "\\'").slice(0, 26);
+    const arts = (Array.isArray(s.artifacts) ? s.artifacts : []).map((a) =>
+      `<a class="orch-asset-link" href="${esc(a.previewUrl || '#')}" target="_blank" rel="noopener">📄 ${esc(a.name)}</a>`
+    ).join(' ');
+    const siteLink = s.site?.publicUrl || s.site?.lanUrl || s.site?.localUrl
+      ? `<a class="orch-asset-link" href="${esc(s.site.publicUrl || s.site.lanUrl || s.site.localUrl)}" target="_blank" rel="noopener">🌐 Mở Web</a>`
+      : '';
+    return `
+      <div class="orch-subtask is-${esc(s.status || 'queued')}">
+        <div class="orch-subtask-top">
+          <strong>${stIc} ${ic} ${esc(s.title)}</strong>
+          <span class="orch-badges">
+            <span class="orch-badge">Wave ${esc(s.wave || 1)}</span>
+            <span class="orch-badge">${esc(s.computeLabel || 'Local AI')}</span>
+            <span class="orch-badge">${Number(s.pct) || 0}%</span>
+          </span>
+        </div>
+        ${(arts || siteLink) ? `<div class="orch-assets-row">${arts}${siteLink}</div>` : ''}
+        <div class="orch-subtask-actions">
+          <button type="button" class="orch-open-tab-btn" onclick="openOrchestratedStudioTab('${safeUrl}', '${safeTitle}', '${ic}')">↗ Mở Tab mới (${esc(s.productId)})</button>
+        </div>
+      </div>`;
+  }).join('');
+  return `
+    <div class="orch-plan-card">
+      <div class="orch-head">
+        <div>
+          <strong>🧩 ${esc(orch.title || 'Kế hoạch Dự án Swarm')}</strong>
+          <div class="hdr-sub">📁 ${esc(orch.projectName || orch.projectId || 'default')} • <code>${esc(orch.projectDir || '')}</code> • ${modeLabel}</div>
+        </div>
+        ${statusPill}
+      </div>
+      <div class="orch-progress-track"><div class="orch-progress-fill" style="width:${Math.max(4, Math.min(100, Number(orch.pct) || 5))}%;"></div></div>
+      ${orch.script ? `<details class="orch-script"><summary>📜 Xem kịch bản phân bổ</summary><pre>${esc(orch.script)}</pre></details>` : ''}
+      <div class="orch-subtasks-list">${subsHtml}</div>
+    </div>`;
 }
 
 window.toggleMsgDetails = function (msgId) {

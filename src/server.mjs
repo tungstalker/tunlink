@@ -389,8 +389,13 @@ import { TUNLINK_CONSTITUTION, TUNLINK_SAFETY_PROMPT, evaluateSafetyGuard } from
 import { AllianceGlobalMesh } from './alliance-global-mesh.mjs';
 import { StudioEasyAutopilot, StudioWebSiteHost, StudioAsyncTaskManager, DESIGN_PRESETS } from './studio-autopilot.mjs';
 import { SwarmPeerHealer } from './swarm-peer-healer.mjs';
+import {
+  SwarmProjectOrchestrator,
+  detectOrchestrationIntent,
+  formatOrchestrationSummary
+} from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.167';
+let APP_VERSION = '5.25.168';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -8945,6 +8950,59 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/chat/send') {
         const body = await readJsonOrPreRead(req, preReadBodyBuf, 32 * 1024 * 1024);
+        const allowOrch = !body.noOrchestrate && body.mode !== 'direct' && Boolean(globalThis.__tunlinkProjectOrchestrator);
+        const orchIntent = allowOrch
+          ? detectOrchestrationIntent(body.text, { activeProjectId: body.projectId || '' })
+          : { mode: 'normal_chat', targetProducts: [] };
+        if (allowOrch && (body.orchestrate === true || orchIntent.mode === 'full_project' || orchIntent.mode === 'delta_subtask')) {
+          const senderLabel = body.sender || (isLocalRequest(req) ? 'Bạn (PC)' : 'Bạn (Điện thoại)');
+          const conv = swarm.resolveOrCreateConversation({
+            conversationId: body.conversationId || '',
+            hostNodeId: body.hostNodeId || config.nodeId,
+            projectId: body.projectId || ''
+          });
+          swarm.appendChat({
+            conversationId: conv.id,
+            role: 'user',
+            sender: senderLabel,
+            text: String(body.text || '').trim()
+          });
+          const orchRes = await globalThis.__tunlinkProjectOrchestrator.startOrchestration({
+            prompt: body.text,
+            projectId: body.projectId || '',
+            conversationId: conv.id,
+            modeOverride: body.orchestrate === true && orchIntent.mode === 'normal_chat' ? 'full_project' : '',
+            requestAlliance: Boolean(body.requestAlliance),
+            allianceGroupId: body.allianceGroupId || '',
+            sender: senderLabel,
+            onUpdate: (orch) => {
+              try {
+                swarm.updateChatByJobId(orch.id, {
+                  text: formatOrchestrationSummary(orch),
+                  meta: { status: orch.status, orchestration: orch }
+                });
+              } catch {}
+            }
+          });
+          if (orchRes.ok && orchRes.orchestration) {
+            const assistantMsg = swarm.appendChat({
+              conversationId: conv.id,
+              role: 'assistant',
+              sender: 'TunLink Master Orchestrator',
+              text: formatOrchestrationSummary(orchRes.orchestration),
+              jobId: orchRes.orchestration.id,
+              meta: { status: orchRes.orchestration.status, orchestration: orchRes.orchestration }
+            });
+            return sendJson(res, 200, {
+              ok: true,
+              orchestrated: true,
+              conversation: conv,
+              orchestration: orchRes.orchestration,
+              project: orchRes.project,
+              message: assistantMsg
+            });
+          }
+        }
         const result = await swarm.submitChatRequest({
           text: body.text,
           attachments: Array.isArray(body.attachments) ? body.attachments : [],
@@ -10584,6 +10642,8 @@ async function handleRequestInner(req, res) {
       '/api/swarm/peer-healer',
       '/api/swarm/peer-healer/report',
       '/api/swarm/peer-healer/resolve',
+      '/api/orchestrator/start',
+      '/api/orchestrator/runs',
       '/api/ai-control/set-local-engine',
       '/api/ai-control/toggle-engine',
       '/api/ai-control/local-ai-config',
@@ -19344,6 +19404,26 @@ async function handleRequestInner(req, res) {
         const out = swarmPeerHealer.resolveIncident(body?.nodeId, { by: body?.by || 'api_manual' });
         return sendJson(res, out.ok ? 200 : 400, { ...out, status: await swarmPeerHealer.getStatus() });
       }
+      if (req.method === 'POST' && pathname === '/api/orchestrator/start') {
+        if (!globalThis.__tunlinkProjectOrchestrator) {
+          return sendJson(res, 503, { ok: false, error: 'Project Orchestrator đang khởi động.' });
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await globalThis.__tunlinkProjectOrchestrator.startOrchestration(body || {});
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      if (req.method === 'GET' && pathname === '/api/orchestrator/runs') {
+        const projectId = url.searchParams.get('projectId') || '';
+        const limit = Number(url.searchParams.get('limit') || 20);
+        const runs = globalThis.__tunlinkProjectOrchestrator?.listOrchestrations?.({ projectId, limit }) || [];
+        return sendJson(res, 200, { ok: true, runs });
+      }
+      if (req.method === 'GET' && pathname.startsWith('/api/orchestrator/runs/')) {
+        const id = decodeURIComponent(pathname.slice('/api/orchestrator/runs/'.length));
+        const run = globalThis.__tunlinkProjectOrchestrator?.getOrchestration?.(id);
+        if (!run) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy orchestration run.' });
+        return sendJson(res, 200, { ok: true, run });
+      }
       if (req.method === 'POST' && pathname === '/api/ai-control/runtime-switcher/config') {
         const body = await readJsonBody(req).catch(() => ({}));
         localRuntimeSwitcher.updateConfig(body || {});
@@ -24838,6 +24918,24 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
     dataDir: DATA_DIR,
     wallet: swarmAlliance.blockchain?.wallet || null,
     getPeersFn: () => Object.values(swarmAlliance.state?.peers || {}).filter((p) => p && p.online !== false && p.publicUrl)
+  });
+  globalThis.__tunlinkProjectOrchestrator = new SwarmProjectOrchestrator({
+    dataDir: DATA_DIR,
+    config,
+    saveConfig,
+    studioChat,
+    studioStorage,
+    studioTasks: globalThis.__tunlinkStudioTasks,
+    studioAutopilot: globalThis.__tunlinkStudioEasyAutopilot,
+    getLinkedNodes: () => getLinkedNodes({ includeHubSiblings: true }),
+    aiPool,
+    swarmAlliance,
+    allianceGlobalMesh,
+    postTaskEvolution,
+    callAiFn: async (args) => {
+      const mcpCtx = await buildTunLinkMcpCtx();
+      return mcpCtx.callAi(args);
+    }
   });
   setInterval(() => {
     if (swarmAlliance.state?.joined) {

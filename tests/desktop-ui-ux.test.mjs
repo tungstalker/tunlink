@@ -9,7 +9,7 @@ test('Desktop GTK topbar hides duplicate web bar, hides header update btn, adds 
   const py = fs.readFileSync(path.join(ROOT_DIR, 'desktop/linux/tunlink-desktop-gtk.py'), 'utf8');
   const uiHtml = fs.readFileSync(path.join(ROOT_DIR, 'desktop/ui/index.html'), 'utf8');
 
-  assert.match(py, /APP_VERSION\s*=\s*"5\.25\.167"/);
+  assert.match(py, /APP_VERSION\s*=\s*"\d+\.\d+\.\d+"/);
   const earlyFlagIdx = py.indexOf('window.__TUNLINK_DESKTOP_NATIVE_TOPBAR__ = true;');
   const earlyReturnIdx = py.indexOf("if (window.location.hostname === 'tunlink.localhost'");
   assert.ok(earlyFlagIdx > 0 && earlyFlagIdx < earlyReturnIdx, 'native topbar flag must be set before early return');

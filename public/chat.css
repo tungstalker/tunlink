@@ -4883,3 +4883,121 @@ html.tl-embed-mode .failsafe-bar {
 .tl-cmd-lbl { flex: 1; }
 .tl-cmd-hint { font-size: 11px; color: #94a3b8; }
 .tl-cmd-empty { padding: 16px; text-align: center; color: #94a3b8; font-size: 13px; }
+
+/* Swarm Master Project Orchestrator Plan Cards */
+.orch-plan-card {
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  background: rgba(15, 23, 42, 0.86);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+html[data-theme="light"] .orch-plan-card {
+  background: rgba(248, 250, 252, 0.96);
+  border-color: rgba(37, 99, 235, 0.35);
+}
+.orch-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.orch-progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+.orch-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #3b82f6, #10b981);
+  transition: width 0.35s ease;
+}
+.orch-script summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  color: #93c5fd;
+  font-weight: 600;
+}
+.orch-script pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.65);
+  color: #cbd5e1;
+  font-size: 0.76rem;
+  white-space: pre-wrap;
+}
+.orch-subtasks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.orch-subtask {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(2, 6, 23, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.orch-subtask.is-done { border-color: rgba(16, 185, 129, 0.45); }
+.orch-subtask.is-running { border-color: rgba(59, 130, 246, 0.55); }
+.orch-subtask.is-error { border-color: rgba(244, 63, 94, 0.55); }
+.orch-subtask-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.82rem;
+}
+.orch-badges {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.orch-badge {
+  font-size: 0.7rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
+.orch-assets-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.orch-asset-link {
+  font-size: 0.74rem;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  text-decoration: none;
+}
+.orch-subtask-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.orch-open-tab-btn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(59, 130, 246, 0.55);
+  background: rgba(37, 99, 235, 0.2);
+  color: #bfdbfe;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.orch-open-tab-btn:hover {
+  background: rgba(37, 99, 235, 0.36);
+}
