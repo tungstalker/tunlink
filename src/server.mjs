@@ -1,5 +1,6 @@
 import { handleGpuFanRequest, initGpuFanOnStartup, stopGpuFanLoop } from './gpu-fan.mjs';
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
+import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -380,7 +381,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.147';
+let APP_VERSION = '5.25.148';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2116,6 +2117,7 @@ const unifiedWebAiBridge = new UnifiedWebAiBridge({ dataDir: DATA_DIR });
 const skyDiveAgent = new SkyDiveAgentManager({ dataDir: DATA_DIR });
 const antigravityBridge = new AntigravityBridgeManager({ dataDir: DATA_DIR });
 const ownerSovereignty = new OwnerSovereigntyGuard({ dataDir: DATA_DIR });
+const swarmLoopBreaker = new SwarmLoopBreaker();
 const swarmEscalation = new SwarmEscalationManager({ dataDir: DATA_DIR });
 const swarmEvolveWorkflows = new SwarmEvolveWorkflowManager({ dataDir: DATA_DIR });
 const swarmEconomy = new SwarmEconomyGateway({ dataDir: DATA_DIR });
@@ -2482,6 +2484,7 @@ const swarm = new SwarmOrchestrator({
   pouw: pouwSystem.engine,
   hostSensor,
   taskLeaseManager,
+  loopBreaker: swarmLoopBreaker,
   onJobFinished: (job) => {
     if (chatMediaVault.getPolicy().deleteAfterAiRead && Array.isArray(job?.attachments) && job.attachments.length > 0) {
       const ids = job.attachments.map((a) => a?.id).filter(Boolean);
@@ -6339,7 +6342,8 @@ async function handleRequestInner(req, res) {
             peerAuthHeaders,
             aiPool,
             swarm,
-            getStrataLocalApiKey
+            getStrataLocalApiKey,
+            loopBreaker: swarmLoopBreaker
           }
         });
       }
@@ -10114,6 +10118,8 @@ async function handleRequestInner(req, res) {
       '/api/antigravity/recover',
       '/api/antigravity/tasks',
       '/api/swarm/escalate/status',
+      '/api/swarm/loop-breaker/status',
+      '/api/swarm/loop-breaker/reset',
       '/api/swarm/escalate/history',
       '/api/swarm/escalate/policy',
       '/api/swarm/escalate/run',
@@ -19865,6 +19871,15 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/antigravity/recover') {
         const out = await recoverAntigravityTasks();
         return sendJson(res, 200, out);
+      }
+
+      // Swarm Loop Breaker (/api/swarm/loop-breaker/*)
+      if (req.method === 'GET' && pathname === '/api/swarm/loop-breaker/status') {
+        return sendJson(res, 200, { ok: true, ...swarmLoopBreaker.getStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/swarm/loop-breaker/reset') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        return sendJson(res, 200, { ok: true, ...swarmLoopBreaker.reset(body?.callerKey) });
       }
 
       // 3-Tier Local-First Swarm Escalation & Distillation (/api/swarm/escalate/*)

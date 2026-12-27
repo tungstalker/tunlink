@@ -11,6 +11,7 @@ import { redactMediaDataUrls } from './secret-guard.mjs';
 import { ResponseCache, compressMessages, extractMessageText } from './token-optimizer.mjs';
 import { classifyRoutingTier } from './autonomous-router.mjs';
 import { extractPromptPreview } from './activity-matrix.mjs';
+import { buildOpenAiLoopBreakResponse } from './swarm-loop-breaker.mjs';
 
 const INTERNAL_MEDIA_URL_RE = /(^file:\/\/|\/api\/chat\/attachments\/|\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|[^/:]+\.local)(?::\d+)?(?:\/|$))/i;
 
@@ -1806,7 +1807,59 @@ export class ExternalApiManager {
       return res.end(JSON.stringify(err.body));
     }
 
-    const { config, linkedNodes, nodeToSlot, modelLab, matrix, callMeshExternalApi, peerFetch, findLinkedTarget, peerAuthHeaders, aiPool, aiPoolState, swarm, getStrataLocalApiKey } = deps;
+    const { config, linkedNodes, nodeToSlot, modelLab, matrix, callMeshExternalApi, peerFetch, findLinkedTarget, peerAuthHeaders, aiPool, aiPoolState, swarm, getStrataLocalApiKey, loopBreaker } = deps;
+
+    if (loopBreaker && body?.bypassLoopBreaker !== true) {
+      const callerKey = `${key?.id || 'ext'}::${clientIp || 'local'}::${requestedModel}`;
+      const lb = loopBreaker.check({ callerKey, messages, model: requestedModel });
+      if (!lb.allow) {
+        this.recordUsage(key, {
+          model: requestedModel,
+          promptTokens: promptTokensEst,
+          status: lb.action === 'hard_block' ? 429 : 200,
+          ok: false,
+          clientIp,
+          userAgent,
+          servedBy: 'loop-breaker',
+          error: lb.error
+        });
+        if (lb.action === 'hard_block') {
+          const err = buildOpenAiError(429, `[TunLink Loop-Breaker] ${lb.error}`, 'rate_limit_error', lb.code);
+          res.writeHead(429, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Access-Control-Allow-Origin': '*',
+            'Cache-Control': 'no-store',
+            'Retry-After': String(lb.retryAfterSec || 60),
+            'X-TunLink-Loop-Breaker': 'cooldown'
+          });
+          return res.end(JSON.stringify(err.body));
+        }
+        const stopPayload = buildOpenAiLoopBreakResponse({
+          model: requestedModel,
+          reason: lb.reason,
+          detail: lb.error,
+          stream: isStream
+        });
+        if (isStream) {
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Access-Control-Allow-Origin': '*',
+            'Cache-Control': 'no-store',
+            'X-TunLink-Served-By': 'loop-breaker',
+            'X-TunLink-Loop-Breaker': 'tripped'
+          });
+          return res.end(stopPayload);
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-store',
+          'X-TunLink-Served-By': 'loop-breaker',
+          'X-TunLink-Loop-Breaker': 'tripped'
+        });
+        return res.end(JSON.stringify(stopPayload));
+      }
+    }
 
     const sendOpenAiJsonReply = (replyText, usedModel, servedBy, extraUsage = null, extraHeaders = {}, skipStreamHead = false) => {
       const completionTokens = extraUsage?.completion_tokens ?? estimateTextTokens(replyText);

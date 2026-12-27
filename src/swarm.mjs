@@ -69,6 +69,7 @@ import { shouldEscalatePlanner, shouldEscalateDirectTask, sanitizeVerifyCommand 
 import { getSharedCircuitBreakers, nodeEngineKey } from './circuit-breaker.mjs';
 import { getSharedTelemetry } from './telemetry-scoring.mjs';
 import { WarmPool } from './warm-pool.mjs';
+import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import {
   decomposeTask,
   isMapReduceEnabled,
@@ -1527,7 +1528,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -1572,6 +1573,7 @@ export class SwarmOrchestrator {
     this.pouw = pouw;
     this.hostSensor = hostSensor;
     this.taskLeaseManager = taskLeaseManager;
+    this.loopBreaker = loopBreaker || new SwarmLoopBreaker({ maxSameTurn: 4, maxStagnantTurns: 10 });
     this.breakers = getSharedCircuitBreakers();
     this.telemetry = getSharedTelemetry();
     this.warmPool = new WarmPool();
@@ -3637,6 +3639,21 @@ export class SwarmOrchestrator {
       const err = new Error(`Nguồn ${cbKey} đang tạm ngắt sau lỗi liên tiếp; thử lại sau ít giây.`);
       err.code = 'CIRCUIT_OPEN';
       throw err;
+    }
+
+    if (args.bypassLoopBreaker !== true && (args.rootTaskId || args.loopKey)) {
+      const lb = this.loopBreaker.check({
+        callerKey: String(args.loopKey || `${args.rootTaskId}::${targetId}::${engine}`),
+        messages: args.messages,
+        prompt: args.prompt,
+        model: args.model
+      });
+      if (!lb.allow) {
+        const err = new Error(`[TunLink Loop-Breaker] ${lb.error}`);
+        err.code = 'SWARM_LOOP_ABORTED';
+        err.loopBreaker = lb;
+        throw err;
+      }
     }
 
     const workToken = this.beginNodeWork(targetId, { rootTaskId: args.rootTaskId || '', model: args.model || '' });
