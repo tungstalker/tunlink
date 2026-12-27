@@ -114,6 +114,7 @@ export class SwarmPeerHealer {
     this._monitorTimer = null;
     this._probeFailCounts = new Map();
     this._lastDriftNudgeAt = new Map();
+    this._driftAttempts = new Map();
     this._loadState();
   }
 
@@ -464,20 +465,30 @@ export class SwarmPeerHealer {
       return { nudged: false, reason: 'cooldown' };
     }
     this._lastDriftNudgeAt.set(pid, now);
+    const attempt = (this._driftAttempts.get(pid) || 0) + 1;
+    this._driftAttempts.set(pid, attempt);
     this.stats.driftNudges += 1;
     this._archiveIncident({
       id: `drift-${crypto.randomBytes(4).toString('hex')}`,
       nodeId: pid,
       reason: isBehind ? `VERSION_DRIFT (${peerVer} < ${selfVer})` : 'UPDATE_AVAILABLE_DEFERRED',
       status: 'drift_nudge_sent',
+      attempt,
       at: now
     });
     this._saveState();
     Promise.resolve()
       .then(() => this._safeCall(() => this.runRemoteActionFn(pid, 'clear_hung_busy')))
       .then(() => this._safeCall(() => this.runRemoteActionFn(pid, 'check_ota_update')))
+      .then(() => {
+        if (attempt >= 2) {
+          return this._safeCall(() => this.runRemoteActionFn(pid, 'clear_hung_tasks'))
+            .then(() => this._safeCall(() => this.runRemoteActionFn(pid, 'restart_tunlink')));
+        }
+        return null;
+      })
       .catch(() => {});
-    return { nudged: true, peerVer, selfVer, hasUpdateAvail, isBehind };
+    return { nudged: true, peerVer, selfVer, hasUpdateAvail, isBehind, attempt };
   }
 
   startHealthMonitor(intervalMs = 45_000) {

@@ -384,6 +384,7 @@ import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 import { PostTaskEvolutionManager } from './post-task-evolution.mjs';
 import { OvernightEvolver } from './overnight-evolver.mjs';
+import { HostFirstUpdateCoordinator } from './host-first-updater.mjs';
 import { LocalRuntimeSwitcher } from './local-runtime-switcher.mjs';
 import { ModelTierStorageManager } from './model-tier-storage.mjs';
 import { TUNLINK_CONSTITUTION, TUNLINK_SAFETY_PROMPT, evaluateSafetyGuard } from './tunlink-rules.mjs';
@@ -396,7 +397,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.175';
+let APP_VERSION = '5.25.176';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1133,6 +1134,7 @@ taskLeaseManager.startSweeper();
 let postTaskEvolution = null;
 let swarmPeerHealer = null;
 let overnightEvolver = null;
+let hostFirstUpdater = null;
 
 async function getLocalProfile() {
   const base = await getSystemProfile(config, busyState);
@@ -3541,6 +3543,9 @@ function isMobileOrLocalAuthorized(req) {
 }
 
 function isServerBusyForUpdate() {
+  if (!isThisMachineSwarmHost() && hostFirstUpdater?.isDeferringForHost?.()) {
+    return true;
+  }
   const STALE_BUSY_MS = 12 * 60 * 1000;
   if (busyState.busy && busyState.startedAt && (Date.now() - busyState.startedAt > STALE_BUSY_MS)) {
     busyState.busy = false;
@@ -3735,6 +3740,16 @@ swarmPeerHealer = new SwarmPeerHealer({
         timeoutMs: 12_000
       });
       return { ok: r.ok, status: r.status };
+    }
+    if (action === 'clear_hung_tasks') {
+      if (resolved.isSelf) return watchdog.executeLocalHealAction('clear-hung-tasks', `${config.nodeName} (Peer-Heal)`);
+      const r = await watchdog.triggerPeerHeal(resolved.baseUrl, resolved.peer, 'clear-hung-tasks', resolved.node?.nodeName || targetNodeId);
+      return { ok: Boolean(r?.ok), message: r?.message || '' };
+    }
+    if (action === 'restart_tunlink') {
+      if (resolved.isSelf) return watchdog.executeLocalHealAction('restart-tunlink', `${config.nodeName} (Peer-Heal)`);
+      const r = await watchdog.triggerPeerHeal(resolved.baseUrl, resolved.peer, 'restart-tunlink', resolved.node?.nodeName || targetNodeId);
+      return { ok: Boolean(r?.ok), message: r?.message || '' };
     }
     if (action === 'check_ota_update') {
       if (resolved.isSelf) return { ok: true, skipped: true };
@@ -3982,6 +3997,55 @@ function syncSwarmVersionOnHostInteraction({ peerNodeId = '', peerName = '', pee
   }
 }
 
+hostFirstUpdater = new HostFirstUpdateCoordinator({
+  config: config.hostFirstUpdater || {},
+  isSwarmHostFn: () => isThisMachineSwarmHost(),
+  getSelfVersionFn: () => APP_VERSION,
+  getHostTargetFn: async () => {
+    const activeId = getActiveSwarmId(config);
+    const hostId = resolveSwarmHostNodeId(config, activeId, discovery.getTrustedNodes());
+    if (!hostId || hostId === config.nodeId) return null;
+    const resolved = findLinkedTarget(hostId, null);
+    if (!resolved || resolved.isSelf || !resolved.node?.online) return null;
+    return { nodeId: hostId, nodeName: resolved.node.nodeName || hostId, online: true };
+  },
+  probeHostHealthFn: async (hostId) => {
+    const resolved = findLinkedTarget(hostId, null);
+    if (!resolved || resolved.isSelf) return { ok: false, error: 'host_not_found' };
+    const r = await peerFetch(resolved, '/api/health', { timeoutMs: 5000 });
+    if (!r?.ok) return { ok: false, error: `HTTP_${r?.status || 0}` };
+    const h = await r.json().catch(() => ({}));
+    return {
+      ok: true,
+      version: String(h?.version || ''),
+      updaterStatus: String(h?.updaterStatus || '')
+    };
+  },
+  triggerHostUpdateFn: async (hostId) => {
+    const resolved = findLinkedTarget(hostId, null);
+    if (!resolved || resolved.isSelf) return { ok: false, error: 'host_not_found' };
+    const r = await peerFetch(resolved, '/api/update/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apply: true, trigger: 'host-first-priority' }),
+      timeoutMs: 20_000
+    });
+    const data = await readJsonSafe(r);
+    return { ok: Boolean(r?.ok && data?.ok !== false), status: r?.status || 0, ...(data || {}) };
+  },
+  healHostWatchdogFn: async (hostId, action) => {
+    const resolved = findLinkedTarget(hostId, null);
+    if (!resolved || resolved.isSelf || !resolved.baseUrl) return { ok: false, error: 'host_not_found' };
+    return watchdog.triggerPeerHeal(resolved.baseUrl, resolved.peer, action, resolved.node?.nodeName || hostId);
+  },
+  getOnlinePeersFn: async () => {
+    return discovery.getTrustedNodes().filter((n) => n?.online && n.platform !== 'android' && n.deviceType !== 'mobile');
+  },
+  triggerPeerUpdateFn: async (nodeId, peerVersion, peerName) => {
+    return triggerHostPeerAutoUpdate(nodeId, peerVersion, peerName);
+  }
+});
+
 const updater = new AutoUpdater({
   getConfig: () => config,
   saveConfig,
@@ -3989,6 +4053,9 @@ const updater = new AutoUpdater({
   dataDir: DATA_DIR,
   getAppVersion: () => APP_VERSION,
   isSwarmHost: () => isThisMachineSwarmHost(),
+  onAfterHostUpdateReady: () => {
+    hostFirstUpdater?.announceHostVersionToSwarm?.().catch(() => {});
+  },
   getPeerVersions: () => {
     try {
       const hostId = resolveSwarmHostNodeId(config, getActiveSwarmId(config), []);
@@ -10645,6 +10712,8 @@ async function handleRequestInner(req, res) {
       '/api/peers/update-remote',
       '/api/peers/update-mac',
       '/api/update/check',
+      '/api/update/host-first/status',
+      '/api/update/host-first/sync',
       '/api/update/broadcast',
       '/api/update/versions',
       '/api/update/rollback',
@@ -11450,7 +11519,7 @@ async function handleRequestInner(req, res) {
         });
       }
 
-      // Check & apply GitHub auto-update immediately
+      // Check & apply GitHub auto-update immediately (Host-first ordering for Swarm workers)
       if (req.method === 'POST' && pathname === '/api/update/check') {
         const body = await readJsonBody(req).catch(() => ({}));
         const trigger = String(body?.trigger || 'manual');
@@ -11459,12 +11528,41 @@ async function handleRequestInner(req, res) {
           updater.notifyHostWorkVersion(body.hostVersion, { peerName: 'Swarm Host' });
           return sendJson(res, 200, { ok: true, deferred: true, updated: false, version: APP_VERSION });
         }
+        if (!fromHost && !isThisMachineSwarmHost() && body?.apply !== false && hostFirstUpdater) {
+          const targetVer = String(body?.targetVersion || updater?.getStatus?.()?.latestVersion || '');
+          const hostGate = await hostFirstUpdater.ensureHostUpdatedFirst({ targetVersion: targetVer, reason: `update_check:${trigger}` });
+          if (!hostGate.allowWorkerUpdate) {
+            return sendJson(res, 200, {
+              ok: true,
+              deferred: true,
+              deferredForHost: true,
+              updated: false,
+              version: APP_VERSION,
+              hostGate,
+              message: 'Đang ưu tiên cập nhật máy Host trước rồi mới cập nhật các máy Swarm.'
+            });
+          }
+        }
         const result = await updater.checkAndMaybeUpdate({
           forceApply: Boolean(body.apply && !fromHost),
           allowWhenAutoUpdateDisabled: fromHost,
           trigger
         });
         return sendJson(res, 200, result);
+      }
+
+      if (req.method === 'GET' && pathname === '/api/update/host-first/status') {
+        return sendJson(res, 200, hostFirstUpdater?.getStatus?.() || { ok: false, error: 'not_ready' });
+      }
+      if (req.method === 'POST' && pathname === '/api/update/host-first/sync') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = isThisMachineSwarmHost()
+          ? await hostFirstUpdater.announceHostVersionToSwarm()
+          : await hostFirstUpdater.ensureHostUpdatedFirst({
+            targetVersion: String(body?.targetVersion || updater?.getStatus?.()?.latestVersion || APP_VERSION),
+            reason: String(body?.reason || 'manual_sync')
+          });
+        return sendJson(res, 200, { ok: true, ...out, status: hostFirstUpdater.getStatus() });
       }
 
       // Broadcast update check/apply to online Swarm peers (Host + workers) with staggered rolling updates
@@ -11529,18 +11627,77 @@ async function handleRequestInner(req, res) {
         };
 
         const settled = [];
-        for (let i = 0; i < nodes.length; i += maxConcurrent) {
-          const batch = nodes.slice(i, i + maxConcurrent);
+        const selfIsHost = isThisMachineSwarmHost();
+        const activeHostId = resolveSwarmHostNodeId(config, getActiveSwarmId(config), nodes);
+        let workerNodes = nodes;
+
+        if (selfIsHost && includeSelf) {
+          const selfRes = await updater.checkAndMaybeUpdate({ forceApply: apply, trigger: 'broadcast-host-first' }).catch((e) => ({ ok: false, error: e.message }));
+          settled.push({
+            nodeId: config.nodeId,
+            nodeName: config.nodeName,
+            isSelf: true,
+            isHost: true,
+            ok: Boolean(selfRes?.ok !== false),
+            updated: Boolean(selfRes?.updated),
+            restarting: Boolean(selfRes?.restarting),
+            version: selfRes?.version || APP_VERSION,
+            message: selfRes?.message || '',
+            error: selfRes?.error || ''
+          });
+          if (selfRes?.restarting) {
+            return sendJson(res, 200, {
+              ok: true,
+              hostFirst: true,
+              waitingForHostRestart: true,
+              rolling,
+              maxConcurrent,
+              staggerMs,
+              total: settled.length,
+              triggered: 1,
+              results: settled
+            });
+          }
+        } else if (!selfIsHost && activeHostId) {
+          const hostNode = nodes.find((n) => n.nodeId === activeHostId);
+          if (hostNode) {
+            workerNodes = nodes.filter((n) => n.nodeId !== activeHostId);
+            if (apply && hostFirstUpdater) {
+              await hostFirstUpdater.ensureHostUpdatedFirst({
+                targetVersion: updater?.getStatus?.()?.latestVersion || APP_VERSION,
+                reason: 'broadcast_host_first'
+              }).catch(() => {});
+            }
+            const hostRes = await runOneBroadcastNode(hostNode);
+            settled.push({ ...hostRes, isHost: true });
+            if (hostRes.ok && (hostRes.restarting || hostRes.updated)) {
+              const hostResolved = findLinkedTarget(hostNode.nodeId, null);
+              if (hostResolved && !hostResolved.isSelf) {
+                const deadline = Date.now() + 30_000;
+                while (Date.now() < deadline) {
+                  await new Promise((r) => setTimeout(r, 2500));
+                  try {
+                    const hr = await peerFetch(hostResolved, '/api/health', { timeoutMs: 3000 });
+                    if (hr?.ok) break;
+                  } catch {}
+                }
+              }
+            }
+          }
+        }
+
+        for (let i = 0; i < workerNodes.length; i += maxConcurrent) {
+          const batch = workerNodes.slice(i, i + maxConcurrent);
           const batchRes = await Promise.all(batch.map(runOneBroadcastNode));
           settled.push(...batchRes);
           const batchRestarting = batchRes.some((x) => x.ok && (x.updated || x.restarting));
-          if (batchRestarting && staggerMs > 0 && i + maxConcurrent < nodes.length) {
+          if (batchRestarting && staggerMs > 0 && i + maxConcurrent < workerNodes.length) {
             await new Promise((resolve) => setTimeout(resolve, staggerMs));
           }
         }
-        if (includeSelf) {
+        if (includeSelf && !selfIsHost) {
           const selfRes = await updater.checkAndMaybeUpdate({ forceApply: apply, trigger: 'broadcast' }).catch((e) => ({ ok: false, error: e.message }));
-          settled.unshift({
+          settled.push({
             nodeId: config.nodeId,
             nodeName: config.nodeName,
             isSelf: true,
@@ -11553,7 +11710,7 @@ async function handleRequestInner(req, res) {
           });
         }
         const triggered = settled.filter((x) => x.ok && (x.updated || x.restarting || x.deferred)).length;
-        return sendJson(res, 200, { ok: true, rolling, maxConcurrent, staggerMs, total: settled.length, triggered, results: settled });
+        return sendJson(res, 200, { ok: true, hostFirst: true, rolling, maxConcurrent, staggerMs, total: settled.length, triggered, results: settled });
       }
 
       // List GitHub version history for Rollback
@@ -25276,6 +25433,20 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   };
   setTimeout(runWorkerLeaseTick, 12000).unref();
   setInterval(runWorkerLeaseTick, 60 * 1000).unref();
+
+  // Host-First Swarm Auto-Update background loop:
+  // - If this machine is Host: announce current version post-boot so workers follow.
+  // - If this machine is a worker: keep Host updated first if Host lags behind.
+  setTimeout(() => {
+    if (isThisMachineSwarmHost()) {
+      hostFirstUpdater?.announceHostVersionToSwarm?.().catch(() => {});
+    }
+  }, 10_000).unref();
+  setInterval(() => {
+    if (isThisMachineSwarmHost() || !hostFirstUpdater) return;
+    const targetVer = String(updater?.getStatus?.()?.latestVersion || APP_VERSION);
+    hostFirstUpdater.ensureHostUpdatedFirst({ targetVersion: targetVer, reason: 'background_host_first' }).catch(() => {});
+  }, 60_000).unref();
   const profile = await getLocalProfile();
   const { slotToNode } = syncNodeSlots(config, saveConfig);
   const linkedCount = Object.keys(config.trustedPeers || {}).length;
