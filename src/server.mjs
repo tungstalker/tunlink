@@ -388,8 +388,9 @@ import { ModelTierStorageManager } from './model-tier-storage.mjs';
 import { TUNLINK_CONSTITUTION, TUNLINK_SAFETY_PROMPT, evaluateSafetyGuard } from './tunlink-rules.mjs';
 import { AllianceGlobalMesh } from './alliance-global-mesh.mjs';
 import { StudioEasyAutopilot, StudioWebSiteHost, DESIGN_PRESETS } from './studio-autopilot.mjs';
+import { SwarmPeerHealer } from './swarm-peer-healer.mjs';
 
-let APP_VERSION = '5.25.164';
+let APP_VERSION = '5.25.165';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1108,6 +1109,7 @@ const taskLeaseManager = new TaskLeaseManager({
   },
   onNodeOffline: (nodeId, reason) => {
     try { discovery?.markPeerOffline?.(nodeId, reason || 'LEASE_EXPIRED'); } catch {}
+    try { swarmPeerHealer?.reportNodeFailure?.({ nodeId, reason: reason || 'LEASE_EXPIRED' }).catch(() => {}); } catch {}
   },
   onLeaseExpired: ({ jobId, escrowId, reason }) => {
     if (jobId && pouwSystem?.engine?.failJob) {
@@ -1123,6 +1125,7 @@ const taskLeaseManager = new TaskLeaseManager({
 });
 taskLeaseManager.startSweeper();
 let postTaskEvolution = null;
+let swarmPeerHealer = null;
 
 async function getLocalProfile() {
   const base = await getSystemProfile(config, busyState);
@@ -1187,8 +1190,10 @@ const agentTunnel = new AgentTunnelManager({
     try { discovery?.markPeerOffline?.(nodeId, reason || 'WS_DISCONNECTED'); } catch {}
     try { matrix?.cancelFlowsForNode?.(nodeId, reason || 'WS_DISCONNECTED'); } catch {}
     try { taskLeaseManager?.handleNodeDisconnected?.(nodeId, reason || 'WS_DISCONNECTED'); } catch {}
+    try { swarmPeerHealer?.reportNodeFailure?.({ nodeId, reason: reason || 'WS_DISCONNECTED' }).catch(() => {}); } catch {}
   },
   onPeerUpdated: (nodeId, profile) => {
+    try { swarmPeerHealer?.resolveIncident?.(nodeId, { by: 'peer_reconnected' }); } catch {}
     const peer = config.trustedPeers?.[nodeId];
     if (peer) {
       let dirty = false;
@@ -3580,6 +3585,7 @@ postTaskEvolution = new PostTaskEvolutionManager({
   config: config.postTaskEvolution || {},
   getHostState: () => hostSensor?.getStatus?.()?.state || 'IDLE',
   isMainQueueEmpty: () => {
+    if (swarmPeerHealer?.isHealingPriorityActive?.()) return false;
     const s = taskLeaseManager.getStatus();
     return s.activeLeases === 0 && s.queuedTasks === 0;
   },
@@ -3620,6 +3626,97 @@ postTaskEvolution = new PostTaskEvolutionManager({
   }
 });
 postTaskEvolution.startScheduler();
+
+swarmPeerHealer = new SwarmPeerHealer({
+  dataDir: DATA_DIR,
+  config: config.peerHealer || {},
+  getPeersFn: async () => {
+    const nodes = await getLinkedNodes().catch(() => []);
+    return Array.isArray(nodes) ? nodes : [];
+  },
+  probeNodeFn: async (targetNodeId) => {
+    const resolved = findLinkedTarget(targetNodeId, null);
+    if (!resolved) return { ok: false, error: 'peer_not_found' };
+    if (resolved.isSelf) return { ok: true, self: true };
+    const r = await peerFetch(resolved, '/api/health', { timeoutMs: 5000 });
+    return r.ok ? { ok: true } : { ok: false, error: `HTTP_${r.status}` };
+  },
+  runRemoteActionFn: async (targetNodeId, action) => {
+    const resolved = findLinkedTarget(targetNodeId, null);
+    if (!resolved) return { ok: false, error: 'peer_not_found' };
+    if (action === 'sleep_runtimes') {
+      if (resolved.isSelf) return localRuntimeSwitcher.sleepAllLocalEngines('peer_healer');
+      const r = await peerFetch(resolved, '/api/ai-control/runtime-switcher/sleep', { method: 'POST', timeoutMs: 10_000 });
+      return { ok: r.ok, status: r.status };
+    }
+    if (action === 'start_ollama') {
+      if (resolved.isSelf) return localRuntimeSwitcher.ensureOllamaRunning?.() || { ok: true };
+      const r = await peerFetch(resolved, '/api/ai-control/start-ollama', { method: 'POST', timeoutMs: 12_000 });
+      return { ok: r.ok, status: r.status };
+    }
+    if (action === 'clear_hung_busy') {
+      if (resolved.isSelf) {
+        if (busyState.busy && busyState.startedAt && (Date.now() - busyState.startedAt > 15 * 60 * 1000)) {
+          busyState.busy = false;
+          busyState.currentTask = null;
+          busyState.startedAt = null;
+          return { ok: true, cleared: true };
+        }
+        return { ok: true, skipped: true };
+      }
+      return { ok: true, delegated: false };
+    }
+    if (action === 'trigger_watchdog_heal') {
+      if (resolved.isSelf) return watchdog.executeLocalHealAction('auto-heal', `${config.nodeName} (P0 Peer-Heal)`);
+      const r = await peerFetch(resolved, '/api/watchdog/heal-node', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetNodeId, action: 'auto-heal' }),
+        timeoutMs: 12_000
+      });
+      return { ok: r.ok, status: r.status };
+    }
+    if (action === 'check_ota_update') {
+      if (resolved.isSelf) return { ok: true, skipped: true };
+      const r = await peerFetch(resolved, '/api/update/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: 'peer_healer' }),
+        timeoutMs: 12_000
+      });
+      return { ok: r.ok, status: r.status };
+    }
+    return { ok: false, error: `unknown_action:${action}` };
+  },
+  diagnoseWithAiFn: async ({ incident, errorLog }) => {
+    const ollamaUrl = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+    const model = String(config.defaultLocalModel || config.ollamaModel || 'qwen2.5-coder:7b');
+    const prompt = [
+      TUNLINK_SAFETY_PROMPT,
+      `Diagnose why TunLink peer "${incident.nodeName}" (${incident.nodeId}) failed.`,
+      `Reason: ${incident.reason}`,
+      `Stages tried: ${JSON.stringify(incident.stages)}`,
+      errorLog ? `Error log: ${String(errorLog).slice(0, 800)}` : '',
+      'Give a concise, safe remediation recommendation (no destructive commands, no secrets).'
+    ].filter(Boolean).join('\n');
+    const res = await fetch(`${ollamaUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(12_000),
+      body: JSON.stringify({ model, stream: false, messages: [{ role: 'user', content: prompt }] })
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return { suggestion: data?.message?.content || '' };
+  },
+  notifyTelegramFn: async (message) => {
+    const ids = chatBridge?.vault?.telegram?.allowedChatIds || [];
+    if (!chatBridge?.vault?.telegram?.enabled || !ids.length) return;
+    for (const chatId of ids) {
+      await chatBridge.sendTelegramText(chatId, message).catch(() => {});
+    }
+  }
+});
 
 setTimeout(() => {
   if ((localMemory.index?.chunks?.length || 0) === 0) {
@@ -10484,6 +10581,9 @@ async function handleRequestInner(req, res) {
       '/api/ai-control/model-tiers/rebalance',
       '/api/ai-control/model-tiers/locations',
       '/api/tunlink/rules',
+      '/api/swarm/peer-healer',
+      '/api/swarm/peer-healer/report',
+      '/api/swarm/peer-healer/resolve',
       '/api/ai-control/set-local-engine',
       '/api/ai-control/toggle-engine',
       '/api/ai-control/local-ai-config',
@@ -18971,6 +19071,19 @@ async function handleRequestInner(req, res) {
             postTaskEvolution: postTaskEvolution.getStatus().config
           }
         });
+      }
+      if (req.method === 'GET' && pathname === '/api/swarm/peer-healer') {
+        return sendJson(res, 200, await swarmPeerHealer.getStatus());
+      }
+      if (req.method === 'POST' && pathname === '/api/swarm/peer-healer/report') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await swarmPeerHealer.reportNodeFailure(body || {});
+        return sendJson(res, out.ok ? 200 : 400, { ...out, status: await swarmPeerHealer.getStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/swarm/peer-healer/resolve') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = swarmPeerHealer.resolveIncident(body?.nodeId, { by: body?.by || 'api_manual' });
+        return sendJson(res, out.ok ? 200 : 400, { ...out, status: await swarmPeerHealer.getStatus() });
       }
       if (req.method === 'POST' && pathname === '/api/ai-control/runtime-switcher/config') {
         const body = await readJsonBody(req).catch(() => ({}));
