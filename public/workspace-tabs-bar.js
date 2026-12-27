@@ -481,16 +481,33 @@
 
   function loadState() {
     try {
+      const goHomeFlag = new URLSearchParams(window.location.search || '').get('go_home') === '1';
       const raw = sessionStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.tabs)) {
-          return {
+          const loaded = {
             tabs: parsed.tabs.filter((t) => t && t.id && t.id !== 'main' && t.url).slice(0, 8),
-            activeId: parsed.activeId || 'main',
-            splitId: parsed.splitId || ''
+            activeId: goHomeFlag ? 'main' : (parsed.activeId || 'main'),
+            splitId: goHomeFlag ? '' : (parsed.splitId || '')
           };
+          if (goHomeFlag) {
+            try {
+              sessionStorage.setItem(STORAGE_KEY, JSON.stringify(loaded));
+              const u = new URL(window.location.href);
+              u.searchParams.delete('go_home');
+              window.history.replaceState({}, '', u.pathname + u.search + u.hash);
+            } catch {}
+          }
+          return loaded;
         }
+      }
+      if (goHomeFlag) {
+        try {
+          const u = new URL(window.location.href);
+          u.searchParams.delete('go_home');
+          window.history.replaceState({}, '', u.pathname + u.search + u.hash);
+        } catch {}
       }
     } catch {}
     return { tabs: [], activeId: 'main', splitId: '' };
@@ -902,12 +919,21 @@
     renderTabs();
   }
 
+  function goHome() {
+    state.activeId = 'main';
+    state.splitId = '';
+    hideLauncher();
+    renderTabs();
+    saveState();
+  }
+
   window.TunLinkWorkspaceTabs = {
     openTab,
     closeTab,
     activateTab,
     toggleSplit,
     resetTabs,
+    goHome,
     toggleLauncher: () => openTab('/', 'Trang chủ', '🏠'),
     getState: () => ({ ...state, tabs: [...state.tabs] })
   };

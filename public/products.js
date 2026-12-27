@@ -56,6 +56,51 @@
     });
   }
 
+  function closeStudioFilePreview() {
+    const modal = document.getElementById('studio-file-preview-modal');
+    const body = document.getElementById('studio-file-preview-body');
+    if (modal) modal.classList.add('hidden');
+    if (body) body.innerHTML = '';
+  }
+
+  async function openStudioFilePreview({ url = '', name = 'file', mime = '' } = {}) {
+    const modal = document.getElementById('studio-file-preview-modal');
+    const titleEl = document.getElementById('studio-preview-title');
+    const dlEl = document.getElementById('studio-preview-download');
+    const tabEl = document.getElementById('studio-preview-open-tab');
+    const bodyEl = document.getElementById('studio-file-preview-body');
+    if (!modal || !bodyEl || !url) return;
+    const safeUrl = withSlotPrefix(url);
+    if (titleEl) titleEl.textContent = name || 'Xem file';
+    if (dlEl) { dlEl.href = safeUrl; dlEl.setAttribute('download', name || ''); }
+    if (tabEl) tabEl.href = safeUrl;
+    bodyEl.innerHTML = '<div class="studio-muted-note">⏳ Đang mở xem trước...</div>';
+    modal.classList.remove('hidden');
+
+    const lower = `${name} ${mime}`.toLowerCase();
+    if (/\.(svg|png|jpe?g|webp|gif|bmp|avif)\b/.test(lower) || lower.includes('image/')) {
+      bodyEl.innerHTML = `<img class="studio-preview-img" src="${esc(safeUrl)}" alt="${esc(name)}" />`;
+      return;
+    }
+    if (/\.(mp4|webm|mov|m4v)\b/.test(lower) || lower.includes('video/')) {
+      bodyEl.innerHTML = `<video class="studio-preview-media" src="${esc(safeUrl)}" controls autoplay></video>`;
+      return;
+    }
+    if (/\.(mp3|wav|ogg|m4a|flac)\b/.test(lower) || lower.includes('audio/')) {
+      bodyEl.innerHTML = `<audio class="studio-preview-media" src="${esc(safeUrl)}" controls autoplay></audio>`;
+      return;
+    }
+    if (/\.(md|txt|json|js|mjs|css|html|xml|py|sh|yaml|yml|csv|log)\b/.test(lower) || lower.includes('text/')) {
+      try {
+        const res = await fetch(safeUrl, { cache: 'no-store' });
+        const txt = await res.text();
+        bodyEl.innerHTML = `<pre class="studio-preview-text">${esc(txt.slice(0, 200_000))}</pre>`;
+        return;
+      } catch {}
+    }
+    bodyEl.innerHTML = `<iframe class="studio-preview-frame" src="${esc(safeUrl)}" title="${esc(name)}"></iframe>`;
+  }
+
   function renderDesignDeliverables(data) {
     const box = document.getElementById('design-result-box');
     if (!box) return;
@@ -66,10 +111,13 @@
     }
     box.innerHTML = `<div class="deliverable-preview-grid">${arts.map((a) => `
       <div class="deliverable-card">
-        ${/\.(svg|png|jpg|webp)$/i.test(a.name) ? `<img src="${esc(withSlotPrefix(a.previewUrl))}" alt="${esc(a.name)}" />` : ''}
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;">
+        ${/\.(svg|png|jpg|webp)$/i.test(a.name) ? `<img src="${esc(withSlotPrefix(a.previewUrl))}" alt="${esc(a.name)}" style="cursor:pointer;" data-preview-url="${esc(a.previewUrl)}" data-preview-name="${esc(a.name)}" data-preview-mime="${esc(a.mime || '')}" />` : ''}
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap;">
           <strong style="font-size:0.8rem;word-break:break-all;">${esc(a.name)}</strong>
-          <a href="${esc(withSlotPrefix(a.previewUrl))}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-ghost" style="padding:3px 8px;">Mở / Tải</a>
+          <div style="display:flex;gap:4px;">
+            <button type="button" class="studio-btn studio-btn-primary" style="padding:3px 8px;font-size:0.74rem;" data-preview-url="${esc(a.previewUrl)}" data-preview-name="${esc(a.name)}" data-preview-mime="${esc(a.mime || '')}">👁️ Xem</button>
+            <a href="${esc(withSlotPrefix(a.previewUrl))}" download="${esc(a.name)}" class="studio-btn studio-btn-ghost" style="padding:3px 8px;font-size:0.74rem;">⬇️ Tải</a>
+          </div>
         </div>
       </div>`).join('')}</div>`;
   }
@@ -1050,149 +1098,28 @@
       }
     });
     window.addEventListener('popstate', () => {
-      function getStudioMode() {
-    return localStorage.getItem('tunlink_studio_mode_v1') === 'advance' ? 'advance' : 'easy';
-  }
-
-  function applyStudioMode(mode) {
-    const clean = mode === 'advance' ? 'advance' : 'easy';
-    localStorage.setItem('tunlink_studio_mode_v1', clean);
-    const app = document.getElementById('studio-app');
-    if (app) {
-      app.classList.toggle('studio-mode-easy', clean === 'easy');
-      app.classList.toggle('studio-mode-advance', clean === 'advance');
-    }
-    document.querySelectorAll('#studio-mode-toggle .studio-mode-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.getAttribute('data-studio-mode') === clean);
+      navigateProduct(resolveViewFromPath(), { pushState: false });
     });
-  }
 
-  function renderDesignDeliverables(data) {
-    const box = document.getElementById('design-result-box');
-    if (!box) return;
-    const arts = data?.artifacts || [];
-    if (!arts.length) {
-      box.innerHTML = `<div class="studio-muted-note">${esc(data?.error || 'Chưa có file thiết kế.')}</div>`;
-      return;
-    }
-    box.innerHTML = `<div class="deliverable-preview-grid">${arts.map((a) => `
-      <div class="deliverable-card">
-        ${/\.(svg|png|jpg|webp)$/i.test(a.name) ? `<img src="${esc(withSlotPrefix(a.previewUrl))}" alt="${esc(a.name)}" />` : ''}
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;">
-          <strong style="font-size:0.8rem;word-break:break-all;">${esc(a.name)}</strong>
-          <a href="${esc(withSlotPrefix(a.previewUrl))}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-ghost" style="padding:3px 8px;">Mở / Tải</a>
-        </div>
-      </div>`).join('')}</div>`;
-  }
-
-  async function runDesignQuickGenerate(promptOverride = '', presetOverride = '') {
-    const prompt = String(promptOverride || document.getElementById('design-prompt-input')?.value || '').trim();
-    if (!prompt) return showToast('⚠️ Nhập mô tả hình ảnh/banner/namecard trước.');
-    const preset = presetOverride || document.getElementById('design-preset-select')?.value || '';
-    const btn = document.getElementById('btn-design-generate');
-    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang thiết kế...'; }
-    try {
-      const res = await fetch(withSlotPrefix('/api/studio/easy-autopilot'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ productId: 'design', prompt, preset, mode: getStudioMode() })
+    document.addEventListener('click', (e) => {
+      const pv = e.target.closest?.('[data-preview-url]');
+      if (!pv) return;
+      e.preventDefault();
+      openStudioFilePreview({
+        url: pv.getAttribute('data-preview-url') || '',
+        name: pv.getAttribute('data-preview-name') || 'file',
+        mime: pv.getAttribute('data-preview-mime') || ''
       });
-      const data = await res.json().catch(() => null);
-      renderDesignDeliverables(data);
-      if (data?.ok) showToast(`🎨 Đã thiết kế & xuất ${(data.artifacts || []).length} file!`);
-      else showToast(`❌ ${data?.error || 'Lỗi thiết kế'}`);
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '⚡ Tạo ngay'; }
-    }
-  }
-
-  async function refreshHostedWebSites() {
-    const host = document.getElementById('web-sites-list');
-    if (!host) return;
-    try {
-      const res = await fetch(withSlotPrefix('/api/studio/web-sites'), { cache: 'no-store' });
-      const data = await res.json().catch(() => null);
-      const sites = data?.sites || [];
-      if (!sites.length) {
-        host.innerHTML = '<div class="studio-muted-note">Chưa có website nào đang chạy. Mô tả ý tưởng ở trên để AI tự code &amp; mở server!</div>';
-        return;
+    });
+    document.getElementById('btn-close-file-preview')?.addEventListener('click', closeStudioFilePreview);
+    document.getElementById('studio-file-preview-modal')?.addEventListener('click', (e) => {
+      if (e.target?.id === 'studio-file-preview-modal') closeStudioFilePreview();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        const m = document.getElementById('studio-file-preview-modal');
+        if (m && !m.classList.contains('hidden')) closeStudioFilePreview();
       }
-      host.innerHTML = sites.map((s) => `
-        <div class="deliverable-card" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
-          <div>
-            <strong>🌐 ${esc(s.title)}</strong> <span class="studio-tag">:${s.port}</span>
-            <div class="studio-muted-note" style="margin-top:4px;">
-              ${s.publicUrl ? `Công khai: <a href="${esc(s.publicUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.publicUrl)}</a> • ` : ''}
-              LAN: <a href="${esc(s.lanUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.lanUrl)}</a> •
-              Local: <a href="${esc(s.localUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.localUrl)}</a>
-            </div>
-          </div>
-          <button type="button" class="studio-btn studio-btn-danger web-stop-site" data-site-id="${esc(s.siteId)}">⏹️ Dừng</button>
-        </div>`).join('');
-      host.querySelectorAll('.web-stop-site').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          await fetch(withSlotPrefix('/api/studio/web-sites/stop'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ siteId: btn.dataset.siteId })
-          });
-          showToast('⏹️ Đã dừng website.');
-          refreshHostedWebSites();
-        });
-      });
-    } catch {}
-  }
-
-  async function runWebQuickGenerate() {
-    const prompt = document.getElementById('web-prompt-input')?.value?.trim() || '';
-    if (!prompt) return showToast('⚠️ Nhập mô tả website muốn AI làm.');
-    const btn = document.getElementById('btn-web-generate');
-    const enableFreeDomain = document.getElementById('web-enable-free-domain')?.checked !== false;
-    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang code & mở server...'; }
-    try {
-      const res = await fetch(withSlotPrefix('/api/studio/easy-autopilot'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ productId: 'web', prompt, mode: getStudioMode(), enableFreeDomain })
-      });
-      const data = await res.json().catch(() => null);
-      const box = document.getElementById('web-result-box');
-      if (data?.ok && data?.site) {
-        if (box) {
-          box.innerHTML = `<div class="deliverable-card"><strong>✅ Đã code &amp; bật website thành công!</strong><div class="studio-muted-note" style="margin-top:4px;">${data.site.publicUrl ? `🌐 Free URL: <a href="${esc(data.site.publicUrl)}" target="_blank">${esc(data.site.publicUrl)}</a> • ` : ''}🏠 LAN: <a href="${esc(data.site.lanUrl)}" target="_blank">${esc(data.site.lanUrl)}</a> • 💻 Local: <a href="${esc(data.site.localUrl)}" target="_blank">${esc(data.site.localUrl)}</a></div></div>`;
-        }
-        showToast('🚀 Website đã chạy live!');
-        refreshHostedWebSites();
-      } else {
-        if (box) box.innerHTML = `<div class="studio-muted-note">❌ ${esc(data?.error || 'Lỗi tạo website')}</div>`;
-      }
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '🚀 Code & Mở Web ngay'; }
-    }
-  }
-
-  document.querySelectorAll('#studio-mode-toggle .studio-mode-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const next = btn.getAttribute('data-studio-mode') || 'easy';
-      applyStudioMode(next);
-      showToast(next === 'easy' ? '⚡ Easy Mode: Chỉ cần chat, AI tự lo hết!' : '🛠️ Advance Mode: Hiện đầy đủ cấu hình nâng cao.');
-    });
-  });
-  document.getElementById('btn-design-generate')?.addEventListener('click', () => runDesignQuickGenerate());
-  document.querySelectorAll('.design-quick-chip').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      const p = chip.getAttribute('data-prompt') || '';
-      const pr = chip.getAttribute('data-preset') || '';
-      const inp = document.getElementById('design-prompt-input');
-      if (inp) inp.value = p;
-      runDesignQuickGenerate(p, pr);
-    });
-  });
-  document.getElementById('btn-web-generate')?.addEventListener('click', runWebQuickGenerate);
-  document.getElementById('btn-web-refresh-sites')?.addEventListener('click', refreshHostedWebSites);
-  applyStudioMode(getStudioMode());
-
-  navigateProduct(resolveViewFromPath(), { pushState: false });
     });
 
     document.getElementById('btn-benchmark-all-tools')?.addEventListener('click', () => {
@@ -1869,7 +1796,7 @@
         ? `<img src="${esc(withSlotPrefix(f.previewUrl))}" alt="${esc(f.filename)}" />`
         : '<span style="font-size:1.25rem;">📄</span>';
       return `
-        <a class="studio-att-chip" href="${esc(withSlotPrefix(f.previewUrl || '#'))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:inherit;">
+        <a class="studio-att-chip" href="${esc(withSlotPrefix(f.previewUrl || '#'))}" data-preview-url="${esc(f.previewUrl || '')}" data-preview-name="${esc(f.filename || 'file')}" data-preview-mime="${esc(f.mimeType || '')}" style="text-decoration:none;color:inherit;">
           ${thumb}
           <div class="att-meta">
             <strong>${f.role === 'export' ? '📤' : '📥'} ${esc(f.filename)}</strong>
@@ -2051,7 +1978,7 @@
     host.innerHTML = msgs.map((m, idx) => {
       const attsHtml = (m.attachments || []).length > 0
         ? `<div class="studio-attachments-strip" style="margin-top:6px;">${m.attachments.map((a) => `
-            <a class="studio-att-chip" href="${esc(withSlotPrefix(a.previewUrl || '#'))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:inherit;">
+            <a class="studio-att-chip" href="${esc(withSlotPrefix(a.previewUrl || '#'))}" data-preview-url="${esc(a.previewUrl || '')}" data-preview-name="${esc(a.filename || 'file')}" data-preview-mime="${esc(a.mimeType || '')}" style="text-decoration:none;color:inherit;">
               ${a.isImage && a.previewUrl ? `<img src="${esc(withSlotPrefix(a.previewUrl))}" alt="${esc(a.filename)}" />` : '<span>📎</span>'}
               <div class="att-meta"><strong>${esc(a.filename)}</strong><span>${esc(a.savedLocation || '')}</span></div>
             </a>`).join('')}</div>`
@@ -2062,10 +1989,11 @@
       const artifactsHtml = Array.isArray(m.meta?.artifacts) && m.meta.artifacts.length > 0
         ? `<div class="studio-chat-deliverables">${m.meta.artifacts.map((a) => `
             <div class="studio-chat-deliverable-card">
-              ${/\.(svg|png|jpg|webp)$/i.test(a.name || '') ? `<img src="${esc(withSlotPrefix(a.previewUrl))}" alt="${esc(a.name)}" />` : ''}
+              ${/\.(svg|png|jpg|webp)$/i.test(a.name || '') ? `<img src="${esc(withSlotPrefix(a.previewUrl))}" alt="${esc(a.name)}" style="cursor:pointer;" data-preview-url="${esc(a.previewUrl)}" data-preview-name="${esc(a.name)}" data-preview-mime="${esc(a.mime || '')}" />` : ''}
               <strong style="font-size:0.78rem;word-break:break-all;">${esc(a.name)}</strong>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <a href="${esc(withSlotPrefix(a.previewUrl))}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-ghost" style="padding:3px 8px;font-size:0.72rem;">Mở / Tải</a>
+                <button type="button" class="studio-btn studio-btn-primary" style="padding:3px 8px;font-size:0.72rem;" data-preview-url="${esc(a.previewUrl)}" data-preview-name="${esc(a.name)}" data-preview-mime="${esc(a.mime || '')}">👁️ Xem</button>
+                <a href="${esc(withSlotPrefix(a.previewUrl))}" download="${esc(a.name)}" class="studio-btn studio-btn-ghost" style="padding:3px 8px;font-size:0.72rem;">⬇️ Tải</a>
                 <button type="button" class="studio-btn studio-btn-outline" data-refine-artifact="${esc(a.name)}" style="padding:3px 8px;font-size:0.72rem;">✏️ Sửa tiếp</button>
               </div>
             </div>`).join('')}</div>`

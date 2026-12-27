@@ -2971,13 +2971,9 @@ function applySideDockCollapsed(collapsed) {
   if (grid) {
     grid.classList.toggle('side-collapsed', isCollapsed);
   }
-  const hdrBtn = document.getElementById('btn-header-toggle-side');
-  if (hdrBtn) {
-    hdrBtn.setAttribute('aria-pressed', isCollapsed ? 'true' : 'false');
-    hdrBtn.classList.toggle('is-active', isCollapsed);
-    hdrBtn.innerHTML = isCollapsed
-      ? '🧩 <span class="desktop-only">Hiện Module</span>'
-      : '🧩 <span class="desktop-only">Ẩn Module</span>';
+  const expandBtn = document.getElementById('btn-side-dock-expand');
+  if (expandBtn) {
+    expandBtn.classList.toggle('hidden', !isCollapsed);
   }
   try {
     localStorage.setItem('tunlink_side_dock_collapsed', isCollapsed ? '1' : '0');
@@ -2989,9 +2985,8 @@ try {
   applySideDockCollapsed(localStorage.getItem('tunlink_side_dock_collapsed') === '1');
 } catch {}
 
-document.getElementById('btn-header-toggle-side')?.addEventListener('click', () => {
-  const grid = document.getElementById('main-grid');
-  applySideDockCollapsed(!grid?.classList.contains('side-collapsed'));
+document.getElementById('btn-side-dock-expand')?.addEventListener('click', () => {
+  applySideDockCollapsed(false);
 });
 
 document.getElementById('btn-side-dock-collapse')?.addEventListener('click', () => {
@@ -25383,6 +25378,8 @@ document.addEventListener('visibilitychange', () => {
 function initDesktopNativeBridge() {
   const bridge = window.__TUNLINK_DESKTOP__;
   if (!bridge || !bridge.isDesktop) return;
+  document.documentElement.classList.add('tl-desktop-app');
+  if (bridge.hasNativeTopBar) document.documentElement.classList.add('tl-native-topbar');
   const wrap = document.getElementById('desktop-native-controls');
   if (wrap) wrap.classList.remove('hidden');
 

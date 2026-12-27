@@ -76,7 +76,8 @@ test('Guide TOC shows full titles without ellipsis, TOC & right module dock coll
   assert.match(guideJs, /btn-guide-ask-ai-config/);
   assert.match(guideJs, /tunlink_guide_toc_collapsed/);
 
-  assert.match(indexHtml, /id="btn-header-toggle-side"/);
+  assert.doesNotMatch(indexHtml, /id="btn-header-toggle-side"/);
+  assert.match(indexHtml, /id="btn-side-dock-expand"/);
   assert.match(indexHtml, /id="btn-side-dock-collapse"/);
   assert.match(styleCss, /\.main-grid\.side-collapsed/);
   assert.match(appJs, /tunlink_side_dock_collapsed/);

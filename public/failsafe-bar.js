@@ -48,7 +48,10 @@
 
   function hasNativeDesktopTopBar() {
     try {
-      return Boolean(window.__TUNLINK_DESKTOP__ && window.__TUNLINK_DESKTOP__.hasNativeTopBar);
+      return Boolean(
+        window.__TUNLINK_DESKTOP_NATIVE_TOPBAR__ ||
+        (window.__TUNLINK_DESKTOP__ && window.__TUNLINK_DESKTOP__.hasNativeTopBar)
+      );
     } catch {
       return false;
     }
@@ -118,6 +121,17 @@
       #${BAR_ID} .tl-fs-btn:disabled {
         opacity: 0.65;
         cursor: wait;
+      }
+      html.tl-native-topbar #${BAR_ID} { display: none !important; }
+      html.tl-desktop-app #btn-check-update,
+      html.tl-native-topbar #btn-check-update { display: none !important; }
+      #${BAR_ID} .tl-fs-btn-back {
+        background: rgba(148, 163, 184, 0.16);
+        color: #f8fafc !important;
+        border-color: rgba(148, 163, 184, 0.38);
+      }
+      #${BAR_ID} .tl-fs-btn-back:hover {
+        background: rgba(148, 163, 184, 0.3);
       }
       #${BAR_ID} .tl-fs-btn-home {
         background: rgba(37, 99, 235, 0.24);
@@ -220,6 +234,7 @@
       bar.setAttribute('aria-label', 'Thanh điều hướng nhanh & Cập nhật');
       bar.innerHTML = `
         <div class="tl-fs-left">
+          <button type="button" id="tl-fs-back-btn" class="tl-fs-btn tl-fs-btn-back" title="Quay lại trang trước">← <span>Quay lại</span></button>
           <a id="tl-fs-home-btn" class="tl-fs-btn tl-fs-btn-home" href="/">🏠 <span>Quay về trang chủ</span></a>
           <button type="button" id="tl-fs-update-btn" class="tl-fs-btn tl-fs-btn-update">🔄 <span>Cập nhật</span></button>
           <span id="tl-fs-status" class="tl-fs-status"></span>
@@ -238,6 +253,9 @@
   function syncBarVisibility() {
     const bar = document.getElementById(BAR_ID);
     const native = hasNativeDesktopTopBar();
+    if (native) {
+      document.documentElement.classList.add('tl-native-topbar', 'tl-desktop-app');
+    }
     const h = getTargetBarHeightPx();
     document.documentElement.style.setProperty('--tl-topbar-h', native ? '0px' : `${h}px`);
     if (bar) {
@@ -268,14 +286,29 @@
     } catch {}
   }
 
+  function goBack(ev) {
+    if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+    try {
+      if (window.history.length > 1) {
+        window.history.back();
+        return;
+      }
+    } catch {}
+    goHome(ev);
+  }
+
   function goHome(ev) {
     try {
       try {
         const ws = window.TunLinkWorkspaceTabs;
         if (ws) {
-          const st = ws.getState?.();
-          if (st?.splitId) ws.toggleSplit?.();
-          if (st?.activeId && st.activeId !== 'main') ws.activateTab?.('main');
+          if (typeof ws.goHome === 'function') {
+            ws.goHome();
+          } else {
+            const st = ws.getState?.();
+            if (st?.splitId) ws.toggleSplit?.();
+            if (st?.activeId && st.activeId !== 'main') ws.activateTab?.('main');
+          }
         }
       } catch {}
       const webShell = document.getElementById('web-shell');
@@ -293,12 +326,12 @@
       }
       if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
       if (window.__TUNLINK_DESKTOP__ && typeof window.__TUNLINK_DESKTOP__.navigatePath === 'function') {
-        window.__TUNLINK_DESKTOP__.navigatePath('/');
+        window.__TUNLINK_DESKTOP__.navigatePath('/?go_home=1');
         return;
       }
-      window.location.assign('/');
+      window.location.assign('/?go_home=1');
     } catch {
-      window.location.assign('/');
+      window.location.assign('/?go_home=1');
     }
   }
 
@@ -481,6 +514,12 @@
     ensureStyles();
     ensureBarElement();
     syncBarVisibility();
+
+    const backBtn = document.getElementById('tl-fs-back-btn');
+    if (backBtn && !backBtn.dataset.tlWired) {
+      backBtn.dataset.tlWired = '1';
+      backBtn.addEventListener('click', goBack);
+    }
 
     const homeBtn = document.getElementById('tl-fs-home-btn');
     if (homeBtn && !homeBtn.dataset.tlWired) {

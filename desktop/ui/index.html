@@ -466,10 +466,14 @@
     const fsBar = document.getElementById('tunlink-failsafe-topbar');
     const fsStatus = document.getElementById('tl-fs-status');
     const fsUpdateBtn = document.getElementById('tl-fs-update-btn');
-    if (window.__TUNLINK_DESKTOP__ && window.__TUNLINK_DESKTOP__.hasNativeTopBar && fsBar) {
-      fsBar.style.display = 'none';
-      document.documentElement.style.setProperty('--tl-topbar-h', '0px');
-    }
+    const syncLauncherTopbar = () => {
+      if ((window.__TUNLINK_DESKTOP_NATIVE_TOPBAR__ || (window.__TUNLINK_DESKTOP__ && window.__TUNLINK_DESKTOP__.hasNativeTopBar)) && fsBar) {
+        fsBar.style.display = 'none';
+        document.documentElement.style.setProperty('--tl-topbar-h', '0px');
+      }
+    };
+    syncLauncherTopbar();
+    document.addEventListener('DOMContentLoaded', syncLauncherTopbar);
     window.__onDesktopUpdateResult = function (msg) {
       if (fsStatus) fsStatus.textContent = msg || '';
       if (fsUpdateBtn) {

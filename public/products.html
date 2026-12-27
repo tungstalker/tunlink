@@ -833,6 +833,22 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
     </div>
   </div>
 
+  <div id="studio-file-preview-modal" class="studio-modal hidden" role="dialog" aria-modal="true" aria-labelledby="studio-preview-title">
+    <div class="studio-modal-card studio-file-preview-card">
+      <div class="studio-modal-head">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+          <button type="button" id="btn-close-file-preview" class="studio-btn studio-btn-primary">← Quay lại</button>
+          <strong id="studio-preview-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Xem file</strong>
+        </div>
+        <div style="display:flex;gap:8px;flex-shrink:0;">
+          <a id="studio-preview-download" href="#" download class="studio-btn studio-btn-outline">⬇️ Tải về</a>
+          <a id="studio-preview-open-tab" href="#" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-ghost">🔗 Tab mới</a>
+        </div>
+      </div>
+      <div id="studio-file-preview-body" class="studio-file-preview-body">Đang tải...</div>
+    </div>
+  </div>
+
   <div id="studio-toast" class="studio-toast hidden"></div>
   <script src="/products.js"></script>
   <script src="/workspace-tabs-bar.js"></script>

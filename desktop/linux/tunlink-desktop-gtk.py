@@ -21,11 +21,22 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_PORT = 48788
-APP_VERSION = "5.18.75"
+APP_VERSION = "5.25.167"
 WINDOW_TITLE = "TunLink — Multi-PC & AI Swarm Portal"
 
 DESKTOP_BRIDGE_TEMPLATE = r"""
 (function() {
+  window.__TUNLINK_DESKTOP_NATIVE_TOPBAR__ = true;
+  try {
+    document.documentElement.classList.add('tl-desktop-app', 'tl-native-topbar');
+    document.documentElement.style.setProperty('--tl-topbar-h', '0px');
+    if (!document.getElementById('tl-native-hide-dup')) {
+      const st = document.createElement('style');
+      st.id = 'tl-native-hide-dup';
+      st.textContent = 'html.tl-native-topbar #tunlink-failsafe-topbar, html.tl-desktop-app #btn-check-update, html.tl-native-topbar #btn-check-update { display: none !important; }';
+      (document.head || document.documentElement)?.appendChild(st);
+    }
+  } catch {}
   if (!window.ipc) {
     window.ipc = {
       postMessage(msg) {
@@ -39,7 +50,15 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
       }
     };
   }
-  if (window.location.hostname === 'tunlink.localhost' || window.location.protocol === 'tunlink:') return;
+  if (window.location.hostname === 'tunlink.localhost' || window.location.protocol === 'tunlink:') {
+    window.__TUNLINK_DESKTOP__ = {
+      isDesktop: true,
+      hasNativeTopBar: true,
+      platform: "linux",
+      version: "__APP_VERSION__"
+    };
+    return;
+  }
   const post = (payload) => {
     try {
       if (window.ipc && typeof window.ipc.postMessage === 'function') {
@@ -793,6 +812,18 @@ def main():
         border-bottom: 1px solid #1e293b;
         padding: 4px 10px;
       }
+      .tl-native-btn-back {
+        background: #1e293b;
+        color: #f8fafc;
+        border: 1px solid #475569;
+        border-radius: 6px;
+        padding: 3px 10px;
+        font-weight: 700;
+        font-size: 12px;
+      }
+      .tl-native-btn-back:hover {
+        background: #334155;
+      }
       .tl-native-btn-home {
         background: #172554;
         color: #bfdbfe;
@@ -840,6 +871,11 @@ def main():
     topbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
     topbar.get_style_context().add_class("tl-native-topbar")
 
+    btn_back = Gtk.Button(label="← Quay lại")
+    btn_back.get_style_context().add_class("tl-native-btn-back")
+    btn_back.set_tooltip_text("Quay lại trang trước (Alt+Left)")
+    btn_back.set_sensitive(False)
+
     btn_home = Gtk.Button(label="🏠 Quay về trang chủ")
     btn_home.get_style_context().add_class("tl-native-btn-home")
     btn_home.set_tooltip_text("Quay về trang chủ TunLink")
@@ -856,6 +892,7 @@ def main():
     lbl_status.get_style_context().add_class("tl-native-status")
     lbl_status.set_ellipsize(3)
 
+    topbar.pack_start(btn_back, False, False, 0)
     topbar.pack_start(btn_home, False, False, 0)
     topbar.pack_start(btn_update, False, False, 0)
     topbar.pack_start(btn_reload, False, False, 0)
@@ -947,7 +984,52 @@ def main():
                     time.sleep(1.2)
         threading.Thread(target=worker, daemon=True).start()
 
-    btn_home.connect("clicked", lambda *_: navigate_path("/"))
+    def navigate_home():
+        with state_lock:
+            base = state["active_base_url"].rstrip("/")
+            state["picker_requested"] = False
+            state["on_launcher"] = False
+        cur_uri = webview.get_uri() or ""
+        try:
+            reset_js = (
+                "(function(){"
+                "try{var raw=sessionStorage.getItem('tunlink_workspace_tabs_v1');if(raw){var s=JSON.parse(raw);s.activeId='main';s.splitId='';sessionStorage.setItem('tunlink_workspace_tabs_v1',JSON.stringify(s));}}catch(e){}"
+                "try{if(window.TunLinkWorkspaceTabs&&window.TunLinkWorkspaceTabs.goHome)window.TunLinkWorkspaceTabs.goHome();}catch(e){}"
+                "try{if(window.TunLinkFailsafeBar&&window.TunLinkFailsafeBar.goHome&&document.getElementById('web-shell')&&!document.getElementById('web-shell').classList.contains('hidden')){window.TunLinkFailsafeBar.goHome();return 'handled';}}catch(e){}"
+                "return 'nav';"
+                "})();"
+            )
+            if cur_uri.startswith(base) and urllib.parse.urlparse(cur_uri).path in ("", "/"):
+                eval_js(reset_js)
+                return
+            eval_js(reset_js)
+        except Exception:
+            pass
+        GLib.idle_add(lambda: (webview.load_uri(f"{base}/?go_home=1"), False)[1])
+
+    def go_back_or_home():
+        if webview.can_go_back():
+            GLib.idle_add(lambda: (webview.go_back(), False)[1])
+        else:
+            navigate_home()
+
+    def on_load_changed(_wv, load_event):
+        btn_back.set_sensitive(webview.can_go_back())
+        uri = webview.get_uri() or ""
+        if uri:
+            try:
+                p = urllib.parse.urlparse(uri).path or "/"
+                if any(k in p for k in ("/deliverables/", "/files/preview", "/fs/download")):
+                    fname = urllib.parse.unquote(p.rstrip("/").split("/")[-1])
+                    lbl_status.set_text(f"📄 {fname} (bấm ← Quay lại để trở về)")
+                elif load_event == WebKit2.LoadEvent.FINISHED:
+                    lbl_status.set_text(f"TunLink Desktop v{APP_VERSION}")
+            except Exception:
+                pass
+
+    webview.connect("load-changed", on_load_changed)
+    btn_back.connect("clicked", lambda *_: go_back_or_home())
+    btn_home.connect("clicked", lambda *_: navigate_home())
     btn_update.connect("clicked", lambda *_: run_update_check())
     btn_reload.connect("clicked", lambda *_: webview.reload_bypass_cache())
 
@@ -1091,6 +1173,9 @@ def main():
         ctrl = bool(ev.state & Gdk.ModifierType.CONTROL_MASK)
         shift = bool(ev.state & Gdk.ModifierType.SHIFT_MASK)
         key = Gdk.keyval_name(ev.keyval) or ""
+        if (ev.state & Gdk.ModifierType.MOD1_MASK) and key == "Left":
+            go_back_or_home()
+            return True
         if ctrl and shift and key.lower() == "h":
             open_hub_picker()
             return True
