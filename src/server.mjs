@@ -383,6 +383,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 import { PostTaskEvolutionManager } from './post-task-evolution.mjs';
+import { OvernightEvolver } from './overnight-evolver.mjs';
 import { LocalRuntimeSwitcher } from './local-runtime-switcher.mjs';
 import { ModelTierStorageManager } from './model-tier-storage.mjs';
 import { TUNLINK_CONSTITUTION, TUNLINK_SAFETY_PROMPT, evaluateSafetyGuard } from './tunlink-rules.mjs';
@@ -395,7 +396,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.172';
+let APP_VERSION = '5.25.173';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1131,6 +1132,7 @@ const taskLeaseManager = new TaskLeaseManager({
 taskLeaseManager.startSweeper();
 let postTaskEvolution = null;
 let swarmPeerHealer = null;
+let overnightEvolver = null;
 
 async function getLocalProfile() {
   const base = await getSystemProfile(config, busyState);
@@ -3797,6 +3799,68 @@ swarmPeerHealer = new SwarmPeerHealer({
 });
 swarm.swarmPeerHealer = swarmPeerHealer;
 swarmPeerHealer.startHealthMonitor(45_000);
+
+overnightEvolver = new OvernightEvolver({
+  dataDir: DATA_DIR,
+  repoRoot: ROOT_DIR,
+  config: config.overnightEvolver || {},
+  getHostState: () => hostSensor?.getStatus?.()?.state || 'IDLE',
+  isPeerHealingActive: () => Boolean(swarmPeerHealer?.isHealingPriorityActive?.()),
+  collectSnapshotFn: async () => {
+    const nodes = await getLinkedNodes().catch(() => []);
+    const list = Array.isArray(nodes) ? nodes : [];
+    const onlineNodes = list.filter((n) => n && n.online !== false).length;
+    const driftedNodes = list.filter((n) => n && !n.isSelf && n.online !== false && n.version && n.version !== APP_VERSION).length;
+    const freeRamGb = Math.round((os.freemem() / (1024 ** 3)) * 10) / 10;
+    const activeIncidents = swarmPeerHealer?.getActiveIncidents?.().length || 0;
+    const resumableRuns = globalThis.__tunlinkProjectOrchestrator?.getResumableOrchestrations?.().length || 0;
+    return {
+      version: APP_VERSION,
+      onlineNodes,
+      driftedNodes,
+      freeRamGb,
+      activeIncidents,
+      resumableRuns
+    };
+  },
+  enqueueTraceFn: (trace) => {
+    postTaskEvolution?.enqueueTaskTrace?.(trace);
+  },
+  reflectWithLocalAiFn: async (snapshot, testResult) => {
+    const ollamaUrl = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+    const model = String(config.defaultLocalModel || config.ollamaModel || 'qwen2.5-coder:7b');
+    const prompt = [
+      TUNLINK_SAFETY_PROMPT,
+      'Based on this TunLink overnight health snapshot and regression test summary, propose 1 concise safe improvement as JSON.',
+      'Return ONLY JSON: {"proposals":[{"id":"ovp-...","title":"...","type":"prompt_patch|routing_rule|skill_draft|test_case","summary":"...","max_steps":3}]}',
+      'Snapshot:', JSON.stringify(snapshot || {}),
+      'TestResult:', JSON.stringify(testResult || {})
+    ].join('\n');
+    await localRuntimeSwitcher?.ensureOllamaExclusive?.('background_ollama');
+    const res = await fetch(`${ollamaUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(45_000),
+      body: JSON.stringify({
+        model,
+        stream: false,
+        format: 'json',
+        messages: [{ role: 'user', content: prompt }]
+      })
+    });
+    if (!res.ok) throw new Error(`OLLAMA_HTTP_${res.status}`);
+    const data = await res.json();
+    const parsed = JSON.parse(data?.message?.content || '{}');
+    return Array.isArray(parsed?.proposals) ? parsed.proposals : [];
+  },
+  publishAllianceKnowledgeFn: async (entry) => {
+    if (!allianceGlobalMesh) return { ok: false, reason: 'mesh_not_ready' };
+    const out = allianceGlobalMesh.publishEntry(entry);
+    allianceGlobalMesh.syncWithPeers?.().catch(() => {});
+    return out;
+  }
+});
+overnightEvolver.startScheduler();
 
 setTimeout(() => {
   if ((localMemory.index?.chunks?.length || 0) === 0) {
@@ -20943,6 +21007,19 @@ async function handleRequestInner(req, res) {
         const out = postTaskEvolution.rejectProposal(id, { reason: body?.reason || '' });
         return sendJson(res, out.ok ? 200 : 404, out);
       }
+      if (req.method === 'GET' && pathname === '/api/evolve/overnight/status') {
+        return sendJson(res, 200, { ok: true, ...(overnightEvolver?.getStatus?.() || { enabled: false }) });
+      }
+      if (req.method === 'GET' && pathname === '/api/evolve/overnight/report') {
+        return sendJson(res, 200, overnightEvolver?.buildMorningReport?.() || { ok: false, error: 'not_ready' });
+      }
+      if (req.method === 'POST' && pathname === '/api/evolve/overnight/run') {
+        const ownerGate = ownerSovereignty.requireOwnerSession(req.headers['x-tunlink-owner-token'], { allowWhenUnconfigured: true });
+        if (!ownerGate.ok) return sendJson(res, 403, ownerGate);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await overnightEvolver.runCycle({ force: Boolean(body?.force), reason: body?.reason || 'api_manual' });
+        return sendJson(res, out.ok ? 200 : 409, out);
+      }
 
       // Bidirectional Antigravity <-> TunLink Local AI Bridge (/api/antigravity/*)
       if (req.method === 'GET' && pathname === '/api/antigravity/status') {
@@ -25252,6 +25329,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { hostSensor.stop(); } catch {}
     try { localRuntimeSwitcher?.stopIdleMonitor?.(); } catch {}
     try { swarmPeerHealer?.stopHealthMonitor?.(); } catch {}
+    try { overnightEvolver?.stopScheduler?.(); } catch {}
     try { localRuntimeSwitcher?.stopAllNonTargetEngines?.('none', 'shutdown'); } catch {}
     try { globalThis.__tunlinkStudioWebHost?.stopAll?.(); } catch {}
     try { taskLeaseManager.stopSweeper(); } catch {}
