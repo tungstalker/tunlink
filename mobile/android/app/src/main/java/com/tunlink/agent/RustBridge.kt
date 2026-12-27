@@ -61,6 +61,8 @@ object RustBridge {
     external fun nativeUnlockHubControl(hubNodeId: String, pin: String): String
     external fun nativeRelinquishHubControl(hubNodeId: String): String
     external fun nativeControlHubPc(hubNodeId: String, action: String): String
+    external fun nativeGetHubProxyInfo(): String
+    external fun nativeSetActiveHub(hubId: String): String
 
     fun ensureStarted(context: Context): String {
         val ctx = context.applicationContext

@@ -1,11 +1,12 @@
 use crate::platform::{emit_log, platform_call};
 use crate::proto::{
-    derive_shared_secret, http_to_ws_url, parse_join_uri, random_hex, KnownPeerMac, TrustedHub,
+    derive_shared_secret, http_to_ws_url, parse_join_uri, random_hex, verify_secret, KnownPeerMac,
+    TrustedHub,
 };
 use crate::router::{build_profile_json, handle_api_request};
 use crate::state::AppState;
 use axum::body::{Body, Bytes};
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
 use axum::routing::any;
@@ -954,4 +955,290 @@ pub async fn wake_mac_smart(state: Arc<AppState>, mac: &str, broadcast_ip: &str)
         "localSent": local_ok,
         "relayedBy": relayed_by
     }))
+}
+
+/// Bind an ephemeral loopback-only TCP listener (strictly 127.0.0.1:0)
+/// for the authenticated WebView -> Hub proxy.
+pub fn bind_local_hub_proxy_listener() -> Option<(std::net::TcpListener, u16)> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+    listener.set_nonblocking(true).ok()?;
+    let port = listener.local_addr().ok()?.port();
+    Some((listener, port))
+}
+
+fn extract_cookie_value(cookie_header: &str, name: &str) -> Option<String> {
+    for part in cookie_header.split(';') {
+        let trimmed = part.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim() == name {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn json_error_response(status: StatusCode, val: Value) -> Response {
+    let body = serde_json::to_vec(&val).unwrap_or_else(|_| b"{}".to_vec());
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/json; charset=utf-8")
+        .header("cache-control", "no-store")
+        .body(Body::from(body))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+async fn hub_proxy_handler(
+    State(state): State<Arc<AppState>>,
+    method: Method,
+    uri: Uri,
+    req_headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path();
+
+    // 1. One-time auth handshake route that sets HttpOnly SameSite=Strict cookie
+    if method == Method::GET && path == "/__tunlink_auth" {
+        let query = uri.query().unwrap_or("");
+        let mut token = String::new();
+        let mut next = String::from("/mobile?native=1");
+        for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+            if k == "token" {
+                token = v.into_owned();
+            } else if k == "next" {
+                next = v.into_owned();
+            }
+        }
+        if !verify_secret(&token, &state.proxy_token) {
+            return json_error_response(
+                StatusCode::FORBIDDEN,
+                json!({ "ok": false, "error": "Invalid proxy token" }),
+            );
+        }
+        if !next.starts_with('/') || next.starts_with("//") {
+            next = String::from("/mobile?native=1");
+        }
+        let cookie = format!(
+            "tl_local_proxy={}; Path=/; HttpOnly; SameSite=Strict",
+            state.proxy_token
+        );
+        return Response::builder()
+            .status(StatusCode::FOUND)
+            .header("location", next)
+            .header("set-cookie", cookie)
+            .header("cache-control", "no-store")
+            .body(Body::empty())
+            .unwrap_or_else(|_| Response::new(Body::empty()));
+    }
+
+    // 2. Verify loopback proxy auth cookie or header on every request
+    let header_token = req_headers
+        .get("x-tunlink-proxy-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let cookie_token = req_headers
+        .get("cookie")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|c| extract_cookie_value(c, "tl_local_proxy"));
+    let provided = header_token.or(cookie_token).unwrap_or_default();
+    if !verify_secret(&provided, &state.proxy_token) {
+        return json_error_response(
+            StatusCode::FORBIDDEN,
+            json!({ "ok": false, "error": "Proxy authentication required" }),
+        );
+    }
+
+    // 3. Resolve active paired Hub
+    let Some(hub) = state.get_active_hub() else {
+        return json_error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "ok": false,
+                "code": "NO_HUB",
+                "error": "Chưa kết nối Hub TunLink nào."
+            }),
+        );
+    };
+
+    let self_node_id = state.config.read().unwrap().node_id.clone();
+    let full_path = uri
+        .path_and_query()
+        .map(|pq| pq.as_str().to_string())
+        .unwrap_or_else(|| "/".to_string());
+
+    // Build deduplicated candidates: cached working URL first, then lan -> ts -> pub
+    let mut candidates = Vec::new();
+    if let Some(pref) = state
+        .preferred_hub_urls
+        .read()
+        .unwrap()
+        .get(&hub.hub_node_id)
+        .cloned()
+    {
+        if !pref.is_empty() {
+            candidates.push(pref);
+        }
+    }
+    for base in hub_http_candidates(&hub) {
+        if !candidates.contains(&base) {
+            candidates.push(base);
+        }
+    }
+    if candidates.is_empty() {
+        return json_error_response(
+            StatusCode::BAD_GATEWAY,
+            json!({
+                "ok": false,
+                "code": "HUB_UNREACHABLE",
+                "hubNodeId": hub.hub_node_id,
+                "hubNodeName": hub.hub_node_name,
+                "error": "Hub chưa có địa chỉ HTTP hợp lệ."
+            }),
+        );
+    }
+
+    let is_long_req = path == "/api/chat/send"
+        || path.starts_with("/api/chat/attachments/")
+        || path.starts_with("/api/chat/voice/");
+    let read_timeout = if is_long_req {
+        Duration::from_secs(120)
+    } else {
+        Duration::from_secs(15)
+    };
+
+    let safe_req_headers = [
+        "content-type",
+        "accept",
+        "range",
+        "x-file-name",
+        "x-attachment-name",
+        "x-attachment-mime",
+        "x-target-dir",
+        "x-target-node",
+        "x-project-id",
+        "x-sub-dir",
+    ];
+
+    let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
+        .unwrap_or(reqwest::Method::GET);
+
+    let mut last_err = String::from("Không kết nối được tới PC Hub.");
+    for base in candidates {
+        let is_private = base.starts_with("http://192.168.")
+            || base.starts_with("http://10.")
+            || base.starts_with("http://172.")
+            || base.starts_with("http://100.");
+        let connect_timeout = if is_private {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(6)
+        };
+        let client = match reqwest::Client::builder()
+            .connect_timeout(connect_timeout)
+            .timeout(read_timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                last_err = e.to_string();
+                continue;
+            }
+        };
+
+        let target_url = format!("{}{}", base, full_path);
+        let mut req = client
+            .request(req_method.clone(), &target_url)
+            .header("X-TunLink-Node", &self_node_id)
+            .header("Authorization", format!("Bearer {}", hub.shared_secret));
+
+        for hname in &safe_req_headers {
+            if let Some(val) = req_headers.get(*hname) {
+                if let Ok(s) = val.to_str() {
+                    req = req.header(*hname, s);
+                }
+            }
+        }
+        if !body.is_empty() && req_method != reqwest::Method::GET && req_method != reqwest::Method::HEAD
+        {
+            req = req.body(body.to_vec());
+        }
+
+        match req.send().await {
+            Ok(resp) => {
+                state
+                    .preferred_hub_urls
+                    .write()
+                    .unwrap()
+                    .insert(hub.hub_node_id.clone(), base.clone());
+
+                let status =
+                    StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+                let mut builder = Response::builder().status(status);
+                let safe_resp_headers = [
+                    "content-type",
+                    "content-disposition",
+                    "cache-control",
+                    "content-range",
+                    "accept-ranges",
+                    "etag",
+                    "location",
+                ];
+                for hname in &safe_resp_headers {
+                    if let Some(val) = resp.headers().get(*hname) {
+                        if let (Ok(hn), Ok(hv)) = (
+                            HeaderName::from_bytes(hname.as_bytes()),
+                            HeaderValue::from_bytes(val.as_bytes()),
+                        ) {
+                            builder = builder.header(hn, hv);
+                        }
+                    }
+                }
+                let out_bytes = resp.bytes().await.unwrap_or_default();
+                return builder
+                    .body(Body::from(out_bytes))
+                    .unwrap_or_else(|_| Response::new(Body::empty()));
+            }
+            Err(e) => {
+                last_err = format!("{}: {}", base, e);
+            }
+        }
+    }
+
+    state
+        .preferred_hub_urls
+        .write()
+        .unwrap()
+        .remove(&hub.hub_node_id);
+
+    json_error_response(
+        StatusCode::BAD_GATEWAY,
+        json!({
+            "ok": false,
+            "code": "HUB_UNREACHABLE",
+            "hubNodeId": hub.hub_node_id,
+            "hubNodeName": hub.hub_node_name,
+            "error": format!("Không kết nối được tới Hub {} ({})", hub.hub_node_name, last_err)
+        }),
+    )
+}
+
+pub async fn run_local_hub_proxy(state: Arc<AppState>, std_listener: std::net::TcpListener) {
+    let Ok(listener) = tokio::net::TcpListener::from_std(std_listener) else {
+        emit_log("error", "Failed to convert loopback proxy TcpListener to Tokio");
+        return;
+    };
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+    let app = Router::new()
+        .fallback(any(hub_proxy_handler))
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .with_state(state.clone());
+
+    let msg = format!("🔐 Loopback Hub AI proxy đang chạy trên 127.0.0.1:{}", port);
+    state.push_log(msg.clone());
+    emit_log("info", &msg);
+
+    if let Err(e) = axum::serve(listener, app).await {
+        emit_log("error", &format!("Loopback Hub proxy stopped: {}", e));
+    }
 }

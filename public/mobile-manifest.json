@@ -1,0 +1,19 @@
+{
+  "name": "TunLink AI — Local AI Controller",
+  "short_name": "TunLink AI",
+  "description": "Điều khiển Local AI & AI Swarm trong TunLink Hub trực tiếp từ điện thoại Android / iOS",
+  "start_url": "/mobile",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#090D16",
+  "theme_color": "#090D16",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

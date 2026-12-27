@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#090D16" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="TunLink AI" />
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+  <link rel="apple-touch-icon" href="/logo.svg" />
+  <link rel="manifest" href="/mobile-manifest.json" />
+  <title>TunLink AI — Local AI Controller</title>
+  <link rel="stylesheet" href="/mobile-ai.css" />
+</head>
+<body>
+  <!-- Reconnect Banner (non-blocking when Hub temporarily unreachable) -->
+  <div id="ma-conn-banner" class="ma-conn-banner hidden" role="status">
+    <span id="ma-conn-banner-text">Đang kết nối lại Hub...</span>
+    <button type="button" id="btn-banner-retry" class="ma-banner-btn">Thử lại</button>
+  </div>
+
+  <!-- Login / Unlock View (shown only when /api/chat/session returns authenticated: false) -->
+  <section id="ma-login-view" class="ma-login-view hidden" aria-label="Đăng nhập TunLink AI">
+    <div class="ma-login-card">
+      <div class="ma-login-logo">
+        <img src="/logo.svg" alt="TunLink AI" width="44" height="44" />
+      </div>
+      <h1>TunLink Local AI</h1>
+      <p class="ma-login-sub">Nhập mã PIN điện thoại hoặc mật khẩu Hub để điều khiển Local AI từ xa.</p>
+      <form id="ma-login-form" autocomplete="off">
+        <input id="ma-pin-input" class="ma-pin-input" type="password" inputmode="text" placeholder="Mã PIN / Mật khẩu Hub" autocomplete="current-password" required />
+        <button type="submit" id="btn-ma-login" class="ma-btn ma-btn-primary ma-btn-full">🔓 Mở khóa Local AI</button>
+      </form>
+      <div id="ma-login-err" class="ma-login-err" role="alert"></div>
+      <div class="ma-login-links">
+        <a href="/">← Trang quản trị Hub</a>
+        <a href="/chat">Mở giao diện Desktop</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Mobile AI Cockpit Shell -->
+  <div id="ma-app" class="ma-app hidden">
+    <!-- Compact Top Bar -->
+    <header class="ma-topbar">
+      <button type="button" id="btn-drawer" class="ma-icon-btn" aria-label="Mở danh sách hội thoại">
+        <span aria-hidden="true">☰</span>
+      </button>
+
+      <button type="button" id="btn-model-sheet" class="ma-model-pill" aria-label="Chọn Local AI Model hoặc chế độ">
+        <span id="ma-model-pill-icon" class="ma-pill-icon">✨</span>
+        <span id="ma-model-pill-label" class="ma-pill-label">Đang tải AI...</span>
+        <span class="ma-pill-caret" aria-hidden="true">▾</span>
+      </button>
+
+      <button type="button" id="btn-hub-pill" class="ma-hub-pill" aria-label="Mở trạng thái Hub & Local AI">
+        <span id="ma-hub-dot" class="ma-status-dot"></span>
+        <span id="ma-hub-pill-label">-- PC</span>
+      </button>
+    </header>
+
+    <!-- Main Content Views -->
+    <main class="ma-main">
+      <!-- View 1: Antigravity-Style AI Chat -->
+      <section id="view-chat" class="ma-view ma-view-chat active" aria-label="Trò chuyện Local AI">
+        <div id="ma-chat-stream" class="ma-chat-stream">
+          <div class="ma-welcome">
+            <div class="ma-welcome-glow">✨</div>
+            <h2>TunLink Local AI</h2>
+            <p>Điều khiển Local AI &amp; AI Swarm trong Hub của anh trực tiếp từ điện thoại.</p>
+            <div class="ma-quick-grid">
+              <button type="button" class="ma-quick-card" data-prompt="Kiểm tra tình trạng Hub, các máy đang online, GPU/VRAM và tài nguyên hiện tại.">
+                <span class="ma-q-icon">📊</span>
+                <span class="ma-q-title">Tình trạng Hub &amp; GPU</span>
+                <span class="ma-q-desc">Xem máy online, tải CPU/VRAM</span>
+              </button>
+              <button type="button" class="ma-quick-card" data-prompt="Liệt kê các model Local AI (Ollama/Strata/Basalt/Magnitude) đang cài và đang nạp trên toàn bộ Hub.">
+                <span class="ma-q-icon">🧠</span>
+                <span class="ma-q-title">Kiểm tra Local AI</span>
+                <span class="ma-q-desc">Model đã cài &amp; đang nạp VRAM</span>
+              </button>
+              <button type="button" class="ma-quick-card" data-prompt="Tóm tắt tiến độ công việc gần nhất trên dự án hiện tại và gợi ý bước tiếp theo.">
+                <span class="ma-q-icon">🚀</span>
+                <span class="ma-q-title">Tiếp tục dự án</span>
+                <span class="ma-q-desc">Rà soát việc đang làm dở</span>
+              </button>
+              <button type="button" class="ma-quick-card" data-prompt="Tự kiểm tra các lỗi hoặc vấn đề đang mở trong hệ thống Hub và đề xuất cách sửa.">
+                <span class="ma-q-icon">🛠️</span>
+                <span class="ma-q-title">Tự kiểm tra &amp; sửa lỗi</span>
+                <span class="ma-q-desc">Phát hiện &amp; xử lý vấn đề mở</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <button type="button" id="btn-jump-latest" class="ma-jump-latest hidden" aria-label="Xuống tin mới nhất">↓ Mới nhất</button>
+
+        <!-- Floating Bottom Composer -->
+        <div class="ma-composer-wrap">
+          <div class="ma-context-bar">
+            <button type="button" id="btn-project-sheet" class="ma-ctx-pill">
+              <span>📁</span>
+              <span id="ma-project-label" class="ma-ctx-text">Theo máy</span>
+            </button>
+            <button type="button" id="btn-mode-toggle" class="ma-ctx-pill ma-ctx-mode">
+              <span id="ma-mode-label">🤖 Swarm</span>
+            </button>
+            <button type="button" id="btn-ctx-clear" class="ma-ctx-pill ma-ctx-pct" title="Chạm để xóa ngữ cảnh hội thoại">
+              <span id="ma-ctx-label">Ctx 0%</span>
+            </button>
+          </div>
+
+          <div id="ma-pending-atts" class="ma-pending-atts hidden"></div>
+
+          <div class="ma-composer-box">
+            <input id="ma-file-input" type="file" accept="image/*,video/*" multiple class="hidden" />
+            <button type="button" id="btn-attach" class="ma-c-btn" aria-label="Đính kèm ảnh hoặc video">＋</button>
+            <textarea id="ma-input" class="ma-input" rows="1" placeholder="Nhắn lệnh cho Local AI hoặc Swarm..." enterkeyhint="send"></textarea>
+            <button type="button" id="btn-mic" class="ma-c-btn" aria-label="Nhập bằng giọng nói">🎤</button>
+            <button type="button" id="btn-send" class="ma-send-btn" aria-label="Gửi lệnh">➤</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 2: Hub & Local AI Control -->
+      <section id="view-hub" class="ma-view ma-view-hub" aria-label="Điều khiển Hub và Local AI">
+        <div class="ma-hub-scroll">
+          <div class="ma-card ma-hub-summary">
+            <div class="ma-summary-top">
+              <div>
+                <div class="ma-summary-title" id="ma-hub-title">TunLink Hub</div>
+                <div class="ma-summary-sub" id="ma-hub-sub">Đang đồng bộ trạng thái...</div>
+              </div>
+              <button type="button" id="btn-hub-refresh" class="ma-btn ma-btn-ghost ma-btn-sm">↻ Làm mới</button>
+            </div>
+            <div class="ma-kpi-row">
+              <div class="ma-kpi">
+                <div class="ma-kpi-val" id="kpi-online">0/0</div>
+                <div class="ma-kpi-lbl">PC Online</div>
+              </div>
+              <div class="ma-kpi">
+                <div class="ma-kpi-val" id="kpi-models">0</div>
+                <div class="ma-kpi-lbl">Local Models</div>
+              </div>
+              <div class="ma-kpi">
+                <div class="ma-kpi-val" id="kpi-jobs">0</div>
+                <div class="ma-kpi-lbl">Job đang chạy</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ma-section-head">
+            <h3>🖥️ Máy trong Hub &amp; Local AI Models</h3>
+            <span class="ma-section-hint">Chạm model để đặt làm AI chính</span>
+          </div>
+          <div id="ma-hub-nodes" class="ma-stack"></div>
+
+          <div class="ma-section-head">
+            <h3>⚡ Tác vụ AI đang chạy &amp; gần đây</h3>
+          </div>
+          <div id="ma-hub-jobs" class="ma-stack"></div>
+
+          <div class="ma-section-head">
+            <h3>🗓️ Nhiệm vụ tự động hàng ngày</h3>
+          </div>
+          <div id="ma-daily-tasks" class="ma-stack"></div>
+
+          <div class="ma-section-head">
+            <h3>🧰 Thao tác nhanh</h3>
+          </div>
+          <div class="ma-actions-grid">
+            <button type="button" id="btn-quick-update" class="ma-action-tile hidden">
+              <span>🔄</span>
+              <span>Cập nhật App</span>
+            </button>
+            <button type="button" id="btn-quick-agent" class="ma-action-tile hidden">
+              <span>⚙️</span>
+              <span>Cài đặt Agent</span>
+            </button>
+            <a href="/chat" class="ma-action-tile">
+              <span>💻</span>
+              <span>Giao diện /chat</span>
+            </a>
+            <a href="/" class="ma-action-tile">
+              <span>🏠</span>
+              <span>Trang chủ Hub</span>
+            </a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Standalone PWA Bottom Nav (auto-hidden inside native Android shell) -->
+    <nav id="ma-pwa-nav" class="ma-pwa-nav" aria-label="Điều hướng chính">
+      <button type="button" class="ma-nav-btn active" data-tab="chat">
+        <span class="ma-nav-icon">✨</span>
+        <span class="ma-nav-lbl">Local AI</span>
+      </button>
+      <button type="button" class="ma-nav-btn" data-tab="hub">
+        <span class="ma-nav-icon">🖥️</span>
+        <span class="ma-nav-lbl">Hub &amp; AI</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Backdrop shared by Drawer & Bottom Sheets -->
+  <div id="ma-backdrop" class="ma-backdrop hidden"></div>
+
+  <!-- Slide-over Conversations Drawer -->
+  <aside id="ma-drawer" class="ma-drawer" aria-label="Danh sách cuộc trò chuyện" aria-hidden="true">
+    <div class="ma-drawer-head">
+      <div class="ma-drawer-brand">
+        <img src="/logo.svg" alt="TunLink" width="24" height="24" />
+        <strong>Hội thoại AI</strong>
+      </div>
+      <button type="button" id="btn-close-drawer" class="ma-icon-btn ma-icon-sm" aria-label="Đóng menu">✕</button>
+    </div>
+
+    <div class="ma-drawer-actions">
+      <button type="button" id="btn-new-conv" class="ma-btn ma-btn-primary ma-btn-full">＋ Cuộc trò chuyện mới</button>
+      <input id="ma-conv-search" class="ma-search-input" type="search" placeholder="Tìm hội thoại hoặc dự án..." />
+    </div>
+
+    <div id="ma-conv-list" class="ma-conv-list"></div>
+
+    <div class="ma-drawer-foot">
+      <div class="ma-drawer-meta">
+        <span id="ma-drawer-hub-name">TunLink Hub</span>
+        <span id="ma-drawer-ver">v--</span>
+      </div>
+      <button type="button" id="btn-drawer-agent" class="ma-btn ma-btn-ghost ma-btn-full hidden">⚙️ Cài đặt Agent &amp; Cập nhật</button>
+    </div>
+  </aside>
+
+  <!-- Model & Mode Bottom Sheet -->
+  <section id="ma-model-sheet" class="ma-sheet" role="dialog" aria-modal="true" aria-label="Chọn Local AI Model" aria-hidden="true">
+    <div class="ma-sheet-handle"></div>
+    <div class="ma-sheet-head">
+      <h3>🧠 Chọn Model &amp; Chế độ chạy</h3>
+      <button type="button" class="ma-icon-btn ma-icon-sm" data-close-sheet="ma-model-sheet" aria-label="Đóng">✕</button>
+    </div>
+    <div class="ma-sheet-body">
+      <div class="ma-mode-grid">
+        <button type="button" class="ma-mode-card active" data-mode="swarm">
+          <strong>🤖 Swarm Agent</strong>
+          <span>Tự lập kế hoạch &amp; phối hợp đa máy</span>
+        </button>
+        <button type="button" class="ma-mode-card" data-mode="direct">
+          <strong>⚡ Local AI Trực tiếp</strong>
+          <span>Chat nhanh thẳng với model đã chọn</span>
+        </button>
+      </div>
+      <div id="ma-roster-list" class="ma-roster-list"></div>
+    </div>
+  </section>
+
+  <!-- Project / Machine Bottom Sheet -->
+  <section id="ma-project-sheet" class="ma-sheet" role="dialog" aria-modal="true" aria-label="Chọn Dự án hoặc Máy" aria-hidden="true">
+    <div class="ma-sheet-handle"></div>
+    <div class="ma-sheet-head">
+      <h3>📁 Chọn Dự án / Không gian làm việc</h3>
+      <button type="button" class="ma-icon-btn ma-icon-sm" data-close-sheet="ma-project-sheet" aria-label="Đóng">✕</button>
+    </div>
+    <div class="ma-sheet-body">
+      <div id="ma-project-list" class="ma-project-list"></div>
+    </div>
+  </section>
+
+  <!-- Toast Notification -->
+  <div id="ma-toast" class="ma-toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/mobile-ai.js"></script>
+</body>
+</html>

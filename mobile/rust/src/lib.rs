@@ -6,9 +6,10 @@ mod state;
 mod wol;
 
 use crate::network::{
-    control_hub_pc, join_by_uri, refresh_hub_control_acl, relinquish_hub_control_acl,
-    run_local_http_server, run_tunnel_supervisor, run_udp_discovery_beacon, unlock_hub_control_acl,
-    wake_mac_smart, wake_target_smart,
+    bind_local_hub_proxy_listener, control_hub_pc, join_by_uri, refresh_hub_control_acl,
+    relinquish_hub_control_acl, run_local_http_server, run_local_hub_proxy,
+    run_tunnel_supervisor, run_udp_discovery_beacon, unlock_hub_control_acl, wake_mac_smart,
+    wake_target_smart,
 };
 use crate::platform::{emit_log, init_jni_host};
 use crate::state::AppState;
@@ -84,6 +85,13 @@ pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeInitAndStart(
         rt.spawn(async move { run_udp_discovery_beacon(s2).await });
         let s3 = state.clone();
         rt.spawn(async move { run_tunnel_supervisor(s3).await });
+        if let Some((listener, port)) = bind_local_hub_proxy_listener() {
+            *state.proxy_port.lock().unwrap() = port;
+            let s4 = state.clone();
+            rt.spawn(async move { run_local_hub_proxy(s4, listener).await });
+        } else {
+            emit_log("error", "Failed to bind loopback Hub proxy listener on 127.0.0.1:0");
+        }
         state.push_log("🦀 TunLink Rust Core đã khởi động!".to_string());
         emit_log("info", "TunLink Rust Core started");
     }
@@ -262,9 +270,70 @@ pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeNotifyNetworkChan
     _class: JClass,
 ) {
     if let Some(state) = APP_STATE.get() {
+        state.clear_preferred_hub_urls();
         state.push_log("📡 Mạng thay đổi — kiểm tra lại kết nối Hub...".to_string());
         state.tunnel_wakeup.notify_waiters();
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeGetHubProxyInfo(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let Some(state) = APP_STATE.get() else {
+        return to_jstring(
+            &mut env,
+            &json!({ "ok": false, "port": 0, "hasHubs": false }).to_string(),
+        );
+    };
+    let port = *state.proxy_port.lock().unwrap();
+    let cfg = state.config.read().unwrap().clone();
+    let statuses = state.hub_status.read().unwrap().clone();
+    let connected_count = cfg
+        .hubs
+        .keys()
+        .filter(|id| statuses.get(*id).map(|s| s.connected).unwrap_or(false))
+        .count();
+    let active_hub_id = state
+        .get_active_hub()
+        .map(|h| h.hub_node_id)
+        .unwrap_or_default();
+
+    let out = json!({
+        "ok": port > 0,
+        "port": port,
+        "token": state.proxy_token,
+        "activeHubId": active_hub_id,
+        "hasHubs": !cfg.hubs.is_empty(),
+        "connectedCount": connected_count
+    })
+    .to_string();
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeSetActiveHub(
+    mut env: JNIEnv,
+    _class: JClass,
+    hub_id: JString,
+) -> jstring {
+    let hid = jstr_to_string(&mut env, hub_id);
+    let Some(state) = APP_STATE.get() else {
+        return to_jstring(
+            &mut env,
+            &json!({ "ok": false, "error": "Rust Core chưa khởi động." }).to_string(),
+        );
+    };
+    let ok = state.set_active_hub(&hid);
+    let active_id = state
+        .get_active_hub()
+        .map(|h| h.hub_node_id)
+        .unwrap_or_default();
+    to_jstring(
+        &mut env,
+        &json!({ "ok": ok, "activeHubId": active_id }).to_string(),
+    )
 }
 
 #[no_mangle]

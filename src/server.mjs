@@ -381,7 +381,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.148';
+let APP_VERSION = '5.25.149';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -8103,8 +8103,10 @@ async function handleRequestInner(req, res) {
     // 1B. MOBILE CHAT PWA AUTH & CHAT/SWARM ENDPOINTS (Phone + Desktop!)
     // =========================================================
     if (req.method === 'GET' && pathname === '/api/chat/session') {
+      const peerAuthed = isSwarmPeerAuthorized(req);
       return sendJson(res, 200, {
-        authenticated: isMobileOrLocalAuthorized(req),
+        authenticated: isMobileOrLocalAuthorized(req) || peerAuthed,
+        authSource: peerAuthed ? 'paired-device' : (isLocalRequest(req) ? 'local' : 'session'),
         isLocal: isLocalRequest(req),
         nodeName: config.nodeName,
         version: APP_VERSION
@@ -23278,6 +23280,14 @@ async function handleRequestInner(req, res) {
       }
 
       const mobileShortcuts = new Map([
+        ['/mobile', 'mobile-ai.html'],
+        ['/mobile/', 'mobile-ai.html'],
+        ['/mobile-ai', 'mobile-ai.html'],
+        ['/mobile-ai/', 'mobile-ai.html'],
+        ['/mobile-ai.html', 'mobile-ai.html'],
+        ['/mobile-ai.css', 'mobile-ai.css'],
+        ['/mobile-ai.js', 'mobile-ai.js'],
+        ['/mobile-manifest.json', 'mobile-manifest.json'],
         ['/chat', 'chat.html'],
         ['/chat/', 'chat.html'],
         ['/chat.html', 'chat.html'],

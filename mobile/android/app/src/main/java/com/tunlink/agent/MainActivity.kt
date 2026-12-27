@@ -1,7 +1,10 @@
 package com.tunlink.agent
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -19,13 +22,27 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -35,6 +52,7 @@ import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -42,6 +60,25 @@ class MainActivity : AppCompatActivity() {
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val uiHandler = Handler(Looper.getMainLooper())
 
+    // Navigation & Shell
+    private var activeTabIndex = 0 // 0 = Local AI, 1 = Hub, 2 = Agent
+    private lateinit var aiContainer: FrameLayout
+    private lateinit var agentScroll: ScrollView
+    private lateinit var webView: WebView
+    private lateinit var aiEmptyOverlay: LinearLayout
+    private lateinit var aiOfflineOverlay: LinearLayout
+    private lateinit var tvOfflineDetail: TextView
+    private lateinit var tabAiBtn: TextView
+    private lateinit var tabHubBtn: TextView
+    private lateinit var tabAgentBtn: TextView
+
+    // WebView State
+    private var webViewLoaded = false
+    private var webViewProxyPort = 0
+    private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingAudioPermRequest: PermissionRequest? = null
+
+    // Agent Dashboard Views
     private lateinit var tvStatusHeader: TextView
     private lateinit var tvNodeMeta: TextView
     private lateinit var tvUpdateStatus: TextView
@@ -63,6 +100,29 @@ class MainActivity : AppCompatActivity() {
         if (!contents.isNullOrBlank()) {
             joinWithUri(contents)
         }
+    }
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val cb = fileUploadCallback
+        fileUploadCallback = null
+        if (cb == null) return@registerForActivityResult
+        if (result.resultCode != Activity.RESULT_OK || result.data == null) {
+            cb.onReceiveValue(null)
+            return@registerForActivityResult
+        }
+        val data = result.data!!
+        val uris = ArrayList<Uri>()
+        val clip = data.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i).uri?.let { uris.add(it) }
+            }
+        } else {
+            data.data?.let { uris.add(it) }
+        }
+        cb.onReceiveValue(if (uris.isNotEmpty()) uris.toTypedArray() else null)
     }
 
     private val projectionLauncher = registerForActivityResult(
@@ -102,12 +162,19 @@ class MainActivity : AppCompatActivity() {
         }
         AgentKeepAlive.ensureWatchdogScheduled(this)
         buildUi()
+        setupBackHandler()
         AppUpdater.onStatusChanged = { st ->
-            uiHandler.post { renderUpdateCard(st) }
+            uiHandler.post {
+                renderUpdateCard(st)
+                updateBottomNavUi()
+            }
         }
         handleDeepLinkIntent(intent)
         if (intent?.getBooleanExtra(AppUpdater.EXTRA_TRIGGER_INSTALL, false) == true) {
+            selectTab(2)
             uiHandler.postDelayed({ triggerInstallApk() }, 400)
+        } else {
+            selectTab(0)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -116,8 +183,39 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun setupBackHandler() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (activeTabIndex == 0 || activeTabIndex == 1) {
+                    webView.evaluateJavascript("(window.__tunlinkHandleBack && window.__tunlinkHandleBack()) || false") { res ->
+                        if (res == "true") return@evaluateJavascript
+                        if (activeTabIndex == 1) {
+                            selectTab(0)
+                        } else if (webView.canGoBack()) {
+                            webView.goBack()
+                        } else {
+                            moveTaskToBack(true)
+                        }
+                    }
+                } else {
+                    selectTab(0)
+                }
+            }
+        })
+    }
+
     override fun onDestroy() {
         AppUpdater.onStatusChanged = null
+        fileUploadCallback?.onReceiveValue(null)
+        fileUploadCallback = null
+        try {
+            pendingAudioPermRequest?.deny()
+            pendingAudioPermRequest = null
+        } catch (_: Throwable) {}
+        try {
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        } catch (_: Throwable) {}
         super.onDestroy()
     }
 
@@ -125,6 +223,7 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         handleDeepLinkIntent(intent)
         if (intent.getBooleanExtra(AppUpdater.EXTRA_TRIGGER_INSTALL, false)) {
+            selectTab(2)
             triggerInstallApk()
         }
     }
@@ -133,6 +232,17 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 102 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             startQrScan()
+        } else if (requestCode == 104) {
+            val req = pendingAudioPermRequest
+            pendingAudioPermRequest = null
+            if (req != null) {
+                if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                    req.grant(req.resources)
+                } else {
+                    req.deny()
+                    toast("⚠️ Cần quyền Micro để nhập lệnh bằng giọng nói.")
+                }
+            }
         }
     }
 
@@ -140,6 +250,12 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         uiHandler.removeCallbacks(refreshTick)
         refreshTick.run()
+        if (activeTabIndex == 0 || activeTabIndex == 1) {
+            syncAiOverlayState()
+            if (webViewLoaded) {
+                webView.evaluateJavascript("window.__tunlinkReloadState && window.__tunlinkReloadState()", null)
+            }
+        }
     }
 
     override fun onPause() {
@@ -179,6 +295,524 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildUi() {
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#090D16"))
+        }
+
+        val contentFrame = FrameLayout(this)
+
+        // Layer 1: Local AI & Hub Cockpit Container (WebView + Onboarding + Offline Overlay)
+        aiContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#090D16"))
+        }
+        webView = buildAiWebView()
+        aiContainer.addView(
+            webView,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        aiEmptyOverlay = buildAiEmptyOverlay()
+        aiContainer.addView(
+            aiEmptyOverlay,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        aiOfflineOverlay = buildAiOfflineOverlay()
+        aiContainer.addView(
+            aiOfflineOverlay,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        contentFrame.addView(
+            aiContainer,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+
+        // Layer 2: Existing Native Agent Dashboard
+        agentScroll = buildAgentDashboardScroll()
+        contentFrame.addView(
+            agentScroll,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+
+        outer.addView(
+            contentFrame,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        )
+
+        // Native 3-Tab Bottom Navigation Bar
+        outer.addView(
+            buildBottomNavBar(),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58))
+        )
+
+        setContentView(outer)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun buildAiWebView(): WebView {
+        val wv = WebView(this)
+        wv.setBackgroundColor(Color.parseColor("#090D16"))
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, false)
+
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            allowFileAccess = false
+            allowContentAccess = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            mediaPlaybackRequiresUserGesture = false
+            cacheMode = WebSettings.LOAD_DEFAULT
+            userAgentString = "$userAgentString TunLinkAndroidAI/1.0"
+        }
+
+        wv.addJavascriptInterface(NativeJsBridge(), "TunLinkNative")
+
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val uri = request?.url ?: return false
+                val host = uri.host ?: ""
+                if (host == "127.0.0.1" || host == "localhost") {
+                    return false
+                }
+                if (uri.scheme == "http" || uri.scheme == "https") {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    } catch (_: Throwable) {
+                        toast("⚠️ Không mở được liên kết ngoài.")
+                    }
+                    return true
+                }
+                return false
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                if (request?.isForMainFrame == true) {
+                    uiHandler.post {
+                        showOfflineOverlay("Không kết nối được tới proxy hoặc Hub PC (${error?.description ?: "Lỗi mạng"}).")
+                    }
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 500) {
+                    val code = errorResponse?.statusCode ?: 502
+                    uiHandler.post {
+                        showOfflineOverlay(
+                            if (code == 503) "Chưa có Hub TunLink nào được ghép đôi."
+                            else "Hub PC hiện đang tắt hoặc không phản hồi (HTTP $code)."
+                        )
+                    }
+                }
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (url != null && url.contains("/mobile")) {
+                    webViewLoaded = true
+                    aiOfflineOverlay.visibility = View.GONE
+                    val tabName = if (activeTabIndex == 1) "hub" else "chat"
+                    view?.evaluateJavascript("window.__tunlinkSetMobileTab && window.__tunlinkSetMobileTab('$tabName')", null)
+                }
+            }
+        }
+
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                view: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                fileUploadCallback?.onReceiveValue(null)
+                fileUploadCallback = filePathCallback
+                return try {
+                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                    fileChooserLauncher.launch(Intent.createChooser(intent, "Chọn ảnh hoặc video"))
+                    true
+                } catch (_: Throwable) {
+                    fileUploadCallback?.onReceiveValue(null)
+                    fileUploadCallback = null
+                    false
+                }
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                if (request == null) return
+                val wantsAudio = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+                if (wantsAudio) {
+                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        request.grant(request.resources)
+                    } else {
+                        pendingAudioPermRequest = request
+                        ActivityCompat.requestPermissions(
+                            this@MainActivity,
+                            arrayOf(Manifest.permission.RECORD_AUDIO),
+                            104
+                        )
+                    }
+                } else {
+                    request.deny()
+                }
+            }
+        }
+
+        return wv
+    }
+
+    private fun buildAiEmptyOverlay(): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#090D16"))
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+            visibility = View.GONE
+
+            val card = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = cardBg("#0F172A", "#38BDF8")
+                setPadding(dp(22), dp(26), dp(22), dp(26))
+            }
+            card.addView(TextView(this@MainActivity).apply {
+                text = "✨"
+                textSize = 42f
+                gravity = Gravity.CENTER
+            })
+            card.addView(TextView(this@MainActivity).apply {
+                text = "TunLink Local AI"
+                textSize = 23f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#F8FAFC"))
+                gravity = Gravity.CENTER
+                setPadding(0, dp(8), 0, dp(6))
+            })
+            card.addView(TextView(this@MainActivity).apply {
+                text = "Điều khiển Local AI & Swarm trong Hub của anh trực tiếp trên điện thoại.\nQuét mã QR trên Dashboard PC để kết nối — không cần nhập mật khẩu!"
+                textSize = 13.5f
+                setTextColor(Color.parseColor("#94A3B8"))
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, dp(18))
+            })
+            card.addView(
+                btnStyle("#0284C7").apply {
+                    text = "📷 Quét mã QR trên PC"
+                    setOnClickListener { startQrScan() }
+                },
+                lpMarginBottom(10)
+            )
+            card.addView(
+                btnStyle("#334155").apply {
+                    text = "🔗 Dán Link kết nối"
+                    setOnClickListener { showPasteLinkDialog() }
+                },
+                lpMarginBottom(10)
+            )
+            card.addView(
+                btnStyle("#1E293B", Color.parseColor("#CBD5E1")).apply {
+                    text = "⚙️ Mở cài đặt Agent"
+                    setOnClickListener { selectTab(2) }
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+            addView(
+                card,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+        }
+    }
+
+    private fun buildAiOfflineOverlay(): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#090D16"))
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+            visibility = View.GONE
+
+            val card = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = cardBg("#111C33", "#F59E0B")
+                setPadding(dp(22), dp(24), dp(22), dp(24))
+            }
+            card.addView(TextView(this@MainActivity).apply {
+                text = "🟡 Không kết nối được tới Hub PC"
+                textSize = 18f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#FDE68A"))
+                gravity = Gravity.CENTER
+            })
+            tvOfflineDetail = TextView(this@MainActivity).apply {
+                text = "Máy tính Hub có thể đang ngủ hoặc đổi mạng Wi-Fi / 4G."
+                textSize = 13f
+                setTextColor(Color.parseColor("#CBD5E1"))
+                gravity = Gravity.CENTER
+                setPadding(0, dp(8), 0, dp(16))
+            }
+            card.addView(tvOfflineDetail)
+            card.addView(
+                btnStyle("#0284C7").apply {
+                    text = "🔄 Thử kết nối lại"
+                    setOnClickListener {
+                        RustBridge.nativeNotifyNetworkChanged()
+                        loadAiWebView(forceReload = true)
+                    }
+                },
+                lpMarginBottom(10)
+            )
+            card.addView(
+                btnStyle("#D97706").apply {
+                    text = "⚡ Bật PC từ xa (Wake-on-LAN)"
+                    setOnClickListener { wakeActiveOrFirstHub() }
+                },
+                lpMarginBottom(10)
+            )
+            card.addView(
+                btnStyle("#334155").apply {
+                    text = "⚙️ Mở tab Agent"
+                    setOnClickListener { selectTab(2) }
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+            addView(
+                card,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            )
+        }
+    }
+
+    private fun buildBottomNavBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#0D1424"))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0D1424"))
+                setStroke(dp(1), Color.parseColor("#1E293B"))
+            }
+        }
+        fun makeTab(label: String, idx: Int): TextView {
+            return TextView(this).apply {
+                text = label
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                setOnClickListener { selectTab(idx) }
+            }
+        }
+        tabAiBtn = makeTab("✨ Local AI", 0)
+        tabHubBtn = makeTab("🖥️ Hub", 1)
+        tabAgentBtn = makeTab("⚙️ Agent", 2)
+        val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+            marginStart = dp(3)
+            marginEnd = dp(3)
+        }
+        bar.addView(tabAiBtn, lp)
+        bar.addView(tabHubBtn, LinearLayout.LayoutParams(lp))
+        bar.addView(tabAgentBtn, LinearLayout.LayoutParams(lp))
+        return bar
+    }
+
+    private fun updateBottomNavUi() {
+        val hasReadyUpdate = AppUpdater.currentStatus.state == "ready" && AppUpdater.currentStatus.downloadedApkPath.isNotBlank()
+        tabAgentBtn.text = if (hasReadyUpdate) "⚙️ Cập nhật ●" else "⚙️ Agent"
+
+        val tabs = listOf(tabAiBtn, tabHubBtn, tabAgentBtn)
+        tabs.forEachIndexed { idx, tv ->
+            val active = idx == activeTabIndex
+            val isUpdAlert = idx == 2 && hasReadyUpdate && !active
+            tv.setTextColor(
+                Color.parseColor(
+                    when {
+                        active -> "#38BDF8"
+                        isUpdAlert -> "#86EFAC"
+                        else -> "#94A3B8"
+                    }
+                )
+            )
+            tv.background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(
+                    when {
+                        active -> Color.parseColor("#132A4A")
+                        isUpdAlert -> Color.parseColor("#0D2B1D")
+                        else -> Color.TRANSPARENT
+                    }
+                )
+            }
+        }
+    }
+
+    private fun selectTab(index: Int) {
+        activeTabIndex = index
+        updateBottomNavUi()
+        if (index == 0 || index == 1) {
+            aiContainer.visibility = View.VISIBLE
+            agentScroll.visibility = View.GONE
+            syncAiOverlayState()
+            if (webViewLoaded) {
+                val tabName = if (index == 1) "hub" else "chat"
+                webView.evaluateJavascript("window.__tunlinkSetMobileTab && window.__tunlinkSetMobileTab('$tabName')", null)
+            }
+        } else {
+            aiContainer.visibility = View.GONE
+            agentScroll.visibility = View.VISIBLE
+            refreshDashboard()
+        }
+    }
+
+    private fun getProxyInfo(): JSONObject {
+        val raw = try { RustBridge.nativeGetHubProxyInfo() } catch (_: Throwable) { "{}" }
+        return try { JSONObject(raw) } catch (_: Throwable) { JSONObject() }
+    }
+
+    private fun syncAiOverlayState() {
+        val info = getProxyInfo()
+        val hasHubs = info.optBoolean("hasHubs", false)
+        if (!hasHubs) {
+            aiEmptyOverlay.visibility = View.VISIBLE
+            aiOfflineOverlay.visibility = View.GONE
+            return
+        }
+        aiEmptyOverlay.visibility = View.GONE
+        val port = info.optInt("port", 0)
+        if (!webViewLoaded || port != webViewProxyPort) {
+            loadAiWebView(forceReload = false)
+        }
+    }
+
+    private fun loadAiWebView(forceReload: Boolean) {
+        val info = getProxyInfo()
+        val hasHubs = info.optBoolean("hasHubs", false)
+        if (!hasHubs) {
+            aiEmptyOverlay.visibility = View.VISIBLE
+            aiOfflineOverlay.visibility = View.GONE
+            return
+        }
+        val port = info.optInt("port", 0)
+        val token = info.optString("token", "")
+        if (port <= 0 || token.isBlank()) {
+            showOfflineOverlay("Lõi Rust proxy chưa sẵn sàng — vui lòng thử lại sau giây lát.")
+            return
+        }
+        aiEmptyOverlay.visibility = View.GONE
+        aiOfflineOverlay.visibility = View.GONE
+        if (!forceReload && webViewLoaded && port == webViewProxyPort) {
+            return
+        }
+        webViewProxyPort = port
+        webViewLoaded = false
+        val encTok = URLEncoder.encode(token, "UTF-8")
+        val nextPath = URLEncoder.encode("/mobile?native=1", "UTF-8")
+        val authUrl = "http://127.0.0.1:$port/__tunlink_auth?token=$encTok&next=$nextPath"
+        webView.loadUrl(authUrl)
+    }
+
+    private fun showOfflineOverlay(detail: String) {
+        tvOfflineDetail.text = detail
+        aiOfflineOverlay.visibility = View.VISIBLE
+    }
+
+    private fun wakeActiveOrFirstHub() {
+        val info = getProxyInfo()
+        val hid = info.optString("activeHubId", "")
+        if (hid.isNotBlank()) {
+            wakeTargetById(hid, "Hub PC")
+        } else {
+            showWakeMacDialog()
+        }
+    }
+
+    private inner class NativeJsBridge {
+        @JavascriptInterface
+        fun openQrScanner() {
+            uiHandler.post { startQrScan() }
+        }
+
+        @JavascriptInterface
+        fun openAgentSettings() {
+            uiHandler.post { selectTab(2) }
+        }
+
+        @JavascriptInterface
+        fun switchTab(index: Int) {
+            uiHandler.post { selectTab(index.coerceIn(0, 2)) }
+        }
+
+        @JavascriptInterface
+        fun wakeTarget(nodeId: String) {
+            uiHandler.post { wakeTargetById(nodeId, nodeId) }
+        }
+
+        @JavascriptInterface
+        fun setActiveHub(hubId: String) {
+            bgExecutor.execute {
+                RustBridge.nativeSetActiveHub(hubId)
+                uiHandler.post { loadAiWebView(forceReload = true) }
+            }
+        }
+
+        @JavascriptInterface
+        fun checkForUpdate() {
+            uiHandler.post {
+                toast("⏳ Đang kiểm tra bản cập nhật mới từ GitHub & Hub...")
+                val autoInst = AgentKeepAlive.isAutoInstallUpdates(this@MainActivity)
+                AppUpdater.checkAndDownloadAsync(
+                    this@MainActivity,
+                    autoDownload = true,
+                    notifyIfReady = false,
+                    autoInstall = autoInst
+                ) { st ->
+                    uiHandler.post {
+                        renderUpdateCard(st)
+                        updateBottomNavUi()
+                        toast(st.message)
+                        if (st.state == "ready") selectTab(2)
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun copyText(text: String) {
+            uiHandler.post {
+                try {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("TunLink", text))
+                } catch (_: Throwable) {}
+            }
+        }
+
+        @JavascriptInterface
+        fun getAppInfoJson(): String {
+            val (code, name) = AppUpdater.getInstalledVersion(this@MainActivity)
+            val info = getProxyInfo()
+            return JSONObject().apply {
+                put("versionCode", code)
+                put("versionName", name)
+                put("activeHubId", info.optString("activeHubId", ""))
+                put("hasHubs", info.optBoolean("hasHubs", false))
+                put("updateState", AppUpdater.currentStatus.state)
+            }.toString()
+        }
+    }
+
+    private fun buildAgentDashboardScroll(): ScrollView {
         val scroll = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#0B1120"))
             isFillViewport = true
@@ -285,6 +919,7 @@ class MainActivity : AppCompatActivity() {
                 ) { st ->
                     uiHandler.post {
                         renderUpdateCard(st)
+                        updateBottomNavUi()
                         toast(st.message)
                     }
                 }
@@ -292,7 +927,7 @@ class MainActivity : AppCompatActivity() {
         }
         btnInstallUpdate = btnStyle("#16A34A").apply {
             text = "⬇️ Cài bản mới ngay"
-            visibility = android.view.View.GONE
+            visibility = View.GONE
             setOnClickListener { triggerInstallApk() }
         }
         updBtnRow.addView(btnCheckUpdate, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
@@ -434,7 +1069,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(logCard)
 
         scroll.addView(root)
-        setContentView(scroll)
+        return scroll
     }
 
     private fun sectionTitle(text: String): TextView = TextView(this).apply {
@@ -497,6 +1132,10 @@ class MainActivity : AppCompatActivity() {
             uiHandler.post {
                 if (res.optBoolean("ok", false)) {
                     toast(res.optString("message", "✅ Kết nối thành công!"))
+                    val hid = res.optString("hubNodeId", "")
+                    if (hid.isNotBlank()) RustBridge.nativeSetActiveHub(hid)
+                    loadAiWebView(forceReload = true)
+                    selectTab(0)
                 } else {
                     val err = res.optString("error", "Kết nối thất bại")
                     toast("❌ $err")
@@ -532,7 +1171,7 @@ class MainActivity : AppCompatActivity() {
         )
         tvNodeMeta.text = "Tên: $nodeName • ID: $nodeId\nLAN IP: http://$lanIp:48788 • Android ${Build.VERSION.RELEASE} (${Build.SUPPORTED_ABIS.firstOrNull() ?: ""})"
 
-        // Render paired Hubs (with 1-tap Wake-on-LAN using auto-saved MAC!)
+        // Render paired Hubs (with ✨ Mở AI + 1-tap Wake-on-LAN)
         hubsContainer.removeAllViews()
         if (hubs != null && hubs.length() > 0) {
             for (i in 0 until hubs.length()) {
@@ -582,9 +1221,19 @@ class MainActivity : AppCompatActivity() {
                         ).apply { marginEnd = dp(6) }
                     )
                 }
+                addActionBtn(btnStyle("#0284C7").apply {
+                    text = "✨ Mở AI"
+                    textSize = 11.5f
+                    setPadding(dp(9), dp(6), dp(9), dp(6))
+                    setOnClickListener {
+                        RustBridge.nativeSetActiveHub(hid)
+                        loadAiWebView(forceReload = true)
+                        selectTab(0)
+                    }
+                })
                 if (controlAllowed) {
                     addActionBtn(btnStyle("#1D4ED8").apply {
-                        text = "🔒 Khóa PC"
+                        text = "🔒 Khóa"
                         textSize = 11.5f
                         setPadding(dp(9), dp(6), dp(9), dp(6))
                         setOnClickListener { controlHubPc(hid, hname, "lock") }
@@ -600,7 +1249,7 @@ class MainActivity : AppCompatActivity() {
                     val webUrl = pubUrl.ifBlank { lanUrl }
                     if (webUrl.startsWith("http://") || webUrl.startsWith("https://")) {
                         addActionBtn(btnStyle("#0F766E").apply {
-                            text = "🌐 Web"
+                            text = "🌐"
                             textSize = 11.5f
                             setPadding(dp(9), dp(6), dp(9), dp(6))
                             setOnClickListener {
@@ -612,24 +1261,12 @@ class MainActivity : AppCompatActivity() {
                             }
                         })
                     }
-                    addActionBtn(btnStyle("#475569").apply {
-                        text = "🔓 Bỏ quyền"
-                        textSize = 11.5f
-                        setPadding(dp(9), dp(6), dp(9), dp(6))
-                        setOnClickListener { relinquishHubControl(hid, hname) }
-                    })
                 } else {
                     addActionBtn(btnStyle("#2563EB").apply {
-                        text = "🔑 Nhập PIN xin quyền"
+                        text = "🔑 PIN"
                         textSize = 11.5f
                         setPadding(dp(9), dp(6), dp(9), dp(6))
                         setOnClickListener { showPinUnlockDialog(hid, hname) }
-                    })
-                    addActionBtn(btnStyle("#334155").apply {
-                        text = "🔄 Kiểm tra quyền"
-                        textSize = 11.5f
-                        setPadding(dp(9), dp(6), dp(9), dp(6))
-                        setOnClickListener { refreshHubControl(hid, hname) }
                     })
                 }
                 btnGroup.addView(btnStyle("#991B1B").apply {
@@ -639,6 +1276,7 @@ class MainActivity : AppCompatActivity() {
                     setOnClickListener {
                         RustBridge.nativeUnpairHub(hid)
                         refreshDashboard()
+                        syncAiOverlayState()
                     }
                 })
                 card.addView(tv)
@@ -647,7 +1285,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Also show other LAN PCs whose MACs were auto-synced from Hub for 1-tap Wake-on-LAN!
+        // Also show other LAN PCs whose MACs were auto-synced from Hub for 1-tap Wake-on-LAN
         val knownPeers = st.optJSONArray("knownPeers")
         if (knownPeers != null && knownPeers.length() > 0) {
             for (i in 0 until knownPeers.length()) {
@@ -722,7 +1360,11 @@ class MainActivity : AppCompatActivity() {
         } else {
             ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         }
+        val micOn = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
+        addPermRow("🎤 Micro (Ra lệnh AI bằng giọng nói)", micOn) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 104)
+        }
         addPermRow("♿ Quyền Trợ năng (Điều khiển & Đọc UI)", accOn) {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             toast("Bật 'TunLink AI Remote Control' trong Dịch vụ đã cài đặt!")
@@ -788,9 +1430,9 @@ class MainActivity : AppCompatActivity() {
             )
         )
         btnInstallUpdate.visibility = if (st.state == "ready" && st.downloadedApkPath.isNotBlank()) {
-            android.view.View.VISIBLE
+            View.VISIBLE
         } else {
-            android.view.View.GONE
+            View.GONE
         }
     }
 
@@ -854,38 +1496,6 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Hủy", null)
             .show()
-    }
-
-    private fun refreshHubControl(hubId: String, hubName: String) {
-        toast("🔄 Đang kiểm tra quyền điều khiển từ $hubName...")
-        bgExecutor.execute {
-            val raw = RustBridge.nativeRefreshHubControl(hubId)
-            val res = try { JSONObject(raw) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", raw) }
-            uiHandler.post {
-                if (res.optBoolean("ok", false)) {
-                    val allowed = res.optBoolean("allowed", false)
-                    toast(if (allowed) "✅ $hubName đã cấp quyền điều khiển!" else "🔒 $hubName chưa cấp quyền cho điện thoại này.")
-                } else {
-                    toast("⚠️ " + res.optString("error", "Không kiểm tra được quyền"))
-                }
-                refreshDashboard()
-            }
-        }
-    }
-
-    private fun relinquishHubControl(hubId: String, hubName: String) {
-        bgExecutor.execute {
-            val raw = RustBridge.nativeRelinquishHubControl(hubId)
-            val res = try { JSONObject(raw) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", raw) }
-            uiHandler.post {
-                if (res.optBoolean("ok", false)) {
-                    toast("🔒 Đã bỏ quyền điều khiển $hubName.")
-                } else {
-                    toast("⚠️ " + res.optString("error", "Không bỏ được quyền"))
-                }
-                refreshDashboard()
-            }
-        }
     }
 
     private fun controlHubPc(hubId: String, hubName: String, action: String) {

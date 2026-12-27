@@ -1,4 +1,4 @@
-use crate::proto::{generate_mobile_node_id, AgentConfig, KnownPeerMac, TrustedHub};
+use crate::proto::{generate_mobile_node_id, random_hex, AgentConfig, KnownPeerMac, TrustedHub};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -50,6 +50,10 @@ pub struct AppState {
     pub tunnel_wakeup: Notify,
     pub busy: Mutex<bool>,
     pub current_task: Mutex<Option<String>>,
+    pub proxy_port: Mutex<u16>,
+    pub proxy_token: String,
+    pub active_hub_id: RwLock<String>,
+    pub preferred_hub_urls: RwLock<HashMap<String, String>>,
 }
 
 impl AppState {
@@ -76,6 +80,10 @@ impl AppState {
             tunnel_wakeup: Notify::new(),
             busy: Mutex::new(false),
             current_task: Mutex::new(None),
+            proxy_port: Mutex::new(0),
+            proxy_token: random_hex(24),
+            active_hub_id: RwLock::new(String::new()),
+            preferred_hub_urls: RwLock::new(HashMap::new()),
         })
     }
 
@@ -171,10 +179,46 @@ impl AppState {
         };
         if removed {
             self.hub_status.write().unwrap().remove(hub_node_id);
+            self.preferred_hub_urls.write().unwrap().remove(hub_node_id);
+            {
+                let mut active = self.active_hub_id.write().unwrap();
+                if *active == hub_node_id {
+                    active.clear();
+                }
+            }
             self.save_config();
             self.tunnel_wakeup.notify_waiters();
         }
         removed
+    }
+
+    pub fn get_active_hub(&self) -> Option<TrustedHub> {
+        let cfg = self.config.read().unwrap();
+        let active_id = self.active_hub_id.read().unwrap().clone();
+        if !active_id.is_empty() {
+            if let Some(h) = cfg.hubs.get(&active_id) {
+                return Some(h.clone());
+            }
+        }
+        let statuses = self.hub_status.read().unwrap();
+        for h in cfg.hubs.values() {
+            if statuses.get(&h.hub_node_id).map(|s| s.connected).unwrap_or(false) {
+                return Some(h.clone());
+            }
+        }
+        cfg.hubs.values().next().cloned()
+    }
+
+    pub fn set_active_hub(&self, hub_id: &str) -> bool {
+        let exists = self.config.read().unwrap().hubs.contains_key(hub_id);
+        if exists {
+            *self.active_hub_id.write().unwrap() = hub_id.to_string();
+        }
+        exists
+    }
+
+    pub fn clear_preferred_hub_urls(&self) {
+        self.preferred_hub_urls.write().unwrap().clear();
     }
 
     pub fn get_unlock_credentials(&self) -> (String, bool, String) {
