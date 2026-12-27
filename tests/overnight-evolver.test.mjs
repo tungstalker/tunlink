@@ -132,3 +132,14 @@ test('OvernightEvolver rejects unsafe proposals, anonymizes & publishes safe ins
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Dashboard UI wires #card-overnight-supervision and overnight status endpoints', () => {
+  const html = fs.readFileSync(path.resolve('public/index.html'), 'utf8');
+  const js = fs.readFileSync(path.resolve('public/app.js'), 'utf8');
+  assert.match(html, /id="card-overnight-supervision"/);
+  assert.match(html, /id="btn-ov-run"/);
+  assert.match(html, /id="btn-ov-report"/);
+  assert.match(js, /\/api\/evolve\/overnight\/status/);
+  assert.match(js, /\/api\/evolve\/overnight\/report/);
+  assert.match(js, /\/api\/swarm\/peer-healer/);
+});

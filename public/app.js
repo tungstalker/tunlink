@@ -19295,6 +19295,86 @@ document.getElementById('btn-gmesh-sync')?.addEventListener('click', async () =>
 document.getElementById('btn-gmesh-refresh')?.addEventListener('click', loadAllianceGlobalMesh);
 setTimeout(loadAllianceGlobalMesh, 1600);
 
+async function loadOvernightSupervision() {
+  const card = document.getElementById('card-overnight-supervision');
+  if (!card) return;
+  try {
+    const [healRes, ovRes] = await Promise.all([
+      fetch('/api/swarm/peer-healer'),
+      fetch('/api/evolve/overnight/status')
+    ]);
+    const heal = healRes.ok ? await safeReadJson(healRes) : null;
+    const ov = ovRes.ok ? await safeReadJson(ovRes) : null;
+    const hb = document.getElementById('ov-healer-badge');
+    if (hb && heal?.ok) {
+      const active = (heal.activeIncidents || []).length;
+      const rec = heal.stats?.recoveredCount || 0;
+      hb.textContent = `Peer-Healer: ${heal.healthMonitorActive ? 'ON' : 'OFF'} • sự cố: ${active} • đã cứu: ${rec}`;
+    }
+    const db = document.getElementById('ov-drift-badge');
+    if (db && heal?.ok) {
+      db.textContent = `Nudge lệch ver: ${heal.stats?.driftNudges || 0}`;
+    }
+    const cb = document.getElementById('ov-cycles-badge');
+    if (cb && ov?.ok) {
+      const last = ov.lastCycle ? (ov.lastCycle.ok ? 'PASS' : 'FAIL') : '—';
+      cb.textContent = `Vòng tiến hóa: ${ov.stats?.passedCycles || 0}/${ov.stats?.totalCycles || 0} (gần nhất: ${last})`;
+    }
+    const sb = document.getElementById('ov-state-badge');
+    if (sb && ov?.ok) {
+      sb.textContent = `Trạng thái: ${ov.hostState || 'IDLE'}${ov.running ? ' • Đang chạy…' : ''}`;
+    }
+  } catch {}
+}
+
+document.getElementById('btn-ov-run')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btn-ov-run');
+  if (btn) btn.disabled = true;
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    try {
+      const tok = localStorage.getItem('tunlink_owner_token') || '';
+      if (tok) headers['x-tunlink-owner-token'] = tok;
+    } catch {}
+    const res = await fetch('/api/evolve/overnight/run', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ force: true, reason: 'ui_manual' })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok) {
+      showToast(out.cycle?.ok ? '✅ Đã hoàn tất 1 vòng kiểm chứng & tiến hóa (PASS)!' : '⚠️ Vòng kiểm chứng hoàn tất nhưng có test lỗi.');
+      loadOvernightSupervision();
+    } else {
+      showToast(`⚠️ ${out?.error || out?.reason || 'Không thể chạy vòng tiến hóa'}`);
+    }
+  } catch {
+    showToast('❌ Lỗi kết nối tới máy chủ');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById('btn-ov-report')?.addEventListener('click', async () => {
+  const pre = document.getElementById('ov-report-pre');
+  if (!pre) return;
+  if (!pre.classList.contains('hidden')) {
+    pre.classList.add('hidden');
+    return;
+  }
+  try {
+    const res = await fetch('/api/evolve/overnight/report');
+    const data = await safeReadJson(res);
+    pre.textContent = data?.markdown || 'Chưa có báo cáo.';
+    pre.classList.remove('hidden');
+  } catch {
+    pre.textContent = 'Không tải được báo cáo.';
+    pre.classList.remove('hidden');
+  }
+});
+
+setTimeout(loadOvernightSupervision, 1800);
+
 document.getElementById('btn-wd-mobile-update')?.addEventListener('click', async () => {
   showToast('📲 Đang gửi lệnh kiểm tra & cập nhật APK tới tất cả điện thoại Android...');
   try {
