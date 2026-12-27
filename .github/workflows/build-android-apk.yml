@@ -94,8 +94,9 @@ jobs:
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
+          TARGET_KS="$GITHUB_WORKSPACE/mobile/android/app/tunlink-release.jks"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > mobile/android/tunlink-release.jks
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$TARGET_KS"
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "ci_default=false" >> "$GITHUB_OUTPUT"
           else
@@ -111,10 +112,11 @@ jobs:
                 -keypass tunlink123 \
                 -dname "CN=TunLink,OU=Swarm,O=TunLink,C=VN"
             fi
-            cp ~/.android/tunlink-ci.jks mobile/android/tunlink-release.jks
+            cp ~/.android/tunlink-ci.jks "$TARGET_KS"
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "ci_default=true" >> "$GITHUB_OUTPUT"
           fi
+          echo "TUNLINK_KEYSTORE_PATH=$TARGET_KS" >> "$GITHUB_ENV"
 
       - name: Compute Version & Build APK
         id: build_apk
@@ -135,6 +137,12 @@ jobs:
           fi
           gradle assembleRelease -PtunlinkVersionCode="${VCODE}" -PtunlinkVersionName="${VNAME}" --no-daemon
           cp app/build/outputs/apk/release/app-release.apk ../../tunlink-agent.apk
+          CERT_INFO="$(keytool -printcert -jarfile ../../tunlink-agent.apk || true)"
+          echo "$CERT_INFO" | grep -E "Owner:|SHA256:" || true
+          if echo "$CERT_INFO" | grep -q "Android Debug"; then
+            echo "ERROR: APK was signed with Android Debug keystore instead of persistent release keystore!" >&2
+            exit 1
+          fi
 
       - name: Generate mobile-version.json
         run: |

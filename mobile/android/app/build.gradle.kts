@@ -7,7 +7,11 @@ val cliVersionCode = (project.findProperty("tunlinkVersionCode") as? String)?.to
 val cliVersionName = (project.findProperty("tunlinkVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.9.0-rust"
 
 val ksPath = System.getenv("TUNLINK_KEYSTORE_PATH") ?: ""
-val ksFile = if (ksPath.isNotBlank()) file(ksPath) else file("tunlink-release.jks")
+val ksFile = when {
+    ksPath.isNotBlank() -> file(ksPath)
+    file("tunlink-release.jks").exists() -> file("tunlink-release.jks")
+    else -> rootProject.file("tunlink-release.jks")
+}
 val hasReleaseKeystore = ksFile.exists()
 
 android {

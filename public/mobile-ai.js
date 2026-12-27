@@ -852,7 +852,7 @@
 
   async function loadState(forceHub = false) {
     if (!state.authenticated) return;
-    const qs = state.conversationId ? `?conversationId=${encodeURIComponent(state.conversationId)}` : '';
+    const qs = state.conversationId ? `?mobile=1&conversationId=${encodeURIComponent(state.conversationId)}` : '?mobile=1';
     const res = await safeFetchJson(`/api/chat/state${qs}`);
     if (res.status === 401) {
       state.authenticated = false;

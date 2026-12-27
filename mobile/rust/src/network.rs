@@ -1290,7 +1290,7 @@ async fn hub_proxy_handler(
     let read_timeout = if is_long_req {
         Duration::from_secs(120)
     } else {
-        Duration::from_secs(15)
+        Duration::from_secs(35)
     };
 
     let safe_req_headers = [

@@ -156,4 +156,14 @@ test('CI workflow uses persistent cached keystore and Hub supports zero-PC pairi
   const mainAct = fs.readFileSync(path.join(ROOT_DIR, 'mobile', 'android', 'app', 'src', 'main', 'java', 'com', 'tunlink', 'agent', 'MainActivity.kt'), 'utf8');
   assert.match(mainAct, /private fun styledDialogInput\(/);
   assert.match(js, /intent:\/\/join\?/);
+
+  const gradle = fs.readFileSync(path.join(ROOT_DIR, 'mobile', 'android', 'app', 'build.gradle.kts'), 'utf8');
+  assert.match(gradle, /rootProject\.file\("tunlink-release\.jks"\)/);
+  assert.match(wf, /mobile\/android\/app\/tunlink-release\.jks/);
+  assert.match(wf, /TUNLINK_KEYSTORE_PATH=\$TARGET_KS/);
+  assert.match(wf, /keytool -printcert -jarfile/);
+  assert.match(wf, /Android Debug/);
+  assert.match(srv, /url\.searchParams\.get\('mobile'\) === '1'/);
+  assert.match(js, /\/api\/chat\/state\$\{qs\}/);
+  assert.match(js, /\?mobile=1/);
 });

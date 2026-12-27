@@ -381,7 +381,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.151';
+let APP_VERSION = '5.25.152';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -8542,14 +8542,47 @@ async function handleRequestInner(req, res) {
         ];
         const swarmDownloads = typeof swarm.getActiveDownloads === 'function' ? swarm.getActiveDownloads() : [];
         const fallbackHostInfo = !swarmHostInfo ? getSwarmHostProxyTarget() : swarmHostInfo;
+        const chatSourcePayload = fallbackHostInfo
+          ? { mode: 'local-fallback', hostNodeId: fallbackHostInfo.hostNodeId, hostNodeName: fallbackHostInfo.hostName, hostOffline: true }
+          : { mode: 'host-local', hostNodeId: config.nodeId, hostNodeName: config.nodeName };
+        if (url.searchParams.get('mobile') === '1') {
+          return sendJson(res, 200, {
+            version: APP_VERSION,
+            isLocal: isLocalRequest(req),
+            selfNodeId: config.nodeId,
+            nodeName: config.nodeName,
+            chatSource: chatSourcePayload,
+            leadAi: syncedLeadAi,
+            contextUsage,
+            roster: chatRoster,
+            projectCatalog,
+            activeConversationId: reqConvId || null,
+            conversations: swarm.getConversations(),
+            messages: swarm.getChatHistory(50, reqConvId),
+            jobs: swarm.getJobs(15),
+            activeDownloads: [...swarmDownloads, ...modelDownloads],
+            liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, null)),
+            dailyTasks: dailyTasks.getPublicState()
+          }, {
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
+            'CDN-Cache-Control': 'no-store'
+          });
+        }
+        const withTimeout = (promise, ms, fallback) =>
+          Promise.race([
+            Promise.resolve(promise).catch(() => fallback),
+            new Promise((resolve) => setTimeout(() => resolve(fallback), ms))
+          ]);
+        const [ecoStateFast, nasDropsFast] = await Promise.all([
+          withTimeout(ecosystem.getPublicState(), 2500, null),
+          withTimeout(cloudHub.listNasDropFolders(), 2500, { hasNas: false, folders: [] })
+        ]);
         return sendJson(res, 200, {
           version: APP_VERSION,
           isLocal: isLocalRequest(req),
           selfNodeId: config.nodeId,
           nodeName: config.nodeName,
-          chatSource: fallbackHostInfo
-            ? { mode: 'local-fallback', hostNodeId: fallbackHostInfo.hostNodeId, hostNodeName: fallbackHostInfo.hostName, hostOffline: true }
-            : { mode: 'host-local', hostNodeId: config.nodeId, hostNodeName: config.nodeName },
+          chatSource: chatSourcePayload,
           leadAi: syncedLeadAi,
           contextUsage,
           contextConfig: {
@@ -8566,11 +8599,11 @@ async function handleRequestInner(req, res) {
           activeDownloads: [...swarmDownloads, ...modelDownloads],
           busMessages: swarm.getBusMessages(30),
           latestUpdates: swarm.getLatestUpdates(12),
-          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, await ecosystem.getPublicState().catch(() => null))),
+          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, ecoStateFast)),
           chatBridge: chatBridge.getPublicState(),
           dailyTasks: dailyTasks.getPublicState(),
           modelCatalog: modelCatalog.getPublicState(),
-          nasDrops: await cloudHub.listNasDropFolders().catch(() => ({ hasNas: false, folders: [] })),
+          nasDrops: nasDropsFast,
           worklog: (worklog.entries || []).slice(0, 18),
           worklogSummary: worklog.getSummary(),
           openIssues: (selfEvolve?.getPublicState?.()?.issues || []).filter((i) => i.status === 'open').slice(0, 12),
