@@ -204,10 +204,19 @@ export function readLiveSystemResources({ hostSensor = null } = {}) {
   const sensorStatus = hostSensor?.getStatus?.() || {};
   const hb = hostSensor?.getHeartbeatPayload?.() || {};
   const hostState = String(sensorStatus.state || 'IDLE').toUpperCase();
+  const vramSample = sensorStatus.lastSample?.vram || {};
+  const vramTotalMb = Number(vramSample.vramTotalMb || hb.vram_total_mb || 0);
+  const externalVramMb = Number(vramSample.externalVramMb || 0);
   const rawVramFree = Number(hb.vram_free ?? sensorStatus.vramFreeGb ?? 0);
-  const vramFreeGb = rawVramFree > 0 ? Number(rawVramFree.toFixed(1)) : (hostState === 'IDLE' ? 24 : 0);
+  // When IDLE, VRAM held by our own local LLM (Ollama/llama-server) is reclaimable upon switch!
+  const reclaimableVramGb = (hostState === 'IDLE' && vramTotalMb > 0)
+    ? Math.max(0, (vramTotalMb - externalVramMb) / 1024)
+    : 0;
+  const vramFreeGb = reclaimableVramGb > 0
+    ? Number(reclaimableVramGb.toFixed(1))
+    : (rawVramFree > 0 ? Number(rawVramFree.toFixed(1)) : (hostState === 'IDLE' ? 24 : 0));
 
-  return { ramAvailableGb, ramTotalGb, vramFreeGb, hostState };
+  return { ramAvailableGb, ramTotalGb, vramFreeGb, rawVramFreeGb: Number(rawVramFree.toFixed(1)), hostState };
 }
 
 /**

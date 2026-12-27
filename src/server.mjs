@@ -386,7 +386,7 @@ import { PostTaskEvolutionManager } from './post-task-evolution.mjs';
 import { LocalRuntimeSwitcher } from './local-runtime-switcher.mjs';
 import { ModelTierStorageManager } from './model-tier-storage.mjs';
 
-let APP_VERSION = '5.25.159';
+let APP_VERSION = '5.25.160';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
