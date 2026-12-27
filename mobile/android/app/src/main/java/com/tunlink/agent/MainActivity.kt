@@ -1118,24 +1118,39 @@ class MainActivity : AppCompatActivity() {
         qrLauncher.launch(opts)
     }
 
+    private fun styledDialogInput(hintText: String, inputTypeFlags: Int, minLineCount: Int = 1): EditText {
+        return EditText(this).apply {
+            hint = hintText
+            inputType = inputTypeFlags
+            if (minLineCount > 1) {
+                minLines = minLineCount
+            }
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0F172A"))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.parseColor("#38BDF8"))
+            }
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            textSize = 14.5f
+        }
+    }
+
     private fun showHubPinJoinDialog() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(10), dp(18), dp(4))
+            setPadding(dp(18), dp(12), dp(18), dp(6))
         }
-        val hubUrlInput = EditText(this).apply {
-            hint = "https://tunlink.ksna.site hoặc 192.168.x.x:48788"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-        }
-        val pinInput = EditText(this).apply {
-            hint = "Mã PIN điện thoại hoặc mật khẩu Hub"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-        }
-        layout.addView(hubUrlInput)
+        val hubUrlInput = styledDialogInput(
+            "https://tunlink.ksna.site hoặc 192.168.x.x:48788",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        )
+        val pinInput = styledDialogInput(
+            "Mã PIN điện thoại hoặc mật khẩu Hub",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        )
+        layout.addView(hubUrlInput, lpMarginBottom(10))
         layout.addView(pinInput)
         AlertDialog.Builder(this)
             .setTitle("🔑 Ghép đôi trực tiếp (URL + PIN)")
@@ -1176,17 +1191,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showPasteLinkDialog() {
-        val input = EditText(this).apply {
-            hint = "tunlink://join?v=1&hub=..."
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            minLines = 3
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(6))
         }
+        val input = styledDialogInput(
+            "tunlink://join?v=1&hub=...",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+            minLineCount = 3
+        )
+        layout.addView(input)
         AlertDialog.Builder(this)
             .setTitle("Dán Link kết nối TunLink")
-            .setView(input)
+            .setView(layout)
             .setPositiveButton("Kết nối ngay") { _, _ ->
                 val uri = input.text.toString().trim()
                 if (uri.isNotEmpty()) joinWithUri(uri)
@@ -1540,17 +1557,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showPinUnlockDialog(hubId: String, hubName: String) {
-        val input = EditText(this).apply {
-            hint = "Nhập Mã PIN của $hubName (vd: 123-456)"
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_NORMAL
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(6))
         }
+        val input = styledDialogInput(
+            "Nhập Mã PIN của $hubName (vd: 123-456)",
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_NORMAL
+        )
+        layout.addView(input)
         AlertDialog.Builder(this)
             .setTitle("🔑 Nhập Mã PIN điều khiển")
             .setMessage("Nhập Mã PIN đang hiển thị trên máy \"$hubName\" để mở khóa quyền điều khiển từ điện thoại này:")
-            .setView(input)
+            .setView(layout)
             .setPositiveButton("Mở khóa") { _, _ ->
                 val pin = input.text.toString().trim()
                 if (pin.isEmpty()) return@setPositiveButton
@@ -1612,19 +1631,17 @@ class MainActivity : AppCompatActivity() {
     private fun showWakeMacDialog() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(10), dp(18), dp(4))
+            setPadding(dp(18), dp(12), dp(18), dp(6))
         }
-        val macInput = EditText(this).apply {
-            hint = "Địa chỉ MAC PC (vd: AA:BB:CC:DD:EE:FF)"
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-        }
-        val bcastInput = EditText(this).apply {
-            hint = "Broadcast IP (tuỳ chọn, mặc định 255.255.255.255)"
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-        }
-        layout.addView(macInput)
+        val macInput = styledDialogInput(
+            "Địa chỉ MAC PC (vd: AA:BB:CC:DD:EE:FF)",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        )
+        val bcastInput = styledDialogInput(
+            "Broadcast IP (tuỳ chọn, mặc định 255.255.255.255)",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        )
+        layout.addView(macInput, lpMarginBottom(10))
         layout.addView(bcastInput)
         AlertDialog.Builder(this)
             .setTitle("⚡ Bật PC từ xa (Wake-on-LAN)")

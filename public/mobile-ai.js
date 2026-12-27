@@ -1459,7 +1459,15 @@
     }
     const uri = res.data.joinUri;
     if (uriEl) uriEl.value = uri;
-    if (linkEl) linkEl.href = uri;
+    if (linkEl) {
+      const isAndroidBrowser = /Android/i.test(navigator.userAgent || '');
+      if (isAndroidBrowser && uri.startsWith('tunlink://join?')) {
+        const q = uri.slice('tunlink://join?'.length);
+        linkEl.href = `intent://join?${q}#Intent;scheme=tunlink;package=com.tunlink.agent;end`;
+      } else {
+        linkEl.href = uri;
+      }
+    }
     if (qrBox) {
       if (window.TunLinkQR && typeof window.TunLinkQR.toSvg === 'function') {
         qrBox.innerHTML = window.TunLinkQR.toSvg(uri, 200);

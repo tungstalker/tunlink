@@ -152,4 +152,8 @@ test('CI workflow uses persistent cached keystore and Hub supports zero-PC pairi
   assert.match(netRs, /pub async fn join_by_pin\(/);
   assert.match(netRs, /\/api\/pair\/mobile-pin-join/);
   assert.match(libRs, /Java_com_tunlink_agent_RustBridge_nativeJoinByPin/);
+
+  const mainAct = fs.readFileSync(path.join(ROOT_DIR, 'mobile', 'android', 'app', 'src', 'main', 'java', 'com', 'tunlink', 'agent', 'MainActivity.kt'), 'utf8');
+  assert.match(mainAct, /private fun styledDialogInput\(/);
+  assert.match(js, /intent:\/\/join\?/);
 });
