@@ -382,8 +382,9 @@ import { createBootIdentityReader } from './boot-identity.mjs';
 import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
+import { PostTaskEvolutionManager } from './post-task-evolution.mjs';
 
-let APP_VERSION = '5.25.154';
+let APP_VERSION = '5.25.155';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1054,7 +1055,12 @@ if (process.env.TUNLINK_HOST_SENSOR !== '0' && config.hostSensor?.enabled !== fa
 
 const taskLeaseManager = new TaskLeaseManager({
   dataDir: DATA_DIR,
-  config: config.taskLease || {},
+  config: {
+    leaseTtlMs: 25000,
+    sweepIntervalMs: 12000,
+    maxFailuresPerNode: 2,
+    ...(config.taskLease || {})
+  },
   onNodeOffline: (nodeId, reason) => {
     try { discovery?.markPeerOffline?.(nodeId, reason || 'LEASE_EXPIRED'); } catch {}
   },
@@ -1065,9 +1071,13 @@ const taskLeaseManager = new TaskLeaseManager({
     if (escrowId && swarmMarketplace?.refundEscrow) {
       try { swarmMarketplace.refundEscrow({ escrowId, reason: reason || 'lease_expired' }); } catch {}
     }
+  },
+  onTaskComplete: (trace) => {
+    try { postTaskEvolution?.enqueueTaskTrace?.(trace); } catch {}
   }
 });
 taskLeaseManager.startSweeper();
+let postTaskEvolution = null;
 
 async function getLocalProfile() {
   const base = await getSystemProfile(config, busyState);
@@ -3516,6 +3526,52 @@ const selfControlEngine = new SelfControlEngine({
 setInterval(() => {
   selfEvolve.checkCanaryWatchdog({ healthOk: true }).catch(() => {});
 }, 60_000).unref();
+
+postTaskEvolution = new PostTaskEvolutionManager({
+  dataDir: DATA_DIR,
+  config: config.postTaskEvolution || {},
+  getHostState: () => hostSensor?.getStatus?.()?.state || 'IDLE',
+  isMainQueueEmpty: () => {
+    const s = taskLeaseManager.getStatus();
+    return s.activeLeases === 0 && s.queuedTasks === 0;
+  },
+  localMemory,
+  notifyTelegramFn: async (message) => {
+    const ids = chatBridge?.vault?.telegram?.allowedChatIds || [];
+    if (!chatBridge?.vault?.telegram?.enabled || !ids.length) return;
+    for (const chatId of ids) {
+      await chatBridge.sendTelegramText(chatId, message).catch(() => {});
+    }
+  },
+  reflectorFn: async (traces) => {
+    const ollamaUrl = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+    const model = String(config.defaultLocalModel || config.ollamaModel || 'qwen2.5-coder:7b');
+    const prompt = [
+      'Analyze these completed task traces and propose 1-2 safe improvements as JSON.',
+      'Return ONLY JSON: {"proposals":[{"id":"p-...","title":"...","type":"prompt_patch|routing_rule|skill_draft|test_case","summary":"...","max_steps":3,"testCode":"optional node:test code if test_case"}]}.',
+      'Never reference src/auth.mjs, .env, data/, keys/, vault, package-lock.json.',
+      'Traces:',
+      JSON.stringify(traces.slice(0, 10))
+    ].join('\n');
+    const res = await fetch(`${ollamaUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(90_000),
+      body: JSON.stringify({
+        model,
+        stream: false,
+        format: 'json',
+        messages: [{ role: 'user', content: prompt }]
+      })
+    });
+    if (!res.ok) throw new Error(`OLLAMA_HTTP_${res.status}`);
+    const data = await res.json();
+    const content = data?.message?.content || '{}';
+    const parsed = JSON.parse(content);
+    return Array.isArray(parsed?.proposals) ? parsed.proposals : [];
+  }
+});
+postTaskEvolution.startScheduler();
 
 setTimeout(() => {
   if ((localMemory.index?.chunks?.length || 0) === 0) {
@@ -20051,6 +20107,37 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req);
         const out = taskLeaseManager.submitResult(body?.taskId, body?.attemptId, body?.result ?? null);
         return sendJson(res, out.ok ? 200 : 409, out);
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-bus/lease/approve') {
+        const body = await readJsonBody(req);
+        const out = taskLeaseManager.approveStep(body?.taskId, { approver: body?.approver || 'owner' });
+        return sendJson(res, out.ok ? 200 : 409, out);
+      }
+      if (req.method === 'GET' && pathname === '/api/evolve/post-task/status') {
+        return sendJson(res, 200, { ok: true, ...postTaskEvolution.getStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/evolve/post-task/run') {
+        const ownerGate = ownerSovereignty.requireOwnerSession(req.headers['x-tunlink-owner-token'], { allowWhenUnconfigured: true });
+        if (!ownerGate.ok) return sendJson(res, 403, ownerGate);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await postTaskEvolution.runCycle({ force: Boolean(body?.force) });
+        return sendJson(res, out.ok ? 200 : 409, out);
+      }
+      if (req.method === 'POST' && /^\/api\/evolve\/post-task\/proposals\/[^/]+\/approve$/.test(pathname)) {
+        const ownerGate = ownerSovereignty.requireOwnerSession(req.headers['x-tunlink-owner-token'], { allowWhenUnconfigured: true });
+        if (!ownerGate.ok) return sendJson(res, 403, ownerGate);
+        const id = decodeURIComponent(pathname.split('/')[5]);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = postTaskEvolution.approveProposal(id, { approver: body?.approver || 'owner' });
+        return sendJson(res, out.ok ? 200 : 404, out);
+      }
+      if (req.method === 'POST' && /^\/api\/evolve\/post-task\/proposals\/[^/]+\/reject$/.test(pathname)) {
+        const ownerGate = ownerSovereignty.requireOwnerSession(req.headers['x-tunlink-owner-token'], { allowWhenUnconfigured: true });
+        if (!ownerGate.ok) return sendJson(res, 403, ownerGate);
+        const id = decodeURIComponent(pathname.split('/')[5]);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = postTaskEvolution.rejectProposal(id, { reason: body?.reason || '' });
+        return sendJson(res, out.ok ? 200 : 404, out);
       }
 
       // Bidirectional Antigravity <-> TunLink Local AI Bridge (/api/antigravity/*)

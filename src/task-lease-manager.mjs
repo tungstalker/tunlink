@@ -15,6 +15,7 @@ export const DEFAULT_LEASE_CONFIG = Object.freeze({
   pickupTimeoutMs: 45000,
   inferenceTimeoutMs: 120000,
   maxAttempts: 3,
+  maxFailuresPerNode: 1,
   sweepIntervalMs: 2000
 });
 
@@ -22,10 +23,30 @@ export const TASK_LEASE_STATES = Object.freeze({
   QUEUED: 'queued',
   LEASED: 'leased',
   RUNNING: 'running',
+  CHECKPOINTED: 'checkpointed',
+  VERIFYING: 'verifying',
   COMPLETED: 'completed',
+  DONE: 'done',
   FAILED: 'failed',
+  FAILED_RETRYABLE: 'failed_retryable',
+  PAUSED_APPROVAL: 'paused_approval',
   FALLBACK_CLOUD: 'fallback_cloud'
 });
+
+const ACTIVE_LEASE_STATES = new Set([
+  TASK_LEASE_STATES.LEASED,
+  TASK_LEASE_STATES.RUNNING,
+  TASK_LEASE_STATES.CHECKPOINTED,
+  TASK_LEASE_STATES.VERIFYING
+]);
+
+function isActiveLeaseStatus(status) {
+  return ACTIVE_LEASE_STATES.has(status);
+}
+
+function isTerminalDoneStatus(status) {
+  return status === TASK_LEASE_STATES.COMPLETED || status === TASK_LEASE_STATES.DONE;
+}
 
 function cloneJson(value) {
   if (value === undefined) return undefined;
@@ -50,6 +71,7 @@ export class TaskLeaseManager {
    * @param {Function} [options.onNodeOffline]
    * @param {Function} [options.onLeaseExpired]
    * @param {Function} [options.onTaskRequeued]
+   * @param {Function} [options.onTaskComplete]
    * @param {Function} [options.selectNodeFn]
    */
   constructor({
@@ -59,6 +81,7 @@ export class TaskLeaseManager {
     onNodeOffline = null,
     onLeaseExpired = null,
     onTaskRequeued = null,
+    onTaskComplete = null,
     selectNodeFn = null
   } = {}) {
     this.config = {
@@ -67,10 +90,13 @@ export class TaskLeaseManager {
     };
     this.dataDir = String(dataDir || '').trim();
     this.checkpointDir = this.dataDir ? path.join(this.dataDir, 'task-checkpoints') : '';
+    this.statePath = this.dataDir ? path.join(this.dataDir, 'task-lease-state.json') : '';
+    this.journalPath = this.dataDir ? path.join(this.dataDir, 'task-lease-journal.jsonl') : '';
     this._nowFn = nowFn;
     this._onNodeOffline = onNodeOffline;
     this._onLeaseExpired = onLeaseExpired;
     this._onTaskRequeued = onTaskRequeued;
+    this._onTaskComplete = onTaskComplete;
     this._selectNodeFn = selectNodeFn;
 
     this.tasks = new Map();
@@ -84,8 +110,114 @@ export class TaskLeaseManager {
       requeued: 0,
       failed: 0,
       staleDropped: 0,
-      deduplicated: 0
+      deduplicated: 0,
+      pausedApproval: 0
     };
+    if (this.dataDir) {
+      this._hydrateFromDisk();
+    }
+  }
+
+  _appendJournal(event, payload = {}) {
+    if (!this.journalPath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.journalPath), { recursive: true });
+      const line = JSON.stringify({
+        ts: this._nowFn(),
+        event,
+        ...payload
+      });
+      fs.appendFileSync(this.journalPath, `${line}\n`, 'utf8');
+    } catch {}
+  }
+
+  _persistState() {
+    if (!this.statePath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.statePath), { recursive: true });
+      const snapshot = {
+        savedAt: this._nowFn(),
+        tasks: [...this.tasks.values()],
+        idempotency: [...this.idempotencyStore.entries()],
+        stats: this.stats
+      };
+      atomicWriteFileSync(this.statePath, JSON.stringify(snapshot, null, 2), 'utf8');
+    } catch {}
+  }
+
+  _hydrateFromDisk() {
+    try {
+      if (this.statePath && fs.existsSync(this.statePath)) {
+        const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf8'));
+        if (Array.isArray(parsed?.tasks)) {
+          for (const raw of parsed.tasks) {
+            if (!raw || !raw.taskId) continue;
+            if (!raw.nodeFailureCounts || typeof raw.nodeFailureCounts !== 'object') {
+              raw.nodeFailureCounts = {};
+            }
+            if (!Array.isArray(raw.failedNodes)) raw.failedNodes = [];
+            if (!Array.isArray(raw.checkpoints)) raw.checkpoints = [];
+            if (!Array.isArray(raw.history)) raw.history = [];
+            this.tasks.set(raw.taskId, raw);
+          }
+        }
+        if (Array.isArray(parsed?.idempotency)) {
+          for (const entry of parsed.idempotency) {
+            if (Array.isArray(entry) && entry[0]) {
+              this.idempotencyStore.set(entry[0], entry[1]);
+            }
+          }
+        }
+        if (parsed?.stats && typeof parsed.stats === 'object') {
+          this.stats = { ...this.stats, ...parsed.stats };
+        }
+      }
+      if (this.journalPath && fs.existsSync(this.journalPath)) {
+        const lines = fs.readFileSync(this.journalPath, 'utf8').split(/\r?\n/);
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          let rec;
+          try {
+            rec = JSON.parse(line);
+          } catch {
+            continue; // Ignore truncated/corrupted trailing line
+          }
+          if (rec?.event === 'task_created' && rec.task?.taskId && !this.tasks.has(rec.task.taskId)) {
+            this.tasks.set(rec.task.taskId, rec.task);
+          } else if (rec?.event === 'checkpoint' && rec.taskId && this.tasks.has(rec.taskId) && rec.entry) {
+            const t = this.tasks.get(rec.taskId);
+            const exists = t.checkpoints.some((c) => c.stepIndex === rec.entry.stepIndex && c.attemptId === rec.entry.attemptId && c.savedAt === rec.entry.savedAt);
+            if (!exists) t.checkpoints.push(rec.entry);
+          } else if (rec?.event === 'status_change' && rec.taskId && this.tasks.has(rec.taskId) && rec.status) {
+            const t = this.tasks.get(rec.taskId);
+            if ((rec.ts || 0) >= (t.updatedAt || 0)) {
+              t.status = rec.status;
+              if (rec.result !== undefined) t.result = rec.result;
+              t.updatedAt = rec.ts || t.updatedAt;
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  _emitTaskComplete(task, status, nowMs) {
+    if (typeof this._onTaskComplete !== 'function') return;
+    try {
+      const errors = (task.history || [])
+        .filter((h) => /expired|timeout|failed|disconnect/i.test(String(h?.event || '')))
+        .map((h) => String(h.event));
+      this._onTaskComplete({
+        taskId: task.taskId,
+        goal: task.instruction,
+        steps: Array.isArray(task.checkpoints) ? task.checkpoints.length : 0,
+        errors,
+        retries: Math.max(0, (Number(task.currentAttemptId) || 1) - 1),
+        latencyMs: Math.max(0, nowMs - (Number(task.createdAt) || nowMs)),
+        status: status === 'pass' ? 'pass' : 'fail',
+        completedAt: nowMs
+      });
+    } catch {}
   }
 
   _persistCheckpoint(taskId, checkpoints) {
@@ -115,7 +247,7 @@ export class TaskLeaseManager {
     const idempotencyKey = String(spec.idempotencyKey || '').trim();
     if (idempotencyKey && this.idempotencyStore.has(idempotencyKey)) {
       const existing = this.idempotencyStore.get(idempotencyKey);
-      if (existing.status === TASK_LEASE_STATES.COMPLETED) {
+      if (isTerminalDoneStatus(existing.status)) {
         this.stats.deduplicated += 1;
         return {
           deduplicated: true,
@@ -161,6 +293,8 @@ export class TaskLeaseManager {
       checkpoints: [],
       history: [],
       failedNodes: [],
+      nodeFailureCounts: {},
+      pendingApprovalStep: null,
       result: null,
       lastError: '',
       createdAt: now,
@@ -169,6 +303,8 @@ export class TaskLeaseManager {
 
     this.tasks.set(taskId, task);
     this.stats.created += 1;
+    this._appendJournal('task_created', { task });
+    this._persistState();
     return { deduplicated: false, task, result: null };
   }
 
@@ -178,13 +314,16 @@ export class TaskLeaseManager {
   acquireLease(taskId, nodeId, opts = {}) {
     const task = this.tasks.get(String(taskId || ''));
     if (!task) return { ok: false, code: 'TASK_NOT_FOUND' };
-    if (task.status === TASK_LEASE_STATES.COMPLETED) {
+    if (isTerminalDoneStatus(task.status)) {
       return { ok: false, code: 'TASK_ALREADY_COMPLETED' };
+    }
+    if (task.status === TASK_LEASE_STATES.PAUSED_APPROVAL) {
+      return { ok: false, code: 'PAUSED_APPROVAL' };
     }
 
     if (task.sideEffect && task.idempotencyKey) {
       const idem = this.idempotencyStore.get(task.idempotencyKey);
-      if (task.sideEffectCommitted || idem?.sideEffectCommitted || idem?.status === TASK_LEASE_STATES.COMPLETED) {
+      if (task.sideEffectCommitted || idem?.sideEffectCommitted || isTerminalDoneStatus(idem?.status)) {
         return { ok: false, code: 'SIDE_EFFECT_ALREADY_COMMITTED' };
       }
     }
@@ -220,6 +359,8 @@ export class TaskLeaseManager {
       at: now
     });
     this.stats.leased += 1;
+    this._appendJournal('status_change', { taskId: task.taskId, status: task.status, attemptId, nodeId: cleanNodeId });
+    this._persistState();
 
     return {
       ok: true,
@@ -263,7 +404,7 @@ export class TaskLeaseManager {
       };
     }
 
-    if (!task.lease || (task.status !== TASK_LEASE_STATES.LEASED && task.status !== TASK_LEASE_STATES.RUNNING)) {
+    if (!task.lease || !isActiveLeaseStatus(task.status)) {
       return { ok: false, accepted: false, reason: 'LEASE_NOT_ACTIVE', status: task.status };
     }
 
@@ -315,7 +456,9 @@ export class TaskLeaseManager {
   }
 
   /**
-   * Persist a step checkpoint (messages + toolOutputs) under fencing token check.
+   * Persist a step checkpoint under fencing token check.
+   * Accepts both snake_case (`step_index`, `tool_calls`, `output`, `idempotency_key`)
+   * and legacy camelCase (`stepIndex`, `messages`, `toolOutputs`, `metadata`).
    */
   saveCheckpoint(taskId, attemptId, checkpoint = {}, nowMs = this._nowFn()) {
     const task = this.tasks.get(String(taskId || ''));
@@ -326,23 +469,132 @@ export class TaskLeaseManager {
       return { ok: false, dropped: true, reason: 'STALE_ATTEMPT', currentAttemptId: task.currentAttemptId };
     }
 
-    const stepIndex = Number.isFinite(Number(checkpoint?.stepIndex))
-      ? Number(checkpoint.stepIndex)
+    const rawStep = checkpoint?.step_index ?? checkpoint?.stepIndex;
+    const stepIndex = Number.isFinite(Number(rawStep))
+      ? Number(rawStep)
       : task.checkpoints.length + 1;
+    const rawToolCalls = Array.isArray(checkpoint?.tool_calls)
+      ? checkpoint.tool_calls
+      : (Array.isArray(checkpoint?.toolOutputs) ? checkpoint.toolOutputs : []);
+    const rawToolOutputs = Array.isArray(checkpoint?.toolOutputs)
+      ? checkpoint.toolOutputs
+      : (Array.isArray(checkpoint?.tool_calls) ? checkpoint.tool_calls : []);
+    const output = checkpoint?.output !== undefined ? cloneJson(checkpoint.output) : null;
+    const idempotencyKey = String(checkpoint?.idempotency_key || checkpoint?.idempotencyKey || task.idempotencyKey || '').trim();
     const entry = {
+      step_index: stepIndex,
       stepIndex,
+      tool_calls: cloneJson(rawToolCalls),
+      toolOutputs: cloneJson(rawToolOutputs),
+      output,
+      idempotency_key: idempotencyKey,
       messages: cloneJson(Array.isArray(checkpoint?.messages) ? checkpoint.messages : []),
-      toolOutputs: cloneJson(Array.isArray(checkpoint?.toolOutputs) ? checkpoint.toolOutputs : []),
       metadata: cloneJson(checkpoint?.metadata && typeof checkpoint.metadata === 'object' ? checkpoint.metadata : {}),
       attemptId: att,
       savedAt: nowMs
     };
 
     task.checkpoints.push(entry);
+    if (task.status === TASK_LEASE_STATES.LEASED || task.status === TASK_LEASE_STATES.RUNNING) {
+      task.status = TASK_LEASE_STATES.CHECKPOINTED;
+    }
     task.updatedAt = nowMs;
     this._persistCheckpoint(task.taskId, task.checkpoints);
+    this._appendJournal('checkpoint', { taskId: task.taskId, entry });
+    this._appendJournal('status_change', { taskId: task.taskId, status: task.status, attemptId: att });
+    this._persistState();
 
-    return { ok: true, stepIndex, count: task.checkpoints.length };
+    return { ok: true, stepIndex, step_index: stepIndex, count: task.checkpoints.length, status: task.status };
+  }
+
+  /**
+   * Transition an active leased task into VERIFYING state before final DONE/COMPLETED.
+   */
+  markVerifying(taskId, attemptId, meta = {}, nowMs = this._nowFn()) {
+    const task = this.tasks.get(String(taskId || ''));
+    if (!task) return { ok: false, reason: 'TASK_NOT_FOUND' };
+    const att = Number(attemptId);
+    if (att !== task.currentAttemptId) {
+      this.stats.staleDropped += 1;
+      return { ok: false, dropped: true, reason: 'STALE_ATTEMPT', currentAttemptId: task.currentAttemptId };
+    }
+    if (!task.lease || !isActiveLeaseStatus(task.status)) {
+      return { ok: false, reason: 'LEASE_NOT_ACTIVE', status: task.status };
+    }
+    task.status = TASK_LEASE_STATES.VERIFYING;
+    task.lease.lastHeartbeatAt = nowMs;
+    task.lease.leaseExpiresAt = nowMs + task.leaseTtlMs;
+    task.updatedAt = nowMs;
+    task.history.push({ event: 'verifying', attemptId: att, meta: cloneJson(meta), at: nowMs });
+    this._appendJournal('status_change', { taskId: task.taskId, status: task.status, attemptId: att });
+    this._persistState();
+    return { ok: true, taskId: task.taskId, attemptId: att, status: task.status };
+  }
+
+  /**
+   * Non-blocking approval gate: pauses ONLY when require_approval === true.
+   */
+  checkStepApproval(taskId, attemptId, stepSpec = {}, nowMs = this._nowFn()) {
+    const task = this.tasks.get(String(taskId || ''));
+    if (!task) return { ok: false, reason: 'TASK_NOT_FOUND' };
+    const att = Number(attemptId);
+    if (att !== task.currentAttemptId) {
+      this.stats.staleDropped += 1;
+      return { ok: false, dropped: true, reason: 'STALE_ATTEMPT', currentAttemptId: task.currentAttemptId };
+    }
+    const requiresApproval = stepSpec?.require_approval === true || stepSpec?.requireApproval === true;
+    if (!requiresApproval) {
+      return { ok: true, approved: true, paused: false, status: task.status };
+    }
+    task.status = TASK_LEASE_STATES.PAUSED_APPROVAL;
+    task.pendingApprovalStep = cloneJson({
+      step_index: stepSpec?.step_index ?? stepSpec?.stepIndex ?? task.checkpoints.length + 1,
+      title: String(stepSpec?.title || stepSpec?.action || 'approval-required').slice(0, 160),
+      requestedAt: nowMs
+    });
+    task.lease = null; // Pause lease timer while waiting for explicit human approval
+    task.updatedAt = nowMs;
+    task.history.push({ event: 'paused_approval', attemptId: att, step: task.pendingApprovalStep, at: nowMs });
+    this.stats.pausedApproval += 1;
+    this._appendJournal('status_change', { taskId: task.taskId, status: task.status, attemptId: att });
+    this._persistState();
+    return { ok: true, approved: false, paused: true, status: task.status, pendingApprovalStep: cloneJson(task.pendingApprovalStep) };
+  }
+
+  /**
+   * Resume a PAUSED_APPROVAL task back to QUEUED, preserving all checkpoints.
+   */
+  approveStep(taskId, { approver = 'owner', nowMs = this._nowFn() } = {}) {
+    const task = this.tasks.get(String(taskId || ''));
+    if (!task) return { ok: false, reason: 'TASK_NOT_FOUND' };
+    if (task.status !== TASK_LEASE_STATES.PAUSED_APPROVAL) {
+      return { ok: false, reason: 'NOT_PAUSED_APPROVAL', status: task.status };
+    }
+    task.status = TASK_LEASE_STATES.QUEUED;
+    task.pendingApprovalStep = null;
+    task.updatedAt = nowMs;
+    task.history.push({ event: 'approval_granted', approver: String(approver || 'owner'), at: nowMs });
+    this._appendJournal('status_change', { taskId: task.taskId, status: task.status });
+    this._persistState();
+    return { ok: true, taskId: task.taskId, status: task.status, resumeCheckpoint: this.getLatestCheckpoint(task.taskId) };
+  }
+
+  /**
+   * Explicitly mark an active attempt as FAILED_RETRYABLE and requeue (or fail if maxAttempts hit).
+   */
+  markFailedRetryable(taskId, attemptId, reason = 'transient_error', nowMs = this._nowFn()) {
+    const task = this.tasks.get(String(taskId || ''));
+    if (!task) return { ok: false, reason: 'TASK_NOT_FOUND' };
+    const att = Number(attemptId);
+    if (att !== task.currentAttemptId) {
+      this.stats.staleDropped += 1;
+      return { ok: false, dropped: true, reason: 'STALE_ATTEMPT', currentAttemptId: task.currentAttemptId };
+    }
+    if (!task.lease || !isActiveLeaseStatus(task.status)) {
+      return { ok: false, reason: 'LEASE_NOT_ACTIVE', status: task.status };
+    }
+    const res = this._expireTaskLease(task, String(reason || 'failed_retryable'), nowMs, { markOffline: false });
+    return { ok: true, ...res };
   }
 
   /**
@@ -370,7 +622,7 @@ export class TaskLeaseManager {
     if (!task) return { ok: false, accepted: false, dropped: true, reason: 'TASK_NOT_FOUND' };
 
     const att = Number(attemptId);
-    if (task.status === TASK_LEASE_STATES.COMPLETED || att !== task.currentAttemptId) {
+    if (isTerminalDoneStatus(task.status) || att !== task.currentAttemptId) {
       this.stats.staleDropped += 1;
       task.history.push({
         event: 'stale_result_dropped',
@@ -382,9 +634,9 @@ export class TaskLeaseManager {
         ok: false,
         accepted: false,
         dropped: true,
-        reason: task.status === TASK_LEASE_STATES.COMPLETED && att !== task.currentAttemptId
+        reason: isTerminalDoneStatus(task.status) && att !== task.currentAttemptId
           ? 'STALE_ATTEMPT'
-          : (task.status === TASK_LEASE_STATES.COMPLETED ? 'TASK_ALREADY_COMPLETED' : 'STALE_ATTEMPT'),
+          : (isTerminalDoneStatus(task.status) ? 'TASK_ALREADY_COMPLETED' : 'STALE_ATTEMPT'),
         currentAttemptId: task.currentAttemptId
       };
     }
@@ -406,12 +658,16 @@ export class TaskLeaseManager {
     }
 
     this.stats.completed += 1;
+    this._appendJournal('status_change', { taskId: task.taskId, status: task.status, attemptId: att, result: task.result });
+    this._persistState();
+    this._emitTaskComplete(task, 'pass', nowMs);
     return {
       ok: true,
       accepted: true,
       dropped: false,
       taskId: task.taskId,
       attemptId: att,
+      status: task.status,
       result: cloneJson(result)
     };
   }
@@ -426,13 +682,20 @@ export class TaskLeaseManager {
     task.lease = null;
     task.lastError = reason;
     task.updatedAt = nowMs;
-    if (!task.failedNodes.includes(previousNodeId)) {
+    if (!task.nodeFailureCounts || typeof task.nodeFailureCounts !== 'object') {
+      task.nodeFailureCounts = {};
+    }
+    const nextNodeFailures = (Number(task.nodeFailureCounts[previousNodeId]) || 0) + 1;
+    task.nodeFailureCounts[previousNodeId] = nextNodeFailures;
+    const failThreshold = Math.max(1, Number(this.config.maxFailuresPerNode) || 1);
+    if (nextNodeFailures >= failThreshold && !task.failedNodes.includes(previousNodeId)) {
       task.failedNodes.push(previousNodeId);
     }
     task.history.push({
       event: reason,
       attemptId: expiredAttemptId,
       nodeId: previousNodeId,
+      nodeFailureCount: nextNodeFailures,
       at: nowMs
     });
     this.stats.expired += 1;
@@ -460,23 +723,46 @@ export class TaskLeaseManager {
       task.status = TASK_LEASE_STATES.FAILED;
       task.lastError = 'SIDE_EFFECT_UNCERTAIN_AFTER_CRASH';
       this.stats.failed += 1;
+      this._appendJournal('status_change', { taskId: task.taskId, status: task.status });
+      this._persistState();
+      this._emitTaskComplete(task, 'fail', nowMs);
       return { outcome: 'failed', taskId: task.taskId, attemptId: expiredAttemptId, nodeId: previousNodeId, reason: task.lastError };
     }
 
     if (task.currentAttemptId < task.maxAttempts) {
+      task.history.push({
+        event: TASK_LEASE_STATES.FAILED_RETRYABLE,
+        attemptId: expiredAttemptId,
+        nodeId: previousNodeId,
+        reason,
+        at: nowMs
+      });
       task.status = TASK_LEASE_STATES.QUEUED;
       this.stats.requeued += 1;
+      this._appendJournal('status_change', { taskId: task.taskId, status: task.status, reason });
+      this._persistState();
       if (typeof this._onTaskRequeued === 'function') {
         try {
           this._onTaskRequeued(task, { reason, previousNodeId, resumeCheckpoint });
         } catch {}
       }
-      return { outcome: 'requeued', taskId: task.taskId, attemptId: expiredAttemptId, nodeId: previousNodeId, reason, resumeCheckpoint };
+      return {
+        outcome: 'requeued',
+        taskId: task.taskId,
+        attemptId: expiredAttemptId,
+        nodeId: previousNodeId,
+        nodeFailureCount: nextNodeFailures,
+        reason,
+        resumeCheckpoint
+      };
     }
 
     task.status = TASK_LEASE_STATES.FAILED;
     task.lastError = 'MAX_ATTEMPTS_EXCEEDED';
     this.stats.failed += 1;
+    this._appendJournal('status_change', { taskId: task.taskId, status: task.status, reason: task.lastError });
+    this._persistState();
+    this._emitTaskComplete(task, 'fail', nowMs);
     return { outcome: 'failed', taskId: task.taskId, attemptId: expiredAttemptId, nodeId: previousNodeId, reason: task.lastError };
   }
 
@@ -492,7 +778,7 @@ export class TaskLeaseManager {
     for (const task of this.tasks.values()) {
       const lease = task.lease;
       if (!lease) continue;
-      if (task.status !== TASK_LEASE_STATES.LEASED && task.status !== TASK_LEASE_STATES.RUNNING) continue;
+      if (!isActiveLeaseStatus(task.status)) continue;
 
       let reason = '';
       let markOffline = false;
@@ -529,7 +815,7 @@ export class TaskLeaseManager {
 
     for (const task of this.tasks.values()) {
       if (!task.lease || task.lease.nodeId !== target) continue;
-      if (task.status !== TASK_LEASE_STATES.LEASED && task.status !== TASK_LEASE_STATES.RUNNING) continue;
+      if (!isActiveLeaseStatus(task.status)) continue;
       const result = this._expireTaskLease(task, reason, nowMs, { markOffline: true });
       if (!result) continue;
       expired.push(result);
@@ -547,7 +833,7 @@ export class TaskLeaseManager {
   dispatchTask(taskId, nodes = [], opts = {}) {
     const task = this.tasks.get(String(taskId || ''));
     if (!task) return { action: 'rejected', reason: 'TASK_NOT_FOUND' };
-    if (task.status === TASK_LEASE_STATES.COMPLETED) {
+    if (isTerminalDoneStatus(task.status)) {
       return { action: 'completed', result: cloneJson(task.result) };
     }
 
@@ -629,7 +915,7 @@ export class TaskLeaseManager {
     let activeLeases = 0;
     let queuedTasks = 0;
     for (const t of this.tasks.values()) {
-      if (t.status === TASK_LEASE_STATES.LEASED || t.status === TASK_LEASE_STATES.RUNNING) activeLeases += 1;
+      if (isActiveLeaseStatus(t.status)) activeLeases += 1;
       if (t.status === TASK_LEASE_STATES.QUEUED) queuedTasks += 1;
     }
     return {
