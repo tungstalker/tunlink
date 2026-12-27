@@ -682,6 +682,24 @@ export class ActivityMatrix {
     return rec;
   }
 
+  reapStaleFlows(maxAgeMs = 8 * 60 * 1000) {
+    const limit = Math.max(1000, Number(maxAgeMs) || 8 * 60 * 1000);
+    const now = Date.now();
+    let reaped = 0;
+    for (const f of this.flows) {
+      if (!f || f.status !== 'running') continue;
+      const startedMs = Date.parse(f.startedAt || '');
+      if (Number.isFinite(startedMs) && (now - startedMs) > limit) {
+        this.endFlow(f.id, {
+          status: 'error',
+          detail: '⏱️ Tự động ngắt luồng treo quá giới hạn thời gian'
+        });
+        reaped += 1;
+      }
+    }
+    return reaped;
+  }
+
   beginFlow({
     fromNodeId = '',
     fromNodeName = '',
@@ -837,6 +855,7 @@ export class ActivityMatrix {
   }
 
   getSnapshot(linkedNodes = [], aiPoolPublic = null, extras = null) {
+    this.reapStaleFlows();
     const now = Date.now();
     const runningFlows = this.flows.filter((f) => f.status === 'running');
     const activeByNode = new Map();

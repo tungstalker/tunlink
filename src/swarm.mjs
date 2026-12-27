@@ -3669,6 +3669,7 @@ export class SwarmOrchestrator {
         args.autoContinue !== false
         && !args.noContinue
         && !args.signal?.aborted
+        && (Date.now() - startedAt) <= 60_000
         && res
         && typeof res.reply === 'string'
         && detectTruncatedReply(res.reply, res)
@@ -3676,22 +3677,38 @@ export class SwarmOrchestrator {
         let combined = res.reply;
         let lastMeta = res;
         let contCount = 0;
+        const contDeadline = Date.now() + 90_000;
         const maxCont = Math.max(0, Math.min(MAX_AUTO_CONTINUATIONS, Number(args.maxContinuations ?? MAX_AUTO_CONTINUATIONS)));
-        while (contCount < maxCont && !args.signal?.aborted && detectTruncatedReply(combined, lastMeta)) {
+        while (contCount < maxCont && !args.signal?.aborted && Date.now() < contDeadline && detectTruncatedReply(combined, lastMeta)) {
           contCount += 1;
           const tail = combined.slice(-600);
           const baseMsgs = Array.isArray(invokeArgs.messages) && invokeArgs.messages.length > 0
             ? invokeArgs.messages
             : (invokeArgs.prompt ? [{ role: 'user', content: String(invokeArgs.prompt) }] : []);
-          const contRes = await this._callNodeAiCore({
-            ...invokeArgs,
-            messages: [
-              ...baseMsgs,
-              { role: 'assistant', content: tail },
-              { role: 'user', content: 'Hãy tiếp tục chính xác từ chỗ bạn vừa bị ngắt, không lặp lại phần trước, hoàn tất đầy đủ câu trả lời.' }
-            ],
-            prompt: ''
-          }).catch(() => null);
+          const remainingMs = Math.max(5_000, Math.min(45_000, contDeadline - Date.now()));
+          const contCtrl = new AbortController();
+          const onCallerAbort = () => contCtrl.abort(args.signal?.reason);
+          if (args.signal) args.signal.addEventListener('abort', onCallerAbort, { once: true });
+          const contTimer = setTimeout(() => contCtrl.abort(new Error('AUTO_CONTINUE_TIMEOUT')), remainingMs);
+          contTimer.unref?.();
+          let contRes = null;
+          try {
+            contRes = await this._callNodeAiCore({
+              ...invokeArgs,
+              signal: contCtrl.signal,
+              messages: [
+                ...baseMsgs,
+                { role: 'assistant', content: tail },
+                { role: 'user', content: 'Hãy tiếp tục chính xác từ chỗ bạn vừa bị ngắt, không lặp lại phần trước, hoàn tất đầy đủ câu trả lời.' }
+              ],
+              prompt: ''
+            });
+          } catch {
+            contRes = null;
+          } finally {
+            clearTimeout(contTimer);
+            if (args.signal) args.signal.removeEventListener('abort', onCallerAbort);
+          }
           if (!contRes || !contRes.reply || !String(contRes.reply).trim()) break;
           combined = stitchContinuationText(combined, contRes.reply);
           lastMeta = contRes;

@@ -351,7 +351,21 @@ export function selectComputeAssignment(subtask = {}, idx = 0, {
   alliancePeers = [],
   requestAlliance = false
 } = {}) {
-  const onlineSwarm = (Array.isArray(swarmNodes) ? swarmNodes : []).filter((n) => n && n.online !== false);
+  const rawOnline = (Array.isArray(swarmNodes) ? swarmNodes : []).filter((n) => n && n.online !== false);
+  const isHeavyCreative = ['design', 'web', 'game'].includes(String(subtask?.productId || '').toLowerCase());
+  const isMobileNode = (n) => {
+    const plat = String(n?.platform || '').toLowerCase();
+    const dt = String(n?.deviceType || n?.role || '').toLowerCase();
+    return plat.includes('android') || plat.includes('ios') || dt.includes('mobile') || dt.includes('phone');
+  };
+  const vramOf = (n) => Number(n?.vramGb || n?.gpuVramGb || (n?.vram_free ? Number(n.vram_free) / 1024 : 0) || 0);
+  const desktopGpuPool = isHeavyCreative ? rawOnline.filter((n) => !isMobileNode(n)) : rawOnline;
+  const eligible = desktopGpuPool.length > 0 ? desktopGpuPool : rawOnline;
+  const onlineSwarm = [...eligible].sort((a, b) => {
+    const vd = vramOf(b) - vramOf(a);
+    if (vd !== 0) return vd;
+    return Number(b?.aiScore || 0) - Number(a?.aiScore || 0);
+  });
   const enabledApis = (Array.isArray(apiProviders) ? apiProviders : []).filter((p) => p && p.enabled !== false);
   const onlineAlliance = (Array.isArray(alliancePeers) ? alliancePeers : []).filter((p) => p && p.online !== false);
 
@@ -429,7 +443,8 @@ export class SwarmProjectOrchestrator {
     postTaskEvolution = null,
     callAiFn = null,
     defaultOnUpdate = null,
-    notifyUserFn = null
+    notifyUserFn = null,
+    subtaskTimeoutMs = 120_000
   } = {}) {
     this.dataDir = path.resolve(dataDir || '.');
     this.storePath = path.join(this.dataDir, 'project-orchestrations.json');
@@ -447,6 +462,7 @@ export class SwarmProjectOrchestrator {
     this.callAiFn = callAiFn;
     this.defaultOnUpdate = defaultOnUpdate;
     this.notifyUserFn = notifyUserFn;
+    this.subtaskTimeoutMs = Math.max(20, Number(subtaskTimeoutMs) || 120_000);
     this.maxRuns = 50;
     this.runs = this._load();
   }
@@ -602,13 +618,22 @@ export class SwarmProjectOrchestrator {
       return { ok: true, resumed: false, orchestration: orch, reason: 'no_pending_subtasks' };
     }
 
-    for (const s of pendingSubs) {
+    const swarmNodes = await Promise.resolve().then(() => this.getLinkedNodes?.()).catch(() => []);
+    const apiProviders = this.aiPool?.getEnabledProviders?.() || [];
+    const alliancePeers = Object.values(this.swarmAlliance?.state?.peers || {}).filter((p) => p && p.online !== false);
+    pendingSubs.forEach((s, idx) => {
       if (s.status === 'running') {
         s.status = 'queued';
         s.pct = 0;
         s.label = 'Chờ tự tiếp tục...';
       }
-    }
+      const assign = selectComputeAssignment(s, idx, { swarmNodes, apiProviders, alliancePeers });
+      s.computeSource = assign.computeSource;
+      s.nodeId = assign.nodeId;
+      s.nodeName = assign.nodeName;
+      s.model = assign.model;
+      s.computeLabel = assign.label;
+    });
     orch.status = 'running';
     orch.resumeAttempts = Number(orch.resumeAttempts || 0) + 1;
     orch.resumedAt = Date.now();
@@ -730,23 +755,57 @@ export class SwarmProjectOrchestrator {
         } catch {}
       }
 
+      const runWithTimeout = (fn, timeoutMs) => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`SUBTASK_TIMEOUT_${timeoutMs}ms`)), timeoutMs);
+        timer.unref?.();
+        Promise.resolve().then(fn).then(
+          (val) => { clearTimeout(timer); resolve(val); },
+          (err) => { clearTimeout(timer); reject(err); }
+        );
+      });
+
       if (!result && this.studioAutopilot) {
-        result = await this.studioAutopilot.run({
-          productId: subtask.productId,
-          prompt: finalPrompt,
-          preset: subtask.preset || '',
-          mode: 'easy',
-          enableFreeDomain: subtask.productId === 'web',
-          autoInstallTools: false,
-          nodeId: subtask.computeSource === 'swarm-local' ? subtask.nodeId : '',
-          model: subtask.model || '',
-          onProgress: (p) => {
-            if (p?.pct !== undefined) subtask.pct = Math.max(subtask.pct, Math.min(95, Number(p.pct) || subtask.pct));
-            if (p?.label) subtask.label = String(p.label);
-            this._recomputePct(orch);
-            this._save();
-          }
-        });
+        try {
+          result = await runWithTimeout(() => this.studioAutopilot.run({
+            productId: subtask.productId,
+            prompt: finalPrompt,
+            preset: subtask.preset || '',
+            mode: 'easy',
+            enableFreeDomain: subtask.productId === 'web',
+            autoInstallTools: false,
+            nodeId: subtask.computeSource === 'swarm-local' ? subtask.nodeId : '',
+            model: subtask.model || '',
+            onProgress: (p) => {
+              if (p?.pct !== undefined) subtask.pct = Math.max(subtask.pct, Math.min(95, Number(p.pct) || subtask.pct));
+              if (p?.label) subtask.label = String(p.label);
+              this._recomputePct(orch);
+              this._save();
+            }
+          }), this.subtaskTimeoutMs);
+        } catch (firstErr) {
+          // Failover once to local/strongest node on timeout or remote failure
+          const fallbackTimeout = Math.max(20, Math.min(60_000, this.subtaskTimeoutMs));
+          result = await runWithTimeout(() => this.studioAutopilot.run({
+            productId: subtask.productId,
+            prompt: finalPrompt,
+            preset: subtask.preset || '',
+            mode: 'easy',
+            enableFreeDomain: subtask.productId === 'web',
+            autoInstallTools: false,
+            nodeId: '',
+            model: '',
+            onProgress: (p) => {
+              if (p?.pct !== undefined) subtask.pct = Math.max(subtask.pct, Math.min(95, Number(p.pct) || subtask.pct));
+              if (p?.label) subtask.label = `${String(p.label)} (Failover)`;
+              this._recomputePct(orch);
+              this._save();
+            }
+          }), fallbackTimeout).catch(() => ({
+            ok: false,
+            error: firstErr?.message || 'subtask_failed',
+            artifacts: []
+          }));
+        }
       }
 
       if (!result) {

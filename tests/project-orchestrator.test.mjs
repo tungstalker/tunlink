@@ -10,6 +10,7 @@ import {
   SwarmProjectOrchestrator
 } from '../src/project-orchestrator.mjs';
 import { StudioChatManager } from '../src/studio-chat.mjs';
+import { ActivityMatrix } from '../src/activity-matrix.mjs';
 
 function makeTmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-orch-'));
@@ -217,4 +218,62 @@ test('SwarmProjectOrchestrator resumes unfinished orchestrations skipping done s
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('selectComputeAssignment prioritizes 24GB GPU over 4GB weak node and Android phone for heavy creative tasks', () => {
+  const swarmNodes = [
+    { nodeId: 'phone', nodeName: 'Samsung', online: true, platform: 'android', deviceType: 'mobile', vramGb: 0 },
+    { nodeId: 'weak', nodeName: 'WeakPC', online: true, platform: 'linux', vramGb: 4 },
+    { nodeId: 'gpu', nodeName: 'RTX3080+3060', online: true, platform: 'linux', vramGb: 24 }
+  ];
+  const a0 = selectComputeAssignment({ productId: 'design' }, 0, { swarmNodes });
+  assert.equal(a0.nodeId, 'gpu');
+  const a1 = selectComputeAssignment({ productId: 'web' }, 1, { swarmNodes });
+  assert.equal(a1.nodeId, 'weak');
+});
+
+test('SwarmProjectOrchestrator subtask timeout triggers failover so Wave 2 never deadlocks', async () => {
+  const tmp = makeTmpDir();
+  try {
+    const config = { projects: [] };
+    let calls = 0;
+    const orchMgr = new SwarmProjectOrchestrator({
+      dataDir: tmp,
+      config,
+      saveConfig: () => {},
+      subtaskTimeoutMs: 50,
+      studioAutopilot: {
+        outputsDir: path.join(tmp, 'studio-outputs'),
+        run: async ({ productId, nodeId }) => {
+          calls += 1;
+          if (productId === 'design' && nodeId) {
+            await new Promise((r) => setTimeout(r, 200)); // simulate hung weak peer
+            return { ok: true, reply: 'late', artifacts: [] };
+          }
+          return { ok: true, reply: `Recovered ${productId}`, artifacts: [] };
+        }
+      }
+    });
+    const res = await orchMgr.startOrchestration({ prompt: 'Làm website hoàn chỉnh bán phở' });
+    for (let i = 0; i < 40; i++) {
+      const cur = orchMgr.getOrchestration(res.orchestration.id);
+      if (cur && cur.status !== 'running') break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const final = orchMgr.getOrchestration(res.orchestration.id);
+    assert.equal(final.status, 'done');
+    assert.ok(calls >= 3);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('ActivityMatrix reapStaleFlows ends hung running flows older than maxAgeMs', () => {
+  const matrix = new ActivityMatrix({ maxHistory: 20 });
+  const id = matrix.beginFlow({ fromNodeId: 'hub', toNodeId: 'hub', actionLabel: 'stuck' });
+  const f = matrix.flows.find((x) => x.id === id);
+  f.startedAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  const reaped = matrix.reapStaleFlows(8 * 60 * 1000);
+  assert.equal(reaped, 1);
+  assert.equal(f.status, 'error');
 });
