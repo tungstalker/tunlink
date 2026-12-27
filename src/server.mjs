@@ -395,7 +395,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.168';
+let APP_VERSION = '5.25.169';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2748,15 +2748,32 @@ const swarmAlliance = new SwarmAllianceManager({
       }
     }
     if (!data) {
+      await localRuntimeSwitcher?.ensureOllamaExclusive?.('call_local_ollama');
       const base = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-      const res = await fetch(`${base}/api/chat`, {
+      let res = await fetch(`${base}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reqBody),
         signal: AbortSignal.timeout(160000)
       });
       data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || `Local Ollama error (${res.status})`);
+      if (!res.ok) {
+        const errMsg = String(data.error || `Local Ollama error (${res.status})`);
+        if (res.status >= 500 || /out of memory|cuda|terminated/i.test(errMsg)) {
+          await localRuntimeSwitcher?.sleepAllLocalEngines?.('oom_auto_heal');
+          await new Promise((r) => setTimeout(r, 600));
+          res = await fetch(`${base}/api/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...reqBody, options: { ...reqBody.options, num_ctx: 16384 } }),
+            signal: AbortSignal.timeout(160000)
+          });
+          data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `Local Ollama error (${res.status})`);
+        } else {
+          throw new Error(errMsg);
+        }
+      }
     }
     return {
       content: data.message?.content || data.choices?.[0]?.message?.content || '',
@@ -3612,6 +3629,7 @@ postTaskEvolution = new PostTaskEvolutionManager({
       'Traces:',
       JSON.stringify(traces.slice(0, 10))
     ].join('\n');
+    await localRuntimeSwitcher?.ensureOllamaExclusive?.('background_ollama');
     const res = await fetch(`${ollamaUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3642,9 +3660,20 @@ swarmPeerHealer = new SwarmPeerHealer({
   probeNodeFn: async (targetNodeId) => {
     const resolved = findLinkedTarget(targetNodeId, null);
     if (!resolved) return { ok: false, error: 'peer_not_found' };
-    if (resolved.isSelf) return { ok: true, self: true };
+    if (resolved.isSelf) {
+      try {
+        const base = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+        const r = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(4000) });
+        return r.ok ? { ok: true, self: true } : { ok: false, error: `OLLAMA_HTTP_${r.status}` };
+      } catch (err) {
+        return { ok: false, error: err?.message || 'ollama_unreachable' };
+      }
+    }
     const r = await peerFetch(resolved, '/api/health', { timeoutMs: 5000 });
-    return r.ok ? { ok: true } : { ok: false, error: `HTTP_${r.status}` };
+    if (!r.ok) return { ok: false, error: `HTTP_${r.status}` };
+    const h = await r.json().catch(() => ({}));
+    if (h?.ollama && h.ollama.available === false) return { ok: false, error: 'peer_ollama_unavailable' };
+    return { ok: true };
   },
   runRemoteActionFn: async (targetNodeId, action) => {
     const resolved = findLinkedTarget(targetNodeId, null);
@@ -3704,6 +3733,7 @@ swarmPeerHealer = new SwarmPeerHealer({
       errorLog ? `Error log: ${String(errorLog).slice(0, 800)}` : '',
       'Give a concise, safe remediation recommendation (no destructive commands, no secrets).'
     ].filter(Boolean).join('\n');
+    await localRuntimeSwitcher?.ensureOllamaExclusive?.('background_ollama');
     const res = await fetch(`${ollamaUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3720,8 +3750,29 @@ swarmPeerHealer = new SwarmPeerHealer({
     for (const chatId of ids) {
       await chatBridge.sendTelegramText(chatId, message).catch(() => {});
     }
+  },
+  broadcastSosFn: async (sosPayload) => {
+    const nodes = await getLinkedNodes().catch(() => []);
+    let sent = 0;
+    for (const n of Array.isArray(nodes) ? nodes : []) {
+      if (!n || n.isSelf || n.online === false || !n.nodeId) continue;
+      const resolved = findLinkedTarget(n.nodeId, null);
+      if (!resolved || resolved.isSelf) continue;
+      try {
+        const r = await peerFetch(resolved, '/api/swarm/peer-healer/sos', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fromNodeId: config.nodeId, ...sosPayload }),
+          timeoutMs: 8000
+        });
+        if (r.ok) sent += 1;
+      } catch {}
+    }
+    return { sent };
   }
 });
+swarm.swarmPeerHealer = swarmPeerHealer;
+swarmPeerHealer.startHealthMonitor(45_000);
 
 setTimeout(() => {
   if ((localMemory.index?.chunks?.length || 0) === 0) {
@@ -10642,6 +10693,7 @@ async function handleRequestInner(req, res) {
       '/api/swarm/peer-healer',
       '/api/swarm/peer-healer/report',
       '/api/swarm/peer-healer/resolve',
+      '/api/swarm/peer-healer/sos',
       '/api/orchestrator/start',
       '/api/orchestrator/runs',
       '/api/ai-control/set-local-engine',
@@ -19404,6 +19456,11 @@ async function handleRequestInner(req, res) {
         const out = swarmPeerHealer.resolveIncident(body?.nodeId, { by: body?.by || 'api_manual' });
         return sendJson(res, out.ok ? 200 : 400, { ...out, status: await swarmPeerHealer.getStatus() });
       }
+      if (req.method === 'POST' && pathname === '/api/swarm/peer-healer/sos') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await swarmPeerHealer.handleIncomingSos(body || {});
+        return sendJson(res, out.ok ? 200 : 400, { ...out, status: await swarmPeerHealer.getStatus() });
+      }
       if (req.method === 'POST' && pathname === '/api/orchestrator/start') {
         if (!globalThis.__tunlinkProjectOrchestrator) {
           return sendJson(res, 503, { ok: false, error: 'Project Orchestrator đang khởi động.' });
@@ -23699,6 +23756,9 @@ async function handleRequestInner(req, res) {
         let parsedBody = null;
         let rawBody;
         if (req.method === 'POST') {
+          if (reqEngine === 'ollama') {
+            await localRuntimeSwitcher?.ensureOllamaExclusive?.('ollama_proxy');
+          }
           parsedBody = await readJsonBody(req, 32 * 1024 * 1024);
           rawBody = JSON.stringify(parsedBody);
         }
@@ -25049,6 +25109,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { stopGpuFanLoop(); } catch {}
     try { hostSensor.stop(); } catch {}
     try { localRuntimeSwitcher?.stopIdleMonitor?.(); } catch {}
+    try { swarmPeerHealer?.stopHealthMonitor?.(); } catch {}
     try { localRuntimeSwitcher?.stopAllNonTargetEngines?.('none', 'shutdown'); } catch {}
     try { globalThis.__tunlinkStudioWebHost?.stopAll?.(); } catch {}
     try { taskLeaseManager.stopSweeper(); } catch {}

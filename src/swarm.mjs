@@ -1575,6 +1575,7 @@ export class SwarmOrchestrator {
     this.taskLeaseManager = taskLeaseManager;
     this.loopBreaker = loopBreaker || new SwarmLoopBreaker({ maxSameTurn: 4, maxStagnantTurns: 10 });
     this.localRuntimeSwitcher = localRuntimeSwitcher;
+    this.swarmPeerHealer = null;
     this.breakers = getSharedCircuitBreakers();
     this.telemetry = getSharedTelemetry();
     this.warmPool = new WarmPool();
@@ -4563,16 +4564,38 @@ export class SwarmOrchestrator {
               console.warn(`[LocalRuntimeSwitcher] fallback to Ollama: ${swErr?.message || swErr}`);
             }
           }
+          // Ensure no llama-server/strata/magnitude process holds VRAM before calling Ollama directly
+          await this.localRuntimeSwitcher?.ensureOllamaExclusive?.('swarm_ollama_call');
           let reply;
           try {
             reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx: effectiveNumCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
           } catch (err) {
             if (err?.code === 'JOB_CANCELLED' || signal?.aborted) throw err;
-            if (/404|not found/i.test(String(err?.message || ''))) {
+            const errStr = String(err?.message || '');
+            if (/404|not found/i.test(errStr)) {
               const fb = await resolveLiveOllamaFallback(`${cfg.ollamaUrl}/api/tags`, null, activeMod);
               if (!fb) throw err;
               activeMod = fb;
               reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, fb, chatMessages, { numCtx: effectiveNumCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
+            } else if (/out of memory|cuda|500|terminated|econnrefused|eof|socket hang up/i.test(errStr)) {
+              try {
+                await this.localRuntimeSwitcher?.sleepAllLocalEngines?.('oom_auto_heal');
+                await new Promise((r) => setTimeout(r, 600));
+                const safeCtx = Math.min(Number(effectiveNumCtx) || 16384, 16384);
+                reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx: safeCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
+              } catch (retryErr) {
+                if (retryErr?.code === 'JOB_CANCELLED' || signal?.aborted) throw retryErr;
+                try {
+                  this.swarmPeerHealer?.reportLocalAiError?.({
+                    nodeId: cfg.nodeId,
+                    nodeName: cfg.nodeName,
+                    reason: 'LOCAL_AI_OOM_OR_ERROR',
+                    errorLog: String(retryErr?.message || errStr),
+                    model: activeMod
+                  }).catch(() => {});
+                } catch {}
+                throw retryErr;
+              }
             } else {
               throw err;
             }
@@ -4640,8 +4663,28 @@ export class SwarmOrchestrator {
                 )
               : await callPeerOllamaViaTunnel(fb);
           } else if (this.peerFetch && resolved.baseUrl) {
-            reply = await callPeerOllamaViaTunnel(remoteMod);
+            try {
+              reply = await callPeerOllamaViaTunnel(remoteMod);
+            } catch (tunnelErr) {
+              try {
+                this.swarmPeerHealer?.reportNodeFailure?.({
+                  nodeId: resolved.node.nodeId,
+                  nodeName: resolved.node.nodeName || resolved.node.nodeId,
+                  reason: 'PEER_LOCAL_AI_ERROR',
+                  errorLog: String(tunnelErr?.message || err?.message || '')
+                }).catch(() => {});
+              } catch {}
+              throw tunnelErr;
+            }
           } else {
+            try {
+              this.swarmPeerHealer?.reportNodeFailure?.({
+                nodeId: resolved.node.nodeId,
+                nodeName: resolved.node.nodeName || resolved.node.nodeId,
+                reason: 'PEER_LOCAL_AI_ERROR',
+                errorLog: String(err?.message || '')
+              }).catch(() => {});
+            } catch {}
             throw err;
           }
         }

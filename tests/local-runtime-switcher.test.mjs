@@ -432,3 +432,17 @@ test('idle auto-sleep unloads all active engines only after idleStopMs and never
   assert.deepEqual(stopped, ['strata']);
   assert.equal(switcher.getStatus().stats.idleSleeps, 1);
 });
+
+test('ensureOllamaExclusive stops active non-Ollama engine before Ollama runs', async () => {
+  let stopCalled = 0;
+  const switcher = new LocalRuntimeSwitcher({
+    dataDir: '',
+    config: { enabled: true, llamaPort: 11438 },
+    strataHooks: { stop: async () => { stopCalled += 1; } }
+  });
+  switcher._activeRuntime = { engine: 'strata', model: 'Qwen3.8-Flash' };
+  const res = await switcher.ensureOllamaExclusive('test_ollama');
+  assert.equal(res.ok, true);
+  assert.equal(res.stopped, true);
+  assert.equal(stopCalled, 1);
+});

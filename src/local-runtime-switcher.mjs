@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 export const DEFAULT_GGUF_DIR = '/media/tun/HDD 2TB/ModelAI-HDD-27122026/gguf';
@@ -921,6 +921,31 @@ export class LocalRuntimeSwitcher {
     return plan;
   }
 
+  async ensureOllamaExclusive(reason = 'ollama_request') {
+    const hasNonOllama = Boolean(
+      this._child ||
+      (this._activeRuntime && this._activeRuntime.engine && this._activeRuntime.engine !== 'ollama')
+    );
+    const shouldCheckOrphan = Boolean(
+      process.platform === 'linux' &&
+      /oom|heal|sleep|proxy|ollama/i.test(String(reason || ''))
+    );
+    if (!hasNonOllama && !shouldCheckOrphan) {
+      return { ok: true, stopped: false };
+    }
+    if (hasNonOllama) {
+      await this.stopAllNonTargetEngines('ollama', reason);
+      await new Promise((r) => setTimeout(r, 400));
+      return { ok: true, stopped: true, reason };
+    }
+    const orphanRes = await this.stopLlamaServer(reason);
+    if (orphanRes?.stopped) {
+      await new Promise((r) => setTimeout(r, 400));
+      return { ok: true, stopped: true, orphan: true, reason };
+    }
+    return { ok: true, stopped: false };
+  }
+
   async stopAllNonTargetEngines(targetEngine = 'none', reason = 'switch') {
     const tasks = [];
     if (targetEngine !== 'llama-server' && (this._child || this._activeRuntime?.engine === 'llama-server')) {
@@ -1000,7 +1025,26 @@ export class LocalRuntimeSwitcher {
     if (this._activeRuntime?.engine === 'llama-server') {
       this._activeRuntime = null;
     }
-    if (!child) return { ok: true, stopped: false, reason };
+    if (!child) {
+      if (process.platform === 'linux' && /heal|oom|sleep|ollama|proxy/i.test(String(reason || ''))) {
+        const port = Number(this.getConfig().llamaPort) || 11438;
+        const killedOrphan = await new Promise((resolve) => {
+          try {
+            execFile('pkill', ['-f', `llama-server.*--port ${port}\\b`], { timeout: 3000 }, (err) => {
+              resolve(!err);
+            });
+          } catch {
+            resolve(false);
+          }
+        });
+        if (killedOrphan) {
+          this.stats.llamaStops += 1;
+          this._recordHistory({ event: 'llama_orphan_stop', port, reason });
+          return { ok: true, stopped: true, orphan: true, reason };
+        }
+      }
+      return { ok: true, stopped: false, reason };
+    }
 
     await new Promise((resolve) => {
       let done = false;

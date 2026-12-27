@@ -71,6 +71,7 @@ export class SwarmPeerHealer {
     runRemoteActionFn = async () => ({ ok: false, error: 'action_not_configured' }),
     diagnoseWithAiFn = async () => null,
     notifyTelegramFn = async () => {},
+    broadcastSosFn = async () => ({ sent: 0 }),
     nowFn = () => Date.now()
   } = {}) {
     this.dataDir = String(dataDir || '').trim();
@@ -81,6 +82,7 @@ export class SwarmPeerHealer {
     this.runRemoteActionFn = runRemoteActionFn;
     this.diagnoseWithAiFn = diagnoseWithAiFn;
     this.notifyTelegramFn = notifyTelegramFn;
+    this.broadcastSosFn = broadcastSosFn;
     this.nowFn = nowFn;
 
     this.activeIncidents = new Map();
@@ -89,9 +91,15 @@ export class SwarmPeerHealer {
       totalReports: 0,
       recoveredCount: 0,
       escalatedCount: 0,
-      blockedUnsafeSuggestions: 0
+      blockedUnsafeSuggestions: 0,
+      sosSent: 0,
+      sosReceived: 0,
+      selfHealAttempts: 0,
+      selfHealSucceeded: 0
     };
     this._serialChain = Promise.resolve();
+    this._monitorTimer = null;
+    this._probeFailCounts = new Map();
     this._loadState();
   }
 
@@ -363,6 +371,109 @@ export class SwarmPeerHealer {
     return { ok: true, resolved: true, incident: existing };
   }
 
+  async reportLocalAiError({ nodeId = '', nodeName = '', reason = 'LOCAL_AI_ERROR', errorLog = '', model = '' } = {}) {
+    const cleanId = String(nodeId || '').trim();
+    if (!cleanId) return { ok: false, error: 'nodeId_required' };
+    this.stats.selfHealAttempts += 1;
+    let selfHealed = false;
+    try {
+      await this._safeCall(() => this.runRemoteActionFn(cleanId, 'sleep_runtimes'));
+      await this._safeCall(() => this.runRemoteActionFn(cleanId, 'start_ollama'));
+      const check = await this._safeCall(() => this.probeNodeFn(cleanId));
+      selfHealed = Boolean(check?.ok);
+      if (selfHealed) this.stats.selfHealSucceeded += 1;
+    } catch {}
+
+    let sosResult = { sent: 0 };
+    if (!selfHealed) {
+      this.stats.sosSent += 1;
+      sosResult = await this._safeCall(
+        () => this.broadcastSosFn({
+          failedNodeId: cleanId,
+          failedNodeName: String(nodeName || cleanId),
+          reason: String(reason || 'LOCAL_AI_ERROR').slice(0, 200),
+          errorLog: String(errorLog || '').slice(0, 800),
+          model: String(model || ''),
+          selfHealed
+        }),
+        { sent: 0 }
+      );
+      this._archiveIncident({
+        id: `self-${crypto.randomBytes(4).toString('hex')}`,
+        nodeId: cleanId,
+        nodeName: String(nodeName || cleanId),
+        reason: String(reason || 'LOCAL_AI_ERROR').slice(0, 200),
+        errorLog: String(errorLog || '').slice(0, 500),
+        status: 'sos_broadcast',
+        at: this.nowFn(),
+        sosSent: Number(sosResult?.sent || 0)
+      });
+    } else {
+      this._archiveIncident({
+        id: `self-${crypto.randomBytes(4).toString('hex')}`,
+        nodeId: cleanId,
+        nodeName: String(nodeName || cleanId),
+        reason: String(reason || 'LOCAL_AI_ERROR').slice(0, 200),
+        status: 'self_healed',
+        recoveredAt: this.nowFn()
+      });
+    }
+    this._saveState();
+    return { ok: true, selfHealed, sosSent: Number(sosResult?.sent || 0) };
+  }
+
+  async handleIncomingSos({ fromNodeId = '', failedNodeId = '', failedNodeName = '', reason = 'PEER_SOS', errorLog = '' } = {}) {
+    const cleanId = String(failedNodeId || '').trim();
+    if (!cleanId) return { ok: false, error: 'failedNodeId_required' };
+    this.stats.sosReceived += 1;
+    this._saveState();
+    return this.reportNodeFailure({
+      nodeId: cleanId,
+      nodeName: String(failedNodeName || cleanId),
+      reason: `${reason || 'PEER_SOS'}${fromNodeId ? ` (from ${fromNodeId})` : ''}`,
+      errorLog: String(errorLog || '')
+    });
+  }
+
+  startHealthMonitor(intervalMs = 45_000) {
+    this.stopHealthMonitor();
+    const every = Math.max(10_000, Number(intervalMs) || 45_000);
+    this._monitorTimer = setInterval(async () => {
+      if (!this.config.enabled) return;
+      let peers = [];
+      try { peers = await this.getPeersFn(); } catch { return; }
+      for (const p of Array.isArray(peers) ? peers : []) {
+        if (!p || !p.nodeId || p.isSelf || p.online === false) continue;
+        const pid = String(p.nodeId);
+        const res = await this._safeCall(() => this.probeNodeFn(pid), { ok: false, error: 'probe_timeout' });
+        if (res?.ok) {
+          this._probeFailCounts.delete(pid);
+          if (this.activeIncidents.has(pid)) this.resolveIncident(pid, { by: 'health_monitor_ok' });
+        } else {
+          const fails = (this._probeFailCounts.get(pid) || 0) + 1;
+          this._probeFailCounts.set(pid, fails);
+          if (fails >= 2) {
+            this._probeFailCounts.set(pid, 0);
+            this.reportNodeFailure({
+              nodeId: pid,
+              nodeName: p.nodeName || pid,
+              reason: `HEALTH_MONITOR_FAIL (${res?.error || 'unhealthy'})`
+            }).catch(() => {});
+          }
+        }
+      }
+    }, every);
+    this._monitorTimer.unref?.();
+    return true;
+  }
+
+  stopHealthMonitor() {
+    if (this._monitorTimer) {
+      clearInterval(this._monitorTimer);
+      this._monitorTimer = null;
+    }
+  }
+
   async getStatus() {
     let rescuerPeers = [];
     try {
@@ -378,6 +489,7 @@ export class SwarmPeerHealer {
     return {
       ok: true,
       enabled: Boolean(this.config.enabled),
+      healthMonitorActive: Boolean(this._monitorTimer),
       healingPriorityActive: this.isHealingPriorityActive(),
       stages: PEER_HEAL_STAGES,
       activeIncidents: this.getActiveIncidents(),

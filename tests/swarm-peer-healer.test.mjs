@@ -148,3 +148,56 @@ test('SwarmPeerHealer deduplicates within cooldown and resolves cleanly on peer 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('SwarmPeerHealer reportLocalAiError self-heals or broadcasts SOS to peers, and handleIncomingSos triggers P0 rescue', async () => {
+  const tmp = makeTmpDir();
+  try {
+    const sosSent = [];
+    const actions = [];
+    const healer = new SwarmPeerHealer({
+      dataDir: tmp,
+      getPeersFn: async () => [
+        { nodeId: 'node-a', online: true, isSelf: true, platform: 'linux' },
+        { nodeId: 'node-b', online: true, isSelf: false, platform: 'linux' }
+      ],
+      probeNodeFn: async (id) => (id === 'node-a' ? { ok: false, error: 'cuda_oom' } : { ok: true }),
+      runRemoteActionFn: async (id, action) => {
+        actions.push(`${id}:${action}`);
+        return { ok: true };
+      },
+      broadcastSosFn: async (payload) => {
+        sosSent.push(payload);
+        return { sent: 1 };
+      },
+      notifyTelegramFn: async () => {}
+    });
+
+    const rep = await healer.reportLocalAiError({
+      nodeId: 'node-a',
+      nodeName: 'Node A',
+      reason: 'LOCAL_AI_OOM_OR_ERROR',
+      errorLog: 'CUDA error: out of memory',
+      model: 'qwen2.5-coder:7b'
+    });
+    assert.equal(rep.ok, true);
+    assert.equal(rep.selfHealed, false);
+    assert.equal(rep.sosSent, 1);
+    assert.equal(sosSent.length, 1);
+    assert.equal(sosSent[0].failedNodeId, 'node-a');
+    assert.ok(actions.includes('node-a:sleep_runtimes'));
+    assert.ok(actions.includes('node-a:start_ollama'));
+
+    const inc = await healer.handleIncomingSos({
+      fromNodeId: 'node-b',
+      failedNodeId: 'node-b',
+      failedNodeName: 'Node B',
+      reason: 'LOCAL_AI_OOM_OR_ERROR',
+      errorLog: 'OOM'
+    });
+    assert.equal(inc.ok, true);
+    assert.equal(inc.recovered, true);
+    assert.equal(healer.stats.sosReceived, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
