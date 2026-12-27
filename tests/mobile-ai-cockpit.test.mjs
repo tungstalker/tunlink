@@ -119,4 +119,37 @@ test('Android app wires 3-tab shell, WebView loopback auth, TunLinkNative bridge
   assert.match(mainAct, /✨ Local AI/);
   assert.match(mainAct, /🖥️ Hub/);
   assert.match(mainAct, /⚙️ Agent/);
+  assert.match(mainAct, /showHubPinJoinDialog/);
+  assert.match(rustBridge, /external fun nativeJoinByPin\(hubUrl: String, pin: String\): String/);
+});
+
+test('CI workflow uses persistent cached keystore and Hub supports zero-PC pairing & GitHub APK sync', () => {
+  const wf = fs.readFileSync(path.join(ROOT_DIR, '.github', 'workflows', 'build-android-apk.yml'), 'utf8');
+  const srv = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+  const html = fs.readFileSync(path.join(ROOT_DIR, 'public', 'mobile-ai.html'), 'utf8');
+  const js = fs.readFileSync(path.join(ROOT_DIR, 'public', 'mobile-ai.js'), 'utf8');
+  const netRs = fs.readFileSync(path.join(ROOT_DIR, 'mobile', 'rust', 'src', 'network.rs'), 'utf8');
+  const libRs = fs.readFileSync(path.join(ROOT_DIR, 'mobile', 'rust', 'src', 'lib.rs'), 'utf8');
+
+  assert.match(wf, /tunlink-android-ci-keystore-v1/);
+  assert.match(wf, /tunlink-ci\.jks/);
+  assert.match(wf, /gradle assembleRelease/);
+  assert.doesNotMatch(wf, /gradle assembleDebug/);
+
+  assert.match(srv, /function maybeSyncMobileApkFromGitHub\(/);
+  assert.match(srv, /\/api\/mobile\/sync-github/);
+  assert.match(srv, /\/api\/pair\/mobile-pin-join/);
+  assert.match(srv, /\/api\/chat\/mobile-invite/);
+  assert.match(srv, /\['\/qr\.js',\s*'qr\.js'\]/);
+  assert.match(srv, /syncApkFromGitHub/);
+
+  assert.match(html, /src="\/qr\.js"/);
+  assert.match(html, /id="ma-pair-sheet"/);
+  assert.match(html, /id="ma-pair-deeplink"/);
+  assert.match(js, /\/api\/chat\/mobile-invite/);
+  assert.match(js, /loadPairInvite/);
+
+  assert.match(netRs, /pub async fn join_by_pin\(/);
+  assert.match(netRs, /\/api\/pair\/mobile-pin-join/);
+  assert.match(libRs, /Java_com_tunlink_agent_RustBridge_nativeJoinByPin/);
 });

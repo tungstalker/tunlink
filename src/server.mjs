@@ -381,7 +381,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.149';
+let APP_VERSION = '5.25.150';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -467,6 +467,98 @@ function getMobileApkVersionMeta() {
 
 let cachedSwarmApkFallback = { checkedAt: 0, result: null };
 let mobileApkSyncPromise = null;
+let mobileApkGithubSyncPromise = null;
+let lastMobileApkGithubCheckMs = 0;
+
+function maybeSyncMobileApkFromGitHub({ force = false } = {}) {
+  if (process.env.TUNLINK_DISABLE_APK_SYNC === '1') {
+    return Promise.resolve({ ok: false, skipped: true });
+  }
+  const now = Date.now();
+  const minIntervalMs = force ? 15000 : 3 * 60 * 1000;
+  if (mobileApkGithubSyncPromise) return mobileApkGithubSyncPromise;
+  if (now - lastMobileApkGithubCheckMs < minIntervalMs) {
+    return Promise.resolve({ ok: true, skipped: true, throttled: true, meta: getMobileApkVersionMeta() });
+  }
+  lastMobileApkGithubCheckMs = now;
+  const metaUrl = 'https://github.com/tungstalker/tunlink/releases/download/mobile-latest/mobile-version.json';
+  mobileApkGithubSyncPromise = (async () => {
+    const tmpApk = `${MOBILE_APK_PATH}.gh.tmp.${process.pid}.${Date.now()}`;
+    const tmpVer = `${MOBILE_VERSION_PATH}.gh.tmp.${process.pid}.${Date.now()}`;
+    try {
+      const mRes = await fetch(metaUrl, {
+        signal: AbortSignal.timeout(10000),
+        headers: { 'User-Agent': 'TunLink-Hub-ApkSync/1.0', Accept: 'application/json' }
+      });
+      if (!mRes || !mRes.ok) {
+        return { ok: false, error: `mobile-version.json HTTP ${mRes?.status || 0}` };
+      }
+      const remoteMeta = await mRes.json().catch(() => null);
+      if (!remoteMeta || typeof remoteMeta !== 'object') {
+        return { ok: false, error: 'mobile-version.json không hợp lệ' };
+      }
+      const remoteCode = Number(remoteMeta.versionCode) || 0;
+      const expectedSha = String(remoteMeta.sha256 || '').trim().toLowerCase();
+      const localMeta = getMobileApkVersionMeta();
+      const localCode = localMeta.apkAvailable ? (Number(localMeta.versionCode) || 0) : 0;
+      const localSha = String(localMeta.sha256 || '').trim().toLowerCase();
+      const needDownload =
+        !localMeta.apkAvailable ||
+        (remoteCode > 0 && remoteCode > localCode) ||
+        (/^[a-f0-9]{64}$/.test(expectedSha) && localSha !== expectedSha);
+
+      if (!needDownload) {
+        return { ok: true, upToDate: true, meta: localMeta };
+      }
+
+      const apkFile = String(remoteMeta.file || 'tunlink-agent.apk').trim();
+      const apkUrl = `https://github.com/tungstalker/tunlink/releases/download/mobile-latest/${encodeURIComponent(apkFile)}`;
+      const aRes = await fetch(apkUrl, {
+        signal: AbortSignal.timeout(120000),
+        headers: { 'User-Agent': 'TunLink-Hub-ApkSync/1.0' }
+      });
+      if (!aRes || !aRes.ok) {
+        return { ok: false, error: `tunlink-agent.apk HTTP ${aRes?.status || 0}` };
+      }
+      const buf = Buffer.from(await aRes.arrayBuffer());
+      if (buf.length < 100 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
+        return { ok: false, error: 'Tệp APK tải về từ GitHub không hợp lệ' };
+      }
+      const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
+      if (/^[a-f0-9]{64}$/.test(expectedSha) && actualSha !== expectedSha) {
+        return { ok: false, error: 'Sai kiểm tra SHA-256 khi tải APK từ GitHub' };
+      }
+      fs.mkdirSync(MOBILE_DIST_DIR, { recursive: true });
+      fs.writeFileSync(tmpApk, buf);
+      fs.renameSync(tmpApk, MOBILE_APK_PATH);
+      const nextMeta = {
+        versionCode: remoteCode || localCode || 20,
+        versionName: String(remoteMeta.versionName || localMeta.versionName || '0.4.0-rust'),
+        sha256: actualSha,
+        sizeBytes: buf.length,
+        builtAt: String(remoteMeta.builtAt || new Date().toISOString()),
+        syncedFrom: 'github'
+      };
+      fs.writeFileSync(tmpVer, JSON.stringify(nextMeta, null, 2), 'utf8');
+      fs.renameSync(tmpVer, MOBILE_VERSION_PATH);
+      cachedMobileApkMeta = null;
+      cachedSwarmApkFallback = { checkedAt: 0, result: null };
+      return { ok: true, updated: true, meta: getMobileApkVersionMeta() };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    } finally {
+      try { if (fs.existsSync(tmpApk)) fs.unlinkSync(tmpApk); } catch {}
+      try { if (fs.existsSync(tmpVer)) fs.unlinkSync(tmpVer); } catch {}
+      mobileApkGithubSyncPromise = null;
+    }
+  })();
+  return mobileApkGithubSyncPromise;
+}
+if (process.env.TUNLINK_DISABLE_APK_SYNC !== '1') {
+  setTimeout(() => {
+    maybeSyncMobileApkFromGitHub({ force: false }).catch(() => {});
+  }, 10000).unref?.();
+}
 
 function syncMobileApkFromPeer(peerResolved, peerMeta = {}) {
   if (process.env.TUNLINK_DISABLE_APK_SYNC === '1') {
@@ -6998,6 +7090,102 @@ async function handleRequestInner(req, res) {
       });
     }
 
+    // Direct Hub URL + PIN pairing for Android/iOS Mobile AI App (no PC screen / QR needed!)
+    if (req.method === 'POST' && pathname === '/api/pair/mobile-pin-join') {
+      const rate = pairing.checkRateLimit(clientIp);
+      if (!rate.allowed) {
+        return sendJson(res, 429, { error: `Thử sai quá nhiều lần. Vui lòng chờ ${rate.retrySec}s.` });
+      }
+      const body = await readJsonBody(req);
+      const {
+        pin,
+        nodeId,
+        nodeName,
+        platform = 'android',
+        deviceType = 'mobile',
+        arch = 'arm64',
+        lanIp = '',
+        httpPort = 48788,
+        halfSecretA = '',
+        capabilities = []
+      } = body;
+
+      if (!pin || !nodeId || !halfSecretA) {
+        return sendJson(res, 400, { error: 'Thiếu mã PIN/mật khẩu, nodeId hoặc halfSecretA.' });
+      }
+      if (nodeId === config.nodeId) {
+        return sendJson(res, 400, { error: 'Không thể tự liên kết với chính mình.' });
+      }
+      const pinValid =
+        verifyPassword(pin, config.mobilePin) ||
+        (webAuth.isPasswordConfigured() && !webAuth.isTotpEnabled() && webAuth.verifyWebPassword(pin));
+      if (!pinValid) {
+        pairing.recordFailure(clientIp);
+        return sendJson(res, 401, { error: 'Mã PIN điện thoại hoặc mật khẩu Hub không đúng!' });
+      }
+      pairing.clearFailures(clientIp);
+
+      const halfSecretB = crypto.randomBytes(32).toString('hex');
+      const sharedSecret = deriveSharedSecret(halfSecretA, halfSecretB, nodeId, config.nodeId);
+      const cameViaProxy = Boolean(req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip'] || req.headers['cf-ray']);
+      const observedLanIp = lanIp || (!cameViaProxy && directRemoteIp && directRemoteIp !== '::1' ? directRemoteIp : '');
+      const peerLanUrl = observedLanIp ? `http://${observedLanIp}:${Number(httpPort) || 48788}` : '';
+
+      const prevPinSwarmIds = preservePeerSwarmIds(nodeId, ownSwarmId(config));
+      config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== nodeId);
+      config.trustedPeers[nodeId] = {
+        nodeId,
+        nodeName: String(nodeName || nodeId).trim().slice(0, 64),
+        lanIp: observedLanIp,
+        httpPort: Number(httpPort) || 48788,
+        lanUrl: peerLanUrl,
+        remoteUrl: '',
+        platform: String(platform || 'android'),
+        deviceType: String(deviceType || 'mobile'),
+        arch: String(arch || 'arm64'),
+        capabilities: Array.isArray(capabilities) ? capabilities : [],
+        sharedSecret,
+        pairedAt: new Date().toISOString(),
+        swarmIds: prevPinSwarmIds
+      };
+      tagPeerSwarm(config, nodeId, ownSwarmId(config));
+      ensureSwarmState(config);
+      saveConfig(config);
+      setTimeout(() => discovery.syncAll(), 800);
+
+      const hubLanUrl = `http://${getPrimaryLanIp()}:${config.httpPort}`;
+      const hubPublicUrl = tunnel.getActivePublicUrl();
+      const hubMacInfo = syncSelfMacToConfig();
+      const ownId = ownSwarmId(config);
+      const knownPeers = Object.values(config.trustedPeers || {})
+        .filter((p) => p.nodeId !== nodeId && p.macAddress && isNodeInSwarm(config, p.nodeId, ownId))
+        .map((p) => ({
+          nodeId: p.nodeId,
+          nodeName: p.nodeName || p.nodeId,
+          platform: p.platform || 'unknown',
+          macAddress: p.macAddress || '',
+          macAddresses: Array.isArray(p.macAddresses) ? p.macAddresses : (p.macAddress ? [p.macAddress] : []),
+          broadcastIp: p.broadcastIp || '255.255.255.255',
+          controlAllowed: isPeerControlAllowed(config, nodeId)
+        }));
+      return sendJson(res, 200, {
+        ok: true,
+        paired: true,
+        hubNodeId: config.nodeId,
+        hubNodeName: config.nodeName,
+        hubPlatform: os.platform(),
+        hubLanUrl,
+        hubPublicUrl,
+        hubMacAddress: hubMacInfo.macAddress,
+        hubMacAddresses: hubMacInfo.macAddresses,
+        hubBroadcastIp: hubMacInfo.broadcastIp,
+        controlAllowed: isPeerControlAllowed(config, nodeId),
+        knownPeers,
+        halfSecretB,
+        wsPath: '/api/agent/ws'
+      });
+    }
+
     if (req.method === 'GET' && pathname === '/api/download/installers') {
       const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
       const proto = forwardedProto === 'https' || req.socket?.encrypted ? 'https' : 'http';
@@ -7020,8 +7208,19 @@ async function handleRequestInner(req, res) {
       });
     }
 
-    // Expose built Mobile APK version metadata for Android in-app Auto-Updater (with Swarm peer fallback)
+    // Expose built Mobile APK version metadata for Android in-app Auto-Updater (with Swarm peer fallback + GitHub sync)
+    if (req.method === 'POST' && pathname === '/api/mobile/sync-github') {
+      const syncRes = await maybeSyncMobileApkFromGitHub({ force: true });
+      const meta = getMobileApkVersionMeta();
+      return sendJson(res, syncRes.ok ? 200 : 502, { ...syncRes, meta });
+    }
+
     if (req.method === 'GET' && pathname === '/api/mobile/version') {
+      if (url.searchParams.get('refresh') === '1') {
+        await maybeSyncMobileApkFromGitHub({ force: true }).catch(() => {});
+      } else {
+        maybeSyncMobileApkFromGitHub({ force: false }).catch(() => {});
+      }
       const apkInfo = await resolveSwarmMobileApkMeta();
       const lanIp = getPrimaryLanIp();
       const lanApkUrl = lanIp && lanIp !== '127.0.0.1' ? `http://${lanIp}:${config.httpPort}/tunlink-agent.apk` : '';
@@ -8156,6 +8355,7 @@ async function handleRequestInner(req, res) {
       const skipHostProxy =
         pathname === '/api/chat/pin' ||
         pathname === '/api/chat/session' ||
+        pathname === '/api/chat/mobile-invite' ||
         pathname === '/api/chat/attachments/from-local-path' ||
         pathname === '/api/chat/attachments/from-clipboard' ||
         pathname.startsWith('/api/chat/local-autoconfig') ||
@@ -8226,6 +8426,36 @@ async function handleRequestInner(req, res) {
         } catch {
           // Graceful fallback to local handler (using preReadBodyBuf so request body is preserved)
         }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/mobile-invite') {
+        const inv = pairing.createInvite({
+          ttlMinutes: 30,
+          multiUse: true,
+          maxUses: 10,
+          label: 'Mobile AI App'
+        });
+        const lanBase = `http://${getPrimaryLanIp()}:${config.httpPort}`;
+        const tsInfo = await detectTailscale().catch(() => ({ selfIp: '' }));
+        const tsBase = tsInfo.selfIp ? `http://${tsInfo.selfIp}:${config.httpPort}` : '';
+        const pubBase = tunnel.getActivePublicUrl() || '';
+        const q = new URLSearchParams();
+        q.set('v', '1');
+        q.set('hub', config.nodeId);
+        q.set('name', config.nodeName);
+        q.set('lan', lanBase);
+        if (tsBase) q.set('ts', tsBase);
+        if (pubBase) q.set('pub', pubBase);
+        q.set('tok', inv.token);
+        return sendJson(res, 200, {
+          ok: true,
+          joinUri: `tunlink://join?${q.toString()}`,
+          lanBase,
+          tsBase,
+          pubBase,
+          expiresAt: new Date(inv.expiresAt).toISOString(),
+          nodeName: config.nodeName
+        });
       }
 
       if (req.method === 'GET' && pathname === '/api/chat/state') {
@@ -22915,6 +23145,12 @@ async function handleRequestInner(req, res) {
           apkBtnParts.push(`<a class="btn btn-green" href="${GITHUB_RELEASES_PAGE_URL}" target="_blank" rel="noopener">📦 GitHub Releases ↗</a>`);
         }
         const apkBtnHtml = apkBtnParts.join('\n          ');
+        const apkVerTag = hasApk && apkInfo.meta?.versionName ? `v${escapeHtml(apkInfo.meta.versionName)}` : '';
+        const apkHtmlVerBadge = apkVerTag ? ` <span class="ver">${apkVerTag}</span>` : '';
+        const dlHtmlAndroidBtns = `${apkBtnHtml}
+          <button type="button" class="btn" id="btn-sync-apk-gh" onclick="syncApkFromGitHub()">🔄 Đồng bộ APK mới từ GitHub về Host</button>
+          <a class="btn btn-primary" href="/mobile">✨ Mở Web Local AI (/mobile)</a>
+          <a class="btn btn-green" href="/mobile?pair=1">📱 Lấy Mã QR &amp; Link ghép App</a>`;
         const apkPermaHtml = hasApk
           ? `\n        <code id="p-apk">${publicOrigin}/tunlink-agent.apk</code>\n        <button type="button" class="btn" onclick="copyPerma('p-apk')">📋 Copy APK</button>`
           : '';
@@ -23043,10 +23279,10 @@ async function handleRequestInner(req, res) {
       </div>
 
       <div class="card">
-        <h2>📱 Android (7.0+)</h2>
-        <p>${hasApk ? 'Chọn tải trực tiếp từ Host Local LAN / Domain này hoặc tải từ GitHub Release (kèm mã nguồn ZIP):' : 'Máy chủ này chưa lưu sẵn file APK — hãy bấm tải trực tiếp từ GitHub Release hoặc tải mã nguồn ZIP:'}</p>
+        <h2>📱 Android (7.0+)${apkHtmlVerBadge}</h2>
+        <p>${hasApk ? `Bản lưu sẵn trên Host: <strong>${apkVerTag || 'APK'}</strong> (${apkSize}). Chọn tải trực tiếp từ Host Local LAN / Domain này hoặc tải từ GitHub Release (kèm mã nguồn ZIP):` : 'Máy chủ này chưa lưu sẵn file APK — hãy bấm tải trực tiếp từ GitHub Release hoặc đồng bộ về Host:'}</p>
         <div class="btns">
-          ${apkBtnHtml}
+          ${dlHtmlAndroidBtns}
           <a class="btn" href="https://github.com/tungstalker/tunlink/archive/refs/heads/main.zip" target="_blank" rel="noopener">📦 Tải ZIP từ GitHub</a>
         </div>
       </div>
@@ -23063,6 +23299,26 @@ async function handleRequestInner(req, res) {
       window.__dlTimer = setTimeout(function(){ el.style.display = 'none'; }, 5000);
     }
     window.__onDesktopUpdateResult = showDlToast;
+    async function syncApkFromGitHub() {
+      var btn = document.getElementById('btn-sync-apk-gh');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang đồng bộ từ GitHub...'; }
+      showDlToast('⏳ Đang kiểm tra & tải APK mới nhất từ GitHub về Host...');
+      try {
+        var r = await fetch('/api/mobile/sync-github', { method: 'POST' });
+        var d = await r.json().catch(function(){ return {}; });
+        if (d && d.ok) {
+          var v = (d.meta && d.meta.versionName) ? ('v' + d.meta.versionName) : 'mới nhất';
+          showDlToast(d.updated ? ('✅ Đã đồng bộ APK ' + v + ' về Host!') : ('✅ Host đã có bản APK ' + v));
+          setTimeout(function(){ location.reload(); }, 900);
+          return;
+        }
+        showDlToast('⚠️ Không đồng bộ được: ' + ((d && d.error) || ('HTTP ' + r.status)));
+      } catch (e) {
+        showDlToast('⚠️ Lỗi mạng: ' + (e && e.message || e));
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🔄 Đồng bộ APK mới từ GitHub về Host'; }
+      }
+    }
     async function copyPerma(id) {
       var t = ((document.getElementById(id) || {}).textContent || '').trim();
       if (!t) return;
@@ -23288,6 +23544,7 @@ async function handleRequestInner(req, res) {
         ['/mobile-ai.css', 'mobile-ai.css'],
         ['/mobile-ai.js', 'mobile-ai.js'],
         ['/mobile-manifest.json', 'mobile-manifest.json'],
+        ['/qr.js', 'qr.js'],
         ['/chat', 'chat.html'],
         ['/chat/', 'chat.html'],
         ['/chat.html', 'chat.html'],

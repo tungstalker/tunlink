@@ -264,6 +264,7 @@
     el?.setAttribute('aria-hidden', 'false');
     if (id === 'ma-model-sheet') renderModelSheet();
     if (id === 'ma-project-sheet') renderProjectSheet();
+    if (id === 'ma-pair-sheet') loadPairInvite();
     updateBackdrop();
   }
 
@@ -1414,7 +1415,15 @@
       }
     });
 
-    // Native Android buttons
+    // Native Android buttons & Pair Sheet
+    const openPair = () => openSheet('ma-pair-sheet');
+    $('btn-drawer-pair')?.addEventListener('click', openPair);
+    $('btn-quick-pair')?.addEventListener('click', openPair);
+    $('btn-pair-regen')?.addEventListener('click', () => loadPairInvite());
+    $('btn-pair-copy')?.addEventListener('click', () => {
+      const uri = $('ma-pair-uri')?.value || '';
+      if (uri) copyText(uri);
+    });
     $('btn-drawer-agent')?.addEventListener('click', () => {
       closeDrawer();
       window.TunLinkNative?.openAgentSettings?.();
@@ -1430,6 +1439,38 @@
         loadState(false);
       }
     });
+  }
+
+  async function loadPairInvite() {
+    const qrBox = $('ma-pair-qr');
+    const linkEl = $('ma-pair-deeplink');
+    const uriEl = $('ma-pair-uri');
+    const metaEl = $('ma-pair-meta');
+    if (qrBox) qrBox.textContent = 'Đang tạo mã QR...';
+    if (metaEl) metaEl.textContent = '';
+    const res = await safeFetchJson('/api/chat/mobile-invite', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    if (!res.ok || !res.data?.joinUri) {
+      if (qrBox) qrBox.textContent = res.data?.error || 'Không tạo được mã mời.';
+      return;
+    }
+    const uri = res.data.joinUri;
+    if (uriEl) uriEl.value = uri;
+    if (linkEl) linkEl.href = uri;
+    if (qrBox) {
+      if (window.TunLinkQR && typeof window.TunLinkQR.toSvg === 'function') {
+        qrBox.innerHTML = window.TunLinkQR.toSvg(uri, 200);
+      } else {
+        qrBox.textContent = 'Đã tạo link ghép đôi bên dưới.';
+      }
+    }
+    if (metaEl) {
+      const exp = res.data.expiresAt ? formatTime(res.data.expiresAt) : '';
+      metaEl.textContent = `Hub: ${res.data.nodeName || ''}${exp ? ` • Hết hạn lúc ${exp}` : ''} • Dùng được nhiều lần`;
+    }
   }
 
   /* Expose hooks for Android native WebView wrapper */
@@ -1461,6 +1502,10 @@
     const ok = await checkSession();
     if (ok) {
       await loadState(true);
+      try {
+        const qs = new URLSearchParams(window.location.search);
+        if (qs.get('pair') === '1') openSheet('ma-pair-sheet');
+      } catch {}
     }
   }
 

@@ -83,6 +83,12 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Cache Persistent CI Android Keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/tunlink-ci.jks
+          key: tunlink-android-ci-keystore-v1
+
       - name: Decode Optional Release Keystore
         id: keystore
         env:
@@ -91,8 +97,23 @@ jobs:
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > mobile/android/tunlink-release.jks
             echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "ci_default=false" >> "$GITHUB_OUTPUT"
           else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
+            mkdir -p ~/.android
+            if [ ! -f ~/.android/tunlink-ci.jks ]; then
+              keytool -genkeypair -noprompt \
+                -keystore ~/.android/tunlink-ci.jks \
+                -alias tunlink \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -storepass tunlink123 \
+                -keypass tunlink123 \
+                -dname "CN=TunLink,OU=Swarm,O=TunLink,C=VN"
+            fi
+            cp ~/.android/tunlink-ci.jks mobile/android/tunlink-release.jks
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "ci_default=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Compute Version & Build APK
@@ -107,13 +128,13 @@ jobs:
           VNAME="0.4.${GITHUB_RUN_NUMBER}-rust"
           echo "vcode=${VCODE}" >> "$GITHUB_OUTPUT"
           echo "vname=${VNAME}" >> "$GITHUB_OUTPUT"
-          if [ "${{ steps.keystore.outputs.signed }}" = "true" ]; then
-            gradle assembleRelease -PtunlinkVersionCode="${VCODE}" -PtunlinkVersionName="${VNAME}" --no-daemon
-            cp app/build/outputs/apk/release/app-release.apk ../../tunlink-agent.apk
-          else
-            gradle assembleDebug -PtunlinkVersionCode="${VCODE}" -PtunlinkVersionName="${VNAME}" --no-daemon
-            cp app/build/outputs/apk/debug/app-debug.apk ../../tunlink-agent.apk
+          if [ "${{ steps.keystore.outputs.ci_default }}" = "true" ]; then
+            export TUNLINK_KEYSTORE_PASS="tunlink123"
+            export TUNLINK_KEY_ALIAS="tunlink"
+            export TUNLINK_KEY_PASS="tunlink123"
           fi
+          gradle assembleRelease -PtunlinkVersionCode="${VCODE}" -PtunlinkVersionName="${VNAME}" --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../../tunlink-agent.apk
 
       - name: Generate mobile-version.json
         run: |

@@ -170,6 +170,10 @@
             <h3>🧰 Thao tác nhanh</h3>
           </div>
           <div class="ma-actions-grid">
+            <button type="button" id="btn-quick-pair" class="ma-action-tile">
+              <span>📱</span>
+              <span>Ghép App (QR/Link)</span>
+            </button>
             <button type="button" id="btn-quick-update" class="ma-action-tile hidden">
               <span>🔄</span>
               <span>Cập nhật App</span>
@@ -229,6 +233,7 @@
         <span id="ma-drawer-hub-name">TunLink Hub</span>
         <span id="ma-drawer-ver">v--</span>
       </div>
+      <button type="button" id="btn-drawer-pair" class="ma-btn ma-btn-primary ma-btn-full">📱 Ghép đôi App Android (QR / Link)</button>
       <button type="button" id="btn-drawer-agent" class="ma-btn ma-btn-ghost ma-btn-full hidden">⚙️ Cài đặt Agent &amp; Cập nhật</button>
     </div>
   </aside>
@@ -267,9 +272,30 @@
     </div>
   </section>
 
+  <!-- Pair Android App Sheet (QR & 1-Tap Deep Link) -->
+  <section id="ma-pair-sheet" class="ma-sheet" role="dialog" aria-modal="true" aria-label="Ghép đôi App Android" aria-hidden="true">
+    <div class="ma-sheet-handle"></div>
+    <div class="ma-sheet-head">
+      <h3>📱 Ghép đôi App Android (QR / Link)</h3>
+      <button type="button" class="ma-icon-btn ma-icon-sm" data-close-sheet="ma-pair-sheet" aria-label="Đóng">✕</button>
+    </div>
+    <div class="ma-sheet-body ma-pair-body">
+      <p class="ma-pair-hint">Bấm nút bên dưới để mở thẳng trong app <strong>TunLink AI</strong> trên điện thoại này, hoặc quét mã QR từ điện thoại khác:</p>
+      <div id="ma-pair-qr" class="ma-pair-qr">Đang tạo mã QR...</div>
+      <a id="ma-pair-deeplink" class="ma-btn ma-btn-primary ma-btn-full" href="#">📲 Mở trực tiếp trong App TunLink AI</a>
+      <div class="ma-pair-btns">
+        <button type="button" id="btn-pair-copy" class="ma-btn ma-btn-ghost">📋 Copy Link ghép đôi</button>
+        <button type="button" id="btn-pair-regen" class="ma-btn ma-btn-ghost">🔄 Tạo mã mới</button>
+      </div>
+      <textarea id="ma-pair-uri" class="ma-pair-uri" readonly rows="3" placeholder="tunlink://join?..."></textarea>
+      <div id="ma-pair-meta" class="ma-pair-meta"></div>
+    </div>
+  </section>
+
   <!-- Toast Notification -->
   <div id="ma-toast" class="ma-toast hidden" role="status" aria-live="polite"></div>
 
+  <script src="/qr.js"></script>
   <script src="/mobile-ai.js"></script>
 </body>
 </html>

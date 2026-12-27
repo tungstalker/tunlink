@@ -6,10 +6,10 @@ mod state;
 mod wol;
 
 use crate::network::{
-    bind_local_hub_proxy_listener, control_hub_pc, join_by_uri, refresh_hub_control_acl,
-    relinquish_hub_control_acl, run_local_http_server, run_local_hub_proxy,
-    run_tunnel_supervisor, run_udp_discovery_beacon, unlock_hub_control_acl, wake_mac_smart,
-    wake_target_smart,
+    bind_local_hub_proxy_listener, control_hub_pc, join_by_pin, join_by_uri,
+    refresh_hub_control_acl, relinquish_hub_control_acl, run_local_http_server,
+    run_local_hub_proxy, run_tunnel_supervisor, run_udp_discovery_beacon, unlock_hub_control_acl,
+    wake_mac_smart, wake_target_smart,
 };
 use crate::platform::{emit_log, init_jni_host};
 use crate::state::AppState;
@@ -123,6 +123,31 @@ pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeJoinInvite(
 
     let rt = get_runtime();
     let res = rt.block_on(async move { join_by_uri(state, &raw).await });
+    let out = match res {
+        Ok(v) => v.to_string(),
+        Err(e) => json!({ "ok": false, "error": e }).to_string(),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tunlink_agent_RustBridge_nativeJoinByPin(
+    mut env: JNIEnv,
+    _class: JClass,
+    hub_url: JString,
+    pin_str: JString,
+) -> jstring {
+    let url = jstr_to_string(&mut env, hub_url);
+    let pin = jstr_to_string(&mut env, pin_str);
+    let Some(state) = APP_STATE.get().cloned() else {
+        return to_jstring(
+            &mut env,
+            &json!({ "ok": false, "error": "Rust Core chưa khởi động." }).to_string(),
+        );
+    };
+
+    let rt = get_runtime();
+    let res = rt.block_on(async move { join_by_pin(state, &url, &pin).await });
     let out = match res {
         Ok(v) => v.to_string(),
         Err(e) => json!({ "ok": false, "error": e }).to_string(),

@@ -576,6 +576,193 @@ pub async fn join_by_uri(state: Arc<AppState>, raw_uri: &str) -> Result<Value, S
     Err(final_err)
 }
 
+/// Normalize user-entered Hub address into http(s) base URL (without trailing slash)
+fn normalize_hub_base_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("Vui lòng nhập địa chỉ Hub (ví dụ: https://tunlink.ksna.site hoặc 192.168.1.5).".to_string());
+    }
+    let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        let host_part = trimmed.split('/').next().unwrap_or(trimmed);
+        let is_ip_or_local = host_part.starts_with("192.168.")
+            || host_part.starts_with("10.")
+            || host_part.starts_with("172.")
+            || host_part.starts_with("100.")
+            || host_part.starts_with("127.")
+            || host_part.eq_ignore_ascii_case("localhost")
+            || host_part.contains(':');
+        if is_ip_or_local {
+            if host_part.contains(':') {
+                format!("http://{}", trimmed)
+            } else {
+                format!("http://{}:48788", trimmed)
+            }
+        } else {
+            format!("https://{}", trimmed)
+        }
+    };
+    let parsed = url::Url::parse(&with_scheme)
+        .map_err(|_| format!("Địa chỉ Hub không hợp lệ: {}", raw.trim()))?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        return Err("Địa chỉ Hub phải dùng http:// hoặc https://.".to_string());
+    }
+    let mut base = format!("{}://{}", scheme, parsed.host_str().unwrap_or(""));
+    if let Some(port) = parsed.port() {
+        base.push_str(&format!(":{}", port));
+    }
+    Ok(base)
+}
+
+/// Direct Hub URL + PIN / Password pairing (no PC screen / QR needed!)
+pub async fn join_by_pin(state: Arc<AppState>, raw_hub_url: &str, pin: &str) -> Result<Value, String> {
+    let base = normalize_hub_base_url(raw_hub_url)?;
+    let clean_pin = pin.trim();
+    if clean_pin.is_empty() {
+        return Err("Vui lòng nhập mã PIN điện thoại hoặc mật khẩu Hub.".to_string());
+    }
+
+    let cfg = state.config.read().unwrap().clone();
+    let dev = tokio::task::spawn_blocking(|| platform_call("device_info", &json!({})))
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or_else(|| json!({}));
+    let lan_ip = dev.get("lanIp").and_then(|v| v.as_str()).unwrap_or("");
+    let half_secret_a = random_hex(32);
+
+    let is_private = base.starts_with("http://192.168.")
+        || base.starts_with("http://10.")
+        || base.starts_with("http://172.")
+        || base.starts_with("http://100.");
+    let client = reqwest::Client::builder()
+        .connect_timeout(if is_private { Duration::from_secs(4) } else { Duration::from_secs(8) })
+        .timeout(if is_private { Duration::from_secs(8) } else { Duration::from_secs(15) })
+        .build()
+        .map_err(|e| format!("HTTP client error: {}", e))?;
+
+    let url = format!("{}/api/pair/mobile-pin-join", base);
+    let body = json!({
+        "pin": clean_pin,
+        "nodeId": cfg.node_id,
+        "nodeName": cfg.node_name,
+        "platform": "android",
+        "deviceType": dev.get("deviceType").and_then(|v| v.as_str()).unwrap_or("mobile"),
+        "arch": std::env::consts::ARCH,
+        "lanIp": lan_ip,
+        "httpPort": cfg.http_port,
+        "halfSecretA": half_secret_a,
+        "capabilities": ["android-ui", "screen-stream", "files", "clipboard", "shell", "notifications"]
+    });
+
+    let resp = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Không kết nối được tới {} ({}).", base, e))?;
+
+    let status = resp.status();
+    let data: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if !status.is_success() {
+        let err_msg = data
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Đăng nhập ghép đôi thất bại.")
+            .to_string();
+        state.push_log(format!("❌ Ghép đôi PIN bị từ chối ({}): {}", base, err_msg));
+        return Err(err_msg);
+    }
+
+    let hub_id = data
+        .get("hubNodeId")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Hub thiếu hubNodeId.".to_string())?
+        .to_string();
+    let hub_name = data
+        .get("hubNodeName")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&hub_id)
+        .to_string();
+    let half_b = data
+        .get("halfSecretB")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Hub thiếu halfSecretB.".to_string())?;
+    let ws_path = data
+        .get("wsPath")
+        .and_then(|v| v.as_str())
+        .unwrap_or("/api/agent/ws")
+        .to_string();
+
+    let shared_secret = derive_shared_secret(&half_secret_a, half_b, &cfg.node_id, &hub_id);
+    let mut lan_url = data
+        .get("hubLanUrl")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut pub_url = data
+        .get("hubPublicUrl")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if is_private && lan_url.is_empty() {
+        lan_url = base.clone();
+    } else if !is_private && pub_url.is_empty() {
+        pub_url = base.clone();
+    }
+
+    let hub_mac = data.get("hubMacAddress").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let hub_bcast = data.get("hubBroadcastIp").and_then(|v| v.as_str()).unwrap_or("255.255.255.255").to_string();
+    let mut hub_macs: Vec<String> = data
+        .get("hubMacAddresses")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    if !hub_mac.is_empty() && !hub_macs.contains(&hub_mac) {
+        hub_macs.insert(0, hub_mac.clone());
+    }
+    let known_peers: Vec<KnownPeerMac> = data
+        .get("knownPeers")
+        .and_then(|p| serde_json::from_value(p.clone()).ok())
+        .unwrap_or_default();
+    let control_allowed = data
+        .get("controlAllowed")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let hub_record = TrustedHub {
+        hub_node_id: hub_id.clone(),
+        hub_node_name: hub_name.clone(),
+        lan_url,
+        ts_url: String::new(),
+        pub_url,
+        shared_secret,
+        ws_path,
+        mac_address: hub_mac.clone(),
+        mac_addresses: hub_macs.clone(),
+        broadcast_ip: hub_bcast.clone(),
+        control_allowed,
+        paired_at: chrono::Utc::now().to_rfc3339(),
+    };
+    state.add_hub(hub_record);
+    if !known_peers.is_empty() {
+        state.update_hub_mac_and_peers(&hub_id, &hub_mac, &hub_macs, &hub_bcast, known_peers);
+    }
+    let ok_msg = format!("🎉 Đã ghép đôi thành công với Hub {}!", hub_name);
+    state.push_log(ok_msg.clone());
+    emit_log("info", &ok_msg);
+
+    Ok(json!({
+        "ok": true,
+        "hubNodeId": hub_id,
+        "hubNodeName": hub_name,
+        "connectedVia": base,
+        "message": ok_msg
+    }))
+}
+
 fn hub_http_candidates(hub: &TrustedHub) -> Vec<String> {
     let mut out = Vec::new();
     for raw in [&hub.lan_url, &hub.ts_url, &hub.pub_url] {

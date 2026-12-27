@@ -52,6 +52,7 @@ object RustBridge {
 
     external fun nativeInitAndStart(bridge: RustBridge, dataDir: String, defaultNodeName: String): String
     external fun nativeJoinInvite(uri: String): String
+    external fun nativeJoinByPin(hubUrl: String, pin: String): String
     external fun nativeGetStatusJson(): String
     external fun nativeUnpairHub(hubId: String): String
     external fun nativeWakeTarget(targetNodeId: String): String

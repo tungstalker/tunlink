@@ -514,6 +514,14 @@ class MainActivity : AppCompatActivity() {
                 lpMarginBottom(10)
             )
             card.addView(
+                btnStyle("#059669").apply {
+                    text = "🔑 Nhập địa chỉ Hub + Mã PIN (Không cần QR)"
+                    textSize = 13f
+                    setOnClickListener { showHubPinJoinDialog() }
+                },
+                lpMarginBottom(10)
+            )
+            card.addView(
                 btnStyle("#334155").apply {
                     text = "🔗 Dán Link kết nối"
                     setOnClickListener { showPasteLinkDialog() }
@@ -874,6 +882,15 @@ class MainActivity : AppCompatActivity() {
         btnRow.addView(btnPasteLink, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         joinCard.addView(btnRow)
 
+        val btnJoinPin = btnStyle("#059669").apply {
+            text = "🔑 Nhập địa chỉ Hub + Mã PIN (Không cần QR)"
+            textSize = 13f
+            setOnClickListener { showHubPinJoinDialog() }
+        }
+        joinCard.addView(btnJoinPin, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+
         val btnWakeMac = btnStyle("#B45309").apply {
             text = "⚡ Bật PC từ xa theo địa chỉ MAC (LAN & 4G Relay)"
             textSize = 13f
@@ -1099,6 +1116,63 @@ class MainActivity : AppCompatActivity() {
             setOrientationLocked(false)
         }
         qrLauncher.launch(opts)
+    }
+
+    private fun showHubPinJoinDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(4))
+        }
+        val hubUrlInput = EditText(this).apply {
+            hint = "https://tunlink.ksna.site hoặc 192.168.x.x:48788"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+        }
+        val pinInput = EditText(this).apply {
+            hint = "Mã PIN điện thoại hoặc mật khẩu Hub"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+        }
+        layout.addView(hubUrlInput)
+        layout.addView(pinInput)
+        AlertDialog.Builder(this)
+            .setTitle("🔑 Ghép đôi trực tiếp (URL + PIN)")
+            .setMessage("Không cần quét QR từ màn hình PC — nhập địa chỉ Hub và mã PIN/mật khẩu Hub:")
+            .setView(layout)
+            .setPositiveButton("Kết nối ngay") { _, _ ->
+                val url = hubUrlInput.text.toString().trim()
+                val pin = pinInput.text.toString().trim()
+                if (url.isNotEmpty() && pin.isNotEmpty()) {
+                    joinWithHubPin(url, pin)
+                } else {
+                    toast("⚠️ Vui lòng nhập đầy đủ địa chỉ Hub và mã PIN/mật khẩu.")
+                }
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
+    }
+
+    private fun joinWithHubPin(hubUrl: String, pin: String) {
+        toast("⏳ Đang ghép đôi với $hubUrl...")
+        bgExecutor.execute {
+            RustBridge.ensureStarted(this)
+            val raw = RustBridge.nativeJoinByPin(hubUrl, pin)
+            val res = try { JSONObject(raw) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", raw) }
+            uiHandler.post {
+                if (res.optBoolean("ok", false)) {
+                    toast(res.optString("message", "✅ Kết nối thành công!"))
+                    val hid = res.optString("hubNodeId", "")
+                    if (hid.isNotBlank()) RustBridge.nativeSetActiveHub(hid)
+                    loadAiWebView(forceReload = true)
+                    selectTab(0)
+                } else {
+                    toast("❌ " + res.optString("error", "Kết nối thất bại"))
+                }
+                refreshDashboard()
+            }
+        }
     }
 
     private fun showPasteLinkDialog() {
