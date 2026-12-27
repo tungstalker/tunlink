@@ -19189,6 +19189,117 @@ document.getElementById('btn-switcher-sleep-now')?.addEventListener('click', asy
 
 setTimeout(loadModelTierStorage, 1200);
 
+// =========================================================
+// Swarm Alliance Global Knowledge Mesh UI (P2P + Gzip + Anti-Rebel)
+// =========================================================
+async function loadAllianceGlobalMesh() {
+  const panel = document.getElementById('alliance-global-mesh-panel');
+  if (!panel) return;
+  try {
+    const res = await fetch('/api/alliance/global-mesh');
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) return;
+    const ep = document.getElementById('gmesh-entries-pill');
+    if (ep) ep.textContent = `Tri thức: ${data.verifiedEntries || 0} đã xác thực / ${data.totalEntries || 0} tổng`;
+    const sp = document.getElementById('gmesh-size-pill');
+    if (sp) sp.textContent = `Dung lượng nén: ${((data.diskSizeBytes || 0) / 1024).toFixed(1)} KB (−${data.compressionRatioPct || 0}%)`;
+    const rp = document.getElementById('gmesh-rebels-pill');
+    if (rp) rp.textContent = `Phản loạn cách ly: ${data.quarantinedRebels || 0}`;
+
+    const feed = document.getElementById('gmesh-feed');
+    if (feed) {
+      const items = data.entries || [];
+      if (!items.length) {
+        feed.innerHTML = '<div class="muted small-text">Chưa có tri thức nào trong mạng liên minh. Hãy phát sóng mẹo tối ưu đầu tiên!</div>';
+      } else {
+        feed.innerHTML = items.map((e) => {
+          const trustBadge = e.trust === 'verified' ? '✅ Đã xác thực' : (e.trust === 'local' ? '🏠 Cục bộ' : '⏳ Chờ xác nhận');
+          return `<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.08);">
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:600;">${escapeHtml(e.title)} <span class="muted small-text">[${escapeHtml(e.type)} • ${trustBadge} • 👍${e.endorsementCount || 1}]</span></div>
+              <div class="muted small-text">${escapeHtml(e.summary)}</div>
+              <div class="muted small-text" style="opacity:0.7;">Ví: ${escapeHtml((e.authorWallet || '').slice(0, 14))}…</div>
+            </div>
+            <div style="display:flex;gap:4px;flex-shrink:0;">
+              <button type="button" class="btn btn-xs gmesh-endorse" data-id="${escapeHtml(e.id)}">👍</button>
+              <button type="button" class="btn btn-xs gmesh-flag" data-wallet="${escapeHtml(e.authorWallet || '')}">🚨</button>
+            </div>
+          </div>`;
+        }).join('');
+        feed.querySelectorAll('.gmesh-endorse').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const r = await fetch('/api/alliance/global-mesh/endorse', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ entryId: btn.dataset.id })
+            });
+            const out = await safeReadJson(r);
+            if (r.ok && out?.ok) {
+              showToast('👍 Đã xác nhận tri thức!');
+              loadAllianceGlobalMesh();
+            }
+          });
+        });
+        feed.querySelectorAll('.gmesh-flag').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const wallet = btn.dataset.wallet;
+            if (!wallet) return;
+            const r = await fetch('/api/alliance/global-mesh/flag-rebel', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ wallet, reason: 'flagged_from_ui' })
+            });
+            const out = await safeReadJson(r);
+            if (r.ok && out?.ok) {
+              showToast(`🚨 Đã cách ly ví phản loạn ${wallet.slice(0, 12)}…`);
+              loadAllianceGlobalMesh();
+            }
+          });
+        });
+      }
+    }
+  } catch {}
+}
+
+document.getElementById('gmesh-publish-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const payload = {
+    type: document.getElementById('gmesh-type')?.value || 'mesh_message',
+    title: document.getElementById('gmesh-title')?.value?.trim() || '',
+    summary: document.getElementById('gmesh-summary')?.value?.trim() || ''
+  };
+  if (!payload.title || !payload.summary) {
+    showToast('⚠️ Nhập đủ tiêu đề và nội dung.');
+    return;
+  }
+  const res = await fetch('/api/alliance/global-mesh/publish', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const out = await safeReadJson(res);
+  if (res.ok && out?.ok) {
+    document.getElementById('gmesh-title').value = '';
+    document.getElementById('gmesh-summary').value = '';
+    showToast('📡 Đã ký Ed25519 & phát sóng vào Liên Minh!');
+    loadAllianceGlobalMesh();
+  } else {
+    showToast(`❌ ${out?.reason || out?.error || 'Không thể phát sóng'}`);
+  }
+});
+
+document.getElementById('btn-gmesh-sync')?.addEventListener('click', async () => {
+  const res = await fetch('/api/alliance/global-mesh/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const out = await safeReadJson(res);
+  if (res.ok && out?.ok) {
+    showToast(`🌐 Đã đồng bộ ${out.syncedPeers || 0} peer (nhận ${out.accepted || 0}, chặn ${out.rejected || 0})`);
+    loadAllianceGlobalMesh();
+  }
+});
+
+document.getElementById('btn-gmesh-refresh')?.addEventListener('click', loadAllianceGlobalMesh);
+setTimeout(loadAllianceGlobalMesh, 1600);
+
 document.getElementById('btn-wd-mobile-update')?.addEventListener('click', async () => {
   showToast('📲 Đang gửi lệnh kiểm tra & cập nhật APK tới tất cả điện thoại Android...');
   try {

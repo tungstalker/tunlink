@@ -386,8 +386,9 @@ import { PostTaskEvolutionManager } from './post-task-evolution.mjs';
 import { LocalRuntimeSwitcher } from './local-runtime-switcher.mjs';
 import { ModelTierStorageManager } from './model-tier-storage.mjs';
 import { TUNLINK_CONSTITUTION, TUNLINK_SAFETY_PROMPT, evaluateSafetyGuard } from './tunlink-rules.mjs';
+import { AllianceGlobalMesh } from './alliance-global-mesh.mjs';
 
-let APP_VERSION = '5.25.162';
+let APP_VERSION = '5.25.163';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2699,6 +2700,7 @@ chatBridge = new ChatBridgeManager({
   getLinkedNodes: () => getLinkedNodes()
 });
 
+let allianceGlobalMesh = null;
 const swarmAlliance = new SwarmAllianceManager({
   dataDir: DATA_DIR,
   rootDir: ROOT_DIR,
@@ -6389,6 +6391,16 @@ async function handleRequestInner(req, res) {
           const body = await readJsonBody(req);
           const out = await swarmAlliance.handleP2pSettle(body);
           return sendJson(res, out.status || 200, out.body);
+        }
+        if (req.method === 'GET' && pathname === '/api/alliance/p2p/mesh/manifest') {
+          return sendJson(res, 200, allianceGlobalMesh ? allianceGlobalMesh.buildDigestManifest() : { ok: false, reason: 'MESH_NOT_READY' });
+        }
+        if (req.method === 'POST' && pathname === '/api/alliance/p2p/mesh/gossip') {
+          if (!allianceGlobalMesh) return sendJson(res, 503, { ok: false, reason: 'MESH_NOT_READY' });
+          const body = await readJsonBody(req).catch(() => ({}));
+          const ingested = allianceGlobalMesh.ingestGossipBundle(body || {});
+          const delta = allianceGlobalMesh.exportMissingEntries(body?.knownHashes || [], { compress: true });
+          return sendJson(res, 200, { ok: true, ingested, delta });
         }
         return sendJson(res, 404, { ok: false, error: `Alliance P2P endpoint không tồn tại: ${pathname}` });
       } catch (err) {
@@ -19915,6 +19927,31 @@ async function handleRequestInner(req, res) {
           if (req.method === 'POST' && pathname === '/api/alliance/chain/verify') {
             return sendJson(res, 200, swarmAlliance.verifyBlockchainIntegrity());
           }
+          if (req.method === 'GET' && pathname === '/api/alliance/global-mesh') {
+            return sendJson(res, 200, { ok: true, ...(allianceGlobalMesh ? allianceGlobalMesh.getStatus() : { totalEntries: 0, entries: [] }) });
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/global-mesh/publish') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = allianceGlobalMesh.publishEntry(body || {});
+            if (out.ok && swarmAlliance.state?.joined) {
+              allianceGlobalMesh.syncWithPeers().catch(() => {});
+            }
+            return sendJson(res, out.ok ? 200 : 400, out);
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/global-mesh/endorse') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = allianceGlobalMesh.endorseEntry(body?.entryId);
+            return sendJson(res, out.ok ? 200 : 404, out);
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/global-mesh/flag-rebel') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = allianceGlobalMesh.flagRebelWallet(body?.wallet, { reason: body?.reason || 'owner_flagged' });
+            return sendJson(res, out.ok ? 200 : 400, out);
+          }
+          if (req.method === 'POST' && pathname === '/api/alliance/global-mesh/sync') {
+            const out = await allianceGlobalMesh.syncWithPeers();
+            return sendJson(res, 200, out);
+          }
           return sendJson(res, 404, { ok: false, error: `Swarm Alliance endpoint không tồn tại: ${pathname}` });
         } catch (err) {
           return sendJson(res, err.statusCode || 400, {
@@ -24326,6 +24363,16 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   chatBridge.start();
   dailyTasks.start();
   swarmAlliance.startBackgroundSync();
+  allianceGlobalMesh = new AllianceGlobalMesh({
+    dataDir: DATA_DIR,
+    wallet: swarmAlliance.blockchain?.wallet || null,
+    getPeersFn: () => Object.values(swarmAlliance.state?.peers || {}).filter((p) => p && p.online !== false && p.publicUrl)
+  });
+  setInterval(() => {
+    if (swarmAlliance.state?.joined) {
+      allianceGlobalMesh?.syncWithPeers?.().catch(() => {});
+    }
+  }, 5 * 60 * 1000).unref();
   try { swarm.startWarmPool(); } catch {}
   // Non-blocking startup Live Model Catalog scan (probes local + online peers once network settles)
   setTimeout(() => {

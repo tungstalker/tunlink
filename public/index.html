@@ -1379,6 +1379,36 @@
           <!-- TAB 2.2: Swarm Alliance (Global Internet Swarm Federation + Tamper-Proof Blockchain Token Ledger) -->
           <div id="tab-alliance" class="tab-pane hidden">
             <div id="ally-root"></div>
+            <section id="alliance-global-mesh-panel" class="mkt-panel" style="margin-bottom:12px;">
+              <div class="mkt-head">
+                <div>
+                  <h3>🌐 Mạng Tri Thức Liên Minh Toàn Cầu (P2P Global Mesh • Nén Gzip • Chống Phản Loạn)</h3>
+                  <div class="mkt-sub">
+                    <span class="mkt-badge">🛡️ Ký Ed25519 • Nén level-9 Gzip • Tồn tại tới Host cuối cùng</span>
+                    <span id="gmesh-entries-pill" class="mkt-pill">Tri thức: 0/0</span>
+                    <span id="gmesh-size-pill" class="mkt-pill">Dung lượng nén: 0 KB</span>
+                    <span id="gmesh-rebels-pill" class="mkt-pill">Phản loạn cách ly: 0</span>
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" id="btn-gmesh-sync" class="btn btn-xs btn-accent">🌐 Đồng bộ P2P ngay</button>
+                  <button type="button" id="btn-gmesh-refresh" class="btn btn-xs btn-ghost">🔄 Làm mới</button>
+                </div>
+              </div>
+              <form id="gmesh-publish-form" class="mkt-form-grid" style="margin-top:8px;">
+                <select id="gmesh-type" aria-label="Loại tri thức">
+                  <option value="routing_tip">🎛️ Mẹo routing model</option>
+                  <option value="benchmark_hint">⚡ Benchmark phần cứng</option>
+                  <option value="bug_pattern">🐛 Mẫu lỗi &amp; cách né</option>
+                  <option value="skill_idea">💡 Ý tưởng skill</option>
+                  <option value="mesh_message">💬 Tin nhắn liên minh</option>
+                </select>
+                <input id="gmesh-title" type="text" maxlength="120" placeholder="Tiêu đề ngắn (vd: RTX 3080+3060 MoE ts=0.78,0.22)" />
+                <input id="gmesh-summary" type="text" maxlength="420" placeholder="Nội dung tối ưu/trao đổi ngắn gọn (tự lọc secret & chặn prompt injection)..." style="grid-column:span 2;" />
+                <button type="submit" class="btn btn-xs btn-accent">📡 Phát sóng ký Ed25519</button>
+              </form>
+              <div id="gmesh-feed" class="mt-12" style="max-height:280px;overflow-y:auto;"></div>
+            </section>
             <section id="alliance-marketplace-panel" class="mkt-panel">
               <div class="mkt-head">
                 <div>
