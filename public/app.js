@@ -18986,6 +18986,130 @@ document.getElementById('chk-auto-model-switch')?.addEventListener('change', asy
   }
 });
 
+// =========================================================
+// Hot/Cold Tiered Model Storage UI (SSD 120GB <-> HDD 2TB)
+// =========================================================
+async function loadModelTierStorage() {
+  const card = document.getElementById('model-tier-card');
+  if (!card) return;
+  try {
+    const res = await fetch('/api/ai-control/model-tiers');
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) return;
+    const s = data.settings || {};
+    const hotFree = data.disks?.hot?.freeGb ?? 0;
+    const coldFree = data.disks?.cold?.freeGb ?? 0;
+    const pill = document.getElementById('tier-status-pill');
+    if (pill) {
+      pill.textContent = data.activeTransfer
+        ? `⏳ Đang chuyển ${data.activeTransfer.model} (${data.activeTransfer.percent}%)`
+        : `SSD trống ${hotFree} GB • Ghi hôm nay ${data.dailySsdWritesGb}/${data.maxDailySsdWriteGb} GB`;
+    }
+    const autoChk = document.getElementById('tier-auto-promote');
+    if (autoChk) autoChk.checked = s.autoPromoteEnabled !== false;
+    const hotEl = document.getElementById('tier-hot-dir');
+    if (hotEl && document.activeElement !== hotEl) hotEl.value = s.hotDir || '';
+    const coldEl = document.getElementById('tier-cold-dir');
+    if (coldEl && document.activeElement !== coldEl) coldEl.value = s.coldDir || '';
+    const modeEl = document.getElementById('tier-mode');
+    if (modeEl) modeEl.value = s.mode === 'move' ? 'move' : 'cache';
+    const minHitsEl = document.getElementById('tier-min-hits');
+    if (minHitsEl && document.activeElement !== minHitsEl) minHitsEl.value = s.promoteMinHits ?? 3;
+    const tbwEl = document.getElementById('tier-daily-tbw');
+    if (tbwEl && document.activeElement !== tbwEl) tbwEl.value = s.maxDailySsdWriteGb ?? 60;
+    const sumEl = document.getElementById('tier-disk-summary');
+    if (sumEl) sumEl.textContent = `SSD trống ${hotFree} GB • HDD trống ${coldFree} GB • ${(data.models || []).length} model`;
+
+    const listEl = document.getElementById('tier-models-list');
+    if (listEl) {
+      const models = data.models || [];
+      if (!models.length) {
+        listEl.innerHTML = '<div class="muted small-text">Chưa tìm thấy file .gguf trong thư mục SSD/HDD.</div>';
+      } else {
+        listEl.innerHTML = models.map((m) => {
+          const badge = m.tier === 'hot+cold' ? '⚡ SSD+HDD' : (m.tier === 'hot' ? '🔥 SSD' : '❄️ HDD');
+          const hits = m.usage?.recentHits24h || 0;
+          const total = m.usage?.totalHits || 0;
+          return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.08);">
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:600;word-break:break-all;">${escapeHtml(m.model)}</div>
+              <div class="muted small-text">${m.sizeGb} GB • ${badge} • ${hits} lượt/24h (tổng ${total})</div>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <select class="tier-pin-select" data-model="${escapeHtml(m.model)}">
+                <option value="hot" ${m.pin === 'hot' ? 'selected' : ''}>🔥 Thường dùng (SSD)</option>
+                <option value="auto" ${m.pin === 'auto' ? 'selected' : ''}>🤖 Tự động</option>
+                <option value="cold" ${m.pin === 'cold' ? 'selected' : ''}>❄️ Ít dùng (HDD)</option>
+              </select>
+              <button type="button" class="btn btn-xs tier-pin-apply" data-model="${escapeHtml(m.model)}">Áp dụng</button>
+            </div>
+          </div>`;
+        }).join('');
+        listEl.querySelectorAll('.tier-pin-apply').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const model = btn.dataset.model;
+            const sel = listEl.querySelector(`.tier-pin-select[data-model="${CSS.escape(model)}"]`);
+            const pin = sel ? sel.value : 'auto';
+            const r = await fetch('/api/ai-control/model-tiers/pin', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ model, pin, applyNow: true })
+            });
+            const out = await safeReadJson(r);
+            if (r.ok && out?.ok) {
+              showToast(`⚡ Đã đặt ${model} → ${pin === 'hot' ? 'SSD (Hot)' : pin === 'cold' ? 'HDD (Cold)' : 'Tự động'}`);
+              loadModelTierStorage();
+            } else {
+              showToast(`❌ ${out?.reason || out?.error || 'Không lưu được pin model'}`);
+            }
+          });
+        });
+      }
+    }
+  } catch {}
+}
+
+document.getElementById('model-tier-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const payload = {
+    autoPromoteEnabled: Boolean(document.getElementById('tier-auto-promote')?.checked),
+    hotDir: document.getElementById('tier-hot-dir')?.value?.trim() || '',
+    coldDir: document.getElementById('tier-cold-dir')?.value?.trim() || '',
+    mode: document.getElementById('tier-mode')?.value === 'move' ? 'move' : 'cache',
+    promoteMinHits: Number(document.getElementById('tier-min-hits')?.value) || 3,
+    maxDailySsdWriteGb: Number(document.getElementById('tier-daily-tbw')?.value) || 60
+  };
+  const res = await fetch('/api/ai-control/model-tiers/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const out = await safeReadJson(res);
+  if (res.ok && out?.ok) {
+    showToast('💾 Đã lưu cài đặt phân tầng SSD/HDD!');
+    loadModelTierStorage();
+  } else {
+    showToast(`❌ ${out?.error || 'Không lưu được cài đặt phân tầng'}`);
+  }
+});
+
+document.getElementById('btn-tier-rebalance')?.addEventListener('click', async () => {
+  const res = await fetch('/api/ai-control/model-tiers/rebalance', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ force: false })
+  });
+  const out = await safeReadJson(res);
+  if (res.ok && out?.ok) {
+    showToast('🔄 Đã bắt đầu cân bằng SSD/HDD chạy nền!');
+    setTimeout(loadModelTierStorage, 1500);
+  } else {
+    showToast(`⚠️ ${out?.reason || out?.error || 'Không thể chạy cân bằng'}`);
+  }
+});
+
+setTimeout(loadModelTierStorage, 1200);
+
 document.getElementById('btn-wd-mobile-update')?.addEventListener('click', async () => {
   showToast('📲 Đang gửi lệnh kiểm tra & cập nhật APK tới tất cả điện thoại Android...');
   try {

@@ -1,0 +1,152 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ModelTierStorageManager } from '../src/model-tier-storage.mjs';
+import { LocalRuntimeSwitcher } from '../src/local-runtime-switcher.mjs';
+
+function makeTmpDir(prefix = 'tunlink-tier-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test('ModelTierStorageManager merges hot+cold catalog, prefers SSD path, and keeps pins mutually exclusive', () => {
+  const root = makeTmpDir();
+  const hotDir = path.join(root, 'ssd');
+  const coldDir = path.join(root, 'hdd');
+  const dataDir = path.join(root, 'data');
+  fs.mkdirSync(hotDir, { recursive: true });
+  fs.mkdirSync(coldDir, { recursive: true });
+
+  const cfg = {};
+  const mgr = new ModelTierStorageManager({
+    dataDir,
+    config: { hotDir, coldDir },
+    getConfig: () => cfg,
+    saveConfig: () => {},
+    catalogScannerFn: (dir) => {
+      if (dir === hotDir) {
+        return [{ id: 'Qwen3-32B-Q4_K_M.gguf', model: 'Qwen3-32B-Q4_K_M.gguf', path: path.join(hotDir, 'Qwen3-32B-Q4_K_M.gguf'), sizeBytes: 19_000, sizeGb: 19, role: 'reasoning', maxSafeCtx: 24576 }];
+      }
+      return [
+        { id: 'Qwen3-32B-Q4_K_M.gguf', model: 'Qwen3-32B-Q4_K_M.gguf', path: path.join(coldDir, 'Qwen3-32B-Q4_K_M.gguf'), sizeBytes: 19_000, sizeGb: 19, role: 'reasoning', maxSafeCtx: 24576 },
+        { id: 'Qwen3-Coder-Next-UD-Q4_K_M.gguf', model: 'Qwen3-Coder-Next-UD-Q4_K_M.gguf', path: path.join(coldDir, 'Qwen3-Coder-Next-UD-Q4_K_M.gguf'), sizeBytes: 49_000, sizeGb: 49, role: 'coding_large', isMoe: true, maxSafeCtx: 262144 }
+      ];
+    }
+  });
+
+  const cat = mgr.getUnifiedGgufCatalog();
+  assert.equal(cat.length, 2);
+  const dense = cat.find((m) => m.model === 'Qwen3-32B-Q4_K_M.gguf');
+  const moe = cat.find((m) => m.model === 'Qwen3-Coder-Next-UD-Q4_K_M.gguf');
+  assert.equal(dense.tier, 'hot+cold');
+  assert.equal(dense.path, path.join(hotDir, 'Qwen3-32B-Q4_K_M.gguf'));
+  assert.equal(moe.tier, 'cold');
+  assert.equal(moe.path, path.join(coldDir, 'Qwen3-Coder-Next-UD-Q4_K_M.gguf'));
+
+  // Pinning hot then cold keeps lists mutually exclusive
+  mgr.setModelPin('Qwen3-32B-Q4_K_M.gguf', 'hot');
+  assert.deepEqual(mgr.getSettings().pinnedHotModels, ['Qwen3-32B-Q4_K_M.gguf']);
+  mgr.setModelPin('Qwen3-32B-Q4_K_M.gguf', 'cold');
+  assert.deepEqual(mgr.getSettings().pinnedHotModels, []);
+  assert.deepEqual(mgr.getSettings().pinnedColdModels, ['Qwen3-32B-Q4_K_M.gguf']);
+
+  // LocalRuntimeSwitcher automatically prefers SSD hot path via tierStorage
+  const switcher = new LocalRuntimeSwitcher({ tierStorage: mgr });
+  assert.equal(switcher.getCatalog().find((m) => m.model === 'Qwen3-32B-Q4_K_M.gguf').path, path.join(hotDir, 'Qwen3-32B-Q4_K_M.gguf'));
+
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('auto-promote respects promoteMinHits, pinnedColdModels, TBW guard, LRU eviction, and verified cache demote', async () => {
+  const root = makeTmpDir();
+  const hotDir = path.join(root, 'ssd');
+  const coldDir = path.join(root, 'hdd');
+  const dataDir = path.join(root, 'data');
+  fs.mkdirSync(hotDir, { recursive: true });
+  fs.mkdirSync(coldDir, { recursive: true });
+
+  const fileA = 'ModelA-15G.gguf';
+  const fileB = 'ModelB-15G.gguf';
+  fs.writeFileSync(path.join(coldDir, fileA), 'A'.repeat(1024));
+  fs.writeFileSync(path.join(coldDir, fileB), 'B'.repeat(1024));
+  fs.writeFileSync(path.join(hotDir, fileA), 'A'.repeat(1024)); // already cached on SSD
+
+  let nowMs = 1_000_000;
+  let ssdFreeBytes = 30e9; // plenty initially
+
+  const mgr = new ModelTierStorageManager({
+    dataDir,
+    config: {
+      hotDir,
+      coldDir,
+      mode: 'cache',
+      promoteMinHits: 3,
+      maxDailySsdWriteGb: 25,
+      minReserveGb: 8
+    },
+    getConfig: () => ({}),
+    nowFn: () => nowMs,
+    diskInfoFn: (dir) => {
+      if (dir === hotDir) {
+        return { ok: true, freeBytes: ssdFreeBytes, totalBytes: 120e9, freeGb: Number((ssdFreeBytes / 1e9).toFixed(2)), totalGb: 120 };
+      }
+      return { ok: true, freeBytes: 100e9, totalBytes: 2000e9, freeGb: 100, totalGb: 2000 };
+    },
+    catalogScannerFn: (dir) => {
+      const out = [];
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith('.gguf')) continue;
+        const p = path.join(dir, name);
+        const sz = fs.statSync(p).size;
+        out.push({ id: name, model: name, path: p, sizeBytes: sz, sizeGb: 15, role: 'reasoning', maxSafeCtx: 24576 });
+      }
+      return out;
+    }
+  });
+
+  // Only 2 hits on B (< 3) -> rebalance does NOT promote B
+  mgr.recordModelUse(fileB, { triggerAutoRebalance: false });
+  mgr.recordModelUse(fileB, { triggerAutoRebalance: false });
+  const r0 = await mgr.rebalance({ reason: 'test' });
+  assert.equal(r0.actions.length, 0);
+
+  // Pin B cold + add 3rd hit -> still NOT promoted!
+  mgr.setModelPin(fileB, 'cold');
+  mgr.recordModelUse(fileB, { triggerAutoRebalance: false });
+  const r1 = await mgr.rebalance({ reason: 'test' });
+  assert.equal(r1.actions.length, 0);
+
+  // Unpin B -> now promoted cleanly via cache copy-then-verify
+  mgr.setModelPin(fileB, 'auto');
+  const prom = await mgr.promoteModel(fileB, { force: false });
+  assert.equal(prom.ok, true);
+  assert.equal(fs.existsSync(path.join(hotDir, fileB)), true);
+  assert.equal(fs.existsSync(path.join(coldDir, fileB)), true); // cache mode preserves cold master!
+
+  // Demote A verifies cold exists before removing hot copy
+  const dem = await mgr.demoteModel(fileA);
+  assert.equal(dem.ok, true);
+  assert.equal(fs.existsSync(path.join(hotDir, fileA)), false);
+  assert.equal(fs.existsSync(path.join(coldDir, fileA)), true);
+
+  // Advance past 12h moveCooldownHours to test TBW guard & space guard
+  nowMs += 13 * 3600 * 1000;
+  mgr.state.dailySsdWrites = { dateKey: new Date(nowMs).getFullYear() + '-' + String(new Date(nowMs).getMonth() + 1).padStart(2, '0') + '-' + String(new Date(nowMs).getDate()).padStart(2, '0'), bytes: 1e9 };
+  mgr.updateSettings({ maxDailySsdWriteGb: 1 });
+  const blocked = await mgr.promoteModel(fileA, { force: false });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.reason, 'TBW_DAILY_LIMIT_REACHED');
+
+  // Insufficient space skips safely when pinned hot blocks eviction
+  mgr.state.dailySsdWrites.bytes = 0;
+  ssdFreeBytes = 2e9; // below minReserveGb=8
+  mgr.updateSettings({ maxDailySsdWriteGb: 60, minReserveGb: 8 });
+  mgr.setModelPin(fileB, 'hot');
+  const noSpace = await mgr.promoteModel(fileA, { force: false });
+  assert.equal(noSpace.ok, false);
+  assert.equal(noSpace.reason, 'INSUFFICIENT_SSD_SPACE');
+  assert.equal(fs.existsSync(path.join(hotDir, fileB)), true); // pinned hot NOT evicted!
+
+  fs.rmSync(root, { recursive: true, force: true });
+});

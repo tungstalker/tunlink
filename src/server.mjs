@@ -384,8 +384,9 @@ import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 import { PostTaskEvolutionManager } from './post-task-evolution.mjs';
 import { LocalRuntimeSwitcher } from './local-runtime-switcher.mjs';
+import { ModelTierStorageManager } from './model-tier-storage.mjs';
 
-let APP_VERSION = '5.25.156';
+let APP_VERSION = '5.25.157';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1057,11 +1058,19 @@ const hostSensor = new HostSensorManager({
 if (process.env.TUNLINK_HOST_SENSOR !== '0' && config.hostSensor?.enabled !== false) {
   hostSensor.start();
 }
+const modelTierStorage = new ModelTierStorageManager({
+  dataDir: DATA_DIR,
+  config: config.modelTierStorage || {},
+  getConfig: () => config,
+  saveConfig: (c) => saveConfig(c || config),
+  getActiveModelFn: () => localRuntimeSwitcher?.getStatus?.()?.activeRuntime?.model || ''
+});
 localRuntimeSwitcher = new LocalRuntimeSwitcher({
   dataDir: DATA_DIR,
   config: config.localRuntimeSwitcher || {},
   getConfig: () => config,
-  hostSensor
+  hostSensor,
+  tierStorage: modelTierStorage
 });
 
 const taskLeaseManager = new TaskLeaseManager({
@@ -10430,6 +10439,10 @@ async function handleRequestInner(req, res) {
       '/api/ai-control/runtime-switcher/diagnose',
       '/api/ai-control/runtime-switcher/switch',
       '/api/ai-control/runtime-switcher/stop',
+      '/api/ai-control/model-tiers',
+      '/api/ai-control/model-tiers/settings',
+      '/api/ai-control/model-tiers/pin',
+      '/api/ai-control/model-tiers/rebalance',
       '/api/ai-control/set-local-engine',
       '/api/ai-control/toggle-engine',
       '/api/ai-control/local-ai-config',
@@ -18832,6 +18845,33 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/ai-control/runtime-switcher/stop') {
         const out = await localRuntimeSwitcher.stopLlamaServer('api_stop');
         return sendJson(res, 200, out);
+      }
+      if (req.method === 'GET' && pathname === '/api/ai-control/model-tiers') {
+        return sendJson(res, 200, { ok: true, ...modelTierStorage.getStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-control/model-tiers/settings') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        modelTierStorage.updateSettings(body || {});
+        return sendJson(res, 200, { ok: true, ...modelTierStorage.getStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-control/model-tiers/pin') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const pinRes = modelTierStorage.setModelPin(body?.model, body?.pin || 'auto');
+        if (!pinRes.ok) return sendJson(res, 400, pinRes);
+        if (body?.applyNow) {
+          if (pinRes.pin === 'hot') modelTierStorage.promoteModel(pinRes.model, { force: Boolean(body?.force) }).catch(() => {});
+          else if (pinRes.pin === 'cold') modelTierStorage.demoteModel(pinRes.model, { force: Boolean(body?.force) }).catch(() => {});
+        }
+        return sendJson(res, 200, { ok: true, pinResult: pinRes, ...modelTierStorage.getStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-control/model-tiers/rebalance') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        if (body?.wait) {
+          const out = await modelTierStorage.rebalance({ force: Boolean(body?.force), reason: 'api_manual' });
+          return sendJson(res, out.ok ? 200 : 409, { ...out, ...modelTierStorage.getStatus() });
+        }
+        modelTierStorage.rebalance({ force: Boolean(body?.force), reason: 'api_manual' }).catch(() => {});
+        return sendJson(res, 200, { ok: true, started: true, ...modelTierStorage.getStatus() });
       }
       if (req.method === 'POST' && pathname === '/api/ai-control/set-strata-idle') {
         const body = await readJsonBody(req).catch(() => ({}));

@@ -4118,6 +4118,60 @@
               </form>
             </section>
 
+            <!-- Hot/Cold Tiered Model Storage (SSD 120GB <-> HDD 2TB) -->
+            <section class="card mt-12" id="model-tier-card">
+              <div class="card-head">
+                <h2>⚡ Phân tầng lưu trữ Model (SSD 120GB Hot ↔ HDD 2TB Cold)</h2>
+                <span id="tier-status-pill" class="pill pill-idle">Đang tải...</span>
+              </div>
+              <p class="muted small-text">
+                Đưa model thường dùng lên SSD để nạp nhanh (giảm từ ~2 phút xuống vài giây), giữ model ít dùng trên HDD. Có khóa bảo vệ dung lượng trống và giới hạn ghi SSD mỗi ngày (TBW Guard).
+              </p>
+              <form id="model-tier-form" class="task-form mt-12">
+                <div class="form-row">
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="tier-auto-promote" checked />
+                    <span>🤖 Tự động đưa model hay dùng lên SSD khi phù hợp công việc</span>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>
+                    <span>Thư mục SSD (Hot)</span>
+                    <input id="tier-hot-dir" type="text" placeholder="/media/tun/SSD 120GB/Ollama/models" />
+                  </label>
+                  <label>
+                    <span>Thư mục HDD (Cold)</span>
+                    <input id="tier-cold-dir" type="text" placeholder="/media/tun/HDD 2TB/ModelAI-HDD-27122026/gguf" />
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>
+                    <span>Chế độ chuyển</span>
+                    <select id="tier-mode">
+                      <option value="cache">Cache an toàn (giữ bản gốc HDD)</option>
+                      <option value="move">Di chuyển hẳn (tiết kiệm HDD)</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Số lần dùng/24h để tự đẩy lên SSD</span>
+                    <input id="tier-min-hits" type="number" min="1" max="100" value="3" />
+                  </label>
+                  <label>
+                    <span>Trần ghi SSD/ngày (GB)</span>
+                    <input id="tier-daily-tbw" type="number" min="1" max="1000" value="60" />
+                  </label>
+                </div>
+                <div id="tier-models-list" class="mt-12"></div>
+                <div class="form-footer">
+                  <span id="tier-disk-summary" class="muted small-text">—</span>
+                  <div style="display:flex;gap:6px;">
+                    <button type="button" id="btn-tier-rebalance" class="btn btn-xs">🔄 Cân bằng SSD/HDD ngay</button>
+                    <button type="submit" class="btn btn-accent btn-xs">💾 Lưu cài đặt phân tầng</button>
+                  </div>
+                </div>
+              </form>
+            </section>
+
             <!-- AI Self-Evolve: Error/Friction Log -> AI Fix -> Test -> GitHub Publish -->
             <section class="card mt-12">
               <div class="card-head">

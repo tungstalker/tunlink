@@ -467,7 +467,8 @@ export class LocalRuntimeSwitcher {
     fetchFn = fetch,
     nowFn = () => Date.now(),
     catalogScannerFn = scanLocalGgufCatalog,
-    binExistsFn = (p) => fs.existsSync(p)
+    binExistsFn = (p) => fs.existsSync(p),
+    tierStorage = null
   } = {}) {
     this.dataDir = String(dataDir || '').trim();
     this._baseConfig = { ...DEFAULT_SWITCHER_CONFIG, ...(config || {}) };
@@ -478,6 +479,7 @@ export class LocalRuntimeSwitcher {
     this._nowFn = nowFn;
     this._catalogScannerFn = catalogScannerFn;
     this._binExistsFn = binExistsFn;
+    this._tierStorage = tierStorage;
 
     this._child = null;
     this._activeRuntime = null;
@@ -514,6 +516,9 @@ export class LocalRuntimeSwitcher {
   }
 
   getCatalog() {
+    if (this._tierStorage && typeof this._tierStorage.getUnifiedGgufCatalog === 'function') {
+      return this._tierStorage.getUnifiedGgufCatalog();
+    }
     return this._catalogScannerFn(this.getConfig().ggufDir);
   }
 
@@ -732,6 +737,7 @@ export class LocalRuntimeSwitcher {
     ) {
       this._lastActivityAt = this._nowFn();
       this._resetIdleTimer();
+      try { this._tierStorage?.recordModelUse?.(plan.model); } catch {}
       return { ok: true, reused: true, runtime: { ...this._activeRuntime } };
     }
 
@@ -768,11 +774,13 @@ export class LocalRuntimeSwitcher {
           ncmoe: attemptProfile.ncmoe || 0,
           threads: attemptProfile.threads || 8,
           port: cfg.llamaPort,
+          tier: attemptProfile.tier || 'cold',
           startedAt: now,
           oomHealed: attempt > 0
         };
         this._lastActivityAt = now;
         this._resetIdleTimer();
+        try { this._tierStorage?.recordModelUse?.(attemptProfile.model); } catch {}
         this._recordHistory({
           event: attempt > 0 ? 'llama_start_oom_healed' : 'llama_start',
           model: attemptProfile.model,
