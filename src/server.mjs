@@ -387,10 +387,10 @@ import { LocalRuntimeSwitcher } from './local-runtime-switcher.mjs';
 import { ModelTierStorageManager } from './model-tier-storage.mjs';
 import { TUNLINK_CONSTITUTION, TUNLINK_SAFETY_PROMPT, evaluateSafetyGuard } from './tunlink-rules.mjs';
 import { AllianceGlobalMesh } from './alliance-global-mesh.mjs';
-import { StudioEasyAutopilot, StudioWebSiteHost, DESIGN_PRESETS } from './studio-autopilot.mjs';
+import { StudioEasyAutopilot, StudioWebSiteHost, StudioAsyncTaskManager, DESIGN_PRESETS } from './studio-autopilot.mjs';
 import { SwarmPeerHealer } from './swarm-peer-healer.mjs';
 
-let APP_VERSION = '5.25.165';
+let APP_VERSION = '5.25.166';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -17226,18 +17226,277 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/studio/chat/state') {
         const projectId = url.searchParams.get('projectId') || 'default';
         const productId = url.searchParams.get('productId') || 'video';
+        const scope = url.searchParams.get('scope') || 'project';
         const conversationId = url.searchParams.get('conversationId') || '';
-        const conversations = studioChat.listConversations({ projectId, productId });
-        const activeConversation = conversationId
-          ? studioChat.getConversation(conversationId)
-          : (conversations[0] ? studioChat.getConversation(conversations[0].id) : null);
+        const conversations = studioChat.listConversations({ projectId, productId, scope });
+        let activeConversation = conversationId ? studioChat.getConversation(conversationId) : null;
+        if (!activeConversation && conversations.length > 0) {
+          const sameProd = conversations.find((c) => c.productId === productId);
+          activeConversation = studioChat.getConversation((sameProd || conversations[0]).id);
+        }
+        const activeTasks = globalThis.__tunlinkStudioTasks?.listTasks?.({ projectId, limit: 15 }) || [];
         return sendJson(res, 200, {
           ok: true,
           projectId,
           productId,
+          scope,
           conversations: conversations.map(({ messages: _m, ...summary }) => summary),
-          activeConversation
+          activeConversation,
+          activeTasks
         });
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/chat/append') {
+        try {
+          const body = await readJsonBody(req);
+          const projectId = String(body?.projectId || 'default').trim() || 'default';
+          const productId = String(body?.productId || 'video').trim().toLowerCase() || 'video';
+          const conv = studioChat.ensureConversation({
+            conversationId: body?.conversationId || '',
+            projectId,
+            productId
+          });
+          const attachments = Array.isArray(body?.attachments) ? body.attachments : [];
+          let userMsg = null;
+          let assistantMsg = null;
+          if (body?.userMessage !== undefined && body?.userMessage !== null && String(body.userMessage).trim()) {
+            userMsg = studioChat.appendMessage(conv.id, { role: 'user', content: String(body.userMessage), attachments });
+          }
+          if (body?.assistantMessage !== undefined && body?.assistantMessage !== null && String(body.assistantMessage).trim()) {
+            assistantMsg = studioChat.appendMessage(conv.id, {
+              role: 'assistant',
+              content: String(body.assistantMessage),
+              meta: body?.meta && typeof body.meta === 'object' ? body.meta : null
+            });
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            conversation: studioChat.getConversation(conv.id),
+            userMessage: userMsg,
+            assistantMessage: assistantMsg
+          });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Không lưu được tin nhắn Studio.' });
+        }
+      }
+      // Studio Unified Async Tasks (/api/studio/tasks*)
+      if (req.method === 'GET' && pathname === '/api/studio/tasks') {
+        const projectId = url.searchParams.get('projectId') || '';
+        const productId = url.searchParams.get('productId') || '';
+        const conversationId = url.searchParams.get('conversationId') || '';
+        const status = url.searchParams.get('status') || '';
+        const limit = Number(url.searchParams.get('limit') || 20);
+        const tasks = globalThis.__tunlinkStudioTasks?.listTasks?.({ projectId, productId, conversationId, status, limit }) || [];
+        return sendJson(res, 200, { ok: true, tasks });
+      }
+      if (req.method === 'GET' && pathname.startsWith('/api/studio/tasks/')) {
+        const tid = decodeURIComponent(pathname.slice('/api/studio/tasks/'.length));
+        const task = globalThis.__tunlinkStudioTasks?.getTask?.(tid);
+        if (!task) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy tác vụ Studio.' });
+        return sendJson(res, 200, { ok: true, task });
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/tasks/start') {
+        try {
+          if (!globalThis.__tunlinkStudioTasks) {
+            return sendJson(res, 503, { ok: false, error: 'Studio Task Manager đang khởi động.' });
+          }
+          const body = await readJsonBody(req).catch(() => ({}));
+          const projectId = String(body?.projectId || 'default').trim() || 'default';
+          const productId = String(body?.productId || 'design').trim().toLowerCase() || 'design';
+          const mode = body?.mode === 'advance' ? 'advance' : 'easy';
+          const message = String(body?.message || body?.prompt || '').trim();
+          const preset = String(body?.preset || '');
+          const nodeId = String(body?.nodeId || '');
+          const model = String(body?.model || '');
+          const attachments = Array.isArray(body?.attachments) ? body.attachments : [];
+          if (!message && attachments.length === 0) {
+            return sendJson(res, 400, { ok: false, error: 'Vui lòng nhập nội dung hoặc đính kèm file/hình ảnh.' });
+          }
+
+          const conv = body?.newConversation
+            ? studioChat.createConversation({ projectId, productId })
+            : studioChat.ensureConversation({ conversationId: body?.conversationId || '', projectId, productId });
+          const promptWithHistory = studioChat.formatPromptWithHistory(conv, message || 'Phân tích các tệp đính kèm.', attachments);
+          const userMsg = studioChat.appendMessage(conv.id, {
+            role: 'user',
+            content: message || '(Đã gửi tệp đính kèm)',
+            attachments
+          });
+
+          const task = globalThis.__tunlinkStudioTasks.createTask({
+            projectId,
+            productId,
+            conversationId: conv.id,
+            prompt: message || '(Tệp đính kèm)',
+            preset,
+            mode,
+            nodeId,
+            model
+          });
+
+          const enableFreeDomain = body?.enableFreeDomain !== false;
+          const autoInstallTools = body?.autoInstallTools !== false;
+          const taskMgr = globalThis.__tunlinkStudioTasks;
+          const t0 = Date.now();
+
+          setImmediate(async () => {
+            try {
+              const project = (config.projects || []).find((p) => p.id === projectId) || null;
+              const routing = studioStorage.getRouting({ projectId, productId });
+              const systemPrompt = buildStudioSystemPrompt({ productId, project, routing });
+              const useGeminiWeb = body?.engine === 'gemini-web' || nodeId === '__gemini_web__';
+              const useChatGptWeb = body?.engine === 'chatgpt-web' || nodeId === '__chatgpt_web__';
+              const useEscalate = nodeId === '__auto_escalate__' || nodeId === '__antigravity__';
+
+              let aiOut = null;
+              let autopilotData = null;
+
+              if (useEscalate) {
+                taskMgr.updateProgress(task.id, { stage: 'ai_generate', pct: 40, label: nodeId === '__antigravity__' ? 'Đang chuyển giao Antigravity...' : 'Đang chạy Auto-Escalate Swarm...' });
+                const mcpCtx = await buildTunLinkMcpCtx();
+                const escMode = nodeId === '__antigravity__' ? 'antigravity' : 'auto';
+                const rec = await swarmEscalation.runEscalatedTask({
+                  prompt: message || promptWithHistory,
+                  systemPrompt,
+                  projectId,
+                  productId,
+                  mode: escMode,
+                  filesCount: attachments.length,
+                  callLocalAiFn: ({ prompt: p, systemPrompt: sp }) => mcpCtx.callAi({ product: productId, prompt: p, systemPrompt: sp }),
+                  callHeavyLocalAiFn: async ({ prompt: p, systemPrompt: sp }) => mcpCtx.callAi({ product: productId, prompt: p, systemPrompt: sp })
+                });
+                aiOut = {
+                  ok: Boolean(rec?.ok !== false),
+                  reply: rec?.reply || rec?.error || 'Không nhận được phản hồi từ Auto-Escalate.',
+                  engine: 'swarm-escalate',
+                  model: rec?.distilled ? 'Đã chưng cất' : (rec?.resolvedTier || escMode),
+                  nodeName: escMode === 'antigravity' ? 'Antigravity Bridge' : `Auto-Escalate (${rec?.resolvedTier || 'auto'})`
+                };
+              } else if (useGeminiWeb || useChatGptWeb) {
+                const provider = useChatGptWeb ? 'chatgpt-web' : 'gemini-web';
+                taskMgr.updateProgress(task.id, { stage: 'ai_generate', pct: 45, label: `Đang hỏi ${useChatGptWeb ? 'ChatGPT Web' : 'Gemini Web'}...` });
+                const webOut = await unifiedWebAiBridge.ask({
+                  provider,
+                  prompt: `${systemPrompt}\n\n${promptWithHistory}`,
+                  timeoutMs: Number(body?.timeoutMs) || 60000
+                });
+                aiOut = {
+                  ok: Boolean(webOut?.ok),
+                  reply: webOut?.reply || webOut?.error || `Không nhận được phản hồi từ ${provider}.`,
+                  engine: provider,
+                  model: useChatGptWeb ? 'ChatGPT Web' : 'Gemini Web',
+                  nodeName: 'Browser Bridge'
+                };
+              } else if (mode === 'easy' && ['design', 'web', 'video', 'game', 'admin'].includes(productId) && globalThis.__tunlinkStudioEasyAutopilot) {
+                const autoOut = await globalThis.__tunlinkStudioEasyAutopilot.run({
+                  productId,
+                  prompt: message || promptWithHistory,
+                  preset,
+                  mode: 'easy',
+                  enableFreeDomain,
+                  autoInstallTools,
+                  nodeId,
+                  model,
+                  onProgress: (p) => taskMgr.updateProgress(task.id, p)
+                });
+                autopilotData = autoOut;
+                aiOut = {
+                  ok: autoOut?.ok !== false,
+                  reply: autoOut?.reply || autoOut?.error || 'Không nhận được phản hồi.',
+                  engine: autoOut?.aiMeta?.engine || 'local-ai',
+                  model: autoOut?.aiMeta?.model || '',
+                  nodeId: autoOut?.aiMeta?.nodeId || '',
+                  nodeName: autoOut?.aiMeta?.nodeName || ''
+                };
+              } else {
+                taskMgr.updateProgress(task.id, { stage: 'ai_generate', pct: 45, label: 'AI Swarm đang xử lý yêu cầu...' });
+                const mcpCtx = await buildTunLinkMcpCtx();
+                aiOut = await mcpCtx.callAi({
+                  product: productId,
+                  systemPrompt,
+                  prompt: promptWithHistory,
+                  nodeId,
+                  model
+                });
+              }
+
+              const artifacts = Array.isArray(autopilotData?.artifacts) ? autopilotData.artifacts : [];
+              if (artifacts.length > 0 && studioStorage?.saveFile) {
+                const outputsRoot = path.resolve(globalThis.__tunlinkStudioEasyAutopilot?.outputsDir || path.join(DATA_DIR, 'studio-outputs'));
+                for (const art of artifacts.slice(0, 6)) {
+                  try {
+                    const fp = path.resolve(outputsRoot, String(art.relPath || '').replace(/^\/+/, ''));
+                    if (fp.startsWith(outputsRoot + path.sep) && fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+                      const buf = fs.readFileSync(fp);
+                      await studioStorage.saveFile({
+                        projectId,
+                        productId,
+                        role: 'export',
+                        filename: art.name || path.basename(fp),
+                        mimeType: art.mime || 'application/octet-stream',
+                        buffer: buf,
+                        prompt: message,
+                        configProjects: config.projects || [],
+                        cloudHub
+                      });
+                    }
+                  } catch {}
+                }
+              }
+
+              const elapsedMs = Math.max(1, Date.now() - t0);
+              const replyText = aiOut?.reply || aiOut?.error || 'Không nhận được phản hồi từ AI.';
+              const meta = {
+                engine: aiOut?.engine || 'local-ai',
+                model: aiOut?.model || '',
+                nodeId: aiOut?.nodeId || '',
+                nodeName: aiOut?.nodeName || '',
+                ok: aiOut?.ok !== false,
+                taskId: task.id,
+                elapsedMs,
+                artifacts,
+                site: autopilotData?.site || null
+              };
+              const astMsg = studioChat.appendMessage(conv.id, {
+                role: 'assistant',
+                content: replyText,
+                meta
+              });
+              taskMgr.completeTask(task.id, {
+                ok: aiOut?.ok !== false,
+                reply: replyText,
+                artifacts,
+                site: autopilotData?.site || null,
+                installedTools: autopilotData?.installedTools || [],
+                aiMeta: { engine: meta.engine, model: meta.model, nodeName: meta.nodeName },
+                error: aiOut?.ok === false ? replyText : '',
+                assistantMessageId: astMsg?.id || ''
+              });
+            } catch (err) {
+              const errMsg = err?.message || 'Lỗi không xác định khi chạy tác vụ Studio.';
+              const elapsedMs = Math.max(1, Date.now() - t0);
+              let astId = '';
+              try {
+                const astMsg = studioChat.appendMessage(conv.id, {
+                  role: 'assistant',
+                  content: `❌ Tác vụ thất bại: ${errMsg}`,
+                  meta: { ok: false, taskId: task.id, elapsedMs, engine: 'studio-task' }
+                });
+                astId = astMsg?.id || '';
+              } catch {}
+              taskMgr.completeTask(task.id, { ok: false, error: errMsg, assistantMessageId: astId });
+            }
+          });
+
+          return sendJson(res, 200, {
+            ok: true,
+            async: true,
+            task,
+            conversation: studioChat.getConversation(conv.id),
+            userMessage: userMsg
+          });
+        } catch (err) {
+          return sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Lỗi khởi chạy tác vụ Studio.' });
+        }
       }
       if (req.method === 'POST' && pathname === '/api/studio/chat/conversations') {
         const body = await readJsonBody(req);
@@ -24553,6 +24812,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
     cloudflaredAvailableFn: () => Boolean(tunnel?.cloudflaredAvailable)
   });
   globalThis.__tunlinkStudioWebHost = studioWebHost;
+  globalThis.__tunlinkStudioTasks = new StudioAsyncTaskManager({ dataDir: DATA_DIR });
   globalThis.__tunlinkStudioEasyAutopilot = new StudioEasyAutopilot({
     dataDir: DATA_DIR,
     callAiFn: async (args) => {

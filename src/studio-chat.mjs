@@ -56,16 +56,33 @@ export class StudioChatManager {
     atomicWriteFileSync(this.storePath, JSON.stringify(this.state, null, 2), 'utf8');
   }
 
-  listConversations({ projectId = '', productId = '' } = {}) {
+  listConversations({ projectId = '', productId = '', scope = 'product' } = {}) {
     const cleanProj = String(projectId || '').trim();
     const cleanProd = String(productId || '').trim().toLowerCase();
+    const crossProduct = scope === 'project' || cleanProd === 'all' || !cleanProd;
     return this.state.conversations
-      .filter((c) => (!cleanProj || c.projectId === cleanProj) && (!cleanProd || c.productId === cleanProd))
+      .filter((c) => (!cleanProj || c.projectId === cleanProj) && (crossProduct || c.productId === cleanProd))
       .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
-      .map((c) => ({
-        ...c,
-        messageCount: Array.isArray(c.messages) ? c.messages.length : 0
-      }));
+      .map((c) => {
+        const msgs = Array.isArray(c.messages) ? c.messages : [];
+        const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+        return {
+          ...c,
+          messageCount: msgs.length,
+          lastMessagePreview: lastMsg ? String(lastMsg.content || '').replace(/\s+/g, ' ').trim().slice(0, 80) : ''
+        };
+      });
+  }
+
+  renameConversation(conversationId, title) {
+    const conv = this.getConversation(conversationId);
+    if (!conv) return null;
+    const cleanTitle = String(title || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+    if (!cleanTitle) return conv;
+    conv.title = cleanTitle;
+    conv.updatedAt = new Date().toISOString();
+    this._save();
+    return conv;
   }
 
   getConversation(conversationId) {
@@ -134,8 +151,8 @@ export class StudioChatManager {
     if (conv.messages.length > this.maxMessagesPerConv) {
       conv.messages.splice(0, conv.messages.length - this.maxMessagesPerConv);
     }
-    if (msg.role === 'user' && conv.messages.length === 1 && msg.content.trim()) {
-      conv.title = msg.content.trim().replace(/\s+/g, ' ').slice(0, 48);
+    if (msg.role === 'user' && (conv.messages.length === 1 || /^Phiên\s+/i.test(String(conv.title || ''))) && msg.content.trim()) {
+      conv.title = msg.content.trim().replace(/\s+/g, ' ').slice(0, 52);
     }
     conv.updatedAt = now;
     this._save();

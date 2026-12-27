@@ -25,6 +25,8 @@ export const DESIGN_PRESETS = Object.freeze({
   hero_banner: { w: 1920, h: 600, label: 'Hero Banner (1920×600)' },
   namecard: { w: 1050, h: 600, label: 'Namecard 300DPI (90×54mm)' },
   poster: { w: 1080, h: 1350, label: 'Poster (1080×1350)' },
+  a4_menu: { w: 1240, h: 1754, label: 'Menu / Tờ rơi A4 dọc (1240×1754)' },
+  a4_landscape: { w: 1754, h: 1240, label: 'A4 ngang (1754×1240)' },
   logo: { w: 512, h: 512, label: 'Logo Vector (512×512)' }
 });
 
@@ -105,6 +107,8 @@ export function inferDesignPreset(prompt = '', explicitPreset = '') {
   const clean = String(explicitPreset || '').toLowerCase().trim();
   if (DESIGN_PRESETS[clean]) return clean;
   const lower = String(prompt || '').toLowerCase();
+  if (/\ba4\b/.test(lower) && /ngang|landscape/.test(lower)) return 'a4_landscape';
+  if (/\bmenu\b|thực đơn|bảng giá|\ba4\b/.test(lower)) return 'a4_menu';
   if (/name\s*card|danh thiếp|card visit|business card/.test(lower)) return 'namecard';
   if (/hero\s*banner|cover/.test(lower)) return 'hero_banner';
   if (/poster|áp phích|tờ rơi|flyer/.test(lower)) return 'poster';
@@ -117,6 +121,66 @@ export function buildFallbackDesignSvg({ prompt = '', presetKey = 'banner' } = {
   const rawTitle = String(prompt || 'TunLink Studio Design')
     .replace(/^(thiết kế|tạo|vẽ|làm)\s+(cho\s+anh\s+|giúp\s+|một\s+|1\s+|cái\s+)?/i, '')
     .trim();
+
+  if (presetKey === 'a4_menu') {
+    const isPho = /phở|pho\b/i.test(prompt);
+    const headerTitle = escapeXml((isPho ? 'PHỞ TRUYỀN THỐNG' : rawTitle.slice(0, 32) || 'THỰC ĐƠN ĐẶC BIỆT').toUpperCase());
+    const headerSub = escapeXml((isPho ? 'Hương vị gia truyền • Nước dùng hầm xương 12 giờ' : rawTitle.slice(0, 62)) || 'Menu / Bảng giá A4');
+    const items = isPho
+      ? [
+          { cat: 'MÓN PHỞ ĐẶC TRƯNG', rows: [['Phở Tái Lăn / Tái Chín', '55.000đ'], ['Phở Nạm Gầu Giòn', '60.000đ'], ['Phở Gân Bò Hầm', '60.000đ'], ['Phở Bò Viên Đặc Biệt', '55.000đ'], ['Phở Đặc Biệt (Đầy đủ)', '70.000đ']] },
+          { cat: 'MÓN GỌI THÊM', rows: [['Quẩy giòn nóng (đĩa)', '10.000đ'], ['Trứng chần', '10.000đ'], ['Thịt tái / nạm thêm', '25.000đ'], ['Bánh phở thêm', '10.000đ']] },
+          { cat: 'ĐỒ UỐNG', rows: [['Trà đá / Trà nóng', '5.000đ'], ['Trà chanh tươi', '15.000đ'], ['Nước sấu / Me đá', '20.000đ'], ['Nước ngọt lon', '18.000đ']] }
+        ]
+      : [
+          { cat: 'MỤC CHÍNH', rows: [['Lựa chọn Đặc biệt', '70.000đ'], ['Lựa chọn Tiêu chuẩn', '55.000đ'], ['Combo Đầy đủ', '85.000đ'], ['Món bán chạy nhất', '60.000đ']] },
+          { cat: 'DỊCH VỤ / BỔ SUNG', rows: [['Tùy chọn thêm A', '15.000đ'], ['Tùy chọn thêm B', '20.000đ'], ['Đóng gói / Mang về', '5.000đ']] },
+          { cat: 'ĐỒ UỐNG / KÈM THEO', rows: [['Trà / Nước suối', '10.000đ'], ['Thức uống đặc chế', '25.000đ']] }
+        ];
+    let curY = 420;
+    const sectionsSvg = items.map((sec) => {
+      const catSvg = `<text x="110" y="${curY}" font-family="Georgia,serif" font-size="34" font-weight="700" fill="#f59e0b" letter-spacing="2">${escapeXml(sec.cat)}</text>
+  <line x1="110" y1="${curY + 18}" x2="1130" y2="${curY + 18}" stroke="#b45309" stroke-width="2" stroke-opacity="0.7"/>`;
+      curY += 72;
+      const rowsSvg = sec.rows.map(([name, price]) => {
+        const row = `<text x="120" y="${curY}" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="30" fill="#fef3c7">${escapeXml(name)}</text>
+  <line x1="560" y1="${curY - 8}" x2="940" y2="${curY - 8}" stroke="#78350f" stroke-width="2" stroke-dasharray="4 8"/>
+  <text x="1120" y="${curY}" text-anchor="end" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="30" font-weight="700" fill="#fbbf24">${escapeXml(price)}</text>`;
+        curY += 66;
+        return row;
+      }).join('\n  ');
+      curY += 48;
+      return `${catSvg}\n  ${rowsSvg}`;
+    }).join('\n  ');
+
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${p.w} ${p.h}" width="${p.w}" height="${p.h}">
+  <defs>
+    <linearGradient id="menuBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1c120d"/>
+      <stop offset="50%" stop-color="#271710"/>
+      <stop offset="100%" stop-color="#140c08"/>
+    </linearGradient>
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#d97706"/>
+      <stop offset="50%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+  </defs>
+  <rect width="${p.w}" height="${p.h}" fill="url(#menuBg)"/>
+  <rect x="44" y="44" width="${p.w - 88}" height="${p.h - 88}" rx="18" fill="none" stroke="url(#goldGrad)" stroke-width="6"/>
+  <rect x="64" y="64" width="${p.w - 128}" height="${p.h - 128}" rx="12" fill="none" stroke="#b45309" stroke-width="2" stroke-opacity="0.65"/>
+  <text x="620" y="165" text-anchor="middle" font-family="Georgia,serif" font-size="24" fill="#fbbf24" letter-spacing="8">— THỰC ĐƠN A4 —</text>
+  <text x="620" y="255" text-anchor="middle" font-family="Georgia,serif" font-size="68" font-weight="700" fill="#fef3c7">${headerTitle}</text>
+  <text x="620" y="310" text-anchor="middle" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="26" fill="#e7e5e4">${headerSub}</text>
+  <line x1="220" y1="348" x2="1020" y2="348" stroke="url(#goldGrad)" stroke-width="3"/>
+  ${sectionsSvg}
+  <line x1="160" y1="1585" x2="1080" y2="1585" stroke="#b45309" stroke-width="2" stroke-opacity="0.7"/>
+  <text x="620" y="1635" text-anchor="middle" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="24" fill="#fde68a">Hotline / Zalo: 09xx.xxx.xxx • Mở cửa: 06:00 – 21:30 hằng ngày</text>
+  <text x="620" y="1675" text-anchor="middle" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="18" fill="#a8a29e">Thiết kế tự động bởi TunLink Design Studio (A4 300DPI)</text>
+</svg>`;
+  }
+
   const title = escapeXml(rawTitle.slice(0, 44) || 'TunLink Studio');
   const subtitle = escapeXml(`${p.label} • TunLink AI Design Studio`);
   const cx = Math.round(p.w * 0.84);
@@ -498,14 +562,19 @@ export class StudioEasyAutopilot {
     enableFreeDomain = true,
     autoInstallTools = true,
     nodeId = '',
-    model = ''
+    model = '',
+    onProgress = null
   } = {}) {
+    const emit = (payload) => {
+      try { if (typeof onProgress === 'function') onProgress(payload); } catch {}
+    };
     const cleanProd = String(productId || 'video').trim().toLowerCase();
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt) {
       return { ok: false, error: 'Vui lòng nhập yêu cầu.' };
     }
 
+    emit({ stage: 'validate', pct: 10, label: 'Kiểm tra an toàn & yêu cầu' });
     const guard = evaluateSafetyGuard({ text: cleanPrompt, command: cleanPrompt });
     if (!guard.allowed) {
       return {
@@ -515,6 +584,7 @@ export class StudioEasyAutopilot {
       };
     }
 
+    emit({ stage: 'tools', pct: 25, label: 'Kiểm tra / chuẩn bị công cụ Studio' });
     const steps = [];
     const { installedTools, steps: toolSteps } = await this._ensureTools(cleanProd, {
       autoInstallTools: mode === 'easy' && autoInstallTools
@@ -523,6 +593,7 @@ export class StudioEasyAutopilot {
 
     const presetKey = cleanProd === 'design' ? inferDesignPreset(cleanPrompt, preset) : '';
     const systemPrompt = this._buildSystemPrompt(cleanProd, presetKey);
+    emit({ stage: 'ai_generate', pct: 45, label: 'AI Swarm đang thiết kế / sinh mã...', detail: presetKey ? `Preset: ${presetKey}` : '' });
     let aiOut = null;
     let replyText = '';
     if (this._callAiFn) {
@@ -541,6 +612,7 @@ export class StudioEasyAutopilot {
       }
     }
 
+    emit({ stage: 'build_deliverables', pct: 80, label: 'Đang xuất file kết quả & lưu vào Dự án...', model: aiOut?.model || '', nodeName: aiOut?.nodeName || '' });
     const slug = `${slugify(cleanPrompt, cleanProd)}-${Date.now().toString(36).slice(-4)}`;
     const outDir = path.join(this.outputsDir, cleanProd, slug);
     fs.mkdirSync(outDir, { recursive: true });
@@ -613,6 +685,7 @@ export class StudioEasyAutopilot {
       steps.push({ step: 'save_output', ok: true, count: 1 });
     }
 
+    emit({ stage: 'done', pct: 100, label: 'Hoàn tất tác vụ Studio' });
     return {
       ok: true,
       mode,
@@ -630,5 +703,178 @@ export class StudioEasyAutopilot {
         nodeName: aiOut?.nodeName || ''
       }
     };
+  }
+}
+
+/**
+ * Persistent async task tracker for Studio Products (Design / Web / Video / Game / Admin).
+ * Tracks real-time stage progress so users can reload, switch tabs, or chat while tasks run.
+ */
+export class StudioAsyncTaskManager {
+  constructor({ dataDir = '.', maxTasks = 60 } = {}) {
+    this.dataDir = path.resolve(dataDir || '.');
+    this.storePath = path.join(this.dataDir, 'studio-tasks.json');
+    this.maxTasks = Math.max(10, Number(maxTasks) || 60);
+    this.tasks = this._load();
+  }
+
+  _load() {
+    try {
+      if (!fs.existsSync(this.storePath)) return [];
+      const parsed = JSON.parse(fs.readFileSync(this.storePath, 'utf8'));
+      const list = Array.isArray(parsed?.tasks) ? parsed.tasks : [];
+      let recovered = false;
+      for (const t of list) {
+        if (t && t.status === 'running') {
+          t.status = 'interrupted';
+          t.label = 'Tác vụ bị gián đoạn do server khởi động lại';
+          t.finishedAt = Date.now();
+          t.elapsedMs = Math.max(0, t.finishedAt - (Number(t.startedAt) || t.finishedAt));
+          recovered = true;
+        }
+      }
+      if (recovered) {
+        this._saveList(list);
+      }
+      return list;
+    } catch {
+      return [];
+    }
+  }
+
+  _saveList(list) {
+    try {
+      fs.mkdirSync(path.dirname(this.storePath), { recursive: true });
+      const tmp = `${this.storePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ updatedAt: Date.now(), tasks: list.slice(0, this.maxTasks) }, null, 2), 'utf8');
+      fs.renameSync(tmp, this.storePath);
+    } catch {}
+  }
+
+  _save() {
+    if (this.tasks.length > this.maxTasks) this.tasks.length = this.maxTasks;
+    this._saveList(this.tasks);
+  }
+
+  createTask({
+    projectId = 'default',
+    productId = 'design',
+    conversationId = '',
+    prompt = '',
+    preset = '',
+    mode = 'easy',
+    nodeId = '',
+    model = ''
+  } = {}) {
+    const now = Date.now();
+    const task = {
+      id: `stask-${crypto.randomBytes(5).toString('hex')}`,
+      status: 'running',
+      stage: 'queued',
+      pct: 5,
+      label: 'Đang khởi tạo tác vụ...',
+      detail: '',
+      projectId: String(projectId || 'default').trim() || 'default',
+      productId: String(productId || 'design').trim().toLowerCase() || 'design',
+      conversationId: String(conversationId || ''),
+      prompt: String(prompt || '').slice(0, 600),
+      preset: String(preset || ''),
+      mode: mode === 'advance' ? 'advance' : 'easy',
+      nodeId: String(nodeId || ''),
+      model: String(model || ''),
+      nodeName: '',
+      startedAt: now,
+      updatedAt: now,
+      finishedAt: null,
+      elapsedMs: 0,
+      stages: [{ stage: 'queued', pct: 5, label: 'Đang khởi tạo tác vụ...', at: now }],
+      artifacts: [],
+      site: null,
+      installedTools: [],
+      reply: '',
+      error: '',
+      assistantMessageId: ''
+    };
+    this.tasks.unshift(task);
+    this._save();
+    return task;
+  }
+
+  updateProgress(taskId, { stage = '', pct = null, label = '', detail = '', model = '', nodeName = '' } = {}) {
+    const task = this.getTask(taskId);
+    if (!task) return null;
+    const now = Date.now();
+    if (stage) task.stage = String(stage);
+    if (pct !== null && Number.isFinite(Number(pct))) {
+      task.pct = Math.max(0, Math.min(100, Math.round(Number(pct))));
+    }
+    if (label) task.label = String(label);
+    if (detail !== undefined) task.detail = String(detail || '');
+    if (model) task.model = String(model);
+    if (nodeName) task.nodeName = String(nodeName);
+    task.updatedAt = now;
+    task.elapsedMs = Math.max(0, now - (Number(task.startedAt) || now));
+    task.stages.push({ stage: task.stage, pct: task.pct, label: task.label, at: now });
+    if (task.stages.length > 25) task.stages = task.stages.slice(-25);
+    this._save();
+    return task;
+  }
+
+  completeTask(taskId, {
+    ok = true,
+    reply = '',
+    artifacts = [],
+    site = null,
+    installedTools = [],
+    aiMeta = null,
+    error = '',
+    assistantMessageId = ''
+  } = {}) {
+    const task = this.getTask(taskId);
+    if (!task) return null;
+    const now = Date.now();
+    task.status = ok ? 'done' : 'error';
+    task.stage = ok ? 'done' : 'error';
+    task.pct = 100;
+    task.label = ok ? 'Hoàn tất tác vụ Studio' : `Lỗi: ${String(error || 'Thất bại').slice(0, 120)}`;
+    task.finishedAt = now;
+    task.updatedAt = now;
+    task.elapsedMs = Math.max(0, now - (Number(task.startedAt) || now));
+    task.reply = String(reply || '');
+    task.artifacts = Array.isArray(artifacts) ? artifacts : [];
+    task.site = site || null;
+    task.installedTools = Array.isArray(installedTools) ? installedTools : [];
+    task.error = ok ? '' : String(error || 'Thất bại');
+    if (aiMeta?.model) task.model = String(aiMeta.model);
+    if (aiMeta?.nodeName) task.nodeName = String(aiMeta.nodeName);
+    if (assistantMessageId) task.assistantMessageId = String(assistantMessageId);
+    task.stages.push({ stage: task.stage, pct: 100, label: task.label, at: now });
+    this._save();
+    return task;
+  }
+
+  getTask(taskId) {
+    const id = String(taskId || '').trim();
+    if (!id) return null;
+    return this.tasks.find((t) => t.id === id) || null;
+  }
+
+  listTasks({ projectId = '', productId = '', conversationId = '', status = '', limit = 20 } = {}) {
+    const cleanProj = String(projectId || '').trim();
+    const cleanProd = String(productId || '').trim().toLowerCase();
+    const cleanConv = String(conversationId || '').trim();
+    const cleanStatus = String(status || '').trim().toLowerCase();
+    const max = Math.max(1, Math.min(100, Number(limit) || 20));
+    const now = Date.now();
+    return this.tasks
+      .filter((t) => (!cleanProj || t.projectId === cleanProj)
+        && (!cleanProd || t.productId === cleanProd)
+        && (!cleanConv || t.conversationId === cleanConv)
+        && (!cleanStatus || t.status === cleanStatus))
+      .slice(0, max)
+      .map((t) => ({
+        ...t,
+        elapsedMs: t.status === 'running' ? Math.max(0, now - (Number(t.startedAt) || now)) : t.elapsedMs
+      }));
   }
 }

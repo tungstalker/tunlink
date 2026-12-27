@@ -87,7 +87,7 @@ test('Server and Products UI wire left project sidebar, routing/upload panel & S
   assert.match(prodHtml, /id="studio-chat-panel"/);
   assert.match(prodHtml, /id="studio-chat-messages"/);
 
-  assert.match(prodJs, /\/api\/studio\/chat\/send/);
+  assert.match(prodJs, /\/api\/studio\/(tasks\/start|chat\/send)/);
   assert.match(prodJs, /\/api\/studio\/upload/);
   assert.match(prodJs, /\/api\/studio\/export/);
   assert.match(prodJs, /\/api\/studio\/routing/);

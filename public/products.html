@@ -591,6 +591,8 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
           </div>
           <div class="studio-banner-controls studio-advance-only">
             <select id="design-preset-select" class="studio-select">
+              <option value="a4_menu">Menu / Tờ rơi A4 (1240×1754)</option>
+              <option value="a4_landscape">A4 ngang (1754×1240)</option>
               <option value="banner">Banner Web (1200×630)</option>
               <option value="hero_banner">Hero Banner (1920×600)</option>
               <option value="namecard">Namecard (1050×600)</option>
@@ -601,6 +603,7 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
         </div>
         <div class="studio-panel">
           <div class="studio-btn-row" style="flex-wrap:wrap;margin-bottom:10px;">
+            <button type="button" class="studio-btn studio-btn-ghost design-quick-chip" data-preset="a4_menu" data-prompt="Thiết kế menu quán phở khổ A4 đẹp mắt, có Phở Tái, Phở Nạm, Phở Đặc Biệt và giá tiền rõ ràng">🍜 Menu A4</button>
             <button type="button" class="studio-btn studio-btn-ghost design-quick-chip" data-preset="banner" data-prompt="Thiết kế banner quảng bá dịch vụ AI TunLink hiện đại màu xanh ngọc">🖼️ Banner Web</button>
             <button type="button" class="studio-btn studio-btn-ghost design-quick-chip" data-preset="namecard" data-prompt="Thiết kế namecard giám đốc công nghệ TunLink tối giản sang trọng">🪪 Namecard</button>
             <button type="button" class="studio-btn studio-btn-ghost design-quick-chip" data-preset="poster" data-prompt="Thiết kế poster sự kiện công nghệ AI 2026">📣 Poster</button>
@@ -765,11 +768,14 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
           </div>
         </details>
 
+        <div id="studio-live-task-bar" class="studio-live-task-bar hidden" aria-live="polite"></div>
+
         <div class="studio-panel studio-chat-panel" id="studio-chat-panel">
           <div class="studio-card-head">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <strong>💬 Bảng Chat TunLink Studio</strong>
               <span id="studio-chat-project-badge" class="studio-tag">Dự án: Mặc định</span>
+              <button type="button" id="btn-studio-chat-new-inline" class="studio-btn studio-btn-outline" style="padding:3px 10px;font-size:0.76rem;">➕ Hội thoại mới</button>
             </div>
             <div class="studio-chat-toolbar">
               <select id="studio-chat-node" class="studio-select" style="min-width:210px;max-width:300px;" aria-label="Chọn chế độ AI"></select>

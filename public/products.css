@@ -1604,3 +1604,109 @@ select:focus {
   color: var(--muted);
   font-weight: 600;
 }
+
+/* Unified Studio Live Async Task Bar & Inline Deliverables */
+.studio-live-task-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(15, 23, 42, 0.85);
+}
+.studio-task-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(2, 6, 23, 0.6);
+}
+.studio-task-card.is-running {
+  border-color: rgba(59, 130, 246, 0.55);
+}
+.studio-task-card.is-done {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+.studio-task-card.is-error,
+.studio-task-card.is-interrupted {
+  border-color: rgba(244, 63, 94, 0.5);
+}
+.studio-task-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  flex-wrap: wrap;
+}
+.studio-task-meta {
+  color: var(--muted);
+  font-size: 0.75rem;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.studio-task-progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+.studio-task-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #3b82f6, #10b981);
+  transition: width 0.35s ease;
+}
+.studio-task-card.is-error .studio-task-progress-fill,
+.studio-task-card.is-interrupted .studio-task-progress-fill {
+  background: #f43f5e;
+}
+.studio-chat-deliverables {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+.studio-chat-deliverable-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px;
+  background: rgba(2, 6, 23, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.studio-chat-deliverable-card img {
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: #0b1120;
+}
+.studio-conv-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+.studio-conv-row .studio-sidebar-item {
+  flex: 1;
+  min-width: 0;
+}
+.studio-conv-del {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 7px;
+  font-size: 0.78rem;
+}
+.studio-conv-del:hover {
+  color: #fca5a5;
+  border-color: rgba(244, 63, 94, 0.4);
+  background: rgba(244, 63, 94, 0.12);
+}

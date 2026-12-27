@@ -26,7 +26,90 @@
   let pendingAttachments = [];
   let studioConversations = [];
   let activeConversation = null;
+  let studioTasks = [];
+  let studioTaskPollTimer = null;
+  let studioElapsedTickTimer = null;
+  let knownRunningTaskIds = new Set();
+  const PRODUCT_ICONS = { video: '🎬', game: '🎮', design: '🎨', web: '🌐', admin: '🛡️', bridge: '🌉', openmotion: '🎞️' };
   const wireLog = [];
+
+  function formatElapsed(ms) {
+    const sec = Math.max(0, Math.round(Number(ms || 0) / 1000));
+    if (sec < 60) return `${sec}s`;
+    return `${Math.floor(sec / 60)}m${String(sec % 60).padStart(2, '0')}s`;
+  }
+
+  function getStudioMode() {
+    return localStorage.getItem('tunlink_studio_mode_v1') === 'advance' ? 'advance' : 'easy';
+  }
+
+  function applyStudioMode(mode) {
+    const clean = mode === 'advance' ? 'advance' : 'easy';
+    localStorage.setItem('tunlink_studio_mode_v1', clean);
+    const app = document.getElementById('studio-app');
+    if (app) {
+      app.classList.toggle('studio-mode-easy', clean === 'easy');
+      app.classList.toggle('studio-mode-advance', clean === 'advance');
+    }
+    document.querySelectorAll('#studio-mode-toggle .studio-mode-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-studio-mode') === clean);
+    });
+  }
+
+  function renderDesignDeliverables(data) {
+    const box = document.getElementById('design-result-box');
+    if (!box) return;
+    const arts = data?.artifacts || [];
+    if (!arts.length) {
+      box.innerHTML = `<div class="studio-muted-note">${esc(data?.error || 'Chưa có file thiết kế.')}</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="deliverable-preview-grid">${arts.map((a) => `
+      <div class="deliverable-card">
+        ${/\.(svg|png|jpg|webp)$/i.test(a.name) ? `<img src="${esc(withSlotPrefix(a.previewUrl))}" alt="${esc(a.name)}" />` : ''}
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;">
+          <strong style="font-size:0.8rem;word-break:break-all;">${esc(a.name)}</strong>
+          <a href="${esc(withSlotPrefix(a.previewUrl))}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-ghost" style="padding:3px 8px;">Mở / Tải</a>
+        </div>
+      </div>`).join('')}</div>`;
+  }
+
+  async function refreshHostedWebSites() {
+    const host = document.getElementById('web-sites-list');
+    if (!host) return;
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/web-sites'), { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      const sites = data?.sites || [];
+      if (!sites.length) {
+        host.innerHTML = '<div class="studio-muted-note">Chưa có website nào đang chạy. Mô tả ý tưởng ở trên để AI tự code &amp; mở server!</div>';
+        return;
+      }
+      host.innerHTML = sites.map((s) => `
+        <div class="deliverable-card" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <strong>🌐 ${esc(s.title)}</strong> <span class="studio-tag">:${s.port}</span>
+            <div class="studio-muted-note" style="margin-top:4px;">
+              ${s.publicUrl ? `Công khai: <a href="${esc(s.publicUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.publicUrl)}</a> • ` : ''}
+              LAN: <a href="${esc(s.lanUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.lanUrl)}</a> •
+              Local: <a href="${esc(s.localUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.localUrl)}</a>
+            </div>
+          </div>
+          <button type="button" class="studio-btn studio-btn-danger web-stop-site" data-site-id="${esc(s.siteId)}">⏹️ Dừng</button>
+        </div>`).join('');
+      host.querySelectorAll('.web-stop-site').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await fetch(withSlotPrefix('/api/studio/web-sites/stop'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ siteId: btn.dataset.siteId })
+          });
+          showToast('⏹️ Đã dừng website.');
+          refreshHostedWebSites();
+        });
+      });
+    } catch {}
+  }
 
   function esc(str) {
     return String(str ?? '')
@@ -159,7 +242,7 @@
       if (!sel) continue;
       const prev = sel.value;
       sel.innerHTML = selId === 'studio-chat-node'
-        ? `<option value="__auto_escalate__">⚡ Auto-Escalate (Local → Web AI → Antigravity)</option>${optsHtml}<option value="__gemini_web__">🌐 Gemini Web Chat (Browser Bridge • 0 Token API)</option><option value="__chatgpt_web__">💬 ChatGPT Web Chat (Browser Bridge • 0 Token API)</option><option value="__antigravity__">🚀 Antigravity (Chuyển giao tác vụ khó)</option>`
+        ? `<option value="">⚡ Swarm Local AI / Easy Autopilot (Mặc định • Tự lưu)</option><option value="__auto_escalate__">🧠 Auto-Escalate (Local → Web AI → Antigravity)</option>${optsHtml}<option value="__gemini_web__">🌐 Gemini Web Chat (Browser Bridge • 0 Token API)</option><option value="__chatgpt_web__">💬 ChatGPT Web Chat (Browser Bridge • 0 Token API)</option><option value="__antigravity__">🚀 Antigravity (Chuyển giao tác vụ khó)</option>`
         : optsHtml;
       if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
     }
@@ -1540,6 +1623,7 @@
       }
     });
     document.getElementById('btn-studio-chat-clear')?.addEventListener('click', () => clearStudioChat());
+    document.getElementById('btn-studio-chat-new-inline')?.addEventListener('click', () => createStudioConversation());
     document.getElementById('btn-studio-chat-export-last')?.addEventListener('click', () => exportLastAssistantReply());
     document.getElementById('btn-studio-gemini-login')?.addEventListener('click', () => openWebAiLoginWindow('gemini-web'));
     document.getElementById('btn-studio-chatgpt-login')?.addEventListener('click', () => openWebAiLoginWindow('chatgpt-web'));
@@ -1563,11 +1647,32 @@
       selectStudioProject(btn.getAttribute('data-select-project') || 'default');
     });
     document.getElementById('studio-conv-list')?.addEventListener('click', (e) => {
+      const delBtn = e.target.closest?.('[data-delete-conv]');
+      if (delBtn) {
+        e.stopPropagation();
+        deleteStudioConversation(delBtn.getAttribute('data-delete-conv') || '');
+        return;
+      }
       const btn = e.target.closest?.('[data-select-conv]');
       if (!btn) return;
-      loadStudioChatState(btn.getAttribute('data-select-conv') || '');
+      const cid = btn.getAttribute('data-select-conv') || '';
+      const convMeta = studioConversations.find((c) => c.id === cid);
+      if (convMeta && convMeta.productId && convMeta.productId !== currentViewId && ['video', 'game', 'admin', 'bridge', 'design', 'web', 'openmotion'].includes(convMeta.productId)) {
+        navigateProduct(convMeta.productId);
+      }
+      loadStudioChatState(cid);
     });
     document.getElementById('studio-chat-messages')?.addEventListener('click', (e) => {
+      const refineBtn = e.target.closest?.('[data-refine-artifact]');
+      if (refineBtn) {
+        const name = refineBtn.getAttribute('data-refine-artifact') || '';
+        const inp = document.getElementById('studio-chat-input');
+        if (inp) {
+          inp.value = `Chỉnh sửa tiếp "${name}": `;
+          inp.focus();
+        }
+        return;
+      }
       const expBtn = e.target.closest?.('[data-export-msg-idx]');
       if (expBtn) {
         const idx = Number(expBtn.getAttribute('data-export-msg-idx'));
@@ -1652,11 +1757,17 @@
       if (!Array.isArray(studioConversations) || studioConversations.length === 0) {
         convHost.innerHTML = '<div class="studio-muted-note">Chưa có phiên chat nào cho dự án này.</div>';
       } else {
-        convHost.innerHTML = studioConversations.map((c) => `
-          <button type="button" class="studio-sidebar-item ${activeConversation?.id === c.id ? 'active' : ''}" data-select-conv="${esc(c.id)}">
-            <strong>💬 ${esc(c.title || 'Phiên Studio')}</strong>
-            <small>${esc(c.productId || '')} • ${c.messageCount || 0} tin</small>
-          </button>`).join('');
+        convHost.innerHTML = studioConversations.map((c) => {
+          const ic = PRODUCT_ICONS[c.productId] || '💬';
+          return `
+          <div class="studio-conv-row">
+            <button type="button" class="studio-sidebar-item ${activeConversation?.id === c.id ? 'active' : ''}" data-select-conv="${esc(c.id)}">
+              <strong>${ic} ${esc(c.title || 'Phiên Studio')}</strong>
+              <small>${esc(c.productId || '')} • ${c.messageCount || 0} tin</small>
+            </button>
+            <button type="button" class="studio-conv-del" data-delete-conv="${esc(c.id)}" title="Xóa hội thoại">✕</button>
+          </div>`;
+        }).join('');
       }
     }
   }
@@ -1946,8 +2057,22 @@
             </a>`).join('')}</div>`
         : '';
       const metaLabel = m.role === 'assistant'
-        ? `🤖 ${esc(m.meta?.nodeName || 'Swarm AI')} ${m.meta?.model ? `(${esc(m.meta.model)})` : ''}`
+        ? `🤖 ${esc(m.meta?.nodeName || 'Swarm AI')} ${m.meta?.model ? `(${esc(m.meta.model)})` : ''}${m.meta?.elapsedMs ? ` <span class="studio-tag">⏱ ${esc(formatElapsed(m.meta.elapsedMs))}</span>` : ''}`
         : '👤 Bạn';
+      const artifactsHtml = Array.isArray(m.meta?.artifacts) && m.meta.artifacts.length > 0
+        ? `<div class="studio-chat-deliverables">${m.meta.artifacts.map((a) => `
+            <div class="studio-chat-deliverable-card">
+              ${/\.(svg|png|jpg|webp)$/i.test(a.name || '') ? `<img src="${esc(withSlotPrefix(a.previewUrl))}" alt="${esc(a.name)}" />` : ''}
+              <strong style="font-size:0.78rem;word-break:break-all;">${esc(a.name)}</strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <a href="${esc(withSlotPrefix(a.previewUrl))}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-ghost" style="padding:3px 8px;font-size:0.72rem;">Mở / Tải</a>
+                <button type="button" class="studio-btn studio-btn-outline" data-refine-artifact="${esc(a.name)}" style="padding:3px 8px;font-size:0.72rem;">✏️ Sửa tiếp</button>
+              </div>
+            </div>`).join('')}</div>`
+        : '';
+      const siteHtml = m.meta?.site
+        ? `<div class="deliverable-card" style="margin-top:8px;"><strong>🌐 Website đã chạy:</strong> ${m.meta.site.publicUrl ? `<a href="${esc(m.meta.site.publicUrl)}" target="_blank" rel="noopener noreferrer">${esc(m.meta.site.publicUrl)}</a> • ` : ''}<a href="${esc(m.meta.site.lanUrl)}" target="_blank" rel="noopener noreferrer">LAN</a> • <a href="${esc(m.meta.site.localUrl)}" target="_blank" rel="noopener noreferrer">Local</a></div>`
+        : '';
       const actionsHtml = m.role === 'assistant'
         ? `<div class="studio-msg-actions">
             <button type="button" class="studio-btn studio-btn-ghost" data-copy-msg-idx="${idx}" style="padding:3px 8px;font-size:0.74rem;">📋 Copy</button>
@@ -1961,6 +2086,8 @@
             <span>${m.createdAt ? esc(new Date(m.createdAt).toLocaleTimeString('vi-VN')) : ''}</span>
           </div>
           <div class="studio-msg-body">${renderSimpleMarkdown(m.content || '')}</div>
+          ${artifactsHtml}
+          ${siteHtml}
           ${attsHtml}
           ${actionsHtml}
         </div>`;
@@ -1968,15 +2095,184 @@
     host.scrollTop = host.scrollHeight;
   }
 
+  function renderLiveTaskBar() {
+    const bar = document.getElementById('studio-live-task-bar');
+    if (!bar) return;
+    const recent = (studioTasks || []).filter((t) => {
+      if (t.status === 'running') return true;
+      return (Date.now() - Number(t.finishedAt || t.updatedAt || 0)) < 5 * 60 * 1000;
+    }).slice(0, 4);
+    if (recent.length === 0) {
+      bar.classList.add('hidden');
+      bar.innerHTML = '';
+      return;
+    }
+    bar.classList.remove('hidden');
+    bar.innerHTML = recent.map((t) => {
+      const cls = t.status === 'running' ? 'is-running' : (t.status === 'done' ? 'is-done' : (t.status === 'interrupted' ? 'is-interrupted' : 'is-error'));
+      const ic = PRODUCT_ICONS[t.productId] || '⚙️';
+      const statusBadge = t.status === 'running' ? `⏳ ${t.pct}%` : (t.status === 'done' ? '✅ Hoàn tất' : (t.status === 'interrupted' ? '⚠️ Gián đoạn' : '❌ Lỗi'));
+      const elapsed = formatElapsed(t.status === 'running' ? (Date.now() - Number(t.startedAt || Date.now())) : t.elapsedMs);
+      return `
+        <div class="studio-task-card ${cls}" data-task-id="${esc(t.id)}">
+          <div class="studio-task-head">
+            <strong>${ic} ${esc(t.label || 'Đang xử lý...')}</strong>
+            <span class="studio-task-meta">
+              <span>${statusBadge}</span>
+              <span>⏱ ${elapsed}</span>
+            </span>
+          </div>
+          <div class="studio-task-progress-track">
+            <div class="studio-task-progress-fill" style="width:${Math.max(4, Math.min(100, Number(t.pct) || 5))}%;"></div>
+          </div>
+          <div class="studio-muted-note" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(t.prompt || '')}</div>
+        </div>`;
+    }).join('');
+  }
+
+  function scheduleStudioTaskPolling(hasRunning) {
+    if (hasRunning) {
+      if (!studioTaskPollTimer) {
+        studioTaskPollTimer = setInterval(() => { refreshStudioTasks().catch(() => {}); }, 1500);
+      }
+      if (!studioElapsedTickTimer) {
+        studioElapsedTickTimer = setInterval(() => renderLiveTaskBar(), 1000);
+      }
+    } else {
+      if (studioTaskPollTimer) { clearInterval(studioTaskPollTimer); studioTaskPollTimer = null; }
+      if (studioElapsedTickTimer) { clearInterval(studioElapsedTickTimer); studioElapsedTickTimer = null; }
+    }
+  }
+
+  async function refreshStudioTasks() {
+    try {
+      const res = await fetch(withSlotPrefix(`/api/studio/tasks?projectId=${encodeURIComponent(activeProjectId)}&limit=12`), { cache: 'no-store' });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      if (!data?.ok) return;
+      const nextTasks = Array.isArray(data.tasks) ? data.tasks : [];
+      const nextRunning = new Set(nextTasks.filter((t) => t.status === 'running').map((t) => t.id));
+      let completedTask = null;
+      for (const prevId of knownRunningTaskIds) {
+        if (!nextRunning.has(prevId)) {
+          const found = nextTasks.find((t) => t.id === prevId);
+          if (found) completedTask = found;
+        }
+      }
+      studioTasks = nextTasks;
+      knownRunningTaskIds = nextRunning;
+      renderLiveTaskBar();
+      scheduleStudioTaskPolling(nextRunning.size > 0);
+      if (completedTask) {
+        await loadStudioChatState(completedTask.conversationId || activeConversation?.id || '');
+        if (completedTask.productId === 'design' && completedTask.artifacts?.length) {
+          renderDesignDeliverables(completedTask);
+        }
+        if (completedTask.productId === 'web') refreshHostedWebSites();
+        loadStudioFoldersAndRouting().catch(() => {});
+        showToast(completedTask.status === 'done'
+          ? `✅ Hoàn tất ${completedTask.productId.toUpperCase()} (${formatElapsed(completedTask.elapsedMs)})!`
+          : `❌ Tác vụ lỗi: ${completedTask.error || 'Thất bại'}`);
+      }
+    } catch {}
+  }
+
+  async function startStudioUnifiedTask({ productId = '', prompt = '', preset = '', mode = '', enableFreeDomain = true, nodeId = '', attachments = [] } = {}) {
+    const prod = String(productId || (currentViewId === 'launcher' ? 'video' : currentViewId)).trim().toLowerCase();
+    const res = await fetch(withSlotPrefix('/api/studio/tasks/start'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId: activeProjectId,
+        productId: prod,
+        conversationId: activeConversation?.id || '',
+        prompt,
+        preset,
+        mode: mode || getStudioMode(),
+        enableFreeDomain,
+        nodeId,
+        attachments
+      })
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      throw new Error(data?.error || `HTTP ${res.status}`);
+    }
+    if (data.conversation) activeConversation = data.conversation;
+    renderStudioChatMessages();
+    if (data.task) {
+      studioTasks = [data.task, ...studioTasks.filter((t) => t.id !== data.task.id)];
+      knownRunningTaskIds.add(data.task.id);
+      renderLiveTaskBar();
+      scheduleStudioTaskPolling(true);
+    }
+    loadStudioChatState(activeConversation?.id || '').catch(() => {});
+    return data;
+  }
+
+  async function runDesignQuickGenerate(promptOverride = '', presetOverride = '') {
+    const prompt = String(promptOverride || document.getElementById('design-prompt-input')?.value || '').trim();
+    if (!prompt) return showToast('⚠️ Nhập mô tả hình ảnh/banner/namecard/menu trước.');
+    const preset = presetOverride || document.getElementById('design-preset-select')?.value || '';
+    const btn = document.getElementById('btn-design-generate');
+    const box = document.getElementById('design-result-box');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang gửi...'; }
+    if (box) box.innerHTML = '<div class="studio-muted-note">⏳ Đã đưa vào hàng chờ Thiết kế &amp; Chat — xem tiến độ trực tiếp bên dưới!</div>';
+    try {
+      await startStudioUnifiedTask({ productId: 'design', prompt, preset, mode: getStudioMode() });
+      showToast('🎨 Đang thiết kế! Theo dõi tiến độ ở thanh trạng thái bên dưới.');
+    } catch (err) {
+      if (box) box.innerHTML = `<div class="studio-muted-note">❌ ${esc(err?.message || 'Lỗi thiết kế')}</div>`;
+      showToast(`❌ ${err?.message || 'Lỗi thiết kế'}`);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '⚡ Tạo ngay'; }
+    }
+  }
+
+  async function runWebQuickGenerate() {
+    const prompt = document.getElementById('web-prompt-input')?.value?.trim() || '';
+    if (!prompt) return showToast('⚠️ Nhập mô tả website muốn AI làm.');
+    const btn = document.getElementById('btn-web-generate');
+    const enableFreeDomain = document.getElementById('web-enable-free-domain')?.checked !== false;
+    const box = document.getElementById('web-result-box');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang gửi...'; }
+    if (box) box.innerHTML = '<div class="studio-muted-note">⏳ Đang code &amp; mở server — xem tiến độ trực tiếp ở thanh trạng thái bên dưới!</div>';
+    try {
+      await startStudioUnifiedTask({ productId: 'web', prompt, mode: getStudioMode(), enableFreeDomain });
+      showToast('🌐 Đã bắt đầu tạo Website! Tiến độ cập nhật liên tục.');
+    } catch (err) {
+      if (box) box.innerHTML = `<div class="studio-muted-note">❌ ${esc(err?.message || 'Lỗi tạo website')}</div>`;
+      showToast(`❌ ${err?.message || 'Lỗi tạo website'}`);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '🚀 Code & Mở Web ngay'; }
+    }
+  }
+
+  async function deleteStudioConversation(conversationId) {
+    const cid = String(conversationId || '').trim();
+    if (!cid) return;
+    try {
+      await fetch(withSlotPrefix(`/api/studio/chat/conversations/${encodeURIComponent(cid)}`), { method: 'DELETE' });
+      if (activeConversation?.id === cid) activeConversation = null;
+      await loadStudioChatState();
+      showToast('🗑️ Đã xóa hội thoại.');
+    } catch {}
+  }
+
   async function loadStudioChatState(conversationId = '') {
     const prod = currentViewId === 'launcher' ? 'video' : currentViewId;
     try {
-      const qs = `projectId=${encodeURIComponent(activeProjectId)}&productId=${encodeURIComponent(prod)}${conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : ''}`;
+      const qs = `projectId=${encodeURIComponent(activeProjectId)}&productId=${encodeURIComponent(prod)}&scope=project${conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : ''}`;
       const res = await fetch(withSlotPrefix(`/api/studio/chat/state?${qs}`), { cache: 'no-store' });
       const data = res.ok ? await res.json().catch(() => null) : null;
       if (data && data.ok) {
         studioConversations = data.conversations || [];
         activeConversation = data.activeConversation || null;
+        if (Array.isArray(data.activeTasks)) {
+          studioTasks = data.activeTasks;
+          knownRunningTaskIds = new Set(studioTasks.filter((t) => t.status === 'running').map((t) => t.id));
+          renderLiveTaskBar();
+          scheduleStudioTaskPolling(knownRunningTaskIds.size > 0);
+        }
         renderStudioSidebar();
         renderStudioChatMessages();
       }
@@ -2042,80 +2338,14 @@
       sendBtn.textContent = '⏳ Đang trả lời...';
     }
     try {
-      if (nodeId === '__auto_escalate__' || nodeId === '__antigravity__') {
-        const mode = nodeId === '__antigravity__' ? 'antigravity' : 'auto';
-        const res = await fetch(withSlotPrefix('/api/swarm/escalate/run'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: message || 'Phân tích các tệp đính kèm.',
-            projectId: activeProjectId,
-            productId: prod,
-            mode,
-            filesCount: sentAtts.length
-          })
-        });
-        const data = await res.json().catch(() => null);
-        if (!data) throw new Error(`HTTP ${res.status}`);
-        const rec = data.record || {};
-        appendLocalStudioMessages({
-          userContent: message || '(Đã gửi tệp đính kèm)',
-          attachments: sentAtts,
-          assistantContent: rec.reply || rec.error || data.error || 'Không nhận được phản hồi.',
-          meta: {
-            nodeName: mode === 'antigravity' ? 'Antigravity Bridge' : `Auto-Escalate (${rec.resolvedTier || 'auto'})`,
-            model: rec.distilled ? 'Đã chưng cất' : (rec.ok === false ? 'Lỗi' : 'Swarm Escalation'),
-            ok: Boolean(data.ok)
-          }
-        });
-        refreshSwarmEvolvePanel().catch(() => {});
-      } else if (nodeId === '__chatgpt_web__') {
-        const res = await fetch(withSlotPrefix('/api/studio/web-ai/ask'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            provider: 'chatgpt-web',
-            prompt: message || 'Phân tích các tệp đính kèm.',
-            timeoutMs: 45000
-          })
-        });
-        const data = await res.json().catch(() => null);
-        if (!data) throw new Error(`HTTP ${res.status}`);
-        appendLocalStudioMessages({
-          userContent: message || '(Đã gửi tệp đính kèm)',
-          attachments: sentAtts,
-          assistantContent: data.reply || data.error || 'Không nhận được phản hồi từ ChatGPT Web.',
-          meta: {
-            nodeName: 'Browser Bridge',
-            model: 'ChatGPT Web',
-            ok: Boolean(data.ok)
-          }
-        });
-      } else {
-        const res = await fetch(withSlotPrefix('/api/studio/chat/send'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            conversationId: activeConversation?.id || '',
-            projectId: activeProjectId,
-            productId: prod,
-            mode: getStudioMode(),
-            nodeId,
-            message,
-            attachments: sentAtts
-          })
-        });
-        const data = await res.json().catch(() => null);
-        if (!data) throw new Error(`HTTP ${res.status}`);
-        if (data.conversation) activeConversation = data.conversation;
-        renderStudioChatMessages();
-        if (data.artifacts?.length || data.site) {
-          showToast(data.site ? `🌐 Website sẵn sàng: ${data.site.publicUrl || data.site.lanUrl || data.site.localUrl}` : `✅ Đã xuất ${data.artifacts.length} file tự động!`);
-          if (prod === 'web') refreshHostedWebSites();
-          if (prod === 'design') renderDesignDeliverables(data);
-        }
-        loadStudioChatState(activeConversation?.id || '').catch(() => {});
-      }
+      await startStudioUnifiedTask({
+        productId: prod,
+        prompt: message || 'Phân tích các tệp đính kèm.',
+        mode: getStudioMode(),
+        nodeId,
+        attachments: sentAtts
+      });
+      showToast('⏳ Đang xử lý yêu cầu — xem tiến độ ở thanh trạng thái bên trên khung chat!');
     } catch (err) {
       showToast(`❌ Chat lỗi: ${err?.message || ''}`);
     } finally {
@@ -2553,147 +2783,27 @@
       document.getElementById('studio-sidebar')?.classList.add('is-collapsed');
     }
     wireActions();
-    function getStudioMode() {
-    return localStorage.getItem('tunlink_studio_mode_v1') === 'advance' ? 'advance' : 'easy';
-  }
 
-  function applyStudioMode(mode) {
-    const clean = mode === 'advance' ? 'advance' : 'easy';
-    localStorage.setItem('tunlink_studio_mode_v1', clean);
-    const app = document.getElementById('studio-app');
-    if (app) {
-      app.classList.toggle('studio-mode-easy', clean === 'easy');
-      app.classList.toggle('studio-mode-advance', clean === 'advance');
-    }
     document.querySelectorAll('#studio-mode-toggle .studio-mode-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.getAttribute('data-studio-mode') === clean);
-    });
-  }
-
-  function renderDesignDeliverables(data) {
-    const box = document.getElementById('design-result-box');
-    if (!box) return;
-    const arts = data?.artifacts || [];
-    if (!arts.length) {
-      box.innerHTML = `<div class="studio-muted-note">${esc(data?.error || 'Chưa có file thiết kế.')}</div>`;
-      return;
-    }
-    box.innerHTML = `<div class="deliverable-preview-grid">${arts.map((a) => `
-      <div class="deliverable-card">
-        ${/\.(svg|png|jpg|webp)$/i.test(a.name) ? `<img src="${esc(withSlotPrefix(a.previewUrl))}" alt="${esc(a.name)}" />` : ''}
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;">
-          <strong style="font-size:0.8rem;word-break:break-all;">${esc(a.name)}</strong>
-          <a href="${esc(withSlotPrefix(a.previewUrl))}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-ghost" style="padding:3px 8px;">Mở / Tải</a>
-        </div>
-      </div>`).join('')}</div>`;
-  }
-
-  async function runDesignQuickGenerate(promptOverride = '', presetOverride = '') {
-    const prompt = String(promptOverride || document.getElementById('design-prompt-input')?.value || '').trim();
-    if (!prompt) return showToast('⚠️ Nhập mô tả hình ảnh/banner/namecard trước.');
-    const preset = presetOverride || document.getElementById('design-preset-select')?.value || '';
-    const btn = document.getElementById('btn-design-generate');
-    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang thiết kế...'; }
-    try {
-      const res = await fetch(withSlotPrefix('/api/studio/easy-autopilot'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ productId: 'design', prompt, preset, mode: getStudioMode() })
+      btn.addEventListener('click', () => {
+        const next = btn.getAttribute('data-studio-mode') || 'easy';
+        applyStudioMode(next);
+        showToast(next === 'easy' ? '⚡ Easy Mode: Chỉ cần chat, AI tự lo hết!' : '🛠️ Advance Mode: Hiện đầy đủ cấu hình nâng cao.');
       });
-      const data = await res.json().catch(() => null);
-      renderDesignDeliverables(data);
-      if (data?.ok) showToast(`🎨 Đã thiết kế & xuất ${(data.artifacts || []).length} file!`);
-      else showToast(`❌ ${data?.error || 'Lỗi thiết kế'}`);
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '⚡ Tạo ngay'; }
-    }
-  }
-
-  async function refreshHostedWebSites() {
-    const host = document.getElementById('web-sites-list');
-    if (!host) return;
-    try {
-      const res = await fetch(withSlotPrefix('/api/studio/web-sites'), { cache: 'no-store' });
-      const data = await res.json().catch(() => null);
-      const sites = data?.sites || [];
-      if (!sites.length) {
-        host.innerHTML = '<div class="studio-muted-note">Chưa có website nào đang chạy. Mô tả ý tưởng ở trên để AI tự code &amp; mở server!</div>';
-        return;
-      }
-      host.innerHTML = sites.map((s) => `
-        <div class="deliverable-card" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
-          <div>
-            <strong>🌐 ${esc(s.title)}</strong> <span class="studio-tag">:${s.port}</span>
-            <div class="studio-muted-note" style="margin-top:4px;">
-              ${s.publicUrl ? `Công khai: <a href="${esc(s.publicUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.publicUrl)}</a> • ` : ''}
-              LAN: <a href="${esc(s.lanUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.lanUrl)}</a> •
-              Local: <a href="${esc(s.localUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.localUrl)}</a>
-            </div>
-          </div>
-          <button type="button" class="studio-btn studio-btn-danger web-stop-site" data-site-id="${esc(s.siteId)}">⏹️ Dừng</button>
-        </div>`).join('');
-      host.querySelectorAll('.web-stop-site').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          await fetch(withSlotPrefix('/api/studio/web-sites/stop'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ siteId: btn.dataset.siteId })
-          });
-          showToast('⏹️ Đã dừng website.');
-          refreshHostedWebSites();
-        });
-      });
-    } catch {}
-  }
-
-  async function runWebQuickGenerate() {
-    const prompt = document.getElementById('web-prompt-input')?.value?.trim() || '';
-    if (!prompt) return showToast('⚠️ Nhập mô tả website muốn AI làm.');
-    const btn = document.getElementById('btn-web-generate');
-    const enableFreeDomain = document.getElementById('web-enable-free-domain')?.checked !== false;
-    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang code & mở server...'; }
-    try {
-      const res = await fetch(withSlotPrefix('/api/studio/easy-autopilot'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ productId: 'web', prompt, mode: getStudioMode(), enableFreeDomain })
-      });
-      const data = await res.json().catch(() => null);
-      const box = document.getElementById('web-result-box');
-      if (data?.ok && data?.site) {
-        if (box) {
-          box.innerHTML = `<div class="deliverable-card"><strong>✅ Đã code &amp; bật website thành công!</strong><div class="studio-muted-note" style="margin-top:4px;">${data.site.publicUrl ? `🌐 Free URL: <a href="${esc(data.site.publicUrl)}" target="_blank">${esc(data.site.publicUrl)}</a> • ` : ''}🏠 LAN: <a href="${esc(data.site.lanUrl)}" target="_blank">${esc(data.site.lanUrl)}</a> • 💻 Local: <a href="${esc(data.site.localUrl)}" target="_blank">${esc(data.site.localUrl)}</a></div></div>`;
-        }
-        showToast('🚀 Website đã chạy live!');
-        refreshHostedWebSites();
-      } else {
-        if (box) box.innerHTML = `<div class="studio-muted-note">❌ ${esc(data?.error || 'Lỗi tạo website')}</div>`;
-      }
-    } finally {
-      if (btn) { btn.disabled = false; btn.textContent = '🚀 Code & Mở Web ngay'; }
-    }
-  }
-
-  document.querySelectorAll('#studio-mode-toggle .studio-mode-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const next = btn.getAttribute('data-studio-mode') || 'easy';
-      applyStudioMode(next);
-      showToast(next === 'easy' ? '⚡ Easy Mode: Chỉ cần chat, AI tự lo hết!' : '🛠️ Advance Mode: Hiện đầy đủ cấu hình nâng cao.');
     });
-  });
-  document.getElementById('btn-design-generate')?.addEventListener('click', () => runDesignQuickGenerate());
-  document.querySelectorAll('.design-quick-chip').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      const p = chip.getAttribute('data-prompt') || '';
-      const pr = chip.getAttribute('data-preset') || '';
-      const inp = document.getElementById('design-prompt-input');
-      if (inp) inp.value = p;
-      runDesignQuickGenerate(p, pr);
+    document.getElementById('btn-design-generate')?.addEventListener('click', () => runDesignQuickGenerate());
+    document.querySelectorAll('.design-quick-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const p = chip.getAttribute('data-prompt') || '';
+        const pr = chip.getAttribute('data-preset') || '';
+        const inp = document.getElementById('design-prompt-input');
+        if (inp) inp.value = p;
+        runDesignQuickGenerate(p, pr);
+      });
     });
-  });
-  document.getElementById('btn-web-generate')?.addEventListener('click', runWebQuickGenerate);
-  document.getElementById('btn-web-refresh-sites')?.addEventListener('click', refreshHostedWebSites);
-  applyStudioMode(getStudioMode());
+    document.getElementById('btn-web-generate')?.addEventListener('click', runWebQuickGenerate);
+    document.getElementById('btn-web-refresh-sites')?.addEventListener('click', refreshHostedWebSites);
+    applyStudioMode(getStudioMode());
 
   navigateProduct(resolveViewFromPath(), { pushState: false });
     await refreshOverview().catch((err) => {
