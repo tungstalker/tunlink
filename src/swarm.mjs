@@ -1528,7 +1528,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -1574,6 +1574,7 @@ export class SwarmOrchestrator {
     this.hostSensor = hostSensor;
     this.taskLeaseManager = taskLeaseManager;
     this.loopBreaker = loopBreaker || new SwarmLoopBreaker({ maxSameTurn: 4, maxStagnantTurns: 10 });
+    this.localRuntimeSwitcher = localRuntimeSwitcher;
     this.breakers = getSharedCircuitBreakers();
     this.telemetry = getSharedTelemetry();
     this.warmPool = new WarmPool();
@@ -4504,16 +4505,71 @@ export class SwarmOrchestrator {
         const effectiveKeepAlive = String(cfg.localAiConfig?.ollama?.keepAlive || '15m').trim();
         if (resolved.isSelf) {
           let activeMod = useModel;
+          let effectiveNumCtx = numCtx;
+          const switcher = this.localRuntimeSwitcher;
+          const explicitGguf = Boolean(model && /\.gguf$/i.test(String(model)));
+          const allowAutoSwitch = Boolean(switcher?.isEnabled?.()) && (!pinEngine || explicitGguf);
+          if (allowAutoSwitch) {
+            try {
+              const instructionText = extractTextFromMessageContent(prompt || chatMessages[chatMessages.length - 1]?.content || '');
+              const promptChars = chatMessages.reduce((sum, m) => sum + extractTextFromMessageContent(m?.content || '').length, 0);
+              const plan = await switcher.diagnose({
+                instruction: explicitGguf ? `${instructionText} ${model}` : instructionText,
+                hasImages: validImages.length > 0,
+                attachmentsCount: validImages.length,
+                promptChars,
+                availableOllamaModels: effectiveNodeModels
+              });
+              if (explicitGguf) {
+                const matchGguf = switcher.getCatalog().find((g) => g.model === model || g.path === model);
+                if (matchGguf) {
+                  plan.engine = 'llama-server';
+                  plan.model = matchGguf.model;
+                  plan.modelPath = matchGguf.path;
+                  plan.isMoe = matchGguf.isMoe;
+                  plan.numCtx = Math.min(matchGguf.maxSafeCtx, Math.max(16384, Number(numCtx) || matchGguf.defaultCtx));
+                  plan.maxSafeCtx = matchGguf.maxSafeCtx;
+                  plan.tensorSplit = matchGguf.tensorSplit;
+                  plan.ncmoe = matchGguf.ncmoe;
+                  plan.threads = matchGguf.threads;
+                }
+              }
+              if (plan.engine === 'llama-server') {
+                const sw = await switcher.ensureRuntime(plan);
+                if (sw.ok) {
+                  const reply = await switcher.chatWithLlamaServer(chatMessages, { signal, onDelta });
+                  this.matrix?.endFlow(flowId, { status: 'done', model: sw.runtime.model });
+                  return {
+                    ok: true,
+                    nodeId: cfg.nodeId,
+                    nodeName: cfg.nodeName,
+                    engine: 'llama-server',
+                    model: sw.runtime.model,
+                    numCtx: sw.runtime.numCtx,
+                    routingReason: plan.reason,
+                    reply
+                  };
+                }
+              } else if (plan.engine === 'ollama') {
+                await switcher.ensureRuntime(plan);
+                if (plan.numCtx >= 1024) effectiveNumCtx = plan.numCtx;
+                if (!model && plan.model) activeMod = plan.model;
+              }
+            } catch (swErr) {
+              if (swErr?.code === 'JOB_CANCELLED' || signal?.aborted) throw swErr;
+              console.warn(`[LocalRuntimeSwitcher] fallback to Ollama: ${swErr?.message || swErr}`);
+            }
+          }
           let reply;
           try {
-            reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
+            reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx: effectiveNumCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
           } catch (err) {
             if (err?.code === 'JOB_CANCELLED' || signal?.aborted) throw err;
             if (/404|not found/i.test(String(err?.message || ''))) {
               const fb = await resolveLiveOllamaFallback(`${cfg.ollamaUrl}/api/tags`, null, activeMod);
               if (!fb) throw err;
               activeMod = fb;
-              reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, fb, chatMessages, { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
+              reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, fb, chatMessages, { numCtx: effectiveNumCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
             } else {
               throw err;
             }

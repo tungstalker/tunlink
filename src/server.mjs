@@ -383,8 +383,9 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 import { PostTaskEvolutionManager } from './post-task-evolution.mjs';
+import { LocalRuntimeSwitcher } from './local-runtime-switcher.mjs';
 
-let APP_VERSION = '5.25.155';
+let APP_VERSION = '5.25.156';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1041,17 +1042,27 @@ setInterval(() => {
   checkStrataIdleAutoStop().catch(() => {});
 }, 30000).unref();
 
+let localRuntimeSwitcher = null;
 const hostSensor = new HostSensorManager({
   config: { configuredNumCtx: Number(config.ollamaNumCtx) || 0, ...(config.hostSensor || {}) },
   ollamaUrl: () => config.ollamaUrl,
   unloadOllamaModel: (url) => unloadOllamaModel(url),
-  onStateChange: () => {
+  onStateChange: (evt) => {
     try { invalidateSystemProfileCache(); } catch {}
+    if (evt?.to === 'GAMING' || evt?.to === 'HEAVY_GPU') {
+      try { localRuntimeSwitcher?.stopLlamaServer?.(`host_${String(evt.to).toLowerCase()}`); } catch {}
+    }
   }
 });
 if (process.env.TUNLINK_HOST_SENSOR !== '0' && config.hostSensor?.enabled !== false) {
   hostSensor.start();
 }
+localRuntimeSwitcher = new LocalRuntimeSwitcher({
+  dataDir: DATA_DIR,
+  config: config.localRuntimeSwitcher || {},
+  getConfig: () => config,
+  hostSensor
+});
 
 const taskLeaseManager = new TaskLeaseManager({
   dataDir: DATA_DIR,
@@ -2588,6 +2599,7 @@ const swarm = new SwarmOrchestrator({
   pouw: pouwSystem.engine,
   hostSensor,
   taskLeaseManager,
+  localRuntimeSwitcher,
   loopBreaker: swarmLoopBreaker,
   onJobFinished: (job) => {
     if (chatMediaVault.getPolicy().deleteAfterAiRead && Array.isArray(job?.attachments) && job.attachments.length > 0) {
@@ -10414,6 +10426,10 @@ async function handleRequestInner(req, res) {
       '/api/ai-control/start-magnitude',
       '/api/ai-control/stop-magnitude',
       '/api/ai-control/set-strata-idle',
+      '/api/ai-control/runtime-switcher',
+      '/api/ai-control/runtime-switcher/diagnose',
+      '/api/ai-control/runtime-switcher/switch',
+      '/api/ai-control/runtime-switcher/stop',
       '/api/ai-control/set-local-engine',
       '/api/ai-control/toggle-engine',
       '/api/ai-control/local-ai-config',
@@ -18800,6 +18816,23 @@ async function handleRequestInner(req, res) {
         return sendJson(res, remoteRes.status, data);
       }
 
+      if (req.method === 'GET' && pathname === '/api/ai-control/runtime-switcher') {
+        return sendJson(res, 200, { ok: true, ...localRuntimeSwitcher.getStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-control/runtime-switcher/diagnose') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const plan = await localRuntimeSwitcher.diagnose(body || {});
+        return sendJson(res, 200, { ok: true, plan });
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-control/runtime-switcher/switch') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await localRuntimeSwitcher.switchForRequest(body || {});
+        return sendJson(res, out.ok ? 200 : 409, out);
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-control/runtime-switcher/stop') {
+        const out = await localRuntimeSwitcher.stopLlamaServer('api_stop');
+        return sendJson(res, 200, out);
+      }
       if (req.method === 'POST' && pathname === '/api/ai-control/set-strata-idle') {
         const body = await readJsonBody(req).catch(() => ({}));
         const idleMinutes = Math.max(0, Math.min(240, Math.round(Number(body.idleMinutes) || 0)));
@@ -24300,6 +24333,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { stopPowerManager(); } catch {}
     try { stopGpuFanLoop(); } catch {}
     try { hostSensor.stop(); } catch {}
+    try { localRuntimeSwitcher?.stopLlamaServer?.('shutdown'); } catch {}
     try { taskLeaseManager.stopSweeper(); } catch {}
     try { studioModules.stopAll(); } catch {}
     try { integrationHub.flush?.(); } catch {}
