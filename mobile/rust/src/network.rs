@@ -580,7 +580,7 @@ pub async fn join_by_uri(state: Arc<AppState>, raw_uri: &str) -> Result<Value, S
 fn normalize_hub_base_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
-        return Err("Vui lòng nhập địa chỉ Hub (ví dụ: https://tunlink.ksna.site hoặc 192.168.1.5).".to_string());
+        return Err("Vui lòng nhập địa chỉ Hub (ví dụ: https://hub.example.com hoặc 192.168.x.x:48788).".to_string());
     }
     let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         trimmed.to_string()

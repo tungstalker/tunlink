@@ -381,7 +381,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.152';
+let APP_VERSION = '5.25.153';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -7118,7 +7118,7 @@ async function handleRequestInner(req, res) {
       }
       const pinValid =
         verifyPassword(pin, config.mobilePin) ||
-        (webAuth.isPasswordConfigured() && !webAuth.isTotpEnabled() && webAuth.verifyWebPassword(pin));
+        (!webAuth.needsPasswordSetup() && !webAuth.isTotpEnabled() && webAuth.verifyWebPassword(pin));
       if (!pinValid) {
         pairing.recordFailure(clientIp);
         return sendJson(res, 401, { error: 'Mã PIN điện thoại hoặc mật khẩu Hub không đúng!' });

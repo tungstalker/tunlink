@@ -61,16 +61,27 @@ class MainActivity : AppCompatActivity() {
     private val uiHandler = Handler(Looper.getMainLooper())
 
     // Navigation & Shell
-    private var activeTabIndex = 0 // 0 = Local AI, 1 = Hub, 2 = Agent
+    private var activeTabIndex = 0 // 0 = Local AI, 1 = Hub, 2 = Cài đặt
+    private var addingSwarmMode = false
     private lateinit var aiContainer: FrameLayout
     private lateinit var agentScroll: ScrollView
     private lateinit var webView: WebView
     private lateinit var aiEmptyOverlay: LinearLayout
+    private lateinit var tvEmptyTitle: TextView
+    private lateinit var tvEmptySub: TextView
+    private lateinit var btnEmptyCancel: Button
     private lateinit var aiOfflineOverlay: LinearLayout
     private lateinit var tvOfflineDetail: TextView
     private lateinit var tabAiBtn: TextView
     private lateinit var tabHubBtn: TextView
     private lateinit var tabAgentBtn: TextView
+
+    // Swarm Management Views (inside Cài đặt)
+    private lateinit var joinInitialContainer: LinearLayout
+    private lateinit var swarmManageContainer: LinearLayout
+    private lateinit var tvActiveSwarmBanner: TextView
+    private lateinit var btnSwarmPrimary: Button
+    private lateinit var btnSwarmLogout: Button
 
     // WebView State
     private var webViewLoaded = false
@@ -186,6 +197,10 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackHandler() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (addingSwarmMode) {
+                    closeAddSwarmOverlay()
+                    return
+                }
                 if (activeTabIndex == 0 || activeTabIndex == 1) {
                     webView.evaluateJavascript("(window.__tunlinkHandleBack && window.__tunlinkHandleBack()) || false") { res ->
                         if (res == "true") return@evaluateJavascript
@@ -265,8 +280,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleDeepLinkIntent(intent: Intent?) {
         val data = intent?.data ?: return
-        if (data.scheme == "tunlink" && data.host == "join") {
-            joinWithUri(data.toString())
+        val isJoinLink = data.scheme.equals("tunlink", ignoreCase = true) &&
+            (data.host.equals("join", ignoreCase = true) || data.path?.startsWith("/join") == true)
+        if (isJoinLink) {
+            val rawUri = data.toString()
+            intent.data = null
+            joinWithUri(rawUri)
         }
     }
 
@@ -491,21 +510,23 @@ class MainActivity : AppCompatActivity() {
                 textSize = 42f
                 gravity = Gravity.CENTER
             })
-            card.addView(TextView(this@MainActivity).apply {
+            tvEmptyTitle = TextView(this@MainActivity).apply {
                 text = "TunLink Local AI"
                 textSize = 23f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#F8FAFC"))
                 gravity = Gravity.CENTER
                 setPadding(0, dp(8), 0, dp(6))
-            })
-            card.addView(TextView(this@MainActivity).apply {
-                text = "Điều khiển Local AI & Swarm trong Hub của anh trực tiếp trên điện thoại.\nQuét mã QR trên Dashboard PC để kết nối — không cần nhập mật khẩu!"
+            }
+            card.addView(tvEmptyTitle)
+            tvEmptySub = TextView(this@MainActivity).apply {
+                text = "Điều khiển Local AI & Swarm trong Hub của bạn trực tiếp trên điện thoại.\nQuét mã QR hoặc nhập địa chỉ Hub + mã PIN để kết nối!"
                 textSize = 13.5f
                 setTextColor(Color.parseColor("#94A3B8"))
                 gravity = Gravity.CENTER
                 setPadding(0, 0, 0, dp(18))
-            })
+            }
+            card.addView(tvEmptySub)
             card.addView(
                 btnStyle("#0284C7").apply {
                     text = "📷 Quét mã QR trên PC"
@@ -528,10 +549,19 @@ class MainActivity : AppCompatActivity() {
                 },
                 lpMarginBottom(10)
             )
+            btnEmptyCancel = btnStyle("#475569").apply {
+                text = "← Quay lại"
+                visibility = View.GONE
+                setOnClickListener { closeAddSwarmOverlay() }
+            }
+            card.addView(btnEmptyCancel, lpMarginBottom(10))
             card.addView(
                 btnStyle("#1E293B", Color.parseColor("#CBD5E1")).apply {
-                    text = "⚙️ Mở cài đặt Agent"
-                    setOnClickListener { selectTab(2) }
+                    text = "⚙️ Mở cài đặt"
+                    setOnClickListener {
+                        addingSwarmMode = false
+                        selectTab(2)
+                    }
                 },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             )
@@ -590,7 +620,7 @@ class MainActivity : AppCompatActivity() {
             )
             card.addView(
                 btnStyle("#334155").apply {
-                    text = "⚙️ Mở tab Agent"
+                    text = "⚙️ Mở cài đặt"
                     setOnClickListener { selectTab(2) }
                 },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -625,7 +655,7 @@ class MainActivity : AppCompatActivity() {
         }
         tabAiBtn = makeTab("✨ Local AI", 0)
         tabHubBtn = makeTab("🖥️ Hub", 1)
-        tabAgentBtn = makeTab("⚙️ Agent", 2)
+        tabAgentBtn = makeTab("⚙️ Cài đặt", 2)
         val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
             marginStart = dp(3)
             marginEnd = dp(3)
@@ -638,7 +668,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateBottomNavUi() {
         val hasReadyUpdate = AppUpdater.currentStatus.state == "ready" && AppUpdater.currentStatus.downloadedApkPath.isNotBlank()
-        tabAgentBtn.text = if (hasReadyUpdate) "⚙️ Cập nhật ●" else "⚙️ Agent"
+        tabAgentBtn.text = if (hasReadyUpdate) "⚙️ Cập nhật ●" else "⚙️ Cài đặt"
 
         val tabs = listOf(tabAiBtn, tabHubBtn, tabAgentBtn)
         tabs.forEachIndexed { idx, tv ->
@@ -667,6 +697,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectTab(index: Int) {
+        addingSwarmMode = false
+        btnEmptyCancel.visibility = View.GONE
+        tvEmptyTitle.text = "TunLink Local AI"
+        tvEmptySub.text = "Điều khiển Local AI & Swarm trong Hub của bạn trực tiếp trên điện thoại.\nQuét mã QR hoặc nhập địa chỉ Hub + mã PIN để kết nối!"
         activeTabIndex = index
         updateBottomNavUi()
         if (index == 0 || index == 1) {
@@ -684,15 +718,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openAddSwarmOverlay() {
+        addingSwarmMode = true
+        tvEmptyTitle.text = "➕ Thêm Swarm mới"
+        tvEmptySub.text = "Quét mã QR hoặc nhập địa chỉ Hub + mã PIN để thêm Swarm mới (không ảnh hưởng Swarm hiện tại)."
+        btnEmptyCancel.visibility = View.VISIBLE
+        aiContainer.visibility = View.VISIBLE
+        agentScroll.visibility = View.GONE
+        aiEmptyOverlay.visibility = View.VISIBLE
+        aiOfflineOverlay.visibility = View.GONE
+    }
+
+    private fun closeAddSwarmOverlay() {
+        addingSwarmMode = false
+        btnEmptyCancel.visibility = View.GONE
+        tvEmptyTitle.text = "TunLink Local AI"
+        tvEmptySub.text = "Điều khiển Local AI & Swarm trong Hub của bạn trực tiếp trên điện thoại.\nQuét mã QR hoặc nhập địa chỉ Hub + mã PIN để kết nối!"
+        selectTab(activeTabIndex)
+    }
+
     private fun getProxyInfo(): JSONObject {
         val raw = try { RustBridge.nativeGetHubProxyInfo() } catch (_: Throwable) { "{}" }
         return try { JSONObject(raw) } catch (_: Throwable) { JSONObject() }
     }
 
     private fun syncAiOverlayState() {
+        if (addingSwarmMode) {
+            aiEmptyOverlay.visibility = View.VISIBLE
+            aiOfflineOverlay.visibility = View.GONE
+            return
+        }
         val info = getProxyInfo()
         val hasHubs = info.optBoolean("hasHubs", false)
         if (!hasHubs) {
+            btnEmptyCancel.visibility = View.GONE
+            tvEmptyTitle.text = "TunLink Local AI"
+            tvEmptySub.text = "Điều khiển Local AI & Swarm trong Hub của bạn trực tiếp trên điện thoại.\nQuét mã QR hoặc nhập địa chỉ Hub + mã PIN để kết nối!"
             aiEmptyOverlay.visibility = View.VISIBLE
             aiOfflineOverlay.visibility = View.GONE
             return
@@ -859,16 +920,21 @@ class MainActivity : AppCompatActivity() {
         headerCard.addView(tvNodeMeta)
         root.addView(headerCard, lpMarginBottom(14))
 
-        // Quick Join Card (QR & Link)
+        // Swarm Management & Connection Card
         val joinCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
-        joinCard.addView(sectionTitle("🔗 Kết nối vào nền tảng TunLink"))
+        joinCard.addView(sectionTitle("🌐 Quản lý Swarm & Kết nối"))
+
+        // Shown ONLY when NO Swarm/Hub is paired yet
+        joinInitialContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, 0)
         }
         val btnScanQr = btnStyle("#0284C7").apply {
             text = "📷 Quét mã QR"
@@ -880,16 +946,45 @@ class MainActivity : AppCompatActivity() {
         }
         btnRow.addView(btnScanQr, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
         btnRow.addView(btnPasteLink, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        joinCard.addView(btnRow)
+        joinInitialContainer.addView(btnRow)
 
         val btnJoinPin = btnStyle("#059669").apply {
             text = "🔑 Nhập địa chỉ Hub + Mã PIN (Không cần QR)"
             textSize = 13f
             setOnClickListener { showHubPinJoinDialog() }
         }
-        joinCard.addView(btnJoinPin, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        joinInitialContainer.addView(btnJoinPin, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(8)
         })
+        joinCard.addView(joinInitialContainer)
+
+        // Shown when 1+ Swarm/Hub is already paired
+        swarmManageContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, 0)
+            visibility = View.GONE
+        }
+        tvActiveSwarmBanner = TextView(this).apply {
+            text = ""
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#86EFAC"))
+            background = cardBg("#0B1324", "#166534")
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        swarmManageContainer.addView(tvActiveSwarmBanner, lpMarginBottom(8))
+        btnSwarmPrimary = btnStyle("#0284C7").apply {
+            text = "➕ Thêm Swarm mới"
+            textSize = 13.5f
+        }
+        swarmManageContainer.addView(btnSwarmPrimary, lpMarginBottom(8))
+        btnSwarmLogout = btnStyle("#991B1B").apply {
+            text = "🚪 Đăng xuất khỏi Swarm đang chọn"
+            textSize = 13f
+            setOnClickListener { confirmLogoutActiveSwarm() }
+        }
+        swarmManageContainer.addView(btnSwarmLogout)
+        joinCard.addView(swarmManageContainer)
 
         val btnWakeMac = btnStyle("#B45309").apply {
             text = "⚡ Bật PC từ xa theo địa chỉ MAC (LAN & 4G Relay)"
@@ -1143,11 +1238,11 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(18), dp(12), dp(18), dp(6))
         }
         val hubUrlInput = styledDialogInput(
-            "https://tunlink.ksna.site hoặc 192.168.x.x:48788",
+            "https://hub.example.com hoặc 192.168.x.x:48788",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         )
         val pinInput = styledDialogInput(
-            "Mã PIN điện thoại hoặc mật khẩu Hub",
+            "Mã PIN hoặc mật khẩu Hub",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         )
         layout.addView(hubUrlInput, lpMarginBottom(10))
@@ -1177,6 +1272,7 @@ class MainActivity : AppCompatActivity() {
             val res = try { JSONObject(raw) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", raw) }
             uiHandler.post {
                 if (res.optBoolean("ok", false)) {
+                    addingSwarmMode = false
                     toast(res.optString("message", "✅ Kết nối thành công!"))
                     val hid = res.optString("hubNodeId", "")
                     if (hid.isNotBlank()) RustBridge.nativeSetActiveHub(hid)
@@ -1188,6 +1284,88 @@ class MainActivity : AppCompatActivity() {
                 refreshDashboard()
             }
         }
+    }
+
+    private fun showSwarmPickerDialog() {
+        val statusRaw = try { RustBridge.nativeGetStatusJson() } catch (_: Throwable) { "{}" }
+        val st = try { JSONObject(statusRaw) } catch (_: Throwable) { JSONObject() }
+        val hubs = st.optJSONArray("hubs") ?: return
+        if (hubs.length() == 0) {
+            openAddSwarmOverlay()
+            return
+        }
+        val activeId = getProxyInfo().optString("activeHubId", "")
+        val ids = ArrayList<String>()
+        val labels = ArrayList<String>()
+        var checkedIdx = 0
+        for (i in 0 until hubs.length()) {
+            val h = hubs.optJSONObject(i) ?: continue
+            val hid = h.optString("hubNodeId")
+            val hname = h.optString("hubNodeName", hid)
+            val conn = h.optBoolean("connected", false)
+            val badge = if (conn) "🟢" else "🟡"
+            ids.add(hid)
+            labels.add("$badge $hname")
+            if (hid == activeId) checkedIdx = i
+        }
+        labels.add("➕ Thêm Swarm mới...")
+        var selectedIdx = checkedIdx
+        AlertDialog.Builder(this)
+            .setTitle("🔀 Chọn Swarm")
+            .setSingleChoiceItems(labels.toTypedArray(), checkedIdx) { _, which ->
+                selectedIdx = which
+            }
+            .setPositiveButton("Xác nhận") { _, _ ->
+                if (selectedIdx >= ids.size) {
+                    openAddSwarmOverlay()
+                } else {
+                    val chosenId = ids[selectedIdx]
+                    val chosenLabel = labels[selectedIdx].replaceFirst(Regex("^[🟢🟡]\\s*"), "")
+                    RustBridge.nativeSetActiveHub(chosenId)
+                    loadAiWebView(forceReload = true)
+                    selectTab(0)
+                    refreshDashboard()
+                    toast("✅ Đã chuyển sang Swarm $chosenLabel")
+                }
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
+    }
+
+    private fun confirmLogoutActiveSwarm() {
+        val statusRaw = try { RustBridge.nativeGetStatusJson() } catch (_: Throwable) { "{}" }
+        val st = try { JSONObject(statusRaw) } catch (_: Throwable) { JSONObject() }
+        val hubs = st.optJSONArray("hubs")
+        if (hubs == null || hubs.length() == 0) {
+            toast("Chưa có Swarm nào đang kết nối.")
+            return
+        }
+        val activeId = getProxyInfo().optString("activeHubId", "")
+        var targetId = ""
+        var targetName = ""
+        for (i in 0 until hubs.length()) {
+            val h = hubs.optJSONObject(i) ?: continue
+            val hid = h.optString("hubNodeId")
+            if (targetId.isEmpty() || hid == activeId) {
+                targetId = hid
+                targetName = h.optString("hubNodeName", hid)
+                if (hid == activeId) break
+            }
+        }
+        if (targetId.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle("🚪 Đăng xuất khỏi Swarm")
+            .setMessage("Bạn có chắc muốn đăng xuất khỏi Swarm \"$targetName\"?")
+            .setPositiveButton("Đăng xuất") { _, _ ->
+                RustBridge.nativeUnpairHub(targetId)
+                webViewLoaded = false
+                addingSwarmMode = false
+                refreshDashboard()
+                syncAiOverlayState()
+                toast("🚪 Đã đăng xuất khỏi Swarm $targetName")
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
     }
 
     private fun showPasteLinkDialog() {
@@ -1212,7 +1390,10 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun joinWithUri(uri: String) {
+    private fun joinWithUri(rawInput: String) {
+        val trimmed = rawInput.trim()
+        val uriMatch = Regex("tunlink://join\\?[^\\s\"'<>]+", RegexOption.IGNORE_CASE).find(trimmed)
+        val uri = uriMatch?.value ?: trimmed
         android.util.Log.i("TunLinkUI", "joinWithUri called: ${uri.take(80)}...")
         toast("⏳ Đang ghép đôi với TunLink Hub...")
         bgExecutor.execute {
@@ -1222,6 +1403,7 @@ class MainActivity : AppCompatActivity() {
             val res = try { JSONObject(raw) } catch (_: Throwable) { JSONObject().put("ok", false).put("error", raw) }
             uiHandler.post {
                 if (res.optBoolean("ok", false)) {
+                    addingSwarmMode = false
                     toast(res.optString("message", "✅ Kết nối thành công!"))
                     val hid = res.optString("hubNodeId", "")
                     if (hid.isNotBlank()) RustBridge.nativeSetActiveHub(hid)
@@ -1261,6 +1443,41 @@ class MainActivity : AppCompatActivity() {
             Color.parseColor(if (connectedCount > 0) "#22C55E" else if ((hubs?.length() ?: 0) > 0) "#FACC15" else "#94A3B8")
         )
         tvNodeMeta.text = "Tên: $nodeName • ID: $nodeId\nLAN IP: http://$lanIp:48788 • Android ${Build.VERSION.RELEASE} (${Build.SUPPORTED_ABIS.firstOrNull() ?: ""})"
+
+        // Switch Join vs Swarm Management section dynamically based on paired hub count
+        val hubCount = hubs?.length() ?: 0
+        if (hubCount == 0) {
+            joinInitialContainer.visibility = View.VISIBLE
+            swarmManageContainer.visibility = View.GONE
+        } else {
+            joinInitialContainer.visibility = View.GONE
+            swarmManageContainer.visibility = View.VISIBLE
+            val activeId = getProxyInfo().optString("activeHubId", "")
+            var activeName = ""
+            var activeConn = false
+            for (i in 0 until hubCount) {
+                val h = hubs?.optJSONObject(i) ?: continue
+                val hid = h.optString("hubNodeId")
+                if (activeName.isEmpty() || hid == activeId) {
+                    activeName = h.optString("hubNodeName", hid)
+                    activeConn = h.optBoolean("connected", false)
+                    if (hid == activeId) break
+                }
+            }
+            tvActiveSwarmBanner.text = if (activeConn) {
+                "🟢 Swarm đang chọn: $activeName"
+            } else {
+                "🟡 Swarm đang chọn: $activeName (đang kết nối lại...)"
+            }
+            tvActiveSwarmBanner.setTextColor(Color.parseColor(if (activeConn) "#86EFAC" else "#FDE68A"))
+            if (hubCount == 1) {
+                btnSwarmPrimary.text = "➕ Thêm Swarm mới"
+                btnSwarmPrimary.setOnClickListener { openAddSwarmOverlay() }
+            } else {
+                btnSwarmPrimary.text = "🔀 Chọn Swarm / Thêm mới ($hubCount Swarm)"
+                btnSwarmPrimary.setOnClickListener { showSwarmPickerDialog() }
+            }
+        }
 
         // Render paired Hubs (with ✨ Mở AI + 1-tap Wake-on-LAN)
         hubsContainer.removeAllViews()
@@ -1562,7 +1779,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(18), dp(12), dp(18), dp(6))
         }
         val input = styledDialogInput(
-            "Nhập Mã PIN của $hubName (vd: 123-456)",
+            "Nhập Mã PIN điều khiển của $hubName",
             InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_NORMAL
         )
         layout.addView(input)
@@ -1634,7 +1851,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(18), dp(12), dp(18), dp(6))
         }
         val macInput = styledDialogInput(
-            "Địa chỉ MAC PC (vd: AA:BB:CC:DD:EE:FF)",
+            "Địa chỉ MAC PC (vd: XX:XX:XX:XX:XX:XX)",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
         )
         val bcastInput = styledDialogInput(

@@ -454,7 +454,7 @@
         <div class="ma-welcome">
           <div class="ma-welcome-glow">✨</div>
           <h2>TunLink Local AI</h2>
-          <p>Điều khiển Local AI &amp; AI Swarm trong Hub của anh trực tiếp từ điện thoại.</p>
+          <p>Điều khiển Local AI &amp; AI Swarm trong Hub của bạn trực tiếp từ điện thoại.</p>
           <div class="ma-quick-grid">
             <button type="button" class="ma-quick-card" data-prompt="Kiểm tra tình trạng Hub, các máy đang online, GPU/VRAM và tài nguyên hiện tại.">
               <span class="ma-q-icon">📊</span>

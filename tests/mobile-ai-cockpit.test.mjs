@@ -118,7 +118,7 @@ test('Android app wires 3-tab shell, WebView loopback auth, TunLinkNative bridge
   assert.match(mainAct, /__tunlinkHandleBack/);
   assert.match(mainAct, /✨ Local AI/);
   assert.match(mainAct, /🖥️ Hub/);
-  assert.match(mainAct, /⚙️ Agent/);
+  assert.match(mainAct, /⚙️ Cài đặt/);
   assert.match(mainAct, /showHubPinJoinDialog/);
   assert.match(rustBridge, /external fun nativeJoinByPin\(hubUrl: String, pin: String\): String/);
 });
@@ -166,4 +166,20 @@ test('CI workflow uses persistent cached keystore and Hub supports zero-PC pairi
   assert.match(srv, /url\.searchParams\.get\('mobile'\) === '1'/);
   assert.match(js, /\/api\/chat\/state\$\{qs\}/);
   assert.match(js, /\?mobile=1/);
+
+  // PIN-join uses real WebAuthManager method and zero personal domain hints leak
+  assert.match(srv, /!webAuth\.needsPasswordSetup\(\)/);
+  assert.doesNotMatch(srv, /webAuth\.isPasswordConfigured\(/);
+  assert.doesNotMatch(netRs, /ksna\.site/i);
+  assert.doesNotMatch(mainAct, /ksna\.site/i);
+  assert.doesNotMatch(html, /ksna\.site/i);
+  assert.doesNotMatch(js, /ksna\.site/i);
+
+  // Multi-Swarm switcher, add-swarm overlay, and logout exist
+  assert.match(mainAct, /private fun showSwarmPickerDialog\(/);
+  assert.match(mainAct, /private fun openAddSwarmOverlay\(/);
+  assert.match(mainAct, /private fun confirmLogoutActiveSwarm\(/);
+  assert.match(mainAct, /➕ Thêm Swarm mới/);
+  assert.match(mainAct, /🔀 Chọn Swarm/);
+  assert.match(mainAct, /🚪 Đăng xuất/);
 });
