@@ -28,7 +28,7 @@ test('inferDesignPreset detects A4 menu and builds portrait A4 SVG menu layout',
   assert.ok(svg.includes('Phở Đặc Biệt'));
 });
 
-test('StudioAsyncTaskManager persists lifecycle and marks crashed running tasks interrupted on reload', () => {
+test('StudioAsyncTaskManager persists lifecycle, marks resumable interrupted tasks on reload, and caps retries', () => {
   const tmp = makeTmpDir();
   try {
     const m1 = new StudioAsyncTaskManager({ dataDir: tmp });
@@ -44,6 +44,10 @@ test('StudioAsyncTaskManager persists lifecycle and marks crashed running tasks 
     const tCrash = m1.createTask({ projectId: 'proj-a', productId: 'web', conversationId: 'c2', prompt: 'Site demo' });
     assert.equal(tCrash.status, 'running');
 
+    const tExhausted = m1.createTask({ projectId: 'proj-a', productId: 'design', conversationId: 'c3', prompt: 'Exhausted' });
+    tExhausted.resumeAttempts = 2;
+    m1._save();
+
     const m2 = new StudioAsyncTaskManager({ dataDir: tmp });
     const reloadedDone = m2.getTask(tDone.id);
     assert.equal(reloadedDone.status, 'done');
@@ -52,8 +56,16 @@ test('StudioAsyncTaskManager persists lifecycle and marks crashed running tasks 
     assert.equal(reloadedDone.assistantMessageId, 'msg-1');
 
     const reloadedCrash = m2.getTask(tCrash.id);
-    assert.equal(reloadedCrash.status, 'interrupted');
-    assert.ok(reloadedCrash.finishedAt > 0);
+    assert.equal(reloadedCrash.status, 'interrupted_resumable');
+    assert.equal(reloadedCrash.resumable, true);
+    assert.equal(m2.getResumableTasks().length, 1);
+    const resumed = m2.markResuming(tCrash.id);
+    assert.equal(resumed.status, 'running');
+    assert.equal(resumed.resumeAttempts, 1);
+
+    const reloadedExhausted = m2.getTask(tExhausted.id);
+    assert.equal(reloadedExhausted.status, 'interrupted');
+    assert.ok(reloadedExhausted.finishedAt > 0);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

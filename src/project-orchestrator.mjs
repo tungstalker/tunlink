@@ -401,11 +401,14 @@ export function selectComputeAssignment(subtask = {}, idx = 0, {
 
 export function formatOrchestrationSummary(orch) {
   if (!orch) return '';
-  const head = `📋 **${orch.title}**\n📁 Dự án: \`${orch.projectName}\` (\`${orch.projectDir}\`)\n${orch.summary}`;
+  const resumeTag = Number(orch.resumeAttempts || 0) > 0 ? ' (🔄 Đã tự tiếp tục)' : '';
+  const head = `📋 **${orch.title}**${resumeTag}\n📁 Dự án: \`${orch.projectName}\` (\`${orch.projectDir}\`)\n${orch.summary}`;
   const lines = (orch.subtasks || []).map((s) => {
     const ic = s.status === 'done' ? '✅' : (s.status === 'error' ? '❌' : (s.status === 'running' ? '⏳' : '🕒'));
     const pm = PRODUCT_META[s.productId]?.icon || '•';
-    return `- ${ic} [Wave ${s.wave}] ${pm} **${s.title}** (${s.pct || 0}%) — ${s.computeLabel || 'Local AI'}`;
+    const siteLink = s.site?.publicUrl || s.site?.lanUrl || s.site?.localUrl || '';
+    const extra = siteLink ? ` • 🌐 ${siteLink}` : '';
+    return `- ${ic} [Wave ${s.wave}] ${pm} **${s.title}** (${s.pct || 0}%) — ${s.computeLabel || 'Local AI'}${extra}`;
   });
   return [head, '', ...lines].join('\n');
 }
@@ -424,7 +427,9 @@ export class SwarmProjectOrchestrator {
     swarmAlliance = null,
     allianceGlobalMesh = null,
     postTaskEvolution = null,
-    callAiFn = null
+    callAiFn = null,
+    defaultOnUpdate = null,
+    notifyUserFn = null
   } = {}) {
     this.dataDir = path.resolve(dataDir || '.');
     this.storePath = path.join(this.dataDir, 'project-orchestrations.json');
@@ -440,6 +445,8 @@ export class SwarmProjectOrchestrator {
     this.allianceGlobalMesh = allianceGlobalMesh;
     this.postTaskEvolution = postTaskEvolution;
     this.callAiFn = callAiFn;
+    this.defaultOnUpdate = defaultOnUpdate;
+    this.notifyUserFn = notifyUserFn;
     this.maxRuns = 50;
     this.runs = this._load();
   }
@@ -460,6 +467,189 @@ export class SwarmProjectOrchestrator {
     } catch {}
   }
 
+  _notifyUpdate(orch, onUpdate = null) {
+    try { if (typeof onUpdate === 'function') onUpdate(orch); } catch {}
+    try { if (typeof this.defaultOnUpdate === 'function') this.defaultOnUpdate(orch); } catch {}
+  }
+
+  _buildCompletionReport(orch) {
+    const doneCount = (orch.subtasks || []).filter((s) => s.status === 'done').length;
+    const total = (orch.subtasks || []).length;
+    const icon = orch.status === 'done' ? '✅' : (orch.status === 'partial' ? '⚠️' : '❌');
+    const lines = [
+      `${icon} **Báo cáo hoàn tất dự án:** ${orch.title} (${doneCount}/${total} phần xong)`,
+      `📁 Thư mục: \`${orch.projectDir}\``
+    ];
+    for (const s of orch.subtasks || []) {
+      const stIc = s.status === 'done' ? '✅' : '❌';
+      const siteUrl = s.site?.publicUrl || s.site?.lanUrl || s.site?.localUrl || '';
+      const arts = (s.artifacts || []).map((a) => a.name).join(', ');
+      lines.push(`- ${stIc} ${PRODUCT_META[s.productId]?.icon || '•'} **${s.title}**${siteUrl ? ` → 🌐 ${siteUrl}` : (arts ? ` → 📄 ${arts}` : '')}`);
+    }
+    return lines.join('\n');
+  }
+
+  _executeOrchestrationWaves(orch, {
+    project,
+    manifestPath,
+    requestAlliance = false,
+    allianceGroupId = '',
+    onUpdate = null,
+    isResume = false
+  } = {}) {
+    setImmediate(async () => {
+      const wave1 = (orch.subtasks || []).filter((s) => s.wave <= 1);
+      const wave2 = (orch.subtasks || []).filter((s) => s.wave >= 2);
+      const wave1Assets = [];
+
+      // Collect artifacts from already-completed Wave 1 subtasks (checkpoint preservation)
+      for (const s of wave1) {
+        if (s.status === 'done' && Array.isArray(s.artifacts)) {
+          for (const a of s.artifacts) {
+            wave1Assets.push({
+              name: a.name,
+              productId: s.productId,
+              projectPath: path.join(project.path, s.productId, path.basename(a.name || '')),
+              previewUrl: a.previewUrl || ''
+            });
+          }
+        }
+      }
+
+      const pendingW1 = wave1.filter((s) => s.status !== 'done');
+      if (pendingW1.length > 0) {
+        const w1Res = await Promise.allSettled(
+          pendingW1.map((subtask) => this._runSubtask({ orch, subtask, wave1Artifacts: [], project, manifestPath, requestAlliance, allianceGroupId }))
+        );
+        for (const r of w1Res) {
+          if (r.status === 'fulfilled' && Array.isArray(r.value)) wave1Assets.push(...r.value);
+        }
+        this._notifyUpdate(orch, onUpdate);
+      }
+
+      const pendingW2 = wave2.filter((s) => s.status !== 'done');
+      if (pendingW2.length > 0) {
+        await Promise.allSettled(
+          pendingW2.map((subtask) => this._runSubtask({ orch, subtask, wave1Artifacts: wave1Assets, project, manifestPath, requestAlliance, allianceGroupId }))
+        );
+      }
+
+      const doneCount = (orch.subtasks || []).filter((s) => s.status === 'done').length;
+      orch.status = doneCount === orch.subtasks.length ? 'done' : (doneCount > 0 ? 'partial' : 'error');
+      orch.pct = 100;
+      orch.finishedAt = Date.now();
+      this._save();
+      this._notifyUpdate(orch, onUpdate);
+
+      // Report back to user in Chat / Telegram when complete or resumed
+      if (typeof this.notifyUserFn === 'function' && (orch.mainConversationId || isResume)) {
+        try {
+          await this.notifyUserFn({
+            conversationId: orch.mainConversationId || '',
+            projectId: orch.projectId,
+            kind: 'complete',
+            text: this._buildCompletionReport(orch),
+            orchestration: orch
+          });
+        } catch {}
+      }
+
+      // Safe post-task evolution trace & anonymized global mesh share
+      try {
+        this.postTaskEvolution?.enqueueTaskTrace?.({
+          goal: orch.prompt,
+          steps: orch.subtasks.map((s) => ({ productId: s.productId, status: s.status, computeSource: s.computeSource })),
+          latencyMs: orch.finishedAt - orch.startedAt,
+          pass: orch.status === 'done'
+        });
+      } catch {}
+      try {
+        if (orch.status === 'done' && this.allianceGlobalMesh?.publishKnowledge) {
+          this.allianceGlobalMesh.publishKnowledge({
+            kind: 'routing_plan',
+            summary: `Orchestrated ${orch.mode} (${orch.subtasks.map((s) => s.productId).join('+')}) in ${Math.round((orch.finishedAt - orch.startedAt) / 1000)}s`,
+            tags: ['orchestrator', orch.mode, ...new Set(orch.subtasks.map((s) => s.productId))]
+          }).catch?.(() => {});
+        }
+      } catch {}
+    });
+  }
+
+  getResumableOrchestrations() {
+    const maxAgeMs = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    return this.runs.filter((r) => {
+      if (!r || !Array.isArray(r.subtasks) || r.subtasks.length === 0) return false;
+      if (Number(r.resumeAttempts || 0) >= 3) return false;
+      if (now - Number(r.startedAt || 0) > maxAgeMs) return false;
+      const hasPending = r.subtasks.some((s) => s && (s.status === 'running' || s.status === 'queued'));
+      return hasPending && (r.status === 'running' || r.status === 'queued' || r.status === 'interrupted');
+    });
+  }
+
+  async resumeOrchestration(orchId, { onUpdate = null } = {}) {
+    const orch = this.getOrchestration(orchId);
+    if (!orch) return { ok: false, error: 'Không tìm thấy orchestration.' };
+    const maxAgeMs = 24 * 60 * 60 * 1000;
+    if (Date.now() - Number(orch.startedAt || 0) > maxAgeMs) {
+      return { ok: false, error: 'Tác vụ đã quá hạn 24 giờ.' };
+    }
+    if (Number(orch.resumeAttempts || 0) >= 3) {
+      return { ok: false, error: 'Đã vượt quá số lần tự tiếp tục tối đa (3).' };
+    }
+    const pendingSubs = (orch.subtasks || []).filter((s) => s && (s.status === 'running' || s.status === 'queued'));
+    if (pendingSubs.length === 0) {
+      return { ok: true, resumed: false, orchestration: orch, reason: 'no_pending_subtasks' };
+    }
+
+    for (const s of pendingSubs) {
+      if (s.status === 'running') {
+        s.status = 'queued';
+        s.pct = 0;
+        s.label = 'Chờ tự tiếp tục...';
+      }
+    }
+    orch.status = 'running';
+    orch.resumeAttempts = Number(orch.resumeAttempts || 0) + 1;
+    orch.resumedAt = Date.now();
+    this._recomputePct(orch);
+    this._save();
+
+    const { project, manifestPath } = ensureProjectWorkspace({
+      projectId: orch.projectId,
+      projectName: orch.projectName,
+      prompt: orch.prompt,
+      dataDir: this.dataDir,
+      config: this.config,
+      saveConfig: this.saveConfig
+    });
+
+    const doneCount = (orch.subtasks || []).filter((s) => s.status === 'done').length;
+    if (typeof this.notifyUserFn === 'function') {
+      try {
+        await this.notifyUserFn({
+          conversationId: orch.mainConversationId || '',
+          projectId: orch.projectId,
+          kind: 'resumed',
+          text: `🔄 **Swarm đã hoạt động trở lại** — đang tự động tiếp tục dự án **${orch.projectName}** (giữ nguyên ${doneCount}/${orch.subtasks.length} phần đã xong, chạy tiếp ${pendingSubs.length} phần còn dở).`,
+          orchestration: orch
+        });
+      } catch {}
+    }
+
+    this._notifyUpdate(orch, onUpdate);
+    this._executeOrchestrationWaves(orch, { project, manifestPath, onUpdate, isResume: true });
+    return { ok: true, resumed: true, orchestration: orch };
+  }
+
+  async resumeIncompleteOrchestrations() {
+    const candidates = this.getResumableOrchestrations();
+    const results = [];
+    for (const r of candidates) {
+      results.push(await this.resumeOrchestration(r.id).catch((err) => ({ ok: false, id: r.id, error: err?.message })));
+    }
+    return { ok: true, count: results.filter((x) => x?.resumed).length, results };
+  }
   getOrchestration(id) {
     const clean = String(id || '').trim();
     return this.runs.find((r) => r.id === clean) || null;
@@ -768,57 +958,8 @@ export class SwarmProjectOrchestrator {
     if (this.runs.length > this.maxRuns) this.runs.length = this.maxRuns;
     this._save();
 
-    const notify = () => {
-      try { if (typeof onUpdate === 'function') onUpdate(orch); } catch {}
-    };
-    notify();
-
-    // Execute DAG waves asynchronously so Main Chat / API returns immediately
-    setImmediate(async () => {
-      const wave1 = orch.subtasks.filter((s) => s.wave <= 1);
-      const wave2 = orch.subtasks.filter((s) => s.wave >= 2);
-      const wave1Assets = [];
-
-      const w1Res = await Promise.allSettled(
-        wave1.map((subtask) => this._runSubtask({ orch, subtask, wave1Artifacts: [], project, manifestPath, requestAlliance, allianceGroupId }))
-      );
-      for (const r of w1Res) {
-        if (r.status === 'fulfilled' && Array.isArray(r.value)) wave1Assets.push(...r.value);
-      }
-      notify();
-
-      if (wave2.length > 0) {
-        await Promise.allSettled(
-          wave2.map((subtask) => this._runSubtask({ orch, subtask, wave1Artifacts: wave1Assets, project, manifestPath, requestAlliance, allianceGroupId }))
-        );
-      }
-
-      const doneCount = orch.subtasks.filter((s) => s.status === 'done').length;
-      orch.status = doneCount === orch.subtasks.length ? 'done' : (doneCount > 0 ? 'partial' : 'error');
-      orch.pct = 100;
-      orch.finishedAt = Date.now();
-      this._save();
-      notify();
-
-      // Safe post-task evolution trace & anonymized global mesh share
-      try {
-        this.postTaskEvolution?.enqueueTaskTrace?.({
-          goal: orch.prompt,
-          steps: orch.subtasks.map((s) => ({ productId: s.productId, status: s.status, computeSource: s.computeSource })),
-          latencyMs: orch.finishedAt - orch.startedAt,
-          pass: orch.status === 'done'
-        });
-      } catch {}
-      try {
-        if (orch.status === 'done' && this.allianceGlobalMesh?.publishKnowledge) {
-          this.allianceGlobalMesh.publishKnowledge({
-            kind: 'routing_plan',
-            summary: `Orchestrated ${orch.mode} (${orch.subtasks.map((s) => s.productId).join('+')}) in ${Math.round((orch.finishedAt - orch.startedAt) / 1000)}s`,
-            tags: ['orchestrator', orch.mode, ...new Set(orch.subtasks.map((s) => s.productId))]
-          }).catch?.(() => {});
-        }
-      } catch {}
-    });
+    this._notifyUpdate(orch, onUpdate);
+    this._executeOrchestrationWaves(orch, { project, manifestPath, requestAlliance, allianceGroupId, onUpdate, isResume: false });
 
     return { ok: true, orchestration: orch, project };
   }

@@ -395,7 +395,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.169';
+let APP_VERSION = '5.25.170';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -10696,6 +10696,7 @@ async function handleRequestInner(req, res) {
       '/api/swarm/peer-healer/sos',
       '/api/orchestrator/start',
       '/api/orchestrator/runs',
+      '/api/orchestrator/resumable',
       '/api/ai-control/set-local-engine',
       '/api/ai-control/toggle-engine',
       '/api/ai-control/local-ai-config',
@@ -19475,6 +19476,15 @@ async function handleRequestInner(req, res) {
         const runs = globalThis.__tunlinkProjectOrchestrator?.listOrchestrations?.({ projectId, limit }) || [];
         return sendJson(res, 200, { ok: true, runs });
       }
+      if (req.method === 'GET' && pathname === '/api/orchestrator/resumable') {
+        const runs = globalThis.__tunlinkProjectOrchestrator?.getResumableOrchestrations?.() || [];
+        return sendJson(res, 200, { ok: true, count: runs.length, runs });
+      }
+      if (req.method === 'POST' && pathname.startsWith('/api/orchestrator/runs/') && pathname.endsWith('/resume')) {
+        const id = decodeURIComponent(pathname.slice('/api/orchestrator/runs/'.length, -'/resume'.length));
+        const out = await globalThis.__tunlinkProjectOrchestrator?.resumeOrchestration?.(id);
+        return sendJson(res, out?.ok ? 200 : 400, out || { ok: false, error: 'Orchestrator chưa sẵn sàng.' });
+      }
       if (req.method === 'GET' && pathname.startsWith('/api/orchestrator/runs/')) {
         const id = decodeURIComponent(pathname.slice('/api/orchestrator/runs/'.length));
         const run = globalThis.__tunlinkProjectOrchestrator?.getOrchestration?.(id);
@@ -24995,8 +25005,94 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
     callAiFn: async (args) => {
       const mcpCtx = await buildTunLinkMcpCtx();
       return mcpCtx.callAi(args);
+    },
+    defaultOnUpdate: (orch) => {
+      try {
+        swarm.updateChatByJobId(orch.id, {
+          text: formatOrchestrationSummary(orch),
+          meta: { status: orch.status, orchestration: orch }
+        });
+      } catch {}
+    },
+    notifyUserFn: async ({ conversationId, kind, text, orchestration }) => {
+      if (conversationId) {
+        try {
+          swarm.appendChat({
+            conversationId,
+            role: 'assistant',
+            sender: 'TunLink Swarm Auto-Resume',
+            text,
+            meta: {
+              status: kind === 'complete' ? (orchestration?.status || 'done') : 'running',
+              resumed: true,
+              orchestrationId: orchestration?.id || ''
+            }
+          });
+        } catch {}
+      }
+      const ids = chatBridge?.vault?.telegram?.allowedChatIds || [];
+      if (chatBridge?.vault?.telegram?.enabled && ids.length) {
+        for (const chatId of ids) {
+          await chatBridge.sendTelegramText(chatId, text).catch(() => {});
+        }
+      }
     }
   });
+  setTimeout(() => {
+    globalThis.__tunlinkProjectOrchestrator?.resumeIncompleteOrchestrations?.().catch(() => {});
+    const orchOwnedTaskIds = new Set(
+      (globalThis.__tunlinkProjectOrchestrator?.runs || [])
+        .flatMap((r) => (r.subtasks || []).map((s) => s.studioTaskId).filter(Boolean))
+    );
+    const resumableStudio = globalThis.__tunlinkStudioTasks?.getResumableTasks?.() || [];
+    for (const t of resumableStudio) {
+      if (!t?.id || orchOwnedTaskIds.has(t.id)) continue;
+      globalThis.__tunlinkStudioTasks.markResuming(t.id);
+      setImmediate(async () => {
+        try {
+          const out = await globalThis.__tunlinkStudioEasyAutopilot.run({
+            productId: t.productId,
+            prompt: t.prompt,
+            preset: t.preset || '',
+            mode: t.mode || 'easy',
+            enableFreeDomain: t.productId === 'web',
+            autoInstallTools: false,
+            onProgress: (p) => globalThis.__tunlinkStudioTasks.updateProgress(t.id, p)
+          });
+          let astId = '';
+          if (t.conversationId) {
+            try {
+              const m = studioChat.appendMessage(t.conversationId, {
+                role: 'assistant',
+                content: `🔄 **[Tự động tiếp tục sau khởi động lại]**\n${out.reply || out.error || 'Hoàn tất.'}`,
+                meta: {
+                  engine: out.aiMeta?.engine || 'local-ai',
+                  model: out.aiMeta?.model || '',
+                  nodeName: out.aiMeta?.nodeName || '',
+                  ok: out.ok !== false,
+                  resumed: true,
+                  artifacts: out.artifacts || [],
+                  site: out.site || null
+                }
+              });
+              astId = m?.id || '';
+            } catch {}
+          }
+          globalThis.__tunlinkStudioTasks.completeTask(t.id, {
+            ok: out.ok !== false,
+            reply: out.reply,
+            artifacts: out.artifacts || [],
+            site: out.site || null,
+            aiMeta: out.aiMeta || null,
+            error: out.ok === false ? out.error : '',
+            assistantMessageId: astId
+          });
+        } catch (err) {
+          globalThis.__tunlinkStudioTasks.completeTask(t.id, { ok: false, error: err?.message || 'Resume failed' });
+        }
+      });
+    }
+  }, 5000).unref();
   setInterval(() => {
     if (swarmAlliance.state?.joined) {
       allianceGlobalMesh?.syncWithPeers?.().catch(() => {});

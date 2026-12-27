@@ -144,3 +144,77 @@ test('Main Chat & Studio Products wire orchestration cards, tab deep-linking, an
   assert.match(prodJs, /conversationId/);
   assert.match(prodJs, /initialConvIdFromUrl/);
 });
+
+test('SwarmProjectOrchestrator resumes unfinished orchestrations skipping done subtasks and notifies user', async () => {
+  const tmp = makeTmpDir();
+  try {
+    const config = { projects: [{ id: 'pho-demo', name: 'Pho Demo', path: path.join(tmp, 'projects', 'pho-demo') }] };
+    fs.mkdirSync(path.join(tmp, 'projects', 'pho-demo', 'design'), { recursive: true });
+    const outputsDir = path.join(tmp, 'studio-outputs');
+    const executed = [];
+    const notifications = [];
+
+    const persistedRun = {
+      id: 'orch-resume-test',
+      status: 'running',
+      mode: 'full_project',
+      projectId: 'pho-demo',
+      projectName: 'Pho Demo',
+      projectDir: path.join(tmp, 'projects', 'pho-demo'),
+      mainConversationId: 'conv-main',
+      prompt: 'Tạo demo website bán phở',
+      title: 'Kế hoạch Pho Demo',
+      summary: 'Test resume',
+      script: '',
+      pct: 50,
+      startedAt: Date.now() - 60_000,
+      finishedAt: null,
+      subtasks: [
+        { id: 'st-design-card', wave: 1, productId: 'design', title: 'Menu', prompt: 'Menu', status: 'done', pct: 100, artifacts: [{ name: 'menu.svg', previewUrl: '/api/studio/deliverables/design/menu.svg' }] },
+        { id: 'st-video-script', wave: 1, productId: 'video', title: 'Video', prompt: 'Video', status: 'done', pct: 100, artifacts: [] },
+        { id: 'st-design-hero', wave: 1, productId: 'design', title: 'Hero', prompt: 'Hero', status: 'running', pct: 45, artifacts: [] },
+        { id: 'st-web-site', wave: 2, productId: 'web', title: 'Web', prompt: 'Web', status: 'queued', pct: 0, artifacts: [] }
+      ]
+    };
+    fs.writeFileSync(path.join(tmp, 'project-orchestrations.json'), JSON.stringify({ updatedAt: Date.now(), runs: [persistedRun] }));
+
+    const orchMgr = new SwarmProjectOrchestrator({
+      dataDir: tmp,
+      config,
+      saveConfig: () => {},
+      studioAutopilot: {
+        outputsDir,
+        run: async ({ productId, prompt }) => {
+          executed.push(`${productId}:${prompt.slice(0, 12)}`);
+          return {
+            ok: true,
+            reply: `Resumed ${productId}`,
+            artifacts: [],
+            site: productId === 'web' ? { localUrl: 'http://127.0.0.1:48901' } : null,
+            aiMeta: { engine: 'local-ai', nodeName: 'MockGPU' }
+          };
+        }
+      },
+      notifyUserFn: async (evt) => { notifications.push(evt); }
+    });
+
+    assert.equal(orchMgr.getResumableOrchestrations().length, 1);
+    const res = await orchMgr.resumeIncompleteOrchestrations();
+    assert.equal(res.count, 1);
+
+    for (let i = 0; i < 40; i++) {
+      const cur = orchMgr.getOrchestration('orch-resume-test');
+      if (cur && cur.status !== 'running') break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    const done = orchMgr.getOrchestration('orch-resume-test');
+    assert.equal(done.status, 'done');
+    assert.equal(done.resumeAttempts, 1);
+    assert.equal(executed.length, 2, 'must only run the 2 unfinished subtasks (Hero + Web)');
+    assert.ok(notifications.some((n) => n.kind === 'resumed'));
+    assert.ok(notifications.some((n) => n.kind === 'complete' && n.text.includes('48901')));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

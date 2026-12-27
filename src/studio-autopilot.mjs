@@ -724,12 +724,22 @@ export class StudioAsyncTaskManager {
       const parsed = JSON.parse(fs.readFileSync(this.storePath, 'utf8'));
       const list = Array.isArray(parsed?.tasks) ? parsed.tasks : [];
       let recovered = false;
+      const now = Date.now();
       for (const t of list) {
         if (t && t.status === 'running') {
-          t.status = 'interrupted';
-          t.label = 'Tác vụ bị gián đoạn do server khởi động lại';
-          t.finishedAt = Date.now();
-          t.elapsedMs = Math.max(0, t.finishedAt - (Number(t.startedAt) || t.finishedAt));
+          const attempts = Number(t.resumeAttempts || 0);
+          const ageMs = now - Number(t.startedAt || 0);
+          if (attempts < 2 && ageMs < 12 * 3600 * 1000) {
+            t.status = 'interrupted_resumable';
+            t.resumable = true;
+            t.label = 'Đang chờ tự động tiếp tục sau khi khởi động lại...';
+          } else {
+            t.status = 'interrupted';
+            t.resumable = false;
+            t.label = 'Tác vụ bị gián đoạn do server khởi động lại';
+            t.finishedAt = now;
+            t.elapsedMs = Math.max(0, now - (Number(t.startedAt) || now));
+          }
           recovered = true;
         }
       }
@@ -849,6 +859,25 @@ export class StudioAsyncTaskManager {
     if (aiMeta?.nodeName) task.nodeName = String(aiMeta.nodeName);
     if (assistantMessageId) task.assistantMessageId = String(assistantMessageId);
     task.stages.push({ stage: task.stage, pct: 100, label: task.label, at: now });
+    this._save();
+    return task;
+  }
+
+  getResumableTasks() {
+    return this.tasks.filter((t) => t && t.status === 'interrupted_resumable' && t.resumable !== false && Number(t.resumeAttempts || 0) < 2);
+  }
+
+  markResuming(taskId) {
+    const task = this.getTask(taskId);
+    if (!task) return null;
+    const now = Date.now();
+    task.resumeAttempts = Number(task.resumeAttempts || 0) + 1;
+    task.status = 'running';
+    task.stage = 'resuming';
+    task.pct = Math.max(10, Number(task.pct || 10));
+    task.label = '🔄 Đang tự động tiếp tục tác vụ...';
+    task.updatedAt = now;
+    task.stages.push({ stage: 'resuming', pct: task.pct, label: task.label, at: now });
     this._save();
     return task;
   }
