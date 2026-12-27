@@ -385,6 +385,7 @@ import { TaskLeaseManager } from './task-lease-manager.mjs';
 import { PostTaskEvolutionManager } from './post-task-evolution.mjs';
 import { OvernightEvolver } from './overnight-evolver.mjs';
 import { HostFirstUpdateCoordinator } from './host-first-updater.mjs';
+import { SwarmChaosTester } from './swarm-chaos-tester.mjs';
 import { LocalRuntimeSwitcher } from './local-runtime-switcher.mjs';
 import { ModelTierStorageManager } from './model-tier-storage.mjs';
 import { TUNLINK_CONSTITUTION, TUNLINK_SAFETY_PROMPT, evaluateSafetyGuard } from './tunlink-rules.mjs';
@@ -397,7 +398,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.176';
+let APP_VERSION = '5.25.177';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1135,6 +1136,7 @@ let postTaskEvolution = null;
 let swarmPeerHealer = null;
 let overnightEvolver = null;
 let hostFirstUpdater = null;
+let swarmChaosTester = null;
 
 async function getLocalProfile() {
   const base = await getSystemProfile(config, busyState);
@@ -3815,12 +3817,45 @@ swarmPeerHealer = new SwarmPeerHealer({
 swarm.swarmPeerHealer = swarmPeerHealer;
 swarmPeerHealer.startHealthMonitor(45_000);
 
+swarmChaosTester = new SwarmChaosTester({
+  dataDir: DATA_DIR,
+  getHardwareTelemetryFn: async () => {
+    let maxGpuTempC = NaN;
+    try {
+      const { stdout } = await execFileAsync(
+        'nvidia-smi',
+        ['--query-gpu=temperature.gpu', '--format=csv,noheader,nounits'],
+        { timeout: 3000 }
+      );
+      const temps = String(stdout || '').split(/\r?\n/).map((x) => Number(x.trim())).filter((n) => Number.isFinite(n));
+      if (temps.length) maxGpuTempC = Math.max(...temps);
+    } catch {}
+    let diskFreeGb = NaN;
+    try {
+      const dh = readDiskHealth();
+      const proj = (dh?.volumes || []).find((v) => v.label === 'project') || (dh?.volumes || [])[0];
+      if (proj && Number.isFinite(Number(proj.freeBytes))) {
+        diskFreeGb = Math.round((Number(proj.freeBytes) / (1024 ** 3)) * 10) / 10;
+      }
+    } catch {}
+    return {
+      maxGpuTempC: Number.isFinite(maxGpuTempC) ? maxGpuTempC : null,
+      diskFreeGb: Number.isFinite(diskFreeGb) ? diskFreeGb : null,
+      localHealthOk: true
+    };
+  },
+  onCompleteTraceFn: (trace) => {
+    postTaskEvolution?.enqueueTaskTrace?.(trace);
+  }
+});
+
 overnightEvolver = new OvernightEvolver({
   dataDir: DATA_DIR,
   repoRoot: ROOT_DIR,
   config: config.overnightEvolver || {},
   getHostState: () => hostSensor?.getStatus?.()?.state || 'IDLE',
   isPeerHealingActive: () => Boolean(swarmPeerHealer?.isHealingPriorityActive?.()),
+  runChaosSuiteFn: () => swarmChaosTester.runAll({ mode: 'live', reason: 'overnight_evolver' }),
   collectSnapshotFn: async () => {
     const nodes = await getLinkedNodes().catch(() => []);
     const list = Array.isArray(nodes) ? nodes : [];
@@ -3843,7 +3878,15 @@ overnightEvolver = new OvernightEvolver({
   },
   reflectWithLocalAiFn: async (snapshot, testResult) => {
     const ollamaUrl = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-    const model = String(config.defaultLocalModel || config.ollamaModel || 'qwen2.5-coder:7b');
+    let model = String(config.defaultLocalModel || config.ollamaModel || 'qwen2.5-coder:7b');
+    try {
+      const psRes = await fetch(`${ollamaUrl}/api/ps`, { signal: AbortSignal.timeout(2000) });
+      if (psRes.ok) {
+        const psData = await psRes.json();
+        const hotName = psData?.models?.[0]?.name || psData?.models?.[0]?.model || '';
+        if (hotName) model = String(hotName);
+      }
+    } catch {}
     const prompt = [
       TUNLINK_SAFETY_PROMPT,
       'Based on this TunLink overnight health snapshot and regression test summary, propose 1 concise safe improvement as JSON.',
@@ -10714,6 +10757,8 @@ async function handleRequestInner(req, res) {
       '/api/update/check',
       '/api/update/host-first/status',
       '/api/update/host-first/sync',
+      '/api/evolve/chaos/status',
+      '/api/evolve/chaos/run',
       '/api/update/broadcast',
       '/api/update/versions',
       '/api/update/rollback',
@@ -21176,6 +21221,15 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req).catch(() => ({}));
         const out = await overnightEvolver.runCycle({ force: Boolean(body?.force), reason: body?.reason || 'api_manual' });
         return sendJson(res, out.ok ? 200 : 409, out);
+      }
+      if (req.method === 'GET' && pathname === '/api/evolve/chaos/status') {
+        return sendJson(res, 200, swarmChaosTester?.getStatus?.() || { ok: false, error: 'not_ready' });
+      }
+      if (req.method === 'POST' && pathname === '/api/evolve/chaos/run') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const mode = body?.mode === 'sandbox' ? 'sandbox' : 'live';
+        const out = await swarmChaosTester.runAll({ mode, reason: String(body?.reason || 'api') });
+        return sendJson(res, 200, out);
       }
 
       // Bidirectional Antigravity <-> TunLink Local AI Bridge (/api/antigravity/*)

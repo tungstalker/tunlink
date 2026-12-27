@@ -358,9 +358,33 @@ export function selectComputeAssignment(subtask = {}, idx = 0, {
     const dt = String(n?.deviceType || n?.role || '').toLowerCase();
     return plat.includes('android') || plat.includes('ios') || dt.includes('mobile') || dt.includes('phone');
   };
-  const vramOf = (n) => Number(n?.vramGb || n?.gpuVramGb || (n?.vram_free ? Number(n.vram_free) / 1024 : 0) || 0);
-  const desktopGpuPool = isHeavyCreative ? rawOnline.filter((n) => !isMobileNode(n)) : rawOnline;
-  const eligible = desktopGpuPool.length > 0 ? desktopGpuPool : rawOnline;
+  const freeGbOf = (n) => {
+    const rawFree = Number(n?.vram_free ?? n?.hostSensor?.vram_free ?? 0);
+    if (!Number.isFinite(rawFree) || rawFree <= 0) return 0;
+    return rawFree > 256 ? rawFree / 1024 : rawFree;
+  };
+  const vramOf = (n) => Number(n?.vramGb || n?.gpuVramGb || freeGbOf(n) || 0);
+  const notDrained = (n) => {
+    const st = String(n?.node_state || n?.hostSensor?.node_state || '').trim().toUpperCase();
+    return st !== 'DRAINED' && st !== 'OFFLINE';
+  };
+  const nonDrained = rawOnline.filter(notDrained);
+  const poolBase = nonDrained.length > 0 ? nonDrained : rawOnline;
+  const desktopGpuPool = isHeavyCreative ? poolBase.filter((n) => !isMobileNode(n)) : poolBase;
+  const eligibleBase = desktopGpuPool.length > 0 ? desktopGpuPool : poolBase;
+  const hasStrongDesktopGpu = isHeavyCreative && eligibleBase.some((n) => {
+    const v = vramOf(n);
+    const f = freeGbOf(n);
+    return v >= 8 && !(f > 0 && f < 2.0);
+  });
+  const strongFiltered = hasStrongDesktopGpu
+    ? eligibleBase.filter((n) => {
+      const v = vramOf(n);
+      const f = freeGbOf(n);
+      return v >= 6 && !(f > 0 && f < 2.0);
+    })
+    : eligibleBase;
+  const eligible = strongFiltered.length > 0 ? strongFiltered : eligibleBase;
   const onlineSwarm = [...eligible].sort((a, b) => {
     const vd = vramOf(b) - vramOf(a);
     if (vd !== 0) return vd;

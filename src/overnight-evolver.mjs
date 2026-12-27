@@ -65,6 +65,7 @@ export class OvernightEvolver {
     isPeerHealingActive = () => false,
     collectSnapshotFn = null,
     runRegressionTestsFn = null,
+    runChaosSuiteFn = null,
     enqueueTraceFn = null,
     reflectWithLocalAiFn = null,
     publishAllianceKnowledgeFn = null,
@@ -78,6 +79,7 @@ export class OvernightEvolver {
     this.isPeerHealingActive = isPeerHealingActive;
     this.collectSnapshotFn = collectSnapshotFn;
     this.runRegressionTestsFn = runRegressionTestsFn;
+    this.runChaosSuiteFn = runChaosSuiteFn;
     this.enqueueTraceFn = enqueueTraceFn;
     this.reflectWithLocalAiFn = reflectWithLocalAiFn;
     this.publishAllianceKnowledgeFn = publishAllianceKnowledgeFn;
@@ -285,6 +287,28 @@ export class OvernightEvolver {
         excerpt: String(testResult?.excerpt || '').slice(0, 400)
       };
 
+      // 2b) Run 7-scenario Swarm Chaos Self-Test if wired
+      let chaosOk = true;
+      if (typeof this.runChaosSuiteFn === 'function') {
+        try {
+          const ch = await this.runChaosSuiteFn();
+          chaosOk = Boolean(ch?.ok);
+          cycle.chaosResult = {
+            ok: chaosOk,
+            passed: Number(ch?.passed || 0),
+            total: Number(ch?.total || 0),
+            scorePct: Number(ch?.scorePct || 0),
+            failedIds: Array.isArray(ch?.scenarios)
+              ? ch.scenarios.filter((s) => !s.ok).map((s) => s.id)
+              : []
+          };
+        } catch (err) {
+          chaosOk = false;
+          cycle.chaosResult = { ok: false, passed: 0, total: 0, scorePct: 0, failedIds: ['chaos_runner_error'] };
+          cycle.warnings.push(`chaos_failed:${err?.message || 'error'}`);
+        }
+      }
+
       // 3) Enqueue concise trace into postTaskEvolution (non-fatal)
       if (typeof this.enqueueTraceFn === 'function') {
         try {
@@ -357,7 +381,7 @@ export class OvernightEvolver {
         }
       }
 
-      cycle.ok = cycle.testResult.ok;
+      cycle.ok = cycle.testResult.ok && chaosOk;
       cycle.durationMs = Math.max(0, this.nowFn() - startedAt);
 
       this.stats.totalCycles += 1;
@@ -428,6 +452,9 @@ export class OvernightEvolver {
     }
     if (last?.testResult) {
       lines.push(`- Lần kiểm chứng gần nhất (${last.id}): **${last.ok ? 'PASS' : 'FAIL'}** (${last.testResult.pass}/${last.testResult.total} tests, ${last.testResult.durationMs}ms)`);
+    }
+    if (last?.chaosResult) {
+      lines.push(`- Chaos self-test 7 kịch bản: **${last.chaosResult.passed}/${last.chaosResult.total} PASS (${last.chaosResult.scorePct}%)**${last.chaosResult.failedIds?.length ? ` • lỗi: ${last.chaosResult.failedIds.join(', ')}` : ''}`);
     }
     if (last?.proposals?.length) {
       lines.push(`- Đề xuất mới nhất:`);

@@ -387,10 +387,21 @@ export function selectBestLocalModelAcrossMesh({
     const telemetryBonus = Number.isFinite(telScore) ? Math.round((telScore - 0.5) * 8) : 0;
     const busyPenalty = isBusy ? -12 : 0;
 
+    const loadedSet = new Set(
+      (Array.isArray(node.loadedModels) ? node.loadedModels : [])
+        .map((m) => String(typeof m === 'string' ? m : (m?.name || m?.model || '')).toLowerCase())
+        .filter(Boolean)
+    );
+    const visionTask = category === 'vision';
+
     for (const c of picked.candidates || []) {
-      const totalScore = Math.round((c.score + vramBonus + vramFreePenalty + localityBonus + preferredBonus + warmBonus + telemetryBonus + busyPenalty) * 10) / 10;
       const currentModel = node.activeModel || '';
-      const sameAsCurrent = Boolean(currentModel && c.name && c.name.toLowerCase() === String(currentModel).toLowerCase());
+      const candLower = String(c.name || '').toLowerCase();
+      const sameAsCurrent = Boolean(currentModel && candLower && candLower === String(currentModel).toLowerCase());
+      const isHotInVram = Boolean(candLower && (sameAsCurrent || loadedSet.has(candLower)));
+      const candIsVision = /(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|gemma3|gemma-3|gemma4|gemma-4|llama4|qwen4|mimo)/i.test(candLower);
+      const hotModelBonus = (mode !== 'manual' && totalVram >= 8 && isHotInVram && (!visionTask || candIsVision)) ? 12 : 0;
+      const totalScore = Math.round((c.score + vramBonus + vramFreePenalty + hotModelBonus + localityBonus + preferredBonus + warmBonus + telemetryBonus + busyPenalty) * 10) / 10;
       const shouldSwitch =
         mode !== 'manual' &&
         !sameAsCurrent &&
@@ -404,6 +415,7 @@ export function selectBestLocalModelAcrossMesh({
       }
       if (isBusy) detailParts.push('máy đang bận');
       if (vramFreePenalty < 0) detailParts.push(`VRAM trống thấp ${vramFree}GB`);
+      if (hotModelBonus > 0) detailParts.push('model đang nóng trên VRAM');
 
       candidates.push({
         nodeId: node.nodeId,

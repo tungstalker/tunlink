@@ -229,7 +229,7 @@ test('selectComputeAssignment prioritizes 24GB GPU over 4GB weak node and Androi
   const a0 = selectComputeAssignment({ productId: 'design' }, 0, { swarmNodes });
   assert.equal(a0.nodeId, 'gpu');
   const a1 = selectComputeAssignment({ productId: 'web' }, 1, { swarmNodes });
-  assert.equal(a1.nodeId, 'weak');
+  assert.equal(a1.nodeId, 'gpu');
 });
 
 test('SwarmProjectOrchestrator subtask timeout triggers failover so Wave 2 never deadlocks', async () => {
