@@ -4186,7 +4186,12 @@
                 <div id="tier-models-list" class="mt-12"></div>
                 <div class="form-footer">
                   <span id="tier-disk-summary" class="muted small-text">—</span>
-                  <div style="display:flex;gap:6px;">
+                  <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                    <label class="small-text" style="display:flex;gap:4px;align-items:center;">
+                      <span>Tự ngủ GPU (phút):</span>
+                      <input id="switcher-idle-min" type="number" min="0" max="240" value="10" style="width:62px;" />
+                    </label>
+                    <button type="button" id="btn-switcher-sleep-now" class="btn btn-xs">🌙 Ngủ GPU ngay</button>
                     <button type="button" id="btn-tier-rebalance" class="btn btn-xs">🔄 Cân bằng SSD/HDD ngay</button>
                     <button type="submit" class="btn btn-accent btn-xs">💾 Lưu cài đặt phân tầng</button>
                   </div>

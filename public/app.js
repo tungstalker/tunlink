@@ -19161,6 +19161,32 @@ document.getElementById('btn-tier-rebalance')?.addEventListener('click', async (
   }
 });
 
+document.getElementById('switcher-idle-min')?.addEventListener('change', async (e) => {
+  const idleStopMin = Math.max(0, Math.min(240, Number(e.target.value) || 0));
+  const res = await fetch('/api/ai-control/runtime-switcher/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ idleStopMin })
+  });
+  const out = await safeReadJson(res);
+  if (res.ok && out?.ok) {
+    showToast(idleStopMin > 0 ? `🌙 Tự ngủ GPU sau ${idleStopMin} phút rảnh!` : '⏸️ Đã tắt tự ngủ GPU.');
+  }
+});
+
+document.getElementById('btn-switcher-sleep-now')?.addEventListener('click', async () => {
+  const res = await fetch('/api/ai-control/runtime-switcher/sleep', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  });
+  const out = await safeReadJson(res);
+  if (res.ok && out?.ok) {
+    const list = (out.sleptEngines || []).join(', ') || 'tất cả đã nghỉ sẵn';
+    showToast(`🌙 Đã hạ tải GPU: ${list}`);
+  }
+});
+
 setTimeout(loadModelTierStorage, 1200);
 
 document.getElementById('btn-wd-mobile-update')?.addEventListener('click', async () => {

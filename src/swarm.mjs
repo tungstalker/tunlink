@@ -4502,8 +4502,9 @@ export class SwarmOrchestrator {
         }
       };
       try {
-        const effectiveKeepAlive = String(cfg.localAiConfig?.ollama?.keepAlive || '15m').trim();
+        const effectiveKeepAlive = String(cfg.localAiConfig?.ollama?.keepAlive || '10m').trim();
         if (resolved.isSelf) {
+          this.localRuntimeSwitcher?.markActivity?.('ollama');
           let activeMod = useModel;
           let effectiveNumCtx = numCtx;
           const switcher = this.localRuntimeSwitcher;

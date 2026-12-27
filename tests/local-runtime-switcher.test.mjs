@@ -377,3 +377,58 @@ test('4-engine resource-aware routing selects Strata for ultra_heavy, Magnitude/
   assert.equal(events.includes('strata:stop'), true);
   assert.equal(events.includes('magnitude:stop'), true);
 });
+
+test('idle auto-sleep unloads all active engines only after idleStopMs and never while work is active', async () => {
+  let nowMs = 1_000_000;
+  let busy = true;
+  const evicted = [];
+  const stopped = [];
+  let strataRunning = true;
+  let magRunning = false;
+
+  const switcher = new LocalRuntimeSwitcher({
+    config: { idleStopMs: 10 * 60 * 1000 },
+    nowFn: () => nowMs,
+    isWorkActiveFn: () => busy,
+    strataHooks: {
+      getDetails: async () => ({ available: strataRunning }),
+      stop: async () => { strataRunning = false; stopped.push('strata'); }
+    },
+    magnitudeHooks: {
+      getDetails: async () => ({ available: magRunning }),
+      stop: async () => { magRunning = false; stopped.push('magnitude'); }
+    },
+    fetchFn: async (url, init) => {
+      if (url.endsWith('/api/ps')) {
+        return { ok: true, json: async () => ({ models: [{ name: 'qwen4:35b-a3b' }] }) };
+      }
+      if (url.endsWith('/api/generate')) {
+        evicted.push(JSON.parse(init.body));
+        return { ok: true, json: async () => ({ done: true }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    }
+  });
+
+  // While work is active -> never sleep
+  nowMs += 30 * 60 * 1000;
+  const sBusy = await switcher.checkIdleSleep(nowMs);
+  assert.equal(sBusy.skipped, true);
+  assert.equal(sBusy.reason, 'WORK_ACTIVE');
+
+  // Work finishes -> before 10m waits
+  busy = false;
+  nowMs += 5 * 60 * 1000;
+  const sWait = await switcher.checkIdleSleep(nowMs);
+  assert.equal(sWait.waiting, true);
+  assert.equal(evicted.length, 0);
+
+  // Past 10m idle -> unloads Ollama + stops running Strata; leaves stopped Magnitude alone!
+  nowMs += 6 * 60 * 1000;
+  const sSleep = await switcher.checkIdleSleep(nowMs);
+  assert.equal(sSleep.ok, true);
+  assert.equal(evicted.length, 1);
+  assert.equal(evicted[0].keep_alive, 0);
+  assert.deepEqual(stopped, ['strata']);
+  assert.equal(switcher.getStatus().stats.idleSleeps, 1);
+});

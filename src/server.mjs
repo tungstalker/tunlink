@@ -386,7 +386,7 @@ import { PostTaskEvolutionManager } from './post-task-evolution.mjs';
 import { LocalRuntimeSwitcher } from './local-runtime-switcher.mjs';
 import { ModelTierStorageManager } from './model-tier-storage.mjs';
 
-let APP_VERSION = '5.25.160';
+let APP_VERSION = '5.25.161';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1069,8 +1069,18 @@ localRuntimeSwitcher = new LocalRuntimeSwitcher({
   dataDir: DATA_DIR,
   config: config.localRuntimeSwitcher || {},
   getConfig: () => config,
+  saveConfig: (c) => saveConfig(c || config),
   hostSensor,
   tierStorage: modelTierStorage,
+  isWorkActiveFn: () => {
+    try {
+      if (busyState?.busy) return true;
+      if (swarm?.activeWorkByNode?.size > 0) return true;
+      const ls = taskLeaseManager?.getStatus?.();
+      if (ls && (ls.activeLeases > 0 || ls.queuedTasks > 0)) return true;
+    } catch {}
+    return false;
+  },
   strataHooks: {
     baseUrl: `${String(config.strataUrl || 'http://127.0.0.1:11435').replace(/\/+$/, '')}/v1`,
     getDetails: () => getStrataDetails(config.strataUrl || 'http://127.0.0.1:11435', { timeoutMs: 2500 }),
@@ -3559,6 +3569,7 @@ const selfControlEngine = new SelfControlEngine({
 setInterval(() => {
   selfEvolve.checkCanaryWatchdog({ healthOk: true }).catch(() => {});
 }, 60_000).unref();
+localRuntimeSwitcher.startIdleMonitor();
 
 postTaskEvolution = new PostTaskEvolutionManager({
   dataDir: DATA_DIR,
@@ -10451,6 +10462,8 @@ async function handleRequestInner(req, res) {
       '/api/ai-control/runtime-switcher/diagnose',
       '/api/ai-control/runtime-switcher/switch',
       '/api/ai-control/runtime-switcher/stop',
+      '/api/ai-control/runtime-switcher/sleep',
+      '/api/ai-control/runtime-switcher/config',
       '/api/ai-control/model-tiers',
       '/api/ai-control/model-tiers/settings',
       '/api/ai-control/model-tiers/pin',
@@ -18859,6 +18872,15 @@ async function handleRequestInner(req, res) {
         const out = await localRuntimeSwitcher.stopLlamaServer('api_stop');
         return sendJson(res, 200, out);
       }
+      if (req.method === 'POST' && pathname === '/api/ai-control/runtime-switcher/sleep') {
+        const out = await localRuntimeSwitcher.sleepAllLocalEngines('api_sleep');
+        return sendJson(res, 200, { ...out, status: localRuntimeSwitcher.getStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-control/runtime-switcher/config') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        localRuntimeSwitcher.updateConfig(body || {});
+        return sendJson(res, 200, { ok: true, ...localRuntimeSwitcher.getStatus() });
+      }
       if (req.method === 'GET' && pathname === '/api/ai-control/model-tiers') {
         return sendJson(res, 200, { ok: true, ...modelTierStorage.getStatus() });
       }
@@ -24396,6 +24418,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { stopPowerManager(); } catch {}
     try { stopGpuFanLoop(); } catch {}
     try { hostSensor.stop(); } catch {}
+    try { localRuntimeSwitcher?.stopIdleMonitor?.(); } catch {}
     try { localRuntimeSwitcher?.stopAllNonTargetEngines?.('none', 'shutdown'); } catch {}
     try { taskLeaseManager.stopSweeper(); } catch {}
     try { studioModules.stopAll(); } catch {}

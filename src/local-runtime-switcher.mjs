@@ -26,7 +26,8 @@ export const DEFAULT_SWITCHER_CONFIG = Object.freeze({
   llamaServerBin: DEFAULT_LLAMA_SERVER_BIN,
   llamaPort: 11438,
   switchCooldownMs: 45_000,
-  idleStopMs: 15 * 60 * 1000,
+  idleStopMs: 10 * 60 * 1000,
+  idleCheckIntervalMs: 60_000,
   loadTimeoutMs: 300_000,
   maxOomRetries: 1
 });
@@ -702,11 +703,14 @@ export class LocalRuntimeSwitcher {
     strataHooks = null,
     magnitudeHooks = null,
     readResourcesFn = null,
-    detectExternalEnginesFn = detectInstalledExternalEngines
+    detectExternalEnginesFn = detectInstalledExternalEngines,
+    isWorkActiveFn = () => false,
+    saveConfig = null
   } = {}) {
     this.dataDir = String(dataDir || '').trim();
     this._baseConfig = { ...DEFAULT_SWITCHER_CONFIG, ...(config || {}) };
     this._getConfig = typeof getConfig === 'function' ? getConfig : null;
+    this._saveConfig = typeof saveConfig === 'function' ? saveConfig : null;
     this._hostSensor = hostSensor;
     this._spawnFn = spawnFn;
     this._fetchFn = fetchFn;
@@ -720,13 +724,16 @@ export class LocalRuntimeSwitcher {
       ? readResourcesFn
       : () => readLiveSystemResources({ hostSensor: this._hostSensor });
     this._detectExternalEnginesFn = detectExternalEnginesFn;
+    this._isWorkActiveFn = typeof isWorkActiveFn === 'function' ? isWorkActiveFn : () => false;
 
     this._child = null;
     this._activeRuntime = null;
     this._lastDiagnosis = null;
-    this._lastActivityAt = 0;
+    this._bootAt = nowFn();
+    this._lastActivityAt = this._bootAt;
     this._switchLock = Promise.resolve();
     this._idleTimer = null;
+    this._idleMonitorTimer = null;
     this._history = [];
     this.stats = {
       diagnoses: 0,
@@ -736,9 +743,109 @@ export class LocalRuntimeSwitcher {
       llamaStops: 0,
       strataStarts: 0,
       magnitudeStarts: 0,
+      idleSleeps: 0,
       oomSelfHeals: 0,
       errors: 0
     };
+  }
+
+  markActivity() {
+    this._lastActivityAt = this._nowFn();
+  }
+
+  updateConfig(patch = {}) {
+    const cur = this.getConfig();
+    const next = { ...cur };
+    if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
+    if (patch.idleStopMin !== undefined) {
+      const m = Math.max(0, Math.min(240, Number(patch.idleStopMin) || 0));
+      next.idleStopMs = Math.round(m * 60 * 1000);
+    } else if (patch.idleStopMs !== undefined) {
+      next.idleStopMs = Math.max(0, Math.round(Number(patch.idleStopMs) || 0));
+    }
+    if (patch.switchCooldownMs !== undefined) {
+      next.switchCooldownMs = Math.max(0, Math.round(Number(patch.switchCooldownMs) || 0));
+    }
+    this._baseConfig = next;
+    const cfgObj = this._getConfig?.();
+    if (cfgObj && typeof cfgObj === 'object') {
+      cfgObj.localRuntimeSwitcher = next;
+      try { this._saveConfig?.(cfgObj); } catch {}
+    }
+    return this.getConfig();
+  }
+
+  async sleepAllLocalEngines(reason = 'idle_cooldown') {
+    const run = this._switchLock.then(async () => {
+      const sleptEngines = [];
+      if (this._child || this._activeRuntime?.engine === 'llama-server') {
+        const res = await this.stopLlamaServer(reason).catch(() => ({ stopped: false }));
+        if (res?.stopped) sleptEngines.push('llama-server');
+      }
+      const evicted = await this.evictOllamaModels().catch(() => 0);
+      if (evicted > 0) sleptEngines.push(`ollama(${evicted})`);
+
+      if (this._strataHooks?.stop) {
+        const st = this._strataHooks.getDetails
+          ? await this._strataHooks.getDetails().catch(() => ({ available: false }))
+          : { available: this._activeRuntime?.engine === 'strata' };
+        if (st?.available || this._activeRuntime?.engine === 'strata') {
+          await Promise.resolve().then(() => this._strataHooks.stop(reason)).catch(() => {});
+          sleptEngines.push('strata');
+        }
+      }
+      if (this._magnitudeHooks?.stop) {
+        const mg = this._magnitudeHooks.getDetails
+          ? await this._magnitudeHooks.getDetails().catch(() => ({ available: false }))
+          : { available: this._activeRuntime?.engine === 'magnitude' };
+        if (mg?.available || this._activeRuntime?.engine === 'magnitude') {
+          await Promise.resolve().then(() => this._magnitudeHooks.stop(reason)).catch(() => {});
+          sleptEngines.push('magnitude');
+        }
+      }
+
+      this._activeRuntime = null;
+      if (sleptEngines.length > 0) {
+        this.stats.idleSleeps += 1;
+        this._recordHistory({ event: 'idle_sleep', reason, sleptEngines });
+      }
+      return { ok: true, reason, sleptEngines };
+    });
+    this._switchLock = run.catch(() => {});
+    return run;
+  }
+
+  async checkIdleSleep(nowMs = this._nowFn()) {
+    const cfg = this.getConfig();
+    const idleStopMs = Number(cfg.idleStopMs) || 0;
+    if (idleStopMs <= 0) return { skipped: true, reason: 'IDLE_SLEEP_DISABLED' };
+    if (this._isWorkActiveFn()) {
+      this._lastActivityAt = nowMs;
+      return { skipped: true, reason: 'WORK_ACTIVE' };
+    }
+    const last = this._lastActivityAt || this._bootAt || nowMs;
+    const idleMs = Math.max(0, nowMs - last);
+    if (idleMs < idleStopMs) {
+      return { waiting: true, remainingSec: Math.ceil((idleStopMs - idleMs) / 1000) };
+    }
+    return this.sleepAllLocalEngines('idle_cooldown');
+  }
+
+  startIdleMonitor() {
+    if (this._idleMonitorTimer) return false;
+    const intervalMs = Math.max(15_000, Number(this.getConfig().idleCheckIntervalMs) || 60_000);
+    this._idleMonitorTimer = setInterval(() => {
+      this.checkIdleSleep().catch(() => {});
+    }, intervalMs);
+    this._idleMonitorTimer.unref?.();
+    return true;
+  }
+
+  stopIdleMonitor() {
+    if (!this._idleMonitorTimer) return false;
+    clearInterval(this._idleMonitorTimer);
+    this._idleMonitorTimer = null;
+    return true;
   }
 
   getConfig() {
@@ -1227,9 +1334,14 @@ export class LocalRuntimeSwitcher {
 
   getStatus() {
     const cfg = this.getConfig();
+    const idleStopMs = Number(cfg.idleStopMs) || 0;
+    const idleMs = Math.max(0, this._nowFn() - (this._lastActivityAt || this._bootAt || this._nowFn()));
     return {
       enabled: this.isEnabled(),
       config: cfg,
+      idleStopMin: Math.round(idleStopMs / 60_000),
+      idleRemainingSec: idleStopMs > 0 ? Math.max(0, Math.ceil((idleStopMs - idleMs) / 1000)) : null,
+      idleMonitorActive: Boolean(this._idleMonitorTimer),
       llamaBinAvailable: this.isLlamaBinAvailable(),
       resources: this._readResourcesFn(),
       externalEngines: this._detectExternalEnginesFn(),
