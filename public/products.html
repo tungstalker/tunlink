@@ -23,12 +23,18 @@
           <a href="/products" class="studio-nav-link active" data-product-nav="launcher">✨ Tổng quan</a>
           <a href="/products/video" class="studio-nav-link" data-product-nav="video">🎬 Video Studio</a>
           <a href="/products/game" class="studio-nav-link" data-product-nav="game">🎮 Game &amp; 3D</a>
+          <a href="/products/design" class="studio-nav-link" data-product-nav="design">🎨 Thiết kế Ảnh</a>
+          <a href="/products/web" class="studio-nav-link" data-product-nav="web">🌐 Làm Website</a>
           <a href="/products/admin" class="studio-nav-link" data-product-nav="admin">🛡️ Quản trị</a>
           <a href="/products/bridge" class="studio-nav-link" data-product-nav="bridge">🌉 Studio Bridge</a>
           <a href="/products/openmotion" class="studio-nav-link" data-product-nav="openmotion">🎞️ OpenMotion</a>
         </nav>
       </div>
       <div class="studio-topbar-right">
+        <div id="studio-mode-toggle" class="studio-mode-toggle" role="group" aria-label="Chế độ Studio">
+          <button type="button" class="studio-mode-btn active" data-studio-mode="easy">⚡ Easy Mode</button>
+          <button type="button" class="studio-mode-btn" data-studio-mode="advance">🛠️ Advance Mode</button>
+        </div>
         <span id="mcp-status-pill" class="studio-pill">🟡 Đang kết nối MCP...</span>
         <button type="button" id="btn-open-studio-guide" class="studio-btn studio-btn-ghost">📖 Hướng dẫn cấu hình</button>
         <button type="button" id="btn-toggle-wirelog" class="studio-btn studio-btn-ghost">📡 MCP Log (<span id="wirelog-count">0</span>)</button>
@@ -575,9 +581,69 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
         </div>
       </section>
 
+      <!-- VIEW 7: DESIGN STUDIO (Banner, Namecard, Poster, Logo) -->
+      <section id="view-design" class="studio-view hidden" data-accent="design">
+        <div class="studio-banner" style="--banner-accent:#10b981;">
+          <div>
+            <span class="studio-kicker">DESIGN STUDIO • BANNER • NAMECARD • POSTER • LOGO</span>
+            <h2>🎨 TunLink Design Studio</h2>
+            <p><strong>Easy Mode:</strong> chỉ cần mô tả ý tưởng — AI tự cài công cụ (<code>svgo</code>, <code>resvg</code>), vẽ vector SVG sắc nét và xuất PNG tức thì không hỏi lại.</p>
+          </div>
+          <div class="studio-banner-controls studio-advance-only">
+            <select id="design-preset-select" class="studio-select">
+              <option value="banner">Banner Web (1200×630)</option>
+              <option value="hero_banner">Hero Banner (1920×600)</option>
+              <option value="namecard">Namecard (1050×600)</option>
+              <option value="poster">Poster (1080×1350)</option>
+              <option value="logo">Logo Vector (512×512)</option>
+            </select>
+          </div>
+        </div>
+        <div class="studio-panel">
+          <div class="studio-btn-row" style="flex-wrap:wrap;margin-bottom:10px;">
+            <button type="button" class="studio-btn studio-btn-ghost design-quick-chip" data-preset="banner" data-prompt="Thiết kế banner quảng bá dịch vụ AI TunLink hiện đại màu xanh ngọc">🖼️ Banner Web</button>
+            <button type="button" class="studio-btn studio-btn-ghost design-quick-chip" data-preset="namecard" data-prompt="Thiết kế namecard giám đốc công nghệ TunLink tối giản sang trọng">🪪 Namecard</button>
+            <button type="button" class="studio-btn studio-btn-ghost design-quick-chip" data-preset="poster" data-prompt="Thiết kế poster sự kiện công nghệ AI 2026">📣 Poster</button>
+            <button type="button" class="studio-btn studio-btn-ghost design-quick-chip" data-preset="logo" data-prompt="Thiết kế logo vector tối giản cho TunLink">✨ Logo</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input id="design-prompt-input" type="text" class="studio-input" style="flex:1;min-width:240px;" placeholder="Mô tả banner / namecard / poster / logo bạn muốn AI tự làm ngay..." />
+            <button type="button" id="btn-design-generate" class="studio-btn studio-btn-primary">⚡ Tạo ngay</button>
+          </div>
+          <div id="design-result-box" class="mt-12"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 8: WEBSITE STUDIO (Autonomous Fullstack + Local/LAN/Free Domain) -->
+      <section id="view-web" class="studio-view hidden" data-accent="web">
+        <div class="studio-banner" style="--banner-accent:#3b82f6;">
+          <div>
+            <span class="studio-kicker">WEBSITE STUDIO • AUTO-CODE • AUTO-HOST • FREE DOMAIN</span>
+            <h2>🌐 TunLink Website Studio</h2>
+            <p><strong>Easy Mode:</strong> chỉ cần chat — AI tự code HTML/CSS/JS, tự bật server nội bộ, cấp <strong>LAN IP</strong> và mở <strong>tên miền Cloudflare miễn phí</strong> (<code>*.trycloudflare.com</code>).</p>
+          </div>
+          <div class="studio-banner-controls studio-advance-only">
+            <label class="studio-check-pill"><input id="web-enable-free-domain" type="checkbox" checked /> 🌐 Tự tạo tên miền miễn phí</label>
+          </div>
+        </div>
+        <div class="studio-panel">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input id="web-prompt-input" type="text" class="studio-input" style="flex:1;min-width:240px;" placeholder="vd: Làm website giới thiệu quán cà phê kèm menu và form đặt bàn..." />
+            <button type="button" id="btn-web-generate" class="studio-btn studio-btn-primary">🚀 Code &amp; Mở Web ngay</button>
+          </div>
+          <div id="web-result-box" class="mt-12"></div>
+          <div class="studio-divider"></div>
+          <div class="studio-card-head">
+            <strong>🌍 Các Website đang chạy tự động</strong>
+            <button type="button" id="btn-web-refresh-sites" class="studio-btn studio-btn-ghost">🔄 Làm mới</button>
+          </div>
+          <div id="web-sites-list" class="mt-8"></div>
+        </div>
+      </section>
+
       <!-- SHARED STUDIO STORAGE ROUTING, UPLOAD & TUNLINK-STYLE CHAT WORKSPACE -->
       <section id="studio-workspace-dock" class="studio-workspace-dock hidden" aria-label="Lưu trữ dự án, Upload &amp; Chat Studio">
-        <div class="studio-panel" id="studio-routing-panel">
+        <div class="studio-panel studio-advance-only" id="studio-routing-panel">
           <div class="studio-card-head">
             <div>
               <strong>📂 Định tuyến Thư mục (Inbox / Export / NAS Swarm) &amp; Gửi File/Ảnh</strong>

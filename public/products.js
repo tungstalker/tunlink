@@ -107,12 +107,14 @@
     if (clean === '/products/game') return 'game';
     if (clean === '/products/admin') return 'admin';
     if (clean === '/products/bridge') return 'bridge';
+    if (clean === '/products/design') return 'design';
+    if (clean === '/products/web') return 'web';
     if (clean === '/products/openmotion') return 'openmotion';
     return 'launcher';
   }
 
   function navigateProduct(viewId, { pushState = true } = {}) {
-    const valid = ['launcher', 'video', 'game', 'admin', 'bridge', 'openmotion'].includes(viewId) ? viewId : 'launcher';
+    const valid = ['launcher', 'video', 'game', 'admin', 'bridge', 'design', 'web', 'openmotion'].includes(viewId) ? viewId : 'launcher';
     currentViewId = valid;
     document.querySelectorAll('.studio-view').forEach((v) => {
       v.classList.toggle('hidden', v.id !== `view-${valid}`);
@@ -137,6 +139,7 @@
       refreshSkyDiveStatus().catch(() => {});
     }
     if (valid === 'bridge') renderBridgeHub();
+    if (valid === 'web') refreshHostedWebSites();
     if (valid === 'openmotion') refreshOpenMotionStatus();
     renderToolsBars();
     if (valid !== 'launcher') {
@@ -964,7 +967,149 @@
       }
     });
     window.addEventListener('popstate', () => {
-      navigateProduct(resolveViewFromPath(), { pushState: false });
+      function getStudioMode() {
+    return localStorage.getItem('tunlink_studio_mode_v1') === 'advance' ? 'advance' : 'easy';
+  }
+
+  function applyStudioMode(mode) {
+    const clean = mode === 'advance' ? 'advance' : 'easy';
+    localStorage.setItem('tunlink_studio_mode_v1', clean);
+    const app = document.getElementById('studio-app');
+    if (app) {
+      app.classList.toggle('studio-mode-easy', clean === 'easy');
+      app.classList.toggle('studio-mode-advance', clean === 'advance');
+    }
+    document.querySelectorAll('#studio-mode-toggle .studio-mode-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-studio-mode') === clean);
+    });
+  }
+
+  function renderDesignDeliverables(data) {
+    const box = document.getElementById('design-result-box');
+    if (!box) return;
+    const arts = data?.artifacts || [];
+    if (!arts.length) {
+      box.innerHTML = `<div class="studio-muted-note">${esc(data?.error || 'Chưa có file thiết kế.')}</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="deliverable-preview-grid">${arts.map((a) => `
+      <div class="deliverable-card">
+        ${/\.(svg|png|jpg|webp)$/i.test(a.name) ? `<img src="${esc(withSlotPrefix(a.previewUrl))}" alt="${esc(a.name)}" />` : ''}
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;">
+          <strong style="font-size:0.8rem;word-break:break-all;">${esc(a.name)}</strong>
+          <a href="${esc(withSlotPrefix(a.previewUrl))}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-ghost" style="padding:3px 8px;">Mở / Tải</a>
+        </div>
+      </div>`).join('')}</div>`;
+  }
+
+  async function runDesignQuickGenerate(promptOverride = '', presetOverride = '') {
+    const prompt = String(promptOverride || document.getElementById('design-prompt-input')?.value || '').trim();
+    if (!prompt) return showToast('⚠️ Nhập mô tả hình ảnh/banner/namecard trước.');
+    const preset = presetOverride || document.getElementById('design-preset-select')?.value || '';
+    const btn = document.getElementById('btn-design-generate');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang thiết kế...'; }
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/easy-autopilot'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productId: 'design', prompt, preset, mode: getStudioMode() })
+      });
+      const data = await res.json().catch(() => null);
+      renderDesignDeliverables(data);
+      if (data?.ok) showToast(`🎨 Đã thiết kế & xuất ${(data.artifacts || []).length} file!`);
+      else showToast(`❌ ${data?.error || 'Lỗi thiết kế'}`);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '⚡ Tạo ngay'; }
+    }
+  }
+
+  async function refreshHostedWebSites() {
+    const host = document.getElementById('web-sites-list');
+    if (!host) return;
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/web-sites'), { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      const sites = data?.sites || [];
+      if (!sites.length) {
+        host.innerHTML = '<div class="studio-muted-note">Chưa có website nào đang chạy. Mô tả ý tưởng ở trên để AI tự code &amp; mở server!</div>';
+        return;
+      }
+      host.innerHTML = sites.map((s) => `
+        <div class="deliverable-card" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <strong>🌐 ${esc(s.title)}</strong> <span class="studio-tag">:${s.port}</span>
+            <div class="studio-muted-note" style="margin-top:4px;">
+              ${s.publicUrl ? `Công khai: <a href="${esc(s.publicUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.publicUrl)}</a> • ` : ''}
+              LAN: <a href="${esc(s.lanUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.lanUrl)}</a> •
+              Local: <a href="${esc(s.localUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.localUrl)}</a>
+            </div>
+          </div>
+          <button type="button" class="studio-btn studio-btn-danger web-stop-site" data-site-id="${esc(s.siteId)}">⏹️ Dừng</button>
+        </div>`).join('');
+      host.querySelectorAll('.web-stop-site').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await fetch(withSlotPrefix('/api/studio/web-sites/stop'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ siteId: btn.dataset.siteId })
+          });
+          showToast('⏹️ Đã dừng website.');
+          refreshHostedWebSites();
+        });
+      });
+    } catch {}
+  }
+
+  async function runWebQuickGenerate() {
+    const prompt = document.getElementById('web-prompt-input')?.value?.trim() || '';
+    if (!prompt) return showToast('⚠️ Nhập mô tả website muốn AI làm.');
+    const btn = document.getElementById('btn-web-generate');
+    const enableFreeDomain = document.getElementById('web-enable-free-domain')?.checked !== false;
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang code & mở server...'; }
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/easy-autopilot'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productId: 'web', prompt, mode: getStudioMode(), enableFreeDomain })
+      });
+      const data = await res.json().catch(() => null);
+      const box = document.getElementById('web-result-box');
+      if (data?.ok && data?.site) {
+        if (box) {
+          box.innerHTML = `<div class="deliverable-card"><strong>✅ Đã code &amp; bật website thành công!</strong><div class="studio-muted-note" style="margin-top:4px;">${data.site.publicUrl ? `🌐 Free URL: <a href="${esc(data.site.publicUrl)}" target="_blank">${esc(data.site.publicUrl)}</a> • ` : ''}🏠 LAN: <a href="${esc(data.site.lanUrl)}" target="_blank">${esc(data.site.lanUrl)}</a> • 💻 Local: <a href="${esc(data.site.localUrl)}" target="_blank">${esc(data.site.localUrl)}</a></div></div>`;
+        }
+        showToast('🚀 Website đã chạy live!');
+        refreshHostedWebSites();
+      } else {
+        if (box) box.innerHTML = `<div class="studio-muted-note">❌ ${esc(data?.error || 'Lỗi tạo website')}</div>`;
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '🚀 Code & Mở Web ngay'; }
+    }
+  }
+
+  document.querySelectorAll('#studio-mode-toggle .studio-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.getAttribute('data-studio-mode') || 'easy';
+      applyStudioMode(next);
+      showToast(next === 'easy' ? '⚡ Easy Mode: Chỉ cần chat, AI tự lo hết!' : '🛠️ Advance Mode: Hiện đầy đủ cấu hình nâng cao.');
+    });
+  });
+  document.getElementById('btn-design-generate')?.addEventListener('click', () => runDesignQuickGenerate());
+  document.querySelectorAll('.design-quick-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const p = chip.getAttribute('data-prompt') || '';
+      const pr = chip.getAttribute('data-preset') || '';
+      const inp = document.getElementById('design-prompt-input');
+      if (inp) inp.value = p;
+      runDesignQuickGenerate(p, pr);
+    });
+  });
+  document.getElementById('btn-web-generate')?.addEventListener('click', runWebQuickGenerate);
+  document.getElementById('btn-web-refresh-sites')?.addEventListener('click', refreshHostedWebSites);
+  applyStudioMode(getStudioMode());
+
+  navigateProduct(resolveViewFromPath(), { pushState: false });
     });
 
     document.getElementById('btn-benchmark-all-tools')?.addEventListener('click', () => {
@@ -1954,6 +2099,7 @@
             conversationId: activeConversation?.id || '',
             projectId: activeProjectId,
             productId: prod,
+            mode: getStudioMode(),
             nodeId,
             message,
             attachments: sentAtts
@@ -1963,6 +2109,11 @@
         if (!data) throw new Error(`HTTP ${res.status}`);
         if (data.conversation) activeConversation = data.conversation;
         renderStudioChatMessages();
+        if (data.artifacts?.length || data.site) {
+          showToast(data.site ? `🌐 Website sẵn sàng: ${data.site.publicUrl || data.site.lanUrl || data.site.localUrl}` : `✅ Đã xuất ${data.artifacts.length} file tự động!`);
+          if (prod === 'web') refreshHostedWebSites();
+          if (prod === 'design') renderDesignDeliverables(data);
+        }
         loadStudioChatState(activeConversation?.id || '').catch(() => {});
       }
     } catch (err) {
@@ -2402,7 +2553,149 @@
       document.getElementById('studio-sidebar')?.classList.add('is-collapsed');
     }
     wireActions();
-    navigateProduct(resolveViewFromPath(), { pushState: false });
+    function getStudioMode() {
+    return localStorage.getItem('tunlink_studio_mode_v1') === 'advance' ? 'advance' : 'easy';
+  }
+
+  function applyStudioMode(mode) {
+    const clean = mode === 'advance' ? 'advance' : 'easy';
+    localStorage.setItem('tunlink_studio_mode_v1', clean);
+    const app = document.getElementById('studio-app');
+    if (app) {
+      app.classList.toggle('studio-mode-easy', clean === 'easy');
+      app.classList.toggle('studio-mode-advance', clean === 'advance');
+    }
+    document.querySelectorAll('#studio-mode-toggle .studio-mode-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-studio-mode') === clean);
+    });
+  }
+
+  function renderDesignDeliverables(data) {
+    const box = document.getElementById('design-result-box');
+    if (!box) return;
+    const arts = data?.artifacts || [];
+    if (!arts.length) {
+      box.innerHTML = `<div class="studio-muted-note">${esc(data?.error || 'Chưa có file thiết kế.')}</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="deliverable-preview-grid">${arts.map((a) => `
+      <div class="deliverable-card">
+        ${/\.(svg|png|jpg|webp)$/i.test(a.name) ? `<img src="${esc(withSlotPrefix(a.previewUrl))}" alt="${esc(a.name)}" />` : ''}
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;">
+          <strong style="font-size:0.8rem;word-break:break-all;">${esc(a.name)}</strong>
+          <a href="${esc(withSlotPrefix(a.previewUrl))}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-ghost" style="padding:3px 8px;">Mở / Tải</a>
+        </div>
+      </div>`).join('')}</div>`;
+  }
+
+  async function runDesignQuickGenerate(promptOverride = '', presetOverride = '') {
+    const prompt = String(promptOverride || document.getElementById('design-prompt-input')?.value || '').trim();
+    if (!prompt) return showToast('⚠️ Nhập mô tả hình ảnh/banner/namecard trước.');
+    const preset = presetOverride || document.getElementById('design-preset-select')?.value || '';
+    const btn = document.getElementById('btn-design-generate');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang thiết kế...'; }
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/easy-autopilot'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productId: 'design', prompt, preset, mode: getStudioMode() })
+      });
+      const data = await res.json().catch(() => null);
+      renderDesignDeliverables(data);
+      if (data?.ok) showToast(`🎨 Đã thiết kế & xuất ${(data.artifacts || []).length} file!`);
+      else showToast(`❌ ${data?.error || 'Lỗi thiết kế'}`);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '⚡ Tạo ngay'; }
+    }
+  }
+
+  async function refreshHostedWebSites() {
+    const host = document.getElementById('web-sites-list');
+    if (!host) return;
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/web-sites'), { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      const sites = data?.sites || [];
+      if (!sites.length) {
+        host.innerHTML = '<div class="studio-muted-note">Chưa có website nào đang chạy. Mô tả ý tưởng ở trên để AI tự code &amp; mở server!</div>';
+        return;
+      }
+      host.innerHTML = sites.map((s) => `
+        <div class="deliverable-card" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <strong>🌐 ${esc(s.title)}</strong> <span class="studio-tag">:${s.port}</span>
+            <div class="studio-muted-note" style="margin-top:4px;">
+              ${s.publicUrl ? `Công khai: <a href="${esc(s.publicUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.publicUrl)}</a> • ` : ''}
+              LAN: <a href="${esc(s.lanUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.lanUrl)}</a> •
+              Local: <a href="${esc(s.localUrl)}" target="_blank" rel="noopener noreferrer">${esc(s.localUrl)}</a>
+            </div>
+          </div>
+          <button type="button" class="studio-btn studio-btn-danger web-stop-site" data-site-id="${esc(s.siteId)}">⏹️ Dừng</button>
+        </div>`).join('');
+      host.querySelectorAll('.web-stop-site').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await fetch(withSlotPrefix('/api/studio/web-sites/stop'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ siteId: btn.dataset.siteId })
+          });
+          showToast('⏹️ Đã dừng website.');
+          refreshHostedWebSites();
+        });
+      });
+    } catch {}
+  }
+
+  async function runWebQuickGenerate() {
+    const prompt = document.getElementById('web-prompt-input')?.value?.trim() || '';
+    if (!prompt) return showToast('⚠️ Nhập mô tả website muốn AI làm.');
+    const btn = document.getElementById('btn-web-generate');
+    const enableFreeDomain = document.getElementById('web-enable-free-domain')?.checked !== false;
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang code & mở server...'; }
+    try {
+      const res = await fetch(withSlotPrefix('/api/studio/easy-autopilot'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productId: 'web', prompt, mode: getStudioMode(), enableFreeDomain })
+      });
+      const data = await res.json().catch(() => null);
+      const box = document.getElementById('web-result-box');
+      if (data?.ok && data?.site) {
+        if (box) {
+          box.innerHTML = `<div class="deliverable-card"><strong>✅ Đã code &amp; bật website thành công!</strong><div class="studio-muted-note" style="margin-top:4px;">${data.site.publicUrl ? `🌐 Free URL: <a href="${esc(data.site.publicUrl)}" target="_blank">${esc(data.site.publicUrl)}</a> • ` : ''}🏠 LAN: <a href="${esc(data.site.lanUrl)}" target="_blank">${esc(data.site.lanUrl)}</a> • 💻 Local: <a href="${esc(data.site.localUrl)}" target="_blank">${esc(data.site.localUrl)}</a></div></div>`;
+        }
+        showToast('🚀 Website đã chạy live!');
+        refreshHostedWebSites();
+      } else {
+        if (box) box.innerHTML = `<div class="studio-muted-note">❌ ${esc(data?.error || 'Lỗi tạo website')}</div>`;
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '🚀 Code & Mở Web ngay'; }
+    }
+  }
+
+  document.querySelectorAll('#studio-mode-toggle .studio-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.getAttribute('data-studio-mode') || 'easy';
+      applyStudioMode(next);
+      showToast(next === 'easy' ? '⚡ Easy Mode: Chỉ cần chat, AI tự lo hết!' : '🛠️ Advance Mode: Hiện đầy đủ cấu hình nâng cao.');
+    });
+  });
+  document.getElementById('btn-design-generate')?.addEventListener('click', () => runDesignQuickGenerate());
+  document.querySelectorAll('.design-quick-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const p = chip.getAttribute('data-prompt') || '';
+      const pr = chip.getAttribute('data-preset') || '';
+      const inp = document.getElementById('design-prompt-input');
+      if (inp) inp.value = p;
+      runDesignQuickGenerate(p, pr);
+    });
+  });
+  document.getElementById('btn-web-generate')?.addEventListener('click', runWebQuickGenerate);
+  document.getElementById('btn-web-refresh-sites')?.addEventListener('click', refreshHostedWebSites);
+  applyStudioMode(getStudioMode());
+
+  navigateProduct(resolveViewFromPath(), { pushState: false });
     await refreshOverview().catch((err) => {
       const pill = document.getElementById('mcp-status-pill');
       if (pill) pill.textContent = `⚠️ ${err.message || 'Chưa kết nối MCP'}`;

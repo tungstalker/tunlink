@@ -387,8 +387,9 @@ import { LocalRuntimeSwitcher } from './local-runtime-switcher.mjs';
 import { ModelTierStorageManager } from './model-tier-storage.mjs';
 import { TUNLINK_CONSTITUTION, TUNLINK_SAFETY_PROMPT, evaluateSafetyGuard } from './tunlink-rules.mjs';
 import { AllianceGlobalMesh } from './alliance-global-mesh.mjs';
+import { StudioEasyAutopilot, StudioWebSiteHost, DESIGN_PRESETS } from './studio-autopilot.mjs';
 
-let APP_VERSION = '5.25.163';
+let APP_VERSION = '5.25.164';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -17158,6 +17159,48 @@ async function handleRequestInner(req, res) {
         if (!conv) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy phiên chat.' });
         return sendJson(res, 200, { ok: true, conversation: conv });
       }
+      if (req.method === 'POST' && pathname === '/api/studio/easy-autopilot') {
+        try {
+          if (!globalThis.__tunlinkStudioEasyAutopilot) {
+            return sendJson(res, 503, { ok: false, error: 'Studio Easy Autopilot đang khởi động.' });
+          }
+          const body = await readJsonBody(req).catch(() => ({}));
+          const out = await globalThis.__tunlinkStudioEasyAutopilot.run({
+            productId: body?.productId || 'design',
+            prompt: body?.prompt || body?.message || '',
+            preset: body?.preset || '',
+            mode: body?.mode === 'advance' ? 'advance' : 'easy',
+            enableFreeDomain: body?.enableFreeDomain !== false,
+            autoInstallTools: body?.autoInstallTools !== false,
+            nodeId: String(body?.nodeId || ''),
+            model: String(body?.model || '')
+          });
+          return sendJson(res, out.ok ? 200 : 400, out);
+        } catch (err) {
+          return sendJson(res, 500, { ok: false, error: err?.message || 'Lỗi Easy Autopilot.' });
+        }
+      }
+      if (req.method === 'GET' && pathname === '/api/studio/web-sites') {
+        return sendJson(res, 200, { ok: true, sites: globalThis.__tunlinkStudioWebHost?.listSites?.() || [] });
+      }
+      if (req.method === 'POST' && pathname === '/api/studio/web-sites/stop') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await globalThis.__tunlinkStudioWebHost?.stopSite?.(body?.siteId) || { ok: false, reason: 'HOST_NOT_READY' };
+        return sendJson(res, out.ok ? 200 : 404, out);
+      }
+      if (req.method === 'GET' && pathname.startsWith('/api/studio/deliverables/')) {
+        const relRaw = decodeURIComponent(pathname.slice('/api/studio/deliverables/'.length)).replace(/^\/+/, '');
+        const outputsRoot = path.resolve(globalThis.__tunlinkStudioEasyAutopilot?.outputsDir || path.join(DATA_DIR, 'studio-outputs'));
+        const fullTarget = path.resolve(outputsRoot, relRaw);
+        if (!fullTarget.startsWith(outputsRoot + path.sep) || !fs.existsSync(fullTarget) || !fs.statSync(fullTarget).isFile()) {
+          return sendJson(res, 404, { ok: false, error: 'Deliverable not found' });
+        }
+        const ext = path.extname(fullTarget).toLowerCase();
+        const mimes = { '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.json': 'application/json; charset=utf-8' };
+        res.writeHead(200, { 'Content-Type': mimes[ext] || 'application/octet-stream' });
+        fs.createReadStream(fullTarget).pipe(res);
+        return;
+      }
       if (req.method === 'POST' && pathname === '/api/studio/chat/send') {
         try {
           const body = await readJsonBody(req);
@@ -17184,7 +17227,28 @@ async function handleRequestInner(req, res) {
           const systemPrompt = buildStudioSystemPrompt({ productId, project, routing });
           const useGeminiWeb = body?.engine === 'gemini-web' || body?.nodeId === '__gemini_web__';
           let aiOut;
-          if (useGeminiWeb) {
+          let autopilotData = null;
+          if (!useGeminiWeb && body?.mode === 'easy' && ['design', 'web', 'video', 'game', 'admin'].includes(productId) && globalThis.__tunlinkStudioEasyAutopilot) {
+            const autoOut = await globalThis.__tunlinkStudioEasyAutopilot.run({
+              productId,
+              prompt: message || promptWithHistory,
+              preset: body?.preset || '',
+              mode: 'easy',
+              enableFreeDomain: body?.enableFreeDomain !== false,
+              autoInstallTools: body?.autoInstallTools !== false,
+              nodeId: String(body?.nodeId || ''),
+              model: String(body?.model || '')
+            });
+            autopilotData = autoOut;
+            aiOut = {
+              ok: autoOut.ok,
+              reply: autoOut.reply || autoOut.error,
+              engine: autoOut.aiMeta?.engine || 'local-ai',
+              model: autoOut.aiMeta?.model || '',
+              nodeId: autoOut.aiMeta?.nodeId || '',
+              nodeName: autoOut.aiMeta?.nodeName || ''
+            };
+          } else if (useGeminiWeb) {
             const gw = await geminiWebBridge.askGeminiWebChat({
               prompt: `${systemPrompt}\n\n${promptWithHistory}`,
               timeoutMs: Number(body?.timeoutMs) || 45000
@@ -17211,7 +17275,9 @@ async function handleRequestInner(req, res) {
               model: aiOut?.model || '',
               nodeId: aiOut?.nodeId || '',
               nodeName: aiOut?.nodeName || '',
-              ok: aiOut?.ok !== false
+              ok: aiOut?.ok !== false,
+              artifacts: autopilotData?.artifacts || [],
+              site: autopilotData?.site || null
             }
           });
           return sendJson(res, 200, {
@@ -17220,6 +17286,10 @@ async function handleRequestInner(req, res) {
             userMessage: userMsg,
             assistantMessage: assistantMsg,
             reply: replyText,
+            artifacts: autopilotData?.artifacts || [],
+            site: autopilotData?.site || null,
+            installedTools: autopilotData?.installedTools || [],
+            steps: autopilotData?.steps || [],
             meta: assistantMsg.meta
           });
         } catch (err) {
@@ -23855,6 +23925,8 @@ async function handleRequestInner(req, res) {
         ['/products/game', 'products.html'],
         ['/products/admin', 'products.html'],
         ['/products/bridge', 'products.html'],
+        ['/products/design', 'products.html'],
+        ['/products/web', 'products.html'],
         ['/products/openmotion', 'products.html'],
         ['/products.html', 'products.html'],
         ['/products.js', 'products.js'],
@@ -24363,6 +24435,32 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   chatBridge.start();
   dailyTasks.start();
   swarmAlliance.startBackgroundSync();
+  const studioWebHost = new StudioWebSiteHost({
+    getLanIpFn: () => getPrimaryLanIp(),
+    cloudflaredAvailableFn: () => Boolean(tunnel?.cloudflaredAvailable)
+  });
+  globalThis.__tunlinkStudioWebHost = studioWebHost;
+  globalThis.__tunlinkStudioEasyAutopilot = new StudioEasyAutopilot({
+    dataDir: DATA_DIR,
+    callAiFn: async (args) => {
+      const mcpCtx = await buildTunLinkMcpCtx();
+      return mcpCtx.callAi(args);
+    },
+    detectAppsFn: () => detectLocalStudioApps(),
+    installToolFn: (toolId) => new Promise((resolve) => {
+      try {
+        streamToolInstall(toolId, {
+          onEvent: () => {},
+          onDone: (res) => resolve(res || { ok: true })
+        });
+      } catch (err) {
+        resolve({ ok: false, error: err?.message || 'install_failed' });
+      }
+    }),
+    getLanIpFn: () => getPrimaryLanIp(),
+    cloudflaredAvailableFn: () => Boolean(tunnel?.cloudflaredAvailable),
+    webHost: studioWebHost
+  });
   allianceGlobalMesh = new AllianceGlobalMesh({
     dataDir: DATA_DIR,
     wallet: swarmAlliance.blockchain?.wallet || null,
@@ -24481,6 +24579,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { hostSensor.stop(); } catch {}
     try { localRuntimeSwitcher?.stopIdleMonitor?.(); } catch {}
     try { localRuntimeSwitcher?.stopAllNonTargetEngines?.('none', 'shutdown'); } catch {}
+    try { globalThis.__tunlinkStudioWebHost?.stopAll?.(); } catch {}
     try { taskLeaseManager.stopSweeper(); } catch {}
     try { studioModules.stopAll(); } catch {}
     try { integrationHub.flush?.(); } catch {}

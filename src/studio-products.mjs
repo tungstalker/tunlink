@@ -74,6 +74,38 @@ export const STUDIO_PRODUCTS = [
       'Nhận job hàng đợi MCP để điều khiển Blender, FFmpeg, Edge-TTS, Godot, OBS',
       'Cấp sẵn cấu hình JSON-RPC 2.0 MCP (/v1/mcp) cho mọi app ngoài'
     ]
+  },
+  {
+    id: 'design',
+    path: '/products/design',
+    name: 'TunLink Design Studio',
+    shortName: 'Thiết kế Ảnh',
+    icon: '🎨',
+    tagline: 'Thiết kế Banner, Namecard, Poster & Logo Vector SVG/PNG tự động bằng AI',
+    accent: '#10b981',
+    badge: 'Banner • Namecard • Vector',
+    mcpTools: ['tunlink_list_nodes', 'tunlink_detect_studio_apps', 'tunlink_ai_generate', 'tunlink_run_command'],
+    features: [
+      'Easy Mode: chỉ cần chat — AI tự cài công cụ (svgo, resvg) và xuất file SVG/PNG sắc nét',
+      'Hỗ trợ sẵn preset Banner Web (1200×630), Hero (1920×600), Namecard (1050×600), Poster, Logo',
+      'Advance Mode: tinh chỉnh kích thước, prompt kỹ thuật, chọn node GPU trong Swarm'
+    ]
+  },
+  {
+    id: 'web',
+    path: '/products/web',
+    name: 'TunLink Website Studio',
+    shortName: 'Làm Website',
+    icon: '🌐',
+    tagline: 'Tự code Website trọn gói • Tự bật Server, LAN IP & Tên miền miễn phí',
+    accent: '#3b82f6',
+    badge: 'Fullstack • Auto-Host • Free URL',
+    mcpTools: ['tunlink_list_nodes', 'tunlink_ai_generate', 'tunlink_run_command', 'tunlink_list_files'],
+    features: [
+      'Easy Mode: mô tả ý tưởng — AI tự viết HTML/CSS/JS, mở HTTP server & lấy link công khai miễn phí',
+      'Tự tạo đường dẫn truy cập LAN IP, Localhost và Cloudflare Quick Tunnel (*.trycloudflare.com)',
+      'Advance Mode: quản lý từng site đang chạy, port, mã nguồn và dừng/khởi chạy lại'
+    ]
   }
 ];
 

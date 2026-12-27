@@ -19,9 +19,9 @@ import { isAllowedPortalSlotApiPath } from '../src/slots.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-test('STUDIO_PRODUCTS defines video, game, admin, and bridge standalone apps', () => {
+test('STUDIO_PRODUCTS defines video, game, admin, bridge, design, and web standalone apps', () => {
   const ids = STUDIO_PRODUCTS.map((p) => p.id);
-  assert.deepEqual(ids, ['video', 'game', 'admin', 'bridge']);
+  assert.deepEqual(ids, ['video', 'game', 'admin', 'bridge', 'design', 'web']);
   for (const p of STUDIO_PRODUCTS) {
     assert.ok(p.path.startsWith('/products/'));
     assert.ok(Array.isArray(p.mcpTools) && p.mcpTools.length > 0);

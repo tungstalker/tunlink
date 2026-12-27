@@ -59,6 +59,55 @@ code, pre {
   border-bottom: 1px solid var(--border);
 }
 
+/* Easy Mode vs Advance Mode */
+.studio-mode-toggle {
+  display: inline-flex;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px;
+  gap: 2px;
+}
+.studio-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.studio-mode-btn.active {
+  background: linear-gradient(90deg, #10b981, #3b82f6);
+  color: #fff;
+}
+.studio-mode-easy .studio-advance-only,
+.studio-mode-easy #studio-routing-panel,
+.studio-mode-easy #btn-toggle-wirelog,
+.studio-mode-easy .studio-tools-bar,
+.studio-mode-easy #studio-workflow-panel {
+  display: none !important;
+}
+.deliverable-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+.deliverable-card {
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px;
+}
+.deliverable-card img {
+  width: 100%;
+  border-radius: 8px;
+  display: block;
+  background: #0b1220;
+}
+
 .studio-topbar-left,
 .studio-topbar-right {
   display: flex;
