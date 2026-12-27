@@ -19020,20 +19020,49 @@ async function loadModelTierStorage() {
     const sumEl = document.getElementById('tier-disk-summary');
     if (sumEl) sumEl.textContent = `SSD trống ${hotFree} GB • HDD trống ${coldFree} GB • ${(data.models || []).length} model`;
 
+    const locListEl = document.getElementById('tier-locations-list');
+    if (locListEl) {
+      const locs = data.locations || [];
+      locListEl.innerHTML = locs.map((l) => {
+        const badge = l.tier === 'hot' ? '🔥 Hot' : '❄️ Cold';
+        const freeStr = l.ok ? `trống ${l.freeGb} GB` : (l.reason || 'không đọc được');
+        return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px dashed rgba(255,255,255,0.08);">
+          <div style="min-width:0;flex:1;">
+            <span style="font-weight:600;">${escapeHtml(l.label)}</span>
+            <span class="muted small-text"> • ${badge} • ${escapeHtml(l.path)} (${freeStr})</span>
+          </div>
+          <button type="button" class="btn btn-xs tier-loc-del" data-loc-id="${escapeHtml(l.id)}">✕</button>
+        </div>`;
+      }).join('');
+      locListEl.querySelectorAll('.tier-loc-del').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const r = await fetch(`/api/ai-control/model-tiers/locations/${encodeURIComponent(btn.dataset.locId)}`, { method: 'DELETE' });
+          const out = await safeReadJson(r);
+          if (r.ok && out?.ok) {
+            showToast('🗑️ Đã gỡ thư mục khỏi danh sách phân tầng.');
+            loadModelTierStorage();
+          } else {
+            showToast(`⚠️ ${out?.reason || out?.error || 'Không gỡ được thư mục'}`);
+          }
+        });
+      });
+    }
+
     const listEl = document.getElementById('tier-models-list');
     if (listEl) {
       const models = data.models || [];
       if (!models.length) {
-        listEl.innerHTML = '<div class="muted small-text">Chưa tìm thấy file .gguf trong thư mục SSD/HDD.</div>';
+        listEl.innerHTML = '<div class="muted small-text">Chưa tìm thấy file .gguf trong các thư mục đã thêm.</div>';
       } else {
         listEl.innerHTML = models.map((m) => {
           const badge = m.tier === 'hot+cold' ? '⚡ SSD+HDD' : (m.tier === 'hot' ? '🔥 SSD' : '❄️ HDD');
+          const copyCount = Array.isArray(m.copies) ? m.copies.length : 1;
           const hits = m.usage?.recentHits24h || 0;
           const total = m.usage?.totalHits || 0;
           return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.08);">
             <div style="min-width:0;flex:1;">
               <div style="font-weight:600;word-break:break-all;">${escapeHtml(m.model)}</div>
-              <div class="muted small-text">${m.sizeGb} GB • ${badge} • ${hits} lượt/24h (tổng ${total})</div>
+              <div class="muted small-text">${m.sizeGb} GB • ${badge} (${copyCount} bản) • ${hits} lượt/24h (tổng ${total})</div>
             </div>
             <div style="display:flex;gap:6px;align-items:center;">
               <select class="tier-pin-select" data-model="${escapeHtml(m.model)}">
@@ -19090,6 +19119,30 @@ document.getElementById('model-tier-form')?.addEventListener('submit', async (e)
     loadModelTierStorage();
   } else {
     showToast(`❌ ${out?.error || 'Không lưu được cài đặt phân tầng'}`);
+  }
+});
+
+document.getElementById('btn-tier-add-loc')?.addEventListener('click', async () => {
+  const label = document.getElementById('tier-add-label')?.value?.trim() || '';
+  const dirPath = document.getElementById('tier-add-path')?.value?.trim() || '';
+  const tier = document.getElementById('tier-add-tier')?.value === 'cold' ? 'cold' : 'hot';
+  if (!dirPath) {
+    showToast('⚠️ Nhập đường dẫn thư mục ổ cứng trước.');
+    return;
+  }
+  const res = await fetch('/api/ai-control/model-tiers/locations', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label, path: dirPath, tier })
+  });
+  const out = await safeReadJson(res);
+  if (res.ok && out?.ok) {
+    document.getElementById('tier-add-label').value = '';
+    document.getElementById('tier-add-path').value = '';
+    showToast(`📁 Đã thêm thư mục ${tier === 'hot' ? 'SSD/Hot' : 'HDD/Cold'}!`);
+    loadModelTierStorage();
+  } else {
+    showToast(`❌ ${out?.reason || out?.error || 'Không thêm được thư mục'}`);
   }
 });
 

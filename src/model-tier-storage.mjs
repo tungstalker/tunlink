@@ -28,8 +28,36 @@ export const DEFAULT_TIER_STORAGE_CONFIG = Object.freeze({
   moveCooldownHours: 12,
   demoteIdleDays: 7,
   pinnedHotModels: [],
-  pinnedColdModels: []
+  pinnedColdModels: [],
+  locations: []
 });
+
+function normalizeLocations(rawLocations, hotDir, coldDir) {
+  const src = Array.isArray(rawLocations) && rawLocations.length > 0
+    ? rawLocations
+    : [
+        { id: 'loc-ssd-hot', label: 'SSD 120GB (Hot)', path: hotDir, tier: 'hot', enabled: true },
+        { id: 'loc-hdd-cold', label: 'HDD 2TB (Cold)', path: coldDir, tier: 'cold', enabled: true }
+      ];
+  const seenPaths = new Set();
+  const out = [];
+  for (let i = 0; i < src.length; i++) {
+    const item = src[i];
+    if (!item || typeof item !== 'object') continue;
+    const cleanPath = String(item.path || '').trim().replace(/\/+$/, '') || '/';
+    if (!String(item.path || '').trim() || seenPaths.has(cleanPath)) continue;
+    seenPaths.add(cleanPath);
+    const tier = item.tier === 'cold' ? 'cold' : 'hot';
+    out.push({
+      id: String(item.id || `loc-${tier}-${i + 1}`).trim(),
+      label: String(item.label || path.basename(cleanPath) || `${tier.toUpperCase()} ${i + 1}`).trim().slice(0, 64),
+      path: cleanPath,
+      tier,
+      enabled: item.enabled !== false
+    });
+  }
+  return out;
+}
 
 function dateKeyFor(ms) {
   const d = new Date(ms);
@@ -164,10 +192,15 @@ export class ModelTierStorageManager {
     const pinnedHotModels = uniqueStringList(merged.pinnedHotModels);
     const hotSet = new Set(pinnedHotModels);
     const pinnedColdModels = uniqueStringList(merged.pinnedColdModels).filter((m) => !hotSet.has(m));
+    const hotDirRaw = String(merged.hotDir || DEFAULT_HOT_MODEL_DIR).trim();
+    const coldDirRaw = String(merged.coldDir || DEFAULT_COLD_MODEL_DIR).trim();
+    const locations = normalizeLocations(merged.locations, hotDirRaw, coldDirRaw);
+    const primaryHot = locations.find((l) => l.enabled && l.tier === 'hot')?.path || hotDirRaw;
+    const primaryCold = locations.find((l) => l.enabled && l.tier === 'cold')?.path || coldDirRaw;
     return {
       enabled: merged.enabled !== false,
-      hotDir: String(merged.hotDir || DEFAULT_HOT_MODEL_DIR).trim(),
-      coldDir: String(merged.coldDir || DEFAULT_COLD_MODEL_DIR).trim(),
+      hotDir: primaryHot,
+      coldDir: primaryCold,
       mode: merged.mode === 'move' ? 'move' : 'cache',
       autoPromoteEnabled: merged.autoPromoteEnabled !== false,
       promoteMinHits: Math.max(1, Math.min(100, Math.round(Number(merged.promoteMinHits) || 3))),
@@ -177,7 +210,8 @@ export class ModelTierStorageManager {
       moveCooldownHours: Math.max(0, Math.min(168, Number(merged.moveCooldownHours) ?? 12)),
       demoteIdleDays: Math.max(1, Math.min(90, Number(merged.demoteIdleDays) || 7)),
       pinnedHotModels,
-      pinnedColdModels
+      pinnedColdModels,
+      locations
     };
   }
 
@@ -185,8 +219,19 @@ export class ModelTierStorageManager {
     const cur = this.getSettings();
     const next = { ...cur };
     if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
-    if (typeof patch.hotDir === 'string' && patch.hotDir.trim()) next.hotDir = patch.hotDir.trim();
-    if (typeof patch.coldDir === 'string' && patch.coldDir.trim()) next.coldDir = patch.coldDir.trim();
+    if (typeof patch.hotDir === 'string' && patch.hotDir.trim()) {
+      next.hotDir = patch.hotDir.trim();
+      const idx = next.locations.findIndex((l) => l.tier === 'hot');
+      if (idx >= 0) next.locations = next.locations.map((l, i) => (i === idx ? { ...l, path: next.hotDir } : l));
+    }
+    if (typeof patch.coldDir === 'string' && patch.coldDir.trim()) {
+      next.coldDir = patch.coldDir.trim();
+      const idx = next.locations.findIndex((l) => l.tier === 'cold');
+      if (idx >= 0) next.locations = next.locations.map((l, i) => (i === idx ? { ...l, path: next.coldDir } : l));
+    }
+    if (Array.isArray(patch.locations)) {
+      next.locations = normalizeLocations(patch.locations, next.hotDir, next.coldDir);
+    }
     if (patch.mode === 'cache' || patch.mode === 'move') next.mode = patch.mode;
     if (typeof patch.autoPromoteEnabled === 'boolean') next.autoPromoteEnabled = patch.autoPromoteEnabled;
     if (patch.promoteMinHits !== undefined) next.promoteMinHits = Math.max(1, Math.min(100, Math.round(Number(patch.promoteMinHits) || 3)));
@@ -208,6 +253,43 @@ export class ModelTierStorageManager {
       try { this._saveConfig?.(cfgObj); } catch {}
     }
     return this.getSettings();
+  }
+
+  addLocation({ label = '', path: dirPath = '', tier = 'hot', enabled = true } = {}) {
+    const cleanPath = String(dirPath || '').trim().replace(/\/+$/, '');
+    if (!cleanPath) return { ok: false, reason: 'PATH_REQUIRED' };
+    const cleanTier = tier === 'cold' ? 'cold' : 'hot';
+    const cur = this.getSettings();
+    if (cur.locations.some((l) => l.path === cleanPath)) {
+      return { ok: false, reason: 'LOCATION_ALREADY_EXISTS' };
+    }
+    const loc = {
+      id: `loc-${cleanTier}-${Date.now().toString(36)}`,
+      label: String(label || path.basename(cleanPath) || `${cleanTier.toUpperCase()} folder`).trim().slice(0, 64),
+      path: cleanPath,
+      tier: cleanTier,
+      enabled: enabled !== false
+    };
+    const locations = [...cur.locations, loc];
+    this.updateSettings({ locations });
+    this._recordEvent({ type: 'location_add', location: loc });
+    return { ok: true, location: loc, locations: this.getSettings().locations };
+  }
+
+  removeLocation(idOrPath = '') {
+    const target = String(idOrPath || '').trim();
+    if (!target) return { ok: false, reason: 'ID_REQUIRED' };
+    const cur = this.getSettings();
+    const next = cur.locations.filter((l) => l.id !== target && l.path !== target);
+    if (next.length === cur.locations.length) {
+      return { ok: false, reason: 'LOCATION_NOT_FOUND' };
+    }
+    if (next.length === 0) {
+      return { ok: false, reason: 'CANNOT_REMOVE_LAST_LOCATION' };
+    }
+    this.updateSettings({ locations: next });
+    this._recordEvent({ type: 'location_remove', target });
+    return { ok: true, locations: this.getSettings().locations };
   }
 
   setModelPin(modelName, pin = 'auto') {
@@ -240,47 +322,50 @@ export class ModelTierStorageManager {
   getUnifiedGgufCatalog() {
     const settings = this.getSettings();
     const nowMs = this._nowFn();
-    const hotList = settings.hotDir ? (this._catalogScannerFn(settings.hotDir) || []) : [];
-    const coldList = settings.coldDir ? (this._catalogScannerFn(settings.coldDir) || []) : [];
     const hotSet = new Set(settings.pinnedHotModels);
     const coldSet = new Set(settings.pinnedColdModels);
     const merged = new Map();
 
-    for (const item of coldList) {
-      merged.set(item.model, {
-        ...item,
-        coldPath: item.path,
-        hotPath: '',
-        tier: 'cold'
-      });
-    }
-    for (const item of hotList) {
-      const existing = merged.get(item.model);
-      if (existing) {
-        existing.hotPath = item.path;
-        existing.path = item.path; // Prefer SSD hot path automatically!
-        existing.activePath = item.path;
-        existing.tier = 'hot+cold';
-        if (item.sizeBytes > existing.sizeBytes) existing.sizeBytes = item.sizeBytes;
-      } else {
-        merged.set(item.model, {
-          ...item,
-          hotPath: item.path,
-          coldPath: '',
-          activePath: item.path,
-          tier: 'hot'
-        });
+    const scanOrder = settings.locations.filter((l) => l.enabled);
+    for (const loc of scanOrder) {
+      const found = this._catalogScannerFn(loc.path) || [];
+      for (const item of found) {
+        const copyInfo = {
+          locationId: loc.id,
+          label: loc.label,
+          tier: loc.tier,
+          path: item.path,
+          sizeBytes: item.sizeBytes
+        };
+        const existing = merged.get(item.model);
+        if (!existing) {
+          merged.set(item.model, {
+            ...item,
+            hotPath: loc.tier === 'hot' ? item.path : '',
+            coldPath: loc.tier === 'cold' ? item.path : '',
+            copies: [copyInfo]
+          });
+        } else {
+          existing.copies.push(copyInfo);
+          if (loc.tier === 'hot' && !existing.hotPath) existing.hotPath = item.path;
+          if (loc.tier === 'cold' && !existing.coldPath) existing.coldPath = item.path;
+          if (item.sizeBytes > existing.sizeBytes) existing.sizeBytes = item.sizeBytes;
+        }
       }
     }
 
     const out = [];
     for (const item of merged.values()) {
       const activePath = item.hotPath || item.coldPath || item.path;
+      const tier = item.hotPath && item.coldPath
+        ? 'hot+cold'
+        : (item.hotPath ? 'hot' : 'cold');
       const pin = hotSet.has(item.model) ? 'hot' : (coldSet.has(item.model) ? 'cold' : 'auto');
       out.push({
         ...item,
         path: activePath,
         activePath,
+        tier,
         pin,
         usage: this._getUsageSummary(item.model, nowMs)
       });
@@ -524,6 +609,7 @@ export class ModelTierStorageManager {
     return {
       enabled: settings.enabled,
       settings,
+      locations: settings.locations.map((loc) => ({ ...loc, ...this._diskInfoFn(loc.path) })),
       disks: {
         hot: { path: settings.hotDir, ...this._diskInfoFn(settings.hotDir) },
         cold: { path: settings.coldDir, ...this._diskInfoFn(settings.coldDir) }

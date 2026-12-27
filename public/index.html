@@ -4161,6 +4161,28 @@
                     <input id="tier-daily-tbw" type="number" min="1" max="1000" value="60" />
                   </label>
                 </div>
+                <div id="tier-locations-block" class="mt-12">
+                  <div class="muted small-text" style="margin-bottom:4px;"><strong>📁 Các thư mục lưu model trên ổ cứng (tự ưu tiên bản Hot/SSD khi có ở nhiều nơi):</strong></div>
+                  <div id="tier-locations-list"></div>
+                  <div class="form-row mt-8" style="align-items:flex-end;">
+                    <label>
+                      <span>Tên gợi nhớ</span>
+                      <input id="tier-add-label" type="text" placeholder="vd: NVMe Games / NAS 2TB" />
+                    </label>
+                    <label style="flex:2;">
+                      <span>Đường dẫn thư mục</span>
+                      <input id="tier-add-path" type="text" placeholder="/media/tun/NAS 2TB/ModelAI" />
+                    </label>
+                    <label>
+                      <span>Phân loại</span>
+                      <select id="tier-add-tier">
+                        <option value="hot">🔥 Hot (SSD/NVMe)</option>
+                        <option value="cold">❄️ Cold (HDD/NAS)</option>
+                      </select>
+                    </label>
+                    <button type="button" id="btn-tier-add-loc" class="btn btn-xs">+ Thêm thư mục</button>
+                  </div>
+                </div>
                 <div id="tier-models-list" class="mt-12"></div>
                 <div class="form-footer">
                   <span id="tier-disk-summary" class="muted small-text">—</span>

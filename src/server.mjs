@@ -386,7 +386,7 @@ import { PostTaskEvolutionManager } from './post-task-evolution.mjs';
 import { LocalRuntimeSwitcher } from './local-runtime-switcher.mjs';
 import { ModelTierStorageManager } from './model-tier-storage.mjs';
 
-let APP_VERSION = '5.25.157';
+let APP_VERSION = '5.25.158';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -10443,6 +10443,7 @@ async function handleRequestInner(req, res) {
       '/api/ai-control/model-tiers/settings',
       '/api/ai-control/model-tiers/pin',
       '/api/ai-control/model-tiers/rebalance',
+      '/api/ai-control/model-tiers/locations',
       '/api/ai-control/set-local-engine',
       '/api/ai-control/toggle-engine',
       '/api/ai-control/local-ai-config',
@@ -18872,6 +18873,16 @@ async function handleRequestInner(req, res) {
         }
         modelTierStorage.rebalance({ force: Boolean(body?.force), reason: 'api_manual' }).catch(() => {});
         return sendJson(res, 200, { ok: true, started: true, ...modelTierStorage.getStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/ai-control/model-tiers/locations') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = modelTierStorage.addLocation(body || {});
+        return sendJson(res, out.ok ? 200 : 400, { ...out, ...modelTierStorage.getStatus() });
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/ai-control/model-tiers/locations/')) {
+        const locId = decodeURIComponent(pathname.slice('/api/ai-control/model-tiers/locations/'.length));
+        const out = modelTierStorage.removeLocation(locId);
+        return sendJson(res, out.ok ? 200 : 400, { ...out, ...modelTierStorage.getStatus() });
       }
       if (req.method === 'POST' && pathname === '/api/ai-control/set-strata-idle') {
         const body = await readJsonBody(req).catch(() => ({}));

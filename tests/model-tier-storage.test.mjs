@@ -150,3 +150,45 @@ test('auto-promote respects promoteMinHits, pinnedColdModels, TBW guard, LRU evi
 
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('multi-folder custom storage locations scan across 3+ folders, prefer hot copy, and support remove', () => {
+  const root = makeTmpDir('tunlink-tier-loc-');
+  const ssdDir = path.join(root, 'ssd');
+  const hddDir = path.join(root, 'hdd');
+  const nvme2Dir = path.join(root, 'nvme2');
+  const dataDir = path.join(root, 'data');
+  fs.mkdirSync(ssdDir, { recursive: true });
+  fs.mkdirSync(hddDir, { recursive: true });
+  fs.mkdirSync(nvme2Dir, { recursive: true });
+  fs.writeFileSync(path.join(hddDir, 'Shared.gguf'), 'X'.repeat(2048));
+  fs.writeFileSync(path.join(nvme2Dir, 'Shared.gguf'), 'X'.repeat(2048));
+  fs.writeFileSync(path.join(nvme2Dir, 'FastOnly.gguf'), 'Y'.repeat(1024));
+
+  const cfg = {};
+  const mgr = new ModelTierStorageManager({
+    dataDir,
+    config: { hotDir: ssdDir, coldDir: hddDir },
+    getConfig: () => cfg,
+    saveConfig: () => {}
+  });
+
+  const add = mgr.addLocation({ label: 'NVMe Games', path: nvme2Dir, tier: 'hot' });
+  assert.equal(add.ok, true);
+  assert.equal(mgr.getSettings().locations.length, 3);
+
+  const cat = mgr.getUnifiedGgufCatalog();
+  const shared = cat.find((m) => m.model === 'Shared.gguf');
+  const fastOnly = cat.find((m) => m.model === 'FastOnly.gguf');
+  assert.equal(shared.tier, 'hot+cold');
+  assert.equal(shared.copies.length, 2);
+  assert.equal(shared.activePath, path.join(nvme2Dir, 'Shared.gguf')); // Prefers hot!
+  assert.equal(shared.pin, 'auto'); // Default stays auto
+  assert.equal(fastOnly.tier, 'hot');
+
+  const rm = mgr.removeLocation(add.location.id);
+  assert.equal(rm.ok, true);
+  assert.equal(mgr.getSettings().locations.length, 2);
+  assert.equal(mgr.getUnifiedGgufCatalog().find((m) => m.model === 'Shared.gguf').tier, 'cold');
+
+  fs.rmSync(root, { recursive: true, force: true });
+});
