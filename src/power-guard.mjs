@@ -138,6 +138,7 @@ export class PowerGuardManager {
     this.recentRestarts = [];
     this.stopped = false;
     this.lastError = null;
+    this._osIdleTimeoutSeconds = 0;
     this.dpmsEnforcer = dpmsEnforcer || (
       enableDpmsEnforcer && this.platform === 'linux'
         ? new LinuxAutoScreenOffEnforcer({ platform: this.platform })
@@ -189,19 +190,40 @@ export class PowerGuardManager {
     }
   }
 
+  syncOsIdleTimeout(seconds) {
+    const num = Number(seconds);
+    if (Number.isFinite(num) && num >= 10) {
+      this._osIdleTimeoutSeconds = Math.min(86400, Math.round(num));
+    } else if (num <= 0) {
+      this._osIdleTimeoutSeconds = 0;
+    }
+    this.syncDpmsEnforcer();
+    return this._osIdleTimeoutSeconds;
+  }
+
   syncDpmsEnforcer() {
     if (!this.dpmsEnforcer) return;
-    const secs = Number(this.policy.autoScreenOffSeconds);
+    const explicitSecs = this.policy.autoScreenOffSeconds != null
+      ? Number(this.policy.autoScreenOffSeconds)
+      : null;
+    const effectiveSecs = explicitSecs !== null ? explicitSecs : this._osIdleTimeoutSeconds;
     const wantsAutoOff =
       !this.stopped &&
       !this.policy.disableAutoScreenOff &&
       !this.policy.alwaysOn247 &&
-      Number.isFinite(secs) &&
-      secs > 0;
+      Number.isFinite(effectiveSecs) &&
+      effectiveSecs > 0;
     this.dpmsEnforcer.configure({
       enabled: wantsAutoOff,
-      timeoutSeconds: wantsAutoOff ? secs : 0
+      timeoutSeconds: wantsAutoOff ? effectiveSecs : 0
     });
+  }
+
+  async forceLinuxScreenOffNow(opts = {}) {
+    if (!this.dpmsEnforcer || typeof this.dpmsEnforcer.forceScreenOffNow !== 'function') {
+      return null;
+    }
+    return this.dpmsEnforcer.forceScreenOffNow(opts);
   }
 
   reconcile() {
@@ -298,7 +320,15 @@ export class PowerGuardManager {
       !this.policy.alwaysOn247 &&
       this.policy.autoScreenOffSeconds == null
     ) {
-      this.dpmsEnforcer.syncTimeoutFromOsIfUnset().catch(() => {});
+      Promise.resolve(this.dpmsEnforcer.syncTimeoutFromOsIfUnset())
+        .then((val) => {
+          const num = Number(val);
+          if (Number.isFinite(num) && num >= 10) {
+            this._osIdleTimeoutSeconds = Math.min(86400, Math.round(num));
+            this.syncDpmsEnforcer();
+          }
+        })
+        .catch(() => {});
     }
     return status;
   }

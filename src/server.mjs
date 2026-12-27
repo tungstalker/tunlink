@@ -157,8 +157,10 @@ import {
   getMachineSettingsStatus,
   executeMachineSettingAction,
   buildRemoteMachineSettingCommand,
+  powerGuard,
   restorePowerGuardOnStartup,
   stopPowerGuard,
+  updatePowerGuardPolicy,
   getActiveDesktopWindow,
   listDesktopWindows,
   focusDesktopWindow
@@ -381,7 +383,7 @@ import { createDiskHealthReader } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 
-let APP_VERSION = '5.25.153';
+let APP_VERSION = '5.25.154';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -21352,6 +21354,16 @@ async function handleRequestInner(req, res) {
             screenOffSeconds: body?.screenOffSeconds,
             screenOffNow: Boolean(body?.screenOffNow)
           });
+          if (body?.screenOffSeconds !== undefined) {
+            if (updated.screenOffSeconds === 0) {
+              updatePowerGuardPolicy({ disableAutoScreenOff: true, autoScreenOffSeconds: 0 });
+            } else {
+              updatePowerGuardPolicy({ disableAutoScreenOff: false, alwaysOn247: false, autoScreenOffSeconds: updated.screenOffSeconds });
+            }
+          }
+          if (body?.screenOffNow && process.platform === 'linux') {
+            powerGuard.forceLinuxScreenOffNow().catch(() => {});
+          }
           return sendJson(res, 200, { ok: true, ...updated });
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err?.message || 'Power manager update failed.' });
@@ -23952,8 +23964,16 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
     .finally(() => {
       verifyPendingUpdateAfterBoot().catch(() => {});
     });
-  restorePowerGuardOnStartup().catch(() => {});
-  startPowerManager({ applyDisplay: true }).catch(() => {});
+  (async () => {
+    try {
+      const pgStatus = await restorePowerGuardOnStartup();
+      const pgDisableScreenOff = Boolean(pgStatus?.policy?.disableAutoScreenOff || pgStatus?.policy?.alwaysOn247);
+      const pmStatus = await startPowerManager({ applyDisplay: !pgDisableScreenOff });
+      if (!pgDisableScreenOff && pmStatus?.screenOffSeconds > 0 && pgStatus?.policy?.autoScreenOffSeconds == null) {
+        powerGuard.syncOsIdleTimeout(pmStatus.screenOffSeconds);
+      }
+    } catch {}
+  })();
   initGpuFanOnStartup();
   const reconcileLocalEngineOnStartup = async () => {
     const pref = String(config.preferredLocalEngine || 'auto').toLowerCase();

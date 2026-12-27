@@ -12,9 +12,13 @@ import {
 } from '../src/power-guard.mjs';
 import {
   LinuxAutoScreenOffEnforcer,
+  isWaylandSession,
   parseMutterIdleTimeMs,
-  parseXsetDpmsOutput
+  parseXsetDpmsOutput,
+  readLinuxDisplayHardwareState,
+  resolveLinuxGuiEnv
 } from '../src/linux-dpms-guard.mjs';
+import { PowerManager } from '../src/power-manager.mjs';
 import {
   MACHINE_SETTING_ACTIONS,
   buildRemoteMachineSettingCommand,
@@ -436,4 +440,300 @@ test('buildRemoteMachineSettingCommand linux display commands set real DPMS time
   const screenOn = buildRemoteMachineSettingCommand('linux', 'screen_on');
   assert.match(screenOn.command, /xset dpms force on/);
   assert.match(screenOn.command, /PowerSaveMode i 0/);
+  assert.match(screenOff.command, /WAYLAND_DISPLAY=/);
+  assert.match(screenOff.command, /sleep 0\.4/);
+  assert.match(screenOn.command, /brightnessctl --restore/);
+});
+
+test('isWaylandSession and resolveLinuxGuiEnv detect Wayland even when DISPLAY=:0 coexists with unset XDG_SESSION_TYPE', () => {
+  assert.equal(isWaylandSession({ WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' }), true);
+  assert.equal(isWaylandSession({ XDG_SESSION_TYPE: 'wayland', DISPLAY: ':0' }), true);
+  assert.equal(isWaylandSession({ XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' }), false);
+  assert.equal(isWaylandSession({ DISPLAY: ':0' }), false);
+
+  const tmpRuntime = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-rt-'));
+  try {
+    fs.writeFileSync(path.join(tmpRuntime, 'wayland-0'), '');
+    fs.writeFileSync(path.join(tmpRuntime, 'bus'), '');
+    const env = resolveLinuxGuiEnv({
+      XDG_RUNTIME_DIR: tmpRuntime,
+      DISPLAY: ':0',
+      XDG_SESSION_TYPE: ''
+    });
+    assert.equal(env.WAYLAND_DISPLAY, 'wayland-0');
+    assert.equal(env.XDG_SESSION_TYPE, 'wayland');
+  } finally {
+    fs.rmSync(tmpRuntime, { recursive: true, force: true });
+  }
+});
+
+test('readLinuxDisplayHardwareState reads DRM connectors and active internal backlight accurately', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-drm-'));
+  const drmRoot = path.join(tmpDir, 'drm');
+  const backlightRoot = path.join(tmpDir, 'backlight');
+  try {
+    // External HDMI connected/enabled/On + internal eDP-1 disabled (lid closed) + backlight bl_power=0
+    const hdmi = path.join(drmRoot, 'card2-HDMI-A-1');
+    const edp = path.join(drmRoot, 'card1-eDP-1');
+    const bl = path.join(backlightRoot, 'intel_backlight');
+    fs.mkdirSync(hdmi, { recursive: true });
+    fs.mkdirSync(edp, { recursive: true });
+    fs.mkdirSync(bl, { recursive: true });
+
+    fs.writeFileSync(path.join(hdmi, 'status'), 'connected\n');
+    fs.writeFileSync(path.join(hdmi, 'enabled'), 'enabled\n');
+    fs.writeFileSync(path.join(hdmi, 'dpms'), 'On\n');
+    fs.writeFileSync(path.join(edp, 'status'), 'connected\n');
+    fs.writeFileSync(path.join(edp, 'enabled'), 'disabled\n');
+    fs.writeFileSync(path.join(edp, 'dpms'), 'Off\n');
+    fs.writeFileSync(path.join(bl, 'bl_power'), '0\n');
+    fs.writeFileSync(path.join(bl, 'actual_brightness'), '400\n');
+
+    let st = readLinuxDisplayHardwareState({ drmRoot, backlightRoot });
+    assert.equal(st.known, true);
+    assert.equal(st.hardwareOn, true);
+    assert.deepEqual(st.connectorsOn, ['card2-HDMI-A-1']);
+    assert.deepEqual(st.backlightsOn, []); // eDP-1 is disabled
+
+    // External HDMI Off -> hardware fully off
+    fs.writeFileSync(path.join(hdmi, 'dpms'), 'Off\n');
+    st = readLinuxDisplayHardwareState({ drmRoot, backlightRoot });
+    assert.equal(st.known, true);
+    assert.equal(st.hardwareOn, false);
+
+    // Enable internal eDP-1 with bl_power=0 & actual_brightness=400 -> backlight detected as ON
+    fs.writeFileSync(path.join(edp, 'enabled'), 'enabled\n');
+    st = readLinuxDisplayHardwareState({ drmRoot, backlightRoot });
+    assert.equal(st.known, true);
+    assert.equal(st.hardwareOn, true);
+    assert.deepEqual(st.backlightsOn, ['intel_backlight']);
+
+    // Turn backlight bl_power=4 (off) -> hardware off
+    fs.writeFileSync(path.join(bl, 'bl_power'), '4\n');
+    st = readLinuxDisplayHardwareState({ drmRoot, backlightRoot });
+    assert.equal(st.hardwareOn, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('LinuxAutoScreenOffEnforcer bounces Wayland PowerSaveMode 0->3 when DRM stays On and dims/restores stuck internal backlight', async () => {
+  const state = {
+    idleMs: 920_000,
+    powerSaveMode: 3,
+    screenSaverActive: false,
+    hw: { known: true, hardwareOn: true, connectorsOn: ['card1-eDP-1'], backlightsOn: ['intel_backlight'] }
+  };
+  const calls = [];
+  const modeChanges = [];
+
+  const execImpl = async (bin, args) => {
+    calls.push(`${bin} ${args.join(' ')}`);
+    if (bin === 'gdbus' && args.includes('org.gnome.Mutter.IdleMonitor.GetIdletime')) {
+      return { stdout: `(uint64 ${state.idleMs},)` };
+    }
+    if (bin === 'gdbus' && args.includes('org.gnome.ScreenSaver.GetActive')) {
+      return { stdout: `(${state.screenSaverActive},)` };
+    }
+    if (bin === 'gdbus' && args.includes('org.gnome.SessionManager.IsInhibited')) {
+      return { stdout: '(false,)' };
+    }
+    if (bin === 'busctl' && args.includes('get-property')) {
+      return { stdout: `i ${state.powerSaveMode}` };
+    }
+    if (bin === 'busctl' && args.includes('Set') && args.includes('PowerSaveMode')) {
+      const m = Number(args[args.length - 1]);
+      state.powerSaveMode = m;
+      modeChanges.push(m);
+      return { stdout: '' };
+    }
+    return { stdout: '' };
+  };
+
+  const enforcer = new LinuxAutoScreenOffEnforcer({
+    platform: 'linux',
+    checkIntervalMs: 60_000,
+    waylandWakePollMs: 60_000,
+    bounceDelayMs: 0,
+    envProvider: () => ({ WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' }), // unset XDG_SESSION_TYPE
+    execImpl,
+    hardwareStateProvider: () => state.hw
+  });
+  enforcer.configure({ enabled: true, timeoutSeconds: 900 });
+
+  const bounceRes = await enforcer.checkOnce();
+  assert.equal(bounceRes.action, 'dpms_bounce_wayland');
+  assert.deepEqual(modeChanges, [0, 3]);
+  assert.ok(calls.includes('brightnessctl --save'));
+  assert.ok(calls.includes('brightnessctl set 0'));
+  assert.equal(enforcer.dimmedBacklightByEnforcer, true);
+
+  // User wakes screen -> restores PowerSaveMode 0 and brightnessctl --restore
+  state.idleMs = 100;
+  const wakeRes = await enforcer.checkOnce();
+  assert.equal(wakeRes.action, 'active');
+  assert.equal(modeChanges.at(-1), 0);
+  assert.ok(calls.includes('brightnessctl --restore'));
+  assert.equal(enforcer.dimmedBacklightByEnforcer, false);
+
+  enforcer.stop();
+});
+
+test('LinuxAutoScreenOffEnforcer enforces hardware off when ScreenSaver is active after grace period, falls back to gdbus, and supports forceScreenOffNow', async () => {
+  const state = {
+    idleMs: 25_000, // well below 900s timeout
+    screenSaverActive: true,
+    powerSaveMode: 0
+  };
+  const gdbusSets = [];
+
+  const execImpl = async (bin, args) => {
+    if (bin === 'busctl') {
+      throw new Error('busctl not found');
+    }
+    if (bin === 'gdbus' && args.includes('org.gnome.Mutter.IdleMonitor.GetIdletime')) {
+      return { stdout: `(uint64 ${state.idleMs},)` };
+    }
+    if (bin === 'gdbus' && args.includes('org.gnome.ScreenSaver.GetActive')) {
+      return { stdout: `(${state.screenSaverActive},)` };
+    }
+    if (bin === 'gdbus' && args.includes('org.freedesktop.DBus.Properties.Get')) {
+      return { stdout: `(<int32 ${state.powerSaveMode}>,)` };
+    }
+    if (bin === 'gdbus' && args.includes('org.freedesktop.DBus.Properties.Set')) {
+      const m = /int32\s+(\d+)/.exec(args[args.length - 1]);
+      if (m) {
+        state.powerSaveMode = Number(m[1]);
+        gdbusSets.push(state.powerSaveMode);
+      }
+      return { stdout: '()' };
+    }
+    return { stdout: '' };
+  };
+
+  const enforcer = new LinuxAutoScreenOffEnforcer({
+    platform: 'linux',
+    checkIntervalMs: 60_000,
+    waylandWakePollMs: 60_000,
+    screenSaverGraceMs: 15_000,
+    envProvider: () => ({ XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' }),
+    execImpl
+  });
+  enforcer.configure({ enabled: true, timeoutSeconds: 900 });
+
+  // ScreenSaver blank curtain active & idle >= 15s -> forces hardware DPMS off via gdbus fallback
+  const res = await enforcer.checkOnce();
+  assert.equal(res.action, 'dpms_off_wayland');
+  assert.deepEqual(gdbusSets, [3]);
+
+  // forceScreenOffNow sets PowerSaveMode=3 and arms wake poll
+  state.powerSaveMode = 0;
+  const manual = await enforcer.forceScreenOffNow();
+  assert.equal(manual.ok, true);
+  assert.equal(manual.action, 'dpms_off_wayland');
+  assert.equal(state.powerSaveMode, 3);
+  assert.ok(enforcer._wakeTimer !== null);
+
+  enforcer.stop();
+});
+
+test('PowerGuardManager preserves syncOsIdleTimeout across unrelated applyPolicyPatch calls', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-pg-sync-'));
+  const statePath = path.join(tmpDir, 'power-guard.state.json');
+  try {
+    const fakeDpmsEnforcer = {
+      configure(opts) {
+        this.last = opts;
+      },
+      stop() {},
+      getStatus() {
+        return { active: Boolean(this.last?.enabled), timeoutSeconds: this.last?.timeoutSeconds || 0 };
+      }
+    };
+    const { spawnImpl } = makeMockSpawner();
+    const mgr = new PowerGuardManager({
+      statePath,
+      platform: 'linux',
+      spawnImpl,
+      dpmsEnforcer: fakeDpmsEnforcer
+    });
+
+    mgr.syncOsIdleTimeout(300);
+    assert.deepEqual(fakeDpmsEnforcer.last, { enabled: true, timeoutSeconds: 300 });
+
+    // Unrelated policy patch while autoScreenOffSeconds is still null must NOT disable dpmsEnforcer
+    const st = mgr.applyPolicyPatch({ disableAutoSleep: true, lidIgnore: true });
+    assert.deepEqual(fakeDpmsEnforcer.last, { enabled: true, timeoutSeconds: 300 });
+    assert.equal(st.dpmsEnforcer.active, true);
+    assert.equal(st.dpmsEnforcer.timeoutSeconds, 300);
+
+    // Explicit disableAutoScreenOff must disable dpmsEnforcer
+    mgr.applyPolicyPatch({ disableAutoScreenOff: true });
+    assert.deepEqual(fakeDpmsEnforcer.last, { enabled: false, timeoutSeconds: 0 });
+
+    mgr.stop();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('PowerManager sets Mutter PowerSaveMode=3 on Wayland, xset s off on X11, and SendMessageTimeout on Windows', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-pm-'));
+  try {
+    // Wayland
+    const wlCalls = [];
+    const pmWl = new PowerManager({
+      statePath: path.join(tmpDir, 'wl.json'),
+      platform: 'linux',
+      env: { XDG_SESSION_TYPE: 'wayland', XDG_CURRENT_DESKTOP: 'ubuntu:GNOME', WAYLAND_DISPLAY: 'wayland-0' },
+      spawnImpl: makeMockSpawner().spawnImpl,
+      execImpl: async (bin, args) => { wlCalls.push(`${bin} ${args.join(' ')}`); return { stdout: '' }; },
+      whichImpl: (b) => ['systemd-inhibit', 'gsettings', 'gdbus', 'busctl'].includes(b),
+      autoRegisterExitHooks: false
+    });
+    const wlRes = await pmWl.turnScreenOffNow();
+    assert.equal(wlRes.ok, true);
+    assert.equal(wlRes.method, 'mutter-powersave-off');
+    assert.ok(wlCalls.some((c) => c.includes('org.gnome.ScreenSaver.SetActive')));
+    assert.ok(wlCalls.some((c) => c.includes('PowerSaveMode i 3')));
+    pmWl.stop();
+
+    // X11
+    const x11Calls = [];
+    const pmX11 = new PowerManager({
+      statePath: path.join(tmpDir, 'x11.json'),
+      platform: 'linux',
+      env: { XDG_SESSION_TYPE: 'x11', XDG_CURRENT_DESKTOP: 'XFCE', DISPLAY: ':0' },
+      spawnImpl: makeMockSpawner().spawnImpl,
+      execImpl: async (bin, args) => { x11Calls.push(`${bin} ${args.join(' ')}`); return { stdout: '' }; },
+      whichImpl: (b) => ['systemd-inhibit', 'xset'].includes(b),
+      autoRegisterExitHooks: false
+    });
+    await pmX11.applyScreenOffTimeout(240);
+    assert.ok(x11Calls.includes('xset s off'));
+    assert.ok(x11Calls.includes('xset +dpms'));
+    assert.ok(x11Calls.includes('xset dpms 240 240 240'));
+    pmX11.stop();
+
+    // Windows
+    const winCalls = [];
+    const pmWin = new PowerManager({
+      statePath: path.join(tmpDir, 'win.json'),
+      platform: 'win32',
+      env: {},
+      spawnImpl: makeMockSpawner().spawnImpl,
+      execImpl: async (bin, args) => { winCalls.push({ bin, args }); return { stdout: '' }; },
+      autoRegisterExitHooks: false
+    });
+    const winOff = await pmWin.turnScreenOffNow();
+    assert.equal(winOff.ok, true);
+    assert.equal(winOff.method, 'win32-SendMessageTimeout-SC_MONITORPOWER');
+    const b64 = winCalls[0].args[winCalls[0].args.indexOf('-EncodedCommand') + 1];
+    const decoded = Buffer.from(b64, 'base64').toString('utf16le');
+    assert.match(decoded, /SendMessageTimeout/);
+    assert.match(decoded, /0xF170/);
+    pmWin.stop();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

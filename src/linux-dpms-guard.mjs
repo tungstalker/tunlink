@@ -10,9 +10,93 @@ const execFileAsync = promisify(execFile);
 const MUTTER_DISPLAY_DEST = 'org.gnome.Mutter.DisplayConfig';
 const MUTTER_DISPLAY_PATH = '/org/gnome/Mutter/DisplayConfig';
 const DBUS_PROPS_IFACE = 'org.freedesktop.DBus.Properties';
+const INTERNAL_PANEL_RE = /(?:^|-)(?:eDP|LVDS|DSI)(?:-|\d|$)/i;
+const GNOME_DESKTOP_RE = /gnome|ubuntu|unity|budgie/i;
 
 async function defaultExecFileAsync(bin, args = [], opts = {}) {
   return execFileAsync(bin, args, { timeout: 3500, ...opts });
+}
+
+/**
+ * Determine whether the session environment represents a Wayland session.
+ */
+export function isWaylandSession(env = {}) {
+  const st = String(env?.XDG_SESSION_TYPE || '').trim().toLowerCase();
+  if (st === 'wayland') return true;
+  if (st === 'x11') return false;
+  return Boolean(env?.WAYLAND_DISPLAY);
+}
+
+/**
+ * Inspect Linux DRM connectors and internal backlight sysfs nodes to detect
+ * whether hardware display output or backlight power is still active.
+ */
+export function readLinuxDisplayHardwareState({
+  drmRoot = '/sys/class/drm',
+  backlightRoot = '/sys/class/backlight'
+} = {}) {
+  const connectorsOn = [];
+  const backlightsOn = [];
+  let sawAnyConnector = false;
+  let hasInternalPanelEnabled = false;
+  let sawAnyBacklight = false;
+
+  const readTrimmed = (filePath) => {
+    try {
+      if (!fs.existsSync(filePath)) return '';
+      return String(fs.readFileSync(filePath, 'utf8') || '').trim();
+    } catch {
+      return '';
+    }
+  };
+
+  try {
+    if (drmRoot && fs.existsSync(drmRoot)) {
+      const entries = fs.readdirSync(drmRoot);
+      for (const entry of entries) {
+        if (!/^card\d+-/.test(entry)) continue;
+        const dir = path.join(drmRoot, entry);
+        const status = readTrimmed(path.join(dir, 'status'));
+        if (!status) continue;
+        sawAnyConnector = true;
+        const enabled = readTrimmed(path.join(dir, 'enabled'));
+        if (status !== 'connected' || enabled !== 'enabled') continue;
+        if (INTERNAL_PANEL_RE.test(entry)) {
+          hasInternalPanelEnabled = true;
+        }
+        const dpms = readTrimmed(path.join(dir, 'dpms'));
+        if (/^on$/i.test(dpms)) {
+          connectorsOn.push(entry);
+        }
+      }
+    }
+  } catch {}
+
+  if (hasInternalPanelEnabled || !sawAnyConnector) {
+    try {
+      if (backlightRoot && fs.existsSync(backlightRoot)) {
+        const entries = fs.readdirSync(backlightRoot);
+        for (const entry of entries) {
+          const dir = path.join(backlightRoot, entry);
+          const blPower = readTrimmed(path.join(dir, 'bl_power'));
+          const actualRaw = readTrimmed(path.join(dir, 'actual_brightness')) || readTrimmed(path.join(dir, 'brightness'));
+          if (blPower === '' && actualRaw === '') continue;
+          sawAnyBacklight = true;
+          const actual = Number(actualRaw);
+          if ((blPower === '' || blPower === '0') && Number.isFinite(actual) && actual > 0) {
+            backlightsOn.push(entry);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  return {
+    known: sawAnyConnector || sawAnyBacklight,
+    hardwareOn: connectorsOn.length > 0 || backlightsOn.length > 0,
+    connectorsOn,
+    backlightsOn
+  };
 }
 
 /**
@@ -47,6 +131,9 @@ export function resolveLinuxGuiEnv(baseEnv = process.env) {
       const found = candidates.find((p) => fs.existsSync(p));
       if (found) env.XAUTHORITY = found;
     }
+  }
+  if (!env.XDG_SESSION_TYPE && env.WAYLAND_DISPLAY) {
+    env.XDG_SESSION_TYPE = 'wayland';
   }
   if (!env.DISPLAY) {
     try {
@@ -107,15 +194,25 @@ export class LinuxAutoScreenOffEnforcer {
     checkIntervalMs = 15000,
     waylandWakePollMs = 750,
     forceCooldownMs = 45000,
+    bounceDelayMs = 350,
+    screenSaverGraceMs = 15000,
     envProvider = () => resolveLinuxGuiEnv(process.env),
-    execImpl = defaultExecFileAsync
+    execImpl = defaultExecFileAsync,
+    hardwareStateProvider = (
+      execImpl === defaultExecFileAsync
+        ? () => readLinuxDisplayHardwareState()
+        : () => ({ known: false, hardwareOn: false, connectorsOn: [], backlightsOn: [] })
+    )
   } = {}) {
     this.platform = platform;
     this.checkIntervalMs = checkIntervalMs;
     this.waylandWakePollMs = waylandWakePollMs;
     this.forceCooldownMs = forceCooldownMs;
+    this.bounceDelayMs = bounceDelayMs;
+    this.screenSaverGraceMs = screenSaverGraceMs;
     this.envProvider = envProvider;
     this.execImpl = execImpl;
+    this.hardwareStateProvider = hardwareStateProvider;
 
     this.timeoutSeconds = 0;
     this.enabled = false;
@@ -127,8 +224,18 @@ export class LinuxAutoScreenOffEnforcer {
     this.lastIdleMs = null;
     this.lastForcedOffAt = 0;
     this.forcedOffViaWayland = false;
+    this.forcedOffMutterOnX11 = false;
+    this.dimmedBacklightByEnforcer = false;
     this.lastAction = 'idle';
     this.lastError = null;
+  }
+
+  _sleep(ms) {
+    if (!(ms > 0)) return Promise.resolve();
+    return new Promise((resolve) => {
+      const t = setTimeout(resolve, ms);
+      if (typeof t.unref === 'function') t.unref();
+    });
   }
 
   _clearTimers() {
@@ -148,31 +255,129 @@ export class LinuxAutoScreenOffEnforcer {
   }
 
   async _setWaylandPowerSave(mode, env) {
-    return this.execImpl(
-      'busctl',
-      [
-        '--user',
-        'call',
-        MUTTER_DISPLAY_DEST,
-        MUTTER_DISPLAY_PATH,
-        DBUS_PROPS_IFACE,
-        'Set',
-        'ssv',
-        MUTTER_DISPLAY_DEST,
-        'PowerSaveMode',
-        'i',
-        String(mode)
-      ],
-      { env, timeout: 3500 }
-    );
+    try {
+      return await this.execImpl(
+        'busctl',
+        [
+          '--user',
+          'call',
+          MUTTER_DISPLAY_DEST,
+          MUTTER_DISPLAY_PATH,
+          DBUS_PROPS_IFACE,
+          'Set',
+          'ssv',
+          MUTTER_DISPLAY_DEST,
+          'PowerSaveMode',
+          'i',
+          String(mode)
+        ],
+        { env, timeout: 3500 }
+      );
+    } catch (busctlErr) {
+      try {
+        return await this.execImpl(
+          'gdbus',
+          [
+            'call',
+            '--session',
+            '--dest',
+            MUTTER_DISPLAY_DEST,
+            '--object-path',
+            MUTTER_DISPLAY_PATH,
+            '--method',
+            `${DBUS_PROPS_IFACE}.Set`,
+            MUTTER_DISPLAY_DEST,
+            'PowerSaveMode',
+            `<int32 ${mode}>`
+          ],
+          { env, timeout: 3500 }
+        );
+      } catch {
+        throw busctlErr;
+      }
+    }
+  }
+
+  async _getWaylandPowerSave(env) {
+    try {
+      const prop = await this.execImpl(
+        'busctl',
+        [
+          '--user',
+          'get-property',
+          MUTTER_DISPLAY_DEST,
+          MUTTER_DISPLAY_PATH,
+          MUTTER_DISPLAY_DEST,
+          'PowerSaveMode'
+        ],
+        { env, timeout: 2500 }
+      );
+      const m = /\bi\s+(-?\d+)\b/.exec(String(prop?.stdout || ''));
+      if (m) return Number(m[1]);
+    } catch {}
+
+    try {
+      const prop = await this.execImpl(
+        'gdbus',
+        [
+          'call',
+          '--session',
+          '--dest',
+          MUTTER_DISPLAY_DEST,
+          '--object-path',
+          MUTTER_DISPLAY_PATH,
+          '--method',
+          `${DBUS_PROPS_IFACE}.Get`,
+          MUTTER_DISPLAY_DEST,
+          'PowerSaveMode'
+        ],
+        { env, timeout: 2500 }
+      );
+      const m = /int32\s+(-?\d+)/i.exec(String(prop?.stdout || ''));
+      if (m) return Number(m[1]);
+    } catch {}
+
+    return null;
+  }
+
+  async _dimInternalBacklightIfNeeded(env, hw) {
+    if (!hw?.known || !Array.isArray(hw.backlightsOn) || hw.backlightsOn.length === 0) {
+      return false;
+    }
+    try {
+      if (!this.dimmedBacklightByEnforcer) {
+        await this.execImpl('brightnessctl', ['--save'], { env, timeout: 2500 }).catch(() => {});
+      }
+      await this.execImpl('brightnessctl', ['set', '0'], { env, timeout: 2500 });
+      this.dimmedBacklightByEnforcer = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async _restoreInternalBacklightIfNeeded(env) {
+    if (!this.dimmedBacklightByEnforcer) return;
+    this.dimmedBacklightByEnforcer = false;
+    try {
+      await this.execImpl('brightnessctl', ['--restore'], { env, timeout: 2500 });
+    } catch {}
   }
 
   _restoreWaylandDisplayBestEffort(env) {
+    const needMutter = this.forcedOffViaWayland || this.forcedOffMutterOnX11;
+    const needBacklight = this.dimmedBacklightByEnforcer;
     this.forcedOffViaWayland = false;
+    this.forcedOffMutterOnX11 = false;
     this._clearWakeTimer();
     try {
       const targetEnv = env || this.envProvider();
-      Promise.resolve(this._setWaylandPowerSave(0, targetEnv)).catch(() => {});
+      if (needMutter) {
+        Promise.resolve(this._setWaylandPowerSave(0, targetEnv)).catch(() => {});
+      }
+      if (needBacklight) {
+        Promise.resolve(this._restoreInternalBacklightIfNeeded(targetEnv)).catch(() => {});
+      }
     } catch {}
   }
 
@@ -184,7 +389,7 @@ export class LinuxAutoScreenOffEnforcer {
       this._clearTimers();
       this.enabled = false;
       this.timeoutSeconds = 0;
-      if (this.forcedOffViaWayland) {
+      if (this.forcedOffViaWayland || this.forcedOffMutterOnX11 || this.dimmedBacklightByEnforcer) {
         this._restoreWaylandDisplayBestEffort();
       }
       return;
@@ -192,7 +397,7 @@ export class LinuxAutoScreenOffEnforcer {
 
     this.stopped = false;
     this.enabled = true;
-    this.timeoutSeconds = Math.max(60, Math.min(86400, Math.round(numSec)));
+    this.timeoutSeconds = Math.max(10, Math.min(86400, Math.round(numSec)));
     if (!this._timer) {
       this._timer = setInterval(() => {
         this.checkOnce().catch(() => {});
@@ -214,7 +419,7 @@ export class LinuxAutoScreenOffEnforcer {
       );
       const m = /(?:uint32\s+)?(\d+)/.exec(String(res?.stdout || ''));
       const val = m ? Number(m[1]) : 0;
-      if (Number.isFinite(val) && val >= 60 && val <= 86400) {
+      if (Number.isFinite(val) && val >= 10 && val <= 86400) {
         this.configure({ enabled: true, timeoutSeconds: val });
         return val;
       }
@@ -253,7 +458,7 @@ export class LinuxAutoScreenOffEnforcer {
     return null;
   }
 
-  async isIdleInhibited(env) {
+  async isScreenSaverActive(env) {
     try {
       const ss = await this.execImpl(
         'gdbus',
@@ -269,10 +474,19 @@ export class LinuxAutoScreenOffEnforcer {
         ],
         { env, timeout: 2500 }
       );
-      if (/true/i.test(String(ss?.stdout || ''))) {
-        return false;
-      }
-    } catch {}
+      return /true/i.test(String(ss?.stdout || ''));
+    } catch {
+      return false;
+    }
+  }
+
+  async isIdleInhibited(env, { screenSaverActive = undefined } = {}) {
+    const ssActive = screenSaverActive !== undefined
+      ? Boolean(screenSaverActive)
+      : await this.isScreenSaverActive(env);
+    if (ssActive) {
+      return false;
+    }
 
     try {
       const inh = await this.execImpl(
@@ -305,13 +519,19 @@ export class LinuxAutoScreenOffEnforcer {
       this._wakePolling = true;
       try {
         const newIdleMs = await this.getUserIdleMs(env);
-        if (newIdleMs !== null && (this.lastIdleMs === null || newIdleMs < this.lastIdleMs || newIdleMs < 5000)) {
-          await this._setWaylandPowerSave(0, env);
-          this.forcedOffViaWayland = false;
-          this.lastForcedOffAt = 0;
-          this.lastIdleMs = newIdleMs;
-          this.lastAction = 'woke_wayland';
-          this._clearWakeTimer();
+        if (newIdleMs !== null) {
+          if (this.lastIdleMs === null || newIdleMs < this.lastIdleMs || newIdleMs < 5000) {
+            await this._setWaylandPowerSave(0, env);
+            await this._restoreInternalBacklightIfNeeded(env);
+            this.forcedOffViaWayland = false;
+            this.forcedOffMutterOnX11 = false;
+            this.lastForcedOffAt = 0;
+            this.lastIdleMs = newIdleMs;
+            this.lastAction = 'woke_wayland';
+            this._clearWakeTimer();
+          } else if (newIdleMs >= this.lastIdleMs && newIdleMs >= 5000) {
+            this.lastIdleMs = newIdleMs;
+          }
         }
       } catch (err) {
         this.lastError = err?.message || String(err);
@@ -324,6 +544,46 @@ export class LinuxAutoScreenOffEnforcer {
     }
   }
 
+  async forceScreenOffNow({ delayMs = 0 } = {}) {
+    if (this.platform !== 'linux') return { ok: false, action: 'unsupported' };
+    if (delayMs > 0) await this._sleep(delayMs);
+
+    try {
+      const env = this.envProvider();
+      const isWayland = isWaylandSession(env);
+      const desktop = String(env.XDG_CURRENT_DESKTOP || env.DESKTOP_SESSION || '');
+
+      if (isWayland) {
+        await this._setWaylandPowerSave(3, env);
+        this.forcedOffViaWayland = true;
+        this.lastForcedOffAt = Date.now();
+        this.lastIdleMs = await this.getUserIdleMs(env);
+        this.lastAction = 'dpms_off_wayland';
+        this.lastError = null;
+        this._startWaylandWakePoll(env);
+        const hw = this.hardwareStateProvider();
+        await this._dimInternalBacklightIfNeeded(env, hw);
+        return { ok: true, action: 'dpms_off_wayland' };
+      }
+
+      await this.execImpl('sh', ['-c', 'xset s off && xset +dpms && xset dpms force off'], { env, timeout: 3500 });
+      if (GNOME_DESKTOP_RE.test(desktop)) {
+        await this._setWaylandPowerSave(3, env).catch(() => {});
+        this.forcedOffMutterOnX11 = true;
+      }
+      const hw = this.hardwareStateProvider();
+      await this._dimInternalBacklightIfNeeded(env, hw);
+      this.lastForcedOffAt = Date.now();
+      this.lastIdleMs = await this.getUserIdleMs(env);
+      this.lastAction = 'dpms_off_x11';
+      this.lastError = null;
+      return { ok: true, action: 'dpms_off_x11' };
+    } catch (err) {
+      this.lastError = err?.message || String(err);
+      return { ok: false, action: 'error', error: this.lastError };
+    }
+  }
+
   async checkOnce() {
     if (this.platform !== 'linux' || !this.enabled || this.stopped || this._checking || this.timeoutSeconds <= 0) {
       return { action: 'skipped' };
@@ -332,9 +592,8 @@ export class LinuxAutoScreenOffEnforcer {
     this._checking = true;
     try {
       const env = this.envProvider();
-      const isWayland =
-        String(env.XDG_SESSION_TYPE || '').toLowerCase() === 'wayland' ||
-        (Boolean(env.WAYLAND_DISPLAY) && !env.DISPLAY);
+      const isWayland = isWaylandSession(env);
+      const desktop = String(env.XDG_CURRENT_DESKTOP || env.DESKTOP_SESSION || '');
 
       const idleMs = await this.getUserIdleMs(env);
       if (idleMs === null) {
@@ -351,12 +610,17 @@ export class LinuxAutoScreenOffEnforcer {
       }
 
       const targetMs = this.timeoutSeconds * 1000;
-      if (idleMs < targetMs) {
-        if (this.forcedOffViaWayland) {
+      const screenSaverActive = await this.isScreenSaverActive(env);
+      const blankedByScreenSaver = screenSaverActive && idleMs >= this.screenSaverGraceMs;
+
+      if (idleMs < targetMs && !blankedByScreenSaver) {
+        if (this.forcedOffViaWayland || this.forcedOffMutterOnX11) {
           await this._setWaylandPowerSave(0, env).catch(() => {});
           this.forcedOffViaWayland = false;
+          this.forcedOffMutterOnX11 = false;
           this._clearWakeTimer();
         }
+        await this._restoreInternalBacklightIfNeeded(env);
         this.lastForcedOffAt = 0;
         this.lastIdleMs = idleMs;
         this.lastAction = 'active';
@@ -374,19 +638,28 @@ export class LinuxAutoScreenOffEnforcer {
         return { action: 'cooldown', idleMs };
       }
 
-      if (await this.isIdleInhibited(env)) {
+      if (!screenSaverActive && (await this.isIdleInhibited(env, { screenSaverActive: false }))) {
         this.lastAction = 'inhibited';
         return { action: 'inhibited', idleMs };
       }
 
       if (!isWayland) {
         const xq = await this.execImpl('xset', ['q'], { env, timeout: 2500 }).catch(() => null);
-        if (xq && parseXsetDpmsOutput(xq.stdout).monitorState === 'off') {
+        const hw = this.hardwareStateProvider();
+        if (xq && parseXsetDpmsOutput(xq.stdout).monitorState === 'off' && (!hw?.known || !hw.hardwareOn)) {
           this.lastIdleMs = idleMs;
           this.lastAction = 'already_off';
           return { action: 'already_off', idleMs };
         }
-        await this.execImpl('sh', ['-c', 'xset +dpms && xset dpms force off'], { env, timeout: 3500 });
+        await this.execImpl('sh', ['-c', 'xset s off && xset +dpms && xset dpms force off'], { env, timeout: 3500 });
+        if (GNOME_DESKTOP_RE.test(desktop) || screenSaverActive) {
+          await this._setWaylandPowerSave(3, env).catch(() => {});
+          this.forcedOffMutterOnX11 = true;
+        }
+        const hwAfter = this.hardwareStateProvider();
+        if (hwAfter?.known && Array.isArray(hwAfter.backlightsOn) && hwAfter.backlightsOn.length > 0) {
+          await this._dimInternalBacklightIfNeeded(env, hwAfter);
+        }
         this.lastForcedOffAt = Date.now();
         this.lastIdleMs = idleMs;
         this.lastAction = 'dpms_off_x11';
@@ -394,25 +667,36 @@ export class LinuxAutoScreenOffEnforcer {
         return { action: 'dpms_off_x11', idleMs };
       }
 
-      const prop = await this.execImpl(
-        'busctl',
-        [
-          '--user',
-          'get-property',
-          MUTTER_DISPLAY_DEST,
-          MUTTER_DISPLAY_PATH,
-          MUTTER_DISPLAY_DEST,
-          'PowerSaveMode'
-        ],
-        { env, timeout: 2500 }
-      ).catch(() => null);
-      if (prop && /\bi\s+3\b/.test(String(prop.stdout || ''))) {
+      const mode = await this._getWaylandPowerSave(env);
+      const hw = this.hardwareStateProvider();
+      if (mode === 3 && (!hw?.known || !hw.hardwareOn)) {
         this.lastIdleMs = idleMs;
         this.lastAction = 'already_off';
         return { action: 'already_off', idleMs };
       }
 
+      if (mode === 3 && hw?.known && hw.hardwareOn) {
+        await this._setWaylandPowerSave(0, env);
+        await this._sleep(this.bounceDelayMs);
+        await this._setWaylandPowerSave(3, env);
+        const hwAfter = this.hardwareStateProvider();
+        if (hwAfter?.known && Array.isArray(hwAfter.backlightsOn) && hwAfter.backlightsOn.length > 0) {
+          await this._dimInternalBacklightIfNeeded(env, hwAfter);
+        }
+        this.forcedOffViaWayland = true;
+        this.lastForcedOffAt = Date.now();
+        this.lastIdleMs = idleMs;
+        this.lastAction = 'dpms_bounce_wayland';
+        this.lastError = null;
+        this._startWaylandWakePoll(env);
+        return { action: 'dpms_bounce_wayland', idleMs };
+      }
+
       await this._setWaylandPowerSave(3, env);
+      const hwAfter = this.hardwareStateProvider();
+      if (hwAfter?.known && Array.isArray(hwAfter.backlightsOn) && hwAfter.backlightsOn.length > 0) {
+        await this._dimInternalBacklightIfNeeded(env, hwAfter);
+      }
       this.forcedOffViaWayland = true;
       this.lastForcedOffAt = Date.now();
       this.lastIdleMs = idleMs;
@@ -432,7 +716,7 @@ export class LinuxAutoScreenOffEnforcer {
     this.stopped = true;
     this.enabled = false;
     this._clearTimers();
-    if (this.forcedOffViaWayland) {
+    if (this.forcedOffViaWayland || this.forcedOffMutterOnX11 || this.dimmedBacklightByEnforcer) {
       this._restoreWaylandDisplayBestEffort();
     }
   }
@@ -444,7 +728,8 @@ export class LinuxAutoScreenOffEnforcer {
       lastAction: this.lastAction,
       lastIdleMs: this.lastIdleMs,
       lastForcedOffAt: this.lastForcedOffAt,
-      lastError: this.lastError
+      lastError: this.lastError,
+      hardwareState: this.hardwareStateProvider()
     };
   }
 }

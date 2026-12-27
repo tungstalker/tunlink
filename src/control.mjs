@@ -8,11 +8,11 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getEnhancedEnv } from './ai-models.mjs';
 import { runLinuxAdminCommand } from './machine-credentials.mjs';
-import { powerGuard, restorePowerGuardOnStartup, stopPowerGuard } from './power-guard.mjs';
+import { powerGuard, restorePowerGuardOnStartup, stopPowerGuard, updatePowerGuardPolicy } from './power-guard.mjs';
 import { parseXsetDpmsOutput, resolveLinuxGuiEnv } from './linux-dpms-guard.mjs';
 import { CHAT_MEDIA_MIME_EXT, inferChatMediaMime, normalizeLocalMediaPath } from './chat-media-utils.mjs';
 
-export { restorePowerGuardOnStartup, stopPowerGuard };
+export { powerGuard, restorePowerGuardOnStartup, stopPowerGuard, updatePowerGuardPolicy };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1410,16 +1410,21 @@ export const MACHINE_SETTING_ACTIONS = new Set([
 
 function buildLinuxScreenOffCmd() {
   return (
+    'sleep 0.4; ' +
     'if [ "$XDG_SESSION_TYPE" = "wayland" ] || [ -n "$WAYLAND_DISPLAY" ]; then ' +
-    'busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 3 2>/dev/null || (xset +dpms && xset dpms force off) 2>/dev/null || true; ' +
+    'busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 3 2>/dev/null || ' +
+    'gdbus call --session --dest org.gnome.Mutter.DisplayConfig --object-path /org/gnome/Mutter/DisplayConfig --method org.freedesktop.DBus.Properties.Set org.gnome.Mutter.DisplayConfig PowerSaveMode "<int32 3>" 2>/dev/null || ' +
+    '(xset s off && xset +dpms && xset dpms force off) 2>/dev/null || true; ' +
     'else ' +
-    '(xset +dpms && xset dpms force off) 2>/dev/null || busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 3 2>/dev/null || true; ' +
+    '(xset s off && xset +dpms && xset dpms force off) 2>/dev/null || true; ' +
+    'busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 3 2>/dev/null || ' +
+    'gdbus call --session --dest org.gnome.Mutter.DisplayConfig --object-path /org/gnome/Mutter/DisplayConfig --method org.freedesktop.DBus.Properties.Set org.gnome.Mutter.DisplayConfig PowerSaveMode "<int32 3>" 2>/dev/null || true; ' +
     'fi'
   );
 }
 
 function buildLinuxScreenOnCmd() {
-  return '(xset +dpms && xset dpms force on && xset s reset) 2>/dev/null || true; busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 0 2>/dev/null || true';
+  return '(xset +dpms && xset dpms force on && xset s reset) 2>/dev/null || true; busctl --user call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.freedesktop.DBus.Properties Set ssv org.gnome.Mutter.DisplayConfig PowerSaveMode i 0 2>/dev/null || gdbus call --session --dest org.gnome.Mutter.DisplayConfig --object-path /org/gnome/Mutter/DisplayConfig --method org.freedesktop.DBus.Properties.Set org.gnome.Mutter.DisplayConfig PowerSaveMode "<int32 0>" 2>/dev/null || true; brightnessctl --restore 2>/dev/null || true';
 }
 
 function buildLinuxEnableAutoScreenOffCmd(seconds = 900) {
@@ -1898,8 +1903,10 @@ export async function executeMachineSettingAction(action, value = null) {
   if (process.platform === 'win32') {
     if (act === 'screen_off') {
       const ps = `
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class MonCtrl { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); }'
-[MonCtrl]::PostMessage([IntPtr](-1), 0x0112, [IntPtr]0xF170, [IntPtr]2) | Out-Null
+Start-Sleep -Milliseconds 400
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class MonCtrl { [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult); }'
+$r = [IntPtr]::Zero
+[MonCtrl]::SendMessageTimeout([IntPtr]0xFFFF, 0x0112, [IntPtr]0xF170, [IntPtr]2, 0x0002, 2000, [ref]$r) | Out-Null
 `;
       await runPowerShellCommand(ps, 6000);
       return { ok: true, message: 'Đã gửi lệnh tắt màn hình Windows.' };
@@ -2061,7 +2068,11 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
   if (process.platform === 'linux') {
     const env = linuxGuiEnv();
     if (act === 'screen_off') {
-      await execFileAsync('sh', ['-c', buildLinuxScreenOffCmd()], { env, timeout: 4000 });
+      await new Promise((r) => setTimeout(r, 400));
+      const enforced = await powerGuard.forceLinuxScreenOffNow().catch(() => null);
+      if (!enforced || !enforced.ok) {
+        await execFileAsync('sh', ['-c', buildLinuxScreenOffCmd()], { env, timeout: 5000 });
+      }
       return { ok: true, message: 'Đã tắt hẳn màn hình Linux/Ubuntu (DPMS Off).' };
     }
     if (act === 'screen_on') {
@@ -2268,7 +2279,7 @@ export function buildRemoteMachineSettingCommand(rawPlatform, action, value = nu
     const mins = Number(value);
     const map = {
       screen_off: {
-        ps: `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class MonCtrl { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); }'; [MonCtrl]::PostMessage([IntPtr](-1), 0x0112, [IntPtr]0xF170, [IntPtr]2) | Out-Null`,
+        ps: `Start-Sleep -Milliseconds 400; Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class MonCtrl { [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult); }'; $r = [IntPtr]::Zero; [MonCtrl]::SendMessageTimeout([IntPtr]0xFFFF, 0x0112, [IntPtr]0xF170, [IntPtr]2, 0x0002, 2000, [ref]$r) | Out-Null`,
         successMessage: 'Đã gửi lệnh tắt màn hình Windows.'
       },
       screen_on: {
@@ -2408,7 +2419,7 @@ export function buildRemoteMachineSettingCommand(rawPlatform, action, value = nu
   }
 
   if (platform === 'linux') {
-    const envPrefix = 'DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus}"';
+    const envPrefix = 'DISPLAY="${DISPLAY:-:0}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-$(ls "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" 2>/dev/null | grep -m1 -E "^wayland-[0-9]+$" || true)}"';
     const bArg = act === 'brightness_up'
       ? '+15%'
       : act === 'brightness_down'

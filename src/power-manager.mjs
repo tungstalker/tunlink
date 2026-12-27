@@ -4,6 +4,7 @@ import { spawn, execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR } from './config.mjs';
 import { getEnhancedEnv } from './ai-models.mjs';
+import { resolveLinuxGuiEnv } from './linux-dpms-guard.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -71,13 +72,15 @@ export function detectHostEnvironment({
         systemdInhibit: hasBin('systemd-inhibit'),
         gsettings: hasBin('gsettings'),
         xset: hasBin('xset'),
-        gdbus: hasBin('gdbus')
+        gdbus: hasBin('gdbus'),
+        busctl: hasBin('busctl')
       }
     : {
         systemdInhibit: false,
         gsettings: false,
         xset: false,
-        gdbus: false
+        gdbus: false,
+        busctl: false
       };
 
   const isGnome = /gnome|ubuntu|unity|budgie/i.test(desktop);
@@ -320,18 +323,66 @@ export class PowerManager {
     });
   }
 
+  _effectiveEnv() {
+    if (this.platform === 'linux' && this.execImpl === defaultExecImpl) {
+      return resolveLinuxGuiEnv(this.env);
+    }
+    return this.env;
+  }
+
   getEnvironment() {
     return detectHostEnvironment({
       platform: this.platform,
-      env: this.env,
+      env: this._effectiveEnv(),
       whichImpl: this.whichImpl
     });
   }
 
   async applyScreenOffTimeout(seconds = this.config.screenOffSeconds) {
     const cleanSeconds = normalizeScreenOffSeconds(seconds, this.config.screenOffSeconds);
+    const targetEnv = this._effectiveEnv();
     const host = this.getEnvironment();
     const commands = [];
+
+    if (this.platform === 'win32') {
+      const mins = cleanSeconds > 0 ? Math.max(1, Math.round(cleanSeconds / 60)) : 0;
+      const psCmd = `powercfg /change monitor-timeout-ac ${mins}; powercfg /change monitor-timeout-dc ${mins}; powercfg /setactive SCHEME_CURRENT`;
+      try {
+        await this.execImpl('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psCmd], targetEnv);
+        commands.push(psCmd);
+        this.lastDisplayAppliedAt = new Date().toISOString();
+        return {
+          ok: true,
+          applied: true,
+          screenOffSeconds: cleanSeconds,
+          backend: 'win32-powercfg',
+          sessionType: host.sessionType,
+          commands
+        };
+      } catch (err) {
+        this.lastError = err?.message || 'Failed to apply Windows screen-off timeout';
+        return {
+          ok: false,
+          applied: false,
+          screenOffSeconds: cleanSeconds,
+          backend: 'win32-powercfg',
+          sessionType: host.sessionType,
+          error: this.lastError,
+          commands
+        };
+      }
+    }
+
+    if (this.platform === 'darwin') {
+      return {
+        ok: true,
+        applied: false,
+        stub: true,
+        screenOffSeconds: cleanSeconds,
+        backend: host.displayBackend,
+        commands
+      };
+    }
 
     if (this.platform !== 'linux') {
       return {
@@ -346,21 +397,27 @@ export class PowerManager {
 
     try {
       if (host.tools.gsettings && (host.isGnome || host.sessionType === 'wayland')) {
-        await this.execImpl('gsettings', ['set', 'org.gnome.desktop.session', 'idle-delay', String(cleanSeconds)], this.env);
+        await this.execImpl('gsettings', ['set', 'org.gnome.desktop.session', 'idle-delay', String(cleanSeconds)], targetEnv);
         commands.push(`gsettings set org.gnome.desktop.session idle-delay ${cleanSeconds}`);
+        if (cleanSeconds > 0) {
+          await this.execImpl('gsettings', ['set', 'org.gnome.desktop.screensaver', 'idle-activation-enabled', 'true'], targetEnv).catch(() => {});
+          commands.push('gsettings set org.gnome.desktop.screensaver idle-activation-enabled true');
+        }
         if (this.config.keepAwake) {
-          await this.execImpl('gsettings', ['set', 'org.gnome.settings-daemon.plugins.power', 'sleep-inactive-ac-type', 'nothing'], this.env);
+          await this.execImpl('gsettings', ['set', 'org.gnome.settings-daemon.plugins.power', 'sleep-inactive-ac-type', 'nothing'], targetEnv);
           commands.push("gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'");
         }
       }
 
-      if (host.tools.xset && (host.sessionType === 'x11' || (host.sessionType !== 'wayland' && this.env?.DISPLAY))) {
+      if (host.tools.xset && (host.sessionType === 'x11' || (host.sessionType !== 'wayland' && targetEnv?.DISPLAY))) {
+        await this.execImpl('xset', ['s', 'off'], targetEnv).catch(() => {});
+        commands.push('xset s off');
         if (cleanSeconds === 0) {
-          await this.execImpl('xset', ['-dpms'], this.env);
+          await this.execImpl('xset', ['-dpms'], targetEnv);
           commands.push('xset -dpms');
         } else {
-          await this.execImpl('xset', ['+dpms'], this.env);
-          await this.execImpl('xset', ['dpms', String(cleanSeconds), String(cleanSeconds), String(cleanSeconds)], this.env);
+          await this.execImpl('xset', ['+dpms'], targetEnv);
+          await this.execImpl('xset', ['dpms', String(cleanSeconds), String(cleanSeconds), String(cleanSeconds)], targetEnv);
           commands.push('xset +dpms', `xset dpms ${cleanSeconds} ${cleanSeconds} ${cleanSeconds}`);
         }
       }
@@ -388,25 +445,82 @@ export class PowerManager {
     }
   }
 
+  async _tryMutterPowerSaveOff(host, targetEnv) {
+    if (host.tools.busctl) {
+      try {
+        await this.execImpl('busctl', [
+          '--user', 'call',
+          'org.gnome.Mutter.DisplayConfig',
+          '/org/gnome/Mutter/DisplayConfig',
+          'org.freedesktop.DBus.Properties',
+          'Set', 'ssv',
+          'org.gnome.Mutter.DisplayConfig',
+          'PowerSaveMode', 'i', '3'
+        ], targetEnv);
+        return true;
+      } catch {}
+    }
+    if (host.tools.gdbus) {
+      try {
+        await this.execImpl('gdbus', [
+          'call', '--session',
+          '--dest', 'org.gnome.Mutter.DisplayConfig',
+          '--object-path', '/org/gnome/Mutter/DisplayConfig',
+          '--method', 'org.freedesktop.DBus.Properties.Set',
+          'org.gnome.Mutter.DisplayConfig',
+          'PowerSaveMode',
+          '<int32 3>'
+        ], targetEnv);
+        return true;
+      } catch {}
+    }
+    return false;
+  }
+
   async turnScreenOffNow() {
+    const targetEnv = this._effectiveEnv();
     const host = this.getEnvironment();
 
     if (this.platform === 'win32') {
-      return { ok: true, stub: true, method: 'win32-SendMessage-stub', sessionType: host.sessionType };
+      const psScript = [
+        'Start-Sleep -Milliseconds 350;',
+        'Add-Type -TypeDefinition \'using System; using System.Runtime.InteropServices; public class TunLinkMon { [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult); }\';',
+        '$r = [IntPtr]::Zero;',
+        '[TunLinkMon]::SendMessageTimeout([IntPtr]0xFFFF, 0x0112, [IntPtr]0xF170, [IntPtr]2, 0x0002, 2000, [ref]$r) | Out-Null;'
+      ].join(' ');
+      const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+      try {
+        await this.execImpl('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], targetEnv);
+        return { ok: true, method: 'win32-SendMessageTimeout-SC_MONITORPOWER', sessionType: host.sessionType };
+      } catch (err) {
+        return { ok: false, method: 'win32-SendMessageTimeout-SC_MONITORPOWER', sessionType: host.sessionType, error: err?.message || String(err) };
+      }
     }
     if (this.platform === 'darwin') {
-      return { ok: true, stub: true, method: 'macos-pmset-displaysleepnow-stub', sessionType: host.sessionType };
+      try {
+        await this.execImpl('pmset', ['displaysleepnow'], targetEnv);
+        return { ok: true, method: 'macos-pmset-displaysleepnow', sessionType: host.sessionType };
+      } catch (err) {
+        return { ok: false, method: 'macos-pmset-displaysleepnow', sessionType: host.sessionType, error: err?.message || String(err) };
+      }
     }
 
     if (host.sessionType === 'x11' && host.tools.xset) {
       try {
-        await this.execImpl('xset', ['dpms', 'force', 'off'], this.env);
+        await this.execImpl('xset', ['s', 'off'], targetEnv).catch(() => {});
+        await this.execImpl('xset', ['+dpms'], targetEnv).catch(() => {});
+        await this.execImpl('xset', ['dpms', 'force', 'off'], targetEnv);
+        if (host.isGnome) {
+          await this._tryMutterPowerSaveOff(host, targetEnv).catch(() => {});
+        }
         return { ok: true, method: 'xset dpms force off', sessionType: host.sessionType };
       } catch (err) {
         return { ok: false, method: 'xset dpms force off', sessionType: host.sessionType, error: err?.message || String(err) };
       }
     }
 
+    let screenSaverOk = false;
+    let screenSaverErr = null;
     if (host.tools.gdbus) {
       try {
         await this.execImpl('gdbus', [
@@ -414,25 +528,41 @@ export class PowerManager {
           '--dest', 'org.gnome.ScreenSaver',
           '--object-path', '/org/gnome/ScreenSaver',
           '--method', 'org.gnome.ScreenSaver.SetActive', 'true'
-        ], this.env);
-        return { ok: true, method: 'gdbus org.gnome.ScreenSaver.SetActive', sessionType: host.sessionType };
+        ], targetEnv);
+        screenSaverOk = true;
       } catch (err) {
-        return {
-          ok: false,
-          method: 'gdbus org.gnome.ScreenSaver.SetActive',
-          sessionType: host.sessionType,
-          error: err?.message || String(err)
-        };
+        screenSaverErr = err?.message || String(err);
+      }
+    }
+
+    if (host.tools.busctl || host.tools.gdbus) {
+      const mutterOffOk = await this._tryMutterPowerSaveOff(host, targetEnv);
+      if (mutterOffOk) {
+        return { ok: true, method: 'mutter-powersave-off', sessionType: host.sessionType };
+      }
+      if (screenSaverOk) {
+        return { ok: true, method: 'gdbus org.gnome.ScreenSaver.SetActive', sessionType: host.sessionType };
       }
     }
 
     if (host.tools.xset) {
       try {
-        await this.execImpl('xset', ['dpms', 'force', 'off'], this.env);
+        await this.execImpl('xset', ['s', 'off'], targetEnv).catch(() => {});
+        await this.execImpl('xset', ['+dpms'], targetEnv).catch(() => {});
+        await this.execImpl('xset', ['dpms', 'force', 'off'], targetEnv);
         return { ok: true, method: 'xset dpms force off', sessionType: host.sessionType };
       } catch (err) {
         return { ok: false, method: 'xset dpms force off', sessionType: host.sessionType, error: err?.message || String(err) };
       }
+    }
+
+    if (screenSaverErr) {
+      return {
+        ok: false,
+        method: 'gdbus org.gnome.ScreenSaver.SetActive',
+        sessionType: host.sessionType,
+        error: screenSaverErr
+      };
     }
 
     return {
