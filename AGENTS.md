@@ -13,3 +13,10 @@
    - Commit using the standard TunLink release message format:
      `vX.Y.Z: <concise summary of changes>`
    - Push immediately to `origin main` (`git push origin main`) so all connected TunLink machines in the swarm can auto-update to the new version.
+
+## TunLink Core Autonomy & Safety Rule (Constitution)
+
+1. **Autonomy on Install**: TunLink nodes ship with autonomous defaults enabled (4-engine auto-switching, dynamic context, SSD/HDD hot-cold cache tiering, 10m GPU idle cool-down, durable task leases, and sandboxed post-task evolution).
+2. **Security & Secrets**: Never leak, commit, exfiltrate, or modify secrets, `.env`, vault/key files, `src/auth.mjs`, `src/secret-guard.mjs`, `src/owner-sovereignty.mjs`, or `src/tunlink-rules.mjs`.
+3. **Zero Data Loss**: Never delete user data, `data/`, backups, databases, or model stores without explicit human confirmation.
+4. **Zero Hardware/OS Harm & Guarded Evolution**: Respect GPU cool-down, `GAMING`/`HEAVY_GPU` eviction, low-RAM/VRAM guards, and SSD TBW limits. Self-evolution runs only when `IDLE` inside isolated sandboxes and requires human/Telegram approval before promoting core code or core prompts.

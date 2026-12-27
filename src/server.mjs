@@ -385,8 +385,9 @@ import { TaskLeaseManager } from './task-lease-manager.mjs';
 import { PostTaskEvolutionManager } from './post-task-evolution.mjs';
 import { LocalRuntimeSwitcher } from './local-runtime-switcher.mjs';
 import { ModelTierStorageManager } from './model-tier-storage.mjs';
+import { TUNLINK_CONSTITUTION, TUNLINK_SAFETY_PROMPT, evaluateSafetyGuard } from './tunlink-rules.mjs';
 
-let APP_VERSION = '5.25.161';
+let APP_VERSION = '5.25.162';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -3591,9 +3592,9 @@ postTaskEvolution = new PostTaskEvolutionManager({
     const ollamaUrl = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
     const model = String(config.defaultLocalModel || config.ollamaModel || 'qwen2.5-coder:7b');
     const prompt = [
+      TUNLINK_SAFETY_PROMPT,
       'Analyze these completed task traces and propose 1-2 safe improvements as JSON.',
       'Return ONLY JSON: {"proposals":[{"id":"p-...","title":"...","type":"prompt_patch|routing_rule|skill_draft|test_case","summary":"...","max_steps":3,"testCode":"optional node:test code if test_case"}]}.',
-      'Never reference src/auth.mjs, .env, data/, keys/, vault, package-lock.json.',
       'Traces:',
       JSON.stringify(traces.slice(0, 10))
     ].join('\n');
@@ -10469,6 +10470,7 @@ async function handleRequestInner(req, res) {
       '/api/ai-control/model-tiers/pin',
       '/api/ai-control/model-tiers/rebalance',
       '/api/ai-control/model-tiers/locations',
+      '/api/tunlink/rules',
       '/api/ai-control/set-local-engine',
       '/api/ai-control/toggle-engine',
       '/api/ai-control/local-ai-config',
@@ -18875,6 +18877,18 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/ai-control/runtime-switcher/sleep') {
         const out = await localRuntimeSwitcher.sleepAllLocalEngines('api_sleep');
         return sendJson(res, 200, { ...out, status: localRuntimeSwitcher.getStatus() });
+      }
+      if (req.method === 'GET' && pathname === '/api/tunlink/rules') {
+        return sendJson(res, 200, {
+          ok: true,
+          constitution: TUNLINK_CONSTITUTION,
+          autonomousDefaults: {
+            autoModelSwitch: config.autoModelSwitch !== false,
+            localRuntimeSwitcher: localRuntimeSwitcher.getStatus().config,
+            modelTierStorage: modelTierStorage.getSettings(),
+            postTaskEvolution: postTaskEvolution.getStatus().config
+          }
+        });
       }
       if (req.method === 'POST' && pathname === '/api/ai-control/runtime-switcher/config') {
         const body = await readJsonBody(req).catch(() => ({}));

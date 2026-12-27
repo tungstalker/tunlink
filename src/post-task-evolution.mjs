@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
+import { evaluateSafetyGuard, TUNLINK_SAFETY_PROMPT } from './tunlink-rules.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -39,6 +40,7 @@ const FORBIDDEN_PATHS = Object.freeze([
   'src/auth.mjs',
   'src/secret-guard.mjs',
   'src/owner-sovereignty.mjs',
+  'src/tunlink-rules.mjs',
   'src/updater.mjs',
   '.env',
   'data/',
@@ -112,6 +114,17 @@ export function validateProposalJson(proposal, maxStepsLimit = DEFAULT_EVOLUTION
   for (const forbidden of FORBIDDEN_PATHS) {
     if (serialized.includes(forbidden)) {
       errors.push(`forbidden path reference: ${forbidden}`);
+    }
+  }
+  const guard = evaluateSafetyGuard({
+    text: serialized,
+    command: typeof proposal.testCode === 'string' ? proposal.testCode : '',
+    targetPath: typeof proposal.targetPath === 'string' ? proposal.targetPath : ''
+  });
+  if (!guard.allowed) {
+    for (const v of guard.violations) {
+      const msg = `[${v.law}] ${v.reason}`;
+      if (!errors.includes(msg)) errors.push(msg);
     }
   }
 

@@ -7,6 +7,7 @@ import { ensureControlAclConfig } from './control-acl.mjs';
 import { ensureSwarmState } from './swarm-membership.mjs';
 import { maybeInheritCanonicalData } from './machine-identity.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
+import { cloneAutonomousPreset } from './tunlink-rules.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -362,6 +363,22 @@ export function loadConfig() {
         changed = true;
       }
       if (typeof parsed.autoModelSwitch !== 'boolean') { parsed.autoModelSwitch = true; changed = true; }
+      {
+        const preset = cloneAutonomousPreset();
+        for (const key of ['localRuntimeSwitcher', 'modelTierStorage', 'taskLease', 'postTaskEvolution', 'tunlinkConstitution']) {
+          if (!parsed[key] || typeof parsed[key] !== 'object' || Array.isArray(parsed[key])) {
+            parsed[key] = preset[key];
+            changed = true;
+          } else {
+            for (const [subKey, subVal] of Object.entries(preset[key])) {
+              if (parsed[key][subKey] === undefined) {
+                parsed[key][subKey] = subVal;
+                changed = true;
+              }
+            }
+          }
+        }
+      }
       if (typeof parsed.aiRole !== 'string') { parsed.aiRole = 'auto'; changed = true; }
       if (!parsed.mobilePin) { parsed.mobilePin = generateMobilePin(); changed = true; }
       if (!parsed.mobileSecret) { parsed.mobileSecret = crypto.randomBytes(32).toString('hex'); changed = true; }
@@ -529,7 +546,13 @@ export function loadConfig() {
     preferredLocalEngine: 'auto',
     localEngines: {},
     parallelLocalEngines: true,
-    strataIdleAutoStopMin: 0,
+    strataIdleAutoStopMin: 10,
+    autoModelSwitch: true,
+    localRuntimeSwitcher: cloneAutonomousPreset().localRuntimeSwitcher,
+    modelTierStorage: cloneAutonomousPreset().modelTierStorage,
+    taskLease: cloneAutonomousPreset().taskLease,
+    postTaskEvolution: cloneAutonomousPreset().postTaskEvolution,
+    tunlinkConstitution: cloneAutonomousPreset().tunlinkConstitution,
     localAiConfig: sanitizeLocalAiConfig({}),
     mobilePin: generateMobilePin(),
     mobileSecret: crypto.randomBytes(32).toString('hex'),
