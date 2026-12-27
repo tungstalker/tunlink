@@ -3,6 +3,16 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { evaluateSafetyGuard } from './tunlink-rules.mjs';
 
+export function compareSemver(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10));
+  const pb = String(b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10));
+  if (pa.length < 3 || pb.length < 3 || pa.some(Number.isNaN) || pb.some(Number.isNaN)) return 0;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+  }
+  return 0;
+}
+
 export const PEER_HEAL_STAGES = Object.freeze([
   'probe_health',
   'heal_runtime',
@@ -72,6 +82,7 @@ export class SwarmPeerHealer {
     diagnoseWithAiFn = async () => null,
     notifyTelegramFn = async () => {},
     broadcastSosFn = async () => ({ sent: 0 }),
+    getSelfVersionFn = () => '',
     nowFn = () => Date.now()
   } = {}) {
     this.dataDir = String(dataDir || '').trim();
@@ -83,6 +94,7 @@ export class SwarmPeerHealer {
     this.diagnoseWithAiFn = diagnoseWithAiFn;
     this.notifyTelegramFn = notifyTelegramFn;
     this.broadcastSosFn = broadcastSosFn;
+    this.getSelfVersionFn = getSelfVersionFn;
     this.nowFn = nowFn;
 
     this.activeIncidents = new Map();
@@ -95,11 +107,13 @@ export class SwarmPeerHealer {
       sosSent: 0,
       sosReceived: 0,
       selfHealAttempts: 0,
-      selfHealSucceeded: 0
+      selfHealSucceeded: 0,
+      driftNudges: 0
     };
     this._serialChain = Promise.resolve();
     this._monitorTimer = null;
     this._probeFailCounts = new Map();
+    this._lastDriftNudgeAt = new Map();
     this._loadState();
   }
 
@@ -435,6 +449,37 @@ export class SwarmPeerHealer {
     });
   }
 
+  async maybeNudgeVersionDrift(nodeId, probeResult = {}) {
+    const pid = String(nodeId || '').trim();
+    if (!pid || !probeResult?.ok) return { nudged: false, reason: 'not_eligible' };
+    const selfVer = String(this.getSelfVersionFn?.() || '').trim();
+    const peerVer = String(probeResult.version || '').trim();
+    const hasUpdateAvail = String(probeResult.updaterStatus || '') === 'update-available';
+    const isBehind = Boolean(selfVer && peerVer && compareSemver(peerVer, selfVer) < 0);
+    if (!hasUpdateAvail && !isBehind) return { nudged: false, reason: 'up_to_date' };
+    const now = this.nowFn();
+    const lastNudge = Number(this._lastDriftNudgeAt.get(pid) || 0);
+    const cooldownMs = 15 * 60 * 1000;
+    if (lastNudge && (now - lastNudge) < cooldownMs) {
+      return { nudged: false, reason: 'cooldown' };
+    }
+    this._lastDriftNudgeAt.set(pid, now);
+    this.stats.driftNudges += 1;
+    this._archiveIncident({
+      id: `drift-${crypto.randomBytes(4).toString('hex')}`,
+      nodeId: pid,
+      reason: isBehind ? `VERSION_DRIFT (${peerVer} < ${selfVer})` : 'UPDATE_AVAILABLE_DEFERRED',
+      status: 'drift_nudge_sent',
+      at: now
+    });
+    this._saveState();
+    Promise.resolve()
+      .then(() => this._safeCall(() => this.runRemoteActionFn(pid, 'clear_hung_busy')))
+      .then(() => this._safeCall(() => this.runRemoteActionFn(pid, 'check_ota_update')))
+      .catch(() => {});
+    return { nudged: true, peerVer, selfVer, hasUpdateAvail, isBehind };
+  }
+
   startHealthMonitor(intervalMs = 45_000) {
     this.stopHealthMonitor();
     const every = Math.max(10_000, Number(intervalMs) || 45_000);
@@ -449,6 +494,7 @@ export class SwarmPeerHealer {
         if (res?.ok) {
           this._probeFailCounts.delete(pid);
           if (this.activeIncidents.has(pid)) this.resolveIncident(pid, { by: 'health_monitor_ok' });
+          this.maybeNudgeVersionDrift(pid, res).catch(() => {});
         } else {
           const fails = (this._probeFailCounts.get(pid) || 0) + 1;
           this._probeFailCounts.set(pid, fails);

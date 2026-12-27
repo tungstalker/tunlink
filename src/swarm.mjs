@@ -1725,6 +1725,21 @@ export class SwarmOrchestrator {
     };
   }
 
+  getNonStaleActiveJobCount(maxAgeMs = 12 * 60 * 1000) {
+    const limit = Math.max(1000, Number(maxAgeMs) || 12 * 60 * 1000);
+    const now = Date.now();
+    const activeStatuses = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
+    let count = 0;
+    for (const j of this.jobs || []) {
+      if (!j || !activeStatuses.has(j.status)) continue;
+      const rawTs = j.updatedAt || j.startedAt || j.createdAt || '';
+      const ts = typeof rawTs === 'number' ? rawTs : Date.parse(String(rawTs));
+      if (!Number.isFinite(ts)) continue;
+      if ((now - ts) <= limit) count += 1;
+    }
+    return count;
+  }
+
   checkpointActiveJobsForShutdown() {
     const activeStatuses = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
     const nowIso = new Date().toISOString();
@@ -3244,6 +3259,28 @@ export class SwarmOrchestrator {
     if (!bucket) return;
     bucket.delete(taskId);
     if (bucket.size === 0) this.activeWorkByNode.delete(nodeId);
+  }
+
+  reapStaleActiveWork(maxAgeMs = 12 * 60 * 1000) {
+    const limit = Math.max(1000, Number(maxAgeMs) || 12 * 60 * 1000);
+    const now = Date.now();
+    let reapedCount = 0;
+    for (const [nodeId, bucket] of this.activeWorkByNode.entries()) {
+      if (!(bucket instanceof Map)) {
+        this.activeWorkByNode.delete(nodeId);
+        reapedCount += 1;
+        continue;
+      }
+      for (const [tid, entry] of bucket.entries()) {
+        const startedAt = Number(entry?.startedAt || 0);
+        if (!startedAt || (now - startedAt) > limit) {
+          bucket.delete(tid);
+          reapedCount += 1;
+        }
+      }
+      if (bucket.size === 0) this.activeWorkByNode.delete(nodeId);
+    }
+    return { reapedCount };
   }
 
   recordDispatchTelemetry(entry = {}, { maxBytes = 512 * 1024, keepLines = 1000 } = {}) {

@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   PEER_HEAL_STAGES,
   selectRescuerPeers,
+  compareSemver,
   SwarmPeerHealer
 } from '../src/swarm-peer-healer.mjs';
 
@@ -197,6 +198,47 @@ test('SwarmPeerHealer reportLocalAiError self-heals or broadcasts SOS to peers, 
     assert.equal(inc.ok, true);
     assert.equal(inc.recovered, true);
     assert.equal(healer.stats.sosReceived, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('compareSemver and maybeNudgeVersionDrift trigger clear_hung_busy + check_ota_update with cooldown', async () => {
+  assert.equal(compareSemver('5.25.168', '5.25.172'), -1);
+  assert.equal(compareSemver('5.25.172', '5.25.172'), 0);
+  assert.equal(compareSemver('5.26.0', '5.25.172'), 1);
+
+  const tmp = makeTmpDir();
+  try {
+    let now = 2_000_000;
+    const actions = [];
+    const healer = new SwarmPeerHealer({
+      dataDir: tmp,
+      nowFn: () => now,
+      getSelfVersionFn: () => '5.25.172',
+      runRemoteActionFn: async (id, action) => {
+        actions.push(`${id}:${action}`);
+        return { ok: true };
+      }
+    });
+
+    const upToDate = await healer.maybeNudgeVersionDrift('node-ok', { ok: true, version: '5.25.172', updaterStatus: 'up-to-date' });
+    assert.equal(upToDate.nudged, false);
+
+    const drifted = await healer.maybeNudgeVersionDrift('node-hub', { ok: true, version: '5.25.168', updaterStatus: 'update-available' });
+    assert.equal(drifted.nudged, true);
+    assert.equal(drifted.isBehind, true);
+    assert.equal(healer.stats.driftNudges, 1);
+
+    // Wait briefly for non-blocking action chain.
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(actions, ['node-hub:clear_hung_busy', 'node-hub:check_ota_update']);
+
+    // Within 15m cooldown -> skipped.
+    now += 60_000;
+    const throttled = await healer.maybeNudgeVersionDrift('node-hub', { ok: true, version: '5.25.168', updaterStatus: 'update-available' });
+    assert.equal(throttled.nudged, false);
+    assert.equal(throttled.reason, 'cooldown');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

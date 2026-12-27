@@ -395,7 +395,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.171';
+let APP_VERSION = '5.25.172';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -3539,11 +3539,22 @@ function isMobileOrLocalAuthorized(req) {
 }
 
 function isServerBusyForUpdate() {
+  const STALE_BUSY_MS = 12 * 60 * 1000;
+  if (busyState.busy && busyState.startedAt && (Date.now() - busyState.startedAt > STALE_BUSY_MS)) {
+    busyState.busy = false;
+    busyState.currentTask = null;
+    busyState.startedAt = null;
+  }
+  try { activityMatrix?.reapStaleFlows?.(STALE_BUSY_MS); } catch {}
+  try { swarm?.reapStaleActiveWork?.(STALE_BUSY_MS); } catch {}
   if (busyState.busy) return true;
   if (antigravityBridge.hasActiveTasks()) return true;
   try {
     if (swarm?.activeWorkByNode?.size > 0) return true;
-    if ((swarm?.getDrainStatus?.()?.activeJobs || 0) > 0) return true;
+    const activeCount = typeof swarm?.getNonStaleActiveJobCount === 'function'
+      ? swarm.getNonStaleActiveJobCount(STALE_BUSY_MS)
+      : (swarm?.getDrainStatus?.()?.activeJobs || 0);
+    if (activeCount > 0) return true;
   } catch {}
   return false;
 }
@@ -3653,6 +3664,7 @@ postTaskEvolution.startScheduler();
 swarmPeerHealer = new SwarmPeerHealer({
   dataDir: DATA_DIR,
   config: config.peerHealer || {},
+  getSelfVersionFn: () => APP_VERSION,
   getPeersFn: async () => {
     const nodes = await getLinkedNodes().catch(() => []);
     return Array.isArray(nodes) ? nodes : [];
@@ -3673,7 +3685,11 @@ swarmPeerHealer = new SwarmPeerHealer({
     if (!r.ok) return { ok: false, error: `HTTP_${r.status}` };
     const h = await r.json().catch(() => ({}));
     if (h?.ollama && h.ollama.available === false) return { ok: false, error: 'peer_ollama_unavailable' };
-    return { ok: true };
+    return {
+      ok: true,
+      version: String(h?.version || ''),
+      updaterStatus: String(h?.updaterStatus || '')
+    };
   },
   runRemoteActionFn: async (targetNodeId, action) => {
     const resolved = findLinkedTarget(targetNodeId, null);
@@ -3690,15 +3706,23 @@ swarmPeerHealer = new SwarmPeerHealer({
     }
     if (action === 'clear_hung_busy') {
       if (resolved.isSelf) {
-        if (busyState.busy && busyState.startedAt && (Date.now() - busyState.startedAt > 15 * 60 * 1000)) {
+        const clearedBusy = Boolean(busyState.busy && busyState.startedAt && (Date.now() - busyState.startedAt > 12 * 60 * 1000));
+        if (clearedBusy) {
           busyState.busy = false;
           busyState.currentTask = null;
           busyState.startedAt = null;
-          return { ok: true, cleared: true };
         }
-        return { ok: true, skipped: true };
+        try { activityMatrix?.reapStaleFlows?.(12 * 60 * 1000); } catch {}
+        try { swarm?.reapStaleActiveWork?.(12 * 60 * 1000); } catch {}
+        return { ok: true, cleared: clearedBusy };
       }
-      return { ok: true, delegated: false };
+      const r = await peerFetch(resolved, '/api/swarm/peer-healer/clear-hung-busy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+        timeoutMs: 8000
+      });
+      return { ok: r.ok, status: r.status };
     }
     if (action === 'trigger_watchdog_heal') {
       if (resolved.isSelf) return watchdog.executeLocalHealAction('auto-heal', `${config.nodeName} (P0 Peer-Heal)`);
@@ -10694,6 +10718,7 @@ async function handleRequestInner(req, res) {
       '/api/swarm/peer-healer/report',
       '/api/swarm/peer-healer/resolve',
       '/api/swarm/peer-healer/sos',
+      '/api/swarm/peer-healer/clear-hung-busy',
       '/api/orchestrator/start',
       '/api/orchestrator/runs',
       '/api/orchestrator/resumable',
@@ -19461,6 +19486,27 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req).catch(() => ({}));
         const out = await swarmPeerHealer.handleIncomingSos(body || {});
         return sendJson(res, out.ok ? 200 : 400, { ...out, status: await swarmPeerHealer.getStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/swarm/peer-healer/clear-hung-busy') {
+        const STALE_BUSY_MS = 12 * 60 * 1000;
+        let clearedBusy = false;
+        if (busyState.busy && busyState.startedAt && (Date.now() - busyState.startedAt > STALE_BUSY_MS)) {
+          busyState.busy = false;
+          busyState.currentTask = null;
+          busyState.startedAt = null;
+          clearedBusy = true;
+        }
+        let reapedFlows = 0;
+        try { reapedFlows = Number(activityMatrix?.reapStaleFlows?.(STALE_BUSY_MS) || 0); } catch {}
+        let reapedWork = 0;
+        try { reapedWork = Number(swarm?.reapStaleActiveWork?.(STALE_BUSY_MS)?.reapedCount || 0); } catch {}
+        return sendJson(res, 200, {
+          ok: true,
+          clearedBusy,
+          reapedFlows,
+          reapedWork,
+          stillBusy: isServerBusyForUpdate()
+        });
       }
       if (req.method === 'POST' && pathname === '/api/orchestrator/start') {
         if (!globalThis.__tunlinkProjectOrchestrator) {
