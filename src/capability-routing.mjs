@@ -250,8 +250,10 @@ export function inferNodeCapabilities(node = {}) {
 
 export function classifyRoutingCategory(instruction = '') {
   const lower = String(instruction || '').toLowerCase();
-  if (/(ảnh|hình|screenshot|chụp màn hình|vision|ocr|đọc ảnh|xem ảnh|nhận diện ảnh)/i.test(lower)) return 'vision';
-  if (/(code|lập trình|fix bug|sửa lỗi|debug|script|python|javascript|typescript|node\b|rust|kotlin|java\b|golang|c\+\+|html|css|sql|refactor|function|class\b|component|endpoint|api\b|patch|json|regex|git\b|docker|bash|powershell|unit test|test case)/i.test(lower)) return 'coding';
+  const isImageAnalysis = /(đọc ảnh|xem ảnh|nhận diện ảnh|phân tích ảnh|screenshot|chụp màn hình|\bocr\b|\bvision\b)/i.test(lower);
+  if (isImageAnalysis) return 'vision';
+  if (/(code|lập trình|fix bug|sửa lỗi|debug|script|python|javascript|typescript|node\b|rust|kotlin|java\b|golang|c\+\+|html|css|sql|refactor|function|class\b|component|endpoint|api\b|patch|json|regex|git\b|docker|bash|powershell|unit test|test case|website|landing page|tạo web|làm web|ứng dụng|webapp|web app|frontend|backend|fullstack|thiết kế web|xây dựng trang|xây dựng hệ thống)/i.test(lower)) return 'coding';
+  if (/(ảnh|hình)/i.test(lower)) return 'vision';
   if (/(phân tích sâu|kiến trúc|kế hoạch|so sánh|toán|logic|tối ưu|chiến lược|giải thích chi tiết|nghiên cứu|chứng minh|suy luận|đánh giá|thiết kế hệ thống|roadmap|benchmark|trade-?off|architecture|algorithm|reasoning|analyze|complex)/i.test(lower)) return 'reasoning';
   return 'fast_chat';
 }
@@ -266,22 +268,26 @@ export function scoreNodeForCapabilityTask(cap, {
   requireLocal = false
 } = {}) {
   const reasons = [];
-  let score = cap.tierRank * 12 + Math.min(14, cap.vramGb) + Math.min(8, cap.ramGb / 6);
+  const vramFree = Number.isFinite(cap.vramFreeGb) ? cap.vramFreeGb : cap.vramGb;
+  let score = cap.tierRank * 12 + Math.min(24, cap.vramGb) + Math.min(8, cap.ramGb / 6);
   if (cap.hasLocalLlm) score += 10;
   if (cap.capabilities.includes('fast-chat')) score += 14;
   if (cap.isDrained) {
     score -= 1000;
     reasons.push(`node_state=${cap.nodeState}`);
-  } else if (cap.nodeState === 'LIGHT') {
+  } else if (cap.nodeState === 'LIGHT' && vramFree < 12) {
     score -= 10;
     reasons.push('host đang dùng nhẹ (LIGHT)');
   } else if (cap.nodeState === 'CPU_ONLY') {
     score -= 25;
     reasons.push('host đang chạy chế độ CPU_ONLY');
   }
-  // Keep the big GPU free for heavy work: light chat can land on a capable cpu/gpu-light node first,
-  // but do NOT push normal chat onto an underpowered 'thin' node (<6GB VRAM & <16GB RAM) running tiny <=3B models.
-  if (heavyScore <= 20 && cap.tier === 'gpu-heavy') {
+  if (cap.hasLocalLlm && cap.vramGb > 0 && vramFree > 0 && vramFree < 2.0) {
+    score -= 35;
+    reasons.push(`VRAM trống quá thấp (${vramFree}GB < 2GB)`);
+  }
+  // Keep the big GPU free for heavy work ONLY on trivial fast_chat requests.
+  if (category === 'fast_chat' && heavyScore <= 20 && cap.tier === 'gpu-heavy') {
     score -= 45;
     reasons.push('tác vụ nhẹ → ưu tiên máy phụ đủ tải, để GPU cho việc nặng');
   }
@@ -295,13 +301,13 @@ export function scoreNodeForCapabilityTask(cap, {
       score += 26;
       reasons.push('có model code');
     }
-    if (cap.tier === 'gpu-heavy') score += 8;
+    if (cap.tier === 'gpu-heavy') score += 16;
   } else if (category === 'reasoning') {
     if (cap.capabilities.includes('reasoning')) {
       score += 24;
       reasons.push('có model suy luận');
     }
-    if (cap.tier === 'gpu-heavy') score += 12;
+    if (cap.tier === 'gpu-heavy') score += 18;
   } else if (category === 'vision') {
     if (cap.capabilities.includes('vision')) {
       score += 34;
@@ -329,13 +335,12 @@ export function scoreNodeForCapabilityTask(cap, {
   if (heavyScore >= 60 && cap.isLocalGPU) {
     score += 20;
     reasons.push('tác vụ nặng → GPU');
-  } else if (heavyScore <= 20 && cap.tier !== 'gpu-heavy' && cap.tier !== 'thin') {
+  } else if (category === 'fast_chat' && heavyScore <= 20 && cap.tier !== 'gpu-heavy' && cap.tier !== 'thin' && (vramFree <= 0 || vramFree >= 2.0)) {
     score += 6;
     reasons.push('tác vụ nhẹ → máy phụ');
   }
 
   const vramNeeded = Number(minVramFreeGb) || 0;
-  const vramFree = Number.isFinite(cap.vramFreeGb) ? cap.vramFreeGb : cap.vramGb;
   if (vramNeeded > 0 && vramFree < vramNeeded) {
     score -= 50;
     reasons.push(`vram_free ${vramFree}GB < ${vramNeeded}GB`);
@@ -482,7 +487,7 @@ export function capabilitySummary(nodes = [], options = {}) {
 }
 
 const LIGHT_TASK_RE = /(lọc log|log filter|tóm tắt|summarize|summary|unit test|boilerplate|format|lint|verify|kiểm tra nhanh|health check|draft|soạn nhanh|trả lời ngắn|pong|ping|translate|dịch ngắn|readme|docstring|comment|json schema|extract|liệt kê)/i;
-const HEAVY_TASK_RE = /(refactor toàn bộ|kiến trúc|architecture|migration|multi-file|đa file|thiết kế hệ thống|deep debug|phân tích sâu|chứng minh|algorithm|toàn hệ thống|security audit|tối ưu hiệu năng)/i;
+const HEAVY_TASK_RE = /(refactor toàn bộ|kiến trúc|architecture|migration|multi-file|đa file|thiết kế hệ thống|deep debug|phân tích sâu|chứng minh|algorithm|toàn hệ thống|security audit|tối ưu hiệu năng|làm\s+(?:1|một)?\s*website|tạo\s+(?:1|một)?\s*website|xây dựng\s+website|website\s+(?:bán|hoàn chỉnh|demo)|dự án\s+hoàn chỉnh|full[- ]?stack|landing page)/i;
 
 export function classifyTaskWeight(instruction = '', {
   category = '',
@@ -574,7 +579,10 @@ export function pickBalancedNodeForTask(nodes = [], options = {}, state = {}) {
     if (lightPool.length > 0) {
       const getLightCap = (c) => (c.cap.vramGb >= 8 ? 2 : 1);
       const getHeavyCap = (c) => Math.max(2, Math.floor((c.cap.vramGb || 16) / 8));
-      const unsaturatedLight = lightPool.filter((c) => c.activeCount < getLightCap(c));
+      const unsaturatedLight = lightPool.filter((c) => {
+        const lowVram = c.cap.vramGb > 0 && Number.isFinite(c.cap.vramFreeGb) && c.cap.vramFreeGb > 0 && c.cap.vramFreeGb < 2.0;
+        return !lowVram && c.activeCount < getLightCap(c);
+      });
       if (unsaturatedLight.length > 0) {
         // Strictly avoid overloading heavy GPU nodes with light work when light nodes have spare capacity.
         const minActive = Math.min(...unsaturatedLight.map((c) => c.activeCount));
@@ -601,7 +609,7 @@ export function pickBalancedNodeForTask(nodes = [], options = {}, state = {}) {
       }
       const minLightActive = Math.min(...lightPool.map((c) => c.activeCount));
       const spareHeavy = candidates.filter(
-        (c) => c.cap.swarmTier === 'heavy' && c.activeCount < getHeavyCap(c) && c.activeCount < minLightActive
+        (c) => c.cap.swarmTier === 'heavy' && c.activeCount < getHeavyCap(c)
       );
       if (spareHeavy.length > 0) {
         spareHeavy.sort((a, b) => {

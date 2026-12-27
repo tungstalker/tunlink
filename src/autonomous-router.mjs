@@ -375,7 +375,11 @@ export function selectBestLocalModelAcrossMesh({
     });
 
     const isBusy = Boolean(node.busy);
-    const vramBonus = (Number(node.vramGb) || 0) >= 12 ? 8 : (Number(node.vramGb) || 0) >= 8 ? 3 : ((Number(node.vramGb) || 0) <= 4 ? -6 : 0);
+    const totalVram = Number(node.vramGb) || 0;
+    const vramBonus = totalVram >= 20 ? 14 : totalVram >= 12 ? 8 : totalVram >= 8 ? 3 : (totalVram <= 4 ? -8 : 0);
+    const vramFreeRaw = node.vram_free ?? node.hostSensor?.vram_free;
+    const vramFree = vramFreeRaw !== undefined && vramFreeRaw !== null && vramFreeRaw !== '' ? Number(vramFreeRaw) : NaN;
+    const vramFreePenalty = Number.isFinite(vramFree) && vramFree > 0 && vramFree < 2.0 ? -18 : 0;
     const localityBonus = node.isSelf ? 2 : 0;
     const preferredBonus = preferredNodeId && node.nodeId === preferredNodeId && !isBusy ? 10 : 0;
     const warmBonus = warmPool?.isWarm?.(node.nodeId) ? 4 : 0;
@@ -384,7 +388,7 @@ export function selectBestLocalModelAcrossMesh({
     const busyPenalty = isBusy ? -12 : 0;
 
     for (const c of picked.candidates || []) {
-      const totalScore = Math.round((c.score + vramBonus + localityBonus + preferredBonus + warmBonus + telemetryBonus + busyPenalty) * 10) / 10;
+      const totalScore = Math.round((c.score + vramBonus + vramFreePenalty + localityBonus + preferredBonus + warmBonus + telemetryBonus + busyPenalty) * 10) / 10;
       const currentModel = node.activeModel || '';
       const sameAsCurrent = Boolean(currentModel && c.name && c.name.toLowerCase() === String(currentModel).toLowerCase());
       const shouldSwitch =
@@ -399,6 +403,7 @@ export function selectBestLocalModelAcrossMesh({
         detailParts.push(`ước lượng ${Math.round(c.priorScore)}đ`);
       }
       if (isBusy) detailParts.push('máy đang bận');
+      if (vramFreePenalty < 0) detailParts.push(`VRAM trống thấp ${vramFree}GB`);
 
       candidates.push({
         nodeId: node.nodeId,
