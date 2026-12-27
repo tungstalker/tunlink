@@ -4534,16 +4534,18 @@ export class SwarmOrchestrator {
                   plan.threads = matchGguf.threads;
                 }
               }
-              if (plan.engine === 'llama-server') {
+              if (plan.engine === 'llama-server' || plan.engine === 'strata' || plan.engine === 'magnitude') {
                 const sw = await switcher.ensureRuntime(plan);
                 if (sw.ok) {
-                  const reply = await switcher.chatWithLlamaServer(chatMessages, { signal, onDelta });
+                  const reply = plan.engine === 'llama-server'
+                    ? await switcher.chatWithLlamaServer(chatMessages, { signal, onDelta })
+                    : await switcher.chatWithOpenAiRuntime(chatMessages, { baseUrl: sw.runtime.baseUrl, model: sw.runtime.model, signal, onDelta });
                   this.matrix?.endFlow(flowId, { status: 'done', model: sw.runtime.model });
                   return {
                     ok: true,
                     nodeId: cfg.nodeId,
                     nodeName: cfg.nodeName,
-                    engine: 'llama-server',
+                    engine: plan.engine,
                     model: sw.runtime.model,
                     numCtx: sw.runtime.numCtx,
                     routingReason: plan.reason,

@@ -386,7 +386,7 @@ import { PostTaskEvolutionManager } from './post-task-evolution.mjs';
 import { LocalRuntimeSwitcher } from './local-runtime-switcher.mjs';
 import { ModelTierStorageManager } from './model-tier-storage.mjs';
 
-let APP_VERSION = '5.25.158';
+let APP_VERSION = '5.25.159';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1051,7 +1051,7 @@ const hostSensor = new HostSensorManager({
   onStateChange: (evt) => {
     try { invalidateSystemProfileCache(); } catch {}
     if (evt?.to === 'GAMING' || evt?.to === 'HEAVY_GPU') {
-      try { localRuntimeSwitcher?.stopLlamaServer?.(`host_${String(evt.to).toLowerCase()}`); } catch {}
+      try { localRuntimeSwitcher?.stopAllNonTargetEngines?.('none', `host_${String(evt.to).toLowerCase()}`); } catch {}
     }
   }
 });
@@ -1070,7 +1070,19 @@ localRuntimeSwitcher = new LocalRuntimeSwitcher({
   config: config.localRuntimeSwitcher || {},
   getConfig: () => config,
   hostSensor,
-  tierStorage: modelTierStorage
+  tierStorage: modelTierStorage,
+  strataHooks: {
+    baseUrl: `${String(config.strataUrl || 'http://127.0.0.1:11435').replace(/\/+$/, '')}/v1`,
+    getDetails: () => getStrataDetails(config.strataUrl || 'http://127.0.0.1:11435', { timeoutMs: 2500 }),
+    start: () => startLocalStrata(config.strataUrl || 'http://127.0.0.1:11435', { strataConfig: config.strataConfig }),
+    stop: () => stopLocalStrata(config.strataUrl || 'http://127.0.0.1:11435', { disableAutostart: false })
+  },
+  magnitudeHooks: {
+    baseUrl: `${String(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).replace(/\/+$/, '')}/inference/v1`,
+    getDetails: () => getMagnitudeDetails(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { timeoutMs: 2500 }),
+    start: () => startLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { magnitudeConfig: config.magnitudeConfig }),
+    stop: () => stopLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { disableAutostart: false })
+  }
 });
 
 const taskLeaseManager = new TaskLeaseManager({
@@ -24384,7 +24396,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { stopPowerManager(); } catch {}
     try { stopGpuFanLoop(); } catch {}
     try { hostSensor.stop(); } catch {}
-    try { localRuntimeSwitcher?.stopLlamaServer?.('shutdown'); } catch {}
+    try { localRuntimeSwitcher?.stopAllNonTargetEngines?.('none', 'shutdown'); } catch {}
     try { taskLeaseManager.stopSweeper(); } catch {}
     try { studioModules.stopAll(); } catch {}
     try { integrationHub.flush?.(); } catch {}

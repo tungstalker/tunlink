@@ -8,12 +8,17 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 
 export const DEFAULT_GGUF_DIR = '/media/tun/HDD 2TB/ModelAI-HDD-27122026/gguf';
 export const DEFAULT_LLAMA_SERVER_BIN = '/home/tun/.local/bin/llama-server';
+export const DEFAULT_STRATA_MODELS_DIR = path.join(os.homedir(), '.local', 'share', 'strata', 'Strata-data', 'models');
+export const DEFAULT_MAGNITUDE_MODELS_DIR = path.join(os.homedir(), '.magnitude', 'models', 'hub');
+export const DEFAULT_STRATA_BASE_URL = 'http://127.0.0.1:11435/v1';
+export const DEFAULT_MAGNITUDE_BASE_URL = 'http://127.0.0.1:10100/inference/v1';
 
 export const DEFAULT_SWITCHER_CONFIG = Object.freeze({
   enabled: true,
@@ -180,8 +185,99 @@ export function buildLlamaServerArgs(profile = {}, { host = '127.0.0.1', port = 
   return args;
 }
 
+/**
+ * Fast live system resource snapshot (RAM available from /proc/meminfo + HostSensor VRAM).
+ */
+export function readLiveSystemResources({ hostSensor = null } = {}) {
+  let ramTotalGb = Number((os.totalmem() / 1e9).toFixed(1));
+  let ramAvailableGb = Number((os.freemem() / 1e9).toFixed(1));
+  try {
+    if (fs.existsSync('/proc/meminfo')) {
+      const text = fs.readFileSync('/proc/meminfo', 'utf8');
+      const avail = text.match(/^MemAvailable:\s+(\d+)\s+kB/m);
+      const total = text.match(/^MemTotal:\s+(\d+)\s+kB/m);
+      if (avail) ramAvailableGb = Number(((Number(avail[1]) * 1024) / (1024 ** 3)).toFixed(1));
+      if (total) ramTotalGb = Number(((Number(total[1]) * 1024) / (1024 ** 3)).toFixed(1));
+    }
+  } catch {}
+
+  const sensorStatus = hostSensor?.getStatus?.() || {};
+  const hb = hostSensor?.getHeartbeatPayload?.() || {};
+  const hostState = String(sensorStatus.state || 'IDLE').toUpperCase();
+  const rawVramFree = Number(hb.vram_free ?? sensorStatus.vramFreeGb ?? 0);
+  const vramFreeGb = rawVramFree > 0 ? Number(rawVramFree.toFixed(1)) : (hostState === 'IDLE' ? 24 : 0);
+
+  return { ramAvailableGb, ramTotalGb, vramFreeGb, hostState };
+}
+
+/**
+ * Fast offline detection of installed models in Strata AI & Magnitude AI.
+ */
+export function detectInstalledExternalEngines({
+  strataModelsDir = DEFAULT_STRATA_MODELS_DIR,
+  magnitudeModelsDir = DEFAULT_MAGNITUDE_MODELS_DIR
+} = {}) {
+  const strataModels = [];
+  let strataInstalled = false;
+  try {
+    if (fs.existsSync(strataModelsDir)) {
+      strataInstalled = true;
+      const walkShallow = (dir, depth = 0) => {
+        if (depth > 1) return;
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (ent.isDirectory()) {
+            walkShallow(path.join(dir, ent.name), depth + 1);
+          } else if (ent.isFile() && /\.gguf$/i.test(ent.name) && !AUX_GGUF_RE.test(ent.name)) {
+            const sz = fs.statSync(path.join(dir, ent.name)).size;
+            if (sz >= 1e9) strataModels.push(ent.name.replace(/-0000\d-of-0000\d\.gguf$/i, ''));
+          }
+        }
+      };
+      walkShallow(strataModelsDir);
+    }
+  } catch {}
+
+  const magnitudeModels = [];
+  let magnitudeInstalled = false;
+  try {
+    if (fs.existsSync(magnitudeModelsDir)) {
+      magnitudeInstalled = true;
+      for (const ent of fs.readdirSync(magnitudeModelsDir, { withFileTypes: true })) {
+        if (ent.name.startsWith('.')) continue;
+        const full = path.join(magnitudeModelsDir, ent.name);
+        if (ent.isDirectory()) {
+          const children = fs.readdirSync(full).filter((n) => !n.startsWith('.'));
+          if (children.length > 0) magnitudeModels.push(ent.name);
+        } else if (ent.isFile() && fs.statSync(full).size >= 100 * 1024 * 1024) {
+          magnitudeModels.push(ent.name);
+        }
+      }
+    }
+  } catch {}
+
+  const uniqueStrata = [...new Set(strataModels)];
+  const uniqueMag = [...new Set(magnitudeModels)];
+  return {
+    strata: {
+      installed: strataInstalled,
+      hasModels: uniqueStrata.length > 0,
+      models: uniqueStrata,
+      baseUrl: DEFAULT_STRATA_BASE_URL
+    },
+    magnitude: {
+      installed: magnitudeInstalled,
+      hasModels: uniqueMag.length > 0,
+      models: uniqueMag,
+      baseUrl: DEFAULT_MAGNITUDE_BASE_URL
+    }
+  };
+}
+
 function classifyForAutoRouter(instruction = '', { hasImages = false, estimatedCtx = 16384 } = {}) {
   const lower = String(instruction || '').toLowerCase();
+  const isUltraHeavy = /(siêu nặng|\bultra\b|research sâu|kiến trúc toàn hệ thống|phân tích toàn diện|chuyên sâu nhất|\buse strata\b|dùng strata|model lớn nhất)/i.test(lower);
+  if (isUltraHeavy) return 'ultra_heavy';
+
   const explicitVision = /(đọc ảnh|xem ảnh|nhận diện ảnh|phân tích ảnh|ocr|multimodal|\bimage\b|\bphoto\b|\bscreenshot\b|chụp màn hình|hình ảnh|diagram)/i.test(lower);
   if (hasImages || explicitVision) return 'vision';
 
@@ -240,13 +336,21 @@ export function diagnoseTaskProfile({
   ggufCatalog = [],
   llamaBinAvailable = false,
   hostState = 'IDLE',
+  resources = null,
+  strata = null,
+  magnitude = null,
   activeRuntime = null,
   switchCooldownMs = DEFAULT_SWITCHER_CONFIG.switchCooldownMs,
   llamaPort = DEFAULT_SWITCHER_CONFIG.llamaPort,
   nowMs = Date.now()
 } = {}) {
-  const upperHost = String(hostState || 'IDLE').toUpperCase();
-  if (upperHost === 'GAMING' || upperHost === 'HEAVY_GPU') {
+  const effectiveHostState = String(resources?.hostState || hostState || 'IDLE').toUpperCase();
+  const ramAvailableGb = Number.isFinite(Number(resources?.ramAvailableGb)) ? Number(resources.ramAvailableGb) : 52;
+  const vramFreeGb = Number.isFinite(Number(resources?.vramFreeGb)) ? Number(resources.vramFreeGb) : 24;
+  const strataInfo = strata || { installed: false, hasModels: false, models: [], baseUrl: DEFAULT_STRATA_BASE_URL };
+  const magnitudeInfo = magnitude || { installed: false, hasModels: false, models: [], baseUrl: DEFAULT_MAGNITUDE_BASE_URL };
+
+  if (effectiveHostState === 'GAMING' || effectiveHostState === 'HEAVY_GPU') {
     return {
       engine: 'cloud-fallback',
       category: 'deferred',
@@ -254,15 +358,18 @@ export function diagnoseTaskProfile({
       modelPath: '',
       numCtx: 0,
       llamaArgs: [],
-      reason: `Host đang ${upperHost} — nhường toàn bộ GPU`,
+      reason: `Host đang ${effectiveHostState} — nhường toàn bộ GPU`,
       sticky: false,
       downgraded: false,
+      resourceGuarded: true,
       fallbackPlan: null
     };
   }
 
   const estimatedCtx = estimateTaskContext(instruction, { promptChars, attachmentsCount });
   const category = classifyForAutoRouter(instruction, { hasImages, estimatedCtx });
+  const lower = String(instruction || '').toLowerCase();
+  const explicitMagnitude = /\b(use magnitude|dùng magnitude)\b/i.test(lower);
 
   const catalog = Array.isArray(ggufCatalog) ? ggufCatalog : [];
   const moeGguf = catalog.find((m) => m.role === 'coding_large') || null;
@@ -273,19 +380,23 @@ export function diagnoseTaskProfile({
   const ollamaLight = pickOllamaModel(availableOllamaModels, (n) => LIGHT_MODEL_RE.test(n) && !/35b|32b|70b/i.test(n));
   const ollamaAny = pickOllamaModel(availableOllamaModels, () => true);
 
-  // Anti-thrashing hysteresis: keep active runtime if recently switched AND still compatible
-  if (activeRuntime && activeRuntime.model && activeRuntime.startedAt) {
+  const lowResources = ramAvailableGb < 24 || vramFreeGb < 14;
+
+  // Anti-thrashing hysteresis: keep active runtime if recently switched, compatible, AND resources stay safe
+  if (activeRuntime && activeRuntime.model && activeRuntime.startedAt && !lowResources) {
     const elapsed = Math.max(0, nowMs - Number(activeRuntime.startedAt));
     const maxSafe = Number(activeRuntime.maxSafeCtx) || 16384;
-    const activeIsVision = VISION_MODEL_RE.test(String(activeRuntime.model));
+    const activeIsVision = VISION_MODEL_RE.test(String(activeRuntime.model)) || activeRuntime.engine === 'strata';
     const visionOk = category !== 'vision' || activeIsVision;
     const ctxOk = estimatedCtx <= maxSafe;
-    if (elapsed < switchCooldownMs && visionOk && ctxOk) {
+    const ultraOk = category !== 'ultra_heavy' || activeRuntime.engine === 'strata';
+    if (elapsed < switchCooldownMs && visionOk && ctxOk && ultraOk) {
       return {
         engine: activeRuntime.engine,
         category,
         model: activeRuntime.model,
         modelPath: activeRuntime.modelPath || '',
+        baseUrl: activeRuntime.baseUrl || '',
         isMoe: Boolean(activeRuntime.isMoe),
         numCtx: Math.max(16384, Number(activeRuntime.numCtx) || 16384),
         maxSafeCtx: maxSafe,
@@ -298,6 +409,7 @@ export function diagnoseTaskProfile({
         reason: `Giữ nguyên ${activeRuntime.model} (chống đổi model liên tục trong ${Math.round(switchCooldownMs / 1000)}s)`,
         sticky: true,
         downgraded: false,
+        resourceGuarded: false,
         fallbackPlan: null
       };
     }
@@ -306,7 +418,90 @@ export function diagnoseTaskProfile({
   let plan = null;
   let fallbackPlan = null;
 
-  if (category === 'vision') {
+  // Low-resource protection: NEVER spawn 49GB–79GB RAM/VRAM engines when host memory/VRAM is tight
+  if (lowResources) {
+    if (magnitudeInfo.hasModels && ramAvailableGb < 20 && ['coding_large', 'reasoning', 'ultra_heavy'].includes(category)) {
+      return {
+        engine: 'magnitude',
+        category,
+        model: magnitudeInfo.models[0] || 'auto',
+        modelPath: '',
+        baseUrl: magnitudeInfo.baseUrl || DEFAULT_MAGNITUDE_BASE_URL,
+        numCtx: 32768,
+        maxSafeCtx: 65536,
+        llamaArgs: [],
+        reason: `RAM thấp (${ramAvailableGb}GB) → chuyển Magnitude AI stream SSD+RAM+GPU`,
+        sticky: false,
+        downgraded: false,
+        resourceGuarded: true,
+        fallbackPlan: ollamaLight ? { engine: 'ollama', category, model: ollamaLight, numCtx: 16384 } : null
+      };
+    }
+    if (ollamaLight && vramFreeGb >= 6) {
+      return {
+        engine: 'ollama',
+        category,
+        model: ollamaLight,
+        modelPath: '',
+        numCtx: 16384,
+        maxSafeCtx: 32768,
+        llamaArgs: [],
+        reason: `Tài nguyên thấp (RAM ${ramAvailableGb}GB / VRAM ${vramFreeGb}GB) → bảo vệ máy bằng Ollama ${ollamaLight} (ctx=16K)`,
+        sticky: false,
+        downgraded: estimatedCtx > 16384,
+        resourceGuarded: true,
+        fallbackPlan: null
+      };
+    }
+    if (llamaBinAvailable && denseGguf && vramFreeGb >= 18) {
+      const p = buildGgufPlan(denseGguf, category, 16384, {
+        port: llamaPort,
+        reason: `RAM thấp (${ramAvailableGb}GB) nhưng đủ VRAM → dùng ${denseGguf.model} (ctx=16K)`
+      });
+      return { ...p, resourceGuarded: true, fallbackPlan: null };
+    }
+  }
+
+  // Explicit Magnitude selection when models exist
+  if (explicitMagnitude && magnitudeInfo.hasModels) {
+    return {
+      engine: 'magnitude',
+      category,
+      model: magnitudeInfo.models[0] || 'auto',
+      modelPath: '',
+      baseUrl: magnitudeInfo.baseUrl || DEFAULT_MAGNITUDE_BASE_URL,
+      numCtx: Math.min(65536, Math.max(16384, estimatedCtx)),
+      maxSafeCtx: 65536,
+      llamaArgs: [],
+      reason: `Chỉ định Magnitude AI (${magnitudeInfo.models[0] || 'auto'})`,
+      sticky: false,
+      downgraded: false,
+      resourceGuarded: false,
+      fallbackPlan: ollamaAny ? { engine: 'ollama', category, model: ollamaAny, numCtx: 16384 } : null
+    };
+  }
+
+  if (category === 'ultra_heavy' && strataInfo.hasModels && ramAvailableGb >= 35) {
+    plan = {
+      engine: 'strata',
+      category,
+      model: strataInfo.models[0] || 'auto',
+      modelPath: '',
+      baseUrl: strataInfo.baseUrl || DEFAULT_STRATA_BASE_URL,
+      numCtx: 65536,
+      maxSafeCtx: 131072,
+      llamaArgs: [],
+      reason: `Tác vụ siêu nặng & RAM dư (${ramAvailableGb}GB) → Strata AI (${strataInfo.models[0] || 'auto'})`,
+      sticky: false,
+      downgraded: false,
+      resourceGuarded: false
+    };
+    if (llamaBinAvailable && moeGguf) {
+      fallbackPlan = buildGgufPlan(moeGguf, 'coding_large', 65536, { port: llamaPort });
+    } else if (ollamaVision || ollamaAny) {
+      fallbackPlan = { engine: 'ollama', category, model: ollamaVision || ollamaAny, numCtx: 32768 };
+    }
+  } else if (category === 'vision') {
     const chosen = ollamaVision || ollamaAny;
     if (chosen) {
       const ctx = Math.min(65536, Math.max(16384, estimatedCtx));
@@ -320,15 +515,17 @@ export function diagnoseTaskProfile({
         llamaArgs: [],
         reason: `Tác vụ Vision → Ollama ${chosen} (ctx=${Math.round(ctx / 1024)}K)`,
         sticky: false,
-        downgraded: ctx < estimatedCtx
+        downgraded: ctx < estimatedCtx,
+        resourceGuarded: false
       };
     }
   } else if (category === 'coding_large' || estimatedCtx >= 32768) {
-    if (llamaBinAvailable && moeGguf) {
+    if (llamaBinAvailable && moeGguf && ramAvailableGb >= 30) {
       plan = buildGgufPlan(moeGguf, category, estimatedCtx, {
         port: llamaPort,
         reason: `Dự án lớn / context dài (${Math.round(estimatedCtx / 1024)}K) → llama-server ${moeGguf.model}`
       });
+      plan.resourceGuarded = false;
       if (ollamaVision || ollamaAny) {
         fallbackPlan = {
           engine: 'ollama',
@@ -337,6 +534,21 @@ export function diagnoseTaskProfile({
           numCtx: Math.min(65536, estimatedCtx)
         };
       }
+    } else if (magnitudeInfo.hasModels) {
+      plan = {
+        engine: 'magnitude',
+        category,
+        model: magnitudeInfo.models[0] || 'auto',
+        modelPath: '',
+        baseUrl: magnitudeInfo.baseUrl || DEFAULT_MAGNITUDE_BASE_URL,
+        numCtx: Math.min(65536, estimatedCtx),
+        maxSafeCtx: 65536,
+        llamaArgs: [],
+        reason: `RAM vừa (${ramAvailableGb}GB) → Magnitude AI stream SSD+RAM+GPU`,
+        sticky: false,
+        downgraded: false,
+        resourceGuarded: true
+      };
     } else if (ollamaVision || ollamaAny) {
       const chosen = ollamaVision || ollamaAny;
       const ctx = Math.min(65536, Math.max(32768, estimatedCtx));
@@ -350,15 +562,17 @@ export function diagnoseTaskProfile({
         llamaArgs: [],
         reason: `Context dài → Ollama ${chosen} (ctx=${Math.round(ctx / 1024)}K)`,
         sticky: false,
-        downgraded: ctx < estimatedCtx
+        downgraded: ctx < estimatedCtx,
+        resourceGuarded: false
       };
     }
-  } else if (category === 'reasoning') {
-    if (llamaBinAvailable && denseGguf && estimatedCtx <= denseGguf.maxSafeCtx) {
+  } else if (category === 'reasoning' || category === 'ultra_heavy') {
+    if (llamaBinAvailable && denseGguf && estimatedCtx <= denseGguf.maxSafeCtx && vramFreeGb >= 20) {
       plan = buildGgufPlan(denseGguf, category, estimatedCtx, {
         port: llamaPort,
         reason: `Suy luận sâu (≤24K) → llama-server ${denseGguf.model} (100% VRAM)`
       });
+      plan.resourceGuarded = false;
       if (ollamaVision || ollamaAny) {
         fallbackPlan = {
           engine: 'ollama',
@@ -379,15 +593,17 @@ export function diagnoseTaskProfile({
         llamaArgs: [],
         reason: `Suy luận sâu → Ollama ${chosen}`,
         sticky: false,
-        downgraded: false
+        downgraded: false,
+        resourceGuarded: false
       };
     }
   } else if (category === 'coding') {
-    if (llamaBinAvailable && denseGguf && estimatedCtx <= denseGguf.maxSafeCtx) {
+    if (llamaBinAvailable && denseGguf && estimatedCtx <= denseGguf.maxSafeCtx && vramFreeGb >= 20) {
       plan = buildGgufPlan(denseGguf, category, estimatedCtx, {
         port: llamaPort,
         reason: `Coding (≤24K) → llama-server ${denseGguf.model} (100% VRAM)`
       });
+      plan.resourceGuarded = false;
       if (ollamaLight || ollamaAny) {
         fallbackPlan = { engine: 'ollama', category, model: ollamaLight || ollamaAny, numCtx: 16384 };
       }
@@ -403,7 +619,8 @@ export function diagnoseTaskProfile({
         llamaArgs: [],
         reason: `Coding ngắn → Ollama ${chosen} (ctx=16K)`,
         sticky: false,
-        downgraded: false
+        downgraded: false,
+        resourceGuarded: false
       };
     }
   } else {
@@ -419,10 +636,12 @@ export function diagnoseTaskProfile({
         llamaArgs: [],
         reason: `Chat nhanh → Ollama ${ollamaLight} (ctx=16K, nhẹ GPU 3060)`,
         sticky: false,
-        downgraded: false
+        downgraded: false,
+        resourceGuarded: false
       };
     } else if (llamaBinAvailable && lightGguf) {
       plan = buildGgufPlan(lightGguf, category, 16384, { port: llamaPort });
+      plan.resourceGuarded = false;
     } else if (ollamaAny) {
       plan = {
         engine: 'ollama',
@@ -434,7 +653,8 @@ export function diagnoseTaskProfile({
         llamaArgs: [],
         reason: `Chat nhanh → Ollama ${ollamaAny}`,
         sticky: false,
-        downgraded: false
+        downgraded: false,
+        resourceGuarded: false
       };
     }
   }
@@ -447,9 +667,10 @@ export function diagnoseTaskProfile({
       modelPath: '',
       numCtx: 0,
       llamaArgs: [],
-      reason: 'Không tìm thấy model local phù hợp (Ollama/GGUF trống)',
+      reason: 'Không tìm thấy model local phù hợp (Ollama/GGUF/Strata/Magnitude trống)',
       sticky: false,
       downgraded: false,
+      resourceGuarded: false,
       fallbackPlan: null
     };
   }
@@ -468,7 +689,11 @@ export class LocalRuntimeSwitcher {
     nowFn = () => Date.now(),
     catalogScannerFn = scanLocalGgufCatalog,
     binExistsFn = (p) => fs.existsSync(p),
-    tierStorage = null
+    tierStorage = null,
+    strataHooks = null,
+    magnitudeHooks = null,
+    readResourcesFn = null,
+    detectExternalEnginesFn = detectInstalledExternalEngines
   } = {}) {
     this.dataDir = String(dataDir || '').trim();
     this._baseConfig = { ...DEFAULT_SWITCHER_CONFIG, ...(config || {}) };
@@ -480,6 +705,12 @@ export class LocalRuntimeSwitcher {
     this._catalogScannerFn = catalogScannerFn;
     this._binExistsFn = binExistsFn;
     this._tierStorage = tierStorage;
+    this._strataHooks = strataHooks;
+    this._magnitudeHooks = magnitudeHooks;
+    this._readResourcesFn = typeof readResourcesFn === 'function'
+      ? readResourcesFn
+      : () => readLiveSystemResources({ hostSensor: this._hostSensor });
+    this._detectExternalEnginesFn = detectExternalEnginesFn;
 
     this._child = null;
     this._activeRuntime = null;
@@ -494,6 +725,8 @@ export class LocalRuntimeSwitcher {
       ollamaEvictions: 0,
       llamaStarts: 0,
       llamaStops: 0,
+      strataStarts: 0,
+      magnitudeStarts: 0,
       oomSelfHeals: 0,
       errors: 0
     };
@@ -544,7 +777,12 @@ export class LocalRuntimeSwitcher {
     const availableOllamaModels = Array.isArray(opts.availableOllamaModels)
       ? opts.availableOllamaModels
       : await this._fetchOllamaList('/api/tags', []);
-    const hostState = opts.hostState || this._hostSensor?.getStatus?.()?.state || 'IDLE';
+    const liveRes = this._readResourcesFn();
+    const resources = opts.resources && typeof opts.resources === 'object'
+      ? { ...liveRes, ...opts.resources }
+      : liveRes;
+    const hostState = opts.hostState || resources.hostState || 'IDLE';
+    const extEngines = this._detectExternalEnginesFn();
     const plan = diagnoseTaskProfile({
       instruction: opts.instruction || opts.prompt || '',
       hasImages: Boolean(opts.hasImages),
@@ -554,6 +792,9 @@ export class LocalRuntimeSwitcher {
       ggufCatalog: this.getCatalog(),
       llamaBinAvailable: this.isLlamaBinAvailable(),
       hostState,
+      resources: { ...resources, hostState },
+      strata: opts.strata || extEngines.strata,
+      magnitude: opts.magnitude || extEngines.magnitude,
       activeRuntime: this._activeRuntime,
       switchCooldownMs: cfg.switchCooldownMs,
       llamaPort: cfg.llamaPort,
@@ -562,6 +803,26 @@ export class LocalRuntimeSwitcher {
     this._lastDiagnosis = { ...plan, at: this._nowFn() };
     this.stats.diagnoses += 1;
     return plan;
+  }
+
+  async stopAllNonTargetEngines(targetEngine = 'none', reason = 'switch') {
+    const tasks = [];
+    if (targetEngine !== 'llama-server' && (this._child || this._activeRuntime?.engine === 'llama-server')) {
+      tasks.push(this.stopLlamaServer(reason).catch(() => {}));
+    }
+    if (targetEngine !== 'ollama') {
+      tasks.push(this.evictOllamaModels().catch(() => {}));
+    }
+    if (targetEngine !== 'strata' && this._strataHooks?.stop) {
+      tasks.push(Promise.resolve().then(() => this._strataHooks.stop(reason)).catch(() => {}));
+    }
+    if (targetEngine !== 'magnitude' && this._magnitudeHooks?.stop) {
+      tasks.push(Promise.resolve().then(() => this._magnitudeHooks.stop(reason)).catch(() => {}));
+    }
+    await Promise.all(tasks);
+    if (targetEngine === 'none') {
+      this._activeRuntime = null;
+    }
   }
 
   async evictOllamaModels() {
@@ -707,9 +968,7 @@ export class LocalRuntimeSwitcher {
     }
 
     if (plan.engine === 'ollama') {
-      if (this._activeRuntime?.engine === 'llama-server' || this._child) {
-        await this.stopLlamaServer('switch_to_ollama');
-      }
+      await this.stopAllNonTargetEngines('ollama', 'switch_to_ollama');
       const now = this._nowFn();
       if (!this._activeRuntime || this._activeRuntime.model !== plan.model || this._activeRuntime.engine !== 'ollama') {
         this.stats.switches += 1;
@@ -724,6 +983,70 @@ export class LocalRuntimeSwitcher {
         this._recordHistory({ event: 'switch_ollama', model: plan.model, numCtx: this._activeRuntime.numCtx, reason: plan.reason });
       }
       this._lastActivityAt = now;
+      return { ok: true, runtime: { ...this._activeRuntime } };
+    }
+
+    if (plan.engine === 'strata') {
+      if (this._activeRuntime?.engine === 'strata' && this._activeRuntime.model === plan.model) {
+        this._lastActivityAt = this._nowFn();
+        return { ok: true, reused: true, runtime: { ...this._activeRuntime } };
+      }
+      if (!this._strataHooks?.start) {
+        this.stats.errors += 1;
+        return { ok: false, reason: 'STRATA_HOOK_MISSING' };
+      }
+      await this.stopAllNonTargetEngines('strata', 'switch_to_strata');
+      const started = await this._strataHooks.start();
+      if (!started || started.ok === false) {
+        this.stats.errors += 1;
+        return { ok: false, reason: started?.error || 'STRATA_START_FAILED' };
+      }
+      const now = this._nowFn();
+      this.stats.strataStarts += 1;
+      this.stats.switches += 1;
+      this._activeRuntime = {
+        engine: 'strata',
+        model: plan.model || started.strata?.activeModel || 'auto',
+        modelPath: '',
+        baseUrl: plan.baseUrl || this._strataHooks.baseUrl || DEFAULT_STRATA_BASE_URL,
+        numCtx: Number(plan.numCtx) || 65536,
+        maxSafeCtx: Number(plan.maxSafeCtx) || 131072,
+        startedAt: now
+      };
+      this._lastActivityAt = now;
+      this._recordHistory({ event: 'switch_strata', model: this._activeRuntime.model, numCtx: this._activeRuntime.numCtx });
+      return { ok: true, runtime: { ...this._activeRuntime } };
+    }
+
+    if (plan.engine === 'magnitude') {
+      if (this._activeRuntime?.engine === 'magnitude' && this._activeRuntime.model === plan.model) {
+        this._lastActivityAt = this._nowFn();
+        return { ok: true, reused: true, runtime: { ...this._activeRuntime } };
+      }
+      if (!this._magnitudeHooks?.start) {
+        this.stats.errors += 1;
+        return { ok: false, reason: 'MAGNITUDE_HOOK_MISSING' };
+      }
+      await this.stopAllNonTargetEngines('magnitude', 'switch_to_magnitude');
+      const started = await this._magnitudeHooks.start();
+      if (!started || started.ok === false) {
+        this.stats.errors += 1;
+        return { ok: false, reason: started?.error || 'MAGNITUDE_START_FAILED' };
+      }
+      const now = this._nowFn();
+      this.stats.magnitudeStarts += 1;
+      this.stats.switches += 1;
+      this._activeRuntime = {
+        engine: 'magnitude',
+        model: plan.model || started.magnitude?.activeModel || 'auto',
+        modelPath: '',
+        baseUrl: plan.baseUrl || this._magnitudeHooks.baseUrl || DEFAULT_MAGNITUDE_BASE_URL,
+        numCtx: Number(plan.numCtx) || 32768,
+        maxSafeCtx: Number(plan.maxSafeCtx) || 65536,
+        startedAt: now
+      };
+      this._lastActivityAt = now;
+      this._recordHistory({ event: 'switch_magnitude', model: this._activeRuntime.model, numCtx: this._activeRuntime.numCtx });
       return { ok: true, runtime: { ...this._activeRuntime } };
     }
 
@@ -746,8 +1069,7 @@ export class LocalRuntimeSwitcher {
       return { ok: false, reason: 'LLAMA_SERVER_BIN_MISSING' };
     }
 
-    await this.stopLlamaServer('switch_model');
-    await this.evictOllamaModels();
+    await this.stopAllNonTargetEngines('llama-server', 'switch_to_llama_server');
 
     let attemptProfile = { ...plan };
     const maxAttempts = 1 + Math.max(0, Number(cfg.maxOomRetries) || 0);
@@ -817,17 +1139,13 @@ export class LocalRuntimeSwitcher {
     return { plan, ...res };
   }
 
-  async chatWithLlamaServer(messages = [], { signal, temperature = 0.2, maxTokens = 2048, onDelta = null } = {}) {
-    const cfg = this.getConfig();
-    if (!this._activeRuntime || this._activeRuntime.engine !== 'llama-server') {
-      throw new Error('LLAMA_SERVER_NOT_RUNNING');
-    }
+  async chatWithOpenAiRuntime(messages = [], { baseUrl = '', model = '', signal, temperature = 0.2, maxTokens = 2048, onDelta = null } = {}) {
+    const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
+    if (!cleanBase) throw new Error('OPENAI_RUNTIME_BASE_URL_REQUIRED');
     this._lastActivityAt = this._nowFn();
-    this._resetIdleTimer();
-
-    const url = `http://127.0.0.1:${cfg.llamaPort}/v1/chat/completions`;
+    const url = `${cleanBase}/chat/completions`;
     const body = {
-      model: this._activeRuntime.model,
+      model: model || this._activeRuntime?.model || 'auto',
       messages,
       temperature,
       max_tokens: maxTokens,
@@ -842,7 +1160,7 @@ export class LocalRuntimeSwitcher {
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
-      throw new Error(`LLAMA_HTTP_${res.status}: ${txt.slice(0, 240)}`);
+      throw new Error(`OPENAI_RUNTIME_HTTP_${res.status}: ${txt.slice(0, 240)}`);
     }
 
     if (!onDelta) {
@@ -885,12 +1203,27 @@ export class LocalRuntimeSwitcher {
     return full.trim();
   }
 
+  async chatWithLlamaServer(messages = [], opts = {}) {
+    const cfg = this.getConfig();
+    if (!this._activeRuntime || this._activeRuntime.engine !== 'llama-server') {
+      throw new Error('LLAMA_SERVER_NOT_RUNNING');
+    }
+    this._resetIdleTimer();
+    return this.chatWithOpenAiRuntime(messages, {
+      ...opts,
+      baseUrl: `http://127.0.0.1:${cfg.llamaPort}/v1`,
+      model: this._activeRuntime.model
+    });
+  }
+
   getStatus() {
     const cfg = this.getConfig();
     return {
       enabled: this.isEnabled(),
       config: cfg,
       llamaBinAvailable: this.isLlamaBinAvailable(),
+      resources: this._readResourcesFn(),
+      externalEngines: this._detectExternalEnginesFn(),
       catalog: this.getCatalog(),
       activeRuntime: this._activeRuntime ? { ...this._activeRuntime } : null,
       lastDiagnosis: this._lastDiagnosis ? { ...this._lastDiagnosis } : null,

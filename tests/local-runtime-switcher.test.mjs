@@ -287,3 +287,93 @@ test('LocalRuntimeSwitcher enforces exclusive GPU lock, evicts Ollama, self-heal
   assert.equal(switcher.getStatus().activeRuntime.engine, 'ollama');
   assert.equal(switcher.getStatus().stats.llamaStops >= 1, true);
 });
+
+test('4-engine resource-aware routing selects Strata for ultra_heavy, Magnitude/Ollama 7B under low RAM/VRAM, and enforces 4-way exclusive stops', async () => {
+  const ollamaModels = ['qwen2.5-coder:7b', 'qwen4:35b-a3b'];
+  const ggufCatalog = [{
+    model: 'Qwen3-Coder-Next-UD-Q4_K_M.gguf',
+    path: '/models/Qwen3-Coder-Next-UD-Q4_K_M.gguf',
+    role: 'coding_large',
+    isMoe: true,
+    maxSafeCtx: 262144,
+    tensorSplit: '0.78,0.22',
+    threads: 12
+  }];
+  const strata = { installed: true, hasModels: true, models: ['Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S'], baseUrl: 'http://127.0.0.1:11435/v1' };
+  const magnitude = { installed: true, hasModels: true, models: ['mag-coder'], baseUrl: 'http://127.0.0.1:10100/inference/v1' };
+
+  // Abundant RAM -> ultra_heavy routes to Strata
+  const ultra = diagnoseTaskProfile({
+    instruction: 'Thiết kế kiến trúc toàn hệ thống siêu nặng, research sâu',
+    availableOllamaModels: ollamaModels,
+    ggufCatalog,
+    llamaBinAvailable: true,
+    resources: { ramAvailableGb: 52, vramFreeGb: 24, hostState: 'IDLE' },
+    strata,
+    magnitude
+  });
+  assert.equal(ultra.engine, 'strata');
+  assert.equal(ultra.model, 'Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S');
+
+  // Low RAM (16GB) on heavy coding -> routes to Magnitude streaming
+  const lowRamMag = diagnoseTaskProfile({
+    instruction: 'Refactor nhiều file toàn bộ dự án 64k',
+    availableOllamaModels: ollamaModels,
+    ggufCatalog,
+    llamaBinAvailable: true,
+    resources: { ramAvailableGb: 16, vramFreeGb: 10, hostState: 'IDLE' },
+    strata,
+    magnitude
+  });
+  assert.equal(lowRamMag.engine, 'magnitude');
+  assert.equal(lowRamMag.resourceGuarded, true);
+
+  // Low RAM without Magnitude models -> safely falls back to Ollama 7B
+  const lowRamOllama = diagnoseTaskProfile({
+    instruction: 'Refactor nhiều file toàn bộ dự án 64k',
+    availableOllamaModels: ollamaModels,
+    ggufCatalog,
+    llamaBinAvailable: true,
+    resources: { ramAvailableGb: 16, vramFreeGb: 10, hostState: 'IDLE' },
+    strata,
+    magnitude: { installed: true, hasModels: false, models: [] }
+  });
+  assert.equal(lowRamOllama.engine, 'ollama');
+  assert.equal(lowRamOllama.model, 'qwen2.5-coder:7b');
+  assert.equal(lowRamOllama.resourceGuarded, true);
+
+  // 4-way exclusive stop order across strata -> magnitude -> ollama
+  const events = [];
+  const switcher = new LocalRuntimeSwitcher({
+    strataHooks: {
+      baseUrl: 'http://127.0.0.1:11435/v1',
+      start: async () => { events.push('strata:start'); return { ok: true }; },
+      stop: async () => { events.push('strata:stop'); }
+    },
+    magnitudeHooks: {
+      baseUrl: 'http://127.0.0.1:10100/inference/v1',
+      start: async () => { events.push('magnitude:start'); return { ok: true }; },
+      stop: async () => { events.push('magnitude:stop'); }
+    },
+    fetchFn: async (url) => {
+      if (url.endsWith('/api/ps')) return { ok: true, json: async () => ({ models: [] }) };
+      return { ok: true, json: async () => ({}) };
+    },
+    readResourcesFn: () => ({ ramAvailableGb: 52, ramTotalGb: 62, vramFreeGb: 24, hostState: 'IDLE' }),
+    detectExternalEnginesFn: () => ({ strata, magnitude })
+  });
+
+  assert.equal((await switcher.ensureRuntime(ultra)).ok, true);
+  assert.equal(events.includes('magnitude:stop'), true);
+  assert.equal(events.includes('strata:start'), true);
+
+  events.length = 0;
+  assert.equal((await switcher.ensureRuntime(lowRamMag)).ok, true);
+  assert.equal(events.includes('strata:stop'), true);
+  assert.equal(events.includes('magnitude:start'), true);
+
+  events.length = 0;
+  assert.equal((await switcher.ensureRuntime({ engine: 'ollama', model: 'qwen2.5-coder:7b', numCtx: 16384 })).ok, true);
+  assert.equal(events.includes('strata:stop'), true);
+  assert.equal(events.includes('magnitude:stop'), true);
+});
