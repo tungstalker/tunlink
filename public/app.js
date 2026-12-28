@@ -10139,46 +10139,111 @@ document.getElementById('btn-hdr-home')?.addEventListener('click', (e) => {
 document.getElementById('btn-hdr-reload')?.addEventListener('click', () => {
   window.location.reload();
 });
-document.getElementById('btn-copy-arch-link')?.addEventListener('click', async (e) => {
-  const btn = e.currentTarget;
-  if (btn) btn.disabled = true;
-  try {
-    const res = await fetch('/api/admin/arch-link', { method: 'POST' });
-    const out = await safeReadJson(res);
-    if (!res.ok || !out?.ok || !out?.url) {
-      showToast(`❌ Không tạo được AI Arch Link: ${out?.error || `HTTP ${res.status}`}`, 'error');
-      return;
-    }
-    let copied = false;
+(function initAiArchLinkUi() {
+  const ARCH_BASE_KEY = 'tunlink_arch_link_base_url';
+  const inpBase = document.getElementById('inp-arch-link-base-url');
+  const btnCreate = document.getElementById('btn-create-arch-link');
+  const btnRevoke = document.getElementById('btn-revoke-arch-link');
+  const boxResult = document.getElementById('arch-link-result');
+  if (inpBase) {
     try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(out.url);
-        copied = true;
-      }
+      const saved = localStorage.getItem(ARCH_BASE_KEY);
+      if (saved) inpBase.value = saved;
     } catch {}
-    if (!copied) {
-      const ta = document.createElement('textarea');
-      ta.value = out.url;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.left = '-9999px';
-      document.body.appendChild(ta);
-      ta.select();
-      try { copied = document.execCommand('copy'); } catch {}
-      document.body.removeChild(ta);
-    }
-    const expLabel = out.expiresAt ? new Date(out.expiresAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '+10m';
-    showToast(
-      copied
-        ? `🔗 Đã copy AI Arch Link (hết hạn ${expLabel}, tối đa ${out.maxReads || 3} lượt đọc)`
-        : `🔗 Link đã tạo (hết hạn ${expLabel}): ${out.url}`
-    );
-  } catch (err) {
-    showToast(`❌ Lỗi tạo AI Arch Link: ${err?.message || 'Network error'}`, 'error');
-  } finally {
-    if (btn) btn.disabled = false;
+    inpBase.addEventListener('change', () => {
+      try {
+        const val = String(inpBase.value || '').trim();
+        if (val) localStorage.setItem(ARCH_BASE_KEY, val);
+        else localStorage.removeItem(ARCH_BASE_KEY);
+      } catch {}
+    });
   }
-});
+  const renderResult = (html, isWarn = false) => {
+    if (!boxResult) return;
+    boxResult.classList.remove('hidden');
+    boxResult.style.borderColor = isWarn ? 'rgba(239,68,68,0.65)' : 'rgba(34,197,94,0.45)';
+    boxResult.style.background = isWarn ? 'rgba(239,68,68,0.12)' : 'rgba(34,197,94,0.08)';
+    boxResult.innerHTML = html;
+  };
+  btnCreate?.addEventListener('click', async () => {
+    btnCreate.disabled = true;
+    try {
+      const publicBaseUrl = String(inpBase?.value || '').trim();
+      const res = await fetch('/api/admin/arch-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(publicBaseUrl ? { publicBaseUrl } : {})
+      });
+      const out = await safeReadJson(res);
+      if (!res.ok || !out?.ok || !out?.url) {
+        showToast(`❌ Không tạo được AI Arch Link: ${out?.error || `HTTP ${res.status}`}`, 'error');
+        renderResult(`❌ <strong>Không tạo được link:</strong> ${escapeHtml(out?.error || `HTTP ${res.status}`)}`, true);
+        return;
+      }
+      let copied = false;
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(out.url);
+          copied = true;
+        }
+      } catch {}
+      if (!copied) {
+        const ta = document.createElement('textarea');
+        ta.value = out.url;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        try { copied = document.execCommand('copy'); } catch {}
+        document.body.removeChild(ta);
+      }
+      const expLabel = out.expiresAt ? new Date(out.expiresAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '+10m';
+      const safeUrl = escapeHtml(out.url);
+      const hostTag = out.hostedOnNodeName ? ` • Host: <strong>${escapeHtml(out.hostedOnNodeName)}</strong>${out.relayedViaHub ? ' (Hub Relay)' : ''}` : '';
+      if (out.isLocalOnly) {
+        renderResult(
+          `<div>⚠️ <strong>CHƯA CÓ LINK ONLINE (Cloudflare Tunnel chưa bật trên máy này):</strong></div>` +
+          `<div class="mt-4"><code>${safeUrl}</code></div>` +
+          `<div class="mt-4 small-text">${escapeHtml(out.warning || 'Link này chỉ mở được trong mạng nội bộ.')}</div>` +
+          `<div class="mt-4 small-text">Hết hạn: <strong>${escapeHtml(expLabel)}</strong> • Lượt đọc tối đa: <strong>${Number(out.maxReads) || 3}</strong>${hostTag}</div>`,
+          true
+        );
+        showToast('⚠️ Chưa có Cloudflare Tunnel — link hiện chỉ mở được nội bộ!', 'error');
+      } else {
+        renderResult(
+          `<div>✅ <strong>Link Online sẵn sàng ${copied ? '(đã copy vào clipboard)' : ''}:</strong></div>` +
+          `<div class="mt-4"><a href="${safeUrl}" target="_blank" rel="noopener noreferrer"><code>${safeUrl}</code></a></div>` +
+          `<div class="mt-4 small-text">Hết hạn: <strong>${escapeHtml(expLabel)}</strong> • Lượt đọc tối đa: <strong>${Number(out.maxReads) || 3}</strong>${hostTag}</div>`,
+          false
+        );
+        showToast(`🔗 Đã tạo & copy Link Online (hết hạn ${expLabel}, tối đa ${out.maxReads || 3} lượt đọc)`);
+      }
+    } catch (err) {
+      showToast(`❌ Lỗi tạo AI Arch Link: ${err?.message || 'Network error'}`, 'error');
+    } finally {
+      btnCreate.disabled = false;
+    }
+  });
+  btnRevoke?.addEventListener('click', async () => {
+    btnRevoke.disabled = true;
+    try {
+      const res = await fetch('/api/admin/arch-link', { method: 'DELETE' });
+      const out = await safeReadJson(res);
+      if (!res.ok || !out?.ok) {
+        showToast(`❌ Thu hồi thất bại: ${out?.error || `HTTP ${res.status}`}`, 'error');
+        return;
+      }
+      const total = (Number(out.revokedCount) || 0) + (Number(out.hubRevokedCount) || 0);
+      renderResult(`🗑️ <strong>Đã thu hồi ngay ${total} link tạm trong RAM.</strong> Mọi đường link cũ hiện trả về <code>404 Not Found</code>.`, false);
+      showToast(`🗑️ Đã thu hồi ngay ${total} AI Arch Link`);
+    } catch (err) {
+      showToast(`❌ Lỗi thu hồi: ${err?.message || 'Network error'}`, 'error');
+    } finally {
+      btnRevoke.disabled = false;
+    }
+  });
+})();
 
 document.getElementById('btn-web-logout')?.addEventListener('click', async () => {
   const confirmed = await confirmSwarmLogoutModal();

@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { EphemeralArchLinkManager } from '../src/arch-link.mjs';
+import {
+  EphemeralArchLinkManager,
+  isLocalOnlyBaseUrl,
+  resolvePublicArchBaseUrl
+} from '../src/arch-link.mjs';
 import { generateArchMap, redactArchText } from '../scripts/gen-arch-map.mjs';
 
 test('EphemeralArchLinkManager defaults closed (404), allows max 3 reads, enforces TTL and rate limit', () => {
@@ -90,4 +94,74 @@ test('generateArchMap and redactArchText strip IPs, paths, usernames, and .env s
   for (const s of envSecrets) {
     assert.equal(built.markdown.includes(s), false, 'arch-map leaked an .env value');
   }
+});
+
+test('isLocalOnlyBaseUrl & resolvePublicArchBaseUrl prioritize public Cloudflare/tunnel URLs and flag localhost', () => {
+  assert.equal(isLocalOnlyBaseUrl('http://127.0.0.1:48788'), true);
+  assert.equal(isLocalOnlyBaseUrl('http://localhost:48788'), true);
+  assert.equal(isLocalOnlyBaseUrl('http://192.168.1.100:48788'), true);
+  assert.equal(isLocalOnlyBaseUrl('http://100.64.10.5:48788'), true);
+  assert.equal(isLocalOnlyBaseUrl('https://example.com'), false);
+
+  const fromTunnel = resolvePublicArchBaseUrl({
+    tunnelPublicUrl: 'https://demo.example.com/',
+    reqHeaders: { host: '127.0.0.1:48788' }
+  });
+  assert.equal(fromTunnel.baseUrl, 'https://demo.example.com');
+  assert.equal(fromTunnel.isLocalOnly, false);
+  assert.equal(fromTunnel.source, 'tunnel');
+
+  const fromCfHeaders = resolvePublicArchBaseUrl({
+    reqHeaders: {
+      host: '127.0.0.1:48788',
+      'x-forwarded-host': 'proxy.example.com',
+      'x-forwarded-proto': 'https',
+      'cf-ray': 'abc123'
+    }
+  });
+  assert.equal(fromCfHeaders.baseUrl, 'https://proxy.example.com');
+  assert.equal(fromCfHeaders.isLocalOnly, false);
+  assert.equal(fromCfHeaders.source, 'forwarded-host');
+
+  const localOnly = resolvePublicArchBaseUrl({
+    reqHeaders: { host: '127.0.0.1:48788' }
+  });
+  assert.equal(localOnly.isLocalOnly, true);
+  assert.equal(localOnly.source, 'local-only');
+});
+
+test('revokeAll invalidates all tokens immediately & UI/server contracts hold', () => {
+  const mgr = new EphemeralArchLinkManager({ ttlMs: 600_000, maxReads: 3 });
+  const a = mgr.createLink({ markdown: '# A', baseUrl: 'https://example.com' });
+  const b = mgr.createLink({ markdown: '# B', baseUrl: 'https://example.com' });
+  assert.equal(mgr.getActiveCount(), 2);
+  const rev = mgr.revokeAll();
+  assert.equal(rev.revokedCount, 2);
+  assert.equal(mgr.getActiveCount(), 0);
+  assert.equal(mgr.consumeRequest({ token: a.token, clientIp: '8.8.8.8' }).status, 404);
+  assert.equal(mgr.consumeRequest({ token: b.token, clientIp: '8.8.4.4' }).status, 404);
+
+  // Server routing order: /arch/ must be handled BEFORE auth middleware and SPA fallback
+  const serverSrc = fs.readFileSync(path.resolve('src/server.mjs'), 'utf8');
+  const archPos = serverSrc.indexOf("if (prePathname.startsWith('/arch/'))");
+  const authPos = serverSrc.indexOf('getWebAuthContext(req, pathname)');
+  assert.ok(archPos > 0 && authPos > archPos, '/arch/ route must execute before auth middleware');
+  assert.ok(serverSrc.includes("req.method === 'DELETE' && pathname === '/api/admin/arch-link'"));
+  assert.ok(serverSrc.includes("req.method === 'POST' && pathname === '/api/swarm/arch-link/publish'"));
+  assert.ok(serverSrc.includes("req.method === 'DELETE' && pathname === '/api/swarm/arch-link/revoke'"));
+
+  // UI placement: NOT in <header>, MUST be inside #tab-security
+  const html = fs.readFileSync(path.resolve('public/index.html'), 'utf8');
+  const hStart = html.indexOf('<header class="site-header">');
+  const hEnd = html.indexOf('</header>', hStart);
+  const headerHtml = html.slice(hStart, hEnd);
+  assert.equal(headerHtml.includes('btn-copy-arch-link'), false);
+  assert.equal(headerHtml.includes('btn-create-arch-link'), false);
+
+  const secStart = html.indexOf('<div id="tab-security"');
+  const secEnd = html.indexOf('<div id="tab-aipool"', secStart);
+  const secHtml = html.slice(secStart, secEnd);
+  assert.ok(secHtml.includes('id="card-ai-arch-link"'));
+  assert.ok(secHtml.includes('id="btn-create-arch-link"'));
+  assert.ok(secHtml.includes('id="btn-revoke-arch-link"'));
 });

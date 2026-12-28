@@ -1,7 +1,7 @@
 import { handleGpuFanRequest, initGpuFanOnStartup, stopGpuFanLoop } from './gpu-fan.mjs';
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
-import { EphemeralArchLinkManager } from './arch-link.mjs';
+import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.mjs';
 import { generateArchMap } from '../scripts/gen-arch-map.mjs';
 import http from 'node:http';
 import https from 'node:https';
@@ -476,7 +476,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.219';
+let APP_VERSION = '5.25.220';
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 3, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
@@ -7493,7 +7493,7 @@ async function handleRequest(req, res) {
   // /api/health (sendJson mặc định, 503 khi bảo trì, lỗi bắt ngoài) đều không bị cache.
   try {
     const healthPath = String((req && req.url) || '').split('?')[0].replace(/\/+$/, '');
-    if (healthPath === '/api/health') {
+    if (healthPath === '/api/health' || healthPath.startsWith('/arch/') || /^\/\d+\/arch(?:\/|$)/.test(healthPath)) {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('CDN-Cache-Control', 'no-store');
       res.setHeader('Pragma', 'no-cache');
@@ -7527,6 +7527,55 @@ async function handleRequestInner(req, res) {
       const preUrl = new URL(rawReqUrl, `http://${req.headers.host || 'localhost'}`);
       prePathname = preUrl.pathname;
     } catch {}
+  }
+
+  // Ephemeral public architecture snapshot: runs BEFORE auth, cookies, host checks, slot gateway, hub & SPA fallback.
+  if (prePathname.startsWith('/arch/')) {
+    const m = req.method === 'GET' ? prePathname.match(/^\/arch\/([A-Za-z0-9_-]{16,128})\.md$/) : null;
+    const out = archLinkManager.consumeRequest({ token: m ? m[1] : '', clientIp: getClientIp(req) });
+    res.writeHead(out.status, out.headers);
+    return res.end(out.ok ? out.markdown : (out.status === 429 ? 'Too Many Requests' : 'Not Found'));
+  }
+  const preArchSlot = parseSlotRoute(prePathname);
+  if (preArchSlot && preArchSlot.restPath.startsWith('/arch/')) {
+    const { slotToNode } = syncNodeSlots(config, saveConfig);
+    const targetNodeId = slotToNode[preArchSlot.slotStr];
+    if (!targetNodeId) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'CDN-Cache-Control': 'no-store' });
+      return res.end('Not Found');
+    }
+    if (targetNodeId === config.nodeId) {
+      const m = req.method === 'GET' ? preArchSlot.restPath.match(/^\/arch\/([A-Za-z0-9_-]{16,128})\.md$/) : null;
+      const out = archLinkManager.consumeRequest({ token: m ? m[1] : '', clientIp: getClientIp(req) });
+      res.writeHead(out.status, out.headers);
+      return res.end(out.ok ? out.markdown : (out.status === 429 ? 'Too Many Requests' : 'Not Found'));
+    }
+    const resolved = findLinkedTarget(targetNodeId, null);
+    const hasWs = Boolean(agentTunnel.hasSession(targetNodeId));
+    if (!resolved || resolved.isSelf || !resolved.node?.online || (!resolved.baseUrl && !hasWs)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'CDN-Cache-Control': 'no-store' });
+      return res.end('Not Found');
+    }
+    if ((!resolved.baseUrl || resolved.baseUrl.startsWith('agent-ws://') || resolved.node?.routeType === 'agent-ws') && hasWs) {
+      const wsRes = await agentTunnel.fetchLike(targetNodeId, `${preArchSlot.restPath}${preSearch}`, {
+        method: req.method,
+        headers: {}
+      });
+      const outHdrs = { 'Cache-Control': 'no-store', 'CDN-Cache-Control': 'no-store' };
+      if (wsRes.headers && typeof wsRes.headers.forEach === 'function') {
+        wsRes.headers.forEach((v, k) => { outHdrs[k] = v; });
+      }
+      res.writeHead(wsRes.status || 404, outHdrs);
+      return res.end(Buffer.from(await wsRes.arrayBuffer()));
+    }
+    return await proxyPeerSlotRequest({
+      req,
+      res,
+      targetBaseUrl: resolved.baseUrl,
+      targetApiPath: preArchSlot.restPath,
+      search: preSearch,
+      clientIp: getClientIp(req)
+    });
   }
 
   if (prePathname === '/dav' || prePathname.startsWith('/dav/')) {
@@ -7821,14 +7870,6 @@ async function handleRequestInner(req, res) {
           }
         })()
       }, { 'Cache-Control': 'no-store' });
-    }
-
-    // Ephemeral public architecture snapshot (default 404, SHA-256 timingSafeEqual, TTL 10m, max 3 reads, 5 req/min/IP)
-    if (pathname.startsWith('/arch/')) {
-      const m = req.method === 'GET' ? pathname.match(/^\/arch\/([A-Za-z0-9_-]{16,128})\.md$/) : null;
-      const out = archLinkManager.consumeRequest({ token: m ? m[1] : '', clientIp });
-      res.writeHead(out.status, out.headers);
-      return res.end(out.ok ? out.markdown : (out.status === 429 ? 'Too Many Requests' : 'Not Found'));
     }
 
     if (req.method === 'GET' && pathname === '/.well-known/ai-node.json') {
@@ -13043,17 +13084,95 @@ async function handleRequestInner(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/admin/arch-link') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const customBaseUrl = String(body?.publicBaseUrl || '').trim();
         const built = generateArchMap({ rootDir: ROOT_DIR, writeFile: true });
-        const publicBase = tunnel.getActivePublicUrl()
-          || (req.headers.host ? `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}` : '');
-        const link = archLinkManager.createLink({ markdown: built.markdown, baseUrl: publicBase });
+        const localPub = resolvePublicArchBaseUrl({
+          customBaseUrl,
+          tunnelPublicUrl: tunnel.getActivePublicUrl(),
+          configPublicUrl: config.publicUrl,
+          reqHeaders: req.headers
+        });
+
+        // If this node has no active public Cloudflare Tunnel / domain, relay the redacted snapshot
+        // to the online Swarm Hub (which owns the Cloudflare Tunnel) so the Online URL works immediately.
+        if (localPub.isLocalOnly) {
+          const linkedNodes = await getLinkedNodes().catch(() => []);
+          const activeSwarmId = getActiveSwarmId(config);
+          const hubId = resolveSwarmHostNodeId(config, activeSwarmId, linkedNodes);
+          if (hubId && hubId !== config.nodeId) {
+            const hubTarget = findLinkedTarget(hubId, linkedNodes);
+            if (hubTarget && !hubTarget.isSelf && hubTarget.node?.online) {
+              try {
+                const hubRes = await peerFetch(hubTarget, '/api/swarm/arch-link/publish', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ markdown: built.markdown, publicBaseUrl: customBaseUrl }),
+                  timeoutMs: 8000
+                });
+                const hubData = await hubRes.json().catch(() => ({}));
+                if (hubRes.ok && hubData?.ok && hubData?.url && !hubData.isLocalOnly) {
+                  return sendJson(res, 200, {
+                    ok: true,
+                    url: hubData.url,
+                    path: hubData.path,
+                    expiresAt: hubData.expiresAt,
+                    maxReads: hubData.maxReads,
+                    lines: built.lineCount,
+                    isLocalOnly: false,
+                    relayedViaHub: true,
+                    source: hubData.source || 'hub',
+                    hostedOnNodeName: hubData.hostedOnNodeName || hubTarget.node?.nodeName || ''
+                  }, { 'Cache-Control': 'no-store' });
+                }
+              } catch {}
+            }
+          }
+        }
+
+        const link = archLinkManager.createLink({ markdown: built.markdown, baseUrl: localPub.baseUrl });
         return sendJson(res, 200, {
           ok: true,
           url: link.url,
           path: link.path,
           expiresAt: link.expiresAt,
           maxReads: link.maxReads,
-          lines: built.lineCount
+          lines: built.lineCount,
+          isLocalOnly: localPub.isLocalOnly,
+          relayedViaHub: false,
+          source: localPub.source,
+          hostedOnNodeName: config.nodeName,
+          ...(localPub.isLocalOnly
+            ? {
+                warning: 'Máy này chưa bật Cloudflare Tunnel / Domain công khai (hoặc Swarm Hub chưa cập nhật bản mới). Link hiện chỉ mở được nội bộ — hãy bật Cloudflare Tunnel trong mục Cài đặt hoặc cập nhật Swarm Hub để có link Online.'
+              }
+            : {})
+        }, { 'Cache-Control': 'no-store' });
+      }
+
+      if (req.method === 'DELETE' && pathname === '/api/admin/arch-link') {
+        const localRevoked = archLinkManager.revokeAll();
+        let hubRevokedCount = 0;
+        try {
+          const linkedNodes = await getLinkedNodes().catch(() => []);
+          const activeSwarmId = getActiveSwarmId(config);
+          const hubId = resolveSwarmHostNodeId(config, activeSwarmId, linkedNodes);
+          if (hubId && hubId !== config.nodeId) {
+            const hubTarget = findLinkedTarget(hubId, linkedNodes);
+            if (hubTarget && !hubTarget.isSelf && hubTarget.node?.online) {
+              const hubRes = await peerFetch(hubTarget, '/api/swarm/arch-link/revoke', {
+                method: 'DELETE',
+                timeoutMs: 5000
+              });
+              const hubData = await hubRes.json().catch(() => ({}));
+              if (hubRes.ok && hubData?.ok) hubRevokedCount = Number(hubData.revokedCount) || 0;
+            }
+          }
+        } catch {}
+        return sendJson(res, 200, {
+          ok: true,
+          revokedCount: localRevoked.revokedCount,
+          hubRevokedCount
         }, { 'Cache-Control': 'no-store' });
       }
 
@@ -25572,6 +25691,46 @@ async function handleRequestInner(req, res) {
           requestSources,
           ...payload
         });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/swarm/arch-link/publish') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const markdown = typeof body?.markdown === 'string' ? body.markdown : '';
+        if (!markdown || markdown.length > 512 * 1024) {
+          return sendJson(res, 400, { ok: false, error: 'Nội dung arch-map không hợp lệ hoặc vượt quá 512KB.' });
+        }
+        const resolved = resolvePublicArchBaseUrl({
+          customBaseUrl: String(body?.publicBaseUrl || '').trim(),
+          tunnelPublicUrl: tunnel.getActivePublicUrl(),
+          configPublicUrl: config.publicUrl,
+          reqHeaders: req.headers
+        });
+        const link = archLinkManager.createLink({
+          markdown,
+          baseUrl: resolved.baseUrl,
+          ttlMs: body?.ttlMs,
+          maxReads: body?.maxReads
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          url: link.url,
+          path: link.path,
+          expiresAt: link.expiresAt,
+          maxReads: link.maxReads,
+          isLocalOnly: resolved.isLocalOnly,
+          source: resolved.source,
+          hostedOnNodeId: config.nodeId,
+          hostedOnNodeName: config.nodeName
+        }, { 'Cache-Control': 'no-store' });
+      }
+
+      if (req.method === 'DELETE' && pathname === '/api/swarm/arch-link/revoke') {
+        const revoked = archLinkManager.revokeAll();
+        return sendJson(res, 200, {
+          ok: true,
+          revokedCount: revoked.revokedCount,
+          nodeId: config.nodeId
+        }, { 'Cache-Control': 'no-store' });
       }
 
       if (!auth.isLocal && isControlProtectedPeerPath(pathname, req.method, url.searchParams, req.headers)) {

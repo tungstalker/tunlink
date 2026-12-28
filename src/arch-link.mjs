@@ -10,9 +10,95 @@ function sha256Buffer(text) {
   return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest();
 }
 
+function normalizeOrigin(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  try {
+    const withProto = /^https?:\/\//i.test(s) ? s : `https://${s}`;
+    const u = new URL(withProto);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return u.origin.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export function isLocalOnlyBaseUrl(rawUrl = '') {
+  const norm = normalizeOrigin(rawUrl);
+  if (!norm) return true;
+  let host = '';
+  try {
+    host = new URL(norm).hostname.toLowerCase();
+  } catch {
+    return true;
+  }
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host.endsWith('.local')
+  ) {
+    return true;
+  }
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
+export function resolvePublicArchBaseUrl({
+  customBaseUrl = '',
+  tunnelPublicUrl = '',
+  configPublicUrl = '',
+  reqHeaders = {},
+  hubPublicUrl = ''
+} = {}) {
+  const hdrs = reqHeaders && typeof reqHeaders === 'object' ? reqHeaders : {};
+  const fwdHost = String(hdrs['x-forwarded-host'] || '').split(',')[0].trim();
+  const reqHost = String(hdrs.host || '').split(',')[0].trim();
+  const fwdProtoRaw = String(hdrs['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const isCf = Boolean(hdrs['cf-ray'] || hdrs['cf-connecting-ip']);
+  const proto = (fwdProtoRaw === 'https' || fwdProtoRaw === 'http')
+    ? fwdProtoRaw
+    : (isCf ? 'https' : 'http');
+
+  const candidates = [
+    { source: 'custom', value: normalizeOrigin(customBaseUrl) },
+    { source: 'tunnel', value: normalizeOrigin(tunnelPublicUrl) },
+    { source: 'config', value: normalizeOrigin(configPublicUrl) },
+    { source: 'forwarded-host', value: fwdHost ? normalizeOrigin(`${proto}://${fwdHost}`) : '' },
+    { source: 'request-host', value: reqHost ? normalizeOrigin(`${proto}://${reqHost}`) : '' },
+    { source: 'hub', value: normalizeOrigin(hubPublicUrl) }
+  ];
+
+  for (const cand of candidates) {
+    if (cand.value && !isLocalOnlyBaseUrl(cand.value)) {
+      return { baseUrl: cand.value, source: cand.source, isLocalOnly: false };
+    }
+  }
+
+  const localFallback = reqHost ? normalizeOrigin(`${proto}://${reqHost}`) : normalizeOrigin(customBaseUrl || configPublicUrl);
+  return {
+    baseUrl: localFallback,
+    source: 'local-only',
+    isLocalOnly: true
+  };
+}
+
 export const ARCH_LINK_SUCCESS_HEADERS = Object.freeze({
   'Content-Type': 'text/markdown; charset=utf-8',
   'Cache-Control': 'no-store, no-cache, must-revalidate',
+  'CDN-Cache-Control': 'no-store',
+  'Pragma': 'no-cache',
+  'Expires': '0',
   'X-Robots-Tag': 'noindex, nofollow',
   'Referrer-Policy': 'no-referrer'
 });
@@ -82,12 +168,18 @@ export class EphemeralArchLinkManager {
     };
   }
 
+  revokeAll() {
+    const revokedCount = this.entries.length;
+    this.entries = [];
+    return { revokedCount };
+  }
+
   consumeRequest({ token = '', clientIp = 'unknown', nowMs = this.nowFn() } = {}) {
     if (!this._checkRateLimit(clientIp, nowMs)) {
       return {
         ok: false,
         status: 429,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'CDN-Cache-Control': 'no-store' }
       };
     }
 
@@ -98,7 +190,7 @@ export class EphemeralArchLinkManager {
       return {
         ok: false,
         status: 404,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'CDN-Cache-Control': 'no-store' }
       };
     }
 
@@ -119,7 +211,7 @@ export class EphemeralArchLinkManager {
       return {
         ok: false,
         status: 404,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'CDN-Cache-Control': 'no-store' }
       };
     }
 

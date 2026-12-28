@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.219</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.220</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -194,14 +194,13 @@
         <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
           <div class="brand-title-row">
-            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.219</span></h1>
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.220</span></h1>
             <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
 
         <div class="top-actions">
           <button type="button" id="update-pill" class="pill pill-busy desktop-only clickable-pill hidden" title="Bấm để mở Cài đặt Tự động cập nhật & Rollback phiên bản GitHub">⬆️</button>
-          <button type="button" id="btn-copy-arch-link" class="btn btn-ghost btn-xs" title="Tạo link tạm bảo mật (10 phút, tối đa 3 lượt đọc) để AI bên ngoài đọc kiến trúc TunLink">🔗 <span class="desktop-only">Copy AI Arch Link (10m)</span></button>
           <div id="ui-mode-switcher" class="ui-mode-switcher" role="group" aria-label="Chế độ giao diện Easy / Advanced">
             <button type="button" id="btn-ui-mode-easy" class="ui-mode-btn" data-ui-mode="easy" title="Giao diện đơn giản, tinh gọn cho thao tác hằng ngày">✨ <span>Easy</span></button>
             <button type="button" id="btn-ui-mode-advanced" class="ui-mode-btn active" data-ui-mode="advanced" title="Giao diện đầy đủ tất cả tính năng chuyên sâu">🛠️ <span>Advanced</span></button>
@@ -2158,6 +2157,25 @@
                 </div>
                 <button type="button" id="btn-web-logout" class="btn btn-danger-xs" title="Đăng xuất khỏi Swarm hiện tại">🚪 Đăng xuất khỏi Swarm</button>
               </div>
+            </section>
+
+            <!-- Ephemeral AI Architecture Snapshot Link Card -->
+            <section id="card-ai-arch-link" class="card mb-12">
+              <div class="card-head">
+                <div>
+                  <h2>🗺️ Sơ đồ Kiến trúc cho AI (Link tạm tự hủy)</h2>
+                  <span class="muted small-text">Tự động tạo 1 file Markdown tóm tắt cấu trúc thư mục, module lõi và cấu hình routing/context hiện tại của TunLink dưới dạng 1 đường link Online tạm thời, giúp gửi nhanh cho AI bên ngoài (như Gemini/Claude) hiểu codebase mà không cần copy-paste thủ công.</span>
+                </div>
+              </div>
+              <div class="media-security-notice mt-8" style="border:1px solid rgba(245,158,11,0.55);background:rgba(245,158,11,0.1);padding:10px 12px;border-radius:8px;line-height:1.45;">
+                ⚠️ <strong>Cảnh báo bảo mật:</strong> Chỉ gửi đường link này cho trợ lý AI đáng tin cậy, tuyệt đối không đăng công khai. Dù hệ thống đã tự lọc bỏ <code>.env</code>, mật khẩu, token và IP nội bộ, link vẫn chứa tên file và cấu trúc mã nguồn. Link sẽ tự hủy sau <strong>10 phút</strong> hoặc tối đa <strong>3 lượt đọc</strong>.
+              </div>
+              <div class="mt-12" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                <input type="text" id="inp-arch-link-base-url" class="input" style="flex:1 1 260px;min-width:220px;" placeholder="Tự động dùng Cloudflare Tunnel / Domain công khai (vd: https://example.com)" />
+                <button type="button" id="btn-create-arch-link" class="btn btn-primary btn-xs">🔗 Tạo &amp; Copy Link Online (10 phút)</button>
+                <button type="button" id="btn-revoke-arch-link" class="btn btn-danger-xs" style="padding:6px 10px;">🗑️ Thu hồi ngay</button>
+              </div>
+              <div id="arch-link-result" class="hidden mt-12" style="padding:10px 12px;border-radius:8px;border:1px solid rgba(148,163,184,0.35);font-size:0.86rem;line-height:1.45;word-break:break-all;"></div>
             </section>
 
             <!-- Per-Machine Local AI Engine & Startup Guard Card -->
