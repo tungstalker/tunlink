@@ -1,0 +1,492 @@
+// Canonical Swarm sibling snapshot, knownPeers normalization, hydration & Hub Live Matrix reconciliation.
+// Keeps Hub and Member nodes displaying identical RAM/VRAM, CLIs, engines, and Live Topology.
+
+function sanitizeModelList(models, limit = 24) {
+  if (!Array.isArray(models)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const m of models) {
+    const name = String(typeof m === 'string' ? m : (m?.name || m?.model || m?.id || '')).trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function sanitizeLoadedModels(loaded, limit = 8) {
+  if (!Array.isArray(loaded)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const m of loaded) {
+    const name = String(typeof m === 'string' ? m : (m?.name || m?.model || '')).trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const vramGb = Number(m?.vramGb || 0);
+    out.push({
+      name,
+      ...(Number.isFinite(vramGb) && vramGb > 0 ? { vramGb: Math.round(vramGb * 10) / 10 } : {})
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function sanitizeGpus(gpus, limit = 8) {
+  if (!Array.isArray(gpus)) return [];
+  return gpus
+    .filter((g) => g && (g.name || Number(g.vramGb) > 0))
+    .slice(0, limit)
+    .map((g, idx) => ({
+      index: Number.isInteger(Number(g.index)) ? Number(g.index) : idx,
+      name: String(g.name || 'GPU').trim().slice(0, 96),
+      vramGb: Number.isFinite(Number(g.vramGb)) ? Math.round(Number(g.vramGb) * 10) / 10 : 0,
+      ...(g.vendor ? { vendor: String(g.vendor).trim().slice(0, 32) } : {})
+    }));
+}
+
+function sanitizeEngineSummary(eng) {
+  if (!eng || typeof eng !== 'object') return undefined;
+  const available = Boolean(eng.available);
+  const installed = Boolean(eng.installed);
+  const starting = Boolean(eng.starting);
+  const models = sanitizeModelList(eng.models, 12);
+  const activeModel = String(eng.activeModel || '').trim().slice(0, 120);
+  if (!available && !installed && !starting && !activeModel && models.length === 0) {
+    return undefined;
+  }
+  return {
+    available,
+    installed,
+    starting,
+    ...(activeModel ? { activeModel } : {}),
+    ...(eng.statusDetail ? { statusDetail: String(eng.statusDetail).trim().slice(0, 120) } : {}),
+    ...(models.length > 0 ? { models } : {})
+  };
+}
+
+function sanitizeAgentsAndClis(source) {
+  const agents = {};
+  const cliSet = new Set();
+  if (source?.agents && typeof source.agents === 'object') {
+    for (const [k, ag] of Object.entries(source.agents)) {
+      if (!ag || !ag.available) continue;
+      const cid = String(ag.id || k || '').trim().toLowerCase();
+      if (!cid) continue;
+      cliSet.add(cid);
+      agents[cid] = {
+        id: cid,
+        available: true,
+        ...(ag.version ? { version: String(ag.version).trim().slice(0, 48) } : {}),
+        ...(ag.model ? { model: String(ag.model).trim().slice(0, 80) } : {})
+      };
+    }
+  }
+  if (Array.isArray(source?.clis)) {
+    for (const raw of source.clis) {
+      const cid = String(raw || '').trim().toLowerCase();
+      if (!cid) continue;
+      cliSet.add(cid);
+      if (!agents[cid]) {
+        agents[cid] = { id: cid, available: true, version: 'installed' };
+      }
+    }
+  }
+  return {
+    clis: Array.from(cliSet).slice(0, 16),
+    agents
+  };
+}
+
+function sanitizeAiPoolSummary(summary) {
+  if (!summary || typeof summary !== 'object') return undefined;
+  const sharedApiCount = Number(summary.sharedApiCount || 0);
+  const configuredApis = Array.isArray(summary.configuredApis)
+    ? summary.configuredApis
+        .filter((p) => p && (p.provider || p.name || p.id))
+        .slice(0, 16)
+        .map((p) => ({
+          id: String(p.id || `${p.provider || 'api'}:${p.name || 'default'}`).slice(0, 64),
+          provider: String(p.provider || 'custom').slice(0, 32),
+          name: String(p.name || p.provider || 'API').slice(0, 64),
+          model: String(p.model || '').slice(0, 80),
+          enabled: p.enabled !== false,
+          shareWithMesh: p.shareWithMesh !== false,
+          ...(p.assignedNodeId ? { assignedNodeId: String(p.assignedNodeId).slice(0, 64) } : {}),
+          verified: Boolean(p.verified),
+          inCooldown: Boolean(p.inCooldown),
+          ...(p.hasKey !== undefined ? { hasKey: Boolean(p.hasKey) } : {}),
+          ...(p.lastError ? { lastError: String(p.lastError).slice(0, 120) } : {})
+        }))
+    : [];
+  const webAiChannels = Array.isArray(summary.webAiChannels)
+    ? summary.webAiChannels
+        .filter((w) => w && (w.id || w.name))
+        .slice(0, 12)
+        .map((w) => ({
+          id: String(w.id || w.name).slice(0, 64),
+          name: String(w.name || 'Web AI').slice(0, 64),
+          icon: String(w.icon || '🌐').slice(0, 8),
+          url: String(w.url || '').slice(0, 200),
+          enabled: w.enabled !== false,
+          shareWithMesh: w.shareWithMesh !== false,
+          ...(w.assignedNodeId ? { assignedNodeId: String(w.assignedNodeId).slice(0, 64) } : {}),
+          verified: Boolean(w.verified),
+          hasBridge: Boolean(w.hasBridge)
+        }))
+    : [];
+  if (sharedApiCount <= 0 && configuredApis.length === 0 && webAiChannels.length === 0) {
+    return undefined;
+  }
+  return {
+    sharedApiCount,
+    configuredApis,
+    webAiChannels
+  };
+}
+
+/**
+ * Builds a compact, secret-free Swarm member snapshot sent by the Hub to members.
+ */
+export function sanitizeSwarmMemberSnapshot(live, peerCfg = {}, slot = null) {
+  const nodeId = String(live?.nodeId || peerCfg?.nodeId || '').trim();
+  const lanUrl = live?.lanUrl || peerCfg?.lanUrl || (live?.lanIp ? `http://${live.lanIp}:${live.httpPort || peerCfg?.httpPort || 48788}` : '');
+  const remoteUrl = live?.remoteUrl || peerCfg?.remoteUrl || '';
+  const platform = String(live?.platform || peerCfg?.platform || 'unknown').trim() || 'unknown';
+  const deviceType = String(live?.deviceType || peerCfg?.deviceType || (platform === 'android' ? 'mobile' : 'desktop')).trim();
+  const ramGbRaw = Number(live?.ram?.totalGb || live?.ramGb || live?.memory?.totalGb || 0);
+  const ramGb = Number.isFinite(ramGbRaw) && ramGbRaw > 0 ? Math.round(ramGbRaw * 10) / 10 : 0;
+  const vramGbRaw = Number(live?.gpu?.vramGb || live?.vramGb || 0);
+  const vramGb = Number.isFinite(vramGbRaw) && vramGbRaw > 0 ? Math.round(vramGbRaw * 10) / 10 : 0;
+  const gpuName = String(live?.gpu?.name || live?.gpuName || '').trim().slice(0, 128);
+  const gpus = sanitizeGpus(live?.gpu?.gpus || live?.gpus);
+  const models = sanitizeModelList(live?.ollama?.models || live?.models, 24);
+  const loadedModels = sanitizeLoadedModels(live?.ollama?.loadedModels || live?.loadedModels, 8);
+  const { clis, agents } = sanitizeAgentsAndClis(live || {});
+  const strata = sanitizeEngineSummary(live?.strata);
+  const basalt = sanitizeEngineSummary(live?.basalt);
+  const magnitude = sanitizeEngineSummary(live?.magnitude);
+  const unsloth = sanitizeEngineSummary(live?.unsloth);
+  const aiPoolSummary = sanitizeAiPoolSummary(live?.aiPoolSummary);
+  const capabilities = Array.isArray(live?.capabilities)
+    ? live.capabilities.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 24)
+    : [];
+  const maxContext = Number(live?.maxContext || 0);
+  const macAddress = String(live?.macAddress || peerCfg?.macAddress || '').trim();
+  const macAddresses = Array.isArray(live?.macAddresses)
+    ? live.macAddresses.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 8)
+    : (Array.isArray(peerCfg?.macAddresses) ? peerCfg.macAddresses.slice(0, 8) : (macAddress ? [macAddress] : []));
+  const physicalHostId = String(live?.physicalHostId || peerCfg?.physicalHostId || '').trim();
+
+  return {
+    nodeId,
+    nodeName: String(live?.nodeName || peerCfg?.nodeName || nodeId).trim(),
+    platform,
+    deviceType,
+    ...(live?.version || peerCfg?.version ? { version: String(live?.version || peerCfg?.version).trim() } : {}),
+    online: Boolean(live?.online),
+    ...(live?.busy ? { busy: true } : {}),
+    ...(live?.remoteReady ? { remoteReady: true } : {}),
+    ...(live?.aiRole ? { aiRole: String(live.aiRole).trim() } : {}),
+    ...(live?.preferredLocalEngine ? { preferredLocalEngine: String(live.preferredLocalEngine).trim() } : {}),
+    activeModel: String(live?.activeModel || '').trim(),
+    ollamaAvailable: Boolean(live?.ollama?.available),
+    models,
+    ...(loadedModels.length > 0 ? { loadedModels } : {}),
+    vramGb,
+    ...(gpuName ? { gpuName } : {}),
+    ...(gpus.length > 0 ? { gpus } : {}),
+    ramGb,
+    ...(clis.length > 0 ? { clis } : {}),
+    ...(Object.keys(agents).length > 0 ? { agents } : {}),
+    ...(strata ? { strata } : {}),
+    ...(basalt ? { basalt } : {}),
+    ...(magnitude ? { magnitude } : {}),
+    ...(unsloth ? { unsloth } : {}),
+    ...(capabilities.length > 0 ? { capabilities } : {}),
+    ...(Number.isFinite(maxContext) && maxContext > 0 ? { maxContext } : {}),
+    ...(aiPoolSummary ? { aiPoolSummary } : {}),
+    ...(macAddress ? { macAddress } : {}),
+    ...(macAddresses.length > 0 ? { macAddresses } : {}),
+    ...(physicalHostId ? { physicalHostId } : {}),
+    projects: Array.isArray(live?.projects)
+      ? live.projects
+          .filter((pr) => pr && (pr.id || pr.name))
+          .slice(0, 32)
+          .map((pr) => ({
+            id: String(pr.id || pr.name || ''),
+            name: String(pr.name || pr.id || ''),
+            path: String(pr.path || '')
+          }))
+      : [],
+    ...(lanUrl ? { lanUrl } : {}),
+    ...(remoteUrl ? { remoteUrl } : {}),
+    ...(Number.isInteger(Number(slot)) && Number(slot) >= 1 ? { slot: Number(slot) } : {})
+  };
+}
+
+/**
+ * Normalizes a Hub-reported swarmMember record for persistence inside config.swarms[id].knownPeers[nodeId].
+ */
+export function normalizeKnownPeerRecord(m, nid) {
+  const ramGbRaw = Number(m?.ramGb || m?.ram?.totalGb || 0);
+  const ramGb = Number.isFinite(ramGbRaw) && ramGbRaw > 0 ? Math.round(ramGbRaw * 10) / 10 : 0;
+  const vramGbRaw = Number(m?.vramGb || m?.gpu?.vramGb || 0);
+  const vramGb = Number.isFinite(vramGbRaw) && vramGbRaw > 0 ? Math.round(vramGbRaw * 10) / 10 : 0;
+  const gpuName = String(m?.gpuName || m?.gpu?.name || '').trim().slice(0, 128);
+  const gpus = sanitizeGpus(m?.gpus || m?.gpu?.gpus);
+  const models = sanitizeModelList(m?.models || m?.ollama?.models, 24);
+  const loadedModels = sanitizeLoadedModels(m?.loadedModels || m?.ollama?.loadedModels, 8);
+  const { clis, agents } = sanitizeAgentsAndClis(m || {});
+  const strata = sanitizeEngineSummary(m?.strata);
+  const basalt = sanitizeEngineSummary(m?.basalt);
+  const magnitude = sanitizeEngineSummary(m?.magnitude);
+  const unsloth = sanitizeEngineSummary(m?.unsloth);
+  const aiPoolSummary = sanitizeAiPoolSummary(m?.aiPoolSummary);
+  const capabilities = Array.isArray(m?.capabilities)
+    ? m.capabilities.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 24)
+    : [];
+  const maxContext = Number(m?.maxContext || 0);
+  const platform = String(m?.platform || 'unknown').trim() || 'unknown';
+  const deviceType = String(m?.deviceType || (platform === 'android' ? 'mobile' : 'desktop')).trim();
+
+  return {
+    nodeId: nid,
+    nodeName: String(m?.nodeName || nid).trim(),
+    platform,
+    deviceType,
+    ...(m?.version ? { version: String(m.version).trim() } : {}),
+    online: Boolean(m?.online),
+    ...(m?.busy ? { busy: true } : {}),
+    ...(m?.remoteReady ? { remoteReady: true } : {}),
+    ...(m?.aiRole ? { aiRole: String(m.aiRole).trim() } : {}),
+    ...(m?.preferredLocalEngine ? { preferredLocalEngine: String(m.preferredLocalEngine).trim() } : {}),
+    ...(m?.activeModel ? { activeModel: String(m.activeModel).trim() } : {}),
+    ...(m?.ollamaAvailable !== undefined ? { ollamaAvailable: Boolean(m.ollamaAvailable) } : {}),
+    ...(models.length > 0 ? { models } : {}),
+    ...(loadedModels.length > 0 ? { loadedModels } : {}),
+    ...(vramGb > 0 ? { vramGb } : {}),
+    ...(gpuName ? { gpuName } : {}),
+    ...(gpus.length > 0 ? { gpus } : {}),
+    ...(ramGb > 0 ? { ramGb } : {}),
+    ...(clis.length > 0 ? { clis } : {}),
+    ...(Object.keys(agents).length > 0 ? { agents } : {}),
+    ...(strata ? { strata } : {}),
+    ...(basalt ? { basalt } : {}),
+    ...(magnitude ? { magnitude } : {}),
+    ...(unsloth ? { unsloth } : {}),
+    ...(capabilities.length > 0 ? { capabilities } : {}),
+    ...(Number.isFinite(maxContext) && maxContext > 0 ? { maxContext } : {}),
+    ...(aiPoolSummary ? { aiPoolSummary } : {}),
+    ...(m?.macAddress ? { macAddress: String(m.macAddress).trim() } : {}),
+    ...(Array.isArray(m?.macAddresses) && m.macAddresses.length > 0 ? { macAddresses: m.macAddresses.slice(0, 8) } : {}),
+    ...(m?.physicalHostId ? { physicalHostId: String(m.physicalHostId).trim() } : {}),
+    ...(Array.isArray(m?.projects)
+      ? {
+          projects: m.projects
+            .filter((p) => p && (p.id || p.name))
+            .slice(0, 32)
+            .map((p) => ({
+              id: String(p.id || p.name),
+              name: String(p.name || p.id),
+              path: String(p.path || '')
+            }))
+        }
+      : {}),
+    ...(m?.lanUrl ? { lanUrl: String(m.lanUrl).trim() } : {}),
+    ...(m?.remoteUrl ? { remoteUrl: String(m.remoteUrl).trim() } : {}),
+    ...(Number.isInteger(Number(m?.slot)) && Number(m?.slot) >= 1 ? { slot: Number(m.slot) } : {})
+  };
+}
+
+function hydrateEngine(eng) {
+  if (!eng || typeof eng !== 'object') return undefined;
+  return {
+    available: Boolean(eng.available),
+    installed: Boolean(eng.installed),
+    starting: Boolean(eng.starting),
+    activeModel: String(eng.activeModel || ''),
+    statusDetail: String(eng.statusDetail || ''),
+    models: Array.isArray(eng.models)
+      ? eng.models.map((m) => (typeof m === 'string' ? { name: m } : m)).filter((m) => m?.name)
+      : []
+  };
+}
+
+/**
+ * Hydrates a stored knownPeer record into a full node object matching direct-peer shape.
+ */
+export function hydrateHubSiblingNode(sibId, kp, {
+  activeSwarmId = '',
+  hubNodeId = '',
+  hubName = 'Hub',
+  hubOnline = false,
+  hubBase = '',
+  hubLan = '',
+  slot = null
+} = {}) {
+  const platform = String(kp?.platform || 'unknown');
+  const deviceType = String(kp?.deviceType || (platform === 'android' ? 'mobile' : 'desktop'));
+  const ramGb = Number(kp?.ramGb || kp?.ram?.totalGb || 0);
+  const vramGb = Number(kp?.vramGb || kp?.gpu?.vramGb || 0);
+  const gpus = sanitizeGpus(kp?.gpus || kp?.gpu?.gpus);
+  const gpuName = String(kp?.gpuName || kp?.gpu?.name || (vramGb > 0 ? 'GPU' : '')).trim();
+  const kpModels = Array.isArray(kp?.models) && kp.models.length > 0
+    ? kp.models.map((m) => (typeof m === 'string' ? { name: m } : m)).filter((m) => m?.name)
+    : (kp?.activeModel ? [{ name: kp.activeModel }] : []);
+  const kpLoaded = sanitizeLoadedModels(kp?.loadedModels, 8);
+  const { clis, agents } = sanitizeAgentsAndClis(kp || {});
+  const resolvedSlot = Number.isInteger(Number(slot)) && Number(slot) >= 1
+    ? Number(slot)
+    : (Number.isInteger(Number(kp?.slot)) && Number(kp?.slot) >= 1 ? Number(kp.slot) : null);
+  const strata = hydrateEngine(kp?.strata);
+  const basalt = hydrateEngine(kp?.basalt);
+  const magnitude = hydrateEngine(kp?.magnitude);
+  const unsloth = hydrateEngine(kp?.unsloth);
+
+  return {
+    nodeId: sibId,
+    nodeName: String(kp?.nodeName || sibId),
+    platform,
+    deviceType,
+    ...(kp?.version ? { version: String(kp.version) } : {}),
+    online: Boolean(hubOnline && kp?.online),
+    busy: Boolean(kp?.busy),
+    remoteReady: Boolean(kp?.remoteReady),
+    aiRole: kp?.aiRole || 'auto',
+    preferredLocalEngine: kp?.preferredLocalEngine || 'auto',
+    isSelf: false,
+    paired: false,
+    viaHub: true,
+    hubNodeId,
+    hubNodeName: hubName,
+    inActiveSwarm: true,
+    swarmIds: activeSwarmId ? [activeSwarmId] : [],
+    slot: resolvedSlot,
+    slotPath: resolvedSlot ? `/${resolvedSlot}` : '',
+    slotUrl: hubBase && resolvedSlot ? `${hubBase}/${resolvedSlot}` : '',
+    slotLanUrl: hubLan && resolvedSlot ? `${hubLan}/${resolvedSlot}` : '',
+    lanUrl: kp?.lanUrl || '',
+    remoteUrl: kp?.remoteUrl || '',
+    macAddress: kp?.macAddress || '',
+    macAddresses: Array.isArray(kp?.macAddresses) ? kp.macAddresses : [],
+    physicalHostId: kp?.physicalHostId || '',
+    activeModel: kp?.activeModel || '',
+    ollama: (kp?.ollamaAvailable !== undefined || kpModels.length > 0 || kpLoaded.length > 0)
+      ? {
+          available: Boolean(kp?.ollamaAvailable),
+          models: kpModels,
+          loadedModels: kpLoaded
+        }
+      : undefined,
+    ...(strata ? { strata } : {}),
+    ...(basalt ? { basalt } : {}),
+    ...(magnitude ? { magnitude } : {}),
+    ...(unsloth ? { unsloth } : {}),
+    ...(clis.length > 0 ? { clis } : {}),
+    ...(Object.keys(agents).length > 0 ? { agents } : {}),
+    ...(Array.isArray(kp?.capabilities) && kp.capabilities.length > 0 ? { capabilities: kp.capabilities } : {}),
+    ...(Number(kp?.maxContext || 0) > 0 ? { maxContext: Number(kp.maxContext) } : {}),
+    ...(kp?.aiPoolSummary ? { aiPoolSummary: kp.aiPoolSummary } : {}),
+    ramGb,
+    ...(ramGb > 0 ? { ram: { totalGb: ramGb } } : {}),
+    gpu: (vramGb > 0 || gpuName || gpus.length > 0)
+      ? {
+          name: gpuName || 'GPU',
+          vramGb,
+          ...(gpus.length > 0 ? { gpus, count: gpus.length } : {})
+        }
+      : undefined,
+    projects: Array.isArray(kp?.projects) ? kp.projects : [],
+    routeType: 'hub-relay',
+    canControl: false,
+    allowsInboundControl: false
+  };
+}
+
+/**
+ * Reconciles Hub's canonical liveMatrix snapshot for display on a member machine:
+ * - Preserves Hub's canonical node list, services, RAM/VRAM, signalAlerts, worldGateway, requestSources, activeJobs
+ * - Flips `isSelf` to match the viewing member's `selfNodeId`
+ * - Preserves any local-only services on self and any locally running flows not yet observed on Hub
+ */
+export function mergeHubLiveMatrix(hubMatrix, localMatrix, {
+  selfNodeId = '',
+  swarmHostNodeId = '',
+  swarmHostNodeName = ''
+} = {}) {
+  if (!hubMatrix || typeof hubMatrix !== 'object' || !Array.isArray(hubMatrix.nodes) || hubMatrix.nodes.length === 0) {
+    return localMatrix;
+  }
+
+  const localNodesById = new Map(
+    (Array.isArray(localMatrix?.nodes) ? localMatrix.nodes : []).map((n) => [n?.nodeId, n])
+  );
+
+  const mergedNodes = hubMatrix.nodes.map((hn) => {
+    if (!hn || typeof hn !== 'object') return hn;
+    const isSelf = Boolean(selfNodeId && hn.nodeId === selfNodeId);
+    if (!isSelf) {
+      return { ...hn, isSelf: false };
+    }
+    const localSelf = localNodesById.get(selfNodeId);
+    if (!localSelf) {
+      return { ...hn, isSelf: true, online: true };
+    }
+    const hubServices = Array.isArray(hn.aiServices) ? hn.aiServices : [];
+    const seenSvcIds = new Set(hubServices.map((s) => s?.id).filter(Boolean));
+    const mergedServices = [...hubServices];
+    for (const ls of (Array.isArray(localSelf.aiServices) ? localSelf.aiServices : [])) {
+      if (!ls?.id || seenSvcIds.has(ls.id)) continue;
+      // Do not re-attach generic unassigned API/Web chips that belong to the Hub
+      if (ls.kind === 'api' || ls.kind === 'web' || ls.kind === 'api-shared') continue;
+      seenSvcIds.add(ls.id);
+      mergedServices.push(ls);
+    }
+    return {
+      ...hn,
+      isSelf: true,
+      online: true,
+      ramGb: Number(hn.ramGb || localSelf.ramGb || 0),
+      vramGb: Number(hn.vramGb || localSelf.vramGb || 0),
+      aiServices: mergedServices
+    };
+  });
+
+  // Ensure self node is present even if Hub hasn't added it yet
+  if (selfNodeId && !mergedNodes.some((n) => n?.nodeId === selfNodeId)) {
+    const localSelf = localNodesById.get(selfNodeId);
+    if (localSelf) mergedNodes.push({ ...localSelf, isSelf: true, online: true });
+  }
+
+  const hubFlows = Array.isArray(hubMatrix.flows) ? hubMatrix.flows : [];
+  const seenFlowIds = new Set(hubFlows.map((f) => f?.id).filter(Boolean));
+  const localRunningFlows = (Array.isArray(localMatrix?.flows) ? localMatrix.flows : [])
+    .filter((f) => f && f.status === 'running' && (!f.id || !seenFlowIds.has(f.id)));
+  const mergedFlows = [...localRunningFlows, ...hubFlows].slice(0, 32);
+
+  const runningCount = mergedFlows.filter((f) => f && f.status === 'running').length;
+  const activeCount = Math.max(Number(hubMatrix.activeCount || 0), runningCount);
+  const summary = activeCount > 0
+    ? `🔵 Đang chạy ${activeCount} luồng hoạt động AI trong cụm`
+    : (hubMatrix.summary || '🟢 Cụm đang rảnh — Sẵn sàng nhận lệnh AI');
+
+  const prevMeta = (hubMatrix.topologyMeta && typeof hubMatrix.topologyMeta === 'object') ? hubMatrix.topologyMeta : {};
+  const localMeta = (localMatrix?.topologyMeta && typeof localMatrix.topologyMeta === 'object') ? localMatrix.topologyMeta : {};
+
+  return {
+    ...hubMatrix,
+    activeCount,
+    summary,
+    nodes: mergedNodes,
+    flows: mergedFlows,
+    source: 'hub-canonical',
+    topologyMeta: {
+      ...localMeta,
+      ...prevMeta,
+      swarmHostNodeId: prevMeta.swarmHostNodeId || swarmHostNodeId || '',
+      swarmHostNodeName: prevMeta.swarmHostNodeName || swarmHostNodeName || ''
+    }
+  };
+}

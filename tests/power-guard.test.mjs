@@ -12,8 +12,11 @@ import {
 } from '../src/power-guard.mjs';
 import {
   LinuxAutoScreenOffEnforcer,
+  buildXrandrRestoreArgs,
   isWaylandSession,
+  matchDrmConnectorsToXrandr,
   parseMutterIdleTimeMs,
+  parseXrandrActiveOutputs,
   parseXsetDpmsOutput,
   readLinuxDisplayHardwareState,
   resolveLinuxGuiEnv
@@ -808,6 +811,79 @@ test('LinuxAutoScreenOffEnforcer stops re-forcing DPMS on X11 when xset says Mon
   const r3 = await enforcer.checkOnce();
   assert.equal(r3.action, 'dpms_off_x11');
   assert.equal(forceOffCalls, 2);
+
+  enforcer.stop();
+});
+
+test('LinuxAutoScreenOffEnforcer cuts stubborn hybrid-GPU HDMI output via xrandr when DRM stays dpms=On and restores exact layout on wake', async () => {
+  const sampleXrandr = [
+    'Screen 0: minimum 320 x 200, current 4480 x 1440, maximum 16384 x 16384',
+    'DP-1 disconnected (normal left inverted right x axis y axis)',
+    'HDMI-2 connected 1920x1080+0+212 (normal left inverted right x axis y axis) 597mm x 336mm',
+    '   1920x1080     60.00 + 144.00*  120.00',
+    'DP-2-0 connected primary 2560x1440+1920+0 (normal left inverted right x axis y axis) 600mm x 340mm',
+    '   2560x1440     60.00 + 180.00*'
+  ].join('\n');
+
+  const parsed = parseXrandrActiveOutputs(sampleXrandr);
+  assert.equal(parsed.length, 2);
+  assert.deepEqual(parsed[0], { name: 'HDMI-2', primary: false, mode: '1920x1080', pos: '0x212', rotate: 'normal', rate: '144.00' });
+  const matched = matchDrmConnectorsToXrandr(['card1-HDMI-A-2'], parsed);
+  assert.equal(matched.length, 1);
+  assert.equal(matched[0].name, 'HDMI-2');
+  assert.deepEqual(buildXrandrRestoreArgs(matched), ['--output', 'HDMI-2', '--mode', '1920x1080', '--rate', '144.00', '--pos', '0x212', '--rotate', 'normal']);
+
+  const state = { idleMs: 920_000, monitorState: 'Off', screenSaverActive: true, hdmiOn: true };
+  const xrandrCalls = [];
+
+  const execImpl = async (bin, args) => {
+    const joined = args.join(' ');
+    if (bin === 'gdbus' && joined.includes('GetIdletime')) return { stdout: `(uint64 ${state.idleMs},)` };
+    if (bin === 'gdbus' && joined.includes('ScreenSaver.GetActive')) return { stdout: `(${state.screenSaverActive},)` };
+    if (bin === 'gdbus' && joined.includes('IsInhibited')) return { stdout: '(false,)' };
+    if (bin === 'xset' && joined === 'q') return { stdout: `DPMS is Enabled\n  Monitor is ${state.monitorState}` };
+    if (bin === 'xrandr' && joined === '--query') return { stdout: sampleXrandr };
+    if (bin === 'xrandr') {
+      xrandrCalls.push(args);
+      if (args.includes('--off')) state.hdmiOn = false;
+      if (args.includes('--mode')) state.hdmiOn = true;
+      return { stdout: '' };
+    }
+    return { stdout: '' };
+  };
+
+  const enforcer = new LinuxAutoScreenOffEnforcer({
+    platform: 'linux',
+    checkIntervalMs: 60_000,
+    waylandWakePollMs: 60_000,
+    forceCooldownMs: 0,
+    envProvider: () => ({ XDG_SESSION_TYPE: 'x11', XDG_CURRENT_DESKTOP: 'ubuntu:GNOME', DISPLAY: ':0' }),
+    execImpl,
+    hardwareStateProvider: () => ({
+      known: true,
+      hardwareOn: state.hdmiOn,
+      connectorsOn: state.hdmiOn ? ['card1-HDMI-A-2'] : [],
+      backlightsOn: []
+    })
+  });
+  enforcer.configure({ enabled: true, timeoutSeconds: 900 });
+
+  const r1 = await enforcer.checkOnce();
+  assert.equal(r1.action, 'dpms_off_x11_xrandr');
+  assert.equal(state.hdmiOn, false);
+  assert.deepEqual(xrandrCalls[0], ['--output', 'HDMI-2', '--off']);
+
+  enforcer.lastForcedOffAt = 0;
+  const r2 = await enforcer.checkOnce();
+  assert.equal(r2.action, 'already_off');
+  assert.equal(xrandrCalls.length, 1);
+
+  state.idleMs = 100;
+  state.screenSaverActive = false;
+  const rw = await enforcer.checkOnce();
+  assert.equal(rw.action, 'active');
+  assert.equal(state.hdmiOn, true);
+  assert.deepEqual(xrandrCalls[1], ['--output', 'HDMI-2', '--mode', '1920x1080', '--rate', '144.00', '--pos', '0x212', '--rotate', 'normal']);
 
   enforcer.stop();
 });

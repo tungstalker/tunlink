@@ -123,6 +123,11 @@ import { DailyTaskManager } from './daily-tasks.mjs';
 import { ModelCatalogManager } from './model-catalog.mjs';
 import { MeshWatchdog } from './watchdog.mjs';
 import { ActivityMatrix, extractPromptPreview } from './activity-matrix.mjs';
+import {
+  sanitizeSwarmMemberSnapshot,
+  hydrateHubSiblingNode,
+  mergeHubLiveMatrix
+} from './topology-sync.mjs';
 import { WorkLogManager, WORKLOG_PATH, MAX_WORKLOG_ENTRIES, getFileSizeSafe } from './worklog.mjs';
 import { LogAuditor } from './log-auditor.mjs';
 import { TunnelManager, clearCloudflaredCache, setupCloudflareNamedDomain } from './tunnel.mjs';
@@ -404,7 +409,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.189';
+let APP_VERSION = '5.25.190';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -906,35 +911,7 @@ function buildOwnSwarmMembersForPeer(peerNodeId) {
   }
   return Object.values(config.trustedPeers || {})
     .filter((p) => p && p.nodeId && p.deviceType !== 'browser' && isNodeInSwarm(config, p.nodeId, ownId))
-    .map((p) => {
-      const live = liveNodesById.get(p.nodeId);
-      const lanUrl = live?.lanUrl || p.lanUrl || (live?.lanIp ? `http://${live.lanIp}:${live.httpPort || p.httpPort || 48788}` : '');
-      return {
-        nodeId: p.nodeId,
-        nodeName: live?.nodeName || p.nodeName || p.nodeId,
-        platform: live?.platform || p.platform || 'unknown',
-        online: Boolean(live?.online),
-        activeModel: live?.activeModel || '',
-        ollamaAvailable: Boolean(live?.ollama?.available),
-        models: (live?.ollama?.models || [])
-          .map((m) => (typeof m === 'string' ? m : m?.name || m?.model))
-          .filter(Boolean)
-          .slice(0, 24),
-        vramGb: Number(live?.gpu?.vramGb || 0),
-        gpuName: String(live?.gpu?.name || ''),
-        ramGb: Number(live?.ram?.totalGb || live?.ramGb || live?.memory?.totalGb || 0),
-        projects: Array.isArray(live?.projects)
-          ? live.projects.slice(0, 32).map((pr) => ({
-              id: String(pr.id || pr.name || ''),
-              name: String(pr.name || pr.id || ''),
-              path: String(pr.path || '')
-            }))
-          : [],
-        ...(lanUrl ? { lanUrl } : {}),
-        ...(live?.remoteUrl || p.remoteUrl ? { remoteUrl: live?.remoteUrl || p.remoteUrl } : {}),
-        ...(slotByNodeId[p.nodeId] ? { slot: slotByNodeId[p.nodeId] } : {})
-      };
-    });
+    .map((p) => sanitizeSwarmMemberSnapshot(liveNodesById.get(p.nodeId), p, slotByNodeId[p.nodeId] || null));
 }
 
 async function syncLocalStrataInPool(strataDetails, { enabled = null } = {}) {
@@ -3151,6 +3128,9 @@ function buildMatrixExtras(nodes = [], ecosystemState = null) {
   const activeSwarmId = getActiveSwarmId(config);
   const swarms = listSwarmViews(config, nodes);
   const activeSwarm = swarms.find((s) => s.swarmId === activeSwarmId) || swarms[0] || null;
+  const swarmHostNodeId = resolveSwarmHostNodeId(config, activeSwarmId, nodes);
+  const swarmHostNode = (Array.isArray(nodes) ? nodes : []).find((n) => n?.nodeId === swarmHostNodeId) || null;
+  const swarmHostNodeName = swarmHostNode?.nodeName || config.trustedPeers?.[swarmHostNodeId]?.nodeName || config.swarms?.[activeSwarmId]?.hubNodeName || (swarmHostNodeId === config.nodeId ? config.nodeName : swarmHostNodeId);
   const extState = externalApi.getPublicState();
   const extKeys = extState.keys || [];
   let allianceJoined = false;
@@ -3197,6 +3177,8 @@ function buildMatrixExtras(nodes = [], ecosystemState = null) {
     nodeToSlot,
     activeSwarmId,
     activeSwarmName: activeSwarm?.name || `Swarm của ${config.nodeName}`,
+    swarmHostNodeId,
+    swarmHostNodeName,
     swarms: swarms.map((s) => ({
       swarmId: s.swarmId,
       name: s.name,
@@ -3566,6 +3548,60 @@ async function fetchHostSwarmSummaryCached(hostInfo) {
     }
   } catch {}
   return null;
+}
+
+let hostMatrixCache = { at: 0, hostNodeId: '', data: null };
+async function fetchHostMatrixCached(hostInfo, { forceRefresh = false } = {}) {
+  if (!hostInfo?.target || !hostInfo.hostNodeId) return null;
+  const now = Date.now();
+  if (!forceRefresh && hostMatrixCache.data && hostMatrixCache.hostNodeId === hostInfo.hostNodeId && now - hostMatrixCache.at < 2500) {
+    return hostMatrixCache.data;
+  }
+  try {
+    const r = await peerFetch(hostInfo.target, '/api/matrix', {
+      method: 'GET',
+      headers: { 'x-tunlink-matrix-proxy': '1' },
+      timeoutMs: 3000
+    });
+    if (!r.ok) return null;
+    const data = await r.json();
+    if (data && typeof data === 'object' && Array.isArray(data.nodes)) {
+      hostMatrixCache = { at: now, hostNodeId: hostInfo.hostNodeId, data };
+      return data;
+    }
+  } catch {}
+  return null;
+}
+
+async function buildCanonicalLiveMatrix(nodes = [], ecosystemState = null, { req = null, hostNodeId = '', hostNodeName = '', forceRefresh = false } = {}) {
+  const localMatrix = matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, ecosystemState));
+  const isProxyReq = Boolean(req?.headers?.['x-tunlink-matrix-proxy']);
+  const activeSwarmId = getActiveSwarmId(config);
+  const resolvedHostId = String(hostNodeId || resolveSwarmHostNodeId(config, activeSwarmId, nodes) || '').trim();
+  if (isProxyReq || !resolvedHostId || resolvedHostId === config.nodeId) {
+    return localMatrix;
+  }
+  const hostNode = (Array.isArray(nodes) ? nodes : []).find((n) => n?.nodeId === resolvedHostId) || null;
+  if (hostNode && !hostNode.online) {
+    return localMatrix;
+  }
+  const target = findLinkedTarget(resolvedHostId, null);
+  if (!target) {
+    return localMatrix;
+  }
+  const resolvedHostName = hostNodeName || hostNode?.nodeName || config.trustedPeers?.[resolvedHostId]?.nodeName || config.swarms?.[activeSwarmId]?.hubNodeName || resolvedHostId;
+  const hubMatrix = await fetchHostMatrixCached(
+    { hostNodeId: resolvedHostId, hostName: resolvedHostName, target },
+    { forceRefresh }
+  );
+  if (!hubMatrix) {
+    return localMatrix;
+  }
+  return mergeHubLiveMatrix(hubMatrix, localMatrix, {
+    selfNodeId: config.nodeId,
+    swarmHostNodeId: resolvedHostId,
+    swarmHostNodeName: resolvedHostName
+  });
 }
 
 function createMobileSessionToken() {
@@ -5198,38 +5234,22 @@ function getHubSiblingNodes(baseNodes = [], swarmId = '') {
   const hubPeerCfg = config.trustedPeers?.[activeSwarmCfg.hubNodeId] || null;
   const hubOnline = Boolean(hubNode?.online);
   const hubName = hubNode?.nodeName || hubPeerCfg?.nodeName || activeSwarmCfg.hubNodeName || activeSwarmCfg.hubNodeId || 'Hub';
+  const hubBase = String(hubNode?.remoteUrl || hubPeerCfg?.remoteUrl || hubNode?.lanUrl || hubPeerCfg?.lanUrl || '').replace(/\/+$/, '');
+  const hubLan = String(hubNode?.lanUrl || hubPeerCfg?.lanUrl || '').replace(/\/+$/, '');
+  const { nodeToSlot } = syncNodeSlots(config, null);
   const out = [];
   for (const [sibId, kp] of Object.entries(activeSwarmCfg.knownPeers)) {
     if (!sibId || existingIds.has(sibId) || isBlocked(sibId)) continue;
-    const ramGb = Number(kp?.ramGb || 0);
-    const kpModels = Array.isArray(kp?.models) && kp.models.length > 0
-      ? kp.models.map((m) => (typeof m === 'string' ? { name: m } : m)).filter((m) => m?.name)
-      : (kp?.activeModel ? [{ name: kp.activeModel }] : []);
-    out.push({
-      nodeId: sibId,
-      nodeName: String(kp?.nodeName || sibId),
-      platform: String(kp?.platform || 'unknown'),
-      online: Boolean(hubOnline && kp?.online),
-      isSelf: false,
-      paired: false,
-      viaHub: true,
+    const siblingSlot = nodeToSlot[sibId] || (Number.isInteger(Number(kp?.slot)) ? Number(kp.slot) : null);
+    out.push(hydrateHubSiblingNode(sibId, kp, {
+      activeSwarmId,
       hubNodeId: activeSwarmCfg.hubNodeId,
-      hubNodeName: hubName,
-      inActiveSwarm: true,
-      swarmIds: [activeSwarmId],
-      routeType: 'hub-relay',
-      activeModel: kp?.activeModel || '',
-      ...(ramGb > 0 ? { ramGb, ram: { totalGb: ramGb } } : {}),
-      ollama: kp?.ollamaAvailable !== undefined
-        ? {
-            available: Boolean(kp.ollamaAvailable),
-            models: kpModels,
-            loadedModels: []
-          }
-        : undefined,
-      gpu: kp?.vramGb ? { name: kp?.gpuName || 'GPU', vramGb: Number(kp.vramGb) } : undefined,
-      projects: Array.isArray(kp?.projects) ? kp.projects : []
-    });
+      hubName,
+      hubOnline,
+      hubBase,
+      hubLan,
+      slot: siblingSlot
+    }));
     existingIds.add(sibId);
   }
   return out;
@@ -11139,6 +11159,9 @@ async function handleRequestInner(req, res) {
       if (!webCtx.ok && req.method === 'POST' && pathname === '/api/ai-bus/ask' && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-relay', controlDenied: false };
       }
+      if (!webCtx.ok && req.method === 'GET' && pathname === '/api/matrix' && isSwarmPeerAuthorized(req)) {
+        webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-matrix', controlDenied: false };
+      }
       if (!webCtx.ok && (pathname === '/api/mobile/reports' || pathname.startsWith('/api/mobile/reports/')) && (isMobileOrLocalAuthorized(req) || isSwarmPeerAuthorized(req))) {
         webCtx = { ok: true, isLocal: isLocalRequest(req), authMethod: 'mobile-or-peer', controlDenied: false };
       }
@@ -11291,6 +11314,7 @@ async function handleRequestInner(req, res) {
         const forceRefresh = url.searchParams.get('refresh') === '1';
         if (forceRefresh) {
           hostSwarmSummaryCache = { at: 0, hostNodeId: '', data: null };
+          hostMatrixCache = { at: 0, hostNodeId: '', data: null };
           discovery.syncAll().catch(() => {});
         }
         const activeSwarmId = getActiveSwarmId(config);
@@ -11352,45 +11376,15 @@ async function handleRequestInner(req, res) {
           for (const [sibId, kp] of Object.entries(activeSwarmCfg.knownPeers)) {
             if (!sibId || existingIds.has(sibId) || isBlocked(sibId)) continue;
             const siblingSlot = nodeToSlot[sibId] || (Number.isInteger(Number(kp?.slot)) ? Number(kp.slot) : null);
-            nodes.push({
-              nodeId: sibId,
-              nodeName: String(kp?.nodeName || sibId),
-              platform: String(kp?.platform || 'unknown'),
-              online: Boolean(hubOnline && kp?.online),
-              isSelf: false,
-              paired: false,
-              viaHub: true,
+            nodes.push(hydrateHubSiblingNode(sibId, kp, {
+              activeSwarmId,
               hubNodeId: activeSwarmCfg.hubNodeId,
-              hubNodeName: hubName,
-              inActiveSwarm: true,
-              swarmIds: [activeSwarmId],
-              slot: siblingSlot,
-              slotPath: siblingSlot ? `/${siblingSlot}` : '',
-              slotUrl: hubBase && siblingSlot ? `${hubBase}/${siblingSlot}` : '',
-              slotLanUrl: hubLan && siblingSlot ? `${hubLan}/${siblingSlot}` : '',
-              lanUrl: kp?.lanUrl || '',
-              remoteUrl: kp?.remoteUrl || '',
-              macAddress: kp?.macAddress || '',
-              macAddresses: Array.isArray(kp?.macAddresses) ? kp.macAddresses : [],
-              physicalHostId: kp?.physicalHostId || '',
-              activeModel: kp?.activeModel || '',
-              ollama: kp?.ollamaAvailable !== undefined
-                ? {
-                    available: Boolean(kp.ollamaAvailable),
-                    models: Array.isArray(kp?.models)
-                      ? kp.models.map((m) => (typeof m === 'string' ? { name: m } : m)).filter((m) => m?.name)
-                      : (kp?.activeModel ? [{ name: kp.activeModel }] : []),
-                    loadedModels: []
-                  }
-                : undefined,
-              ramGb: Number(kp?.ramGb || 0),
-              ...(Number(kp?.ramGb || 0) > 0 ? { ram: { totalGb: Number(kp.ramGb) } } : {}),
-              gpu: kp?.vramGb ? { name: kp?.gpuName || 'GPU', vramGb: Number(kp.vramGb) } : undefined,
-              projects: Array.isArray(kp?.projects) ? kp.projects : [],
-              routeType: 'hub-relay',
-              canControl: false,
-              allowsInboundControl: false
-            });
+              hubName,
+              hubOnline,
+              hubBase,
+              hubLan,
+              slot: siblingSlot
+            }));
             existingIds.add(sibId);
           }
           nodes.sort((a, b) => (a.slot || 999) - (b.slot || 999));
@@ -11436,6 +11430,30 @@ async function handleRequestInner(req, res) {
           localPlatform: os.platform()
         });
 
+        const canonicalLiveMatrix = await buildCanonicalLiveMatrix(nodes, ecosystemState, {
+          req,
+          hostNodeId: swarmHostNodeId,
+          hostNodeName: hostPeerNode?.nodeName || swarmHostNodeId,
+          forceRefresh
+        });
+        if (canonicalLiveMatrix?.source === 'hub-canonical' && Array.isArray(canonicalLiveMatrix.nodes)) {
+          const canonById = new Map(canonicalLiveMatrix.nodes.map((mn) => [mn?.nodeId, mn]));
+          for (const n of nodes) {
+            if (!n?.viaHub) continue;
+            const mn = canonById.get(n.nodeId);
+            if (!mn) continue;
+            if ((!n.ram?.totalGb || !n.ramGb) && Number(mn.ramGb) > 0) {
+              n.ramGb = Number(mn.ramGb);
+              n.ram = { ...(n.ram || {}), totalGb: Number(mn.ramGb) };
+            }
+            if ((!n.gpu?.vramGb || n.gpu?.name === 'GPU') && (Number(mn.vramGb) > 0 || (mn.gpu && mn.gpu !== 'CPU'))) {
+              n.gpu = { ...(n.gpu || {}), name: mn.gpu || n.gpu?.name || 'GPU', vramGb: Number(mn.vramGb || n.gpu?.vramGb || 0) };
+            }
+            if ((!Array.isArray(n.clis) || n.clis.length === 0) && Array.isArray(mn.clis) && mn.clis.length > 0) {
+              n.clis = mn.clis;
+            }
+          }
+        }
         const allowPin = canExposeOwnPin(req);
         return sendJson(res, 200, {
           version: APP_VERSION,
@@ -11494,7 +11512,7 @@ async function handleRequestInner(req, res) {
           selfEvolve: selfEvolve.getPublicState(),
           autoModelSwitch: config.autoModelSwitch !== false,
           watchdog: watchdog.getState(),
-          liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, ecosystemState)),
+          liveMatrix: canonicalLiveMatrix,
           worklog: worklog.list({ limit: 80 }),
           worklogSummary: worklog.getSummary(),
           storage: getStorageStats(),
@@ -14915,15 +14933,16 @@ async function handleRequestInner(req, res) {
       }
       if (req.method === 'GET' && pathname === '/api/matrix') {
         const [nodes, ecoState] = await Promise.all([
-          getLinkedNodes(),
+          getLinkedNodes({ includeHubSiblings: true }),
           ecosystem.getPublicState().catch(() => null)
         ]);
-        return sendJson(res, 200, matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, ecoState)));
+        const canonical = await buildCanonicalLiveMatrix(nodes, ecoState, { req });
+        return sendJson(res, 200, canonical);
       }
       if (req.method === 'POST' && pathname === '/api/matrix/clear') {
         matrix.clearHistory();
         const [nodes, ecoState] = await Promise.all([
-          getLinkedNodes(),
+          getLinkedNodes({ includeHubSiblings: true }),
           ecosystem.getPublicState().catch(() => null)
         ]);
         return sendJson(res, 200, { ok: true, liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, ecoState)) });
@@ -15781,7 +15800,7 @@ async function handleRequestInner(req, res) {
         ensureSwarmState(config);
         const activeSwarmId = getActiveSwarmId(config);
         const [allNodes, ecoState] = await Promise.all([
-          getLinkedNodes(),
+          getLinkedNodes({ includeHubSiblings: true }),
           ecosystem.getPublicState().catch(() => null)
         ]);
         const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
@@ -21494,6 +21513,7 @@ async function handleRequestInner(req, res) {
         const forceRefresh = url.searchParams.get('refresh') === '1';
         if (forceRefresh) {
           hostSwarmSummaryCache = { at: 0, hostNodeId: '', data: null };
+          hostMatrixCache = { at: 0, hostNodeId: '', data: null };
           discovery.syncAll().catch(() => {});
         }
         const targetSwarmId = (requestedSwarmId && config.swarms?.[requestedSwarmId]) ? requestedSwarmId : getActiveSwarmId(config);

@@ -21,7 +21,31 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_PORT = 48788
-APP_VERSION = "5.25.177"
+DEFAULT_APP_VERSION = "5.25.190"
+
+
+def resolve_app_version(app_dir=None) -> str:
+    """Read current TunLink version dynamically from package.json so the native topbar never drifts."""
+    candidates = []
+    if app_dir:
+        candidates.append(Path(app_dir) / "package.json")
+    try:
+        candidates.append(Path(__file__).resolve().parents[2] / "package.json")
+    except Exception:
+        pass
+    for pkg_path in candidates:
+        try:
+            if pkg_path.is_file():
+                data = json.loads(pkg_path.read_text(encoding="utf-8"))
+                ver = str(data.get("version") or "").strip()
+                if ver:
+                    return ver
+        except Exception:
+            pass
+    return DEFAULT_APP_VERSION
+
+
+APP_VERSION = resolve_app_version()
 WINDOW_TITLE = "TunLink — Multi-PC & AI Swarm Portal"
 
 DESKTOP_BRIDGE_TEMPLATE = r"""
@@ -602,8 +626,10 @@ def try_wake_existing_instance(sock_path: Path, wait_relaunch: bool = False) -> 
 
 
 def main():
+    global APP_VERSION
     cli = parse_cli_args(sys.argv[1:])
     app_dir = resolve_tunlink_dir(cli["app_dir"])
+    APP_VERSION = resolve_app_version(app_dir)
     already_running = probe_local_health(DEFAULT_PORT)
 
     if cli["self_test"]:
@@ -1023,7 +1049,8 @@ def main():
                     fname = urllib.parse.unquote(p.rstrip("/").split("/")[-1])
                     lbl_status.set_text(f"📄 {fname} (bấm ← Quay lại để trở về)")
                 elif load_event == WebKit2.LoadEvent.FINISHED:
-                    lbl_status.set_text(f"TunLink Desktop v{APP_VERSION}")
+                    latest_ver = resolve_app_version(state["app_dir"])
+                    lbl_status.set_text(f"TunLink Desktop v{latest_ver}")
             except Exception:
                 pass
 
@@ -1274,10 +1301,18 @@ def main():
 
     def self_update_watcher_loop():
         initial_fp = desktop_files_fingerprint(app_dir)
+        last_ver = resolve_app_version(app_dir)
         while not state["exiting"]:
             time.sleep(15)
             if state["exiting"]:
                 break
+            cur_ver = resolve_app_version(app_dir)
+            if cur_ver and cur_ver != last_ver:
+                last_ver = cur_ver
+                set_native_status(f"TunLink Desktop v{cur_ver}")
+                eval_js(
+                    f"try {{ if (window.__TUNLINK_DESKTOP__) window.__TUNLINK_DESKTOP__.version = {json.dumps(cur_ver)}; }} catch {{}}"
+                )
             cur_fp = desktop_files_fingerprint(app_dir)
             if cur_fp != initial_fp:
                 time.sleep(1.5)

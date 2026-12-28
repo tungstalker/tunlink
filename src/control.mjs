@@ -2076,6 +2076,7 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
       return { ok: true, message: 'Đã tắt hẳn màn hình Linux/Ubuntu (DPMS Off).' };
     }
     if (act === 'screen_on') {
+      await powerGuard.dpmsEnforcer?.wakeDisplayNow?.(env).catch(() => {});
       await execFileAsync('sh', ['-c', buildLinuxScreenOnCmd()], { env, timeout: 4000 });
       return { ok: true, message: 'Đã bật / đánh thức màn hình Linux/Ubuntu.' };
     }

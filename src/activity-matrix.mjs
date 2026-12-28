@@ -49,12 +49,14 @@ const API_VENDOR_META = {
   custom: { label: 'Custom API', icon: '☁️' }
 };
 
-export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState = null, runningFlow = null, recentActivity = null, activeFlows = [], allNodes = [], quotaGraph = null, leadAi = null, channelSignals = null } = {}) {
+export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState = null, runningFlow = null, recentActivity = null, activeFlows = [], allNodes = [], quotaGraph = null, leadAi = null, channelSignals = null, swarmHostNodeId = '' } = {}) {
   if (!node) return [];
   const services = [];
   const isSelf = Boolean(node.isSelf);
   const isNodeOnline = node.online !== false;
   const nodeId = node.nodeId || '';
+  const cleanSwarmHostId = String(swarmHostNodeId || '').trim();
+  const isSwarmHost = cleanSwarmHostId ? nodeId === cleanSwarmHostId : isSelf;
   const activeEngine = isNodeOnline ? String(runningFlow?.engine || (recentActivity?.status === 'running' ? recentActivity.engine : '') || '').toLowerCase() : '';
   const activeModel = isNodeOnline ? String(runningFlow?.model || (recentActivity?.status === 'running' ? recentActivity.model : '') || '').toLowerCase() : '';
 
@@ -283,13 +285,13 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     });
   }
 
-  // 3. External APIs configured on this node (or shared from Hub on self)
+  // 3. External APIs configured on this node (or shared from Hub on Swarm Host)
   const rawApis = [];
   const seenApiIds = new Set();
   for (const p of (aiPoolPublic?.apiProviders || [])) {
     if (!p || p.enabled === false) continue;
     const assigned = String(p.assignedNodeId || '').trim();
-    const appliesHere = assigned === nodeId || (isSelf && (!assigned || p.shareWithMesh !== false));
+    const appliesHere = assigned === nodeId || (isSwarmHost && (!assigned || p.shareWithMesh !== false));
     if (appliesHere && !seenApiIds.has(p.id)) {
       seenApiIds.add(p.id);
       rawApis.push(p);
@@ -371,7 +373,7 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
   }
 
   // 3B. Hub-shared External APIs available to non-Hub / member nodes (e.g., 3080 using Hub's shared Gemini API)
-  if (node.deviceType !== 'browser' && node.online !== false) {
+  if (!isSwarmHost && node.deviceType !== 'browser' && node.online !== false) {
     const sharedFromPool = (aiPoolPublic?.apiProviders || []).filter((p) => {
       if (!p || p.enabled === false || p.shareWithMesh === false) return false;
       if (p.hasKey === false && p.provider !== 'custom') return false;
@@ -384,20 +386,20 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
       const cfgApis = Array.isArray(pNode.aiPoolSummary?.configuredApis) ? pNode.aiPoolSummary.configuredApis : [];
       return sCnt > 0 || cfgApis.some((a) => a && a.enabled !== false && a.shareWithMesh !== false);
     });
-    const selfNodeInCluster = (Array.isArray(allNodes) ? allNodes : []).find((x) => x && x.isSelf);
+    const hostNodeInCluster = (Array.isArray(allNodes) ? allNodes : []).find((x) => x && (cleanSwarmHostId ? x.nodeId === cleanSwarmHostId : x.isSelf));
     const hasOwnDirectApi = rawApis.length > 0;
 
     let hubLabel = '';
     let sharedItems = [];
-    if (!isSelf && sharedFromPool.length > 0 && !hasOwnDirectApi) {
-      hubLabel = selfNodeInCluster?.nodeName || 'Hub';
+    if (sharedFromPool.length > 0 && !hasOwnDirectApi) {
+      hubLabel = hostNodeInCluster?.nodeName || 'Hub';
       sharedItems = sharedFromPool;
     } else if (peerSharers.length > 0) {
-      const hubSharer = peerSharers.find((p) => !p.isSelf) || peerSharers[0];
+      const hubSharer = peerSharers.find((p) => cleanSwarmHostId ? p.nodeId === cleanSwarmHostId : !p.isSelf) || peerSharers[0];
       const peerApis = Array.isArray(hubSharer.aiPoolSummary?.configuredApis)
         ? hubSharer.aiPoolSummary.configuredApis.filter((a) => a && a.enabled !== false && a.shareWithMesh !== false)
         : [];
-      if (!hasOwnDirectApi || !isSelf) {
+      if (!hasOwnDirectApi) {
         hubLabel = hubSharer.nodeName || hubSharer.nodeId || 'Hub';
         sharedItems = peerApis.length > 0
           ? peerApis
@@ -467,7 +469,7 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
   for (const w of (aiPoolPublic?.webAiChannels || [])) {
     if (!w || w.enabled === false) continue;
     const assigned = String(w.assignedNodeId || '').trim();
-    const appliesHere = assigned === nodeId || (isSelf && (!assigned || w.shareWithMesh !== false));
+    const appliesHere = assigned === nodeId || (isSwarmHost && (!assigned || w.shareWithMesh !== false));
     if (appliesHere && !seenWebIds.has(w.id)) {
       seenWebIds.add(w.id);
       rawWeb.push(w);
@@ -895,7 +897,8 @@ export class ActivityMatrix {
         allNodes: linkedNodes,
         quotaGraph: extras?.quotaGraph || null,
         leadAi: extras?.leadAi || null,
-        channelSignals: this.channelSignals
+        channelSignals: this.channelSignals,
+        swarmHostNodeId: extras?.swarmHostNodeId || ''
       });
 
       const cliQuotas = aiServices.filter((s) => s.kind === 'cli' && s.quota).map((s) => s.quota.remainingPct);
@@ -1080,8 +1083,11 @@ export class ActivityMatrix {
         topologyMeta: {
           activeSwarmId: extras.activeSwarmId || '',
           activeSwarmName: extras.activeSwarmName || '',
+          swarmHostNodeId: extras.swarmHostNodeId || '',
+          swarmHostNodeName: extras.swarmHostNodeName || '',
           swarms: Array.isArray(extras.swarms) ? extras.swarms : [],
           allianceJoined: Boolean(extras.allianceJoined),
+          privateGroups: Array.isArray(extras.privateGroups) ? extras.privateGroups : [],
           requestSources: extras.requestSources || null,
           worldGateway: wg
         }

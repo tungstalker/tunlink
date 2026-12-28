@@ -240,12 +240,16 @@
     const nodes = [];
     const edges = [];
 
-    const hubRaw = rawNodes.find((n) => n.isSelf) || rawNodes[0] || {
-      nodeId: mesh.selfNodeId || 'hub',
-      nodeName: mesh.nodeName || 'TunLink Hub',
-      online: true,
-      isSelf: true
-    };
+    const swarmHostId = String(mesh.swarmHostNodeId || topoMeta.swarmHostNodeId || '').trim();
+    const hubRaw = (swarmHostId ? rawNodes.find((n) => n.nodeId === swarmHostId) : null)
+      || rawNodes.find((n) => n.isSelf)
+      || rawNodes[0]
+      || {
+        nodeId: mesh.selfNodeId || 'hub',
+        nodeName: mesh.nodeName || 'TunLink Hub',
+        online: true,
+        isSelf: true
+      };
     const activeSwarmName =
       topoMeta.activeSwarmName ||
       mesh.swarms?.find?.((s) => s.swarmId === mesh.activeSwarmId)?.name ||
@@ -407,7 +411,8 @@
     const cloudMatNode = matNodeById.get('__external_api__');
     const cloudFlows = freshFlows.filter((f) => f.toNodeId === '__external_api__' || f.actionType === 'api-call');
     const cloudElectric = cloudFlows.some((f) => f.status === 'running') || (demoActive && apiPoolCount > 0);
-    if (apiPoolCount > 0 || cloudMatNode || cloudFlows.length > 0) {
+    const cloudOnline = apiPoolCount > 0 || Boolean(cloudMatNode?.online);
+    if (cloudOnline || cloudMatNode || cloudFlows.length > 0) {
       const topApi = (mesh.aiPool?.apiProviders || []).find((p) => p.enabled);
       nodes.push({
         id: 'cloud-pool',
@@ -415,16 +420,18 @@
         title: 'Cloud API Pool',
         iconKind: 'cloud',
         iconCls: 'topo-icon-cloud',
-        subText: cloudFlows[0]?.model || (topApi ? `${topApi.provider}: ${topApi.model}` : `${apiPoolCount} API ngoài`),
+        subText: cloudFlows[0]?.model || (topApi ? `${topApi.provider}: ${topApi.model}` : (cloudMatNode?.activeModel || cloudMatNode?.actionLabel || `${apiPoolCount} API ngoài`)),
         subKind: cloudElectric ? 'running' : 'idle',
-        online: apiPoolCount > 0,
+        online: cloudOnline,
         electric: cloudElectric,
         tone: 'purple',
         defaultX: 80,
         defaultY: 455,
         meta: {
           type: 'cloud',
-          detail: `${apiPoolCount} External API Provider đang bật trong cụm`
+          detail: apiPoolCount > 0
+            ? `${apiPoolCount} External API Provider đang bật trong cụm`
+            : (cloudMatNode?.actionLabel || 'External API Pool của cụm Swarm')
         }
       });
       edges.push({
@@ -551,7 +558,8 @@
           verified: true
         });
       }
-      const apis = (mesh.aiPool?.apiProviders || []).filter((p) => p && p.enabled !== false && (p.assignedNodeId === n.nodeId || (n.isSelf && (!p.assignedNodeId || p.shareWithMesh !== false))));
+      const isHostNode = swarmHostId ? n.nodeId === swarmHostId : Boolean(n.isSelf);
+      const apis = (mesh.aiPool?.apiProviders || []).filter((p) => p && p.enabled !== false && (p.assignedNodeId === n.nodeId || (isHostNode && (!p.assignedNodeId || p.shareWithMesh !== false))));
       const seenProv = new Set();
       for (const p of apis) {
         const pk = String(p.provider || 'custom').toLowerCase();
@@ -569,7 +577,7 @@
           verified: Boolean(p.verified)
         });
       }
-      const webs = (mesh.aiPool?.webAiChannels || []).filter((w) => w && w.enabled !== false && (w.assignedNodeId === n.nodeId || (n.isSelf && (!w.assignedNodeId || w.shareWithMesh !== false))));
+      const webs = (mesh.aiPool?.webAiChannels || []).filter((w) => w && w.enabled !== false && (w.assignedNodeId === n.nodeId || (isHostNode && (!w.assignedNodeId || w.shareWithMesh !== false))));
       for (const w of webs) {
         out.push({
           id: `web:${w.id}`,
