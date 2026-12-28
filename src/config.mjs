@@ -16,6 +16,7 @@ export const DATA_DIR = process.env.TUNLINK_DATA_DIR
   ? path.resolve(process.env.TUNLINK_DATA_DIR)
   : path.join(ROOT_DIR, 'data');
 export const CONFIG_PATH = path.join(DATA_DIR, 'tunlink.config.json');
+export const CONFIG_LAST_GOOD_PATH = path.join(DATA_DIR, 'tunlink.config.last-good.json');
 
 // os.userInfo() throws ERR_SYSTEM_ERROR when the process uid has no passwd entry
 // (common in containers / service accounts). A missing username must never crash boot.
@@ -521,6 +522,21 @@ export function loadConfig() {
       try {
         fs.copyFileSync(CONFIG_PATH, `${CONFIG_PATH}.corrupt-${Date.now()}.bak`);
       } catch {}
+      // Attempt recovery from rolling last-good snapshot before generating blank defaults.
+      try {
+        if (fs.existsSync(CONFIG_LAST_GOOD_PATH)) {
+          const recRaw = fs.readFileSync(CONFIG_LAST_GOOD_PATH, 'utf8').replace(/^\uFEFF/, '');
+          const rec = JSON.parse(recRaw);
+          if (rec && typeof rec === 'object' && rec.nodeId) {
+            safeAtomicWriteJsonFile(CONFIG_PATH, JSON.stringify(rec, null, 2));
+            console.warn(`[TunLink Config] Recovered config from ${CONFIG_LAST_GOOD_PATH} (${rec.nodeId}, ${Object.keys(rec.trustedPeers || {}).length} peers).`);
+            ensureSwarmState(rec);
+            ensureControlAclConfig(rec);
+            ensureDataDir(rec);
+            return rec;
+          }
+        }
+      } catch {}
     }
   }
 
@@ -589,17 +605,102 @@ export function loadConfig() {
   return defaultConfig;
 }
 
+/**
+ * ENOSPC-safe atomic JSON writer.
+ * NEVER truncates or overwrites `targetPath` in place when writing the temp file fails
+ * (e.g. ENOSPC / disk full). Only replaces `targetPath` after the full temp file is verified.
+ * Optionally maintains a rolling `lastGoodPath` backup (refusing to overwrite a populated
+ * backup with a blank crash-reset config when `shouldUpdateLastGood` returns false).
+ */
+export function safeAtomicWriteJsonFile(targetPath, payload, {
+  mode,
+  lastGoodPath = '',
+  shouldUpdateLastGood = null,
+  fsImpl = fs
+} = {}) {
+  const target = path.resolve(String(targetPath));
+  const data = String(payload ?? '');
+  const expectedBytes = Buffer.byteLength(data, 'utf8');
+  const tmpPath = `${target}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  const writeOpts = mode !== undefined ? { encoding: 'utf8', mode } : 'utf8';
+
+  try {
+    fsImpl.mkdirSync(path.dirname(target), { recursive: true });
+    fsImpl.writeFileSync(tmpPath, data, writeOpts);
+    const writtenStat = fsImpl.statSync(tmpPath);
+    if (writtenStat.size !== expectedBytes) {
+      throw new Error(`SHORT_WRITE: expected ${expectedBytes} bytes, wrote ${writtenStat.size}`);
+    }
+  } catch (err) {
+    try { if (fsImpl.existsSync(tmpPath)) fsImpl.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+
+  try {
+    fsImpl.renameSync(tmpPath, target);
+  } catch (renameErr) {
+    const code = renameErr?.code || '';
+    if (code === 'EXDEV' || code === 'EPERM' || code === 'EACCES') {
+      // Temp file is already verified complete; copy instead of truncating blindly on rename quirks.
+      try {
+        fsImpl.copyFileSync(tmpPath, target);
+        if (mode !== undefined) {
+          try { fsImpl.chmodSync(target, mode); } catch {}
+        }
+      } finally {
+        try { if (fsImpl.existsSync(tmpPath)) fsImpl.unlinkSync(tmpPath); } catch {}
+      }
+    } else {
+      try { if (fsImpl.existsSync(tmpPath)) fsImpl.unlinkSync(tmpPath); } catch {}
+      throw renameErr;
+    }
+  }
+
+  if (lastGoodPath) {
+    try {
+      const updateBackup = typeof shouldUpdateLastGood === 'function'
+        ? Boolean(shouldUpdateLastGood(lastGoodPath))
+        : true;
+      if (updateBackup) {
+        const bakTarget = path.resolve(String(lastGoodPath));
+        const bakTmp = `${bakTarget}.tmp-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+        try {
+          fsImpl.writeFileSync(bakTmp, data, writeOpts);
+          if (fsImpl.statSync(bakTmp).size === expectedBytes) {
+            fsImpl.renameSync(bakTmp, bakTarget);
+          } else {
+            try { fsImpl.unlinkSync(bakTmp); } catch {}
+          }
+        } catch {
+          try { if (fsImpl.existsSync(bakTmp)) fsImpl.unlinkSync(bakTmp); } catch {}
+        }
+      }
+    } catch {}
+  }
+
+  return target;
+}
+
 export function saveConfig(config) {
   ensureDataDir(config);
   const payload = JSON.stringify(config, null, 2);
-  const tmpPath = `${CONFIG_PATH}.tmp-${process.pid}-${Date.now()}`;
+  const nextPeerCount = Object.keys(config?.trustedPeers || {}).length;
   try {
-    // Write-then-rename: a crash mid-write can no longer truncate the live config.
-    fs.writeFileSync(tmpPath, payload, 'utf8');
-    fs.renameSync(tmpPath, CONFIG_PATH);
+    safeAtomicWriteJsonFile(CONFIG_PATH, payload, {
+      lastGoodPath: CONFIG_LAST_GOOD_PATH,
+      shouldUpdateLastGood: (bakPath) => {
+        if (nextPeerCount > 0 || !fs.existsSync(bakPath)) return true;
+        try {
+          const prevBak = JSON.parse(fs.readFileSync(bakPath, 'utf8'));
+          const prevPeerCount = Object.keys(prevBak?.trustedPeers || {}).length;
+          return prevPeerCount === 0;
+        } catch {
+          return true;
+        }
+      }
+    });
   } catch (err) {
-    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
-    fs.writeFileSync(CONFIG_PATH, payload, 'utf8');
+    console.error(`[TunLink Config] saveConfig failed (existing config preserved): ${err?.message || err}`);
   }
 }
 

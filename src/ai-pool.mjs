@@ -4,7 +4,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { DATA_DIR, ensureDataDir } from './config.mjs';
+import { DATA_DIR, ensureDataDir, safeAtomicWriteJsonFile } from './config.mjs';
 import { getEnhancedEnv, detectAllAiClis } from './ai-models.mjs';
 import { classifyTaskCategory, classifyRoutingTier, selectTieredRoute } from './autonomous-router.mjs';
 import { withRetry, parseRetryAfterMs, isRetryableError, HttpStatusError } from './concurrency-guard.mjs';
@@ -1661,6 +1661,19 @@ export class AiPoolManager {
       try {
         fs.copyFileSync(this.vaultPath, `${this.vaultPath}.corrupt-${Date.now()}.bak`);
       } catch {}
+      // Attempt recovery from rolling last-good snapshot before resetting to defaults.
+      const lastGoodPath = `${this.vaultPath}.last-good.bak`;
+      try {
+        if (fs.existsSync(lastGoodPath)) {
+          const recRaw = fs.readFileSync(lastGoodPath, 'utf8').replace(/^\uFEFF/, '');
+          const rec = JSON.parse(recRaw);
+          if (rec && typeof rec === 'object') {
+            safeAtomicWriteJsonFile(this.vaultPath, JSON.stringify(rec, null, 2), { mode: 0o600 });
+            console.warn(`[AI Pool] Đã khôi phục vault từ ${lastGoodPath}.`);
+            return { ...defaultVaultState(), ...rec };
+          }
+        }
+      } catch {}
       try {
         console.warn(`[AI Pool] Không đọc được vault (${err.message}); đã sao lưu bản hỏng và dùng cấu hình mặc định.`);
       } catch {}
@@ -1671,14 +1684,25 @@ export class AiPoolManager {
   save(nextVault = this.vault) {
     if (this.vaultPath === VAULT_PATH) ensureDataDir();
     const payload = JSON.stringify(nextVault, null, 2);
-    const tmpPath = `${this.vaultPath}.tmp-${process.pid}-${Date.now()}`;
+    const lastGoodPath = `${this.vaultPath}.last-good.bak`;
+    const nextItemCount = (nextVault?.apiProviders?.length || 0) + (nextVault?.cliAccounts?.length || 0) + (nextVault?.webAiChannels?.length || 0);
     try {
-      fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
-      fs.renameSync(tmpPath, this.vaultPath);
-    } catch {
-      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
-      // Fallback for filesystems where atomic rename is unavailable.
-      fs.writeFileSync(this.vaultPath, payload, { encoding: 'utf8', mode: 0o600 });
+      safeAtomicWriteJsonFile(this.vaultPath, payload, {
+        mode: 0o600,
+        lastGoodPath,
+        shouldUpdateLastGood: (bakPath) => {
+          if (nextItemCount > 0 || !fs.existsSync(bakPath)) return true;
+          try {
+            const prev = JSON.parse(fs.readFileSync(bakPath, 'utf8'));
+            const prevCount = (prev?.apiProviders?.length || 0) + (prev?.cliAccounts?.length || 0) + (prev?.webAiChannels?.length || 0);
+            return prevCount === 0;
+          } catch {
+            return true;
+          }
+        }
+      });
+    } catch (err) {
+      console.error(`[AI Pool] Lưu vault thất bại (giữ nguyên bản cũ): ${err?.message || err}`);
     }
   }
 

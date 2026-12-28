@@ -2188,15 +2188,20 @@ function loadState() {
 function saveStateAtomic(state) {
   ensureDataDir();
   const json = JSON.stringify(state, null, 2);
+  const expectedBytes = Buffer.byteLength(json, 'utf8');
   const tmpPath = `${MODEL_LAB_STATE_PATH}.tmp-${process.pid}-${Date.now()}`;
   try {
     fs.writeFileSync(tmpPath, json, 'utf8');
+    if (fs.statSync(tmpPath).size !== expectedBytes) {
+      throw new Error(`SHORT_WRITE: expected ${expectedBytes} bytes`);
+    }
     fs.renameSync(tmpPath, MODEL_LAB_STATE_PATH);
-  } catch {
+  } catch (err) {
     try {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch {}
-    fs.writeFileSync(MODEL_LAB_STATE_PATH, json, 'utf8');
+    // Never fall back to in-place writeFileSync on ENOSPC or short write.
+    console.error(`[ModelLab] saveStateAtomic skipped (existing state preserved): ${err?.message || err}`);
   }
 }
 
