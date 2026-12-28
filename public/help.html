@@ -25,6 +25,39 @@
     <div id="hp-toast" class="hp-toast hidden"></div>
     <section id="hp-list" class="hp-list"></section>
   </main>
+  <div id="hp-arch-auth-modal" class="hidden" role="dialog" aria-modal="true" style="position:fixed;inset:0;z-index:99998;display:flex;align-items:center;justify-content:center;background:rgba(2,6,23,0.72);backdrop-filter:blur(4px);padding:16px;">
+    <div style="width:100%;max-width:410px;background:#0f172a;border:1px solid rgba(56,189,248,0.4);border-radius:14px;padding:18px;">
+      <h3 style="margin:0 0 6px;font-size:1.02rem;">🔐 Nhập Mật khẩu Swarm để đính kèm Arch Link</h3>
+      <p style="margin:0 0 12px;font-size:0.8rem;color:#94a3b8;">Link được mã hóa AES-256-GCM trong RAM, không lưu file chữ rõ trên ổ cứng.</p>
+      <form id="hp-arch-auth-form" autocomplete="off">
+        <div class="hp-field">
+          <label for="hp-inp-swarm-password">Mật khẩu Swarm</label>
+          <input type="password" id="hp-inp-swarm-password" autocomplete="off" placeholder="Nhập mật khẩu Swarm..." required />
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:10px;">
+          <div class="hp-field" style="flex:1;margin:0;">
+            <label for="hp-sel-ttl">Thời hạn</label>
+            <select id="hp-sel-ttl" style="background:#0b1220;border:1px solid var(--border);border-radius:9px;color:var(--text);padding:8px;">
+              <option value="10" selected>10 phút</option>
+              <option value="5">5 phút</option>
+            </select>
+          </div>
+          <div class="hp-field" style="flex:1;margin:0;">
+            <label for="hp-sel-reads">Số lượt đọc</label>
+            <select id="hp-sel-reads" style="background:#0b1220;border:1px solid var(--border);border-radius:9px;color:var(--text);padding:8px;">
+              <option value="2" selected>2 lượt</option>
+              <option value="1">1 lượt (tự hủy)</option>
+            </select>
+          </div>
+        </div>
+        <div id="hp-arch-auth-err" class="hidden" style="color:#fca5a5;font-size:0.8rem;margin-bottom:8px;"></div>
+        <div class="hp-row" style="justify-content:flex-end;margin-top:8px;">
+          <button type="button" id="hp-btn-cancel-auth" class="hp-btn">Hủy</button>
+          <button type="submit" id="hp-btn-confirm-auth" class="hp-btn hp-btn-primary">🔒 Xác nhận &amp; Copy</button>
+        </div>
+      </form>
+    </div>
+  </div>
   <script src="/global-header.js" defer></script>
   <script src="/help.js"></script>
   <script src="/workspace-tabs-bar.js"></script>

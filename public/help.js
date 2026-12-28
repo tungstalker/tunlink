@@ -185,17 +185,26 @@
     try {
       if (act === 'copy-prompt') {
         const includeArchLink = Boolean(card.querySelector('[data-hp-include-arch]')?.checked);
+        if (includeArchLink) {
+          const modal = $('hp-arch-auth-modal');
+          const pwInp = $('hp-inp-swarm-password');
+          const errEl = $('hp-arch-auth-err');
+          if (modal) {
+            modal.dataset.helpId = id;
+            if (pwInp) pwInp.value = '';
+            errEl?.classList.add('hidden');
+            modal.classList.remove('hidden');
+            setTimeout(() => pwInp?.focus(), 30);
+            return;
+          }
+        }
         a.disabled = true;
         const data = await api(`/api/help-requests/${encodeURIComponent(id)}/copy-prompt`, {
           method: 'POST',
-          body: JSON.stringify({ includeArchLink })
+          body: JSON.stringify({ includeArchLink: false })
         });
         const copied = await copyToClipboard(data.prompt || '');
-        if (includeArchLink && data.isLocalOnly) {
-          toast('📋 Đã copy prompt (⚠️ chưa có Tunnel Online nên Arch Link là link nội bộ).');
-        } else {
-          toast(copied ? '📋 Đã copy câu hỏi gửi AI ngoài (Gemini / Claude / GPT)!' : '⚠️ Không tự copy được — hãy mở Console hoặc thử lại.');
-        }
+        toast(copied ? '📋 Đã copy câu hỏi gửi AI ngoài (Gemini / Claude / GPT)!' : '⚠️ Không tự copy được — vui lòng thử lại.');
         return;
       } else if (act === 'respond') {
         const responseText = String(card.querySelector('[data-hp-response]')?.value || '').trim();
@@ -235,6 +244,53 @@
       busy.delete(id);
       a.disabled = false;
       load(true);
+    }
+  });
+
+  const closeHpAuthModal = () => {
+    const pwInp = $('hp-inp-swarm-password');
+    if (pwInp) pwInp.value = '';
+    $('hp-arch-auth-err')?.classList.add('hidden');
+    $('hp-arch-auth-modal')?.classList.add('hidden');
+  };
+  $('hp-btn-cancel-auth')?.addEventListener('click', closeHpAuthModal);
+  $('hp-arch-auth-modal')?.addEventListener('click', (e) => {
+    if (e.target === $('hp-arch-auth-modal')) closeHpAuthModal();
+  });
+  $('hp-arch-auth-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const modal = $('hp-arch-auth-modal');
+    const id = modal?.dataset?.helpId || '';
+    const pwInp = $('hp-inp-swarm-password');
+    const errEl = $('hp-arch-auth-err');
+    const confirmBtn = $('hp-btn-confirm-auth');
+    const swarmPassword = String(pwInp?.value || '');
+    if (!id || !swarmPassword) return;
+    if (confirmBtn) confirmBtn.disabled = true;
+    errEl?.classList.add('hidden');
+    try {
+      const ttlMin = Number($('hp-sel-ttl')?.value) === 5 ? 5 : 10;
+      const maxReads = Number($('hp-sel-reads')?.value) === 1 ? 1 : 2;
+      const data = await api(`/api/help-requests/${encodeURIComponent(id)}/copy-prompt`, {
+        method: 'POST',
+        body: JSON.stringify({ includeArchLink: true, swarmPassword, ttlMin, maxReads })
+      });
+      if (pwInp) pwInp.value = '';
+      closeHpAuthModal();
+      const copied = await copyToClipboard(data.prompt || '');
+      if (data.isLocalOnly) {
+        toast('📋 Đã copy prompt (⚠️ chưa có Tunnel Online nên Arch Link là link nội bộ).');
+      } else {
+        toast(copied ? '📋 Đã copy prompt kèm Arch Link AES-256-GCM (10p)!' : '⚠️ Không tự copy được — vui lòng thử lại.');
+      }
+    } catch (err) {
+      if (pwInp) pwInp.value = '';
+      if (errEl) {
+        errEl.textContent = err?.message || 'Xác thực thất bại.';
+        errEl.classList.remove('hidden');
+      }
+    } finally {
+      if (confirmBtn) confirmBtn.disabled = false;
     }
   });
 

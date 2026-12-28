@@ -2,7 +2,7 @@ import { handleGpuFanRequest, initGpuFanOnStartup, stopGpuFanLoop } from './gpu-
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.mjs';
-import { generateArchMap } from '../scripts/gen-arch-map.mjs';
+import { generateArchMapMarkdown, cleanupLegacyArchMapFile } from '../scripts/gen-arch-map.mjs';
 import http from 'node:http';
 import https from 'node:https';
 import fs from 'node:fs';
@@ -476,8 +476,9 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.223';
-const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 3, rateLimitPerMin: 5 });
+let APP_VERSION = '5.25.224';
+cleanupLegacyArchMapFile(ROOT_DIR);
+const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -3104,9 +3105,27 @@ const studioModules = new StudioModuleManager({ modulesRoot: path.join(DATA_DIR,
 const studioStorage = new StudioStorageManager({ dataDir: DATA_DIR });
 const studioChat = new StudioChatManager({ dataDir: DATA_DIR });
 const studioWorkflows = new StudioWorkflowManager({ dataDir: DATA_DIR });
-async function createOnlineOrLocalArchLink({ customBaseUrl = '', reqHeaders = {} } = {}) {
+function verifyArchLinkSwarmPassword({ swarmPassword = '', clientIp = 'unknown' } = {}) {
+  if (webAuth.needsPasswordSetup()) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'SWARM_PASSWORD_NOT_SET',
+      error: 'Chưa thiết lập Mật khẩu Swarm. Vui lòng tạo mật khẩu trước khi phát hành AI Arch Link.'
+    };
+  }
+  return archLinkManager.verifyAndGuardPassword({
+    password: swarmPassword,
+    clientIp,
+    verifyFn: (pw) => webAuth.verifyWebPassword(pw)
+  });
+}
+
+async function createOnlineOrLocalArchLink({ customBaseUrl = '', reqHeaders = {}, ttlMin = 10, maxReads = 2, clientIp = 'unknown' } = {}) {
   const cleanCustom = String(customBaseUrl || '').trim();
-  const built = generateArchMap({ rootDir: ROOT_DIR, writeFile: true });
+  const resolvedTtlMs = (Number(ttlMin) === 5 ? 5 : 10) * 60 * 1000;
+  const resolvedMaxReads = Number(maxReads) === 1 ? 1 : 2;
+  const built = generateArchMapMarkdown({ rootDir: ROOT_DIR });
   const localPub = resolvePublicArchBaseUrl({
     customBaseUrl: cleanCustom,
     tunnelPublicUrl: tunnel.getActivePublicUrl(),
@@ -3125,7 +3144,12 @@ async function createOnlineOrLocalArchLink({ customBaseUrl = '', reqHeaders = {}
           const hubRes = await peerFetch(hubTarget, '/api/swarm/arch-link/publish', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ markdown: built.markdown, publicBaseUrl: cleanCustom }),
+            body: JSON.stringify({
+              markdown: built.markdown,
+              publicBaseUrl: cleanCustom,
+              ttlMs: resolvedTtlMs,
+              maxReads: resolvedMaxReads
+            }),
             timeoutMs: 8000
           });
           const hubData = await hubRes.json().catch(() => ({}));
@@ -3140,7 +3164,8 @@ async function createOnlineOrLocalArchLink({ customBaseUrl = '', reqHeaders = {}
               isLocalOnly: false,
               relayedViaHub: true,
               source: hubData.source || 'hub',
-              hostedOnNodeName: hubData.hostedOnNodeName || hubTarget.node?.nodeName || ''
+              hostedOnNodeName: hubData.hostedOnNodeName || hubTarget.node?.nodeName || '',
+              auditLog: archLinkManager.getAuditLog(5)
             };
           }
         } catch {}
@@ -3148,7 +3173,13 @@ async function createOnlineOrLocalArchLink({ customBaseUrl = '', reqHeaders = {}
     }
   }
 
-  const link = archLinkManager.createLink({ markdown: built.markdown, baseUrl: localPub.baseUrl });
+  const link = archLinkManager.createLink({
+    markdown: built.markdown,
+    baseUrl: localPub.baseUrl,
+    ttlMs: resolvedTtlMs,
+    maxReads: resolvedMaxReads,
+    createdByIp: clientIp
+  });
   return {
     ok: true,
     url: link.url,
@@ -3160,6 +3191,7 @@ async function createOnlineOrLocalArchLink({ customBaseUrl = '', reqHeaders = {}
     relayedViaHub: false,
     source: localPub.source,
     hostedOnNodeName: config.nodeName,
+    auditLog: archLinkManager.getAuditLog(5),
     ...(localPub.isLocalOnly
       ? {
           warning: 'Máy này chưa bật Cloudflare Tunnel / Domain công khai (hoặc Swarm Hub chưa cập nhật bản mới). Link hiện chỉ mở được nội bộ — hãy bật Cloudflare Tunnel trong mục Cài đặt hoặc cập nhật Swarm Hub để có link Online.'
@@ -13035,6 +13067,7 @@ async function handleRequestInner(req, res) {
       '/api/slots',
       '/api/slots/assign',
       '/api/admin/arch-link',
+      '/api/admin/arch-link/audit',
       '/api/node/settings-snapshot',
       '/api/swarm/join-approve',
       '/api/swarm/join-reject',
@@ -13163,11 +13196,36 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, { ok: true, ...result });
       }
 
+      if (req.method === 'GET' && pathname === '/api/admin/arch-link/audit') {
+        return sendJson(res, 200, {
+          ok: true,
+          activeCount: archLinkManager.getActiveCount(),
+          auditLog: archLinkManager.getAuditLog(10)
+        }, { 'Cache-Control': 'no-store' });
+      }
+
       if (req.method === 'POST' && pathname === '/api/admin/arch-link') {
         const body = await readJsonBody(req).catch(() => ({}));
+        const authCheck = verifyArchLinkSwarmPassword({
+          swarmPassword: body?.swarmPassword,
+          clientIp
+        });
+        if (!authCheck.ok) {
+          return sendJson(res, authCheck.status, {
+            ok: false,
+            code: authCheck.code,
+            error: authCheck.error,
+            ...(authCheck.remainingAttempts !== undefined ? { remainingAttempts: authCheck.remainingAttempts } : {}),
+            ...(authCheck.retryAfterSec !== undefined ? { retryAfterSec: authCheck.retryAfterSec } : {}),
+            auditLog: archLinkManager.getAuditLog(5)
+          }, { 'Cache-Control': 'no-store' });
+        }
         const out = await createOnlineOrLocalArchLink({
           customBaseUrl: String(body?.publicBaseUrl || '').trim(),
-          reqHeaders: req.headers
+          reqHeaders: req.headers,
+          ttlMin: body?.ttlMin,
+          maxReads: body?.maxReads,
+          clientIp
         });
         return sendJson(res, 200, out, { 'Cache-Control': 'no-store' });
       }
@@ -13194,7 +13252,8 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, {
           ok: true,
           revokedCount: localRevoked.revokedCount,
-          hubRevokedCount
+          hubRevokedCount,
+          auditLog: archLinkManager.getAuditLog(5)
         }, { 'Cache-Control': 'no-store' });
       }
 
@@ -20595,9 +20654,25 @@ async function handleRequestInner(req, res) {
             const includeArchLink = Boolean(body?.includeArchLink);
             let archMeta = null;
             if (includeArchLink) {
+              const authCheck = verifyArchLinkSwarmPassword({
+                swarmPassword: body?.swarmPassword,
+                clientIp
+              });
+              if (!authCheck.ok) {
+                return sendJson(res, authCheck.status, {
+                  ok: false,
+                  code: authCheck.code,
+                  error: authCheck.error,
+                  ...(authCheck.remainingAttempts !== undefined ? { remainingAttempts: authCheck.remainingAttempts } : {}),
+                  ...(authCheck.retryAfterSec !== undefined ? { retryAfterSec: authCheck.retryAfterSec } : {})
+                }, { 'Cache-Control': 'no-store' });
+              }
               archMeta = await createOnlineOrLocalArchLink({
                 customBaseUrl: String(body?.publicBaseUrl || '').trim(),
-                reqHeaders: req.headers
+                reqHeaders: req.headers,
+                ttlMin: body?.ttlMin,
+                maxReads: body?.maxReads,
+                clientIp
               });
             }
             const prompt = helpRequests.getCopyPrompt(hid, {

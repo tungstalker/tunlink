@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.223</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.224</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -194,7 +194,7 @@
         <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
           <div class="brand-title-row">
-            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.223</span></h1>
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.224</span></h1>
             <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
@@ -2168,15 +2168,55 @@
                 </div>
               </div>
               <div class="media-security-notice mt-8" style="border:1px solid rgba(245,158,11,0.55);background:rgba(245,158,11,0.1);padding:10px 12px;border-radius:8px;line-height:1.45;">
-                ⚠️ <strong>Cảnh báo bảo mật:</strong> Chỉ gửi đường link này cho trợ lý AI đáng tin cậy, tuyệt đối không đăng công khai. Dù hệ thống đã tự lọc bỏ <code>.env</code>, mật khẩu, token và IP nội bộ, link vẫn chứa tên file và cấu trúc mã nguồn. Link sẽ tự hủy sau <strong>10 phút</strong> hoặc tối đa <strong>3 lượt đọc</strong>.
+                ⚠️ <strong>Cảnh báo bảo mật:</strong> Chỉ gửi đường link này cho trợ lý AI đáng tin cậy, tuyệt đối không đăng công khai. Dù hệ thống đã tự lọc bỏ <code>.env</code>, mật khẩu, token và IP nội bộ, link vẫn chứa tên file và cấu trúc mã nguồn. Link sẽ tự hủy sau <strong>5 hoặc 10 phút</strong> hoặc tối đa <strong>1–2 lượt đọc</strong>.
               </div>
               <div class="mt-12" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
                 <input type="text" id="inp-arch-link-base-url" class="input" style="flex:1 1 260px;min-width:220px;" placeholder="Tự động dùng Cloudflare Tunnel / Domain công khai (vd: https://example.com)" />
                 <button type="button" id="btn-create-arch-link" class="btn btn-primary btn-xs">🔗 Tạo &amp; Copy Link Online (10 phút)</button>
                 <button type="button" id="btn-revoke-arch-link" class="btn btn-danger-xs" style="padding:6px 10px;">🗑️ Thu hồi ngay</button>
               </div>
+              <div class="muted small-text mt-8">🔒 Mã hóa AES-256-GCM trong RAM · Không lưu file chữ rõ trên ổ cứng · Yêu cầu mật khẩu Swarm mỗi lần tạo</div>
               <div id="arch-link-result" class="hidden mt-12" style="padding:10px 12px;border-radius:8px;border:1px solid rgba(148,163,184,0.35);font-size:0.86rem;line-height:1.45;word-break:break-all;"></div>
+              <div id="arch-link-audit-wrap" class="mt-12">
+                <div class="small-text" style="font-weight:600;margin-bottom:4px;">📋 Lịch sử tạo/đọc gần nhất (tối đa 5 dòng, không lưu token/mật khẩu)</div>
+                <div id="arch-link-audit-list" class="muted small-text">Chưa có sự kiện nào.</div>
+              </div>
             </section>
+
+            <!-- Modal xác thực Mật khẩu Swarm trước khi cấp Arch Link -->
+            <div id="arch-link-auth-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="arch-auth-modal-title" style="position:fixed;inset:0;z-index:99998;display:flex;align-items:center;justify-content:center;background:rgba(2,6,23,0.72);backdrop-filter:blur(4px);padding:16px;">
+              <div style="width:100%;max-width:420px;background:#0f172a;border:1px solid rgba(56,189,248,0.4);border-radius:14px;padding:18px;box-shadow:0 20px 50px rgba(0,0,0,0.45);">
+                <h3 id="arch-auth-modal-title" style="margin:0 0 6px;font-size:1.02rem;">🔐 Xác thực Mật khẩu Swarm</h3>
+                <p class="muted small-text" style="margin:0 0 12px;">Nhập lại Mật khẩu Swarm để mã hóa AES-256-GCM và cấp link tạm tự hủy (mật khẩu không được lưu lại).</p>
+                <form id="arch-link-auth-form" autocomplete="off">
+                  <div class="field" style="margin-bottom:10px;">
+                    <label for="inp-arch-swarm-password" class="small-text">Mật khẩu Swarm</label>
+                    <input type="password" id="inp-arch-swarm-password" class="input" autocomplete="off" placeholder="Nhập mật khẩu Swarm..." required />
+                  </div>
+                  <div style="display:flex;gap:8px;margin-bottom:12px;">
+                    <div class="field" style="flex:1;">
+                      <label for="sel-arch-link-ttl" class="small-text">Thời hạn (TTL)</label>
+                      <select id="sel-arch-link-ttl" class="input">
+                        <option value="10" selected>10 phút</option>
+                        <option value="5">5 phút</option>
+                      </select>
+                    </div>
+                    <div class="field" style="flex:1;">
+                      <label for="sel-arch-link-reads" class="small-text">Số lượt đọc tối đa</label>
+                      <select id="sel-arch-link-reads" class="input">
+                        <option value="2" selected>2 lượt (khuyên dùng)</option>
+                        <option value="1">1 lượt (tự hủy ngay)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div id="arch-auth-modal-error" class="hidden small-text" style="color:#fca5a5;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.4);padding:8px 10px;border-radius:8px;margin-bottom:10px;"></div>
+                  <div style="display:flex;justify-content:flex-end;gap:8px;">
+                    <button type="button" id="btn-cancel-arch-auth" class="btn btn-ghost btn-xs">Hủy</button>
+                    <button type="submit" id="btn-confirm-arch-auth" class="btn btn-primary btn-xs">🔒 Xác nhận &amp; Tạo Link</button>
+                  </div>
+                </form>
+              </div>
+            </div>
 
             <!-- Per-Machine Local AI Engine & Startup Guard Card -->
             <section id="card-local-ai-engine-settings" class="card mb-12">

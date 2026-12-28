@@ -10145,6 +10145,16 @@ document.getElementById('btn-hdr-reload')?.addEventListener('click', () => {
   const btnCreate = document.getElementById('btn-create-arch-link');
   const btnRevoke = document.getElementById('btn-revoke-arch-link');
   const boxResult = document.getElementById('arch-link-result');
+  const auditList = document.getElementById('arch-link-audit-list');
+  const modal = document.getElementById('arch-link-auth-modal');
+  const form = document.getElementById('arch-link-auth-form');
+  const inpPw = document.getElementById('inp-arch-swarm-password');
+  const selTtl = document.getElementById('sel-arch-link-ttl');
+  const selReads = document.getElementById('sel-arch-link-reads');
+  const errBox = document.getElementById('arch-auth-modal-error');
+  const btnCancel = document.getElementById('btn-cancel-arch-auth');
+  const btnConfirm = document.getElementById('btn-confirm-arch-auth');
+
   if (inpBase) {
     try {
       const saved = localStorage.getItem(ARCH_BASE_KEY);
@@ -10158,6 +10168,38 @@ document.getElementById('btn-hdr-reload')?.addEventListener('click', () => {
       } catch {}
     });
   }
+
+  const renderAudit = (rows = []) => {
+    if (!auditList) return;
+    const list = Array.isArray(rows) ? rows.slice(0, 5) : [];
+    if (list.length === 0) {
+      auditList.innerHTML = 'Chưa có sự kiện nào.';
+      return;
+    }
+    const labels = {
+      created: '🟢 Tạo link',
+      read_ok: '👁️ Đọc thành công',
+      read_denied: '⛔ Từ chối đọc',
+      revoked: '🗑️ Thu hồi',
+      auth_failed: '❌ Sai mật khẩu',
+      auth_missing: '⚠️ Thiếu mật khẩu',
+      auth_locked: '🔒 Tạm khóa'
+    };
+    auditList.innerHTML = list.map((r) => {
+      const ts = r.at ? new Date(r.at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+      return `<div style="padding:3px 0;border-bottom:1px dashed rgba(148,163,184,0.18);"><code>${escapeHtml(ts)}</code> • <strong>${escapeHtml(labels[r.action] || r.action)}</strong> — ${escapeHtml(r.detail || '')}</div>`;
+    }).join('');
+  };
+
+  const fetchAudit = async () => {
+    if (!auditList) return;
+    try {
+      const res = await fetch('/api/admin/arch-link/audit', { cache: 'no-store' });
+      const out = await safeReadJson(res);
+      if (res.ok && out?.ok) renderAudit(out.auditLog || []);
+    } catch {}
+  };
+
   const renderResult = (html, isWarn = false) => {
     if (!boxResult) return;
     boxResult.classList.remove('hidden');
@@ -10165,21 +10207,65 @@ document.getElementById('btn-hdr-reload')?.addEventListener('click', () => {
     boxResult.style.background = isWarn ? 'rgba(239,68,68,0.12)' : 'rgba(34,197,94,0.08)';
     boxResult.innerHTML = html;
   };
-  btnCreate?.addEventListener('click', async () => {
-    btnCreate.disabled = true;
+
+  const closeModal = () => {
+    if (inpPw) inpPw.value = '';
+    errBox?.classList.add('hidden');
+    modal?.classList.add('hidden');
+  };
+
+  btnCreate?.addEventListener('click', () => {
+    if (!modal) return;
+    if (inpPw) inpPw.value = '';
+    errBox?.classList.add('hidden');
+    modal.classList.remove('hidden');
+    setTimeout(() => inpPw?.focus(), 30);
+  });
+
+  btnCancel?.addEventListener('click', closeModal);
+  modal?.addEventListener('click', (e) => {
+    if (e.target === modal) closeModal();
+  });
+
+  form?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const swarmPassword = String(inpPw?.value || '');
+    if (!swarmPassword) {
+      if (errBox) {
+        errBox.textContent = 'Vui lòng nhập Mật khẩu Swarm.';
+        errBox.classList.remove('hidden');
+      }
+      return;
+    }
+    const publicBaseUrl = String(inpBase?.value || '').trim();
+    const ttlMin = Number(selTtl?.value) === 5 ? 5 : 10;
+    const maxReads = Number(selReads?.value) === 1 ? 1 : 2;
+    if (btnConfirm) btnConfirm.disabled = true;
+    errBox?.classList.add('hidden');
     try {
-      const publicBaseUrl = String(inpBase?.value || '').trim();
       const res = await fetch('/api/admin/arch-link', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(publicBaseUrl ? { publicBaseUrl } : {})
+        body: JSON.stringify({
+          swarmPassword,
+          ttlMin,
+          maxReads,
+          ...(publicBaseUrl ? { publicBaseUrl } : {})
+        })
       });
+      if (inpPw) inpPw.value = '';
       const out = await safeReadJson(res);
+      if (out?.auditLog) renderAudit(out.auditLog);
       if (!res.ok || !out?.ok || !out?.url) {
-        showToast(`❌ Không tạo được AI Arch Link: ${out?.error || `HTTP ${res.status}`}`, 'error');
-        renderResult(`❌ <strong>Không tạo được link:</strong> ${escapeHtml(out?.error || `HTTP ${res.status}`)}`, true);
+        const msg = out?.error || `HTTP ${res.status}`;
+        if (errBox) {
+          errBox.textContent = msg;
+          errBox.classList.remove('hidden');
+        }
+        showToast(`❌ ${msg}`, 'error');
         return;
       }
+      closeModal();
       let copied = false;
       try {
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -10198,7 +10284,7 @@ document.getElementById('btn-hdr-reload')?.addEventListener('click', () => {
         try { copied = document.execCommand('copy'); } catch {}
         document.body.removeChild(ta);
       }
-      const expLabel = out.expiresAt ? new Date(out.expiresAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '+10m';
+      const expLabel = out.expiresAt ? new Date(out.expiresAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : `+${ttlMin}m`;
       const safeUrl = escapeHtml(out.url);
       const hostTag = out.hostedOnNodeName ? ` • Host: <strong>${escapeHtml(out.hostedOnNodeName)}</strong>${out.relayedViaHub ? ' (Hub Relay)' : ''}` : '';
       if (out.isLocalOnly) {
@@ -10206,36 +10292,39 @@ document.getElementById('btn-hdr-reload')?.addEventListener('click', () => {
           `<div>⚠️ <strong>CHƯA CÓ LINK ONLINE (Cloudflare Tunnel chưa bật trên máy này):</strong></div>` +
           `<div class="mt-4"><code>${safeUrl}</code></div>` +
           `<div class="mt-4 small-text">${escapeHtml(out.warning || 'Link này chỉ mở được trong mạng nội bộ.')}</div>` +
-          `<div class="mt-4 small-text">Hết hạn: <strong>${escapeHtml(expLabel)}</strong> • Lượt đọc tối đa: <strong>${Number(out.maxReads) || 3}</strong>${hostTag}</div>`,
+          `<div class="mt-4 small-text">Hết hạn: <strong>${escapeHtml(expLabel)}</strong> • Lượt đọc tối đa: <strong>${Number(out.maxReads) || maxReads}</strong>${hostTag}</div>`,
           true
         );
         showToast('⚠️ Chưa có Cloudflare Tunnel — link hiện chỉ mở được nội bộ!', 'error');
       } else {
         renderResult(
-          `<div>✅ <strong>Link Online sẵn sàng ${copied ? '(đã copy vào clipboard)' : ''}:</strong></div>` +
+          `<div>✅ <strong>Link Online AES-256-GCM sẵn sàng ${copied ? '(đã copy vào clipboard)' : ''}:</strong></div>` +
           `<div class="mt-4"><a href="${safeUrl}" target="_blank" rel="noopener noreferrer"><code>${safeUrl}</code></a></div>` +
-          `<div class="mt-4 small-text">Hết hạn: <strong>${escapeHtml(expLabel)}</strong> • Lượt đọc tối đa: <strong>${Number(out.maxReads) || 3}</strong>${hostTag}</div>`,
+          `<div class="mt-4 small-text">Hết hạn: <strong>${escapeHtml(expLabel)}</strong> • Lượt đọc tối đa: <strong>${Number(out.maxReads) || maxReads}</strong>${hostTag}</div>`,
           false
         );
-        showToast(`🔗 Đã tạo & copy Link Online (hết hạn ${expLabel}, tối đa ${out.maxReads || 3} lượt đọc)`);
+        showToast(`🔗 Đã tạo & copy Link Online (tối đa ${out.maxReads || maxReads} lượt đọc)`);
       }
     } catch (err) {
+      if (inpPw) inpPw.value = '';
       showToast(`❌ Lỗi tạo AI Arch Link: ${err?.message || 'Network error'}`, 'error');
     } finally {
-      btnCreate.disabled = false;
+      if (btnConfirm) btnConfirm.disabled = false;
     }
   });
+
   btnRevoke?.addEventListener('click', async () => {
     btnRevoke.disabled = true;
     try {
       const res = await fetch('/api/admin/arch-link', { method: 'DELETE' });
       const out = await safeReadJson(res);
+      if (out?.auditLog) renderAudit(out.auditLog);
       if (!res.ok || !out?.ok) {
         showToast(`❌ Thu hồi thất bại: ${out?.error || `HTTP ${res.status}`}`, 'error');
         return;
       }
       const total = (Number(out.revokedCount) || 0) + (Number(out.hubRevokedCount) || 0);
-      renderResult(`🗑️ <strong>Đã thu hồi ngay ${total} link tạm trong RAM.</strong> Mọi đường link cũ hiện trả về <code>404 Not Found</code>.`, false);
+      renderResult(`🗑️ <strong>Đã thu hồi &amp; xóa sạch ${total} ciphertext khỏi RAM.</strong> Mọi đường link cũ hiện trả về <code>404 Not Found</code>.`, false);
       showToast(`🗑️ Đã thu hồi ngay ${total} AI Arch Link`);
     } catch (err) {
       showToast(`❌ Lỗi thu hồi: ${err?.message || 'Network error'}`, 'error');
@@ -10243,6 +10332,8 @@ document.getElementById('btn-hdr-reload')?.addEventListener('click', () => {
       btnRevoke.disabled = false;
     }
   });
+
+  fetchAudit();
 })();
 
 document.getElementById('btn-web-logout')?.addEventListener('click', async () => {

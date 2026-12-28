@@ -7,7 +7,7 @@ import {
   isLocalOnlyBaseUrl,
   resolvePublicArchBaseUrl
 } from '../src/arch-link.mjs';
-import { generateArchMap, redactArchText } from '../scripts/gen-arch-map.mjs';
+import { generateArchMap, generateArchMapMarkdown, redactArchText } from '../scripts/gen-arch-map.mjs';
 
 test('EphemeralArchLinkManager defaults closed (404), allows max 3 reads, enforces TTL and rate limit', () => {
   let nowMs = 1_000_000;
@@ -164,4 +164,80 @@ test('revokeAll invalidates all tokens immediately & UI/server contracts hold', 
   assert.ok(secHtml.includes('id="card-ai-arch-link"'));
   assert.ok(secHtml.includes('id="btn-create-arch-link"'));
   assert.ok(secHtml.includes('id="btn-revoke-arch-link"'));
+  assert.ok(secHtml.includes('id="arch-link-auth-modal"'));
+  assert.ok(secHtml.includes('id="inp-arch-swarm-password"'));
+  assert.ok(secHtml.includes('id="arch-link-audit-list"'));
+});
+
+test('Zero-plaintext AES-256-GCM RAM store, 1-char tamper -> 404, maxReads exhaustion & buffer zeroization', () => {
+  const plaintext = '# TOP_SECRET_ARCH_MARKER_999\nDetailed structure content here.\n';
+  const mgr = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2 });
+  const link = mgr.createLink({ markdown: plaintext, baseUrl: 'https://example.com', maxReads: 2 });
+
+  // RAM entry contains ONLY encrypted envelope (no token, no encKey, no plaintext)
+  assert.equal(mgr.entries.length, 1);
+  const entry = mgr.entries[0];
+  assert.equal('markdown' in entry, false);
+  assert.equal('token' in entry, false);
+  assert.equal('encKey' in entry, false);
+  assert.ok(Buffer.isBuffer(entry.ciphertext));
+  assert.ok(Buffer.isBuffer(entry.iv) && entry.iv.length === 12);
+  assert.ok(Buffer.isBuffer(entry.authTag) && entry.authTag.length === 16);
+  assert.equal(entry.ciphertext.toString('utf8').includes('TOP_SECRET_ARCH_MARKER_999'), false);
+
+  // Flip 1 character in token -> 404
+  const lastChar = link.token.slice(-1);
+  const tamperedToken = `${link.token.slice(0, -1)}${lastChar === 'A' ? 'B' : 'A'}`;
+  assert.equal(mgr.consumeRequest({ token: tamperedToken, clientIp: '5.5.5.1' }).status, 404);
+
+  // Valid token decrypts exact plaintext twice, then 3rd read -> 404 & entry destroyed/zeroized
+  const ctRef = entry.ciphertext;
+  const r1 = mgr.consumeRequest({ token: link.token, clientIp: '5.5.5.2' });
+  assert.equal(r1.status, 200);
+  assert.equal(r1.markdown, plaintext);
+  assert.equal(r1.remainingReads, 1);
+  const r2 = mgr.consumeRequest({ token: link.token, clientIp: '5.5.5.3' });
+  assert.equal(r2.status, 200);
+  assert.equal(r2.markdown, plaintext);
+  assert.equal(r2.remainingReads, 0);
+  assert.equal(mgr.entries.length, 0);
+  assert.equal(ctRef.every((b) => b === 0), true, 'ciphertext buffer must be zeroized on exhaustion');
+  assert.equal(mgr.consumeRequest({ token: link.token, clientIp: '5.5.5.4' }).status, 404);
+
+  // generateArchMapMarkdown never writes .runtime/arch-map.md to disk
+  const inMem = generateArchMapMarkdown({ rootDir: process.cwd() });
+  assert.ok(inMem.markdown.includes('# TunLink Architecture Snapshot'));
+  assert.equal(fs.existsSync(path.join(process.cwd(), '.runtime', 'arch-map.md')), false);
+});
+
+test('Swarm password re-auth enforces 401/403, 5-fail/15m lockout & secret-free audit log', () => {
+  let nowMs = 2_000_000;
+  const mgr = new EphemeralArchLinkManager({ nowFn: () => nowMs });
+  const verifyFn = (pw) => pw === 'CorrectSwarmPw!';
+
+  // Missing password -> 401
+  const missing = mgr.verifyAndGuardPassword({ password: '', clientIp: '9.9.9.9', verifyFn, nowMs });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.status, 401);
+
+  // 5 wrong attempts -> 403, then 6th attempt -> 429 locked
+  for (let i = 0; i < 5; i++) {
+    const bad = mgr.verifyAndGuardPassword({ password: 'WrongPassword123', clientIp: '9.9.9.9', verifyFn, nowMs });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.status, 403);
+  }
+  const locked = mgr.verifyAndGuardPassword({ password: 'CorrectSwarmPw!', clientIp: '9.9.9.9', verifyFn, nowMs });
+  assert.equal(locked.ok, false);
+  assert.equal(locked.status, 429);
+  assert.equal(locked.code, 'ARCH_AUTH_LOCKED');
+
+  // After 15 minutes lockout clears
+  nowMs += 15 * 60 * 1000 + 10;
+  const okRes = mgr.verifyAndGuardPassword({ password: 'CorrectSwarmPw!', clientIp: '9.9.9.9', verifyFn, nowMs });
+  assert.equal(okRes.ok, true);
+
+  // Audit log NEVER contains password or token
+  const auditStr = JSON.stringify(mgr.getAuditLog(20));
+  assert.equal(auditStr.includes('WrongPassword123'), false);
+  assert.equal(auditStr.includes('CorrectSwarmPw!'), false);
 });

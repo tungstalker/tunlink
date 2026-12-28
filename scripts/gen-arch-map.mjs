@@ -186,7 +186,18 @@ function collectContextConstants(rootDir) {
   return rows;
 }
 
-export function generateArchMap({ rootDir = process.cwd(), writeFile = false, outPath = '', extraSecrets = [] } = {}) {
+export function cleanupLegacyArchMapFile(rootDir = process.cwd()) {
+  const legacyPath = path.join(path.resolve(rootDir), '.runtime', 'arch-map.md');
+  try {
+    if (fs.existsSync(legacyPath)) {
+      fs.rmSync(legacyPath, { force: true });
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+export function generateArchMapMarkdown({ rootDir = process.cwd(), extraSecrets = [] } = {}) {
   const absRoot = path.resolve(rootDir);
   let version = 'unknown';
   try {
@@ -259,17 +270,17 @@ export function generateArchMap({ rootDir = process.cwd(), writeFile = false, ou
 
   const markdown = redactArchText(mdParts.join('\n'), { rootDir: absRoot, extraSecrets });
   const lineCount = markdown.split('\n').length;
-  let finalOutPath = '';
-  if (writeFile) {
-    finalOutPath = outPath ? path.resolve(outPath) : path.join(absRoot, '.runtime', 'arch-map.md');
-    fs.mkdirSync(path.dirname(finalOutPath), { recursive: true });
-    fs.writeFileSync(finalOutPath, markdown, 'utf8');
-  }
-  return { markdown, lineCount, outPath: finalOutPath };
+  return { markdown, lineCount };
+}
+
+export function generateArchMap({ rootDir = process.cwd(), extraSecrets = [] } = {}) {
+  cleanupLegacyArchMapFile(rootDir);
+  const { markdown, lineCount } = generateArchMapMarkdown({ rootDir, extraSecrets });
+  return { markdown, lineCount, outPath: '' };
 }
 
 const isDirectRun = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (isDirectRun) {
-  const result = generateArchMap({ writeFile: true });
-  console.log(`Generated ${result.outPath} (${result.lineCount} lines, ${Buffer.byteLength(result.markdown, 'utf8')} bytes)`);
+  const result = generateArchMap();
+  console.log(`Generated in-memory arch snapshot (${result.lineCount} lines, ${Buffer.byteLength(result.markdown, 'utf8')} bytes, zero-plaintext disk)`);
 }

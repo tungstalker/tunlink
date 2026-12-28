@@ -1,13 +1,27 @@
 import crypto from 'node:crypto';
 
 const DEFAULT_TTL_MS = 10 * 60 * 1000;
-const DEFAULT_MAX_READS = 3;
+const MAX_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_MAX_READS = 2;
 const DEFAULT_RATE_LIMIT_PER_MIN = 5;
 const RATE_WINDOW_MS = 60 * 1000;
+const AUTH_FAIL_LIMIT = 5;
+const AUTH_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const MAX_AUDIT_ENTRIES = 50;
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
 
-function sha256Buffer(text) {
-  return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest();
+function deriveTokenKeys(token) {
+  const clean = String(token || '');
+  const lookupId = crypto.createHash('sha256').update(`tunlink-arch-id:${clean}`, 'utf8').digest('hex');
+  const lookupIdBuf = Buffer.from(lookupId, 'utf8');
+  const encKey = crypto.createHash('sha256').update(`tunlink-arch-key:${clean}`, 'utf8').digest();
+  return { lookupId, lookupIdBuf, encKey };
+}
+
+function zeroizeBuffer(buf) {
+  try {
+    if (Buffer.isBuffer(buf) && buf.length > 0) buf.fill(0);
+  } catch {}
 }
 
 function normalizeOrigin(raw = '') {
@@ -103,23 +117,65 @@ export const ARCH_LINK_SUCCESS_HEADERS = Object.freeze({
   'Referrer-Policy': 'no-referrer'
 });
 
+/**
+ * Zero-Plaintext Ephemeral Arch Link Manager:
+ * - Encrypts Markdown in RAM with AES-256-GCM using a key derived from the random token.
+ * - Never stores the raw token, encryption key, or plaintext Markdown anywhere in RAM or disk.
+ * - Zeroizes ciphertext/iv/authTag/plaintext buffers on read exhaustion, revocation, or expiry.
+ */
 export class EphemeralArchLinkManager {
   constructor({
     ttlMs = DEFAULT_TTL_MS,
     maxReads = DEFAULT_MAX_READS,
     rateLimitPerMin = DEFAULT_RATE_LIMIT_PER_MIN,
+    authFailLimit = AUTH_FAIL_LIMIT,
+    authFailWindowMs = AUTH_FAIL_WINDOW_MS,
     nowFn = () => Date.now()
   } = {}) {
-    this.ttlMs = Math.max(1000, Number(ttlMs) || DEFAULT_TTL_MS);
-    this.maxReads = Math.max(1, Math.floor(Number(maxReads) || DEFAULT_MAX_READS));
+    this.ttlMs = Math.max(1000, Math.min(MAX_TTL_MS, Number(ttlMs) || DEFAULT_TTL_MS));
+    this.maxReads = Math.max(1, Math.min(10, Math.floor(Number(maxReads) || DEFAULT_MAX_READS)));
     this.rateLimitPerMin = Math.max(1, Math.floor(Number(rateLimitPerMin) || DEFAULT_RATE_LIMIT_PER_MIN));
+    this.authFailLimit = Math.max(1, Math.floor(Number(authFailLimit) || AUTH_FAIL_LIMIT));
+    this.authFailWindowMs = Math.max(1000, Number(authFailWindowMs) || AUTH_FAIL_WINDOW_MS);
     this.nowFn = typeof nowFn === 'function' ? nowFn : () => Date.now();
-    this.entries = []; // [{ tokenHash: Buffer, expiresAt: number, remainingReads: number, markdown: string }]
-    this.ipHits = new Map(); // ip -> number[]
+    // Stores ONLY: { lookupIdBuf, ciphertext, iv, authTag, expiresAt, remainingReads, createdAt, createdByIp }
+    this.entries = [];
+    this.ipHits = new Map(); // GET /arch/* rate limit
+    this.authFailures = new Map(); // POST password brute-force lockout
+    this.auditLog = []; // Lightweight metadata events (NEVER stores token or password)
+  }
+
+  _recordAudit(action, ok, detail = '', nowMs = this.nowFn()) {
+    this.auditLog.unshift({
+      at: new Date(nowMs).toISOString(),
+      action: String(action || 'event'),
+      ok: Boolean(ok),
+      detail: String(detail || '').slice(0, 140)
+    });
+    if (this.auditLog.length > MAX_AUDIT_ENTRIES) {
+      this.auditLog.length = MAX_AUDIT_ENTRIES;
+    }
+  }
+
+  _destroyEntry(entry) {
+    if (!entry) return;
+    zeroizeBuffer(entry.ciphertext);
+    zeroizeBuffer(entry.iv);
+    zeroizeBuffer(entry.authTag);
+    zeroizeBuffer(entry.lookupIdBuf);
+    entry.remainingReads = 0;
   }
 
   _purgeExpired(nowMs) {
-    this.entries = this.entries.filter((e) => e && e.remainingReads > 0 && nowMs < e.expiresAt);
+    const alive = [];
+    for (const entry of this.entries) {
+      if (entry && entry.remainingReads > 0 && nowMs < entry.expiresAt) {
+        alive.push(entry);
+      } else {
+        this._destroyEntry(entry);
+      }
+    }
+    this.entries = alive;
   }
 
   _checkRateLimit(clientIp, nowMs) {
@@ -135,28 +191,112 @@ export class EphemeralArchLinkManager {
     this.ipHits.set(ip, recent);
     if (this.ipHits.size > 2000) {
       for (const [k, arr] of this.ipHits.entries()) {
-        const alive = arr.filter((t) => t > cutoff);
-        if (alive.length === 0) this.ipHits.delete(k);
-        else this.ipHits.set(k, alive);
+        const kept = arr.filter((t) => t > cutoff);
+        if (kept.length === 0) this.ipHits.delete(k);
+        else this.ipHits.set(k, kept);
       }
     }
     return true;
   }
 
-  createLink({ markdown = '', baseUrl = '', ttlMs = this.ttlMs, maxReads = this.maxReads } = {}) {
+  verifyAndGuardPassword({ password = '', clientIp = 'unknown', verifyFn = null, nowMs = this.nowFn() } = {}) {
+    const ip = String(clientIp || 'unknown').trim() || 'unknown';
+    const cutoff = nowMs - this.authFailWindowMs;
+    const prevFails = (this.authFailures.get(ip) || []).filter((t) => t > cutoff);
+    if (prevFails.length >= this.authFailLimit) {
+      this.authFailures.set(ip, prevFails);
+      const oldest = prevFails[0] || nowMs;
+      const retryAfterSec = Math.max(1, Math.ceil(((oldest + this.authFailWindowMs) - nowMs) / 1000));
+      this._recordAudit('auth_locked', false, `Khóa tạm tạo link (${retryAfterSec}s)`, nowMs);
+      return {
+        ok: false,
+        status: 429,
+        code: 'ARCH_AUTH_LOCKED',
+        retryAfterSec,
+        error: `Nhập sai Mật khẩu Swarm quá ${this.authFailLimit} lần. Vui lòng thử lại sau ${retryAfterSec} giây.`
+      };
+    }
+
+    const pw = String(password ?? '');
+    if (!pw) {
+      this._recordAudit('auth_missing', false, 'Thiếu Mật khẩu Swarm', nowMs);
+      return {
+        ok: false,
+        status: 401,
+        code: 'SWARM_PASSWORD_REQUIRED',
+        error: 'Bắt buộc nhập Mật khẩu Swarm để tạo AI Arch Link.'
+      };
+    }
+
+    let valid = false;
+    try {
+      valid = typeof verifyFn === 'function' ? Boolean(verifyFn(pw)) : false;
+    } catch {
+      valid = false;
+    }
+    if (!valid) {
+      prevFails.push(nowMs);
+      this.authFailures.set(ip, prevFails);
+      const remainingAttempts = Math.max(0, this.authFailLimit - prevFails.length);
+      this._recordAudit('auth_failed', false, `Sai mật khẩu Swarm (còn ${remainingAttempts} lần thử)`, nowMs);
+      return {
+        ok: false,
+        status: 403,
+        code: 'INVALID_SWARM_PASSWORD',
+        remainingAttempts,
+        error: remainingAttempts > 0
+          ? `Mật khẩu Swarm không đúng (còn ${remainingAttempts} lần thử trước khi khóa 15 phút).`
+          : 'Mật khẩu Swarm không đúng — tạm khóa tạo link trong 15 phút.'
+      };
+    }
+
+    this.authFailures.delete(ip);
+    return { ok: true };
+  }
+
+  createLink({
+    markdown = '',
+    baseUrl = '',
+    ttlMs = this.ttlMs,
+    maxReads = this.maxReads,
+    createdByIp = 'unknown'
+  } = {}) {
     const nowMs = this.nowFn();
     this._purgeExpired(nowMs);
     const token = crypto.randomBytes(32).toString('base64url');
-    const tokenHash = sha256Buffer(token);
-    const resolvedTtl = Math.max(1000, Number(ttlMs) || this.ttlMs);
-    const resolvedReads = Math.max(1, Math.floor(Number(maxReads) || this.maxReads));
+    const { lookupIdBuf, encKey } = deriveTokenKeys(token);
+    const iv = crypto.randomBytes(12);
+    const plainBuf = Buffer.from(String(markdown || ''), 'utf8');
+    let ciphertext;
+    let authTag;
+    try {
+      const cipher = crypto.createCipheriv('aes-256-gcm', encKey, iv);
+      cipher.setAAD(lookupIdBuf);
+      ciphertext = Buffer.concat([cipher.update(plainBuf), cipher.final()]);
+      authTag = cipher.getAuthTag();
+    } finally {
+      zeroizeBuffer(plainBuf);
+      zeroizeBuffer(encKey);
+    }
+
+    const resolvedTtl = Math.max(1000, Math.min(MAX_TTL_MS, Number(ttlMs) || this.ttlMs));
+    const resolvedReads = Math.max(1, Math.min(10, Math.floor(Number(maxReads) || this.maxReads)));
     const expiresAt = nowMs + resolvedTtl;
+
     this.entries.push({
-      tokenHash,
+      lookupIdBuf,
+      ciphertext,
+      iv,
+      authTag,
       expiresAt,
       remainingReads: resolvedReads,
-      markdown: String(markdown || '')
+      createdAt: new Date(nowMs).toISOString(),
+      createdByIp: String(createdByIp || 'unknown').slice(0, 64)
     });
+
+    const ttlMin = Math.max(1, Math.round(resolvedTtl / 60000));
+    this._recordAudit('created', true, `AES-256-GCM • TTL ${ttlMin}p • tối đa ${resolvedReads} lượt`, nowMs);
+
     const relPath = `/arch/${token}.md`;
     const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
     return {
@@ -170,7 +310,11 @@ export class EphemeralArchLinkManager {
 
   revokeAll() {
     const revokedCount = this.entries.length;
+    for (const entry of this.entries) {
+      this._destroyEntry(entry);
+    }
     this.entries = [];
+    this._recordAudit('revoked', true, `Đã thu hồi & xóa ${revokedCount} ciphertext khỏi RAM`);
     return { revokedCount };
   }
 
@@ -187,6 +331,7 @@ export class EphemeralArchLinkManager {
 
     const cleanToken = String(token || '').trim();
     if (!TOKEN_RE.test(cleanToken)) {
+      this._recordAudit('read_denied', false, 'Token sai định dạng', nowMs);
       return {
         ok: false,
         status: 404,
@@ -194,42 +339,73 @@ export class EphemeralArchLinkManager {
       };
     }
 
-    const probeHash = sha256Buffer(cleanToken);
+    const { lookupIdBuf, encKey } = deriveTokenKeys(cleanToken);
     let matchedIdx = -1;
-    for (let i = 0; i < this.entries.length; i++) {
-      const entry = this.entries[i];
-      if (
-        entry.tokenHash &&
-        entry.tokenHash.length === probeHash.length &&
-        crypto.timingSafeEqual(entry.tokenHash, probeHash)
-      ) {
-        matchedIdx = i;
+    try {
+      for (let i = 0; i < this.entries.length; i++) {
+        const entry = this.entries[i];
+        if (
+          entry.lookupIdBuf &&
+          entry.lookupIdBuf.length === lookupIdBuf.length &&
+          crypto.timingSafeEqual(entry.lookupIdBuf, lookupIdBuf)
+        ) {
+          matchedIdx = i;
+        }
       }
-    }
 
-    if (matchedIdx < 0) {
+      if (matchedIdx < 0) {
+        this._recordAudit('read_denied', false, 'Token không tồn tại / đã hủy', nowMs);
+        return {
+          ok: false,
+          status: 404,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'CDN-Cache-Control': 'no-store' }
+        };
+      }
+
+      const matched = this.entries[matchedIdx];
+      let plainBuf;
+      let markdown = '';
+      try {
+        const decipher = crypto.createDecipheriv('aes-256-gcm', encKey, matched.iv);
+        decipher.setAAD(lookupIdBuf);
+        decipher.setAuthTag(matched.authTag);
+        plainBuf = Buffer.concat([decipher.update(matched.ciphertext), decipher.final()]);
+        markdown = plainBuf.toString('utf8');
+      } catch {
+        this._recordAudit('read_denied', false, 'Giải mã AES-256-GCM thất bại', nowMs);
+        return {
+          ok: false,
+          status: 404,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'CDN-Cache-Control': 'no-store' }
+        };
+      } finally {
+        zeroizeBuffer(plainBuf);
+      }
+
+      matched.remainingReads -= 1;
+      const remainingReads = matched.remainingReads;
+      if (remainingReads <= 0) {
+        this._destroyEntry(matched);
+        this.entries.splice(matchedIdx, 1);
+      }
+
+      this._recordAudit('read_ok', true, `Đọc thành công (còn ${remainingReads} lượt)`, nowMs);
       return {
-        ok: false,
-        status: 404,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'CDN-Cache-Control': 'no-store' }
+        ok: true,
+        status: 200,
+        markdown,
+        remainingReads,
+        headers: { ...ARCH_LINK_SUCCESS_HEADERS }
       };
+    } finally {
+      zeroizeBuffer(encKey);
+      zeroizeBuffer(lookupIdBuf);
     }
+  }
 
-    const matched = this.entries[matchedIdx];
-    const markdown = matched.markdown;
-    matched.remainingReads -= 1;
-    const remainingReads = matched.remainingReads;
-    if (remainingReads <= 0) {
-      this.entries.splice(matchedIdx, 1);
-    }
-
-    return {
-      ok: true,
-      status: 200,
-      markdown,
-      remainingReads,
-      headers: { ...ARCH_LINK_SUCCESS_HEADERS }
-    };
+  getAuditLog(limit = 10) {
+    const cap = Math.max(1, Math.min(MAX_AUDIT_ENTRIES, Number(limit) || 10));
+    return this.auditLog.slice(0, cap).map((e) => ({ ...e }));
   }
 
   getActiveCount(nowMs = this.nowFn()) {
