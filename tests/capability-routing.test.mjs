@@ -175,3 +175,35 @@ test('inferContextWindowForLead auto-smart picks max online non-DRAINED context 
     else process.env.OLLAMA_CONTEXT_LENGTH = prevEnv;
   }
 });
+
+test('buildAiRoster and inferContextWindowForLead clamp raw 1M model metadata to hostSensor.max_ctx (65536)', () => {
+  const prevEnv = process.env.OLLAMA_CONTEXT_LENGTH;
+  delete process.env.OLLAMA_CONTEXT_LENGTH;
+  try {
+    const built = buildAiRoster([
+      {
+        nodeId: 'node-24-1m',
+        nodeName: 'tun-ubun-3080',
+        online: true,
+        gpu: { name: 'RTX 3080', vramGb: 24 },
+        ram: { totalGb: 64 },
+        hostSensor: { node_state: 'LIGHT', max_ctx: 65536, vram_free: 23 },
+        ollama: {
+          available: true,
+          models: [{ name: 'qwen-1m', contextLength: 1048576 }],
+          loadedModels: []
+        }
+      }
+    ]);
+    assert.equal(built[0].modelMaxContext, 1048576);
+    assert.equal(built[0].max_ctx, 65536);
+    assert.equal(inferContextWindowForLead({ leadAi: 'auto-smart', roster: built }), 65536);
+    assert.equal(
+      inferContextWindowForLead({ leadAi: { nodeId: '__auto__', engine: 'auto-smart', model: '' }, roster: built }),
+      65536
+    );
+  } finally {
+    if (prevEnv === undefined) delete process.env.OLLAMA_CONTEXT_LENGTH;
+    else process.env.OLLAMA_CONTEXT_LENGTH = prevEnv;
+  }
+});

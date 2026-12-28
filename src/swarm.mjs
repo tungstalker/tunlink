@@ -186,14 +186,21 @@ function extractRosterNodeMaxContext(node = {}) {
       : max
   ), 0);
 
+  const sensorCap = Number(node.hostSensor?.max_ctx) || Number(node.max_ctx) || 0;
+  const clampedModelMeta = (sensorCap >= 1024 && maxModelMeta > 0)
+    ? Math.min(maxModelMeta, sensorCap)
+    : maxModelMeta;
+  const rawModelMax = Number(node.modelMaxContext) || 0;
+  const clampedModelMax = (sensorCap >= 1024 && rawModelMax > 0)
+    ? Math.min(rawModelMax, sensorCap)
+    : rawModelMax;
   const envCtx = node.isSelf ? (Number(process.env.OLLAMA_CONTEXT_LENGTH) || 0) : 0;
   const best = Math.max(
     0,
-    Number(node.max_ctx) || 0,
-    Number(node.hostSensor?.max_ctx) || 0,
-    Number(node.modelMaxContext) || 0,
+    sensorCap,
     maxLoaded,
-    maxModelMeta,
+    clampedModelMeta,
+    clampedModelMax,
     Number(node.localAiConfig?.ollama?.ollamaNumCtx) || 0,
     Number(node.ollamaNumCtx) || 0,
     envCtx
@@ -677,13 +684,18 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
         node_state: n.hostSensor?.node_state || n.node_state || 'READY',
         vram_free: n.hostSensor?.vram_free ?? n.vram_free ?? n.gpu?.vramGb ?? 0,
         modelMaxContext: ollamaModelsMaxCtx,
-        max_ctx: Math.max(
-          Number(n.hostSensor?.max_ctx) || 0,
-          Number(n.max_ctx) || 0,
-          loadedModelsMaxCtx,
-          ollamaModelsMaxCtx,
-          Number(n.localAiConfig?.ollama?.ollamaNumCtx) || 0
-        ),
+        max_ctx: (() => {
+          const sensorCap = Number(n.hostSensor?.max_ctx) || Number(n.max_ctx) || 0;
+          const clampedModelsMeta = (sensorCap >= 1024 && ollamaModelsMaxCtx > 0)
+            ? Math.min(ollamaModelsMaxCtx, sensorCap)
+            : ollamaModelsMaxCtx;
+          return Math.max(
+            sensorCap,
+            loadedModelsMaxCtx,
+            Number(n.localAiConfig?.ollama?.ollamaNumCtx) || 0,
+            clampedModelsMeta
+          );
+        })(),
         active_model_tier: n.hostSensor?.active_model_tier || n.active_model_tier || '',
         webAiChannels: Array.isArray(n.aiPoolSummary?.webAiChannels) ? n.aiPoolSummary.webAiChannels : [],
         configuredApis: Array.isArray(n.aiPoolSummary?.configuredApis) ? n.aiPoolSummary.configuredApis : [],
