@@ -12,45 +12,45 @@ const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 test('parseSwarmJoinInput handles IP, IP:port, domain, web join URL, deep link, CLI curl/irm, and 6-digit code', () => {
-  assert.deepEqual(parseSwarmJoinInput('192.168.34.191'), {
-    hubUrl: 'http://192.168.34.191:48788',
+  assert.deepEqual(parseSwarmJoinInput('192.168.1.100'), {
+    hubUrl: 'http://192.168.1.100:48788',
     fallbackUrls: [],
     code: '',
     codeKind: 'none'
   });
 
-  assert.deepEqual(parseSwarmJoinInput('192.168.34.191:48788', '561-889'), {
-    hubUrl: 'http://192.168.34.191:48788',
+  assert.deepEqual(parseSwarmJoinInput('192.168.1.100:48788', '561-889'), {
+    hubUrl: 'http://192.168.1.100:48788',
     fallbackUrls: [],
     code: '561-889',
     codeKind: 'pair_code'
   });
 
-  assert.deepEqual(parseSwarmJoinInput('tunlink.ksna.site', ''), {
-    hubUrl: 'https://tunlink.ksna.site',
+  assert.deepEqual(parseSwarmJoinInput('hub.example.com', ''), {
+    hubUrl: 'https://hub.example.com',
     fallbackUrls: [],
     code: '',
     codeKind: 'none'
   });
 
-  const webLink = parseSwarmJoinInput('https://tunlink.ksna.site/join?invite=inv_abcdef123456');
-  assert.equal(webLink.hubUrl, 'https://tunlink.ksna.site');
+  const webLink = parseSwarmJoinInput('https://hub.example.com/join?invite=inv_abcdef123456');
+  assert.equal(webLink.hubUrl, 'https://hub.example.com');
   assert.equal(webLink.code, 'inv_abcdef123456');
   assert.equal(webLink.codeKind, 'invite');
 
-  const cliSh = parseSwarmJoinInput('curl -sSL "https://tunlink.ksna.site/join.sh?invite=inv_999888777666" | bash');
-  assert.equal(cliSh.hubUrl, 'https://tunlink.ksna.site');
+  const cliSh = parseSwarmJoinInput('curl -sSL "https://hub.example.com/join.sh?invite=inv_999888777666" | bash');
+  assert.equal(cliSh.hubUrl, 'https://hub.example.com');
   assert.equal(cliSh.code, 'inv_999888777666');
   assert.equal(cliSh.codeKind, 'invite');
 
-  const cliPs = parseSwarmJoinInput('irm "https://tunlink.ksna.site/join.ps1?invite=inv_111222333444" | iex');
-  assert.equal(cliPs.hubUrl, 'https://tunlink.ksna.site');
+  const cliPs = parseSwarmJoinInput('irm "https://hub.example.com/join.ps1?invite=inv_111222333444" | iex');
+  assert.equal(cliPs.hubUrl, 'https://hub.example.com');
   assert.equal(cliPs.code, 'inv_111222333444');
   assert.equal(cliPs.codeKind, 'invite');
 
-  const deep = parseSwarmJoinInput('tunlink://join?v=1&lan=http%3A%2F%2F192.168.34.191%3A48788&pub=https%3A%2F%2Ftunlink.ksna.site&tok=inv_deep12345678');
-  assert.equal(deep.hubUrl, 'http://192.168.34.191:48788');
-  assert.deepEqual(deep.fallbackUrls, ['https://tunlink.ksna.site']);
+  const deep = parseSwarmJoinInput('tunlink://join?v=1&lan=http%3A%2F%2F192.168.1.100%3A48788&pub=https%3A%2F%2Fhub.example.com&tok=inv_deep12345678');
+  assert.equal(deep.hubUrl, 'http://192.168.1.100:48788');
+  assert.deepEqual(deep.fallbackUrls, ['https://hub.example.com']);
   assert.equal(deep.code, 'inv_deep12345678');
   assert.equal(deep.codeKind, 'invite');
 });

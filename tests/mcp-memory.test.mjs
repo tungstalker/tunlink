@@ -113,7 +113,7 @@ test('2. FTS5 search handles Vietnamese diacritics/accentless (incl. đ/d) and c
     );
     await svc.upsert(
       {
-        namespace: 'project/ksna',
+        namespace: 'project/my-app',
         key: 'arch_note',
         title: 'Kiến trúc tổng thể',
         content: 'Dịch vụ chạy cổng nội bộ qua mạng Tailscale.',
@@ -660,20 +660,20 @@ test('8. Profile creation regressions: Vietnamese slug/namespace normalization, 
     assert.deepEqual(vn.profile.readNamespaces, ['shared/infra', 'project/du-an-dien-tu']);
 
     const bare = mgr.upsertProfile({
-      slug: 'ksna',
-      name: 'KSNA',
-      defaultNamespace: 'ksna',
+      slug: 'my-app',
+      name: 'My App',
+      defaultNamespace: 'my-app',
       readNamespaces: []
     }, { nodeId: 'host-01' });
-    assert.equal(bare.profile.defaultNamespace, 'project/ksna');
-    assert.deepEqual(bare.profile.readNamespaces, ['shared/infra', 'project/ksna']);
+    assert.equal(bare.profile.defaultNamespace, 'project/my-app');
+    assert.deepEqual(bare.profile.readNamespaces, ['shared/infra', 'project/my-app']);
 
     const spaced = mgr.upsertProfile({
-      slug: 'ksna',
-      name: 'KSNA',
-      defaultNamespace: 'project/Dự án KSNA'
+      slug: 'my-app',
+      name: 'My App',
+      defaultNamespace: 'project/Dự án App'
     }, { nodeId: 'host-01' });
-    assert.equal(spaced.profile.defaultNamespace, 'project/du-an-ksna');
+    assert.equal(spaced.profile.defaultNamespace, 'project/du-an-app');
 
     assert.throws(
       () => mgr.upsertProfile({ slug: 'bad-ns', name: 'Bad NS', defaultNamespace: 'invalid/ns' }, { nodeId: 'host-01' }),

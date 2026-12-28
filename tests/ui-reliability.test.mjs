@@ -35,6 +35,7 @@ test('Dashboard overlays, z-index, hover contrast, LAN copy, and clean HTML hygi
   const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
 
   assert.doesNotMatch(indexHtml, /ksna\.site/i, 'index.html must not contain hardcoded personal domain');
+  assert.doesNotMatch(indexHtml, /\bksna\b/i, 'index.html must not contain personal project/domain names');
   assert.doesNotMatch(indexHtml, /v5\.17\.13/i, 'index.html must not contain stale version label');
   assert.match(indexHtml, /type="button"\s+id="btn-check-update"/);
   assert.match(indexHtml, /type="button"\s+id="btn-web-logout"/);

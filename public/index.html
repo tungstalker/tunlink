@@ -3949,7 +3949,7 @@
                 <div class="form-row">
                   <label id="cloud-ch-extra-wrap">
                     <span id="cloud-ch-extra-label">Repo mặc định (owner/repo)</span>
-                    <input id="cloud-ch-extra" type="text" placeholder="vd: tungstalker/TunLink" />
+                    <input id="cloud-ch-extra" type="text" placeholder="vd: owner/repo" />
                   </label>
                   <div style="display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap;padding-bottom:6px;">
                     <label class="checkbox-inline"><input type="checkbox" id="cloud-ch-ai" checked /><span>🤖 AI được phép dùng</span></label>
@@ -4835,11 +4835,11 @@
                 <div class="form-row mt-8">
                   <label>
                     <span>Slug (định danh URL ?profile=...) *</span>
-                    <input id="mcp-prof-slug" type="text" placeholder="vd: ksna, client-x" required />
+                    <input id="mcp-prof-slug" type="text" placeholder="vd: my-app, client-x" required />
                   </label>
                   <label>
                     <span>Tên hiển thị *</span>
-                    <input id="mcp-prof-name" type="text" placeholder="vd: Dự án KSNA" required />
+                    <input id="mcp-prof-name" type="text" placeholder="vd: Dự án A" required />
                   </label>
                   <label>
                     <span>Chế độ lưu trữ SQLite</span>
@@ -4852,11 +4852,11 @@
                 <div class="form-row">
                   <label>
                     <span>Namespaces đọc (phân cách dấu phẩy)</span>
-                    <input id="mcp-prof-read-ns" type="text" placeholder="shared/infra, project/ksna" />
+                    <input id="mcp-prof-read-ns" type="text" placeholder="shared/infra, project/my-app" />
                   </label>
                   <label>
                     <span>Namespace ghi mặc định</span>
-                    <input id="mcp-prof-default-ns" type="text" placeholder="project/ksna" />
+                    <input id="mcp-prof-default-ns" type="text" placeholder="project/my-app" />
                   </label>
                   <label>
                     <span>Chính sách worker nhỏ ghi</span>
@@ -6219,7 +6219,7 @@
         </div>
         <label class="full-width">
           <span>Địa chỉ Swarm (IP / Domain) hoặc dán Link mời / Lệnh CLI *</span>
-          <input id="join-quick-hub" type="text" placeholder="VD: 192.168.34.191:48788, tunlink.ksna.site, hoặc dán link/lệnh" autocomplete="off" required />
+          <input id="join-quick-hub" type="text" placeholder="VD: 192.168.1.100:48788, hub.example.com, hoặc dán link/lệnh" autocomplete="off" required />
         </label>
         <label class="full-width mt-8">
           <span>Mã 6 số của máy Hub HOẶC Mã mời (để trống = gửi yêu cầu duyệt 1 chạm)</span>
@@ -6268,7 +6268,7 @@
         </p>
         <label class="full-width">
           <span>Địa chỉ máy muốn thêm (IP LAN, IP Tailscale hoặc Domain) *</span>
-          <input id="join-direct-target-url" type="text" placeholder="VD: 192.168.34.105:48788 hoặc http://100.x.y.z:48788" autocomplete="off" required />
+          <input id="join-direct-target-url" type="text" placeholder="VD: 192.168.1.105:48788 hoặc http://100.x.y.z:48788" autocomplete="off" required />
         </label>
         <label class="full-width mt-8">
           <span>Mã ghép đôi (Pair Password) của máy đó *</span>

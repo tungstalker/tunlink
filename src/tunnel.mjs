@@ -277,7 +277,7 @@ export class TunnelManager {
     const stoppedPids = [];
 
     // Only clean up orphaned cloudflared processes that explicitly belong to TunLink's own token or config!
-    // Never touch system services or tunnels belonging to other projects (e.g. ksna.site).
+    // Never touch system services or tunnels belonging to other projects (e.g. unrelated personal domains).
     if (!cleanToken && !cleanConfigName) {
       return { ok: true, stoppedPids };
     }

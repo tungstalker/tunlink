@@ -104,7 +104,7 @@ function stripJoinEndpointPath(rawUrl = '') {
 
 /**
  * Smart parser for ANY Swarm join input a user pastes:
- * - Bare IP / IP:port / custom domain (e.g. "192.168.34.191", "tunlink.ksna.site")
+ * - Bare IP / IP:port / custom domain (e.g. "192.168.1.100", "hub.example.com")
  * - Web join link ("https://host/join?invite=inv_xxx")
  * - Deep link ("tunlink://join?lan=http://...&pub=https://...&tok=inv_xxx")
  * - 1-line CLI command ('curl -sSL "https://host/join.sh?invite=inv_xxx" | bash' or 'irm ...')

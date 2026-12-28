@@ -3915,7 +3915,7 @@ async function uploadOsClipboardMediaForChat({ showNotFoundToast = false } = {})
       } catch {}
     }
 
-    // 3. Trusted Local Companion at 127.0.0.1:48788 when opened via remote Hub (e.g. https://tunlink.ksna.site)
+    // 3. Trusted Local Companion at 127.0.0.1:48788 when opened via remote Hub (e.g. https://hub.example.com)
     if (isDesktopClientBrowser() && !['127.0.0.1', 'localhost', '::1', '[::1]'].includes(String(window.location.hostname || '').toLowerCase())) {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 2500);
