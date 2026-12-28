@@ -472,7 +472,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.212';
+let APP_VERSION = '5.25.213';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2279,6 +2279,7 @@ function buildRemoteBrainAdapter({ req, hostTarget, profile }) {
   };
   const q = `?profile=${encodeURIComponent(profile)}`;
   return {
+    profilesManager: { dataDir: DATA_DIR },
     listSkills: async (slug) => (await fetchJson(`/api/peer-ai/memory/brain/skills?profile=${encodeURIComponent(slug || profile)}`)).items || [],
     getHarness: async (slug) => (await fetchJson(`/api/peer-ai/memory/brain/harness?profile=${encodeURIComponent(slug || profile)}`)).item || null,
     listRules: async (slug) => (await fetchJson(`/api/peer-ai/memory/brain/rules?profile=${encodeURIComponent(slug || profile)}`)).items || [],
