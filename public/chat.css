@@ -2524,6 +2524,41 @@ body {
   .composer-extras-wrap {
     max-height: min(112px, 18dvh);
   }
+  .composer-toolbar {
+    flex-wrap: nowrap;
+    gap: 5px;
+    padding-top: 3px;
+  }
+  .composer-tools-left {
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 4px;
+  }
+  .composer-tools-left::-webkit-scrollbar { display: none; }
+  .composer-tools-right {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  .composer-icon-btn {
+    width: 30px;
+    height: 30px;
+    min-width: 30px;
+    font-size: 0.88rem;
+  }
+  .composer-char-hint {
+    display: none !important;
+  }
+  .composer-tools-right .ctx-clear-btn {
+    padding: 3px 6px;
+    font-size: 0.72rem;
+  }
+  .composer-tools-right .send-btn {
+    padding: 5px 10px;
+    font-size: 0.78rem;
+  }
 }
 
 .mob-more-dot,
