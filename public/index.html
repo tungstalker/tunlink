@@ -5177,7 +5177,10 @@
               <div id="local-projects" class="projects-list"></div>
               <form id="project-form" class="mini-form">
                 <input id="proj-name" type="text" placeholder="Tên dự án (vd: my-webapp)" required />
-                <input id="proj-path" type="text" placeholder="Đường dẫn (vd: D:\projects\app hoặc /home/user/app)" required />
+                <input id="proj-path" type="text" placeholder="Đường dẫn Primary SSD (vd: D:\projects\app hoặc /home/user/app)" required />
+                <select id="proj-replica-vol" title="Tùy chọn gắn ổ HDD Replica (Virtual NAS) để backup &amp; failover">
+                  <option value="">Không dùng Replica (chỉ Primary SSD)</option>
+                </select>
                 <button type="submit" class="btn btn-secondary">+ Thêm dự án</button>
               </form>
             </section>

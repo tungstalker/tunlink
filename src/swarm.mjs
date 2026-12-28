@@ -1543,7 +1543,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null, projectReplicaManager = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -1590,6 +1590,7 @@ export class SwarmOrchestrator {
     this.taskLeaseManager = taskLeaseManager;
     this.loopBreaker = loopBreaker || new SwarmLoopBreaker({ maxSameTurn: 4, maxStagnantTurns: 10 });
     this.localRuntimeSwitcher = localRuntimeSwitcher;
+    this.projectReplicaManager = projectReplicaManager;
     this.swarmPeerHealer = null;
     this.breakers = getSharedCircuitBreakers();
     this.telemetry = getSharedTelemetry();
@@ -5378,7 +5379,18 @@ export class SwarmOrchestrator {
       const localProj = projectId
         ? (cfg.projects || []).find((p) => p.id === projectId || p.name === projectId)
         : null;
-      const effectiveProjectPath = projectPath || localProj?.path || '';
+      let effectiveProjectPath = projectPath || localProj?.path || '';
+      if (localProj?.storage?.replica && this.projectReplicaManager) {
+        const linkedForReplica = await this.getLinkedNodes().catch(() => []);
+        const target = await this.projectReplicaManager.resolveExecutionTarget(localProj.id, {
+          nodes: linkedForReplica,
+          autoReconcile: true
+        });
+        if (!target.ok) {
+          throw new Error(target.error || `Project replica gate blocked execution (${target.code || 'REPLICA_BLOCKED'}).`);
+        }
+        if (target.path) effectiveProjectPath = target.path;
+      }
       return runIsolatedWorkerSubtask({
         instruction,
         projectTree,

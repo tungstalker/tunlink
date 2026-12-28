@@ -1774,16 +1774,31 @@ function renderAll() {
     localProjects.innerHTML = '<p class="muted">Chưa khai báo dự án nào. Vẫn có thể điều khiển bằng Shell (Home) bình thường.</p>';
   } else {
     localProjects.innerHTML = projs
-      .map(
-        (p) => `
+      .map((p) => {
+        const st = p?.storage;
+        const rep = st?.replica;
+        const syncState = String(st?.sync_state || 'IN_SYNC');
+        const stateColor = syncState === 'IN_SYNC' ? '#22c55e' : syncState === 'CONFLICT' ? '#ef4444' : '#f59e0b';
+        const conflictCount = Array.isArray(st?.conflicts) ? st.conflicts.length : 0;
+        const replicaMeta = rep
+          ? `<div class="small-text muted">SSD Primary (${escapeHtml(st.active_role || 'primary')}) • HDD Replica: <code>${escapeHtml(rep.node_id)}/${escapeHtml(rep.volume_id)}</code> • <span style="color:${stateColor};font-weight:600;">${escapeHtml(syncState)}</span> • epoch ${escapeHtml(String(st.project_epoch ?? 0))}${conflictCount > 0 ? ` • ⚠️ ${conflictCount} conflict` : ''}</div>`
+          : '';
+        const syncBtn = rep
+          ? `<button type="button" class="btn btn-xs btn-secondary" onclick="syncProjectReplica('${escapeJsAttr(p.id)}')">🔄 Sync</button>`
+          : '';
+        return `
         <div class="proj-item">
           <div>
             <strong>${escapeHtml(p.name)}</strong>
             <div class="proj-path">${escapeHtml(p.path)}</div>
+            ${replicaMeta}
           </div>
-          <button type="button" class="btn btn-danger-xs" onclick="deleteProject('${escapeHtml(p.id)}')">Xoá</button>
-        </div>`
-      )
+          <div class="btn-group">
+            ${syncBtn}
+            <button type="button" class="btn btn-danger-xs" onclick="deleteProject('${escapeHtml(p.id)}')">Xoá</button>
+          </div>
+        </div>`;
+      })
       .join('');
   }
 
@@ -3659,17 +3674,27 @@ document.getElementById('project-form').addEventListener('submit', async (e) => 
   e.preventDefault();
   const name = document.getElementById('proj-name').value.trim();
   const p = document.getElementById('proj-path').value.trim();
+  const repVal = document.getElementById('proj-replica-vol')?.value || '';
+  const payload = { name, path: p };
+  if (repVal && repVal.includes('::')) {
+    const [node_id, volume_id] = repVal.split('::');
+    if (node_id && volume_id) {
+      payload.replica = { node_id, volume_id, tier: 'hdd' };
+    }
+  }
   try {
     const res = await slotApiFetch('/api/projects', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, path: p })
+      body: JSON.stringify(payload)
     });
     const out = await safeReadJson(res);
     if (res.ok && out?.ok !== false) {
       document.getElementById('proj-name').value = '';
       document.getElementById('proj-path').value = '';
-      showToast(`Đã thêm dự án "${name}"!`);
+      const repSel = document.getElementById('proj-replica-vol');
+      if (repSel) repSel.value = '';
+      showToast(`Đã thêm dự án "${name}"${payload.replica ? ' (có HDD Replica)' : ''}!`);
       focusedSlotSettings = null;
       fetchMesh();
     } else {
@@ -3679,6 +3704,29 @@ document.getElementById('project-form').addEventListener('submit', async (e) => 
     showToast(`❌ Lỗi kết nối khi thêm dự án: ${err?.message || 'Network error'}`, 'error');
   }
 });
+
+window.syncProjectReplica = async function (projectId) {
+  showToast(`🔄 Đang đồng bộ Replica cho "${projectId}"...`);
+  try {
+    const res = await slotApiFetch(`/api/projects/${encodeURIComponent(projectId)}/replica/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ direction: 'auto' })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      const msg = data.sync_state === 'CONFLICT'
+        ? `⚠️ Phát hiện ${data.conflicts?.length || 0} conflict — giữ nguyên cả 2 bản (.conflict-*)!`
+        : `✅ Sync xong (${data.sync_state}): push ${data.pushed?.length || 0}, pull ${data.pulled?.length || 0}, epoch ${data.project_epoch}`;
+      showToast(msg);
+      fetchMesh();
+    } else {
+      showToast(`❌ ${data?.error || `Lỗi sync (HTTP ${res.status})`}`, 'error');
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi sync Replica'}`, 'error');
+  }
+};
 
 document.getElementById('peer-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -17698,6 +17746,18 @@ async function loadNasMeshVolumes(force = false) {
   } catch {}
   nasMeshState.loading = false;
   renderNasMeshVolumes();
+  const repSel = document.getElementById('proj-replica-vol');
+  if (repSel) {
+    const prev = repSel.value;
+    const vols = (nasMeshState.volumes || []).filter((v) => v.access_mode !== 'ro');
+    repSel.innerHTML = '<option value="">Không dùng Replica (chỉ Primary SSD)</option>' +
+      vols.map((v) => {
+        const val = `${v.node_id}::${v.volume_id}`;
+        const label = `${v.node_name || v.node_id} / ${v.label || v.volume_id} (${v.fs_type || 'disk'}, ${fmtNasBytes(v.free_bytes)} free${v.status === 'offline' ? ', offline' : ''})`;
+        return `<option value="${escapeHtml(val)}">${escapeHtml(label)}</option>`;
+      }).join('');
+    if (prev) repSel.value = prev;
+  }
 }
 
 function renderNasMeshVolumes() {

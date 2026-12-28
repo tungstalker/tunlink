@@ -12,6 +12,31 @@ import { shQuote } from './nas-mount-helper.mjs';
 
 export const REPLICATION_SCHEMA_VERSION = 1;
 
+export const DEFAULT_TUNLINK_IGNORE_GLOBS = Object.freeze([
+  'node_modules',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '*.pyc',
+  'dist',
+  'build',
+  '.next',
+  '.nuxt',
+  '.cache',
+  'target',
+  '.turbo',
+  '*.tmp',
+  '*.swp',
+  '.tunlink-replica-manifest.json',
+  '.tunlink-replica-tmp-*',
+  '*.db-wal',
+  '*.db-shm',
+  '*.sqlite-wal',
+  '*.sqlite-shm',
+  '*.sqlite3-wal',
+  '*.sqlite3-shm'
+]);
+
 const VALID_MODES = new Set(['one-way', 'two-way']);
 const VALID_CONFLICT_POLICIES = new Set(['newer', 'source_wins', 'target_wins', 'keep_both']);
 const CRON_RE = /^(\S+\s+){4}\S+$/;
@@ -100,9 +125,11 @@ export function validateReplicationJob(input = {}) {
     }
   }
 
-  const excludeRaw = Array.isArray(input.exclude_globs || input.excludeGlobs)
-    ? (input.exclude_globs || input.excludeGlobs)
-    : [];
+  const rawExclInput = input.exclude_globs ?? input.excludeGlobs;
+  const useDefaultIgnores = Boolean(input.useDefaultIgnores);
+  const excludeRaw = Array.isArray(rawExclInput)
+    ? rawExclInput
+    : (useDefaultIgnores ? [...DEFAULT_TUNLINK_IGNORE_GLOBS] : []);
   const exclude_globs = excludeRaw
     .map((g) => String(g || '').replace(/[\r\n\0]/g, '').trim())
     .filter(Boolean)

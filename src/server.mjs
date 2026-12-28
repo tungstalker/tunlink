@@ -106,6 +106,10 @@ import { createMeshProvider } from './mesh-provider.mjs';
 import { NasMeshRegistry } from './nas-mesh-registry.mjs';
 import { buildMountScripts } from './nas-mount-helper.mjs';
 import { NasReplicationStore } from './nas-replication-schema.mjs';
+import {
+  ProjectReplicaManager,
+  ensureProjectReplicaConfig
+} from './project-replica.mjs';
 import { EcosystemManager } from './ecosystem.mjs';
 import { ChatBridgeManager } from './chat-bridge.mjs';
 import { runComputerControlSequence, runAndroidAutonomousTask, selectBestLocalModelAcrossMesh } from './autonomous-router.mjs';
@@ -419,7 +423,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.192';
+let APP_VERSION = '5.25.193';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -842,6 +846,15 @@ const nasMeshRegistry = new NasMeshRegistry({
   }
 });
 const nasReplicationStore = new NasReplicationStore({ dataDir: DATA_DIR });
+const projectReplicaManager = new ProjectReplicaManager({
+  getConfig: () => config,
+  saveConfig,
+  nasMeshRegistry,
+  nasHost,
+  getLinkedNodes: () => getLinkedNodes({ includeHubSiblings: true }),
+  peerAuthHeaders,
+  dataDir: DATA_DIR
+});
 
 async function proxyUnifiedNasFsRequest(req, res, { targetBaseUrl, volumeId, subPath = '', searchStr = '', peer = null, timeoutMs = 15000 }) {
   const cleanBase = String(targetBaseUrl || '').replace(/\/+$/, '');
@@ -2750,6 +2763,7 @@ const swarm = new SwarmOrchestrator({
   resolveChatAttachmentImages: loadChatAttachmentsAsImages,
   aiPool,
   cloudHub,
+  projectReplicaManager,
   ecosystem,
   modelLab,
   modelCatalog,
@@ -10767,9 +10781,20 @@ async function handleRequestInner(req, res) {
             return sendJson(res, 400, { error: `Đường dẫn không phải thư mục: ${absPath}` });
           }
           const id = body.id || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `proj-${Date.now()}`;
-          const item = { id, name, path: absPath, description: String(body.description || '').trim() };
           if (!Array.isArray(config.projects)) config.projects = [];
           const existingIdx = config.projects.findIndex((p) => p.id === id);
+          const prevProj = existingIdx >= 0 ? config.projects[existingIdx] : null;
+          const item = {
+            id,
+            name,
+            path: absPath,
+            description: String(body.description || '').trim(),
+            ...(prevProj?.storage ? { storage: prevProj.storage } : {})
+          };
+          const incomingReplica = body.replica !== undefined ? body.replica : body.storage?.replica;
+          if (incomingReplica !== undefined) {
+            ensureProjectReplicaConfig(item, { selfNodeId: config.nodeId, replicaInput: incomingReplica });
+          }
           if (existingIdx >= 0) config.projects[existingIdx] = item;
           else config.projects.push(item);
           saveConfig(config);
@@ -22643,16 +22668,74 @@ async function handleRequestInner(req, res) {
         }
         const id = body.id || body.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `proj-${Date.now()}`;
         const existingIdx = config.projects.findIndex((p) => p.id === id);
+        const prevProj = existingIdx >= 0 ? config.projects[existingIdx] : null;
         const item = {
           id,
           name: body.name.trim(),
           path: body.path.trim(),
-          description: (body.description || '').trim()
+          description: (body.description || '').trim(),
+          ...(prevProj?.storage ? { storage: prevProj.storage } : {})
         };
+        const incomingReplica = body.replica !== undefined ? body.replica : body.storage?.replica;
+        if (incomingReplica !== undefined) {
+          try {
+            ensureProjectReplicaConfig(item, { selfNodeId: config.nodeId, replicaInput: incomingReplica });
+          } catch (err) {
+            return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'PROJECT_REPLICA_INVALID', error: err.message });
+          }
+        }
         if (existingIdx >= 0) config.projects[existingIdx] = item;
         else config.projects.push(item);
         saveConfig(config);
         return sendJson(res, 200, { ok: true, project: item, projects: config.projects });
+      }
+
+      if (pathname.startsWith('/api/projects/') && pathname.includes('/replica')) {
+        const rest = pathname.slice('/api/projects/'.length);
+        const parts = rest.split('/').filter(Boolean);
+        const projId = decodeURIComponent(parts[0] || '');
+        const sub = parts[1] || '';
+        const action = parts[2] || '';
+        if (sub === 'replica' && projId) {
+          try {
+            const linkedNodes = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
+            if (req.method === 'GET' && !action) {
+              const out = projectReplicaManager.getProjectReplicaStatus(projId, { nodes: linkedNodes });
+              return sendJson(res, out.ok ? 200 : 404, out);
+            }
+            if (req.method === 'POST' && action === 'attach') {
+              const body = await readJsonBody(req);
+              const out = projectReplicaManager.attachReplica(projId, body.replica !== undefined ? body.replica : body);
+              return sendJson(res, 200, { ...out, projects: config.projects });
+            }
+            if (req.method === 'POST' && action === 'sync') {
+              const body = await readJsonBody(req).catch(() => ({}));
+              const out = await projectReplicaManager.syncProject(projId, {
+                direction: body.direction || 'auto',
+                nodes: linkedNodes
+              });
+              return sendJson(res, 200, { ...out, projects: config.projects });
+            }
+            if (req.method === 'POST' && action === 'failover') {
+              const body = await readJsonBody(req).catch(() => ({}));
+              const out = await projectReplicaManager.resolveExecutionTarget(projId, {
+                nodes: linkedNodes,
+                autoReconcile: body.autoReconcile !== false
+              });
+              return sendJson(res, out.ok ? 200 : 409, { ...out, projects: config.projects });
+            }
+            if (req.method === 'POST' && action === 'resolve-conflict') {
+              const body = await readJsonBody(req).catch(() => ({}));
+              const out = projectReplicaManager.resolveConflict(projId, {
+                relPath: body.relPath || body.rel_path || '',
+                resolveAll: Boolean(body.resolveAll)
+              });
+              return sendJson(res, 200, { ...out, projects: config.projects });
+            }
+          } catch (err) {
+            return sendJson(res, err.statusCode || 500, { ok: false, code: err.code || 'PROJECT_REPLICA_ERROR', error: err.message });
+          }
+        }
       }
 
       if (req.method === 'DELETE' && pathname.startsWith('/api/projects/')) {

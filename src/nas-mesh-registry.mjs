@@ -294,6 +294,24 @@ export class NasMeshRegistry {
     return volumes.find((v) => v.node_id === cleanNode && v.volume_id === cleanVol) || null;
   }
 
+  isVolumeOnline(nodeId, volumeId, { nodes = [] } = {}) {
+    const vol = this.findVolume(nodeId, volumeId, { nodes });
+    return Boolean(vol && vol.status === 'online');
+  }
+
+  isNodeOnline(nodeId, { nodes = [] } = {}) {
+    const cleanNode = String(nodeId || '').trim();
+    if (!cleanNode) return false;
+    const selfId = String(this.getSelfNodeId ? this.getSelfNodeId() : '').trim();
+    if (selfId && cleanNode === selfId) return true;
+    if (Array.isArray(nodes)) {
+      const match = nodes.find((n) => n && (n.nodeId === cleanNode || n.node_id === cleanNode));
+      if (match) return Boolean(match.online);
+    }
+    const { volumes } = this.listVolumes({ nodes, includeOffline: false });
+    return volumes.some((v) => v.node_id === cleanNode && v.status === 'online');
+  }
+
   assertWriteAllowed(volume) {
     if (!volume) {
       const err = new Error('NAS volume not found.');

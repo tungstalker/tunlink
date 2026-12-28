@@ -1617,7 +1617,7 @@ export class LocalNasHost {
   } = {}) {
     await this.stopMeshListeners();
 
-    const targetPort = Number(port) || 48790;
+    const targetPort = port === 0 ? 0 : (Number.isInteger(Number(port)) && Number(port) > 0 ? Number(port) : 48790);
     let resolvedMeshIp = String(meshIp || '').trim();
     if (!resolvedMeshIp && meshProvider && typeof meshProvider.getMeshIp === 'function') {
       try {
