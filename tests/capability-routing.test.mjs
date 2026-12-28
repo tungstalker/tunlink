@@ -6,7 +6,7 @@ import {
   routeTaskWithFallback
 } from '../src/capability-routing.mjs';
 import { selectDynamicNumCtx } from '../src/bandit-router.mjs';
-import { inferContextWindowForLead } from '../src/swarm.mjs';
+import { inferContextWindowForLead, buildAiRoster } from '../src/swarm.mjs';
 
 test('inferNodeCapabilities prioritizes loadedModels, model meta, ollamaNumCtx, and hostSensor.max_ctx', () => {
   const fromLoaded = inferNodeCapabilities({
@@ -89,4 +89,89 @@ test('selectDynamicNumCtx picks tiered ctx clamped to node maxContext and inferC
     config: { ollamaNumCtx: 0 }
   });
   assert.equal(win, 65536);
+});
+
+test('inferContextWindowForLead auto-smart picks max online non-DRAINED context instead of 8192', () => {
+  const prevEnv = process.env.OLLAMA_CONTEXT_LENGTH;
+  delete process.env.OLLAMA_CONTEXT_LENGTH;
+  try {
+    const roster = [
+      {
+        nodeId: 'node-8',
+        nodeName: 'Small 8GB',
+        online: true,
+        node_state: 'READY',
+        max_ctx: 8192
+      },
+      {
+        nodeId: 'node-24',
+        nodeName: 'tun-ubun-3080',
+        online: true,
+        node_state: 'LIGHT',
+        hostSensor: { node_state: 'LIGHT', max_ctx: 65536 }
+      },
+      {
+        nodeId: 'node-drained',
+        nodeName: 'Gaming 64GB',
+        online: true,
+        node_state: 'DRAINED',
+        hostSensor: { node_state: 'DRAINED', max_ctx: 131072 }
+      },
+      {
+        nodeId: 'node-offline',
+        nodeName: 'Offline 64GB',
+        online: false,
+        max_ctx: 131072
+      }
+    ];
+
+    assert.equal(inferContextWindowForLead({ leadAi: 'auto-smart', roster }), 65536);
+    assert.equal(inferContextWindowForLead({ leadAi: 'auto', roster }), 65536);
+    assert.equal(inferContextWindowForLead({ leadAi: '', roster }), 65536);
+    assert.equal(
+      inferContextWindowForLead({ leadAi: { nodeId: '__auto__', engine: 'auto-smart', model: '' }, roster }),
+      65536
+    );
+
+    // Reads ollama.models[].contextLength via buildAiRoster
+    const built = buildAiRoster([
+      {
+        nodeId: 'node-meta',
+        nodeName: 'MetaNode',
+        online: true,
+        gpu: { name: 'RTX 3080', vramGb: 24 },
+        ram: { totalGb: 64 },
+        ollama: {
+          available: true,
+          models: [{ name: 'custom-model', contextLength: 65536 }],
+          loadedModels: []
+        }
+      }
+    ]);
+    assert.equal(built[0].modelMaxContext, 65536);
+    assert.equal(built[0].max_ctx, 65536);
+    assert.equal(inferContextWindowForLead({ leadAi: 'auto-smart', roster: built }), 65536);
+
+    // Reads localAiConfig.ollama.ollamaNumCtx
+    assert.equal(
+      inferContextWindowForLead({
+        leadAi: { nodeId: '__auto__', engine: 'auto-smart', model: '' },
+        roster: [{ nodeId: 'n-cfg', online: true, localAiConfig: { ollama: { ollamaNumCtx: 49152 } } }]
+      }),
+      49152
+    );
+
+    // Reads OLLAMA_CONTEXT_LENGTH on self node
+    process.env.OLLAMA_CONTEXT_LENGTH = '65536';
+    assert.equal(
+      inferContextWindowForLead({
+        leadAi: 'auto-smart',
+        roster: [{ nodeId: 'self', isSelf: true, online: true }]
+      }),
+      65536
+    );
+  } finally {
+    if (prevEnv === undefined) delete process.env.OLLAMA_CONTEXT_LENGTH;
+    else process.env.OLLAMA_CONTEXT_LENGTH = prevEnv;
+  }
 });

@@ -161,10 +161,62 @@ export function estimateTextTokens(text = '') {
   return Math.ceil(s.length / 3.2);
 }
 
+function extractRosterNodeMaxContext(node = {}) {
+  if (!node || typeof node !== 'object') return 0;
+  if (node.online === false) return 0;
+  const st = String(node.hostSensor?.node_state || node.node_state || 'READY').trim().toUpperCase();
+  if (st === 'DRAINED' || st === 'OFFLINE') return 0;
+
+  const loadedGroups = [
+    ...(Array.isArray(node.loadedModels) ? node.loadedModels : []),
+    ...(Array.isArray(node.ollama?.loadedModels) ? node.ollama.loadedModels : [])
+  ];
+  const maxLoaded = loadedGroups.reduce(
+    (max, m) => Math.max(max, Number(m?.contextLength || m?.context_length || 0)),
+    0
+  );
+
+  const modelGroups = [
+    ...(Array.isArray(node.ollama?.models) ? node.ollama.models : []),
+    ...(Array.isArray(node.models) ? node.models : [])
+  ];
+  const maxModelMeta = modelGroups.reduce((max, m) => (
+    m && typeof m === 'object'
+      ? Math.max(max, Number(m.contextLength || m.maxContext || m.details?.context_length || 0))
+      : max
+  ), 0);
+
+  const envCtx = node.isSelf ? (Number(process.env.OLLAMA_CONTEXT_LENGTH) || 0) : 0;
+  const best = Math.max(
+    0,
+    Number(node.max_ctx) || 0,
+    Number(node.hostSensor?.max_ctx) || 0,
+    Number(node.modelMaxContext) || 0,
+    maxLoaded,
+    maxModelMeta,
+    Number(node.localAiConfig?.ollama?.ollamaNumCtx) || 0,
+    Number(node.ollamaNumCtx) || 0,
+    envCtx
+  );
+  if (best >= 1024) return best;
+
+  const firstModelName = String(
+    node.activeModel ||
+    (typeof node.models?.[0] === 'string' ? node.models[0] : (node.models?.[0]?.name || node.ollama?.models?.[0]?.name || ''))
+  ).toLowerCase();
+  const parsed = parseModelContextLimit(firstModelName);
+  return parsed >= 1024 ? parsed : 0;
+}
+
 export function inferContextWindowForLead({ leadAi = null, roster = [], config = {}, loadedContextLength = 0 } = {}) {
-  const engine = String(leadAi?.engine || 'local-ai').toLowerCase();
-  const model = String(leadAi?.model || '').toLowerCase();
-  const matched = (Array.isArray(roster) ? roster : []).find((r) => r && r.nodeId === leadAi?.nodeId) || null;
+  const isStr = typeof leadAi === 'string';
+  const rawEngine = isStr ? leadAi : (leadAi?.engine || '');
+  const engine = String(rawEngine || '').trim().toLowerCase();
+  const model = isStr ? '' : String(leadAi?.model || '').trim().toLowerCase();
+  const nodeId = isStr ? '' : String(leadAi?.nodeId || '').trim();
+  const safeRoster = Array.isArray(roster) ? roster : [];
+  const matched = nodeId ? (safeRoster.find((r) => r && r.nodeId === nodeId) || null) : null;
+
   if (engine === 'external-api') {
     if (/gemini/i.test(model)) return 1048576;
     if (/claude|sonnet|opus|haiku/i.test(model)) return 200000;
@@ -174,6 +226,25 @@ export function inferContextWindowForLead({ leadAi = null, roster = [], config =
   if (engine === 'auto-rotate' || engine === 'web-ai') {
     return /claude/i.test(model) ? 200000 : 128000;
   }
+
+  const isAutoLead =
+    !engine ||
+    engine === 'auto' ||
+    engine === 'auto-smart' ||
+    (!model && !nodeId && engine !== 'strata' && engine !== 'basalt' && engine !== 'magnitude' && engine !== 'unsloth' && engine !== 'gpt4all');
+
+  if (isAutoLead) {
+    const onlineCtxs = safeRoster.map((r) => extractRosterNodeMaxContext(r));
+    const bestCtx = Math.max(
+      0,
+      ...onlineCtxs,
+      Number(loadedContextLength) || 0,
+      Number(config?.ollamaNumCtx) || 0,
+      Number(process.env.OLLAMA_CONTEXT_LENGTH) || 0
+    );
+    return bestCtx >= 1024 ? bestCtx : 8192;
+  }
+
   const configuredCtx = Number(config?.ollamaNumCtx) || 0;
   if (engine === 'local-ai' && configuredCtx >= 1024) {
     return configuredCtx;
@@ -181,6 +252,10 @@ export function inferContextWindowForLead({ leadAi = null, roster = [], config =
   const nodeLoaded = Number(matched?.loadedModels?.[0]?.contextLength) || Number(loadedContextLength) || 0;
   if (engine === 'local-ai' && nodeLoaded >= 1024) {
     return nodeLoaded;
+  }
+  const matchedBest = matched ? extractRosterNodeMaxContext(matched) : 0;
+  if (engine === 'local-ai' && matchedBest >= 1024) {
+    return matchedBest;
   }
   const nodeSensorCtx = Number(
     matched?.hostSensor?.max_ctx ||
@@ -508,6 +583,14 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
         if (fromOllama.length > 0) return fromOllama;
         return (Array.isArray(n.models) ? n.models : []).map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean);
       })();
+      const ollamaModelsMaxCtx = (Array.isArray(n.ollama?.models) ? n.ollama.models : []).reduce(
+        (max, m) => (m && typeof m === 'object' ? Math.max(max, Number(m.contextLength || m.maxContext || m.details?.context_length || 0)) : max),
+        0
+      );
+      const loadedModelsMaxCtx = (Array.isArray(n.ollama?.loadedModels) ? n.ollama.loadedModels : []).reduce(
+        (max, m) => (m && typeof m === 'object' ? Math.max(max, Number(m.contextLength || m.context_length || 0)) : max),
+        0
+      );
       const cap = inferNodeCapabilities({ ...n, engines, clis: cliList, models: modelsList });
       const activeEntry = activeWorkByNode
         ? (activeWorkByNode instanceof Map ? activeWorkByNode.get(n.nodeId) : activeWorkByNode[n.nodeId])
@@ -593,7 +676,14 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
         hostSensor: n.hostSensor || null,
         node_state: n.hostSensor?.node_state || n.node_state || 'READY',
         vram_free: n.hostSensor?.vram_free ?? n.vram_free ?? n.gpu?.vramGb ?? 0,
-        max_ctx: n.hostSensor?.max_ctx || n.max_ctx || 0,
+        modelMaxContext: ollamaModelsMaxCtx,
+        max_ctx: Math.max(
+          Number(n.hostSensor?.max_ctx) || 0,
+          Number(n.max_ctx) || 0,
+          loadedModelsMaxCtx,
+          ollamaModelsMaxCtx,
+          Number(n.localAiConfig?.ollama?.ollamaNumCtx) || 0
+        ),
         active_model_tier: n.hostSensor?.active_model_tier || n.active_model_tier || '',
         webAiChannels: Array.isArray(n.aiPoolSummary?.webAiChannels) ? n.aiPoolSummary.webAiChannels : [],
         configuredApis: Array.isArray(n.aiPoolSummary?.configuredApis) ? n.aiPoolSummary.configuredApis : [],
@@ -3189,9 +3279,24 @@ export class SwarmOrchestrator {
     const historyWindow = Math.max(2, Math.min(120, Number(cfg.chatContextMessages) || 32));
     const activeMsgs = this.getActiveContextMessages(targetConvId, { limit: historyWindow });
     const effLead = leadAi || cfg.leadAi || {};
+    const safeRoster = Array.isArray(roster) ? [...roster] : [];
+    const hasSelf = safeRoster.some((r) => r && (r.isSelf || (cfg.nodeId && r.nodeId === cfg.nodeId)));
+    if (!hasSelf) {
+      const hs = this.hostSensor?.getHeartbeatPayload?.() || null;
+      safeRoster.push({
+        nodeId: cfg.nodeId || 'self',
+        nodeName: cfg.nodeName || 'Local',
+        isSelf: true,
+        online: true,
+        hostSensor: hs,
+        node_state: hs?.node_state || 'READY',
+        max_ctx: Number(hs?.max_ctx) || Number(cfg.localAiConfig?.ollama?.ollamaNumCtx) || Number(cfg.ollamaNumCtx) || 0,
+        localAiConfig: cfg.localAiConfig || null
+      });
+    }
     const maxTokens = inferContextWindowForLead({
       leadAi: effLead,
-      roster,
+      roster: safeRoster,
       config: cfg,
       loadedContextLength
     });
