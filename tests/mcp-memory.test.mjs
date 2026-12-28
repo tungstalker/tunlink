@@ -13,6 +13,7 @@ import {
   buildMcpClientConfigs,
   estimateMemoryTokens
 } from '../src/mcp-memory-service.mjs';
+import { McpMemoryProfileManager } from '../src/mcp-memory-profiles.mjs';
 
 function makeTempDir(prefix = 'tunlink-mcp-mem-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -404,6 +405,155 @@ test('5. Live /mcp/memory HTTP endpoint serves exact 5 MCP tools, handles real J
   } finally {
     await new Promise((r) => server.close(r));
     await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('6. Multi-Profile Manager: CRUD, persistence, secret guard, shared-db namespace isolation, isolated-db physical isolation, Swarm policy, concurrent routing & locked API key', async () => {
+  const dir = makeTempDir('tunlink-mcp-prof-');
+  const sharedStore = new McpMemoryStore({ dbPath: path.join(dir, 'mcp-memory.sqlite') });
+  const mgr = new McpMemoryProfileManager({ dataDir: dir, sharedStore });
+
+  try {
+    // Built-in default exists and cannot be deleted
+    assert.equal(mgr.listProfiles().length, 1);
+    assert.equal(mgr.listProfiles()[0].slug, 'default');
+    await assert.rejects(() => mgr.deleteProfile('default'), (e) => e.code === 'MEMORY_PROFILE_PROTECTED');
+
+    // Secret guard blocks API key in systemInstruction
+    assert.throws(
+      () => mgr.upsertProfile({ slug: 'bad', name: 'Bad', systemInstruction: 'use sk-tl-abcdef1234567890abcdef' }),
+      (e) => e.code === 'MEMORY_SECRET_BLOCKED'
+    );
+
+    // Create shared-db profiles alpha & beta + isolated-db profile secret-client
+    const alpha = mgr.upsertProfile({
+      slug: 'alpha',
+      name: 'Project Alpha',
+      storageMode: 'shared-db',
+      readNamespaces: ['shared/infra', 'project/alpha'],
+      defaultNamespace: 'project/alpha',
+      workerWritePolicy: 'auto-draft',
+      enginePreference: 'strata',
+      modelPreference: 'qwen3.6:latest',
+      maxTokens: 200,
+      systemInstruction: 'Alpha uses strict TypeScript.'
+    }, { nodeId: 'host-01' });
+    assert.equal(alpha.created, true);
+
+    mgr.upsertProfile({
+      slug: 'beta',
+      name: 'Project Beta',
+      storageMode: 'shared-db',
+      readNamespaces: ['project/beta'],
+      defaultNamespace: 'project/beta',
+      workerWritePolicy: 'strict',
+      autoInject: false
+    }, { nodeId: 'host-01' });
+
+    mgr.upsertProfile({
+      slug: 'secret-client',
+      name: 'Secret Client',
+      storageMode: 'isolated-db',
+      readNamespaces: ['project/secret-client'],
+      defaultNamespace: 'project/secret-client'
+    }, { nodeId: 'host-01' });
+
+    // Shared-db namespace isolation between alpha and beta
+    const bAlpha = mgr.getServiceForProfile('alpha');
+    const bBeta = mgr.getServiceForProfile('beta');
+    const bIso = mgr.getServiceForProfile('secret-client');
+
+    await bAlpha.service.upsert({ key: 'alpha_arch', title: 'Alpha Arch', content: 'Alpha uses Fastify gateway.', profile: bAlpha.profile }, HOST_ACTOR, { profile: bAlpha.profile });
+    await bBeta.service.upsert({ key: 'beta_arch', title: 'Beta Arch', content: 'Beta uses GraphQL gateway.', profile: bBeta.profile }, HOST_ACTOR, { profile: bBeta.profile });
+    await bIso.service.upsert({ key: 'client_nda', title: 'NDA Info', content: 'Confidential gateway rule.', profile: bIso.profile }, HOST_ACTOR, { profile: bIso.profile });
+
+    // Concurrent MCP calls across alpha & beta never leak across profiles
+    const [resA, resB] = await Promise.all([
+      handleMcpMemoryRpc({
+        body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_search', arguments: { query: 'gateway' } } },
+        actor: WORKER_ACTOR,
+        service: bAlpha.service,
+        profile: bAlpha.profile
+      }),
+      handleMcpMemoryRpc({
+        body: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'memory_search', arguments: { query: 'gateway' } } },
+        actor: WORKER_ACTOR,
+        service: bBeta.service,
+        profile: bBeta.profile
+      })
+    ]);
+    const keysA = resA.result.structuredContent.items.map((x) => x.key);
+    const keysB = resB.result.structuredContent.items.map((x) => x.key);
+    assert.deepEqual(keysA, ['alpha_arch']);
+    assert.deepEqual(keysB, ['beta_arch']);
+
+    // Isolated DB is physically stored in its own sqlite file & invisible in shared DB
+    assert.ok(fs.existsSync(path.join(dir, 'mcp-memory-secret-client.sqlite')));
+    const sharedSearch = await mgr.getServiceForProfile('default').service.search({ query: 'Confidential gateway' }, HOST_ACTOR);
+    assert.equal(sharedSearch.items.some((x) => x.key === 'client_nda'), false);
+
+    // Worker write policy: alpha auto-drafts into pending/project/alpha; beta rejects with 403
+    const alphaDraft = await bAlpha.service.upsert(
+      { namespace: 'project/alpha', key: 'w_note', title: 'Note', content: 'Worker suggestion for alpha', profile: bAlpha.profile },
+      WORKER_ACTOR,
+      { profile: bAlpha.profile }
+    );
+    assert.equal(alphaDraft.routedToPending, true);
+    assert.equal(alphaDraft.record.namespace, 'pending/project/alpha');
+    assert.equal(alphaDraft.record.confidence, 'draft');
+
+    await assert.rejects(
+      () => bBeta.service.upsert({ namespace: 'project/beta', key: 'w_bad', title: 'Bad', content: 'Should block', profile: bBeta.profile }, WORKER_ACTOR, { profile: bBeta.profile }),
+      (e) => e.statusCode === 403 && e.code === 'MEMORY_ACL_DENIED'
+    );
+
+    // Profile Swarm policy applies engine/model defaults, <project_policy>, and respects autoInject:false
+    const injectedAlpha = await bAlpha.service.applyPreInjectToCallArgs(
+      { prompt: 'Explain gateway' },
+      { profile: bAlpha.profile, timeoutMs: 1000 }
+    );
+    assert.equal(injectedAlpha.engine, 'strata');
+    assert.equal(injectedAlpha.model, 'qwen3.6:latest');
+    assert.ok(injectedAlpha.prompt.includes('<project_policy profile="alpha">'));
+    assert.ok(injectedAlpha.prompt.includes('Alpha uses strict TypeScript.'));
+    assert.ok(injectedAlpha.prompt.includes('<shared_memory>'));
+    assert.ok(injectedAlpha.memoryInjectedTokens <= 200);
+
+    const skippedBeta = await bBeta.service.applyPreInjectToCallArgs(
+      { prompt: 'Explain gateway' },
+      { profile: bBeta.profile, timeoutMs: 1000 }
+    );
+    assert.equal(skippedBeta.prompt, 'Explain gateway');
+
+    // Locked API key cannot be overridden by ?profile=beta
+    const locked = mgr.resolveProfileForRequest({ explicitSlug: 'beta', keyProfile: 'alpha', lockKeyProfile: true });
+    assert.equal(locked.slug, 'alpha');
+    const unlocked = mgr.resolveProfileForRequest({ explicitSlug: 'beta', keyProfile: 'alpha', lockKeyProfile: false });
+    assert.equal(unlocked.slug, 'beta');
+
+    // Client config generator creates unique serverKey and ?profile= URL
+    const cfgs = buildMcpClientConfigs({ tailscaleUrl: 'http://100.64.1.10:48788', profileSlug: 'alpha' });
+    assert.equal(cfgs.serverKey, 'tunlink-memory-alpha');
+    assert.equal(cfgs.endpoint, 'http://100.64.1.10:48788/mcp/memory?profile=alpha');
+    assert.ok(cfgs.antigravity.mcpServers['tunlink-memory-alpha']);
+    assert.ok(cfgs.opencode.mcp['tunlink-memory-alpha']);
+    assert.ok(cfgs.hermes.mcp_servers['tunlink-memory-alpha']);
+
+    // Persistence across manager reload & non-destructive delete
+    const sharedStore2 = new McpMemoryStore({ dbPath: path.join(dir, 'mcp-memory.sqlite') });
+    const mgr2 = new McpMemoryProfileManager({ dataDir: dir, sharedStore: sharedStore2 });
+    try {
+      assert.ok(mgr2.getProfile('alpha'));
+      assert.ok(mgr2.getProfile('secret-client'));
+      await mgr2.deleteProfile('secret-client');
+      assert.equal(mgr2.getProfile('secret-client'), null);
+      assert.ok(fs.existsSync(path.join(dir, 'mcp-memory-secret-client.sqlite')), 'deleting profile must not destroy DB file');
+    } finally {
+      await mgr2.closeAll();
+    }
+  } finally {
+    await mgr.closeAll();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

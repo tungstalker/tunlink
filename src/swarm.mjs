@@ -1558,7 +1558,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, centralMemory = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null, projectReplicaManager = null, projectContextManager = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, centralMemory = null, centralMemoryProfiles = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null, projectReplicaManager = null, projectContextManager = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -1599,6 +1599,7 @@ export class SwarmOrchestrator {
     this.learningSignals = learningSignals;
     this.localMemory = this._wrapLocalMemoryFast(localMemory);
     this.centralMemory = centralMemory || null;
+    this.centralMemoryProfiles = centralMemoryProfiles || null;
     this.loraTrainer = loraTrainer;
     this.helpRequests = helpRequests;
     this.pouw = pouw;
@@ -3781,17 +3782,42 @@ export class SwarmOrchestrator {
       const isLocalEngine = ['local-ai', 'ollama', 'strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all'].includes(engine.toLowerCase());
       if (
         isLocalEngine &&
-        this.centralMemory &&
+        (this.centralMemoryProfiles || this.centralMemory) &&
         this.getConfig()?.memoryAutoInject !== false &&
         invokeArgs.disable_memory_inject !== true &&
         invokeArgs.disableMemoryInject !== true
       ) {
         try {
-          const maxTokens = Number(process.env.MEMORY_INJECT_MAX_TOKENS || this.getConfig()?.memoryInjectMaxTokens || 600);
-          invokeArgs = await this.centralMemory.applyPreInjectToCallArgs(invokeArgs, {
-            maxTokens,
-            timeoutMs: 300
-          });
+          if (this.centralMemoryProfiles) {
+            const explicitSlug = String(invokeArgs.memoryProfile || invokeArgs.memory_profile || '').trim();
+            let resolvedProfile = null;
+            try {
+              resolvedProfile = this.centralMemoryProfiles.resolveProfileForRequest({
+                explicitSlug,
+                keyProfile: invokeArgs.keyMemoryProfile || '',
+                lockKeyProfile: Boolean(invokeArgs.lockMemoryProfile),
+                project: invokeArgs.project || ''
+              });
+            } catch {
+              resolvedProfile = this.centralMemoryProfiles.getProfile('default');
+            }
+            const bundle = resolvedProfile
+              ? this.centralMemoryProfiles.getServiceForProfile(resolvedProfile.slug)
+              : null;
+            if (bundle) {
+              invokeArgs = await bundle.service.applyPreInjectToCallArgs(invokeArgs, {
+                profile: bundle.profile,
+                maxTokens: bundle.profile.maxTokens || Number(process.env.MEMORY_INJECT_MAX_TOKENS || this.getConfig()?.memoryInjectMaxTokens || 600),
+                timeoutMs: 300
+              });
+            }
+          } else if (this.centralMemory) {
+            const maxTokens = Number(process.env.MEMORY_INJECT_MAX_TOKENS || this.getConfig()?.memoryInjectMaxTokens || 600);
+            invokeArgs = await this.centralMemory.applyPreInjectToCallArgs(invokeArgs, {
+              maxTokens,
+              timeoutMs: 300
+            });
+          }
         } catch (memErr) {
           console.warn(`[MCP Memory] Pre-inject skipped: ${memErr?.message || memErr}`);
         }

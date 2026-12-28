@@ -639,6 +639,8 @@ export class ExternalApiManager {
       modelPreference: String(key.modelPreference || '').slice(0, 120),
       preferredNodeId: String(key.preferredNodeId || '').slice(0, 80),
       hostedOn: key.hostedOn || 'local',
+      memoryProfile: String(key.memoryProfile || '').trim().toLowerCase().slice(0, 48),
+      lockMemoryProfile: Boolean(key.lockMemoryProfile),
       keyPrefix: key.keyPrefix,
       hasStoredSecret: Boolean(key.secretEnc),
       enabled: key.enabled !== false,
@@ -721,6 +723,8 @@ export class ExternalApiManager {
       modelPreference: String(opts.modelPreference || opts.model || '').trim().slice(0, 120),
       preferredNodeId: String(opts.preferredNodeId || '').trim().slice(0, 80),
       hostedOn: opts.hostedOn === 'hub-proxy' ? 'hub-proxy' : 'local',
+      memoryProfile: String(opts.memoryProfile || '').trim().toLowerCase().slice(0, 48),
+      lockMemoryProfile: Boolean(opts.lockMemoryProfile),
       keyHash,
       keyPrefix,
       secretEnc,
@@ -1590,7 +1594,8 @@ export class ExternalApiManager {
           targetNodeId: target.node.nodeId,
           engine: (target.engine && target.engine !== 'ollama') ? target.engine : 'local-ai',
           model: target.model,
-          messages
+          messages,
+          ...(key?.memoryProfile ? { memoryProfile: key.memoryProfile, lockMemoryProfile: Boolean(key.lockMemoryProfile) } : {})
         });
         return {
           reply: out?.reply || '',
@@ -1679,7 +1684,8 @@ export class ExternalApiManager {
             targetNodeId: nodeId,
             engine: (w.engine && w.engine !== 'ollama') ? w.engine : 'local-ai',
             model: w.model,
-            messages: workerMessages
+            messages: workerMessages,
+            ...(key?.memoryProfile ? { memoryProfile: key.memoryProfile, lockMemoryProfile: Boolean(key.lockMemoryProfile) } : {})
           });
           if (flowId) matrix?.endFlow?.(flowId, { status: 'done', model: out?.model || w.model });
           return {
@@ -1734,7 +1740,8 @@ export class ExternalApiManager {
         messages: [
           ...(systemText ? [{ role: 'system', content: systemText }] : []),
           { role: 'user', content: synthPrompt }
-        ]
+        ],
+        ...(key?.memoryProfile ? { memoryProfile: key.memoryProfile, lockMemoryProfile: Boolean(key.lockMemoryProfile) } : {})
       });
       finalReply = String(synthOut?.reply || '').trim();
     } catch {

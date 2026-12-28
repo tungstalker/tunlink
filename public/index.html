@@ -4774,13 +4774,122 @@
                 </div>
               </div>
 
+              <div class="mcp-prof-bar mt-12">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="small-text"><strong>📁 Profile dự án (Host):</strong></span>
+                  <select id="mcp-mem-profile-select" style="min-width:200px;"></select>
+                  <span id="mcp-prof-source-pill" class="pill pill-idle">🏠 Host</span>
+                </div>
+                <div class="btn-group" style="flex-wrap:wrap;">
+                  <button type="button" id="btn-mcp-prof-new" class="btn btn-primary btn-xs">➕ Tạo Profile</button>
+                  <button type="button" id="btn-mcp-prof-edit" class="btn btn-secondary btn-xs">✏️ Sửa Profile</button>
+                  <button type="button" id="btn-mcp-prof-del" class="btn btn-danger-xs hidden">🗑️ Xóa Profile</button>
+                </div>
+              </div>
+              <div id="mcp-prof-summary" class="mcp-prof-summary mt-8"></div>
+
+              <form id="mcp-prof-form" class="task-form mcp-prof-form hidden mt-12">
+                <input type="hidden" id="mcp-prof-edit-mode" value="create" />
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <strong>⚙️ Cấu hình Profile (lưu tập trung trên Host Swarm)</strong>
+                  <button type="button" id="btn-mcp-prof-cancel" class="btn btn-ghost btn-xs">✖ Đóng</button>
+                </div>
+                <div class="form-row mt-8">
+                  <label>
+                    <span>Slug (định danh URL ?profile=...) *</span>
+                    <input id="mcp-prof-slug" type="text" placeholder="vd: ksna, client-x" required />
+                  </label>
+                  <label>
+                    <span>Tên hiển thị *</span>
+                    <input id="mcp-prof-name" type="text" placeholder="vd: Dự án KSNA" required />
+                  </label>
+                  <label>
+                    <span>Chế độ lưu trữ SQLite</span>
+                    <select id="mcp-prof-storage">
+                      <option value="shared-db">🔗 Chung DB (lọc theo namespace)</option>
+                      <option value="isolated-db">🔒 Tách file SQLite riêng (cô lập 100%)</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>
+                    <span>Namespaces đọc (phân cách dấu phẩy)</span>
+                    <input id="mcp-prof-read-ns" type="text" placeholder="shared/infra, project/ksna" />
+                  </label>
+                  <label>
+                    <span>Namespace ghi mặc định</span>
+                    <input id="mcp-prof-default-ns" type="text" placeholder="project/ksna" />
+                  </label>
+                  <label>
+                    <span>Chính sách worker nhỏ ghi</span>
+                    <select id="mcp-prof-worker-policy">
+                      <option value="strict">🛡️ Chặn ghi (403)</option>
+                      <option value="auto-draft">📝 Tự chuyển pending/ (draft)</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>
+                    <span>Routing Swarm</span>
+                    <select id="mcp-prof-routing">
+                      <option value="auto">Auto</option>
+                      <option value="local-only">Local only</option>
+                      <option value="hybrid">Hybrid (Local + Cloud)</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Engine ưu tiên</span>
+                    <select id="mcp-prof-engine">
+                      <option value="auto">Auto</option>
+                      <option value="local-ai">Local AI (Ollama)</option>
+                      <option value="strata">Strata</option>
+                      <option value="basalt">Basalt</option>
+                      <option value="magnitude">Magnitude</option>
+                      <option value="unsloth">Unsloth</option>
+                      <option value="gpt4all">GPT4All</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Model ưu tiên (tuỳ chọn)</span>
+                    <input id="mcp-prof-model" type="text" placeholder="vd: qwen3.6:latest" />
+                  </label>
+                  <label>
+                    <span>Node ưu tiên (tuỳ chọn)</span>
+                    <select id="mcp-prof-node">
+                      <option value="">Tự chọn node phù hợp</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>
+                    <span>Mô tả ngắn</span>
+                    <input id="mcp-prof-desc" type="text" placeholder="Ghi chú phạm vi dự án" />
+                  </label>
+                  <label>
+                    <span>Max tokens inject</span>
+                    <input id="mcp-prof-max-tokens" type="number" min="60" max="4000" step="20" value="600" />
+                  </label>
+                  <label style="justify-content:flex-end;">
+                    <label class="checkbox-inline"><input type="checkbox" id="mcp-prof-auto-inject" checked /><span>⚡ Bật auto-inject cho Profile</span></label>
+                  </label>
+                </div>
+                <label>
+                  <span>System instruction / quy tắc riêng dự án (không dán secret)</span>
+                  <textarea id="mcp-prof-instruction" rows="2" placeholder="vd: Trả lời ngắn gọn tiếng Việt, ưu tiên convention TypeScript strict..."></textarea>
+                </label>
+                <div class="form-footer">
+                  <span class="muted small-text">Mỗi profile có URL <code>/mcp/memory?profile=&lt;slug&gt;</code> và tên server <code>tunlink-memory-&lt;slug&gt;</code> riêng.</span>
+                  <button type="submit" class="btn btn-primary btn-xs">💾 Lưu Profile lên Host</button>
+                </div>
+              </form>
+
               <div class="mcp-mem-toolbar mt-12">
                 <div class="btn-group" style="flex-wrap:wrap;">
                   <button type="button" id="btn-mcp-mem-add" class="btn btn-primary btn-xs">➕ Thêm memory</button>
                   <button type="button" id="btn-mcp-mem-copy-cfg" class="btn btn-accent btn-xs">📋 Copy cấu hình MCP JSON</button>
                   <button type="button" id="btn-mcp-mem-toggle-cfg" class="btn btn-secondary btn-xs">🔌 Xem cấu hình Client</button>
-                  <a href="/api/memory/snapshot?format=jsonl" class="btn btn-ghost btn-xs" target="_blank" rel="noopener">⬇️ Export JSONL</a>
-                  <a href="/api/memory/snapshot?format=sqlite" class="btn btn-ghost btn-xs" target="_blank" rel="noopener">💾 Backup SQLite</a>
+                  <a id="mcp-mem-export-jsonl" href="/api/memory/snapshot?format=jsonl" class="btn btn-ghost btn-xs" target="_blank" rel="noopener">⬇️ Export JSONL</a>
+                  <a id="mcp-mem-export-sqlite" href="/api/memory/snapshot?format=sqlite" class="btn btn-ghost btn-xs" target="_blank" rel="noopener">💾 Backup SQLite</a>
                 </div>
                 <div class="mcp-mem-inject-ctrl">
                   <label class="checkbox-inline" title="Tự động tìm top verified memories và nạp <shared_memory> khi giao việc cho local AI workers">

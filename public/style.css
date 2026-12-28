@@ -7665,3 +7665,26 @@ html[data-theme="light"] #ai-swarm-load-banner .tl-via-hub-tag {
   gap: 6px;
   flex-wrap: wrap;
 }
+.mcp-prof-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(15, 23, 42, 0.5);
+}
+.mcp-prof-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mcp-prof-form {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: var(--panel-2);
+}

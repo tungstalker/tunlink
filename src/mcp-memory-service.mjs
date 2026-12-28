@@ -195,6 +195,24 @@ export function evaluateNamespaceAcl(namespace, action = 'read', actor = {}) {
   throw makeMemoryError(`Namespace "${ns}" không được phép.`, 'MEMORY_ACL_DENIED', 403);
 }
 
+export function namespaceMatchesList(ns, patterns = []) {
+  const cleanNs = String(ns || '').trim().toLowerCase();
+  if (!cleanNs || !Array.isArray(patterns) || patterns.length === 0) return true;
+  for (const rawPat of patterns) {
+    const pat = String(rawPat || '').trim().toLowerCase();
+    if (!pat) continue;
+    if (pat.endsWith('/*')) {
+      const prefix = pat.slice(0, -1);
+      if (cleanNs.startsWith(prefix)) return true;
+    } else if (pat.endsWith('/')) {
+      if (cleanNs.startsWith(pat)) return true;
+    } else if (cleanNs === pat || cleanNs.startsWith(`${pat}/`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export class CentralMemoryService {
   constructor({ store, getConfig = () => ({}) } = {}) {
     if (!store) throw new Error('CentralMemoryService requires store');
@@ -215,8 +233,19 @@ export class CentralMemoryService {
     };
   }
 
+  _isProfileScoped(profile) {
+    return Boolean(
+      profile &&
+      profile.storageMode === 'shared-db' &&
+      Array.isArray(profile.readNamespaces) &&
+      profile.readNamespaces.length > 0 &&
+      profile.slug !== 'default'
+    );
+  }
+
   async search(params = {}, actor = {}, callOpts = {}) {
     const a = this._normalizeActor(actor);
+    const profile = params.profile || callOpts.profile || null;
     const privileged = isPrivilegedMemoryActor(a);
     const ownAgentNs = getOwnAgentNamespace(a);
     const includeDrafts = Boolean(params.include_drafts ?? params.includeDrafts ?? false);
@@ -229,6 +258,24 @@ export class CentralMemoryService {
       requestedNs = requestedNs.split(',').map((s) => s.trim()).filter(Boolean);
     }
     if (!Array.isArray(requestedNs)) requestedNs = [];
+
+    // Apply profile namespace scoping for shared-db non-default profiles
+    if (this._isProfileScoped(profile)) {
+      const allowedNs = [...profile.readNamespaces];
+      if (ownAgentNs) allowedNs.push(ownAgentNs);
+      if (privileged) allowedNs.push('pending/');
+      if (requestedNs.length === 0) {
+        requestedNs = allowedNs;
+      } else {
+        requestedNs = requestedNs.filter((ns) => {
+          const clean = String(ns || '').replace(/\/\*$/, '').replace(/\/+$/, '');
+          return namespaceMatchesList(clean, allowedNs);
+        });
+        if (requestedNs.length === 0) {
+          return { ok: true, items: [], query: String(params.query ?? params.q ?? '').trim(), mode: 'profile-scoped', total: 0 };
+        }
+      }
+    }
 
     // If non-privileged caller explicitly requests another agent's namespace, deny immediately
     if (!privileged && requestedNs.length > 0) {
@@ -272,8 +319,9 @@ export class CentralMemoryService {
     return { ok: true, items, query: res.query, mode: res.mode, total: items.length };
   }
 
-  async get(params = {}, actor = {}) {
+  async get(params = {}, actor = {}, callOpts = {}) {
     const a = this._normalizeActor(actor);
+    const profile = params.profile || callOpts.profile || null;
     const res = await this.store.get({
       id: params.id || '',
       namespace: params.namespace || '',
@@ -283,12 +331,26 @@ export class CentralMemoryService {
       throw makeMemoryError('Không tìm thấy bản ghi memory.', 'MEMORY_NOT_FOUND', 404);
     }
     evaluateNamespaceAcl(res.record.namespace, 'read', a);
+    if (this._isProfileScoped(profile)) {
+      const ownAgentNs = getOwnAgentNamespace(a);
+      const privileged = isPrivilegedMemoryActor(a);
+      const allowedNs = [...profile.readNamespaces, ...(ownAgentNs ? [ownAgentNs] : []), ...(privileged ? ['pending/'] : [])];
+      if (!namespaceMatchesList(res.record.namespace, allowedNs)) {
+        throw makeMemoryError(
+          `Bản ghi thuộc namespace "${res.record.namespace}" nằm ngoài profile "${profile.slug}".`,
+          'MEMORY_PROFILE_SCOPE_DENIED',
+          403
+        );
+      }
+    }
     return { ok: true, record: res.record };
   }
 
-  async upsert(params = {}, actor = {}) {
+  async upsert(params = {}, actor = {}, callOpts = {}) {
     const a = this._normalizeActor(actor);
-    const requestedNs = normalizeNamespace(params.namespace);
+    const profile = params.profile || callOpts.profile || null;
+    const rawNs = params.namespace || profile?.defaultNamespace || '';
+    const requestedNs = normalizeNamespace(rawNs);
     const key = normalizeMemoryKey(params.key);
     const validated = validateMemoryContent({
       key,
@@ -296,12 +358,31 @@ export class CentralMemoryService {
       content: params.content
     });
 
-    const acl = evaluateNamespaceAcl(
-      requestedNs,
-      'write',
-      params.route_to_pending ? { ...a, routeToPending: true } : a
-    );
+    const effectiveActor = {
+      ...a,
+      ...(params.route_to_pending ? { routeToPending: true } : {}),
+      ...(profile?.workerWritePolicy === 'auto-draft' && !isPrivilegedMemoryActor(a) ? { autoDraftSmallModel: true } : {})
+    };
+    const acl = evaluateNamespaceAcl(requestedNs, 'write', effectiveActor);
     const targetNs = acl.namespace || requestedNs;
+
+    if (this._isProfileScoped(profile) && !isPrivilegedMemoryActor(a)) {
+      const ownAgentNs = getOwnAgentNamespace(a);
+      const writeAllowed = [
+        ...profile.readNamespaces,
+        profile.defaultNamespace,
+        'pending/',
+        ...(ownAgentNs ? [ownAgentNs] : [])
+      ].filter(Boolean);
+      if (!namespaceMatchesList(targetNs, writeAllowed)) {
+        throw makeMemoryError(
+          `Namespace "${targetNs}" nằm ngoài phạm vi ghi của profile "${profile.slug}".`,
+          'MEMORY_PROFILE_SCOPE_DENIED',
+          403
+        );
+      }
+    }
+
     const privileged = isPrivilegedMemoryActor(a);
     let confidence = String(params.confidence || '').trim().toLowerCase();
     if (acl.forceConfidence) {
@@ -330,8 +411,9 @@ export class CentralMemoryService {
     };
   }
 
-  async delete(params = {}, actor = {}) {
+  async delete(params = {}, actor = {}, callOpts = {}) {
     const a = this._normalizeActor(actor);
+    const profile = params.profile || callOpts.profile || null;
     const found = await this.store.get({
       id: params.id || '',
       namespace: params.namespace || '',
@@ -341,12 +423,20 @@ export class CentralMemoryService {
       throw makeMemoryError('Không tìm thấy bản ghi memory cần xóa.', 'MEMORY_NOT_FOUND', 404);
     }
     evaluateNamespaceAcl(found.record.namespace, 'delete', a);
+    if (this._isProfileScoped(profile) && !isPrivilegedMemoryActor(a)) {
+      const ownAgentNs = getOwnAgentNamespace(a);
+      const allowed = [...profile.readNamespaces, profile.defaultNamespace, ...(ownAgentNs ? [ownAgentNs] : [])].filter(Boolean);
+      if (!namespaceMatchesList(found.record.namespace, allowed)) {
+        throw makeMemoryError(`Bản ghi nằm ngoài phạm vi profile "${profile.slug}".`, 'MEMORY_PROFILE_SCOPE_DENIED', 403);
+      }
+    }
     const res = await this.store.delete({ id: found.record.id });
     return { ok: true, deleted: Boolean(res.deleted), record: res.record };
   }
 
-  async listNamespaces(actor = {}) {
+  async listNamespaces(actor = {}, callOpts = {}) {
     const a = this._normalizeActor(actor);
+    const profile = callOpts.profile || null;
     const privileged = isPrivilegedMemoryActor(a);
     const ownAgentNs = getOwnAgentNamespace(a);
     const res = await this.store.listNamespaces({
@@ -354,7 +444,12 @@ export class CentralMemoryService {
       own_agent_ns: ownAgentNs,
       allow_pending_read: privileged
     });
-    return { ok: true, namespaces: res.namespaces || [] };
+    let namespaces = res.namespaces || [];
+    if (this._isProfileScoped(profile)) {
+      const allowed = [...profile.readNamespaces, ...(ownAgentNs ? [ownAgentNs] : []), ...(privileged ? ['pending/'] : [])];
+      namespaces = namespaces.filter((n) => namespaceMatchesList(n.namespace, allowed));
+    }
+    return { ok: true, namespaces };
   }
 
   async approve({ id = '', targetNamespace = '' } = {}, actor = {}) {
@@ -428,10 +523,14 @@ export class CentralMemoryService {
     disable_memory_inject = false,
     maxTokens = 0,
     timeoutMs = DEFAULT_PREINJECT_TIMEOUT_MS,
-    actor = null
+    actor = null,
+    profile = null
   } = {}) {
     if (disableMemoryInject === true || disable_memory_inject === true) {
       return { injected: false, reason: 'disabled_by_task', text: '', tokens: 0, count: 0 };
+    }
+    if (profile && profile.autoInject === false) {
+      return { injected: false, reason: 'disabled_by_profile', text: '', tokens: 0, count: 0 };
     }
     const cfg = this.getConfig ? (this.getConfig() || {}) : {};
     if (cfg.memoryAutoInject === false) {
@@ -444,100 +543,120 @@ export class CentralMemoryService {
     const rawPrompt = String(prompt || (typeof lastUser?.content === 'string' ? lastUser.content : '') || '').trim();
     const cleanProject = String(project || '').trim();
     const queryText = [cleanProject, rawPrompt.slice(0, 400)].filter(Boolean).join(' ').trim();
-    if (!queryText) {
-      return { injected: false, reason: 'empty_query', text: '', tokens: 0, count: 0 };
-    }
 
     const envCap = Number(process.env.MEMORY_INJECT_MAX_TOKENS);
+    const profileCap = Number(profile?.maxTokens);
     const resolvedMaxTokens = Math.max(
       60,
       Number(maxTokens) > 0
         ? Number(maxTokens)
-        : (Number.isFinite(envCap) && envCap > 0 ? envCap : (Number(cfg.memoryInjectMaxTokens) || DEFAULT_MEMORY_INJECT_MAX_TOKENS))
+        : (Number.isFinite(profileCap) && profileCap > 0
+          ? profileCap
+          : (Number.isFinite(envCap) && envCap > 0 ? envCap : (Number(cfg.memoryInjectMaxTokens) || DEFAULT_MEMORY_INJECT_MAX_TOKENS)))
     );
     const resolvedTimeoutMs = Math.max(50, Number(timeoutMs) || DEFAULT_PREINJECT_TIMEOUT_MS);
 
-    const namespaces = ['shared/'];
-    if (cleanProject) {
+    const policyText = profile?.systemInstruction
+      ? `<project_policy profile="${profile.slug}">\n${String(profile.systemInstruction).trim()}\n</project_policy>`
+      : '';
+    const policyBudgetChars = Math.min(policyText.length, Math.floor(resolvedMaxTokens * 3.5 * 0.5));
+    const finalPolicy = policyText
+      ? (policyText.length <= policyBudgetChars
+        ? policyText
+        : `${policyText.slice(0, Math.max(40, policyBudgetChars - 22))}...\n</project_policy>`)
+      : '';
+
+    const namespaces = Array.isArray(profile?.readNamespaces) && profile.readNamespaces.length > 0
+      ? [...profile.readNamespaces]
+      : ['shared/'];
+    if (cleanProject && (!profile || profile.slug === 'default')) {
       const projNs = cleanProject.startsWith('project/') ? cleanProject : `project/${cleanProject}`;
-      namespaces.push(projNs);
-    } else {
+      if (!namespaces.includes(projNs)) namespaces.push(projNs);
+    } else if (!profile) {
       namespaces.push('project/');
     }
 
-    let timeoutTimer = null;
-    let searchRes;
-    try {
-      const searchActor = actor || { isAdmin: false, role: 'worker', nodeId: cfg.nodeId || '', agentName: 'dispatcher' };
-      searchRes = await Promise.race([
-        this.search(
-          {
-            query: queryText,
-            namespaces,
-            limit: 5,
-            include_drafts: false,
-            confidence: 'verified'
-          },
-          searchActor,
-          { timeoutMs: resolvedTimeoutMs }
-        ),
-        new Promise((_, reject) => {
-          timeoutTimer = setTimeout(
-            () => reject(new Error(`memory search timeout >${resolvedTimeoutMs}ms`)),
-            resolvedTimeoutMs
-          );
-          if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref();
-        })
-      ]);
-    } catch (err) {
-      console.warn(`[MCP Memory] Pre-inject skipped: ${err?.message || err}`);
-      return { injected: false, reason: 'timeout_or_error', error: String(err?.message || err), text: '', tokens: 0, count: 0 };
-    } finally {
-      if (timeoutTimer) clearTimeout(timeoutTimer);
-    }
-
-    const items = Array.isArray(searchRes?.items) ? searchRes.items : [];
-    if (items.length === 0) {
-      return { injected: false, reason: 'no_matches', text: '', tokens: 0, count: 0 };
-    }
-
-    const openTag = '<shared_memory>\n';
-    const closeTag = '\n</shared_memory>';
-    const overheadChars = openTag.length + closeTag.length;
-    const maxChars = Math.floor(resolvedMaxTokens * 3.5);
-    const budgetChars = Math.max(0, maxChars - overheadChars);
-    if (budgetChars < 40) {
-      return { injected: false, reason: 'budget_too_small', text: '', tokens: 0, count: 0 };
-    }
-
-    const lines = [];
-    let usedChars = 0;
-    for (const item of items.slice(0, 5)) {
-      const entry = `- [${item.namespace}/${item.key}] ${item.title}: ${String(item.content || '').replace(/\s+/g, ' ').trim()}`;
-      const sepLen = lines.length > 0 ? 1 : 0;
-      if (usedChars + sepLen + entry.length <= budgetChars) {
-        lines.push(entry);
-        usedChars += sepLen + entry.length;
-      } else {
-        const remaining = budgetChars - usedChars - sepLen;
-        if (remaining >= 60) {
-          lines.push(`${entry.slice(0, remaining - 3)}...`);
+    let items = [];
+    if (queryText) {
+      let timeoutTimer = null;
+      try {
+        const searchActor = actor || { isAdmin: false, role: 'worker', nodeId: cfg.nodeId || '', agentName: 'dispatcher' };
+        const searchRes = await Promise.race([
+          this.search(
+            {
+              query: queryText,
+              namespaces,
+              limit: 5,
+              include_drafts: false,
+              confidence: 'verified',
+              profile
+            },
+            searchActor,
+            { timeoutMs: resolvedTimeoutMs, profile }
+          ),
+          new Promise((_, reject) => {
+            timeoutTimer = setTimeout(
+              () => reject(new Error(`memory search timeout >${resolvedTimeoutMs}ms`)),
+              resolvedTimeoutMs
+            );
+            if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref();
+          })
+        ]);
+        items = Array.isArray(searchRes?.items) ? searchRes.items : [];
+      } catch (err) {
+        console.warn(`[MCP Memory] Pre-inject skipped: ${err?.message || err}`);
+        if (!finalPolicy) {
+          return { injected: false, reason: 'timeout_or_error', error: String(err?.message || err), text: '', tokens: 0, count: 0 };
         }
-        break;
+      } finally {
+        if (timeoutTimer) clearTimeout(timeoutTimer);
       }
     }
 
-    if (lines.length === 0) {
-      return { injected: false, reason: 'budget_exceeded', text: '', tokens: 0, count: 0 };
+    const totalMaxChars = Math.floor(resolvedMaxTokens * 3.5);
+    const remainingAfterPolicy = Math.max(0, totalMaxChars - (finalPolicy ? finalPolicy.length + 2 : 0));
+
+    let memoryBlock = '';
+    let injectedCount = 0;
+    if (items.length > 0 && remainingAfterPolicy >= 60) {
+      const openTag = '<shared_memory>\n';
+      const closeTag = '\n</shared_memory>';
+      const budgetChars = Math.max(0, remainingAfterPolicy - openTag.length - closeTag.length);
+      if (budgetChars >= 40) {
+        const lines = [];
+        let usedChars = 0;
+        for (const item of items.slice(0, 5)) {
+          const entry = `- [${item.namespace}/${item.key}] ${item.title}: ${String(item.content || '').replace(/\s+/g, ' ').trim()}`;
+          const sepLen = lines.length > 0 ? 1 : 0;
+          if (usedChars + sepLen + entry.length <= budgetChars) {
+            lines.push(entry);
+            usedChars += sepLen + entry.length;
+          } else {
+            const remaining = budgetChars - usedChars - sepLen;
+            if (remaining >= 60) {
+              lines.push(`${entry.slice(0, remaining - 3)}...`);
+            }
+            break;
+          }
+        }
+        if (lines.length > 0) {
+          memoryBlock = `${openTag}${lines.join('\n')}${closeTag}`;
+          injectedCount = lines.length;
+        }
+      }
     }
 
-    const block = `${openTag}${lines.join('\n')}${closeTag}`;
+    const combined = [finalPolicy, memoryBlock].filter(Boolean).join('\n\n');
+    if (!combined) {
+      return { injected: false, reason: queryText ? 'no_matches' : 'empty_query', text: '', tokens: 0, count: 0 };
+    }
     return {
       injected: true,
-      text: block,
-      tokens: estimateMemoryTokens(block),
+      text: combined,
+      tokens: estimateMemoryTokens(combined),
       maxTokens: resolvedMaxTokens,
-      count: lines.length
+      count: injectedCount,
+      hasPolicy: Boolean(finalPolicy)
     };
   }
 
@@ -545,27 +664,44 @@ export class CentralMemoryService {
     if (!args || typeof args !== 'object') return args;
     if (args.disable_memory_inject === true || args.disableMemoryInject === true) return args;
 
-    const existingMsgs = Array.isArray(args.messages) ? args.messages : [];
-    const existingPrompt = String(args.prompt || '');
+    const profile = opts.profile || args._memoryProfile || null;
+    let nextArgs = args;
+    if (profile) {
+      const patched = { ...args };
+      if ((!patched.engine || patched.engine === 'local-ai') && profile.enginePreference && profile.enginePreference !== 'auto') {
+        patched.engine = profile.enginePreference;
+      }
+      if (!patched.model && profile.modelPreference) {
+        patched.model = profile.modelPreference;
+      }
+      if (!patched.targetNodeId && profile.preferredNodeId) {
+        patched.targetNodeId = profile.preferredNodeId;
+      }
+      nextArgs = patched;
+    }
+
+    const existingMsgs = Array.isArray(nextArgs.messages) ? nextArgs.messages : [];
+    const existingPrompt = String(nextArgs.prompt || '');
     if (
       existingPrompt.includes('<shared_memory>') ||
       existingMsgs.some((m) => String(m?.content || '').includes('<shared_memory>'))
     ) {
-      return args;
+      return nextArgs;
     }
 
     const ctx = await this.buildPreInjectContext({
       prompt: existingPrompt,
       messages: existingMsgs,
-      project: args.project || opts.project || '',
-      disableMemoryInject: args.disableMemoryInject,
-      disable_memory_inject: args.disable_memory_inject,
-      maxTokens: opts.maxTokens || args.memoryMaxTokens || 0,
+      project: nextArgs.project || opts.project || '',
+      disableMemoryInject: nextArgs.disableMemoryInject,
+      disable_memory_inject: nextArgs.disable_memory_inject,
+      maxTokens: opts.maxTokens || nextArgs.memoryMaxTokens || 0,
       timeoutMs: opts.timeoutMs || DEFAULT_PREINJECT_TIMEOUT_MS,
-      actor: opts.actor || null
+      actor: opts.actor || null,
+      profile
     });
 
-    if (!ctx.injected || !ctx.text) return args;
+    if (!ctx.injected || !ctx.text) return nextArgs;
 
     if (existingMsgs.length > 0) {
       const nextMsgs = existingMsgs.map((m) => ({ ...m }));
@@ -575,19 +711,19 @@ export class CentralMemoryService {
       } else {
         nextMsgs.unshift({ role: 'system', content: ctx.text });
       }
-      return { ...args, messages: nextMsgs, memoryInjectedTokens: ctx.tokens, memoryInjectedCount: ctx.count };
+      return { ...nextArgs, messages: nextMsgs, memoryInjectedTokens: ctx.tokens, memoryInjectedCount: ctx.count };
     }
 
     if (existingPrompt) {
       return {
-        ...args,
+        ...nextArgs,
         prompt: `${ctx.text}\n\n${existingPrompt}`,
         memoryInjectedTokens: ctx.tokens,
         memoryInjectedCount: ctx.count
       };
     }
 
-    return args;
+    return nextArgs;
   }
 }
 
@@ -661,10 +797,13 @@ export const MCP_MEMORY_TOOLS = Object.freeze([
   }
 ]);
 
-export async function handleMcpMemoryRpc({ body = {}, actor = {}, service, appVersion = '5.25.201' } = {}) {
+export async function handleMcpMemoryRpc({ body = {}, actor = {}, service, profile = null, appVersion = '5.25.202' } = {}) {
   const id = body?.id ?? null;
   const method = String(body?.method || '').trim();
   const params = body?.params && typeof body.params === 'object' ? body.params : {};
+  const serverName = profile?.slug && profile.slug !== 'default'
+    ? `tunlink-memory-${profile.slug}`
+    : 'tunlink-mcp-memory';
 
   if (!method) {
     return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid MCP request: missing method.' } };
@@ -677,7 +816,7 @@ export async function handleMcpMemoryRpc({ body = {}, actor = {}, service, appVe
       result: {
         protocolVersion: '2024-11-05',
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'tunlink-mcp-memory', version: String(appVersion) }
+        serverInfo: { name: serverName, version: String(appVersion), profile: profile?.slug || 'default' }
       }
     };
   }
@@ -693,18 +832,19 @@ export async function handleMcpMemoryRpc({ body = {}, actor = {}, service, appVe
   if (method === 'tools/call') {
     const toolName = String(params.name || '').trim();
     const args = params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
+    const callOpts = profile ? { profile } : {};
     try {
       let result;
       if (toolName === 'memory_search') {
-        result = await service.search({ ...args, compact: true }, actor);
+        result = await service.search({ ...args, compact: true, profile }, actor, callOpts);
       } else if (toolName === 'memory_get') {
-        result = await service.get(args, actor);
+        result = await service.get({ ...args, profile }, actor, callOpts);
       } else if (toolName === 'memory_upsert') {
-        result = await service.upsert(args, actor);
+        result = await service.upsert({ ...args, profile }, actor, callOpts);
       } else if (toolName === 'memory_delete') {
-        result = await service.delete(args, actor);
+        result = await service.delete({ ...args, profile }, actor, callOpts);
       } else if (toolName === 'memory_list_namespaces') {
-        result = await service.listNamespaces(actor);
+        result = await service.listNamespaces(actor, callOpts);
       } else {
         return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown MCP memory tool: ${toolName}` } };
       }
@@ -737,19 +877,24 @@ export async function handleMcpMemoryRpc({ body = {}, actor = {}, service, appVe
   return { jsonrpc: '2.0', id, error: { code: -32601, message: `Unsupported MCP method: ${method}` } };
 }
 
-export function buildMcpClientConfigs({ baseUrl = '', tailscaleUrl = '', lanUrl = '' } = {}) {
+export function buildMcpClientConfigs({ baseUrl = '', tailscaleUrl = '', lanUrl = '', profileSlug = 'default' } = {}) {
   const clean = (u) => String(u || '').replace(/\/+$/, '');
+  const slug = String(profileSlug || 'default').trim().toLowerCase() || 'default';
+  const query = slug !== 'default' ? `?profile=${encodeURIComponent(slug)}` : '';
+  const serverKey = slug !== 'default' ? `tunlink-memory-${slug}` : 'tunlink-memory';
   const primary = clean(tailscaleUrl || lanUrl || baseUrl || 'http://127.0.0.1:48788');
-  const endpoint = `${primary}/mcp/memory`;
+  const endpoint = `${primary}/mcp/memory${query}`;
   const tokenPlaceholder = '<YOUR_TUNLINK_API_KEY>';
 
   return {
+    profile: slug,
+    serverKey,
     endpoint,
-    tailscaleEndpoint: tailscaleUrl ? `${clean(tailscaleUrl)}/mcp/memory` : '',
-    lanEndpoint: lanUrl ? `${clean(lanUrl)}/mcp/memory` : '',
+    tailscaleEndpoint: tailscaleUrl ? `${clean(tailscaleUrl)}/mcp/memory${query}` : '',
+    lanEndpoint: lanUrl ? `${clean(lanUrl)}/mcp/memory${query}` : '',
     antigravity: {
       mcpServers: {
-        'tunlink-memory': {
+        [serverKey]: {
           url: endpoint,
           headers: { Authorization: `Bearer ${tokenPlaceholder}` }
         }
@@ -757,7 +902,7 @@ export function buildMcpClientConfigs({ baseUrl = '', tailscaleUrl = '', lanUrl 
     },
     opencode: {
       mcp: {
-        'tunlink-memory': {
+        [serverKey]: {
           type: 'remote',
           url: endpoint,
           enabled: true,
@@ -767,7 +912,7 @@ export function buildMcpClientConfigs({ baseUrl = '', tailscaleUrl = '', lanUrl 
     },
     hermes: {
       mcp_servers: {
-        'tunlink-memory': {
+        [serverKey]: {
           url: endpoint,
           transport: 'streamable-http',
           headers: { Authorization: `Bearer ${tokenPlaceholder}` }
