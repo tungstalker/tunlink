@@ -116,7 +116,7 @@ test('Frontend menus, subpages, server routes, and circular `!` quick-help UI ar
   assert.match(indexHtml, /\/quick-help\.js/);
   assert.match(indexHtml, /data-subview="gateway"/);
   assert.match(indexHtml, /data-subview="accounts"/);
-  assert.match(indexHtml, /id="btn-header-quick-help"/);
+  assert.match(indexHtml, /id="btn-sidebar-quick-help"/);
   assert.match(indexHtml, /data-aipool-subview="accounts"/);
 
   assert.match(chatHtml, /\/quick-help\.css/);

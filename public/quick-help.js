@@ -557,7 +557,7 @@
         return;
       }
 
-      if (e.target.closest('#btn-header-quick-help') || e.target.closest('#btn-chat-quick-help')) {
+      if (e.target.closest('#btn-header-quick-help') || e.target.closest('#btn-sidebar-quick-help') || e.target.closest('#btn-chat-quick-help')) {
         e.preventDefault();
         if (!state.loaded) {
           loadLibrary(true).then(() => openLibrary());

@@ -1247,12 +1247,15 @@ function renderAll() {
     }
     const sPill = document.getElementById('upd-settings-pill');
     if (sPill) {
+      const commitHash = upd.currentCommit ? ` • ${upd.currentCommit}` : '';
       if (upd.pinnedVersion?.commit || upd.detached) {
         sPill.className = 'pill pill-busy';
-        sPill.textContent = `↩️ Đang ghim ${upd.pinnedVersion?.version || upd.currentCommit || 'bản cũ'}`;
+        sPill.textContent = `↩️ Đang ghim ${upd.pinnedVersion?.version || upd.currentCommit || 'bản cũ'}${commitHash}`;
       } else {
         sPill.className = `pill ${upd.autoUpdate ? 'pill-ok' : 'pill-off'}`;
-        sPill.textContent = upd.autoUpdate ? `Auto-Update: Bật (${upd.intervalMin || 10}p)` : 'Auto-Update: Đang tắt';
+        sPill.textContent = upd.autoUpdate
+          ? `Auto-Update: Bật (${upd.intervalMin || 10}p)${commitHash}`
+          : `Auto-Update: Đang tắt${commitHash}`;
       }
     }
     const pinBanner = document.getElementById('upd-pinned-banner');
@@ -1291,27 +1294,15 @@ function renderAll() {
       const commitTag = upd.currentCommit ? ` (${upd.currentCommit})` : '';
       if (upd.status === 'updating' || upd.status === 'restarting') {
         pill.className = 'pill pill-busy desktop-only clickable-pill';
-        pill.textContent = '⬆️ Đang cập nhật & khởi động lại...';
-      } else if (upd.status === 'checking') {
-        pill.className = 'pill pill-blue desktop-only clickable-pill';
-        pill.textContent = '🔄 Đang kiểm tra GitHub...';
+        pill.textContent = '⬆️ Đang cập nhật...';
       } else if (upd.status === 'update-available') {
         pill.className = 'pill pill-busy desktop-only clickable-pill';
-        pill.textContent = `⬆️ Có bản mới (+${upd.behindCount} commit)`;
-      } else if (upd.status === 'dirty') {
-        pill.className = 'pill pill-busy desktop-only clickable-pill';
-        pill.textContent = `⚠️ Có sửa đổi cục bộ${commitTag}`;
+        pill.textContent = `● Có bản mới (+${upd.behindCount})`;
       } else if (upd.status === 'error') {
         pill.className = 'pill pill-err desktop-only clickable-pill';
-        pill.textContent = `⚠️ Lỗi kiểm tra cập nhật`;
-      } else if (upd.status === 'unsupported') {
-        pill.className = 'pill pill-off desktop-only clickable-pill';
-        pill.textContent = `Bản rời (chưa git clone)`;
-      } else if (upd.pinnedVersion?.commit || upd.detached) {
-        pill.className = 'pill pill-busy desktop-only clickable-pill';
-        pill.textContent = `↩️ Ghim ${upd.pinnedVersion?.version || upd.currentCommit} • Cài đặt`;
+        pill.textContent = '● Lỗi cập nhật';
       } else {
-        pill.className = 'pill pill-idle desktop-only clickable-pill';
+        pill.className = 'pill pill-idle desktop-only clickable-pill hidden';
         pill.textContent = upd.autoUpdate ? `Auto-Update: Bật${commitTag}` : `Auto-Update: Tắt${commitTag}`;
       }
       pill.title = `${upd.lastError || upd.latestMessage || 'Tự động cập nhật từ GitHub'} — Bấm để mở Cài đặt & Rollback phiên bản`;
@@ -8940,14 +8931,9 @@ function showWebShell(sess) {
   document.getElementById('web-login-gate')?.classList.add('hidden');
   document.getElementById('web-shell')?.classList.remove('hidden');
   const logoutBtn = document.getElementById('btn-web-logout');
-  const isLocalNoLogout = Boolean((sess?.isLocal && sess?.authMethod === 'localhost') || sess?.homeLan);
-  if (logoutBtn) {
-    logoutBtn.classList.toggle('hidden', isLocalNoLogout);
-  }
+  if (logoutBtn) logoutBtn.classList.remove('hidden');
   const drawerLogoutBtn = document.getElementById('btn-drawer-logout');
-  if (drawerLogoutBtn) {
-    drawerLogoutBtn.classList.toggle('hidden', isLocalNoLogout);
-  }
+  if (drawerLogoutBtn) drawerLogoutBtn.classList.remove('hidden');
   const domPill = document.getElementById('header-domain-pill');
   if (domPill) {
     const hostLabel = sess?.publicUrl ? sess.publicUrl.replace(/^https?:\/\//, '') : window.location.host;
@@ -9788,8 +9774,51 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
   }
 });
 
+function confirmSwarmLogoutModal() {
+  return new Promise((resolve) => {
+    const modal = document.getElementById('swarm-logout-confirm-modal');
+    const cancelBtn = document.getElementById('btn-cancel-swarm-logout');
+    const confirmBtn = document.getElementById('btn-confirm-swarm-logout');
+    if (!modal || !cancelBtn || !confirmBtn) {
+      resolve(window.confirm('Bạn có chắc chắn muốn đăng xuất khỏi Swarm hiện tại?'));
+      return;
+    }
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      modal.classList.add('hidden');
+      cancelBtn.removeEventListener('click', onCancel);
+      confirmBtn.removeEventListener('click', onConfirm);
+      modal.removeEventListener('click', onBackdrop);
+      document.removeEventListener('keydown', onKey);
+      resolve(ok);
+    };
+    const onCancel = () => finish(false);
+    const onConfirm = () => finish(true);
+    const onBackdrop = (ev) => {
+      if (ev.target === modal) finish(false);
+    };
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') finish(false);
+    };
+    cancelBtn.addEventListener('click', onCancel);
+    confirmBtn.addEventListener('click', onConfirm);
+    modal.addEventListener('click', onBackdrop);
+    document.addEventListener('keydown', onKey);
+    modal.classList.remove('hidden');
+    setTimeout(() => cancelBtn.focus(), 20);
+  });
+}
+
+document.getElementById('btn-swarm-menu-logout')?.addEventListener('click', () => {
+  if (typeof closeHeaderSwarmMenu === 'function') closeHeaderSwarmMenu();
+  document.getElementById('btn-web-logout')?.click();
+});
+
 document.getElementById('btn-web-logout')?.addEventListener('click', async () => {
-  if (!confirm('Đăng xuất và xóa ghi nhớ thiết bị hiện tại khỏi TunLink?')) return;
+  const confirmed = await confirmSwarmLogoutModal();
+  if (!confirmed) return;
   try {
     const res = await fetch('/api/auth/logout', { method: 'POST' });
     const out = await safeReadJson(res);
@@ -9798,7 +9827,7 @@ document.getElementById('btn-web-logout')?.addEventListener('click', async () =>
       return;
     }
     const hasHint = Boolean(meshData?.webAuth?.hasPasswordHint || loginHasHint);
-    showWebLoginGate('Đã đăng xuất thiết bị này.', false, hasHint);
+    showWebLoginGate('Đã đăng xuất khỏi Swarm hiện tại.', false, hasHint);
     detectLoginGateSwarmState(lastLoginSession ? { ...lastLoginSession, isLocal: false } : null);
   } catch (err) {
     showToast(`❌ Lỗi kết nối khi đăng xuất: ${err?.message || 'Network error'}`, 'error');
@@ -30864,6 +30893,17 @@ if (document.readyState === 'loading') {
         }).join('');
       }
     }
+    // Sync to native GTK Desktop top bar when running inside TunLink Desktop app
+    try {
+      if (window.ipc && typeof window.ipc.postMessage === 'function') {
+        window.ipc.postMessage(JSON.stringify({
+          cmd: 'sync_memory_profiles',
+          profiles: state.profiles.map((p) => ({ slug: p.slug, name: p.name, storageMode: p.storageMode })),
+          activeSlug: state.activeProfile || 'default',
+          hostName: state.hostNodeName || ''
+        }));
+      }
+    } catch {}
   }
 
   function getActiveProfileObj() {
@@ -31421,6 +31461,12 @@ if (document.readyState === 'loading') {
       }
     });
   }
+
+  window.openMcpMemoryProfileCreator = function () {
+    if (typeof switchWorkspaceTab === 'function') switchWorkspaceTab('tab-memory');
+    bindOnce();
+    openProfileForm(null);
+  };
 
   window.loadMcpMemoryTab = function () {
     bindHeaderOnce();

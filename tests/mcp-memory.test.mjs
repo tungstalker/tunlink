@@ -558,21 +558,55 @@ test('6. Multi-Profile Manager: CRUD, persistence, secret guard, shared-db names
   }
 });
 
-test('7. Header right-side context switchers group Swarm & Profile and auto-reload profiles on Swarm switch', () => {
+test('7. Top bar Profile switcher, decluttered header, Swarm logout confirm modal, 2K 3-column flex shell & per-Swarm Host sync', () => {
   const indexHtml = fs.readFileSync(path.resolve('public/index.html'), 'utf8');
   const styleCss = fs.readFileSync(path.resolve('public/style.css'), 'utf8');
   const appJs = fs.readFileSync(path.resolve('public/app.js'), 'utf8');
+  const gtkPy = fs.readFileSync(path.resolve('desktop/linux/tunlink-desktop-gtk.py'), 'utf8');
+  const wsTabsJs = fs.readFileSync(path.resolve('public/workspace-tabs-bar.js'), 'utf8');
 
-  const groupStart = indexHtml.indexOf('class="header-context-switchers"');
-  const logoutPos = indexHtml.indexOf('id="btn-web-logout"');
-  const swarmPos = indexHtml.indexOf('id="header-swarm-switcher"');
+  // 1. Profile switcher lives in top Desktop bar (#tunlink-failsafe-topbar) before version badge
+  const topbarStart = indexHtml.indexOf('id="tunlink-failsafe-topbar"');
+  const verPos = indexHtml.indexOf('id="tl-fs-ver"');
   const profPos = indexHtml.indexOf('id="header-profile-switcher"');
-  assert.ok(groupStart !== -1 && logoutPos > groupStart, 'header-context-switchers must be on the right before logout');
-  assert.ok(swarmPos > groupStart && swarmPos < logoutPos, 'header-swarm-switcher must live inside header-context-switchers');
-  assert.ok(profPos > groupStart && profPos < logoutPos, 'header-profile-switcher must live inside header-context-switchers');
-  assert.ok(styleCss.includes('.header-context-switchers'));
-  assert.ok(styleCss.includes('.profile-switcher-btn'));
+  assert.ok(topbarStart !== -1 && profPos > topbarStart && profPos < verPos, 'Profile switcher must be in top bar before version badge');
+  assert.ok(gtkPy.includes('btn_profile = Gtk.MenuButton'));
+  assert.ok(gtkPy.includes('elif cmd == "sync_memory_profiles":'));
 
+  // 2. Main App Header decluttered (redundant buttons removed, Swarm switcher kept on right)
+  const headerStart = indexHtml.indexOf('<header class="site-header">');
+  const headerEnd = indexHtml.indexOf('</header>', headerStart);
+  const headerHtml = indexHtml.slice(headerStart, headerEnd);
+  assert.equal(headerHtml.includes('id="btn-header-quick-join-swarm"'), false);
+  assert.equal(headerHtml.includes('id="btn-header-guide"'), false);
+  assert.equal(headerHtml.includes('id="btn-header-quick-help"'), false);
+  assert.equal(headerHtml.includes('id="btn-header-theme-toggle"'), false);
+  assert.ok(headerHtml.includes('id="header-swarm-switcher"'));
+  assert.ok(headerHtml.includes('id="btn-swarm-menu-logout"'));
+  assert.ok(headerHtml.includes('id="update-pill"'));
+  assert.ok(headerHtml.includes('clickable-pill hidden'));
+
+  // 3. Quick Help moved next to Guide in left sidebar
+  const guidePos = indexHtml.indexOf('href="/guide"');
+  const qhPos = indexHtml.indexOf('id="btn-sidebar-quick-help"');
+  assert.ok(guidePos !== -1 && qhPos > guidePos && qhPos - guidePos < 350, 'Quick Help must sit right next to Guide in left sidebar');
+
+  // 4. Swarm logout confirmation modal & Settings button exist and work cleanly
+  assert.ok(indexHtml.includes('id="swarm-logout-confirm-modal"'));
+  assert.ok(indexHtml.includes('id="btn-cancel-swarm-logout"'));
+  assert.ok(indexHtml.includes('id="btn-confirm-swarm-logout"'));
+  assert.ok(appJs.includes('function confirmSwarmLogoutModal()'));
+  assert.ok(appJs.includes('const confirmed = await confirmSwarmLogoutModal();'));
+
+  // 5. 2K 3-column flex viewport shell prevents bottom clipping across all 3 columns
+  assert.ok(styleCss.includes('height: 100dvh;'));
+  assert.ok(styleCss.includes('box-sizing: border-box;'));
+  assert.ok(styleCss.includes('padding-bottom: 48px;'));
+  assert.ok(styleCss.includes('scroll-padding-bottom: 48px;'));
+  assert.ok(wsTabsJs.includes('flex: 1 !important;'));
+  assert.ok(wsTabsJs.includes('box-sizing: border-box !important;'));
+
+  // 6. Swarm switch reloads profiles from the new Swarm Host safely
   const swStart = appJs.indexOf('async function switchActiveSwarm(');
   const swEnd = appJs.indexOf('function startRenameSwarm(', swStart);
   const swFn = appJs.slice(swStart, swEnd);

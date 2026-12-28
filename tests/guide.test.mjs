@@ -87,7 +87,7 @@ test('HTTP API: /api/guide serves, saves, persists, blocks secrets, and serves U
   assert.equal(cssRes.status, 200);
   assert.equal(jsRes.status, 200);
   const html = await htmlRes.text();
-  assert.ok(html.includes('id="btn-header-guide"'));
+  assert.ok(html.includes('href="/guide"'));
   assert.ok(html.includes('data-tab="tab-guide"'));
   assert.ok(html.includes('id="guide-root"'));
   assert.ok(html.includes('/guide.js'));

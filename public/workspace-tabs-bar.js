@@ -47,6 +47,7 @@
 
       body.tl-has-ws-tabs {
         padding-top: calc(var(--tl-topbar-h, 0px) + ${TABBAR_HEIGHT_PX}px) !important;
+        box-sizing: border-box !important;
       }
       body.tl-has-ws-tabs .site-header {
         top: calc(var(--tl-topbar-h, 0px) + ${TABBAR_HEIGHT_PX}px) !important;
@@ -58,8 +59,10 @@
       }
       @media (min-width: 920px) {
         body.tl-has-ws-tabs .site-shell {
-          height: calc(100dvh - var(--tl-topbar-h, 0px) - ${TABBAR_HEIGHT_PX}px) !important;
-          max-height: calc(100dvh - var(--tl-topbar-h, 0px) - ${TABBAR_HEIGHT_PX}px) !important;
+          flex: 1 !important;
+          min-height: 0 !important;
+          height: auto !important;
+          max-height: 100% !important;
         }
         body.tl-has-ws-tabs .site-header {
           position: relative !important;

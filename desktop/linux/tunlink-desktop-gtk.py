@@ -887,6 +887,18 @@ def main():
         color: #94a3b8;
         font-size: 11px;
       }
+      .tl-native-btn-profile {
+        background: rgba(16, 185, 129, 0.2);
+        color: #a7f3d0;
+        border: 1px solid rgba(16, 185, 129, 0.5);
+        border-radius: 6px;
+        padding: 3px 10px;
+        font-weight: 700;
+        font-size: 12px;
+      }
+      .tl-native-btn-profile:hover {
+        background: rgba(16, 185, 129, 0.34);
+      }
     """)
     Gtk.StyleContext.add_provider_for_screen(
         Gdk.Screen.get_default(),
@@ -914,6 +926,12 @@ def main():
     btn_reload.get_style_context().add_class("tl-native-btn-reload")
     btn_reload.set_tooltip_text("Tải lại giao diện")
 
+    btn_profile = Gtk.MenuButton(label="🧠 Mặc định (Swarm) ▾")
+    btn_profile.get_style_context().add_class("tl-native-btn-profile")
+    btn_profile.set_tooltip_text("Chuyển nhanh Profile MCP Memory theo Host Swarm hiện tại")
+    profile_menu = Gtk.Menu()
+    btn_profile.set_popup(profile_menu)
+
     lbl_status = Gtk.Label(label=f"TunLink Desktop v{APP_VERSION}")
     lbl_status.get_style_context().add_class("tl-native-status")
     lbl_status.set_ellipsize(3)
@@ -923,6 +941,7 @@ def main():
     topbar.pack_start(btn_update, False, False, 0)
     topbar.pack_start(btn_reload, False, False, 0)
     topbar.pack_end(lbl_status, False, False, 4)
+    topbar.pack_end(btn_profile, False, False, 4)
 
     root_vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
     root_vbox.pack_start(topbar, False, False, 0)
@@ -1115,6 +1134,41 @@ def main():
             run_update_check()
         elif cmd == "open_external_url":
             open_in_os_browser((msg.get("url") or "").strip())
+        elif cmd == "sync_memory_profiles":
+            profiles = msg.get("profiles") if isinstance(msg.get("profiles"), list) else []
+            active_slug = str(msg.get("activeSlug") or "default").strip()
+            host_name = str(msg.get("hostName") or "").strip()
+
+            def rebuild_profile_menu():
+                for child in profile_menu.get_children():
+                    profile_menu.remove(child)
+                active_label = active_slug or "Mặc định (Swarm)"
+                for p in profiles:
+                    slug = str(p.get("slug") or "default")
+                    name = str(p.get("name") or slug)
+                    is_iso = p.get("storageMode") == "isolated-db"
+                    is_act = slug == active_slug
+                    if is_act:
+                        active_label = name
+                    prefix = "✅ " if is_act else ("🔒 " if is_iso else "🔗 ")
+                    mi = Gtk.MenuItem(label=f"{prefix}{name}")
+                    mi.connect("activate", lambda _w, s=slug: eval_js(f"window.selectMcpMemoryProfile && window.selectMcpMemoryProfile({json.dumps(s)});"))
+                    profile_menu.append(mi)
+                if profiles:
+                    profile_menu.append(Gtk.SeparatorMenuItem())
+                mi_new = Gtk.MenuItem(label="➕ Tạo Profile mới")
+                mi_new.connect("activate", lambda *_: eval_js("window.openMcpMemoryProfileCreator && window.openMcpMemoryProfileCreator();"))
+                profile_menu.append(mi_new)
+                mi_mgr = Gtk.MenuItem(label="⚙️ Quản lý Profile")
+                mi_mgr.connect("activate", lambda *_: eval_js("window.switchWorkspaceTab && window.switchWorkspaceTab('tab-memory');"))
+                profile_menu.append(mi_mgr)
+                profile_menu.show_all()
+                btn_profile.set_label(f"🧠 {active_label} ▾")
+                if host_name:
+                    btn_profile.set_tooltip_text(f"Profile MCP Memory (Host: {host_name})")
+                return False
+
+            GLib.idle_add(rebuild_profile_menu)
         elif cmd == "read_clipboard_media":
             req_id = str(msg.get("reqId") or "")
             def read_clip_gtk():

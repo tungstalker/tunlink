@@ -3425,11 +3425,27 @@ html[data-theme="light"] .matrix-ready-label {
   min-width: 0;
 }
 
-/* Desktop & Landscape Tablet (>= 920px): Full-Viewport Cockpit (Zero Outer Page Scroll) */
+/* Desktop & Landscape Tablet (>= 920px): Full-Viewport Flex Cockpit (Zero Bottom Clipping on FHD & 2K) */
 @media (min-width: 920px) {
+  html {
+    height: 100%;
+    overflow: hidden;
+  }
+  body {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    box-sizing: border-box;
+  }
   .site-shell {
-    height: calc(100dvh - var(--tl-topbar-h, 0px));
-    max-height: calc(100dvh - var(--tl-topbar-h, 0px));
+    flex: 1;
+    min-height: 0;
+    height: auto;
+    max-height: 100%;
+    display: flex;
+    flex-direction: column;
     overflow: hidden;
   }
   .site-header {
@@ -3437,12 +3453,17 @@ html[data-theme="light"] .matrix-ready-label {
     position: relative;
     top: 0;
   }
+  .site-header .top-actions {
+    gap: 8px;
+    align-items: center;
+    flex-wrap: nowrap;
+  }
   .app {
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
-    padding: 8px 14px 10px;
+    padding: 8px 14px 0;
     overflow: hidden;
   }
   #default-pw-banner,
@@ -3452,7 +3473,6 @@ html[data-theme="light"] .matrix-ready-label {
   .main-grid {
     flex: 1;
     min-height: 0;
-    height: 100%;
     display: grid;
     grid-template-columns: 204px minmax(0, 1.38fr) minmax(275px, 0.82fr);
     gap: 12px;
@@ -3488,11 +3508,13 @@ html[data-theme="light"] .matrix-ready-label {
     grid-row: auto;
     position: static;
     top: auto;
-    height: 100%;
+    height: auto;
+    min-height: 0;
     max-height: 100%;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 9px 8px;
+    padding: 9px 8px 48px;
+    scroll-padding-bottom: 48px;
   }
   .left-sidebar .workspace-tabs { gap: 4px; }
   .left-sidebar .tab-btn {
@@ -3508,12 +3530,14 @@ html[data-theme="light"] .matrix-ready-label {
   .col-main,
   .col-side {
     grid-column: auto;
-    height: 100%;
+    height: auto;
     min-height: 0;
+    max-height: 100%;
     overflow-y: auto;
     overscroll-behavior: contain;
     padding-right: 4px;
-    padding-bottom: 8px;
+    padding-bottom: 48px;
+    scroll-padding-bottom: 48px;
     gap: 10px;
   }
   .side-modules-container {
@@ -4747,9 +4771,31 @@ html[data-theme="light"] .matrix-ready-label {
 .header-context-switchers {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   margin-left: auto;
   flex-shrink: 0;
+}
+.swarm-menu-danger-foot {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(239, 68, 68, 0.28);
+}
+.swarm-logout-btn {
+  width: 100%;
+  justify-content: center;
+}
+.swarm-session-card {
+  border-color: rgba(239, 68, 68, 0.35);
+}
+.swarm-logout-dialog {
+  max-width: 440px;
+  width: calc(100% - 28px);
+}
+.swarm-logout-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
 }
 .profile-switcher-btn {
   border-color: rgba(16, 185, 129, 0.45);

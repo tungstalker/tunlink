@@ -77,6 +77,7 @@
         background: rgba(9, 13, 24, 0.96);
         color: #f8fafc;
         border-bottom: 1px solid rgba(56, 189, 248, 0.28);
+        overflow: visible;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
         font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -99,6 +100,24 @@
       #${BAR_ID} .tl-fs-right {
         margin-left: auto;
         flex-shrink: 0;
+        overflow: visible;
+      }
+      #${BAR_ID} .tl-fs-profile-switcher {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+      }
+      #${BAR_ID} .profile-switcher-btn {
+        height: 26px;
+        padding: 0 9px;
+        font-size: 12px;
+        max-width: 210px;
+        white-space: nowrap;
+      }
+      #${BAR_ID} .swarm-switcher-menu {
+        top: calc(100% + 6px);
+        right: 0;
+        z-index: 2147483050;
       }
       #${BAR_ID} .tl-fs-btn {
         display: inline-flex !important;

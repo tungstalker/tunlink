@@ -58,6 +58,25 @@
       <span id="tl-fs-status" class="tl-fs-status"></span>
     </div>
     <div class="tl-fs-right" style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+      <div id="header-profile-switcher" class="swarm-switcher profile-switcher tl-fs-profile-switcher">
+        <button type="button" id="btn-header-profile-toggle" class="swarm-switcher-btn profile-switcher-btn" aria-haspopup="true" aria-expanded="false" title="Chuyển nhanh Profile MCP Memory theo Host Swarm hiện tại">
+          <span class="profile-switcher-dot"></span>
+          <span id="header-profile-name" class="swarm-switcher-name">Mặc định (Swarm)</span>
+          <span id="header-profile-mode" class="swarm-switcher-count">🔗</span>
+          <span class="swarm-switcher-caret">▾</span>
+        </button>
+        <div id="header-profile-menu" class="swarm-switcher-menu hidden" role="menu">
+          <div class="swarm-menu-head">
+            <strong>🧠 Profile MCP</strong>
+            <span id="header-profile-menu-meta" class="muted small-text">Host</span>
+          </div>
+          <div id="header-profile-menu-list" class="swarm-menu-list"></div>
+          <div class="swarm-menu-foot">
+            <button type="button" id="btn-header-profile-new" class="btn btn-accent btn-xs">+ Tạo Profile mới</button>
+            <button type="button" id="btn-header-profile-manage" class="btn btn-ghost btn-xs">⚙️ Quản lý</button>
+          </div>
+        </div>
+      </div>
       <span id="tl-fs-ver" class="tl-fs-ver"></span>
       <button type="button" id="tl-fs-reload-btn" class="tl-fs-btn tl-fs-btn-reload" title="Tải lại trang">↻</button>
     </div>
@@ -194,16 +213,12 @@
         </a>
 
         <div class="top-actions">
-          <button type="button" id="btn-header-quick-join-swarm" class="btn btn-accent btn-sm mob-hide-header" title="Gia nhập máy hiện tại vào Swarm này (1-Click)">🤝 <span>Join Swarm</span></button>
-          <button type="button" id="update-pill" class="pill pill-idle desktop-only clickable-pill" title="Bấm để mở Cài đặt Tự động cập nhật & Rollback phiên bản GitHub">Auto-Update: Bật</button>
+          <button type="button" id="update-pill" class="pill pill-busy desktop-only clickable-pill hidden" title="Bấm để mở Cài đặt Tự động cập nhật & Rollback phiên bản GitHub">⬆️</button>
           <div id="ui-mode-switcher" class="ui-mode-switcher" role="group" aria-label="Chế độ giao diện Easy / Advanced">
             <button type="button" id="btn-ui-mode-easy" class="ui-mode-btn" data-ui-mode="easy" title="Giao diện đơn giản, tinh gọn cho thao tác hằng ngày">✨ <span>Easy</span></button>
             <button type="button" id="btn-ui-mode-advanced" class="ui-mode-btn active" data-ui-mode="advanced" title="Giao diện đầy đủ tất cả tính năng chuyên sâu">🛠️ <span>Advanced</span></button>
           </div>
-          <button type="button" class="theme-toggle-btn" id="btn-header-theme-toggle" data-theme-toggle data-theme-compact="1" data-no-i18n></button>
-          <button type="button" id="btn-header-guide" class="btn btn-ghost btn-sm mob-hide-header" title="Mở Hướng dẫn sử dụng &amp; Mô tả tính năng">📖 <span class="desktop-only">Hướng dẫn</span></button>
-          <button type="button" id="btn-header-quick-help" class="btn btn-ghost btn-sm" title="Mở Thư viện Hướng dẫn Nhanh &amp; Bật/Tắt chấm ! gợi ý"><span class="ql-hdr-badge">!</span> <span class="desktop-only">Trợ giúp nhanh</span></button>
-          <button type="button" id="btn-check-update" class="btn btn-ghost btn-sm">🔄 Cập nhật</button>
+          <button type="button" id="btn-check-update" class="btn btn-ghost btn-sm" title="Kiểm tra & cập nhật TunLink từ GitHub">🔄 Cập nhật</button>
           <div id="desktop-native-controls" class="desktop-native-controls hidden">
             <button type="button" id="btn-desktop-pin" class="btn btn-ghost btn-sm" title="Ghim cửa sổ TunLink luôn nổi trên cùng">📌</button>
             <button type="button" id="btn-desktop-hub" class="btn btn-ghost btn-sm" title="Đổi Hub / Kết nối máy khác">🔀 <span class="desktop-only">Hub</span></button>
@@ -226,29 +241,12 @@
                   <button type="button" id="btn-header-swarm-join" class="btn btn-accent btn-xs">+ Tham gia Swarm khác</button>
                   <button type="button" id="btn-header-swarm-manage" class="btn btn-ghost btn-xs">⚙️ Quản lý</button>
                 </div>
-              </div>
-            </div>
-            <div id="header-profile-switcher" class="swarm-switcher profile-switcher">
-              <button type="button" id="btn-header-profile-toggle" class="swarm-switcher-btn profile-switcher-btn" aria-haspopup="true" aria-expanded="false" title="Chuyển nhanh Profile MCP Memory theo Host Swarm hiện tại">
-                <span class="profile-switcher-dot"></span>
-                <span id="header-profile-name" class="swarm-switcher-name">default</span>
-                <span id="header-profile-mode" class="swarm-switcher-count">🔗</span>
-                <span class="swarm-switcher-caret">▾</span>
-              </button>
-              <div id="header-profile-menu" class="swarm-switcher-menu hidden" role="menu">
-                <div class="swarm-menu-head">
-                  <strong>🧠 Profile MCP</strong>
-                  <span id="header-profile-menu-meta" class="muted small-text">Host</span>
-                </div>
-                <div id="header-profile-menu-list" class="swarm-menu-list"></div>
-                <div class="swarm-menu-foot">
-                  <button type="button" id="btn-header-profile-new" class="btn btn-accent btn-xs">+ Tạo Profile mới</button>
-                  <button type="button" id="btn-header-profile-manage" class="btn btn-ghost btn-xs">⚙️ Quản lý</button>
+                <div class="swarm-menu-danger-foot">
+                  <button type="button" id="btn-swarm-menu-logout" class="btn btn-danger-xs swarm-logout-btn">🚪 Đăng xuất khỏi Swarm</button>
                 </div>
               </div>
             </div>
           </div>
-          <button type="button" id="btn-web-logout" class="btn btn-danger-xs hidden" title="Đăng xuất thiết bị này">🚪 <span class="desktop-only">Đăng xuất</span></button>
           <button type="button" id="btn-mobile-menu-toggle" class="btn mob-menu-trigger" aria-label="Mở menu đầy đủ tính năng" aria-controls="mobile-all-menu-drawer" aria-expanded="false">
             <span class="mob-menu-ic">☰</span>
             <span>Menu</span>
@@ -362,6 +360,7 @@
             <div class="sidebar-section-label sidebar-group-label" data-easy="1">TÙY CHỈNH &amp; HƯỚNG DẪN</div>
             <a href="/customize" class="tab-btn" data-tab="tab-customize" data-slug="customize"><span class="nav-ic">🎨</span><span>Tùy biến</span></a>
             <a href="/guide" class="tab-btn" data-tab="tab-guide" data-slug="guide" data-easy="1"><span class="nav-ic">📖</span><span>Hướng dẫn sử dụng</span></a>
+            <button type="button" id="btn-sidebar-quick-help" class="tab-btn" data-easy="1" title="Mở Thư viện Hướng dẫn Nhanh &amp; Bật/Tắt chấm ! gợi ý"><span class="nav-ic">❓</span><span>Trợ giúp nhanh</span></button>
             <a href="/feedback" class="tab-btn" data-tab="tab-feedback" data-slug="feedback" data-easy="1"><span class="nav-ic">📢</span><span>Góp ý phần mềm</span><span id="nav-feedback-badge" class="nav-badge hidden">0</span></a>
             <a href="/security" class="tab-btn" data-tab="tab-security" data-slug="security" data-easy="1"><span class="nav-ic">⚙️</span><span>Cài đặt &amp; Bảo mật</span></a>
             <a href="/download" class="tab-btn" id="btn-sidebar-download-sw" data-easy="1"><span class="nav-ic">⬇️</span><span>Tải phần mềm</span></a>
@@ -2141,6 +2140,17 @@
           <!-- TAB 6: SECURITY, TRUSTED DEVICES, CHANGE PASSWORD & /1 /2 /3 SLOTS -->
           <div id="tab-security" class="tab-pane hidden">
             <div id="slot-settings-scope-banner" class="slot-focus-banner hidden"></div>
+
+            <!-- Swarm Session & Destructive Logout Card (Web & Desktop App) -->
+            <section id="card-swarm-session-settings" class="card mb-12 swarm-session-card">
+              <div class="card-head">
+                <div>
+                  <h2>🚪 Phiên đăng nhập &amp; Swarm hiện tại</h2>
+                  <span class="muted small-text">Đăng xuất khỏi Swarm sẽ xóa phiên đăng nhập của thiết bị này và đưa bạn về màn hình đăng nhập.</span>
+                </div>
+                <button type="button" id="btn-web-logout" class="btn btn-danger-xs" title="Đăng xuất khỏi Swarm hiện tại">🚪 Đăng xuất khỏi Swarm</button>
+              </div>
+            </section>
 
             <!-- Per-Machine Local AI Engine & Startup Guard Card -->
             <section id="card-local-ai-engine-settings" class="card mb-12">
@@ -6475,6 +6485,24 @@
           <button type="submit" id="btn-save-dtp-modal" class="btn btn-xs btn-primary">💾 Lưu Daily Task</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Swarm Logout Confirmation Modal (Web & Desktop App) -->
+  <div id="swarm-logout-confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="swarm-logout-modal-title">
+    <div class="modal-dialog swarm-logout-dialog">
+      <div class="modal-head">
+        <h3 id="swarm-logout-modal-title">🚪 Xác nhận đăng xuất khỏi Swarm</h3>
+      </div>
+      <div class="modal-body">
+        <p class="small-text" style="margin:0;line-height:1.5;">
+          Bạn có chắc chắn muốn đăng xuất khỏi Swarm hiện tại? Phiên đăng nhập của thiết bị này sẽ bị xóa và bạn sẽ quay về màn hình đăng nhập.
+        </p>
+      </div>
+      <div class="modal-actions swarm-logout-actions">
+        <button type="button" id="btn-cancel-swarm-logout" class="btn btn-ghost btn-sm">Hủy</button>
+        <button type="button" id="btn-confirm-swarm-logout" class="btn btn-danger-xs btn-sm">🚪 Xác nhận đăng xuất</button>
+      </div>
     </div>
   </div>
 
