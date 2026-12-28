@@ -2456,6 +2456,13 @@ function renderMessages(messages, jobs) {
     if (m.meta?.orchestration && typeof m.meta.orchestration === 'object') {
       extraJobHtml += renderOrchestrationCard(m.meta.orchestration);
     }
+    if (isAssistant && m.meta?.brainToast) {
+      const cap = Array.isArray(m.meta.brainCaptured) ? m.meta.brainCaptured[0] : null;
+      const undoBtn = cap?.id && cap?.kind
+        ? ` <button type="button" class="btn btn-xs btn-ghost" onclick="undoBrainCapture('${esc(m.meta.brainProfile || 'default')}','${esc(cap.kind)}','${esc(cap.id)}',this)">↩ Undo</button>`
+        : '';
+      extraJobHtml += `<div class="muted small-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><span>🧠 ${esc(m.meta.brainToast)}</span>${undoBtn}<a href="/memory" class="small-text">Sửa</a></div>`;
+    }
     let footerHtml = '';
 
     if (isAssistant) {
@@ -9390,6 +9397,24 @@ async function packCurrentSkillsHarnessToProfile(btn) {
     if (btn) { btn.disabled = false; btn.textContent = prevText || '📦 Gói vào Profile'; }
   }
 }
+
+window.undoBrainCapture = async function (profile, kind, id, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/memory/brain/undo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile, kind, id })
+    });
+    const d = await safeReadJson(res);
+    if (!res.ok || !d?.ok) return showToast(`❌ ${d?.error || res.status}`);
+    if (btn) btn.textContent = '✅ Đã hoàn tác';
+    showToast('↩ Đã hoàn tác mục tự ghi nhớ.');
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi Undo'}`);
+    if (btn) btn.disabled = false;
+  }
+};
 
 function initSkillsRulesControls() {
   fetchSkillsRulesState();

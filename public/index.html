@@ -4805,7 +4805,15 @@
                     1 nguồn trí nhớ dài hạn duy nhất (WAL + FTS5 BM25) dùng chung cho Antigravity, OpenCode, Hermes và Ollama workers qua Tailscale/LAN. Không lưu trạng thái task tạm thời hay secret/token thật.
                   </p>
                 </div>
-                <div class="btn-group">
+                <div class="btn-group" style="flex-wrap:wrap;align-items:center;">
+                  <span id="mcp-sync-status-pill" class="pill pill-idle" title="Trạng thái đồng bộ Antigravity">⏳ Sync</span>
+                  <button type="button" id="btn-mcp-sync-agy" class="btn btn-accent btn-xs">🔄 Sync Antigravity</button>
+                  <label class="checkbox-inline small-text" title="Đồng bộ thêm vào .agents/ của workspace">
+                    <input type="checkbox" id="mcp-sync-workspace-cb" />
+                    <span>.agents/</span>
+                  </label>
+                  <button type="button" id="btn-mcp-consolidate" class="btn btn-secondary btn-xs" title="Dreaming: gộp trùng lặp, hạ tier HOT→WARM→COLD">🌙 Dreaming</button>
+                  <button type="button" id="btn-mcp-migrate" class="btn btn-ghost btn-xs" title="Chuyển manifest cũ sang 6 bảng SQLite (không xóa dữ liệu gốc)">📦 Migrate Manifest</button>
                   <span id="mcp-mem-total-pill" class="pill pill-idle">0 bản ghi</span>
                   <span id="mcp-mem-draft-pill" class="pill pill-idle">0 draft</span>
                   <span id="mcp-mem-ns-pill" class="pill pill-idle">0 namespace</span>
@@ -4825,6 +4833,40 @@
                 </div>
               </div>
               <div id="mcp-prof-summary" class="mcp-prof-summary mt-8"></div>
+
+              <div class="brain-identity-bar mt-8">
+                <span id="mcp-identity-summary" class="small-text">👤 Đang tải User Identity...</span>
+                <button type="button" id="btn-mcp-identity-edit" class="btn btn-ghost btn-xs">✏️ Sửa Identity</button>
+              </div>
+              <form id="mcp-identity-form" class="task-form mcp-prof-form hidden mt-8" novalidate>
+                <div class="form-row">
+                  <label><span>Phạm vi</span><select id="bi-scope"><option value="__global__">🌐 Mặc định toàn cục</option><option value="profile">📁 Ghi đè cho Profile hiện tại</option></select></label>
+                  <label><span>Username</span><input id="bi-username" type="text" placeholder="TungStalker" /></label>
+                  <label><span>Tên gọi</span><input id="bi-preferred-name" type="text" placeholder="Tùng" /></label>
+                  <label><span>Cách xưng hô</span><input id="bi-salutation" type="text" placeholder="anh Tùng" /></label>
+                  <label><span>Ngôn ngữ</span><input id="bi-language" type="text" value="vi" /></label>
+                </div>
+                <div class="form-row">
+                  <label style="flex:1;"><span>Ghi chú giọng văn (tone_notes)</span><input id="bi-tone-notes" type="text" placeholder="Ngắn gọn, tiếng Việt tự nhiên..." /></label>
+                  <button type="submit" class="btn btn-primary btn-xs" style="align-self:flex-end;">💾 Lưu Identity</button>
+                </div>
+              </form>
+
+              <div id="mcp-evo-candidates-box" class="brain-evo-strip hidden mt-12">
+                <strong class="small-text">🧬 Evolution Candidates (Chờ duyệt — không tự sửa Rule/Skill/Harness)</strong>
+                <div id="mcp-evo-candidates-list" class="files-list mt-8"></div>
+              </div>
+
+              <div id="brain-hub-tabs" class="brain-tabs mt-12">
+                <button type="button" class="brain-tab-btn active" data-brain-tab="memory">🧠 Memory <span id="btab-cnt-memory" class="pill pill-idle">0</span></button>
+                <button type="button" class="brain-tab-btn" data-brain-tab="skills">⚡ Skills <span id="btab-cnt-skills" class="pill pill-idle">0</span></button>
+                <button type="button" class="brain-tab-btn" data-brain-tab="harness">🧪 Harness <span id="btab-cnt-harness" class="pill pill-idle">0</span></button>
+                <button type="button" class="brain-tab-btn" data-brain-tab="rules">🛡️ Rules <span id="btab-cnt-rules" class="pill pill-idle">0</span></button>
+                <button type="button" class="brain-tab-btn" data-brain-tab="plugins">🔌 Plugins <span id="btab-cnt-plugins" class="pill pill-idle">0</span></button>
+                <button type="button" class="brain-tab-btn" data-brain-tab="devices">🖥️ Devices / Infra <span id="btab-cnt-devices" class="pill pill-idle">0</span></button>
+              </div>
+
+              <div id="brain-pane-memory" class="brain-pane mt-12">
 
               <form id="mcp-prof-form" class="task-form mcp-prof-form hidden mt-12" novalidate>
                 <input type="hidden" id="mcp-prof-edit-mode" value="create" />
@@ -5039,6 +5081,106 @@
 
               <div id="mcp-mem-list" class="files-list mt-12">
                 <p class="muted small-text">Đang tải bộ nhớ tập trung...</p>
+              </div>
+              </div>
+
+              <div id="brain-pane-skills" class="brain-pane hidden mt-12">
+                <form id="brain-skill-form" class="task-form mcp-mem-form" novalidate>
+                  <div class="form-row">
+                    <label><span>Slug</span><input id="bsk-slug" type="text" placeholder="vd: systematic-debugging" /></label>
+                    <label><span>Tên Skill *</span><input id="bsk-name" type="text" placeholder="Tên kỹ năng" /></label>
+                    <label><span>Triggers (dấu phẩy)</span><input id="bsk-triggers" type="text" placeholder="bug, lỗi, debug" /></label>
+                    <label class="checkbox-inline" style="align-self:flex-end;"><input id="bsk-enabled" type="checkbox" checked /><span>Bật</span></label>
+                  </div>
+                  <label><span>Mô tả (SKILL.md description)</span><input id="bsk-desc" type="text" placeholder="Mô tả ngắn gọn khi nào kích hoạt" /></label>
+                  <label><span>Nội dung SKILL.md *</span><textarea id="bsk-content" rows="4" placeholder="Quy trình từng bước..."></textarea></label>
+                  <div class="form-footer"><span class="muted small-text">Tự động xuất ra <code>~/.gemini/config/skills/&lt;slug&gt;/SKILL.md</code> khi Sync Antigravity.</span><button type="submit" class="btn btn-primary btn-xs">💾 Lưu Skill</button></div>
+                </form>
+                <div id="brain-skills-list" class="files-list mt-12"></div>
+              </div>
+
+              <div id="brain-pane-harness" class="brain-pane hidden mt-12">
+                <form id="brain-harness-form" class="task-form mcp-mem-form" novalidate>
+                  <div class="form-row">
+                    <label><span>Stack</span><input id="bh-stack" type="text" placeholder="Node.js ESM • Web UI" /></label>
+                    <label><span>Role Split</span><input id="bh-role-split" type="text" placeholder="Architect ↔ Local Swarm Workers" /></label>
+                    <label class="checkbox-inline" style="align-self:flex-end;"><input id="bh-enabled" type="checkbox" checked /><span>Bật Harness</span></label>
+                  </div>
+                  <div class="form-row">
+                    <label><span>Test command</span><input id="bh-test-cmd" type="text" placeholder="node --test tests/*.test.mjs" /></label>
+                    <label><span>Build / Check command</span><input id="bh-build-cmd" type="text" placeholder="node --check src/server.mjs" /></label>
+                    <label><span>Lint command</span><input id="bh-lint-cmd" type="text" /></label>
+                  </div>
+                  <div class="form-row">
+                    <label><span>Verification gates</span><input id="bh-verify-gates" type="text" /></label>
+                    <label><span>Sandbox / Failover</span><input id="bh-sandbox" type="text" /></label>
+                    <label><span>Token budget policy</span><input id="bh-token-budget" type="text" /></label>
+                  </div>
+                  <label><span>Protected paths (phân cách dấu phẩy)</span><input id="bh-protected" type="text" placeholder="data/, .env, src/auth.mjs" /></label>
+                  <label><span>Checklist kiểm chứng</span><textarea id="bh-checklist" rows="4"></textarea></label>
+                  <div class="form-footer"><span class="muted small-text">Xuất thành rule <code>tunlink-harness.md</code> (<code>trigger: model_decision</code>).</span><button type="submit" class="btn btn-primary btn-xs">💾 Lưu Harness</button></div>
+                </form>
+              </div>
+
+              <div id="brain-pane-rules" class="brain-pane hidden mt-12">
+                <form id="brain-rule-form" class="task-form mcp-mem-form" novalidate>
+                  <div class="form-row">
+                    <label><span>Slug</span><input id="brl-slug" type="text" placeholder="vd: release-workflow" /></label>
+                    <label><span>Tiêu đề *</span><input id="brl-title" type="text" /></label>
+                    <label><span>Trigger (Antigravity)</span><select id="brl-trigger"><option value="always_on">always_on</option><option value="model_decision">model_decision</option><option value="glob">glob</option><option value="manual">manual</option></select></label>
+                    <label><span>Ưu tiên</span><select id="brl-priority"><option value="always">always</option><option value="high">high</option><option value="normal">normal</option></select></label>
+                  </div>
+                  <div class="form-row">
+                    <label><span>Description (bắt buộc cho model_decision)</span><input id="brl-desc" type="text" /></label>
+                    <label><span>Globs (cho trigger: glob)</span><input id="brl-globs" type="text" placeholder="src/**/*.mjs, tests/*.mjs" /></label>
+                    <label class="checkbox-inline" style="align-self:flex-end;"><input id="brl-enabled" type="checkbox" checked /><span>Bật</span></label>
+                  </div>
+                  <label><span>Nội dung Rule (&lt; 24,000 bytes) *</span><textarea id="brl-content" rows="4"></textarea></label>
+                  <div class="form-footer"><span class="muted small-text">Tổng <code>always_on</code> tự kiểm soát ≤ 20,000 tokens.</span><button type="submit" class="btn btn-primary btn-xs">💾 Lưu Rule</button></div>
+                </form>
+                <div id="brain-rules-list" class="files-list mt-12"></div>
+              </div>
+
+              <div id="brain-pane-plugins" class="brain-pane hidden mt-12">
+                <form id="brain-plugin-form" class="task-form mcp-mem-form" novalidate>
+                  <div class="form-row">
+                    <label><span>Slug</span><input id="bpl-slug" type="text" /></label>
+                    <label><span>Tên Plugin *</span><input id="bpl-name" type="text" /></label>
+                    <label><span>Source</span><select id="bpl-source"><option value="tunlink">tunlink</option><option value="antigravity">antigravity</option><option value="external">external</option></select></label>
+                    <label><span>Transport</span><select id="bpl-transport"><option value="streamable-http">streamable-http</option><option value="stdio">stdio</option></select></label>
+                  </div>
+                  <div class="form-row">
+                    <label><span>Endpoint / Command</span><input id="bpl-endpoint" type="text" placeholder="/mcp/memory" /></label>
+                    <label><span>Mô tả</span><input id="bpl-desc" type="text" /></label>
+                    <label class="checkbox-inline" style="align-self:flex-end;"><input id="bpl-enabled" type="checkbox" checked /><span>Bật</span></label>
+                  </div>
+                  <div class="form-footer"><span class="muted small-text">Không lưu token/secret vào endpoint.</span><button type="submit" class="btn btn-primary btn-xs">💾 Lưu Plugin</button></div>
+                </form>
+                <div id="brain-plugins-list" class="files-list mt-12"></div>
+              </div>
+
+              <div id="brain-pane-devices" class="brain-pane hidden mt-12">
+                <form id="brain-device-form" class="task-form mcp-mem-form" novalidate>
+                  <div class="form-row">
+                    <label><span>Device ID</span><input id="bdv-id" type="text" placeholder="tự tạo nếu trống" /></label>
+                    <label><span>Hostname</span><input id="bdv-hostname" type="text" placeholder="vd: node-gpu-01" /></label>
+                    <label><span>Alias</span><input id="bdv-alias" type="text" placeholder="vd: Máy RTX 3080" /></label>
+                    <label><span>OS</span><input id="bdv-os" type="text" placeholder="Ubuntu 24.04" /></label>
+                  </div>
+                  <div class="form-row">
+                    <label><span>LAN IP</span><input id="bdv-lan-ip" type="text" placeholder="192.168.1.100" /></label>
+                    <label><span>Mesh IP (Tailscale)</span><input id="bdv-mesh-ip" type="text" placeholder="100.x.y.z" /></label>
+                    <label><span>SSH User</span><input id="bdv-ssh-user" type="text" /></label>
+                    <label><span>Ports</span><input id="bdv-ports" type="text" placeholder="22, 48788" /></label>
+                  </div>
+                  <div class="form-row">
+                    <label><span>Services</span><input id="bdv-services" type="text" placeholder="ssh, ollama, tunlink" /></label>
+                    <label><span>Hardware notes</span><input id="bdv-hw" type="text" placeholder="24GB VRAM, 62GB RAM" /></label>
+                    <label><span>🔒 Mật khẩu / SSH Key (tự mã hóa vào Vault)</span><input id="bdv-secret" type="password" autocomplete="new-password" placeholder="Không lưu plaintext vào SQLite" /></label>
+                  </div>
+                  <div class="form-footer"><span class="muted small-text">Secret được mã hóa AES-256-GCM trong Vault, DB chỉ giữ <code>vault://ssh/&lt;id&gt;</code>.</span><button type="submit" class="btn btn-primary btn-xs">💾 Lưu Thiết bị</button></div>
+                </form>
+                <div id="brain-devices-list" class="files-list mt-12"></div>
               </div>
             </section>
           </div>
@@ -6546,6 +6688,7 @@
   <script src="/update-reload-guard.js"></script>
   <script src="/tab-lock.js"></script>
   <script src="/app.js"></script>
+  <script src="/brain-hub.js"></script>
   <script src="/vms.js"></script>
   <script src="/ext-api.js"></script>
   <script src="/model-lab.js"></script>

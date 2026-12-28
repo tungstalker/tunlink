@@ -171,6 +171,10 @@ export class McpMemoryStore {
     return this._call('stats', {}, opts);
   }
 
+  async brainCall(op, params = {}, opts) {
+    return this._call(op, params, opts);
+  }
+
   async close() {
     this._closed = true;
     const proc = this._proc;

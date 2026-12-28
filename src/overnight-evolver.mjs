@@ -72,6 +72,7 @@ export class OvernightEvolver {
     enqueueTraceFn = null,
     reflectWithLocalAiFn = null,
     publishAllianceKnowledgeFn = null,
+    brainConsolidateFn = null,
     onCycleCompleteFn = null,
     nowFn = () => Date.now()
   } = {}) {
@@ -88,6 +89,7 @@ export class OvernightEvolver {
     this.enqueueTraceFn = enqueueTraceFn;
     this.reflectWithLocalAiFn = reflectWithLocalAiFn;
     this.publishAllianceKnowledgeFn = publishAllianceKnowledgeFn;
+    this.brainConsolidateFn = typeof brainConsolidateFn === 'function' ? brainConsolidateFn : null;
     this.onCycleCompleteFn = typeof onCycleCompleteFn === 'function' ? onCycleCompleteFn : null;
     this.nowFn = nowFn;
 
@@ -406,6 +408,15 @@ export class OvernightEvolver {
           }
         } catch (err) {
           cycle.warnings.push(`alliance_publish_failed:${err?.message || 'error'}`);
+        }
+      }
+
+      // 5b) Dreaming memory consolidation (merge duplicates, decay HOT->WARM->COLD, flag weak skills)
+      if (this.brainConsolidateFn) {
+        try {
+          cycle.brainConsolidation = await this.brainConsolidateFn();
+        } catch (err) {
+          cycle.warnings.push(`brain_consolidate_failed:${err?.message || 'error'}`);
         }
       }
 

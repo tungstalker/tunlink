@@ -293,6 +293,9 @@ export class CentralMemoryService {
         namespaces: requestedNs,
         tags: params.tags || [],
         confidence,
+        tier: String(params.tier || '').trim().toUpperCase(),
+        include_archived: Boolean(params.include_archived ?? params.includeArchived ?? false),
+        track_hits: Boolean(params.track_hits ?? params.trackHits ?? false),
         include_drafts: includeDrafts || confidence === 'draft',
         limit,
         offset,
@@ -399,7 +402,11 @@ export class CentralMemoryService {
       tags: params.tags || [],
       source_node: String(params.source_node || a.nodeId || '').trim(),
       source_agent: String(params.source_agent || a.agentName || a.role || '').trim(),
-      confidence
+      confidence,
+      ...(params.tier ? { tier: String(params.tier).trim().toUpperCase() } : {}),
+      ...(params.confidence_score !== undefined ? { confidence_score: Number(params.confidence_score) } : {}),
+      ...(params.source_turn_id ? { source_turn_id: String(params.source_turn_id) } : {}),
+      ...(params.archived !== undefined ? { archived: Boolean(params.archived) } : {})
     });
 
     return {
@@ -524,7 +531,8 @@ export class CentralMemoryService {
     maxTokens = 0,
     timeoutMs = DEFAULT_PREINJECT_TIMEOUT_MS,
     actor = null,
-    profile = null
+    profile = null,
+    identityHeader = ''
   } = {}) {
     if (disableMemoryInject === true || disable_memory_inject === true) {
       return { injected: false, reason: 'disabled_by_task', text: '', tokens: 0, count: 0 };
@@ -646,7 +654,8 @@ export class CentralMemoryService {
       }
     }
 
-    const combined = [finalPolicy, memoryBlock].filter(Boolean).join('\n\n');
+    const cleanIdHeader = String(identityHeader || '').trim();
+    const combined = [cleanIdHeader, finalPolicy, memoryBlock].filter(Boolean).join('\n\n');
     if (!combined) {
       return { injected: false, reason: queryText ? 'no_matches' : 'empty_query', text: '', tokens: 0, count: 0 };
     }
@@ -895,8 +904,8 @@ export function buildMcpClientConfigs({ baseUrl = '', tailscaleUrl = '', lanUrl 
     antigravity: {
       mcpServers: {
         [serverKey]: {
-          url: endpoint,
-          headers: { Authorization: `Bearer ${tokenPlaceholder}` }
+          serverUrl: endpoint,
+          headers: { Authorization: 'Bearer ${TUNLINK_API_KEY}' }
         }
       }
     },

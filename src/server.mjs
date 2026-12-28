@@ -432,6 +432,11 @@ import {
   buildMcpClientConfigs
 } from './mcp-memory-service.mjs';
 import { McpMemoryProfileManager } from './mcp-memory-profiles.mjs';
+import { BrainVault } from './brain-vault.mjs';
+import { interceptAndVaultSecrets } from './brain-secret-interceptor.mjs';
+import { BrainHubService } from './brain-hub.mjs';
+import { runPostTurnReflection, runDreamingConsolidation } from './brain-evolver.mjs';
+import { getAntigravitySyncStatus, syncToAntigravity } from './antigravity-sync.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
@@ -456,7 +461,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.210';
+let APP_VERSION = '5.25.211';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2196,6 +2201,143 @@ const centralMemoryProfiles = new McpMemoryProfileManager({
   sharedStore: centralMemoryStore,
   getConfig: () => config
 });
+const brainVault = new BrainVault({ dataDir: DATA_DIR });
+const brainHub = new BrainHubService({
+  profilesManager: centralMemoryProfiles,
+  vault: brainVault
+});
+
+async function handleBrainApiRequest({ method, subPath, url, body = {}, res }) {
+  const profile = String(body?.profile || body?.profile_slug || url.searchParams.get('profile') || 'default').trim().toLowerCase() || 'default';
+  const baseUrl = `http://127.0.0.1:${Number(config.httpPort) || 48788}`;
+  if (subPath === '/overview' && method === 'GET') {
+    const [counts, identity, syncStatus, candidates] = await Promise.all([
+      brainHub.getCounts(profile),
+      brainHub.getEffectiveIdentity(profile),
+      getAntigravitySyncStatus({ profileSlug: profile, brainHub, baseUrl }).catch(() => ({ status: 'pending_changes', pendingCount: 0, conflictFiles: [] })),
+      brainHub.listCandidates(profile, 'pending')
+    ]);
+    return sendJson(res, 200, { ok: true, profile, counts, identity, syncStatus, pendingCandidates: candidates });
+  }
+  if (subPath === '/identity' && method === 'GET') {
+    const scope = url.searchParams.get('scope') || profile;
+    const [effective, globalRow, overrideRow] = await Promise.all([
+      brainHub.getEffectiveIdentity(scope),
+      brainHub.getIdentity('__global__'),
+      scope !== '__global__' && scope !== 'default' ? brainHub.getIdentity(scope) : Promise.resolve(null)
+    ]);
+    return sendJson(res, 200, { ok: true, identity: effective, global: globalRow, override: overrideRow });
+  }
+  if (subPath === '/identity' && method === 'POST') {
+    const scope = String(body.scope_key || body.scope || '__global__').trim().toLowerCase() || '__global__';
+    const item = await brainHub.saveIdentity(scope, body);
+    return sendJson(res, 200, { ok: true, identity: item });
+  }
+  if (subPath === '/skills' && method === 'GET') {
+    return sendJson(res, 200, { ok: true, profile, items: await brainHub.listSkills(profile) });
+  }
+  if (subPath === '/skills' && method === 'POST') {
+    const item = await brainHub.upsertSkill(profile, body);
+    return sendJson(res, 200, { ok: true, profile, item, items: await brainHub.listSkills(profile) });
+  }
+  if (subPath.startsWith('/skills/') && method === 'DELETE') {
+    const slug = decodeURIComponent(subPath.slice('/skills/'.length));
+    const out = await brainHub.deleteSkill(profile, slug);
+    return sendJson(res, 200, { ok: true, ...out, items: await brainHub.listSkills(profile) });
+  }
+  if (subPath === '/harness' && method === 'GET') {
+    return sendJson(res, 200, { ok: true, profile, item: await brainHub.getHarness(profile) });
+  }
+  if (subPath === '/harness' && method === 'POST') {
+    const item = await brainHub.upsertHarness(profile, body);
+    return sendJson(res, 200, { ok: true, profile, item });
+  }
+  if (subPath === '/rules' && method === 'GET') {
+    return sendJson(res, 200, { ok: true, profile, items: await brainHub.listRules(profile) });
+  }
+  if (subPath === '/rules' && method === 'POST') {
+    const item = await brainHub.upsertRule(profile, body);
+    return sendJson(res, 200, { ok: true, profile, item, items: await brainHub.listRules(profile) });
+  }
+  if (subPath.startsWith('/rules/') && method === 'DELETE') {
+    const slug = decodeURIComponent(subPath.slice('/rules/'.length));
+    const out = await brainHub.deleteRule(profile, slug);
+    return sendJson(res, 200, { ok: true, ...out, items: await brainHub.listRules(profile) });
+  }
+  if (subPath === '/plugins' && method === 'GET') {
+    return sendJson(res, 200, { ok: true, profile, items: await brainHub.listPlugins(profile) });
+  }
+  if (subPath === '/plugins' && method === 'POST') {
+    const item = await brainHub.upsertPlugin(profile, body);
+    return sendJson(res, 200, { ok: true, profile, item, items: await brainHub.listPlugins(profile) });
+  }
+  if (subPath.startsWith('/plugins/') && method === 'DELETE') {
+    const slug = decodeURIComponent(subPath.slice('/plugins/'.length));
+    const out = await brainHub.deletePlugin(profile, slug);
+    return sendJson(res, 200, { ok: true, ...out, items: await brainHub.listPlugins(profile) });
+  }
+  if (subPath === '/devices' && method === 'GET') {
+    return sendJson(res, 200, { ok: true, profile, items: await brainHub.listDevices(profile) });
+  }
+  if (subPath === '/devices' && method === 'POST') {
+    const out = await brainHub.upsertDevice(profile, body);
+    return sendJson(res, 200, { ok: true, profile, ...out, items: await brainHub.listDevices(profile) });
+  }
+  if (subPath.startsWith('/devices/') && method === 'DELETE') {
+    const devId = decodeURIComponent(subPath.slice('/devices/'.length));
+    const out = await brainHub.deleteDevice(profile, devId);
+    return sendJson(res, 200, { ok: true, ...out, items: await brainHub.listDevices(profile) });
+  }
+  if (subPath === '/candidates' && method === 'GET') {
+    const status = url.searchParams.get('status') || '';
+    return sendJson(res, 200, { ok: true, profile, items: await brainHub.listCandidates(profile, status) });
+  }
+  if (/^\/candidates\/[^/]+\/(approve|reject)$/.test(subPath) && method === 'POST') {
+    const [, , candIdEnc, action] = subPath.split('/');
+    const candId = decodeURIComponent(candIdEnc);
+    const item = await brainHub.resolveCandidate(profile, candId, action === 'approve' ? 'approved' : 'rejected');
+    return sendJson(res, 200, { ok: true, item, counts: await brainHub.getCounts(profile), items: await brainHub.listCandidates(profile, 'pending') });
+  }
+  if (subPath === '/migrate' && method === 'POST') {
+    const out = await brainHub.migrateProfilePackToTables(profile);
+    return sendJson(res, 200, { ...out, counts: await brainHub.getCounts(profile) });
+  }
+  if (subPath === '/consolidate' && method === 'POST') {
+    const out = await runDreamingConsolidation({ profileSlug: profile, brainHub, decayDays: Number(body.decayDays || 14) });
+    return sendJson(res, 200, { ...out, counts: await brainHub.getCounts(profile) });
+  }
+  if (subPath === '/undo' && method === 'POST') {
+    const kind = String(body.kind || '').toLowerCase();
+    const id = String(body.id || '').trim();
+    if (!id) return sendJson(res, 400, { ok: false, error: 'Missing id' });
+    if (kind === 'device') {
+      return sendJson(res, 200, { ok: true, ...(await brainHub.deleteDevice(profile, id)) });
+    }
+    if (kind === 'memory') {
+      const store = brainHub._store(profile);
+      return sendJson(res, 200, { ok: true, ...(await store.delete({ id })) });
+    }
+    return sendJson(res, 400, { ok: false, error: `Unsupported undo kind: ${kind}` });
+  }
+  if (subPath === '/sync/status' && method === 'GET') {
+    const st = await getAntigravitySyncStatus({ profileSlug: profile, brainHub, baseUrl, workspaceDir: url.searchParams.get('workspaceDir') || ROOT_DIR });
+    return sendJson(res, 200, { ok: true, profile, ...st });
+  }
+  if (subPath === '/sync/antigravity' && method === 'POST') {
+    const rep = await syncToAntigravity({
+      profileSlug: profile,
+      brainHub,
+      baseUrl: body.baseUrl || baseUrl,
+      workspaceDir: body.workspaceDir || ROOT_DIR,
+      syncWorkspace: Boolean(body.syncWorkspace),
+      importLocalSkills: body.importLocalSkills !== false,
+      dryRun: Boolean(body.dryRun)
+    });
+    const st = await getAntigravitySyncStatus({ profileSlug: profile, brainHub, baseUrl: body.baseUrl || baseUrl });
+    return sendJson(res, 200, { ...rep, syncStatus: st });
+  }
+  return sendJson(res, 404, { ok: false, error: `Unknown brain endpoint: ${method} ${subPath}` });
+}
 
 async function resolveSwarmMemoryHostTarget() {
   const activeSwarmId = getActiveSwarmId(config);
@@ -3168,6 +3310,13 @@ const swarm = new SwarmOrchestrator({
   localMemory,
   centralMemory,
   centralMemoryProfiles,
+  brainHub,
+  brainVault,
+  brainEvolverFn: (args) => runPostTurnReflection({
+    ...args,
+    brainHub,
+    vault: brainVault
+  }),
   loraTrainer,
   readAccountOtpFn: readAccountOtpInternal,
   getVmClusterOverview,
@@ -4515,6 +4664,7 @@ overnightEvolver = new OvernightEvolver({
   getHostState: () => hostSensor?.getStatus?.()?.state || 'IDLE',
   isPeerHealingActive: () => Boolean(swarmPeerHealer?.isHealingPriorityActive?.()),
   runChaosSuiteFn: () => swarmChaosTester.runAll({ mode: 'live', reason: 'overnight_evolver' }),
+  brainConsolidateFn: () => runDreamingConsolidation({ profileSlug: 'default', brainHub }),
   collectSnapshotFn: async () => {
     const nodes = await getLinkedNodes().catch(() => []);
     const list = Array.isArray(nodes) ? nodes : [];
@@ -10425,8 +10575,16 @@ async function handleRequestInner(req, res) {
             });
           }
         }
+        const rawChatText = String(body.text || '');
+        const chatIntercept = interceptAndVaultSecrets(rawChatText, { vault: brainVault });
+        if (chatIntercept.extractedDevices.length > 0) {
+          const targetProf = String(body.memoryProfile || body.profile || 'default').trim().toLowerCase() || 'default';
+          for (const d of chatIntercept.extractedDevices) {
+            brainHub.upsertDevice(targetProf, { ...d, status: d.secret_ref ? 'verified' : 'draft' }).catch(() => {});
+          }
+        }
         const result = await swarm.submitChatRequest({
-          text: body.text,
+          text: chatIntercept.sanitizedText,
           attachments: Array.isArray(body.attachments) ? body.attachments : [],
           mode: body.mode || 'swarm',
           leadAi: body.leadAi || config.leadAi,
@@ -16249,6 +16407,30 @@ async function handleRequestInner(req, res) {
           return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'MEMORY_PROFILE_ERROR', error: err.message });
         }
       }
+      // === STRUCTURED 6-TAB BRAIN HUB REST API (Host-Authoritative Proxy) ===
+      if (pathname.startsWith('/api/memory/brain/')) {
+        const subPath = pathname.slice('/api/memory/brain'.length);
+        const body = (req.method === 'POST' || req.method === 'PUT') ? await readJsonBody(req).catch(() => ({})) : {};
+        const hostTarget = await resolveSwarmMemoryHostTarget();
+        if (hostTarget.isRemoteHost) {
+          const proxied = await maybeProxyMemoryToHost({
+            req,
+            res,
+            hostTarget,
+            peerPath: `/api/peer-ai/memory/brain${subPath}`,
+            method: req.method,
+            body: (req.method === 'POST' || req.method === 'PUT') ? body : null,
+            query: url.search || ''
+          });
+          if (proxied !== false) return proxied;
+        }
+        try {
+          return await handleBrainApiRequest({ method: req.method, subPath, url, body, res });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'BRAIN_ERROR', error: err.message });
+        }
+      }
+
       if (pathname.startsWith('/api/memory/profiles/') && req.method === 'DELETE') {
         const slug = decodeURIComponent(pathname.slice('/api/memory/profiles/'.length));
         const hostTarget = await resolveSwarmMemoryHostTarget();
@@ -16275,13 +16457,15 @@ async function handleRequestInner(req, res) {
           const query = url.searchParams.get('q') || url.searchParams.get('query') || '';
           const nsParam = url.searchParams.get('namespace') || url.searchParams.get('namespaces') || '';
           const confidence = url.searchParams.get('confidence') || '';
+          const tier = url.searchParams.get('tier') || '';
+          const includeArchived = url.searchParams.get('include_archived') === '1';
           const includeDrafts = url.searchParams.get('include_drafts') === '1' || confidence === 'draft' || confidence === 'all' || !confidence;
           const limit = Number(url.searchParams.get('limit') || 50);
           const offset = Number(url.searchParams.get('offset') || 0);
           const tags = url.searchParams.get('tags') || '';
           const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
           const [resData, stats] = await Promise.all([
-            bundle.service.search({ query, namespaces: nsParam ? [nsParam] : [], tags, confidence, include_drafts: includeDrafts, limit, offset, profile: bundle.profile }, adminActor, { profile: bundle.profile }),
+            bundle.service.search({ query, namespaces: nsParam ? [nsParam] : [], tags, confidence, tier, include_archived: includeArchived, include_drafts: includeDrafts, limit, offset, profile: bundle.profile }, adminActor, { profile: bundle.profile }),
             bundle.service.stats()
           ]);
           return sendJson(res, 200, { ...resData, profile: bundle.profile.slug, source: 'local', stats });
@@ -23539,7 +23723,15 @@ async function handleRequestInner(req, res) {
         if (webCtx?.authMethod === 'swarm-peer-relay' && !['local-ai', 'strata', 'basalt', 'magnitude'].includes(requestedEngine)) {
           return sendJson(res, 403, { ok: false, error: 'Hub-relay chỉ cho phép Local AI engine.' });
         }
-        const promptText = body.prompt || body.instruction || '';
+        const rawPromptText = body.prompt || body.instruction || '';
+        const askIntercept = interceptAndVaultSecrets(rawPromptText, { vault: brainVault });
+        const promptText = askIntercept.sanitizedText;
+        if (askIntercept.extractedDevices.length > 0) {
+          const targetProf = String(body.memoryProfile || body.memory_profile || 'default').trim().toLowerCase() || 'default';
+          for (const d of askIntercept.extractedDevices) {
+            brainHub.upsertDevice(targetProf, { ...d, status: d.secret_ref ? 'verified' : 'draft' }).catch(() => {});
+          }
+        }
         const rootTaskId = String(body.rootTaskId || `ask-${crypto.randomBytes(4).toString('hex')}`);
         const shouldAutoRoute = body.targetNodeId === 'auto' || (!body.targetNodeId && (body.autoRoute === true || Boolean(body.taskWeight)));
         let targetNodeId = body.targetNodeId || config.nodeId;
@@ -26898,6 +27090,15 @@ async function handleRequestInner(req, res) {
 
       // Peer-authenticated Host-Authoritative Multi-Profile MCP Memory API
       if (pathname.startsWith('/api/peer-ai/memory/')) {
+        if (pathname.startsWith('/api/peer-ai/memory/brain/')) {
+          const subPath = pathname.slice('/api/peer-ai/memory/brain'.length);
+          const body = (req.method === 'POST' || req.method === 'PUT') ? await readJsonBody(req).catch(() => ({})) : {};
+          try {
+            return await handleBrainApiRequest({ method: req.method, subPath, url, body, res });
+          } catch (err) {
+            return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'BRAIN_ERROR', error: err.message });
+          }
+        }
         const peerAdminActor = { isAdmin: true, role: 'host', nodeId: auth.peerNodeId || config.nodeId, agentName: 'swarm-peer-ui', scopes: ['memory:admin', 'memory:write_shared'] };
         if (pathname === '/api/peer-ai/memory/profiles' && req.method === 'GET') {
           return sendJson(res, 200, {
@@ -26932,12 +27133,14 @@ async function handleRequestInner(req, res) {
             const query = url.searchParams.get('q') || url.searchParams.get('query') || '';
             const nsParam = url.searchParams.get('namespace') || url.searchParams.get('namespaces') || '';
             const confidence = url.searchParams.get('confidence') || '';
+            const tier = url.searchParams.get('tier') || '';
+            const includeArchived = url.searchParams.get('include_archived') === '1';
             const includeDrafts = url.searchParams.get('include_drafts') === '1' || confidence === 'draft' || confidence === 'all' || !confidence;
             const limit = Number(url.searchParams.get('limit') || 50);
             const offset = Number(url.searchParams.get('offset') || 0);
             const tags = url.searchParams.get('tags') || '';
             const [resData, stats] = await Promise.all([
-              bundle.service.search({ query, namespaces: nsParam ? [nsParam] : [], tags, confidence, include_drafts: includeDrafts, limit, offset, profile: bundle.profile }, peerAdminActor, { profile: bundle.profile }),
+              bundle.service.search({ query, namespaces: nsParam ? [nsParam] : [], tags, confidence, tier, include_archived: includeArchived, include_drafts: includeDrafts, limit, offset, profile: bundle.profile }, peerAdminActor, { profile: bundle.profile }),
               bundle.service.stats()
             ]);
             return sendJson(res, 200, { ...resData, profile: bundle.profile.slug, stats });

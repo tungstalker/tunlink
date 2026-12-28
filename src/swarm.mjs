@@ -1559,7 +1559,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, centralMemory = null, centralMemoryProfiles = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null, projectReplicaManager = null, projectContextManager = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, centralMemory = null, centralMemoryProfiles = null, brainHub = null, brainVault = null, brainEvolverFn = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null, projectReplicaManager = null, projectContextManager = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -1601,6 +1601,9 @@ export class SwarmOrchestrator {
     this.localMemory = this._wrapLocalMemoryFast(localMemory);
     this.centralMemory = centralMemory || null;
     this.centralMemoryProfiles = centralMemoryProfiles || null;
+    this.brainHub = brainHub || null;
+    this.brainVault = brainVault || null;
+    this.brainEvolverFn = typeof brainEvolverFn === 'function' ? brainEvolverFn : null;
     this.loraTrainer = loraTrainer;
     this.helpRequests = helpRequests;
     this.pouw = pouw;
@@ -3781,6 +3784,32 @@ export class SwarmOrchestrator {
         ? { ...args, deferLocalFallback: true }
         : args;
       const isLocalEngine = ['local-ai', 'ollama', 'strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all'].includes(engine.toLowerCase());
+      const explicitSlugForCall = String(invokeArgs.memoryProfile || invokeArgs.memory_profile || '').trim().toLowerCase();
+      if (this.brainHub && isLocalEngine && invokeArgs.disable_memory_inject !== true && invokeArgs.disableMemoryInject !== true) {
+        try {
+          const profSlug = explicitSlugForCall || 'default';
+          const profObj = this.centralMemoryProfiles?.getProfile?.(profSlug) || null;
+          const idHeader = await this.brainHub.buildIdentityHotHeader(profSlug, profObj);
+          if (idHeader) {
+            const existingMsgs = Array.isArray(invokeArgs.messages) ? invokeArgs.messages : [];
+            const alreadyHas = existingMsgs.some((m) => String(m?.content || '').includes('<user_identity')) || String(invokeArgs.prompt || '').includes('<user_identity');
+            if (!alreadyHas) {
+              if (existingMsgs.length > 0) {
+                const nextMsgs = existingMsgs.map((m) => ({ ...m }));
+                const sysIdx = nextMsgs.findIndex((m) => String(m?.role || '').toLowerCase() === 'system');
+                if (sysIdx >= 0 && typeof nextMsgs[sysIdx].content === 'string') {
+                  nextMsgs[sysIdx].content = `${idHeader}\n\n${nextMsgs[sysIdx].content}`;
+                } else {
+                  nextMsgs.unshift({ role: 'system', content: idHeader });
+                }
+                invokeArgs = { ...invokeArgs, messages: nextMsgs };
+              } else if (invokeArgs.prompt) {
+                invokeArgs = { ...invokeArgs, prompt: `${idHeader}\n\n${invokeArgs.prompt}` };
+              }
+            }
+          }
+        } catch {}
+      }
       if (
         isLocalEngine &&
         (this.centralMemoryProfiles || this.centralMemory) &&
@@ -7114,6 +7143,15 @@ export class SwarmOrchestrator {
       const authOtpHint = buildAuthOtpPromptBlock(this.aiPool, this.cloudHub);
       const nasPromptBlock = buildNasContextPromptBlock(nasHydrated);
       let memoryHint = '';
+      let identityHotHeader = '';
+      if (this.brainHub) {
+        try {
+          const bSlug = activeProfile?.slug || job.memoryProfile || 'default';
+          const bBundle = await this.brainHub.buildBrainPromptBundle(bSlug, { instruction: job.instruction, maxChars: 3600 });
+          identityHotHeader = bBundle.identityHeader || '';
+          if (bBundle.capabilitiesText) memoryHint = bBundle.capabilitiesText;
+        } catch {}
+      }
       if (this.centralMemoryProfiles && activeProfile && activeProfile.autoInject !== false && this.getConfig()?.memoryAutoInject !== false) {
         try {
           const bundle = this.centralMemoryProfiles.getServiceForProfile(activeProfile.slug);
@@ -7126,7 +7164,7 @@ export class SwarmOrchestrator {
               timeoutMs: 300
             });
             if (cRes?.injected && cRes.text) {
-              memoryHint = cRes.text;
+              memoryHint = [memoryHint, cRes.text].filter(Boolean).join('\n\n');
             }
           }
         } catch {}
@@ -7159,7 +7197,7 @@ export class SwarmOrchestrator {
       const directMessages = [
         {
           role: 'system',
-          content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt. TUYỆT ĐỐI không làm qua loa, không bỏ sót ý, không viết placeholder kiểu '// ... phần còn lại', và không báo hoàn thành nếu chưa đưa đủ kết quả thực tế.${projectContextHint ? `\n\n${projectContextHint}` : ''}${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${toolsHint ? `\n\n${toolsHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${authOtpHint ? `\n\n${authOtpHint}` : ''}${incidentHint ? `\n\n${incidentHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}${memoryHint ? `\n\n${memoryHint}` : ''}`
+          content: `${identityHotHeader ? `${identityHotHeader}\n\n` : ''}Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt. TUYỆT ĐỐI không làm qua loa, không bỏ sót ý, không viết placeholder kiểu '// ... phần còn lại', và không báo hoàn thành nếu chưa đưa đủ kết quả thực tế.${projectContextHint ? `\n\n${projectContextHint}` : ''}${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${toolsHint ? `\n\n${toolsHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${authOtpHint ? `\n\n${authOtpHint}` : ''}${incidentHint ? `\n\n${incidentHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}${memoryHint ? `\n\n${memoryHint}` : ''}`
         },
         ...recentContext
       ];
@@ -7550,6 +7588,28 @@ export class SwarmOrchestrator {
       this.saveJobs();
       this.updateChatByJobId(job.id, { text: finalReply, meta: { status: 'done', steps: job.progressSteps || [] } });
       this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
+      if (this.brainEvolverFn) {
+        const reflProf = activeProfile?.slug || job.memoryProfile || 'default';
+        Promise.resolve().then(() => this.brainEvolverFn({
+          userText: job.instruction,
+          assistantText: finalReply,
+          profileSlug: reflProf,
+          turnId: job.id
+        })).then((refl) => {
+          if (refl && (refl.toastText || refl.autoCaptured?.length || refl.stagedCandidates?.length)) {
+            this.updateChatByJobId(job.id, {
+              meta: {
+                status: 'done',
+                steps: job.progressSteps || [],
+                brainToast: refl.toastText || '',
+                brainCaptured: refl.autoCaptured || [],
+                brainCandidates: refl.stagedCandidates || [],
+                brainProfile: reflProf
+              }
+            });
+          }
+        }).catch(() => {});
+      }
       try {
         this.learningSignals?.recordInteraction({
           conversationId: job.conversationId,

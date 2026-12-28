@@ -8803,7 +8803,7 @@ document.getElementById('swarm-form')?.addEventListener('submit', async (e) => {
     const res = await fetch('/api/chat/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, mode, leadAi, hostNodeId: proj.hostNodeId || '', projectId: proj.projectId || '', swarmId, sender: 'Bạn (PC)' })
+      body: JSON.stringify({ text, mode, leadAi, hostNodeId: proj.hostNodeId || '', projectId: proj.projectId || '', swarmId, memoryProfile: window.getActiveMcpMemoryProfile?.() || 'default', sender: 'Bạn (PC)' })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không thể gửi lệnh tới AI Điều phối trưởng'}`);
@@ -16205,6 +16205,7 @@ async function submitQuickChat(e, { fromVoice = false } = {}) {
         hostNodeId,
         projectId,
         swarmId,
+        memoryProfile: window.getActiveMcpMemoryProfile?.() || 'default',
         sender: fromVoice ? '🎙️ Bạn (Voice Chat nhanh)' : 'Bạn (Chat nhanh)'
       })
     });
@@ -31013,10 +31014,11 @@ if (document.readyState === 'loading') {
         <span class="pill pill-idle">Swarm: ${escapeHtml(routeLabel)}</span>
         <span class="pill pill-idle">${escapeHtml(aclLabel)}</span>
         <span class="pill ${active.autoInject === false ? 'pill-off' : 'pill-ok'}">${escapeHtml(injLabel)}</span>
-        ${hasHarness ? '<span class="pill pill-ok">🧪 Harness</span>' : ''}
-        ${skillCnt ? `<span class="pill pill-blue">⚡ ${skillCnt} Skills</span>` : ''}
-        ${ruleCnt ? `<span class="pill pill-idle">🛡️ ${ruleCnt} Rules</span>` : ''}
-        ${pluginCnt ? `<span class="pill pill-warn">🔌 ${pluginCnt} Plugins</span>` : ''}
+        ${hasHarness ? '<span class="pill pill-ok" data-brain-tab="harness">🧪 Harness</span>' : ''}
+        ${skillCnt ? `<span class="pill pill-blue" data-brain-tab="skills">⚡ ${skillCnt} Skills</span>` : ''}
+        ${ruleCnt ? `<span class="pill pill-idle" data-brain-tab="rules">🛡️ ${ruleCnt} Rules</span>` : ''}
+        ${pluginCnt ? `<span class="pill pill-warn" data-brain-tab="plugins">🔌 ${pluginCnt} Plugins</span>` : ''}
+        <span class="pill pill-idle" data-brain-tab="devices">🖥️ Devices</span>
         ${active.systemInstruction ? '<span class="pill pill-warn">📜 Có Project Policy</span>' : ''}`;
     }
     updateExportLinks();
@@ -31368,6 +31370,7 @@ if (document.readyState === 'loading') {
   async function refreshAll() {
     await loadProfiles();
     await Promise.all([loadConfig(), loadNamespaces(), loadEntries()]);
+    try { window.TunLinkBrainHub?.refresh?.(state.activeProfile); } catch {}
   }
 
   function openForm(item = null) {
