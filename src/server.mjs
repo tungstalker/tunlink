@@ -294,6 +294,11 @@ import {
   listSwarmViews,
   autoSelectJoinedSwarmIfOwnEmpty
 } from './swarm-membership.mjs';
+import {
+  validateAutoFullAgentJoinOrigin,
+  collectBrowserNodesToClean,
+  shouldRevokeControlOnAutoJoin
+} from './swarm-auto-upgrade.mjs';
 import { AgentTunnelManager, DesktopOutboundTunnelClient } from './agent-tunnel.mjs';
 import {
   normalizePlatform,
@@ -414,7 +419,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.191';
+let APP_VERSION = '5.25.192';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -4634,7 +4639,7 @@ function sendJson(res, status, data, extraHeaders = {}) {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Private-Network': 'true',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Version, X-TunLink-Swarm-Host, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-TunLink-Chat-Proxy, X-TunLink-Chat-Local, Range, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Version, X-TunLink-Swarm-Host, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Join-Intent, X-TunLink-Portal-Proxy, X-TunLink-Chat-Proxy, X-TunLink-Chat-Local, Range, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-File-Name, X-TunLink-Version, X-TunLink-Node, X-TunLink-Swarm-Host',
     ...swarmHeaders,
@@ -6179,8 +6184,8 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function renderJoinSwarmHtml({ hubUrl, hubName, hubNodeId, invite, uiNonce, localNodeName, localNodeId, auto = false }) {
-  const payloadJson = JSON.stringify({ hubUrl, hubName, hubNodeId, invite, uiNonce, localNodeName, localNodeId, auto: Boolean(auto) }).replace(/</g, '\\u003c');
+function renderJoinSwarmHtml({ hubUrl, hubName, hubNodeId, invite, uiNonce, localNodeName, localNodeId, browserNodeId = '', auto = false }) {
+  const payloadJson = JSON.stringify({ hubUrl, hubName, hubNodeId, invite, uiNonce, localNodeName, localNodeId, browserNodeId, auto: Boolean(auto) }).replace(/</g, '\\u003c');
   return `<!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -6349,12 +6354,15 @@ function renderJoinSwarmHtml({ hubUrl, hubName, hubNodeId, invite, uiNonce, loca
       hasJoined = true;
       if (pollTimer) clearInterval(pollTimer);
       statusEl.className = 'status ok';
-      statusEl.textContent = '🎉 Đã gia nhập Swarm thành công! Bạn có thể quay lại trang Swarm.';
+      statusEl.textContent = '🎉 Đã gia nhập Swarm (Full Agent) thành công! Quyền điều khiển từ máy khác vẫn khóa cho tới khi bạn xác nhận riêng.';
       btn.disabled = true;
       btn.textContent = '✅ Đã gia nhập Swarm';
       try {
-        window.opener?.postMessage({ type: 'tunlink-swarm-joined', hubNodeId: hubNodeId || DATA.hubNodeId }, '*');
+        window.opener?.postMessage({ type: 'tunlink-swarm-joined', hubNodeId: hubNodeId || DATA.hubNodeId, nodeId: DATA.localNodeId }, '*');
       } catch {}
+      if (DATA.auto && window.opener) {
+        setTimeout(() => { try { window.close(); } catch {} }, 900);
+      }
     }
 
     async function pollStatus(reqId, hubNodeId) {
@@ -6386,6 +6394,7 @@ function renderJoinSwarmHtml({ hubUrl, hubName, hubNodeId, invite, uiNonce, loca
             hubName: DATA.hubName,
             hubNodeId: DATA.hubNodeId,
             invite: DATA.invite,
+            browserNodeId: DATA.browserNodeId || '',
             uiNonce: DATA.uiNonce
           })
         });
@@ -6887,6 +6896,7 @@ async function handleRequestInner(req, res) {
         machineId: config.machineId || getMachineHardwareId(),
         physicalHostId: computePhysicalHostId([...(config.selfMacAddresses || []), config.selfMacAddress].filter(Boolean)),
         platform: os.platform(),
+        autoFullAgentJoin: true,
         remoteReady: Boolean(tunnel.getActivePublicUrl()),
         bootIdentity: (() => {
           try {
@@ -7712,6 +7722,8 @@ async function handleRequestInner(req, res) {
         arch = 'arm64',
         lanIp = '',
         httpPort = 48788,
+        publicUrl = '',
+        browserNodeId = '',
         halfSecretA = '',
         capabilities = []
       } = body;
@@ -7742,13 +7754,18 @@ async function handleRequestInner(req, res) {
       const peerLanUrl = observedLanIp ? `http://${observedLanIp}:${Number(httpPort) || 48788}` : '';
 
       const prevInviteSwarmIds = preservePeerSwarmIds(nodeId, ownSwarmId(config));
-      if (String(deviceType || '') !== 'browser') {
-        for (const [oldId, oldPeer] of Object.entries(config.trustedPeers || {})) {
-          if (oldPeer?.deviceType === 'browser' && (!platform || oldPeer.platform === platform)) {
-            delete config.trustedPeers[oldId];
-            discovery.trustedProfiles.delete(oldId);
-          }
-        }
+      const staleBrowserIds = collectBrowserNodesToClean(config.trustedPeers, {
+        browserNodeId,
+        platform,
+        deviceType
+      });
+      for (const oldId of staleBrowserIds) {
+        delete config.trustedPeers[oldId];
+        discovery.trustedProfiles.delete(oldId);
+      }
+      let peerRemoteUrl = '';
+      if (publicUrl) {
+        try { peerRemoteUrl = normalizeEndpointUrl(publicUrl); } catch { peerRemoteUrl = ''; }
       }
       config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== nodeId);
       config.trustedPeers[nodeId] = {
@@ -7757,7 +7774,7 @@ async function handleRequestInner(req, res) {
         lanIp: observedLanIp,
         httpPort: Number(httpPort) || 48788,
         lanUrl: peerLanUrl,
-        remoteUrl: '',
+        remoteUrl: peerRemoteUrl,
         platform: String(platform || 'android'),
         deviceType: String(deviceType || 'mobile'),
         arch: String(arch || 'arm64'),
@@ -7768,8 +7785,9 @@ async function handleRequestInner(req, res) {
       };
       tagPeerSwarm(config, nodeId, ownSwarmId(config));
       ensureSwarmState(config);
+      const { nodeToSlot } = syncNodeSlots(config, saveConfig);
       saveConfig(config);
-      setTimeout(() => discovery.syncAll(), 800);
+      setTimeout(() => discovery.syncAll(), 500);
 
       const hubLanUrl = `http://${getPrimaryLanIp()}:${config.httpPort}`;
       const hubPublicUrl = tunnel.getActivePublicUrl();
@@ -7789,6 +7807,7 @@ async function handleRequestInner(req, res) {
       return sendJson(res, 200, {
         ok: true,
         paired: true,
+        slot: nodeToSlot[nodeId] || null,
         hubNodeId: config.nodeId,
         hubNodeName: config.nodeName,
         hubPlatform: os.platform(),
@@ -7864,6 +7883,7 @@ async function handleRequestInner(req, res) {
       };
       tagPeerSwarm(config, nodeId, ownSwarmId(config));
       ensureSwarmState(config);
+      const { nodeToSlot } = syncNodeSlots(config, saveConfig);
       saveConfig(config);
       setTimeout(() => discovery.syncAll(), 800);
 
@@ -7885,6 +7905,7 @@ async function handleRequestInner(req, res) {
       return sendJson(res, 200, {
         ok: true,
         paired: true,
+        slot: nodeToSlot[nodeId] || null,
         hubNodeId: config.nodeId,
         hubNodeName: config.nodeName,
         hubPlatform: os.platform(),
@@ -8146,6 +8167,14 @@ async function handleRequestInner(req, res) {
       }
 
       const prevJoinFinSwarmIds = preservePeerSwarmIds(inc.fromNodeId, ownSwarmId(config));
+      const staleBrowserFinIds = collectBrowserNodesToClean(config.trustedPeers, {
+        platform: inc.fromPlatform || '',
+        deviceType: 'desktop'
+      });
+      for (const oldId of staleBrowserFinIds) {
+        delete config.trustedPeers[oldId];
+        discovery.trustedProfiles.delete(oldId);
+      }
       config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== inc.fromNodeId);
       config.trustedPeers[inc.fromNodeId] = {
         nodeId: inc.fromNodeId,
@@ -8155,12 +8184,14 @@ async function handleRequestInner(req, res) {
         lanUrl: inc.fromLanUrl || '',
         remoteUrl: inc.fromRemoteUrl || '',
         platform: inc.fromPlatform || 'unknown',
+        deviceType: 'desktop',
         sharedSecret,
         pairedAt: new Date().toISOString(),
         swarmIds: prevJoinFinSwarmIds
       };
       tagPeerSwarm(config, inc.fromNodeId, ownSwarmId(config));
       ensureSwarmState(config);
+      syncNodeSlots(config, saveConfig);
       if (inc.approval.grantControl === true) {
         grantPeerControl(config, {
           nodeId: inc.fromNodeId,
@@ -8323,6 +8354,7 @@ async function handleRequestInner(req, res) {
       const hubName = String(url.searchParams.get('hubName') || '').trim();
       const hubNodeId = String(url.searchParams.get('hubNodeId') || '').trim();
       const invite = String(url.searchParams.get('invite') || '').trim();
+      const browserNodeId = String(url.searchParams.get('browserNodeId') || '').trim();
       const auto = url.searchParams.get('auto') === '1';
       const html = renderJoinSwarmHtml({
         hubUrl,
@@ -8332,11 +8364,13 @@ async function handleRequestInner(req, res) {
         uiNonce,
         localNodeName: config.nodeName,
         localNodeId: config.nodeId,
+        browserNodeId,
         auto
       });
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-cache, no-store, must-revalidate'
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'X-Frame-Options': 'DENY'
       });
       return res.end(html);
     }
@@ -8387,6 +8421,173 @@ async function handleRequestInner(req, res) {
       return res.end(`<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Phân quyền • ${escHtml(config.nodeName)}</title></head><body style="background:#070b14;color:#e5e7eb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;"><div style="width:92%;max-width:420px;padding:24px;border-radius:16px;background:#0f172a;border:1px solid rgba(52,211,153,0.35);text-align:center;"><h3 style="margin:0 0 10px;">${isRevoke ? '🔒 Thu hồi quyền' : '✅ Cấp quyền điều khiển'}</h3><p id="st" style="margin:0 0 16px;color:#cbd5e1;font-size:14px;">Đang xử lý trên ${escHtml(config.nodeName)}...</p><button onclick="window.close()" style="padding:8px 18px;border-radius:8px;border:1px solid #334155;background:transparent;color:#cbd5e1;cursor:pointer;">Đóng</button></div><script>const D=${aclPayload};(async()=>{const st=document.getElementById('st');try{const r=await fetch(D.endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nodeId:D.peerNodeId,nodeName:D.peerNodeName,viaHubNodeId:D.viaHubNodeId,swarmId:D.swarmId})});const j=await r.json().catch(()=>({}));if(!r.ok){st.style.color='#f87171';st.textContent='❌ '+(j.error||'Thao tác thất bại');return;}st.style.color='#34d399';st.textContent=D.isRevoke?'🔒 Đã thu hồi quyền của '+D.peerNodeName+' trên '+D.localNodeName+'!':'✅ Đã cấp quyền cho '+D.peerNodeName+' điều khiển '+D.localNodeName+'!';if(window.opener){window.opener.postMessage({type:'tunlink-acl-updated'},'*');}setTimeout(()=>window.close(),900);}catch(e){st.style.color='#f87171';st.textContent='❌ '+e.message;}})();</script></body></html>`);
     }
 
+    // Direct popup-free Full Agent auto-join / auto-upgrade from the authenticated Hub portal.
+    // Strictly localhost-only, Origin-bound to hubUrl, invite-token required, and ALWAYS keeps
+    // Zero-Trust Control ACL locked (separate explicit user confirmation required for remote control).
+    if (req.method === 'POST' && pathname === '/api/swarm/join-auto') {
+      if (!isLocalRequest(req)) {
+        return sendJson(res, 403, { ok: false, error: 'Chỉ localhost được phép tự động nâng cấp Full Agent vào Swarm.' });
+      }
+      const rate = pairing.checkRateLimit(clientIp);
+      if (!rate.allowed) {
+        return sendJson(res, 429, { ok: false, error: `Thử quá nhiều lần. Vui lòng chờ ${rate.retrySec}s.` });
+      }
+      const body = await readJsonBody(req);
+      let hubUrl = '';
+      try {
+        hubUrl = normalizeEndpointUrl(body.hubUrl);
+      } catch {
+        return sendJson(res, 400, { ok: false, error: 'Địa chỉ Swarm (hubUrl) không hợp lệ.' });
+      }
+      if (!hubUrl) {
+        return sendJson(res, 400, { ok: false, error: 'Thiếu địa chỉ Swarm (hubUrl).' });
+      }
+      const inviteToken = String(body.invite || '').trim();
+      if (!inviteToken) {
+        return sendJson(res, 400, { ok: false, error: 'Thiếu mã mời (invite) từ máy chủ Swarm.' });
+      }
+      const originCheck = validateAutoFullAgentJoinOrigin({
+        originHeader: req.headers.origin || '',
+        hubUrl
+      });
+      if (!originCheck.ok) {
+        return sendJson(res, 403, { ok: false, error: originCheck.error });
+      }
+
+      let hubNodeId = String(body.hubNodeId || '').trim();
+      let hubNodeName = String(body.hubName || '').trim();
+      if (!hubNodeId) {
+        const probeCtrl = new AbortController();
+        const probeTimer = setTimeout(() => probeCtrl.abort(), 5000);
+        try {
+          const infoRes = await fetch(`${hubUrl}/api/pair/info`, { signal: probeCtrl.signal });
+          clearTimeout(probeTimer);
+          if (!infoRes.ok) {
+            return sendJson(res, 502, { ok: false, error: `Không kết nối được tới máy chủ Swarm tại ${hubUrl}` });
+          }
+          const info = await infoRes.json().catch(() => null);
+          hubNodeId = String(info?.nodeId || '').trim();
+          hubNodeName = hubNodeName || String(info?.nodeName || hubNodeId).trim();
+        } catch (err) {
+          clearTimeout(probeTimer);
+          return sendJson(res, 502, { ok: false, error: `Không kết nối được tới ${hubUrl}: ${err.message}` });
+        }
+      }
+      if (!hubNodeId) {
+        return sendJson(res, 400, { ok: false, error: 'Không xác định được nodeId của Swarm đích.' });
+      }
+      if (hubNodeId === config.nodeId) {
+        return sendJson(res, 200, {
+          ok: true,
+          joined: true,
+          isSelf: true,
+          alreadyPaired: true,
+          nodeId: config.nodeId,
+          nodeName: config.nodeName,
+          hubNodeId: config.nodeId,
+          hubNodeName: config.nodeName
+        });
+      }
+      if (isBlocked(hubNodeId)) {
+        return sendJson(res, 403, { ok: false, error: 'Swarm này đang nằm trong danh sách chặn của máy này.' });
+      }
+
+      const wasAlreadyPaired = Boolean(config.trustedPeers?.[hubNodeId]);
+      const hadControlAllowed = isPeerControlAllowed(config, hubNodeId);
+      const halfSecretA = crypto.randomBytes(32).toString('hex');
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 7000);
+      try {
+        const remoteRes = await fetch(`${hubUrl}/api/pair/invite-redeem`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            token: inviteToken,
+            nodeId: config.nodeId,
+            nodeName: config.nodeName,
+            platform: os.platform(),
+            deviceType: 'desktop',
+            arch: os.arch(),
+            lanIp: getPrimaryLanIp(),
+            httpPort: config.httpPort,
+            publicUrl: tunnel.getActivePublicUrl() || config.publicUrl || '',
+            browserNodeId: String(body.browserNodeId || '').trim(),
+            halfSecretA
+          }),
+          signal: ctrl.signal
+        });
+        clearTimeout(timer);
+        const data = await remoteRes.json().catch(() => ({}));
+        if (!remoteRes.ok || !data.halfSecretB || !data.hubNodeId) {
+          return sendJson(res, remoteRes.ok ? 400 : remoteRes.status, {
+            ok: false,
+            error: data.error || 'Mã mời không hợp lệ hoặc đã hết hạn.'
+          });
+        }
+        const sharedSecret = deriveSharedSecret(halfSecretA, data.halfSecretB, config.nodeId, data.hubNodeId);
+        const hubIsLan = isPrivateLanUrl(hubUrl);
+        const hubLanUrl = data.hubLanUrl || (hubIsLan ? hubUrl : '');
+        const reportedHubPublic = data.hubPublicUrl ? normalizeEndpointUrl(data.hubPublicUrl) : '';
+        const hubIsCustomDomain = !hubIsLan && !hubUrl.includes('.trycloudflare.com');
+        const reportedIsQuickTunnel = reportedHubPublic.includes('.trycloudflare.com');
+        const hubRemoteUrl = hubIsCustomDomain && (!reportedHubPublic || reportedIsQuickTunnel)
+          ? hubUrl
+          : (reportedHubPublic || (!hubIsLan ? hubUrl : ''));
+        let lanIp = '';
+        let httpPort = 48788;
+        if (hubLanUrl) {
+          try {
+            const u = new URL(hubLanUrl);
+            lanIp = u.hostname;
+            httpPort = Number(u.port) || 48788;
+          } catch {}
+        }
+        const inviteMemberSwarmId = `swarm-${data.hubNodeId}`;
+        const prevHubSwarmIds = preservePeerSwarmIds(data.hubNodeId, inviteMemberSwarmId);
+        config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== data.hubNodeId);
+        config.trustedPeers[data.hubNodeId] = {
+          nodeId: data.hubNodeId,
+          nodeName: data.hubNodeName || hubNodeName || data.hubNodeId,
+          lanIp,
+          httpPort,
+          lanUrl: hubLanUrl,
+          remoteUrl: hubRemoteUrl,
+          platform: data.hubPlatform || 'unknown',
+          sharedSecret,
+          pairedAt: new Date().toISOString(),
+          swarmIds: prevHubSwarmIds
+        };
+        addMemberSwarm(config, {
+          hubNodeId: data.hubNodeId,
+          hubNodeName: data.hubNodeName || hubNodeName || data.hubNodeId
+        });
+        setActiveSwarm(config, inviteMemberSwarmId);
+        ensureSwarmState(config);
+        if (shouldRevokeControlOnAutoJoin({ wasAlreadyPaired, currentlyAllowed: hadControlAllowed })) {
+          revokePeerControl(config, data.hubNodeId);
+        }
+        saveConfig(config);
+        setTimeout(() => {
+          discovery.syncAll();
+          desktopTunnelClient.syncPeers();
+        }, 250);
+        return sendJson(res, 200, {
+          ok: true,
+          joined: true,
+          upgraded: true,
+          mode: 'auto-full-agent',
+          controlAllowed: isPeerControlAllowed(config, data.hubNodeId),
+          nodeId: config.nodeId,
+          nodeName: config.nodeName,
+          hubNodeId: data.hubNodeId,
+          hubNodeName: data.hubNodeName || hubNodeName
+        });
+      } catch (err) {
+        clearTimeout(timer);
+        return sendJson(res, 502, { ok: false, error: `Lỗi khi kết nối Full Agent tới ${hubUrl}: ${err.message}` });
+      }
+    }
+
     if (req.method === 'POST' && pathname === '/api/swarm/local-join') {
       if (!isLocalRequest(req)) {
         return sendJson(res, 403, { error: 'Chỉ localhost được phép gửi yêu cầu gia nhập Swarm.' });
@@ -8432,6 +8633,8 @@ async function handleRequestInner(req, res) {
       }
 
       if (body.invite) {
+        const wasAlreadyPaired = Boolean(config.trustedPeers?.[hubNodeId]);
+        const hadControlAllowed = isPeerControlAllowed(config, hubNodeId);
         const halfSecretA = crypto.randomBytes(32).toString('hex');
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 7000);
@@ -8448,6 +8651,8 @@ async function handleRequestInner(req, res) {
               arch: os.arch(),
               lanIp: getPrimaryLanIp(),
               httpPort: config.httpPort,
+              publicUrl: tunnel.getActivePublicUrl() || config.publicUrl || '',
+              browserNodeId: String(body.browserNodeId || '').trim(),
               halfSecretA
             }),
             signal: ctrl.signal
@@ -8498,7 +8703,9 @@ async function handleRequestInner(req, res) {
           });
           setActiveSwarm(config, inviteMemberSwarmId);
           ensureSwarmState(config);
-          revokePeerControl(config, data.hubNodeId);
+          if (shouldRevokeControlOnAutoJoin({ wasAlreadyPaired, currentlyAllowed: hadControlAllowed })) {
+            revokePeerControl(config, data.hubNodeId);
+          }
           saveConfig(config);
           setTimeout(() => {
             discovery.syncAll();
@@ -10987,6 +11194,7 @@ async function handleRequestInner(req, res) {
       '/api/pair/invite-revoke',
       '/api/swarm/browser-join',
       '/api/swarm/browser-heartbeat',
+      '/api/swarm/browser-cleanup',
       '/api/swarm/transfer-host',
       '/api/mesh/mobile/devices',
       '/api/mesh/mobile/tools',
@@ -17820,6 +18028,31 @@ async function handleRequestInner(req, res) {
           prof.source = 'browser-node';
         }
         return sendJson(res, 200, { ok: true, online: true, nodeId });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/swarm/browser-cleanup') {
+        const body = await readJsonBody(req);
+        const browserNodeId = String(body.browserNodeId || '').trim();
+        const platform = String(body.platform || '').trim();
+        const toClean = collectBrowserNodesToClean(config.trustedPeers, {
+          browserNodeId,
+          platform: browserNodeId ? '__only_exact__' : platform,
+          deviceType: 'desktop'
+        }).filter((id) => !browserNodeId || id === browserNodeId);
+        let removed = 0;
+        for (const id of toClean) {
+          if (config.trustedPeers?.[id]?.deviceType === 'browser') {
+            delete config.trustedPeers[id];
+            discovery.trustedProfiles.delete(id);
+            removed++;
+          }
+        }
+        if (removed > 0) {
+          syncNodeSlots(config, saveConfig);
+          saveConfig(config);
+          await discovery.syncAll();
+        }
+        return sendJson(res, 200, { ok: true, removed });
       }
 
       // === MOBILE AGENT AI TOOL & TESTBED PROXIES (/api/mesh/mobile/*) ===

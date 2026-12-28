@@ -8720,14 +8720,22 @@ document.getElementById('btn-login-join-swarm')?.addEventListener('click', () =>
 
 window.addEventListener('message', async (ev) => {
   if (ev.data?.type === 'tunlink-swarm-joined') {
-    try { localStorage.removeItem('tunlink_browser_node_id'); } catch {}
-    if (typeof browserHeartbeatTimer !== 'undefined' && browserHeartbeatTimer) {
-      clearInterval(browserHeartbeatTimer);
-      browserHeartbeatTimer = null;
-      activeBrowserNodeId = '';
+    if (typeof clearLocalBrowserNodeRegistration === 'function') {
+      await clearLocalBrowserNodeRegistration({ cleanupHub: false });
+    } else {
+      try { localStorage.removeItem('tunlink_browser_node_id'); } catch {}
+      if (typeof browserHeartbeatTimer !== 'undefined' && browserHeartbeatTimer) {
+        clearInterval(browserHeartbeatTimer);
+        browserHeartbeatTimer = null;
+        activeBrowserNodeId = '';
+      }
     }
-    showToast('🎉 Máy đã gia nhập Swarm thành công!');
+    lastSwarmsUiFp = '';
+    lastHomeGridFp = '';
+    document.getElementById('remote-join-swarm-banner')?.classList.add('hidden');
+    showToast('⚡ Đã gia nhập Swarm (Full Agent) thành công! Quyền điều khiển từ máy khác vẫn khóa chờ bạn xác nhận riêng.');
     detectLoginGateSwarmState(lastLoginSession);
+    Promise.all([fetchMesh(), refreshLocalBrowserIdentityAndPin(true)]).catch(() => {});
   }
   if (ev.data?.type === 'tunlink-acl-updated') {
     focusedSlotSettings = null;
@@ -8936,6 +8944,9 @@ function renderWebPortalV5() {
     const savedBrId = localStorage.getItem('tunlink_browser_node_id');
     if (savedBrId && (meshData.nodes || []).some((n) => n?.nodeId === savedBrId)) {
       startBrowserNodeHeartbeat(savedBrId);
+      if (typeof ensureBrowserAutoUpgradeWatcher === 'function') {
+        ensureBrowserAutoUpgradeWatcher();
+      }
     }
   } catch {}
 
@@ -9146,26 +9157,15 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
           : `✅ Đã đăng nhập 2FA (${data.device?.name || 'Thiết bị mới'})!`
       );
       if (shouldJoinAfterLogin) {
-        try {
-          const invRes = await fetch('/api/pair/invite-create', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              ttlMinutes: 5,
-              multiUse: false,
-              label: `Login-Join: ${localAgentToJoin.nodeName}`
-            })
-          });
-          if (invRes.ok) {
-            const invData = await safeReadJson(invRes);
-            const tok = invData?.invite?.token || invData?.token || invData?.inviteToken || '';
-            if (tok) {
-              const joinUrl = `${localAgentToJoin.localBaseUrl}/join-swarm?hubUrl=${encodeURIComponent(window.location.origin)}&hubName=${encodeURIComponent(data.nodeName || lastLoginSession?.nodeName || '')}&hubNodeId=${encodeURIComponent(lastLoginSession?.nodeId || '')}&invite=${encodeURIComponent(tok)}`;
-              const pop = window.open(joinUrl, 'tunlinkJoinSwarm', 'width=520,height=640');
-              if (!pop) window.open(joinUrl, '_blank');
-            }
-          }
-        } catch {}
+        autoUpgradeLocalFullAgent({
+          agent: localAgentToJoin,
+          hubUrl: window.location.origin,
+          hubName: data.nodeName || lastLoginSession?.nodeName || window.location.host,
+          hubNodeId: lastLoginSession?.nodeId || '',
+          label: `Login-Join: ${localAgentToJoin.nodeName}`,
+          allowPopupFallback: true,
+          silent: false
+        }).catch(() => {});
       }
     } catch (err) {
       errEl.textContent = `Lỗi kết nối: ${err?.message || 'Không thể kết nối'}`;
@@ -9263,26 +9263,15 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
     );
 
     if (shouldJoinAfterLogin) {
-      try {
-        const invRes = await fetch('/api/pair/invite-create', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ttlMinutes: 5,
-            multiUse: false,
-            label: `Login-Join: ${localAgentToJoin.nodeName}`
-          })
-        });
-        if (invRes.ok) {
-          const invData = await safeReadJson(invRes);
-          const tok = invData?.invite?.token || invData?.token || invData?.inviteToken || '';
-          if (tok) {
-            const joinUrl = `${localAgentToJoin.localBaseUrl}/join-swarm?hubUrl=${encodeURIComponent(window.location.origin)}&hubName=${encodeURIComponent(data.nodeName || lastLoginSession?.nodeName || '')}&hubNodeId=${encodeURIComponent(lastLoginSession?.nodeId || '')}&invite=${encodeURIComponent(tok)}`;
-            const pop = window.open(joinUrl, 'tunlinkJoinSwarm', 'width=520,height=640');
-            if (!pop) window.open(joinUrl, '_blank');
-          }
-        }
-      } catch {}
+      autoUpgradeLocalFullAgent({
+        agent: localAgentToJoin,
+        hubUrl: window.location.origin,
+        hubName: data.nodeName || lastLoginSession?.nodeName || window.location.host,
+        hubNodeId: lastLoginSession?.nodeId || '',
+        label: `Login-Join: ${localAgentToJoin.nodeName}`,
+        allowPopupFallback: true,
+        silent: false
+      }).catch(() => {});
     }
   } catch (err) {
     errEl.textContent = `Lỗi kết nối: ${err?.message || 'Không thể kết nối'}`;
@@ -24766,6 +24755,242 @@ async function confirmLeaveSwarm(swarmId, swarmName) {
   }
 }
 
+let browserHeartbeatTimer = null;
+let activeBrowserNodeId = '';
+let autoFullAgentUpgradeInFlight = false;
+let autoFullAgentUpgradeNextTryAt = 0;
+let browserAutoUpgradeTimer = null;
+let browserAutoUpgradeListenersBound = false;
+
+function stopBrowserAutoUpgradeWatcher() {
+  if (browserAutoUpgradeTimer) {
+    clearInterval(browserAutoUpgradeTimer);
+    browserAutoUpgradeTimer = null;
+  }
+}
+
+async function clearLocalBrowserNodeRegistration({ cleanupHub = false, browserNodeId = '' } = {}) {
+  let id = String(browserNodeId || '').trim();
+  if (!id) {
+    try { id = localStorage.getItem('tunlink_browser_node_id') || ''; } catch {}
+  }
+  try { localStorage.removeItem('tunlink_browser_node_id'); } catch {}
+  if (browserHeartbeatTimer) {
+    clearInterval(browserHeartbeatTimer);
+    browserHeartbeatTimer = null;
+  }
+  activeBrowserNodeId = '';
+  stopBrowserAutoUpgradeWatcher();
+  if (cleanupHub && id) {
+    try {
+      await fetch('/api/swarm/browser-cleanup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ browserNodeId: id })
+      });
+    } catch {}
+  }
+}
+
+function ensureBrowserAutoUpgradeWatcher() {
+  const host = window.location.hostname;
+  const isLocalOrigin = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  if (isLocalOrigin) {
+    stopBrowserAutoUpgradeWatcher();
+    return;
+  }
+  let savedBrId = '';
+  try { savedBrId = localStorage.getItem('tunlink_browser_node_id') || ''; } catch {}
+  if (!savedBrId) {
+    stopBrowserAutoUpgradeWatcher();
+    return;
+  }
+
+  const checkAndUpgrade = async () => {
+    if (autoFullAgentUpgradeInFlight || Date.now() < autoFullAgentUpgradeNextTryAt) return;
+    let curBrId = '';
+    try { curBrId = localStorage.getItem('tunlink_browser_node_id') || ''; } catch {}
+    if (!curBrId) {
+      stopBrowserAutoUpgradeWatcher();
+      return;
+    }
+    const agent = await probeLocalTunLinkAgent(getCandidateLocalAgentPorts()).catch(() => null);
+    if (!agent?.localBaseUrl) return;
+    localBrowserAgent = { ...agent, probedAt: Date.now() };
+    await autoUpgradeLocalFullAgent({
+      agent,
+      browserNodeId: curBrId,
+      allowPopupFallback: false,
+      silent: false,
+      label: 'Auto Full Agent Upgrade'
+    });
+  };
+
+  if (!browserAutoUpgradeListenersBound) {
+    browserAutoUpgradeListenersBound = true;
+    window.addEventListener('focus', () => { checkAndUpgrade().catch(() => {}); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        checkAndUpgrade().catch(() => {});
+      }
+    });
+  }
+
+  if (!browserAutoUpgradeTimer) {
+    browserAutoUpgradeTimer = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      checkAndUpgrade().catch(() => {});
+    }, 15000);
+  }
+}
+
+async function autoUpgradeLocalFullAgent({
+  agent = null,
+  hubUrl = '',
+  hubName = '',
+  hubNodeId = '',
+  browserNodeId = '',
+  inviteToken = '',
+  label = 'Auto Full Agent',
+  allowPopupFallback = false,
+  silent = false
+} = {}) {
+  if (autoFullAgentUpgradeInFlight) {
+    return { ok: false, reason: 'in-flight' };
+  }
+  if (!allowPopupFallback && Date.now() < autoFullAgentUpgradeNextTryAt) {
+    return { ok: false, reason: 'cooldown' };
+  }
+
+  autoFullAgentUpgradeInFlight = true;
+  try {
+    let targetAgent = agent || localBrowserAgent || loginLocalAgent;
+    if (!targetAgent?.localBaseUrl) {
+      targetAgent = await probeLocalTunLinkAgent(getCandidateLocalAgentPorts()).catch(() => null);
+    }
+    if (!targetAgent?.localBaseUrl || !targetAgent?.nodeId) {
+      return { ok: false, reason: 'no-local-agent' };
+    }
+    localBrowserAgent = { ...targetAgent, probedAt: Date.now() };
+
+    let savedBrId = String(browserNodeId || '').trim();
+    if (!savedBrId) {
+      try { savedBrId = localStorage.getItem('tunlink_browser_node_id') || ''; } catch {}
+    }
+    const hasStaleBrowserInMesh = Boolean(
+      savedBrId && (meshData?.nodes || []).some((n) => n?.nodeId === savedBrId && n?.deviceType === 'browser')
+    );
+
+    if (meshData?.selfNodeId && targetAgent.nodeId === meshData.selfNodeId) {
+      await clearLocalBrowserNodeRegistration({ cleanupHub: hasStaleBrowserInMesh, browserNodeId: savedBrId });
+      document.getElementById('remote-join-swarm-banner')?.classList.add('hidden');
+      if (hasStaleBrowserInMesh) {
+        lastHomeGridFp = '';
+        await fetchMesh().catch(() => {});
+      }
+      return { ok: true, alreadyInSwarm: true, isSelf: true };
+    }
+
+    if ((meshData?.nodes || []).some((n) => n?.nodeId === targetAgent.nodeId && n?.deviceType !== 'browser')) {
+      await clearLocalBrowserNodeRegistration({ cleanupHub: hasStaleBrowserInMesh, browserNodeId: savedBrId });
+      document.getElementById('remote-join-swarm-banner')?.classList.add('hidden');
+      if (hasStaleBrowserInMesh) {
+        lastHomeGridFp = '';
+        await fetchMesh().catch(() => {});
+      }
+      return { ok: true, alreadyInSwarm: true };
+    }
+
+    const resolvedHubUrl = String(hubUrl || window.location.origin).trim();
+    const resolvedHubName = String(hubName || meshData?.self?.nodeName || lastLoginSession?.nodeName || window.location.host).trim();
+    const resolvedHubNodeId = String(hubNodeId || meshData?.selfNodeId || lastLoginSession?.nodeId || '').trim();
+
+    let tok = String(inviteToken || '').trim();
+    if (!tok) {
+      try {
+        const invRes = await fetch('/api/pair/invite-create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ttlMinutes: 5, multiUse: false, label })
+        });
+        if (invRes.ok) {
+          const invData = await safeReadJson(invRes);
+          tok = invData?.invite?.token || invData?.token || invData?.inviteToken || '';
+        }
+      } catch {}
+    }
+    if (!tok) {
+      autoFullAgentUpgradeNextTryAt = Date.now() + 30000;
+      return { ok: false, reason: 'invite-failed' };
+    }
+
+    let directStatus = 0;
+    let directError = '';
+    try {
+      const joinRes = await fetch(`${targetAgent.localBaseUrl}/api/swarm/join-auto`, {
+        method: 'POST',
+        mode: 'cors',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-TunLink-Join-Intent': '1'
+        },
+        body: JSON.stringify({
+          hubUrl: resolvedHubUrl,
+          hubName: resolvedHubName,
+          hubNodeId: resolvedHubNodeId,
+          invite: tok,
+          browserNodeId: savedBrId
+        })
+      });
+      directStatus = joinRes.status;
+      const joinData = await safeReadJson(joinRes);
+      if (joinRes.ok && joinData?.ok && joinData?.joined) {
+        await clearLocalBrowserNodeRegistration({ cleanupHub: false, browserNodeId: savedBrId });
+        document.getElementById('remote-join-swarm-banner')?.classList.add('hidden');
+        lastSwarmsUiFp = '';
+        lastHomeGridFp = '';
+        if (typeof broadcastTunLinkSync === 'function') broadcastTunLinkSync('browser-join');
+        if (!silent) {
+          showToast(`⚡ Đã tự động nâng cấp "${targetAgent.nodeName || targetAgent.nodeId}" lên Full Agent vào Swarm! (Quyền điều khiển máy này vẫn khóa — bạn xác nhận riêng khi cần).`);
+        }
+        await Promise.all([
+          fetchMesh().catch(() => {}),
+          refreshLocalBrowserIdentityAndPin(true).catch(() => {})
+        ]);
+        return { ok: true, upgraded: true, direct: true, data: joinData };
+      }
+      directError = joinData?.error || `HTTP ${joinRes.status}`;
+    } catch (err) {
+      directError = err?.message || 'Không kết nối được Agent cục bộ';
+    }
+
+    // Fallback for older local Agents that do not expose /api/swarm/join-auto yet
+    if (allowPopupFallback && (directStatus === 0 || directStatus === 404 || directStatus === 405)) {
+      const qs = new URLSearchParams({
+        hubUrl: resolvedHubUrl,
+        hubName: resolvedHubName,
+        hubNodeId: resolvedHubNodeId,
+        invite: tok,
+        auto: '1'
+      });
+      if (savedBrId) qs.set('browserNodeId', savedBrId);
+      const joinUrl = `${targetAgent.localBaseUrl}/join-swarm?${qs.toString()}`;
+      const pop = window.open(joinUrl, 'tunlinkJoinSwarm', 'width=520,height=620');
+      if (!pop) window.open(joinUrl, '_blank');
+      if (!silent) {
+        showToast('⚡ Đang nâng cấp Full Desktop Agent vào Swarm...');
+      }
+      return { ok: true, upgraded: true, fallbackPopup: true };
+    }
+
+    autoFullAgentUpgradeNextTryAt = Date.now() + 30000;
+    return { ok: false, status: directStatus, error: directError };
+  } finally {
+    autoFullAgentUpgradeInFlight = false;
+  }
+}
+
 function updateRemoteJoinSwarmBanner() {
   const banner = document.getElementById('remote-join-swarm-banner');
   if (!banner) return;
@@ -24781,11 +25006,24 @@ function updateRemoteJoinSwarmBanner() {
     banner.classList.add('hidden');
     return;
   }
+
+  let savedBrId = '';
+  let browserOnlyNode = null;
+  try {
+    savedBrId = localStorage.getItem('tunlink_browser_node_id') || '';
+    if (savedBrId) {
+      browserOnlyNode = (meshData?.nodes || []).find((n) => n?.nodeId === savedBrId && n?.deviceType === 'browser') || null;
+    }
+  } catch {}
+
   const detectedAgent = localBrowserAgent || loginLocalAgent;
   if (detectedAgent?.nodeId) {
     const isSelf = detectedAgent.nodeId === meshData?.selfNodeId;
-    const isInMesh = (meshData?.nodes || []).some((n) => n?.nodeId === detectedAgent.nodeId);
+    const isInMesh = (meshData?.nodes || []).some((n) => n?.nodeId === detectedAgent.nodeId && n?.deviceType !== 'browser');
     if (isSelf || isInMesh) {
+      if (savedBrId) {
+        clearLocalBrowserNodeRegistration({ cleanupHub: Boolean(browserOnlyNode), browserNodeId: savedBrId }).catch(() => {});
+      }
       banner.classList.add('hidden');
       return;
     }
@@ -24795,18 +25033,27 @@ function updateRemoteJoinSwarmBanner() {
   const actionBtn = document.getElementById('btn-banner-join-swarm-now');
   const hubLabel = meshData?.self?.nodeName || window.location.host;
 
-  let browserOnlyNode = null;
-  try {
-    const savedBrId = localStorage.getItem('tunlink_browser_node_id');
-    if (savedBrId) {
-      browserOnlyNode = (meshData?.nodes || []).find((n) => n?.nodeId === savedBrId && n?.deviceType === 'browser') || null;
-    }
-  } catch {}
-
   if (browserOnlyNode) {
-    if (titleEl) titleEl.textContent = '⚡ Đang kết nối dạng Trình duyệt — Nâng cấp lên Full Agent để share VGA / RAM / CPU / Ollama';
-    if (descEl) descEl.textContent = 'Trình duyệt chỉ hỗ trợ Chat & File. Sau khi mở ứng dụng TunLink trên máy này, bấm nút bên phải để tự động nâng cấp lên Full Desktop Agent.';
-    if (actionBtn) actionBtn.textContent = '⚡ Nâng cấp Full Agent (1-Click)';
+    ensureBrowserAutoUpgradeWatcher();
+    if (detectedAgent?.localBaseUrl) {
+      if (titleEl) titleEl.textContent = `⚡ Đang tự động nâng cấp "${detectedAgent.nodeName || detectedAgent.nodeId}" lên Full Agent...`;
+      if (descEl) descEl.textContent = 'Phát hiện TunLink Desktop Agent trên máy này — đang tự nâng cấp vào Swarm (quyền điều khiển máy này vẫn khóa chờ bạn xác nhận riêng).';
+      if (actionBtn) actionBtn.textContent = '⚡ Nâng cấp Full Agent ngay';
+      banner.classList.remove('hidden');
+      if (!autoFullAgentUpgradeInFlight && Date.now() >= autoFullAgentUpgradeNextTryAt) {
+        autoUpgradeLocalFullAgent({
+          agent: detectedAgent,
+          browserNodeId: browserOnlyNode.nodeId,
+          allowPopupFallback: false,
+          silent: false,
+          label: 'Auto Full Agent Upgrade'
+        }).catch(() => {});
+      }
+      return;
+    }
+    if (titleEl) titleEl.textContent = '⚡ Đang kết nối dạng Trình duyệt — Mở app TunLink để tự động nâng cấp Full Agent';
+    if (descEl) descEl.textContent = 'Trình duyệt chỉ hỗ trợ Chat & File. Ngay khi bạn mở ứng dụng TunLink trên máy này, hệ thống sẽ tự động nâng cấp lên Full Desktop Agent (quyền điều khiển từ máy khác vẫn cần bạn xác nhận riêng).';
+    if (actionBtn) actionBtn.textContent = '⚡ Kiểm tra & Nâng cấp Full Agent';
     banner.classList.remove('hidden');
     return;
   }
@@ -24814,16 +25061,13 @@ function updateRemoteJoinSwarmBanner() {
   if (actionBtn) actionBtn.textContent = '🤝 Join Swarm ngay';
   if (detectedAgent?.nodeName) {
     if (titleEl) titleEl.textContent = `🤝 Phát hiện máy ${detectedAgent.nodeName} chưa vào Swarm`;
-    if (descEl) descEl.textContent = `Bấm nút bên phải để gia nhập máy này vào Swarm "${hubLabel}" chỉ với 1 click.`;
+    if (descEl) descEl.textContent = `Bấm nút bên phải để tự động gia nhập máy này vào Swarm "${hubLabel}" dạng Full Agent (quyền điều khiển máy này vẫn khóa riêng).`;
   } else {
     if (titleEl) titleEl.textContent = '🤝 Gia nhập máy này vào Swarm';
-    if (descEl) descEl.textContent = `Bạn đang truy cập từ xa. Bấm nút bên phải để kết nối máy hiện tại (Ubuntu/Windows/Mac) vào Swarm "${hubLabel}".`;
+    if (descEl) descEl.textContent = `Bạn đang truy cập từ xa. Bấm nút bên phải để kết nối máy hiện tại (Ubuntu/Windows/Mac) vào Swarm "${hubLabel}" — sẽ tự nâng cấp Full Agent ngay khi chạy app TunLink.`;
   }
   banner.classList.remove('hidden');
 }
-
-let browserHeartbeatTimer = null;
-let activeBrowserNodeId = '';
 
 function startBrowserNodeHeartbeat(nodeId) {
   const id = String(nodeId || '').trim();
@@ -24856,61 +25100,96 @@ async function triggerQuickJoinCurrentSwarm() {
     if (!probedAgent?.localBaseUrl) {
       try { probedAgent = await probeLocalTunLinkAgent(getCandidateLocalAgentPorts()); } catch { probedAgent = null; }
     }
-    const hasDesktopAgent = Boolean(probedAgent?.localBaseUrl && probedAgent.nodeId !== meshData?.selfNodeId);
-    if (hasDesktopAgent && (meshData?.nodes || []).some((n) => n?.nodeId === probedAgent.nodeId)) {
-      showToast('May nay da o trong Swarm roi, khong can gia nhap lai.');
+    if (probedAgent?.localBaseUrl) {
+      localBrowserAgent = { ...probedAgent, probedAt: Date.now() };
+    }
+    if (probedAgent?.nodeId && probedAgent.nodeId === meshData?.selfNodeId) {
+      await clearLocalBrowserNodeRegistration({ cleanupHub: alreadyJoinedAsBrowser, browserNodeId: existingId });
       document.getElementById('remote-join-swarm-banner')?.classList.add('hidden');
+      showToast('✅ Máy này chính là Hub Full Agent của Swarm này rồi.');
+      if (alreadyJoinedAsBrowser) {
+        lastHomeGridFp = '';
+        await fetchMesh();
+      }
       return;
     }
+
+    const hasDesktopAgent = Boolean(probedAgent?.localBaseUrl && probedAgent.nodeId !== meshData?.selfNodeId);
+    if (hasDesktopAgent && (meshData?.nodes || []).some((n) => n?.nodeId === probedAgent.nodeId && n?.deviceType !== 'browser')) {
+      await clearLocalBrowserNodeRegistration({ cleanupHub: alreadyJoinedAsBrowser, browserNodeId: existingId });
+      showToast('✅ Máy này đã là Full Agent trong Swarm rồi, không cần gia nhập lại.');
+      document.getElementById('remote-join-swarm-banner')?.classList.add('hidden');
+      if (alreadyJoinedAsBrowser) {
+        lastHomeGridFp = '';
+        await fetchMesh();
+      }
+      return;
+    }
+
+    const headerBtn = document.getElementById('btn-header-quick-join-swarm');
+    const bannerBtn = document.getElementById('btn-banner-join-swarm-now');
 
     if (hasDesktopAgent) {
       const localBase = probedAgent.localBaseUrl;
       const hubUrl = window.location.origin;
       const hubName = meshData?.self?.nodeName || lastLoginSession?.nodeName || window.location.host;
       const hubNodeId = meshData?.selfNodeId || lastLoginSession?.nodeId || '';
-      const pop = window.open('about:blank', 'tunlinkJoinSwarm', 'width=520,height=620');
-      let tok = '';
+      if (headerBtn) headerBtn.disabled = true;
+      if (bannerBtn) bannerBtn.disabled = true;
       try {
-        const invRes = await fetch('/api/pair/invite-create', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ttlMinutes: 5, multiUse: false, label: '1-Click Full Agent' })
-        });
-        if (invRes.ok) {
-          const invData = await safeReadJson(invRes);
-          tok = invData?.invite?.token || invData?.token || '';
+        let tok = '';
+        try {
+          const invRes = await fetch('/api/pair/invite-create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ttlMinutes: 5, multiUse: false, label: '1-Click Full Agent' })
+          });
+          if (invRes.ok) {
+            const invData = await safeReadJson(invRes);
+            tok = invData?.invite?.token || invData?.token || '';
+          }
+        } catch {}
+        if (!tok) {
+          showToast('Không tạo được lời mời ghép máy. Mở hộp thoại Join Swarm để ghép thủ công.');
+          openJoinSwarmModal();
+          return;
         }
-      } catch {}
-      if (!tok) {
-        showToast('Không tạo được lời mời ghép máy. Mở hộp thoại Join Swarm để ghép thủ công.');
-        openJoinSwarmModal();
-        return;
+
+        // Direct popup-free Full Agent auto-upgrade first (works cleanly in Browsers & GTK/Desktop WebViews)
+        const upgradeRes = await autoUpgradeLocalFullAgent({
+          agent: probedAgent,
+          hubUrl,
+          hubName,
+          hubNodeId,
+          browserNodeId: existingId,
+          inviteToken: tok,
+          allowPopupFallback: true,
+          silent: false
+        });
+        if (!upgradeRes?.ok) {
+          const qs = new URLSearchParams({ hubUrl, hubName, hubNodeId, invite: tok, auto: '1' });
+          if (existingId) qs.set('browserNodeId', existingId);
+          const joinUrl = `${localBase}/join-swarm?${qs.toString()}`;
+          const pop = window.open(joinUrl, 'tunlinkJoinSwarm', 'width=520,height=620');
+          if (!pop) window.open(joinUrl, '_blank');
+          showToast('⚡ Đang kết nối Full Desktop Agent vào Swarm...');
+        }
+      } finally {
+        if (headerBtn) headerBtn.disabled = false;
+        if (bannerBtn) bannerBtn.disabled = false;
       }
-      const qs = new URLSearchParams({ hubUrl, hubName, hubNodeId });
-      if (tok) {
-        qs.set('invite', tok);
-        qs.set('auto', '1');
-      }
-      const joinUrl = `${localBase}/join-swarm?${qs.toString()}`;
-      if (pop && !pop.closed) {
-        pop.location.href = joinUrl;
-      } else {
-        window.open(joinUrl, '_blank');
-      }
-      showToast('⚡ Đang kết nối Full Desktop Agent vào Swarm...');
       return;
     }
 
     if (alreadyJoinedAsBrowser) {
-      showToast('Máy này đang ở dạng Trình duyệt và chưa chạy TunLink Desktop Agent (127.0.0.1:48788). Cài/mở app TunLink trên máy rồi bấm lại.');
+      ensureBrowserAutoUpgradeWatcher();
+      showToast('Chưa thấy TunLink Desktop Agent chạy (127.0.0.1:48788). Ngay khi mở app TunLink trên máy này, hệ thống sẽ tự động nâng cấp Full Agent.');
       openJoinSwarmModal();
       return;
     }
 
-    // Fallback when 127.0.0.1:48788 Desktop Agent is not running/reachable:
-    // Register this machine directly via Browser Node 1-Click Join (zero popup, zero terminal!)
-    const headerBtn = document.getElementById('btn-header-quick-join-swarm');
-    const bannerBtn = document.getElementById('btn-banner-join-swarm-now');
+    // Fallback when 127.0.0.1:48788 Desktop Agent is not running/reachable yet:
+    // Register via Browser Node 1-Click Join AND watch for Desktop Agent to auto-upgrade to Full Agent!
     if (headerBtn) headerBtn.disabled = true;
     if (bannerBtn) bannerBtn.disabled = true;
     try {
@@ -24926,8 +25205,9 @@ async function triggerQuickJoinCurrentSwarm() {
       }
       try { localStorage.setItem('tunlink_browser_node_id', data.nodeId); } catch {}
       startBrowserNodeHeartbeat(data.nodeId);
+      ensureBrowserAutoUpgradeWatcher();
       document.getElementById('remote-join-swarm-banner')?.classList.add('hidden');
-      showToast(`🎉 Đã gia nhập "${data.nodeName}" vào Swarm thành công (1-Click)!`);
+      showToast(`🎉 Đã gia nhập "${data.nodeName}" vào Swarm! Khi mở app TunLink trên máy này sẽ tự động nâng cấp Full Agent.`);
       lastHomeGridFp = '';
       await fetchMesh();
     } catch (err) {
@@ -25482,14 +25762,8 @@ function initMultiSwarmListeners() {
     }
   });
 
-  window.addEventListener('message', (event) => {
-    if (event?.data?.type === 'tunlink-swarm-joined') {
-      lastSwarmsUiFp = '';
-      lastHomeGridFp = '';
-      showToast('🎉 Đã gia nhập Swarm mới thành công!');
-      fetchMesh();
-    }
-  });
+  // Note: 'tunlink-swarm-joined' postMessage is handled centrally by the global listener above
+  // (clears browser node registration, hides banner, refreshes mesh + local pin, shows single toast).
 }
 
 // =========================================================
