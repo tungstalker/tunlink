@@ -667,6 +667,18 @@ test('8. Profile creation regressions: Vietnamese slug/namespace normalization, 
     }, { nodeId: 'host-01' });
     assert.equal(bare.profile.defaultNamespace, 'project/ksna');
     assert.deepEqual(bare.profile.readNamespaces, ['shared/infra', 'project/ksna']);
+
+    const spaced = mgr.upsertProfile({
+      slug: 'ksna',
+      name: 'KSNA',
+      defaultNamespace: 'project/Dự án KSNA'
+    }, { nodeId: 'host-01' });
+    assert.equal(spaced.profile.defaultNamespace, 'project/du-an-ksna');
+
+    assert.throws(
+      () => mgr.upsertProfile({ slug: 'bad-ns', name: 'Bad NS', defaultNamespace: 'invalid/ns' }, { nodeId: 'host-01' }),
+      (e) => e.code === 'MEMORY_INVALID_NAMESPACE'
+    );
   } finally {
     await mgr.closeAll();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -682,6 +694,8 @@ test('8. Profile creation regressions: Vietnamese slug/namespace normalization, 
   assert.ok(initBlock.includes('bindOnce();'));
   assert.ok(initBlock.includes("memTab && !memTab.classList.contains('hidden')"));
   assert.ok(initBlock.includes('refreshAll();'));
+  assert.ok(initBlock.includes('const derivedSlug = toClientProfileSlug(rawSlug || rawName);'));
+  assert.ok(initBlock.includes('showProfileFormError(`❌ ${msg}`);'));
 
   // Only saveProfileForSwarm should write the legacy key
   const legacyWriteMatches = initBlock.match(/localStorage\.setItem\(['"]tunlink_mcp_memory_profile['"]/g) || [];
@@ -689,6 +703,7 @@ test('8. Profile creation regressions: Vietnamese slug/namespace normalization, 
   assert.ok((initBlock.match(/saveProfileForSwarm\(/g) || []).length >= 4);
 
   // HTML form sanity
+  assert.ok(/<form\s+id="mcp-prof-form"[^>]*\bnovalidate\b/.test(indexHtml), '#mcp-prof-form must have novalidate to avoid silent WebKitGTK blocking');
   assert.ok(indexHtml.includes('id="mcp-prof-form-error"'));
   assert.ok(indexHtml.includes('id="btn-mcp-prof-submit"'));
   assert.ok(indexHtml.includes('id="mcp-prof-max-tokens" type="number" min="60" max="4000" step="1"'));

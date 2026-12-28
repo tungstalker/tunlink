@@ -114,6 +114,15 @@ export function normalizeProfileInput(raw = {}, existing = null, { nodeId = '' }
     if (!['shared', 'project', 'agent', 'pending'].includes(lowerNs)) {
       rawDefaultNs = `project/${normalizeProfileSlug(rawDefaultNs) || rawDefaultNs}`;
     }
+  } else if (rawDefaultNs.includes('/') && !rawDefaultNs.includes('..')) {
+    const parts = rawDefaultNs.replace(/\\/g, '/').split('/').map((s) => s.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      const top = parts[0].toLowerCase();
+      if (['shared', 'project', 'pending'].includes(top)) {
+        const rest = parts.slice(1).map((seg) => normalizeProfileSlug(seg) || seg);
+        rawDefaultNs = [top, ...rest].join('/');
+      }
+    }
   }
   const defaultNamespace = normalizeNamespace(rawDefaultNs || defaultNsFallback);
 

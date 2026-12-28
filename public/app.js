@@ -31395,7 +31395,7 @@ if (document.readyState === 'loading') {
       document.getElementById('mcp-prof-form')?.classList.add('hidden');
     });
     document.getElementById('mcp-prof-slug')?.addEventListener('input', (e) => {
-      if (e.target) e.target.dataset.autoFilled = '0';
+      if (e.target) e.target.dataset.autoFilled = e.target.value.trim() ? '0' : '1';
       syncProfileAutoFields(e.target?.value || '');
     });
     document.getElementById('mcp-prof-name')?.addEventListener('input', (e) => {
@@ -31436,9 +31436,27 @@ if (document.readyState === 'loading') {
       const prevBtnText = submitBtn?.textContent || '';
       const rawName = document.getElementById('mcp-prof-name')?.value.trim() || '';
       const rawSlug = document.getElementById('mcp-prof-slug')?.value.trim() || '';
+      const derivedSlug = toClientProfileSlug(rawSlug || rawName);
+      if (!derivedSlug) {
+        const msg = 'Vui lòng nhập Slug hoặc Tên hiển thị hợp lệ cho Profile.';
+        showProfileFormError(`❌ ${msg}`);
+        showToast(`❌ ${msg}`);
+        document.getElementById('mcp-prof-slug')?.focus();
+        return;
+      }
+      if (!rawSlug && derivedSlug) {
+        const slugEl = document.getElementById('mcp-prof-slug');
+        if (slugEl) slugEl.value = derivedSlug;
+        syncProfileAutoFields(derivedSlug);
+      }
+      const finalName = rawName || rawSlug || derivedSlug;
+      const rawTok = Number(document.getElementById('mcp-prof-max-tokens')?.value);
+      const maxTokens = Number.isFinite(rawTok) && rawTok > 0
+        ? Math.max(60, Math.min(4000, Math.round(rawTok)))
+        : 600;
       const payload = {
-        slug: rawSlug || toClientProfileSlug(rawName),
-        name: rawName,
+        slug: rawSlug || derivedSlug,
+        name: finalName,
         description: document.getElementById('mcp-prof-desc')?.value.trim() || '',
         storageMode: document.getElementById('mcp-prof-storage')?.value || 'shared-db',
         readNamespaces: (document.getElementById('mcp-prof-read-ns')?.value || '').split(',').map((s) => s.trim()).filter(Boolean),
@@ -31448,7 +31466,7 @@ if (document.readyState === 'loading') {
         enginePreference: document.getElementById('mcp-prof-engine')?.value || 'auto',
         modelPreference: document.getElementById('mcp-prof-model')?.value.trim() || '',
         preferredNodeId: document.getElementById('mcp-prof-node')?.value || '',
-        maxTokens: Number(document.getElementById('mcp-prof-max-tokens')?.value || 600),
+        maxTokens,
         autoInject: Boolean(document.getElementById('mcp-prof-auto-inject')?.checked),
         systemInstruction: document.getElementById('mcp-prof-instruction')?.value.trim() || ''
       };
