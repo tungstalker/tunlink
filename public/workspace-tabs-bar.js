@@ -590,10 +590,12 @@
 
   function syncBarVisibility() {
     if (!barEl) return;
-    const hide = isLoginScreenVisible();
+    const onMainShell = Boolean(document.getElementById('web-shell'));
+    const noExtraTabs = onMainShell && state.tabs.length === 0 && !state.splitId;
+    const hide = isLoginScreenVisible() || noExtraTabs;
     barEl.classList.toggle('hidden', hide);
     document.body?.classList.toggle('tl-has-ws-tabs', !hide);
-    if (hide && hostEl) {
+    if (hide && hostEl && isLoginScreenVisible()) {
       hostEl.classList.add('hidden');
       document.documentElement.classList.remove('tl-ws-split-left');
     }
@@ -640,6 +642,7 @@
     `;
 
     for (const tab of state.tabs) ensureFrame(tab);
+    syncBarVisibility();
 
     const hideAll = isLoginScreenVisible();
     const splitOn = Boolean(state.splitId) && !hideAll;

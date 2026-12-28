@@ -8915,6 +8915,10 @@ function showWebLoginGate(errMsg = '', needsSetup = null, hasHint = null) {
     }
   }
   const parsed = parseInitialSlotFromUrl();
+  document.documentElement.classList.remove('tl-unified-header');
+  if (window.TunLinkFailsafeBar && typeof window.TunLinkFailsafeBar.syncBarVisibility === 'function') {
+    window.TunLinkFailsafeBar.syncBarVisibility();
+  }
   const slotBadge = document.getElementById('login-slot-badge');
   if (slotBadge) {
     if (parsed.slot) {
@@ -8928,6 +8932,11 @@ function showWebLoginGate(errMsg = '', needsSetup = null, hasHint = null) {
 }
 
 function showWebShell(sess) {
+  document.documentElement.classList.add('tl-unified-header');
+  document.documentElement.style.setProperty('--tl-topbar-h', '0px');
+  if (window.TunLinkFailsafeBar && typeof window.TunLinkFailsafeBar.syncBarVisibility === 'function') {
+    window.TunLinkFailsafeBar.syncBarVisibility();
+  }
   document.getElementById('web-login-gate')?.classList.add('hidden');
   document.getElementById('web-shell')?.classList.remove('hidden');
   const logoutBtn = document.getElementById('btn-web-logout');
@@ -9814,6 +9823,37 @@ function confirmSwarmLogoutModal() {
 document.getElementById('btn-swarm-menu-logout')?.addEventListener('click', () => {
   if (typeof closeHeaderSwarmMenu === 'function') closeHeaderSwarmMenu();
   document.getElementById('btn-web-logout')?.click();
+});
+
+// Unified single-row header left controls
+document.getElementById('btn-hdr-back')?.addEventListener('click', (e) => {
+  e.preventDefault();
+  if (window.TunLinkFailsafeBar && typeof window.TunLinkFailsafeBar.goBack === 'function') {
+    window.TunLinkFailsafeBar.goBack(e);
+  } else if (window.history.length > 1) {
+    window.history.back();
+  }
+});
+document.getElementById('btn-hdr-home')?.addEventListener('click', (e) => {
+  e.preventDefault();
+  if (window.TunLinkFailsafeBar && typeof window.TunLinkFailsafeBar.goHome === 'function') {
+    window.TunLinkFailsafeBar.goHome(e);
+  } else if (typeof switchWorkspaceTab === 'function') {
+    switchWorkspaceTab('tab-control');
+  }
+});
+document.getElementById('btn-hdr-reload')?.addEventListener('click', () => {
+  window.location.reload();
+});
+document.getElementById('btn-hdr-new-tab')?.addEventListener('click', () => {
+  if (window.TunLinkWorkspaceTabs && typeof window.TunLinkWorkspaceTabs.openTab === 'function') {
+    window.TunLinkWorkspaceTabs.openTab('/', 'Trang chủ', '🏠');
+  }
+});
+document.getElementById('btn-hdr-cmd-palette')?.addEventListener('click', () => {
+  if (window.TunLinkCommandPalette && typeof window.TunLinkCommandPalette.open === 'function') {
+    window.TunLinkCommandPalette.open();
+  }
 });
 
 document.getElementById('btn-web-logout')?.addEventListener('click', async () => {

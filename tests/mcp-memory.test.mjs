@@ -558,33 +558,40 @@ test('6. Multi-Profile Manager: CRUD, persistence, secret guard, shared-db names
   }
 });
 
-test('7. Top bar Profile switcher, decluttered header, Swarm logout confirm modal, 2K 3-column flex shell & per-Swarm Host sync', () => {
+test('7. Unified single-row header with centered logo/version/IP, no duplicate version, logout confirm modal & 2K 3-column shell', () => {
   const indexHtml = fs.readFileSync(path.resolve('public/index.html'), 'utf8');
   const styleCss = fs.readFileSync(path.resolve('public/style.css'), 'utf8');
   const appJs = fs.readFileSync(path.resolve('public/app.js'), 'utf8');
+  const fsBar = fs.readFileSync(path.resolve('public/failsafe-bar.js'), 'utf8');
   const gtkPy = fs.readFileSync(path.resolve('desktop/linux/tunlink-desktop-gtk.py'), 'utf8');
   const wsTabsJs = fs.readFileSync(path.resolve('public/workspace-tabs-bar.js'), 'utf8');
 
-  // 1. Profile switcher lives in top Desktop bar (#tunlink-failsafe-topbar) before version badge
-  const topbarStart = indexHtml.indexOf('id="tunlink-failsafe-topbar"');
-  const verPos = indexHtml.indexOf('id="tl-fs-ver"');
-  const profPos = indexHtml.indexOf('id="header-profile-switcher"');
-  assert.ok(topbarStart !== -1 && profPos > topbarStart && profPos < verPos, 'Profile switcher must be in top bar before version badge');
-  assert.ok(gtkPy.includes('btn_profile = Gtk.MenuButton'));
-  assert.ok(gtkPy.includes('elif cmd == "sync_memory_profiles":'));
-
-  // 2. Main App Header decluttered (redundant buttons removed, Swarm switcher kept on right)
+  // 1. Unified single-row header has left nav/ws controls, centered Logo+Version+IP, right switchers, NO subtitle
   const headerStart = indexHtml.indexOf('<header class="site-header">');
   const headerEnd = indexHtml.indexOf('</header>', headerStart);
   const headerHtml = indexHtml.slice(headerStart, headerEnd);
+  assert.ok(headerHtml.includes('class="header-left-controls"'));
+  assert.ok(headerHtml.includes('header-brand-center'));
+  assert.ok(headerHtml.includes('id="badge-version"'));
+  assert.ok(headerHtml.includes('id="header-domain-pill"'));
+  assert.equal(headerHtml.includes('<p class="subtitle'), false, 'header subtitle note must be removed');
   assert.equal(headerHtml.includes('id="btn-header-quick-join-swarm"'), false);
   assert.equal(headerHtml.includes('id="btn-header-guide"'), false);
   assert.equal(headerHtml.includes('id="btn-header-quick-help"'), false);
   assert.equal(headerHtml.includes('id="btn-header-theme-toggle"'), false);
+  assert.ok(headerHtml.includes('id="header-profile-switcher"'));
   assert.ok(headerHtml.includes('id="header-swarm-switcher"'));
   assert.ok(headerHtml.includes('id="btn-swarm-menu-logout"'));
   assert.ok(headerHtml.includes('id="update-pill"'));
   assert.ok(headerHtml.includes('clickable-pill hidden'));
+
+  // 2. Redundant rows collapsed & GTK native bar no longer duplicates version text
+  assert.ok(fsBar.includes('html.tl-unified-header'));
+  assert.ok(wsTabsJs.includes('state.tabs.length === 0 && !state.splitId'));
+  assert.ok(appJs.includes("classList.add('tl-unified-header')"));
+  assert.equal(gtkPy.includes('lbl_status = Gtk.Label(label=f"TunLink Desktop v{APP_VERSION}")'), false, 'GTK top bar must not duplicate version');
+  assert.ok(gtkPy.includes('btn_profile = Gtk.MenuButton'));
+  assert.ok(gtkPy.includes('elif cmd == "sync_memory_profiles":'));
 
   // 3. Quick Help moved next to Guide in left sidebar
   const guidePos = indexHtml.indexOf('href="/guide"');
@@ -598,7 +605,8 @@ test('7. Top bar Profile switcher, decluttered header, Swarm logout confirm moda
   assert.ok(appJs.includes('function confirmSwarmLogoutModal()'));
   assert.ok(appJs.includes('const confirmed = await confirmSwarmLogoutModal();'));
 
-  // 5. 2K 3-column flex viewport shell prevents bottom clipping across all 3 columns
+  // 5. Centered 3-zone header grid + 2K 3-column flex viewport shell
+  assert.ok(styleCss.includes('grid-template-columns: 1fr auto 1fr;'));
   assert.ok(styleCss.includes('height: 100dvh;'));
   assert.ok(styleCss.includes('box-sizing: border-box;'));
   assert.ok(styleCss.includes('padding-bottom: 48px;'));

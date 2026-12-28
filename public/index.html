@@ -58,25 +58,6 @@
       <span id="tl-fs-status" class="tl-fs-status"></span>
     </div>
     <div class="tl-fs-right" style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-      <div id="header-profile-switcher" class="swarm-switcher profile-switcher tl-fs-profile-switcher">
-        <button type="button" id="btn-header-profile-toggle" class="swarm-switcher-btn profile-switcher-btn" aria-haspopup="true" aria-expanded="false" title="Chuyển nhanh Profile MCP Memory theo Host Swarm hiện tại">
-          <span class="profile-switcher-dot"></span>
-          <span id="header-profile-name" class="swarm-switcher-name">Mặc định (Swarm)</span>
-          <span id="header-profile-mode" class="swarm-switcher-count">🔗</span>
-          <span class="swarm-switcher-caret">▾</span>
-        </button>
-        <div id="header-profile-menu" class="swarm-switcher-menu hidden" role="menu">
-          <div class="swarm-menu-head">
-            <strong>🧠 Profile MCP</strong>
-            <span id="header-profile-menu-meta" class="muted small-text">Host</span>
-          </div>
-          <div id="header-profile-menu-list" class="swarm-menu-list"></div>
-          <div class="swarm-menu-foot">
-            <button type="button" id="btn-header-profile-new" class="btn btn-accent btn-xs">+ Tạo Profile mới</button>
-            <button type="button" id="btn-header-profile-manage" class="btn btn-ghost btn-xs">⚙️ Quản lý</button>
-          </div>
-        </div>
-      </div>
       <span id="tl-fs-ver" class="tl-fs-ver"></span>
       <button type="button" id="tl-fs-reload-btn" class="tl-fs-btn tl-fs-btn-reload" title="Tải lại trang">↻</button>
     </div>
@@ -198,17 +179,27 @@
        2. MAIN RESPONSIVE WEBSITE SHELL (Desktop + Mobile Web App)
        ========================================================= -->
   <div id="web-shell" class="site-shell hidden">
-    <!-- Sticky Glassmorphic Website Header -->
+    <!-- Single-Row Unified Compact Website Header -->
     <header class="site-header">
       <div class="header-inner">
-        <a href="/" class="brand brand-link" id="brand-home-link">
-          <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="32" height="32" />
-          <div>
-            <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.199</span></h1>
-              <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
-            </div>
-            <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
+        <div class="header-left-controls">
+          <div class="hdr-nav-group">
+            <button type="button" id="btn-hdr-back" class="btn btn-ghost btn-xs hdr-icon-btn" title="Quay lại trang trước">←</button>
+            <button type="button" id="btn-hdr-home" class="btn btn-ghost btn-xs hdr-icon-btn" title="Quay về trang chủ">🏠</button>
+            <button type="button" id="btn-check-update" class="btn btn-ghost btn-xs hdr-icon-btn" title="Kiểm tra & cập nhật TunLink từ GitHub">🔄</button>
+            <button type="button" id="btn-hdr-reload" class="btn btn-ghost btn-xs hdr-icon-btn" title="Tải lại trang">↻</button>
+          </div>
+          <div class="hdr-ws-group">
+            <button type="button" id="btn-hdr-new-tab" class="btn btn-ghost btn-xs" title="Mở thêm tab làm việc">＋ Tab</button>
+            <button type="button" id="btn-hdr-cmd-palette" class="btn btn-ghost btn-xs desktop-only" title="Tìm kiếm nhanh (Ctrl+K)">⌘K</button>
+          </div>
+        </div>
+
+        <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
+          <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
+          <div class="brand-title-row">
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.205</span></h1>
+            <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
 
@@ -218,12 +209,30 @@
             <button type="button" id="btn-ui-mode-easy" class="ui-mode-btn" data-ui-mode="easy" title="Giao diện đơn giản, tinh gọn cho thao tác hằng ngày">✨ <span>Easy</span></button>
             <button type="button" id="btn-ui-mode-advanced" class="ui-mode-btn active" data-ui-mode="advanced" title="Giao diện đầy đủ tất cả tính năng chuyên sâu">🛠️ <span>Advanced</span></button>
           </div>
-          <button type="button" id="btn-check-update" class="btn btn-ghost btn-sm" title="Kiểm tra & cập nhật TunLink từ GitHub">🔄 Cập nhật</button>
           <div id="desktop-native-controls" class="desktop-native-controls hidden">
-            <button type="button" id="btn-desktop-pin" class="btn btn-ghost btn-sm" title="Ghim cửa sổ TunLink luôn nổi trên cùng">📌</button>
-            <button type="button" id="btn-desktop-hub" class="btn btn-ghost btn-sm" title="Đổi Hub / Kết nối máy khác">🔀 <span class="desktop-only">Hub</span></button>
+            <button type="button" id="btn-desktop-pin" class="btn btn-ghost btn-xs hdr-icon-btn" title="Ghim cửa sổ TunLink luôn nổi trên cùng">📌</button>
+            <button type="button" id="btn-desktop-hub" class="btn btn-ghost btn-xs" title="Đổi Hub / Kết nối máy khác">🔀 <span class="desktop-only">Hub</span></button>
           </div>
           <div class="header-context-switchers">
+            <div id="header-profile-switcher" class="swarm-switcher profile-switcher">
+              <button type="button" id="btn-header-profile-toggle" class="swarm-switcher-btn profile-switcher-btn" aria-haspopup="true" aria-expanded="false" title="Chuyển nhanh Profile MCP Memory theo Host Swarm hiện tại">
+                <span class="profile-switcher-dot"></span>
+                <span id="header-profile-name" class="swarm-switcher-name">Mặc định (Swarm)</span>
+                <span id="header-profile-mode" class="swarm-switcher-count">🔗</span>
+                <span class="swarm-switcher-caret">▾</span>
+              </button>
+              <div id="header-profile-menu" class="swarm-switcher-menu hidden" role="menu">
+                <div class="swarm-menu-head">
+                  <strong>🧠 Profile MCP</strong>
+                  <span id="header-profile-menu-meta" class="muted small-text">Host</span>
+                </div>
+                <div id="header-profile-menu-list" class="swarm-menu-list"></div>
+                <div class="swarm-menu-foot">
+                  <button type="button" id="btn-header-profile-new" class="btn btn-accent btn-xs">+ Tạo Profile mới</button>
+                  <button type="button" id="btn-header-profile-manage" class="btn btn-ghost btn-xs">⚙️ Quản lý</button>
+                </div>
+              </div>
+            </div>
             <div id="header-swarm-switcher" class="swarm-switcher hidden">
               <button type="button" id="btn-header-swarm-toggle" class="swarm-switcher-btn" aria-haspopup="true" aria-expanded="false" title="Chuyển nhanh Swarm đang hoạt động">
                 <span class="swarm-switcher-dot"></span>

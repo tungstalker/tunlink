@@ -142,6 +142,7 @@
         cursor: wait;
       }
       html.tl-native-topbar #${BAR_ID} { display: none !important; }
+      html.tl-unified-header #${BAR_ID} { display: none !important; }
       html.tl-desktop-app #btn-check-update,
       html.tl-native-topbar #btn-check-update { display: none !important; }
       #${BAR_ID} .tl-fs-btn-back {
@@ -275,13 +276,15 @@
     if (native) {
       document.documentElement.classList.add('tl-native-topbar', 'tl-desktop-app');
     }
+    const unified = document.documentElement.classList.contains('tl-unified-header');
     const h = getTargetBarHeightPx();
-    document.documentElement.style.setProperty('--tl-topbar-h', native ? '0px' : `${h}px`);
+    const effectiveH = (native || unified) ? 0 : h;
+    document.documentElement.style.setProperty('--tl-topbar-h', `${effectiveH}px`);
     if (bar) {
       bar.style.height = `${h}px`;
-      bar.style.display = native ? 'none' : 'flex';
+      bar.style.display = (native || unified) ? 'none' : 'flex';
     }
-    return !native;
+    return !(native || unified);
   }
 
   function setStatus(text) {

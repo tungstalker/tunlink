@@ -932,7 +932,7 @@ def main():
     profile_menu = Gtk.Menu()
     btn_profile.set_popup(profile_menu)
 
-    lbl_status = Gtk.Label(label=f"TunLink Desktop v{APP_VERSION}")
+    lbl_status = Gtk.Label(label="")
     lbl_status.get_style_context().add_class("tl-native-status")
     lbl_status.set_ellipsize(3)
 
@@ -1068,8 +1068,7 @@ def main():
                     fname = urllib.parse.unquote(p.rstrip("/").split("/")[-1])
                     lbl_status.set_text(f"📄 {fname} (bấm ← Quay lại để trở về)")
                 elif load_event == WebKit2.LoadEvent.FINISHED:
-                    latest_ver = resolve_app_version(state["app_dir"])
-                    lbl_status.set_text(f"TunLink Desktop v{latest_ver}")
+                    lbl_status.set_text("")
             except Exception:
                 pass
 
