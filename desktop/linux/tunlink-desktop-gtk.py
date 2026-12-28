@@ -106,6 +106,7 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
     openHubPicker() { return post({ cmd: 'open_hub_picker' }); },
     navigatePath(path) { return post({ cmd: 'navigate_path', path: String(path || '/') }); },
     openExternal(url) { return post({ cmd: 'open_external_url', url: String(url || '') }); },
+    setNativeTopBarVisible(visible) { return post({ cmd: 'set_native_topbar_visible', visible: Boolean(visible) }); },
     readClipboardMedia() {
       return new Promise((resolve) => {
         const reqId = 'clip-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
@@ -1063,8 +1064,16 @@ def main():
         uri = webview.get_uri() or ""
         if uri:
             try:
-                p = urllib.parse.urlparse(uri).path or "/"
-                if any(k in p for k in ("/deliverables/", "/files/preview", "/fs/download")):
+                parsed_u = urllib.parse.urlparse(uri)
+                p = parsed_u.path or "/"
+                with state_lock:
+                    active_origin = state["active_base_url"]
+                is_launcher = parsed_u.hostname == "tunlink.localhost" or parsed_u.scheme == "tunlink"
+                is_external = parsed_u.scheme in ("http", "https") and extract_origin(uri) != active_origin
+                is_preview = any(k in p for k in ("/deliverables/", "/files/preview", "/fs/download"))
+                if is_launcher or is_external or is_preview:
+                    topbar.set_visible(True)
+                if is_preview:
                     fname = urllib.parse.unquote(p.rstrip("/").split("/")[-1])
                     lbl_status.set_text(f"📄 {fname} (bấm ← Quay lại để trở về)")
                 elif load_event == WebKit2.LoadEvent.FINISHED:
@@ -1072,7 +1081,12 @@ def main():
             except Exception:
                 pass
 
+    def on_load_failed(_wv, _load_event, _failing_uri, _error):
+        topbar.set_visible(True)
+        return False
+
     webview.connect("load-changed", on_load_changed)
+    webview.connect("load-failed", on_load_failed)
     btn_back.connect("clicked", lambda *_: go_back_or_home())
     btn_home.connect("clicked", lambda *_: navigate_home())
     btn_update.connect("clicked", lambda *_: run_update_check())
@@ -1133,6 +1147,9 @@ def main():
             run_update_check()
         elif cmd == "open_external_url":
             open_in_os_browser((msg.get("url") or "").strip())
+        elif cmd == "set_native_topbar_visible":
+            vis = bool(msg.get("visible", True))
+            GLib.idle_add(lambda v=vis: (topbar.set_visible(v), False)[1])
         elif cmd == "sync_memory_profiles":
             profiles = msg.get("profiles") if isinstance(msg.get("profiles"), list) else []
             active_slug = str(msg.get("activeSlug") or "default").strip()

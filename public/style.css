@@ -2861,8 +2861,7 @@ html[data-theme="light"] .matrix-ready-label {
   justify-self: start;
   min-width: 0;
 }
-.hdr-nav-group,
-.hdr-ws-group {
+.hdr-nav-group {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -5901,6 +5900,12 @@ html[data-theme="light"] .nas-progress-wrap {
 html.tl-desktop-app #btn-check-update,
 html.tl-native-topbar #btn-check-update {
   display: none !important;
+}
+html.tl-native-topbar.tl-native-topbar-hidden .hdr-nav-group,
+html.tl-native-topbar.tl-native-topbar-hidden #header-profile-switcher,
+html.tl-desktop-app.tl-native-topbar-hidden #btn-check-update,
+html.tl-native-topbar.tl-native-topbar-hidden #btn-check-update {
+  display: inline-flex !important;
 }
 .desktop-native-controls {
   display: inline-flex;

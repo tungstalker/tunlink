@@ -558,7 +558,7 @@ test('6. Multi-Profile Manager: CRUD, persistence, secret guard, shared-db names
   }
 });
 
-test('7. Unified single-row header with centered logo/version/IP, no duplicate version, logout confirm modal & 2K 3-column shell', () => {
+test('7. 2-row layout (unified header + docked tab bar underneath), no duplicate version, logout confirm modal & 2K 3-column shell', () => {
   const indexHtml = fs.readFileSync(path.resolve('public/index.html'), 'utf8');
   const styleCss = fs.readFileSync(path.resolve('public/style.css'), 'utf8');
   const appJs = fs.readFileSync(path.resolve('public/app.js'), 'utf8');
@@ -566,11 +566,13 @@ test('7. Unified single-row header with centered logo/version/IP, no duplicate v
   const gtkPy = fs.readFileSync(path.resolve('desktop/linux/tunlink-desktop-gtk.py'), 'utf8');
   const wsTabsJs = fs.readFileSync(path.resolve('public/workspace-tabs-bar.js'), 'utf8');
 
-  // 1. Unified single-row header has left nav/ws controls, centered Logo+Version+IP, right switchers, NO subtitle
+  // 1. Unified single-row header has left nav controls, centered Logo+Version+IP, right switchers, NO subtitle or duplicate tab/cmd buttons
   const headerStart = indexHtml.indexOf('<header class="site-header">');
   const headerEnd = indexHtml.indexOf('</header>', headerStart);
   const headerHtml = indexHtml.slice(headerStart, headerEnd);
   assert.ok(headerHtml.includes('class="header-left-controls"'));
+  assert.equal(headerHtml.includes('id="btn-hdr-new-tab"'), false, 'duplicate +Tab button must be removed from header');
+  assert.equal(headerHtml.includes('id="btn-hdr-cmd-palette"'), false, 'duplicate cmd palette button must be removed from header');
   assert.ok(headerHtml.includes('header-brand-center'));
   assert.ok(headerHtml.includes('id="badge-version"'));
   assert.ok(headerHtml.includes('id="header-domain-pill"'));
@@ -585,13 +587,23 @@ test('7. Unified single-row header with centered logo/version/IP, no duplicate v
   assert.ok(headerHtml.includes('id="update-pill"'));
   assert.ok(headerHtml.includes('clickable-pill hidden'));
 
-  // 2. Redundant rows collapsed & GTK native bar no longer duplicates version text
+  // 2. Row 2: docked tab bar sits directly beneath </header>, always visible on #web-shell; GTK native bar auto-hides for exact 2 rows
+  const dockPos = indexHtml.indexOf('<div id="ws-tabbar-dock"');
+  const appPos = indexHtml.indexOf('<div class="app">', headerEnd);
+  assert.ok(dockPos > headerEnd && dockPos < appPos, 'ws-tabbar-dock must sit directly between </header> and <div class="app">');
+  assert.ok(wsTabsJs.includes("getElementById('ws-tabbar-dock')"));
+  assert.ok(wsTabsJs.includes("tl-ws-docked"));
+  assert.equal(wsTabsJs.includes('state.tabs.length === 0 && !state.splitId'), false, 'tab bar must stay visible as Row 2 on #web-shell');
   assert.ok(fsBar.includes('html.tl-unified-header'));
-  assert.ok(wsTabsJs.includes('state.tabs.length === 0 && !state.splitId'));
   assert.ok(appJs.includes("classList.add('tl-unified-header')"));
+  assert.ok(appJs.includes("classList.add('tl-native-topbar-hidden')"));
+  assert.ok(appJs.includes('setNativeTopBarVisible(false)'));
+  assert.ok(gtkPy.includes('elif cmd == "set_native_topbar_visible":'));
+  assert.ok(gtkPy.includes('topbar.set_visible(v)'));
   assert.equal(gtkPy.includes('lbl_status = Gtk.Label(label=f"TunLink Desktop v{APP_VERSION}")'), false, 'GTK top bar must not duplicate version');
   assert.ok(gtkPy.includes('btn_profile = Gtk.MenuButton'));
   assert.ok(gtkPy.includes('elif cmd == "sync_memory_profiles":'));
+  assert.ok(styleCss.includes('html.tl-native-topbar.tl-native-topbar-hidden .hdr-nav-group'));
 
   // 3. Quick Help moved next to Guide in left sidebar
   const guidePos = indexHtml.indexOf('href="/guide"');

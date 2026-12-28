@@ -73,6 +73,47 @@
         top: calc(var(--tl-topbar-h, 0px) + ${TABBAR_HEIGHT_PX}px) !important;
       }
 
+      body.tl-has-ws-tabs.tl-ws-docked {
+        padding-top: var(--tl-topbar-h, 0px) !important;
+      }
+      body.tl-has-ws-tabs.tl-ws-docked .site-header {
+        position: relative !important;
+        top: 0 !important;
+      }
+      #ws-tabbar-dock {
+        flex-shrink: 0;
+        width: 100%;
+        z-index: 1100;
+      }
+      #ws-tabbar-dock #tl-ws-tabbar.tl-ws-tabbar {
+        position: relative !important;
+        top: auto !important;
+        left: auto !important;
+        right: auto !important;
+        height: 36px;
+        z-index: 1100;
+      }
+      body.tl-ws-docked #tl-ws-host.tl-ws-host {
+        top: var(--tl-ws-host-top, 82px);
+      }
+      body.tl-ws-docked #tl-ws-launcher.tl-ws-launcher {
+        top: calc(var(--tl-ws-host-top, 82px) + 8px);
+      }
+      html.tl-ws-split-left body.tl-ws-docked {
+        width: 100vw !important;
+        max-width: 100vw !important;
+      }
+      html.tl-ws-split-left body.tl-ws-docked .site-header {
+        width: 100vw !important;
+        max-width: 100vw !important;
+      }
+      html.tl-ws-split-left body.tl-ws-docked #web-shell > .app {
+        width: 50vw !important;
+        max-width: 50vw !important;
+        overflow-x: hidden !important;
+        box-sizing: border-box !important;
+      }
+
       #tl-ws-tabbar.tl-ws-tabbar {
         position: fixed;
         top: var(--tl-topbar-h, 0px);
@@ -534,6 +575,8 @@
   let barEl = null;
   let hostEl = null;
   let launcherEl = null;
+  let dockEl = null;
+  let isDocked = false;
 
   function esc(str) {
     return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -588,14 +631,24 @@
     return false;
   }
 
+  function syncDockedOffsets() {
+    if (!isDocked || !barEl) return;
+    const hide = isLoginScreenVisible();
+    document.body?.classList.toggle('tl-ws-docked', !hide);
+    if (hide) return;
+    const rect = barEl.getBoundingClientRect();
+    const fallback = 82;
+    const bottom = rect && rect.bottom > 0 ? Math.max(0, Math.round(rect.bottom)) : fallback;
+    document.documentElement.style.setProperty('--tl-ws-host-top', `${bottom}px`);
+  }
+
   function syncBarVisibility() {
     if (!barEl) return;
-    const onMainShell = Boolean(document.getElementById('web-shell'));
-    const noExtraTabs = onMainShell && state.tabs.length === 0 && !state.splitId;
-    const hide = isLoginScreenVisible() || noExtraTabs;
+    const hide = isLoginScreenVisible();
     barEl.classList.toggle('hidden', hide);
     document.body?.classList.toggle('tl-has-ws-tabs', !hide);
-    if (hide && hostEl && isLoginScreenVisible()) {
+    syncDockedOffsets();
+    if (hide && hostEl) {
       hostEl.classList.add('hidden');
       document.documentElement.classList.remove('tl-ws-split-left');
     }
@@ -835,9 +888,25 @@
     hostEl.id = 'tl-ws-host';
     hostEl.className = 'tl-ws-host hidden';
 
-    document.body.appendChild(barEl);
+    dockEl = document.getElementById('ws-tabbar-dock');
+    isDocked = Boolean(dockEl);
+    if (isDocked) {
+      dockEl.appendChild(barEl);
+    } else {
+      document.body.appendChild(barEl);
+    }
     document.body.appendChild(launcherEl);
     document.body.appendChild(hostEl);
+
+    if (isDocked) {
+      window.addEventListener('resize', () => syncDockedOffsets());
+      if (typeof ResizeObserver === 'function') {
+        const ro = new ResizeObserver(() => syncDockedOffsets());
+        ro.observe(dockEl);
+        const siteHdr = document.querySelector('.site-header');
+        if (siteHdr) ro.observe(siteHdr);
+      }
+    }
 
     // Watch #web-shell visibility on index.html so login screen hides tab bar cleanly
     const webShell = document.getElementById('web-shell');

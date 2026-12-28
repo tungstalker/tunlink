@@ -8916,6 +8916,14 @@ function showWebLoginGate(errMsg = '', needsSetup = null, hasHint = null) {
   }
   const parsed = parseInitialSlotFromUrl();
   document.documentElement.classList.remove('tl-unified-header');
+  document.documentElement.classList.remove('tl-native-topbar-hidden');
+  if (window.__TUNLINK_DESKTOP__ && window.__TUNLINK_DESKTOP__.hasNativeTopBar) {
+    if (typeof window.__TUNLINK_DESKTOP__.setNativeTopBarVisible === 'function') {
+      window.__TUNLINK_DESKTOP__.setNativeTopBarVisible(true);
+    } else {
+      window.ipc?.postMessage?.(JSON.stringify({ cmd: 'set_native_topbar_visible', visible: true }));
+    }
+  }
   if (window.TunLinkFailsafeBar && typeof window.TunLinkFailsafeBar.syncBarVisibility === 'function') {
     window.TunLinkFailsafeBar.syncBarVisibility();
   }
@@ -8934,6 +8942,14 @@ function showWebLoginGate(errMsg = '', needsSetup = null, hasHint = null) {
 function showWebShell(sess) {
   document.documentElement.classList.add('tl-unified-header');
   document.documentElement.style.setProperty('--tl-topbar-h', '0px');
+  if (window.__TUNLINK_DESKTOP__ && window.__TUNLINK_DESKTOP__.hasNativeTopBar) {
+    document.documentElement.classList.add('tl-native-topbar-hidden');
+    if (typeof window.__TUNLINK_DESKTOP__.setNativeTopBarVisible === 'function') {
+      window.__TUNLINK_DESKTOP__.setNativeTopBarVisible(false);
+    } else {
+      window.ipc?.postMessage?.(JSON.stringify({ cmd: 'set_native_topbar_visible', visible: false }));
+    }
+  }
   if (window.TunLinkFailsafeBar && typeof window.TunLinkFailsafeBar.syncBarVisibility === 'function') {
     window.TunLinkFailsafeBar.syncBarVisibility();
   }
@@ -9844,16 +9860,6 @@ document.getElementById('btn-hdr-home')?.addEventListener('click', (e) => {
 });
 document.getElementById('btn-hdr-reload')?.addEventListener('click', () => {
   window.location.reload();
-});
-document.getElementById('btn-hdr-new-tab')?.addEventListener('click', () => {
-  if (window.TunLinkWorkspaceTabs && typeof window.TunLinkWorkspaceTabs.openTab === 'function') {
-    window.TunLinkWorkspaceTabs.openTab('/', 'Trang chủ', '🏠');
-  }
-});
-document.getElementById('btn-hdr-cmd-palette')?.addEventListener('click', () => {
-  if (window.TunLinkCommandPalette && typeof window.TunLinkCommandPalette.open === 'function') {
-    window.TunLinkCommandPalette.open();
-  }
 });
 
 document.getElementById('btn-web-logout')?.addEventListener('click', async () => {
