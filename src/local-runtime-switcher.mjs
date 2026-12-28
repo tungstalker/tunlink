@@ -342,6 +342,7 @@ export function diagnoseTaskProfile({
   hasImages = false,
   attachmentsCount = 0,
   promptChars = 0,
+  requestedCtx = 0,
   availableOllamaModels = [],
   ggufCatalog = [],
   llamaBinAvailable = false,
@@ -379,7 +380,8 @@ export function diagnoseTaskProfile({
   }
 
   const estimatedCtx = estimateTaskContext(instruction, { promptChars, attachmentsCount });
-  const category = classifyForAutoRouter(instruction, { hasImages, estimatedCtx });
+  const targetCtx = Math.max(estimatedCtx, Number(requestedCtx) || 0);
+  const category = classifyForAutoRouter(instruction, { hasImages, estimatedCtx: targetCtx });
   const lower = String(instruction || '').toLowerCase();
   const explicitMagnitude = /\b(use magnitude|dùng magnitude)\b/i.test(lower);
   const explicitUnsloth = /\b(use unsloth|dùng unsloth)\b/i.test(lower);
@@ -404,9 +406,12 @@ export function diagnoseTaskProfile({
     const maxSafe = Number(activeRuntime.maxSafeCtx) || 16384;
     const activeIsVision = VISION_MODEL_RE.test(String(activeRuntime.model)) || activeRuntime.engine === 'strata';
     const visionOk = category !== 'vision' || activeIsVision;
-    const ctxOk = estimatedCtx <= maxSafe;
+    const ctxOk = targetCtx <= maxSafe;
     const ultraOk = category !== 'ultra_heavy' || activeRuntime.engine === 'strata';
     if (elapsed < switchCooldownMs && visionOk && ctxOk && ultraOk) {
+      const stickyCtx = targetCtx > 16384 && vramFreeGb >= 16
+        ? Math.min(vramFreeGb >= 48 ? 131072 : 65536, Math.max(Number(activeRuntime.numCtx) || 16384, targetCtx))
+        : Math.max(16384, Number(activeRuntime.numCtx) || 16384);
       return {
         engine: activeRuntime.engine,
         category,
@@ -414,7 +419,7 @@ export function diagnoseTaskProfile({
         modelPath: activeRuntime.modelPath || '',
         baseUrl: activeRuntime.baseUrl || '',
         isMoe: Boolean(activeRuntime.isMoe),
-        numCtx: Math.max(16384, Number(activeRuntime.numCtx) || 16384),
+        numCtx: stickyCtx,
         maxSafeCtx: maxSafe,
         tensorSplit: activeRuntime.tensorSplit || '',
         ncmoe: Number(activeRuntime.ncmoe) || 0,
@@ -652,14 +657,18 @@ export function diagnoseTaskProfile({
       };
     }
   } else if (category === 'coding') {
-    if (llamaBinAvailable && denseGguf && estimatedCtx <= denseGguf.maxSafeCtx && vramFreeGb >= 20) {
-      plan = buildGgufPlan(denseGguf, category, estimatedCtx, {
+    const codingDynCap = vramFreeGb >= 48 ? 131072 : (vramFreeGb >= 16 ? 65536 : 32768);
+    const codingOllamaCtx = targetCtx > 16384 && vramFreeGb >= 16
+      ? Math.min(codingDynCap, targetCtx)
+      : 16384;
+    if (llamaBinAvailable && denseGguf && targetCtx <= denseGguf.maxSafeCtx && vramFreeGb >= 20) {
+      plan = buildGgufPlan(denseGguf, category, targetCtx, {
         port: llamaPort,
         reason: `Coding (≤24K) → llama-server ${denseGguf.model} (100% VRAM)`
       });
       plan.resourceGuarded = false;
       if (ollamaLight || ollamaAny) {
-        fallbackPlan = { engine: 'ollama', category, model: ollamaLight || ollamaAny, numCtx: 16384 };
+        fallbackPlan = { engine: 'ollama', category, model: ollamaLight || ollamaAny, numCtx: codingOllamaCtx };
       }
     } else if (ollamaLight || ollamaAny) {
       const chosen = ollamaLight || ollamaAny;
@@ -668,33 +677,37 @@ export function diagnoseTaskProfile({
         category,
         model: chosen,
         modelPath: '',
-        numCtx: 16384,
-        maxSafeCtx: 32768,
+        numCtx: codingOllamaCtx,
+        maxSafeCtx: codingDynCap,
         llamaArgs: [],
-        reason: `Coding ngắn → Ollama ${chosen} (ctx=16K)`,
+        reason: `Coding → Ollama ${chosen} (ctx=${Math.round(codingOllamaCtx / 1024)}K)`,
         sticky: false,
-        downgraded: false,
+        downgraded: codingOllamaCtx < targetCtx,
         resourceGuarded: false
       };
     }
   } else {
     // fast_chat
+    const chatDynCap = vramFreeGb >= 48 ? 131072 : (vramFreeGb >= 16 ? 65536 : 32768);
+    const chatOllamaCtx = targetCtx > 16384 && vramFreeGb >= 16
+      ? Math.min(chatDynCap, targetCtx)
+      : 16384;
     if (ollamaLight) {
       plan = {
         engine: 'ollama',
         category,
         model: ollamaLight,
         modelPath: '',
-        numCtx: 16384,
-        maxSafeCtx: 32768,
+        numCtx: chatOllamaCtx,
+        maxSafeCtx: chatDynCap,
         llamaArgs: [],
-        reason: `Chat nhanh → Ollama ${ollamaLight} (ctx=16K, nhẹ GPU 3060)`,
+        reason: `Chat nhanh → Ollama ${ollamaLight} (ctx=${Math.round(chatOllamaCtx / 1024)}K, nhẹ GPU 3060)`,
         sticky: false,
-        downgraded: false,
+        downgraded: chatOllamaCtx < targetCtx,
         resourceGuarded: false
       };
     } else if (llamaBinAvailable && lightGguf) {
-      plan = buildGgufPlan(lightGguf, category, 16384, { port: llamaPort });
+      plan = buildGgufPlan(lightGguf, category, Math.max(16384, targetCtx), { port: llamaPort });
       plan.resourceGuarded = false;
     } else if (ollamaAny) {
       plan = {
@@ -702,12 +715,12 @@ export function diagnoseTaskProfile({
         category,
         model: ollamaAny,
         modelPath: '',
-        numCtx: 16384,
-        maxSafeCtx: 65536,
+        numCtx: chatOllamaCtx,
+        maxSafeCtx: Math.max(65536, chatDynCap),
         llamaArgs: [],
         reason: `Chat nhanh → Ollama ${ollamaAny}`,
         sticky: false,
-        downgraded: false,
+        downgraded: chatOllamaCtx < targetCtx,
         resourceGuarded: false
       };
     }
@@ -972,6 +985,7 @@ export class LocalRuntimeSwitcher {
       hasImages: Boolean(opts.hasImages),
       attachmentsCount: Number(opts.attachmentsCount) || 0,
       promptChars: Number(opts.promptChars) || 0,
+      requestedCtx: Number(opts.requestedCtx) || 0,
       availableOllamaModels,
       ggufCatalog: this.getCatalog(),
       llamaBinAvailable: this.isLlamaBinAvailable(),
@@ -1189,7 +1203,14 @@ export class LocalRuntimeSwitcher {
         ncmoe: Math.min(48, (Number(profile.ncmoe) || 30) + 4)
       };
     }
-    const nextCtx = profile.numCtx > 16384 ? 16384 : Math.max(8192, Math.floor((Number(profile.numCtx) || 16384) / 2));
+    const curCtx = Number(profile.numCtx) || 16384;
+    const nextCtx = curCtx > 65536
+      ? 65536
+      : curCtx > 32768
+      ? 32768
+      : curCtx > 16384
+      ? 16384
+      : Math.max(8192, Math.floor(curCtx / 2));
     return {
       ...profile,
       numCtx: nextCtx,

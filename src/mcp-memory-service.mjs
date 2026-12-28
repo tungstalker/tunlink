@@ -29,6 +29,21 @@ export function estimateMemoryTokens(text) {
   return Math.ceil(s.length / 3.5);
 }
 
+export function hasSharedMemoryTag(args = {}) {
+  if (!args || typeof args !== 'object') return false;
+  const promptText = String(args.prompt || '');
+  if (promptText.includes('<shared_memory>')) return true;
+  const msgs = Array.isArray(args.messages) ? args.messages : [];
+  for (const m of msgs) {
+    const content = m?.content;
+    if (typeof content === 'string' && content.includes('<shared_memory>')) return true;
+    if (Array.isArray(content) && content.some((p) => typeof p === 'string' ? p.includes('<shared_memory>') : String(p?.text || '').includes('<shared_memory>'))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isSmallWorkerModel(modelName = '') {
   const raw = String(modelName || '').trim().toLowerCase();
   if (!raw) return false;
@@ -753,10 +768,7 @@ export class CentralMemoryService {
 
     const existingMsgs = Array.isArray(nextArgs.messages) ? nextArgs.messages : [];
     const existingPrompt = String(nextArgs.prompt || '');
-    if (
-      existingPrompt.includes('<shared_memory>') ||
-      existingMsgs.some((m) => String(m?.content || '').includes('<shared_memory>'))
-    ) {
+    if (hasSharedMemoryTag(nextArgs)) {
       return nextArgs;
     }
 

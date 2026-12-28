@@ -1,0 +1,147 @@
+import crypto from 'node:crypto';
+
+const DEFAULT_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_MAX_READS = 3;
+const DEFAULT_RATE_LIMIT_PER_MIN = 5;
+const RATE_WINDOW_MS = 60 * 1000;
+const TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+function sha256Buffer(text) {
+  return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest();
+}
+
+export const ARCH_LINK_SUCCESS_HEADERS = Object.freeze({
+  'Content-Type': 'text/markdown; charset=utf-8',
+  'Cache-Control': 'no-store, no-cache, must-revalidate',
+  'X-Robots-Tag': 'noindex, nofollow',
+  'Referrer-Policy': 'no-referrer'
+});
+
+export class EphemeralArchLinkManager {
+  constructor({
+    ttlMs = DEFAULT_TTL_MS,
+    maxReads = DEFAULT_MAX_READS,
+    rateLimitPerMin = DEFAULT_RATE_LIMIT_PER_MIN,
+    nowFn = () => Date.now()
+  } = {}) {
+    this.ttlMs = Math.max(1000, Number(ttlMs) || DEFAULT_TTL_MS);
+    this.maxReads = Math.max(1, Math.floor(Number(maxReads) || DEFAULT_MAX_READS));
+    this.rateLimitPerMin = Math.max(1, Math.floor(Number(rateLimitPerMin) || DEFAULT_RATE_LIMIT_PER_MIN));
+    this.nowFn = typeof nowFn === 'function' ? nowFn : () => Date.now();
+    this.entries = []; // [{ tokenHash: Buffer, expiresAt: number, remainingReads: number, markdown: string }]
+    this.ipHits = new Map(); // ip -> number[]
+  }
+
+  _purgeExpired(nowMs) {
+    this.entries = this.entries.filter((e) => e && e.remainingReads > 0 && nowMs < e.expiresAt);
+  }
+
+  _checkRateLimit(clientIp, nowMs) {
+    const ip = String(clientIp || 'unknown').trim() || 'unknown';
+    const cutoff = nowMs - RATE_WINDOW_MS;
+    const prev = this.ipHits.get(ip) || [];
+    const recent = prev.filter((t) => t > cutoff);
+    if (recent.length >= this.rateLimitPerMin) {
+      this.ipHits.set(ip, recent);
+      return false;
+    }
+    recent.push(nowMs);
+    this.ipHits.set(ip, recent);
+    if (this.ipHits.size > 2000) {
+      for (const [k, arr] of this.ipHits.entries()) {
+        const alive = arr.filter((t) => t > cutoff);
+        if (alive.length === 0) this.ipHits.delete(k);
+        else this.ipHits.set(k, alive);
+      }
+    }
+    return true;
+  }
+
+  createLink({ markdown = '', baseUrl = '', ttlMs = this.ttlMs, maxReads = this.maxReads } = {}) {
+    const nowMs = this.nowFn();
+    this._purgeExpired(nowMs);
+    const token = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = sha256Buffer(token);
+    const resolvedTtl = Math.max(1000, Number(ttlMs) || this.ttlMs);
+    const resolvedReads = Math.max(1, Math.floor(Number(maxReads) || this.maxReads));
+    const expiresAt = nowMs + resolvedTtl;
+    this.entries.push({
+      tokenHash,
+      expiresAt,
+      remainingReads: resolvedReads,
+      markdown: String(markdown || '')
+    });
+    const relPath = `/arch/${token}.md`;
+    const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+    return {
+      token,
+      path: relPath,
+      url: cleanBase ? `${cleanBase}${relPath}` : relPath,
+      expiresAt: new Date(expiresAt).toISOString(),
+      maxReads: resolvedReads
+    };
+  }
+
+  consumeRequest({ token = '', clientIp = 'unknown', nowMs = this.nowFn() } = {}) {
+    if (!this._checkRateLimit(clientIp, nowMs)) {
+      return {
+        ok: false,
+        status: 429,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }
+      };
+    }
+
+    this._purgeExpired(nowMs);
+
+    const cleanToken = String(token || '').trim();
+    if (!TOKEN_RE.test(cleanToken)) {
+      return {
+        ok: false,
+        status: 404,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }
+      };
+    }
+
+    const probeHash = sha256Buffer(cleanToken);
+    let matchedIdx = -1;
+    for (let i = 0; i < this.entries.length; i++) {
+      const entry = this.entries[i];
+      if (
+        entry.tokenHash &&
+        entry.tokenHash.length === probeHash.length &&
+        crypto.timingSafeEqual(entry.tokenHash, probeHash)
+      ) {
+        matchedIdx = i;
+      }
+    }
+
+    if (matchedIdx < 0) {
+      return {
+        ok: false,
+        status: 404,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }
+      };
+    }
+
+    const matched = this.entries[matchedIdx];
+    const markdown = matched.markdown;
+    matched.remainingReads -= 1;
+    const remainingReads = matched.remainingReads;
+    if (remainingReads <= 0) {
+      this.entries.splice(matchedIdx, 1);
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      markdown,
+      remainingReads,
+      headers: { ...ARCH_LINK_SUCCESS_HEADERS }
+    };
+  }
+
+  getActiveCount(nowMs = this.nowFn()) {
+    this._purgeExpired(nowMs);
+    return this.entries.length;
+  }
+}

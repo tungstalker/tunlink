@@ -5659,9 +5659,13 @@ export class AiPoolManager {
     noCache = false,
     availableLocalModels = [],
     cloudAvailable = false,
-    localVramGb = 0
+    localVramGb = 0,
+    activeNumCtx = 0
   } = {}) {
-    const compressed = compressMessages(messages);
+    const resolvedCtx = Number(activeNumCtx) > 0
+      ? Number(activeNumCtx)
+      : (localVramGb >= 64 ? 131072 : localVramGb >= 24 ? 65536 : localVramGb >= 12 ? 32768 : localVramGb >= 8 ? 16384 : 0);
+    const compressed = compressMessages(messages, { activeNumCtx: resolvedCtx });
     const cacheCheck = this.responseCache.get({
       model,
       messages: compressed.messages,

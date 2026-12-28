@@ -10139,6 +10139,46 @@ document.getElementById('btn-hdr-home')?.addEventListener('click', (e) => {
 document.getElementById('btn-hdr-reload')?.addEventListener('click', () => {
   window.location.reload();
 });
+document.getElementById('btn-copy-arch-link')?.addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/admin/arch-link', { method: 'POST' });
+    const out = await safeReadJson(res);
+    if (!res.ok || !out?.ok || !out?.url) {
+      showToast(`❌ Không tạo được AI Arch Link: ${out?.error || `HTTP ${res.status}`}`, 'error');
+      return;
+    }
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(out.url);
+        copied = true;
+      }
+    } catch {}
+    if (!copied) {
+      const ta = document.createElement('textarea');
+      ta.value = out.url;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      try { copied = document.execCommand('copy'); } catch {}
+      document.body.removeChild(ta);
+    }
+    const expLabel = out.expiresAt ? new Date(out.expiresAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '+10m';
+    showToast(
+      copied
+        ? `🔗 Đã copy AI Arch Link (hết hạn ${expLabel}, tối đa ${out.maxReads || 3} lượt đọc)`
+        : `🔗 Link đã tạo (hết hạn ${expLabel}): ${out.url}`
+    );
+  } catch (err) {
+    showToast(`❌ Lỗi tạo AI Arch Link: ${err?.message || 'Network error'}`, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
 
 document.getElementById('btn-web-logout')?.addEventListener('click', async () => {
   const confirmed = await confirmSwarmLogoutModal();

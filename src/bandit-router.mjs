@@ -3,7 +3,33 @@ import path from 'node:path';
 import { DATA_DIR } from './config.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 
-const CTX_PRESETS = [4096, 8192, 16384, 32768, 65536];
+const CTX_PRESETS = [4096, 8192, 16384, 32768, 65536, 131072];
+const DYNAMIC_CTX_TIERS = [8192, 16384, 32768, 65536, 131072];
+
+export function selectDynamicNumCtx({
+  estimatedInputTokens = 0,
+  outputHeadroom = 2048,
+  nodeMaxContext = 0,
+  configuredNumCtx = 0
+} = {}) {
+  const needed = Math.max(8192, Math.ceil((Number(estimatedInputTokens) || 0) + (Number(outputHeadroom) || 2048)));
+  let target = DYNAMIC_CTX_TIERS[DYNAMIC_CTX_TIERS.length - 1];
+  for (const tier of DYNAMIC_CTX_TIERS) {
+    if (tier >= needed) {
+      target = tier;
+      break;
+    }
+  }
+  const cfgCtx = Number(configuredNumCtx) || 0;
+  if (cfgCtx >= 1024) {
+    target = Math.max(target, Math.round(cfgCtx));
+  }
+  const maxCtx = Number(nodeMaxContext) || 0;
+  if (maxCtx >= 1024) {
+    target = Math.min(target, Math.round(maxCtx));
+  }
+  return target;
+}
 
 function sampleStandardNormal(rng = Math.random) {
   let u = 0;
@@ -287,13 +313,15 @@ export class BanditRouter {
     if (oomFails > ctxFails && oomFails > 0) {
       target = Math.max(4096, Math.floor(baseCtx / 2));
     } else if (ctxFails > 0) {
-      target = Math.min(65536, baseCtx * 2);
+      target = Math.min(Number(vramGb) >= 64 ? 131072 : 65536, baseCtx * 2);
     }
 
     if (Number(vramGb) > 0 && Number(vramGb) <= 8) {
       target = Math.min(target, 16384);
     } else if (Number(vramGb) > 0 && Number(vramGb) <= 12) {
       target = Math.min(target, 32768);
+    } else if (Number(vramGb) > 0 && Number(vramGb) <= 24) {
+      target = Math.min(target, 65536);
     }
 
     let snapped = CTX_PRESETS[0];

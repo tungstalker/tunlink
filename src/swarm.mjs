@@ -85,9 +85,75 @@ import {
   getVisionModelsForNode,
   VISION_MODEL_MISSING_HINT,
   inferNodeCapabilities,
+  classifyRoutingCategory,
   classifyTaskWeight,
   pickBalancedNodeForTask
 } from './capability-routing.mjs';
+import { selectDynamicNumCtx } from './bandit-router.mjs';
+import { hasSharedMemoryTag } from './mcp-memory-service.mjs';
+
+export function buildDirectSystemPrompt({
+  nodeName = '',
+  instruction = '',
+  projectId = '',
+  activeNumCtx = 8192,
+  identityHotHeader = '',
+  projectContextHint = '',
+  cloudHint = '',
+  vmHint = '',
+  toolsHint = '',
+  guideHint = '',
+  authOtpHint = '',
+  incidentHint = '',
+  skillsRulesHint = '',
+  memoryHint = ''
+} = {}) {
+  const baseLine = `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt. TUYỆT ĐỐI không làm qua loa, không bỏ sót ý, không viết placeholder kiểu '// ... phần còn lại', và không báo hoàn thành nếu chưa đưa đủ kết quả thực tế.`;
+  const category = classifyRoutingCategory(instruction);
+  const weight = classifyTaskWeight(instruction, { contextLength: String(instruction || '').length });
+  const isHeavyAuditOrRefactor = weight === 'heavy' || /(refactor|audit|kiến trúc|architecture|tối ưu toàn bộ|viết lại)/i.test(String(instruction || ''));
+  const isSimpleFastChat = !projectId && category === 'fast_chat' && !isHeavyAuditOrRefactor;
+
+  if (isSimpleFastChat) {
+    const compactIdentity = identityHotHeader ? String(identityHotHeader).slice(0, 1000) : '';
+    const compactMem = memoryHint ? String(memoryHint).slice(0, 1600) : '';
+    const compactSkills = skillsRulesHint ? String(skillsRulesHint).slice(0, 600) : '';
+    const parts = [compactIdentity, baseLine, compactSkills, compactMem].filter(Boolean);
+    const joined = parts.join('\n\n');
+    return joined.length <= 4000 ? joined : `${joined.slice(0, 3997)}...`;
+  }
+
+  if (projectId || category === 'coding') {
+    const parts = [
+      identityHotHeader,
+      baseLine,
+      projectContextHint,
+      skillsRulesHint,
+      memoryHint,
+      isHeavyAuditOrRefactor ? cloudHint : '',
+      isHeavyAuditOrRefactor ? vmHint : '',
+      isHeavyAuditOrRefactor ? toolsHint : '',
+      isHeavyAuditOrRefactor ? guideHint : '',
+      isHeavyAuditOrRefactor ? authOtpHint : '',
+      isHeavyAuditOrRefactor ? incidentHint : ''
+    ].filter(Boolean);
+    return parts.join('\n\n');
+  }
+
+  return [
+    identityHotHeader,
+    baseLine,
+    projectContextHint,
+    cloudHint,
+    vmHint,
+    toolsHint,
+    guideHint,
+    authOtpHint,
+    incidentHint,
+    skillsRulesHint,
+    memoryHint
+  ].filter(Boolean).join('\n\n');
+}
 
 export function estimateTextTokens(text = '') {
   const s = String(text || '');
@@ -115,6 +181,15 @@ export function inferContextWindowForLead({ leadAi = null, roster = [], config =
   const nodeLoaded = Number(matched?.loadedModels?.[0]?.contextLength) || Number(loadedContextLength) || 0;
   if (engine === 'local-ai' && nodeLoaded >= 1024) {
     return nodeLoaded;
+  }
+  const nodeSensorCtx = Number(
+    matched?.hostSensor?.max_ctx ||
+    matched?.max_ctx ||
+    matched?.localAiConfig?.ollama?.ollamaNumCtx ||
+    0
+  );
+  if (engine === 'local-ai' && nodeSensorCtx >= 1024) {
+    return nodeSensorCtx;
   }
   const effModel = model || String(matched?.activeModel || matched?.models?.[0] || '').toLowerCase();
   if (/qwen4|qwen3\.5|qwen3/i.test(effModel)) {
@@ -3856,7 +3931,8 @@ export class SwarmOrchestrator {
         (this.centralMemoryProfiles || this.centralMemory) &&
         this.getConfig()?.memoryAutoInject !== false &&
         invokeArgs.disable_memory_inject !== true &&
-        invokeArgs.disableMemoryInject !== true
+        invokeArgs.disableMemoryInject !== true &&
+        !hasSharedMemoryTag(invokeArgs)
       ) {
         try {
           if (this.centralMemoryProfiles) {
@@ -4899,6 +4975,24 @@ export class SwarmOrchestrator {
         detail: extractTextFromMessageContent(prompt || chatMessages[chatMessages.length - 1]?.content || '').slice(0, 90)
       });
       const numCtx = Number(cfg.ollamaNumCtx) || 0;
+      const estimatedInputTokens = chatMessages.reduce(
+        (sum, m) => sum + estimateTextTokens(extractTextFromMessageContent(m?.content || '')),
+        0
+      );
+      const selectedNodeMaxContext = Number(
+        resolved.node?.hostSensor?.max_ctx ||
+        resolved.node?.max_ctx ||
+        resolved.node?.ollama?.loadedModels?.[0]?.contextLength ||
+        (resolved.isSelf ? this.hostSensor?.getHeartbeatPayload?.()?.max_ctx : 0) ||
+        inferNodeCapabilities(resolved.node || {}).maxContext ||
+        0
+      );
+      const dynamicNumCtx = selectDynamicNumCtx({
+        estimatedInputTokens,
+        outputHeadroom: 2048,
+        nodeMaxContext: selectedNodeMaxContext,
+        configuredNumCtx: numCtx
+      });
       const resolveLiveOllamaFallback = async (tagsUrl, headers, badModel) => {
         try {
           const tagsRes = await fetch(tagsUrl, { headers: headers || undefined });
@@ -4916,7 +5010,7 @@ export class SwarmOrchestrator {
         if (resolved.isSelf) {
           this.localRuntimeSwitcher?.markActivity?.('ollama');
           let activeMod = useModel;
-          let effectiveNumCtx = numCtx;
+          let effectiveNumCtx = dynamicNumCtx;
           const switcher = this.localRuntimeSwitcher;
           const explicitGguf = Boolean(model && /\.gguf$/i.test(String(model)));
           const allowAutoSwitch = Boolean(switcher?.isEnabled?.()) && (!pinEngine || explicitGguf);
@@ -4929,6 +5023,7 @@ export class SwarmOrchestrator {
                 hasImages: validImages.length > 0,
                 attachmentsCount: validImages.length,
                 promptChars,
+                requestedCtx: dynamicNumCtx,
                 availableOllamaModels: effectiveNodeModels
               });
               if (explicitGguf) {
@@ -4938,7 +5033,7 @@ export class SwarmOrchestrator {
                   plan.model = matchGguf.model;
                   plan.modelPath = matchGguf.path;
                   plan.isMoe = matchGguf.isMoe;
-                  plan.numCtx = Math.min(matchGguf.maxSafeCtx, Math.max(16384, Number(numCtx) || matchGguf.defaultCtx));
+                  plan.numCtx = Math.min(matchGguf.maxSafeCtx, Math.max(16384, Number(dynamicNumCtx) || matchGguf.defaultCtx));
                   plan.maxSafeCtx = matchGguf.maxSafeCtx;
                   plan.tensorSplit = matchGguf.tensorSplit;
                   plan.ncmoe = matchGguf.ncmoe;
@@ -4965,7 +5060,11 @@ export class SwarmOrchestrator {
                 }
               } else if (plan.engine === 'ollama') {
                 await switcher.ensureRuntime(plan);
-                if (plan.numCtx >= 1024) effectiveNumCtx = plan.numCtx;
+                if (plan.numCtx >= 1024) {
+                  effectiveNumCtx = selectedNodeMaxContext >= 1024
+                    ? Math.min(plan.numCtx, selectedNodeMaxContext)
+                    : plan.numCtx;
+                }
                 if (!model && plan.model) activeMod = plan.model;
               }
             } catch (swErr) {
@@ -5028,7 +5127,7 @@ export class SwarmOrchestrator {
               stream: false,
               keep_alive: effectiveKeepAlive,
               ...(optThink !== undefined && isThinkingCapableOllamaModel(modelToRun) ? { think: optThink } : {}),
-              ...(numCtx >= 1024 ? { options: { num_ctx: numCtx } } : {})
+              options: { num_ctx: dynamicNumCtx }
             }),
             timeoutMs: 320000
           });
@@ -5045,7 +5144,7 @@ export class SwarmOrchestrator {
               this.peerAuthHeaders(resolved.peer),
               remoteMod,
               chatMessages,
-              { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) }
+              { numCtx: dynamicNumCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) }
             );
           } else {
             reply = await callPeerOllamaViaTunnel(remoteMod);
@@ -5068,7 +5167,7 @@ export class SwarmOrchestrator {
                   this.peerAuthHeaders(resolved.peer),
                   fb,
                   chatMessages,
-                  { numCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) }
+                  { numCtx: dynamicNumCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) }
                 )
               : await callPeerOllamaViaTunnel(fb);
           } else if (this.peerFetch && resolved.baseUrl) {
@@ -7186,6 +7285,8 @@ export class SwarmOrchestrator {
       const nasPromptBlock = buildNasContextPromptBlock(nasHydrated);
       let memoryHint = '';
       let identityHotHeader = '';
+      let directMemoryInjected = false;
+      const leadCtxWindow = inferContextWindowForLead({ leadAi: job.leadAi, roster, config: cfg });
       if (this.brainHub) {
         try {
           const bSlug = activeProfile?.slug || job.memoryProfile || 'default';
@@ -7207,6 +7308,7 @@ export class SwarmOrchestrator {
             });
             if (cRes?.injected && cRes.text) {
               memoryHint = [memoryHint, cRes.text].filter(Boolean).join('\n\n');
+              if (cRes.text.includes('<shared_memory>')) directMemoryInjected = true;
             }
           }
         } catch {}
@@ -7218,7 +7320,10 @@ export class SwarmOrchestrator {
           if (localTxt) memoryHint = [memoryHint, localTxt].filter(Boolean).join('\n\n');
         } catch {}
       }
-      const projectContextHint = this._getProjectContextBlock(job, 2800);
+      const projCtxBudget = /(refactor|audit|kiến trúc|architecture)/i.test(String(job.instruction || ''))
+        ? Math.min(8000, Math.max(2800, Math.floor(leadCtxWindow * 0.25)))
+        : 2800;
+      const projectContextHint = this._getProjectContextBlock(job, projCtxBudget);
       this.pushJobStep(job, 'analyze', '🧠 Phân tích yêu cầu & ngữ cảnh', 'running', job.leadAi.nodeName);
       this.updateChatByJobId(job.id, {
         text: '⏳ Đang phân tích yêu cầu và chuẩn bị câu trả lời...',
@@ -7236,13 +7341,29 @@ export class SwarmOrchestrator {
       });
 
       let lastStreamPushAt = 0;
+      const directSystemPrompt = buildDirectSystemPrompt({
+        nodeName: job.leadAi.nodeName,
+        instruction: job.instruction,
+        projectId: job.projectId || '',
+        activeNumCtx: leadCtxWindow,
+        identityHotHeader,
+        projectContextHint,
+        cloudHint,
+        vmHint,
+        toolsHint,
+        guideHint,
+        authOtpHint,
+        incidentHint,
+        skillsRulesHint,
+        memoryHint
+      });
       const directMessages = [
-        {
-          role: 'system',
-          content: `${identityHotHeader ? `${identityHotHeader}\n\n` : ''}Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt. TUYỆT ĐỐI không làm qua loa, không bỏ sót ý, không viết placeholder kiểu '// ... phần còn lại', và không báo hoàn thành nếu chưa đưa đủ kết quả thực tế.${projectContextHint ? `\n\n${projectContextHint}` : ''}${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${toolsHint ? `\n\n${toolsHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${authOtpHint ? `\n\n${authOtpHint}` : ''}${incidentHint ? `\n\n${incidentHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}${memoryHint ? `\n\n${memoryHint}` : ''}`
-        },
+        { role: 'system', content: directSystemPrompt },
         ...recentContext
       ];
+      if (!directMemoryInjected && directSystemPrompt.includes('<shared_memory>')) {
+        directMemoryInjected = true;
+      }
       const isLocalLead = job.leadAi.engine === 'local-ai' || job.leadAi.engine === 'strata' || job.leadAi.engine === 'basalt' || job.leadAi.engine === 'magnitude';
       let res = null;
       let directErr = null;
@@ -7301,6 +7422,7 @@ export class SwarmOrchestrator {
             pinEngine: Boolean(job.explicitPin),
             wantsLocalPrivacy: Boolean(job.intent?.wantsLocalPrivacy),
             memoryProfile: activeProfile?.slug || job.memoryProfile || '',
+            ...(directMemoryInjected ? { disable_memory_inject: true } : {}),
             images: jobImages,
             imageParts: jobImageParts,
             signal: jobAbort?.signal || null,

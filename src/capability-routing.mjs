@@ -233,11 +233,38 @@ export function inferNodeCapabilities(node = {}) {
   }
   if (capabilities.size === 0) capabilities.add('thin-client');
 
-  const inferredMaxContext = allModels.reduce((max, m) => Math.max(max, parseModelContextLimit(m)), 0) || (hasLocalLlm ? 8192 : 0);
+  const loadedGroups = [
+    ...(Array.isArray(node.ollama?.loadedModels) ? node.ollama.loadedModels : []),
+    ...(Array.isArray(node.loadedModels) ? node.loadedModels : [])
+  ];
+  const maxLoadedCtx = loadedGroups.reduce((max, m) => Math.max(max, Number(m?.contextLength || m?.context_length || 0)), 0);
+  const modelMetaGroups = [
+    ...(Array.isArray(node.ollama?.models) ? node.ollama.models : []),
+    ...(Array.isArray(node.models) ? node.models : [])
+  ];
+  const maxModelMetaCtx = modelMetaGroups.reduce((max, m) => (
+    m && typeof m === 'object'
+      ? Math.max(max, Number(m.contextLength || m.maxContext || m.details?.context_length || 0))
+      : max
+  ), 0);
+  const configuredCtx = Math.max(
+    0,
+    Number(node.localAiConfig?.ollama?.ollamaNumCtx || 0),
+    Number(node.ollamaNumCtx || 0),
+    Number(node.ollama?.numCtx || 0)
+  );
+  const reportedMax = Math.max(0, maxLoadedCtx, maxModelMetaCtx, configuredCtx);
+  const parsedModelMax = allModels.reduce((max, m) => Math.max(max, parseModelContextLimit(m)), 0);
+  const vramFallbackCap = vramGb >= 64 ? 131072 : vramGb >= 24 ? 65536 : vramGb >= 12 ? 32768 : vramGb >= 8 ? 16384 : (vramGb > 0 ? 8192 : 0);
+  const inferredMaxContext = reportedMax > 0
+    ? reportedMax
+    : ((sensorMaxCtx !== null && sensorMaxCtx > 0)
+      ? sensorMaxCtx
+      : (parsedModelMax > 0
+        ? (vramFallbackCap > 0 && vramGb <= 8 ? Math.min(parsedModelMax, vramFallbackCap) : parsedModelMax)
+        : (hasLocalLlm ? (vramFallbackCap || 8192) : 0)));
   const maxContext = (sensorMaxCtx !== null && sensorMaxCtx > 0)
-    ? (nodeState === 'LIGHT' || nodeState === 'CPU_ONLY'
-      ? Math.min(inferredMaxContext || sensorMaxCtx, sensorMaxCtx)
-      : Math.min(inferredMaxContext || sensorMaxCtx, sensorMaxCtx))
+    ? Math.min(inferredMaxContext || sensorMaxCtx, sensorMaxCtx)
     : inferredMaxContext;
 
   return {
@@ -372,7 +399,7 @@ export function scoreNodeForCapabilityTask(cap, {
     !cap.isDrained &&
     !(needsVision && !cap.capabilities.includes('vision')) &&
     !(requireLocal && !cap.hasLocalLlm) &&
-    !(contextLength > 0 && cap.maxContext > 0 && cap.maxContext < contextLength) &&
+    !(contextLength > 0 && (cap.maxContext <= 0 || cap.maxContext < contextLength)) &&
     !(vramNeeded > 0 && vramFree < vramNeeded) &&
     !tierMismatch;
 

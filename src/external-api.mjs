@@ -1515,7 +1515,16 @@ export class ExternalApiManager {
     const models = this.listModelsForKey(key, context);
     const eligible = this.getEligibleNodesForKey(key, context);
     const nodes = eligible.map((n) => {
-      const numCtx = Number(n.ollamaNumCtx || n.ollama?.numCtx || context.config?.ollamaNumCtx || 8192);
+      const numCtx = Number(
+        n.hostSensor?.max_ctx ||
+        n.max_ctx ||
+        n.ollama?.loadedModels?.[0]?.contextLength ||
+        n.localAiConfig?.ollama?.ollamaNumCtx ||
+        n.ollamaNumCtx ||
+        n.ollama?.numCtx ||
+        context.config?.ollamaNumCtx ||
+        8192
+      );
       const engines = this.getNodeLocalEngines(n);
       const modelsCount = engines.reduce((acc, e) => acc + e.models.length, 0);
       return {
@@ -1528,7 +1537,7 @@ export class ExternalApiManager {
         engines: engines.map((e) => e.engine)
       };
     });
-    const effectiveSwarmContext = nodes.reduce((acc, n) => acc + n.numCtx, 0);
+    const effectiveSwarmContext = nodes.reduce((max, n) => Math.max(max, n.numCtx), 0);
     const effectiveSwarmVramGb = Math.round(nodes.reduce((acc, n) => acc + n.vramGb, 0) * 10) / 10;
     const effectiveSwarmRamGb = Math.round(nodes.reduce((acc, n) => acc + n.ramGb, 0) * 10) / 10;
     return {
@@ -1787,9 +1796,25 @@ export class ExternalApiManager {
     const defaultModel = key.scopeType === 'swarm' ? 'swarm/auto' : 'auto';
     const requestedModel = String(body?.model || defaultModel).trim() || defaultModel;
     const isStream = Boolean(body?.stream);
+    const activeNumCtx = (() => {
+      const nodeList = Array.isArray(deps?.linkedNodes) ? deps.linkedNodes : [];
+      const maxNodeCtx = nodeList.reduce((max, n) => Math.max(
+        max,
+        Number(
+          n?.hostSensor?.max_ctx ||
+          n?.max_ctx ||
+          n?.ollama?.loadedModels?.[0]?.contextLength ||
+          n?.localAiConfig?.ollama?.ollamaNumCtx ||
+          n?.ollamaNumCtx ||
+          n?.ollama?.numCtx ||
+          0
+        )
+      ), 0);
+      return maxNodeCtx || Number(deps?.config?.ollamaNumCtx) || 0;
+    })();
     const compressed = body?.skipCompression === true
       ? { messages: sanitizedMessages, originalTokens: estimateMessagesTokens(sanitizedMessages), compressedTokens: estimateMessagesTokens(sanitizedMessages), tokensSaved: 0 }
-      : compressMessages(sanitizedMessages);
+      : compressMessages(sanitizedMessages, { activeNumCtx });
     const messages = compressed.messages.length > 0 ? compressed.messages : sanitizedMessages;
     const promptTokensEst = estimateMessagesTokens(messages);
 

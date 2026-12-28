@@ -68,6 +68,7 @@ desktop/dist/desktop-version.json
 *.so
 
 # Dependencies & OS noise
+.runtime/
 node_modules/
 __pycache__/
 *.pyc

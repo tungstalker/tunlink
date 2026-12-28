@@ -282,3 +282,68 @@ test('Case 6: configuredNumCtx preserves higher context on 4GB VRAM node during 
   assert.equal(payload.max_ctx, 32768);
   assert.equal(payload.inference_overrides.num_ctx, 32768);
 });
+
+test('Case 7: dynamic VRAM-based context cap (24GB IDLE=65536, 24GB ACTIVE_LIGHT >16GB free >=32768, 64GB IDLE=131072, 8GB low free <=8192)', async () => {
+  const prevEnv = process.env.OLLAMA_CONTEXT_LENGTH;
+  delete process.env.OLLAMA_CONTEXT_LENGTH;
+  try {
+    const sensor24 = new HostSensorManager({
+      config: { idleThresholdSec: 300 },
+      actions: {
+        evictVram: async () => {},
+        applyLightMode: async () => {},
+        restoreNormalPriority: async () => {}
+      }
+    });
+    const idle24 = await sensor24.evaluateSample({
+      vram: { available: true, vramTotalMb: 24576, vramFreeMb: 22000, externalVramMb: 100 },
+      game: { fullscreenD3D: false, matchedProcesses: [], isGameOrHeavyApp: false },
+      idle: { available: true, idleSec: 500 }
+    }, 1000);
+    assert.equal(idle24.host_state, HOST_STATES.IDLE);
+    assert.equal(idle24.max_ctx, 65536);
+
+    const light24 = await sensor24.evaluateSample({
+      vram: { available: true, vramTotalMb: 24576, vramFreeMb: 18432, externalVramMb: 200 },
+      game: { fullscreenD3D: false, matchedProcesses: [], isGameOrHeavyApp: false },
+      idle: { available: true, idleSec: 10 }
+    }, 3000);
+    assert.equal(light24.host_state, HOST_STATES.ACTIVE_LIGHT);
+    assert.ok(light24.max_ctx >= 32768, `Expected >= 32768, got ${light24.max_ctx}`);
+    assert.equal(light24.max_ctx, 65536);
+
+    const sensor64 = new HostSensorManager({
+      config: { idleThresholdSec: 300 },
+      actions: {
+        evictVram: async () => {},
+        applyLightMode: async () => {},
+        restoreNormalPriority: async () => {}
+      }
+    });
+    const idle64 = await sensor64.evaluateSample({
+      vram: { available: true, vramTotalMb: 65536, vramFreeMb: 60000, externalVramMb: 0 },
+      game: { fullscreenD3D: false, matchedProcesses: [], isGameOrHeavyApp: false },
+      idle: { available: true, idleSec: 500 }
+    }, 1000);
+    assert.equal(idle64.max_ctx, 131072);
+
+    const sensor8 = new HostSensorManager({
+      config: { idleThresholdSec: 300 },
+      actions: {
+        evictVram: async () => {},
+        applyLightMode: async () => {},
+        restoreNormalPriority: async () => {}
+      }
+    });
+    const light8Low = await sensor8.evaluateSample({
+      vram: { available: true, vramTotalMb: 8192, vramFreeMb: 6000, externalVramMb: 100 },
+      game: { fullscreenD3D: false, matchedProcesses: [], isGameOrHeavyApp: false },
+      idle: { available: true, idleSec: 10 }
+    }, 1000);
+    assert.equal(light8Low.host_state, HOST_STATES.ACTIVE_LIGHT);
+    assert.ok(light8Low.max_ctx <= 8192, `Expected <= 8192, got ${light8Low.max_ctx}`);
+  } finally {
+    if (prevEnv === undefined) delete process.env.OLLAMA_CONTEXT_LENGTH;
+    else process.env.OLLAMA_CONTEXT_LENGTH = prevEnv;
+  }
+});

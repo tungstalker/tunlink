@@ -68,7 +68,7 @@ export const DEFAULT_HOST_SENSOR_CONFIG = Object.freeze({
   gamingFallbackMode: 'pause', // 'pause' | 'cpu_only'
   cpuOnlyMaxThreads: 4,
   lightTierMaxCtx: 4096,
-  fullTierMaxCtx: 32768,
+  fullTierMaxCtx: 0,
   configuredNumCtx: 0,
   lightModelTier: 'light',
   fullModelTier: 'full',
@@ -221,6 +221,15 @@ export function parseGdbusIdleOutput(stdout = '') {
   return Math.floor(ms / 1000);
 }
 
+export function computeVramContextCap(vramTotalMb = 0) {
+  const vramGb = (Number(vramTotalMb) || 0) / 1024;
+  if (vramGb >= 64) return 131072;
+  if (vramGb >= 24) return 65536;
+  if (vramGb >= 12) return 32768;
+  if (vramGb >= 8) return 16384;
+  return 8192;
+}
+
 function normalizeConfig(input = {}) {
   const merged = {
     ...DEFAULT_HOST_SENSOR_CONFIG,
@@ -235,7 +244,10 @@ function normalizeConfig(input = {}) {
   merged.gamingFallbackMode = String(merged.gamingFallbackMode || 'pause').toLowerCase() === 'cpu_only' ? 'cpu_only' : 'pause';
   merged.cpuOnlyMaxThreads = Math.max(1, Math.min(64, Number(merged.cpuOnlyMaxThreads) || DEFAULT_HOST_SENSOR_CONFIG.cpuOnlyMaxThreads));
   merged.lightTierMaxCtx = Math.max(512, Number(merged.lightTierMaxCtx) || DEFAULT_HOST_SENSOR_CONFIG.lightTierMaxCtx);
-  merged.fullTierMaxCtx = Math.max(merged.lightTierMaxCtx, Number(merged.fullTierMaxCtx) || DEFAULT_HOST_SENSOR_CONFIG.fullTierMaxCtx);
+  const rawFullCtx = Number(input?.fullTierMaxCtx);
+  merged.fullTierMaxCtx = Number.isFinite(rawFullCtx) && rawFullCtx > 0
+    ? Math.max(merged.lightTierMaxCtx, Math.round(rawFullCtx))
+    : 0;
   merged.configuredNumCtx = Math.max(0, Math.round(Number(merged.configuredNumCtx) || 0));
   merged.processBlacklist = Array.isArray(merged.processBlacklist)
     ? merged.processBlacklist.map((s) => String(s || '').trim()).filter(Boolean)
@@ -330,6 +342,7 @@ export class HostSensorManager {
     platform = process.platform
   } = {}) {
     this._explicitLightTierMaxCtx = Boolean(config && typeof config === 'object' && config.lightTierMaxCtx !== undefined);
+    this._explicitFullTierMaxCtx = Boolean(config && typeof config === 'object' && config.fullTierMaxCtx !== undefined && Number(config.fullTierMaxCtx) > 0);
     this.config = normalizeConfig(config);
     this._ollamaUrl = ollamaUrl;
     this._unloadOllamaModel = unloadOllamaModel;
@@ -345,7 +358,7 @@ export class HostSensorManager {
     this.state = HOST_STATES.IDLE;
     this.nodeState = NODE_ROUTING_STATES.READY;
     this.activeModelTier = this.config.fullModelTier;
-    this.effectiveMaxCtx = this.config.fullTierMaxCtx;
+    this.effectiveMaxCtx = this.resolveFullTierMaxCtx(0);
     this.lastHeavyTriggerAt = null;
     this.lastActiveAt = null;
     this.lastPollAt = 0;
@@ -653,7 +666,7 @@ export class HostSensorManager {
           this.state = HOST_STATES.IDLE;
           this.nodeState = NODE_ROUTING_STATES.READY;
           this.activeModelTier = cfg.fullModelTier;
-          this.effectiveMaxCtx = cfg.fullTierMaxCtx;
+          this.effectiveMaxCtx = this.resolveFullTierMaxCtx(vram.available ? Number(vram.vramTotalMb) || 0 : 0);
           this.evictedForEpisode = false;
           if (this.lightPriorityApplied) {
             this.lightPriorityApplied = false;
@@ -663,24 +676,29 @@ export class HostSensorManager {
           this.state = HOST_STATES.ACTIVE_LIGHT;
           this.nodeState = NODE_ROUTING_STATES.LIGHT;
           this.activeModelTier = cfg.lightModelTier;
-          const vramTotalMb = Number(vram.vramTotalMb) || 0;
+          const vramTotalMb = vram.available ? (Number(vram.vramTotalMb) || 0) : 0;
+          const vramFreeMb = vram.available ? (Number(vram.vramFreeMb) || 0) : 0;
           const extVramLowForCtx = !vram.available || Number(vram.externalVramMb || 0) < cfg.externalVramLightMb;
-          const highVramHeadroom = Boolean(
-            vram.available &&
-            vramTotalMb >= 16384 &&
-            extVramLowForCtx &&
-            cfg.autoHighVramCtx !== false &&
-            !this._explicitLightTierMaxCtx
-          );
-          const safeConfiguredCeiling = vramTotalMb >= 16384 ? 65536 : 32768;
+          const envCtx = Math.max(0, Math.round(Number(process.env.OLLAMA_CONTEXT_LENGTH) || 0));
+          const vramCap = computeVramContextCap(vramTotalMb);
+          const safeConfiguredCeiling = vramTotalMb >= 65536 ? 131072 : (vramTotalMb >= 16384 ? 65536 : 32768);
           const configuredLightCtx = (!this._explicitLightTierMaxCtx && extVramLowForCtx && cfg.configuredNumCtx >= 8192)
             ? Math.min(cfg.configuredNumCtx, safeConfiguredCeiling)
             : 0;
-          const activeLightCtx = Math.max(
-            cfg.lightTierMaxCtx,
-            highVramHeadroom ? Math.min(65536, Math.max(cfg.fullTierMaxCtx, 65536)) : 0,
-            configuredLightCtx
-          );
+          let activeLightCtx;
+          if (this._explicitLightTierMaxCtx) {
+            activeLightCtx = cfg.lightTierMaxCtx;
+          } else if (vram.available && vramFreeMb >= 16384) {
+            activeLightCtx = Math.max(32768, envCtx, configuredLightCtx, extVramLowForCtx ? vramCap : 32768);
+          } else if (vram.available && vramFreeMb >= 8192) {
+            activeLightCtx = Math.max(16384, configuredLightCtx, extVramLowForCtx ? Math.min(32768, vramCap) : 16384);
+          } else {
+            activeLightCtx = Math.max(
+              cfg.lightTierMaxCtx,
+              configuredLightCtx,
+              (vram.available && vramFreeMb >= 4096 && extVramLowForCtx) ? 8192 : 0
+            );
+          }
           this.effectiveMaxCtx = activeLightCtx;
           this.lastActiveAt = nowMs;
           this.evictedForEpisode = false;
@@ -761,11 +779,18 @@ export class HostSensorManager {
     return remMs > 0 ? Math.ceil(remMs / 1000) : 0;
   }
 
+  resolveFullTierMaxCtx(vramTotalMb = 0) {
+    const envCtx = Math.max(0, Math.round(Number(process.env.OLLAMA_CONTEXT_LENGTH) || 0));
+    const cfgCtx = Number(this.config.configuredNumCtx) || 0;
+    const explicitCap = this._explicitFullTierMaxCtx ? (Number(this.config.fullTierMaxCtx) || 0) : 0;
+    return Math.max(envCtx, cfgCtx, explicitCap, computeVramContextCap(vramTotalMb));
+  }
+
   getInferenceOverrides() {
     if (this.state === HOST_STATES.IDLE) {
       return {
         blocked: false,
-        num_ctx: this.config.fullTierMaxCtx,
+        num_ctx: this.effectiveMaxCtx || this.resolveFullTierMaxCtx(Number(this.lastSample?.vram?.vramTotalMb) || 0),
         model_tier: this.config.fullModelTier
       };
     }

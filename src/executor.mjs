@@ -915,10 +915,14 @@ export async function callOllamaChat(aiEndpoint, authHeaders, rawModel, messages
   const modelOpts = {
     temperature: typeof options.temperature === 'number' ? options.temperature : 0.2
   };
-  // Only send num_ctx when explicitly configured (>0); 0/auto keeps Ollama's loaded context_length with zero model reload!
+  // Always transmit explicit options.num_ctx when calling Ollama (unless explicitly omitted),
+  // preventing silent fallback to Ollama's low server default.
   const reqCtx = Number(options.numCtx);
-  if (Number.isFinite(reqCtx) && reqCtx >= 1024) {
-    modelOpts.num_ctx = Math.round(reqCtx);
+  if (options.omitNumCtx !== true) {
+    const envCtx = Number(process.env.OLLAMA_CONTEXT_LENGTH) || 0;
+    modelOpts.num_ctx = Number.isFinite(reqCtx) && reqCtx >= 1024
+      ? Math.round(reqCtx)
+      : Math.max(8192, Math.round(envCtx || 8192));
   }
 
   // Streaming mode (NDJSON): avoids undici's fixed 300s headersTimeout/bodyTimeout that silently
@@ -1643,8 +1647,9 @@ async function runLocalAiAgent({ projectRoot, instruction, aiEndpoint, authHeade
       }
       logs.push(`[Step ${step}] Chạy lệnh: ${actionObj.command}`);
       const res = await runShell(actionObj.command, projectRoot, 60000);
-      const out = `exit=${res.exitCode}\nstdout:\n${res.stdout.slice(0, 4000)}\nstderr:\n${res.stderr.slice(0, 2000)}`;
-      messages.push({ role: 'user', content: `Kết quả lệnh:\n${out}` });
+      const rawOut = `exit=${res.exitCode}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`;
+      const compacted = compactToolOutput({ text: rawOut, kind: 'run-cmd', maxChars: 6000 });
+      messages.push({ role: 'user', content: `Kết quả lệnh:\n${compacted.text}` });
       continue;
     }
 
@@ -1662,6 +1667,45 @@ async function runLocalAiAgent({ projectRoot, instruction, aiEndpoint, authHeade
 // =========================================================
 // Distributed Swarm Worker (Runs on ANY remote machine & returns file patches back to Host!)
 // =========================================================
+export function getWorkerFileCharBudget(activeNumCtx = 0) {
+  const ctx = Number(activeNumCtx) || 0;
+  if (ctx >= 65536) return 32000;
+  if (ctx >= 32768) return 16000;
+  if (ctx >= 16384) return 10000;
+  return 6000;
+}
+
+export function compactToolOutput({ text = '', kind = 'tool', jobId = '', maxChars = 6000, tempDir = '' } = {}) {
+  const raw = String(text ?? '');
+  const limit = Math.max(512, Math.round(Number(maxChars) || 6000));
+  if (raw.length <= limit) {
+    return { text: raw, truncated: false, spilledPath: '' };
+  }
+  const safeJob = String(jobId || 'job').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'job';
+  const safeKind = String(kind || 'tool').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24) || 'tool';
+  const outDir = tempDir ? path.resolve(tempDir) : path.join(os.tmpdir(), 'tunlink-job-outputs');
+  let spilledPath = '';
+  try {
+    fs.mkdirSync(outDir, { recursive: true });
+    spilledPath = path.join(outDir, `${safeJob}-${safeKind}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.log`);
+    fs.writeFileSync(spilledPath, raw, 'utf8');
+  } catch {
+    spilledPath = '';
+  }
+  const half = Math.max(200, Math.floor((limit - 220) / 2));
+  const head = raw.slice(0, half);
+  const tail = raw.slice(-half);
+  const omitted = Math.max(0, raw.length - head.length - tail.length);
+  const marker = spilledPath
+    ? `\n... [truncated ${omitted} chars — full output saved to ${spilledPath}] ...\n`
+    : `\n... [truncated ${omitted} chars] ...\n`;
+  return {
+    text: `${head}${marker}${tail}`,
+    truncated: true,
+    spilledPath
+  };
+}
+
 function snapshotDirHashes(rootDir) {
   const map = new Map();
   function walk(dir, depth) {
@@ -1715,6 +1759,7 @@ export async function runIsolatedWorkerSubtask({
   memoryContext = '',
   images = [],
   imageParts = [],
+  numCtx = 0,
   deferLocalFallback = false,
   _cliRunner = null
 }) {
@@ -1801,8 +1846,10 @@ export async function runIsolatedWorkerSubtask({
     const nodeDisplayName = config?.nodeName || os.hostname();
 
     const runApiWorkerPrompt = async (chatFn, labelModel, nasHint = '') => {
+      const workerNumCtx = Number(numCtx) || Number(config?.ollamaNumCtx) || (engine === 'local-ai' ? 16384 : 32768);
+      const fileCharBudget = getWorkerFileCharBudget(workerNumCtx);
       const contextBlock = filesContext
-        .map((f) => `--- FILE: ${f.path} ---\n${String(f.content || '').slice(0, 14000)}`)
+        .map((f) => `--- FILE: ${f.path} ---\n${String(f.content || '').slice(0, fileCharBudget)}`)
         .join('\n\n');
 
       const systemPrompt = [
@@ -1955,7 +2002,13 @@ export async function runIsolatedWorkerSubtask({
               }
             );
             const combined = [sh.stdout, sh.stderr].filter(Boolean).join('\n').trim();
-            commandOutputs.push({ command: cmdText, exitCode: sh.exitCode, output: combined.slice(0, 4000) });
+            const compactedCmd = compactToolOutput({ text: combined, kind: 'shell', maxChars: 6000 });
+            commandOutputs.push({
+              command: cmdText,
+              exitCode: sh.exitCode,
+              output: compactedCmd.text,
+              ...(compactedCmd.spilledPath ? { spilledPath: compactedCmd.spilledPath } : {})
+            });
             logs.push(`💻 ${cmdText} (exit ${sh.exitCode})`);
             execReports.push(
               `**Lệnh:** \`${cmdText}\` *(exit ${sh.exitCode})*\n\`\`\`\n${(combined || '(Không có output)').slice(0, 2200)}\n\`\`\``

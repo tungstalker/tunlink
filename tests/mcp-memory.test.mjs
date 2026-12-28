@@ -11,8 +11,10 @@ import {
   MCP_MEMORY_TOOLS,
   handleMcpMemoryRpc,
   buildMcpClientConfigs,
-  estimateMemoryTokens
+  estimateMemoryTokens,
+  hasSharedMemoryTag
 } from '../src/mcp-memory-service.mjs';
+import { buildDirectSystemPrompt } from '../src/swarm.mjs';
 import {
   McpMemoryProfileManager,
   normalizeProfileSlug,
@@ -845,4 +847,46 @@ test('9. Profile bundle: Harness, Skills, Rules & Plugins persistence, secret gu
   assert.ok(serverMjs.includes("memoryProfile: String(body.memoryProfile || body.profile || '').trim().toLowerCase()"));
   assert.ok(swarmMjs.includes('buildProfileCapabilityPrompt'));
   assert.ok(swarmMjs.includes('mergeProfileHarness'));
+});
+
+test('10. Anti-duplicate <shared_memory> & task-aware buildDirectSystemPrompt fast_chat <= 4000 chars', async () => {
+  assert.equal(hasSharedMemoryTag({ prompt: 'hello' }), false);
+  assert.equal(hasSharedMemoryTag({ prompt: '<shared_memory>\n- item\n</shared_memory>' }), true);
+  assert.equal(hasSharedMemoryTag({ messages: [{ role: 'system', content: 'prefix <shared_memory>x</shared_memory>' }] }), true);
+
+  const dir = makeTempDir('tunlink-mcp-dedup-');
+  const store = new McpMemoryStore({ dbPath: path.join(dir, 'mcp-memory.sqlite') });
+  const svc = new CentralMemoryService({ store, getConfig: () => ({ memoryAutoInject: true, memoryInjectMaxTokens: 400 }) });
+  try {
+    await svc.upsert({ namespace: 'shared/infra', key: 'k1', title: 'K1', content: 'Important fact about cluster.' }, HOST_ACTOR);
+    const already = {
+      messages: [
+        { role: 'system', content: 'Sys\n<shared_memory>\n- [shared/infra/k1] K1: existing\n</shared_memory>' },
+        { role: 'user', content: 'cluster fact' }
+      ]
+    };
+    const res = await svc.applyPreInjectToCallArgs(already, { timeoutMs: 1000 });
+    const count = (res.messages[0].content.match(/<shared_memory>/g) || []).length;
+    assert.equal(count, 1, 'must not inject <shared_memory> twice');
+  } finally {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  const fastSys = buildDirectSystemPrompt({
+    nodeName: 'Node-A',
+    instruction: 'Chào bạn, hôm nay khỏe không?',
+    projectId: '',
+    activeNumCtx: 32768,
+    identityHotHeader: 'I'.repeat(2000),
+    guideHint: 'GUIDE_SHOULD_DROP ' + 'G'.repeat(3000),
+    vmHint: 'VM_SHOULD_DROP ' + 'V'.repeat(1000),
+    toolsHint: 'TOOLS_SHOULD_DROP ' + 'T'.repeat(1000),
+    cloudHint: 'CLOUD_SHOULD_DROP ' + 'C'.repeat(1000),
+    memoryHint: 'M'.repeat(2500)
+  });
+  assert.ok(fastSys.length <= 4000, `fast_chat system prompt exceeded 4000 chars: ${fastSys.length}`);
+  assert.equal(fastSys.includes('GUIDE_SHOULD_DROP'), false);
+  assert.equal(fastSys.includes('VM_SHOULD_DROP'), false);
+  assert.equal(fastSys.includes('TOOLS_SHOULD_DROP'), false);
 });

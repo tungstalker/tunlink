@@ -1,6 +1,8 @@
 import { handleGpuFanRequest, initGpuFanOnStartup, stopGpuFanLoop } from './gpu-fan.mjs';
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
+import { EphemeralArchLinkManager } from './arch-link.mjs';
+import { generateArchMap } from '../scripts/gen-arch-map.mjs';
 import http from 'node:http';
 import https from 'node:https';
 import fs from 'node:fs';
@@ -474,7 +476,8 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.218';
+let APP_VERSION = '5.25.219';
+const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 3, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -7820,6 +7823,14 @@ async function handleRequestInner(req, res) {
       }, { 'Cache-Control': 'no-store' });
     }
 
+    // Ephemeral public architecture snapshot (default 404, SHA-256 timingSafeEqual, TTL 10m, max 3 reads, 5 req/min/IP)
+    if (pathname.startsWith('/arch/')) {
+      const m = req.method === 'GET' ? pathname.match(/^\/arch\/([A-Za-z0-9_-]{16,128})\.md$/) : null;
+      const out = archLinkManager.consumeRequest({ token: m ? m[1] : '', clientIp });
+      res.writeHead(out.status, out.headers);
+      return res.end(out.ok ? out.markdown : (out.status === 429 ? 'Too Many Requests' : 'Not Found'));
+    }
+
     if (req.method === 'GET' && pathname === '/.well-known/ai-node.json') {
       try {
         const profile = await getLocalProfile().catch(() => null);
@@ -12904,6 +12915,7 @@ async function handleRequestInner(req, res) {
       '/api/swarm/escalate/run',
       '/api/slots',
       '/api/slots/assign',
+      '/api/admin/arch-link',
       '/api/node/settings-snapshot',
       '/api/swarm/join-approve',
       '/api/swarm/join-reject',
@@ -13028,6 +13040,21 @@ async function handleRequestInner(req, res) {
         const result = assignNodeSlot(config, saveConfig, { slot: body.slot, nodeId: body.nodeId });
         discovery.broadcastOnce();
         return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/admin/arch-link') {
+        const built = generateArchMap({ rootDir: ROOT_DIR, writeFile: true });
+        const publicBase = tunnel.getActivePublicUrl()
+          || (req.headers.host ? `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}` : '');
+        const link = archLinkManager.createLink({ markdown: built.markdown, baseUrl: publicBase });
+        return sendJson(res, 200, {
+          ok: true,
+          url: link.url,
+          path: link.path,
+          expiresAt: link.expiresAt,
+          maxReads: link.maxReads,
+          lines: built.lineCount
+        }, { 'Cache-Control': 'no-store' });
       }
 
       // 1-Click AI Video & Media Tool Installer (status + SSE streaming install)

@@ -98,9 +98,12 @@ function buildExtractiveSummary(olderMessages = [], maxChars = 1200) {
  * - Strips redundant whitespace outside code fences
  * - Compacts older conversation turns when history exceeds maxHistoryChars
  */
-export function compressMessages(messages = [], { maxHistoryChars = 8000, keepRecentTurns = 4 } = {}) {
+export function compressMessages(messages = [], { maxHistoryChars = 0, activeNumCtx = 0, keepRecentTurns = 4 } = {}) {
   const input = Array.isArray(messages) ? messages : [];
   const originalTokens = estimateTokens(input);
+  const resolvedMaxHistoryChars = Number(maxHistoryChars) > 0
+    ? Number(maxHistoryChars)
+    : (Number(activeNumCtx) > 0 ? Math.max(8000, Math.floor(Number(activeNumCtx) * 3.5 * 0.55)) : 8000);
 
   const systemParts = [];
   const seenSystem = new Set();
@@ -142,8 +145,11 @@ export function compressMessages(messages = [], { maxHistoryChars = 8000, keepRe
   let finalNonSystem = nonSystem;
   const totalNonSystemChars = nonSystem.reduce((acc, m) => acc + extractMessageText(m.content).length, 0);
   const keepCount = Math.max(1, Math.floor(Number(keepRecentTurns) || 4));
+  const turnTrigger = resolvedMaxHistoryChars > 8000
+    ? Math.max(keepCount + 4, Math.floor(resolvedMaxHistoryChars / 600))
+    : (keepCount + 4);
 
-  if ((totalNonSystemChars > maxHistoryChars || nonSystem.length > keepCount + 4) && nonSystem.length > keepCount) {
+  if ((totalNonSystemChars > resolvedMaxHistoryChars || nonSystem.length > turnTrigger) && nonSystem.length > keepCount) {
     const older = nonSystem.slice(0, nonSystem.length - keepCount);
     const recent = nonSystem.slice(nonSystem.length - keepCount);
     const summaryText = buildExtractiveSummary(older);
@@ -182,9 +188,9 @@ export function compressMessages(messages = [], { maxHistoryChars = 8000, keepRe
  */
 export async function compressMessagesWithSummarizer(
   messages = [],
-  { maxHistoryChars = 8000, keepRecentTurns = 4, summarizerFn = null } = {}
+  { maxHistoryChars = 0, activeNumCtx = 0, keepRecentTurns = 4, summarizerFn = null } = {}
 ) {
-  const base = compressMessages(messages, { maxHistoryChars, keepRecentTurns });
+  const base = compressMessages(messages, { maxHistoryChars, activeNumCtx, keepRecentTurns });
   if (!base.summarized || typeof summarizerFn !== 'function') return base;
 
   const input = Array.isArray(messages) ? messages : [];
