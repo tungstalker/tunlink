@@ -540,6 +540,13 @@
             <button type="button" class="q-chip" onclick="fillPrompt('Sao lưu thiết bị này lên Google Drive hoặc OneDrive ngay bây giờ')">🛡️ Sao lưu đám mây</button>
           </div>
 
+          <!-- Per-Project Persistent AI Context & Folder Bind/Relocate Bar -->
+          <div id="project-context-bar" class="proj-ally-bar hidden">
+            <span id="proj-ctx-folder-label" class="small-text" style="flex:1;min-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">📁 (Chưa chọn dự án)</span>
+            <button type="button" id="btn-open-project-context" class="btn btn-xs btn-primary" title="Mở bộ nhớ ngữ cảnh riêng cho AI của dự án này (mục tiêu, tech stack, quy tắc, quyết định, lịch sử)">🧠 Ngữ cảnh AI</button>
+            <button type="button" id="btn-open-project-folder" class="btn btn-xs btn-secondary" title="Gán thư mục, di dời (move) hoặc sao chép (copy) thư mục dự án sang ổ đĩa/vị trí khác">📂 Gán / Dời folder</button>
+          </div>
+
           <!-- Per-Project Swarm Alliance Opt-in & Security Bar -->
           <div id="project-alliance-bar" class="proj-ally-bar">
             <label class="proj-ally-toggle" title="Mặc định TẮT để bảo mật. Chỉ khi tick bật, dự án này mới được phép gửi yêu cầu đã lọc bí mật tới Nhóm Bạn Riêng hoặc Liên minh Swarm.">
@@ -1203,6 +1210,14 @@
               <input id="proj-desc-input" type="text" placeholder="Ví dụ: Web app bán hàng trên SSD rời" />
             </label>
           </div>
+          <div id="proj-folder-mode-box" class="hidden" style="padding:8px 10px;border-radius:8px;background:rgba(148,163,184,0.1);border:1px solid rgba(148,163,184,0.25);margin-bottom:8px;">
+            <strong class="small-text">Chế độ cập nhật thư mục cho dự án hiện tại:</strong>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:6px;" class="small-text">
+              <label class="dt-switch-label"><input type="radio" name="proj-folder-mode" value="bind" checked /><span>🔗 Chỉ gán / đổi đường dẫn</span></label>
+              <label class="dt-switch-label"><input type="radio" name="proj-folder-mode" value="move" /><span>🚚 Di dời toàn bộ file sang folder mới</span></label>
+              <label class="dt-switch-label"><input type="radio" name="proj-folder-mode" value="copy" /><span>📋 Sao chép sang folder mới (giữ bản cũ)</span></label>
+            </div>
+          </div>
           <label class="dt-switch-label">
             <input type="checkbox" id="proj-create-missing" />
             <span>Tự tạo thư mục mới nếu đường dẫn gõ tay chưa tồn tại</span>
@@ -1210,6 +1225,62 @@
           <div class="chat-modal-foot">
             <button type="button" id="btn-cancel-proj-modal" class="btn btn-xs btn-ghost">Hủy</button>
             <button type="submit" id="btn-submit-proj-modal" class="btn btn-xs btn-primary">✅ Tạo &amp; Mở Project này</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Per-Project Persistent AI Context Modal -->
+  <div id="project-context-modal" class="chat-modal hidden" role="dialog" aria-modal="true" aria-label="Bộ nhớ Ngữ cảnh AI dự án">
+    <div class="chat-modal-card" style="max-width:720px;width:95vw;max-height:90vh;overflow:auto;">
+      <div class="chat-modal-head">
+        <strong id="pctx-title">🧠 Ngữ cảnh AI dự án</strong>
+        <button type="button" id="btn-close-pctx-modal" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+      <div class="proj-modal-body">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <span id="pctx-folder-health" class="small-text muted">📁 ...</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" id="btn-pctx-rescan" class="btn btn-xs btn-secondary">🔍 Tự quét từ thư mục</button>
+            <button type="button" id="btn-pctx-relocate" class="btn btn-xs btn-accent">📂 Gán / Dời folder</button>
+          </div>
+        </div>
+        <form id="pctx-form" class="dt-form">
+          <label class="cfg-field">
+            <span>🎯 Mục tiêu dự án</span>
+            <textarea id="pctx-goal" rows="2" placeholder="Dự án làm gì, cho ai, kết quả mong muốn..."></textarea>
+          </label>
+          <div class="dt-form-grid-2">
+            <label class="cfg-field">
+              <span>🧰 Tech Stack</span>
+              <input id="pctx-stack" type="text" placeholder="VD: Node.js, React, SQLite, Tailwind..." />
+            </label>
+            <label class="cfg-field">
+              <span>🔑 File / Thư mục trọng yếu (ngăn cách bởi dấu phẩy)</span>
+              <input id="pctx-key-files" type="text" placeholder="src/server.mjs, public/app.js, ..." />
+            </label>
+          </div>
+          <label class="cfg-field">
+            <span>🏗️ Kiến trúc / Cấu trúc chính</span>
+            <textarea id="pctx-architecture" rows="2" placeholder="Mô tả luồng dữ liệu, module chính..."></textarea>
+          </label>
+          <label class="cfg-field">
+            <span>📜 Quy tắc bắt buộc cho AI (AI luôn đọc trước khi làm)</span>
+            <textarea id="pctx-rules" rows="3" placeholder="VD: Luôn viết tiếng Việt, không dùng thư viện ngoài, luôn chạy test trước khi báo xong..."></textarea>
+          </label>
+          <label class="cfg-field">
+            <span>✅ Quyết định đã chốt (mỗi dòng 1 ý — AI không hỏi lại)</span>
+            <textarea id="pctx-decisions" rows="3" placeholder="VD: Dùng Tailscale thay vì mở port public&#10;Dùng SQLite lưu cục bộ"></textarea>
+          </label>
+          <label class="cfg-field">
+            <span>📌 Việc đang làm (mỗi dòng 1 việc)</span>
+            <textarea id="pctx-tasks" rows="2" placeholder="VD: Hoàn thiện trang thanh toán&#10;Viết test API upload"></textarea>
+          </label>
+          <div id="pctx-recent-runs" class="small-text muted" style="padding:8px;border-radius:8px;background:rgba(148,163,184,0.08);"></div>
+          <div class="chat-modal-foot">
+            <button type="button" id="btn-cancel-pctx-modal" class="btn btn-xs btn-ghost">Đóng</button>
+            <button type="submit" id="btn-save-pctx" class="btn btn-xs btn-primary">💾 Lưu Ngữ cảnh AI</button>
           </div>
         </form>
       </div>

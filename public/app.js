@@ -1795,6 +1795,8 @@ function renderAll() {
           </div>
           <div class="btn-group">
             ${syncBtn}
+            <button type="button" class="btn btn-xs btn-ghost" onclick="editDashboardProjectContext('${escapeJsAttr(p.id)}')">🧠 Ngữ cảnh</button>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="relocateDashboardProjectFolder('${escapeJsAttr(p.id)}', '${escapeJsAttr(p.path || '')}')">📂 Dời folder</button>
             <button type="button" class="btn btn-danger-xs" onclick="deleteProject('${escapeHtml(p.id)}')">Xoá</button>
           </div>
         </div>`;
@@ -3731,6 +3733,55 @@ document.getElementById('project-form').addEventListener('submit', async (e) => 
     showToast(`❌ Lỗi kết nối khi thêm dự án: ${err?.message || 'Network error'}`, 'error');
   }
 });
+
+window.editDashboardProjectContext = async function (projectId) {
+  try {
+    const res = await slotApiFetch(`/api/projects/${encodeURIComponent(projectId)}/context`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok || !data.context) return showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
+    const ctx = data.context;
+    const goal = window.prompt('Mục tiêu dự án:', ctx.goal || '');
+    if (goal === null) return;
+    const rules = window.prompt('Quy tắc cố định cho AI (tuỳ chọn):', ctx.rules || '');
+    if (rules === null) return;
+    const saveRes = await slotApiFetch(`/api/projects/${encodeURIComponent(projectId)}/context`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ goal, rules })
+    });
+    const saved = await safeReadJson(saveRes);
+    if (saveRes.ok && saved?.ok) {
+      showToast('✅ Đã lưu ngữ cảnh AI dự án (.tunlink/CONTEXT.md)!');
+    } else {
+      showToast(`❌ ${saved?.error || `HTTP ${saveRes.status}`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi ngữ cảnh dự án'}`);
+  }
+};
+
+window.relocateDashboardProjectFolder = async function (projectId, currentPath = '') {
+  const targetPath = window.prompt(`Nhập đường dẫn thư mục mới cho "${projectId}":`, currentPath || '');
+  if (!targetPath || !targetPath.trim()) return;
+  const modeRaw = (window.prompt('Chọn chế độ: bind (chỉ đổi đường dẫn) | move (di dời file) | copy (sao chép giữ bản cũ)', 'move') || 'bind').trim().toLowerCase();
+  const mode = ['bind', 'move', 'copy'].includes(modeRaw) ? modeRaw : 'bind';
+  try {
+    const res = await slotApiFetch(`/api/projects/${encodeURIComponent(projectId)}/folder`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetPath: targetPath.trim(), mode, createIfMissing: true })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      showToast(`✅ Đã ${mode === 'move' ? 'di dời' : mode === 'copy' ? 'sao chép' : 'gán'} folder → ${data.newPath}`);
+      fetchMesh();
+    } else {
+      showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi dời thư mục'}`);
+  }
+};
 
 window.syncProjectReplica = async function (projectId) {
   showToast(`🔄 Đang đồng bộ Replica cho "${projectId}"...`);

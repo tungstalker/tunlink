@@ -1543,7 +1543,7 @@ function buildWorklogIncidentPromptBlock(worklog) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null, projectReplicaManager = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null, projectReplicaManager = null, projectContextManager = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -1591,6 +1591,7 @@ export class SwarmOrchestrator {
     this.loopBreaker = loopBreaker || new SwarmLoopBreaker({ maxSameTurn: 4, maxStagnantTurns: 10 });
     this.localRuntimeSwitcher = localRuntimeSwitcher;
     this.projectReplicaManager = projectReplicaManager;
+    this.projectContextManager = projectContextManager;
     this.swarmPeerHealer = null;
     this.breakers = getSharedCircuitBreakers();
     this.telemetry = getSharedTelemetry();
@@ -1709,6 +1710,51 @@ export class SwarmOrchestrator {
   async _pouwStart(job) {
     if (!this.pouw?.onJobStarted || !job) return;
     try { await this.pouw.onJobStarted(job); } catch {}
+  }
+
+  _getProjectContextBlock(job, maxChars = 2800) {
+    if (!job?.projectId || !this.projectContextManager) return '';
+    try {
+      const cfg = this.getConfig ? this.getConfig() : {};
+      const localProj = (!job.hostNodeId || job.hostNodeId === cfg.nodeId)
+        ? (cfg.projects || []).find((p) => p && (p.id === job.projectId || p.name === job.projectId))
+        : null;
+      const projHint = localProj || {
+        id: job.projectId,
+        name: job.projectName || job.projectId,
+        path: job.projectPath || ''
+      };
+      return this.projectContextManager.buildPromptBlock(job.projectId, {
+        hostNodeId: job.hostNodeId || cfg.nodeId,
+        project: projHint,
+        maxChars
+      }) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  _recordProjectContextAfterJob(job) {
+    if (!job?.projectId || job.status !== 'done' || !this.projectContextManager) return;
+    try {
+      const cfg = this.getConfig ? this.getConfig() : {};
+      const localProj = (!job.hostNodeId || job.hostNodeId === cfg.nodeId)
+        ? (cfg.projects || []).find((p) => p && (p.id === job.projectId || p.name === job.projectId))
+        : null;
+      this.projectContextManager.recordRunOutcome({
+        projectId: job.projectId,
+        hostNodeId: job.hostNodeId || cfg.nodeId,
+        project: localProj || { id: job.projectId, name: job.projectName || job.projectId, path: job.projectPath || '' },
+        jobId: job.id,
+        instruction: job.instruction,
+        status: job.status,
+        summary: job.finalSummary || job.planSummary || '',
+        files: job.appliedFiles || [],
+        engine: job.leadAi?.engine || '',
+        model: job.leadAi?.model || '',
+        nodeName: job.leadAi?.nodeName || ''
+      });
+    } catch {}
   }
 
   _pouwFinish(job, payload) {
@@ -6914,6 +6960,7 @@ export class SwarmOrchestrator {
           memoryHint = typeof memRes === 'string' ? memRes : (memRes?.context || '');
         } catch {}
       }
+      const projectContextHint = this._getProjectContextBlock(job, 2800);
       this.pushJobStep(job, 'analyze', '🧠 Phân tích yêu cầu & ngữ cảnh', 'running', job.leadAi.nodeName);
       this.updateChatByJobId(job.id, {
         text: '⏳ Đang phân tích yêu cầu và chuẩn bị câu trả lời...',
@@ -6934,7 +6981,7 @@ export class SwarmOrchestrator {
       const directMessages = [
         {
           role: 'system',
-          content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt. TUYỆT ĐỐI không làm qua loa, không bỏ sót ý, không viết placeholder kiểu '// ... phần còn lại', và không báo hoàn thành nếu chưa đưa đủ kết quả thực tế.${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${toolsHint ? `\n\n${toolsHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${authOtpHint ? `\n\n${authOtpHint}` : ''}${incidentHint ? `\n\n${incidentHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}${memoryHint ? `\n\n${memoryHint}` : ''}`
+          content: `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${job.leadAi.nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt. TUYỆT ĐỐI không làm qua loa, không bỏ sót ý, không viết placeholder kiểu '// ... phần còn lại', và không báo hoàn thành nếu chưa đưa đủ kết quả thực tế.${projectContextHint ? `\n\n${projectContextHint}` : ''}${cloudHint ? `\n\n${cloudHint}` : ''}${vmHint ? `\n\n${vmHint}` : ''}${toolsHint ? `\n\n${toolsHint}` : ''}${guideHint ? `\n\n${guideHint}` : ''}${authOtpHint ? `\n\n${authOtpHint}` : ''}${incidentHint ? `\n\n${incidentHint}` : ''}${skillsRulesHint ? `\n\n${skillsRulesHint}` : ''}${memoryHint ? `\n\n${memoryHint}` : ''}`
         },
         ...recentContext
       ];
@@ -7317,6 +7364,7 @@ export class SwarmOrchestrator {
       this._pouwFinish(job, { ok: true, output: finalReply, reason: 'chat-complete' });
       job.finalSummary = finalReply;
       job.finishedAt = new Date().toISOString();
+      this._recordProjectContextAfterJob(job);
       this._setWorkflowStage(job, 'execute', 'done');
       this._setWorkflowStage(job, 'sync', 'skipped');
       this._setWorkflowStage(job, 'done', 'done');
@@ -7665,8 +7713,10 @@ export class SwarmOrchestrator {
       .map((st) => `- Stage "${st.id}" (${st.label}): node=${st.preferredNodeId || 'auto'}, engine=${st.preferredEngine || 'auto'}${st.preferredModel ? `, model=${st.preferredModel}` : ''}`)
       .join('\n');
 
+    const plannerProjectContextHint = this._getProjectContextBlock(job, 2800);
     const plannerUser = [
       `Yêu cầu của người dùng:\n${job.instruction}`,
+      plannerProjectContextHint ? `\n${plannerProjectContextHint}` : '',
       recentTurns.length > 0 ? `\nNgữ cảnh hội thoại gần nhất (${recentTurns.length} tin):\n${recentTurns.join('\n')}` : '',
       `\nWorkflow áp dụng: ${wf.presetName} (mode=${wf.hardwarePolicy?.mode || 'auto'}, maxParallel=${wf.hardwarePolicy?.maxParallelTotal || 4}, maxPerGpu=${wf.hardwarePolicy?.maxParallelPerGpuNode || 1}, fileLocking=${wf.fileLocking !== false})`,
       wfStageHints ? `Cấu hình các bước Workflow của dự án:\n${wfStageHints}` : '',
@@ -8185,7 +8235,10 @@ export class SwarmOrchestrator {
           try {
             obsWorkerHint = this.obsidianVault?.buildAiMemoryContext(`${sub.title} ${sub.instruction}`, { projectName: job.projectName || '', maxChars: 1400 }) || '';
           } catch {}
-          let effectiveInstruction = `${sub.instruction}\n\n${interAiBlock}`;
+          const workerProjectCtx = this._getProjectContextBlock(job, 2200);
+          let effectiveInstruction = workerProjectCtx
+            ? `${workerProjectCtx}\n\n${sub.instruction}\n\n${interAiBlock}`
+            : `${sub.instruction}\n\n${interAiBlock}`;
           if (obsWorkerHint) {
             effectiveInstruction = `${effectiveInstruction}\n\n${obsWorkerHint}`;
           }
@@ -8909,6 +8962,7 @@ export class SwarmOrchestrator {
       });
     } catch {}
     try { this.obsidianVault?.recordSwarmJob(job); } catch {}
+    this._recordProjectContextAfterJob(job);
     try { this.onJobFinished?.(job); } catch {}
     try {
       this.worklog?.addReport({

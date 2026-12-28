@@ -110,6 +110,7 @@ import {
   ProjectReplicaManager,
   ensureProjectReplicaConfig
 } from './project-replica.mjs';
+import { ProjectContextManager } from './project-context.mjs';
 import { EcosystemManager } from './ecosystem.mjs';
 import { ChatBridgeManager } from './chat-bridge.mjs';
 import { runComputerControlSequence, runAndroidAutonomousTask, selectBestLocalModelAcrossMesh } from './autonomous-router.mjs';
@@ -433,7 +434,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.196';
+let APP_VERSION = '5.25.197';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -914,6 +915,11 @@ const projectReplicaManager = new ProjectReplicaManager({
   getLinkedNodes: () => getLinkedNodes({ includeHubSiblings: true }),
   peerAuthHeaders,
   dataDir: DATA_DIR
+});
+const projectContextManager = new ProjectContextManager({
+  dataDir: DATA_DIR,
+  getConfig: () => config,
+  saveConfig
 });
 
 async function proxyUnifiedNasFsRequest(req, res, { targetBaseUrl, volumeId, subPath = '', searchStr = '', peer = null, timeoutMs = 15000 }) {
@@ -2838,6 +2844,7 @@ const swarm = new SwarmOrchestrator({
   aiPool,
   cloudHub,
   projectReplicaManager,
+  projectContextManager,
   ecosystem,
   modelLab,
   modelCatalog,
@@ -10889,23 +10896,27 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req);
         const name = String(body.name || '').trim();
         const projPath = String(body.path || '').trim();
-        if (!name || !projPath) {
+        const allowEmptyPath = Boolean(body.allowEmptyPath);
+        if (!name || (!projPath && !allowEmptyPath)) {
           return sendJson(res, 400, { error: 'Vui lòng nhập tên dự án và chọn thư mục dự án.' });
         }
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy vi tính chứa dự án.' });
 
         if (resolved.isSelf) {
-          const absPath = path.resolve(projPath);
-          if (!fs.existsSync(absPath)) {
-            if (body.createIfMissing) {
-              fs.mkdirSync(absPath, { recursive: true });
-            } else {
-              return sendJson(res, 400, { error: `Thư mục không tồn tại trên máy này: ${absPath}` });
+          let absPath = '';
+          if (projPath) {
+            absPath = path.resolve(projPath);
+            if (!fs.existsSync(absPath)) {
+              if (body.createIfMissing) {
+                fs.mkdirSync(absPath, { recursive: true });
+              } else {
+                return sendJson(res, 400, { error: `Thư mục không tồn tại trên máy này: ${absPath}` });
+              }
             }
-          }
-          if (!fs.statSync(absPath).isDirectory()) {
-            return sendJson(res, 400, { error: `Đường dẫn không phải thư mục: ${absPath}` });
+            if (!fs.statSync(absPath).isDirectory()) {
+              return sendJson(res, 400, { error: `Đường dẫn không phải thư mục: ${absPath}` });
+            }
           }
           const id = body.id || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `proj-${Date.now()}`;
           if (!Array.isArray(config.projects)) config.projects = [];
@@ -10926,9 +10937,13 @@ async function handleRequestInner(req, res) {
           else config.projects.push(item);
           saveConfig(config);
           try {
-            localAiSkills.autoAllocateProjectHarness(`${config.nodeId}:${id}`, absPath, { force: false });
+            if (absPath) localAiSkills.autoAllocateProjectHarness(`${config.nodeId}:${id}`, absPath, { force: false });
           } catch {}
-          return sendJson(res, 200, { ok: true, hostNodeId: config.nodeId, project: item, projects: config.projects });
+          let ctx = null;
+          try {
+            ctx = projectContextManager.getContext(id, { hostNodeId: config.nodeId, project: item, autoScan: true });
+          } catch {}
+          return sendJson(res, 200, { ok: true, hostNodeId: config.nodeId, project: item, context: ctx, projects: config.projects });
         }
 
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích hiện đang offline.' });
@@ -10940,10 +10955,79 @@ async function handleRequestInner(req, res) {
             name,
             path: projPath,
             description: body.description || '',
+            allowEmptyPath,
             createIfMissing: Boolean(body.createIfMissing)
           })
         });
         const data = await remoteRes.json();
+        if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
+        return sendJson(res, remoteRes.status, { ...data, hostNodeId: resolved.node.nodeId });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/chat/projects/context') {
+        const hostNodeId = String(url.searchParams.get('hostNodeId') || config.nodeId).trim();
+        const projectId = String(url.searchParams.get('projectId') || '').trim();
+        if (!projectId) return sendJson(res, 400, { ok: false, error: 'Thiếu projectId.' });
+        const resolved = findLinkedTarget(hostNodeId, null);
+        if (!resolved || resolved.isSelf) {
+          const ctx = projectContextManager.getContext(projectId, { hostNodeId: config.nodeId, autoScan: true });
+          return sendJson(res, 200, { ok: true, hostNodeId: config.nodeId, context: ctx });
+        }
+        if (!resolved.node?.online) return sendJson(res, 503, { ok: false, error: 'Máy chủ dự án đang offline.' });
+        const remoteRes = await peerFetch(resolved, `/api/peer-ai/projects/context?projectId=${encodeURIComponent(projectId)}`, { timeoutMs: 8000 });
+        const data = await remoteRes.json().catch(() => ({ ok: false, error: 'Invalid remote response' }));
+        return sendJson(res, remoteRes.status, { ...data, hostNodeId: resolved.node.nodeId });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/projects/context') {
+        const body = await readJsonBody(req);
+        const hostNodeId = String(body.hostNodeId || body.targetNodeId || config.nodeId).trim();
+        const projectId = String(body.projectId || body.id || '').trim();
+        if (!projectId) return sendJson(res, 400, { ok: false, error: 'Thiếu projectId.' });
+        const resolved = findLinkedTarget(hostNodeId, null);
+        if (!resolved || resolved.isSelf) {
+          const ctx = projectContextManager.updateContext(projectId, body, { hostNodeId: config.nodeId });
+          return sendJson(res, 200, { ok: true, hostNodeId: config.nodeId, context: ctx });
+        }
+        if (!resolved.node?.online) return sendJson(res, 503, { ok: false, error: 'Máy chủ dự án đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/projects/context', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...body, projectId }),
+          timeoutMs: 10000
+        });
+        const data = await remoteRes.json().catch(() => ({ ok: false, error: 'Invalid remote response' }));
+        return sendJson(res, remoteRes.status, { ...data, hostNodeId: resolved.node.nodeId });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/projects/folder') {
+        const body = await readJsonBody(req);
+        const hostNodeId = String(body.hostNodeId || body.targetNodeId || config.nodeId).trim();
+        const projectId = String(body.projectId || body.id || '').trim();
+        if (!projectId) return sendJson(res, 400, { ok: false, error: 'Thiếu projectId.' });
+        const resolved = findLinkedTarget(hostNodeId, null);
+        if (!resolved || resolved.isSelf) {
+          try {
+            const out = projectContextManager.bindOrRelocateFolder(projectId, {
+              targetPath: body.targetPath || body.path || '',
+              mode: body.mode || 'bind',
+              createIfMissing: body.createIfMissing !== false,
+              allowMerge: Boolean(body.allowMerge),
+              hostNodeId: config.nodeId
+            });
+            return sendJson(res, 200, { ...out, hostNodeId: config.nodeId, projects: config.projects });
+          } catch (err) {
+            return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'PROJECT_FOLDER_ERROR', error: err.message });
+          }
+        }
+        if (!resolved.node?.online) return sendJson(res, 503, { ok: false, error: 'Máy chủ dự án đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/projects/folder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...body, projectId }),
+          timeoutMs: 60000
+        });
+        const data = await remoteRes.json().catch(() => ({ ok: false, error: 'Invalid remote response' }));
         if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
         return sendJson(res, remoteRes.status, { ...data, hostNodeId: resolved.node.nodeId });
       }
@@ -22988,6 +23072,39 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, { ok: true, project: item, projects: config.projects });
       }
 
+      if (pathname.startsWith('/api/projects/') && (pathname.endsWith('/context') || pathname.endsWith('/folder'))) {
+        const rest = pathname.slice('/api/projects/'.length);
+        const parts = rest.split('/').filter(Boolean);
+        const projId = decodeURIComponent(parts[0] || '');
+        const sub = parts[1] || '';
+        if (projId && sub === 'context') {
+          if (req.method === 'GET') {
+            const ctx = projectContextManager.getContext(projId, { hostNodeId: config.nodeId, autoScan: true });
+            return sendJson(res, 200, { ok: true, context: ctx });
+          }
+          if (req.method === 'POST') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const ctx = projectContextManager.updateContext(projId, body, { hostNodeId: config.nodeId });
+            return sendJson(res, 200, { ok: true, context: ctx });
+          }
+        }
+        if (projId && sub === 'folder' && req.method === 'POST') {
+          const body = await readJsonBody(req).catch(() => ({}));
+          try {
+            const out = projectContextManager.bindOrRelocateFolder(projId, {
+              targetPath: body.targetPath || body.path || '',
+              mode: body.mode || 'bind',
+              createIfMissing: body.createIfMissing !== false,
+              allowMerge: Boolean(body.allowMerge),
+              hostNodeId: config.nodeId
+            });
+            return sendJson(res, 200, { ...out, projects: config.projects });
+          } catch (err) {
+            return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'PROJECT_FOLDER_ERROR', error: err.message });
+          }
+        }
+      }
+
       if (pathname.startsWith('/api/projects/') && pathname.includes('/replica')) {
         const rest = pathname.slice('/api/projects/'.length);
         const parts = rest.split('/').filter(Boolean);
@@ -25387,14 +25504,18 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req);
         const name = String(body.name || '').trim();
         const projPath = String(body.path || '').trim();
-        if (!name || !projPath) return sendJson(res, 400, { error: 'Thiếu name hoặc path dự án.' });
-        const absPath = path.resolve(projPath);
-        if (!fs.existsSync(absPath)) {
-          if (body.createIfMissing) fs.mkdirSync(absPath, { recursive: true });
-          else return sendJson(res, 400, { error: `Thư mục không tồn tại trên máy ${config.nodeName}: ${absPath}` });
-        }
-        if (!fs.statSync(absPath).isDirectory()) {
-          return sendJson(res, 400, { error: `Đường dẫn không phải thư mục: ${absPath}` });
+        const allowEmptyPath = Boolean(body.allowEmptyPath);
+        if (!name || (!projPath && !allowEmptyPath)) return sendJson(res, 400, { error: 'Thiếu name hoặc path dự án.' });
+        let absPath = '';
+        if (projPath) {
+          absPath = path.resolve(projPath);
+          if (!fs.existsSync(absPath)) {
+            if (body.createIfMissing) fs.mkdirSync(absPath, { recursive: true });
+            else return sendJson(res, 400, { error: `Thư mục không tồn tại trên máy ${config.nodeName}: ${absPath}` });
+          }
+          if (!fs.statSync(absPath).isDirectory()) {
+            return sendJson(res, 400, { error: `Đường dẫn không phải thư mục: ${absPath}` });
+          }
         }
         const id = body.id || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `proj-${Date.now()}`;
         const item = { id, name, path: absPath, description: String(body.description || '').trim() };
@@ -25403,6 +25524,7 @@ async function handleRequestInner(req, res) {
         if (existingIdx >= 0) config.projects[existingIdx] = item;
         else config.projects.push(item);
         saveConfig(config);
+        try { projectContextManager.getContext(id, { hostNodeId: config.nodeId, project: item, autoScan: true }); } catch {}
         return sendJson(res, 200, { ok: true, project: item, projects: config.projects });
       }
 
@@ -25412,6 +25534,39 @@ async function handleRequestInner(req, res) {
         config.projects = (config.projects || []).filter((p) => p.id !== projectId);
         saveConfig(config);
         return sendJson(res, 200, { ok: true, projects: config.projects });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/peer-ai/projects/context') {
+        const projectId = String(url.searchParams.get('projectId') || '').trim();
+        if (!projectId) return sendJson(res, 400, { ok: false, error: 'Missing projectId' });
+        const ctx = projectContextManager.getContext(projectId, { hostNodeId: config.nodeId, autoScan: true });
+        return sendJson(res, 200, { ok: true, context: ctx });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/projects/context') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const projectId = String(body.projectId || body.id || '').trim();
+        if (!projectId) return sendJson(res, 400, { ok: false, error: 'Missing projectId' });
+        const ctx = projectContextManager.updateContext(projectId, body, { hostNodeId: config.nodeId });
+        return sendJson(res, 200, { ok: true, context: ctx });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/projects/folder') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const projectId = String(body.projectId || body.id || '').trim();
+        if (!projectId) return sendJson(res, 400, { ok: false, error: 'Missing projectId' });
+        try {
+          const out = projectContextManager.bindOrRelocateFolder(projectId, {
+            targetPath: body.targetPath || body.path || '',
+            mode: body.mode || 'bind',
+            createIfMissing: body.createIfMissing !== false,
+            allowMerge: Boolean(body.allowMerge),
+            hostNodeId: config.nodeId
+          });
+          return sendJson(res, 200, { ...out, projects: config.projects });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'PROJECT_FOLDER_ERROR', error: err.message });
+        }
       }
 
       // Peer-Authenticated Live Model Catalog Probe & Sync RPCs (Hub <-> Ubuntu/Windows Workers)

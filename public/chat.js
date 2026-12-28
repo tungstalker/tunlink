@@ -6771,6 +6771,7 @@ window.selectConversation = async function (convId, hostNodeId, projectId) {
 
   syncRightDockToWorkspace();
   updateActiveWorkspaceBadge();
+  updateProjectContextBar();
   projectMatrixState = null;
   fetchSkillsRulesState();
   lastMsgFingerprint = '';
@@ -6917,6 +6918,7 @@ window.selectWorkspaceProject = async function (hostNodeId, projectId) {
   });
   syncRightDockToWorkspace();
   updateActiveWorkspaceBadge();
+  updateProjectContextBar();
   projectMatrixState = null;
   fetchSkillsRulesState();
   lastMsgFingerprint = '';
@@ -7082,15 +7084,37 @@ async function loadProjectBrowserDir(dirPath = '', { refresh = false } = {}) {
   }
 }
 
-function openProjectBrowserModal({ returnToDailyTaskModal = false } = {}) {
+function openProjectBrowserModal({ returnToDailyTaskModal = false, mode = 'create', projectId = '', hostNodeId = '', projectName = '', currentPath = '' } = {}) {
   projBrowserState.returnToDailyTaskModal = Boolean(returnToDailyTaskModal);
-  projBrowserState.nameEditedManually = false;
-  document.getElementById('proj-desc-input').value = '';
-  document.getElementById('proj-create-missing').checked = false;
+  projBrowserState.modalMode = mode === 'relocate' ? 'relocate' : 'create';
+  projBrowserState.relocateProjectId = projectId || '';
+  projBrowserState.relocateHostNodeId = hostNodeId || '';
+  projBrowserState.relocateProjectName = projectName || '';
+  projBrowserState.nameEditedManually = mode === 'relocate';
+
+  const modeBox = document.getElementById('proj-folder-mode-box');
+  const submitBtn = document.getElementById('btn-submit-proj-modal');
+  const nameInp = document.getElementById('proj-name-input');
+  const descInp = document.getElementById('proj-desc-input');
+  if (mode === 'relocate') {
+    if (hostNodeId) projBrowserState.nodeId = hostNodeId;
+    if (modeBox) modeBox.classList.remove('hidden');
+    if (submitBtn) submitBtn.textContent = '📂 Cập nhật thư mục dự án';
+    if (nameInp) { nameInp.value = projectName || projectId; nameInp.readOnly = true; }
+    if (descInp) descInp.value = '';
+    const rBind = document.querySelector('input[name="proj-folder-mode"][value="bind"]');
+    if (rBind) rBind.checked = true;
+  } else {
+    if (modeBox) modeBox.classList.add('hidden');
+    if (submitBtn) submitBtn.textContent = '✅ Tạo & Mở Project này';
+    if (nameInp) nameInp.readOnly = false;
+    if (descInp) descInp.value = '';
+  }
+  document.getElementById('proj-create-missing').checked = mode === 'relocate';
   renderProjectBrowserNodes();
   document.getElementById('project-browser-modal')?.classList.remove('hidden');
   closeMobileMenu();
-  loadProjectBrowserDir('', { refresh: true });
+  loadProjectBrowserDir(mode === 'relocate' ? (currentPath || '') : '', { refresh: true });
 }
 
 function closeProjectBrowserModal() {
@@ -7266,13 +7290,43 @@ function initProjectWorkspaceControls() {
     }
   });
 
-  // Submit Create Project
+  // Submit Create OR Relocate Project Folder
   document.getElementById('proj-create-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = document.getElementById('proj-name-input')?.value.trim();
     const projPath = document.getElementById('proj-path-input')?.value.trim();
     const description = document.getElementById('proj-desc-input')?.value.trim();
     const createIfMissing = Boolean(document.getElementById('proj-create-missing')?.checked);
+
+    if (projBrowserState.modalMode === 'relocate' && projBrowserState.relocateProjectId) {
+      if (!projPath) return showToast('⚠️ Hãy chọn hoặc nhập đường dẫn thư mục đích.');
+      const folderMode = document.querySelector('input[name="proj-folder-mode"]:checked')?.value || 'bind';
+      try {
+        const res = await fetch('/api/chat/projects/folder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            hostNodeId: projBrowserState.relocateHostNodeId || projBrowserState.nodeId,
+            projectId: projBrowserState.relocateProjectId,
+            targetPath: projPath,
+            mode: folderMode,
+            createIfMissing
+          })
+        });
+        const data = await safeReadJson(res);
+        if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `Lỗi cập nhật thư mục (HTTP ${res.status})`}`);
+        closeProjectBrowserModal();
+        lastRosterFingerprint = '';
+        await fetchChatState();
+        updateProjectContextBar();
+        const modeLabel = folderMode === 'move' ? 'Đã di dời' : folderMode === 'copy' ? 'Đã sao chép' : 'Đã gán';
+        showToast(`✅ ${modeLabel} thư mục dự án → ${data.newPath}`);
+      } catch (err) {
+        showToast(`❌ ${err?.message || 'Lỗi mạng'}`);
+      }
+      return;
+    }
+
     if (!name || !projPath) {
       return showToast('⚠️ Hãy chọn thư mục và nhập tên Project.');
     }
@@ -7319,6 +7373,155 @@ function initProjectWorkspaceControls() {
     }
   });
 }
+
+// =====================================================================
+// PER-PROJECT PERSISTENT AI CONTEXT BRAIN & FOLDER BIND/RELOCATE UI
+// =====================================================================
+let activeProjectCtxState = null;
+
+function updateProjectContextBar() {
+  const bar = document.getElementById('project-context-bar');
+  const lbl = document.getElementById('proj-ctx-folder-label');
+  if (!bar) return;
+  const ap = typeof getActiveWorkspaceProject === 'function' ? getActiveWorkspaceProject() : null;
+  if (!ap || !ap.projectId) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  if (lbl) {
+    const pText = ap.projectPath ? `📁 ${ap.projectPath}` : '⚠️ Chưa gán thư mục — bấm "Gán / Dời folder"';
+    lbl.textContent = pText;
+    lbl.title = ap.projectPath || 'Chưa gán thư mục';
+  }
+}
+
+async function openProjectContextModal(hostNodeId = '', projectId = '') {
+  const ap = (!projectId && typeof getActiveWorkspaceProject === 'function') ? getActiveWorkspaceProject() : null;
+  const hId = hostNodeId || ap?.hostNodeId || '';
+  const pId = projectId || ap?.projectId || '';
+  if (!pId) return showToast('⚠️ Hãy chọn một dự án trước.');
+
+  const modal = document.getElementById('project-context-modal');
+  const titleEl = document.getElementById('pctx-title');
+  const healthEl = document.getElementById('pctx-folder-health');
+  if (modal) modal.classList.remove('hidden');
+  if (healthEl) healthEl.textContent = '⏳ Đang tải ngữ cảnh dự án...';
+
+  try {
+    const res = await fetch(`/api/chat/projects/context?hostNodeId=${encodeURIComponent(hId)}&projectId=${encodeURIComponent(pId)}`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok || !data.context) {
+      if (healthEl) healthEl.textContent = `❌ ${data?.error || `HTTP ${res.status}`}`;
+      return;
+    }
+    const ctx = data.context;
+    activeProjectCtxState = { hostNodeId: data.hostNodeId || hId, projectId: pId, context: ctx };
+    if (titleEl) titleEl.textContent = `🧠 Ngữ cảnh AI: ${ctx.project_name || pId}`;
+    if (healthEl) {
+      const fh = ctx.folder_health || {};
+      healthEl.textContent = !fh.bound
+        ? '⚠️ Chưa gán thư mục dự án'
+        : fh.missingFolder
+        ? `⚠️ Thư mục không tồn tại: ${ctx.project_path}`
+        : `📁 ${ctx.project_path}${fh.hasContextFile ? ' • ✅ .tunlink/CONTEXT.md' : ''}`;
+    }
+    document.getElementById('pctx-goal').value = ctx.goal || '';
+    document.getElementById('pctx-stack').value = ctx.stack || '';
+    document.getElementById('pctx-key-files').value = (ctx.key_files || []).join(', ');
+    document.getElementById('pctx-architecture').value = ctx.architecture || '';
+    document.getElementById('pctx-rules').value = ctx.rules || '';
+    document.getElementById('pctx-decisions').value = (ctx.decisions || []).map((d) => d.text).join('\n');
+    document.getElementById('pctx-tasks').value = (ctx.active_tasks || []).filter((t) => t.status !== 'done').map((t) => t.title).join('\n');
+    const runsEl = document.getElementById('pctx-recent-runs');
+    if (runsEl) {
+      const runs = ctx.recent_runs || [];
+      runsEl.innerHTML = runs.length > 0
+        ? `<strong>🕒 ${runs.length} lần AI chạy gần nhất:</strong><br/>` + runs.slice(0, 5).map((r) => `• ${esc(String(r.instruction || '').slice(0, 100))}${r.summary ? ` → ${esc(String(r.summary).slice(0, 120))}` : ''}`).join('<br/>')
+        : 'Chưa có lịch sử AI chạy nào cho dự án này.';
+    }
+  } catch (err) {
+    if (healthEl) healthEl.textContent = `❌ ${err?.message || 'Lỗi tải ngữ cảnh'}`;
+  }
+}
+
+document.getElementById('btn-open-project-context')?.addEventListener('click', () => openProjectContextModal());
+document.getElementById('btn-open-project-folder')?.addEventListener('click', () => {
+  const ap = typeof getActiveWorkspaceProject === 'function' ? getActiveWorkspaceProject() : null;
+  if (!ap?.projectId) return showToast('⚠️ Hãy chọn một dự án trước.');
+  openProjectBrowserModal({
+    mode: 'relocate',
+    hostNodeId: ap.hostNodeId,
+    projectId: ap.projectId,
+    projectName: ap.projectName,
+    currentPath: ap.projectPath || ''
+  });
+});
+document.getElementById('btn-close-pctx-modal')?.addEventListener('click', () => document.getElementById('project-context-modal')?.classList.add('hidden'));
+document.getElementById('btn-cancel-pctx-modal')?.addEventListener('click', () => document.getElementById('project-context-modal')?.classList.add('hidden'));
+document.getElementById('btn-pctx-relocate')?.addEventListener('click', () => {
+  if (!activeProjectCtxState) return;
+  document.getElementById('project-context-modal')?.classList.add('hidden');
+  openProjectBrowserModal({
+    mode: 'relocate',
+    hostNodeId: activeProjectCtxState.hostNodeId,
+    projectId: activeProjectCtxState.projectId,
+    projectName: activeProjectCtxState.context?.project_name || activeProjectCtxState.projectId,
+    currentPath: activeProjectCtxState.context?.project_path || ''
+  });
+});
+document.getElementById('btn-pctx-rescan')?.addEventListener('click', async () => {
+  if (!activeProjectCtxState) return;
+  try {
+    const res = await fetch('/api/chat/projects/context', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        hostNodeId: activeProjectCtxState.hostNodeId,
+        projectId: activeProjectCtxState.projectId,
+        rescanFolder: true
+      })
+    });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok && data.context) {
+      showToast('🔍 Đã tự quét Tech Stack & file chính từ thư mục!');
+      openProjectContextModal(activeProjectCtxState.hostNodeId, activeProjectCtxState.projectId);
+    } else {
+      showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi quét thư mục'}`);
+  }
+});
+document.getElementById('pctx-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!activeProjectCtxState) return;
+  const decisions = String(document.getElementById('pctx-decisions')?.value || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const active_tasks = String(document.getElementById('pctx-tasks')?.value || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean).map((title) => ({ title, status: 'open' }));
+  try {
+    const res = await fetch('/api/chat/projects/context', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        hostNodeId: activeProjectCtxState.hostNodeId,
+        projectId: activeProjectCtxState.projectId,
+        goal: document.getElementById('pctx-goal')?.value || '',
+        stack: document.getElementById('pctx-stack')?.value || '',
+        key_files: document.getElementById('pctx-key-files')?.value || '',
+        architecture: document.getElementById('pctx-architecture')?.value || '',
+        rules: document.getElementById('pctx-rules')?.value || '',
+        decisions,
+        active_tasks
+      })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
+    showToast('💾 Đã lưu bộ nhớ ngữ cảnh dự án (.tunlink/CONTEXT.md)!');
+    document.getElementById('project-context-modal')?.classList.add('hidden');
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi lưu ngữ cảnh'}`);
+  }
+});
 
 // =====================================================================
 // GLOBAL DEFAULT & PER-PROJECT SWARM ALLIANCE OPT-IN BAR (Inheritance + Override)
