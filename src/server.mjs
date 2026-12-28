@@ -449,7 +449,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.202';
+let APP_VERSION = '5.25.203';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2192,9 +2192,12 @@ async function resolveSwarmMemoryHostTarget() {
   const hostId = resolveSwarmHostNodeId(config, activeSwarmId, linkedNodes);
   if (hostId && hostId !== config.nodeId) {
     const resolved = findLinkedTarget(hostId, linkedNodes);
-    if (resolved?.baseUrl && !resolved.baseUrl.startsWith('agent-ws://') && resolved.node?.online !== false) {
+    const hasHttp = Boolean(resolved?.baseUrl && !resolved.baseUrl.startsWith('agent-ws://'));
+    const hasWs = Boolean(agentTunnel.hasSession(hostId));
+    if (resolved && (hasHttp || hasWs) && resolved.node?.online !== false) {
       return {
         isRemoteHost: true,
+        activeSwarmId,
         hostNodeId: hostId,
         hostNodeName: resolved.node?.nodeName || hostId,
         resolved
@@ -2203,6 +2206,7 @@ async function resolveSwarmMemoryHostTarget() {
   }
   return {
     isRemoteHost: false,
+    activeSwarmId,
     hostNodeId: config.nodeId,
     hostNodeName: config.nodeName || os.hostname(),
     resolved: null
@@ -2225,7 +2229,7 @@ async function maybeProxyMemoryToHost({ req, res, hostTarget, peerPath, method =
     let parsed = null;
     try { parsed = JSON.parse(txt); } catch {}
     if (r.ok && parsed && typeof parsed === 'object') {
-      return sendJson(res, r.status, { ...parsed, source: 'swarm-host', hostNodeId: hostTarget.hostNodeId, hostNodeName: hostTarget.hostNodeName });
+      return sendJson(res, r.status, { ...parsed, activeSwarmId: hostTarget.activeSwarmId || '', source: 'swarm-host', hostNodeId: hostTarget.hostNodeId, hostNodeName: hostTarget.hostNodeName });
     }
     if (r.status === 404 || r.status >= 500) return false;
     return sendJson(res, r.status, parsed || { ok: false, error: txt || `Host HTTP ${r.status}` });
@@ -16103,6 +16107,7 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, {
           ok: true,
           source: 'local',
+          activeSwarmId: hostTarget.activeSwarmId || getActiveSwarmId(config),
           hostNodeId: config.nodeId,
           hostNodeName: config.nodeName || os.hostname(),
           profiles: centralMemoryProfiles.listProfiles()

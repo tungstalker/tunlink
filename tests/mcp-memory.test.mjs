@@ -557,3 +557,30 @@ test('6. Multi-Profile Manager: CRUD, persistence, secret guard, shared-db names
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('7. Header right-side context switchers group Swarm & Profile and auto-reload profiles on Swarm switch', () => {
+  const indexHtml = fs.readFileSync(path.resolve('public/index.html'), 'utf8');
+  const styleCss = fs.readFileSync(path.resolve('public/style.css'), 'utf8');
+  const appJs = fs.readFileSync(path.resolve('public/app.js'), 'utf8');
+
+  const groupStart = indexHtml.indexOf('class="header-context-switchers"');
+  const logoutPos = indexHtml.indexOf('id="btn-web-logout"');
+  const swarmPos = indexHtml.indexOf('id="header-swarm-switcher"');
+  const profPos = indexHtml.indexOf('id="header-profile-switcher"');
+  assert.ok(groupStart !== -1 && logoutPos > groupStart, 'header-context-switchers must be on the right before logout');
+  assert.ok(swarmPos > groupStart && swarmPos < logoutPos, 'header-swarm-switcher must live inside header-context-switchers');
+  assert.ok(profPos > groupStart && profPos < logoutPos, 'header-profile-switcher must live inside header-context-switchers');
+  assert.ok(styleCss.includes('.header-context-switchers'));
+  assert.ok(styleCss.includes('.profile-switcher-btn'));
+
+  const swStart = appJs.indexOf('async function switchActiveSwarm(');
+  const swEnd = appJs.indexOf('function startRenameSwarm(', swStart);
+  const swFn = appJs.slice(swStart, swEnd);
+  assert.ok(swFn.includes('refreshHeaderMemoryProfiles(true)'), 'switchActiveSwarm must reload profiles from new Swarm Host');
+  assert.ok(swFn.includes('safeReadJson(res)'));
+  assert.equal(swFn.includes('.json('), false);
+
+  assert.ok(appJs.includes('tunlink_mcp_memory_profile::${swarmKey}'));
+  assert.ok(appJs.includes('window.selectMcpMemoryProfile'));
+  assert.ok(appJs.includes('window.refreshHeaderMemoryProfiles'));
+});

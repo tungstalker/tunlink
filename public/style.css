@@ -4744,6 +4744,35 @@ html[data-theme="light"] .matrix-ready-label {
   display: inline-flex;
   align-items: center;
 }
+.header-context-switchers {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.profile-switcher-btn {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.14);
+  color: #d1fae5;
+}
+.profile-switcher-btn:hover {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: rgba(16, 185, 129, 0.78);
+}
+.profile-switcher-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 6px rgba(16, 185, 129, 0.85);
+  flex-shrink: 0;
+}
+html[data-theme="light"] .profile-switcher-btn {
+  color: #065f46;
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(5, 150, 105, 0.42);
+}
 .swarm-switcher-btn {
   display: inline-flex;
   align-items: center;
