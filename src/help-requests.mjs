@@ -4,8 +4,15 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { isDestructiveCommand } from './studio-products.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
+import { redactArchText } from '../scripts/gen-arch-map.mjs';
 
 const MAX_REQUESTS = 300;
+const MAX_EXTERNAL_PROMPT_CHARS = 3000;
+
+export const HELP_KINDS = Object.freeze({
+  MANUAL_ACTION: 'manual_action',
+  AI_ADVICE: 'ai_advice'
+});
 
 function nowIso() {
   return new Date().toISOString();
@@ -16,15 +23,88 @@ function clip(v, n) {
 }
 
 /**
- * "Cần người dùng hỗ trợ": AI/Swarm tạo yêu cầu cần làm tay hoặc cung cấp dữ liệu.
- * Người dùng làm xong bấm "Hoàn tất" -> hệ thống (AI + lệnh kiểm tra) xác thực lại.
+ * Autonomous Escalation Gate:
+ * Before creating an `ai_advice` request, Swarm MUST prove it already attempted:
+ * 1) memory_lookup (MCP Memory + Local Memory + Project Context)
+ * 2) repair_or_failover (self-heal loop / node failover / AI pool)
+ * 3) web_research (browser-agent Internet lookup)
+ * `manual_action` (2FA/CAPTCHA/login/secret) bypasses this gate because humans must act.
+ */
+export function evaluateAutonomousEscalationGate({
+  kind = HELP_KINDS.MANUAL_ACTION,
+  attemptedSteps = [],
+  autonomousGate = {}
+} = {}) {
+  const normKind = String(kind || HELP_KINDS.MANUAL_ACTION).trim().toLowerCase();
+  if (normKind !== HELP_KINDS.AI_ADVICE) {
+    return { allowed: true, missingSteps: [] };
+  }
+  const g = autonomousGate && typeof autonomousGate === 'object' ? autonomousGate : {};
+  const stepsText = (Array.isArray(attemptedSteps) ? attemptedSteps : []).map((s) => String(s || '')).join('\n');
+
+  const checkedMemory = Boolean(g.checkedMemory) || /(mcp|memory|local\s*rag|project\s*context|bộ nhớ|ký ức|ngữ cảnh dự án)/i.test(stepsText);
+  const triedRepairOrFailover = Boolean(g.triedRepairOrFailover) || /(repair|heal|retry|failover|khắc phục|thử lại|chuyển node|ai pool|node mạnh)/i.test(stepsText);
+  const triedWebResearch = Boolean(g.triedWebResearch) || /(web|internet|browser|search|tra cứu|duckduckgo|tìm kiếm)/i.test(stepsText);
+
+  const missingSteps = [];
+  if (!checkedMemory) missingSteps.push('memory_lookup');
+  if (!triedRepairOrFailover) missingSteps.push('repair_or_failover');
+  if (!triedWebResearch) missingSteps.push('web_research');
+
+  return { allowed: missingSteps.length === 0, missingSteps };
+}
+
+/**
+ * Build a concise, redacted Markdown prompt (<= 3,000 chars) ready to paste into
+ * Gemini / Claude / GPT. Accepts optional Ephemeral Arch Link URL at the bottom.
+ */
+export function buildExternalAiPrompt(item = {}, { archLinkUrl = '', rootDir = process.cwd(), extraSecrets = [] } = {}) {
+  const goal = String(item.taskGoal || item.title || '').trim();
+  const blocker = String(item.blockerError || item.detail || '').trim();
+  const attempted = (Array.isArray(item.attemptedSteps) ? item.attemptedSteps : [])
+    .map((s) => String(s || '').trim())
+    .filter(Boolean)
+    .slice(0, 12);
+
+  const cleanArchUrl = String(archLinkUrl || '').trim();
+  const archSection = cleanArchUrl
+    ? `\n\n## Sơ đồ kiến trúc TunLink (link tạm 10 phút)\n${cleanArchUrl}`
+    : '';
+  const directive = '\n\n## Cách phản hồi\nBạn có thể trả lời bằng **văn bản thuần** hoặc **prompt/kế hoạch thực thi từng bước**. TunLink Swarm sẽ đọc phản hồi của bạn và tự động thực hiện tiếp cho đến khi hoàn tất.';
+  const tail = `${archSection}${directive}`;
+
+  const bodyBudget = Math.max(400, MAX_EXTERNAL_PROMPT_CHARS - tail.length);
+  const parts = [
+    '# Yêu cầu hỗ trợ kỹ thuật từ TunLink Swarm',
+    `## Mục tiêu gốc\n${clip(goal, 700)}`,
+    attempted.length > 0
+      ? `## Các bước Swarm đã tự thử\n${attempted.map((s, i) => `${i + 1}. ${clip(s, 220)}`).join('\n')}`
+      : '## Các bước Swarm đã tự thử\n- (Chưa ghi nhận chi tiết)',
+    `## Điểm nghẽn / Lỗi chính xác\n${clip(blocker, 1100)}`
+  ];
+
+  let redactedBody = redactArchText(parts.join('\n\n'), { rootDir, extraSecrets });
+  if (redactedBody.length > bodyBudget) {
+    redactedBody = `${redactedBody.slice(0, Math.max(100, bodyBudget - 3))}...`;
+  }
+  const combined = `${redactedBody}${tail}`;
+  return combined.length <= MAX_EXTERNAL_PROMPT_CHARS
+    ? combined
+    : `${combined.slice(0, MAX_EXTERNAL_PROMPT_CHARS - tail.length - 3)}...${tail}`.slice(0, MAX_EXTERNAL_PROMPT_CHARS);
+}
+
+/**
+ * "Cần người dùng hỗ trợ": AI/Swarm tạo yêu cầu cần làm tay (`manual_action`)
+ * hoặc cần phương án kỹ thuật sau khi đã tự lực tối đa (`ai_advice`).
  * status: pending (đang cần hỗ trợ) | verifying | done (đã hoàn thành)
  */
 export class HelpRequestManager {
-  constructor({ dataDir, verifier = null, onResolved = null } = {}) {
+  constructor({ dataDir, verifier = null, onResolved = null, memorySaver = null, resumer = null } = {}) {
     this.file = path.join(dataDir || '.', 'help-requests.json');
     this.verifier = verifier; // async (request, provided) => { ok, reason }
     this.onResolved = onResolved;
+    this.memorySaver = memorySaver; // async ({ namespace, key, title, content, tags }) => any
+    this.resumer = resumer; // async (request, { responseText }) => { resumedJobId, ... }
     this.items = [];
     this._load();
   }
@@ -54,7 +134,13 @@ export class HelpRequestManager {
       value: n.secret && !reveal ? '' : (n.value ?? '')
     }));
     const { needs: _n, ...rest } = it;
-    return { ...rest, needs };
+    return {
+      ...rest,
+      kind: it.kind || HELP_KINDS.MANUAL_ACTION,
+      attemptedSteps: Array.isArray(it.attemptedSteps) ? it.attemptedSteps : [],
+      externalAiPrompt: it.externalAiPrompt || buildExternalAiPrompt(it),
+      needs
+    };
   }
 
   counts() {
@@ -74,18 +160,61 @@ export class HelpRequestManager {
     return it ? this._publicView(it, { reveal }) : null;
   }
 
-  create({ title, detail = '', steps = [], needs = [], severity = 'normal', source = {}, verifyCommand = '', verifyUrl = '', dedupeKey = '' } = {}) {
+  create({
+    title,
+    detail = '',
+    kind = HELP_KINDS.MANUAL_ACTION,
+    steps = [],
+    attemptedSteps = [],
+    autonomousGate = null,
+    projectId = '',
+    taskGoal = '',
+    blockerError = '',
+    needs = [],
+    severity = 'normal',
+    source = {},
+    verifyCommand = '',
+    verifyUrl = '',
+    dedupeKey = ''
+  } = {}) {
     const cleanTitle = clip(title, 200).trim();
     if (!cleanTitle) throw new Error('Thiếu tiêu đề yêu cầu hỗ trợ.');
+    const normKind = String(kind || HELP_KINDS.MANUAL_ACTION).trim().toLowerCase() === HELP_KINDS.AI_ADVICE
+      ? HELP_KINDS.AI_ADVICE
+      : HELP_KINDS.MANUAL_ACTION;
+
+    const cleanAttempted = (Array.isArray(attemptedSteps) ? attemptedSteps : [])
+      .map((s) => clip(s, 400).trim())
+      .filter(Boolean)
+      .slice(0, 16);
+
+    const gate = evaluateAutonomousEscalationGate({
+      kind: normKind,
+      attemptedSteps: cleanAttempted,
+      autonomousGate
+    });
+    if (!gate.allowed) {
+      const err = new Error(`Chưa đủ điều kiện leo thang ai_advice — thiếu bước tự lực: ${gate.missingSteps.join(', ')}`);
+      err.code = 'AUTONOMOUS_GATE_UNMET';
+      err.missingSteps = gate.missingSteps;
+      throw err;
+    }
+
     if (dedupeKey) {
       const dup = this.items.find((i) => i.dedupeKey === dedupeKey && i.status !== 'done');
       if (dup) return this._publicView(dup);
     }
+
     const it = {
       id: `help-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
       dedupeKey: clip(dedupeKey, 200),
+      kind: normKind,
+      projectId: clip(projectId, 100),
       title: cleanTitle,
+      taskGoal: clip(taskGoal || cleanTitle, 1500),
+      blockerError: clip(blockerError || detail, 2000),
       detail: clip(detail, 4000),
+      attemptedSteps: cleanAttempted,
       steps: (Array.isArray(steps) ? steps : []).map((s) => clip(s, 500)).filter(Boolean).slice(0, 20),
       needs: (Array.isArray(needs) ? needs : []).slice(0, 12).map((n, i) => ({
         key: clip(n?.key || `field${i + 1}`, 60),
@@ -105,17 +234,29 @@ export class HelpRequestManager {
       verifyCommand: clip(verifyCommand, 500),
       verifyUrl: clip(verifyUrl, 500),
       status: 'pending',
+      resolutionStatus: 'PENDING',
       userNote: '',
+      responseText: '',
+      respondedAt: '',
+      resumedJobId: '',
+      memorySaved: false,
       verification: null,
       attempts: 0,
       createdAt: nowIso(),
       updatedAt: nowIso(),
       completedAt: ''
     };
+    it.externalAiPrompt = buildExternalAiPrompt(it);
     this.items.unshift(it);
     if (this.items.length > MAX_REQUESTS) this.items.length = MAX_REQUESTS;
     this._save();
     return this._publicView(it);
+  }
+
+  getCopyPrompt(id, { archLinkUrl = '', rootDir = process.cwd() } = {}) {
+    const it = this.items.find((x) => x.id === id);
+    if (!it) throw new Error('Không tìm thấy yêu cầu.');
+    return buildExternalAiPrompt(it, { archLinkUrl, rootDir });
   }
 
   provide(id, { values = {}, note = '' } = {}) {
@@ -139,6 +280,73 @@ export class HelpRequestManager {
     const values = {};
     for (const n of it.needs) values[n.key] = n.value || '';
     return { values, note: it.userNote };
+  }
+
+  async respond(id, { responseText = '', saveToMemory = true } = {}) {
+    const it = this.items.find((x) => x.id === id);
+    if (!it) throw new Error('Không tìm thấy yêu cầu.');
+    const cleanResponse = clip(String(responseText || '').trim(), 12000);
+    if (!cleanResponse) throw new Error('Vui lòng dán câu trả lời hoặc prompt hướng dẫn trước khi gửi.');
+
+    const ts = nowIso();
+    it.responseText = cleanResponse;
+    it.userNote = clip(cleanResponse, 2000);
+    it.respondedAt = ts;
+    it.status = 'done';
+    it.resolutionStatus = 'RESOLVED';
+    it.completedAt = ts;
+    it.updatedAt = ts;
+    it.verification = {
+      ok: true,
+      at: ts,
+      reason: 'Đã nhận phản hồi từ người dùng / AI ngoài — đã kích hoạt Swarm chạy tiếp.'
+    };
+
+    let memorySaved = false;
+    if (saveToMemory !== false && typeof this.memorySaver === 'function') {
+      try {
+        const ns = it.projectId ? `project/${it.projectId}` : 'shared/human-guidance';
+        const key = `help-${it.id.replace(/[^a-z0-9_-]/gi, '-').toLowerCase()}`.slice(0, 60);
+        const safeContent = redactArchText(
+          `Yêu cầu: ${it.title}\nĐiểm nghẽn: ${clip(it.blockerError || it.detail, 400)}\nHướng dẫn giải quyết:\n${clip(cleanResponse, 2400)}`
+        );
+        await this.memorySaver({
+          namespace: ns,
+          key,
+          title: clip(`Guidance: ${it.title}`, 140),
+          content: safeContent,
+          tags: ['human-guidance', 'help-response', it.kind || HELP_KINDS.MANUAL_ACTION]
+        });
+        memorySaved = true;
+        it.memorySaved = true;
+      } catch {
+        memorySaved = false;
+      }
+    }
+
+    let resumeResult = null;
+    if (typeof this.resumer === 'function') {
+      try {
+        resumeResult = await this.resumer(this._publicView(it), { responseText: cleanResponse });
+        if (resumeResult?.resumedJobId) {
+          it.resumedJobId = clip(resumeResult.resumedJobId, 80);
+        }
+      } catch (err) {
+        resumeResult = { ok: false, error: err?.message || String(err) };
+      }
+    }
+
+    this._save();
+    if (typeof this.onResolved === 'function') {
+      try { this.onResolved(this._publicView(it)); } catch {}
+    }
+
+    return {
+      item: this._publicView(it),
+      memorySaved,
+      resumedJobId: it.resumedJobId || '',
+      resumeResult
+    };
   }
 
   async complete(id) {
@@ -167,6 +375,7 @@ export class HelpRequestManager {
     it.verification = { ok: Boolean(result?.ok), reason: clip(result?.reason, 1500), at: nowIso(), details: clip(result?.details, 1500) };
     if (result?.ok) {
       it.status = 'done';
+      it.resolutionStatus = 'RESOLVED';
       it.completedAt = nowIso();
     } else {
       it.status = 'pending';
@@ -183,6 +392,7 @@ export class HelpRequestManager {
     const it = this.items.find((x) => x.id === id);
     if (!it) throw new Error('Không tìm thấy yêu cầu.');
     it.status = 'pending';
+    it.resolutionStatus = 'PENDING';
     it.completedAt = '';
     it.updatedAt = nowIso();
     this._save();

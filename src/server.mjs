@@ -476,7 +476,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.222';
+let APP_VERSION = '5.25.223';
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 3, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
@@ -3104,9 +3104,87 @@ const studioModules = new StudioModuleManager({ modulesRoot: path.join(DATA_DIR,
 const studioStorage = new StudioStorageManager({ dataDir: DATA_DIR });
 const studioChat = new StudioChatManager({ dataDir: DATA_DIR });
 const studioWorkflows = new StudioWorkflowManager({ dataDir: DATA_DIR });
+async function createOnlineOrLocalArchLink({ customBaseUrl = '', reqHeaders = {} } = {}) {
+  const cleanCustom = String(customBaseUrl || '').trim();
+  const built = generateArchMap({ rootDir: ROOT_DIR, writeFile: true });
+  const localPub = resolvePublicArchBaseUrl({
+    customBaseUrl: cleanCustom,
+    tunnelPublicUrl: tunnel.getActivePublicUrl(),
+    configPublicUrl: config.publicUrl,
+    reqHeaders
+  });
+
+  if (localPub.isLocalOnly) {
+    const linkedNodes = await getLinkedNodes().catch(() => []);
+    const activeSwarmId = getActiveSwarmId(config);
+    const hubId = resolveSwarmHostNodeId(config, activeSwarmId, linkedNodes);
+    if (hubId && hubId !== config.nodeId) {
+      const hubTarget = findLinkedTarget(hubId, linkedNodes);
+      if (hubTarget && !hubTarget.isSelf && hubTarget.node?.online) {
+        try {
+          const hubRes = await peerFetch(hubTarget, '/api/swarm/arch-link/publish', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ markdown: built.markdown, publicBaseUrl: cleanCustom }),
+            timeoutMs: 8000
+          });
+          const hubData = await hubRes.json().catch(() => ({}));
+          if (hubRes.ok && hubData?.ok && hubData?.url && !hubData.isLocalOnly) {
+            return {
+              ok: true,
+              url: hubData.url,
+              path: hubData.path,
+              expiresAt: hubData.expiresAt,
+              maxReads: hubData.maxReads,
+              lines: built.lineCount,
+              isLocalOnly: false,
+              relayedViaHub: true,
+              source: hubData.source || 'hub',
+              hostedOnNodeName: hubData.hostedOnNodeName || hubTarget.node?.nodeName || ''
+            };
+          }
+        } catch {}
+      }
+    }
+  }
+
+  const link = archLinkManager.createLink({ markdown: built.markdown, baseUrl: localPub.baseUrl });
+  return {
+    ok: true,
+    url: link.url,
+    path: link.path,
+    expiresAt: link.expiresAt,
+    maxReads: link.maxReads,
+    lines: built.lineCount,
+    isLocalOnly: localPub.isLocalOnly,
+    relayedViaHub: false,
+    source: localPub.source,
+    hostedOnNodeName: config.nodeName,
+    ...(localPub.isLocalOnly
+      ? {
+          warning: 'Máy này chưa bật Cloudflare Tunnel / Domain công khai (hoặc Swarm Hub chưa cập nhật bản mới). Link hiện chỉ mở được nội bộ — hãy bật Cloudflare Tunnel trong mục Cài đặt hoặc cập nhật Swarm Hub để có link Online.'
+        }
+      : {})
+  };
+}
+
 const helpRequests = new HelpRequestManager({
   dataDir: DATA_DIR,
   verifier: buildHelpVerifier({ callAi: async (opts) => (await buildTunLinkMcpCtx()).callAi(opts) }),
+  memorySaver: async ({ namespace, key, title, content, tags }) => {
+    const actor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'help-bridge', scopes: ['memory:admin', 'memory:write_shared'] };
+    const svc = typeof centralMemoryProfiles !== 'undefined' && centralMemoryProfiles?.getServiceForProfile
+      ? (centralMemoryProfiles.getServiceForProfile('default')?.service || null)
+      : (typeof centralMemory !== 'undefined' ? centralMemory : null);
+    if (!svc || typeof svc.upsert !== 'function') return null;
+    return await svc.upsert({ namespace, key, title, content, tags, confidence: 'verified' }, actor);
+  },
+  resumer: async (helpItem, opts) => {
+    if (typeof swarm === 'undefined' || typeof swarm?.resumeFromHelpResponse !== 'function') {
+      return { ok: false, error: 'Swarm chưa sẵn sàng.' };
+    }
+    return await swarm.resumeFromHelpResponse(helpItem, opts);
+  },
   onResolved: (req) => {
     try {
       swarm.postBusMessage({
@@ -13035,6 +13113,8 @@ async function handleRequestInner(req, res) {
       pathname.startsWith('/api/studio/') ||
       pathname.startsWith('/api/feedback/') ||
       pathname.startsWith('/api/help/') ||
+      pathname === '/api/help-requests' ||
+      pathname.startsWith('/api/help-requests/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
       const isLocalCompanionRoute = isLocalRequest(req) && pathname.startsWith('/api/studio/companions/');
@@ -13085,69 +13165,11 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/admin/arch-link') {
         const body = await readJsonBody(req).catch(() => ({}));
-        const customBaseUrl = String(body?.publicBaseUrl || '').trim();
-        const built = generateArchMap({ rootDir: ROOT_DIR, writeFile: true });
-        const localPub = resolvePublicArchBaseUrl({
-          customBaseUrl,
-          tunnelPublicUrl: tunnel.getActivePublicUrl(),
-          configPublicUrl: config.publicUrl,
+        const out = await createOnlineOrLocalArchLink({
+          customBaseUrl: String(body?.publicBaseUrl || '').trim(),
           reqHeaders: req.headers
         });
-
-        // If this node has no active public Cloudflare Tunnel / domain, relay the redacted snapshot
-        // to the online Swarm Hub (which owns the Cloudflare Tunnel) so the Online URL works immediately.
-        if (localPub.isLocalOnly) {
-          const linkedNodes = await getLinkedNodes().catch(() => []);
-          const activeSwarmId = getActiveSwarmId(config);
-          const hubId = resolveSwarmHostNodeId(config, activeSwarmId, linkedNodes);
-          if (hubId && hubId !== config.nodeId) {
-            const hubTarget = findLinkedTarget(hubId, linkedNodes);
-            if (hubTarget && !hubTarget.isSelf && hubTarget.node?.online) {
-              try {
-                const hubRes = await peerFetch(hubTarget, '/api/swarm/arch-link/publish', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ markdown: built.markdown, publicBaseUrl: customBaseUrl }),
-                  timeoutMs: 8000
-                });
-                const hubData = await hubRes.json().catch(() => ({}));
-                if (hubRes.ok && hubData?.ok && hubData?.url && !hubData.isLocalOnly) {
-                  return sendJson(res, 200, {
-                    ok: true,
-                    url: hubData.url,
-                    path: hubData.path,
-                    expiresAt: hubData.expiresAt,
-                    maxReads: hubData.maxReads,
-                    lines: built.lineCount,
-                    isLocalOnly: false,
-                    relayedViaHub: true,
-                    source: hubData.source || 'hub',
-                    hostedOnNodeName: hubData.hostedOnNodeName || hubTarget.node?.nodeName || ''
-                  }, { 'Cache-Control': 'no-store' });
-                }
-              } catch {}
-            }
-          }
-        }
-
-        const link = archLinkManager.createLink({ markdown: built.markdown, baseUrl: localPub.baseUrl });
-        return sendJson(res, 200, {
-          ok: true,
-          url: link.url,
-          path: link.path,
-          expiresAt: link.expiresAt,
-          maxReads: link.maxReads,
-          lines: built.lineCount,
-          isLocalOnly: localPub.isLocalOnly,
-          relayedViaHub: false,
-          source: localPub.source,
-          hostedOnNodeName: config.nodeName,
-          ...(localPub.isLocalOnly
-            ? {
-                warning: 'Máy này chưa bật Cloudflare Tunnel / Domain công khai (hoặc Swarm Hub chưa cập nhật bản mới). Link hiện chỉ mở được nội bộ — hãy bật Cloudflare Tunnel trong mục Cài đặt hoặc cập nhật Swarm Hub để có link Online.'
-              }
-            : {})
-        }, { 'Cache-Control': 'no-store' });
+        return sendJson(res, 200, out, { 'Cache-Control': 'no-store' });
       }
 
       if (req.method === 'DELETE' && pathname === '/api/admin/arch-link') {
@@ -20539,11 +20561,18 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, rpcRes);
       }
 
-      // === CẦN NGƯỜI DÙNG HỖ TRỢ (/api/help/*) ===
-      if (pathname === '/api/help/requests' || pathname.startsWith('/api/help/requests/')) {
-        const parts = pathname.split('/').filter(Boolean); // api, help, requests, :id, :action
-        const hid = parts[3] ? decodeURIComponent(parts[3]) : '';
-        const action = parts[4] || '';
+      // === CẦN NGƯỜI DÙNG HỖ TRỢ (/api/help/requests/* & /api/help-requests/*) ===
+      if (
+        pathname === '/api/help/requests' ||
+        pathname.startsWith('/api/help/requests/') ||
+        pathname === '/api/help-requests' ||
+        pathname.startsWith('/api/help-requests/')
+      ) {
+        const parts = pathname.split('/').filter(Boolean);
+        const isAlias = parts[1] === 'help-requests';
+        const hidIdx = isAlias ? 2 : 3;
+        const hid = parts[hidIdx] ? decodeURIComponent(parts[hidIdx]) : '';
+        const action = parts[hidIdx + 1] || '';
         try {
           if (!hid && req.method === 'GET') {
             return sendJson(res, 200, {
@@ -20560,6 +20589,36 @@ async function handleRequestInner(req, res) {
             const reveal = url.searchParams.get('reveal') === '1' && isLocalRequest(req);
             const item = helpRequests.get(hid, { reveal });
             return item ? sendJson(res, 200, { ok: true, item }) : sendJson(res, 404, { ok: false, error: 'Không tìm thấy yêu cầu.' });
+          }
+          if (hid && action === 'copy-prompt' && req.method === 'POST') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const includeArchLink = Boolean(body?.includeArchLink);
+            let archMeta = null;
+            if (includeArchLink) {
+              archMeta = await createOnlineOrLocalArchLink({
+                customBaseUrl: String(body?.publicBaseUrl || '').trim(),
+                reqHeaders: req.headers
+              });
+            }
+            const prompt = helpRequests.getCopyPrompt(hid, {
+              archLinkUrl: archMeta?.url || '',
+              rootDir: ROOT_DIR
+            });
+            return sendJson(res, 200, {
+              ok: true,
+              prompt,
+              archLinkUrl: archMeta?.url || '',
+              archLinkExpiresAt: archMeta?.expiresAt || '',
+              isLocalOnly: Boolean(archMeta?.isLocalOnly)
+            }, { 'Cache-Control': 'no-store' });
+          }
+          if (hid && action === 'respond' && req.method === 'POST') {
+            const body = await readJsonBody(req).catch(() => ({}));
+            const out = await helpRequests.respond(hid, {
+              responseText: body?.responseText ?? body?.text ?? '',
+              saveToMemory: body?.saveToMemory !== false
+            });
+            return sendJson(res, 200, { ok: true, ...out, counts: helpRequests.counts() });
           }
           if (hid && action === 'provide' && req.method === 'POST') {
             const body = await readJsonBody(req);
@@ -20578,7 +20637,12 @@ async function handleRequestInner(req, res) {
             return sendJson(res, 200, { ok: helpRequests.remove(hid), counts: helpRequests.counts() });
           }
         } catch (err) {
-          return sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi yêu cầu hỗ trợ.' });
+          return sendJson(res, err?.code === 'AUTONOMOUS_GATE_UNMET' ? 409 : 400, {
+            ok: false,
+            error: err?.message || 'Lỗi yêu cầu hỗ trợ.',
+            ...(err?.code ? { code: err.code } : {}),
+            ...(err?.missingSteps ? { missingSteps: err.missingSteps } : {})
+          });
         }
       }
 

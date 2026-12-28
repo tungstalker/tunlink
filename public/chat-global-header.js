@@ -193,6 +193,25 @@
         renderSwarmMenu();
       }
     } catch {}
+    try {
+      const hRes = await fetch('/api/help/requests', { cache: 'no-store' });
+      const hData = await safeJson(hRes);
+      if (hRes.ok && hData) {
+        const pending = Number(hData?.counts?.pending ?? 0);
+        const menuHelp = document.getElementById('btn-menu-help');
+        if (menuHelp) {
+          let b = menuHelp.querySelector('.chat-help-badge');
+          if (!b) {
+            b = document.createElement('span');
+            b.className = 'chat-help-badge';
+            b.style.cssText = 'margin-left:6px;padding:1px 6px;border-radius:999px;background:#f59e0b;color:#0b1120;font-size:0.7rem;font-weight:800;';
+            menuHelp.appendChild(b);
+          }
+          b.textContent = String(pending);
+          b.style.display = pending > 0 ? 'inline-block' : 'none';
+        }
+      }
+    } catch {}
   }
 
   function bindHeaderEvents() {

@@ -1,0 +1,112 @@
+/**
+ * Unified Global Header for all TunLink standalone subpages
+ * (/help, /hub, /products, /mobile-ai, /discover-models, etc.).
+ * Automatically skips mounting inside iframes or ?embed=1 contexts.
+ */
+(function () {
+  'use strict';
+  if (window.__TUNLINK_GLOBAL_HEADER_INIT__) return;
+  window.__TUNLINK_GLOBAL_HEADER_INIT__ = true;
+
+  const isEmbed = (() => {
+    try {
+      return new URLSearchParams(window.location.search || '').get('embed') === '1' || window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
+  if (isEmbed) return;
+
+  const NAV_ITEMS = [
+    { id: 'home', href: '/?go_home=1', icon: '🏠', label: 'Trang chủ', match: (p) => p === '/' },
+    { id: 'chat', href: '/chat', icon: '💬', label: 'Chat AI', match: (p) => p === '/chat' || p.startsWith('/chat/') },
+    { id: 'help', href: '/help', icon: '🙋', label: 'Cần hỗ trợ', badgeId: 'tl-gh-help-badge', match: (p) => p === '/help' || p.startsWith('/help/') },
+    { id: 'models', href: '/discover-models', icon: '🐝', label: 'AI Swarm & Model', match: (p) => p === '/discover-models' || p.startsWith('/discover-models/') },
+    { id: 'hub', href: '/hub', icon: '🛰️', label: 'Hub', match: (p) => p === '/hub' || p.startsWith('/hub/') },
+    { id: 'studio', href: '/products', icon: '🚀', label: 'Studio', match: (p) => p === '/products' || p.startsWith('/products/') },
+    { id: 'settings', href: '/security', icon: '⚙️', label: 'Cài đặt', match: (p) => p === '/security' || p.startsWith('/security/') }
+  ];
+
+  function buildHeader() {
+    const pathname = String(window.location.pathname || '/');
+    const hdr = document.createElement('header');
+    hdr.id = 'tunlink-global-header';
+    hdr.className = 'tl-global-header';
+    hdr.setAttribute('role', 'banner');
+    hdr.setAttribute('aria-label', 'Thanh điều hướng toàn hệ thống TunLink');
+
+    const navHtml = NAV_ITEMS.map((item) => {
+      const active = item.match(pathname) ? ' is-active' : '';
+      const badge = item.badgeId
+        ? `<span id="${item.badgeId}" class="tl-gh-badge hidden" title="Số yêu cầu đang cần người dùng hỗ trợ">0</span>`
+        : '';
+      return `<a href="${item.href}" class="tl-gh-link${active}" data-tl-gh-nav="${item.id}"${active ? ' aria-current="page"' : ''}><span>${item.icon}</span><span class="tl-gh-lbl">${item.label}</span>${badge}</a>`;
+    }).join('');
+
+    hdr.innerHTML = [
+      '<a href="/?go_home=1" class="tl-gh-brand" title="Về Trang chủ TunLink">',
+      '  <img src="/logo.svg" alt="TunLink" width="22" height="22" />',
+      '  <span>TunLink</span>',
+      '  <span id="tl-gh-version" class="tl-gh-ver">v—</span>',
+      '</a>',
+      `<nav class="tl-gh-nav" aria-label="Chuyển nhanh trang TunLink">${navHtml}</nav>`,
+      '<div class="tl-gh-right">',
+      '  <button type="button" id="tl-gh-reload" class="tl-gh-btn" title="Tải lại trang">↻ <span class="tl-gh-lbl">Tải lại</span></button>',
+      '</div>'
+    ].join('');
+
+    return hdr;
+  }
+
+  function syncHeight() {
+    const hdr = document.getElementById('tunlink-global-header');
+    if (!hdr) return;
+    const h = Math.max(44, Math.round(hdr.getBoundingClientRect().height || 48));
+    document.documentElement.style.setProperty('--tl-global-header-h', `${h}px`);
+  }
+
+  async function refreshMeta() {
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const ver = data?.version || data?.appVersion || '';
+        const vEl = document.getElementById('tl-gh-version');
+        if (vEl && ver) vEl.textContent = `v${String(ver).replace(/^v/i, '')}`;
+      }
+    } catch {}
+  }
+
+  async function refreshHelpBadge() {
+    const badge = document.getElementById('tl-gh-help-badge');
+    if (!badge) return;
+    try {
+      const res = await fetch('/api/help/requests', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      const pending = Number(data?.counts?.pending ?? (Array.isArray(data?.items) ? data.items.filter((i) => i.status !== 'done').length : 0));
+      badge.textContent = String(pending);
+      badge.classList.toggle('hidden', pending <= 0);
+    } catch {}
+  }
+
+  function mount() {
+    if (!document.body || document.getElementById('tunlink-global-header')) return;
+    document.documentElement.classList.add('tl-has-global-header');
+    document.documentElement.style.setProperty('--tl-topbar-h', '0px');
+    const hdr = buildHeader();
+    document.body.insertBefore(hdr, document.body.firstChild);
+    syncHeight();
+    document.getElementById('tl-gh-reload')?.addEventListener('click', () => window.location.reload());
+    window.addEventListener('resize', syncHeight);
+    refreshMeta();
+    refreshHelpBadge();
+    setInterval(refreshHelpBadge, 15000);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mount, { once: true });
+  } else {
+    mount();
+  }
+})();

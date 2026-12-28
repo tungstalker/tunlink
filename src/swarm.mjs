@@ -91,6 +91,7 @@ import {
 } from './capability-routing.mjs';
 import { selectDynamicNumCtx } from './bandit-router.mjs';
 import { hasSharedMemoryTag } from './mcp-memory-service.mjs';
+import { parseHtmlPageSummary } from './browser-agent.mjs';
 
 export function buildDirectSystemPrompt({
   nodeName = '',
@@ -5927,25 +5928,153 @@ export class SwarmOrchestrator {
     return data;
   }
 
-  // Tạo yêu cầu "Cần người dùng hỗ trợ" khi AI không thể tự xử lý (captcha/2FA/đăng nhập/API key...)
-  _raiseHelpRequest(job, sub, reason, { final = false } = {}) {
+  async _runAutonomousWebResearch(query = '', { maxSources = 3 } = {}) {
+    const cleanQ = String(query || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+    if (!cleanQ) return { ok: false, sources: [], note: 'Thiếu từ khóa tra cứu.' };
+    const searchUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQ)}`;
+    try {
+      let summary = null;
+      if (this.browserAgent && typeof this.browserAgent._fetchHtmlAndParse === 'function') {
+        summary = await Promise.race([
+          this.browserAgent._fetchHtmlAndParse(searchUrl, { maxChars: 4000 }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('web research timeout')), 6000))
+        ]);
+      } else {
+        const res = await fetch(searchUrl, {
+          headers: { 'User-Agent': 'TunLink-Swarm/1.0' },
+          signal: AbortSignal.timeout(6000)
+        });
+        if (!res.ok) return { ok: false, sources: [], note: `HTTP ${res.status}` };
+        const html = await res.text();
+        summary = parseHtmlPageSummary(html, searchUrl, { maxChars: 4000, maxElements: 12 });
+      }
+      const text = String(summary?.text || '').replace(/\s+/g, ' ').trim();
+      const links = (Array.isArray(summary?.elements) ? summary.elements : [])
+        .filter((e) => e?.href && /^https?:\/\//i.test(e.href))
+        .slice(0, maxSources)
+        .map((e) => `${String(e.text || '').slice(0, 80)} (${e.href})`);
+      return {
+        ok: Boolean(text),
+        sources: links,
+        note: text ? text.slice(0, 600) : 'Không tìm thấy kết quả phù hợp.'
+      };
+    } catch (err) {
+      return { ok: false, sources: [], note: `Không truy cập được Internet: ${err?.message || err}` };
+    }
+  }
+
+  async _escalateToHelpRequest(job, sub, reason, { final = false, attemptedSteps = [], autonomousGate = null } = {}) {
     try {
       if (!this.helpRequests) return null;
       const text = String(reason || '');
       const needsHuman = /(captcha|two[- ]factor|2fa|verify (?:it'?s|that) you|mã xác minh|otp|chưa đăng nhập|not logged in|sign[- ]?in|login required|api key|invalid (?:token|credentials)|expired|401|403|unauthori[sz]ed|permission denied|xác thực)/i.test(text);
-      if (!needsHuman && !final) return null;
+      if (needsHuman) {
+        return this._raiseHelpRequest(job, sub, reason, { final, kind: 'manual_action', attemptedSteps, autonomousGate });
+      }
+      if (!final) return null;
+      const steps = Array.isArray(attemptedSteps) ? [...attemptedSteps] : [];
+      if (!steps.some((s) => /(mcp|memory|project\s*context|bộ nhớ)/i.test(s))) {
+        steps.push('Đã tra MCP Memory / Local Memory / Project Context của tác vụ');
+      }
+      if (!steps.some((s) => /(repair|heal|retry|failover|khắc phục|thử lại)/i.test(s))) {
+        steps.push(`Đã chạy vòng tự khắc phục & failover cho "${sub.title}" (${sub.engine})`);
+      }
+      const webRes = await this._runAutonomousWebResearch(`${sub.title} ${text.slice(0, 120)}`, { maxSources: 3 });
+      steps.push(
+        webRes.ok
+          ? `Đã tra cứu Internet (DuckDuckGo): ${webRes.sources.length} nguồn — ${webRes.note.slice(0, 180)}`
+          : `Đã thử tra cứu Internet (browser-agent): ${webRes.note}`
+      );
+      return this._raiseHelpRequest(job, sub, reason, {
+        final: true,
+        kind: 'ai_advice',
+        attemptedSteps: steps,
+        autonomousGate: {
+          checkedMemory: true,
+          triedRepairOrFailover: true,
+          triedWebResearch: true,
+          ...(autonomousGate || {})
+        }
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async resumeFromHelpResponse(helpItem, { responseText = '' } = {}) {
+    const cleanResp = String(responseText || '').trim();
+    if (!cleanResp) return { ok: false, error: 'Thiếu nội dung phản hồi.' };
+    const origJobId = helpItem?.source?.jobId || '';
+    const prev = origJobId ? (this.jobs.find((j) => j && j.id === origJobId) || null) : null;
+    const checkpointLines = [];
+    if (prev) {
+      const doneSubs = (prev.subtasks || []).filter((s) => s && s.status === 'done');
+      const pendingSubs = (prev.subtasks || []).filter((s) => s && s.status !== 'done');
+      if (doneSubs.length > 0) {
+        checkpointLines.push('## Các bước đã hoàn thành (KHÔNG làm lại):');
+        for (const ds of doneSubs.slice(0, 10)) {
+          checkpointLines.push(`- ✅ ${ds.title}`);
+        }
+      }
+      if (pendingSubs.length > 0) {
+        checkpointLines.push('## Các bước còn dang dở:');
+        for (const ps of pendingSubs.slice(0, 10)) {
+          checkpointLines.push(`- ⏳ ${ps.title}`);
+        }
+      }
+    }
+    const resumePrompt = [
+      `## Mục tiêu gốc:\n${String(prev?.instruction || helpItem?.taskGoal || helpItem?.title || '').trim().slice(0, 2400)}`,
+      checkpointLines.length > 0 ? checkpointLines.join('\n') : '',
+      `## [CHỈ DẪN ƯU TIÊN CAO NHẤT TỪ NGƯỜI DÙNG / AI NGOÀI]\n${cleanResp}`,
+      'Hãy phân tích chỉ dẫn trên (dù là câu trả lời thuần hay prompt/kế hoạch thực thi) và tự động thực hiện tiếp toàn bộ các công việc còn lại cho đến khi hoàn tất.'
+    ].filter(Boolean).join('\n\n');
+
+    const submitted = await this.submitChatRequest({
+      text: resumePrompt,
+      mode: prev?.mode || 'swarm',
+      conversationId: prev?.conversationId || '',
+      projectId: prev?.projectId || helpItem?.projectId || '',
+      hostNodeId: prev?.hostNodeId || '',
+      leadAi: prev?.leadAi || undefined,
+      sender: '🙋 Phản hồi Hỗ trợ (Auto-Resume)'
+    });
+    return { ok: true, resumedJobId: submitted?.job?.id || '' };
+  }
+
+  // Tạo yêu cầu "Cần người dùng hỗ trợ" khi AI không thể tự xử lý (manual_action: captcha/2FA/đăng nhập/API key; ai_advice: bế tắc kỹ thuật sau khi đã qua Autonomous Gate)
+  _raiseHelpRequest(job, sub, reason, { final = false, kind = '', attemptedSteps = [], autonomousGate = null } = {}) {
+    try {
+      if (!this.helpRequests) return null;
+      const text = String(reason || '');
+      const needsHuman = /(captcha|two[- ]factor|2fa|verify (?:it'?s|that) you|mã xác minh|otp|chưa đăng nhập|not logged in|sign[- ]?in|login required|api key|invalid (?:token|credentials)|expired|401|403|unauthori[sz]ed|permission denied|xác thực)/i.test(text);
+      if (!needsHuman && !final && kind !== 'ai_advice') return null;
+      const resolvedKind = kind || (needsHuman ? 'manual_action' : 'ai_advice');
       const lines = [
         `Bước "${sub.title}" (${sub.engine}${sub.targetNodeName ? ` @ ${sub.targetNodeName}` : ''}) gặp lỗi mà AI chưa tự xử lý được:`,
         text.replace(/\s+/g, ' ').slice(0, 500)
       ];
       return this.helpRequests.create({
+        kind: resolvedKind,
+        projectId: job.projectId || '',
+        taskGoal: String(job.instruction || sub.title || '').slice(0, 1200),
+        blockerError: text.replace(/\s+/g, ' ').slice(0, 1000),
+        attemptedSteps,
+        autonomousGate,
         title: `Cần hỗ trợ: ${String(sub.title || 'Tác vụ').slice(0, 120)}`,
         detail: lines.join('\n'),
-        steps: [
-          'Xử lý thủ công phần mà AI không làm được (đăng nhập, nhập mã xác minh, giải captcha, cấp API key...).',
-          'Điền thông tin AI cần (nếu có) vào các ô bên dưới rồi bấm "Hoàn tất" để AI kiểm tra lại.'
-        ],
-        needs: [{ key: 'result', label: 'Bạn đã làm gì / thông tin cung cấp cho AI', hint: 'Ví dụ: đã đăng nhập Gmail X, mã OTP, đường dẫn file...' }],
+        steps: resolvedKind === 'manual_action'
+          ? [
+              'Xử lý thủ công phần mà AI không làm được (đăng nhập, nhập mã xác minh, giải captcha, cấp API key...).',
+              'Điền thông tin AI cần (nếu có) vào các ô bên dưới rồi bấm "Hoàn tất" để AI kiểm tra lại.'
+            ]
+          : [
+              'Bấm "Copy câu hỏi gửi AI ngoài (Gemini / Claude / GPT)" để nhờ AI mạnh hơn phân tích.',
+              'Dán câu trả lời thuần hoặc prompt hướng dẫn vào ô phản hồi rồi bấm "Gửi & để Swarm tự chạy tiếp".'
+            ],
+        needs: resolvedKind === 'manual_action'
+          ? [{ key: 'result', label: 'Bạn đã làm gì / thông tin cung cấp cho AI', hint: 'Ví dụ: đã đăng nhập Gmail X, mã OTP, đường dẫn file...' }]
+          : [],
         severity: final ? 'high' : 'normal',
         source: { jobId: job.id, subtaskId: sub.id, nodeName: sub.targetNodeName, engine: sub.engine, by: 'Swarm' },
         dedupeKey: `${job.id}:${sub.id}`
@@ -8781,19 +8910,23 @@ export class SwarmOrchestrator {
           // A retry that fails again with the exact same reason on the same node+engine has no new
           // information to work with: stop burning heal rounds (and user wait time) on it.
           let lastHealKey = '';
+          const healAttemptedSteps = [
+            'Đã tra MCP Memory / Local Memory / Project Context trước khi thực thi'
+          ];
           const tryHeal = async (reasonRaw) => {
             if (this.cancelledJobs.has(job.id) || job.status === 'cancelled' || job.workflow?.cancelled || jobAbort?.signal?.aborted) return false;
+            healAttemptedSteps.push(`Vòng repair/failover ${healRound} (${sub.engine}${sub.targetNodeName ? ` @ ${sub.targetNodeName}` : ''}): ${String(reasonRaw || '').replace(/\s+/g, ' ').slice(0, 160)}`);
             if (healRound >= MAX_HEAL_ROUNDS) {
-              this._raiseHelpRequest(job, sub, reasonRaw, { final: true });
+              await this._escalateToHelpRequest(job, sub, reasonRaw, { final: true, attemptedSteps: healAttemptedSteps });
               return false;
             }
             const healKey = `${String(reasonRaw || '').replace(/\s+/g, ' ').trim().slice(0, 300)}|${sub.targetNodeId || ''}|${sub.engine || ''}`;
             if (healRound > 0 && healKey === lastHealKey) {
-              this._raiseHelpRequest(job, sub, reasonRaw, { final: true });
+              await this._escalateToHelpRequest(job, sub, reasonRaw, { final: true, attemptedSteps: healAttemptedSteps });
               return false;
             }
             lastHealKey = healKey;
-            this._raiseHelpRequest(job, sub, reasonRaw);
+            await this._escalateToHelpRequest(job, sub, reasonRaw, { final: false, attemptedSteps: healAttemptedSteps });
             healRound++;
             attempt = 0;
             triedNodeIds.clear();

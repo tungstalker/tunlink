@@ -6,15 +6,15 @@
   <title>TunLink — Cần người dùng hỗ trợ</title>
   <link rel="icon" href="/logo.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/help.css" />
+  <link rel="stylesheet" href="/global-header.css" />
 </head>
 <body>
   <header class="hp-top">
     <div class="hp-brand">🙋 <strong>Cần người dùng hỗ trợ</strong>
-      <span class="hp-sub">AI gửi việc cần làm tay vào đây. Làm xong bấm “Hoàn tất” để AI kiểm tra lại.</span>
+      <span class="hp-sub">Swarm tự làm tối đa trước khi gọi bạn. Hỗ trợ dán câu trả lời hoặc prompt từ AI ngoài để Swarm tự chạy tiếp.</span>
     </div>
     <div class="hp-actions">
       <button type="button" id="btn-hp-refresh" class="hp-btn hp-btn-ghost">🔄 Làm mới</button>
-      <a href="/" class="hp-btn hp-btn-outline">← Về TunLink</a>
     </div>
   </header>
   <main class="hp-main">
@@ -25,6 +25,7 @@
     <div id="hp-toast" class="hp-toast hidden"></div>
     <section id="hp-list" class="hp-list"></section>
   </main>
+  <script src="/global-header.js" defer></script>
   <script src="/help.js"></script>
   <script src="/workspace-tabs-bar.js"></script>
 </body>

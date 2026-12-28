@@ -6,6 +6,7 @@
   <title>TunLink Studio Hub — Sản phẩm khác (MCP)</title>
   <link rel="icon" href="/logo.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/products.css" />
+  <link rel="stylesheet" href="/global-header.css" />
 </head>
 <body>
   <div class="studio-app" id="studio-app">
@@ -35,7 +36,6 @@
         <button type="button" id="btn-open-studio-guide" class="studio-btn studio-btn-ghost">📖 Hướng dẫn cấu hình</button>
         <button type="button" id="btn-toggle-wirelog" class="studio-btn studio-btn-ghost">📡 MCP Log (<span id="wirelog-count">0</span>)</button>
         <a href="/alliance#alliance-marketplace-panel" id="lnk-products-marketplace" class="studio-btn studio-btn-ghost" title="Mở Chợ P2P Compute &amp; Token (Phi lưu ký • Testnet)">💱 Chợ P2P</a>
-        <a href="/" class="studio-btn studio-btn-outline">← Về TunLink</a>
       </div>
     </header>
 
@@ -846,6 +846,7 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
   </div>
 
   <div id="studio-toast" class="studio-toast hidden"></div>
+  <script src="/global-header.js" defer></script>
   <script src="/products.js"></script>
   <script src="/workspace-tabs-bar.js"></script>
 </body>

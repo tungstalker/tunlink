@@ -12,7 +12,7 @@
     el.textContent = msg;
     el.classList.remove('hidden');
     clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.add('hidden'), 3800);
+    el._t = setTimeout(() => el.classList.add('hidden'), 4200);
   }
 
   async function api(path, opts = {}) {
@@ -31,9 +31,42 @@
     try { return new Date(iso).toLocaleString('vi-VN'); } catch { return iso || ''; }
   }
 
+  function shouldDefaultArchLink(it) {
+    if (it.projectId) return true;
+    const text = `${it.title || ''} ${it.detail || ''} ${it.taskGoal || ''}`;
+    return /(tunlink|code|src\/|public\/|module|api|swarm|server\.mjs|bug|refactor)/i.test(text);
+  }
+
+  async function copyToClipboard(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {}
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch {}
+    document.body.removeChild(ta);
+    return ok;
+  }
+
   function cardHtml(it) {
     const done = it.status === 'done';
     const verifying = it.status === 'verifying' || busy.has(it.id);
+    const isAdvice = String(it.kind || 'manual_action') === 'ai_advice';
+    const kindBadge = isAdvice
+      ? '<span class="hp-kind-badge is-advice">🧠 Swarm cần phương án</span>'
+      : '<span class="hp-kind-badge is-manual">✋ Cần thao tác tay</span>';
+    const attempted = Array.isArray(it.attemptedSteps) ? it.attemptedSteps.filter(Boolean) : [];
+    const defaultArch = shouldDefaultArchLink(it);
+
     const needs = (it.needs || []).map((n) => `
       <div class="hp-field">
         <label for="hp-${esc(it.id)}-${esc(n.key)}">${esc(n.label)}${n.secret ? ' 🔒' : ''}</label>
@@ -41,21 +74,59 @@
           value="${esc(n.value)}" placeholder="${n.secret && n.provided ? '•••• đã nhập (nhập lại để đổi)' : esc(n.hint || '')}" ${done ? 'disabled' : ''} />
         ${n.hint ? `<span class="hp-hint">${esc(n.hint)}</span>` : ''}
       </div>`).join('');
+
+    const summaryHtml = `
+      <div class="hp-summary-grid">
+        <div><strong>Đang làm gì:</strong> ${esc(it.taskGoal || it.title)}</div>
+        ${attempted.length > 0
+          ? `<div><strong>Swarm đã tự thử (${attempted.length}):</strong><ol class="hp-attempted">${attempted.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></div>`
+          : ''}
+        <div><strong>Đang vướng ở đâu:</strong> ${esc(it.blockerError || it.detail || 'Chưa có chi tiết lỗi.')}</div>
+      </div>`;
+
+    const aiBridgeHtml = done
+      ? (it.responseText ? `<div class="hp-verify ok"><strong>📩 Phản hồi đã gửi cho Swarm:</strong><div class="hp-detail">${esc(it.responseText)}</div>${it.resumedJobId ? `<div class="hp-hint">🚀 Job Swarm tiếp nối: <code>${esc(it.resumedJobId)}</code>${it.memorySaved ? ' • 🧠 Đã lưu MCP Memory' : ''}</div>` : ''}</div>` : '')
+      : `
+        <div class="hp-ai-bridge">
+          <div class="hp-ai-bridge-head">
+            <button type="button" class="hp-btn hp-btn-accent" data-hp-act="copy-prompt" ${verifying ? 'disabled' : ''}>📋 Copy câu hỏi gửi AI ngoài (Gemini / Claude / GPT)</button>
+            <label class="hp-check">
+              <input type="checkbox" data-hp-include-arch ${defaultArch ? 'checked' : ''} />
+              <span>Đính kèm Arch Link Online (10p)</span>
+            </label>
+          </div>
+          <div class="hp-field" style="margin:6px 0;">
+            <textarea rows="4" data-hp-response placeholder="Dán câu trả lời thuần hoặc Prompt hướng dẫn vào đây..."></textarea>
+          </div>
+          <div class="hp-row" style="margin-top:6px;align-items:center;justify-content:space-between;">
+            <label class="hp-check">
+              <input type="checkbox" data-hp-save-mem checked />
+              <span>Tự động lưu kinh nghiệm vào MCP Memory</span>
+            </label>
+            <button type="button" class="hp-btn hp-btn-primary" data-hp-act="respond" ${verifying ? 'disabled' : ''}>🚀 Gửi &amp; để Swarm tự chạy tiếp</button>
+          </div>
+        </div>`;
+
     const v = it.verification;
-    const verifyHtml = v ? `<div class="hp-verify ${v.ok ? 'ok' : 'fail'}">${v.ok ? '✅ AI đã xác thực' : '⚠️ AI chưa xác nhận'}: ${esc(v.reason)} <span class="hp-hint">(${esc(fmt(v.at))})</span></div>` : '';
+    const verifyHtml = v ? `<div class="hp-verify ${v.ok ? 'ok' : 'fail'}">${v.ok ? '✅ Đã xác nhận' : '⚠️ Chưa xác nhận'}: ${esc(v.reason)} <span class="hp-hint">(${esc(fmt(v.at))})</span></div>` : '';
+
     return `
-      <article class="hp-card sev-${esc(it.severity)} ${done ? 'is-done' : ''}" data-hp-id="${esc(it.id)}">
-        <h3>${done ? '✅' : '🟠'} ${esc(it.title)}</h3>
+      <article class="hp-card sev-${esc(it.severity)} kind-${esc(it.kind || 'manual_action')} ${done ? 'is-done' : ''}" data-hp-id="${esc(it.id)}">
+        <div class="hp-card-head">
+          <h3>${done ? '✅' : (isAdvice ? '🧠' : '🟠')} ${esc(it.title)}</h3>
+          ${kindBadge}
+        </div>
         <div class="hp-meta">Từ ${esc(it.source?.by || 'AI')}${it.source?.nodeName ? ` • ${esc(it.source.nodeName)}` : ''}${it.source?.engine ? ` • ${esc(it.source.engine)}` : ''} • ${esc(fmt(it.createdAt))}${done ? ` • xong ${esc(fmt(it.completedAt))}` : ''}</div>
-        ${it.detail ? `<div class="hp-detail">${esc(it.detail)}</div>` : ''}
-        ${it.steps?.length ? `<ol class="hp-steps">${it.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
+        ${summaryHtml}
+        ${it.steps?.length && !isAdvice ? `<ol class="hp-steps">${it.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
         ${needs}
-        ${done ? '' : `<div class="hp-field"><label>Ghi chú cho AI (tuỳ chọn)</label><textarea rows="2" data-hp-note placeholder="Bạn đã làm gì?">${esc(it.userNote)}</textarea></div>`}
+        ${done ? '' : `<div class="hp-field"><label>Ghi chú thao tác tay (tuỳ chọn)</label><textarea rows="2" data-hp-note placeholder="Bạn đã làm gì?">${esc(it.userNote)}</textarea></div>`}
+        ${aiBridgeHtml}
         ${verifyHtml}
         <div class="hp-row">
           ${done
             ? `<button type="button" class="hp-btn" data-hp-act="reopen">↩️ Mở lại</button><button type="button" class="hp-btn hp-btn-danger" data-hp-act="delete">🗑️ Xoá</button>`
-            : `<button type="button" class="hp-btn hp-btn-primary" data-hp-act="complete" ${verifying ? 'disabled' : ''}>${verifying ? '⏳ AI đang kiểm tra...' : '✅ Hoàn tất'}</button>
+            : `<button type="button" class="hp-btn" data-hp-act="complete" ${verifying ? 'disabled' : ''}>${verifying ? '⏳ Đang xử lý...' : '✅ Hoàn tất'}</button>
                <button type="button" class="hp-btn" data-hp-act="save" ${verifying ? 'disabled' : ''}>💾 Lưu thông tin</button>
                <button type="button" class="hp-btn hp-btn-danger" data-hp-act="delete">🗑️ Bỏ qua</button>`}
         </div>
@@ -70,7 +141,7 @@
     const shown = tab === 'done' ? done : pending;
     const fp = tab + JSON.stringify(shown) + [...busy].join(',');
     if (!force && fp === lastFp) return;
-    if (!force && document.activeElement && document.activeElement.closest?.('.hp-card')) return; // đừng phá ô đang nhập
+    if (!force && document.activeElement && document.activeElement.closest?.('.hp-card')) return;
     lastFp = fp;
     $('hp-list').innerHTML = shown.length
       ? shown.map(cardHtml).join('')
@@ -112,7 +183,38 @@
     if (!id) return;
     const act = a.getAttribute('data-hp-act');
     try {
-      if (act === 'save') {
+      if (act === 'copy-prompt') {
+        const includeArchLink = Boolean(card.querySelector('[data-hp-include-arch]')?.checked);
+        a.disabled = true;
+        const data = await api(`/api/help-requests/${encodeURIComponent(id)}/copy-prompt`, {
+          method: 'POST',
+          body: JSON.stringify({ includeArchLink })
+        });
+        const copied = await copyToClipboard(data.prompt || '');
+        if (includeArchLink && data.isLocalOnly) {
+          toast('📋 Đã copy prompt (⚠️ chưa có Tunnel Online nên Arch Link là link nội bộ).');
+        } else {
+          toast(copied ? '📋 Đã copy câu hỏi gửi AI ngoài (Gemini / Claude / GPT)!' : '⚠️ Không tự copy được — hãy mở Console hoặc thử lại.');
+        }
+        return;
+      } else if (act === 'respond') {
+        const responseText = String(card.querySelector('[data-hp-response]')?.value || '').trim();
+        if (!responseText) {
+          toast('⚠️ Vui lòng dán câu trả lời hoặc prompt hướng dẫn trước khi gửi.');
+          return;
+        }
+        const saveToMemory = Boolean(card.querySelector('[data-hp-save-mem]')?.checked);
+        busy.add(id);
+        a.disabled = true;
+        a.textContent = '⏳ Đang gửi & đánh thức Swarm...';
+        const data = await api(`/api/help-requests/${encodeURIComponent(id)}/respond`, {
+          method: 'POST',
+          body: JSON.stringify({ responseText, saveToMemory })
+        });
+        const jobHint = data.resumedJobId ? ` (Job ${data.resumedJobId})` : '';
+        const memHint = data.memorySaved ? ' • đã lưu MCP Memory' : '';
+        toast(`🚀 Đã gửi & kích hoạt Swarm tự chạy tiếp${jobHint}${memHint}!`);
+      } else if (act === 'save') {
         await api(`/api/help/requests/${encodeURIComponent(id)}/provide`, { method: 'POST', body: JSON.stringify(collect(card)) });
         toast('💾 Đã lưu thông tin cho AI.');
       } else if (act === 'complete') {
@@ -131,6 +233,7 @@
       toast(`❌ ${err.message}`);
     } finally {
       busy.delete(id);
+      a.disabled = false;
       load(true);
     }
   });
