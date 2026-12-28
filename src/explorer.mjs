@@ -10,6 +10,8 @@ import { detectLocalCloudFolders, BACKUPS_DIR } from './cloud-hub.mjs';
 
 let cachedDrives = null;
 let cachedDrivesAt = 0;
+let cachedDrivesWithOs = null;
+let cachedDrivesWithOsAt = 0;
 const DRIVE_CACHE_TTL_MS = 6000;
 
 function bytesToGb(val) {
@@ -144,7 +146,7 @@ function detectWindowsDrives() {
   });
 }
 
-function detectLinuxDrives() {
+function detectLinuxDrives({ includeOsRoot = false } = {}) {
   const results = [];
   const seen = new Set();
 
@@ -175,10 +177,12 @@ function detectLinuxDrives() {
           ['usb', 'mmc', 'firewire'].includes(tran)
         );
         const mp = String(n.mountpoint || '').trim();
-        if (mp && mp !== '/' && !mp.startsWith('/boot') && !mp.startsWith('/snap') && mp !== '[SWAP]') {
+        const allowMp = mp && (mp !== '/' || includeOsRoot) && !mp.startsWith('/boot') && !mp.startsWith('/snap') && mp !== '[SWAP]';
+        if (allowMp) {
           const sizeGb = bytesToGb(n.size);
-          const lbl = String(n.label || path.basename(mp) || n.name || '').trim();
-          const mountLooksExt = mp.startsWith('/media/') || mp.startsWith('/run/media/') || mp.startsWith('/mnt/');
+          const isRoot = mp === '/';
+          const lbl = String(n.label || (isRoot ? 'Ổ hệ thống (/)' : (path.basename(mp) || n.name || ''))).trim();
+          const mountLooksExt = !isRoot && (mp.startsWith('/media/') || mp.startsWith('/run/media/') || mp.startsWith('/mnt/'));
           const externalFlag = isExt || mountLooksExt;
           const icon = externalFlag ? (tran === 'usb' ? '🔌' : '⚡') : '💾';
           const sizeSuffix = sizeGb > 0 ? ` (${sizeGb} GB)` : '';
@@ -190,7 +194,7 @@ function detectLinuxDrives() {
             kind: externalFlag ? 'external' : 'fixed',
             isExternal: externalFlag,
             busType: tran.toUpperCase(),
-            volumeName: lbl,
+            volumeName: n.label ? String(n.label).trim() : (isRoot ? 'Root' : lbl),
             fileSystem: String(n.fstype || ''),
             sizeGb,
             freeGb: 0
@@ -201,6 +205,22 @@ function detectLinuxDrives() {
     };
     walk(parsed.blockdevices || []);
   } catch {}
+
+  if (includeOsRoot && !seen.has('/')) {
+    pushEntry({
+      label: '💾 Ổ hệ thống (/)',
+      shortLabel: '💾 Ổ hệ thống (/)',
+      path: '/',
+      category: 'drive',
+      kind: 'fixed',
+      isExternal: false,
+      busType: '',
+      volumeName: 'Root',
+      fileSystem: '',
+      sizeGb: 0,
+      freeGb: 0
+    });
+  }
 
   // 2. Directly scan /media, /media/<user>, /run/media/<user>, and /mnt mounted subdirectories
   const user = (() => {
@@ -237,8 +257,23 @@ function detectLinuxDrives() {
   return results;
 }
 
-function detectMacDrives() {
+function detectMacDrives({ includeOsRoot = false } = {}) {
   const results = [];
+  if (includeOsRoot) {
+    results.push({
+      label: '💾 Macintosh HD (/)',
+      shortLabel: '💾 Macintosh HD (/)',
+      path: '/',
+      category: 'drive',
+      kind: 'fixed',
+      isExternal: false,
+      busType: '',
+      volumeName: 'Macintosh HD',
+      fileSystem: '',
+      sizeGb: 0,
+      freeGb: 0
+    });
+  }
   try {
     if (!fs.existsSync('/Volumes')) return results;
     for (const ent of fs.readdirSync('/Volumes', { withFileTypes: true })) {
@@ -265,21 +300,30 @@ function detectMacDrives() {
   return results;
 }
 
-export function detectStorageDevices({ refresh = false } = {}) {
+export function detectStorageDevices({ refresh = false, includeOsRoot = false } = {}) {
   const now = Date.now();
-  if (!refresh && cachedDrives && now - cachedDrivesAt < DRIVE_CACHE_TTL_MS) {
+  if (includeOsRoot) {
+    if (!refresh && cachedDrivesWithOs && now - cachedDrivesWithOsAt < DRIVE_CACHE_TTL_MS) {
+      return cachedDrivesWithOs;
+    }
+  } else if (!refresh && cachedDrives && now - cachedDrivesAt < DRIVE_CACHE_TTL_MS) {
     return cachedDrives;
   }
   let drives = [];
   if (process.platform === 'win32') {
     drives = detectWindowsDrives();
   } else if (process.platform === 'darwin') {
-    drives = detectMacDrives();
+    drives = detectMacDrives({ includeOsRoot });
   } else {
-    drives = detectLinuxDrives();
+    drives = detectLinuxDrives({ includeOsRoot });
   }
-  cachedDrives = drives;
-  cachedDrivesAt = now;
+  if (includeOsRoot) {
+    cachedDrivesWithOs = drives;
+    cachedDrivesWithOsAt = now;
+  } else {
+    cachedDrives = drives;
+    cachedDrivesAt = now;
+  }
   return drives;
 }
 

@@ -100,7 +100,8 @@ test('LocalNasHost full RFC 4918 WebDAV, security, read-only, Swarm sync, and no
       getConfig: () => cfg,
       getPrimaryLanIp: () => '192.168.1.99',
       getPublicUrl: () => 'https://demo.example.com',
-      getSelfSlot: () => 1
+      getSelfSlot: () => 1,
+      bypassOsDiskCheckForTest: true
     });
     srv = await startNasHttpServer(nasHost);
     cfg.httpPort = srv.port;

@@ -13,17 +13,245 @@ const POSIX_OS_SYSTEM_DIRS = new Set(['/etc', '/usr', '/boot', '/sys', '/proc', 
 const WIN_OS_SYSTEM_DIRS = new Set(['windows', 'program files', 'program files (x86)', 'programdata', 'system32']);
 const DEFAULT_MESH_UPLOAD_TTL_MS = 6 * 60 * 60 * 1000;
 
+function parseLinuxOsRelease(text) {
+  const raw = String(text || '');
+  const pick = (key) => {
+    const m = new RegExp(`^${key}=(.*)$`, 'm').exec(raw);
+    if (!m) return '';
+    return m[1].trim().replace(/^["']|["']$/g, '').trim();
+  };
+  const pretty = pick('PRETTY_NAME');
+  if (pretty) return pretty;
+  const name = pick('NAME');
+  const ver = pick('VERSION_ID');
+  if (name && ver) return `${name} ${ver}`;
+  return name || 'Linux';
+}
+
+function parseMacSystemVersionPlist(text) {
+  const raw = String(text || '');
+  const extract = (key) => {
+    const m = new RegExp(`<key>${key}</key>\\s*<string>([^<]+)</string>`, 'i').exec(raw);
+    return m ? m[1].trim() : '';
+  };
+  const prod = extract('ProductName');
+  const ver = extract('ProductVersion');
+  if (prod && ver) return `${prod} ${ver}`;
+  return prod || 'macOS';
+}
+
+function findChildCaseInsensitive(dirPath, targetName, { readdirFn = fs.readdirSync, existsFn = fs.existsSync } = {}) {
+  if (!dirPath) return '';
+  const direct = path.join(dirPath, targetName);
+  try {
+    if (existsFn(direct)) return direct;
+  } catch {}
+  try {
+    const entries = readdirFn(dirPath);
+    const want = String(targetName).toLowerCase();
+    for (const ent of entries || []) {
+      const name = typeof ent === 'string' ? ent : ent?.name;
+      if (name && String(name).toLowerCase() === want) {
+        return path.join(dirPath, name);
+      }
+    }
+  } catch {}
+  return '';
+}
+
+function resolvePathSegmentsCI(baseDir, segments, opts = {}) {
+  let cur = baseDir;
+  for (const seg of segments) {
+    const next = findChildCaseInsensitive(cur, seg, opts);
+    if (!next) return '';
+    cur = next;
+  }
+  return cur;
+}
+
 /**
- * Evaluate two-tier OS-disk guardrail for a proposed NAS share path.
- * Hard-blocks OS system root/critical dirs unless explicitly allowed,
- * while warning on non-root subdirectories located on the OS SSD.
+ * Walk up from `targetPath` to locate the exact mountpoint / partition root
+ * owning that path (using filesystem device id `stat.dev` on POSIX, or drive
+ * root on Windows).
  */
-export function evaluateOsDiskGuard(targetPath, { osRoot = getOsRootPath(), statFn = fs.statSync } = {}) {
+export function findPartitionRoot(targetPath, { statFn = fs.statSync, existsFn = fs.existsSync } = {}) {
+  const raw = String(targetPath || '').trim();
+  if (!raw) return '';
+  if (process.platform === 'win32' || /^[a-zA-Z]:[\\/]/.test(raw)) {
+    const parsed = path.parse(path.resolve(raw));
+    return parsed.root || raw;
+  }
+  let cur = path.resolve(raw);
+  for (let i = 0; i < 64; i += 1) {
+    try {
+      if (existsFn(cur)) break;
+    } catch {}
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  let targetDev;
+  try {
+    targetDev = statFn(cur)?.dev;
+  } catch {
+    return cur;
+  }
+  if (targetDev === undefined) return cur;
+  for (let i = 0; i < 64; i += 1) {
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    try {
+      const parentDev = statFn(parent)?.dev;
+      if (parentDev === undefined || parentDev !== targetDev) break;
+      cur = parent;
+    } catch {
+      break;
+    }
+  }
+  return cur;
+}
+
+/**
+ * Inspect a partition root for any installed operating system (active or foreign:
+ * Windows, Linux, macOS, or EFI/Boot partition).
+ */
+export function detectOsOnPartition(
+  partitionRoot,
+  {
+    isActiveOs = false,
+    platform = process.platform,
+    existsFn = fs.existsSync,
+    readFileFn = fs.readFileSync,
+    readdirFn = fs.readdirSync,
+    osVersionFn = os.version
+  } = {}
+) {
+  const root = String(partitionRoot || '').trim();
+  const ciOpts = { readdirFn, existsFn };
+  const safeReadText = (p) => {
+    try {
+      return p ? String(readFileFn(p, 'utf8') || '') : '';
+    } catch {
+      return '';
+    }
+  };
+  const safeExists = (p) => {
+    if (!p) return false;
+    try { return Boolean(existsFn(p)); } catch { return false; }
+  };
+
+  if (root) {
+    // 1. Windows OS markers (case-insensitive for NTFS mounted on Linux/macOS)
+    const winDir = resolvePathSegmentsCI(root, ['Windows'], ciOpts);
+    if (winDir) {
+      const hasWinMarker =
+        Boolean(resolvePathSegmentsCI(winDir, ['System32'], ciOpts)) ||
+        Boolean(resolvePathSegmentsCI(winDir, ['SysWOW64'], ciOpts)) ||
+        Boolean(resolvePathSegmentsCI(winDir, ['explorer.exe'], ciOpts)) ||
+        Boolean(resolvePathSegmentsCI(winDir, ['win.ini'], ciOpts));
+      if (hasWinMarker) {
+        const activeWinName = (isActiveOs && platform === 'win32')
+          ? (String(osVersionFn?.() || '').trim() || 'Windows')
+          : 'Windows';
+        return { hasOs: true, osName: activeWinName, osKind: 'windows' };
+      }
+    }
+
+    // 2. Linux OS markers
+    const etcOsRelease = resolvePathSegmentsCI(root, ['etc', 'os-release'], ciOpts);
+    const usrOsRelease = etcOsRelease || resolvePathSegmentsCI(root, ['usr', 'lib', 'os-release'], ciOpts);
+    const hasLinuxBin =
+      Boolean(resolvePathSegmentsCI(root, ['usr', 'bin'], ciOpts)) ||
+      Boolean(resolvePathSegmentsCI(root, ['bin'], ciOpts)) ||
+      Boolean(resolvePathSegmentsCI(root, ['sbin'], ciOpts));
+    const hasLinuxLayout =
+      hasLinuxBin ||
+      Boolean(resolvePathSegmentsCI(root, ['lib'], ciOpts)) ||
+      Boolean(resolvePathSegmentsCI(root, ['etc', 'fstab'], ciOpts)) ||
+      Boolean(resolvePathSegmentsCI(root, ['boot'], ciOpts));
+    if (usrOsRelease && hasLinuxLayout) {
+      const osName = parseLinuxOsRelease(safeReadText(usrOsRelease));
+      return { hasOs: true, osName: osName || 'Linux', osKind: 'linux' };
+    }
+    const hasPasswd = Boolean(resolvePathSegmentsCI(root, ['etc', 'passwd'], ciOpts));
+    const hasVarBootSbin =
+      Boolean(resolvePathSegmentsCI(root, ['var'], ciOpts)) ||
+      Boolean(resolvePathSegmentsCI(root, ['boot'], ciOpts)) ||
+      Boolean(resolvePathSegmentsCI(root, ['sbin'], ciOpts));
+    if (hasPasswd && hasLinuxBin && hasVarBootSbin) {
+      return { hasOs: true, osName: 'Linux', osKind: 'linux' };
+    }
+
+    // 3. macOS markers
+    const macPlist = resolvePathSegmentsCI(root, ['System', 'Library', 'CoreServices', 'SystemVersion.plist'], ciOpts);
+    if (macPlist && safeExists(macPlist)) {
+      const osName = parseMacSystemVersionPlist(safeReadText(macPlist));
+      return { hasOs: true, osName: osName || 'macOS', osKind: 'macos' };
+    }
+
+    // 4. EFI / Boot partitions
+    if (resolvePathSegmentsCI(root, ['EFI', 'Microsoft', 'Boot', 'bootmgfw.efi'], ciOpts)) {
+      return { hasOs: true, osName: 'Windows Boot (EFI)', osKind: 'efi' };
+    }
+    if (resolvePathSegmentsCI(root, ['EFI', 'ubuntu', 'grubx64.efi'], ciOpts)) {
+      return { hasOs: true, osName: 'Ubuntu Boot (EFI)', osKind: 'efi' };
+    }
+    const cleanPosix = root.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (cleanPosix === '/boot' || cleanPosix === '/boot/efi') {
+      return { hasOs: true, osName: 'Boot / EFI', osKind: 'efi' };
+    }
+    if (resolvePathSegmentsCI(root, ['boot', 'grub', 'grub.cfg'], ciOpts)) {
+      const bootDir = resolvePathSegmentsCI(root, ['boot'], ciOpts);
+      let hasKernel = false;
+      try {
+        const entries = readdirFn(bootDir) || [];
+        hasKernel = entries.some((ent) => {
+          const name = String(typeof ent === 'string' ? ent : ent?.name || '').toLowerCase();
+          return name.startsWith('vmlinuz') || name.startsWith('initrd');
+        });
+      } catch {}
+      if (hasKernel) {
+        return { hasOs: true, osName: 'Boot / EFI', osKind: 'efi' };
+      }
+    }
+  }
+
+  // 5. Active OS fallback
+  if (isActiveOs) {
+    if (platform === 'win32') {
+      return { hasOs: true, osName: String(osVersionFn?.() || '').trim() || 'Windows', osKind: 'windows' };
+    }
+    if (platform === 'darwin') {
+      return { hasOs: true, osName: 'macOS', osKind: 'macos' };
+    }
+    return { hasOs: true, osName: 'Linux', osKind: 'linux' };
+  }
+
+  return { hasOs: false, osName: '', osKind: '' };
+}
+
+/**
+ * Strict OS-free partition guardrail for NAS shares.
+ * Hard-blocks ANY partition that contains an operating system (active or foreign:
+ * Windows, Linux, macOS, or EFI/Boot) as well as OS system roots/directories.
+ */
+export function evaluateOsDiskGuard(
+  targetPath,
+  {
+    osRoot = getOsRootPath(),
+    statFn = fs.statSync,
+    existsFn = fs.existsSync,
+    readFileFn = fs.readFileSync,
+    readdirFn = fs.readdirSync,
+    osVersionFn = os.version,
+    partitionRootOverride = ''
+  } = {}
+) {
   const abs = path.resolve(String(targetPath || ''));
-  const osDisk = isPathOnOsDisk(abs, { osRoot, statFn });
+  const onActiveOsDisk = isPathOnOsDisk(abs, { osRoot, statFn });
   const recommendedHint = process.platform === 'win32'
-    ? 'Prefer a dedicated data/HDD drive (e.g. D:\\ or F:\\) instead of the OS drive.'
-    : 'Prefer a dedicated HDD/external partition (e.g. /media/tun/HDD 2TB/...) instead of the OS SSD (/).';
+    ? 'Hãy chọn ổ đĩa dữ liệu không chứa OS (vd: D:\\, F:\\) hoặc phân vùng riêng không cài OS.'
+    : 'Hãy chọn ổ đĩa dữ liệu không chứa OS (vd: /media/.../HDD 2TB) hoặc phân vùng riêng không cài OS.';
 
   let isOsSystemRoot = false;
   if (process.platform === 'win32') {
@@ -48,16 +276,30 @@ export function evaluateOsDiskGuard(targetPath, { osRoot = getOsRootPath(), stat
     }
   }
 
-  const isOsDisk = Boolean(osDisk || isOsSystemRoot);
+  const partitionRoot = partitionRootOverride || (onActiveOsDisk ? path.resolve(osRoot) : findPartitionRoot(abs, { statFn, existsFn }));
+  const osInfo = detectOsOnPartition(partitionRoot, {
+    isActiveOs: onActiveOsDisk || isOsSystemRoot,
+    existsFn,
+    readFileFn,
+    readdirFn,
+    osVersionFn
+  });
+
+  const isOsDisk = Boolean(onActiveOsDisk || isOsSystemRoot || osInfo.hasOs);
+  const osName = osInfo.osName || (isOsDisk
+    ? (process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux')
+    : '');
   const warning = isOsDisk
-    ? (isOsSystemRoot
-      ? `Sharing critical OS system path "${abs}" is discouraged and blocked by default. ${recommendedHint}`
-      : `Path "${abs}" resides on the OS disk. ${recommendedHint}`)
+    ? `Không thể dùng phân vùng chứa hệ điều hành (${osName}) làm ổ NAS: "${abs}". Nếu máy chỉ có 1 ổ đĩa, hãy tạo một phân vùng riêng không cài bất kỳ hệ điều hành nào rồi chia sẻ phân vùng đó.`
     : '';
 
   return {
     isOsDisk,
     isOsSystemRoot,
+    hasOs: isOsDisk,
+    osName,
+    osKind: osInfo.osKind || '',
+    partitionRoot,
     warning,
     recommendedHint
   };
@@ -250,7 +492,7 @@ export function getDiskSpaceInfo(targetPath) {
 }
 
 export function scanLocalDisks({ refresh = false, shares = [] } = {}) {
-  const rawDisks = detectStorageDevices({ refresh });
+  const rawDisks = detectStorageDevices({ refresh, includeOsRoot: true });
   const normalizedShares = Array.isArray(shares) ? shares : [];
 
   const disks = rawDisks.map((d) => {
@@ -285,6 +527,11 @@ export function scanLocalDisks({ refresh = false, shares = [] } = {}) {
       fsType: String(d.fileSystem || ''),
       isOsDisk: guard.isOsDisk,
       isOsSystemRoot: guard.isOsSystemRoot,
+      hasOs: guard.hasOs,
+      osName: guard.osName,
+      osKind: guard.osKind,
+      partitionRoot: guard.partitionRoot,
+      nasAllowed: !guard.isOsDisk,
       osDiskWarning: guard.warning,
       online: space.online,
       totalBytes: space.totalBytes,
@@ -359,12 +606,13 @@ function decodeDavSegments(subPathRaw) {
 }
 
 export class LocalNasHost {
-  constructor({ cloudHub, getConfig, getPrimaryLanIp = null, getPublicUrl = null, getSelfSlot = null, uploadTempDir = '' } = {}) {
+  constructor({ cloudHub, getConfig, getPrimaryLanIp = null, getPublicUrl = null, getSelfSlot = null, uploadTempDir = '', bypassOsDiskCheckForTest = false } = {}) {
     this.cloudHub = cloudHub;
     this.getConfig = getConfig;
     this.getPrimaryLanIp = getPrimaryLanIp;
     this.getPublicUrl = getPublicUrl;
     this.getSelfSlot = getSelfSlot;
+    this.bypassOsDiskCheckForTest = Boolean(bypassOsDiskCheckForTest);
     this.locks = new Map(); // token -> { shareId, relKey, owner, expiresAt }
     this._lastLockPrune = 0;
     this.uploadTempDir = uploadTempDir || path.join(os.tmpdir(), 'tunlink-nas-uploads');
@@ -461,11 +709,13 @@ export class LocalNasHost {
     return this._getSharesList().find((s) => s.enabled !== false && (s.slug === clean || s.id === clean)) || null;
   }
 
-  getAdvertisedVolumes({ nodeId = '', nodeName = '', meshIp = '', port = 48790 } = {}) {
+  getAdvertisedVolumes({ nodeId = '', nodeName = '', meshIp = '', lanIp = '', httpPort = 0, port = 48790 } = {}) {
     const cfg = this.getConfig ? this.getConfig() : {};
     const resolvedNodeId = String(nodeId || cfg.nodeId || '').trim();
     const resolvedNodeName = String(nodeName || cfg.nodeName || os.hostname()).trim();
     const resolvedPort = Number(port || this.meshListenerInfo?.port || cfg.nasMeshPort || cfg.httpPort || 48790);
+    const resolvedHttpPort = Number(httpPort || cfg.httpPort || 48788);
+    const resolvedLanIp = String(lanIp || (this.getPrimaryLanIp ? this.getPrimaryLanIp() : '') || '').trim();
     const nowIso = new Date().toISOString();
 
     let disks = [];
@@ -491,11 +741,14 @@ export class LocalNasHost {
           access_mode: share.readOnly ? 'ro' : 'rw',
           protocols: ['webdav', 'http'],
           mesh_ip: String(meshIp || '').trim(),
+          lan_ip: resolvedLanIp,
+          http_port: resolvedHttpPort,
           port: resolvedPort,
           status: space.online ? 'online' : 'offline',
           last_seen: nowIso,
           node_name: resolvedNodeName,
-          os_disk_warning: guard.isOsDisk
+          os_disk_warning: guard.isOsDisk,
+          os_name: guard.osName || ''
         };
       });
   }
@@ -543,11 +796,7 @@ export class LocalNasHost {
 
     const cfg = this.getConfig ? this.getConfig() : {};
     const osGuard = evaluateOsDiskGuard(rootPath);
-    if (
-      !existing &&
-      payload.allowOsDisk !== true &&
-      (osGuard.isOsSystemRoot || (osGuard.isOsDisk && (payload.enforceOsDiskGuard === true || cfg.nasBlockOsDisk === true)))
-    ) {
+    if (!this.bypassOsDiskCheckForTest && osGuard.isOsDisk) {
       throw makeNasError(osGuard.warning, 'NAS_OS_DISK_GUARD', 400);
     }
 

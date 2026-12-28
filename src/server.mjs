@@ -441,7 +441,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.199';
+let APP_VERSION = '5.25.200';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -859,6 +859,8 @@ const nasMeshRegistry = new NasMeshRegistry({
       nodeId: config.nodeId,
       nodeName: config.nodeName || os.hostname(),
       meshIp,
+      lanIp: getPrimaryLanIp(),
+      httpPort: Number(config.httpPort) || 48788,
       port
     });
   }
@@ -929,11 +931,13 @@ const projectContextManager = new ProjectContextManager({
   saveConfig
 });
 
-async function proxyUnifiedNasFsRequest(req, res, { targetBaseUrl, volumeId, subPath = '', searchStr = '', peer = null, timeoutMs = 15000 }) {
+async function proxyUnifiedNasFsRequest(req, res, { targetBaseUrl, volumeId, subPath = '', searchStr = '', peer = null, timeoutMs = 15000, pathPrefix = '/api/nas/fs/' }) {
   const cleanBase = String(targetBaseUrl || '').replace(/\/+$/, '');
+  const cleanPrefix = String(pathPrefix || '/api/nas/fs/').startsWith('/') ? String(pathPrefix || '/api/nas/fs/') : `/${pathPrefix}`;
+  const prefixWithSlash = cleanPrefix.endsWith('/') ? cleanPrefix : `${cleanPrefix}/`;
   const encodedVol = encodeURIComponent(volumeId);
   const cleanSub = String(subPath || '').replace(/^\/+/, '');
-  const fullUrl = new URL(`${cleanBase}/api/nas/fs/${encodedVol}${cleanSub ? `/${cleanSub}` : ''}${searchStr || ''}`);
+  const fullUrl = new URL(`${cleanBase}${prefixWithSlash}${encodedVol}${cleanSub ? `/${cleanSub}` : ''}${searchStr || ''}`);
   const client = fullUrl.protocol === 'https:' ? https : http;
   const headers = {
     ...(peer ? peerAuthHeaders(peer) : {}),
@@ -1357,6 +1361,8 @@ async function getLocalProfile() {
     nodeId: config.nodeId,
     nodeName: config.nodeName || os.hostname(),
     meshIp: nasMeshIp,
+    lanIp: base.lanIp || getPrimaryLanIp(),
+    httpPort: Number(base.httpPort || config.httpPort) || 48788,
     port: nasMeshPort
   });
   return {
@@ -1391,6 +1397,7 @@ const agentTunnel = new AgentTunnelManager({
   onPeerConnected: (nodeId) => {
     const t = setTimeout(() => {
       try { mobileReportPush?.flushPendingForNode?.(nodeId); } catch {}
+      try { maybeAutoSyncNasToPeer(nodeId); } catch {}
     }, 400);
     if (typeof t.unref === 'function') t.unref();
   },
@@ -1403,6 +1410,18 @@ const agentTunnel = new AgentTunnelManager({
   },
   onPeerUpdated: (nodeId, profile) => {
     try { swarmPeerHealer?.resolveIncident?.(nodeId, { by: 'peer_reconnected' }); } catch {}
+    if (Array.isArray(profile?.nasVolumes)) {
+      try {
+        nasMeshRegistry.ingestPeerVolumes(nodeId, profile.nasVolumes, {
+          online: true,
+          meshIp: profile.tailscale?.selfIp || profile.tailscaleIp || '',
+          lanIp: profile.lanIp || '',
+          httpPort: profile.httpPort || 48788,
+          nodeName: profile.nodeName || nodeId,
+          lastSeenMs: Date.now()
+        });
+      } catch {}
+    }
     const peer = config.trustedPeers?.[nodeId];
     if (peer) {
       let dirty = false;
@@ -1498,10 +1517,13 @@ const discovery = new MeshDiscovery(
         nasMeshRegistry.ingestPeerVolumes(peerId, prof.nasVolumes, {
           online: true,
           meshIp: prof.tailscaleIp || prof.tailscale?.selfIp || '',
+          lanIp: prof.lanIp || '',
+          httpPort: prof.httpPort || 48788,
           nodeName: prof.nodeName || peerId,
           lastSeenMs: prof.lastSync || Date.now()
         });
       }
+      try { maybeAutoSyncNasToPeer(peerId); } catch {}
       const peerPwMeta = prof?.swarmWebPasswordMeta;
       if (peerPwMeta && (peerPwMeta.web_password_initialized || peerPwMeta.web_password_setup_skipped)) {
         const localPw = ensureSwarmWebPasswordState(config).state;
@@ -1819,6 +1841,21 @@ async function syncWorkerLeasesToPeers(assignments = [], linkedNodes = null, onl
 
 const getPeerSyncSecret = (peer) => String(peer?.sharedSecret || peer?.token || '').trim();
 
+const lastAutoNasSyncByPeer = new Map();
+function maybeAutoSyncNasToPeer(peerId) {
+  const cleanId = String(peerId || '').trim();
+  if (!cleanId || cleanId === config.nodeId) return;
+  const hasEnabledShare = (cloudHub?.vault?.nasHostShares || []).some(
+    (s) => s && s.enabled !== false && s.syncToSwarm !== false
+  );
+  if (!hasEnabledShare) return;
+  const now = Date.now();
+  const prev = lastAutoNasSyncByPeer.get(cleanId) || 0;
+  if (now - prev < 15_000) return;
+  lastAutoNasSyncByPeer.set(cleanId, now);
+  syncNasConfigToPeers(cleanId).catch(() => {});
+}
+
 // Push encrypted WebDAV NAS drive configs to online peers in the active Swarm.
 // Each peer's password payload is encrypted with AES-256-GCM derived from that peer's pair token.
 async function syncNasConfigToPeers(onlyNodeId = '') {
@@ -1826,6 +1863,19 @@ async function syncNasConfigToPeers(onlyNodeId = '') {
   const syncedNodes = [];
   const skippedNodes = [];
   const failedNodes = [];
+  const nasListener = nasHost.getMeshListenerStatus();
+  const selfLanIp = getPrimaryLanIp();
+  const selfHttpPort = Number(config.httpPort) || 48788;
+  const selfMeshIp = (nasListener.hosts || []).find((h) => h.startsWith('100.')) || '';
+  const selfMeshPort = nasListener.running ? nasListener.port : (config.nasMeshPort || 48790);
+  const nasVolumes = nasHost.getAdvertisedVolumes({
+    nodeId: config.nodeId,
+    nodeName: config.nodeName || os.hostname(),
+    meshIp: selfMeshIp,
+    lanIp: selfLanIp,
+    httpPort: selfHttpPort,
+    port: selfMeshPort
+  });
 
   await Promise.all(
     nodes.map(async (peerNode) => {
@@ -1842,10 +1892,14 @@ async function syncNasConfigToPeers(onlyNodeId = '') {
       }
       const resolved = { isSelf: false, node: peerNode, peer: peerCfg, baseUrl: getPeerBaseUrl(peerNode, peerCfg) };
       try {
-        const payload = cloudHub.exportSwarmNasSyncPayload(peerSecret, {
-          lanIp: getPrimaryLanIp(),
-          publicUrl: tunnel.getActivePublicUrl() || config.publicUrl || ''
-        });
+        const payload = {
+          ...cloudHub.exportSwarmNasSyncPayload(peerSecret, {
+            lanIp: selfLanIp,
+            publicUrl: tunnel.getActivePublicUrl() || config.publicUrl || ''
+          }),
+          nasVolumes,
+          pruneMissing: true
+        };
         const res = await peerFetch(resolved, '/api/peer-ai/nas/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -12161,6 +12215,7 @@ async function handleRequestInner(req, res) {
             };
           })(),
           cloudHub: cloudHubState,
+          nasMeshVolumes: nasMeshRegistry.listVolumes({ nodes: rawNodes, includeOffline: true }),
           ecosystem: ecosystemState,
           chatBridge: chatBridge.getPublicState(),
           selfEvolve: selfEvolve.getPublicState(),
@@ -14518,10 +14573,16 @@ async function handleRequestInner(req, res) {
         if (targetNodeId === config.nodeId) {
           const share = nasHost.findShareByVolumeId(targetVolumeId);
           if (share?.username) username = share.username;
-          fallbackUrl = `http://127.0.0.1:${vol.port || config.nasMeshPort || 48790}/dav/${encodeURIComponent(vol.volume_id)}`;
+          fallbackUrl = `http://127.0.0.1:${vol.http_port || config.httpPort || 48788}/dav/${encodeURIComponent(vol.volume_id)}`;
         } else {
           const peer = config.trustedPeers?.[targetNodeId];
-          if (peer?.lanIp) fallbackUrl = `http://${peer.lanIp}:${vol.port || peer.httpPort || 48788}/dav/${encodeURIComponent(vol.volume_id)}`;
+          const syncedDrive = (cloudHub?.vault?.drives || []).find(
+            (d) => d.kind === 'nas-webdav' && d.syncedFromNodeId === targetNodeId && String(d.webdavUrl || '').includes(`/dav/${encodeURIComponent(vol.volume_id)}`)
+          );
+          if (syncedDrive?.username) username = syncedDrive.username;
+          const lanHost = vol.lan_ip || peer?.lanIp || '';
+          const lanPort = vol.http_port || peer?.httpPort || 48788;
+          if (lanHost) fallbackUrl = `http://${lanHost}:${lanPort}/dav/${encodeURIComponent(vol.volume_id)}`;
         }
         return sendJson(res, 200, {
           ok: true,
@@ -14574,25 +14635,36 @@ async function handleRequestInner(req, res) {
             query: url.searchParams
           });
         }
-        // Remote volume: prefer direct mesh IP listener, fall back to activeUrl
+        // Remote volume: prefer direct mesh IP listener, fall back to peer HTTP API (/api/peer-ai/nas/fs/)
         const resolved = findLinkedTarget(targetNodeId, linkedNodes);
         const peer = resolved?.peer || config.trustedPeers?.[targetNodeId] || null;
         if (!peer?.sharedSecret) {
           return sendJson(res, 403, { ok: false, code: 'NAS_UNPAIRED', error: 'Target node is not paired.' });
         }
         const candidates = [];
-        if (vol.mesh_ip && vol.port) candidates.push(`http://${vol.mesh_ip}:${vol.port}`);
-        if (resolved?.baseUrl && !resolved.baseUrl.startsWith('agent-ws://')) {
-          candidates.push(resolved.baseUrl);
-        }
+        const seenBases = new Set();
+        const addCand = (base, pathPrefix) => {
+          const clean = String(base || '').replace(/\/+$/, '');
+          if (!clean || clean.startsWith('agent-ws://')) return;
+          const key = `${clean}|${pathPrefix}`;
+          if (seenBases.has(key)) return;
+          seenBases.add(key);
+          candidates.push({ base: clean, pathPrefix });
+        };
+        if (vol.mesh_ip && vol.port) addCand(`http://${vol.mesh_ip}:${vol.port}`, '/api/nas/fs/');
+        if (resolved?.baseUrl) addCand(resolved.baseUrl, '/api/peer-ai/nas/fs/');
+        const lanHost = peer?.lanIp || vol.lan_ip || '';
+        const lanPort = vol.http_port || peer?.httpPort || 48788;
+        if (lanHost) addCand(`http://${lanHost}:${lanPort}`, '/api/peer-ai/nas/fs/');
         if (candidates.length === 0) {
           return sendJson(res, 503, { ok: false, code: 'NAS_UNREACHABLE', error: `No reachable HTTP/mesh route to node "${targetNodeId}".` });
         }
         let lastErr = null;
-        for (const base of candidates) {
+        for (const cand of candidates) {
           try {
             await proxyUnifiedNasFsRequest(req, res, {
-              targetBaseUrl: base,
+              targetBaseUrl: cand.base,
+              pathPrefix: cand.pathPrefix,
               volumeId: targetVolumeId,
               subPath,
               searchStr: url.search || '',
@@ -14686,8 +14758,10 @@ async function handleRequestInner(req, res) {
           if (req.method === 'DELETE' && !action) {
             const removeHubDrive = url.searchParams.get('removeHubDrive') !== '0';
             const out = nasHost.deleteShare(shareId, { removeHubDrive });
+            const swarmSync = await syncNasConfigToPeers().catch(() => null);
             return sendJson(res, 200, {
               ...out,
+              swarmSync,
               shares: nasHost.listShares(),
               disks: nasHost.scanLocalDisks(),
               cloudHub: await cloudHub.getPublicState()
@@ -14696,8 +14770,10 @@ async function handleRequestInner(req, res) {
           if (req.method === 'POST' && action === 'toggle') {
             const body = await readJsonBody(req).catch(() => ({}));
             const out = nasHost.toggleShare(shareId, body);
+            const swarmSync = await syncNasConfigToPeers().catch(() => null);
             return sendJson(res, 200, {
               ...out,
+              swarmSync,
               shares: nasHost.listShares(),
               disks: nasHost.scanLocalDisks(),
               cloudHub: await cloudHub.getPublicState()
@@ -26142,11 +26218,24 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/peer-ai/nas/sync') {
         const body = await readJsonBody(req);
         const peerRec = config.trustedPeers?.[auth.peerNodeId];
+        const fromNodeId = auth.peerNodeId || body.fromNodeId || '';
         const applied = cloudHub.applySwarmNasSyncPayload(body, {
           peerToken: getPeerSyncSecret(peerRec),
-          fromNodeId: auth.peerNodeId || body.fromNodeId || '',
+          fromNodeId,
           fromNodeName: peerRec?.nodeName || body.fromNodeName || ''
         });
+        if (fromNodeId && Array.isArray(body.nasVolumes)) {
+          try {
+            nasMeshRegistry.ingestPeerVolumes(fromNodeId, body.nasVolumes, {
+              online: true,
+              meshIp: peerRec?.tailscaleIp || '',
+              lanIp: peerRec?.lanIp || '',
+              httpPort: peerRec?.httpPort || 48788,
+              nodeName: peerRec?.nodeName || body.fromNodeName || fromNodeId,
+              lastSeenMs: Date.now()
+            });
+          } catch {}
+        }
         const localProf = await getLocalProfile().catch(() => null);
         const localModels = (localProf?.ollama?.models || []).map((m) => m?.name).filter(Boolean);
         for (const drv of applied.drives || []) {
@@ -26164,7 +26253,22 @@ async function handleRequestInner(req, res) {
             } catch {}
           }
         }
-        return sendJson(res, 200, { ok: true, appliedCount: applied.appliedCount });
+        return sendJson(res, 200, { ok: true, appliedCount: applied.appliedCount, prunedCount: applied.prunedCount || 0 });
+      }
+
+      // Peer-authenticated unified NAS FS access (LAN/HTTP fallback when Tailscale listener is unavailable)
+      if (pathname.startsWith('/api/peer-ai/nas/fs/') && ['GET', 'HEAD', 'PUT', 'POST', 'DELETE'].includes(req.method)) {
+        const rest = pathname.slice('/api/peer-ai/nas/fs/'.length);
+        const slashIdx = rest.indexOf('/');
+        let volumeId = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+        const subPath = slashIdx >= 0 ? rest.slice(slashIdx + 1) : '';
+        try { volumeId = decodeURIComponent(volumeId); } catch {}
+        return await nasHost.handleUnifiedFsRequest(req, res, {
+          volumeId,
+          subPath,
+          method: req.method,
+          query: url.searchParams
+        });
       }
 
       // === PEER-AUTHENTICATED MODEL LAB RPCs (Remote Benchmark, Delete & P2P Blob Streaming!) ===

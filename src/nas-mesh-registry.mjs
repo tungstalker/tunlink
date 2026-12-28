@@ -46,6 +46,8 @@ export function normalizeVolumeRecord(raw = {}, defaults = {}) {
 
   const port = Number(raw.port || defaults.port || 48790);
   const safePort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : 48790;
+  const httpPort = Number(raw.http_port || raw.httpPort || defaults.http_port || 48788);
+  const safeHttpPort = Number.isInteger(httpPort) && httpPort > 0 && httpPort <= 65535 ? httpPort : 48788;
 
   return {
     node_id: nodeId,
@@ -58,11 +60,14 @@ export function normalizeVolumeRecord(raw = {}, defaults = {}) {
     access_mode: accessMode,
     protocols,
     mesh_ip: String(raw.mesh_ip || raw.meshIp || defaults.mesh_ip || '').trim(),
+    lan_ip: String(raw.lan_ip || raw.lanIp || defaults.lan_ip || '').trim(),
+    http_port: safeHttpPort,
     port: safePort,
     status,
     last_seen: toIsoString(raw.last_seen || raw.lastSeen || defaults.last_seen, nowMs),
     node_name: String(raw.node_name || raw.nodeName || defaults.node_name || nodeId).trim(),
-    os_disk_warning: Boolean(raw.os_disk_warning ?? raw.isOsDisk ?? false)
+    os_disk_warning: Boolean(raw.os_disk_warning ?? raw.isOsDisk ?? false),
+    os_name: String(raw.os_name || raw.osName || '').trim()
   };
 }
 
@@ -142,6 +147,8 @@ export class NasMeshRegistry {
     const nowMs = this.nowFn();
     const isOnline = meta.online !== false;
     const meshIp = String(meta.meshIp || '').trim();
+    const lanIp = String(meta.lanIp || '').trim();
+    const httpPort = Number(meta.httpPort || 48788);
     const nodeName = String(meta.nodeName || cleanNodeId).trim();
     const incomingList = Array.isArray(volumes) ? volumes : [];
 
@@ -151,6 +158,8 @@ export class NasMeshRegistry {
         node_id: cleanNodeId,
         node_name: nodeName,
         mesh_ip: meshIp || v?.mesh_ip || '',
+        lan_ip: lanIp || v?.lan_ip || '',
+        http_port: v?.http_port || httpPort || 48788,
         status: isOnline ? 'online' : 'offline',
         last_seen: isOnline ? new Date(nowMs).toISOString() : (prev?.lastSeenMs ? new Date(prev.lastSeenMs).toISOString() : new Date(nowMs).toISOString()),
         nowMs
@@ -161,8 +170,8 @@ export class NasMeshRegistry {
       ? Number(meta.lastSeenMs || nowMs)
       : Number(prev?.lastSeenMs || meta.lastSeenMs || nowMs);
 
-    const changed = JSON.stringify(prev?.volumes?.map((v) => `${v.volume_id}:${v.access_mode}:${v.mesh_ip}:${v.port}:${v.share_path}`))
-      !== JSON.stringify(normalized.map((v) => `${v.volume_id}:${v.access_mode}:${v.mesh_ip}:${v.port}:${v.share_path}`));
+    const changed = JSON.stringify(prev?.volumes?.map((v) => `${v.volume_id}:${v.access_mode}:${v.mesh_ip}:${v.lan_ip}:${v.http_port}:${v.port}:${v.share_path}`))
+      !== JSON.stringify(normalized.map((v) => `${v.volume_id}:${v.access_mode}:${v.mesh_ip}:${v.lan_ip}:${v.http_port}:${v.port}:${v.share_path}`));
 
     this.peerCache.set(cleanNodeId, {
       volumes: normalized,
@@ -170,6 +179,8 @@ export class NasMeshRegistry {
       online: isOnline,
       nodeName,
       meshIp: meshIp || prev?.meshIp || '',
+      lanIp: lanIp || prev?.lanIp || '',
+      httpPort: httpPort || prev?.httpPort || 48788,
       offlineReason: isOnline ? '' : String(meta.offlineReason || 'OFFLINE')
     });
 
@@ -224,12 +235,16 @@ export class NasMeshRegistry {
 
         const peerOnline = Boolean(n.online);
         const peerMeshIp = String(n.tailscaleIp || n.tailscale?.selfIp || n.meshIp || '').trim();
+        const peerLanIp = String(n.lanIp || '').trim();
+        const peerHttpPort = Number(n.httpPort || 48788);
         const peerLastSyncMs = Number(n.lastSync || 0);
 
         if (peerOnline && Array.isArray(n.nasVolumes)) {
           this.ingestPeerVolumes(nid, n.nasVolumes, {
             online: true,
             meshIp: peerMeshIp,
+            lanIp: peerLanIp,
+            httpPort: peerHttpPort,
             nodeName: n.nodeName || nid,
             lastSeenMs: peerLastSyncMs > 0 ? peerLastSyncMs : nowMs
           });
@@ -251,6 +266,8 @@ export class NasMeshRegistry {
         const record = {
           ...v,
           mesh_ip: v.mesh_ip || entry.meshIp || '',
+          lan_ip: v.lan_ip || entry.lanIp || '',
+          http_port: v.http_port || entry.httpPort || 48788,
           node_name: v.node_name || entry.nodeName || nid,
           status,
           last_seen: entry.lastSeenMs > 0 ? new Date(entry.lastSeenMs).toISOString() : v.last_seen

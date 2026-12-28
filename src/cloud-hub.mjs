@@ -2307,6 +2307,8 @@ export class CloudHubManager {
   applySwarmNasSyncPayload(payload = {}, { peerToken = '', fromNodeId = '', fromNodeName = '' } = {}) {
     const incoming = Array.isArray(payload.drives) ? payload.drives : [];
     const applied = [];
+    const sourceNodeId = String(fromNodeId || payload.fromNodeId || '').trim();
+    const incomingSyncIds = new Set();
 
     for (const item of incoming) {
       if (!item?.webdavUrl) continue;
@@ -2318,6 +2320,7 @@ export class CloudHubManager {
       } catch {
         continue;
       }
+      if (item.syncId) incomingSyncIds.add(String(item.syncId));
 
       const plainPass = item.passwordPeerEnc && peerToken ? decryptFromPeer(item.passwordPeerEnc, peerToken) : '';
       const existing = this.vault.drives.find(
@@ -2345,14 +2348,28 @@ export class CloudHubManager {
         allowAiReadWrite: item.allowAiReadWrite !== false,
         useForBackup: item.useForBackup !== false,
         enabled: item.enabled !== false,
-        syncedFromNodeId: fromNodeId || payload.fromNodeId || '',
+        syncedFromNodeId: sourceNodeId,
         syncedFromNodeName: fromNodeName || payload.fromNodeName || '',
         syncedAt: payload.syncedAt || new Date().toISOString()
       });
+      if (saved?.syncId) incomingSyncIds.add(String(saved.syncId));
       applied.push(saved);
     }
 
-    return { ok: true, appliedCount: applied.length, drives: applied };
+    let prunedCount = 0;
+    if (sourceNodeId && payload.pruneMissing !== false) {
+      const before = this.vault.drives.length;
+      this.vault.drives = this.vault.drives.filter((d) => {
+        if (d.kind === 'nas-webdav' && d.syncedFromNodeId === sourceNodeId && !d.localHostShareId) {
+          return incomingSyncIds.has(String(d.syncId || ''));
+        }
+        return true;
+      });
+      prunedCount = before - this.vault.drives.length;
+      if (prunedCount > 0) this.save();
+    }
+
+    return { ok: true, appliedCount: applied.length, prunedCount, drives: applied };
   }
 
   // =========================================================

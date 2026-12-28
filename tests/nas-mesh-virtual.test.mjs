@@ -29,6 +29,8 @@ const {
 const {
   LocalNasHost,
   evaluateOsDiskGuard,
+  detectOsOnPartition,
+  scanLocalDisks,
   parseRangeHeader
 } = await import('../src/nas-host.mjs');
 const { CloudHubManager } = await import('../src/cloud-hub.mjs');
@@ -217,22 +219,34 @@ test('LocalNasHost unified FS: path traversal, symlink escape, RO ACL, Range hea
     cloudHub,
     getConfig: () => cfg,
     getPrimaryLanIp: () => '127.0.0.1',
-    uploadTempDir: uploadTmp
+    uploadTempDir: uploadTmp,
+    bypassOsDiskCheckForTest: true
   });
 
-  // Two-tier OS-disk guardrail check
+  // Strict OS-free partition guardrail check (ignores allowOsDisk override)
+  const strictNasHost = new LocalNasHost({
+    cloudHub,
+    getConfig: () => cfg,
+    getPrimaryLanIp: () => '127.0.0.1',
+    uploadTempDir: uploadTmp
+  });
   if (process.platform !== 'win32') {
     const rootGuard = evaluateOsDiskGuard('/');
     assert.equal(rootGuard.isOsDisk, true);
     assert.equal(rootGuard.isOsSystemRoot, true);
+    assert.ok(rootGuard.osName.length > 0);
     assert.throws(
-      () => nasHost.upsertShare({ rootPath: '/', name: 'Bad Root', slug: 'bad-root' }),
+      () => strictNasHost.upsertShare({ rootPath: '/', name: 'Bad Root', slug: 'bad-root', allowOsDisk: true }),
       (e) => e.code === 'NAS_OS_DISK_GUARD' && e.statusCode === 400
     );
     const subGuard = evaluateOsDiskGuard(shareRoot);
     assert.equal(subGuard.isOsDisk, true);
     assert.equal(subGuard.isOsSystemRoot, false);
     assert.ok(subGuard.warning.length > 0);
+    assert.throws(
+      () => strictNasHost.upsertShare({ rootPath: shareRoot, name: 'Bad Sub', slug: 'bad-sub', allowOsDisk: true }),
+      (e) => e.code === 'NAS_OS_DISK_GUARD' && e.statusCode === 400
+    );
   }
 
   const created = nasHost.upsertShare({
@@ -489,6 +503,130 @@ test('Phase 2 replication schema validation, rclone preview command, and persist
     assert.equal(store.listJobs().length, 0);
   } finally {
     fs.rmSync(storeDir, { recursive: true, force: true });
+  }
+});
+
+test('OS-free partition enforcement, foreign OS detection, orange UI button, and peer Shared Drives sync', () => {
+  const mkTmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const winPart = mkTmp('tunlink-os-win-');
+  const linPart = mkTmp('tunlink-os-lin-');
+  const macPart = mkTmp('tunlink-os-mac-');
+  const dataPart = mkTmp('tunlink-os-data-');
+  try {
+    // 1. Foreign Windows partition
+    fs.mkdirSync(path.join(winPart, 'Windows', 'System32'), { recursive: true });
+    fs.mkdirSync(path.join(winPart, 'Data'), { recursive: true });
+    const winRes = detectOsOnPartition(winPart, { isActiveOs: false });
+    assert.equal(winRes.hasOs, true);
+    assert.equal(winRes.osName, 'Windows');
+    assert.equal(winRes.osKind, 'windows');
+
+    // 2. Foreign Linux partition
+    fs.mkdirSync(path.join(linPart, 'etc'), { recursive: true });
+    fs.mkdirSync(path.join(linPart, 'usr', 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(linPart, 'etc', 'os-release'), 'PRETTY_NAME="Fedora Linux 41"\n', 'utf8');
+    const linRes = detectOsOnPartition(linPart, { isActiveOs: false });
+    assert.equal(linRes.hasOs, true);
+    assert.equal(linRes.osName, 'Fedora Linux 41');
+    assert.equal(linRes.osKind, 'linux');
+
+    // 3. Foreign macOS partition
+    fs.mkdirSync(path.join(macPart, 'System', 'Library', 'CoreServices'), { recursive: true });
+    fs.writeFileSync(
+      path.join(macPart, 'System', 'Library', 'CoreServices', 'SystemVersion.plist'),
+      '<plist><dict><key>ProductName</key><string>macOS</string><key>ProductVersion</key><string>15.2</string></dict></plist>',
+      'utf8'
+    );
+    const macRes = detectOsOnPartition(macPart, { isActiveOs: false });
+    assert.equal(macRes.hasOs, true);
+    assert.equal(macRes.osName, 'macOS 15.2');
+    assert.equal(macRes.osKind, 'macos');
+
+    // 4. Clean dedicated data partition
+    fs.mkdirSync(path.join(dataPart, 'Projects'), { recursive: true });
+    const cleanRes = detectOsOnPartition(dataPart, { isActiveOs: false });
+    assert.equal(cleanRes.hasOs, false);
+    assert.equal(cleanRes.osName, '');
+
+    // 5. scanLocalDisks includes OS root partition instead of hiding it
+    const scanned = scanLocalDisks({ refresh: true });
+    const osEntry = scanned.find((d) => d.path === (process.platform === 'win32' ? 'C:\\' : '/'));
+    assert.ok(osEntry, 'OS root partition must be visible in scanLocalDisks');
+    assert.equal(osEntry.isOsDisk, true);
+    assert.equal(osEntry.nasAllowed, false);
+    assert.ok(osEntry.osName.length > 0);
+
+    // 6. UI renders orange disabled button with OS name and no allow-OS bypass checkbox
+    const appJs = fs.readFileSync(path.resolve('public/app.js'), 'utf8');
+    const styleCss = fs.readFileSync(path.resolve('public/style.css'), 'utf8');
+    const indexHtml = fs.readFileSync(path.resolve('public/index.html'), 'utf8');
+    assert.ok(appJs.includes('btn-nas-os-blocked'));
+    assert.ok(appJs.includes('Chứa OS:'));
+    assert.ok(appJs.includes('disabled aria-disabled="true"'));
+    assert.ok(styleCss.includes('.btn-nas-os-blocked'));
+    assert.ok(styleCss.includes('#f97316'));
+    assert.equal(indexHtml.includes('nas-host-allow-os-disk'), false);
+    assert.ok(indexHtml.includes('id="exp-shared-drives"'));
+
+    // 7. CloudHub sync adds peer drives and prunes removed drives only for that peer
+    const hub = new CloudHubManager({ getConfig: () => ({ nodeId: 'node-b', nodeName: 'May-B' }), saveConfig: () => {} });
+    hub.applySwarmNasSyncPayload(
+      {
+        fromNodeId: 'node-a',
+        fromNodeName: 'May-A',
+        drives: [
+          { syncId: 'sync-a-1', name: 'A1', webdavUrl: 'http://192.168.1.10:48788/dav/a1', username: 'u' },
+          { syncId: 'sync-a-2', name: 'A2', webdavUrl: 'http://192.168.1.10:48788/dav/a2', username: 'u' }
+        ]
+      },
+      { fromNodeId: 'node-a', fromNodeName: 'May-A' }
+    );
+    hub.applySwarmNasSyncPayload(
+      {
+        fromNodeId: 'node-c',
+        fromNodeName: 'May-C',
+        drives: [
+          { syncId: 'sync-c-1', name: 'C1', webdavUrl: 'http://192.168.1.30:48788/dav/c1', username: 'u' }
+        ]
+      },
+      { fromNodeId: 'node-c', fromNodeName: 'May-C' }
+    );
+    assert.equal(hub.vault.drives.filter((d) => d.kind === 'nas-webdav').length, 3);
+    const pruned = hub.applySwarmNasSyncPayload(
+      {
+        fromNodeId: 'node-a',
+        fromNodeName: 'May-A',
+        pruneMissing: true,
+        drives: [
+          { syncId: 'sync-a-1', name: 'A1', webdavUrl: 'http://192.168.1.10:48788/dav/a1', username: 'u' }
+        ]
+      },
+      { fromNodeId: 'node-a', fromNodeName: 'May-A' }
+    );
+    assert.equal(pruned.prunedCount, 1);
+    const remainingIds = hub.vault.drives.filter((d) => d.kind === 'nas-webdav').map((d) => d.syncId).sort();
+    assert.deepEqual(remainingIds, ['sync-a-1', 'sync-c-1']);
+
+    // 8. NasMeshRegistry preserves lan_ip/http_port and clears peer volumes when empty array arrives
+    const regDir = mkTmp('tunlink-reg-lan-');
+    try {
+      const reg = new NasMeshRegistry({ dataDir: regDir, getSelfNodeId: () => 'node-b', getSelfVolumes: () => [] });
+      reg.ingestPeerVolumes('node-a', [
+        { volume_id: 'nas-2tb', label: 'NAS 2TB', access_mode: 'rw', lan_ip: '192.168.1.10', http_port: 48788 }
+      ], { online: true, nodeName: 'May-A', lanIp: '192.168.1.10', httpPort: 48788 });
+      const list1 = reg.listVolumes({ nodes: [] });
+      assert.equal(list1.volumes.length, 1);
+      assert.equal(list1.volumes[0].lan_ip, '192.168.1.10');
+      assert.equal(list1.volumes[0].http_port, 48788);
+      reg.ingestPeerVolumes('node-a', [], { online: true, nodeName: 'May-A' });
+      assert.equal(reg.listVolumes({ nodes: [] }).volumes.length, 0);
+    } finally {
+      fs.rmSync(regDir, { recursive: true, force: true });
+    }
+  } finally {
+    for (const d of [winPart, linPart, macPart, dataPart]) {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
   }
 });
 

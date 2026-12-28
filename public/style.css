@@ -5676,6 +5676,29 @@ html[data-theme="light"] .nas-progress-wrap {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.2);
 }
+.nas-disk-card.is-os-blocked {
+  border-color: rgba(249, 115, 22, 0.55);
+  box-shadow: 0 0 0 1px rgba(249, 115, 22, 0.14);
+}
+.btn-nas-os-blocked,
+.btn-nas-os-blocked:disabled {
+  background: linear-gradient(135deg, #f97316, #ea580c);
+  color: #ffffff;
+  border: 1px solid #fb923c;
+  opacity: 0.94;
+  cursor: not-allowed;
+  font-weight: 600;
+  pointer-events: none;
+}
+.exp-shared-chip {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.1);
+}
+.exp-shared-chip.is-active {
+  border-color: var(--accent, #10b981);
+  background: rgba(16, 185, 129, 0.26);
+  font-weight: 600;
+}
 .nas-disk-head {
   display: flex;
   align-items: flex-start;

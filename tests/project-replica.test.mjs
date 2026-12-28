@@ -298,7 +298,7 @@ test('Remote Virtual NAS HTTP adapter syncs project replica over live LocalNasHo
   const cfgA = { nodeId: 'node-ssd', nodeName: 'SSD', httpPort: 48788 };
   const cfgB = { nodeId: 'node-hdd', nodeName: 'HDD', httpPort: 48788 };
   const cloudHubB = new CloudHubManager({ getConfig: () => cfgB, saveConfig: () => {} });
-  const nasHostB = new LocalNasHost({ cloudHub: cloudHubB, getConfig: () => cfgB, getPrimaryLanIp: () => '127.0.0.1' });
+  const nasHostB = new LocalNasHost({ cloudHub: cloudHubB, getConfig: () => cfgB, getPrimaryLanIp: () => '127.0.0.1', bypassOsDiskCheckForTest: true });
 
   nasHostB.upsertShare({
     rootPath: nasShareRoot,

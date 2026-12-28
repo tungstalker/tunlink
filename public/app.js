@@ -4140,10 +4140,141 @@ document.addEventListener('click', (e) => {
 const explorerState = {
   loaded: false,
   currentPath: '',
-  parentPath: null
+  parentPath: null,
+  sharedDrive: null // { nodeId, volumeId, nodeName, label, accessMode, relPath }
+};
+
+function getKnownSharedDriveVolumes() {
+  if (Array.isArray(nasMeshState?.volumes) && nasMeshState.volumes.length > 0) {
+    return nasMeshState.volumes;
+  }
+  if (Array.isArray(meshData?.nasMeshVolumes?.volumes)) {
+    return meshData.nasMeshVolumes.volumes;
+  }
+  return [];
+}
+
+function renderExplorerSharedDrives() {
+  const bar = document.getElementById('exp-shared-drives');
+  if (!bar) return;
+  const vols = getKnownSharedDriveVolumes();
+  if (vols.length === 0) {
+    bar.innerHTML = '';
+    bar.classList.add('hidden');
+    return;
+  }
+  const active = explorerState.sharedDrive;
+  const selfId = meshData?.selfNodeId || '';
+  bar.classList.remove('hidden');
+  bar.innerHTML = `<span class="muted small-text" style="align-self:center;margin-right:4px;">🌐 Shared Drives:</span>` +
+    vols.map((v) => {
+      const isOnline = v.status === 'online';
+      const isSelf = Boolean(selfId && v.node_id === selfId);
+      const isActive = Boolean(active && active.nodeId === v.node_id && active.volumeId === v.volume_id);
+      const hostTag = isSelf ? 'Máy này' : (v.node_name || v.node_id);
+      const dot = isOnline ? '🟢' : '⚪';
+      const label = `${dot} ${v.label || v.volume_id} (${hostTag})`;
+      return `<button type="button" class="chip-btn exp-shared-chip${isActive ? ' is-active' : ''}" ${isOnline ? '' : 'disabled'} onclick="openExplorerSharedDrive('${escapeJsAttr(v.node_id)}', '${escapeJsAttr(v.volume_id)}', '')">${escapeHtml(label)}</button>`;
+    }).join('');
+}
+
+window.openExplorerSharedDrive = async function (nodeId, volumeId, relPath = '') {
+  const vols = getKnownSharedDriveVolumes();
+  const vol = vols.find((v) => v.node_id === nodeId && v.volume_id === volumeId);
+  if (!vol) {
+    showToast('⚠️ Shared Drive không còn khả dụng.');
+    renderExplorerSharedDrives();
+    return;
+  }
+  const cleanRel = String(relPath || '').replace(/^\/+|\/+$/g, '');
+  explorerState.sharedDrive = {
+    nodeId,
+    volumeId,
+    nodeName: vol.node_name || nodeId,
+    label: vol.label || volumeId,
+    accessMode: vol.access_mode || 'rw',
+    relPath: cleanRel
+  };
+  explorerState.currentPath = cleanRel;
+  explorerState.parentPath = cleanRel ? (cleanRel.includes('/') ? cleanRel.slice(0, cleanRel.lastIndexOf('/')) : '') : null;
+  const pathInp = document.getElementById('exp-path-input');
+  if (pathInp) pathInp.value = `shared://${vol.node_name || nodeId}/${volumeId}${cleanRel ? `/${cleanRel}` : ''}`;
+  renderExplorerSharedDrives();
+
+  const listEl = document.getElementById('exp-list');
+  if (!listEl) return;
+  listEl.innerHTML = '<p class="muted">⏳ Đang mở Shared Drive...</p>';
+  try {
+    const res = await fetch(buildNasMeshFsUrl(nodeId, volumeId, cleanRel));
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) {
+      listEl.innerHTML = `<p class="muted">⚠️ ${escapeHtml(data?.error || `Không mở được Shared Drive (HTTP ${res.status})`)}</p>`;
+      return;
+    }
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    const header = `
+      <div class="exp-row" style="background:rgba(16,185,129,0.08);border-radius:8px;padding:6px 10px;">
+        <div class="small-text">
+          🌐 <strong>Shared Drive:</strong> ${escapeHtml(vol.label || volumeId)}
+          <span class="muted">(${escapeHtml(vol.node_name || nodeId)} • ${escapeHtml(vol.access_mode || 'rw')})</span>
+          ${cleanRel ? ` / <code>${escapeHtml(cleanRel)}</code>` : ''}
+        </div>
+        <div class="btn-group">
+          ${cleanRel ? `<button type="button" class="btn btn-xs btn-ghost" onclick="openExplorerSharedDrive('${escapeJsAttr(nodeId)}', '${escapeJsAttr(volumeId)}', '${escapeJsAttr(explorerState.parentPath || '')}')">⬆️ Lên</button>` : ''}
+          <button type="button" class="btn btn-xs btn-ghost" onclick="loadExplorerDir('')">✕ Về ổ máy</button>
+        </div>
+      </div>`;
+    if (entries.length === 0) {
+      listEl.innerHTML = header + '<p class="muted mt-8">Thư mục Shared Drive trống.</p>';
+      return;
+    }
+    const isRo = (vol.access_mode || 'rw') === 'ro';
+    listEl.innerHTML = header + entries.map((ent) => {
+      const nextRel = cleanRel ? `${cleanRel}/${ent.name}` : ent.name;
+      const isDir = ent.type === 'dir';
+      const icon = isDir ? '📁' : '📄';
+      const meta = isDir ? 'Thư mục' : fmtNasBytes(ent.size || 0);
+      const delBtn = isRo
+        ? ''
+        : `<button type="button" class="btn btn-danger-xs" onclick="deleteExplorerSharedEntry('${escapeJsAttr(nextRel)}', '${escapeJsAttr(ent.name)}')">Xoá</button>`;
+      const actions = isDir
+        ? `<button type="button" class="btn btn-xs btn-secondary" onclick="openExplorerSharedDrive('${escapeJsAttr(nodeId)}', '${escapeJsAttr(volumeId)}', '${escapeJsAttr(nextRel)}')">Mở</button>`
+        : `<a class="btn btn-xs btn-ghost" href="${escapeHtml(buildNasMeshFsUrl(nodeId, volumeId, nextRel, '?download=1'))}" target="_blank" rel="noopener">⬇ Tải</a>`;
+      return `
+        <div class="exp-row">
+          <div class="exp-name" ${isDir ? `onclick="openExplorerSharedDrive('${escapeJsAttr(nodeId)}', '${escapeJsAttr(volumeId)}', '${escapeJsAttr(nextRel)}')"` : ''}>
+            <span>${icon}</span>
+            <div>
+              <strong>${escapeHtml(ent.name)}</strong>
+              <div class="proj-path">${meta}${ent.mtime ? ` • ${new Date(ent.mtime).toLocaleString('vi-VN')}` : ''}</div>
+            </div>
+          </div>
+          <div class="btn-group">${actions}${delBtn}</div>
+        </div>`;
+    }).join('');
+  } catch (err) {
+    listEl.innerHTML = `<p class="muted">⚠️ Lỗi mở Shared Drive: ${escapeHtml(err?.message || 'Lỗi kết nối')}</p>`;
+  }
+};
+
+window.deleteExplorerSharedEntry = async function (relPath, name) {
+  const sd = explorerState.sharedDrive;
+  if (!sd) return;
+  if (!confirm(`Xoá "${name}" khỏi Shared Drive "${sd.label}"?`)) return;
+  try {
+    const res = await fetch(buildNasMeshFsUrl(sd.nodeId, sd.volumeId, relPath), { method: 'DELETE' });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
+    showToast(`🗑️ Đã xoá ${name}`);
+    openExplorerSharedDrive(sd.nodeId, sd.volumeId, sd.relPath);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi xoá'}`);
+  }
 };
 
 async function loadExplorerDir(dirPath) {
+  explorerState.sharedDrive = null;
+  renderExplorerSharedDrives();
   const nodeId = document.getElementById('exp-target-node').value;
   if (!nodeId) return;
   const listEl = document.getElementById('exp-list');
@@ -4334,14 +4465,42 @@ window.deleteRemoteEntry = async function (targetPath, name) {
 document.getElementById('exp-target-node').addEventListener('change', () => loadExplorerDir(''));
 document.getElementById('exp-path-form').addEventListener('submit', (e) => {
   e.preventDefault();
-  loadExplorerDir(document.getElementById('exp-path-input').value.trim());
+  const val = document.getElementById('exp-path-input').value.trim();
+  if (val.startsWith('shared://') && explorerState.sharedDrive) {
+    const sd = explorerState.sharedDrive;
+    const prefix = `shared://${sd.nodeName}/${sd.volumeId}`;
+    const rel = val.startsWith(prefix) ? val.slice(prefix.length).replace(/^\/+/, '') : '';
+    openExplorerSharedDrive(sd.nodeId, sd.volumeId, rel);
+    return;
+  }
+  loadExplorerDir(val);
 });
 document.getElementById('btn-exp-up').addEventListener('click', () => {
+  if (explorerState.sharedDrive) {
+    if (explorerState.sharedDrive.relPath) {
+      openExplorerSharedDrive(explorerState.sharedDrive.nodeId, explorerState.sharedDrive.volumeId, explorerState.parentPath || '');
+    }
+    return;
+  }
   if (explorerState.parentPath) loadExplorerDir(explorerState.parentPath);
 });
 document.getElementById('btn-exp-mkdir').addEventListener('click', async () => {
   const name = prompt('Tên thư mục mới:');
   if (!name || !name.trim()) return;
+  if (explorerState.sharedDrive) {
+    const sd = explorerState.sharedDrive;
+    const nextRel = sd.relPath ? `${sd.relPath}/${name.trim()}` : name.trim();
+    try {
+      const res = await fetch(buildNasMeshFsUrl(sd.nodeId, sd.volumeId, nextRel, '?action=mkdir'), { method: 'POST' });
+      const data = await safeReadJson(res);
+      if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Không tạo được thư mục'}`);
+      showToast(`📁 Đã tạo thư mục ${name.trim()}`);
+      openExplorerSharedDrive(sd.nodeId, sd.volumeId, sd.relPath);
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Không tạo được thư mục'}`);
+    }
+    return;
+  }
   const targetNodeId = document.getElementById('exp-target-node').value;
   try {
     const res = await meshOrLocalFetch(targetNodeId, {
@@ -16696,6 +16855,7 @@ function renderCloudHub() {
     oauth: hub.oauthApps,
     drives: hub.drives,
     nasSpaces: hub.nasSpaces || [],
+    nasMeshFp: (meshData?.nasMeshVolumes?.volumes || []).map((v) => `${v.node_id}:${v.volume_id}:${v.status}:${v.access_mode}:${v.lan_ip || ''}:${v.mesh_ip || ''}`),
     nodesFp: (meshData?.nodes || []).map((n) => `${n.nodeId}:${n.nodeName}:${(n.ollama?.models || []).length}`),
     spaceFilter: document.getElementById('nas-space-filter-node')?.value || '',
     channels: hub.channels,
@@ -16706,6 +16866,10 @@ function renderCloudHub() {
     logLen: (hub.activityLog || []).length,
     logHead: hub.activityLog?.[0]?.id || ''
   });
+  if (Array.isArray(meshData?.nasMeshVolumes?.volumes)) {
+    nasMeshState.volumes = meshData.nasMeshVolumes.volumes;
+    renderExplorerSharedDrives();
+  }
   if (fp === lastCloudHubFp) return;
   lastCloudHubFp = fp;
 
@@ -17914,13 +18078,15 @@ function renderNasHostSection() {
         const pct = Math.min(100, Math.max(0, Number(d.usedPercent) || 0));
         const sizeLabel = d.sizeGb > 0 ? `Còn trống ${d.freeGb} GB / ${d.sizeGb} GB` : 'Đang gắn';
         const kindTag = d.isExternal ? '🔌 Gắn rời / USB' : (d.fileSystem || 'Ổ cứng');
+        const isOsBlocked = Boolean(d.isOsDisk && !d.alreadyShared);
+        const osLabel = d.osName || 'Hệ điều hành';
         const btnLabel = d.alreadyShared ? '✅ Đang phát NAS' : '⚡ Bật NAS ngay';
         return `
-          <div class="nas-disk-card ${d.alreadyShared ? 'is-shared' : ''}">
+          <div class="nas-disk-card ${d.alreadyShared ? 'is-shared' : (isOsBlocked ? 'is-os-blocked' : '')}">
             <div>
               <div class="nas-disk-head">
                 <div class="nas-disk-title">${escapeHtml(d.shortLabel || d.label || d.path)}</div>
-                <span class="pill ${d.alreadyShared ? 'pill-ok' : 'pill-idle'}">${d.alreadyShared ? 'NAS ON' : escapeHtml(kindTag)}</span>
+                <span class="pill ${d.alreadyShared ? 'pill-ok' : (d.isOsDisk ? 'pill-warn' : 'pill-idle')}">${d.alreadyShared ? 'NAS ON' : (d.isOsDisk ? '🖥️ Chứa OS' : escapeHtml(kindTag))}</span>
               </div>
               <div class="nas-disk-meta"><code>${escapeHtml(d.path)}</code> • ${escapeHtml(sizeLabel)}</div>
               ${d.sizeGb > 0 ? `
@@ -17932,6 +18098,8 @@ function renderNasHostSection() {
               ${d.alreadyShared
                 ? `<button type="button" class="btn btn-xs btn-secondary" onclick="showNasHostMountGuide('${escapeJsAttr(d.shareId)}')">🔗 Địa chỉ Mount</button>
                    <button type="button" class="btn btn-xs btn-ghost" onclick="editNasHostShare('${escapeJsAttr(d.shareId)}')">✏️ Sửa</button>`
+                : isOsBlocked
+                ? `<button type="button" class="btn btn-xs btn-nas-os-blocked" disabled aria-disabled="true" title="Không thể dùng phân vùng chứa hệ điều hành làm ổ NAS. Nếu máy chỉ có 1 ổ đĩa, hãy phân vùng riêng không cài OS.">🚫 Chứa OS: ${escapeHtml(osLabel)}</button>`
                 : `<button type="button" class="btn btn-xs btn-primary" onclick="quickShareDiskAsNas('${escapeJsAttr(d.path)}', '${escapeJsAttr(d.suggestedName || d.shortLabel || d.path)}', '${escapeJsAttr(d.suggestedSlug || '')}')">${btnLabel}</button>
                    <button type="button" class="btn btn-xs btn-ghost" onclick="prefillNasHostForm('${escapeJsAttr(d.path)}', '${escapeJsAttr(d.suggestedName || '')}', '${escapeJsAttr(d.suggestedSlug || '')}')">⚙️ Tùy chỉnh</button>`}
             </div>
@@ -17942,7 +18110,12 @@ function renderNasHostSection() {
 
   if (sharesEl) {
     if (shares.length === 0) {
-      sharesEl.innerHTML = '<p class="muted small-text">Chưa có ổ cứng / phân vùng nào đang chia sẻ NAS trên máy này. Bấm "⚡ Bật NAS ngay" trên bất kỳ ổ đĩa nào ở trên!</p>';
+      const selfNodeId = meshData?.selfNodeId || '';
+      const remoteShared = (nasMeshState?.volumes || []).filter((v) => v && v.node_id && v.node_id !== selfNodeId);
+      const remoteHint = remoteShared.length > 0
+        ? `<br/><span>🌐 Hiện có <strong>${remoteShared.length} Shared Drive(s)</strong> từ máy TunLink khác ở mục <strong>Shared Drives</strong> bên dưới.</span>`
+        : '';
+      sharesEl.innerHTML = `<p class="muted small-text">Chưa có ổ cứng / phân vùng nào đang chia sẻ NAS trên máy này. Bấm "⚡ Bật NAS ngay" trên bất kỳ phân vùng dữ liệu không chứa OS nào ở trên!${remoteHint}</p>`;
     } else {
       sharesEl.innerHTML = shares.map((s) => {
         const statusPill = !s.enabled
@@ -18530,6 +18703,7 @@ async function submitNasHostSharePayload(payload) {
   lastCloudHubFp = '';
   renderCloudHub();
   renderNasHostSection();
+  loadNasMeshVolumes(true);
   return data;
 }
 
@@ -18562,7 +18736,6 @@ document.getElementById('nas-host-form')?.addEventListener('submit', async (e) =
     username: document.getElementById('nas-host-username')?.value.trim() || 'tunlink',
     password: document.getElementById('nas-host-password')?.value || '',
     readOnly: Boolean(document.getElementById('nas-host-readonly')?.checked),
-    allowOsDisk: Boolean(document.getElementById('nas-host-allow-os-disk')?.checked),
     autoRegisterHub: Boolean(document.getElementById('nas-host-register-hub')?.checked),
     syncToSwarm: Boolean(document.getElementById('nas-host-sync-swarm')?.checked),
     useForBackup: Boolean(document.getElementById('nas-host-use-backup')?.checked)
@@ -18595,6 +18768,7 @@ window.toggleNasHostShare = async function (shareId, patch) {
       lastCloudHubFp = '';
       renderCloudHub();
       renderNasHostSection();
+      loadNasMeshVolumes(true);
       showToast(`✅ Đã cập nhật trạng thái ổ NAS "${data.share?.name}".`);
     } else {
       showToast(`❌ ${data?.error || `Lỗi cập nhật (HTTP ${res.status})`}`);
@@ -18662,7 +18836,15 @@ async function loadNasMeshVolumes(force = false) {
 
 function renderNasMeshVolumes() {
   const pill = document.getElementById('nas-mesh-status-pill');
+  const countPill = document.getElementById('nas-mesh-count-pill');
   const listEl = document.getElementById('nas-mesh-volumes-list');
+  const vols = nasMeshState.volumes || [];
+  const onlineCount = vols.filter((v) => v.status === 'online').length;
+  if (countPill) {
+    countPill.textContent = `${onlineCount}/${vols.length} Shared Drives`;
+    countPill.className = `pill ${onlineCount > 0 ? 'pill-ok' : 'pill-idle'}`;
+  }
+  renderExplorerSharedDrives();
   if (pill) {
     const listener = nasMeshState.listener;
     const mesh = nasMeshState.mesh;
@@ -18672,44 +18854,52 @@ function renderNasMeshVolumes() {
     } else if (mesh?.meshIp) {
       pill.textContent = `Mesh: ${mesh.meshIp}`;
     } else {
-      pill.textContent = 'Mesh: Loopback / Relay';
+      pill.textContent = 'LAN / Relay';
     }
   }
   if (!listEl) return;
-  const vols = nasMeshState.volumes || [];
   if (vols.length === 0) {
-    listEl.innerHTML = '<p class="muted small-text">Chưa có NAS Volume nào được chia sẻ trên Mesh.</p>';
+    listEl.innerHTML = '<p class="muted small-text">Chưa có Shared Drive nào được chia sẻ trên mạng TunLink.</p>';
     return;
   }
+  const selfNodeId = meshData?.selfNodeId || '';
   listEl.innerHTML = vols.map((v) => {
     const isOnline = v.status === 'online';
+    const isSelf = Boolean(selfNodeId && v.node_id === selfNodeId);
+    const hostBadge = isSelf
+      ? '<span class="pill pill-idle">🏠 Máy này</span>'
+      : `<span class="pill pill-blue">💻 Máy: ${escapeHtml(v.node_name || v.node_id)}</span>`;
     const statusBadge = isOnline
       ? '<span style="color:#22c55e;font-weight:600;">● online</span>'
       : `<span style="color:#94a3b8;">○ offline</span>`;
     const osWarn = v.os_disk_warning
-      ? ' <span title="Đang chia sẻ phân vùng OS disk" style="color:#f59e0b;">⚠️ OS disk</span>'
+      ? ' <span title="Phân vùng chứa OS" style="color:#f59e0b;">⚠️ OS</span>'
       : '';
     const lastSeen = v.last_seen ? new Date(v.last_seen).toLocaleString() : '—';
     const freeStr = fmtNasBytes(v.free_bytes);
     const totalStr = fmtNasBytes(v.total_bytes);
     const aclBadge = v.access_mode === 'ro' ? '👁️ ro' : '✍️ rw';
+    const endpointLabel = v.mesh_ip
+      ? `${v.mesh_ip}:${v.port || 48790}`
+      : (v.lan_ip ? `${v.lan_ip}:${v.http_port || 48788}` : 'LAN / Relay');
     return `
       <div class="file-row" style="${isOnline ? '' : 'opacity:0.65;'}">
         <div class="file-meta">
-          <div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <strong>${escapeHtml(v.label || v.volume_id)}</strong>
-            <span class="muted small-text">(${escapeHtml(v.node_name || v.node_id)} / <code>${escapeHtml(v.volume_id)}</code>)</span>
+            ${hostBadge}
+            <span class="muted small-text">(<code>${escapeHtml(v.volume_id)}</code>)</span>
             ${statusBadge}
             <span class="pill small-text">${escapeHtml(aclBadge)}</span>
             <span class="pill small-text">${escapeHtml(v.fs_type || 'unknown')}</span>${osWarn}
           </div>
           <div class="small-text muted">
-            ${freeStr} trống / ${totalStr} • Endpoint: <code>${escapeHtml(v.mesh_ip || 'relay')}:${escapeHtml(String(v.port || 48790))}</code> • Last seen: ${escapeHtml(lastSeen)}
+            ${freeStr} trống / ${totalStr} • Endpoint: <code>${escapeHtml(endpointLabel)}</code> • Last seen: ${escapeHtml(lastSeen)}
           </div>
         </div>
         <div class="btn-group">
-          <button type="button" class="btn btn-xs btn-accent" ${isOnline ? '' : 'disabled'} onclick="openNasMeshBrowser('${escapeJsAttr(v.node_id)}', '${escapeJsAttr(v.volume_id)}', '')">📂 Duyệt</button>
-          <button type="button" class="btn btn-xs btn-secondary" onclick="showNasMeshMountScripts('${escapeJsAttr(v.node_id)}', '${escapeJsAttr(v.volume_id)}')">🔗 Mount</button>
+          <button type="button" class="btn btn-xs btn-accent" ${isOnline ? '' : 'disabled'} onclick="openNasMeshBrowser('${escapeJsAttr(v.node_id)}', '${escapeJsAttr(v.volume_id)}', '')">📂 Mở Shared Drive</button>
+          <button type="button" class="btn btn-xs btn-secondary" onclick="showNasMeshMountScripts('${escapeJsAttr(v.node_id)}', '${escapeJsAttr(v.volume_id)}')">🔗 Mount ổ mạng</button>
         </div>
       </div>`;
   }).join('');
@@ -19050,6 +19240,7 @@ window.deleteNasHostShare = async function (shareId) {
     lastCloudHubFp = '';
     renderCloudHub();
     renderNasHostSection();
+    loadNasMeshVolumes(true);
     showToast('🗑️ Đã tắt chia sẻ NAS (dữ liệu ổ cứng giữ nguyên).');
   } else {
     showToast(`❌ ${data?.error || `Lỗi tắt chia sẻ (HTTP ${res.status})`}`);

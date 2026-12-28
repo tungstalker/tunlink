@@ -673,7 +673,7 @@ export class MeshDiscovery {
           }
           const resolvedPlatform = wsProf.platform || peer.platform || 'android';
           const isMobileWs = resolvedPlatform === 'android';
-          this.trustedProfiles.set(peerId, {
+          const wsMergedProfile = {
             ...wsProf,
             version: wsProf.version || peer.version || '',
             nodeId: peer.nodeId,
@@ -683,6 +683,8 @@ export class MeshDiscovery {
             deviceType: wsProf.deviceType || (isMobileWs ? 'mobile' : 'desktop'),
             lanIp: wsProf.lanIp || peer.lanIp || '',
             httpPort: wsProf.httpPort || peer.httpPort || 48788,
+            tailscaleIp: wsProf.tailscaleIp || wsProf.tailscale?.selfIp || peer.tailscaleIp || '',
+            nasVolumes: Array.isArray(wsProf.nasVolumes) ? wsProf.nasVolumes : [],
             lanUrl: peer.lanUrl || '',
             remoteUrl: peer.remoteUrl || '',
             activeUrl: 'agent-ws://' + peerId,
@@ -695,7 +697,11 @@ export class MeshDiscovery {
             conflictNodeId: '',
             lastSync: this.agentTunnel.getSessionLastAppRxAt?.(peerId) || Date.now(),
             source: isMobileWs ? 'mobile-tunnel' : 'desktop-tunnel'
-          });
+          };
+          this.trustedProfiles.set(peerId, wsMergedProfile);
+          if (this.onPeerProfileUpdated) {
+            try { this.onPeerProfileUpdated(peerId, wsMergedProfile); } catch {}
+          }
           synced = true;
         }
       }

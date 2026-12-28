@@ -1887,6 +1887,7 @@
               </div>
 
               <div id="exp-roots" class="roots-bar mt-8"></div>
+              <div id="exp-shared-drives" class="roots-bar mt-8 hidden"></div>
               <div id="exp-list" class="explorer-list mt-12">
                 <p class="muted">Chọn máy để duyệt toàn bộ thư mục & file trên máy đó.</p>
               </div>
@@ -3375,7 +3376,7 @@
                   </div>
                 </div>
                 <p class="muted small-text">
-                  Chọn bất kỳ máy nào trong mạng để biến <strong>1 ổ cứng vật lý</strong> (vd: <code>F:\</code> NAS 2TB), <strong>1 phân vùng</strong>, hoặc <strong>1 thư mục bất kỳ</strong> thành <strong>Ổ NAS WebDAV độc lập</strong>. Các máy Windows / macOS / Linux / Điện thoại và Local AI có thể truy cập riêng biệt mà không ảnh hưởng tới các ổ đĩa khác.
+                  Chọn bất kỳ máy nào trong mạng để biến <strong>1 ổ cứng vật lý</strong> (vd: <code>F:\</code> NAS 2TB), <strong>1 phân vùng</strong>, hoặc <strong>1 thư mục dữ liệu</strong> thành <strong>Ổ NAS WebDAV độc lập</strong>. Phân vùng có chứa hệ điều hành sẽ bị khóa (nếu máy chỉ có 1 ổ đĩa, hãy phân vùng riêng không cài OS). Khi bật NAS trên máy này, các máy TunLink khác trong Swarm sẽ tự thấy trong mục <strong>Shared Drives</strong>.
                 </p>
 
                 <div id="nas-host-disks-grid" class="nas-disk-grid mt-8"></div>
@@ -3417,7 +3418,6 @@
                         <label class="checkbox-inline"><input type="checkbox" id="nas-host-register-hub" checked /><span>🗄️ Tự gắn vào TunLink Cloud &amp; AI</span></label>
                         <label class="checkbox-inline"><input type="checkbox" id="nas-host-sync-swarm" checked /><span>🔁 Đồng bộ sang Swarm</span></label>
                         <label class="checkbox-inline"><input type="checkbox" id="nas-host-use-backup" checked /><span>🛡️ Dùng làm ổ Backup</span></label>
-                        <label class="checkbox-inline" title="Bắt buộc nếu chia sẻ thư mục gốc hệ điều hành (nên ưu tiên HDD/phân vùng dữ liệu)"><input type="checkbox" id="nas-host-allow-os-disk" /><span>⚠️ Cho phép ổ OS (không khuyến nghị)</span></label>
                       </div>
                       <div class="btn-group">
                         <button type="button" id="btn-nas-host-cancel" class="btn btn-ghost btn-xs hidden">Hủy sửa</button>
@@ -3433,13 +3433,14 @@
                 <div id="nas-mesh-panel" class="mt-16" style="border-top:1px solid var(--border,rgba(148,163,184,0.2));padding-top:12px;">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                      <strong>🌐 Distributed Virtual NAS (Mesh)</strong>
+                      <strong>🌐 Shared Drives — Ổ đĩa NAS dùng chung trên mạng TunLink</strong>
+                      <span id="nas-mesh-count-pill" class="pill pill-idle">0 Shared Drives</span>
                       <span id="nas-mesh-status-pill" class="pill small-text">Mesh: checking...</span>
                     </div>
-                    <button type="button" id="btn-nas-mesh-refresh" class="btn btn-xs btn-secondary">🔄 Làm mới Volumes</button>
+                    <button type="button" id="btn-nas-mesh-refresh" class="btn btn-xs btn-secondary">🔄 Làm mới Shared Drives</button>
                   </div>
                   <p class="muted small-text mt-4">
-                    Khám phá thống nhất các phân vùng NAS trên toàn bộ máy TunLink (Tailscale / Headscale <code>100.x.y.z</code>). Hỗ trợ stream Range cho Web/Android, upload resumable theo chunk, và mount thành ổ mạng.
+                    Hiển thị tự động mọi ổ NAS đã bật trên bất kỳ máy TunLink nào trong Swarm (hoạt động qua cả <strong>LAN</strong> và <strong>Tailscale / Headscale</strong> <code>100.x.y.z</code>). Hỗ trợ duyệt trực tiếp ở đây hoặc trong tab Explorer, stream Range, upload resumable và mount thành ổ mạng.
                   </p>
                   <div id="nas-mesh-volumes-list" class="files-list mt-8"></div>
                   <div id="nas-mesh-mount-box" class="nas-mount-box hidden mt-8"></div>
