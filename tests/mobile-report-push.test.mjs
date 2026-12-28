@@ -186,6 +186,7 @@ test('Direct mobile report push is wired across tunnel, server, Rust, Kotlin, an
   assert.match(tunnelSrc, /onPeerConnected/);
 
   const serverSrc = fs.readFileSync(path.join(root, 'src/server.mjs'), 'utf8');
+  assert.match(serverSrc, /pathname\.startsWith\('\/api\/mobile\/reports\/'\)/);
   assert.match(serverSrc, /\/api\/mobile\/reports/);
   assert.match(serverSrc, /\/api\/mobile\/reports\/settings/);
   assert.match(serverSrc, /\/api\/mobile\/reports\/test/);

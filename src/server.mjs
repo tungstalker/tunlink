@@ -404,7 +404,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.184';
+let APP_VERSION = '5.25.185';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -11103,6 +11103,8 @@ async function handleRequestInner(req, res) {
       pathname.startsWith('/api/ecosystem/') ||
       pathname.startsWith('/api/chat-bridge/') ||
       pathname.startsWith('/api/evolve/') ||
+      pathname === '/api/mobile/reports' ||
+      pathname.startsWith('/api/mobile/reports/') ||
       pathname.startsWith('/api/self-evolve/') ||
       pathname.startsWith('/api/owner/') ||
       pathname.startsWith('/api/learning/') ||
@@ -11136,6 +11138,9 @@ async function handleRequestInner(req, res) {
         : getWebAuthContext(req, pathname);
       if (!webCtx.ok && req.method === 'POST' && pathname === '/api/ai-bus/ask' && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-relay', controlDenied: false };
+      }
+      if (!webCtx.ok && (pathname === '/api/mobile/reports' || pathname.startsWith('/api/mobile/reports/')) && (isMobileOrLocalAuthorized(req) || isSwarmPeerAuthorized(req))) {
+        webCtx = { ok: true, isLocal: isLocalRequest(req), authMethod: 'mobile-or-peer', controlDenied: false };
       }
       if (!webCtx.ok) {
         if (webCtx.controlDenied) {
