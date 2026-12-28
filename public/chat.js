@@ -4427,6 +4427,7 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false,
         projectId: proj.projectId || '',
         nasFolder,
         conversationId: activeConversationId || '',
+        memoryProfile: getActiveChatMemoryProfile(),
         requestAlliance: allyChoice.enabled,
         allianceScope: allyChoice.scope,
         allianceGroupId: allyChoice.groupId,
@@ -9271,8 +9272,135 @@ window.installBuiltinSkillOrRule = async function (kind, templateId) {
   }
 };
 
+let chatProfilesState = {
+  profiles: [],
+  activeSwarmId: 'local',
+  activeProfile: (() => {
+    try { return localStorage.getItem('tunlink_mcp_memory_profile') || 'default'; } catch { return 'default'; }
+  })()
+};
+
+function getActiveChatMemoryProfile() {
+  return String(chatProfilesState.activeProfile || 'default').trim() || 'default';
+}
+
+function saveChatMemoryProfile(swarmKey, slug) {
+  const clean = String(slug || 'default').trim() || 'default';
+  chatProfilesState.activeProfile = clean;
+  try {
+    if (swarmKey) localStorage.setItem(`tunlink_mcp_memory_profile::${swarmKey}`, clean);
+    localStorage.setItem('tunlink_mcp_memory_profile', clean);
+  } catch {}
+}
+
+function renderChatProfileSelector() {
+  const sel = document.getElementById('hdr-chat-profile');
+  if (!sel) return;
+  const list = Array.isArray(chatProfilesState.profiles) && chatProfilesState.profiles.length > 0
+    ? chatProfilesState.profiles
+    : [{ slug: 'default', name: 'Mặc định (Swarm)', skills: [], rules: [], plugins: [] }];
+  sel.innerHTML = list.map((p) => {
+    const sCnt = Array.isArray(p.skills) ? p.skills.filter((x) => x?.enabled !== false).length : 0;
+    const rCnt = Array.isArray(p.rules) ? p.rules.filter((x) => x?.enabled !== false).length : 0;
+    const pCnt = Array.isArray(p.plugins) ? p.plugins.filter((x) => x?.enabled !== false).length : 0;
+    const meta = (sCnt || rCnt || pCnt) ? ` (${sCnt}S•${rCnt}R•${pCnt}P)` : '';
+    return `<option value="${escapeHtml(p.slug)}">🧠 ${escapeHtml(p.name || p.slug)}${meta}</option>`;
+  }).join('');
+  if (list.some((p) => p.slug === chatProfilesState.activeProfile)) {
+    sel.value = chatProfilesState.activeProfile;
+  } else {
+    chatProfilesState.activeProfile = list[0]?.slug || 'default';
+    sel.value = chatProfilesState.activeProfile;
+  }
+}
+
+async function loadChatMemoryProfiles() {
+  try {
+    const res = await fetch('/api/memory/profiles', { cache: 'no-store' });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok || !Array.isArray(data.profiles)) return;
+    const swarmKey = data.activeSwarmId || 'local';
+    chatProfilesState.activeSwarmId = swarmKey;
+    chatProfilesState.profiles = data.profiles;
+    let saved = 'default';
+    try {
+      saved = localStorage.getItem(`tunlink_mcp_memory_profile::${swarmKey}`) ||
+        localStorage.getItem('tunlink_mcp_memory_profile') ||
+        'default';
+    } catch {}
+    chatProfilesState.activeProfile = data.profiles.some((p) => p.slug === saved)
+      ? saved
+      : (data.profiles[0]?.slug || 'default');
+    renderChatProfileSelector();
+  } catch {}
+}
+
+async function packCurrentSkillsHarnessToProfile(btn) {
+  const slug = getActiveChatMemoryProfile();
+  const activeProf = (chatProfilesState.profiles || []).find((p) => p.slug === slug);
+  if (!activeProf) return showToast('⚠️ Chưa tải xong danh sách Profile.');
+  const prevText = btn?.textContent || '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang gói...'; }
+  try {
+    const wsKey = getCurrentWorkspaceKeyForSkills();
+    const srRes = await fetch(`/api/chat/skills-rules?workspaceKey=${encodeURIComponent(wsKey)}`, { cache: 'no-store' });
+    const srData = await safeReadJson(srRes);
+    if (!srRes.ok || !srData?.ok) throw new Error(srData?.error || `HTTP ${srRes.status}`);
+    const effHarness = srData.profile?.harness || srData.globalProfile?.harness || {};
+    const packedSkills = (srData.skills || []).filter((s) => s && s.enabled !== false).map((s) => ({
+      id: s.id,
+      name: s.name,
+      icon: s.icon || '⚡',
+      description: s.description || '',
+      triggerKeywords: Array.isArray(s.triggerKeywords) ? s.triggerKeywords : [],
+      content: s.content || '',
+      source: s.sourceRepo || 'tunlink-chat',
+      enabled: true
+    }));
+    const packedRules = (srData.rules || []).filter((r) => r && r.enabled !== false).map((r) => ({
+      id: r.id,
+      name: r.name,
+      icon: r.icon || '🛡️',
+      priority: r.priority || 'high',
+      content: r.content || '',
+      enabled: true
+    }));
+    const res = await fetch('/api/memory/profiles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        slug: activeProf.slug,
+        name: activeProf.name || activeProf.slug,
+        harness: effHarness,
+        skills: packedSkills,
+        rules: packedRules,
+        plugins: Array.isArray(activeProf.plugins) ? activeProf.plugins : []
+      })
+    });
+    const out = await safeReadJson(res);
+    if (!res.ok || !out?.ok) throw new Error(out?.error || `HTTP ${res.status}`);
+    if (Array.isArray(out.profiles)) {
+      chatProfilesState.profiles = out.profiles;
+      renderChatProfileSelector();
+    }
+    showToast(`✅ Đã gói Harness + ${packedSkills.length} Skill + ${packedRules.length} Rule vào Profile "${activeProf.name || activeProf.slug}"!`);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi gói vào Profile'}`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = prevText || '📦 Gói vào Profile'; }
+  }
+}
+
 function initSkillsRulesControls() {
   fetchSkillsRulesState();
+  loadChatMemoryProfiles();
+  document.getElementById('hdr-chat-profile')?.addEventListener('change', (e) => {
+    const next = String(e.target?.value || 'default').trim() || 'default';
+    saveChatMemoryProfile(chatProfilesState.activeSwarmId, next);
+    const prof = (chatProfilesState.profiles || []).find((p) => p.slug === next);
+    showToast(`🧠 Chat AI đang dùng Profile: ${prof?.name || next}`);
+  });
+  document.getElementById('btn-sr-pack-to-profile')?.addEventListener('click', (e) => packCurrentSkillsHarnessToProfile(e.currentTarget));
   document.getElementById('btn-open-skills-rules')?.addEventListener('click', () => openSkillsRulesModal('skills'));
   document.getElementById('btn-menu-skills-rules')?.addEventListener('click', () => {
     closeMobileMenu();

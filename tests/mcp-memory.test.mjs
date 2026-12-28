@@ -13,7 +13,12 @@ import {
   buildMcpClientConfigs,
   estimateMemoryTokens
 } from '../src/mcp-memory-service.mjs';
-import { McpMemoryProfileManager, normalizeProfileSlug } from '../src/mcp-memory-profiles.mjs';
+import {
+  McpMemoryProfileManager,
+  normalizeProfileSlug,
+  mergeProfileHarness,
+  buildProfileCapabilityPrompt
+} from '../src/mcp-memory-profiles.mjs';
 
 function makeTempDir(prefix = 'tunlink-mcp-mem-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -712,4 +717,132 @@ test('8. Profile creation regressions: Vietnamese slug/namespace normalization, 
     false,
     'mcp-prof-auto-inject must not be wrapped in nested <label>'
   );
+});
+
+test('9. Profile bundle: Harness, Skills, Rules & Plugins persistence, secret guard, merge & Chat AI integration', async () => {
+  const dir = makeTempDir('tunlink-mcp-prof-bundle-');
+  const sharedStore = new McpMemoryStore({ dbPath: path.join(dir, 'mcp-memory.sqlite') });
+  const mgr = new McpMemoryProfileManager({ dataDir: dir, sharedStore });
+
+  try {
+    // Secret guard blocks API key inside skill/rule/harness content
+    assert.throws(
+      () => mgr.upsertProfile({
+        slug: 'leak-skill',
+        name: 'Leak Skill',
+        skills: [{ name: 'Bad', content: 'use sk-tl-abcdef1234567890abcdef' }]
+      }),
+      (e) => e.code === 'MEMORY_SECRET_BLOCKED'
+    );
+    assert.throws(
+      () => mgr.upsertProfile({
+        slug: 'leak-rule',
+        name: 'Leak Rule',
+        rules: [{ name: 'Bad', content: 'Authorization: Bearer abcdefghijklmnopqrstuvwx' }]
+      }),
+      (e) => e.code === 'MEMORY_SECRET_BLOCKED'
+    );
+    assert.throws(
+      () => mgr.upsertProfile({
+        slug: 'leak-harness',
+        name: 'Leak Harness',
+        harness: { verifyChecklist: 'sk-tl-abcdef1234567890abcdef' }
+      }),
+      (e) => e.code === 'MEMORY_SECRET_BLOCKED'
+    );
+
+    const saved = mgr.upsertProfile({
+      slug: 'bundled',
+      name: 'Bundled Profile',
+      harness: {
+        stackLabel: 'Node ESM',
+        testCommand: 'node --test',
+        protectedPaths: ['data/', '.env'],
+        verifyChecklist: 'Run tests before push.'
+      },
+      rules: [
+        { id: 'r-normal', name: 'Normal Rule', priority: 'normal', content: 'Keep diffs small.', enabled: true },
+        { id: 'r-always', name: 'Always Rule', priority: 'always', content: 'No fake results.', enabled: true },
+        { id: 'r-off', name: 'Disabled Rule', priority: 'always', content: 'Should not appear.', enabled: false }
+      ],
+      skills: [
+        { id: 's-global', name: 'Token Saver', triggerKeywords: [], content: 'Be concise.', enabled: true },
+        { id: 's-debug', name: 'Debug Skill', triggerKeywords: ['bug', 'lỗi'], content: 'Find root cause first.', enabled: true },
+        { id: 's-other', name: 'CSS Skill', triggerKeywords: ['css', 'animation'], content: 'Use transform only.', enabled: true },
+        { id: 's-off', name: 'Off Skill', triggerKeywords: [], content: 'Disabled content.', enabled: false }
+      ],
+      plugins: [
+        { id: 'p-sp', name: 'Superpowers', source: 'antigravity', description: 'Dev workflow', capabilities: ['tdd', 'debug'], enabled: true },
+        { id: 'p-off', name: 'Disabled Plugin', source: 'other', description: 'Hidden', capabilities: ['x'], enabled: false }
+      ]
+    }, { nodeId: 'host-01' });
+
+    assert.equal(saved.profile.harness.stackLabel, 'Node ESM');
+    assert.equal(saved.profile.skills.length, 4);
+    assert.equal(saved.profile.rules.length, 3);
+    assert.equal(saved.profile.plugins.length, 2);
+
+    // Partial update preserves existing bundle intact
+    const patched = mgr.upsertProfile({
+      slug: 'bundled',
+      name: 'Bundled Profile v2'
+    }, { nodeId: 'host-01' });
+    assert.equal(patched.profile.name, 'Bundled Profile v2');
+    assert.equal(patched.profile.harness.testCommand, 'node --test');
+    assert.equal(patched.profile.skills.length, 4);
+    assert.equal(patched.profile.rules.length, 3);
+    assert.equal(patched.profile.plugins.length, 2);
+
+    // Persistence across reload
+    const sharedStore2 = new McpMemoryStore({ dbPath: path.join(dir, 'mcp-memory.sqlite') });
+    const mgr2 = new McpMemoryProfileManager({ dataDir: dir, sharedStore: sharedStore2 });
+    try {
+      const reloaded = mgr2.getProfile('bundled');
+      assert.equal(reloaded.harness.stackLabel, 'Node ESM');
+      assert.equal(reloaded.skills.length, 4);
+      assert.equal(reloaded.plugins.length, 2);
+
+      // mergeProfileHarness unions protectedPaths & preserves non-empty overrides
+      const mergedH = mergeProfileHarness(
+        { stackLabel: 'Base', buildCommand: 'node --check', protectedPaths: ['src/auth.mjs'], verifyChecklist: 'Base check.' },
+        reloaded
+      );
+      assert.equal(mergedH.stackLabel, 'Node ESM');
+      assert.equal(mergedH.buildCommand, 'node --check');
+      assert.ok(mergedH.protectedPaths.includes('src/auth.mjs'));
+      assert.ok(mergedH.protectedPaths.includes('data/'));
+      assert.ok(mergedH.verifyChecklist.includes('Run tests before push.'));
+      assert.ok(mergedH.verifyChecklist.includes('Base check.'));
+
+      // buildProfileCapabilityPrompt honors priority, keyword matching & enabled flags
+      const promptBlock = buildProfileCapabilityPrompt(reloaded, { instruction: 'Sửa lỗi bug này giúp anh' });
+      assert.ok(promptBlock.includes('<profile_bundle profile="bundled"'));
+      assert.ok(promptBlock.includes('Node ESM'));
+      assert.ok(promptBlock.indexOf('Always Rule') < promptBlock.indexOf('Normal Rule'));
+      assert.equal(promptBlock.includes('Disabled Rule'), false);
+      assert.ok(promptBlock.includes('Token Saver'));
+      assert.ok(promptBlock.includes('Debug Skill'));
+      assert.equal(promptBlock.includes('CSS Skill'), false);
+      assert.equal(promptBlock.includes('Off Skill'), false);
+      assert.ok(promptBlock.includes('Superpowers'));
+      assert.equal(promptBlock.includes('Disabled Plugin'), false);
+    } finally {
+      await mgr2.closeAll();
+    }
+  } finally {
+    await mgr.closeAll();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Static integration checks across Chat AI & backend
+  const chatHtml = fs.readFileSync(path.resolve('public/chat.html'), 'utf8');
+  const chatJs = fs.readFileSync(path.resolve('public/chat.js'), 'utf8');
+  const serverMjs = fs.readFileSync(path.resolve('src/server.mjs'), 'utf8');
+  const swarmMjs = fs.readFileSync(path.resolve('src/swarm.mjs'), 'utf8');
+  assert.ok(chatHtml.includes('id="hdr-chat-profile"'));
+  assert.ok(chatHtml.includes('id="btn-sr-pack-to-profile"'));
+  assert.ok(chatJs.includes('memoryProfile: getActiveChatMemoryProfile()'));
+  assert.ok(serverMjs.includes("memoryProfile: String(body.memoryProfile || body.profile || '').trim().toLowerCase()"));
+  assert.ok(swarmMjs.includes('buildProfileCapabilityPrompt'));
+  assert.ok(swarmMjs.includes('mergeProfileHarness'));
 });

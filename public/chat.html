@@ -278,6 +278,7 @@
           <button type="button" id="btn-fullscreen-toggle" class="btn btn-xs btn-ghost" title="Bật / Tắt toàn màn hình trình duyệt">⛶ Full</button>
           <button type="button" id="btn-toggle-right-dock" class="btn btn-xs btn-accent" title="Ẩn / Hiện cột Module bên phải">🧩 Module <span id="right-dock-count-badge" class="mini-count">3</span></button>
           <button type="button" id="btn-open-skills-rules" class="btn btn-xs btn-accent" title="Cài đặt Skill, Rule, Harness, Lưu ý &amp; Ma trận file cho dự án">🧩 Skill • Rule • Harness <span id="skills-rules-count-badge" class="mini-count">0</span></button>
+          <select id="hdr-chat-profile" class="hdr-model-select" style="max-width:175px;" title="Chọn Profile Bộ nhớ AI + Harness + Skill + Plugin khi chat"></select>
           <div id="chat-ui-mode-switcher" class="ui-mode-switcher" role="group" aria-label="Chế độ Chat Easy / Advanced">
             <button type="button" id="btn-chat-mode-easy" class="ui-mode-btn" data-ui-mode="easy" title="Giao diện Chat đơn giản, chỉ hiện khung chat &amp; danh sách hội thoại">✨ <span>Easy</span></button>
             <button type="button" id="btn-chat-mode-advanced" class="ui-mode-btn active" data-ui-mode="advanced" title="Giao diện Chat đầy đủ tất cả cài đặt, sao lưu &amp; module">🛠️ <span>Advanced</span></button>
@@ -1414,7 +1415,10 @@
           <strong>🧩 Cấu hình Dự án: Skill • Rule • Harness • Ma trận</strong>
           <span id="sr-scope-pill" class="pill pill-done">🌐 Áp dụng toàn cục</span>
         </div>
-        <button type="button" id="btn-close-skills-rules" class="btn btn-xs btn-ghost">✕</button>
+        <div class="btn-group" style="display:flex;align-items:center;gap:6px;">
+          <button type="button" id="btn-sr-pack-to-profile" class="btn btn-xs btn-accent" title="Gói Harness, Skill &amp; Rule hiện tại vào Profile đang chọn trên Host">📦 Gói vào Profile</button>
+          <button type="button" id="btn-close-skills-rules" class="btn btn-xs btn-ghost">✕</button>
+        </div>
       </div>
 
       <p class="hdr-sub" style="margin:0 0 8px;">

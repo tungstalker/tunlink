@@ -58,6 +58,7 @@ import {
   buildExecutionWaves
 } from './workflow-engine.mjs';
 import { analyzeProjectDependencyMatrix } from './project-matrix.mjs';
+import { buildProfileCapabilityPrompt, mergeProfileHarness } from './mcp-memory-profiles.mjs';
 import { extractNasActionsFromReply } from './nas-webdav.mjs';
 import { buildVmSummaryForAiPrompt, extractVmActionsFromReply } from './vm-manager.mjs';
 import { getToolsStatus as defaultGetToolsStatus, buildInstalledToolsPromptBlock } from './tool-installer.mjs';
@@ -6356,7 +6357,7 @@ export class SwarmOrchestrator {
   }
 
   // Main Entry: Start a Chat / Auto-Swarm Job (returns immediately with jobId, runs async with live updates!)
-  async submitChatRequest({ text, attachments = [], mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', nasFolder = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', workflowOverride = null, callback = null }) {
+  async submitChatRequest({ text, attachments = [], mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', nasFolder = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', memoryProfile = '', workflowOverride = null, callback = null }) {
     const cleanAttachments = (Array.isArray(attachments) ? attachments : [])
       .filter((a) => a && typeof a === 'object' && a.id)
       .slice(0, 8)
@@ -6613,6 +6614,7 @@ export class SwarmOrchestrator {
       saveJsonArray(this.conversationsPath, this.conversations, 200);
     }
 
+    const cleanMemoryProfile = String(memoryProfile || '').trim().toLowerCase();
     // Record user message in chat (scoped strictly to activeConvId)
     const userMsg = this.appendChat({
       conversationId: activeConvId,
@@ -6620,7 +6622,7 @@ export class SwarmOrchestrator {
       sender,
       text: displayText,
       attachments: cleanAttachments,
-      meta: { mode, leadAi: chosenLead, routingReason: finalRoutingReason, hostNodeId: resolvedHostId, projectId: resolvedProjectId, swarmId: targetSwarmId }
+      meta: { mode, leadAi: chosenLead, routingReason: finalRoutingReason, hostNodeId: resolvedHostId, projectId: resolvedProjectId, swarmId: targetSwarmId, ...(cleanMemoryProfile ? { memoryProfile: cleanMemoryProfile } : {}) }
     });
 
     const jobId = `swarm-${crypto.randomBytes(5).toString('hex')}`;
@@ -6655,6 +6657,7 @@ export class SwarmOrchestrator {
     const job = {
       id: jobId,
       swarmId: targetSwarmId,
+      memoryProfile: cleanMemoryProfile,
       conversationId: activeConvId,
       mode,
       explicitPin: Boolean(explicitPin),
@@ -6872,16 +6875,32 @@ export class SwarmOrchestrator {
         }
       } catch {}
     }
-    const skillsRulesHint = this.localAiSkills
+    let activeProfile = null;
+    if (this.centralMemoryProfiles) {
+      try {
+        activeProfile = this.centralMemoryProfiles.resolveProfileForRequest({
+          explicitSlug: job.memoryProfile || '',
+          project: job.projectId || ''
+        });
+      } catch {
+        activeProfile = this.centralMemoryProfiles.getProfile('default');
+      }
+    }
+    const profileCapabilitiesHint = activeProfile
+      ? buildProfileCapabilityPrompt(activeProfile, { instruction: job.instruction, maxChars: 4800 })
+      : '';
+    const baseSkillsRulesHint = this.localAiSkills
       ? this.localAiSkills.buildPromptContext({
           instruction: job.instruction,
           workspaceKey: jobWorkspaceKey,
           matrixSummary: matrixSummaryForPrompt
         })
       : '';
-    const effectiveHarness = this.localAiSkills && typeof this.localAiSkills.getEffectiveHarness === 'function'
+    const skillsRulesHint = [profileCapabilitiesHint, baseSkillsRulesHint].filter(Boolean).join('\n\n');
+    const baseEffectiveHarness = this.localAiSkills && typeof this.localAiSkills.getEffectiveHarness === 'function'
       ? this.localAiSkills.getEffectiveHarness(jobWorkspaceKey)
       : null;
+    const effectiveHarness = mergeProfileHarness(baseEffectiveHarness, activeProfile);
 
     // 0B. Instant Fast-Path: Direct Ollama / Hugging Face GGUF Pull (skips slow 1-2 min LLM planning!)
     const pullIntent = parseDirectOllamaPullIntent(job.instruction);
@@ -7095,10 +7114,28 @@ export class SwarmOrchestrator {
       const authOtpHint = buildAuthOtpPromptBlock(this.aiPool, this.cloudHub);
       const nasPromptBlock = buildNasContextPromptBlock(nasHydrated);
       let memoryHint = '';
+      if (this.centralMemoryProfiles && activeProfile && activeProfile.autoInject !== false && this.getConfig()?.memoryAutoInject !== false) {
+        try {
+          const bundle = this.centralMemoryProfiles.getServiceForProfile(activeProfile.slug);
+          if (bundle) {
+            const cRes = await bundle.service.buildPreInjectContext({
+              prompt: job.instruction,
+              project: job.projectId || '',
+              profile: bundle.profile,
+              maxTokens: bundle.profile.maxTokens || Number(process.env.MEMORY_INJECT_MAX_TOKENS || this.getConfig()?.memoryInjectMaxTokens || 600),
+              timeoutMs: 300
+            });
+            if (cRes?.injected && cRes.text) {
+              memoryHint = cRes.text;
+            }
+          }
+        } catch {}
+      }
       if (this.localMemory && typeof this.localMemory.buildPromptContext === 'function') {
         try {
           const memRes = await this.localMemory.buildPromptContext(job.instruction, { projectKey: jobWorkspaceKey, topK: 3, maxTokens: 1500 });
-          memoryHint = typeof memRes === 'string' ? memRes : (memRes?.context || '');
+          const localTxt = typeof memRes === 'string' ? memRes : (memRes?.context || '');
+          if (localTxt) memoryHint = [memoryHint, localTxt].filter(Boolean).join('\n\n');
         } catch {}
       }
       const projectContextHint = this._getProjectContextBlock(job, 2800);
@@ -7183,6 +7220,7 @@ export class SwarmOrchestrator {
             model: job.leadAi.model,
             pinEngine: Boolean(job.explicitPin),
             wantsLocalPrivacy: Boolean(job.intent?.wantsLocalPrivacy),
+            memoryProfile: activeProfile?.slug || job.memoryProfile || '',
             images: jobImages,
             imageParts: jobImageParts,
             signal: jobAbort?.signal || null,

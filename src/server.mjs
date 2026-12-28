@@ -456,7 +456,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.209';
+let APP_VERSION = '5.25.210';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -10435,6 +10435,7 @@ async function handleRequestInner(req, res) {
           nasFolder: body.nasFolder || '',
           conversationId: body.conversationId || '',
           swarmId: body.swarmId || '',
+          memoryProfile: String(body.memoryProfile || body.profile || '').trim().toLowerCase(),
           requestAlliance: Boolean(body.requestAlliance),
           allianceScope: body.allianceScope || '',
           allianceGroupId: body.allianceGroupId || '',

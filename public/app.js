@@ -30896,6 +30896,7 @@ if (document.readyState === 'loading') {
     hostNodeName: '',
     stats: { total: 0, verified: 0, inferred: 0, draft: 0, namespaces: 0 },
     mcpConfigs: null,
+    stagedPack: null,
     searchTimer: null,
     bound: false,
     headerBound: false
@@ -31002,12 +31003,20 @@ if (document.readyState === 'loading') {
       const routeLabel = `${active.routingMode || 'auto'} / ${active.enginePreference || 'auto'}${active.modelPreference ? ` (${active.modelPreference})` : ''}`;
       const aclLabel = active.workerWritePolicy === 'auto-draft' ? '📝 Auto-draft' : '🛡️ Strict ACL';
       const injLabel = active.autoInject === false ? '⏸ Tắt inject' : `⚡ Inject ≤${active.maxTokens || 600} tok`;
+      const hasHarness = Boolean(active.harness && (active.harness.stackLabel || active.harness.testCommand || active.harness.buildCommand || active.harness.verifyChecklist));
+      const skillCnt = Array.isArray(active.skills) ? active.skills.filter((x) => x?.enabled !== false).length : 0;
+      const ruleCnt = Array.isArray(active.rules) ? active.rules.filter((x) => x?.enabled !== false).length : 0;
+      const pluginCnt = Array.isArray(active.plugins) ? active.plugins.filter((x) => x?.enabled !== false).length : 0;
       summaryEl.innerHTML = `
         <span class="pill pill-idle">${escapeHtml(storageLabel)}</span>
         <span class="pill pill-blue">NS: ${escapeHtml(nsLabel)}</span>
         <span class="pill pill-idle">Swarm: ${escapeHtml(routeLabel)}</span>
         <span class="pill pill-idle">${escapeHtml(aclLabel)}</span>
         <span class="pill ${active.autoInject === false ? 'pill-off' : 'pill-ok'}">${escapeHtml(injLabel)}</span>
+        ${hasHarness ? '<span class="pill pill-ok">🧪 Harness</span>' : ''}
+        ${skillCnt ? `<span class="pill pill-blue">⚡ ${skillCnt} Skills</span>` : ''}
+        ${ruleCnt ? `<span class="pill pill-idle">🛡️ ${ruleCnt} Rules</span>` : ''}
+        ${pluginCnt ? `<span class="pill pill-warn">🔌 ${pluginCnt} Plugins</span>` : ''}
         ${active.systemInstruction ? '<span class="pill pill-warn">📜 Có Project Policy</span>' : ''}`;
     }
     updateExportLinks();
@@ -31097,8 +31106,31 @@ if (document.readyState === 'loading') {
     document.getElementById('mcp-prof-max-tokens').value = String(prof?.maxTokens || 600);
     document.getElementById('mcp-prof-auto-inject').checked = prof ? prof.autoInject !== false : true;
     document.getElementById('mcp-prof-instruction').value = prof?.systemInstruction || '';
+    state.stagedPack = null;
+    updateProfilePackSummary(prof);
     form.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     (isEdit ? nameEl : slugEl)?.focus();
+  }
+
+  function updateProfilePackSummary(prof = null) {
+    const el = document.getElementById('mcp-prof-pack-summary');
+    if (!el) return;
+    const src = state.stagedPack || prof || {};
+    const hasHarness = Boolean(src.harness && (src.harness.stackLabel || src.harness.testCommand || src.harness.buildCommand || src.harness.verifyChecklist));
+    const sCnt = Array.isArray(src.skills) ? src.skills.filter((x) => x?.enabled !== false).length : 0;
+    const rCnt = Array.isArray(src.rules) ? src.rules.filter((x) => x?.enabled !== false).length : 0;
+    const pCnt = Array.isArray(src.plugins) ? src.plugins.filter((x) => x?.enabled !== false).length : 0;
+    if (!hasHarness && !sCnt && !rCnt && !pCnt) {
+      el.textContent = '📦 Gói kèm: chưa có Harness / Skill / Rule / Plugin riêng';
+    } else {
+      const parts = [
+        hasHarness ? '🧪 Harness' : '',
+        sCnt ? `⚡ ${sCnt} Skill` : '',
+        rCnt ? `🛡️ ${rCnt} Rule` : '',
+        pCnt ? `🔌 ${pCnt} Plugin` : ''
+      ].filter(Boolean);
+      el.textContent = `📦 Gói kèm${state.stagedPack ? ' (chờ lưu)' : ''}: ${parts.join(' • ')}`;
+    }
   }
 
   async function loadProfiles() {
@@ -31392,7 +31424,42 @@ if (document.readyState === 'loading') {
     document.getElementById('btn-mcp-prof-edit')?.addEventListener('click', () => openProfileForm(getActiveProfileObj()));
     document.getElementById('btn-mcp-prof-cancel')?.addEventListener('click', () => {
       clearProfileFormError();
+      state.stagedPack = null;
       document.getElementById('mcp-prof-form')?.classList.add('hidden');
+    });
+    document.getElementById('btn-mcp-prof-import-chat')?.addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/chat/skills-rules?workspaceKey=__global__', { cache: 'no-store' });
+        const data = await safeReadJson(res);
+        if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
+        const curProf = document.getElementById('mcp-prof-edit-mode')?.value === 'edit' ? getActiveProfileObj() : null;
+        state.stagedPack = {
+          harness: data.profile?.harness || data.globalProfile?.harness || curProf?.harness || {},
+          skills: (data.skills || []).filter((s) => s && s.enabled !== false).map((s) => ({
+            id: s.id,
+            name: s.name,
+            icon: s.icon || '⚡',
+            description: s.description || '',
+            triggerKeywords: Array.isArray(s.triggerKeywords) ? s.triggerKeywords : [],
+            content: s.content || '',
+            source: s.sourceRepo || 'tunlink-chat',
+            enabled: true
+          })),
+          rules: (data.rules || []).filter((r) => r && r.enabled !== false).map((r) => ({
+            id: r.id,
+            name: r.name,
+            icon: r.icon || '🛡️',
+            priority: r.priority || 'high',
+            content: r.content || '',
+            enabled: true
+          })),
+          plugins: Array.isArray(curProf?.plugins) ? curProf.plugins : []
+        };
+        updateProfilePackSummary(curProf);
+        showToast(`📥 Đã nạp ${state.stagedPack.skills.length} Skill + ${state.stagedPack.rules.length} Rule từ Chat AI — bấm Lưu để gói vào Profile.`);
+      } catch (err) {
+        showToast(`❌ ${err?.message || 'Lỗi nạp từ Chat AI'}`);
+      }
     });
     document.getElementById('mcp-prof-slug')?.addEventListener('input', (e) => {
       if (e.target) e.target.dataset.autoFilled = e.target.value.trim() ? '0' : '1';
@@ -31468,7 +31535,13 @@ if (document.readyState === 'loading') {
         preferredNodeId: document.getElementById('mcp-prof-node')?.value || '',
         maxTokens,
         autoInject: Boolean(document.getElementById('mcp-prof-auto-inject')?.checked),
-        systemInstruction: document.getElementById('mcp-prof-instruction')?.value.trim() || ''
+        systemInstruction: document.getElementById('mcp-prof-instruction')?.value.trim() || '',
+        ...(state.stagedPack ? {
+          harness: state.stagedPack.harness,
+          skills: state.stagedPack.skills,
+          rules: state.stagedPack.rules,
+          plugins: state.stagedPack.plugins
+        } : {})
       };
       if (submitBtn) {
         submitBtn.disabled = true;
@@ -31494,6 +31567,7 @@ if (document.readyState === 'loading') {
           state.profiles = data.profiles;
           renderProfileBar();
         }
+        state.stagedPack = null;
         document.getElementById('mcp-prof-form')?.classList.add('hidden');
         showToast(data.created ? `✅ Đã tạo profile "${state.activeProfile}" trên Host!` : `✅ Đã cập nhật profile "${state.activeProfile}"!`);
         await refreshAll();

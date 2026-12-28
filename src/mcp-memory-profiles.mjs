@@ -61,6 +61,250 @@ function normalizeNamespaceList(raw, fallback = []) {
   return out;
 }
 
+const VALID_PRIORITIES = new Set(['always', 'high', 'normal']);
+
+function assertNoProfileSecret(text, fieldLabel = 'profile') {
+  const s = String(text || '');
+  if (!s) return;
+  const sec = checkTextForSecrets(s);
+  if (!sec.ok) {
+    throw makeProfileError(
+      `Từ chối lưu ${fieldLabel} chứa bí mật/token (${sec.secretName}).`,
+      'MEMORY_SECRET_BLOCKED',
+      400
+    );
+  }
+  if (/\bsk-tl-[A-Za-z0-9_-]{12,}\b|\bBearer\s+[A-Za-z0-9._~+/-]{16,}/i.test(s)) {
+    throw makeProfileError(
+      `Từ chối lưu ${fieldLabel} chứa API Key/Bearer Token.`,
+      'MEMORY_SECRET_BLOCKED',
+      400
+    );
+  }
+}
+
+export function normalizeProfileHarness(raw, existing = null) {
+  if (raw === undefined) {
+    return existing && typeof existing === 'object' ? { ...existing } : {};
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const stackLabel = String(raw.stackLabel || '').trim().slice(0, 120);
+  const testCommand = String(raw.testCommand || '').trim().slice(0, 400);
+  const buildCommand = String(raw.buildCommand || '').trim().slice(0, 400);
+  const lintCommand = String(raw.lintCommand || '').trim().slice(0, 400);
+  const verifyChecklist = String(raw.verifyChecklist || '').trim().slice(0, 4000);
+  assertNoProfileSecret([stackLabel, testCommand, buildCommand, lintCommand, verifyChecklist].join('\n'), 'harness');
+  const protectedPaths = Array.from(new Set(
+    (Array.isArray(raw.protectedPaths)
+      ? raw.protectedPaths
+      : typeof raw.protectedPaths === 'string'
+        ? raw.protectedPaths.split(/[\n,]+/)
+        : [])
+      .map((s) => String(s || '').trim().slice(0, 120))
+      .filter(Boolean)
+  )).slice(0, 40);
+  const rawRounds = Number(raw.maxRepairRounds);
+  const maxRepairRounds = Number.isFinite(rawRounds) ? Math.max(0, Math.min(5, Math.round(rawRounds))) : 2;
+  return {
+    stackLabel,
+    testCommand,
+    buildCommand,
+    lintCommand,
+    verifyChecklist,
+    autoVerify: raw.autoVerify !== false,
+    worktreeIsolation: raw.worktreeIsolation !== false,
+    seedUpstreamPatches: raw.seedUpstreamPatches !== false,
+    maxRepairRounds,
+    protectedPaths
+  };
+}
+
+export function normalizeProfileSkills(raw, existing = null) {
+  if (raw === undefined) {
+    return Array.isArray(existing) ? existing.map((x) => ({ ...x })) : [];
+  }
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || '').trim().slice(0, 100);
+    const content = String(item.content || '').trim().slice(0, 6000);
+    if (!name || !content) continue;
+    const id = normalizeProfileSlug(item.id || name) || `skill-${out.length + 1}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    assertNoProfileSecret(`${name}\n${item.description || ''}\n${content}`, `skill "${name}"`);
+    const triggerKeywords = Array.isArray(item.triggerKeywords)
+      ? item.triggerKeywords.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean).slice(0, 20)
+      : typeof item.triggerKeywords === 'string'
+        ? item.triggerKeywords.split(',').map((k) => k.trim().toLowerCase()).filter(Boolean).slice(0, 20)
+        : [];
+    out.push({
+      id,
+      name,
+      icon: String(item.icon || '⚡').trim().slice(0, 8) || '⚡',
+      description: String(item.description || '').trim().slice(0, 300),
+      triggerKeywords,
+      content,
+      source: String(item.source || '').trim().slice(0, 120),
+      enabled: item.enabled !== false
+    });
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
+export function normalizeProfileRules(raw, existing = null) {
+  if (raw === undefined) {
+    return Array.isArray(existing) ? existing.map((x) => ({ ...x })) : [];
+  }
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || '').trim().slice(0, 120);
+    const content = String(item.content || '').trim().slice(0, 2000);
+    if (!name || !content) continue;
+    const id = normalizeProfileSlug(item.id || name) || `rule-${out.length + 1}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    assertNoProfileSecret(`${name}\n${content}`, `rule "${name}"`);
+    const rawPri = String(item.priority || 'high').trim().toLowerCase();
+    out.push({
+      id,
+      name,
+      icon: String(item.icon || '🛡️').trim().slice(0, 8) || '🛡️',
+      priority: VALID_PRIORITIES.has(rawPri) ? rawPri : 'high',
+      content,
+      enabled: item.enabled !== false
+    });
+    if (out.length >= 40) break;
+  }
+  return out;
+}
+
+export function normalizeProfilePlugins(raw, existing = null) {
+  if (raw === undefined) {
+    return Array.isArray(existing) ? existing.map((x) => ({ ...x })) : [];
+  }
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || '').trim().slice(0, 100);
+    if (!name) continue;
+    const id = normalizeProfileSlug(item.id || name) || `plugin-${out.length + 1}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const description = String(item.description || '').trim().slice(0, 300);
+    assertNoProfileSecret(`${name}\n${description}`, `plugin "${name}"`);
+    const capabilities = Array.isArray(item.capabilities)
+      ? item.capabilities.map((c) => String(c || '').trim().slice(0, 60)).filter(Boolean).slice(0, 20)
+      : typeof item.capabilities === 'string'
+        ? item.capabilities.split(',').map((c) => c.trim().slice(0, 60)).filter(Boolean).slice(0, 20)
+        : [];
+    out.push({
+      id,
+      name,
+      icon: String(item.icon || '🔌').trim().slice(0, 8) || '🔌',
+      source: String(item.source || '').trim().slice(0, 80),
+      description,
+      capabilities,
+      enabled: item.enabled !== false
+    });
+    if (out.length >= 30) break;
+  }
+  return out;
+}
+
+export function mergeProfileHarness(baseHarness = null, profile = null) {
+  const ph = profile?.harness && typeof profile.harness === 'object' ? profile.harness : null;
+  if (!ph || Object.keys(ph).length === 0) return baseHarness || null;
+  const bh = baseHarness && typeof baseHarness === 'object' ? baseHarness : {};
+  const checklistParts = [];
+  if (ph.verifyChecklist) checklistParts.push(String(ph.verifyChecklist).trim());
+  if (bh.verifyChecklist && !String(ph.verifyChecklist || '').includes(String(bh.verifyChecklist).trim())) {
+    checklistParts.push(String(bh.verifyChecklist).trim());
+  }
+  const protectedPaths = Array.from(new Set([
+    ...(Array.isArray(bh.protectedPaths) ? bh.protectedPaths : []),
+    ...(Array.isArray(ph.protectedPaths) ? ph.protectedPaths : [])
+  ]));
+  return {
+    ...bh,
+    stackLabel: ph.stackLabel || bh.stackLabel || '',
+    testCommand: ph.testCommand || bh.testCommand || '',
+    buildCommand: ph.buildCommand || bh.buildCommand || '',
+    lintCommand: ph.lintCommand || bh.lintCommand || '',
+    verifyChecklist: checklistParts.filter(Boolean).join('\n'),
+    autoVerify: ph.autoVerify !== undefined ? ph.autoVerify !== false : bh.autoVerify !== false,
+    worktreeIsolation: ph.worktreeIsolation !== undefined ? ph.worktreeIsolation !== false : bh.worktreeIsolation !== false,
+    seedUpstreamPatches: ph.seedUpstreamPatches !== undefined ? ph.seedUpstreamPatches !== false : bh.seedUpstreamPatches !== false,
+    maxRepairRounds: ph.maxRepairRounds ?? bh.maxRepairRounds ?? 2,
+    protectedPaths
+  };
+}
+
+export function buildProfileCapabilityPrompt(profile, { instruction = '', maxChars = 4800 } = {}) {
+  if (!profile || typeof profile !== 'object') return '';
+  const cap = Math.max(400, Number(maxChars) || 4800);
+  const lowInst = String(instruction || '').toLowerCase();
+  const sections = [];
+
+  const h = profile.harness && typeof profile.harness === 'object' ? profile.harness : {};
+  const hLines = [
+    h.stackLabel ? `- Stack: ${h.stackLabel}` : '',
+    h.testCommand ? `- Test: \`${h.testCommand}\`` : '',
+    h.buildCommand ? `- Build/Check: \`${h.buildCommand}\`` : '',
+    h.lintCommand ? `- Lint: \`${h.lintCommand}\`` : '',
+    Array.isArray(h.protectedPaths) && h.protectedPaths.length > 0
+      ? `- Vùng cấm sửa bừa: ${h.protectedPaths.map((p) => `\`${p}\``).join(', ')}`
+      : '',
+    h.verifyChecklist ? `- Checklist:\n${h.verifyChecklist}` : ''
+  ].filter(Boolean);
+  if (hLines.length > 0) {
+    sections.push(`### 🧪 Harness\n${hLines.join('\n')}`);
+  }
+
+  const priRank = { always: 0, high: 1, normal: 2 };
+  const activeRules = (Array.isArray(profile.rules) ? profile.rules : [])
+    .filter((r) => r && r.enabled !== false && r.content)
+    .sort((a, b) => (priRank[a.priority] ?? 2) - (priRank[b.priority] ?? 2));
+  if (activeRules.length > 0) {
+    sections.push(`### 🛡️ Rules\n${activeRules.map((r) => `- [${String(r.priority || 'high').toUpperCase()}] ${r.name}: ${r.content}`).join('\n')}`);
+  }
+
+  const activeSkills = (Array.isArray(profile.skills) ? profile.skills : []).filter((s) => {
+    if (!s || s.enabled === false || !s.content) return false;
+    const kws = Array.isArray(s.triggerKeywords) ? s.triggerKeywords : [];
+    if (kws.length === 0) return true;
+    const slug = normalizeProfileSlug(s.id || s.name);
+    if (slug && new RegExp(`(?:^|\\s)\\/${slug}(?:$|\\s|[.,!?])`, 'i').test(lowInst)) return true;
+    return kws.some((kw) => kw && lowInst.includes(String(kw).toLowerCase()));
+  });
+  if (activeSkills.length > 0) {
+    sections.push(`### ⚡ Skills\n${activeSkills.map((s) => `#### ${s.icon || '⚡'} ${s.name}\n${s.content}`).join('\n\n')}`);
+  }
+
+  const activePlugins = (Array.isArray(profile.plugins) ? profile.plugins : []).filter((p) => p && p.enabled !== false && p.name);
+  if (activePlugins.length > 0) {
+    const pLines = activePlugins.map((p) => {
+      const src = p.source ? ` [${p.source}]` : '';
+      const caps = Array.isArray(p.capabilities) && p.capabilities.length ? ` (${p.capabilities.join(', ')})` : '';
+      return `- ${p.icon || '🔌'} **${p.name}**${src}${p.description ? `: ${p.description}` : ''}${caps}`;
+    });
+    sections.push(`### 🔌 Plugins\n${pLines.join('\n')}`);
+  }
+
+  if (sections.length === 0) return '';
+  const body = `<profile_bundle profile="${profile.slug || 'default'}" name="${profile.name || profile.slug || 'default'}">\n${sections.join('\n\n')}\n</profile_bundle>`;
+  if (body.length <= cap) return body;
+  return `${body.slice(0, cap - 32).trimEnd()}\n...\n</profile_bundle>`;
+}
+
 export function buildDefaultProfile(nowIso = new Date().toISOString()) {
   return {
     slug: 'default',
@@ -77,6 +321,10 @@ export function buildDefaultProfile(nowIso = new Date().toISOString()) {
     modelPreference: '',
     preferredNodeId: '',
     systemInstruction: '',
+    harness: {},
+    skills: [],
+    rules: [],
+    plugins: [],
     createdByNode: '',
     createdAt: nowIso,
     updatedAt: nowIso
@@ -159,22 +407,13 @@ export function normalizeProfileInput(raw = {}, existing = null, { nodeId = '' }
 
   const systemInstruction = String(raw.systemInstruction ?? existing?.systemInstruction ?? '').trim().slice(0, 2000);
   if (systemInstruction) {
-    const sec = checkTextForSecrets(systemInstruction);
-    if (!sec.ok) {
-      throw makeProfileError(
-        `Từ chối lưu systemInstruction chứa bí mật/token (${sec.secretName}).`,
-        'MEMORY_SECRET_BLOCKED',
-        400
-      );
-    }
-    if (/\bsk-tl-[A-Za-z0-9_-]{12,}\b|\bBearer\s+[A-Za-z0-9._~+/-]{16,}/i.test(systemInstruction)) {
-      throw makeProfileError(
-        'Từ chối lưu systemInstruction chứa API Key/Bearer Token.',
-        'MEMORY_SECRET_BLOCKED',
-        400
-      );
-    }
+    assertNoProfileSecret(systemInstruction, 'systemInstruction');
   }
+
+  const harness = normalizeProfileHarness(raw.harness, existing?.harness);
+  const skills = normalizeProfileSkills(raw.skills, existing?.skills);
+  const rules = normalizeProfileRules(raw.rules, existing?.rules);
+  const plugins = normalizeProfilePlugins(raw.plugins, existing?.plugins);
 
   return {
     slug,
@@ -191,6 +430,10 @@ export function normalizeProfileInput(raw = {}, existing = null, { nodeId = '' }
     modelPreference,
     preferredNodeId,
     systemInstruction,
+    harness,
+    skills,
+    rules,
+    plugins,
     createdByNode: existing?.createdByNode || String(nodeId || raw.createdByNode || '').trim(),
     createdAt: existing?.createdAt || nowIso,
     updatedAt: nowIso
