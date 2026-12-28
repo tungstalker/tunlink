@@ -707,7 +707,19 @@ body {
 }
 .hdr-left { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1 1 220px; }
 .hdr-title-wrap { min-width: 0; }
-.hdr-right { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.hdr-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+  max-width: 100%;
+}
+.hdr-right::-webkit-scrollbar { display: none; }
+.hdr-right > * { flex-shrink: 0; }
 .dot {
   width: 10px;
   height: 10px;
@@ -2503,14 +2515,14 @@ body {
     padding: 3px 10px;
   }
   .composer-extras-wrap {
-    max-height: 25dvh;
+    max-height: min(148px, 21dvh);
     overflow-y: auto;
     padding-right: 2px;
   }
 }
 @media (min-width: 769px) and (max-height: 680px) {
   .composer-extras-wrap {
-    max-height: 22dvh;
+    max-height: min(112px, 18dvh);
   }
 }
 
