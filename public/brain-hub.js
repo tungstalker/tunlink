@@ -24,6 +24,101 @@
   const currentProfile = () => (typeof window.getActiveMcpMemoryProfile === 'function' ? window.getActiveMcpMemoryProfile() : state.profile) || 'default';
   const qs = (p = '') => `profile=${encodeURIComponent(p || currentProfile())}`;
 
+  // ==================== PROFILE TOKEN STORE & UNLOCK MODAL ====================
+  const ProfileAuth = {
+    getToken(slug) {
+      try { return sessionStorage.getItem(`tunlink_profile_token:${String(slug || 'default').toLowerCase()}`) || ''; } catch { return ''; }
+    },
+    setToken(slug, token) {
+      const k = `tunlink_profile_token:${String(slug || 'default').toLowerCase()}`;
+      try {
+        if (token) sessionStorage.setItem(k, token);
+        else sessionStorage.removeItem(k);
+      } catch {}
+    },
+    clearToken(slug) {
+      this.setToken(slug, '');
+    },
+    getHeaders(slug) {
+      const tok = this.getToken(slug || currentProfile());
+      return tok ? { 'X-TunLink-Profile-Token': tok } : {};
+    },
+    promptUnlock(slug) {
+      const target = String(slug || currentProfile()).trim().toLowerCase() || 'default';
+      return new Promise((resolve) => {
+        const modal = document.getElementById('modal-profile-unlock');
+        const form = document.getElementById('form-profile-unlock');
+        const slugEl = document.getElementById('mpu-profile-slug');
+        const pwEl = document.getElementById('mpu-password');
+        const errEl = document.getElementById('mpu-error');
+        if (!modal || !form) return resolve(false);
+        if (slugEl) slugEl.textContent = target;
+        if (pwEl) pwEl.value = '';
+        if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+        modal.classList.remove('hidden');
+        setTimeout(() => pwEl?.focus(), 40);
+
+        const cleanup = (ok) => {
+          modal.classList.add('hidden');
+          form.removeEventListener('submit', onSubmit);
+          modal.querySelectorAll('[data-close-modal="modal-profile-unlock"]').forEach((b) => b.removeEventListener('click', onCancel));
+          resolve(ok);
+        };
+        const onCancel = () => cleanup(false);
+        const onSubmit = async (ev) => {
+          ev.preventDefault();
+          const password = pwEl?.value || '';
+          const res = await fetch(`/api/memory/profiles/${encodeURIComponent(target)}/unlock`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password })
+          });
+          const data = await readJson(res);
+          if (!res.ok || !data?.ok || !data.token) {
+            if (errEl) { errEl.textContent = data?.error || 'Mật khẩu không đúng.'; errEl.classList.remove('hidden'); }
+            return;
+          }
+          ProfileAuth.setToken(target, data.token);
+          toast(`🔓 Đã mở khóa profile "${target}".`);
+          cleanup(true);
+        };
+        form.addEventListener('submit', onSubmit);
+        modal.querySelectorAll('[data-close-modal="modal-profile-unlock"]').forEach((b) => b.addEventListener('click', onCancel));
+      });
+    }
+  };
+  window.TunLinkProfileAuth = ProfileAuth;
+
+  async function bFetch(url, opts = {}, retry = true) {
+    const prof = currentProfile();
+    const headers = { ...ProfileAuth.getHeaders(prof), ...(opts.headers || {}) };
+    const res = await fetch(url, { ...opts, headers });
+    if (res.status === 401 && retry) {
+      const clone = res.clone();
+      const data = await readJson(clone);
+      if (data?.code === 'PROFILE_LOCKED') {
+        const unlocked = await ProfileAuth.promptUnlock(data.profile || prof);
+        if (unlocked) return bFetch(url, opts, false);
+      }
+    }
+    return res;
+  }
+
+  function updateLockControls() {
+    const p = currentProfile();
+    const profObj = (window.getMcpProfileObj ? window.getMcpProfileObj(p) : null);
+    const isLocked = Boolean(profObj?.isLocked);
+    const hasTok = Boolean(ProfileAuth.getToken(p));
+    const pill = document.getElementById('mcp-prof-lock-pill');
+    const lockBtn = document.getElementById('btn-mcp-prof-lock-now');
+    if (pill) {
+      if (!isLocked) { pill.textContent = '🔓 Mở'; pill.className = 'pill pill-ok'; }
+      else if (hasTok) { pill.textContent = '🔓 Đã mở phiên'; pill.className = 'pill pill-blue'; }
+      else { pill.textContent = '🔒 Đã khóa'; pill.className = 'pill pill-warn'; }
+    }
+    if (lockBtn) lockBtn.classList.toggle('hidden', !(isLocked && hasTok));
+  }
+
   function switchBrainTab(tabName) {
     const valid = ['memory', 'skills', 'harness', 'rules', 'plugins', 'devices'];
     const next = valid.includes(tabName) ? tabName : 'memory';
@@ -40,7 +135,8 @@
 
   async function loadOverview(profile) {
     state.profile = profile || currentProfile();
-    const res = await fetch(`/api/memory/brain/overview?${qs(state.profile)}`, { cache: 'no-store' });
+    updateLockControls();
+    const res = await bFetch(`/api/memory/brain/overview?${qs(state.profile)}`, { cache: 'no-store' });
     const data = await readJson(res);
     if (!res.ok || !data?.ok) return;
     state.overview = data;
@@ -118,23 +214,23 @@
     state.profile = p;
     try {
       if (tab === 'skills') {
-        const d = await readJson(await fetch(`/api/memory/brain/skills?${qs(p)}`, { cache: 'no-store' }));
+        const d = await readJson(await bFetch(`/api/memory/brain/skills?${qs(p)}`, { cache: 'no-store' }));
         state.skills = d?.items || [];
         renderSkills();
       } else if (tab === 'harness') {
-        const d = await readJson(await fetch(`/api/memory/brain/harness?${qs(p)}`, { cache: 'no-store' }));
+        const d = await readJson(await bFetch(`/api/memory/brain/harness?${qs(p)}`, { cache: 'no-store' }));
         state.harness = d?.item || {};
         renderHarness();
       } else if (tab === 'rules') {
-        const d = await readJson(await fetch(`/api/memory/brain/rules?${qs(p)}`, { cache: 'no-store' }));
+        const d = await readJson(await bFetch(`/api/memory/brain/rules?${qs(p)}`, { cache: 'no-store' }));
         state.rules = d?.items || [];
         renderRules();
       } else if (tab === 'plugins') {
-        const d = await readJson(await fetch(`/api/memory/brain/plugins?${qs(p)}`, { cache: 'no-store' }));
+        const d = await readJson(await bFetch(`/api/memory/brain/plugins?${qs(p)}`, { cache: 'no-store' }));
         state.plugins = d?.items || [];
         renderPlugins();
       } else if (tab === 'devices') {
-        const d = await readJson(await fetch(`/api/memory/brain/devices?${qs(p)}`, { cache: 'no-store' }));
+        const d = await readJson(await bFetch(`/api/memory/brain/devices?${qs(p)}`, { cache: 'no-store' }));
         state.devices = d?.items || [];
         renderDevices();
       }
@@ -300,7 +396,7 @@
     document.getElementById('mcp-identity-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const scope = document.getElementById('bi-scope')?.value || '__global__';
-      const res = await fetch('/api/memory/brain/identity', {
+      const res = await bFetch('/api/memory/brain/identity', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -321,7 +417,7 @@
 
     // Migrate / Dreaming / Antigravity Sync
     document.getElementById('btn-mcp-migrate')?.addEventListener('click', async () => {
-      const res = await fetch('/api/memory/brain/migrate', {
+      const res = await bFetch('/api/memory/brain/migrate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profile: currentProfile() })
@@ -334,7 +430,7 @@
       if (state.activeTab !== 'memory') loadTabData(state.activeTab);
     });
     document.getElementById('btn-mcp-consolidate')?.addEventListener('click', async () => {
-      const res = await fetch('/api/memory/brain/consolidate', {
+      const res = await bFetch('/api/memory/brain/consolidate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profile: currentProfile() })
@@ -346,7 +442,7 @@
     });
     document.getElementById('btn-mcp-sync-agy')?.addEventListener('click', async () => {
       const syncWs = Boolean(document.getElementById('mcp-sync-workspace-cb')?.checked);
-      const res = await fetch('/api/memory/brain/sync/antigravity', {
+      const res = await bFetch('/api/memory/brain/sync/antigravity', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profile: currentProfile(), syncWorkspace: syncWs })
@@ -364,7 +460,7 @@
       const id = appBtn?.dataset?.candApprove || rejBtn?.dataset?.candReject;
       if (!id) return;
       const action = appBtn ? 'approve' : 'reject';
-      const res = await fetch(`/api/memory/brain/candidates/${encodeURIComponent(id)}/${action}`, {
+      const res = await bFetch(`/api/memory/brain/candidates/${encodeURIComponent(id)}/${action}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profile: currentProfile() })
@@ -379,7 +475,7 @@
     // Skill CRUD
     document.getElementById('brain-skill-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const res = await fetch('/api/memory/brain/skills', {
+      const res = await bFetch('/api/memory/brain/skills', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -416,10 +512,10 @@
       } else if (tg) {
         const s = state.skills.find((x) => x.slug === tg.dataset.skToggle);
         if (!s) return;
-        const d = await readJson(await fetch('/api/memory/brain/skills', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: currentProfile(), ...s, enabled: !s.enabled }) }));
+        const d = await readJson(await bFetch('/api/memory/brain/skills', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: currentProfile(), ...s, enabled: !s.enabled }) }));
         if (d?.ok) { state.skills = d.items || []; renderSkills(); }
       } else if (dl && confirm(`Xóa Skill "${dl.dataset.skDel}"?`)) {
-        const d = await readJson(await fetch(`/api/memory/brain/skills/${encodeURIComponent(dl.dataset.skDel)}?${qs()}`, { method: 'DELETE' }));
+        const d = await readJson(await bFetch(`/api/memory/brain/skills/${encodeURIComponent(dl.dataset.skDel)}?${qs()}`, { method: 'DELETE' }));
         if (d?.ok) { state.skills = d.items || []; renderSkills(); loadOverview(currentProfile()); }
       }
     });
@@ -427,7 +523,7 @@
     // Harness form
     document.getElementById('brain-harness-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const res = await fetch('/api/memory/brain/harness', {
+      const res = await bFetch('/api/memory/brain/harness', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -454,7 +550,7 @@
     // Rule CRUD
     document.getElementById('brain-rule-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const res = await fetch('/api/memory/brain/rules', {
+      const res = await bFetch('/api/memory/brain/rules', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -492,7 +588,7 @@
         document.getElementById('brl-content').value = r.content_md || '';
         document.getElementById('brl-enabled').checked = r.enabled !== false;
       } else if (dl && confirm(`Xóa Rule "${dl.dataset.rlDel}"?`)) {
-        const d = await readJson(await fetch(`/api/memory/brain/rules/${encodeURIComponent(dl.dataset.rlDel)}?${qs()}`, { method: 'DELETE' }));
+        const d = await readJson(await bFetch(`/api/memory/brain/rules/${encodeURIComponent(dl.dataset.rlDel)}?${qs()}`, { method: 'DELETE' }));
         if (d?.ok) { state.rules = d.items || []; renderRules(); loadOverview(currentProfile()); }
       }
     });
@@ -500,7 +596,7 @@
     // Plugin CRUD
     document.getElementById('brain-plugin-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const res = await fetch('/api/memory/brain/plugins', {
+      const res = await bFetch('/api/memory/brain/plugins', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -536,7 +632,7 @@
         document.getElementById('bpl-desc').value = p.description || '';
         document.getElementById('bpl-enabled').checked = p.enabled !== false;
       } else if (dl && confirm(`Xóa Plugin "${dl.dataset.plDel}"?`)) {
-        const d = await readJson(await fetch(`/api/memory/brain/plugins/${encodeURIComponent(dl.dataset.plDel)}?${qs()}`, { method: 'DELETE' }));
+        const d = await readJson(await bFetch(`/api/memory/brain/plugins/${encodeURIComponent(dl.dataset.plDel)}?${qs()}`, { method: 'DELETE' }));
         if (d?.ok) { state.plugins = d.items || []; renderPlugins(); loadOverview(currentProfile()); }
       }
     });
@@ -545,7 +641,7 @@
     document.getElementById('brain-device-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const rawPwEl = document.getElementById('bdv-secret');
-      const res = await fetch('/api/memory/brain/devices', {
+      const res = await bFetch('/api/memory/brain/devices', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -591,16 +687,233 @@
         document.getElementById('bdv-hw').value = d.hardware_notes || '';
         document.getElementById('bdv-secret').value = '';
       } else if (dl && confirm(`Xóa thiết bị "${dl.dataset.dvDel}"?`)) {
-        const d = await readJson(await fetch(`/api/memory/brain/devices/${encodeURIComponent(dl.dataset.dvDel)}?${qs()}`, { method: 'DELETE' }));
+        const d = await readJson(await bFetch(`/api/memory/brain/devices/${encodeURIComponent(dl.dataset.dvDel)}?${qs()}`, { method: 'DELETE' }));
         if (d?.ok) { state.devices = d.items || []; renderDevices(); loadOverview(currentProfile()); }
       }
+    });
+
+    // ==================== SECURITY & PORTABILITY MODALS ====================
+    document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-close-modal');
+        if (id) document.getElementById(id)?.classList.add('hidden');
+      });
+    });
+
+    const showErr = (id, msg) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = msg || '';
+      el.classList.toggle('hidden', !msg);
+    };
+
+    // Lock now
+    document.getElementById('btn-mcp-prof-lock-now')?.addEventListener('click', async () => {
+      const p = currentProfile();
+      await bFetch(`/api/memory/profiles/${encodeURIComponent(p)}/lock`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      }, false);
+      ProfileAuth.clearToken(p);
+      updateLockControls();
+      toast(`🔒 Đã khóa phiên profile "${p}".`);
+    });
+
+    // Password modal
+    document.getElementById('btn-mcp-prof-password')?.addEventListener('click', () => {
+      const p = currentProfile();
+      const profObj = window.getMcpProfileObj ? window.getMcpProfileObj(p) : null;
+      const isLocked = Boolean(profObj?.isLocked);
+      document.getElementById('mpp-profile-slug').textContent = p;
+      document.getElementById('mpp-current-wrap')?.classList.toggle('hidden', !isLocked);
+      document.getElementById('btn-mpp-clear')?.classList.toggle('hidden', !isLocked);
+      document.getElementById('mpp-current').value = '';
+      document.getElementById('mpp-new').value = '';
+      showErr('mpp-error', '');
+      document.getElementById('modal-profile-password')?.classList.remove('hidden');
+    });
+    const submitProfilePassword = async (clear = false) => {
+      const p = currentProfile();
+      const currentPassword = document.getElementById('mpp-current')?.value || '';
+      const newPassword = clear ? '' : (document.getElementById('mpp-new')?.value || '');
+      const res = await bFetch(`/api/memory/profiles/${encodeURIComponent(p)}/password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword, newPassword })
+      });
+      const d = await readJson(res);
+      if (!res.ok || !d?.ok) return showErr('mpp-error', d?.error || `HTTP ${res.status}`);
+      if (d.token) ProfileAuth.setToken(p, d.token);
+      else ProfileAuth.clearToken(p);
+      document.getElementById('modal-profile-password')?.classList.add('hidden');
+      toast(newPassword ? `🔑 Đã cập nhật mật khẩu cho "${p}".` : `🔓 Đã gỡ mật khẩu khóa khỏi "${p}".`);
+      if (typeof window.loadMcpMemoryTab === 'function') window.loadMcpMemoryTab();
+      updateLockControls();
+    };
+    document.getElementById('form-profile-password')?.addEventListener('submit', (e) => { e.preventDefault(); submitProfilePassword(false); });
+    document.getElementById('btn-mpp-clear')?.addEventListener('click', () => submitProfilePassword(true));
+
+    // Duplicate modal
+    document.getElementById('btn-mcp-prof-duplicate')?.addEventListener('click', () => {
+      const p = currentProfile();
+      document.getElementById('mpd-profile-slug').textContent = p;
+      document.getElementById('mpd-target-name').value = '';
+      document.getElementById('mpd-target-slug').value = `${p}-copy`;
+      showErr('mpd-error', '');
+      document.getElementById('modal-profile-duplicate')?.classList.remove('hidden');
+    });
+    document.getElementById('form-profile-duplicate')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const p = currentProfile();
+      const res = await bFetch(`/api/memory/profiles/${encodeURIComponent(p)}/duplicate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetName: document.getElementById('mpd-target-name')?.value.trim() || '',
+          targetSlug: document.getElementById('mpd-target-slug')?.value.trim() || '',
+          components: {
+            memory: Boolean(document.getElementById('mpd-c-memory')?.checked),
+            includeDrafts: Boolean(document.getElementById('mpd-c-drafts')?.checked),
+            skills: Boolean(document.getElementById('mpd-c-skills')?.checked),
+            harness: Boolean(document.getElementById('mpd-c-harness')?.checked),
+            rules: Boolean(document.getElementById('mpd-c-rules')?.checked),
+            plugins: Boolean(document.getElementById('mpd-c-plugins')?.checked),
+            devices: Boolean(document.getElementById('mpd-c-devices')?.checked),
+            conversations: Boolean(document.getElementById('mpd-c-convs')?.checked)
+          }
+        })
+      });
+      const d = await readJson(res);
+      if (!res.ok || !d?.ok) return showErr('mpd-error', d?.error || `HTTP ${res.status}`);
+      document.getElementById('modal-profile-duplicate')?.classList.add('hidden');
+      toast(`📋 Đã nhân bản thành "${d.profile?.slug}"!`);
+      if (typeof window.loadMcpMemoryTab === 'function') window.loadMcpMemoryTab();
+    });
+
+    // Export modal
+    document.getElementById('btn-mcp-prof-export')?.addEventListener('click', () => {
+      document.getElementById('mpe-profile-slug').textContent = currentProfile();
+      showErr('mpe-error', '');
+      document.getElementById('modal-profile-export')?.classList.remove('hidden');
+    });
+    document.getElementById('form-profile-export')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const p = currentProfile();
+      const res = await bFetch(`/api/memory/profiles/${encodeURIComponent(p)}/export`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          options: {
+            includeMemory: Boolean(document.getElementById('mpe-c-memory')?.checked),
+            includeDrafts: Boolean(document.getElementById('mpe-c-drafts')?.checked),
+            includeSkills: Boolean(document.getElementById('mpe-c-skills')?.checked),
+            includeHarness: Boolean(document.getElementById('mpe-c-harness')?.checked),
+            includeRules: Boolean(document.getElementById('mpe-c-rules')?.checked),
+            includePlugins: Boolean(document.getElementById('mpe-c-plugins')?.checked),
+            includeDevices: Boolean(document.getElementById('mpe-c-devices')?.checked),
+            includeConversations: Boolean(document.getElementById('mpe-c-convs')?.checked)
+          }
+        })
+      });
+      const d = await readJson(res);
+      if (!res.ok || !d?.ok || !d.bundle) return showErr('mpe-error', d?.error || `HTTP ${res.status}`);
+      const blob = new Blob([JSON.stringify(d.bundle, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${p}.tunlink-profile.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      document.getElementById('modal-profile-export')?.classList.add('hidden');
+      toast(`⬇️ Đã tải ${p}.tunlink-profile.json (không chứa secret/mật khẩu).`);
+    });
+
+    // Import modal
+    let stagedImportBundle = null;
+    document.getElementById('btn-mcp-prof-import')?.addEventListener('click', () => {
+      stagedImportBundle = null;
+      document.getElementById('mpi-file').value = '';
+      document.getElementById('mpi-target-slug').value = '';
+      document.getElementById('mpi-preview')?.classList.add('hidden');
+      document.getElementById('mpi-opt-in')?.classList.add('hidden');
+      document.getElementById('btn-mpi-submit').disabled = true;
+      showErr('mpi-error', '');
+      document.getElementById('modal-profile-import')?.classList.remove('hidden');
+    });
+    document.getElementById('mpi-file')?.addEventListener('change', async (e) => {
+      const f = e.target?.files?.[0];
+      if (!f) return;
+      try {
+        const parsed = JSON.parse(await f.text());
+        const res = await bFetch('/api/memory/profiles/import/preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ bundle: parsed })
+        });
+        const pv = await readJson(res);
+        if (!res.ok || !pv?.ok) {
+          stagedImportBundle = null;
+          document.getElementById('btn-mpi-submit').disabled = true;
+          return showErr('mpi-error', pv?.error || 'Bundle không hợp lệ.');
+        }
+        stagedImportBundle = parsed;
+        showErr('mpi-error', '');
+        const c = pv.counts || {};
+        const rulesHtml = (pv.externalRulesPreview || []).map((r) => `<li><code>${esc(r.trigger)}</code> <strong>${esc(r.title)}</strong> (${r.bytes}B)</li>`).join('');
+        const warnHtml = (pv.warnings || []).map((w) => `<div style="color:var(--warn-ink,#b45309);">⚠️ ${esc(w)}</div>`).join('');
+        const prevBox = document.getElementById('mpi-preview');
+        if (prevBox) {
+          prevBox.innerHTML = `
+            <div class="small-text"><strong>${esc(pv.source_profile?.name || pv.source_profile?.slug || 'Bundle')}</strong> • Memory: ${c.memory || 0} • Skill: ${c.skills || 0} • Harness: ${c.harness || 0} • Rule: ${c.rules || 0} • Plugin: ${c.plugins || 0} • Device: ${c.devices || 0}</div>
+            ${warnHtml ? `<div class="small-text mt-8">${warnHtml}</div>` : ''}
+            ${rulesHtml ? `<ul class="small-text mt-8" style="padding-left:18px;">${rulesHtml}</ul>` : ''}
+          `;
+          prevBox.classList.remove('hidden');
+        }
+        document.getElementById('mpi-opt-in')?.classList.remove('hidden');
+        document.getElementById('btn-mpi-submit').disabled = false;
+      } catch (err) {
+        stagedImportBundle = null;
+        document.getElementById('btn-mpi-submit').disabled = true;
+        showErr('mpi-error', err?.message || 'Không đọc được file JSON.');
+      }
+    });
+    document.getElementById('form-profile-import')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!stagedImportBundle) return;
+      const mode = document.getElementById('mpi-mode')?.value === 'merge' ? 'merge' : 'create';
+      const slugInput = document.getElementById('mpi-target-slug')?.value.trim() || '';
+      const res = await bFetch('/api/memory/profiles/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bundle: stagedImportBundle,
+          mode,
+          targetSlug: mode === 'merge' ? (slugInput || currentProfile()) : slugInput,
+          enableExternalRules: Boolean(document.getElementById('mpi-enable-rules')?.checked),
+          enableExternalHarness: Boolean(document.getElementById('mpi-enable-harness')?.checked),
+          includeDrafts: Boolean(document.getElementById('mpi-inc-drafts')?.checked),
+          includeDevices: Boolean(document.getElementById('mpi-inc-devices')?.checked),
+          includeConversations: Boolean(document.getElementById('mpi-inc-convs')?.checked)
+        })
+      });
+      const d = await readJson(res);
+      if (!res.ok || !d?.ok) return showErr('mpi-error', d?.error || `HTTP ${res.status}`);
+      document.getElementById('modal-profile-import')?.classList.add('hidden');
+      toast(`✅ Import xong (${mode}) → "${d.profile?.slug}"! (Bỏ qua ${d.summary?.skippedNewerVerified || 0} bản ghi verified mới hơn)`);
+      if (typeof window.loadMcpMemoryTab === 'function') window.loadMcpMemoryTab();
     });
   }
 
   window.TunLinkBrainHub = {
     switchTab: switchBrainTab,
+    updateLockControls,
     refresh(profile) {
       bindOnce();
+      updateLockControls();
       loadOverview(profile || currentProfile());
       if (state.activeTab !== 'memory') loadTabData(state.activeTab);
     }

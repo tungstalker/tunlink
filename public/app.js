@@ -31190,6 +31190,11 @@ if (document.readyState === 'loading') {
     return state.activeProfile || 'default';
   };
 
+  window.getMcpProfileObj = function (slug) {
+    const clean = String(slug || state.activeProfile || 'default').trim().toLowerCase();
+    return (state.profiles || []).find((p) => p.slug === clean) || null;
+  };
+
   window.selectMcpMemoryProfile = async function (slug) {
     closeHeaderProfileMenu();
     const next = String(slug || 'default').trim() || 'default';
@@ -31331,7 +31336,8 @@ if (document.readyState === 'loading') {
 
   async function loadNamespaces() {
     try {
-      const res = await fetch(`/api/memory/namespaces${profileQs('?')}`);
+      const authHdrs = window.TunLinkProfileAuth?.getHeaders?.(state.activeProfile) || {};
+      const res = await fetch(`/api/memory/namespaces${profileQs('?')}`, { headers: authHdrs });
       const data = await safeReadJson(res);
       if (res.ok && data?.ok) {
         renderNamespaceOptions(data.namespaces || []);
@@ -31352,8 +31358,13 @@ if (document.readyState === 'loading') {
     else params.set('include_drafts', '1');
     params.set('limit', '60');
     try {
-      const res = await fetch(`/api/memory/entries?${params.toString()}`);
+      const authHdrs = window.TunLinkProfileAuth?.getHeaders?.(state.activeProfile) || {};
+      const res = await fetch(`/api/memory/entries?${params.toString()}`, { headers: authHdrs });
       const data = await safeReadJson(res);
+      if (res.status === 401 && data?.code === 'PROFILE_LOCKED') {
+        const unlocked = await window.TunLinkProfileAuth?.promptUnlock?.(data.profile || state.activeProfile);
+        if (unlocked) return refreshAll();
+      }
       if (!res.ok || !data?.ok) {
         const listEl = document.getElementById('mcp-mem-list');
         if (listEl) listEl.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(data?.error || `HTTP ${res.status}`)}</p>`;
@@ -31488,7 +31499,10 @@ if (document.readyState === 'loading') {
       if (!active || active.slug === 'default') return;
       if (!confirm(`Xóa profile "${active.name}" (${active.slug}) khỏi Host?\n(File SQLite riêng trên đĩa vẫn giữ nguyên để tránh mất dữ liệu).`)) return;
       try {
-        const res = await fetch(`/api/memory/profiles/${encodeURIComponent(active.slug)}`, { method: 'DELETE' });
+        const res = await fetch(`/api/memory/profiles/${encodeURIComponent(active.slug)}`, {
+          method: 'DELETE',
+          headers: window.TunLinkProfileAuth?.getHeaders?.(active.slug) || {}
+        });
         const data = await safeReadJson(res);
         if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
         state.activeProfile = 'default';
@@ -31553,7 +31567,7 @@ if (document.readyState === 'loading') {
       try {
         const res = await fetch('/api/memory/profiles', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...(window.TunLinkProfileAuth?.getHeaders?.(payload.slug) || {}) },
           body: JSON.stringify(payload)
         });
         const data = await safeReadJson(res);
@@ -31641,7 +31655,7 @@ if (document.readyState === 'loading') {
       try {
         const res = await fetch('/api/memory/upsert', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...(window.TunLinkProfileAuth?.getHeaders?.(state.activeProfile) || {}) },
           body: JSON.stringify(payload)
         });
         const data = await safeReadJson(res);
@@ -31663,7 +31677,7 @@ if (document.readyState === 'loading') {
         try {
           const res = await fetch('/api/memory/approve', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...(window.TunLinkProfileAuth?.getHeaders?.(state.activeProfile) || {}) },
             body: JSON.stringify({ id, profile: state.activeProfile || 'default' })
           });
           const data = await safeReadJson(res);
@@ -31687,7 +31701,10 @@ if (document.readyState === 'loading') {
         const id = delBtn.getAttribute('data-mcp-del');
         if (!confirm('Xóa bản ghi memory này khỏi SQLite tập trung?')) return;
         try {
-          const res = await fetch(`/api/memory/entries/${encodeURIComponent(id)}${profileQs('?')}`, { method: 'DELETE' });
+          const res = await fetch(`/api/memory/entries/${encodeURIComponent(id)}${profileQs('?')}`, {
+            method: 'DELETE',
+            headers: window.TunLinkProfileAuth?.getHeaders?.(state.activeProfile) || {}
+          });
           const data = await safeReadJson(res);
           if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
           showToast('🗑️ Đã xóa memory.');

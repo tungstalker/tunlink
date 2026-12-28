@@ -432,6 +432,17 @@ import {
   buildMcpClientConfigs
 } from './mcp-memory-service.mjs';
 import { McpMemoryProfileManager } from './mcp-memory-profiles.mjs';
+import {
+  ProfileSessionManager,
+  authorizeProfileAccess,
+  ensureHostLocalAdminToken
+} from './profile-auth.mjs';
+import {
+  exportProfileBundle,
+  duplicateProfile,
+  previewImportBundle,
+  importProfileBundle
+} from './profile-portability.mjs';
 import { BrainVault } from './brain-vault.mjs';
 import { interceptAndVaultSecrets } from './brain-secret-interceptor.mjs';
 import { BrainHubService } from './brain-hub.mjs';
@@ -461,7 +472,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.211';
+let APP_VERSION = '5.25.212';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2201,6 +2212,208 @@ const centralMemoryProfiles = new McpMemoryProfileManager({
   sharedStore: centralMemoryStore,
   getConfig: () => config
 });
+const profileSessions = new ProfileSessionManager({ idleTimeoutMs: 30 * 60 * 1000 });
+const hostLocalAdminToken = ensureHostLocalAdminToken(DATA_DIR);
+
+function enforceProfileAuth({ req, res, profileSlug = 'default', password = '', mcpActor = null, allowHostLocalBypass = false, isPeerRoute = false }) {
+  const cleanSlug = String(profileSlug || 'default').trim().toLowerCase() || 'default';
+  const rawProfile = centralMemoryProfiles.getProfile(cleanSlug, { includePrivateHashes: true });
+  if (!rawProfile || !rawProfile.password_hash) return true;
+  const gate = authorizeProfileAccess({
+    req,
+    profile: rawProfile,
+    sessionMgr: profileSessions,
+    password,
+    mcpActor,
+    allowHostLocalBypass: Boolean(allowHostLocalBypass && !isPeerRoute),
+    isThisHost: !isPeerRoute,
+    ownerSovereignty,
+    hostLocalAdminToken
+  });
+  if (!gate.ok) {
+    sendJson(res, gate.statusCode || 401, {
+      ok: false,
+      code: gate.code || 'PROFILE_LOCKED',
+      error: gate.error || `Profile "${cleanSlug}" đang khóa mật khẩu.`,
+      profile: cleanSlug,
+      isLocked: true
+    });
+    return false;
+  }
+  return true;
+}
+
+function getLockedProfileSlugsForRequest(req) {
+  const unlocked = profileSessions.getUnlockedSlugs(req);
+  const locked = new Set();
+  for (const p of centralMemoryProfiles.listProfiles({ includePrivateHashes: false })) {
+    if (p.isLocked && !unlocked.has(p.slug)) locked.add(p.slug);
+  }
+  return locked;
+}
+
+function buildRemoteBrainAdapter({ req, hostTarget, profile }) {
+  const tokHeaders = {};
+  if (req?.headers?.['x-tunlink-profile-token']) {
+    tokHeaders['X-TunLink-Profile-Token'] = String(req.headers['x-tunlink-profile-token']);
+  }
+  if (req?.headers?.['x-tunlink-profile-tokens']) {
+    tokHeaders['X-TunLink-Profile-Tokens'] = String(req.headers['x-tunlink-profile-tokens']);
+  }
+  const fetchJson = async (peerPath, opts = {}) => {
+    const r = await peerFetch(hostTarget.resolved, peerPath, {
+      ...opts,
+      headers: { 'Content-Type': 'application/json', ...tokHeaders, ...(opts.headers || {}) },
+      timeoutMs: 8000
+    });
+    const txt = await r.text();
+    let parsed = null;
+    try { parsed = JSON.parse(txt); } catch {}
+    if (!r.ok) {
+      const err = new Error(parsed?.error || txt || `Host HTTP ${r.status}`);
+      err.statusCode = r.status;
+      err.code = parsed?.code || 'REMOTE_BRAIN_ERROR';
+      throw err;
+    }
+    return parsed || {};
+  };
+  const q = `?profile=${encodeURIComponent(profile)}`;
+  return {
+    listSkills: async (slug) => (await fetchJson(`/api/peer-ai/memory/brain/skills?profile=${encodeURIComponent(slug || profile)}`)).items || [],
+    getHarness: async (slug) => (await fetchJson(`/api/peer-ai/memory/brain/harness?profile=${encodeURIComponent(slug || profile)}`)).item || null,
+    listRules: async (slug) => (await fetchJson(`/api/peer-ai/memory/brain/rules?profile=${encodeURIComponent(slug || profile)}`)).items || [],
+    upsertSkill: async (slug, payload) => {
+      const d = await fetchJson(`/api/peer-ai/memory/brain/skills${q}`, {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, profile: slug || profile })
+      });
+      return d.item || null;
+    }
+  };
+}
+
+async function handleProfileActionRoute({ req, res, pathname, basePrefix, body = {}, isPeerRoute = false }) {
+  const rel = pathname.slice(basePrefix.length); // e.g. "/tungstalker/unlock" or "/import/preview"
+  if (rel === '/import/preview' && req.method === 'POST') {
+    const preview = previewImportBundle(body.bundle || body);
+    return sendJson(res, 200, preview);
+  }
+  if (rel === '/import' && req.method === 'POST') {
+    const mode = body.mode === 'merge' ? 'merge' : 'create';
+    if (mode === 'merge' && body.targetSlug) {
+      if (!enforceProfileAuth({ req, res, profileSlug: body.targetSlug, password: body.password || '', allowHostLocalBypass: true, isPeerRoute })) {
+        return;
+      }
+    }
+    const out = await importProfileBundle(body.bundle || body, {
+      mode,
+      targetSlug: body.targetSlug || '',
+      targetName: body.targetName || '',
+      enableExternalRules: Boolean(body.enableExternalRules),
+      enableExternalHarness: Boolean(body.enableExternalHarness),
+      includeDrafts: Boolean(body.includeDrafts),
+      includeConversations: Boolean(body.includeConversations),
+      includeDevices: Boolean(body.includeDevices),
+      brainHub,
+      profilesManager: centralMemoryProfiles,
+      swarm,
+      nodeId: config.nodeId
+    });
+    return sendJson(res, 200, { ...out, profiles: centralMemoryProfiles.listProfiles() });
+  }
+  const m = /^\/([^/]+)\/(unlock|lock|password|mcp-token|duplicate|export)$/.exec(rel);
+  if (!m || req.method !== 'POST') return false;
+  const slug = decodeURIComponent(m[1]).trim().toLowerCase();
+  const action = m[2];
+  const rawProfile = centralMemoryProfiles.getProfile(slug, { includePrivateHashes: true });
+  if (!rawProfile) {
+    return sendJson(res, 404, { ok: false, code: 'MEMORY_PROFILE_NOT_FOUND', error: `Không tìm thấy profile "${slug}".` });
+  }
+  if (action === 'unlock') {
+    if (!rawProfile.password_hash) {
+      const sess = profileSessions.createSession(slug);
+      return sendJson(res, 200, { ok: true, profile: slug, isLocked: false, ...sess });
+    }
+    const gate = authorizeProfileAccess({
+      req,
+      profile: rawProfile,
+      sessionMgr: profileSessions,
+      password: String(body.password || ''),
+      allowHostLocalBypass: false
+    });
+    if (!gate.ok) {
+      return sendJson(res, 401, { ok: false, code: 'INVALID_PROFILE_PASSWORD', error: 'Mật khẩu profile không đúng.' });
+    }
+    const sess = profileSessions.createSession(slug);
+    return sendJson(res, 200, { ok: true, profile: slug, isLocked: true, ...sess });
+  }
+  if (action === 'lock') {
+    const tok = profileSessions.extractTokenFromRequest(req, slug);
+    if (body.all === true) {
+      profileSessions.lockProfile(slug);
+    } else if (tok) {
+      profileSessions.revokeSession(tok);
+    } else {
+      profileSessions.lockProfile(slug);
+    }
+    return sendJson(res, 200, { ok: true, profile: slug, locked: true });
+  }
+  if (action === 'password') {
+    if (rawProfile.password_hash) {
+      if (!enforceProfileAuth({ req, res, profileSlug: slug, password: String(body.currentPassword || body.password || ''), allowHostLocalBypass: true, isPeerRoute })) {
+        return;
+      }
+    }
+    const nextPass = String(body.newPassword ?? '');
+    const updated = centralMemoryProfiles.setProfilePassword(slug, nextPass);
+    profileSessions.lockProfile(slug);
+    const sess = nextPass ? profileSessions.createSession(slug) : null;
+    return sendJson(res, 200, {
+      ok: true,
+      profile: updated,
+      token: sess?.token || '',
+      expiresAt: sess?.expiresAt || 0,
+      profiles: centralMemoryProfiles.listProfiles()
+    });
+  }
+  if (action === 'mcp-token') {
+    if (!enforceProfileAuth({ req, res, profileSlug: slug, password: String(body.password || ''), allowHostLocalBypass: true, isPeerRoute })) {
+      return;
+    }
+    const out = centralMemoryProfiles.rotateProfileMcpToken(slug);
+    return sendJson(res, 200, { ok: true, ...out, profiles: centralMemoryProfiles.listProfiles() });
+  }
+  if (action === 'duplicate') {
+    if (!enforceProfileAuth({ req, res, profileSlug: slug, password: String(body.password || ''), allowHostLocalBypass: true, isPeerRoute })) {
+      return;
+    }
+    const out = await duplicateProfile({
+      sourceSlug: slug,
+      targetSlug: body.targetSlug || '',
+      targetName: body.targetName || '',
+      components: body.components || {},
+      brainHub,
+      profilesManager: centralMemoryProfiles,
+      swarm,
+      nodeId: config.nodeId
+    });
+    return sendJson(res, 200, { ...out, profiles: centralMemoryProfiles.listProfiles() });
+  }
+  if (action === 'export') {
+    if (!enforceProfileAuth({ req, res, profileSlug: slug, password: String(body.password || ''), allowHostLocalBypass: true, isPeerRoute })) {
+      return;
+    }
+    const bundle = await exportProfileBundle({
+      profileSlug: slug,
+      options: body.options || body,
+      brainHub,
+      profilesManager: centralMemoryProfiles,
+      swarm
+    });
+    return sendJson(res, 200, { ok: true, bundle });
+  }
+  return false;
+}
 const brainVault = new BrainVault({ dataDir: DATA_DIR });
 const brainHub = new BrainHubService({
   profilesManager: centralMemoryProfiles,
@@ -2369,9 +2582,17 @@ async function resolveSwarmMemoryHostTarget() {
 async function maybeProxyMemoryToHost({ req, res, hostTarget, peerPath, method = 'GET', body = null, query = '' }) {
   if (!hostTarget?.isRemoteHost || !hostTarget?.resolved) return false;
   try {
+    const headers = { 'Content-Type': 'application/json' };
+    // Forward profile session token(s) cleanly — NEVER forward host-local bypass/owner tokens!
+    if (req?.headers?.['x-tunlink-profile-token']) {
+      headers['X-TunLink-Profile-Token'] = String(req.headers['x-tunlink-profile-token']);
+    }
+    if (req?.headers?.['x-tunlink-profile-tokens']) {
+      headers['X-TunLink-Profile-Tokens'] = String(req.headers['x-tunlink-profile-tokens']);
+    }
     const fetchOpts = {
       method,
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       timeoutMs: 8000
     };
     if (body !== null && method !== 'GET' && method !== 'HEAD') {
@@ -7669,7 +7890,7 @@ async function handleRequestInner(req, res) {
       const corsHeaders = {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key, X-TunLink-Role, X-TunLink-Agent, X-TunLink-Node, X-TunLink-Model, X-TunLink-Memory-Profile, Mcp-Session-Id',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key, X-TunLink-Role, X-TunLink-Agent, X-TunLink-Node, X-TunLink-Model, X-TunLink-Memory-Profile, X-TunLink-Profile-Token, X-TunLink-Profile-Tokens, Mcp-Session-Id',
         'Cache-Control': 'no-store'
       };
       if (req.method === 'OPTIONS') {
@@ -7695,6 +7916,18 @@ async function handleRequestInner(req, res) {
           lockKeyProfile: Boolean(mcpAuth.lockKeyProfile)
         });
         mcpBundle = centralMemoryProfiles.getServiceForProfile(resolvedProf.slug);
+        const rawMcpProfile = centralMemoryProfiles.getProfile(resolvedProf.slug, { includePrivateHashes: true });
+        const mcpProfileGate = authorizeProfileAccess({
+          req,
+          profile: rawMcpProfile,
+          sessionMgr: profileSessions,
+          mcpActor: mcpAuth,
+          allowHostLocalBypass: false
+        });
+        if (!mcpProfileGate.ok) {
+          res.writeHead(mcpProfileGate.statusCode || 401, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          return res.end(JSON.stringify({ ok: false, code: mcpProfileGate.code || 'PROFILE_LOCKED', error: mcpProfileGate.error }));
+        }
       } catch (profErr) {
         res.writeHead(profErr.statusCode || 404, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
         return res.end(JSON.stringify({ ok: false, code: profErr.code || 'MEMORY_PROFILE_NOT_FOUND', error: profErr.message }));
@@ -10162,7 +10395,7 @@ async function handleRequestInner(req, res) {
             ? await readStreamLimited(req, maxBodyBytes)
             : null;
           const fwdHeaders = { 'x-tunlink-chat-proxy': '1' };
-          for (const hName of ['content-type', 'range', 'x-file-name', 'x-target-dir', 'x-target-node', 'x-project-id', 'x-sub-dir', 'x-attachment-mime', 'x-attachment-name']) {
+          for (const hName of ['content-type', 'range', 'x-file-name', 'x-target-dir', 'x-target-node', 'x-project-id', 'x-sub-dir', 'x-attachment-mime', 'x-attachment-name', 'x-tunlink-profile-token', 'x-tunlink-profile-tokens', 'x-tunlink-memory-profile']) {
             if (req.headers[hName]) fwdHeaders[hName] = req.headers[hName];
           }
           const timeoutMs = pathname === '/api/chat/send'
@@ -10253,6 +10486,8 @@ async function handleRequestInner(req, res) {
         const selfNode = nodes.find((n) => n.isSelf);
         const loadedCtx = Number(selfNode?.ollama?.loadedModels?.[0]?.contextLength) || 0;
         const reqConvId = url.searchParams.get('conversationId') || '';
+        const reqProfileRaw = String(url.searchParams.get('profile') || req.headers['x-tunlink-memory-profile'] || '').trim().toLowerCase();
+        const lockedProfiles = getLockedProfileSlugsForRequest(req);
         const projectCatalog = [];
         for (const n of nodes) {
           for (const p of n.projects || []) {
@@ -10268,6 +10503,19 @@ async function handleRequestInner(req, res) {
             });
           }
         }
+        if (reqProfileRaw && lockedProfiles.has(reqProfileRaw)) {
+          return sendJson(res, 401, {
+            ok: false,
+            code: 'PROFILE_LOCKED',
+            profile: reqProfileRaw,
+            isLocked: true,
+            error: `Profile "${reqProfileRaw}" đang khóa mật khẩu.`,
+            projectCatalog
+          }, {
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
+            'CDN-Cache-Control': 'no-store'
+          });
+        }
         const chatRoster = buildAiRoster(nodes);
         const syncedLeadAi = reconcileLeadAiWithRoster(chatRoster);
         const contextUsage = swarm.getConversationContextUsage({
@@ -10276,6 +10524,7 @@ async function handleRequestInner(req, res) {
           roster: chatRoster,
           loadedContextLength: loadedCtx
         });
+        const scopedConvs = swarm.getConversations({ profileId: reqProfileRaw, lockedProfiles });
         if (url.searchParams.get('summary') === '1') {
           return sendJson(res, 200, {
             version: APP_VERSION,
@@ -10285,7 +10534,7 @@ async function handleRequestInner(req, res) {
             contextUsage,
             roster: chatRoster,
             projectCatalog,
-            conversations: swarm.getConversations(),
+            conversations: scopedConvs,
             messages: swarm.getChatHistory(25, reqConvId),
             jobs: swarm.getJobs(20),
             busMessages: swarm.getBusMessages(30),
@@ -10347,7 +10596,7 @@ async function handleRequestInner(req, res) {
             roster: chatRoster,
             projectCatalog,
             activeConversationId: reqConvId || null,
-            conversations: swarm.getConversations(),
+            conversations: scopedConvs,
             messages: swarm.getChatHistory(50, reqConvId),
             jobs: swarm.getJobs(15),
             activeDownloads: [...swarmDownloads, ...modelDownloads],
@@ -10383,7 +10632,7 @@ async function handleRequestInner(req, res) {
           roster: chatRoster,
           projectCatalog,
           activeConversationId: reqConvId || null,
-          conversations: swarm.getConversations(),
+          conversations: scopedConvs,
           messages: swarm.getChatHistory(80, reqConvId),
           jobs: swarm.getJobs(25),
           activeDownloads: [...swarmDownloads, ...modelDownloads],
@@ -10440,21 +10689,27 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/chat/conversations/create') {
         const body = await readJsonBody(req);
+        const reqProf = String(body.profileId || body.memoryProfile || req.headers['x-tunlink-memory-profile'] || 'default').trim().toLowerCase() || 'default';
+        if (!enforceProfileAuth({ req, res, profileSlug: reqProf })) return;
         const conv = swarm.createConversation({
           hostNodeId: body.hostNodeId || '',
           projectId: body.projectId || '',
           projectName: body.projectName || '',
           nodeName: body.nodeName || '',
-          title: body.title || ''
+          title: body.title || '',
+          profileId: reqProf,
+          isSharedWithProject: Boolean(body.is_shared_with_project ?? body.isSharedWithProject)
         });
-        return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations() });
+        return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations({ profileId: reqProf, lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/conversations/rename') {
         const body = await readJsonBody(req);
+        const targetConv = (swarm.conversations || []).find((c) => c.id === body.conversationId);
+        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profile_id || 'default' })) return;
         try {
           const conv = swarm.renameConversation(body.conversationId, body.title);
-          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations() });
+          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations({ lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
         }
@@ -10462,9 +10717,11 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/chat/conversations/delete') {
         const body = await readJsonBody(req);
+        const targetConv = (swarm.conversations || []).find((c) => c.id === body.conversationId);
+        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profile_id || 'default' })) return;
         try {
           const removed = swarm.deleteConversation(body.conversationId);
-          return sendJson(res, 200, { ok: true, removed, conversations: swarm.getConversations() });
+          return sendJson(res, 200, { ok: true, removed, conversations: swarm.getConversations({ lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
         } catch (err) {
           return sendJson(res, 404, { error: err.message });
         }
@@ -10472,9 +10729,11 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/chat/conversations/update') {
         const body = await readJsonBody(req);
+        const targetConv = (swarm.conversations || []).find((c) => c.id === body.conversationId);
+        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profile_id || 'default' })) return;
         try {
           const conv = swarm.updateConversationMeta(body.conversationId, body);
-          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations() });
+          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations({ lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
         }
@@ -10482,6 +10741,8 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/chat/conversations/move') {
         const body = await readJsonBody(req);
+        const targetConv = (swarm.conversations || []).find((c) => c.id === body.conversationId);
+        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profile_id || 'default' })) return;
         try {
           const conv = swarm.moveConversation(body.conversationId, {
             hostNodeId: body.hostNodeId || '',
@@ -10489,7 +10750,7 @@ async function handleRequestInner(req, res) {
             projectName: body.projectName || '',
             nodeName: body.nodeName || ''
           });
-          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations() });
+          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations({ lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
         }
@@ -10504,7 +10765,7 @@ async function handleRequestInner(req, res) {
             roster: buildAiRoster(nodes),
             force: true
           });
-          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations() });
+          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations({ lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
         }
@@ -10512,6 +10773,8 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'GET' && pathname === '/api/chat/conversations/export') {
         const convId = url.searchParams.get('conversationId') || '';
+        const targetConv = (swarm.conversations || []).find((c) => c.id === convId);
+        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profile_id || 'default' })) return;
         try {
           const exported = swarm.exportConversationMarkdown(convId);
           return sendJson(res, 200, exported);
@@ -10522,6 +10785,8 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/chat/send') {
         const body = await readJsonOrPreRead(req, preReadBodyBuf, 32 * 1024 * 1024);
+        const chatProfSlug = String(body.memoryProfile || body.profile || req.headers['x-tunlink-memory-profile'] || 'default').trim().toLowerCase() || 'default';
+        if (!enforceProfileAuth({ req, res, profileSlug: chatProfSlug })) return;
         const allowOrch = !body.noOrchestrate && body.mode !== 'direct' && Boolean(globalThis.__tunlinkProjectOrchestrator);
         const orchIntent = allowOrch
           ? detectOrchestrationIntent(body.text, { activeProjectId: body.projectId || '' })
@@ -16400,6 +16665,10 @@ async function handleRequestInner(req, res) {
           const proxied = await maybeProxyMemoryToHost({ req, res, hostTarget, peerPath: '/api/peer-ai/memory/profiles', method: 'POST', body });
           if (proxied !== false) return proxied;
         }
+        const editSlug = String(body.slug || '').trim().toLowerCase();
+        if (editSlug && centralMemoryProfiles.getProfile(editSlug, { includePrivateHashes: true })) {
+          if (!enforceProfileAuth({ req, res, profileSlug: editSlug })) return;
+        }
         try {
           const out = centralMemoryProfiles.upsertProfile(body, { nodeId: config.nodeId });
           return sendJson(res, 200, { ...out, source: 'local', hostNodeId: config.nodeId, hostNodeName: config.nodeName || os.hostname(), profiles: centralMemoryProfiles.listProfiles() });
@@ -16407,11 +16676,61 @@ async function handleRequestInner(req, res) {
           return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'MEMORY_PROFILE_ERROR', error: err.message });
         }
       }
-      // === STRUCTURED 6-TAB BRAIN HUB REST API (Host-Authoritative Proxy) ===
+      // === PROFILE SECURITY & PORTABILITY ROUTES (Host-Authoritative Proxy) ===
+      if (pathname.startsWith('/api/memory/profiles/') && req.method === 'POST') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const hostTarget = await resolveSwarmMemoryHostTarget();
+        if (hostTarget.isRemoteHost) {
+          const relPath = pathname.slice('/api/memory/profiles'.length);
+          const proxied = await maybeProxyMemoryToHost({
+            req,
+            res,
+            hostTarget,
+            peerPath: `/api/peer-ai/memory/profiles${relPath}`,
+            method: 'POST',
+            body,
+            query: url.search || ''
+          });
+          if (proxied !== false) return proxied;
+        }
+        try {
+          const handled = await handleProfileActionRoute({ req, res, pathname, basePrefix: '/api/memory/profiles', body, isPeerRoute: false });
+          if (handled !== false) return handled;
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'PROFILE_ACTION_ERROR', error: err.message });
+        }
+      }
+      // === STRUCTURED 6-TAB BRAIN HUB REST API (Host-Authoritative Proxy + Local-Aware Antigravity Sync) ===
       if (pathname.startsWith('/api/memory/brain/')) {
         const subPath = pathname.slice('/api/memory/brain'.length);
         const body = (req.method === 'POST' || req.method === 'PUT') ? await readJsonBody(req).catch(() => ({})) : {};
+        const reqProf = String(body?.profile || body?.profile_slug || url.searchParams.get('profile') || 'default').trim().toLowerCase() || 'default';
         const hostTarget = await resolveSwarmMemoryHostTarget();
+        // Worker-local Antigravity Sync: pull profile truth from Host, write/check LOCAL ~/.gemini/config/
+        if (hostTarget.isRemoteHost && ((subPath === '/sync/status' && req.method === 'GET') || (subPath === '/sync/antigravity' && req.method === 'POST'))) {
+          try {
+            const localBaseUrl = body.baseUrl || `http://127.0.0.1:${Number(config.httpPort) || 48788}`;
+            const remoteAdapter = buildRemoteBrainAdapter({ req, hostTarget, profile: reqProf });
+            const wsDir = body.workspaceDir || url.searchParams.get('workspaceDir') || ROOT_DIR;
+            if (subPath === '/sync/status') {
+              const st = await getAntigravitySyncStatus({ profileSlug: reqProf, brainHub: remoteAdapter, baseUrl: localBaseUrl, workspaceDir: wsDir });
+              return sendJson(res, 200, { ok: true, profile: reqProf, localMachine: os.hostname(), source: 'swarm-host-to-local', ...st });
+            }
+            const rep = await syncToAntigravity({
+              profileSlug: reqProf,
+              brainHub: remoteAdapter,
+              baseUrl: localBaseUrl,
+              workspaceDir: wsDir,
+              syncWorkspace: Boolean(body.syncWorkspace),
+              importLocalSkills: body.importLocalSkills !== false,
+              dryRun: Boolean(body.dryRun)
+            });
+            const st = await getAntigravitySyncStatus({ profileSlug: reqProf, brainHub: remoteAdapter, baseUrl: localBaseUrl, workspaceDir: wsDir });
+            return sendJson(res, 200, { ...rep, localMachine: os.hostname(), source: 'swarm-host-to-local', syncStatus: st });
+          } catch (err) {
+            return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'SYNC_ERROR', error: err.message });
+          }
+        }
         if (hostTarget.isRemoteHost) {
           const proxied = await maybeProxyMemoryToHost({
             req,
@@ -16424,6 +16743,7 @@ async function handleRequestInner(req, res) {
           });
           if (proxied !== false) return proxied;
         }
+        if (!enforceProfileAuth({ req, res, profileSlug: reqProf })) return;
         try {
           return await handleBrainApiRequest({ method: req.method, subPath, url, body, res });
         } catch (err) {
@@ -16438,8 +16758,10 @@ async function handleRequestInner(req, res) {
           const proxied = await maybeProxyMemoryToHost({ req, res, hostTarget, peerPath: `/api/peer-ai/memory/profiles/${encodeURIComponent(slug)}`, method: 'DELETE' });
           if (proxied !== false) return proxied;
         }
+        if (!enforceProfileAuth({ req, res, profileSlug: slug })) return;
         try {
           const out = await centralMemoryProfiles.deleteProfile(slug);
+          profileSessions.lockProfile(slug);
           return sendJson(res, 200, { ...out, source: 'local', hostNodeId: config.nodeId, hostNodeName: config.nodeName || os.hostname(), profiles: centralMemoryProfiles.listProfiles() });
         } catch (err) {
           return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'MEMORY_PROFILE_ERROR', error: err.message });
@@ -16453,6 +16775,7 @@ async function handleRequestInner(req, res) {
         }
         try {
           const profileSlug = url.searchParams.get('profile') || 'default';
+          if (!enforceProfileAuth({ req, res, profileSlug })) return;
           const bundle = centralMemoryProfiles.getServiceForProfile(profileSlug);
           const query = url.searchParams.get('q') || url.searchParams.get('query') || '';
           const nsParam = url.searchParams.get('namespace') || url.searchParams.get('namespaces') || '';
@@ -16481,6 +16804,7 @@ async function handleRequestInner(req, res) {
         }
         try {
           const profileSlug = url.searchParams.get('profile') || 'default';
+          if (!enforceProfileAuth({ req, res, profileSlug })) return;
           const bundle = centralMemoryProfiles.getServiceForProfile(profileSlug);
           const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
           const out = await bundle.service.get({
@@ -16503,6 +16827,7 @@ async function handleRequestInner(req, res) {
         }
         try {
           const profileSlug = body.profile || url.searchParams.get('profile') || 'default';
+          if (!enforceProfileAuth({ req, res, profileSlug })) return;
           const bundle = centralMemoryProfiles.getServiceForProfile(profileSlug);
           const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: body.source_agent || 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
           const out = await bundle.service.upsert({ ...body, profile: bundle.profile }, adminActor, { profile: bundle.profile });
@@ -16521,6 +16846,7 @@ async function handleRequestInner(req, res) {
         }
         try {
           const profileSlug = body.profile || url.searchParams.get('profile') || 'default';
+          if (!enforceProfileAuth({ req, res, profileSlug })) return;
           const bundle = centralMemoryProfiles.getServiceForProfile(profileSlug);
           const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
           const out = await bundle.service.approve({ id: body.id || '', targetNamespace: body.target_namespace || body.targetNamespace || '' }, adminActor);
@@ -16539,6 +16865,7 @@ async function handleRequestInner(req, res) {
         }
         try {
           const profileSlug = body.profile || url.searchParams.get('profile') || 'default';
+          if (!enforceProfileAuth({ req, res, profileSlug })) return;
           const bundle = centralMemoryProfiles.getServiceForProfile(profileSlug);
           const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
           const out = await bundle.service.delete({ id: body.id || '', namespace: body.namespace || '', key: body.key || '', profile: bundle.profile }, adminActor, { profile: bundle.profile });
@@ -16557,6 +16884,7 @@ async function handleRequestInner(req, res) {
         }
         try {
           const profileSlug = url.searchParams.get('profile') || 'default';
+          if (!enforceProfileAuth({ req, res, profileSlug })) return;
           const bundle = centralMemoryProfiles.getServiceForProfile(profileSlug);
           const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
           const out = await bundle.service.delete({ id, profile: bundle.profile }, adminActor, { profile: bundle.profile });
@@ -16574,6 +16902,7 @@ async function handleRequestInner(req, res) {
         }
         try {
           const profileSlug = url.searchParams.get('profile') || 'default';
+          if (!enforceProfileAuth({ req, res, profileSlug })) return;
           const bundle = centralMemoryProfiles.getServiceForProfile(profileSlug);
           const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
           const [nsRes, stats] = await Promise.all([
@@ -27093,6 +27422,8 @@ async function handleRequestInner(req, res) {
         if (pathname.startsWith('/api/peer-ai/memory/brain/')) {
           const subPath = pathname.slice('/api/peer-ai/memory/brain'.length);
           const body = (req.method === 'POST' || req.method === 'PUT') ? await readJsonBody(req).catch(() => ({})) : {};
+          const reqProf = String(body?.profile || body?.profile_slug || url.searchParams.get('profile') || 'default').trim().toLowerCase() || 'default';
+          if (!enforceProfileAuth({ req, res, profileSlug: reqProf, isPeerRoute: true })) return;
           try {
             return await handleBrainApiRequest({ method: req.method, subPath, url, body, res });
           } catch (err) {
@@ -27110,6 +27441,10 @@ async function handleRequestInner(req, res) {
         }
         if (pathname === '/api/peer-ai/memory/profiles' && req.method === 'POST') {
           const body = await readJsonBody(req);
+          const editSlug = String(body.slug || '').trim().toLowerCase();
+          if (editSlug && centralMemoryProfiles.getProfile(editSlug, { includePrivateHashes: true })) {
+            if (!enforceProfileAuth({ req, res, profileSlug: editSlug, isPeerRoute: true })) return;
+          }
           try {
             const out = centralMemoryProfiles.upsertProfile(body, { nodeId: auth.peerNodeId || config.nodeId });
             return sendJson(res, 200, { ...out, profiles: centralMemoryProfiles.listProfiles() });
@@ -27117,10 +27452,21 @@ async function handleRequestInner(req, res) {
             return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'MEMORY_PROFILE_ERROR', error: err.message });
           }
         }
+        if (pathname.startsWith('/api/peer-ai/memory/profiles/') && req.method === 'POST') {
+          const body = await readJsonBody(req).catch(() => ({}));
+          try {
+            const handled = await handleProfileActionRoute({ req, res, pathname, basePrefix: '/api/peer-ai/memory/profiles', body, isPeerRoute: true });
+            if (handled !== false) return handled;
+          } catch (err) {
+            return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'PROFILE_ACTION_ERROR', error: err.message });
+          }
+        }
         if (pathname.startsWith('/api/peer-ai/memory/profiles/') && req.method === 'DELETE') {
           const slug = decodeURIComponent(pathname.slice('/api/peer-ai/memory/profiles/'.length));
+          if (!enforceProfileAuth({ req, res, profileSlug: slug, isPeerRoute: true })) return;
           try {
             const out = await centralMemoryProfiles.deleteProfile(slug);
+            profileSessions.lockProfile(slug);
             return sendJson(res, 200, { ...out, profiles: centralMemoryProfiles.listProfiles() });
           } catch (err) {
             return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'MEMORY_PROFILE_ERROR', error: err.message });
@@ -27129,6 +27475,7 @@ async function handleRequestInner(req, res) {
         try {
           if (pathname === '/api/peer-ai/memory/entries' && req.method === 'GET') {
             const profileSlug = url.searchParams.get('profile') || 'default';
+            if (!enforceProfileAuth({ req, res, profileSlug, isPeerRoute: true })) return;
             const bundle = centralMemoryProfiles.getServiceForProfile(profileSlug);
             const query = url.searchParams.get('q') || url.searchParams.get('query') || '';
             const nsParam = url.searchParams.get('namespace') || url.searchParams.get('namespaces') || '';
@@ -27147,6 +27494,7 @@ async function handleRequestInner(req, res) {
           }
           if (pathname === '/api/peer-ai/memory/entry' && req.method === 'GET') {
             const profileSlug = url.searchParams.get('profile') || 'default';
+            if (!enforceProfileAuth({ req, res, profileSlug, isPeerRoute: true })) return;
             const bundle = centralMemoryProfiles.getServiceForProfile(profileSlug);
             const out = await bundle.service.get({ id: url.searchParams.get('id') || '', namespace: url.searchParams.get('namespace') || '', key: url.searchParams.get('key') || '', profile: bundle.profile }, peerAdminActor, { profile: bundle.profile });
             return sendJson(res, 200, { ...out, profile: bundle.profile.slug });
@@ -27154,6 +27502,7 @@ async function handleRequestInner(req, res) {
           if (pathname === '/api/peer-ai/memory/upsert' && req.method === 'POST') {
             const body = await readJsonBody(req);
             const profileSlug = body.profile || url.searchParams.get('profile') || 'default';
+            if (!enforceProfileAuth({ req, res, profileSlug, isPeerRoute: true })) return;
             const bundle = centralMemoryProfiles.getServiceForProfile(profileSlug);
             const out = await bundle.service.upsert({ ...body, profile: bundle.profile }, peerAdminActor, { profile: bundle.profile });
             const stats = await bundle.service.stats();
@@ -27162,6 +27511,7 @@ async function handleRequestInner(req, res) {
           if (pathname === '/api/peer-ai/memory/approve' && req.method === 'POST') {
             const body = await readJsonBody(req);
             const profileSlug = body.profile || url.searchParams.get('profile') || 'default';
+            if (!enforceProfileAuth({ req, res, profileSlug, isPeerRoute: true })) return;
             const bundle = centralMemoryProfiles.getServiceForProfile(profileSlug);
             const out = await bundle.service.approve({ id: body.id || '', targetNamespace: body.target_namespace || body.targetNamespace || '' }, peerAdminActor);
             const stats = await bundle.service.stats();
@@ -27170,6 +27520,7 @@ async function handleRequestInner(req, res) {
           if (pathname === '/api/peer-ai/memory/delete' && req.method === 'POST') {
             const body = await readJsonBody(req);
             const profileSlug = body.profile || url.searchParams.get('profile') || 'default';
+            if (!enforceProfileAuth({ req, res, profileSlug, isPeerRoute: true })) return;
             const bundle = centralMemoryProfiles.getServiceForProfile(profileSlug);
             const out = await bundle.service.delete({ id: body.id || '', namespace: body.namespace || '', key: body.key || '', profile: bundle.profile }, peerAdminActor, { profile: bundle.profile });
             const stats = await bundle.service.stats();
@@ -27178,6 +27529,7 @@ async function handleRequestInner(req, res) {
           if (pathname.startsWith('/api/peer-ai/memory/entries/') && req.method === 'DELETE') {
             const id = decodeURIComponent(pathname.slice('/api/peer-ai/memory/entries/'.length));
             const profileSlug = url.searchParams.get('profile') || 'default';
+            if (!enforceProfileAuth({ req, res, profileSlug, isPeerRoute: true })) return;
             const bundle = centralMemoryProfiles.getServiceForProfile(profileSlug);
             const out = await bundle.service.delete({ id, profile: bundle.profile }, peerAdminActor, { profile: bundle.profile });
             const stats = await bundle.service.stats();
@@ -27185,6 +27537,7 @@ async function handleRequestInner(req, res) {
           }
           if (pathname === '/api/peer-ai/memory/namespaces' && req.method === 'GET') {
             const profileSlug = url.searchParams.get('profile') || 'default';
+            if (!enforceProfileAuth({ req, res, profileSlug, isPeerRoute: true })) return;
             const bundle = centralMemoryProfiles.getServiceForProfile(profileSlug);
             const [nsRes, stats] = await Promise.all([
               bundle.service.listNamespaces(peerAdminActor, { profile: bundle.profile }),

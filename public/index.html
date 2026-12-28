@@ -4825,10 +4825,16 @@
                   <span class="small-text"><strong>📁 Profile dự án (Host):</strong></span>
                   <select id="mcp-mem-profile-select" style="min-width:200px;"></select>
                   <span id="mcp-prof-source-pill" class="pill pill-idle">🏠 Host</span>
+                  <span id="mcp-prof-lock-pill" class="pill pill-ok">🔓 Mở</span>
                 </div>
                 <div class="btn-group" style="flex-wrap:wrap;">
                   <button type="button" id="btn-mcp-prof-new" class="btn btn-primary btn-xs">➕ Tạo Profile</button>
                   <button type="button" id="btn-mcp-prof-edit" class="btn btn-secondary btn-xs">✏️ Sửa Profile</button>
+                  <button type="button" id="btn-mcp-prof-password" class="btn btn-ghost btn-xs" title="Đặt / đổi / gỡ mật khẩu khóa Profile">🔑 Mật khẩu</button>
+                  <button type="button" id="btn-mcp-prof-lock-now" class="btn btn-ghost btn-xs hidden" title="Khóa phiên Profile ngay">🔒 Khóa Profile</button>
+                  <button type="button" id="btn-mcp-prof-duplicate" class="btn btn-ghost btn-xs" title="Nhân bản Profile sang bản sao mới">📋 Nhân bản</button>
+                  <button type="button" id="btn-mcp-prof-export" class="btn btn-ghost btn-xs" title="Xuất file .tunlink-profile.json">⬆️ Export</button>
+                  <button type="button" id="btn-mcp-prof-import" class="btn btn-ghost btn-xs" title="Nhập file .tunlink-profile.json">⬇️ Import</button>
                   <button type="button" id="btn-mcp-prof-del" class="btn btn-danger-xs hidden">🗑️ Xóa Profile</button>
                 </div>
               </div>
@@ -6677,6 +6683,132 @@
       <div id="dtp-tlm-body" class="dtp-tlm-body">
         <p class="muted small-text">Đang tải log...</p>
       </div>
+    </div>
+  </div>
+
+  <!-- Profile Security & Portability Modals -->
+  <div id="modal-profile-unlock" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="mpu-title">
+    <div class="modal-card" style="max-width:420px;width:92%;">
+      <div class="card-head">
+        <h3 id="mpu-title">🔒 Mở khóa Profile</h3>
+        <button type="button" class="btn btn-xs btn-ghost" data-close-modal="modal-profile-unlock">✕</button>
+      </div>
+      <p class="small-text muted mt-8">Profile <strong id="mpu-profile-slug">default</strong> đang được bảo vệ bằng mật khẩu.</p>
+      <form id="form-profile-unlock" class="task-form mt-12" novalidate>
+        <label><span>Mật khẩu Profile</span><input id="mpu-password" type="password" autocomplete="current-password" placeholder="Nhập mật khẩu..." /></label>
+        <div id="mpu-error" class="small-text hidden" style="color:var(--danger-ink);"></div>
+        <div class="btn-group mt-12" style="justify-content:flex-end;">
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-profile-unlock">Hủy</button>
+          <button type="submit" class="btn btn-primary btn-sm">🔓 Mở khóa</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="modal-profile-password" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" style="max-width:440px;width:92%;">
+      <div class="card-head">
+        <h3>🔑 Mật khẩu Profile: <span id="mpp-profile-slug">default</span></h3>
+        <button type="button" class="btn btn-xs btn-ghost" data-close-modal="modal-profile-password">✕</button>
+      </div>
+      <p class="small-text muted mt-8">Để trống mật khẩu mới nếu muốn gỡ khóa (chuyển đổi tự do).</p>
+      <form id="form-profile-password" class="task-form mt-12" novalidate>
+        <label id="mpp-current-wrap" class="hidden"><span>Mật khẩu hiện tại</span><input id="mpp-current" type="password" autocomplete="current-password" placeholder="Mật khẩu hiện tại..." /></label>
+        <label><span>Mật khẩu mới (tối thiểu 4 ký tự)</span><input id="mpp-new" type="password" autocomplete="new-password" placeholder="Để trống để gỡ khóa" /></label>
+        <div id="mpp-error" class="small-text hidden" style="color:var(--danger-ink);"></div>
+        <div class="btn-group mt-12" style="justify-content:space-between;width:100%;">
+          <button type="button" id="btn-mpp-clear" class="btn btn-danger-xs hidden">🔓 Gỡ khóa</button>
+          <div class="btn-group" style="margin-left:auto;">
+            <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-profile-password">Hủy</button>
+            <button type="submit" class="btn btn-primary btn-sm">💾 Lưu mật khẩu</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="modal-profile-duplicate" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" style="max-width:460px;width:92%;">
+      <div class="card-head">
+        <h3>📋 Nhân bản Profile: <span id="mpd-profile-slug">default</span></h3>
+        <button type="button" class="btn btn-xs btn-ghost" data-close-modal="modal-profile-duplicate">✕</button>
+      </div>
+      <form id="form-profile-duplicate" class="task-form mt-12" novalidate>
+        <label><span>Tên Profile mới</span><input id="mpd-target-name" type="text" placeholder="vd: My App (Bản sao)" /></label>
+        <label><span>Slug mới (tự thêm hậu tố nếu trùng)</span><input id="mpd-target-slug" type="text" placeholder="vd: my-app-copy" /></label>
+        <div class="small-text mt-8"><strong>Thành phần sao chép:</strong></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;" class="mt-8 small-text">
+          <label class="checkbox-inline"><input id="mpd-c-memory" type="checkbox" checked /><span>🧠 Memory (verified)</span></label>
+          <label class="checkbox-inline"><input id="mpd-c-drafts" type="checkbox" /><span>📝 Kèm bản nháp (draft)</span></label>
+          <label class="checkbox-inline"><input id="mpd-c-skills" type="checkbox" checked /><span>⚡ Skills</span></label>
+          <label class="checkbox-inline"><input id="mpd-c-harness" type="checkbox" checked /><span>🧪 Harness</span></label>
+          <label class="checkbox-inline"><input id="mpd-c-rules" type="checkbox" checked /><span>🛡️ Rules</span></label>
+          <label class="checkbox-inline"><input id="mpd-c-plugins" type="checkbox" checked /><span>🔌 Plugins</span></label>
+          <label class="checkbox-inline"><input id="mpd-c-devices" type="checkbox" /><span>🖥️ Devices (metadata)</span></label>
+          <label class="checkbox-inline"><input id="mpd-c-convs" type="checkbox" /><span>💬 Hội thoại</span></label>
+        </div>
+        <div id="mpd-error" class="small-text hidden" style="color:var(--danger-ink);"></div>
+        <div class="btn-group mt-12" style="justify-content:flex-end;">
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-profile-duplicate">Hủy</button>
+          <button type="submit" class="btn btn-primary btn-sm">📋 Tạo bản sao</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="modal-profile-export" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" style="max-width:460px;width:92%;">
+      <div class="card-head">
+        <h3>⬆️ Export Profile: <span id="mpe-profile-slug">default</span></h3>
+        <button type="button" class="btn btn-xs btn-ghost" data-close-modal="modal-profile-export">✕</button>
+      </div>
+      <p class="small-text muted mt-8">Không bao giờ xuất mật khẩu Profile, Vault secret hay API Key plugin (chỉ giữ placeholder <code>vault://...</code>).</p>
+      <form id="form-profile-export" class="task-form mt-12" novalidate>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;" class="small-text">
+          <label class="checkbox-inline"><input id="mpe-c-memory" type="checkbox" checked /><span>🧠 Memory (verified)</span></label>
+          <label class="checkbox-inline"><input id="mpe-c-drafts" type="checkbox" /><span>📝 Kèm bản nháp (draft)</span></label>
+          <label class="checkbox-inline"><input id="mpe-c-skills" type="checkbox" checked /><span>⚡ Skills</span></label>
+          <label class="checkbox-inline"><input id="mpe-c-harness" type="checkbox" checked /><span>🧪 Harness</span></label>
+          <label class="checkbox-inline"><input id="mpe-c-rules" type="checkbox" checked /><span>🛡️ Rules</span></label>
+          <label class="checkbox-inline"><input id="mpe-c-plugins" type="checkbox" checked /><span>🔌 Plugins (đã lọc key)</span></label>
+          <label class="checkbox-inline"><input id="mpe-c-devices" type="checkbox" /><span>🖥️ Devices (metadata)</span></label>
+          <label class="checkbox-inline"><input id="mpe-c-convs" type="checkbox" /><span>💬 Hội thoại</span></label>
+        </div>
+        <div id="mpe-error" class="small-text hidden" style="color:var(--danger-ink);"></div>
+        <div class="btn-group mt-12" style="justify-content:flex-end;">
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-profile-export">Hủy</button>
+          <button type="submit" class="btn btn-primary btn-sm">⬇️ Tải .tunlink-profile.json</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="modal-profile-import" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" style="max-width:540px;width:94%;">
+      <div class="card-head">
+        <h3>⬇️ Import Profile (.tunlink-profile.json)</h3>
+        <button type="button" class="btn btn-xs btn-ghost" data-close-modal="modal-profile-import">✕</button>
+      </div>
+      <form id="form-profile-import" class="task-form mt-12" novalidate>
+        <label><span>Chọn file .tunlink-profile.json</span><input id="mpi-file" type="file" accept=".json,application/json" /></label>
+        <div class="form-row">
+          <label><span>Chế độ Import</span><select id="mpi-mode"><option value="create">➕ Tạo Profile mới</option><option value="merge">🔀 Merge vào Profile hiện tại</option></select></label>
+          <label><span>Slug đích (tuỳ chọn)</span><input id="mpi-target-slug" type="text" placeholder="vd: my-app-imported" /></label>
+        </div>
+        <div id="mpi-preview" class="hidden mt-8" style="border:1px solid var(--border);border-radius:8px;padding:10px;max-height:220px;overflow:auto;"></div>
+        <div id="mpi-opt-in" class="hidden mt-8 small-text" style="display:flex;flex-direction:column;gap:6px;">
+          <label class="checkbox-inline"><input id="mpi-enable-rules" type="checkbox" /><span>🛡️ Bật ngay các Rules từ bundle bên ngoài</span></label>
+          <label class="checkbox-inline"><input id="mpi-enable-harness" type="checkbox" /><span>🧪 Bật ngay Harness từ bundle bên ngoài</span></label>
+          <label class="checkbox-inline"><input id="mpi-inc-drafts" type="checkbox" /><span>📝 Import kèm Memory draft</span></label>
+          <label class="checkbox-inline"><input id="mpi-inc-devices" type="checkbox" /><span>🖥️ Import metadata Devices (chỉ vault://)</span></label>
+          <label class="checkbox-inline"><input id="mpi-inc-convs" type="checkbox" /><span>💬 Import Hội thoại</span></label>
+        </div>
+        <div id="mpi-error" class="small-text hidden" style="color:var(--danger-ink);"></div>
+        <div class="btn-group mt-12" style="justify-content:flex-end;">
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-profile-import">Hủy</button>
+          <button type="submit" id="btn-mpi-submit" class="btn btn-primary btn-sm" disabled>⬇️ Xác nhận Import</button>
+        </div>
+      </form>
     </div>
   </div>
 

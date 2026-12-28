@@ -662,7 +662,7 @@ test('8. Profile creation regressions: Vietnamese slug/namespace normalization, 
     }, { nodeId: 'host-01' });
     assert.equal(vn.profile.slug, 'du-an-dien-tu');
     assert.equal(vn.profile.defaultNamespace, 'project/du-an-dien-tu');
-    assert.deepEqual(vn.profile.readNamespaces, ['shared/infra', 'project/du-an-dien-tu']);
+    assert.deepEqual(vn.profile.readNamespaces, ['shared/infra', 'project/du-an-dien-tu', 'profile/du-an-dien-tu/']);
 
     const bare = mgr.upsertProfile({
       slug: 'my-app',
@@ -671,7 +671,7 @@ test('8. Profile creation regressions: Vietnamese slug/namespace normalization, 
       readNamespaces: []
     }, { nodeId: 'host-01' });
     assert.equal(bare.profile.defaultNamespace, 'project/my-app');
-    assert.deepEqual(bare.profile.readNamespaces, ['shared/infra', 'project/my-app']);
+    assert.deepEqual(bare.profile.readNamespaces, ['shared/infra', 'project/my-app', 'profile/my-app/']);
 
     const spaced = mgr.upsertProfile({
       slug: 'my-app',

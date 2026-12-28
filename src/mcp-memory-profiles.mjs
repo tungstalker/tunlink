@@ -1,8 +1,10 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
 import { McpMemoryStore } from './mcp-memory-store.mjs';
+import { hashProfilePassword, hashMcpProfileToken } from './profile-auth.mjs';
 import {
   CentralMemoryService,
   DEFAULT_MEMORY_INJECT_MAX_TOKENS,
@@ -50,7 +52,7 @@ function normalizeNamespaceList(raw, fallback = []) {
       ? `${clean.slice(0, -1)}`
       : clean.endsWith('/')
         ? clean
-        : (['shared', 'project', 'pending'].includes(clean) ? `${clean}/` : clean);
+        : (['shared', 'project', 'profile', 'pending'].includes(clean) ? `${clean}/` : clean);
     const key = norm.toLowerCase();
     if (!seen.has(key)) {
       seen.add(key);
@@ -305,6 +307,16 @@ export function buildProfileCapabilityPrompt(profile, { instruction = '', maxCha
   return `${body.slice(0, cap - 32).trimEnd()}\n...\n</profile_bundle>`;
 }
 
+export function sanitizeProfileForPublic(profile) {
+  if (!profile || typeof profile !== 'object') return null;
+  const { password_hash, mcp_token_hash, ...rest } = profile;
+  return {
+    ...rest,
+    isLocked: Boolean(password_hash),
+    hasMcpToken: Boolean(mcp_token_hash)
+  };
+}
+
 export function buildDefaultProfile(nowIso = new Date().toISOString()) {
   return {
     slug: 'default',
@@ -325,6 +337,8 @@ export function buildDefaultProfile(nowIso = new Date().toISOString()) {
     skills: [],
     rules: [],
     plugins: [],
+    password_hash: null,
+    mcp_token_hash: null,
     createdByNode: '',
     createdAt: nowIso,
     updatedAt: nowIso
@@ -359,14 +373,14 @@ export function normalizeProfileInput(raw = {}, existing = null, { nodeId = '' }
     rawDefaultNs = defaultNsFallback;
   } else if (!rawDefaultNs.includes('/') && !rawDefaultNs.includes('..')) {
     const lowerNs = rawDefaultNs.toLowerCase();
-    if (!['shared', 'project', 'agent', 'pending'].includes(lowerNs)) {
+    if (!['shared', 'project', 'profile', 'agent', 'pending'].includes(lowerNs)) {
       rawDefaultNs = `project/${normalizeProfileSlug(rawDefaultNs) || rawDefaultNs}`;
     }
   } else if (rawDefaultNs.includes('/') && !rawDefaultNs.includes('..')) {
     const parts = rawDefaultNs.replace(/\\/g, '/').split('/').map((s) => s.trim()).filter(Boolean);
     if (parts.length >= 2) {
       const top = parts[0].toLowerCase();
-      if (['shared', 'project', 'pending'].includes(top)) {
+      if (['shared', 'project', 'profile', 'pending'].includes(top)) {
         const rest = parts.slice(1).map((seg) => normalizeProfileSlug(seg) || seg);
         rawDefaultNs = [top, ...rest].join('/');
       }
@@ -376,7 +390,7 @@ export function normalizeProfileInput(raw = {}, existing = null, { nodeId = '' }
 
   const readNsFallback = slug === 'default'
     ? ['shared/', 'project/']
-    : ['shared/infra', defaultNamespace];
+    : ['shared/infra', defaultNamespace, `profile/${slug}/`];
   const hasExplicitReadNs = raw.readNamespaces !== undefined && (
     Array.isArray(raw.readNamespaces)
       ? raw.readNamespaces.some((s) => String(s || '').trim().length > 0)
@@ -434,6 +448,8 @@ export function normalizeProfileInput(raw = {}, existing = null, { nodeId = '' }
     skills,
     rules,
     plugins,
+    password_hash: existing?.password_hash ?? (typeof raw.password_hash === 'string' && raw.password_hash.startsWith('scrypt:v1:') ? raw.password_hash : null),
+    mcp_token_hash: existing?.mcp_token_hash ?? (typeof raw.mcp_token_hash === 'string' && raw.mcp_token_hash.startsWith('scrypt:v1:') ? raw.mcp_token_hash : null),
     createdByNode: existing?.createdByNode || String(nodeId || raw.createdByNode || '').trim(),
     createdAt: existing?.createdAt || nowIso,
     updatedAt: nowIso
@@ -478,29 +494,67 @@ export class McpMemoryProfileManager {
     const payload = {
       version: 1,
       updatedAt: new Date().toISOString(),
-      profiles: this.listProfiles()
+      profiles: this.listProfiles({ includePrivateHashes: true })
     };
     atomicWriteFileSync(this.profilesPath, JSON.stringify(payload, null, 2), 'utf8');
   }
 
-  listProfiles() {
-    return Array.from(this._profiles.values()).sort((a, b) => {
-      if (a.slug === 'default') return -1;
-      if (b.slug === 'default') return 1;
-      return a.slug.localeCompare(b.slug);
-    });
+  listProfiles({ includePrivateHashes = false } = {}) {
+    return Array.from(this._profiles.values())
+      .sort((a, b) => {
+        if (a.slug === 'default') return -1;
+        if (b.slug === 'default') return 1;
+        return a.slug.localeCompare(b.slug);
+      })
+      .map((p) => (includePrivateHashes ? p : sanitizeProfileForPublic(p)));
   }
 
-  getProfile(slug = '') {
+  getProfile(slug = '', { includePrivateHashes = false } = {}) {
     const clean = String(slug || '').trim().toLowerCase() || 'default';
-    return this._profiles.get(clean) || null;
+    const found = this._profiles.get(clean) || null;
+    if (!found) return null;
+    return includePrivateHashes ? found : sanitizeProfileForPublic(found);
+  }
+
+  setProfilePassword(slug, newPassword) {
+    const clean = String(slug || '').trim().toLowerCase();
+    const existing = this._profiles.get(clean);
+    if (!existing) {
+      throw makeProfileError(`Không tìm thấy profile "${clean}".`, 'MEMORY_PROFILE_NOT_FOUND', 404);
+    }
+    const raw = String(newPassword ?? '');
+    if (!raw) {
+      existing.password_hash = null;
+    } else {
+      existing.password_hash = hashProfilePassword(raw);
+    }
+    existing.updatedAt = new Date().toISOString();
+    this._saveProfiles();
+    return sanitizeProfileForPublic(existing);
+  }
+
+  rotateProfileMcpToken(slug) {
+    const clean = String(slug || '').trim().toLowerCase();
+    const existing = this._profiles.get(clean);
+    if (!existing) {
+      throw makeProfileError(`Không tìm thấy profile "${clean}".`, 'MEMORY_PROFILE_NOT_FOUND', 404);
+    }
+    const mcpToken = `mpt_${crypto.randomBytes(24).toString('hex')}`;
+    existing.mcp_token_hash = hashMcpProfileToken(mcpToken);
+    existing.updatedAt = new Date().toISOString();
+    this._saveProfiles();
+    return { profile: sanitizeProfileForPublic(existing), mcpToken };
   }
 
   upsertProfile(payload = {}, { nodeId = '' } = {}) {
     const rawSlug = String(payload.slug || '').trim().toLowerCase();
     const existing = rawSlug ? (this._profiles.get(rawSlug) || null) : null;
     const prevStorageMode = existing?.storageMode;
-    const profile = normalizeProfileInput(payload, existing, { nodeId });
+    // Never allow generic upsert to overwrite or clear password_hash/mcp_token_hash on existing profiles
+    const safePayload = existing
+      ? { ...payload, password_hash: existing.password_hash, mcp_token_hash: existing.mcp_token_hash }
+      : { ...payload, password_hash: null, mcp_token_hash: null };
+    const profile = normalizeProfileInput(safePayload, existing, { nodeId });
     this._profiles.set(profile.slug, profile);
     this._saveProfiles();
 
@@ -512,7 +566,7 @@ export class McpMemoryProfileManager {
         entry.store.close().catch(() => {});
       }
     }
-    return { ok: true, created: !existing, profile };
+    return { ok: true, created: !existing, profile: sanitizeProfileForPublic(profile) };
   }
 
   async deleteProfile(slug) {
@@ -532,7 +586,7 @@ export class McpMemoryProfileManager {
       this._isolatedStores.delete(clean);
       await entry.store.close().catch(() => {});
     }
-    return { ok: true, deletedSlug: clean, profile: existing };
+    return { ok: true, deletedSlug: clean, profile: sanitizeProfileForPublic(existing) };
   }
 
   getDbPathForProfile(profile) {
@@ -544,18 +598,19 @@ export class McpMemoryProfileManager {
 
   getServiceForProfile(slug = '') {
     const clean = String(slug || '').trim().toLowerCase() || 'default';
-    const profile = this._profiles.get(clean);
-    if (!profile) {
+    const rawProfile = this._profiles.get(clean);
+    if (!rawProfile) {
       throw makeProfileError(`Không tìm thấy profile "${clean}".`, 'MEMORY_PROFILE_NOT_FOUND', 404);
     }
-    if (profile.storageMode === 'isolated-db' && profile.slug !== 'default') {
-      let entry = this._isolatedStores.get(profile.slug);
+    const profile = sanitizeProfileForPublic(rawProfile);
+    if (rawProfile.storageMode === 'isolated-db' && rawProfile.slug !== 'default') {
+      let entry = this._isolatedStores.get(rawProfile.slug);
       if (!entry) {
-        const dbPath = this.getDbPathForProfile(profile);
+        const dbPath = this.getDbPathForProfile(rawProfile);
         const store = new McpMemoryStore({ dbPath });
         const service = new CentralMemoryService({ store, getConfig: this.getConfig });
         entry = { store, service };
-        this._isolatedStores.set(profile.slug, entry);
+        this._isolatedStores.set(rawProfile.slug, entry);
       }
       return { profile, store: entry.store, service: entry.service };
     }
@@ -582,7 +637,7 @@ export class McpMemoryProfileManager {
     if (!profile) {
       throw makeProfileError(`Memory profile "${resolvedSlug}" không tồn tại.`, 'MEMORY_PROFILE_NOT_FOUND', 404);
     }
-    return profile;
+    return sanitizeProfileForPublic(profile);
   }
 
   async closeAll() {

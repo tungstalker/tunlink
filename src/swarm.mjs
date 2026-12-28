@@ -2405,11 +2405,24 @@ export class SwarmOrchestrator {
       }
     }
 
+    // Backfill profile_id and is_shared_with_project on legacy conversations non-destructively
+    for (const c of this.conversations) {
+      if (!c) continue;
+      if (!c.profile_id || typeof c.profile_id !== 'string') {
+        c.profile_id = 'default';
+        convsDirty = true;
+      }
+      if (typeof c.is_shared_with_project !== 'boolean') {
+        c.is_shared_with_project = false;
+        convsDirty = true;
+      }
+    }
+
     if (convsDirty) saveJsonArray(this.conversationsPath, this.conversations, 200);
     if (msgsDirty) saveJsonArray(this.chatPath, this.chatMessages, 800);
   }
 
-  getConversations({ workspaceKey = null, includeArchived = true } = {}) {
+  getConversations({ workspaceKey = null, includeArchived = true, profileId = '', lockedProfiles = null } = {}) {
     const counts = new Map();
     const previews = new Map();
     for (const m of this.chatMessages) {
@@ -2417,12 +2430,26 @@ export class SwarmOrchestrator {
       counts.set(cid, (counts.get(cid) || 0) + 1);
       previews.set(cid, String(m.text || '').replace(/\s+/g, ' ').trim().slice(0, 80));
     }
+    const targetProfile = String(profileId || '').trim().toLowerCase();
     const list = (this.conversations || [])
       .filter((c) => workspaceKey === null || (c.workspaceKey || '') === workspaceKey)
       .filter((c) => includeArchived || !c.archived)
+      .filter((c) => {
+        const cProf = String(c.profile_id || 'default').trim().toLowerCase() || 'default';
+        const isShared = Boolean(c.is_shared_with_project);
+        if (!isShared && lockedProfiles instanceof Set && lockedProfiles.has(cProf)) {
+          return false;
+        }
+        if (targetProfile) {
+          return cProf === targetProfile || isShared;
+        }
+        return true;
+      })
       .map((c) => ({
         ...c,
         workspaceKey: c.workspaceKey || makeWorkspaceKey(c.hostNodeId, c.projectId),
+        profile_id: String(c.profile_id || 'default').trim().toLowerCase() || 'default',
+        is_shared_with_project: Boolean(c.is_shared_with_project),
         pinned: Boolean(c.pinned),
         pinnedAt: c.pinned ? (c.pinnedAt || c.updatedAt || c.createdAt || null) : null,
         starred: Boolean(c.starred),
@@ -2444,10 +2471,11 @@ export class SwarmOrchestrator {
     return list;
   }
 
-  createConversation({ hostNodeId = '', projectId = '', title = '', projectName = '', nodeName = '' } = {}) {
+  createConversation({ hostNodeId = '', projectId = '', title = '', projectName = '', nodeName = '', profileId = 'default', isSharedWithProject = false } = {}) {
     const now = new Date().toISOString();
     const cleanHost = String(hostNodeId || '').trim();
     const cleanProj = String(projectId || '').trim();
+    const cleanProfile = String(profileId || 'default').trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[-._]+|[-._]+$/g, '') || 'default';
     const workspaceKey = makeWorkspaceKey(cleanHost, cleanProj);
     const cleanTitle = String(title || '').trim().slice(0, 90);
     const isCustomTitle = Boolean(cleanTitle && !isGenericConversationTitle(cleanTitle));
@@ -2455,6 +2483,8 @@ export class SwarmOrchestrator {
       id: `conv-${crypto.randomBytes(5).toString('hex')}`,
       title: cleanTitle || 'Hội thoại mới',
       workspaceKey,
+      profile_id: cleanProfile,
+      is_shared_with_project: Boolean(isSharedWithProject),
       hostNodeId: cleanProj ? cleanHost : '',
       projectId: cleanProj,
       projectName: cleanProj ? String(projectName || '').trim() : '',
@@ -2503,6 +2533,16 @@ export class SwarmOrchestrator {
     if (typeof patch.archived === 'boolean') {
       conv.archived = patch.archived;
       conv.archivedAt = patch.archived ? now : null;
+    }
+    if (typeof patch.is_shared_with_project === 'boolean' || typeof patch.isSharedWithProject === 'boolean') {
+      conv.is_shared_with_project = typeof patch.is_shared_with_project === 'boolean'
+        ? patch.is_shared_with_project
+        : patch.isSharedWithProject;
+      conv.updatedAt = now;
+    }
+    if (typeof patch.profile_id === 'string' && patch.profile_id.trim()) {
+      conv.profile_id = patch.profile_id.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[-._]+|[-._]+$/g, '') || 'default';
+      conv.updatedAt = now;
     }
     if (typeof patch.title === 'string' && patch.title.trim()) {
       conv.title = patch.title.trim().slice(0, 90);
@@ -2980,18 +3020,19 @@ export class SwarmOrchestrator {
     return removed;
   }
 
-  resolveOrCreateConversation({ conversationId = '', hostNodeId = '', projectId = '', projectName = '', nodeName = '' } = {}) {
+  resolveOrCreateConversation({ conversationId = '', hostNodeId = '', projectId = '', projectName = '', nodeName = '', profileId = 'default' } = {}) {
     if (conversationId) {
       const existing = this.conversations.find((c) => c.id === conversationId);
       if (existing) return existing;
     }
+    const cleanProfile = String(profileId || 'default').trim().toLowerCase() || 'default';
     const wsKey = makeWorkspaceKey(hostNodeId, projectId);
-    const latestInWs = this.getConversations({ workspaceKey: wsKey, includeArchived: false })[0]
-      || this.getConversations({ workspaceKey: wsKey })[0];
+    const latestInWs = this.getConversations({ workspaceKey: wsKey, includeArchived: false, profileId: cleanProfile })[0]
+      || this.getConversations({ workspaceKey: wsKey, profileId: cleanProfile })[0];
     if (latestInWs) {
       return this.conversations.find((c) => c.id === latestInWs.id) || latestInWs;
     }
-    return this.createConversation({ hostNodeId, projectId, projectName, nodeName, title: wsKey ? 'Hội thoại mới' : 'Hội thoại chung' });
+    return this.createConversation({ hostNodeId, projectId, projectName, nodeName, profileId: cleanProfile, title: wsKey ? 'Hội thoại mới' : 'Hội thoại chung' });
   }
 
   getChatHistory(limit = 60, conversationId = '') {
@@ -6606,13 +6647,14 @@ export class SwarmOrchestrator {
       }
     }
 
-    // Resolve or create isolated conversation thread for this Project / Workspace
+    // Resolve or create isolated conversation thread for this Project / Workspace & Profile
     const activeConv = this.resolveOrCreateConversation({
       conversationId,
       hostNodeId: resolvedHostId,
       projectId: resolvedProjectId,
       projectName: resolvedProjectShortName,
-      nodeName: resolvedNodeName
+      nodeName: resolvedNodeName,
+      profileId: memoryProfile || 'default'
     });
     const activeConvId = activeConv.id;
     let convMetaDirty = false;

@@ -54,9 +54,16 @@ export function normalizeNamespace(raw) {
     throw makeMemoryError(`Namespace không hợp lệ: "${ns}".`, 'MEMORY_INVALID_NAMESPACE', 400);
   }
   const top = ns.split('/')[0];
-  if (!['shared', 'project', 'agent', 'pending'].includes(top)) {
+  if (!['shared', 'project', 'profile', 'agent', 'pending'].includes(top)) {
     throw makeMemoryError(
-      `Namespace "${ns}" phải bắt đầu bằng shared/, project/, agent/<node_id>/<agent_name>, hoặc pending/.`,
+      `Namespace "${ns}" phải bắt đầu bằng shared/, project/, profile/<slug>, agent/<node_id>/<agent_name>, hoặc pending/.`,
+      'MEMORY_INVALID_NAMESPACE',
+      400
+    );
+  }
+  if (top === 'profile' && ns.split('/').length < 2) {
+    throw makeMemoryError(
+      'Namespace profile phải có định dạng profile/<slug>[/...].',
       'MEMORY_INVALID_NAMESPACE',
       400
     );
@@ -166,6 +173,38 @@ export function evaluateNamespaceAcl(namespace, action = 'read', actor = {}) {
     throw makeMemoryError(`Không có quyền ${action} trên namespace "${ns}".`, 'MEMORY_ACL_DENIED', 403);
   }
 
+  if (top === 'profile') {
+    const nsProfileSlug = String(parts[1] || '').trim().toLowerCase();
+    const activeProfileSlug = String(actor.profileSlug || '').trim().toLowerCase();
+    if (activeProfileSlug && activeProfileSlug !== nsProfileSlug) {
+      throw makeMemoryError(
+        `Không được truy cập chéo namespace private "${ns}" của profile khác.`,
+        'MEMORY_ACL_DENIED',
+        403
+      );
+    }
+    if (action === 'read') {
+      return { allowed: true, namespace: ns };
+    }
+    if (privileged || (activeProfileSlug && activeProfileSlug === nsProfileSlug)) {
+      if (!privileged && action === 'write' && actor.autoDraftSmallModel === true) {
+        return {
+          allowed: true,
+          namespace: `pending/${ns}`,
+          routedToPending: true,
+          forceConfidence: 'draft',
+          notice: `Worker không có quyền ghi trực tiếp "${ns}" — đã chuyển sang "pending/${ns}" ở trạng thái draft chờ duyệt.`
+        };
+      }
+      return { allowed: true, namespace: ns };
+    }
+    throw makeMemoryError(
+      `Không có quyền ${action} trên namespace private "${ns}".`,
+      'MEMORY_ACL_DENIED',
+      403
+    );
+  }
+
   if (top === 'agent') {
     if (actor.isAdmin === true || String(actor.role || '').toLowerCase() === 'host') {
       return { allowed: true, namespace: ns };
@@ -229,8 +268,22 @@ export class CentralMemoryService {
       scopes: Array.isArray(actor?.scopes) ? actor.scopes : [],
       modelName: String(actor?.modelName || '').trim(),
       autoDraftSmallModel: Boolean(actor?.autoDraftSmallModel),
-      routeToPending: Boolean(actor?.routeToPending)
+      routeToPending: Boolean(actor?.routeToPending),
+      profileSlug: String(actor?.profileSlug || '').trim().toLowerCase()
     };
+  }
+
+  _withProfileActor(actor, profile) {
+    const slug = String(profile?.slug || actor?.profileSlug || '').trim().toLowerCase();
+    return slug ? { ...actor, profileSlug: slug } : actor;
+  }
+
+  _isNamespaceVisibleToProfile(ns, activeProfileSlug = '') {
+    const cleanNs = String(ns || '').trim().toLowerCase();
+    if (!cleanNs.startsWith('profile/')) return true;
+    if (!activeProfileSlug) return true;
+    const nsSlug = cleanNs.split('/')[1] || '';
+    return nsSlug === activeProfileSlug;
   }
 
   _isProfileScoped(profile) {
@@ -259,6 +312,23 @@ export class CentralMemoryService {
     }
     if (!Array.isArray(requestedNs)) requestedNs = [];
 
+    // Explicitly deny cross-profile private namespace or cross-agent namespace requests BEFORE scoping
+    const activeProfileSlug = String(profile?.slug || a.profileSlug || '').trim().toLowerCase();
+    if (requestedNs.length > 0) {
+      for (const ns of requestedNs) {
+        const clean = ns.replace(/\/\*$/, '').replace(/\/+$/, '').toLowerCase();
+        if (clean.startsWith('profile/') && activeProfileSlug) {
+          const nsSlug = clean.split('/')[1] || '';
+          if (nsSlug && nsSlug !== activeProfileSlug) {
+            throw makeMemoryError(`Không được tìm kiếm chéo namespace private "${clean}".`, 'MEMORY_ACL_DENIED', 403);
+          }
+        }
+        if (!privileged && clean.startsWith('agent/') && clean !== ownAgentNs) {
+          throw makeMemoryError(`Không được tìm kiếm chéo namespace "${clean}".`, 'MEMORY_ACL_DENIED', 403);
+        }
+      }
+    }
+
     // Apply profile namespace scoping for shared-db non-default profiles
     if (this._isProfileScoped(profile)) {
       const allowedNs = [...profile.readNamespaces];
@@ -273,16 +343,6 @@ export class CentralMemoryService {
         });
         if (requestedNs.length === 0) {
           return { ok: true, items: [], query: String(params.query ?? params.q ?? '').trim(), mode: 'profile-scoped', total: 0 };
-        }
-      }
-    }
-
-    // If non-privileged caller explicitly requests another agent's namespace, deny immediately
-    if (!privileged && requestedNs.length > 0) {
-      for (const ns of requestedNs) {
-        const clean = ns.replace(/\/\*$/, '').replace(/\/+$/, '');
-        if (clean.startsWith('agent/') && clean !== ownAgentNs) {
-          throw makeMemoryError(`Không được tìm kiếm chéo namespace "${clean}".`, 'MEMORY_ACL_DENIED', 403);
         }
       }
     }
@@ -307,8 +367,9 @@ export class CentralMemoryService {
     );
 
     const compact = Boolean(params.compact);
+    const visibleItems = (res.items || []).filter((r) => this._isNamespaceVisibleToProfile(r.namespace, activeProfileSlug));
     const items = compact
-      ? (res.items || []).map((r) => ({
+      ? visibleItems.map((r) => ({
           id: r.id,
           namespace: r.namespace,
           key: r.key,
@@ -317,7 +378,7 @@ export class CentralMemoryService {
           updated_at: r.updated_at,
           score: r.score
         }))
-      : (res.items || []);
+      : visibleItems;
 
     return { ok: true, items, query: res.query, mode: res.mode, total: items.length };
   }
@@ -333,7 +394,7 @@ export class CentralMemoryService {
     if (!res?.record) {
       throw makeMemoryError('Không tìm thấy bản ghi memory.', 'MEMORY_NOT_FOUND', 404);
     }
-    evaluateNamespaceAcl(res.record.namespace, 'read', a);
+    evaluateNamespaceAcl(res.record.namespace, 'read', this._withProfileActor(a, profile));
     if (this._isProfileScoped(profile)) {
       const ownAgentNs = getOwnAgentNamespace(a);
       const privileged = isPrivilegedMemoryActor(a);
@@ -362,7 +423,7 @@ export class CentralMemoryService {
     });
 
     const effectiveActor = {
-      ...a,
+      ...this._withProfileActor(a, profile),
       ...(params.route_to_pending ? { routeToPending: true } : {}),
       ...(profile?.workerWritePolicy === 'auto-draft' && !isPrivilegedMemoryActor(a) ? { autoDraftSmallModel: true } : {})
     };
@@ -429,7 +490,7 @@ export class CentralMemoryService {
     if (!found?.record) {
       throw makeMemoryError('Không tìm thấy bản ghi memory cần xóa.', 'MEMORY_NOT_FOUND', 404);
     }
-    evaluateNamespaceAcl(found.record.namespace, 'delete', a);
+    evaluateNamespaceAcl(found.record.namespace, 'delete', this._withProfileActor(a, profile));
     if (this._isProfileScoped(profile) && !isPrivilegedMemoryActor(a)) {
       const ownAgentNs = getOwnAgentNamespace(a);
       const allowed = [...profile.readNamespaces, profile.defaultNamespace, ...(ownAgentNs ? [ownAgentNs] : [])].filter(Boolean);
@@ -451,7 +512,8 @@ export class CentralMemoryService {
       own_agent_ns: ownAgentNs,
       allow_pending_read: privileged
     });
-    let namespaces = res.namespaces || [];
+    const activeProfileSlug = String(profile?.slug || a.profileSlug || '').trim().toLowerCase();
+    let namespaces = (res.namespaces || []).filter((n) => this._isNamespaceVisibleToProfile(n.namespace, activeProfileSlug));
     if (this._isProfileScoped(profile)) {
       const allowed = [...profile.readNamespaces, ...(ownAgentNs ? [ownAgentNs] : []), ...(privileged ? ['pending/'] : [])];
       namespaces = namespaces.filter((n) => namespaceMatchesList(n.namespace, allowed));

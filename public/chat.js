@@ -1030,16 +1030,45 @@ async function fetchChatState() {
   if (chatFetchInFlight) return chatFetchInFlight;
   chatFetchInFlight = (async () => {
     try {
-      const qs = activeConversationId ? `?conversationId=${encodeURIComponent(activeConversationId)}` : '';
+      const activeProf = getActiveChatMemoryProfile();
+      const params = new URLSearchParams();
+      if (activeConversationId) params.set('conversationId', activeConversationId);
+      if (activeProf && activeProf !== 'default') params.set('profile', activeProf);
+      const qs = params.toString() ? `?${params.toString()}` : '';
+      const profTok = (() => { try { return sessionStorage.getItem(`tunlink_profile_token:${activeProf.toLowerCase()}`) || ''; } catch { return ''; } })();
       const stateCtrl = new AbortController();
       const stateTimer = setTimeout(() => stateCtrl.abort(), 12000);
       let res;
       try {
-        res = await fetch(`/api/chat/state${qs}`, { cache: 'no-store', signal: stateCtrl.signal });
+        res = await fetch(`/api/chat/state${qs}`, {
+          cache: 'no-store',
+          signal: stateCtrl.signal,
+          headers: profTok ? { 'X-TunLink-Profile-Token': profTok } : {}
+        });
       } finally {
         clearTimeout(stateTimer);
       }
       if (res.status === 401) {
+        const errData = await res.clone().json().catch(() => null);
+        if (errData?.code === 'PROFILE_LOCKED') {
+          showToast(`🔒 Profile "${errData.profile || activeProf}" đang khóa mật khẩu.`);
+          const pw = window.prompt(`Profile "${errData.profile || activeProf}" đang khóa mật khẩu. Nhập mật khẩu để mở khóa:`);
+          if (pw) {
+            const uRes = await fetch(`/api/memory/profiles/${encodeURIComponent(errData.profile || activeProf)}/unlock`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ password: pw })
+            });
+            const uData = await safeReadJson(uRes);
+            if (uRes.ok && uData?.ok && uData.token) {
+              try { sessionStorage.setItem(`tunlink_profile_token:${(errData.profile || activeProf).toLowerCase()}`, uData.token); } catch {}
+              chatFetchInFlight = null;
+              return fetchChatState();
+            }
+            showToast(`❌ ${uData?.error || 'Mật khẩu không đúng.'}`);
+          }
+          return;
+        }
         clearTimeout(pollTimer);
         pollTimer = null;
         document.getElementById('chat-view').classList.add('hidden');
@@ -4422,9 +4451,14 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false,
   scrollToLatest(true);
 
   try {
+    const activeProf = getActiveChatMemoryProfile();
+    const profTok = (() => { try { return sessionStorage.getItem(`tunlink_profile_token:${activeProf.toLowerCase()}`) || ''; } catch { return ''; } })();
     const res = await fetch('/api/chat/send', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {})
+      },
       body: JSON.stringify({
         text,
         attachments: attachmentsToSend,
@@ -6491,6 +6525,7 @@ window.openConvActionMenu = function (ev, convId) {
     <button type="button" class="conv-pop-item" onclick="startInlineRenameConversation('${cid}')">✏️ Đổi tên</button>
     <button type="button" class="conv-pop-item" onclick="autoTitleConversationAction('${cid}')">✨ Tự đặt tiêu đề AI</button>
     <button type="button" class="conv-pop-item" onclick="openMoveConversationModal('${cid}')">📁 Chuyển sang dự án...</button>
+    <button type="button" class="conv-pop-item" onclick="toggleShareConversation('${cid}')">${conv.is_shared_with_project ? '🔒 Bỏ chia sẻ với Project' : '👥 Chia sẻ với Project'}</button>
     <button type="button" class="conv-pop-item" onclick="copyConversationMarkdown('${cid}')">📋 Sao chép hội thoại</button>
     <button type="button" class="conv-pop-item" onclick="downloadConversationMarkdown('${cid}')">⬇️ Xuất file Markdown</button>
     <button type="button" class="conv-pop-item" onclick="toggleArchiveConversation('${cid}')">${conv.archived ? '📤 Khôi phục' : '📦 Lưu trữ'}</button>
@@ -6556,6 +6591,29 @@ window.toggleStarConversation = async function (convId) {
     lastWorkspaceTreeFingerprint = '';
     await fetchChatState();
     showToast(!conv.starred ? '⭐ Đã đánh dấu sao hội thoại!' : '⭐ Đã bỏ dấu sao.');
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.toggleShareConversation = async function (convId) {
+  const conv = (chatState?.conversations || []).find((c) => c.id === convId);
+  closeConvActionMenu();
+  if (!conv) return;
+  const nextShared = !conv.is_shared_with_project;
+  const activeProf = getActiveChatMemoryProfile();
+  const profTok = (() => { try { return sessionStorage.getItem(`tunlink_profile_token:${activeProf.toLowerCase()}`) || ''; } catch { return ''; } })();
+  try {
+    const res = await fetch('/api/chat/conversations/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {}) },
+      body: JSON.stringify({ conversationId: convId, is_shared_with_project: nextShared })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không cập nhật được'}`);
+    lastWorkspaceTreeFingerprint = '';
+    await fetchChatState();
+    showToast(nextShared ? '👥 Đã chia sẻ hội thoại với mọi Profile trong Project.' : '🔒 Đã đặt hội thoại về riêng tư theo Profile.');
   } catch (err) {
     showToast(`❌ ${err.message}`);
   }
@@ -6802,14 +6860,17 @@ window.selectConversation = async function (convId, hostNodeId, projectId) {
 window.createNewConversation = async function (hostNodeId = '', projectId = '') {
   try {
     const projInfo = buildUnifiedProjects(chatState?.roster || []).find((p) => p.hostNodeId === hostNodeId && p.projectId === projectId);
+    const activeProf = getActiveChatMemoryProfile();
+    const profTok = (() => { try { return sessionStorage.getItem(`tunlink_profile_token:${activeProf.toLowerCase()}`) || ''; } catch { return ''; } })();
     const res = await fetch('/api/chat/conversations/create', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {}) },
       body: JSON.stringify({
         hostNodeId,
         projectId,
         projectName: projInfo?.projectName || '',
         nodeName: projInfo?.hostNodeName || '',
+        profileId: activeProf,
         title: 'Hội thoại mới'
       })
     });
@@ -9424,6 +9485,10 @@ function initSkillsRulesControls() {
     saveChatMemoryProfile(chatProfilesState.activeSwarmId, next);
     const prof = (chatProfilesState.profiles || []).find((p) => p.slug === next);
     showToast(`🧠 Chat AI đang dùng Profile: ${prof?.name || next}`);
+    activeConversationId = '';
+    lastWorkspaceTreeFingerprint = '';
+    lastMsgFingerprint = '';
+    fetchChatState();
   });
   document.getElementById('btn-sr-pack-to-profile')?.addEventListener('click', (e) => packCurrentSkillsHarnessToProfile(e.currentTarget));
   document.getElementById('btn-open-skills-rules')?.addEventListener('click', () => openSkillsRulesModal('skills'));
