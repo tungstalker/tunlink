@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.192</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.195</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -186,7 +186,7 @@
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="32" height="32" />
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.192</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.195</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -5574,6 +5574,27 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
+
+  <!-- Incoming Real-Time Control Access Request Modal (Target Node) -->
+  <div id="incoming-access-request-modal" class="editor-modal hidden" role="dialog" aria-modal="true" aria-labelledby="iar-title">
+    <div class="editor-card iar-card">
+      <div class="iar-head">
+        <strong id="iar-title">🔐 Yêu cầu cấp quyền truy cập</strong>
+        <span id="iar-countdown" class="pill pill-warn">60s</span>
+      </div>
+      <p id="iar-desc" class="small-text mt-8"></p>
+      <div id="iar-scope" class="iar-scope-box small-text mt-4"></div>
+      <label class="checkbox-inline mt-8">
+        <input type="checkbox" id="iar-remember-grant" checked />
+        <span>Nhớ quyền cho máy này</span>
+      </label>
+      <div id="iar-error" class="nas-host-access-error hidden mt-8"></div>
+      <div class="iar-actions mt-12">
+        <button type="button" id="btn-iar-reject" class="btn btn-ghost">❌ Từ chối</button>
+        <button type="button" id="btn-iar-approve" class="btn btn-primary">✅ Cho phép</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Virtual Numeric Keypad Modal for LAN / Peer Pairing -->
   <div id="pair-keypad-modal" class="editor-modal hidden">

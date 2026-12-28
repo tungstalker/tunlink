@@ -8,7 +8,8 @@ export const DEFAULT_WS_CHANNELS = Object.freeze([
   'task.bidding',
   'telemetry',
   'power.status',
-  'ledger.events'
+  'ledger.events',
+  'access.requests'
 ]);
 
 /**

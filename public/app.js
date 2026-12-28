@@ -17330,7 +17330,11 @@ let nasHostState = {
   accessTargetNodeId: '',
   accessTargetNodeName: '',
   accessMessage: '',
+  accessRequestId: '',
   accessRequestStatus: '',
+  accessRequestMessage: '',
+  accessExpiresAtMs: 0,
+  accessCountdownSec: 0,
   accessPin: '',
   accessPinBusy: false,
   accessPinError: '',
@@ -17338,12 +17342,31 @@ let nasHostState = {
   fetchedNodeId: ''
 };
 
+let nasHostAccessCountdownTimer = null;
+let nasHostAccessPollTimer = null;
+
+function stopNasHostAccessTimers() {
+  if (nasHostAccessCountdownTimer) {
+    clearInterval(nasHostAccessCountdownTimer);
+    nasHostAccessCountdownTimer = null;
+  }
+  if (nasHostAccessPollTimer) {
+    clearInterval(nasHostAccessPollTimer);
+    nasHostAccessPollTimer = null;
+  }
+}
+
 function resetNasHostAccessPrompt() {
+  stopNasHostAccessTimers();
   nasHostState.accessDenied = false;
   nasHostState.accessTargetNodeId = '';
   nasHostState.accessTargetNodeName = '';
   nasHostState.accessMessage = '';
+  nasHostState.accessRequestId = '';
   nasHostState.accessRequestStatus = '';
+  nasHostState.accessRequestMessage = '';
+  nasHostState.accessExpiresAtMs = 0;
+  nasHostState.accessCountdownSec = 0;
   nasHostState.accessPin = '';
   nasHostState.accessPinBusy = false;
   nasHostState.accessPinError = '';
@@ -17528,9 +17551,15 @@ function renderNasHostSection() {
       const safeName = escapeJsAttr(targetName);
       const isLocalTarget = typeof isPhysicalLocalTarget === 'function' && isPhysicalLocalTarget(targetId);
       const reqStatus = nasHostState.accessRequestStatus || '';
-      const reqDisabled = reqStatus === 'loading' || nasHostState.accessPinBusy ? 'disabled' : '';
+      const countdownSec = Math.max(0, Number(nasHostState.accessCountdownSec || 0));
+      const isPendingWait = (reqStatus === 'pending' || reqStatus === 'sent') && countdownSec > 0;
+      const reqDisabled = reqStatus === 'loading' || isPendingWait || nasHostState.accessPinBusy ? 'disabled' : '';
       const reqLabel = reqStatus === 'loading'
         ? '⏳ Đang gửi yêu cầu...'
+        : isPendingWait
+        ? `⏳ Đang chờ duyệt (${countdownSec}s)`
+        : (reqStatus === 'rejected' || reqStatus === 'expired')
+        ? '🔑 Gửi lại yêu cầu'
         : reqStatus === 'sent'
         ? '✅ Đã gửi yêu cầu — nhập Mã PIN'
         : isLocalTarget
@@ -17538,6 +17567,11 @@ function renderNasHostSection() {
         : '🔑 Xin cấp quyền truy cập';
       const verifyDisabled = nasHostState.accessPinBusy ? 'disabled' : '';
       const verifyLabel = nasHostState.accessPinBusy ? '⏳ Đang xác nhận...' : '🔓 Xác nhận & Quét ổ';
+      const statusLineHtml = isPendingWait
+        ? `<div id="nas-host-access-status" class="nas-host-access-status">⏳ Đang chờ <strong>"${escapeHtml(targetName)}"</strong> duyệt (${countdownSec}s còn lại) — bạn vẫn có thể nhập Mã PIN song song.</div>`
+        : (nasHostState.accessRequestMessage
+          ? `<div id="nas-host-access-status" class="nas-host-access-status">${escapeHtml(nasHostState.accessRequestMessage)}</div>`
+          : '');
       const errHtml = nasHostState.accessPinError
         ? `<div id="nas-host-access-error" class="nas-host-access-error">❌ ${escapeHtml(nasHostState.accessPinError)}</div>`
         : '<div id="nas-host-access-error" class="nas-host-access-error hidden"></div>';
@@ -17555,6 +17589,7 @@ function renderNasHostSection() {
               <button type="button" class="btn btn-ghost btn-xs" title="Mở bàn phím số nhập PIN" ${verifyDisabled} onclick="openPairKeypadModal('control-unlock', { targetNodeId: '${safeId}', targetNodeName: '${safeName}', onUnlocked: () => { resetNasHostAccessPrompt(); loadNasHostState(true); } })">⌨️</button>
             </form>
           </div>
+          ${statusLineHtml}
           ${errHtml}
         </div>`;
       const pinInp = document.getElementById('nas-host-access-pin');
@@ -17696,31 +17731,364 @@ window.requestNasHostControlAccess = async function () {
   }
 
   nasHostState.accessRequestStatus = 'loading';
+  nasHostState.accessRequestMessage = '';
   nasHostState.accessPinError = '';
   renderNasHostSection();
 
+  if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+    try { Notification.requestPermission().catch(() => {}); } catch {}
+  }
+
   try {
-    await fetchMesh();
-    const refreshedNode = (meshData?.nodes || []).find((n) => n.nodeId === targetNodeId);
-    if (refreshedNode?.canControl) {
-      resetNasHostAccessPrompt();
-      const sel = document.getElementById('nas-host-target-node');
-      if (sel) sel.value = targetNodeId;
-      await loadNasHostState(true);
-      showToast(`🔓 Máy "${targetNodeName}" đã cấp quyền! Đang quét ổ đĩa...`);
+    const res = await fetch('/request-access', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        to_node_id: targetNodeId,
+        scope: 'nas.host',
+        remember_grant: true
+      })
+    });
+    const data = await safeReadJson(res);
+    const reqObj = data?.request || null;
+    if ((res.ok && data?.ok && reqObj) || (res.status === 429 && data?.code === 'ACCESS_REQUEST_PENDING' && reqObj)) {
+      startNasHostAccessTracking(reqObj, targetNodeName);
+      if (res.status === 429) {
+        showToast(`⏳ Đang chờ "${targetNodeName}" duyệt yêu cầu trước đó.`);
+      } else {
+        showToast(`🔑 Đã gửi yêu cầu tới "${targetNodeName}" — chờ duyệt 60s hoặc nhập PIN song song.`);
+      }
       return;
     }
-    nasHostState.accessRequestStatus = 'sent';
+    nasHostState.accessRequestStatus = '';
+    nasHostState.accessPinError = data?.error || `Không gửi được yêu cầu (HTTP ${res.status})`;
     renderNasHostSection();
-    const pinInp = document.getElementById('nas-host-access-pin');
-    if (pinInp) pinInp.focus();
-    showToast(`🔑 Đã gửi yêu cầu kiểm tra quyền tới "${targetNodeName}". Nhập Mã PIN điều khiển để mở khóa và quét ổ.`);
   } catch (err) {
     nasHostState.accessRequestStatus = '';
-    nasHostState.accessPinError = `Lỗi khi kiểm tra/gửi yêu cầu: ${err?.message || 'Lỗi mạng'}`;
+    nasHostState.accessPinError = `Lỗi khi gửi yêu cầu: ${err?.message || 'Lỗi mạng'}`;
     renderNasHostSection();
   }
 };
+
+function startNasHostAccessTracking(reqObj, targetNodeName = '') {
+  stopNasHostAccessTimers();
+  const reqId = reqObj.request_id;
+  const expiresAtMs = Number(reqObj.expires_at_ms) || Date.parse(reqObj.expires_at || '') || (Date.now() + 60_000);
+  nasHostState.accessRequestId = reqId;
+  nasHostState.accessRequestStatus = 'pending';
+  nasHostState.accessExpiresAtMs = expiresAtMs;
+  nasHostState.accessCountdownSec = Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000));
+  nasHostState.accessRequestMessage = '';
+  nasHostState.accessPinError = '';
+  renderNasHostSection();
+
+  nasHostAccessCountdownTimer = setInterval(() => {
+    const rem = Math.max(0, Math.ceil((nasHostState.accessExpiresAtMs - Date.now()) / 1000));
+    nasHostState.accessCountdownSec = rem;
+    const statusEl = document.getElementById('nas-host-access-status');
+    const reqBtn = document.getElementById('btn-nas-host-request-access');
+    if (statusEl && nasHostState.accessRequestStatus === 'pending' && rem > 0) {
+      statusEl.textContent = `⏳ Đang chờ "${targetNodeName || nasHostState.accessTargetNodeName}" duyệt (${rem}s còn lại) — bạn vẫn có thể nhập Mã PIN song song.`;
+    }
+    if (reqBtn && nasHostState.accessRequestStatus === 'pending' && rem > 0) {
+      reqBtn.textContent = `⏳ Đang chờ duyệt (${rem}s)`;
+    }
+    if (rem <= 0) {
+      handleNasHostAccessRequestUpdate({
+        request_id: reqId,
+        status: 'expired',
+        reason: 'Hết thời gian chờ duyệt (60s).'
+      });
+    }
+  }, 1000);
+
+  // Fallback polling every 2s while waiting (works even if WS drops)
+  nasHostAccessPollTimer = setInterval(async () => {
+    if (!nasHostState.accessRequestId || nasHostState.accessRequestStatus !== 'pending') {
+      stopNasHostAccessTimers();
+      return;
+    }
+    try {
+      const r = await fetch(`/access-requests/${encodeURIComponent(nasHostState.accessRequestId)}`);
+      const d = await safeReadJson(r);
+      if (r.ok && d?.request && d.request.status !== 'pending') {
+        handleNasHostAccessRequestUpdate(d.request);
+      }
+    } catch {}
+  }, 2000);
+}
+
+async function handleNasHostAccessRequestUpdate(reqObj) {
+  if (!reqObj || reqObj.request_id !== nasHostState.accessRequestId) return;
+  const st = String(reqObj.status || '').toLowerCase();
+  if (st === 'pending') return;
+
+  stopNasHostAccessTimers();
+  const keepNodeId = nasHostState.accessTargetNodeId || reqObj.to_node_id || '';
+  if (st === 'approved' || st === 'resolved_by_pin') {
+    resetNasHostAccessPrompt();
+    showToast(st === 'approved' ? '✅ Yêu cầu đã được duyệt! Đang quét ổ đĩa...' : '🔓 Đã xác thực bằng Mã PIN! Đang quét ổ đĩa...');
+    await fetchMesh();
+    const sel = document.getElementById('nas-host-target-node');
+    if (sel && keepNodeId) sel.value = keepNodeId;
+    await loadNasHostState(true);
+    return;
+  }
+
+  nasHostState.accessRequestId = '';
+  nasHostState.accessRequestStatus = st;
+  nasHostState.accessCountdownSec = 0;
+  nasHostState.accessRequestMessage = '';
+  nasHostState.accessPinError = st === 'rejected'
+    ? (reqObj.reason || 'Chủ máy đích đã từ chối yêu cầu cấp quyền.')
+    : (reqObj.reason || 'Yêu cầu cấp quyền đã hết hạn (60s). Bạn có thể gửi lại.');
+  renderNasHostSection();
+}
+
+// Reusable global access-request API for any remote-control section
+const activeRemoteAccessCallbacks = new Map();
+window.requestRemoteControlAccess = async function ({ targetNodeId, targetNodeName = '', scope = 'control.all', remember_grant = true, onApproved = null } = {}) {
+  if (!targetNodeId) return { ok: false, error: 'Missing targetNodeId' };
+  const res = await fetch('/request-access', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ to_node_id: targetNodeId, scope, remember_grant })
+  });
+  const data = await safeReadJson(res);
+  const reqObj = data?.request;
+  if (reqObj?.request_id && typeof onApproved === 'function') {
+    activeRemoteAccessCallbacks.set(reqObj.request_id, onApproved);
+  }
+  return { ok: Boolean(res.ok && data?.ok), status: res.status, ...data };
+};
+
+// Global target-node incoming access request popup & WS realtime listener
+const ACCESS_SCOPE_LABELS = {
+  'nas.host': 'Quản lý ổ đĩa & chia sẻ NAS',
+  'explorer': 'Duyệt tệp từ xa',
+  'machine-setup': 'Xem / cài đặt phần mềm',
+  'control.all': 'Điều khiển máy từ xa'
+};
+let activeIncomingAccessReq = null;
+let incomingAccessCountdownTimer = null;
+let accessReqWs = null;
+let accessReqWsReconnectTimer = null;
+let accessReqGlobalPollTimer = null;
+
+function closeIncomingAccessModal(toastMsg = '') {
+  if (incomingAccessCountdownTimer) {
+    clearInterval(incomingAccessCountdownTimer);
+    incomingAccessCountdownTimer = null;
+  }
+  activeIncomingAccessReq = null;
+  document.getElementById('incoming-access-request-modal')?.classList.add('hidden');
+  const errEl = document.getElementById('iar-error');
+  if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+  if (toastMsg) showToast(toastMsg);
+}
+
+function showIncomingAccessModal(reqObj) {
+  if (!reqObj || reqObj.status !== 'pending') return;
+  if (meshData?.selfNodeId && reqObj.to_node_id && reqObj.to_node_id !== meshData.selfNodeId) return;
+  if (activeIncomingAccessReq?.request_id === reqObj.request_id) return;
+
+  activeIncomingAccessReq = reqObj;
+  const modal = document.getElementById('incoming-access-request-modal');
+  const desc = document.getElementById('iar-desc');
+  const scopeEl = document.getElementById('iar-scope');
+  const cdEl = document.getElementById('iar-countdown');
+  const rememberChk = document.getElementById('iar-remember-grant');
+  const errEl = document.getElementById('iar-error');
+  const approveBtn = document.getElementById('btn-iar-approve');
+  const rejectBtn = document.getElementById('btn-iar-reject');
+  if (!modal) return;
+
+  const fromName = reqObj.from_node_name || reqObj.from_node_id || 'Máy khác';
+  const scopeText = ACCESS_SCOPE_LABELS[reqObj.scope] || reqObj.scope || 'Điều khiển máy từ xa';
+  if (desc) desc.innerHTML = `Máy <strong>"${escapeHtml(fromName)}"</strong> đang xin quyền truy cập máy này.`;
+  if (scopeEl) scopeEl.textContent = `Phạm vi yêu cầu: ${scopeText} (${reqObj.scope || 'control.all'})`;
+  if (rememberChk) rememberChk.checked = reqObj.remember_grant !== false;
+  if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+  if (approveBtn) approveBtn.disabled = false;
+  if (rejectBtn) rejectBtn.disabled = false;
+
+  const expiresAtMs = Number(reqObj.expires_at_ms) || Date.parse(reqObj.expires_at || '') || (Date.now() + 60_000);
+  const updateCd = () => {
+    const rem = Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000));
+    if (cdEl) cdEl.textContent = `${rem}s`;
+    if (rem <= 0) {
+      closeIncomingAccessModal('⌛ Yêu cầu cấp quyền đã hết hạn (60s).');
+    }
+  };
+  updateCd();
+  if (incomingAccessCountdownTimer) clearInterval(incomingAccessCountdownTimer);
+  incomingAccessCountdownTimer = setInterval(updateCd, 1000);
+  modal.classList.remove('hidden');
+
+  // Fire Web/OS Notification if tab is not focused
+  try {
+    if ((document.hidden || !document.hasFocus()) && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      const n = new Notification(`TunLink: ${fromName} xin quyền truy cập`, {
+        body: `Phạm vi: ${scopeText}. Bấm để Duyệt hoặc Từ chối (60s).`,
+        tag: `tunlink-areq-${reqObj.request_id}`
+      });
+      n.onclick = () => {
+        try { window.focus(); } catch {}
+        n.close();
+      };
+    }
+  } catch {}
+}
+
+async function respondIncomingAccessRequest(decision) {
+  const reqObj = activeIncomingAccessReq;
+  if (!reqObj) return;
+  const rememberChk = document.getElementById('iar-remember-grant');
+  const approveBtn = document.getElementById('btn-iar-approve');
+  const rejectBtn = document.getElementById('btn-iar-reject');
+  const errEl = document.getElementById('iar-error');
+  if (approveBtn) approveBtn.disabled = true;
+  if (rejectBtn) rejectBtn.disabled = true;
+
+  try {
+    const res = await fetch(`/access-requests/${encodeURIComponent(reqObj.request_id)}/respond`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        decision,
+        remember_grant: Boolean(rememberChk?.checked)
+      })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) {
+      if (errEl) {
+        errEl.textContent = `❌ ${data?.error || `HTTP ${res.status}`}`;
+        errEl.classList.remove('hidden');
+      }
+      if (approveBtn) approveBtn.disabled = false;
+      if (rejectBtn) rejectBtn.disabled = false;
+      return;
+    }
+    const fromName = reqObj.from_node_name || reqObj.from_node_id;
+    closeIncomingAccessModal(
+      decision === 'approve'
+        ? `✅ Đã cho phép "${fromName}" truy cập.`
+        : `❌ Đã từ chối yêu cầu của "${fromName}".`
+    );
+    fetchMesh();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = `❌ ${err?.message || 'Lỗi mạng'}`;
+      errEl.classList.remove('hidden');
+    }
+    if (approveBtn) approveBtn.disabled = false;
+    if (rejectBtn) rejectBtn.disabled = false;
+  }
+}
+
+document.getElementById('btn-iar-approve')?.addEventListener('click', () => respondIncomingAccessRequest('approve'));
+document.getElementById('btn-iar-reject')?.addEventListener('click', () => respondIncomingAccessRequest('reject'));
+
+function dispatchAccessRequestEvent(eventName, reqObj) {
+  if (!reqObj) return;
+  if (eventName === 'access_request.created' && reqObj.status === 'pending') {
+    if (!meshData?.selfNodeId || reqObj.to_node_id === meshData.selfNodeId) {
+      showIncomingAccessModal(reqObj);
+    }
+    return;
+  }
+  if (eventName === 'access_request.updated') {
+    // Target node: auto-close popup when resolved/expired/PIN-unlocked
+    if (activeIncomingAccessReq?.request_id === reqObj.request_id && reqObj.status !== 'pending') {
+      const msg = reqObj.status === 'resolved_by_pin'
+        ? '🔓 Đã xác thực bằng Mã PIN — đã đóng yêu cầu.'
+        : reqObj.status === 'expired'
+        ? '⌛ Yêu cầu cấp quyền đã hết hạn (60s).'
+        : '';
+      closeIncomingAccessModal(msg);
+    }
+    // Requester node: NAS Host banner
+    if (nasHostState.accessRequestId && nasHostState.accessRequestId === reqObj.request_id) {
+      handleNasHostAccessRequestUpdate(reqObj);
+    }
+    // Reusable callback for other sections
+    const cb = activeRemoteAccessCallbacks.get(reqObj.request_id);
+    if (cb && reqObj.status !== 'pending') {
+      activeRemoteAccessCallbacks.delete(reqObj.request_id);
+      if (reqObj.status === 'approved' || reqObj.status === 'resolved_by_pin') {
+        try { cb(reqObj); } catch {}
+      }
+    }
+  }
+}
+
+async function pollAccessRequestsOnce() {
+  try {
+    const res = await fetch('/access-requests');
+    if (!res.ok) return;
+    const data = await safeReadJson(res);
+    if (!data?.ok) return;
+    const incomingPending = (data.incoming || []).find((r) => r.status === 'pending');
+    if (incomingPending) {
+      showIncomingAccessModal(incomingPending);
+    } else if (activeIncomingAccessReq) {
+      const match = (data.incoming || []).find((r) => r.request_id === activeIncomingAccessReq.request_id);
+      if (!match || match.status !== 'pending') {
+        dispatchAccessRequestEvent('access_request.updated', match || { ...activeIncomingAccessReq, status: 'expired' });
+      }
+    }
+    if (nasHostState.accessRequestId) {
+      const outMatch = (data.outgoing || []).find((r) => r.request_id === nasHostState.accessRequestId);
+      if (outMatch && outMatch.status !== 'pending') {
+        handleNasHostAccessRequestUpdate(outMatch);
+      }
+    }
+  } catch {}
+}
+
+function connectAccessRequestWs() {
+  if (typeof WebSocket === 'undefined') return;
+  try {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/ws/events`);
+    accessReqWs = ws;
+    ws.onopen = () => {
+      try { ws.send(JSON.stringify({ type: 'subscribe', channels: ['access.requests'] })); } catch {}
+      pollAccessRequestsOnce();
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data || '{}');
+        if (msg?.type === 'event' && msg.channel === 'access.requests' && msg.payload?.request) {
+          dispatchAccessRequestEvent(msg.payload.event, msg.payload.request);
+        }
+      } catch {}
+    };
+    ws.onclose = () => {
+      accessReqWs = null;
+      if (accessReqWsReconnectTimer) clearTimeout(accessReqWsReconnectTimer);
+      accessReqWsReconnectTimer = setTimeout(connectAccessRequestWs, 3000);
+    };
+    ws.onerror = () => {
+      try { ws.close(); } catch {}
+    };
+  } catch {}
+}
+
+function initAccessRequestListener() {
+  connectAccessRequestWs();
+  if (accessReqGlobalPollTimer) clearInterval(accessReqGlobalPollTimer);
+  // Fallback poll every 2s whenever WS is disconnected or a request is pending
+  accessReqGlobalPollTimer = setInterval(() => {
+    const wsOpen = accessReqWs && accessReqWs.readyState === WebSocket.OPEN;
+    if (!wsOpen || activeIncomingAccessReq || nasHostState.accessRequestId) {
+      pollAccessRequestsOnce();
+    }
+  }, 2000);
+}
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  setTimeout(initAccessRequestListener, 800);
+}
 
 window.submitNasHostAccessPin = async function (event) {
   if (event && typeof event.preventDefault === 'function') event.preventDefault();

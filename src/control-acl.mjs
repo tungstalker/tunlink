@@ -1,6 +1,14 @@
 import crypto from 'node:crypto';
 import { normalizeKnownPeerRecord } from './topology-sync.mjs';
 
+export const TEMPORARY_CONTROL_GRANT_TTL_MS = 30 * 60 * 1000;
+
+function isControlGrantExpired(entry, nowMs = Date.now()) {
+  if (!entry?.expiresAt) return false;
+  const expMs = Date.parse(entry.expiresAt);
+  return Number.isFinite(expMs) && nowMs > expMs;
+}
+
 function sha256Buf(str) {
   return crypto.createHash('sha256').update(String(str || ''), 'utf8').digest();
 }
@@ -240,6 +248,7 @@ export function ensureControlAclConfig(config) {
     if (
       blockedSet.has(nodeId) ||
       nodeId === config.nodeId ||
+      isControlGrantExpired(entry) ||
       (!getOwnEntry(config.trustedPeers, nodeId) && !isValidSwarmSiblingEntry(config, nodeId, entry))
     ) {
       delete config.controlAllowedPeers[nodeId];
@@ -257,6 +266,7 @@ export function isPeerControlAllowed(config, peerNodeId) {
     !FORBIDDEN_KEYS.has(peerNodeId) &&
     !isBlockedNode(config, peerNodeId) &&
     entry &&
+    !isControlGrantExpired(entry) &&
     (getOwnEntry(config?.trustedPeers, peerNodeId) || isValidSwarmSiblingEntry(config, peerNodeId, entry))
   );
 }
@@ -279,7 +289,7 @@ export function checkRequestControlPermission(config, req, auth) {
   return { allowed: true };
 }
 
-export function grantPeerControl(config, { nodeId, nodeName = '', platform = '', grantedBy = 'owner', viaHubNodeId = '', swarmId = '', allowSwarmSibling = false } = {}) {
+export function grantPeerControl(config, { nodeId, nodeName = '', platform = '', grantedBy = 'owner', viaHubNodeId = '', swarmId = '', allowSwarmSibling = false, remember = true, ttlMs = TEMPORARY_CONTROL_GRANT_TTL_MS } = {}) {
   const cleanId = String(nodeId || '').trim();
   if (!isValidPeerNodeId(cleanId)) {
     return { ok: false, error: 'Máy không tồn tại trong danh sách đã liên kết.' };
@@ -299,7 +309,8 @@ export function grantPeerControl(config, { nodeId, nodeName = '', platform = '',
       nodeId: cleanId,
       nodeName: String(nodeName || config.trustedPeers[cleanId]?.nodeName || cleanId).trim(),
       grantedAt: new Date().toISOString(),
-      grantedBy: String(grantedBy || 'owner')
+      grantedBy: String(grantedBy || 'owner'),
+      ...(remember === false ? { temporary: true, expiresAt: new Date(Date.now() + ttlMs).toISOString() } : {})
     };
     config.controlAllowedPeers[cleanId] = entry;
     return { ok: true, entry };
@@ -325,7 +336,8 @@ export function grantPeerControl(config, { nodeId, nodeName = '', platform = '',
     grantedBy: String(grantedBy || 'owner'),
     viaSwarm: true,
     viaHubNodeId: siblingCtx.hubNodeId || '',
-    swarmId: siblingCtx.swarmId || ''
+    swarmId: siblingCtx.swarmId || '',
+    ...(remember === false ? { temporary: true, expiresAt: new Date(Date.now() + ttlMs).toISOString() } : {})
   };
   config.controlAllowedPeers[cleanId] = entry;
 

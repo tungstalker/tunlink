@@ -143,6 +143,7 @@ import { TunnelManager, clearCloudflaredCache, setupCloudflareNamedDomain } from
 import { getVoiceCapabilities, transcribeAudio, synthesizeSpeech, stopLocalVoiceWorker, VoiceEngineError } from './voice.mjs';
 import { sendWakeOnLan, sendWakeOnLanMany, normalizeMac } from './wol.mjs';
 import { WsEventHub } from './ws-events.mjs';
+import { AccessRequestManager } from './access-requests.mjs';
 import { buildAiNodeManifest } from './ai-node-manifest.mjs';
 import {
   SwarmCrdtLedger,
@@ -423,7 +424,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.194';
+let APP_VERSION = '5.25.195';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2980,6 +2981,15 @@ const wsEventHub = new WsEventHub({
     telemetry: getLiveTelemetry()
   })
 });
+
+const accessRequestManager = new AccessRequestManager({
+  onEvent: (event, request) => {
+    try {
+      wsEventHub.broadcast('access.requests', { event, request });
+    } catch {}
+  }
+});
+accessRequestManager.startSweep();
 
 // =========================================================
 // TunLink Connect & Integration Hub
@@ -11463,6 +11473,13 @@ async function handleRequestInner(req, res) {
       pathname.startsWith('/api/freellmapi/') ||
       pathname.startsWith('/api/ext-api/') ||
       pathname.startsWith('/api/cloud/') ||
+      pathname.startsWith('/api/nas/') ||
+      pathname === '/request-access' ||
+      pathname === '/api/request-access' ||
+      pathname === '/access-requests' ||
+      pathname.startsWith('/access-requests/') ||
+      pathname === '/api/access-requests' ||
+      pathname.startsWith('/api/access-requests/') ||
       pathname.startsWith('/api/ecosystem/') ||
       pathname.startsWith('/api/chat-bridge/') ||
       pathname.startsWith('/api/evolve/') ||
@@ -16490,9 +16507,159 @@ async function handleRequestInner(req, res) {
         });
         const data = await remoteRes.json().catch(() => ({ ok: false, error: 'Phản hồi không hợp lệ từ máy đích.' }));
         if (remoteRes.ok) {
+          accessRequestManager.resolvePendingByPin({
+            from_node_id: config.nodeId,
+            to_node_id: resolved.node.nodeId
+          });
           await discovery.pollTrustedPeers().catch(() => {});
         }
         return sendJson(res, remoteRes.status, data);
+      }
+
+      // =========================================================
+      // Real-Time Cross-Node Access Requests (/request-access, /access-requests/*)
+      // =========================================================
+      if (req.method === 'POST' && (pathname === '/request-access' || pathname === '/api/request-access')) {
+        const body = await readJsonBody(req);
+        const toNodeId = String(body.to_node_id || body.targetNodeId || '').trim();
+        const scope = String(body.scope || 'control.all').trim();
+        const rememberGrant = body.remember_grant !== false;
+        const resolved = findLinkedTarget(toNodeId, null);
+        if (!resolved) {
+          return sendJson(res, 404, { ok: false, code: 'TARGET_NOT_FOUND', error: 'Không tìm thấy máy đích.' });
+        }
+        if (resolved.isSelf) {
+          return sendJson(res, 400, { ok: false, code: 'TARGET_IS_SELF', error: 'Không thể gửi yêu cầu cấp quyền cho chính máy này.' });
+        }
+        if (!resolved.node?.online) {
+          return sendJson(res, 503, { ok: false, code: 'TARGET_OFFLINE', error: `Máy "${resolved.node?.nodeName || toNodeId}" hiện đang Offline.` });
+        }
+
+        const created = accessRequestManager.createRequest({
+          from_node_id: config.nodeId,
+          from_node_name: config.nodeName || config.nodeId,
+          to_node_id: resolved.node.nodeId,
+          to_node_name: resolved.node.nodeName || resolved.node.nodeId,
+          scope,
+          remember_grant: rememberGrant
+        });
+        if (!created.ok) {
+          return sendJson(res, created.statusCode || 429, {
+            ok: false,
+            code: created.code,
+            error: created.error,
+            request_id: created.request?.request_id || '',
+            expires_at: created.request?.expires_at || '',
+            expires_at_ms: created.request?.expires_at_ms || 0,
+            request: created.request || null
+          });
+        }
+
+        try {
+          const remoteRes = await peerFetch(resolved, '/api/peer/access-requests/incoming', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(created.request),
+            timeoutMs: 8000
+          });
+          const remoteData = await remoteRes.json().catch(() => ({}));
+          if (!remoteRes.ok) {
+            accessRequestManager.removeRequest(created.request.request_id);
+            if (remoteRes.status === 429 && remoteData?.request) {
+              const synced = accessRequestManager.syncRemoteUpdate(remoteData.request) || remoteData.request;
+              return sendJson(res, 429, {
+                ok: false,
+                code: 'ACCESS_REQUEST_PENDING',
+                error: remoteData.error || 'Đang có 1 yêu cầu chờ duyệt trên máy đích.',
+                request_id: synced.request_id,
+                expires_at: synced.expires_at,
+                expires_at_ms: synced.expires_at_ms,
+                request: synced
+              });
+            }
+            return sendJson(res, remoteRes.status === 503 ? 503 : 502, {
+              ok: false,
+              code: remoteData?.code || 'ACCESS_REQUEST_FORWARD_FAILED',
+              error: remoteData?.error || `Không gửi được yêu cầu tới "${resolved.node.nodeName}" (HTTP ${remoteRes.status}).`
+            });
+          }
+          return sendJson(res, 201, {
+            ok: true,
+            request_id: created.request.request_id,
+            expires_at: created.request.expires_at,
+            expires_at_ms: created.request.expires_at_ms,
+            request: created.request
+          });
+        } catch (err) {
+          accessRequestManager.removeRequest(created.request.request_id);
+          return sendJson(res, 502, {
+            ok: false,
+            code: 'ACCESS_REQUEST_FORWARD_FAILED',
+            error: `Không kết nối được tới "${resolved.node.nodeName}": ${err?.message || 'Timeout'}`
+          });
+        }
+      }
+
+      if (req.method === 'GET' && (pathname === '/access-requests' || pathname === '/api/access-requests')) {
+        return sendJson(res, 200, {
+          ok: true,
+          nodeId: config.nodeId,
+          ...accessRequestManager.listForNode(config.nodeId)
+        });
+      }
+
+      if (
+        (pathname.startsWith('/access-requests/') || pathname.startsWith('/api/access-requests/')) &&
+        !pathname.startsWith('/api/peer/access-requests/')
+      ) {
+        const prefix = pathname.startsWith('/api/access-requests/') ? '/api/access-requests/' : '/access-requests/';
+        const rest = pathname.slice(prefix.length);
+        const parts = rest.split('/').filter(Boolean);
+        const reqId = decodeURIComponent(parts[0] || '');
+        const action = parts[1] || '';
+
+        if (req.method === 'GET' && reqId && !action) {
+          const rec = accessRequestManager.getById(reqId);
+          if (!rec) return sendJson(res, 404, { ok: false, code: 'ACCESS_REQUEST_NOT_FOUND', error: 'Không tìm thấy yêu cầu cấp quyền.' });
+          return sendJson(res, 200, { ok: true, request: rec });
+        }
+
+        if (req.method === 'POST' && reqId && action === 'respond') {
+          const body = await readJsonBody(req).catch(() => ({}));
+          const resp = accessRequestManager.respond(reqId, {
+            decision: body.decision,
+            remember_grant: typeof body.remember_grant === 'boolean' ? body.remember_grant : undefined,
+            reason: body.reason || '',
+            expectedToNodeId: config.nodeId
+          });
+          if (!resp.ok) {
+            return sendJson(res, resp.statusCode || 400, resp);
+          }
+          const updated = resp.request;
+          if (updated.status === 'approved') {
+            grantPeerControl(config, {
+              nodeId: updated.from_node_id,
+              nodeName: updated.from_node_name,
+              grantedBy: 'access-request',
+              allowSwarmSibling: true,
+              remember: Boolean(updated.remember_grant)
+            });
+            saveConfig(config);
+            agentTunnel.notifyControlAcl(updated.from_node_id, true);
+            desktopTunnelClient.pushProfilesNow().catch(() => {});
+          }
+          // Push result back to requester node (best-effort)
+          const fromResolved = findLinkedTarget(updated.from_node_id, null);
+          if (fromResolved && !fromResolved.isSelf && fromResolved.node?.online) {
+            peerFetch(fromResolved, '/api/peer/access-requests/update', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(updated),
+              timeoutMs: 5000
+            }).catch(() => {});
+          }
+          return sendJson(res, 200, { ok: true, request: updated });
+        }
       }
 
       if (req.method === 'POST' && pathname === '/api/mesh/control-acl/relinquish') {
@@ -23149,6 +23316,33 @@ async function handleRequestInner(req, res) {
         }
       }
 
+      if (req.method === 'POST' && pathname === '/api/peer/access-requests/incoming') {
+        if (auth.isLocal || !auth.peerNodeId) {
+          return sendJson(res, 400, { ok: false, error: 'Missing peer sender identity.' });
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = accessRequestManager.ingestRemoteRequest({
+          ...body,
+          from_node_id: auth.peerNodeId,
+          from_node_name: auth.peer?.nodeName || body.from_node_name || auth.peerNodeId,
+          to_node_id: config.nodeId,
+          to_node_name: config.nodeName || config.nodeId
+        });
+        return sendJson(res, out.statusCode || (out.ok ? 201 : 400), out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer/access-requests/update') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const updated = accessRequestManager.syncRemoteUpdate(body);
+        if (!updated) {
+          return sendJson(res, 400, { ok: false, error: 'Invalid access request update payload.' });
+        }
+        if (updated.status === 'approved') {
+          discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, 200, { ok: true, request: updated });
+      }
+
       if (req.method === 'GET' && pathname === '/api/control-acl/status') {
         return sendJson(res, 200, {
           ok: true,
@@ -23214,6 +23408,10 @@ async function handleRequestInner(req, res) {
         saveConfig(config);
         agentTunnel.notifyControlAcl(auth.peerNodeId, true);
         desktopTunnelClient.pushProfilesNow().catch(() => {});
+        accessRequestManager.resolvePendingByPin({
+          from_node_id: auth.peerNodeId,
+          to_node_id: config.nodeId
+        });
         return sendJson(res, 200, {
           ok: true,
           granted: true,
@@ -26939,6 +27137,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     } catch {}
     try { swarm.checkpointActiveJobsForShutdown?.(); } catch {}
     try { agentTunnel.stop(); } catch {}
+    try { accessRequestManager.stopSweep(); } catch {}
     try { wsEventHub.closeAll(); } catch {}
     try { discovery.stop(); } catch {}
     try { stopLocalVoiceWorker(); } catch {}
