@@ -389,6 +389,13 @@ export function loadConfig() {
       }
       if (!parsed.httpPort) { parsed.httpPort = HTTP_PORT; changed = true; }
       if (!parsed.discoveryPort) { parsed.discoveryPort = DISCOVERY_PORT; changed = true; }
+      if (!Number.isInteger(parsed.nasMeshPort) || parsed.nasMeshPort <= 0 || parsed.nasMeshPort > 65535) {
+        parsed.nasMeshPort = 48790;
+        changed = true;
+      }
+      if (typeof parsed.nasMeshBindAll !== 'boolean') { parsed.nasMeshBindAll = false; changed = true; }
+      if (typeof parsed.nasMeshEnabled !== 'boolean') { parsed.nasMeshEnabled = true; changed = true; }
+      if (!parsed.meshProvider) { parsed.meshProvider = 'tailscale'; changed = true; }
       if (!Array.isArray(parsed.projects)) { parsed.projects = []; changed = true; }
       if (!Array.isArray(parsed.manualPeers)) { parsed.manualPeers = []; changed = true; }
       if (!parsed.trustedPeers || typeof parsed.trustedPeers !== 'object' || Array.isArray(parsed.trustedPeers)) {
@@ -606,6 +613,10 @@ export function loadConfig() {
     controlAclInitialized: true,
     httpPort: HTTP_PORT,
     discoveryPort: DISCOVERY_PORT,
+    nasMeshPort: 48790,
+    nasMeshBindAll: false,
+    nasMeshEnabled: true,
+    meshProvider: 'tailscale',
     ollamaUrl: 'http://127.0.0.1:11434',
     basaltUrl: 'http://127.0.0.1:11436',
     magnitudeUrl: 'http://127.0.0.1:10100',

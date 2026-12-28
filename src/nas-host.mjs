@@ -1,10 +1,67 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import http from 'node:http';
 import crypto from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { detectStorageDevices } from './explorer.mjs';
 import { makeNasError } from './nas-webdav.mjs';
+import { isPathOnOsDisk, getOsRootPath } from './disk-watch.mjs';
+import { resolveSafeBindHosts, isMeshOrLoopbackRemoteAddress } from './mesh-provider.mjs';
+
+const POSIX_OS_SYSTEM_DIRS = new Set(['/etc', '/usr', '/boot', '/sys', '/proc', '/dev', '/bin', '/sbin', '/lib', '/lib64', '/var']);
+const WIN_OS_SYSTEM_DIRS = new Set(['windows', 'program files', 'program files (x86)', 'programdata', 'system32']);
+const DEFAULT_MESH_UPLOAD_TTL_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Evaluate two-tier OS-disk guardrail for a proposed NAS share path.
+ * Hard-blocks OS system root/critical dirs unless explicitly allowed,
+ * while warning on non-root subdirectories located on the OS SSD.
+ */
+export function evaluateOsDiskGuard(targetPath, { osRoot = getOsRootPath(), statFn = fs.statSync } = {}) {
+  const abs = path.resolve(String(targetPath || ''));
+  const osDisk = isPathOnOsDisk(abs, { osRoot, statFn });
+  const recommendedHint = process.platform === 'win32'
+    ? 'Prefer a dedicated data/HDD drive (e.g. D:\\ or F:\\) instead of the OS drive.'
+    : 'Prefer a dedicated HDD/external partition (e.g. /media/tun/HDD 2TB/...) instead of the OS SSD (/).';
+
+  let isOsSystemRoot = false;
+  if (process.platform === 'win32') {
+    const winLower = abs.toLowerCase().replace(/\/+/g, '\\');
+    const osRootLower = path.resolve(osRoot).toLowerCase().replace(/\/+/g, '\\');
+    const osDrive = osRootLower.slice(0, 2);
+    if (winLower === osRootLower || winLower === `${osDrive}\\`) {
+      isOsSystemRoot = true;
+    } else if (winLower.startsWith(`${osDrive}\\`)) {
+      const firstSeg = winLower.slice(osDrive.length + 1).split('\\')[0] || '';
+      if (WIN_OS_SYSTEM_DIRS.has(firstSeg)) isOsSystemRoot = true;
+    }
+  } else {
+    const cleanPosix = abs.replace(/\/+$/, '') || '/';
+    if (cleanPosix === '/' || POSIX_OS_SYSTEM_DIRS.has(cleanPosix)) {
+      isOsSystemRoot = true;
+    } else {
+      const topDir = `/${cleanPosix.split('/').filter(Boolean)[0] || ''}`;
+      if (POSIX_OS_SYSTEM_DIRS.has(topDir) && cleanPosix.startsWith(`${topDir}/`)) {
+        isOsSystemRoot = true;
+      }
+    }
+  }
+
+  const isOsDisk = Boolean(osDisk || isOsSystemRoot);
+  const warning = isOsDisk
+    ? (isOsSystemRoot
+      ? `Sharing critical OS system path "${abs}" is discouraged and blocked by default. ${recommendedHint}`
+      : `Path "${abs}" resides on the OS disk. ${recommendedHint}`)
+    : '';
+
+  return {
+    isOsDisk,
+    isOsSystemRoot,
+    warning,
+    recommendedHint
+  };
+}
 
 const DEFAULT_LOCK_TTL_MS = 30 * 60 * 1000;
 const LOCK_CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
@@ -196,9 +253,10 @@ export function scanLocalDisks({ refresh = false, shares = [] } = {}) {
   const rawDisks = detectStorageDevices({ refresh });
   const normalizedShares = Array.isArray(shares) ? shares : [];
 
-  return rawDisks.map((d) => {
+  const disks = rawDisks.map((d) => {
     const absPath = path.resolve(String(d.path || ''));
     const space = getDiskSpaceInfo(absPath);
+    const guard = evaluateOsDiskGuard(absPath);
     const sizeGb = space.sizeGb > 0 ? space.sizeGb : (Number(d.sizeGb) || 0);
     const freeGb = space.freeGb > 0 ? space.freeGb : (Number(d.freeGb) || 0);
     const usedGb = sizeGb > 0 ? Number(Math.max(0, sizeGb - freeGb).toFixed(1)) : 0;
@@ -224,6 +282,10 @@ export function scanLocalDisks({ refresh = false, shares = [] } = {}) {
     return {
       ...d,
       path: absPath,
+      fsType: String(d.fileSystem || ''),
+      isOsDisk: guard.isOsDisk,
+      isOsSystemRoot: guard.isOsSystemRoot,
+      osDiskWarning: guard.warning,
       online: space.online,
       totalBytes: space.totalBytes,
       freeBytes: space.freeBytes,
@@ -239,9 +301,16 @@ export function scanLocalDisks({ refresh = false, shares = [] } = {}) {
       shareEnabled: matchShare ? matchShare.enabled !== false : false
     };
   });
+
+  // Prioritize dedicated HDD/external partitions ahead of OS disk
+  disks.sort((a, b) => {
+    if (a.isOsDisk !== b.isOsDisk) return a.isOsDisk ? 1 : -1;
+    return (b.sizeGb || 0) - (a.sizeGb || 0);
+  });
+  return disks;
 }
 
-function parseRangeHeader(rangeHeader, fileSize) {
+export function parseRangeHeader(rangeHeader, fileSize) {
   const raw = String(rangeHeader || '').trim();
   if (!raw || fileSize <= 0) return null;
   const m = /^bytes=(\d*)-(\d*)$/i.exec(raw);
@@ -290,7 +359,7 @@ function decodeDavSegments(subPathRaw) {
 }
 
 export class LocalNasHost {
-  constructor({ cloudHub, getConfig, getPrimaryLanIp = null, getPublicUrl = null, getSelfSlot = null } = {}) {
+  constructor({ cloudHub, getConfig, getPrimaryLanIp = null, getPublicUrl = null, getSelfSlot = null, uploadTempDir = '' } = {}) {
     this.cloudHub = cloudHub;
     this.getConfig = getConfig;
     this.getPrimaryLanIp = getPrimaryLanIp;
@@ -298,6 +367,17 @@ export class LocalNasHost {
     this.getSelfSlot = getSelfSlot;
     this.locks = new Map(); // token -> { shareId, relKey, owner, expiresAt }
     this._lastLockPrune = 0;
+    this.uploadTempDir = uploadTempDir || path.join(os.tmpdir(), 'tunlink-nas-uploads');
+    this.resumableUploads = new Map(); // uploadId -> session
+    this.meshServers = []; // Array<{ host, port, server }>
+    this.meshListenerInfo = {
+      running: false,
+      hosts: [],
+      port: 0,
+      bindAll: false,
+      warning: '',
+      errors: []
+    };
   }
 
   _getSharesList() {
@@ -337,6 +417,7 @@ export class LocalNasHost {
 
   _sanitizeShareForPublic(share) {
     const space = getDiskSpaceInfo(share.rootPath);
+    const guard = evaluateOsDiskGuard(share.rootPath);
     const urls = this._buildShareUrls(share);
     const linkedDrive = (this.cloudHub?.vault?.drives || []).find(
       (d) => d.kind === 'nas-webdav' && (d.id === share.linkedDriveId || d.localHostShareId === share.id)
@@ -357,6 +438,9 @@ export class LocalNasHost {
       useForBackup: linkedDrive ? linkedDrive.useForBackup !== false : share.useForBackup !== false,
       allowAiReadWrite: linkedDrive ? linkedDrive.allowAiReadWrite !== false : share.allowAiReadWrite !== false,
       defaultSpaceScope: linkedDrive?.defaultSpaceScope || share.defaultSpaceScope || 'private',
+      isOsDisk: guard.isOsDisk,
+      isOsSystemRoot: guard.isOsSystemRoot,
+      osDiskWarning: guard.warning,
       online: space.online,
       sizeGb: space.sizeGb,
       freeGb: space.freeGb,
@@ -369,6 +453,51 @@ export class LocalNasHost {
       updatedAt: share.updatedAt || null,
       stats: share.stats || { requests: 0, bytesRead: 0, bytesWritten: 0, lastAccessAt: null, lastClientIp: '' }
     };
+  }
+
+  findShareByVolumeId(volumeId) {
+    const clean = String(volumeId || '').trim();
+    if (!clean) return null;
+    return this._getSharesList().find((s) => s.enabled !== false && (s.slug === clean || s.id === clean)) || null;
+  }
+
+  getAdvertisedVolumes({ nodeId = '', nodeName = '', meshIp = '', port = 48790 } = {}) {
+    const cfg = this.getConfig ? this.getConfig() : {};
+    const resolvedNodeId = String(nodeId || cfg.nodeId || '').trim();
+    const resolvedNodeName = String(nodeName || cfg.nodeName || os.hostname()).trim();
+    const resolvedPort = Number(port || this.meshListenerInfo?.port || cfg.nasMeshPort || cfg.httpPort || 48790);
+    const nowIso = new Date().toISOString();
+
+    let disks = [];
+    try { disks = detectStorageDevices({ refresh: false }) || []; } catch {}
+
+    return this._getSharesList()
+      .filter((s) => s && s.enabled !== false)
+      .map((share) => {
+        const space = getDiskSpaceInfo(share.rootPath);
+        const guard = evaluateOsDiskGuard(share.rootPath);
+        const absShare = path.resolve(String(share.rootPath || ''));
+        const matchedDisk = disks
+          .filter((d) => d?.path && isInsideRoot(absShare, path.resolve(String(d.path))))
+          .sort((a, b) => String(b.path).length - String(a.path).length)[0];
+        return {
+          node_id: resolvedNodeId,
+          volume_id: share.slug,
+          label: share.name || share.slug,
+          share_path: share.rootPath,
+          fs_type: String(matchedDisk?.fileSystem || 'unknown') || 'unknown',
+          total_bytes: space.totalBytes || 0,
+          free_bytes: space.freeBytes || 0,
+          access_mode: share.readOnly ? 'ro' : 'rw',
+          protocols: ['webdav', 'http'],
+          mesh_ip: String(meshIp || '').trim(),
+          port: resolvedPort,
+          status: space.online ? 'online' : 'offline',
+          last_seen: nowIso,
+          node_name: resolvedNodeName,
+          os_disk_warning: guard.isOsDisk
+        };
+      });
   }
 
   scanLocalDisks({ refresh = false } = {}) {
@@ -412,6 +541,16 @@ export class LocalNasHost {
       throw makeNasError(`Đường dẫn không phải thư mục hoặc phân vùng ổ đĩa: ${rootPath}`, 'NAS_INVALID_PATH', 400);
     }
 
+    const cfg = this.getConfig ? this.getConfig() : {};
+    const osGuard = evaluateOsDiskGuard(rootPath);
+    if (
+      !existing &&
+      payload.allowOsDisk !== true &&
+      (osGuard.isOsSystemRoot || (osGuard.isOsDisk && (payload.enforceOsDiskGuard === true || cfg.nasBlockOsDisk === true)))
+    ) {
+      throw makeNasError(osGuard.warning, 'NAS_OS_DISK_GUARD', 400);
+    }
+
     // Check duplicate rootPath on new share
     if (!existing) {
       const dupRoot = shares.find(
@@ -448,7 +587,6 @@ export class LocalNasHost {
       : (existing?.passwordEnc || this.cloudHub.encryptVaultSecret(crypto.randomBytes(12).toString('base64url')));
 
     const id = existing?.id || `nashost-${crypto.randomBytes(4).toString('hex')}`;
-    const cfg = this.getConfig ? this.getConfig() : {};
 
     const record = {
       id,
@@ -517,6 +655,8 @@ export class LocalNasHost {
     return {
       ok: true,
       share: this._sanitizeShareForPublic(record),
+      osDiskWarning: osGuard.warning,
+      isOsDisk: osGuard.isOsDisk,
       rawPassword: rawPassword || '',
       drive
     };
@@ -1055,5 +1195,536 @@ export class LocalNasHost {
       }
       try { res.end(); } catch {}
     }
+  }
+
+  // =========================================================
+  // Unified Virtual NAS HTTP FS API (JSON listing, Range stream,
+  // ACL ro/rw, path-jail, resumable chunked uploads)
+  // =========================================================
+  _sendJson(res, status, payload, extraHeaders = {}) {
+    const body = JSON.stringify(payload);
+    res.writeHead(status, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': String(Buffer.byteLength(body, 'utf8')),
+      ...extraHeaders
+    });
+    res.end(body);
+  }
+
+  _pruneResumableUploads() {
+    const now = Date.now();
+    for (const [id, sess] of this.resumableUploads.entries()) {
+      if (!sess || now - (sess.updatedAt || sess.createdAt || 0) > DEFAULT_MESH_UPLOAD_TTL_MS) {
+        try { if (sess?.partPath && fs.existsSync(sess.partPath)) fs.unlinkSync(sess.partPath); } catch {}
+        this.resumableUploads.delete(id);
+      }
+    }
+  }
+
+  async _readJsonRequestBody(req, maxBytes = 1024 * 1024) {
+    const txt = await this._drainAndReadText(req, maxBytes);
+    if (!txt || !txt.trim()) return {};
+    return JSON.parse(txt);
+  }
+
+  async _handleResumableUpload(req, res, share, action, method, query) {
+    this._pruneResumableUploads();
+    const act = String(action || '').toLowerCase();
+
+    if (share.readOnly && (act !== 'status' || method !== 'GET')) {
+      return this._sendJson(res, 403, { ok: false, code: 'NAS_READ_ONLY', error: `Volume "${share.slug}" is read-only.` });
+    }
+
+    if (act === 'init' && method === 'POST') {
+      let body;
+      try {
+        body = await this._readJsonRequestBody(req);
+      } catch {
+        return this._sendJson(res, 400, { ok: false, code: 'NAS_INVALID_JSON', error: 'Invalid JSON body.' });
+      }
+      const targetPath = String(body.targetPath || body.path || '').trim();
+      if (!targetPath) {
+        return this._sendJson(res, 400, { ok: false, code: 'NAS_INVALID_PATH', error: 'targetPath is required.' });
+      }
+      let relSegs;
+      try {
+        relSegs = decodeDavSegments(targetPath);
+        if (relSegs.length === 0) throw makeNasError('targetPath must reference a file.', 'NAS_INVALID_PATH', 400);
+        resolveSafeShareFsPath(share.rootPath, relSegs);
+      } catch (err) {
+        return this._sendJson(res, err.statusCode || 403, { ok: false, code: err.code || 'NAS_SANDBOX_VIOLATION', error: err.message });
+      }
+
+      fs.mkdirSync(this.uploadTempDir, { recursive: true });
+      const uploadId = `up-${crypto.randomBytes(8).toString('hex')}`;
+      const partPath = path.join(this.uploadTempDir, `${uploadId}.part`);
+      fs.writeFileSync(partPath, Buffer.alloc(0));
+      const totalBytes = body.totalBytes !== undefined && body.totalBytes !== null ? Number(body.totalBytes) : null;
+      const chunkSize = Number(body.chunkSize) > 0 ? Math.min(32 * 1024 * 1024, Number(body.chunkSize)) : 2 * 1024 * 1024;
+      const session = {
+        uploadId,
+        volumeId: share.slug,
+        shareId: share.id,
+        relSegments: relSegs,
+        targetPath: relSegs.join('/'),
+        totalBytes: Number.isFinite(totalBytes) && totalBytes >= 0 ? totalBytes : null,
+        chunkSize,
+        fileHash: String(body.fileHash || '').trim(),
+        receivedBytes: 0,
+        partPath,
+        completed: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      };
+      this.resumableUploads.set(uploadId, session);
+      return this._sendJson(res, 201, {
+        ok: true,
+        uploadId,
+        targetPath: session.targetPath,
+        totalBytes: session.totalBytes,
+        chunkSize: session.chunkSize,
+        receivedBytes: 0
+      });
+    }
+
+    if (act === 'status' && method === 'GET') {
+      const uploadId = String(query?.get?.('uploadId') || '').trim();
+      const session = this.resumableUploads.get(uploadId);
+      if (!session || session.shareId !== share.id) {
+        return this._sendJson(res, 404, { ok: false, code: 'NAS_UPLOAD_NOT_FOUND', error: 'Upload session not found.' });
+      }
+      return this._sendJson(res, 200, {
+        ok: true,
+        uploadId: session.uploadId,
+        targetPath: session.targetPath,
+        receivedBytes: session.receivedBytes,
+        totalBytes: session.totalBytes,
+        completed: Boolean(session.completed)
+      });
+    }
+
+    if (act === 'chunk' && (method === 'PUT' || method === 'POST')) {
+      const uploadId = String(query?.get?.('uploadId') || '').trim();
+      const offsetRaw = query?.get?.('offset');
+      const offset = Number(offsetRaw);
+      const session = this.resumableUploads.get(uploadId);
+      if (!session || session.shareId !== share.id) {
+        return this._sendJson(res, 404, { ok: false, code: 'NAS_UPLOAD_NOT_FOUND', error: 'Upload session not found.' });
+      }
+      if (!Number.isInteger(offset) || offset < 0) {
+        return this._sendJson(res, 400, { ok: false, code: 'NAS_INVALID_OFFSET', error: 'Valid non-negative offset query parameter is required.' });
+      }
+      if (offset !== session.receivedBytes) {
+        await this._drainAndReadText(req, 64 * 1024).catch(() => {});
+        return this._sendJson(res, 409, {
+          ok: false,
+          code: 'NAS_OFFSET_MISMATCH',
+          error: `Offset mismatch: expected ${session.receivedBytes}, got ${offset}.`,
+          expectedOffset: session.receivedBytes
+        });
+      }
+      const ws = fs.createWriteStream(session.partPath, { flags: 'a' });
+      let bytesAppended = 0;
+      req.on('data', (chunk) => {
+        bytesAppended += chunk.length;
+      });
+      await pipeline(req, ws);
+      session.receivedBytes += bytesAppended;
+      session.updatedAt = Date.now();
+      return this._sendJson(res, 200, {
+        ok: true,
+        uploadId: session.uploadId,
+        receivedBytes: session.receivedBytes,
+        totalBytes: session.totalBytes
+      });
+    }
+
+    if (act === 'complete' && method === 'POST') {
+      let body = {};
+      try {
+        body = await this._readJsonRequestBody(req);
+      } catch {
+        return this._sendJson(res, 400, { ok: false, code: 'NAS_INVALID_JSON', error: 'Invalid JSON body.' });
+      }
+      const uploadId = String(body.uploadId || query?.get?.('uploadId') || '').trim();
+      const session = this.resumableUploads.get(uploadId);
+      if (!session || session.shareId !== share.id) {
+        return this._sendJson(res, 404, { ok: false, code: 'NAS_UPLOAD_NOT_FOUND', error: 'Upload session not found.' });
+      }
+      if (!fs.existsSync(session.partPath)) {
+        return this._sendJson(res, 410, { ok: false, code: 'NAS_UPLOAD_MISSING_DATA', error: 'Upload staging data missing.' });
+      }
+      const st = fs.statSync(session.partPath);
+      if (session.totalBytes !== null && st.size !== session.totalBytes) {
+        return this._sendJson(res, 409, {
+          ok: false,
+          code: 'NAS_SIZE_MISMATCH',
+          error: `Incomplete upload: expected ${session.totalBytes} bytes, got ${st.size} bytes.`,
+          expectedBytes: session.totalBytes,
+          receivedBytes: st.size
+        });
+      }
+      let resolved;
+      try {
+        resolved = resolveSafeShareFsPath(share.rootPath, session.relSegments);
+      } catch (err) {
+        return this._sendJson(res, err.statusCode || 403, { ok: false, code: err.code || 'NAS_SANDBOX_VIOLATION', error: err.message });
+      }
+      const parentDir = path.dirname(resolved.targetFs);
+      fs.mkdirSync(parentDir, { recursive: true });
+      // Re-verify symlink safety after mkdir
+      try {
+        resolveSafeShareFsPath(share.rootPath, session.relSegments);
+      } catch (err) {
+        return this._sendJson(res, err.statusCode || 403, { ok: false, code: err.code || 'NAS_SANDBOX_VIOLATION', error: err.message });
+      }
+      try {
+        fs.renameSync(session.partPath, resolved.targetFs);
+      } catch (err) {
+        if (err.code === 'EXDEV') {
+          const tmpDest = path.join(parentDir, `.tunlink-nas-tmp-${crypto.randomBytes(6).toString('hex')}`);
+          try {
+            fs.copyFileSync(session.partPath, tmpDest);
+            fs.renameSync(tmpDest, resolved.targetFs);
+            fs.unlinkSync(session.partPath);
+          } catch (copyErr) {
+            try { if (fs.existsSync(tmpDest)) fs.unlinkSync(tmpDest); } catch {}
+            throw copyErr;
+          }
+        } else {
+          throw err;
+        }
+      }
+      session.completed = true;
+      session.updatedAt = Date.now();
+      this.resumableUploads.delete(uploadId);
+      share.stats = share.stats || { requests: 0, bytesRead: 0, bytesWritten: 0, lastAccessAt: null, lastClientIp: '' };
+      share.stats.bytesWritten = (share.stats.bytesWritten || 0) + st.size;
+      return this._sendJson(res, 200, {
+        ok: true,
+        path: session.targetPath,
+        size: st.size
+      });
+    }
+
+    if (act === 'abort' && (method === 'DELETE' || method === 'POST')) {
+      const uploadId = String(query?.get?.('uploadId') || '').trim();
+      const session = this.resumableUploads.get(uploadId);
+      if (session && session.shareId === share.id) {
+        try { if (fs.existsSync(session.partPath)) fs.unlinkSync(session.partPath); } catch {}
+        this.resumableUploads.delete(uploadId);
+      }
+      return this._sendJson(res, 200, { ok: true, aborted: Boolean(session) });
+    }
+
+    return this._sendJson(res, 404, { ok: false, code: 'NAS_UPLOAD_ACTION_NOT_FOUND', error: `Unknown upload action: ${act}` });
+  }
+
+  async handleUnifiedFsRequest(req, res, { volumeId, subPath = '', method = '', query = null } = {}) {
+    const reqMethod = String(method || req.method || 'GET').toUpperCase();
+    const share = this.findShareByVolumeId(volumeId);
+    if (!share) {
+      return this._sendJson(res, 404, { ok: false, code: 'NAS_NOT_FOUND', error: `NAS volume "${volumeId}" not found or disabled.` });
+    }
+    if (!fs.existsSync(share.rootPath)) {
+      return this._sendJson(res, 503, { ok: false, code: 'NAS_VOLUME_OFFLINE', error: `Volume "${share.slug}" storage path is offline or unmounted.` });
+    }
+
+    const searchParams = query || new URL(req.url || '/', 'http://127.0.0.1').searchParams;
+    const rawSub = String(subPath || '');
+
+    // Route resumable chunked upload protocol under .upload/<action>
+    const uploadMatch = /^\/?\.upload\/([a-z-]+)\/?$/i.exec(rawSub);
+    if (uploadMatch) {
+      try {
+        return await this._handleResumableUpload(req, res, share, uploadMatch[1], reqMethod, searchParams);
+      } catch (err) {
+        if (!res.headersSent) {
+          return this._sendJson(res, err.statusCode || 500, { ok: false, code: err.code || 'NAS_ERROR', error: err.message });
+        }
+        try { res.end(); } catch {}
+        return;
+      }
+    }
+
+    // Strict ACL check on write methods
+    const writeMethods = new Set(['PUT', 'POST', 'DELETE', 'PATCH']);
+    if (share.readOnly && writeMethods.has(reqMethod)) {
+      return this._sendJson(res, 403, { ok: false, code: 'NAS_READ_ONLY', error: `NAS volume "${share.slug}" is read-only.` });
+    }
+
+    let relSegments;
+    let resolved;
+    try {
+      relSegments = decodeDavSegments(rawSub);
+      resolved = resolveSafeShareFsPath(share.rootPath, relSegments);
+    } catch (err) {
+      return this._sendJson(res, err.statusCode || 403, { ok: false, code: err.code || 'NAS_SANDBOX_VIOLATION', error: err.message });
+    }
+
+    share.stats = share.stats || { requests: 0, bytesRead: 0, bytesWritten: 0, lastAccessAt: null, lastClientIp: '' };
+    share.stats.requests = (share.stats.requests || 0) + 1;
+    share.stats.lastAccessAt = new Date().toISOString();
+    share.stats.lastClientIp = String(req.socket?.remoteAddress || '');
+
+    const { targetFs } = resolved;
+
+    try {
+      if (reqMethod === 'GET' || reqMethod === 'HEAD') {
+        if (!fs.existsSync(targetFs)) {
+          return this._sendJson(res, 404, { ok: false, code: 'NAS_PATH_NOT_FOUND', error: 'File or directory not found.' });
+        }
+        const st = fs.statSync(targetFs);
+        if (st.isDirectory()) {
+          const entries = [];
+          for (const ent of fs.readdirSync(targetFs, { withFileTypes: true })) {
+            if (relSegments.length === 0 && WINDOWS_SYSTEM_SKIP.has(ent.name.toLowerCase())) continue;
+            const childFs = path.join(targetFs, ent.name);
+            try {
+              const cst = fs.statSync(childFs);
+              const isDir = cst.isDirectory();
+              entries.push({
+                name: ent.name,
+                type: isDir ? 'dir' : 'file',
+                size: isDir ? 0 : cst.size,
+                mtime: cst.mtime.toISOString(),
+                mime: isDir ? 'inode/directory' : getMimeType(ent.name)
+              });
+            } catch {}
+          }
+          entries.sort((a, b) => (a.type !== b.type ? (a.type === 'dir' ? -1 : 1) : a.name.localeCompare(b.name)));
+          return this._sendJson(res, 200, {
+            ok: true,
+            volume_id: share.slug,
+            label: share.name,
+            path: relSegments.join('/'),
+            access_mode: share.readOnly ? 'ro' : 'rw',
+            entries
+          });
+        }
+
+        const mime = getMimeType(targetFs);
+        const etag = buildEtag(st);
+        const extraHeaders = {
+          'Content-Type': mime,
+          'Accept-Ranges': 'bytes',
+          'Last-Modified': st.mtime.toUTCString(),
+          ETag: etag
+        };
+        if (searchParams.get('download') === '1') {
+          const safeName = path.basename(targetFs).replace(/["\r\n]/g, '_');
+          extraHeaders['Content-Disposition'] = `attachment; filename="${safeName}"`;
+        }
+
+        const rangeInfo = parseRangeHeader(req.headers.range, st.size);
+        if (rangeInfo?.invalid) {
+          res.writeHead(416, { 'Content-Range': `bytes */${st.size}`, 'Accept-Ranges': 'bytes' });
+          return res.end();
+        }
+        if (rangeInfo) {
+          const chunkLen = rangeInfo.end - rangeInfo.start + 1;
+          res.writeHead(206, {
+            ...extraHeaders,
+            'Content-Length': String(chunkLen),
+            'Content-Range': `bytes ${rangeInfo.start}-${rangeInfo.end}/${st.size}`
+          });
+          if (reqMethod === 'HEAD') return res.end();
+          share.stats.bytesRead = (share.stats.bytesRead || 0) + chunkLen;
+          await pipeline(fs.createReadStream(targetFs, { start: rangeInfo.start, end: rangeInfo.end }), res);
+          return;
+        }
+
+        res.writeHead(200, {
+          ...extraHeaders,
+          'Content-Length': String(st.size)
+        });
+        if (reqMethod === 'HEAD') return res.end();
+        share.stats.bytesRead = (share.stats.bytesRead || 0) + st.size;
+        await pipeline(fs.createReadStream(targetFs), res);
+        return;
+      }
+
+      if (reqMethod === 'POST') {
+        const action = String(searchParams.get('action') || '').toLowerCase();
+        if (action === 'mkdir') {
+          await this._drainAndReadText(req, 64 * 1024).catch(() => {});
+          if (relSegments.length === 0) {
+            return this._sendJson(res, 400, { ok: false, code: 'NAS_INVALID_PATH', error: 'Cannot mkdir volume root.' });
+          }
+          fs.mkdirSync(targetFs, { recursive: true });
+          return this._sendJson(res, 201, { ok: true, path: relSegments.join('/') });
+        }
+        return this._sendJson(res, 400, { ok: false, code: 'NAS_UNSUPPORTED_ACTION', error: `Unsupported POST action: ${action || 'none'}` });
+      }
+
+      if (reqMethod === 'PUT') {
+        if (relSegments.length === 0) {
+          return this._sendJson(res, 400, { ok: false, code: 'NAS_INVALID_PATH', error: 'Cannot overwrite volume root.' });
+        }
+        const parentDir = path.dirname(targetFs);
+        fs.mkdirSync(parentDir, { recursive: true });
+        if (fs.existsSync(targetFs) && fs.statSync(targetFs).isDirectory()) {
+          return this._sendJson(res, 409, { ok: false, code: 'NAS_IS_DIR', error: 'Target path is a directory.' });
+        }
+        const existed = fs.existsSync(targetFs);
+        const tmpPath = path.join(parentDir, `.tunlink-nas-tmp-${crypto.randomBytes(6).toString('hex')}`);
+        try {
+          await pipeline(req, fs.createWriteStream(tmpPath));
+          const st = fs.statSync(tmpPath);
+          fs.renameSync(tmpPath, targetFs);
+          share.stats.bytesWritten = (share.stats.bytesWritten || 0) + st.size;
+          return this._sendJson(res, existed ? 200 : 201, { ok: true, path: relSegments.join('/'), size: st.size });
+        } catch (err) {
+          try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+          throw err;
+        }
+      }
+
+      if (reqMethod === 'DELETE') {
+        await this._drainAndReadText(req, 64 * 1024).catch(() => {});
+        if (relSegments.length === 0) {
+          return this._sendJson(res, 403, { ok: false, code: 'NAS_FORBIDDEN', error: 'Cannot delete volume root.' });
+        }
+        if (!fs.existsSync(targetFs)) {
+          return this._sendJson(res, 404, { ok: false, code: 'NAS_PATH_NOT_FOUND', error: 'Not found.' });
+        }
+        fs.rmSync(targetFs, { recursive: true, force: true });
+        return this._sendJson(res, 200, { ok: true, deleted: relSegments.join('/') });
+      }
+
+      return this._sendJson(res, 405, { ok: false, code: 'NAS_METHOD_NOT_ALLOWED', error: `Method not allowed: ${reqMethod}` });
+    } catch (err) {
+      if (!res.headersSent) {
+        return this._sendJson(res, err.statusCode || 500, { ok: false, code: err.code || 'NAS_ERROR', error: err.message });
+      }
+      try { res.end(); } catch {}
+    }
+  }
+
+  // =========================================================
+  // Dedicated Mesh-Only NAS/WebDAV Listener (100.x.y.z + localhost)
+  // =========================================================
+  getMeshListenerStatus() {
+    return { ...this.meshListenerInfo };
+  }
+
+  async startMeshListeners({
+    meshProvider = null,
+    meshIp = '',
+    port = 48790,
+    bindAllOverride = false,
+    authenticatePeerFn = null
+  } = {}) {
+    await this.stopMeshListeners();
+
+    const targetPort = Number(port) || 48790;
+    let resolvedMeshIp = String(meshIp || '').trim();
+    if (!resolvedMeshIp && meshProvider && typeof meshProvider.getMeshIp === 'function') {
+      try {
+        resolvedMeshIp = await meshProvider.getMeshIp();
+      } catch {}
+    }
+
+    const bindPlan = resolveSafeBindHosts({ meshIp: resolvedMeshIp, bindAllOverride });
+    const boundHosts = [];
+    const errors = [];
+    let actualPort = targetPort;
+
+    const handler = async (req, res) => {
+      if (!bindPlan.bindAll && !isMeshOrLoopbackRemoteAddress(req.socket?.remoteAddress)) {
+        return this._sendJson(res, 403, {
+          ok: false,
+          code: 'NAS_MESH_ONLY',
+          error: 'NAS mesh listener accepts connections only from Tailscale/Headscale (100.64.0.0/10) or loopback.'
+        });
+      }
+      const rawUrl = String(req.url || '/');
+      const qIdx = rawUrl.indexOf('?');
+      const rawPath = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+      const searchStr = qIdx >= 0 ? rawUrl.slice(qIdx) : '';
+
+      if (rawPath === '/dav' || rawPath.startsWith('/dav/')) {
+        return await this.handleWebdavRequest(req, res, rawPath);
+      }
+
+      if (rawPath.startsWith('/api/nas/fs/')) {
+        if (typeof authenticatePeerFn === 'function') {
+          const auth = authenticatePeerFn(req);
+          if (!auth?.ok) {
+            return this._sendJson(res, 401, { ok: false, code: auth?.code || 'UNAUTHORIZED', error: auth?.error || 'Unauthorized' });
+          }
+        }
+        const rest = rawPath.slice('/api/nas/fs/'.length);
+        const slashIdx = rest.indexOf('/');
+        let volumeId = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+        const subPath = slashIdx >= 0 ? rest.slice(slashIdx + 1) : '';
+        try { volumeId = decodeURIComponent(volumeId); } catch {}
+        const query = new URLSearchParams(searchStr);
+        return await this.handleUnifiedFsRequest(req, res, { volumeId, subPath, method: req.method, query });
+      }
+
+      if (rawPath === '/health' || rawPath === '/api/nas/health') {
+        return this._sendJson(res, 200, { ok: true, listener: this.getMeshListenerStatus() });
+      }
+
+      return this._sendJson(res, 404, { ok: false, error: 'Not Found' });
+    };
+
+    for (const host of bindPlan.hosts) {
+      try {
+        const srv = http.createServer(handler);
+        const boundPort = await new Promise((resolve, reject) => {
+          const onErr = (err) => {
+            srv.removeListener('listening', onListen);
+            reject(err);
+          };
+          const onListen = () => {
+            srv.removeListener('error', onErr);
+            const addr = srv.address();
+            resolve(typeof addr === 'object' && addr ? addr.port : targetPort);
+          };
+          srv.once('error', onErr);
+          srv.once('listening', onListen);
+          srv.listen(targetPort, host);
+        });
+        srv.on('error', () => {});
+        this.meshServers.push({ host, port: boundPort, server: srv });
+        boundHosts.push(host);
+        actualPort = boundPort;
+      } catch (err) {
+        errors.push({ host, code: err?.code || 'LISTEN_ERROR', message: err?.message || String(err) });
+      }
+    }
+
+    this.meshListenerInfo = {
+      running: boundHosts.length > 0,
+      hosts: boundHosts,
+      port: boundHosts.length > 0 ? actualPort : targetPort,
+      bindAll: bindPlan.bindAll,
+      warning: bindPlan.warning,
+      errors
+    };
+    return this.getMeshListenerStatus();
+  }
+
+  async stopMeshListeners() {
+    const servers = this.meshServers.splice(0, this.meshServers.length);
+    await Promise.all(
+      servers.map((entry) => new Promise((resolve) => {
+        try {
+          entry.server.close(() => resolve());
+        } catch {
+          resolve();
+        }
+      }))
+    );
+    this.meshListenerInfo = {
+      running: false,
+      hosts: [],
+      port: 0,
+      bindAll: false,
+      warning: '',
+      errors: []
+    };
   }
 }

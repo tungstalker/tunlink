@@ -17,11 +17,13 @@ function safeNormalizeUrl(raw) {
 }
 
 export class MeshDiscovery {
-  constructor(getConfig, getLocalBeacon, onConfigChanged, agentTunnel = null) {
+  constructor(getConfig, getLocalBeacon, onConfigChanged, agentTunnel = null, options = {}) {
     this.getConfig = getConfig;
     this.getLocalBeacon = getLocalBeacon;
     this.onConfigChanged = onConfigChanged;
     this.agentTunnel = agentTunnel;
+    this.onPeerProfileUpdated = typeof options?.onPeerProfileUpdated === 'function' ? options.onPeerProfileUpdated : null;
+    this.onPeerOffline = typeof options?.onPeerOffline === 'function' ? options.onPeerOffline : null;
     this.discovered = new Map(); // nodeId -> { nodeId, nodeName, platform, arch, lanIp, httpPort, endpointUrl, publicUrl, lastSeen, source }
     this.trustedProfiles = new Map(); // nodeId -> { ...fullProfile, activeUrl, routeType, online, lastSync }
     this.unpairedStrikes = new Map(); // nodeId -> consecutive 401 UNPAIRED count
@@ -108,6 +110,9 @@ export class MeshDiscovery {
     this.offlineStrikes.delete(peerId);
     if (!peer && !prev) return false;
     this.trustedProfiles.set(peerId, this.buildOfflineProfile(peerId, peer || {}, prev, reason));
+    if (this.onPeerOffline) {
+      try { this.onPeerOffline(peerId, reason); } catch {}
+    }
     return true;
   }
 
@@ -570,7 +575,7 @@ export class MeshDiscovery {
             configDirty = true;
           }
 
-          this.trustedProfiles.set(peerId, {
+          const mergedProfile = {
             ...prof,
             version: prof.version || peer.version || '',
             defaultName: prof.defaultName || peer.defaultName || '',
@@ -578,6 +583,7 @@ export class MeshDiscovery {
             macAddresses: peer.macAddresses || prof.macAddresses || (peer.macAddress ? [peer.macAddress] : []),
             broadcastIp: peer.broadcastIp || prof.broadcastIp || '',
             tailscaleIp: peer.tailscaleIp || prof.tailscale?.selfIp || '',
+            nasVolumes: Array.isArray(prof.nasVolumes) ? prof.nasVolumes : [],
             rustdeskId: peer.rustdeskId || prof.rustdesk?.id || '',
             crossdeskId: peer.crossdeskId || prof.crossdesk?.id || '',
             crossdeskDirectPort: peer.crossdeskDirectPort || prof.crossdesk?.directPort || 52888,
@@ -593,7 +599,11 @@ export class MeshDiscovery {
             conflictNodeId: '',
             lastSync: Date.now(),
             source: cand.routeType === 'tailscale' ? 'tailscale-vpn' : cand.routeType === 'remote' ? 'internet-domain' : 'lan-paired'
-          });
+          };
+          this.trustedProfiles.set(peerId, mergedProfile);
+          if (this.onPeerProfileUpdated) {
+            try { this.onPeerProfileUpdated(peerId, mergedProfile); } catch {}
+          }
           synced = true;
           break;
         }
@@ -710,16 +720,20 @@ export class MeshDiscovery {
             conflictNodeId: ''
           });
         } else {
+          const reason = wrongPeerResponder ? 'PORT_CONFLICT_WRONG_NODE' : 'UNREACHABLE';
           this.trustedProfiles.set(
             peerId,
             this.buildOfflineProfile(
               peerId,
               peer,
               prev,
-              wrongPeerResponder ? 'PORT_CONFLICT_WRONG_NODE' : 'UNREACHABLE',
+              reason,
               wrongPeerResponder || ''
             )
           );
+          if (this.onPeerOffline) {
+            try { this.onPeerOffline(peerId, reason); } catch {}
+          }
         }
       }
       return configDirty;

@@ -3411,6 +3411,7 @@
                         <label class="checkbox-inline"><input type="checkbox" id="nas-host-register-hub" checked /><span>🗄️ Tự gắn vào TunLink Cloud &amp; AI</span></label>
                         <label class="checkbox-inline"><input type="checkbox" id="nas-host-sync-swarm" checked /><span>🔁 Đồng bộ sang Swarm</span></label>
                         <label class="checkbox-inline"><input type="checkbox" id="nas-host-use-backup" checked /><span>🛡️ Dùng làm ổ Backup</span></label>
+                        <label class="checkbox-inline" title="Bắt buộc nếu chia sẻ thư mục gốc hệ điều hành (nên ưu tiên HDD/phân vùng dữ liệu)"><input type="checkbox" id="nas-host-allow-os-disk" /><span>⚠️ Cho phép ổ OS (không khuyến nghị)</span></label>
                       </div>
                       <div class="btn-group">
                         <button type="button" id="btn-nas-host-cancel" class="btn btn-ghost btn-xs hidden">Hủy sửa</button>
@@ -3422,6 +3423,37 @@
 
                 <div id="nas-host-shares-list" class="files-list mt-12"></div>
                 <div id="nas-host-mount-box" class="nas-mount-box hidden mt-8"></div>
+
+                <div id="nas-mesh-panel" class="mt-16" style="border-top:1px solid var(--border,rgba(148,163,184,0.2));padding-top:12px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <strong>🌐 Distributed Virtual NAS (Mesh)</strong>
+                      <span id="nas-mesh-status-pill" class="pill small-text">Mesh: checking...</span>
+                    </div>
+                    <button type="button" id="btn-nas-mesh-refresh" class="btn btn-xs btn-secondary">🔄 Làm mới Volumes</button>
+                  </div>
+                  <p class="muted small-text mt-4">
+                    Khám phá thống nhất các phân vùng NAS trên toàn bộ máy TunLink (Tailscale / Headscale <code>100.x.y.z</code>). Hỗ trợ stream Range cho Web/Android, upload resumable theo chunk, và mount thành ổ mạng.
+                  </p>
+                  <div id="nas-mesh-volumes-list" class="files-list mt-8"></div>
+                  <div id="nas-mesh-mount-box" class="nas-mount-box hidden mt-8"></div>
+                  <div id="nas-mesh-browser" class="hidden mt-12" style="padding:10px;border:1px solid var(--border,rgba(148,163,184,0.25));border-radius:8px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <div id="nas-mesh-breadcrumb" class="small-text"></div>
+                      <div class="btn-group">
+                        <button type="button" id="btn-nas-mesh-mkdir" class="btn btn-xs btn-ghost">📁 Tạo thư mục</button>
+                        <label id="lbl-nas-mesh-upload" class="btn btn-xs btn-primary" style="cursor:pointer;margin:0;">
+                          ⬆️ Upload (Resumable)
+                          <input type="file" id="nas-mesh-upload-input" style="display:none;" />
+                        </label>
+                        <button type="button" id="btn-nas-mesh-close-browser" class="btn btn-xs btn-ghost">✕ Đóng</button>
+                      </div>
+                    </div>
+                    <div id="nas-mesh-upload-progress" class="hidden small-text mt-8"></div>
+                    <div id="nas-mesh-preview" class="hidden mt-8"></div>
+                    <div id="nas-mesh-entries" class="files-list mt-8"></div>
+                  </div>
+                </div>
               </div>
 
               <details class="mt-12" id="nas-add-details">

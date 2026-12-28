@@ -17270,6 +17270,7 @@ function renderNasHub(hub) {
   updateCloudScopeBanner();
   syncNasHostNodeDropdown();
   loadNasHostState(false);
+  loadNasMeshVolumes(false);
   refreshNasDropsList(false);
 }
 
@@ -17624,6 +17625,7 @@ document.getElementById('nas-host-form')?.addEventListener('submit', async (e) =
     username: document.getElementById('nas-host-username')?.value.trim() || 'tunlink',
     password: document.getElementById('nas-host-password')?.value || '',
     readOnly: Boolean(document.getElementById('nas-host-readonly')?.checked),
+    allowOsDisk: Boolean(document.getElementById('nas-host-allow-os-disk')?.checked),
     autoRegisterHub: Boolean(document.getElementById('nas-host-register-hub')?.checked),
     syncToSwarm: Boolean(document.getElementById('nas-host-sync-swarm')?.checked),
     useForBackup: Boolean(document.getElementById('nas-host-use-backup')?.checked)
@@ -17664,6 +17666,352 @@ window.toggleNasHostShare = async function (shareId, patch) {
     showToast(`❌ ${err?.message || 'Lỗi cập nhật'}`);
   }
 };
+
+// =========================================================
+// Distributed Virtual NAS over Mesh UI (/api/nas/*)
+// =========================================================
+let nasMeshState = {
+  volumes: [],
+  mesh: null,
+  listener: null,
+  activeVol: null,
+  currentPath: '',
+  loading: false
+};
+
+function fmtNasBytes(bytes) {
+  const b = Number(bytes || 0);
+  if (!Number.isFinite(b) || b <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let idx = 0;
+  let val = b;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 10 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
+async function loadNasMeshVolumes(force = false) {
+  const pill = document.getElementById('nas-mesh-status-pill');
+  const listEl = document.getElementById('nas-mesh-volumes-list');
+  if (!listEl && !pill) return;
+  if (nasMeshState.loading && !force) return;
+  nasMeshState.loading = true;
+  try {
+    const res = await fetch('/api/nas/volumes');
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      nasMeshState.volumes = Array.isArray(data.volumes) ? data.volumes : [];
+      nasMeshState.mesh = data.mesh || null;
+      nasMeshState.listener = data.listener || null;
+    }
+  } catch {}
+  nasMeshState.loading = false;
+  renderNasMeshVolumes();
+}
+
+function renderNasMeshVolumes() {
+  const pill = document.getElementById('nas-mesh-status-pill');
+  const listEl = document.getElementById('nas-mesh-volumes-list');
+  if (pill) {
+    const listener = nasMeshState.listener;
+    const mesh = nasMeshState.mesh;
+    if (listener?.running) {
+      const bindStr = (listener.hosts || []).map((h) => `${h}:${listener.port}`).join(', ');
+      pill.textContent = `Mesh NAS: ${bindStr}`;
+    } else if (mesh?.meshIp) {
+      pill.textContent = `Mesh: ${mesh.meshIp}`;
+    } else {
+      pill.textContent = 'Mesh: Loopback / Relay';
+    }
+  }
+  if (!listEl) return;
+  const vols = nasMeshState.volumes || [];
+  if (vols.length === 0) {
+    listEl.innerHTML = '<p class="muted small-text">Chưa có NAS Volume nào được chia sẻ trên Mesh.</p>';
+    return;
+  }
+  listEl.innerHTML = vols.map((v) => {
+    const isOnline = v.status === 'online';
+    const statusBadge = isOnline
+      ? '<span style="color:#22c55e;font-weight:600;">● online</span>'
+      : `<span style="color:#94a3b8;">○ offline</span>`;
+    const osWarn = v.os_disk_warning
+      ? ' <span title="Đang chia sẻ phân vùng OS disk" style="color:#f59e0b;">⚠️ OS disk</span>'
+      : '';
+    const lastSeen = v.last_seen ? new Date(v.last_seen).toLocaleString() : '—';
+    const freeStr = fmtNasBytes(v.free_bytes);
+    const totalStr = fmtNasBytes(v.total_bytes);
+    const aclBadge = v.access_mode === 'ro' ? '👁️ ro' : '✍️ rw';
+    return `
+      <div class="file-row" style="${isOnline ? '' : 'opacity:0.65;'}">
+        <div class="file-meta">
+          <div>
+            <strong>${escapeHtml(v.label || v.volume_id)}</strong>
+            <span class="muted small-text">(${escapeHtml(v.node_name || v.node_id)} / <code>${escapeHtml(v.volume_id)}</code>)</span>
+            ${statusBadge}
+            <span class="pill small-text">${escapeHtml(aclBadge)}</span>
+            <span class="pill small-text">${escapeHtml(v.fs_type || 'unknown')}</span>${osWarn}
+          </div>
+          <div class="small-text muted">
+            ${freeStr} trống / ${totalStr} • Endpoint: <code>${escapeHtml(v.mesh_ip || 'relay')}:${escapeHtml(String(v.port || 48790))}</code> • Last seen: ${escapeHtml(lastSeen)}
+          </div>
+        </div>
+        <div class="btn-group">
+          <button type="button" class="btn btn-xs btn-accent" ${isOnline ? '' : 'disabled'} onclick="openNasMeshBrowser('${escapeJsAttr(v.node_id)}', '${escapeJsAttr(v.volume_id)}', '')">📂 Duyệt</button>
+          <button type="button" class="btn btn-xs btn-secondary" onclick="showNasMeshMountScripts('${escapeJsAttr(v.node_id)}', '${escapeJsAttr(v.volume_id)}')">🔗 Mount</button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function buildNasMeshFsUrl(nodeId, volumeId, relPath = '', query = '') {
+  const segs = String(relPath || '').split('/').filter(Boolean).map((s) => encodeURIComponent(s)).join('/');
+  return `/api/nas/fs/${encodeURIComponent(nodeId)}/${encodeURIComponent(volumeId)}${segs ? `/${segs}` : ''}${query}`;
+}
+
+window.openNasMeshBrowser = async function (nodeId, volumeId, relPath = '') {
+  const vol = (nasMeshState.volumes || []).find((v) => v.node_id === nodeId && v.volume_id === volumeId);
+  if (!vol) return;
+  nasMeshState.activeVol = vol;
+  nasMeshState.currentPath = String(relPath || '').replace(/^\/+|\/+$/g, '');
+
+  const box = document.getElementById('nas-mesh-browser');
+  const bc = document.getElementById('nas-mesh-breadcrumb');
+  const entriesEl = document.getElementById('nas-mesh-entries');
+  const previewEl = document.getElementById('nas-mesh-preview');
+  const mkdirBtn = document.getElementById('btn-nas-mesh-mkdir');
+  const uploadLbl = document.getElementById('lbl-nas-mesh-upload');
+  if (box) box.classList.remove('hidden');
+  if (previewEl) { previewEl.classList.add('hidden'); previewEl.innerHTML = ''; }
+  if (mkdirBtn) mkdirBtn.style.display = vol.access_mode === 'ro' ? 'none' : '';
+  if (uploadLbl) uploadLbl.style.display = vol.access_mode === 'ro' ? 'none' : '';
+
+  const parts = nasMeshState.currentPath ? nasMeshState.currentPath.split('/').filter(Boolean) : [];
+  if (bc) {
+    let acc = '';
+    const crumbs = [`<a href="#" onclick="openNasMeshBrowser('${escapeJsAttr(nodeId)}','${escapeJsAttr(volumeId)}','');return false;">${escapeHtml(vol.label || volumeId)}</a>`];
+    for (const p of parts) {
+      acc = acc ? `${acc}/${p}` : p;
+      crumbs.push(`<a href="#" onclick="openNasMeshBrowser('${escapeJsAttr(nodeId)}','${escapeJsAttr(volumeId)}','${escapeJsAttr(acc)}');return false;">${escapeHtml(p)}</a>`);
+    }
+    bc.innerHTML = `<strong>${escapeHtml(vol.node_name || nodeId)}</strong>: ${crumbs.join(' / ')} (${escapeHtml(vol.access_mode)})`;
+  }
+
+  if (entriesEl) entriesEl.innerHTML = '<p class="muted small-text">⏳ Đang tải...</p>';
+  try {
+    const res = await fetch(buildNasMeshFsUrl(nodeId, volumeId, nasMeshState.currentPath));
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) {
+      if (entriesEl) entriesEl.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(data?.error || `HTTP ${res.status}`)}</p>`;
+      return;
+    }
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    if (!entriesEl) return;
+    if (entries.length === 0) {
+      entriesEl.innerHTML = '<p class="muted small-text">Thư mục trống.</p>';
+      return;
+    }
+    entriesEl.innerHTML = entries.map((ent) => {
+      const nextPath = nasMeshState.currentPath ? `${nasMeshState.currentPath}/${ent.name}` : ent.name;
+      const isDir = ent.type === 'dir';
+      const delBtn = vol.access_mode === 'ro'
+        ? ''
+        : `<button type="button" class="btn btn-danger-xs" onclick="deleteNasMeshEntry('${escapeJsAttr(nextPath)}')">Xoá</button>`;
+      if (isDir) {
+        return `<div class="file-row"><div class="file-meta"><a href="#" onclick="openNasMeshBrowser('${escapeJsAttr(nodeId)}','${escapeJsAttr(volumeId)}','${escapeJsAttr(nextPath)}');return false;">📁 ${escapeHtml(ent.name)}</a></div><div class="btn-group">${delBtn}</div></div>`;
+      }
+      const dlUrl = buildNasMeshFsUrl(nodeId, volumeId, nextPath, '?download=1');
+      const mime = String(ent.mime || '');
+      const canPreview = mime.startsWith('video/') || mime.startsWith('audio/') || mime.startsWith('image/');
+      const previewBtn = canPreview
+        ? `<button type="button" class="btn btn-xs btn-accent" onclick="previewNasMeshFile('${escapeJsAttr(nextPath)}','${escapeJsAttr(mime)}')">▶ Xem</button>`
+        : '';
+      return `<div class="file-row"><div class="file-meta"><span>📄 ${escapeHtml(ent.name)}</span> <small class="muted">${fmtNasBytes(ent.size)}</small></div><div class="btn-group">${previewBtn}<a class="btn btn-xs btn-ghost" href="${escapeHtml(dlUrl)}" target="_blank" rel="noopener">⬇️ Tải</a>${delBtn}</div></div>`;
+    }).join('');
+  } catch (err) {
+    if (entriesEl) entriesEl.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(err?.message || 'Lỗi kết nối')}</p>`;
+  }
+};
+
+window.previewNasMeshFile = function (relPath, mime) {
+  const vol = nasMeshState.activeVol;
+  const el = document.getElementById('nas-mesh-preview');
+  if (!vol || !el) return;
+  const url = buildNasMeshFsUrl(vol.node_id, vol.volume_id, relPath);
+  const safeUrl = escapeHtml(url);
+  if (mime.startsWith('video/')) {
+    el.innerHTML = `<video controls playsinline style="max-width:100%;max-height:360px;border-radius:6px;" src="${safeUrl}"></video>`;
+  } else if (mime.startsWith('audio/')) {
+    el.innerHTML = `<audio controls style="width:100%;" src="${safeUrl}"></audio>`;
+  } else if (mime.startsWith('image/')) {
+    el.innerHTML = `<img alt="${escapeHtml(relPath)}" style="max-width:100%;max-height:360px;border-radius:6px;" src="${safeUrl}" />`;
+  }
+  el.classList.remove('hidden');
+};
+
+window.deleteNasMeshEntry = async function (relPath) {
+  const vol = nasMeshState.activeVol;
+  if (!vol) return;
+  try {
+    const res = await fetch(buildNasMeshFsUrl(vol.node_id, vol.volume_id, relPath), { method: 'DELETE' });
+    const data = await safeReadJson(res);
+    if (res.ok && data?.ok) {
+      showToast('✅ Đã xoá.');
+      openNasMeshBrowser(vol.node_id, vol.volume_id, nasMeshState.currentPath);
+    } else {
+      showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi xoá'}`);
+  }
+};
+
+window.showNasMeshMountScripts = async function (nodeId, volumeId) {
+  const box = document.getElementById('nas-mesh-mount-box');
+  if (!box) return;
+  box.classList.remove('hidden');
+  box.innerHTML = '<p class="muted small-text">⏳ Đang tạo lệnh mount...</p>';
+  try {
+    const res = await fetch(`/api/nas/volumes/${encodeURIComponent(nodeId)}/${encodeURIComponent(volumeId)}/mount-scripts`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok || !data.scripts) {
+      box.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(data?.error || `HTTP ${res.status}`)}</p>`;
+      return;
+    }
+    const sc = data.scripts;
+    const copyItems = [];
+    const mkBlock = (label, text) => {
+      const idx = copyItems.push(String(text || '')) - 1;
+      return `
+      <div class="mt-8">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong class="small-text">${escapeHtml(label)}</strong>
+          <button type="button" class="btn btn-xs btn-ghost" data-nas-mesh-copy="${idx}">📋 Copy</button>
+        </div>
+        <pre class="small-text" style="overflow-x:auto;padding:6px;background:rgba(15,23,42,0.5);border-radius:4px;margin:4px 0 0;">${escapeHtml(text || '')}</pre>
+      </div>`;
+    };
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>🔗 Mount ${escapeHtml(nodeId)}/${escapeHtml(volumeId)} (${escapeHtml(sc.access_mode)})</strong>
+        <button type="button" class="btn btn-xs btn-ghost" id="btn-nas-mesh-close-mount">✕ Đóng</button>
+      </div>
+      ${mkBlock('Windows (rclone mount → Z:)', sc.windows?.rcloneCmd)}
+      ${mkBlock('Windows (WebDAV net use → Z:)', sc.windows?.webdavNetUseCmd)}
+      ${mkBlock('Ubuntu / Linux (rclone mount)', sc.linux?.rcloneCmd)}
+      ${mkBlock('Ubuntu / Linux (davfs2)', sc.linux?.davfs2Cmd)}
+      ${mkBlock('macOS (rclone mount)', sc.macos?.rcloneCmd)}
+      ${mkBlock('macOS (mount_webdav)', sc.macos?.mountWebdavCmd)}`;
+    box.querySelector('#btn-nas-mesh-close-mount')?.addEventListener('click', () => box.classList.add('hidden'));
+    box.querySelectorAll('[data-nas-mesh-copy]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-nas-mesh-copy'));
+        navigator.clipboard?.writeText(copyItems[idx] || '');
+        showToast('✅ Đã copy!');
+      });
+    });
+  } catch (err) {
+    box.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(err?.message || 'Lỗi tạo lệnh mount')}</p>`;
+  }
+};
+
+async function uploadNasMeshResumable(file) {
+  const vol = nasMeshState.activeVol;
+  if (!vol || !file) return;
+  const prog = document.getElementById('nas-mesh-upload-progress');
+  const setProg = (msg) => {
+    if (!prog) return;
+    prog.classList.remove('hidden');
+    prog.textContent = msg;
+  };
+  const targetPath = nasMeshState.currentPath ? `${nasMeshState.currentPath}/${file.name}` : file.name;
+  const chunkSize = 2 * 1024 * 1024;
+  setProg(`⏳ Khởi tạo upload ${file.name}...`);
+  const initRes = await fetch(buildNasMeshFsUrl(vol.node_id, vol.volume_id, '.upload/init'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetPath, totalBytes: file.size, chunkSize })
+  });
+  const initData = await safeReadJson(initRes);
+  if (!initRes.ok || !initData?.ok || !initData.uploadId) {
+    setProg(`❌ Không khởi tạo được upload: ${initData?.error || `HTTP ${initRes.status}`}`);
+    return;
+  }
+  const uploadId = initData.uploadId;
+  let offset = 0;
+  let retries = 0;
+  while (offset < file.size) {
+    const end = Math.min(file.size, offset + chunkSize);
+    const slice = file.slice(offset, end);
+    const pct = file.size > 0 ? Math.round((offset / file.size) * 100) : 100;
+    setProg(`⬆️ Đang tải ${file.name}: ${pct}% (${fmtNasBytes(offset)} / ${fmtNasBytes(file.size)})`);
+    try {
+      const chRes = await fetch(
+        buildNasMeshFsUrl(vol.node_id, vol.volume_id, '.upload/chunk', `?uploadId=${encodeURIComponent(uploadId)}&offset=${offset}`),
+        { method: 'PUT', body: slice }
+      );
+      const chData = await safeReadJson(chRes);
+      if (chRes.status === 409 && typeof chData?.expectedOffset === 'number') {
+        offset = chData.expectedOffset;
+        continue;
+      }
+      if (!chRes.ok || !chData?.ok) throw new Error(chData?.error || `HTTP ${chRes.status}`);
+      offset = typeof chData.receivedBytes === 'number' ? chData.receivedBytes : end;
+      retries = 0;
+    } catch (err) {
+      retries++;
+      if (retries > 5) {
+        setProg(`❌ Upload tạm dừng sau 5 lần thử lại: ${err?.message || 'network error'}`);
+        return;
+      }
+      setProg(`🔁 Mất kết nối, đang nối lại (${retries}/5)...`);
+      await new Promise((r) => setTimeout(r, 1000 * retries));
+      try {
+        const stRes = await fetch(buildNasMeshFsUrl(vol.node_id, vol.volume_id, '.upload/status', `?uploadId=${encodeURIComponent(uploadId)}`));
+        const stData = await safeReadJson(stRes);
+        if (stRes.ok && typeof stData?.receivedBytes === 'number') offset = stData.receivedBytes;
+      } catch {}
+    }
+  }
+  const compRes = await fetch(buildNasMeshFsUrl(vol.node_id, vol.volume_id, '.upload/complete'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ uploadId })
+  });
+  const compData = await safeReadJson(compRes);
+  if (compRes.ok && compData?.ok) {
+    setProg(`✅ Đã tải lên ${file.name} (${fmtNasBytes(file.size)})`);
+    openNasMeshBrowser(vol.node_id, vol.volume_id, nasMeshState.currentPath);
+  } else {
+    setProg(`❌ Hoàn tất upload thất bại: ${compData?.error || `HTTP ${compRes.status}`}`);
+  }
+}
+
+document.getElementById('btn-nas-mesh-refresh')?.addEventListener('click', () => loadNasMeshVolumes(true));
+document.getElementById('btn-nas-mesh-close-browser')?.addEventListener('click', () => {
+  document.getElementById('nas-mesh-browser')?.classList.add('hidden');
+});
+document.getElementById('btn-nas-mesh-mkdir')?.addEventListener('click', async () => {
+  const vol = nasMeshState.activeVol;
+  if (!vol) return;
+  const name = window.prompt('Tên thư mục mới:');
+  if (!name || !name.trim()) return;
+  const nextPath = nasMeshState.currentPath ? `${nasMeshState.currentPath}/${name.trim()}` : name.trim();
+  const res = await fetch(buildNasMeshFsUrl(vol.node_id, vol.volume_id, nextPath, '?action=mkdir'), { method: 'POST' });
+  const data = await safeReadJson(res);
+  if (res.ok && data?.ok) {
+    openNasMeshBrowser(vol.node_id, vol.volume_id, nasMeshState.currentPath);
+  } else {
+    showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
+  }
+});
+document.getElementById('nas-mesh-upload-input')?.addEventListener('change', (e) => {
+  const file = e.target?.files?.[0];
+  if (file) uploadNasMeshResumable(file);
+  e.target.value = '';
+});
 
 window.showNasHostMountGuide = async function (shareId) {
   const box = document.getElementById('nas-host-mount-box');

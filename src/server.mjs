@@ -2,6 +2,7 @@ import { handleGpuFanRequest, initGpuFanOnStartup, stopGpuFanLoop } from './gpu-
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import http from 'node:http';
+import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -101,6 +102,10 @@ import { AiPoolManager, GENERATED_IMAGES_DIR, saveGeneratedImageBuffer, extractT
 import { probeAndroidGeminiStatus, runAndroidGeminiWorker } from './android-gemini-worker.mjs';
 import { CloudHubManager } from './cloud-hub.mjs';
 import { LocalNasHost } from './nas-host.mjs';
+import { createMeshProvider } from './mesh-provider.mjs';
+import { NasMeshRegistry } from './nas-mesh-registry.mjs';
+import { buildMountScripts } from './nas-mount-helper.mjs';
+import { NasReplicationStore } from './nas-replication-schema.mjs';
 import { EcosystemManager } from './ecosystem.mjs';
 import { ChatBridgeManager } from './chat-bridge.mjs';
 import { runComputerControlSequence, runAndroidAutonomousTask, selectBestLocalModelAcrossMesh } from './autonomous-router.mjs';
@@ -409,7 +414,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.190';
+let APP_VERSION = '5.25.191';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -811,6 +816,84 @@ const nasHost = new LocalNasHost({
     return nodeToSlot[config.nodeId] || 1;
   }
 });
+const meshProvider = createMeshProvider({
+  kind: config.meshProvider || 'tailscale',
+  detectTailscaleFn: detectTailscale,
+  getConfig: () => config
+});
+const nasMeshRegistry = new NasMeshRegistry({
+  dataDir: DATA_DIR,
+  getSelfNodeId: () => config.nodeId,
+  getSelfVolumes: () => {
+    const listenerInfo = nasHost.getMeshListenerStatus();
+    const port = listenerInfo.running ? listenerInfo.port : (config.nasMeshPort || 48790);
+    const meshIp = (listenerInfo.hosts || []).find((h) => h.startsWith('100.')) || '';
+    return nasHost.getAdvertisedVolumes({
+      nodeId: config.nodeId,
+      nodeName: config.nodeName || os.hostname(),
+      meshIp,
+      port
+    });
+  }
+});
+const nasReplicationStore = new NasReplicationStore({ dataDir: DATA_DIR });
+
+async function proxyUnifiedNasFsRequest(req, res, { targetBaseUrl, volumeId, subPath = '', searchStr = '', peer = null, timeoutMs = 15000 }) {
+  const cleanBase = String(targetBaseUrl || '').replace(/\/+$/, '');
+  const encodedVol = encodeURIComponent(volumeId);
+  const cleanSub = String(subPath || '').replace(/^\/+/, '');
+  const fullUrl = new URL(`${cleanBase}/api/nas/fs/${encodedVol}${cleanSub ? `/${cleanSub}` : ''}${searchStr || ''}`);
+  const client = fullUrl.protocol === 'https:' ? https : http;
+  const headers = {
+    ...(peer ? peerAuthHeaders(peer) : {}),
+    ...(req.headers.range ? { range: req.headers.range } : {}),
+    ...(req.headers.accept ? { accept: req.headers.accept } : {}),
+    ...(req.headers['content-type'] ? { 'content-type': req.headers['content-type'] } : {}),
+    ...(req.headers['content-length'] ? { 'content-length': req.headers['content-length'] } : {})
+  };
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    const proxyReq = client.request(
+      fullUrl,
+      { method: req.method, headers, timeout: timeoutMs },
+      (proxyRes) => {
+        if (settled) return;
+        settled = true;
+        const passHeaders = {};
+        for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'content-disposition', 'etag', 'last-modified']) {
+          if (proxyRes.headers[h] !== undefined) passHeaders[h] = proxyRes.headers[h];
+        }
+        res.writeHead(proxyRes.statusCode || 502, passHeaders);
+        proxyRes.pipe(res);
+        proxyRes.on('end', () => resolve({ status: proxyRes.statusCode }));
+        proxyRes.on('error', () => {
+          try { res.end(); } catch {}
+          resolve({ status: proxyRes.statusCode });
+        });
+      }
+    );
+    proxyReq.on('timeout', () => {
+      proxyReq.destroy(new Error('NAS mesh proxy timeout'));
+    });
+    proxyReq.on('error', (err) => {
+      if (!res.headersSent) finishErr(err);
+      else {
+        try { res.end(); } catch {}
+        resolve({ status: 502 });
+      }
+    });
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      proxyReq.end();
+    } else {
+      req.pipe(proxyReq);
+    }
+  });
+}
 const matrix = new ActivityMatrix();
 const activityMatrix = matrix;
 // Alias ở trên giữ tương thích với các handler cũ vẫn gọi activityMatrix.* —
@@ -1166,12 +1249,23 @@ async function getLocalProfile() {
     ? Math.max(0, Math.round((strataIdleAutoStopMin * 60 * 1000 - (Date.now() - lastStrataActivityAt)) / 1000))
     : null;
   const hostSensorPayload = hostSensor.getHeartbeatPayload();
+  const nasListener = nasHost.getMeshListenerStatus();
+  const nasMeshIp = base?.tailscale?.selfIp || (nasListener.hosts || []).find((h) => h.startsWith('100.')) || '';
+  const nasMeshPort = nasListener.running ? nasListener.port : (config.nasMeshPort || 48790);
+  const nasVolumes = nasHost.getAdvertisedVolumes({
+    nodeId: config.nodeId,
+    nodeName: config.nodeName || os.hostname(),
+    meshIp: nasMeshIp,
+    port: nasMeshPort
+  });
   return {
     ...base,
     version: APP_VERSION,
     lanUrl: `http://${base.lanIp}:${base.httpPort}`,
     publicUrl,
     remoteUrl: publicUrl,
+    nasMeshPort,
+    nasVolumes,
     hostSensor: hostSensorPayload,
     node_state: hostSensorPayload.node_state,
     vram_free: hostSensorPayload.vram_free,
@@ -1200,6 +1294,7 @@ const agentTunnel = new AgentTunnelManager({
   },
   onPeerDisconnected: (nodeId, reason) => {
     try { discovery?.markPeerOffline?.(nodeId, reason || 'WS_DISCONNECTED'); } catch {}
+    try { nasMeshRegistry?.markNodeOffline?.(nodeId, reason || 'WS_DISCONNECTED'); } catch {}
     try { matrix?.cancelFlowsForNode?.(nodeId, reason || 'WS_DISCONNECTED'); } catch {}
     try { taskLeaseManager?.handleNodeDisconnected?.(nodeId, reason || 'WS_DISCONNECTED'); } catch {}
     try { swarmPeerHealer?.reportNodeFailure?.({ nodeId, reason: reason || 'WS_DISCONNECTED' }).catch(() => {}); } catch {}
@@ -1294,7 +1389,22 @@ const discovery = new MeshDiscovery(
   () => config,
   getLocalBeacon,
   () => saveConfig(config),
-  agentTunnel
+  agentTunnel,
+  {
+    onPeerProfileUpdated: (peerId, prof) => {
+      if (Array.isArray(prof?.nasVolumes)) {
+        nasMeshRegistry.ingestPeerVolumes(peerId, prof.nasVolumes, {
+          online: true,
+          meshIp: prof.tailscaleIp || prof.tailscale?.selfIp || '',
+          nodeName: prof.nodeName || peerId,
+          lastSeenMs: prof.lastSync || Date.now()
+        });
+      }
+    },
+    onPeerOffline: (peerId, reason) => {
+      nasMeshRegistry.markNodeOffline(peerId, reason);
+    }
+  }
 );
 
 const desktopTunnelClient = new DesktopOutboundTunnelClient({
@@ -13785,6 +13895,151 @@ async function handleRequestInner(req, res) {
       }
 
       // =========================================================
+      // Distributed Virtual NAS over Mesh (/api/nas/*)
+      // =========================================================
+      if (req.method === 'GET' && pathname === '/api/nas/volumes') {
+        const [meshStatus, linkedNodes] = await Promise.all([
+          meshProvider.getStatus().catch(() => ({ provider: 'unknown', online: false, meshIp: '' })),
+          getLinkedNodes().catch(() => [])
+        ]);
+        const includeOffline = url.searchParams.get('includeOffline') !== '0';
+        const reg = nasMeshRegistry.listVolumes({ nodes: linkedNodes, includeOffline });
+        return sendJson(res, 200, {
+          ok: true,
+          mesh: meshStatus,
+          listener: nasHost.getMeshListenerStatus(),
+          ...reg
+        });
+      }
+      if (req.method === 'GET' && pathname.startsWith('/api/nas/volumes/') && pathname.endsWith('/mount-scripts')) {
+        const inner = pathname.slice('/api/nas/volumes/'.length, -'/mount-scripts'.length);
+        const parts = inner.split('/').filter(Boolean);
+        const targetNodeId = decodeURIComponent(parts[0] || '');
+        const targetVolumeId = decodeURIComponent(parts[1] || '');
+        if (!targetNodeId || !targetVolumeId) {
+          return sendJson(res, 400, { ok: false, error: 'Invalid nodeId or volumeId.' });
+        }
+        const linkedNodes = await getLinkedNodes().catch(() => []);
+        const vol = nasMeshRegistry.findVolume(targetNodeId, targetVolumeId, { nodes: linkedNodes });
+        if (!vol) {
+          return sendJson(res, 404, { ok: false, code: 'NAS_NOT_FOUND', error: `NAS volume "${targetNodeId}/${targetVolumeId}" not found.` });
+        }
+        let username = 'tunlink';
+        let fallbackUrl = '';
+        if (targetNodeId === config.nodeId) {
+          const share = nasHost.findShareByVolumeId(targetVolumeId);
+          if (share?.username) username = share.username;
+          fallbackUrl = `http://127.0.0.1:${vol.port || config.nasMeshPort || 48790}/dav/${encodeURIComponent(vol.volume_id)}`;
+        } else {
+          const peer = config.trustedPeers?.[targetNodeId];
+          if (peer?.lanIp) fallbackUrl = `http://${peer.lanIp}:${vol.port || peer.httpPort || 48788}/dav/${encodeURIComponent(vol.volume_id)}`;
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          volume: vol,
+          scripts: buildMountScripts({ volume: vol, username, passwordPlaceholder: '<NAS_PASSWORD>', fallbackUrl })
+        });
+      }
+      if (pathname.startsWith('/api/nas/fs/') && ['GET', 'HEAD', 'PUT', 'POST', 'DELETE'].includes(req.method)) {
+        const rest = pathname.slice('/api/nas/fs/'.length);
+        const parts = rest.split('/');
+        let targetNodeId = '';
+        let targetVolumeId = '';
+        try {
+          targetNodeId = decodeURIComponent(parts[0] || '');
+          targetVolumeId = decodeURIComponent(parts[1] || '');
+        } catch {
+          return sendJson(res, 400, { ok: false, code: 'NAS_INVALID_PATH', error: 'Invalid URL encoding.' });
+        }
+        const subPath = parts.slice(2).join('/');
+        if (!targetNodeId || !targetVolumeId) {
+          return sendJson(res, 400, { ok: false, code: 'NAS_INVALID_PATH', error: 'Missing node_id or volume_id.' });
+        }
+        const linkedNodes = await getLinkedNodes().catch(() => []);
+        const vol = nasMeshRegistry.findVolume(targetNodeId, targetVolumeId, { nodes: linkedNodes });
+        if (!vol) {
+          return sendJson(res, 404, { ok: false, code: 'NAS_NOT_FOUND', error: `NAS volume "${targetNodeId}/${targetVolumeId}" not found.` });
+        }
+        if (vol.status === 'offline') {
+          return sendJson(res, 503, {
+            ok: false,
+            code: 'NAS_VOLUME_OFFLINE',
+            error: `NAS volume "${targetNodeId}/${targetVolumeId}" is currently offline (last seen: ${vol.last_seen}).`,
+            volume: vol
+          });
+        }
+        const isWriteMethod = ['PUT', 'POST', 'DELETE'].includes(req.method);
+        const isUploadStatus = req.method === 'GET' && /^\/?\.upload\/status\/?$/i.test(subPath);
+        if (isWriteMethod && !isUploadStatus && vol.access_mode === 'ro') {
+          return sendJson(res, 403, {
+            ok: false,
+            code: 'NAS_READ_ONLY',
+            error: `NAS volume "${targetVolumeId}" is read-only.`
+          });
+        }
+        if (targetNodeId === config.nodeId) {
+          return await nasHost.handleUnifiedFsRequest(req, res, {
+            volumeId: targetVolumeId,
+            subPath,
+            method: req.method,
+            query: url.searchParams
+          });
+        }
+        // Remote volume: prefer direct mesh IP listener, fall back to activeUrl
+        const resolved = findLinkedTarget(targetNodeId, linkedNodes);
+        const peer = resolved?.peer || config.trustedPeers?.[targetNodeId] || null;
+        if (!peer?.sharedSecret) {
+          return sendJson(res, 403, { ok: false, code: 'NAS_UNPAIRED', error: 'Target node is not paired.' });
+        }
+        const candidates = [];
+        if (vol.mesh_ip && vol.port) candidates.push(`http://${vol.mesh_ip}:${vol.port}`);
+        if (resolved?.baseUrl && !resolved.baseUrl.startsWith('agent-ws://')) {
+          candidates.push(resolved.baseUrl);
+        }
+        if (candidates.length === 0) {
+          return sendJson(res, 503, { ok: false, code: 'NAS_UNREACHABLE', error: `No reachable HTTP/mesh route to node "${targetNodeId}".` });
+        }
+        let lastErr = null;
+        for (const base of candidates) {
+          try {
+            await proxyUnifiedNasFsRequest(req, res, {
+              targetBaseUrl: base,
+              volumeId: targetVolumeId,
+              subPath,
+              searchStr: url.search || '',
+              peer
+            });
+            return;
+          } catch (err) {
+            lastErr = err;
+            if (res.headersSent) return;
+          }
+        }
+        return sendJson(res, 502, {
+          ok: false,
+          code: 'NAS_PROXY_FAILED',
+          error: `Failed to reach remote NAS volume "${targetNodeId}/${targetVolumeId}": ${lastErr?.message || 'unreachable'}`
+        });
+      }
+      if (req.method === 'GET' && pathname === '/api/nas/replication/jobs') {
+        return sendJson(res, 200, { ok: true, jobs: nasReplicationStore.listJobs() });
+      }
+      if (req.method === 'POST' && pathname === '/api/nas/replication/jobs') {
+        const body = await readJsonBody(req);
+        try {
+          const job = nasReplicationStore.upsertJob(body);
+          return sendJson(res, 200, { ok: true, job, jobs: nasReplicationStore.listJobs() });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'NAS_REPLICATION_INVALID', error: err.message, errors: err.errors });
+        }
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/nas/replication/jobs/')) {
+        const jobId = decodeURIComponent(pathname.slice('/api/nas/replication/jobs/'.length));
+        const deleted = nasReplicationStore.deleteJob(jobId);
+        return sendJson(res, deleted ? 200 : 404, { ok: deleted, deletedId: jobId, jobs: nasReplicationStore.listJobs() });
+      }
+
+      // =========================================================
       // Built-in Local Disk / Partition WebDAV NAS Host (/api/cloud/nas/host/*)
       // =========================================================
       if (req.method === 'GET' && pathname === '/api/cloud/nas/host/disks') {
@@ -25808,6 +26063,20 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
     trustedPeersCount: Object.keys(config.trustedPeers || {}).length
   });
   discovery.start();
+  if (config.nasMeshEnabled !== false) {
+    nasHost.startMeshListeners({
+      meshProvider,
+      port: config.nasMeshPort || 48790,
+      bindAllOverride: Boolean(config.nasMeshBindAll),
+      authenticatePeerFn: authenticatePeer
+    }).then((info) => {
+      if (info?.running) {
+        console.log(`[TunLink NAS Mesh] Listening on ${info.hosts.map((h) => `${h}:${info.port}`).join(', ')}${info.bindAll ? ' [OVERRIDE: 0.0.0.0]' : ''}`);
+      } else if (info?.errors?.length) {
+        console.warn(`[TunLink NAS Mesh] Failed to bind listener:`, info.errors);
+      }
+    }).catch(() => {});
+  }
   desktopTunnelClient.start();
   bridge.start();
   setTimeout(() => { restorePersistedLocalEngines().catch(() => null); }, 7000).unref();
