@@ -72,8 +72,8 @@
     </div>
   </div>
 
-  <!-- Fullscreen 3-Column AI Swarm Chat Workspace (Left Menu + Center Full Chat + Right Customizable Module Dock) -->
-  <div id="chat-view" class="chat-shell hidden">
+  <!-- Fullscreen 3-Column AI Swarm Chat Workspace (Left Menu collapsed by default -> Projects | Chat | Right Module Dock) -->
+  <div id="chat-view" class="chat-shell left-collapsed hidden">
     <!-- Mobile/Overlay Backdrop -->
     <div id="menu-backdrop" class="menu-backdrop hidden"></div>
 
@@ -266,23 +266,9 @@
         <div class="hdr-right">
           <select id="hdr-quick-model" class="hdr-model-select" title="Đổi nhanh Model Ollama hoặc Trợ lý AI điều phối (1 chạm)"></select>
           <button type="button" id="btn-hdr-new-conv" class="btn btn-xs btn-primary" title="Tạo hội thoại mới tinh trong dự án hiện tại để AI không phải đọc lại lịch sử dài">＋ <span class="mob-hide-lbl">Hội thoại </span><span>mới</span></button>
-          <button type="button" id="btn-mob-header-more" class="btn btn-xs btn-ghost mob-only-btn" title="Thêm công cụ, Module, Skill, Chế độ &amp; Cập nhật" aria-label="Thêm công cụ" aria-expanded="false" aria-controls="mob-chat-tools-sheet">⋯<span id="mob-more-dot" class="mob-more-dot hidden" aria-hidden="true"></span></button>
-          <button type="button" id="active-workspace-pill" class="ctx-badge ws-hdr-pill" title="Bấm để mở hoặc tạo Project mới trên máy tính / USB / SSD gắn rời">🖥️ Theo máy (Chưa chọn dự án)</button>
-          <span id="ctx-badge" class="ctx-badge" title="Bấm để mở cài đặt số lượng ngữ cảnh">📏 Ngữ cảnh: Tự động</span>
-          <span id="dt-header-badge" class="ctx-badge dt-hdr-pill" title="Trạng thái bộ lập lịch Daily Task">📅 Daily: 0 bật</span>
-          <button type="button" id="btn-fullscreen-toggle" class="btn btn-xs btn-ghost" title="Bật / Tắt toàn màn hình trình duyệt">⛶ Full</button>
-          <button type="button" id="btn-toggle-right-dock" class="btn btn-xs btn-accent" title="Ẩn / Hiện cột Module bên phải">🧩 Module <span id="right-dock-count-badge" class="mini-count">3</span></button>
           <button type="button" id="btn-open-skills-rules" class="btn btn-xs btn-accent" title="Cài đặt Skill, Rule, Harness, Lưu ý &amp; Ma trận file cho dự án">🧩 Skill • Rule • Harness <span id="skills-rules-count-badge" class="mini-count">0</span></button>
-          <select id="hdr-chat-profile" class="hdr-model-select" style="max-width:175px;" title="Chọn Profile Bộ nhớ AI + Harness + Skill + Plugin khi chat"></select>
-          <select id="hdr-chat-swarm" class="hdr-model-select" style="max-width:155px;" title="Chọn Swarm đang kết nối (không cần rời Chat AI)"></select>
-          <div id="chat-ui-mode-switcher" class="ui-mode-switcher" role="group" aria-label="Chế độ Chat Easy / Advanced">
-            <button type="button" id="btn-chat-mode-easy" class="ui-mode-btn" data-ui-mode="easy" title="Giao diện Chat đơn giản, chỉ hiện khung chat &amp; danh sách hội thoại">✨ <span>Easy</span></button>
-            <button type="button" id="btn-chat-mode-advanced" class="ui-mode-btn active" data-ui-mode="advanced" title="Giao diện Chat đầy đủ tất cả cài đặt, sao lưu &amp; module">🛠️ <span>Advanced</span></button>
-          </div>
-          <button type="button" class="theme-toggle-btn" id="btn-chat-theme-toggle" data-theme-toggle data-theme-compact="1" data-no-i18n></button>
-          <button type="button" class="btn btn-xs btn-ghost chat-hdr-lang" data-lang-toggle data-no-i18n title="Switch Vietnamese / English">🌐 VI → EN</button>
-          <a href="/feedback" class="btn btn-xs btn-ghost" title="Diễn đàn Góp ý, Báo lỗi &amp; Tối ưu Phần mềm">📢 Góp ý</a>
-          <a href="/" class="btn btn-xs btn-home-top" title="Quay về giao diện trang chủ chính">🏠 Trang chủ</a>
+          <button type="button" id="btn-mob-header-more" class="btn btn-xs btn-ghost mob-only-btn" title="Thêm công cụ, Module, Skill, Chế độ &amp; Cập nhật" aria-label="Thêm công cụ" aria-expanded="false" aria-controls="mob-chat-tools-sheet">⋯<span id="mob-more-dot" class="mob-more-dot hidden" aria-hidden="true"></span></button>
+          <button type="button" class="theme-toggle-btn hidden" id="btn-chat-theme-toggle" data-theme-toggle data-theme-compact="1" data-no-i18n></button>
         </div>
       </header>
 
@@ -534,6 +520,27 @@
           <div class="composer-pop-head">
             <strong>⚙️ Cấu hình phiên Chat AI</strong>
             <button type="button" id="btn-close-session-popover" class="btn btn-xs btn-ghost" aria-label="Đóng">✕</button>
+          </div>
+          <div class="composer-pop-profile-row">
+            <label>
+              <span>🧠 Profile MCP</span>
+              <select id="hdr-chat-profile" class="hdr-model-select" title="Chọn Profile Bộ nhớ AI + Harness + Skill + Plugin khi chat">
+                <option value="default">🧠 Mặc định (Swarm)</option>
+              </select>
+            </label>
+            <label>
+              <span>🐝 Swarm</span>
+              <select id="hdr-chat-swarm" class="hdr-model-select" title="Chọn Swarm đang kết nối">
+                <option value="">🐝 Swarm hiện tại</option>
+              </select>
+            </label>
+          </div>
+          <div class="composer-pop-status-row">
+            <button type="button" id="active-workspace-pill" class="ctx-badge ws-hdr-pill" title="Bấm để mở hoặc tạo Project mới">🖥️ Theo máy</button>
+            <span id="ctx-badge" class="ctx-badge" title="Bấm để mở cài đặt ngữ cảnh">📏 Ngữ cảnh: Tự động</span>
+            <span id="dt-header-badge" class="ctx-badge dt-hdr-pill" title="Trạng thái Daily Task">📅 Daily: 0 bật</span>
+            <button type="button" id="btn-toggle-right-dock" class="btn btn-xs btn-accent" title="Ẩn / Hiện cột Module phải">🧩 Module <span id="right-dock-count-badge" class="mini-count">3</span></button>
+            <button type="button" id="btn-fullscreen-toggle" class="btn btn-xs btn-ghost" title="Toàn màn hình">⛶ Full</button>
           </div>
           <div id="composer-extras-wrap" class="composer-extras-wrap">
           <div class="mob-extras-head mob-only-flex">

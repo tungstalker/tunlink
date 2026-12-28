@@ -340,6 +340,14 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
 .node-badge-more-btn:hover {
   background: rgba(59, 130, 246, 0.22);
 }
+
+/* v5.25.215: Portal Profile MCP & Swarm header dropdowns above Chat AI panels & iframes */
+.swarm-switcher-menu.is-portaled {
+  position: fixed !important;
+  z-index: 2147483600 !important;
+  right: auto !important;
+  margin: 0 !important;
+}
 .checkbox-inline input[type="checkbox"],
 .checkbox-inline input[type="radio"] {
   width: 17px;

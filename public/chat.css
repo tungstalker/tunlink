@@ -5217,3 +5217,38 @@ html[data-theme="light"] .composer-session-popover {
   flex-direction: column;
   gap: 8px;
 }
+
+/* v5.25.215: Profile MCP + Swarm row & status row inside Session Config Popover */
+.composer-pop-profile-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.composer-pop-profile-row label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.75rem;
+  color: var(--muted, #94a3b8);
+  min-width: 0;
+}
+.composer-pop-profile-row select {
+  width: 100%;
+  min-width: 0;
+  max-width: none !important;
+}
+.composer-pop-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+@media (max-width: 560px) {
+  .composer-pop-profile-row {
+    grid-template-columns: 1fr;
+  }
+}

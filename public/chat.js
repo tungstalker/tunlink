@@ -4850,9 +4850,12 @@ function closeModulePickerModal() {
 }
 
 function initDockInteractions() {
-  // Restore left sidebar collapse state on desktop
-  if (window.innerWidth > 860 && localStorage.getItem('tunlink_chat_left_collapsed') === '1') {
+  // Collapse left Menu điều khiển column by default on desktop unless user explicitly expanded it ('0')
+  const savedLeft = localStorage.getItem('tunlink_chat_left_collapsed');
+  if (window.innerWidth > 860 && savedLeft !== '0') {
     document.getElementById('chat-view')?.classList.add('left-collapsed');
+  } else if (window.innerWidth > 860 && savedLeft === '0') {
+    document.getElementById('chat-view')?.classList.remove('left-collapsed');
   }
 
   applyDockLayout();

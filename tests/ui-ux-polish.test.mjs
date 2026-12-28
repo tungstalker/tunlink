@@ -36,7 +36,7 @@ test('2. Live Topology frees drag bounds, increases spacing, overflow visible & 
   assert.ok(css.includes('.topo-edge-group.is-focused'));
 });
 
-test('3. Global shell: Home-only KPI cards, single Easy|Advanced in Studio, no duplicate /aipool subnav on desktop', () => {
+test('3. Global shell: Home-only KPI cards, single Easy|Advanced in Studio, no duplicate /aipool subnav on desktop & portaled header dropdowns', () => {
   const appJs = read('public/app.js');
   const styleCss = read('public/style.css');
   const productsHtml = read('public/products.html');
@@ -44,12 +44,15 @@ test('3. Global shell: Home-only KPI cards, single Easy|Advanced in Studio, no d
   const chatHtml = read('public/chat.html');
 
   assert.ok(appJs.includes("statsSection.classList.toggle('hidden', tabId !== 'tab-control')"));
+  assert.ok(appJs.includes('function portalPositionHeaderMenu'));
+  assert.ok(appJs.includes("menuEl.style.zIndex = '2147483600'"));
+  assert.ok(appJs.includes('document.body.appendChild(menuEl)'));
+  assert.ok(styleCss.includes('.swarm-switcher-menu.is-portaled'));
   assert.ok(!productsHtml.includes('id="studio-mode-toggle"'), 'Duplicate Studio Easy/Advance toggle removed');
   assert.ok(productsJs.includes("localStorage.getItem('tunlink_ui_mode_v1')"));
   assert.ok(styleCss.includes('#tab-aipool .extapi-subnav'));
-  // Chat keeps unified Profile + Swarm header controls and drops duplicate left-menu theme/mode items
-  assert.ok(chatHtml.includes('id="hdr-chat-profile"'));
-  assert.ok(chatHtml.includes('id="hdr-chat-swarm"'));
+  // Chat removes duplicate Easy/Advanced switcher & left-menu theme/mode items
+  assert.ok(!chatHtml.includes('id="chat-ui-mode-switcher"'));
   assert.ok(!chatHtml.includes('id="btn-chat-ui-mode"'));
   assert.ok(!chatHtml.includes('id="btn-menu-theme-toggle"'));
 });
@@ -79,19 +82,33 @@ test('5. Studio 2K container width & collapsible tool summary bar', () => {
   assert.ok(productsJs.includes('studio-tools-detail'));
 });
 
-test('6. Chat AI consolidates 4 stacked composer utility bars into session config popover', () => {
+test('6. Chat AI consolidates toolbar & utility bars into session config popover and collapses left menu by default', () => {
   const chatHtml = read('public/chat.html');
   const chatCss = read('public/chat.css');
   const chatJs = read('public/chat.js');
-  assert.ok(chatHtml.includes('id="composer-active-summary-bar"'));
-  assert.ok(chatHtml.includes('id="btn-session-config-popover"'));
-  assert.ok(chatHtml.includes('id="composer-session-popover"'));
-  // All 4 inner bars preserved inside popover so existing listeners work
+  assert.ok(chatHtml.includes('id="chat-view" class="chat-shell left-collapsed hidden"'));
+  assert.ok(chatJs.includes("savedLeft !== '0'"));
+  // Inner .hdr-right keeps only primary 3 controls (+ mobile more button)
+  const hdrStart = chatHtml.indexOf('<div class="hdr-right">');
+  const hdrEnd = chatHtml.indexOf('</div>', hdrStart);
+  const hdrRight = chatHtml.slice(hdrStart, hdrEnd);
+  assert.ok(hdrRight.includes('id="hdr-quick-model"'));
+  assert.ok(hdrRight.includes('id="btn-hdr-new-conv"'));
+  assert.ok(hdrRight.includes('id="btn-open-skills-rules"'));
+  assert.ok(!hdrRight.includes('id="dt-header-badge"'));
+  assert.ok(!hdrRight.includes('id="ctx-badge"'));
+  assert.ok(!hdrRight.includes('id="btn-toggle-right-dock"'));
+  assert.ok(!hdrRight.includes('id="hdr-chat-profile"'));
+  assert.ok(!hdrRight.includes('id="hdr-chat-swarm"'));
+  // Popover hosts Profile MCP, Swarm, status badges & all 4 utility bars
   const popIdx = chatHtml.indexOf('id="composer-session-popover"');
+  assert.ok(chatHtml.indexOf('id="hdr-chat-profile"') > popIdx);
+  assert.ok(chatHtml.indexOf('id="hdr-chat-swarm"') > popIdx);
+  assert.ok(chatHtml.includes('Mặc định (Swarm)'));
   assert.ok(chatHtml.indexOf('id="project-context-bar"') > popIdx);
   assert.ok(chatHtml.indexOf('id="project-alliance-bar"') > popIdx);
   assert.ok(chatHtml.indexOf('id="chat-nas-folder-bar"') > popIdx);
   assert.ok(chatHtml.indexOf('id="chat-evolve-strip"') > popIdx);
-  assert.ok(chatCss.includes('.composer-session-popover'));
+  assert.ok(chatCss.includes('.composer-pop-profile-row'));
   assert.ok(chatJs.includes('syncChatSessionConfigSummary'));
 });
