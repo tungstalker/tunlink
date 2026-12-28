@@ -193,7 +193,7 @@ test('multi-folder custom storage locations scan across 3+ folders, prefer hot c
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('ModelTierStorageManager enforces 80% disk cap on promote even when freeBytes > minReserveGb', async () => {
+test('ModelTierStorageManager enforces 80% cap ONLY on OS disk, not on dedicated SSD 120GB', async () => {
   const root = makeTmpDir('tunlink-tier-cap-');
   const ssdDir = path.join(root, 'ssd');
   const hddDir = path.join(root, 'hdd');
@@ -202,26 +202,47 @@ test('ModelTierStorageManager enforces 80% disk cap on promote even when freeByt
   fs.mkdirSync(hddDir, { recursive: true });
   fs.writeFileSync(path.join(hddDir, 'Big.gguf'), 'Z'.repeat(1024));
 
-  const mgr = new ModelTierStorageManager({
-    dataDir,
-    config: { hotDir: ssdDir, coldDir: hddDir, minReserveGb: 8, maxDiskUsedPercent: 80 },
-    getConfig: () => ({}),
-    diskInfoFn: (dir) => {
-      if (dir === ssdDir) {
-        // 120 GB total, 25 GB free (~79.2% used) -> cannot add 10 GB model without pushing to 87.5% > 80%!
-        return { ok: true, freeBytes: 25e9, totalBytes: 120e9, freeGb: 25, totalGb: 120 };
-      }
-      return { ok: true, freeBytes: 1000e9, totalBytes: 2000e9, freeGb: 1000, totalGb: 2000 };
-    },
-    catalogScannerFn: (dir) => dir === hddDir
-      ? [{ id: 'Big.gguf', model: 'Big.gguf', path: path.join(hddDir, 'Big.gguf'), sizeBytes: 10e9, sizeGb: 10, role: 'reasoning', maxSafeCtx: 24576 }]
-      : []
-  });
+  const sharedDiskInfo = (dir) => {
+    if (dir === ssdDir) {
+      // 120 GB total, 25 GB free (~79.2% used) -> +10 GB model = 87.5% used (> 80%), still 15 GB free (> 8 GB reserve)
+      return { ok: true, freeBytes: 25e9, totalBytes: 120e9, freeGb: 25, totalGb: 120 };
+    }
+    return { ok: true, freeBytes: 1000e9, totalBytes: 2000e9, freeGb: 1000, totalGb: 2000 };
+  };
+  const sharedScanner = (dir) => dir === hddDir
+    ? [{ id: 'Big.gguf', model: 'Big.gguf', path: path.join(hddDir, 'Big.gguf'), sizeBytes: 10e9, sizeGb: 10, role: 'reasoning', maxSafeCtx: 24576 }]
+    : [];
 
-  const res = await mgr.promoteModel('Big.gguf', { force: false });
-  assert.equal(res.ok, false);
-  assert.equal(res.reason, 'INSUFFICIENT_SSD_SPACE');
-  assert.equal(res.maxDiskUsedPercent, 80);
+  // 1. When hotDir resolves onto OS disk '/' (e.g. unmounted fallback) -> HARD BLOCKED at 80%
+  const mgrOs = new ModelTierStorageManager({
+    dataDir,
+    config: { hotDir: ssdDir, coldDir: hddDir, minReserveGb: 8, osDiskMaxUsedPercent: 80 },
+    getConfig: () => ({}),
+    diskInfoFn: sharedDiskInfo,
+    isOsDiskFn: () => true,
+    checkOsDiskGuardFn: () => ({ allowed: true }),
+    catalogScannerFn: sharedScanner
+  });
+  const blockedRes = await mgrOs.promoteModel('Big.gguf', { force: false });
+  assert.equal(blockedRes.ok, false);
+  assert.equal(blockedRes.reason, 'INSUFFICIENT_SSD_SPACE');
+  assert.equal(blockedRes.osDiskCapApplied, true);
+  assert.equal(blockedRes.osDiskMaxUsedPercent, 80);
+
+  // 2. When hotDir is a dedicated mounted SSD 120GB (NOT OS disk) and OS disk '/' is healthy -> ALLOWED past 80%
+  const mgrExt = new ModelTierStorageManager({
+    dataDir,
+    config: { hotDir: ssdDir, coldDir: hddDir, minReserveGb: 8, osDiskMaxUsedPercent: 80 },
+    getConfig: () => ({}),
+    diskInfoFn: sharedDiskInfo,
+    isOsDiskFn: () => false,
+    checkOsDiskGuardFn: () => ({ allowed: true }),
+    copyFileFn: async () => {},
+    catalogScannerFn: sharedScanner
+  });
+  const allowedRes = await mgrExt.promoteModel('Big.gguf', { force: false });
+  assert.equal(allowedRes.ok, true);
+  assert.equal(allowedRes.action, 'promote');
 
   fs.rmSync(root, { recursive: true, force: true });
 });

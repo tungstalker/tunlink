@@ -16,7 +16,8 @@ import path from 'node:path';
  * mount is weird.
  */
 
-export const DISK_HARD_CAP_PERCENT = 80;
+export const OS_DISK_HARD_CAP_PERCENT = 80;
+export const DISK_HARD_CAP_PERCENT = OS_DISK_HARD_CAP_PERCENT;
 export const DISK_WARN_PERCENT = 75;
 export const DISK_CRITICAL_PERCENT = 80;
 export const DISK_CACHE_TTL_MS = 30 * 1000;
@@ -189,42 +190,91 @@ export function resolveNearestExistingPath(targetPath = '') {
   return cur;
 }
 
+export function getOsRootPath() {
+  if (process.platform === 'win32') {
+    const drive = String(process.env.SystemDrive || 'C:').replace(/\\+$/, '');
+    return `${drive}\\`;
+  }
+  return '/';
+}
+
 /**
- * Hard disk cap guard (default 80% used ceiling).
- * Blocks Local AI downloads, self-evolution, and tier promotions whenever ANY
- * target mount (or OS root '/' on Unix) is at/above `maxUsedPercent` or would
- * exceed it after adding `additionalBytes`.
+ * Check whether `targetPath` (or its nearest existing parent) resides on the
+ * same filesystem/device as the OS root ('/' on Linux/macOS, SystemDrive on Windows).
+ * Unmounted external mountpoints (e.g. /media/tun/HDD 2TB when not mounted) return true
+ * so the 80% OS disk cap still protects '/' from accidental writes.
+ */
+export function isPathOnOsDisk(targetPath = '', { osRoot = getOsRootPath(), statFn = fs.statSync } = {}) {
+  const raw = String(targetPath || '').trim();
+  if (!raw) return false;
+  const resolved = statFn === fs.statSync ? resolveNearestExistingPath(raw) : raw;
+  if (!resolved) return false;
+  if (process.platform === 'win32') {
+    const rootDrive = path.parse(String(osRoot || 'C:\\')).root.slice(0, 1).toUpperCase();
+    const targetDrive = path.parse(resolved).root.slice(0, 1).toUpperCase();
+    if (rootDrive && targetDrive) return rootDrive === targetDrive;
+  }
+  try {
+    const rootStat = statFn(osRoot);
+    const targetStat = statFn(resolved);
+    return rootStat?.dev !== undefined && targetStat?.dev !== undefined && rootStat.dev === targetStat.dev;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Hard OS disk cap guard (default 80% used ceiling on Ubuntu OS '/' / SystemDrive).
+ * Protects the OS drive from hitting 100% (which causes system freeze / failed to start gdm.service)
+ * while allowing dedicated mounted model drives (HDD 2TB, SSD 120GB) to use their full capacity
+ * down to their normal reserve headroom.
  */
 export function checkDiskCapGuard({
   paths = [],
   additionalBytes = 0,
-  maxUsedPercent = DISK_HARD_CAP_PERCENT,
+  maxUsedPercent = OS_DISK_HARD_CAP_PERCENT,
   includeOsRoot = true,
-  statfsFn = fs.statfsSync
+  osDiskOnly = true,
+  statfsFn = fs.statfsSync,
+  statFn = fs.statSync
 } = {}) {
   const cap = Number.isFinite(Number(maxUsedPercent))
     ? Math.max(10, Math.min(99, Number(maxUsedPercent)))
-    : DISK_HARD_CAP_PERCENT;
+    : OS_DISK_HARD_CAP_PERCENT;
   const extra = Math.max(0, Number(additionalBytes) || 0);
-  const rawTargets = [];
-  if (Array.isArray(paths)) {
-    for (const p of paths) {
-      const clean = String(p || '').trim();
-      if (clean) rawTargets.push(clean);
+  const osRoot = getOsRootPath();
+  const useRealStatfs = statfsFn === fs.statfsSync;
+  const cleanPaths = Array.isArray(paths)
+    ? paths.map((p) => String(p || '').trim()).filter(Boolean)
+    : [];
+
+  const targetsToCheck = [];
+  if (osDiskOnly && useRealStatfs) {
+    const affectsOsDisk = cleanPaths.length === 0
+      || cleanPaths.some((p) => isPathOnOsDisk(p, { osRoot, statFn }));
+    targetsToCheck.push({
+      rawTarget: osRoot,
+      resolved: osRoot,
+      extraBytes: affectsOsDisk ? extra : 0
+    });
+  } else {
+    const seen = new Set();
+    for (const rawTarget of cleanPaths) {
+      const resolved = useRealStatfs ? resolveNearestExistingPath(rawTarget) : String(rawTarget);
+      if (!resolved || seen.has(resolved)) continue;
+      seen.add(resolved);
+      targetsToCheck.push({ rawTarget, resolved, extraBytes: extra });
+    }
+    if (includeOsRoot && process.platform !== 'win32' && !seen.has(osRoot)) {
+      seen.add(osRoot);
+      targetsToCheck.push({ rawTarget: osRoot, resolved: osRoot, extraBytes: extra });
     }
   }
-  if (includeOsRoot && process.platform !== 'win32') {
-    rawTargets.push('/');
-  }
-  const seen = new Set();
+
   const volumes = [];
   const blockedBy = [];
-  const useRealExists = statfsFn === fs.statfsSync;
 
-  for (const rawTarget of rawTargets) {
-    const resolved = useRealExists ? resolveNearestExistingPath(rawTarget) : String(rawTarget);
-    if (!resolved || seen.has(resolved)) continue;
-    seen.add(resolved);
+  for (const { rawTarget, resolved, extraBytes } of targetsToCheck) {
     try {
       const stats = statfsFn(resolved);
       const blockSize = Number(stats?.bsize) || 0;
@@ -234,12 +284,13 @@ export function checkDiskCapGuard({
       const freeBytes = Math.max(0, availBlocks * blockSize);
       const usedBytes = Math.max(0, totalBytes - freeBytes);
       const usedPercent = totalBytes > 0 ? roundPercent((usedBytes / totalBytes) * 100) : null;
-      const projectedUsedPercent = totalBytes > 0 ? roundPercent(((usedBytes + extra) / totalBytes) * 100) : null;
+      const projectedUsedPercent = totalBytes > 0 ? roundPercent(((usedBytes + extraBytes) / totalBytes) * 100) : null;
       const overNow = usedPercent !== null && usedPercent >= cap;
-      const overAfter = extra > 0 && projectedUsedPercent !== null && projectedUsedPercent > cap;
+      const overAfter = extraBytes > 0 && projectedUsedPercent !== null && projectedUsedPercent > cap;
       const info = {
         path: resolved,
         requestedPath: rawTarget,
+        isOsDisk: resolved === osRoot || (useRealStatfs && isPathOnOsDisk(resolved, { osRoot, statFn })),
         totalBytes,
         freeBytes,
         usedBytes,
@@ -267,15 +318,16 @@ export function checkDiskCapGuard({
   if (blockedBy.length > 0) {
     const first = blockedBy[0];
     if (extra > 0 && first.usedPercent !== null && first.usedPercent < cap) {
-      reason = `⛔ Chặn ghi để giữ rule ổ cứng <= ${cap}%: ${first.path} đang dùng ${first.usedPercent}%, sau khi thêm ${formatBytes(extra)} sẽ lên ${first.projectedUsedPercent}% (còn trống ${first.free}/${first.total}).`;
+      reason = `⛔ Chặn ghi để giữ rule ổ đĩa OS ${first.path} <= ${cap}% (tránh đầy ổ gây treo máy / failed to start gdm.service): đang dùng ${first.usedPercent}%, sau khi thêm ${formatBytes(extra)} sẽ lên ${first.projectedUsedPercent}% (còn trống ${first.free}/${first.total}).`;
     } else {
-      reason = `⛔ Chặn tác vụ theo rule bảo vệ ổ cứng <= ${cap}%: ${first.path} đang dùng ${first.usedPercent}% (còn trống ${first.free}/${first.total}).`;
+      reason = `⛔ Chặn tác vụ theo rule bảo vệ ổ đĩa OS ${first.path} <= ${cap}% (tránh đầy ổ gây treo máy / failed to start gdm.service): đang dùng ${first.usedPercent}% (còn trống ${first.free}/${first.total}).`;
     }
   }
 
   return {
     allowed: blockedBy.length === 0,
     maxUsedPercent: cap,
+    osDiskOnly: Boolean(osDiskOnly),
     blockedBy,
     volumes,
     reason

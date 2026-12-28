@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { scanLocalGgufCatalog } from './local-runtime-switcher.mjs';
-import { DISK_HARD_CAP_PERCENT } from './disk-watch.mjs';
+import { OS_DISK_HARD_CAP_PERCENT, isPathOnOsDisk, checkDiskCapGuard } from './disk-watch.mjs';
 
 export const DEFAULT_HOT_MODEL_DIR = '/media/tun/SSD 120GB/Ollama/models';
 export const DEFAULT_COLD_MODEL_DIR = '/media/tun/HDD 2TB/ModelAI-HDD-27122026/gguf';
@@ -26,7 +26,7 @@ export const DEFAULT_TIER_STORAGE_CONFIG = Object.freeze({
   hitWindowHours: 24,
   maxDailySsdWriteGb: 60,
   minReserveGb: 8,
-  maxDiskUsedPercent: DISK_HARD_CAP_PERCENT,
+  osDiskMaxUsedPercent: OS_DISK_HARD_CAP_PERCENT,
   moveCooldownHours: 12,
   demoteIdleDays: 7,
   pinnedHotModels: [],
@@ -112,6 +112,8 @@ export class ModelTierStorageManager {
     saveConfig = null,
     nowFn = () => Date.now(),
     diskInfoFn = getDiskFreeBytes,
+    isOsDiskFn = isPathOnOsDisk,
+    checkOsDiskGuardFn = null,
     copyFileFn = null,
     catalogScannerFn = scanLocalGgufCatalog,
     getActiveModelFn = () => ''
@@ -125,6 +127,8 @@ export class ModelTierStorageManager {
     this._saveConfig = typeof saveConfig === 'function' ? saveConfig : null;
     this._nowFn = nowFn;
     this._diskInfoFn = diskInfoFn;
+    this._isOsDiskFn = typeof isOsDiskFn === 'function' ? isOsDiskFn : isPathOnOsDisk;
+    this._checkOsDiskGuardFn = typeof checkOsDiskGuardFn === 'function' ? checkOsDiskGuardFn : null;
     this._copyFileFn = typeof copyFileFn === 'function' ? copyFileFn : null;
     this._catalogScannerFn = catalogScannerFn;
     this._getActiveModelFn = getActiveModelFn;
@@ -209,7 +213,7 @@ export class ModelTierStorageManager {
       hitWindowHours: Math.max(1, Math.min(168, Math.round(Number(merged.hitWindowHours) || 24))),
       maxDailySsdWriteGb: Math.max(1, Math.min(1000, Number(merged.maxDailySsdWriteGb) || 60)),
       minReserveGb: Math.max(1, Math.min(100, Number(merged.minReserveGb) || 8)),
-      maxDiskUsedPercent: Math.max(50, Math.min(DISK_HARD_CAP_PERCENT, Number(merged.maxDiskUsedPercent) || DISK_HARD_CAP_PERCENT)),
+      osDiskMaxUsedPercent: Math.max(50, Math.min(OS_DISK_HARD_CAP_PERCENT, Number(merged.osDiskMaxUsedPercent ?? merged.maxDiskUsedPercent) || OS_DISK_HARD_CAP_PERCENT)),
       moveCooldownHours: Math.max(0, Math.min(168, Number(merged.moveCooldownHours) ?? 12)),
       demoteIdleDays: Math.max(1, Math.min(90, Number(merged.demoteIdleDays) || 7)),
       pinnedHotModels,
@@ -241,7 +245,9 @@ export class ModelTierStorageManager {
     if (patch.hitWindowHours !== undefined) next.hitWindowHours = Math.max(1, Math.min(168, Math.round(Number(patch.hitWindowHours) || 24)));
     if (patch.maxDailySsdWriteGb !== undefined) next.maxDailySsdWriteGb = Math.max(1, Math.min(1000, Number(patch.maxDailySsdWriteGb) || 60));
     if (patch.minReserveGb !== undefined) next.minReserveGb = Math.max(1, Math.min(100, Number(patch.minReserveGb) || 8));
-    if (patch.maxDiskUsedPercent !== undefined) next.maxDiskUsedPercent = Math.max(50, Math.min(DISK_HARD_CAP_PERCENT, Number(patch.maxDiskUsedPercent) || DISK_HARD_CAP_PERCENT));
+    if (patch.osDiskMaxUsedPercent !== undefined || patch.maxDiskUsedPercent !== undefined) {
+      next.osDiskMaxUsedPercent = Math.max(50, Math.min(OS_DISK_HARD_CAP_PERCENT, Number(patch.osDiskMaxUsedPercent ?? patch.maxDiskUsedPercent) || OS_DISK_HARD_CAP_PERCENT));
+    }
     if (patch.moveCooldownHours !== undefined) next.moveCooldownHours = Math.max(0, Math.min(168, Number(patch.moveCooldownHours) ?? 12));
     if (patch.demoteIdleDays !== undefined) next.demoteIdleDays = Math.max(1, Math.min(90, Number(patch.demoteIdleDays) || 7));
     if (Array.isArray(patch.pinnedHotModels)) next.pinnedHotModels = uniqueStringList(patch.pinnedHotModels);
@@ -478,12 +484,15 @@ export class ModelTierStorageManager {
       }
 
       if (!coldValid) {
-        const coldInfo = this._diskInfoFn(settings.coldDir);
-        if (coldInfo.ok && coldInfo.totalBytes > 0) {
-          const coldCapReserve = Math.ceil(coldInfo.totalBytes * (1 - settings.maxDiskUsedPercent / 100));
-          if (coldInfo.freeBytes < entry.sizeBytes + coldCapReserve) {
-            this._recordEvent({ type: 'skip_cold_disk_cap', model: entry.model, freeGb: coldInfo.freeGb, maxDiskUsedPercent: settings.maxDiskUsedPercent });
-            return { ok: false, reason: 'INSUFFICIENT_COLD_SPACE', model: entry.model, maxDiskUsedPercent: settings.maxDiskUsedPercent };
+        // Apply 80% cap on coldDir ONLY when it resolves onto the OS disk (e.g. unmounted HDD fallback onto '/').
+        if (this._isOsDiskFn(settings.coldDir)) {
+          const coldInfo = this._diskInfoFn(settings.coldDir);
+          if (coldInfo.ok && coldInfo.totalBytes > 0) {
+            const coldCapReserve = Math.ceil(coldInfo.totalBytes * (1 - settings.osDiskMaxUsedPercent / 100));
+            if (coldInfo.freeBytes < entry.sizeBytes + coldCapReserve) {
+              this._recordEvent({ type: 'skip_os_disk_cap', model: entry.model, freeGb: coldInfo.freeGb, osDiskMaxUsedPercent: settings.osDiskMaxUsedPercent });
+              return { ok: false, reason: 'INSUFFICIENT_COLD_SPACE', model: entry.model, osDiskCapApplied: true, osDiskMaxUsedPercent: settings.osDiskMaxUsedPercent };
+            }
           }
         }
         await this._copyWithVerify(entry.hotPath, targetCold, entry.sizeBytes, { model: entry.model, action: 'demote' });
@@ -525,14 +534,24 @@ export class ModelTierStorageManager {
         return { ok: false, reason: 'TBW_DAILY_LIMIT_REACHED', model: modelName };
       }
 
-      // Check SSD free space & hard disk cap (default <= 80% used); evict unpinned LRU hot models if needed
+      // Check SSD free space; apply hard 80% cap ONLY when hotDir resolves onto the OS disk
+      // (dedicated SSD 120GB / HDD 2TB drives keep normal minReserveGb headroom).
       const reserveBytes = settings.minReserveGb * 1e9;
+      const isHotOnOsDisk = Boolean(this._isOsDiskFn(settings.hotDir));
+      const osGuard = this._checkOsDiskGuardFn
+        ? this._checkOsDiskGuardFn({ paths: [settings.hotDir], additionalBytes: isHotOnOsDisk ? entry.sizeBytes : 0, maxUsedPercent: settings.osDiskMaxUsedPercent })
+        : checkDiskCapGuard({ paths: [settings.hotDir], additionalBytes: isHotOnOsDisk ? entry.sizeBytes : 0, maxUsedPercent: settings.osDiskMaxUsedPercent });
+      if (osGuard && osGuard.allowed === false && !isHotOnOsDisk) {
+        this._recordEvent({ type: 'skip_os_disk_cap', model: modelName, reason: osGuard.reason });
+        return { ok: false, reason: 'OS_DISK_CAP_EXCEEDED', model: modelName, osDiskCapApplied: true, osDiskMaxUsedPercent: settings.osDiskMaxUsedPercent, detail: osGuard.reason };
+      }
+
       let ssdInfo = this._diskInfoFn(settings.hotDir);
       if (!ssdInfo.ok) {
         return { ok: false, reason: 'HOT_DIR_UNAVAILABLE', hotDir: settings.hotDir };
       }
-      const capReserveBytes = ssdInfo.totalBytes > 0
-        ? Math.ceil(ssdInfo.totalBytes * (1 - settings.maxDiskUsedPercent / 100))
+      const capReserveBytes = (isHotOnOsDisk && ssdInfo.totalBytes > 0)
+        ? Math.ceil(ssdInfo.totalBytes * (1 - settings.osDiskMaxUsedPercent / 100))
         : 0;
       const requiredFreeBytes = entry.sizeBytes + Math.max(reserveBytes, capReserveBytes);
       if (ssdInfo.freeBytes < requiredFreeBytes) {
@@ -550,8 +569,8 @@ export class ModelTierStorageManager {
 
       if (ssdInfo.freeBytes < requiredFreeBytes) {
         const neededGb = Number((requiredFreeBytes / 1e9).toFixed(2));
-        this._recordEvent({ type: 'skip_no_space', model: modelName, neededGb, freeGb: ssdInfo.freeGb, maxDiskUsedPercent: settings.maxDiskUsedPercent });
-        return { ok: false, reason: 'INSUFFICIENT_SSD_SPACE', model: modelName, neededGb, freeGb: ssdInfo.freeGb, maxDiskUsedPercent: settings.maxDiskUsedPercent };
+        this._recordEvent({ type: 'skip_no_space', model: modelName, neededGb, freeGb: ssdInfo.freeGb, osDiskCapApplied: isHotOnOsDisk, osDiskMaxUsedPercent: settings.osDiskMaxUsedPercent });
+        return { ok: false, reason: 'INSUFFICIENT_SSD_SPACE', model: modelName, neededGb, freeGb: ssdInfo.freeGb, osDiskCapApplied: isHotOnOsDisk, osDiskMaxUsedPercent: settings.osDiskMaxUsedPercent };
       }
 
       const dstPath = path.join(settings.hotDir, entry.model);

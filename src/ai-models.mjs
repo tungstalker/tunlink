@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { sanitizeSafeExtraArgs } from './config.mjs';
 import { runLinuxAdminCommand, getEffectiveSudoPassword } from './machine-credentials.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
-import { DISK_HARD_CAP_PERCENT } from './disk-watch.mjs';
+import { OS_DISK_HARD_CAP_PERCENT, isPathOnOsDisk } from './disk-watch.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1016,7 +1016,8 @@ export function estimateOllamaPullSizeGb(modelName = '') {
 export function checkModelPullResources(modelName = '', {
   diskFreeBytes = null,
   diskTotalBytes = null,
-  maxDiskUsedPercent = DISK_HARD_CAP_PERCENT,
+  maxDiskUsedPercent = OS_DISK_HARD_CAP_PERCENT,
+  targetIsOsDisk = null,
   checkOsRoot = true,
   ramTotalGb = null,
   ramFreeGb = null,
@@ -1028,7 +1029,11 @@ export function checkModelPullResources(modelName = '', {
   const requiredDiskGb = Math.round((estimatedSizeGb + 2.0) * 10) / 10;
   const capPct = Number.isFinite(Number(maxDiskUsedPercent))
     ? Math.max(10, Math.min(99, Number(maxDiskUsedPercent)))
-    : DISK_HARD_CAP_PERCENT;
+    : OS_DISK_HARD_CAP_PERCENT;
+  const targetPath = (modelsDir && fs.existsSync(modelsDir)) ? modelsDir : os.homedir();
+  const resolvedTargetIsOsDisk = targetIsOsDisk !== null
+    ? Boolean(targetIsOsDisk)
+    : (diskFreeBytes === null ? isPathOnOsDisk(targetPath) : true);
   let freeDiskGb = null;
   let resolvedFreeBytes = null;
   let resolvedTotalBytes = null;
@@ -1040,7 +1045,6 @@ export function checkModelPullResources(modelName = '', {
     }
   } else {
     try {
-      const targetPath = (modelsDir && fs.existsSync(modelsDir)) ? modelsDir : os.homedir();
       const st = fs.statfsSync(targetPath);
       resolvedFreeBytes = st.bavail * st.bsize;
       resolvedTotalBytes = st.blocks * st.bsize;
@@ -1066,17 +1070,21 @@ export function checkModelPullResources(modelName = '', {
   const recommendations = ['qwen2.5:3b', 'gemma3:4b', 'moondream'];
 
   if (force) {
-    return { ok: true, blocked: false, overridden: true, estimatedSizeGb, requiredDiskGb, diskFreeGb: freeDiskGb, currentUsedPercent, projectedUsedPercent, maxDiskUsedPercent: capPct, ramTotalGb: totalRamGb, ramFreeGb: freeRamGb, vramGb: totalVramGb, memoryCapacityGb, recommendations };
+    return { ok: true, blocked: false, overridden: true, estimatedSizeGb, requiredDiskGb, diskFreeGb: freeDiskGb, currentUsedPercent, projectedUsedPercent, maxDiskUsedPercent: capPct, targetIsOsDisk: resolvedTargetIsOsDisk, ramTotalGb: totalRamGb, ramFreeGb: freeRamGb, vramGb: totalVramGb, memoryCapacityGb, recommendations };
   }
-  if (currentUsedPercent !== null && (currentUsedPercent >= capPct || (projectedUsedPercent !== null && projectedUsedPercent > capPct))) {
+  // Enforce hard 80% cap STRICTLY on the OS disk ('/') to prevent OS freeze / failed to start gdm.service.
+  // Dedicated external model drives (HDD 2TB, SSD 120GB) use normal requiredDiskGb headroom instead.
+  if (resolvedTargetIsOsDisk && currentUsedPercent !== null && (currentUsedPercent >= capPct || (projectedUsedPercent !== null && projectedUsedPercent > capPct))) {
     return {
       ok: false,
       blocked: true,
       blockedByDiskCap: true,
+      blockedByOsDiskCap: true,
+      targetIsOsDisk: true,
       maxDiskUsedPercent: capPct,
       currentUsedPercent,
       projectedUsedPercent,
-      reason: `⛔ Chặn tải model "${modelName}" theo rule bảo vệ ổ cứng <= ${capPct}% (hiện dùng ${currentUsedPercent}%, dự kiến sau khi tải ~${estimatedSizeGb} GB sẽ lên ${projectedUsedPercent}%). Hãy dọn ổ đĩa hoặc chuyển model sang HDD 2TB.`,
+      reason: `⛔ Chặn tải model "${modelName}" để giữ rule ổ đĩa OS / <= ${capPct}% (tránh đầy ổ gây treo máy / failed to start gdm.service; hiện dùng ${currentUsedPercent}%, dự kiến sau khi tải ~${estimatedSizeGb} GB sẽ lên ${projectedUsedPercent}%). Hãy chuyển model sang HDD 2TB hoặc SSD 120GB.`,
       estimatedSizeGb,
       requiredDiskGb,
       diskFreeGb: freeDiskGb,
@@ -1099,9 +1107,10 @@ export function checkModelPullResources(modelName = '', {
             ok: false,
             blocked: true,
             blockedByDiskCap: true,
+            blockedByOsDiskCap: true,
             maxDiskUsedPercent: capPct,
             currentUsedPercent: rootUsedPct,
-            reason: `⛔ Chặn tải model "${modelName}" theo rule bảo vệ ổ cứng <= ${capPct}%: ổ hệ điều hành / đang dùng ${rootUsedPct}%.`,
+            reason: `⛔ Chặn tải model "${modelName}" để giữ rule ổ đĩa OS / <= ${capPct}% (tránh đầy ổ gây treo máy / failed to start gdm.service): / đang dùng ${rootUsedPct}%.`,
             estimatedSizeGb,
             requiredDiskGb,
             diskFreeGb: freeDiskGb,

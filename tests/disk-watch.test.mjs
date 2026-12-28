@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  OS_DISK_HARD_CAP_PERCENT,
   DISK_HARD_CAP_PERCENT,
   DISK_WARN_PERCENT,
   DISK_CRITICAL_PERCENT,
@@ -13,6 +14,7 @@ import {
   describeDiskVolume,
   collectDiskHealth,
   createDiskHealthReader,
+  isPathOnOsDisk,
   checkDiskCapGuard,
   cleanupStaleTmpFiles,
   checkAndPruneRunawayUserLogs
@@ -145,6 +147,19 @@ test('createDiskHealthReader reads the real filesystem without throwing', () => 
   }
 });
 
+test('OS_DISK_HARD_CAP_PERCENT is 80 and isPathOnOsDisk distinguishes OS root vs mounted drives', () => {
+  assert.equal(OS_DISK_HARD_CAP_PERCENT, 80);
+  assert.equal(DISK_HARD_CAP_PERCENT, 80);
+  assert.equal(isPathOnOsDisk('/media/tun/HDD 2TB/models', {
+    osRoot: '/',
+    statFn: (p) => ({ dev: p === '/' ? 100 : 200 })
+  }), false);
+  assert.equal(isPathOnOsDisk('/media/tun/HDD 2TB/models', {
+    osRoot: '/',
+    statFn: () => ({ dev: 100 }) // unmounted mountpoint falling back onto '/'
+  }), true);
+});
+
 test('DISK_HARD_CAP_PERCENT is 80 and checkDiskCapGuard enforces current and projected 80% ceiling', () => {
   assert.equal(DISK_HARD_CAP_PERCENT, 80);
   const ok = checkDiskCapGuard({
@@ -249,4 +264,18 @@ test('checkModelPullResources blocks downloads that hit or exceed the 80% disk c
   });
   assert.equal(blockedProjected.blocked, true);
   assert.equal(blockedProjected.blockedByDiskCap, true);
+  assert.equal(blockedProjected.blockedByOsDiskCap, true);
+
+  // Dedicated external model drive (HDD 2TB / SSD 120GB) at 85% used with enough free GB is ALLOWED
+  const allowedExternal = checkModelPullResources('qwen2.5:3b', {
+    diskTotalBytes: 200 * 1024 ** 3,
+    diskFreeBytes: 30 * 1024 ** 3, // 85% used on external drive, 30 GB free >> ~4.8 GB needed
+    targetIsOsDisk: false,
+    ramTotalGb: 64,
+    ramFreeGb: 48,
+    vramGb: 24,
+    checkOsRoot: false
+  });
+  assert.equal(allowedExternal.blocked, false);
+  assert.equal(allowedExternal.ok, true);
 });
