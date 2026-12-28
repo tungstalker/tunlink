@@ -70,10 +70,20 @@ export const DEFAULT_LOCAL_AI_CONFIG = Object.freeze({
     vramExclusive: true,
     idleAutoStopMin: 10,
     extraArgs: ''
+  },
+  gpt4all: {
+    endpointUrl: '',
+    access: 'local',
+    port: 4891,
+    model: '',
+    autoSwitch: true,
+    vramExclusive: true,
+    idleAutoStopMin: 10,
+    extraArgs: ''
   }
 });
 
-export const LOCAL_ENGINE_IDS = Object.freeze(['ollama', 'strata', 'basalt', 'magnitude', 'unsloth']);
+export const LOCAL_ENGINE_IDS = Object.freeze(['ollama', 'strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all']);
 
 // Per-engine On/Off switches. Only explicit booleans are stored so older
 // configs keep their current behaviour until the user flips a switch.
@@ -254,6 +264,40 @@ export function sanitizeLocalAiConfig(input = {}, base = DEFAULT_LOCAL_AI_CONFIG
   const rawUnExtra = srcUn.extraArgs !== undefined ? srcUn.extraArgs : baseUn.extraArgs;
   const unExtraArgs = sanitizeSafeExtraArgs(rawUnExtra).join(' ');
 
+  const srcG4 = (input && typeof input.gpt4all === 'object' && !Array.isArray(input.gpt4all))
+    ? input.gpt4all
+    : {};
+  const baseG4 = (base && typeof base.gpt4all === 'object' && !Array.isArray(base.gpt4all))
+    ? base.gpt4all
+    : DEFAULT_LOCAL_AI_CONFIG.gpt4all;
+
+  const rawG4Url = String(srcG4.endpointUrl !== undefined ? srcG4.endpointUrl : (baseG4.endpointUrl || '')).trim();
+  let g4EndpointUrl = '';
+  if (rawG4Url) {
+    try {
+      const normalized = normalizeEndpointUrl(rawG4Url, 4891);
+      if (/^https?:\/\//i.test(normalized)) g4EndpointUrl = normalized.slice(0, 240);
+    } catch {}
+  }
+
+  const rawG4Access = srcG4.access !== undefined ? srcG4.access : baseG4.access;
+  const g4Access = String(rawG4Access ?? 'local').trim().toLowerCase() === 'lan' ? 'lan' : 'local';
+
+  const rawG4Port = srcG4.port !== undefined ? srcG4.port : baseG4.port;
+  const g4PortNum = Math.round(Number(rawG4Port) || 4891);
+  const g4Port = (Number.isFinite(g4PortNum) && g4PortNum >= 1025 && g4PortNum <= 65535 && ![11434, 11435, 11436, 10100, 8888, 48788].includes(g4PortNum))
+    ? g4PortNum
+    : 4891;
+
+  const g4Model = String(srcG4.model !== undefined ? srcG4.model : (baseG4.model || '')).trim().slice(0, 120);
+  const g4AutoSwitch = srcG4.autoSwitch !== undefined ? Boolean(srcG4.autoSwitch) : (baseG4.autoSwitch !== false);
+  const g4VramExclusive = srcG4.vramExclusive !== undefined ? Boolean(srcG4.vramExclusive) : (baseG4.vramExclusive !== false);
+  const rawG4Idle = srcG4.idleAutoStopMin !== undefined ? srcG4.idleAutoStopMin : (baseG4.idleAutoStopMin ?? 10);
+  const g4IdleNum = Number(rawG4Idle);
+  const g4IdleAutoStopMin = Number.isFinite(g4IdleNum) ? Math.max(0, Math.min(240, Math.round(g4IdleNum))) : 10;
+  const rawG4Extra = srcG4.extraArgs !== undefined ? srcG4.extraArgs : baseG4.extraArgs;
+  const g4ExtraArgs = sanitizeSafeExtraArgs(rawG4Extra).join(' ');
+
   return {
     ollama: {
       flashAttention,
@@ -290,6 +334,16 @@ export function sanitizeLocalAiConfig(input = {}, base = DEFAULT_LOCAL_AI_CONFIG
       vramExclusive: unVramExclusive,
       idleAutoStopMin: unIdleAutoStopMin,
       extraArgs: unExtraArgs
+    },
+    gpt4all: {
+      endpointUrl: g4EndpointUrl,
+      access: g4Access,
+      port: g4Port,
+      model: g4Model,
+      autoSwitch: g4AutoSwitch,
+      vramExclusive: g4VramExclusive,
+      idleAutoStopMin: g4IdleAutoStopMin,
+      extraArgs: g4ExtraArgs
     }
   };
 }
@@ -408,6 +462,7 @@ export function loadConfig() {
       if (!parsed.basaltUrl) { parsed.basaltUrl = 'http://127.0.0.1:11436'; changed = true; }
       if (!parsed.magnitudeUrl) { parsed.magnitudeUrl = 'http://127.0.0.1:10100'; changed = true; }
       if (!parsed.unslothUrl) { parsed.unslothUrl = 'http://127.0.0.1:8888'; changed = true; }
+      if (!parsed.gpt4allUrl) { parsed.gpt4allUrl = 'http://127.0.0.1:4891'; changed = true; }
       if (!parsed.defaultModel) { parsed.defaultModel = 'qwen3.6'; changed = true; }
       if (!parsed.activeModel) { parsed.activeModel = parsed.defaultModel || ''; changed = true; }
       if (typeof parsed.ollamaNumCtx !== 'number' || !Number.isFinite(parsed.ollamaNumCtx) || parsed.ollamaNumCtx < 0) {
@@ -531,7 +586,7 @@ export function loadConfig() {
         parsed.sidebarModules = null;
         changed = true;
       }
-      if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'unsloth', 'none', 'parallel'].includes(String(parsed.preferredLocalEngine || '').trim().toLowerCase())) {
+      if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all', 'none', 'parallel'].includes(String(parsed.preferredLocalEngine || '').trim().toLowerCase())) {
         parsed.preferredLocalEngine = 'auto';
         changed = true;
       } else {
@@ -624,6 +679,7 @@ export function loadConfig() {
     basaltUrl: 'http://127.0.0.1:11436',
     magnitudeUrl: 'http://127.0.0.1:10100',
     unslothUrl: 'http://127.0.0.1:8888',
+    gpt4allUrl: 'http://127.0.0.1:4891',
     defaultModel: 'qwen3.6',
     activeModel: 'qwen3.6',
     ollamaNumCtx: 0,

@@ -289,7 +289,29 @@ h1{font-size:clamp(2rem,4vw,3.2rem);margin:0 0 12px;line-height:1.15}.hero p{col
   };
 }
 
-function parseWebsiteArtifacts(replyText = '', prompt = '') {
+function sanitizeWebsiteTitle(rawTitle = '', prompt = '') {
+  const candidate = String(rawTitle || '').trim();
+  const looksInternalPrompt = /^(xây dựng website|tạo website|làm website|thiết kế website|build a website)/i.test(candidate);
+  if (candidate && !looksInternalPrompt) return candidate.slice(0, 60);
+  const quoted = String(prompt || '').match(/dự án\s+"([^"]+)"/i);
+  if (quoted?.[1]) return quoted[1].trim().slice(0, 60);
+  const cleaned = String(prompt || '')
+    .replace(/\[Asset đã tạo[\s\S]*$/i, '')
+    .replace(/^(xây dựng|tạo|làm|thiết kế)\s+(website|trang web)\s*(responsive\s*html\/css\/js\s*hoàn chỉnh\s*(\([^)]*\))?\s*(cho\s+dự\s+án\s*)?)?/i, '')
+    .trim();
+  return (cleaned || 'TunLink Web Project').slice(0, 60);
+}
+
+function isCompleteHtmlDocument(html = '') {
+  const s = String(html || '').trim();
+  if (s.length < 40) return false;
+  const hasStart = /<!doctype\s+html|<html[\s>]/i.test(s);
+  const hasBodyOrEnd = /<\/html>\s*$/i.test(s) || /<\/body>/i.test(s);
+  const hasVisibleTag = /<(h[1-6]|div|main|section|header|p|article|canvas|svg|form)\b/i.test(s);
+  return hasStart && hasBodyOrEnd && hasVisibleTag;
+}
+
+function parseWebsiteArtifacts(replyText = '', prompt = '', { allowFallback = false } = {}) {
   const jsonBlock = extractCodeArtifact(replyText, { preferLang: 'json' });
   if (jsonBlock?.code) {
     try {
@@ -301,40 +323,98 @@ function parseWebsiteArtifacts(replyText = '', prompt = '') {
           if (!safeName || safeName.startsWith('.') || typeof v !== 'string') continue;
           cleanFiles[safeName] = v;
         }
-        if (cleanFiles['index.html']) {
-          return { title: String(parsed.title || prompt).slice(0, 60), files: cleanFiles };
+        if (cleanFiles['index.html'] && isCompleteHtmlDocument(cleanFiles['index.html'])) {
+          return { title: sanitizeWebsiteTitle(parsed.title, prompt), files: cleanFiles };
         }
       }
     } catch {}
   }
 
   const htmlBlock = extractCodeArtifact(replyText, { preferLang: 'html' });
-  if (htmlBlock?.code && /<html|<body|<h1|<div/i.test(htmlBlock.code)) {
+  if (htmlBlock?.code && isCompleteHtmlDocument(htmlBlock.code)) {
     const cssBlock = extractCodeArtifact(replyText, { preferLang: 'css' });
     const jsBlock = extractCodeArtifact(replyText, { preferLang: 'js' });
     const files = { 'index.html': htmlBlock.code };
     if (cssBlock?.lang === 'css') files['styles.css'] = cssBlock.code;
     if (jsBlock && (jsBlock.lang === 'js' || jsBlock.lang === 'javascript')) files['app.js'] = jsBlock.code;
-    return { title: String(prompt || 'TunLink Web').slice(0, 60), files };
+    const titleMatch = htmlBlock.code.match(/<title[^>]*>([^<]{1,80})<\/title>/i);
+    return { title: sanitizeWebsiteTitle(titleMatch?.[1] || '', prompt), files };
   }
 
-  return buildFallbackWebsiteFiles({ prompt });
+  if (allowFallback) {
+    return buildFallbackWebsiteFiles({ prompt, title: sanitizeWebsiteTitle('', prompt) });
+  }
+  return null;
 }
 
 export class StudioWebSiteHost {
   constructor({
+    dataDir = '',
     portStart = 48900,
     portEnd = 48999,
     getLanIpFn = () => '127.0.0.1',
     cloudflaredAvailableFn = () => false,
-    spawnFn = spawn
+    spawnFn = spawn,
+    verifyPublicUrlFn = null
   } = {}) {
+    this.dataDir = dataDir ? path.resolve(dataDir) : '';
+    this.storePath = this.dataDir ? path.join(this.dataDir, 'studio-sites.json') : '';
     this.portStart = portStart;
     this.portEnd = portEnd;
     this._getLanIpFn = getLanIpFn;
     this._cloudflaredAvailableFn = cloudflaredAvailableFn;
     this._spawnFn = spawnFn;
-    this.sites = new Map(); // siteId -> { siteId, dir, port, server, tunnelProc, localUrl, lanUrl, publicUrl, startedAt }
+    this._verifyPublicUrlFn = typeof verifyPublicUrlFn === 'function' ? verifyPublicUrlFn : null;
+    this.sites = new Map(); // siteId -> { siteId, dir, port, server, tunnelProc, localUrl, lanUrl, publicUrl, publicUrlLive, verified, enableFreeDomain, startedAt }
+  }
+
+  _persistSites() {
+    if (!this.storePath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.storePath), { recursive: true });
+      const list = [...this.sites.values()].map((s) => ({
+        siteId: s.siteId,
+        dir: s.dir,
+        title: s.title,
+        port: s.port,
+        enableFreeDomain: Boolean(s.enableFreeDomain),
+        startedAt: s.startedAt
+      }));
+      const tmp = `${this.storePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ updatedAt: Date.now(), sites: list }, null, 2), 'utf8');
+      fs.renameSync(tmp, this.storePath);
+    } catch {}
+  }
+
+  async restorePersistedSites() {
+    if (!this.storePath || !fs.existsSync(this.storePath)) {
+      return { ok: true, restoredCount: 0, sites: [] };
+    }
+    let list = [];
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.storePath, 'utf8'));
+      list = Array.isArray(parsed?.sites) ? parsed.sites : [];
+    } catch {
+      return { ok: false, restoredCount: 0, sites: [] };
+    }
+    const restored = [];
+    for (const item of list.slice(0, 12)) {
+      if (!item?.siteId || !item?.dir) continue;
+      const indexPath = path.join(path.resolve(item.dir), 'index.html');
+      if (!fs.existsSync(indexPath)) continue;
+      if (this.sites.has(item.siteId)) continue;
+      try {
+        const res = await this.startSite({
+          siteId: item.siteId,
+          dir: item.dir,
+          title: item.title || item.siteId,
+          enableFreeDomain: Boolean(item.enableFreeDomain),
+          port: Number(item.port) || 0
+        });
+        if (res?.ok) restored.push(res);
+      } catch {}
+    }
+    return { ok: true, restoredCount: restored.length, sites: restored };
   }
 
   _findFreePort() {
@@ -345,22 +425,61 @@ export class StudioWebSiteHost {
     return 0;
   }
 
-  async _tryQuickTunnel(port, timeoutMs = 8000) {
+  async _verifyLocalHttp(localUrl, timeoutMs = 4000) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const res = await fetch(`${localUrl}/`, {
+          headers: { Connection: 'close' },
+          signal: AbortSignal.timeout(timeoutMs)
+        });
+        if (res.status !== 200) return false;
+        const body = await res.text();
+        return body.trim().length > 0;
+      } catch {
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 80));
+      }
+    }
+    return false;
+  }
+
+  async _verifyPublicHttp(publicUrl) {
+    if (!publicUrl) return false;
+    if (this._verifyPublicUrlFn) {
+      try {
+        return Boolean(await this._verifyPublicUrlFn(publicUrl));
+      } catch {
+        return false;
+      }
+    }
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
+      try {
+        const res = await fetch(`${publicUrl}/`, { signal: AbortSignal.timeout(4000) });
+        if (res.status >= 200 && res.status < 400) return true;
+      } catch {}
+    }
+    return false;
+  }
+
+  async _tryQuickTunnel(port, timeoutMs = 15000) {
     if (!this._cloudflaredAvailableFn?.()) return { url: '', proc: null };
     return new Promise((resolve) => {
       let proc = null;
       let settled = false;
+      let foundUrl = '';
+      let regTimer = null;
       const done = (url) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (regTimer) clearTimeout(regTimer);
+        if (!url) {
+          try { proc?.kill?.('SIGTERM'); } catch {}
+        }
         resolve({ url, proc: url ? proc : null });
       };
       const timer = setTimeout(() => {
-        if (!settled) {
-          try { proc?.kill?.('SIGTERM'); } catch {}
-          done('');
-        }
+        done(foundUrl ? '' : '');
       }, timeoutMs);
       timer.unref?.();
       try {
@@ -370,7 +489,17 @@ export class StudioWebSiteHost {
         const onData = (chunk) => {
           const text = String(chunk || '');
           const m = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
-          if (m) done(m[0]);
+          if (m && !foundUrl) {
+            foundUrl = m[0];
+            // Wait briefly for tunnel edge registration unless already registered in same chunk
+            if (!/registered tunnel connection/i.test(text)) {
+              regTimer = setTimeout(() => done(foundUrl), Math.min(5000, Math.max(500, timeoutMs - 1000)));
+              regTimer.unref?.();
+            }
+          }
+          if (foundUrl && /registered tunnel connection/i.test(text)) {
+            done(foundUrl);
+          }
         };
         proc.stdout?.on?.('data', onData);
         proc.stderr?.on?.('data', onData);
@@ -387,6 +516,9 @@ export class StudioWebSiteHost {
     const rootDir = path.resolve(dir);
     if (!fs.existsSync(rootDir)) {
       return { ok: false, reason: 'SITE_DIR_MISSING' };
+    }
+    if (!fs.existsSync(path.join(rootDir, 'index.html'))) {
+      return { ok: false, reason: 'INDEX_HTML_MISSING' };
     }
     if (this.sites.has(cleanId)) {
       await this.stopSite(cleanId);
@@ -421,7 +553,16 @@ export class StudioWebSiteHost {
     });
 
     const boundPort = await new Promise((resolve, reject) => {
-      server.once('error', reject);
+      server.once('error', (err) => {
+        if (err?.code === 'EADDRINUSE' && listenPort !== 0) {
+          server.listen(0, '0.0.0.0', () => {
+            const addr = server.address();
+            resolve(typeof addr === 'object' && addr ? addr.port : 0);
+          });
+          return;
+        }
+        reject(err);
+      });
       server.listen(listenPort, '0.0.0.0', () => {
         const addr = server.address();
         resolve(typeof addr === 'object' && addr ? addr.port : listenPort);
@@ -431,13 +572,29 @@ export class StudioWebSiteHost {
     const lanIp = this._getLanIpFn() || '127.0.0.1';
     const localUrl = `http://127.0.0.1:${boundPort}`;
     const lanUrl = `http://${lanIp}:${boundPort}`;
+
+    const localOk = await this._verifyLocalHttp(localUrl);
+    if (!localOk) {
+      await new Promise((r) => { try { server.close(() => r()); } catch { r(); } });
+      return { ok: false, reason: 'LOCAL_HTTP_VERIFY_FAILED' };
+    }
+
     let publicUrl = '';
+    let publicUrlLive = false;
     let tunnelProc = null;
 
     if (enableFreeDomain) {
       const tun = await this._tryQuickTunnel(boundPort);
-      publicUrl = tun.url;
-      tunnelProc = tun.proc;
+      if (tun.url && tun.proc) {
+        const pubOk = await this._verifyPublicHttp(tun.url);
+        if (pubOk) {
+          publicUrl = tun.url;
+          publicUrlLive = true;
+          tunnelProc = tun.proc;
+        } else {
+          try { tun.proc.kill?.('SIGTERM'); } catch {}
+        }
+      }
     }
 
     const record = {
@@ -450,9 +607,20 @@ export class StudioWebSiteHost {
       localUrl,
       lanUrl,
       publicUrl,
+      publicUrlLive,
+      verified: true,
+      enableFreeDomain: Boolean(enableFreeDomain),
       startedAt: Date.now()
     };
+    if (tunnelProc?.once) {
+      tunnelProc.once('exit', () => {
+        record.publicUrl = '';
+        record.publicUrlLive = false;
+        record.tunnelProc = null;
+      });
+    }
     this.sites.set(cleanId, record);
+    this._persistSites();
     return { ok: true, ...this._publicSite(record) };
   }
 
@@ -463,18 +631,26 @@ export class StudioWebSiteHost {
       port: record.port,
       localUrl: record.localUrl,
       lanUrl: record.lanUrl,
-      publicUrl: record.publicUrl,
+      publicUrl: record.publicUrlLive ? record.publicUrl : '',
+      publicUrlLive: Boolean(record.publicUrlLive),
+      verified: Boolean(record.verified),
       startedAt: record.startedAt
     };
   }
 
-  async stopSite(siteId) {
+  async stopSite(siteId, { preservePersisted = false } = {}) {
     const record = this.sites.get(String(siteId || ''));
     if (!record) return { ok: false, reason: 'SITE_NOT_FOUND' };
     this.sites.delete(record.siteId);
+    if (!preservePersisted) this._persistSites();
     try { record.tunnelProc?.kill?.('SIGTERM'); } catch {}
     await new Promise((resolve) => {
-      try { record.server.close(() => resolve()); } catch { resolve(); }
+      try {
+        record.server.close(() => resolve());
+        record.server.closeAllConnections?.();
+      } catch {
+        resolve();
+      }
     });
     return { ok: true, stopped: true, siteId: record.siteId };
   }
@@ -483,9 +659,9 @@ export class StudioWebSiteHost {
     return [...this.sites.values()].map((s) => this._publicSite(s));
   }
 
-  async stopAll() {
+  async stopAll({ preservePersisted = false } = {}) {
     const ids = [...this.sites.keys()];
-    await Promise.all(ids.map((id) => this.stopSite(id)));
+    await Promise.all(ids.map((id) => this.stopSite(id, { preservePersisted })));
   }
 }
 
@@ -563,6 +739,9 @@ export class StudioEasyAutopilot {
     autoInstallTools = true,
     nodeId = '',
     model = '',
+    excludeNodeIds = [],
+    signal = null,
+    allowStubFallback = false,
     onProgress = null
   } = {}) {
     const emit = (payload) => {
@@ -596,6 +775,7 @@ export class StudioEasyAutopilot {
     emit({ stage: 'ai_generate', pct: 45, label: 'AI Swarm đang thiết kế / sinh mã...', detail: presetKey ? `Preset: ${presetKey}` : '' });
     let aiOut = null;
     let replyText = '';
+    let aiError = '';
     if (this._callAiFn) {
       try {
         aiOut = await this._callAiFn({
@@ -603,27 +783,79 @@ export class StudioEasyAutopilot {
           systemPrompt,
           prompt: cleanPrompt,
           nodeId,
-          model
+          model,
+          excludeNodeIds: Array.isArray(excludeNodeIds) ? excludeNodeIds : [],
+          signal
         });
         replyText = String(aiOut?.reply || '');
-        steps.push({ step: 'ai_generate', ok: aiOut?.ok !== false, engine: aiOut?.engine || 'local-ai', model: aiOut?.model || '' });
+        const aiOk = aiOut?.ok !== false && replyText.trim().length > 0;
+        if (!aiOk) {
+          aiError = String(aiOut?.error || 'AI trả về phản hồi rỗng hoặc thất bại.');
+        }
+        steps.push({ step: 'ai_generate', ok: aiOk, engine: aiOut?.engine || 'local-ai', model: aiOut?.model || '', error: aiOk ? '' : aiError });
       } catch (err) {
-        steps.push({ step: 'ai_generate', ok: false, error: err?.message || 'AI_ERROR' });
+        aiError = err?.message || 'AI_ERROR';
+        steps.push({ step: 'ai_generate', ok: false, error: aiError });
+      }
+      if (aiError && !allowStubFallback) {
+        emit({ stage: 'error', pct: 50, label: `Lỗi AI: ${aiError.slice(0, 120)}` });
+        return {
+          ok: false,
+          code: 'AI_GENERATION_FAILED',
+          error: aiError,
+          mode,
+          productId: cleanProd,
+          preset: presetKey,
+          steps,
+          installedTools,
+          reply: '',
+          artifacts: [],
+          site: null,
+          aiMeta: {
+            engine: aiOut?.engine || 'local-ai',
+            model: aiOut?.model || '',
+            nodeId: aiOut?.nodeId || nodeId || '',
+            nodeName: aiOut?.nodeName || ''
+          }
+        };
       }
     }
 
-    emit({ stage: 'build_deliverables', pct: 80, label: 'Đang xuất file kết quả & lưu vào Dự án...', model: aiOut?.model || '', nodeName: aiOut?.nodeName || '' });
+    emit({ stage: 'build_deliverables', pct: 80, label: 'Đang kiểm chứng & xuất file kết quả vào Dự án...', model: aiOut?.model || '', nodeName: aiOut?.nodeName || '' });
     const slug = `${slugify(cleanPrompt, cleanProd)}-${Date.now().toString(36).slice(-4)}`;
     const outDir = path.join(this.outputsDir, cleanProd, slug);
-    fs.mkdirSync(outDir, { recursive: true });
     const artifacts = [];
     let site = null;
 
     if (cleanProd === 'design') {
       const extracted = extractCodeArtifact(replyText, { preferLang: 'svg' });
-      const svgCode = extracted && /<svg[\s\S]*<\/svg>/i.test(extracted.code)
+      const hasValidSvg = Boolean(extracted && /<svg[\s\S]*<\/svg>/i.test(extracted.code) && extracted.code.length >= 60);
+      if (!hasValidSvg && this._callAiFn && !allowStubFallback) {
+        emit({ stage: 'error', pct: 80, label: 'AI không sinh được file SVG hợp lệ' });
+        return {
+          ok: false,
+          code: 'INVALID_SVG_ARTIFACT',
+          error: 'AI không trả về mã SVG hoàn chỉnh (<svg>...</svg>), từ chối báo xong giả.',
+          mode,
+          productId: cleanProd,
+          preset: presetKey,
+          steps,
+          installedTools,
+          reply: replyText,
+          artifacts: [],
+          site: null,
+          aiMeta: {
+            engine: aiOut?.engine || 'local-ai',
+            model: aiOut?.model || '',
+            nodeId: aiOut?.nodeId || nodeId || '',
+            nodeName: aiOut?.nodeName || ''
+          }
+        };
+      }
+      const svgCode = hasValidSvg
         ? extracted.code
         : buildFallbackDesignSvg({ prompt: cleanPrompt, presetKey });
+      fs.mkdirSync(outDir, { recursive: true });
       const svgName = `${slug}.svg`;
       const svgPath = path.join(outDir, svgName);
       fs.writeFileSync(svgPath, svgCode, 'utf8');
@@ -651,7 +883,30 @@ export class StudioEasyAutopilot {
       steps.push({ step: 'save_design', ok: true, preset: presetKey, count: artifacts.length });
       if (!replyText) replyText = `Đã tự thiết kế xong **${DESIGN_PRESETS[presetKey].label}**!`;
     } else if (cleanProd === 'web') {
-      const pkg = parseWebsiteArtifacts(replyText, cleanPrompt);
+      const pkg = parseWebsiteArtifacts(replyText, cleanPrompt, { allowFallback: allowStubFallback || !this._callAiFn });
+      if (!pkg) {
+        emit({ stage: 'error', pct: 80, label: 'Mã website từ AI bị cắt cụt / thiếu index.html' });
+        return {
+          ok: false,
+          code: 'INCOMPLETE_WEB_ARTIFACT',
+          error: 'AI trả về mã website bị cắt cụt hoặc thiếu file index.html hoàn chỉnh, từ chối dựng web mẫu giả.',
+          mode,
+          productId: cleanProd,
+          preset: presetKey,
+          steps,
+          installedTools,
+          reply: replyText,
+          artifacts: [],
+          site: null,
+          aiMeta: {
+            engine: aiOut?.engine || 'local-ai',
+            model: aiOut?.model || '',
+            nodeId: aiOut?.nodeId || nodeId || '',
+            nodeName: aiOut?.nodeName || ''
+          }
+        };
+      }
+      fs.mkdirSync(outDir, { recursive: true });
       for (const [fname, content] of Object.entries(pkg.files)) {
         const safe = path.basename(fname);
         fs.writeFileSync(path.join(outDir, safe), content, 'utf8');
@@ -669,11 +924,60 @@ export class StudioEasyAutopilot {
         enableFreeDomain: mode === 'easy' && enableFreeDomain
       });
       steps.push({ step: 'host_website', ok: Boolean(site?.ok), port: site?.port, publicUrl: site?.publicUrl || '' });
-      const linkLine = site?.publicUrl
-        ? `🌐 Link công khai miễn phí: ${site.publicUrl}\n🏠 LAN IP: ${site.lanUrl}\n💻 Local: ${site.localUrl}`
-        : `🏠 LAN IP: ${site?.lanUrl}\n💻 Local: ${site?.localUrl}`;
-      replyText = `✅ Đã tự code & khởi chạy Website **${pkg.title}** thành công!\n${linkLine}\n\n${replyText ? replyText.slice(0, 400) : ''}`.trim();
+      if (!site?.ok) {
+        emit({ stage: 'error', pct: 85, label: 'Không khởi chạy/kiểm chứng được Web Server' });
+        return {
+          ok: false,
+          code: 'WEB_HOST_VERIFY_FAILED',
+          error: `Không khởi chạy hoặc không kiểm chứng được HTTP 200 cho website (${site?.reason || 'HOST_FAILED'}).`,
+          mode,
+          productId: cleanProd,
+          preset: presetKey,
+          steps,
+          installedTools,
+          reply: replyText,
+          artifacts,
+          site: null,
+          aiMeta: {
+            engine: aiOut?.engine || 'local-ai',
+            model: aiOut?.model || '',
+            nodeId: aiOut?.nodeId || nodeId || '',
+            nodeName: aiOut?.nodeName || ''
+          }
+        };
+      }
+      const indexArtifact = artifacts.find((a) => a.name === 'index.html');
+      if (indexArtifact?.previewUrl) {
+        site.previewUrl = indexArtifact.previewUrl;
+      }
+      const linkLine = site.publicUrl
+        ? `🌐 Link công khai (đã kiểm chứng): ${site.publicUrl}\n🏠 LAN IP: ${site.lanUrl}\n💻 Local: ${site.localUrl}${site.previewUrl ? `\n📄 Bản lưu cố định: ${site.previewUrl}` : ''}`
+        : `🏠 LAN IP: ${site.lanUrl}\n💻 Local: ${site.localUrl}${site.previewUrl ? `\n📄 Bản lưu cố định: ${site.previewUrl}` : ''}`;
+      replyText = `✅ Đã tự code, kiểm chứng HTTP 200 & khởi chạy Website **${pkg.title}** thành công!\n${linkLine}\n\n${replyText ? replyText.slice(0, 400) : ''}`.trim();
     } else {
+      if (this._callAiFn && replyText.trim().length < 20 && !allowStubFallback) {
+        emit({ stage: 'error', pct: 80, label: 'AI trả về nội dung rỗng' });
+        return {
+          ok: false,
+          code: 'EMPTY_DELIVERABLE',
+          error: 'AI trả về nội dung rỗng hoặc quá ngắn, từ chối báo xong giả.',
+          mode,
+          productId: cleanProd,
+          preset: presetKey,
+          steps,
+          installedTools,
+          reply: replyText,
+          artifacts: [],
+          site: null,
+          aiMeta: {
+            engine: aiOut?.engine || 'local-ai',
+            model: aiOut?.model || '',
+            nodeId: aiOut?.nodeId || nodeId || '',
+            nodeName: aiOut?.nodeName || ''
+          }
+        };
+      }
+      fs.mkdirSync(outDir, { recursive: true });
       const mdName = 'output.md';
       fs.writeFileSync(path.join(outDir, mdName), replyText || `Tác vụ ${cleanProd}: ${cleanPrompt}`, 'utf8');
       artifacts.push({
@@ -861,6 +1165,15 @@ export class StudioAsyncTaskManager {
     task.stages.push({ stage: task.stage, pct: 100, label: task.label, at: now });
     this._save();
     return task;
+  }
+
+  hasActiveTasks(maxAgeMs = 12 * 60 * 1000) {
+    const now = Date.now();
+    return this.tasks.some((t) => {
+      if (!t || t.status !== 'running') return false;
+      const last = Number(t.updatedAt || t.startedAt || 0);
+      return last > 0 && (now - last) <= maxAgeMs;
+    });
   }
 
   getResumableTasks() {

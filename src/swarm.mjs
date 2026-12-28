@@ -121,7 +121,7 @@ export function inferContextWindowForLead({ leadAi = null, roster = [], config =
   }
   const parsed = parseModelContextLimit(effModel);
   if (parsed > 0) return Math.max(4096, parsed);
-  if (engine === 'strata' || engine === 'basalt' || engine === 'magnitude' || engine === 'unsloth') {
+  if (engine === 'strata' || engine === 'basalt' || engine === 'magnitude' || engine === 'unsloth' || engine === 'gpt4all') {
     return 32768;
   }
   return 8192;
@@ -403,6 +403,9 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
         if (n.unsloth?.available) {
           engines.push('unsloth');
         }
+        if (n.gpt4all?.available) {
+          engines.push('gpt4all');
+        }
       }
       if ((n.aiPoolSummary?.sharedApiCount || 0) > 0 || (n.aiPoolSummary?.activeApiCount || 0) > 0) {
         engines.push('external-api');
@@ -496,6 +499,14 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
         unslothModels: (n.unsloth?.models || []).map((m) => m.name || m.id || m).filter(Boolean),
         unslothLatencyMs: Number(n.unsloth?.latencyMs || 0),
         unslothBaseUrl: n.unsloth?.apiBaseUrl || '',
+        gpt4allAvailable: Boolean(n.gpt4all?.available),
+        gpt4allInstalled: Boolean(n.gpt4all?.installed || n.gpt4all?.available),
+        gpt4allStarting: Boolean(n.gpt4all?.starting),
+        gpt4allStatusDetail: n.gpt4all?.statusDetail || '',
+        gpt4allVersion: n.gpt4all?.version || '',
+        gpt4allModels: (n.gpt4all?.models || []).map((m) => m.name || m.id || m).filter(Boolean),
+        gpt4allLatencyMs: Number(n.gpt4all?.latencyMs || 0),
+        gpt4allBaseUrl: n.gpt4all?.apiBaseUrl || '',
         localAiRecommendation: n.localAiRecommendation || null,
         localAiConfig: n.localAiConfig || null,
         activeModel: n.activeModel || n.ollama?.loadedModels?.[0]?.name || n.ollama?.models?.[0]?.name || '',
@@ -526,6 +537,7 @@ export function normalizePlannedEngine(rawEngine = '', targetNode = null) {
   if (['basalt', 'basalt-ai', 'basalt_ai'].includes(low)) return 'basalt';
   if (['magnitude', 'magnitude-ai', 'magnitude_ai'].includes(low)) return 'magnitude';
   if (['unsloth', 'unsloth-studio', 'unsloth_studio'].includes(low)) return 'unsloth';
+  if (['gpt4all', 'gtp4all', 'gpt4all-api', 'gpt4all_local'].includes(low)) return 'gpt4all';
   if (['bash', 'sh', 'zsh', 'cmd', 'powershell', 'pwsh', 'terminal', 'cli-shell', 'shell'].includes(low)) {
     return 'shell';
   }
@@ -547,7 +559,8 @@ const PARALLEL_LOCAL_ENGINES = [
   { key: 'strata', engine: 'strata', label: 'Strata' },
   { key: 'basalt', engine: 'basalt', label: 'Basalt' },
   { key: 'magnitude', engine: 'magnitude', label: 'Magnitude' },
-  { key: 'unsloth', engine: 'unsloth', label: 'Unsloth' }
+  { key: 'unsloth', engine: 'unsloth', label: 'Unsloth' },
+  { key: 'gpt4all', engine: 'gpt4all', label: 'GPT4All' }
 ];
 
 function localEngineToggleValue(node, key) {
@@ -571,6 +584,7 @@ function localEngineRuntimeAvailable(node, key) {
   if (key === 'basalt') return Boolean(node.basaltAvailable !== undefined ? node.basaltAvailable : node.basalt?.available);
   if (key === 'magnitude') return Boolean(node.magnitudeAvailable !== undefined ? node.magnitudeAvailable : node.magnitude?.available);
   if (key === 'unsloth') return Boolean(node.unslothAvailable !== undefined ? node.unslothAvailable : node.unsloth?.available);
+  if (key === 'gpt4all') return Boolean(node.gpt4allAvailable !== undefined ? node.gpt4allAvailable : node.gpt4all?.available);
   return false;
 }
 
@@ -581,6 +595,7 @@ function localEngineModelFor(node, key) {
   if (key === 'basalt') return node.basaltModels?.[0] || node.basalt?.activeModel || 'auto';
   if (key === 'magnitude') return node.magnitudeModels?.[0] || node.magnitude?.activeModel || 'auto';
   if (key === 'unsloth') return node.unslothModels?.[0] || node.unsloth?.activeModel || 'auto';
+  if (key === 'gpt4all') return node.gpt4allModels?.[0] || node.gpt4all?.activeModel || 'auto';
   return '';
 }
 
@@ -656,12 +671,12 @@ export function isLocalCapableRosterNode(r) {
   const nodeState = String(r.node_state || r.hostSensor?.node_state || '').trim().toUpperCase();
   if (nodeState === 'DRAINED' || nodeState === 'OFFLINE') return false;
   if (r.ollamaAvailable && Array.isArray(r.models) && r.models.length > 0) return true;
-  return Boolean(r.magnitudeAvailable || r.strataAvailable || r.basaltAvailable || r.unslothAvailable);
+  return Boolean(r.magnitudeAvailable || r.strataAvailable || r.basaltAvailable || r.unslothAvailable || r.gpt4allAvailable);
 }
 
 export function isCliOrShellFailoverEligible(engine, workerRes) {
   const eng = String(engine || '').trim().toLowerCase();
-  if (!eng || eng === 'local-ai' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || eng === 'unsloth') return false;
+  if (!eng || eng === 'local-ai' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || eng === 'unsloth' || eng === 'gpt4all') return false;
   const out = String(workerRes?.output || '') + ' ' + String(workerRes?.error || '');
   if (isThirdPartyAuthError(out)) return true;
   if (!FAILOVER_ELIGIBLE_ENGINES.has(eng)) return false;
@@ -3974,6 +3989,9 @@ export class SwarmOrchestrator {
       if (r.unslothAvailable) {
         nodeEngines.push({ engine: 'unsloth', model: r.unslothModels?.[0] || 'auto' });
       }
+      if (r.gpt4allAvailable) {
+        nodeEngines.push({ engine: 'gpt4all', model: r.gpt4allModels?.[0] || 'auto' });
+      }
 
       for (const spec of nodeEngines) {
         if (args.signal?.aborted) return null;
@@ -4014,7 +4032,7 @@ export class SwarmOrchestrator {
   async _tryCloudFailover(args = {}, reason = '') {
     const engine = String(args.engine || 'local-ai');
     if (args.noFailover || args.failoverFrom || args.wantsLocalPrivacy) return null;
-    if (!['local-ai', 'strata', 'basalt', 'magnitude', 'unsloth'].includes(engine)) return null;
+    if (!['local-ai', 'strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all'].includes(engine)) return null;
     if (args.signal?.aborted) return null;
     if (process.env.TUNLINK_LOCAL_TO_CLOUD_FAILOVER === '0') return null;
     const poolState = this.aiPool?.getPublicState?.();
@@ -4099,7 +4117,7 @@ export class SwarmOrchestrator {
     // Parallel Local AI: when several engines are enabled on the same machine,
     // rotate requests between them ONLY when engine/model are not explicitly pinned.
     const hasPinnedModel = Boolean(model && String(model).trim() && String(model).trim().toLowerCase() !== 'auto');
-    if (!pinEngine && !hasPinnedModel && ['local-ai', 'strata', 'basalt', 'magnitude', 'unsloth'].includes(engine)) {
+    if (!pinEngine && !hasPinnedModel && ['local-ai', 'strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all'].includes(engine)) {
       const prefLocal = String(resolved.node?.preferredLocalEngine || cfg.preferredLocalEngine || 'auto').toLowerCase();
       const cursorKey = String(resolved.isSelf ? cfg.nodeId : resolved.node.nodeId || targetNodeId || '');
       const now = Date.now();
@@ -4404,6 +4422,84 @@ export class SwarmOrchestrator {
             const fbRes = await this.callNodeAi({ targetNodeId, engine: 'local-ai', model: '', messages, prompt, images, signal, onDelta });
             if (fbRes?.reply) {
               return { ...fbRes, reply: `> 🔄 *Magnitude chưa phản hồi (${String(err.message).slice(0, 80)}) → đã tự chuyển sang Ollama*\n\n${fbRes.reply}` };
+            }
+          } catch (fbErr) {
+            throw new Error(`${err.message} | Ollama dự phòng cũng lỗi: ${fbErr.message}`);
+          }
+        }
+        throw err;
+      }
+    }
+
+    if (engine === 'gpt4all') {
+      const promptText = prompt || messages?.[messages.length - 1]?.content || '';
+      const targetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
+      const targetId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
+      const gpt4allBase = resolved.node?.gpt4all?.apiBaseUrl || (resolved.isSelf ? `${String(cfg.localAiConfig?.gpt4all?.endpointUrl || cfg.gpt4allUrl || 'http://127.0.0.1:4891').replace(/\/+$/, '')}/v1` : '');
+      const useModel = (model && model !== 'auto' && model !== 'gpt4all') ? model : (cfg.localAiConfig?.gpt4all?.model || resolved.node?.gpt4all?.activeModel || 'auto');
+      const flowId = this.matrix?.beginFlow({
+        fromNodeId: cfg.nodeId,
+        fromNodeName: cfg.nodeName,
+        toNodeId: targetId,
+        toNodeName: targetName,
+        actionType: 'local-llm',
+        actionLabel: `Chạy GPT4All (${targetName})`,
+        engine: 'gpt4all',
+        model: useModel,
+        detail: extractTextFromMessageContent(promptText).slice(0, 90)
+      });
+      try {
+        const baseChatMsgs = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
+        const chatMessages = validImageParts.length > 0
+          ? buildProviderMultimodalMessages(baseChatMsgs, validImageParts, 'openai').messages
+          : baseChatMsgs;
+        if (!resolved.isSelf) {
+          const data = await this.callRemoteLocalEngine({
+            engine: 'gpt4all',
+            resolved,
+            model: useModel,
+            messages: chatMessages,
+            timeoutMs: 620000
+          });
+          this.matrix?.endFlow(flowId, { status: 'done', model: `GPT4All: ${data.model || useModel}` });
+          this.clearLocalEngineFailure(targetId, 'gpt4all');
+          this.matrix?.recordChannelSignal(targetId, 'gpt4all-ai', { status: 'ok', engine: 'gpt4all', model: data.model || useModel });
+          return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'gpt4all', model: data.model || useModel, reply: data.reply };
+        }
+        if (gpt4allBase) {
+          const endpoint = gpt4allBase.endsWith('/chat/completions') ? gpt4allBase : `${gpt4allBase.replace(/\/+$/, '')}/chat/completions`;
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: useModel, temperature: 0.2, messages: chatMessages }),
+            signal: AbortSignal.timeout(620000)
+          });
+          const rawText = await res.text();
+          if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 220)}`);
+          const data = JSON.parse(rawText);
+          const reply = String(data.choices?.[0]?.message?.content || data.message?.content || '').trim();
+          this.matrix?.endFlow(flowId, { status: 'done', model: `GPT4All: ${useModel}` });
+          this.clearLocalEngineFailure(targetId, 'gpt4all');
+          this.matrix?.recordChannelSignal(targetId, 'gpt4all-ai', { status: 'ok', engine: 'gpt4all', model: useModel });
+          return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'gpt4all', model: useModel, reply };
+        }
+        throw new Error('GPT4All (:4891) chưa sẵn sàng trên máy đích.');
+      } catch (err) {
+        this.markLocalEngineFailure(targetId, 'gpt4all');
+        this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
+        this.matrix?.recordChannelSignal(targetId, 'gpt4all-ai', {
+          status: 'no-signal',
+          error: err.message,
+          hint: 'Bấm "🧠 Bật GPT4All" (và bật Enable Local API Server cổng 4891) hoặc chuyển sang Ollama.',
+          engine: 'gpt4all',
+          model: useModel
+        });
+        if (resolved.isSelf || resolved.node?.ollama?.available) {
+          try {
+            this.postBusMessage({ from: 'orchestrator', channel: 'global', content: `🔄 GPT4All lỗi (${String(err.message).slice(0, 140)}) → tự chuyển liền mạch sang Local AI (Ollama) trên ${targetName}` });
+            const fbRes = await this.callNodeAi({ targetNodeId, engine: 'local-ai', model: '', messages, prompt, images, signal, onDelta });
+            if (fbRes?.reply) {
+              return { ...fbRes, reply: `> 🔄 *GPT4All chưa phản hồi (${String(err.message).slice(0, 80)}) → đã tự chuyển sang Ollama*\n\n${fbRes.reply}` };
             }
           } catch (fbErr) {
             throw new Error(`${err.message} | Ollama dự phòng cũng lỗi: ${fbErr.message}`);
@@ -7524,9 +7620,11 @@ export class SwarmOrchestrator {
           } catch {}
 
           const failedNote = mr.failed > 0
-            ? `\n\n⚠️ ${mr.failed}/${mr.total} phần lỗi: ${mr.failures.map((f) => f.title || f.id).join(', ')}`
+            ? `\n\n⚠️ ${mr.failed}/${mr.total} phần lỗi: ${mr.failures.map((f) => `${f.title || f.id}${f.error ? ` (${f.error})` : ''}`).join(', ')}`
             : '';
-          job.status = 'done';
+          const mrAllFailed = mr.total > 0 && mr.failed >= mr.total;
+          const mrFinalStatus = mrAllFailed ? 'error' : (mr.failed > 0 ? 'warning' : 'done');
+          job.status = mrFinalStatus;
           job.planSummary = dec.reason;
           job.subtasks = mr.results.map((r) => {
             const worker = workerForIndex(r.index);
@@ -7544,14 +7642,16 @@ export class SwarmOrchestrator {
               durationMs: r.durationMs
             };
           });
-          job.finalSummary = `${finalText}${failedNote}`;
+          job.finalSummary = mrAllFailed
+            ? `❌ **Swarm không hoàn thành được phần nào (0/${mr.total} phần xong).**${failedNote}`
+            : `${finalText}${failedNote}`;
           job.finishedAt = new Date().toISOString();
-          this._setWorkflowStage(job, 'execute', 'done');
+          this._setWorkflowStage(job, 'execute', mrAllFailed ? 'error' : 'done');
           this._setWorkflowStage(job, 'sync', 'skipped');
           this._setWorkflowStage(job, 'verify', 'skipped');
-          this._setWorkflowStage(job, 'done', 'done');
+          this._setWorkflowStage(job, 'done', mrFinalStatus === 'error' ? 'error' : 'done');
           this.saveJobs();
-          this.updateChatByJobId(job.id, { text: job.finalSummary, meta: { status: 'done', steps: job.progressSteps } });
+          this.updateChatByJobId(job.id, { text: job.finalSummary, meta: { status: mrFinalStatus, steps: job.progressSteps } });
           this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
           try { this.onJobFinished?.(job); } catch {}
           return;
@@ -8875,7 +8975,11 @@ export class SwarmOrchestrator {
       lines.push(`🧠 *Nâng cấp Lập kế hoạch thông minh:* ${job.plannerEscalated.from} → **${job.plannerEscalated.to}**`, '');
     }
     const completedDesc = job.subtasks.length > 0
-      ? `Em đã hoàn tất ${doneCount}/${job.subtasks.length} bước cho yêu cầu **"${job.planSummary || job.instruction.slice(0, 80)}"**${job.appliedFiles?.length ? ` và cập nhật ${job.appliedFiles.length} file (${job.appliedFiles.map((f) => `\`${f}\``).join(', ')})` : ''}. Chi tiết từng bước bên dưới:`
+      ? (finalStatus === 'error'
+        ? `Chưa hoàn thành được bước nào (0/${job.subtasks.length} bước xong, ${errCount} bước lỗi) cho yêu cầu **"${job.planSummary || job.instruction.slice(0, 80)}"**. Chi tiết lỗi từng bước bên dưới:`
+        : (finalStatus === 'warning'
+          ? `Mới hoàn thành ${doneCount}/${job.subtasks.length} bước (${errCount} lỗi, ${warnCount} cảnh báo) cho yêu cầu **"${job.planSummary || job.instruction.slice(0, 80)}"**${job.appliedFiles?.length ? ` và cập nhật ${job.appliedFiles.length} file (${job.appliedFiles.map((f) => `\`${f}\``).join(', ')})` : ''}. Chi tiết từng bước bên dưới:`
+          : `Em đã hoàn tất ${doneCount}/${job.subtasks.length} bước cho yêu cầu **"${job.planSummary || job.instruction.slice(0, 80)}"**${job.appliedFiles?.length ? ` và cập nhật ${job.appliedFiles.length} file (${job.appliedFiles.map((f) => `\`${f}\``).join(', ')})` : ''}. Chi tiết từng bước bên dưới:`))
       : (job.planSummary || 'Đã hoàn thành công việc.');
     lines.push(completedDesc, '');
     const subCount = job.subtasks.length;

@@ -64,14 +64,21 @@ export function detectOrchestrationIntent(prompt = '', { activeProjectId = '' } 
   }
   const lower = raw.toLowerCase();
 
-  // Do not hijack direct questions, explanations, or debugging queries
-  if (/^(giải thích|hỏi|cho hỏi|tại sao|làm sao|cách |what |how |why |debug|kiểm tra log|check log)/i.test(lower)
-      && !/(tạo|làm|xây dựng|vẽ|thiết kế|sửa).*(website|trang web|banner|menu|video|logo)/i.test(lower)) {
+  // Do not hijack direct questions, status checks, error reports, or debugging queries
+  const isStatusOrComplaint =
+    /(xong\s+chưa|được\s+chưa|chưa\s+(em|bạn|vậy|nhỉ|à|ạ|hả)|tới\s+đâu|đến\s+đâu|bao\s+giờ\s+xong|khi\s+nào\s+xong|đang\s+làm\s+gì|trạng\s+thái|tiến\s+độ|còn\s+chạy|ngưng\s+giữa|bị\s+treo|bị\s+lỗi|không\s+vào\s+được|link\s+(chết|hỏng|lỗi)|can'?t\s+be\s+found|\b404\b|is\s+.*\bdone\b|done\s+yet|\bstatus\b|\bprogress\b)/i.test(lower)
+    || /\?\s*$/.test(raw);
+  if (isStatusOrComplaint) {
+    return { mode: 'normal_chat', targetProducts: [], reason: 'status_or_question_query' };
+  }
+  if (/^(giải thích|hỏi|cho hỏi|tại sao|làm sao|cách |what |how |why |debug|kiểm tra|check )/i.test(lower)
+      && !/(tạo|làm\s+(?!xong|được|gì)|xây dựng|vẽ|thiết kế|sửa).*(website|trang web|banner|menu|video|logo)/i.test(lower)) {
     return { mode: 'normal_chat', targetProducts: [], reason: 'question_or_debug' };
   }
 
   const hasWebProject = /\b(website|web\s*app|app\s*web|landing\s*page|trang\s*web|cửa\s*hàng|shop|thương\s*hiệu|brand|dự\s*án)\b/i.test(lower);
-  const hasBuildVerb = /\b(làm|tạo|xây\s*dựng|hoàn\s*chỉnh|trọn\s*bộ|bán\s*hàng|bán|kèm|triển\s*khai|build|create|complete|full)\b/i.test(lower);
+  const cleanedForBuildVerb = lower.replace(/\b(đã|đang|vừa|mới)\s+làm\b/g, ' ').replace(/\blàm\s+(xong|được|gì|sao|thế\s+nào)\b/g, ' ');
+  const hasBuildVerb = /\b(làm|tạo|xây\s*dựng|hoàn\s*chỉnh|trọn\s*bộ|bán\s*hàng|bán|kèm|triển\s*khai|build|create|complete|full)\b/i.test(cleanedForBuildVerb);
   const hasFullScope = /\b(hoàn\s*chỉnh|trọn\s*bộ|đầy\s*đủ|complete|full|từ\s*a\s*đến\s*z|a-z)\b/i.test(lower);
   const hasEditOnly = /^\s*(sửa|chỉnh|đổi|cập\s*nhật|thay|fix)\b/i.test(lower) && !hasFullScope;
 
@@ -444,9 +451,12 @@ export function formatOrchestrationSummary(orch) {
   const lines = (orch.subtasks || []).map((s) => {
     const ic = s.status === 'done' ? '✅' : (s.status === 'error' ? '❌' : (s.status === 'running' ? '⏳' : '🕒'));
     const pm = PRODUCT_META[s.productId]?.icon || '•';
-    const siteLink = s.site?.publicUrl || s.site?.lanUrl || s.site?.localUrl || '';
-    const extra = siteLink ? ` • 🌐 ${siteLink}` : '';
-    return `- ${ic} [Wave ${s.wave}] ${pm} **${s.title}** (${s.pct || 0}%) — ${s.computeLabel || 'Local AI'}${extra}`;
+    const siteLink = s.site?.publicUrl || s.site?.lanUrl || s.site?.localUrl || s.site?.previewUrl || '';
+    const extra = s.status === 'error'
+      ? (s.error ? ` — Lỗi: ${String(s.error).slice(0, 140)}` : ' — Thất bại')
+      : (siteLink ? ` • 🌐 ${siteLink}` : '');
+    const pctTag = s.status === 'error' ? 'Lỗi' : `${s.pct || 0}%`;
+    return `- ${ic} [Wave ${s.wave}] ${pm} **${s.title}** (${pctTag}) — ${s.computeLabel || 'Local AI'}${extra}`;
   });
   return [head, '', ...lines].join('\n');
 }
@@ -468,7 +478,7 @@ export class SwarmProjectOrchestrator {
     callAiFn = null,
     defaultOnUpdate = null,
     notifyUserFn = null,
-    subtaskTimeoutMs = 120_000
+    subtaskTimeoutMs = 300_000
   } = {}) {
     this.dataDir = path.resolve(dataDir || '.');
     this.storePath = path.join(this.dataDir, 'project-orchestrations.json');
@@ -486,8 +496,9 @@ export class SwarmProjectOrchestrator {
     this.callAiFn = callAiFn;
     this.defaultOnUpdate = defaultOnUpdate;
     this.notifyUserFn = notifyUserFn;
-    this.subtaskTimeoutMs = Math.max(20, Number(subtaskTimeoutMs) || 120_000);
+    this.subtaskTimeoutMs = Math.max(20, Number(subtaskTimeoutMs) || 300_000);
     this.maxRuns = 50;
+    this._activeRunIds = new Set();
     this.runs = this._load();
   }
 
@@ -495,10 +506,33 @@ export class SwarmProjectOrchestrator {
     try {
       if (!fs.existsSync(this.storePath)) return [];
       const parsed = JSON.parse(fs.readFileSync(this.storePath, 'utf8'));
-      return Array.isArray(parsed?.runs) ? parsed.runs.slice(0, this.maxRuns) : [];
+      const list = Array.isArray(parsed?.runs) ? parsed.runs.slice(0, this.maxRuns) : [];
+      // Runs persisted as 'running' from a prior process are interrupted until auto-resumed
+      for (const r of list) {
+        if (r && r.status === 'running') {
+          r.status = 'interrupted';
+        }
+      }
+      return list;
     } catch {
       return [];
     }
+  }
+
+  hasActiveRuns(maxAgeMs = 15 * 60 * 1000) {
+    const now = Date.now();
+    for (const id of this._activeRunIds) {
+      const r = this.getOrchestration(id);
+      if (!r || r.status !== 'running') {
+        this._activeRunIds.delete(id);
+        continue;
+      }
+      const refTime = Number(r.updatedAt || r.resumedAt || r.startedAt || 0);
+      if (refTime > 0 && (now - refTime) <= maxAgeMs) {
+        return true;
+      }
+    }
+    return false;
   }
 
   _save() {
@@ -513,18 +547,31 @@ export class SwarmProjectOrchestrator {
   }
 
   _buildCompletionReport(orch) {
-    const doneCount = (orch.subtasks || []).filter((s) => s.status === 'done').length;
-    const total = (orch.subtasks || []).length;
-    const icon = orch.status === 'done' ? '✅' : (orch.status === 'partial' ? '⚠️' : '❌');
+    const subs = orch.subtasks || [];
+    const doneCount = subs.filter((s) => s.status === 'done').length;
+    const errCount = subs.filter((s) => s.status === 'error').length;
+    const total = subs.length;
+    const headline = orch.status === 'done'
+      ? `✅ **Đã hoàn tất dự án:** ${orch.title} (${doneCount}/${total} phần xong)`
+      : (orch.status === 'partial'
+        ? `⚠️ **Dự án CHƯA hoàn tất (${doneCount}/${total} phần xong, ${errCount} phần lỗi):** ${orch.title}`
+        : `❌ **Dự án THẤT BẠI (0/${total} phần xong):** ${orch.title}`);
     const lines = [
-      `${icon} **Báo cáo hoàn tất dự án:** ${orch.title} (${doneCount}/${total} phần xong)`,
+      headline,
       `📁 Thư mục: \`${orch.projectDir}\``
     ];
-    for (const s of orch.subtasks || []) {
+    for (const s of subs) {
       const stIc = s.status === 'done' ? '✅' : '❌';
-      const siteUrl = s.site?.publicUrl || s.site?.lanUrl || s.site?.localUrl || '';
+      if (s.status !== 'done') {
+        const reason = String(s.error || 'Chưa hoàn thành / hết thời gian chờ').slice(0, 180);
+        lines.push(`- ${stIc} ${PRODUCT_META[s.productId]?.icon || '•'} **${s.title}** → Lỗi: ${reason}`);
+        continue;
+      }
+      const siteLinks = [s.site?.publicUrl, s.site?.lanUrl, s.site?.localUrl, s.site?.previewUrl].filter(Boolean);
+      const primarySiteUrl = siteLinks[0] || '';
+      const backupUrl = siteLinks.length > 1 && s.site?.publicUrl ? ` (dự phòng: ${siteLinks[1]})` : '';
       const arts = (s.artifacts || []).map((a) => a.name).join(', ');
-      lines.push(`- ${stIc} ${PRODUCT_META[s.productId]?.icon || '•'} **${s.title}**${siteUrl ? ` → 🌐 ${siteUrl}` : (arts ? ` → 📄 ${arts}` : '')}`);
+      lines.push(`- ${stIc} ${PRODUCT_META[s.productId]?.icon || '•'} **${s.title}**${primarySiteUrl ? ` → 🌐 ${primarySiteUrl}${backupUrl}` : (arts ? ` → 📄 ${arts}` : '')}`);
     }
     return lines.join('\n');
   }
@@ -537,81 +584,89 @@ export class SwarmProjectOrchestrator {
     onUpdate = null,
     isResume = false
   } = {}) {
+    this._activeRunIds.add(orch.id);
     setImmediate(async () => {
-      const wave1 = (orch.subtasks || []).filter((s) => s.wave <= 1);
-      const wave2 = (orch.subtasks || []).filter((s) => s.wave >= 2);
-      const wave1Assets = [];
+      try {
+        const wave1 = (orch.subtasks || []).filter((s) => s.wave <= 1);
+        const wave2 = (orch.subtasks || []).filter((s) => s.wave >= 2);
+        const wave1Assets = [];
 
-      // Collect artifacts from already-completed Wave 1 subtasks (checkpoint preservation)
-      for (const s of wave1) {
-        if (s.status === 'done' && Array.isArray(s.artifacts)) {
-          for (const a of s.artifacts) {
-            wave1Assets.push({
-              name: a.name,
-              productId: s.productId,
-              projectPath: path.join(project.path, s.productId, path.basename(a.name || '')),
-              previewUrl: a.previewUrl || ''
-            });
+        // Collect artifacts from already-completed Wave 1 subtasks (checkpoint preservation)
+        for (const s of wave1) {
+          if (s.status === 'done' && Array.isArray(s.artifacts)) {
+            for (const a of s.artifacts) {
+              wave1Assets.push({
+                name: a.name,
+                productId: s.productId,
+                projectPath: path.join(project.path, s.productId, path.basename(a.name || '')),
+                previewUrl: a.previewUrl || ''
+              });
+            }
           }
         }
-      }
 
-      const pendingW1 = wave1.filter((s) => s.status !== 'done');
-      if (pendingW1.length > 0) {
-        const w1Res = await Promise.allSettled(
-          pendingW1.map((subtask) => this._runSubtask({ orch, subtask, wave1Artifacts: [], project, manifestPath, requestAlliance, allianceGroupId }))
-        );
-        for (const r of w1Res) {
-          if (r.status === 'fulfilled' && Array.isArray(r.value)) wave1Assets.push(...r.value);
+        const pendingW1 = wave1.filter((s) => s.status !== 'done');
+        if (pendingW1.length > 0) {
+          const w1Res = await Promise.allSettled(
+            pendingW1.map((subtask) => this._runSubtask({ orch, subtask, wave1Artifacts: [], project, manifestPath, requestAlliance, allianceGroupId }))
+          );
+          for (const r of w1Res) {
+            if (r.status === 'fulfilled' && Array.isArray(r.value)) wave1Assets.push(...r.value);
+          }
+          orch.updatedAt = Date.now();
+          this._notifyUpdate(orch, onUpdate);
         }
+
+        const pendingW2 = wave2.filter((s) => s.status !== 'done');
+        if (pendingW2.length > 0) {
+          await Promise.allSettled(
+            pendingW2.map((subtask) => this._runSubtask({ orch, subtask, wave1Artifacts: wave1Assets, project, manifestPath, requestAlliance, allianceGroupId }))
+          );
+        }
+
+        const doneCount = (orch.subtasks || []).filter((s) => s.status === 'done').length;
+        const total = (orch.subtasks || []).length;
+        orch.status = total > 0 && doneCount === total ? 'done' : (doneCount > 0 ? 'partial' : 'error');
+        orch.pct = total > 0 ? Math.round((doneCount / total) * 100) : 0;
+        orch.finishedAt = Date.now();
+        orch.updatedAt = orch.finishedAt;
+        this._save();
         this._notifyUpdate(orch, onUpdate);
-      }
 
-      const pendingW2 = wave2.filter((s) => s.status !== 'done');
-      if (pendingW2.length > 0) {
-        await Promise.allSettled(
-          pendingW2.map((subtask) => this._runSubtask({ orch, subtask, wave1Artifacts: wave1Assets, project, manifestPath, requestAlliance, allianceGroupId }))
-        );
-      }
+        // Report back to user in Chat / Telegram when complete or resumed
+        if (typeof this.notifyUserFn === 'function' && (orch.mainConversationId || isResume)) {
+          try {
+            await this.notifyUserFn({
+              conversationId: orch.mainConversationId || '',
+              projectId: orch.projectId,
+              kind: 'complete',
+              text: this._buildCompletionReport(orch),
+              orchestration: orch
+            });
+          } catch {}
+        }
 
-      const doneCount = (orch.subtasks || []).filter((s) => s.status === 'done').length;
-      orch.status = doneCount === orch.subtasks.length ? 'done' : (doneCount > 0 ? 'partial' : 'error');
-      orch.pct = 100;
-      orch.finishedAt = Date.now();
-      this._save();
-      this._notifyUpdate(orch, onUpdate);
-
-      // Report back to user in Chat / Telegram when complete or resumed
-      if (typeof this.notifyUserFn === 'function' && (orch.mainConversationId || isResume)) {
+        // Safe post-task evolution trace & anonymized global mesh share
         try {
-          await this.notifyUserFn({
-            conversationId: orch.mainConversationId || '',
-            projectId: orch.projectId,
-            kind: 'complete',
-            text: this._buildCompletionReport(orch),
-            orchestration: orch
+          this.postTaskEvolution?.enqueueTaskTrace?.({
+            goal: orch.prompt,
+            steps: orch.subtasks.map((s) => ({ productId: s.productId, status: s.status, computeSource: s.computeSource })),
+            latencyMs: orch.finishedAt - orch.startedAt,
+            pass: orch.status === 'done'
           });
         } catch {}
+        try {
+          if (orch.status === 'done' && this.allianceGlobalMesh?.publishKnowledge) {
+            this.allianceGlobalMesh.publishKnowledge({
+              kind: 'routing_plan',
+              summary: `Orchestrated ${orch.mode} (${orch.subtasks.map((s) => s.productId).join('+')}) in ${Math.round((orch.finishedAt - orch.startedAt) / 1000)}s`,
+              tags: ['orchestrator', orch.mode, ...new Set(orch.subtasks.map((s) => s.productId))]
+            }).catch?.(() => {});
+          }
+        } catch {}
+      } finally {
+        this._activeRunIds.delete(orch.id);
       }
-
-      // Safe post-task evolution trace & anonymized global mesh share
-      try {
-        this.postTaskEvolution?.enqueueTaskTrace?.({
-          goal: orch.prompt,
-          steps: orch.subtasks.map((s) => ({ productId: s.productId, status: s.status, computeSource: s.computeSource })),
-          latencyMs: orch.finishedAt - orch.startedAt,
-          pass: orch.status === 'done'
-        });
-      } catch {}
-      try {
-        if (orch.status === 'done' && this.allianceGlobalMesh?.publishKnowledge) {
-          this.allianceGlobalMesh.publishKnowledge({
-            kind: 'routing_plan',
-            summary: `Orchestrated ${orch.mode} (${orch.subtasks.map((s) => s.productId).join('+')}) in ${Math.round((orch.finishedAt - orch.startedAt) / 1000)}s`,
-            tags: ['orchestrator', orch.mode, ...new Set(orch.subtasks.map((s) => s.productId))]
-          }).catch?.(() => {});
-        }
-      } catch {}
     });
   }
 
@@ -714,9 +769,14 @@ export class SwarmProjectOrchestrator {
 
   _recomputePct(orch) {
     const subs = orch.subtasks || [];
-    if (!subs.length) return 100;
-    const sum = subs.reduce((acc, s) => acc + (s.status === 'done' || s.status === 'error' ? 100 : (Number(s.pct) || 0)), 0);
+    if (!subs.length) return 0;
+    const sum = subs.reduce((acc, s) => {
+      if (s.status === 'done') return acc + 100;
+      if (s.status === 'error') return acc;
+      return acc + Math.min(95, Number(s.pct) || 0);
+    }, 0);
     orch.pct = Math.round(sum / subs.length);
+    orch.updatedAt = Date.now();
     return orch.pct;
   }
 
@@ -780,17 +840,23 @@ export class SwarmProjectOrchestrator {
       }
 
       const runWithTimeout = (fn, timeoutMs) => new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`SUBTASK_TIMEOUT_${timeoutMs}ms`)), timeoutMs);
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => {
+          const err = new Error(`SUBTASK_TIMEOUT_${timeoutMs}ms`);
+          try { ctrl.abort(err); } catch {}
+          reject(err);
+        }, timeoutMs);
         timer.unref?.();
-        Promise.resolve().then(fn).then(
+        Promise.resolve().then(() => fn(ctrl.signal)).then(
           (val) => { clearTimeout(timer); resolve(val); },
           (err) => { clearTimeout(timer); reject(err); }
         );
       });
 
       if (!result && this.studioAutopilot) {
+        let firstErrMsg = '';
         try {
-          result = await runWithTimeout(() => this.studioAutopilot.run({
+          result = await runWithTimeout((signal) => this.studioAutopilot.run({
             productId: subtask.productId,
             prompt: finalPrompt,
             preset: subtask.preset || '',
@@ -799,6 +865,7 @@ export class SwarmProjectOrchestrator {
             autoInstallTools: false,
             nodeId: subtask.computeSource === 'swarm-local' ? subtask.nodeId : '',
             model: subtask.model || '',
+            signal,
             onProgress: (p) => {
               if (p?.pct !== undefined) subtask.pct = Math.max(subtask.pct, Math.min(95, Number(p.pct) || subtask.pct));
               if (p?.label) subtask.label = String(p.label);
@@ -806,10 +873,19 @@ export class SwarmProjectOrchestrator {
               this._save();
             }
           }), this.subtaskTimeoutMs);
+          if (result?.ok === false) {
+            firstErrMsg = String(result.error || 'subtask_failed');
+          }
         } catch (firstErr) {
-          // Failover once to local/strongest node on timeout or remote failure
-          const fallbackTimeout = Math.max(20, Math.min(60_000, this.subtaskTimeoutMs));
-          result = await runWithTimeout(() => this.studioAutopilot.run({
+          firstErrMsg = firstErr?.message || 'subtask_failed';
+          result = null;
+        }
+
+        // Failover once to another stronger node / API on timeout, error, or incomplete artifact
+        if (!result || result.ok === false) {
+          const fallbackTimeout = Math.max(20, Math.min(240_000, this.subtaskTimeoutMs));
+          const excludeNodeIds = subtask.nodeId ? [subtask.nodeId] : [];
+          const retryRes = await runWithTimeout((signal) => this.studioAutopilot.run({
             productId: subtask.productId,
             prompt: finalPrompt,
             preset: subtask.preset || '',
@@ -818,17 +894,27 @@ export class SwarmProjectOrchestrator {
             autoInstallTools: false,
             nodeId: '',
             model: '',
+            excludeNodeIds,
+            signal,
             onProgress: (p) => {
               if (p?.pct !== undefined) subtask.pct = Math.max(subtask.pct, Math.min(95, Number(p.pct) || subtask.pct));
               if (p?.label) subtask.label = `${String(p.label)} (Failover)`;
               this._recomputePct(orch);
               this._save();
             }
-          }), fallbackTimeout).catch(() => ({
+          }), fallbackTimeout).catch((retryErr) => ({
             ok: false,
-            error: firstErr?.message || 'subtask_failed',
+            error: firstErrMsg || retryErr?.message || 'subtask_failed',
             artifacts: []
           }));
+          result = retryRes?.ok !== false
+            ? retryRes
+            : {
+              ...(retryRes || {}),
+              ok: false,
+              error: retryRes?.error || firstErrMsg || 'subtask_failed',
+              artifacts: Array.isArray(retryRes?.artifacts) ? retryRes.artifacts : []
+            };
         }
       }
 
@@ -836,14 +922,16 @@ export class SwarmProjectOrchestrator {
         throw new Error('Không có runtime nào khả dụng cho subtask.');
       }
 
-      const copied = this._copyDeliverablesToProject(project.path, subtask.productId, result.artifacts || []);
+      const copied = result.ok === false ? [] : this._copyDeliverablesToProject(project.path, subtask.productId, result.artifacts || []);
       subtask.status = result.ok === false ? 'error' : 'done';
-      subtask.pct = 100;
+      subtask.pct = result.ok === false ? Math.min(95, Number(subtask.pct) || 0) : 100;
       subtask.finishedAt = Date.now();
-      subtask.artifacts = Array.isArray(result.artifacts) ? result.artifacts : [];
-      subtask.site = result.site || null;
+      subtask.artifacts = result.ok === false ? [] : (Array.isArray(result.artifacts) ? result.artifacts : []);
+      subtask.site = result.ok === false ? null : (result.site || null);
       subtask.reply = String(result.reply || result.error || '').slice(0, 2000);
       subtask.error = result.ok === false ? String(result.error || 'Subtask failed') : '';
+      this._recomputePct(orch);
+      this._save();
 
       if (subtask.conversationId && this.studioChat) {
         try {
@@ -888,9 +976,11 @@ export class SwarmProjectOrchestrator {
       return copied;
     } catch (err) {
       subtask.status = 'error';
-      subtask.pct = 100;
+      subtask.pct = Math.min(95, Number(subtask.pct) || 0);
       subtask.finishedAt = Date.now();
       subtask.error = err?.message || String(err);
+      this._recomputePct(orch);
+      this._save();
       if (subtask.conversationId && this.studioChat) {
         try {
           this.studioChat.appendMessage(subtask.conversationId, {

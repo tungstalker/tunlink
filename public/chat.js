@@ -2601,12 +2601,14 @@ function renderOrchestrationCard(orch) {
   if (!orch || typeof orch !== 'object') return '';
   const prodIcons = { design: '🎨', video: '🎬', web: '🌐', game: '🎮', admin: '🛡️' };
   const modeLabel = orch.mode === 'delta_subtask' ? 'Sửa riêng 1 phần' : 'Toàn bộ dự án';
+  const subsArr = Array.isArray(orch.subtasks) ? orch.subtasks : [];
+  const doneCnt = subsArr.filter((s) => s.status === 'done').length;
   const statusPill = orch.status === 'done'
     ? '<span class="pill pill-done">✅ Hoàn tất</span>'
     : (orch.status === 'error'
-      ? '<span class="pill pill-err">❌ Có lỗi</span>'
-      : (orch.status === 'partial' ? '<span class="pill pill-run">⚠️ Hoàn tất 1 phần</span>' : `<span class="pill pill-run">⏳ ${Number(orch.pct) || 5}%</span>`));
-  const subsHtml = (Array.isArray(orch.subtasks) ? orch.subtasks : []).map((s) => {
+      ? '<span class="pill pill-err">❌ Thất bại</span>'
+      : (orch.status === 'partial' ? `<span class="pill pill-err">⚠️ Chưa xong (${doneCnt}/${subsArr.length})</span>` : `<span class="pill pill-run">⏳ ${Number(orch.pct) || 5}%</span>`));
+  const subsHtml = subsArr.map((s) => {
     const ic = prodIcons[s.productId] || '•';
     const stIc = s.status === 'done' ? '✅' : (s.status === 'error' ? '❌' : (s.status === 'running' ? '⏳' : '🕒'));
     const safeUrl = String(s.studioUrl || `/products/${s.productId || 'design'}`).replace(/'/g, "\\'");
@@ -2614,8 +2616,13 @@ function renderOrchestrationCard(orch) {
     const arts = (Array.isArray(s.artifacts) ? s.artifacts : []).map((a) =>
       `<a class="orch-asset-link" href="${esc(a.previewUrl || '#')}" target="_blank" rel="noopener">📄 ${esc(a.name)}</a>`
     ).join(' ');
-    const siteLink = s.site?.publicUrl || s.site?.lanUrl || s.site?.localUrl
-      ? `<a class="orch-asset-link" href="${esc(s.site.publicUrl || s.site.lanUrl || s.site.localUrl)}" target="_blank" rel="noopener">🌐 Mở Web</a>`
+    const siteHref = s.site?.publicUrl || s.site?.lanUrl || s.site?.localUrl || s.site?.previewUrl || '';
+    const siteLink = siteHref
+      ? `<a class="orch-asset-link" href="${esc(siteHref)}" target="_blank" rel="noopener">🌐 Mở Web</a>`
+      : '';
+    const pctBadge = s.status === 'error' ? '❌ Lỗi' : `${Number(s.pct) || 0}%`;
+    const errRow = s.status === 'error' && s.error
+      ? `<div class="orch-subtask-err" style="color:#f87171;font-size:12px;margin-top:4px;">⚠️ ${esc(String(s.error).slice(0, 180))}</div>`
       : '';
     return `
       <div class="orch-subtask is-${esc(s.status || 'queued')}">
@@ -2624,9 +2631,10 @@ function renderOrchestrationCard(orch) {
           <span class="orch-badges">
             <span class="orch-badge">Wave ${esc(s.wave || 1)}</span>
             <span class="orch-badge">${esc(s.computeLabel || 'Local AI')}</span>
-            <span class="orch-badge">${Number(s.pct) || 0}%</span>
+            <span class="orch-badge">${pctBadge}</span>
           </span>
         </div>
+        ${errRow}
         ${(arts || siteLink) ? `<div class="orch-assets-row">${arts}${siteLink}</div>` : ''}
         <div class="orch-subtask-actions">
           <button type="button" class="orch-open-tab-btn" onclick="openOrchestratedStudioTab('${safeUrl}', '${safeTitle}', '${ic}')">↗ Mở Tab mới (${esc(s.productId)})</button>

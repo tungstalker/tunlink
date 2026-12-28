@@ -350,6 +350,7 @@ export function diagnoseTaskProfile({
   strata = null,
   magnitude = null,
   unsloth = null,
+  gpt4all = null,
   activeRuntime = null,
   switchCooldownMs = DEFAULT_SWITCHER_CONFIG.switchCooldownMs,
   llamaPort = DEFAULT_SWITCHER_CONFIG.llamaPort,
@@ -383,6 +384,8 @@ export function diagnoseTaskProfile({
   const explicitMagnitude = /\b(use magnitude|dùng magnitude)\b/i.test(lower);
   const explicitUnsloth = /\b(use unsloth|dùng unsloth)\b/i.test(lower);
   const unslothInfo = unsloth || { installed: false, available: false, hasModels: false, models: [], baseUrl: 'http://127.0.0.1:8888/v1', autoSwitch: true };
+  const explicitGpt4All = /\b(use gpt4all|dùng gpt4all|dùng gtp4all)\b/i.test(lower);
+  const gpt4allInfo = gpt4all || { installed: false, available: false, hasModels: false, models: [], baseUrl: 'http://127.0.0.1:4891/v1', autoSwitch: true };
 
   const catalog = Array.isArray(ggufCatalog) ? ggufCatalog : [];
   const moeGguf = catalog.find((m) => m.role === 'coding_large') || null;
@@ -473,6 +476,25 @@ export function diagnoseTaskProfile({
       });
       return { ...p, resourceGuarded: true, fallbackPlan: null };
     }
+  }
+
+  // Explicit GPT4All selection when available/models exist and autoSwitch is allowed
+  if (explicitGpt4All && gpt4allInfo.autoSwitch !== false && (gpt4allInfo.available || gpt4allInfo.hasModels)) {
+    return {
+      engine: 'gpt4all',
+      category,
+      model: gpt4allInfo.models?.[0] || gpt4allInfo.activeModel || 'auto',
+      modelPath: '',
+      baseUrl: gpt4allInfo.baseUrl || 'http://127.0.0.1:4891/v1',
+      numCtx: Math.min(32768, Math.max(8192, estimatedCtx)),
+      maxSafeCtx: 32768,
+      llamaArgs: [],
+      reason: `Chỉ định GPT4All (${gpt4allInfo.models?.[0] || gpt4allInfo.activeModel || 'auto'})`,
+      sticky: false,
+      downgraded: false,
+      resourceGuarded: false,
+      fallbackPlan: ollamaAny ? { engine: 'ollama', category, model: ollamaAny, numCtx: 16384 } : null
+    };
   }
 
   // Explicit Unsloth Studio selection when available/models exist and autoSwitch is allowed
@@ -725,6 +747,7 @@ export class LocalRuntimeSwitcher {
     strataHooks = null,
     magnitudeHooks = null,
     unslothHooks = null,
+    gpt4allHooks = null,
     readResourcesFn = null,
     detectExternalEnginesFn = detectInstalledExternalEngines,
     isWorkActiveFn = () => false,
@@ -744,6 +767,7 @@ export class LocalRuntimeSwitcher {
     this._strataHooks = strataHooks;
     this._magnitudeHooks = magnitudeHooks;
     this._unslothHooks = unslothHooks;
+    this._gpt4allHooks = gpt4allHooks;
     this._readResourcesFn = typeof readResourcesFn === 'function'
       ? readResourcesFn
       : () => readLiveSystemResources({ hostSensor: this._hostSensor });
@@ -768,6 +792,7 @@ export class LocalRuntimeSwitcher {
       strataStarts: 0,
       magnitudeStarts: 0,
       unslothStarts: 0,
+      gpt4allStarts: 0,
       idleSleeps: 0,
       oomSelfHeals: 0,
       errors: 0
@@ -835,6 +860,15 @@ export class LocalRuntimeSwitcher {
         if (un?.available || this._activeRuntime?.engine === 'unsloth') {
           await Promise.resolve().then(() => this._unslothHooks.stop(reason)).catch(() => {});
           sleptEngines.push('unsloth');
+        }
+      }
+      if (this._gpt4allHooks?.stop && this._gpt4allHooks.isIdleStopAllowed?.() !== false) {
+        const g4 = this._gpt4allHooks.getDetails
+          ? await this._gpt4allHooks.getDetails().catch(() => ({ available: false }))
+          : { available: this._activeRuntime?.engine === 'gpt4all' };
+        if (g4?.available || this._activeRuntime?.engine === 'gpt4all') {
+          await Promise.resolve().then(() => this._gpt4allHooks.stop(reason)).catch(() => {});
+          sleptEngines.push('gpt4all');
         }
       }
 
@@ -946,6 +980,7 @@ export class LocalRuntimeSwitcher {
       strata: opts.strata || extEngines.strata,
       magnitude: opts.magnitude || extEngines.magnitude,
       unsloth: opts.unsloth || extEngines.unsloth,
+      gpt4all: opts.gpt4all || extEngines.gpt4all,
       activeRuntime: this._activeRuntime,
       switchCooldownMs: cfg.switchCooldownMs,
       llamaPort: cfg.llamaPort,
@@ -997,6 +1032,9 @@ export class LocalRuntimeSwitcher {
     }
     if (targetEngine !== 'unsloth' && this._unslothHooks?.stop && this._unslothHooks.isVramExclusive?.() !== false) {
       tasks.push(Promise.resolve().then(() => this._unslothHooks.stop(reason)).catch(() => {}));
+    }
+    if (targetEngine !== 'gpt4all' && this._gpt4allHooks?.stop && this._gpt4allHooks.isVramExclusive?.() !== false) {
+      tasks.push(Promise.resolve().then(() => this._gpt4allHooks.stop(reason)).catch(() => {}));
     }
     await Promise.all(tasks);
     if (targetEngine === 'none') {

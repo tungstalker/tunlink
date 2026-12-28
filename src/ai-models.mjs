@@ -3682,11 +3682,13 @@ export async function switchLocalAiRuntime({
   basaltUrl = DEFAULT_BASALT_URL,
   magnitudeUrl = DEFAULT_MAGNITUDE_URL,
   unslothUrl = DEFAULT_UNSLOTH_URL,
+  gpt4allUrl = DEFAULT_GPT4ALL_URL,
   strataConfig = null,
   ollamaConfig = null,
   basaltConfig = null,
   magnitudeConfig = null,
   unslothConfig = null,
+  gpt4allConfig = null,
   gpuCount = 1,
   sudoPassword = '',
   allowCoexist = false,
@@ -3695,7 +3697,9 @@ export async function switchLocalAiRuntime({
   startBasaltFn = startLocalBasalt,
   startStrataFn = startLocalStrata,
   startUnslothFn = startLocalUnsloth,
-  stopUnslothFn = stopLocalUnsloth
+  stopUnslothFn = stopLocalUnsloth,
+  startGpt4AllFn = startLocalGpt4All,
+  stopGpt4AllFn = stopLocalGpt4All
 } = {}) {
   const target = String(engine || 'auto').trim().toLowerCase();
   const actions = [];
@@ -3711,7 +3715,47 @@ export async function switchLocalAiRuntime({
   };
 
   const unslothExclusive = unslothConfig?.vramExclusive !== false;
-  if (target === 'unsloth') {
+  const gpt4allExclusive = gpt4allConfig?.vramExclusive !== false;
+  if (target === 'gpt4all') {
+    if (gpt4allExclusive && !allowCoexist) {
+      const [preOllama, preStrata, preBasalt, preMagnitude, preUnsloth] = await Promise.all([
+        getOllamaDetails(ollamaUrl).catch(() => ({ available: false, loadedModels: [] })),
+        getStrataDetails(strataUrl).catch(() => ({ available: false, starting: false })),
+        getBasaltDetails(basaltUrl).catch(() => ({ available: false, starting: false })),
+        getMagnitudeDetails(magnitudeUrl).catch(() => ({ available: false, starting: false })),
+        getUnslothDetails(unslothUrl, { unslothConfig, timeoutMs: 1200 }).catch(() => ({ available: false }))
+      ]);
+      const [olStop, stStop, baStop, mgStop, unStop] = await Promise.all([
+        stopOllamaFn(ollamaUrl, { sudoPassword, disableAutostart: true }).catch((err) => ({ ok: false, stillRunning: preOllama.available, error: err?.message })),
+        (preStrata.available || preStrata.starting || preStrata.serviceActive)
+          ? stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null)
+          : Promise.resolve(null),
+        (preBasalt.available || preBasalt.starting || preBasalt.serviceActive)
+          ? stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null)
+          : Promise.resolve(null),
+        (preMagnitude.available || preMagnitude.starting || preMagnitude.serviceActive)
+          ? stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => null)
+          : Promise.resolve(null),
+        preUnsloth.available && unslothExclusive
+          ? stopUnslothFn(unslothUrl, { unslothConfig }).catch(() => null)
+          : Promise.resolve(null)
+      ]);
+      assertOllamaStopped(olStop);
+      if (olStop?.unloaded?.length) actions.push(`Đã giải phóng VRAM Ollama (${olStop.unloaded.join(', ')})`);
+      else if (preOllama.available && !olStop?.ollama?.available) actions.push('Đã dừng Ollama (:11434)');
+      if (stStop?.ok) actions.push('Đã dừng Strata (:11435)');
+      if (baStop?.ok) actions.push('Đã dừng Basalt (:11436)');
+      if (mgStop?.ok) actions.push('Đã dừng Magnitude (:10100)');
+      if (unStop?.ok) actions.push('Đã dừng Unsloth Studio');
+    }
+    const g4Start = await startGpt4AllFn(gpt4allUrl, { gpt4allConfig }).catch((err) => ({ ok: false, error: err.message }));
+    if (!g4Start?.ok) {
+      throw new Error(g4Start?.error || 'Không khởi động được GPT4All.');
+    }
+    actions.push(g4Start.starting
+      ? `GPT4All đang khởi động (${g4Start.gpt4all?.baseUrl || gpt4allUrl})`
+      : `GPT4All sẵn sàng tại ${g4Start.gpt4all?.baseUrl || gpt4allUrl}`);
+  } else if (target === 'unsloth') {
     if (unslothExclusive && !allowCoexist) {
       const [preOllama, preStrata, preBasalt, preMagnitude] = await Promise.all([
         getOllamaDetails(ollamaUrl).catch(() => ({ available: false, loadedModels: [] })),
@@ -3904,13 +3948,21 @@ export async function switchLocalAiRuntime({
       if (unStop?.ok) actions.push('Đã dừng Unsloth Studio để nhường VRAM');
     }
   }
+  if (target !== 'gpt4all' && target !== 'auto' && gpt4allExclusive && !allowCoexist) {
+    const preG4 = await getGpt4AllDetails(gpt4allUrl, { gpt4allConfig, timeoutMs: 1200 }).catch(() => ({ available: false }));
+    if (preG4?.available) {
+      const g4Stop = await stopGpt4AllFn(gpt4allUrl, { gpt4allConfig }).catch(() => null);
+      if (g4Stop?.ok) actions.push('Đã dừng GPT4All để nhường VRAM');
+    }
+  }
 
-  const [ollama, strata, basalt, magnitude, unsloth] = await Promise.all([
+  const [ollama, strata, basalt, magnitude, unsloth, gpt4all] = await Promise.all([
     getOllamaDetails(ollamaUrl).catch(() => ({ available: false, models: [], loadedModels: [] })),
     getStrataDetails(strataUrl).catch(() => ({ available: false, installed: false, models: [] })),
     getBasaltDetails(basaltUrl).catch(() => ({ available: false, installed: false, models: [] })),
     getMagnitudeDetails(magnitudeUrl).catch(() => ({ available: false, installed: false, models: [] })),
-    getUnslothDetails(unslothUrl, { unslothConfig, timeoutMs: 1500 }).catch(() => ({ available: false, installed: false, models: [] }))
+    getUnslothDetails(unslothUrl, { unslothConfig, timeoutMs: 1500 }).catch(() => ({ available: false, installed: false, models: [] })),
+    getGpt4AllDetails(gpt4allUrl, { gpt4allConfig, timeoutMs: 1500 }).catch(() => ({ available: false, installed: false, models: [] }))
   ]);
 
   return {
@@ -3921,7 +3973,8 @@ export async function switchLocalAiRuntime({
     strata,
     basalt,
     magnitude,
-    unsloth
+    unsloth,
+    gpt4all
   };
 }
 
@@ -4180,6 +4233,272 @@ export async function stopLocalUnsloth(unslothUrl = DEFAULT_UNSLOTH_URL, { unslo
   return { ok: true, stopped: !unsloth?.available, unsloth };
 }
 
+export const DEFAULT_GPT4ALL_URL = 'http://127.0.0.1:4891';
+let managedGpt4AllChild = null;
+
+export function getDefaultGpt4AllModelsDir() {
+  const home = os.homedir();
+  if (process.platform === 'win32') {
+    const localApp = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    return path.join(localApp, 'nomic.ai', 'GPT4All');
+  }
+  if (process.platform === 'darwin') {
+    return path.join(home, 'Library', 'Application Support', 'nomic.ai', 'GPT4All');
+  }
+  return path.join(home, '.local', 'share', 'nomic.ai', 'GPT4All');
+}
+
+export function findGpt4AllBinary(env = getEnhancedEnv()) {
+  const home = os.homedir();
+  const candidates = [];
+  if (process.platform === 'win32') {
+    const localApp = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    candidates.push(
+      path.join(localApp, 'nomic.ai', 'GPT4All', 'bin', 'chat.exe'),
+      path.join(home, 'gpt4all', 'bin', 'chat.exe'),
+      'C:\\Program Files\\GPT4All\\bin\\chat.exe'
+    );
+  } else if (process.platform === 'darwin') {
+    candidates.push(
+      '/Applications/gpt4all.app/Contents/MacOS/chat',
+      path.join(home, 'Applications', 'gpt4all.app', 'Contents', 'MacOS', 'chat'),
+      '/usr/local/bin/gpt4all'
+    );
+  } else {
+    candidates.push(
+      path.join(home, 'gpt4all', 'bin', 'chat'),
+      '/opt/gpt4all/bin/chat',
+      '/usr/local/bin/gpt4all',
+      path.join(home, '.local', 'bin', 'gpt4all')
+    );
+  }
+  const foundFile = candidates.find((p) => {
+    try { return fs.existsSync(p); } catch { return false; }
+  });
+  const binPath = foundFile || findExecutableInPath('gpt4all', env) || null;
+  const modelsDir = getDefaultGpt4AllModelsDir();
+  const cacheDir = path.join(home, '.cache', 'gpt4all');
+  const resolvedDir = fs.existsSync(modelsDir) ? modelsDir : (fs.existsSync(cacheDir) ? cacheDir : '');
+  return { binPath, modelsDir: resolvedDir };
+}
+
+export function scanGpt4AllModelFiles(customDir = '') {
+  const dirs = [];
+  if (customDir) dirs.push(customDir);
+  dirs.push(getDefaultGpt4AllModelsDir(), path.join(os.homedir(), '.cache', 'gpt4all'));
+  const files = new Set();
+  for (const d of dirs) {
+    if (!d) continue;
+    try {
+      if (!fs.existsSync(d)) continue;
+      for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+        if (ent.isFile() && /\.gguf$/i.test(ent.name)) {
+          files.add(ent.name);
+        }
+      }
+    } catch {}
+  }
+  return [...files];
+}
+
+export function normalizeGpt4AllBaseUrl(rawUrl) {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return DEFAULT_GPT4ALL_URL;
+  const withProto = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+  try {
+    const u = new URL(withProto);
+    const cleanedPath = u.pathname.replace(/(?:\/+(?:v1|models|chat\/completions))+\/?$/i, '');
+    return `${u.origin}${cleanedPath && cleanedPath !== '/' ? cleanedPath : ''}`;
+  } catch {
+    return DEFAULT_GPT4ALL_URL;
+  }
+}
+
+export function getGpt4AllCandidateUrls(gpt4allUrl = DEFAULT_GPT4ALL_URL, gpt4allConfig = null) {
+  const out = [];
+  const push = (val) => {
+    if (!val) return;
+    const norm = normalizeGpt4AllBaseUrl(val);
+    if (norm && !out.includes(norm)) out.push(norm);
+  };
+  if (gpt4allConfig?.endpointUrl) push(gpt4allConfig.endpointUrl);
+  if (gpt4allConfig?.port) push(`http://127.0.0.1:${Number(gpt4allConfig.port) || 4891}`);
+  push(gpt4allUrl || process.env.GPT4ALL_URL || DEFAULT_GPT4ALL_URL);
+  push('http://127.0.0.1:4891');
+  return out;
+}
+
+export async function getGpt4AllDetails(
+  gpt4allUrl = DEFAULT_GPT4ALL_URL,
+  { apiKey = '', gpt4allConfig = null, modelsDir = '', timeoutMs = 2500 } = {}
+) {
+  const env = getEnhancedEnv();
+  const { binPath, modelsDir: detectedDir } = findGpt4AllBinary(env);
+  const localModelFiles = scanGpt4AllModelFiles(modelsDir || detectedDir);
+  const installed = Boolean(binPath || detectedDir || localModelFiles.length > 0);
+  const candidates = getGpt4AllCandidateUrls(gpt4allUrl, gpt4allConfig);
+  const headers = {};
+  if (apiKey) headers.Authorization = `Bearer ${String(apiKey).trim()}`;
+
+  for (const base of candidates) {
+    const endpoints = [
+      { modelsUrl: `${base}/v1/models`, apiBase: `${base}/v1` },
+      { modelsUrl: `${base}/models`, apiBase: `${base}/v1` }
+    ];
+    for (const ep of endpoints) {
+      const started = performance.now();
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        let res;
+        try {
+          res = await fetch(ep.modelsUrl, { headers, signal: controller.signal });
+        } finally {
+          clearTimeout(timer);
+        }
+        const latencyMs = Math.max(1, Math.round(performance.now() - started));
+        if (res.ok) {
+          const payload = await res.json().catch(() => ({}));
+          const rawList = Array.isArray(payload.data)
+            ? payload.data
+            : (Array.isArray(payload.models) ? payload.models : []);
+          const models = rawList
+            .map((m) => {
+              const name = String(m?.id || m?.name || '').trim();
+              if (!name) return null;
+              return { name, id: name, ownedBy: m?.owned_by || 'gpt4all', loaded: true };
+            })
+            .filter(Boolean);
+          const preferredModel = String(gpt4allConfig?.model || '').trim();
+          return {
+            available: true,
+            installed: true,
+            starting: false,
+            serviceActive: true,
+            statusDetail: '',
+            binPath: binPath || null,
+            modelsDir: modelsDir || detectedDir || '',
+            localModelFiles,
+            version: '',
+            baseUrl: base,
+            apiBaseUrl: ep.apiBase,
+            models,
+            loadedModels: models.map((m) => ({ name: m.name, vramGb: 0 })),
+            activeModel: preferredModel || models[0]?.name || localModelFiles[0] || 'auto',
+            latencyMs,
+            authRequired: false
+          };
+        }
+        if (res.status === 401 || res.status === 403) {
+          return {
+            available: true,
+            installed: true,
+            starting: false,
+            serviceActive: true,
+            statusDetail: '',
+            binPath: binPath || null,
+            modelsDir: modelsDir || detectedDir || '',
+            localModelFiles,
+            version: '',
+            baseUrl: base,
+            apiBaseUrl: ep.apiBase,
+            models: [],
+            loadedModels: [],
+            activeModel: String(gpt4allConfig?.model || '').trim() || 'auto',
+            latencyMs,
+            authRequired: true
+          };
+        }
+      } catch {}
+    }
+  }
+
+  return {
+    available: false,
+    installed,
+    starting: false,
+    serviceActive: false,
+    statusDetail: '',
+    binPath: binPath || null,
+    modelsDir: modelsDir || detectedDir || '',
+    localModelFiles,
+    version: '',
+    baseUrl: candidates[0] || DEFAULT_GPT4ALL_URL,
+    apiBaseUrl: `${candidates[0] || DEFAULT_GPT4ALL_URL}/v1`,
+    models: localModelFiles.map((f) => ({ name: f, id: f, ownedBy: 'gpt4all', loaded: false })),
+    loadedModels: [],
+    activeModel: String(gpt4allConfig?.model || '').trim() || localModelFiles[0] || '',
+    latencyMs: null,
+    authRequired: false
+  };
+}
+
+export async function startLocalGpt4All(gpt4allUrl = DEFAULT_GPT4ALL_URL, { gpt4allConfig = null } = {}) {
+  const existing = await getGpt4AllDetails(gpt4allUrl, { gpt4allConfig, timeoutMs: 1800 }).catch(() => ({ available: false }));
+  if (existing?.available) {
+    return { ok: true, alreadyRunning: true, starting: false, gpt4all: existing };
+  }
+  const env = getEnhancedEnv();
+  const { binPath } = findGpt4AllBinary(env);
+  if (!binPath) {
+    return {
+      ok: false,
+      error: 'Chưa cài GPT4All trên máy này (tải GPT4All Desktop tại nomic.ai/gpt4all và bật "Enable Local API Server" cổng 4891, hoặc nhập Endpoint ngoài).'
+    };
+  }
+  const extraArgs = sanitizeSafeExtraArgs(gpt4allConfig?.extraArgs || '');
+  try {
+    const child = spawn(binPath, extraArgs, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env
+    });
+    child.unref();
+    managedGpt4AllChild = child;
+    child.on('exit', () => {
+      if (managedGpt4AllChild === child) managedGpt4AllChild = null;
+    });
+  } catch (err) {
+    return { ok: false, error: `Không khởi chạy được GPT4All (${err?.message || err}).` };
+  }
+
+  let details = null;
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((r) => setTimeout(r, 500));
+    details = await getGpt4AllDetails(gpt4allUrl, { gpt4allConfig, timeoutMs: 1200 }).catch(() => null);
+    if (details?.available) break;
+  }
+  return {
+    ok: true,
+    starting: !details?.available,
+    gpt4all: details || { available: false, installed: true, starting: true, baseUrl: normalizeGpt4AllBaseUrl(gpt4allConfig?.endpointUrl || gpt4allUrl) }
+  };
+}
+
+export async function stopLocalGpt4All(gpt4allUrl = DEFAULT_GPT4ALL_URL, { gpt4allConfig = null } = {}) {
+  const child = managedGpt4AllChild;
+  managedGpt4AllChild = null;
+  if (child && child.pid) {
+    try {
+      if (process.platform === 'win32') {
+        await execFileAsync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { timeout: 4000, windowsHide: true }).catch(() => {});
+      } else {
+        try { process.kill(-child.pid, 'SIGTERM'); } catch {
+          try { child.kill('SIGTERM'); } catch {}
+        }
+      }
+    } catch {}
+  }
+  if (process.platform === 'win32') {
+    await execFileAsync('taskkill', ['/IM', 'chat.exe', '/F'], { timeout: 4000, windowsHide: true }).catch(() => {});
+  } else {
+    await execFileAsync('pkill', ['-f', 'gpt4all.*chat'], { timeout: 3000 }).catch(() => {});
+  }
+  const gpt4all = await getGpt4AllDetails(gpt4allUrl, { gpt4allConfig, timeoutMs: 1200 }).catch(() => ({ available: false }));
+  return { ok: true, stopped: !gpt4all?.available, gpt4all };
+}
+
 export async function benchmarkLocalEngines({
   ollamaUrl = 'http://127.0.0.1:11434',
   strataUrl = DEFAULT_STRATA_URL,
@@ -4187,15 +4506,18 @@ export async function benchmarkLocalEngines({
   magnitudeUrl = DEFAULT_MAGNITUDE_URL,
   unslothUrl = DEFAULT_UNSLOTH_URL,
   unslothConfig = null,
+  gpt4allUrl = DEFAULT_GPT4ALL_URL,
+  gpt4allConfig = null,
   strataApiKey = ''
 } = {}) {
   const oStart = performance.now();
-  const [ollama, strata, basalt, magnitude, unsloth] = await Promise.all([
+  const [ollama, strata, basalt, magnitude, unsloth, gpt4all] = await Promise.all([
     getOllamaDetails(ollamaUrl).then((d) => ({ ...d, latencyMs: Math.max(1, Math.round(performance.now() - oStart)) })),
     getStrataDetails(strataUrl, { apiKey: strataApiKey }),
     getBasaltDetails(basaltUrl),
     getMagnitudeDetails(magnitudeUrl),
-    getUnslothDetails(unslothUrl, { unslothConfig })
+    getUnslothDetails(unslothUrl, { unslothConfig }),
+    getGpt4AllDetails(gpt4allUrl, { gpt4allConfig })
   ]);
 
   const candidates = [];
@@ -4204,6 +4526,7 @@ export async function benchmarkLocalEngines({
   if (basalt.available) candidates.push({ name: 'basalt', lat: basalt.latencyMs ?? Infinity });
   if (magnitude.available) candidates.push({ name: 'magnitude', lat: magnitude.latencyMs ?? Infinity });
   if (unsloth.available) candidates.push({ name: 'unsloth', lat: unsloth.latencyMs ?? Infinity });
+  if (gpt4all.available) candidates.push({ name: 'gpt4all', lat: gpt4all.latencyMs ?? Infinity });
   candidates.sort((a, b) => a.lat - b.lat);
   const fasterEngine = candidates[0]?.name || 'none';
 
@@ -4247,6 +4570,14 @@ export async function benchmarkLocalEngines({
       latencyMs: unsloth.available ? unsloth.latencyMs : null,
       modelCount: (unsloth.models || []).length,
       activeModel: unsloth.activeModel || ''
+    },
+    gpt4all: {
+      available: Boolean(gpt4all.available),
+      baseUrl: gpt4all.baseUrl || gpt4allUrl,
+      apiBaseUrl: gpt4all.apiBaseUrl || `${gpt4allUrl}/v1`,
+      latencyMs: gpt4all.available ? gpt4all.latencyMs : null,
+      modelCount: (gpt4all.models || []).length,
+      activeModel: gpt4all.activeModel || ''
     }
   };
 }

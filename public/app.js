@@ -6143,7 +6143,7 @@ document.getElementById('wol-manual-form').addEventListener('submit', async (e) 
 // ==========================================
 let lastAiFleetFp = '';
 let selectedAiStationNodeId = '';
-const selectedAiStationEngineTab = new Map(); // nodeId -> 'ollama' | 'strata' | 'basalt' | 'magnitude' | 'unsloth'
+const selectedAiStationEngineTab = new Map(); // nodeId -> 'ollama' | 'strata' | 'basalt' | 'magnitude' | 'unsloth' | 'gpt4all'
 const switchingModelNodes = new Map();
 const openAiTuningPanels = new Set();
 
@@ -6155,7 +6155,7 @@ window.selectAiStationNode = function selectAiStationNode(nodeId) {
 
 window.selectAiStationEngineTab = function selectAiStationEngineTab(nodeId, engineKey) {
   const cleanId = String(nodeId || '');
-  const cleanEng = ['ollama', 'strata', 'basalt', 'magnitude', 'unsloth'].includes(String(engineKey)) ? String(engineKey) : 'ollama';
+  const cleanEng = ['ollama', 'strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all'].includes(String(engineKey)) ? String(engineKey) : 'ollama';
   if (cleanId) selectedAiStationEngineTab.set(cleanId, cleanEng);
   lastAiFleetFp = '';
   renderMobileChatAndSwarm();
@@ -6427,7 +6427,10 @@ function renderMobileChatAndSwarm() {
               const unslothOn = Boolean(rawNode.unsloth?.available ?? r.unslothAvailable);
               const unslothStarting = Boolean(rawNode.unsloth?.starting ?? r.unslothStarting);
               const unslothInstalled = Boolean(rawNode.unsloth?.installed || r.unslothInstalled || unslothOn || unslothStarting);
-              const activeCount = [ollamaOn, strataOn || strataStarting, basaltOn || basaltStarting, magnitudeOn || magnitudeStarting, unslothOn || unslothStarting].filter(Boolean).length;
+              const gpt4allOn = Boolean(rawNode.gpt4all?.available ?? r.gpt4allAvailable);
+              const gpt4allStarting = Boolean(rawNode.gpt4all?.starting ?? r.gpt4allStarting);
+              const gpt4allInstalled = Boolean(rawNode.gpt4all?.installed || r.gpt4allInstalled || gpt4allOn || gpt4allStarting);
+              const activeCount = [ollamaOn, strataOn || strataStarting, basaltOn || basaltStarting, magnitudeOn || magnitudeStarting, unslothOn || unslothStarting, gpt4allOn || gpt4allStarting].filter(Boolean).length;
               const dualOn = activeCount > 1;
               const syncLead = Boolean(rawNode.isSelf || r.isSelf || r.nodeId === sw.leadAi?.nodeId);
               const rec = (typeof computeClientLocalAiRecommendation === 'function')
@@ -6452,6 +6455,10 @@ function renderMobileChatAndSwarm() {
                 ? `<span class="pill pill-ok">🦥 Unsloth: ${escapeHtml(rawNode.unsloth?.activeModel || r.unslothModels?.[0] || ':8888')}</span>`
                 : unslothStarting
                 ? '<span class="pill pill-busy">⏳ Unsloth đang khởi động...</span>'
+                : gpt4allOn
+                ? `<span class="pill pill-ok">🧠 GPT4All: ${escapeHtml(rawNode.gpt4all?.activeModel || r.gpt4allModels?.[0] || ':4891')}</span>`
+                : gpt4allStarting
+                ? '<span class="pill pill-busy">⏳ GPT4All đang khởi động...</span>'
                 : strataOn
                 ? `<span class="pill pill-ok">⚡ Strata: ${escapeHtml(rawNode.strata?.activeModel || r.strataModels?.[0] || ':11435')}</span>`
                 : strataStarting
@@ -6467,6 +6474,7 @@ function renderMobileChatAndSwarm() {
               const baCfg = localCfg.basalt || {};
               const maCfg = localCfg.magnitude || {};
               const unCfg = localCfg.unsloth || {};
+              const g4Cfg = localCfg.gpt4all || {};
               const curNumCtx = Number(olCfg.ollamaNumCtx ?? (rawNode.isSelf ? meshData?.contextConfig?.ollamaNumCtx : 0)) || 0;
               const curChatTurns = Number(olCfg.chatContextMessages ?? (rawNode.isSelf ? meshData?.contextConfig?.chatContextMessages : 16)) || 16;
               const curIdleMin = Number(rawNode.strataIdleAutoStopMin ?? stCfg.idleAutoStopMin ?? r.strataIdleAutoStopMin ?? 0) || 0;
@@ -6476,11 +6484,13 @@ function renderMobileChatAndSwarm() {
               const baPanelKey = `basalt-${r.nodeId}`;
               const maPanelKey = `magnitude-${r.nodeId}`;
               const unPanelKey = `unsloth-${r.nodeId}`;
+              const g4PanelKey = `gpt4all-${r.nodeId}`;
               const olOpenAttr = openAiTuningPanels.has(olPanelKey) ? 'open' : '';
               const stOpenAttr = openAiTuningPanels.has(stPanelKey) ? 'open' : '';
               const baOpenAttr = openAiTuningPanels.has(baPanelKey) ? 'open' : '';
               const maOpenAttr = openAiTuningPanels.has(maPanelKey) ? 'open' : '';
               const unOpenAttr = openAiTuningPanels.has(unPanelKey) ? 'open' : '';
+              const g4OpenAttr = openAiTuningPanels.has(g4PanelKey) ? 'open' : '';
 
               const ctxPresets = [0, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
               if (curNumCtx > 0 && !ctxPresets.includes(curNumCtx)) {
@@ -6862,12 +6872,80 @@ function renderMobileChatAndSwarm() {
                   </details>
                 </div>`;
 
+              const g4StatusTxt = gpt4allOn
+                ? `Đang chạy :${g4Cfg.port || 4891}${rawNode.gpt4all?.activeModel ? ` • ${rawNode.gpt4all.activeModel}` : ''}`
+                : gpt4allStarting
+                ? 'Đang khởi động GPT4All...'
+                : gpt4allInstalled
+                ? `Đã cài đặt${rawNode.gpt4all?.localModelFiles?.length ? ` (${rawNode.gpt4all.localModelFiles.length} GGUF)` : ''} (Đang tắt)`
+                : 'Chưa cài (tải GPT4All Desktop & bật Local API Server :4891 hoặc nhập Endpoint ngoài)';
+
+              const gpt4allSubpanel = `
+                <div class="ai-station-subpanel">
+                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                    <strong>🧠 GPT4All (:${Number(g4Cfg.port) || 4891} • Local OpenAI API / GGUF)</strong>
+                    <span class="muted small-text">${escapeHtml(g4StatusTxt)}</span>
+                  </div>
+                  <div class="btn-group">
+                    ${(gpt4allOn || gpt4allStarting)
+                      ? `<button type="button" class="btn btn-warn-xs btn-xs" ${!isOnline ? 'disabled' : ''} onclick="stopGpt4AllOnNode('${safeNodeIdAttr}', this)">🛑 Tắt GPT4All</button>`
+                      : `<button type="button" class="btn btn-accent btn-xs" ${!isOnline ? 'disabled' : ''} onclick="startGpt4AllOnNode('${safeNodeIdAttr}', this)">▶️ Bật GPT4All</button>`}
+                  </div>
+                  <details data-ai-panel="${escapeHtml(g4PanelKey)}" ${g4OpenAttr} ontoggle="if(this.open){openAiTuningPanels.add('${escapeJsAttr(g4PanelKey)}')}else{openAiTuningPanels.delete('${escapeJsAttr(g4PanelKey)}')}">
+                    <summary class="clickable small-text">⚙️ <strong>Tùy chỉnh GPT4All</strong> (Endpoint, Port 4891, Model, Auto-Switch, VRAM, Idle Sleep)</summary>
+                    <div class="ai-tuning-grid">
+                      <label style="grid-column:1 / -1;">
+                        <span>Endpoint URL tùy chỉnh (để trống = http://127.0.0.1:4891)</span>
+                        <input id="g4a-url-${safeNodeId}" type="text" maxlength="240" value="${escapeHtml(g4Cfg.endpointUrl || '')}" placeholder="VD: http://127.0.0.1:4891 hoặc http://192.168.34.161:4891" />
+                      </label>
+                      <label>
+                        <span>Phạm vi mạng</span>
+                        <select id="g4a-access-${safeNodeId}">
+                          <option value="local" ${g4Cfg.access !== 'lan' ? 'selected' : ''}>Chỉ máy này (local • 127.0.0.1)</option>
+                          <option value="lan" ${g4Cfg.access === 'lan' ? 'selected' : ''}>LAN (lan — chia sẻ Swarm)</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Cổng dịch vụ</span>
+                        <input id="g4a-port-${safeNodeId}" type="number" min="1025" max="65535" value="${Number(g4Cfg.port) || 4891}" />
+                      </label>
+                      <label>
+                        <span>Model ưu tiên (để trống = tự nhận)</span>
+                        <input id="g4a-model-${safeNodeId}" type="text" maxlength="120" value="${escapeHtml(g4Cfg.model || '')}" placeholder="VD: Llama 3 8B Instruct" />
+                      </label>
+                      <label>
+                        <span>Tự tắt khi rảnh (giải phóng VRAM)</span>
+                        <select id="g4a-idle-${safeNodeId}">
+                          ${[0, 5, 10, 15, 30, 60].map((m) => `<option value="${m}" ${Number(g4Cfg.idleAutoStopMin ?? 10) === m ? 'selected' : ''}>${m === 0 ? 'Không tự tắt (0 phút)' : `${m} phút`}</option>`).join('')}
+                        </select>
+                      </label>
+                      <label style="grid-column:1 / -1;display:flex;gap:8px;align-items:center;cursor:pointer;">
+                        <input id="g4a-autoswitch-${safeNodeId}" type="checkbox" ${g4Cfg.autoSwitch !== false ? 'checked' : ''} />
+                        <span>Cho phép tự động chuyển sang GPT4All (Auto-Switch khi định tuyến Swarm)</span>
+                      </label>
+                      <label style="grid-column:1 / -1;display:flex;gap:8px;align-items:center;cursor:pointer;">
+                        <input id="g4a-vramex-${safeNodeId}" type="checkbox" ${g4Cfg.vramExclusive !== false ? 'checked' : ''} />
+                        <span>Độc quyền VRAM (tự nhường VRAM với Ollama / Strata / Basalt / Magnitude / Unsloth)</span>
+                      </label>
+                      <label style="grid-column:1 / -1;">
+                        <span>Tham số dòng lệnh thêm</span>
+                        <input id="g4a-extra-${safeNodeId}" type="text" maxlength="160" value="${escapeHtml(g4Cfg.extraArgs || '')}" placeholder="VD: --verbose" />
+                      </label>
+                    </div>
+                    <div class="btn-group mt-8" style="justify-content:flex-end;">
+                      <button type="button" class="btn btn-secondary btn-xs" ${!isOnline ? 'disabled' : ''} onclick="saveNodeGpt4AllConfig('${safeNodeIdAttr}', false, this)">💾 Lưu cấu hình GPT4All</button>
+                      <button type="button" class="btn btn-primary btn-xs" ${!isOnline ? 'disabled' : ''} onclick="saveNodeGpt4AllConfig('${safeNodeIdAttr}', true, this)">🔄 Lưu &amp; Khởi động lại GPT4All</button>
+                    </div>
+                  </details>
+                </div>`;
+
               const defaultEngTab = (() => {
                 if (selectedAiStationEngineTab.has(r.nodeId)) return selectedAiStationEngineTab.get(r.nodeId);
-                if (['strata', 'basalt', 'magnitude', 'unsloth', 'ollama'].includes(pref)) return pref;
+                if (['strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all', 'ollama'].includes(pref)) return pref;
                 if (basaltOn && !ollamaOn) return 'basalt';
                 if (magnitudeOn && !ollamaOn) return 'magnitude';
                 if (unslothOn && !ollamaOn) return 'unsloth';
+                if (gpt4allOn && !ollamaOn) return 'gpt4all';
                 if (strataOn && !ollamaOn) return 'strata';
                 return 'ollama';
               })();
@@ -6879,6 +6957,7 @@ function renderMobileChatAndSwarm() {
                   <button type="button" class="ai-engine-tab-btn ${activeEngTab === 'basalt' ? 'is-active' : ''}" onclick="selectAiStationEngineTab('${safeNodeIdAttr}', 'basalt')">🪨 Basalt ${basaltOn ? '●' : (basaltInstalled ? '○' : '')}</button>
                   <button type="button" class="ai-engine-tab-btn ${activeEngTab === 'magnitude' ? 'is-active' : ''}" onclick="selectAiStationEngineTab('${safeNodeIdAttr}', 'magnitude')">🧲 Magnitude ${magnitudeOn ? '●' : (magnitudeInstalled ? '○' : '')}</button>
                   <button type="button" class="ai-engine-tab-btn ${activeEngTab === 'unsloth' ? 'is-active' : ''}" onclick="selectAiStationEngineTab('${safeNodeIdAttr}', 'unsloth')">🦥 Unsloth ${unslothOn ? '●' : (unslothInstalled ? '○' : '')}</button>
+                  <button type="button" class="ai-engine-tab-btn ${activeEngTab === 'gpt4all' ? 'is-active' : ''}" onclick="selectAiStationEngineTab('${safeNodeIdAttr}', 'gpt4all')">🧠 GPT4All ${gpt4allOn ? '●' : (gpt4allInstalled ? '○' : '')}</button>
                 </div>`;
               const ctxQuickRow = `
                 <div class="ai-ctx-presets">
@@ -6891,7 +6970,9 @@ function renderMobileChatAndSwarm() {
                   ? basaltSubpanel
                   : (activeEngTab === 'magnitude'
                     ? magnitudeSubpanel
-                    : (activeEngTab === 'unsloth' ? unslothSubpanel : `${ctxQuickRow}${ollamaSubpanel}`)));
+                    : (activeEngTab === 'unsloth'
+                      ? unslothSubpanel
+                      : (activeEngTab === 'gpt4all' ? gpt4allSubpanel : `${ctxQuickRow}${ollamaSubpanel}`))));
 
               return `
                 <div class="ai-station-card ${isOnline ? '' : 'offline'}">
@@ -6911,6 +6992,7 @@ function renderMobileChatAndSwarm() {
                       <button type="button" class="${modeBtnCls('basalt')}" ${!isOnline || !basaltInstalled ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'basalt', { manageRuntime: true, syncLeadAi: ${syncLead} })">🪨 Chỉ Basalt${rec?.recommended === 'basalt' ? ' ★' : (!rec?.basaltCompatible ? ' ⚠️' : '')}</button>
                       <button type="button" class="${modeBtnCls('magnitude')}" ${!isOnline || !magnitudeInstalled ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'magnitude', { manageRuntime: true, syncLeadAi: ${syncLead} })">🧲 Chỉ Magnitude</button>
                       <button type="button" class="${modeBtnCls('unsloth')}" ${!isOnline || (!unslothInstalled && !unCfg.endpointUrl) ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'unsloth', { manageRuntime: true, syncLeadAi: ${syncLead} })">🦥 Chỉ Unsloth</button>
+                      <button type="button" class="${modeBtnCls('gpt4all')}" ${!isOnline || (!gpt4allInstalled && !g4Cfg.endpointUrl) ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'gpt4all', { manageRuntime: true, syncLeadAi: ${syncLead} })">🧠 Chỉ GPT4All</button>
                       <button type="button" class="${modeBtnCls('none')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'none', { manageRuntime: true, syncLeadAi: ${syncLead} })">⛔ Tắt Local AI</button>
                       <button type="button" class="${modeBtnCls('auto')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'auto', { manageRuntime: true, syncLeadAi: ${syncLead} })">🤖 Tự động</button>
                     </div>
@@ -7150,7 +7232,8 @@ const LOCAL_ENGINE_META = [
   { key: 'strata', icon: '⚡', label: 'Strata', port: 11435 },
   { key: 'basalt', icon: '🪨', label: 'Basalt', port: 11436 },
   { key: 'magnitude', icon: '🧲', label: 'Magnitude', port: 10100 },
-  { key: 'unsloth', icon: '🦥', label: 'Unsloth', port: 8888 }
+  { key: 'unsloth', icon: '🦥', label: 'Unsloth', port: 8888 },
+  { key: 'gpt4all', icon: '🧠', label: 'GPT4All', port: 4891 }
 ];
 
 function localEngineToggleDesired(node, key) {
@@ -7168,6 +7251,7 @@ function localEngineInstalled(node, key) {
   if (key === 'basalt') return Boolean(node.basalt?.installed || node.basalt?.available || node.basalt?.starting);
   if (key === 'magnitude') return Boolean(node.magnitude?.installed || node.magnitude?.available || node.magnitude?.starting);
   if (key === 'unsloth') return Boolean(node.unsloth?.installed || node.unsloth?.available || node.unsloth?.starting || node.localAiConfig?.unsloth?.endpointUrl);
+  if (key === 'gpt4all') return Boolean(node.gpt4all?.installed || node.gpt4all?.available || node.gpt4all?.starting || node.localAiConfig?.gpt4all?.endpointUrl);
   return false;
 }
 
@@ -7178,6 +7262,7 @@ function localEngineRunning(node, key) {
   if (key === 'basalt') return Boolean(node.basalt?.available || node.basalt?.starting);
   if (key === 'magnitude') return Boolean(node.magnitude?.available || node.magnitude?.starting);
   if (key === 'unsloth') return Boolean(node.unsloth?.available || node.unsloth?.starting);
+  if (key === 'gpt4all') return Boolean(node.gpt4all?.available || node.gpt4all?.starting);
   return false;
 }
 
@@ -7254,9 +7339,10 @@ window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true,
     basalt: '🪨 Chỉ Basalt (:11436)',
     magnitude: '🧲 Chỉ Magnitude (:10100)',
     unsloth: '🦥 Chỉ Unsloth (:8888)',
+    gpt4all: '🧠 Chỉ GPT4All (:4891)',
     none: '⛔ Tắt Local AI'
   };
-  if (manageRuntime && (cleanEngine === 'strata' || cleanEngine === 'basalt' || cleanEngine === 'magnitude' || cleanEngine === 'unsloth' || cleanEngine === 'ollama' || cleanEngine === 'none')) {
+  if (manageRuntime && (cleanEngine === 'strata' || cleanEngine === 'basalt' || cleanEngine === 'magnitude' || cleanEngine === 'unsloth' || cleanEngine === 'gpt4all' || cleanEngine === 'ollama' || cleanEngine === 'none')) {
     showToast(`⏳ Đang áp dụng chế độ ${labelMap[cleanEngine]} (dọn VRAM & đồng bộ tự khởi động)...`);
   }
   try {
@@ -8119,6 +8205,108 @@ window.saveNodeBasaltConfig = async function (nodeId, restartBasalt = false, btn
     showToast(restartBasalt
       ? '🔄 Đã lưu cấu hình Basalt & gửi lệnh khởi động lại dịch vụ!'
       : '✅ Đã lưu cấu hình chuyên sâu Basalt AI!');
+    lastAiFleetFp = '';
+    await fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = origText;
+    }
+  }
+};
+
+window.startGpt4AllOnNode = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang bật GPT4All...'; }
+  try {
+    const { res, data, cancelled } = await postLocalAiSwitchWithSudo(nodeId, '/api/ai-control/start-gpt4all', {
+      targetNodeId: nodeId
+    });
+    if (cancelled) {
+      showToast('⚠️ Đã hủy bật GPT4All vì chưa nhập mật khẩu sudo để tắt Ollama.');
+      return;
+    }
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Không khởi động được GPT4All');
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+    if (targetNode) {
+      targetNode.preferredLocalEngine = 'gpt4all';
+      if (data.gpt4all) targetNode.gpt4all = data.gpt4all;
+      if (data.unsloth) targetNode.unsloth = data.unsloth;
+      if (data.magnitude) targetNode.magnitude = data.magnitude;
+      if (data.basalt) targetNode.basalt = data.basalt;
+      if (data.strata) targetNode.strata = data.strata;
+      if (data.ollama) targetNode.ollama = data.ollama;
+    }
+    showToast(`✅ ${data.message || 'Đã bật GPT4All!'}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; if (btnEl.textContent === '⏳ Đang bật GPT4All...') btnEl.textContent = origText; }
+  }
+};
+
+window.stopGpt4AllOnNode = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang tắt GPT4All...'; }
+  try {
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/stop-gpt4all', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Không dừng được GPT4All');
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+    if (targetNode) {
+      if (data.preferredLocalEngine) targetNode.preferredLocalEngine = data.preferredLocalEngine;
+      if (data.gpt4all) targetNode.gpt4all = data.gpt4all;
+    }
+    showToast(`🛑 ${data.message || 'Đã tắt GPT4All!'}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; if (btnEl.textContent === '⏳ Đang tắt GPT4All...') btnEl.textContent = origText; }
+  }
+};
+
+window.saveNodeGpt4AllConfig = async function (nodeId, restartGpt4All = false, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = restartGpt4All ? '⏳ Đang khởi động lại...' : '⏳ Đang lưu...';
+  }
+  try {
+    const payload = {
+      targetNodeId: nodeId,
+      section: 'gpt4all',
+      restartGpt4All: Boolean(restartGpt4All),
+      gpt4all: {
+        endpointUrl: String(document.getElementById(`g4a-url-${nodeId}`)?.value || '').trim(),
+        access: String(document.getElementById(`g4a-access-${nodeId}`)?.value || 'local'),
+        port: Number(document.getElementById(`g4a-port-${nodeId}`)?.value || 4891),
+        model: String(document.getElementById(`g4a-model-${nodeId}`)?.value || '').trim(),
+        idleAutoStopMin: Number(document.getElementById(`g4a-idle-${nodeId}`)?.value ?? 10),
+        autoSwitch: Boolean(document.getElementById(`g4a-autoswitch-${nodeId}`)?.checked),
+        vramExclusive: Boolean(document.getElementById(`g4a-vramex-${nodeId}`)?.checked),
+        extraArgs: String(document.getElementById(`g4a-extra-${nodeId}`)?.value || '')
+      }
+    };
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/local-ai-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không lưu được cấu hình GPT4All');
+    showToast(restartGpt4All
+      ? '🔄 Đã lưu tùy chỉnh GPT4All & gửi lệnh khởi động lại!'
+      : '✅ Đã lưu tùy chỉnh GPT4All!');
     lastAiFleetFp = '';
     await fetchMesh();
   } catch (err) {

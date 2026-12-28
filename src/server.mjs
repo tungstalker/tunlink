@@ -244,6 +244,10 @@ import {
   DEFAULT_UNSLOTH_URL,
   startLocalUnsloth,
   stopLocalUnsloth,
+  getGpt4AllDetails,
+  DEFAULT_GPT4ALL_URL,
+  startLocalGpt4All,
+  stopLocalGpt4All,
   updateLinuxMagnitudeServiceUnit,
   switchLocalAiRuntime,
   syncLocalEngineAutostart,
@@ -434,7 +438,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.197';
+let APP_VERSION = '5.25.198';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1108,12 +1112,13 @@ async function syncLocalStrataInPool(strataDetails, { enabled = null } = {}) {
 async function runLocalEmergencyStopAndClean() {
   const stoppedJobs = swarm.cancelActiveJobsForNode(config.nodeId);
   const endedFlows = matrix.endFlowsForNode(config.nodeId);
-  const [ollamaOut, strataOut, basaltOut, magnitudeOut, unslothOut] = await Promise.all([
+  const [ollamaOut, strataOut, basaltOut, magnitudeOut, unslothOut, gpt4allOut] = await Promise.all([
     stopLocalOllama(config.ollamaUrl).catch((e) => ({ ok: false, error: e.message })),
     stopLocalStrata(config.strataUrl || 'http://127.0.0.1:11435').catch((e) => ({ ok: false, error: e.message })),
     stopLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL).catch((e) => ({ ok: false, error: e.message })),
     stopLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).catch((e) => ({ ok: false, error: e.message })),
-    stopLocalUnsloth(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth }).catch((e) => ({ ok: false, error: e.message }))
+    stopLocalUnsloth(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth }).catch((e) => ({ ok: false, error: e.message })),
+    stopLocalGpt4All(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, { gpt4allConfig: config.localAiConfig?.gpt4all }).catch((e) => ({ ok: false, error: e.message }))
   ]);
   if (!strataOut?.strata?.available) {
     await syncLocalStrataInPool({ available: false, models: [] }, { enabled: false }).catch(() => {});
@@ -1131,6 +1136,7 @@ async function runLocalEmergencyStopAndClean() {
     basalt: basaltOut,
     magnitude: magnitudeOut,
     unsloth: unslothOut,
+    gpt4all: gpt4allOut,
     message: `🛑 Đã dừng ${stoppedJobs.length + endedFlows.length} tác vụ và dọn RAM/VRAM Local AI trên ${config.nodeName}.`
   };
 }
@@ -1264,6 +1270,14 @@ localRuntimeSwitcher = new LocalRuntimeSwitcher({
     stop: () => stopLocalUnsloth(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth }),
     isVramExclusive: () => config.localAiConfig?.unsloth?.vramExclusive !== false,
     isIdleStopAllowed: () => Number(config.localAiConfig?.unsloth?.idleAutoStopMin ?? 10) > 0
+  },
+  gpt4allHooks: {
+    baseUrl: `${String(config.localAiConfig?.gpt4all?.endpointUrl || config.gpt4allUrl || DEFAULT_GPT4ALL_URL).replace(/\/+$/, '')}/v1`,
+    getDetails: () => getGpt4AllDetails(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, { gpt4allConfig: config.localAiConfig?.gpt4all, timeoutMs: 2500 }),
+    start: () => startLocalGpt4All(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, { gpt4allConfig: config.localAiConfig?.gpt4all }),
+    stop: () => stopLocalGpt4All(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, { gpt4allConfig: config.localAiConfig?.gpt4all }),
+    isVramExclusive: () => config.localAiConfig?.gpt4all?.vramExclusive !== false,
+    isIdleStopAllowed: () => Number(config.localAiConfig?.gpt4all?.idleAutoStopMin ?? 10) > 0
   }
 });
 
@@ -3857,6 +3871,10 @@ function isServerBusyForUpdate() {
   if (busyState.busy) return true;
   if (antigravityBridge.hasActiveTasks()) return true;
   try {
+    if (globalThis.__tunlinkProjectOrchestrator?.hasActiveRuns?.(STALE_BUSY_MS)) return true;
+    if (globalThis.__tunlinkStudioTasks?.hasActiveTasks?.(STALE_BUSY_MS)) return true;
+  } catch {}
+  try {
     if (swarm?.activeWorkByNode?.size > 0) return true;
     const activeCount = typeof swarm?.getNonStaleActiveJobCount === 'function'
       ? swarm.getNonStaleActiveJobCount(STALE_BUSY_MS)
@@ -5244,17 +5262,18 @@ function syncPeerProfileAfterAiControl(nodeId, patch = {}) {
   discovery.trustedProfiles.set(nodeId, next);
 }
 
-const LOCAL_ENGINE_IDS = ['ollama', 'strata', 'basalt', 'magnitude', 'unsloth'];
+const LOCAL_ENGINE_IDS = ['ollama', 'strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all'];
 
 async function probeLocalEngines() {
-  const [ollama, strata, basalt, magnitude, unsloth] = await Promise.all([
+  const [ollama, strata, basalt, magnitude, unsloth, gpt4all] = await Promise.all([
     getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false })),
     getStrataDetails(config.strataUrl || 'http://127.0.0.1:11435').catch(() => ({ available: false })),
     getBasaltDetails(config.basaltUrl || DEFAULT_BASALT_URL).catch(() => ({ available: false })),
     getMagnitudeDetails(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).catch(() => ({ available: false })),
-    getUnslothDetails(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth }).catch(() => ({ available: false }))
+    getUnslothDetails(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth }).catch(() => ({ available: false })),
+    getGpt4AllDetails(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, { gpt4allConfig: config.localAiConfig?.gpt4all }).catch(() => ({ available: false }))
   ]);
-  return { ollama, strata, basalt, magnitude, unsloth };
+  return { ollama, strata, basalt, magnitude, unsloth, gpt4all };
 }
 
 function computePreferredFromToggles(toggles = {}, statuses = {}) {
@@ -5295,6 +5314,10 @@ async function applyLocalEngineToggle({ engine, enabled, sudoPassword = '' } = {
       result = await startLocalUnsloth(config.unslothUrl || DEFAULT_UNSLOTH_URL, {
         unslothConfig: config.localAiConfig?.unsloth || null
       });
+    } else if (id === 'gpt4all') {
+      result = await startLocalGpt4All(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, {
+        gpt4allConfig: config.localAiConfig?.gpt4all || null
+      });
     } else {
       result = await startLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, {
         magnitudeConfig: config.localAiConfig?.magnitude || null
@@ -5309,6 +5332,8 @@ async function applyLocalEngineToggle({ engine, enabled, sudoPassword = '' } = {
       result = await stopLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL, { disableAutostart: true });
     } else if (id === 'unsloth') {
       result = await stopLocalUnsloth(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth || null });
+    } else if (id === 'gpt4all') {
+      result = await stopLocalGpt4All(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, { gpt4allConfig: config.localAiConfig?.gpt4all || null });
     } else {
       result = await stopLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { disableAutostart: true });
     }
@@ -5538,7 +5563,7 @@ async function buildAndroidToolCtx() {
 }
 
 async function buildTunLinkMcpCtx() {
-  const linkedNodes = await getLinkedNodes();
+  const linkedNodes = await getLinkedNodes({ includeHubSiblings: true });
   return {
     appVersion: APP_VERSION,
     companionManager: studioCompanions,
@@ -5566,48 +5591,86 @@ async function buildTunLinkMcpCtx() {
       if (companionMatch?.apps?.length) return companionMatch.apps;
       return await detectLocalStudioApps();
     },
-    callAi: async ({ prompt = '', systemPrompt = '', nodeId = '', model = '' } = {}) => {
-      const targetNode = nodeId ? linkedNodes.find((n) => n.nodeId === nodeId && n.online) : null;
-      let engine = 'local-ai';
-      let pickedNode = targetNode || linkedNodes.find((n) => n.isSelf && n.online) || linkedNodes.find((n) => n.online);
-      if (pickedNode) {
-        if (pickedNode.basalt?.available) engine = 'basalt';
-        else if (pickedNode.magnitude?.available) engine = 'magnitude';
-        else if (pickedNode.strata?.available) engine = 'strata';
-        else if (pickedNode.ollama?.available) engine = 'local-ai';
+    callAi: async ({ prompt = '', systemPrompt = '', nodeId = '', model = '', product = '', excludeNodeIds = [], signal = null } = {}) => {
+      const excluded = new Set((Array.isArray(excludeNodeIds) ? excludeNodeIds : []).map((id) => String(id || '').trim()).filter(Boolean));
+      const isHeavyCreative = ['design', 'web', 'game'].includes(String(product || '').toLowerCase());
+      const isMobile = (n) => {
+        const plat = String(n?.platform || '').toLowerCase();
+        const dt = String(n?.deviceType || n?.role || '').toLowerCase();
+        return plat.includes('android') || plat.includes('ios') || dt.includes('mobile') || dt.includes('phone');
+      };
+      const hasLocalEngine = (n) => Boolean(n && (n.basalt?.available || n.magnitude?.available || n.strata?.available || n.unsloth?.available || n.gpt4all?.available || n.ollama?.available));
+      const pickEngineForNode = (n) => {
+        if (!n) return 'local-ai';
+        if (n.basalt?.available) return 'basalt';
+        if (n.magnitude?.available) return 'magnitude';
+        if (n.strata?.available) return 'strata';
+        if (n.unsloth?.available) return 'unsloth';
+        if (n.gpt4all?.available) return 'gpt4all';
+        return 'local-ai';
+      };
+      const vramScore = (n) => Number(n?.vramGb || n?.gpuVramGb || 0) * 100 + Number(n?.aiScore || 0);
+
+      const onlineNodes = linkedNodes.filter((n) => n && n.online !== false);
+      const targetNode = nodeId && !excluded.has(String(nodeId))
+        ? onlineNodes.find((n) => n.nodeId === nodeId)
+        : null;
+      const rankedCandidates = onlineNodes
+        .filter((n) => !excluded.has(String(n.nodeId || '')) && hasLocalEngine(n) && (!isHeavyCreative || !isMobile(n)))
+        .sort((a, b) => vramScore(b) - vramScore(a));
+      const tryNodes = [];
+      if (targetNode && hasLocalEngine(targetNode)) tryNodes.push(targetNode);
+      for (const cand of rankedCandidates) {
+        if (!tryNodes.some((x) => x.nodeId === cand.nodeId)) tryNodes.push(cand);
       }
+
       const messages = [];
       if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
       messages.push({ role: 'user', content: prompt });
 
-      if (pickedNode && (pickedNode.basalt?.available || pickedNode.magnitude?.available || pickedNode.strata?.available || pickedNode.ollama?.available)) {
+      let lastErr = null;
+      for (const pickedNode of tryNodes.slice(0, 2)) {
+        if (signal?.aborted) break;
+        const engine = pickEngineForNode(pickedNode);
         try {
-          return await swarm.callNodeAi({
+          const out = await swarm.callNodeAi({
             targetNodeId: pickedNode.nodeId,
             engine,
-            model: model || pickedNode[engine]?.activeModel || pickedNode.activeModel || config.activeModel || '',
+            model: (targetNode && pickedNode.nodeId === targetNode.nodeId ? model : '') || pickedNode[engine]?.activeModel || pickedNode.activeModel || (pickedNode.isSelf ? config.activeModel : '') || '',
             messages,
-            prompt
+            prompt,
+            signal
           });
-        } catch {}
+          if (out?.reply && String(out.reply).trim()) return out;
+        } catch (err) {
+          lastErr = err;
+        }
       }
-      if (aiPool && typeof aiPool.chat === 'function') {
-        const ext = await aiPool.chat({ messages, prompt });
-        return {
-          ok: true,
-          nodeId: config.nodeId,
-          nodeName: config.nodeName,
-          engine: 'external-api',
-          model: `${ext.providerName || ext.provider || 'api'}:${ext.model || 'auto'}`,
-          reply: ext.reply || ''
-        };
+      if (!signal?.aborted && aiPool && typeof aiPool.chat === 'function') {
+        try {
+          const ext = await aiPool.chat({ messages, prompt });
+          if (ext?.reply && String(ext.reply).trim()) {
+            return {
+              ok: true,
+              nodeId: config.nodeId,
+              nodeName: config.nodeName,
+              engine: 'external-api',
+              model: `${ext.providerName || ext.provider || 'api'}:${ext.model || 'auto'}`,
+              reply: ext.reply || ''
+            };
+          }
+        } catch (err) {
+          lastErr = err;
+        }
       }
+      if (lastErr) throw lastErr;
       return await swarm.callNodeAi({
-        targetNodeId: pickedNode?.nodeId || config.nodeId,
+        targetNodeId: targetNode?.nodeId || config.nodeId,
         engine: 'local-ai',
         model: model || config.activeModel || config.defaultModel || '',
         messages,
-        prompt
+        prompt,
+        signal
       });
     },
     runNodeCommand: async ({ nodeId = '', command = '', cwd = '' } = {}) => {
@@ -20989,6 +21052,115 @@ async function handleRequestInner(req, res) {
         return sendJson(res, remoteRes.status, data);
       }
 
+      if (req.method === 'POST' && pathname === '/api/ai-control/start-gpt4all') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
+          const g4Cfg = config.localAiConfig?.gpt4all || null;
+          const rt = await switchLocalAiRuntime({
+            engine: 'gpt4all',
+            ollamaUrl: config.ollamaUrl,
+            strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+            basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+            magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+            unslothUrl: config.unslothUrl || DEFAULT_UNSLOTH_URL,
+            gpt4allUrl: config.gpt4allUrl || DEFAULT_GPT4ALL_URL,
+            strataConfig: config.localAiConfig?.strata || null,
+            ollamaConfig: config.localAiConfig?.ollama || null,
+            basaltConfig: config.localAiConfig?.basalt || null,
+            magnitudeConfig: config.localAiConfig?.magnitude || null,
+            unslothConfig: config.localAiConfig?.unsloth || null,
+            gpt4allConfig: g4Cfg,
+            gpuCount,
+            sudoPassword: String(body.sudoPassword || '')
+          }).catch((err) => ({ ok: false, needsSudoPassword: Boolean(err?.needsSudoPassword), error: err.message }));
+          let out;
+          if (rt?.ok) {
+            config.preferredLocalEngine = 'gpt4all';
+            saveConfig(config);
+            maybeSaveValidSudoPassword(body);
+            out = {
+              ok: true,
+              starting: Boolean(rt.gpt4all?.starting && !rt.gpt4all?.available),
+              message: rt.actions?.join(' • ') || 'Đã bật GPT4All!',
+              gpt4all: rt.gpt4all,
+              unsloth: rt.unsloth,
+              magnitude: rt.magnitude,
+              basalt: rt.basalt,
+              strata: rt.strata,
+              ollama: rt.ollama
+            };
+          } else {
+            out = { ok: false, needsSudoPassword: Boolean(rt?.needsSudoPassword), error: rt?.error || 'Không khởi động được GPT4All.' };
+          }
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/start-gpt4all', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 35000,
+          body: JSON.stringify({
+            ...(body.sudoPassword ? { sudoPassword: body.sudoPassword, saveSudoPassword: body.saveSudoPassword !== false } : {})
+          })
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok && data.ok !== false && !data.needsSudoPassword) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            preferredLocalEngine: 'gpt4all',
+            ...(data.ollama ? { ollama: data.ollama } : {}),
+            ...(data.strata ? { strata: data.strata } : {}),
+            ...(data.basalt ? { basalt: data.basalt } : {}),
+            ...(data.magnitude ? { magnitude: data.magnitude } : {}),
+            ...(data.unsloth ? { unsloth: data.unsloth } : {}),
+            gpt4all: data.gpt4all
+          });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-control/stop-gpt4all') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const g4Out = await stopLocalGpt4All(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, { gpt4allConfig: config.localAiConfig?.gpt4all || null });
+          if (config.preferredLocalEngine === 'gpt4all') {
+            const ol = await getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false }));
+            config.preferredLocalEngine = ol?.available ? 'ollama' : 'none';
+            saveConfig(config);
+          }
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, g4Out.ok ? 200 : 400, {
+            ...g4Out,
+            nodeId: config.nodeId,
+            preferredLocalEngine: config.preferredLocalEngine
+          });
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/stop-gpt4all', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 25000,
+          body: JSON.stringify({})
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok && data.ok !== false) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            ...(data.preferredLocalEngine ? { preferredLocalEngine: data.preferredLocalEngine } : {}),
+            gpt4all: data.gpt4all
+          });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
       if (req.method === 'POST' && pathname === '/api/ai-control/start-unsloth') {
         const body = await readJsonBody(req).catch(() => ({}));
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
@@ -21421,15 +21593,21 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/ai-control/set-local-engine') {
         const body = await readJsonBody(req).catch(() => ({}));
         const engine = String(body.engine || 'auto').trim().toLowerCase();
-        if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'unsloth', 'none'].includes(engine)) {
-          return sendJson(res, 400, { error: 'Động cơ không hợp lệ (chọn auto, ollama, strata, basalt, magnitude, unsloth hoặc none).' });
+        if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all', 'none'].includes(engine)) {
+          return sendJson(res, 400, { error: 'Động cơ không hợp lệ (chọn auto, ollama, strata, basalt, magnitude, unsloth, gpt4all hoặc none).' });
         }
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
 
         const applyLeadSync = (targetId) => {
           if (body.syncLeadAi === false) return;
-          if (engine === 'unsloth') {
+          if (engine === 'gpt4all') {
+            config.leadAi = {
+              nodeId: targetId,
+              engine: 'gpt4all',
+              model: body.model || config.localAiConfig?.gpt4all?.model || resolved.node?.gpt4all?.activeModel || 'auto'
+            };
+          } else if (engine === 'unsloth') {
             config.leadAi = {
               nodeId: targetId,
               engine: 'unsloth',
@@ -21481,11 +21659,13 @@ async function handleRequestInner(req, res) {
                 basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
                 magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
                 unslothUrl: config.unslothUrl || DEFAULT_UNSLOTH_URL,
+                gpt4allUrl: config.gpt4allUrl || DEFAULT_GPT4ALL_URL,
                 strataConfig: config.localAiConfig?.strata || null,
                 ollamaConfig: config.localAiConfig?.ollama || null,
                 basaltConfig: config.localAiConfig?.basalt || null,
                 magnitudeConfig: config.localAiConfig?.magnitude || null,
                 unslothConfig: config.localAiConfig?.unsloth || null,
+                gpt4allConfig: config.localAiConfig?.gpt4all || null,
                 gpuCount,
                 sudoPassword: String(body.sudoPassword || '')
               });
@@ -21516,7 +21696,9 @@ async function handleRequestInner(req, res) {
             ...(rt?.ollama ? { ollama: rt.ollama } : {}),
             ...(rt?.strata ? { strata: rt.strata } : {}),
             ...(rt?.basalt ? { basalt: rt.basalt } : {}),
-            ...(rt?.magnitude ? { magnitude: rt.magnitude } : {})
+            ...(rt?.magnitude ? { magnitude: rt.magnitude } : {}),
+            ...(rt?.unsloth ? { unsloth: rt.unsloth } : {}),
+            ...(rt?.gpt4all ? { gpt4all: rt.gpt4all } : {})
           });
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
@@ -21571,7 +21753,7 @@ async function handleRequestInner(req, res) {
           config.strataIdleAutoStopMin = Math.max(0, Math.min(240, Math.round(Number(body.strataIdleAutoStopMin) || 0)));
           touchStrataActivity();
         }
-        if (body.ollama || body.strata || body.basalt || body.magnitude || body.unsloth) {
+        if (body.ollama || body.strata || body.basalt || body.magnitude || body.unsloth || body.gpt4all) {
           config.localAiConfig = sanitizeLocalAiConfig(
             {
               ollama: body.ollama ?? config.localAiConfig?.ollama,
@@ -21579,7 +21761,7 @@ async function handleRequestInner(req, res) {
               basalt: body.basalt ?? config.localAiConfig?.basalt,
               magnitude: body.magnitude ?? config.localAiConfig?.magnitude,
               unsloth: body.unsloth ?? config.localAiConfig?.unsloth,
-              unsloth: body.unsloth ?? config.localAiConfig?.unsloth
+              gpt4all: body.gpt4all ?? config.localAiConfig?.gpt4all
             },
             config.localAiConfig
           );
@@ -21591,6 +21773,8 @@ async function handleRequestInner(req, res) {
           config.magnitudeUrl = `http://127.0.0.1:${nextMagPort}`;
           const unCfg = config.localAiConfig?.unsloth || {};
           config.unslothUrl = unCfg.endpointUrl || `http://127.0.0.1:${unCfg.port || 8888}`;
+          const g4Cfg = config.localAiConfig?.gpt4all || {};
+          config.gpt4allUrl = g4Cfg.endpointUrl || `http://127.0.0.1:${g4Cfg.port || 4891}`;
         }
         saveConfig(config);
 
@@ -21601,6 +21785,7 @@ async function handleRequestInner(req, res) {
         let basaltResult = null;
         let magnitudeResult = null;
         let unslothResult = null;
+        let gpt4allResult = null;
 
         if (body.section === 'ollama' || body.ollama) {
           if (body.applySystemEnv) {
@@ -21749,6 +21934,35 @@ async function handleRequestInner(req, res) {
           }
         }
 
+        if (body.section === 'gpt4all' || body.gpt4all) {
+          if (body.restartGpt4All) {
+            await stopLocalGpt4All(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, {
+              gpt4allConfig: config.localAiConfig?.gpt4all || null
+            }).catch(() => {});
+            const rt = await switchLocalAiRuntime({
+              engine: 'gpt4all',
+              ollamaUrl: config.ollamaUrl,
+              strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+              basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+              magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+              unslothUrl: config.unslothUrl || DEFAULT_UNSLOTH_URL,
+              gpt4allUrl: config.gpt4allUrl || DEFAULT_GPT4ALL_URL,
+              strataConfig: config.localAiConfig?.strata || null,
+              ollamaConfig: config.localAiConfig?.ollama || null,
+              basaltConfig: config.localAiConfig?.basalt || null,
+              magnitudeConfig: config.localAiConfig?.magnitude || null,
+              unslothConfig: config.localAiConfig?.unsloth || null,
+              gpt4allConfig: config.localAiConfig?.gpt4all || null,
+              gpuCount
+            }).catch((e) => ({ ok: false, error: e.message }));
+            if (rt?.ok) {
+              config.preferredLocalEngine = 'gpt4all';
+              saveConfig(config);
+            }
+            gpt4allResult = rt;
+          }
+        }
+
         invalidateSystemProfileCache();
         desktopTunnelClient.pushProfilesNow().catch(() => {});
         const localAiConfig = {
@@ -21765,6 +21979,9 @@ async function handleRequestInner(req, res) {
           },
           unsloth: {
             ...(config.localAiConfig?.unsloth || {})
+          },
+          gpt4all: {
+            ...(config.localAiConfig?.gpt4all || {})
           }
         };
         return {
@@ -21778,7 +21995,8 @@ async function handleRequestInner(req, res) {
           strataResult,
           basaltResult,
           magnitudeResult,
-          unslothResult
+          unslothResult,
+          gpt4allResult
         };
       };
 
@@ -24860,9 +25078,10 @@ async function handleRequestInner(req, res) {
         let base = '';
         if (engine === 'magnitude') base = `${String(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).replace(/\/+$/, '')}/inference/v1`;
         else if (engine === 'unsloth') base = `${String(config.localAiConfig?.unsloth?.endpointUrl || config.unslothUrl || DEFAULT_UNSLOTH_URL).replace(/\/+$/, '')}/v1`;
+        else if (engine === 'gpt4all') base = `${String(config.localAiConfig?.gpt4all?.endpointUrl || config.gpt4allUrl || DEFAULT_GPT4ALL_URL).replace(/\/+$/, '')}/v1`;
         else if (engine === 'basalt') base = `${String(config.basaltUrl || DEFAULT_BASALT_URL).replace(/\/+$/, '')}/v1`;
         else if (engine === 'strata') base = `${String(config.strataUrl || 'http://127.0.0.1:11435').replace(/\/+$/, '')}/v1`;
-        else return sendJson(res, 400, { ok: false, error: 'Động cơ không hợp lệ (strata, basalt, magnitude hoặc unsloth).' });
+        else return sendJson(res, 400, { ok: false, error: 'Động cơ không hợp lệ (strata, basalt, magnitude, unsloth hoặc gpt4all).' });
         const endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
         const headers = { 'Content-Type': 'application/json' };
         if (engine === 'strata') {
@@ -25089,6 +25308,65 @@ async function handleRequestInner(req, res) {
         });
       }
 
+      if (req.method === 'POST' && pathname === '/api/peer-ai/start-gpt4all') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
+        const rt = await switchLocalAiRuntime({
+          engine: 'gpt4all',
+          ollamaUrl: config.ollamaUrl,
+          strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+          basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+          magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+          unslothUrl: config.unslothUrl || DEFAULT_UNSLOTH_URL,
+          gpt4allUrl: config.gpt4allUrl || DEFAULT_GPT4ALL_URL,
+          strataConfig: config.localAiConfig?.strata || null,
+          ollamaConfig: config.localAiConfig?.ollama || null,
+          basaltConfig: config.localAiConfig?.basalt || null,
+          magnitudeConfig: config.localAiConfig?.magnitude || null,
+          unslothConfig: config.localAiConfig?.unsloth || null,
+          gpt4allConfig: config.localAiConfig?.gpt4all || null,
+          gpuCount,
+          sudoPassword: String(body.sudoPassword || '')
+        }).catch((err) => ({ ok: false, needsSudoPassword: Boolean(err?.needsSudoPassword), error: err.message }));
+        let out;
+        if (rt?.ok) {
+          config.preferredLocalEngine = 'gpt4all';
+          saveConfig(config);
+          maybeSaveValidSudoPassword(body);
+          out = {
+            ok: true,
+            starting: Boolean(rt.gpt4all?.starting && !rt.gpt4all?.available),
+            message: rt.actions?.join(' • ') || 'Đã bật GPT4All!',
+            gpt4all: rt.gpt4all,
+            unsloth: rt.unsloth,
+            magnitude: rt.magnitude,
+            basalt: rt.basalt,
+            strata: rt.strata,
+            ollama: rt.ollama
+          };
+        } else {
+          out = { ok: false, needsSudoPassword: Boolean(rt?.needsSudoPassword), error: rt?.error || 'Không khởi động được GPT4All.' };
+        }
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/stop-gpt4all') {
+        const g4Out = await stopLocalGpt4All(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, { gpt4allConfig: config.localAiConfig?.gpt4all || null });
+        if (config.preferredLocalEngine === 'gpt4all') {
+          const ol = await getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false }));
+          config.preferredLocalEngine = ol?.available ? 'ollama' : 'none';
+          saveConfig(config);
+        }
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, g4Out.ok ? 200 : 400, {
+          ...g4Out,
+          preferredLocalEngine: config.preferredLocalEngine
+        });
+      }
+
       if (req.method === 'POST' && pathname === '/api/peer-ai/start-unsloth') {
         const body = await readJsonBody(req).catch(() => ({}));
         const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
@@ -25214,7 +25492,7 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req).catch(() => ({}));
         const engine = String(body.engine || 'auto').trim().toLowerCase();
         if (engine === 'strata') touchStrataActivity();
-        if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'none'].includes(engine)) {
+        if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all', 'none'].includes(engine)) {
           return sendJson(res, 400, { error: 'Động cơ không hợp lệ.' });
         }
         let rt = null;
@@ -25227,10 +25505,14 @@ async function handleRequestInner(req, res) {
               strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
               basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
               magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+              unslothUrl: config.unslothUrl || DEFAULT_UNSLOTH_URL,
+              gpt4allUrl: config.gpt4allUrl || DEFAULT_GPT4ALL_URL,
               strataConfig: config.localAiConfig?.strata || null,
               ollamaConfig: config.localAiConfig?.ollama || null,
               basaltConfig: config.localAiConfig?.basalt || null,
               magnitudeConfig: config.localAiConfig?.magnitude || null,
+              unslothConfig: config.localAiConfig?.unsloth || null,
+              gpt4allConfig: config.localAiConfig?.gpt4all || null,
               gpuCount,
               sudoPassword: String(body.sudoPassword || '')
             });
@@ -25287,13 +25569,15 @@ async function handleRequestInner(req, res) {
             config.strataIdleAutoStopMin = Math.max(0, Math.min(240, Math.round(Number(body.strataIdleAutoStopMin) || 0)));
             touchStrataActivity();
           }
-          if (body.ollama || body.strata || body.basalt || body.magnitude) {
+          if (body.ollama || body.strata || body.basalt || body.magnitude || body.unsloth || body.gpt4all) {
             config.localAiConfig = sanitizeLocalAiConfig(
               {
                 ollama: body.ollama ?? config.localAiConfig?.ollama,
                 strata: body.strata ?? config.localAiConfig?.strata,
                 basalt: body.basalt ?? config.localAiConfig?.basalt,
-                magnitude: body.magnitude ?? config.localAiConfig?.magnitude
+                magnitude: body.magnitude ?? config.localAiConfig?.magnitude,
+                unsloth: body.unsloth ?? config.localAiConfig?.unsloth,
+                gpt4all: body.gpt4all ?? config.localAiConfig?.gpt4all
               },
               config.localAiConfig
             );
@@ -25305,6 +25589,8 @@ async function handleRequestInner(req, res) {
             config.magnitudeUrl = `http://127.0.0.1:${nextMagPort}`;
             const unCfg = config.localAiConfig?.unsloth || {};
             config.unslothUrl = unCfg.endpointUrl || `http://127.0.0.1:${unCfg.port || 8888}`;
+            const g4Cfg = config.localAiConfig?.gpt4all || {};
+            config.gpt4allUrl = g4Cfg.endpointUrl || `http://127.0.0.1:${g4Cfg.port || 4891}`;
           }
           saveConfig(config);
 
@@ -25315,6 +25601,7 @@ async function handleRequestInner(req, res) {
           let basaltResult = null;
           let magnitudeResult = null;
           let unslothResult = null;
+          let gpt4allResult = null;
 
           if (body.section === 'ollama' || body.ollama) {
             if (body.applySystemEnv) {
@@ -25423,11 +25710,13 @@ async function handleRequestInner(req, res) {
                 basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
                 magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
                 unslothUrl: config.unslothUrl || DEFAULT_UNSLOTH_URL,
+                gpt4allUrl: config.gpt4allUrl || DEFAULT_GPT4ALL_URL,
                 strataConfig: config.localAiConfig?.strata || null,
                 ollamaConfig: config.localAiConfig?.ollama || null,
                 basaltConfig: config.localAiConfig?.basalt || null,
                 magnitudeConfig: config.localAiConfig?.magnitude || null,
                 unslothConfig: config.localAiConfig?.unsloth || null,
+                gpt4allConfig: config.localAiConfig?.gpt4all || null,
                 gpuCount
               }).catch((e) => ({ ok: false, error: e.message }));
               if (rt?.ok) {
@@ -25450,11 +25739,13 @@ async function handleRequestInner(req, res) {
                 basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
                 magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
                 unslothUrl: config.unslothUrl || DEFAULT_UNSLOTH_URL,
+                gpt4allUrl: config.gpt4allUrl || DEFAULT_GPT4ALL_URL,
                 strataConfig: config.localAiConfig?.strata || null,
                 ollamaConfig: config.localAiConfig?.ollama || null,
                 basaltConfig: config.localAiConfig?.basalt || null,
                 magnitudeConfig: config.localAiConfig?.magnitude || null,
                 unslothConfig: config.localAiConfig?.unsloth || null,
+                gpt4allConfig: config.localAiConfig?.gpt4all || null,
                 gpuCount
               }).catch((e) => ({ ok: false, error: e.message }));
               if (rt?.ok) {
@@ -25462,6 +25753,35 @@ async function handleRequestInner(req, res) {
                 saveConfig(config);
               }
               unslothResult = rt;
+            }
+          }
+
+          if (body.section === 'gpt4all' || body.gpt4all) {
+            if (body.restartGpt4All) {
+              await stopLocalGpt4All(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, {
+                gpt4allConfig: config.localAiConfig?.gpt4all || null
+              }).catch(() => {});
+              const rt = await switchLocalAiRuntime({
+                engine: 'gpt4all',
+                ollamaUrl: config.ollamaUrl,
+                strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+                basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+                magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+                unslothUrl: config.unslothUrl || DEFAULT_UNSLOTH_URL,
+                gpt4allUrl: config.gpt4allUrl || DEFAULT_GPT4ALL_URL,
+                strataConfig: config.localAiConfig?.strata || null,
+                ollamaConfig: config.localAiConfig?.ollama || null,
+                basaltConfig: config.localAiConfig?.basalt || null,
+                magnitudeConfig: config.localAiConfig?.magnitude || null,
+                unslothConfig: config.localAiConfig?.unsloth || null,
+                gpt4allConfig: config.localAiConfig?.gpt4all || null,
+                gpuCount
+              }).catch((e) => ({ ok: false, error: e.message }));
+              if (rt?.ok) {
+                config.preferredLocalEngine = 'gpt4all';
+                saveConfig(config);
+              }
+              gpt4allResult = rt;
             }
           }
 
@@ -25485,6 +25805,9 @@ async function handleRequestInner(req, res) {
               },
               unsloth: {
                 ...(config.localAiConfig?.unsloth || {})
+              },
+              gpt4all: {
+                ...(config.localAiConfig?.gpt4all || {})
               }
             },
             systemEnvResult,
@@ -25492,7 +25815,8 @@ async function handleRequestInner(req, res) {
             strataResult,
             basaltResult,
             magnitudeResult,
-            unslothResult
+            unslothResult,
+            gpt4allResult
           });
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err.message });
@@ -27152,10 +27476,14 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   dailyTasks.start();
   swarmAlliance.startBackgroundSync();
   const studioWebHost = new StudioWebSiteHost({
+    dataDir: DATA_DIR,
     getLanIpFn: () => getPrimaryLanIp(),
     cloudflaredAvailableFn: () => Boolean(tunnel?.cloudflaredAvailable)
   });
   globalThis.__tunlinkStudioWebHost = studioWebHost;
+  setTimeout(() => {
+    studioWebHost.restorePersistedSites().catch(() => {});
+  }, 4500).unref();
   globalThis.__tunlinkStudioTasks = new StudioAsyncTaskManager({ dataDir: DATA_DIR });
   globalThis.__tunlinkStudioEasyAutopilot = new StudioEasyAutopilot({
     dataDir: DATA_DIR,
@@ -27214,11 +27542,13 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
           swarm.appendChat({
             conversationId,
             role: 'assistant',
-            sender: 'TunLink Swarm Auto-Resume',
+            sender: (kind === 'resumed' || Number(orchestration?.resumeAttempts || 0) > 0)
+              ? 'TunLink Swarm Auto-Resume'
+              : 'TunLink Master Orchestrator',
             text,
             meta: {
               status: kind === 'complete' ? (orchestration?.status || 'done') : 'running',
-              resumed: true,
+              resumed: kind === 'resumed' || Number(orchestration?.resumeAttempts || 0) > 0,
               orchestrationId: orchestration?.id || ''
             }
           });
@@ -27459,7 +27789,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { swarmPeerHealer?.stopHealthMonitor?.(); } catch {}
     try { overnightEvolver?.stopScheduler?.(); } catch {}
     try { localRuntimeSwitcher?.stopAllNonTargetEngines?.('none', 'shutdown'); } catch {}
-    try { globalThis.__tunlinkStudioWebHost?.stopAll?.(); } catch {}
+    try { globalThis.__tunlinkStudioWebHost?.stopAll?.({ preservePersisted: true }); } catch {}
     try { taskLeaseManager.stopSweeper(); } catch {}
     try { studioModules.stopAll(); } catch {}
     try { integrationHub.flush?.(); } catch {}
