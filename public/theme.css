@@ -530,8 +530,10 @@ textarea:focus {
 }
 .hdr-right {
   flex: 0 1 auto;
-  flex-wrap: wrap;
-  justify-content: flex-end;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  overflow-x: auto;
+  scrollbar-width: none;
   min-width: 0;
   max-width: 100%;
   gap: 5px;

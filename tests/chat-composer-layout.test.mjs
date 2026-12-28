@@ -18,6 +18,9 @@ test('chat.css constrains shell to 100dvh flex column with scrollable stream and
   assert.match(css, /\.proj-ally-bar\s*\{[^}]*flex-wrap:\s*wrap;[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
   assert.match(css, /\.proj-ally-scope\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s);
   assert.match(css, /\.proj-ally-shield\s*\{[^}]*max-width:\s*100%;[^}]*white-space:\s*normal;/s);
+
+  const themeCss = fs.readFileSync(path.join(ROOT_DIR, 'public', 'theme.css'), 'utf8');
+  assert.match(themeCss, /\.hdr-right\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;/s);
 });
 
 test('chat.js clamps textarea height to 44-140px and accounts for body paddingTop on mobile viewport resize', () => {
