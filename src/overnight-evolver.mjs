@@ -72,6 +72,7 @@ export class OvernightEvolver {
     enqueueTraceFn = null,
     reflectWithLocalAiFn = null,
     publishAllianceKnowledgeFn = null,
+    onCycleCompleteFn = null,
     nowFn = () => Date.now()
   } = {}) {
     this.dataDir = String(dataDir || '').trim();
@@ -87,6 +88,7 @@ export class OvernightEvolver {
     this.enqueueTraceFn = enqueueTraceFn;
     this.reflectWithLocalAiFn = reflectWithLocalAiFn;
     this.publishAllianceKnowledgeFn = publishAllianceKnowledgeFn;
+    this.onCycleCompleteFn = typeof onCycleCompleteFn === 'function' ? onCycleCompleteFn : null;
     this.nowFn = nowFn;
 
     this.running = false;
@@ -429,6 +431,11 @@ export class OvernightEvolver {
         this.cycles = this.cycles.slice(-this.config.maxCyclesStored);
       }
       this._saveState();
+      if (typeof this.onCycleCompleteFn === 'function') {
+        try {
+          this.onCycleCompleteFn({ cycle, stats: { ...this.stats } });
+        } catch {}
+      }
       return { ok: true, cycle, stats: { ...this.stats } };
     } finally {
       this.running = false;

@@ -3890,6 +3890,9 @@ function switchWorkspaceTab(tabId, { pushHistory = true, subview = '' } = {}) {
   if (window.TunLinkWorklogDaily && typeof window.TunLinkWorklogDaily.onTabShown === 'function') {
     window.TunLinkWorklogDaily.onTabShown(tabId);
   }
+  if (tabId === 'tab-daily-tasks' && typeof window.loadMobileReportPush === 'function') {
+    window.loadMobileReportPush();
+  }
   if (tabId === 'tab-control' && window.TunLinkTopology) {
     requestAnimationFrame(() => {
       window.TunLinkTopology.ensureAnimationLoop?.();
@@ -28738,3 +28741,133 @@ if (document.readyState === 'loading') {
 } else {
   initCompactTabSectionPills();
 }
+
+// =========================================================================
+// Direct Native AI Report Push to TunLink Android (over /api/agent/ws)
+// =========================================================================
+(function initMobileReportPushUi() {
+  const esc = (s) => String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+  const CAT_LABELS = {
+    dailyTasks: '📅 Daily',
+    overnightEvolution: '🌙 Tiến hóa',
+    swarmTasks: '🤖 Swarm',
+    alerts: '⚠️ Cảnh báo'
+  };
+
+  function renderMobileReportPush(data) {
+    const badge = document.getElementById('mrp-devices-badge');
+    const listEl = document.getElementById('mrp-list');
+    const devices = Array.isArray(data?.mobileDevices) ? data.mobileDevices : [];
+    const onlineCount = devices.filter((d) => d.connected).length;
+    if (badge) {
+      badge.textContent = devices.length
+        ? `${onlineCount}/${devices.length} Android online`
+        : '0 thiết bị Android';
+    }
+
+    const s = data?.settings || {};
+    const ch = s.channels || {};
+    const setChk = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) el.checked = Boolean(val);
+    };
+    setChk('mrp-enabled', s.enabled !== false);
+    setChk('mrp-ch-daily', ch.dailyTasks !== false);
+    setChk('mrp-ch-overnight', ch.overnightEvolution !== false);
+    setChk('mrp-ch-swarm', ch.swarmTasks !== false);
+    setChk('mrp-ch-alerts', ch.alerts !== false);
+
+    if (!listEl) return;
+    const reports = Array.isArray(data?.reports) ? data.reports.slice(0, 12) : [];
+    if (!reports.length) {
+      listEl.innerHTML = '<p class="muted small-text">Chưa có báo cáo AI nào được đẩy về Android.</p>';
+      return;
+    }
+    listEl.innerHTML = reports.map((r) => {
+      const ts = r.createdAt ? new Date(r.createdAt).toLocaleString('vi-VN') : '';
+      const cat = CAT_LABELS[r.category] || r.category || 'AI';
+      const del = Array.isArray(r.deliveredTo) && r.deliveredTo.length
+        ? `✅ Đã đẩy (${r.deliveredTo.length})`
+        : (Array.isArray(r.queuedFor) && r.queuedFor.length ? `⏳ Đang chờ (${r.queuedFor.length})` : '💾 Chỉ lưu hộp thư');
+      return `<div style="border-top:1px solid var(--border,rgba(255,255,255,0.08));padding:8px 0;">
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;">
+          <strong>${esc(r.title || 'Báo cáo AI')}</strong>
+          <span class="muted">${esc(cat)} · ${esc(del)} · ${esc(ts)}</span>
+        </div>
+        <div class="small-text muted" style="margin-top:2px;white-space:pre-wrap;">${esc(r.summary || r.body || '')}</div>
+      </div>`;
+    }).join('');
+  }
+
+  async function loadMobileReportPush() {
+    if (!document.getElementById('card-mobile-report-push')) return;
+    try {
+      const res = await fetch('/api/mobile/reports');
+      if (!res.ok) return;
+      const data = await res.json();
+      renderMobileReportPush(data);
+    } catch {}
+  }
+
+  window.loadMobileReportPush = loadMobileReportPush;
+
+  function bindEvents() {
+    document.getElementById('btn-mrp-refresh')?.addEventListener('click', loadMobileReportPush);
+    document.getElementById('btn-mrp-save')?.addEventListener('click', async () => {
+      const payload = {
+        enabled: Boolean(document.getElementById('mrp-enabled')?.checked),
+        channels: {
+          dailyTasks: Boolean(document.getElementById('mrp-ch-daily')?.checked),
+          overnightEvolution: Boolean(document.getElementById('mrp-ch-overnight')?.checked),
+          swarmTasks: Boolean(document.getElementById('mrp-ch-swarm')?.checked),
+          alerts: Boolean(document.getElementById('mrp-ch-alerts')?.checked)
+        }
+      };
+      try {
+        const res = await fetch('/api/mobile/reports/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || 'Lưu thất bại');
+        renderMobileReportPush(data);
+        if (typeof showToast === 'function') showToast('💾 Đã lưu cấu hình đẩy báo cáo Android.');
+      } catch (err) {
+        if (typeof showToast === 'function') showToast(`❌ ${err.message}`);
+      }
+    });
+    document.getElementById('btn-mrp-test')?.addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/mobile/reports/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || 'Gửi thử thất bại');
+        if (data?.status) renderMobileReportPush(data.status);
+        const pushed = Array.isArray(data?.pushedNodes) ? data.pushedNodes.length : 0;
+        const queued = Array.isArray(data?.queuedNodes) ? data.queuedNodes.length : 0;
+        if (typeof showToast === 'function') {
+          showToast(pushed > 0
+            ? `🔔 Đã đẩy thử tới ${pushed} thiết bị Android.`
+            : (queued > 0 ? `⏳ Đã xếp hàng gửi bù cho ${queued} Android offline.` : '💾 Đã lưu báo cáo thử vào hộp thư.'));
+        }
+      } catch (err) {
+        if (typeof showToast === 'function') showToast(`❌ ${err.message}`);
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bindEvents, { once: true });
+  } else {
+    bindEvents();
+  }
+})();

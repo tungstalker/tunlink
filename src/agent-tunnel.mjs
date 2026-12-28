@@ -165,10 +165,11 @@ class WsFrameParser {
 }
 
 export class AgentTunnelManager {
-  constructor({ getConfig, getLocalMacInfo, onPeerUpdated, onPeerDisconnected = null, isPeerControlAllowed = null, getSwarmMembersForPeer = null, heartbeatIntervalMs = 10000, appTimeoutMs = 45000 }) {
+  constructor({ getConfig, getLocalMacInfo, onPeerUpdated, onPeerConnected = null, onPeerDisconnected = null, isPeerControlAllowed = null, getSwarmMembersForPeer = null, heartbeatIntervalMs = 10000, appTimeoutMs = 45000 }) {
     this.getConfig = getConfig;
     this.getLocalMacInfo = getLocalMacInfo;
     this.onPeerUpdated = onPeerUpdated;
+    this.onPeerConnected = onPeerConnected;
     this.onPeerDisconnected = onPeerDisconnected;
     this.isPeerControlAllowed = isPeerControlAllowed;
     this.getSwarmMembersForPeer = getSwarmMembersForPeer;
@@ -258,6 +259,19 @@ export class AgentTunnelManager {
       serverTime: new Date().toISOString()
     });
     return true;
+  }
+
+  pushAiReport(nodeId, report) {
+    const sess = this.sessions.get(nodeId);
+    if (!sess || !sess.socket || sess.socket.destroyed) return false;
+    const cfg = this.getConfig();
+    return sendWsText(sess.socket, {
+      type: 'ai_report_notify',
+      hubNodeId: cfg.nodeId,
+      hubName: cfg.nodeName,
+      report,
+      serverTime: new Date().toISOString()
+    });
   }
 
   handleUpgrade(req, socket, head) {
@@ -395,6 +409,9 @@ export class AgentTunnelManager {
         swarmMembers,
         serverTime: new Date().toISOString()
       });
+      if (typeof this.onPeerConnected === 'function') {
+        try { this.onPeerConnected(nodeId, sess); } catch {}
+      }
     } catch {
       try { socket.destroy(); } catch {}
     }

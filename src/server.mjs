@@ -384,7 +384,8 @@ import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
-import { createDiskHealthReader, cleanupStaleTmpFiles, checkAndPruneRunawayUserLogs } from './disk-watch.mjs';
+import { createDiskHealthReader, cleanupStaleTmpFiles, checkAndPruneRunawayUserLogs, getOsRootPath, OS_DISK_HARD_CAP_PERCENT } from './disk-watch.mjs';
+import { MobileReportPushManager } from './mobile-report-push.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 import { PostTaskEvolutionManager } from './post-task-evolution.mjs';
@@ -403,7 +404,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.182';
+let APP_VERSION = '5.25.183';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -1149,6 +1150,8 @@ const taskLeaseManager = new TaskLeaseManager({
 taskLeaseManager.startSweeper();
 let postTaskEvolution = null;
 let swarmPeerHealer = null;
+let mobileReportPush = null;
+let lastOsDiskAlertAtMs = 0;
 let overnightEvolver = null;
 let hostFirstUpdater = null;
 let swarmChaosTester = null;
@@ -1212,6 +1215,12 @@ const agentTunnel = new AgentTunnelManager({
   getLocalMacInfo: () => syncSelfMacToConfig(),
   isPeerControlAllowed: (peerId) => isPeerControlAllowed(config, peerId),
   getSwarmMembersForPeer: (peerNodeId) => buildOwnSwarmMembersForPeer(peerNodeId),
+  onPeerConnected: (nodeId) => {
+    const t = setTimeout(() => {
+      try { mobileReportPush?.flushPendingForNode?.(nodeId); } catch {}
+    }, 400);
+    if (typeof t.unref === 'function') t.unref();
+  },
   onPeerDisconnected: (nodeId, reason) => {
     try { discovery?.markPeerOffline?.(nodeId, reason || 'WS_DISCONNECTED'); } catch {}
     try { matrix?.cancelFlowsForNode?.(nodeId, reason || 'WS_DISCONNECTED'); } catch {}
@@ -1297,6 +1306,11 @@ const agentTunnel = new AgentTunnelManager({
       if (dirty) saveConfig(config);
     }
   }
+});
+
+mobileReportPush = new MobileReportPushManager({
+  getConfig: () => config,
+  agentTunnel
 });
 
 const discovery = new MeshDiscovery(
@@ -2721,7 +2735,21 @@ dailyTasks = new DailyTaskManager({
   aiPool,
   modelCatalog,
   selfEvolve: () => selfEvolve,
-  worklog
+  worklog,
+  onTaskFinished: ({ task, run, status, summary, report }) => {
+    try {
+      const cat = task?.scope === 'machines' ? 'swarmTasks' : 'dailyTasks';
+      mobileReportPush?.pushReport?.({
+        category: cat,
+        title: `📅 ${task?.name || 'Daily Task'} (${status === 'error' ? 'Lỗi' : status === 'warning' ? 'Cảnh báo' : 'Hoàn tất'})`,
+        summary: summary || 'Đã hoàn thành',
+        body: report || summary || 'Đã hoàn thành',
+        severity: status === 'error' ? 'error' : status === 'warning' ? 'warning' : 'success',
+        source: 'daily-tasks',
+        meta: { taskId: task?.id || '', runId: run?.id || '', status }
+      });
+    } catch {}
+  }
 });
 chatBridge = new ChatBridgeManager({
   getConfig: () => config,
@@ -3648,6 +3676,16 @@ postTaskEvolution = new PostTaskEvolutionManager({
   },
   localMemory,
   notifyTelegramFn: async (message) => {
+    try {
+      mobileReportPush?.pushReport?.({
+        category: 'overnightEvolution',
+        title: '🧬 Tiến hóa sau tác vụ (Post-Task)',
+        summary: String(message || '').slice(0, 320),
+        body: String(message || ''),
+        severity: 'info',
+        source: 'post-task-evolution'
+      });
+    } catch {}
     const ids = chatBridge?.vault?.telegram?.allowedChatIds || [];
     if (!chatBridge?.vault?.telegram?.enabled || !ids.length) return;
     for (const chatId of ids) {
@@ -3803,6 +3841,16 @@ swarmPeerHealer = new SwarmPeerHealer({
     return { suggestion: data?.message?.content || '' };
   },
   notifyTelegramFn: async (message) => {
+    try {
+      mobileReportPush?.pushReport?.({
+        category: 'alerts',
+        title: '🩺 Swarm Peer Healer',
+        summary: String(message || '').slice(0, 320),
+        body: String(message || ''),
+        severity: 'warning',
+        source: 'swarm-peer-healer'
+      });
+    } catch {}
     const ids = chatBridge?.vault?.telegram?.allowedChatIds || [];
     if (!chatBridge?.vault?.telegram?.enabled || !ids.length) return;
     for (const chatId of ids) {
@@ -3945,6 +3993,33 @@ overnightEvolver = new OvernightEvolver({
     const out = allianceGlobalMesh.publishEntry(entry);
     allianceGlobalMesh.syncWithPeers?.().catch(() => {});
     return out;
+  },
+  onCycleCompleteFn: ({ cycle, stats }) => {
+    try {
+      const ok = Boolean(cycle?.ok);
+      const passed = cycle?.testResult?.pass ?? 0;
+      const total = cycle?.testResult?.total ?? 0;
+      const propCount = Array.isArray(cycle?.proposals) ? cycle.proposals.length : 0;
+      const lines = [
+        `Trạng thái: ${ok ? 'PASS' : 'FAIL'} | Test: ${passed}/${total}`,
+        `Đề xuất an toàn: ${propCount} | Tổng vòng: ${stats?.passedCycles ?? 0}/${stats?.totalCycles ?? 0}`
+      ];
+      if (Array.isArray(cycle?.proposals) && cycle.proposals.length) {
+        lines.push(`Gợi ý mới: ${cycle.proposals.map((p) => p?.title || p?.summary || '').filter(Boolean).slice(0, 3).join('; ')}`);
+      }
+      if (Array.isArray(cycle?.warnings) && cycle.warnings.length) {
+        lines.push(`Cảnh báo: ${cycle.warnings.slice(0, 3).join(', ')}`);
+      }
+      mobileReportPush?.pushReport?.({
+        category: 'overnightEvolution',
+        title: `🌙 Báo cáo Overnight Evolver (${ok ? 'PASS' : 'FAIL'})`,
+        summary: lines[0],
+        body: lines.join('\n'),
+        severity: ok ? 'success' : 'warning',
+        source: 'overnight-evolver',
+        meta: { ok, passed, total, propCount }
+      });
+    } catch {}
   }
 });
 overnightEvolver.startScheduler();
@@ -10171,6 +10246,42 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req);
         const removedCount = dailyTasks.purgeTrashTask(body?.id || '');
         return sendJson(res, 200, { ok: true, removedCount, dailyTasks: dailyTasks.getPublicState() });
+      }
+
+      // Direct Native AI Report Push to TunLink Android (over /api/agent/ws)
+      if (req.method === 'GET' && pathname === '/api/mobile/reports') {
+        return sendJson(res, 200, mobileReportPush.getStatus());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mobile/reports/settings') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        return sendJson(res, 200, mobileReportPush.updateSettings(body || {}));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mobile/reports/test') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = mobileReportPush.pushReport({
+          category: body?.category || 'alerts',
+          title: body?.title || '🔔 Thử nghiệm báo cáo AI TunLink',
+          summary: body?.summary || 'Kết nối đẩy báo cáo trực tiếp PC → Android đang hoạt động tốt.',
+          body: body?.body || `Tin thử nghiệm từ ${config.nodeName || config.nodeId} (${APP_VERSION}) gửi trực tiếp qua kênh WebSocket mã hóa /api/agent/ws (không cần ứng dụng bên thứ 3).`,
+          severity: body?.severity || 'info',
+          source: 'manual-test',
+          bypassChannelCheck: true
+        });
+        return sendJson(res, 200, { ...out, status: mobileReportPush.getStatus() });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mobile/reports/read') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = mobileReportPush.markRead({ id: body?.id || '', all: Boolean(body?.all) });
+        return sendJson(res, 200, { ...out, status: mobileReportPush.getStatus() });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mobile/reports/clear') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = mobileReportPush.clearReports({ clearPending: Boolean(body?.clearPending) });
+        return sendJson(res, 200, { ...out, status: mobileReportPush.getStatus() });
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/machines') {
@@ -26176,6 +26287,29 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
       }
       for (const w of logRes.warnings) {
         console.warn(`[disk-watch] ⚠ ${w}`);
+      }
+    } catch {}
+    try {
+      const osRoot = getOsRootPath();
+      const osStats = fs.statfsSync(osRoot);
+      const bsize = Number(osStats?.bsize) || 0;
+      const total = (Number(osStats?.blocks) || 0) * bsize;
+      const free = (Number(osStats?.bavail ?? osStats?.bfree) || 0) * bsize;
+      if (total > 0) {
+        const usedPct = Math.round(((total - free) / total) * 1000) / 10;
+        const now = Date.now();
+        if (usedPct >= OS_DISK_HARD_CAP_PERCENT && now - lastOsDiskAlertAtMs >= 60 * 60 * 1000) {
+          lastOsDiskAlertAtMs = now;
+          mobileReportPush?.pushReport?.({
+            category: 'alerts',
+            title: `⚠️ Ổ OS (${osRoot}) đã đạt ${usedPct}%`,
+            summary: `Vượt trần an toàn ${OS_DISK_HARD_CAP_PERCENT}% trên ổ hệ điều hành (${config.nodeName || config.nodeId}).`,
+            body: `Ổ đĩa chứa OS (${osRoot}) đang dùng ${usedPct}% (ngưỡng cứng ${OS_DISK_HARD_CAP_PERCENT}%). Hãy kiểm tra log hoặc dữ liệu tạm để tránh treo hệ thống.`,
+            severity: 'error',
+            source: 'disk-watch',
+            meta: { osRoot, usedPercent: usedPct }
+          });
+        }
       }
     } catch {}
   };

@@ -325,6 +325,22 @@ async fn run_single_hub_tunnel(state: Arc<AppState>, hub_node_id: String) {
                                 } else {
                                     state.push_log(format!("🔒 PC {} đã thu hồi quyền điều khiển!", hub.hub_node_name));
                                 }
+                            } else if mtype == "ai_report_notify" {
+                                let report_val = v.get("report").cloned().unwrap_or_else(|| json!({}));
+                                let title = report_val
+                                    .get("title")
+                                    .and_then(|s| s.as_str())
+                                    .unwrap_or("Báo cáo AI TunLink");
+                                state.push_log(format!("📨 Nhận báo cáo AI từ {}: {}", hub.hub_node_name, title));
+                                let payload = json!({
+                                    "hubNodeId": hub.hub_node_id,
+                                    "hubName": hub.hub_node_name,
+                                    "report": report_val,
+                                    "serverTime": v.get("serverTime").cloned().unwrap_or(Value::Null),
+                                });
+                                tokio::task::spawn_blocking(move || {
+                                    let _ = crate::platform::platform_call("ai_report_notify", &payload);
+                                });
                             } else if mtype == "req" {
                                 let req_id = v.get("id").and_then(|s| s.as_str()).unwrap_or("").to_string();
                                 let method = v.get("method").and_then(|s| s.as_str()).unwrap_or("GET").to_string();

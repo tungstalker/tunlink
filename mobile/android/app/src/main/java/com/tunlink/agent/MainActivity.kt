@@ -57,6 +57,12 @@ import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        const val EXTRA_AI_REPORT_ID = "tunlink_ai_report_id"
+        const val EXTRA_AI_REPORT_TITLE = "tunlink_ai_report_title"
+        const val EXTRA_AI_REPORT_BODY = "tunlink_ai_report_body"
+    }
+
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val uiHandler = Handler(Looper.getMainLooper())
 
@@ -181,6 +187,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         handleDeepLinkIntent(intent)
+        handleAiReportIntent(intent)
         if (intent?.getBooleanExtra(AppUpdater.EXTRA_TRIGGER_INSTALL, false) == true) {
             selectTab(2)
             uiHandler.postDelayed({ triggerInstallApk() }, 400)
@@ -237,6 +244,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleDeepLinkIntent(intent)
+        handleAiReportIntent(intent)
         if (intent.getBooleanExtra(AppUpdater.EXTRA_TRIGGER_INSTALL, false)) {
             selectTab(2)
             triggerInstallApk()
@@ -1922,6 +1930,45 @@ class MainActivity : AppCompatActivity() {
                 }
                 refreshDashboard()
             }
+        }
+    }
+
+    private fun handleAiReportIntent(intent: Intent?) {
+        if (intent == null) return
+        val reportId = intent.getStringExtra(EXTRA_AI_REPORT_ID) ?: return
+        val title = intent.getStringExtra(EXTRA_AI_REPORT_TITLE).orEmpty().ifBlank { "Báo cáo AI TunLink" }
+        val body = intent.getStringExtra(EXTRA_AI_REPORT_BODY).orEmpty().ifBlank { "(Không có nội dung)" }
+        intent.removeExtra(EXTRA_AI_REPORT_ID)
+        uiHandler.post {
+            val tv = TextView(this).apply {
+                text = body
+                textSize = 14f
+                setPadding(48, 32, 48, 32)
+                setTextIsSelectable(true)
+            }
+            val scroll = ScrollView(this).apply { addView(tv) }
+            AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(scroll)
+                .setNegativeButton("Đóng", null)
+                .setPositiveButton("Mở Daily Tasks") { _, _ ->
+                    selectTab(0)
+                    uiHandler.postDelayed({
+                        try {
+                            webView.evaluateJavascript(
+                                "window.switchWorkspaceTab && window.switchWorkspaceTab('tab-daily-tasks');",
+                                null
+                            )
+                            if (reportId.isNotBlank()) {
+                                webView.evaluateJavascript(
+                                    "window.loadMobileReportPush && window.loadMobileReportPush();",
+                                    null
+                                )
+                            }
+                        } catch (_: Throwable) {}
+                    }, 350)
+                }
+                .show()
         }
     }
 

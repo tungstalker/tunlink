@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.182</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.183</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -186,7 +186,7 @@
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="32" height="32" />
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.182</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.183</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -4468,6 +4468,42 @@
               </div>
 
               <div id="dtp-kpi-grid" class="wld-kpi-grid mt-12"></div>
+            </section>
+
+            <section id="card-mobile-report-push" class="card mt-12">
+              <div class="card-head">
+                <div>
+                  <h2>📱 Đẩy báo cáo AI trực tiếp về TunLink Android</h2>
+                  <span class="muted small-text">Gửi thẳng qua kênh WebSocket mã hóa <code>/api/agent/ws</code> (không cần Telegram/Discord/Firebase). Tự động xếp hàng khi điện thoại offline và gửi bù khi kết nối lại.</span>
+                </div>
+                <div class="wld-head-actions">
+                  <span id="mrp-devices-badge" class="badge">0 thiết bị Android</span>
+                  <button type="button" id="btn-mrp-test" class="btn btn-accent btn-xs">🔔 Gửi thử</button>
+                  <button type="button" id="btn-mrp-refresh" class="btn btn-secondary btn-xs">🔄 Làm mới</button>
+                </div>
+              </div>
+              <div class="mt-10" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;">
+                <label class="dtp-master-switch" title="Bật / tắt đẩy báo cáo AI trực tiếp lên điện thoại Android">
+                  <input type="checkbox" id="mrp-enabled" checked />
+                  <span>Bật đẩy báo cáo</span>
+                </label>
+                <label style="display:inline-flex;gap:6px;align-items:center;font-size:12px;">
+                  <input type="checkbox" id="mrp-ch-daily" checked /> 📅 Daily Tasks
+                </label>
+                <label style="display:inline-flex;gap:6px;align-items:center;font-size:12px;">
+                  <input type="checkbox" id="mrp-ch-overnight" checked /> 🌙 Overnight / Tiến hóa
+                </label>
+                <label style="display:inline-flex;gap:6px;align-items:center;font-size:12px;">
+                  <input type="checkbox" id="mrp-ch-swarm" checked /> 🤖 Swarm Jobs
+                </label>
+                <label style="display:inline-flex;gap:6px;align-items:center;font-size:12px;">
+                  <input type="checkbox" id="mrp-ch-alerts" checked /> ⚠️ Cảnh báo OS / Healer
+                </label>
+                <button type="button" id="btn-mrp-save" class="btn btn-primary btn-xs">💾 Lưu cấu hình</button>
+              </div>
+              <div id="mrp-list" class="mt-10">
+                <p class="muted small-text">Đang tải hộp thư báo cáo AI...</p>
+              </div>
             </section>
 
             <section class="card mt-12">

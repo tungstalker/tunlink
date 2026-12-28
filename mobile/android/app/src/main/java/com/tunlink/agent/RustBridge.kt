@@ -1,6 +1,9 @@
 package com.tunlink.agent
 
 import android.app.KeyguardManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -18,6 +21,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
+import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -112,6 +116,7 @@ object RustBridge {
                 "control" -> handleControl(ctx, payload)
                 "machine_settings_get" -> getMachineSettings(ctx)
                 "machine_settings_set" -> applyMachineSetting(ctx, payload)
+                "ai_report_notify" -> showAiReportNotification(ctx, payload)
                 else -> JSONObject().put("ok", false).put("error", "Unknown platform action: $action")
             }
             result.toString()
@@ -1131,5 +1136,61 @@ object RustBridge {
             "update_status" -> AppUpdater.toJson(ctx)
             else -> JSONObject().put("ok", false).put("error", "Android chưa hỗ trợ lệnh: $act")
         }
+    }
+
+    private fun showAiReportNotification(ctx: Context, payload: JSONObject): JSONObject {
+        val channelId = "tunlink_ai_reports"
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return JSONObject().put("ok", false).put("error", "NotificationManager unavailable")
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(
+                channelId,
+                "Báo cáo AI TunLink",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Thông báo trực tiếp báo cáo Daily Task, tiến hóa AI và cảnh báo từ PC Swarm"
+                enableVibration(true)
+            }
+            nm.createNotificationChannel(ch)
+        }
+
+        val report = payload.optJSONObject("report") ?: payload
+        val hubName = payload.optString("hubName", "").ifBlank { "TunLink PC" }
+        val reportId = report.optString("id", System.currentTimeMillis().toString())
+        val title = report.optString("title", "Báo cáo AI TunLink").ifBlank { "Báo cáo AI TunLink" }
+        val summary = report.optString("summary", "").ifBlank {
+            report.optString("body", "Có báo cáo AI mới từ $hubName")
+        }
+        val body = report.optString("body", summary).ifBlank { summary }
+
+        val openIntent = Intent(ctx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(MainActivity.EXTRA_AI_REPORT_ID, reportId)
+            putExtra(MainActivity.EXTRA_AI_REPORT_TITLE, title)
+            putExtra(MainActivity.EXTRA_AI_REPORT_BODY, body)
+        }
+        val reqCode = (reportId.hashCode() and 0x7fffffff)
+        val pi = PendingIntent.getActivity(
+            ctx,
+            reqCode,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notif = NotificationCompat.Builder(ctx, channelId)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(summary)
+            .setSubText(hubName)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body).setSummaryText(hubName))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+
+        val notifId = 40000 + (reqCode % 10000)
+        nm.notify(notifId, notif)
+        return JSONObject().put("ok", true).put("id", reportId).put("notifId", notifId)
     }
 }

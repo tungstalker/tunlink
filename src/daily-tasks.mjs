@@ -370,6 +370,7 @@ export class DailyTaskManager {
     modelCatalog = null,
     selfEvolve = null,
     worklog = null,
+    onTaskFinished = null,
     nowProvider = () => new Date()
   } = {}) {
     this.storagePath = storagePath;
@@ -381,6 +382,7 @@ export class DailyTaskManager {
     this.modelCatalog = modelCatalog;
     this.selfEvolve = selfEvolve;
     this.worklog = worklog;
+    this.onTaskFinished = typeof onTaskFinished === 'function' ? onTaskFinished : null;
     this.nowProvider = nowProvider;
 
     this.timer = null;
@@ -1325,6 +1327,17 @@ export class DailyTaskManager {
       run.dateKey = run.dateKey || formatLocalDateKey(run.startedAt || run.finishedAt);
     }
     this.save();
+    if (typeof this.onTaskFinished === 'function') {
+      try {
+        this.onTaskFinished({
+          task,
+          run,
+          status: finalStatus,
+          summary: preview,
+          report: fullReport
+        });
+      } catch {}
+    }
   }
 
   async tick() {
