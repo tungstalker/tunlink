@@ -8,6 +8,7 @@
     "start": "node src/launcher.mjs",
     "start:raw": "node src/server.mjs",
     "verify:harness": "node scripts/verify-harness.mjs",
-    "doctor:tools": "node scripts/tool-doctor.mjs"
+    "doctor:tools": "node scripts/tool-doctor.mjs",
+    "doctor:browser": "node scripts/browser-bootstrap.mjs --check"
   }
 }

@@ -372,7 +372,7 @@ function findExecutableOnPath(names = []) {
   return '';
 }
 
-function findChromiumExecutable() {
+export function findChromiumExecutable() {
   const explicit = [
     process.env.TUNLINK_CHROME_PATH,
     process.env.CHROME_PATH
@@ -457,11 +457,34 @@ export function detectBrowserBackends() {
     : path.join(DATA_DIR, 'tools', 'venv', 'bin', 'python');
   const hasVenvPlaywright = Boolean(venvPy && fs.existsSync(venvPy));
 
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const obscuraCandidates = [
+    process.env.TUNLINK_OBSCURA_BIN,
+    path.join(DATA_DIR, 'tools', 'bin', `obscura${ext}`),
+    findExecutableOnPath(['obscura'])
+  ].filter(Boolean);
+  const obscuraBin = obscuraCandidates.find((p) => {
+    try { return fs.existsSync(p) && fs.statSync(p).isFile(); } catch { return false; }
+  }) || '';
+  const obscuraWorker = obscuraBin ? path.join(path.dirname(obscuraBin), `obscura-worker${ext}`) : '';
+  const hasObscuraWorker = Boolean(obscuraWorker && fs.existsSync(obscuraWorker));
+
+  const capabilities = [];
+  if (obscuraBin) capabilities.push('browser:obscura');
+  if (cdpBin || hasVenvPlaywright) capabilities.push('browser:playwright');
+
   return {
+    obscura: {
+      available: Boolean(obscuraBin),
+      executablePath: obscuraBin,
+      workerPath: hasObscuraWorker ? obscuraWorker : '',
+      workerFound: hasObscuraWorker
+    },
     cdpChromium: { available: Boolean(cdpBin), executablePath: cdpBin || '' },
     playwrightPython: { available: hasVenvPlaywright, pythonPath: hasVenvPlaywright ? venvPy : '' },
     desktopBrowser: { available: Boolean(desktopBin), executablePath: desktopBin || '' },
-    preferredBackend: cdpBin ? 'cdp-chromium' : (desktopBin ? 'desktop-browser' : 'http-dom')
+    capabilities,
+    preferredBackend: cdpBin ? 'cdp-chromium' : (obscuraBin ? 'obscura' : (desktopBin ? 'desktop-browser' : 'http-dom'))
   };
 }
 
@@ -586,6 +609,7 @@ export class BrowserAgentManager {
 
     const useHeadless = Boolean(headless || (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY));
     const args = [
+      '--remote-debugging-address=127.0.0.1',
       `--remote-debugging-port=${port}`,
       `--user-data-dir=${userDataDir}`,
       '--no-first-run',

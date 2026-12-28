@@ -74,6 +74,7 @@ export async function buildAiNodeManifest({
   swarmLedger = null,
   hardwareProbe = null,
   ollamaModels = [],
+  browserCapabilities = [],
   uptimeSec = Math.round(process.uptime())
 } = {}) {
   const hw = typeof hardwareProbe === 'function'
@@ -121,11 +122,13 @@ export async function buildAiNodeManifest({
       models: '/v1/models',
       mcp: '/v1/mcp',
       mcpManifest: '/v1/mcp/manifest',
+      mcpBrowser: '/mcp/browser',
       websocket: '/ws/events',
       power: '/api/v1/system/power',
       ledger: '/api/v1/ledger/status'
     },
     hardware: hw,
+    browserCapabilities: Array.isArray(browserCapabilities) ? browserCapabilities : [],
     models,
     economics: {
       hardwareTier: hw.hardwareTier,

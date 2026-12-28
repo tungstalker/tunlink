@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { calculateFairTaskPrice } from './ledger.mjs';
 import { buildToolProcessEnv } from './tool-installer.mjs';
 import { LIGHTWEIGHT_ALTERNATIVE_CATALOG, loadToolBenchmarks } from './tool-benchmarks.mjs';
+import { MCP_BROWSER_TOOLS } from './mcp-browser-service.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -877,7 +878,8 @@ export const TUNLINK_MCP_TOOLS = [
       },
       required: ['pipeline']
     }
-  }
+  },
+  ...MCP_BROWSER_TOOLS
 ];
 
 function formatMcpToolResult(payload, isError = false) {
@@ -1394,6 +1396,23 @@ export async function handleTunLinkMcpRpc({ body = {}, ctx = {} } = {}) {
           input: String(args.input || ''),
           cleanup: args.cleanup !== false
         });
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult(out, out?.ok === false) };
+      }
+
+      if (
+        toolName === 'browser_read' ||
+        toolName === 'browser_scrape' ||
+        toolName === 'browser_interact' ||
+        toolName === 'browser_test_app'
+      ) {
+        if (!ctx.browserRouter) {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, code: 'ROUTER_UNAVAILABLE', error: 'BrowserRouter chưa được gắn vào MCP context.' }, true) };
+        }
+        let out;
+        if (toolName === 'browser_read') out = await ctx.browserRouter.browserRead(args);
+        else if (toolName === 'browser_scrape') out = await ctx.browserRouter.browserScrape(args);
+        else if (toolName === 'browser_interact') out = await ctx.browserRouter.browserInteract(args);
+        else out = await ctx.browserRouter.browserTestApp(args);
         return { jsonrpc: '2.0', id, result: formatMcpToolResult(out, out?.ok === false) };
       }
 

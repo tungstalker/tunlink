@@ -369,7 +369,14 @@ import { analyzeProjectDependencyMatrix } from './project-matrix.mjs';
 import { FeedbackForumManager } from './feedback-forum.mjs';
 import { readLatestOtpForAccount, runAccountConnectionTest } from './email-otp-reader.mjs';
 import { AuthAssistManager } from './auth-assist.mjs';
-import { BrowserAgentManager } from './browser-agent.mjs';
+import { BrowserAgentManager, detectBrowserBackends } from './browser-agent.mjs';
+import { BrowserRouter, detectLocalBrowserCapabilities } from './browser-router.mjs';
+import {
+  MCP_BROWSER_TOOLS,
+  handleMcpBrowserRpc,
+  isAllowedMcpBrowserClientIp,
+  startBrowserMcpServer
+} from './mcp-browser-service.mjs';
 import { CliAutoPilotManager } from './cli-autopilot.mjs';
 import { FreeLlmApiManager } from './freellmapi.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
@@ -1373,6 +1380,8 @@ async function getLocalProfile() {
     httpPort: Number(base.httpPort || config.httpPort) || 48788,
     port: nasMeshPort
   });
+  const localBrowserBackends = detectBrowserBackends();
+  const localBrowserCaps = Array.isArray(localBrowserBackends.capabilities) ? localBrowserBackends.capabilities : [];
   return {
     ...base,
     version: APP_VERSION,
@@ -1382,6 +1391,8 @@ async function getLocalProfile() {
     swarmWebPasswordMeta: exportPublicSwarmWebPasswordMeta(config),
     nasMeshPort,
     nasVolumes,
+    browserBackends: localBrowserBackends,
+    browserCapabilities: localBrowserCaps,
     hostSensor: hostSensorPayload,
     node_state: hostSensorPayload.node_state,
     vram_free: hostSensorPayload.vram_free,
@@ -2765,6 +2776,30 @@ async function readAccountOtpInternal({ accountId = '', email = '', senderFilter
 }
 
 const browserAgent = new BrowserAgentManager({ dataDir: DATA_DIR });
+const browserRouter = new BrowserRouter({
+  config: config.browserRouter || {},
+  localNodeId: config.nodeId,
+  getSwarmNodesFn: () => getLinkedNodes({ includeHubSiblings: true }),
+  remoteExecutorFn: async ({ node, action, payload }) => {
+    const peer = config.trustedPeers?.[node?.nodeId];
+    const baseUrl = String(node?.tailscaleUrl || node?.activeUrl || node?.lanUrl || peer?.tailscaleUrl || peer?.lanUrl || '').replace(/\/+$/, '');
+    const secret = peer?.sharedSecret || '';
+    if (!baseUrl || !secret) {
+      return { ok: false, engine: 'playwright', code: 'PEER_UNREACHABLE', error: `Cannot forward browser task to ${node?.nodeId || 'peer'}: missing URL or shared secret.` };
+    }
+    const resp = await fetch(`${baseUrl}/api/browser-router/dispatch`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-TunLink-Node': config.nodeId,
+        Authorization: `Bearer ${secret}`
+      },
+      body: JSON.stringify({ action, payload }),
+      signal: AbortSignal.timeout(90_000)
+    });
+    return await resp.json();
+  }
+});
 const geminiWebBridge = new GeminiWebBridge({ dataDir: DATA_DIR, browserAgent });
 const unifiedWebAiBridge = new UnifiedWebAiBridge({ dataDir: DATA_DIR });
 const skyDiveAgent = new SkyDiveAgentManager({ dataDir: DATA_DIR });
@@ -5857,6 +5892,7 @@ async function buildTunLinkMcpCtx() {
     companionManager: studioCompanions,
     powerManager,
     swarmLedger,
+    browserRouter,
     getAiNodeManifest: async () => {
       const profile = await getLocalProfile().catch(() => null);
       return buildAiNodeManifest({
@@ -5866,7 +5902,8 @@ async function buildTunLinkMcpCtx() {
         aiPool,
         externalApi,
         swarmLedger,
-        ollamaModels: profile?.ollama?.models || []
+        ollamaModels: profile?.ollama?.models || [],
+        browserCapabilities: detectLocalBrowserCapabilities({ obscuraBin: config.browserRouter?.obscuraBin || '' }).capabilities
       });
     },
     getLinkedNodes: async () => linkedNodes,
@@ -7564,6 +7601,90 @@ async function handleRequestInner(req, res) {
       }
       res.writeHead(405, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
       return res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+    }
+
+    // =========================================================
+    // 1.07b. UNIFIED 2-TIER BROWSER MCP (/mcp/browser — Obscura + Playwright)
+    //        Strictly restricted to loopback (127.0.0.1/::1) or Tailscale (100.x.y.z).
+    // =========================================================
+    if (pathname === '/mcp/browser' || pathname === '/mcp/browser/') {
+      const corsHeaders = {
+        'Cache-Control': 'no-store'
+      };
+      if (!isAllowedMcpBrowserClientIp(clientIp)) {
+        res.writeHead(403, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        return res.end(JSON.stringify({ ok: false, code: 'FORBIDDEN_BIND_SCOPE', error: 'Browser MCP allows only loopback or Tailscale 100.x.y.z clients.' }));
+      }
+      const mcpAuth = resolveMcpMemoryActor(req, clientIp);
+      if (!mcpAuth.ok) {
+        res.writeHead(mcpAuth.status || 401, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        return res.end(JSON.stringify({ ok: false, code: 'UNAUTHORIZED', error: mcpAuth.error }));
+      }
+      const rl = checkMcpMemoryRateLimit(`browser:${mcpAuth.rateKey}`, 60);
+      if (!rl.ok) {
+        res.writeHead(429, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': String(rl.retryAfterSec) });
+        return res.end(JSON.stringify({ ok: false, code: 'RATE_LIMITED', error: `Rate limit exceeded. Retry after ${rl.retryAfterSec}s.` }));
+      }
+      if (req.method === 'GET') {
+        const wantsSse = String(req.headers.accept || '').toLowerCase().includes('text/event-stream');
+        if (wantsSse) {
+          res.writeHead(200, {
+            ...corsHeaders,
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            Connection: 'keep-alive',
+            'X-Accel-Buffering': 'no'
+          });
+          res.write('event: endpoint\ndata: /mcp/browser\n\n');
+          const pingTimer = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 25_000);
+          if (typeof pingTimer.unref === 'function') pingTimer.unref();
+          req.on('close', () => clearInterval(pingTimer));
+          return;
+        }
+        res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        return res.end(JSON.stringify({
+          ok: true,
+          protocolVersion: '2024-11-05',
+          server: { name: 'tunlink-mcp-browser', version: APP_VERSION },
+          capabilities: browserRouter.getCapabilities(),
+          tools: MCP_BROWSER_TOOLS
+        }));
+      }
+      if (req.method === 'POST') {
+        let body = {};
+        try {
+          body = await readJsonBody(req);
+        } catch (parseErr) {
+          res.writeHead(400, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          return res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: `Invalid JSON: ${parseErr.message}` } }));
+        }
+        const rpcRes = await handleMcpBrowserRpc({ body, router: browserRouter, appVersion: APP_VERSION });
+        res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        return res.end(JSON.stringify(rpcRes));
+      }
+      res.writeHead(405, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+    }
+
+    // Internal Swarm peer-only forwarding endpoint for browser:playwright delegation
+    if (pathname === '/api/browser-router/dispatch' && req.method === 'POST') {
+      const peerAuth = authenticatePeer(req);
+      if (!peerAuth.ok || peerAuth.isLocal) {
+        return sendJson(res, 403, { ok: false, code: 'SWARM_PEER_REQUIRED', error: peerAuth.error || 'Authenticated Swarm peer required.' });
+      }
+      let body = {};
+      try { body = await readJsonBody(req); } catch (err) {
+        return sendJson(res, 400, { ok: false, error: `Invalid JSON: ${err.message}` });
+      }
+      const action = String(body?.action || '').trim();
+      const payload = body?.payload && typeof body.payload === 'object' ? body.payload : {};
+      try {
+        if (action === 'read') return sendJson(res, 200, await browserRouter.browserRead({ ...payload, engine: 'playwright' }));
+        if (action === 'interact') return sendJson(res, 200, await browserRouter.browserInteract(payload));
+        if (action === 'test_app') return sendJson(res, 200, await browserRouter.browserTestApp(payload));
+        return sendJson(res, 400, { ok: false, error: `Unsupported dispatch action: ${action}` });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: err?.message || String(err) });
+      }
     }
 
     // =========================================================
@@ -28185,6 +28306,19 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
         console.warn(`[TunLink NAS Mesh] Failed to bind listener:`, info.errors);
       }
     }).catch(() => {});
+  }
+  if (config.browserRouter?.mcpStandaloneEnabled) {
+    startBrowserMcpServer({
+      bindHost: config.browserRouter.mcpBindHost || '127.0.0.1',
+      port: config.browserRouter.mcpPort || 48791,
+      router: browserRouter,
+      authFn: async (req, cIp) => resolveMcpMemoryActor(req, cIp),
+      appVersion: APP_VERSION
+    }).then((info) => {
+      console.log(`[TunLink Browser MCP] Listening strictly on http://${info.bindHost}:${info.port}/mcp/browser`);
+    }).catch((err) => {
+      console.warn(`[TunLink Browser MCP] Failed to start standalone listener: ${err?.message || String(err)}`);
+    });
   }
   desktopTunnelClient.start();
   bridge.start();

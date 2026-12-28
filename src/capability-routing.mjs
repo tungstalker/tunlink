@@ -212,6 +212,21 @@ export function inferNodeCapabilities(node = {}) {
   if (engines.includes('image-gen')) capabilities.add('image-gen');
   if (!isMobile) capabilities.add('shell');
   if (!isMobile && String(node.platform || '').toLowerCase() !== 'android') capabilities.add('computer-use');
+  // Browser router tier capabilities (low-RAM nodes without Chromium advertise only browser:obscura)
+  if (node.browserBackends && typeof node.browserBackends === 'object') {
+    if (node.browserBackends.obscura?.available) capabilities.add('browser:obscura');
+    if (
+      node.browserBackends.cdpChromium?.available ||
+      node.browserBackends.playwrightPython?.available ||
+      node.browserBackends.playwrightNode?.available
+    ) {
+      capabilities.add('browser:playwright');
+    }
+  }
+  for (const bCap of Array.isArray(node.browserCapabilities) ? node.browserCapabilities : []) {
+    const clean = String(bCap || '').trim().toLowerCase();
+    if (clean === 'browser:obscura' || clean === 'browser:playwright') capabilities.add(clean);
+  }
   for (const extra of Array.isArray(node.capabilities) ? node.capabilities : []) {
     const clean = String(extra || '').trim().toLowerCase();
     if (clean) capabilities.add(clean);
@@ -764,4 +779,40 @@ export function shouldRebalanceSwarmLoad(nodes = [], {
     receiverNodeId: lowest.nodeId,
     reason: `Lệch tải ${imbalance} > ${imbalanceThreshold}: chuyển tối đa ${moves} tác vụ từ ${highest.nodeName} → ${lowest.nodeName}.`
   };
+}
+
+/**
+ * Selects an online, non-drained node advertising the required browser capability
+ * (e.g. 'browser:playwright' or 'browser:obscura'). Prefers `preferLocalNodeId` when capable,
+ * otherwise chooses the lowest-load capable peer.
+ */
+export function pickBrowserNodeForCapability(nodes = [], requiredCapability = 'browser:playwright', {
+  preferLocalNodeId = ''
+} = {}) {
+  const targetCap = String(requiredCapability || '').trim().toLowerCase();
+  if (!targetCap) return null;
+  const list = (Array.isArray(nodes) ? nodes : []).filter((n) => n && n.nodeId && n.online !== false);
+  const capable = list
+    .map((n) => {
+      const cap = inferNodeCapabilities(n);
+      if (cap.isDrained || !cap.capabilities.includes(targetCap)) return null;
+      const loadInfo = computeNormalizedNodeLoad({
+        activeCount: Number(n.activeCount ?? n.active_work?.count ?? 0) || 0,
+        avgLatencyMs: n.avgLatencyMs ?? n.ewmaLatencyMs ?? 0,
+        queueDepth: Number(n.queueDepth ?? 0) || 0,
+        vramGb: cap.vramGb,
+        ramGb: cap.ramGb,
+        swarmTier: cap.swarmTier
+      });
+      return { node: n, cap, load: loadInfo.load };
+    })
+    .filter(Boolean);
+
+  if (capable.length === 0) return null;
+  if (preferLocalNodeId) {
+    const localHit = capable.find((x) => x.node.nodeId === preferLocalNodeId);
+    if (localHit) return localHit.node;
+  }
+  capable.sort((a, b) => a.load - b.load);
+  return capable[0].node;
 }

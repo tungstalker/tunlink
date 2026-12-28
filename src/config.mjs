@@ -573,6 +573,45 @@ export function loadConfig() {
         parsed.enableLanBroadcast = false;
         changed = true;
       }
+      if (!parsed.browserRouter || typeof parsed.browserRouter !== 'object' || Array.isArray(parsed.browserRouter)) {
+        parsed.browserRouter = {
+          enabled: true,
+          profileDir: path.join(os.homedir(), '.tunlink', 'browser-profile'),
+          mcpBindHost: '127.0.0.1',
+          mcpPort: 48791,
+          mcpStandaloneEnabled: false,
+          obscuraBin: '',
+          autoEscalate: true,
+          defaultConcurrency: 4,
+          testAppAllowlist: ['http://127.0.0.1:48788', 'http://localhost:48788']
+        };
+        changed = true;
+      } else {
+        if (typeof parsed.browserRouter.enabled !== 'boolean') { parsed.browserRouter.enabled = true; changed = true; }
+        if (typeof parsed.browserRouter.profileDir !== 'string' || !parsed.browserRouter.profileDir.trim()) {
+          parsed.browserRouter.profileDir = path.join(os.homedir(), '.tunlink', 'browser-profile');
+          changed = true;
+        }
+        if (typeof parsed.browserRouter.mcpBindHost !== 'string' || !parsed.browserRouter.mcpBindHost.trim()) {
+          parsed.browserRouter.mcpBindHost = '127.0.0.1';
+          changed = true;
+        }
+        if (!Number.isInteger(parsed.browserRouter.mcpPort) || parsed.browserRouter.mcpPort <= 0 || parsed.browserRouter.mcpPort > 65535) {
+          parsed.browserRouter.mcpPort = 48791;
+          changed = true;
+        }
+        if (typeof parsed.browserRouter.mcpStandaloneEnabled !== 'boolean') { parsed.browserRouter.mcpStandaloneEnabled = false; changed = true; }
+        if (typeof parsed.browserRouter.obscuraBin !== 'string') { parsed.browserRouter.obscuraBin = ''; changed = true; }
+        if (typeof parsed.browserRouter.autoEscalate !== 'boolean') { parsed.browserRouter.autoEscalate = true; changed = true; }
+        if (!Number.isInteger(parsed.browserRouter.defaultConcurrency) || parsed.browserRouter.defaultConcurrency < 1 || parsed.browserRouter.defaultConcurrency > 12) {
+          parsed.browserRouter.defaultConcurrency = 4;
+          changed = true;
+        }
+        if (!Array.isArray(parsed.browserRouter.testAppAllowlist)) {
+          parsed.browserRouter.testAppAllowlist = ['http://127.0.0.1:48788', 'http://localhost:48788'];
+          changed = true;
+        }
+      }
       if (!parsed.logRetention || typeof parsed.logRetention !== 'object') {
         parsed.logRetention = { enabled: false, days: 14, lastCleanupAt: null };
         changed = true;
@@ -725,6 +764,17 @@ export function loadConfig() {
     activeSwarmId: '',
     swarms: {},
     enableLanBroadcast: false,
+    browserRouter: {
+      enabled: true,
+      profileDir: path.join(os.homedir(), '.tunlink', 'browser-profile'),
+      mcpBindHost: '127.0.0.1',
+      mcpPort: 48791,
+      mcpStandaloneEnabled: false,
+      obscuraBin: '',
+      autoEscalate: true,
+      defaultConcurrency: 4,
+      testAppAllowlist: ['http://127.0.0.1:48788', 'http://localhost:48788']
+    },
     logRetention: { enabled: false, days: 14, lastCleanupAt: null },
     sidebarModules: null,
     projects: [],
