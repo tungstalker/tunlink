@@ -5592,6 +5592,45 @@ html[data-theme="light"] .nas-progress-wrap {
   grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
   gap: 10px;
 }
+.nas-host-access-banner {
+  width: 100%;
+  box-sizing: border-box;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.nas-host-access-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.nas-host-access-pin-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.nas-host-access-pin-input {
+  width: 150px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  background: rgba(15, 23, 42, 0.75);
+  color: var(--text, #f8fafc);
+  font-size: 0.82rem;
+  letter-spacing: 0.08em;
+}
+.nas-host-access-pin-input:focus {
+  outline: none;
+  border-color: var(--accent, #10b981);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
+}
+.nas-host-access-error {
+  font-size: 0.8rem;
+  color: var(--danger-ink, #fca5a5);
+  font-weight: 500;
+}
 .nas-disk-card {
   display: flex;
   flex-direction: column;

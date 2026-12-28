@@ -17326,9 +17326,30 @@ let nasHostState = {
   slotBaseUrl: '',
   loading: false,
   error: '',
+  accessDenied: false,
+  accessTargetNodeId: '',
+  accessTargetNodeName: '',
+  accessMessage: '',
+  accessRequestStatus: '',
+  accessPin: '',
+  accessPinBusy: false,
+  accessPinError: '',
   fetchedAt: 0,
   fetchedNodeId: ''
 };
+
+function resetNasHostAccessPrompt() {
+  nasHostState.accessDenied = false;
+  nasHostState.accessTargetNodeId = '';
+  nasHostState.accessTargetNodeName = '';
+  nasHostState.accessMessage = '';
+  nasHostState.accessRequestStatus = '';
+  nasHostState.accessPin = '';
+  nasHostState.accessPinBusy = false;
+  nasHostState.accessPinError = '';
+  const pinInput = document.getElementById('nas-host-access-pin');
+  if (pinInput) pinInput.value = '';
+}
 
 function getNasHostDesktopNodes() {
   return (meshData?.nodes || []).filter(
@@ -17393,6 +17414,8 @@ async function loadNasHostState(force = false) {
       shares: [],
       loading: false,
       error: `Máy "${targetNode.nodeName}" hiện đang Offline — không thể quét ổ đĩa từ xa.`,
+      accessDenied: false,
+      accessPinError: '',
       fetchedAt: Date.now(),
       fetchedNodeId: targetNodeId
     };
@@ -17402,6 +17425,10 @@ async function loadNasHostState(force = false) {
 
   nasHostState.loading = true;
   nasHostState.error = '';
+  nasHostState.accessPinError = '';
+  if (nasHostState.accessTargetNodeId && nasHostState.accessTargetNodeId !== targetNodeId) {
+    resetNasHostAccessPrompt();
+  }
   renderNasHostSection();
 
   const prefix = getNasHostApiPrefix(targetNodeId);
@@ -17409,7 +17436,38 @@ async function loadNasHostState(force = false) {
     const res = await fetch(`${prefix}/api/cloud/nas/host/disks${force ? '?refresh=1' : ''}`);
     const data = await safeReadJson(res);
     if (!res.ok || !data?.ok) {
-      throw new Error(data?.error || `HTTP ${res.status}`);
+      const errMsg = data?.error || `HTTP ${res.status}`;
+      const isAccessDenied =
+        res.status === 403 &&
+        (data?.code === 'CONTROL_PERMISSION_REQUIRED' ||
+          /chưa cấp quyền|control.*permission/i.test(String(data?.error || '')));
+      if (isAccessDenied) {
+        const nextTargetId = data?.targetNodeId || targetNodeId;
+        const nextTargetName = data?.targetNodeName || targetNode?.nodeName || targetNodeId;
+        const sameTarget = nasHostState.accessTargetNodeId === nextTargetId;
+        nasHostState = {
+          ...nasHostState,
+          nodeId: nextTargetId,
+          nodeName: nextTargetName,
+          disks: [],
+          shares: [],
+          loading: false,
+          error: '',
+          accessDenied: true,
+          accessTargetNodeId: nextTargetId,
+          accessTargetNodeName: nextTargetName,
+          accessMessage: errMsg || `Máy "${nextTargetName}" chưa cấp quyền điều khiển cho máy này.`,
+          accessRequestStatus: sameTarget ? nasHostState.accessRequestStatus : '',
+          accessPin: sameTarget ? nasHostState.accessPin : '',
+          accessPinBusy: false,
+          accessPinError: sameTarget ? nasHostState.accessPinError : '',
+          fetchedAt: Date.now(),
+          fetchedNodeId: targetNodeId
+        };
+        renderNasHostSection();
+        return;
+      }
+      throw new Error(errMsg);
     }
     nasHostState = {
       nodeId: data.nodeId || targetNodeId,
@@ -17423,6 +17481,14 @@ async function loadNasHostState(force = false) {
       slotBaseUrl: data.slotBaseUrl || '',
       loading: false,
       error: '',
+      accessDenied: false,
+      accessTargetNodeId: '',
+      accessTargetNodeName: '',
+      accessMessage: '',
+      accessRequestStatus: '',
+      accessPin: '',
+      accessPinBusy: false,
+      accessPinError: '',
       fetchedAt: Date.now(),
       fetchedNodeId: targetNodeId
     };
@@ -17430,6 +17496,7 @@ async function loadNasHostState(force = false) {
     nasHostState = {
       ...nasHostState,
       loading: false,
+      accessDenied: false,
       error: `Không tải được danh sách ổ đĩa: ${err?.message || 'Lỗi mạng'}`,
       fetchedAt: Date.now(),
       fetchedNodeId: targetNodeId
@@ -17453,11 +17520,64 @@ function renderNasHostSection() {
 
   if (disksEl) {
     if (nasHostState.loading && disks.length === 0) {
-      disksEl.innerHTML = '<p class="muted small-text">⏳ Đang quét các ổ cứng &amp; phân vùng...</p>';
+      disksEl.innerHTML = '<p class="muted small-text" style="grid-column:1 / -1;">⏳ Đang quét các ổ cứng &amp; phân vùng...</p>';
+    } else if (nasHostState.accessDenied) {
+      const targetId = nasHostState.accessTargetNodeId || getNasHostSelectedNode()?.nodeId || '';
+      const targetName = nasHostState.accessTargetNodeName || targetId || 'máy này';
+      const safeId = escapeJsAttr(targetId);
+      const safeName = escapeJsAttr(targetName);
+      const isLocalTarget = typeof isPhysicalLocalTarget === 'function' && isPhysicalLocalTarget(targetId);
+      const reqStatus = nasHostState.accessRequestStatus || '';
+      const reqDisabled = reqStatus === 'loading' || nasHostState.accessPinBusy ? 'disabled' : '';
+      const reqLabel = reqStatus === 'loading'
+        ? '⏳ Đang gửi yêu cầu...'
+        : reqStatus === 'sent'
+        ? '✅ Đã gửi yêu cầu — nhập Mã PIN'
+        : isLocalTarget
+        ? '✅ Cấp quyền 1-Click'
+        : '🔑 Xin cấp quyền truy cập';
+      const verifyDisabled = nasHostState.accessPinBusy ? 'disabled' : '';
+      const verifyLabel = nasHostState.accessPinBusy ? '⏳ Đang xác nhận...' : '🔓 Xác nhận & Quét ổ';
+      const errHtml = nasHostState.accessPinError
+        ? `<div id="nas-host-access-error" class="nas-host-access-error">❌ ${escapeHtml(nasHostState.accessPinError)}</div>`
+        : '<div id="nas-host-access-error" class="nas-host-access-error hidden"></div>';
+      disksEl.innerHTML = `
+        <div class="control-access-banner nas-host-access-banner" style="grid-column:1 / -1;margin-bottom:0;">
+          <div class="control-access-msg">
+            🔒 Máy <strong>"${escapeHtml(targetName)}"</strong> chưa cấp quyền điều khiển cho máy này.
+            <div class="small-text" style="opacity:0.85;margin-top:2px;">Hãy xin cấp quyền truy cập hoặc nhập Mã PIN điều khiển để quét ổ đĩa và chia sẻ NAS.</div>
+          </div>
+          <div class="nas-host-access-actions">
+            <button type="button" id="btn-nas-host-request-access" class="btn btn-accent btn-xs" ${reqDisabled} onclick="requestNasHostControlAccess()">${reqLabel}</button>
+            <form id="nas-host-access-pin-form" class="nas-host-access-pin-form" onsubmit="submitNasHostAccessPin(event)">
+              <input id="nas-host-access-pin" class="nas-host-access-pin-input" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="Mã PIN..." value="${escapeHtml(nasHostState.accessPin || '')}" ${verifyDisabled} />
+              <button type="submit" id="btn-nas-host-verify-pin" class="btn btn-primary btn-xs" ${verifyDisabled}>${verifyLabel}</button>
+              <button type="button" class="btn btn-ghost btn-xs" title="Mở bàn phím số nhập PIN" ${verifyDisabled} onclick="openPairKeypadModal('control-unlock', { targetNodeId: '${safeId}', targetNodeName: '${safeName}', onUnlocked: () => { resetNasHostAccessPrompt(); loadNasHostState(true); } })">⌨️</button>
+            </form>
+          </div>
+          ${errHtml}
+        </div>`;
+      const pinInp = document.getElementById('nas-host-access-pin');
+      if (pinInp) {
+        pinInp.addEventListener('input', (ev) => {
+          nasHostState.accessPin = String(ev.target?.value || '').replace(/\D+/g, '').slice(0, 12);
+          if (ev.target && ev.target.value !== nasHostState.accessPin) {
+            ev.target.value = nasHostState.accessPin;
+          }
+          if (nasHostState.accessPinError) {
+            nasHostState.accessPinError = '';
+            const inlineErr = document.getElementById('nas-host-access-error');
+            if (inlineErr) {
+              inlineErr.textContent = '';
+              inlineErr.classList.add('hidden');
+            }
+          }
+        });
+      }
     } else if (nasHostState.error) {
-      disksEl.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(nasHostState.error)}</p>`;
+      disksEl.innerHTML = `<p class="small-text" style="grid-column:1 / -1;color:var(--danger-ink);">⚠️ ${escapeHtml(nasHostState.error)}</p>`;
     } else if (disks.length === 0) {
-      disksEl.innerHTML = '<p class="muted small-text">Chưa phát hiện ổ đĩa nào. Bấm "🔄 Quét ổ đĩa" hoặc nhập đường dẫn phân vùng/thư mục tùy chỉnh bên dưới.</p>';
+      disksEl.innerHTML = '<p class="muted small-text" style="grid-column:1 / -1;">Chưa phát hiện ổ đĩa nào. Bấm "🔄 Quét ổ đĩa" hoặc nhập đường dẫn phân vùng/thư mục tùy chỉnh bên dưới.</p>';
     } else {
       disksEl.innerHTML = disks.map((d) => {
         const pct = Math.min(100, Math.max(0, Number(d.usedPercent) || 0));
@@ -17543,9 +17663,125 @@ document.getElementById('btn-nas-host-cancel')?.addEventListener('click', resetN
 document.getElementById('btn-nas-host-refresh')?.addEventListener('click', () => loadNasHostState(true));
 document.getElementById('nas-host-target-node')?.addEventListener('change', () => {
   document.getElementById('nas-host-mount-box')?.classList.add('hidden');
+  resetNasHostAccessPrompt();
   resetNasHostForm();
   loadNasHostState(false);
 });
+
+window.requestNasHostControlAccess = async function () {
+  const targetNodeId = nasHostState.accessTargetNodeId || getNasHostSelectedNode()?.nodeId || '';
+  const targetNodeName = nasHostState.accessTargetNodeName || getNasHostSelectedNode()?.nodeName || targetNodeId;
+  if (!targetNodeId) return showToast('⚠️ Hãy chọn máy cần cấp quyền trước.');
+
+  if (typeof isPhysicalLocalTarget === 'function' && isPhysicalLocalTarget(targetNodeId) && typeof window.grantHubControlOnLocalAgent === 'function') {
+    nasHostState.accessRequestStatus = 'loading';
+    nasHostState.accessPinError = '';
+    renderNasHostSection();
+    try {
+      const hubId = meshData?.selfNodeId || '';
+      const hubName = getSelfNodeName() || hubId || 'Hub';
+      await window.grantHubControlOnLocalAgent(targetNodeId, hubId, hubName, () => {
+        resetNasHostAccessPrompt();
+        loadNasHostState(true);
+      });
+    } catch (err) {
+      nasHostState.accessPinError = err?.message || 'Không thể gửi yêu cầu cấp quyền cục bộ.';
+    } finally {
+      if (nasHostState.accessDenied) {
+        nasHostState.accessRequestStatus = '';
+        renderNasHostSection();
+      }
+    }
+    return;
+  }
+
+  nasHostState.accessRequestStatus = 'loading';
+  nasHostState.accessPinError = '';
+  renderNasHostSection();
+
+  try {
+    await fetchMesh();
+    const refreshedNode = (meshData?.nodes || []).find((n) => n.nodeId === targetNodeId);
+    if (refreshedNode?.canControl) {
+      resetNasHostAccessPrompt();
+      const sel = document.getElementById('nas-host-target-node');
+      if (sel) sel.value = targetNodeId;
+      await loadNasHostState(true);
+      showToast(`🔓 Máy "${targetNodeName}" đã cấp quyền! Đang quét ổ đĩa...`);
+      return;
+    }
+    nasHostState.accessRequestStatus = 'sent';
+    renderNasHostSection();
+    const pinInp = document.getElementById('nas-host-access-pin');
+    if (pinInp) pinInp.focus();
+    showToast(`🔑 Đã gửi yêu cầu kiểm tra quyền tới "${targetNodeName}". Nhập Mã PIN điều khiển để mở khóa và quét ổ.`);
+  } catch (err) {
+    nasHostState.accessRequestStatus = '';
+    nasHostState.accessPinError = `Lỗi khi kiểm tra/gửi yêu cầu: ${err?.message || 'Lỗi mạng'}`;
+    renderNasHostSection();
+  }
+};
+
+window.submitNasHostAccessPin = async function (event) {
+  if (event && typeof event.preventDefault === 'function') event.preventDefault();
+  const targetNodeId = nasHostState.accessTargetNodeId || getNasHostSelectedNode()?.nodeId || '';
+  const targetNodeName = nasHostState.accessTargetNodeName || getNasHostSelectedNode()?.nodeName || targetNodeId;
+  const pinInput = document.getElementById('nas-host-access-pin');
+  const pin = String(pinInput ? pinInput.value : nasHostState.accessPin || '').replace(/\D+/g, '').slice(0, 12);
+  nasHostState.accessPin = pin;
+
+  if (!targetNodeId) {
+    nasHostState.accessPinError = 'Không xác định được máy đích.';
+    renderNasHostSection();
+    return;
+  }
+  if (pin.length < 4) {
+    nasHostState.accessPinError = 'Vui lòng nhập ít nhất 4 chữ số Mã PIN điều khiển.';
+    renderNasHostSection();
+    document.getElementById('nas-host-access-pin')?.focus();
+    return;
+  }
+
+  nasHostState.accessPinBusy = true;
+  nasHostState.accessPinError = '';
+  renderNasHostSection();
+
+  const controller = new AbortController();
+  const timeoutTimer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch('/api/mesh/control-acl/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId, pin }),
+      signal: controller.signal
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data || data.ok === false) {
+      nasHostState.accessPinBusy = false;
+      nasHostState.accessPinError = data?.error || `Mã PIN điều khiển không đúng (HTTP ${res.status})`;
+      renderNasHostSection();
+      document.getElementById('nas-host-access-pin')?.focus();
+      return;
+    }
+
+    const keepNodeId = targetNodeId;
+    resetNasHostAccessPrompt();
+    showToast(data.message || `🔓 Đã mở khóa quyền điều khiển "${targetNodeName}"! Đang quét ổ đĩa...`);
+    await fetchMesh();
+    const sel = document.getElementById('nas-host-target-node');
+    if (sel && keepNodeId) sel.value = keepNodeId;
+    await loadNasHostState(true);
+  } catch (err) {
+    nasHostState.accessPinBusy = false;
+    nasHostState.accessPinError = err?.name === 'AbortError'
+      ? 'Hết thời gian chờ (timeout) khi xác nhận Mã PIN. Vui lòng thử lại.'
+      : `Lỗi mạng khi xác nhận Mã PIN: ${err?.message || 'Không thể kết nối'}`;
+    renderNasHostSection();
+    document.getElementById('nas-host-access-pin')?.focus();
+  } finally {
+    clearTimeout(timeoutTimer);
+  }
+};
 
 window.prefillNasHostForm = function (rootPath, suggestedName, suggestedSlug) {
   const det = document.getElementById('nas-host-custom-details');
