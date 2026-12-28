@@ -12,6 +12,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { evaluateSafetyGuard, TUNLINK_SAFETY_PROMPT } from './tunlink-rules.mjs';
+import { checkDiskCapGuard, DISK_HARD_CAP_PERCENT } from './disk-watch.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -33,7 +34,10 @@ export const DEFAULT_EVOLUTION_CONFIG = Object.freeze({
   sandboxTestTimeoutMs: 15_000,
   maxQueueSize: 200,
   maxProposalsStored: 200,
-  maxHistoryEntries: 80
+  maxHistoryEntries: 80,
+  maxDiskUsedPercent: DISK_HARD_CAP_PERCENT,
+  maxTracesFileBytes: 2 * 1024 * 1024,
+  maxSandboxDirs: 10
 });
 
 const FORBIDDEN_PATHS = Object.freeze([
@@ -151,6 +155,7 @@ export class PostTaskEvolutionManager {
     nowFn = () => Date.now(),
     getHostState = () => 'IDLE',
     isMainQueueEmpty = () => true,
+    checkDiskGuardFn = null,
     reflectorFn = null,
     notifyTelegramFn = null,
     localMemory = null,
@@ -164,6 +169,7 @@ export class PostTaskEvolutionManager {
     this._nowFn = nowFn;
     this._getHostState = getHostState;
     this._isMainQueueEmpty = isMainQueueEmpty;
+    this._checkDiskGuardFn = typeof checkDiskGuardFn === 'function' ? checkDiskGuardFn : null;
     this._reflectorFn = typeof reflectorFn === 'function' ? reflectorFn : null;
     this._notifyTelegramFn = typeof notifyTelegramFn === 'function' ? notifyTelegramFn : null;
     this._localMemory = localMemory;
@@ -245,15 +251,58 @@ export class PostTaskEvolutionManager {
       try {
         fs.mkdirSync(path.dirname(this.tracesPath), { recursive: true });
         fs.appendFileSync(this.tracesPath, `${JSON.stringify(item)}\n`, 'utf8');
+        const maxBytes = Number(this.config.maxTracesFileBytes || 2 * 1024 * 1024);
+        if (maxBytes > 0) {
+          const st = fs.statSync(this.tracesPath);
+          if (st.size > maxBytes) {
+            const lines = fs.readFileSync(this.tracesPath, 'utf8').split('\n').filter(Boolean);
+            const trimmed = lines.slice(-500).join('\n') + '\n';
+            atomicWriteFileSync(this.tracesPath, trimmed, 'utf8');
+          }
+        }
       } catch {}
     }
     this._saveState();
     return cloneJson(item);
   }
 
+  _checkDiskCap() {
+    const maxDiskPct = Number(this.config.maxDiskUsedPercent || DISK_HARD_CAP_PERCENT);
+    if (this._checkDiskGuardFn) {
+      return this._checkDiskGuardFn({ maxUsedPercent: maxDiskPct });
+    }
+    return checkDiskCapGuard({
+      paths: [this.dataDir].filter(Boolean),
+      maxUsedPercent: maxDiskPct
+    });
+  }
+
+  _pruneSandboxDirs() {
+    if (!this.sandboxDir || !fs.existsSync(this.sandboxDir)) return;
+    const maxDirs = Math.max(1, Number(this.config.maxSandboxDirs || 10));
+    try {
+      const entries = fs.readdirSync(this.sandboxDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => {
+          const full = path.join(this.sandboxDir, d.name);
+          let mtimeMs = 0;
+          try { mtimeMs = fs.statSync(full).mtimeMs; } catch {}
+          return { full, mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const stale of entries.slice(maxDirs)) {
+        try { fs.rmSync(stale.full, { recursive: true, force: true }); } catch {}
+      }
+    } catch {}
+  }
+
   canRunCycle(nowMs = this._nowFn()) {
     if (this._running) {
       return { allowed: false, reason: 'CYCLE_ALREADY_RUNNING' };
+    }
+    const diskCheck = this._checkDiskCap();
+    if (diskCheck && diskCheck.allowed === false) {
+      return { allowed: false, reason: 'DISK_CAP_EXCEEDED', diskGuard: diskCheck };
     }
     const hostState = String(this._getHostState?.() || 'IDLE').toUpperCase();
     if (hostState !== 'IDLE') {
@@ -291,6 +340,7 @@ export class PostTaskEvolutionManager {
     if (propDir) {
       fs.mkdirSync(propDir, { recursive: true });
       atomicWriteFileSync(path.join(propDir, 'proposal.json'), JSON.stringify(proposal, null, 2), 'utf8');
+      this._pruneSandboxDirs();
     }
 
     if (proposal.type === 'test_case') {
@@ -355,6 +405,10 @@ export class PostTaskEvolutionManager {
         return { ok: false, skipped: true, ...gate };
       }
     } else {
+      const diskCheck = this._checkDiskCap();
+      if (diskCheck && diskCheck.allowed === false) {
+        return { ok: false, skipped: true, reason: 'DISK_CAP_EXCEEDED', diskGuard: diskCheck };
+      }
       if (this._running) return { ok: false, skipped: true, reason: 'CYCLE_ALREADY_RUNNING' };
       if (this.state.cooldownUntil > nowMs) {
         return { ok: false, skipped: true, reason: 'IN_COOLDOWN', cooldownUntil: this.state.cooldownUntil };

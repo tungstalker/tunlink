@@ -143,3 +143,26 @@ test('Dashboard UI wires #card-overnight-supervision and overnight status endpoi
   assert.match(js, /\/api\/evolve\/overnight\/report/);
   assert.match(js, /\/api\/swarm\/peer-healer/);
 });
+
+test('OvernightEvolver hard-blocks even force=true when disk usage hits 80% cap', async () => {
+  const tmp = makeTmpDir();
+  try {
+    const evolver = new OvernightEvolver({
+      dataDir: tmp,
+      getHostState: () => 'IDLE',
+      checkDiskGuardFn: () => ({
+        allowed: false,
+        maxUsedPercent: 80,
+        blockedBy: [{ path: '/', usedPercent: 82.5 }],
+        reason: 'disk full >= 80%'
+      }),
+      runRegressionTestsFn: async () => ({ ok: true, total: 5, pass: 5, fail: 0, durationMs: 10 })
+    });
+
+    const blocked = await evolver.runCycle({ force: true, reason: 'manual' });
+    assert.equal(blocked.skipped, true);
+    assert.equal(blocked.reason, 'disk_cap_exceeded:82.5%');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { sanitizeSafeExtraArgs } from './config.mjs';
 import { runLinuxAdminCommand, getEffectiveSudoPassword } from './machine-credentials.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
+import { DISK_HARD_CAP_PERCENT } from './disk-watch.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1014,6 +1015,9 @@ export function estimateOllamaPullSizeGb(modelName = '') {
 
 export function checkModelPullResources(modelName = '', {
   diskFreeBytes = null,
+  diskTotalBytes = null,
+  maxDiskUsedPercent = DISK_HARD_CAP_PERCENT,
+  checkOsRoot = true,
   ramTotalGb = null,
   ramFreeGb = null,
   vramGb = 0,
@@ -1022,18 +1026,35 @@ export function checkModelPullResources(modelName = '', {
 } = {}) {
   const estimatedSizeGb = estimateOllamaPullSizeGb(modelName);
   const requiredDiskGb = Math.round((estimatedSizeGb + 2.0) * 10) / 10;
+  const capPct = Number.isFinite(Number(maxDiskUsedPercent))
+    ? Math.max(10, Math.min(99, Number(maxDiskUsedPercent)))
+    : DISK_HARD_CAP_PERCENT;
   let freeDiskGb = null;
+  let resolvedFreeBytes = null;
+  let resolvedTotalBytes = null;
   if (diskFreeBytes !== null && diskFreeBytes !== undefined && Number.isFinite(Number(diskFreeBytes)) && Number(diskFreeBytes) >= 0) {
-    freeDiskGb = Math.round((Number(diskFreeBytes) / (1024 ** 3)) * 10) / 10;
+    resolvedFreeBytes = Number(diskFreeBytes);
+    freeDiskGb = Math.round((resolvedFreeBytes / (1024 ** 3)) * 10) / 10;
+    if (diskTotalBytes !== null && diskTotalBytes !== undefined && Number.isFinite(Number(diskTotalBytes)) && Number(diskTotalBytes) > 0) {
+      resolvedTotalBytes = Number(diskTotalBytes);
+    }
   } else {
     try {
       const targetPath = (modelsDir && fs.existsSync(modelsDir)) ? modelsDir : os.homedir();
       const st = fs.statfsSync(targetPath);
-      freeDiskGb = Math.round(((st.bavail * st.bsize) / (1024 ** 3)) * 10) / 10;
+      resolvedFreeBytes = st.bavail * st.bsize;
+      resolvedTotalBytes = st.blocks * st.bsize;
+      freeDiskGb = Math.round((resolvedFreeBytes / (1024 ** 3)) * 10) / 10;
     } catch {
       freeDiskGb = null;
     }
   }
+  const currentUsedPercent = (resolvedTotalBytes && resolvedTotalBytes > 0 && resolvedFreeBytes !== null)
+    ? Math.round((((resolvedTotalBytes - resolvedFreeBytes) / resolvedTotalBytes) * 100) * 10) / 10
+    : null;
+  const projectedUsedPercent = (resolvedTotalBytes && resolvedTotalBytes > 0 && resolvedFreeBytes !== null)
+    ? Math.round((((resolvedTotalBytes - resolvedFreeBytes + estimatedSizeGb * (1024 ** 3)) / resolvedTotalBytes) * 100) * 10) / 10
+    : null;
   const totalRamGb = ramTotalGb !== null && ramTotalGb !== undefined && Number.isFinite(Number(ramTotalGb)) && Number(ramTotalGb) > 0
     ? Number(ramTotalGb)
     : Math.round((os.totalmem() / (1024 ** 3)) * 10) / 10;
@@ -1045,7 +1066,54 @@ export function checkModelPullResources(modelName = '', {
   const recommendations = ['qwen2.5:3b', 'gemma3:4b', 'moondream'];
 
   if (force) {
-    return { ok: true, blocked: false, overridden: true, estimatedSizeGb, requiredDiskGb, diskFreeGb: freeDiskGb, ramTotalGb: totalRamGb, ramFreeGb: freeRamGb, vramGb: totalVramGb, memoryCapacityGb, recommendations };
+    return { ok: true, blocked: false, overridden: true, estimatedSizeGb, requiredDiskGb, diskFreeGb: freeDiskGb, currentUsedPercent, projectedUsedPercent, maxDiskUsedPercent: capPct, ramTotalGb: totalRamGb, ramFreeGb: freeRamGb, vramGb: totalVramGb, memoryCapacityGb, recommendations };
+  }
+  if (currentUsedPercent !== null && (currentUsedPercent >= capPct || (projectedUsedPercent !== null && projectedUsedPercent > capPct))) {
+    return {
+      ok: false,
+      blocked: true,
+      blockedByDiskCap: true,
+      maxDiskUsedPercent: capPct,
+      currentUsedPercent,
+      projectedUsedPercent,
+      reason: `⛔ Chặn tải model "${modelName}" theo rule bảo vệ ổ cứng <= ${capPct}% (hiện dùng ${currentUsedPercent}%, dự kiến sau khi tải ~${estimatedSizeGb} GB sẽ lên ${projectedUsedPercent}%). Hãy dọn ổ đĩa hoặc chuyển model sang HDD 2TB.`,
+      estimatedSizeGb,
+      requiredDiskGb,
+      diskFreeGb: freeDiskGb,
+      ramTotalGb: totalRamGb,
+      ramFreeGb: freeRamGb,
+      vramGb: totalVramGb,
+      memoryCapacityGb,
+      recommendations
+    };
+  }
+  if (diskFreeBytes === null && checkOsRoot && process.platform !== 'win32') {
+    try {
+      const rootSt = fs.statfsSync('/');
+      const rootTotal = rootSt.blocks * rootSt.bsize;
+      const rootFree = rootSt.bavail * rootSt.bsize;
+      if (rootTotal > 0) {
+        const rootUsedPct = Math.round((((rootTotal - rootFree) / rootTotal) * 100) * 10) / 10;
+        if (rootUsedPct >= capPct) {
+          return {
+            ok: false,
+            blocked: true,
+            blockedByDiskCap: true,
+            maxDiskUsedPercent: capPct,
+            currentUsedPercent: rootUsedPct,
+            reason: `⛔ Chặn tải model "${modelName}" theo rule bảo vệ ổ cứng <= ${capPct}%: ổ hệ điều hành / đang dùng ${rootUsedPct}%.`,
+            estimatedSizeGb,
+            requiredDiskGb,
+            diskFreeGb: freeDiskGb,
+            ramTotalGb: totalRamGb,
+            ramFreeGb: freeRamGb,
+            vramGb: totalVramGb,
+            memoryCapacityGb,
+            recommendations
+          };
+        }
+      }
+    } catch {}
   }
   if (freeDiskGb !== null && freeDiskGb < requiredDiskGb) {
     return {

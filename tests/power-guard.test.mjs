@@ -737,3 +737,77 @@ test('PowerManager sets Mutter PowerSaveMode=3 on Wayland, xset s off on X11, an
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('LinuxAutoScreenOffEnforcer stops re-forcing DPMS on X11 when xset says Monitor is Off despite stale DRM hardwareOn=true', async () => {
+  const state = {
+    idleMs: 920_000,
+    monitorState: 'On',
+    screenSaverActive: true
+  };
+  let forceOffCalls = 0;
+  let powerSaveCalls = 0;
+
+  const execImpl = async (bin, args) => {
+    const joined = args.join(' ');
+    if (bin === 'gdbus' && joined.includes('GetIdletime')) {
+      return { stdout: `(uint64 ${state.idleMs},)` };
+    }
+    if (bin === 'gdbus' && joined.includes('ScreenSaver.GetActive')) {
+      return { stdout: `(${state.screenSaverActive},)` };
+    }
+    if (bin === 'gdbus' && joined.includes('IsInhibited')) {
+      return { stdout: '(false,)' };
+    }
+    if (bin === 'xset' && joined === 'q') {
+      return { stdout: `DPMS is Enabled\n  Monitor is ${state.monitorState}` };
+    }
+    if (bin === 'sh' && joined.includes('xset dpms force off')) {
+      forceOffCalls += 1;
+      state.monitorState = 'Off';
+      return { stdout: '' };
+    }
+    if (joined.includes('PowerSaveMode')) {
+      powerSaveCalls += 1;
+      return { stdout: '' };
+    }
+    return { stdout: '' };
+  };
+
+  const enforcer = new LinuxAutoScreenOffEnforcer({
+    platform: 'linux',
+    checkIntervalMs: 60_000,
+    forceCooldownMs: 0,
+    envProvider: () => ({ XDG_SESSION_TYPE: 'x11', XDG_CURRENT_DESKTOP: 'ubuntu:GNOME', DISPLAY: ':0' }),
+    execImpl,
+    hardwareStateProvider: () => ({ known: true, hardwareOn: true, connectorsOn: ['card1-HDMI-A-2'], backlightsOn: [] })
+  });
+  enforcer.configure({ enabled: true, timeoutSeconds: 900 });
+
+  // First tick forces off once
+  const r1 = await enforcer.checkOnce();
+  assert.equal(r1.action, 'dpms_off_x11');
+  assert.equal(forceOffCalls, 1);
+  assert.equal(powerSaveCalls, 1);
+
+  // Subsequent ticks must NOT keep re-firing xset/PowerSaveMode even with cooldown=0
+  enforcer.lastForcedOffAt = 0;
+  const r2 = await enforcer.checkOnce();
+  assert.equal(r2.action, 'already_off');
+  assert.equal(forceOffCalls, 1);
+  assert.equal(powerSaveCalls, 1);
+
+  // User wakes up -> counter resets for next idle cycle
+  state.idleMs = 100;
+  state.monitorState = 'On';
+  state.screenSaverActive = false;
+  const rw = await enforcer.checkOnce();
+  assert.equal(rw.action, 'active');
+
+  state.idleMs = 920_000;
+  state.screenSaverActive = true;
+  const r3 = await enforcer.checkOnce();
+  assert.equal(r3.action, 'dpms_off_x11');
+  assert.equal(forceOffCalls, 2);
+
+  enforcer.stop();
+});

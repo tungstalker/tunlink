@@ -379,7 +379,7 @@ import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
 import { createBootIdentityReader } from './boot-identity.mjs';
-import { createDiskHealthReader } from './disk-watch.mjs';
+import { createDiskHealthReader, cleanupStaleTmpFiles, checkAndPruneRunawayUserLogs } from './disk-watch.mjs';
 import { HostSensorManager } from './host-sensor.mjs';
 import { TaskLeaseManager } from './task-lease-manager.mjs';
 import { PostTaskEvolutionManager } from './post-task-evolution.mjs';
@@ -398,7 +398,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.177';
+let APP_VERSION = '5.25.178';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -3864,11 +3864,25 @@ overnightEvolver = new OvernightEvolver({
     const freeRamGb = Math.round((os.freemem() / (1024 ** 3)) * 10) / 10;
     const activeIncidents = swarmPeerHealer?.getActiveIncidents?.().length || 0;
     const resumableRuns = globalThis.__tunlinkProjectOrchestrator?.getResumableOrchestrations?.().length || 0;
+    let diskFreeGb = null;
+    let diskUsedPercent = null;
+    try {
+      const dh = readDiskHealth({ fresh: true });
+      const vols = Array.isArray(dh?.volumes) ? dh.volumes : [];
+      const proj = vols.find((v) => v.label === 'project') || vols[0];
+      if (proj && Number.isFinite(Number(proj.freeBytes))) {
+        diskFreeGb = Math.round((Number(proj.freeBytes) / (1024 ** 3)) * 10) / 10;
+      }
+      const pcts = vols.map((v) => Number(v?.usedPercent)).filter((n) => Number.isFinite(n));
+      if (pcts.length) diskUsedPercent = Math.max(...pcts);
+    } catch {}
     return {
       version: APP_VERSION,
       onlineNodes,
       driftedNodes,
       freeRamGb,
+      diskFreeGb,
+      diskUsedPercent,
       activeIncidents,
       resumableRuns
     };
@@ -25526,6 +25540,25 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
       console.log(`  Dung lượng  : ⚠ ${warning}`);
     }
   } catch {}
+  const runDiskHygiene = () => {
+    try {
+      const tmpRes = cleanupStaleTmpFiles(DATA_DIR);
+      if (tmpRes.removed.length > 0) {
+        console.log(`[disk-watch] Đã dọn ${tmpRes.removed.length} file .tmp mồ côi (${Math.round(tmpRes.freedBytes / 1024)} KB).`);
+      }
+    } catch {}
+    try {
+      const logRes = checkAndPruneRunawayUserLogs();
+      if (logRes.pruned.length > 0) {
+        console.log(`[disk-watch] Đã dọn log Xorg phình lớn: ${logRes.pruned.join(', ')}`);
+      }
+      for (const w of logRes.warnings) {
+        console.warn(`[disk-watch] ⚠ ${w}`);
+      }
+    } catch {}
+  };
+  runDiskHygiene();
+  setInterval(runDiskHygiene, 15 * 60 * 1000).unref();
   console.log(`  GPU / RAM   : ${profile.gpu.count > 1 ? `[${profile.gpu.count} VGA] ` : ''}${profile.gpu.name} (${profile.gpu.vramGb} GB VRAM) • ${profile.ram.totalGb} GB RAM`);
   console.log(`  Ollama      : ${profile.ollama.available ? profile.ollama.models.map((m) => m.name).join(', ') : 'Chưa chạy'}`);
   console.log('======================================================');

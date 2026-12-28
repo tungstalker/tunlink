@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { validateProposalJson } from './post-task-evolution.mjs';
 import { evaluateSafetyGuard } from './tunlink-rules.mjs';
+import { checkDiskCapGuard, DISK_HARD_CAP_PERCENT } from './disk-watch.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -18,7 +19,8 @@ export const DEFAULT_OVERNIGHT_CONFIG = Object.freeze({
   maxCyclesStored: 40,
   testTimeoutMs: 45_000,
   schedulerIntervalMs: 45 * 60 * 1000,
-  minFreeRamGb: 4
+  minFreeRamGb: 4,
+  maxDiskUsedPercent: DISK_HARD_CAP_PERCENT
 });
 
 export const CORE_REGRESSION_TESTS = Object.freeze([
@@ -63,6 +65,7 @@ export class OvernightEvolver {
     config = {},
     getHostState = () => 'IDLE',
     isPeerHealingActive = () => false,
+    checkDiskGuardFn = null,
     collectSnapshotFn = null,
     runRegressionTestsFn = null,
     runChaosSuiteFn = null,
@@ -77,6 +80,7 @@ export class OvernightEvolver {
     this.config = { ...DEFAULT_OVERNIGHT_CONFIG, ...(config || {}) };
     this.getHostState = getHostState;
     this.isPeerHealingActive = isPeerHealingActive;
+    this.checkDiskGuardFn = typeof checkDiskGuardFn === 'function' ? checkDiskGuardFn : null;
     this.collectSnapshotFn = collectSnapshotFn;
     this.runRegressionTestsFn = runRegressionTestsFn;
     this.runChaosSuiteFn = runChaosSuiteFn;
@@ -201,6 +205,17 @@ export class OvernightEvolver {
     if (this.isPeerHealingActive?.()) {
       return { allowed: false, reason: 'peer_healing_active' };
     }
+    const maxDiskPct = Number(this.config.maxDiskUsedPercent || DISK_HARD_CAP_PERCENT);
+    const diskCheck = this.checkDiskGuardFn
+      ? this.checkDiskGuardFn({ maxUsedPercent: maxDiskPct })
+      : checkDiskCapGuard({
+          paths: [this.dataDir, this.repoRoot].filter(Boolean),
+          maxUsedPercent: maxDiskPct
+        });
+    if (diskCheck && diskCheck.allowed === false) {
+      const pct = diskCheck.blockedBy?.[0]?.usedPercent ?? maxDiskPct;
+      return { allowed: false, reason: `disk_cap_exceeded:${pct}%`, diskGuard: diskCheck };
+    }
     if (!force && this.stats.cooldownUntil && now < this.stats.cooldownUntil) {
       return { allowed: false, reason: 'cooldown_active', cooldownUntil: this.stats.cooldownUntil };
     }
@@ -254,9 +269,20 @@ export class OvernightEvolver {
           driftedNodes: Number(snapshot.driftedNodes || 0),
           freeRamGb: snapshot.freeRamGb ?? null,
           diskFreeGb: snapshot.diskFreeGb ?? null,
+          diskUsedPercent: snapshot.diskUsedPercent ?? null,
           resumableRuns: Number(snapshot.resumableRuns || 0),
           activeIncidents: Number(snapshot.activeIncidents || 0)
         };
+        const maxDiskPct = Number(this.config.maxDiskUsedPercent || DISK_HARD_CAP_PERCENT);
+        if (snapshot.diskUsedPercent !== null && snapshot.diskUsedPercent !== undefined) {
+          const usedPct = Number(snapshot.diskUsedPercent);
+          if (Number.isFinite(usedPct) && usedPct >= maxDiskPct) {
+            cycle.warnings.push(`disk_cap_skip:${usedPct}%`);
+            this.stats.skippedCycles += 1;
+            this._saveState();
+            return { ok: false, skipped: true, reason: `disk_cap_exceeded:${usedPct}%`, cycle };
+          }
+        }
         if (!force && snapshot.freeRamGb !== null && snapshot.freeRamGb !== undefined) {
           const ram = Number(snapshot.freeRamGb);
           if (Number.isFinite(ram) && ram < Number(this.config.minFreeRamGb || 4)) {

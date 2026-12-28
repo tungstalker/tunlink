@@ -196,6 +196,7 @@ export class LinuxAutoScreenOffEnforcer {
     forceCooldownMs = 45000,
     bounceDelayMs = 350,
     screenSaverGraceMs = 15000,
+    maxIdleForceAttempts = 2,
     envProvider = () => resolveLinuxGuiEnv(process.env),
     execImpl = defaultExecFileAsync,
     hardwareStateProvider = (
@@ -210,6 +211,7 @@ export class LinuxAutoScreenOffEnforcer {
     this.forceCooldownMs = forceCooldownMs;
     this.bounceDelayMs = bounceDelayMs;
     this.screenSaverGraceMs = screenSaverGraceMs;
+    this.maxIdleForceAttempts = Math.max(1, Number(maxIdleForceAttempts) || 2);
     this.envProvider = envProvider;
     this.execImpl = execImpl;
     this.hardwareStateProvider = hardwareStateProvider;
@@ -223,6 +225,7 @@ export class LinuxAutoScreenOffEnforcer {
     this._checking = false;
     this.lastIdleMs = null;
     this.lastForcedOffAt = 0;
+    this.idleForceAttempts = 0;
     this.forcedOffViaWayland = false;
     this.forcedOffMutterOnX11 = false;
     this.dimmedBacklightByEnforcer = false;
@@ -389,6 +392,7 @@ export class LinuxAutoScreenOffEnforcer {
       this._clearTimers();
       this.enabled = false;
       this.timeoutSeconds = 0;
+      this.idleForceAttempts = 0;
       if (this.forcedOffViaWayland || this.forcedOffMutterOnX11 || this.dimmedBacklightByEnforcer) {
         this._restoreWaylandDisplayBestEffort();
       }
@@ -526,6 +530,7 @@ export class LinuxAutoScreenOffEnforcer {
             this.forcedOffViaWayland = false;
             this.forcedOffMutterOnX11 = false;
             this.lastForcedOffAt = 0;
+            this.idleForceAttempts = 0;
             this.lastIdleMs = newIdleMs;
             this.lastAction = 'woke_wayland';
             this._clearWakeTimer();
@@ -622,6 +627,7 @@ export class LinuxAutoScreenOffEnforcer {
         }
         await this._restoreInternalBacklightIfNeeded(env);
         this.lastForcedOffAt = 0;
+        this.idleForceAttempts = 0;
         this.lastIdleMs = idleMs;
         this.lastAction = 'active';
         if (!isWayland) {
@@ -646,7 +652,13 @@ export class LinuxAutoScreenOffEnforcer {
       if (!isWayland) {
         const xq = await this.execImpl('xset', ['q'], { env, timeout: 2500 }).catch(() => null);
         const hw = this.hardwareStateProvider();
-        if (xq && parseXsetDpmsOutput(xq.stdout).monitorState === 'off' && (!hw?.known || !hw.hardwareOn)) {
+        const x11MonitorOff = Boolean(xq && parseXsetDpmsOutput(xq.stdout).monitorState === 'off');
+        if (x11MonitorOff && (!hw?.known || !hw.hardwareOn || this.idleForceAttempts >= 1)) {
+          this.lastIdleMs = idleMs;
+          this.lastAction = 'already_off';
+          return { action: 'already_off', idleMs };
+        }
+        if (this.idleForceAttempts >= this.maxIdleForceAttempts) {
           this.lastIdleMs = idleMs;
           this.lastAction = 'already_off';
           return { action: 'already_off', idleMs };
@@ -661,6 +673,7 @@ export class LinuxAutoScreenOffEnforcer {
           await this._dimInternalBacklightIfNeeded(env, hwAfter);
         }
         this.lastForcedOffAt = Date.now();
+        this.idleForceAttempts += 1;
         this.lastIdleMs = idleMs;
         this.lastAction = 'dpms_off_x11';
         this.lastError = null;
@@ -669,7 +682,13 @@ export class LinuxAutoScreenOffEnforcer {
 
       const mode = await this._getWaylandPowerSave(env);
       const hw = this.hardwareStateProvider();
-      if (mode === 3 && (!hw?.known || !hw.hardwareOn)) {
+      if (mode === 3 && (!hw?.known || !hw.hardwareOn || this.idleForceAttempts >= this.maxIdleForceAttempts)) {
+        this.lastIdleMs = idleMs;
+        this.lastAction = 'already_off';
+        return { action: 'already_off', idleMs };
+      }
+
+      if (this.idleForceAttempts >= this.maxIdleForceAttempts) {
         this.lastIdleMs = idleMs;
         this.lastAction = 'already_off';
         return { action: 'already_off', idleMs };
@@ -685,6 +704,7 @@ export class LinuxAutoScreenOffEnforcer {
         }
         this.forcedOffViaWayland = true;
         this.lastForcedOffAt = Date.now();
+        this.idleForceAttempts += 1;
         this.lastIdleMs = idleMs;
         this.lastAction = 'dpms_bounce_wayland';
         this.lastError = null;
@@ -699,6 +719,7 @@ export class LinuxAutoScreenOffEnforcer {
       }
       this.forcedOffViaWayland = true;
       this.lastForcedOffAt = Date.now();
+      this.idleForceAttempts += 1;
       this.lastIdleMs = idleMs;
       this.lastAction = 'dpms_off_wayland';
       this.lastError = null;
@@ -715,6 +736,7 @@ export class LinuxAutoScreenOffEnforcer {
   stop() {
     this.stopped = true;
     this.enabled = false;
+    this.idleForceAttempts = 0;
     this._clearTimers();
     if (this.forcedOffViaWayland || this.forcedOffMutterOnX11 || this.dimmedBacklightByEnforcer) {
       this._restoreWaylandDisplayBestEffort();

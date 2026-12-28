@@ -270,3 +270,39 @@ test('PostTaskEvolutionManager enforces idle-only guard, sandbox tests, gatekeep
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('PostTaskEvolutionManager hard-blocks at >= 80% disk cap and prunes traces/sandbox', async () => {
+  const tmpDir = makeTmpDir('tunlink-evo-disk-');
+  try {
+    const evo = new PostTaskEvolutionManager({
+      dataDir: tmpDir,
+      config: { maxTracesFileBytes: 1024, maxSandboxDirs: 2 },
+      getHostState: () => 'IDLE',
+      isMainQueueEmpty: () => true,
+      checkDiskGuardFn: () => ({
+        allowed: false,
+        maxUsedPercent: 80,
+        blockedBy: [{ path: '/', usedPercent: 84 }],
+        reason: 'disk >= 80%'
+      }),
+      reflectorFn: async () => []
+    });
+    evo.enqueueTaskTrace({ taskId: 't-disk', goal: 'test', steps: 1, status: 'pass' });
+    assert.equal(evo.canRunCycle().reason, 'DISK_CAP_EXCEEDED');
+    const forced = await evo.runCycle({ force: true });
+    assert.equal(forced.skipped, true);
+    assert.equal(forced.reason, 'DISK_CAP_EXCEEDED');
+
+    // Create 4 sandbox dirs and verify pruning keeps at most 2
+    for (let i = 1; i <= 4; i += 1) {
+      const d = path.join(evo.sandboxDir, `sb-${i}`);
+      fs.mkdirSync(d, { recursive: true });
+      const t = new Date(Date.now() - (5 - i) * 60_000);
+      fs.utimesSync(d, t, t);
+    }
+    evo._pruneSandboxDirs();
+    assert.equal(fs.readdirSync(evo.sandboxDir).length, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

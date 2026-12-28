@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, ROOT_DIR, ensureDataDir } from './config.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
+import { checkDiskCapGuard, DISK_HARD_CAP_PERCENT } from './disk-watch.mjs';
 import { checkPathAllowed } from './secret-guard.mjs';
 import { extractJsonObject, listProjectFiles, runShell } from './executor.mjs';
 import { enforceNoLiesGate } from './verification-harness.mjs';
@@ -431,9 +432,14 @@ export class SelfEvolveManager {
     this._ensureDir();
     this.state.issues = (this.state.issues || []).slice(0, 120);
     this.state.runs = (this.state.runs || []).slice(0, 60);
-    const tmp = `${this.issuesPath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
-    fs.renameSync(tmp, this.issuesPath);
+    atomicWriteFileSync(this.issuesPath, JSON.stringify(this.state, null, 2), 'utf8');
+  }
+
+  _checkDiskCap() {
+    return checkDiskCapGuard({
+      paths: [this.dataDir, this.repoRoot].filter(Boolean),
+      maxUsedPercent: DISK_HARD_CAP_PERCENT
+    });
   }
 
   _readCanary() {
@@ -787,6 +793,10 @@ export class SelfEvolveManager {
   // 3. Self-Evolve v2 Pipeline (Worktree + 3-Round Repair + Review/Canary)
   // =========================================================
   async runSelfHealV2(issueId, { mode = null, maxRounds = 3, autoPublish = null } = {}) {
+    const diskGuard = this._checkDiskCap();
+    if (!diskGuard.allowed) {
+      return { ok: false, blockedByDiskGuard: true, reason: diskGuard.reason, diskGuard };
+    }
     if (this.fixingIssueId) {
       throw new Error(`AI đang bận tự sửa sự cố ${this.fixingIssueId}. Vui lòng đợi hoàn tất.`);
     }
@@ -1187,6 +1197,10 @@ export class SelfEvolveManager {
 
   // Backward-compatible entrypoint; uses legacy in-place flow when repo has no git HEAD, or worktree v2 when git repo + mode specified
   async runSelfHealPipeline(issueId, { autoPublish = null, mode = null } = {}) {
+    const diskGuard = this._checkDiskCap();
+    if (!diskGuard.allowed) {
+      return { ok: false, blockedByDiskGuard: true, reason: diskGuard.reason, diskGuard };
+    }
     if (mode === 'review' || mode === 'canary') {
       return await this.runSelfHealV2(issueId, { mode, autoPublish });
     }
@@ -1536,6 +1550,10 @@ export class SelfEvolveManager {
   }
 
   async runAutonomousEvolutionCycle({ proposalId = '', bugTracker = null, mode = 'review', roadmapPath = ROADMAP_PATH } = {}) {
+    const diskGuard = this._checkDiskCap();
+    if (!diskGuard.allowed) {
+      return { ok: false, blockedByDiskGuard: true, reason: diskGuard.reason, diskGuard };
+    }
     const roadmap = this.getRoadmap(roadmapPath);
     const openBugs = bugTracker && typeof bugTracker.listBugs === 'function'
       ? bugTracker.listBugs({ status: 'open' })

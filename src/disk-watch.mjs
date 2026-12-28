@@ -16,8 +16,9 @@ import path from 'node:path';
  * mount is weird.
  */
 
-export const DISK_WARN_PERCENT = 85;
-export const DISK_CRITICAL_PERCENT = 95;
+export const DISK_HARD_CAP_PERCENT = 80;
+export const DISK_WARN_PERCENT = 75;
+export const DISK_CRITICAL_PERCENT = 80;
 export const DISK_CACHE_TTL_MS = 30 * 1000;
 
 const LABELS = {
@@ -167,4 +168,179 @@ export function createDiskHealthReader({ rootDir = '', tmpDir = '', ttlMs = DISK
   read.targets = targets;
   read.callCount = () => calls;
   return read;
+}
+
+/**
+ * Walk up parent directories until an existing path is found so statfs checks
+ * the real backing mount even when a target subdirectory has not been created yet.
+ */
+export function resolveNearestExistingPath(targetPath = '') {
+  const raw = String(targetPath || '').trim();
+  if (!raw) return '';
+  let cur = path.resolve(raw);
+  for (let i = 0; i < 64; i += 1) {
+    try {
+      if (fs.existsSync(cur)) return cur;
+    } catch {}
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  return cur;
+}
+
+/**
+ * Hard disk cap guard (default 80% used ceiling).
+ * Blocks Local AI downloads, self-evolution, and tier promotions whenever ANY
+ * target mount (or OS root '/' on Unix) is at/above `maxUsedPercent` or would
+ * exceed it after adding `additionalBytes`.
+ */
+export function checkDiskCapGuard({
+  paths = [],
+  additionalBytes = 0,
+  maxUsedPercent = DISK_HARD_CAP_PERCENT,
+  includeOsRoot = true,
+  statfsFn = fs.statfsSync
+} = {}) {
+  const cap = Number.isFinite(Number(maxUsedPercent))
+    ? Math.max(10, Math.min(99, Number(maxUsedPercent)))
+    : DISK_HARD_CAP_PERCENT;
+  const extra = Math.max(0, Number(additionalBytes) || 0);
+  const rawTargets = [];
+  if (Array.isArray(paths)) {
+    for (const p of paths) {
+      const clean = String(p || '').trim();
+      if (clean) rawTargets.push(clean);
+    }
+  }
+  if (includeOsRoot && process.platform !== 'win32') {
+    rawTargets.push('/');
+  }
+  const seen = new Set();
+  const volumes = [];
+  const blockedBy = [];
+  const useRealExists = statfsFn === fs.statfsSync;
+
+  for (const rawTarget of rawTargets) {
+    const resolved = useRealExists ? resolveNearestExistingPath(rawTarget) : String(rawTarget);
+    if (!resolved || seen.has(resolved)) continue;
+    seen.add(resolved);
+    try {
+      const stats = statfsFn(resolved);
+      const blockSize = Number(stats?.bsize) || 0;
+      const availBlocks = Number(stats?.bavail ?? stats?.bfree) || 0;
+      const totalBlocks = Number(stats?.blocks) || 0;
+      const totalBytes = totalBlocks * blockSize;
+      const freeBytes = Math.max(0, availBlocks * blockSize);
+      const usedBytes = Math.max(0, totalBytes - freeBytes);
+      const usedPercent = totalBytes > 0 ? roundPercent((usedBytes / totalBytes) * 100) : null;
+      const projectedUsedPercent = totalBytes > 0 ? roundPercent(((usedBytes + extra) / totalBytes) * 100) : null;
+      const overNow = usedPercent !== null && usedPercent >= cap;
+      const overAfter = extra > 0 && projectedUsedPercent !== null && projectedUsedPercent > cap;
+      const info = {
+        path: resolved,
+        requestedPath: rawTarget,
+        totalBytes,
+        freeBytes,
+        usedBytes,
+        usedPercent,
+        projectedUsedPercent,
+        free: formatBytes(freeBytes),
+        total: formatBytes(totalBytes),
+        blocked: overNow || overAfter
+      };
+      volumes.push(info);
+      if (info.blocked) blockedBy.push(info);
+    } catch (err) {
+      volumes.push({
+        path: resolved,
+        requestedPath: rawTarget,
+        usedPercent: null,
+        projectedUsedPercent: null,
+        blocked: false,
+        error: err?.message || String(err)
+      });
+    }
+  }
+
+  let reason = '';
+  if (blockedBy.length > 0) {
+    const first = blockedBy[0];
+    if (extra > 0 && first.usedPercent !== null && first.usedPercent < cap) {
+      reason = `⛔ Chặn ghi để giữ rule ổ cứng <= ${cap}%: ${first.path} đang dùng ${first.usedPercent}%, sau khi thêm ${formatBytes(extra)} sẽ lên ${first.projectedUsedPercent}% (còn trống ${first.free}/${first.total}).`;
+    } else {
+      reason = `⛔ Chặn tác vụ theo rule bảo vệ ổ cứng <= ${cap}%: ${first.path} đang dùng ${first.usedPercent}% (còn trống ${first.free}/${first.total}).`;
+    }
+  }
+
+  return {
+    allowed: blockedBy.length === 0,
+    maxUsedPercent: cap,
+    blockedBy,
+    volumes,
+    reason
+  };
+}
+
+/**
+ * Remove only stale or 0-byte `*.tmp` files in `dirPath`. Never touches non-.tmp files.
+ */
+export function cleanupStaleTmpFiles(dirPath, { maxAgeMs = 10 * 60 * 1000, nowMs = Date.now() } = {}) {
+  const removed = [];
+  let freedBytes = 0;
+  if (!dirPath || !fs.existsSync(dirPath)) return { removed, freedBytes };
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return { removed, freedBytes };
+  }
+  for (const ent of entries) {
+    if (!ent.isFile() || !ent.name.endsWith('.tmp')) continue;
+    const full = path.join(dirPath, ent.name);
+    try {
+      const st = fs.statSync(full);
+      const ageMs = nowMs - st.mtimeMs;
+      if (st.size === 0 || ageMs >= maxAgeMs) {
+        fs.unlinkSync(full);
+        removed.push(ent.name);
+        freedBytes += st.size;
+      }
+    } catch {}
+  }
+  return { removed, freedBytes };
+}
+
+/**
+ * Guard against runaway Xorg rotated logs filling the Ubuntu OS SSD again.
+ * Automatically removes `Xorg.*.log.old` larger than `maxBytes` and warns on huge active logs.
+ */
+export function checkAndPruneRunawayUserLogs({ homeDir = os.homedir(), maxBytes = 512 * 1024 * 1024 } = {}) {
+  const xorgDir = path.join(String(homeDir || ''), '.local', 'share', 'xorg');
+  const pruned = [];
+  const warnings = [];
+  let freedBytes = 0;
+  if (!homeDir || !fs.existsSync(xorgDir)) return { pruned, warnings, freedBytes };
+  let entries = [];
+  try {
+    entries = fs.readdirSync(xorgDir, { withFileTypes: true });
+  } catch {
+    return { pruned, warnings, freedBytes };
+  }
+  for (const ent of entries) {
+    if (!ent.isFile()) continue;
+    const full = path.join(xorgDir, ent.name);
+    try {
+      const st = fs.statSync(full);
+      if (st.size <= maxBytes) continue;
+      if (/^Xorg\..*\.log\.old$/i.test(ent.name)) {
+        fs.unlinkSync(full);
+        pruned.push(full);
+        freedBytes += st.size;
+      } else if (/^Xorg\..*\.log$/i.test(ent.name)) {
+        warnings.push(`Log Xorg đang phình lớn: ${full} (${formatBytes(st.size)})`);
+      }
+    } catch {}
+  }
+  return { pruned, warnings, freedBytes };
 }

@@ -5,14 +5,19 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  DISK_HARD_CAP_PERCENT,
   DISK_WARN_PERCENT,
   DISK_CRITICAL_PERCENT,
   formatBytes,
   computeDiskLevel,
   describeDiskVolume,
   collectDiskHealth,
-  createDiskHealthReader
+  createDiskHealthReader,
+  checkDiskCapGuard,
+  cleanupStaleTmpFiles,
+  checkAndPruneRunawayUserLogs
 } from '../src/disk-watch.mjs';
+import { checkModelPullResources } from '../src/ai-models.mjs';
 
 function fakeStatfs({ totalBytes = 100 * 1024 ** 3, freeBytes = 50 * 1024 ** 3, bsize = 4096 } = {}) {
   return () => ({
@@ -138,4 +143,110 @@ test('createDiskHealthReader reads the real filesystem without throwing', () => 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('DISK_HARD_CAP_PERCENT is 80 and checkDiskCapGuard enforces current and projected 80% ceiling', () => {
+  assert.equal(DISK_HARD_CAP_PERCENT, 80);
+  const ok = checkDiskCapGuard({
+    paths: ['/data'],
+    includeOsRoot: false,
+    additionalBytes: 5 * 1024 ** 3,
+    statfsFn: fakeStatfs({ totalBytes: 100 * 1024 ** 3, freeBytes: 30 * 1024 ** 3 })
+  });
+  assert.equal(ok.allowed, true);
+  assert.equal(ok.blockedBy.length, 0);
+
+  const overNow = checkDiskCapGuard({
+    paths: ['/data'],
+    includeOsRoot: false,
+    statfsFn: fakeStatfs({ totalBytes: 100 * 1024 ** 3, freeBytes: 20 * 1024 ** 3 })
+  });
+  assert.equal(overNow.allowed, false);
+  assert.equal(overNow.blockedBy.length, 1);
+  assert.match(overNow.reason, /80%/);
+
+  const overAfter = checkDiskCapGuard({
+    paths: ['/data'],
+    includeOsRoot: false,
+    additionalBytes: 10 * 1024 ** 3,
+    statfsFn: fakeStatfs({ totalBytes: 100 * 1024 ** 3, freeBytes: 25 * 1024 ** 3 })
+  });
+  assert.equal(overAfter.allowed, false);
+  assert.equal(overAfter.blockedBy[0].projectedUsedPercent, 85);
+
+  const missingChild = checkDiskCapGuard({
+    paths: ['/tmp/tunlink-nonexistent-subdir-check/nested/models'],
+    includeOsRoot: false
+  });
+  assert.equal(missingChild.volumes.length, 1);
+  assert.ok(missingChild.volumes[0].totalBytes > 0);
+});
+
+test('cleanupStaleTmpFiles removes only 0-byte or stale .tmp files', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-tmp-clean-'));
+  try {
+    const emptyTmp = path.join(dir, 'a.json.1.tmp');
+    const oldTmp = path.join(dir, 'b.json.2.tmp');
+    const freshTmp = path.join(dir, 'c.json.3.tmp');
+    const keepFile = path.join(dir, 'keep.json');
+    fs.writeFileSync(emptyTmp, '');
+    fs.writeFileSync(oldTmp, 'old');
+    fs.writeFileSync(freshTmp, 'fresh');
+    fs.writeFileSync(keepFile, 'data');
+    const oldTime = new Date(Date.now() - 30 * 60 * 1000);
+    fs.utimesSync(oldTmp, oldTime, oldTime);
+
+    const res = cleanupStaleTmpFiles(dir, { maxAgeMs: 10 * 60 * 1000 });
+    assert.equal(res.removed.length, 2);
+    assert.equal(fs.existsSync(emptyTmp), false);
+    assert.equal(fs.existsSync(oldTmp), false);
+    assert.equal(fs.existsSync(freshTmp), true);
+    assert.equal(fs.existsSync(keepFile), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('checkAndPruneRunawayUserLogs removes huge Xorg.*.log.old and warns on huge active log', () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-xorg-guard-'));
+  try {
+    const xorgDir = path.join(fakeHome, '.local', 'share', 'xorg');
+    fs.mkdirSync(xorgDir, { recursive: true });
+    const oldLog = path.join(xorgDir, 'Xorg.0.log.old');
+    const activeLog = path.join(xorgDir, 'Xorg.0.log');
+    fs.writeFileSync(oldLog, 'x'.repeat(2048));
+    fs.writeFileSync(activeLog, 'y'.repeat(2048));
+
+    const res = checkAndPruneRunawayUserLogs({ homeDir: fakeHome, maxBytes: 1024 });
+    assert.equal(res.pruned.length, 1);
+    assert.equal(fs.existsSync(oldLog), false);
+    assert.equal(fs.existsSync(activeLog), true);
+    assert.equal(res.warnings.length, 1);
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('checkModelPullResources blocks downloads that hit or exceed the 80% disk cap', () => {
+  const blockedNow = checkModelPullResources('qwen2.5:3b', {
+    diskTotalBytes: 200 * 1024 ** 3,
+    diskFreeBytes: 35 * 1024 ** 3, // 82.5% used
+    ramTotalGb: 64,
+    ramFreeGb: 48,
+    vramGb: 24,
+    checkOsRoot: false
+  });
+  assert.equal(blockedNow.blocked, true);
+  assert.equal(blockedNow.blockedByDiskCap, true);
+
+  const blockedProjected = checkModelPullResources('qwen2.5:32b', {
+    diskTotalBytes: 200 * 1024 ** 3,
+    diskFreeBytes: 50 * 1024 ** 3, // 75% used -> +22GB = 86% used
+    ramTotalGb: 64,
+    ramFreeGb: 48,
+    vramGb: 24,
+    checkOsRoot: false
+  });
+  assert.equal(blockedProjected.blocked, true);
+  assert.equal(blockedProjected.blockedByDiskCap, true);
 });
