@@ -349,6 +349,7 @@ export function diagnoseTaskProfile({
   resources = null,
   strata = null,
   magnitude = null,
+  unsloth = null,
   activeRuntime = null,
   switchCooldownMs = DEFAULT_SWITCHER_CONFIG.switchCooldownMs,
   llamaPort = DEFAULT_SWITCHER_CONFIG.llamaPort,
@@ -380,6 +381,8 @@ export function diagnoseTaskProfile({
   const category = classifyForAutoRouter(instruction, { hasImages, estimatedCtx });
   const lower = String(instruction || '').toLowerCase();
   const explicitMagnitude = /\b(use magnitude|dùng magnitude)\b/i.test(lower);
+  const explicitUnsloth = /\b(use unsloth|dùng unsloth)\b/i.test(lower);
+  const unslothInfo = unsloth || { installed: false, available: false, hasModels: false, models: [], baseUrl: 'http://127.0.0.1:8888/v1', autoSwitch: true };
 
   const catalog = Array.isArray(ggufCatalog) ? ggufCatalog : [];
   const moeGguf = catalog.find((m) => m.role === 'coding_large') || null;
@@ -470,6 +473,25 @@ export function diagnoseTaskProfile({
       });
       return { ...p, resourceGuarded: true, fallbackPlan: null };
     }
+  }
+
+  // Explicit Unsloth Studio selection when available/models exist and autoSwitch is allowed
+  if (explicitUnsloth && unslothInfo.autoSwitch !== false && (unslothInfo.available || unslothInfo.hasModels)) {
+    return {
+      engine: 'unsloth',
+      category,
+      model: unslothInfo.models?.[0] || unslothInfo.activeModel || 'auto',
+      modelPath: '',
+      baseUrl: unslothInfo.baseUrl || 'http://127.0.0.1:8888/v1',
+      numCtx: Math.min(65536, Math.max(16384, estimatedCtx)),
+      maxSafeCtx: 65536,
+      llamaArgs: [],
+      reason: `Chỉ định Unsloth Studio (${unslothInfo.models?.[0] || unslothInfo.activeModel || 'auto'})`,
+      sticky: false,
+      downgraded: false,
+      resourceGuarded: false,
+      fallbackPlan: ollamaAny ? { engine: 'ollama', category, model: ollamaAny, numCtx: 16384 } : null
+    };
   }
 
   // Explicit Magnitude selection when models exist
@@ -702,6 +724,7 @@ export class LocalRuntimeSwitcher {
     tierStorage = null,
     strataHooks = null,
     magnitudeHooks = null,
+    unslothHooks = null,
     readResourcesFn = null,
     detectExternalEnginesFn = detectInstalledExternalEngines,
     isWorkActiveFn = () => false,
@@ -720,6 +743,7 @@ export class LocalRuntimeSwitcher {
     this._tierStorage = tierStorage;
     this._strataHooks = strataHooks;
     this._magnitudeHooks = magnitudeHooks;
+    this._unslothHooks = unslothHooks;
     this._readResourcesFn = typeof readResourcesFn === 'function'
       ? readResourcesFn
       : () => readLiveSystemResources({ hostSensor: this._hostSensor });
@@ -743,6 +767,7 @@ export class LocalRuntimeSwitcher {
       llamaStops: 0,
       strataStarts: 0,
       magnitudeStarts: 0,
+      unslothStarts: 0,
       idleSleeps: 0,
       oomSelfHeals: 0,
       errors: 0
@@ -801,6 +826,15 @@ export class LocalRuntimeSwitcher {
         if (mg?.available || this._activeRuntime?.engine === 'magnitude') {
           await Promise.resolve().then(() => this._magnitudeHooks.stop(reason)).catch(() => {});
           sleptEngines.push('magnitude');
+        }
+      }
+      if (this._unslothHooks?.stop && this._unslothHooks.isIdleStopAllowed?.() !== false) {
+        const un = this._unslothHooks.getDetails
+          ? await this._unslothHooks.getDetails().catch(() => ({ available: false }))
+          : { available: this._activeRuntime?.engine === 'unsloth' };
+        if (un?.available || this._activeRuntime?.engine === 'unsloth') {
+          await Promise.resolve().then(() => this._unslothHooks.stop(reason)).catch(() => {});
+          sleptEngines.push('unsloth');
         }
       }
 
@@ -911,6 +945,7 @@ export class LocalRuntimeSwitcher {
       resources: { ...resources, hostState },
       strata: opts.strata || extEngines.strata,
       magnitude: opts.magnitude || extEngines.magnitude,
+      unsloth: opts.unsloth || extEngines.unsloth,
       activeRuntime: this._activeRuntime,
       switchCooldownMs: cfg.switchCooldownMs,
       llamaPort: cfg.llamaPort,
@@ -959,6 +994,9 @@ export class LocalRuntimeSwitcher {
     }
     if (targetEngine !== 'magnitude' && this._magnitudeHooks?.stop) {
       tasks.push(Promise.resolve().then(() => this._magnitudeHooks.stop(reason)).catch(() => {}));
+    }
+    if (targetEngine !== 'unsloth' && this._unslothHooks?.stop && this._unslothHooks.isVramExclusive?.() !== false) {
+      tasks.push(Promise.resolve().then(() => this._unslothHooks.stop(reason)).catch(() => {}));
     }
     await Promise.all(tasks);
     if (targetEngine === 'none') {

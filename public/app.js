@@ -6014,7 +6014,7 @@ document.getElementById('wol-manual-form').addEventListener('submit', async (e) 
 // ==========================================
 let lastAiFleetFp = '';
 let selectedAiStationNodeId = '';
-const selectedAiStationEngineTab = new Map(); // nodeId -> 'ollama' | 'strata' | 'basalt' | 'magnitude'
+const selectedAiStationEngineTab = new Map(); // nodeId -> 'ollama' | 'strata' | 'basalt' | 'magnitude' | 'unsloth'
 const switchingModelNodes = new Map();
 const openAiTuningPanels = new Set();
 
@@ -6026,7 +6026,7 @@ window.selectAiStationNode = function selectAiStationNode(nodeId) {
 
 window.selectAiStationEngineTab = function selectAiStationEngineTab(nodeId, engineKey) {
   const cleanId = String(nodeId || '');
-  const cleanEng = ['ollama', 'strata', 'basalt', 'magnitude'].includes(String(engineKey)) ? String(engineKey) : 'ollama';
+  const cleanEng = ['ollama', 'strata', 'basalt', 'magnitude', 'unsloth'].includes(String(engineKey)) ? String(engineKey) : 'ollama';
   if (cleanId) selectedAiStationEngineTab.set(cleanId, cleanEng);
   lastAiFleetFp = '';
   renderMobileChatAndSwarm();
@@ -6295,7 +6295,10 @@ function renderMobileChatAndSwarm() {
               const magnitudeOn = Boolean(rawNode.magnitude?.available ?? r.magnitudeAvailable);
               const magnitudeStarting = Boolean(rawNode.magnitude?.starting ?? r.magnitudeStarting);
               const magnitudeInstalled = Boolean(rawNode.magnitude?.installed || r.magnitudeInstalled || magnitudeOn || magnitudeStarting);
-              const activeCount = [ollamaOn, strataOn || strataStarting, basaltOn || basaltStarting, magnitudeOn || magnitudeStarting].filter(Boolean).length;
+              const unslothOn = Boolean(rawNode.unsloth?.available ?? r.unslothAvailable);
+              const unslothStarting = Boolean(rawNode.unsloth?.starting ?? r.unslothStarting);
+              const unslothInstalled = Boolean(rawNode.unsloth?.installed || r.unslothInstalled || unslothOn || unslothStarting);
+              const activeCount = [ollamaOn, strataOn || strataStarting, basaltOn || basaltStarting, magnitudeOn || magnitudeStarting, unslothOn || unslothStarting].filter(Boolean).length;
               const dualOn = activeCount > 1;
               const syncLead = Boolean(rawNode.isSelf || r.isSelf || r.nodeId === sw.leadAi?.nodeId);
               const rec = (typeof computeClientLocalAiRecommendation === 'function')
@@ -6316,6 +6319,10 @@ function renderMobileChatAndSwarm() {
                 ? `<span class="pill pill-ok">🧲 Magnitude: ${escapeHtml(rawNode.magnitude?.activeModel || r.magnitudeModels?.[0] || ':10100')}</span>`
                 : magnitudeStarting
                 ? '<span class="pill pill-busy">⏳ Magnitude đang khởi động...</span>'
+                : unslothOn
+                ? `<span class="pill pill-ok">🦥 Unsloth: ${escapeHtml(rawNode.unsloth?.activeModel || r.unslothModels?.[0] || ':8888')}</span>`
+                : unslothStarting
+                ? '<span class="pill pill-busy">⏳ Unsloth đang khởi động...</span>'
                 : strataOn
                 ? `<span class="pill pill-ok">⚡ Strata: ${escapeHtml(rawNode.strata?.activeModel || r.strataModels?.[0] || ':11435')}</span>`
                 : strataStarting
@@ -6330,6 +6337,7 @@ function renderMobileChatAndSwarm() {
               const stCfg = localCfg.strata || {};
               const baCfg = localCfg.basalt || {};
               const maCfg = localCfg.magnitude || {};
+              const unCfg = localCfg.unsloth || {};
               const curNumCtx = Number(olCfg.ollamaNumCtx ?? (rawNode.isSelf ? meshData?.contextConfig?.ollamaNumCtx : 0)) || 0;
               const curChatTurns = Number(olCfg.chatContextMessages ?? (rawNode.isSelf ? meshData?.contextConfig?.chatContextMessages : 16)) || 16;
               const curIdleMin = Number(rawNode.strataIdleAutoStopMin ?? stCfg.idleAutoStopMin ?? r.strataIdleAutoStopMin ?? 0) || 0;
@@ -6338,10 +6346,12 @@ function renderMobileChatAndSwarm() {
               const stPanelKey = `strata-${r.nodeId}`;
               const baPanelKey = `basalt-${r.nodeId}`;
               const maPanelKey = `magnitude-${r.nodeId}`;
+              const unPanelKey = `unsloth-${r.nodeId}`;
               const olOpenAttr = openAiTuningPanels.has(olPanelKey) ? 'open' : '';
               const stOpenAttr = openAiTuningPanels.has(stPanelKey) ? 'open' : '';
               const baOpenAttr = openAiTuningPanels.has(baPanelKey) ? 'open' : '';
               const maOpenAttr = openAiTuningPanels.has(maPanelKey) ? 'open' : '';
+              const unOpenAttr = openAiTuningPanels.has(unPanelKey) ? 'open' : '';
 
               const ctxPresets = [0, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
               if (curNumCtx > 0 && !ctxPresets.includes(curNumCtx)) {
@@ -6656,11 +6666,79 @@ function renderMobileChatAndSwarm() {
                   </details>
                 </div>`;
 
+              const unStatusTxt = unslothOn
+                ? `Đang chạy :${unCfg.port || 8888}${rawNode.unsloth?.activeModel ? ` • ${rawNode.unsloth.activeModel}` : ''}`
+                : unslothStarting
+                ? 'Đang khởi động Unsloth Studio...'
+                : unslothInstalled
+                ? 'Đã cài đặt (Đang tắt)'
+                : 'Chưa cài (pip install unsloth hoặc nhập Endpoint ngoài)';
+
+              const unslothSubpanel = `
+                <div class="ai-station-subpanel">
+                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                    <strong>🦥 Unsloth Studio (:${Number(unCfg.port) || 8888} • OpenAI API / GGUF)</strong>
+                    <span class="muted small-text">${escapeHtml(unStatusTxt)}</span>
+                  </div>
+                  <div class="btn-group">
+                    ${(unslothOn || unslothStarting)
+                      ? `<button type="button" class="btn btn-warn-xs btn-xs" ${!isOnline ? 'disabled' : ''} onclick="stopUnslothOnNode('${safeNodeIdAttr}', this)">🛑 Tắt Unsloth</button>`
+                      : `<button type="button" class="btn btn-accent btn-xs" ${!isOnline ? 'disabled' : ''} onclick="startUnslothOnNode('${safeNodeIdAttr}', this)">▶️ Bật Unsloth</button>`}
+                  </div>
+                  <details data-ai-panel="${escapeHtml(unPanelKey)}" ${unOpenAttr} ontoggle="if(this.open){openAiTuningPanels.add('${escapeJsAttr(unPanelKey)}')}else{openAiTuningPanels.delete('${escapeJsAttr(unPanelKey)}')}">
+                    <summary class="clickable small-text">⚙️ <strong>Tùy chỉnh Unsloth Studio</strong> (Endpoint, Port, Model, Auto-Switch, VRAM, Idle Sleep)</summary>
+                    <div class="ai-tuning-grid">
+                      <label style="grid-column:1 / -1;">
+                        <span>Endpoint URL tùy chỉnh (để trống = http://127.0.0.1:port)</span>
+                        <input id="un-url-${safeNodeId}" type="text" maxlength="240" value="${escapeHtml(unCfg.endpointUrl || '')}" placeholder="VD: http://127.0.0.1:8888 hoặc http://192.168.34.161:8000" />
+                      </label>
+                      <label>
+                        <span>Phạm vi mạng</span>
+                        <select id="un-access-${safeNodeId}">
+                          <option value="local" ${unCfg.access !== 'lan' ? 'selected' : ''}>Chỉ máy này (local • 127.0.0.1)</option>
+                          <option value="lan" ${unCfg.access === 'lan' ? 'selected' : ''}>LAN (lan — chia sẻ Swarm)</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>Cổng dịch vụ</span>
+                        <input id="un-port-${safeNodeId}" type="number" min="1025" max="65535" value="${Number(unCfg.port) || 8888}" />
+                      </label>
+                      <label>
+                        <span>Model ưu tiên (để trống = tự nhận)</span>
+                        <input id="un-model-${safeNodeId}" type="text" maxlength="120" value="${escapeHtml(unCfg.model || '')}" placeholder="VD: unsloth/Qwen3-Coder-UD-Q4_K_XL" />
+                      </label>
+                      <label>
+                        <span>Tự tắt khi rảnh (giải phóng VRAM)</span>
+                        <select id="un-idle-${safeNodeId}">
+                          ${[0, 5, 10, 15, 30, 60].map((m) => `<option value="${m}" ${Number(unCfg.idleAutoStopMin ?? 10) === m ? 'selected' : ''}>${m === 0 ? 'Không tự tắt (0 phút)' : `${m} phút`}</option>`).join('')}
+                        </select>
+                      </label>
+                      <label style="grid-column:1 / -1;display:flex;gap:8px;align-items:center;cursor:pointer;">
+                        <input id="un-autoswitch-${safeNodeId}" type="checkbox" ${unCfg.autoSwitch !== false ? 'checked' : ''} />
+                        <span>Cho phép tự động chuyển sang Unsloth (Auto-Switch khi định tuyến Swarm)</span>
+                      </label>
+                      <label style="grid-column:1 / -1;display:flex;gap:8px;align-items:center;cursor:pointer;">
+                        <input id="un-vramex-${safeNodeId}" type="checkbox" ${unCfg.vramExclusive !== false ? 'checked' : ''} />
+                        <span>Độc quyền VRAM (tự nhường VRAM với Ollama / Strata / Basalt / Magnitude)</span>
+                      </label>
+                      <label style="grid-column:1 / -1;">
+                        <span>Tham số dòng lệnh thêm</span>
+                        <input id="un-extra-${safeNodeId}" type="text" maxlength="160" value="${escapeHtml(unCfg.extraArgs || '')}" placeholder="VD: --no-browser" />
+                      </label>
+                    </div>
+                    <div class="btn-group mt-8" style="justify-content:flex-end;">
+                      <button type="button" class="btn btn-secondary btn-xs" ${!isOnline ? 'disabled' : ''} onclick="saveNodeUnslothConfig('${safeNodeIdAttr}', false, this)">💾 Lưu cấu hình Unsloth</button>
+                      <button type="button" class="btn btn-primary btn-xs" ${!isOnline ? 'disabled' : ''} onclick="saveNodeUnslothConfig('${safeNodeIdAttr}', true, this)">🔄 Lưu &amp; Khởi động lại Unsloth</button>
+                    </div>
+                  </details>
+                </div>`;
+
               const defaultEngTab = (() => {
                 if (selectedAiStationEngineTab.has(r.nodeId)) return selectedAiStationEngineTab.get(r.nodeId);
-                if (['strata', 'basalt', 'magnitude', 'ollama'].includes(pref)) return pref;
+                if (['strata', 'basalt', 'magnitude', 'unsloth', 'ollama'].includes(pref)) return pref;
                 if (basaltOn && !ollamaOn) return 'basalt';
                 if (magnitudeOn && !ollamaOn) return 'magnitude';
+                if (unslothOn && !ollamaOn) return 'unsloth';
                 if (strataOn && !ollamaOn) return 'strata';
                 return 'ollama';
               })();
@@ -6671,6 +6749,7 @@ function renderMobileChatAndSwarm() {
                   <button type="button" class="ai-engine-tab-btn ${activeEngTab === 'strata' ? 'is-active' : ''}" onclick="selectAiStationEngineTab('${safeNodeIdAttr}', 'strata')">⚡ Strata ${strataOn ? '●' : (strataInstalled ? '○' : '')}</button>
                   <button type="button" class="ai-engine-tab-btn ${activeEngTab === 'basalt' ? 'is-active' : ''}" onclick="selectAiStationEngineTab('${safeNodeIdAttr}', 'basalt')">🪨 Basalt ${basaltOn ? '●' : (basaltInstalled ? '○' : '')}</button>
                   <button type="button" class="ai-engine-tab-btn ${activeEngTab === 'magnitude' ? 'is-active' : ''}" onclick="selectAiStationEngineTab('${safeNodeIdAttr}', 'magnitude')">🧲 Magnitude ${magnitudeOn ? '●' : (magnitudeInstalled ? '○' : '')}</button>
+                  <button type="button" class="ai-engine-tab-btn ${activeEngTab === 'unsloth' ? 'is-active' : ''}" onclick="selectAiStationEngineTab('${safeNodeIdAttr}', 'unsloth')">🦥 Unsloth ${unslothOn ? '●' : (unslothInstalled ? '○' : '')}</button>
                 </div>`;
               const ctxQuickRow = `
                 <div class="ai-ctx-presets">
@@ -6681,7 +6760,9 @@ function renderMobileChatAndSwarm() {
                 ? strataSubpanel
                 : (activeEngTab === 'basalt'
                   ? basaltSubpanel
-                  : (activeEngTab === 'magnitude' ? magnitudeSubpanel : `${ctxQuickRow}${ollamaSubpanel}`));
+                  : (activeEngTab === 'magnitude'
+                    ? magnitudeSubpanel
+                    : (activeEngTab === 'unsloth' ? unslothSubpanel : `${ctxQuickRow}${ollamaSubpanel}`)));
 
               return `
                 <div class="ai-station-card ${isOnline ? '' : 'offline'}">
@@ -6700,6 +6781,7 @@ function renderMobileChatAndSwarm() {
                       <button type="button" class="${modeBtnCls('strata')}" ${!isOnline || !strataInstalled ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'strata', { manageRuntime: true, syncLeadAi: ${syncLead} })">⚡ Chỉ Strata${rec?.secondary === 'strata' ? ' ★' : ''}</button>
                       <button type="button" class="${modeBtnCls('basalt')}" ${!isOnline || !basaltInstalled ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'basalt', { manageRuntime: true, syncLeadAi: ${syncLead} })">🪨 Chỉ Basalt${rec?.recommended === 'basalt' ? ' ★' : (!rec?.basaltCompatible ? ' ⚠️' : '')}</button>
                       <button type="button" class="${modeBtnCls('magnitude')}" ${!isOnline || !magnitudeInstalled ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'magnitude', { manageRuntime: true, syncLeadAi: ${syncLead} })">🧲 Chỉ Magnitude</button>
+                      <button type="button" class="${modeBtnCls('unsloth')}" ${!isOnline || (!unslothInstalled && !unCfg.endpointUrl) ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'unsloth', { manageRuntime: true, syncLeadAi: ${syncLead} })">🦥 Chỉ Unsloth</button>
                       <button type="button" class="${modeBtnCls('none')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'none', { manageRuntime: true, syncLeadAi: ${syncLead} })">⛔ Tắt Local AI</button>
                       <button type="button" class="${modeBtnCls('auto')}" ${!isOnline ? 'disabled' : ''} onclick="setNodeLocalEngine('${safeNodeIdAttr}', 'auto', { manageRuntime: true, syncLeadAi: ${syncLead} })">🤖 Tự động</button>
                     </div>
@@ -6938,7 +7020,8 @@ const LOCAL_ENGINE_META = [
   { key: 'ollama', icon: '🦙', label: 'Ollama', port: 11434 },
   { key: 'strata', icon: '⚡', label: 'Strata', port: 11435 },
   { key: 'basalt', icon: '🪨', label: 'Basalt', port: 11436 },
-  { key: 'magnitude', icon: '🧲', label: 'Magnitude', port: 10100 }
+  { key: 'magnitude', icon: '🧲', label: 'Magnitude', port: 10100 },
+  { key: 'unsloth', icon: '🦥', label: 'Unsloth', port: 8888 }
 ];
 
 function localEngineToggleDesired(node, key) {
@@ -6955,6 +7038,7 @@ function localEngineInstalled(node, key) {
   if (key === 'strata') return Boolean(node.strata?.installed || node.strata?.available || node.strata?.starting);
   if (key === 'basalt') return Boolean(node.basalt?.installed || node.basalt?.available || node.basalt?.starting);
   if (key === 'magnitude') return Boolean(node.magnitude?.installed || node.magnitude?.available || node.magnitude?.starting);
+  if (key === 'unsloth') return Boolean(node.unsloth?.installed || node.unsloth?.available || node.unsloth?.starting || node.localAiConfig?.unsloth?.endpointUrl);
   return false;
 }
 
@@ -6964,6 +7048,7 @@ function localEngineRunning(node, key) {
   if (key === 'strata') return Boolean(node.strata?.available || node.strata?.starting);
   if (key === 'basalt') return Boolean(node.basalt?.available || node.basalt?.starting);
   if (key === 'magnitude') return Boolean(node.magnitude?.available || node.magnitude?.starting);
+  if (key === 'unsloth') return Boolean(node.unsloth?.available || node.unsloth?.starting);
   return false;
 }
 
@@ -7039,9 +7124,10 @@ window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true,
     strata: '⚡ Chỉ Strata (:11435)',
     basalt: '🪨 Chỉ Basalt (:11436)',
     magnitude: '🧲 Chỉ Magnitude (:10100)',
+    unsloth: '🦥 Chỉ Unsloth (:8888)',
     none: '⛔ Tắt Local AI'
   };
-  if (manageRuntime && (cleanEngine === 'strata' || cleanEngine === 'basalt' || cleanEngine === 'magnitude' || cleanEngine === 'ollama' || cleanEngine === 'none')) {
+  if (manageRuntime && (cleanEngine === 'strata' || cleanEngine === 'basalt' || cleanEngine === 'magnitude' || cleanEngine === 'unsloth' || cleanEngine === 'ollama' || cleanEngine === 'none')) {
     showToast(`⏳ Đang áp dụng chế độ ${labelMap[cleanEngine]} (dọn VRAM & đồng bộ tự khởi động)...`);
   }
   try {
@@ -7062,6 +7148,7 @@ window.setNodeLocalEngine = async function (nodeId, engine, { syncLeadAi = true,
       if (data.strata) targetNode.strata = data.strata;
       if (data.basalt) targetNode.basalt = data.basalt;
       if (data.magnitude) targetNode.magnitude = data.magnitude;
+      if (data.unsloth) targetNode.unsloth = data.unsloth;
     }
     if (data.leadAi && meshData?.swarm) meshData.swarm.leadAi = data.leadAi;
     updateHomeDetailHeader(nodeId);
@@ -7240,6 +7327,7 @@ window.startMagnitudeOnNode = async function (nodeId, btnEl = null) {
     if (targetNode) {
       targetNode.preferredLocalEngine = 'magnitude';
       if (data.magnitude) targetNode.magnitude = data.magnitude;
+      if (data.unsloth) targetNode.unsloth = data.unsloth;
       if (data.basalt) targetNode.basalt = data.basalt;
       if (data.strata) targetNode.strata = data.strata;
       if (data.ollama) targetNode.ollama = data.ollama;
@@ -7269,6 +7357,7 @@ window.stopMagnitudeOnNode = async function (nodeId, btnEl = null) {
     if (targetNode) {
       if (data.preferredLocalEngine) targetNode.preferredLocalEngine = data.preferredLocalEngine;
       if (data.magnitude) targetNode.magnitude = data.magnitude;
+      if (data.unsloth) targetNode.unsloth = data.unsloth;
     }
     showToast(`🛑 ${data.message || 'Đã tắt Magnitude AI & tắt tự khởi động cùng máy!'}`);
     await fetchMesh();
@@ -7901,6 +7990,107 @@ window.saveNodeBasaltConfig = async function (nodeId, restartBasalt = false, btn
     showToast(restartBasalt
       ? '🔄 Đã lưu cấu hình Basalt & gửi lệnh khởi động lại dịch vụ!'
       : '✅ Đã lưu cấu hình chuyên sâu Basalt AI!');
+    lastAiFleetFp = '';
+    await fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = origText;
+    }
+  }
+};
+
+window.startUnslothOnNode = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang bật Unsloth...'; }
+  try {
+    const { res, data, cancelled } = await postLocalAiSwitchWithSudo(nodeId, '/api/ai-control/start-unsloth', {
+      targetNodeId: nodeId
+    });
+    if (cancelled) {
+      showToast('⚠️ Đã hủy bật Unsloth vì chưa nhập mật khẩu sudo để tắt Ollama.');
+      return;
+    }
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Không khởi động được Unsloth Studio');
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+    if (targetNode) {
+      targetNode.preferredLocalEngine = 'unsloth';
+      if (data.unsloth) targetNode.unsloth = data.unsloth;
+      if (data.magnitude) targetNode.magnitude = data.magnitude;
+      if (data.basalt) targetNode.basalt = data.basalt;
+      if (data.strata) targetNode.strata = data.strata;
+      if (data.ollama) targetNode.ollama = data.ollama;
+    }
+    showToast(`✅ ${data.message || 'Đã bật Unsloth Studio!'}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; if (btnEl.textContent === '⏳ Đang bật Unsloth...') btnEl.textContent = origText; }
+  }
+};
+
+window.stopUnslothOnNode = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang tắt Unsloth...'; }
+  try {
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/stop-unsloth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Không dừng được Unsloth');
+    const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+    if (targetNode) {
+      if (data.preferredLocalEngine) targetNode.preferredLocalEngine = data.preferredLocalEngine;
+      if (data.unsloth) targetNode.unsloth = data.unsloth;
+    }
+    showToast(`🛑 ${data.message || 'Đã tắt Unsloth Studio!'}`);
+    await fetchMesh();
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; if (btnEl.textContent === '⏳ Đang tắt Unsloth...') btnEl.textContent = origText; }
+  }
+};
+
+window.saveNodeUnslothConfig = async function (nodeId, restartUnsloth = false, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = restartUnsloth ? '⏳ Đang khởi động lại...' : '⏳ Đang lưu...';
+  }
+  try {
+    const payload = {
+      targetNodeId: nodeId,
+      section: 'unsloth',
+      restartUnsloth: Boolean(restartUnsloth),
+      unsloth: {
+        endpointUrl: String(document.getElementById(`un-url-${nodeId}`)?.value || '').trim(),
+        access: String(document.getElementById(`un-access-${nodeId}`)?.value || 'local'),
+        port: Number(document.getElementById(`un-port-${nodeId}`)?.value || 8888),
+        model: String(document.getElementById(`un-model-${nodeId}`)?.value || '').trim(),
+        idleAutoStopMin: Number(document.getElementById(`un-idle-${nodeId}`)?.value ?? 10),
+        autoSwitch: Boolean(document.getElementById(`un-autoswitch-${nodeId}`)?.checked),
+        vramExclusive: Boolean(document.getElementById(`un-vramex-${nodeId}`)?.checked),
+        extraArgs: String(document.getElementById(`un-extra-${nodeId}`)?.value || '')
+      }
+    };
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/local-ai-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không lưu được cấu hình Unsloth');
+    showToast(restartUnsloth
+      ? '🔄 Đã lưu tùy chỉnh Unsloth Studio & gửi lệnh khởi động lại!'
+      : '✅ Đã lưu tùy chỉnh Unsloth Studio!');
     lastAiFleetFp = '';
     await fetchMesh();
   } catch (err) {

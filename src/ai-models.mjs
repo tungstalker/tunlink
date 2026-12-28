@@ -3681,17 +3681,21 @@ export async function switchLocalAiRuntime({
   strataUrl = DEFAULT_STRATA_URL,
   basaltUrl = DEFAULT_BASALT_URL,
   magnitudeUrl = DEFAULT_MAGNITUDE_URL,
+  unslothUrl = DEFAULT_UNSLOTH_URL,
   strataConfig = null,
   ollamaConfig = null,
   basaltConfig = null,
   magnitudeConfig = null,
+  unslothConfig = null,
   gpuCount = 1,
   sudoPassword = '',
   allowCoexist = false,
   stopOllamaFn = stopLocalOllama,
   startMagnitudeFn = startLocalMagnitude,
   startBasaltFn = startLocalBasalt,
-  startStrataFn = startLocalStrata
+  startStrataFn = startLocalStrata,
+  startUnslothFn = startLocalUnsloth,
+  stopUnslothFn = stopLocalUnsloth
 } = {}) {
   const target = String(engine || 'auto').trim().toLowerCase();
   const actions = [];
@@ -3706,7 +3710,42 @@ export async function switchLocalAiRuntime({
     }
   };
 
-  if (target === 'magnitude') {
+  const unslothExclusive = unslothConfig?.vramExclusive !== false;
+  if (target === 'unsloth') {
+    if (unslothExclusive && !allowCoexist) {
+      const [preOllama, preStrata, preBasalt, preMagnitude] = await Promise.all([
+        getOllamaDetails(ollamaUrl).catch(() => ({ available: false, loadedModels: [] })),
+        getStrataDetails(strataUrl).catch(() => ({ available: false, starting: false })),
+        getBasaltDetails(basaltUrl).catch(() => ({ available: false, starting: false })),
+        getMagnitudeDetails(magnitudeUrl).catch(() => ({ available: false, starting: false }))
+      ]);
+      const [olStop, stStop, baStop, mgStop] = await Promise.all([
+        stopOllamaFn(ollamaUrl, { sudoPassword, disableAutostart: true }).catch((err) => ({ ok: false, stillRunning: preOllama.available, error: err?.message })),
+        (preStrata.available || preStrata.starting || preStrata.serviceActive)
+          ? stopLocalStrata(strataUrl, { disableAutostart: true }).catch(() => null)
+          : Promise.resolve(null),
+        (preBasalt.available || preBasalt.starting || preBasalt.serviceActive)
+          ? stopLocalBasalt(basaltUrl, { disableAutostart: true }).catch(() => null)
+          : Promise.resolve(null),
+        (preMagnitude.available || preMagnitude.starting || preMagnitude.serviceActive)
+          ? stopLocalMagnitude(magnitudeUrl, { disableAutostart: true }).catch(() => null)
+          : Promise.resolve(null)
+      ]);
+      assertOllamaStopped(olStop);
+      if (olStop?.unloaded?.length) actions.push(`Đã giải phóng VRAM Ollama (${olStop.unloaded.join(', ')})`);
+      else if (preOllama.available && !olStop?.ollama?.available) actions.push('Đã dừng Ollama (:11434)');
+      if (stStop?.ok) actions.push('Đã dừng Strata (:11435)');
+      if (baStop?.ok) actions.push('Đã dừng Basalt (:11436)');
+      if (mgStop?.ok) actions.push('Đã dừng Magnitude (:10100)');
+    }
+    const unStart = await startUnslothFn(unslothUrl, { unslothConfig }).catch((err) => ({ ok: false, error: err.message }));
+    if (!unStart?.ok) {
+      throw new Error(unStart?.error || 'Không khởi động được Unsloth Studio.');
+    }
+    actions.push(unStart.starting
+      ? `Unsloth Studio đang khởi động (${unStart.unsloth?.baseUrl || unslothUrl})`
+      : `Unsloth Studio sẵn sàng tại ${unStart.unsloth?.baseUrl || unslothUrl}`);
+  } else if (target === 'magnitude') {
     const [preOllama, preStrata, preBasalt] = await Promise.all([
       getOllamaDetails(ollamaUrl).catch(() => ({ available: false, loadedModels: [] })),
       getStrataDetails(strataUrl).catch(() => ({ available: false, starting: false })),
@@ -3858,11 +3897,20 @@ export async function switchLocalAiRuntime({
     }
   }
 
-  const [ollama, strata, basalt, magnitude] = await Promise.all([
+  if (target !== 'unsloth' && target !== 'auto' && unslothExclusive && !allowCoexist) {
+    const preUn = await getUnslothDetails(unslothUrl, { unslothConfig, timeoutMs: 1200 }).catch(() => ({ available: false }));
+    if (preUn?.available) {
+      const unStop = await stopUnslothFn(unslothUrl, { unslothConfig }).catch(() => null);
+      if (unStop?.ok) actions.push('Đã dừng Unsloth Studio để nhường VRAM');
+    }
+  }
+
+  const [ollama, strata, basalt, magnitude, unsloth] = await Promise.all([
     getOllamaDetails(ollamaUrl).catch(() => ({ available: false, models: [], loadedModels: [] })),
     getStrataDetails(strataUrl).catch(() => ({ available: false, installed: false, models: [] })),
     getBasaltDetails(basaltUrl).catch(() => ({ available: false, installed: false, models: [] })),
-    getMagnitudeDetails(magnitudeUrl).catch(() => ({ available: false, installed: false, models: [] }))
+    getMagnitudeDetails(magnitudeUrl).catch(() => ({ available: false, installed: false, models: [] })),
+    getUnslothDetails(unslothUrl, { unslothConfig, timeoutMs: 1500 }).catch(() => ({ available: false, installed: false, models: [] }))
   ]);
 
   return {
@@ -3872,8 +3920,264 @@ export async function switchLocalAiRuntime({
     ollama,
     strata,
     basalt,
-    magnitude
+    magnitude,
+    unsloth
   };
+}
+
+export const DEFAULT_UNSLOTH_URL = 'http://127.0.0.1:8888';
+let managedUnslothChild = null;
+
+export function findUnslothBinary(env = getEnhancedEnv()) {
+  const home = os.homedir();
+  const dotUnsloth = path.join(home, '.unsloth');
+  let studioHome = '';
+  try {
+    const marker = path.join(dotUnsloth, 'desktop_studio_home');
+    if (fs.existsSync(marker)) {
+      const txt = fs.readFileSync(marker, 'utf8').trim();
+      if (txt && fs.existsSync(txt)) studioHome = txt;
+    }
+  } catch {}
+  const candidates = [];
+  if (studioHome) {
+    if (process.platform === 'win32') {
+      candidates.push(
+        path.join(path.dirname(studioHome), 'unsloth-studio.exe'),
+        path.join(studioHome, 'unsloth-studio.exe'),
+        path.join(studioHome, 'bin', 'unsloth-studio.exe')
+      );
+    } else {
+      candidates.push(
+        path.join(path.dirname(studioHome), 'unsloth-studio'),
+        path.join(studioHome, 'unsloth-studio'),
+        path.join(studioHome, 'bin', 'unsloth')
+      );
+    }
+  }
+  if (process.platform === 'win32') {
+    const localApp = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    candidates.push(
+      'D:\\Unsloth\\unsloth-studio.exe',
+      'C:\\Unsloth\\unsloth-studio.exe',
+      path.join(localApp, 'Unsloth', 'unsloth-studio.exe'),
+      path.join(localApp, 'Programs', 'Unsloth', 'unsloth-studio.exe')
+    );
+  } else {
+    candidates.push(
+      '/usr/local/bin/unsloth',
+      path.join(home, '.local', 'bin', 'unsloth'),
+      path.join(home, '.local', 'bin', 'unsloth-studio')
+    );
+  }
+  const foundFile = candidates.find((p) => {
+    try { return fs.existsSync(p); } catch { return false; }
+  });
+  const binPath = foundFile || findExecutableInPath('unsloth', env) || findExecutableInPath('unsloth-studio', env) || null;
+  return {
+    binPath,
+    studioHome: studioHome || (fs.existsSync(dotUnsloth) ? dotUnsloth : '')
+  };
+}
+
+export function normalizeUnslothBaseUrl(rawUrl) {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return DEFAULT_UNSLOTH_URL;
+  const withProto = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+  try {
+    const u = new URL(withProto);
+    const cleanedPath = u.pathname.replace(/(?:\/+(?:v1|models|chat\/completions))+\/?$/i, '');
+    return `${u.origin}${cleanedPath && cleanedPath !== '/' ? cleanedPath : ''}`;
+  } catch {
+    return DEFAULT_UNSLOTH_URL;
+  }
+}
+
+export function getUnslothCandidateUrls(unslothUrl = DEFAULT_UNSLOTH_URL, unslothConfig = null) {
+  const out = [];
+  const push = (val) => {
+    if (!val) return;
+    const norm = normalizeUnslothBaseUrl(val);
+    if (norm && !out.includes(norm)) out.push(norm);
+  };
+  if (unslothConfig?.endpointUrl) push(unslothConfig.endpointUrl);
+  if (unslothConfig?.port) push(`http://127.0.0.1:${Number(unslothConfig.port) || 8888}`);
+  push(unslothUrl || process.env.UNSLOTH_URL || DEFAULT_UNSLOTH_URL);
+  push('http://127.0.0.1:8888');
+  push('http://127.0.0.1:8000');
+  return out;
+}
+
+export async function getUnslothDetails(
+  unslothUrl = DEFAULT_UNSLOTH_URL,
+  { apiKey = '', unslothConfig = null, timeoutMs = 2500 } = {}
+) {
+  const env = getEnhancedEnv();
+  const { binPath, studioHome } = findUnslothBinary(env);
+  const installed = Boolean(binPath || studioHome);
+  const candidates = getUnslothCandidateUrls(unslothUrl, unslothConfig);
+  const headers = {};
+  if (apiKey) headers.Authorization = `Bearer ${String(apiKey).trim()}`;
+
+  for (const base of candidates) {
+    const endpoints = [
+      { modelsUrl: `${base}/v1/models`, apiBase: `${base}/v1` },
+      { modelsUrl: `${base}/models`, apiBase: `${base}/v1` }
+    ];
+    for (const ep of endpoints) {
+      const started = performance.now();
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        let res;
+        try {
+          res = await fetch(ep.modelsUrl, { headers, signal: controller.signal });
+        } finally {
+          clearTimeout(timer);
+        }
+        const latencyMs = Math.max(1, Math.round(performance.now() - started));
+        if (res.ok) {
+          const payload = await res.json().catch(() => ({}));
+          const rawList = Array.isArray(payload.data)
+            ? payload.data
+            : (Array.isArray(payload.models) ? payload.models : []);
+          const models = rawList
+            .map((m) => {
+              const name = String(m?.id || m?.name || '').trim();
+              if (!name) return null;
+              return { name, id: name, ownedBy: m?.owned_by || 'unsloth', loaded: true };
+            })
+            .filter(Boolean);
+          const preferredModel = String(unslothConfig?.model || '').trim();
+          return {
+            available: true,
+            installed: true,
+            starting: false,
+            serviceActive: true,
+            statusDetail: '',
+            binPath: binPath || null,
+            studioHome: studioHome || '',
+            version: '',
+            baseUrl: base,
+            apiBaseUrl: ep.apiBase,
+            models,
+            loadedModels: models.map((m) => ({ name: m.name, vramGb: 0 })),
+            activeModel: preferredModel || models[0]?.name || 'auto',
+            latencyMs,
+            authRequired: false
+          };
+        }
+        if (res.status === 401 || res.status === 403) {
+          return {
+            available: true,
+            installed: true,
+            starting: false,
+            serviceActive: true,
+            statusDetail: '',
+            binPath: binPath || null,
+            studioHome: studioHome || '',
+            version: '',
+            baseUrl: base,
+            apiBaseUrl: ep.apiBase,
+            models: [],
+            loadedModels: [],
+            activeModel: String(unslothConfig?.model || '').trim() || 'auto',
+            latencyMs,
+            authRequired: true
+          };
+        }
+      } catch {}
+    }
+  }
+
+  return {
+    available: false,
+    installed,
+    starting: false,
+    serviceActive: false,
+    statusDetail: '',
+    binPath: binPath || null,
+    studioHome: studioHome || '',
+    version: '',
+    baseUrl: candidates[0] || DEFAULT_UNSLOTH_URL,
+    apiBaseUrl: `${candidates[0] || DEFAULT_UNSLOTH_URL}/v1`,
+    models: [],
+    loadedModels: [],
+    activeModel: String(unslothConfig?.model || '').trim(),
+    latencyMs: null,
+    authRequired: false
+  };
+}
+
+export async function startLocalUnsloth(unslothUrl = DEFAULT_UNSLOTH_URL, { unslothConfig = null } = {}) {
+  const existing = await getUnslothDetails(unslothUrl, { unslothConfig, timeoutMs: 1800 }).catch(() => ({ available: false }));
+  if (existing?.available) {
+    return { ok: true, alreadyRunning: true, starting: false, unsloth: existing };
+  }
+  const env = getEnhancedEnv();
+  const { binPath } = findUnslothBinary(env);
+  if (!binPath) {
+    return {
+      ok: false,
+      error: 'Chưa cài Unsloth Studio trên máy này (cài bằng: pip install unsloth hoặc tải Unsloth Studio Desktop).'
+    };
+  }
+  const port = Number(unslothConfig?.port) || 8888;
+  const host = unslothConfig?.access === 'lan' ? '0.0.0.0' : '127.0.0.1';
+  const extraArgs = sanitizeSafeExtraArgs(unslothConfig?.extraArgs || '');
+  const isDesktopExe = /unsloth-studio(?:\.exe)?$/i.test(path.basename(binPath));
+  const args = isDesktopExe ? extraArgs : ['studio', '--host', host, '--port', String(port), ...extraArgs];
+
+  try {
+    const child = spawn(binPath, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env
+    });
+    child.unref();
+    managedUnslothChild = child;
+    child.on('exit', () => {
+      if (managedUnslothChild === child) managedUnslothChild = null;
+    });
+  } catch (err) {
+    return { ok: false, error: `Không khởi chạy được Unsloth (${err?.message || err}).` };
+  }
+
+  let details = null;
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise((r) => setTimeout(r, 500));
+    details = await getUnslothDetails(unslothUrl, { unslothConfig, timeoutMs: 1200 }).catch(() => null);
+    if (details?.available) break;
+  }
+  return {
+    ok: true,
+    starting: !details?.available,
+    unsloth: details || { available: false, installed: true, starting: true, baseUrl: normalizeUnslothBaseUrl(unslothConfig?.endpointUrl || unslothUrl) }
+  };
+}
+
+export async function stopLocalUnsloth(unslothUrl = DEFAULT_UNSLOTH_URL, { unslothConfig = null } = {}) {
+  const child = managedUnslothChild;
+  managedUnslothChild = null;
+  if (child && child.pid) {
+    try {
+      if (process.platform === 'win32') {
+        await execFileAsync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { timeout: 4000, windowsHide: true }).catch(() => {});
+      } else {
+        try { process.kill(-child.pid, 'SIGTERM'); } catch {
+          try { child.kill('SIGTERM'); } catch {}
+        }
+      }
+    } catch {}
+  }
+  if (process.platform === 'win32') {
+    await execFileAsync('taskkill', ['/IM', 'unsloth-studio.exe', '/F'], { timeout: 4000, windowsHide: true }).catch(() => {});
+  } else {
+    await execFileAsync('pkill', ['-f', 'unsloth.*studio'], { timeout: 3000 }).catch(() => {});
+  }
+  const unsloth = await getUnslothDetails(unslothUrl, { unslothConfig, timeoutMs: 1200 }).catch(() => ({ available: false }));
+  return { ok: true, stopped: !unsloth?.available, unsloth };
 }
 
 export async function benchmarkLocalEngines({
@@ -3881,14 +4185,17 @@ export async function benchmarkLocalEngines({
   strataUrl = DEFAULT_STRATA_URL,
   basaltUrl = DEFAULT_BASALT_URL,
   magnitudeUrl = DEFAULT_MAGNITUDE_URL,
+  unslothUrl = DEFAULT_UNSLOTH_URL,
+  unslothConfig = null,
   strataApiKey = ''
 } = {}) {
   const oStart = performance.now();
-  const [ollama, strata, basalt, magnitude] = await Promise.all([
+  const [ollama, strata, basalt, magnitude, unsloth] = await Promise.all([
     getOllamaDetails(ollamaUrl).then((d) => ({ ...d, latencyMs: Math.max(1, Math.round(performance.now() - oStart)) })),
     getStrataDetails(strataUrl, { apiKey: strataApiKey }),
     getBasaltDetails(basaltUrl),
-    getMagnitudeDetails(magnitudeUrl)
+    getMagnitudeDetails(magnitudeUrl),
+    getUnslothDetails(unslothUrl, { unslothConfig })
   ]);
 
   const candidates = [];
@@ -3896,6 +4203,7 @@ export async function benchmarkLocalEngines({
   if (strata.available) candidates.push({ name: 'strata', lat: strata.latencyMs ?? Infinity });
   if (basalt.available) candidates.push({ name: 'basalt', lat: basalt.latencyMs ?? Infinity });
   if (magnitude.available) candidates.push({ name: 'magnitude', lat: magnitude.latencyMs ?? Infinity });
+  if (unsloth.available) candidates.push({ name: 'unsloth', lat: unsloth.latencyMs ?? Infinity });
   candidates.sort((a, b) => a.lat - b.lat);
   const fasterEngine = candidates[0]?.name || 'none';
 
@@ -3931,6 +4239,14 @@ export async function benchmarkLocalEngines({
       latencyMs: magnitude.available ? magnitude.latencyMs : null,
       modelCount: (magnitude.models || []).length,
       activeModel: magnitude.activeModel || ''
+    },
+    unsloth: {
+      available: Boolean(unsloth.available),
+      baseUrl: unsloth.baseUrl || unslothUrl,
+      apiBaseUrl: unsloth.apiBaseUrl || `${unslothUrl}/v1`,
+      latencyMs: unsloth.available ? unsloth.latencyMs : null,
+      modelCount: (unsloth.models || []).length,
+      activeModel: unsloth.activeModel || ''
     }
   };
 }

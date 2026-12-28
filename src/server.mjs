@@ -215,6 +215,10 @@ import {
   DEFAULT_MAGNITUDE_URL,
   startLocalMagnitude,
   stopLocalMagnitude,
+  getUnslothDetails,
+  DEFAULT_UNSLOTH_URL,
+  startLocalUnsloth,
+  stopLocalUnsloth,
   updateLinuxMagnitudeServiceUnit,
   switchLocalAiRuntime,
   syncLocalEngineAutostart,
@@ -399,7 +403,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.181';
+let APP_VERSION = '5.25.182';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -959,11 +963,12 @@ async function syncLocalStrataInPool(strataDetails, { enabled = null } = {}) {
 async function runLocalEmergencyStopAndClean() {
   const stoppedJobs = swarm.cancelActiveJobsForNode(config.nodeId);
   const endedFlows = matrix.endFlowsForNode(config.nodeId);
-  const [ollamaOut, strataOut, basaltOut, magnitudeOut] = await Promise.all([
+  const [ollamaOut, strataOut, basaltOut, magnitudeOut, unslothOut] = await Promise.all([
     stopLocalOllama(config.ollamaUrl).catch((e) => ({ ok: false, error: e.message })),
     stopLocalStrata(config.strataUrl || 'http://127.0.0.1:11435').catch((e) => ({ ok: false, error: e.message })),
     stopLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL).catch((e) => ({ ok: false, error: e.message })),
-    stopLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).catch((e) => ({ ok: false, error: e.message }))
+    stopLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).catch((e) => ({ ok: false, error: e.message })),
+    stopLocalUnsloth(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth }).catch((e) => ({ ok: false, error: e.message }))
   ]);
   if (!strataOut?.strata?.available) {
     await syncLocalStrataInPool({ available: false, models: [] }, { enabled: false }).catch(() => {});
@@ -980,6 +985,7 @@ async function runLocalEmergencyStopAndClean() {
     strata: strataOut,
     basalt: basaltOut,
     magnitude: magnitudeOut,
+    unsloth: unslothOut,
     message: `🛑 Đã dừng ${stoppedJobs.length + endedFlows.length} tác vụ và dọn RAM/VRAM Local AI trên ${config.nodeName}.`
   };
 }
@@ -1105,6 +1111,14 @@ localRuntimeSwitcher = new LocalRuntimeSwitcher({
     getDetails: () => getMagnitudeDetails(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { timeoutMs: 2500 }),
     start: () => startLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { magnitudeConfig: config.magnitudeConfig }),
     stop: () => stopLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { disableAutostart: false })
+  },
+  unslothHooks: {
+    baseUrl: `${String(config.localAiConfig?.unsloth?.endpointUrl || config.unslothUrl || DEFAULT_UNSLOTH_URL).replace(/\/+$/, '')}/v1`,
+    getDetails: () => getUnslothDetails(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth, timeoutMs: 2500 }),
+    start: () => startLocalUnsloth(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth }),
+    stop: () => stopLocalUnsloth(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth }),
+    isVramExclusive: () => config.localAiConfig?.unsloth?.vramExclusive !== false,
+    isIdleStopAllowed: () => Number(config.localAiConfig?.unsloth?.idleAutoStopMin ?? 10) > 0
   }
 });
 
@@ -4896,16 +4910,17 @@ function syncPeerProfileAfterAiControl(nodeId, patch = {}) {
   discovery.trustedProfiles.set(nodeId, next);
 }
 
-const LOCAL_ENGINE_IDS = ['ollama', 'strata', 'basalt', 'magnitude'];
+const LOCAL_ENGINE_IDS = ['ollama', 'strata', 'basalt', 'magnitude', 'unsloth'];
 
 async function probeLocalEngines() {
-  const [ollama, strata, basalt, magnitude] = await Promise.all([
+  const [ollama, strata, basalt, magnitude, unsloth] = await Promise.all([
     getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false })),
     getStrataDetails(config.strataUrl || 'http://127.0.0.1:11435').catch(() => ({ available: false })),
     getBasaltDetails(config.basaltUrl || DEFAULT_BASALT_URL).catch(() => ({ available: false })),
-    getMagnitudeDetails(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).catch(() => ({ available: false }))
+    getMagnitudeDetails(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).catch(() => ({ available: false })),
+    getUnslothDetails(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth }).catch(() => ({ available: false }))
   ]);
-  return { ollama, strata, basalt, magnitude };
+  return { ollama, strata, basalt, magnitude, unsloth };
 }
 
 function computePreferredFromToggles(toggles = {}, statuses = {}) {
@@ -4920,7 +4935,7 @@ function computePreferredFromToggles(toggles = {}, statuses = {}) {
 async function applyLocalEngineToggle({ engine, enabled, sudoPassword = '' } = {}) {
   const id = String(engine || '').trim().toLowerCase();
   if (!LOCAL_ENGINE_IDS.includes(id)) {
-    const err = new Error('Động cơ không hợp lệ (chọn ollama, strata, basalt hoặc magnitude).');
+    const err = new Error('Động cơ không hợp lệ (chọn ollama, strata, basalt, magnitude hoặc unsloth).');
     err.statusCode = 400;
     throw err;
   }
@@ -4942,6 +4957,10 @@ async function applyLocalEngineToggle({ engine, enabled, sudoPassword = '' } = {
       result = await startLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL, {
         basaltConfig: config.localAiConfig?.basalt || null
       });
+    } else if (id === 'unsloth') {
+      result = await startLocalUnsloth(config.unslothUrl || DEFAULT_UNSLOTH_URL, {
+        unslothConfig: config.localAiConfig?.unsloth || null
+      });
     } else {
       result = await startLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, {
         magnitudeConfig: config.localAiConfig?.magnitude || null
@@ -4954,6 +4973,8 @@ async function applyLocalEngineToggle({ engine, enabled, sudoPassword = '' } = {
       result = await stopLocalStrata(config.strataUrl || 'http://127.0.0.1:11435', { disableAutostart: true });
     } else if (id === 'basalt') {
       result = await stopLocalBasalt(config.basaltUrl || DEFAULT_BASALT_URL, { disableAutostart: true });
+    } else if (id === 'unsloth') {
+      result = await stopLocalUnsloth(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth || null });
     } else {
       result = await stopLocalMagnitude(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL, { disableAutostart: true });
     }
@@ -19974,6 +19995,111 @@ async function handleRequestInner(req, res) {
         return sendJson(res, remoteRes.status, data);
       }
 
+      if (req.method === 'POST' && pathname === '/api/ai-control/start-unsloth') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
+          const unCfg = config.localAiConfig?.unsloth || null;
+          const rt = await switchLocalAiRuntime({
+            engine: 'unsloth',
+            ollamaUrl: config.ollamaUrl,
+            strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+            basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+            magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+            unslothUrl: config.unslothUrl || DEFAULT_UNSLOTH_URL,
+            strataConfig: config.localAiConfig?.strata || null,
+            ollamaConfig: config.localAiConfig?.ollama || null,
+            basaltConfig: config.localAiConfig?.basalt || null,
+            magnitudeConfig: config.localAiConfig?.magnitude || null,
+            unslothConfig: unCfg,
+            gpuCount,
+            sudoPassword: String(body.sudoPassword || '')
+          }).catch((err) => ({ ok: false, needsSudoPassword: Boolean(err?.needsSudoPassword), error: err.message }));
+          let out;
+          if (rt?.ok) {
+            config.preferredLocalEngine = 'unsloth';
+            saveConfig(config);
+            maybeSaveValidSudoPassword(body);
+            out = {
+              ok: true,
+              starting: Boolean(rt.unsloth?.starting && !rt.unsloth?.available),
+              message: rt.actions?.join(' • ') || 'Đã bật Unsloth Studio!',
+              unsloth: rt.unsloth,
+              magnitude: rt.magnitude,
+              basalt: rt.basalt,
+              strata: rt.strata,
+              ollama: rt.ollama
+            };
+          } else {
+            out = { ok: false, needsSudoPassword: Boolean(rt?.needsSudoPassword), error: rt?.error || 'Không khởi động được Unsloth Studio.' };
+          }
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/start-unsloth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 35000,
+          body: JSON.stringify({
+            ...(body.sudoPassword ? { sudoPassword: body.sudoPassword, saveSudoPassword: body.saveSudoPassword !== false } : {})
+          })
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok && data.ok !== false && !data.needsSudoPassword) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            preferredLocalEngine: 'unsloth',
+            ...(data.ollama ? { ollama: data.ollama } : {}),
+            ...(data.strata ? { strata: data.strata } : {}),
+            ...(data.basalt ? { basalt: data.basalt } : {}),
+            ...(data.magnitude ? { magnitude: data.magnitude } : {}),
+            unsloth: data.unsloth
+          });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-control/stop-unsloth') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const unOut = await stopLocalUnsloth(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth || null });
+          if (config.preferredLocalEngine === 'unsloth') {
+            const ol = await getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false }));
+            config.preferredLocalEngine = ol?.available ? 'ollama' : 'none';
+            saveConfig(config);
+          }
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, unOut.ok ? 200 : 400, {
+            ...unOut,
+            nodeId: config.nodeId,
+            preferredLocalEngine: config.preferredLocalEngine
+          });
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/stop-unsloth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 25000,
+          body: JSON.stringify({})
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok && data.ok !== false) {
+          syncPeerProfileAfterAiControl(resolved.node.nodeId, {
+            ...(data.preferredLocalEngine ? { preferredLocalEngine: data.preferredLocalEngine } : {}),
+            unsloth: data.unsloth
+          });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
       if (req.method === 'POST' && pathname === '/api/ai-control/start-magnitude') {
         const body = await readJsonBody(req).catch(() => ({}));
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
@@ -20301,15 +20427,21 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/ai-control/set-local-engine') {
         const body = await readJsonBody(req).catch(() => ({}));
         const engine = String(body.engine || 'auto').trim().toLowerCase();
-        if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'none'].includes(engine)) {
-          return sendJson(res, 400, { error: 'Động cơ không hợp lệ (chọn auto, ollama, strata, basalt, magnitude hoặc none).' });
+        if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'unsloth', 'none'].includes(engine)) {
+          return sendJson(res, 400, { error: 'Động cơ không hợp lệ (chọn auto, ollama, strata, basalt, magnitude, unsloth hoặc none).' });
         }
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
 
         const applyLeadSync = (targetId) => {
           if (body.syncLeadAi === false) return;
-          if (engine === 'magnitude') {
+          if (engine === 'unsloth') {
+            config.leadAi = {
+              nodeId: targetId,
+              engine: 'unsloth',
+              model: body.model || config.localAiConfig?.unsloth?.model || resolved.node?.unsloth?.activeModel || 'auto'
+            };
+          } else if (engine === 'magnitude') {
             config.leadAi = {
               nodeId: targetId,
               engine: 'magnitude',
@@ -20354,10 +20486,12 @@ async function handleRequestInner(req, res) {
                 strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
                 basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
                 magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+                unslothUrl: config.unslothUrl || DEFAULT_UNSLOTH_URL,
                 strataConfig: config.localAiConfig?.strata || null,
                 ollamaConfig: config.localAiConfig?.ollama || null,
                 basaltConfig: config.localAiConfig?.basalt || null,
                 magnitudeConfig: config.localAiConfig?.magnitude || null,
+                unslothConfig: config.localAiConfig?.unsloth || null,
                 gpuCount,
                 sudoPassword: String(body.sudoPassword || '')
               });
@@ -20443,13 +20577,15 @@ async function handleRequestInner(req, res) {
           config.strataIdleAutoStopMin = Math.max(0, Math.min(240, Math.round(Number(body.strataIdleAutoStopMin) || 0)));
           touchStrataActivity();
         }
-        if (body.ollama || body.strata || body.basalt || body.magnitude) {
+        if (body.ollama || body.strata || body.basalt || body.magnitude || body.unsloth) {
           config.localAiConfig = sanitizeLocalAiConfig(
             {
               ollama: body.ollama ?? config.localAiConfig?.ollama,
               strata: body.strata ?? config.localAiConfig?.strata,
               basalt: body.basalt ?? config.localAiConfig?.basalt,
-              magnitude: body.magnitude ?? config.localAiConfig?.magnitude
+              magnitude: body.magnitude ?? config.localAiConfig?.magnitude,
+              unsloth: body.unsloth ?? config.localAiConfig?.unsloth,
+              unsloth: body.unsloth ?? config.localAiConfig?.unsloth
             },
             config.localAiConfig
           );
@@ -20459,6 +20595,8 @@ async function handleRequestInner(req, res) {
           config.basaltUrl = `http://127.0.0.1:${nextBasaltPort}`;
           const nextMagPort = config.localAiConfig?.magnitude?.port || 10100;
           config.magnitudeUrl = `http://127.0.0.1:${nextMagPort}`;
+          const unCfg = config.localAiConfig?.unsloth || {};
+          config.unslothUrl = unCfg.endpointUrl || `http://127.0.0.1:${unCfg.port || 8888}`;
         }
         saveConfig(config);
 
@@ -20468,6 +20606,7 @@ async function handleRequestInner(req, res) {
         let strataResult = null;
         let basaltResult = null;
         let magnitudeResult = null;
+        let unslothResult = null;
 
         if (body.section === 'ollama' || body.ollama) {
           if (body.applySystemEnv) {
@@ -20589,6 +20728,33 @@ async function handleRequestInner(req, res) {
           }
         }
 
+        if (body.section === 'unsloth' || body.unsloth) {
+          if (body.restartUnsloth) {
+            await stopLocalUnsloth(config.unslothUrl || DEFAULT_UNSLOTH_URL, {
+              unslothConfig: config.localAiConfig?.unsloth || null
+            }).catch(() => {});
+            const rt = await switchLocalAiRuntime({
+              engine: 'unsloth',
+              ollamaUrl: config.ollamaUrl,
+              strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+              basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+              magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+              unslothUrl: config.unslothUrl || DEFAULT_UNSLOTH_URL,
+              strataConfig: config.localAiConfig?.strata || null,
+              ollamaConfig: config.localAiConfig?.ollama || null,
+              basaltConfig: config.localAiConfig?.basalt || null,
+              magnitudeConfig: config.localAiConfig?.magnitude || null,
+              unslothConfig: config.localAiConfig?.unsloth || null,
+              gpuCount
+            }).catch((e) => ({ ok: false, error: e.message }));
+            if (rt?.ok) {
+              config.preferredLocalEngine = 'unsloth';
+              saveConfig(config);
+            }
+            unslothResult = rt;
+          }
+        }
+
         invalidateSystemProfileCache();
         desktopTunnelClient.pushProfilesNow().catch(() => {});
         const localAiConfig = {
@@ -20602,6 +20768,9 @@ async function handleRequestInner(req, res) {
           },
           magnitude: {
             ...(config.localAiConfig?.magnitude || {})
+          },
+          unsloth: {
+            ...(config.localAiConfig?.unsloth || {})
           }
         };
         return {
@@ -20614,7 +20783,8 @@ async function handleRequestInner(req, res) {
           reloadResult,
           strataResult,
           basaltResult,
-          magnitudeResult
+          magnitudeResult,
+          unslothResult
         };
       };
 
@@ -23517,9 +23687,10 @@ async function handleRequestInner(req, res) {
           : [{ role: 'user', content: String(body.prompt || '') }];
         let base = '';
         if (engine === 'magnitude') base = `${String(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).replace(/\/+$/, '')}/inference/v1`;
+        else if (engine === 'unsloth') base = `${String(config.localAiConfig?.unsloth?.endpointUrl || config.unslothUrl || DEFAULT_UNSLOTH_URL).replace(/\/+$/, '')}/v1`;
         else if (engine === 'basalt') base = `${String(config.basaltUrl || DEFAULT_BASALT_URL).replace(/\/+$/, '')}/v1`;
         else if (engine === 'strata') base = `${String(config.strataUrl || 'http://127.0.0.1:11435').replace(/\/+$/, '')}/v1`;
-        else return sendJson(res, 400, { ok: false, error: 'Động cơ không hợp lệ (strata, basalt hoặc magnitude).' });
+        else return sendJson(res, 400, { ok: false, error: 'Động cơ không hợp lệ (strata, basalt, magnitude hoặc unsloth).' });
         const endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
         const headers = { 'Content-Type': 'application/json' };
         if (engine === 'strata') {
@@ -23746,6 +23917,62 @@ async function handleRequestInner(req, res) {
         });
       }
 
+      if (req.method === 'POST' && pathname === '/api/peer-ai/start-unsloth') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
+        const rt = await switchLocalAiRuntime({
+          engine: 'unsloth',
+          ollamaUrl: config.ollamaUrl,
+          strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+          basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+          magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+          unslothUrl: config.unslothUrl || DEFAULT_UNSLOTH_URL,
+          strataConfig: config.localAiConfig?.strata || null,
+          ollamaConfig: config.localAiConfig?.ollama || null,
+          basaltConfig: config.localAiConfig?.basalt || null,
+          magnitudeConfig: config.localAiConfig?.magnitude || null,
+          unslothConfig: config.localAiConfig?.unsloth || null,
+          gpuCount,
+          sudoPassword: String(body.sudoPassword || '')
+        }).catch((err) => ({ ok: false, needsSudoPassword: Boolean(err?.needsSudoPassword), error: err.message }));
+        let out;
+        if (rt?.ok) {
+          config.preferredLocalEngine = 'unsloth';
+          saveConfig(config);
+          maybeSaveValidSudoPassword(body);
+          out = {
+            ok: true,
+            starting: Boolean(rt.unsloth?.starting && !rt.unsloth?.available),
+            message: rt.actions?.join(' • ') || 'Đã bật Unsloth Studio!',
+            unsloth: rt.unsloth,
+            magnitude: rt.magnitude,
+            basalt: rt.basalt,
+            strata: rt.strata,
+            ollama: rt.ollama
+          };
+        } else {
+          out = { ok: false, needsSudoPassword: Boolean(rt?.needsSudoPassword), error: rt?.error || 'Không khởi động được Unsloth Studio.' };
+        }
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/stop-unsloth') {
+        const unOut = await stopLocalUnsloth(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth || null });
+        if (config.preferredLocalEngine === 'unsloth') {
+          const ol = await getOllamaDetails(config.ollamaUrl).catch(() => ({ available: false }));
+          config.preferredLocalEngine = ol?.available ? 'ollama' : 'none';
+          saveConfig(config);
+        }
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, unOut.ok ? 200 : 400, {
+          ...unOut,
+          preferredLocalEngine: config.preferredLocalEngine
+        });
+      }
+
       if (req.method === 'POST' && pathname === '/api/peer-ai/start-magnitude') {
         const body = await readJsonBody(req).catch(() => ({}));
         const gpuCount = (await detectGpu().catch(() => null))?.count || 1;
@@ -23904,6 +24131,8 @@ async function handleRequestInner(req, res) {
             config.basaltUrl = `http://127.0.0.1:${nextBasaltPort}`;
             const nextMagPort = config.localAiConfig?.magnitude?.port || 10100;
             config.magnitudeUrl = `http://127.0.0.1:${nextMagPort}`;
+            const unCfg = config.localAiConfig?.unsloth || {};
+            config.unslothUrl = unCfg.endpointUrl || `http://127.0.0.1:${unCfg.port || 8888}`;
           }
           saveConfig(config);
 
@@ -23913,6 +24142,7 @@ async function handleRequestInner(req, res) {
           let strataResult = null;
           let basaltResult = null;
           let magnitudeResult = null;
+          let unslothResult = null;
 
           if (body.section === 'ollama' || body.ollama) {
             if (body.applySystemEnv) {
@@ -24020,10 +24250,12 @@ async function handleRequestInner(req, res) {
                 strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
                 basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
                 magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+                unslothUrl: config.unslothUrl || DEFAULT_UNSLOTH_URL,
                 strataConfig: config.localAiConfig?.strata || null,
                 ollamaConfig: config.localAiConfig?.ollama || null,
                 basaltConfig: config.localAiConfig?.basalt || null,
                 magnitudeConfig: config.localAiConfig?.magnitude || null,
+                unslothConfig: config.localAiConfig?.unsloth || null,
                 gpuCount
               }).catch((e) => ({ ok: false, error: e.message }));
               if (rt?.ok) {
@@ -24031,6 +24263,33 @@ async function handleRequestInner(req, res) {
                 saveConfig(config);
               }
               magnitudeResult = rt;
+            }
+          }
+
+          if (body.section === 'unsloth' || body.unsloth) {
+            if (body.restartUnsloth) {
+              await stopLocalUnsloth(config.unslothUrl || DEFAULT_UNSLOTH_URL, {
+                unslothConfig: config.localAiConfig?.unsloth || null
+              }).catch(() => {});
+              const rt = await switchLocalAiRuntime({
+                engine: 'unsloth',
+                ollamaUrl: config.ollamaUrl,
+                strataUrl: config.strataUrl || 'http://127.0.0.1:11435',
+                basaltUrl: config.basaltUrl || DEFAULT_BASALT_URL,
+                magnitudeUrl: config.magnitudeUrl || DEFAULT_MAGNITUDE_URL,
+                unslothUrl: config.unslothUrl || DEFAULT_UNSLOTH_URL,
+                strataConfig: config.localAiConfig?.strata || null,
+                ollamaConfig: config.localAiConfig?.ollama || null,
+                basaltConfig: config.localAiConfig?.basalt || null,
+                magnitudeConfig: config.localAiConfig?.magnitude || null,
+                unslothConfig: config.localAiConfig?.unsloth || null,
+                gpuCount
+              }).catch((e) => ({ ok: false, error: e.message }));
+              if (rt?.ok) {
+                config.preferredLocalEngine = 'unsloth';
+                saveConfig(config);
+              }
+              unslothResult = rt;
             }
           }
 
@@ -24051,13 +24310,17 @@ async function handleRequestInner(req, res) {
               },
               magnitude: {
                 ...(config.localAiConfig?.magnitude || {})
+              },
+              unsloth: {
+                ...(config.localAiConfig?.unsloth || {})
               }
             },
             systemEnvResult,
             reloadResult,
             strataResult,
             basaltResult,
-            magnitudeResult
+            magnitudeResult,
+            unslothResult
           });
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err.message });

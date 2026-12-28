@@ -121,7 +121,7 @@ export function inferContextWindowForLead({ leadAi = null, roster = [], config =
   }
   const parsed = parseModelContextLimit(effModel);
   if (parsed > 0) return Math.max(4096, parsed);
-  if (engine === 'strata' || engine === 'basalt' || engine === 'magnitude') {
+  if (engine === 'strata' || engine === 'basalt' || engine === 'magnitude' || engine === 'unsloth') {
     return 32768;
   }
   return 8192;
@@ -400,6 +400,9 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
         if (n.magnitude?.available) {
           engines.push('magnitude');
         }
+        if (n.unsloth?.available) {
+          engines.push('unsloth');
+        }
       }
       if ((n.aiPoolSummary?.sharedApiCount || 0) > 0 || (n.aiPoolSummary?.activeApiCount || 0) > 0) {
         engines.push('external-api');
@@ -485,6 +488,14 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
         magnitudeModels: (n.magnitude?.models || []).map((m) => m.name || m.id || m).filter(Boolean),
         magnitudeLatencyMs: Number(n.magnitude?.latencyMs || 0),
         magnitudeBaseUrl: n.magnitude?.apiBaseUrl || '',
+        unslothAvailable: Boolean(n.unsloth?.available),
+        unslothInstalled: Boolean(n.unsloth?.installed || n.unsloth?.available),
+        unslothStarting: Boolean(n.unsloth?.starting),
+        unslothStatusDetail: n.unsloth?.statusDetail || '',
+        unslothVersion: n.unsloth?.version || '',
+        unslothModels: (n.unsloth?.models || []).map((m) => m.name || m.id || m).filter(Boolean),
+        unslothLatencyMs: Number(n.unsloth?.latencyMs || 0),
+        unslothBaseUrl: n.unsloth?.apiBaseUrl || '',
         localAiRecommendation: n.localAiRecommendation || null,
         localAiConfig: n.localAiConfig || null,
         activeModel: n.activeModel || n.ollama?.loadedModels?.[0]?.name || n.ollama?.models?.[0]?.name || '',
@@ -514,6 +525,7 @@ export function normalizePlannedEngine(rawEngine = '', targetNode = null) {
   if (['strata', 'strata-ai', 'strata_ai'].includes(low)) return 'strata';
   if (['basalt', 'basalt-ai', 'basalt_ai'].includes(low)) return 'basalt';
   if (['magnitude', 'magnitude-ai', 'magnitude_ai'].includes(low)) return 'magnitude';
+  if (['unsloth', 'unsloth-studio', 'unsloth_studio'].includes(low)) return 'unsloth';
   if (['bash', 'sh', 'zsh', 'cmd', 'powershell', 'pwsh', 'terminal', 'cli-shell', 'shell'].includes(low)) {
     return 'shell';
   }
@@ -534,7 +546,8 @@ const PARALLEL_LOCAL_ENGINES = [
   { key: 'ollama', engine: 'local-ai', label: 'Ollama' },
   { key: 'strata', engine: 'strata', label: 'Strata' },
   { key: 'basalt', engine: 'basalt', label: 'Basalt' },
-  { key: 'magnitude', engine: 'magnitude', label: 'Magnitude' }
+  { key: 'magnitude', engine: 'magnitude', label: 'Magnitude' },
+  { key: 'unsloth', engine: 'unsloth', label: 'Unsloth' }
 ];
 
 function localEngineToggleValue(node, key) {
@@ -557,6 +570,7 @@ function localEngineRuntimeAvailable(node, key) {
   if (key === 'strata') return Boolean(node.strataAvailable !== undefined ? node.strataAvailable : node.strata?.available);
   if (key === 'basalt') return Boolean(node.basaltAvailable !== undefined ? node.basaltAvailable : node.basalt?.available);
   if (key === 'magnitude') return Boolean(node.magnitudeAvailable !== undefined ? node.magnitudeAvailable : node.magnitude?.available);
+  if (key === 'unsloth') return Boolean(node.unslothAvailable !== undefined ? node.unslothAvailable : node.unsloth?.available);
   return false;
 }
 
@@ -566,6 +580,7 @@ function localEngineModelFor(node, key) {
   if (key === 'strata') return node.strataModels?.[0] || node.strata?.activeModel || 'auto';
   if (key === 'basalt') return node.basaltModels?.[0] || node.basalt?.activeModel || 'auto';
   if (key === 'magnitude') return node.magnitudeModels?.[0] || node.magnitude?.activeModel || 'auto';
+  if (key === 'unsloth') return node.unslothModels?.[0] || node.unsloth?.activeModel || 'auto';
   return '';
 }
 
@@ -641,12 +656,12 @@ export function isLocalCapableRosterNode(r) {
   const nodeState = String(r.node_state || r.hostSensor?.node_state || '').trim().toUpperCase();
   if (nodeState === 'DRAINED' || nodeState === 'OFFLINE') return false;
   if (r.ollamaAvailable && Array.isArray(r.models) && r.models.length > 0) return true;
-  return Boolean(r.magnitudeAvailable || r.strataAvailable || r.basaltAvailable);
+  return Boolean(r.magnitudeAvailable || r.strataAvailable || r.basaltAvailable || r.unslothAvailable);
 }
 
 export function isCliOrShellFailoverEligible(engine, workerRes) {
   const eng = String(engine || '').trim().toLowerCase();
-  if (!eng || eng === 'local-ai' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude') return false;
+  if (!eng || eng === 'local-ai' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || eng === 'unsloth') return false;
   const out = String(workerRes?.output || '') + ' ' + String(workerRes?.error || '');
   if (isThirdPartyAuthError(out)) return true;
   if (!FAILOVER_ELIGIBLE_ENGINES.has(eng)) return false;
@@ -3909,6 +3924,9 @@ export class SwarmOrchestrator {
       if (r.magnitudeAvailable) {
         nodeEngines.push({ engine: 'magnitude', model: r.magnitudeModels?.[0] || 'auto' });
       }
+      if (r.unslothAvailable) {
+        nodeEngines.push({ engine: 'unsloth', model: r.unslothModels?.[0] || 'auto' });
+      }
 
       for (const spec of nodeEngines) {
         if (args.signal?.aborted) return null;
@@ -3949,7 +3967,7 @@ export class SwarmOrchestrator {
   async _tryCloudFailover(args = {}, reason = '') {
     const engine = String(args.engine || 'local-ai');
     if (args.noFailover || args.failoverFrom || args.wantsLocalPrivacy) return null;
-    if (!['local-ai', 'strata', 'basalt', 'magnitude'].includes(engine)) return null;
+    if (!['local-ai', 'strata', 'basalt', 'magnitude', 'unsloth'].includes(engine)) return null;
     if (args.signal?.aborted) return null;
     if (process.env.TUNLINK_LOCAL_TO_CLOUD_FAILOVER === '0') return null;
     const poolState = this.aiPool?.getPublicState?.();
@@ -4034,7 +4052,7 @@ export class SwarmOrchestrator {
     // Parallel Local AI: when several engines are enabled on the same machine,
     // rotate requests between them ONLY when engine/model are not explicitly pinned.
     const hasPinnedModel = Boolean(model && String(model).trim() && String(model).trim().toLowerCase() !== 'auto');
-    if (!pinEngine && !hasPinnedModel && ['local-ai', 'strata', 'basalt', 'magnitude'].includes(engine)) {
+    if (!pinEngine && !hasPinnedModel && ['local-ai', 'strata', 'basalt', 'magnitude', 'unsloth'].includes(engine)) {
       const prefLocal = String(resolved.node?.preferredLocalEngine || cfg.preferredLocalEngine || 'auto').toLowerCase();
       const cursorKey = String(resolved.isSelf ? cfg.nodeId : resolved.node.nodeId || targetNodeId || '');
       const now = Date.now();
@@ -4339,6 +4357,84 @@ export class SwarmOrchestrator {
             const fbRes = await this.callNodeAi({ targetNodeId, engine: 'local-ai', model: '', messages, prompt, images, signal, onDelta });
             if (fbRes?.reply) {
               return { ...fbRes, reply: `> 🔄 *Magnitude chưa phản hồi (${String(err.message).slice(0, 80)}) → đã tự chuyển sang Ollama*\n\n${fbRes.reply}` };
+            }
+          } catch (fbErr) {
+            throw new Error(`${err.message} | Ollama dự phòng cũng lỗi: ${fbErr.message}`);
+          }
+        }
+        throw err;
+      }
+    }
+
+    if (engine === 'unsloth') {
+      const promptText = prompt || messages?.[messages.length - 1]?.content || '';
+      const targetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
+      const targetId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
+      const unslothBase = resolved.node?.unsloth?.apiBaseUrl || (resolved.isSelf ? `${String(cfg.localAiConfig?.unsloth?.endpointUrl || cfg.unslothUrl || 'http://127.0.0.1:8888').replace(/\/+$/, '')}/v1` : '');
+      const useModel = (model && model !== 'auto' && model !== 'unsloth') ? model : (cfg.localAiConfig?.unsloth?.model || resolved.node?.unsloth?.activeModel || 'auto');
+      const flowId = this.matrix?.beginFlow({
+        fromNodeId: cfg.nodeId,
+        fromNodeName: cfg.nodeName,
+        toNodeId: targetId,
+        toNodeName: targetName,
+        actionType: 'local-llm',
+        actionLabel: `Chạy Unsloth Studio (${targetName})`,
+        engine: 'unsloth',
+        model: useModel,
+        detail: extractTextFromMessageContent(promptText).slice(0, 90)
+      });
+      try {
+        const baseChatMsgs = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
+        const chatMessages = validImageParts.length > 0
+          ? buildProviderMultimodalMessages(baseChatMsgs, validImageParts, 'openai').messages
+          : baseChatMsgs;
+        if (!resolved.isSelf) {
+          const data = await this.callRemoteLocalEngine({
+            engine: 'unsloth',
+            resolved,
+            model: useModel,
+            messages: chatMessages,
+            timeoutMs: 620000
+          });
+          this.matrix?.endFlow(flowId, { status: 'done', model: `Unsloth Studio: ${data.model || useModel}` });
+          this.clearLocalEngineFailure(targetId, 'unsloth');
+          this.matrix?.recordChannelSignal(targetId, 'unsloth-ai', { status: 'ok', engine: 'unsloth', model: data.model || useModel });
+          return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'unsloth', model: data.model || useModel, reply: data.reply };
+        }
+        if (unslothBase) {
+          const endpoint = unslothBase.endsWith('/chat/completions') ? unslothBase : `${unslothBase.replace(/\/+$/, '')}/chat/completions`;
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: useModel, temperature: 0.2, messages: chatMessages }),
+            signal: AbortSignal.timeout(620000)
+          });
+          const rawText = await res.text();
+          if (!res.ok) throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 220)}`);
+          const data = JSON.parse(rawText);
+          const reply = String(data.choices?.[0]?.message?.content || data.message?.content || '').trim();
+          this.matrix?.endFlow(flowId, { status: 'done', model: `Unsloth Studio: ${useModel}` });
+          this.clearLocalEngineFailure(targetId, 'unsloth');
+          this.matrix?.recordChannelSignal(targetId, 'unsloth-ai', { status: 'ok', engine: 'unsloth', model: useModel });
+          return { ok: true, nodeId: targetId, nodeName: targetName, engine: 'unsloth', model: useModel, reply };
+        }
+        throw new Error('Unsloth Studio (:8888) chưa sẵn sàng trên máy đích.');
+      } catch (err) {
+        this.markLocalEngineFailure(targetId, 'unsloth');
+        this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
+        this.matrix?.recordChannelSignal(targetId, 'unsloth-ai', {
+          status: 'no-signal',
+          error: err.message,
+          hint: 'Bấm "🦥 Bật Unsloth" hoặc chuyển sang Ollama / Strata.',
+          engine: 'unsloth',
+          model: useModel
+        });
+        if (resolved.isSelf || resolved.node?.ollama?.available) {
+          try {
+            this.postBusMessage({ from: 'orchestrator', channel: 'global', content: `🔄 Unsloth lỗi (${String(err.message).slice(0, 140)}) → tự chuyển liền mạch sang Local AI (Ollama) trên ${targetName}` });
+            const fbRes = await this.callNodeAi({ targetNodeId, engine: 'local-ai', model: '', messages, prompt, images, signal, onDelta });
+            if (fbRes?.reply) {
+              return { ...fbRes, reply: `> 🔄 *Unsloth chưa phản hồi (${String(err.message).slice(0, 80)}) → đã tự chuyển sang Ollama*\n\n${fbRes.reply}` };
             }
           } catch (fbErr) {
             throw new Error(`${err.message} | Ollama dự phòng cũng lỗi: ${fbErr.message}`);

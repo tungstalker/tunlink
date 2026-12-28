@@ -4,7 +4,7 @@ import net from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { detectRustDesk, detectCrossDesk, detectTailscale } from './integrations.mjs';
-import { detectAllAiClis, getOllamaDetails, getStrataDetails, getBasaltDetails, DEFAULT_BASALT_URL, getMagnitudeDetails, DEFAULT_MAGNITUDE_URL, recommendLocalAiEngine, getEffectiveOllamaRuntimeSettings } from './ai-models.mjs';
+import { detectAllAiClis, getOllamaDetails, getStrataDetails, getBasaltDetails, DEFAULT_BASALT_URL, getMagnitudeDetails, DEFAULT_MAGNITUDE_URL, getUnslothDetails, DEFAULT_UNSLOTH_URL, recommendLocalAiEngine, getEffectiveOllamaRuntimeSettings } from './ai-models.mjs';
 import { getCachedLiveSnapshot } from './control.mjs';
 import { getMachineHardwareId, computePhysicalHostId } from './machine-identity.mjs';
 
@@ -50,7 +50,7 @@ function resolveEffectiveActiveModel(config, ollama) {
 }
 
 
-const LOCAL_ENGINE_IDS = ['ollama', 'strata', 'basalt', 'magnitude'];
+const LOCAL_ENGINE_IDS = ['ollama', 'strata', 'basalt', 'magnitude', 'unsloth'];
 function normalizeLocalEngineTogglesForProfile(input = {}) {
   const out = {};
   for (const id of LOCAL_ENGINE_IDS) {
@@ -605,13 +605,14 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
   }
 
   systemProfileInFlight = (async () => {
-    const [gpu, agents, ollama, strata, basalt, magnitude, rdpPortOpen, vncPortOpen, rustdesk, crossdesk, tailscale, telemetry] = await Promise.all([
+    const [gpu, agents, ollama, strata, basalt, magnitude, unsloth, rdpPortOpen, vncPortOpen, rustdesk, crossdesk, tailscale, telemetry] = await Promise.all([
       detectGpu(),
       detectAllAiClis(),
       getOllamaDetails(config.ollamaUrl),
       getStrataDetails(config.strataUrl || 'http://127.0.0.1:11435').catch(() => ({ available: false, installed: false, models: [], loadedModels: [] })),
       getBasaltDetails(config.basaltUrl || DEFAULT_BASALT_URL).catch(() => ({ available: false, installed: false, models: [], loadedModels: [] })),
       getMagnitudeDetails(config.magnitudeUrl || DEFAULT_MAGNITUDE_URL).catch(() => ({ available: false, installed: false, models: [], loadedModels: [] })),
+      getUnslothDetails(config.unslothUrl || DEFAULT_UNSLOTH_URL, { unslothConfig: config.localAiConfig?.unsloth }).catch(() => ({ available: false, installed: false, models: [], loadedModels: [] })),
       checkLocalPortOpen(3389, 350),
       checkLocalPortOpen(5900, 350),
       detectRustDesk(config),
@@ -702,6 +703,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       strata,
       basalt,
       magnitude,
+      unsloth,
       localAiRecommendation: recommendLocalAiEngine({
         platform: os.platform(),
         arch: os.arch(),
@@ -720,12 +722,15 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
         },
         magnitude: {
           ...(config.localAiConfig?.magnitude || { access: 'local', port: 10100, extraArgs: '' })
+        },
+        unsloth: {
+          ...(config.localAiConfig?.unsloth || { endpointUrl: '', access: 'local', port: 8888, model: '', autoSwitch: true, vramExclusive: true, idleAutoStopMin: 10, extraArgs: '' })
         }
       },
       projects: config.projects || [],
       busy: Boolean(busyState.busy),
       currentTask: busyState.currentTask || null,
-      aiScore: (gpu.vramGb || 0) * 10 + (ollama.available ? 50 : 0) + (strata.available ? 50 : 0) + (basalt.available ? 50 : 0) + (magnitude.available ? 50 : 0) + Math.min(totalMemGb, 128) * 0.5,
+      aiScore: (gpu.vramGb || 0) * 10 + (ollama.available ? 50 : 0) + (strata.available ? 50 : 0) + (basalt.available ? 50 : 0) + (magnitude.available ? 50 : 0) + (unsloth.available ? 50 : 0) + Math.min(totalMemGb, 128) * 0.5,
       updatedAt: new Date().toISOString()
     };
     cachedSystemProfile = { at: Date.now(), nodeId, data: profile };

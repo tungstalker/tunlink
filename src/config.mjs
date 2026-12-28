@@ -59,10 +59,20 @@ export const DEFAULT_LOCAL_AI_CONFIG = Object.freeze({
     access: 'local',
     port: 10100,
     extraArgs: ''
+  },
+  unsloth: {
+    endpointUrl: '',
+    access: 'local',
+    port: 8888,
+    model: '',
+    autoSwitch: true,
+    vramExclusive: true,
+    idleAutoStopMin: 10,
+    extraArgs: ''
   }
 });
 
-export const LOCAL_ENGINE_IDS = Object.freeze(['ollama', 'strata', 'basalt', 'magnitude']);
+export const LOCAL_ENGINE_IDS = Object.freeze(['ollama', 'strata', 'basalt', 'magnitude', 'unsloth']);
 
 // Per-engine On/Off switches. Only explicit booleans are stored so older
 // configs keep their current behaviour until the user flips a switch.
@@ -209,6 +219,40 @@ export function sanitizeLocalAiConfig(input = {}, base = DEFAULT_LOCAL_AI_CONFIG
   const rawMgExtra = srcMg.extraArgs !== undefined ? srcMg.extraArgs : baseMg.extraArgs;
   const mgExtraArgs = sanitizeSafeExtraArgs(rawMgExtra).join(' ');
 
+  const srcUn = (input && typeof input.unsloth === 'object' && !Array.isArray(input.unsloth))
+    ? input.unsloth
+    : {};
+  const baseUn = (base && typeof base.unsloth === 'object' && !Array.isArray(base.unsloth))
+    ? base.unsloth
+    : DEFAULT_LOCAL_AI_CONFIG.unsloth;
+
+  const rawUnUrl = String(srcUn.endpointUrl !== undefined ? srcUn.endpointUrl : (baseUn.endpointUrl || '')).trim();
+  let unEndpointUrl = '';
+  if (rawUnUrl) {
+    try {
+      const normalized = normalizeEndpointUrl(rawUnUrl, 8888);
+      if (/^https?:\/\//i.test(normalized)) unEndpointUrl = normalized.slice(0, 240);
+    } catch {}
+  }
+
+  const rawUnAccess = srcUn.access !== undefined ? srcUn.access : baseUn.access;
+  const unAccess = String(rawUnAccess ?? 'local').trim().toLowerCase() === 'lan' ? 'lan' : 'local';
+
+  const rawUnPort = srcUn.port !== undefined ? srcUn.port : baseUn.port;
+  const unPortNum = Math.round(Number(rawUnPort) || 8888);
+  const unPort = (Number.isFinite(unPortNum) && unPortNum >= 1025 && unPortNum <= 65535 && ![11434, 11435, 11436, 10100].includes(unPortNum))
+    ? unPortNum
+    : 8888;
+
+  const unModel = String(srcUn.model !== undefined ? srcUn.model : (baseUn.model || '')).trim().slice(0, 120);
+  const unAutoSwitch = srcUn.autoSwitch !== undefined ? Boolean(srcUn.autoSwitch) : (baseUn.autoSwitch !== false);
+  const unVramExclusive = srcUn.vramExclusive !== undefined ? Boolean(srcUn.vramExclusive) : (baseUn.vramExclusive !== false);
+  const rawUnIdle = srcUn.idleAutoStopMin !== undefined ? srcUn.idleAutoStopMin : (baseUn.idleAutoStopMin ?? 10);
+  const unIdleNum = Number(rawUnIdle);
+  const unIdleAutoStopMin = Number.isFinite(unIdleNum) ? Math.max(0, Math.min(240, Math.round(unIdleNum))) : 10;
+  const rawUnExtra = srcUn.extraArgs !== undefined ? srcUn.extraArgs : baseUn.extraArgs;
+  const unExtraArgs = sanitizeSafeExtraArgs(rawUnExtra).join(' ');
+
   return {
     ollama: {
       flashAttention,
@@ -235,6 +279,16 @@ export function sanitizeLocalAiConfig(input = {}, base = DEFAULT_LOCAL_AI_CONFIG
       access: mgAccess,
       port: mgPort,
       extraArgs: mgExtraArgs
+    },
+    unsloth: {
+      endpointUrl: unEndpointUrl,
+      access: unAccess,
+      port: unPort,
+      model: unModel,
+      autoSwitch: unAutoSwitch,
+      vramExclusive: unVramExclusive,
+      idleAutoStopMin: unIdleAutoStopMin,
+      extraArgs: unExtraArgs
     }
   };
 }
@@ -345,6 +399,7 @@ export function loadConfig() {
       if (!parsed.ollamaUrl) { parsed.ollamaUrl = 'http://127.0.0.1:11434'; changed = true; }
       if (!parsed.basaltUrl) { parsed.basaltUrl = 'http://127.0.0.1:11436'; changed = true; }
       if (!parsed.magnitudeUrl) { parsed.magnitudeUrl = 'http://127.0.0.1:10100'; changed = true; }
+      if (!parsed.unslothUrl) { parsed.unslothUrl = 'http://127.0.0.1:8888'; changed = true; }
       if (!parsed.defaultModel) { parsed.defaultModel = 'qwen3.6'; changed = true; }
       if (!parsed.activeModel) { parsed.activeModel = parsed.defaultModel || ''; changed = true; }
       if (typeof parsed.ollamaNumCtx !== 'number' || !Number.isFinite(parsed.ollamaNumCtx) || parsed.ollamaNumCtx < 0) {
@@ -468,7 +523,7 @@ export function loadConfig() {
         parsed.sidebarModules = null;
         changed = true;
       }
-      if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'none', 'parallel'].includes(String(parsed.preferredLocalEngine || '').trim().toLowerCase())) {
+      if (!['auto', 'ollama', 'strata', 'basalt', 'magnitude', 'unsloth', 'none', 'parallel'].includes(String(parsed.preferredLocalEngine || '').trim().toLowerCase())) {
         parsed.preferredLocalEngine = 'auto';
         changed = true;
       } else {
@@ -554,6 +609,7 @@ export function loadConfig() {
     ollamaUrl: 'http://127.0.0.1:11434',
     basaltUrl: 'http://127.0.0.1:11436',
     magnitudeUrl: 'http://127.0.0.1:10100',
+    unslothUrl: 'http://127.0.0.1:8888',
     defaultModel: 'qwen3.6',
     activeModel: 'qwen3.6',
     ollamaNumCtx: 0,
