@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.154</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.181</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -186,7 +186,7 @@
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="32" height="32" />
           <div>
             <div class="brand-title-row">
-              <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.154</span></h1>
+              <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.181</span></h1>
               <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
             </div>
             <p class="subtitle desktop-only">Mạng lưới Đa Máy & AI Swarm • Remote 60fps, File Explorer, Terminal & Local AI</p>
@@ -5816,13 +5816,39 @@
       </div>
 
       <div class="download-os-tabs mt-12" id="join-mode-tabs" role="tablist">
-        <button type="button" class="download-os-tab active" data-join-mode="cli">⚡ Lệnh 1 dòng (Khuyên dùng)</button>
+        <button type="button" class="download-os-tab active" data-join-mode="quick">🚀 Tham gia nhanh (1 bước)</button>
+        <button type="button" class="download-os-tab" data-join-mode="cli">⚡ Lệnh 1 dòng</button>
         <button type="button" class="download-os-tab" data-join-mode="direct">🌐 Ghép qua IP / Tailscale</button>
         <button type="button" class="download-os-tab" data-join-mode="local">💻 Popup localhost</button>
       </div>
 
+      <!-- Mode 0: 1-Step Quick Join (LAN auto-pick + Smart paste + 6-digit code OR 1-touch approval) -->
+      <form id="join-mode-quick" class="task-form mt-12">
+        <div id="join-quick-lan-wrap" class="mb-8" style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <strong class="small-text">📡 Máy Swarm tìm thấy trong mạng LAN (bấm để chọn nhanh)</strong>
+            <button type="button" id="btn-join-quick-scan" class="btn btn-ghost btn-xs">🔍 Quét LAN</button>
+          </div>
+          <div id="join-quick-lan-list" class="small-text muted">Đang quét mạng LAN...</div>
+        </div>
+        <label class="full-width">
+          <span>Địa chỉ Swarm (IP / Domain) hoặc dán Link mời / Lệnh CLI *</span>
+          <input id="join-quick-hub" type="text" placeholder="VD: 192.168.34.191:48788, tunlink.ksna.site, hoặc dán link/lệnh" autocomplete="off" required />
+        </label>
+        <label class="full-width mt-8">
+          <span>Mã 6 số của máy Hub HOẶC Mã mời (để trống = gửi yêu cầu duyệt 1 chạm)</span>
+          <input id="join-quick-code" type="text" placeholder="VD: 561-889 hoặc inv_... (không bắt buộc)" autocomplete="off" />
+        </label>
+        <div id="join-quick-status" class="hidden mt-8" style="padding:10px 12px;border:1px solid rgba(56,189,248,0.4);border-radius:10px;background:rgba(56,189,248,0.08);font-size:0.85rem;"></div>
+        <div id="join-quick-error" class="login-error hidden mt-8"></div>
+        <div class="form-footer mt-12">
+          <button type="button" class="btn btn-ghost btn-xs" onclick="closeJoinSwarmModal()">Đóng</button>
+          <button type="submit" id="btn-join-quick-submit" class="btn btn-accent btn-xs">🚀 Tham gia Swarm ngay</button>
+        </div>
+      </form>
+
       <!-- Mode 1: 1-Line CLI Join (No 127.0.0.1 browser access required!) -->
-      <div id="join-mode-cli" class="task-form mt-12">
+      <div id="join-mode-cli" class="task-form mt-12 hidden">
         <p class="muted small-text" style="margin:0 0 10px;">
           Dùng khi truy cập qua domain (<code>https://...</code>) và trình duyệt không kết nối được tới <code>127.0.0.1:48788</code>. Lệnh dưới tự bật TunLink Agent (nếu tắt) và gia nhập thẳng vào Swarm này:
         </p>

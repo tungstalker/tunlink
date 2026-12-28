@@ -80,6 +80,99 @@ export function generateVerificationCode() {
   return `${a}-${b}`;
 }
 
+function classifyJoinCode(rawCode = '') {
+  const clean = String(rawCode || '').trim();
+  if (!clean) return 'none';
+  if (/^inv_[a-zA-Z0-9_-]{8,}$/i.test(clean)) return 'invite';
+  const digits = clean.replace(/[\s-]+/g, '');
+  if (/^\d{4,8}$/.test(digits)) return 'pair_code';
+  return 'token';
+}
+
+function stripJoinEndpointPath(rawUrl = '') {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  try {
+    const withProto = /^https?:\/\//i.test(s) ? s : `http://${s}`;
+    const u = new URL(withProto);
+    const cleanedPath = u.pathname.replace(/\/(?:join(?:\.sh|\.ps1)?|index\.html)?\/?$/i, '');
+    return cleanedPath && cleanedPath !== '/' ? `${u.origin}${cleanedPath}` : u.origin;
+  } catch {
+    return s.replace(/\/(?:join(?:\.sh|\.ps1)?)\/?$/i, '');
+  }
+}
+
+/**
+ * Smart parser for ANY Swarm join input a user pastes:
+ * - Bare IP / IP:port / custom domain (e.g. "192.168.34.191", "tunlink.ksna.site")
+ * - Web join link ("https://host/join?invite=inv_xxx")
+ * - Deep link ("tunlink://join?lan=http://...&pub=https://...&tok=inv_xxx")
+ * - 1-line CLI command ('curl -sSL "https://host/join.sh?invite=inv_xxx" | bash' or 'irm ...')
+ */
+export function parseSwarmJoinInput(rawInput = '', rawCode = '') {
+  const text = String(rawInput || '').trim();
+  let code = String(rawCode || '').trim();
+  const candidates = [];
+
+  const pushUnique = (u) => {
+    const cleaned = stripJoinEndpointPath(u);
+    if (cleaned && !candidates.includes(cleaned)) candidates.push(cleaned);
+  };
+
+  if (text) {
+    // 1. Check for tunlink://join deep link anywhere inside the pasted text
+    const deepMatch = text.match(/tunlink:\/\/join\?[^\s"'<>]+/i);
+    if (deepMatch) {
+      try {
+        const parsed = new URL(deepMatch[0]);
+        const lan = parsed.searchParams.get('lan') || '';
+        const ts = parsed.searchParams.get('ts') || '';
+        const pub = parsed.searchParams.get('pub') || '';
+        const tok = parsed.searchParams.get('tok') || parsed.searchParams.get('invite') || parsed.searchParams.get('code') || '';
+        if (lan) pushUnique(lan);
+        if (ts) pushUnique(ts);
+        if (pub) pushUnique(pub);
+        if (!code && tok) code = tok.trim();
+      } catch {}
+    }
+
+    // 2. Check for HTTP(S) URL inside CLI commands (curl/irm) or bare web join links
+    if (candidates.length === 0) {
+      const httpMatch = text.match(/https?:\/\/[^\s"'|;&<>]+/i);
+      if (httpMatch) {
+        try {
+          const u = new URL(httpMatch[0]);
+          const qCode = u.searchParams.get('invite') || u.searchParams.get('tok') || u.searchParams.get('token') || u.searchParams.get('code') || '';
+          if (!code && qCode) code = qCode.trim();
+          pushUnique(`${u.origin}${u.pathname}`);
+        } catch {
+          pushUnique(httpMatch[0]);
+        }
+      }
+    }
+
+    // 3. Fallback: bare IP, IP:port, or domain name
+    if (candidates.length === 0) {
+      const token = text.split(/\s+/)[0].replace(/^["']|["']$/g, '');
+      if (token) {
+        const isBareIpOrLocal = /^(localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\/.*)?$/i.test(token);
+        if (isBareIpOrLocal) {
+          pushUnique(/:\d+/.test(token) ? `http://${token}` : `http://${token}:48788`);
+        } else {
+          pushUnique(/^https?:\/\//i.test(token) ? token : `https://${token}`);
+        }
+      }
+    }
+  }
+
+  return {
+    hubUrl: candidates[0] || '',
+    fallbackUrls: candidates.slice(1),
+    code,
+    codeKind: classifyJoinCode(code)
+  };
+}
+
 export class PairingManager {
   constructor() {
     this.storePath = path.join(DATA_DIR, 'pairing.pending.json');
@@ -197,16 +290,17 @@ export class PairingManager {
     if (changed) this.persist();
   }
 
-  createInvite({ ttlMinutes = 15, multiUse = false, maxUses = 1, label = '' } = {}) {
+  createInvite({ ttlMinutes = 1440, multiUse = true, maxUses = 25, label = '' } = {}) {
     this.prune();
-    const ttlMs = Math.max(1, Math.min(1440, Number(ttlMinutes) || 15)) * 60 * 1000;
+    const ttlMs = Math.max(1, Math.min(10080, Number(ttlMinutes) || 1440)) * 60 * 1000;
     const token = `inv_${crypto.randomBytes(16).toString('hex')}`;
     const now = Date.now();
+    const isMulti = multiUse !== false;
     const record = {
       token,
       label: String(label || '').trim().slice(0, 60),
-      multiUse: Boolean(multiUse),
-      maxUses: multiUse ? Math.max(2, Math.min(100, Number(maxUses) || 25)) : 1,
+      multiUse: isMulti,
+      maxUses: isMulti ? Math.max(2, Math.min(100, Number(maxUses) || 25)) : 1,
       usedCount: 0,
       createdAt: now,
       expiresAt: now + ttlMs

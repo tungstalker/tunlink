@@ -24479,15 +24479,58 @@ async function probeJoinModalLocalAgent() {
 }
 
 let joinCliInviteCache = null;
+let joinQuickPollTimer = null;
 
-function switchJoinModalMode(mode = 'cli') {
+function stopJoinQuickPoll() {
+  if (joinQuickPollTimer) {
+    clearInterval(joinQuickPollTimer);
+    joinQuickPollTimer = null;
+  }
+}
+
+function renderJoinQuickLanList() {
+  const listEl = document.getElementById('join-quick-lan-list');
+  if (!listEl) return;
+  const discovered = Array.isArray(meshData?.discovered) ? meshData.discovered : [];
+  if (!discovered.length) {
+    listEl.innerHTML = '<span class="muted">Chưa thấy máy TunLink nào khác trong LAN — bạn có thể nhập trực tiếp IP:48788 hoặc bấm "Quét LAN".</span>';
+    return;
+  }
+  listEl.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+  for (const d of discovered) {
+    const url = d.endpointUrl || (d.lanIp ? `http://${d.lanIp}:${d.httpPort || 48788}` : '');
+    if (!url) continue;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-secondary btn-xs';
+    btn.textContent = `⚡ ${d.nodeName || d.nodeId} (${d.lanIp || url})`;
+    btn.addEventListener('click', () => {
+      const inp = document.getElementById('join-quick-hub');
+      if (inp) inp.value = url;
+      document.getElementById('join-quick-code')?.focus();
+    });
+    wrap.appendChild(btn);
+  }
+  if (!wrap.children.length) {
+    listEl.innerHTML = '<span class="muted">Chưa thấy máy TunLink nào khác trong LAN.</span>';
+    return;
+  }
+  listEl.appendChild(wrap);
+}
+
+function switchJoinModalMode(mode = 'quick') {
   document.querySelectorAll('#join-mode-tabs .download-os-tab[data-join-mode]').forEach((t) => {
     t.classList.toggle('active', t.dataset.joinMode === mode);
   });
+  document.getElementById('join-mode-quick')?.classList.toggle('hidden', mode !== 'quick');
   document.getElementById('join-mode-cli')?.classList.toggle('hidden', mode !== 'cli');
   document.getElementById('join-mode-direct')?.classList.toggle('hidden', mode !== 'direct');
   document.getElementById('join-swarm-modal-form')?.classList.toggle('hidden', mode !== 'local');
-  if (mode === 'cli') {
+  if (mode === 'quick') {
+    renderJoinQuickLanList();
+  } else if (mode === 'cli') {
     ensureJoinModalCliInvite(false);
   } else if (mode === 'local') {
     refreshJoinModalDirectUrlPreview();
@@ -24519,7 +24562,7 @@ async function ensureJoinModalCliInvite(forceNew = false, prefillInvite = '') {
     return;
   }
 
-  if (!forceNew && joinCliInviteCache?.token) {
+  if (!forceNew && joinCliInviteCache?.token && (!joinCliInviteCache.expiresAtMs || Date.now() < joinCliInviteCache.expiresAtMs - 60_000)) {
     applyCommands(joinCliInviteCache.token, joinCliInviteCache.hubUrl, joinCliInviteCache.expStr);
     return;
   }
@@ -24532,7 +24575,7 @@ async function ensureJoinModalCliInvite(forceNew = false, prefillInvite = '') {
     const res = await fetch('/api/pair/invite-create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label: '1-Line Join', ttlMinutes: 20, multiUse: true, maxUses: 10 })
+      body: JSON.stringify({ label: '1-Line Join', ttlMinutes: 1440, multiUse: true, maxUses: 25 })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data?.ok || !data?.invite?.token) {
@@ -24542,8 +24585,9 @@ async function ensureJoinModalCliInvite(forceNew = false, prefillInvite = '') {
     }
     const token = data.invite.token;
     const hub = data.pubBase || hubDefault;
-    const expStr = data.invite.expiresAt ? new Date(data.invite.expiresAt).toLocaleTimeString('vi-VN') : '';
-    joinCliInviteCache = { token, hubUrl: hub, expStr };
+    const expiresAtMs = data.invite.expiresAt ? Date.parse(data.invite.expiresAt) : 0;
+    const expStr = data.invite.expiresAt ? new Date(data.invite.expiresAt).toLocaleString('vi-VN') : '';
+    joinCliInviteCache = { token, hubUrl: hub, expStr, expiresAtMs };
     applyCommands(token, hub, expStr);
   } catch (err) {
     shEl.textContent = `❌ Lỗi tạo mã mời: ${err?.message || 'Lỗi kết nối'}`;
@@ -24553,19 +24597,22 @@ async function ensureJoinModalCliInvite(forceNew = false, prefillInvite = '') {
 
 function openJoinSwarmModal(prefillHubUrl = '', prefillInvite = '') {
   closeHeaderSwarmMenu();
+  stopJoinQuickPoll();
   const modal = document.getElementById('join-swarm-modal');
   const errEl = document.getElementById('join-swarm-modal-error');
   const directErrEl = document.getElementById('join-direct-error');
+  const quickErrEl = document.getElementById('join-quick-error');
+  const quickStatusEl = document.getElementById('join-quick-status');
+  const quickHubInp = document.getElementById('join-quick-hub');
+  const quickCodeInp = document.getElementById('join-quick-code');
   const urlInp = document.getElementById('join-swarm-hub-url');
   const invInp = document.getElementById('join-swarm-invite');
   const fallbackEl = document.getElementById('join-swarm-fallback-box');
-  if (errEl) {
-    errEl.textContent = '';
-    errEl.classList.add('hidden');
-  }
-  if (directErrEl) {
-    directErrEl.textContent = '';
-    directErrEl.classList.add('hidden');
+  for (const el of [errEl, directErrEl, quickErrEl, quickStatusEl]) {
+    if (el) {
+      el.textContent = '';
+      el.classList.add('hidden');
+    }
   }
   fallbackEl?.classList.add('hidden');
   const host = window.location.hostname;
@@ -24578,16 +24625,19 @@ function openJoinSwarmModal(prefillHubUrl = '', prefillInvite = '') {
     }
   }
   if (invInp) invInp.value = prefillInvite || '';
+  if (quickHubInp && prefillHubUrl) quickHubInp.value = prefillHubUrl;
+  if (quickCodeInp) quickCodeInp.value = prefillInvite || '';
   modal?.classList.remove('hidden');
 
   if (prefillInvite) {
     ensureJoinModalCliInvite(false, prefillInvite);
   }
-  const hasLocalAgent = isLocalOrigin || Boolean((localBrowserAgent || loginLocalAgent)?.localBaseUrl);
-  switchJoinModalMode(hasLocalAgent ? 'local' : 'cli');
+  renderJoinQuickLanList();
+  switchJoinModalMode(isLocalOrigin ? 'quick' : 'cli');
 }
 
 function closeJoinSwarmModal() {
+  stopJoinQuickPoll();
   document.getElementById('join-swarm-modal')?.classList.add('hidden');
 }
 window.closeJoinSwarmModal = closeJoinSwarmModal;
@@ -24790,6 +24840,105 @@ function initMultiSwarmListeners() {
     }
     closeJoinSwarmModal();
     showToast('🤝 Đã mở cửa sổ xác nhận gia nhập Swarm mới!');
+  });
+
+  document.getElementById('btn-join-quick-scan')?.addEventListener('click', async () => {
+    const listEl = document.getElementById('join-quick-lan-list');
+    if (listEl) listEl.textContent = '🔍 Đang quét mạng LAN...';
+    try { await fetchMesh(); } catch {}
+    renderJoinQuickLanList();
+  });
+
+  document.getElementById('join-quick-hub')?.addEventListener('input', (e) => {
+    const val = String(e.target?.value || '');
+    const codeInp = document.getElementById('join-quick-code');
+    if (!codeInp || codeInp.value.trim()) return;
+    const m = val.match(/[?&](?:invite|tok|token|code)=([^&\s"'|;<>]+)/i);
+    if (m && m[1]) {
+      try { codeInp.value = decodeURIComponent(m[1]).trim(); } catch { codeInp.value = m[1].trim(); }
+    }
+  });
+
+  document.getElementById('join-mode-quick')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    stopJoinQuickPoll();
+    const errEl = document.getElementById('join-quick-error');
+    const stEl = document.getElementById('join-quick-status');
+    const btn = document.getElementById('btn-join-quick-submit');
+    const input = String(document.getElementById('join-quick-hub')?.value || '').trim();
+    const code = String(document.getElementById('join-quick-code')?.value || '').trim();
+    errEl?.classList.add('hidden');
+    stEl?.classList.add('hidden');
+    if (!input) {
+      if (errEl) {
+        errEl.textContent = 'Vui lòng nhập IP / Domain Swarm hoặc chọn 1 máy trong mạng LAN phía trên.';
+        errEl.classList.remove('hidden');
+      }
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/swarm/quick-join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input, code })
+      });
+      const data = await safeReadJson(res);
+      if (!res.ok || !data?.ok) {
+        if (errEl) {
+          errEl.textContent = data?.error || `Không tham gia được Swarm (HTTP ${res.status}).`;
+          errEl.classList.remove('hidden');
+        }
+        return;
+      }
+      if (data?.joined) {
+        lastSwarmsUiFp = '';
+        lastHomeGridFp = '';
+        closeJoinSwarmModal();
+        showToast(`🎉 Đã gia nhập Swarm ${data?.hubNodeName || ''} thành công!`);
+        fetchMesh();
+        return;
+      }
+      if (data?.status === 'pending_approval') {
+        if (stEl) {
+          stEl.textContent = data?.verificationCode
+            ? `⏳ Đang chờ ${data?.hubNodeName || 'máy Hub'} bấm Duyệt... Mã đối chiếu: ${data.verificationCode}`
+            : (data?.message || `⏳ Đang chờ ${data?.hubNodeName || 'máy Hub'} duyệt yêu cầu ghép đôi...`);
+          stEl.classList.remove('hidden');
+        }
+        const reqId = String(data?.reqId || '');
+        const hubNodeId = String(data?.hubNodeId || '');
+        joinQuickPollTimer = setInterval(async () => {
+          try {
+            const pRes = await fetch(`/api/swarm/quick-join-status?reqId=${encodeURIComponent(reqId)}&hubNodeId=${encodeURIComponent(hubNodeId)}`);
+            const pData = await safeReadJson(pRes);
+            if (!pRes.ok || !pData?.ok) return;
+            if (pData?.status === 'joined') {
+              stopJoinQuickPoll();
+              lastSwarmsUiFp = '';
+              lastHomeGridFp = '';
+              closeJoinSwarmModal();
+              showToast(`🎉 Đã gia nhập Swarm ${pData?.hubNodeName || ''} thành công!`);
+              fetchMesh();
+            } else if (pData?.status === 'rejected') {
+              stopJoinQuickPoll();
+              stEl?.classList.add('hidden');
+              if (errEl) {
+                errEl.textContent = pData?.error || 'Chủ Swarm đã từ chối yêu cầu gia nhập.';
+                errEl.classList.remove('hidden');
+              }
+            }
+          } catch {}
+        }, 2000);
+      }
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = `Lỗi kết nối: ${err?.message || 'Không thể kết nối Swarm đích'}`;
+        errEl.classList.remove('hidden');
+      }
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   window.addEventListener('message', (event) => {

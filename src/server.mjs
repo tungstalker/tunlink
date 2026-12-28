@@ -52,7 +52,8 @@ import {
   deriveSharedSecretLegacy,
   computeNonceProof,
   normalizeIp,
-  getClientIp
+  getClientIp,
+  parseSwarmJoinInput
 } from './pairing.mjs';
 import { executeTaskLocally } from './executor.mjs';
 import { CHAT_MEDIA_MIME_EXT, inferChatMediaMime, normalizeLocalMediaPath } from './chat-media-utils.mjs';
@@ -398,7 +399,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.180';
+let APP_VERSION = '5.25.181';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -7495,10 +7496,16 @@ async function handleRequestInner(req, res) {
       if (nodeId === config.nodeId) {
         return sendJson(res, 400, { error: 'Không thể tự liên kết với chính mình.' });
       }
-      const check = pairing.consumeInvite(token);
-      if (!check.ok) {
+      const isPairCodeMatch = Boolean(config.pairPassword) && verifyPassword(token, config.pairPassword);
+      let inviteCheck = { ok: false, error: '' };
+      if (!isPairCodeMatch) {
+        inviteCheck = pairing.consumeInvite(token);
+      }
+      if (!isPairCodeMatch && !inviteCheck.ok) {
         pairing.recordFailure(clientIp);
-        return sendJson(res, 401, { error: check.error });
+        return sendJson(res, 401, {
+          error: 'Mã mời đã hết hạn hoặc Mã 6 số chưa đúng — hãy nhập Mã 6 số đang hiện trên máy Hub hoặc tạo link mới.'
+        });
       }
       pairing.clearFailures(clientIp);
 
@@ -7829,7 +7836,8 @@ async function handleRequestInner(req, res) {
       if (isBlocked(fromNodeId)) {
         return sendJson(res, 403, { error: 'Máy này đã bị chặn trên Hub.' });
       }
-      if (config.trustedPeers?.[fromNodeId] && isNodeInSwarm(config, fromNodeId, ownSwarmId(config))) {
+      const forceRepair = Boolean(body.forceRepair);
+      if (!forceRepair && config.trustedPeers?.[fromNodeId] && isNodeInSwarm(config, fromNodeId, ownSwarmId(config))) {
         return sendJson(res, 200, {
           ok: true,
           alreadyPaired: true,
@@ -8262,6 +8270,7 @@ async function handleRequestInner(req, res) {
             hubNodeId: data.hubNodeId,
             hubNodeName: data.hubNodeName || hubNodeName || data.hubNodeId
           });
+          setActiveSwarm(config, inviteMemberSwarmId);
           ensureSwarmState(config);
           revokePeerControl(config, data.hubNodeId);
           saveConfig(config);
@@ -8303,7 +8312,8 @@ async function handleRequestInner(req, res) {
             fromLanUrl: localLanUrl,
             fromPublicUrl: tunnel.getActivePublicUrl(),
             halfSecretA: outJoin.halfSecretA,
-            verificationCode: outJoin.verificationCode
+            verificationCode: outJoin.verificationCode,
+            forceRepair: !Boolean(config.trustedPeers?.[hubNodeId])
           }),
           signal: ctrl.signal
         });
@@ -8316,14 +8326,18 @@ async function handleRequestInner(req, res) {
         if (data.alreadyPaired) {
           pairing.deleteJoinOutgoing(outJoin.reqId);
           const resolvedHubId = data.hubNodeId || hubNodeId;
-          if (resolvedHubId && config.trustedPeers?.[resolvedHubId]) {
-            addMemberSwarm(config, {
-              hubNodeId: resolvedHubId,
-              hubNodeName: data.hubNodeName || hubNodeName || resolvedHubId
+          if (!resolvedHubId || !config.trustedPeers?.[resolvedHubId]) {
+            return sendJson(res, 409, {
+              error: 'Máy Hub vẫn còn lưu bản ghép cũ nhưng máy này đã reset. Hãy nhập Mã 6 số của máy Hub hoặc bấm Xóa máy này trên Hub rồi ghép lại.'
             });
-            ensureSwarmState(config);
-            saveConfig(config);
           }
+          addMemberSwarm(config, {
+            hubNodeId: resolvedHubId,
+            hubNodeName: data.hubNodeName || hubNodeName || resolvedHubId
+          });
+          setActiveSwarm(config, `swarm-${resolvedHubId}`);
+          ensureSwarmState(config);
+          saveConfig(config);
           return sendJson(res, 200, {
             ok: true,
             joined: true,
@@ -8911,9 +8925,9 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/chat/mobile-invite') {
         const inv = pairing.createInvite({
-          ttlMinutes: 30,
+          ttlMinutes: 1440,
           multiUse: true,
-          maxUses: 10,
+          maxUses: 25,
           label: 'Mobile AI App'
         });
         const lanBase = `http://${getPrimaryLanIp()}:${config.httpPort}`;
@@ -15127,6 +15141,351 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, { ok: true });
       }
 
+      // === 1-STEP QUICK JOIN SWARM (Smart parse IP/Domain/Link/CLI + 6-digit code OR 0-code approval) ===
+      if (req.method === 'POST' && pathname === '/api/swarm/quick-join') {
+        const body = await readJsonBody(req);
+        const parsed = parseSwarmJoinInput(body.input || body.hubUrl || '', body.code || body.invite || '');
+        const candidates = [parsed.hubUrl, ...(parsed.fallbackUrls || [])].filter(Boolean);
+        if (!candidates.length) {
+          return sendJson(res, 400, { error: 'Vui lòng nhập IP LAN, Domain, hoặc dán Link mời / Lệnh CLI của Swarm.' });
+        }
+
+        let hubUrl = '';
+        let hubInfo = null;
+        let lastErr = '';
+        for (const rawCand of candidates) {
+          let norm = '';
+          try {
+            norm = normalizeEndpointUrl(rawCand);
+          } catch {
+            continue;
+          }
+          const probeCtrl = new AbortController();
+          const probeTimer = setTimeout(() => probeCtrl.abort(), 5000);
+          try {
+            const infoRes = await fetch(`${norm}/api/pair/info`, { signal: probeCtrl.signal });
+            clearTimeout(probeTimer);
+            if (!infoRes.ok) {
+              lastErr = `HTTP ${infoRes.status} từ ${norm}`;
+              continue;
+            }
+            const info = await infoRes.json().catch(() => null);
+            if (info?.nodeId) {
+              hubUrl = norm;
+              hubInfo = info;
+              break;
+            }
+          } catch (err) {
+            clearTimeout(probeTimer);
+            lastErr = err?.message || String(err);
+          }
+        }
+        if (!hubUrl || !hubInfo?.nodeId) {
+          return sendJson(res, 502, {
+            error: `Không kết nối được tới máy chủ Swarm (${candidates[0]}): ${lastErr || 'Không phản hồi'}`
+          });
+        }
+
+        const hubNodeId = String(hubInfo.nodeId).trim();
+        const hubNodeName = String(hubInfo.nodeName || hubNodeId).trim();
+        if (hubNodeId === config.nodeId) {
+          return sendJson(res, 400, { error: 'Máy này chính là chủ Swarm này rồi.' });
+        }
+
+        const code = parsed.code;
+        if (code) {
+          const halfSecretA = crypto.randomBytes(32).toString('hex');
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 7000);
+          try {
+            const remoteRes = await fetch(`${hubUrl}/api/pair/invite-redeem`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                token: code,
+                nodeId: config.nodeId,
+                nodeName: config.nodeName,
+                platform: os.platform(),
+                deviceType: 'desktop',
+                arch: os.arch(),
+                lanIp: getPrimaryLanIp(),
+                httpPort: config.httpPort,
+                halfSecretA
+              }),
+              signal: ctrl.signal
+            });
+            clearTimeout(timer);
+            const data = await remoteRes.json().catch(() => ({}));
+            if (remoteRes.ok && data.halfSecretB && data.hubNodeId) {
+              const sharedSecret = deriveSharedSecret(halfSecretA, data.halfSecretB, config.nodeId, data.hubNodeId);
+              const hubIsLan = isPrivateLanUrl(hubUrl);
+              const hubLanUrl = data.hubLanUrl || (hubIsLan ? hubUrl : '');
+              const reportedHubPublic = data.hubPublicUrl ? normalizeEndpointUrl(data.hubPublicUrl) : '';
+              const hubIsCustomDomain = !hubIsLan && !hubUrl.includes('.trycloudflare.com');
+              const reportedIsQuickTunnel = reportedHubPublic.includes('.trycloudflare.com');
+              const hubRemoteUrl = hubIsCustomDomain && (!reportedHubPublic || reportedIsQuickTunnel)
+                ? hubUrl
+                : (reportedHubPublic || (!hubIsLan ? hubUrl : ''));
+              let lanIp = '';
+              let httpPort = 48788;
+              if (hubLanUrl) {
+                try {
+                  const u = new URL(hubLanUrl);
+                  lanIp = u.hostname;
+                  httpPort = Number(u.port) || 48788;
+                } catch {}
+              }
+              const swarmId = `swarm-${data.hubNodeId}`;
+              const prevSwarmIds = preservePeerSwarmIds(data.hubNodeId, swarmId);
+              config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== data.hubNodeId);
+              config.trustedPeers[data.hubNodeId] = {
+                nodeId: data.hubNodeId,
+                nodeName: data.hubNodeName || hubNodeName || data.hubNodeId,
+                lanIp,
+                httpPort,
+                lanUrl: hubLanUrl,
+                remoteUrl: hubRemoteUrl,
+                platform: data.hubPlatform || 'unknown',
+                sharedSecret,
+                pairedAt: new Date().toISOString(),
+                swarmIds: prevSwarmIds
+              };
+              addMemberSwarm(config, {
+                hubNodeId: data.hubNodeId,
+                hubNodeName: data.hubNodeName || hubNodeName || data.hubNodeId
+              });
+              setActiveSwarm(config, swarmId);
+              ensureSwarmState(config);
+              saveConfig(config);
+              setTimeout(() => {
+                discovery.syncAll();
+                desktopTunnelClient.syncPeers();
+              }, 400);
+              return sendJson(res, 200, {
+                ok: true,
+                joined: true,
+                mode: 'instant',
+                swarmId,
+                hubNodeId: data.hubNodeId,
+                hubNodeName: data.hubNodeName || hubNodeName
+              });
+            }
+
+            // Backward-compatible fallback for older Hubs (<= v5.25.180) when user entered a 6-digit Pair Code
+            if (remoteRes.status === 401 && parsed.codeKind === 'pair_code') {
+              const targetIsLan = isPrivateLanUrl(hubUrl);
+              const outReq = pairing.createOutgoing({
+                targetNodeId: hubNodeId,
+                targetNodeName: hubNodeName,
+                targetUrl: hubUrl,
+                targetLanUrl: targetIsLan ? hubUrl : '',
+                targetRemoteUrl: !targetIsLan ? hubUrl : (hubInfo.publicUrl || '')
+              });
+              const prRes = await fetch(`${hubUrl}/api/pair/request`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  reqId: outReq.reqId,
+                  fromNodeId: config.nodeId,
+                  fromNodeName: config.nodeName,
+                  fromPlatform: os.platform(),
+                  fromPort: config.httpPort,
+                  fromLanUrl: `http://${getPrimaryLanIp()}:${config.httpPort}`,
+                  fromPublicUrl: tunnel.getActivePublicUrl(),
+                  targetPassword: code,
+                  halfSecretA: outReq.halfSecretA
+                }),
+                signal: AbortSignal.timeout(7000)
+              });
+              const prData = await prRes.json().catch(() => ({}));
+              if (!prRes.ok) {
+                pairing.deleteOutgoing(outReq.reqId);
+                return sendJson(res, prRes.status, {
+                  error: prData.error || 'Mã 6 số không đúng hoặc Hub từ chối ghép đôi.'
+                });
+              }
+              if (prData.paired && prData.halfSecretB) {
+                const sharedSecret = deriveSharedSecret(outReq.halfSecretA, prData.halfSecretB, config.nodeId, hubNodeId);
+                let lanIp = '';
+                let httpPort = 48788;
+                if (targetIsLan) {
+                  try {
+                    const u = new URL(hubUrl);
+                    lanIp = u.hostname;
+                    httpPort = Number(u.port) || 48788;
+                  } catch {}
+                }
+                const swarmId = `swarm-${hubNodeId}`;
+                config.blockedPeers = (config.blockedPeers || []).filter((b) => b.nodeId !== hubNodeId);
+                config.trustedPeers[hubNodeId] = {
+                  nodeId: hubNodeId,
+                  nodeName: prData.targetNodeName || hubNodeName,
+                  lanIp,
+                  httpPort,
+                  lanUrl: targetIsLan ? hubUrl : '',
+                  remoteUrl: prData.targetPublicUrl ? normalizeEndpointUrl(prData.targetPublicUrl) : (!targetIsLan ? hubUrl : ''),
+                  platform: prData.targetPlatform || 'unknown',
+                  sharedSecret,
+                  pairedAt: new Date().toISOString(),
+                  swarmIds: preservePeerSwarmIds(hubNodeId, swarmId)
+                };
+                addMemberSwarm(config, { hubNodeId, hubNodeName: prData.targetNodeName || hubNodeName });
+                setActiveSwarm(config, swarmId);
+                ensureSwarmState(config);
+                saveConfig(config);
+                pairing.clearNodeRequests(hubNodeId);
+                setTimeout(() => discovery.syncAll(), 400);
+                return sendJson(res, 200, {
+                  ok: true,
+                  joined: true,
+                  mode: 'pair_auto',
+                  swarmId,
+                  hubNodeId,
+                  hubNodeName: prData.targetNodeName || hubNodeName
+                });
+              }
+              return sendJson(res, 200, {
+                ok: true,
+                status: 'pending_approval',
+                mode: 'pair_request',
+                reqId: outReq.reqId,
+                hubNodeId,
+                hubNodeName,
+                message: `📨 Đã gửi yêu cầu ghép đôi tới ${hubNodeName}. Nhấn Duyệt trên máy Hub.`
+              });
+            }
+
+            return sendJson(res, remoteRes.ok ? 400 : remoteRes.status, {
+              error: data.error || 'Mã mời đã hết hạn hoặc Mã 6 số chưa đúng.'
+            });
+          } catch (err) {
+            clearTimeout(timer);
+            return sendJson(res, 502, { error: `Lỗi kết nối tới ${hubUrl}: ${err?.message || err}` });
+          }
+        }
+
+        // 0-code 1-touch approval request (supports forceRepair when local config was reset)
+        const outJoin = pairing.createJoinOutgoing({ hubNodeId, hubNodeName, hubUrl });
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 7000);
+        try {
+          const remoteRes = await fetch(`${hubUrl}/api/swarm/join-request`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              reqId: outJoin.reqId,
+              fromNodeId: config.nodeId,
+              fromNodeName: config.nodeName,
+              fromPlatform: os.platform(),
+              fromPort: config.httpPort,
+              fromLanUrl: `http://${getPrimaryLanIp()}:${config.httpPort}`,
+              fromPublicUrl: tunnel.getActivePublicUrl(),
+              halfSecretA: outJoin.halfSecretA,
+              verificationCode: outJoin.verificationCode,
+              forceRepair: !Boolean(config.trustedPeers?.[hubNodeId])
+            }),
+            signal: ctrl.signal
+          });
+          clearTimeout(timer);
+          const data = await remoteRes.json().catch(() => ({}));
+          if (!remoteRes.ok) {
+            pairing.deleteJoinOutgoing(outJoin.reqId);
+            return sendJson(res, remoteRes.status, { error: data.error || 'Swarm từ chối yêu cầu gia nhập.' });
+          }
+          if (data.alreadyPaired) {
+            pairing.deleteJoinOutgoing(outJoin.reqId);
+            if (!config.trustedPeers?.[hubNodeId]) {
+              return sendJson(res, 409, {
+                error: 'Máy Hub vẫn còn lưu bản ghép cũ nhưng máy này đã reset. Hãy nhập Mã 6 số của máy Hub (hoặc bấm Xóa máy này trên Hub) rồi thử lại.'
+              });
+            }
+            const swarmId = `swarm-${hubNodeId}`;
+            addMemberSwarm(config, { hubNodeId, hubNodeName: data.hubNodeName || hubNodeName });
+            setActiveSwarm(config, swarmId);
+            ensureSwarmState(config);
+            saveConfig(config);
+            return sendJson(res, 200, { ok: true, joined: true, alreadyPaired: true, swarmId, hubNodeId, hubNodeName: data.hubNodeName || hubNodeName });
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            status: 'pending_approval',
+            mode: 'join_request',
+            reqId: outJoin.reqId,
+            verificationCode: outJoin.verificationCode,
+            hubNodeId,
+            hubNodeName: data.hubNodeName || hubNodeName
+          });
+        } catch (err) {
+          clearTimeout(timer);
+          pairing.deleteJoinOutgoing(outJoin.reqId);
+          return sendJson(res, 502, { error: `Không gửi được yêu cầu tới ${hubUrl}: ${err?.message || err}` });
+        }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/swarm/quick-join-status') {
+        const reqId = String(url.searchParams.get('reqId') || '').trim();
+        const hubNodeIdParam = String(url.searchParams.get('hubNodeId') || '').trim();
+        const outJoin = reqId ? pairing.getJoinOutgoing(reqId) : null;
+        if (outJoin) {
+          if (outJoin.status === 'rejected') {
+            return sendJson(res, 200, {
+              ok: true,
+              status: 'rejected',
+              verificationCode: outJoin.verificationCode,
+              hubNodeName: outJoin.hubNodeName,
+              error: outJoin.error || 'Chủ Swarm đã từ chối yêu cầu gia nhập.'
+            });
+          }
+          const claimRes = await claimSingleOutgoingJoin(outJoin);
+          if (claimRes.status === 'joined') {
+            const jId = claimRes.hubNodeId || outJoin.hubNodeId;
+            if (jId && config.trustedPeers?.[jId]) {
+              setActiveSwarm(config, `swarm-${jId}`);
+              ensureSwarmState(config);
+              saveConfig(config);
+            }
+            return sendJson(res, 200, {
+              ok: true,
+              status: 'joined',
+              swarmId: jId ? `swarm-${jId}` : '',
+              hubNodeId: jId,
+              hubNodeName: claimRes.hubNodeName || outJoin.hubNodeName,
+              verificationCode: outJoin.verificationCode
+            });
+          }
+          if (claimRes.status === 'rejected') {
+            return sendJson(res, 200, {
+              ok: true,
+              status: 'rejected',
+              hubNodeName: outJoin.hubNodeName,
+              verificationCode: outJoin.verificationCode,
+              error: claimRes.error || 'Chủ Swarm đã từ chối yêu cầu gia nhập.'
+            });
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            status: claimRes.status || 'pending',
+            hubNodeId: outJoin.hubNodeId,
+            hubNodeName: outJoin.hubNodeName,
+            verificationCode: outJoin.verificationCode
+          });
+        }
+        if (hubNodeIdParam && config.trustedPeers?.[hubNodeIdParam]) {
+          const swarmId = `swarm-${hubNodeIdParam}`;
+          setActiveSwarm(config, swarmId);
+          ensureSwarmState(config);
+          saveConfig(config);
+          return sendJson(res, 200, {
+            ok: true,
+            status: 'joined',
+            swarmId,
+            hubNodeId: hubNodeIdParam,
+            hubNodeName: config.trustedPeers[hubNodeIdParam].nodeName || hubNodeIdParam
+          });
+        }
+        return sendJson(res, 200, { ok: true, status: 'pending', error: null });
+      }
+
       // === MULTI-SWARM MEMBERSHIP MANAGEMENT (Web-Auth / Localhost Only) ===
       if (req.method === 'GET' && pathname === '/api/swarm/memberships') {
         return sendJson(res, 200, await buildSwarmMembershipsPayload());
@@ -16942,10 +17301,10 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/pair/invite-create') {
         const body = await readJsonBody(req);
         const inv = pairing.createInvite({
-          ttlMinutes: body.ttlMinutes || 20,
-          multiUse: Boolean(body.multiUse),
-          maxUses: body.maxUses || (body.multiUse ? 25 : 1),
-          label: body.label || 'Mobile Agent'
+          ttlMinutes: body.ttlMinutes || 1440,
+          multiUse: body.multiUse !== false,
+          maxUses: body.maxUses || 25,
+          label: body.label || 'Swarm Join'
         });
         const lanBase = `http://${getPrimaryLanIp()}:${config.httpPort}`;
         const tsInfo = await detectTailscale();
