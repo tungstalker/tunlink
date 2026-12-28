@@ -144,6 +144,15 @@ import { getVoiceCapabilities, transcribeAudio, synthesizeSpeech, stopLocalVoice
 import { sendWakeOnLan, sendWakeOnLanMany, normalizeMac } from './wol.mjs';
 import { WsEventHub } from './ws-events.mjs';
 import { AccessRequestManager } from './access-requests.mjs';
+import {
+  ensureSwarmWebPasswordState,
+  recordLocalWebPasswordUpdated,
+  markWebPasswordSetupSkipped,
+  exportSwarmWebPasswordPayload,
+  exportPublicSwarmWebPasswordMeta,
+  applySwarmWebPasswordSync,
+  shouldShowWebPasswordSetupBanner
+} from './swarm-web-password.mjs';
 import { buildAiNodeManifest } from './ai-node-manifest.mjs';
 import {
   SwarmCrdtLedger,
@@ -424,7 +433,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.195';
+let APP_VERSION = '5.25.196';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -847,6 +856,56 @@ const nasMeshRegistry = new NasMeshRegistry({
   }
 });
 const nasReplicationStore = new NasReplicationStore({ dataDir: DATA_DIR });
+if (ensureSwarmWebPasswordState(config).changed) {
+  try { saveConfig(config); } catch {}
+}
+
+let lastWebPwPullByPeer = new Map();
+async function broadcastSwarmWebPasswordToPeers() {
+  const payload = exportSwarmWebPasswordPayload(config);
+  if (!payload) return { sent: 0 };
+  const linked = await getLinkedNodes().catch(() => []);
+  const targets = linked.filter((n) => n && !n.isSelf && n.online && n.deviceType !== 'browser' && n.platform !== 'android');
+  const results = await Promise.allSettled(
+    targets.map((n) => {
+      const resolved = findLinkedTarget(n.nodeId, linked);
+      if (!resolved || resolved.isSelf) return Promise.resolve(null);
+      return peerFetch(resolved, '/api/peer/web-password/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        timeoutMs: 5000
+      });
+    })
+  );
+  const sent = results.filter((r) => r.status === 'fulfilled' && r.value?.ok).length;
+  return { sent, attempted: targets.length };
+}
+
+async function pullSwarmWebPasswordFromPeer(peerNodeId, { updatedAtHint = '' } = {}) {
+  const cleanId = String(peerNodeId || '').trim();
+  if (!cleanId || cleanId === config.nodeId) return { applied: false };
+  const dedupeKey = `${cleanId}:${updatedAtHint || 'init'}`;
+  const lastAt = lastWebPwPullByPeer.get(dedupeKey) || 0;
+  if (Date.now() - lastAt < 30_000) return { applied: false, skipped: true };
+  lastWebPwPullByPeer.set(dedupeKey, Date.now());
+
+  const resolved = findLinkedTarget(cleanId, null);
+  if (!resolved || resolved.isSelf || !resolved.node?.online) return { applied: false };
+  try {
+    const res = await peerFetch(resolved, '/api/peer/web-password/pull', { timeoutMs: 5000 });
+    if (!res.ok) return { applied: false };
+    const data = await res.json().catch(() => null);
+    if (!data?.swarmWebPassword) return { applied: false };
+    const applied = applySwarmWebPasswordSync(config, data.swarmWebPassword, { fromNodeId: cleanId });
+    if (applied.changed) {
+      saveConfig(config);
+    }
+    return applied;
+  } catch {
+    return { applied: false };
+  }
+}
 const projectReplicaManager = new ProjectReplicaManager({
   getConfig: () => config,
   saveConfig,
@@ -1283,6 +1342,7 @@ async function getLocalProfile() {
     lanUrl: `http://${base.lanIp}:${base.httpPort}`,
     publicUrl,
     remoteUrl: publicUrl,
+    swarmWebPasswordMeta: exportPublicSwarmWebPasswordMeta(config),
     nasMeshPort,
     nasVolumes,
     hostSensor: hostSensorPayload,
@@ -1418,6 +1478,19 @@ const discovery = new MeshDiscovery(
           nodeName: prof.nodeName || peerId,
           lastSeenMs: prof.lastSync || Date.now()
         });
+      }
+      const peerPwMeta = prof?.swarmWebPasswordMeta;
+      if (peerPwMeta && (peerPwMeta.web_password_initialized || peerPwMeta.web_password_setup_skipped)) {
+        const localPw = ensureSwarmWebPasswordState(config).state;
+        const peerTs = peerPwMeta.web_password_updated_at || '';
+        const localTs = localPw.web_password_updated_at || '';
+        const needPull =
+          (peerPwMeta.web_password_initialized && !localPw.web_password_initialized) ||
+          (peerPwMeta.web_password_initialized && peerTs && (!localTs || peerTs > localTs)) ||
+          (peerPwMeta.web_password_setup_skipped && !localPw.web_password_initialized && !localPw.web_password_setup_skipped);
+        if (needPull) {
+          pullSwarmWebPasswordFromPeer(peerId, { updatedAtHint: peerTs }).catch(() => {});
+        }
       }
     },
     onPeerOffline: (peerId, reason) => {
@@ -4590,6 +4663,10 @@ async function claimSingleOutgoingJoin(outJoin) {
       })
     });
     if (!finRes.ok) return { status: 'pending' };
+    const finData = await finRes.json().catch(() => ({}));
+    if (finData?.swarmWebPassword) {
+      applySwarmWebPasswordSync(config, finData.swarmWebPassword, { fromNodeId: outJoin.hubNodeId, force: true });
+    }
 
     const isTargetLan = isPrivateLanUrl(outJoin.hubUrl);
     const hubRemoteUrl = data.targetPublicUrl
@@ -7841,6 +7918,7 @@ async function handleRequestInner(req, res) {
         hubMacAddresses: hubMacInfo.macAddresses,
         hubBroadcastIp: hubMacInfo.broadcastIp,
         controlAllowed: isPeerControlAllowed(config, nodeId),
+        swarmWebPassword: exportSwarmWebPasswordPayload(config),
         knownPeers,
         halfSecretB,
         wsPath: '/api/agent/ws'
@@ -7939,6 +8017,7 @@ async function handleRequestInner(req, res) {
         hubMacAddresses: hubMacInfo.macAddresses,
         hubBroadcastIp: hubMacInfo.broadcastIp,
         controlAllowed: isPeerControlAllowed(config, nodeId),
+        swarmWebPassword: exportSwarmWebPasswordPayload(config),
         knownPeers,
         halfSecretB,
         wsPath: '/api/agent/ws'
@@ -8232,7 +8311,8 @@ async function handleRequestInner(req, res) {
         ok: true,
         joined: true,
         hubNodeId: config.nodeId,
-        hubNodeName: config.nodeName
+        hubNodeName: config.nodeName,
+        swarmWebPassword: exportSwarmWebPasswordPayload(config)
       });
     }
 
@@ -8590,6 +8670,9 @@ async function handleRequestInner(req, res) {
         if (shouldRevokeControlOnAutoJoin({ wasAlreadyPaired, currentlyAllowed: hadControlAllowed })) {
           revokePeerControl(config, data.hubNodeId);
         }
+        if (data?.swarmWebPassword) {
+          applySwarmWebPasswordSync(config, data.swarmWebPassword, { fromNodeId: data.hubNodeId, force: true });
+        }
         saveConfig(config);
         setTimeout(() => {
           discovery.syncAll();
@@ -8907,9 +8990,23 @@ async function handleRequestInner(req, res) {
         )
       ).slice(0, 6);
 
+      const activeSwarmIdForSess = getActiveSwarmId(config);
+      const swarmHostForSess = resolveSwarmHostNodeId(config, activeSwarmIdForSess, trustedNodes);
+      const pwBannerEval = shouldShowWebPasswordSetupBanner(config, {
+        activeSwarmId: activeSwarmIdForSess,
+        swarmHostNodeId: swarmHostForSess,
+        nodes: trustedNodes
+      });
       return sendJson(res, 200, {
         authenticated: ctx.ok,
         needsPasswordSetup: webAuth.needsPasswordSetup(),
+        showPasswordSetupBanner: pwBannerEval.showBanner,
+        webPasswordInitialized: pwBannerEval.web_password_initialized,
+        webPasswordOwnerNodeId: pwBannerEval.web_password_owner_node_id,
+        webPasswordUpdatedAt: pwBannerEval.web_password_updated_at,
+        webPasswordSetupSkipped: pwBannerEval.web_password_setup_skipped,
+        isSwarmHost: pwBannerEval.isSwarmHost,
+        isSwarmMember: pwBannerEval.isSwarmMember,
         hasPasswordHint: webAuth.hasPasswordHint(),
         totpEnabled: webAuth.isTotpEnabled(),
         isLocal: ctx.isLocal,
@@ -8962,6 +9059,9 @@ async function handleRequestInner(req, res) {
         return sendJson(res, setupRes.status || 400, { error: setupRes.error, code: setupRes.code });
       }
       pairing.clearFailures(clientIp);
+      recordLocalWebPasswordUpdated(config, { ownerNodeId: config.nodeId });
+      saveConfig(config);
+      broadcastSwarmWebPasswordToPeers().catch(() => {});
       const { cookieHeader, device } = webAuth.createTrustedDevice(req, {
         deviceName: body.deviceName || '',
         remember: body.remember !== false,
@@ -8970,7 +9070,7 @@ async function handleRequestInner(req, res) {
       return sendJson(
         res,
         200,
-        { ok: true, authenticated: true, setupCompleted: true, needsPasswordSetup: false, device, hint: setupRes.hint, nodeName: config.nodeName },
+        { ok: true, authenticated: true, setupCompleted: true, needsPasswordSetup: false, showPasswordSetupBanner: false, webPasswordInitialized: true, device, hint: setupRes.hint, nodeName: config.nodeName },
         { 'Set-Cookie': cookieHeader }
       );
     }
@@ -9145,6 +9245,9 @@ async function handleRequestInner(req, res) {
         if (!result.ok) {
           return sendJson(res, result.status || 400, { error: result.error });
         }
+        recordLocalWebPasswordUpdated(config, { ownerNodeId: config.nodeId });
+        saveConfig(config);
+        broadcastSwarmWebPasswordToPeers().catch(() => {});
         const extraHeaders = {};
         let newDevice = null;
         if (wasSetup && !ctx.deviceId) {
@@ -9173,6 +9276,20 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/auth/update-hint') {
         const body = await readJsonBody(req);
         return sendJson(res, 200, webAuth.updatePasswordHint(body.hint || ''));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/skip-password-setup') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const skipped = body.skipped !== false;
+        const st = markWebPasswordSetupSkipped(config, { skipped, ownerNodeId: config.nodeId });
+        saveConfig(config);
+        broadcastSwarmWebPasswordToPeers().catch(() => {});
+        return sendJson(res, 200, {
+          ok: true,
+          showPasswordSetupBanner: false,
+          web_password_setup_skipped: st.web_password_setup_skipped,
+          web_password_updated_at: st.web_password_updated_at
+        });
       }
 
       // 2FA (TOTP Authenticator) management endpoints
@@ -11891,19 +12008,33 @@ async function handleRequestInner(req, res) {
           },
           remote: tunnel.getState(),
           bridge: bridge.getState(),
-          webAuth: {
-            isLocal: webCtx.isLocal,
-            authMethod: webCtx.authMethod,
-            needsPasswordSetup: webAuth.needsPasswordSetup(),
-            hasPasswordHint: webAuth.hasPasswordHint(),
-            passwordHint: webAuth.getPasswordHint(),
-            totp: webAuth.getTotpStatus(),
-            currentDeviceId: webCtx.deviceId,
-            currentDeviceName: webCtx.device?.name || (webCtx.isLocal ? 'Máy chủ cục bộ (localhost)' : ''),
-            isDefaultPassword: false,
-            initialPasswordHint: null,
-            devices: webAuth.listDevices(webCtx.deviceId)
-          },
+          webAuth: (() => {
+            const pwBannerEval = shouldShowWebPasswordSetupBanner(config, {
+              activeSwarmId,
+              swarmHostNodeId,
+              nodes
+            });
+            return {
+              isLocal: webCtx.isLocal,
+              authMethod: webCtx.authMethod,
+              needsPasswordSetup: webAuth.needsPasswordSetup(),
+              showPasswordSetupBanner: pwBannerEval.showBanner,
+              webPasswordInitialized: pwBannerEval.web_password_initialized,
+              webPasswordOwnerNodeId: pwBannerEval.web_password_owner_node_id,
+              webPasswordUpdatedAt: pwBannerEval.web_password_updated_at,
+              webPasswordSetupSkipped: pwBannerEval.web_password_setup_skipped,
+              isSwarmHost: pwBannerEval.isSwarmHost,
+              isSwarmMember: pwBannerEval.isSwarmMember,
+              hasPasswordHint: webAuth.hasPasswordHint(),
+              passwordHint: webAuth.getPasswordHint(),
+              totp: webAuth.getTotpStatus(),
+              currentDeviceId: webCtx.deviceId,
+              currentDeviceName: webCtx.device?.name || (webCtx.isLocal ? 'Máy chủ cục bộ (localhost)' : ''),
+              isDefaultPassword: false,
+              initialPasswordHint: null,
+              devices: webAuth.listDevices(webCtx.deviceId)
+            };
+          })(),
           mobileChat: {
             pin: config.mobilePin,
             lanUrl: `${lanBase}/chat`,
@@ -23314,6 +23445,30 @@ async function handleRequestInner(req, res) {
             });
           }
         }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer/web-password/sync') {
+        if (auth.isLocal || !auth.peerNodeId) {
+          return sendJson(res, 400, { ok: false, error: 'Missing peer sender identity.' });
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const resSync = applySwarmWebPasswordSync(config, body, { fromNodeId: auth.peerNodeId });
+        if (resSync.changed) {
+          saveConfig(config);
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          applied: resSync.applied,
+          changed: resSync.changed,
+          meta: exportPublicSwarmWebPasswordMeta(config)
+        });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/peer/web-password/pull') {
+        return sendJson(res, 200, {
+          ok: true,
+          swarmWebPassword: exportSwarmWebPasswordPayload(config)
+        });
       }
 
       if (req.method === 'POST' && pathname === '/api/peer/access-requests/incoming') {

@@ -3669,6 +3669,33 @@ document.getElementById('file-form').addEventListener('submit', async (e) => {
   }
 });
 
+document.getElementById('btn-skip-web-pw-banner')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btn-skip-web-pw-banner');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/auth/skip-password-setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ skipped: true })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) {
+      showToast(`❌ ${data?.error || `Không lưu được trạng thái bỏ qua (HTTP ${res.status})`}`);
+      return;
+    }
+    if (meshData?.webAuth) {
+      meshData.webAuth.showPasswordSetupBanner = false;
+      meshData.webAuth.webPasswordSetupSkipped = true;
+    }
+    document.getElementById('default-pw-banner')?.classList.add('hidden');
+    showToast('✅ Đã ẩn nhắc tạo mật khẩu Website (bạn vẫn có thể tạo bất cứ lúc nào trong mục Bảo mật).');
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi mạng'}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
 // Projects & Manual Probe
 document.getElementById('project-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -9013,8 +9040,12 @@ function renderWebPortalV5() {
   const pwPill = document.getElementById('web-pw-status-pill');
   const humanResetPanel = document.getElementById('localhost-human-reset-panel');
   const needsSetup = Boolean(wa.needsPasswordSetup);
+  const showBanner = typeof wa.showPasswordSetupBanner === 'boolean'
+    ? wa.showPasswordSetupBanner
+    : (needsSetup && !wa.isSwarmMember && !wa.webPasswordInitialized && !wa.webPasswordSetupSkipped);
+  const effectiveShowBanner = Boolean(showBanner && !isRemoteSlotFocused());
 
-  if (defBanner) defBanner.classList.toggle('hidden', !needsSetup);
+  if (defBanner) defBanner.classList.toggle('hidden', !effectiveShowBanner);
   if (oldPwWrap) oldPwWrap.classList.toggle('hidden', needsSetup);
   if (oldPwInp) oldPwInp.required = !needsSetup;
   if (changePwBtn) changePwBtn.textContent = needsSetup ? '✨ Tạo mật khẩu Website' : '🔐 Đổi mật khẩu';
@@ -9299,6 +9330,8 @@ document.getElementById('web-login-form')?.addEventListener('submit', async (e) 
     applyLoginGateMode(false, loginHasHint);
     if (meshData?.webAuth) {
       meshData.webAuth.needsPasswordSetup = false;
+      meshData.webAuth.showPasswordSetupBanner = false;
+      meshData.webAuth.webPasswordInitialized = true;
       if (data.hint !== undefined) meshData.webAuth.passwordHint = data.hint;
     }
     document.getElementById('default-pw-banner')?.classList.add('hidden');
@@ -9454,6 +9487,8 @@ document.getElementById('change-web-password-form')?.addEventListener('submit', 
     applyLoginGateMode(false, loginHasHint);
     if (meshData?.webAuth) {
       meshData.webAuth.needsPasswordSetup = false;
+      meshData.webAuth.showPasswordSetupBanner = false;
+      meshData.webAuth.webPasswordInitialized = true;
       meshData.webAuth.passwordHint = data.hint || '';
     }
     document.getElementById('default-pw-banner')?.classList.add('hidden');

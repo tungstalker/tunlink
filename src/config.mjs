@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { ensureControlAclConfig } from './control-acl.mjs';
 import { ensureSwarmState } from './swarm-membership.mjs';
+import { ensureSwarmWebPasswordState, createDefaultSwarmWebPasswordState } from './swarm-web-password.mjs';
 import { maybeInheritCanonicalData } from './machine-identity.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { cloneAutonomousPreset } from './tunlink-rules.mjs';
@@ -570,6 +571,7 @@ export function loadConfig() {
 
       if (ensureSwarmState(parsed)) changed = true;
       if (ensureControlAclConfig(parsed)) changed = true;
+      if (ensureSwarmWebPasswordState(parsed).changed) changed = true;
 
       if (process.env.TUNLINK_PORT) parsed.httpPort = HTTP_PORT;
       if (process.env.TUNLINK_DISCOVERY_PORT) parsed.discoveryPort = DISCOVERY_PORT;
@@ -611,6 +613,7 @@ export function loadConfig() {
     controlPin: initialPin,
     controlAllowedPeers: {},
     controlAclInitialized: true,
+    swarmWebPassword: createDefaultSwarmWebPasswordState(),
     httpPort: HTTP_PORT,
     discoveryPort: DISCOVERY_PORT,
     nasMeshPort: 48790,
