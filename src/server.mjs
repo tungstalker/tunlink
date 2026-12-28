@@ -404,7 +404,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.183';
+let APP_VERSION = '5.25.184';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -10246,42 +10246,6 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req);
         const removedCount = dailyTasks.purgeTrashTask(body?.id || '');
         return sendJson(res, 200, { ok: true, removedCount, dailyTasks: dailyTasks.getPublicState() });
-      }
-
-      // Direct Native AI Report Push to TunLink Android (over /api/agent/ws)
-      if (req.method === 'GET' && pathname === '/api/mobile/reports') {
-        return sendJson(res, 200, mobileReportPush.getStatus());
-      }
-
-      if (req.method === 'POST' && pathname === '/api/mobile/reports/settings') {
-        const body = await readJsonBody(req).catch(() => ({}));
-        return sendJson(res, 200, mobileReportPush.updateSettings(body || {}));
-      }
-
-      if (req.method === 'POST' && pathname === '/api/mobile/reports/test') {
-        const body = await readJsonBody(req).catch(() => ({}));
-        const out = mobileReportPush.pushReport({
-          category: body?.category || 'alerts',
-          title: body?.title || '🔔 Thử nghiệm báo cáo AI TunLink',
-          summary: body?.summary || 'Kết nối đẩy báo cáo trực tiếp PC → Android đang hoạt động tốt.',
-          body: body?.body || `Tin thử nghiệm từ ${config.nodeName || config.nodeId} (${APP_VERSION}) gửi trực tiếp qua kênh WebSocket mã hóa /api/agent/ws (không cần ứng dụng bên thứ 3).`,
-          severity: body?.severity || 'info',
-          source: 'manual-test',
-          bypassChannelCheck: true
-        });
-        return sendJson(res, 200, { ...out, status: mobileReportPush.getStatus() });
-      }
-
-      if (req.method === 'POST' && pathname === '/api/mobile/reports/read') {
-        const body = await readJsonBody(req).catch(() => ({}));
-        const out = mobileReportPush.markRead({ id: body?.id || '', all: Boolean(body?.all) });
-        return sendJson(res, 200, { ...out, status: mobileReportPush.getStatus() });
-      }
-
-      if (req.method === 'POST' && pathname === '/api/mobile/reports/clear') {
-        const body = await readJsonBody(req).catch(() => ({}));
-        const out = mobileReportPush.clearReports({ clearPending: Boolean(body?.clearPending) });
-        return sendJson(res, 200, { ...out, status: mobileReportPush.getStatus() });
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/machines') {
@@ -21875,6 +21839,37 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req).catch(() => ({}));
         const out = await overnightEvolver.runCycle({ force: Boolean(body?.force), reason: body?.reason || 'api_manual' });
         return sendJson(res, out.ok ? 200 : 409, out);
+      }
+      // Direct Native AI Report Push to TunLink Android (over /api/agent/ws)
+      if (req.method === 'GET' && pathname === '/api/mobile/reports') {
+        return sendJson(res, 200, mobileReportPush.getStatus());
+      }
+      if (req.method === 'POST' && pathname === '/api/mobile/reports/settings') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        return sendJson(res, 200, mobileReportPush.updateSettings(body || {}));
+      }
+      if (req.method === 'POST' && pathname === '/api/mobile/reports/test') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = mobileReportPush.pushReport({
+          category: body?.category || 'alerts',
+          title: body?.title || '🔔 Thử nghiệm báo cáo AI TunLink',
+          summary: body?.summary || 'Kết nối đẩy báo cáo trực tiếp PC → Android đang hoạt động tốt.',
+          body: body?.body || `Tin thử nghiệm từ ${config.nodeName || config.nodeId} (${APP_VERSION}) gửi trực tiếp qua kênh WebSocket mã hóa /api/agent/ws (không cần ứng dụng bên thứ 3).`,
+          severity: body?.severity || 'info',
+          source: 'manual-test',
+          bypassChannelCheck: true
+        });
+        return sendJson(res, 200, { ...out, status: mobileReportPush.getStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/mobile/reports/read') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = mobileReportPush.markRead({ id: body?.id || '', all: Boolean(body?.all) });
+        return sendJson(res, 200, { ...out, status: mobileReportPush.getStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/mobile/reports/clear') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = mobileReportPush.clearReports({ clearPending: Boolean(body?.clearPending) });
+        return sendJson(res, 200, { ...out, status: mobileReportPush.getStatus() });
       }
       if (req.method === 'GET' && pathname === '/api/evolve/chaos/status') {
         return sendJson(res, 200, swarmChaosTester?.getStatus?.() || { ok: false, error: 'not_ready' });
