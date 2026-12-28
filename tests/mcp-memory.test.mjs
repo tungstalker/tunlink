@@ -1,0 +1,409 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+
+import { McpMemoryStore } from '../src/mcp-memory-store.mjs';
+import {
+  CentralMemoryService,
+  MCP_MEMORY_TOOLS,
+  handleMcpMemoryRpc,
+  buildMcpClientConfigs,
+  estimateMemoryTokens
+} from '../src/mcp-memory-service.mjs';
+
+function makeTempDir(prefix = 'tunlink-mcp-mem-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function httpJson({ port, method = 'POST', reqPath = '/mcp/memory', headers = {}, body = null }) {
+  return new Promise((resolve, reject) => {
+    const payload = body !== null ? JSON.stringify(body) : null;
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        method,
+        path: reqPath,
+        headers: {
+          ...(payload !== null ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+          ...headers
+        }
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          try { json = JSON.parse(text); } catch {}
+          resolve({ status: res.statusCode, headers: res.headers, text, json });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (payload !== null) req.write(payload);
+    req.end();
+  });
+}
+
+const HOST_ACTOR = { isAdmin: true, role: 'host', nodeId: 'host-01', agentName: 'host-admin', scopes: ['memory:admin', 'memory:write_shared'] };
+const WORKER_ACTOR = { isAdmin: false, role: 'worker', nodeId: 'node-w1', agentName: 'ollama-worker', modelName: 'qwen3.5:35b' };
+const SMALL_WORKER_ACTOR = { isAdmin: false, role: 'worker', nodeId: 'node-w2', agentName: 'small-worker', modelName: 'qwen2.5:7b', autoDraftSmallModel: true };
+const OTHER_AGENT_ACTOR = { isAdmin: false, role: 'worker', nodeId: 'node-w9', agentName: 'other-agent' };
+
+test('1. Upsert duplicate (namespace, key) updates in place without duplicating', async () => {
+  const dir = makeTempDir();
+  const store = new McpMemoryStore({ dbPath: path.join(dir, 'mcp-memory.sqlite') });
+  const svc = new CentralMemoryService({ store });
+  try {
+    const first = await svc.upsert(
+      {
+        namespace: 'shared/infra',
+        key: 'host_hdd_model_layout',
+        title: 'HDD layout v1',
+        content: 'Models stored on /media/tun/HDD 2TB',
+        tags: ['infra', 'hdd']
+      },
+      HOST_ACTOR
+    );
+    assert.equal(first.created, true);
+
+    const second = await svc.upsert(
+      {
+        namespace: 'shared/infra',
+        key: 'host_hdd_model_layout',
+        title: 'HDD layout v2',
+        content: 'Models stored on /media/tun/HDD 2TB and hot tier on SSD 120GB',
+        tags: ['infra', 'hdd', 'ssd']
+      },
+      HOST_ACTOR
+    );
+    assert.equal(second.created, false);
+    assert.equal(second.record.id, first.record.id);
+    assert.equal(second.record.title, 'HDD layout v2');
+    assert.equal(second.record.created_at, first.record.created_at);
+
+    const stats = await svc.stats();
+    assert.equal(stats.total, 1);
+    assert.equal(stats.fts_count, 1);
+  } finally {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('2. FTS5 search handles Vietnamese diacritics/accentless (incl. đ/d) and cleans up on delete', async () => {
+  const dir = makeTempDir();
+  const store = new McpMemoryStore({ dbPath: path.join(dir, 'mcp-memory.sqlite') });
+  const svc = new CentralMemoryService({ store });
+  try {
+    const r1 = await svc.upsert(
+      {
+        namespace: 'project/tunlink',
+        key: 'nas_os_rule',
+        title: 'Quy tắc đường dẫn NAS',
+        content: 'Chỉ cho phép phân vùng dữ liệu không chứa hệ điều hành làm ổ đĩa NAS chia sẻ.',
+        tags: ['nas', 'duong-dan']
+      },
+      HOST_ACTOR
+    );
+    await svc.upsert(
+      {
+        namespace: 'project/ksna',
+        key: 'arch_note',
+        title: 'Kiến trúc tổng thể',
+        content: 'Dịch vụ chạy cổng nội bộ qua mạng Tailscale.',
+        tags: ['arch']
+      },
+      HOST_ACTOR
+    );
+
+    // Accentless query matching Vietnamese with diacritics & đ
+    const res1 = await svc.search({ query: 'duong dan he dieu hanh', limit: 5 }, WORKER_ACTOR);
+    assert.ok(res1.items.length >= 1);
+    assert.equal(res1.items[0].key, 'nas_os_rule');
+    assert.ok(res1.items[0].score > 0);
+
+    // Diacritic query matching the same record
+    const res2 = await svc.search({ query: 'đường dẫn phân vùng', limit: 5 }, WORKER_ACTOR);
+    assert.ok(res2.items.length >= 1);
+    assert.equal(res2.items[0].key, 'nas_os_rule');
+
+    // Delete and confirm zero stale FTS5 hits
+    await svc.delete({ id: r1.record.id }, HOST_ACTOR);
+    const afterDel = await svc.search({ query: 'duong dan he dieu hanh', limit: 5 }, WORKER_ACTOR);
+    assert.equal(afterDel.items.some((x) => x.key === 'nas_os_rule'), false);
+    const stats = await svc.stats();
+    assert.equal(stats.total, 1);
+    assert.equal(stats.fts_count, 1);
+  } finally {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('3. ACL blocks regular workers from shared/project writes & deletes, isolates agent namespaces, routes small workers to pending drafts, and blocks secrets', async () => {
+  const dir = makeTempDir();
+  const store = new McpMemoryStore({ dbPath: path.join(dir, 'mcp-memory.sqlite') });
+  const svc = new CentralMemoryService({ store });
+  try {
+    const shared = await svc.upsert(
+      {
+        namespace: 'shared/infra',
+        key: 'gateway_ip',
+        title: 'Gateway IP',
+        content: 'Swarm Gateway listens on port 48788 over Tailscale.'
+      },
+      HOST_ACTOR
+    );
+
+    // Regular worker can read shared/infra
+    const got = await svc.get({ id: shared.record.id }, WORKER_ACTOR);
+    assert.equal(got.record.key, 'gateway_ip');
+
+    // Regular worker blocked from writing/deleting shared/infra
+    await assert.rejects(
+      () => svc.upsert({ namespace: 'shared/infra', key: 'bad_write', title: 'Bad', content: 'Polluted' }, WORKER_ACTOR),
+      (e) => e.statusCode === 403 && e.code === 'MEMORY_ACL_DENIED'
+    );
+    await assert.rejects(
+      () => svc.delete({ id: shared.record.id }, WORKER_ACTOR),
+      (e) => e.statusCode === 403 && e.code === 'MEMORY_ACL_DENIED'
+    );
+    await assert.rejects(
+      () => svc.upsert({ namespace: 'project/tunlink', key: 'bad_proj', title: 'Bad', content: 'Polluted' }, WORKER_ACTOR),
+      (e) => e.statusCode === 403 && e.code === 'MEMORY_ACL_DENIED'
+    );
+
+    // Own agent namespace allowed, cross-agent blocked
+    const own = await svc.upsert(
+      { namespace: 'agent/node-w1/ollama-worker', key: 'pref', title: 'Pref', content: 'Prefer concise JSON replies.' },
+      WORKER_ACTOR
+    );
+    assert.equal(own.record.namespace, 'agent/node-w1/ollama-worker');
+    await assert.rejects(
+      () => svc.get({ id: own.record.id }, OTHER_AGENT_ACTOR),
+      (e) => e.statusCode === 403 && e.code === 'MEMORY_ACL_DENIED'
+    );
+    await assert.rejects(
+      () => svc.upsert({ namespace: 'agent/node-w1/ollama-worker', key: 'hack', title: 'H', content: 'Cross write' }, OTHER_AGENT_ACTOR),
+      (e) => e.statusCode === 403 && e.code === 'MEMORY_ACL_DENIED'
+    );
+
+    // Small worker (7B) writing to shared/infra is routed to pending/shared/infra as draft
+    const routed = await svc.upsert(
+      { namespace: 'shared/infra', key: 'new_node_note', title: 'Node Note', content: 'New worker GPU has 8GB VRAM.' },
+      SMALL_WORKER_ACTOR
+    );
+    assert.equal(routed.routedToPending, true);
+    assert.equal(routed.record.namespace, 'pending/shared/infra');
+    assert.equal(routed.record.confidence, 'draft');
+
+    // Draft hidden from default search
+    const hiddenDraft = await svc.search({ query: 'worker GPU 8GB', include_drafts: false }, WORKER_ACTOR);
+    assert.equal(hiddenDraft.items.some((x) => x.key === 'new_node_note'), false);
+
+    // Host approves Draft -> Verified into shared/infra
+    const approved = await svc.approve({ id: routed.record.id }, HOST_ACTOR);
+    assert.equal(approved.record.namespace, 'shared/infra');
+    assert.equal(approved.record.confidence, 'verified');
+    const visibleAfterApprove = await svc.search({ query: 'worker GPU 8GB' }, WORKER_ACTOR);
+    assert.equal(visibleAfterApprove.items.some((x) => x.key === 'new_node_note'), true);
+
+    // Secret guard blocks API keys / Bearer tokens / ephemeral task leases
+    await assert.rejects(
+      () => svc.upsert({ namespace: 'shared/infra', key: 'leak', title: 'Leak', content: 'token sk-tl-abcdef1234567890abcdef' }, HOST_ACTOR),
+      (e) => e.code === 'MEMORY_SECRET_BLOCKED' && e.statusCode === 400
+    );
+    await assert.rejects(
+      () => svc.upsert({ namespace: 'shared/infra', key: 'task_lease:abc', title: 'Lease', content: '{"status":"LEASED","attempt_id":"1"}' }, HOST_ACTOR),
+      (e) => e.code === 'MEMORY_EPHEMERAL_BLOCKED' && e.statusCode === 400
+    );
+  } finally {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('4. Pre-inject strictly caps tokens (<= MEMORY_INJECT_MAX_TOKENS), honors disable_memory_inject, and never throws on timeout', async () => {
+  const dir = makeTempDir();
+  const store = new McpMemoryStore({ dbPath: path.join(dir, 'mcp-memory.sqlite') });
+  const svc = new CentralMemoryService({ store });
+  try {
+    for (let i = 0; i < 6; i += 1) {
+      await svc.upsert(
+        {
+          namespace: 'project/tunlink',
+          key: `arch_long_${i}`,
+          title: `Architecture decision ${i}`,
+          content: `TunLink swarm gateway detail ${i}: `.repeat(25)
+        },
+        HOST_ACTOR
+      );
+    }
+
+    const cap = 150;
+    const injected = await svc.applyPreInjectToCallArgs(
+      { prompt: 'Explain TunLink swarm gateway architecture', project: 'tunlink' },
+      { maxTokens: cap, timeoutMs: 1000 }
+    );
+    assert.ok(injected.prompt.includes('<shared_memory>'));
+    assert.ok(injected.prompt.includes('</shared_memory>'));
+    assert.ok(injected.memoryInjectedTokens <= cap, `expected <= ${cap}, got ${injected.memoryInjectedTokens}`);
+    const blockMatch = injected.prompt.match(/<shared_memory>[\s\S]*?<\/shared_memory>/);
+    assert.ok(blockMatch);
+    assert.ok(estimateMemoryTokens(blockMatch[0]) <= cap);
+
+    // Disabled per task
+    const disabled = await svc.applyPreInjectToCallArgs(
+      { prompt: 'Explain TunLink swarm gateway', disable_memory_inject: true },
+      { maxTokens: cap }
+    );
+    assert.equal(disabled.prompt.includes('<shared_memory>'), false);
+
+    // Simulated slow/failing store never breaks task dispatch
+    const slowStore = {
+      search: () => new Promise((resolve) => setTimeout(() => resolve({ items: [] }), 600))
+    };
+    const slowSvc = new CentralMemoryService({ store: slowStore });
+    const t0 = Date.now();
+    const resSlow = await slowSvc.applyPreInjectToCallArgs(
+      { prompt: 'Hello worker', project: 'tunlink' },
+      { timeoutMs: 80 }
+    );
+    assert.equal(resSlow.prompt, 'Hello worker');
+    assert.ok(Date.now() - t0 < 400);
+  } finally {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('5. Live /mcp/memory HTTP endpoint serves exact 5 MCP tools, handles real JSON-RPC calls, and supports JSONL + SQLite backups', async () => {
+  const dir = makeTempDir();
+  const backupPath = path.join(dir, 'backup.sqlite');
+  const store = new McpMemoryStore({ dbPath: path.join(dir, 'mcp-memory.sqlite') });
+  const svc = new CentralMemoryService({ store });
+
+  const server = http.createServer(async (req, res) => {
+    if (req.url === '/mcp/memory' && req.method === 'POST') {
+      const auth = req.headers.authorization;
+      const actor = auth === 'Bearer host-token' ? HOST_ACTOR : (auth === 'Bearer worker-token' ? WORKER_ACTOR : null);
+      if (!actor) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+      }
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const rpcRes = await handleMcpMemoryRpc({ body: JSON.parse(raw), actor, service: svc, appVersion: '5.25.201' });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify(rpcRes));
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+
+  try {
+    // 1. Unauthorized rejected
+    const unauth = await httpJson({ port, body: { jsonrpc: '2.0', id: 1, method: 'tools/list' } });
+    assert.equal(unauth.status, 401);
+
+    // 2. initialize
+    const init = await httpJson({ port, headers: { Authorization: 'Bearer host-token' }, body: { jsonrpc: '2.0', id: 1, method: 'initialize' } });
+    assert.equal(init.status, 200);
+    assert.equal(init.json.result.serverInfo.name, 'tunlink-mcp-memory');
+
+    // 3. tools/list returns exact 5 tools
+    const toolsList = await httpJson({ port, headers: { Authorization: 'Bearer host-token' }, body: { jsonrpc: '2.0', id: 2, method: 'tools/list' } });
+    const names = toolsList.json.result.tools.map((t) => t.name);
+    assert.deepEqual(names, ['memory_search', 'memory_get', 'memory_upsert', 'memory_delete', 'memory_list_namespaces']);
+    assert.equal(MCP_MEMORY_TOOLS.length, 5);
+
+    // 4. tools/call upsert -> get -> search -> list_namespaces -> delete
+    const up = await httpJson({
+      port,
+      headers: { Authorization: 'Bearer host-token' },
+      body: {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'memory_upsert',
+          arguments: {
+            namespace: 'shared/infra',
+            key: 'tailscale_gw',
+            title: 'Tailscale Gateway',
+            content: 'Central memory served at /mcp/memory over Tailscale.',
+            tags: ['tailscale', 'mcp']
+          }
+        }
+      }
+    });
+    assert.equal(up.json.result.isError, undefined);
+    const createdId = up.json.result.structuredContent.record.id;
+
+    const getRes = await httpJson({
+      port,
+      headers: { Authorization: 'Bearer worker-token' },
+      body: { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'memory_get', arguments: { id: createdId } } }
+    });
+    assert.equal(getRes.json.result.structuredContent.record.key, 'tailscale_gw');
+
+    const searchRes = await httpJson({
+      port,
+      headers: { Authorization: 'Bearer worker-token' },
+      body: { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'memory_search', arguments: { query: 'Tailscale mcp' } } }
+    });
+    assert.equal(searchRes.json.result.structuredContent.items.length, 1);
+
+    const nsRes = await httpJson({
+      port,
+      headers: { Authorization: 'Bearer worker-token' },
+      body: { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'memory_list_namespaces', arguments: {} } }
+    });
+    assert.equal(nsRes.json.result.structuredContent.namespaces[0].namespace, 'shared/infra');
+
+    // Worker delete denied via MCP isError
+    const badDel = await httpJson({
+      port,
+      headers: { Authorization: 'Bearer worker-token' },
+      body: { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'memory_delete', arguments: { id: createdId } } }
+    });
+    assert.equal(badDel.json.result.isError, true);
+    assert.equal(badDel.json.result.structuredContent.code, 'MEMORY_ACL_DENIED');
+
+    // Export JSONL & SQLite online backup before delete
+    const snap = await svc.exportSnapshotJsonl(HOST_ACTOR);
+    assert.equal(snap.count, 1);
+    const bkp = await svc.backupSqlite(backupPath, HOST_ACTOR);
+    assert.equal(bkp.ok, true);
+    assert.ok(fs.statSync(backupPath).size > 0);
+
+    // Host delete succeeds & re-import restores record
+    const delRes = await httpJson({
+      port,
+      headers: { Authorization: 'Bearer host-token' },
+      body: { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'memory_delete', arguments: { namespace: 'shared/infra', key: 'tailscale_gw' } } }
+    });
+    assert.equal(delRes.json.result.structuredContent.deleted, true);
+
+    const reimp = await svc.importSnapshotJsonl(snap.jsonl, HOST_ACTOR);
+    assert.equal(reimp.imported, 1);
+    assert.equal((await svc.stats()).total, 1);
+
+    // Client config snippet generator never leaks raw tokens
+    const cfgs = buildMcpClientConfigs({ tailscaleUrl: 'http://100.64.1.10:48788' });
+    assert.equal(cfgs.endpoint, 'http://100.64.1.10:48788/mcp/memory');
+    assert.ok(JSON.stringify(cfgs).includes('<YOUR_TUNLINK_API_KEY>'));
+  } finally {
+    await new Promise((r) => server.close(r));
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

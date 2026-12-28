@@ -417,6 +417,13 @@ import { detectProjectHarnessRecommendation } from './dev-worktree.mjs';
 import { LearningSignalsManager } from './learning-signals.mjs';
 import { BanditRouter } from './bandit-router.mjs';
 import { LocalMemoryManager } from './local-memory.mjs';
+import { McpMemoryStore } from './mcp-memory-store.mjs';
+import {
+  CentralMemoryService,
+  MCP_MEMORY_TOOLS,
+  handleMcpMemoryRpc,
+  buildMcpClientConfigs
+} from './mcp-memory-service.mjs';
 import { DatasetBuilder } from './dataset-builder.mjs';
 import { LoraTrainer } from './lora-trainer.mjs';
 import { buildClusterDiagnostics } from './cluster-diagnostics.mjs';
@@ -441,7 +448,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.200';
+let APP_VERSION = '5.25.201';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -2165,6 +2172,116 @@ const learningSignals = new LearningSignalsManager({
   }
 });
 const localMemory = new LocalMemoryManager({ dataDir: DATA_DIR });
+const centralMemoryStore = new McpMemoryStore({
+  dbPath: path.join(DATA_DIR, 'mcp-memory.sqlite')
+});
+const centralMemory = new CentralMemoryService({
+  store: centralMemoryStore,
+  getConfig: () => config
+});
+const mcpMemoryRateBuckets = new Map();
+
+function checkMcpMemoryRateLimit(clientKey, limitPerMin = 120) {
+  const key = String(clientKey || 'anon');
+  const now = Date.now();
+  const bucket = (mcpMemoryRateBuckets.get(key) || []).filter((ts) => now - ts < 60_000);
+  if (bucket.length >= limitPerMin) {
+    const oldest = bucket[0] || now;
+    return { ok: false, retryAfterSec: Math.max(1, Math.ceil((60_000 - (now - oldest)) / 1000)) };
+  }
+  bucket.push(now);
+  mcpMemoryRateBuckets.set(key, bucket);
+  if (mcpMemoryRateBuckets.size > 500) {
+    for (const [k, arr] of mcpMemoryRateBuckets.entries()) {
+      if (!arr.length || now - arr[arr.length - 1] > 120_000) mcpMemoryRateBuckets.delete(k);
+    }
+  }
+  return { ok: true };
+}
+
+function resolveMcpMemoryActor(req, clientIp = '') {
+  const headerRole = String(req.headers['x-tunlink-role'] || '').trim().toLowerCase();
+  const headerAgent = String(req.headers['x-tunlink-agent'] || '').trim().slice(0, 64);
+  const headerNode = String(req.headers['x-tunlink-node'] || '').trim().slice(0, 80);
+  const headerModel = String(req.headers['x-tunlink-model'] || '').trim().slice(0, 120);
+
+  // 1. Scoped External API Bearer token (sk-tl-... / x-api-key)
+  if (externalApi.extractBearerKey(req)) {
+    const extAuth = externalApi.authenticateRequest(req, clientIp);
+    if (!extAuth.ok) {
+      return { ok: false, status: extAuth.status || 401, error: extAuth.error || 'Unauthorized' };
+    }
+    const key = extAuth.key || {};
+    const scopes = Array.isArray(key.scopes) ? key.scopes : [];
+    const keyMemRole = String(key.memoryRole || '').trim().toLowerCase();
+    const isTrustedClient = key.scopeType === 'swarm' && ['antigravity', 'opencode', 'hermes', 'openclaw'].includes(String(key.clientType || '').toLowerCase());
+    const keyPrivileged =
+      ['host', 'admin', 'orchestrator', 'reflector'].includes(keyMemRole) ||
+      scopes.includes('memory:write_shared') ||
+      scopes.includes('memory:admin') ||
+      isTrustedClient;
+    // Allow callers to voluntarily downgrade role to 'worker', never escalate
+    const effectiveRole = headerRole === 'worker'
+      ? 'worker'
+      : (keyPrivileged ? (keyMemRole || 'orchestrator') : 'worker');
+    return {
+      ok: true,
+      rateKey: `key:${key.id || key.keyPrefix || clientIp}`,
+      actor: {
+        isAdmin: Boolean(scopes.includes('memory:admin') && headerRole !== 'worker'),
+        role: effectiveRole,
+        nodeId: headerNode || key.targetNodeId || config.nodeId,
+        agentName: headerAgent || key.clientType || key.name || 'agent',
+        scopes: headerRole === 'worker' ? [] : scopes,
+        modelName: headerModel || key.modelPreference || '',
+        autoDraftSmallModel: effectiveRole === 'worker'
+      }
+    };
+  }
+
+  // 2. Paired Swarm Peer auth (Host <-> Worker)
+  const peerAuth = authenticatePeerRequest(req);
+  if (peerAuth?.ok) {
+    const isHostPeer = Boolean(peerAuth.peerNodeId && config.swarms && Object.values(config.swarms).some((sw) => sw?.role === 'member' && sw.hubNodeId === peerAuth.peerNodeId));
+    const effectiveRole = headerRole === 'worker' ? 'worker' : (isHostPeer ? 'host' : 'worker');
+    return {
+      ok: true,
+      rateKey: `peer:${peerAuth.peerNodeId}`,
+      actor: {
+        isAdmin: false,
+        role: effectiveRole,
+        nodeId: peerAuth.peerNodeId,
+        agentName: headerAgent || 'worker',
+        scopes: isHostPeer && effectiveRole !== 'worker' ? ['memory:write_shared'] : [],
+        modelName: headerModel,
+        autoDraftSmallModel: effectiveRole === 'worker'
+      }
+    };
+  }
+
+  // 3. Web Dashboard session or localhost
+  const ctx = getWebAuthContext(req, '/mcp/memory');
+  if (ctx?.ok) {
+    return {
+      ok: true,
+      rateKey: `web:${clientIp || 'local'}`,
+      actor: {
+        isAdmin: true,
+        role: 'host',
+        nodeId: config.nodeId,
+        agentName: headerAgent || 'dashboard-admin',
+        scopes: ['memory:admin', 'memory:write_shared'],
+        modelName: headerModel
+      }
+    };
+  }
+
+  return {
+    ok: false,
+    status: 401,
+    error: 'Unauthorized: provide Bearer API key (sk-tl-...), Swarm Peer auth, or Web session.'
+  };
+}
 
 const modelLab = new ModelLabManager({
   getConfig: () => config,
@@ -2928,6 +3045,7 @@ const swarm = new SwarmOrchestrator({
   cliAutoPilot,
   learningSignals,
   localMemory,
+  centralMemory,
   loraTrainer,
   readAccountOtpFn: readAccountOtpInternal,
   getVmClusterOverview,
@@ -7267,6 +7385,77 @@ async function handleRequestInner(req, res) {
           error: err.message || 'Lỗi xử lý giao thức Liên minh Swarm.'
         });
       }
+    }
+
+    // =========================================================
+    // 1.07. CENTRALIZED MCP SHARED MEMORY (/mcp/memory — Streamable HTTP / SSE)
+    //       Reuses TunLink Bearer API Key / Swarm Peer / Web session auth.
+    // =========================================================
+    if (pathname === '/mcp/memory' || pathname === '/mcp/memory/') {
+      const corsHeaders = {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key, X-TunLink-Role, X-TunLink-Agent, X-TunLink-Node, X-TunLink-Model, Mcp-Session-Id',
+        'Cache-Control': 'no-store'
+      };
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, corsHeaders);
+        return res.end();
+      }
+      const mcpAuth = resolveMcpMemoryActor(req, clientIp);
+      if (!mcpAuth.ok) {
+        res.writeHead(mcpAuth.status || 401, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        return res.end(JSON.stringify({ ok: false, code: 'UNAUTHORIZED', error: mcpAuth.error }));
+      }
+      const rl = checkMcpMemoryRateLimit(mcpAuth.rateKey, 120);
+      if (!rl.ok) {
+        res.writeHead(429, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Retry-After': String(rl.retryAfterSec) });
+        return res.end(JSON.stringify({ ok: false, code: 'RATE_LIMITED', error: `Rate limit exceeded. Retry after ${rl.retryAfterSec}s.` }));
+      }
+      if (req.method === 'GET') {
+        const wantsSse = String(req.headers.accept || '').toLowerCase().includes('text/event-stream');
+        if (wantsSse) {
+          res.writeHead(200, {
+            ...corsHeaders,
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            Connection: 'keep-alive',
+            'X-Accel-Buffering': 'no'
+          });
+          res.write(`event: endpoint\ndata: /mcp/memory\n\n`);
+          const pingTimer = setInterval(() => {
+            try { res.write(`: ping\n\n`); } catch {}
+          }, 25_000);
+          if (typeof pingTimer.unref === 'function') pingTimer.unref();
+          req.on('close', () => clearInterval(pingTimer));
+          return;
+        }
+        res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        return res.end(JSON.stringify({
+          ok: true,
+          protocolVersion: '2024-11-05',
+          server: { name: 'tunlink-mcp-memory', version: APP_VERSION },
+          tools: MCP_MEMORY_TOOLS
+        }));
+      }
+      if (req.method === 'POST') {
+        let body = {};
+        try {
+          body = await readJsonBody(req);
+        } catch (parseErr) {
+          res.writeHead(400, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          return res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: `Invalid JSON: ${parseErr.message}` } }));
+        }
+        const rpcRes = await handleMcpMemoryRpc({
+          body,
+          actor: mcpAuth.actor,
+          service: centralMemory,
+          appVersion: APP_VERSION
+        });
+        res.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        return res.end(JSON.stringify(rpcRes));
+      }
+      res.writeHead(405, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
     }
 
     // =========================================================
@@ -15800,6 +15989,167 @@ async function handleRequestInner(req, res) {
         });
         return sendJson(res, 200, { ...out, state: localMemory.getPublicState() });
       }
+      // === CENTRALIZED MCP SHARED MEMORY REST API (SQLite FTS5) ===
+      if (req.method === 'GET' && pathname === '/api/memory/entries') {
+        try {
+          const query = url.searchParams.get('q') || url.searchParams.get('query') || '';
+          const nsParam = url.searchParams.get('namespace') || url.searchParams.get('namespaces') || '';
+          const confidence = url.searchParams.get('confidence') || '';
+          const includeDrafts = url.searchParams.get('include_drafts') === '1' || confidence === 'draft' || confidence === 'all' || !confidence;
+          const limit = Number(url.searchParams.get('limit') || 50);
+          const offset = Number(url.searchParams.get('offset') || 0);
+          const tags = url.searchParams.get('tags') || '';
+          const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
+          const [resData, stats] = await Promise.all([
+            centralMemory.search({ query, namespaces: nsParam ? [nsParam] : [], tags, confidence, include_drafts: includeDrafts, limit, offset }, adminActor),
+            centralMemory.stats()
+          ]);
+          return sendJson(res, 200, { ...resData, stats });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'MEMORY_ERROR', error: err.message });
+        }
+      }
+      if (req.method === 'GET' && pathname === '/api/memory/entry') {
+        try {
+          const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
+          const out = await centralMemory.get({
+            id: url.searchParams.get('id') || '',
+            namespace: url.searchParams.get('namespace') || '',
+            key: url.searchParams.get('key') || ''
+          }, adminActor);
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, err.statusCode || 404, { ok: false, code: err.code || 'MEMORY_ERROR', error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/memory/upsert') {
+        const body = await readJsonBody(req);
+        try {
+          const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: body.source_agent || 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
+          const out = await centralMemory.upsert(body, adminActor);
+          const stats = await centralMemory.stats();
+          return sendJson(res, 200, { ...out, stats });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'MEMORY_ERROR', error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/memory/approve') {
+        const body = await readJsonBody(req);
+        try {
+          const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
+          const out = await centralMemory.approve({ id: body.id || '', targetNamespace: body.target_namespace || body.targetNamespace || '' }, adminActor);
+          const stats = await centralMemory.stats();
+          return sendJson(res, 200, { ...out, stats });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'MEMORY_ERROR', error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/memory/delete') {
+        const body = await readJsonBody(req);
+        try {
+          const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
+          const out = await centralMemory.delete({ id: body.id || '', namespace: body.namespace || '', key: body.key || '' }, adminActor);
+          const stats = await centralMemory.stats();
+          return sendJson(res, 200, { ...out, stats });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'MEMORY_ERROR', error: err.message });
+        }
+      }
+      if (req.method === 'DELETE' && pathname.startsWith('/api/memory/entries/')) {
+        const id = decodeURIComponent(pathname.slice('/api/memory/entries/'.length));
+        try {
+          const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
+          const out = await centralMemory.delete({ id }, adminActor);
+          const stats = await centralMemory.stats();
+          return sendJson(res, 200, { ...out, stats });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 404, { ok: false, code: err.code || 'MEMORY_ERROR', error: err.message });
+        }
+      }
+      if (req.method === 'GET' && pathname === '/api/memory/namespaces') {
+        try {
+          const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
+          const [nsRes, stats] = await Promise.all([
+            centralMemory.listNamespaces(adminActor),
+            centralMemory.stats()
+          ]);
+          return sendJson(res, 200, { ...nsRes, stats });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'MEMORY_ERROR', error: err.message });
+        }
+      }
+      if (req.method === 'GET' && pathname === '/api/memory/config') {
+        const tsInfo = await detectTailscale().catch(() => null);
+        const port = Number(config.httpPort) || 48788;
+        const lanUrl = `http://${getPrimaryLanIp()}:${port}`;
+        const tailscaleUrl = tsInfo?.selfIp ? `http://${tsInfo.selfIp}:${port}` : '';
+        const publicBase = tunnel.getActivePublicUrl() || config.publicUrl || '';
+        const mcpConfigs = buildMcpClientConfigs({ baseUrl: publicBase || lanUrl, tailscaleUrl, lanUrl });
+        const stats = await centralMemory.stats().catch(() => ({ total: 0, verified: 0, inferred: 0, draft: 0, namespaces: 0, fts_count: 0 }));
+        return sendJson(res, 200, {
+          ok: true,
+          memoryAutoInject: config.memoryAutoInject !== false,
+          memoryInjectMaxTokens: Number(process.env.MEMORY_INJECT_MAX_TOKENS || config.memoryInjectMaxTokens || 600),
+          envOverrideMaxTokens: process.env.MEMORY_INJECT_MAX_TOKENS ? Number(process.env.MEMORY_INJECT_MAX_TOKENS) : null,
+          dbPath: centralMemoryStore.dbPath,
+          stats,
+          mcpConfigs
+        });
+      }
+      if (req.method === 'POST' && pathname === '/api/memory/config') {
+        const body = await readJsonBody(req);
+        if (typeof body.memoryAutoInject === 'boolean') {
+          config.memoryAutoInject = body.memoryAutoInject;
+        }
+        if (body.memoryInjectMaxTokens !== undefined) {
+          const mt = Math.max(100, Math.min(4000, Math.round(Number(body.memoryInjectMaxTokens) || 600)));
+          config.memoryInjectMaxTokens = mt;
+        }
+        saveConfig(config);
+        return sendJson(res, 200, {
+          ok: true,
+          memoryAutoInject: config.memoryAutoInject !== false,
+          memoryInjectMaxTokens: Number(config.memoryInjectMaxTokens || 600)
+        });
+      }
+      if (req.method === 'GET' && pathname === '/api/memory/snapshot') {
+        try {
+          const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
+          const fmt = String(url.searchParams.get('format') || 'jsonl').toLowerCase();
+          if (fmt === 'sqlite') {
+            const tmpSnap = path.join(os.tmpdir(), `tunlink-mcp-memory-${Date.now()}.sqlite`);
+            await centralMemory.backupSqlite(tmpSnap, adminActor);
+            const buf = fs.readFileSync(tmpSnap);
+            try { fs.unlinkSync(tmpSnap); } catch {}
+            res.writeHead(200, {
+              'Content-Type': 'application/octet-stream',
+              'Content-Disposition': 'attachment; filename="tunlink-mcp-memory.sqlite"',
+              'Content-Length': String(buf.length)
+            });
+            return res.end(buf);
+          }
+          const snap = await centralMemory.exportSnapshotJsonl(adminActor);
+          res.writeHead(200, {
+            'Content-Type': 'application/x-ndjson; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="tunlink-mcp-memory.jsonl"'
+          });
+          return res.end(snap.jsonl || '');
+        } catch (err) {
+          return sendJson(res, err.statusCode || 500, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/memory/snapshot/import') {
+        const body = await readJsonBody(req);
+        try {
+          const adminActor = { isAdmin: true, role: 'host', nodeId: config.nodeId, agentName: 'dashboard-admin', scopes: ['memory:admin', 'memory:write_shared'] };
+          const out = await centralMemory.importSnapshotJsonl(body.jsonl || '', adminActor);
+          const stats = await centralMemory.stats();
+          return sendJson(res, 200, { ...out, stats });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+        }
+      }
+
       if (req.method === 'DELETE' && pathname.startsWith('/api/memory/')) {
         const id = decodeURIComponent(pathname.slice('/api/memory/'.length));
         try {
@@ -22893,6 +23243,8 @@ async function handleRequestInner(req, res) {
           model: modelToUse,
           messages: Array.isArray(body.messages) ? body.messages : [],
           prompt: promptText,
+          project: body.project || '',
+          disable_memory_inject: Boolean(body.disable_memory_inject || body.disableMemoryInject),
           rootTaskId,
           noRelay: Boolean(body.noRelay),
           ...(typeof body.think === 'boolean' ? { think: body.think } : {})
@@ -27332,7 +27684,7 @@ async function handleRequestInner(req, res) {
       const SPA_TAB_SLUGS = new Set([
         'home', 'control', 'ai', 'swarm', 'workflow', 'workflows',
         'daily', 'daily-tasks', 'dailytasks', 'worklog', 'worklogs',
-        'audit', 'worklog-audit',
+        'audit', 'worklog-audit', 'memory', 'mcp-memory',
         'alliance', 'models', 'bench', 'model-lab', 'aipool', 'cloud',
         'ecosystem', 'watchdog', 'vms', 'vm', 'explorer', 'files', 'terminal', 'term',
         'bridge', 'customize', 'guide', 'feedback', 'security', 'tools'
@@ -28082,6 +28434,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { taskLeaseManager.stopSweeper(); } catch {}
     try { studioModules.stopAll(); } catch {}
     try { integrationHub.flush?.(); } catch {}
+    try { centralMemoryStore.close().catch(() => {}); } catch {}
     try { tunnel.stop(); } catch {}
     clearTimeout(forceTimer);
     process.exit(0);

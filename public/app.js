@@ -43,6 +43,7 @@ const TAB_TO_SLUG = {
   'tab-daily-tasks': 'daily',
   'tab-worklog': 'worklog',
   'tab-audit': 'audit',
+  'tab-memory': 'memory',
   'tab-alliance': 'alliance',
   'tab-model-lab': 'models',
   'tab-aipool': 'aipool',
@@ -75,6 +76,8 @@ const SLUG_TO_TAB = {
   worklogs: 'tab-worklog',
   audit: 'tab-audit',
   'worklog-audit': 'tab-audit',
+  memory: 'tab-memory',
+  'mcp-memory': 'tab-memory',
   alliance: 'tab-alliance',
   models: 'tab-model-lab',
   bench: 'tab-model-lab',
@@ -4012,6 +4015,9 @@ function switchWorkspaceTab(tabId, { pushHistory = true, subview = '' } = {}) {
   }
   if (tabId === 'tab-workflow' && typeof loadWorkflowOverview === 'function') {
     loadWorkflowOverview(true);
+  }
+  if (tabId === 'tab-memory' && typeof window.loadMcpMemoryTab === 'function') {
+    window.loadMcpMemoryTab();
   }
   if (window.TunLinkWorklogDaily && typeof window.TunLinkWorklogDaily.onTabShown === 'function') {
     window.TunLinkWorklogDaily.onTabShown(tabId);
@@ -30765,4 +30771,337 @@ if (document.readyState === 'loading') {
   } else {
     bindEvents();
   }
+})();
+
+// =========================================================
+// Centralized MCP Shared Memory Dashboard (/memory)
+// =========================================================
+(function initMcpMemoryUi() {
+  let state = {
+    entries: [],
+    namespaces: [],
+    stats: { total: 0, verified: 0, inferred: 0, draft: 0, namespaces: 0 },
+    mcpConfigs: null,
+    searchTimer: null,
+    bound: false
+  };
+
+  function updateStatsUi(stats = {}) {
+    state.stats = stats || state.stats;
+    const totalEl = document.getElementById('mcp-mem-total-pill');
+    const draftEl = document.getElementById('mcp-mem-draft-pill');
+    const nsEl = document.getElementById('mcp-mem-ns-pill');
+    const navBadge = document.getElementById('nav-memory-draft-badge');
+    const total = Number(stats.total || 0);
+    const draft = Number(stats.draft || 0);
+    const ns = Number(stats.namespaces || 0);
+    if (totalEl) {
+      totalEl.textContent = `${total} bản ghi`;
+      totalEl.className = `pill ${total > 0 ? 'pill-ok' : 'pill-idle'}`;
+    }
+    if (draftEl) {
+      draftEl.textContent = `${draft} draft`;
+      draftEl.className = `pill ${draft > 0 ? 'pill-warn' : 'pill-idle'}`;
+    }
+    if (nsEl) nsEl.textContent = `${ns} namespace`;
+    if (navBadge) {
+      navBadge.textContent = String(draft);
+      navBadge.classList.toggle('hidden', draft <= 0);
+    }
+  }
+
+  function renderNamespaceOptions(namespaces = []) {
+    state.namespaces = Array.isArray(namespaces) ? namespaces : [];
+    const sel = document.getElementById('mcp-mem-filter-ns');
+    const dl = document.getElementById('mcp-mem-ns-datalist');
+    if (sel) {
+      const prev = sel.value;
+      sel.innerHTML = '<option value="">Tất cả namespaces</option>' +
+        state.namespaces.map((n) => `<option value="${escapeHtml(n.namespace)}">${escapeHtml(n.namespace)} (${n.total})</option>`).join('');
+      if (prev && state.namespaces.some((n) => n.namespace === prev)) sel.value = prev;
+    }
+    if (dl) {
+      const presets = new Set(['shared/infra', 'shared/conventions', 'project/tunlink']);
+      for (const n of state.namespaces) if (n?.namespace) presets.add(n.namespace);
+      dl.innerHTML = Array.from(presets).map((v) => `<option value="${escapeHtml(v)}"></option>`).join('');
+    }
+  }
+
+  function renderEntries(items = []) {
+    state.entries = Array.isArray(items) ? items : [];
+    const listEl = document.getElementById('mcp-mem-list');
+    if (!listEl) return;
+    if (state.entries.length === 0) {
+      listEl.innerHTML = '<p class="muted small-text">Chưa có bản ghi memory nào khớp bộ lọc. Bấm "➕ Thêm memory" để tạo bản ghi dài hạn đầu tiên.</p>';
+      return;
+    }
+    listEl.innerHTML = state.entries.map((item) => {
+      const isDraft = item.confidence === 'draft';
+      const confPill = isDraft
+        ? '<span class="pill pill-warn">📝 draft</span>'
+        : item.confidence === 'inferred'
+        ? '<span class="pill pill-blue">ℹ️ inferred</span>'
+        : '<span class="pill pill-ok">✅ verified</span>';
+      const tagsHtml = Array.isArray(item.tags) && item.tags.length > 0
+        ? `<div class="mcp-mem-tags">${item.tags.map((t) => `<span class="pill pill-idle">#${escapeHtml(t)}</span>`).join('')}</div>`
+        : '';
+      const scoreHtml = item.score !== undefined && item.score !== 1
+        ? ` • BM25: ${escapeHtml(String(item.score))}`
+        : '';
+      const updated = item.updated_at ? new Date(item.updated_at).toLocaleString('vi-VN') : '';
+      const approveBtn = isDraft
+        ? `<button type="button" class="btn btn-xs btn-accent" data-mcp-approve="${escapeHtml(item.id)}">✅ Duyệt</button>`
+        : '';
+      return `
+        <div class="mcp-mem-card${isDraft ? ' is-draft' : ''}">
+          <div class="mcp-mem-card-head">
+            <div style="min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${escapeHtml(item.title || item.key)}</strong>
+                ${confPill}
+                <span class="pill pill-blue">${escapeHtml(item.namespace)}</span>
+                <code class="small-text">${escapeHtml(item.key)}</code>
+              </div>
+              <div class="proj-path">
+                Nguồn: ${escapeHtml(item.source_node || '—')} / ${escapeHtml(item.source_agent || '—')} • Cập nhật: ${escapeHtml(updated)}${scoreHtml}
+              </div>
+            </div>
+            <div class="btn-group">
+              ${approveBtn}
+              <button type="button" class="btn btn-xs btn-ghost" data-mcp-edit="${escapeHtml(item.id)}">✏️ Sửa</button>
+              <button type="button" class="btn btn-danger-xs" data-mcp-del="${escapeHtml(item.id)}">🗑️ Xóa</button>
+            </div>
+          </div>
+          <div class="mcp-mem-body">${escapeHtml(item.content || '')}</div>
+          ${tagsHtml}
+        </div>`;
+    }).join('');
+  }
+
+  function renderConfigs(cfg) {
+    if (!cfg) return;
+    const autoEl = document.getElementById('mcp-mem-auto-inject');
+    const maxEl = document.getElementById('mcp-mem-max-tokens');
+    if (autoEl) autoEl.checked = cfg.memoryAutoInject !== false;
+    if (maxEl && cfg.memoryInjectMaxTokens) maxEl.value = String(cfg.memoryInjectMaxTokens);
+    state.mcpConfigs = cfg.mcpConfigs || null;
+    const epEl = document.getElementById('mcp-mem-endpoint-label');
+    if (epEl && state.mcpConfigs?.endpoint) epEl.textContent = state.mcpConfigs.endpoint;
+    for (const key of ['antigravity', 'opencode', 'hermes']) {
+      const pre = document.getElementById(`mcp-mem-cfg-${key}`);
+      if (pre && state.mcpConfigs?.[key]) {
+        pre.textContent = JSON.stringify(state.mcpConfigs[key], null, 2);
+      }
+    }
+  }
+
+  async function loadConfig() {
+    try {
+      const res = await fetch('/api/memory/config');
+      const data = await safeReadJson(res);
+      if (res.ok && data?.ok) {
+        renderConfigs(data);
+        if (data.stats) updateStatsUi(data.stats);
+      }
+    } catch {}
+  }
+
+  async function loadNamespaces() {
+    try {
+      const res = await fetch('/api/memory/namespaces');
+      const data = await safeReadJson(res);
+      if (res.ok && data?.ok) {
+        renderNamespaceOptions(data.namespaces || []);
+        if (data.stats) updateStatsUi(data.stats);
+      }
+    } catch {}
+  }
+
+  async function loadEntries() {
+    const q = document.getElementById('mcp-mem-search')?.value.trim() || '';
+    const ns = document.getElementById('mcp-mem-filter-ns')?.value || '';
+    const conf = document.getElementById('mcp-mem-filter-conf')?.value || 'all';
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (ns) params.set('namespace', ns);
+    if (conf && conf !== 'all') params.set('confidence', conf);
+    else params.set('include_drafts', '1');
+    params.set('limit', '60');
+    try {
+      const res = await fetch(`/api/memory/entries?${params.toString()}`);
+      const data = await safeReadJson(res);
+      if (!res.ok || !data?.ok) {
+        const listEl = document.getElementById('mcp-mem-list');
+        if (listEl) listEl.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(data?.error || `HTTP ${res.status}`)}</p>`;
+        return;
+      }
+      renderEntries(data.items || []);
+      if (data.stats) updateStatsUi(data.stats);
+    } catch (err) {
+      const listEl = document.getElementById('mcp-mem-list');
+      if (listEl) listEl.innerHTML = `<p class="small-text" style="color:var(--danger-ink);">⚠️ ${escapeHtml(err?.message || 'Lỗi tải dữ liệu')}</p>`;
+    }
+  }
+
+  async function refreshAll() {
+    await Promise.all([loadConfig(), loadNamespaces(), loadEntries()]);
+  }
+
+  function openForm(item = null) {
+    const form = document.getElementById('mcp-mem-form');
+    if (!form) return;
+    form.classList.remove('hidden');
+    document.getElementById('mcp-mem-edit-mode').value = item ? 'edit' : 'create';
+    document.getElementById('mcp-mem-namespace').value = item?.namespace || 'shared/infra';
+    document.getElementById('mcp-mem-key').value = item?.key || '';
+    document.getElementById('mcp-mem-title').value = item?.title || '';
+    document.getElementById('mcp-mem-content').value = item?.content || '';
+    document.getElementById('mcp-mem-tags').value = Array.isArray(item?.tags) ? item.tags.join(', ') : '';
+    document.getElementById('mcp-mem-confidence').value = item?.confidence || 'verified';
+    document.getElementById('mcp-mem-title')?.focus();
+  }
+
+  async function saveConfigPatch(patch) {
+    try {
+      const res = await fetch('/api/memory/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+      });
+      const data = await safeReadJson(res);
+      if (res.ok && data?.ok) showToast('✅ Đã lưu cài đặt tự động nạp Memory.');
+      else showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
+    } catch (err) {
+      showToast(`❌ ${err?.message || 'Lỗi lưu cấu hình'}`);
+    }
+  }
+
+  function copyJson(text, label) {
+    if (!text) return showToast('⚠️ Chưa tải xong cấu hình MCP.');
+    navigator.clipboard?.writeText(text).then(
+      () => showToast(`📋 Đã copy cấu hình MCP cho ${label}!`),
+      () => showToast('⚠️ Không thể copy vào clipboard.')
+    );
+  }
+
+  function bindOnce() {
+    if (state.bound) return;
+    state.bound = true;
+
+    document.getElementById('btn-mcp-mem-add')?.addEventListener('click', () => openForm(null));
+    document.getElementById('btn-mcp-mem-cancel')?.addEventListener('click', () => {
+      document.getElementById('mcp-mem-form')?.classList.add('hidden');
+    });
+    document.getElementById('btn-mcp-mem-refresh')?.addEventListener('click', refreshAll);
+    document.getElementById('btn-mcp-mem-toggle-cfg')?.addEventListener('click', () => {
+      document.getElementById('mcp-mem-config-box')?.classList.toggle('hidden');
+    });
+    document.getElementById('btn-mcp-mem-close-cfg')?.addEventListener('click', () => {
+      document.getElementById('mcp-mem-config-box')?.classList.add('hidden');
+    });
+    document.getElementById('btn-mcp-mem-copy-cfg')?.addEventListener('click', () => {
+      if (!state.mcpConfigs) return showToast('⚠️ Chưa tải xong cấu hình MCP.');
+      copyJson(JSON.stringify(state.mcpConfigs.antigravity, null, 2), 'Antigravity (xem thêm OpenCode/Hermes ở nút Xem cấu hình Client)');
+      document.getElementById('mcp-mem-config-box')?.classList.remove('hidden');
+    });
+    document.getElementById('mcp-mem-config-box')?.addEventListener('click', (e) => {
+      const btn = e.target?.closest?.('[data-mcp-copy]');
+      if (!btn) return;
+      const client = btn.getAttribute('data-mcp-copy');
+      if (state.mcpConfigs?.[client]) {
+        copyJson(JSON.stringify(state.mcpConfigs[client], null, 2), client);
+      }
+    });
+
+    document.getElementById('mcp-mem-auto-inject')?.addEventListener('change', (e) => {
+      saveConfigPatch({ memoryAutoInject: Boolean(e.target?.checked) });
+    });
+    document.getElementById('mcp-mem-max-tokens')?.addEventListener('change', (e) => {
+      const v = Number(e.target?.value || 600);
+      saveConfigPatch({ memoryInjectMaxTokens: v });
+    });
+
+    document.getElementById('mcp-mem-search')?.addEventListener('input', () => {
+      if (state.searchTimer) clearTimeout(state.searchTimer);
+      state.searchTimer = setTimeout(loadEntries, 200);
+    });
+    document.getElementById('mcp-mem-filter-ns')?.addEventListener('change', loadEntries);
+    document.getElementById('mcp-mem-filter-conf')?.addEventListener('change', loadEntries);
+
+    document.getElementById('mcp-mem-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const tagsRaw = document.getElementById('mcp-mem-tags')?.value || '';
+      const payload = {
+        namespace: document.getElementById('mcp-mem-namespace')?.value.trim() || '',
+        key: document.getElementById('mcp-mem-key')?.value.trim() || '',
+        title: document.getElementById('mcp-mem-title')?.value.trim() || '',
+        content: document.getElementById('mcp-mem-content')?.value.trim() || '',
+        tags: tagsRaw.split(',').map((t) => t.trim()).filter(Boolean),
+        confidence: document.getElementById('mcp-mem-confidence')?.value || 'verified'
+      };
+      try {
+        const res = await fetch('/api/memory/upsert', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await safeReadJson(res);
+        if (!res.ok || !data?.ok) {
+          return showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
+        }
+        document.getElementById('mcp-mem-form')?.classList.add('hidden');
+        showToast(data.created ? '✅ Đã thêm memory mới.' : '✅ Đã cập nhật memory hiện có.');
+        refreshAll();
+      } catch (err) {
+        showToast(`❌ ${err?.message || 'Lỗi lưu memory'}`);
+      }
+    });
+
+    document.getElementById('mcp-mem-list')?.addEventListener('click', async (e) => {
+      const approveBtn = e.target?.closest?.('[data-mcp-approve]');
+      if (approveBtn) {
+        const id = approveBtn.getAttribute('data-mcp-approve');
+        try {
+          const res = await fetch('/api/memory/approve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id })
+          });
+          const data = await safeReadJson(res);
+          if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
+          showToast('✅ Đã duyệt Draft → Verified!');
+          refreshAll();
+        } catch (err) {
+          showToast(`❌ ${err?.message || 'Lỗi duyệt memory'}`);
+        }
+        return;
+      }
+      const editBtn = e.target?.closest?.('[data-mcp-edit]');
+      if (editBtn) {
+        const id = editBtn.getAttribute('data-mcp-edit');
+        const item = state.entries.find((x) => x.id === id);
+        if (item) openForm(item);
+        return;
+      }
+      const delBtn = e.target?.closest?.('[data-mcp-del]');
+      if (delBtn) {
+        const id = delBtn.getAttribute('data-mcp-del');
+        if (!confirm('Xóa bản ghi memory này khỏi SQLite tập trung?')) return;
+        try {
+          const res = await fetch(`/api/memory/entries/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          const data = await safeReadJson(res);
+          if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
+          showToast('🗑️ Đã xóa memory.');
+          refreshAll();
+        } catch (err) {
+          showToast(`❌ ${err?.message || 'Lỗi xóa memory'}`);
+        }
+      }
+    });
+  }
+
+  window.loadMcpMemoryTab = function () {
+    bindOnce();
+    refreshAll();
+  };
 })();

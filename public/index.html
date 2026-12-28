@@ -320,6 +320,7 @@
             <a href="/daily" class="tab-btn" data-tab="tab-daily-tasks" data-slug="daily"><span class="nav-ic">📅</span><span>Daily Task</span><span id="nav-daily-badge" class="nav-badge hidden">0</span></a>
             <a href="/worklog" class="tab-btn" data-tab="tab-worklog" data-slug="worklog"><span class="nav-ic">📋</span><span>Log công việc</span><span id="nav-worklog-badge" class="nav-badge hidden">0</span></a>
             <a href="/audit" class="tab-btn" data-tab="tab-audit" data-slug="audit"><span class="nav-ic">🩺</span><span>Kiểm chứng AI</span><span id="nav-audit-badge" class="nav-badge hidden">0</span></a>
+            <a href="/memory" class="tab-btn" data-tab="tab-memory" data-slug="memory"><span class="nav-ic">🧠</span><span>Bộ nhớ AI (MCP)</span><span id="nav-memory-draft-badge" class="nav-badge hidden">0</span></a>
 
             <div class="sidebar-section-label sidebar-group-label" data-easy="1">TÀI KHOẢN, API &amp; CẤP TOKEN</div>
             <a href="/aipool" class="tab-btn" data-tab="tab-aipool" data-slug="aipool" data-subview="all" data-easy="1"><span class="nav-ic">🔑</span><span>Kho API &amp; Xoay vòng AI</span></a>
@@ -4752,6 +4753,140 @@
 
               <div id="wlp-list" class="wld-feed mt-12">
                 <p class="muted small-text">Đang tải Log công việc...</p>
+              </div>
+            </section>
+          </div>
+
+          <!-- TAB: Centralized MCP Shared Memory (/memory) -->
+          <div id="tab-memory" class="tab-pane hidden">
+            <section class="card">
+              <div class="card-head">
+                <div>
+                  <h2>🧠 Bộ nhớ AI tập trung (MCP Shared Memory — SQLite FTS5)</h2>
+                  <p class="muted small-text" style="margin:4px 0 0;">
+                    1 nguồn trí nhớ dài hạn duy nhất (WAL + FTS5 BM25) dùng chung cho Antigravity, OpenCode, Hermes và Ollama workers qua Tailscale/LAN. Không lưu trạng thái task tạm thời hay secret/token thật.
+                  </p>
+                </div>
+                <div class="btn-group">
+                  <span id="mcp-mem-total-pill" class="pill pill-idle">0 bản ghi</span>
+                  <span id="mcp-mem-draft-pill" class="pill pill-idle">0 draft</span>
+                  <span id="mcp-mem-ns-pill" class="pill pill-idle">0 namespace</span>
+                </div>
+              </div>
+
+              <div class="mcp-mem-toolbar mt-12">
+                <div class="btn-group" style="flex-wrap:wrap;">
+                  <button type="button" id="btn-mcp-mem-add" class="btn btn-primary btn-xs">➕ Thêm memory</button>
+                  <button type="button" id="btn-mcp-mem-copy-cfg" class="btn btn-accent btn-xs">📋 Copy cấu hình MCP JSON</button>
+                  <button type="button" id="btn-mcp-mem-toggle-cfg" class="btn btn-secondary btn-xs">🔌 Xem cấu hình Client</button>
+                  <a href="/api/memory/snapshot?format=jsonl" class="btn btn-ghost btn-xs" target="_blank" rel="noopener">⬇️ Export JSONL</a>
+                  <a href="/api/memory/snapshot?format=sqlite" class="btn btn-ghost btn-xs" target="_blank" rel="noopener">💾 Backup SQLite</a>
+                </div>
+                <div class="mcp-mem-inject-ctrl">
+                  <label class="checkbox-inline" title="Tự động tìm top verified memories và nạp <shared_memory> khi giao việc cho local AI workers">
+                    <input type="checkbox" id="mcp-mem-auto-inject" checked />
+                    <span>⚡ Tự động nạp Memory khi giao task</span>
+                  </label>
+                  <label class="small-text muted" style="display:flex;align-items:center;gap:6px;">
+                    Max tokens:
+                    <input type="number" id="mcp-mem-max-tokens" min="100" max="4000" step="50" value="600" style="width:78px;" />
+                  </label>
+                </div>
+              </div>
+
+              <div id="mcp-mem-config-box" class="mcp-mem-config-box hidden mt-12">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <strong>🔌 Cấu hình MCP JSON (Endpoint: <code id="mcp-mem-endpoint-label">/mcp/memory</code>)</strong>
+                  <button type="button" id="btn-mcp-mem-close-cfg" class="btn btn-xs btn-ghost">✖ Đóng</button>
+                </div>
+                <p class="muted small-text mt-4">
+                  Thay <code>&lt;YOUR_TUNLINK_API_KEY&gt;</code> bằng API Key tạo ở mục <strong>Cấp mã API Token (/v1)</strong>. Token thật không bao giờ hiển thị sẵn ở đây.
+                </p>
+                <div class="mcp-mem-cfg-grid mt-8">
+                  <div>
+                    <div class="mcp-mem-cfg-head">
+                      <span class="small-text"><strong>Antigravity</strong></span>
+                      <button type="button" class="btn btn-xs btn-ghost" data-mcp-copy="antigravity">📋 Copy</button>
+                    </div>
+                    <pre id="mcp-mem-cfg-antigravity" class="mcp-mem-code"></pre>
+                  </div>
+                  <div>
+                    <div class="mcp-mem-cfg-head">
+                      <span class="small-text"><strong>OpenCode</strong></span>
+                      <button type="button" class="btn btn-xs btn-ghost" data-mcp-copy="opencode">📋 Copy</button>
+                    </div>
+                    <pre id="mcp-mem-cfg-opencode" class="mcp-mem-code"></pre>
+                  </div>
+                  <div>
+                    <div class="mcp-mem-cfg-head">
+                      <span class="small-text"><strong>Hermes</strong></span>
+                      <button type="button" class="btn btn-xs btn-ghost" data-mcp-copy="hermes">📋 Copy</button>
+                    </div>
+                    <pre id="mcp-mem-cfg-hermes" class="mcp-mem-code"></pre>
+                  </div>
+                </div>
+              </div>
+
+              <form id="mcp-mem-form" class="task-form mcp-mem-form hidden mt-12">
+                <input type="hidden" id="mcp-mem-edit-mode" value="create" />
+                <div class="form-row">
+                  <label>
+                    <span>Namespace *</span>
+                    <input id="mcp-mem-namespace" type="text" placeholder="shared/infra hoặc project/tunlink" required list="mcp-mem-ns-datalist" />
+                    <datalist id="mcp-mem-ns-datalist"></datalist>
+                  </label>
+                  <label>
+                    <span>Key (duy nhất trong namespace) *</span>
+                    <input id="mcp-mem-key" type="text" placeholder="vd: host_hdd_model_layout" required />
+                  </label>
+                  <label>
+                    <span>Độ tin cậy</span>
+                    <select id="mcp-mem-confidence">
+                      <option value="verified">✅ verified (Đã xác minh)</option>
+                      <option value="inferred">ℹ️ inferred (Suy luận)</option>
+                      <option value="draft">📝 draft (Chờ duyệt)</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>
+                    <span>Tiêu đề *</span>
+                    <input id="mcp-mem-title" type="text" placeholder="Tóm tắt ngắn gọn" required />
+                  </label>
+                  <label>
+                    <span>Tags (phân cách bằng dấu phẩy)</span>
+                    <input id="mcp-mem-tags" type="text" placeholder="infra, sqlite, hdd" />
+                  </label>
+                </div>
+                <label>
+                  <span>Nội dung dài hạn (không dán mật khẩu / API key / token thật) *</span>
+                  <textarea id="mcp-mem-content" rows="4" placeholder="Kiến trúc, quy ước repo, IP/vai trò node, nguyên nhân gốc lỗi đã sửa..." required></textarea>
+                </label>
+                <div class="form-footer">
+                  <span class="muted small-text">Upsert theo <code>(namespace, key)</code> — tự cập nhật bản ghi cũ, không tạo trùng.</span>
+                  <div class="btn-group">
+                    <button type="button" id="btn-mcp-mem-cancel" class="btn btn-ghost btn-xs">Hủy</button>
+                    <button type="submit" class="btn btn-primary btn-xs">💾 Lưu Memory</button>
+                  </div>
+                </div>
+              </form>
+
+              <div class="mcp-mem-filters mt-12">
+                <input id="mcp-mem-search" type="search" placeholder="🔍 Tìm FTS5 (hỗ trợ tiếng Việt có dấu / không dấu)..." />
+                <select id="mcp-mem-filter-ns">
+                  <option value="">Tất cả namespaces</option>
+                </select>
+                <select id="mcp-mem-filter-conf">
+                  <option value="all">Mọi trạng thái</option>
+                  <option value="verified">✅ verified</option>
+                  <option value="draft">📝 draft (chờ duyệt)</option>
+                  <option value="inferred">ℹ️ inferred</option>
+                </select>
+                <button type="button" id="btn-mcp-mem-refresh" class="btn btn-secondary btn-xs">🔄 Làm mới</button>
+              </div>
+
+              <div id="mcp-mem-list" class="files-list mt-12">
+                <p class="muted small-text">Đang tải bộ nhớ tập trung...</p>
               </div>
             </section>
           </div>

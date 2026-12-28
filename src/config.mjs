@@ -482,6 +482,11 @@ export function loadConfig() {
         changed = true;
       }
       if (typeof parsed.autoModelSwitch !== 'boolean') { parsed.autoModelSwitch = true; changed = true; }
+      if (typeof parsed.memoryAutoInject !== 'boolean') { parsed.memoryAutoInject = true; changed = true; }
+      if (!Number.isFinite(Number(parsed.memoryInjectMaxTokens)) || Number(parsed.memoryInjectMaxTokens) <= 0) {
+        parsed.memoryInjectMaxTokens = Number(process.env.MEMORY_INJECT_MAX_TOKENS || 600);
+        changed = true;
+      }
       {
         const preset = cloneAutonomousPreset();
         for (const key of ['localRuntimeSwitcher', 'modelTierStorage', 'taskLease', 'postTaskEvolution', 'tunlinkConstitution']) {
@@ -690,6 +695,8 @@ export function loadConfig() {
     parallelLocalEngines: true,
     strataIdleAutoStopMin: 10,
     autoModelSwitch: true,
+    memoryAutoInject: true,
+    memoryInjectMaxTokens: Number(process.env.MEMORY_INJECT_MAX_TOKENS || 600),
     localRuntimeSwitcher: cloneAutonomousPreset().localRuntimeSwitcher,
     modelTierStorage: cloneAutonomousPreset().modelTierStorage,
     taskLease: cloneAutonomousPreset().taskLease,
