@@ -58,7 +58,7 @@ import {
   buildExecutionWaves
 } from './workflow-engine.mjs';
 import { analyzeProjectDependencyMatrix } from './project-matrix.mjs';
-import { buildProfileCapabilityPrompt, mergeProfileHarness } from './mcp-memory-profiles.mjs';
+import { buildProfileCapabilityPrompt, mergeProfileHarness, normalizeProfileSlug } from './mcp-memory-profiles.mjs';
 import { extractNasActionsFromReply } from './nas-webdav.mjs';
 import { buildVmSummaryForAiPrompt, extractVmActionsFromReply } from './vm-manager.mjs';
 import { getToolsStatus as defaultGetToolsStatus, buildInstalledToolsPromptBlock } from './tool-installer.mjs';
@@ -2583,11 +2583,16 @@ export class SwarmOrchestrator {
       }
     }
 
-    // Backfill profile_id and is_shared_with_project on legacy conversations non-destructively
+    // Backfill profileSlug, profile_id and is_shared_with_project on legacy conversations non-destructively
     for (const c of this.conversations) {
       if (!c) continue;
-      if (!c.profile_id || typeof c.profile_id !== 'string') {
-        c.profile_id = 'default';
+      const normProf = normalizeProfileSlug(c.profileSlug || c.profile_id || 'default') || 'default';
+      if (c.profileSlug !== normProf) {
+        c.profileSlug = normProf;
+        convsDirty = true;
+      }
+      if (c.profile_id !== normProf) {
+        c.profile_id = normProf;
         convsDirty = true;
       }
       if (typeof c.is_shared_with_project !== 'boolean') {
@@ -2600,7 +2605,7 @@ export class SwarmOrchestrator {
     if (msgsDirty) saveJsonArray(this.chatPath, this.chatMessages, 800);
   }
 
-  getConversations({ workspaceKey = null, includeArchived = true, profileId = '', lockedProfiles = null } = {}) {
+  getConversations({ workspaceKey = null, includeArchived = true, profileSlug = '', profileId = '', strictProfile = false, lockedProfiles = null } = {}) {
     const counts = new Map();
     const previews = new Map();
     for (const m of this.chatMessages) {
@@ -2608,38 +2613,43 @@ export class SwarmOrchestrator {
       counts.set(cid, (counts.get(cid) || 0) + 1);
       previews.set(cid, String(m.text || '').replace(/\s+/g, ' ').trim().slice(0, 80));
     }
-    const targetProfile = String(profileId || '').trim().toLowerCase();
+    const rawProfile = profileSlug || profileId || '';
+    const targetProfile = rawProfile ? (normalizeProfileSlug(rawProfile) || 'default') : '';
     const list = (this.conversations || [])
       .filter((c) => workspaceKey === null || (c.workspaceKey || '') === workspaceKey)
       .filter((c) => includeArchived || !c.archived)
       .filter((c) => {
-        const cProf = String(c.profile_id || 'default').trim().toLowerCase() || 'default';
+        const cProf = normalizeProfileSlug(c.profileSlug || c.profile_id || 'default') || 'default';
         const isShared = Boolean(c.is_shared_with_project);
         if (!isShared && lockedProfiles instanceof Set && lockedProfiles.has(cProf)) {
           return false;
         }
         if (targetProfile) {
-          return cProf === targetProfile || isShared;
+          return strictProfile ? (cProf === targetProfile) : (cProf === targetProfile || isShared);
         }
         return true;
       })
-      .map((c) => ({
-        ...c,
-        workspaceKey: c.workspaceKey || makeWorkspaceKey(c.hostNodeId, c.projectId),
-        profile_id: String(c.profile_id || 'default').trim().toLowerCase() || 'default',
-        is_shared_with_project: Boolean(c.is_shared_with_project),
-        pinned: Boolean(c.pinned),
-        pinnedAt: c.pinned ? (c.pinnedAt || c.updatedAt || c.createdAt || null) : null,
-        starred: Boolean(c.starred),
-        archived: Boolean(c.archived),
-        archivedAt: c.archived ? (c.archivedAt || null) : null,
-        titleLockedByUser: Boolean(c.titleLockedByUser),
-        titleSource: c.titleSource || 'default',
-        projectName: c.projectName || '',
-        nodeName: c.nodeName || '',
-        messageCount: counts.get(c.id) || 0,
-        preview: previews.get(c.id) || ''
-      }))
+      .map((c) => {
+        const cProf = normalizeProfileSlug(c.profileSlug || c.profile_id || 'default') || 'default';
+        return {
+          ...c,
+          workspaceKey: c.workspaceKey || makeWorkspaceKey(c.hostNodeId, c.projectId),
+          profileSlug: cProf,
+          profile_id: cProf,
+          is_shared_with_project: Boolean(c.is_shared_with_project),
+          pinned: Boolean(c.pinned),
+          pinnedAt: c.pinned ? (c.pinnedAt || c.updatedAt || c.createdAt || null) : null,
+          starred: Boolean(c.starred),
+          archived: Boolean(c.archived),
+          archivedAt: c.archived ? (c.archivedAt || null) : null,
+          titleLockedByUser: Boolean(c.titleLockedByUser),
+          titleSource: c.titleSource || 'default',
+          projectName: c.projectName || '',
+          nodeName: c.nodeName || '',
+          messageCount: counts.get(c.id) || 0,
+          preview: previews.get(c.id) || ''
+        };
+      })
       .sort((a, b) => {
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
         const ta = new Date((a.pinned ? a.pinnedAt : null) || a.updatedAt || a.createdAt || 0).getTime();
@@ -2649,11 +2659,11 @@ export class SwarmOrchestrator {
     return list;
   }
 
-  createConversation({ hostNodeId = '', projectId = '', title = '', projectName = '', nodeName = '', profileId = 'default', isSharedWithProject = false } = {}) {
+  createConversation({ hostNodeId = '', projectId = '', title = '', projectName = '', nodeName = '', profileSlug = '', profileId = '', isSharedWithProject = false } = {}) {
     const now = new Date().toISOString();
     const cleanHost = String(hostNodeId || '').trim();
     const cleanProj = String(projectId || '').trim();
-    const cleanProfile = String(profileId || 'default').trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[-._]+|[-._]+$/g, '') || 'default';
+    const cleanProfile = normalizeProfileSlug(profileSlug || profileId || 'default') || 'default';
     const workspaceKey = makeWorkspaceKey(cleanHost, cleanProj);
     const cleanTitle = String(title || '').trim().slice(0, 90);
     const isCustomTitle = Boolean(cleanTitle && !isGenericConversationTitle(cleanTitle));
@@ -2661,6 +2671,7 @@ export class SwarmOrchestrator {
       id: `conv-${crypto.randomBytes(5).toString('hex')}`,
       title: cleanTitle || 'Hội thoại mới',
       workspaceKey,
+      profileSlug: cleanProfile,
       profile_id: cleanProfile,
       is_shared_with_project: Boolean(isSharedWithProject),
       hostNodeId: cleanProj ? cleanHost : '',
@@ -3198,22 +3209,39 @@ export class SwarmOrchestrator {
     return removed;
   }
 
-  resolveOrCreateConversation({ conversationId = '', hostNodeId = '', projectId = '', projectName = '', nodeName = '', profileId = 'default' } = {}) {
+  resolveOrCreateConversation({ conversationId = '', hostNodeId = '', projectId = '', projectName = '', nodeName = '', profileSlug = '', profileId = 'default' } = {}) {
+    const cleanProfile = normalizeProfileSlug(profileSlug || profileId || 'default') || 'default';
     if (conversationId) {
       const existing = this.conversations.find((c) => c.id === conversationId);
-      if (existing) return existing;
+      if (existing) {
+        const existingProf = normalizeProfileSlug(existing.profileSlug || existing.profile_id || 'default') || 'default';
+        if (existingProf === cleanProfile || Boolean(existing.is_shared_with_project)) {
+          return existing;
+        }
+      }
     }
-    const cleanProfile = String(profileId || 'default').trim().toLowerCase() || 'default';
     const wsKey = makeWorkspaceKey(hostNodeId, projectId);
-    const latestInWs = this.getConversations({ workspaceKey: wsKey, includeArchived: false, profileId: cleanProfile })[0]
-      || this.getConversations({ workspaceKey: wsKey, profileId: cleanProfile })[0];
+    const latestInWs = this.getConversations({ workspaceKey: wsKey, includeArchived: false, profileSlug: cleanProfile, profileId: cleanProfile })[0]
+      || this.getConversations({ workspaceKey: wsKey, profileSlug: cleanProfile, profileId: cleanProfile })[0];
     if (latestInWs) {
       return this.conversations.find((c) => c.id === latestInWs.id) || latestInWs;
     }
-    return this.createConversation({ hostNodeId, projectId, projectName, nodeName, profileId: cleanProfile, title: wsKey ? 'Hội thoại mới' : 'Hội thoại chung' });
+    return this.createConversation({ hostNodeId, projectId, projectName, nodeName, profileSlug: cleanProfile, profileId: cleanProfile, title: wsKey ? 'Hội thoại mới' : 'Hội thoại chung' });
   }
 
-  getChatHistory(limit = 60, conversationId = '') {
+  getChatHistory(limit = 60, conversationId = '', { profileSlug = '' } = {}) {
+    const hasProfileFilter = Boolean(profileSlug);
+    if (hasProfileFilter) {
+      const targetProfile = normalizeProfileSlug(profileSlug) || 'default';
+      if (!conversationId) return [];
+      const conv = this.conversations.find((c) => c.id === conversationId);
+      if (conv) {
+        const cProf = normalizeProfileSlug(conv.profileSlug || conv.profile_id || 'default') || 'default';
+        if (cProf !== targetProfile && !conv.is_shared_with_project) return [];
+      } else {
+        return [];
+      }
+    }
     const list = conversationId
       ? this.chatMessages.filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === conversationId)
       : this.chatMessages;
@@ -3283,14 +3311,26 @@ export class SwarmOrchestrator {
     };
   }
 
-  getConversationContextUsage({ conversationId = '', leadAi = null, roster = [], loadedContextLength = 0 } = {}) {
-    const targetConvId = String(conversationId || '').trim()
-      || this.conversations[0]?.id
-      || DEFAULT_CONVERSATION_ID;
-    const conv = this.conversations.find((c) => c.id === targetConvId) || null;
+  getConversationContextUsage({ conversationId = '', leadAi = null, roster = [], loadedContextLength = 0, profileSlug = '' } = {}) {
+    const hasProfileFilter = Boolean(profileSlug);
+    const targetProfile = hasProfileFilter ? (normalizeProfileSlug(profileSlug) || 'default') : '';
+    let targetConvId = String(conversationId || '').trim();
+    if (!targetConvId && !hasProfileFilter) {
+      targetConvId = this.conversations[0]?.id || DEFAULT_CONVERSATION_ID;
+    }
+    let conv = targetConvId ? (this.conversations.find((c) => c.id === targetConvId) || null) : null;
+    if (hasProfileFilter && conv) {
+      const cProf = normalizeProfileSlug(conv.profileSlug || conv.profile_id || 'default') || 'default';
+      if (cProf !== targetProfile && !conv.is_shared_with_project) {
+        conv = null;
+        targetConvId = '';
+      }
+    } else if (hasProfileFilter && targetConvId && !conv) {
+      targetConvId = '';
+    }
     const cfg = this.getConfig ? (this.getConfig() || {}) : {};
     const historyWindow = Math.max(2, Math.min(120, Number(cfg.chatContextMessages) || 32));
-    const activeMsgs = this.getActiveContextMessages(targetConvId, { limit: historyWindow });
+    const activeMsgs = targetConvId ? this.getActiveContextMessages(targetConvId, { limit: historyWindow }) : [];
     const effLead = leadAi || cfg.leadAi || {};
     const safeRoster = Array.isArray(roster) ? [...roster] : [];
     const hasSelf = safeRoster.some((r) => r && (r.isSelf || (cfg.nodeId && r.nodeId === cfg.nodeId)));
@@ -3435,9 +3475,12 @@ export class SwarmOrchestrator {
   appendChat(msg) {
     const now = msg.createdAt || new Date().toISOString();
     const convId = msg.conversationId || DEFAULT_CONVERSATION_ID;
+    const conv = this.conversations.find((c) => c.id === convId);
+    const msgProfileSlug = normalizeProfileSlug(msg.profileSlug || msg.profile_id || conv?.profileSlug || conv?.profile_id || 'default') || 'default';
     const entry = {
       id: msg.id || `msg-${crypto.randomBytes(5).toString('hex')}`,
       conversationId: convId,
+      profileSlug: msgProfileSlug,
       role: msg.role || 'assistant', // user | assistant | system
       sender: msg.sender || 'TunLink',
       text: msg.text || '',
@@ -3452,7 +3495,6 @@ export class SwarmOrchestrator {
       this.chatMessages = this.chatMessages.slice(-800);
     }
     saveJsonArray(this.chatPath, this.chatMessages, 800);
-    const conv = this.conversations.find((c) => c.id === convId);
     if (conv) {
       conv.updatedAt = now;
       saveJsonArray(this.conversationsPath, this.conversations, 200);
@@ -6772,7 +6814,7 @@ export class SwarmOrchestrator {
   }
 
   // Main Entry: Start a Chat / Auto-Swarm Job (returns immediately with jobId, runs async with live updates!)
-  async submitChatRequest({ text, attachments = [], mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', nasFolder = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', memoryProfile = '', workflowOverride = null, callback = null }) {
+  async submitChatRequest({ text, attachments = [], mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', nasFolder = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', profileSlug = '', memoryProfile = '', workflowOverride = null, callback = null }) {
     const cleanAttachments = (Array.isArray(attachments) ? attachments : [])
       .filter((a) => a && typeof a === 'object' && a.id)
       .slice(0, 8)
@@ -6993,13 +7035,15 @@ export class SwarmOrchestrator {
     }
 
     // Resolve or create isolated conversation thread for this Project / Workspace & Profile
+    const resolvedProfileSlug = normalizeProfileSlug(profileSlug || memoryProfile || 'default') || 'default';
     const activeConv = this.resolveOrCreateConversation({
       conversationId,
       hostNodeId: resolvedHostId,
       projectId: resolvedProjectId,
       projectName: resolvedProjectShortName,
       nodeName: resolvedNodeName,
-      profileId: memoryProfile || 'default'
+      profileSlug: resolvedProfileSlug,
+      profileId: resolvedProfileSlug
     });
     const activeConvId = activeConv.id;
     let convMetaDirty = false;
@@ -7030,15 +7074,16 @@ export class SwarmOrchestrator {
       saveJsonArray(this.conversationsPath, this.conversations, 200);
     }
 
-    const cleanMemoryProfile = String(memoryProfile || '').trim().toLowerCase();
+    const cleanMemoryProfile = resolvedProfileSlug;
     // Record user message in chat (scoped strictly to activeConvId)
     const userMsg = this.appendChat({
       conversationId: activeConvId,
+      profileSlug: resolvedProfileSlug,
       role: 'user',
       sender,
       text: displayText,
       attachments: cleanAttachments,
-      meta: { mode, leadAi: chosenLead, routingReason: finalRoutingReason, hostNodeId: resolvedHostId, projectId: resolvedProjectId, swarmId: targetSwarmId, ...(cleanMemoryProfile ? { memoryProfile: cleanMemoryProfile } : {}) }
+      meta: { mode, leadAi: chosenLead, routingReason: finalRoutingReason, hostNodeId: resolvedHostId, projectId: resolvedProjectId, swarmId: targetSwarmId, profileSlug: resolvedProfileSlug, memoryProfile: cleanMemoryProfile }
     });
 
     const jobId = `swarm-${crypto.randomBytes(5).toString('hex')}`;
@@ -7136,6 +7181,7 @@ export class SwarmOrchestrator {
 
     const assistantMsg = this.appendChat({
       conversationId: activeConvId,
+      profileSlug: resolvedProfileSlug,
       role: 'assistant',
       sender: `🧠 ${chosenLead.nodeName} (${chosenLead.engine === 'local-ai' ? chosenLead.model : chosenLead.engine})`,
       text: mode === 'direct'

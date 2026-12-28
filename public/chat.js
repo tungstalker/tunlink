@@ -10,6 +10,13 @@ let lastWorkspaceTreeFingerprint = '';
 let pollTimer = null;
 let activeDailyTab = 'tasks';
 let activeConversationId = '';
+let profileSwitchSeq = 0;
+let chatFetchAbortCtrl = null;
+let pendingProfileSwitchPick = false;
+let forceEmptyNewConv = false;
+let currentProfileSlug = (() => {
+  try { return String(localStorage.getItem('tunlink_mcp_memory_profile') || 'default').trim().toLowerCase() || 'default'; } catch { return 'default'; }
+})();
 let expandedWorkspaceKeys = new Set(['']);
 const MAX_VISIBLE_CONVS_PER_PROJECT = 5;
 const expandedAllWorkspaces = new Set();
@@ -1026,27 +1033,42 @@ function showChatView() {
   } catch {}
 }
 
-async function fetchChatState() {
-  if (chatFetchInFlight) return chatFetchInFlight;
-  chatFetchInFlight = (async () => {
+async function fetchChatState({ force = false, seq = profileSwitchSeq, expectedProfile = null, _retrying = false } = {}) {
+  if (!force && chatFetchInFlight) return chatFetchInFlight;
+  if (force && chatFetchAbortCtrl) {
+    try { chatFetchAbortCtrl.abort(); } catch {}
+    chatFetchAbortCtrl = null;
+    chatFetchInFlight = null;
+  }
+  const reqSeq = seq;
+  const activeProf = String(expectedProfile || getActiveChatMemoryProfile() || 'default').trim().toLowerCase() || 'default';
+  const requestedConvId = activeConversationId || '';
+  const stateCtrl = new AbortController();
+  chatFetchAbortCtrl = stateCtrl;
+  const runPromise = (async () => {
     try {
-      const activeProf = getActiveChatMemoryProfile();
       const params = new URLSearchParams();
-      if (activeConversationId) params.set('conversationId', activeConversationId);
-      if (activeProf && activeProf !== 'default') params.set('profile', activeProf);
-      const qs = params.toString() ? `?${params.toString()}` : '';
-      const profTok = (() => { try { return sessionStorage.getItem(`tunlink_profile_token:${activeProf.toLowerCase()}`) || ''; } catch { return ''; } })();
-      const stateCtrl = new AbortController();
+      if (requestedConvId) params.set('conversationId', requestedConvId);
+      else if (forceEmptyNewConv) params.set('conversationId', '__new__');
+      params.set('profile', activeProf);
+      const qs = `?${params.toString()}`;
+      const profTok = (() => { try { return sessionStorage.getItem(`tunlink_profile_token:${activeProf}`) || ''; } catch { return ''; } })();
       const stateTimer = setTimeout(() => stateCtrl.abort(), 12000);
       let res;
       try {
         res = await fetch(`/api/chat/state${qs}`, {
           cache: 'no-store',
           signal: stateCtrl.signal,
-          headers: profTok ? { 'X-TunLink-Profile-Token': profTok } : {}
+          headers: {
+            'X-TunLink-Memory-Profile': activeProf,
+            ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {})
+          }
         });
       } finally {
         clearTimeout(stateTimer);
+      }
+      if (reqSeq !== profileSwitchSeq || activeProf !== String(getActiveChatMemoryProfile() || 'default').trim().toLowerCase()) {
+        return;
       }
       if (res.status === 401) {
         const errData = await res.clone().json().catch(() => null);
@@ -1062,8 +1084,8 @@ async function fetchChatState() {
             const uData = await safeReadJson(uRes);
             if (uRes.ok && uData?.ok && uData.token) {
               try { sessionStorage.setItem(`tunlink_profile_token:${(errData.profile || activeProf).toLowerCase()}`, uData.token); } catch {}
-              chatFetchInFlight = null;
-              return fetchChatState();
+              if (chatFetchInFlight === runPromise) chatFetchInFlight = null;
+              return fetchChatState({ force: true, seq: reqSeq, expectedProfile: activeProf });
             }
             showToast(`❌ ${uData?.error || 'Mật khẩu không đúng.'}`);
           }
@@ -1078,6 +1100,9 @@ async function fetchChatState() {
       if (!res.ok) return;
       const incoming = await res.json().catch(() => null);
       if (!incoming || typeof incoming !== 'object') return;
+      if (reqSeq !== profileSwitchSeq || activeProf !== String(getActiveChatMemoryProfile() || 'default').trim().toLowerCase()) {
+        return;
+      }
       if (optimisticPendingTurn && optimisticPendingTurn.convId === (activeConversationId || incoming?.activeConversationId)) {
         const alreadyInServer = (incoming.messages || []).some((m) => m.role === 'user' && m.text === optimisticPendingTurn.userMsg.text && Math.abs(new Date(m.createdAt).getTime() - optimisticPendingTurn.createdAt) < 15000);
         if (!alreadyInServer && Array.isArray(incoming.messages)) {
@@ -1085,15 +1110,33 @@ async function fetchChatState() {
         }
       }
       chatState = incoming;
-      syncActiveConversationWithState();
+      const prevConvId = requestedConvId;
+      syncActiveConversationWithState(incoming.activeConversationId || '');
+      const hasConvs = Array.isArray(incoming.conversations) && incoming.conversations.length > 0;
+      if (!hasConvs || !activeConversationId) {
+        chatState.messages = [];
+        forceEmptyNewConv = true;
+      } else {
+        forceEmptyNewConv = false;
+      }
+      syncConversationUrlForProfile(activeConversationId);
+      if (!_retrying && activeConversationId && activeConversationId !== prevConvId && activeConversationId !== (incoming.activeConversationId || '')) {
+        if (chatFetchInFlight === runPromise) chatFetchInFlight = null;
+        return fetchChatState({ force: true, seq: reqSeq, expectedProfile: activeProf, _retrying: true });
+      }
       renderState();
-    } catch {
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
     } finally {
-      chatFetchInFlight = null;
-      scheduleChatPoll();
+      if (chatFetchAbortCtrl === stateCtrl) chatFetchAbortCtrl = null;
+      if (chatFetchInFlight === runPromise) {
+        chatFetchInFlight = null;
+        scheduleChatPoll();
+      }
     }
   })();
-  return chatFetchInFlight;
+  chatFetchInFlight = runPromise;
+  return runPromise;
 }
 
 function formatDlBytes(bytes) {
@@ -4457,6 +4500,7 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false,
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'X-TunLink-Memory-Profile': activeProf,
         ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {})
       },
       body: JSON.stringify({
@@ -4468,6 +4512,8 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false,
         projectId: proj.projectId || '',
         nasFolder,
         conversationId: activeConversationId || '',
+        profileSlug: activeProf,
+        profileId: activeProf,
         memoryProfile: getActiveChatMemoryProfile(),
         requestAlliance: allyChoice.enabled,
         allianceScope: allyChoice.scope,
@@ -4616,6 +4662,7 @@ const CHAT_DOCK_WS_STORAGE_KEY = 'tunlink_chat_right_dock_by_ws_v2';
 const CHAT_QP_WS_PREFIX = 'tunlink_chat_qp_ws_v2:';
 const CHAT_SCRATCH_WS_PREFIX = 'tunlink_chat_scratch_ws_v2:';
 const CHAT_CONV_BY_WS_KEY = 'tunlink_chat_conv_by_ws_v1';
+const CHAT_CONV_BY_PROFILE_WS_KEY = 'tunlink_chat_conv_by_profile_ws_v1';
 
 function getActiveWorkspaceKey() {
   const ap = getActiveWorkspaceProject();
@@ -4631,18 +4678,79 @@ function getSavedConvMap() {
   }
 }
 
-function saveActiveConversationForWorkspace(wsKey, convId) {
+function getSavedProfileConvMap() {
   try {
-    const map = getSavedConvMap();
-    if (convId) map[wsKey || '__global__'] = convId;
-    else delete map[wsKey || '__global__'];
-    localStorage.setItem(CHAT_CONV_BY_WS_KEY, JSON.stringify(map));
-  } catch {}
+    const parsed = JSON.parse(sessionStorage.getItem(CHAT_CONV_BY_PROFILE_WS_KEY) || '{}');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
-function getSavedConversationForWorkspace(wsKey) {
-  const map = getSavedConvMap();
-  return map[wsKey || '__global__'] || '';
+function saveActiveConversationForWorkspace(wsKey, convId, profileSlug = '') {
+  const cleanProf = String(profileSlug || getActiveChatMemoryProfile() || 'default').trim().toLowerCase() || 'default';
+  const k = `${cleanProf}::${wsKey || '__global__'}`;
+  try {
+    const pMap = getSavedProfileConvMap();
+    if (convId) pMap[k] = convId;
+    else delete pMap[k];
+    sessionStorage.setItem(CHAT_CONV_BY_PROFILE_WS_KEY, JSON.stringify(pMap));
+  } catch {}
+  if (cleanProf === 'default') {
+    try {
+      const map = getSavedConvMap();
+      if (convId) map[wsKey || '__global__'] = convId;
+      else delete map[wsKey || '__global__'];
+      localStorage.setItem(CHAT_CONV_BY_WS_KEY, JSON.stringify(map));
+    } catch {}
+  }
+}
+
+function getSavedConversationForWorkspace(wsKey, profileSlug = '') {
+  const cleanProf = String(profileSlug || getActiveChatMemoryProfile() || 'default').trim().toLowerCase() || 'default';
+  const k = `${cleanProf}::${wsKey || '__global__'}`;
+  const pMap = getSavedProfileConvMap();
+  if (pMap[k]) return pMap[k];
+  if (cleanProf === 'default') {
+    const map = getSavedConvMap();
+    return map[wsKey || '__global__'] || '';
+  }
+  return '';
+}
+
+function syncConversationUrlForProfile(validConvId = '') {
+  try {
+    const url = new URL(window.location.href);
+    let changed = false;
+    for (const key of ['chatId', 'conversationId']) {
+      if (url.searchParams.has(key)) {
+        const cur = url.searchParams.get(key) || '';
+        if (!validConvId) {
+          url.searchParams.delete(key);
+          changed = true;
+        } else if (cur !== validConvId) {
+          url.searchParams.set(key, validConvId);
+          changed = true;
+        }
+      }
+    }
+    if (url.hash && /(?:^|[&#?])(chatId|conversationId)=/i.test(url.hash)) {
+      const rawHash = url.hash.replace(/^#/, '');
+      const hParams = new URLSearchParams(rawHash);
+      for (const key of ['chatId', 'conversationId']) {
+        if (hParams.has(key)) {
+          if (!validConvId) hParams.delete(key);
+          else hParams.set(key, validConvId);
+          changed = true;
+        }
+      }
+      const nextHash = hParams.toString();
+      url.hash = nextHash ? `#${nextHash}` : '';
+    }
+    if (changed) {
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  } catch {}
 }
 
 function getDefaultDockConfig(isProject = false) {
@@ -6225,22 +6333,63 @@ function updateActiveWorkspaceBadge() {
   }
 }
 
-function syncActiveConversationWithState() {
+function syncActiveConversationWithState(serverSuggestedConvId = '') {
   const convs = chatState?.conversations || [];
+  const activeProf = getActiveChatMemoryProfile();
   const wsKey = getActiveWorkspaceKey();
   expandedWorkspaceKeys.add(wsKey);
+
+  // If this profile has NO conversations at all, show clean empty "Hội thoại mới" state
+  if (convs.length === 0) {
+    pendingProfileSwitchPick = false;
+    activeConversationId = '';
+    forceEmptyNewConv = true;
+    saveActiveConversationForWorkspace(wsKey, '', activeProf);
+    lastMsgFingerprint = '';
+    return;
+  }
+
+  // If we just switched profile, prefer saved conv for (profile, wsKey) or latest conv across this profile
+  if (pendingProfileSwitchPick) {
+    pendingProfileSwitchPick = false;
+    const savedId = getSavedConversationForWorkspace(wsKey, activeProf);
+    const savedInProf = savedId ? convs.find((c) => c.id === savedId) : null;
+    const pick = savedInProf
+      || convs.find((c) => (c.workspaceKey || '') === wsKey && !c.archived)
+      || convs.find((c) => !c.archived)
+      || convs[0];
+    if (pick) {
+      activeConversationId = pick.id;
+      const pickWsKey = pick.workspaceKey || '';
+      if (pickWsKey !== wsKey) {
+        const sel = document.getElementById('sel-project');
+        const nextVal = pick.hostNodeId && pick.projectId ? JSON.stringify({ hostNodeId: pick.hostNodeId, projectId: pick.projectId }) : '';
+        if (sel) {
+          sel.value = nextVal;
+          try { localStorage.setItem('tunlink_chat_active_project_v1', nextVal); } catch {}
+        }
+        expandedWorkspaceKeys.add(pickWsKey);
+      }
+      saveActiveConversationForWorkspace(pickWsKey, pick.id, activeProf);
+      forceEmptyNewConv = false;
+      lastMsgFingerprint = '';
+      return;
+    }
+  }
 
   // If current activeConversationId still exists and belongs to current workspace, keep it
   const curObj = convs.find((c) => c.id === activeConversationId);
   if (curObj && (curObj.workspaceKey || '') === wsKey) {
+    forceEmptyNewConv = false;
     return;
   }
 
-  // Try saved conversation for this workspace
-  const savedId = getSavedConversationForWorkspace(wsKey);
+  // Try saved conversation for this (profile, workspace)
+  const savedId = getSavedConversationForWorkspace(wsKey, activeProf);
   const savedObj = convs.find((c) => c.id === savedId && (c.workspaceKey || '') === wsKey);
   if (savedObj) {
     activeConversationId = savedObj.id;
+    forceEmptyNewConv = false;
     lastMsgFingerprint = '';
     return;
   }
@@ -6250,10 +6399,28 @@ function syncActiveConversationWithState() {
     || convs.find((c) => (c.workspaceKey || '') === wsKey);
   if (firstInWs) {
     activeConversationId = firstInWs.id;
-    saveActiveConversationForWorkspace(wsKey, activeConversationId);
+    saveActiveConversationForWorkspace(wsKey, activeConversationId, activeProf);
+    forceEmptyNewConv = false;
+    lastMsgFingerprint = '';
+  } else if (serverSuggestedConvId && convs.some((c) => c.id === serverSuggestedConvId)) {
+    const sug = convs.find((c) => c.id === serverSuggestedConvId);
+    activeConversationId = sug.id;
+    const sugWsKey = sug.workspaceKey || '';
+    if (sugWsKey !== wsKey) {
+      const sel = document.getElementById('sel-project');
+      const nextVal = sug.hostNodeId && sug.projectId ? JSON.stringify({ hostNodeId: sug.hostNodeId, projectId: sug.projectId }) : '';
+      if (sel) {
+        sel.value = nextVal;
+        try { localStorage.setItem('tunlink_chat_active_project_v1', nextVal); } catch {}
+      }
+      expandedWorkspaceKeys.add(sugWsKey);
+    }
+    saveActiveConversationForWorkspace(sugWsKey, sug.id, activeProf);
+    forceEmptyNewConv = false;
     lastMsgFingerprint = '';
   } else {
     activeConversationId = '';
+    forceEmptyNewConv = true;
   }
 }
 
@@ -6575,10 +6742,11 @@ window.togglePinConversation = async function (convId) {
   closeConvActionMenu();
   if (!conv) return;
   try {
+    const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/update', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: convId, pinned: !conv.pinned })
+      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      body: JSON.stringify({ conversationId: convId, pinned: !conv.pinned, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không cập nhật được'}`);
@@ -6595,10 +6763,11 @@ window.toggleStarConversation = async function (convId) {
   closeConvActionMenu();
   if (!conv) return;
   try {
+    const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/update', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: convId, starred: !conv.starred })
+      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      body: JSON.stringify({ conversationId: convId, starred: !conv.starred, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không cập nhật được'}`);
@@ -6620,8 +6789,8 @@ window.toggleShareConversation = async function (convId) {
   try {
     const res = await fetch('/api/chat/conversations/update', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {}) },
-      body: JSON.stringify({ conversationId: convId, is_shared_with_project: nextShared })
+      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf, ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {}) },
+      body: JSON.stringify({ conversationId: convId, is_shared_with_project: nextShared, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không cập nhật được'}`);
@@ -6639,10 +6808,11 @@ window.toggleArchiveConversation = async function (convId) {
   if (!conv) return;
   const nextArchived = !conv.archived;
   try {
+    const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/update', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: convId, archived: nextArchived })
+      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      body: JSON.stringify({ conversationId: convId, archived: nextArchived, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không cập nhật được'}`);
@@ -6696,10 +6866,11 @@ window.commitInlineRenameConversation = async function (convId, newTitleRaw) {
     return;
   }
   try {
+    const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/rename', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: convId, title: clean })
+      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      body: JSON.stringify({ conversationId: convId, title: clean, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) {
@@ -6719,10 +6890,11 @@ window.autoTitleConversationAction = async function (convId) {
   closeConvActionMenu();
   showToast('✨ AI đang đọc nội dung để đặt tiêu đề phù hợp...');
   try {
+    const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/auto-title', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: convId })
+      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      body: JSON.stringify({ conversationId: convId, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không tự đặt tiêu đề được'}`);
@@ -6810,10 +6982,11 @@ window.confirmMoveConversation = async function (hostNodeId, projectId, projectN
   closeMoveConversationModal();
   if (!convId) return;
   try {
+    const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/move', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: convId, hostNodeId, projectId, projectName, nodeName })
+      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      body: JSON.stringify({ conversationId: convId, hostNodeId, projectId, projectName, nodeName, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không di chuyển được'}`);
@@ -6878,13 +7051,15 @@ window.createNewConversation = async function (hostNodeId = '', projectId = '') 
     const profTok = (() => { try { return sessionStorage.getItem(`tunlink_profile_token:${activeProf.toLowerCase()}`) || ''; } catch { return ''; } })();
     const res = await fetch('/api/chat/conversations/create', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {}) },
+      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf, ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {}) },
       body: JSON.stringify({
         hostNodeId,
         projectId,
         projectName: projInfo?.projectName || '',
         nodeName: projInfo?.hostNodeName || '',
+        profileSlug: activeProf,
         profileId: activeProf,
+        memoryProfile: activeProf,
         title: 'Hội thoại mới'
       })
     });
@@ -6927,10 +7102,11 @@ window.renameConversationPrompt = async function (convId, oldTitle) {
   const nextTitle = prompt('Đặt tên mới cho hội thoại:', oldTitle || '');
   if (!nextTitle || !nextTitle.trim()) return;
   try {
+    const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/rename', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: convId, title: nextTitle.trim() })
+      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      body: JSON.stringify({ conversationId: convId, title: nextTitle.trim(), profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không đổi tên được hội thoại'}`);
@@ -6945,10 +7121,11 @@ window.renameConversationPrompt = async function (convId, oldTitle) {
 window.deleteConversationItem = async function (convId, title) {
   if (!confirm(`Xóa hội thoại "${title}" và toàn bộ tin nhắn bên trong?`)) return;
   try {
+    const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/delete', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: convId })
+      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      body: JSON.stringify({ conversationId: convId, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không xóa được hội thoại'}`);
@@ -6989,10 +7166,12 @@ window.selectWorkspaceProject = async function (hostNodeId, projectId) {
     saveActiveConversationForWorkspace(wsKey, existing.id);
   } else {
     try {
+      const activeProf = getActiveChatMemoryProfile();
+      const profTok = (() => { try { return sessionStorage.getItem(`tunlink_profile_token:${activeProf.toLowerCase()}`) || ''; } catch { return ''; } })();
       const res = await fetch('/api/chat/conversations/create', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ hostNodeId, projectId, title: 'Hội thoại mới' })
+        headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf, ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {}) },
+        body: JSON.stringify({ hostNodeId, projectId, title: 'Hội thoại mới', profileSlug: activeProf, profileId: activeProf, memoryProfile: activeProf })
       });
       const data = await safeReadJson(res);
       if (res.ok && data?.conversation?.id) {
@@ -9693,13 +9872,61 @@ function getActiveChatMemoryProfile() {
 }
 
 function saveChatMemoryProfile(swarmKey, slug) {
-  const clean = String(slug || 'default').trim() || 'default';
+  const clean = String(slug || 'default').trim().toLowerCase() || 'default';
+  currentProfileSlug = clean;
   chatProfilesState.activeProfile = clean;
   try {
     if (swarmKey) localStorage.setItem(`tunlink_mcp_memory_profile::${swarmKey}`, clean);
     localStorage.setItem('tunlink_mcp_memory_profile', clean);
   } catch {}
 }
+
+function switchChatProfile(rawSlug, { silent = false } = {}) {
+  const next = String(rawSlug || 'default').trim().toLowerCase() || 'default';
+  saveChatMemoryProfile(chatProfilesState.activeSwarmId, next);
+  const sel = document.getElementById('hdr-chat-profile');
+  if (sel) {
+    if (!Array.from(sel.options || []).some((o) => o.value === next)) {
+      const opt = document.createElement('option');
+      opt.value = next;
+      opt.textContent = `🧠 ${next}`;
+      sel.appendChild(opt);
+    }
+    sel.value = next;
+  }
+  const prof = (chatProfilesState.profiles || []).find((p) => p.slug === next);
+  if (!silent) {
+    showToast(`🧠 Chat AI đang dùng Profile: ${prof?.name || next}`);
+  }
+  profileSwitchSeq += 1;
+  const mySeq = profileSwitchSeq;
+  if (chatFetchAbortCtrl) {
+    try { chatFetchAbortCtrl.abort(); } catch {}
+    chatFetchAbortCtrl = null;
+  }
+  chatFetchInFlight = null;
+  optimisticPendingTurn = null;
+  pendingProfileSwitchPick = true;
+  forceEmptyNewConv = false;
+  const wsKey = getActiveWorkspaceKey();
+  activeConversationId = getSavedConversationForWorkspace(wsKey, next) || '';
+  syncConversationUrlForProfile(activeConversationId);
+  lastWorkspaceTreeFingerprint = '';
+  lastMsgFingerprint = '';
+  lastCtxFingerprint = '';
+  lastDailyFingerprint = '';
+  lastDockAuxFingerprint = '';
+  if (chatState && typeof chatState === 'object') {
+    chatState = { ...chatState, conversations: [], messages: [], activeConversationId: activeConversationId || null };
+  }
+  const stream = document.getElementById('chat-stream');
+  if (stream) {
+    stream.innerHTML = `<div class="chat-loading-profile" style="padding:28px 18px;text-align:center;color:var(--text-muted,#94a3b8);font-size:0.92rem;">⏳ Đang tải hội thoại của Profile <strong>${escapeHtml(prof?.name || next)}</strong>...</div>`;
+  }
+  renderWorkspaceTree(chatState?.roster || [], []);
+  return fetchChatState({ force: true, seq: mySeq, expectedProfile: next });
+}
+window.__tunlinkSwitchChatProfile = switchChatProfile;
 
 function renderChatProfileSelector() {
   const sel = document.getElementById('hdr-chat-profile');
@@ -9821,14 +10048,13 @@ function initSkillsRulesControls() {
   fetchSkillsRulesState();
   loadChatMemoryProfiles();
   document.getElementById('hdr-chat-profile')?.addEventListener('change', (e) => {
-    const next = String(e.target?.value || 'default').trim() || 'default';
-    saveChatMemoryProfile(chatProfilesState.activeSwarmId, next);
-    const prof = (chatProfilesState.profiles || []).find((p) => p.slug === next);
-    showToast(`🧠 Chat AI đang dùng Profile: ${prof?.name || next}`);
-    activeConversationId = '';
-    lastWorkspaceTreeFingerprint = '';
-    lastMsgFingerprint = '';
-    fetchChatState();
+    const next = String(e.target?.value || 'default').trim().toLowerCase() || 'default';
+    switchChatProfile(next);
+  });
+  window.addEventListener('tunlink:profile-changed', (e) => {
+    const next = String(e?.detail?.slug || 'default').trim().toLowerCase() || 'default';
+    if (next === currentProfileSlug && profileSwitchSeq > 0) return;
+    switchChatProfile(next);
   });
   document.getElementById('btn-sr-pack-to-profile')?.addEventListener('click', (e) => packCurrentSkillsHarnessToProfile(e.currentTarget));
   document.getElementById('btn-open-skills-rules')?.addEventListener('click', () => openSkillsRulesModal('skills'));

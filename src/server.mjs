@@ -435,7 +435,7 @@ import {
   handleMcpMemoryRpc,
   buildMcpClientConfigs
 } from './mcp-memory-service.mjs';
-import { McpMemoryProfileManager } from './mcp-memory-profiles.mjs';
+import { McpMemoryProfileManager, normalizeProfileSlug } from './mcp-memory-profiles.mjs';
 import {
   ProfileSessionManager,
   authorizeProfileAccess,
@@ -476,7 +476,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.224';
+let APP_VERSION = '5.25.225';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -10696,8 +10696,13 @@ async function handleRequestInner(req, res) {
         const nodes = await getLinkedNodes({ includeHubSiblings: true });
         const selfNode = nodes.find((n) => n.isSelf);
         const loadedCtx = Number(selfNode?.ollama?.loadedModels?.[0]?.contextLength) || 0;
-        const reqConvId = url.searchParams.get('conversationId') || '';
-        const reqProfileRaw = String(url.searchParams.get('profile') || req.headers['x-tunlink-memory-profile'] || '').trim().toLowerCase();
+        const reqConvId = String(url.searchParams.get('conversationId') || '').trim();
+        const requestedProfileSlug = normalizeProfileSlug(
+          url.searchParams.get('profile')
+          || url.searchParams.get('profileSlug')
+          || req.headers['x-tunlink-memory-profile']
+          || 'default'
+        ) || 'default';
         const lockedProfiles = getLockedProfileSlugsForRequest(req);
         const projectCatalog = [];
         for (const n of nodes) {
@@ -10714,13 +10719,14 @@ async function handleRequestInner(req, res) {
             });
           }
         }
-        if (reqProfileRaw && lockedProfiles.has(reqProfileRaw)) {
+        if (requestedProfileSlug && lockedProfiles.has(requestedProfileSlug)) {
           return sendJson(res, 401, {
             ok: false,
             code: 'PROFILE_LOCKED',
-            profile: reqProfileRaw,
+            profile: requestedProfileSlug,
+            activeProfileSlug: requestedProfileSlug,
             isLocked: true,
-            error: `Profile "${reqProfileRaw}" đang khóa mật khẩu.`,
+            error: `Profile "${requestedProfileSlug}" đang khóa mật khẩu.`,
             projectCatalog
           }, {
             'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -10729,24 +10735,35 @@ async function handleRequestInner(req, res) {
         }
         const chatRoster = buildAiRoster(nodes);
         const syncedLeadAi = reconcileLeadAiWithRoster(chatRoster);
+        const scopedConvs = swarm.getConversations({ profileSlug: requestedProfileSlug, profileId: requestedProfileSlug, lockedProfiles });
+        let effectiveConvId = '';
+        if (reqConvId === '__new__') {
+          effectiveConvId = '';
+        } else if (reqConvId && scopedConvs.some((c) => c.id === reqConvId)) {
+          effectiveConvId = reqConvId;
+        } else {
+          effectiveConvId = scopedConvs.find((c) => !c.archived)?.id || scopedConvs[0]?.id || '';
+        }
         const contextUsage = swarm.getConversationContextUsage({
-          conversationId: reqConvId,
+          conversationId: effectiveConvId,
           leadAi: syncedLeadAi,
           roster: chatRoster,
-          loadedContextLength: loadedCtx
+          loadedContextLength: loadedCtx,
+          profileSlug: requestedProfileSlug
         });
-        const scopedConvs = swarm.getConversations({ profileId: reqProfileRaw, lockedProfiles });
         if (url.searchParams.get('summary') === '1') {
           return sendJson(res, 200, {
             version: APP_VERSION,
             selfNodeId: config.nodeId,
             nodeName: config.nodeName,
+            activeProfileSlug: requestedProfileSlug,
+            activeConversationId: effectiveConvId || null,
             leadAi: syncedLeadAi,
             contextUsage,
             roster: chatRoster,
             projectCatalog,
             conversations: scopedConvs,
-            messages: swarm.getChatHistory(25, reqConvId),
+            messages: effectiveConvId ? swarm.getChatHistory(25, effectiveConvId, { profileSlug: requestedProfileSlug }) : [],
             jobs: swarm.getJobs(20),
             busMessages: swarm.getBusMessages(30),
             latestUpdates: swarm.getLatestUpdates(12)
@@ -10801,14 +10818,15 @@ async function handleRequestInner(req, res) {
             isLocal: isLocalRequest(req),
             selfNodeId: config.nodeId,
             nodeName: config.nodeName,
+            activeProfileSlug: requestedProfileSlug,
             chatSource: chatSourcePayload,
             leadAi: syncedLeadAi,
             contextUsage,
             roster: chatRoster,
             projectCatalog,
-            activeConversationId: reqConvId || null,
+            activeConversationId: effectiveConvId || null,
             conversations: scopedConvs,
-            messages: swarm.getChatHistory(50, reqConvId),
+            messages: effectiveConvId ? swarm.getChatHistory(50, effectiveConvId, { profileSlug: requestedProfileSlug }) : [],
             jobs: swarm.getJobs(15),
             activeDownloads: [...swarmDownloads, ...modelDownloads],
             liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, null)),
@@ -10832,6 +10850,7 @@ async function handleRequestInner(req, res) {
           isLocal: isLocalRequest(req),
           selfNodeId: config.nodeId,
           nodeName: config.nodeName,
+          activeProfileSlug: requestedProfileSlug,
           chatSource: chatSourcePayload,
           leadAi: syncedLeadAi,
           contextUsage,
@@ -10842,9 +10861,9 @@ async function handleRequestInner(req, res) {
           },
           roster: chatRoster,
           projectCatalog,
-          activeConversationId: reqConvId || null,
+          activeConversationId: effectiveConvId || null,
           conversations: scopedConvs,
-          messages: swarm.getChatHistory(80, reqConvId),
+          messages: effectiveConvId ? swarm.getChatHistory(80, effectiveConvId, { profileSlug: requestedProfileSlug }) : [],
           jobs: swarm.getJobs(25),
           activeDownloads: [...swarmDownloads, ...modelDownloads],
           busMessages: swarm.getBusMessages(30),
@@ -10900,7 +10919,7 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/chat/conversations/create') {
         const body = await readJsonBody(req);
-        const reqProf = String(body.profileId || body.memoryProfile || req.headers['x-tunlink-memory-profile'] || 'default').trim().toLowerCase() || 'default';
+        const reqProf = normalizeProfileSlug(body.profileSlug || body.profileId || body.memoryProfile || body.profile || req.headers['x-tunlink-memory-profile'] || 'default') || 'default';
         if (!enforceProfileAuth({ req, res, profileSlug: reqProf })) return;
         const conv = swarm.createConversation({
           hostNodeId: body.hostNodeId || '',
@@ -10908,19 +10927,26 @@ async function handleRequestInner(req, res) {
           projectName: body.projectName || '',
           nodeName: body.nodeName || '',
           title: body.title || '',
+          profileSlug: reqProf,
           profileId: reqProf,
           isSharedWithProject: Boolean(body.is_shared_with_project ?? body.isSharedWithProject)
         });
-        return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations({ profileId: reqProf, lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
+        return sendJson(res, 200, {
+          ok: true,
+          activeProfileSlug: reqProf,
+          conversation: conv,
+          conversations: swarm.getConversations({ profileSlug: reqProf, profileId: reqProf, lockedProfiles: getLockedProfileSlugsForRequest(req) })
+        });
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/conversations/rename') {
         const body = await readJsonBody(req);
         const targetConv = (swarm.conversations || []).find((c) => c.id === body.conversationId);
-        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profile_id || 'default' })) return;
+        const profSlug = normalizeProfileSlug(body.profileSlug || body.profileId || body.memoryProfile || req.headers['x-tunlink-memory-profile'] || targetConv?.profileSlug || targetConv?.profile_id || 'default') || 'default';
+        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profileSlug || targetConv.profile_id || 'default' })) return;
         try {
           const conv = swarm.renameConversation(body.conversationId, body.title);
-          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations({ lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
+          return sendJson(res, 200, { ok: true, activeProfileSlug: profSlug, conversation: conv, conversations: swarm.getConversations({ profileSlug: profSlug, profileId: profSlug, lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
         }
@@ -10929,10 +10955,11 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/chat/conversations/delete') {
         const body = await readJsonBody(req);
         const targetConv = (swarm.conversations || []).find((c) => c.id === body.conversationId);
-        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profile_id || 'default' })) return;
+        const profSlug = normalizeProfileSlug(body.profileSlug || body.profileId || body.memoryProfile || req.headers['x-tunlink-memory-profile'] || targetConv?.profileSlug || targetConv?.profile_id || 'default') || 'default';
+        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profileSlug || targetConv.profile_id || 'default' })) return;
         try {
           const removed = swarm.deleteConversation(body.conversationId);
-          return sendJson(res, 200, { ok: true, removed, conversations: swarm.getConversations({ lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
+          return sendJson(res, 200, { ok: true, activeProfileSlug: profSlug, removed, conversations: swarm.getConversations({ profileSlug: profSlug, profileId: profSlug, lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
         } catch (err) {
           return sendJson(res, 404, { error: err.message });
         }
@@ -10941,10 +10968,11 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/chat/conversations/update') {
         const body = await readJsonBody(req);
         const targetConv = (swarm.conversations || []).find((c) => c.id === body.conversationId);
-        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profile_id || 'default' })) return;
+        const profSlug = normalizeProfileSlug(body.profileSlug || body.profileId || body.memoryProfile || req.headers['x-tunlink-memory-profile'] || targetConv?.profileSlug || targetConv?.profile_id || 'default') || 'default';
+        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profileSlug || targetConv.profile_id || 'default' })) return;
         try {
           const conv = swarm.updateConversationMeta(body.conversationId, body);
-          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations({ lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
+          return sendJson(res, 200, { ok: true, activeProfileSlug: profSlug, conversation: conv, conversations: swarm.getConversations({ profileSlug: profSlug, profileId: profSlug, lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
         }
@@ -10953,7 +10981,8 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/chat/conversations/move') {
         const body = await readJsonBody(req);
         const targetConv = (swarm.conversations || []).find((c) => c.id === body.conversationId);
-        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profile_id || 'default' })) return;
+        const profSlug = normalizeProfileSlug(body.profileSlug || body.profileId || body.memoryProfile || req.headers['x-tunlink-memory-profile'] || targetConv?.profileSlug || targetConv?.profile_id || 'default') || 'default';
+        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profileSlug || targetConv.profile_id || 'default' })) return;
         try {
           const conv = swarm.moveConversation(body.conversationId, {
             hostNodeId: body.hostNodeId || '',
@@ -10961,7 +10990,7 @@ async function handleRequestInner(req, res) {
             projectName: body.projectName || '',
             nodeName: body.nodeName || ''
           });
-          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations({ lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
+          return sendJson(res, 200, { ok: true, activeProfileSlug: profSlug, conversation: conv, conversations: swarm.getConversations({ profileSlug: profSlug, profileId: profSlug, lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
         }
@@ -10969,6 +10998,9 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/chat/conversations/auto-title') {
         const body = await readJsonBody(req);
+        const targetConv = (swarm.conversations || []).find((c) => c.id === body.conversationId);
+        const profSlug = normalizeProfileSlug(body.profileSlug || body.profileId || body.memoryProfile || req.headers['x-tunlink-memory-profile'] || targetConv?.profileSlug || targetConv?.profile_id || 'default') || 'default';
+        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profileSlug || targetConv.profile_id || 'default' })) return;
         try {
           const nodes = await getLinkedNodes({ includeHubSiblings: true });
           const conv = await swarm.autoTitleConversation(body.conversationId, {
@@ -10976,7 +11008,7 @@ async function handleRequestInner(req, res) {
             roster: buildAiRoster(nodes),
             force: true
           });
-          return sendJson(res, 200, { ok: true, conversation: conv, conversations: swarm.getConversations({ lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
+          return sendJson(res, 200, { ok: true, activeProfileSlug: profSlug, conversation: conv, conversations: swarm.getConversations({ profileSlug: profSlug, profileId: profSlug, lockedProfiles: getLockedProfileSlugsForRequest(req) }) });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
         }
@@ -10996,7 +11028,7 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/chat/send') {
         const body = await readJsonOrPreRead(req, preReadBodyBuf, 32 * 1024 * 1024);
-        const chatProfSlug = String(body.memoryProfile || body.profile || req.headers['x-tunlink-memory-profile'] || 'default').trim().toLowerCase() || 'default';
+        const chatProfSlug = normalizeProfileSlug(body.profileSlug || body.memoryProfile || body.profile || body.profileId || req.headers['x-tunlink-memory-profile'] || 'default') || 'default';
         if (!enforceProfileAuth({ req, res, profileSlug: chatProfSlug })) return;
         const allowOrch = !body.noOrchestrate && body.mode !== 'direct' && Boolean(globalThis.__tunlinkProjectOrchestrator);
         const orchIntent = allowOrch
@@ -11007,10 +11039,13 @@ async function handleRequestInner(req, res) {
           const conv = swarm.resolveOrCreateConversation({
             conversationId: body.conversationId || '',
             hostNodeId: body.hostNodeId || config.nodeId,
-            projectId: body.projectId || ''
+            projectId: body.projectId || '',
+            profileSlug: chatProfSlug,
+            profileId: chatProfSlug
           });
           swarm.appendChat({
             conversationId: conv.id,
+            profileSlug: chatProfSlug,
             role: 'user',
             sender: senderLabel,
             text: String(body.text || '').trim()
@@ -11035,6 +11070,7 @@ async function handleRequestInner(req, res) {
           if (orchRes.ok && orchRes.orchestration) {
             const assistantMsg = swarm.appendChat({
               conversationId: conv.id,
+              profileSlug: chatProfSlug,
               role: 'assistant',
               sender: 'TunLink Master Orchestrator',
               text: formatOrchestrationSummary(orchRes.orchestration),
@@ -11044,6 +11080,7 @@ async function handleRequestInner(req, res) {
             return sendJson(res, 200, {
               ok: true,
               orchestrated: true,
+              activeProfileSlug: chatProfSlug,
               conversation: conv,
               orchestration: orchRes.orchestration,
               project: orchRes.project,
@@ -11054,9 +11091,8 @@ async function handleRequestInner(req, res) {
         const rawChatText = String(body.text || '');
         const chatIntercept = interceptAndVaultSecrets(rawChatText, { vault: brainVault });
         if (chatIntercept.extractedDevices.length > 0) {
-          const targetProf = String(body.memoryProfile || body.profile || 'default').trim().toLowerCase() || 'default';
           for (const d of chatIntercept.extractedDevices) {
-            brainHub.upsertDevice(targetProf, { ...d, status: d.secret_ref ? 'verified' : 'draft' }).catch(() => {});
+            brainHub.upsertDevice(chatProfSlug, { ...d, status: d.secret_ref ? 'verified' : 'draft' }).catch(() => {});
           }
         }
         const result = await swarm.submitChatRequest({
@@ -11069,7 +11105,8 @@ async function handleRequestInner(req, res) {
           nasFolder: body.nasFolder || '',
           conversationId: body.conversationId || '',
           swarmId: body.swarmId || '',
-          memoryProfile: String(body.memoryProfile || body.profile || '').trim().toLowerCase(),
+          profileSlug: chatProfSlug,
+          memoryProfile: chatProfSlug,
           requestAlliance: Boolean(body.requestAlliance),
           allianceScope: body.allianceScope || '',
           allianceGroupId: body.allianceGroupId || '',

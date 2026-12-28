@@ -844,7 +844,7 @@ test('9. Profile bundle: Harness, Skills, Rules & Plugins persistence, secret gu
   assert.ok(chatHtml.includes('id="hdr-chat-profile"'));
   assert.ok(chatHtml.includes('id="btn-sr-pack-to-profile"'));
   assert.ok(chatJs.includes('memoryProfile: getActiveChatMemoryProfile()'));
-  assert.ok(serverMjs.includes("memoryProfile: String(body.memoryProfile || body.profile || '').trim().toLowerCase()"));
+  assert.ok(serverMjs.includes('memoryProfile: chatProfSlug') || serverMjs.includes("memoryProfile: String(body.memoryProfile || body.profile || '').trim().toLowerCase()"));
   assert.ok(swarmMjs.includes('buildProfileCapabilityPrompt'));
   assert.ok(swarmMjs.includes('mergeProfileHarness'));
 });

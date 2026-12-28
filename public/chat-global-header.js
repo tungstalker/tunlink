@@ -262,6 +262,7 @@
       const btn = e.target.closest('[data-chat-profile-slug]');
       if (!btn) return;
       const slug = btn.dataset.chatProfileSlug || 'default';
+      const label = btn.querySelector('.swarm-menu-item-name')?.textContent?.trim() || slug;
       currentProfileSlug = slug;
       try {
         localStorage.setItem(`tunlink_mcp_memory_profile::${activeSwarmId || 'local'}`, slug);
@@ -271,8 +272,19 @@
       closeAllMenus();
       const hiddenSel = document.getElementById('hdr-chat-profile');
       if (hiddenSel) {
+        if (!Array.from(hiddenSel.options || []).some((o) => o.value === slug)) {
+          const opt = document.createElement('option');
+          opt.value = slug;
+          opt.textContent = label;
+          hiddenSel.appendChild(opt);
+        }
         hiddenSel.value = slug;
-        hiddenSel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      if (typeof window.__tunlinkSwitchChatProfile === 'function') {
+        window.__tunlinkSwitchChatProfile(slug);
+      } else {
+        window.dispatchEvent(new CustomEvent('tunlink:profile-changed', { detail: { slug } }));
+        if (hiddenSel) hiddenSel.dispatchEvent(new Event('change', { bubbles: true }));
       }
     });
 
