@@ -4905,19 +4905,20 @@
                   </label>
                   <label>
                     <span>Max tokens inject</span>
-                    <input id="mcp-prof-max-tokens" type="number" min="60" max="4000" step="20" value="600" />
+                    <input id="mcp-prof-max-tokens" type="number" min="60" max="4000" step="1" value="600" />
                   </label>
-                  <label style="justify-content:flex-end;">
+                  <div style="display:flex;align-items:flex-end;">
                     <label class="checkbox-inline"><input type="checkbox" id="mcp-prof-auto-inject" checked /><span>⚡ Bật auto-inject cho Profile</span></label>
-                  </label>
+                  </div>
                 </div>
                 <label>
                   <span>System instruction / quy tắc riêng dự án (không dán secret)</span>
                   <textarea id="mcp-prof-instruction" rows="2" placeholder="vd: Trả lời ngắn gọn tiếng Việt, ưu tiên convention TypeScript strict..."></textarea>
                 </label>
+                <div id="mcp-prof-form-error" class="small-text hidden" style="color:var(--danger-ink);margin-top:4px;"></div>
                 <div class="form-footer">
                   <span class="muted small-text">Mỗi profile có URL <code>/mcp/memory?profile=&lt;slug&gt;</code> và tên server <code>tunlink-memory-&lt;slug&gt;</code> riêng.</span>
-                  <button type="submit" class="btn btn-primary btn-xs">💾 Lưu Profile lên Host</button>
+                  <button type="submit" id="btn-mcp-prof-submit" class="btn btn-primary btn-xs">💾 Lưu Profile lên Host</button>
                 </div>
               </form>
 

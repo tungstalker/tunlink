@@ -24,6 +24,9 @@ function makeProfileError(message, code = 'MEMORY_PROFILE_ERROR', statusCode = 4
 export function normalizeProfileSlug(raw) {
   const slug = String(raw || '')
     .trim()
+    .replace(/đ/gi, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/^[-._]+|[-._]+$/g, '')
@@ -103,17 +106,32 @@ export function normalizeProfileInput(raw = {}, existing = null, { nodeId = '' }
   const workerWritePolicy = VALID_WORKER_POLICIES.has(rawPolicy) ? rawPolicy : 'strict';
 
   const defaultNsFallback = slug === 'default' ? 'shared/infra' : `project/${slug}`;
-  const rawDefaultNs = String(raw.defaultNamespace ?? existing?.defaultNamespace ?? defaultNsFallback).trim();
+  let rawDefaultNs = String(raw.defaultNamespace ?? existing?.defaultNamespace ?? defaultNsFallback).trim();
+  if (!rawDefaultNs || (slug !== 'default' && (rawDefaultNs === 'project' || rawDefaultNs === 'project/'))) {
+    rawDefaultNs = defaultNsFallback;
+  } else if (!rawDefaultNs.includes('/') && !rawDefaultNs.includes('..')) {
+    const lowerNs = rawDefaultNs.toLowerCase();
+    if (!['shared', 'project', 'agent', 'pending'].includes(lowerNs)) {
+      rawDefaultNs = `project/${normalizeProfileSlug(rawDefaultNs) || rawDefaultNs}`;
+    }
+  }
   const defaultNamespace = normalizeNamespace(rawDefaultNs || defaultNsFallback);
 
   const readNsFallback = slug === 'default'
     ? ['shared/', 'project/']
     : ['shared/infra', defaultNamespace];
-  const readNamespaces = raw.readNamespaces !== undefined
+  const hasExplicitReadNs = raw.readNamespaces !== undefined && (
+    Array.isArray(raw.readNamespaces)
+      ? raw.readNamespaces.some((s) => String(s || '').trim().length > 0)
+      : String(raw.readNamespaces || '').trim().length > 0
+  );
+  const readNamespaces = hasExplicitReadNs
     ? normalizeNamespaceList(raw.readNamespaces, readNsFallback)
-    : normalizeNamespaceList(existing?.readNamespaces, readNsFallback);
+    : (!existing
+      ? normalizeNamespaceList(readNsFallback, readNsFallback)
+      : normalizeNamespaceList(existing?.readNamespaces, readNsFallback));
   if (readNamespaces.length === 0) {
-    readNamespaces.push(defaultNamespace);
+    readNamespaces.push(...readNsFallback);
   }
 
   const autoInject = raw.autoInject !== undefined

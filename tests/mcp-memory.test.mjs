@@ -13,7 +13,7 @@ import {
   buildMcpClientConfigs,
   estimateMemoryTokens
 } from '../src/mcp-memory-service.mjs';
-import { McpMemoryProfileManager } from '../src/mcp-memory-profiles.mjs';
+import { McpMemoryProfileManager, normalizeProfileSlug } from '../src/mcp-memory-profiles.mjs';
 
 function makeTempDir(prefix = 'tunlink-mcp-mem-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -637,4 +637,64 @@ test('7. 2-row layout (unified header + docked tab bar underneath), no duplicate
   assert.ok(appJs.includes('tunlink_mcp_memory_profile::${swarmKey}'));
   assert.ok(appJs.includes('window.selectMcpMemoryProfile'));
   assert.ok(appJs.includes('window.refreshHeaderMemoryProfiles'));
+});
+
+test('8. Profile creation regressions: Vietnamese slug/namespace normalization, direct /memory binding, per-Swarm persistence & form UX', async () => {
+  // Backend normalization checks
+  assert.equal(normalizeProfileSlug('Dự án Điện Tử'), 'du-an-dien-tu');
+  assert.equal(normalizeProfileSlug('Đường_Dẫn 01'), 'duong_dan-01');
+
+  const dir = makeTempDir('tunlink-mcp-prof-reg-');
+  const sharedStore = new McpMemoryStore({ dbPath: path.join(dir, 'mcp-memory.sqlite') });
+  const mgr = new McpMemoryProfileManager({ dataDir: dir, sharedStore });
+
+  try {
+    const vn = mgr.upsertProfile({
+      slug: 'Dự án Điện Tử',
+      name: 'Dự án Điện Tử',
+      defaultNamespace: 'project/',
+      readNamespaces: []
+    }, { nodeId: 'host-01' });
+    assert.equal(vn.profile.slug, 'du-an-dien-tu');
+    assert.equal(vn.profile.defaultNamespace, 'project/du-an-dien-tu');
+    assert.deepEqual(vn.profile.readNamespaces, ['shared/infra', 'project/du-an-dien-tu']);
+
+    const bare = mgr.upsertProfile({
+      slug: 'ksna',
+      name: 'KSNA',
+      defaultNamespace: 'ksna',
+      readNamespaces: []
+    }, { nodeId: 'host-01' });
+    assert.equal(bare.profile.defaultNamespace, 'project/ksna');
+    assert.deepEqual(bare.profile.readNamespaces, ['shared/infra', 'project/ksna']);
+  } finally {
+    await mgr.closeAll();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Frontend regression checks
+  const appJs = fs.readFileSync(path.resolve('public/app.js'), 'utf8');
+  const indexHtml = fs.readFileSync(path.resolve('public/index.html'), 'utf8');
+
+  const initStart = appJs.indexOf('(function initMcpMemoryUi()');
+  const initBlock = appJs.slice(initStart);
+  assert.ok(initBlock.includes('function bootMcpMemoryUi()'));
+  assert.ok(initBlock.includes('bindOnce();'));
+  assert.ok(initBlock.includes("memTab && !memTab.classList.contains('hidden')"));
+  assert.ok(initBlock.includes('refreshAll();'));
+
+  // Only saveProfileForSwarm should write the legacy key
+  const legacyWriteMatches = initBlock.match(/localStorage\.setItem\(['"]tunlink_mcp_memory_profile['"]/g) || [];
+  assert.equal(legacyWriteMatches.length, 1, 'Only saveProfileForSwarm may write legacy tunlink_mcp_memory_profile key');
+  assert.ok((initBlock.match(/saveProfileForSwarm\(/g) || []).length >= 4);
+
+  // HTML form sanity
+  assert.ok(indexHtml.includes('id="mcp-prof-form-error"'));
+  assert.ok(indexHtml.includes('id="btn-mcp-prof-submit"'));
+  assert.ok(indexHtml.includes('id="mcp-prof-max-tokens" type="number" min="60" max="4000" step="1"'));
+  assert.equal(
+    /<label[^>]*>\s*<label class="checkbox-inline"><input type="checkbox" id="mcp-prof-auto-inject"/.test(indexHtml),
+    false,
+    'mcp-prof-auto-inject must not be wrapped in nested <label>'
+  );
 });

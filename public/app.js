@@ -31024,22 +31024,71 @@ if (document.readyState === 'loading') {
     if (prev) sel.value = prev;
   }
 
+  function toClientProfileSlug(raw) {
+    return String(raw || '')
+      .trim()
+      .replace(/đ/gi, 'd')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-')
+      .replace(/^[-._]+|[-._]+$/g, '')
+      .slice(0, 48);
+  }
+
+  function clearProfileFormError() {
+    const errEl = document.getElementById('mcp-prof-form-error');
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+    }
+  }
+
+  function showProfileFormError(msg) {
+    const errEl = document.getElementById('mcp-prof-form-error');
+    if (errEl) {
+      errEl.textContent = msg;
+      errEl.classList.remove('hidden');
+    }
+  }
+
+  function syncProfileAutoFields(slugRaw) {
+    const mode = document.getElementById('mcp-prof-edit-mode')?.value;
+    if (mode === 'edit') return;
+    const cleanSlug = toClientProfileSlug(slugRaw);
+    const defaultNsEl = document.getElementById('mcp-prof-default-ns');
+    const readNsEl = document.getElementById('mcp-prof-read-ns');
+    if (defaultNsEl && defaultNsEl.dataset.autoFilled === '1') {
+      defaultNsEl.value = cleanSlug ? `project/${cleanSlug}` : '';
+    }
+    if (readNsEl && readNsEl.dataset.autoFilled === '1') {
+      readNsEl.value = cleanSlug ? `shared/infra, project/${cleanSlug}` : '';
+    }
+  }
+
   function openProfileForm(prof = null) {
     const form = document.getElementById('mcp-prof-form');
     if (!form) return;
     populateProfileNodeDropdown();
+    clearProfileFormError();
     form.classList.remove('hidden');
     const isEdit = Boolean(prof);
     document.getElementById('mcp-prof-edit-mode').value = isEdit ? 'edit' : 'create';
     const slugEl = document.getElementById('mcp-prof-slug');
+    const nameEl = document.getElementById('mcp-prof-name');
+    const readNsEl = document.getElementById('mcp-prof-read-ns');
+    const defaultNsEl = document.getElementById('mcp-prof-default-ns');
     slugEl.value = prof?.slug || '';
     slugEl.readOnly = Boolean(isEdit && prof?.slug === 'default');
-    document.getElementById('mcp-prof-name').value = prof?.name || '';
+    slugEl.dataset.autoFilled = isEdit ? '0' : '1';
+    nameEl.value = prof?.name || '';
     document.getElementById('mcp-prof-desc').value = prof?.description || '';
     document.getElementById('mcp-prof-storage').value = prof?.storageMode || 'shared-db';
     document.getElementById('mcp-prof-storage').disabled = Boolean(isEdit && prof?.slug === 'default');
-    document.getElementById('mcp-prof-read-ns').value = Array.isArray(prof?.readNamespaces) ? prof.readNamespaces.join(', ') : 'shared/infra, project/';
-    document.getElementById('mcp-prof-default-ns').value = prof?.defaultNamespace || 'project/';
+    readNsEl.value = isEdit && Array.isArray(prof?.readNamespaces) ? prof.readNamespaces.join(', ') : '';
+    readNsEl.dataset.autoFilled = isEdit ? '0' : '1';
+    defaultNsEl.value = isEdit ? (prof?.defaultNamespace || '') : '';
+    defaultNsEl.dataset.autoFilled = isEdit ? '0' : '1';
     document.getElementById('mcp-prof-worker-policy').value = prof?.workerWritePolicy || 'strict';
     document.getElementById('mcp-prof-routing').value = prof?.routingMode || 'auto';
     document.getElementById('mcp-prof-engine').value = prof?.enginePreference || 'auto';
@@ -31048,7 +31097,8 @@ if (document.readyState === 'loading') {
     document.getElementById('mcp-prof-max-tokens').value = String(prof?.maxTokens || 600);
     document.getElementById('mcp-prof-auto-inject').checked = prof ? prof.autoInject !== false : true;
     document.getElementById('mcp-prof-instruction').value = prof?.systemInstruction || '';
-    (isEdit ? document.getElementById('mcp-prof-name') : slugEl)?.focus();
+    form.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    (isEdit ? nameEl : slugEl)?.focus();
   }
 
   async function loadProfiles() {
@@ -31333,7 +31383,7 @@ if (document.readyState === 'loading') {
     document.getElementById('mcp-mem-profile-select')?.addEventListener('change', async (e) => {
       const next = String(e.target?.value || 'default').trim() || 'default';
       state.activeProfile = next;
-      try { localStorage.setItem('tunlink_mcp_memory_profile', next); } catch {}
+      saveProfileForSwarm(state.activeSwarmKey || getCurrentSwarmKey(), next);
       renderProfileBar();
       await Promise.all([loadConfig(), loadNamespaces(), loadEntries()]);
       showToast(`📁 Đã chuyển góc nhìn sang profile "${next}" (không ảnh hưởng phiên người khác).`);
@@ -31341,7 +31391,27 @@ if (document.readyState === 'loading') {
     document.getElementById('btn-mcp-prof-new')?.addEventListener('click', () => openProfileForm(null));
     document.getElementById('btn-mcp-prof-edit')?.addEventListener('click', () => openProfileForm(getActiveProfileObj()));
     document.getElementById('btn-mcp-prof-cancel')?.addEventListener('click', () => {
+      clearProfileFormError();
       document.getElementById('mcp-prof-form')?.classList.add('hidden');
+    });
+    document.getElementById('mcp-prof-slug')?.addEventListener('input', (e) => {
+      if (e.target) e.target.dataset.autoFilled = '0';
+      syncProfileAutoFields(e.target?.value || '');
+    });
+    document.getElementById('mcp-prof-name')?.addEventListener('input', (e) => {
+      const mode = document.getElementById('mcp-prof-edit-mode')?.value;
+      const slugEl = document.getElementById('mcp-prof-slug');
+      if (mode !== 'edit' && slugEl && slugEl.dataset.autoFilled === '1' && !slugEl.readOnly) {
+        const derived = toClientProfileSlug(e.target?.value || '');
+        slugEl.value = derived;
+        syncProfileAutoFields(derived);
+      }
+    });
+    document.getElementById('mcp-prof-default-ns')?.addEventListener('input', (e) => {
+      if (e.target) e.target.dataset.autoFilled = e.target.value.trim() ? '0' : '1';
+    });
+    document.getElementById('mcp-prof-read-ns')?.addEventListener('input', (e) => {
+      if (e.target) e.target.dataset.autoFilled = e.target.value.trim() ? '0' : '1';
     });
     document.getElementById('btn-mcp-prof-del')?.addEventListener('click', async () => {
       const active = getActiveProfileObj();
@@ -31352,7 +31422,7 @@ if (document.readyState === 'loading') {
         const data = await safeReadJson(res);
         if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
         state.activeProfile = 'default';
-        try { localStorage.setItem('tunlink_mcp_memory_profile', 'default'); } catch {}
+        saveProfileForSwarm(state.activeSwarmKey || getCurrentSwarmKey(), 'default');
         showToast(`🗑️ Đã xóa profile "${active.slug}".`);
         await refreshAll();
       } catch (err) {
@@ -31361,9 +31431,14 @@ if (document.readyState === 'loading') {
     });
     document.getElementById('mcp-prof-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      clearProfileFormError();
+      const submitBtn = document.getElementById('btn-mcp-prof-submit');
+      const prevBtnText = submitBtn?.textContent || '';
+      const rawName = document.getElementById('mcp-prof-name')?.value.trim() || '';
+      const rawSlug = document.getElementById('mcp-prof-slug')?.value.trim() || '';
       const payload = {
-        slug: document.getElementById('mcp-prof-slug')?.value.trim() || '',
-        name: document.getElementById('mcp-prof-name')?.value.trim() || '',
+        slug: rawSlug || toClientProfileSlug(rawName),
+        name: rawName,
         description: document.getElementById('mcp-prof-desc')?.value.trim() || '',
         storageMode: document.getElementById('mcp-prof-storage')?.value || 'shared-db',
         readNamespaces: (document.getElementById('mcp-prof-read-ns')?.value || '').split(',').map((s) => s.trim()).filter(Boolean),
@@ -31377,6 +31452,10 @@ if (document.readyState === 'loading') {
         autoInject: Boolean(document.getElementById('mcp-prof-auto-inject')?.checked),
         systemInstruction: document.getElementById('mcp-prof-instruction')?.value.trim() || ''
       };
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = '⏳ Đang lưu...';
+      }
       try {
         const res = await fetch('/api/memory/profiles', {
           method: 'POST',
@@ -31384,14 +31463,31 @@ if (document.readyState === 'loading') {
           body: JSON.stringify(payload)
         });
         const data = await safeReadJson(res);
-        if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
+        if (!res.ok || !data?.ok) {
+          const msg = data?.error || `HTTP ${res.status}`;
+          showProfileFormError(`❌ ${msg}`);
+          return showToast(`❌ ${msg}`);
+        }
+        const swarmKey = data.activeSwarmId || state.activeSwarmKey || getCurrentSwarmKey();
+        state.activeSwarmKey = swarmKey;
         state.activeProfile = data.profile?.slug || payload.slug || 'default';
-        try { localStorage.setItem('tunlink_mcp_memory_profile', state.activeProfile); } catch {}
+        saveProfileForSwarm(swarmKey, state.activeProfile);
+        if (Array.isArray(data.profiles)) {
+          state.profiles = data.profiles;
+          renderProfileBar();
+        }
         document.getElementById('mcp-prof-form')?.classList.add('hidden');
         showToast(data.created ? `✅ Đã tạo profile "${state.activeProfile}" trên Host!` : `✅ Đã cập nhật profile "${state.activeProfile}"!`);
         await refreshAll();
       } catch (err) {
-        showToast(`❌ ${err?.message || 'Lỗi lưu profile'}`);
+        const msg = err?.message || 'Lỗi lưu profile';
+        showProfileFormError(`❌ ${msg}`);
+        showToast(`❌ ${msg}`);
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = prevBtnText || '💾 Lưu Profile lên Host';
+        }
       }
     });
 
@@ -31520,10 +31616,20 @@ if (document.readyState === 'loading') {
     refreshAll();
   };
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => { bindHeaderOnce(); loadProfiles(); }, { once: true });
-  } else {
+  function bootMcpMemoryUi() {
     bindHeaderOnce();
-    loadProfiles();
+    bindOnce();
+    const memTab = document.getElementById('tab-memory');
+    if (memTab && !memTab.classList.contains('hidden')) {
+      refreshAll();
+    } else {
+      loadProfiles();
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootMcpMemoryUi, { once: true });
+  } else {
+    bootMcpMemoryUi();
   }
 })();
