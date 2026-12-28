@@ -9726,3 +9726,105 @@ if (document.readyState === 'loading') {
 } else {
   setTimeout(() => window.refreshResumableBanner?.(), 800);
 }
+
+// v5.25.214: Unified Chat Session Config Popover + 1-line Summary Chips + Header Swarm Selector
+(function initChatPolishV214() {
+  function syncSessionConfigSummary() {
+    const chipsEl = document.getElementById('composer-summary-chips');
+    if (!chipsEl) return;
+    const chips = [];
+    const projText = (document.getElementById('proj-ctx-folder-label')?.textContent || '').trim();
+    const hasProj = projText && !projText.includes('Chưa chọn dự án');
+    chips.push(`<span class="composer-sum-chip ${hasProj ? 'is-on' : ''}" data-open-sess-pop="1">${escapeHtml(hasProj ? projText.slice(0, 32) : '🖥️ Theo máy')}</span>`);
+    if (document.getElementById('chk-project-alliance')?.checked) {
+      chips.push('<span class="composer-sum-chip is-on" data-open-sess-pop="1">🤝 Liên minh: BẬT</span>');
+    }
+    if (document.getElementById('chk-chat-auto-escalate')?.checked) {
+      chips.push('<span class="composer-sum-chip is-on" data-open-sess-pop="1">⚡ Auto-Escalate</span>');
+    }
+    const nasVal = (document.getElementById('sel-chat-nas-folder')?.value || '').trim();
+    if (nasVal) {
+      chips.push(`<span class="composer-sum-chip is-on" data-open-sess-pop="1">🗄️ NAS: ${escapeHtml(nasVal.slice(0, 18))}</span>`);
+    }
+    chipsEl.innerHTML = chips.join('');
+  }
+
+  function setPopoverOpen(open) {
+    const pop = document.getElementById('composer-session-popover');
+    const btn = document.getElementById('btn-session-config-popover');
+    if (!pop || !btn) return;
+    pop.classList.toggle('hidden', !open);
+    btn.setAttribute('aria-expanded', String(Boolean(open)));
+    btn.textContent = open ? '⚙️ Cấu hình phiên ▴' : '⚙️ Cấu hình phiên ▾';
+  }
+
+  async function loadChatSwarmSelector() {
+    const sel = document.getElementById('hdr-chat-swarm');
+    if (!sel) return;
+    try {
+      const res = await fetch('/api/mesh/nodes', { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      const swarms = Array.isArray(data?.swarms) ? data.swarms : [];
+      const activeId = data?.activeSwarmId || '';
+      if (swarms.length === 0) {
+        sel.classList.add('hidden');
+        return;
+      }
+      sel.classList.remove('hidden');
+      sel.innerHTML = swarms.map((sw) => `<option value="${escapeHtml(sw.swarmId)}" ${sw.swarmId === activeId ? 'selected' : ''}>🐝 ${escapeHtml(sw.name)} (${sw.onlineCount}/${sw.memberCount})</option>`).join('');
+    } catch {}
+  }
+
+  function bind() {
+    document.getElementById('btn-session-config-popover')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const pop = document.getElementById('composer-session-popover');
+      setPopoverOpen(pop?.classList.contains('hidden'));
+    });
+    document.getElementById('btn-close-session-popover')?.addEventListener('click', () => setPopoverOpen(false));
+    document.getElementById('composer-summary-chips')?.addEventListener('click', (e) => {
+      if (e.target?.closest?.('[data-open-sess-pop]')) setPopoverOpen(true);
+    });
+    document.addEventListener('click', (e) => {
+      const pop = document.getElementById('composer-session-popover');
+      if (!pop || pop.classList.contains('hidden')) return;
+      if (pop.contains(e.target) || e.target?.closest?.('#btn-session-config-popover, #composer-summary-chips')) return;
+      setPopoverOpen(false);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') setPopoverOpen(false);
+    });
+    ['chk-project-alliance', 'chk-chat-auto-escalate', 'sel-chat-nas-folder'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('change', syncSessionConfigSummary);
+    });
+    document.querySelectorAll('#composer-extras-wrap .q-chip').forEach((chip) => {
+      chip.addEventListener('click', () => setPopoverOpen(false));
+    });
+    document.getElementById('hdr-chat-swarm')?.addEventListener('change', async (e) => {
+      const swarmId = String(e.target?.value || '').trim();
+      if (!swarmId) return;
+      try {
+        const res = await fetch('/api/swarm/memberships/active', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ swarmId })
+        });
+        const d = await res.json().catch(() => null);
+        if (!res.ok || d?.ok === false) return showToast(`❌ ${d?.error || 'Không chuyển được Swarm'}`);
+        showToast('🐝 Đã chuyển Swarm — đang tải lại Profile & máy...');
+        if (typeof loadChatMemoryProfiles === 'function') await loadChatMemoryProfiles();
+        lastWorkspaceTreeFingerprint = '';
+        await fetchChatState();
+      } catch (err) {
+        showToast(`❌ ${err?.message || 'Lỗi chuyển Swarm'}`);
+      }
+    });
+    syncSessionConfigSummary();
+    setTimeout(syncSessionConfigSummary, 1000);
+    loadChatSwarmSelector();
+  }
+
+  window.syncChatSessionConfigSummary = syncSessionConfigSummary;
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
+  else bind();
+})();

@@ -41,20 +41,18 @@
   }
 
   function getStudioMode() {
-    return localStorage.getItem('tunlink_studio_mode_v1') === 'advance' ? 'advance' : 'easy';
+    // Reuse global Easy | Advanced state (tunlink_ui_mode_v1) across TunLink
+    return localStorage.getItem('tunlink_ui_mode_v1') === 'easy' ? 'easy' : 'advance';
   }
 
   function applyStudioMode(mode) {
-    const clean = mode === 'advance' ? 'advance' : 'easy';
-    localStorage.setItem('tunlink_studio_mode_v1', clean);
+    const clean = mode === 'easy' ? 'easy' : 'advance';
     const app = document.getElementById('studio-app');
     if (app) {
       app.classList.toggle('studio-mode-easy', clean === 'easy');
       app.classList.toggle('studio-mode-advance', clean === 'advance');
     }
-    document.querySelectorAll('#studio-mode-toggle .studio-mode-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.getAttribute('data-studio-mode') === clean);
-    });
+    document.documentElement.dataset.uiMode = clean === 'easy' ? 'easy' : 'advanced';
   }
 
   function closeStudioFilePreview() {
@@ -264,6 +262,13 @@
         window.history.pushState({ viewId: valid }, '', nextPath);
       }
     }
+    try {
+      const curPath = window.location.pathname + (window.location.search || '');
+      window.TunLinkWorkspaceTabs?.syncCurrentRoute?.(curPath);
+      if (window.self !== window.top) {
+        window.parent.postMessage({ type: 'tunlink-route-change', path: curPath }, window.location.origin);
+      }
+    } catch {}
     if (valid === 'video') refreshStudioAppsForView('video');
     if (valid === 'game') refreshStudioAppsForView('game');
     if (valid === 'admin') {
@@ -454,6 +459,7 @@
         host.innerHTML = '<span class="studio-muted-note">Đang tải danh sách công cụ...</span>';
         continue;
       }
+      const readyCount = items.filter((t) => t.installed).length;
       const chips = items.map((t) => {
         let act = '';
         if (t.installKind === 'manifest' && !t.installed) {
@@ -467,7 +473,20 @@
         }
         return `<span class="studio-tool-chip ${t.installed ? 'is-ok' : ''}" title="${esc(t.version || t.description || '')}">${t.installed ? '✅' : '⚪'} ${esc(t.icon || '')} ${esc(t.name)} ${act}</span>`;
       }).join('');
-      host.innerHTML = `<strong style="font-size:0.78rem;color:var(--muted);">🧰 Công cụ:</strong> ${chips}`;
+      const prevExpanded = host.dataset.expanded === '1';
+      host.innerHTML = `
+        <div class="studio-tools-summary">
+          <span>🧰 Công cụ sẵn sàng: <strong>${readyCount}/${items.length}</strong></span>
+          <button type="button" class="studio-tools-toggle" data-tools-toggle="1">${prevExpanded ? 'Thu gọn ▴' : 'Xem chi tiết ▾'}</button>
+        </div>
+        <div class="studio-tools-detail ${prevExpanded ? '' : 'hidden'}">${chips}</div>
+      `;
+      host.querySelector('[data-tools-toggle]')?.addEventListener('click', (ev) => {
+        const nextOpen = host.dataset.expanded !== '1';
+        host.dataset.expanded = nextOpen ? '1' : '0';
+        host.querySelector('.studio-tools-detail')?.classList.toggle('hidden', !nextOpen);
+        ev.currentTarget.textContent = nextOpen ? 'Thu gọn ▴' : 'Xem chi tiết ▾';
+      });
     }
   }
 
@@ -2715,13 +2734,11 @@
     }
     wireActions();
 
-    document.querySelectorAll('#studio-mode-toggle .studio-mode-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const next = btn.getAttribute('data-studio-mode') || 'easy';
-        applyStudioMode(next);
-        showToast(next === 'easy' ? '⚡ Easy Mode: Chỉ cần chat, AI tự lo hết!' : '🛠️ Advance Mode: Hiện đầy đủ cấu hình nâng cao.');
-      });
+    // Sync Studio Easy/Advanced mode reactively whenever global tunlink_ui_mode_v1 changes
+    window.addEventListener('storage', (ev) => {
+      if (ev.key === 'tunlink_ui_mode_v1') applyStudioMode(getStudioMode());
     });
+    window.addEventListener('tunlink-ui-mode-changed', () => applyStudioMode(getStudioMode()));
     document.getElementById('btn-design-generate')?.addEventListener('click', () => runDesignQuickGenerate());
     document.querySelectorAll('.design-quick-chip').forEach((chip) => {
       chip.addEventListener('click', () => {

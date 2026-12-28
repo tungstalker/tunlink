@@ -456,6 +456,8 @@
   const QUICK_DESTS = [
     { label: 'Chat AI', icon: '💬', url: '/chat' },
     { label: 'Trang chủ', icon: '🏠', url: '/' },
+    { label: 'Bộ nhớ AI', icon: '🧠', url: '/memory' },
+    { label: 'Kiểm chứng AI', icon: '🩺', url: '/audit' },
     { label: 'AI Swarm', icon: '🧠', url: '/ai' },
     { label: 'Test Model', icon: '🧪', url: '/models' },
     { label: 'Workflow', icon: '🔀', url: '/workflow' },
@@ -469,40 +471,115 @@
     { label: 'Cần hỗ trợ', icon: '🙋', url: '/help' }
   ];
 
-  function detectTabMetaForPath(rawPath) {
-    const p = String(rawPath || '/').replace(/^\/\d+(?=\/|$)/, '') || '/';
-    const map = [
-      ['/chat', '💬', 'Chat AI'],
-      ['/ai', '🧠', 'AI Swarm'],
-      ['/models', '🧪', 'Test Model'],
-      ['/workflow', '🔀', 'Workflow'],
-      ['/daily', '📅', 'Daily Task'],
-      ['/worklog', '📋', 'Log việc'],
-      ['/audit', '🩺', 'Kiểm chứng'],
-      ['/watchdog', '🐕', 'Watchdog'],
-      ['/terminal', '💻', 'Terminal'],
-      ['/explorer', '🗂️', 'Duyệt File'],
-      ['/aipool', '🔑', 'Kho API'],
-      ['/hub', '🛰️', 'Hub'],
-      ['/products', '🚀', 'Sản phẩm'],
-      ['/help', '🙋', 'Hỗ trợ'],
-      ['/security', '⚙️', 'Bảo mật'],
-      ['/vms', '🖥️', 'Máy ảo'],
-      ['/alliance', '🤝', 'Liên minh'],
-      ['/cloud', '☁️', 'Cloud/NAS'],
-      ['/bridge', '📦', 'Gửi File'],
-      ['/customize', '🎨', 'Tùy biến'],
-      ['/guide', '📖', 'Hướng dẫn'],
-      ['/feedback', '📢', 'Góp ý']
-    ];
-    for (const [prefix, icon, label] of map) {
+  // Longest-prefix-first centralized route-to-meta map
+  const ROUTE_META_MAP = [
+    ['/products/video', '🎬', 'Video Studio'],
+    ['/studio/video', '🎬', 'Video Studio'],
+    ['/products/game', '🎮', 'Game & 3D'],
+    ['/studio/game', '🎮', 'Game & 3D'],
+    ['/products/design', '🎨', 'Thiết kế Ảnh'],
+    ['/studio/design', '🎨', 'Thiết kế Ảnh'],
+    ['/products/web', '🌐', 'Làm Website'],
+    ['/studio/web', '🌐', 'Làm Website'],
+    ['/products/admin', '🛡️', 'Quản trị Studio'],
+    ['/studio/admin', '🛡️', 'Quản trị Studio'],
+    ['/products/bridge', '🌉', 'Studio Bridge'],
+    ['/studio/bridge', '🌉', 'Studio Bridge'],
+    ['/products/openmotion', '🎞️', 'OpenMotion'],
+    ['/studio/openmotion', '🎞️', 'OpenMotion'],
+    ['/products', '🚀', 'Sản phẩm'],
+    ['/studio', '🚀', 'Sản phẩm'],
+    ['/memory', '🧠', 'Bộ nhớ AI'],
+    ['/chat', '💬', 'Chat AI'],
+    ['/audit', '🩺', 'Kiểm chứng AI'],
+    ['/api-pool', '🔑', 'Kho API'],
+    ['/aipool', '🔑', 'Kho API'],
+    ['/ai', '🧠', 'AI Swarm'],
+    ['/models', '🧪', 'Test Model'],
+    ['/workflow', '🔀', 'Workflow'],
+    ['/daily', '📅', 'Daily Task'],
+    ['/worklog', '📋', 'Log việc'],
+    ['/watchdog', '🐕', 'Watchdog'],
+    ['/terminal', '💻', 'Terminal'],
+    ['/explorer', '🗂️', 'Duyệt File'],
+    ['/hub', '🛰️', 'Hub'],
+    ['/help', '🙋', 'Hỗ trợ'],
+    ['/security', '⚙️', 'Bảo mật'],
+    ['/vms', '🖥️', 'Máy ảo'],
+    ['/alliance', '🤝', 'Liên minh'],
+    ['/cloud', '☁️', 'Cloud/NAS'],
+    ['/bridge', '📦', 'Gửi File'],
+    ['/customize', '🎨', 'Tùy biến'],
+    ['/guide', '📖', 'Hướng dẫn'],
+    ['/feedback', '📢', 'Góp ý']
+  ];
+
+  const QUERY_TAB_META_MAP = {
+    'tab-memory': { icon: '🧠', label: 'Bộ nhớ AI' },
+    'tab-audit': { icon: '🩺', label: 'Kiểm chứng AI' },
+    'tab-aipool': { icon: '🔑', label: 'Kho API' },
+    'tab-ai': { icon: '🧠', label: 'AI Swarm' },
+    'tab-model-lab': { icon: '🧪', label: 'Test Model' },
+    'tab-workflow': { icon: '🔀', label: 'Workflow' },
+    'tab-daily-tasks': { icon: '📅', label: 'Daily Task' },
+    'tab-worklog': { icon: '📋', label: 'Log việc' },
+    'tab-watchdog': { icon: '🐕', label: 'Watchdog' },
+    'tab-terminal': { icon: '💻', label: 'Terminal' },
+    'tab-explorer': { icon: '🗂️', label: 'Duyệt File' },
+    'tab-ecosystem': { icon: '🛰️', label: 'Hub' },
+    'tab-security': { icon: '⚙️', label: 'Bảo mật' },
+    'tab-vms': { icon: '🖥️', label: 'Máy ảo' },
+    'tab-alliance': { icon: '🤝', label: 'Liên minh' },
+    'tab-cloud': { icon: '☁️', label: 'Cloud/NAS' },
+    'tab-bridge': { icon: '📦', label: 'Gửi File' },
+    'tab-customize': { icon: '🎨', label: 'Tùy biến' },
+    'tab-guide': { icon: '📖', label: 'Hướng dẫn' },
+    'tab-control': { icon: '🏠', label: 'Trang chủ' }
+  };
+
+  function detectTabMetaForPath(rawPath, rawSearch = '') {
+    const rawStr = String(rawPath || '/');
+    const qIdx = rawStr.indexOf('?');
+    const pathPart = qIdx >= 0 ? rawStr.slice(0, qIdx) : rawStr;
+    const searchPart = rawSearch || (qIdx >= 0 ? rawStr.slice(qIdx) : '');
+    const p = (pathPart.replace(/^\/\d+(?=\/|$)/, '').replace(/\/+$/, '') || '/').toLowerCase();
+    for (const [prefix, icon, label] of ROUTE_META_MAP) {
       if (p === prefix || p.startsWith(`${prefix}/`)) return { icon, label };
+    }
+    if (searchPart) {
+      try {
+        const sp = new URLSearchParams(searchPart.startsWith('?') ? searchPart : `?${searchPart}`);
+        const t = sp.get('tab') || '';
+        if (QUERY_TAB_META_MAP[t]) return QUERY_TAB_META_MAP[t];
+      } catch {}
     }
     return { icon: '🏠', label: 'Trang chủ' };
   }
 
   function detectCurrentTabMeta() {
-    return detectTabMetaForPath(window.location.pathname || '/');
+    return detectTabMetaForPath(window.location.pathname || '/', window.location.search || '');
+  }
+
+  function syncMainTabMeta(overridePathOrMeta) {
+    if (!barEl) return;
+    const mainBtn = barEl.querySelector('.tl-ws-tab[data-ws-id="main"]');
+    if (!mainBtn) return;
+    let meta;
+    let pathTitle = window.location.pathname + (window.location.search || '');
+    if (overridePathOrMeta && typeof overridePathOrMeta === 'object' && overridePathOrMeta.label) {
+      meta = { icon: overridePathOrMeta.icon || '📄', label: overridePathOrMeta.label };
+      if (overridePathOrMeta.path) pathTitle = overridePathOrMeta.path;
+    } else if (typeof overridePathOrMeta === 'string' && overridePathOrMeta) {
+      meta = detectTabMetaForPath(overridePathOrMeta);
+      pathTitle = overridePathOrMeta;
+    } else {
+      meta = detectCurrentTabMeta();
+    }
+    const ic = mainBtn.querySelector('.tl-ws-tab-ic');
+    const lbl = mainBtn.querySelector('.tl-ws-tab-lbl');
+    if (ic) ic.textContent = meta.icon;
+    if (lbl) lbl.textContent = meta.label;
+    mainBtn.title = `Trang hiện tại (${pathTitle})`;
   }
 
   function toEmbedUrl(rawUrl) {
@@ -687,7 +764,6 @@
     barEl.innerHTML = `
       <div class="tl-ws-tab-strip">${tabsHtml}</div>
       <div class="tl-ws-actions">
-        <span id="tl-ws-presence" class="tl-ws-presence" title="Trạng thái điều phối giữa các tab trình duyệt"></span>
         <button type="button" class="tl-ws-btn" id="tl-ws-btn-cmd" title="Tìm nhanh mọi chức năng (Ctrl+K)">⌘K<span class="lbl-hide-sm"> Tìm</span></button>
         <button type="button" class="tl-ws-btn ${splitActive ? 'active' : ''}" id="tl-ws-btn-split" title="Chia đôi màn hình 2 tab cạnh nhau" ${state.tabs.length === 0 ? 'disabled' : ''}>◫<span class="lbl-hide-sm"> Chia đôi</span></button>
         ${state.tabs.length > 0 ? '<button type="button" class="tl-ws-btn" id="tl-ws-btn-reset" title="Đóng toàn bộ tab phụ & quay về màn hình chính">↺<span class="lbl-hide-sm"> Đóng tab phụ</span></button>' : ''}
@@ -761,13 +837,6 @@
     barEl.querySelector('#tl-ws-btn-split')?.addEventListener('click', toggleSplit);
     barEl.querySelector('#tl-ws-btn-reset')?.addEventListener('click', resetTabs);
 
-    const presEl = barEl.querySelector('#tl-ws-presence');
-    if (presEl && window.TunLinkTabLock) {
-      const cnt = window.TunLinkTabLock.getOpenTabCount?.() || 1;
-      const leader = window.TunLinkTabLock.isLeader?.();
-      presEl.textContent = cnt > 1 ? `${leader ? '👑' : '🔗'} ${cnt} tab` : '';
-      presEl.style.display = cnt > 1 ? 'inline-flex' : 'none';
-    }
     syncBarVisibility();
     saveState();
   }
@@ -915,10 +984,48 @@
       obs.observe(webShell, { attributes: true, attributeFilter: ['class'] });
     }
 
-    // Update Tab 1 label when SPA switches views
-    window.addEventListener('popstate', () => renderTabs());
+    // Update Tab 1 label immediately whenever SPA switches routes/views
+    const wrapHistory = (fnName) => {
+      const orig = window.history?.[fnName];
+      if (typeof orig !== 'function' || orig.__tlWrapped) return;
+      const wrapped = function (...args) {
+        const ret = orig.apply(this, args);
+        try { syncMainTabMeta(); } catch {}
+        return ret;
+      };
+      wrapped.__tlWrapped = true;
+      window.history[fnName] = wrapped;
+    };
+    wrapHistory('pushState');
+    wrapHistory('replaceState');
+    window.addEventListener('popstate', () => { syncMainTabMeta(); renderTabs(); });
+    window.addEventListener('hashchange', () => syncMainTabMeta());
+    window.addEventListener('message', (ev) => {
+      if (ev.origin !== window.location.origin) return;
+      const d = ev.data;
+      if (!d || d.type !== 'tunlink-route-change') return;
+      for (const tab of state.tabs) {
+        const wrap = frameEls.get(tab.id);
+        const iframe = wrap?.querySelector('iframe');
+        if (iframe && iframe.contentWindow === ev.source) {
+          const meta = d.label ? { icon: d.icon || '📄', label: d.label } : detectTabMetaForPath(d.path || '/');
+          tab.url = stripEmbedUrl(d.path || tab.url);
+          tab.label = meta.label;
+          tab.icon = meta.icon;
+          const tabNode = barEl?.querySelector(`.tl-ws-tab[data-ws-id="${tab.id}"]`);
+          if (tabNode) {
+            const ic = tabNode.querySelector('.tl-ws-tab-ic');
+            const lbl = tabNode.querySelector('.tl-ws-tab-lbl');
+            if (ic) ic.textContent = meta.icon;
+            if (lbl) lbl.textContent = meta.label;
+          }
+          saveState();
+          break;
+        }
+      }
+    });
     document.getElementById('workspace-tabs')?.addEventListener('click', () => {
-      setTimeout(() => renderTabs(), 50);
+      setTimeout(() => syncMainTabMeta(), 40);
     });
 
     // Middle-click / Ctrl+Click on sidebar links opens inside a new in-app tab
@@ -987,13 +1094,6 @@
       }
     }, 1200);
 
-    window.TunLinkTabLock?.onPresenceChange?.((info) => {
-      const presEl = barEl?.querySelector('#tl-ws-presence');
-      if (!presEl || !info) return;
-      presEl.textContent = info.tabCount > 1 ? `${info.isLeader ? '👑' : '🔗'} ${info.tabCount} tab` : '';
-      presEl.style.display = info.tabCount > 1 ? 'inline-flex' : 'none';
-    });
-
     renderTabs();
   }
 
@@ -1012,6 +1112,8 @@
     toggleSplit,
     resetTabs,
     goHome,
+    syncCurrentRoute: syncMainTabMeta,
+    detectTabMetaForPath,
     toggleLauncher: () => openTab('/', 'Trang chủ', '🏠'),
     getState: () => ({ ...state, tabs: [...state.tabs] })
   };

@@ -7,8 +7,8 @@
   const DEFAULT_STAGE_H = 460;
   const MIN_STAGE_H = 280;
   const MAX_STAGE_H = 980;
-  const WORLD_W = 1680;
-  const WORLD_H = 760;
+  const WORLD_W = 2240;
+  const WORLD_H = 1040;
   const SIGNAL_BANNER_AUTO_HIDE_MS = 10000;
 
   let signalBannerTimer = null;
@@ -59,6 +59,7 @@
     theme: loadSavedTheme(),
     transform: { x: 24, y: 18, scale: 0.76 },
     selectedNodeId: '',
+    hoverNodeId: '',
     hoverTip: null, // { nodeId, clientX, clientY }
     expanded: false,
     demoSparkUntil: 0,
@@ -272,8 +273,8 @@
       online: true,
       electric: freshFlows.length > 0 || demoActive,
       tone: 'amber',
-      defaultX: 480,
-      defaultY: 310,
+      defaultX: 500,
+      defaultY: 360,
       meta: {
         type: 'hub',
         detail: `Trung tâm điều phối: ${hubRaw.nodeName} • ${activeSwarmName}`,
@@ -300,8 +301,8 @@
       online: wg?.enabled !== false,
       electric: worldElectric,
       tone: 'purple',
-      defaultX: 80,
-      defaultY: 165,
+      defaultX: 60,
+      defaultY: 120,
       meta: {
         type: 'world',
         detail: wg?.publicUrl
@@ -352,7 +353,7 @@
       electric: allianceElectric,
       tone: 'emerald',
       countBadge: allianceCount,
-      defaultX: 80,
+      defaultX: 60,
       defaultY: 320,
       meta: {
         type: 'alliance',
@@ -391,8 +392,8 @@
       electric: groupElectric,
       tone: 'teal',
       countBadge: groupCount,
-      defaultX: 80,
-      defaultY: 600,
+      defaultX: 60,
+      defaultY: 720,
       meta: {
         type: 'friend-group',
         detail: `Request API từ Nhóm bạn riêng (miễn phí 0 TLT): ${groupCount} lượt nhận${groupStats.lastPeer ? ` • gần nhất từ ${groupStats.lastPeer}` : ''}${groupStats.lastAt ? ` • ${fmtLastAt(groupStats.lastAt)}` : ''}${groupStats.lastModel ? ` • model ${groupStats.lastModel}` : ''}`
@@ -425,8 +426,8 @@
         online: cloudOnline,
         electric: cloudElectric,
         tone: 'purple',
-        defaultX: 80,
-        defaultY: 455,
+        defaultX: 60,
+        defaultY: 520,
         meta: {
           type: 'cloud',
           detail: apiPoolCount > 0
@@ -458,8 +459,8 @@
       online: true,
       electric: swarmElectric,
       tone: 'emerald',
-      defaultX: 480,
-      defaultY: 575,
+      defaultX: 500,
+      defaultY: 680,
       meta: {
         type: 'swarm',
         detail: `Cụm Swarm đang chạy: ${activeSwarmName}${topoMeta.allianceJoined ? ' (Đã kết nối Swarm Alliance)' : ''}`
@@ -627,14 +628,15 @@
       const hasRunningLlm = Boolean(matN?.state === 'running' && matN?.activeEngine === 'local-ai');
       const services = buildFallbackServices(n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm);
       const visibleSatCount = Math.min(8, services.length + (services.length > 8 ? 1 : 0));
-      // When >= 4 satellites, arrange into 2 columns (max 3 rows high) so vertical span stays compact!
+      // When >= 4 satellites, arrange into 2 columns with generous spacing so wiring stays crisp!
       const rowSlots = visibleSatCount >= 4 ? Math.ceil(visibleSatCount / 2) : Math.max(1, visibleSatCount);
-      const blockHeight = Math.max(110, rowSlots * 74);
+      const blockHeight = Math.max(152, rowSlots * 96);
       return { n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm, services, blockHeight };
     });
 
-    const totalStackH = machinePrepared.reduce((acc, item) => acc + item.blockHeight, 0) + Math.max(0, machinePrepared.length - 1) * 28;
-    let cursorY = machinePrepared.length === 1 ? Math.max(90, 310 - machinePrepared[0].blockHeight / 2) : Math.max(36, Math.round((WORLD_H - totalStackH) / 2));
+    const MACHINE_BLOCK_GAP = 56;
+    const totalStackH = machinePrepared.reduce((acc, item) => acc + item.blockHeight, 0) + Math.max(0, machinePrepared.length - 1) * MACHINE_BLOCK_GAP;
+    let cursorY = machinePrepared.length === 1 ? Math.max(110, 380 - machinePrepared[0].blockHeight / 2) : Math.max(48, Math.round((WORLD_H - totalStackH) / 2));
 
     machinePrepared.forEach(({ n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm, services, blockHeight }) => {
       const mFlows = n.online ? freshFlows.filter((f) => f.fromNodeId === n.nodeId || f.toNodeId === n.nodeId) : [];
@@ -650,9 +652,9 @@
 
       const mTopoId = `node-${n.nodeId}`;
       const my = Math.round(cursorY + (blockHeight - 56) / 2);
-      const mx = 860;
+      const mx = 960;
       const blockTopY = cursorY;
-      cursorY += blockHeight + 28;
+      cursorY += blockHeight + MACHINE_BLOCK_GAP;
 
       const gpusList = Array.isArray(n.gpu?.gpus) ? n.gpu.gpus : [];
       const gpuCount = Number(n.gpu?.count) || (gpusList.length > 0 ? gpusList.length : (n.gpu?.vramGb > 0 ? 1 : 0));
@@ -768,7 +770,7 @@
         const satTone = satKind === 'llm' ? 'cyan' : (satKind === 'api' ? 'purple' : (satKind === 'web' ? 'cyan' : (satKind === 'cli' ? 'amber' : 'emerald')));
         const colIdx = useTwoCols ? Math.floor(sIdx / rowsPerCol) : 0;
         const rowIdx = useTwoCols ? (sIdx % rowsPerCol) : sIdx;
-        const satY = blockTopY + rowIdx * 72;
+        const satY = blockTopY + rowIdx * 92;
 
         const isSvcActive = Boolean(n.online) && svc.status === 'active';
         const isSvcStarting = Boolean(n.online) && svc.status === 'starting';
@@ -803,7 +805,7 @@
           configured: true,
           electric: satElectric,
           tone: satTone,
-          defaultX: 1340 + colIdx * 230,
+          defaultX: 1480 + colIdx * 300,
           defaultY: satY,
           meta: {
             type: satKind,
@@ -1234,7 +1236,8 @@
       summaryPill.className = `pill ${electricEdgesCount > 0 || demo ? 'pill-busy' : 'pill-ok'}`;
     }
 
-    // Rebuild SVG edges cleanly
+    // Rebuild SVG edges cleanly (each edge wrapped in .topo-edge-group for focus/dim highlighting)
+    svgEl.style.overflow = 'visible';
     svgEl.innerHTML = '';
     nodesLayer.innerHTML = '';
     state.nodeEls.clear();
@@ -1249,6 +1252,12 @@
       const fromN = nodeMap.get(edge.from);
       const toN = nodeMap.get(edge.to);
       if (!fromN || !toN) continue;
+      const edgeGroup = document.createElementNS(SVG_NS, 'g');
+      edgeGroup.setAttribute('class', 'topo-edge-group');
+      edgeGroup.setAttribute('data-edge-id', edge.id);
+      edgeGroup.setAttribute('data-from', edge.from);
+      edgeGroup.setAttribute('data-to', edge.to);
+      svgEl.appendChild(edgeGroup);
       const pts = computeBezierPoints(fromN, toN, edge.curveOffset || 0);
       const color = TONE_HEX[edge.tone] || TONE_HEX.blue;
       const edgeLen = Math.hypot(pts.x2 - pts.x1, pts.y2 - pts.y1);
@@ -1260,6 +1269,7 @@
 
       const rec = {
         edge,
+        groupEl: edgeGroup,
         pts,
         unitScale,
         phaseSeed,
@@ -1286,13 +1296,13 @@
         const idlePath = document.createElementNS(SVG_NS, 'path');
         idlePath.setAttribute('class', 'topo-edge-idle');
         idlePath.setAttribute('d', pts.d);
-        svgEl.appendChild(idlePath);
+        edgeGroup.appendChild(idlePath);
         rec.idlePath = idlePath;
       } else if (isBattleTheme) {
         const lane = document.createElementNS(SVG_NS, 'path');
         lane.setAttribute('class', 'topo-battle-lane');
         lane.setAttribute('d', pts.d);
-        svgEl.appendChild(lane);
+        edgeGroup.appendChild(lane);
         rec.idlePath = lane;
 
         const is40k = state.theme === 'warhammer';
@@ -1300,8 +1310,8 @@
         const unitB = buildBattleUnitSvg(SVG_NS, is40k ? 'ork' : 'zerg');
         positionBattleUnit(unitA, pts, 0.13, true, 0, unitScale, 0);
         positionBattleUnit(unitB, pts, 0.87, false, 0, unitScale, 0);
-        svgEl.appendChild(unitA);
-        svgEl.appendChild(unitB);
+        edgeGroup.appendChild(unitA);
+        edgeGroup.appendChild(unitB);
         rec.unitA = unitA;
         rec.unitB = unitB;
 
@@ -1431,14 +1441,14 @@
         glowPath.setAttribute('class', 'topo-edge-glow');
         glowPath.setAttribute('stroke', color);
         glowPath.setAttribute('d', pts.d);
-        svgEl.appendChild(glowPath);
+        edgeGroup.appendChild(glowPath);
         rec.glowPath = glowPath;
 
         const corePath = document.createElementNS(SVG_NS, 'path');
         corePath.setAttribute('class', 'topo-edge-core');
         corePath.setAttribute('stroke', color);
         corePath.setAttribute('d', pts.d);
-        svgEl.appendChild(corePath);
+        edgeGroup.appendChild(corePath);
         rec.corePath = corePath;
 
         const boltEl = document.createElementNS(SVG_NS, 'polyline');
@@ -1446,7 +1456,7 @@
         boltEl.setAttribute('stroke', '#ffffff');
         boltEl.style.color = color;
         boltEl.setAttribute('points', buildLightningPolylinePoints(pts));
-        svgEl.appendChild(boltEl);
+        edgeGroup.appendChild(boltEl);
         rec.boltEl = boltEl;
 
         const orb1 = document.createElementNS(SVG_NS, 'circle');
@@ -1454,7 +1464,7 @@
         orb1.setAttribute('r', '4');
         orb1.setAttribute('fill', '#ffffff');
         orb1.style.color = color;
-        svgEl.appendChild(orb1);
+        edgeGroup.appendChild(orb1);
         rec.orb1 = orb1;
 
         const orb2 = document.createElementNS(SVG_NS, 'circle');
@@ -1462,7 +1472,7 @@
         orb2.setAttribute('r', '3');
         orb2.setAttribute('fill', color);
         orb2.style.color = color;
-        svgEl.appendChild(orb2);
+        edgeGroup.appendChild(orb2);
         rec.orb2 = orb2;
       }
 
@@ -1519,7 +1529,43 @@
 
     renderSignalBanner();
     renderInspector();
+    applyTopologyFocusHighlight();
     ensureAnimationLoop();
+  }
+
+  function applyTopologyFocusHighlight() {
+    const focusId = state.hoverNodeId || state.selectedNodeId || '';
+    if (!focusId) {
+      state.nodeEls.forEach((el) => {
+        el.classList.remove('is-focused', 'is-dimmed');
+      });
+      state.edgeEls.forEach((rec) => {
+        rec.groupEl?.classList.remove('is-focused', 'is-dimmed');
+        rec.labelEl?.classList.remove('is-focused', 'is-dimmed');
+      });
+      return;
+    }
+    const connectedNodes = new Set([focusId]);
+    const connectedEdges = new Set();
+    for (const edge of state.edges) {
+      if (edge.from === focusId || edge.to === focusId) {
+        connectedEdges.add(edge.id);
+        connectedNodes.add(edge.from);
+        connectedNodes.add(edge.to);
+      }
+    }
+    state.nodeEls.forEach((el, id) => {
+      const hit = connectedNodes.has(id);
+      el.classList.toggle('is-focused', hit);
+      el.classList.toggle('is-dimmed', !hit);
+    });
+    state.edgeEls.forEach((rec, id) => {
+      const hit = connectedEdges.has(id);
+      rec.groupEl?.classList.toggle('is-focused', hit);
+      rec.groupEl?.classList.toggle('is-dimmed', !hit);
+      rec.labelEl?.classList.toggle('is-focused', hit);
+      rec.labelEl?.classList.toggle('is-dimmed', !hit);
+    });
   }
 
   function clearSignalBannerTimer() {
@@ -2220,10 +2266,10 @@
       maxY = Math.max(maxY, p.y + 84);
     }
 
-    const pad = 40;
+    const pad = 64;
     const contentW = Math.max(200, maxX - minX + pad * 2);
     const contentH = Math.max(180, maxY - minY + pad * 2);
-    const scale = Math.max(0.20, Math.min(1.15, Math.min(rect.width / contentW, rect.height / contentH)));
+    const scale = Math.max(0.18, Math.min(1.15, Math.min(rect.width / contentW, rect.height / contentH)));
 
     state.transform.scale = scale;
     state.transform.x = (rect.width - (maxX - minX) * scale) / 2 - minX * scale;
@@ -2405,8 +2451,9 @@
         if (Math.hypot(e.clientX - state.dragNode.startClientX, e.clientY - state.dragNode.startClientY) > 4) {
           state.dragNode.moved = true;
         }
-        const nx = Math.max(-240, Math.min(WORLD_W + 140, state.dragNode.origX + dx));
-        const ny = Math.max(-160, Math.min(WORLD_H + 140, state.dragNode.origY + dy));
+        // Generous virtual canvas bounds so nodes can be dragged freely with no tight box clamp
+        const nx = Math.max(-4000, Math.min(8000, state.dragNode.origX + dx));
+        const ny = Math.max(-4000, Math.min(6000, state.dragNode.origY + dy));
         state.customPos[state.dragNode.id] = { x: nx, y: ny };
         const el = state.nodeEls.get(state.dragNode.id);
         if (el) {
@@ -2426,12 +2473,27 @@
 
       const hoverNodeEl = e.target.closest('.topo-node[data-topo-node-id]');
       if (hoverNodeEl && !e.target.closest('#topo-inspector')) {
-        showHoverTip(hoverNodeEl.dataset.topoNodeId, e.clientX, e.clientY);
+        const nextHoverId = hoverNodeEl.dataset.topoNodeId;
+        if (state.hoverNodeId !== nextHoverId) {
+          state.hoverNodeId = nextHoverId;
+          applyTopologyFocusHighlight();
+        }
+        showHoverTip(nextHoverId, e.clientX, e.clientY);
       } else {
+        if (state.hoverNodeId) {
+          state.hoverNodeId = '';
+          applyTopologyFocusHighlight();
+        }
         hideHoverTip();
       }
     });
-    stage.addEventListener('pointerleave', () => hideHoverTip());
+    stage.addEventListener('pointerleave', () => {
+      if (state.hoverNodeId) {
+        state.hoverNodeId = '';
+        applyTopologyFocusHighlight();
+      }
+      hideHoverTip();
+    });
 
     const endPointer = (e) => {
       state.pointers.delete(e.pointerId);
@@ -2445,6 +2507,7 @@
         } else {
           state.selectedNodeId = state.selectedNodeId === state.dragNode.id ? '' : state.dragNode.id;
           state.nodeEls.forEach((nEl, id) => nEl.classList.toggle('is-selected', id === state.selectedNodeId));
+          applyTopologyFocusHighlight();
           renderInspector();
         }
         state.dragNode = null;

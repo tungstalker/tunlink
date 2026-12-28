@@ -145,8 +145,8 @@ html[data-theme="light"] .topo-stage {
   position: absolute;
   left: 0;
   top: 0;
-  width: 1680px;
-  height: 760px;
+  width: 2240px;
+  height: 1040px;
   transform-origin: 0 0;
   will-change: transform;
 }
@@ -154,17 +154,17 @@ html[data-theme="light"] .topo-stage {
 .topo-svg {
   position: absolute;
   inset: 0;
-  width: 1680px;
-  height: 760px;
-  overflow: visible;
+  width: 2240px;
+  height: 1040px;
+  overflow: visible !important;
   pointer-events: none;
 }
 
 .topo-nodes-layer {
   position: absolute;
   inset: 0;
-  width: 1680px;
-  height: 760px;
+  width: 2240px;
+  height: 1040px;
   pointer-events: none;
 }
 
@@ -510,6 +510,50 @@ html[data-theme="light"] .topo-node {
 .topo-node.is-selected {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
+  z-index: 30;
+}
+
+/* Hover / Click Focus Highlight & Dim Unrelated Nodes/Edges */
+#topo-svg {
+  overflow: visible !important;
+}
+.topo-node.is-dimmed {
+  opacity: 0.22 !important;
+  filter: grayscale(0.45);
+  transition: opacity 0.16s ease, filter 0.16s ease;
+}
+.topo-node.is-focused {
+  opacity: 1 !important;
+  border-color: rgba(34, 211, 238, 0.95) !important;
+  box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.45), 0 0 24px rgba(34, 211, 238, 0.32), 0 12px 28px rgba(0, 0, 0, 0.45);
+  z-index: 28;
+}
+.topo-edge-group.is-dimmed,
+.topo-edge-label.is-dimmed {
+  opacity: 0.12 !important;
+  transition: opacity 0.16s ease;
+}
+.topo-edge-group.is-focused {
+  opacity: 1 !important;
+  filter: drop-shadow(0 0 6px rgba(34, 211, 238, 0.72));
+}
+.topo-edge-group.is-focused .topo-edge-idle {
+  stroke: rgba(34, 211, 238, 0.95) !important;
+  stroke-width: 2.8px !important;
+  stroke-dasharray: 8 5;
+  animation: topoFocusFlow 0.9s linear infinite;
+}
+.topo-edge-group.is-focused .topo-edge-core {
+  stroke-width: 3.2px !important;
+}
+.topo-edge-label.is-focused {
+  opacity: 1 !important;
+  border-color: rgba(34, 211, 238, 0.85) !important;
+  color: #e0f2fe !important;
+}
+@keyframes topoFocusFlow {
+  from { stroke-dashoffset: 26; }
+  to { stroke-dashoffset: 0; }
 }
 
 /* Center 9Router-style Golden Hub Node */

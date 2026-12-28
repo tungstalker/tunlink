@@ -164,11 +164,6 @@
           <span class="mi-ic">🔇</span>
           <span class="mi-txt">Tự đọc phản hồi AI: Đang tắt</span>
         </button>
-        <button type="button" id="btn-menu-theme-toggle" class="menu-item" data-theme-toggle data-no-i18n></button>
-        <button type="button" id="btn-chat-ui-mode" class="menu-item">
-          <span class="mi-ic">✨</span>
-          <span class="mi-txt">Giao diện: Advanced Mode</span>
-        </button>
       </div>
 
       <div class="menu-group">
@@ -279,6 +274,7 @@
           <button type="button" id="btn-toggle-right-dock" class="btn btn-xs btn-accent" title="Ẩn / Hiện cột Module bên phải">🧩 Module <span id="right-dock-count-badge" class="mini-count">3</span></button>
           <button type="button" id="btn-open-skills-rules" class="btn btn-xs btn-accent" title="Cài đặt Skill, Rule, Harness, Lưu ý &amp; Ma trận file cho dự án">🧩 Skill • Rule • Harness <span id="skills-rules-count-badge" class="mini-count">0</span></button>
           <select id="hdr-chat-profile" class="hdr-model-select" style="max-width:175px;" title="Chọn Profile Bộ nhớ AI + Harness + Skill + Plugin khi chat"></select>
+          <select id="hdr-chat-swarm" class="hdr-model-select" style="max-width:155px;" title="Chọn Swarm đang kết nối (không cần rời Chat AI)"></select>
           <div id="chat-ui-mode-switcher" class="ui-mode-switcher" role="group" aria-label="Chế độ Chat Easy / Advanced">
             <button type="button" id="btn-chat-mode-easy" class="ui-mode-btn" data-ui-mode="easy" title="Giao diện Chat đơn giản, chỉ hiện khung chat &amp; danh sách hội thoại">✨ <span>Easy</span></button>
             <button type="button" id="btn-chat-mode-advanced" class="ui-mode-btn active" data-ui-mode="advanced" title="Giao diện Chat đầy đủ tất cả cài đặt, sao lưu &amp; module">🛠️ <span>Advanced</span></button>
@@ -526,7 +522,20 @@
           </div>
         </div>
 
-        <div id="composer-extras-wrap" class="composer-extras-wrap">
+        <!-- Compact 1-line Active Summary Strip + Floating Session Config Popover (consolidates 4 stacked utility bars) -->
+        <div id="composer-active-summary-bar" class="composer-summary-bar">
+          <div id="composer-summary-chips" class="composer-summary-chips">
+            <span class="composer-sum-chip">🖥️ Theo máy</span>
+          </div>
+          <button type="button" id="btn-session-config-popover" class="btn btn-xs btn-secondary composer-cfg-btn" aria-expanded="false" aria-controls="composer-session-popover" title="Cấu hình phiên: Gợi ý nhanh, Dự án/Folder, Liên minh, NAS, Auto-Escalate">⚙️ Cấu hình phiên ▾</button>
+        </div>
+
+        <div id="composer-session-popover" class="composer-session-popover hidden" role="dialog" aria-label="Cấu hình phiên Chat AI">
+          <div class="composer-pop-head">
+            <strong>⚙️ Cấu hình phiên Chat AI</strong>
+            <button type="button" id="btn-close-session-popover" class="btn btn-xs btn-ghost" aria-label="Đóng">✕</button>
+          </div>
+          <div id="composer-extras-wrap" class="composer-extras-wrap">
           <div class="mob-extras-head mob-only-flex">
             <strong>🎛️ Gợi ý nhanh • Liên minh • NAS</strong>
             <div class="mob-extras-head-actions">
@@ -584,6 +593,7 @@
             <a id="lnk-chat-open-products" href="/products" class="btn btn-xs btn-ghost" title="Mở Sản phẩm khác và giữ nguyên Dự án đang chọn">🚀 Mở Sản phẩm khác</a>
             <span id="chat-evolve-strip-status" class="chat-evolve-status"></span>
           </div>
+        </div>
         </div>
 
         <!-- Live Downloads & Model Pull Progress Bar -->

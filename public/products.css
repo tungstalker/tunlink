@@ -237,9 +237,42 @@ code, pre {
 .studio-main {
   flex: 1;
   width: 100%;
-  max-width: 1360px;
+  max-width: min(2160px, 100%);
   margin: 0 auto;
-  padding: 22px 22px 64px;
+  padding: 22px 28px 64px;
+}
+
+.studio-tools-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  font-size: 0.82rem;
+  color: var(--text);
+}
+.studio-tools-toggle {
+  border: 1px solid var(--border);
+  background: rgba(59, 130, 246, 0.14);
+  color: var(--text-strong);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.studio-tools-toggle:hover {
+  background: rgba(59, 130, 246, 0.28);
+}
+.studio-tools-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  width: 100%;
+}
+.studio-tools-detail.hidden {
+  display: none !important;
 }
 
 .studio-view {

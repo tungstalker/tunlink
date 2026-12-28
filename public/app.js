@@ -1448,17 +1448,38 @@ function renderAll() {
       const macLine = n.macAddress ? ` • MAC: <code>${escapeHtml(n.macAddress)}</code>` : '';
       const lanText = n.lanIp ? `${escapeHtml(n.lanIp)}:${n.httpPort}` : (n.activeUrl || 'Remote');
 
+      const badgeParts = [selfTag, osTag, otherSwarmTag, lockTag, tsTag, rdTag, cdTag, agyTag]
+        .concat(swarmBadges ? [swarmBadges] : [])
+        .concat(models ? models.match(/<span class="tag[^>]*>.*?<\/span>/g) || [] : [])
+        .filter(Boolean);
+      const MAX_VISIBLE_BADGES = 4;
+      const visibleBadgesHtml = badgeParts.slice(0, MAX_VISIBLE_BADGES).join('');
+      const hiddenBadges = badgeParts.slice(MAX_VISIBLE_BADGES);
+      const badgesBlock = hiddenBadges.length > 0
+        ? `<div class="node-badges-wrap">${visibleBadgesHtml}<span class="node-badges-extra hidden">${hiddenBadges.join('')}</span><button type="button" class="node-badge-more-btn" data-expand-node-badges="1" title="Hiện thêm ${hiddenBadges.length} thẻ thông tin" onclick="const w=this.parentElement;const ex=w.querySelector('.node-badges-extra');const open=!ex.classList.toggle('hidden');this.textContent=open?'Thu gọn':'+${hiddenBadges.length} khác';">+${hiddenBadges.length} khác</button></div>`
+        : `<div class="node-badges-wrap">${visibleBadgesHtml}</div>`;
+
+      const cpuCoresLabel = n.cpu?.cores ? `${n.cpu.cores} luồng` : (n.cpuCores ? `${n.cpuCores} luồng` : '');
+      const cpuPctLabel = Number.isFinite(Number(n.cpu?.percent)) ? `${Math.round(Number(n.cpu.percent))}%` : '';
+      const specsTopLine = n.online
+        ? `<div class="node-specs-row">
+            <span class="node-spec-chip"><strong>CPU</strong> ${escapeHtml([cpuPctLabel, cpuCoresLabel].filter(Boolean).join(' • ') || 'Sẵn sàng')}</span>
+            <span class="node-spec-chip"><strong>RAM</strong> ${escapeHtml(n.ram?.totalGb || 0)} GB</span>
+            <span class="node-spec-chip"><strong>VGA</strong> ${escapeHtml(n.gpu?.name || 'CPU')}${n.gpu?.vramGb ? ` (${escapeHtml(n.gpu.vramGb)} GB)` : ''}${Number(n.gpu?.count) > 1 ? ` ×${n.gpu.count}` : ''}</span>
+          </div>`
+        : `<div class="node-specs-row is-offline"><span class="node-spec-chip">${n.activeMultiBootSibling ? `🔀 Multi-Boot cùng <strong>${escapeHtml(n.activeMultiBootSibling.nodeName)}</strong>` : 'Máy đang tắt — bấm ⚡ Bật máy (Wake-on-LAN)'}</span></div>`;
+
       return `
         <div class="node-item ${n.online ? '' : 'offline'} ${isOtherSwarm ? 'node-other-swarm' : ''}">
           <div class="node-top">
             <span class="node-title">${slotBadge} ${escapeHtml(n.nodeName)}</span>
             ${statusPill}
           </div>
+          ${specsTopLine}
           <div class="node-meta">
-            LAN: <code>${lanText}</code>${macLine}${n.online ? ` • RAM: ${n.ram?.totalGb || 0} GB` : ''}${slotLinkLine}${remoteLine}<br/>
-            ${n.online ? `GPU${Number(n.gpu?.count) > 1 ? ` (${n.gpu.count} VGA)` : ''}: ${escapeHtml(n.gpu?.name || 'CPU')} (${n.gpu?.vramGb || 0} GB VRAM)` : (n.activeMultiBootSibling ? `🔀 Multi-Boot cùng máy với <strong>${escapeHtml(n.activeMultiBootSibling.nodeName)}</strong>${n.activeMultiBootSibling.slot ? ` (/${n.activeMultiBootSibling.slot})` : ''} — đang chạy hệ điều hành kia` : 'Máy đang tắt — bấm ⚡ Bật máy (Wake-on-LAN) để đánh thức')}
+            LAN: <code>${lanText}</code>${macLine}${slotLinkLine}${remoteLine}
           </div>
-          <div>${selfTag}${osTag}${otherSwarmTag}${swarmBadges}${lockTag}${tsTag}${rdTag}${cdTag}${agyTag}${models}</div>
+          ${badgesBlock}
           ${peerButtons}
         </div>`;
     })
@@ -3953,6 +3974,18 @@ function switchWorkspaceTab(tabId, { pushHistory = true, subview = '' } = {}) {
     p.classList.toggle('active', active);
     p.classList.toggle('hidden', !active);
   });
+  // Show the 4 top KPI summary cards ONLY on Home (tab-control) to reclaim vertical space on sub-pages
+  const statsSection = document.getElementById('section-stats');
+  if (statsSection) {
+    statsSection.classList.toggle('hidden', tabId !== 'tab-control');
+  }
+  try {
+    const curPath = window.location.pathname + (window.location.search || '');
+    window.TunLinkWorkspaceTabs?.syncCurrentRoute?.(curPath);
+    if (window.self !== window.top) {
+      window.parent.postMessage({ type: 'tunlink-route-change', path: curPath }, window.location.origin);
+    }
+  } catch {}
   document.body.classList.remove('mob-view-fleet');
   document.body.classList.add('mob-view-workspace');
   document.querySelectorAll('.mob-nav-btn').forEach((b) => {
@@ -30999,26 +31032,18 @@ if (document.readyState === 'loading') {
     const active = getActiveProfileObj();
     if (delBtn) delBtn.classList.toggle('hidden', !active || active.slug === 'default');
     if (summaryEl && active) {
+      // Removed redundant capability chips (Harness/Skills/Rules/Plugins/Devices) since the 6 tabs already display exact counts
       const storageLabel = active.storageMode === 'isolated-db' ? '🔒 SQLite riêng' : '🔗 Chung DB';
       const nsLabel = (active.readNamespaces || []).join(', ') || 'all';
       const routeLabel = `${active.routingMode || 'auto'} / ${active.enginePreference || 'auto'}${active.modelPreference ? ` (${active.modelPreference})` : ''}`;
       const aclLabel = active.workerWritePolicy === 'auto-draft' ? '📝 Auto-draft' : '🛡️ Strict ACL';
       const injLabel = active.autoInject === false ? '⏸ Tắt inject' : `⚡ Inject ≤${active.maxTokens || 600} tok`;
-      const hasHarness = Boolean(active.harness && (active.harness.stackLabel || active.harness.testCommand || active.harness.buildCommand || active.harness.verifyChecklist));
-      const skillCnt = Array.isArray(active.skills) ? active.skills.filter((x) => x?.enabled !== false).length : 0;
-      const ruleCnt = Array.isArray(active.rules) ? active.rules.filter((x) => x?.enabled !== false).length : 0;
-      const pluginCnt = Array.isArray(active.plugins) ? active.plugins.filter((x) => x?.enabled !== false).length : 0;
       summaryEl.innerHTML = `
         <span class="pill pill-idle">${escapeHtml(storageLabel)}</span>
         <span class="pill pill-blue">NS: ${escapeHtml(nsLabel)}</span>
         <span class="pill pill-idle">Swarm: ${escapeHtml(routeLabel)}</span>
         <span class="pill pill-idle">${escapeHtml(aclLabel)}</span>
         <span class="pill ${active.autoInject === false ? 'pill-off' : 'pill-ok'}">${escapeHtml(injLabel)}</span>
-        ${hasHarness ? '<span class="pill pill-ok" data-brain-tab="harness">🧪 Harness</span>' : ''}
-        ${skillCnt ? `<span class="pill pill-blue" data-brain-tab="skills">⚡ ${skillCnt} Skills</span>` : ''}
-        ${ruleCnt ? `<span class="pill pill-idle" data-brain-tab="rules">🛡️ ${ruleCnt} Rules</span>` : ''}
-        ${pluginCnt ? `<span class="pill pill-warn" data-brain-tab="plugins">🔌 ${pluginCnt} Plugins</span>` : ''}
-        <span class="pill pill-idle" data-brain-tab="devices">🖥️ Devices</span>
         ${active.systemInstruction ? '<span class="pill pill-warn">📜 Có Project Policy</span>' : ''}`;
     }
     updateExportLinks();
