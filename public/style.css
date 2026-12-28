@@ -3633,25 +3633,6 @@ html.tl-native-topbar #header-profile-switcher {
   .main-grid.side-collapsed #col-side {
     display: none !important;
   }
-  .side-dock-expand-btn {
-    position: fixed;
-    right: 12px;
-    bottom: 20px;
-    z-index: 60;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-    border: 1px solid rgba(96, 165, 250, 0.65);
-    padding: 7px 12px;
-    font-weight: 700;
-    white-space: nowrap;
-  }
-  .side-dock-expand-btn:hover {
-    transform: translateY(-1px);
-  }
-  @media (max-width: 919px) {
-    .side-dock-expand-btn {
-      display: none !important;
-    }
-  }
   .left-sidebar {
     grid-row: auto;
     position: static;
@@ -7971,3 +7952,85 @@ html[data-theme="light"] #ai-swarm-load-banner .tl-via-hub-tag {
 .brain-card.is-disabled { opacity: 0.6; }
 .brain-card.is-pending { border-color: rgba(245, 158, 11, 0.55); }
 .mcp-prof-summary [data-brain-tab] { cursor: pointer; }
+
+/* Persistent Right-Edge Re-Open Handle for Bảng Module Phải */
+.side-dock-expand-btn {
+  position: fixed;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 950;
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  padding: 12px 7px;
+  border-radius: 10px 0 0 10px;
+  border: 1px solid rgba(96, 165, 250, 0.65);
+  border-right: none;
+  background: rgba(30, 58, 138, 0.94);
+  color: #eff6ff;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  cursor: pointer;
+  box-shadow: -4px 6px 22px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+  transition: background-color 0.15s ease, padding-right 0.15s ease;
+}
+.side-dock-expand-btn:hover {
+  background: rgba(37, 99, 235, 0.98);
+  padding-right: 11px;
+}
+html[data-ui-mode="easy"] .side-dock-expand-btn {
+  display: none !important;
+}
+@media (max-width: 919px) {
+  .side-dock-expand-btn {
+    display: none !important;
+  }
+}
+
+/* Dashboard Safe Delete & Project Archives Modals */
+.sdel-mode-group { display: flex; flex-direction: column; gap: 8px; }
+.sdel-radio-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  cursor: pointer;
+  font-size: 0.84rem;
+}
+.sdel-radio-card.is-danger { border-color: rgba(248, 113, 113, 0.45); }
+.arch-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+}
+.arch-table-wrap { width: 100%; overflow-x: auto; }
+.arch-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+.arch-table th, .arch-table td {
+  padding: 8px 7px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.arch-badge {
+  display: inline-flex;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.arch-badge.is-host { background: rgba(245, 158, 11, 0.2); color: #fde68a; }
+.arch-badge.is-remote { background: rgba(16, 185, 129, 0.2); color: #a7f3d0; }
+.arch-badge.is-purged { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+.proj-modal-error {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(248, 113, 113, 0.6);
+  background: rgba(127, 29, 29, 0.35);
+  color: #fecaca;
+  font-size: 0.82rem;
+}

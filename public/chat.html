@@ -72,6 +72,56 @@
     </div>
   </div>
 
+  <!-- Unified Global Top Header (matches Home / Memory / Studio; dropdowns portaled to document.body) -->
+  <header id="chat-global-header" class="site-header chat-global-header hidden" aria-label="Thanh tiêu đề chung TunLink">
+    <div class="chat-gh-inner">
+      <div class="chat-gh-left">
+        <button type="button" id="btn-chat-hdr-back" class="btn btn-xs btn-ghost" title="Quay lại">←</button>
+        <button type="button" id="btn-chat-hdr-home" class="btn btn-xs btn-ghost" title="Trang chủ TunLink">🏠</button>
+        <button type="button" id="btn-chat-hdr-update" class="btn btn-xs btn-ghost" title="Kiểm tra cập nhật">🔄</button>
+        <button type="button" id="btn-chat-hdr-reload" class="btn btn-xs btn-ghost" title="Tải lại trang">↻</button>
+      </div>
+      <a href="/?go_home=1" class="chat-gh-brand" title="Về trang chủ TunLink">
+        <img src="/logo.svg" alt="TunLink" width="22" height="22" />
+        <strong>TunLink</strong>
+        <span id="chat-badge-version" class="badge-ver">v5.25</span>
+        <span id="chat-header-domain-pill" class="chat-gh-pill">Local</span>
+      </a>
+      <div class="chat-gh-right">
+        <div id="chat-ui-mode-switcher" class="ui-mode-switcher" role="group" aria-label="Chế độ Easy / Advanced">
+          <button type="button" class="ui-mode-btn" data-ui-mode="easy" title="Giao diện đơn giản">✨ <span>Easy</span></button>
+          <button type="button" class="ui-mode-btn active" data-ui-mode="advanced" title="Giao diện đầy đủ">🛠️ <span>Advanced</span></button>
+        </div>
+        <button type="button" id="btn-chat-hdr-archives" class="btn btn-xs btn-ghost" title="Lưu trữ &amp; Thùng rác dự án (7 ngày Host → NAS/Drive)">🗄️ <span class="mob-hide-lbl">Lưu trữ</span></button>
+        <div id="chat-header-profile-switcher" class="chat-gh-switcher">
+          <button type="button" id="btn-chat-header-profile-toggle" class="btn btn-xs btn-secondary chat-gh-dd-btn" aria-haspopup="true" aria-expanded="false" title="Chuyển Profile MCP Memory">
+            <span>🧠</span><span id="chat-header-profile-name" class="chat-gh-dd-name">Profile</span><span>▾</span>
+          </button>
+          <div id="chat-header-profile-menu" class="swarm-switcher-menu chat-gh-portal-menu hidden" role="menu">
+            <div class="swarm-menu-head">
+              <strong>🧠 Profile MCP</strong>
+              <span id="chat-header-profile-meta" class="hdr-sub">Local</span>
+            </div>
+            <div id="chat-header-profile-list" class="swarm-menu-list"></div>
+          </div>
+        </div>
+        <div id="chat-header-swarm-switcher" class="chat-gh-switcher">
+          <button type="button" id="btn-chat-header-swarm-toggle" class="btn btn-xs btn-secondary chat-gh-dd-btn" aria-haspopup="true" aria-expanded="false" title="Chuyển Swarm đang hoạt động">
+            <span>🐝</span><span id="chat-header-swarm-name" class="chat-gh-dd-name">Swarm</span><span id="chat-header-swarm-count" class="mini-count">•</span><span>▾</span>
+          </button>
+          <div id="chat-header-swarm-menu" class="swarm-switcher-menu chat-gh-portal-menu hidden" role="menu">
+            <div class="swarm-menu-head">
+              <strong>🐝 Swarm của tôi</strong>
+              <span id="chat-header-swarm-meta" class="hdr-sub"></span>
+            </div>
+            <div id="chat-header-swarm-list" class="swarm-menu-list"></div>
+          </div>
+        </div>
+        <button type="button" class="theme-toggle-btn" data-theme-toggle data-theme-compact="1" data-no-i18n></button>
+      </div>
+    </div>
+  </header>
+
   <!-- Fullscreen 3-Column AI Swarm Chat Workspace (Left Menu collapsed by default -> Projects | Chat | Right Module Dock) -->
   <div id="chat-view" class="chat-shell left-collapsed hidden">
     <!-- Mobile/Overlay Backdrop -->
@@ -233,6 +283,7 @@
       <div class="ws-aside-head">
         <strong>📁 Dự án &amp; Hội thoại</strong>
         <div class="menu-head-btns">
+          <button type="button" id="btn-open-project-archives" class="btn btn-xs btn-ghost" title="Lưu trữ &amp; Thùng rác dự án (Host 7d → NAS/Drive)">🗄️</button>
           <button type="button" id="btn-open-project-modal" class="btn btn-xs btn-primary proj-add-mini" title="Chọn máy tính & thư mục (kể cả USB / SSD gắn rời) để tạo Project mới">➕ Dự án</button>
           <button type="button" id="btn-collapse-ws" class="btn btn-xs btn-ghost" title="Thu gọn bảng Dự án & Hội thoại">◀</button>
         </div>
@@ -671,6 +722,9 @@
         </form>
       </footer>
     </div>
+
+    <!-- Persistent Right-Edge Re-Open Handle for Right Module Panel -->
+    <button type="button" id="btn-chat-right-dock-expand" class="right-dock-expand-pill hidden" title="Mở lại Bảng Module Phải" aria-label="Hiện Bảng Module Phải">◀ Hiện Module</button>
 
     <!-- Draggable Resize Handle for Right Module Column -->
     <div id="right-dock-resizer" class="right-dock-resizer" title="Kéo để thay đổi độ rộng cột Module phải"></div>
@@ -1174,7 +1228,7 @@
   <div id="project-browser-modal" class="chat-modal hidden" role="dialog" aria-modal="true" aria-label="Tạo Project mới">
     <div class="chat-modal-card chat-modal-xl">
       <div class="chat-modal-head">
-        <strong>📁 Tạo Project mới — Chọn Máy vi tính &amp; Thư mục dự án</strong>
+        <strong id="proj-modal-title">📁 Tạo Project mới — Chọn Máy vi tính &amp; Thư mục dự án</strong>
         <button type="button" id="btn-close-proj-modal" class="btn btn-xs btn-ghost">✕</button>
       </div>
 
@@ -1217,7 +1271,7 @@
         </div>
 
         <!-- Step 4: Project Name & Confirm -->
-        <form id="proj-create-form" class="dt-form">
+        <form id="proj-create-form" class="dt-form" novalidate>
           <div class="dt-form-grid-2">
             <label class="cfg-field">
               <span>4️⃣ Tên Project *</span>
@@ -1240,11 +1294,122 @@
             <input type="checkbox" id="proj-create-missing" />
             <span>Tự tạo thư mục mới nếu đường dẫn gõ tay chưa tồn tại</span>
           </label>
+          <div id="proj-modal-error" class="proj-modal-error hidden" role="alert"></div>
+          <div id="proj-modal-progress" class="proj-modal-progress hidden" aria-live="polite">
+            <div class="proj-progress-track"><div id="proj-progress-fill" class="proj-progress-fill" style="width:0%"></div></div>
+            <div id="proj-progress-text" class="small-text">Đang chuẩn bị...</div>
+          </div>
           <div class="chat-modal-foot">
             <button type="button" id="btn-cancel-proj-modal" class="btn btn-xs btn-ghost">Hủy</button>
             <button type="submit" id="btn-submit-proj-modal" class="btn btn-xs btn-primary">✅ Tạo &amp; Mở Project này</button>
           </div>
         </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Safe Project Delete Modal (Exact Name Confirm + Backup Archive Toggle) -->
+  <div id="safe-delete-project-modal" class="chat-modal hidden" role="dialog" aria-modal="true" aria-label="Xóa dự án an toàn">
+    <div class="chat-modal-card" style="max-width:520px;width:94vw;">
+      <div class="chat-modal-head">
+        <strong>🗑️ Xóa dự án an toàn</strong>
+        <button type="button" id="btn-close-sdel-modal" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+      <div class="proj-modal-body">
+        <p class="small-text" style="margin:0;">Dự án: <strong id="sdel-proj-name">...</strong></p>
+        <div class="small-text hdr-sub" id="sdel-proj-path" style="word-break:break-all;"></div>
+        <div class="sdel-mode-group">
+          <label class="sdel-radio-card">
+            <input type="radio" name="sdel-mode" value="unlink_only" checked />
+            <span><strong>🔗 Chỉ gỡ khỏi TunLink</strong><br /><span class="hdr-sub">Giữ nguyên toàn bộ thư mục &amp; file trên ổ đĩa.</span></span>
+          </label>
+          <label class="sdel-radio-card is-danger">
+            <input type="radio" name="sdel-mode" value="archive_and_delete" />
+            <span><strong>🗜️ Nén backup &amp; xóa thư mục để giải phóng dung lượng</strong><br /><span class="hdr-sub">Loại cache build (<code>node_modules/</code>, <code>.venv/</code>, <code>dist/</code>), verify SHA-256 trước khi xóa, lưu 7 ngày trên Host → NAS/Drive.</span></span>
+          </label>
+        </div>
+        <div id="sdel-retention-wrap" class="hidden">
+          <label class="cfg-field">
+            <span>Thời hạn giữ bản backup sau khi chuyển sang NAS / Google Drive:</span>
+            <select id="sdel-retention-select">
+              <option value="30" selected>30 ngày (Mặc định)</option>
+              <option value="90">90 ngày</option>
+              <option value="0">Vĩnh viễn (không tự xóa)</option>
+            </select>
+          </label>
+        </div>
+        <label class="cfg-field">
+          <span>Nhập chính xác tên dự án <strong id="sdel-confirm-hint">...</strong> để xác nhận:</span>
+          <input id="sdel-confirm-input" type="text" autocomplete="off" placeholder="Gõ đúng tên dự án..." />
+        </label>
+        <div id="sdel-error" class="proj-modal-error hidden" role="alert"></div>
+        <div class="chat-modal-foot">
+          <button type="button" id="btn-cancel-sdel-modal" class="btn btn-xs btn-ghost">Hủy</button>
+          <button type="button" id="btn-confirm-sdel-modal" class="btn btn-xs btn-danger" disabled>🗑️ Xác nhận xóa</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Project Archives & 7-Day Recycle Vault Modal -->
+  <div id="project-archives-modal" class="chat-modal hidden" role="dialog" aria-modal="true" aria-label="Lưu trữ và Thùng rác dự án">
+    <div class="chat-modal-card chat-modal-xl" style="max-width:920px;width:96vw;max-height:90vh;overflow:auto;">
+      <div class="chat-modal-head">
+        <strong>🗄️ Lưu trữ &amp; Thùng rác dự án (Host 7 ngày → NAS / Google Drive)</strong>
+        <button type="button" id="btn-close-arch-modal" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+      <div class="proj-modal-body">
+        <div class="dt-form-box arch-policy-box">
+          <div class="dt-box-head">
+            <strong>⚙️ Chính sách lưu trữ tự động</strong>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" id="btn-arch-run-tick" class="btn btn-xs btn-secondary">🔄 Chạy lifecycle ngay</button>
+              <button type="button" id="btn-arch-save-policy" class="btn btn-xs btn-primary">💾 Lưu chính sách</button>
+            </div>
+          </div>
+          <div class="arch-policy-grid mt-6">
+            <label class="cfg-field"><span>Thư mục Vault trên Host (ưu tiên HDD)</span><input id="arch-policy-dir" type="text" placeholder="Tự chọn HDD/NAS hoặc data/project-archives" /></label>
+            <label class="cfg-field"><span>Số ngày giữ trên Host</span><input id="arch-policy-host-days" type="number" min="1" max="365" value="7" /></label>
+            <label class="cfg-field"><span>Đích tự offload sau 7 ngày</span>
+              <select id="arch-policy-target">
+                <option value="none">Chỉ lưu trên Host</option>
+                <option value="nas">TunLink NAS Volume</option>
+                <option value="gdrive">Google Drive (rclone)</option>
+              </select>
+            </label>
+            <label class="cfg-field"><span>Đường dẫn NAS / rclone remote</span><input id="arch-policy-remote" type="text" placeholder="VD: /media/user/NAS/Archives hoặc gdrive:" /></label>
+            <label class="cfg-field"><span>Thời hạn lưu trên NAS/Drive</span>
+              <select id="arch-policy-remote-days">
+                <option value="30">30 ngày (Mặc định)</option>
+                <option value="90">90 ngày</option>
+                <option value="0">Vĩnh viễn (0)</option>
+              </select>
+            </label>
+          </div>
+          <div id="arch-policy-status" class="small-text hdr-sub mt-6"></div>
+        </div>
+        <div id="arch-error" class="proj-modal-error hidden" role="alert"></div>
+        <div class="arch-table-wrap">
+          <table class="arch-table">
+            <thead>
+              <tr>
+                <th>Dự án</th>
+                <th>Dung lượng</th>
+                <th>SHA-256</th>
+                <th>Trạng thái / Còn lại</th>
+                <th>Retention</th>
+                <th>Hành động</th>
+              </tr>
+            </thead>
+            <tbody id="arch-table-body">
+              <tr><td colspan="6" class="dock-empty">Đang tải danh sách lưu trữ...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <details class="mt-6">
+          <summary class="small-text" style="cursor:pointer;">📜 Nhật ký audit lifecycle</summary>
+          <div id="arch-audit-list" class="small-text hdr-sub mt-6" style="max-height:140px;overflow:auto;"></div>
+        </details>
       </div>
     </div>
   </div>
@@ -1768,6 +1933,7 @@
     <button type="button" class="chat-lightbox-close" aria-label="Đóng">✕</button>
     <img id="chat-media-lightbox-img" src="" alt="" onclick="event.stopPropagation()" />
   </div>
+  <script src="/chat-global-header.js"></script>
   <script src="/quick-help.js"></script>
   <script src="/workspace-tabs-bar.js"></script>
 </body>

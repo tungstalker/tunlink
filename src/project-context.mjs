@@ -112,6 +112,316 @@ function parseStringList(input, maxItems = 30) {
 }
 
 /**
+ * Compute deterministic sampled/full SHA-256 of a single file (sync).
+ * Files <= 10 MB are hashed fully; larger files hash head 1 MB + tail 1 MB + size.
+ */
+const FULL_HASH_LIMIT_BYTES = 10 * 1024 * 1024;
+const SAMPLE_CHUNK_BYTES = 1024 * 1024;
+
+export function hashFileSampledSync(filePath) {
+  const st = fs.statSync(filePath);
+  const hash = crypto.createHash('sha256');
+  hash.update(`size:${st.size}\n`);
+  if (st.size <= FULL_HASH_LIMIT_BYTES) {
+    hash.update(fs.readFileSync(filePath));
+  } else {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const head = Buffer.alloc(SAMPLE_CHUNK_BYTES);
+      const hr = fs.readSync(fd, head, 0, SAMPLE_CHUNK_BYTES, 0);
+      hash.update(head.subarray(0, hr));
+      const tailPos = Math.max(0, st.size - SAMPLE_CHUNK_BYTES);
+      const tail = Buffer.alloc(SAMPLE_CHUNK_BYTES);
+      const tr = fs.readSync(fd, tail, 0, SAMPLE_CHUNK_BYTES, tailPos);
+      hash.update(tail.subarray(0, tr));
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  return hash.digest('hex');
+}
+
+export async function hashFileSampledAsync(filePath) {
+  const st = await fs.promises.stat(filePath);
+  const hash = crypto.createHash('sha256');
+  hash.update(`size:${st.size}\n`);
+  if (st.size <= FULL_HASH_LIMIT_BYTES) {
+    await new Promise((resolve, reject) => {
+      const rs = fs.createReadStream(filePath);
+      rs.on('data', (chunk) => hash.update(chunk));
+      rs.on('error', reject);
+      rs.on('end', resolve);
+    });
+  } else {
+    const fh = await fs.promises.open(filePath, 'r');
+    try {
+      const head = Buffer.alloc(SAMPLE_CHUNK_BYTES);
+      const hr = await fh.read(head, 0, SAMPLE_CHUNK_BYTES, 0);
+      hash.update(head.subarray(0, hr.bytesRead));
+      const tailPos = Math.max(0, st.size - SAMPLE_CHUNK_BYTES);
+      const tail = Buffer.alloc(SAMPLE_CHUNK_BYTES);
+      const tr = await fh.read(tail, 0, SAMPLE_CHUNK_BYTES, tailPos);
+      hash.update(tail.subarray(0, tr.bytesRead));
+    } finally {
+      await fh.close();
+    }
+  }
+  return hash.digest('hex');
+}
+
+/**
+ * Walk directory tree (without following symlinks) and compute count, bytes, and manifest SHA-256.
+ */
+export function countAndHashDirectory(dirPath, { maxHashFiles = 500 } = {}) {
+  const absRoot = path.resolve(String(dirPath || ''));
+  const files = [];
+  let dirCount = 0;
+  let symlinkCount = 0;
+  let totalBytes = 0;
+
+  const walk = (cur) => {
+    const entries = fs.readdirSync(cur, { withFileTypes: true });
+    for (const ent of entries) {
+      const full = path.join(cur, ent.name);
+      const rel = path.relative(absRoot, full).split(path.sep).join('/');
+      if (ent.isSymbolicLink()) {
+        symlinkCount++;
+        const target = fs.readlinkSync(full);
+        files.push({ rel, size: 0, isSymlink: true, target });
+      } else if (ent.isDirectory()) {
+        dirCount++;
+        walk(full);
+      } else if (ent.isFile()) {
+        const st = fs.statSync(full);
+        totalBytes += st.size;
+        files.push({ rel, size: st.size, isSymlink: false, full });
+      }
+    }
+  };
+  walk(absRoot);
+  files.sort((a, b) => a.rel.localeCompare(b.rel));
+  const manifest = crypto.createHash('sha256');
+  const regularFiles = files.filter((f) => !f.isSymlink);
+  const shouldHashContent = regularFiles.length <= maxHashFiles;
+  for (const f of files) {
+    if (f.isSymlink) {
+      manifest.update(`L|${f.rel}|${f.target}\n`);
+    } else if (shouldHashContent) {
+      manifest.update(`F|${f.rel}|${f.size}|${hashFileSampledSync(f.full)}\n`);
+    } else {
+      manifest.update(`F|${f.rel}|${f.size}\n`);
+    }
+  }
+  return {
+    fileCount: regularFiles.length,
+    dirCount,
+    symlinkCount,
+    totalBytes,
+    hashedContent: shouldHashContent,
+    manifestHash: manifest.digest('hex'),
+    entries: files
+  };
+}
+
+export async function countAndHashDirectoryAsync(dirPath, { maxHashFiles = 500, onProgress = null } = {}) {
+  const absRoot = path.resolve(String(dirPath || ''));
+  const files = [];
+  let dirCount = 0;
+  let symlinkCount = 0;
+  let totalBytes = 0;
+
+  const walk = async (cur) => {
+    const entries = await fs.promises.readdir(cur, { withFileTypes: true });
+    for (const ent of entries) {
+      const full = path.join(cur, ent.name);
+      const rel = path.relative(absRoot, full).split(path.sep).join('/');
+      if (ent.isSymbolicLink()) {
+        symlinkCount++;
+        const target = await fs.promises.readlink(full);
+        files.push({ rel, size: 0, isSymlink: true, target });
+      } else if (ent.isDirectory()) {
+        dirCount++;
+        await walk(full);
+      } else if (ent.isFile()) {
+        const st = await fs.promises.stat(full);
+        totalBytes += st.size;
+        files.push({ rel, size: st.size, isSymlink: false, full });
+      }
+    }
+  };
+  await walk(absRoot);
+  files.sort((a, b) => a.rel.localeCompare(b.rel));
+  const manifest = crypto.createHash('sha256');
+  const regularFiles = files.filter((f) => !f.isSymlink);
+  const shouldHashContent = regularFiles.length <= maxHashFiles;
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    if (f.isSymlink) {
+      manifest.update(`L|${f.rel}|${f.target}\n`);
+    } else if (shouldHashContent) {
+      manifest.update(`F|${f.rel}|${f.size}|${await hashFileSampledAsync(f.full)}\n`);
+    } else {
+      manifest.update(`F|${f.rel}|${f.size}\n`);
+    }
+    if (onProgress && (i % 50 === 0 || i === files.length - 1)) {
+      onProgress({ phase: 'verifying', checkedFiles: i + 1, totalFiles: files.length });
+    }
+  }
+  return {
+    fileCount: regularFiles.length,
+    dirCount,
+    symlinkCount,
+    totalBytes,
+    hashedContent: shouldHashContent,
+    manifestHash: manifest.digest('hex'),
+    entries: files
+  };
+}
+
+function findNearestExistingStat(targetPath) {
+  let cur = path.resolve(String(targetPath || ''));
+  while (true) {
+    try {
+      return fs.statSync(cur);
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
+  }
+}
+
+export function isCrossDeviceMove(srcPath, destPath) {
+  try {
+    const srcStat = fs.statSync(path.resolve(String(srcPath || '')));
+    const dstStat = findNearestExistingStat(destPath);
+    if (!dstStat) return true;
+    return srcStat.dev !== dstStat.dev;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Copy directory tree atomically across devices (ext4 <-> NTFS/exFAT safe) and verify
+ * file count, total bytes, and sampled/full SHA-256 checksums before returning.
+ */
+export async function copyDirectoryAtomicVerified(srcDir, destDir, { allowMerge = false, maxHashFiles = 500, onProgress = null } = {}) {
+  const absSrc = path.resolve(String(srcDir || ''));
+  const absDest = path.resolve(String(destDir || ''));
+  if (onProgress) onProgress({ phase: 'scanning', percent: 5, message: 'Đang quét danh sách file nguồn...' });
+
+  const dirsToCreate = [absDest];
+  const filesToCopy = [];
+  const symlinksToCopy = [];
+  let totalBytes = 0;
+
+  const walkSrc = async (cur) => {
+    const entries = await fs.promises.readdir(cur, { withFileTypes: true });
+    for (const ent of entries) {
+      const full = path.join(cur, ent.name);
+      const rel = path.relative(absSrc, full);
+      if (ent.isSymbolicLink()) {
+        const target = await fs.promises.readlink(full);
+        symlinksToCopy.push({ rel, target });
+      } else if (ent.isDirectory()) {
+        dirsToCreate.push(path.join(absDest, rel));
+        await walkSrc(full);
+      } else if (ent.isFile()) {
+        const st = await fs.promises.stat(full);
+        totalBytes += st.size;
+        filesToCopy.push({ rel, full, dest: path.join(absDest, rel), size: st.size, mode: st.mode, atime: st.atime, mtime: st.mtime });
+      }
+    }
+  };
+  await walkSrc(absSrc);
+
+  for (const d of dirsToCreate) {
+    await fs.promises.mkdir(d, { recursive: true });
+  }
+
+  let copiedFiles = 0;
+  let copiedBytes = 0;
+  const totalFiles = filesToCopy.length;
+  for (const f of filesToCopy) {
+    await fs.promises.mkdir(path.dirname(f.dest), { recursive: true });
+    if (!allowMerge && fs.existsSync(f.dest)) {
+      throw makeContextError(`File đích đã tồn tại: ${f.dest}`, 'PROJECT_FOLDER_TARGET_NOT_EMPTY', 409);
+    }
+    await fs.promises.copyFile(f.full, f.dest);
+    try { await fs.promises.chmod(f.dest, f.mode & 0o777); } catch {}
+    try { await fs.promises.utimes(f.dest, f.atime, f.mtime); } catch {}
+    copiedFiles++;
+    copiedBytes += f.size;
+    if (onProgress && (copiedFiles % 10 === 0 || copiedFiles === totalFiles)) {
+      const ratio = totalBytes > 0 ? copiedBytes / totalBytes : (totalFiles > 0 ? copiedFiles / totalFiles : 1);
+      onProgress({
+        phase: 'copying',
+        percent: Math.min(82, Math.round(10 + ratio * 72)),
+        copiedFiles,
+        totalFiles,
+        copiedBytes,
+        totalBytes,
+        message: `Đang sao chép ${copiedFiles}/${totalFiles} file (${(copiedBytes / (1024 * 1024)).toFixed(1)} MB)...`
+      });
+    }
+  }
+
+  for (const s of symlinksToCopy) {
+    const destLink = path.join(absDest, s.rel);
+    await fs.promises.mkdir(path.dirname(destLink), { recursive: true });
+    try {
+      if (allowMerge && fs.existsSync(destLink)) await fs.promises.rm(destLink, { force: true });
+      await fs.promises.symlink(s.target, destLink);
+    } catch {
+      // NTFS/exFAT may not support POSIX symlinks; continue safely
+    }
+  }
+
+  if (onProgress) onProgress({ phase: 'verifying', percent: 86, message: 'Đang kiểm tra toàn vẹn (số file, dung lượng & SHA-256)...' });
+
+  const shouldHashContent = filesToCopy.length <= maxHashFiles;
+  let verifiedBytes = 0;
+  for (let i = 0; i < filesToCopy.length; i++) {
+    const f = filesToCopy[i];
+    if (!fs.existsSync(f.dest)) {
+      throw makeContextError(`Kiểm tra thất bại — thiếu file ở đích: ${f.rel}. Đã giữ nguyên thư mục gốc.`, 'PROJECT_FOLDER_VERIFY_FAILED', 500);
+    }
+    const dstStat = await fs.promises.stat(f.dest);
+    if (dstStat.size !== f.size) {
+      throw makeContextError(`Kiểm tra thất bại — lệch kích thước file ${f.rel} (${dstStat.size} != ${f.size}). Đã giữ nguyên thư mục gốc.`, 'PROJECT_FOLDER_VERIFY_FAILED', 500);
+    }
+    if (shouldHashContent) {
+      const [srcHash, dstHash] = await Promise.all([hashFileSampledAsync(f.full), hashFileSampledAsync(f.dest)]);
+      if (srcHash !== dstHash) {
+        throw makeContextError(`Kiểm tra thất bại — lệch SHA-256 file ${f.rel}. Đã giữ nguyên thư mục gốc.`, 'PROJECT_FOLDER_VERIFY_FAILED', 500);
+      }
+    }
+    verifiedBytes += dstStat.size;
+  }
+
+  let destSummary = null;
+  if (!allowMerge) {
+    destSummary = await countAndHashDirectoryAsync(absDest, { maxHashFiles });
+    if (destSummary.fileCount !== filesToCopy.length || destSummary.totalBytes !== totalBytes) {
+      throw makeContextError(
+        `Kiểm tra toàn vẹn thất bại (nguồn: ${filesToCopy.length} file / ${totalBytes}B, đích: ${destSummary.fileCount} file / ${destSummary.totalBytes}B). Đã giữ nguyên thư mục gốc.`,
+        'PROJECT_FOLDER_VERIFY_FAILED',
+        500
+      );
+    }
+  }
+
+  return {
+    verified: true,
+    fileCount: filesToCopy.length,
+    totalBytes: verifiedBytes,
+    hashedContent: shouldHashContent,
+    manifestHash: destSummary?.manifestHash || ''
+  };
+}
+
+/**
  * Validate target/source paths for bind, move, or copy operations.
  */
 export function validateRelocatePaths({ oldPath = '', targetPath = '', mode = 'bind', allowMerge = false } = {}) {
@@ -617,51 +927,13 @@ export class ProjectContextManager {
     return full.length > maxChars ? `${full.slice(0, maxChars - 3)}...` : full;
   }
 
-  bindOrRelocateFolder(projectId, { targetPath, mode = 'bind', createIfMissing = true, allowMerge = false, hostNodeId = '' } = {}) {
-    const { cfg, project } = this._findProject(projectId);
-    if (!project) {
-      throw makeContextError(`Không tìm thấy dự án "${projectId}".`, 'PROJECT_NOT_FOUND', 404);
-    }
-
-    const oldPath = String(project.path || '').trim();
-    const { mode: cleanMode, absOld, absTarget } = validateRelocatePaths({ oldPath, targetPath, mode, allowMerge });
-
-    if (cleanMode === 'bind') {
-      if (!fs.existsSync(absTarget)) {
-        if (createIfMissing) fs.mkdirSync(absTarget, { recursive: true });
-        else throw makeContextError(`Thư mục không tồn tại: ${absTarget}`, 'PROJECT_FOLDER_TARGET_MISSING', 404);
-      }
-      if (!fs.statSync(absTarget).isDirectory()) {
-        throw makeContextError(`Đường dẫn không phải thư mục: ${absTarget}`, 'PROJECT_FOLDER_INVALID_TARGET', 400);
-      }
-    } else if (cleanMode === 'move') {
-      fs.mkdirSync(path.dirname(absTarget), { recursive: true });
-      try {
-        fs.renameSync(absOld, absTarget);
-      } catch (err) {
-        if (err.code === 'EXDEV' || err.code === 'EEXIST' || allowMerge) {
-          fs.cpSync(absOld, absTarget, { recursive: true, force: allowMerge, errorOnExist: !allowMerge });
-          if (!fs.existsSync(absTarget)) {
-            throw makeContextError('Sao chép sang ổ đĩa mới thất bại, đã giữ nguyên thư mục cũ.', 'PROJECT_FOLDER_MOVE_FAILED', 500);
-          }
-          fs.rmSync(absOld, { recursive: true, force: true });
-        } else {
-          throw err;
-        }
-      }
-    } else if (cleanMode === 'copy') {
-      fs.mkdirSync(path.dirname(absTarget), { recursive: true });
-      fs.cpSync(absOld, absTarget, { recursive: true, force: allowMerge, errorOnExist: !allowMerge });
-    }
-
-    // Update project path (+ primary replica storage path if present)
+  _finalizeRelocateRecord(project, cfg, { oldPath, absTarget, cleanMode, hostNodeId }) {
     project.path = absTarget;
     if (project.storage?.primary && typeof project.storage.primary === 'object') {
       project.storage.primary.path = absTarget;
     }
     if (this.saveConfig) this.saveConfig(cfg);
 
-    // Update durable context + folder history + mirror `.tunlink/CONTEXT.md`
     const resolvedHost = String(hostNodeId || cfg.nodeId || '').trim();
     const base = this.getContext(project.id, { hostNodeId: resolvedHost, project, autoScan: false });
     const ctx = { ...base };
@@ -684,11 +956,154 @@ export class ProjectContextManager {
     }
 
     this._persist(ctx);
+    return ctx;
+  }
+
+  bindOrRelocateFolder(projectId, { targetPath, mode = 'bind', createIfMissing = true, allowMerge = false, hostNodeId = '' } = {}) {
+    const { cfg, project } = this._findProject(projectId);
+    if (!project) {
+      throw makeContextError(`Không tìm thấy dự án "${projectId}".`, 'PROJECT_NOT_FOUND', 404);
+    }
+
+    const oldPath = String(project.path || '').trim();
+    const { mode: cleanMode, absOld, absTarget } = validateRelocatePaths({ oldPath, targetPath, mode, allowMerge });
+    let crossDevice = false;
+    let verified = false;
+    let stats = null;
+
+    if (cleanMode === 'bind') {
+      if (!fs.existsSync(absTarget)) {
+        if (createIfMissing) fs.mkdirSync(absTarget, { recursive: true });
+        else throw makeContextError(`Thư mục không tồn tại: ${absTarget}`, 'PROJECT_FOLDER_TARGET_MISSING', 404);
+      }
+      if (!fs.statSync(absTarget).isDirectory()) {
+        throw makeContextError(`Đường dẫn không phải thư mục: ${absTarget}`, 'PROJECT_FOLDER_INVALID_TARGET', 400);
+      }
+    } else if (cleanMode === 'move') {
+      fs.mkdirSync(path.dirname(absTarget), { recursive: true });
+      crossDevice = isCrossDeviceMove(absOld, absTarget);
+      let renamed = false;
+      if (!crossDevice && !allowMerge && !fs.existsSync(absTarget)) {
+        try {
+          fs.renameSync(absOld, absTarget);
+          renamed = true;
+        } catch (err) {
+          if (err.code !== 'EXDEV' && err.code !== 'EEXIST' && err.code !== 'EPERM') {
+            throw err;
+          }
+          crossDevice = true;
+        }
+      }
+      if (!renamed) {
+        const srcSum = countAndHashDirectory(absOld);
+        fs.cpSync(absOld, absTarget, { recursive: true, force: allowMerge, errorOnExist: !allowMerge });
+        if (!fs.existsSync(absTarget)) {
+          throw makeContextError('Sao chép sang ổ đĩa mới thất bại, đã giữ nguyên thư mục cũ.', 'PROJECT_FOLDER_MOVE_FAILED', 500);
+        }
+        const dstSum = countAndHashDirectory(absTarget);
+        if (!allowMerge && (dstSum.fileCount !== srcSum.fileCount || dstSum.totalBytes !== srcSum.totalBytes || (srcSum.hashedContent && dstSum.manifestHash !== srcSum.manifestHash))) {
+          throw makeContextError(
+            `Kiểm tra toàn vẹn sau khi sao chép thất bại (nguồn ${srcSum.fileCount} file / ${srcSum.totalBytes}B != đích ${dstSum.fileCount} file / ${dstSum.totalBytes}B). Đã giữ nguyên thư mục cũ.`,
+            'PROJECT_FOLDER_VERIFY_FAILED',
+            500
+          );
+        }
+        verified = true;
+        stats = { fileCount: srcSum.fileCount, totalBytes: srcSum.totalBytes, manifestHash: srcSum.manifestHash };
+        const ctx = this._finalizeRelocateRecord(project, cfg, { oldPath, absTarget, cleanMode, hostNodeId });
+        fs.rmSync(absOld, { recursive: true, force: true });
+        return { ok: true, mode: cleanMode, oldPath, newPath: absTarget, crossDevice, verified, stats, project, context: this._attachFolderHealth(ctx) };
+      }
+    } else if (cleanMode === 'copy') {
+      fs.mkdirSync(path.dirname(absTarget), { recursive: true });
+      const srcSum = countAndHashDirectory(absOld);
+      fs.cpSync(absOld, absTarget, { recursive: true, force: allowMerge, errorOnExist: !allowMerge });
+      const dstSum = countAndHashDirectory(absTarget);
+      if (!allowMerge && (dstSum.fileCount !== srcSum.fileCount || dstSum.totalBytes !== srcSum.totalBytes)) {
+        throw makeContextError('Kiểm tra bản sao thất bại, số file hoặc dung lượng không khớp.', 'PROJECT_FOLDER_VERIFY_FAILED', 500);
+      }
+      verified = true;
+      stats = { fileCount: srcSum.fileCount, totalBytes: srcSum.totalBytes, manifestHash: srcSum.manifestHash };
+    }
+
+    const ctx = this._finalizeRelocateRecord(project, cfg, { oldPath, absTarget, cleanMode, hostNodeId });
     return {
       ok: true,
       mode: cleanMode,
       oldPath,
       newPath: absTarget,
+      crossDevice,
+      verified,
+      stats,
+      project,
+      context: this._attachFolderHealth(ctx)
+    };
+  }
+
+  async bindOrRelocateFolderAsync(projectId, { targetPath, mode = 'bind', createIfMissing = true, allowMerge = false, hostNodeId = '', onProgress = null } = {}) {
+    const { cfg, project } = this._findProject(projectId);
+    if (!project) {
+      throw makeContextError(`Không tìm thấy dự án "${projectId}".`, 'PROJECT_NOT_FOUND', 404);
+    }
+
+    const oldPath = String(project.path || '').trim();
+    const { mode: cleanMode, absOld, absTarget } = validateRelocatePaths({ oldPath, targetPath, mode, allowMerge });
+    let crossDevice = false;
+    let verified = false;
+    let stats = null;
+
+    if (cleanMode === 'bind') {
+      if (onProgress) onProgress({ phase: 'binding', percent: 50, message: 'Đang kiểm tra & gán thư mục...' });
+      if (!fs.existsSync(absTarget)) {
+        if (createIfMissing) await fs.promises.mkdir(absTarget, { recursive: true });
+        else throw makeContextError(`Thư mục không tồn tại: ${absTarget}`, 'PROJECT_FOLDER_TARGET_MISSING', 404);
+      }
+      if (!(await fs.promises.stat(absTarget)).isDirectory()) {
+        throw makeContextError(`Đường dẫn không phải thư mục: ${absTarget}`, 'PROJECT_FOLDER_INVALID_TARGET', 400);
+      }
+    } else if (cleanMode === 'move') {
+      await fs.promises.mkdir(path.dirname(absTarget), { recursive: true });
+      crossDevice = isCrossDeviceMove(absOld, absTarget);
+      let renamed = false;
+      if (!crossDevice && !allowMerge && !fs.existsSync(absTarget)) {
+        try {
+          if (onProgress) onProgress({ phase: 'moving', percent: 60, message: 'Đang di dời trên cùng ổ đĩa...' });
+          await fs.promises.rename(absOld, absTarget);
+          renamed = true;
+        } catch (err) {
+          if (err.code !== 'EXDEV' && err.code !== 'EEXIST' && err.code !== 'EPERM') {
+            throw err;
+          }
+          crossDevice = true;
+        }
+      }
+      if (!renamed) {
+        stats = await copyDirectoryAtomicVerified(absOld, absTarget, { allowMerge, onProgress });
+        verified = true;
+        if (onProgress) onProgress({ phase: 'updating', percent: 92, message: 'Đã xác minh SHA-256! Đang cập nhật cấu hình dự án...' });
+        const ctx = this._finalizeRelocateRecord(project, cfg, { oldPath, absTarget, cleanMode, hostNodeId });
+        if (onProgress) onProgress({ phase: 'cleaning', percent: 96, message: 'Đang dọn thư mục cũ sau khi xác minh...' });
+        await fs.promises.rm(absOld, { recursive: true, force: true });
+        if (onProgress) onProgress({ phase: 'done', percent: 100, message: 'Hoàn tất di dời & kiểm tra toàn vẹn!' });
+        return { ok: true, mode: cleanMode, oldPath, newPath: absTarget, crossDevice, verified, stats, project, context: this._attachFolderHealth(ctx) };
+      }
+    } else if (cleanMode === 'copy') {
+      await fs.promises.mkdir(path.dirname(absTarget), { recursive: true });
+      stats = await copyDirectoryAtomicVerified(absOld, absTarget, { allowMerge, onProgress });
+      verified = true;
+    }
+
+    if (onProgress) onProgress({ phase: 'updating', percent: 95, message: 'Đang cập nhật cấu hình dự án...' });
+    const ctx = this._finalizeRelocateRecord(project, cfg, { oldPath, absTarget, cleanMode, hostNodeId });
+    if (onProgress) onProgress({ phase: 'done', percent: 100, message: 'Hoàn tất!' });
+    return {
+      ok: true,
+      mode: cleanMode,
+      oldPath,
+      newPath: absTarget,
+      crossDevice,
+      verified,
+      stats,
       project,
       context: this._attachFolderHealth(ctx)
     };

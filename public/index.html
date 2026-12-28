@@ -5259,7 +5259,6 @@
         </div>
 
         <!-- Right / Modular Dock Column: Drag-and-Drop Reorderable, Add/Remove Modules -->
-        <button type="button" id="btn-side-dock-expand" class="btn btn-primary btn-xs side-dock-expand-btn hidden" title="Mở rộng Bảng Module / Sidebar Phải">◀ Mở rộng Sidebar</button>
         <div class="col-side" id="col-side">
           <!-- Modular Dock Toolbar -->
           <div class="side-dock-toolbar">
@@ -5612,6 +5611,7 @@
                   <h2>📁 Dự án trên máy này</h2>
                 </div>
                 <div class="side-mod-controls">
+                  <button type="button" class="mod-icon-btn" title="Lưu trữ &amp; Thùng rác dự án" onclick="openProjectArchivesModal()">🗄️</button>
                   <button type="button" class="mod-icon-btn mod-move-up" title="Di chuyển lên">▲</button>
                   <button type="button" class="mod-icon-btn mod-move-down" title="Di chuyển xuống">▼</button>
                   <button type="button" class="mod-icon-btn mod-remove-btn" title="Gỡ module khỏi thanh phải">✕</button>
@@ -6809,6 +6809,96 @@
           <button type="submit" id="btn-mpi-submit" class="btn btn-primary btn-sm" disabled>⬇️ Xác nhận Import</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <button type="button" id="btn-side-dock-expand" class="side-dock-expand-btn hidden" title="Mở lại Bảng Module Phải" aria-label="Hiện Bảng Module Phải">◀ Hiện Module</button>
+
+  <!-- Safe Project Delete Modal (Dashboard) -->
+  <div id="dash-safe-delete-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Xóa dự án an toàn">
+    <div class="modal-card" style="max-width:520px;width:94vw;">
+      <div class="modal-head">
+        <h3>🗑️ Xóa dự án an toàn</h3>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="closeDashSafeDeleteModal()">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+        <p class="small-text" style="margin:0;">Dự án: <strong id="dsdel-proj-name">...</strong></p>
+        <div class="small-text muted" id="dsdel-proj-path" style="word-break:break-all;"></div>
+        <div class="sdel-mode-group">
+          <label class="sdel-radio-card">
+            <input type="radio" name="dsdel-mode" value="unlink_only" checked />
+            <span><strong>🔗 Chỉ gỡ khỏi TunLink</strong><br /><span class="muted small-text">Giữ nguyên toàn bộ thư mục trên ổ đĩa.</span></span>
+          </label>
+          <label class="sdel-radio-card is-danger">
+            <input type="radio" name="dsdel-mode" value="archive_and_delete" />
+            <span><strong>🗜️ Nén backup &amp; xóa thư mục</strong><br /><span class="muted small-text">Loại cache build, verify SHA-256 trước khi xóa, lưu 7 ngày trên Host → NAS/Drive.</span></span>
+          </label>
+        </div>
+        <div id="dsdel-retention-wrap" class="hidden">
+          <label class="small-text">Thời hạn lưu trên NAS / Google Drive:</label>
+          <select id="dsdel-retention-select">
+            <option value="30" selected>30 ngày (Mặc định)</option>
+            <option value="90">90 ngày</option>
+            <option value="0">Vĩnh viễn (0)</option>
+          </select>
+        </div>
+        <div>
+          <label class="small-text">Nhập chính xác tên dự án <strong id="dsdel-confirm-hint">...</strong> để xác nhận:</label>
+          <input id="dsdel-confirm-input" type="text" autocomplete="off" placeholder="Gõ đúng tên dự án..." style="width:100%;margin-top:4px;" />
+        </div>
+        <div id="dsdel-error" class="proj-modal-error hidden" role="alert"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-xs btn-ghost" onclick="closeDashSafeDeleteModal()">Hủy</button>
+          <button type="button" id="btn-confirm-dsdel" class="btn btn-xs btn-danger" disabled>🗑️ Xác nhận xóa</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Project Archives & Recycle Vault Modal (Dashboard) -->
+  <div id="dash-project-archives-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Lưu trữ và Thùng rác dự án">
+    <div class="modal-card" style="max-width:920px;width:96vw;max-height:90vh;overflow:auto;">
+      <div class="modal-head">
+        <h3>🗄️ Lưu trữ &amp; Thùng rác dự án (Host 7 ngày → NAS / Google Drive)</h3>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="document.getElementById('dash-project-archives-modal')?.classList.add('hidden')">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="arch-policy-grid">
+          <label class="small-text">Thư mục Vault Host<input id="darch-policy-dir" type="text" placeholder="Tự chọn HDD/NAS" style="width:100%;" /></label>
+          <label class="small-text">Ngày giữ Host<input id="darch-policy-host-days" type="number" min="1" max="365" value="7" style="width:100%;" /></label>
+          <label class="small-text">Đích offload
+            <select id="darch-policy-target" style="width:100%;">
+              <option value="none">Chỉ lưu Host</option>
+              <option value="nas">TunLink NAS</option>
+              <option value="gdrive">Google Drive (rclone)</option>
+            </select>
+          </label>
+          <label class="small-text">Đường dẫn NAS / rclone<input id="darch-policy-remote" type="text" placeholder="NAS path hoặc gdrive:" style="width:100%;" /></label>
+          <label class="small-text">Retention remote
+            <select id="darch-policy-remote-days" style="width:100%;">
+              <option value="30">30 ngày</option>
+              <option value="90">90 ngày</option>
+              <option value="0">Vĩnh viễn (0)</option>
+            </select>
+          </label>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span id="darch-policy-status" class="muted small-text"></span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" id="btn-darch-run-tick" class="btn btn-xs btn-secondary">🔄 Chạy lifecycle ngay</button>
+            <button type="button" id="btn-darch-save-policy" class="btn btn-xs btn-primary">💾 Lưu chính sách</button>
+          </div>
+        </div>
+        <div id="darch-error" class="proj-modal-error hidden" role="alert"></div>
+        <div class="arch-table-wrap">
+          <table class="arch-table">
+            <thead>
+              <tr><th>Dự án</th><th>Dung lượng</th><th>SHA-256</th><th>Trạng thái / Còn lại</th><th>Retention</th><th>Hành động</th></tr>
+            </thead>
+            <tbody id="darch-table-body"><tr><td colspan="6" class="muted">Đang tải...</td></tr></tbody>
+          </table>
+        </div>
+      </div>
     </div>
   </div>
 

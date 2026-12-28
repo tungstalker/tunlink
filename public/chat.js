@@ -4745,6 +4745,16 @@ function applyDockLayout() {
   if (shell) {
     shell.classList.toggle('right-collapsed', Boolean(dockConfig.collapsed));
   }
+  const expandPill = document.getElementById('btn-chat-right-dock-expand');
+  if (expandPill) {
+    const isNarrow = window.innerWidth <= 1120;
+    const dockOpenNarrow = Boolean(document.getElementById('chat-right-dock')?.classList.contains('mobile-open'));
+    const showPill = isNarrow ? !dockOpenNarrow : Boolean(dockConfig.collapsed);
+    expandPill.classList.toggle('hidden', !showPill);
+  }
+  try {
+    localStorage.setItem('tunlink_chat_right_dock_collapsed', dockConfig.collapsed ? '1' : '0');
+  } catch {}
   if (menuDockBtn) {
     const isOpen = !dockConfig.collapsed;
     menuDockBtn.classList.toggle('active-item', isOpen);
@@ -4862,6 +4872,7 @@ function initDockInteractions() {
 
   document.getElementById('btn-toggle-right-dock')?.addEventListener('click', () => toggleRightDock());
   document.getElementById('btn-close-right-dock')?.addEventListener('click', () => toggleRightDock(false));
+  document.getElementById('btn-chat-right-dock-expand')?.addEventListener('click', () => toggleRightDock(true));
   document.getElementById('btn-menu-right-dock')?.addEventListener('click', () => {
     closeMobileMenu();
     toggleRightDock();
@@ -7015,29 +7026,117 @@ window.selectWorkspaceProject = async function (hostNodeId, projectId) {
     : '🖥️ Đã chuyển ra chế độ Theo máy (Ngoài dự án).');
 };
 
+let safeDeleteTarget = null;
+
+function openSafeDeleteProjectModal(targetNodeId, projectId, projectName, projectPath = '') {
+  const modal = document.getElementById('safe-delete-project-modal');
+  if (!modal) return;
+  safeDeleteTarget = { targetNodeId, projectId, projectName: projectName || projectId, projectPath };
+  const nameEl = document.getElementById('sdel-proj-name');
+  const hintEl = document.getElementById('sdel-confirm-hint');
+  const pathEl = document.getElementById('sdel-proj-path');
+  const inp = document.getElementById('sdel-confirm-input');
+  const errEl = document.getElementById('sdel-error');
+  const confirmBtn = document.getElementById('btn-confirm-sdel-modal');
+  const retWrap = document.getElementById('sdel-retention-wrap');
+  if (nameEl) nameEl.textContent = safeDeleteTarget.projectName;
+  if (hintEl) hintEl.textContent = safeDeleteTarget.projectName;
+  if (pathEl) pathEl.textContent = projectPath ? `📁 ${projectPath}` : '';
+  if (inp) inp.value = '';
+  if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+  if (confirmBtn) confirmBtn.disabled = true;
+  const rUnlink = document.querySelector('input[name="sdel-mode"][value="unlink_only"]');
+  if (rUnlink) rUnlink.checked = true;
+  if (retWrap) retWrap.classList.add('hidden');
+  modal.classList.remove('hidden');
+  setTimeout(() => inp?.focus(), 60);
+}
+
 window.deleteWorkspaceProject = async function (targetNodeId, projectId, projectName) {
-  if (!confirm(`Gỡ dự án "${projectName}" khỏi danh sách? (Thư mục gốc trên máy vẫn được giữ nguyên)`)) return;
+  const proj = (chatState?.roster || []).flatMap((n) => (n.projects || []).map((p) => ({ ...p, nodeId: n.nodeId })))
+    .find((p) => p.nodeId === targetNodeId && p.id === projectId);
+  openSafeDeleteProjectModal(targetNodeId, projectId, projectName || proj?.name || projectId, proj?.path || '');
+};
+
+function closeSafeDeleteModal() {
+  document.getElementById('safe-delete-project-modal')?.classList.add('hidden');
+  safeDeleteTarget = null;
+}
+
+async function refreshProjectArchivesModal() {
+  const tbody = document.getElementById('arch-table-body');
+  const errEl = document.getElementById('arch-error');
+  const statusEl = document.getElementById('arch-policy-status');
+  const auditEl = document.getElementById('arch-audit-list');
+  if (errEl) errEl.classList.add('hidden');
   try {
-    const res = await fetch('/api/chat/projects/delete', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId, projectId })
-    });
+    const res = await fetch('/api/projects/archives', { cache: 'no-store' });
     const data = await safeReadJson(res);
-    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không xóa được dự án'}`);
-    const ap = getActiveWorkspaceProject();
-    if (ap && ap.hostNodeId === targetNodeId && ap.projectId === projectId) {
-      localStorage.removeItem('tunlink_chat_active_project_v1');
-      const sel = document.getElementById('sel-project');
-      if (sel) sel.value = '';
+    if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    const pol = data.policy || {};
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+    setVal('arch-policy-dir', pol.archiveDir || '');
+    setVal('arch-policy-host-days', String(pol.hostRetentionDays ?? 7));
+    setVal('arch-policy-target', pol.remoteTarget || 'none');
+    setVal('arch-policy-remote', pol.remoteTarget === 'gdrive' ? (pol.rcloneRemote || '') : (pol.nasArchiveDir || ''));
+    setVal('arch-policy-remote-days', String(pol.remoteRetentionDays ?? 30));
+    if (statusEl) {
+      statusEl.textContent = `Vault hiện tại: ${data.hostArchiveDir || '—'} • NAS: ${data.detectedNasDir || 'Chưa cấu hình'} • rclone: ${data.detectedRcloneRemote || 'Chưa cấu hình'}`;
     }
-    lastRosterFingerprint = '';
-    lastDailyFingerprint = '';
-    showToast(`🗑️ Đã gỡ dự án "${projectName}".`);
-    fetchChatState();
+    const list = Array.isArray(data.archives) ? data.archives : [];
+    if (tbody) {
+      if (list.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="dock-empty">Chưa có bản lưu trữ dự án nào.</td></tr>';
+      } else {
+        tbody.innerHTML = list.map((a) => {
+          const sizeStr = a.sizeBytes >= 1048576 ? `${(a.sizeBytes / 1048576).toFixed(2)} MB` : `${(a.sizeBytes / 1024).toFixed(1)} KB`;
+          const shaShort = a.sha256 ? `${a.sha256.slice(0, 12)}…` : '—';
+          let statusHtml = '';
+          if (a.status === 'host_vault') {
+            statusHtml = `<span class="arch-badge is-host">Host Vault • còn ${a.hostDaysRemaining ?? '?'} ngày</span>`;
+          } else if (a.status === 'offloaded') {
+            const remTxt = a.remoteRetentionDays > 0 ? `còn ${a.remoteDaysRemaining ?? '?'} ngày` : 'Vĩnh viễn';
+            statusHtml = `<span class="arch-badge is-remote">${esc(a.remoteTarget || 'remote')} • ${remTxt}</span>`;
+          } else {
+            statusHtml = `<span class="arch-badge is-purged">Đã xóa vĩnh viễn</span>`;
+          }
+          const actHtml = a.status === 'purged'
+            ? '<span class="hdr-sub">—</span>'
+            : `<button type="button" class="btn btn-xs btn-primary" data-arch-restore="${esc(a.id)}">♻️ Khôi phục</button>
+               ${a.status === 'host_vault' ? `<button type="button" class="btn btn-xs btn-secondary" data-arch-offload="${esc(a.id)}" title="Đẩy sang NAS/Drive ngay">☁️</button>` : ''}`;
+          return `
+            <tr>
+              <td><strong>${esc(a.projectName || a.projectId)}</strong><div class="hdr-sub" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;">${esc(a.originalPath || '')}</div></td>
+              <td>${sizeStr}<div class="hdr-sub">${esc(a.format || '')}</div></td>
+              <td><code title="${esc(a.sha256 || '')}">${esc(shaShort)}</code></td>
+              <td>${statusHtml}${a.lastOffloadError ? `<div class="hdr-sub" style="color:#fca5a5;">${esc(a.lastOffloadError)}</div>` : ''}</td>
+              <td>
+                ${a.status === 'purged' ? '—' : `
+                  <select class="arch-ret-sel" data-arch-retention="${esc(a.id)}">
+                    <option value="30" ${Number(a.remoteRetentionDays) === 30 ? 'selected' : ''}>30 ngày</option>
+                    <option value="90" ${Number(a.remoteRetentionDays) === 90 ? 'selected' : ''}>90 ngày</option>
+                    <option value="0" ${Number(a.remoteRetentionDays) === 0 ? 'selected' : ''}>Vĩnh viễn</option>
+                  </select>`}
+              </td>
+              <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${actHtml}</div></td>
+            </tr>`;
+        }).join('');
+      }
+    }
+    if (auditEl) {
+      const logs = Array.isArray(data.auditLog) ? data.auditLog : [];
+      auditEl.innerHTML = logs.length > 0
+        ? logs.map((l) => `<div>[${esc((l.at || '').slice(0, 19).replace('T', ' '))}] <strong>${esc(l.status)}</strong> ${esc(l.message || '')}</div>`).join('')
+        : 'Chưa có nhật ký.';
+    }
   } catch (err) {
-    showToast(`❌ ${err.message}`);
+    if (errEl) { errEl.textContent = `❌ ${err.message}`; errEl.classList.remove('hidden'); }
   }
+}
+
+window.openProjectArchivesModal = function () {
+  document.getElementById('project-archives-modal')?.classList.remove('hidden');
+  refreshProjectArchivesModal();
 };
 
 function renderProjectBrowserNodes() {
@@ -7176,18 +7275,30 @@ function openProjectBrowserModal({ returnToDailyTaskModal = false, mode = 'creat
   const submitBtn = document.getElementById('btn-submit-proj-modal');
   const nameInp = document.getElementById('proj-name-input');
   const descInp = document.getElementById('proj-desc-input');
+  const titleEl = document.getElementById('proj-modal-title');
+  const modalEl = document.getElementById('project-browser-modal');
+  const errEl = document.getElementById('proj-modal-error');
+  const progEl = document.getElementById('proj-modal-progress');
+  if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
+  if (progEl) progEl.classList.add('hidden');
+  if (submitBtn) submitBtn.disabled = false;
+
   if (mode === 'relocate') {
     if (hostNodeId) projBrowserState.nodeId = hostNodeId;
+    if (titleEl) titleEl.textContent = `📂 Gán / Dời thư mục dự án — ${projectName || projectId}`;
+    if (modalEl) modalEl.setAttribute('aria-label', 'Gán / Dời thư mục dự án');
     if (modeBox) modeBox.classList.remove('hidden');
     if (submitBtn) submitBtn.textContent = '📂 Cập nhật thư mục dự án';
-    if (nameInp) { nameInp.value = projectName || projectId; nameInp.readOnly = true; }
+    if (nameInp) { nameInp.value = projectName || projectId || 'project'; nameInp.readOnly = true; nameInp.required = false; }
     if (descInp) descInp.value = '';
     const rBind = document.querySelector('input[name="proj-folder-mode"][value="bind"]');
     if (rBind) rBind.checked = true;
   } else {
+    if (titleEl) titleEl.textContent = '📁 Tạo Project mới — Chọn Máy vi tính & Thư mục dự án';
+    if (modalEl) modalEl.setAttribute('aria-label', 'Tạo Project mới');
     if (modeBox) modeBox.classList.add('hidden');
     if (submitBtn) submitBtn.textContent = '✅ Tạo & Mở Project này';
-    if (nameInp) nameInp.readOnly = false;
+    if (nameInp) { nameInp.readOnly = false; nameInp.required = true; }
     if (descInp) descInp.value = '';
   }
   document.getElementById('proj-create-missing').checked = mode === 'relocate';
@@ -7243,6 +7354,130 @@ function initProjectWorkspaceControls() {
     if (typeof syncProjectAllianceBar === 'function') syncProjectAllianceBar();
     const ap = getActiveWorkspaceProject();
     createNewConversation(ap?.hostNodeId || '', ap?.projectId || '');
+  });
+
+  document.getElementById('btn-open-project-archives')?.addEventListener('click', () => window.openProjectArchivesModal());
+  document.getElementById('btn-close-arch-modal')?.addEventListener('click', () => document.getElementById('project-archives-modal')?.classList.add('hidden'));
+  document.getElementById('btn-close-sdel-modal')?.addEventListener('click', closeSafeDeleteModal);
+  document.getElementById('btn-cancel-sdel-modal')?.addEventListener('click', closeSafeDeleteModal);
+  document.querySelectorAll('input[name="sdel-mode"]').forEach((r) => {
+    r.addEventListener('change', () => {
+      const m = document.querySelector('input[name="sdel-mode"]:checked')?.value || 'unlink_only';
+      document.getElementById('sdel-retention-wrap')?.classList.toggle('hidden', m !== 'archive_and_delete');
+    });
+  });
+  document.getElementById('sdel-confirm-input')?.addEventListener('input', (e) => {
+    const confirmBtn = document.getElementById('btn-confirm-sdel-modal');
+    if (!confirmBtn || !safeDeleteTarget) return;
+    confirmBtn.disabled = String(e.target.value || '').trim() !== safeDeleteTarget.projectName;
+  });
+  document.getElementById('btn-confirm-sdel-modal')?.addEventListener('click', async () => {
+    if (!safeDeleteTarget) return;
+    const errEl = document.getElementById('sdel-error');
+    const confirmBtn = document.getElementById('btn-confirm-sdel-modal');
+    const mode = document.querySelector('input[name="sdel-mode"]:checked')?.value || 'unlink_only';
+    const confirmProjectName = document.getElementById('sdel-confirm-input')?.value.trim() || '';
+    const remoteRetentionDays = Number(document.getElementById('sdel-retention-select')?.value ?? 30);
+    if (confirmProjectName !== safeDeleteTarget.projectName) {
+      if (errEl) { errEl.textContent = `Vui lòng gõ chính xác "${safeDeleteTarget.projectName}".`; errEl.classList.remove('hidden'); }
+      return;
+    }
+    if (errEl) errEl.classList.add('hidden');
+    if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = mode === 'archive_and_delete' ? '⏳ Đang nén & xác minh...' : '⏳ Đang gỡ...'; }
+    try {
+      const res = await fetch('/api/chat/projects/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetNodeId: safeDeleteTarget.targetNodeId,
+          projectId: safeDeleteTarget.projectId,
+          deleteMode: mode,
+          confirmProjectName,
+          remoteRetentionDays
+        })
+      });
+      const data = await safeReadJson(res);
+      if (!res.ok || !data?.ok) {
+        if (errEl) { errEl.textContent = `❌ ${data?.error || `Lỗi xóa dự án (HTTP ${res.status})`}`; errEl.classList.remove('hidden'); }
+        return;
+      }
+      const deletedTarget = { ...safeDeleteTarget };
+      closeSafeDeleteModal();
+      const ap = getActiveWorkspaceProject();
+      if (ap && ap.hostNodeId === deletedTarget.targetNodeId && ap.projectId === deletedTarget.projectId) {
+        localStorage.removeItem('tunlink_chat_active_project_v1');
+        const sel = document.getElementById('sel-project');
+        if (sel) sel.value = '';
+      }
+      lastRosterFingerprint = '';
+      lastDailyFingerprint = '';
+      showToast(mode === 'archive_and_delete'
+        ? `🗄️ Đã nén backup, xác minh SHA-256 & xóa dự án "${deletedTarget.projectName}".`
+        : `🗑️ Đã gỡ dự án "${deletedTarget.projectName}" khỏi TunLink.`);
+      fetchChatState();
+    } catch (err) {
+      if (errEl) { errEl.textContent = `❌ ${err.message}`; errEl.classList.remove('hidden'); }
+    } finally {
+      if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = '🗑️ Xác nhận xóa'; }
+    }
+  });
+  document.getElementById('btn-arch-save-policy')?.addEventListener('click', async () => {
+    const target = document.getElementById('arch-policy-target')?.value || 'none';
+    const remoteVal = document.getElementById('arch-policy-remote')?.value.trim() || '';
+    const payload = {
+      archiveDir: document.getElementById('arch-policy-dir')?.value.trim() || '',
+      hostRetentionDays: Number(document.getElementById('arch-policy-host-days')?.value || 7),
+      remoteTarget: target,
+      nasArchiveDir: target === 'nas' ? remoteVal : '',
+      rcloneRemote: target === 'gdrive' ? remoteVal : '',
+      remoteRetentionDays: Number(document.getElementById('arch-policy-remote-days')?.value ?? 30)
+    };
+    const res = await fetch('/api/projects/archives/policy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Không lưu được chính sách'}`);
+    showToast('✅ Đã lưu chính sách lưu trữ dự án.');
+    refreshProjectArchivesModal();
+  });
+  document.getElementById('btn-arch-run-tick')?.addEventListener('click', async () => {
+    const res = await fetch('/api/projects/archives/offload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Lỗi chạy lifecycle'}`);
+    showToast(`✅ Lifecycle xong (offload: ${data.offloaded?.length || 0}, purge: ${data.purged?.length || 0})`);
+    refreshProjectArchivesModal();
+  });
+  document.getElementById('arch-table-body')?.addEventListener('click', async (e) => {
+    const restBtn = e.target.closest('[data-arch-restore]');
+    if (restBtn) {
+      restBtn.disabled = true;
+      const res = await fetch('/api/projects/archives/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archiveId: restBtn.dataset.archRestore }) });
+      const data = await safeReadJson(res);
+      restBtn.disabled = false;
+      if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Khôi phục thất bại'}`);
+      showToast(`♻️ Đã khôi phục dự án → ${data.restoredPath}`);
+      lastRosterFingerprint = '';
+      fetchChatState();
+      refreshProjectArchivesModal();
+      return;
+    }
+    const offBtn = e.target.closest('[data-arch-offload]');
+    if (offBtn) {
+      offBtn.disabled = true;
+      const res = await fetch('/api/projects/archives/offload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archiveId: offBtn.dataset.archOffload }) });
+      const data = await safeReadJson(res);
+      offBtn.disabled = false;
+      if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Offload thất bại'}`);
+      showToast('☁️ Đã đẩy lưu trữ sang remote & xác minh xong!');
+      refreshProjectArchivesModal();
+    }
+  });
+  document.getElementById('arch-table-body')?.addEventListener('change', async (e) => {
+    const sel = e.target.closest('[data-arch-retention]');
+    if (!sel) return;
+    const res = await fetch('/api/projects/archives/retention', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archiveId: sel.dataset.archRetention, remoteRetentionDays: Number(sel.value) }) });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Cập nhật retention lỗi'}`);
+    showToast('✅ Đã cập nhật thời hạn lưu trữ.');
+    refreshProjectArchivesModal();
   });
 
   document.getElementById('btn-open-project-modal')?.addEventListener('click', () => openProjectBrowserModal());
@@ -7370,6 +7605,71 @@ function initProjectWorkspaceControls() {
     }
   });
 
+  async function handleProjectRelocateSubmit({ projPath, createIfMissing, submitBtn, errEl, progEl, progFill, progText, showModalErr }) {
+    if (!projPath) return showModalErr('⚠️ Hãy chọn hoặc nhập đường dẫn thư mục đích.');
+    const folderMode = document.querySelector('input[name="proj-folder-mode"]:checked')?.value || 'bind';
+    const srcHostNodeId = projBrowserState.relocateHostNodeId || projBrowserState.nodeId;
+    const dstNodeId = projBrowserState.nodeId || srcHostNodeId;
+    const useAsync = folderMode !== 'bind' || (dstNodeId && dstNodeId !== srcHostNodeId);
+    if (submitBtn) submitBtn.disabled = true;
+    if (progEl && useAsync) {
+      progEl.classList.remove('hidden');
+      if (progFill) progFill.style.width = '8%';
+      if (progText) progText.textContent = 'Đang khởi tạo tác vụ...';
+    }
+    try {
+      const res = await fetch('/api/chat/projects/folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hostNodeId: srcHostNodeId,
+          targetNodeId: dstNodeId,
+          projectId: projBrowserState.relocateProjectId,
+          targetPath: projPath,
+          mode: folderMode,
+          createIfMissing,
+          async: useAsync
+        })
+      });
+      const data = await safeReadJson(res);
+      if (!res.ok || !data?.ok) {
+        return showModalErr(`❌ ${data?.error || `Lỗi cập nhật thư mục (HTTP ${res.status})`}`);
+      }
+      let finalResult = data;
+      if (data.async && data.jobId) {
+        const startedAt = Date.now();
+        while (Date.now() - startedAt < 10 * 60 * 1000) {
+          await new Promise((r) => setTimeout(r, 400));
+          const jr = await fetch(`/api/chat/projects/jobs/${encodeURIComponent(data.jobId)}`, { cache: 'no-store' });
+          const jd = await safeReadJson(jr);
+          if (!jr.ok || !jd?.job) {
+            return showModalErr(`❌ ${jd?.error || 'Mất kết nối theo dõi tiến trình.'}`);
+          }
+          const job = jd.job;
+          if (progFill) progFill.style.width = `${Math.max(5, Math.min(100, Number(job.percent || 0)))}%`;
+          if (progText) progText.textContent = job.message || job.phase || 'Đang xử lý...';
+          if (job.status === 'done') {
+            finalResult = job.result || data;
+            break;
+          }
+          if (job.status === 'error') {
+            return showModalErr(`❌ ${job.error || 'Di dời/sao chép thư mục thất bại.'}`);
+          }
+        }
+      }
+      closeProjectBrowserModal();
+      lastRosterFingerprint = '';
+      await fetchChatState();
+      updateProjectContextBar();
+      const modeLabel = folderMode === 'move' ? 'Đã di dời' : folderMode === 'copy' ? 'Đã sao chép' : 'Đã gán';
+      showToast(`✅ ${modeLabel} thư mục dự án → ${finalResult.newPath || projPath}`);
+    } catch (err) {
+      showModalErr(`❌ ${err?.message || 'Lỗi mạng'}`);
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  }
+
   // Submit Create OR Relocate Project Folder
   document.getElementById('proj-create-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -7377,39 +7677,26 @@ function initProjectWorkspaceControls() {
     const projPath = document.getElementById('proj-path-input')?.value.trim();
     const description = document.getElementById('proj-desc-input')?.value.trim();
     const createIfMissing = Boolean(document.getElementById('proj-create-missing')?.checked);
+    const submitBtn = document.getElementById('btn-submit-proj-modal');
+    const errEl = document.getElementById('proj-modal-error');
+    const progEl = document.getElementById('proj-modal-progress');
+    const progFill = document.getElementById('proj-progress-fill');
+    const progText = document.getElementById('proj-progress-text');
+    const showModalErr = (msg) => {
+      if (errEl) { errEl.textContent = msg; errEl.classList.remove('hidden'); }
+      showToast(msg);
+    };
+    if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
 
     if (projBrowserState.modalMode === 'relocate' && projBrowserState.relocateProjectId) {
-      if (!projPath) return showToast('⚠️ Hãy chọn hoặc nhập đường dẫn thư mục đích.');
-      const folderMode = document.querySelector('input[name="proj-folder-mode"]:checked')?.value || 'bind';
-      try {
-        const res = await fetch('/api/chat/projects/folder', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            hostNodeId: projBrowserState.relocateHostNodeId || projBrowserState.nodeId,
-            projectId: projBrowserState.relocateProjectId,
-            targetPath: projPath,
-            mode: folderMode,
-            createIfMissing
-          })
-        });
-        const data = await safeReadJson(res);
-        if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `Lỗi cập nhật thư mục (HTTP ${res.status})`}`);
-        closeProjectBrowserModal();
-        lastRosterFingerprint = '';
-        await fetchChatState();
-        updateProjectContextBar();
-        const modeLabel = folderMode === 'move' ? 'Đã di dời' : folderMode === 'copy' ? 'Đã sao chép' : 'Đã gán';
-        showToast(`✅ ${modeLabel} thư mục dự án → ${data.newPath}`);
-      } catch (err) {
-        showToast(`❌ ${err?.message || 'Lỗi mạng'}`);
-      }
+      await handleProjectRelocateSubmit({ projPath, createIfMissing, submitBtn, errEl, progEl, progFill, progText, showModalErr });
       return;
     }
 
     if (!name || !projPath) {
-      return showToast('⚠️ Hãy chọn thư mục và nhập tên Project.');
+      return showModalErr('⚠️ Hãy chọn thư mục và nhập tên Project.');
     }
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const res = await fetch('/api/chat/projects/save', {
         method: 'POST',
@@ -7423,7 +7710,7 @@ function initProjectWorkspaceControls() {
         })
       });
       const data = await safeReadJson(res);
-      if (!res.ok || !data || !data.project) return showToast(`❌ ${data?.error || 'Không tạo được Project'}`);
+      if (!res.ok || !data || !data.project) return showModalErr(`❌ ${data?.error || 'Không tạo được Project'}`);
 
       closeProjectBrowserModal();
       const createdProj = data.project;
@@ -7449,7 +7736,9 @@ function initProjectWorkspaceControls() {
 
       showToast(`✅ Đã tạo & mở Project "${createdProj.name}"!`);
     } catch (err) {
-      showToast(`❌ ${err.message}`);
+      showModalErr(`❌ ${err.message}`);
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   });
 }

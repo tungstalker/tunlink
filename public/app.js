@@ -2864,13 +2864,174 @@ window.copyText = function (text, toastMsg) {
   });
 };
 
+let dashSafeDeleteTarget = null;
+window.closeDashSafeDeleteModal = function () {
+  document.getElementById('dash-safe-delete-modal')?.classList.add('hidden');
+  dashSafeDeleteTarget = null;
+};
+
 window.deleteProject = async function (id) {
-  const res = await slotApiFetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  if (!res.ok) return;
-  showToast('Đã xoá dự án khỏi danh sách.');
+  const proj = (meshData?.projects || []).find((p) => p.id === id);
+  const name = proj?.name || id;
+  const pPath = proj?.path || '';
+  const modal = document.getElementById('dash-safe-delete-modal');
+  if (!modal) {
+    const res = await slotApiFetch(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!res.ok) return;
+    showToast('Đã xoá dự án khỏi danh sách.');
+    focusedSlotSettings = null;
+    fetchMesh();
+    return;
+  }
+  dashSafeDeleteTarget = { id, name, path: pPath };
+  document.getElementById('dsdel-proj-name').textContent = name;
+  document.getElementById('dsdel-confirm-hint').textContent = name;
+  document.getElementById('dsdel-proj-path').textContent = pPath ? `📁 ${pPath}` : '';
+  document.getElementById('dsdel-confirm-input').value = '';
+  document.getElementById('dsdel-error').classList.add('hidden');
+  document.getElementById('btn-confirm-dsdel').disabled = true;
+  document.querySelector('input[name="dsdel-mode"][value="unlink_only"]').checked = true;
+  document.getElementById('dsdel-retention-wrap').classList.add('hidden');
+  modal.classList.remove('hidden');
+};
+
+async function refreshDashProjectArchives() {
+  const tbody = document.getElementById('darch-table-body');
+  const errEl = document.getElementById('darch-error');
+  const statusEl = document.getElementById('darch-policy-status');
+  if (errEl) errEl.classList.add('hidden');
+  try {
+    const res = await slotApiFetch('/api/projects/archives', { cache: 'no-store' });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    const pol = data.policy || {};
+    document.getElementById('darch-policy-dir').value = pol.archiveDir || '';
+    document.getElementById('darch-policy-host-days').value = String(pol.hostRetentionDays ?? 7);
+    document.getElementById('darch-policy-target').value = pol.remoteTarget || 'none';
+    document.getElementById('darch-policy-remote').value = pol.remoteTarget === 'gdrive' ? (pol.rcloneRemote || '') : (pol.nasArchiveDir || '');
+    document.getElementById('darch-policy-remote-days').value = String(pol.remoteRetentionDays ?? 30);
+    if (statusEl) statusEl.textContent = `Vault: ${data.hostArchiveDir || '—'} • NAS: ${data.detectedNasDir || '—'} • rclone: ${data.detectedRcloneRemote || '—'}`;
+    const list = Array.isArray(data.archives) ? data.archives : [];
+    if (!tbody) return;
+    if (list.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" class="muted">Chưa có bản lưu trữ dự án nào.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = list.map((a) => {
+      const sizeStr = a.sizeBytes >= 1048576 ? `${(a.sizeBytes / 1048576).toFixed(2)} MB` : `${(a.sizeBytes / 1024).toFixed(1)} KB`;
+      const badge = a.status === 'host_vault'
+        ? `<span class="arch-badge is-host">Host • còn ${a.hostDaysRemaining ?? '?'}d</span>`
+        : a.status === 'offloaded'
+          ? `<span class="arch-badge is-remote">${escapeHtml(a.remoteTarget)} • ${a.remoteRetentionDays > 0 ? `còn ${a.remoteDaysRemaining ?? '?'}d` : 'Vĩnh viễn'}</span>`
+          : `<span class="arch-badge is-purged">Đã xóa</span>`;
+      return `<tr>
+        <td><strong>${escapeHtml(a.projectName || a.projectId)}</strong><div class="muted small-text">${escapeHtml(a.originalPath || '')}</div></td>
+        <td>${sizeStr}<div class="muted small-text">${escapeHtml(a.format || '')}</div></td>
+        <td><code title="${escapeHtml(a.sha256 || '')}">${escapeHtml((a.sha256 || '').slice(0, 12))}…</code></td>
+        <td>${badge}</td>
+        <td>${a.status === 'purged' ? '—' : `<select data-darch-ret="${escapeHtml(a.id)}"><option value="30" ${Number(a.remoteRetentionDays) === 30 ? 'selected' : ''}>30 ngày</option><option value="90" ${Number(a.remoteRetentionDays) === 90 ? 'selected' : ''}>90 ngày</option><option value="0" ${Number(a.remoteRetentionDays) === 0 ? 'selected' : ''}>Vĩnh viễn</option></select>`}</td>
+        <td>${a.status === 'purged' ? '—' : `<button type="button" class="btn btn-xs btn-primary" data-darch-restore="${escapeHtml(a.id)}">♻️ Khôi phục</button>`}</td>
+      </tr>`;
+    }).join('');
+  } catch (err) {
+    if (errEl) { errEl.textContent = `❌ ${err.message}`; errEl.classList.remove('hidden'); }
+  }
+}
+
+window.openProjectArchivesModal = function () {
+  document.getElementById('dash-project-archives-modal')?.classList.remove('hidden');
+  refreshDashProjectArchives();
+};
+
+document.querySelectorAll('input[name="dsdel-mode"]').forEach((r) => {
+  r.addEventListener('change', () => {
+    const m = document.querySelector('input[name="dsdel-mode"]:checked')?.value || 'unlink_only';
+    document.getElementById('dsdel-retention-wrap')?.classList.toggle('hidden', m !== 'archive_and_delete');
+  });
+});
+document.getElementById('dsdel-confirm-input')?.addEventListener('input', (e) => {
+  const btn = document.getElementById('btn-confirm-dsdel');
+  if (btn && dashSafeDeleteTarget) btn.disabled = String(e.target.value || '').trim() !== dashSafeDeleteTarget.name;
+});
+document.getElementById('btn-confirm-dsdel')?.addEventListener('click', async () => {
+  if (!dashSafeDeleteTarget) return;
+  const errEl = document.getElementById('dsdel-error');
+  const btn = document.getElementById('btn-confirm-dsdel');
+  const mode = document.querySelector('input[name="dsdel-mode"]:checked')?.value || 'unlink_only';
+  const confirmProjectName = document.getElementById('dsdel-confirm-input')?.value.trim() || '';
+  const remoteRetentionDays = Number(document.getElementById('dsdel-retention-select')?.value ?? 30);
+  if (errEl) errEl.classList.add('hidden');
+  btn.disabled = true;
+  try {
+    const res = await slotApiFetch(`/api/projects/${encodeURIComponent(dashSafeDeleteTarget.id)}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deleteMode: mode, confirmProjectName, remoteRetentionDays })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) {
+      if (errEl) { errEl.textContent = `❌ ${data?.error || `HTTP ${res.status}`}`; errEl.classList.remove('hidden'); }
+      return;
+    }
+    const nm = dashSafeDeleteTarget.name;
+    closeDashSafeDeleteModal();
+    showToast(mode === 'archive_and_delete' ? `🗄️ Đã nén backup, xác minh SHA-256 & xóa "${nm}".` : `Đã gỡ dự án "${nm}".`);
+    focusedSlotSettings = null;
+    fetchMesh();
+  } catch (err) {
+    if (errEl) { errEl.textContent = `❌ ${err.message}`; errEl.classList.remove('hidden'); }
+  } finally {
+    btn.disabled = false;
+  }
+});
+document.getElementById('btn-darch-save-policy')?.addEventListener('click', async () => {
+  const target = document.getElementById('darch-policy-target')?.value || 'none';
+  const rem = document.getElementById('darch-policy-remote')?.value.trim() || '';
+  const res = await slotApiFetch('/api/projects/archives/policy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      archiveDir: document.getElementById('darch-policy-dir')?.value.trim() || '',
+      hostRetentionDays: Number(document.getElementById('darch-policy-host-days')?.value || 7),
+      remoteTarget: target,
+      nasArchiveDir: target === 'nas' ? rem : '',
+      rcloneRemote: target === 'gdrive' ? rem : '',
+      remoteRetentionDays: Number(document.getElementById('darch-policy-remote-days')?.value ?? 30)
+    })
+  });
+  const data = await safeReadJson(res);
+  if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Lỗi lưu chính sách'}`);
+  showToast('✅ Đã lưu chính sách lưu trữ.');
+  refreshDashProjectArchives();
+});
+document.getElementById('btn-darch-run-tick')?.addEventListener('click', async () => {
+  const res = await slotApiFetch('/api/projects/archives/offload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+  const data = await safeReadJson(res);
+  if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Lỗi lifecycle'}`);
+  showToast(`✅ Lifecycle xong (offload: ${data.offloaded?.length || 0}, purge: ${data.purged?.length || 0})`);
+  refreshDashProjectArchives();
+});
+document.getElementById('darch-table-body')?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-darch-restore]');
+  if (!btn) return;
+  btn.disabled = true;
+  const res = await slotApiFetch('/api/projects/archives/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archiveId: btn.dataset.darchRestore }) });
+  const data = await safeReadJson(res);
+  btn.disabled = false;
+  if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Khôi phục thất bại'}`);
+  showToast(`♻️ Đã khôi phục → ${data.restoredPath}`);
   focusedSlotSettings = null;
   fetchMesh();
-};
+  refreshDashProjectArchives();
+});
+document.getElementById('darch-table-body')?.addEventListener('change', async (e) => {
+  const sel = e.target.closest('[data-darch-ret]');
+  if (!sel) return;
+  const res = await slotApiFetch('/api/projects/archives/retention', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archiveId: sel.dataset.darchRet, remoteRetentionDays: Number(sel.value) }) });
+  const data = await safeReadJson(res);
+  if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Lỗi retention'}`);
+  refreshDashProjectArchives();
+});
 
 window.deleteInboxFile = async function (name) {
   if (!confirm(`Xóa file "${name}" khỏi hộp thư?`)) return;
@@ -3005,7 +3166,11 @@ function applySideDockCollapsed(collapsed) {
   }
   const expandBtn = document.getElementById('btn-side-dock-expand');
   if (expandBtn) {
+    if (expandBtn.parentNode !== document.body && document.body) {
+      document.body.appendChild(expandBtn);
+    }
     expandBtn.classList.toggle('hidden', !isCollapsed);
+    expandBtn.setAttribute('aria-expanded', String(!isCollapsed));
   }
   try {
     localStorage.setItem('tunlink_side_dock_collapsed', isCollapsed ? '1' : '0');

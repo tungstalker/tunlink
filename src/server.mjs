@@ -111,6 +111,7 @@ import {
   ensureProjectReplicaConfig
 } from './project-replica.mjs';
 import { ProjectContextManager } from './project-context.mjs';
+import { ProjectArchiveManager, assertSafeProjectDeletePath } from './project-archive.mjs';
 import { EcosystemManager } from './ecosystem.mjs';
 import { ChatBridgeManager } from './chat-bridge.mjs';
 import { runComputerControlSequence, runAndroidAutonomousTask, selectBestLocalModelAcrossMesh } from './autonomous-router.mjs';
@@ -472,7 +473,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.215';
+let APP_VERSION = '5.25.216';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -961,6 +962,41 @@ const projectContextManager = new ProjectContextManager({
   getConfig: () => config,
   saveConfig
 });
+
+const projectArchiveManager = new ProjectArchiveManager({
+  dataDir: DATA_DIR,
+  appRootDir: ROOT_DIR,
+  getConfig: () => config,
+  saveConfig,
+  cloudHub,
+  nasVolumesFn: () => {
+    try {
+      const shares = typeof nasHost?.listShares === 'function' ? nasHost.listShares() : [];
+      return shares
+        .filter((s) => s && s.enabled !== false && (s.rootPath || s.path))
+        .map((s) => ({
+          id: s.id || s.slug || '',
+          label: s.name || s.slug || s.rootPath || s.path,
+          path: s.rootPath || s.path,
+          accessMode: s.readOnly ? 'ro' : 'rw'
+        }));
+    } catch {
+      return [];
+    }
+  },
+  diskHealthFn: () => {
+    try { return readDiskHealth({ fresh: true }); } catch { return null; }
+  }
+});
+projectArchiveManager.startLifecycleTimer();
+
+const projectFolderJobs = new Map();
+function pruneProjectFolderJobs() {
+  const cutoff = Date.now() - 15 * 60 * 1000;
+  for (const [id, job] of projectFolderJobs.entries()) {
+    if ((job.updatedAt || job.createdAt || 0) < cutoff) projectFolderJobs.delete(id);
+  }
+}
 
 async function proxyUnifiedNasFsRequest(req, res, { targetBaseUrl, volumeId, subPath = '', searchStr = '', peer = null, timeoutMs = 15000, pathPrefix = '/api/nas/fs/' }) {
   const cleanBase = String(targetBaseUrl || '').replace(/\/+$/, '');
@@ -11989,17 +12025,229 @@ async function handleRequestInner(req, res) {
         return sendJson(res, remoteRes.status, { ...data, hostNodeId: resolved.node.nodeId });
       }
 
+      if (req.method === 'GET' && pathname.startsWith('/api/chat/projects/jobs/')) {
+        pruneProjectFolderJobs();
+        const jobId = decodeURIComponent(pathname.slice('/api/chat/projects/jobs/'.length)).trim();
+        const job = projectFolderJobs.get(jobId);
+        if (!job) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy tác vụ di dời/sao chép.' });
+        return sendJson(res, 200, { ok: true, job });
+      }
+
       if (req.method === 'POST' && pathname === '/api/chat/projects/folder') {
         const body = await readJsonBody(req);
-        const hostNodeId = String(body.hostNodeId || body.targetNodeId || config.nodeId).trim();
+        const hostNodeId = String(body.hostNodeId || config.nodeId).trim();
+        const targetNodeId = String(body.targetNodeId || hostNodeId).trim();
         const projectId = String(body.projectId || body.id || '').trim();
+        const mode = String(body.mode || 'bind').trim().toLowerCase();
+        const targetPath = String(body.targetPath || body.path || '').trim();
+        const wantAsync = Boolean(body.async);
         if (!projectId) return sendJson(res, 400, { ok: false, error: 'Thiếu projectId.' });
-        const resolved = findLinkedTarget(hostNodeId, null);
-        if (!resolved || resolved.isSelf) {
+        if (!targetPath) return sendJson(res, 400, { ok: false, error: 'Thiếu đường dẫn thư mục đích.' });
+
+        const srcResolved = findLinkedTarget(hostNodeId, null);
+        const dstResolved = findLinkedTarget(targetNodeId, null);
+        const isCrossNode = Boolean(targetNodeId && targetNodeId !== hostNodeId);
+
+        if (isCrossNode) {
+          if (!srcResolved) return sendJson(res, 404, { ok: false, step: 'resolve-source', error: `Không tìm thấy máy nguồn (${hostNodeId}).` });
+          if (!dstResolved) return sendJson(res, 404, { ok: false, step: 'resolve-target', error: `Không tìm thấy máy đích (${targetNodeId}).` });
+          if (!srcResolved.isSelf && !srcResolved.node?.online) {
+            return sendJson(res, 503, { ok: false, step: 'check-source-online', error: 'Máy nguồn hiện đang offline.' });
+          }
+          if (!dstResolved.isSelf && !dstResolved.node?.online) {
+            return sendJson(res, 503, { ok: false, step: 'check-target-online', error: 'Máy đích hiện đang offline.' });
+          }
+
+          const runCrossNode = async (updateJob) => {
+            const srcProj = srcResolved.isSelf
+              ? (config.projects || []).find((p) => p.id === projectId)
+              : (srcResolved.node?.projects || []).find((p) => p.id === projectId);
+            if (!srcProj) {
+              throw Object.assign(new Error(`Không tìm thấy dự án "${projectId}" trên máy nguồn.`), { step: 'find-project', statusCode: 404 });
+            }
+            if (mode === 'bind') {
+              updateJob({ phase: 'binding', percent: 60, message: 'Đang gán dự án sang máy đích...' });
+              if (dstResolved.isSelf) {
+                const absDst = path.resolve(targetPath);
+                if (!fs.existsSync(absDst)) {
+                  if (body.createIfMissing !== false) fs.mkdirSync(absDst, { recursive: true });
+                  else throw Object.assign(new Error(`Thư mục đích không tồn tại: ${absDst}`), { step: 'check-target-dir', statusCode: 400 });
+                }
+                const nextProj = { id: srcProj.id, name: srcProj.name, path: absDst, description: srcProj.description || '' };
+                if (!Array.isArray(config.projects)) config.projects = [];
+                const idx = config.projects.findIndex((p) => p.id === nextProj.id);
+                if (idx >= 0) config.projects[idx] = nextProj;
+                else config.projects.push(nextProj);
+                saveConfig(config);
+                return { ok: true, mode, crossNode: true, oldPath: srcProj.path, newPath: absDst, hostNodeId: config.nodeId, project: nextProj, projects: config.projects };
+              }
+              const saveRes = await peerFetch(dstResolved, '/api/peer-ai/projects/save', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: srcProj.id, name: srcProj.name, path: targetPath, description: srcProj.description || '', createIfMissing: body.createIfMissing !== false }),
+                timeoutMs: 15000
+              });
+              const saveData = await saveRes.json().catch(() => ({ ok: false, error: 'Invalid remote response' }));
+              if (!saveRes.ok || !saveData?.ok) {
+                throw Object.assign(new Error(saveData?.error || `Gán dự án trên máy đích thất bại (HTTP ${saveRes.status}).`), { step: 'remote-save', statusCode: saveRes.status });
+              }
+              await discovery.pollTrustedPeers().catch(() => {});
+              return { ...saveData, mode, crossNode: true, oldPath: srcProj.path, newPath: targetPath, hostNodeId: dstResolved.node.nodeId };
+            }
+
+            // Cross-node move / copy via pack -> transfer -> unpack + SHA-256 verify
+            updateJob({ phase: 'packing', percent: 20, message: 'Bước 1/4: Đang đóng gói & tính SHA-256 tại máy nguồn...' });
+            let packData;
+            if (srcResolved.isSelf) {
+              const packOut = await projectArchiveManager.createProjectArchive({
+                projectId: srcProj.id,
+                projectName: srcProj.name,
+                projectPath: srcProj.path,
+                hostNodeId: config.nodeId,
+                deleteOriginal: false
+              });
+              const buf = fs.readFileSync(packOut.archive.archivePath);
+              packData = { ok: true, archive: packOut.archive, sha256: packOut.archive.sha256, format: packOut.archive.format, base64: buf.toString('base64') };
+              try { fs.rmSync(packOut.archive.archivePath, { force: true }); } catch {}
+            } else {
+              const packRes = await peerFetch(srcResolved, '/api/peer-ai/projects/transfer-pack', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ projectId: srcProj.id }),
+                timeoutMs: 180000
+              });
+              packData = await packRes.json().catch(() => ({ ok: false, error: 'Máy nguồn không hỗ trợ đóng gói cross-node transfer (hãy cập nhật TunLink trên máy nguồn).' }));
+              if (!packRes.ok || !packData?.ok) {
+                throw Object.assign(new Error(packData?.error || `Đóng gói tại máy nguồn thất bại (HTTP ${packRes.status}).`), { step: 'pack-source', statusCode: packRes.status });
+              }
+            }
+
+            updateJob({ phase: 'transferring', percent: 55, message: 'Bước 2/4: Đang truyền & giải nén + xác minh SHA-256 trên máy đích...' });
+            let unpackData;
+            if (dstResolved.isSelf) {
+              const tmpZip = path.join(projectArchiveManager.resolveHostArchiveDir(), `.xfer-${Date.now()}.${packData.format || 'tar.gz'}`);
+              fs.mkdirSync(path.dirname(tmpZip), { recursive: true });
+              fs.writeFileSync(tmpZip, Buffer.from(packData.base64 || '', 'base64'));
+              try {
+                const { computeFileSha256 } = await import('./project-archive.mjs');
+                const gotSha = await computeFileSha256(tmpZip);
+                if (packData.sha256 && gotSha !== packData.sha256) {
+                  throw Object.assign(new Error('Lệch SHA-256 khi nhận file từ máy nguồn. Đã giữ nguyên dữ liệu gốc.'), { step: 'verify-target', statusCode: 500 });
+                }
+                const absDst = path.resolve(targetPath);
+                if (fs.existsSync(absDst) && fs.readdirSync(absDst).length > 0 && !body.allowMerge) {
+                  throw Object.assign(new Error(`Thư mục đích trên máy này không rỗng: ${absDst}`), { step: 'check-target-dir', statusCode: 409 });
+                }
+                fs.mkdirSync(absDst, { recursive: true });
+                const { execFile: ef } = await import('node:child_process');
+                const { promisify: pr } = await import('node:util');
+                const exArgs = packData.format === 'tar.zst' ? ['--zstd', '-xf', tmpZip, '-C', absDst] : ['-xzf', tmpZip, '-C', absDst];
+                await pr(ef)('tar', exArgs, { timeout: 10 * 60 * 1000 });
+                const nextProj = { id: srcProj.id, name: srcProj.name, path: absDst, description: srcProj.description || '' };
+                if (!Array.isArray(config.projects)) config.projects = [];
+                const idx = config.projects.findIndex((p) => p.id === nextProj.id);
+                if (idx >= 0) config.projects[idx] = nextProj;
+                else config.projects.push(nextProj);
+                saveConfig(config);
+                unpackData = { ok: true, newPath: absDst, project: nextProj, projects: config.projects, hostNodeId: config.nodeId };
+              } finally {
+                try { if (fs.existsSync(tmpZip)) fs.rmSync(tmpZip, { force: true }); } catch {}
+              }
+            } else {
+              const unpackRes = await peerFetch(dstResolved, '/api/peer-ai/projects/transfer-unpack', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  projectId: srcProj.id,
+                  projectName: srcProj.name,
+                  description: srcProj.description || '',
+                  targetPath,
+                  format: packData.format || 'tar.gz',
+                  sha256: packData.sha256 || '',
+                  base64: packData.base64 || '',
+                  allowMerge: Boolean(body.allowMerge)
+                }),
+                timeoutMs: 180000
+              });
+              unpackData = await unpackRes.json().catch(() => ({ ok: false, error: 'Máy đích không hỗ trợ nhận cross-node transfer (hãy cập nhật TunLink trên máy đích).' }));
+              if (!unpackRes.ok || !unpackData?.ok) {
+                throw Object.assign(new Error(unpackData?.error || `Giải nén trên máy đích thất bại (HTTP ${unpackRes.status}).`), { step: 'unpack-target', statusCode: unpackRes.status });
+              }
+            }
+
+            if (mode === 'move') {
+              updateJob({ phase: 'cleaning', percent: 90, message: 'Bước 4/4: Đã xác minh xong — đang gỡ bản cũ trên máy nguồn...' });
+              if (srcResolved.isSelf) {
+                assertSafeProjectDeletePath(srcProj.path, { appRootDir: ROOT_DIR, dataDir: DATA_DIR });
+                await fs.promises.rm(srcProj.path, { recursive: true, force: true });
+                config.projects = (config.projects || []).filter((p) => p.id !== srcProj.id);
+                saveConfig(config);
+              } else {
+                await peerFetch(srcResolved, '/api/peer-ai/projects/delete', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ projectId: srcProj.id, deleteMode: 'archive_and_delete', confirmProjectName: srcProj.name }),
+                  timeoutMs: 120000
+                }).catch(() => {});
+              }
+            }
+            await discovery.pollTrustedPeers().catch(() => {});
+            return { ...unpackData, mode, crossNode: true, oldPath: srcProj.path, newPath: unpackData.newPath || targetPath };
+          };
+
+          if (wantAsync) {
+            pruneProjectFolderJobs();
+            const jobId = `pfj-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+            const job = { id: jobId, status: 'running', phase: 'starting', percent: 5, message: 'Đang chuẩn bị chuyển dự án giữa 2 máy...', error: '', result: null, createdAt: Date.now(), updatedAt: Date.now() };
+            projectFolderJobs.set(jobId, job);
+            const updateJob = (patch) => Object.assign(job, patch, { updatedAt: Date.now() });
+            runCrossNode(updateJob).then((result) => {
+              updateJob({ status: 'done', phase: 'done', percent: 100, message: 'Hoàn tất chuyển dự án giữa 2 máy!', result });
+            }).catch((err) => {
+              updateJob({ status: 'error', phase: 'error', error: err.message || 'Lỗi chuyển dự án giữa 2 máy.', step: err.step || 'cross-node' });
+            });
+            return sendJson(res, 202, { ok: true, async: true, jobId });
+          }
+
           try {
-            const out = projectContextManager.bindOrRelocateFolder(projectId, {
-              targetPath: body.targetPath || body.path || '',
-              mode: body.mode || 'bind',
+            const out = await runCrossNode(() => {});
+            return sendJson(res, 200, out);
+          } catch (err) {
+            return sendJson(res, err.statusCode || 500, { ok: false, step: err.step || 'cross-node', error: err.message });
+          }
+        }
+
+        if (!srcResolved || srcResolved.isSelf) {
+          if (wantAsync) {
+            pruneProjectFolderJobs();
+            const jobId = `pfj-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+            const job = { id: jobId, status: 'running', phase: 'scanning', percent: 5, message: 'Đang khởi tạo...', error: '', result: null, createdAt: Date.now(), updatedAt: Date.now() };
+            projectFolderJobs.set(jobId, job);
+            projectContextManager.bindOrRelocateFolderAsync(projectId, {
+              targetPath,
+              mode,
+              createIfMissing: body.createIfMissing !== false,
+              allowMerge: Boolean(body.allowMerge),
+              hostNodeId: config.nodeId,
+              onProgress: (p) => Object.assign(job, p, { updatedAt: Date.now() })
+            }).then((out) => {
+              Object.assign(job, {
+                status: 'done',
+                phase: 'done',
+                percent: 100,
+                message: mode === 'move' ? 'Hoàn tất di dời & kiểm tra toàn vẹn!' : mode === 'copy' ? 'Hoàn tất sao chép & kiểm tra toàn vẹn!' : 'Đã gán thư mục dự án!',
+                result: { ...out, hostNodeId: config.nodeId, projects: config.projects },
+                updatedAt: Date.now()
+              });
+            }).catch((err) => {
+              Object.assign(job, { status: 'error', phase: 'error', error: err.message || 'Lỗi thao tác thư mục dự án.', code: err.code || 'PROJECT_FOLDER_ERROR', updatedAt: Date.now() });
+            });
+            return sendJson(res, 202, { ok: true, async: true, jobId });
+          }
+          try {
+            const out = await projectContextManager.bindOrRelocateFolderAsync(projectId, {
+              targetPath,
+              mode,
               createIfMissing: body.createIfMissing !== false,
               allowMerge: Boolean(body.allowMerge),
               hostNodeId: config.nodeId
@@ -12009,37 +12257,60 @@ async function handleRequestInner(req, res) {
             return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'PROJECT_FOLDER_ERROR', error: err.message });
           }
         }
-        if (!resolved.node?.online) return sendJson(res, 503, { ok: false, error: 'Máy chủ dự án đang offline.' });
-        const remoteRes = await peerFetch(resolved, '/api/peer-ai/projects/folder', {
+        if (!srcResolved.node?.online) return sendJson(res, 503, { ok: false, error: 'Máy chủ dự án đang offline.' });
+        const remoteRes = await peerFetch(srcResolved, '/api/peer-ai/projects/folder', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...body, projectId }),
-          timeoutMs: 60000
+          body: JSON.stringify({ ...body, projectId, targetPath, mode }),
+          timeoutMs: 180000
         });
         const data = await remoteRes.json().catch(() => ({ ok: false, error: 'Invalid remote response' }));
         if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
-        return sendJson(res, remoteRes.status, { ...data, hostNodeId: resolved.node.nodeId });
+        return sendJson(res, remoteRes.status, { ...data, hostNodeId: srcResolved.node.nodeId });
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/projects/delete') {
         const body = await readJsonBody(req);
         const projectId = String(body.projectId || '').trim();
-        if (!projectId) return sendJson(res, 400, { error: 'Thiếu mã dự án cần xóa.' });
+        const deleteMode = String(body.deleteMode || 'unlink_only').trim();
+        const confirmProjectName = String(body.confirmProjectName || '').trim();
+        const remoteRetentionDays = body.remoteRetentionDays !== undefined ? Number(body.remoteRetentionDays) : undefined;
+        if (!projectId) return sendJson(res, 400, { ok: false, error: 'Thiếu mã dự án cần xóa.' });
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy vi tính.' });
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy vi tính.' });
 
         if (resolved.isSelf) {
+          const proj = (config.projects || []).find((p) => p.id === projectId);
+          if (!proj) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy dự án.' });
+          let archive = null;
+          if (deleteMode === 'archive_and_delete') {
+            try {
+              const out = await projectArchiveManager.createProjectArchive({
+                projectId: proj.id,
+                projectName: proj.name,
+                projectPath: proj.path,
+                hostNodeId: config.nodeId,
+                remoteRetentionDays,
+                deleteOriginal: true,
+                confirmProjectName
+              });
+              archive = out.archive;
+            } catch (err) {
+              return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'PROJECT_ARCHIVE_ERROR', error: err.message });
+            }
+          }
           config.projects = (config.projects || []).filter((p) => p.id !== projectId);
           saveConfig(config);
-          return sendJson(res, 200, { ok: true, projects: config.projects });
+          return sendJson(res, 200, { ok: true, deleteMode, archive, projects: config.projects });
         }
-        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích hiện đang offline.' });
+        if (!resolved.node.online) return sendJson(res, 503, { ok: false, error: 'Máy đích hiện đang offline.' });
         const remoteRes = await peerFetch(resolved, '/api/peer-ai/projects/delete', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ projectId })
+          body: JSON.stringify({ projectId, deleteMode, confirmProjectName, remoteRetentionDays }),
+          timeoutMs: deleteMode === 'archive_and_delete' ? 180000 : 15000
         });
-        const data = await remoteRes.json();
+        const data = await remoteRes.json().catch(() => ({ ok: false, error: 'Invalid remote response' }));
         if (remoteRes.ok) await discovery.pollTrustedPeers().catch(() => {});
         return sendJson(res, remoteRes.status, data);
       }
@@ -24710,6 +24981,63 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, { ok: true, project: item, projects: config.projects });
       }
 
+      // Project Archives & Recycle Vault APIs (Host 7d -> NAS/Drive + Retention)
+      if (req.method === 'GET' && pathname === '/api/projects/archives') {
+        return sendJson(res, 200, projectArchiveManager.getPublicState());
+      }
+      if (req.method === 'POST' && pathname === '/api/projects/archives/policy') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const policy = projectArchiveManager.updatePolicy(body);
+          return sendJson(res, 200, { ok: true, policy, state: projectArchiveManager.getPublicState() });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/projects/archives/restore') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        if (!body.archiveId) return sendJson(res, 400, { ok: false, error: 'Thiếu archiveId.' });
+        try {
+          const out = await projectArchiveManager.restoreProjectArchive(body.archiveId, { targetPath: body.targetPath || '', reRegister: body.reRegister !== false });
+          return sendJson(res, 200, { ...out, projects: config.projects });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'ARCHIVE_RESTORE_ERROR', error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/projects/archives/offload') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          if (body.archiveId) {
+            const out = await projectArchiveManager.offloadArchive(body.archiveId);
+            return sendJson(res, out.ok ? 200 : 500, out);
+          }
+          const out = await projectArchiveManager.runLifecycleTick();
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, err.statusCode || 500, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/projects/archives/retention') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        if (!body.archiveId) return sendJson(res, 400, { ok: false, error: 'Thiếu archiveId.' });
+        try {
+          const out = projectArchiveManager.updateArchiveRetention(body.archiveId, body.remoteRetentionDays);
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/projects/archives/purge') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        if (!body.archiveId) return sendJson(res, 400, { ok: false, error: 'Thiếu archiveId.' });
+        try {
+          const out = await projectArchiveManager.purgeArchiveManual(body.archiveId, { confirmProjectName: body.confirmProjectName || '' });
+          return sendJson(res, 200, out);
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
+        }
+      }
+
       if (pathname.startsWith('/api/projects/') && (pathname.endsWith('/context') || pathname.endsWith('/folder'))) {
         const rest = pathname.slice('/api/projects/'.length);
         const parts = rest.split('/').filter(Boolean);
@@ -24729,7 +25057,7 @@ async function handleRequestInner(req, res) {
         if (projId && sub === 'folder' && req.method === 'POST') {
           const body = await readJsonBody(req).catch(() => ({}));
           try {
-            const out = projectContextManager.bindOrRelocateFolder(projId, {
+            const out = await projectContextManager.bindOrRelocateFolderAsync(projId, {
               targetPath: body.targetPath || body.path || '',
               mode: body.mode || 'bind',
               createIfMissing: body.createIfMissing !== false,
@@ -24793,9 +25121,32 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'DELETE' && pathname.startsWith('/api/projects/')) {
         const id = decodeURIComponent(pathname.slice('/api/projects/'.length));
-        config.projects = config.projects.filter((p) => p.id !== id);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const deleteMode = String(body?.deleteMode || url.searchParams.get('deleteMode') || 'unlink_only').trim();
+        const confirmProjectName = String(body?.confirmProjectName || url.searchParams.get('confirmProjectName') || '').trim();
+        const remoteRetentionDays = body?.remoteRetentionDays !== undefined ? Number(body.remoteRetentionDays) : undefined;
+        let archive = null;
+        if (deleteMode === 'archive_and_delete') {
+          const proj = (config.projects || []).find((p) => p.id === id);
+          if (!proj) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy dự án.' });
+          try {
+            const out = await projectArchiveManager.createProjectArchive({
+              projectId: proj.id,
+              projectName: proj.name,
+              projectPath: proj.path,
+              hostNodeId: config.nodeId,
+              remoteRetentionDays,
+              deleteOriginal: true,
+              confirmProjectName
+            });
+            archive = out.archive;
+          } catch (err) {
+            return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'PROJECT_ARCHIVE_ERROR', error: err.message });
+          }
+        }
+        config.projects = (config.projects || []).filter((p) => p.id !== id);
         saveConfig(config);
-        return sendJson(res, 200, { ok: true, projects: config.projects });
+        return sendJson(res, 200, { ok: true, deleteMode, archive, projects: config.projects });
       }
 
       // Probe a remote Domain or Manual IP (e.g., https://tunlink.yourdomain.com/2 or 192.168.1.50)
@@ -27318,11 +27669,91 @@ async function handleRequestInner(req, res) {
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/projects/delete') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req).catch(() => ({}));
         const projectId = String(body.projectId || '').trim();
+        const deleteMode = String(body.deleteMode || 'unlink_only').trim();
+        const confirmProjectName = String(body.confirmProjectName || '').trim();
+        const remoteRetentionDays = body.remoteRetentionDays !== undefined ? Number(body.remoteRetentionDays) : undefined;
+        let archive = null;
+        if (deleteMode === 'archive_and_delete') {
+          const proj = (config.projects || []).find((p) => p.id === projectId);
+          if (!proj) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy dự án trên máy này.' });
+          try {
+            const out = await projectArchiveManager.createProjectArchive({
+              projectId: proj.id,
+              projectName: proj.name,
+              projectPath: proj.path,
+              hostNodeId: config.nodeId,
+              remoteRetentionDays,
+              deleteOriginal: true,
+              confirmProjectName
+            });
+            archive = out.archive;
+          } catch (err) {
+            return sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'PROJECT_ARCHIVE_ERROR', error: err.message });
+          }
+        }
         config.projects = (config.projects || []).filter((p) => p.id !== projectId);
         saveConfig(config);
-        return sendJson(res, 200, { ok: true, projects: config.projects });
+        return sendJson(res, 200, { ok: true, deleteMode, archive, projects: config.projects });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/projects/transfer-pack') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const projectId = String(body.projectId || '').trim();
+        const proj = (config.projects || []).find((p) => p.id === projectId);
+        if (!proj) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy dự án trên máy nguồn.' });
+        try {
+          const out = await projectArchiveManager.createProjectArchive({
+            projectId: proj.id,
+            projectName: proj.name,
+            projectPath: proj.path,
+            hostNodeId: config.nodeId,
+            deleteOriginal: false
+          });
+          const buf = fs.readFileSync(out.archive.archivePath);
+          try { fs.rmSync(out.archive.archivePath, { force: true }); } catch {}
+          return sendJson(res, 200, { ok: true, sha256: out.archive.sha256, format: out.archive.format, sizeBytes: out.archive.sizeBytes, base64: buf.toString('base64') });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 500, { ok: false, error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/projects/transfer-unpack') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const targetPath = String(body.targetPath || '').trim();
+        if (!targetPath || !body.base64) return sendJson(res, 400, { ok: false, error: 'Thiếu targetPath hoặc dữ liệu nén.' });
+        const fmt = body.format === 'tar.zst' ? 'tar.zst' : 'tar.gz';
+        const tmpZip = path.join(projectArchiveManager.resolveHostArchiveDir(), `.xfer-${Date.now()}-${crypto.randomBytes(2).toString('hex')}.${fmt}`);
+        try {
+          fs.mkdirSync(path.dirname(tmpZip), { recursive: true });
+          fs.writeFileSync(tmpZip, Buffer.from(body.base64, 'base64'));
+          const { computeFileSha256 } = await import('./project-archive.mjs');
+          const gotSha = await computeFileSha256(tmpZip);
+          if (body.sha256 && gotSha !== body.sha256) {
+            return sendJson(res, 500, { ok: false, error: 'Lệch SHA-256 khi nhận dự án.' });
+          }
+          const absDst = path.resolve(targetPath);
+          if (fs.existsSync(absDst) && fs.readdirSync(absDst).length > 0 && !body.allowMerge) {
+            return sendJson(res, 409, { ok: false, error: `Thư mục đích không rỗng: ${absDst}` });
+          }
+          fs.mkdirSync(absDst, { recursive: true });
+          const { execFile: ef } = await import('node:child_process');
+          const { promisify: pr } = await import('node:util');
+          const exArgs = fmt === 'tar.zst' ? ['--zstd', '-xf', tmpZip, '-C', absDst] : ['-xzf', tmpZip, '-C', absDst];
+          await pr(ef)('tar', exArgs, { timeout: 10 * 60 * 1000 });
+          const nextProj = { id: String(body.projectId || `proj-${Date.now()}`), name: String(body.projectName || body.projectId || 'Project'), path: absDst, description: String(body.description || '') };
+          if (!Array.isArray(config.projects)) config.projects = [];
+          const idx = config.projects.findIndex((p) => p.id === nextProj.id);
+          if (idx >= 0) config.projects[idx] = nextProj;
+          else config.projects.push(nextProj);
+          saveConfig(config);
+          return sendJson(res, 200, { ok: true, newPath: absDst, project: nextProj, projects: config.projects, hostNodeId: config.nodeId });
+        } catch (err) {
+          return sendJson(res, err.statusCode || 500, { ok: false, error: err.message });
+        } finally {
+          try { if (fs.existsSync(tmpZip)) fs.rmSync(tmpZip, { force: true }); } catch {}
+        }
       }
 
       if (req.method === 'GET' && pathname === '/api/peer-ai/projects/context') {
@@ -27345,7 +27776,7 @@ async function handleRequestInner(req, res) {
         const projectId = String(body.projectId || body.id || '').trim();
         if (!projectId) return sendJson(res, 400, { ok: false, error: 'Missing projectId' });
         try {
-          const out = projectContextManager.bindOrRelocateFolder(projectId, {
+          const out = await projectContextManager.bindOrRelocateFolderAsync(projectId, {
             targetPath: body.targetPath || body.path || '',
             mode: body.mode || 'bind',
             createIfMissing: body.createIfMissing !== false,
