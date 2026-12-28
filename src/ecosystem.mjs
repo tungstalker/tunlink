@@ -559,7 +559,8 @@ export class EcosystemManager {
         }).unref();
         return { ok: true, message: 'Đã mở cửa sổ cài OpenClaw (npm install -g openclaw@latest)!' };
       }
-      return { ok: false, error: 'Chạy trong Terminal: npm install -g openclaw@latest' };
+      spawn('bash', ['-lc', 'npm install -g openclaw@latest'], { detached: true, stdio: 'ignore', env }).unref();
+      return { ok: true, message: 'Swarm đang tự động cài OpenClaw nền (`npm install -g openclaw@latest`)!' };
     }
     if (key === 'hermes') {
       if (process.platform === 'win32') {
@@ -570,7 +571,20 @@ export class EcosystemManager {
         }).unref();
         return { ok: true, message: 'Đã mở cửa sổ cài Hermes Agent (pip install hermes-agent)!' };
       }
-      return { ok: false, error: 'Chạy trong Terminal: curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash' };
+      spawn('bash', ['-lc', 'curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash || python3 -m pip install --user -U hermes-agent'], { detached: true, stdio: 'ignore', env }).unref();
+      return { ok: true, message: 'Swarm đang tự động cài Hermes Agent nền!' };
+    }
+    if (key === 'gpt4all') {
+      if (process.platform === 'win32') {
+        spawn('cmd.exe', ['/c', 'start', 'Install GPT4All', 'cmd.exe', '/k', 'echo [TunLink] Dang cai dat GPT4All... && winget install -e --id Nomic.GPT4All --silent || python -m pip install --user -U gpt4all'], {
+          detached: true,
+          stdio: 'ignore',
+          env
+        }).unref();
+        return { ok: true, message: 'Đã mở cửa sổ cài GPT4All!' };
+      }
+      spawn('bash', ['-lc', 'python3 -m pip install --user --upgrade --break-system-packages gpt4all || python3 -m pip install --user --upgrade gpt4all'], { detached: true, stdio: 'ignore', env }).unref();
+      return { ok: true, message: 'Swarm đang tự động cài GPT4All nền!' };
     }
     if (key === 'unsloth') {
       if (process.platform === 'win32') {
@@ -581,7 +595,8 @@ export class EcosystemManager {
         }).unref();
         return { ok: true, message: 'Đã mở cửa sổ cài Unsloth (pip install unsloth)!' };
       }
-      return { ok: false, error: 'Chạy trong Terminal: pip install unsloth' };
+      spawn('bash', ['-lc', 'python3 -m pip install --user -U unsloth'], { detached: true, stdio: 'ignore', env }).unref();
+      return { ok: true, message: 'Swarm đang tự động cài Unsloth nền!' };
     }
     return { ok: false, error: `Hãy tải bộ cài chính thức của ${id} hoặc gắn đường dẫn ứng dụng.` };
   }

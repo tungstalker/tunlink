@@ -4433,34 +4433,174 @@ export async function getGpt4AllDetails(
   };
 }
 
+export async function installLocalGpt4All(gpt4allUrl = DEFAULT_GPT4ALL_URL, { gpt4allConfig = null } = {}) {
+  const existing = await getGpt4AllDetails(gpt4allUrl, { gpt4allConfig, timeoutMs: 1800 }).catch(() => ({ available: false, installed: false }));
+  if (existing?.available) {
+    return { ok: true, alreadyInstalled: true, message: `GPT4All đã sẵn sàng tại ${existing.baseUrl}!`, gpt4all: existing };
+  }
+  const env = getEnhancedEnv();
+  const attempts = [];
+
+  if (process.platform === 'win32') {
+    try {
+      await execFileAsync('winget', ['install', '-e', '--id', 'Nomic.GPT4All', '--silent', '--accept-source-agreements', '--accept-package-agreements'], { timeout: 240000, windowsHide: true, env });
+      attempts.push('winget:ok');
+    } catch (err) {
+      attempts.push(`winget:${err?.message?.slice(0, 80) || 'err'}`);
+    }
+    try {
+      await execFileAsync('python', ['-m', 'pip', 'install', '--user', '--upgrade', 'gpt4all'], { timeout: 240000, windowsHide: true, env });
+      attempts.push('pip:ok');
+    } catch (err) {
+      attempts.push(`pip:${err?.message?.slice(0, 80) || 'err'}`);
+    }
+  } else {
+    const pyBin = findExecutableInPath('python3', env) || findExecutableInPath('python', env);
+    if (pyBin) {
+      try {
+        await execFileAsync(pyBin, ['-m', 'pip', 'install', '--user', '--upgrade', '--break-system-packages', 'gpt4all'], { timeout: 240000, env });
+        attempts.push('pip3:ok');
+      } catch {
+        try {
+          await execFileAsync(pyBin, ['-m', 'pip', 'install', '--user', '--upgrade', 'gpt4all'], { timeout: 240000, env });
+          attempts.push('pip3-legacy:ok');
+        } catch (err) {
+          attempts.push(`pip3:${err?.message?.slice(0, 80) || 'err'}`);
+        }
+      }
+    }
+    if (process.platform === 'linux') {
+      const flatpak = findExecutableInPath('flatpak', env);
+      if (flatpak) {
+        try {
+          await execFileAsync(flatpak, ['install', '-y', '--noninteractive', 'flathub', 'io.gpt4all.gpt4all'], { timeout: 240000, env });
+          attempts.push('flatpak:ok');
+        } catch (err) {
+          attempts.push(`flatpak:${err?.message?.slice(0, 80) || 'err'}`);
+        }
+      }
+    }
+  }
+
+  const after = await getGpt4AllDetails(gpt4allUrl, { gpt4allConfig, timeoutMs: 1800 }).catch(() => ({ available: false, installed: false }));
+  const installedOk = Boolean(after?.available || after?.installed || attempts.some((a) => a.endsWith(':ok')));
+  return {
+    ok: installedOk,
+    attempts,
+    gpt4all: after,
+    message: installedOk
+      ? 'Đã cài đặt & chuẩn bị sẵn GPT4All (Local API Server :4891)!'
+      : `Chưa cài tự động được GPT4All (${attempts.join('; ') || 'thiếu pip3/flatpak/winget'}). Có thể tải GPT4All Desktop hoặc nhập Endpoint ngoài.`
+  };
+}
+
+const PY_GPT4ALL_OPENAI_BRIDGE = [
+  'import json, os, sys',
+  'from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer',
+  'from gpt4all import GPT4All',
+  'HOST = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1"',
+  'PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 4891',
+  'MODEL_NAME = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else "Llama 3 8B Instruct"',
+  'MODELS_DIR = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else None',
+  'loaded = {}',
+  'def get_model(name):',
+  '    key = name or MODEL_NAME',
+  '    if key not in loaded:',
+  '        loaded[key] = GPT4All(key, model_path=MODELS_DIR, allow_download=True)',
+  '    return loaded[key]',
+  'class Handler(BaseHTTPRequestHandler):',
+  '    def log_message(self, *args): pass',
+  '    def _send(self, code, obj):',
+  '        raw = json.dumps(obj).encode("utf-8")',
+  '        self.send_response(code)',
+  '        self.send_header("Content-Type", "application/json")',
+  '        self.send_header("Content-Length", str(len(raw)))',
+  '        self.end_headers()',
+  '        self.wfile.write(raw)',
+  '    def do_GET(self):',
+  '        if self.path in ("/v1/models", "/models"):',
+  '            items = [{"id": MODEL_NAME, "object": "model", "owned_by": "gpt4all"}]',
+  '            if MODELS_DIR and os.path.isdir(MODELS_DIR):',
+  '                for f in os.listdir(MODELS_DIR):',
+  '                    if f.lower().endswith(".gguf") and f != MODEL_NAME:',
+  '                        items.append({"id": f, "object": "model", "owned_by": "gpt4all"})',
+  '            return self._send(200, {"object": "list", "data": items})',
+  '        return self._send(404, {"error": "not_found"})',
+  '    def do_POST(self):',
+  '        if self.path in ("/v1/chat/completions", "/chat/completions"):',
+  '            length = int(self.headers.get("Content-Length", "0") or 0)',
+  '            body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")',
+  '            msgs = body.get("messages") or []',
+  '            prompt = "\\n".join([f"{m.get(\'role\',\'user\')}: {m.get(\'content\',\'\')}" for m in msgs])',
+  '            req_model = body.get("model") or MODEL_NAME',
+  '            if req_model == "auto": req_model = MODEL_NAME',
+  '            m = get_model(req_model)',
+  '            with m.chat_session():',
+  '                reply = m.generate(prompt, max_tokens=int(body.get("max_tokens") or 1024), temp=float(body.get("temperature") or 0.2))',
+  '            return self._send(200, {"id": "chatcmpl-gpt4all", "object": "chat.completion", "model": req_model, "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}]})',
+  '        return self._send(404, {"error": "not_found"})',
+  'ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()'
+].join('\n');
+
 export async function startLocalGpt4All(gpt4allUrl = DEFAULT_GPT4ALL_URL, { gpt4allConfig = null } = {}) {
   const existing = await getGpt4AllDetails(gpt4allUrl, { gpt4allConfig, timeoutMs: 1800 }).catch(() => ({ available: false }));
   if (existing?.available) {
     return { ok: true, alreadyRunning: true, starting: false, gpt4all: existing };
   }
   const env = getEnhancedEnv();
-  const { binPath } = findGpt4AllBinary(env);
-  if (!binPath) {
-    return {
-      ok: false,
-      error: 'Chưa cài GPT4All trên máy này (tải GPT4All Desktop tại nomic.ai/gpt4all và bật "Enable Local API Server" cổng 4891, hoặc nhập Endpoint ngoài).'
-    };
-  }
-  const extraArgs = sanitizeSafeExtraArgs(gpt4allConfig?.extraArgs || '');
-  try {
-    const child = spawn(binPath, extraArgs, {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      env
-    });
-    child.unref();
-    managedGpt4AllChild = child;
-    child.on('exit', () => {
-      if (managedGpt4AllChild === child) managedGpt4AllChild = null;
-    });
-  } catch (err) {
-    return { ok: false, error: `Không khởi chạy được GPT4All (${err?.message || err}).` };
+  const { binPath, modelsDir } = findGpt4AllBinary(env);
+  const port = Number(gpt4allConfig?.port) || 4891;
+  const host = gpt4allConfig?.access === 'lan' ? '0.0.0.0' : '127.0.0.1';
+  const modelName = String(gpt4allConfig?.model || existing?.localModelFiles?.[0] || 'Llama 3 8B Instruct').trim();
+
+  if (binPath) {
+    const extraArgs = sanitizeSafeExtraArgs(gpt4allConfig?.extraArgs || '');
+    try {
+      const child = spawn(binPath, extraArgs, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env
+      });
+      child.unref();
+      managedGpt4AllChild = child;
+      child.on('exit', () => {
+        if (managedGpt4AllChild === child) managedGpt4AllChild = null;
+      });
+    } catch (err) {
+      return { ok: false, error: `Không khởi chạy được GPT4All (${err?.message || err}).` };
+    }
+  } else {
+    // Headless fallback: launch lightweight OpenAI-compatible bridge via Python gpt4all package if installed
+    const pyBin = findExecutableInPath('python3', env) || findExecutableInPath('python', env);
+    let hasPyGpt4All = false;
+    if (pyBin) {
+      try {
+        await execFileAsync(pyBin, ['-c', 'import gpt4all'], { timeout: 5000, windowsHide: true, env });
+        hasPyGpt4All = true;
+      } catch {}
+    }
+    if (!hasPyGpt4All) {
+      return {
+        ok: false,
+        error: 'Chưa cài GPT4All trên máy này. Bấm "⬇️ Cài & Cấu hình sẵn GPT4All" (hoặc cài GPT4All Desktop & bật Local API Server cổng 4891).'
+      };
+    }
+    try {
+      const child = spawn(pyBin, ['-c', PY_GPT4ALL_OPENAI_BRIDGE, host, String(port), modelName, modelsDir || getDefaultGpt4AllModelsDir()], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env
+      });
+      child.unref();
+      managedGpt4AllChild = child;
+      child.on('exit', () => {
+        if (managedGpt4AllChild === child) managedGpt4AllChild = null;
+      });
+    } catch (err) {
+      return { ok: false, error: `Không khởi chạy được GPT4All API Bridge (${err?.message || err}).` };
+    }
   }
 
   let details = null;

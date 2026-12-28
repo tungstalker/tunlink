@@ -246,6 +246,7 @@ import {
   stopLocalUnsloth,
   getGpt4AllDetails,
   DEFAULT_GPT4ALL_URL,
+  installLocalGpt4All,
   startLocalGpt4All,
   stopLocalGpt4All,
   updateLinuxMagnitudeServiceUnit,
@@ -319,11 +320,13 @@ import {
   shouldRevokeControlOnAutoJoin
 } from './swarm-auto-upgrade.mjs';
 import { AgentTunnelManager, DesktopOutboundTunnelClient } from './agent-tunnel.mjs';
+import { SwarmAutoProvisioner, provisionGpt4AllConfig } from './swarm-auto-provision.mjs';
 import {
   normalizePlatform,
   getPlatformDisplayLabel,
   getEssentialSoftwareCatalog,
   detectMachineSoftwareStatus,
+  installAiCliOnThisMachine,
   installMachineSoftware,
   getMachineSoftwareInstallProgress,
   reportMachineSoftwareProgress,
@@ -438,7 +441,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.198';
+let APP_VERSION = '5.25.199';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -3056,6 +3059,32 @@ swarm.setSwarmAlliance(swarmAlliance);
 const externalApi = new ExternalApiManager({
   dataDir: DATA_DIR,
   getConfig: () => config
+});
+
+const swarmAutoProvisioner = new SwarmAutoProvisioner({
+  dataDir: DATA_DIR,
+  config,
+  saveConfig,
+  externalApi,
+  ecosystem,
+  installGpt4AllFn: async ({ gpt4allConfig } = {}) =>
+    installLocalGpt4All(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, { gpt4allConfig: gpt4allConfig || config.localAiConfig?.gpt4all }),
+  installHermesFn: async ({ sudoPassword = '' } = {}) =>
+    installAiCliOnThisMachine('cli-hermes', { sudoPassword }),
+  installOpenClawFn: async ({ sudoPassword = '' } = {}) =>
+    installAiCliOnThisMachine('cli-openclaw', { sudoPassword }),
+  getLinkedNodesFn: () => getLinkedNodes({ includeHubSiblings: true }),
+  pushToPeerFn: async (peer, payload) => {
+    const resolved = findLinkedTarget(peer.nodeId, null);
+    if (!resolved || resolved.isSelf || !resolved.node?.online) return { ok: false, error: 'peer_offline' };
+    const r = await peerFetch(resolved, '/api/peer-ai/auto-provision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      timeoutMs: 60000,
+      body: JSON.stringify(payload || {})
+    });
+    return await readJsonSafe(r);
+  }
 });
 
 const swarmLedger = new SwarmCrdtLedger({
@@ -11745,6 +11774,7 @@ async function handleRequestInner(req, res) {
       pathname === '/api/access-requests' ||
       pathname.startsWith('/api/access-requests/') ||
       pathname.startsWith('/api/ecosystem/') ||
+      pathname.startsWith('/api/auto-provision/') ||
       pathname.startsWith('/api/chat-bridge/') ||
       pathname.startsWith('/api/evolve/') ||
       pathname === '/api/mobile/reports' ||
@@ -11949,7 +11979,7 @@ async function handleRequestInner(req, res) {
           detectCrossDesk(config),
           detectTailscale(),
           cloudHub.getPublicState(),
-          ecosystem.getPublicState().catch(() => null)
+          ecosystem.getPublicState().then((st) => (st ? { ...st, autoProvision: swarmAutoProvisioner.getStatus() } : null)).catch(() => null)
         ]);
         let cfgDirty = false;
         if (localRustDesk?.id && !config.rustdesk?.id) {
@@ -12823,7 +12853,18 @@ async function handleRequestInner(req, res) {
           if (account?.autoSyncToDevices !== false) {
             syncAccountsToTrustedPeers({ accountId: account.id }).catch(() => {});
           }
-          return sendJson(res, 200, { ok: true, account, aiPool: aiPool.getPublicState() });
+          let autoProvisionQueued = false;
+          if (body.skipAutoProvision !== true && swarmAutoProvisioner.getConfig().enabled !== false) {
+            autoProvisionQueued = true;
+            setImmediate(() => {
+              swarmAutoProvisioner.runProvision({
+                trigger: 'gmail_credential_saved',
+                accountEmail: account?.email || '',
+                pushToPeers: isThisMachineSwarmHost()
+              }).catch(() => {});
+            });
+          }
+          return sendJson(res, 200, { ok: true, account, autoProvisionQueued, aiPool: aiPool.getPublicState() });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
         }
@@ -13250,6 +13291,16 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req).catch(() => ({}));
         try {
           const out = await aiPool.autoSetupAndTestAccount(id, { targetEngine: body.targetEngine || '', cloudHub });
+          if (body.skipAutoProvision !== true && swarmAutoProvisioner.getConfig().enabled !== false) {
+            const accPub = aiPool.getPublicState().cliAccounts.find((a) => a.id === id);
+            setImmediate(() => {
+              swarmAutoProvisioner.runProvision({
+                trigger: 'account_auto_setup',
+                accountEmail: accPub?.email || '',
+                pushToPeers: isThisMachineSwarmHost()
+              }).catch(() => {});
+            });
+          }
           return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
@@ -13260,6 +13311,16 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req).catch(() => ({}));
         try {
           const out = await aiPool.autoSetupAndTestAccount(id, { targetEngine: body.targetEngine || '', cloudHub });
+          if (body.skipAutoProvision !== true && swarmAutoProvisioner.getConfig().enabled !== false) {
+            const accPub = aiPool.getPublicState().cliAccounts.find((a) => a.id === id);
+            setImmediate(() => {
+              swarmAutoProvisioner.runProvision({
+                trigger: 'account_auto_setup',
+                accountEmail: accPub?.email || '',
+                pushToPeers: isThisMachineSwarmHost()
+              }).catch(() => {});
+            });
+          }
           return sendJson(res, 200, { ...out, aiPool: aiPool.getPublicState() });
         } catch (err) {
           return sendJson(res, 400, { error: err.message });
@@ -15121,7 +15182,42 @@ async function handleRequestInner(req, res) {
       // =========================================================
       if (req.method === 'GET' && pathname === '/api/ecosystem/state') {
         const force = url.searchParams.get('refresh') === '1';
-        return sendJson(res, 200, await ecosystem.getPublicState({ force }));
+        const ecoState = await ecosystem.getPublicState({ force });
+        return sendJson(res, 200, { ...ecoState, autoProvision: swarmAutoProvisioner.getStatus() });
+      }
+      if (req.method === 'GET' && pathname === '/api/auto-provision/state') {
+        return sendJson(res, 200, { ok: true, ...swarmAutoProvisioner.getStatus() });
+      }
+      if (req.method === 'POST' && pathname === '/api/auto-provision/config') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const status = swarmAutoProvisioner.updateConfig(body || {});
+        let runResult = null;
+        if (body.applyConfigsNow !== false) {
+          runResult = await swarmAutoProvisioner.runProvision({
+            trigger: 'config_updated',
+            installMissing: false,
+            forceOverwrite: Boolean(body.forceOverwrite),
+            pushToPeers: Boolean(body.pushToPeers)
+          }).catch(() => null);
+        }
+        invalidateSystemProfileCache();
+        return sendJson(res, 200, { ok: true, ...swarmAutoProvisioner.getStatus(), runResult });
+      }
+      if (req.method === 'POST' && pathname === '/api/auto-provision/run') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await swarmAutoProvisioner.runProvision({
+          targets: Array.isArray(body.targets) ? body.targets : null,
+          trigger: String(body.trigger || 'manual_ui'),
+          accountEmail: String(body.accountEmail || ''),
+          installMissing: body.installMissing !== undefined ? Boolean(body.installMissing) : null,
+          forceOverwrite: Boolean(body.forceOverwrite),
+          pushToPeers: body.pushToPeers !== undefined ? Boolean(body.pushToPeers) : isThisMachineSwarmHost(),
+          sudoPassword: String(body.sudoPassword || '')
+        });
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        const ecoState = await ecosystem.getPublicState({ force: true }).catch(() => null);
+        return sendJson(res, out.ok ? 200 : 400, { ...out, ecosystem: ecoState ? { ...ecoState, autoProvision: swarmAutoProvisioner.getStatus() } : null });
       }
       if (req.method === 'POST' && pathname === '/api/ecosystem/builtin') {
         const body = await readJsonBody(req);
@@ -15717,7 +15813,7 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/matrix') {
         const [nodes, ecoState] = await Promise.all([
           getLinkedNodes({ includeHubSiblings: true }),
-          ecosystem.getPublicState().catch(() => null)
+          ecosystem.getPublicState().then((st) => (st ? { ...st, autoProvision: swarmAutoProvisioner.getStatus() } : null)).catch(() => null)
         ]);
         const canonical = await buildCanonicalLiveMatrix(nodes, ecoState, { req });
         return sendJson(res, 200, canonical);
@@ -15726,7 +15822,7 @@ async function handleRequestInner(req, res) {
         matrix.clearHistory();
         const [nodes, ecoState] = await Promise.all([
           getLinkedNodes({ includeHubSiblings: true }),
-          ecosystem.getPublicState().catch(() => null)
+          ecosystem.getPublicState().then((st) => (st ? { ...st, autoProvision: swarmAutoProvisioner.getStatus() } : null)).catch(() => null)
         ]);
         return sendJson(res, 200, { ok: true, liveMatrix: matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, ecoState)) });
       }
@@ -16584,7 +16680,7 @@ async function handleRequestInner(req, res) {
         const activeSwarmId = getActiveSwarmId(config);
         const [allNodes, ecoState] = await Promise.all([
           getLinkedNodes({ includeHubSiblings: true }),
-          ecosystem.getPublicState().catch(() => null)
+          ecosystem.getPublicState().then((st) => (st ? { ...st, autoProvision: swarmAutoProvisioner.getStatus() } : null)).catch(() => null)
         ]);
         const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
         const quotaGraph = aiPool.buildCliQuotaGraph({ nodes: activeNodes, ecosystemState: ecoState });
@@ -17933,6 +18029,15 @@ async function handleRequestInner(req, res) {
             enableAutoLogin: Boolean(body.enableAutoLogin),
             disableScreenLock: body.disableScreenLock !== false
           });
+          if (out?.ok && String(body.action || 'save').toLowerCase() === 'save' && body.skipAutoProvision !== true && swarmAutoProvisioner.getConfig().enabled !== false) {
+            setImmediate(() => {
+              swarmAutoProvisioner.runProvision({
+                trigger: 'os_credential_saved',
+                sudoPassword: String(body.password || ''),
+                pushToPeers: isThisMachineSwarmHost()
+              }).catch(() => {});
+            });
+          }
           return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
@@ -21047,6 +21152,41 @@ async function handleRequestInner(req, res) {
             ...(data.preferredLocalEngine ? { preferredLocalEngine: data.preferredLocalEngine } : {}),
             basalt: data.basalt
           });
+          await discovery.pollTrustedPeers().catch(() => {});
+        }
+        return sendJson(res, remoteRes.status, data);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/ai-control/install-gpt4all') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const g4Settings = swarmAutoProvisioner.getConfig()?.targets?.gpt4all;
+          const confRes = provisionGpt4AllConfig({
+            settings: g4Settings,
+            config,
+            saveConfig,
+            respectUserEdits: body.forceOverwrite !== true,
+            forceOverwrite: Boolean(body.forceOverwrite)
+          });
+          const instRes = await installLocalGpt4All(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, {
+            gpt4allConfig: config.localAiConfig?.gpt4all || null
+          }).catch((err) => ({ ok: false, error: err.message }));
+          invalidateSystemProfileCache();
+          desktopTunnelClient.pushProfilesNow().catch(() => {});
+          return sendJson(res, instRes.ok ? 200 : 400, { ...instRes, configResult: confRes });
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/peer-ai/install-gpt4all', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 240000,
+          body: JSON.stringify({ forceOverwrite: Boolean(body.forceOverwrite) })
+        });
+        const data = await readJsonSafe(remoteRes);
+        if (remoteRes.ok && data.ok !== false) {
+          if (data.gpt4all) syncPeerProfileAfterAiControl(resolved.node.nodeId, { gpt4all: data.gpt4all });
           await discovery.pollTrustedPeers().catch(() => {});
         }
         return sendJson(res, remoteRes.status, data);
@@ -24422,6 +24562,15 @@ async function handleRequestInner(req, res) {
           enableAutoLogin: Boolean(body.enableAutoLogin),
           disableScreenLock: body.disableScreenLock !== false
         });
+        if (out?.ok && String(body.action || 'save').toLowerCase() === 'save' && body.skipAutoProvision !== true && swarmAutoProvisioner.getConfig().enabled !== false) {
+          setImmediate(() => {
+            swarmAutoProvisioner.runProvision({
+              trigger: 'os_credential_saved',
+              sudoPassword: String(body.password || ''),
+              pushToPeers: false
+            }).catch(() => {});
+          });
+        }
         return sendJson(res, out.ok || out.needsSudoPassword ? 200 : 400, out);
       }
       if (pathname === '/api/gpu/fan') {
@@ -25306,6 +25455,42 @@ async function handleRequestInner(req, res) {
           ...baOut,
           preferredLocalEngine: config.preferredLocalEngine
         });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/install-gpt4all') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const g4Settings = swarmAutoProvisioner.getConfig()?.targets?.gpt4all;
+        const confRes = provisionGpt4AllConfig({
+          settings: g4Settings,
+          config,
+          saveConfig,
+          respectUserEdits: body.forceOverwrite !== true,
+          forceOverwrite: Boolean(body.forceOverwrite)
+        });
+        const instRes = await installLocalGpt4All(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, {
+          gpt4allConfig: config.localAiConfig?.gpt4all || null
+        }).catch((err) => ({ ok: false, error: err.message }));
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, instRes.ok ? 200 : 400, { ...instRes, configResult: confRes });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/peer-ai/auto-provision') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        if (body.settings && typeof body.settings === 'object') {
+          swarmAutoProvisioner.updateConfig(body.settings);
+        }
+        const out = await swarmAutoProvisioner.runProvision({
+          targets: Array.isArray(body.targets) ? body.targets : null,
+          trigger: String(body.trigger || 'peer_push'),
+          accountEmail: String(body.accountEmail || ''),
+          installMissing: body.installMissing !== undefined ? Boolean(body.installMissing) : null,
+          forceOverwrite: Boolean(body.forceOverwrite),
+          pushToPeers: false
+        });
+        invalidateSystemProfileCache();
+        desktopTunnelClient.pushProfilesNow().catch(() => {});
+        return sendJson(res, out.ok ? 200 : 400, out);
       }
 
       if (req.method === 'POST' && pathname === '/api/peer-ai/start-gpt4all') {

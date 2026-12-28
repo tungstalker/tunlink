@@ -6890,6 +6890,7 @@ function renderMobileChatAndSwarm() {
                     ${(gpt4allOn || gpt4allStarting)
                       ? `<button type="button" class="btn btn-warn-xs btn-xs" ${!isOnline ? 'disabled' : ''} onclick="stopGpt4AllOnNode('${safeNodeIdAttr}', this)">🛑 Tắt GPT4All</button>`
                       : `<button type="button" class="btn btn-accent btn-xs" ${!isOnline ? 'disabled' : ''} onclick="startGpt4AllOnNode('${safeNodeIdAttr}', this)">▶️ Bật GPT4All</button>`}
+                    <button type="button" class="btn btn-secondary btn-xs" ${!isOnline ? 'disabled' : ''} onclick="installGpt4AllOnNode('${safeNodeIdAttr}', this)">⬇️ ${gpt4allInstalled ? 'Tự cấu hình sẵn GPT4All' : 'Cài & Cấu hình sẵn GPT4All'}</button>
                   </div>
                   <details data-ai-panel="${escapeHtml(g4PanelKey)}" ${g4OpenAttr} ontoggle="if(this.open){openAiTuningPanels.add('${escapeJsAttr(g4PanelKey)}')}else{openAiTuningPanels.delete('${escapeJsAttr(g4PanelKey)}')}">
                     <summary class="clickable small-text">⚙️ <strong>Tùy chỉnh GPT4All</strong> (Endpoint, Port 4891, Model, Auto-Switch, VRAM, Idle Sleep)</summary>
@@ -8214,6 +8215,27 @@ window.saveNodeBasaltConfig = async function (nodeId, restartBasalt = false, btn
       btnEl.disabled = false;
       btnEl.textContent = origText;
     }
+  }
+};
+
+window.installGpt4AllOnNode = async function (nodeId, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang cài & cấu hình GPT4All...'; }
+  try {
+    const res = await nodeControlFetch(nodeId, '/api/ai-control/install-gpt4all', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetNodeId: nodeId })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || data.message || 'Chưa cài được GPT4All');
+    showToast(`✅ ${data.message || 'Đã cài & cấu hình sẵn GPT4All!'}`);
+    lastAiFleetFp = '';
+    await fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
   }
 };
 
@@ -19951,9 +19973,70 @@ function renderEcosystemAndChatBridge() {
 function renderEcosystemPanel() {
   const eco = meshData?.ecosystem;
   if (!eco) return;
-  const fp = JSON.stringify({ b: eco.builtins, c: eco.customAgents });
+  const fp = JSON.stringify({ b: eco.builtins, c: eco.customAgents, ap: eco.autoProvision });
   if (fp === lastEcoFp) return;
   lastEcoFp = fp;
+
+  const apEl = document.getElementById('eco-auto-provision-card');
+  if (apEl) {
+    const ap = eco.autoProvision || {};
+    const st = ap.settings || {};
+    const g4 = st.targets?.gpt4all || {};
+    const he = st.targets?.hermes || {};
+    const oc = st.targets?.openclaw || {};
+    const lastRun = ap.lastRun || null;
+    const lastBadge = ap.running
+      ? '<span class="pill pill-busy">⏳ Swarm đang tự cài & cấu hình...</span>'
+      : (lastRun
+        ? `<span class="pill ${lastRun.ok ? 'pill-ok' : 'pill-err'}">${lastRun.ok ? '✅' : '⚠️'} Lần cuối: ${escapeHtml(lastRun.trigger || 'auto')} (${(lastRun.targets || []).join(', ')})</span>`
+        : '<span class="pill pill-idle">⚡ Sẵn sàng tự động khi cấp ID/Pass máy cái hoặc Gmail</span>');
+    apEl.innerHTML = `
+      <div class="file-item" style="flex-direction:column;align-items:stretch;gap:10px;border:1px solid rgba(59,130,246,0.35);">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div>
+            <strong>🤖 Swarm Tự Cài &amp; Cấu Hình Sẵn (GPT4All • Hermes • OpenClaw)</strong>
+            <div class="proj-path">Khi anh đã cấp ID/Pass máy cái hoặc Gmail, Swarm AI tự cài &amp; ghi sẵn cấu hình cho toàn bộ phần còn lại — anh chỉ cần chỉnh sửa khi muốn.</div>
+          </div>
+          ${lastBadge}
+        </div>
+        <div class="btn-group" style="flex-wrap:wrap;">
+          <button type="button" class="btn btn-xs btn-primary" onclick="runSwarmAutoProvision(true, this)">⚡ Swarm Tự Cài &amp; Cấu Hình Ngay (Toàn Swarm)</button>
+          <button type="button" class="btn btn-xs btn-secondary" onclick="runSwarmAutoProvision(false, this)">🛠️ Chỉ Ghi Cấu Hình Sẵn (Không cài lại)</button>
+        </div>
+        <details>
+          <summary class="clickable small-text">⚙️ <strong>Chỉnh sửa cấu hình mẫu khi cần</strong> (GPT4All :4891 • Hermes • OpenClaw • Tự kích hoạt)</summary>
+          <div class="ai-tuning-grid" style="margin-top:8px;">
+            <label style="grid-column:1 / -1;display:flex;gap:8px;align-items:center;cursor:pointer;">
+              <input id="ap-enabled" type="checkbox" ${st.enabled !== false ? 'checked' : ''} />
+              <span>Tự động kích hoạt khi lưu ID/Pass máy cái hoặc thêm Gmail</span>
+            </label>
+            <label style="grid-column:1 / -1;display:flex;gap:8px;align-items:center;cursor:pointer;">
+              <input id="ap-respect-edits" type="checkbox" ${st.respectUserEdits !== false ? 'checked' : ''} />
+              <span>Giữ nguyên tùy chỉnh thủ công của người dùng (không ghi đè khi user đã tự sửa)</span>
+            </label>
+            <label>
+              <span>GPT4All Port</span>
+              <input id="ap-g4-port" type="number" min="1025" max="65535" value="${Number(g4.port) || 4891}" />
+            </label>
+            <label>
+              <span>GPT4All Model mặc định</span>
+              <input id="ap-g4-model" type="text" maxlength="120" value="${escapeHtml(g4.model || 'Llama 3 8B Instruct')}" />
+            </label>
+            <label>
+              <span>Hermes Model (qua TunLink Gateway)</span>
+              <input id="ap-he-model" type="text" maxlength="120" value="${escapeHtml(he.model || 'swarm/auto')}" />
+            </label>
+            <label>
+              <span>OpenClaw Model (qua TunLink Gateway)</span>
+              <input id="ap-oc-model" type="text" maxlength="120" value="${escapeHtml(oc.model || 'swarm/auto')}" />
+            </label>
+          </div>
+          <div class="btn-group mt-8" style="justify-content:flex-end;">
+            <button type="button" class="btn btn-xs btn-primary" onclick="saveAutoProvisionConfig(this)">💾 Lưu &amp; Áp dụng cấu hình mẫu</button>
+          </div>
+        </details>
+      </div>`;
+  }
 
   const builtins = eco.builtins || [];
   const custom = eco.customAgents || [];
@@ -20155,6 +20238,67 @@ window.launchEcoApp = async function (id) {
     showToast(res.ok && data ? `▶ ${data.message || 'Đã khởi chạy ứng dụng'}` : `❌ ${data?.error || `Không khởi chạy được ứng dụng (HTTP ${res.status})`}`);
   } catch (err) {
     showToast(`❌ ${err?.message || 'Lỗi kết nối khởi chạy ứng dụng'}`);
+  }
+};
+
+window.saveAutoProvisionConfig = async function (btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Đang lưu...'; }
+  try {
+    const payload = {
+      enabled: Boolean(document.getElementById('ap-enabled')?.checked),
+      respectUserEdits: Boolean(document.getElementById('ap-respect-edits')?.checked),
+      applyConfigsNow: true,
+      targets: {
+        gpt4all: {
+          port: Number(document.getElementById('ap-g4-port')?.value || 4891),
+          model: String(document.getElementById('ap-g4-model')?.value || 'Llama 3 8B Instruct').trim()
+        },
+        hermes: {
+          model: String(document.getElementById('ap-he-model')?.value || 'swarm/auto').trim()
+        },
+        openclaw: {
+          model: String(document.getElementById('ap-oc-model')?.value || 'swarm/auto').trim()
+        }
+      }
+    };
+    const res = await fetch('/api/auto-provision/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Không lưu được cấu hình tự động');
+    showToast('✅ Đã lưu & cập nhật cấu hình sẵn cho GPT4All, Hermes và OpenClaw!');
+    await refreshEcosystemState();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
+  }
+};
+
+window.runSwarmAutoProvision = async function (installMissing = true, btnEl = null) {
+  const origText = btnEl ? btnEl.textContent : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ Swarm đang tự cài & cấu hình...'; }
+  try {
+    const res = await fetch('/api/auto-provision/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ installMissing: Boolean(installMissing), pushToPeers: true })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Tự động cài/cấu hình gặp lỗi');
+    if (meshData && data.ecosystem) { meshData.ecosystem = data.ecosystem; lastEcoFp = ''; renderEcosystemPanel(); }
+    const peerNote = Array.isArray(data.run?.peerResults) && data.run.peerResults.length
+      ? ` (+${data.run.peerResults.filter((p) => p.ok).length}/${data.run.peerResults.length} máy Swarm)`
+      : '';
+    showToast(`✅ Swarm đã tự cài & cấu hình sẵn GPT4All, Hermes, OpenClaw${peerNote}!`);
+    await refreshEcosystemState();
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
   }
 };
 
