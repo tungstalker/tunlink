@@ -2870,9 +2870,33 @@ window.closeDashSafeDeleteModal = function () {
   dashSafeDeleteTarget = null;
 };
 
+function syncDashSafeDeleteModeUi(forcedMode = '') {
+  const modal = document.getElementById('dash-safe-delete-modal');
+  if (!modal) return 'unlink_only';
+  if (forcedMode) {
+    const targetRadio = modal.querySelector(`input[name="dsdel-mode"][value="${forcedMode}"]`);
+    if (targetRadio) targetRadio.checked = true;
+  }
+  const mode = modal.querySelector('input[name="dsdel-mode"]:checked')?.value || 'unlink_only';
+  modal.querySelectorAll('.sdel-radio-card').forEach((card) => {
+    const cardMode = card.getAttribute('data-dsdel-mode') || card.querySelector('input[name="dsdel-mode"]')?.value || '';
+    card.classList.toggle('is-selected', cardMode === mode);
+  });
+  document.getElementById('dsdel-retention-wrap')?.classList.toggle('hidden', mode !== 'archive_and_delete');
+  const confirmBtn = document.getElementById('btn-confirm-dsdel');
+  if (confirmBtn && !/Đang/.test(confirmBtn.textContent || '')) {
+    confirmBtn.textContent = mode === 'archive_and_delete' ? '🗜️ Nén Backup & Xóa thư mục' : '🗑️ Xác nhận gỡ dự án';
+  }
+  return mode;
+}
+
+function normalizeDashConfirmText(val) {
+  return String(val || '').normalize('NFC').trim();
+}
+
 window.deleteProject = async function (id) {
   const proj = (meshData?.projects || []).find((p) => p.id === id);
-  const name = proj?.name || id;
+  const name = normalizeDashConfirmText(proj?.name || id);
   const pPath = proj?.path || '';
   const modal = document.getElementById('dash-safe-delete-modal');
   if (!modal) {
@@ -2888,10 +2912,14 @@ window.deleteProject = async function (id) {
   document.getElementById('dsdel-confirm-hint').textContent = name;
   document.getElementById('dsdel-proj-path').textContent = pPath ? `📁 ${pPath}` : '';
   document.getElementById('dsdel-confirm-input').value = '';
+  const lockHint = document.getElementById('dsdel-lock-hint');
+  if (lockHint) {
+    lockHint.textContent = '🔒 Nhập đúng tên dự án ở trên để mở khóa nút xác nhận.';
+    lockHint.classList.remove('is-unlocked');
+  }
   document.getElementById('dsdel-error').classList.add('hidden');
   document.getElementById('btn-confirm-dsdel').disabled = true;
-  document.querySelector('input[name="dsdel-mode"][value="unlink_only"]').checked = true;
-  document.getElementById('dsdel-retention-wrap').classList.add('hidden');
+  syncDashSafeDeleteModeUi('unlink_only');
   modal.classList.remove('hidden');
 };
 
@@ -2943,25 +2971,46 @@ window.openProjectArchivesModal = function () {
   refreshDashProjectArchives();
 };
 
-document.querySelectorAll('input[name="dsdel-mode"]').forEach((r) => {
-  r.addEventListener('change', () => {
-    const m = document.querySelector('input[name="dsdel-mode"]:checked')?.value || 'unlink_only';
-    document.getElementById('dsdel-retention-wrap')?.classList.toggle('hidden', m !== 'archive_and_delete');
-  });
+const dsdelModal = document.getElementById('dash-safe-delete-modal');
+dsdelModal?.addEventListener('click', (e) => {
+  const card = e.target.closest?.('.sdel-radio-card');
+  if (card) {
+    const m = card.getAttribute('data-dsdel-mode') || card.querySelector('input[name="dsdel-mode"]')?.value || 'unlink_only';
+    syncDashSafeDeleteModeUi(m);
+  } else if (e.target === dsdelModal) {
+    window.closeDashSafeDeleteModal();
+  }
+});
+dsdelModal?.addEventListener('change', (e) => {
+  if (e.target?.name === 'dsdel-mode') syncDashSafeDeleteModeUi(e.target.value);
 });
 document.getElementById('dsdel-confirm-input')?.addEventListener('input', (e) => {
   const btn = document.getElementById('btn-confirm-dsdel');
-  if (btn && dashSafeDeleteTarget) btn.disabled = String(e.target.value || '').trim() !== dashSafeDeleteTarget.name;
+  const lockHint = document.getElementById('dsdel-lock-hint');
+  if (!btn || !dashSafeDeleteTarget) return;
+  const matched = normalizeDashConfirmText(e.target.value) === normalizeDashConfirmText(dashSafeDeleteTarget.name);
+  btn.disabled = !matched;
+  if (lockHint) {
+    lockHint.textContent = matched
+      ? '✅ Đã khớp tên dự án — có thể bấm xác nhận.'
+      : '🔒 Nhập đúng tên dự án ở trên để mở khóa nút xác nhận.';
+    lockHint.classList.toggle('is-unlocked', matched);
+  }
 });
 document.getElementById('btn-confirm-dsdel')?.addEventListener('click', async () => {
   if (!dashSafeDeleteTarget) return;
   const errEl = document.getElementById('dsdel-error');
   const btn = document.getElementById('btn-confirm-dsdel');
-  const mode = document.querySelector('input[name="dsdel-mode"]:checked')?.value || 'unlink_only';
-  const confirmProjectName = document.getElementById('dsdel-confirm-input')?.value.trim() || '';
+  const mode = syncDashSafeDeleteModeUi();
+  const confirmProjectName = normalizeDashConfirmText(document.getElementById('dsdel-confirm-input')?.value);
   const remoteRetentionDays = Number(document.getElementById('dsdel-retention-select')?.value ?? 30);
+  if (confirmProjectName !== normalizeDashConfirmText(dashSafeDeleteTarget.name)) {
+    if (errEl) { errEl.textContent = `Vui lòng gõ chính xác "${dashSafeDeleteTarget.name}".`; errEl.classList.remove('hidden'); }
+    return;
+  }
   if (errEl) errEl.classList.add('hidden');
   btn.disabled = true;
+  btn.textContent = mode === 'archive_and_delete' ? '⏳ Đang nén & xác minh...' : '⏳ Đang gỡ...';
   try {
     const res = await slotApiFetch(`/api/projects/${encodeURIComponent(dashSafeDeleteTarget.id)}`, {
       method: 'DELETE',
@@ -2981,7 +3030,10 @@ document.getElementById('btn-confirm-dsdel')?.addEventListener('click', async ()
   } catch (err) {
     if (errEl) { errEl.textContent = `❌ ${err.message}`; errEl.classList.remove('hidden'); }
   } finally {
-    btn.disabled = false;
+    const curMode = document.querySelector('input[name="dsdel-mode"]:checked')?.value || 'unlink_only';
+    btn.textContent = curMode === 'archive_and_delete' ? '🗜️ Nén Backup & Xóa thư mục' : '🗑️ Xác nhận gỡ dự án';
+    const matched = Boolean(dashSafeDeleteTarget && normalizeDashConfirmText(document.getElementById('dsdel-confirm-input')?.value) === normalizeDashConfirmText(dashSafeDeleteTarget.name));
+    btn.disabled = !matched;
   }
 });
 document.getElementById('btn-darch-save-policy')?.addEventListener('click', async () => {

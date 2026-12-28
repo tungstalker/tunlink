@@ -292,3 +292,55 @@ test('copyDirectoryAtomicVerified & bindOrRelocateFolderAsync verify count, byte
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Safe delete supports Vietnamese NFC/NFD confirm names, permits data/projects/<slug>, and ships wrapped radio card UI', async () => {
+  const appRoot = '/home/alice/TunLink';
+  const dataDir = '/home/alice/TunLink/data';
+  const projInsideData = assertSafeProjectDeletePath('/home/alice/TunLink/data/projects/demo-ban-pho', {
+    appRootDir: appRoot,
+    dataDir,
+    homeDir: '/home/alice',
+    platform: 'linux'
+  });
+  assert.equal(projInsideData, '/home/alice/TunLink/data/projects/demo-ban-pho');
+  assert.throws(
+    () => assertSafeProjectDeletePath(dataDir, { appRootDir: appRoot, dataDir, homeDir: '/home/alice', platform: 'linux' }),
+    (err) => err.code === 'UNSAFE_DELETE_PATH'
+  );
+
+  const tmp = mkTmp('tl-arch-nfc-');
+  const projDir = path.join(tmp, 'pho');
+  try {
+    fs.mkdirSync(projDir, { recursive: true });
+    fs.writeFileSync(path.join(projDir, 'index.html'), '<h1>Pho</h1>', 'utf8');
+    const vnNameNfc = 'Dự án bán phở'.normalize('NFC');
+    const vnNameNfd = 'Dự án bán phở'.normalize('NFD');
+    const mgr = new ProjectArchiveManager({
+      dataDir: path.join(tmp, 'data'),
+      appRootDir: path.join(tmp, 'app'),
+      isPathOnOsDiskFn: () => false
+    });
+    mgr.updatePolicy({ archiveDir: path.join(tmp, 'vault') });
+    const out = await mgr.createProjectArchive({
+      projectId: 'pho',
+      projectName: vnNameNfc,
+      projectPath: projDir,
+      confirmProjectName: vnNameNfd,
+      deleteOriginal: true
+    });
+    assert.equal(out.ok, true);
+    assert.equal(fs.existsSync(projDir), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  const chatHtml = fs.readFileSync(new URL('../public/chat.html', import.meta.url), 'utf8');
+  const chatCss = fs.readFileSync(new URL('../public/chat.css', import.meta.url), 'utf8');
+  const chatJs = fs.readFileSync(new URL('../public/chat.js', import.meta.url), 'utf8');
+  assert.ok(chatHtml.includes('data-sdel-mode="archive_and_delete"'));
+  assert.ok(chatHtml.includes('class="sdel-radio-desc"'));
+  assert.ok(chatHtml.includes('id="sdel-lock-hint"'));
+  assert.match(chatCss, /\.chat-modal\s*\{[^}]*z-index:\s*2000;/s);
+  assert.ok(chatCss.includes('.sdel-radio-card.is-selected'));
+  assert.ok(chatJs.includes('function syncSafeDeleteModeUi'));
+});

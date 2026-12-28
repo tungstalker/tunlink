@@ -1310,22 +1310,28 @@
 
   <!-- Safe Project Delete Modal (Exact Name Confirm + Backup Archive Toggle) -->
   <div id="safe-delete-project-modal" class="chat-modal hidden" role="dialog" aria-modal="true" aria-label="Xóa dự án an toàn">
-    <div class="chat-modal-card" style="max-width:520px;width:94vw;">
+    <div class="chat-modal-card" style="max-width:540px;width:94vw;overflow-x:hidden;">
       <div class="chat-modal-head">
         <strong>🗑️ Xóa dự án an toàn</strong>
         <button type="button" id="btn-close-sdel-modal" class="btn btn-xs btn-ghost">✕</button>
       </div>
       <div class="proj-modal-body">
         <p class="small-text" style="margin:0;">Dự án: <strong id="sdel-proj-name">...</strong></p>
-        <div class="small-text hdr-sub" id="sdel-proj-path" style="word-break:break-all;"></div>
+        <div class="small-text sdel-radio-desc" id="sdel-proj-path" style="word-break:break-all;"></div>
         <div class="sdel-mode-group">
-          <label class="sdel-radio-card">
-            <input type="radio" name="sdel-mode" value="unlink_only" checked />
-            <span><strong>🔗 Chỉ gỡ khỏi TunLink</strong><br /><span class="hdr-sub">Giữ nguyên toàn bộ thư mục &amp; file trên ổ đĩa.</span></span>
+          <label class="sdel-radio-card is-selected" for="sdel-mode-unlink" data-sdel-mode="unlink_only">
+            <input id="sdel-mode-unlink" type="radio" name="sdel-mode" value="unlink_only" checked />
+            <div class="sdel-radio-text">
+              <strong>🔗 Chỉ gỡ khỏi TunLink</strong>
+              <span class="sdel-radio-desc">Giữ nguyên toàn bộ thư mục &amp; file trên ổ đĩa.</span>
+            </div>
           </label>
-          <label class="sdel-radio-card is-danger">
-            <input type="radio" name="sdel-mode" value="archive_and_delete" />
-            <span><strong>🗜️ Nén backup &amp; xóa thư mục để giải phóng dung lượng</strong><br /><span class="hdr-sub">Loại cache build (<code>node_modules/</code>, <code>.venv/</code>, <code>dist/</code>), verify SHA-256 trước khi xóa, lưu 7 ngày trên Host → NAS/Drive.</span></span>
+          <label class="sdel-radio-card is-danger" for="sdel-mode-archive" data-sdel-mode="archive_and_delete">
+            <input id="sdel-mode-archive" type="radio" name="sdel-mode" value="archive_and_delete" />
+            <div class="sdel-radio-text">
+              <strong>🗜️ Nén backup &amp; xóa thư mục để giải phóng dung lượng</strong>
+              <span class="sdel-radio-desc">Loại cache build (<code>node_modules/</code>, <code>.venv/</code>, <code>dist/</code>), verify SHA-256 trước khi xóa, lưu 7 ngày trên Host → NAS/Drive.</span>
+            </div>
           </label>
         </div>
         <div id="sdel-retention-wrap" class="hidden">
@@ -1341,11 +1347,12 @@
         <label class="cfg-field">
           <span>Nhập chính xác tên dự án <strong id="sdel-confirm-hint">...</strong> để xác nhận:</span>
           <input id="sdel-confirm-input" type="text" autocomplete="off" placeholder="Gõ đúng tên dự án..." />
+          <span id="sdel-lock-hint" class="sdel-lock-hint">🔒 Nhập đúng tên dự án ở trên để mở khóa nút xác nhận.</span>
         </label>
         <div id="sdel-error" class="proj-modal-error hidden" role="alert"></div>
         <div class="chat-modal-foot">
           <button type="button" id="btn-cancel-sdel-modal" class="btn btn-xs btn-ghost">Hủy</button>
-          <button type="button" id="btn-confirm-sdel-modal" class="btn btn-xs btn-danger" disabled>🗑️ Xác nhận xóa</button>
+          <button type="button" id="btn-confirm-sdel-modal" class="btn btn-xs btn-danger" disabled>🗑️ Xác nhận gỡ dự án</button>
         </div>
       </div>
     </div>

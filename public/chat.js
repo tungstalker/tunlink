@@ -7028,26 +7028,52 @@ window.selectWorkspaceProject = async function (hostNodeId, projectId) {
 
 let safeDeleteTarget = null;
 
+function syncSafeDeleteModeUi(forcedMode = '') {
+  const modal = document.getElementById('safe-delete-project-modal');
+  if (!modal) return 'unlink_only';
+  if (forcedMode) {
+    const targetRadio = modal.querySelector(`input[name="sdel-mode"][value="${forcedMode}"]`);
+    if (targetRadio) targetRadio.checked = true;
+  }
+  const mode = modal.querySelector('input[name="sdel-mode"]:checked')?.value || 'unlink_only';
+  modal.querySelectorAll('.sdel-radio-card').forEach((card) => {
+    const cardMode = card.getAttribute('data-sdel-mode') || card.querySelector('input[name="sdel-mode"]')?.value || '';
+    card.classList.toggle('is-selected', cardMode === mode);
+  });
+  document.getElementById('sdel-retention-wrap')?.classList.toggle('hidden', mode !== 'archive_and_delete');
+  const confirmBtn = document.getElementById('btn-confirm-sdel-modal');
+  if (confirmBtn && !/Đang/.test(confirmBtn.textContent || '')) {
+    confirmBtn.textContent = mode === 'archive_and_delete' ? '🗜️ Nén Backup & Xóa thư mục' : '🗑️ Xác nhận gỡ dự án';
+  }
+  return mode;
+}
+
+function normalizeConfirmText(val) {
+  return String(val || '').normalize('NFC').trim();
+}
+
 function openSafeDeleteProjectModal(targetNodeId, projectId, projectName, projectPath = '') {
   const modal = document.getElementById('safe-delete-project-modal');
   if (!modal) return;
-  safeDeleteTarget = { targetNodeId, projectId, projectName: projectName || projectId, projectPath };
+  safeDeleteTarget = { targetNodeId, projectId, projectName: normalizeConfirmText(projectName || projectId), projectPath };
   const nameEl = document.getElementById('sdel-proj-name');
   const hintEl = document.getElementById('sdel-confirm-hint');
   const pathEl = document.getElementById('sdel-proj-path');
   const inp = document.getElementById('sdel-confirm-input');
+  const lockHint = document.getElementById('sdel-lock-hint');
   const errEl = document.getElementById('sdel-error');
   const confirmBtn = document.getElementById('btn-confirm-sdel-modal');
-  const retWrap = document.getElementById('sdel-retention-wrap');
   if (nameEl) nameEl.textContent = safeDeleteTarget.projectName;
   if (hintEl) hintEl.textContent = safeDeleteTarget.projectName;
   if (pathEl) pathEl.textContent = projectPath ? `📁 ${projectPath}` : '';
   if (inp) inp.value = '';
+  if (lockHint) {
+    lockHint.textContent = '🔒 Nhập đúng tên dự án ở trên để mở khóa nút xác nhận.';
+    lockHint.classList.remove('is-unlocked');
+  }
   if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
   if (confirmBtn) confirmBtn.disabled = true;
-  const rUnlink = document.querySelector('input[name="sdel-mode"][value="unlink_only"]');
-  if (rUnlink) rUnlink.checked = true;
-  if (retWrap) retWrap.classList.add('hidden');
+  syncSafeDeleteModeUi('unlink_only');
   modal.classList.remove('hidden');
   setTimeout(() => inp?.focus(), 60);
 }
@@ -7360,25 +7386,42 @@ function initProjectWorkspaceControls() {
   document.getElementById('btn-close-arch-modal')?.addEventListener('click', () => document.getElementById('project-archives-modal')?.classList.add('hidden'));
   document.getElementById('btn-close-sdel-modal')?.addEventListener('click', closeSafeDeleteModal);
   document.getElementById('btn-cancel-sdel-modal')?.addEventListener('click', closeSafeDeleteModal);
-  document.querySelectorAll('input[name="sdel-mode"]').forEach((r) => {
-    r.addEventListener('change', () => {
-      const m = document.querySelector('input[name="sdel-mode"]:checked')?.value || 'unlink_only';
-      document.getElementById('sdel-retention-wrap')?.classList.toggle('hidden', m !== 'archive_and_delete');
-    });
+  const sdelModal = document.getElementById('safe-delete-project-modal');
+  sdelModal?.addEventListener('click', (e) => {
+    const card = e.target.closest?.('.sdel-radio-card');
+    if (card) {
+      const m = card.getAttribute('data-sdel-mode') || card.querySelector('input[name="sdel-mode"]')?.value || 'unlink_only';
+      syncSafeDeleteModeUi(m);
+    } else if (e.target === sdelModal) {
+      closeSafeDeleteModal();
+    }
+  });
+  sdelModal?.addEventListener('change', (e) => {
+    if (e.target?.name === 'sdel-mode') {
+      syncSafeDeleteModeUi(e.target.value);
+    }
   });
   document.getElementById('sdel-confirm-input')?.addEventListener('input', (e) => {
     const confirmBtn = document.getElementById('btn-confirm-sdel-modal');
+    const lockHint = document.getElementById('sdel-lock-hint');
     if (!confirmBtn || !safeDeleteTarget) return;
-    confirmBtn.disabled = String(e.target.value || '').trim() !== safeDeleteTarget.projectName;
+    const matched = normalizeConfirmText(e.target.value) === normalizeConfirmText(safeDeleteTarget.projectName);
+    confirmBtn.disabled = !matched;
+    if (lockHint) {
+      lockHint.textContent = matched
+        ? '✅ Đã khớp tên dự án — có thể bấm xác nhận.'
+        : '🔒 Nhập đúng tên dự án ở trên để mở khóa nút xác nhận.';
+      lockHint.classList.toggle('is-unlocked', matched);
+    }
   });
   document.getElementById('btn-confirm-sdel-modal')?.addEventListener('click', async () => {
     if (!safeDeleteTarget) return;
     const errEl = document.getElementById('sdel-error');
     const confirmBtn = document.getElementById('btn-confirm-sdel-modal');
-    const mode = document.querySelector('input[name="sdel-mode"]:checked')?.value || 'unlink_only';
-    const confirmProjectName = document.getElementById('sdel-confirm-input')?.value.trim() || '';
+    const mode = syncSafeDeleteModeUi();
+    const confirmProjectName = normalizeConfirmText(document.getElementById('sdel-confirm-input')?.value);
     const remoteRetentionDays = Number(document.getElementById('sdel-retention-select')?.value ?? 30);
-    if (confirmProjectName !== safeDeleteTarget.projectName) {
+    if (confirmProjectName !== normalizeConfirmText(safeDeleteTarget.projectName)) {
       if (errEl) { errEl.textContent = `Vui lòng gõ chính xác "${safeDeleteTarget.projectName}".`; errEl.classList.remove('hidden'); }
       return;
     }
@@ -7418,7 +7461,12 @@ function initProjectWorkspaceControls() {
     } catch (err) {
       if (errEl) { errEl.textContent = `❌ ${err.message}`; errEl.classList.remove('hidden'); }
     } finally {
-      if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = '🗑️ Xác nhận xóa'; }
+      if (confirmBtn) {
+        const curMode = document.querySelector('input[name="sdel-mode"]:checked')?.value || 'unlink_only';
+        confirmBtn.textContent = curMode === 'archive_and_delete' ? '🗜️ Nén Backup & Xóa thư mục' : '🗑️ Xác nhận gỡ dự án';
+        const matched = Boolean(safeDeleteTarget && normalizeConfirmText(document.getElementById('sdel-confirm-input')?.value) === normalizeConfirmText(safeDeleteTarget.projectName));
+        confirmBtn.disabled = !matched;
+      }
     }
   });
   document.getElementById('btn-arch-save-policy')?.addEventListener('click', async () => {

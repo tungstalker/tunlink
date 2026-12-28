@@ -1735,7 +1735,7 @@ body {
   align-items: center;
   justify-content: center;
   padding: 16px;
-  z-index: 120;
+  z-index: 2000;
 }
 .chat-modal-card {
   width: min(500px, 100%);
@@ -5408,19 +5408,70 @@ html.tl-embed-mode .chat-global-header { display: none !important; }
 }
 
 /* Safe Project Delete Modal & Project Archives Table */
-.sdel-mode-group { display: flex; flex-direction: column; gap: 7px; }
+.sdel-mode-group { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .sdel-radio-card {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 9px 10px;
-  border-radius: 9px;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--panel-2);
   cursor: pointer;
   font-size: 0.82rem;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.sdel-radio-card:hover { border-color: rgba(96, 165, 250, 0.55); }
+.sdel-radio-card input[type="radio"] {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--primary, #3b82f6);
+  cursor: pointer;
+}
+.sdel-radio-card.is-selected {
+  border-color: rgba(96, 165, 250, 0.85);
+  background: rgba(59, 130, 246, 0.14);
 }
 .sdel-radio-card.is-danger { border-color: rgba(248, 113, 113, 0.42); }
+.sdel-radio-card.is-danger.is-selected {
+  border-color: rgba(248, 113, 113, 0.9);
+  background: rgba(239, 68, 68, 0.14);
+}
+.sdel-radio-card.is-danger input[type="radio"] { accent-color: #ef4444; }
+.sdel-radio-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sdel-radio-text strong {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+.sdel-radio-desc {
+  display: block;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  color: var(--muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sdel-lock-hint {
+  display: block;
+  font-size: 0.73rem;
+  color: var(--muted);
+  margin-top: 3px;
+}
+.sdel-lock-hint.is-unlocked { color: #86efac; }
 .arch-policy-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));

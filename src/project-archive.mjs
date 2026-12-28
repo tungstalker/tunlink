@@ -475,8 +475,8 @@ export class ProjectArchiveManager {
     deleteOriginal = true,
     confirmProjectName = ''
   } = {}) {
-    const cleanName = String(projectName || projectId || '').trim();
-    if (deleteOriginal && String(confirmProjectName || '').trim() !== cleanName) {
+    const cleanName = String(projectName || projectId || '').normalize('NFC').trim();
+    if (deleteOriginal && String(confirmProjectName || '').normalize('NFC').trim() !== cleanName) {
       throw makeArchiveError(
         `Tên xác nhận không khớp. Vui lòng nhập chính xác "${cleanName}" để nén & xóa thư mục dự án.`,
         'CONFIRM_NAME_MISMATCH',
@@ -946,7 +946,7 @@ export class ProjectArchiveManager {
     const all = this.listArchives();
     const rec = all.find((a) => a.id === archiveId);
     if (!rec) throw makeArchiveError(`Không tìm thấy bản lưu trữ: ${archiveId}`, 'ARCHIVE_NOT_FOUND', 404);
-    if (String(confirmProjectName || '').trim() !== String(rec.projectName || '').trim()) {
+    if (String(confirmProjectName || '').normalize('NFC').trim() !== String(rec.projectName || '').normalize('NFC').trim()) {
       throw makeArchiveError(`Vui lòng nhập chính xác "${rec.projectName}" để xóa vĩnh viễn bản lưu trữ.`, 'CONFIRM_NAME_MISMATCH', 400);
     }
     if (rec.archivePath && fs.existsSync(rec.archivePath)) {
