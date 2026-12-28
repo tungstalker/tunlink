@@ -5,6 +5,7 @@ import {
   assignNodeSlot,
   adoptCanonicalNodeSlots,
   resolveClientSlotHint,
+  findSameIpTunnelDesktopNodes,
   isAllowedGatewayApiPath,
   isAllowedPortalSlotApiPath,
   isPrivateOrTailscaleIp
@@ -209,4 +210,115 @@ test('isAllowedPortalSlotApiPath permits per-machine settings and blocks sensiti
   assert.equal(isPrivateOrTailscaleIp('100.88.12.2'), true);
   assert.equal(isPrivateOrTailscaleIp('127.0.0.1'), false);
   assert.equal(isPrivateOrTailscaleIp('203.0.113.50'), false);
+});
+
+test('findSameIpTunnelDesktopNodes and resolveClientSlotHint detect same-OS peers via live Agent Tunnel IP (confident:false)', () => {
+  const cfg = {
+    nodeId: 'node-hub-linux',
+    nodeName: 'Hub-Ubuntu',
+    nodeSlots: {},
+    trustedPeers: {
+      'node-thinkpad': {
+        nodeId: 'node-thinkpad',
+        nodeName: 'ThinkPad-X1',
+        platform: 'linux',
+        deviceType: 'desktop',
+        pairedAt: '2026-12-08T17:56:33.000Z'
+      },
+      'node-phone': {
+        nodeId: 'node-phone',
+        nodeName: 'Pixel-Phone',
+        platform: 'android',
+        deviceType: 'mobile',
+        pairedAt: '2026-12-08T18:00:00.000Z'
+      }
+    }
+  };
+  syncNodeSlots(cfg, null);
+
+  const sessions = [
+    { nodeId: 'node-thinkpad', remoteIp: '2402:800:63b6:c1ce:f9f2:24e3:9351:169c' },
+    { nodeId: 'node-phone', remoteIp: '2402:800:63b6:c1ce:f9f2:24e3:9351:169c' }
+  ];
+  const linuxUa = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+  const androidUa = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36';
+
+  // Same-OS Linux Hub + Linux ThinkPad over IPv6 WAN matches live tunnel IP (confident: false)
+  const matches = findSameIpTunnelDesktopNodes({
+    config: cfg,
+    agentTunnelSessions: sessions,
+    clientIp: '2402:800:63b6:c1ce:f9f2:24e3:9351:169c',
+    userAgent: linuxUa
+  });
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].nodeId, 'node-thinkpad');
+
+  const hint = resolveClientSlotHint({
+    config: cfg,
+    agentTunnelSessions: sessions,
+    clientIp: '2402:800:63b6:c1ce:f9f2:24e3:9351:169c',
+    userAgent: linuxUa,
+    localPlatform: 'linux'
+  });
+  assert.ok(hint);
+  assert.equal(hint.nodeId, 'node-thinkpad');
+  assert.equal(hint.reason, 'tunnel-ip');
+  assert.equal(hint.confident, false);
+
+  // Mobile UA is strictly excluded
+  assert.deepEqual(
+    findSameIpTunnelDesktopNodes({
+      config: cfg,
+      agentTunnelSessions: sessions,
+      clientIp: '2402:800:63b6:c1ce:f9f2:24e3:9351:169c',
+      userAgent: androidUa
+    }),
+    []
+  );
+
+  // Multi-Linux peers behind same NAT IP: resolveClientSlotHint returns null,
+  // while findSameIpTunnelDesktopNodes returns both IDs for desktop UI suppression.
+  cfg.trustedPeers['node-linux-2'] = {
+    nodeId: 'node-linux-2',
+    nodeName: 'Ubuntu-2',
+    platform: 'linux',
+    deviceType: 'desktop',
+    pairedAt: '2026-12-08T19:00:00.000Z'
+  };
+  syncNodeSlots(cfg, null);
+  const twoSessions = [
+    ...sessions,
+    { nodeId: 'node-linux-2', remoteIp: '2402:800:63b6:c1ce:f9f2:24e3:9351:169c' }
+  ];
+  const multiMatches = findSameIpTunnelDesktopNodes({
+    config: cfg,
+    agentTunnelSessions: twoSessions,
+    clientIp: '2402:800:63b6:c1ce:f9f2:24e3:9351:169c',
+    userAgent: linuxUa
+  });
+  assert.deepEqual(
+    multiMatches.map((m) => m.nodeId).sort(),
+    ['node-linux-2', 'node-thinkpad']
+  );
+  assert.equal(
+    resolveClientSlotHint({
+      config: cfg,
+      agentTunnelSessions: twoSessions,
+      clientIp: '2402:800:63b6:c1ce:f9f2:24e3:9351:169c',
+      userAgent: linuxUa,
+      localPlatform: 'linux'
+    }),
+    null
+  );
+
+  // Loopback clientIp never matches tunnel sessions
+  assert.deepEqual(
+    findSameIpTunnelDesktopNodes({
+      config: cfg,
+      agentTunnelSessions: [{ nodeId: 'node-thinkpad', remoteIp: '127.0.0.1' }],
+      clientIp: '127.0.0.1',
+      userAgent: linuxUa
+    }),
+    []
+  );
 });

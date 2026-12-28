@@ -97,6 +97,7 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
     hasNativeTopBar: true,
     platform: "linux",
     version: "__APP_VERSION__",
+    localAgent: __LOCAL_AGENT_JSON__,
     launchRdp(host, port) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389 }); },
     openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
     openTerminal(cwd) { return post({ cmd: 'open_terminal', cwd: String(cwd || '') }); },
@@ -323,6 +324,31 @@ def probe_local_health(port=DEFAULT_PORT):
             return 200 <= resp.status < 300
     except Exception:
         return False
+
+
+def probe_local_agent_info(port=DEFAULT_PORT):
+    url = f"http://127.0.0.1:{port}/api/health"
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=0.8) as resp:
+            if not (200 <= resp.status < 300):
+                return None
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(data, dict) and data.get("app") == "TunLink" and data.get("nodeId"):
+                return {
+                    "app": "TunLink",
+                    "nodeId": str(data.get("nodeId") or ""),
+                    "nodeName": str(data.get("nodeName") or ""),
+                    "machineId": str(data.get("machineId") or ""),
+                    "physicalHostId": str(data.get("physicalHostId") or ""),
+                    "platform": str(data.get("platform") or "linux"),
+                    "version": str(data.get("version") or ""),
+                    "localPort": int(port),
+                    "localBaseUrl": f"http://127.0.0.1:{int(port)}",
+                }
+    except Exception:
+        pass
+    return None
 
 
 def trigger_local_update_check(port=DEFAULT_PORT):
@@ -788,7 +814,11 @@ def main():
 
     ucm = WebKit2.UserContentManager()
     ucm.register_script_message_handler("ipc")
-    init_js = DESKTOP_BRIDGE_TEMPLATE.replace("__APP_VERSION__", APP_VERSION)
+    init_js = (
+        DESKTOP_BRIDGE_TEMPLATE
+        .replace("__APP_VERSION__", APP_VERSION)
+        .replace("__LOCAL_AGENT_JSON__", json.dumps(probe_local_agent_info(state["local_port"])))
+    )
     ucm.add_script(
         WebKit2.UserScript(
             init_js,

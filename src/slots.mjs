@@ -396,9 +396,83 @@ function detectDesktopClientPlatform(userAgent = '', secChUaPlatform = '') {
   return '';
 }
 
+function isDesktopPeer(p) {
+  const plat = String(p?.platform || '').toLowerCase();
+  const dtype = String(p?.deviceType || '').toLowerCase();
+  return plat !== 'android' && plat !== 'ios' && dtype !== 'mobile';
+}
+
+export function findSameIpTunnelDesktopNodes({
+  config,
+  trustedNodes = [],
+  agentTunnelSessions = [],
+  clientIp = '',
+  userAgent = '',
+  secChUaPlatform = ''
+} = {}) {
+  if (!config) return [];
+  const normClientIp = normalizeCleanIp(clientIp);
+  if (!normClientIp || normClientIp === '127.0.0.1' || normClientIp === '::1' || normClientIp === '0.0.0.0') {
+    return [];
+  }
+  const clientOs = detectDesktopClientPlatform(userAgent, secChUaPlatform);
+  if (!clientOs) return [];
+
+  const { nodeToSlot } = syncNodeSlots(config, null);
+  const liveOnlineMap = new Map();
+  const peerMap = new Map();
+  for (const [id, p] of Object.entries(config.trustedPeers || {})) {
+    peerMap.set(id, { ...p, nodeId: id });
+  }
+  for (const n of trustedNodes || []) {
+    if (!n || !n.nodeId || n.isSelf || n.nodeId === config.nodeId) continue;
+    liveOnlineMap.set(n.nodeId, Boolean(n.online));
+    const prev = peerMap.get(n.nodeId) || {};
+    peerMap.set(n.nodeId, { ...prev, ...n, nodeId: n.nodeId });
+  }
+
+  const sessionIpMap = new Map();
+  for (const s of agentTunnelSessions || []) {
+    if (!s || !s.nodeId) continue;
+    const ip = normalizeCleanIp(s.remoteIp);
+    if (ip) sessionIpMap.set(String(s.nodeId), ip);
+  }
+
+  const matches = [];
+  for (const peer of peerMap.values()) {
+    if (!isDesktopPeer(peer)) continue;
+    if (String(peer.deviceType || '').toLowerCase() === 'browser') continue;
+    if (peer.nodeId === config.nodeId) continue;
+    const slot = nodeToSlot[peer.nodeId];
+    if (!slot || slot <= 1) continue;
+
+    const liveSessIp = sessionIpMap.get(peer.nodeId) || '';
+    const peerTunnelIp = liveSessIp || normalizeCleanIp(peer.tunnelRemoteIp);
+    if (!peerTunnelIp || peerTunnelIp !== normClientIp) continue;
+
+    const isOnline = liveSessIp
+      ? true
+      : (liveOnlineMap.has(peer.nodeId) ? liveOnlineMap.get(peer.nodeId) : Boolean(peer.online));
+    if (isOnline !== true) continue;
+
+    const plat = String(peer.platform || '').toLowerCase();
+    if (plat && plat !== 'unknown' && plat !== clientOs) continue;
+
+    matches.push({
+      slot,
+      nodeId: peer.nodeId,
+      nodeName: peer.nodeName || peer.nodeId,
+      platform: plat
+    });
+  }
+
+  return matches;
+}
+
 export function resolveClientSlotHint({
   config,
   trustedNodes = [],
+  agentTunnelSessions = [],
   clientIp = '',
   directRemoteIp = '',
   isLocal = false,
@@ -437,11 +511,6 @@ export function resolveClientSlotHint({
     peerMap.set(n.nodeId, { ...prev, ...n, nodeId: n.nodeId });
   }
 
-  const isDesktopPeer = (p) => {
-    const plat = String(p?.platform || '').toLowerCase();
-    const dtype = String(p?.deviceType || '').toLowerCase();
-    return plat !== 'android' && plat !== 'ios' && dtype !== 'mobile';
-  };
   const getLiveOnline = (peer) => {
     if (liveOnlineMap.has(peer.nodeId)) return liveOnlineMap.get(peer.nodeId);
     return typeof peer.online === 'boolean' ? peer.online : null;
@@ -507,6 +576,28 @@ export function resolveClientSlotHint({
         return null;
       }
     }
+  }
+
+  // 2B. Live Agent Tunnel IP match (same public WAN/NAT IP as browser, desktop OS matches).
+  //     Kept confident:false so WAN NAT never triggers surprise "/" -> "/slot" 302 redirects
+  //     or bypasses exact localhost ACL/PIN verification.
+  const tunnelMatches = findSameIpTunnelDesktopNodes({
+    config,
+    trustedNodes,
+    agentTunnelSessions,
+    clientIp,
+    userAgent,
+    secChUaPlatform
+  });
+  if (tunnelMatches.length === 1) {
+    const m = tunnelMatches[0];
+    return {
+      slot: m.slot,
+      nodeId: m.nodeId,
+      nodeName: m.nodeName,
+      reason: 'tunnel-ip',
+      confident: false
+    };
   }
 
   // 3. Fallback hint for reverse-proxied public domains (e.g. Cloudflare Tunnel):

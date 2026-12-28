@@ -281,6 +281,7 @@ import {
   isAllowedGatewayApiPath,
   isAllowedPortalSlotApiPath,
   resolveClientSlotHint,
+  findSameIpTunnelDesktopNodes,
   proxyPeerSlotRequest
 } from './slots.mjs';
 import {
@@ -473,7 +474,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.217';
+let APP_VERSION = '5.25.218';
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
 const SERVER_STARTED_AT = new Date().toISOString();
 try {
@@ -9961,9 +9962,11 @@ async function handleRequestInner(req, res) {
       const ctx = getWebAuthContext(req, pathname);
       const { slotToNode, nodeToSlot } = syncNodeSlots(config, saveConfig);
       const trustedNodes = discovery.getTrustedNodes();
+      const tunnelSessionsForHint = agentTunnel.getAllSessions();
       const slotHint = resolveClientSlotHint({
         config,
         trustedNodes,
+        agentTunnelSessions: tunnelSessionsForHint,
         clientIp,
         directRemoteIp,
         isLocal: ctx.isLocal,
@@ -9971,6 +9974,14 @@ async function handleRequestInner(req, res) {
         secChUaPlatform: req.headers['sec-ch-ua-platform'] || '',
         localPlatform: os.platform()
       });
+      const viewerSameIpDesktopAgents = findSameIpTunnelDesktopNodes({
+        config,
+        trustedNodes,
+        agentTunnelSessions: tunnelSessionsForHint,
+        clientIp,
+        userAgent: req.headers['user-agent'] || '',
+        secChUaPlatform: req.headers['sec-ch-ua-platform'] || ''
+      }).map((m) => m.nodeId);
       const probePorts = Array.from(
         new Set(
           [
@@ -10013,6 +10024,7 @@ async function handleRequestInner(req, res) {
         detectedNodeId: slotHint?.nodeId || null,
         detectedNodeName: slotHint?.nodeName || null,
         detectedReason: slotHint?.reason || null,
+        viewerSameIpDesktopAgents,
         probePorts,
         publicUrl: tunnel.getActivePublicUrl(),
         version: APP_VERSION,
@@ -13241,9 +13253,11 @@ async function handleRequestInner(req, res) {
             });
           }
         }
+        const tunnelSessionsForHint = agentTunnel.getAllSessions();
         const viewerHint = resolveClientSlotHint({
           config,
           trustedNodes: rawNodes,
+          agentTunnelSessions: tunnelSessionsForHint,
           clientIp,
           directRemoteIp,
           isLocal: isLocalRequest(req),
@@ -13251,6 +13265,14 @@ async function handleRequestInner(req, res) {
           secChUaPlatform: req.headers['sec-ch-ua-platform'] || '',
           localPlatform: os.platform()
         });
+        const viewerSameIpDesktopAgents = findSameIpTunnelDesktopNodes({
+          config,
+          trustedNodes: rawNodes,
+          agentTunnelSessions: tunnelSessionsForHint,
+          clientIp,
+          userAgent: req.headers['user-agent'] || '',
+          secChUaPlatform: req.headers['sec-ch-ua-platform'] || ''
+        }).map((m) => m.nodeId);
 
         const canonicalLiveMatrix = await buildCanonicalLiveMatrix(nodes, ecosystemState, {
           req,
@@ -13284,6 +13306,7 @@ async function handleRequestInner(req, res) {
           swarmHostNodeId,
           viewerHintNodeId: viewerHint?.nodeId || '',
           viewerHintReason: viewerHint?.reason || '',
+          viewerSameIpDesktopAgents,
           hostTunnelInfo: swarmHostNodeId === config.nodeId
             ? {
                 publicUrl: config.publicUrl || '',
@@ -29076,6 +29099,7 @@ async function handleRequestInner(req, res) {
           const slotHint = resolveClientSlotHint({
             config,
             trustedNodes: discovery.getTrustedNodes(),
+            agentTunnelSessions: agentTunnel.getAllSessions(),
             clientIp,
             directRemoteIp,
             isLocal: isLocalRequest(req),

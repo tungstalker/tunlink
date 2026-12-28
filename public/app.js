@@ -432,6 +432,22 @@ async function slotApiFetch(apiPath, opts = {}) {
   return res;
 }
 
+function getDesktopBridgeLocalAgent() {
+  const la = window.__TUNLINK_DESKTOP__?.localAgent;
+  if (!la || typeof la !== 'object') return null;
+  const nodeId = String(la.nodeId || '').trim();
+  if (!nodeId) return null;
+  const localPort = Number(la.localPort) || 48788;
+  const localBaseUrl = String(la.localBaseUrl || `http://127.0.0.1:${localPort}`).replace(/\/+$/, '');
+  return {
+    ...la,
+    nodeId,
+    localPort,
+    localBaseUrl,
+    fromDesktopBridge: true
+  };
+}
+
 async function probeLocalTunLinkAgent(ports = [48788]) {
   const uniquePorts = Array.from(new Set((Array.isArray(ports) && ports.length ? ports : [48788]).map((p) => Number(p) || 48788)));
   const candidates = [];
@@ -467,7 +483,7 @@ async function probeLocalTunLinkAgent(ports = [48788]) {
   try {
     return await Promise.any(candidates.map((ep) => probeOne(ep)));
   } catch {
-    return null;
+    return getDesktopBridgeLocalAgent() || null;
   }
 }
 
@@ -9270,6 +9286,18 @@ async function detectLoginGateSwarmState(sess, notifyResult = false) {
 
   const localAgent = await probeLocalTunLinkAgent(lastLoginSession?.probePorts || [48788]);
   if (!localAgent) {
+    const hasSameIpServerHint =
+      (lastLoginSession?.detectedNodeId &&
+        (lastLoginSession?.detectedReason === 'peer-ip' || lastLoginSession?.detectedReason === 'tunnel-ip')) ||
+      (window.__TUNLINK_DESKTOP__?.isDesktop &&
+        Array.isArray(lastLoginSession?.viewerSameIpDesktopAgents) &&
+        lastLoginSession.viewerSameIpDesktopAgents.length > 0);
+    if (hasSameIpServerHint) {
+      if (memberBadge) memberBadge.textContent = `✅ Máy "${lastLoginSession.detectedNodeName || 'này'}" đã thuộc Swarm`;
+      memberPanel?.classList.remove('hidden');
+      if (notifyResult) showToast(`✅ Máy "${lastLoginSession.detectedNodeName || 'này'}" đã thuộc Swarm!`);
+      return;
+    }
     const osKey = detectClientPlatform();
     if (dlBtn) dlBtn.textContent = `⬇️ Download TunLink (${getPlatformDisplayLabel(osKey)})`;
     dlPanel?.classList.remove('hidden');
@@ -26604,6 +26632,26 @@ async function autoUpgradeLocalFullAgent({
   }
 }
 
+function getServerConfirmedLocalAgentNode() {
+  const nodes = meshData?.nodes || [];
+  if (
+    meshData?.viewerHintNodeId &&
+    (meshData?.viewerHintReason === 'peer-ip' || meshData?.viewerHintReason === 'tunnel-ip')
+  ) {
+    const hinted = nodes.find((n) => n?.nodeId === meshData.viewerHintNodeId && n?.online && n?.deviceType !== 'browser');
+    if (hinted) return hinted;
+  }
+  if (
+    window.__TUNLINK_DESKTOP__?.isDesktop &&
+    Array.isArray(meshData?.viewerSameIpDesktopAgents) &&
+    meshData.viewerSameIpDesktopAgents.length > 0
+  ) {
+    const matched = nodes.find((n) => meshData.viewerSameIpDesktopAgents.includes(n?.nodeId) && n?.online && n?.deviceType !== 'browser');
+    if (matched) return matched;
+  }
+  return null;
+}
+
 function updateRemoteJoinSwarmBanner() {
   const banner = document.getElementById('remote-join-swarm-banner');
   if (!banner) return;
@@ -26629,7 +26677,7 @@ function updateRemoteJoinSwarmBanner() {
     }
   } catch {}
 
-  const detectedAgent = localBrowserAgent || loginLocalAgent;
+  const detectedAgent = localBrowserAgent || loginLocalAgent || getDesktopBridgeLocalAgent();
   if (detectedAgent?.nodeId) {
     const isSelf = detectedAgent.nodeId === meshData?.selfNodeId;
     const isInMesh = (meshData?.nodes || []).some((n) => n?.nodeId === detectedAgent.nodeId && n?.deviceType !== 'browser');
@@ -26640,6 +26688,14 @@ function updateRemoteJoinSwarmBanner() {
       banner.classList.add('hidden');
       return;
     }
+  }
+  const serverMatchedAgent = getServerConfirmedLocalAgentNode();
+  if (serverMatchedAgent) {
+    if (savedBrId) {
+      clearLocalBrowserNodeRegistration({ cleanupHub: Boolean(browserOnlyNode), browserNodeId: savedBrId }).catch(() => {});
+    }
+    banner.classList.add('hidden');
+    return;
   }
   const titleEl = document.getElementById('remote-join-swarm-title');
   const descEl = document.getElementById('remote-join-swarm-desc');
@@ -26675,6 +26731,9 @@ function updateRemoteJoinSwarmBanner() {
   if (detectedAgent?.nodeName) {
     if (titleEl) titleEl.textContent = `🤝 Phát hiện máy ${detectedAgent.nodeName} chưa vào Swarm`;
     if (descEl) descEl.textContent = `Bấm nút bên phải để tự động gia nhập máy này vào Swarm "${hubLabel}" dạng Full Agent (quyền điều khiển máy này vẫn khóa riêng).`;
+  } else if (window.__TUNLINK_DESKTOP__?.isDesktop) {
+    if (titleEl) titleEl.textContent = '🤝 Gia nhập máy này vào Swarm';
+    if (descEl) descEl.textContent = `Bạn đang dùng TunLink Desktop kết nối tới "${hubLabel}". Bấm nút bên phải để gia nhập máy này vào Swarm dạng Full Agent.`;
   } else {
     if (titleEl) titleEl.textContent = '🤝 Gia nhập máy này vào Swarm';
     if (descEl) descEl.textContent = `Bạn đang truy cập từ xa. Bấm nút bên phải để kết nối máy hiện tại (Ubuntu/Windows/Mac) vào Swarm "${hubLabel}" — sẽ tự nâng cấp Full Agent ngay khi chạy app TunLink.`;
@@ -26737,6 +26796,20 @@ async function triggerQuickJoinCurrentSwarm() {
         await fetchMesh();
       }
       return;
+    }
+
+    if (!hasDesktopAgent) {
+      const serverMatchedAgent = getServerConfirmedLocalAgentNode();
+      if (serverMatchedAgent) {
+        await clearLocalBrowserNodeRegistration({ cleanupHub: alreadyJoinedAsBrowser, browserNodeId: existingId });
+        showToast(`✅ Máy này (${serverMatchedAgent.nodeName || serverMatchedAgent.nodeId}) đã là Full Agent trong Swarm rồi, không cần gia nhập lại.`);
+        document.getElementById('remote-join-swarm-banner')?.classList.add('hidden');
+        if (alreadyJoinedAsBrowser) {
+          lastHomeGridFp = '';
+          await fetchMesh();
+        }
+        return;
+      }
     }
 
     const headerBtn = document.getElementById('btn-header-quick-join-swarm');
