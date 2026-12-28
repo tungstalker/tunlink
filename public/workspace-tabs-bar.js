@@ -39,9 +39,10 @@
         margin-top: 0 !important;
       }
       html.tl-embed-mode .chat-app,
-      html.tl-embed-mode .app-shell {
-        height: 100vh !important;
-        max-height: 100vh !important;
+      html.tl-embed-mode .app-shell,
+      html.tl-embed-mode .chat-shell {
+        height: 100dvh !important;
+        max-height: 100dvh !important;
       }
 
       body.tl-has-ws-tabs {
@@ -50,8 +51,10 @@
       body.tl-has-ws-tabs .site-header {
         top: calc(var(--tl-topbar-h, 0px) + ${TABBAR_HEIGHT_PX}px) !important;
       }
-      body.tl-has-ws-tabs .chat-app {
-        height: calc(100vh - var(--tl-topbar-h, 0px) - ${TABBAR_HEIGHT_PX}px) !important;
+      body.tl-has-ws-tabs .chat-app,
+      body.tl-has-ws-tabs .chat-shell {
+        height: calc(100dvh - var(--tl-topbar-h, 0px) - ${TABBAR_HEIGHT_PX}px) !important;
+        max-height: calc(100dvh - var(--tl-topbar-h, 0px) - ${TABBAR_HEIGHT_PX}px) !important;
       }
       @media (min-width: 920px) {
         body.tl-has-ws-tabs .site-shell {

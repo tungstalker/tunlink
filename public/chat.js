@@ -385,9 +385,9 @@ function syncChatInputHeight() {
   const refineBtn = document.getElementById('btn-voice-refine-now');
   const clearBtn = document.getElementById('btn-clear-draft');
   if (!inp) return;
-  const maxH = Math.min(360, Math.max(180, Math.round(window.innerHeight * 0.42)));
+  const maxH = window.innerWidth <= 768 ? 112 : 140;
   inp.style.height = 'auto';
-  inp.style.height = `${Math.min(maxH, Math.max(40, inp.scrollHeight))}px`;
+  inp.style.height = `${Math.min(maxH, Math.max(44, inp.scrollHeight))}px`;
 
   const val = inp.value || '';
   const hasDraft = val.trim().length > 0;
@@ -8105,8 +8105,9 @@ function initMobileChatUx() {
       shell.style.removeProperty('--mob-vvh');
       return;
     }
-    const topbarH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tl-topbar-h')) || 0;
-    const vh = Math.max(260, Math.round(window.visualViewport.height - topbarH));
+    const bodyPadTop = parseFloat(getComputedStyle(document.body).paddingTop) || 0;
+    const topOffset = bodyPadTop > 0 ? bodyPadTop : (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tl-topbar-h')) || 0);
+    const vh = Math.max(260, Math.round(window.visualViewport.height - topOffset));
     shell.style.setProperty('--mob-vvh', `${vh}px`);
   };
   if (window.visualViewport) {
