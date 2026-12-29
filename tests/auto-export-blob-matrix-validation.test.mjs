@@ -18,13 +18,15 @@ const SRC_PATH = resolve(ROOT, 'src', 'server.mjs');
 const SRC = readFileSync(SRC_PATH, 'utf8');
 const LINES = SRC.split(/\r?\n/);
 
+const EXPORT_ROUTE_SRC = readFileSync(resolve(ROOT, 'src', 'routes', 'peer-ai-modellab-routes.mjs'), 'utf8');
+const EXPORT_LINES = EXPORT_ROUTE_SRC.split(/\r?\n/);
 const EXPORT_ROUTE = "pathname === '/api/peer-ai/model-lab/export-blob'";
 const MATRIX_ROUTE = "pathname === '/api/swarm/project-matrix'";
 const EXPORT_GUARD = "if (!digest) return sendJson(res, 400, { ok: false, error: 'Thiếu tham số digest blob.' });";
 const MATRIX_GUARD = "if (!String(projectId).trim()) return sendJson(res, 400, { ok: false, error: 'Thiếu tham số projectId.' });";
 
-function indexOfLine(needle, from = 0) {
-  const idx = LINES.findIndex((line, i) => i >= from && line.includes(needle));
+function indexOfLine(needle, from = 0, lines = LINES) {
+  const idx = lines.findIndex((line, i) => i >= from && line.includes(needle));
   assert.ok(idx >= 0, `Không tìm thấy dòng chứa: ${needle}`);
   return idx;
 }
@@ -33,32 +35,32 @@ function indentOf(line) {
   return line.length - line.trimStart().length;
 }
 
-function extractBlock(startIdx, maxLines = 400) {
+function extractBlock(startIdx, maxLines = 400, lines = LINES) {
   let depth = 0;
   let opened = false;
-  const limit = Math.min(LINES.length, startIdx + maxLines);
+  const limit = Math.min(lines.length, startIdx + maxLines);
   for (let i = startIdx; i < limit; i += 1) {
-    for (const ch of LINES[i]) {
+    for (const ch of lines[i]) {
       if (ch === '{') { depth += 1; opened = true; }
       else if (ch === '}') { depth -= 1; }
     }
     if (opened && depth <= 0) {
-      return { start: startIdx, end: i, text: LINES.slice(startIdx, i + 1).join('\n') };
+      return { start: startIdx, end: i, text: lines.slice(startIdx, i + 1).join('\n') };
     }
   }
   throw new Error(`Không xác định được phạm vi handler bắt từ dòng ${startIdx + 1}`);
 }
 
-const exportRouteIdx = indexOfLine(EXPORT_ROUTE);
+const exportRouteIdx = indexOfLine(EXPORT_ROUTE, 0, EXPORT_LINES);
 const matrixRouteIdx = indexOfLine(MATRIX_ROUTE);
-const exportBlock = extractBlock(exportRouteIdx);
+const exportBlock = extractBlock(exportRouteIdx, 400, EXPORT_LINES);
 const matrixBlock = extractBlock(matrixRouteIdx);
 
 test('export-blob: guard 400 nằm ngay sau dòng đọc digest', () => {
-  const digestIdx = indexOfLine("const digest = String(url.searchParams.get('digest')", exportRouteIdx);
+  const digestIdx = indexOfLine("const digest = String(url.searchParams.get('digest')", exportRouteIdx, EXPORT_LINES);
   const guardIdx = digestIdx + 1;
-  assert.equal(LINES[guardIdx].trim(), EXPORT_GUARD);
-  assert.equal(indentOf(LINES[guardIdx]), 8, 'Guard phải thụt 8 khoảng trắng (cùng cấp dòng digest)');
+  assert.equal(EXPORT_LINES[guardIdx].trim(), EXPORT_GUARD);
+  assert.equal(indentOf(EXPORT_LINES[guardIdx]), 4, 'Guard phải thụt 4 khoảng trắng (cùng cấp dòng digest)');
 });
 
 test('export-blob: guard 400 chạy TRƯỚC phần dò blob', () => {
@@ -102,7 +104,7 @@ test('project-matrix: giữ nguyên nhánh 404 khi không tìm thấy project', 
 
 test('không sinh guard trùng lặp cho 2 endpoint', () => {
   const count = (text, needle) => text.split(needle).length - 1;
-  assert.equal(count(SRC, EXPORT_GUARD), 1);
+  assert.equal(count(EXPORT_ROUTE_SRC, EXPORT_GUARD), 1);
   assert.equal(count(SRC, MATRIX_GUARD), 1);
 });
 

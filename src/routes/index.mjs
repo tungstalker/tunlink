@@ -9,7 +9,15 @@ import { handleExtApiStateRoutes } from './ext-api-state-routes.mjs';
 import { handleExtApiKeysRoutes } from './ext-api-keys-routes.mjs';
 import { handleMemoryProfilesRoutes } from './memory-profiles-routes.mjs';
 import { handleMemoryEntriesRoutes } from './memory-entries-routes.mjs';
+import { handleStudioCatalogRoutes } from './studio-catalog-routes.mjs';
+import { handleStudioTasksChatRoutes } from './studio-tasks-chat-routes.mjs';
+import { handleStudioWorkflowsRoutes } from './studio-workflows-routes.mjs';
 import { handleVmRoutes } from './vm-routes.mjs';
+import { handlePeerAiModelsRoutes } from './peer-ai-models-routes.mjs';
+import { handlePeerAiEnginesRoutes } from './peer-ai-engines-routes.mjs';
+import { handlePeerAiProjectsRoutes } from './peer-ai-projects-routes.mjs';
+import { handlePeerAiMemoryRoutes } from './peer-ai-memory-routes.mjs';
+import { handlePeerAiModelLabRoutes } from './peer-ai-modellab-routes.mjs';
 
 export const MODULAR_ROUTE_HANDLERS = Object.freeze([
   handleHealthRoutes,
@@ -19,7 +27,15 @@ export const MODULAR_ROUTE_HANDLERS = Object.freeze([
   handleExtApiKeysRoutes,
   handleMemoryProfilesRoutes,
   handleMemoryEntriesRoutes,
-  handleVmRoutes
+  handleStudioCatalogRoutes,
+  handleStudioTasksChatRoutes,
+  handleStudioWorkflowsRoutes,
+  handleVmRoutes,
+  handlePeerAiModelsRoutes,
+  handlePeerAiEnginesRoutes,
+  handlePeerAiProjectsRoutes,
+  handlePeerAiMemoryRoutes,
+  handlePeerAiModelLabRoutes
 ]);
 
 /**

@@ -47,5 +47,6 @@ test('switchNodeModelShared dùng helper an toàn thay vì gọi binding có th�
 });
 
 test('route POST /api/peer-ai/switch-model vẫn được đăng ký', () => {
-  assert.match(src, /\/api\/peer-ai\/switch-model/);
+  const modelsRouteSrc = readFileSync(path.join(REPO, 'src', 'routes', 'peer-ai-models-routes.mjs'), 'utf8');
+  assert.match(modelsRouteSrc, /\/api\/peer-ai\/switch-model/);
 });

@@ -54,12 +54,13 @@ test('runLocalBenchmark ném lỗi có cấu trúc khi model hỏng', async () =
 });
 
 test('peer endpoint trả 422 + corruptModel thay vì 500 thô', async () => {
-  const src = await fs.readFile(path.join(root, 'src/server.mjs'), 'utf8');
-  const idx = src.indexOf("'/api/peer-ai/model-lab/benchmark-local'");
+  const serverSrc = await fs.readFile(path.join(root, 'src/server.mjs'), 'utf8');
+  const modelLabRouteSrc = await fs.readFile(path.join(root, 'src/routes/peer-ai-modellab-routes.mjs'), 'utf8');
+  const idx = modelLabRouteSrc.indexOf("'/api/peer-ai/model-lab/benchmark-local'");
   assert.ok(idx > 0, 'không tìm thấy endpoint benchmark-local');
-  const block = src.slice(idx, idx + 3000);
+  const block = modelLabRouteSrc.slice(idx, idx + 3000);
   assert.match(block, /classifyModelLoadFailure/);
   assert.match(block, /corruptModel/);
   assert.match(block, /fatal \? 422 : 500/);
-  assert.match(src, /import \{[^}]*classifyModelLoadFailure[^}]*\} from '\.\/model-lab\.mjs'/);
+  assert.match(serverSrc, /import \{[^}]*classifyModelLoadFailure[^}]*\} from '\.\/model-lab\.mjs'/);
 });

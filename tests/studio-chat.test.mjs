@@ -71,14 +71,14 @@ test('buildStudioSystemPrompt injects project and routing context', () => {
 });
 
 test('Server and Products UI wire left project sidebar, routing/upload panel & Studio chat', () => {
-  const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+  const studioChatRoutesJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'routes', 'studio-tasks-chat-routes.mjs'), 'utf8');
   const prodHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'products.html'), 'utf8');
   const prodJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'products.js'), 'utf8');
 
-  assert.match(serverJs, /\/api\/studio\/chat\/state/);
-  assert.match(serverJs, /\/api\/studio\/chat\/send/);
-  assert.match(serverJs, /\/api\/studio\/chat\/conversations/);
-  assert.match(serverJs, /\/api\/studio\/chat\/clear/);
+  assert.match(studioChatRoutesJs, /\/api\/studio\/chat\/state/);
+  assert.match(studioChatRoutesJs, /\/api\/studio\/chat\/send/);
+  assert.match(studioChatRoutesJs, /\/api\/studio\/chat\/conversations/);
+  assert.match(studioChatRoutesJs, /\/api\/studio\/chat\/clear/);
 
   assert.match(prodHtml, /id="studio-sidebar"/);
   assert.match(prodHtml, /id="studio-project-list"/);
@@ -94,10 +94,10 @@ test('Server and Products UI wire left project sidebar, routing/upload panel & S
 });
 
 test('/api/studio/files/preview sets nosniff, sandbox CSP, and attachment for active markup', () => {
-  const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
-  const idx = serverJs.indexOf("pathname === '/api/studio/files/preview'");
+  const catalogRoutesJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'routes', 'studio-catalog-routes.mjs'), 'utf8');
+  const idx = catalogRoutesJs.indexOf("pathname === '/api/studio/files/preview'");
   assert.ok(idx > 0);
-  const block = serverJs.slice(idx, idx + 1200);
+  const block = catalogRoutesJs.slice(idx, idx + 1200);
   assert.match(block, /'X-Content-Type-Options':\s*'nosniff'/);
   assert.match(block, /'Content-Security-Policy':\s*"sandbox; default-src 'none'"/);
   assert.match(block, /const disposition = isActiveMarkup \? 'attachment' : 'inline'/);

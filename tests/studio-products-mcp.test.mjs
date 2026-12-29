@@ -152,10 +152,11 @@ test('Server, Dashboard/Chat menus, standalone Products UI & Bridge script are p
   const prodJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'products.js'), 'utf8');
   const bridgeJs = fs.readFileSync(path.join(ROOT_DIR, 'scripts', 'tunlink-studio-bridge.mjs'), 'utf8');
 
+  const studioCatalogRoutesJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'routes', 'studio-catalog-routes.mjs'), 'utf8');
   assert.match(serverJs, /\/api\/mcp/);
   assert.match(serverJs, /\/v1\/mcp/);
-  assert.match(serverJs, /\/api\/studio\/overview/);
-  assert.match(serverJs, /\/api\/studio\/bridge\/download/);
+  assert.match(studioCatalogRoutesJs, /\/api\/studio\/overview/);
+  assert.match(studioCatalogRoutesJs, /\/api\/studio\/bridge\/download/);
   assert.match(serverJs, /'products\.html'/);
   assert.match(serverJs, /(?:const\s+)?webCtx\s*=\s*isLocalCompanionRoute/);
   assert.match(serverJs, /login-version\|badge-version/);
@@ -216,13 +217,13 @@ test('STUDIO_TOOL_CATALOG and buildStudioToolsCatalog merge live tool, app, brid
 });
 
 test('Studio tools-catalog, guide route, UI hooks & setup guide doc are wired', () => {
-  const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
+  const studioCatalogRoutesJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'routes', 'studio-catalog-routes.mjs'), 'utf8');
   const prodHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'products.html'), 'utf8');
   const prodJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'products.js'), 'utf8');
   const guidePath = path.join(ROOT_DIR, 'docs', 'STUDIO_PRODUCTS_SETUP_GUIDE.md');
 
-  assert.match(serverJs, /\/api\/studio\/tools-catalog/);
-  assert.match(serverJs, /\/api\/studio\/guide/);
+  assert.match(studioCatalogRoutesJs, /\/api\/studio\/tools-catalog/);
+  assert.match(studioCatalogRoutesJs, /\/api\/studio\/guide/);
   assert.match(prodHtml, /id="launcher-tools-grid"/);
   assert.match(prodHtml, /id="studio-guide-modal"/);
   assert.match(prodHtml, /id="video-tools-bar"/);

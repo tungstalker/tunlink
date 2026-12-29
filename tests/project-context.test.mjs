@@ -178,10 +178,11 @@ test('swarm.mjs, server.mjs, chat.html, chat.js, and app.js wire project context
   assert.ok(swarmSrc.includes('plannerProjectContextHint'));
   assert.ok(swarmSrc.includes('workerProjectCtx'));
 
+  const peerProjSrc = readFileSync(fileURLToPath(new URL('../src/routes/peer-ai-projects-routes.mjs', import.meta.url)), 'utf8');
   assert.ok(serverSrc.includes("'/api/chat/projects/context'"));
   assert.ok(serverSrc.includes("'/api/chat/projects/folder'"));
-  assert.ok(serverSrc.includes("'/api/peer-ai/projects/context'"));
-  assert.ok(serverSrc.includes("'/api/peer-ai/projects/folder'"));
+  assert.ok(peerProjSrc.includes("'/api/peer-ai/projects/context'"));
+  assert.ok(peerProjSrc.includes("'/api/peer-ai/projects/folder'"));
 
   assert.ok(chatHtml.includes('id="project-context-bar"'));
   assert.ok(chatHtml.includes('id="project-context-modal"'));

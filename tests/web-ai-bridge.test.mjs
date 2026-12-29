@@ -109,9 +109,9 @@ test('UnifiedWebAiBridge asks both Gemini & ChatGPT, caches per provider & refus
 });
 
 test('server.mjs wires /api/studio/web-ai/* routes alongside backward-compatible gemini-web routes', () => {
-  const serverJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'server.mjs'), 'utf8');
-  assert.match(serverJs, /\/api\/studio\/web-ai\/status/);
-  assert.match(serverJs, /\/api\/studio\/web-ai\/open-login/);
-  assert.match(serverJs, /\/api\/studio\/web-ai\/ask/);
-  assert.match(serverJs, /\/api\/studio\/gemini-web\/ask/);
+  const workflowsRouteJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'routes', 'studio-workflows-routes.mjs'), 'utf8');
+  assert.match(workflowsRouteJs, /\/api\/studio\/web-ai\/status/);
+  assert.match(workflowsRouteJs, /\/api\/studio\/web-ai\/open-login/);
+  assert.match(workflowsRouteJs, /\/api\/studio\/web-ai\/ask/);
+  assert.match(workflowsRouteJs, /\/api\/studio\/gemini-web\/ask/);
 });
