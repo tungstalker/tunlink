@@ -2,11 +2,16 @@
   'use strict';
 
   let vmOverview = null;
+  let vmCatalog = null;
   let selectedHostNodeId = '';
+  let selectedCatalogEngine = '';
   let vmFilter = 'all'; // 'all' | 'running' | 'stopped' | 'ai' | 'host'
   let pollTimer = null;
   let isLoading = false;
   let activeExecVm = null; // { hostNodeId, hostNodeName, name, engine }
+  let activeDeleteVm = null;
+  let activeCloneVm = null;
+  const authPendingMsg = {};
 
   function esc(str) {
     return String(str ?? '')
@@ -72,12 +77,60 @@
         <section class="card">
           <div class="card-head" style="margin-bottom:10px;">
             <div>
-              <h3 style="margin:0;">1. Máy chủ có thể tạo Máy ảo</h3>
-              <p class="muted small-text" style="margin:2px 0 0;">Bấm chọn một máy chủ bên dưới để xem chi tiết hoặc tạo máy ảo trên máy đó.</p>
+              <h3 style="margin:0;">1. Máy chủ &amp; Multi-Engine Registry</h3>
+              <p class="muted small-text" style="margin:2px 0 0;">Bấm chọn một máy chủ bên dưới để xem bảng Engine, cài đặt 1-click hoặc mở khóa quyền bằng PIN/Popup 60s.</p>
             </div>
           </div>
           <div id="vms-hosts-grid" class="vms-hosts-grid">
             <p class="muted small-text">Đang quét khả năng ảo hóa trên các máy...</p>
+          </div>
+          <div id="vms-engine-registry" style="margin-top:12px;"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head" style="margin-bottom:8px;">
+            <div>
+              <h3 style="margin:0;">1B. OS Image Hub (NAS / Swarm) &amp; Vị trí lưu trữ</h3>
+              <p class="muted small-text" style="margin:2px 0 0;">Chọn Engine để lọc mẫu hệ điều hành tương thích, tải 1 lần lên kho chung NAS để cả Swarm dùng chung.</p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select id="vm-catalog-engine-filter" style="background:#0b1220;color:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:5px 8px;font-size:0.8rem;">
+                <option value="">Tất cả Engine</option>
+                <option value="docker">🐳 Docker / dockurr KVM</option>
+                <option value="kvm">⚡ KVM / QEMU</option>
+                <option value="quickemu">🚀 Quickemu</option>
+                <option value="multipass">🐧 Multipass</option>
+                <option value="vmware">🧱 VMware</option>
+                <option value="virtualbox">📦 VirtualBox</option>
+                <option value="hyperv">🏢 Hyper-V</option>
+                <option value="utm">🍎 UTM</option>
+                <option value="orbstack">🌀 OrbStack</option>
+              </select>
+            </div>
+          </div>
+          <div id="vms-os-catalog-grid" class="vm-os-grid">
+            <p class="muted small-text">Đang tải danh mục OS Image...</p>
+          </div>
+          <div id="vms-location-panel" class="vm-location-panel">
+            <div>
+              <label>
+                <span><strong>OS Installers / Golden Images Location</strong> (Kho chung NAS / Swarm)</span>
+                <select id="vm-loc-nas-select"></select>
+              </label>
+              <div style="display:flex;gap:6px;margin-top:6px;">
+                <input id="vm-loc-nas-sub" type="text" placeholder="Thư mục con (tùy chọn, vd: vm-shared)" style="flex:1;" />
+                <button type="button" id="btn-vm-loc-save" class="btn btn-secondary btn-xs">💾 Lưu Location</button>
+              </div>
+              <div id="vm-loc-nas-hint" class="muted small-text" style="margin-top:4px;"></div>
+            </div>
+            <div>
+              <label>
+                <span><strong>VM Storage / Runtime Location</strong> (Nơi lưu ổ đĩa ảo máy hiện tại)</span>
+                <select id="vm-loc-disk-select"></select>
+              </label>
+              <input id="vm-loc-runtime-input" type="text" placeholder="/path/to/TunLink-VMs" style="width:100%;margin-top:6px;" />
+              <div id="vm-loc-runtime-hint" class="muted small-text" style="margin-top:4px;"></div>
+            </div>
           </div>
         </section>
 
@@ -101,7 +154,7 @@
               <label>
                 <span>Engine</span>
                 <select id="vm-create-engine">
-                  <option value="docker">🐳 Docker Sandbox (2s)</option>
+                  <option value="docker">🐳 Docker Sandbox / dockurr</option>
                   <option value="multipass">🐧 Multipass Ubuntu VM</option>
                 </select>
               </label>
@@ -110,12 +163,18 @@
                 <select id="vm-create-template"></select>
               </label>
               <label>
+                <span>Golden Image (tùy chọn &lt;1 phút)</span>
+                <select id="vm-create-golden">
+                  <option value="">— Tạo sạch từ OS Template —</option>
+                </select>
+              </label>
+              <label>
                 <span>CPU (luồng)</span>
-                <input id="vm-create-cpus" type="number" min="1" max="16" value="2" />
+                <input id="vm-create-cpus" type="number" min="1" max="64" value="2" />
               </label>
               <label>
                 <span>RAM (GB)</span>
-                <input id="vm-create-ram" type="number" min="0.5" max="32" step="0.5" value="4" />
+                <input id="vm-create-ram" type="number" min="0.5" max="256" step="0.5" value="4" />
               </label>
               <label>
                 <span>Ổ đĩa (GB - Multipass)</span>
@@ -188,6 +247,60 @@
           <pre id="vm-exec-output" class="vm-exec-output">Sẵn sàng chạy lệnh trong máy ảo...</pre>
         </div>
       </div>
+
+      <div id="vm-clone-modal" class="editor-modal hidden" style="z-index:2785;" role="dialog" aria-modal="true" aria-label="Clone Máy ảo">
+        <div class="rdp-dialog" style="max-width:460px;width:92vw;">
+          <div class="editor-head">
+            <strong id="vm-clone-title">📋 Clone Máy ảo</strong>
+            <button type="button" id="btn-vm-clone-close" class="btn btn-xs btn-ghost">✕</button>
+          </div>
+          <form id="vm-clone-form" style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:0.84rem;">
+              <span>Tên máy ảo mới</span>
+              <input id="vm-clone-new-name" type="text" placeholder="vd: my-app-clone-1" required maxlength="48" />
+            </label>
+            <div style="display:flex;justify-content:flex-end;gap:8px;">
+              <button type="button" id="btn-vm-clone-cancel" class="btn btn-ghost btn-xs">Hủy</button>
+              <button type="submit" class="btn btn-primary btn-xs">📋 Clone ngay</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div id="vm-delete-modal" class="editor-modal hidden" style="z-index:2790;" role="dialog" aria-modal="true" aria-label="Xác nhận xóa Máy ảo">
+        <div class="rdp-dialog" style="max-width:460px;width:92vw;">
+          <div class="editor-head">
+            <strong id="vm-delete-title">🗑️ Xóa Máy ảo</strong>
+            <button type="button" id="btn-vm-delete-close" class="btn btn-xs btn-ghost">✕</button>
+          </div>
+          <p id="vm-delete-desc" class="muted small-text" style="margin:10px 0;"></p>
+          <label class="checkbox-inline" style="margin-bottom:12px;">
+            <input id="vm-delete-purge-disk" type="checkbox" checked />
+            <span>Dọn sạch ổ ảo để giải phóng dung lượng</span>
+          </label>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" id="btn-vm-delete-cancel" class="btn btn-ghost btn-xs">Hủy</button>
+            <button type="button" id="btn-vm-delete-confirm" class="btn btn-danger-xs btn-xs">🗑️ Xác nhận xóa</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="vm-remote-modal" class="editor-modal hidden" style="z-index:2795;" role="dialog" aria-modal="true" aria-label="Remote Máy ảo">
+        <div class="rdp-dialog" style="max-width:960px;width:96vw;">
+          <div class="editor-head">
+            <div>
+              <strong id="vm-remote-title">🖥️ Remote Máy ảo</strong>
+              <div id="vm-remote-sub" class="proj-path"></div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <a id="vm-remote-open-tab" class="btn btn-secondary btn-xs hidden" target="_blank" rel="noopener">↗️ Mở tab mới</a>
+              <button type="button" id="btn-vm-remote-close" class="btn btn-xs btn-ghost">✕</button>
+            </div>
+          </div>
+          <div id="vm-remote-info-bar" class="small-text muted" style="margin:8px 0;"></div>
+          <iframe id="vm-remote-iframe" class="vm-novnc-frame hidden" src="about:blank" title="noVNC Viewer"></iframe>
+        </div>
+      </div>
     `;
 
     bindEvents();
@@ -198,6 +311,69 @@
     document.getElementById('btn-vms-refresh')?.addEventListener('click', () => {
       refresh(true);
       notify('🔄 Đã làm mới danh sách máy ảo!');
+    });
+
+    document.getElementById('vm-catalog-engine-filter')?.addEventListener('change', (e) => {
+      selectedCatalogEngine = e.target.value || '';
+      refreshCatalog().catch(() => {});
+    });
+
+    document.getElementById('vm-loc-disk-select')?.addEventListener('change', (e) => {
+      const mount = e.target.value || '';
+      const inp = document.getElementById('vm-loc-runtime-input');
+      if (inp && mount) {
+        inp.value = mount.endsWith('/') || mount.endsWith('\\')
+          ? `${mount}TunLink-VMs`
+          : `${mount}/TunLink-VMs`;
+      }
+    });
+
+    document.getElementById('btn-vm-loc-save')?.addEventListener('click', saveLocationsFromUi);
+
+    document.getElementById('btn-vm-clone-close')?.addEventListener('click', () => document.getElementById('vm-clone-modal')?.classList.add('hidden'));
+    document.getElementById('btn-vm-clone-cancel')?.addEventListener('click', () => document.getElementById('vm-clone-modal')?.classList.add('hidden'));
+    document.getElementById('vm-clone-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!activeCloneVm) return;
+      const newName = (document.getElementById('vm-clone-new-name')?.value || '').trim();
+      if (!newName) return;
+      document.getElementById('vm-clone-modal')?.classList.add('hidden');
+      notify(`⏳ Đang clone "${activeCloneVm.name}" → "${newName}"...`);
+      try {
+        const res = await fetch('/api/vm/clone', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetNodeId: activeCloneVm.hostNodeId,
+            sourceName: activeCloneVm.name,
+            sourceEngine: activeCloneVm.engine,
+            newName
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) return notify(`❌ ${data.error || 'Clone thất bại.'}`);
+        notify(data.message || `✅ Đã clone thành công "${newName}"!`);
+        await refresh(true);
+      } catch (err) {
+        notify(`❌ ${err.message}`);
+      }
+    });
+
+    document.getElementById('btn-vm-delete-close')?.addEventListener('click', () => document.getElementById('vm-delete-modal')?.classList.add('hidden'));
+    document.getElementById('btn-vm-delete-cancel')?.addEventListener('click', () => document.getElementById('vm-delete-modal')?.classList.add('hidden'));
+    document.getElementById('btn-vm-delete-confirm')?.addEventListener('click', async () => {
+      if (!activeDeleteVm) return;
+      const purgeDisk = Boolean(document.getElementById('vm-delete-purge-disk')?.checked);
+      const target = activeDeleteVm;
+      activeDeleteVm = null;
+      document.getElementById('vm-delete-modal')?.classList.add('hidden');
+      await executeVmAction(target.hostNodeId, target.name, target.engine, 'delete', undefined, purgeDisk);
+    });
+
+    document.getElementById('btn-vm-remote-close')?.addEventListener('click', () => {
+      const iframe = document.getElementById('vm-remote-iframe');
+      if (iframe) iframe.src = 'about:blank';
+      document.getElementById('vm-remote-modal')?.classList.add('hidden');
     });
 
     async function fetchJsonWithTimeout(url, opts = {}, ms = 15000) {
@@ -332,10 +508,12 @@
       }
 
       try {
+        const goldenImageId = document.getElementById('vm-create-golden')?.value || '';
         const res = await callVmApi(targetNodeId, '/api/vms/create', '/api/mesh/vms/create', {
           name,
           engine,
           template,
+          goldenImageId,
           cpus,
           ramGb,
           diskGb,
@@ -446,10 +624,20 @@
     }
 
     if (tplSel && tplSel.options.length === 0) {
-      const templates = vmOverview?.templates || [];
+      const templates = vmCatalog?.osTemplates || vmOverview?.templates || [];
       tplSel.innerHTML = templates
-        .map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`)
+        .map((t) => `<option value="${esc(t.id)}">${esc(t.label || t.name)}${t.badge ? ` (${esc(t.badge)})` : ''}</option>`)
         .join('');
+    }
+    const goldenSel = document.getElementById('vm-create-golden');
+    if (goldenSel) {
+      const curVal = goldenSel.value;
+      const gList = vmOverview?.goldenImages || vmCatalog?.goldenImages || [];
+      goldenSel.innerHTML = '<option value="">— Tạo sạch từ OS Template —</option>' + gList
+        .filter((g) => g.exists !== false)
+        .map((g) => `<option value="${esc(g.id)}">⭐ ${esc(g.name || g.id)} (${esc(g.templateId || g.engine)})</option>`)
+        .join('');
+      if (curVal) goldenSel.value = curVal;
     }
 
     const host = hosts.find((h) => h.nodeId === (hostSel?.value || selectedHostNodeId));
@@ -500,25 +688,48 @@
       const osIcon = h.platform === 'linux' ? '🐧' : h.platform === 'darwin' ? '🍎' : '🪟';
       let statusPill = '<span class="pill pill-off">⚫ Offline</span>';
       if (h.online) {
-        if (h.peerNeedsUpdate) statusPill = '<span class="pill pill-busy">⬆️ Cần cập nhật TunLink</span>';
+        if (h.accessRequired) statusPill = '<span class="pill pill-busy">🔐 Cần cấp quyền</span>';
+        else if (h.peerNeedsUpdate) statusPill = '<span class="pill pill-busy">⬆️ Cần cập nhật TunLink</span>';
         else if (caps?.canCreateVm) statusPill = '<span class="pill pill-ok">✅ Tạo được Máy ảo</span>';
         else if (caps?.canInstallEngine) statusPill = '<span class="pill pill-blue">🛠️ Hỗ trợ • Chưa cài Engine</span>';
         else statusPill = '<span class="pill pill-off">⚪ Chưa sẵn sàng</span>';
       }
 
+      const osArchLabel = caps ? `${(caps.os || h.platform || '').toUpperCase()} • ${caps.arch || ''}` : '';
+      const virtType = caps?.hwVirt?.type || caps?.hardwareVirt?.type || '';
       const specs = h.online && caps
-        ? `${caps.cpuCores} luồng CPU • ${caps.ramTotalGb} GB RAM${caps.diskFreeGb != null ? ` • ${caps.diskFreeGb} GB trống` : ''}<br/>${esc(caps.hardwareVirt?.detail || '')}`
-        : (h.online ? (h.peerNeedsUpdate ? 'Cập nhật máy này lên v5.18.0 để quản lý VM' : (h.error || 'Không đọc được thông tin VM')) : 'Máy đang tắt');
+        ? `${osArchLabel ? `<strong>${esc(osArchLabel)}</strong> • ` : ''}${caps.cpuCores} luồng • ${caps.ramTotalGb} GB RAM${caps.diskFreeGb != null ? ` • ${caps.diskFreeGb} GB trống` : ''}<br/>${virtType ? `<span class="tag">${esc(virtType.toUpperCase())}</span> ` : ''}${esc(caps.hardwareVirt?.detail || '')}`
+        : (h.online ? (h.accessRequired ? esc(h.authHint || 'Chưa có quyền truy cập VM trên máy này.') : (h.peerNeedsUpdate ? 'Cập nhật máy này lên bản mới để quản lý VM' : (h.error || 'Không đọc được thông tin VM'))) : 'Máy đang tắt');
+
+      const lockBanner = h.online && h.accessRequired
+        ? `<div class="vm-lock-banner" onclick="event.stopPropagation()">
+            <div class="small-text"><strong>🔐 Máy "${esc(h.nodeName)}" cần cấp quyền VM</strong></div>
+            <div class="vm-lock-banner-row">
+              <select id="vm-auth-scope-${esc(h.nodeId)}">
+                <option value="vm:view">vm:view</option>
+                <option value="vm:control" selected>vm:control</option>
+                <option value="vm:admin">vm:admin</option>
+              </select>
+              <button type="button" class="btn btn-primary btn-xs" onclick="window.TunLinkVms.requestVmAccess('${escAttr(h.nodeId)}')">🔐 Yêu cầu cấp quyền (Popup 60s)</button>
+            </div>
+            <div class="vm-lock-banner-row">
+              <input id="vm-auth-pin-${esc(h.nodeId)}" type="password" inputmode="numeric" placeholder="Mã PIN máy ${esc(h.nodeName)}" style="flex:1;min-width:120px;" />
+              <button type="button" class="btn btn-secondary btn-xs" onclick="window.TunLinkVms.unlockVmPin('${escAttr(h.nodeId)}')">🔑 Mở khóa bằng PIN</button>
+            </div>
+            ${authPendingMsg[h.nodeId] ? `<div class="small-text" style="color:#fde68a;">${esc(authPendingMsg[h.nodeId])}</div>` : ''}
+          </div>`
+        : '';
 
       const enginesHtml = (caps?.engines || []).map((e) => {
         const cls = e.runnable ? 'tag tag-ok' : (e.installed ? 'tag tag-lock' : 'tag');
-        return `<span class="${cls}" title="${esc(e.detail || '')}">${e.runnable ? '✅' : '⚪'} ${esc(e.id)}${e.version ? ` (${esc(e.version)})` : ''}</span>`;
+        return `<span class="${cls}" title="${esc(e.detail || '')}">${e.recommended ? '⭐ ' : ''}${e.runnable ? '✅' : '⚪'} ${esc(e.id)}${e.version ? ` (${esc(e.version)})` : ''}</span>`;
       }).join('');
 
       const installBtns = h.online && caps
         ? (caps.engines || [])
             .filter((e) => !e.runnable && e.installable)
-            .map((e) => `<button type="button" class="btn btn-accent btn-xs" onclick="event.stopPropagation(); window.TunLinkVms.installEngine('${escAttr(h.nodeId)}', '${escAttr(e.id)}')">⬇️ Cài ${esc(e.id)}</button>`)
+            .slice(0, 4)
+            .map((e) => `<button type="button" class="btn btn-accent btn-xs" onclick="event.stopPropagation(); window.TunLinkVms.installEngine('${escAttr(h.nodeId)}', '${escAttr(e.id)}')">⬇️ Tải / Cài ${esc(e.id)}</button>`)
             .join('')
         : '';
 
@@ -533,9 +744,111 @@
             <span class="tag tag-blue">🖥️ ${runningCnt}/${hostVms.length} VM chạy</span>
             ${enginesHtml}
           </div>
+          ${lockBanner}
           ${installBtns ? `<div class="vm-host-actions">${installBtns}</div>` : ''}
         </div>`;
     }).join('');
+    renderEngineRegistry();
+  }
+
+  function renderEngineRegistry() {
+    const box = document.getElementById('vms-engine-registry');
+    if (!box) return;
+    const host = (vmOverview?.hosts || []).find((h) => h.nodeId === selectedHostNodeId);
+    const engines = host?.capabilities?.engines || [];
+    if (!host || !host.online || engines.length === 0) {
+      box.innerHTML = '';
+      return;
+    }
+    box.innerHTML = `
+      <div class="small-text muted" style="margin-bottom:4px;">Bảng Engine trên <strong>${esc(host.nodeName)}</strong> (${esc((host.capabilities?.os || host.platform || '').toUpperCase())} / ${esc(host.capabilities?.arch || '')}):</div>
+      <table class="vm-engine-table">
+        <thead>
+          <tr><th>Engine</th><th>Trạng thái</th><th>Ghi chú</th><th>Thao tác</th></tr>
+        </thead>
+        <tbody>
+          ${engines.map((e) => `
+            <tr>
+              <td>${esc(e.icon || '🖥️')} <strong>${esc(e.label || e.name || e.id)}</strong> ${e.recommended ? '<span class="vm-badge-rec">Khuyên dùng</span>' : ''}</td>
+              <td>${e.runnable ? `<span class="tag tag-ok">Đã cài ${esc(e.version || '')}</span>` : (e.installed ? `<span class="tag tag-lock">Đã cài ${esc(e.version || '')} (chưa chạy)</span>` : '<span class="tag">Chưa cài</span>')}</td>
+              <td class="muted small-text">${esc(e.detail || '')}</td>
+              <td>${!e.runnable ? `<button type="button" class="btn btn-accent btn-xs" onclick="window.TunLinkVms.installEngine('${escAttr(host.nodeId)}', '${escAttr(e.id)}')">⬇️ Tải / Cài đặt</button>` : '<span class="small-text muted">Sẵn sàng</span>'}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>`;
+  }
+
+  function renderOsCatalogAndLocations() {
+    const grid = document.getElementById('vms-os-catalog-grid');
+    if (grid) {
+      const templates = vmCatalog?.osTemplates || [];
+      if (templates.length === 0) {
+        grid.innerHTML = '<p class="muted small-text">Không có mẫu OS tương thích với engine đã chọn.</p>';
+      } else {
+        grid.innerHTML = templates.map((t) => {
+          const isReady = t.nasStatus === 'ready';
+          const isDl = t.nasStatus === 'downloading';
+          const statusTag = isReady
+            ? '<span class="tag tag-ok">✅ Sẵn sàng trên NAS/Swarm</span>'
+            : isDl
+            ? `<span class="tag tag-blue">⏳ Đang tải ${t.progressPct || 0}%</span>`
+            : '<span class="tag">Chưa tải về kho chung</span>';
+          const actionBtn = isReady
+            ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window.TunLinkVms.pickTemplateForCreate('${escAttr(t.id)}')">✅ Dùng mẫu này</button>`
+            : isDl
+            ? `<button type="button" class="btn btn-ghost btn-xs" onclick="window.TunLinkVms.cancelHubDownload('${escAttr(t.activeJobId)}')">✕ Hủy tải</button>`
+            : `<button type="button" class="btn btn-primary btn-xs" onclick="window.TunLinkVms.downloadOsImage('${escAttr(t.id)}')">⬇️ Tải về kho chung</button>`;
+          return `
+            <div class="vm-os-card ${isReady ? 'is-ready' : ''}">
+              <div style="display:flex;justify-content:space-between;gap:6px;align-items:flex-start;">
+                <strong>${t.family === 'macos' ? '🍎' : t.family === 'windows' ? '🪟' : '🐧'} ${esc(t.label || t.name)}</strong>
+                ${t.badge ? `<span class="vm-badge-rec">${esc(t.badge)}</span>` : ''}
+              </div>
+              <div class="small-text muted">${esc(t.desc || '')}</div>
+              ${t.warning ? `<div class="vm-warn-text">⚠️ ${esc(t.warning)}</div>` : ''}
+              <div class="small-text">${statusTag}</div>
+              ${isDl ? `<div class="vm-os-progress"><div style="width:${Math.max(2, Number(t.progressPct) || 0)}%"></div></div>` : ''}
+              <div style="display:flex;gap:6px;margin-top:auto;padding-top:4px;">${actionBtn}</div>
+            </div>`;
+        }).join('');
+      }
+    }
+
+    const loc = vmCatalog?.locations || vmOverview?.locations;
+    if (!loc) return;
+    const nasSel = document.getElementById('vm-loc-nas-select');
+    const nasSub = document.getElementById('vm-loc-nas-sub');
+    const nasHint = document.getElementById('vm-loc-nas-hint');
+    if (nasSel) {
+      const vols = loc.availableNasVolumes || [];
+      nasSel.innerHTML = (vols.length === 0
+        ? '<option value="">Local VM Hub Fallback (chưa gắn NAS)</option>'
+        : vols.map((v) => `<option value="${esc(v.volume_id)}" ${v.volume_id === loc.nasHubLocation?.nasVolumeId ? 'selected' : ''}>${esc(v.label)} (${esc(v.node_name)} • ${v.freeGb} GB trống)${v.os_disk_warning ? ' ⚠️OS' : ''}</option>`).join(''));
+    }
+    if (nasSub && !nasSub.matches(':focus')) {
+      nasSub.value = loc.nasHubLocation?.nasSubPath || '';
+    }
+    if (nasHint) {
+      const h = loc.nasHubLocation || {};
+      nasHint.className = h.blockedBy80Cap ? 'vm-danger-text' : (h.osDiskWarning ? 'vm-warn-text' : 'muted small-text');
+      nasHint.textContent = h.capReason || `Đường dẫn: ${h.rootPath || '—'}`;
+    }
+
+    const diskSel = document.getElementById('vm-loc-disk-select');
+    const rtInp = document.getElementById('vm-loc-runtime-input');
+    const rtHint = document.getElementById('vm-loc-runtime-hint');
+    if (diskSel) {
+      const disks = loc.availableDisks || [];
+      diskSel.innerHTML = disks.map((d) => `<option value="${esc(d.mount)}">${esc(d.mount)} (${d.freeGb}/${d.totalGb} GB trống • ${d.usedPct}%)${d.blockedBy80Cap ? ' ⛔ >=80%' : (d.isOsDisk ? ' (OS)' : '')}</option>`).join('');
+    }
+    if (rtInp && !rtInp.matches(':focus')) {
+      rtInp.value = loc.runtimeStorageLocation?.path || '';
+    }
+    if (rtHint) {
+      const r = loc.runtimeStorageLocation || {};
+      rtHint.className = r.blockedBy80Cap ? 'vm-danger-text' : (r.isOsDisk ? 'vm-warn-text' : 'muted small-text');
+      rtHint.textContent = r.capReason || (r.isOsDisk ? `⚠️ Đang chọn ổ OS (trần an toàn ${r.maxOsDiskCapPercent || 80}%). Nên chọn ổ phụ.` : `✅ Ổ lưu dữ liệu riêng: ${r.path || '—'}`);
+    }
   }
 
   function renderVmList() {
@@ -586,6 +899,17 @@
         : '';
 
       const aiToggleBtn = `<button type="button" class="btn btn-ghost btn-xs" onclick="window.TunLinkVms.vmAction('${safeHost}', '${safeName}', '${safeEngine}', 'toggle-ai', ${vm.allowAiUse === false})">${vm.allowAiUse !== false ? '🔒 Tắt AI' : '🤖 Bật AI'}</button>`;
+      const remoteBadges = [];
+      if (vm.remote?.novncPort) remoteBadges.push(`<span class="tag tag-blue">noVNC :${vm.remote.novncPort}</span>`);
+      if (vm.remote?.sshPort) remoteBadges.push(`<span class="tag">SSH :${vm.remote.sshPort}</span>`);
+      if (vm.remote?.rdpPort) remoteBadges.push(`<span class="tag">RDP :${vm.remote.rdpPort}</span>`);
+      if (vm.remote?.tailscaleIp) remoteBadges.push(`<span class="tag">${esc(vm.remote.tailscaleIp)}</span>`);
+
+      const remoteBtn = `<button type="button" class="btn btn-secondary btn-xs" onclick="window.TunLinkVms.openRemote('${safeHost}', '${safeName}', '${safeEngine}')">🖥️ Remote ngay</button>`;
+      const cloneBtn = `<button type="button" class="btn btn-ghost btn-xs" onclick="window.TunLinkVms.openClone('${safeHost}', '${safeName}', '${safeEngine}')">📋 Clone</button>`;
+      const goldenBtn = vm.storagePath
+        ? `<button type="button" class="btn btn-ghost btn-xs" onclick="window.TunLinkVms.saveGoldenImage('${safeHost}', '${safeName}', '${safeEngine}', '${escAttr(vm.template || '')}', '${escAttr(vm.storagePath)}')">⭐ Golden</button>`
+        : '';
 
       return `
         <div class="vm-card ${isRun ? 'is-running' : ''}">
@@ -598,19 +922,23 @@
           </div>
           <div class="vm-card-meta">
             Image/OS: <code>${esc(vm.image || vm.template || 'Linux')}</code>${vm.ip ? ` • IP: <code>${esc(vm.ip)}</code>` : ''}<br/>
-            Tài nguyên: ${vm.cpus ? `${vm.cpus} vCPU` : '—'}${vm.ramGb ? ` • ${vm.ramGb} GB RAM` : ''}${vm.purpose ? `<br/>Mục đích: ${esc(vm.purpose)}` : ''}
+            Tài nguyên: ${vm.cpus ? `${vm.cpus} vCPU` : '—'}${vm.ramGb ? ` • ${vm.ramGb} GB RAM` : ''}${vm.diskGb ? ` • ${vm.diskGb} GB` : ''}${vm.purpose ? `<br/>Mục đích: ${esc(vm.purpose)}` : ''}
           </div>
           <div class="vm-card-tags">
             ${aiTag}
             ${tlTag}
+            ${remoteBadges.join('')}
           </div>
           <div class="vm-card-actions">
             ${powerBtn}
             <button type="button" class="btn btn-ghost btn-xs" onclick="window.TunLinkVms.vmAction('${safeHost}', '${safeName}', '${safeEngine}', 'restart')">🔄 Restart</button>
+            ${remoteBtn}
             ${execBtn}
+            ${cloneBtn}
+            ${goldenBtn}
             ${connectBtn}
             ${aiToggleBtn}
-            <button type="button" class="btn btn-danger-xs btn-xs" onclick="window.TunLinkVms.vmAction('${safeHost}', '${safeName}', '${safeEngine}', 'delete')">🗑️ Xóa</button>
+            <button type="button" class="btn btn-danger-xs btn-xs" onclick="window.TunLinkVms.openDelete('${safeHost}', '${safeName}', '${safeEngine}')">🗑️ Xóa</button>
           </div>
         </div>`;
     }).join('');
@@ -642,8 +970,196 @@
     }
 
     renderHosts();
+    renderOsCatalogAndLocations();
     syncCreateFormDefaults();
     renderVmList();
+  }
+
+  async function refreshCatalog() {
+    try {
+      const q = selectedCatalogEngine ? `?engine=${encodeURIComponent(selectedCatalogEngine)}` : '';
+      const res = await fetch(`/api/vm/catalog${q}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok) {
+        vmCatalog = data;
+        renderOsCatalogAndLocations();
+      }
+    } catch {}
+  }
+
+  async function saveLocationsFromUi() {
+    const nasVolumeId = document.getElementById('vm-loc-nas-select')?.value || '';
+    const nasSubPath = (document.getElementById('vm-loc-nas-sub')?.value || '').trim();
+    const runtimeStorageDir = (document.getElementById('vm-loc-runtime-input')?.value || '').trim();
+    try {
+      const res = await fetch('/api/vm/locations', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nasVolumeId, nasSubPath, runtimeStorageDir })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) return notify(`❌ ${data.error || 'Không lưu được Location.'}`);
+      notify('✅ Đã lưu vị trí lưu trữ NAS & VM Runtime!');
+      await refreshCatalog();
+      await refresh(true);
+    } catch (err) {
+      notify(`❌ ${err.message}`);
+    }
+  }
+
+  async function downloadOsImage(templateId) {
+    notify(`⏳ Bắt đầu tải "${templateId}" về kho chung NAS/Swarm...`);
+    try {
+      const res = await fetch('/api/vm/images/download', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'os-image', templateId })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) return notify(`❌ ${data.error || 'Không bắt đầu tải được.'}`);
+      await refreshCatalog();
+    } catch (err) {
+      notify(`❌ ${err.message}`);
+    }
+  }
+
+  async function cancelHubDownload(jobId) {
+    if (!jobId) return;
+    try {
+      await fetch('/api/vm/images/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId })
+      });
+      await refreshCatalog();
+    } catch {}
+  }
+
+  function pickTemplateForCreate(templateId) {
+    const sel = document.getElementById('vm-create-template');
+    if (sel) sel.value = templateId;
+    document.getElementById('vm-create-name')?.focus();
+    notify(`✅ Đã chọn mẫu "${templateId}" để tạo VM.`);
+  }
+
+  async function requestVmAccess(nodeId) {
+    const scope = document.getElementById(`vm-auth-scope-${nodeId}`)?.value || 'vm:control';
+    authPendingMsg[nodeId] = '⏳ Đang gửi popup xin quyền (60s)...';
+    renderHosts();
+    try {
+      const res = await fetch('/api/vm/auth/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nodeId, scope, remember_grant: true })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        authPendingMsg[nodeId] = `❌ ${data.error || 'Gửi yêu cầu thất bại.'}`;
+      } else {
+        authPendingMsg[nodeId] = data.message || `⏳ Đã gửi yêu cầu ${scope}. Chờ chủ máy chấp nhận trong 60s...`;
+      }
+      renderHosts();
+    } catch (err) {
+      authPendingMsg[nodeId] = `❌ ${err.message}`;
+      renderHosts();
+    }
+  }
+
+  async function unlockVmPin(nodeId) {
+    const pin = (document.getElementById(`vm-auth-pin-${nodeId}`)?.value || '').trim();
+    const scope = document.getElementById(`vm-auth-scope-${nodeId}`)?.value || 'vm:control';
+    if (!pin) return notify('⚠️ Hãy nhập Mã PIN của máy đích.');
+    try {
+      const res = await fetch('/api/vm/auth/unlock-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nodeId, pin, scope })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        authPendingMsg[nodeId] = `❌ ${data.error || 'PIN không đúng.'}`;
+        renderHosts();
+        return;
+      }
+      delete authPendingMsg[nodeId];
+      notify(data.message || '🔓 Đã mở khóa quyền VM thành công!');
+      await refresh(true);
+    } catch (err) {
+      notify(`❌ ${err.message}`);
+    }
+  }
+
+  function openClone(hostNodeId, name, engine) {
+    activeCloneVm = { hostNodeId, name, engine };
+    const title = document.getElementById('vm-clone-title');
+    const inp = document.getElementById('vm-clone-new-name');
+    if (title) title.textContent = `📋 Clone Máy ảo: ${name}`;
+    if (inp) inp.value = `${name}-clone`.slice(0, 48);
+    document.getElementById('vm-clone-modal')?.classList.remove('hidden');
+    inp?.focus();
+  }
+
+  function openDelete(hostNodeId, name, engine) {
+    activeDeleteVm = { hostNodeId, name, engine };
+    const desc = document.getElementById('vm-delete-desc');
+    if (desc) desc.textContent = `Bạn có chắc muốn xóa máy ảo "${name}" (${engine})?`;
+    document.getElementById('vm-delete-modal')?.classList.remove('hidden');
+  }
+
+  async function saveGoldenImage(hostNodeId, name, engine, templateId, sourceDir) {
+    const goldenId = prompt(`Đặt tên Golden Image cho "${name}" (chỉ gồm chữ, số, -, _):`, `${name}-golden`);
+    if (!goldenId) return;
+    notify(`⏳ Đang lưu Golden Image "${goldenId}" lên kho chung NAS...`);
+    try {
+      const res = await fetch('/api/vm/golden-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ goldenId, name: goldenId, templateId, engine, sourceDir })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) return notify(`❌ ${data.error || 'Lưu Golden Image thất bại.'}`);
+      notify(`⭐ Đã lưu Golden Image "${goldenId}" trên NAS!`);
+      await refresh(true);
+    } catch (err) {
+      notify(`❌ ${err.message}`);
+    }
+  }
+
+  async function openRemote(hostNodeId, name, engine) {
+    const title = document.getElementById('vm-remote-title');
+    const sub = document.getElementById('vm-remote-sub');
+    const bar = document.getElementById('vm-remote-info-bar');
+    const iframe = document.getElementById('vm-remote-iframe');
+    const openLink = document.getElementById('vm-remote-open-tab');
+    if (title) title.textContent = `🖥️ Remote: ${name}`;
+    if (sub) sub.textContent = `Engine: ${engine}`;
+    if (bar) bar.textContent = 'Đang lấy thông tin kết nối...';
+    if (iframe) { iframe.src = 'about:blank'; iframe.classList.add('hidden'); }
+    if (openLink) openLink.classList.add('hidden');
+    document.getElementById('vm-remote-modal')?.classList.remove('hidden');
+    try {
+      const res = await fetch('/api/vm/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetNodeId: hostNodeId, name, engine, action: 'remote-info' })
+      });
+      const data = await res.json().catch(() => ({}));
+      const r = data?.remote || {};
+      const parts = [];
+      if (r.novncUrl) parts.push(`noVNC: <code>${esc(r.novncUrl)}</code>`);
+      if (r.sshCmd) parts.push(`SSH: <code>${esc(r.sshCmd)}</code>`);
+      if (r.vncAddr) parts.push(`VNC: <code>${esc(r.vncAddr)}</code>`);
+      if (r.rdpAddr) parts.push(`RDP: <code>${esc(r.rdpAddr)}</code>`);
+      if (bar) bar.innerHTML = parts.length > 0 ? parts.join(' • ') : 'Container này chưa mở port đồ họa (dùng nút "💻 Chạy lệnh" để thao tác terminal).';
+      if (r.novncUrl && iframe && openLink) {
+        iframe.src = r.novncUrl;
+        iframe.classList.remove('hidden');
+        openLink.href = r.novncUrl;
+        openLink.classList.remove('hidden');
+      }
+    } catch (err) {
+      if (bar) bar.textContent = `Lỗi lấy thông tin remote: ${err.message}`;
+    }
   }
 
   async function refreshLocalVmHealth() {
@@ -670,6 +1186,7 @@
     if (isLoading && !force) return;
     isLoading = true;
     if (typeof refreshLocalVmHealth === 'function') refreshLocalVmHealth().catch(() => {});
+    refreshCatalog().catch(() => {});
     try {
       const res = await fetch('/api/mesh/vms/overview');
       if (!res.ok) return;
@@ -716,19 +1233,18 @@
     }
   }
 
-  async function vmAction(hostNodeId, name, engine, action, allowAiUse = undefined) {
-    if (action === 'delete' && !confirm(`Xóa vĩnh viễn máy ảo "${name}"?`)) return;
+  async function executeVmAction(hostNodeId, name, engine, action, allowAiUse = undefined, purgeDisk = false) {
     if (action === 'connect-tunlink') {
       notify(`⏳ Đang cài & kết nối TunLink vào máy ảo "${name}"...`);
     }
     try {
-      const payload = { name, engine, action };
+      const payload = { name, engine, action, purgeDisk: Boolean(purgeDisk) };
       if (typeof allowAiUse === 'boolean') payload.allowAiUse = allowAiUse;
       const res = await callVmApi(hostNodeId, '/api/vms/action', '/api/mesh/vms/action', payload);
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok === false) {
         if (typeof window.handleControlPermissionError === 'function' &&
-          window.handleControlPermissionError(res, data, hostNodeId, '', () => vmAction(hostNodeId, name, engine, action, allowAiUse))) {
+          window.handleControlPermissionError(res, data, hostNodeId, '', () => executeVmAction(hostNodeId, name, engine, action, allowAiUse, purgeDisk))) {
           return;
         }
         return notify(`❌ ${data.error || 'Thao tác máy ảo thất bại.'}`);
@@ -738,6 +1254,11 @@
     } catch (err) {
       notify(`❌ ${err.message}`);
     }
+  }
+
+  async function vmAction(hostNodeId, name, engine, action, allowAiUse = undefined) {
+    if (action === 'delete') return openDelete(hostNodeId, name, engine);
+    return executeVmAction(hostNodeId, name, engine, action, allowAiUse, false);
   }
 
   function openExec(hostNodeId, hostNodeName, name, engine) {
@@ -782,10 +1303,20 @@
     onTabShown,
     onTabHidden,
     refresh,
+    refreshCatalog,
     selectHost,
     installEngine,
     vmAction,
-    openExec
+    openExec,
+    openClone,
+    openDelete,
+    openRemote,
+    saveGoldenImage,
+    downloadOsImage,
+    cancelHubDownload,
+    pickTemplateForCreate,
+    requestVmAccess,
+    unlockVmPin
   };
 
   function autoBootIfVisible() {

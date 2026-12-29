@@ -222,3 +222,149 @@ html[data-theme="light"] .vms-create-grid select {
 .vm-prompt-chip:hover {
   border-color: var(--accent);
 }
+
+.vm-lock-banner {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vm-lock-banner-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.vm-lock-banner input,
+.vm-lock-banner select {
+  background: #0b1220;
+  color: #f8fafc;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 0.78rem;
+}
+
+.vm-engine-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  margin-top: 10px;
+}
+
+.vm-engine-table th,
+.vm-engine-table td {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.vm-engine-table th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.76rem;
+}
+
+.vm-os-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(255px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.vm-os-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--panel-2, rgba(255, 255, 255, 0.02));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vm-os-card.is-ready {
+  border-color: rgba(52, 211, 153, 0.45);
+}
+
+.vm-os-progress {
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+}
+
+.vm-os-progress > div {
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #34d399);
+  transition: width 0.25s ease;
+}
+
+.vm-location-panel {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.35);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+}
+
+.vm-location-panel label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+}
+
+.vm-location-panel select,
+.vm-location-panel input {
+  color-scheme: dark;
+  background: #0b1220;
+  color: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-size: 0.8rem;
+}
+
+.vm-warn-text {
+  color: #fbbf24;
+  font-size: 0.76rem;
+}
+
+.vm-danger-text {
+  color: #f87171;
+  font-size: 0.76rem;
+}
+
+.vm-badge-rec {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.vm-remote-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vm-novnc-frame {
+  width: 100%;
+  height: 62vh;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #070b14;
+}

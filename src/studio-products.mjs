@@ -879,6 +879,107 @@ export const TUNLINK_MCP_TOOLS = [
       required: ['pipeline']
     }
   },
+  {
+    name: 'vm_list',
+    description: 'Liệt kê các Máy ảo & AI Sandbox trên toàn cụm TunLink Swarm (chỉ dùng cho AI khi allowAiUse = true nếu thao tác tiếp).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string', description: 'Lọc theo node chủ (tùy chọn).' },
+        runningOnly: { type: 'boolean', description: 'Chỉ trả về VM đang chạy.' },
+        aiOnly: { type: 'boolean', description: 'Chỉ trả về VM cho phép AI sử dụng.' }
+      }
+    }
+  },
+  {
+    name: 'vm_create',
+    description: 'Tạo Máy ảo / AI Sandbox mới (Ubuntu, Debian, Alpine, dockurr/macos 15/26, dockurr/windows 11, hoặc từ Golden Image). Hỗ trợ dryRun.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string' },
+        name: { type: 'string' },
+        engine: { type: 'string' },
+        template: { type: 'string' },
+        cpus: { type: 'number' },
+        ramGb: { type: 'number' },
+        diskGb: { type: 'number' },
+        goldenImageId: { type: 'string' },
+        dryRun: { type: 'boolean' },
+        allowAiUse: { type: 'boolean' }
+      },
+      required: ['name']
+    }
+  },
+  {
+    name: 'vm_clone',
+    description: 'Clone một Máy ảo / AI Sandbox hiện có (hoặc từ Golden Image) sang VM mới với port động không trùng.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string' },
+        sourceName: { type: 'string' },
+        sourceEngine: { type: 'string' },
+        newName: { type: 'string' }
+      },
+      required: ['sourceName', 'newName']
+    }
+  },
+  {
+    name: 'vm_start',
+    description: 'Bật một Máy ảo / AI Sandbox (chỉ cho phép trên VM bật cờ cho AI dùng).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string' },
+        name: { type: 'string' },
+        engine: { type: 'string' }
+      },
+      required: ['name']
+    }
+  },
+  {
+    name: 'vm_stop',
+    description: 'Tắt một Máy ảo / AI Sandbox (chỉ cho phép trên VM bật cờ cho AI dùng).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string' },
+        name: { type: 'string' },
+        engine: { type: 'string' }
+      },
+      required: ['name']
+    }
+  },
+  {
+    name: 'vm_delete',
+    description: 'Xóa một Máy ảo / AI Sandbox (có tùy chọn purgeDisk xóa ổ ảo giải phóng dung lượng).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string' },
+        name: { type: 'string' },
+        engine: { type: 'string' },
+        purgeDisk: { type: 'boolean' }
+      },
+      required: ['name']
+    }
+  },
+  {
+    name: 'vm_exec',
+    description: 'Thực thi lệnh trong VM (tự chọn docker exec cho Linux container hoặc SSH/Agent cho KVM, dockurr/macos, Windows). Cưỡng chế allowAiUse = true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string' },
+        name: { type: 'string' },
+        engine: { type: 'string' },
+        command: { type: 'string' },
+        timeoutMs: { type: 'number' }
+      },
+      required: ['name', 'command']
+    }
+  },
   ...MCP_BROWSER_TOOLS
 ];
 
@@ -1396,6 +1497,22 @@ export async function handleTunLinkMcpRpc({ body = {}, ctx = {} } = {}) {
           input: String(args.input || ''),
           cleanup: args.cleanup !== false
         });
+        return { jsonrpc: '2.0', id, result: formatMcpToolResult(out, out?.ok === false) };
+      }
+
+      if (
+        toolName === 'vm_list' ||
+        toolName === 'vm_create' ||
+        toolName === 'vm_clone' ||
+        toolName === 'vm_start' ||
+        toolName === 'vm_stop' ||
+        toolName === 'vm_delete' ||
+        toolName === 'vm_exec'
+      ) {
+        if (typeof ctx.runVmTool !== 'function') {
+          return { jsonrpc: '2.0', id, result: formatMcpToolResult({ ok: false, error: 'VM tool runner chưa được gắn vào MCP context.' }, true) };
+        }
+        const out = await ctx.runVmTool({ tool: toolName, args });
         return { jsonrpc: '2.0', id, result: formatMcpToolResult(out, out?.ok === false) };
       }
 

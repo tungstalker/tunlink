@@ -289,7 +289,62 @@ export function checkRequestControlPermission(config, req, auth) {
   return { allowed: true };
 }
 
-export function grantPeerControl(config, { nodeId, nodeName = '', platform = '', grantedBy = 'owner', viaHubNodeId = '', swarmId = '', allowSwarmSibling = false, remember = true, fullAdmin = true, ttlMs = TEMPORARY_CONTROL_GRANT_TTL_MS } = {}) {
+export const VM_AUTH_SCOPES = ['vm:view', 'vm:control', 'vm:admin'];
+
+const SCOPE_IMPLICATIONS = {
+  'control.all': ['control.all', 'vm:admin', 'vm:control', 'vm:view'],
+  'vm:admin': ['vm:admin', 'vm:control', 'vm:view'],
+  'vm:control': ['vm:control', 'vm:view'],
+  'vm:view': ['vm:view']
+};
+
+function normalizeScopesList(scopes) {
+  if (!Array.isArray(scopes)) return [];
+  return [...new Set(scopes.map((s) => String(s || '').trim()).filter(Boolean))];
+}
+
+function mergeScopes(existing, incoming) {
+  const cur = normalizeScopesList(existing);
+  const add = normalizeScopesList(incoming);
+  if (add.length === 0) return cur;
+  if (cur.includes('control.all') || add.includes('control.all')) return ['control.all'];
+  return [...new Set([...cur, ...add])];
+}
+
+export function isPeerScopeAllowed(config, peerNodeId, requiredScope = 'vm:view') {
+  if (!isPeerControlAllowed(config, peerNodeId)) return false;
+  const entry = getOwnEntry(config?.controlAllowedPeers, peerNodeId);
+  const scopes = normalizeScopesList(entry?.scopes);
+  // Legacy / full grants without explicit scopes retain full access.
+  if (scopes.length === 0 || scopes.includes('control.all')) return true;
+  const need = String(requiredScope || '').trim();
+  if (!need) return true;
+  for (const granted of scopes) {
+    if (granted === need) return true;
+    const implied = SCOPE_IMPLICATIONS[granted];
+    if (Array.isArray(implied) && implied.includes(need)) return true;
+  }
+  return false;
+}
+
+export function getPeerGrantedScopes(config, peerNodeId) {
+  const allowed = isPeerControlAllowed(config, peerNodeId);
+  if (!allowed) {
+    return { allowed: false, scopes: [], fullAdmin: false, temporary: false, expiresAt: '' };
+  }
+  const entry = getOwnEntry(config?.controlAllowedPeers, peerNodeId);
+  const rawScopes = normalizeScopesList(entry?.scopes);
+  const scopes = rawScopes.length === 0 ? ['control.all', ...VM_AUTH_SCOPES] : rawScopes;
+  return {
+    allowed: true,
+    scopes,
+    fullAdmin: entry?.fullAdmin !== false,
+    temporary: Boolean(entry?.temporary),
+    expiresAt: String(entry?.expiresAt || '')
+  };
+}
+
+export function grantPeerControl(config, { nodeId, nodeName = '', platform = '', grantedBy = 'owner', viaHubNodeId = '', swarmId = '', allowSwarmSibling = false, remember = true, fullAdmin = true, scopes = null, ttlMs = TEMPORARY_CONTROL_GRANT_TTL_MS } = {}) {
   const cleanId = String(nodeId || '').trim();
   if (!isValidPeerNodeId(cleanId)) {
     return { ok: false, error: 'Máy không tồn tại trong danh sách đã liên kết.' };
@@ -304,6 +359,15 @@ export function grantPeerControl(config, { nodeId, nodeName = '', platform = '',
     config.controlAllowedPeers = {};
   }
 
+  const prevEntry = getOwnEntry(config.controlAllowedPeers, cleanId);
+  const incomingScopes = Array.isArray(scopes)
+    ? normalizeScopesList(scopes)
+    : (typeof scopes === 'string' && scopes.trim() ? [scopes.trim()] : []);
+  const resolvedScopes = incomingScopes.length > 0
+    ? mergeScopes(prevEntry?.scopes, incomingScopes)
+    : (Array.isArray(prevEntry?.scopes) && prevEntry.scopes.length > 0 ? prevEntry.scopes : undefined);
+  const scopeField = resolvedScopes && resolvedScopes.length > 0 ? { scopes: resolvedScopes } : {};
+
   if (config?.trustedPeers?.[cleanId]) {
     const entry = {
       nodeId: cleanId,
@@ -311,6 +375,7 @@ export function grantPeerControl(config, { nodeId, nodeName = '', platform = '',
       grantedAt: new Date().toISOString(),
       grantedBy: String(grantedBy || 'owner'),
       fullAdmin: Boolean(fullAdmin),
+      ...scopeField,
       ...(remember === false ? { temporary: true, expiresAt: new Date(Date.now() + ttlMs).toISOString() } : {})
     };
     config.controlAllowedPeers[cleanId] = entry;
@@ -336,6 +401,7 @@ export function grantPeerControl(config, { nodeId, nodeName = '', platform = '',
     grantedAt: new Date().toISOString(),
     grantedBy: String(grantedBy || 'owner'),
     fullAdmin: Boolean(fullAdmin),
+    ...scopeField,
     viaSwarm: true,
     viaHubNodeId: siblingCtx.hubNodeId || '',
     swarmId: siblingCtx.swarmId || '',
@@ -426,7 +492,7 @@ export function rotateControlPin(config, customPin = '') {
   };
 }
 
-export function verifyControlPinAndGrant(config, { peerNodeId, peerNodeName = '', pin, viaHubNodeId = '', swarmId = '', allowSwarmSibling = false } = {}) {
+export function verifyControlPinAndGrant(config, { peerNodeId, peerNodeName = '', pin, viaHubNodeId = '', swarmId = '', allowSwarmSibling = false, scopes = null, remember = true, ttlMs = TEMPORARY_CONTROL_GRANT_TTL_MS } = {}) {
   const expected = config?.controlPin || config?.pairPassword || '';
   if (!verifyControlPin(pin, expected)) {
     return { ok: false, error: 'Mã PIN điều khiển không đúng!' };
@@ -437,7 +503,10 @@ export function verifyControlPinAndGrant(config, { peerNodeId, peerNodeName = ''
     grantedBy: 'pin',
     viaHubNodeId,
     swarmId,
-    allowSwarmSibling
+    allowSwarmSibling,
+    scopes,
+    remember,
+    ttlMs
   });
   if (!granted.ok) return granted;
   return { ok: true, granted: true, entry: granted.entry };
@@ -673,9 +742,11 @@ export function isControlProtectedPeerPath(pathname, method = 'GET', searchParam
 
   if (p === '/api/control/exec' || p === '/api/control/processes' || p === '/api/node/exec-admin') return true;
   if (p.startsWith('/api/nodes/')) return true;
+  if (p.startsWith('/api/vm/auth/')) return false;
   if (
     p.startsWith('/api/machine/') ||
     p.startsWith('/api/vms/') ||
+    p.startsWith('/api/vm/') ||
     p.startsWith('/api/remote/') ||
     p.startsWith('/api/fs/') ||
     p.startsWith('/api/terminal/') ||

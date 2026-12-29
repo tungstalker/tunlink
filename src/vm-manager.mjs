@@ -1,18 +1,49 @@
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
 import { runLinuxAdminCommand, getEffectiveSudoPassword } from './machine-credentials.mjs';
+import { OS_DISK_HARD_CAP_PERCENT, checkDiskCapGuard } from './disk-watch.mjs';
+import {
+  VALID_VM_ENGINE_IDS,
+  VM_ENGINES_CATALOG,
+  VM_OS_TEMPLATES,
+  detectCrossPlatformEngines,
+  normalizeHostArch,
+  normalizeHostOs,
+  resolveOsTemplate
+} from './vm-engine-os-catalog.mjs';
+import {
+  HUB_DIR_NAME,
+  ensureHubStructure,
+  restoreGoldenImageToDir,
+  safeCrossDeviceCopy
+} from './vm-image-hub.mjs';
 
 const execFileAsync = promisify(execFile);
 
 export const VM_TEMPLATES = {
+  ...Object.fromEntries(
+    Object.values(VM_OS_TEMPLATES).map((t) => [t.id, {
+      ...t,
+      name: t.label,
+      dockerImage: t.dockerImage || t.artifact?.source || 'ubuntu:24.04',
+      multipassImage: t.multipassImage || '24.04',
+      defaultCpus: t.defaults?.cpus || 2,
+      defaultRamGb: t.defaults?.ramGb || 4,
+      defaultDiskGb: t.defaults?.diskGb || 20
+    }])
+  ),
   'ubuntu-ai': {
     id: 'ubuntu-ai',
     name: 'Ubuntu 24.04 AI Sandbox',
+    label: 'Ubuntu 24.04 AI Sandbox',
+    family: 'linux',
+    compatibleEngines: ['docker', 'multipass', 'kvm', 'orbstack', 'utm', 'wsl'],
     dockerImage: 'ubuntu:24.04',
     multipassImage: '24.04',
     defaultCpus: 2,
@@ -23,6 +54,9 @@ export const VM_TEMPLATES = {
   'node-dev': {
     id: 'node-dev',
     name: 'Node.js 20 + TunLink Ready',
+    label: 'Node.js 20 + TunLink Ready',
+    family: 'linux',
+    compatibleEngines: ['docker', 'orbstack', 'wsl'],
     dockerImage: 'node:20-bookworm',
     multipassImage: '24.04',
     defaultCpus: 2,
@@ -33,6 +67,9 @@ export const VM_TEMPLATES = {
   'python-ai': {
     id: 'python-ai',
     name: 'Python 3.12 Data/AI Sandbox',
+    label: 'Python 3.12 Data/AI Sandbox',
+    family: 'linux',
+    compatibleEngines: ['docker', 'orbstack', 'wsl'],
     dockerImage: 'python:3.12-bookworm',
     multipassImage: '24.04',
     defaultCpus: 2,
@@ -43,6 +80,9 @@ export const VM_TEMPLATES = {
   'alpine-lite': {
     id: 'alpine-lite',
     name: 'Alpine Linux Siêu nhẹ',
+    label: 'Alpine Linux Siêu nhẹ',
+    family: 'linux',
+    compatibleEngines: ['docker', 'orbstack', 'wsl'],
     dockerImage: 'alpine:3.20',
     multipassImage: '24.04',
     defaultCpus: 1,
@@ -52,7 +92,7 @@ export const VM_TEMPLATES = {
   }
 };
 
-export const VALID_VM_ENGINES = new Set(['docker', 'multipass', 'kvm', 'virtualbox', 'wsl', 'hyperv']);
+export const VALID_VM_ENGINES = new Set(VALID_VM_ENGINE_IDS);
 
 export function validateVmName(raw) {
   const name = String(raw || '').trim();
@@ -231,111 +271,34 @@ export async function detectHostVmCapabilities({ force = false } = {}) {
   const diskFreeGb = getFreeDiskGb();
   const hardwareVirt = detectHardwareVirt();
 
-  const [snapRes, dockerVer, mpVer, virshVer, qemuVer, vboxVer, wslRes, hvRes] = await Promise.all([
+  const [snapRes, crossCaps] = await Promise.all([
     platform === 'linux' ? safeExec('snap', ['--version'], 2000) : Promise.resolve({ ok: false }),
-    safeExec('docker', ['--version'], 2000),
-    safeExec('multipass', ['version'], 2500),
-    platform === 'linux' ? safeExec('virsh', ['--version'], 2000) : Promise.resolve({ ok: false }),
-    platform === 'linux' ? safeExec('qemu-system-x86_64', ['--version'], 2000) : Promise.resolve({ ok: false }),
-    safeExec('VBoxManage', ['--version'], 2000),
-    platform === 'win32' ? safeExec('wsl', ['--status'], 2500) : Promise.resolve({ ok: false }),
-    platform === 'win32'
-      ? safeExec('powershell.exe', ['-NoProfile', '-Command', '(Get-Command Get-VM -ErrorAction SilentlyContinue) -ne $null'], 2500)
-      : Promise.resolve({ ok: false, stdout: '' })
+    detectCrossPlatformEngines(safeExec, { platform, arch })
   ]);
 
   const hasSnap = platform === 'linux' ? Boolean(snapRes.ok) : false;
-  const engines = [];
-
-  // 1. Docker Engine (AI Sandbox / Container VM)
-  const dockerInfo = dockerVer.ok
-    ? await execDocker(['info', '--format', '{{.ServerVersion}}'], 3000)
-    : { ok: false, stdout: '' };
-  engines.push({
-    id: 'docker',
-    name: 'Docker Sandbox (Linux VM nhẹ)',
-    installed: dockerVer.ok,
-    runnable: dockerInfo.ok,
-    canCreate: dockerInfo.ok,
-    installable: platform === 'linux',
-    version: (dockerInfo.stdout || dockerVer.stdout || '').trim().replace(/^Docker version\s+/i, '').split(',')[0].trim(),
-    detail: dockerInfo.ok
-      ? `Sẵn sàng (${(dockerInfo.stdout || '').trim()})`
-      : dockerVer.ok
-      ? 'Đã cài Docker nhưng daemon chưa chạy hoặc thiếu quyền socket'
-      : 'Chưa cài (khởi chạy sandbox trong 2 giây, hỗ trợ AI & TunLink)'
+  const engines = (crossCaps.engines || []).map((e) => {
+    if (e.id === 'docker') {
+      return {
+        ...e,
+        name: e.label || 'Docker Sandbox (Linux / dockurr KVM)',
+        installable: !e.runnable && platform === 'linux'
+      };
+    }
+    return { ...e, name: e.label || e.name };
   });
 
-  // 2. Multipass (Ubuntu Full VM on KVM / Hyper-V / Apple HV)
-  engines.push({
-    id: 'multipass',
-    name: 'Multipass (Ubuntu Full VM)',
-    installed: mpVer.ok,
-    runnable: mpVer.ok,
-    canCreate: mpVer.ok,
-    installable: platform === 'linux' && hasSnap && hardwareVirt.kvmAvailable,
-    version: mpVer.ok ? (mpVer.stdout.split(/\r?\n/)[0] || '').replace(/^multipass\s+/i, '').trim() : '',
-    detail: mpVer.ok
-      ? 'Sẵn sàng tạo Ubuntu VM đầy đủ nhân riêng'
-      : (platform === 'linux' && hasSnap && hardwareVirt.kvmAvailable)
-      ? 'Chưa cài (có thể cài 1-Click qua Snap + KVM)'
-      : 'Chưa cài'
-  });
-
-  // 3. KVM / Libvirt (Linux)
-  if (platform === 'linux') {
-    const kvmRunnable = Boolean(virshVer.ok && hardwareVirt.kvmAvailable);
-    engines.push({
-      id: 'kvm',
-      name: 'KVM / Libvirt (virsh)',
-      installed: virshVer.ok || qemuVer.ok,
-      runnable: kvmRunnable,
-      canCreate: false,
-      installable: hardwareVirt.kvmAvailable,
-      version: (virshVer.stdout || '').trim(),
-      detail: kvmRunnable
-        ? `Sẵn sàng quản lý VM (virsh ${(virshVer.stdout || '').trim()})`
-        : 'Chưa cài libvirt/qemu-kvm'
-    });
-  }
-
-  // 4. VirtualBox
-  if (vboxVer.ok) {
-    engines.push({
-      id: 'virtualbox',
-      name: 'VirtualBox',
-      installed: true,
-      runnable: true,
-      canCreate: false,
-      installable: false,
-      version: vboxVer.stdout.trim(),
-      detail: `Sẵn sàng (v${vboxVer.stdout.trim()})`
-    });
-  }
-
-  // 5. Windows WSL2 & Hyper-V
-  if (platform === 'win32') {
-    engines.push({
-      id: 'wsl',
-      name: 'WSL2 (Linux VM trên Windows)',
-      installed: wslRes.ok,
-      runnable: wslRes.ok,
-      canCreate: false,
-      installable: false,
-      version: '',
-      detail: wslRes.ok ? 'WSL2 sẵn sàng' : 'Chưa bật WSL2'
-    });
-    const hvOk = hvRes.ok && /true/i.test(hvRes.stdout);
-    engines.push({
-      id: 'hyperv',
-      name: 'Hyper-V',
-      installed: hvOk,
-      runnable: hvOk,
-      canCreate: false,
-      installable: false,
-      version: '',
-      detail: hvOk ? 'Hyper-V sẵn sàng' : 'Chưa bật Hyper-V'
-    });
+  // Refresh docker socket info using sudo fallback when needed
+  const dockerEng = engines.find((e) => e.id === 'docker');
+  if (dockerEng && dockerEng.installed && !dockerEng.runnable) {
+    const dockerInfo = await execDocker(['info', '--format', '{{.ServerVersion}}'], 3000);
+    if (dockerInfo.ok) {
+      dockerEng.runnable = true;
+      dockerEng.canCreate = true;
+      dockerEng.installable = false;
+      dockerEng.version = dockerInfo.stdout.trim();
+      dockerEng.detail = `Sẵn sàng (${dockerInfo.stdout.trim()})`;
+    }
   }
 
   const runnableCreators = engines.filter((e) => e.runnable && e.canCreate);
@@ -343,24 +306,34 @@ export async function detectHostVmCapabilities({ force = false } = {}) {
   const installableEngines = engines.filter((e) => !e.runnable && e.installable);
   const canInstallEngine = installableEngines.length > 0;
   const recommendedEngine =
+    runnableCreators.find((e) => e.recommended)?.id ||
     runnableCreators.find((e) => e.id === 'docker')?.id ||
     runnableCreators[0]?.id ||
+    installableEngines.find((e) => e.recommended)?.id ||
     installableEngines.find((e) => e.id === 'docker')?.id ||
     installableEngines[0]?.id ||
     '';
 
   const result = {
+    os: normalizeHostOs(platform),
     platform,
-    arch,
+    arch: normalizeHostArch(arch),
     cpuCores,
     ramTotalGb,
     ramFreeGb,
     diskFreeGb,
-    hardwareVirt,
+    hardwareVirt: {
+      ...hardwareVirt,
+      type: crossCaps.hwVirt?.type || hardwareVirt.type || (hardwareVirt.kvmAvailable ? 'kvm' : 'none'),
+      devKvm: Boolean(crossCaps.hwVirt?.devKvm ?? hardwareVirt.kvmAvailable)
+    },
+    hwVirt: crossCaps.hwVirt,
+    disks: crossCaps.disks || [],
     hasSnap,
     canCreateVm,
     canInstallEngine,
     recommendedEngine,
+    recommended: engines.filter((e) => e.recommended).map((e) => e.id),
     engines
   };
   _vmCapCache = { at: Date.now(), data: result };
@@ -368,27 +341,38 @@ export async function detectHostVmCapabilities({ force = false } = {}) {
 }
 
 /**
- * Install or enable a VM engine on this host (using saved encrypted sudo password if available).
+ * Install or enable a VM engine on this host (using sudo -n when adminPrivileged or saved encrypted sudo password).
  */
-export async function installLocalVmEngine(engineId, { sudoPassword = '' } = {}) {
+export async function installLocalVmEngine(engineId, { sudoPassword = '', hubRoot = '', adminPrivileged = false } = {}) {
   invalidateVmCapabilitiesCache();
   const eng = String(engineId || 'docker').toLowerCase().trim();
   const platform = process.platform;
+  const runAdmin = async (script, timeoutMs = 240000) => {
+    if (adminPrivileged && platform === 'linux' && !sudoPassword) {
+      const r = await safeExec('sudo', ['-n', 'bash', '-lc', script], timeoutMs);
+      if (r.ok) return r;
+    }
+    return runLinuxAdminCommand(script, sudoPassword, timeoutMs);
+  };
+
+  if (hubRoot) {
+    try { ensureHubStructure(hubRoot); } catch {}
+  }
 
   if (platform === 'win32') {
+    const winCmd = VM_ENGINES_CATALOG[eng]?.installer?.windows?.command || 'winget install Docker.DockerDesktop';
     return {
       ok: false,
-      error: eng === 'multipass'
-        ? 'Trên Windows, hãy cài Multipass hoặc Docker Desktop: chạy `winget install Canonical.Multipass` hoặc `winget install Docker.DockerDesktop`.'
-        : 'Trên Windows, hãy cài Docker Desktop (`winget install Docker.DockerDesktop`) hoặc bật WSL2 (`wsl --install`).'
+      installCommand: winCmd,
+      error: `Trên Windows, hãy chạy lệnh cài đặt: \`${winCmd}\`.`
     };
   }
   if (platform === 'darwin') {
+    const macCmd = VM_ENGINES_CATALOG[eng]?.installer?.macos?.command || 'brew install --cask docker';
     return {
       ok: false,
-      error: eng === 'multipass'
-        ? 'Trên macOS, hãy cài Multipass qua Homebrew: `brew install --cask multipass`.'
-        : 'Trên macOS, hãy cài Docker Desktop (`brew install --cask docker`) hoặc OrbStack (`brew install --cask orbstack`).'
+      installCommand: macCmd,
+      error: `Trên macOS, hãy chạy lệnh cài đặt: \`${macCmd}\`.`
     };
   }
   if (platform !== 'linux') {
@@ -408,9 +392,9 @@ export async function installLocalVmEngine(engineId, { sudoPassword = '' } = {})
       currentUser ? `usermod -aG docker "${currentUser}" || true` : 'true',
       'chmod 666 /var/run/docker.sock || true'
     ].join(' && ');
-    const r = await runLinuxAdminCommand(script, sudoPassword, 240000);
+    const r = await runAdmin(script, 240000);
     if (!r.ok) return r;
-    const capabilities = await detectHostVmCapabilities();
+    const capabilities = await detectHostVmCapabilities({ force: true });
     return {
       ok: true,
       engine: 'docker',
@@ -428,9 +412,9 @@ export async function installLocalVmEngine(engineId, { sudoPassword = '' } = {})
       'snap install multipass',
       currentUser && fs.existsSync('/dev/kvm') ? `usermod -aG kvm "${currentUser}" || true` : 'true'
     ].join(' && ');
-    const r = await runLinuxAdminCommand(script, sudoPassword, 300000);
+    const r = await runAdmin(script, 300000);
     if (!r.ok) return r;
-    const capabilities = await detectHostVmCapabilities();
+    const capabilities = await detectHostVmCapabilities({ force: true });
     return {
       ok: true,
       engine: 'multipass',
@@ -443,18 +427,46 @@ export async function installLocalVmEngine(engineId, { sudoPassword = '' } = {})
     const script = [
       'export DEBIAN_FRONTEND=noninteractive',
       'apt-get update -qq',
-      'apt-get install -y qemu-kvm libvirt-daemon-system libvirt-clients cloud-image-utils',
+      'apt-get install -y qemu-kvm libvirt-daemon-system libvirt-clients virtinst cloud-image-utils',
       'systemctl enable --now libvirtd',
       currentUser ? `usermod -aG libvirt,kvm "${currentUser}" || true` : 'true'
     ].join(' && ');
-    const r = await runLinuxAdminCommand(script, sudoPassword, 240000);
+    const r = await runAdmin(script, 240000);
     if (!r.ok) return r;
-    const capabilities = await detectHostVmCapabilities();
+    const capabilities = await detectHostVmCapabilities({ force: true });
     return {
       ok: true,
       engine: 'kvm',
       capabilities,
       message: '✅ Đã cài đặt KVM / Libvirt (virsh + qemu-kvm) thành công!'
+    };
+  }
+
+  if (eng === 'quickemu') {
+    const script = [
+      'export DEBIAN_FRONTEND=noninteractive',
+      'apt-get update -qq',
+      'apt-get install -y quickemu || (apt-get install -y software-properties-common && add-apt-repository -y ppa:flexiondotorg/quickemu && apt-get update -qq && apt-get install -y quickemu)'
+    ].join(' && ');
+    const r = await runAdmin(script, 240000);
+    if (!r.ok) return r;
+    const capabilities = await detectHostVmCapabilities({ force: true });
+    return { ok: true, engine: 'quickemu', capabilities, message: '✅ Đã cài đặt Quickemu thành công!' };
+  }
+
+  if (eng === 'virtualbox') {
+    const script = 'export DEBIAN_FRONTEND=noninteractive && apt-get update -qq && apt-get install -y virtualbox';
+    const r = await runAdmin(script, 240000);
+    if (!r.ok) return r;
+    const capabilities = await detectHostVmCapabilities({ force: true });
+    return { ok: true, engine: 'virtualbox', capabilities, message: '✅ Đã cài đặt Oracle VirtualBox thành công!' };
+  }
+
+  if (eng === 'vmware') {
+    return {
+      ok: false,
+      installCommand: 'Tải bundle VMware Workstation và đặt vào kho chung NAS/installers/linux/',
+      error: 'VMware Workstation cần bộ cài bản quyền (.bundle). Hãy đặt file cài vào kho chung NAS hoặc cài thủ công.'
     };
   }
 
@@ -517,6 +529,10 @@ export async function listLocalVms({ dataDir = DATA_DIR } = {}) {
       tunlinkNodeId: saved?.tunlinkNodeId || '',
       tunlinkNodeName: saved?.tunlinkNodeName || '',
       purpose: saved?.purpose || '',
+      storagePath: saved?.storagePath || '',
+      goldenImageId: saved?.goldenImageId || '',
+      execTransport: saved?.execTransport || (baseVm.engine === 'docker' ? 'docker-exec' : baseVm.engine === 'multipass' ? 'multipass-exec' : baseVm.engine === 'wsl' ? 'wsl-exec' : 'ssh'),
+      remote: saved?.remote || null,
       managedByTunLink,
       createdAt: baseVm.createdAt || saved?.createdAt || null
     };
@@ -724,24 +740,215 @@ export async function getLocalVmStatus({ nodeId = '', nodeName = '', dataDir = D
   };
 }
 
+async function isTcpPortFree(port) {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.once('error', () => resolve(false));
+    srv.listen(port, '0.0.0.0', () => {
+      srv.close(() => resolve(true));
+    });
+  });
+}
+
+function collectUsedVmPorts(meta = { vms: {} }) {
+  const used = new Set();
+  for (const vm of Object.values(meta?.vms || {})) {
+    const r = vm?.remote;
+    if (!r || typeof r !== 'object') continue;
+    for (const key of ['novncPort', 'sshPort', 'vncPort', 'rdpPort']) {
+      const p = Number(r[key]);
+      if (Number.isInteger(p) && p > 0) used.add(p);
+    }
+  }
+  return used;
+}
+
+export async function allocateVmPorts(meta = { vms: {} }, preferred = { novnc: 8006, ssh: 2222, vnc: 5900, rdp: 3389 }, { checkListening = true } = {}) {
+  const used = collectUsedVmPorts(meta);
+  const pickFree = async (startPort) => {
+    if (!startPort) return null;
+    let candidate = Number(startPort);
+    for (let i = 0; i < 200; i += 1) {
+      if (!used.has(candidate) && (!checkListening || await isTcpPortFree(candidate))) {
+        used.add(candidate);
+        return candidate;
+      }
+      candidate += 1;
+    }
+    throw new Error(`Không tìm được port trống quanh cổng ${startPort}.`);
+  };
+  return {
+    novncPort: preferred.novnc ? await pickFree(preferred.novnc) : null,
+    sshPort: preferred.ssh ? await pickFree(preferred.ssh) : null,
+    vncPort: preferred.vnc ? await pickFree(preferred.vnc) : null,
+    rdpPort: preferred.rdp ? await pickFree(preferred.rdp) : null
+  };
+}
+
+function isDockurrTemplate(tpl) {
+  return Boolean(tpl && (tpl.artifact?.type === 'dockurr' || /^dockurr\//i.test(tpl.dockerImage || tpl.artifact?.source || '')));
+}
+
+export function buildDockurrCreatePlan({
+  name,
+  template = 'macos-15-sequoia',
+  cpus,
+  ramGb,
+  diskGb,
+  storagePath = '',
+  ports = {},
+  kvmAvailable = process.platform === 'linux' ? fs.existsSync('/dev/kvm') : false,
+  hostOs = normalizeHostOs(),
+  hostArch = normalizeHostArch()
+} = {}) {
+  const cleanName = validateVmName(name);
+  const tpl = resolveOsTemplate(template);
+  const isMac = tpl.family === 'macos';
+  const isWin = tpl.family === 'windows';
+  const image = isMac ? 'dockurr/macos' : (isWin ? 'dockurr/windows' : (tpl.dockerImage || 'dockurr/macos'));
+  const versionEnv = String(tpl.artifact?.versionEnv || (isMac ? '15' : '11'));
+  const finalCpus = clampInt(cpus, 1, 64, tpl.defaults?.cpus || 4);
+  const finalRamGb = clampFloat(ramGb, 1, 256, tpl.defaults?.ramGb || 8);
+  const finalDiskGb = clampInt(diskGb, 16, 2000, tpl.defaults?.diskGb || 64);
+  const resolvedStorage = storagePath || path.join(DATA_DIR, 'vms-runtime', cleanName, 'storage');
+
+  const novncPort = Number(ports.novncPort) || 8006;
+  const sshPort = isMac ? (Number(ports.sshPort) || 2222) : null;
+  const vncPort = isMac ? (Number(ports.vncPort) || 5900) : null;
+  const rdpPort = isWin ? (Number(ports.rdpPort) || 3389) : null;
+
+  const warnings = [];
+  if (tpl.warning) warnings.push(tpl.warning);
+  if (hostOs === 'linux' && !kvmAvailable) {
+    warnings.push('Máy Linux chưa bật /dev/kvm — dockurr/macos và dockurr/windows cần KVM để chạy mượt.');
+  }
+
+  const env = {
+    VERSION: versionEnv,
+    CPU_CORES: String(finalCpus),
+    RAM_SIZE: `${finalRamGb}G`,
+    DISK_SIZE: `${finalDiskGb}G`
+  };
+
+  const dockerArgs = [
+    'run', '-d',
+    '--name', cleanName,
+    '--hostname', cleanName,
+    '--label', 'tunlink.vm=1',
+    '--label', `tunlink.template=${tpl.id}`,
+    '--label', 'tunlink.dockurr=1',
+    '--cap-add', 'NET_ADMIN',
+    '--stop-timeout', '120',
+    '--restart', 'unless-stopped',
+    '-e', `VERSION=${env.VERSION}`,
+    '-e', `CPU_CORES=${env.CPU_CORES}`,
+    '-e', `RAM_SIZE=${env.RAM_SIZE}`,
+    '-e', `DISK_SIZE=${env.DISK_SIZE}`,
+    '-p', `${novncPort}:8006`,
+    '-v', `${resolvedStorage}:/storage`
+  ];
+  if (kvmAvailable) {
+    dockerArgs.push('--device=/dev/kvm');
+  }
+  if (hostOs === 'linux' && fs.existsSync('/dev/net/tun')) {
+    dockerArgs.push('--device=/dev/net/tun');
+  }
+  if (sshPort) dockerArgs.push('-p', `${sshPort}:22`);
+  if (vncPort) dockerArgs.push('-p', `${vncPort}:5900`);
+  if (rdpPort) dockerArgs.push('-p', `${rdpPort}:3389`);
+  dockerArgs.push(image);
+
+  return {
+    engine: 'docker',
+    template: tpl.id,
+    family: tpl.family,
+    image,
+    hostOs,
+    hostArch,
+    cpus: finalCpus,
+    ramGb: finalRamGb,
+    diskGb: finalDiskGb,
+    storagePath: resolvedStorage,
+    env,
+    ports: { novncPort, sshPort, vncPort, rdpPort },
+    dockerArgs,
+    warnings,
+    execTransport: isMac || isWin ? 'ssh' : 'docker-exec',
+    sshUser: isMac ? 'docker' : (isWin ? 'Docker' : 'root')
+  };
+}
+
+function getDefaultHostIp() {
+  const ifaces = os.networkInterfaces();
+  for (const list of Object.values(ifaces || {})) {
+    for (const info of list || []) {
+      if (info && info.family === 'IPv4' && !info.internal) {
+        return info.address;
+      }
+    }
+  }
+  return '127.0.0.1';
+}
+
 /**
- * Create a new VM / AI Sandbox using Docker or Multipass.
+ * Create a new VM / AI Sandbox using Docker (including dockurr/macos & dockurr/windows) or Multipass.
  */
 export async function createLocalVm({
   name,
   engine = '',
-  template = 'ubuntu-ai',
+  template = 'ubuntu-24.04-ai',
   image = '',
   cpus,
   ramGb,
   diskGb,
+  storagePath = '',
+  runtimeStorageDir = '',
+  goldenImageId = '',
+  hubRoot = '',
+  dryRun = false,
   allowAiUse = true,
   purpose = '',
   dataDir = DATA_DIR
 } = {}) {
   const cleanName = validateVmName(name);
+  const resolvedTpl = resolveOsTemplate(template);
+  const tpl = VM_TEMPLATES[template] || resolvedTpl;
+  const isDockurr = isDockurrTemplate(resolvedTpl);
+  const meta = loadVmsMeta(dataDir);
+
+  if (dryRun && isDockurr) {
+    const ports = await allocateVmPorts(
+      meta,
+      {
+        novnc: resolvedTpl.remotePresets?.novncPort || 8006,
+        ssh: resolvedTpl.remotePresets?.sshPort ? 2222 : null,
+        vnc: resolvedTpl.remotePresets?.vncPort || null,
+        rdp: resolvedTpl.remotePresets?.rdpPort || null
+      },
+      { checkListening: false }
+    );
+    const targetStorage = storagePath || path.join(runtimeStorageDir || path.join(dataDir, 'vms-runtime'), cleanName, 'storage');
+    const guard = checkDiskCapGuard({ paths: [targetStorage], maxUsedPercent: OS_DISK_HARD_CAP_PERCENT });
+    const plan = buildDockurrCreatePlan({
+      name: cleanName,
+      template: resolvedTpl.id,
+      cpus,
+      ramGb,
+      diskGb,
+      storagePath: targetStorage,
+      ports
+    });
+    if (!guard.allowed) plan.warnings.push(guard.reason);
+    return {
+      ok: true,
+      dryRun: true,
+      plan,
+      message: `Dry-run thành công cho "${cleanName}" (${plan.image}, VERSION=${plan.env.VERSION}).`
+    };
+  }
+
   invalidateVmCapabilitiesCache();
-  const tpl = VM_TEMPLATES[template] || VM_TEMPLATES['ubuntu-ai'];
   const caps = await detectHostVmCapabilities();
 
   let chosenEngine = String(engine || '').toLowerCase().trim();
@@ -757,14 +964,82 @@ export async function createLocalVm({
     throw new Error(`Engine "${chosenEngine}" trên máy này chưa sẵn sàng. Hãy cài hoặc bật "${chosenEngine}" trước.`);
   }
 
-  const finalCpus = clampInt(cpus, 1, Math.max(1, caps.cpuCores), tpl.defaultCpus);
-  const finalRamGb = clampFloat(ramGb, 0.5, Math.max(1, caps.ramTotalGb), tpl.defaultRamGb);
-  const finalDiskGb = clampInt(diskGb, 5, 200, tpl.defaultDiskGb);
+  const finalCpus = clampInt(cpus, 1, Math.max(1, caps.cpuCores), tpl.defaultCpus || 2);
+  const finalRamGb = clampFloat(ramGb, 0.5, Math.max(1, caps.ramTotalGb), tpl.defaultRamGb || 4);
+  const finalDiskGb = clampInt(diskGb, 5, 2000, tpl.defaultDiskGb || 20);
   const finalImage = image
     ? validateVmImage(image)
-    : (chosenEngine === 'docker' ? tpl.dockerImage : tpl.multipassImage);
+    : (chosenEngine === 'docker' ? (tpl.dockerImage || resolvedTpl.dockerImage || 'ubuntu:24.04') : (tpl.multipassImage || '24.04'));
 
-  if (chosenEngine === 'docker') {
+  const targetStorage = storagePath || path.join(runtimeStorageDir || path.join(dataDir, 'vms-runtime'), cleanName, 'storage');
+  if (isDockurr || goldenImageId || storagePath) {
+    const guard = checkDiskCapGuard({ paths: [targetStorage], maxUsedPercent: OS_DISK_HARD_CAP_PERCENT });
+    if (!guard.allowed) {
+      throw new Error(guard.reason || `Ổ OS vượt trần ${OS_DISK_HARD_CAP_PERCENT}% — không thể tạo VM tại "${targetStorage}".`);
+    }
+    fs.mkdirSync(targetStorage, { recursive: true });
+    if (goldenImageId && hubRoot) {
+      await restoreGoldenImageToDir({ hubRoot, goldenId: goldenImageId, destDir: targetStorage });
+    }
+  }
+
+  let remoteInfo = null;
+  let execTransport = chosenEngine === 'docker' ? 'docker-exec' : 'multipass-exec';
+  let sshUser = 'root';
+
+  if (dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      plan: {
+        engine: chosenEngine,
+        template: tpl.id,
+        image: finalImage,
+        cpus: finalCpus,
+        ramGb: finalRamGb,
+        diskGb: finalDiskGb,
+        storagePath: targetStorage,
+        goldenImageId
+      },
+      message: `Dry-run thành công cho "${cleanName}" (${chosenEngine} • ${finalImage}).`
+    };
+  }
+
+  if (chosenEngine === 'docker' && isDockurr) {
+    const ports = await allocateVmPorts(meta, {
+      novnc: resolvedTpl.remotePresets?.novncPort || 8006,
+      ssh: resolvedTpl.remotePresets?.sshPort ? 2222 : null,
+      vnc: resolvedTpl.remotePresets?.vncPort || null,
+      rdp: resolvedTpl.remotePresets?.rdpPort || null
+    });
+    const plan = buildDockurrCreatePlan({
+      name: cleanName,
+      template: resolvedTpl.id,
+      cpus: finalCpus,
+      ramGb: finalRamGb,
+      diskGb: finalDiskGb,
+      storagePath: targetStorage,
+      ports,
+      kvmAvailable: Boolean(caps.hardwareVirt?.kvmAvailable)
+    });
+    const r = await execDocker(plan.dockerArgs, 240000);
+    if (!r.ok) {
+      throw new Error(r.stderr || r.error || `Không tạo được dockurr VM "${cleanName}".`);
+    }
+    const lanIp = getDefaultHostIp();
+    execTransport = plan.execTransport;
+    sshUser = plan.sshUser;
+    remoteInfo = {
+      novncPort: plan.ports.novncPort,
+      novncUrl: `http://${lanIp}:${plan.ports.novncPort}`,
+      sshPort: plan.ports.sshPort,
+      sshUser,
+      vncPort: plan.ports.vncPort,
+      rdpPort: plan.ports.rdpPort,
+      lanIp,
+      tailscaleIp: ''
+    };
+  } else if (chosenEngine === 'docker') {
     const args = [
       'run', '-d',
       '--name', cleanName,
@@ -774,10 +1049,12 @@ export async function createLocalVm({
       '--add-host=host.docker.internal:host-gateway',
       '--cpus', String(finalCpus),
       '--memory', `${finalRamGb}g`,
-      '--restart', 'unless-stopped',
-      finalImage,
-      'sleep', 'infinity'
+      '--restart', 'unless-stopped'
     ];
+    if (storagePath || goldenImageId) {
+      args.push('-v', `${targetStorage}:/workspace`);
+    }
+    args.push(finalImage, 'sleep', 'infinity');
     const r = await execDocker(args, 240000);
     if (!r.ok) {
       throw new Error(r.stderr || r.error || `Không tạo được Docker VM "${cleanName}".`);
@@ -796,7 +1073,6 @@ export async function createLocalVm({
     }
   }
 
-  const meta = loadVmsMeta(dataDir);
   const key = makeVmKey(chosenEngine, cleanName);
   meta.vms[key] = {
     key,
@@ -807,6 +1083,10 @@ export async function createLocalVm({
     cpus: finalCpus,
     ramGb: finalRamGb,
     diskGb: finalDiskGb,
+    storagePath: (isDockurr || storagePath || goldenImageId) ? targetStorage : '',
+    goldenImageId: String(goldenImageId || ''),
+    execTransport,
+    remote: remoteInfo,
     allowAiUse: allowAiUse !== false,
     purpose: String(purpose || '').trim().slice(0, 200),
     tunlinkConnected: false,
@@ -828,6 +1108,9 @@ export async function createLocalVm({
     cpus: finalCpus,
     ramGb: finalRamGb,
     diskGb: finalDiskGb,
+    storagePath: meta.vms[key].storagePath,
+    remote: remoteInfo,
+    execTransport,
     allowAiUse: allowAiUse !== false
   };
 
@@ -839,9 +1122,147 @@ export async function createLocalVm({
 }
 
 /**
- * Start, stop, restart, delete, or toggle AI permission on a local VM.
+ * Clone a local VM (or create from a Golden Image) with fresh non-conflicting remote ports.
+ * Uses EXDEV-safe sha256-verified copy for storage-backed VMs.
  */
-export async function controlLocalVm({ name, engine, action, allowAiUse, dataDir = DATA_DIR } = {}) {
+export async function cloneLocalVm({
+  sourceName,
+  sourceEngine = 'docker',
+  newName,
+  targetStorageDir = '',
+  goldenImageId = '',
+  hubRoot = '',
+  dataDir = DATA_DIR
+} = {}) {
+  const srcClean = validateVmName(sourceName || 'golden');
+  const dstClean = validateVmName(newName);
+  const eng = String(sourceEngine || 'docker').toLowerCase().trim();
+  const meta = loadVmsMeta(dataDir);
+  const srcKey = makeVmKey(eng, srcClean);
+  const srcMeta = meta.vms?.[srcKey] || null;
+
+  if (goldenImageId && hubRoot) {
+    return createLocalVm({
+      name: dstClean,
+      engine: eng,
+      template: srcMeta?.template || 'ubuntu-24.04-ai',
+      cpus: srcMeta?.cpus,
+      ramGb: srcMeta?.ramGb,
+      diskGb: srcMeta?.diskGb,
+      runtimeStorageDir: targetStorageDir,
+      goldenImageId,
+      hubRoot,
+      allowAiUse: srcMeta?.allowAiUse !== false,
+      dataDir
+    });
+  }
+
+  if (eng !== 'docker') {
+    throw new Error(`Hiện chỉ hỗ trợ clone trực tiếp cho Docker/dockurr VM (không hỗ trợ engine "${eng}").`);
+  }
+
+  const baseStorageDir = targetStorageDir || path.join(dataDir, 'vms-runtime');
+  const dstStorage = path.join(baseStorageDir, dstClean, 'storage');
+
+  if (srcMeta?.storagePath && fs.existsSync(srcMeta.storagePath)) {
+    const guard = checkDiskCapGuard({ paths: [dstStorage], maxUsedPercent: OS_DISK_HARD_CAP_PERCENT });
+    if (!guard.allowed) {
+      throw new Error(guard.reason || `Chặn clone vì ổ OS vượt trần ${OS_DISK_HARD_CAP_PERCENT}%.`);
+    }
+    await safeCrossDeviceCopy(srcMeta.storagePath, dstStorage, { removeSource: false });
+    const ports = await allocateVmPorts(meta, {
+      novnc: srcMeta.remote?.novncPort ? 8006 : null,
+      ssh: srcMeta.remote?.sshPort ? 2222 : null,
+      vnc: srcMeta.remote?.vncPort ? 5900 : null,
+      rdp: srcMeta.remote?.rdpPort ? 3389 : null
+    });
+    const plan = buildDockurrCreatePlan({
+      name: dstClean,
+      template: srcMeta.template || 'macos-15-sequoia',
+      cpus: srcMeta.cpus,
+      ramGb: srcMeta.ramGb,
+      diskGb: srcMeta.diskGb,
+      storagePath: dstStorage,
+      ports
+    });
+    const r = await execDocker(plan.dockerArgs, 240000);
+    if (!r.ok) throw new Error(r.stderr || r.error || `Không clone được VM "${dstClean}".`);
+    const lanIp = getDefaultHostIp();
+    const dstKey = makeVmKey('docker', dstClean);
+    meta.vms[dstKey] = {
+      ...srcMeta,
+      key: dstKey,
+      name: dstClean,
+      storagePath: dstStorage,
+      remote: {
+        novncPort: plan.ports.novncPort,
+        novncUrl: `http://${lanIp}:${plan.ports.novncPort}`,
+        sshPort: plan.ports.sshPort,
+        sshUser: plan.sshUser,
+        vncPort: plan.ports.vncPort,
+        rdpPort: plan.ports.rdpPort,
+        lanIp,
+        tailscaleIp: ''
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    saveVmsMeta(meta, dataDir);
+    return { ok: true, vm: meta.vms[dstKey], message: `✅ Đã clone "${srcClean}" → "${dstClean}" thành công!` };
+  }
+
+  // Standard Docker Linux container clone via docker commit + run
+  const cloneTag = `tunlink-clone-${dstClean.toLowerCase()}:latest`;
+  const commitRes = await execDocker(['commit', srcClean, cloneTag], 120000);
+  if (!commitRes.ok) {
+    throw new Error(commitRes.stderr || commitRes.error || `Không commit được container "${srcClean}" để clone.`);
+  }
+  const finalCpus = clampInt(srcMeta?.cpus, 1, Math.max(1, os.cpus().length), 2);
+  const finalRamGb = clampFloat(srcMeta?.ramGb, 0.5, 256, 2);
+  const runArgs = [
+    'run', '-d',
+    '--name', dstClean,
+    '--hostname', dstClean,
+    '--label', 'tunlink.vm=1',
+    '--label', `tunlink.template=${srcMeta?.template || 'ubuntu-24.04-ai'}`,
+    '--add-host=host.docker.internal:host-gateway',
+    '--cpus', String(finalCpus),
+    '--memory', `${finalRamGb}g`,
+    '--restart', 'unless-stopped',
+    cloneTag,
+    'sleep', 'infinity'
+  ];
+  const runRes = await execDocker(runArgs, 120000);
+  if (!runRes.ok) {
+    throw new Error(runRes.stderr || runRes.error || `Không tạo được container clone "${dstClean}".`);
+  }
+  const dstKey = makeVmKey('docker', dstClean);
+  meta.vms[dstKey] = {
+    key: dstKey,
+    name: dstClean,
+    engine: 'docker',
+    template: srcMeta?.template || 'ubuntu-24.04-ai',
+    image: cloneTag,
+    cpus: finalCpus,
+    ramGb: finalRamGb,
+    diskGb: srcMeta?.diskGb || 20,
+    storagePath: '',
+    goldenImageId: '',
+    execTransport: 'docker-exec',
+    remote: null,
+    allowAiUse: srcMeta?.allowAiUse !== false,
+    purpose: `Clone từ ${srcClean}`,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+  saveVmsMeta(meta, dataDir);
+  return { ok: true, vm: meta.vms[dstKey], message: `✅ Đã clone "${srcClean}" → "${dstClean}" thành công!` };
+}
+
+/**
+ * Start, stop, restart, delete (with optional purgeDisk), remote-info, or toggle AI permission on a local VM.
+ */
+export async function controlLocalVm({ name, engine, action, allowAiUse, purgeDisk = false, tailscaleIp = '', dataDir = DATA_DIR } = {}) {
   const cleanName = validateVmName(name);
   invalidateVmCapabilitiesCache();
   const eng = String(engine || '').toLowerCase().trim();
@@ -850,12 +1271,33 @@ export async function controlLocalVm({ name, engine, action, allowAiUse, dataDir
   if (!VALID_VM_ENGINES.has(eng)) {
     throw new Error(`Engine máy ảo không hợp lệ: ${eng}`);
   }
-  if (!['start', 'stop', 'restart', 'delete', 'toggle-ai'].includes(act)) {
+  if (!['start', 'stop', 'restart', 'delete', 'toggle-ai', 'remote-info'].includes(act)) {
     throw new Error(`Thao tác máy ảo không hợp lệ: ${act}`);
   }
 
   const key = makeVmKey(eng, cleanName);
   const meta = loadVmsMeta(dataDir);
+
+  if (act === 'remote-info') {
+    const saved = meta.vms?.[key];
+    const lanIp = saved?.remote?.lanIp || getDefaultHostIp();
+    const r = saved?.remote || {};
+    const ipForUrl = tailscaleIp || r.tailscaleIp || lanIp;
+    return {
+      ok: true,
+      name: cleanName,
+      engine: eng,
+      remote: {
+        ...r,
+        lanIp,
+        tailscaleIp: tailscaleIp || r.tailscaleIp || '',
+        novncUrl: r.novncPort ? `http://${ipForUrl}:${r.novncPort}` : '',
+        sshCmd: r.sshPort ? `ssh -p ${r.sshPort} ${r.sshUser || 'docker'}@${ipForUrl}` : '',
+        vncAddr: r.vncPort ? `${ipForUrl}:${r.vncPort}` : '',
+        rdpAddr: r.rdpPort ? `${ipForUrl}:${r.rdpPort}` : ''
+      }
+    };
+  }
 
   if (act === 'toggle-ai') {
     const prev = meta.vms[key] || { key, name: cleanName, engine: eng, createdAt: new Date().toISOString() };
@@ -928,13 +1370,31 @@ export async function controlLocalVm({ name, engine, action, allowAiUse, dataDir
       delete: `Remove-VM -Name '${safePsName}' -Force`
     };
     res = await safeExec('powershell.exe', ['-NoProfile', '-Command', cmdMap[act]], 45000);
+  } else {
+    return { ok: false, error: `Engine "${eng}" chưa hỗ trợ thao tác ${act} tự động.` };
   }
 
   if (!res?.ok) {
     throw new Error(res?.stderr || res?.error || `Thao tác ${act} trên máy ảo "${cleanName}" thất bại.`);
   }
 
+  let purgedPath = '';
   if (act === 'delete') {
+    const savedStorage = String(meta.vms[key]?.storagePath || '').trim();
+    const savedImg = String(meta.vms[key]?.image || '').trim();
+    if (purgeDisk && savedStorage && fs.existsSync(savedStorage)) {
+      const normalized = path.resolve(savedStorage);
+      if (
+        (normalized.includes(`${path.sep}vms-runtime${path.sep}`) || normalized.includes(`${path.sep}TunLink-VMs${path.sep}`) || normalized.includes(`${path.sep}${HUB_DIR_NAME}${path.sep}`)) &&
+        normalized.endsWith(`${path.sep}storage`)
+      ) {
+        fs.rmSync(path.dirname(normalized), { recursive: true, force: true });
+        purgedPath = path.dirname(normalized);
+      }
+    }
+    if (purgeDisk && eng === 'docker' && savedImg.startsWith('tunlink-clone-')) {
+      await execDocker(['rmi', savedImg], 15000).catch(() => {});
+    }
     delete meta.vms[key];
     saveVmsMeta(meta, dataDir);
   }
@@ -943,13 +1403,16 @@ export async function controlLocalVm({ name, engine, action, allowAiUse, dataDir
     start: `▶️ Đã bật máy ảo "${cleanName}"!`,
     stop: `⏹️ Đã tắt máy ảo "${cleanName}"!`,
     restart: `🔄 Đã khởi động lại máy ảo "${cleanName}"!`,
-    delete: `🗑️ Đã xóa máy ảo "${cleanName}"!`
+    delete: purgedPath
+      ? `🗑️ Đã xóa máy ảo "${cleanName}" và dọn ổ ảo (${purgedPath})!`
+      : `🗑️ Đã xóa máy ảo "${cleanName}"!`
   };
-  return { ok: true, message: labelMap[act] };
+  return { ok: true, purgedPath, message: labelMap[act] };
 }
 
 /**
- * Execute a shell command inside a running local VM (docker / multipass / wsl).
+ * Execute a shell command inside a running local VM.
+ * Smart transport: docker exec for Linux containers, multipass exec, wsl, or SSH for KVM/dockurr/macOS/Windows.
  */
 export async function execInLocalVm({
   name,
@@ -966,20 +1429,31 @@ export async function execInLocalVm({
   const cmd = String(command || '').trim();
   if (!cmd) throw new Error('Thiếu lệnh cần chạy trong máy ảo.');
 
+  const meta = loadVmsMeta(dataDir);
+  const key = makeVmKey(eng, cleanName);
+  const savedMeta = meta.vms?.[key] || null;
+
   if (forAi) {
-    const vms = await listLocalVms({ dataDir });
-    const found = vms.find((v) => v.name === cleanName && v.engine === eng);
-    if (!found) {
-      throw new Error(`Không tìm thấy máy ảo "${cleanName}" (${eng}).`);
-    }
-    if (found.allowAiUse === false) {
+    if (savedMeta && savedMeta.allowAiUse === false) {
       throw new Error(`Máy ảo "${cleanName}" đang tắt quyền cho AI sử dụng.`);
+    }
+    if (!savedMeta) {
+      const vms = await listLocalVms({ dataDir });
+      const found = vms.find((v) => v.name === cleanName && v.engine === eng);
+      if (!found) {
+        throw new Error(`Không tìm thấy máy ảo "${cleanName}" (${eng}).`);
+      }
+      if (found.allowAiUse !== true) {
+        throw new Error(`Máy ảo "${cleanName}" đang tắt quyền cho AI sử dụng.`);
+      }
     }
   }
 
   const startedAt = Date.now();
+  const transport = savedMeta?.execTransport || (eng === 'docker' ? 'docker-exec' : eng === 'multipass' ? 'multipass-exec' : eng === 'wsl' ? 'wsl-exec' : 'ssh');
   let res;
-  if (eng === 'docker') {
+
+  if (transport === 'docker-exec' && eng === 'docker') {
     const args = ['exec'];
     for (const [k, v] of Object.entries(envVars || {})) {
       if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) {
@@ -988,21 +1462,43 @@ export async function execInLocalVm({
     }
     args.push(cleanName, '/bin/sh', '-lc', cmd);
     res = await execDocker(args, timeoutMs);
-  } else if (eng === 'multipass') {
+  } else if (transport === 'multipass-exec' || eng === 'multipass') {
     const envAssigns = Object.entries(envVars || {})
       .filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
       .map(([k, v]) => `export ${k}=${shellQuote(String(v ?? ''))}`)
       .join('; ');
     const wrapped = envAssigns ? `${envAssigns}; ${cmd}` : cmd;
     res = await safeExec('multipass', ['exec', cleanName, '--', '/bin/bash', '-lc', wrapped], timeoutMs);
-  } else if (eng === 'wsl') {
+  } else if (transport === 'wsl-exec' || eng === 'wsl') {
     res = await safeExec('wsl', ['-d', cleanName, '--', 'sh', '-lc', cmd], timeoutMs);
+  } else if (transport === 'ssh' || ['kvm', 'quickemu', 'vmware', 'virtualbox', 'utm', 'hyperv'].includes(eng)) {
+    const sshPort = Number(savedMeta?.remote?.sshPort) || 22;
+    const sshUser = String(savedMeta?.remote?.sshUser || 'docker').trim();
+    const sshHost = String(savedMeta?.remote?.sshHost || '127.0.0.1').trim();
+    res = await safeExec(
+      'ssh',
+      [
+        '-o', 'StrictHostKeyChecking=no',
+        '-o', 'UserKnownHostsFile=/dev/null',
+        '-o', 'BatchMode=yes',
+        '-o', 'ConnectTimeout=8',
+        '-p', String(sshPort),
+        `${sshUser}@${sshHost}`,
+        '--',
+        cmd
+      ],
+      timeoutMs
+    );
+    if (!res.ok && !res.stderr.trim()) {
+      res.stderr = `SSH tới guest "${cleanName}" (${sshUser}@${sshHost}:${sshPort}) chưa sẵn sàng hoặc thiếu SSH key.`;
+    }
   } else {
     throw new Error(`Engine "${eng}" chưa hỗ trợ chạy lệnh trực tiếp qua TunLink.`);
   }
 
   return {
     ok: Boolean(res.ok),
+    transport,
     exitCode: res.ok ? 0 : (typeof res.code === 'number' ? res.code : 1),
     stdout: String(res.stdout || '').slice(0, 12000),
     stderr: String(res.stderr || res.error || '').slice(0, 4000),
