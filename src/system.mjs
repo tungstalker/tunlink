@@ -623,7 +623,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
   }
 
   systemProfileInFlight = (async () => {
-    const [gpu, agents, ollama, strata, basalt, magnitude, unsloth, gpt4all, rdpPortOpen, vncPortOpen, rustdesk, crossdesk, tailscale, telemetry] = await Promise.all([
+    const [gpu, agents, ollama, strata, basalt, magnitude, unsloth, gpt4all, rdpPortOpen, vncPortOpen, sshPortOpen, rustdesk, crossdesk, tailscale, telemetry] = await Promise.all([
       detectGpu(),
       detectAllAiClis(),
       getOllamaDetails(config.ollamaUrl),
@@ -634,6 +634,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       getGpt4AllDetails(config.gpt4allUrl || DEFAULT_GPT4ALL_URL, { gpt4allConfig: config.localAiConfig?.gpt4all }).catch(() => ({ available: false, installed: false, models: [], loadedModels: [] })),
       checkLocalPortOpen(3389, 350),
       checkLocalPortOpen(5900, 350),
+      os.platform() === 'darwin' ? checkLocalPortOpen(22, 350) : Promise.resolve(false),
       detectRustDesk(config),
       detectCrossDesk(config),
       detectTailscale(),
@@ -701,6 +702,14 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
         username: config?.rdpCredentials?.username || getOsUsername(),
         hasPassword: Boolean(config?.rdpCredentials?.password)
       },
+      nativeRemote: os.platform() === 'darwin'
+        ? {
+            vncAvailable: Boolean(vncPortOpen),
+            vncPort: rdpPort,
+            sshAvailable: Boolean(sshPortOpen),
+            sshPort: 22
+          }
+        : null,
       glass: {
         installed: Boolean(glass.installed),
         online: Boolean(glass.online),

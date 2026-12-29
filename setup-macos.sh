@@ -253,6 +253,9 @@ if [ "$FULL_CONTROL" = "1" ] && { [ "$HAVE_SUDO" = "1" ] || [ "$(id -u)" -eq 0 ]
     sudo "$FW_BIN" --add "$NODE_BIN" >/dev/null 2>&1 || true
     sudo "$FW_BIN" --unblockapp "$NODE_BIN" >/dev/null 2>&1 || true
   fi
+
+  # Bật Remote Login (SSH :22) ở chế độ best-effort để hỗ trợ Native macOS Remote qua Tailscale
+  sudo systemsetup -setremotelogin on >/dev/null 2>&1 || true
 fi
 
 # 4. Gỡ bỏ LaunchAgent/LaunchDaemon cũ bị trùng cổng 48788 & cài 1 LaunchAgent duy nhất (com.tunlink.server)
@@ -430,6 +433,12 @@ if [ -z "${SSH_CONNECTION:-}" ] && [ -d "$TARGET_APP" ]; then
   run_as_real_user open -a "$TARGET_APP" >/dev/null 2>&1 || true
 fi
 
+# Probe Native macOS Remote ports (Screen Sharing :5900 & SSH :22)
+MAC_VNC_STATUS="OFF"
+MAC_SSH_STATUS="OFF"
+if nc -z -G 1 127.0.0.1 5900 >/dev/null 2>&1; then MAC_VNC_STATUS="ON (:5900)"; fi
+if nc -z -G 1 127.0.0.1 22 >/dev/null 2>&1; then MAC_SSH_STATUS="ON (:22)"; fi
+
 echo ""
 echo "=== HOÀN TẤT CÀI ĐẶT TUNLINK TRÊN MACOS ==="
 echo "  Trạng thái Core : $CORE_STATUS"
@@ -437,5 +446,9 @@ echo "  App Desktop     : $TARGET_APP"
 echo "  Web Localhost   : http://127.0.0.1:48788"
 echo "  Auto-Update     : ON (LaunchAgent com.tunlink.server + src/launcher.mjs)"
 echo "  Admin NOPASSWD  : $([ -f "$SUDOERS_TARGET" ] && echo "ON ($SUDOERS_TARGET)" || echo "USER-MODE")"
+echo "  Native Remote   : Screen Sharing=$MAC_VNC_STATUS | SSH=$MAC_SSH_STATUS"
+if [ "$MAC_VNC_STATUS" = "OFF" ]; then
+  echo "  Bật VNC gốc     : open \"x-apple.systempreferences:com.apple.Sharing-Settings.extension\" (bật Screen Sharing)"
+fi
 echo "  Log Core        : $LOG_DIR/server.log"
 echo "  Gỡ cài đặt      : bash \"$APP_DIR/uninstall-macos.sh\""

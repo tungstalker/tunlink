@@ -120,14 +120,22 @@ export function handleTcpTunnelUpgrade(req, socket, head, { host, port, connectT
       .update(wsKey + WS_GUID)
       .digest('base64');
 
-    socket.write([
+    const reqProtoRaw = String(req?.headers?.['sec-websocket-protocol'] || '');
+    const negotiatedBinary = reqProtoRaw
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .includes('binary');
+    const respHeaders = [
       'HTTP/1.1 101 Switching Protocols',
       'Upgrade: websocket',
       'Connection: Upgrade',
-      `Sec-WebSocket-Accept: ${acceptKey}`,
-      '',
-      ''
-    ].join('\r\n'));
+      `Sec-WebSocket-Accept: ${acceptKey}`
+    ];
+    if (negotiatedBinary) {
+      respHeaders.push('Sec-WebSocket-Protocol: binary');
+    }
+    respHeaders.push('', '');
+    socket.write(respHeaders.join('\r\n'));
 
     const parser = new WsFrameParser(
       (opcode, payload) => {

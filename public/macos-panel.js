@@ -19,6 +19,7 @@
   let expandedOverride = null; // null = auto (collapse when 100% ready), true = forced open, false = forced collapsed
   let activeVncTunnel = null;
   let ptyWs = null;
+  let bridgeTestWs = null;
 
   function esc(s) {
     return String(s == null ? '' : s)
@@ -517,11 +518,212 @@
     }
   }
 
+  function closeMacNativeRemoteModal() {
+    if (bridgeTestWs) {
+      try { bridgeTestWs.close(); } catch {}
+      bridgeTestWs = null;
+    }
+    document.getElementById('macos-native-remote-modal')?.remove();
+  }
+
+  function openMacNativeRemoteModal(data = {}) {
+    closeMacNativeRemoteModal();
+    const nodeId = String(data.targetNodeId || data.nodeId || lastDetailNodeId || lastNodeId || '').trim();
+    const nodeName = String(data.nodeName || nodeId || 'macOS').trim();
+    const host = String(data.host || data.tailscaleIp || data.lanIp || '').trim();
+    const vncPort = Number(data.vncPort || data.nativeRemote?.vncPort || 5900) || 5900;
+    const sshPort = Number(data.sshPort || data.nativeRemote?.sshPort || 22) || 22;
+    const vncAvailable = Boolean(data.vncAvailable ?? data.nativeRemote?.vncAvailable);
+    const sshAvailable = Boolean(data.sshAvailable ?? data.nativeRemote?.sshAvailable);
+    const vncUri = String(data.vncUri || (host ? `vnc://${host}:${vncPort}` : '')).trim();
+    const wsBridgePath = String(data.wsBridgePath || `/ws/macos-vnc-bridge?targetNodeId=${encodeURIComponent(nodeId)}&port=${vncPort}`).trim();
+    const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsBridgeUrl = `${wsProto}//${location.host}${wsBridgePath}`;
+    const sshUser = String(data.sshUser || '').trim();
+    const sshCommand = String(data.sshCommand || (host ? `ssh ${sshUser ? `${sshUser}@` : ''}${host}${sshPort !== 22 ? ` -p ${sshPort}` : ''}` : '')).trim();
+    const cmds = data.commands || {
+      enableSsh: 'sudo systemsetup -setremotelogin on',
+      enableScreenSharing: 'sudo launchctl load -w /System/Library/LaunchDaemons/com.apple.screensharing.plist',
+      sharingUrl: 'x-apple.systempreferences:com.apple.Sharing-Settings.extension'
+    };
+    const hasRustDesk = Boolean(data.rustdeskAvailable || data.rustdeskId);
+
+    const modal = document.createElement('div');
+    modal.id = 'macos-native-remote-modal';
+    modal.className = 'editor-modal macos-native-remote-modal';
+    modal.innerHTML = [
+      '<div class="editor-card macos-nr-card">',
+      '  <div class="editor-head">',
+      `    <div><strong>🍎 Native macOS Remote — ${esc(nodeName)}</strong><div class="proj-path">${host ? esc(host) : 'Chưa xác định IP Tailscale/LAN'}</div></div>`,
+      '    <button type="button" class="btn btn-danger-xs" id="btn-nr-close">✖ Đóng</button>',
+      '  </div>',
+      '  <div class="iar-scope-chips">',
+      `    <span class="pill ${vncAvailable ? 'pill-ok' : 'pill-warn'}">${vncAvailable ? '✅' : '⚠️'} Screen Sharing :${vncPort}</span>`,
+      `    <span class="pill ${sshAvailable ? 'pill-ok' : 'pill-warn'}">${sshAvailable ? '✅' : '⚠️'} Remote Login (SSH :${sshPort})</span>`,
+      data.tailscaleIp ? `    <span class="pill pill-idle">Tailscale: ${esc(data.tailscaleIp)}</span>` : '',
+      '  </div>',
+      vncAvailable && vncUri
+        ? [
+            '  <div class="macos-nr-option">',
+            '    <div class="macos-nr-option-head"><strong>1. Kết nối trực tiếp Native VNC (không cần RustDesk)</strong><span class="pill pill-ok">Khuyên dùng</span></div>',
+            `    <code class="macos-nr-uri">${esc(vncUri)}</code>`,
+            '    <div class="muted small-text">Mac: mở Screen Sharing gốc • Linux: Remmina / TigerVNC • Windows: TigerVNC.</div>',
+            '    <div class="btn-group">',
+            `      <a class="btn btn-primary btn-xs" href="${esc(vncUri)}">🍎 Mở Screen Sharing / VNC trực tiếp</a>`,
+            '      <button type="button" class="btn btn-ghost btn-xs" id="btn-nr-copy-vnc">📋 Copy URI</button>',
+            '    </div>',
+            '  </div>',
+            '  <div class="macos-nr-option">',
+            '    <div class="macos-nr-option-head"><strong>2. WS-to-TCP Bridge tích hợp (ACL/PIN qua TunLink)</strong><span class="pill pill-idle">Built-in</span></div>',
+            `    <code class="macos-nr-uri">${esc(wsBridgeUrl)}</code>`,
+            '    <div class="btn-group">',
+            '      <button type="button" class="btn btn-secondary btn-xs" id="btn-nr-test-bridge">🔌 Kết nối WS↔TCP Bridge (:5900)</button>',
+            '      <button type="button" class="btn btn-ghost btn-xs" id="btn-nr-copy-ws">📋 Copy WS URL</button>',
+            '      <button type="button" class="btn btn-ghost btn-xs" id="btn-nr-ssh-tunnel">🔐 SSH+Tailscale Tunnel</button>',
+            '      <button type="button" class="btn btn-ghost btn-xs" id="btn-nr-open-web">🌐 Remote Web</button>',
+            '    </div>',
+            '    <div id="macos-nr-bridge-status" class="muted macos-nr-status">Nhấn "Kết nối WS↔TCP Bridge" để xác minh luồng RFB/VNC trực tiếp qua TunLink.</div>',
+            '  </div>'
+          ].join('')
+        : '',
+      sshAvailable && sshCommand
+        ? [
+            '  <div class="macos-nr-option">',
+            '    <div class="macos-nr-option-head"><strong>SSH trực tiếp (cổng ' + sshPort + ')</strong></div>',
+            `    <code class="macos-nr-cmd">${esc(sshCommand)}</code>`,
+            '    <div class="btn-group"><button type="button" class="btn btn-ghost btn-xs" id="btn-nr-copy-ssh">📋 Copy lệnh SSH</button></div>',
+            '  </div>'
+          ].join('')
+        : '',
+      hasRustDesk
+        ? [
+            '  <div class="macos-nr-option">',
+            '    <div class="macos-nr-option-head"><strong>Tùy chọn phụ: RustDesk</strong></div>',
+            '    <div class="btn-group"><button type="button" class="btn btn-secondary btn-xs" id="btn-nr-rustdesk">🦀 Mở RustDesk</button></div>',
+            '  </div>'
+          ].join('')
+        : '',
+      `  <div class="${vncAvailable ? 'macos-nr-option' : 'macos-nr-enable-box'}">`,
+      `    <div class="macos-nr-option-head"><strong>${vncAvailable ? 'Quản lý Screen Sharing &amp; Remote Login (macOS)' : '⚠️ Screen Sharing (:5900) chưa bật — Bật nhanh 1 chạm'}</strong></div>`,
+      '    <div class="btn-group">',
+      '      <button type="button" class="btn btn-secondary btn-xs" data-nr-enable="vnc">⚡ Bật Screen Sharing (:5900)</button>',
+      '      <button type="button" class="btn btn-secondary btn-xs" data-nr-enable="ssh">⚡ Bật Remote Login (SSH :22)</button>',
+      '      <button type="button" class="btn btn-ghost btn-xs" data-nr-enable="open-sharing">⚙️ Mở System Settings → Sharing</button>',
+      '    </div>',
+      `    <code class="macos-nr-cmd">${esc(cmds.enableSsh || '')}</code>`,
+      `    <code class="macos-nr-cmd">${esc(cmds.enableScreenSharing || '')}</code>`,
+      '    <div id="macos-nr-enable-status" class="muted macos-nr-status"></div>',
+      '  </div>',
+      '</div>'
+    ].join('');
+
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeMacNativeRemoteModal();
+    });
+    document.body.appendChild(modal);
+
+    modal.querySelector('#btn-nr-close')?.addEventListener('click', closeMacNativeRemoteModal);
+    modal.querySelector('#btn-nr-copy-vnc')?.addEventListener('click', () => copyText(vncUri, 'Đã copy link vnc://'));
+    modal.querySelector('#btn-nr-copy-ws')?.addEventListener('click', () => copyText(wsBridgeUrl, 'Đã copy WS Bridge URL'));
+    modal.querySelector('#btn-nr-copy-ssh')?.addEventListener('click', () => copyText(sshCommand, 'Đã copy lệnh SSH'));
+    modal.querySelector('#btn-nr-ssh-tunnel')?.addEventListener('click', () => openMacVncTunnel(nodeId));
+    modal.querySelector('#btn-nr-open-web')?.addEventListener('click', () => {
+      closeMacNativeRemoteModal();
+      if (typeof window.openRemoteDesktop === 'function') {
+        window.openRemoteDesktop(nodeId, nodeName, { forceWeb: true });
+      }
+    });
+    modal.querySelector('#btn-nr-rustdesk')?.addEventListener('click', () => {
+      closeMacNativeRemoteModal();
+      if (typeof window.launchRustDeskPeer === 'function') {
+        window.launchRustDeskPeer(nodeId, nodeName);
+      }
+    });
+
+    modal.querySelector('#btn-nr-test-bridge')?.addEventListener('click', () => {
+      const stEl = modal.querySelector('#macos-nr-bridge-status');
+      if (bridgeTestWs) {
+        try { bridgeTestWs.close(); } catch {}
+        bridgeTestWs = null;
+      }
+      if (stEl) stEl.textContent = `⏳ Đang mở WS↔TCP Bridge tới ${nodeName}:${vncPort}...`;
+      try {
+        const ws = new WebSocket(wsBridgeUrl, ['binary']);
+        ws.binaryType = 'arraybuffer';
+        bridgeTestWs = ws;
+        let gotBanner = false;
+        ws.onopen = () => {
+          if (stEl) stEl.textContent = `🔗 Bridge đã kết nối — chờ banner RFB từ Screen Sharing :${vncPort}...`;
+        };
+        ws.onmessage = (ev) => {
+          if (gotBanner) return;
+          gotBanner = true;
+          let txt = '';
+          try {
+            txt = ev.data instanceof ArrayBuffer
+              ? new TextDecoder().decode(new Uint8Array(ev.data))
+              : String(ev.data || '');
+          } catch {}
+          const banner = txt.replace(/[^\x20-\x7E]/g, '').trim() || 'TCP OK';
+          if (stEl) stEl.textContent = `✅ WS↔TCP Bridge hoạt động! Phản hồi từ macOS: ${banner} (sẵn sàng cho VNC client / noVNC).`;
+        };
+        ws.onerror = () => {
+          if (stEl && !gotBanner) stEl.textContent = '❌ Không kết nối được WS↔TCP Bridge (kiểm tra quyền ACL/PIN và Screen Sharing :5900).';
+        };
+        ws.onclose = (ev) => {
+          if (stEl && !gotBanner) stEl.textContent = `Đã đóng bridge (code ${ev.code || 1006}${ev.reason ? `: ${ev.reason}` : ''}).`;
+          if (bridgeTestWs === ws) bridgeTestWs = null;
+        };
+      } catch (err) {
+        if (stEl) stEl.textContent = `❌ Lỗi mở WebSocket: ${err?.message || err}`;
+      }
+    });
+
+    modal.querySelectorAll('[data-nr-enable]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const target = btn.getAttribute('data-nr-enable') || 'vnc';
+        const stEl = modal.querySelector('#macos-nr-enable-status');
+        if (stEl) stEl.textContent = '⏳ Đang gửi yêu cầu tới máy macOS...';
+        try {
+          const res = await fetch('/api/mesh/macos/native-remote/enable', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ targetNodeId: nodeId, target })
+          });
+          const out = await safeJson(res);
+          if (res.status === 403 && out?.code === 'CONTROL_PERMISSION_REQUIRED') {
+            if (stEl) stEl.textContent = '🔒 Cần cấp quyền điều khiển hoặc nhập PIN trước.';
+            return;
+          }
+          if (out?.ok) {
+            if (stEl) stEl.textContent = target === 'open-sharing'
+              ? '⚙️ Đã mở System Settings → Sharing trên máy Mac.'
+              : '✅ Đã kích hoạt! Đang làm mới trạng thái...';
+            if (out.nativeRemote && target !== 'open-sharing') {
+              openMacNativeRemoteModal({
+                ...data,
+                vncAvailable: Boolean(out.nativeRemote.vncAvailable),
+                sshAvailable: Boolean(out.nativeRemote.sshAvailable),
+                nativeRemote: out.nativeRemote
+              });
+            }
+          } else {
+            if (stEl) stEl.textContent = `⚠️ ${out?.error || out?.guidance || 'Cần bật thủ công trong System Settings → Sharing.'}`;
+          }
+        } catch (err) {
+          if (stEl) stEl.textContent = `❌ Lỗi: ${err?.message || 'network'}`;
+        }
+      });
+    });
+  }
+
   window.TunLinkMacOsPanel = {
     refresh,
     onMeshUpdated,
     openMacVncTunnel,
     closeMacVncTunnel,
+    openMacNativeRemoteModal,
+    closeMacNativeRemoteModal,
     openInteractivePtyModal,
     expandForMissingPermission
   };

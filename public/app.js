@@ -1618,6 +1618,7 @@ function renderAll() {
               <button type="button" class="btn btn-ghost btn-xs" aria-haspopup="menu" aria-expanded="false" title="Chọn engine Remote &amp; Cài đặt" onclick="toggleRemoteDropdownMenu(this)">⚙️</button>
               <div class="remote-engine-dropdown hidden" role="menu">
                 <button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectGlass('${safeNodeId}', '${safeNodeName}')">🪟 Mở Glass Web</button>
+                ${n.platform === 'darwin' ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); openMacNativeRemoteForNode('${safeNodeId}', '${safeNodeName}')">🍎 Screen Sharing gốc (VNC :5900)</button>` : ''}
                 ${n.platform !== 'android' ? renderPerMonitorRdpMenuItems(safeNodeId, n) : ''}
                 ${n.platform !== 'android' ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); launchRustDeskPeer('${safeNodeId}', '${safeNodeName}')">🦀 Mở RustDesk</button>` : ''}
                 ${n.platform !== 'android' ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectCrossDesk('${safeNodeId}', '${safeNodeName}', 'desktop')">💠 Mở CrossDesk</button>` : ''}
@@ -5159,8 +5160,11 @@ document.getElementById('btn-term-pty-mode')?.addEventListener('click', () => {
 });
 document.getElementById('btn-open-mac-vnc')?.addEventListener('click', () => {
   const targetId = document.getElementById('ctrl-target-node')?.value || activeHomeDetailNodeId || '';
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === targetId);
   document.getElementById('remote-engine-dropdown')?.classList.add('hidden');
-  if (window.TunLinkMacOsPanel && typeof window.TunLinkMacOsPanel.openMacVncTunnel === 'function') {
+  if (typeof window.openMacNativeRemoteForNode === 'function') {
+    window.openMacNativeRemoteForNode(targetId, node?.nodeName || targetId);
+  } else if (window.TunLinkMacOsPanel && typeof window.TunLinkMacOsPanel.openMacVncTunnel === 'function') {
     window.TunLinkMacOsPanel.openMacVncTunnel(targetId);
   }
 });
@@ -6929,6 +6933,36 @@ async function launchClientSideRdpVerified(data, label, nodeId) {
   return false;
 }
 
+window.openMacNativeRemoteForNode = async function (nodeId, nodeName) {
+  const nid = String(nodeId || '').trim();
+  if (!nid) return showToast('Chưa chọn máy macOS.');
+  const label = getFriendlyNodeName(nid, nodeName);
+  try {
+    const res = await fetch(`/api/nodes/${encodeURIComponent(nid)}/remote-launch`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ protocol: 'macos-vnc', clientSideOnly: true })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      if (handleControlPermissionError(res, data || {}, nid, label, () => window.openMacNativeRemoteForNode(nid, label), 'remote.macos-vnc')) return;
+      return showToast(`❌ Không mở được Native macOS Remote tới "${label}": ${data?.error || `HTTP ${res.status}`}`);
+    }
+    if (window.TunLinkMacOsPanel && typeof window.TunLinkMacOsPanel.openMacNativeRemoteModal === 'function') {
+      window.TunLinkMacOsPanel.openMacNativeRemoteModal({ ...data, targetNodeId: nid, nodeName: data.nodeName || label });
+      return;
+    }
+    if (data.vncUri) {
+      window.location.href = data.vncUri;
+      return;
+    }
+    window.openRemoteDesktop(nid, label, { forceWeb: true });
+  } catch (err) {
+    showToast(`❌ Lỗi mở Native macOS Remote: ${err?.message || 'network'}`);
+  }
+};
+
 window.quickRemoteNow = async function (nodeId, nodeName) {
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
   if (!node) return showToast('Không tìm thấy máy này trong mạng.');
@@ -6983,6 +7017,16 @@ window.quickRemoteNow = async function (nodeId, nodeName) {
       }
       showToast(`🦀 RustDesk 1-Click → ${targetLabel} (${data.targetId || data.target})`);
       return;
+    }
+    if (data.protocol === 'macos-vnc') {
+      if (window.TunLinkMacOsPanel && typeof window.TunLinkMacOsPanel.openMacNativeRemoteModal === 'function') {
+        window.TunLinkMacOsPanel.openMacNativeRemoteModal({ ...data, targetNodeId: nodeId, nodeName: targetLabel });
+        return;
+      }
+      if (data.vncUri) {
+        window.location.href = data.vncUri;
+        return;
+      }
     }
     if (data.protocol === 'rdp') {
       if (data.clientSideOnly) {
@@ -24538,6 +24582,7 @@ function renderHomeMachineTiles(nodes) {
             <button type="button" class="btn btn-ghost btn-xs" aria-haspopup="menu" aria-expanded="false" title="Chọn engine Remote &amp; Cài đặt" onclick="toggleRemoteDropdownMenu(this)">⚙️</button>
             <div class="remote-engine-dropdown hidden" role="menu">
               <button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectGlass('${safeNodeIdJs}', '${safeNodeNameJs}')">🪟 Mở Glass Web</button>
+              ${m.platform === 'darwin' ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); openMacNativeRemoteForNode('${safeNodeIdJs}', '${safeNodeNameJs}')">🍎 Screen Sharing gốc (VNC :5900)</button>` : ''}
               ${!m.isMobile ? renderPerMonitorRdpMenuItems(safeNodeIdJs, m) : ''}
               ${!m.isMobile ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); launchRustDeskPeer('${safeNodeIdJs}', '${safeNodeNameJs}')">🦀 Mở RustDesk</button>` : ''}
               ${!m.isMobile ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectCrossDesk('${safeNodeIdJs}', '${safeNodeNameJs}', 'desktop')">💠 Mở CrossDesk</button>` : ''}

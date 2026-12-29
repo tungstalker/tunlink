@@ -520,6 +520,148 @@ async function probeCmd(execFileFn, bin, args = ['--version'], env = undefined, 
   }
 }
 
+export function buildMacNativeRemoteCommands() {
+  return {
+    enableSsh: 'sudo systemsetup -setremotelogin on',
+    enableScreenSharing: 'sudo launchctl load -w /System/Library/LaunchDaemons/com.apple.screensharing.plist',
+    enableBoth: 'sudo systemsetup -setremotelogin on && sudo launchctl load -w /System/Library/LaunchDaemons/com.apple.screensharing.plist',
+    openSharingSettings: `open "${MACOS_TCC_DEEP_LINKS.sharing}"`,
+    sharingUrl: MACOS_TCC_DEEP_LINKS.sharing
+  };
+}
+
+export async function detectMacNativeRemote({
+  platform = process.platform,
+  probeTcpFn = probeTcpPort,
+  execFileFn = execFileAsync,
+  homeDir = os.homedir(),
+  vncPort = 5900,
+  sshPort = 22
+} = {}) {
+  const cleanVncPort = Math.max(1, Math.min(65535, Number(vncPort) || 5900));
+  const cleanSshPort = Math.max(1, Math.min(65535, Number(sshPort) || 22));
+  if (platform !== 'darwin') {
+    return {
+      supported: false,
+      vncAvailable: false,
+      vncPort: cleanVncPort,
+      sshAvailable: false,
+      sshPort: cleanSshPort,
+      ardRunning: false,
+      tccSharingUrl: MACOS_TCC_DEEP_LINKS.sharing,
+      commands: null
+    };
+  }
+  const env = buildMacExecEnv({}, { homeDir });
+  const [vncOpen, sshOpen, ardRes] = await Promise.all([
+    probeTcpFn('127.0.0.1', cleanVncPort, 1000).catch(() => false),
+    probeTcpFn('127.0.0.1', cleanSshPort, 1000).catch(() => false),
+    probeCmd(execFileFn, 'pgrep', ['-x', 'ARDAgent'], env, 2000)
+  ]);
+  return {
+    supported: true,
+    vncAvailable: Boolean(vncOpen),
+    vncPort: cleanVncPort,
+    sshAvailable: Boolean(sshOpen),
+    sshPort: cleanSshPort,
+    ardRunning: Boolean(ardRes.ok),
+    tccSharingUrl: MACOS_TCC_DEEP_LINKS.sharing,
+    commands: buildMacNativeRemoteCommands()
+  };
+}
+
+export async function enableMacNativeRemote({
+  target = 'all',
+  platform = process.platform,
+  execFileFn = execFileAsync,
+  probeTcpFn = probeTcpPort,
+  homeDir = os.homedir()
+} = {}) {
+  if (platform !== 'darwin') {
+    return { ok: false, error: 'Chức năng này chỉ áp dụng trên máy macOS.' };
+  }
+  const cleanTarget = String(target || 'all').trim().toLowerCase();
+  const validTargets = new Set(['ssh', 'vnc', 'screen-sharing', 'all', 'open-sharing']);
+  if (!validTargets.has(cleanTarget)) {
+    return { ok: false, error: `Mục tiêu không hợp lệ: ${cleanTarget}` };
+  }
+  const env = buildMacExecEnv({}, { homeDir });
+  const commands = buildMacNativeRemoteCommands();
+
+  if (cleanTarget === 'open-sharing') {
+    let opened = false;
+    let openErr = '';
+    try {
+      await execFileFn('open', [MACOS_TCC_DEEP_LINKS.sharing], { timeout: 5000, env });
+      opened = true;
+    } catch (err) {
+      openErr = err?.message || 'Không mở được System Settings → Sharing.';
+    }
+    const nativeRemote = await detectMacNativeRemote({ platform, probeTcpFn, execFileFn, homeDir });
+    return {
+      ok: opened,
+      target: cleanTarget,
+      opened: opened ? MACOS_TCC_DEEP_LINKS.sharing : '',
+      ...(openErr ? { error: openErr } : {}),
+      commands,
+      nativeRemote
+    };
+  }
+
+  const steps = [];
+  let missingPerm = false;
+
+  if (cleanTarget === 'ssh' || cleanTarget === 'all') {
+    const r = await runMacNonInteractiveSudo('systemsetup -setremotelogin on', { execFileFn, homeDir });
+    if (r.code === 'OS_PERMISSION_MISSING') missingPerm = true;
+    steps.push({
+      step: 'ssh',
+      ok: Boolean(r.ok),
+      detail: r.ok ? 'Đã bật Remote Login (SSH :22).' : (r.error || 'Không bật được Remote Login (SSH).')
+    });
+  }
+
+  if (cleanTarget === 'vnc' || cleanTarget === 'screen-sharing' || cleanTarget === 'all') {
+    const r = await runMacNonInteractiveSudo(
+      'launchctl load -w /System/Library/LaunchDaemons/com.apple.screensharing.plist',
+      { execFileFn, homeDir }
+    );
+    if (r.code === 'OS_PERMISSION_MISSING') missingPerm = true;
+    steps.push({
+      step: 'screen_sharing',
+      ok: Boolean(r.ok),
+      detail: r.ok
+        ? 'Đã nạp com.apple.screensharing.plist (Screen Sharing :5900).'
+        : (r.error || 'Không bật tự động được Screen Sharing — hãy bật trong System Settings → Sharing.')
+    });
+    if (!r.ok) {
+      try {
+        await execFileFn('open', [MACOS_TCC_DEEP_LINKS.sharing], { timeout: 5000, env });
+        steps.push({ step: 'open_sharing', ok: true, detail: 'Đã mở System Settings → Sharing để bạn bật Screen Sharing thủ công.' });
+      } catch {}
+    }
+  }
+
+  const nativeRemote = await detectMacNativeRemote({ platform, probeTcpFn, execFileFn, homeDir });
+  const primaryOk = steps.filter((s) => s.step !== 'open_sharing').every((s) => s.ok);
+  return {
+    ok: primaryOk,
+    target: cleanTarget,
+    steps,
+    commands,
+    nativeRemote,
+    ...(missingPerm
+      ? {
+          code: 'OS_PERMISSION_MISSING',
+          os_permission_missing: ['sudoers'],
+          error: 'Chưa có quyền sudo NOPASSWD để bật tự động. Đã mở hướng dẫn lệnh & System Settings → Sharing.'
+        }
+      : (!primaryOk
+        ? { guidance: 'Trên macOS Sonoma/Sequoia, hãy mở System Settings → General → Sharing → bật Screen Sharing (đặt mật khẩu VNC ở biểu tượng i).' }
+        : {}))
+  };
+}
+
 export async function auditMacOsReadiness({
   platform = process.platform,
   username = '',
@@ -713,6 +855,8 @@ export async function auditMacOsReadiness({
       tailscaleRunning,
       sshOpen,
       actions: [
+        { id: 'autofix_enable_ssh', label: 'Bật Remote Login (SSH)', kind: 'autofix', action: 'enable-ssh' },
+        { id: 'copy_enable_ssh', label: 'Copy lệnh bật SSH', kind: 'copy', command: 'sudo systemsetup -setremotelogin on' },
         { id: 'open_sharing_ssh', label: 'Mở System Settings → Sharing', kind: 'settings', target: 'sharing', url: MACOS_TCC_DEEP_LINKS.sharing }
       ]
     },
@@ -728,6 +872,8 @@ export async function auditMacOsReadiness({
       vncOpen,
       remoteManagementActive: ardRunning,
       actions: [
+        { id: 'autofix_enable_vnc', label: 'Bật Screen Sharing (:5900)', kind: 'autofix', action: 'enable-vnc' },
+        { id: 'copy_enable_vnc', label: 'Copy lệnh bật VNC', kind: 'copy', command: 'sudo launchctl load -w /System/Library/LaunchDaemons/com.apple.screensharing.plist' },
         { id: 'open_sharing_vnc', label: 'Mở System Settings → Sharing', kind: 'settings', target: 'sharing', url: MACOS_TCC_DEEP_LINKS.sharing }
       ]
     },
@@ -774,6 +920,13 @@ export async function auditMacOsReadiness({
     os_permission_missing: osPermissionMissing,
     tccLinks: MACOS_TCC_DEEP_LINKS,
     bootstrapCommand,
+    nativeRemote: {
+      vncAvailable: Boolean(vncOpen),
+      vncPort: 5900,
+      sshAvailable: Boolean(sshOpen),
+      sshPort: 22,
+      ardRunning
+    },
     volumes: scannedVolumes,
     checks
   };
@@ -888,6 +1041,13 @@ export async function runMacAutoFix({
       steps.push({ step: 'brew', ok: false, detail: String(err?.stderr || err?.message || err).slice(0, 220) });
     }
   };
+
+  if (action === 'enable-ssh' || action === 'enable-vnc' || action === 'enable-native-remote') {
+    const enableTarget = action === 'enable-ssh' ? 'ssh' : (action === 'enable-vnc' ? 'vnc' : 'all');
+    const enableRes = await enableMacNativeRemote({ target: enableTarget, platform, execFileFn, homeDir });
+    const readiness = await auditMacOsReadiness({ platform, homeDir, appDir, execFileFn, fsMod });
+    return { ...enableRes, action, readiness };
+  }
 
   if (action === 'dirs') runDirs();
   else if (action === 'quarantine') await runQuarantine();

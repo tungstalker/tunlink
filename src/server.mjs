@@ -2,7 +2,7 @@ import { handleGpuFanRequest, initGpuFanOnStartup, stopGpuFanLoop } from './gpu-
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.mjs';
-import { dispatchModularRoutes } from './routes/index.mjs';
+import { dispatchModularRoutes, handleMacosVncBridgeUpgrade } from './routes/index.mjs';
 import { generateArchMapMarkdown, cleanupLegacyArchMapFile } from '../scripts/gen-arch-map.mjs';
 import http from 'node:http';
 import https from 'node:https';
@@ -88,6 +88,7 @@ import {
   scanMacVolumes,
   runMacNonInteractiveSudo,
   buildMacBootstrapFullCommand,
+  buildMacNativeRemoteCommands,
   MACOS_TCC_DEEP_LINKS
 } from './macos-node.mjs';
 import { MacVncTunnelManager } from './macos-vnc-tunnel.mjs';
@@ -546,7 +547,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.279';
+let APP_VERSION = '5.25.280';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -10244,9 +10245,11 @@ async function handleRequestInner(req, res) {
           '',
           'NODE_BIN="$(find_node_bin || true)"',
           'if [ -z "$NODE_BIN" ]; then',
-          '  echo "Loi: Chua tim thay Node.js (da kiem tra /opt/homebrew/bin, /usr/local/bin, ~/.tunlink/node, ~/.nvm)." >&2',
-          '  echo "Hay cai Node.js 20 LTS hoac chay trinh cai tron goi:" >&2',
-          '  echo "  bash -c \\"$(curl -fsSL ${HUB_URL}/download/macos)\\"" >&2',
+          '  if [ "$(uname -s)" = "Darwin" ]; then',
+          '    printf \'curl -fsSL %s/download/macos | bash\\n\' "$HUB_URL" >&2',
+          '  else',
+          '    echo "Loi: Chua tim thay Node.js 20 LTS." >&2',
+          '  fi',
           '  exit 1',
           'fi',
           '',
@@ -10316,12 +10319,20 @@ async function handleRequestInner(req, res) {
           '    else',
           '      python3 -m zipfile -e "$ZIP_FILE" "$EXT_DIR"',
           '    fi',
-          '    UNPACKED="$(find "$EXT_DIR" -maxdepth 2 -type f -path "*/src/launcher.mjs" | head -n 1 || true)"',
-          '    if [ -z "$UNPACKED" ]; then',
-          '      echo "Loi: Khong giai nen duoc goi TunLink Agent (thieu src/launcher.mjs)." >&2',
-          '      exit 1',
+          '    UNPACKED_DIR="$(find "$EXT_DIR" -mindepth 1 -maxdepth 1 -type d -iname \'tunlink-*\' | head -n 1 || true)"',
+          '    if [ -z "$UNPACKED_DIR" ]; then',
+          '      UNPACKED_DIR="$(find "$EXT_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1 || true)"',
           '    fi',
-          '    UNPACKED_ROOT="$(dirname "$(dirname "$UNPACKED")")"',
+          '    if [ -n "$UNPACKED_DIR" ] && [ -f "$UNPACKED_DIR/src/launcher.mjs" ]; then',
+          '      UNPACKED_ROOT="$UNPACKED_DIR"',
+          '    else',
+          '      UNPACKED="$(find "$EXT_DIR" -maxdepth 4 -type f -path "*/src/launcher.mjs" | head -n 1 || true)"',
+          '      if [ -z "$UNPACKED" ]; then',
+          '        echo "Loi: Khong giai nen duoc goi TunLink Agent (thieu src/launcher.mjs)." >&2',
+          '        exit 1',
+          '      fi',
+          '      UNPACKED_ROOT="$(dirname "$(dirname "$UNPACKED")")"',
+          '    fi',
           '    copy_agent_preserving_data "$UNPACKED_ROOT" "$HOME/TunLink"',
           '    FOUND_DIR="$HOME/TunLink"',
           '    write_macos_instance_json "$FOUND_DIR"',
@@ -14037,7 +14048,7 @@ async function handleRequestInner(req, res) {
       if (!webCtx.ok && (pathname === '/api/gpu/fan' || pathname.startsWith('/api/image-engine/')) && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-node-api', controlDenied: false };
       }
-      if (!webCtx.ok && ['/api/macos/readiness', '/api/macos/volumes', '/api/macos/autofix', '/api/macos/storage-target'].includes(pathname) && isSwarmPeerAuthorized(req)) {
+      if (!webCtx.ok && ['/api/macos/readiness', '/api/macos/volumes', '/api/macos/autofix', '/api/macos/storage-target', '/api/macos/native-remote', '/api/macos/native-remote/enable'].includes(pathname) && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-macos-api', controlDenied: false };
       }
       if (!webCtx.ok && req.method === 'POST' && pathname.startsWith('/api/nodes/') && (pathname.endsWith('/remote-launch') || pathname.includes('/image-engine/')) && isSwarmPeerAuthorized(req)) {
@@ -14180,6 +14191,11 @@ async function handleRequestInner(req, res) {
         peerFetch,
         helpRequests,
         isLocalRequest,
+        authenticatePeer,
+        checkRequestControlPermission,
+        getPrimaryLanIp,
+        getLocalTailscaleIpBestEffort,
+        getOsUsername,
         rootDir: ROOT_DIR,
         dataDir: DATA_DIR,
         externalApi,
@@ -21849,8 +21865,8 @@ async function handleRequestInner(req, res) {
 
         const body = await readJsonBody(req).catch(() => ({}));
         const protocol = String(body.protocol || 'auto').trim().toLowerCase();
-        if (!['auto', 'glass', 'rdp', 'rustdesk', 'crossdesk', 'web'].includes(protocol)) {
-          return sendJson(res, 400, { ok: false, error: 'Giao thức remote không hợp lệ (hỗ trợ: auto, glass, rdp, rustdesk, crossdesk, web).' });
+        if (!['auto', 'glass', 'rdp', 'rustdesk', 'crossdesk', 'macos-vnc', 'vnc', 'web'].includes(protocol)) {
+          return sendJson(res, 400, { ok: false, error: 'Giao thức remote không hợp lệ (hỗ trợ: auto, glass, rdp, rustdesk, crossdesk, macos-vnc, vnc, web).' });
         }
         const mode = String(body.mode || 'desktop').trim().toLowerCase();
         const localViewer = isLocalRequest(req);
@@ -22150,6 +22166,65 @@ async function handleRequestInner(req, res) {
           });
         }
 
+        if (protocol === 'macos-vnc' || protocol === 'vnc') {
+          const probeTcpQuick = (h, p, ms = 450) => new Promise((resolve) => {
+            if (!h || !p) return resolve(false);
+            const sock = net.createConnection({ host: h, port: Number(p) });
+            const t = setTimeout(() => { try { sock.destroy(); } catch {} resolve(false); }, ms);
+            sock.once('connect', () => { clearTimeout(t); try { sock.destroy(); } catch {} resolve(true); });
+            sock.once('error', () => { clearTimeout(t); try { sock.destroy(); } catch {} resolve(false); });
+          });
+          const macTsIp = String(node?.tailscaleIp || peer?.tailscaleIp || '').trim();
+          const macLanIp = String(node?.lanIp || peer?.lanIp || '').trim();
+          const macHost = macTsIp || macLanIp || String(fallbackHost || '').trim();
+          const vncPort = Math.max(1, Math.min(65535, Number(node?.nativeRemote?.vncPort || node?.rdp?.port || 5900) || 5900));
+          const sshPort = Math.max(1, Math.min(65535, Number(node?.nativeRemote?.sshPort || 22) || 22));
+          const sshUser = String(node?.osUser || node?.rdp?.username || peer?.sshUser || '').trim();
+          const rdId = normalizeRustDeskId(creds?.rustdesk?.id || node?.rustdesk?.id || peer?.rustdeskId || '');
+          const rdPass = String(creds?.rustdesk?.password || peer?.savedRustDeskPassword || '').trim();
+          const rustdeskAvailable = Boolean(rdId && rdPass);
+          const [vncAvailable, sshAvailable] = await Promise.all([
+            node?.nativeRemote?.vncAvailable === true || node?.rdp?.vnc5900 === true
+              ? Promise.resolve(true)
+              : (macHost ? probeTcpQuick(macHost, vncPort, 450) : Promise.resolve(false)),
+            node?.nativeRemote?.sshAvailable === true
+              ? Promise.resolve(true)
+              : (macHost ? probeTcpQuick(macHost, sshPort, 300) : Promise.resolve(false))
+          ]);
+          const common = {
+            control_granted: true,
+            launched: false,
+            clientSideOnly: true,
+            protocol: 'macos-vnc',
+            selectedEngine: 'macos-native-vnc',
+            targetNodeId: resolvedNodeId,
+            nodeName,
+            host: macHost,
+            tailscaleIp: macTsIp,
+            lanIp: macLanIp,
+            vncPort,
+            sshPort,
+            vncAvailable: Boolean(vncAvailable),
+            sshAvailable: Boolean(sshAvailable),
+            vncUri: macHost ? `vnc://${macHost}:${vncPort}` : '',
+            wsBridgePath: `/ws/macos-vnc-bridge?targetNodeId=${encodeURIComponent(resolvedNodeId)}&port=${vncPort}`,
+            sshUser,
+            sshCommand: macHost ? `ssh ${sshUser ? `${sshUser}@` : ''}${macHost}${sshPort !== 22 ? ` -p ${sshPort}` : ''}` : '',
+            rustdeskAvailable,
+            rustdeskId: rdId,
+            commands: buildMacNativeRemoteCommands()
+          };
+          if (!vncAvailable || !macHost) {
+            return sendJson(res, 200, {
+              ...common,
+              ok: false,
+              code: 'MACOS_VNC_NOT_ENABLED',
+              error: `Screen Sharing (:${vncPort}) chưa bật trên máy Mac "${nodeName}".`
+            });
+          }
+          return sendJson(res, 200, { ...common, ok: true });
+        }
+
         if (protocol === 'auto') {
           const isMobileCaller = Boolean(body.isMobile);
           const hasDesktopBridge = Boolean(body.hasDesktopBridge);
@@ -22381,7 +22456,59 @@ async function handleRequestInner(req, res) {
             return null;
           };
 
-          // Fallback chain: Glass -> RustDesk -> FreeRDP/RDP -> Remote Web
+          const tryMacNativeVnc = async () => {
+            if (!isMacTarget) return null;
+            const macTsIp = String(node?.tailscaleIp || peer?.tailscaleIp || '').trim();
+            const macLanIp = String(node?.lanIp || peer?.lanIp || '').trim();
+            const macHost = macTsIp || macLanIp || String(fallbackHost || '').trim();
+            const vncPort = Math.max(1, Math.min(65535, Number(node?.nativeRemote?.vncPort || node?.rdp?.port || 5900) || 5900));
+            const sshPort = Math.max(1, Math.min(65535, Number(node?.nativeRemote?.sshPort || 22) || 22));
+            const sshUser = String(node?.osUser || node?.rdp?.username || peer?.sshUser || '').trim();
+            const rdId = normalizeRustDeskId(creds?.rustdesk?.id || node?.rustdesk?.id || peer?.rustdeskId || '');
+            const rdPass = String(creds?.rustdesk?.password || peer?.savedRustDeskPassword || '').trim();
+            const rustdeskAvailable = Boolean(rdId && rdPass);
+            const vncAvailable = Boolean(
+              node?.nativeRemote?.vncAvailable === true ||
+              node?.rdp?.vnc5900 === true ||
+              (macHost && await probeTcpPort(macHost, vncPort, 450))
+            );
+            if (!vncAvailable || !macHost) {
+              attempts.push({ engine: 'macos-vnc', ok: false, reason: `Screen Sharing :${vncPort} chưa bật` });
+              return null;
+            }
+            const sshAvailable = Boolean(
+              node?.nativeRemote?.sshAvailable === true ||
+              (macHost && await probeTcpPort(macHost, sshPort, 300))
+            );
+            attempts.push({ engine: 'macos-vnc', ok: true, reason: `Native Screen Sharing vnc://${macHost}:${vncPort}` });
+            return {
+              ok: true,
+              control_granted: true,
+              launched: false,
+              clientSideOnly: true,
+              protocol: 'macos-vnc',
+              selectedEngine: 'macos-native-vnc',
+              targetNodeId: resolvedNodeId,
+              nodeName,
+              host: macHost,
+              tailscaleIp: macTsIp,
+              lanIp: macLanIp,
+              vncPort,
+              sshPort,
+              vncAvailable: true,
+              sshAvailable,
+              vncUri: `vnc://${macHost}:${vncPort}`,
+              wsBridgePath: `/ws/macos-vnc-bridge?targetNodeId=${encodeURIComponent(resolvedNodeId)}&port=${vncPort}`,
+              sshUser,
+              sshCommand: `ssh ${sshUser ? `${sshUser}@` : ''}${macHost}${sshPort !== 22 ? ` -p ${sshPort}` : ''}`,
+              rustdeskAvailable,
+              rustdeskId: rdId,
+              commands: buildMacNativeRemoteCommands(),
+              attempts
+            };
+          };
+
+          // Fallback chain: Glass -> RustDesk -> (macOS Native VNC :5900 | FreeRDP/RDP) -> Remote Web
           try {
             const gRes = await tryGlass();
             if (gRes) return sendJson(res, 200, gRes);
@@ -22393,6 +22520,14 @@ async function handleRequestInner(req, res) {
             if (rdRes) return sendJson(res, 200, rdRes);
           } catch (err) {
             attempts.push({ engine: 'rustdesk', ok: false, reason: err?.message || 'Không khởi chạy được RustDesk' });
+          }
+          if (isMacTarget) {
+            try {
+              const macVncRes = await tryMacNativeVnc();
+              if (macVncRes) return sendJson(res, 200, macVncRes);
+            } catch (err) {
+              attempts.push({ engine: 'macos-vnc', ok: false, reason: err?.message || 'Lỗi kiểm tra Screen Sharing' });
+            }
           }
           try {
             const rdpRes = await tryLaunchRdp();
@@ -29744,9 +29879,13 @@ async function handleRequestInner(req, res) {
             'else',
             '  TMP_DIR="$(mktemp -d)"',
             '  curl -fsSL -o "$TMP_DIR/tunlink.zip" "https://github.com/tungstalker/tunlink/archive/refs/heads/main.zip"',
-            '  ditto -x -k "$TMP_DIR/tunlink.zip" "$TMP_DIR"',
-            '  mkdir -p "$TARGET_DIR"',
-            '  cp -R "$TMP_DIR"/tunlink-*/. "$TARGET_DIR/"',
+            '  mkdir -p "$TMP_DIR/ext" "$TARGET_DIR"',
+            '  ditto -x -k "$TMP_DIR/tunlink.zip" "$TMP_DIR/ext"',
+            '  UNPACKED="$(find "$TMP_DIR/ext" -mindepth 1 -maxdepth 1 -type d -iname \'tunlink-*\' | head -n 1 || true)"',
+            '  if [ -z "$UNPACKED" ]; then',
+            '    UNPACKED="$(find "$TMP_DIR/ext" -mindepth 1 -maxdepth 1 -type d | head -n 1 || true)"',
+            '  fi',
+            '  cp -R "$UNPACKED/." "$TARGET_DIR/"',
             '  rm -rf "$TMP_DIR"',
             'fi',
             'cd "$TARGET_DIR"',
@@ -29929,6 +30068,18 @@ server.on('upgrade', async (req, socket, head) => {
     const pathname = parsedUrl.pathname;
     if (pathname === '/ws/events' || pathname === '/v1/ws') {
       wsEventHub.handleUpgrade(req, socket, head);
+      return;
+    }
+    if (pathname === '/ws/macos-vnc-bridge') {
+      await handleMacosVncBridgeUpgrade(req, socket, head, {
+        config,
+        authenticatePeer,
+        getWebAuthContext,
+        checkRequestControlPermission,
+        findLinkedTarget,
+        peerFetch,
+        parsedUrl
+      });
       return;
     }
     if (pathname === '/ws/vnc-tunnel') {

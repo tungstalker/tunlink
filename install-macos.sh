@@ -290,7 +290,10 @@ if [ -z "$GIT_BIN" ]; then
   mkdir -p "$SRC_EXT" "$TARGET_DIR"
   curl -fsSL --retry 2 --connect-timeout 15 --max-time 180 -o "$SRC_ZIP" "$REPO_ZIP_URL"
   ditto -x -k "$SRC_ZIP" "$SRC_EXT"
-  UNPACKED="$(find "$SRC_EXT" -maxdepth 1 -type d -name 'tunlink-*' | head -n 1 || true)"
+  UNPACKED="$(find "$SRC_EXT" -mindepth 1 -maxdepth 1 -type d -iname 'tunlink-*' | head -n 1 || true)"
+  if [ -z "$UNPACKED" ]; then
+    UNPACKED="$(find "$SRC_EXT" -mindepth 1 -maxdepth 1 -type d | head -n 1 || true)"
+  fi
   if [ -z "$UNPACKED" ] || [ ! -f "$UNPACKED/setup-macos.sh" ]; then
     echo "[!] Không giải nén được gói mã nguồn TunLink."
     exit 1
