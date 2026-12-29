@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
 import { sendWakeOnLan } from './wol.mjs';
 import { areMultiBootSiblingNodes } from './machine-identity.mjs';
+import { isAndroidMobilePeer, pickPeerWatchdogHealAction } from './update-busy-guard.mjs';
 
 const execFileAsync = promisify(execFile);
 const WATCHDOG_STATE_PATH = path.join(DATA_DIR, 'watchdog.state.json');
@@ -166,6 +167,10 @@ export class MeshWatchdog {
     getTunnelStatus,
     restartTunnel,
     restartTunLink,
+    checkMacEngine = null,
+    restartMacEngine = null,
+    getBootMismatch = null,
+    reconnectOutboundTunnel = null,
     onIncident,
     maxHealAttempts = 3,
     healWindowMs = 60 * 60_000
@@ -182,6 +187,10 @@ export class MeshWatchdog {
     this.getTunnelStatus = getTunnelStatus;
     this.restartTunnel = restartTunnel;
     this.restartTunLink = restartTunLink;
+    this.checkMacEngine = typeof checkMacEngine === 'function' ? checkMacEngine : null;
+    this.restartMacEngine = typeof restartMacEngine === 'function' ? restartMacEngine : null;
+    this.getBootMismatch = typeof getBootMismatch === 'function' ? getBootMismatch : null;
+    this.reconnectOutboundTunnel = typeof reconnectOutboundTunnel === 'function' ? reconnectOutboundTunnel : null;
     this.onIncident = onIncident;
     this.maxHealAttempts = Math.max(1, Number(maxHealAttempts) || 3);
     this.healWindowMs = Math.max(1000, Number(healWindowMs) || 60 * 60_000);
@@ -404,11 +413,18 @@ export class MeshWatchdog {
     const tunnelOk = !expectTunnel || tunnelSt.status === 'running' || tunnelSt.status === 'starting';
 
     const prefEngine = String(cfg.preferredLocalEngine || 'auto').toLowerCase();
-    const ollamaExpected = prefEngine !== 'strata' && prefEngine !== 'none';
+    const ollamaExpected = process.platform === 'darwin'
+      ? prefEngine === 'ollama'
+      : (prefEngine !== 'strata' && prefEngine !== 'none');
+    const macEngineExpected = Boolean(this.localHealth.macEngineExpected);
+    const macEngineOk = this.localHealth.macEngineOk;
+    const bootMismatch = Boolean(this.getBootMismatch ? this.getBootMismatch() : this.localHealth.bootMismatch);
 
     const issues = [];
     if (this.eventLoopLagMs > 3000) issues.push(`Event-loop chậm ${this.eventLoopLagMs}ms`);
     if (hungTask) issues.push(`Tác vụ treo > ${this.settings.maxTaskHungMin} phút`);
+    if (bootMismatch) issues.push('Tiến trình đang chạy lệch phiên bản trên đĩa (bootMismatch)');
+    if (macEngineExpected && macEngineOk === false) issues.push(`macOS Local AI engine ngừng chạy${this.localHealth.macEngineDetail ? ` (${this.localHealth.macEngineDetail})` : ''}`);
     if (!tunnelOk) issues.push('Cloudflare Tunnel bị văng/dừng');
     if (ollamaExpected && this.ollamaWasHealthy && this.localHealth.ollamaOk === false) issues.push('Ollama bị văng/ngừng hoạt động');
 
@@ -421,12 +437,16 @@ export class MeshWatchdog {
       ok: issues.length === 0,
       nodeId: cfg.nodeId,
       nodeName: cfg.nodeName,
+      platform: process.platform,
       uptimeSec: Math.round(process.uptime()),
       memPct,
       eventLoopLagMs: this.eventLoopLagMs,
       preferredLocalEngine: prefEngine,
       ollamaExpected,
       ollamaOk: this.localHealth.ollamaOk,
+      macEngineExpected,
+      macEngineOk,
+      bootMismatch,
       tunnelOk,
       hungTask,
       issues,
@@ -450,23 +470,44 @@ export class MeshWatchdog {
   async checkLocalHealth({ allowAutoHeal = true } = {}) {
     const cfg = this.getConfig();
     const prefEngine = String(cfg.preferredLocalEngine || 'auto').toLowerCase();
-    const ollamaExpected = prefEngine !== 'strata' && prefEngine !== 'none';
+    const ollamaExpected = process.platform === 'darwin'
+      ? prefEngine === 'ollama'
+      : (prefEngine !== 'strata' && prefEngine !== 'none');
     const totalMem = os.totalmem();
     const freeMem = os.freemem();
     const memPct = totalMem > 0 ? Math.round(((totalMem - freeMem) / totalMem) * 100) : 0;
 
     // 1. Check Ollama liveness (only track/heal if machine expects Ollama)
     let ollamaOk = false;
-    try {
-      const r = await fetch(`${cfg.ollamaUrl || 'http://127.0.0.1:11434'}/api/tags`, { signal: AbortSignal.timeout(3000) });
-      ollamaOk = r.ok;
-      if (ollamaOk && ollamaExpected) this.ollamaWasHealthy = true;
-    } catch {
-      ollamaOk = false;
-    }
-    if (!ollamaExpected) {
+    if (ollamaExpected) {
+      try {
+        const r = await fetch(`${cfg.ollamaUrl || 'http://127.0.0.1:11434'}/api/tags`, { signal: AbortSignal.timeout(3000) });
+        ollamaOk = r.ok;
+        if (ollamaOk) this.ollamaWasHealthy = true;
+      } catch {
+        ollamaOk = false;
+      }
+    } else {
       this.ollamaWasHealthy = false;
     }
+
+    // 1b. Check macOS Local AI engine (Splash/oMLX) when hook provided
+    let macEngineExpected = false;
+    let macEngineOk = null;
+    let macEngineDetail = '';
+    if (this.checkMacEngine) {
+      try {
+        const mc = await this.checkMacEngine();
+        macEngineExpected = Boolean(mc?.expected);
+        macEngineOk = mc?.ok !== undefined ? Boolean(mc.ok) : null;
+        macEngineDetail = String(mc?.detail || mc?.engine || '');
+      } catch (err) {
+        macEngineExpected = true;
+        macEngineOk = false;
+        macEngineDetail = err?.message || 'probe failed';
+      }
+    }
+    const bootMismatch = Boolean(this.getBootMismatch ? this.getBootMismatch() : false);
 
     // 2. Check Cloudflare Tunnel liveness
     const tunnelSt = this.getTunnelStatus ? this.getTunnelStatus() : { status: 'idle' };
@@ -520,6 +561,9 @@ export class MeshWatchdog {
 
     // 5. Auto-heal core local services if needed
     if (allowAutoHeal && this.settings.autoHealSelf) {
+      if (macEngineExpected && macEngineOk === false && this.restartMacEngine) {
+        await this.executeLocalHealAction('restart-mac-engine', cfg.nodeName);
+      }
       if (ollamaExpected && this.ollamaWasHealthy && !ollamaOk) {
         await this.executeLocalHealAction('restart-ollama', cfg.nodeName);
       }
@@ -534,6 +578,8 @@ export class MeshWatchdog {
     const hasProblem =
       !tunnelOk ||
       hungTask ||
+      bootMismatch ||
+      (macEngineExpected && macEngineOk === false) ||
       (ollamaExpected && this.ollamaWasHealthy && !ollamaOk) ||
       appStates.some((a) => a.status === 'crashed' || a.status === 'frozen');
 
@@ -543,6 +589,10 @@ export class MeshWatchdog {
       memPct,
       eventLoopLagMs: this.eventLoopLagMs,
       ollamaOk,
+      macEngineExpected,
+      macEngineOk,
+      macEngineDetail,
+      bootMismatch,
       tunnelOk,
       hungTask,
       appStates
@@ -631,6 +681,49 @@ export class MeshWatchdog {
         };
       }
       this.recordHealAction(act);
+    }
+
+    if (act === 'restart-mac-engine') {
+      if (!this.restartMacEngine) {
+        return { ok: false, skipped: true, action: act, message: 'Chưa cấu hình hook restartMacEngine trên máy này.' };
+      }
+      try {
+        const r = await this.restartMacEngine();
+        const ok = r?.ok !== false;
+        this.logIncident({
+          severity: ok ? 'healed' : 'warn',
+          sourceNode: requestedBy,
+          targetNode: cfg.nodeName,
+          issue: 'macOS Local AI engine (Splash/oMLX) bị ngừng hoặc lỗi',
+          action: 'Tự khởi động lại engine macOS',
+          healed: ok,
+          detail: r?.message || r?.error || `Yêu cầu bởi ${requestedBy}`
+        });
+        return { ok, action: act, message: r?.message || 'Đã khởi động lại macOS Local AI engine.' };
+      } catch (err) {
+        return { ok: false, action: act, message: err.message };
+      }
+    }
+
+    if (act === 'reconnect-tunnel') {
+      if (!this.reconnectOutboundTunnel) {
+        return { ok: false, skipped: true, action: act, message: 'Chưa cấu hình hook reconnectOutboundTunnel trên máy này.' };
+      }
+      try {
+        const r = await this.reconnectOutboundTunnel();
+        this.logIncident({
+          severity: 'healed',
+          sourceNode: requestedBy,
+          targetNode: cfg.nodeName,
+          issue: 'Outbound agent-ws tunnel tới Hub bị gián đoạn',
+          action: 'Tự đồng bộ & kết nối lại tunnel',
+          healed: r?.ok !== false,
+          detail: r?.message || `Yêu cầu bởi ${requestedBy}`
+        });
+        return { ok: r?.ok !== false, action: act, message: r?.message || 'Đã kích hoạt kết nối lại outbound tunnel.' };
+      } catch (err) {
+        return { ok: false, action: act, message: err.message };
+      }
     }
 
     if (act === 'restart-ollama') {
@@ -785,8 +878,9 @@ export class MeshWatchdog {
         prev.deviceType = node.deviceType || (node.platform === 'android' ? 'mobile' : 'desktop');
         prev.lastCheckedAt = new Date().toISOString();
 
-        // Reverse-WS agents (mobile or desktop behind NAT): check connectivity, fallback LAN probe & auto OTA update if outdated!
-        if (node.viaTunnel || node.routeType === 'agent-ws' || node.platform === 'android') {
+        // Reverse-WS Android mobile agents ONLY: check connectivity & auto OTA APK update
+        // (macOS/Linux/Windows desktops behind agent-ws fall through to /api/watchdog/ping & /heal below!)
+        if (isAndroidMobilePeer(node)) {
           let isOnline = Boolean(node.online);
           const issues = [];
 
@@ -882,26 +976,45 @@ export class MeshWatchdog {
           continue;
         }
 
-        // Try LAN URL first, fallback to Remote URL if LAN fails
-        const urlsToTry = [...new Set([node.baseUrl, peerCfg.lanUrl, peerCfg.remoteUrl].filter(Boolean))];
+        // Desktop peers (Linux, Windows, macOS — direct HTTP OR agent-ws reverse tunnel)
+        const resolvedPeer = this.resolveTarget ? this.resolveTarget(node.nodeId, null) : null;
+        const preferTunnel = Boolean(this.peerFetch && resolvedPeer && (node.viaTunnel || node.routeType === 'agent-ws' || String(resolvedPeer.baseUrl || '').startsWith('agent-ws://')));
+        const urlsToTry = [...new Set([node.baseUrl, peerCfg.lanUrl, peerCfg.remoteUrl].filter((u) => u && !String(u).startsWith('agent-ws://')))];
         let pingData = null;
         let workingUrl = null;
+        let useTunnelHeal = false;
         let latencyMs = null;
 
-        for (const baseUrl of urlsToTry) {
+        if (preferTunnel) {
           const t0 = Date.now();
           try {
-            const res = await fetch(`${baseUrl}/api/watchdog/ping`, {
-              headers: this.peerAuthHeaders(peerCfg),
-              signal: AbortSignal.timeout(5000)
-            });
-            if (res.ok) {
+            const res = await this.peerFetch(resolvedPeer, '/api/watchdog/ping', { timeoutMs: 5000 });
+            if (res?.ok) {
               pingData = await res.json();
-              workingUrl = baseUrl;
+              workingUrl = resolvedPeer.baseUrl || 'agent-ws';
+              useTunnelHeal = true;
               latencyMs = Date.now() - t0;
-              break;
             }
           } catch {}
+        }
+
+        if (!pingData) {
+          for (const baseUrl of urlsToTry) {
+            const t0 = Date.now();
+            try {
+              const res = await fetch(`${baseUrl}/api/watchdog/ping`, {
+                headers: this.peerAuthHeaders(peerCfg),
+                signal: AbortSignal.timeout(5000)
+              });
+              if (res.ok) {
+                pingData = await res.json();
+                workingUrl = baseUrl;
+                useTunnelHeal = false;
+                latencyMs = Date.now() - t0;
+                break;
+              }
+            } catch {}
+          }
         }
 
         if (pingData) {
@@ -916,17 +1029,18 @@ export class MeshWatchdog {
             prev.status = 'healthy';
           } else {
             prev.status = 'degraded';
-            // Cross-machine Auto-Healing: ask peer to heal its crashed/frozen services!
-            if (this.settings.autoHealPeers && workingUrl) {
+            // Cross-machine Auto-Healing (Linux/Windows/macOS including agent-ws peers!)
+            if (this.settings.autoHealPeers && (workingUrl || useTunnelHeal)) {
               const healCooldownOk = !prev.lastHealedAt || (Date.now() - new Date(prev.lastHealedAt).getTime() > 90000);
               if (healCooldownOk) {
-                let action = 'auto-heal';
-                if (pingData.hungTask) action = 'clear-hung-tasks';
-                else if (pingData.tunnelOk === false) action = 'restart-tunnel';
-                else if (pingData.ollamaExpected !== false && pingData.ollamaOk === false) action = 'restart-ollama';
-                else if ((pingData.watchedApps || []).some((a) => a.crashed || a.frozen)) action = 'restart-apps';
-
-                const healRes = await this.triggerPeerHeal(workingUrl, peerCfg, action, node.nodeName);
+                const action = pickPeerWatchdogHealAction(pingData) || 'auto-heal';
+                const healRes = await this.triggerPeerHeal(
+                  useTunnelHeal ? '' : workingUrl,
+                  peerCfg,
+                  action,
+                  node.nodeName,
+                  useTunnelHeal ? resolvedPeer : null
+                );
                 prev.lastHealedAt = new Date().toISOString();
                 prev.lastHealAction = `${action}: ${healRes.ok ? 'OK' : healRes.error}`;
                 if (healRes.ok) prev.status = 'healed';
@@ -993,18 +1107,28 @@ export class MeshWatchdog {
     }
   }
 
-  async triggerPeerHeal(baseUrl, peerCfg, action = 'auto-heal', targetName = '') {
+  async triggerPeerHeal(baseUrl, peerCfg, action = 'auto-heal', targetName = '', resolvedTarget = null) {
     const cfg = this.getConfig();
     try {
-      const res = await fetch(`${baseUrl}/api/watchdog/heal`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...this.peerAuthHeaders(peerCfg)
-        },
-        body: JSON.stringify({ action, requestedBy: cfg.nodeName }),
-        signal: AbortSignal.timeout(15000)
-      });
+      let res;
+      if (resolvedTarget && this.peerFetch) {
+        res = await this.peerFetch(resolvedTarget, '/api/watchdog/heal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action, requestedBy: cfg.nodeName }),
+          timeoutMs: 15000
+        });
+      } else {
+        res = await fetch(`${baseUrl}/api/watchdog/heal`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...this.peerAuthHeaders(peerCfg)
+          },
+          body: JSON.stringify({ action, requestedBy: cfg.nodeName }),
+          signal: AbortSignal.timeout(15000)
+        });
+      }
       const data = await res.json().catch(() => ({}));
       this.logIncident({
         severity: res.ok && data.ok !== false ? 'healed' : 'warn',

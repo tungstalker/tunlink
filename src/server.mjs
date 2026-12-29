@@ -562,7 +562,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.292';
+let APP_VERSION = '5.25.293';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -6040,6 +6040,37 @@ const watchdog = new MeshWatchdog({
     // Exit 75 triggers instant clean restart by launcher.mjs supervisor!
     process.exit(75);
   },
+  checkMacEngine: async () => {
+    if (process.platform !== 'darwin' || !macEngineManager) return { expected: false, ok: true };
+    const cached = macEngineManager.getCachedEngines?.() || [];
+    const expectedList = cached.filter((e) => e && e.installed && (e.type === 'splash' || e.type === 'omlx'));
+    if (expectedList.length === 0) return { expected: false, ok: true };
+    const running = expectedList.some((e) => e.running);
+    return {
+      expected: true,
+      ok: running,
+      engine: expectedList.map((e) => e.type).join('/'),
+      detail: running ? 'running' : `${expectedList.map((e) => e.type).join('/')} stopped`
+    };
+  },
+  restartMacEngine: async () => {
+    if (process.platform !== 'darwin' || !macEngineManager) {
+      return { ok: false, skipped: true, message: 'Not a macOS managed engine node.' };
+    }
+    const tsIp = await detectTailscale().then((t) => t?.selfIp || '').catch(() => '');
+    const lanIp = getPrimaryLanIp();
+    const out = await macEngineManager.autoStartOnBoot({ tailscaleIp: tsIp, lanIp });
+    return { ok: Boolean(out?.ok !== false), message: 'Đã chạy lại macEngineManager.autoStartOnBoot().' };
+  },
+  getBootMismatch: () => Boolean(readBootIdentity()?.mismatch),
+  reconnectOutboundTunnel: async () => {
+    try {
+      await desktopTunnelClient?.syncPeers?.();
+      return { ok: true, message: 'Đã đồng bộ & kết nối lại outbound agent-ws tunnel.' };
+    } catch (err) {
+      return { ok: false, message: err?.message || 'syncPeers failed' };
+    }
+  },
   onIncident: (entry) => {
     if (entry.severity === 'critical' || entry.healed) {
       swarm.postBusMessage({
@@ -6177,6 +6208,47 @@ const updater = new AutoUpdater({
   onAfterHostUpdateReady: () => {
     hostFirstUpdater?.announceHostVersionToSwarm?.().catch(() => {});
   },
+  isTaskStuck: () => {
+    try {
+      const reaped = swarm?.reapStaleJobs?.(10 * 60 * 1000, { inactivityMs: 3 * 60 * 1000 }) || 0;
+      if (reaped > 0) return true;
+      if (busyState.busy && busyState.startedAt && (Date.now() - new Date(busyState.startedAt).getTime() > 3 * 60 * 1000)) {
+        return true;
+      }
+    } catch {}
+    return false;
+  },
+  onCheckpointTasksBeforeUpdate: async ({ reason = '' } = {}) => {
+    console.warn(`[TunLink Update] Checkpoint & tạm dừng tác vụ đang chạy (${reason}) để cập nhật an toàn...`);
+    try { swarm.setDrainMode?.(true, { reason: `update:${reason}` }); } catch {}
+    try { swarm.checkpointActiveJobsForShutdown?.(); } catch {}
+    try { taskLeaseManager?.saveAllCheckpoints?.(); } catch {}
+    try {
+      busyState.busy = false;
+      busyState.currentTask = null;
+      busyState.startedAt = null;
+    } catch {}
+  },
+  onNotifyPeersBeforeRestart: async (nextVer = '') => {
+    if (!isThisMachineSwarmHost()) return;
+    const cleanVer = String(nextVer || APP_VERSION).trim().replace(/^v/i, '');
+    const peers = discovery.getTrustedNodes().filter((n) => n?.online && !n.isSelf && n.platform !== 'android' && n.deviceType !== 'mobile');
+    await Promise.allSettled(peers.map(async (p) => {
+      const resolved = findLinkedTarget(p.nodeId, null);
+      if (!resolved || resolved.isSelf) return;
+      await peerFetch(resolved, '/api/update/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          apply: true,
+          trigger: 'host-sync',
+          fromHost: true,
+          hostVersion: cleanVer
+        }),
+        timeoutMs: 2200
+      }).catch(() => {});
+    }));
+  },
   getPeerVersions: () => {
     try {
       const hostId = resolveSwarmHostNodeId(config, getActiveSwarmId(config), []);
@@ -6218,6 +6290,7 @@ const updater = new AutoUpdater({
     };
   },
   onBeforeRestart: async () => {
+    try { swarm.checkpointActiveJobsForShutdown?.(); } catch {}
     antigravityBridge.stopWatchdog();
     discovery.stop();
     agentTunnel.stop();
@@ -31121,6 +31194,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   });
   setTimeout(() => {
     globalThis.__tunlinkProjectOrchestrator?.resumeIncompleteOrchestrations?.().catch(() => {});
+    swarm.autoResumeInterruptedJobs?.({ maxCount: 2 }).catch(() => {});
     const orchOwnedTaskIds = new Set(
       (globalThis.__tunlinkProjectOrchestrator?.runs || [])
         .flatMap((r) => (r.subtasks || []).map((s) => s.studioTaskId).filter(Boolean))

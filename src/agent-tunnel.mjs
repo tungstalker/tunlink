@@ -824,14 +824,14 @@ export function resolveOutboundWebSocketCtor() {
 // Allows newly joined PCs without a public tunnel to connect outbound to Hub's /api/agent/ws!
 // =========================================================
 export class DesktopOutboundTunnelClient {
-  constructor({ getConfig, getLocalProfile, isPeerAllowed, onHello = null, wsCtor = null, pingIntervalMs = 20000, pongTimeoutMs = 60000 } = {}) {
+  constructor({ getConfig, getLocalProfile, isPeerAllowed, onHello = null, wsCtor = null, pingIntervalMs = 8000, pongTimeoutMs = 20000 } = {}) {
     this.getConfig = getConfig;
     this.getLocalProfile = getLocalProfile;
     this.isPeerAllowed = isPeerAllowed;
     this.onHello = onHello;
     this.wsCtor = wsCtor;
-    this.pingIntervalMs = Math.max(20, Number(pingIntervalMs) || 20000);
-    this.pongTimeoutMs = Math.max(50, Number(pongTimeoutMs) || 60000);
+    this.pingIntervalMs = Math.max(20, Number(pingIntervalMs) || 8000);
+    this.pongTimeoutMs = Math.max(50, Number(pongTimeoutMs) || 20000);
     this.connections = new Map(); // peerNodeId -> state
     this.scanTimer = null;
     this.stopped = false;
@@ -1134,7 +1134,7 @@ export class DesktopOutboundTunnelClient {
       ? (st.candIndex + 1) % st.candidates.length
       : st.candIndex;
     const wait = !st.openedOnce && hasMultiple ? 1000 : st.backoffMs;
-    st.backoffMs = Math.min(12000, Math.round(st.backoffMs * 1.5));
+    st.backoffMs = Math.min(6000, Math.round(st.backoffMs * 1.5));
     st.reconnectTimer = setTimeout(() => {
       st.reconnectTimer = null;
       if (!this.stopped && this.connections.get(peerId) === st) {

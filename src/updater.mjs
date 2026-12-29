@@ -7,6 +7,11 @@ import { promisify } from 'node:util';
 import { ROOT_DIR, DATA_DIR } from './config.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import {
+  DEFAULT_BUSY_GRACE_MS,
+  shouldSyncMacDesktopBundle,
+  evaluateBusyUpdateDeferral
+} from './update-busy-guard.mjs';
+import {
   stageHostUpdateBundle,
   getHostUpdateManifest,
   getHostInstallersCatalog,
@@ -402,6 +407,10 @@ export class AutoUpdater {
     getPeerVersions = null,
     isSwarmHost = null,
     onAfterHostUpdateReady = null,
+    busyGraceMs = DEFAULT_BUSY_GRACE_MS,
+    isTaskStuck = null,
+    onCheckpointTasksBeforeUpdate = null,
+    onNotifyPeersBeforeRestart = null,
     defaultRemoteUrl = DEFAULT_UPDATE_REPO_URL,
     defaultBranch = DEFAULT_UPDATE_BRANCH,
     zipDownloadUrl = '',
@@ -419,6 +428,10 @@ export class AutoUpdater {
     this.getPeerVersions = typeof getPeerVersions === 'function' ? getPeerVersions : null;
     this.isSwarmHost = typeof isSwarmHost === 'function' ? isSwarmHost : null;
     this.onAfterHostUpdateReady = typeof onAfterHostUpdateReady === 'function' ? onAfterHostUpdateReady : null;
+    this.busyGraceMs = Math.max(50, Number(busyGraceMs) || DEFAULT_BUSY_GRACE_MS);
+    this.isTaskStuck = typeof isTaskStuck === 'function' ? isTaskStuck : null;
+    this.onCheckpointTasksBeforeUpdate = typeof onCheckpointTasksBeforeUpdate === 'function' ? onCheckpointTasksBeforeUpdate : null;
+    this.onNotifyPeersBeforeRestart = typeof onNotifyPeersBeforeRestart === 'function' ? onNotifyPeersBeforeRestart : null;
     this.defaultRemoteUrl = String(defaultRemoteUrl || DEFAULT_UPDATE_REPO_URL).trim();
     this.defaultBranch = String(defaultBranch || DEFAULT_UPDATE_BRANCH).trim() || 'main';
     this.zipDownloadUrl = String(zipDownloadUrl || '').trim();
@@ -426,6 +439,7 @@ export class AutoUpdater {
     this.timer = null;
     this.checking = false;
     this.pendingApply = false;
+    this._pendingApplySince = 0;
     this._pendingStaleRestart = false;
     this._pendingHostManifest = null;
     this._pendingPeerUpdate = null;
@@ -617,27 +631,36 @@ export class AutoUpdater {
     if (this.timer) clearInterval(this.timer);
     // 60s wall-clock heartbeat so Linux/macOS sleep/suspend drift or transient errors self-heal promptly
     this.timer = setInterval(() => {
-      if (!this.isBusy() && !this.checking) {
-        if (this.pendingApply) {
-          this.applyUpdateNow().catch(() => {});
-          return;
-        }
-        if (this._pendingStaleRestart) {
-          this._pendingStaleRestart = false;
-          this.checkAndMaybeUpdate({
-            trigger: 'deferred-stale-restart',
-            allowWhenAutoUpdateDisabled: true
-          }).catch(() => {});
-          return;
-        }
-        if (this._pendingPeerUpdate) {
-          const pending = this._pendingPeerUpdate;
-          this._pendingPeerUpdate = null;
-          this.checkAndMaybeUpdate({
-            trigger: pending.fromHost ? 'host-work-sync' : 'peer-version',
-            allowWhenAutoUpdateDisabled: Boolean(pending.fromHost)
-          }).catch(() => {});
-          return;
+      if (!this.checking && (this.pendingApply || this._pendingStaleRestart || this._pendingPeerUpdate)) {
+        const busy = Boolean(this.isBusy?.());
+        const deferral = evaluateBusyUpdateDeferral({
+          isBusy: busy,
+          pendingSinceMs: this._pendingApplySince,
+          graceMs: this.busyGraceMs,
+          taskStuckOrLooping: busy && Boolean(this.isTaskStuck?.())
+        });
+        if (deferral.action === 'apply_now' || deferral.action === 'checkpoint_and_apply') {
+          if (this.pendingApply) {
+            this.applyUpdateNow().catch(() => {});
+            return;
+          }
+          if (this._pendingStaleRestart) {
+            this._pendingStaleRestart = false;
+            this.checkAndMaybeUpdate({
+              trigger: 'deferred-stale-restart',
+              allowWhenAutoUpdateDisabled: true
+            }).catch(() => {});
+            return;
+          }
+          if (this._pendingPeerUpdate) {
+            const pending = this._pendingPeerUpdate;
+            this._pendingPeerUpdate = null;
+            this.checkAndMaybeUpdate({
+              trigger: pending.fromHost ? 'host-work-sync' : 'peer-version',
+              allowWhenAutoUpdateDisabled: Boolean(pending.fromHost)
+            }).catch(() => {});
+            return;
+          }
         }
       }
       const hostMandatory = this._isHostMandatoryAutoUpdate();
@@ -763,7 +786,7 @@ export class AutoUpdater {
     }
   }
 
-  async _syncDesktopAppAfterUpdate(targetVersion = '') {
+  async _syncDesktopAppAfterUpdate(targetVersion = '', { changedFiles = [], forceSync = false } = {}) {
     if (process.platform === 'win32') return { synced: false };
     const homeDir = os.homedir();
     if (!homeDir) return { synced: false };
@@ -864,6 +887,15 @@ export class AutoUpdater {
 
             const candidates = ['/Applications/TunLink.app', path.join(homeDir, 'Applications', 'TunLink.app')];
             const installedApp = candidates.find((p) => fs.existsSync(path.join(p, 'Contents', 'Info.plist')));
+            const bundleGate = shouldSyncMacDesktopBundle({
+              changedFiles,
+              appExists: Boolean(installedApp),
+              forceSync
+            });
+            if (!bundleGate.shouldSync) {
+              console.log(`[TunLink Updater] ⚡ Bỏ qua rebuild/tải TunLink.app macOS (${bundleGate.reason}) — update nhanh chỉ restart node.`);
+              return { synced: false, skipped: true, reason: bundleGate.reason, platform: 'darwin' };
+            }
             if (!installedApp) return { synced: false };
 
             let installedVer = '';
@@ -993,6 +1025,14 @@ export class AutoUpdater {
 
   _scheduleRestart() {
     setTimeout(async () => {
+      try {
+        if (typeof this.onNotifyPeersBeforeRestart === 'function') {
+          await Promise.race([
+            Promise.resolve(this.onNotifyPeersBeforeRestart(this._readLocalPackageVersion())).catch(() => {}),
+            new Promise((resolve) => setTimeout(resolve, 2500))
+          ]);
+        }
+      } catch {}
       try {
         if (typeof this.onBeforeRestart === 'function') await this.onBeforeRestart();
       } catch {}
@@ -1732,8 +1772,36 @@ export class AutoUpdater {
       };
     }
     if (this.isBusy()) {
-      this.pendingApply = true;
-      return { ok: false, deferred: true, message: 'Máy đang chạy tác vụ, sẽ tự cập nhật ngay khi chạy xong.' };
+      const nowMs = Date.now();
+      const deferral = evaluateBusyUpdateDeferral({
+        isBusy: true,
+        pendingSinceMs: this._pendingApplySince,
+        nowMs,
+        graceMs: this.busyGraceMs,
+        taskStuckOrLooping: Boolean(this.isTaskStuck?.())
+      });
+      if (deferral.action === 'defer') {
+        this.pendingApply = true;
+        if (!this._pendingApplySince) this._pendingApplySince = nowMs;
+        return {
+          ok: false,
+          deferred: true,
+          waitingSince: this._pendingApplySince,
+          reason: deferral.reason,
+          message: 'Máy đang chạy tác vụ, sẽ tự cập nhật ngay khi chạy xong (hoặc lưu checkpoint & tiếp tục sau grace period).'
+        };
+      }
+      console.warn(`[TunLink Updater] Lưu checkpoint tác vụ để áp dụng bản cập nhật (${deferral.reason}, waited=${deferral.waitedMs}ms)...`);
+      if (this.onCheckpointTasksBeforeUpdate) {
+        try {
+          await this.onCheckpointTasksBeforeUpdate({ reason: deferral.reason, waitedMs: deferral.waitedMs });
+        } catch (err) {
+          console.warn(`[TunLink Updater] Checkpoint warning: ${err?.message || err}`);
+        }
+      }
+      this._pendingApplySince = 0;
+    } else {
+      this._pendingApplySince = 0;
     }
 
     this.state.status = 'updating';
@@ -1925,7 +1993,14 @@ export class AutoUpdater {
 
       console.log(`[TunLink Updater] Đã cập nhật lên commit ${newHead.stdout} (nguồn: ${this.state.updateSource})! Đang khởi động lại TunLink...`);
       if (!skipRestart) {
-        await this._syncDesktopAppAfterUpdate(newPkgVer).catch(() => {});
+        let changedFiles = [];
+        try {
+          if (prevHeadFull && newHeadFull && prevHeadFull !== newHeadFull) {
+            const diffOut = (await runGit(gitBin, ['diff', '--name-only', prevHeadFull, newHeadFull], this.repoDir, 8000)).stdout || '';
+            changedFiles = diffOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+          }
+        } catch {}
+        await this._syncDesktopAppAfterUpdate(newPkgVer, { changedFiles }).catch(() => {});
         this._scheduleRestart();
       }
 
@@ -1960,19 +2035,32 @@ export class AutoUpdater {
       const runningVer = typeof this.getAppVersion === 'function' ? String(this.getAppVersion() || '').trim() : '';
       if (diskVer && runningVer && compareSemver(diskVer, runningVer) > 0 && allowAuto && !skipRestart) {
         if (this.isBusy()) {
-          this._pendingStaleRestart = true;
-          return {
-            ok: true,
-            updated: false,
-            deferred: true,
-            version: diskVer,
-            state: info,
-            message: 'Phát hiện bản mới trên đĩa — đang đợi tác vụ AI/callback hoàn tất rồi khởi động lại.'
-          };
+          if (!this._pendingApplySince) this._pendingApplySince = Date.now();
+          const deferral = evaluateBusyUpdateDeferral({
+            isBusy: true,
+            pendingSinceMs: this._pendingApplySince,
+            graceMs: this.busyGraceMs,
+            taskStuckOrLooping: Boolean(this.isTaskStuck?.())
+          });
+          if (deferral.action === 'defer') {
+            this._pendingStaleRestart = true;
+            return {
+              ok: true,
+              updated: false,
+              deferred: true,
+              version: diskVer,
+              state: info,
+              message: 'Phát hiện bản mới trên đĩa — đang đợi tác vụ AI/callback hoàn tất rồi khởi động lại.'
+            };
+          }
+          if (this.onCheckpointTasksBeforeUpdate) {
+            try { await this.onCheckpointTasksBeforeUpdate({ reason: deferral.reason, waitedMs: deferral.waitedMs }); } catch {}
+          }
+          this._pendingApplySince = 0;
         }
         this._pendingStaleRestart = false;
         this._restoreExecPermissions();
-        await this._syncDesktopAppAfterUpdate(diskVer).catch(() => {});
+        await this._syncDesktopAppAfterUpdate(diskVer, { changedFiles: [] }).catch(() => {});
         this.state.status = 'restarting';
         console.log(`[TunLink Updater] Phát hiện phiên bản trên đĩa (v${diskVer}) mới hơn tiến trình đang chạy (v${runningVer}). Tự động khởi động lại...`);
         this._scheduleRestart();
