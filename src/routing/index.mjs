@@ -4,3 +4,4 @@
  */
 export * from './context-policy.mjs';
 export * from './openai-engine-adapter.mjs';
+export * from './vram-fit-guard.mjs';

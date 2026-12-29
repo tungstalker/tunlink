@@ -222,6 +222,24 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
           || n.ollama?.models?.[0]?.name
           || '',
         models: modelsList,
+        modelSizes: (() => {
+          const sizes = {};
+          for (const m of Array.isArray(n.ollama?.models) ? n.ollama.models : []) {
+            if (!m || typeof m !== 'object') continue;
+            const name = String(m.name || m.model || '').trim();
+            const gb = typeof m.sizeGb === 'number' && m.sizeGb > 0
+              ? Number(m.sizeGb.toFixed(2))
+              : (typeof m.size === 'number' && m.size > 0 ? Number((m.size / 1e9).toFixed(2)) : 0);
+            if (name && gb > 0) sizes[name] = gb;
+          }
+          for (const m of Array.isArray(n.ollama?.loadedModels) ? n.ollama.loadedModels : []) {
+            if (!m || typeof m !== 'object') continue;
+            const name = String(m.name || m.model || '').trim();
+            const gb = Number(m.sizeGb || m.vramGb || 0);
+            if (name && gb > 0 && !sizes[name]) sizes[name] = Number(gb.toFixed(2));
+          }
+          return sizes;
+        })(),
         ollamaPulls: Array.isArray(n.ollama?.pulls) ? n.ollama.pulls : [],
         probeError: n.probeError || n.error || '',
         clis: cliList,

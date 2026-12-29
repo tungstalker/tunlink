@@ -624,8 +624,9 @@ test('7. 2-row layout (unified header + docked tab bar underneath), no duplicate
   assert.ok(appJs.includes('function confirmSwarmLogoutModal()'));
   assert.ok(appJs.includes('const confirmed = await confirmSwarmLogoutModal();'));
 
-  // 5. Centered 3-zone header grid + 2K 3-column flex viewport shell
-  assert.ok(styleCss.includes('grid-template-columns: 1fr auto 1fr;'));
+  // 5. Centered 3-zone header grid + 2K 3-column flex viewport shell (header migrated to responsive flex in v5.25.241)
+  assert.ok(styleCss.includes('.site-header .header-inner'));
+  assert.ok(styleCss.includes('justify-content: space-between;'));
   assert.ok(styleCss.includes('height: 100dvh;'));
   assert.ok(styleCss.includes('box-sizing: border-box;'));
   assert.ok(styleCss.includes('padding-bottom: 48px;'));

@@ -88,7 +88,13 @@ import {
   classifyTaskWeight,
   pickBalancedNodeForTask
 } from './capability-routing.mjs';
-import { selectDynamicNumCtx } from './routing/index.mjs';
+import {
+  selectDynamicNumCtx,
+  checkModelVramFit,
+  pickVramFittingModel,
+  findAlternativeNodeForModel,
+  unloadOllamaModelBestEffort
+} from './routing/index.mjs';
 import { hasSharedMemoryTag } from './mcp-memory-service.mjs';
 import { parseHtmlPageSummary } from './browser-agent.mjs';
 import {
@@ -4219,9 +4225,61 @@ export class SwarmOrchestrator {
       const nodeModelsList = nodeModelsRaw.map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean);
       const fallbackModelsList = Array.isArray(resolved.node?.models) ? resolved.node.models.map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean) : [];
       const effectiveNodeModels = nodeModelsList.length > 0 ? nodeModelsList : fallbackModelsList;
-      let useModel = resolved.isSelf
-        ? (model || cfg.activeModel || cfg.defaultModel || pickBestModelName(effectiveNodeModels) || '')
-        : (model || resolved.node.activeModel || pickBestModelName(effectiveNodeModels) || cfg.defaultModel || '');
+      const nodeVramGb = Number(resolved.node?.gpu?.vramGb || resolved.node?.vramGb || 0);
+      const nodeRamGb = Number(resolved.node?.ram?.totalGb || resolved.node?.ramGb || 0);
+      const nodePlatform = String(resolved.isSelf ? process.platform : (resolved.node?.platform || '')).trim();
+      const rawPreferredModel = resolved.isSelf
+        ? (cfg.activeModel || cfg.defaultModel || '')
+        : (resolved.node?.activeModel || cfg.defaultModel || '');
+      const hasExplicitPin = Boolean(model && String(model).trim() && String(model).trim().toLowerCase() !== 'auto');
+      let useModel = hasExplicitPin ? String(model).trim() : '';
+      if (!useModel) {
+        const vramPick = pickVramFittingModel({
+          models: nodeModelsRaw.length > 0 ? nodeModelsRaw : effectiveNodeModels,
+          modelSizes: resolved.node?.modelSizes || null,
+          preferred: rawPreferredModel,
+          vramGb: nodeVramGb,
+          ramGb: nodeRamGb,
+          platform: nodePlatform
+        });
+        if (vramPick.fits && vramPick.model) {
+          useModel = vramPick.model;
+        } else {
+          const linkedNodes = typeof this.getLinkedNodes === 'function'
+            ? await Promise.resolve(this.getLinkedNodes()).catch(() => [])
+            : [];
+          const oversizedName = vramPick.skippedOversized?.[0]?.name || rawPreferredModel || '';
+          const alt = findAlternativeNodeForModel({
+            nodes: Array.isArray(linkedNodes) ? linkedNodes : [],
+            excludeNodeId: targetId,
+            model: oversizedName
+          });
+          if (alt?.node) {
+            const rerouted = await this._callNodeAiCore({
+              targetNodeId: alt.node.nodeId,
+              engine: alt.engine,
+              model: alt.model,
+              messages: chatMessages,
+              prompt: '',
+              images: validImages,
+              imageParts: validImageParts,
+              signal,
+              onDelta,
+              pinEngine: true,
+              deferLocalFallback,
+              noRelay,
+              think
+            });
+            return {
+              ...rerouted,
+              failover: true,
+              failoverFromEngine: `${targetName}:${oversizedName || 'oversized'}`,
+              failoverReason: alt.reason
+            };
+          }
+          useModel = rawPreferredModel || pickBestModelName(effectiveNodeModels) || '';
+        }
+      }
       if (validImages.length > 0) {
         const activeEntry = nodeModelsRaw.find((m) => (m?.name || m) === useModel) || useModel;
         if (!isVisionModel(activeEntry)) {
@@ -4300,9 +4358,18 @@ export class SwarmOrchestrator {
           const tagsRes = await fetch(tagsUrl, { headers: headers || undefined });
           if (!tagsRes.ok) return '';
           const tagsJson = await tagsRes.json().catch(() => null);
-          const names = (tagsJson?.models || []).map((m) => m?.name).filter(Boolean);
+          const tagModels = Array.isArray(tagsJson?.models) ? tagsJson.models : [];
           const prefMod = resolved.isSelf ? cfg.activeModel : resolved.node?.activeModel;
-          return pickBestModelName(names, prefMod, badModel);
+          const vramFb = pickVramFittingModel({
+            models: tagModels,
+            preferred: prefMod,
+            bad: badModel,
+            vramGb: nodeVramGb,
+            ramGb: nodeRamGb,
+            platform: nodePlatform
+          });
+          if (vramFb.fits && vramFb.model) return vramFb.model;
+          return '';
         } catch {
           return '';
         }

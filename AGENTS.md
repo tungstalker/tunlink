@@ -28,3 +28,8 @@
 - **Layer 2 (Modular Domain):** Single `index.mjs` entrypoint per domain; forbid external deep-imports; target ≤ 400 LOC for new/refactored files; one-way deps `channels -> orchestrator -> (routing, runtime, brain, mesh) -> core`.
 - **Layer 3 (Hot-Evolvable):** Prompts, Skills, Connectors, Routing weights, MCP Memory — prioritize self-evolution here before modifying core code.
 - **Mandatory AI Rules:** Prefer shrinking/reusing existing code before creating new files; after code edits, run `node scripts/check-boundaries.mjs` and `node --test tests/smoke-architecture.test.mjs`.
+
+### Contract-First Parallel Swarm Rule
+
+- Every parallel batch that dispatches **code + test** tasks simultaneously across Swarm workers **MUST** include an explicit shared **Interface Contract** inside every worker prompt covering: exact module path/exports, method signatures, input/output shapes, and error codes (`code`, `statusCode`).
+- Do **not** dispatch implementation and unit tests in parallel without that contract (prevents hallucinated method names and wasted rework).

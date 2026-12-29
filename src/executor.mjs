@@ -15,7 +15,7 @@ import { openUrlOnMachine, setClipboardText } from './control.mjs';
 import { extractNasActionsFromReply } from './nas-webdav.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { assertPathWithinRealRoot } from './files.mjs';
-import { getWorkerFileCharBudget } from './routing/index.mjs';
+import { getWorkerFileCharBudget, unloadOllamaModelBestEffort } from './routing/index.mjs';
 import { validateAiShellCommand, resolveEffectiveShellCwd, isShellEngine, resolvePureShellCommand } from './swarm-stability-guards.mjs';
 
 export { getWorkerFileCharBudget, validateAiShellCommand };
@@ -943,9 +943,12 @@ export async function callOllamaChat(aiEndpoint, authHeaders, rawModel, messages
   // killed long Local AI generations ("chạy 1 chút rồi ngưng"). Timeout is now IDLE-based: it only
   // fires when Ollama sends nothing for `idleTimeoutMs` (model loading / stuck), plus a generous hard cap.
   const controller = new AbortController();
+  const useFetch = typeof options.fetchFn === 'function' ? options.fetchFn : fetch;
+  const baseOllamaUrl = String(aiEndpoint || '').replace(/\/api\/chat\/?$/i, '').replace(/\/+$/, '');
   const isHeavyLocalModel = /(?:3[0-9]|4[0-9]|5[0-9]|6[0-9]|7[0-9]|1[0-9]{2})b|qwen4/i.test(String(model || ''));
   const defaultIdleMs = isHeavyLocalModel ? 480000 : 300000;
-  const idleTimeoutMs = Math.max(15000, Number(options.idleTimeoutMs) || Number(options.timeoutMs) || defaultIdleMs);
+  const minIdleMs = options._allowShortTimeout === true ? 20 : 15000;
+  const idleTimeoutMs = Math.max(minIdleMs, Number(options.idleTimeoutMs) || Number(options.timeoutMs) || defaultIdleMs);
   const totalTimeoutMs = Math.max(idleTimeoutMs, Number(options.totalTimeoutMs) || 30 * 60 * 1000);
   let abortReason = '';
   let idleTimer = null;
@@ -998,9 +1001,20 @@ export async function callOllamaChat(aiEndpoint, authHeaders, rawModel, messages
     payload.think = options.think;
   }
 
+  const triggerUnloadOnTimeout = () => {
+    if (abortReason === 'idle' || abortReason === 'total' || options.unloadOnAbort === true) {
+      unloadOllamaModelBestEffort({
+        ollamaUrl: baseOllamaUrl,
+        model,
+        authHeaders: headers,
+        fetchFn: useFetch
+      }).catch(() => {});
+    }
+  };
+
   const doOllamaFetch = async () => {
     try {
-      return await fetch(aiEndpoint, {
+      return await useFetch(aiEndpoint, {
         method: 'POST',
         headers,
         signal: controller.signal,
@@ -1009,7 +1023,11 @@ export async function callOllamaChat(aiEndpoint, authHeaders, rawModel, messages
     } catch (err) {
       cleanup();
       if (abortReason === 'user-cancelled' || externalSignal?.aborted) {
+        if (options.unloadOnAbort === true) triggerUnloadOnTimeout();
         throw makeCancelledError();
+      }
+      if (err?.name === 'AbortError' || abortReason === 'idle' || abortReason === 'total') {
+        triggerUnloadOnTimeout();
       }
       const detail = err?.name === 'AbortError'
         ? `Quá thời gian chờ (${timeoutLabel()})`
@@ -1100,6 +1118,7 @@ export async function callOllamaChat(aiEndpoint, authHeaders, rawModel, messages
       throw makeCancelledError();
     }
     if (err?.name === 'AbortError' || abortReason) {
+      triggerUnloadOnTimeout();
       // Keep partial answer instead of throwing it away.
       if (content.trim()) {
         return `${content.trim()}\n\n⚠️ *(Local AI bị ngắt giữa chừng: ${timeoutLabel()} — câu trả lời có thể chưa đầy đủ)*`;

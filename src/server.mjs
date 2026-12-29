@@ -5,7 +5,12 @@ import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.
 import { dispatchModularRoutes, handleMacosVncBridgeUpgrade } from './routes/index.mjs';
 import { createMacEngineLifecycleManager } from './runtime/index.mjs';
 import { createRemoteEngineRegistry, createEngineOpQueue } from './engines/index.mjs';
-import { buildOpenAiChatPayload } from './routing/index.mjs';
+import {
+  buildOpenAiChatPayload,
+  SWARM_PEER_RELAY_ALLOWED_ENGINES,
+  pickVramFittingModel,
+  findAlternativeNodeForModel
+} from './routing/index.mjs';
 import {
   findTailscalePeerIp,
   detectLocalTailscaleIfaceIp,
@@ -557,7 +562,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.291';
+let APP_VERSION = '5.25.292';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -26482,7 +26487,7 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/ai-bus/ask') {
         const body = await readJsonBody(req);
         const requestedEngine = String(body.engine || 'local-ai').trim().toLowerCase();
-        if (webCtx?.authMethod === 'swarm-peer-relay' && !['local-ai', 'strata', 'basalt', 'magnitude', 'splash', 'omlx', 'lmstudio', 'unsloth', 'gpt4all'].includes(requestedEngine)) {
+        if (webCtx?.authMethod === 'swarm-peer-relay' && !SWARM_PEER_RELAY_ALLOWED_ENGINES.includes(requestedEngine)) {
           return sendJson(res, 403, { ok: false, error: 'Hub-relay chỉ cho phép Local AI engine.' });
         }
         const rawPromptText = body.prompt || body.instruction || '';
@@ -26513,9 +26518,34 @@ async function handleRequestInner(req, res) {
             return sendJson(res, 400, { ok: false, error: pick.reason, root_task_id: rootTaskId, weight: pick.weight });
           }
           targetNodeId = pick.node.nodeId;
-          modelToUse = modelToUse || pick.node.activeModel || pick.node.models?.[0] || '';
+          if (!modelToUse) {
+            const vramPick = pickVramFittingModel({
+              models: pick.node.models || [],
+              modelSizes: pick.node.modelSizes || null,
+              preferred: pick.node.activeModel || '',
+              vramGb: pick.node.vramGb || 0,
+              ramGb: pick.node.ramGb || 0,
+              platform: pick.node.platform || ''
+            });
+            if (vramPick.fits && vramPick.model) {
+              modelToUse = vramPick.model;
+            } else {
+              const alt = findAlternativeNodeForModel({
+                nodes: roster,
+                excludeNodeId: pick.node.nodeId,
+                model: pick.node.activeModel || ''
+              });
+              if (alt?.node) {
+                targetNodeId = alt.node.nodeId;
+                modelToUse = alt.model;
+                routingReason = `${pick.reason} → ${alt.reason}`;
+              } else {
+                modelToUse = pick.node.activeModel || pick.node.models?.[0] || '';
+              }
+            }
+          }
           weight = pick.weight;
-          routingReason = pick.reason;
+          if (!routingReason) routingReason = pick.reason;
         }
 
         const t0 = Date.now();
