@@ -15,6 +15,18 @@ const CD_SEGMENT_RE = /^cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i;
 const GIT_REPO_CMD_RE = /^git\s+(?!init\b|clone\b|help\b|--version\b|-v\b)[a-z]/i;
 const PROJECT_CMD_RE = /^(?:node\s+(?:--test\b|--check\b|scripts\/|src\/|tests\/)|(?:npm|pnpm|yarn|npx)\b)/i;
 const PROMISE_STUB_RE = /^\s*(?:đang phân bổ|đang thực hiện|đang tiến hành|đang chạy|đang kiểm tra|sẽ tiến hành)/iu;
+const ACTION_INTENT_RE = /(?:^|[\s,.;:(])(chạy|kiểm tra|audit|sửa|test|quét|xác minh|verify|fix|debug|run|check|build|deploy|cài đặt|cập nhật)(?:$|[\s,.;:)?!])/iu;
+const HOLLOW_ACK_REPLY_RE = /(đã tiếp nhận|đã nhận yêu cầu|đã lập kế hoạch|đang phân bổ|đang thực hiện|đang tiến hành|sẽ tiến hành|bắt đầu kiểm tra|sẽ chạy|sẽ kiểm tra|i have received|plan created|starting the audit)/iu;
+const CONCRETE_EVIDENCE_RE = /(```|exit\s*=?\s*\d+|\bPASS\b|\bFAIL\b|Deep-Import Violations:|diff --git)/i;
+export const ZERO_TOOL_NUDGE_PROMPT = 'BẠN VỪA TRẢ LỜI HỨA SUÔNG (0 tool call / 0 lệnh thực thi). TUYỆT ĐỐI KHÔNG chỉ nói "Đã tiếp nhận" hay "Đã lập kế hoạch". Hãy trả về NGAY JSON kế hoạch {"mode":"delegate","subtasks":[...]} hoặc gọi lệnh/tool thật để kiểm tra và trả kết quả thực tế.';
+
+export function shouldNudgeZeroToolActionReply({ instruction = '', reply = '', toolCallCount = 0 } = {}) {
+  if (Number(toolCallCount) > 0 || !ACTION_INTENT_RE.test(String(instruction || ''))) return false;
+  const r = String(reply || '').trim();
+  if (!r) return true;
+  if (CONCRETE_EVIDENCE_RE.test(r)) return false;
+  return HOLLOW_ACK_REPLY_RE.test(r);
+}
 const WEAK_MODEL_RE = /(?:^|[^0-9])(0\.5|1|1\.5|2|3|4)b(?:[^0-9a-z]|$)/i;
 const STRONG_MODEL_RE = /(?:^|[^0-9])(7|8|9|12|14|20|22|24|27|30|32|35|70|72)b(?:[^0-9a-z]|$)/i;
 const RULE_SECTION_KW_RE = /(nguyên tắc|quy tắc|ràng buộc|đầu ra|kiểm tra|bắt buộc|lưu ý|hạng mục|tiêu chí|quy trình|yêu cầu|phạm vi|bàn giao|rules?|constraints?|requirements?|outputs?|checklist|guidelines?|scope|deliverables?)/i;

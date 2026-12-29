@@ -13,6 +13,7 @@ import {
   resolveEffectiveShellCwd,
   shouldAutoFanOut,
   enforceHonestPartialFailureSummary,
+  shouldNudgeZeroToolActionReply,
   rankLocalFailoverNodes,
   formatFailoverTrail
 } from '../src/swarm-stability-guards.mjs';
@@ -560,5 +561,28 @@ describe('5. 19:41 Regression Guards (No Spec Shredding, MapReduce FailoverTrail
     assert.match(res.summary, /Kiến trúc & Ranh giới/);
     assert.match(res.summary, /API\[exhausted\] → Local\[tun-ubun-3080:timeout\]/);
     assert.match(res.summary, /git status.*exit 128/);
+  });
+
+  it('detects 0-tool hollow acknowledgment on action/audit prompts for single nudge', () => {
+    assert.equal(shouldNudgeZeroToolActionReply({
+      instruction: 'Hãy kiểm tra và chạy test audit toàn bộ backend',
+      reply: 'Đã tiếp nhận yêu cầu của anh. Đã lập kế hoạch và đang phân bổ subtask cho cụm máy.',
+      toolCallCount: 0
+    }), true);
+    assert.equal(shouldNudgeZeroToolActionReply({
+      instruction: 'Hãy kiểm tra và chạy test audit toàn bộ backend',
+      reply: 'Đã tiếp nhận yêu cầu của anh.',
+      toolCallCount: 1
+    }), false);
+    assert.equal(shouldNudgeZeroToolActionReply({
+      instruction: 'Hãy kiểm tra và chạy test audit toàn bộ backend',
+      reply: 'Đã kiểm tra xong:\n```\nnode scripts/check-boundaries.mjs --strict\nResult: OK\n``` exit 0',
+      toolCallCount: 0
+    }), false);
+    assert.equal(shouldNudgeZeroToolActionReply({
+      instruction: 'Giải thích ngắn gọn REST API là gì',
+      reply: 'Đã tiếp nhận yêu cầu. REST API là kiến trúc giao tiếp HTTP.',
+      toolCallCount: 0
+    }), false);
   });
 });

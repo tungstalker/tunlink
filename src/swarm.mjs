@@ -98,7 +98,9 @@ import {
   formatFailoverTrail,
   extractCleanSubtaskTitle,
   shouldAutoFanOut,
-  enforceHonestPartialFailureSummary
+  enforceHonestPartialFailureSummary,
+  shouldNudgeZeroToolActionReply,
+  ZERO_TOOL_NUDGE_PROMPT
 } from './swarm-stability-guards.mjs';
 
 import {
@@ -7652,17 +7654,52 @@ export class SwarmOrchestrator {
       return;
     }
 
-    const plan = extractJsonObject(planResp.reply);
+    let plan = extractJsonObject(planResp.reply);
+
+    // Site A: If Lead AI responded to an action/audit prompt with 0 subtasks & hollow ack, nudge ONCE to execute real tools.
+    if ((!plan || plan.mode === 'answer_only' || !Array.isArray(plan.subtasks) || plan.subtasks.length === 0) && !job._zeroToolNudgeTried) {
+      const firstAns = String(plan?.directReply || planResp.reply || '').trim();
+      if (shouldNudgeZeroToolActionReply({ instruction: job.instruction, reply: firstAns, toolCallCount: 0 })) {
+        job._zeroToolNudgeTried = true;
+        this.pushJobStep(job, 'nudge-tool', '🔁 0 tool call — nhắc Lead AI gọi tool thật (1/1)', 'running');
+        try {
+          const nudgeResp = await this.callNodeAi({
+            targetNodeId: job.leadAi.nodeId,
+            engine: job.leadAi.engine,
+            model: job.leadAi.model,
+            signal: jobAbort?.signal || null,
+            messages: [
+              { role: 'system', content: plannerSystem },
+              { role: 'user', content: plannerUser },
+              { role: 'assistant', content: String(planResp.reply || '').slice(0, 1500) },
+              { role: 'user', content: ZERO_TOOL_NUDGE_PROMPT }
+            ]
+          });
+          if (nudgeResp?.reply) {
+            planResp = nudgeResp;
+            plan = extractJsonObject(nudgeResp.reply);
+          }
+        } catch {}
+        this.pushJobStep(job, 'nudge-tool', '🔁 Đã nhắc Lead AI gọi tool thật (1/1)', Array.isArray(plan?.subtasks) && plan.subtasks.length > 0 ? 'done' : 'warning');
+      }
+    }
 
     // If Lead AI answered directly or returned prose instead of delegation plan
     if (!plan || plan.mode === 'answer_only' || !Array.isArray(plan.subtasks) || plan.subtasks.length === 0) {
       const answer = String(plan?.directReply || planResp.reply || '').trim();
       const looksBrokenJson = !plan && /^\s*\{\s*"mode"\s*:\s*"delegate"/i.test(answer);
-      const finalSt = looksBrokenJson ? 'warning' : 'done';
+      const stillHollowAfterNudge = Boolean(job._zeroToolNudgeTried) && shouldNudgeZeroToolActionReply({ instruction: job.instruction, reply: answer, toolCallCount: 0 });
+      const finalSt = (looksBrokenJson || stillHollowAfterNudge) ? 'warning' : 'done';
       job.status = finalSt;
       job.finalSummary = looksBrokenJson
         ? `⚠️ Lead AI trả về kế hoạch JSON chưa hoàn chỉnh (có thể do hết ngữ cảnh/timeout):\n\n${answer}`
-        : answer;
+        : (stillHollowAfterNudge
+          ? enforceHonestPartialFailureSummary({
+              summary: answer,
+              failedParts: [{ title: 'Thực thi tool', error: 'AI trả về 0 tool call sau 1 lần nhắc bắt buộc gọi tool thật' }],
+              totalParts: 1
+            }).summary
+          : answer);
       job.finishedAt = new Date().toISOString();
       this._setWorkflowStage(job, 'plan', looksBrokenJson ? 'error' : 'done');
       this._setWorkflowStage(job, 'execute', 'skipped');
@@ -8246,7 +8283,36 @@ export class SwarmOrchestrator {
               }
 
               sub.output = workerRes.output || '(Hoàn tất)';
-      if (Array.isArray(workerRes.commandOutputs)) sub.commandOutputs = workerRes.commandOutputs;
+              sub.commandOutputs = Array.isArray(workerRes.commandOutputs) ? workerRes.commandOutputs : [];
+              // Site B: If worker returned 0 tool calls & hollow acknowledgment for an action subtask, nudge ONCE.
+              if (
+                !sub._zeroToolNudgeTried &&
+                workerRes.ok !== false &&
+                sub.commandOutputs.length === 0 &&
+                (!Array.isArray(workerRes.patches) || workerRes.patches.length === 0) &&
+                shouldNudgeZeroToolActionReply({ instruction: sub.instruction || job.instruction, reply: sub.output, toolCallCount: 0 })
+              ) {
+                sub._zeroToolNudgeTried = true;
+                try {
+                  const nudged = await this.dispatchWorkerSubtask({
+                    targetNodeId: sub.targetNodeId,
+                    engine: sub.engine,
+                    model: sub.model,
+                    instruction: `${sub.instruction}\n\n${ZERO_TOOL_NUDGE_PROMPT}`,
+                    projectPath: subProjectPath,
+                    projectTree,
+                    filesContext,
+                    seedPatches: seedPatchesForSub,
+                    nasTaskDir: nasHydrated?.nasTaskDir || '',
+                    signal: jobAbort?.signal || null
+                  });
+                  if (nudged && nudged.ok !== false) {
+                    workerRes = nudged;
+                    sub.output = nudged.output || sub.output;
+                    if (Array.isArray(nudged.commandOutputs)) sub.commandOutputs = nudged.commandOutputs;
+                  }
+                } catch {}
+              }
               sub.handoffNote = workerRes.handoffNote || '';
               if (Array.isArray(workerRes.downloads) && workerRes.downloads.length > 0) {
                 sub.downloads = workerRes.downloads;
