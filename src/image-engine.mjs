@@ -950,10 +950,15 @@ export class LocalImageEngineManager {
     };
 
     try {
-      await pipInstall(['torch', 'torchvision', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/cu124']);
+      await pipInstall(['torch', 'torchvision', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/cu128']);
     } catch (err) {
-      this._pushLog(`cu124 failed (${err.message.slice(0, 120)}), retrying default PyTorch wheel...`);
-      await pipInstall(['torch', 'torchvision', 'torchaudio']);
+      this._pushLog(`cu128 failed (${err.message.slice(0, 120)}), retrying cu124...`);
+      try {
+        await pipInstall(['torch', 'torchvision', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/cu124']);
+      } catch (err2) {
+        this._pushLog(`cu124 failed (${err2.message.slice(0, 120)}), retrying default PyTorch wheel...`);
+        await pipInstall(['torch', 'torchvision', 'torchaudio']);
+      }
     }
 
     // 5. Install ComfyUI requirements
