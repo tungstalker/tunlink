@@ -2,6 +2,12 @@
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
+FULL_CONTROL="${TUNLINK_FULL_CONTROL:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    --full-control) FULL_CONTROL=1 ;;
+  esac
+done
 chmod +x "$APP_DIR/start-tunlink.sh" "$APP_DIR/update-tunlink.sh" "$APP_DIR/desktop/linux/tunlink-desktop" "$APP_DIR/desktop/linux/tunlink-desktop-gtk.py" "$APP_DIR/desktop/linux/install-ubuntu-app.sh" 2>/dev/null || true
 
 echo "=== Cai dat TunLink Desktop App & Service cho Ubuntu/Linux ==="
@@ -63,6 +69,25 @@ EOF
 
 systemctl --user daemon-reload
 systemctl --user enable --now tunlink.service
+
+# Optional 1-time elevated sudoers provisioning (validated via visudo -cf, mode 0440)
+SUDOERS_USER="$(id -un)"
+SUDOERS_TARGET="/etc/sudoers.d/tunlink-swarm"
+if [[ "$FULL_CONTROL" == "1" ]]; then
+  echo "[*] Dang kich hoat quyen sudo NOPASSWD 1 lan (visudo -cf) cho user '$SUDOERS_USER'..."
+  TMP_SUDOERS="$(mktemp)"
+  printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$SUDOERS_USER" > "$TMP_SUDOERS"
+  if sudo visudo -cf "$TMP_SUDOERS"; then
+    sudo install -m 0440 "$TMP_SUDOERS" "$SUDOERS_TARGET"
+    echo "[OK] Da cai $SUDOERS_TARGET (chmod 0440)."
+  else
+    echo "[!] File sudoers khong hop le, da huy cai dat."
+  fi
+  rm -f "$TMP_SUDOERS"
+elif [[ ! -f "$SUDOERS_TARGET" ]]; then
+  echo "[INFO] De bat Full Swarm RMM Control (khong can nhap mat khau sudo lai), chay 1 lan:"
+  echo "  TMP=\$(mktemp) && printf '%s ALL=(ALL) NOPASSWD: ALL\\n' '$SUDOERS_USER' > \"\$TMP\" && sudo visudo -cf \"\$TMP\" && sudo install -m 0440 \"\$TMP\" $SUDOERS_TARGET && rm -f \"\$TMP\""
+fi
 
 # Cai ung dung Desktop Ubuntu (icon launcher, menu Applications & ~/.local/bin/tunlink-desktop)
 if [ -f "$APP_DIR/desktop/linux/install-ubuntu-app.sh" ]; then

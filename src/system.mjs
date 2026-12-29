@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { detectRustDesk, detectCrossDesk, detectTailscale } from './integrations.mjs';
 import { detectGlass } from './glass-sidecar.mjs';
+import { detectAdminPrivileged } from './admin-privilege.mjs';
 import { detectAllAiClis, getOllamaDetails, getStrataDetails, getBasaltDetails, DEFAULT_BASALT_URL, getMagnitudeDetails, DEFAULT_MAGNITUDE_URL, getUnslothDetails, DEFAULT_UNSLOTH_URL, getGpt4AllDetails, DEFAULT_GPT4ALL_URL, recommendLocalAiEngine, getEffectiveOllamaRuntimeSettings } from './ai-models.mjs';
 import { getCachedLiveSnapshot } from './control.mjs';
 import { getMachineHardwareId, computePhysicalHostId } from './machine-identity.mjs';
@@ -656,11 +657,14 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
     const sessionType = detectLinuxSessionType();
 
     const hasNvidiaGpu = /nvidia/i.test(String(gpu?.vendor || gpu?.name || ''));
-    const glass = await detectGlass({
-      lanIp: primaryLan.address,
-      tailscaleIp: tailscale?.selfIp || '',
-      hasNvidiaGpu
-    }).catch(() => ({ installed: false, online: false, port: 8080, url: '', encoder: hasNvidiaGpu ? 'nvenc' : 'software', serviceActive: false }));
+    const [glass, adminPriv] = await Promise.all([
+      detectGlass({
+        lanIp: primaryLan.address,
+        tailscaleIp: tailscale?.selfIp || '',
+        hasNvidiaGpu
+      }).catch(() => ({ installed: false, online: false, port: 8080, url: '', encoder: hasNvidiaGpu ? 'nvenc' : 'software', serviceActive: false })),
+      detectAdminPrivileged({ username: getOsUsername() }).catch(() => ({ admin_privileged: false, method: 'none', sudoersInstalled: false, launchDaemonInstalled: false, bootstrapCommand: '' }))
+    ]);
 
     const profile = {
       nodeId: config.nodeId,
@@ -672,6 +676,14 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       sessionType,
       isWayland: sessionType === 'wayland',
       allow_remote_sync: config?.allow_remote_sync !== false,
+      admin_privileged: Boolean(adminPriv?.admin_privileged),
+      adminPrivilege: {
+        enabled: Boolean(adminPriv?.admin_privileged),
+        method: adminPriv?.method || 'none',
+        sudoersInstalled: Boolean(adminPriv?.sudoersInstalled),
+        launchDaemonInstalled: Boolean(adminPriv?.launchDaemonInstalled),
+        bootstrapCommand: adminPriv?.bootstrapCommand || ''
+      },
       aiRole: config.aiRole || 'auto',
       preferredLocalEngine: config.preferredLocalEngine || 'auto',
       localEngines: normalizeLocalEngineTogglesForProfile(config.localEngines),

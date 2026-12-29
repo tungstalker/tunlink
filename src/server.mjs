@@ -318,6 +318,8 @@ import {
   grantPeerControl,
   canGrantPeerControl,
   revokePeerControl,
+  setPeerFullAdmin,
+  isPeerFullAdminAllowed,
   rotateControlPin,
   verifyControlPin,
   verifyControlPinAndGrant,
@@ -409,7 +411,14 @@ import {
 import { CliAutoPilotManager } from './cli-autopilot.mjs';
 import { FreeLlmApiManager } from './freellmapi.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
-import { saveOsCredentials, getSavedOsCredentials } from './machine-credentials.mjs';
+import { saveOsCredentials, getSavedOsCredentials, runLinuxAdminCommand } from './machine-credentials.mjs';
+import {
+  detectAdminPrivileged,
+  bootstrapLinuxAdminPrivilege,
+  appendAdminAuditLog,
+  readAdminAuditLog,
+  buildAdminBootstrapCommand
+} from './admin-privilege.mjs';
 import {
   STUDIO_PRODUCTS,
   StudioCompanionManager,
@@ -501,7 +510,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.236';
+let APP_VERSION = '5.25.237';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -8317,6 +8326,7 @@ async function handleRequestInner(req, res) {
     // 1. PUBLIC ENDPOINTS (Minimal info + Mutual Pairing Handshake)
     // =========================================================
     if (req.method === 'GET' && pathname === '/api/health') {
+      const adm = await detectAdminPrivileged({ username: getOsUsername() }).catch(() => ({ admin_privileged: false, method: 'none' }));
       return sendJson(res, 200, {
         app: 'TunLink',
         version: APP_VERSION,
@@ -8330,6 +8340,8 @@ async function handleRequestInner(req, res) {
         physicalHostId: computePhysicalHostId([...(config.selfMacAddresses || []), config.selfMacAddress].filter(Boolean)),
         platform: os.platform(),
         autoFullAgentJoin: true,
+        admin_privileged: Boolean(adm?.admin_privileged),
+        adminPrivilegeMethod: adm?.method || 'none',
         remoteReady: Boolean(tunnel.getActivePublicUrl()),
         bootIdentity: (() => {
           try {
@@ -13492,9 +13504,12 @@ async function handleRequestInner(req, res) {
       '/api/control-acl/pin',
       '/api/control-acl/grant',
       '/api/control-acl/revoke',
+      '/api/control-acl/full-admin',
       '/api/mesh/control-acl/unlock',
       '/api/mesh/control-acl/relinquish',
       '/api/node/reprovision-remote',
+      '/api/node/bootstrap-admin',
+      '/api/node/admin-audit',
       '/api/remote-vault/sync'
     ]);
 
@@ -13502,6 +13517,8 @@ async function handleRequestInner(req, res) {
       webPortalRoutes.has(pathname) ||
       (pathname.startsWith('/api/nodes/') && pathname.endsWith('/remote-launch')) ||
       (pathname.startsWith('/api/nodes/') && pathname.endsWith('/remote-engine/install')) ||
+      (pathname.startsWith('/api/nodes/') && pathname.endsWith('/software/install')) ||
+      (pathname.startsWith('/api/nodes/') && pathname.endsWith('/exec-admin')) ||
       (pathname.startsWith('/api/nodes/') && pathname.endsWith('/reprovision-remote')) ||
       (pathname.startsWith('/api/nodes/') && pathname.includes('/image-engine/')) ||
       pathname.startsWith('/api/image-engine/') ||
@@ -13839,7 +13856,8 @@ async function handleRequestInner(req, res) {
               control_granted: n.isSelf ? true : (n.controlAclSupported ? Boolean(n.callerControlAllowed) : true),
               isWayland: Boolean(n.isWayland || String(n.sessionType || '').toLowerCase() === 'wayland'),
               vaultSynced: Boolean(vaultMetaMap.get(n.nodeId)),
-              allowsInboundControl: n.isSelf ? true : isPeerControlAllowed(config, n.nodeId)
+              allowsInboundControl: n.isSelf ? true : isPeerControlAllowed(config, n.nodeId),
+              allowsFullAdmin: n.isSelf ? true : isPeerFullAdminAllowed(config, n.nodeId)
             };
           })
           .sort((a, b) => (a.slot || 999) - (b.slot || 999));
@@ -19057,6 +19075,32 @@ async function handleRequestInner(req, res) {
         }, pinCors);
       }
 
+      if (req.method === 'POST' && pathname === '/api/control-acl/full-admin') {
+        const pinCors = buildPinCorsHeaders(req);
+        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+          return sendJson(res, 403, { error: 'Origin không được phép thay đổi quyền quản trị.' }, pinCors);
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = setPeerFullAdmin(config, body.nodeId, body.enabled !== false);
+        if (!out.ok) return sendJson(res, 400, out, pinCors);
+        saveConfig(config);
+        const _faLocal = isLocalRequest(req);
+        appendAdminAuditLog({
+          action: 'toggle-full-admin',
+          callerNodeId: _faLocal ? config.nodeId : String(req.headers['x-tunlink-node-id'] || ''),
+          callerNodeName: _faLocal ? config.nodeName : '',
+          targetNodeId: body.nodeId,
+          detail: `fullAdmin=${out.entry.fullAdmin}`,
+          exitCode: 0,
+          ok: true
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          entry: out.entry,
+          permissions: listControlPermissions(config, discovery.getTrustedNodes())
+        }, pinCors);
+      }
+
       if (req.method === 'POST' && pathname === '/api/control-acl/revoke') {
         const pinCors = buildPinCorsHeaders(req);
         if (req.headers.origin && !isTrustedPortalOrigin(req)) {
@@ -19069,6 +19113,16 @@ async function handleRequestInner(req, res) {
         agentTunnel.notifyControlAcl(body.nodeId, false);
         desktopTunnelClient.pushProfilesNow().catch(() => {});
         const rotated = await runBoundedRotation({ reason: 'control-revoked' });
+        const _rvLocal = isLocalRequest(req);
+        appendAdminAuditLog({
+          action: 'control-revoke',
+          callerNodeId: _rvLocal ? config.nodeId : String(req.headers['x-tunlink-node-id'] || ''),
+          callerNodeName: _rvLocal ? config.nodeName : '',
+          targetNodeId: body.nodeId || '',
+          detail: `removed=${result.removed} rotated=${Boolean(rotated?.ok)}`,
+          exitCode: 0,
+          ok: true
+        });
         let targetRotated = null;
         if (body.rotateTargetNode && body.targetNodeId) {
           const targetResolved = findLinkedTarget(body.targetNodeId, null);
@@ -22253,6 +22307,199 @@ async function handleRequestInner(req, res) {
       }
 
       // =========================================================
+      // 1-Time Admin Bootstrap, Audit Log & Elevated RMM Endpoints
+      // =========================================================
+      if (req.method === 'GET' && pathname === '/api/node/admin-audit') {
+        const _admAuth = isLocalRequest(req) ? { isLocal: true, peerNodeId: '' } : authenticatePeer(req);
+        if (!_admAuth.isLocal && !isPeerFullAdminAllowed(config, _admAuth.peerNodeId)) {
+          return sendJson(res, 403, { ok: false, error: 'Không có quyền xem admin audit log.' });
+        }
+        const limit = Number(url.searchParams.get('limit')) || 50;
+        return sendJson(res, 200, { ok: true, entries: readAdminAuditLog({ limit }) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/node/bootstrap-admin') {
+        if (!isLocalRequest(req)) {
+          return sendJson(res, 403, { ok: false, error: 'Bootstrap sudoers chỉ được thực hiện trực tiếp trên máy này (localhost).' });
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await bootstrapLinuxAdminPrivilege({
+          username: body.username || getOsUsername(),
+          sudoPassword: body.sudoPassword || ''
+        });
+        invalidateSystemProfileCache();
+        appendAdminAuditLog({
+          action: 'bootstrap-admin',
+          callerNodeId: config.nodeId,
+          callerNodeName: config.nodeName,
+          targetNodeId: config.nodeId,
+          detail: `admin_privileged=${Boolean(out.admin_privileged)}`,
+          exitCode: out.ok ? 0 : 1,
+          ok: Boolean(out.ok)
+        });
+        return sendJson(res, 200, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/node/exec-admin') {
+        const _admAuth = isLocalRequest(req) ? { isLocal: true, peerNodeId: '', peer: null } : authenticatePeer(req);
+        if (!_admAuth.isLocal && !isPeerFullAdminAllowed(config, _admAuth.peerNodeId)) {
+          return sendJson(res, 403, { ok: false, code: 'CONTROL_PERMISSION_REQUIRED', error: 'Yêu cầu quyền Toàn quyền quản trị (fullAdmin) trên máy này.' });
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const command = String(body.command || '').trim();
+        if (!command) return sendJson(res, 400, { ok: false, error: 'Thiếu command.' });
+        const timeoutMs = Math.max(1000, Math.min(180_000, Number(body.timeoutMs) || 60_000));
+        let execOut;
+        if (process.platform === 'linux') {
+          execOut = await runLinuxAdminCommand(command, body.sudoPassword || '', timeoutMs, { dataDir: DATA_DIR }).catch((e) => ({ ok: false, error: e?.message || String(e), exitCode: 1 }));
+        } else if (process.platform === 'win32') {
+          try {
+            const { stdout, stderr } = await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', command], { timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
+            execOut = { ok: true, stdout, stderr, exitCode: 0 };
+          } catch (e) {
+            execOut = { ok: false, stdout: e.stdout || '', stderr: e.stderr || e.message || '', exitCode: Number(e.code) || 1 };
+          }
+        } else {
+          try {
+            const { stdout, stderr } = await execFileAsync('sudo', ['-n', '/bin/bash', '-c', command], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 });
+            execOut = { ok: true, stdout, stderr, exitCode: 0 };
+          } catch (e) {
+            execOut = { ok: false, stdout: e.stdout || '', stderr: e.stderr || e.message || '', exitCode: Number(e.code) || 1 };
+          }
+        }
+        const exitCode = execOut?.exitCode ?? (execOut?.ok ? 0 : 1);
+        appendAdminAuditLog({
+          action: 'exec-admin',
+          callerNodeId: _admAuth.isLocal ? config.nodeId : (_admAuth.peerNodeId || ''),
+          callerNodeName: _admAuth.isLocal ? config.nodeName : (_admAuth.peer?.nodeName || ''),
+          targetNodeId: config.nodeId,
+          detail: command,
+          exitCode,
+          ok: Boolean(execOut?.ok)
+        });
+        return sendJson(res, execOut?.ok ? 200 : 500, { ...execOut, exitCode });
+      }
+
+      if (req.method === 'POST' && pathname.startsWith('/api/nodes/') && pathname.endsWith('/exec-admin')) {
+        const rawTargetId = pathname.slice('/api/nodes/'.length, -'/exec-admin'.length);
+        let targetId = '';
+        try { targetId = decodeURIComponent(rawTargetId).trim(); } catch { targetId = rawTargetId.trim(); }
+        if (!targetId || targetId.includes('/')) return sendJson(res, 400, { ok: false, error: 'Target node ID không hợp lệ.' });
+        const body = await readJsonBody(req).catch(() => ({}));
+        const command = String(body.command || '').trim();
+        if (!command) return sendJson(res, 400, { ok: false, error: 'Thiếu command.' });
+        const resolved = findLinkedTarget(targetId, null);
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
+        const _admAuth = isLocalRequest(req) ? { isLocal: true, peerNodeId: '', peer: null } : authenticatePeer(req);
+        if (!_admAuth.isLocal && !isPeerFullAdminAllowed(config, _admAuth.peerNodeId)) {
+          return sendJson(res, 403, { ok: false, code: 'CONTROL_PERMISSION_REQUIRED', error: 'Peer gọi không có quyền fullAdmin.' });
+        }
+        if (resolved.isSelf) {
+          const out = process.platform === 'linux'
+            ? await runLinuxAdminCommand(command, body.sudoPassword || '', Number(body.timeoutMs) || 60_000, { dataDir: DATA_DIR }).catch((e) => ({ ok: false, error: e.message, exitCode: 1 }))
+            : await execFileAsync(process.platform === 'win32' ? 'powershell.exe' : '/bin/bash', process.platform === 'win32' ? ['-NoProfile', '-Command', command] : ['-c', command], { timeout: Number(body.timeoutMs) || 60_000 }).then((r) => ({ ok: true, stdout: r.stdout, stderr: r.stderr, exitCode: 0 })).catch((e) => ({ ok: false, stdout: e.stdout || '', stderr: e.stderr || e.message, exitCode: Number(e.code) || 1 }));
+          appendAdminAuditLog({
+            action: 'exec-admin',
+            callerNodeId: _admAuth.isLocal ? config.nodeId : (_admAuth.peerNodeId || ''),
+            callerNodeName: _admAuth.isLocal ? config.nodeName : (_admAuth.peer?.nodeName || ''),
+            targetNodeId: config.nodeId,
+            detail: command,
+            exitCode: out.exitCode ?? (out.ok ? 0 : 1),
+            ok: Boolean(out.ok)
+          });
+          return sendJson(res, out.ok ? 200 : 500, out);
+        }
+        if (!resolved.node?.online) return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+        let targetAllowed = false;
+        try {
+          const aclRes = await peerFetch(resolved, '/api/control-acl/status', { timeoutMs: 4000 });
+          if (aclRes.ok) {
+            const aclData = await aclRes.json().catch(() => ({}));
+            targetAllowed = aclData.allowed === true && aclData.control_granted !== false && aclData.full_admin !== false;
+          }
+        } catch {}
+        if (!targetAllowed) {
+          return sendJson(res, 403, { ok: false, code: 'CONTROL_PERMISSION_REQUIRED', control_granted: false, error: 'Máy đích chưa cấp Toàn quyền quản trị (control_granted + fullAdmin).' });
+        }
+        const fwdRes = await peerFetch(resolved, '/api/node/exec-admin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command, timeoutMs: body.timeoutMs, sudoPassword: body.sudoPassword || '' }),
+          timeoutMs: Math.min(185_000, (Number(body.timeoutMs) || 60_000) + 5000)
+        });
+        const fwdData = await fwdRes.json().catch(() => ({}));
+        appendAdminAuditLog({
+          action: 'exec-admin-forward',
+          callerNodeId: _admAuth.isLocal ? config.nodeId : (_admAuth.peerNodeId || ''),
+          callerNodeName: _admAuth.isLocal ? config.nodeName : (_admAuth.peer?.nodeName || ''),
+          targetNodeId: resolved.node.nodeId,
+          detail: command,
+          exitCode: fwdData?.exitCode ?? (fwdRes.ok ? 0 : 1),
+          ok: fwdRes.ok && Boolean(fwdData?.ok)
+        });
+        return sendJson(res, fwdRes.status, fwdData);
+      }
+
+      if (req.method === 'POST' && pathname.startsWith('/api/nodes/') && pathname.endsWith('/software/install')) {
+        const rawTargetId = pathname.slice('/api/nodes/'.length, -'/software/install'.length);
+        let targetId = '';
+        try { targetId = decodeURIComponent(rawTargetId).trim(); } catch { targetId = rawTargetId.trim(); }
+        if (!targetId || targetId.includes('/')) return sendJson(res, 400, { ok: false, error: 'Target node ID không hợp lệ.' });
+        const body = await readJsonBody(req).catch(() => ({}));
+        const pkgId = String(body.id || body.packageId || body.engine || '').trim();
+        if (!pkgId) return sendJson(res, 400, { ok: false, error: 'Thiếu id phần mềm.' });
+        const resolved = findLinkedTarget(targetId, null);
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
+        const _admAuth = isLocalRequest(req) ? { isLocal: true, peerNodeId: '', peer: null } : authenticatePeer(req);
+        if (!_admAuth.isLocal && !isPeerFullAdminAllowed(config, _admAuth.peerNodeId)) {
+          return sendJson(res, 403, { ok: false, code: 'CONTROL_PERMISSION_REQUIRED', error: 'Peer gọi không có quyền fullAdmin.' });
+        }
+        if (resolved.isSelf) {
+          const out = await installMachineSoftware({ id: pkgId, sudoPassword: body.sudoPassword || '' }).catch((e) => ({ ok: false, error: e.message }));
+          invalidateSystemProfileCache();
+          appendAdminAuditLog({
+            action: 'software-install',
+            callerNodeId: _admAuth.isLocal ? config.nodeId : (_admAuth.peerNodeId || ''),
+            callerNodeName: _admAuth.isLocal ? config.nodeName : (_admAuth.peer?.nodeName || ''),
+            targetNodeId: config.nodeId,
+            detail: `id=${pkgId}`,
+            exitCode: out?.ok ? 0 : 1,
+            ok: Boolean(out?.ok)
+          });
+          return sendJson(res, out?.ok ? 200 : 400, out);
+        }
+        if (!resolved.node?.online) return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+        let targetAllowed = false;
+        try {
+          const aclRes = await peerFetch(resolved, '/api/control-acl/status', { timeoutMs: 4000 });
+          if (aclRes.ok) {
+            const aclData = await aclRes.json().catch(() => ({}));
+            targetAllowed = aclData.allowed === true && aclData.control_granted !== false && aclData.full_admin !== false;
+          }
+        } catch {}
+        if (!targetAllowed) {
+          return sendJson(res, 403, { ok: false, code: 'CONTROL_PERMISSION_REQUIRED', control_granted: false, error: 'Máy đích chưa cấp Toàn quyền quản trị (control_granted + fullAdmin).' });
+        }
+        const fwdRes = await peerFetch(resolved, '/api/machine/software/install', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: pkgId, sudoPassword: body.sudoPassword || '' }),
+          timeoutMs: 185_000
+        });
+        const fwdData = await fwdRes.json().catch(() => ({}));
+        appendAdminAuditLog({
+          action: 'software-install-forward',
+          callerNodeId: _admAuth.isLocal ? config.nodeId : (_admAuth.peerNodeId || ''),
+          callerNodeName: _admAuth.isLocal ? config.nodeName : (_admAuth.peer?.nodeName || ''),
+          targetNodeId: resolved.node.nodeId,
+          detail: `id=${pkgId}`,
+          exitCode: fwdRes.ok && fwdData?.ok ? 0 : 1,
+          ok: fwdRes.ok && Boolean(fwdData?.ok)
+        });
+        return sendJson(res, fwdRes.status, fwdData);
+      }
+
+      // =========================================================
       // Per-node Remote Engine Installer & Reprovision Routes
       // =========================================================
       if (req.method === 'POST' && pathname.startsWith('/api/nodes/') && pathname.endsWith('/remote-engine/install')) {
@@ -22446,6 +22693,16 @@ async function handleRequestInner(req, res) {
             error: `Máy "${nodeName}" chưa cấp quyền điều khiển 2 chiều (control_granted !== true) cho máy này.`
           });
         }
+
+        appendAdminAuditLog({
+          action: 'remote-launch',
+          callerNodeId: localViewer ? config.nodeId : String(req.headers['x-tunlink-node-id'] || ''),
+          callerNodeName: localViewer ? config.nodeName : '',
+          targetNodeId: resolvedNodeId,
+          detail: `protocol=${protocol} mode=${mode}`,
+          exitCode: 0,
+          ok: true
+        });
 
         // Pull credentials from Host/Gateway encrypted SQLite vault (or refresh from target if missing)
         let vaultEntry = await remoteVault.getCredentials(resolvedNodeId).catch(() => null);
@@ -27293,10 +27550,12 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'GET' && pathname === '/api/control-acl/status') {
         const allowed = auth.isLocal ? true : isPeerControlAllowed(config, auth.peerNodeId);
+        const fullAdmin = auth.isLocal ? true : isPeerFullAdminAllowed(config, auth.peerNodeId);
         return sendJson(res, 200, {
           ok: true,
           allowed,
           control_granted: allowed,
+          full_admin: fullAdmin,
           targetNodeId: config.nodeId,
           targetNodeName: config.nodeName
         });
@@ -27311,6 +27570,15 @@ async function handleRequestInner(req, res) {
         agentTunnel.notifyControlAcl(auth.peerNodeId, false);
         desktopTunnelClient.pushProfilesNow().catch(() => {});
         const rotated = await runBoundedRotation({ reason: 'control-relinquished' });
+        appendAdminAuditLog({
+          action: 'control-relinquish',
+          callerNodeId: auth.peerNodeId,
+          callerNodeName: auth.peer?.nodeName || auth.peerNodeId,
+          targetNodeId: config.nodeId,
+          detail: `revoked=${Boolean(resRevoke.removed)} rotated=${Boolean(rotated?.ok)}`,
+          exitCode: 0,
+          ok: true
+        });
         return sendJson(res, 200, {
           ok: true,
           revoked: Boolean(resRevoke.removed),
@@ -28369,6 +28637,15 @@ async function handleRequestInner(req, res) {
 
       // Trusted Peer Credentials Exchange (for 1-click Auto-Login RDP, RustDesk & CrossDesk!)
       if (req.method === 'GET' && pathname === '/api/integrations/peer-creds') {
+        appendAdminAuditLog({
+          action: 'credential-fetch',
+          callerNodeId: auth.isLocal ? config.nodeId : (auth.peerNodeId || ''),
+          callerNodeName: auth.isLocal ? config.nodeName : (auth.peer?.nodeName || ''),
+          targetNodeId: config.nodeId,
+          detail: `autoProvision=${url.searchParams.get('autoProvision') !== '0'}`,
+          exitCode: 0,
+          ok: true
+        });
         if (url.searchParams.get('autoProvision') !== '0') {
           const tsIp = await getLocalTailscaleIpBestEffort();
           await provisionRemoteCredentials({

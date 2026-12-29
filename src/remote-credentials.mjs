@@ -19,6 +19,7 @@ import {
   ensureLocalRdpReady,
   buildLinuxRdpLaunchArgs
 } from './integrations.mjs';
+import { rotateGlassCredentials } from './glass-sidecar.mjs';
 
 export { buildLinuxRdpLaunchArgs };
 
@@ -427,15 +428,24 @@ export async function provisionRemoteCredentials({
       config.rustdesk.id = rdId;
       changed = true;
     }
-    if (rdInfo?.installed && (rotate || !config.rustdesk.password)) {
-      const pw = genPwFn();
-      await applyRdPwFn(pw).catch(() => {});
-      config.rustdesk.password = pw;
-      changed = true;
+    if (rdInfo?.installed && (rotate || force || !config.rustdesk.password)) {
+      const pw = (rotate || !config.rustdesk.password) ? genPwFn() : config.rustdesk.password;
+      const rdRes = await applyRdPwFn(pw).catch(() => null);
+      if (config.rustdesk.password !== pw) {
+        config.rustdesk.password = pw;
+        changed = true;
+      }
+      if (rdRes?.id && config.rustdesk.id !== rdRes.id) {
+        config.rustdesk.id = String(rdRes.id).replace(/\s+/g, '').trim();
+        changed = true;
+      }
       if (!config.rustdesk.id) {
         const rdAfter = await detectRdFn(config, true).catch(() => rdInfo);
         const afterId = String(rdAfter?.id || inspectRdTomlFn()?.id || '').replace(/\s+/g, '').trim();
-        if (afterId) config.rustdesk.id = afterId;
+        if (afterId) {
+          config.rustdesk.id = afterId;
+          changed = true;
+        }
       }
     }
   }
@@ -556,7 +566,9 @@ export async function provisionRemoteCredentials({
       installed: Boolean(rdInfo?.installed || config.rustdesk?.id || config.rustdesk?.password),
       id: String(config.rustdesk?.id || '').replace(/\s+/g, '').trim(),
       password: String(config.rustdesk?.password || '').trim(),
-      directHost: primaryIp || lanIp || ''
+      pass: String(config.rustdesk?.password || '').trim(),
+      directHost: primaryIp || lanIp || '',
+      direct_ip: primaryIp || lanIp || ''
     },
     crossdesk: {
       installed: Boolean(cdInfo?.installed || validCdId || config.crossdesk?.password),
@@ -628,11 +640,13 @@ export async function provisionRemoteCredentials({
 }
 
 export async function rotateLocalRemoteCredentials(opts = {}) {
-  return provisionRemoteCredentials({
+  const glassRotated = await rotateGlassCredentials().catch(() => ({ ok: false, rotated: false }));
+  const res = await provisionRemoteCredentials({
     ...opts,
     kind: opts.kind || 'all',
     rotate: true,
     force: true,
     ignoreSyncFlag: true
   });
+  return { ...res, glassRotated };
 }

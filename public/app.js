@@ -23897,6 +23897,22 @@ window.grantInboundControlQuick = async function (nodeId, nodeName = '') {
   }
 };
 
+window.togglePeerFullAdmin = async function (nodeId, enabled) {
+  try {
+    const res = await fetch('/api/control-acl/full-admin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeId, enabled: Boolean(enabled) })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return showToast(`❌ ${data.error || 'Không cập nhật được Toàn quyền quản trị.'}`);
+    showToast(enabled ? '🛡️ Đã bật Toàn quyền quản trị (sudo/Admin).' : '🔒 Đã tắt Toàn quyền quản trị (giữ quyền cơ bản).');
+    await fetchMesh();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi cập nhật quyền.'}`);
+  }
+};
+
 window.revokeInboundControlQuick = async function (nodeId, nodeName = '') {
   try {
     const targetHostName = getSelfNodeName() || 'Hub';
@@ -24360,16 +24376,30 @@ function updateHomeDetailHeader(nodeId) {
     const inboundAllowed = Boolean(node.allowsInboundControl);
     const outboundAllowed = Boolean(node.canControl);
 
+    const inboundFullAdmin = Boolean(node.allowsFullAdmin !== false);
+    const adminBootstrapCmd = String(node.adminPrivilege?.bootstrapCommand || '').trim();
+    const adminPrivRow = `<div class="acl-rel-row ${node.admin_privileged ? 'is-allowed' : 'is-locked'}">
+          <div class="acl-rel-info">
+            <span class="acl-rel-dir">Admin/sudo</span>
+            <span class="acl-rel-state">${node.admin_privileged ? `🛡️ Quyền Admin/sudo trên <strong>${peerNameEsc}</strong>: ✅ Đã kích hoạt (${escapeHtml(node.adminPrivilege?.method || 'Full Control')})` : `⚠️ <strong>${peerNameEsc}</strong> chưa bật quyền Admin/sudo 1 chạm (dùng để cài phần mềm &amp; RustDesk unattended không cần nhập pass)`}</span>
+          </div>
+          ${!node.admin_privileged && adminBootstrapCmd ? `<div class="acl-rel-actions"><button type="button" class="btn btn-secondary btn-xs" onclick="copyText('${escapeJsAttr(adminBootstrapCmd)}', '📋 Đã copy lệnh bootstrap 1 lần (chạy trong Terminal trên máy đó)!')">📋 Copy lệnh bootstrap</button></div>` : ''}
+        </div>`;
+
     const inboundRow = inboundAllowed
       ? `<div class="acl-rel-row is-allowed">
           <div class="acl-rel-info">
             <span class="acl-rel-dir">${peerNameEsc} → ${selfNameEsc}</span>
             <span class="acl-rel-state">✅ <strong>${peerNameEsc}</strong> đang có quyền điều khiển <strong>${selfNameEsc}</strong></span>
+            <label class="checkbox-inline" style="margin-top:4px;font-size:0.78rem;">
+              <input type="checkbox" ${inboundFullAdmin ? 'checked' : ''} onchange="togglePeerFullAdmin('${safeId}', this.checked)" />
+              <span>Toàn quyền quản trị (sudo/Admin &amp; Remote không cần duyệt)</span>
+            </label>
           </div>
           <div class="acl-rel-actions">
             <button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeInboundControlQuick('${safeId}', '${safeName}')">🔒 Thu hồi quyền</button>
           </div>
-        </div>`
+        </div>${adminPrivRow}`
       : `<div class="acl-rel-row is-locked">
           <div class="acl-rel-info">
             <span class="acl-rel-dir">${peerNameEsc} → ${selfNameEsc}</span>
@@ -24378,7 +24408,7 @@ function updateHomeDetailHeader(nodeId) {
           <div class="acl-rel-actions">
             <button type="button" class="btn btn-accent btn-xs" onclick="grantInboundControlQuick('${safeId}', '${safeName}')">${isPhysicallyOnHostNode(meshData?.selfNodeId) ? `✅ Cấp quyền cho ${peerNameEsc}` : `🔑 Nhập PIN ${selfNameEsc} để cấp quyền`}</button>
           </div>
-        </div>`;
+        </div>${adminPrivRow}`;
 
     const safeSelfIdAttr = escapeJsAttr(selfNode.nodeId || '');
     const safeSelfNameAttr = escapeJsAttr(selfNode.nodeName || getSelfNodeName());

@@ -2,6 +2,12 @@
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
+FULL_CONTROL="${TUNLINK_FULL_CONTROL:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    --full-control) FULL_CONTROL=1 ;;
+  esac
+done
 chmod +x "$APP_DIR/desktop/build-macos.sh" "$APP_DIR/uninstall-macos.sh" 2>/dev/null || true
 
 echo "=== Cài đặt TunLink Desktop App & Core cho macOS ==="
@@ -68,6 +74,47 @@ EOF
 
 launchctl unload "$PLIST_PATH" >/dev/null 2>&1 || true
 launchctl load -w "$PLIST_PATH" >/dev/null 2>&1 || true
+
+# 3b. Optional 1-time root LaunchDaemon for Full Swarm RMM Control (unattended system/service control)
+if [[ "$FULL_CONTROL" == "1" ]]; then
+  DAEMON_PLIST="/Library/LaunchDaemons/com.tunlink.agent.plist"
+  TMP_DAEMON="$(mktemp)"
+  cat > "$TMP_DAEMON" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.tunlink.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$NODE_BIN</string>
+    <string>$APP_DIR/src/launcher.mjs</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>$APP_DIR</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/var/log/tunlink-agent.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/tunlink-agent.err.log</string>
+</dict>
+</plist>
+EOF
+  sudo install -o root -g wheel -m 0644 "$TMP_DAEMON" "$DAEMON_PLIST"
+  rm -f "$TMP_DAEMON"
+  sudo launchctl bootout system "$DAEMON_PLIST" >/dev/null 2>&1 || sudo launchctl unload "$DAEMON_PLIST" >/dev/null 2>&1 || true
+  sudo launchctl bootstrap system "$DAEMON_PLIST" >/dev/null 2>&1 || sudo launchctl load -w "$DAEMON_PLIST" >/dev/null 2>&1 || true
+  echo "[OK] Đã cài root LaunchDaemon: $DAEMON_PLIST"
+fi
 
 # 4. Cài đặt TunLink.app vào /Applications (hoặc ~/Applications)
 INSTALL_APPS="/Applications"

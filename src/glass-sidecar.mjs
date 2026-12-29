@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -288,4 +289,38 @@ export async function installGlassOnThisMachine({
     serviceActive,
     message: 'Đã cài Glass (VideoToolbox) trên macOS!'
   };
+}
+
+export async function rotateGlassCredentials({
+  platform = process.platform,
+  homeDir = os.homedir(),
+  fsMod = fs,
+  execFileFn = execFileAsync
+} = {}) {
+  const binPath = await findGlassBinary({ platform, homeDir, fsMod, execFileFn });
+  if (!binPath) {
+    return { ok: true, rotated: false, skipped: true, reason: 'glass_not_installed' };
+  }
+  const glassDir = path.join(homeDir, '.glass');
+  const tokenPath = path.join(glassDir, 'tunlink-token');
+  const nextToken = crypto.randomBytes(24).toString('hex');
+  try {
+    fsMod.mkdirSync(glassDir, { recursive: true, mode: 0o700 });
+    fsMod.writeFileSync(tokenPath, `${nextToken}\n`, { encoding: 'utf8', mode: 0o600 });
+  } catch (err) {
+    return { ok: false, rotated: false, error: err?.message || 'failed to write glass token' };
+  }
+  let restarted = false;
+  if (platform === 'linux') {
+    await execFileFn('systemctl', ['--user', 'restart', 'glass.service'], { timeout: 6000 })
+      .then(() => { restarted = true; })
+      .catch(() => {});
+  } else if (platform === 'darwin') {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
+    await execFileFn('launchctl', ['kickstart', '-k', `gui/${uid}/dev.glassdesk.glass`], { timeout: 6000 })
+      .then(() => { restarted = true; })
+      .catch(() => {});
+  }
+  invalidateGlassCache();
+  return { ok: true, rotated: true, restarted, tokenPath };
 }

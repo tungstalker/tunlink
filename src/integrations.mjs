@@ -252,58 +252,150 @@ export async function detectRustDesk(config, force = false) {
   return data;
 }
 
-export async function applyLocalRustDeskPassword(password) {
+export async function applyLocalRustDeskPassword(
+  password,
+  {
+    execFileFn = execFileAsync,
+    platform = process.platform,
+    uid = typeof process.getuid === 'function' ? process.getuid() : 1000,
+    findBinFn = findRustDeskBinary
+  } = {}
+) {
   const cleanPass = String(password || '').trim();
   if (cleanPass.length < 6) {
     return { ok: false, appliedToRustDesk: false, error: 'Mật khẩu cố định RustDesk phải có ít nhất 6 ký tự.' };
   }
-  const bin = await findRustDeskBinary(true);
+  const bin = await findBinFn(true);
   if (!bin) {
     return { ok: false, appliedToRustDesk: false, error: 'Chưa cài RustDesk trên máy này.' };
   }
 
-  // First try direct CLI: `rustdesk --password <pw>`
-  try {
-    await execFileAsync(bin, ['--password', cleanPass], { timeout: 8000, windowsHide: true });
-    // Verify if RustDesk.toml now has a permanent password hash (or if Windows UAC is needed)
-    const tomlAfter = inspectRustDeskToml();
-    if (tomlAfter.hasPermanentPassword || process.platform !== 'win32') {
-      cachedRustDeskStatus = { at: 0, data: null };
-      return {
-        ok: true,
-        appliedToRustDesk: true,
-        message: 'Đã cấp mật khẩu cố định trực tiếp vào RustDesk và lưu vào TunLink!'
-      };
-    }
-  } catch {}
+  const rdOptions = [
+    ['--option', 'approve-mode', 'password'],
+    ['--option', 'verification-method', 'use-permanent-password'],
+    ['--option', 'direct-server', 'Y']
+  ];
 
-  // On Windows, RustDesk installed as LocalService often requires UAC Admin to run `--password`
-  if (process.platform === 'win32') {
+  if (platform === 'linux') {
+    const isRoot = uid === 0;
+    let useSudo = false;
+    if (!isRoot) {
+      try {
+        await execFileFn('sudo', ['-n', 'true'], { timeout: 1500 });
+        useSudo = true;
+      } catch {}
+    }
+    const elevated = isRoot || useSudo;
+    const runRd = async (args) => {
+      if (useSudo) return execFileFn('sudo', ['-n', bin, ...args], { timeout: 8000 });
+      return execFileFn(bin, args, { timeout: 8000 });
+    };
+
+    let optionsApplied = false;
+    let passwordApplied = false;
+    let serviceRestarted = false;
+    let resolvedId = '';
+    try {
+      for (const optArgs of rdOptions) {
+        await runRd(optArgs).catch(() => {});
+      }
+      optionsApplied = true;
+      await runRd(['--password', cleanPass]);
+      passwordApplied = true;
+      if (elevated) {
+        try {
+          if (useSudo) await execFileFn('sudo', ['-n', 'systemctl', 'restart', 'rustdesk.service'], { timeout: 12000 });
+          else await execFileFn('systemctl', ['restart', 'rustdesk.service'], { timeout: 12000 });
+          serviceRestarted = true;
+        } catch {}
+      }
+      try {
+        const idOut = await runRd(['--get-id']);
+        resolvedId = normalizeRustDeskId(idOut?.stdout || '');
+      } catch {}
+    } catch {}
+
+    cachedRustDeskStatus = { at: 0, data: null };
+    return {
+      ok: true,
+      appliedToRustDesk: passwordApplied,
+      elevated,
+      optionsApplied,
+      serviceRestarted,
+      id: resolvedId,
+      message: passwordApplied
+        ? `Đã cấu hình RustDesk unattended (${elevated ? 'root/sudo -n' : 'user'}, approve-mode=password, direct-server=Y${serviceRestarted ? ', restarted' : ''})!`
+        : 'Đã lưu mật khẩu trong TunLink (chưa bật sudo -n để ghi /root/.config/rustdesk/).'
+    };
+  }
+
+  if (platform === 'win32') {
+    const applyDirect = async () => {
+      for (const optArgs of rdOptions) {
+        await execFileFn(bin, optArgs, { timeout: 8000, windowsHide: true }).catch(() => {});
+      }
+      await execFileFn(bin, ['--password', cleanPass], { timeout: 8000, windowsHide: true });
+      await execFileFn('sc.exe', ['stop', 'RustDesk'], { timeout: 6000, windowsHide: true }).catch(() => {});
+      await execFileFn('sc.exe', ['start', 'RustDesk'], { timeout: 6000, windowsHide: true }).catch(() => {});
+    };
+    try {
+      await applyDirect();
+      const tomlAfter = inspectRustDeskToml();
+      if (tomlAfter.hasPermanentPassword) {
+        cachedRustDeskStatus = { at: 0, data: null };
+        return { ok: true, appliedToRustDesk: true, optionsApplied: true, serviceRestarted: true, message: 'Đã cấu hình RustDesk unattended trên Windows!' };
+      }
+    } catch {}
+
     try {
       const escapedBin = bin.replace(/'/g, "''");
       const escapedPw = cleanPass.replace(/'/g, "''");
-      const psCmd = `Start-Process -FilePath '${escapedBin}' -ArgumentList '--password','${escapedPw}' -Verb RunAs -WindowStyle Hidden -Wait`;
-      await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psCmd], { timeout: 25000, windowsHide: true });
+      const psCmd = [
+        `& '${escapedBin}' --option approve-mode password`,
+        `& '${escapedBin}' --option verification-method use-permanent-password`,
+        `& '${escapedBin}' --option direct-server Y`,
+        `& '${escapedBin}' --password '${escapedPw}'`,
+        'Restart-Service -Name RustDesk -ErrorAction SilentlyContinue'
+      ].join('; ');
+      const b64 = Buffer.from(psCmd, 'utf16le').toString('base64');
+      await execFileFn('powershell.exe', ['-NoProfile', '-Command', `Start-Process powershell.exe -ArgumentList '-NoProfile','-EncodedCommand','${b64}' -Verb RunAs -WindowStyle Hidden -Wait`], { timeout: 25000, windowsHide: true });
       cachedRustDeskStatus = { at: 0, data: null };
-      return {
-        ok: true,
-        appliedToRustDesk: true,
-        elevated: true,
-        message: 'Đã cấp mật khẩu cố định vào RustDesk (Admin) và lưu vào TunLink!'
-      };
+      return { ok: true, appliedToRustDesk: true, elevated: true, optionsApplied: true, serviceRestarted: true, message: 'Đã cấu hình RustDesk unattended (Admin) và khởi động lại dịch vụ!' };
     } catch {
-      return {
-        ok: true,
-        appliedToRustDesk: false,
-        message: 'Đã lưu mật khẩu trong TunLink (lưu ý: bạn chưa bấm Yes ở UAC hoặc hãy đặt cùng mật khẩu này trong RustDesk → Cài đặt → Bảo mật → Mật khẩu cố định).'
-      };
+      return { ok: true, appliedToRustDesk: false, message: 'Đã lưu mật khẩu trong TunLink (chưa cấp quyền Admin/UAC để cập nhật dịch vụ RustDesk).' };
     }
   }
 
+  // macOS
+  let macUseSudo = false;
+  if (uid !== 0) {
+    try {
+      await execFileFn('sudo', ['-n', 'true'], { timeout: 1500 });
+      macUseSudo = true;
+    } catch {}
+  }
+  const runMacRd = (args) => macUseSudo
+    ? execFileFn('sudo', ['-n', bin, ...args], { timeout: 8000 })
+    : execFileFn(bin, args, { timeout: 8000 });
+  let macApplied = false;
+  try {
+    for (const optArgs of rdOptions) {
+      await runMacRd(optArgs).catch(() => {});
+    }
+    await runMacRd(['--password', cleanPass]);
+    macApplied = true;
+    if (uid === 0 || macUseSudo) {
+      const kArgs = ['kickstart', '-k', 'system/com.carriez.RustDesk_service'];
+      await (macUseSudo ? execFileFn('sudo', ['-n', 'launchctl', ...kArgs], { timeout: 8000 }) : execFileFn('launchctl', kArgs, { timeout: 8000 })).catch(() => {});
+    }
+  } catch {}
+  cachedRustDeskStatus = { at: 0, data: null };
   return {
     ok: true,
-    appliedToRustDesk: false,
-    message: 'Đã lưu mật khẩu trong TunLink. Nếu máy đích yêu cầu quyền root để đổi pass RustDesk, hãy chạy: sudo rustdesk --password "<pass>"'
+    appliedToRustDesk: macApplied,
+    elevated: Boolean(uid === 0 || macUseSudo),
+    optionsApplied: macApplied,
+    message: macApplied ? 'Đã cấu hình RustDesk unattended trên macOS!' : 'Đã lưu mật khẩu trong TunLink.'
   };
 }
 
@@ -311,8 +403,15 @@ export function normalizeRustDeskId(raw) {
   return String(raw || '').replace(/\s+/g, '').trim();
 }
 
-export async function launchRustDeskConnect({ targetId = '', directHost = '', password = '' }) {
-  const bin = await findRustDeskBinary(true);
+export async function launchRustDeskConnect({
+  targetId = '',
+  directHost = '',
+  password = '',
+  preferDirectIp = false,
+  spawnFn = spawn,
+  findBinFn = findRustDeskBinary
+} = {}) {
+  const bin = await findBinFn(true);
   if (!bin) {
     throw new Error(
       process.platform === 'win32'
@@ -323,7 +422,8 @@ export async function launchRustDeskConnect({ targetId = '', directHost = '', pa
     );
   }
   const cleanTargetId = normalizeRustDeskId(targetId);
-  const target = cleanTargetId || String(directHost || '').trim();
+  const cleanHost = String(directHost || '').trim();
+  const target = (preferDirectIp && cleanHost) ? cleanHost : (cleanTargetId || cleanHost);
   if (!target) {
     throw new Error('Máy đích chưa có RustDesk ID hoặc IP để kết nối.');
   }
@@ -335,7 +435,7 @@ export async function launchRustDeskConnect({ targetId = '', directHost = '', pa
   }
 
   const env = process.platform === 'linux' ? linuxGuiEnv() : process.env;
-  spawn(bin, args, { detached: true, stdio: 'ignore', env }).unref();
+  spawnFn(bin, args, { detached: true, stdio: 'ignore', env }).unref();
   return {
     ok: true,
     target,
@@ -1032,39 +1132,10 @@ function scheduleCrossDeskAutoFill({ targetId = '', password = '', directAddress
   setOsClipboardBestEffort(cleanId, env);
 
   if (process.platform === 'linux') {
-    const script = [
-      'TARGET_ID="$1"',
-      'TARGET_PW="$2"',
-      'command -v xdotool >/dev/null 2>&1 || exit 0',
-      'WIN=""',
-      'for i in $(seq 1 24); do',
-      '  WIN="$(xdotool search --onlyvisible --name "CrossDesk" 2>/dev/null | head -n 1 || true)"',
-      '  [ -n "$WIN" ] && break',
-      '  sleep 0.25',
-      'done',
-      '[ -z "$WIN" ] && exit 0',
-      'xdotool windowactivate --sync "$WIN" 2>/dev/null || exit 0',
-      'sleep 0.2',
-      'TITLE="$(xdotool getactivewindow getwindowname 2>/dev/null || true)"',
-      'case "$TITLE" in *[Cc][Rr][Oo][Ss][Ss][Dd][Ee][Ss][Kk]*) ;; *) exit 0 ;; esac',
-      'if command -v xclip >/dev/null 2>&1; then',
-      '  printf "%s" "$TARGET_ID" | xclip -selection clipboard 2>/dev/null || true',
-      '  xdotool key --clearmodifiers ctrl+a ctrl+v 2>/dev/null || true',
-      'fi',
-      'if [ -n "$TARGET_PW" ]; then',
-      '  sleep 0.15',
-      '  TITLE2="$(xdotool getactivewindow getwindowname 2>/dev/null || true)"',
-      '  case "$TITLE2" in *[Cc][Rr][Oo][Ss][Ss][Dd][Ee][Ss][Kk]*) ;; *) exit 0 ;; esac',
-      '  if command -v xclip >/dev/null 2>&1; then',
-      '    printf "%s" "$TARGET_PW" | xclip -selection clipboard 2>/dev/null || true',
-      '  fi',
-      'fi'
-    ].join('\n');
-    try {
-      const child = spawn('sh', ['-c', script, '--', cleanId, cleanPass], { detached: true, stdio: 'ignore', env });
-      child.on('error', () => {});
-      child.unref();
-    } catch {}
+    // Clipboard copy only (avoids IME & focus races from simulated keystrokes)
+    if (cleanPass) {
+      setOsClipboardBestEffort(cleanPass, env);
+    }
     return;
   }
 

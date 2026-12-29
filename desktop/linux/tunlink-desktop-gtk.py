@@ -543,32 +543,10 @@ def launch_native_crossdesk(target_id="", password="", direct_address=""):
     if not bin_path:
         return
     subprocess.Popen([bin_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    clip = str(target_id or direct_address or "").strip()
+    clean_pass = str(password or "").strip()
+    clip = clean_pass or str(target_id or direct_address or "").strip()
     if clip:
         _copy_text_clipboard_linux(clip)
-    clean_pass = str(password or "").strip()
-    if clean_pass and shutil.which("xdotool"):
-        script = (
-            'TARGET_ID="$1"; TARGET_PW="$2"; '
-            'WIN=""; for i in $(seq 1 24); do '
-            'WIN="$(xdotool search --onlyvisible --name "CrossDesk" 2>/dev/null | head -n 1 || true)"; '
-            '[ -n "$WIN" ] && break; sleep 0.25; done; '
-            '[ -z "$WIN" ] && exit 0; '
-            'xdotool windowactivate --sync "$WIN" 2>/dev/null || exit 0; sleep 0.2; '
-            'TITLE="$(xdotool getactivewindow getwindowname 2>/dev/null || true)"; '
-            'case "$TITLE" in *[Cc][Rr][Oo][Ss][Ss][Dd][Ee][Ss][Kk]*) ;; *) exit 0 ;; esac; '
-            'if command -v xclip >/dev/null 2>&1; then '
-            'printf "%s" "$TARGET_ID" | xclip -selection clipboard 2>/dev/null || true; '
-            'xdotool key --clearmodifiers ctrl+a ctrl+v 2>/dev/null || true; '
-            'if [ -n "$TARGET_PW" ]; then sleep 0.15; '
-            'TITLE2="$(xdotool getactivewindow getwindowname 2>/dev/null || true)"; '
-            'case "$TITLE2" in *[Cc][Rr][Oo][Ss][Ss][Dd][Ee][Ss][Kk]*) printf "%s" "$TARGET_PW" | xclip -selection clipboard 2>/dev/null || true ;; esac; '
-            'fi; fi'
-        )
-        try:
-            subprocess.Popen(["sh", "-c", script, "--", clip, clean_pass], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
 
 
 def native_download_file(url_str, filename_hint):

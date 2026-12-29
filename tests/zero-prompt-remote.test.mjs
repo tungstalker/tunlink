@@ -33,6 +33,21 @@ import {
   getMacOsTccStatus,
   openMacOsTccSettings
 } from '../src/control.mjs';
+import {
+  SUDOERS_DROPIN_PATH,
+  buildLinuxSudoersBootstrapCommand,
+  detectAdminPrivileged,
+  redactAuditText,
+  appendAdminAuditLog,
+  readAdminAuditLog
+} from '../src/admin-privilege.mjs';
+import { applyLocalRustDeskPassword } from '../src/integrations.mjs';
+import {
+  grantPeerControl,
+  setPeerFullAdmin,
+  isPeerFullAdminAllowed,
+  revokePeerControl
+} from '../src/control-acl.mjs';
 import { EventEmitter } from 'node:events';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -392,6 +407,100 @@ test('macOS PowerGuard uses caffeinate -dims and TCC helpers check permissions a
     execFileFn: async (cmd, args) => { opened.push([cmd, ...args]); }
   });
   assert.deepEqual(opened, [['open', 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture']]);
+});
+
+test('admin-privilege bootstrap command validates via visudo -cf, detects sudo -n, and redacts audit logs', async () => {
+  const cmd = buildLinuxSudoersBootstrapCommand('alice');
+  assert.match(cmd, /visudo -cf/);
+  assert.match(cmd, /install -m 0440/);
+  assert.ok(cmd.includes(SUDOERS_DROPIN_PATH));
+  assert.throws(() => buildLinuxSudoersBootstrapCommand('alice; rm -rf /'));
+
+  const okAdm = await detectAdminPrivileged({
+    platform: 'linux',
+    username: 'alice',
+    uid: 1000,
+    force: true,
+    fsMod: { existsSync: () => true },
+    execFileFn: async () => ({ stdout: '', stderr: '' })
+  });
+  assert.equal(okAdm.admin_privileged, true);
+  assert.equal(okAdm.method, 'sudoers-nopasswd');
+
+  const noAdm = await detectAdminPrivileged({
+    platform: 'linux',
+    username: 'alice',
+    uid: 1000,
+    force: true,
+    fsMod: { existsSync: () => false },
+    execFileFn: async () => { throw new Error('sudo: a password is required'); }
+  });
+  assert.equal(noAdm.admin_privileged, false);
+
+  const redacted = redactAuditText('rustdesk --connect 12345 --password MySuperSecret! enc:v1:aa:bb:cc');
+  assert.ok(!redacted.includes('MySuperSecret!'));
+  assert.ok(!redacted.includes('enc:v1:'));
+  assert.match(redacted, /<redacted>/);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-audit-'));
+  const logPath = path.join(tmpDir, 'admin-audit.log');
+  try {
+    appendAdminAuditLog({
+      action: 'exec-admin',
+      callerNodeId: 'n1',
+      targetNodeId: 'n2',
+      detail: 'cmd password=LeakMe123',
+      exitCode: 0,
+      ok: true,
+      logPath
+    });
+    const entries = readAdminAuditLog({ limit: 10, logPath });
+    assert.equal(entries.length, 1);
+    assert.ok(!entries[0].detail.includes('LeakMe123'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('applyLocalRustDeskPassword configures elevated unattended RustDesk and no xdotool typing remains', async () => {
+  const calls = [];
+  const res = await applyLocalRustDeskPassword('Str0ngPass!', {
+    platform: 'linux',
+    uid: 1000,
+    findBinFn: async () => '/usr/bin/rustdesk',
+    execFileFn: async (bin, args) => {
+      calls.push([bin, ...args].join(' '));
+      if (args.includes('--get-id')) return { stdout: '104341428\n', stderr: '' };
+      return { stdout: '', stderr: '' };
+    }
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.elevated, true);
+  assert.equal(res.serviceRestarted, true);
+  assert.equal(res.id, '104341428');
+  assert.ok(calls.includes('sudo -n /usr/bin/rustdesk --option approve-mode password'));
+  assert.ok(calls.includes('sudo -n /usr/bin/rustdesk --option verification-method use-permanent-password'));
+  assert.ok(calls.includes('sudo -n /usr/bin/rustdesk --option direct-server Y'));
+  assert.ok(calls.includes('sudo -n /usr/bin/rustdesk --password Str0ngPass!'));
+  assert.ok(calls.includes('sudo -n systemctl restart rustdesk.service'));
+
+  const integrationsSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'integrations.mjs'), 'utf8');
+  const gtkPy = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'linux', 'tunlink-desktop-gtk.py'), 'utf8');
+  assert.ok(!integrationsSrc.includes('xdotool key'));
+  assert.ok(!gtkPy.includes('xdotool key'));
+
+  const cfg = {
+    nodeId: 'host',
+    trustedPeers: { p1: { nodeId: 'p1', nodeName: 'Peer1' } },
+    controlAllowedPeers: {},
+    blockedPeers: []
+  };
+  grantPeerControl(cfg, { nodeId: 'p1', nodeName: 'Peer1', fullAdmin: true });
+  assert.equal(isPeerFullAdminAllowed(cfg, 'p1'), true);
+  setPeerFullAdmin(cfg, 'p1', false);
+  assert.equal(isPeerFullAdminAllowed(cfg, 'p1'), false);
+  revokePeerControl(cfg, 'p1');
+  assert.equal(isPeerFullAdminAllowed(cfg, 'p1'), false);
 });
 
 test('provisionRemoteCredentials always reconciles grdctl on Linux even when password already exists and persists vault aliases', async () => {
@@ -813,6 +922,26 @@ test('Live HTTP integration: reprovision-remote, remote-vault/sync, remote-launc
       body: JSON.stringify({ engine: 'unknown-xyz' })
     });
     assert.equal(badEngRes.status, 400);
+
+    // 4d. /api/health exposes admin_privileged boolean; exec-admin & software/install enforce ACL
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    const healthData = await healthRes.json();
+    assert.equal(typeof healthData.admin_privileged, 'boolean');
+
+    mockControlGranted = false;
+    const deniedExecRes = await fetch(`${baseUrl}/api/nodes/peer-mock-1/exec-admin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: 'echo test' })
+    });
+    assert.equal(deniedExecRes.status, 403);
+
+    const deniedInstRes = await fetch(`${baseUrl}/api/nodes/peer-mock-1/software/install`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'glass' })
+    });
+    assert.equal(deniedInstRes.status, 403);
 
     // 5. Revoke control triggers local password rotation
     const revokeRes = await fetch(`${baseUrl}/api/control-acl/revoke`, {

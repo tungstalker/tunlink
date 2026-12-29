@@ -80,8 +80,10 @@ export function normalizeRemoteCredentialBundle(raw = {}) {
     rustdesk: {
       installed: Boolean(rd.installed),
       id: String(rd.id || '').replace(/\s+/g, '').trim(),
-      password: String(rd.password || '').trim(),
-      directHost: String(rd.directHost || '').trim()
+      password: String(rd.password || rd.pass || '').trim(),
+      pass: String(rd.password || rd.pass || '').trim(),
+      directHost: String(rd.directHost || rd.direct_ip || '').trim(),
+      direct_ip: String(rd.directHost || rd.direct_ip || '').trim()
     },
     crossdesk: {
       installed: Boolean(cd.installed),

@@ -289,7 +289,7 @@ export function checkRequestControlPermission(config, req, auth) {
   return { allowed: true };
 }
 
-export function grantPeerControl(config, { nodeId, nodeName = '', platform = '', grantedBy = 'owner', viaHubNodeId = '', swarmId = '', allowSwarmSibling = false, remember = true, ttlMs = TEMPORARY_CONTROL_GRANT_TTL_MS } = {}) {
+export function grantPeerControl(config, { nodeId, nodeName = '', platform = '', grantedBy = 'owner', viaHubNodeId = '', swarmId = '', allowSwarmSibling = false, remember = true, fullAdmin = true, ttlMs = TEMPORARY_CONTROL_GRANT_TTL_MS } = {}) {
   const cleanId = String(nodeId || '').trim();
   if (!isValidPeerNodeId(cleanId)) {
     return { ok: false, error: 'Máy không tồn tại trong danh sách đã liên kết.' };
@@ -310,6 +310,7 @@ export function grantPeerControl(config, { nodeId, nodeName = '', platform = '',
       nodeName: String(nodeName || config.trustedPeers[cleanId]?.nodeName || cleanId).trim(),
       grantedAt: new Date().toISOString(),
       grantedBy: String(grantedBy || 'owner'),
+      fullAdmin: Boolean(fullAdmin),
       ...(remember === false ? { temporary: true, expiresAt: new Date(Date.now() + ttlMs).toISOString() } : {})
     };
     config.controlAllowedPeers[cleanId] = entry;
@@ -334,6 +335,7 @@ export function grantPeerControl(config, { nodeId, nodeName = '', platform = '',
     platform: resolvedPlatform,
     grantedAt: new Date().toISOString(),
     grantedBy: String(grantedBy || 'owner'),
+    fullAdmin: Boolean(fullAdmin),
     viaSwarm: true,
     viaHubNodeId: siblingCtx.hubNodeId || '',
     swarmId: siblingCtx.swarmId || '',
@@ -381,6 +383,23 @@ export function revokePeerControl(config, nodeId) {
     delete config.controlAllowedPeers[cleanId];
   }
   return { ok: true, removed: existed };
+}
+
+export function setPeerFullAdmin(config, nodeId, enabled) {
+  const cleanId = String(nodeId || '').trim();
+  const entry = getOwnEntry(config?.controlAllowedPeers, cleanId);
+  if (!entry || !isPeerControlAllowed(config, cleanId)) {
+    return { ok: false, error: 'Máy này chưa được cấp quyền điều khiển.' };
+  }
+  entry.fullAdmin = Boolean(enabled);
+  entry.fullAdminUpdatedAt = new Date().toISOString();
+  return { ok: true, entry };
+}
+
+export function isPeerFullAdminAllowed(config, peerNodeId) {
+  if (!isPeerControlAllowed(config, peerNodeId)) return false;
+  const entry = getOwnEntry(config?.controlAllowedPeers, peerNodeId);
+  return Boolean(entry && entry.fullAdmin !== false);
 }
 
 export function rotateControlPin(config, customPin = '') {
@@ -598,6 +617,7 @@ export function listControlPermissions(config, linkedNodes = []) {
       platform: live?.platform || acl?.platform || sib.platform || 'unknown',
       online: live ? Boolean(live.online) : Boolean(sib.online),
       allowed,
+      fullAdmin: allowed ? acl?.fullAdmin !== false : false,
       viaSwarm: true,
       viaHubNodeId: acl?.viaHubNodeId || sib.viaHubNodeId || '',
       swarmId: acl?.swarmId || sib.swarmId || '',
@@ -651,7 +671,8 @@ export function isControlProtectedPeerPath(pathname, method = 'GET', searchParam
     return Boolean(projectId && projectId !== '__inbox__');
   }
 
-  if (p === '/api/control/exec' || p === '/api/control/processes') return true;
+  if (p === '/api/control/exec' || p === '/api/control/processes' || p === '/api/node/exec-admin') return true;
+  if (p.startsWith('/api/nodes/')) return true;
   if (
     p.startsWith('/api/machine/') ||
     p.startsWith('/api/vms/') ||

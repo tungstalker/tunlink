@@ -201,26 +201,30 @@ export async function runLinuxAdminCommand(command, sudoPassword = '', timeoutMs
     return { ok: true, stdout, stderr };
   }
 
-  const { password: effPass, source } = getEffectiveSudoPassword(sudoPassword, { dataDir });
-
-  if (!effPass) {
+  // Always prefer passwordless sudo -n first when no explicit fresh sudoPassword override was passed
+  if (!String(sudoPassword || '').trim()) {
     try {
       const { stdout, stderr } = await execFileAsync('sudo', ['-n', '/bin/bash', '-c', command], {
         timeout: timeoutMs,
         maxBuffer: 4 * 1024 * 1024
       });
-      return { ok: true, stdout, stderr };
+      return { ok: true, stdout, stderr, method: 'sudo-nopasswd' };
     } catch (err) {
       const msg = `${err.stderr || ''}\n${err.message || ''}`;
-      if (/password is required|a password is required|terminal is required|sudo:/i.test(msg)) {
-        return {
-          ok: false,
-          needsSudoPassword: true,
-          error: 'Máy Ubuntu/Linux cần mật khẩu sudo (mật khẩu đăng nhập máy) để cài phần mềm hoặc cấu hình hệ thống.'
-        };
+      if (!/password is required|a password is required|terminal is required|sudo:/i.test(msg)) {
+        throw err;
       }
-      throw err;
     }
+  }
+
+  const { password: effPass, source } = getEffectiveSudoPassword(sudoPassword, { dataDir });
+
+  if (!effPass) {
+    return {
+      ok: false,
+      needsSudoPassword: true,
+      error: 'Máy Ubuntu/Linux cần mật khẩu sudo hoặc kích hoạt bootstrap 1 lần (/etc/sudoers.d/tunlink-swarm) để cài phần mềm hoặc cấu hình hệ thống.'
+    };
   }
 
   return new Promise((resolve) => {
