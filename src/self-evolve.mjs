@@ -1638,17 +1638,20 @@ export class SelfEvolveManager {
 
     if (proposals.length === 0) {
       proposals = openBugs.length > 0
-        ? openBugs.slice(0, 4).map((b, idx) => ({
-            id: `bugprop-${b.id || idx + 1}`,
-            title: `Khắc phục lỗi: ${b.title}`,
-            priority: b.severity || 'high',
-            category: 'reliability',
-            files: b.file ? [b.file] : [],
-            acceptanceTest: 'node scripts/verify-harness.mjs',
-            summary: b.detail || b.title,
-            status: 'pending',
-            createdAt: new Date().toISOString()
-          }))
+        ? openBugs.slice(0, 4).map((b, idx) => {
+            const cleanBugTitle = String(b.title || '').replace(/^(?:Khắc phục lỗi:\s*)+/i, '').trim() || 'Sự cố TunLink';
+            return {
+              id: `bugprop-${b.id || idx + 1}`,
+              title: `Khắc phục lỗi: ${cleanBugTitle}`,
+              priority: b.severity || 'high',
+              category: 'reliability',
+              files: b.file ? [b.file] : [],
+              acceptanceTest: 'node scripts/verify-harness.mjs',
+              summary: b.detail || cleanBugTitle,
+              status: 'pending',
+              createdAt: new Date().toISOString()
+            };
+          })
         : [{
             id: `prop-health-${Date.now()}`,
             title: 'Mở rộng kiểm thử hồi quy cho các endpoint Swarm & Multi-Tab',

@@ -575,6 +575,23 @@ export class AutoUpdater {
     if (!gitBin) {
       return { ok: false, available: false, error: 'Không tìm thấy Git.' };
     }
+    const branch = this.defaultBranch || 'main';
+    let hasOriginRef = false;
+    try {
+      await runGit(gitBin, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${branch}`], this.repoDir, 5000);
+      hasOriginRef = true;
+    } catch {}
+    if (hasOriginRef) {
+      try {
+        await runGit(gitBin, ['merge-base', '--is-ancestor', 'HEAD', `origin/${branch}`], this.repoDir, 5000);
+      } catch {
+        return {
+          ok: false,
+          skippedUnpushedHead: true,
+          reason: `HEAD chưa được đẩy lên origin/${branch} — bỏ qua stage host-manifest để tránh lệch commit cụm Swarm.`
+        };
+      }
+    }
     const ver = typeof this.getAppVersion === 'function' ? (this.getAppVersion() || '') : '';
     const res = await stageHostUpdateBundle({
       repoDir: this.repoDir,
