@@ -10,8 +10,8 @@ import {
 } from '../src/evolution/index.mjs';
 import { SelfEvolveManager } from '../src/self-evolve.mjs';
 
-describe('Zero-drop LAN/Tailscale-first tunnel candidate priority', () => {
-  it('orders LAN -> Tailscale -> public remoteUrl', () => {
+describe('Zero-drop NAT-safe tunnel candidate priority', () => {
+  it('orders public remoteUrl -> Tailscale -> LAN for reliable cross-NAT reconnect', () => {
     const client = new DesktopOutboundTunnelClient({ getConfig: () => ({}) });
     const cands = client.getPeerCandidates(
       {
@@ -23,9 +23,9 @@ describe('Zero-drop LAN/Tailscale-first tunnel candidate priority', () => {
       {}
     );
     assert.deepEqual(cands, [
-      'http://192.168.1.100:48788',
+      'https://hub.example.com',
       'http://100.64.0.10:48788',
-      'https://hub.example.com'
+      'http://192.168.1.100:48788'
     ]);
   });
 });

@@ -917,18 +917,18 @@ export class DesktopOutboundTunnelClient {
       out.push(clean);
     };
 
-    // Prefer direct low-latency LAN -> Tailscale -> public remoteUrl fallback
-    // so restarts reconnect quickly without hanging behind a proxy/CF tunnel.
-    const lan = peer.lanUrl || (peer.lanIp ? `http://${peer.lanIp}:${peer.httpPort || 48788}` : '');
-    if (lan) {
-      add(lan);
+    // Default proven order: public remoteUrl -> Tailscale -> LAN (safe across NAT/remote accounts).
+    // Once a candidate succeeds, `st.lastWorkingUrl` is promoted first on reconnect.
+    const remote = String(peer.remoteUrl || '').trim().replace(/\/+$/, '');
+    if (remote && (!selfPublic || remote !== selfPublic)) {
+      add(remote);
     }
     if (peer.tailscaleIp) {
       add(`http://${peer.tailscaleIp}:${peer.httpPort || 48788}`);
     }
-    const remote = String(peer.remoteUrl || '').trim().replace(/\/+$/, '');
-    if (remote && (!selfPublic || remote !== selfPublic)) {
-      add(remote);
+    const lan = peer.lanUrl || (peer.lanIp ? `http://${peer.lanIp}:${peer.httpPort || 48788}` : '');
+    if (lan) {
+      add(lan);
     }
     return out;
   }
@@ -956,6 +956,13 @@ export class DesktopOutboundTunnelClient {
       const key = candidates.join('|');
       const existing = this.connections.get(peerId);
       if (existing && existing.candidatesKey === key && (existing.ws || existing.reconnectTimer)) {
+        // Watchdog safety: if a CONNECTING socket somehow stalls past connectTimeoutMs + 10s, force cycle.
+        if (existing.ws && !existing.openedOnce && existing.attemptStartedAt && Date.now() - existing.attemptStartedAt > this.connectTimeoutMs + 10_000) {
+          console.warn(`[TunLink TunnelClient] Ép xoay vòng candidate bị treo cho ${peerId}...`);
+          const nextIdx = (existing.candIndex + 1) % candidates.length;
+          this.closeConnection(peerId, existing);
+          this.connectToPeer(peerId, candidates, peer.sharedSecret, nextIdx);
+        }
         continue;
       }
       if (existing) this.closeConnection(peerId, existing);
@@ -994,6 +1001,7 @@ export class DesktopOutboundTunnelClient {
     st.candIndex = safeIdx;
     st.targetBase = targetBase;
     st.openedOnce = false;
+    st.attemptStartedAt = Date.now();
     this.connections.set(peerId, st);
 
     let ws;
@@ -1051,6 +1059,7 @@ export class DesktopOutboundTunnelClient {
       clearTimeout(st.connectTimer);
       st.connectTimer = null;
       st.openedOnce = true;
+      st.lastWorkingUrl = targetBase;
       st.lastRxAt = Date.now();
       st.backoffMs = 2000;
       sendProfile();
@@ -1165,11 +1174,14 @@ export class DesktopOutboundTunnelClient {
     if (st.fastReconnectOnce) {
       st.fastReconnectOnce = false;
       wait = Math.max(1000, this.fastReconnectMs);
-      nextIdx = st.candIndex;
+      const preferredIdx = st.lastWorkingUrl ? st.candidates.indexOf(st.lastWorkingUrl) : -1;
+      nextIdx = preferredIdx >= 0 ? preferredIdx : st.candIndex;
     } else {
       nextIdx = !st.openedOnce && hasMultiple
         ? (st.candIndex + 1) % st.candidates.length
-        : st.candIndex;
+        : (st.lastWorkingUrl && st.candidates.indexOf(st.lastWorkingUrl) >= 0
+          ? st.candidates.indexOf(st.lastWorkingUrl)
+          : st.candIndex);
       wait = !st.openedOnce && hasMultiple ? 1000 : st.backoffMs;
       st.backoffMs = Math.min(6000, Math.round(st.backoffMs * 1.5));
     }
