@@ -24526,6 +24526,7 @@ window.openHomeMachineControl = function (nodeId) {
   refreshLocalBrowserIdentityAndPin().catch(() => {});
   loadTelemetry();
   loadMachineSetupPanel(nodeId);
+  if (typeof loadImageEnginePanel === 'function') loadImageEnginePanel(nodeId);
   if (typeof loadMachineReadiness === 'function') loadMachineReadiness(nodeId);
 };
 
@@ -24595,6 +24596,7 @@ document.getElementById('ctrl-target-node')?.addEventListener('change', (e) => {
   }
   loadTelemetry();
   loadMachineSetupPanel(nextId);
+  if (typeof loadImageEnginePanel === 'function') loadImageEnginePanel(nextId);
   if (typeof loadMachineReadiness === 'function') loadMachineReadiness(nextId);
 });
 
@@ -25011,6 +25013,239 @@ async function loadMachineSoftware(nodeId, { silent = false } = {}) {
   } catch (err) {
     grid.innerHTML = `<span class="muted small-text">⚠️ Lỗi quét phần mềm: ${escapeHtml(err.message)}</span>`;
   }
+}
+
+let imageEnginePollTimer = null;
+let imageEngineCurrentNodeId = '';
+
+function renderImageEngineDiskInfo(disk) {
+  const el = document.getElementById('img-eng-disk-info');
+  const installBtn = document.getElementById('btn-img-eng-install');
+  if (!el) return;
+  if (!disk) {
+    el.textContent = '';
+    return;
+  }
+  const targetTxt = disk.installDir
+    ? `Ổ đích: <strong>${disk.freeGb} GB</strong> trống / ${disk.totalGb} GB (${disk.usedPct}%)`
+    : 'Chưa chọn ổ đích';
+  const rootTxt = `Ổ OS <code>${escapeHtml(disk.rootPath || '/')}</code>: <strong>${disk.rootFreeGb} GB</strong> trống (${disk.rootUsedPct}%)`;
+  const warnTxt = (disk.warnings || []).length > 0
+    ? ` • <span style="color:#f87171;">⚠️ ${escapeHtml(disk.warnings.join(' | '))}</span>`
+    : '';
+  el.innerHTML = `${targetTxt} • ${rootTxt}${warnTxt}`;
+  if (installBtn) {
+    installBtn.disabled = Boolean(disk.blockedByRootSpace);
+  }
+}
+
+function renderImageEnginePanelData(data) {
+  const pill = document.getElementById('img-eng-status-pill');
+  const dirInp = document.getElementById('img-eng-install-dir');
+  const gpuSel = document.getElementById('img-eng-gpu-select');
+  const grid = document.getElementById('img-eng-presets-grid');
+  const progWrap = document.getElementById('img-eng-progress-wrap');
+  const progFill = document.getElementById('img-eng-progress-fill');
+  const progText = document.getElementById('img-eng-progress-text');
+  const progPct = document.getElementById('img-eng-progress-pct');
+  const logsEl = document.getElementById('img-eng-logs');
+
+  if (pill) {
+    if (data.running) {
+      pill.className = 'pill pill-ok';
+      pill.textContent = `🟢 Đang chạy :${data.port || 8188}`;
+    } else if (data.installed) {
+      pill.className = 'pill pill-blue';
+      pill.textContent = '✅ Đã cài (Đang dừng)';
+    } else {
+      pill.className = 'pill pill-off';
+      pill.textContent = 'Chưa cài đặt';
+    }
+  }
+  if (dirInp && document.activeElement !== dirInp) {
+    dirInp.value = data.installDir || data.defaultInstallDir || '';
+  }
+  if (gpuSel) {
+    const curVal = data.gpuDevice || 'auto';
+    const opts = ['<option value="auto">Auto (ưu tiên VRAM trống)</option>'];
+    for (const g of data.gpus || []) {
+      const freeGb = (Number(g.freeMb || 0) / 1024).toFixed(1);
+      const totGb = (Number(g.totalMb || 0) / 1024).toFixed(1);
+      opts.push(`<option value="${escapeHtml(String(g.index))}">GPU ${escapeHtml(String(g.index))}: ${escapeHtml(g.name)} (${freeGb}/${totGb} GB trống)</option>`);
+    }
+    gpuSel.innerHTML = opts.join('');
+    gpuSel.value = curVal;
+  }
+  renderImageEngineDiskInfo(data.disk);
+
+  const task = data.task || {};
+  if (progWrap) {
+    const showTask = Boolean(task.active || task.status === 'error' || (task.status === 'done' && task.stage));
+    progWrap.classList.toggle('hidden', !showTask);
+    const pct = Math.max(0, Math.min(100, Math.round(Number(task.percent) || 0)));
+    if (progFill) {
+      progFill.style.width = `${pct}%`;
+      progFill.className = `msw-progress-fill ${task.status === 'done' ? 'is-done' : (task.status === 'error' ? 'is-error' : 'is-running')}`;
+    }
+    if (progText) progText.textContent = task.stage || '';
+    if (progPct) progPct.textContent = `${pct}%`;
+  }
+  if (logsEl) {
+    const lines = Array.isArray(task.logs) ? task.logs : [];
+    logsEl.classList.toggle('hidden', lines.length === 0);
+    if (lines.length > 0) logsEl.textContent = lines.slice(-16).join('\n');
+  }
+
+  if (grid) {
+    const presets = Array.isArray(data.presets) ? data.presets : [];
+    if (presets.length === 0) {
+      grid.innerHTML = '<span class="muted small-text">Không có preset model nào.</span>';
+    } else {
+      grid.innerHTML = presets.map((p) => {
+        const isActive = data.activePreset === p.id;
+        const badgeCls = p.installed ? 'pill-ok' : (p.partial ? 'pill-busy' : 'pill-off');
+        const badgeTxt = p.installed ? (isActive ? '✅ Đang dùng' : 'Đã tải') : (p.partial ? 'Đang tải dở' : 'Chưa tải');
+        const safePid = escapeJsAttr(p.id);
+        return `<div class="msw-card">
+          <div class="msw-card-head">
+            <strong>${escapeHtml(p.name)}</strong>
+            <span class="pill ${badgeCls}">${badgeTxt}</span>
+          </div>
+          <div class="muted small-text">${escapeHtml(p.badge || '')} • <strong>${escapeHtml(p.vramLabel || '')}</strong> • ${p.totalSizeGb} GB • ${p.steps} steps</div>
+          <div class="muted small-text" style="margin:4px 0 6px;">${escapeHtml(p.description || '')}</div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-primary btn-xs" onclick="downloadImageEnginePreset('${safePid}')" ${task.active ? 'disabled' : ''}>${p.installed ? '🔁 Kiểm tra / Tải lại' : (p.partial ? '▶️ Tiếp tục tải' : '⬇️ Tải model')}</button>
+            ${p.installed && !isActive ? `<button type="button" class="btn btn-secondary btn-xs" onclick="selectImageEnginePreset('${safePid}')">⭐ Dùng mặc định</button>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+    }
+  }
+
+  clearTimeout(imageEnginePollTimer);
+  if (task.active && imageEngineCurrentNodeId) {
+    imageEnginePollTimer = setTimeout(() => loadImageEnginePanel(imageEngineCurrentNodeId, { silent: true }), 2000);
+  }
+}
+
+window.loadImageEnginePanel = async function (nodeId, { silent = false } = {}) {
+  const box = document.getElementById('machine-image-engine-box');
+  if (!box) return;
+  const targetId = nodeId || activeHomeDetailNodeId || meshData?.selfNodeId || '';
+  if (!targetId) return;
+  imageEngineCurrentNodeId = targetId;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === targetId);
+  if (node?.platform === 'android') {
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+  try {
+    const res = await fetch(`/api/nodes/${encodeURIComponent(targetId)}/image-engine/status`);
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) {
+      if (!silent) {
+        const pill = document.getElementById('img-eng-status-pill');
+        if (pill) { pill.className = 'pill pill-off'; pill.textContent = data?.error || 'Không khả dụng'; }
+      }
+      return;
+    }
+    renderImageEnginePanelData(data);
+  } catch (err) {
+    if (!silent) {
+      const pill = document.getElementById('img-eng-status-pill');
+      if (pill) { pill.className = 'pill pill-off'; pill.textContent = `Lỗi: ${err.message}`; }
+    }
+  }
+};
+
+window.downloadImageEnginePreset = async function (presetId) {
+  const targetId = imageEngineCurrentNodeId || activeHomeDetailNodeId || meshData?.selfNodeId || '';
+  if (!targetId) return;
+  try {
+    const res = await fetch(`/api/nodes/${encodeURIComponent(targetId)}/image-engine/download-model`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ presetId })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Không thể tải model'}`);
+    showToast(`⬇️ Đang tải model ${presetId} về ổ đích...`);
+    if (data.status) renderImageEnginePanelData(data.status);
+    else loadImageEnginePanel(targetId, { silent: true });
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.selectImageEnginePreset = async function (presetId) {
+  const targetId = imageEngineCurrentNodeId || activeHomeDetailNodeId || meshData?.selfNodeId || '';
+  if (!targetId) return;
+  const res = await fetch(`/api/nodes/${encodeURIComponent(targetId)}/image-engine/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ activePreset: presetId })
+  });
+  const data = await safeReadJson(res);
+  if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Không đổi được preset'}`);
+  showToast(`⭐ Đã chọn ${presetId} làm model tạo ảnh mặc định!`);
+  if (data.status) renderImageEnginePanelData(data.status);
+};
+
+document.getElementById('btn-img-eng-refresh')?.addEventListener('click', () => loadImageEnginePanel(imageEngineCurrentNodeId));
+document.getElementById('btn-img-eng-check-disk')?.addEventListener('click', async () => {
+  const targetId = imageEngineCurrentNodeId || activeHomeDetailNodeId || meshData?.selfNodeId || '';
+  const installDir = document.getElementById('img-eng-install-dir')?.value.trim() || '';
+  const res = await fetch(`/api/nodes/${encodeURIComponent(targetId)}/image-engine/disk-check`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ installDir })
+  });
+  const disk = await safeReadJson(res);
+  if (disk) renderImageEngineDiskInfo(disk);
+});
+document.getElementById('btn-img-eng-save')?.addEventListener('click', async () => {
+  const targetId = imageEngineCurrentNodeId || activeHomeDetailNodeId || meshData?.selfNodeId || '';
+  const installDir = document.getElementById('img-eng-install-dir')?.value.trim() || '';
+  const gpuDevice = document.getElementById('img-eng-gpu-select')?.value || 'auto';
+  const res = await fetch(`/api/nodes/${encodeURIComponent(targetId)}/image-engine/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ installDir, gpuDevice })
+  });
+  const data = await safeReadJson(res);
+  if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Không lưu được cấu hình'}`);
+  showToast('💾 Đã lưu cấu hình Local Image AI (ComfyUI)!');
+  if (data.status) renderImageEnginePanelData(data.status);
+});
+document.getElementById('btn-img-eng-install')?.addEventListener('click', async () => {
+  const targetId = imageEngineCurrentNodeId || activeHomeDetailNodeId || meshData?.selfNodeId || '';
+  const installDir = document.getElementById('img-eng-install-dir')?.value.trim() || '';
+  const gpuDevice = document.getElementById('img-eng-gpu-select')?.value || 'auto';
+  const res = await fetch(`/api/nodes/${encodeURIComponent(targetId)}/image-engine/install`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ installDir, gpuDevice })
+  });
+  const data = await safeReadJson(res);
+  if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Không thể cài đặt ComfyUI'}`);
+  showToast('⬇️ Đã bắt đầu cài đặt ComfyUI + CUDA PyTorch vào ổ đích...');
+  if (data.status) renderImageEnginePanelData(data.status);
+});
+for (const [btnId, act] of [['btn-img-eng-start', 'start'], ['btn-img-eng-stop', 'stop'], ['btn-img-eng-restart', 'restart']]) {
+  document.getElementById(btnId)?.addEventListener('click', async () => {
+    const targetId = imageEngineCurrentNodeId || activeHomeDetailNodeId || meshData?.selfNodeId || '';
+    const gpuDevice = document.getElementById('img-eng-gpu-select')?.value || 'auto';
+    const res = await fetch(`/api/nodes/${encodeURIComponent(targetId)}/image-engine/control`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: act, gpuDevice })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `Lỗi ${act} ComfyUI`}`);
+    showToast(`🎨 Đã thực hiện "${act}" trên ComfyUI!`);
+    if (data.status) renderImageEnginePanelData(data.status);
+  });
 }
 
 document.getElementById('msw-filter-bar')?.addEventListener('click', (e) => {

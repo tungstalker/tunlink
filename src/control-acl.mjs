@@ -625,7 +625,8 @@ const MEMBERSHIP_EXACT_PATHS = new Set([
   '/api/wol/relay',
   '/api/update/host-manifest',
   '/api/update/host-bundle',
-  '/api/remote-vault/sync'
+  '/api/remote-vault/sync',
+  '/api/image-engine/generate'
 ]);
 
 export function isControlProtectedPeerPath(pathname, method = 'GET', searchParams = null, headers = null) {

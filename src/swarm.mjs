@@ -590,7 +590,12 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
         engines.push('android-agent');
         engines.push('android-gemini');
       }
-      if ((n.aiPoolSummary?.sharedApiCount || 0) > 0 || (n.aiPoolSummary?.activeApiCount || 0) > 0 || (n.aiPoolSummary?.activeWebAiCount || 0) > 0) {
+      if (
+        (n.imageEngine?.installed && Array.isArray(n.imageEngine.installedPresets) && n.imageEngine.installedPresets.length > 0) ||
+        (n.aiPoolSummary?.sharedApiCount || 0) > 0 ||
+        (n.aiPoolSummary?.activeApiCount || 0) > 0 ||
+        (n.aiPoolSummary?.activeWebAiCount || 0) > 0
+      ) {
         engines.push('image-gen');
       }
       for (const c of cliList) engines.push(c);

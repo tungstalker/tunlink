@@ -226,6 +226,11 @@ import {
   CROSSDESK_FALLBACK_DIRECT_PORT
 } from './remote-credentials.mjs';
 import {
+  LocalImageEngineManager,
+  inspectInstallPathDisk,
+  getDefaultImageEngineDir
+} from './image-engine.mjs';
+import {
   detectAllAiClis,
   getEnhancedEnv,
   clearCliDetectCache,
@@ -491,7 +496,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.231';
+let APP_VERSION = '5.25.232';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -1454,8 +1459,10 @@ async function getLocalProfile() {
   });
   const localBrowserBackends = detectBrowserBackends();
   const localBrowserCaps = Array.isArray(localBrowserBackends.capabilities) ? localBrowserBackends.capabilities : [];
+  const imageEngineSummary = await localImageEngine.getSummary().catch(() => null);
   return {
     ...base,
+    imageEngine: imageEngineSummary,
     version: APP_VERSION,
     lanUrl: `http://${base.lanIp}:${base.httpPort}`,
     publicUrl,
@@ -1796,7 +1803,105 @@ async function callMeshGenerateImage({
   const effectiveWorkerId = workerNodeId || config.nodeId;
   const localState = aiPool.getPublicState();
   const wantChan = String(channel || 'auto').toLowerCase();
+  const parseDims = (sz) => {
+    const m = String(sz || '1024x1024').match(/^(\d{3,4})x(\d{3,4})$/i);
+    return m ? { width: Number(m[1]), height: Number(m[2]) } : { width: 1024, height: 1024 };
+  };
+  const { width, height } = parseDims(size);
 
+  // Priority 1A: Local ComfyUI on THIS machine (zero cloud API key required)
+  if (wantChan !== 'web' && wantChan !== 'api' && config.imageEngine?.enabled !== false) {
+    const localSummary = await localImageEngine.getSummary().catch(() => null);
+    if (localSummary?.installed && localSummary.installedPresets.length > 0) {
+      const flowId = matrix.beginFlow({
+        fromNodeId: effectiveWorkerId,
+        fromNodeName: config.nodeName,
+        toNodeId: config.nodeId,
+        toNodeName: `${config.nodeName} (ComfyUI)`,
+        actionType: 'image-gen',
+        actionLabel: 'Tạo ảnh Local ComfyUI',
+        engine: 'image-gen',
+        model: model || localSummary.activePreset || 'comfyui',
+        detail: String(prompt || '').slice(0, 90)
+      });
+      try {
+        const out = await localImageEngine.generateImage({
+          prompt,
+          presetId: model && localSummary.installedPresets.includes(model) ? model : '',
+          width,
+          height,
+          translateFn: translateViPromptViaOllama
+        });
+        const saved = aiPool.saveGeneratedImageBase64({ base64: out.base64, mimeType: 'image/png' });
+        matrix.endFlow(flowId, { status: 'done', model: out.model });
+        return {
+          ...out,
+          base64: undefined,
+          imageUrl: saved?.imageUrl || '',
+          fileName: saved?.fileName || out.fileName,
+          servedByNodeId: config.nodeId,
+          servedByNodeName: config.nodeName
+        };
+      } catch (err) {
+        matrix.endFlow(flowId, { status: 'error', detail: err.message });
+        if (wantChan === 'local' || wantChan === 'comfyui') throw err;
+      }
+    }
+  }
+
+  // Priority 1B: Any online Swarm peer with Local ComfyUI ready (over LAN / Tailscale)
+  if (wantChan !== 'web' && wantChan !== 'api') {
+    const nodes = await getLinkedNodes();
+    const comfyPeers = nodes
+      .filter((n) => !n.isSelf && n.online && n.imageEngine?.installed && Array.isArray(n.imageEngine.installedPresets) && n.imageEngine.installedPresets.length > 0)
+      .sort((a, b) => (b.nodeId === effectiveWorkerId ? 1 : 0) - (a.nodeId === effectiveWorkerId ? 1 : 0));
+    for (const peerNode of comfyPeers) {
+      const peerResolved = findLinkedTarget(peerNode.nodeId, null);
+      if (!peerResolved || peerResolved.isSelf) continue;
+      const flowId = matrix.beginFlow({
+        fromNodeId: config.nodeId,
+        fromNodeName: config.nodeName,
+        toNodeId: peerNode.nodeId,
+        toNodeName: `${peerNode.nodeName} (ComfyUI)`,
+        actionType: 'image-gen',
+        actionLabel: `Tạo ảnh Local qua ${peerNode.nodeName}`,
+        engine: 'image-gen',
+        model: model || peerNode.imageEngine?.activePreset || 'comfyui',
+        detail: String(prompt || '').slice(0, 90)
+      });
+      try {
+        const res = await peerFetch(peerResolved, '/api/image-engine/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt, presetId: model || '', width, height, includeBase64: true }),
+          timeoutMs: 250000
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        let localSaved = null;
+        if (data.base64) {
+          localSaved = aiPool.saveGeneratedImageBase64({ base64: data.base64, mimeType: data.mimeType || 'image/png' });
+        }
+        matrix.endFlow(flowId, { status: 'done', model: data.model || 'comfyui' });
+        return {
+          ...data,
+          base64: undefined,
+          imageUrl: localSaved?.imageUrl || data.imageUrl,
+          fileName: localSaved?.fileName || data.fileName,
+          servedByNodeId: peerNode.nodeId,
+          servedByNodeName: peerNode.nodeName
+        };
+      } catch (err) {
+        matrix.endFlow(flowId, { status: 'error', detail: err.message });
+        if (wantChan === 'local' || wantChan === 'comfyui') throw err;
+      }
+    }
+    if (wantChan === 'local' || wantChan === 'comfyui') {
+      throw new Error('Không tìm thấy node ComfyUI Local nào đã cài đặt model để tạo ảnh.');
+    }
+  }
+
+  // Priority 2: Fallback to Gemini / Cloud API if no local ComfyUI is ready
   if (wantChan !== 'web' && localState.activeApiCount > 0) {
     try {
       return await aiPool.generateImage({
@@ -2270,6 +2375,33 @@ const centralMemoryProfiles = new McpMemoryProfileManager({
 });
 const profileSessions = new ProfileSessionManager({ idleTimeoutMs: 30 * 60 * 1000 });
 const hostLocalAdminToken = ensureHostLocalAdminToken(DATA_DIR);
+const localImageEngine = new LocalImageEngineManager({
+  getConfig: () => config,
+  saveConfig
+});
+
+async function translateViPromptViaOllama(rawPrompt) {
+  const baseUrl = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  const psRes = await fetch(`${baseUrl}/api/ps`, { signal: AbortSignal.timeout(2000) });
+  if (!psRes.ok) return '';
+  const psData = await psRes.json().catch(() => ({}));
+  const loadedModel = psData?.models?.[0]?.name || psData?.models?.[0]?.model || '';
+  if (!loadedModel) return '';
+  const genRes = await fetch(`${baseUrl}/api/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: loadedModel,
+      stream: false,
+      options: { temperature: 0.2, num_predict: 96 },
+      prompt: `Translate this Vietnamese image generation prompt into a single crisp descriptive English prompt for text-to-image (no quotes, no explanation, max 40 words): ${rawPrompt}`
+    }),
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!genRes.ok) return '';
+  const genData = await genRes.json().catch(() => ({}));
+  return String(genData?.response || '').replace(/^["'\s]+|["'\s]+$/g, '').trim();
+}
 const remoteVault = new RemoteCredentialVault({
   dataDir: DATA_DIR,
   swarmSecret: config.swarmSecret || config.mobileSecret
@@ -13260,6 +13392,8 @@ async function handleRequestInner(req, res) {
     if (
       webPortalRoutes.has(pathname) ||
       (pathname.startsWith('/api/nodes/') && pathname.endsWith('/remote-launch')) ||
+      (pathname.startsWith('/api/nodes/') && pathname.includes('/image-engine/')) ||
+      pathname.startsWith('/api/image-engine/') ||
       pathname === '/api/customizations' ||
       pathname.startsWith('/api/customizations/') ||
       pathname === '/api/guide' ||
@@ -21877,6 +22011,89 @@ async function handleRequestInner(req, res) {
       }
 
       // =========================================================
+      // Local Image AI (ComfyUI) Per-Node Management & Proxy API
+      // =========================================================
+      if (pathname.startsWith('/api/nodes/') && pathname.includes('/image-engine/')) {
+        const match = pathname.match(/^\/api\/nodes\/([^/]+)\/image-engine\/(status|config|install|download-model|control|disk-check)$/);
+        if (match) {
+          const targetId = decodeURIComponent(match[1]);
+          const action = match[2];
+          const resolved = findLinkedTarget(targetId, null);
+          if (!resolved) {
+            return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
+          }
+          if (!resolved.isSelf) {
+            if (!resolved.node?.online) {
+              return sendJson(res, 503, { ok: false, error: `Máy "${resolved.node?.nodeName || targetId}" đang Offline.` });
+            }
+            const body = req.method === 'GET' ? null : await readJsonBody(req).catch(() => ({}));
+            const rRes = await peerFetch(resolved, `/api/image-engine/${action}`, {
+              method: req.method,
+              headers: body ? { 'Content-Type': 'application/json' } : {},
+              ...(body ? { body: JSON.stringify(body) } : {}),
+              timeoutMs: 25000
+            });
+            const data = await rRes.json().catch(() => ({ ok: false, error: `HTTP ${rRes.status}` }));
+            return sendJson(res, rRes.status, data);
+          }
+
+          if (req.method === 'GET' && action === 'status') {
+            return sendJson(res, 200, await localImageEngine.getStatus());
+          }
+          const body = await readJsonBody(req).catch(() => ({}));
+          if (req.method === 'POST' && action === 'disk-check') {
+            return sendJson(res, 200, inspectInstallPathDisk(body.installDir || getDefaultImageEngineDir() || ''));
+          }
+          if (req.method === 'POST' && action === 'config') {
+            try {
+              const updated = localImageEngine.updateConfig(body);
+              invalidateSystemProfileCache();
+              return sendJson(res, 200, { ok: true, imageEngine: updated, status: await localImageEngine.getStatus() });
+            } catch (err) {
+              return sendJson(res, 400, { ok: false, error: err.message });
+            }
+          }
+          if (req.method === 'POST' && action === 'install') {
+            try {
+              const out = await localImageEngine.startInstall({
+                installDir: body.installDir || body.install_dir || '',
+                modelDir: body.modelDir || body.model_dir || '',
+                port: body.port || null,
+                gpuDevice: body.gpuDevice || ''
+              });
+              invalidateSystemProfileCache();
+              return sendJson(res, 202, out);
+            } catch (err) {
+              return sendJson(res, 400, { ok: false, error: err.message });
+            }
+          }
+          if (req.method === 'POST' && action === 'download-model') {
+            try {
+              const out = await localImageEngine.startDownloadPreset(body.presetId || body.model || 'z-image-turbo-int8');
+              invalidateSystemProfileCache();
+              return sendJson(res, 202, out);
+            } catch (err) {
+              return sendJson(res, 400, { ok: false, error: err.message });
+            }
+          }
+          if (req.method === 'POST' && action === 'control') {
+            const ctrlAction = String(body.action || 'status').toLowerCase();
+            try {
+              let out;
+              if (ctrlAction === 'start') out = await localImageEngine.startComfyUi({ gpuDevice: body.gpuDevice || '' });
+              else if (ctrlAction === 'stop') out = await localImageEngine.stopComfyUi();
+              else if (ctrlAction === 'restart') out = await localImageEngine.restartComfyUi({ gpuDevice: body.gpuDevice || '' });
+              else out = await localImageEngine.getStatus();
+              invalidateSystemProfileCache();
+              return sendJson(res, 200, { ...out, status: await localImageEngine.getStatus() });
+            } catch (err) {
+              return sendJson(res, 400, { ok: false, error: err.message });
+            }
+          }
+        }
+      }
+
+      // =========================================================
       // Zero-Prompt 1-Click Remote Launch Gate (verifies control_granted === true)
       // =========================================================
       if (req.method === 'POST' && pathname.startsWith('/api/nodes/') && pathname.endsWith('/remote-launch')) {
@@ -26664,6 +26881,92 @@ async function handleRequestInner(req, res) {
           return sendJson(res, 200, out);
         } catch (err) {
           matrix.endFlow(flowId, { status: 'error', detail: err.message });
+          return sendJson(res, 502, { ok: false, error: err.message });
+        }
+      }
+
+      // Local Image AI (ComfyUI) peer-authenticated execution & management routes
+      if (req.method === 'GET' && pathname === '/api/image-engine/status') {
+        return sendJson(res, 200, await localImageEngine.getStatus());
+      }
+      if (req.method === 'POST' && pathname === '/api/image-engine/disk-check') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        return sendJson(res, 200, inspectInstallPathDisk(body.installDir || getDefaultImageEngineDir() || ''));
+      }
+      if (req.method === 'POST' && pathname === '/api/image-engine/config') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const updated = localImageEngine.updateConfig(body);
+          invalidateSystemProfileCache();
+          return sendJson(res, 200, { ok: true, imageEngine: updated, status: await localImageEngine.getStatus() });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/image-engine/install') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const out = await localImageEngine.startInstall({
+            installDir: body.installDir || body.install_dir || '',
+            modelDir: body.modelDir || body.model_dir || '',
+            port: body.port || null,
+            gpuDevice: body.gpuDevice || ''
+          });
+          invalidateSystemProfileCache();
+          return sendJson(res, 202, out);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/image-engine/download-model') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const out = await localImageEngine.startDownloadPreset(body.presetId || body.model || 'z-image-turbo-int8');
+          invalidateSystemProfileCache();
+          return sendJson(res, 202, out);
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/image-engine/control') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const ctrlAction = String(body.action || 'status').toLowerCase();
+        try {
+          let out;
+          if (ctrlAction === 'start') out = await localImageEngine.startComfyUi({ gpuDevice: body.gpuDevice || '' });
+          else if (ctrlAction === 'stop') out = await localImageEngine.stopComfyUi();
+          else if (ctrlAction === 'restart') out = await localImageEngine.restartComfyUi({ gpuDevice: body.gpuDevice || '' });
+          else out = await localImageEngine.getStatus();
+          invalidateSystemProfileCache();
+          return sendJson(res, 200, { ...out, status: await localImageEngine.getStatus() });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
+      }
+      if (req.method === 'POST' && pathname === '/api/image-engine/generate') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const out = await localImageEngine.generateImage({
+            prompt: body.prompt || '',
+            negativePrompt: body.negativePrompt || '',
+            presetId: body.presetId || body.model || '',
+            width: Number(body.width) || 1024,
+            height: Number(body.height) || 1024,
+            steps: body.steps || null,
+            cfg: body.cfg ?? null,
+            seed: body.seed ?? null,
+            translateFn: translateViPromptViaOllama
+          });
+          const saved = aiPool.saveGeneratedImageBase64({ base64: out.base64, mimeType: 'image/png' });
+          return sendJson(res, 200, {
+            ...out,
+            base64: body.includeBase64 ? out.base64 : undefined,
+            imageUrl: saved?.imageUrl || '',
+            fileName: saved?.fileName || out.fileName,
+            servedByNodeId: config.nodeId,
+            servedByNodeName: config.nodeName
+          });
+        } catch (err) {
           return sendJson(res, 502, { ok: false, error: err.message });
         }
       }

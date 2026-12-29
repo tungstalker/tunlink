@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.231</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.232</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -194,7 +194,7 @@
         <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
           <div class="brand-title-row">
-            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.231</span></h1>
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.232</span></h1>
             <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
@@ -861,6 +861,51 @@
                     <span class="muted small-text">Đang kiểm tra các phần mềm &amp; AI CLI đã cài trên máy...</span>
                   </div>
                   <div id="msw-status-msg" class="muted small-text mt-8 hidden"></div>
+                </div>
+
+                <!-- Local Image AI (ComfyUI) Installer & Model Manager (Per Node) -->
+                <div id="machine-image-engine-box" class="machine-setup-panel mt-12">
+                  <div class="card-head" style="margin-bottom:6px;">
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <strong>🎨 Local Image AI (ComfyUI)</strong>
+                      <span id="img-eng-status-pill" class="pill pill-off">Chưa kiểm tra</span>
+                    </div>
+                    <div class="btn-group" style="flex-wrap:wrap;">
+                      <button type="button" id="btn-img-eng-start" class="btn btn-primary btn-xs">▶️ Bật</button>
+                      <button type="button" id="btn-img-eng-stop" class="btn btn-secondary btn-xs">⏹️ Dừng</button>
+                      <button type="button" id="btn-img-eng-restart" class="btn btn-ghost btn-xs">🔁 Restart</button>
+                      <button type="button" id="btn-img-eng-refresh" class="btn btn-ghost btn-xs">🔄 Quét lại</button>
+                    </div>
+                  </div>
+                  <p class="muted small-text" style="margin:0 0 8px;">
+                    Tạo ảnh AI cục bộ không cần API Key (ưu tiên ComfyUI Local trước Gemini/Cloud). Toàn bộ mã nguồn, <code>.venv</code>, <code>models/</code>, <code>output/</code> và cache <code>HF_HOME</code> đều nằm trong thư mục đích bạn chọn.
+                  </p>
+                  <div class="form-row" style="gap:8px;align-items:flex-end;flex-wrap:wrap;">
+                    <label style="flex:2 1 280px;">
+                      <span>Thư mục cài đặt &amp; lưu model (<code>install_dir</code>)</span>
+                      <input id="img-eng-install-dir" type="text" placeholder="/media/user/HDD/comfyui" />
+                    </label>
+                    <label style="flex:1 1 170px;">
+                      <span>GPU thực thi</span>
+                      <select id="img-eng-gpu-select">
+                        <option value="auto">Auto (ưu tiên VRAM trống)</option>
+                      </select>
+                    </label>
+                    <div class="btn-group" style="margin-bottom:2px;">
+                      <button type="button" id="btn-img-eng-check-disk" class="btn btn-ghost btn-xs">💾 Kiểm tra ổ</button>
+                      <button type="button" id="btn-img-eng-save" class="btn btn-secondary btn-xs">💾 Lưu</button>
+                      <button type="button" id="btn-img-eng-install" class="btn btn-accent btn-xs">⬇️ Cài ComfyUI</button>
+                    </div>
+                  </div>
+                  <div id="img-eng-disk-info" class="muted small-text mt-8"></div>
+                  <div id="img-eng-progress-wrap" class="msw-progress-wrap hidden mt-8">
+                    <div class="msw-progress-track"><div id="img-eng-progress-fill" class="msw-progress-fill is-running" style="width:0%"></div></div>
+                    <div class="msw-progress-meta"><span id="img-eng-progress-text" class="msw-progress-stage"></span><span id="img-eng-progress-pct" class="msw-progress-pct">0%</span></div>
+                  </div>
+                  <pre id="img-eng-logs" class="muted small-text hidden" style="max-height:110px;overflow:auto;background:rgba(15,23,42,0.45);padding:6px 8px;border-radius:8px;margin:6px 0 0;white-space:pre-wrap;"></pre>
+                  <div id="img-eng-presets-grid" class="msw-grid mt-8">
+                    <span class="muted small-text">Đang tải danh sách preset model tạo ảnh...</span>
+                  </div>
                 </div>
 
                 <!-- Auto-Login on Boot + Auto-Start TunLink -->

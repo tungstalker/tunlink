@@ -555,6 +555,43 @@ export function loadConfig() {
         }
       }
       if (typeof parsed.allow_remote_sync !== 'boolean') { parsed.allow_remote_sync = true; changed = true; }
+      if (!parsed.imageEngine || typeof parsed.imageEngine !== 'object' || Array.isArray(parsed.imageEngine)) {
+        parsed.imageEngine = {
+          enabled: true,
+          installDir: '',
+          modelDir: '',
+          port: 8188,
+          bindHost: '0.0.0.0',
+          gpuDevice: 'auto',
+          activePreset: 'z-image-turbo-int8',
+          autoEvictOllama: true
+        };
+        changed = true;
+      } else {
+        if (typeof parsed.imageEngine.enabled !== 'boolean') { parsed.imageEngine.enabled = true; changed = true; }
+        if (typeof parsed.imageEngine.installDir !== 'string') { parsed.imageEngine.installDir = ''; changed = true; }
+        if (typeof parsed.imageEngine.modelDir !== 'string') { parsed.imageEngine.modelDir = ''; changed = true; }
+        if (!Number.isInteger(Number(parsed.imageEngine.port)) || Number(parsed.imageEngine.port) < 1025 || Number(parsed.imageEngine.port) > 65535) {
+          parsed.imageEngine.port = 8188;
+          changed = true;
+        }
+        if (typeof parsed.imageEngine.bindHost !== 'string' || !parsed.imageEngine.bindHost.trim()) {
+          parsed.imageEngine.bindHost = '0.0.0.0';
+          changed = true;
+        }
+        if (typeof parsed.imageEngine.gpuDevice !== 'string' || !parsed.imageEngine.gpuDevice.trim()) {
+          parsed.imageEngine.gpuDevice = 'auto';
+          changed = true;
+        }
+        if (typeof parsed.imageEngine.activePreset !== 'string' || !parsed.imageEngine.activePreset.trim()) {
+          parsed.imageEngine.activePreset = 'z-image-turbo-int8';
+          changed = true;
+        }
+        if (typeof parsed.imageEngine.autoEvictOllama !== 'boolean') {
+          parsed.imageEngine.autoEvictOllama = true;
+          changed = true;
+        }
+      }
       if (typeof parsed.swarmSecret !== 'string' || !/^[a-fA-F0-9]{64}$/.test(parsed.swarmSecret)) {
         parsed.swarmSecret = crypto.randomBytes(32).toString('hex');
         changed = true;
@@ -770,6 +807,16 @@ export function loadConfig() {
     rustdesk: { id: '', password: '' },
     crossdesk: { id: '', password: '', directPort: 52888, direct_endpoint: '', serverHost: '', serverPort: 9099, webUrl: 'https://web.crossdesk.cn/' },
     allow_remote_sync: true,
+    imageEngine: {
+      enabled: true,
+      installDir: '',
+      modelDir: '',
+      port: 8188,
+      bindHost: '0.0.0.0',
+      gpuDevice: 'auto',
+      activePreset: 'z-image-turbo-int8',
+      autoEvictOllama: true
+    },
     swarmSecret: crypto.randomBytes(32).toString('hex'),
     remoteProvisionState: { provisionedAt: null, lastRotatedAt: null },
     publicUrl: process.env.TUNLINK_PUBLIC_URL ? normalizeEndpointUrl(process.env.TUNLINK_PUBLIC_URL) : '',
