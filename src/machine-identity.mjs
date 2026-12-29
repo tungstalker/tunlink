@@ -61,13 +61,110 @@ export function deriveMacNodeIdFromPlatformUuid(uuid) {
   return `node-mac-${hex}`;
 }
 
-export function generateMachineNodeId({ platform = process.platform, execFileSyncFn = execFileSync } = {}) {
+export function getPersistentNodeIdPath({ homeDir = os.homedir() } = {}) {
+  return path.join(String(homeDir || os.homedir()), '.tunlink', 'node-id');
+}
+
+export function readPersistentNodeId({ homeDir = os.homedir(), fsMod = fs } = {}) {
+  try {
+    const file = getPersistentNodeIdPath({ homeDir });
+    if (!fsMod.existsSync(file)) return '';
+    const val = String(fsMod.readFileSync(file, 'utf8') || '').trim();
+    return /^[a-zA-Z0-9._-]{4,80}$/.test(val) ? val : '';
+  } catch {
+    return '';
+  }
+}
+
+export function writePersistentNodeId(nodeId, { homeDir = os.homedir(), fsMod = fs } = {}) {
+  const clean = String(nodeId || '').trim();
+  if (!/^[a-zA-Z0-9._-]{4,80}$/.test(clean)) return { ok: false, error: 'Invalid nodeId' };
+  try {
+    const file = getPersistentNodeIdPath({ homeDir });
+    fsMod.mkdirSync(path.dirname(file), { recursive: true });
+    fsMod.writeFileSync(file, `${clean}\n`, { encoding: 'utf8', mode: 0o600 });
+    try { fsMod.chmodSync?.(file, 0o600); } catch {}
+    return { ok: true, path: file, nodeId: clean };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
+}
+
+export function readOsHardwareUuid({ platform = process.platform, execFileSyncFn = execFileSync, fsMod = fs } = {}) {
+  try {
+    if (platform === 'darwin') {
+      return readMacPlatformUuid({ platform, execFileSyncFn });
+    }
+    if (platform === 'win32') {
+      const out = execFileSyncFn(
+        'reg.exe',
+        ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'],
+        { encoding: 'utf8', timeout: 2000, windowsHide: true }
+      );
+      const m = /^\s*MachineGuid\s+REG_[A-Z0-9_]+\s+([^\r\n]+)/im.exec(out || '');
+      const val = m ? m[1].trim() : '';
+      return val && !/^0+(-0+)*$/.test(val) ? val : '';
+    }
+    if (platform === 'linux') {
+      for (const p of ['/etc/machine-id', '/var/lib/dbus/machine-id']) {
+        try {
+          const val = String(fsMod.readFileSync(p, 'utf8') || '').trim();
+          if (val && !/^0+$/.test(val)) return val;
+        } catch {}
+      }
+    }
+  } catch {}
+  return '';
+}
+
+export function deriveNodeIdFromHardwareUuid(uuid, platform = process.platform) {
+  const clean = String(uuid || '').trim().toLowerCase();
+  if (!clean || /^0+(-0+)*$/.test(clean)) return '';
+  if (platform === 'darwin') return deriveMacNodeIdFromPlatformUuid(clean);
+  if (platform === 'win32') {
+    const hex = crypto.createHash('sha256').update(`tunlink-win-node-id-v1:${clean}`).digest('hex').slice(0, 10);
+    return `node-win-${hex}`;
+  }
+  if (platform === 'linux') {
+    const hex = crypto.createHash('sha256').update(`tunlink-lin-node-id-v1:${clean}`).digest('hex').slice(0, 10);
+    return `node-lin-${hex}`;
+  }
+  const hex = crypto.createHash('sha256').update(`tunlink-node-id-v1:${platform}:${clean}`).digest('hex').slice(0, 10);
+  return `node-${hex}`;
+}
+
+export function generateMachineNodeId({
+  platform = process.platform,
+  execFileSyncFn = execFileSync,
+  fsMod = fs,
+  homeDir = os.homedir(),
+  persist = true
+} = {}) {
+  const explicitHome = homeDir !== os.homedir();
+  const shouldPersist = Boolean(
+    persist && (explicitHome || (!process.env.TUNLINK_DATA_DIR && execFileSyncFn === execFileSync && fsMod === fs))
+  );
   if (platform === 'darwin') {
     const uuid = readMacPlatformUuid({ platform, execFileSyncFn });
     const macNodeId = deriveMacNodeIdFromPlatformUuid(uuid);
-    if (macNodeId) return macNodeId;
+    if (macNodeId) {
+      if (shouldPersist) writePersistentNodeId(macNodeId, { homeDir, fsMod });
+      return macNodeId;
+    }
   }
-  return `node-${crypto.randomBytes(4).toString('hex')}`;
+  if (shouldPersist) {
+    const existing = readPersistentNodeId({ homeDir, fsMod });
+    if (existing) return existing;
+  }
+  const hwUuid = readOsHardwareUuid({ platform, execFileSyncFn, fsMod });
+  const hwNodeId = deriveNodeIdFromHardwareUuid(hwUuid, platform);
+  if (hwNodeId) {
+    if (shouldPersist) writePersistentNodeId(hwNodeId, { homeDir, fsMod });
+    return hwNodeId;
+  }
+  const randomId = `node-${crypto.randomBytes(4).toString('hex')}`;
+  if (shouldPersist) writePersistentNodeId(randomId, { homeDir, fsMod });
+  return randomId;
 }
 
 function readRawOsMachineGuid() {

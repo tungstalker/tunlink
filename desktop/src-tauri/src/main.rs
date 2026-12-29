@@ -41,6 +41,37 @@ const DESKTOP_BRIDGE_TEMPLATE: &str = r#"
     platform: "__APP_PLATFORM__",
     version: "__APP_VERSION__",
     localAgent: __LOCAL_AGENT_JSON__,
+    localFetch(apiPath, opts) {
+      return new Promise((resolve, reject) => {
+        const reqId = 'lf-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+        const pending = (window.__tunlinkLocalFetchPending = window.__tunlinkLocalFetchPending || {});
+        const o = opts && typeof opts === 'object' ? opts : {};
+        const timer = setTimeout(() => {
+          delete pending[reqId];
+          reject(new Error('localFetch timeout'));
+        }, Number(o.timeoutMs) || 15000);
+        pending[reqId] = (payload) => {
+          clearTimeout(timer);
+          if (!payload || payload.transportError) {
+            reject(new Error(payload?.transportError || 'localFetch failed'));
+            return;
+          }
+          resolve(payload);
+        };
+        if (!post({
+          cmd: 'local_api_fetch',
+          reqId,
+          path: String(apiPath || '/'),
+          method: String(o.method || 'GET').toUpperCase(),
+          headers: (o.headers && typeof o.headers === 'object') ? o.headers : {},
+          body: typeof o.body === 'string' ? o.body : (o.body ? JSON.stringify(o.body) : '')
+        })) {
+          clearTimeout(timer);
+          delete pending[reqId];
+          reject(new Error('localFetch IPC unavailable'));
+        }
+      });
+    },
     launchRdp(host, port, username, password, targetName) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389, username: String(username || ''), password: String(password || ''), targetName: String(targetName || '') }); },
     openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
     openTerminal(cwd) { return post({ cmd: 'open_terminal', cwd: String(cwd || '') }); },
@@ -50,6 +81,14 @@ const DESKTOP_BRIDGE_TEMPLATE: &str = r#"
     openHubPicker() { return post({ cmd: 'open_hub_picker' }); },
     navigatePath(path) { return post({ cmd: 'navigate_path', path: String(path || '/') }); },
     openExternal(url) { return post({ cmd: 'open_external_url', url: String(url || '') }); }
+  };
+  window.__onDesktopLocalFetchResult = (reqId, payload) => {
+    const pending = window.__tunlinkLocalFetchPending || {};
+    const cb = pending[reqId];
+    if (typeof cb === 'function') {
+      delete pending[reqId];
+      cb(payload);
+    }
   };
   document.addEventListener('click', (e) => {
     const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
@@ -443,6 +482,8 @@ enum UserEvent {
     UpdateResult(String),
     DownloadStatus(String),
     DownloadDone(PathBuf),
+    LocalFetchResult(String, String),
+    PushLocalAgent(String),
 }
 
 struct AppState {
@@ -503,6 +544,10 @@ struct IpcMessage {
     target_name: Option<String>,
     path: Option<String>,
     cwd: Option<String>,
+    req_id: Option<String>,
+    method: Option<String>,
+    headers: Option<serde_json::Value>,
+    body: Option<String>,
 }
 
 fn decode_png_rgba(bytes: &[u8]) -> (Vec<u8>, u32, u32) {
@@ -937,61 +982,235 @@ fn probe_local_health(port: u16) -> bool {
     head.starts_with("HTTP/1.") && head.contains(" 200 ")
 }
 
-fn probe_local_agent_json(port: u16) -> String {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(450)) else {
-        return "null".to_string();
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(750)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-    let req = format!(
-        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
-        port
-    );
-    if stream.write_all(req.as_bytes()).is_err() {
-        return "null".to_string();
+fn user_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+fn read_local_auth_token(app_dir: Option<&PathBuf>, data_dir_override: Option<&PathBuf>) -> Option<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(d) = data_dir_override {
+        candidates.push(d.join(".host-local-token"));
     }
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 2048];
-    loop {
-        match stream.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                raw.extend_from_slice(&buf[..n]);
-                if raw.len() > 65536 {
-                    break;
+    if let Some(a) = app_dir {
+        candidates.push(a.join("data").join(".host-local-token"));
+    }
+    if let Some(home) = user_home_dir() {
+        candidates.push(home.join("TunLink").join("data").join(".host-local-token"));
+        candidates.push(home.join("Library").join("Application Support").join("TunLink").join("data").join(".host-local-token"));
+        candidates.push(home.join(".local").join("share").join("TunLink").join("data").join(".host-local-token"));
+    }
+    for p in candidates {
+        if let Ok(raw) = std::fs::read_to_string(&p) {
+            let trimmed = raw.trim().to_string();
+            if trimmed.len() >= 32 {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+fn read_persistent_node_id_fallback(app_dir: Option<&PathBuf>, data_dir_override: Option<&PathBuf>) -> Option<String> {
+    if let Some(home) = user_home_dir() {
+        let id_file = home.join(".tunlink").join("node-id");
+        if let Ok(raw) = std::fs::read_to_string(&id_file) {
+            let trimmed = raw.trim().to_string();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    let mut cfg_paths: Vec<PathBuf> = Vec::new();
+    if let Some(d) = data_dir_override {
+        cfg_paths.push(d.join("tunlink.config.json"));
+    }
+    if let Some(a) = app_dir {
+        cfg_paths.push(a.join("data").join("tunlink.config.json"));
+    }
+    if let Some(home) = user_home_dir() {
+        cfg_paths.push(home.join("TunLink").join("data").join("tunlink.config.json"));
+    }
+    for p in cfg_paths {
+        if let Ok(raw) = std::fs::read_to_string(&p) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(nid) = val.get("nodeId").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    return Some(nid.to_string());
                 }
             }
         }
     }
-    let text = String::from_utf8_lossy(&raw);
-    if !text.starts_with("HTTP/1.") || !text.contains(" 200 ") {
-        return "null".to_string();
+    None
+}
+
+fn decode_chunked_body(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let rest = &raw[pos..];
+        let Some(crlf_rel) = rest.windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size_line = String::from_utf8_lossy(&rest[..crlf_rel]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(chunk_len) = usize::from_str_radix(size_hex, 16) else {
+            break;
+        };
+        if chunk_len == 0 {
+            break;
+        }
+        let start = pos + crlf_rel + 2;
+        let end = start.saturating_add(chunk_len).min(raw.len());
+        out.extend_from_slice(&raw[start..end]);
+        pos = end.saturating_add(2);
     }
-    let Some((_, body)) = text.split_once("\r\n\r\n").or_else(|| text.split_once("\n\n")) else {
-        return "null".to_string();
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(body.trim()) else {
-        return "null".to_string();
-    };
-    if val.get("app").and_then(|v| v.as_str()) != Some("TunLink") {
-        return "null".to_string();
+    out
+}
+
+fn local_http_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &str,
+    timeout_ms: u64,
+) -> Result<(u16, String, String), String> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms.min(3000)))
+        .map_err(|e| e.to_string())?;
+    let rw_to = Some(Duration::from_millis(timeout_ms.max(800)));
+    let _ = stream.set_read_timeout(rw_to);
+    let _ = stream.set_write_timeout(rw_to);
+
+    let mut req = format!("{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n", method, path, port);
+    let mut has_ct = false;
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("content-type") {
+            has_ct = true;
+        }
+        req.push_str(&format!("{}: {}\r\n", k, v));
     }
-    let Some(node_id) = val.get("nodeId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-        return "null".to_string();
+    let body_bytes = body.as_bytes();
+    if matches!(method, "POST" | "PATCH" | "PUT") && !body_bytes.is_empty() {
+        if !has_ct {
+            req.push_str("Content-Type: application/json\r\n");
+        }
+        req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    if matches!(method, "POST" | "PATCH" | "PUT") && !body_bytes.is_empty() {
+        stream.write_all(body_bytes).map_err(|e| e.to_string())?;
+    }
+
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&buf[..n]);
+                if raw.len() > 2 * 1024 * 1024 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")
+        .map(|i| (i, 4))
+        .or_else(|| raw.windows(2).position(|w| w == b"\n\n").map(|i| (i, 2)));
+    let Some((head_end, sep_len)) = split else {
+        return Err("Invalid HTTP response".to_string());
     };
-    let info = serde_json::json!({
-        "app": "TunLink",
-        "nodeId": node_id,
-        "nodeName": val.get("nodeName").and_then(|v| v.as_str()).unwrap_or(node_id),
-        "machineId": val.get("machineId").and_then(|v| v.as_str()).unwrap_or(""),
-        "physicalHostId": val.get("physicalHostId").and_then(|v| v.as_str()).unwrap_or(""),
-        "platform": val.get("platform").and_then(|v| v.as_str()).unwrap_or(std::env::consts::OS),
-        "version": val.get("version").and_then(|v| v.as_str()).unwrap_or(APP_VERSION),
-        "localBaseUrl": format!("http://127.0.0.1:{}", port),
-        "localPort": port
-    });
-    serde_json::to_string(&info).unwrap_or_else(|_| "null".to_string())
+    let head_str = String::from_utf8_lossy(&raw[..head_end]);
+    let mut lines = head_str.lines();
+    let status_line = lines.next().unwrap_or("");
+    let status_code = status_line.split_whitespace().nth(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+    let mut content_type = "application/json".to_string();
+    let mut is_chunked = false;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-type") {
+                content_type = v.trim().to_string();
+            } else if k.trim().eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked") {
+                is_chunked = true;
+            }
+        }
+    }
+    let raw_body = &raw[head_end + sep_len..];
+    let body_vec = if is_chunked { decode_chunked_body(raw_body) } else { raw_body.to_vec() };
+    let body_text = String::from_utf8_lossy(&body_vec).to_string();
+    Ok((status_code, content_type, body_text))
+}
+
+fn probe_local_agent_json(port: u16, app_dir: Option<&PathBuf>, data_dir_override: Option<&PathBuf>) -> String {
+    let base_url = format!("http://127.0.0.1:{}", port);
+    let local_token = read_local_auth_token(app_dir, data_dir_override);
+    let mut auth_headers: Vec<(String, String)> = Vec::new();
+    if let Some(ref tok) = local_token {
+        auth_headers.push(("X-TunLink-Local-Token".to_string(), tok.clone()));
+    }
+    if let Ok((status, _, body)) = local_http_request(port, "GET", "/api/health", &auth_headers, "", 1200) {
+        if (200..300).contains(&status) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(body.trim()) {
+                if val.get("app").and_then(|v| v.as_str()) == Some("TunLink") {
+                    if let Some(node_id) = val.get("nodeId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        let mut info = serde_json::json!({
+                            "app": "TunLink",
+                            "nodeId": node_id,
+                            "localNodeId": node_id,
+                            "nodeName": val.get("nodeName").and_then(|v| v.as_str()).unwrap_or(node_id),
+                            "machineId": val.get("machineId").and_then(|v| v.as_str()).unwrap_or(""),
+                            "physicalHostId": val.get("physicalHostId").and_then(|v| v.as_str()).unwrap_or(""),
+                            "platform": val.get("platform").and_then(|v| v.as_str()).unwrap_or(std::env::consts::OS),
+                            "version": val.get("version").and_then(|v| v.as_str()).unwrap_or(APP_VERSION),
+                            "localBaseUrl": base_url,
+                            "localApiBase": base_url,
+                            "localPort": port,
+                            "hasLocalAuthToken": local_token.is_some()
+                        });
+                        if let Ok((a_status, _, a_body)) = local_http_request(port, "GET", "/api/control-acl", &auth_headers, "", 1200) {
+                            if (200..300).contains(&a_status) {
+                                if let Ok(a_val) = serde_json::from_str::<serde_json::Value>(a_body.trim()) {
+                                    let pin_visible = a_val.get("pinVisible").and_then(|v| v.as_bool()).unwrap_or(false);
+                                    let pin_val = a_val.get("controlPin").and_then(|v| v.as_str())
+                                        .or_else(|| a_val.get("pairPassword").and_then(|v| v.as_str()))
+                                        .unwrap_or("")
+                                        .trim();
+                                    if pin_visible && !pin_val.is_empty() {
+                                        info["ownPin"] = serde_json::json!({
+                                            "nodeId": a_val.get("nodeId").and_then(|v| v.as_str()).unwrap_or(node_id),
+                                            "controlPin": pin_val,
+                                            "pairPassword": a_val.get("pairPassword").and_then(|v| v.as_str()).unwrap_or(pin_val),
+                                            "permissions": a_val.get("permissions").cloned().unwrap_or_else(|| serde_json::json!([])),
+                                            "localBaseUrl": base_url
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        return serde_json::to_string(&info).unwrap_or_else(|_| "null".to_string());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(fallback_id) = read_persistent_node_id_fallback(app_dir, data_dir_override) {
+        let fallback = serde_json::json!({
+            "app": "TunLink",
+            "nodeId": fallback_id,
+            "localNodeId": fallback_id,
+            "platform": std::env::consts::OS,
+            "localBaseUrl": base_url,
+            "localApiBase": base_url,
+            "localPort": port,
+            "hasLocalAuthToken": local_token.is_some()
+        });
+        return serde_json::to_string(&fallback).unwrap_or_else(|_| "null".to_string());
+    }
+    "null".to_string()
 }
 
 fn agent_log_path() -> PathBuf {
@@ -2086,7 +2305,7 @@ fn main() {
     let init_bridge_js = DESKTOP_BRIDGE_TEMPLATE
         .replace("__APP_VERSION__", APP_VERSION)
         .replace("__APP_PLATFORM__", platform_name)
-        .replace("__LOCAL_AGENT_JSON__", &probe_local_agent_json(state.local_port));
+        .replace("__LOCAL_AGENT_JSON__", &probe_local_agent_json(state.local_port, state.app_dir.as_ref(), state.data_dir_override.as_ref()));
     let mut web_context = WebContext::new(resolve_webview_data_dir());
     let ipc_proxy = event_loop.create_proxy();
     let dl_start_proxy = event_loop.create_proxy();
@@ -2310,6 +2529,22 @@ fn main() {
                     ));
                 }
             }
+            Event::UserEvent(UserEvent::LocalFetchResult(req_id, payload_json)) => {
+                if let Ok(req_json) = serde_json::to_string(&req_id) {
+                    let _ = webview.evaluate_script(&format!(
+                        "window.__onDesktopLocalFetchResult && window.__onDesktopLocalFetchResult({}, {});",
+                        req_json, payload_json
+                    ));
+                }
+            }
+            Event::UserEvent(UserEvent::PushLocalAgent(agent_json)) => {
+                if agent_json != "null" {
+                    let _ = webview.evaluate_script(&format!(
+                        "(function(){{var info={};try{{if(window.__TUNLINK_DESKTOP__)window.__TUNLINK_DESKTOP__.localAgent=info;}}catch(e){{}}try{{window.dispatchEvent(new CustomEvent('tunlink-desktop-local-agent',{{detail:info}}));}}catch(e){{}}}})();",
+                        agent_json
+                    ));
+                }
+            }
             Event::UserEvent(UserEvent::DownloadDone(dest)) => {
                 let fname = dest
                     .file_name()
@@ -2347,6 +2582,15 @@ fn main() {
                                     state.picker_requested.store(false, Ordering::SeqCst);
                                     state.on_launcher.store(false, Ordering::SeqCst);
                                     let _ = webview.load_url(parsed.as_str());
+                                    let p_port = state.local_port;
+                                    let a_dir = state.app_dir.clone();
+                                    let d_dir = state.data_dir_override.clone();
+                                    let tx = update_proxy.clone();
+                                    std::thread::spawn(move || {
+                                        std::thread::sleep(Duration::from_millis(600));
+                                        let j = probe_local_agent_json(p_port, a_dir.as_ref(), d_dir.as_ref());
+                                        let _ = tx.send_event(UserEvent::PushLocalAgent(j));
+                                    });
                                 }
                                 Ok(_) => {
                                     if let Ok(err_json) = serde_json::to_string("Chỉ hỗ trợ http:// hoặc https://") {
@@ -2447,6 +2691,57 @@ fn main() {
                             if let Some(u) = msg.url {
                                 let _ = open_in_os_browser(u.trim());
                             }
+                        }
+                        "local_api_fetch" => {
+                            let req_id = msg.req_id.unwrap_or_default().trim().to_string();
+                            let api_path = msg.path.unwrap_or_else(|| "/".to_string()).trim().to_string();
+                            let method = msg.method.unwrap_or_else(|| "GET".to_string()).to_uppercase();
+                            let headers_val = msg.headers;
+                            let body_str = msg.body.unwrap_or_default();
+                            let p_port = state.local_port;
+                            let a_dir = state.app_dir.clone();
+                            let d_dir = state.data_dir_override.clone();
+                            let tx = update_proxy.clone();
+                            std::thread::spawn(move || {
+                                let payload = if !api_path.starts_with('/') || api_path.starts_with("//") {
+                                    serde_json::json!({ "ok": false, "status": 400, "transportError": "Invalid local API path" })
+                                } else if !matches!(method.as_str(), "GET" | "POST" | "PATCH" | "PUT" | "DELETE") {
+                                    serde_json::json!({ "ok": false, "status": 400, "transportError": "Unsupported method" })
+                                } else {
+                                    let mut req_headers: Vec<(String, String)> = Vec::new();
+                                    if let Some(tok) = read_local_auth_token(a_dir.as_ref(), d_dir.as_ref()) {
+                                        req_headers.push(("X-TunLink-Local-Token".to_string(), tok));
+                                    }
+                                    if let Some(obj) = headers_val.and_then(|v| v.as_object().cloned()) {
+                                        for (k, v) in obj {
+                                            let lk = k.to_ascii_lowercase();
+                                            if lk == "content-type" || lk == "accept" {
+                                                if let Some(s) = v.as_str() {
+                                                    req_headers.push((k, s.to_string()));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    match local_http_request(p_port, &method, &api_path, &req_headers, &body_str, 15000) {
+                                        Ok((status, ct, text)) => serde_json::json!({
+                                            "ok": (200..300).contains(&status),
+                                            "status": status,
+                                            "contentType": ct,
+                                            "bodyText": text
+                                        }),
+                                        Err(e) => serde_json::json!({
+                                            "ok": false,
+                                            "status": 0,
+                                            "transportError": e
+                                        }),
+                                    }
+                                };
+                                if !req_id.is_empty() {
+                                    if let Ok(pj) = serde_json::to_string(&payload) {
+                                        let _ = tx.send_event(UserEvent::LocalFetchResult(req_id, pj));
+                                    }
+                                }
+                            });
                         }
                         "restart_agent" => {
                             *state.last_error.lock().unwrap() = None;

@@ -190,9 +190,9 @@ async function syncFocusedSlotSettings(force = false) {
     const localBase = await ensureLocalAgentBaseUrlForNode(focused.nodeId);
     if (localBase) {
       try {
-        const localRes = await fetch(`${localBase}/api/node/settings-snapshot`, {
-          mode: 'cors',
-          cache: 'no-store'
+        const localRes = await fetchLocalDaemon(localBase, '/api/node/settings-snapshot', {
+          method: 'GET',
+          timeoutMs: 8000
         });
         if (localRes.ok) {
           const data = await safeReadJson(localRes);
@@ -398,11 +398,7 @@ async function slotApiFetch(apiPath, opts = {}) {
   const localBase = await ensureLocalAgentBaseUrlForNode(focused.nodeId);
   if (localBase) {
     try {
-      const localRes = await fetch(`${localBase}${apiPath}`, {
-        ...opts,
-        mode: 'cors',
-        cache: 'no-store'
-      });
+      const localRes = await fetchLocalDaemon(localBase, apiPath, opts);
       if (localRes.status !== 401 && localRes.status !== 403 && localRes.status !== 404) {
         const methodUpper = String(opts?.method || 'GET').toUpperCase();
         if (localRes.ok && methodUpper !== 'GET') {
@@ -435,20 +431,58 @@ async function slotApiFetch(apiPath, opts = {}) {
 function getDesktopBridgeLocalAgent() {
   const la = window.__TUNLINK_DESKTOP__?.localAgent;
   if (!la || typeof la !== 'object') return null;
-  const nodeId = String(la.nodeId || '').trim();
+  const nodeId = String(la.localNodeId || la.nodeId || '').trim();
   if (!nodeId) return null;
   const localPort = Number(la.localPort) || 48788;
-  const localBaseUrl = String(la.localBaseUrl || `http://127.0.0.1:${localPort}`).replace(/\/+$/, '');
+  const localBaseUrl = String(la.localApiBase || la.localBaseUrl || `http://127.0.0.1:${localPort}`).replace(/\/+$/, '');
   return {
     ...la,
     nodeId,
+    localNodeId: nodeId,
     localPort,
     localBaseUrl,
+    localApiBase: localBaseUrl,
     fromDesktopBridge: true
   };
 }
 
+function isLocalBrowserOrigin() {
+  try {
+    const host = String(window.location.hostname || '').toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
 async function probeLocalTunLinkAgent(ports = [48788]) {
+  // Prefer native Desktop IPC proxy FIRST so https:// pages inside WKWebView/WebView never fire mixed-content fetch to http://127.0.0.1
+  if (window.__TUNLINK_DESKTOP__ && typeof window.__TUNLINK_DESKTOP__.localFetch === 'function') {
+    try {
+      const bridgeRes = await window.__TUNLINK_DESKTOP__.localFetch('/api/health', { method: 'GET', timeoutMs: 2500 });
+      if (bridgeRes && bridgeRes.ok) {
+        const data = JSON.parse(String(bridgeRes.bodyText || '{}'));
+        if (data && data.app === 'TunLink' && data.nodeId) {
+          const bridgeInfo = getDesktopBridgeLocalAgent();
+          const localPort = Number(bridgeInfo?.localPort) || 48788;
+          return {
+            ...data,
+            localBaseUrl: bridgeInfo?.localBaseUrl || `http://127.0.0.1:${localPort}`,
+            localApiBase: bridgeInfo?.localApiBase || `http://127.0.0.1:${localPort}`,
+            localPort,
+            fromDesktopBridge: true
+          };
+        }
+      }
+    } catch {}
+    return getDesktopBridgeLocalAgent() || null;
+  }
+
+  // On https:// inside an older Desktop shell without localFetch IPC, never trigger blocked mixed-content fetch ("Load failed")
+  if (window.location.protocol === 'https:' && window.__TUNLINK_DESKTOP__?.isDesktop) {
+    return getDesktopBridgeLocalAgent() || null;
+  }
+
   const uniquePorts = Array.from(new Set((Array.isArray(ports) && ports.length ? ports : [48788]).map((p) => Number(p) || 48788)));
   const candidates = [];
   for (const p of uniquePorts) {
@@ -494,27 +528,34 @@ let localBrowserPinProbePromise = null;
 async function fetchLocalDaemon(localBase, apiPath, opts = {}) {
   const cleanPath = String(apiPath || '').startsWith('/') ? String(apiPath) : `/${String(apiPath || '')}`;
   const method = String(opts.method || 'GET').toUpperCase();
+  const cleanBase = String(localBase || '').replace(/\/+$/, '');
   if (window.__TUNLINK_DESKTOP__ && typeof window.__TUNLINK_DESKTOP__.localFetch === 'function') {
-    try {
-      const bridgeRes = await window.__TUNLINK_DESKTOP__.localFetch(cleanPath, {
-        method,
-        headers: opts.headers || {},
-        body: opts.body,
-        timeoutMs: opts.timeoutMs || 15000
-      });
-      if (bridgeRes && typeof bridgeRes.status === 'number' && bridgeRes.status > 0) {
-        const bodyText = String(bridgeRes.bodyText || '');
-        return {
-          ok: Boolean(bridgeRes.ok),
-          status: bridgeRes.status,
-          headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? (bridgeRes.contentType || 'application/json') : '') },
-          json: async () => JSON.parse(bodyText || '{}'),
-          text: async () => bodyText
-        };
-      }
-    } catch {}
+    const bridgeRes = await window.__TUNLINK_DESKTOP__.localFetch(cleanPath, {
+      method,
+      headers: opts.headers || {},
+      body: opts.body,
+      timeoutMs: opts.timeoutMs || 15000
+    });
+    if (bridgeRes && typeof bridgeRes.status === 'number' && bridgeRes.status > 0) {
+      const bodyText = String(bridgeRes.bodyText || '');
+      return {
+        ok: Boolean(bridgeRes.ok),
+        status: bridgeRes.status,
+        headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? (bridgeRes.contentType || 'application/json') : '') },
+        json: async () => JSON.parse(bodyText || '{}'),
+        text: async () => bodyText
+      };
+    }
+    throw new Error('Không kết nối được TunLink Agent cục bộ qua IPC.');
   }
-  return fetch(`${String(localBase || '').replace(/\/+$/, '')}${cleanPath}`, {
+  if (
+    window.location.protocol === 'https:' &&
+    /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(cleanBase) &&
+    window.__TUNLINK_DESKTOP__?.isDesktop
+  ) {
+    throw new Error('Ứng dụng TunLink Desktop hiện tại chưa hỗ trợ IPC cục bộ — vui lòng cập nhật TunLink.app mới hoặc mở http://127.0.0.1:48788.');
+  }
+  return fetch(`${cleanBase}${cleanPath}`, {
     ...opts,
     method,
     mode: 'cors',
@@ -529,15 +570,11 @@ function getHubHostNodeId() {
 function getLocalClientNodeId() {
   const bridgeAgent = getDesktopBridgeLocalAgent();
   const candidates = [
+    bridgeAgent?.localNodeId || bridgeAgent?.nodeId,
     localBrowserOwnPin?.nodeId,
     localBrowserAgent?.nodeId,
     loginLocalAgent?.nodeId,
-    bridgeAgent?.ownPin?.nodeId,
-    bridgeAgent?.nodeId,
-    meshData?.isLocal ? meshData?.selfNodeId : '',
-    (meshData?.viewerHintNodeId && ['peer-ip', 'tunnel-ip', 'self-secondary-slot'].includes(meshData?.viewerHintReason))
-      ? meshData.viewerHintNodeId
-      : ''
+    (isLocalBrowserOrigin() && meshData?.isLocal) ? meshData?.selfNodeId : ''
   ];
   for (const c of candidates) {
     const clean = String(c || '').trim();
@@ -545,6 +582,14 @@ function getLocalClientNodeId() {
   }
   return '';
 }
+
+function isSelfNode(nodeId) {
+  const cleanId = String(nodeId || '').trim();
+  if (!cleanId) return false;
+  const localId = getLocalClientNodeId();
+  return Boolean(localId && localId === cleanId);
+}
+window.isSelfNode = isSelfNode;
 
 function getSelectedTargetNodeId(explicitId = '') {
   const candidates = [
@@ -565,8 +610,8 @@ function getNodeContext(explicitTargetId = '') {
   const hubHostNodeId = getHubHostNodeId();
   const localClientNodeId = getLocalClientNodeId();
   const selectedTargetNodeId = getSelectedTargetNodeId(explicitTargetId);
-  const isSelfNode = Boolean(selectedTargetNodeId && localClientNodeId && selectedTargetNodeId === localClientNodeId);
-  return { hubHostNodeId, localClientNodeId, selectedTargetNodeId, isSelfNode };
+  const selfMatch = isSelfNode(selectedTargetNodeId);
+  return { hubHostNodeId, localClientNodeId, selectedTargetNodeId, isSelfNode: selfMatch };
 }
 window.getTunLinkNodeContext = getNodeContext;
 
@@ -714,7 +759,12 @@ let pendingLocalAclRetryFn = null;
 
 function getLocalAgentBaseUrlForNode(nodeId) {
   const cleanId = String(nodeId || '').trim();
-  if (!cleanId || cleanId === meshData?.selfNodeId) return '';
+  if (!cleanId) return '';
+  if (cleanId === meshData?.selfNodeId && isLocalBrowserOrigin()) return '';
+  const bridgeAgent = getDesktopBridgeLocalAgent();
+  if (bridgeAgent?.nodeId === cleanId && bridgeAgent?.localBaseUrl) {
+    return bridgeAgent.localBaseUrl;
+  }
   if (localBrowserOwnPin?.nodeId === cleanId && localBrowserOwnPin?.localBaseUrl) {
     return localBrowserOwnPin.localBaseUrl;
   }
@@ -728,33 +778,11 @@ function getLocalAgentBaseUrlForNode(nodeId) {
 }
 
 function isConfirmedPhysicalLocalNode(nodeId) {
-  const cleanId = String(nodeId || '').trim();
-  if (!cleanId) return false;
-  if (cleanId === meshData?.selfNodeId && meshData?.isLocal) return true;
-  const bridgeAgent = getDesktopBridgeLocalAgent();
-  const knownLocalId = localBrowserOwnPin?.nodeId || localBrowserAgent?.nodeId || loginLocalAgent?.nodeId || bridgeAgent?.nodeId || '';
-  if (knownLocalId) return knownLocalId === cleanId;
-  if (
-    meshData?.isLocal &&
-    meshData?.viewerHintNodeId === cleanId &&
-    meshData?.viewerHintReason === 'self-secondary-slot'
-  ) {
-    return true;
-  }
-  return false;
+  return isSelfNode(nodeId);
 }
 
 function isPhysicalLocalTarget(nodeId) {
-  const cleanId = String(nodeId || '').trim();
-  if (!cleanId) return false;
-  if (isConfirmedPhysicalLocalNode(cleanId)) return true;
-  const knownLocalId = localBrowserOwnPin?.nodeId || localBrowserAgent?.nodeId || loginLocalAgent?.nodeId || '';
-  if (knownLocalId) return knownLocalId === cleanId;
-  const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === cleanId);
-  if (activeSlotNum && targetNode && Number(targetNode.slot) === Number(activeSlotNum)) {
-    return true;
-  }
-  return false;
+  return isSelfNode(nodeId);
 }
 
 async function ensureLocalAgentBaseUrlForNode(nodeId) {
@@ -2302,8 +2330,27 @@ function renderControlAclList() {
   if (!listEl) return;
 
   const focused = getFocusedSlotNode();
-  const isRemote = Boolean(focused && !focused.isSelf);
+  const focusedId = focused?.nodeId || getLocalClientNodeId() || meshData?.selfNodeId;
+  const focusedIsSelf = Boolean(focused && isSelfNode(focused.nodeId));
+  const isRemote = Boolean(focused && !focused.isSelf && !focusedIsSelf);
   const src = getEffectiveSettingsSource();
+
+  if (focusedIsSelf && (!src || !Array.isArray(src?.controlPermissions))) {
+    const bridgePerms = getDesktopBridgeLocalAgent()?.ownPin?.permissions;
+    const localPerms = (localBrowserOwnPin?.nodeId === focused.nodeId && Array.isArray(localBrowserOwnPin?.permissions))
+      ? localBrowserOwnPin.permissions
+      : (Array.isArray(bridgePerms) ? bridgePerms : null);
+    if (localPerms) {
+      if (countEl) {
+        const ac = localPerms.filter((p) => p.allowed).length;
+        countEl.textContent = `${ac}/${localPerms.length}`;
+        countEl.className = `pill ${ac > 0 ? 'pill-idle' : 'pill-off'}`;
+      }
+      if (!src) syncFocusedSlotSettings(true).catch(() => {});
+      renderControlAclRowsInto(listEl, localPerms, focused.slot || 1, true);
+      return;
+    }
+  }
 
   if (isRemote && !src) {
     lastControlAclFp = '';
@@ -2319,9 +2366,12 @@ function renderControlAclList() {
     countEl.className = `pill ${allowedCount > 0 ? 'pill-idle' : 'pill-off'}`;
   }
 
-  const targetHostId = focused?.nodeId || meshData?.selfNodeId;
-  const canGrantWithoutPin = isPhysicallyOnHostNode(targetHostId);
-  const fp = JSON.stringify({ slot: focused?.slot || 1, canGrantWithoutPin, perms });
+  const canGrantWithoutPin = isPhysicallyOnHostNode(focusedId);
+  renderControlAclRowsInto(listEl, perms, focused?.slot || 1, canGrantWithoutPin);
+}
+
+function renderControlAclRowsInto(listEl, perms, slotNum, canGrantWithoutPin) {
+  const fp = JSON.stringify({ slot: slotNum || 1, canGrantWithoutPin, perms });
   if (fp === lastControlAclFp) return;
   lastControlAclFp = fp;
 
@@ -2364,8 +2414,7 @@ function renderControlAclList() {
 function isPhysicallyOnHostNode(targetNodeId = meshData?.selfNodeId) {
   const id = String(targetNodeId || '').trim();
   if (!id) return false;
-  if (id === meshData?.selfNodeId && meshData?.pinVisible === true) return true;
-  return Boolean(getVerifiedOwnPinInfo(id));
+  return isSelfNode(id) || Boolean(id === meshData?.selfNodeId && meshData?.pinVisible === true && isLocalBrowserOrigin());
 }
 
 const MIN_SWARM_SIBLING_ACL_VERSION = '5.18.30';
@@ -2596,15 +2645,15 @@ async function repairAndUpdateLegacyNonGitLocalAgent(localBase, localNodeId, loc
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 95000);
-    const res = await fetch(`${localBase}/api/terminal/exec`, {
+    const res = await fetchLocalDaemon(localBase, '/api/terminal/exec', {
       method: 'POST',
-      mode: 'cors',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         sessionId: 'tunlink-self-repair',
         command: cmd
       }),
-      signal: ctrl.signal
+      signal: ctrl.signal,
+      timeoutMs: 95000
     });
     clearTimeout(timer);
     if (!res.ok) {
@@ -2635,10 +2684,10 @@ async function updateLocalAgentWithAutoRepair(localBase, localNodeId, localName,
   try {
     const hCtrl = new AbortController();
     const hTimer = setTimeout(() => hCtrl.abort(), 3000);
-    const hRes = await fetch(`${localBase}/api/health`, {
-      mode: 'cors',
-      cache: 'no-store',
-      signal: hCtrl.signal
+    const hRes = await fetchLocalDaemon(localBase, '/api/health', {
+      method: 'GET',
+      signal: hCtrl.signal,
+      timeoutMs: 3000
     });
     clearTimeout(hTimer);
     if (hRes.ok) initialHealth = await hRes.json().catch(() => null);
@@ -2660,12 +2709,12 @@ async function updateLocalAgentWithAutoRepair(localBase, localNodeId, localName,
     try {
       const uCtrl = new AbortController();
       const uTimer = setTimeout(() => uCtrl.abort(), timeoutMs);
-      updRes = await fetch(`${localBase}/api/update/check`, {
+      updRes = await fetchLocalDaemon(localBase, '/api/update/check', {
         method: 'POST',
-        mode: 'cors',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ apply: true }),
-        signal: uCtrl.signal
+        signal: uCtrl.signal,
+        timeoutMs
       });
       clearTimeout(uTimer);
       updData = await updRes.json().catch(() => ({}));
@@ -2738,10 +2787,10 @@ async function updateLocalAgentWithAutoRepair(localBase, localNodeId, localName,
     try {
       const pCtrl = new AbortController();
       const pTimer = setTimeout(() => pCtrl.abort(), 2000);
-      const pRes = await fetch(`${localBase}/api/health`, {
-        mode: 'cors',
-        cache: 'no-store',
-        signal: pCtrl.signal
+      const pRes = await fetchLocalDaemon(localBase, '/api/health', {
+        method: 'GET',
+        signal: pCtrl.signal,
+        timeoutMs: 2000
       });
       clearTimeout(pTimer);
       if (!pRes.ok) {
@@ -2775,9 +2824,8 @@ async function updateLocalAgentWithAutoRepair(localBase, localNodeId, localName,
 
 async function grantControlOnLocalBaseWithAutoUpdate(localBase, localNodeId, localName, grantBody) {
   const postGrant = async () => {
-    const res = await fetch(`${localBase}/api/control-acl/grant`, {
+    const res = await fetchLocalDaemon(localBase, '/api/control-acl/grant', {
       method: 'POST',
-      mode: 'cors',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(grantBody)
     });
@@ -2802,10 +2850,10 @@ async function grantControlOnLocalBaseWithAutoUpdate(localBase, localNodeId, loc
   try {
     const hCtrl = new AbortController();
     const hTimer = setTimeout(() => hCtrl.abort(), 3000);
-    const hRes = await fetch(`${localBase}/api/health`, {
-      mode: 'cors',
-      cache: 'no-store',
-      signal: hCtrl.signal
+    const hRes = await fetchLocalDaemon(localBase, '/api/health', {
+      method: 'GET',
+      signal: hCtrl.signal,
+      timeoutMs: 3000
     });
     clearTimeout(hTimer);
     if (hRes.ok) health = await hRes.json().catch(() => null);
@@ -16237,9 +16285,14 @@ function renderPairPasswordDisplay() {
   const customForm = document.getElementById('custom-pass-form');
   if (!codeEl) return;
 
-  const targetNodeId = getLocalClientNodeId() || getFocusedSlotNode()?.nodeId || getHubHostNodeId();
-  const verified = getVerifiedOwnPinInfo(targetNodeId);
+  const targetNodeId = getFocusedSlotNode()?.nodeId || getLocalClientNodeId() || getHubHostNodeId();
+  const isLocalTarget = isSelfNode(targetNodeId);
+  const verified = isLocalTarget ? getVerifiedOwnPinInfo(targetNodeId) : null;
   const raw = verified?.pin || '';
+
+  if (isLocalTarget && !raw && typeof refreshLocalBrowserIdentityAndPin === 'function' && !localBrowserPinProbePromise) {
+    refreshLocalBrowserIdentityAndPin(true).catch(() => null);
+  }
 
   if (!raw) {
     pairPasswordRevealed = false;
@@ -16275,8 +16328,8 @@ function renderPairPasswordDisplay() {
 }
 
 function togglePairPasswordReveal() {
-  const targetNodeId = getLocalClientNodeId() || getFocusedSlotNode()?.nodeId || getHubHostNodeId();
-  if (!getVerifiedOwnPinInfo(targetNodeId)) {
+  const targetNodeId = getFocusedSlotNode()?.nodeId || getLocalClientNodeId() || getHubHostNodeId();
+  if (!isSelfNode(targetNodeId) || !getVerifiedOwnPinInfo(targetNodeId)) {
     return showToast('🔒 Mã PIN chỉ xem được khi trình duyệt mở trên chính máy đó.');
   }
   pairPasswordRevealed = !pairPasswordRevealed;
@@ -23878,14 +23931,19 @@ window.rotateHomeCardPin = async function (nodeId, nodeName = '') {
     ''
   );
   if (raw === null) return;
-  const endpoint = info.localBaseUrl ? `${info.localBaseUrl}/api/control-acl/pin` : '/api/control-acl/pin';
   try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      mode: info.localBaseUrl ? 'cors' : 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ customPin: raw.trim() })
-    });
+    const res = info.localBaseUrl
+      ? await fetchLocalDaemon(info.localBaseUrl, '/api/control-acl/pin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ customPin: raw.trim() })
+        })
+      : await fetch('/api/control-acl/pin', {
+          method: 'POST',
+          mode: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ customPin: raw.trim() })
+        });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return showToast(`❌ ${data.error || 'Không đổi được Mã PIN.'}`);
     revealedHomeCardPins.add(String(nodeId || '').trim());
@@ -23982,9 +24040,8 @@ window.revokeHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hu
     return;
   }
   try {
-    const res = await fetch(`${localBase}/api/control-acl/revoke`, {
+    const res = await fetchLocalDaemon(localBase, '/api/control-acl/revoke', {
       method: 'POST',
-      mode: 'cors',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ nodeId: hubNodeId })
     });
@@ -24017,35 +24074,19 @@ function detectBrowserOsPlatform() {
 
 function getViewerNode(nodesList = []) {
   const list = Array.isArray(nodesList) ? nodesList : [];
-  if (localBrowserOwnPin?.nodeId) {
-    const detected = list.find((n) => n.nodeId === localBrowserOwnPin.nodeId);
-    if (detected) return detected;
+  const localId = getLocalClientNodeId();
+  if (localId) {
+    const matched = list.find((n) => n && n.nodeId === localId);
+    if (matched) return matched;
   }
-  if (localBrowserAgent?.nodeId) {
-    const detected = list.find((n) => n.nodeId === localBrowserAgent.nodeId);
-    if (detected) return detected;
-  }
-  if (loginLocalAgent?.nodeId) {
-    const detected = list.find((n) => n.nodeId === loginLocalAgent.nodeId);
-    if (detected) return detected;
-  }
-  const bridgeAgent = getDesktopBridgeLocalAgent();
-  if (bridgeAgent?.nodeId) {
-    const detected = list.find((n) => n.nodeId === bridgeAgent.nodeId);
-    if (detected) return detected;
-  }
-  const host = window.location.hostname;
-  const isLocalOrigin = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
-  if (!isLocalOrigin && !meshData?.isLocal) {
+  if (!isLocalBrowserOrigin() && !meshData?.isLocal) {
     return null;
   }
   return list.find((n) => n.isSelf) || list[0] || null;
 }
 
 function isViewingOnSameNode(nodeId) {
-  if (!nodeId) return false;
-  const viewer = getViewerNode(meshData?.nodes || []);
-  return Boolean(viewer && viewer.nodeId === nodeId);
+  return isSelfNode(nodeId);
 }
 
 function getSwarmHostNodeId() {
@@ -24836,9 +24877,8 @@ document.getElementById('home-rename-form')?.addEventListener('submit', async (e
       const localBase = await ensureLocalAgentBaseUrlForNode(targetId);
       if (localBase) {
         try {
-          res = await fetch(`${localBase}/api/config`, {
+          res = await fetchLocalDaemon(localBase, '/api/config', {
             method: 'POST',
-            mode: 'cors',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ nodeName: cleanName })
           });
@@ -25361,11 +25401,7 @@ function updateHomeDetailHeader(nodeId) {
   const pinCode = verifiedPin?.pin || '';
   const pinSafe = escapeHtml(pinCode).replace(/'/g, "\\'");
   const targetEsc = escapeHtml(node.nodeName || node.nodeId);
-  const isFocusedPeerSlot = Boolean(!node.isSelf && activeSlotNum && node.slot === activeSlotNum);
-  const isLocalAgentNode = Boolean(
-    !node.isSelf && (localBrowserAgent?.nodeId === node.nodeId || loginLocalAgent?.nodeId === node.nodeId)
-  );
-  const isPhysicalPeerHere = Boolean(!node.isSelf && (verifiedPin?.localBaseUrl || isFocusedPeerSlot || isLocalAgentNode || isConfirmedPhysicalLocalNode(node.nodeId)));
+  const isPhysicalPeerHere = Boolean(!node.isSelf && isSelfNode(node.nodeId));
   const ownPinBadgeHtml = pinCode
     ? `<div class="btn-group"><span class="pill pill-blue">🔑 Mã PIN ${targetEsc}: <code>${escapeHtml(pinCode)}</code></span><button type="button" class="btn btn-ghost btn-xs" onclick="copyText('${pinSafe}', '📋 Đã copy Mã PIN của ${escapeJsAttr(node.nodeName)}!')">📋 Copy PIN</button></div>`
     : (isPhysicalPeerHere
@@ -28696,10 +28732,8 @@ async function autoUpgradeLocalFullAgent({
     let directStatus = 0;
     let directError = '';
     try {
-      const joinRes = await fetch(`${targetAgent.localBaseUrl}/api/swarm/join-auto`, {
+      const joinRes = await fetchLocalDaemon(targetAgent.localBaseUrl, '/api/swarm/join-auto', {
         method: 'POST',
-        mode: 'cors',
-        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
           'X-TunLink-Join-Intent': '1'

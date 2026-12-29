@@ -486,7 +486,7 @@ import {
 } from './tool-benchmarks.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
-import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList, evaluateSelfSwarmJoinTarget } from './machine-identity.mjs';
+import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList, evaluateSelfSwarmJoinTarget, writePersistentNodeId } from './machine-identity.mjs';
 import {
   collectLocalAutoConfigSnapshot,
   generateLocalAutoConfigPlan,
@@ -547,7 +547,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.281';
+let APP_VERSION = '5.25.282';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -2643,6 +2643,24 @@ const centralMemoryProfiles = new McpMemoryProfileManager({
 });
 const profileSessions = new ProfileSessionManager({ idleTimeoutMs: 30 * 60 * 1000 });
 const hostLocalAdminToken = ensureHostLocalAdminToken(DATA_DIR);
+try {
+  if (!process.env.TUNLINK_DATA_DIR && config?.nodeId) {
+    writePersistentNodeId(config.nodeId);
+  }
+  const bridgeMetaPath = path.join(DATA_DIR, '.local-bridge.json');
+  fs.writeFileSync(
+    bridgeMetaPath,
+    JSON.stringify({
+      nodeId: config.nodeId,
+      nodeName: config.nodeName,
+      localPort: Number(config.httpPort) || 48788,
+      localAuthToken: hostLocalAdminToken,
+      updatedAt: new Date().toISOString()
+    }, null, 2),
+    { encoding: 'utf8', mode: 0o600 }
+  );
+  try { fs.chmodSync(bridgeMetaPath, 0o600); } catch {}
+} catch {}
 const localImageEngine = new LocalImageEngineManager({
   getConfig: () => config,
   saveConfig
@@ -5232,7 +5250,30 @@ const webAuth = new WebAuthManager({
   saveConfig
 });
 
+function hasValidLocalAuthToken(req) {
+  if (!isLocalRequest(req)) return false;
+  if (
+    String(req?.headers?.['x-tunlink-portal-proxy'] || '') === '1' ||
+    String(req?.headers?.['x-tunlink-tunneled-peer'] || '') === '1'
+  ) {
+    return false;
+  }
+  const supplied = String(req?.headers?.['x-tunlink-local-token'] || '').trim();
+  if (!supplied || !hostLocalAdminToken) return false;
+  const a = Buffer.from(supplied, 'utf8');
+  const b = Buffer.from(hostLocalAdminToken, 'utf8');
+  if (a.length !== b.length) return false;
+  try {
+    return crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+
 function getWebAuthContext(req, currentPath = '') {
+  if (hasValidLocalAuthToken(req)) {
+    return { ok: true, isLocal: true, authMethod: 'local-ipc-token', device: null, deviceId: null };
+  }
   const dev = webAuth.verifySessionCookie(req, currentPath);
   if (dev) {
     return { ok: true, isLocal: isLocalRequest(req), authMethod: 'device', device: dev, deviceId: dev.id };
@@ -6335,7 +6376,7 @@ function sendJson(res, status, data, extraHeaders = {}) {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Private-Network': 'true',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Version, X-TunLink-Swarm-Host, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Join-Intent, X-TunLink-Portal-Proxy, X-TunLink-Chat-Proxy, X-TunLink-Chat-Local, Range, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Version, X-TunLink-Swarm-Host, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Join-Intent, X-TunLink-Portal-Proxy, X-TunLink-Chat-Proxy, X-TunLink-Chat-Local, X-TunLink-Local-Token, Range, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-Screen-Raw-Width, X-Screen-Raw-Height, X-File-Name, X-TunLink-Version, X-TunLink-Node, X-TunLink-Swarm-Host',
     ...swarmHeaders,
@@ -6680,12 +6721,14 @@ function buildPinCorsHeaders(req) {
 }
 
 function canExposeOwnPin(req) {
-  return (
-    isLocalRequest(req) &&
-    isTrustedPortalOrigin(req) &&
-    String(req.headers['x-tunlink-portal-proxy'] || '') !== '1' &&
-    String(req.headers['x-tunlink-tunneled-peer'] || '') !== '1'
-  );
+  if (
+    String(req.headers['x-tunlink-portal-proxy'] || '') === '1' ||
+    String(req.headers['x-tunlink-tunneled-peer'] || '') === '1'
+  ) {
+    return false;
+  }
+  if (hasValidLocalAuthToken(req)) return true;
+  return isLocalRequest(req) && isTrustedPortalOrigin(req);
 }
 
 function isBlocked(nodeId) {
@@ -8525,7 +8568,7 @@ async function handleRequestInner(req, res) {
       }
       res.writeHead(204, {
         ...buildPinCorsHeaders(req),
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-TunLink-Chat-Proxy, X-TunLink-Chat-Local, Range, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Portal-Proxy, X-TunLink-Chat-Proxy, X-TunLink-Chat-Local, X-TunLink-Local-Token, Range, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
         'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
         'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-File-Name'
       });
@@ -8559,7 +8602,7 @@ async function handleRequestInner(req, res) {
       ...restrictedCors,
       'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-File-Name'
     };
-    if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+    if (!hasValidLocalAuthToken(req) && req.headers.origin && !isTrustedPortalOrigin(req)) {
       return sendJson(res, 403, { error: 'Origin không được phép truy cập điều khiển máy cục bộ.' }, restrictedCors);
     }
   }
@@ -18903,7 +18946,7 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'GET' && pathname === '/api/control-acl') {
         const pinCors = buildPinCorsHeaders(req);
-        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+        if (!hasValidLocalAuthToken(req) && req.headers.origin && !isTrustedPortalOrigin(req)) {
           return sendJson(res, 403, { error: 'Origin không được phép đọc Mã PIN cục bộ.' }, pinCors);
         }
         const allowPin = canExposeOwnPin(req);
@@ -18919,7 +18962,7 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/control-acl/pin') {
         const pinCors = buildPinCorsHeaders(req);
-        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+        if (!hasValidLocalAuthToken(req) && req.headers.origin && !isTrustedPortalOrigin(req)) {
           return sendJson(res, 403, { error: 'Origin không được phép truy cập Mã PIN cục bộ.' }, pinCors);
         }
         if (!canExposeOwnPin(req)) {
@@ -18936,7 +18979,7 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/control-acl/grant') {
         const pinCors = buildPinCorsHeaders(req);
-        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+        if (!hasValidLocalAuthToken(req) && req.headers.origin && !isTrustedPortalOrigin(req)) {
           return sendJson(res, 403, { error: 'Origin không được phép cấp quyền điều khiển.' }, pinCors);
         }
         const body = await readJsonBody(req);
@@ -18985,7 +19028,7 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/control-acl/full-admin') {
         const pinCors = buildPinCorsHeaders(req);
-        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+        if (!hasValidLocalAuthToken(req) && req.headers.origin && !isTrustedPortalOrigin(req)) {
           return sendJson(res, 403, { error: 'Origin không được phép thay đổi quyền quản trị.' }, pinCors);
         }
         const body = await readJsonBody(req).catch(() => ({}));
@@ -19011,7 +19054,7 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/control-acl/revoke') {
         const pinCors = buildPinCorsHeaders(req);
-        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+        if (!hasValidLocalAuthToken(req) && req.headers.origin && !isTrustedPortalOrigin(req)) {
           return sendJson(res, 403, { error: 'Origin không được phép thu hồi quyền điều khiển.' }, pinCors);
         }
         const body = await readJsonBody(req);

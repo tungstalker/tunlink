@@ -42,6 +42,37 @@ private let desktopBridgeTemplate = """
     platform: "macos",
     version: "__APP_VERSION__",
     localAgent: __LOCAL_AGENT_JSON__,
+    localFetch(apiPath, opts) {
+      return new Promise((resolve, reject) => {
+        const reqId = 'lf-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+        const pending = (window.__tunlinkLocalFetchPending = window.__tunlinkLocalFetchPending || {});
+        const o = opts && typeof opts === 'object' ? opts : {};
+        const timer = setTimeout(() => {
+          delete pending[reqId];
+          reject(new Error('localFetch timeout'));
+        }, Number(o.timeoutMs) || 15000);
+        pending[reqId] = (payload) => {
+          clearTimeout(timer);
+          if (!payload || payload.transportError) {
+            reject(new Error(payload?.transportError || 'localFetch failed'));
+            return;
+          }
+          resolve(payload);
+        };
+        if (!post({
+          cmd: 'local_api_fetch',
+          reqId,
+          path: String(apiPath || '/'),
+          method: String(o.method || 'GET').toUpperCase(),
+          headers: (o.headers && typeof o.headers === 'object') ? o.headers : {},
+          body: typeof o.body === 'string' ? o.body : (o.body ? JSON.stringify(o.body) : '')
+        })) {
+          clearTimeout(timer);
+          delete pending[reqId];
+          reject(new Error('localFetch IPC unavailable'));
+        }
+      });
+    },
     launchRdp(host, port) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389 }); },
     openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
     openTerminal(cwd) { return post({ cmd: 'open_terminal', cwd: String(cwd || '') }); },
@@ -51,6 +82,14 @@ private let desktopBridgeTemplate = """
     openHubPicker() { return post({ cmd: 'open_hub_picker' }); },
     navigatePath(path) { return post({ cmd: 'navigate_path', path: String(path || '/') }); },
     openExternal(url) { return post({ cmd: 'open_external_url', url: String(url || '') }); }
+  };
+  window.__onDesktopLocalFetchResult = (reqId, payload) => {
+    const pending = window.__tunlinkLocalFetchPending || {};
+    const cb = pending[reqId];
+    if (typeof cb === 'function') {
+      delete pending[reqId];
+      cb(payload);
+    }
   };
   document.addEventListener('click', (e) => {
     const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
@@ -351,12 +390,56 @@ func resolveNodeExe() -> String? {
     return nil
 }
 
-func probeLocalAgentJson(port: UInt16 = defaultPort) -> String {
-    guard let url = URL(string: "http://127.0.0.1:\(port)/api/health") else { return "null" }
+func readLocalAuthToken(appDir: URL? = nil) -> String {
+    let fm = FileManager.default
+    let home = fm.homeDirectoryForCurrentUser
+    var candidates: [URL] = []
+    if let dir = appDir {
+        candidates.append(dir.appendingPathComponent("data/.host-local-token"))
+    }
+    candidates.append(home.appendingPathComponent("TunLink/data/.host-local-token"))
+    candidates.append(home.appendingPathComponent("Library/Application Support/TunLink/data/.host-local-token"))
+    for u in candidates {
+        if let raw = try? String(contentsOf: u, encoding: .utf8) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count >= 32 { return trimmed }
+        }
+    }
+    return ""
+}
+
+func readPersistentNodeIdFallback(appDir: URL? = nil) -> String {
+    let fm = FileManager.default
+    let home = fm.homeDirectoryForCurrentUser
+    let idFile = home.appendingPathComponent(".tunlink/node-id")
+    if let raw = try? String(contentsOf: idFile, encoding: .utf8) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+    }
+    var cfgCandidates: [URL] = []
+    if let dir = appDir { cfgCandidates.append(dir.appendingPathComponent("data/tunlink.config.json")) }
+    cfgCandidates.append(home.appendingPathComponent("TunLink/data/tunlink.config.json"))
+    cfgCandidates.append(home.appendingPathComponent("Library/Application Support/TunLink/data/tunlink.config.json"))
+    for u in cfgCandidates {
+        if let data = try? Data(contentsOf: u),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let nid = obj["nodeId"] as? String {
+            let clean = nid.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty { return clean }
+        }
+    }
+    return ""
+}
+
+func probeLocalAgentJson(port: UInt16 = defaultPort, appDir: URL? = nil) -> String {
+    let baseUrl = "http://127.0.0.1:\(port)"
+    let localToken = readLocalAuthToken(appDir: appDir)
+    guard let url = URL(string: "\(baseUrl)/api/health") else { return "null" }
     let sem = DispatchSemaphore(value: 0)
     var out = "null"
     var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 0.8)
     req.httpMethod = "GET"
+    if !localToken.isEmpty { req.setValue(localToken, forHTTPHeaderField: "X-TunLink-Local-Token") }
     URLSession.shared.dataTask(with: req) { data, resp, _ in
         if let http = resp as? HTTPURLResponse,
            (200..<300).contains(http.statusCode),
@@ -364,17 +447,44 @@ func probeLocalAgentJson(port: UInt16 = defaultPort) -> String {
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            (obj["app"] as? String) == "TunLink",
            let nodeId = obj["nodeId"] as? String, !nodeId.isEmpty {
-            let info: [String: Any] = [
+            var info: [String: Any] = [
                 "app": "TunLink",
                 "nodeId": nodeId,
+                "localNodeId": nodeId,
                 "nodeName": obj["nodeName"] as? String ?? nodeId,
                 "machineId": obj["machineId"] as? String ?? "",
                 "physicalHostId": obj["physicalHostId"] as? String ?? "",
                 "platform": obj["platform"] as? String ?? "darwin",
                 "version": obj["version"] as? String ?? appVersion(),
-                "localBaseUrl": "http://127.0.0.1:\(port)",
-                "localPort": Int(port)
+                "localBaseUrl": baseUrl,
+                "localApiBase": baseUrl,
+                "localPort": Int(port),
+                "hasLocalAuthToken": !localToken.isEmpty
             ]
+            if let aclUrl = URL(string: "\(baseUrl)/api/control-acl") {
+                let aclSem = DispatchSemaphore(value: 0)
+                var aclReq = URLRequest(url: aclUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 0.8)
+                aclReq.httpMethod = "GET"
+                if !localToken.isEmpty { aclReq.setValue(localToken, forHTTPHeaderField: "X-TunLink-Local-Token") }
+                URLSession.shared.dataTask(with: aclReq) { aData, aResp, _ in
+                    if let aHttp = aResp as? HTTPURLResponse, (200..<300).contains(aHttp.statusCode),
+                       let aData = aData,
+                       let aObj = try? JSONSerialization.jsonObject(with: aData) as? [String: Any] {
+                        let pinVal = (aObj["controlPin"] as? String ?? aObj["pairPassword"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if (aObj["pinVisible"] as? Bool) == true, !pinVal.isEmpty {
+                            info["ownPin"] = [
+                                "nodeId": (aObj["nodeId"] as? String ?? nodeId),
+                                "controlPin": pinVal,
+                                "pairPassword": (aObj["pairPassword"] as? String ?? pinVal),
+                                "permissions": aObj["permissions"] as? [[String: Any]] ?? [],
+                                "localBaseUrl": baseUrl
+                            ]
+                        }
+                    }
+                    aclSem.signal()
+                }.resume()
+                _ = aclSem.wait(timeout: .now() + 1.0)
+            }
             if let encoded = try? JSONSerialization.data(withJSONObject: info),
                let str = String(data: encoded, encoding: .utf8) {
                 out = str
@@ -382,7 +492,26 @@ func probeLocalAgentJson(port: UInt16 = defaultPort) -> String {
         }
         sem.signal()
     }.resume()
-    _ = sem.wait(timeout: .now() + 1.0)
+    _ = sem.wait(timeout: .now() + 1.8)
+    if out == "null" {
+        let fallbackId = readPersistentNodeIdFallback(appDir: appDir)
+        if !fallbackId.isEmpty {
+            let fallback: [String: Any] = [
+                "app": "TunLink",
+                "nodeId": fallbackId,
+                "localNodeId": fallbackId,
+                "platform": "darwin",
+                "localBaseUrl": baseUrl,
+                "localApiBase": baseUrl,
+                "localPort": Int(port),
+                "hasLocalAuthToken": !localToken.isEmpty
+            ]
+            if let encoded = try? JSONSerialization.data(withJSONObject: fallback),
+               let str = String(data: encoded, encoding: .utf8) {
+                out = str
+            }
+        }
+    }
     return out
 }
 
@@ -753,7 +882,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
 
         let bridgeJs = desktopBridgeTemplate
             .replacingOccurrences(of: "__APP_VERSION__", with: appVersion())
-            .replacingOccurrences(of: "__LOCAL_AGENT_JSON__", with: probeLocalAgentJson(port: defaultPort))
+            .replacingOccurrences(of: "__LOCAL_AGENT_JSON__", with: probeLocalAgentJson(port: defaultPort, appDir: appDir))
         let userScript = WKUserScript(source: bridgeJs, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         cfg.userContentController.addUserScript(userScript)
         cfg.userContentController.add(self, name: "ipc")
@@ -941,6 +1070,67 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
             if let uStr = msg["url"] as? String, let u = URL(string: uStr.trimmingCharacters(in: .whitespacesAndNewlines)) {
                 NSWorkspace.shared.open(u)
             }
+        case "local_api_fetch":
+            let reqId = (msg["reqId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let apiPath = (msg["path"] as? String ?? "/").trimmingCharacters(in: .whitespacesAndNewlines)
+            let method = (msg["method"] as? String ?? "GET").uppercased()
+            let headers = msg["headers"] as? [String: Any] ?? [:]
+            let bodyStr = msg["body"] as? String ?? ""
+            let allowedMethods = Set(["GET", "POST", "PATCH", "PUT", "DELETE"])
+            func replyLocalFetch(_ payload: [String: Any]) {
+                guard !reqId.isEmpty,
+                      let rData = try? JSONSerialization.data(withJSONObject: reqId),
+                      let rJson = String(data: rData, encoding: .utf8),
+                      let pData = try? JSONSerialization.data(withJSONObject: payload),
+                      let pJson = String(data: pData, encoding: .utf8) else { return }
+                self.evalJs("window.__onDesktopLocalFetchResult && window.__onDesktopLocalFetchResult(\(rJson), \(pJson));")
+            }
+            if !apiPath.hasPrefix("/") || apiPath.hasPrefix("//") {
+                replyLocalFetch(["ok": false, "status": 400, "transportError": "Invalid local API path"])
+                break
+            }
+            if !allowedMethods.contains(method) {
+                replyLocalFetch(["ok": false, "status": 400, "transportError": "Unsupported method"])
+                break
+            }
+            guard let targetUrl = URL(string: "http://127.0.0.1:\(defaultPort)\(apiPath)") else {
+                replyLocalFetch(["ok": false, "status": 400, "transportError": "Invalid URL"])
+                break
+            }
+            var req = URLRequest(url: targetUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15.0)
+            req.httpMethod = method
+            let localToken = readLocalAuthToken(appDir: appDir)
+            if !localToken.isEmpty {
+                req.setValue(localToken, forHTTPHeaderField: "X-TunLink-Local-Token")
+            }
+            for (k, v) in headers {
+                let lk = k.lowercased()
+                if lk == "content-type" || lk == "accept" {
+                    req.setValue("\(v)", forHTTPHeaderField: k)
+                }
+            }
+            if ["POST", "PATCH", "PUT"].contains(method) && !bodyStr.isEmpty {
+                req.httpBody = bodyStr.data(using: .utf8)
+                if req.value(forHTTPHeaderField: "Content-Type") == nil {
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                }
+            }
+            URLSession.shared.dataTask(with: req) { data, resp, err in
+                if let err = err {
+                    replyLocalFetch(["ok": false, "status": 0, "transportError": err.localizedDescription])
+                    return
+                }
+                let http = resp as? HTTPURLResponse
+                let status = http?.statusCode ?? 0
+                let ct = http?.value(forHTTPHeaderField: "Content-Type") ?? "application/json"
+                let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                replyLocalFetch([
+                    "ok": (200..<300).contains(status),
+                    "status": status,
+                    "contentType": ct,
+                    "bodyText": text
+                ])
+            }.resume()
         case "restart_agent":
             lastError = nil
             stopManagedChild()
@@ -953,8 +1143,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
     }
 
     func pushLocalAgentToWebView() {
+        let dir = appDir
         DispatchQueue.global(qos: .userInitiated).async {
-            let json = probeLocalAgentJson(port: defaultPort)
+            let json = probeLocalAgentJson(port: defaultPort, appDir: dir)
             guard json != "null" else { return }
             let js = "(function(){var info=\(json);try{if(window.__TUNLINK_DESKTOP__)window.__TUNLINK_DESKTOP__.localAgent=info;}catch(e){}try{window.dispatchEvent(new CustomEvent('tunlink-desktop-local-agent',{detail:info}));}catch(e){}})();"
             self.evalJs(js)

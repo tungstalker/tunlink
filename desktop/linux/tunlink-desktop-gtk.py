@@ -451,28 +451,82 @@ def probe_local_health(port=DEFAULT_PORT):
         return False
 
 
-def probe_local_agent_info(port=DEFAULT_PORT):
-    url = f"http://127.0.0.1:{port}/api/health"
+def _read_local_auth_token(app_dir=None):
+    home = os.path.expanduser("~")
+    candidates = []
+    if app_dir:
+        candidates.append(os.path.join(str(app_dir), "data", ".host-local-token"))
+    candidates.append(os.path.join(home, "TunLink", "data", ".host-local-token"))
+    candidates.append(os.path.join(home, ".local", "share", "TunLink", "data", ".host-local-token"))
+    for p in candidates:
+        try:
+            if os.path.isfile(p):
+                with open(p, "r", encoding="utf-8") as f:
+                    val = f.read().strip()
+                if len(val) >= 32:
+                    return val
+        except Exception:
+            pass
+    return ""
+
+
+def _read_persistent_node_id_fallback(app_dir=None):
+    home = os.path.expanduser("~")
+    id_file = os.path.join(home, ".tunlink", "node-id")
     try:
-        req = urllib.request.Request(url, method="GET")
+        if os.path.isfile(id_file):
+            with open(id_file, "r", encoding="utf-8") as f:
+                val = f.read().strip()
+            if val:
+                return val
+    except Exception:
+        pass
+    cfg_candidates = []
+    if app_dir:
+        cfg_candidates.append(os.path.join(str(app_dir), "data", "tunlink.config.json"))
+    cfg_candidates.append(os.path.join(home, "TunLink", "data", "tunlink.config.json"))
+    for p in cfg_candidates:
+        try:
+            if os.path.isfile(p):
+                with open(p, "r", encoding="utf-8") as f:
+                    cfg = json.load(f)
+                nid = str(cfg.get("nodeId") or "").strip() if isinstance(cfg, dict) else ""
+                if nid:
+                    return nid
+        except Exception:
+            pass
+    return ""
+
+
+def probe_local_agent_info(port=DEFAULT_PORT, app_dir=None):
+    base_url = f"http://127.0.0.1:{int(port)}"
+    url = f"{base_url}/api/health"
+    local_token = _read_local_auth_token(app_dir)
+    base_headers = {"X-TunLink-Local-Token": local_token} if local_token else {}
+    try:
+        req = urllib.request.Request(url, headers=base_headers, method="GET")
         with urllib.request.urlopen(req, timeout=0.8) as resp:
             if not (200 <= resp.status < 300):
                 return None
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
             if isinstance(data, dict) and data.get("app") == "TunLink" and data.get("nodeId"):
+                nid = str(data.get("nodeId") or "")
                 info = {
                     "app": "TunLink",
-                    "nodeId": str(data.get("nodeId") or ""),
+                    "nodeId": nid,
+                    "localNodeId": nid,
                     "nodeName": str(data.get("nodeName") or ""),
                     "machineId": str(data.get("machineId") or ""),
                     "physicalHostId": str(data.get("physicalHostId") or ""),
                     "platform": str(data.get("platform") or "linux"),
                     "version": str(data.get("version") or ""),
                     "localPort": int(port),
-                    "localBaseUrl": f"http://127.0.0.1:{int(port)}",
+                    "localBaseUrl": base_url,
+                    "localApiBase": base_url,
+                    "hasLocalAuthToken": bool(local_token),
                 }
                 try:
-                    acl_req = urllib.request.Request(f"http://127.0.0.1:{port}/api/control-acl", method="GET")
+                    acl_req = urllib.request.Request(f"{base_url}/api/control-acl", headers=base_headers, method="GET")
                     with urllib.request.urlopen(acl_req, timeout=0.8) as acl_resp:
                         if 200 <= acl_resp.status < 300:
                             acl_data = json.loads(acl_resp.read().decode("utf-8", errors="replace"))
@@ -490,6 +544,18 @@ def probe_local_agent_info(port=DEFAULT_PORT):
                 return info
     except Exception:
         pass
+    fallback_id = _read_persistent_node_id_fallback(app_dir)
+    if fallback_id:
+        return {
+            "app": "TunLink",
+            "nodeId": fallback_id,
+            "localNodeId": fallback_id,
+            "platform": "linux",
+            "localPort": int(port),
+            "localBaseUrl": base_url,
+            "localApiBase": base_url,
+            "hasLocalAuthToken": bool(local_token),
+        }
     return None
 
 
@@ -801,7 +867,7 @@ def launch_native_rdp(host, port, username="", password="", target_name="", mult
     }
 
 
-def _handle_local_api_fetch(port, api_path, method="GET", headers=None, body=""):
+def _handle_local_api_fetch(port, api_path, method="GET", headers=None, body="", app_dir=None):
     clean_path = str(api_path or "").strip()
     if not clean_path.startswith("/") or clean_path.startswith("//"):
         return {"ok": False, "status": 400, "transportError": "Invalid local API path"}
@@ -810,6 +876,9 @@ def _handle_local_api_fetch(port, api_path, method="GET", headers=None, body="")
     if req_method not in ("GET", "POST", "PATCH", "PUT", "DELETE"):
         return {"ok": False, "status": 400, "transportError": "Unsupported method"}
     req_headers = {}
+    local_token = _read_local_auth_token(app_dir)
+    if local_token:
+        req_headers["X-TunLink-Local-Token"] = local_token
     if isinstance(headers, dict):
         for k, v in headers.items():
             lk = str(k).lower()
@@ -1249,7 +1318,7 @@ def main():
     init_js = (
         DESKTOP_BRIDGE_TEMPLATE
         .replace("__APP_VERSION__", APP_VERSION)
-        .replace("__LOCAL_AGENT_JSON__", json.dumps(probe_local_agent_info(state["local_port"])))
+        .replace("__LOCAL_AGENT_JSON__", json.dumps(probe_local_agent_info(state["local_port"], state.get("app_dir"))))
     )
     ucm.add_script(
         WebKit2.UserScript(
@@ -1523,8 +1592,9 @@ def main():
 
     def push_local_agent_to_webview():
         port = state["local_port"]
+        app_dir = state.get("app_dir")
         def _probe_and_push():
-            info = probe_local_agent_info(port)
+            info = probe_local_agent_info(port, app_dir)
             if not info:
                 return
             payload_json = json.dumps(info)
@@ -1640,8 +1710,9 @@ def main():
             headers = msg.get("headers") if isinstance(msg.get("headers"), dict) else {}
             body = msg.get("body") or ""
             local_port = state["local_port"]
+            app_dir = state.get("app_dir")
             def _lf_worker():
-                res = _handle_local_api_fetch(local_port, api_path, method, headers, body)
+                res = _handle_local_api_fetch(local_port, api_path, method, headers, body, app_dir)
                 if req_id:
                     eval_js(f"window.__onDesktopLocalFetchResult && window.__onDesktopLocalFetchResult({json.dumps(req_id)}, {json.dumps(res)});")
             threading.Thread(target=_lf_worker, daemon=True).start()
