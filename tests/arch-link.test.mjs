@@ -141,14 +141,16 @@ test('revokeAll invalidates all tokens immediately & UI/server contracts hold', 
   assert.equal(mgr.consumeRequest({ token: a.token, clientIp: '8.8.8.8' }).status, 404);
   assert.equal(mgr.consumeRequest({ token: b.token, clientIp: '8.8.4.4' }).status, 404);
 
-  // Server routing order: /arch/ must be handled BEFORE auth middleware and SPA fallback
+  // Server routing order: pre-auth dispatchModularRoutes (/arch/) must run BEFORE auth middleware
   const serverSrc = fs.readFileSync(path.resolve('src/server.mjs'), 'utf8');
-  const archPos = serverSrc.indexOf("if (prePathname.startsWith('/arch/'))");
+  const archRoutesSrc = fs.readFileSync(path.resolve('src/routes/arch-routes.mjs'), 'utf8');
+  const archPos = serverSrc.indexOf("phase: 'pre-auth'");
   const authPos = serverSrc.indexOf('getWebAuthContext(req, pathname)');
-  assert.ok(archPos > 0 && authPos > archPos, '/arch/ route must execute before auth middleware');
-  assert.ok(serverSrc.includes("req.method === 'DELETE' && pathname === '/api/admin/arch-link'"));
-  assert.ok(serverSrc.includes("req.method === 'POST' && pathname === '/api/swarm/arch-link/publish'"));
-  assert.ok(serverSrc.includes("req.method === 'DELETE' && pathname === '/api/swarm/arch-link/revoke'"));
+  assert.ok(archPos > 0 && authPos > archPos, 'pre-auth modular route dispatch must execute before auth middleware');
+  assert.ok(archRoutesSrc.includes("prePathname.startsWith('/arch/')"));
+  assert.ok(archRoutesSrc.includes("req.method === 'DELETE' && pathname === '/api/admin/arch-link'"));
+  assert.ok(archRoutesSrc.includes("req.method === 'POST' && pathname === '/api/swarm/arch-link/publish'"));
+  assert.ok(archRoutesSrc.includes("req.method === 'DELETE' && pathname === '/api/swarm/arch-link/revoke'"));
 
   // UI placement: NOT in <header>, MUST be inside #tab-security
   const html = fs.readFileSync(path.resolve('public/index.html'), 'utf8');

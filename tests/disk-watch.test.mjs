@@ -121,9 +121,10 @@ test('createDiskHealthReader caches statfs between calls and refreshes on demand
 });
 
 test('/api/health wires the disk watcher in', () => {
-  const source = fs.readFileSync(new URL('../src/server.mjs', import.meta.url), 'utf8');
-  assert.ok(source.includes('createDiskHealthReader'), 'server must create the disk reader');
-  const health = source.slice(source.indexOf("pathname === '/api/health'"));
+  const serverSource = fs.readFileSync(new URL('../src/server.mjs', import.meta.url), 'utf8');
+  const healthRoutesSource = fs.readFileSync(new URL('../src/routes/health-routes.mjs', import.meta.url), 'utf8');
+  assert.ok(serverSource.includes('createDiskHealthReader'), 'server must create the disk reader');
+  const health = healthRoutesSource.slice(healthRoutesSource.indexOf("pathname === '/api/health'"));
   assert.ok(health.includes('disk:'), 'health payload must include disk space');
   assert.ok(health.includes("'Cache-Control': 'no-store'"), 'health response must set Cache-Control: no-store so CDNs keep serving a fresh copy');
 });

@@ -42,9 +42,19 @@ const SKIP_PATTERNS = [
 ];
 
 export function extractRoutes(srcText = null) {
-  const src = typeof srcText === 'string'
-    ? srcText
-    : fs.readFileSync(path.join(ROOT, 'src', 'server.mjs'), 'utf8');
+  let src = '';
+  if (typeof srcText === 'string') {
+    src = srcText;
+  } else {
+    const parts = [fs.readFileSync(path.join(ROOT, 'src', 'server.mjs'), 'utf8')];
+    const routesDir = path.join(ROOT, 'src', 'routes');
+    if (fs.existsSync(routesDir)) {
+      for (const file of fs.readdirSync(routesDir).filter((f) => f.endsWith('.mjs')).sort()) {
+        parts.push(fs.readFileSync(path.join(routesDir, file), 'utf8'));
+      }
+    }
+    src = parts.join('\n');
+  }
   const routes = new Set();
   const lines = src.split('\n');
   const routeRe = /pathname\s*===\s*'(\/api\/[^']+)'/g;

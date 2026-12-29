@@ -59,7 +59,7 @@ test('help page, routes, menu links and slot proxy are wired', () => {
   assert.match(rd('public/chat.html'), /id="btn-menu-help"/);
   assert.match(rd('public/help.html'), /data-hp-tab="pending"/);
   assert.match(rd('public/help.html'), /data-hp-tab="done"/);
-  assert.match(rd('src/server.mjs'), /\/api\/help\/requests/);
+  assert.match(rd('src/routes/help-routes.mjs'), /\/api\/help\/requests/);
   assert.match(rd('src/swarm.mjs'), /_raiseHelpRequest/);
   assert.equal(isAllowedPortalSlotApiPath('/api/help/requests'), true);
   assert.equal(isAllowedPortalSlotApiPath('/api/help/requests/abc/complete'), true);

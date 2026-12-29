@@ -2,6 +2,7 @@ import { handleGpuFanRequest, initGpuFanOnStartup, stopGpuFanLoop } from './gpu-
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.mjs';
+import { dispatchModularRoutes } from './routes/index.mjs';
 import { generateArchMapMarkdown, cleanupLegacyArchMapFile } from '../scripts/gen-arch-map.mjs';
 import http from 'node:http';
 import https from 'node:https';
@@ -545,7 +546,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.266';
+let APP_VERSION = '5.25.267';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -8387,53 +8388,20 @@ async function handleRequestInner(req, res) {
   }
 
   // Ephemeral public architecture snapshot: runs BEFORE auth, cookies, host checks, slot gateway, hub & SPA fallback.
-  if (prePathname.startsWith('/arch/')) {
-    const m = req.method === 'GET' ? prePathname.match(/^\/arch\/([A-Za-z0-9_-]{16,128})\.md$/) : null;
-    const out = archLinkManager.consumeRequest({ token: m ? m[1] : '', clientIp: getClientIp(req) });
-    res.writeHead(out.status, out.headers);
-    return res.end(out.ok ? out.markdown : (out.status === 429 ? 'Too Many Requests' : 'Not Found'));
-  }
-  const preArchSlot = parseSlotRoute(prePathname);
-  if (preArchSlot && preArchSlot.restPath.startsWith('/arch/')) {
-    const { slotToNode } = syncNodeSlots(config, saveConfig);
-    const targetNodeId = slotToNode[preArchSlot.slotStr];
-    if (!targetNodeId) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'CDN-Cache-Control': 'no-store' });
-      return res.end('Not Found');
-    }
-    if (targetNodeId === config.nodeId) {
-      const m = req.method === 'GET' ? preArchSlot.restPath.match(/^\/arch\/([A-Za-z0-9_-]{16,128})\.md$/) : null;
-      const out = archLinkManager.consumeRequest({ token: m ? m[1] : '', clientIp: getClientIp(req) });
-      res.writeHead(out.status, out.headers);
-      return res.end(out.ok ? out.markdown : (out.status === 429 ? 'Too Many Requests' : 'Not Found'));
-    }
-    const resolved = findLinkedTarget(targetNodeId, null);
-    const hasWs = Boolean(agentTunnel.hasSession(targetNodeId));
-    if (!resolved || resolved.isSelf || !resolved.node?.online || (!resolved.baseUrl && !hasWs)) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'CDN-Cache-Control': 'no-store' });
-      return res.end('Not Found');
-    }
-    if ((!resolved.baseUrl || resolved.baseUrl.startsWith('agent-ws://') || resolved.node?.routeType === 'agent-ws') && hasWs) {
-      const wsRes = await agentTunnel.fetchLike(targetNodeId, `${preArchSlot.restPath}${preSearch}`, {
-        method: req.method,
-        headers: {}
-      });
-      const outHdrs = { 'Cache-Control': 'no-store', 'CDN-Cache-Control': 'no-store' };
-      if (wsRes.headers && typeof wsRes.headers.forEach === 'function') {
-        wsRes.headers.forEach((v, k) => { outHdrs[k] = v; });
-      }
-      res.writeHead(wsRes.status || 404, outHdrs);
-      return res.end(Buffer.from(await wsRes.arrayBuffer()));
-    }
-    return await proxyPeerSlotRequest({
-      req,
-      res,
-      targetBaseUrl: resolved.baseUrl,
-      targetApiPath: preArchSlot.restPath,
-      search: preSearch,
-      clientIp: getClientIp(req)
-    });
-  }
+  if (await dispatchModularRoutes(req, res, {
+    phase: 'pre-auth',
+    prePathname,
+    preSearch,
+    archLinkManager,
+    getClientIp,
+    parseSlotRoute,
+    syncNodeSlots,
+    config,
+    saveConfig,
+    findLinkedTarget,
+    agentTunnel,
+    proxyPeerSlotRequest
+  })) return;
 
   if (prePathname === '/dav' || prePathname.startsWith('/dav/')) {
     return await nasHost.handleWebdavRequest(req, res, prePathname);
@@ -8697,61 +8665,29 @@ async function handleRequestInner(req, res) {
     // =========================================================
     // 1. PUBLIC ENDPOINTS (Minimal info + Mutual Pairing Handshake)
     // =========================================================
-    if (req.method === 'GET' && pathname === '/api/health') {
-      const adm = await detectAdminPrivileged({ username: getOsUsername() }).catch(() => ({ admin_privileged: false, method: 'none' }));
-      return sendJson(res, 200, {
-        app: 'TunLink',
-        version: APP_VERSION,
-        status: 'ok',
-        bootId: SERVER_BOOT_ID,
-        startedAt: SERVER_STARTED_AT,
-        updaterStatus: updater?.state?.status || 'idle',
-        nodeId: config.nodeId,
-        nodeName: config.nodeName,
-        machineId: config.machineId || getMachineHardwareId(),
-        physicalHostId: computePhysicalHostId([...(config.selfMacAddresses || []), config.selfMacAddress].filter(Boolean)),
-        platform: os.platform(),
-        autoFullAgentJoin: true,
-        admin_privileged: Boolean(adm?.admin_privileged),
-        adminPrivilegeMethod: adm?.method || 'none',
-        remoteReady: Boolean(tunnel.getActivePublicUrl()),
-        bootIdentity: (() => {
-          try {
-            return readBootIdentity();
-          } catch (err) {
-            return { mismatch: false, reason: '', error: err?.message || String(err) };
-          }
-        })(),
-        disk: (() => {
-          try {
-            return readDiskHealth();
-          } catch (err) {
-            return { level: 'unknown', volumes: [], warnings: [], error: err?.message || String(err) };
-          }
-        })()
-      }, { 'Cache-Control': 'no-store' });
-    }
-
-    if (req.method === 'GET' && pathname === '/.well-known/ai-node.json') {
-      try {
-        const profile = await getLocalProfile().catch(() => null);
-        const manifest = await buildAiNodeManifest({
-          config,
-          appVersion: APP_VERSION,
-          powerManager,
-          aiPool,
-          externalApi,
-          swarmLedger,
-          ollamaModels: profile?.ollama?.models || []
-        });
-        return sendJson(res, 200, manifest, {
-          'Cache-Control': 'no-cache',
-          'Access-Control-Allow-Origin': '*'
-        });
-      } catch (err) {
-        return sendJson(res, 500, { ok: false, error: err?.message || 'Failed to build ai-node manifest' });
-      }
-    }
+    if (await dispatchModularRoutes(req, res, {
+      phase: 'public',
+      pathname,
+      sendJson,
+      detectAdminPrivileged,
+      getOsUsername,
+      appVersion: APP_VERSION,
+      serverBootId: SERVER_BOOT_ID,
+      serverStartedAt: SERVER_STARTED_AT,
+      updater,
+      config,
+      getMachineHardwareId,
+      computePhysicalHostId,
+      tunnel,
+      readBootIdentity,
+      readDiskHealth,
+      getLocalProfile,
+      buildAiNodeManifest,
+      powerManager,
+      aiPool,
+      externalApi,
+      swarmLedger
+    })) return;
 
     // =========================================================
     // 1.02. TUNLINK CONNECT & INTEGRATION HUB
@@ -14079,66 +14015,26 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, { ok: true, ...result });
       }
 
-      if (req.method === 'GET' && pathname === '/api/admin/arch-link/audit') {
-        return sendJson(res, 200, {
-          ok: true,
-          activeCount: archLinkManager.getActiveCount(),
-          auditLog: archLinkManager.getAuditLog(10)
-        }, { 'Cache-Control': 'no-store' });
-      }
-
-      if (req.method === 'POST' && pathname === '/api/admin/arch-link') {
-        const body = await readJsonBody(req).catch(() => ({}));
-        const authCheck = verifyArchLinkSwarmPassword({
-          swarmPassword: body?.swarmPassword,
-          clientIp
-        });
-        if (!authCheck.ok) {
-          return sendJson(res, authCheck.status, {
-            ok: false,
-            code: authCheck.code,
-            error: authCheck.error,
-            ...(authCheck.remainingAttempts !== undefined ? { remainingAttempts: authCheck.remainingAttempts } : {}),
-            ...(authCheck.retryAfterSec !== undefined ? { retryAfterSec: authCheck.retryAfterSec } : {}),
-            auditLog: archLinkManager.getAuditLog(5)
-          }, { 'Cache-Control': 'no-store' });
-        }
-        const out = await createOnlineOrLocalArchLink({
-          customBaseUrl: String(body?.publicBaseUrl || '').trim(),
-          reqHeaders: req.headers,
-          ttlMin: body?.ttlMin,
-          maxReads: body?.maxReads,
-          clientIp
-        });
-        return sendJson(res, 200, out, { 'Cache-Control': 'no-store' });
-      }
-
-      if (req.method === 'DELETE' && pathname === '/api/admin/arch-link') {
-        const localRevoked = archLinkManager.revokeAll();
-        let hubRevokedCount = 0;
-        try {
-          const linkedNodes = await getLinkedNodes().catch(() => []);
-          const activeSwarmId = getActiveSwarmId(config);
-          const hubId = resolveSwarmHostNodeId(config, activeSwarmId, linkedNodes);
-          if (hubId && hubId !== config.nodeId) {
-            const hubTarget = findLinkedTarget(hubId, linkedNodes);
-            if (hubTarget && !hubTarget.isSelf && hubTarget.node?.online) {
-              const hubRes = await peerFetch(hubTarget, '/api/swarm/arch-link/revoke', {
-                method: 'DELETE',
-                timeoutMs: 5000
-              });
-              const hubData = await hubRes.json().catch(() => ({}));
-              if (hubRes.ok && hubData?.ok) hubRevokedCount = Number(hubData.revokedCount) || 0;
-            }
-          }
-        } catch {}
-        return sendJson(res, 200, {
-          ok: true,
-          revokedCount: localRevoked.revokedCount,
-          hubRevokedCount,
-          auditLog: archLinkManager.getAuditLog(5)
-        }, { 'Cache-Control': 'no-store' });
-      }
+      if (await dispatchModularRoutes(req, res, {
+        phase: 'auth',
+        pathname,
+        url,
+        clientIp,
+        sendJson,
+        readJsonBody,
+        archLinkManager,
+        verifyArchLinkSwarmPassword,
+        createOnlineOrLocalArchLink,
+        getLinkedNodes,
+        getActiveSwarmId,
+        resolveSwarmHostNodeId,
+        config,
+        findLinkedTarget,
+        peerFetch,
+        helpRequests,
+        isLocalRequest,
+        rootDir: ROOT_DIR
+      })) return;
 
       // 1-Click AI Video & Media Tool Installer (status + SSE streaming install)
       if (req.method === 'GET' && pathname === '/api/tools/status') {
@@ -22245,107 +22141,6 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, rpcRes);
       }
 
-      // === CẦN NGƯỜI DÙNG HỖ TRỢ (/api/help/requests/* & /api/help-requests/*) ===
-      if (
-        pathname === '/api/help/requests' ||
-        pathname.startsWith('/api/help/requests/') ||
-        pathname === '/api/help-requests' ||
-        pathname.startsWith('/api/help-requests/')
-      ) {
-        const parts = pathname.split('/').filter(Boolean);
-        const isAlias = parts[1] === 'help-requests';
-        const hidIdx = isAlias ? 2 : 3;
-        const hid = parts[hidIdx] ? decodeURIComponent(parts[hidIdx]) : '';
-        const action = parts[hidIdx + 1] || '';
-        try {
-          if (!hid && req.method === 'GET') {
-            return sendJson(res, 200, {
-              ok: true,
-              counts: helpRequests.counts(),
-              items: helpRequests.list({ status: url.searchParams.get('status') || '' })
-            });
-          }
-          if (!hid && req.method === 'POST') {
-            const body = await readJsonBody(req);
-            return sendJson(res, 200, { ok: true, item: helpRequests.create(body || {}), counts: helpRequests.counts() });
-          }
-          if (hid && !action && req.method === 'GET') {
-            const reveal = url.searchParams.get('reveal') === '1' && isLocalRequest(req);
-            const item = helpRequests.get(hid, { reveal });
-            return item ? sendJson(res, 200, { ok: true, item }) : sendJson(res, 404, { ok: false, error: 'Không tìm thấy yêu cầu.' });
-          }
-          if (hid && action === 'copy-prompt' && req.method === 'POST') {
-            const body = await readJsonBody(req).catch(() => ({}));
-            const includeArchLink = Boolean(body?.includeArchLink);
-            let archMeta = null;
-            if (includeArchLink) {
-              const authCheck = verifyArchLinkSwarmPassword({
-                swarmPassword: body?.swarmPassword,
-                clientIp
-              });
-              if (!authCheck.ok) {
-                return sendJson(res, authCheck.status, {
-                  ok: false,
-                  code: authCheck.code,
-                  error: authCheck.error,
-                  ...(authCheck.remainingAttempts !== undefined ? { remainingAttempts: authCheck.remainingAttempts } : {}),
-                  ...(authCheck.retryAfterSec !== undefined ? { retryAfterSec: authCheck.retryAfterSec } : {})
-                }, { 'Cache-Control': 'no-store' });
-              }
-              archMeta = await createOnlineOrLocalArchLink({
-                customBaseUrl: String(body?.publicBaseUrl || '').trim(),
-                reqHeaders: req.headers,
-                ttlMin: body?.ttlMin,
-                maxReads: body?.maxReads,
-                clientIp
-              });
-            }
-            const prompt = helpRequests.getCopyPrompt(hid, {
-              archLinkUrl: archMeta?.url || '',
-              rootDir: ROOT_DIR
-            });
-            return sendJson(res, 200, {
-              ok: true,
-              prompt,
-              archLinkUrl: archMeta?.url || '',
-              archLinkExpiresAt: archMeta?.expiresAt || '',
-              isLocalOnly: Boolean(archMeta?.isLocalOnly)
-            }, { 'Cache-Control': 'no-store' });
-          }
-          if (hid && action === 'respond' && req.method === 'POST') {
-            const body = await readJsonBody(req).catch(() => ({}));
-            const out = await helpRequests.respond(hid, {
-              responseText: body?.responseText ?? body?.text ?? '',
-              saveToMemory: body?.saveToMemory !== false
-            });
-            return sendJson(res, 200, { ok: true, ...out, counts: helpRequests.counts() });
-          }
-          if (hid && action === 'provide' && req.method === 'POST') {
-            const body = await readJsonBody(req);
-            return sendJson(res, 200, { ok: true, item: helpRequests.provide(hid, { values: body?.values || {}, note: body?.note }) });
-          }
-          if (hid && action === 'complete' && req.method === 'POST') {
-            const body = await readJsonBody(req).catch(() => ({}));
-            if (body && (body.values || body.note !== undefined)) helpRequests.provide(hid, { values: body.values || {}, note: body.note });
-            const item = await helpRequests.complete(hid);
-            return sendJson(res, 200, { ok: true, verified: item.status === 'done', item, counts: helpRequests.counts() });
-          }
-          if (hid && action === 'reopen' && req.method === 'POST') {
-            return sendJson(res, 200, { ok: true, item: helpRequests.reopen(hid), counts: helpRequests.counts() });
-          }
-          if (hid && !action && req.method === 'DELETE') {
-            return sendJson(res, 200, { ok: helpRequests.remove(hid), counts: helpRequests.counts() });
-          }
-        } catch (err) {
-          return sendJson(res, err?.code === 'AUTONOMOUS_GATE_UNMET' ? 409 : 400, {
-            ok: false,
-            error: err?.message || 'Lỗi yêu cầu hỗ trợ.',
-            ...(err?.code ? { code: err.code } : {}),
-            ...(err?.missingSteps ? { missingSteps: err.missingSteps } : {})
-          });
-        }
-      }
-
       // === TUNLINK STUDIO PRODUCTS & MCP GATEWAY (/api/mcp*, /api/studio/*) ===
       if (req.method === 'GET' && pathname === '/api/mcp/manifest') {
         return sendJson(res, 200, {
@@ -29211,45 +29006,16 @@ async function handleRequestInner(req, res) {
         });
       }
 
-      if (req.method === 'POST' && pathname === '/api/swarm/arch-link/publish') {
-        const body = await readJsonBody(req).catch(() => ({}));
-        const markdown = typeof body?.markdown === 'string' ? body.markdown : '';
-        if (!markdown || markdown.length > 512 * 1024) {
-          return sendJson(res, 400, { ok: false, error: 'Nội dung arch-map không hợp lệ hoặc vượt quá 512KB.' });
-        }
-        const resolved = resolvePublicArchBaseUrl({
-          customBaseUrl: String(body?.publicBaseUrl || '').trim(),
-          tunnelPublicUrl: tunnel.getActivePublicUrl(),
-          configPublicUrl: config.publicUrl,
-          reqHeaders: req.headers
-        });
-        const link = archLinkManager.createLink({
-          markdown,
-          baseUrl: resolved.baseUrl,
-          ttlMs: body?.ttlMs,
-          maxReads: body?.maxReads
-        });
-        return sendJson(res, 200, {
-          ok: true,
-          url: link.url,
-          path: link.path,
-          expiresAt: link.expiresAt,
-          maxReads: link.maxReads,
-          isLocalOnly: resolved.isLocalOnly,
-          source: resolved.source,
-          hostedOnNodeId: config.nodeId,
-          hostedOnNodeName: config.nodeName
-        }, { 'Cache-Control': 'no-store' });
-      }
-
-      if (req.method === 'DELETE' && pathname === '/api/swarm/arch-link/revoke') {
-        const revoked = archLinkManager.revokeAll();
-        return sendJson(res, 200, {
-          ok: true,
-          revokedCount: revoked.revokedCount,
-          nodeId: config.nodeId
-        }, { 'Cache-Control': 'no-store' });
-      }
+      if (await dispatchModularRoutes(req, res, {
+        phase: 'peer',
+        pathname,
+        sendJson,
+        readJsonBody,
+        resolvePublicArchBaseUrl,
+        tunnel,
+        config,
+        archLinkManager
+      })) return;
 
       if (!auth.isLocal && isControlProtectedPeerPath(pathname, req.method, url.searchParams, req.headers)) {
         const isTakeoverRoute =
