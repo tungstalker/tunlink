@@ -205,6 +205,7 @@ test('UI/server/GTK wiring includes monitor switcher, zoom/pan, Glass status, an
   assert.match(appJs, /\/api\/local\/launch-rustdesk/);
 
   // Server endpoints
+  assert.match(serverMjs, /\bfindRustDeskBinary\b[\s\S]*from '\.\/integrations\.mjs'/);
   assert.match(serverMjs, /pathname === '\/api\/local\/launch-rustdesk'/);
   assert.match(serverMjs, /pathname === '\/api\/mesh\/remote\/monitors'/);
   assert.match(serverMjs, /pathname === '\/api\/remote\/monitors'/);

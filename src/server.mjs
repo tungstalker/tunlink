@@ -203,6 +203,7 @@ import {
   applyLocalRustDeskPassword,
   launchRustDeskConnect,
   installRustDeskOnThisMachine,
+  findRustDeskBinary,
   normalizeRustDeskId,
   detectCrossDesk,
   launchCrossDeskApp,
@@ -526,7 +527,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.248';
+let APP_VERSION = '5.25.249';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
