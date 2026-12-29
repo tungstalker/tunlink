@@ -124,7 +124,9 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
           spanMonitors: Boolean(o.spanMonitors),
           fullscreen: Boolean(o.fullscreen),
           monitors: String(o.monitors || ''),
-          smartSizing: Boolean(o.smartSizing)
+          smartSizing: Boolean(o.smartSizing),
+          fitWidth: Number(o.fitWidth) || 0,
+          fitHeight: Number(o.fitHeight) || 0
         })) {
           clearTimeout(timer);
           delete pending[reqId];
@@ -621,7 +623,7 @@ def open_local_terminal(cwd_str):
                 continue
 
 
-def launch_native_rdp(host, port, username="", password="", target_name="", multi_monitor=False, span_monitors=False, fullscreen=False, monitors="", smart_sizing=False):
+def launch_native_rdp(host, port, username="", password="", target_name="", multi_monitor=False, span_monitors=False, fullscreen=False, monitors="", smart_sizing=False, fit_width=0, fit_height=0):
     clean_host = (host or "").strip()
     if not clean_host or len(clean_host) > 253 or not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", clean_host):
         return {"ok": False, "verified": False, "code": "RDP_INVALID_HOST", "error": "Địa chỉ host RDP không hợp lệ."}
@@ -653,20 +655,27 @@ def launch_native_rdp(host, port, username="", password="", target_name="", mult
     args.append("/cert:ignore")
     clean_monitors = str(monitors or "").strip()
     valid_monitors = clean_monitors if re.fullmatch(r"\d+(,\d+)*", clean_monitors) else ""
+    try:
+        fw = int(fit_width or 0)
+        fh = int(fit_height or 0)
+    except Exception:
+        fw = 0
+        fh = 0
+    smart_arg = f"/smart-sizing:{fw}x{fh}" if (640 <= fw <= 7680 and 480 <= fh <= 4320) else "+smart-sizing"
     if span_monitors:
-        args.extend(["+span", "+smart-sizing"])
+        args.extend(["+span", smart_arg])
     elif multi_monitor:
         args.extend(["/multimon", "+f", "/floatbar:sticky:off,default:visible,show:fullscreen"])
         if valid_monitors:
             args.append(f"/monitors:{valid_monitors}")
     elif fullscreen:
-        args.extend(["/dynamic-resolution", "+f", "/floatbar:sticky:off,default:visible,show:fullscreen"])
+        args.extend([smart_arg if smart_sizing else "/dynamic-resolution", "+f", "/floatbar:sticky:off,default:visible,show:fullscreen"])
         if valid_monitors:
             args.append(f"/monitors:{valid_monitors}")
+    elif smart_sizing:
+        args.extend(["+workarea", smart_arg])
     else:
         args.append("/dynamic-resolution")
-        if smart_sizing:
-            args.append("+smart-sizing")
     args.extend(["+clipboard", "/gfx", f"/t:TunLink — {clean_title}"])
     try:
         proc = subprocess.Popen(
@@ -1526,7 +1535,7 @@ def main():
             is_multi = bool(msg.get("multiMonitor")) or disp_mode == "multimon"
             is_span = bool(msg.get("spanMonitors")) or disp_mode == "span"
             is_full = bool(msg.get("fullscreen")) or disp_mode == "fullscreen"
-            is_smart = bool(msg.get("smartSizing")) or is_span
+            is_smart = bool(msg.get("smartSizing")) or is_span or disp_mode == "fit"
             rdp_args = (
                 msg.get("host") or "",
                 msg.get("port") or 3389,
@@ -1538,6 +1547,8 @@ def main():
                 is_full,
                 str(msg.get("monitors") or ""),
                 is_smart,
+                msg.get("fitWidth") or 0,
+                msg.get("fitHeight") or 0,
             )
             def _rdp_worker():
                 res = launch_native_rdp(*rdp_args)

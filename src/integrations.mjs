@@ -1544,7 +1544,9 @@ export function buildLinuxRdpLaunchArgs({
   spanMonitors = false,
   fullscreen = false,
   monitors = '',
-  smartSizing = false
+  smartSizing = false,
+  fitWidth = 0,
+  fitHeight = 0
 } = {}) {
   const cleanHost = String(host || '').trim().replace(/[^a-zA-Z0-9._:-]/g, '');
   const cleanPort = Number(port) || 3389;
@@ -1553,19 +1555,24 @@ export function buildLinuxRdpLaunchArgs({
   const cleanTitle = String(targetName || cleanHost).replace(/[\r\n"]/g, '').trim() || cleanHost;
   const cleanMonitors = String(monitors || '').trim();
   const validMonitors = /^\d+(,\d+)*$/.test(cleanMonitors) ? cleanMonitors : '';
+  const w = Math.round(Number(fitWidth) || 0);
+  const h = Math.round(Number(fitHeight) || 0);
+  const smartSizingArg = (w >= 640 && w <= 7680 && h >= 480 && h <= 4320) ? `/smart-sizing:${w}x${h}` : '+smart-sizing';
   const stdinAuth = Boolean(useStdin && cleanPass);
   const displayArgs = [];
+  // FreeRDP 3.33+ rejects /dynamic-resolution combined with /smart-sizing; never emit both together.
   if (spanMonitors) {
-    displayArgs.push('+span', '+smart-sizing');
+    displayArgs.push('+span', smartSizingArg);
   } else if (multiMonitor) {
     displayArgs.push('/multimon', '+f', '/floatbar:sticky:off,default:visible,show:fullscreen');
     if (validMonitors) displayArgs.push(`/monitors:${validMonitors}`);
   } else if (fullscreen) {
-    displayArgs.push('/dynamic-resolution', '+f', '/floatbar:sticky:off,default:visible,show:fullscreen');
+    displayArgs.push(smartSizing ? smartSizingArg : '/dynamic-resolution', '+f', '/floatbar:sticky:off,default:visible,show:fullscreen');
     if (validMonitors) displayArgs.push(`/monitors:${validMonitors}`);
+  } else if (smartSizing) {
+    displayArgs.push('+workarea', smartSizingArg);
   } else {
     displayArgs.push('/dynamic-resolution');
-    if (smartSizing) displayArgs.push('+smart-sizing');
   }
   return [
     `/v:${cleanHost}:${cleanPort}`,
@@ -1604,6 +1611,8 @@ export async function launchRdpWithCredentials({
   fullscreen = false,
   monitors = '',
   smartSizing = false,
+  fitWidth = 0,
+  fitHeight = 0,
   platform = process.platform,
   spawnFn = spawn,
   execFileFn = execFileAsync,
@@ -1734,7 +1743,9 @@ export async function launchRdpWithCredentials({
       spanMonitors,
       fullscreen,
       monitors,
-      smartSizing
+      smartSizing,
+      fitWidth,
+      fitHeight
     });
     const child = spawnFn(freerdpBin, args, {
       detached: true,

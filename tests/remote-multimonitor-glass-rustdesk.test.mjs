@@ -512,11 +512,26 @@ test('buildLinuxRdpLaunchArgs and buildRdpFileContent support multiMonitor, span
     username: 'tun',
     password: 'pw',
     targetName: 'PC',
-    spanMonitors: true
+    spanMonitors: true,
+    fitWidth: 1800,
+    fitHeight: 1050
   });
   assert.ok(spanArgs.includes('+span'));
-  assert.ok(spanArgs.includes('+smart-sizing'));
+  assert.ok(spanArgs.includes('/smart-sizing:1800x1050'));
   assert.ok(!spanArgs.includes('/dynamic-resolution'));
+
+  const fitArgs = buildLinuxRdpLaunchArgs({
+    host: '192.168.1.5',
+    username: 'tun',
+    password: 'pw',
+    targetName: 'PC',
+    smartSizing: true,
+    fitWidth: 1800,
+    fitHeight: 1050
+  });
+  assert.ok(fitArgs.includes('+workarea'));
+  assert.ok(fitArgs.includes('/smart-sizing:1800x1050'));
+  assert.ok(!fitArgs.includes('/dynamic-resolution'));
 
   const fullArgs = buildLinuxRdpLaunchArgs({
     host: '192.168.1.5',
@@ -543,8 +558,15 @@ test('v5.25.257 wires /api/glass/magic-link, GLASS_NEEDS_WEBRTC_OR_VPN, remoteWe
   assert.match(serverMjs, /GLASS_NEEDS_WEBRTC_OR_VPN/);
   assert.match(serverMjs, /remoteWebRtcUrl/);
   assert.match(html, /id="rdp-display-mode"/);
+  assert.match(html, /value="fit"/);
   assert.match(html, /id="btn-open-rdp-multimon"/);
+  assert.match(html, /id="btn-open-rdp-span"/);
+  assert.match(html, /id="btn-remote-rdp-multimon"/);
+  assert.match(html, /id="btn-remote-rdp-span"/);
   assert.match(appJs, /remoteWebRtcUrl/);
   assert.match(appJs, /btn-open-rdp-multimon/);
+  assert.match(appJs, /btn-open-rdp-span/);
+  assert.match(appJs, /btn-remote-rdp-multimon/);
+  assert.match(appJs, /btn-remote-rdp-span/);
   assert.match(appJs, /rdp-display-mode/);
 });

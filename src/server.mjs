@@ -528,7 +528,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.258';
+let APP_VERSION = '5.25.259';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -19349,15 +19349,20 @@ async function handleRequestInner(req, res) {
         const multiMonitor = Boolean(src?.multiMonitor) || displayMode === 'multimon';
         const spanMonitors = Boolean(src?.spanMonitors) || displayMode === 'span';
         const fullscreen = Boolean(src?.fullscreen) || displayMode === 'fullscreen';
-        const smartSizing = Boolean(src?.smartSizing) || spanMonitors;
+        const fit = displayMode === 'fit';
+        const smartSizing = Boolean(src?.smartSizing) || spanMonitors || fit;
         const monitors = String(src?.monitors || '').trim();
+        const fitWidth = Math.round(Number(src?.fitWidth) || 0);
+        const fitHeight = Math.round(Number(src?.fitHeight) || 0);
         return {
-          displayMode: spanMonitors ? 'span' : (multiMonitor ? 'multimon' : (fullscreen ? 'fullscreen' : 'single')),
+          displayMode: spanMonitors ? 'span' : (multiMonitor ? 'multimon' : (fullscreen ? 'fullscreen' : (fit ? 'fit' : 'single'))),
           multiMonitor,
           spanMonitors,
           fullscreen,
           smartSizing,
-          monitors
+          monitors,
+          ...(fitWidth > 0 ? { fitWidth } : {}),
+          ...(fitHeight > 0 ? { fitHeight } : {})
         };
       };
 
@@ -19416,6 +19421,8 @@ async function handleRequestInner(req, res) {
             fullscreen: rdpDisplay.fullscreen,
             monitors: rdpDisplay.monitors,
             smartSizing: rdpDisplay.smartSizing,
+            fitWidth: rdpDisplay.fitWidth || 0,
+            fitHeight: rdpDisplay.fitHeight || 0,
             verifyConnectivity: true,
             verifyAliveMs: tunneledViaHub ? 1800 : 1500
           });
@@ -24027,7 +24034,9 @@ async function handleRequestInner(req, res) {
               spanMonitors: rdpDisplay.spanMonitors,
               fullscreen: rdpDisplay.fullscreen,
               monitors: rdpDisplay.monitors,
-              smartSizing: rdpDisplay.smartSizing
+              smartSizing: rdpDisplay.smartSizing,
+              fitWidth: rdpDisplay.fitWidth || 0,
+              fitHeight: rdpDisplay.fitHeight || 0
             });
             return sendJson(res, 200, {
               ...launched,
@@ -24450,7 +24459,9 @@ async function handleRequestInner(req, res) {
           spanMonitors: rdpDisplay.spanMonitors,
           fullscreen: rdpDisplay.fullscreen,
           monitors: rdpDisplay.monitors,
-          smartSizing: rdpDisplay.smartSizing
+          smartSizing: rdpDisplay.smartSizing,
+          fitWidth: rdpDisplay.fitWidth || 0,
+          fitHeight: rdpDisplay.fitHeight || 0
         });
         return sendJson(res, 200, {
           ...result,

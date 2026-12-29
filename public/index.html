@@ -588,8 +588,9 @@
                       <button type="button" id="btn-remote-menu-toggle" class="btn btn-ghost btn-xs" aria-haspopup="menu" aria-expanded="false" title="Chọn engine Remote &amp; Cài đặt">⚙️</button>
                       <div id="remote-engine-dropdown" class="remote-engine-dropdown hidden" role="menu">
                         <button type="button" id="btn-open-glass" class="remote-menu-item" role="menuitem">🪟 Mở Glass Web (60–120 FPS)</button>
-                        <button type="button" id="btn-open-rdp" class="remote-menu-item" role="menuitem">⚡ Mở RDP 60fps</button>
+                        <button type="button" id="btn-open-rdp" class="remote-menu-item" role="menuitem">⚡ Mở RDP 60fps (Tự scale vừa màn)</button>
                         <button type="button" id="btn-open-rdp-multimon" class="remote-menu-item" role="menuitem">🖥️🖥️ Mở RDP Đa màn hình</button>
+                        <button type="button" id="btn-open-rdp-span" class="remote-menu-item" role="menuitem">↔️ Mở RDP Gộp màn + Scale 1 cửa sổ</button>
                         <button type="button" id="btn-open-rustdesk" class="remote-menu-item" role="menuitem">🦀 Mở RustDesk</button>
                         <button type="button" id="btn-open-crossdesk" class="remote-menu-item" role="menuitem">💠 Mở CrossDesk</button>
                         <button type="button" id="btn-open-remote" class="remote-menu-item" role="menuitem">🖥️ Mở Remote Web</button>
@@ -5917,10 +5918,11 @@
         <label>
           <span>🖥️ Chế độ màn hình (Màn chính / Màn phụ)</span>
           <select id="rdp-display-mode">
-            <option value="single">🖥️ 1 màn hình (cửa sổ linh hoạt)</option>
-            <option value="multimon">🖥️🖥️ Đa màn hình (Fullscreen tất cả màn hình — khuyên dùng khi máy có màn phụ)</option>
-            <option value="span">↔️ Gộp tất cả màn hình vào 1 cửa sổ (+span +smart-sizing)</option>
-            <option value="fullscreen">⛶ Toàn màn hình (1 màn hình)</option>
+            <option value="fit" selected>📐 Tự scale vừa màn hình (Khuyên dùng — thu 2K/4K về Full HD)</option>
+            <option value="multimon">🖥️🖥️ Đa màn hình (/multimon — dùng tất cả màn hình máy này)</option>
+            <option value="span">↔️ Gộp màn chính + phụ vào 1 cửa sổ (+span +smart-sizing)</option>
+            <option value="fullscreen">⛶ Toàn màn hình (+f — nhấn Ctrl+Alt+Enter để thoát)</option>
+            <option value="single">🖥️ 1:1 gốc không scale (/dynamic-resolution)</option>
           </select>
         </label>
         <label class="checkbox-inline">
@@ -6044,7 +6046,9 @@
           <button type="button" id="btn-remote-modal-menu-toggle" class="btn btn-xs btn-ghost" aria-haspopup="menu" aria-expanded="false" title="Đổi engine Remote">⚙️</button>
           <div id="remote-modal-dropdown" class="remote-engine-dropdown hidden" role="menu">
             <button type="button" id="btn-remote-glass" class="remote-menu-item" role="menuitem">🪟 Mở Glass Web</button>
-            <button type="button" id="btn-remote-rdp" class="remote-menu-item" role="menuitem">⚡ Mở RDP 60fps</button>
+            <button type="button" id="btn-remote-rdp" class="remote-menu-item" role="menuitem">⚡ Mở RDP 60fps (Tự scale vừa màn)</button>
+            <button type="button" id="btn-remote-rdp-multimon" class="remote-menu-item" role="menuitem">🖥️🖥️ Mở RDP Đa màn hình</button>
+            <button type="button" id="btn-remote-rdp-span" class="remote-menu-item" role="menuitem">↔️ Mở RDP Gộp màn + Scale 1 cửa sổ</button>
             <button type="button" id="btn-remote-rustdesk" class="remote-menu-item" role="menuitem">🦀 Mở RustDesk</button>
             <button type="button" id="btn-remote-crossdesk" class="remote-menu-item" role="menuitem">💠 Mở CrossDesk</button>
             <button type="button" id="btn-remote-rdp-file" class="remote-menu-item" role="menuitem">⬇️ Tải file .rdp</button>
