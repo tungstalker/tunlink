@@ -13,6 +13,8 @@ const MUSTACHE_PLACEHOLDER_RE = /\{\{\s*([a-zA-Z_][a-zA-Z0-9_.-]*)\s*\}\}/g;
 const NPM_RUN_RE = /^(?:npm|pnpm|yarn)\s+run(?:\s+(?:--silent|-s))?\s+([a-zA-Z0-9:._/@-]+)(?:\s|$)/i;
 const CD_SEGMENT_RE = /^cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i;
 const GIT_REPO_CMD_RE = /^git\s+(?!init\b|clone\b|help\b|--version\b|-v\b)[a-z]/i;
+const PROJECT_CMD_RE = /^(?:node\s+(?:--test\b|--check\b|scripts\/|src\/|tests\/)|(?:npm|pnpm|yarn|npx)\b)/i;
+const PROMISE_STUB_RE = /^\s*(?:đang phân bổ|đang thực hiện|đang tiến hành|đang chạy|đang kiểm tra|sẽ tiến hành)/iu;
 const WEAK_MODEL_RE = /(?:^|[^0-9])(0\.5|1|1\.5|2|3|4)b(?:[^0-9a-z]|$)/i;
 const STRONG_MODEL_RE = /(?:^|[^0-9])(7|8|9|12|14|20|22|24|27|30|32|35|70|72)b(?:[^0-9a-z]|$)/i;
 const RULE_SECTION_KW_RE = /(nguyên tắc|quy tắc|ràng buộc|đầu ra|kiểm tra|bắt buộc|lưu ý|hạng mục|tiêu chí|quy trình|yêu cầu|phạm vi|bàn giao|rules?|constraints?|requirements?|outputs?|checklist|guidelines?|scope|deliverables?)/i;
@@ -157,14 +159,32 @@ export function findGitRepoRoot(dir = '') {
   return '';
 }
 
+function hasProjectContext(dir = '', cmd = '') {
+  if (!dir) return false;
+  try {
+    if (!fs.existsSync(path.join(dir, 'package.json'))) return false;
+    if (/(?:^|\s|["'])scripts\//.test(cmd) && !fs.existsSync(path.join(dir, 'scripts'))) return false;
+    if (/(?:^|\s|["'])tests\//.test(cmd) && !fs.existsSync(path.join(dir, 'tests'))) return false;
+    return true;
+  } catch { return false; }
+}
+
 export function resolveEffectiveShellCwd(command = '', cwd = '', fallbackDirs = []) {
   const cmd = String(command || '').trim();
-  const hasGitCmd = cmd.split(/(?:&&|\|\||;)/).some((s) => GIT_REPO_CMD_RE.test(s.trim()));
-  if (!hasGitCmd || (cwd && findGitRepoRoot(cwd))) return { cwd, redirected: false };
-  for (const cand of (Array.isArray(fallbackDirs) ? fallbackDirs : [])) {
-    if (!cand) continue;
-    const root = findGitRepoRoot(cand);
-    if (root) return { cwd: root, redirected: true, originalCwd: cwd };
+  const segs = cmd.split(/(?:&&|\|\||;)/).map((s) => s.trim()).filter(Boolean);
+  const hasGitCmd = segs.some((s) => GIT_REPO_CMD_RE.test(s));
+  const hasProjCmd = segs.some((s) => PROJECT_CMD_RE.test(s));
+  const dirs = Array.isArray(fallbackDirs) ? fallbackDirs.filter(Boolean) : [];
+  if (hasGitCmd && !(cwd && findGitRepoRoot(cwd))) {
+    for (const cand of dirs) {
+      const root = findGitRepoRoot(cand);
+      if (root) return { cwd: root, redirected: true, originalCwd: cwd, reason: 'git-root' };
+    }
+  }
+  if (hasProjCmd && !hasProjectContext(cwd, cmd)) {
+    for (const cand of dirs) {
+      if (hasProjectContext(cand, cmd)) return { cwd: path.resolve(cand), redirected: true, originalCwd: cwd, reason: 'project-root' };
+    }
   }
   return { cwd, redirected: false };
 }
@@ -280,13 +300,13 @@ export function enforceHonestPartialFailureSummary({ summary = '', failedParts =
     lines.push(`- **${p.title || p.id || 'subtask'}**: ${String(p.error || 'failed').slice(0, 220)}${trail}`);
   }
   for (const c of cmds) {
-    lines.push(`- Lệnh \`${c.command || ''}\` *(exit ${c.exitCode ?? '?'})*: ${String(c.error || c.output || '').slice(0, 140)}`);
+    const rawOut = String(c.error || c.output || '').trim();
+    const tail = rawOut ? rawOut.split(/\r?\n/).filter((l) => l.trim()).slice(-12).join('\n').slice(-1200) : '(không có output)';
+    lines.push(`- Lệnh \`${c.command || ''}\` *(exit ${c.exitCode ?? '?'})*:\n\`\`\`\n${tail}\n\`\`\``);
   }
-  const cleaned = String(summary || '')
-    .split(/\r?\n/)
-    .filter((l) => !FAKE_ALL_CLEAR_RE.test(l))
-    .join('\n')
-    .trim();
+  const filteredLines = String(summary || '').split(/\r?\n/).filter((l) => !FAKE_ALL_CLEAR_RE.test(l));
+  const nonStubLines = cmds.length > 0 ? filteredLines.filter((l) => !PROMISE_STUB_RE.test(l)) : filteredLines;
+  const cleaned = nonStubLines.join('\n').trim();
   return { status: 'partial_failure', summary: [lines.join('\n'), cleaned].filter(Boolean).join('\n\n'), enforced: true };
 }
 

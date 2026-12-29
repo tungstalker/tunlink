@@ -975,6 +975,7 @@ export class SwarmOrchestrator {
         leadAi: job.leadAi
       });
       sub.output = workerRes.output || '(Hoàn tất)';
+      if (Array.isArray(workerRes.commandOutputs)) sub.commandOutputs = workerRes.commandOutputs;
       sub.durationMs = workerRes.durationMs || 0;
       sub.status = workerRes.ok === false ? 'error' : 'done';
       if (Array.isArray(workerRes.patches) && workerRes.patches.length > 0 && job.hostNodeId && job.projectId) {
@@ -8245,6 +8246,7 @@ export class SwarmOrchestrator {
               }
 
               sub.output = workerRes.output || '(Hoàn tất)';
+      if (Array.isArray(workerRes.commandOutputs)) sub.commandOutputs = workerRes.commandOutputs;
               sub.handoffNote = workerRes.handoffNote || '';
               if (Array.isArray(workerRes.downloads) && workerRes.downloads.length > 0) {
                 sub.downloads = workerRes.downloads;
@@ -8383,6 +8385,7 @@ export class SwarmOrchestrator {
                 if (recovered.recovered && recovered.result) {
                   const recRes = recovered.result;
                   sub.output = recRes.output || '(Hoàn tất)';
+                  if (Array.isArray(recRes.commandOutputs)) sub.commandOutputs = recRes.commandOutputs;
                   sub.handoffNote = recRes.handoffNote || '';
                   sub.durationMs = recRes.durationMs || 0;
                   sub.worktreeMode = recRes.worktreeMode || 'stage-dir';

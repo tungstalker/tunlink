@@ -512,9 +512,34 @@ describe('5. 19:41 Regression Guards (No Spec Shredding, MapReduce FailoverTrail
       assert.equal(resolved.redirected, true);
       assert.equal(resolved.cwd, process.cwd());
       assert.equal(validateAiShellCommand('git status', resolved.cwd).ok, true);
+      const bRes = resolveEffectiveShellCwd('node scripts/check-boundaries.mjs --strict', nonGit, [process.cwd()]);
+      assert.equal(bRes.redirected, true);
+      assert.equal(bRes.cwd, process.cwd());
+      assert.equal(bRes.reason, 'project-root');
+      const tRes = resolveEffectiveShellCwd('node --test tests/*.test.mjs', nonGit, [process.cwd()]);
+      assert.equal(tRes.redirected, true);
+      assert.equal(tRes.cwd, process.cwd());
     } finally {
       fs.rmSync(nonGit, { recursive: true, force: true });
     }
+  });
+
+  it('strips hollow progress stubs and attaches last 12 stderr lines for failed commands', () => {
+    const stderrLines = Array.from({ length: 20 }, (_, i) => `ERR_LINE_${i + 1}`).join('\n');
+    const res = enforceHonestPartialFailureSummary({
+      summary: 'Đang phân bổ subtask...',
+      failedCommands: [
+        { command: 'node scripts/check-boundaries.mjs --strict', exitCode: 1, output: stderrLines },
+        { command: 'node --test tests/*.test.mjs', exitCode: 1, output: 'AssertionError: boom' }
+      ]
+    });
+    assert.equal(res.status, 'partial_failure');
+    assert.match(res.summary, /^⚠️ \*\*PARTIAL_FAILURE\*\*/);
+    assert.ok(!/Đang phân bổ subtask/i.test(res.summary));
+    assert.ok(!/ERR_LINE_8\b/.test(res.summary));
+    assert.match(res.summary, /ERR_LINE_9/);
+    assert.match(res.summary, /ERR_LINE_20/);
+    assert.match(res.summary, /AssertionError: boom/);
   });
 
   it('enforces honest PARTIAL_FAILURE summary instead of fake all-clear text', () => {
