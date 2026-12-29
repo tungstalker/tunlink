@@ -108,8 +108,22 @@ if [ -f "$ICON_PNG" ] && command -v sips >/dev/null 2>&1 && command -v iconutil 
 fi
 
 if command -v codesign >/dev/null 2>&1; then
-  echo "=== 3/4 Ad-hoc signing TunLink.app ==="
-  codesign --force --deep --sign - "$APP_BUNDLE" || true
+  echo "=== 3/4 Inside-out signing TunLink.app (no --deep) ==="
+  # Sign nested libraries/frameworks/helpers/apps first (inside-out)
+  for sub in Frameworks PlugIns Helpers XPCServices; do
+    if [ -d "$APP_BUNDLE/Contents/$sub" ]; then
+      find "$APP_BUNDLE/Contents/$sub" \( -name '*.dylib' -o -name '*.so' \) -type f | while IFS= read -r item; do
+        codesign --force --sign - "$item"
+      done
+      find "$APP_BUNDLE/Contents/$sub" -depth -maxdepth 2 \( -name '*.framework' -o -name '*.xpc' -o -name '*.app' \) | while IFS= read -r item; do
+        codesign --force --sign - "$item"
+      done
+    fi
+  done
+  codesign --force --sign - "$BIN_OUT"
+  codesign --force --sign - "$APP_BUNDLE"
+  codesign --verify --strict --verbose=2 "$APP_BUNDLE"
+  echo "[OK] Architecture: $(lipo -archs "$BIN_OUT" 2>/dev/null || file "$BIN_OUT")"
 fi
 
 echo "=== 4/4 Packaging DMG & ZIP ==="

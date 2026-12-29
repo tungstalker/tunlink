@@ -1006,7 +1006,7 @@ export async function runMacAutoFix({
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>ThrottleInterval</key><integer>3</integer>
+  <key>ThrottleInterval</key><integer>5</integer>
   <key>StandardOutPath</key><string>${path.join(logsDir, 'server.log')}</string>
   <key>StandardErrorPath</key><string>${path.join(logsDir, 'server.err.log')}</string>
 </dict>

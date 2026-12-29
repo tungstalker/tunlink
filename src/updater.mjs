@@ -13,8 +13,10 @@ import {
   syncHostInstallersFromGitHub,
   getUpdateCacheDir,
   writeUpdateTransaction,
+  recordSystemIncident,
   readSystemIncident
 } from './update-mirror.mjs';
+import { atomicUpdateMacAppBundle } from './macos-app-updater.mjs';
 
 const execFileAsync = promisify(execFile);
 export const UPDATE_RESTART_CODE = 75;
@@ -860,32 +862,6 @@ export class AutoUpdater {
               'utf8'
             );
 
-            const replaceMacAppBundle = async (srcApp, dstApp) => {
-              const stageApp = `${dstApp}.new.${process.pid}`;
-              const backupApp = `${dstApp}.old.${process.pid}`;
-              try {
-                await execFileAsync('cp', ['-R', srcApp, stageApp], { timeout: 15000, env: macEnv });
-                fs.renameSync(dstApp, backupApp);
-                fs.renameSync(stageApp, dstApp);
-                try { fs.rmSync(backupApp, { recursive: true, force: true }); } catch {}
-                await execFileAsync('xattr', ['-dr', 'com.apple.quarantine', dstApp], { timeout: 5000, env: macEnv }).catch(() => {});
-                return true;
-              } catch (err) {
-                try { fs.rmSync(stageApp, { recursive: true, force: true }); } catch {}
-                if (err?.code === 'EACCES' || err?.code === 'EPERM' || /permission denied/i.test(String(err?.stderr || err?.message || ''))) {
-                  const userName = (() => {
-                    try { return os.userInfo().username || ''; } catch { return process.env.USER || ''; }
-                  })();
-                  const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
-                  const chownCmd = userName ? ` && chown -R ${q(`${userName}:staff`)} ${q(dstApp)}` : '';
-                  const script = `rm -rf ${q(stageApp)} && cp -R ${q(srcApp)} ${q(stageApp)} && mv ${q(dstApp)} ${q(backupApp)} && mv ${q(stageApp)} ${q(dstApp)} && rm -rf ${q(backupApp)} && (xattr -dr com.apple.quarantine ${q(dstApp)} || true)${chownCmd}`;
-                  await execFileAsync('sudo', ['-n', 'sh', '-c', script], { timeout: 25000, env: macEnv });
-                  return true;
-                }
-                throw err;
-              }
-            };
-
             const candidates = ['/Applications/TunLink.app', path.join(homeDir, 'Applications', 'TunLink.app')];
             const installedApp = candidates.find((p) => fs.existsSync(path.join(p, 'Contents', 'Info.plist')));
             if (!installedApp) return { synced: false };
@@ -902,7 +878,23 @@ export class AutoUpdater {
               return { synced: false, upToDate: true };
             }
 
+            const reportMacRollback = (reason, stage = 'macos-app-update') => {
+              this.state.lastError = reason;
+              console.error(`[TunLink Updater] ↩️ macOS TunLink.app rollback (${stage}): ${reason}`);
+              try {
+                recordSystemIncident(DATA_DIR, {
+                  code: 'MACOS_APP_UPDATE_ROLLBACK',
+                  severity: 'error',
+                  stage,
+                  message: reason,
+                  targetVersion: desiredVer || installedVer
+                });
+              } catch {}
+            };
+
+            const skipGuiLaunch = Boolean(process.env.SSH_CONNECTION);
             let updatedBundle = null;
+            let rollbackResult = null;
             const pref = this._getUpdateSourcePreference();
             const hostSrc = (pref !== 'github' && typeof this.getHostUpdateSource === 'function')
               ? await this.getHostUpdateSource().catch(() => null)
@@ -923,6 +915,7 @@ export class AutoUpdater {
             }
             if (fetchedMeta?.meta) {
               const relVer = String(fetchedMeta.meta?.version || '').trim();
+              const expectedSha256 = String(fetchedMeta.meta?.artifacts?.macosZip?.sha256 || '').trim();
               if (relVer && (!installedVer || compareSemver(relVer, installedVer) > 0)) {
                 let zipRes = null;
                 if (fetchedMeta.fromHost && hostSrc && typeof hostSrc.fetch === 'function') {
@@ -942,8 +935,21 @@ export class AutoUpdater {
                     await execFileAsync('ditto', ['-x', '-k', zipPath, tmpDir], { timeout: 20000, env: macEnv });
                     const extApp = path.join(tmpDir, 'TunLink.app');
                     if (fs.existsSync(path.join(extApp, 'Contents', 'MacOS', 'TunLink'))) {
-                      await replaceMacAppBundle(extApp, installedApp);
-                      updatedBundle = installedApp;
+                      const updRes = await atomicUpdateMacAppBundle({
+                        srcApp: extApp,
+                        dstApp: installedApp,
+                        zipPath,
+                        expectedSha256,
+                        expectedArch: process.arch,
+                        skipGuiLaunch,
+                        env: macEnv
+                      });
+                      if (updRes.ok) {
+                        updatedBundle = installedApp;
+                      } else {
+                        rollbackResult = updRes;
+                        reportMacRollback(updRes.reason || 'Lỗi atomic update TunLink.app', updRes.stage || 'release-zip');
+                      }
                     }
                   } finally {
                     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
@@ -952,18 +958,34 @@ export class AutoUpdater {
               }
             }
 
-            if (!updatedBundle) {
+            if (!updatedBundle && !rollbackResult?.rolledBack) {
               const buildScript = path.join(this.repoDir, 'desktop', 'build-macos.sh');
               const builtApp = path.join(this.repoDir, 'desktop', 'dist', 'TunLink.app');
               if (fs.existsSync(buildScript)) {
                 await execFileAsync('bash', [buildScript], { cwd: this.repoDir, timeout: 120000, env: macEnv }).catch(() => {});
                 if (fs.existsSync(path.join(builtApp, 'Contents', 'MacOS', 'TunLink'))) {
-                  await replaceMacAppBundle(builtApp, installedApp);
-                  updatedBundle = installedApp;
+                  const updRes = await atomicUpdateMacAppBundle({
+                    srcApp: builtApp,
+                    dstApp: installedApp,
+                    expectedArch: process.arch,
+                    skipGuiLaunch,
+                    env: macEnv
+                  });
+                  if (updRes.ok) {
+                    updatedBundle = installedApp;
+                  } else {
+                    rollbackResult = updRes;
+                    reportMacRollback(updRes.reason || 'Lỗi atomic update TunLink.app (local build)', updRes.stage || 'local-build');
+                  }
                 }
               }
             }
-            return { synced: Boolean(updatedBundle), platform: 'darwin', appPath: updatedBundle };
+            return {
+              synced: Boolean(updatedBundle),
+              platform: 'darwin',
+              appPath: updatedBundle,
+              ...(rollbackResult ? { rolledBack: Boolean(rollbackResult.rolledBack), error: rollbackResult.reason } : {})
+            };
           } catch {}
         }
     return { synced: false };

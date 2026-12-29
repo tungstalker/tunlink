@@ -1,9 +1,123 @@
 import Cocoa
+import Darwin
 import Foundation
 import WebKit
 
 private let defaultPort: UInt16 = 48788
 private let windowTitle = "TunLink — Multi-PC & AI Swarm Portal"
+
+struct LocalFetchPayload: Codable {
+    let ok: Bool
+    let status: Int
+    let contentType: String
+    let bodyText: String
+    let transportError: String?
+    let error: String?
+}
+
+struct BootStatePayload: Codable {
+    let serverMode: String
+    let localHealthy: Bool
+    let localUrl: String
+    let initialPath: String
+    let directUrl: String?
+    let appDir: String?
+    let activeBaseUrl: String
+    let pickerRequested: Bool
+    let recommendedHubUrl: String?
+    let recommendedHubName: String?
+    let recommendedHubRoute: String?
+    let autoHubs: [[String: String]]
+    let error: String?
+}
+
+func macosDesktopLogUrl() -> URL {
+    let fm = FileManager.default
+    let logDir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/TunLink")
+    try? fm.createDirectory(at: logDir, withIntermediateDirectories: true)
+    return logDir.appendingPathComponent("desktop.log")
+}
+
+func desktopLog(_ message: String) {
+    let url = macosDesktopLogUrl()
+    let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(message)\n"
+    guard let data = line.data(using: .utf8) else { return }
+    if !FileManager.default.fileExists(atPath: url.path) {
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+    }
+    if let fh = try? FileHandle(forWritingTo: url) {
+        fh.seekToEndOfFile()
+        fh.write(data)
+        try? fh.close()
+    }
+}
+
+private var desktopLogConfigured = false
+func setupDesktopFileLogging() {
+    if desktopLogConfigured { return }
+    desktopLogConfigured = true
+    let logPath = macosDesktopLogUrl().path
+    let fd = open(logPath, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+    if fd >= 0 {
+        dup2(fd, STDERR_FILENO)
+        close(fd)
+    }
+    NSSetUncaughtExceptionHandler { exc in
+        let stack = exc.callStackSymbols.joined(separator: "\n")
+        desktopLog("UNCAUGHT NSException: \(exc.name.rawValue) — \(exc.reason ?? "")\n\(stack)")
+    }
+    desktopLog("TunLink.app started v\(appVersion()) pid=\(getpid())")
+}
+
+func encodeJsonStringLiteral(_ value: String) -> String {
+    if let data = try? JSONEncoder().encode(value),
+       let encoded = String(data: data, encoding: .utf8) {
+        return encoded
+    }
+    let escaped = value
+        .replacingOccurrences(of: "\\", with: "\\\\")
+        .replacingOccurrences(of: "\"", with: "\\\"")
+        .replacingOccurrences(of: "\n", with: "\\n")
+        .replacingOccurrences(of: "\r", with: "\\r")
+        .replacingOccurrences(of: "\t", with: "\\t")
+    return "\"\(escaped)\""
+}
+
+func safeJsonEncodeDict(_ obj: [String: Any]) -> String? {
+    guard JSONSerialization.isValidJSONObject(obj) else {
+        desktopLog("WARN: safeJsonEncodeDict rejected invalid JSON object")
+        return nil
+    }
+    do {
+        let data = try JSONSerialization.data(withJSONObject: obj, options: [])
+        return String(data: data, encoding: .utf8)
+    } catch {
+        desktopLog("WARN: safeJsonEncodeDict error: \(error.localizedDescription)")
+        return nil
+    }
+}
+
+func encodeLocalFetchPayload(_ payload: LocalFetchPayload) -> String {
+    if let data = try? JSONEncoder().encode(payload),
+       let str = String(data: data, encoding: .utf8) {
+        return str
+    }
+    return "{\"ok\":false,\"status\":0,\"contentType\":\"application/json\",\"bodyText\":\"\",\"transportError\":\"JSON encode failed\",\"error\":\"JSON encode failed\"}"
+}
+
+func isLaunchAgentInstalled() -> Bool {
+    let fm = FileManager.default
+    let plist = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents/com.tunlink.server.plist")
+    return fm.fileExists(atPath: plist.path)
+}
+
+func kickstartLaunchAgentCore() {
+    let uid = getuid()
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    proc.arguments = ["kickstart", "gui/\(uid)/com.tunlink.server"]
+    try? proc.run()
+}
 
 private func appVersion() -> String {
     if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
@@ -485,8 +599,7 @@ func probeLocalAgentJson(port: UInt16 = defaultPort, appDir: URL? = nil) -> Stri
                 }.resume()
                 _ = aclSem.wait(timeout: .now() + 1.0)
             }
-            if let encoded = try? JSONSerialization.data(withJSONObject: info),
-               let str = String(data: encoded, encoding: .utf8) {
+            if let str = safeJsonEncodeDict(info) {
                 out = str
             }
         }
@@ -506,8 +619,7 @@ func probeLocalAgentJson(port: UInt16 = defaultPort, appDir: URL? = nil) -> Stri
                 "localPort": Int(port),
                 "hasLocalAuthToken": !localToken.isEmpty
             ]
-            if let encoded = try? JSONSerialization.data(withJSONObject: fallback),
-               let str = String(data: encoded, encoding: .utf8) {
+            if let str = safeJsonEncodeDict(fallback) {
                 out = str
             }
         }
@@ -779,7 +891,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         self.cli = cli
         self.appDir = appDir
         self.dataDirOverride = dataDirOverride
-        if alreadyRunning {
+        if alreadyRunning || isLaunchAgentInstalled() {
             self.serverMode = "attached"
         } else if appDir != nil {
             self.serverMode = "managed"
@@ -805,6 +917,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         setupMainMenuBar()
         if serverMode == "managed", let dir = appDir {
             startNodeSupervisor(appDir: dir)
+        } else if isLaunchAgentInstalled() && !probeLocalHealth(port: defaultPort) {
+            kickstartLaunchAgentCore()
         }
         startSelfUpdateWatcher()
         setupWindowAndWebView()
@@ -961,11 +1075,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         restoreWindow()
         DispatchQueue.global(qos: .userInitiated).async {
             let msg = triggerLocalUpdateCheck(port: defaultPort)
-            if let data = try? JSONSerialization.data(withJSONObject: [msg]),
-               let arrStr = String(data: data, encoding: .utf8) {
-                let inner = String(arrStr.dropFirst().dropLast())
-                self.evalJs("window.__onDesktopUpdateResult && window.__onDesktopUpdateResult(\(inner));")
-            }
+            let msgJson = encodeJsonStringLiteral(msg)
+            self.evalJs("window.__onDesktopUpdateResult && window.__onDesktopUpdateResult(\(msgJson));")
         }
     }
     @objc func menuRestartCore() {
@@ -996,24 +1107,26 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         case "get_boot_state":
             if (msg["clearPicker"] as? Bool) == true { pickerRequested = false }
             let (recUrl, recName, recRoute, autoHubs) = discoverAutoHubs(appDir: appDir)
-            let boot: [String: Any] = [
-                "serverMode": serverMode,
-                "localHealthy": probeLocalHealth(port: defaultPort),
-                "localUrl": "http://127.0.0.1:\(defaultPort)",
-                "initialPath": initialPath,
-                "directUrl": cli.directUrl as Any,
-                "appDir": appDir?.path as Any,
-                "activeBaseUrl": activeBaseUrl,
-                "pickerRequested": pickerRequested,
-                "recommendedHubUrl": recUrl as Any,
-                "recommendedHubName": recName as Any,
-                "recommendedHubRoute": recRoute as Any,
-                "autoHubs": autoHubs,
-                "error": lastError as Any
-            ]
-            if let jsonData = try? JSONSerialization.data(withJSONObject: boot),
+            let boot = BootStatePayload(
+                serverMode: serverMode,
+                localHealthy: probeLocalHealth(port: defaultPort),
+                localUrl: "http://127.0.0.1:\(defaultPort)",
+                initialPath: initialPath,
+                directUrl: cli.directUrl,
+                appDir: appDir?.path,
+                activeBaseUrl: activeBaseUrl,
+                pickerRequested: pickerRequested,
+                recommendedHubUrl: recUrl,
+                recommendedHubName: recName,
+                recommendedHubRoute: recRoute,
+                autoHubs: autoHubs,
+                error: lastError
+            )
+            if let jsonData = try? JSONEncoder().encode(boot),
                let jsonStr = String(data: jsonData, encoding: .utf8) {
                 evalJs("window.__onBootState && window.__onBootState(\(jsonStr));")
+            } else {
+                desktopLog("WARN: Failed to encode BootStatePayload")
             }
         case "navigate_to_url":
             let uStr = (msg["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1058,9 +1171,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                         DispatchQueue.main.async {
                             NSWorkspace.shared.activateFileViewerSelecting([dest])
                         }
-                        self.evalJs("window.__onDesktopUpdateResult && window.__onDesktopUpdateResult('✅ Đã tải xong: \(dest.lastPathComponent) → Downloads');")
+                        let msgJson = encodeJsonStringLiteral("✅ Đã tải xong: \(dest.lastPathComponent) → Downloads")
+                        self.evalJs("window.__onDesktopUpdateResult && window.__onDesktopUpdateResult(\(msgJson));")
                     } else {
-                        self.evalJs("window.__onDesktopUpdateResult && window.__onDesktopUpdateResult('❌ Lỗi tải xuống \(name)');")
+                        let errJson = encodeJsonStringLiteral("❌ Lỗi tải xuống \(name)")
+                        self.evalJs("window.__onDesktopUpdateResult && window.__onDesktopUpdateResult(\(errJson));")
                     }
                 }.resume()
             }
@@ -1077,24 +1192,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
             let headers = msg["headers"] as? [String: Any] ?? [:]
             let bodyStr = msg["body"] as? String ?? ""
             let allowedMethods = Set(["GET", "POST", "PATCH", "PUT", "DELETE"])
-            func replyLocalFetch(_ payload: [String: Any]) {
-                guard !reqId.isEmpty,
-                      let rData = try? JSONSerialization.data(withJSONObject: reqId),
-                      let rJson = String(data: rData, encoding: .utf8),
-                      let pData = try? JSONSerialization.data(withJSONObject: payload),
-                      let pJson = String(data: pData, encoding: .utf8) else { return }
-                self.evalJs("window.__onDesktopLocalFetchResult && window.__onDesktopLocalFetchResult(\(rJson), \(pJson));")
+            func replyLocalFetch(_ payload: LocalFetchPayload) {
+                guard !reqId.isEmpty else { return }
+                let rJson = encodeJsonStringLiteral(reqId)
+                let pJson = encodeLocalFetchPayload(payload)
+                let js = "window.__onDesktopLocalFetchResult && window.__onDesktopLocalFetchResult(\(rJson), \(pJson));"
+                DispatchQueue.main.async {
+                    self.webview?.evaluateJavaScript(js, completionHandler: nil)
+                }
             }
             if !apiPath.hasPrefix("/") || apiPath.hasPrefix("//") {
-                replyLocalFetch(["ok": false, "status": 400, "transportError": "Invalid local API path"])
+                replyLocalFetch(LocalFetchPayload(ok: false, status: 400, contentType: "application/json", bodyText: "", transportError: "Invalid local API path", error: "Invalid local API path"))
                 break
             }
             if !allowedMethods.contains(method) {
-                replyLocalFetch(["ok": false, "status": 400, "transportError": "Unsupported method"])
+                replyLocalFetch(LocalFetchPayload(ok: false, status: 400, contentType: "application/json", bodyText: "", transportError: "Unsupported method", error: "Unsupported method"))
                 break
             }
             guard let targetUrl = URL(string: "http://127.0.0.1:\(defaultPort)\(apiPath)") else {
-                replyLocalFetch(["ok": false, "status": 400, "transportError": "Invalid URL"])
+                replyLocalFetch(LocalFetchPayload(ok: false, status: 400, contentType: "application/json", bodyText: "", transportError: "Invalid URL", error: "Invalid URL"))
                 break
             }
             var req = URLRequest(url: targetUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15.0)
@@ -1117,19 +1233,36 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
             }
             URLSession.shared.dataTask(with: req) { data, resp, err in
                 if let err = err {
-                    replyLocalFetch(["ok": false, "status": 0, "transportError": err.localizedDescription])
+                    desktopLog("local_api_fetch error (\(method) \(apiPath)): \(err.localizedDescription)")
+                    replyLocalFetch(LocalFetchPayload(
+                        ok: false,
+                        status: 0,
+                        contentType: "application/json",
+                        bodyText: "",
+                        transportError: err.localizedDescription,
+                        error: err.localizedDescription
+                    ))
                     return
                 }
                 let http = resp as? HTTPURLResponse
                 let status = http?.statusCode ?? 0
                 let ct = http?.value(forHTTPHeaderField: "Content-Type") ?? "application/json"
-                let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                replyLocalFetch([
-                    "ok": (200..<300).contains(status),
-                    "status": status,
-                    "contentType": ct,
-                    "bodyText": text
-                ])
+                // Pass raw UTF-8 response directly (never re-parse/re-serialize through [String: Any])
+                let text: String
+                if let data = data, !data.isEmpty {
+                    text = String(data: data, encoding: .utf8) ?? ""
+                } else {
+                    text = ""
+                }
+                let isOk = (200..<300).contains(status)
+                replyLocalFetch(LocalFetchPayload(
+                    ok: isOk,
+                    status: status,
+                    contentType: ct,
+                    bodyText: text,
+                    transportError: nil,
+                    error: isOk ? nil : "HTTP \(status)"
+                ))
             }.resume()
         case "restart_agent":
             lastError = nil
@@ -1299,6 +1432,10 @@ if cli.selfTest {
 
 if cli.waitRelaunch {
     Thread.sleep(forTimeInterval: 0.6)
+}
+
+if !cli.selfTest {
+    setupDesktopFileLogging()
 }
 
 let app = NSApplication.shared

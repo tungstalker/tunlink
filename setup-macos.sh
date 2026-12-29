@@ -4,11 +4,13 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 FULL_CONTROL="${TUNLINK_FULL_CONTROL:-1}"
 BOOTSTRAP_HOST="${TUNLINK_BOOTSTRAP_HOST:-}"
+REBUILD_APP="${TUNLINK_REBUILD_APP:-0}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --full-control) FULL_CONTROL=1 ;;
     --no-admin) FULL_CONTROL=0 ;;
+    --rebuild-app) REBUILD_APP=1 ;;
     --host)
       shift
       BOOTSTRAP_HOST="${1:-}"
@@ -47,6 +49,8 @@ TMP_DIR=""
 cleanup() {
   if [ -n "$SUDO_KEEPALIVE_PID" ]; then
     kill "$SUDO_KEEPALIVE_PID" >/dev/null 2>&1 || true
+    wait "$SUDO_KEEPALIVE_PID" >/dev/null 2>&1 || true
+    SUDO_KEEPALIVE_PID=""
   fi
   if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
     rm -rf "$TMP_DIR" >/dev/null 2>&1 || true
@@ -76,8 +80,16 @@ if [ "$FULL_CONTROL" = "1" ]; then
 fi
 
 if [ "$HAVE_SUDO" = "1" ] && [ "$(id -u)" -ne 0 ] && [ "${TUNLINK_INSTALLER_ACTIVE:-0}" != "1" ]; then
-  (while true; do sudo -n true 2>/dev/null || exit; sleep 45; kill -0 "$$" 2>/dev/null || exit; done) &
+  (
+    trap 'exit 0' TERM INT HUP
+    while kill -0 "$$" 2>/dev/null; do
+      sudo -n true 2>/dev/null || exit 0
+      sleep 15 &
+      wait $! 2>/dev/null || exit 0
+    done
+  ) >/dev/null 2>&1 &
   SUDO_KEEPALIVE_PID=$!
+  disown "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
 fi
 
 # 1. Tìm hoặc tự động cài Node.js 20+ (tuyệt đối không dừng báo lỗi thiếu Node.js)
@@ -305,7 +317,7 @@ cat > "$PLIST_PATH" <<EOF
   <key>KeepAlive</key>
   <true/>
   <key>ThrottleInterval</key>
-  <integer>3</integer>
+  <integer>5</integer>
   <key>StandardOutPath</key>
   <string>$LOG_DIR/server.log</string>
   <key>StandardErrorPath</key>
@@ -325,7 +337,7 @@ fi
 run_as_real_user launchctl kickstart -k "gui/$REAL_UID/com.tunlink.server" >/dev/null 2>&1 || true
 echo "[OK] Đã cài LaunchAgent duy nhất: $PLIST_PATH"
 
-# 5. Cài đặt TunLink.app vào /Applications (ưu tiên quyền user để Auto-Update tự thay thế app mượt mà)
+# 5. Cài đặt TunLink.app vào /Applications (atomic .bak swap + verify arch/signature + healthcheck + auto-rollback)
 INSTALL_APPS="/Applications"
 NEED_SUDO_APPS=0
 if [ ! -w "$INSTALL_APPS" ]; then
@@ -337,68 +349,128 @@ if [ ! -w "$INSTALL_APPS" ]; then
   fi
 fi
 TARGET_APP="$INSTALL_APPS/TunLink.app"
+TARGET_BAK="${TARGET_APP}.bak"
+TARGET_STAGE="${TARGET_APP}.new.$$"
 
 BUILT_APP="$APP_DIR/desktop/dist/TunLink.app"
-if [ ! -d "$BUILT_APP" ]; then
+if [ "$REBUILD_APP" = "1" ]; then
+  rm -rf "$BUILT_APP"
+fi
+
+if [ ! -d "$BUILT_APP" ] && [ "$REBUILD_APP" != "1" ]; then
   TMP_DIR="${TMP_DIR:-$(mktemp -d)}"
   TMP_ZIP="$TMP_DIR/TunLink-Desktop-macos-universal.zip"
+  TMP_META="$TMP_DIR/desktop-version.json"
   DOWNLOADED_ZIP=0
+  META_URL=""
   if [ -n "$BOOTSTRAP_HOST" ]; then
     CLEAN_HOST="${BOOTSTRAP_HOST%/}"
     echo "[*] Đang thử tải TunLink.app từ Host Swarm ($CLEAN_HOST)..."
     if curl -fsSL --connect-timeout 6 --max-time 60 -o "$TMP_ZIP" "$CLEAN_HOST/download/TunLink-Desktop-macos-universal.zip" 2>/dev/null; then
+      curl -fsSL --connect-timeout 4 --max-time 10 -o "$TMP_META" "$CLEAN_HOST/download/desktop-version.json" 2>/dev/null || true
       DOWNLOADED_ZIP=1
     fi
   fi
   if [ "$DOWNLOADED_ZIP" = "0" ]; then
     ZIP_URL="https://github.com/tungstalker/tunlink/releases/download/desktop-latest/TunLink-Desktop-macos-universal.zip"
+    META_URL="https://github.com/tungstalker/tunlink/releases/download/desktop-latest/desktop-version.json"
     echo "[*] Đang tải TunLink.app từ GitHub Releases..."
     if curl -fsSL --connect-timeout 8 --max-time 90 -o "$TMP_ZIP" "$ZIP_URL" 2>/dev/null; then
+      curl -fsSL --connect-timeout 4 --max-time 10 -o "$TMP_META" "$META_URL" 2>/dev/null || true
       DOWNLOADED_ZIP=1
     fi
   fi
   if [ "$DOWNLOADED_ZIP" = "1" ]; then
-    rm -rf "$APP_DIR/desktop/dist/TunLink.app"
-    mkdir -p "$APP_DIR/desktop/dist"
-    ditto -x -k "$TMP_ZIP" "$APP_DIR/desktop/dist" || true
+    ZIP_OK=1
+    if [ -s "$TMP_META" ] && command -v shasum >/dev/null 2>&1; then
+      EXP_SHA="$("$NODE_BIN" -e "const d=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));process.stdout.write(String(d?.artifacts?.macosZip?.sha256||'').trim().toLowerCase());" "$TMP_META" 2>/dev/null || true)"
+      if [ -n "$EXP_SHA" ]; then
+        ACT_SHA="$(shasum -a 256 "$TMP_ZIP" | awk '{print tolower($1)}')"
+        if [ "$ACT_SHA" != "$EXP_SHA" ]; then
+          echo "[!] Sai SHA-256 gói TunLink.app ZIP (expected $EXP_SHA, got $ACT_SHA) — bỏ qua ZIP."
+          ZIP_OK=0
+        fi
+      fi
+    fi
+    if [ "$ZIP_OK" = "1" ]; then
+      rm -rf "$BUILT_APP"
+      mkdir -p "$APP_DIR/desktop/dist"
+      ditto -x -k "$TMP_ZIP" "$APP_DIR/desktop/dist" || true
+    fi
   fi
 fi
 
 if [ ! -d "$BUILT_APP" ]; then
   HAS_COMPILER=0
-  if command -v cargo >/dev/null 2>&1; then
+  USE_SWIFT=0
+  if [ "$REBUILD_APP" = "1" ] && xcode-select -p >/dev/null 2>&1 && command -v swiftc >/dev/null 2>&1; then
+    HAS_COMPILER=1
+    USE_SWIFT=1
+  elif command -v cargo >/dev/null 2>&1; then
     HAS_COMPILER=1
   elif xcode-select -p >/dev/null 2>&1 && command -v swiftc >/dev/null 2>&1; then
     HAS_COMPILER=1
+    USE_SWIFT=1
   fi
   if [ "$HAS_COMPILER" = "1" ]; then
-    echo "[*] Build TunLink.app trực tiếp trên máy Mac này..."
-    bash "$APP_DIR/desktop/build-macos.sh" || true
+    echo "[*] Build TunLink.app trực tiếp trên máy Mac này ($(uname -m))..."
+    if [ "$USE_SWIFT" = "1" ]; then
+      bash "$APP_DIR/desktop/build-macos.sh" --swift || true
+    else
+      bash "$APP_DIR/desktop/build-macos.sh" || true
+    fi
   else
     echo "[!] Chưa tải được TunLink.app và máy chưa có Xcode CLT/Rust — TunLink Core vẫn chạy đầy đủ tại http://127.0.0.1:48788"
   fi
 fi
 
+verify_app_bundle() {
+  local app="$1"
+  local bin="$app/Contents/MacOS/TunLink"
+  [ -x "$bin" ] && [ -f "$app/Contents/Info.plist" ] || return 1
+  local want_arch
+  want_arch="$(uname -m)"
+  if command -v lipo >/dev/null 2>&1; then
+    lipo -archs "$bin" 2>/dev/null | grep -qw "$want_arch" || return 1
+  fi
+  if command -v codesign >/dev/null 2>&1; then
+    codesign --verify --strict "$app" >/dev/null 2>&1 || return 1
+  fi
+  return 0
+}
+
+APP_SWAPPED=0
+HAD_PREV_APP=0
 if [ -d "$BUILT_APP" ]; then
-  if [ "$NEED_SUDO_APPS" = "1" ]; then
-    sudo rm -rf "$TARGET_APP"
-    sudo cp -R "$BUILT_APP" "$TARGET_APP"
-    sudo chown -R "$REAL_USER:staff" "$TARGET_APP" 2>/dev/null || true
-    sudo xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
-  else
-    rm -rf "$TARGET_APP"
-    cp -R "$BUILT_APP" "$TARGET_APP"
-    if [ "$(id -u)" -eq 0 ] && [ "$REAL_USER" != "root" ]; then
-      chown -R "$REAL_USER:staff" "$TARGET_APP" 2>/dev/null || true
+  if verify_app_bundle "$BUILT_APP"; then
+    [ -d "$TARGET_APP" ] && HAD_PREV_APP=1
+    if [ "$NEED_SUDO_APPS" = "1" ]; then
+      sudo rm -rf "$TARGET_STAGE" "$TARGET_BAK"
+      sudo cp -R "$BUILT_APP" "$TARGET_STAGE"
+      sudo chown -R "$REAL_USER:staff" "$TARGET_STAGE" 2>/dev/null || true
+      [ "$HAD_PREV_APP" = "1" ] && sudo mv "$TARGET_APP" "$TARGET_BAK"
+      sudo mv "$TARGET_STAGE" "$TARGET_APP"
+      sudo xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
+    else
+      rm -rf "$TARGET_STAGE" "$TARGET_BAK"
+      cp -R "$BUILT_APP" "$TARGET_STAGE"
+      if [ "$(id -u)" -eq 0 ] && [ "$REAL_USER" != "root" ]; then
+        chown -R "$REAL_USER:staff" "$TARGET_STAGE" 2>/dev/null || true
+      fi
+      [ "$HAD_PREV_APP" = "1" ] && mv "$TARGET_APP" "$TARGET_BAK"
+      mv "$TARGET_STAGE" "$TARGET_APP"
+      xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
     fi
-    xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
+    APP_SWAPPED=1
+    FW_BIN="/usr/libexec/ApplicationFirewall/socketfilterfw"
+    if [ -x "$FW_BIN" ] && { [ "$HAVE_SUDO" = "1" ] || [ "$(id -u)" -eq 0 ]; }; then
+      sudo "$FW_BIN" --add "$TARGET_APP" >/dev/null 2>&1 || true
+      sudo "$FW_BIN" --unblockapp "$TARGET_APP" >/dev/null 2>&1 || true
+    fi
+    echo "[OK] Đã cài TunLink.app (atomic swap, đã verify arch & signature) tại: $TARGET_APP"
+  else
+    echo "[!] TunLink.app mới không đạt kiểm tra kiến trúc/chữ ký số — giữ nguyên bản hiện có."
   fi
-  FW_BIN="/usr/libexec/ApplicationFirewall/socketfilterfw"
-  if [ -x "$FW_BIN" ] && { [ "$HAVE_SUDO" = "1" ] || [ "$(id -u)" -eq 0 ]; }; then
-    sudo "$FW_BIN" --add "$TARGET_APP" >/dev/null 2>&1 || true
-    sudo "$FW_BIN" --unblockapp "$TARGET_APP" >/dev/null 2>&1 || true
-  fi
-  echo "[OK] Đã cài TunLink.app tại: $TARGET_APP"
 fi
 
 # 6. Chờ TunLink Core sẵn sàng (tự khởi chạy fallback nếu phiên SSH không có gui/$UID)
@@ -428,9 +500,62 @@ if [ "$CORE_STATUS" != "ONLINE" ]; then
   done
 fi
 
-# 7. Tự mở TunLink.app ngay khi đang ngồi trên màn hình macOS (bỏ qua nếu qua SSH)
+# 7. Tự mở TunLink.app + healthcheck 10 giây + tự động rollback về .bak nếu crash/sinh .ips mới
 if [ -z "${SSH_CONNECTION:-}" ] && [ -d "$TARGET_APP" ]; then
-  run_as_real_user open -a "$TARGET_APP" >/dev/null 2>&1 || true
+  DIAG_DIR="$REAL_HOME/Library/Logs/DiagnosticReports"
+  MARKER_FILE="${TMP_DIR:-/tmp}/.tunlink-launch-marker.$$"
+  touch "$MARKER_FILE" 2>/dev/null || true
+  if [ "$APP_SWAPPED" = "1" ]; then
+    pkill -x TunLink >/dev/null 2>&1 || true
+    sleep 1
+  fi
+  run_as_real_user open -n -a "$TARGET_APP" >/dev/null 2>&1 || run_as_real_user open -a "$TARGET_APP" >/dev/null 2>&1 || true
+  if [ "$APP_SWAPPED" = "1" ]; then
+    APP_HEALTH_OK=1
+    for _ in $(seq 1 5); do
+      sleep 2
+      if ! pgrep -x TunLink >/dev/null 2>&1; then
+        APP_HEALTH_OK=0
+        echo "[!] TunLink.app mới đã thoát/crash trong thời gian healthcheck!"
+        break
+      fi
+      if [ -d "$DIAG_DIR" ] && [ -f "$MARKER_FILE" ]; then
+        NEW_IPS="$(find "$DIAG_DIR" -maxdepth 1 -type f \( -name 'TunLink*.ips' -o -name 'TunLink*.crash' \) -newer "$MARKER_FILE" 2>/dev/null | head -n 1 || true)"
+        if [ -n "$NEW_IPS" ]; then
+          APP_HEALTH_OK=0
+          echo "[!] Phát hiện crash report mới: $NEW_IPS"
+          break
+        fi
+      fi
+      if ! curl -fsS --max-time 2 "http://127.0.0.1:48788/api/health" >/dev/null 2>&1; then
+        APP_HEALTH_OK=0
+        echo "[!] Core healthcheck http://127.0.0.1:48788/api/health thất bại!"
+        break
+      fi
+    done
+    rm -f "$MARKER_FILE" 2>/dev/null || true
+    if [ "$APP_HEALTH_OK" = "0" ] && [ "$HAD_PREV_APP" = "1" ] && [ -d "$TARGET_BAK" ]; then
+      echo "[!] Tự động rollback về bản cũ ($TARGET_BAK)..."
+      pkill -x TunLink >/dev/null 2>&1 || true
+      if [ "$NEED_SUDO_APPS" = "1" ]; then
+        sudo rm -rf "${TARGET_APP}.failed.$$"
+        sudo mv "$TARGET_APP" "${TARGET_APP}.failed.$$" 2>/dev/null || true
+        sudo mv "$TARGET_BAK" "$TARGET_APP"
+        sudo rm -rf "${TARGET_APP}.failed.$$"
+        sudo xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
+      else
+        rm -rf "${TARGET_APP}.failed.$$"
+        mv "$TARGET_APP" "${TARGET_APP}.failed.$$" 2>/dev/null || true
+        mv "$TARGET_BAK" "$TARGET_APP"
+        rm -rf "${TARGET_APP}.failed.$$"
+        xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
+      fi
+      run_as_real_user open -a "$TARGET_APP" >/dev/null 2>&1 || true
+      echo "[OK] Đã rollback về bản cũ và mở lại."
+    elif [ "$APP_HEALTH_OK" = "1" ] && [ -d "$TARGET_BAK" ]; then
+      if [ "$NEED_SUDO_APPS" = "1" ]; then sudo rm -rf "$TARGET_BAK"; else rm -rf "$TARGET_BAK"; fi
+    fi
+  fi
 fi
 
 # Probe Native macOS Remote ports (Screen Sharing :5900 & SSH :22)

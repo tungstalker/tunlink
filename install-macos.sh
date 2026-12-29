@@ -56,6 +56,8 @@ TMP_DIR=""
 cleanup() {
   if [ -n "$SUDO_KEEPALIVE_PID" ]; then
     kill "$SUDO_KEEPALIVE_PID" >/dev/null 2>&1 || true
+    wait "$SUDO_KEEPALIVE_PID" >/dev/null 2>&1 || true
+    SUDO_KEEPALIVE_PID=""
   fi
   if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
     rm -rf "$TMP_DIR" >/dev/null 2>&1 || true
@@ -93,8 +95,16 @@ if [ "$ADMIN_MODE" = "1" ]; then
 fi
 
 if [ "$HAVE_SUDO" = "1" ] && [ "$(id -u)" -ne 0 ]; then
-  (while true; do sudo -n true 2>/dev/null || exit; sleep 45; kill -0 "$$" 2>/dev/null || exit; done) &
+  (
+    trap 'exit 0' TERM INT HUP
+    while kill -0 "$$" 2>/dev/null; do
+      sudo -n true 2>/dev/null || exit 0
+      sleep 15 &
+      wait $! 2>/dev/null || exit 0
+    done
+  ) >/dev/null 2>&1 &
   SUDO_KEEPALIVE_PID=$!
+  disown "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
 fi
 
 # 2. Tìm hoặc tự động cài Node.js 20 LTS (ưu tiên tarball chính thức nodejs.org, không cần chờ Homebrew)
