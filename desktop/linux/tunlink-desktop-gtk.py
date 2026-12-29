@@ -98,7 +98,7 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
     platform: "linux",
     version: "__APP_VERSION__",
     localAgent: __LOCAL_AGENT_JSON__,
-    launchRdp(host, port, username, password) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389, username: String(username || ''), password: String(password || '') }); },
+    launchRdp(host, port, username, password, targetName) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389, username: String(username || ''), password: String(password || ''), targetName: String(targetName || '') }); },
     launchRustDesk(targetId, password) { return post({ cmd: 'launch_rustdesk', targetId: String(targetId || ''), password: String(password || '') }); },
     launchCrossDesk(targetId, password, directAddress) { return post({ cmd: 'launch_crossdesk', targetId: String(targetId || ''), password: String(password || ''), directAddress: String(directAddress || '') }); },
     openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
@@ -471,7 +471,7 @@ def open_local_terminal(cwd_str):
                 continue
 
 
-def launch_native_rdp(host, port, username="", password=""):
+def launch_native_rdp(host, port, username="", password="", target_name=""):
     clean_host = (host or "").strip()
     if not clean_host or len(clean_host) > 253 or not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", clean_host):
         return
@@ -480,34 +480,34 @@ def launch_native_rdp(host, port, username="", password=""):
         return
     clean_user = str(username or "").strip()
     clean_pass = str(password or "")
+    clean_title = re.sub(r'[\r\n"]', "", str(target_name or clean_host)).strip() or clean_host
     rdp_bin = shutil.which("xfreerdp3") or shutil.which("xfreerdp")
-    if rdp_bin:
-        args = [rdp_bin, f"/v:{clean_host}:{port}"]
-        if clean_user:
-            args.append(f"/u:{clean_user}")
-        if clean_pass:
-            args.append(f"/p:{clean_pass}")
-        args.extend(["/cert:ignore", "/dynamic-resolution", "+clipboard", "/gfx:avc444"])
-        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    elif shutil.which("remmina"):
+    if not rdp_bin:
+        return
+    args = [rdp_bin, f"/v:{clean_host}:{port}"]
+    if clean_user:
+        args.append(f"/u:{clean_user}")
+    args.append("/d:")
+    if clean_pass:
+        args.append("/from-stdin")
+    args.extend(["/cert:ignore", "/dynamic-resolution", "+clipboard", "/gfx:avc444", f"/t:TunLink — {clean_title}"])
+    proc = subprocess.Popen(
+        args,
+        stdin=subprocess.PIPE if clean_pass else subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if clean_pass and proc.stdin is not None:
         try:
-            import tempfile
-            fd, rem_path = tempfile.mkstemp(prefix="tunlink-", suffix=".remmina")
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                lines = [
-                    "[remmina]",
-                    f"name=TunLink {clean_host}",
-                    "protocol=RDP",
-                    f"server={clean_host}:{port}",
-                    f"username={clean_user}" if clean_user else "",
-                    "cert_ignore=1",
-                    "resolution_mode=2",
-                    "disableclipboard=0",
-                ]
-                fh.write("\n".join(x for x in lines if x) + "\n")
-            subprocess.Popen(["remmina", "-c", rem_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            proc.stdin.write((clean_pass + "\n").encode("utf-8"))
+            proc.stdin.flush()
         except Exception:
-            subprocess.Popen(["remmina", "-c", f"rdp://{clean_host}:{port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
 
 
 def _copy_text_clipboard_linux(value):
@@ -1242,7 +1242,13 @@ def main():
         elif cmd == "toggle_always_on_top":
             toggle_pin()
         elif cmd == "launch_rdp":
-            launch_native_rdp(msg.get("host") or "", msg.get("port") or 3389, msg.get("username") or "", msg.get("password") or "")
+            launch_native_rdp(
+                msg.get("host") or "",
+                msg.get("port") or 3389,
+                msg.get("username") or "",
+                msg.get("password") or "",
+                msg.get("targetName") or "",
+            )
         elif cmd == "launch_rustdesk":
             launch_native_rustdesk(msg.get("targetId") or "", msg.get("password") or "")
         elif cmd == "launch_crossdesk":

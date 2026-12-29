@@ -301,8 +301,8 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         category: 'remote',
         essential: true,
         requiresAdmin: true,
-        description: 'Cài scrot, xdotool, xclip, python3-pil, freerdp2-x11 cho Remote Web & RDP.',
-        commandHint: 'sudo apt-get install -y scrot xdotool xclip python3-pil freerdp2-x11'
+        description: 'Cài scrot, xdotool, xclip, python3-pil, xvfb, freerdp3-x11 (hoặc freerdp2-x11) cho Remote Web, Wayland Bridge & RDP 0-prompt.',
+        commandHint: 'sudo apt-get install -y scrot xdotool xclip python3-pil xvfb && (sudo apt-get install -y freerdp3-x11 || sudo apt-get install -y freerdp2-x11)'
       },
       {
         id: 'rustdesk',
@@ -744,11 +744,13 @@ async function detectLinuxRemoteTools() {
     const ok = await commandExists('which', [b], 2000);
     if (!ok) missing.push(b);
   }
-  const hasRdp = (await commandExists('which', ['xfreerdp'], 2000)) || (await commandExists('which', ['remmina'], 2000));
-  if (!hasRdp) missing.push('freerdp2-x11');
+  const hasFreeRdp = (await commandExists('which', ['xfreerdp3'], 2000)) || (await commandExists('which', ['xfreerdp'], 2000));
+  if (!hasFreeRdp) missing.push('freerdp3-x11');
+  const hasXvfb = await commandExists('which', ['Xvfb'], 2000);
+  if (!hasXvfb) missing.push('xvfb');
   return {
     installed: missing.length === 0,
-    detail: missing.length === 0 ? 'scrot, xdotool, xclip, RDP' : `Thiếu: ${missing.join(', ')}`
+    detail: missing.length === 0 ? 'scrot, xdotool, xclip, FreeRDP, Xvfb' : `Thiếu: ${missing.join(', ')}`
   };
 }
 
@@ -2268,12 +2270,12 @@ ${wingetCmd}
   if (process.platform === 'linux') {
     if (pkgId === 'remote-tools') {
       const r = await runLinuxAdminShell(
-        'DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y scrot xdotool xclip python3-pil freerdp2-x11',
+        'DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y scrot xdotool xclip python3-pil xvfb && (DEBIAN_FRONTEND=noninteractive apt-get install -y freerdp3-x11 || DEBIAN_FRONTEND=noninteractive apt-get install -y freerdp2-x11)',
         sudoPassword,
         180000
       );
       if (!r.ok) return r;
-      return { ok: true, message: 'Đã cài xong bộ công cụ Remote & Clipboard Ubuntu (scrot, xdotool, xclip, python3-pil, freerdp2-x11)!' };
+      return { ok: true, message: 'Đã cài xong bộ công cụ Remote & Wayland Bridge Ubuntu (scrot, xdotool, xclip, python3-pil, xvfb, FreeRDP)!' };
     }
 
     if (pkgId === 'git') {

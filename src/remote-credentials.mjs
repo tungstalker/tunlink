@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -15,8 +16,38 @@ import {
   generateCrossDeskPassword,
   generateAutoRemotePassword,
   applyLocalRdpCredentials,
-  ensureLocalRdpReady
+  ensureLocalRdpReady,
+  buildLinuxRdpLaunchArgs
 } from './integrations.mjs';
+
+export { buildLinuxRdpLaunchArgs };
+
+function checkPortOpenLocal(port = 3389, timeoutMs = 450) {
+  return new Promise((resolve) => {
+    const p = Number(port) || 3389;
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    const sock = net.createConnection({ host: '127.0.0.1', port: p });
+    const timer = setTimeout(() => {
+      try { sock.destroy(); } catch {}
+      done(false);
+    }, Math.max(100, Number(timeoutMs) || 450));
+    sock.once('connect', () => {
+      clearTimeout(timer);
+      try { sock.destroy(); } catch {}
+      done(true);
+    });
+    sock.once('error', () => {
+      clearTimeout(timer);
+      try { sock.destroy(); } catch {}
+      done(false);
+    });
+  });
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -41,22 +72,6 @@ function buildDirectEndpoint(host, port = CROSSDESK_FALLBACK_DIRECT_PORT) {
   if (!cleanHost) return '';
   const cleanPort = Number(port) > 0 && Number(port) <= 65535 ? Number(port) : CROSSDESK_FALLBACK_DIRECT_PORT;
   return cleanHost.includes(':') ? `[${cleanHost}]:${cleanPort}` : `${cleanHost}:${cleanPort}`;
-}
-
-export function buildLinuxRdpLaunchArgs({ host, port = 3389, username = '', password = '' } = {}) {
-  const cleanHost = String(host || '').trim().replace(/[^a-zA-Z0-9._:-]/g, '');
-  const cleanPort = Number(port) || 3389;
-  const cleanUser = String(username || '').trim();
-  const cleanPass = String(password || '');
-  return [
-    `/v:${cleanHost}:${cleanPort}`,
-    ...(cleanUser ? [`/u:${cleanUser}`] : []),
-    ...(cleanPass ? [`/p:${cleanPass}`] : []),
-    '/cert:ignore',
-    '/dynamic-resolution',
-    '+clipboard',
-    '/gfx:avc444'
-  ];
 }
 
 /**
@@ -140,6 +155,7 @@ export async function ensureUbuntuGnomeRdp({
   sudoPassword = '',
   platform = process.platform,
   execFileFn = execFileAsync,
+  checkPortFn = checkPortOpenLocal,
   fsMod = fs,
   homeDir = os.homedir(),
   uid = typeof process.getuid === 'function' ? process.getuid() : 1000
@@ -154,7 +170,9 @@ export async function ensureUbuntuGnomeRdp({
       ...delegated,
       mode: 'non-linux',
       tlsCertReady: false,
-      tlsCertPath: ''
+      tlsCertPath: '',
+      serviceActive: false,
+      portListening: false
     };
   }
 
@@ -166,6 +184,8 @@ export async function ensureUbuntuGnomeRdp({
   let tlsCertPath = '';
   let userApplied = false;
   let systemApplied = false;
+  let serviceActive = false;
+  let portListening = false;
   const commandsRun = [];
 
   const runExec = async (cmd, args, opts = {}) => {
@@ -213,6 +233,21 @@ export async function ensureUbuntuGnomeRdp({
       await runExec('grdctl', ['rdp', 'set-credentials', user, pass]);
     }
     userApplied = true;
+  } catch {}
+
+  // 2b. Ensure user systemd gnome-remote-desktop.service is active and port is listening
+  try {
+    await runExec('systemctl', ['--user', 'enable', '--now', 'gnome-remote-desktop.service']).catch(() => {});
+    const st1 = await runExec('systemctl', ['--user', 'is-active', 'gnome-remote-desktop.service']).catch(() => ({ stdout: '' }));
+    serviceActive = String(st1?.stdout || '').trim() === 'active';
+    if (!serviceActive) {
+      await runExec('systemctl', ['--user', 'restart', 'gnome-remote-desktop.service']).catch(() => {});
+      const st2 = await runExec('systemctl', ['--user', 'is-active', 'gnome-remote-desktop.service']).catch(() => ({ stdout: '' }));
+      serviceActive = String(st2?.stdout || '').trim() === 'active';
+    }
+  } catch {}
+  try {
+    portListening = Boolean(await checkPortFn(rdpPort, 500));
   } catch {}
 
   // 3. Ubuntu 24.04 --system mode support (when root, passwordless sudo, or sudoPassword provided)
@@ -280,6 +315,12 @@ export async function ensureUbuntuGnomeRdp({
     } catch {}
   }
 
+  if (!portListening && (userApplied || systemApplied)) {
+    try {
+      portListening = Boolean(await checkPortFn(rdpPort, 500));
+    } catch {}
+  }
+
   const appliedToOs = userApplied || systemApplied;
   const mode = userApplied && systemApplied ? 'both' : (systemApplied ? 'system' : (userApplied ? 'user' : 'none'));
   return {
@@ -288,11 +329,13 @@ export async function ensureUbuntuGnomeRdp({
     mode,
     tlsCertReady,
     tlsCertPath,
+    serviceActive,
+    portListening,
     username: user,
     port: rdpPort,
     commandsRun,
     message: appliedToOs
-      ? `Đã bật GNOME Remote Desktop (mode=${mode}, TLS=${tlsCertReady ? 'ok' : 'missing'}) và cấp tài khoản "${user}" trên cổng ${rdpPort}.`
+      ? `Đã bật GNOME Remote Desktop (mode=${mode}, TLS=${tlsCertReady ? 'ok' : 'missing'}, service=${serviceActive ? 'active' : 'inactive'}, port=${portListening ? 'open' : 'closed'}) và cấp tài khoản "${user}" trên cổng ${rdpPort}.`
       : `Đã lưu tài khoản RDP "${user}" trong TunLink (không gọi được grdctl trên máy này).`
   };
 }
@@ -412,18 +455,16 @@ export async function provisionRemoteCredentials({
     }
 
     if (platform === 'linux') {
-      if (rotate || !config.rdpCredentials.password || force) {
-        const nextPw = (rotate || !config.rdpCredentials.password) ? genPwFn() : config.rdpCredentials.password;
-        rdpOsResult = await ensureRdpOsFn({
-          username: config.rdpCredentials.username,
-          password: nextPw,
-          port: Number(config.rdpCredentials.port) || 3389,
-          sudoPassword
-        }).catch(() => ({ appliedToOs: false, mode: 'none', tlsCertReady: false }));
-        if (config.rdpCredentials.password !== nextPw) {
-          config.rdpCredentials.password = nextPw;
-          changed = true;
-        }
+      const nextPw = (rotate || !config.rdpCredentials.password) ? genPwFn() : config.rdpCredentials.password;
+      rdpOsResult = await ensureRdpOsFn({
+        username: config.rdpCredentials.username,
+        password: nextPw,
+        port: Number(config.rdpCredentials.port) || 3389,
+        sudoPassword
+      }).catch(() => ({ appliedToOs: false, mode: 'none', tlsCertReady: false, serviceActive: false, portListening: false }));
+      if (config.rdpCredentials.password !== nextPw) {
+        config.rdpCredentials.password = nextPw;
+        changed = true;
       }
     } else if (platform === 'win32') {
       if (rotate) {
@@ -494,14 +535,22 @@ export async function provisionRemoteCredentials({
   }
 
   const validCdId = isValidCrossDesk9DigitId(config.crossdesk?.id) ? String(config.crossdesk.id).trim() : '';
+  const rdpPortVal = Number(config.rdpCredentials?.port) || defaultRdpPort;
+  const rdpUserVal = config.rdpCredentials?.username || getOsUsername() || '';
+  const rdpPassVal = config.rdpCredentials?.password || '';
   const bundle = {
     rdp: {
       host: primaryIp || lanIp || '',
       lanIp: lanIp || '',
+      lan_ip: lanIp || '',
       tailscaleIp: tailscaleIp || '',
-      port: Number(config.rdpCredentials?.port) || defaultRdpPort,
-      username: config.rdpCredentials?.username || getOsUsername() || '',
-      password: config.rdpCredentials?.password || ''
+      tailscale_ip: tailscaleIp || '',
+      port: rdpPortVal,
+      rdp_port: rdpPortVal,
+      username: rdpUserVal,
+      rdp_user: rdpUserVal,
+      password: rdpPassVal,
+      swarm_rdp_pass: rdpPassVal
     },
     rustdesk: {
       installed: Boolean(rdInfo?.installed || config.rustdesk?.id || config.rustdesk?.password),
@@ -558,6 +607,8 @@ export async function provisionRemoteCredentials({
       appliedToOs: Boolean(rdpOsResult?.appliedToOs),
       mode: rdpOsResult?.mode || 'none',
       tlsCertReady: Boolean(rdpOsResult?.tlsCertReady),
+      serviceActive: Boolean(rdpOsResult?.serviceActive),
+      portListening: Boolean(rdpOsResult?.portListening),
       rdpFileReady: Boolean(rdpReadyInfo?.rdpFileReady),
       rdpFileName: rdpReadyInfo?.rdpFileName || ''
     },

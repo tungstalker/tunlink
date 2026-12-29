@@ -53,7 +53,7 @@ if [[ "${NODE_MAJOR:-0}" -lt 20 ]]; then
   echo "[!] Node.js >= 20 is recommended (current: $NODE_VER)."
 fi
 
-# 3. Desktop Ubuntu remote/clipboard helpers (skip cleanly in cloud/rootless sandboxes)
+# 3. Desktop Ubuntu remote/clipboard/FreeRDP/Xvfb helpers (skip cleanly in cloud/rootless sandboxes)
 if [[ $IS_CLOUD -eq 0 && $CHECK_ONLY -eq 0 ]] && command -v apt-get >/dev/null 2>&1; then
   MISSING_PKGS=()
   for pkg in scrot xdotool xclip; do
@@ -61,20 +61,31 @@ if [[ $IS_CLOUD -eq 0 && $CHECK_ONLY -eq 0 ]] && command -v apt-get >/dev/null 2
       MISSING_PKGS+=("$pkg")
     fi
   done
-  if [[ ${#MISSING_PKGS[@]} -gt 0 ]]; then
+  if ! command -v Xvfb >/dev/null 2>&1; then
+    MISSING_PKGS+=("xvfb")
+  fi
+  NEED_FREERDP=0
+  if ! command -v xfreerdp3 >/dev/null 2>&1 && ! command -v xfreerdp >/dev/null 2>&1; then
+    NEED_FREERDP=1
+  fi
+  if [[ ${#MISSING_PKGS[@]} -gt 0 || $NEED_FREERDP -eq 1 ]]; then
     if [[ "$(id -u)" -eq 0 ]]; then
-      apt-get update -qq && apt-get install -y -qq "${MISSING_PKGS[@]}" || true
+      apt-get update -qq || true
+      [[ ${#MISSING_PKGS[@]} -gt 0 ]] && apt-get install -y -qq "${MISSING_PKGS[@]}" || true
+      [[ $NEED_FREERDP -eq 1 ]] && (apt-get install -y -qq freerdp3-x11 || apt-get install -y -qq freerdp2-x11) || true
     elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-      sudo apt-get update -qq && sudo apt-get install -y -qq "${MISSING_PKGS[@]}" || true
+      sudo apt-get update -qq || true
+      [[ ${#MISSING_PKGS[@]} -gt 0 ]] && sudo apt-get install -y -qq "${MISSING_PKGS[@]}" || true
+      [[ $NEED_FREERDP -eq 1 ]] && (sudo apt-get install -y -qq freerdp3-x11 || sudo apt-get install -y -qq freerdp2-x11) || true
     else
-      echo "[INFO] Optional desktop packages (${MISSING_PKGS[*]}) not installed (no passwordless sudo)."
+      echo "[INFO] Optional desktop packages (${MISSING_PKGS[*]}$([[ $NEED_FREERDP -eq 1 ]] && echo ' freerdp3-x11')) not installed (no passwordless sudo)."
     fi
   fi
 fi
 
 # 4. Report optional runtime tools (zero npm dependencies required)
 echo "--- Optional Tools ---"
-for tool in git npm python3 adb ollama cloudflared scrot xdotool xclip; do
+for tool in git npm python3 adb ollama cloudflared scrot xdotool xclip xfreerdp3 xfreerdp Xvfb; do
   if command -v "$tool" >/dev/null 2>&1; then
     echo "  [OK] $tool -> $(command -v "$tool")"
   else

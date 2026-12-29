@@ -5278,11 +5278,21 @@ function isWaylandTargetNode(node) {
   return node.isWayland === true || String(node.sessionType || '').toLowerCase() === 'wayland';
 }
 
+function isMobileWebClient() {
+  const ua = String(navigator.userAgent || '').toLowerCase();
+  return /android|iphone|ipad|ipod|mobile/.test(ua);
+}
+
+function canSpawnNativeRdpOnViewer() {
+  if (window.__TUNLINK_DESKTOP__?.launchRdp) return true;
+  if (isMobileWebClient()) return false;
+  return isViewingOnSameNode(meshData?.selfNodeId);
+}
+
 window.openRemoteDesktop = function (nodeId, nodeName, opts = {}) {
   const targetNode = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
-  if (!opts?.forceWeb && !isViewingOnSameNode(nodeId) && isWaylandTargetNode(targetNode)) {
-    const label = nodeName || targetNode?.nodeName || nodeId;
-    showToast(`⚡ ${label} đang chạy GNOME Wayland — tự động chuyển sang RDP 60 FPS!`);
+  if (!opts?.forceWeb && !isViewingOnSameNode(nodeId) && isWaylandTargetNode(targetNode) && canSpawnNativeRdpOnViewer()) {
+    showToast('Đích chạy Wayland → tự mở RDP 60fps trực tiếp');
     window.quickConnectRdp(nodeId, { fromWaylandFallback: true });
     return;
   }
@@ -5350,11 +5360,21 @@ async function scheduleRemoteFrame(immediate = false) {
           return;
         }
         if (err?.code === 'WAYLAND_NOT_SUPPORTED' || /wayland/i.test(err?.error || '')) {
-          const waylandNodeId = remoteState.nodeId;
-          const waylandNodeName = remoteState.nodeName;
-          closeRemoteDesktop();
-          showToast(`⚡ ${waylandNodeName || 'Máy đích'} đang chạy Wayland — tự động chuyển sang RDP 60 FPS!`);
-          window.quickConnectRdp(waylandNodeId, { fromWaylandFallback: true });
+          if (canSpawnNativeRdpOnViewer()) {
+            const waylandNodeId = remoteState.nodeId;
+            closeRemoteDesktop();
+            showToast('Đích chạy Wayland → tự mở RDP 60fps trực tiếp');
+            window.quickConnectRdp(waylandNodeId, { fromWaylandFallback: true });
+            return;
+          }
+          const ov = document.getElementById('remote-overlay-msg');
+          const ovTxt = document.getElementById('remote-overlay-text');
+          const ovActs = document.getElementById('remote-overlay-actions');
+          if (ovTxt) ovTxt.textContent = 'Máy đích chạy Wayland — Web-RDP bridge chưa sẵn sàng trên node này. Dùng nút RDP 60fps hoặc CrossDesk bên dưới.';
+          if (ovActs) ovActs.classList.remove('hidden');
+          document.getElementById('remote-img')?.classList.add('hidden');
+          ov?.classList.remove('hidden');
+          document.getElementById('remote-meta').textContent = 'Wayland Bridge chưa bật';
           return;
         }
         const ov = document.getElementById('remote-overlay-msg');
@@ -5799,7 +5819,8 @@ document.getElementById('rdp-connect-form').addEventListener('submit', async (e)
         username: document.getElementById('rdp-user').value.trim(),
         password: document.getElementById('rdp-pass').value,
         applyOnTarget: document.getElementById('rdp-apply-target').checked,
-        saveForPeer: document.getElementById('rdp-save-peer').checked
+        saveForPeer: document.getElementById('rdp-save-peer').checked,
+        allowRemminaFallback: Boolean(document.getElementById('rdp-allow-remmina')?.checked)
       })
     });
     const data = await safeReadJson(res);
@@ -6083,6 +6104,10 @@ window.quickConnectRdp = async function (nodeId, opts = {}) {
         handleControlPermissionError(res, data, nodeId, node.nodeName || '', () => window.quickConnectRdp(nodeId, opts), 'remote.rdp');
         return;
       }
+      if (data?.code === 'FREERDP_NOT_INSTALLED' || data?.needFreeRdpInstall) {
+        showToast(`⚠️ ${data.error || 'Chưa cài xfreerdp3 / xfreerdp.'}`);
+        return;
+      }
       return window.openRdpModal(nodeId);
     }
     if (data.needsManualCredentials || data.fallbackToModal) {
@@ -6090,7 +6115,7 @@ window.quickConnectRdp = async function (nodeId, opts = {}) {
     }
     if (data.clientSideOnly && data.rdpFileUrl) {
       if (window.__TUNLINK_DESKTOP__?.launchRdp && data.host) {
-        window.__TUNLINK_DESKTOP__.launchRdp(data.host, Number(data.port) || 3389, data.username || '', data.password || '');
+        window.__TUNLINK_DESKTOP__.launchRdp(data.host, Number(data.port) || 3389, data.username || '', data.password || '', data.nodeName || '');
         showToast(`⚡ Đã mở Remote Desktop tới ${data.nodeName} (${data.target})${data.username && data.password ? ' [Tự đăng nhập]' : ''}!`);
         return;
       }

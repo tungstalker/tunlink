@@ -40,7 +40,7 @@ const DESKTOP_BRIDGE_TEMPLATE: &str = r#"
     isDesktop: true,
     platform: "__APP_PLATFORM__",
     version: "__APP_VERSION__",
-    launchRdp(host, port) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389 }); },
+    launchRdp(host, port, username, password, targetName) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389, username: String(username || ''), password: String(password || ''), targetName: String(targetName || '') }); },
     openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
     openTerminal(cwd) { return post({ cmd: 'open_terminal', cwd: String(cwd || '') }); },
     downloadFile(url, fileName) { return post({ cmd: 'download_file', url: String(url || ''), path: String(fileName || '') }); },
@@ -495,6 +495,9 @@ struct IpcMessage {
     clear_picker: Option<bool>,
     host: Option<String>,
     port: Option<u16>,
+    username: Option<String>,
+    password: Option<String>,
+    target_name: Option<String>,
     path: Option<String>,
     cwd: Option<String>,
 }
@@ -1068,18 +1071,36 @@ fn is_safe_host(host: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
 }
 
-fn launch_native_rdp(host: &str, port: u16) -> Result<(), String> {
+fn launch_native_rdp(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    target_name: &str,
+) -> Result<(), String> {
     let clean_host = host.trim();
     if !is_safe_host(clean_host) || port == 0 {
         return Err("Địa chỉ hoặc cổng RDP không hợp lệ.".to_string());
     }
+    let clean_user = username.trim();
+    let clean_pass = password;
+    let clean_title = target_name
+        .replace(['\r', '\n', '"'], "")
+        .trim()
+        .to_string();
+    let title = if clean_title.is_empty() { clean_host.to_string() } else { clean_title };
     #[cfg(target_os = "windows")]
     {
-        let target = if port == 3389 {
-            format!("/v:{}", clean_host)
-        } else {
-            format!("/v:{}:{}", clean_host, port)
-        };
+        if !clean_user.is_empty() && !clean_pass.is_empty() {
+            let _ = Command::new("cmdkey.exe")
+                .args([
+                    &format!("/generic:TERMSRV/{}", clean_host),
+                    &format!("/user:{}", clean_user),
+                    &format!("/pass:{}", clean_pass),
+                ])
+                .spawn();
+        }
+        let target = format!("/v:{}:{}", clean_host, port);
         Command::new("mstsc.exe")
             .arg(target)
             .spawn()
@@ -1095,14 +1116,47 @@ fn launch_native_rdp(host: &str, port: u16) -> Result<(), String> {
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
-        let rdp_uri = format!("rdp://{}:{}", clean_host, port);
-        if Command::new("remmina").args(["-c", &rdp_uri]).spawn().is_err() {
-            let target = format!("/v:{}:{}", clean_host, port);
-            Command::new("xfreerdp")
-                .arg(target)
-                .spawn()
-                .map_err(|e| format!("Không mở được Remmina/xfreerdp: {}", e))?;
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut last_err = String::new();
+        for bin in ["xfreerdp3", "xfreerdp"] {
+            let mut cmd = Command::new(bin);
+            cmd.arg(format!("/v:{}:{}", clean_host, port));
+            if !clean_user.is_empty() {
+                cmd.arg(format!("/u:{}", clean_user));
+            }
+            cmd.arg("/d:");
+            if !clean_pass.is_empty() {
+                cmd.arg("/from-stdin");
+                cmd.stdin(Stdio::piped());
+            } else {
+                cmd.stdin(Stdio::null());
+            }
+            cmd.args([
+                "/cert:ignore",
+                "/dynamic-resolution",
+                "+clipboard",
+                "/gfx:avc444",
+                &format!("/t:TunLink — {}", title),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+            match cmd.spawn() {
+                Ok(mut child) => {
+                    if !clean_pass.is_empty() {
+                        if let Some(mut stdin) = child.stdin.take() {
+                            let _ = stdin.write_all(format!("{}\n", clean_pass).as_bytes());
+                            let _ = stdin.flush();
+                        }
+                    }
+                    return Ok(());
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                }
+            }
         }
+        return Err(format!("Không mở được xfreerdp3/xfreerdp: {}", last_err));
     }
     Ok(())
 }
@@ -1998,7 +2052,13 @@ fn main() {
                         }
                         "launch_rdp" => {
                             if let Some(h) = msg.host {
-                                let _ = launch_native_rdp(&h, msg.port.unwrap_or(3389));
+                                let _ = launch_native_rdp(
+                                    &h,
+                                    msg.port.unwrap_or(3389),
+                                    msg.username.as_deref().unwrap_or(""),
+                                    msg.password.as_deref().unwrap_or(""),
+                                    msg.target_name.as_deref().unwrap_or(""),
+                                );
                             }
                         }
                         "open_local_folder" => {

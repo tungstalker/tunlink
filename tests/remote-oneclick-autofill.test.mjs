@@ -109,7 +109,7 @@ test('UI, Desktop bridge, and installers include 1-click auto-fill, target popup
   assert.match(gtkPy, /def launch_native_crossdesk\(/);
   assert.match(gtkPy, /launchRustDesk\(targetId, password\)/);
   assert.match(gtkPy, /launchCrossDesk\(targetId, password, directAddress\)/);
-  assert.match(gtkPy, /launchRdp\(host, port, username, password\)/);
+  assert.match(gtkPy, /launchRdp\(host, port, username, password(?:, targetName)?\)/);
 
   assert.match(ubuntuSh, /freerdp2-x11/);
   assert.match(ubuntuSh, /grdctl rdp enable/);

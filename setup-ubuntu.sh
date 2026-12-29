@@ -14,10 +14,11 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 echo "[OK] Node.js: $(node -v)"
 
-# Cai cong cu nhe cho Remote Desktop, Clipboard & Native Desktop App (GTK + WebKit2GTK)
+# Cai cong cu nhe cho Remote Desktop, Clipboard, Wayland Bridge & Native Desktop App (GTK + WebKit2GTK)
 if command -v apt-get >/dev/null 2>&1; then
-  echo "[*] Dang kiem tra cong cu Remote Man hinh & WebKit2GTK cho App Desktop..."
-  sudo apt-get update -qq && sudo apt-get install -y -qq scrot xdotool xclip freerdp2-x11 python3-gi gir1.2-webkit2-4.1 gir1.2-ayatanaappindicator3-0.1 >/dev/null 2>&1 || true
+  echo "[*] Dang kiem tra cong cu Remote Man hinh, FreeRDP & WebKit2GTK cho App Desktop..."
+  sudo apt-get update -qq && sudo apt-get install -y -qq scrot xdotool xclip xvfb python3-gi gir1.2-webkit2-4.1 gir1.2-ayatanaappindicator3-0.1 >/dev/null 2>&1 || true
+  sudo apt-get install -y -qq freerdp3-x11 >/dev/null 2>&1 || sudo apt-get install -y -qq freerdp2-x11 >/dev/null 2>&1 || true
 fi
 
 # Mo tuong lua UFW neu dang bat
@@ -36,6 +37,7 @@ fi
 if command -v grdctl >/dev/null 2>&1; then
   grdctl rdp disable-view-only >/dev/null 2>&1 || true
   grdctl rdp enable >/dev/null 2>&1 || true
+  systemctl --user enable --now gnome-remote-desktop.service >/dev/null 2>&1 || true
 fi
 
 # Cai systemd user service de tu dong chay khi dang nhap Ubuntu

@@ -57,14 +57,25 @@ export function normalizeRemoteCredentialBundle(raw = {}) {
   const rdp = src.rdp && typeof src.rdp === 'object' ? src.rdp : {};
   const rd = src.rustdesk && typeof src.rustdesk === 'object' ? src.rustdesk : {};
   const cd = src.crossdesk && typeof src.crossdesk === 'object' ? src.crossdesk : {};
+  const lanIp = String(rdp.lanIp || rdp.lan_ip || '').trim();
+  const tailscaleIp = String(rdp.tailscaleIp || rdp.tailscale_ip || '').trim();
+  const rawPort = Number(rdp.port || rdp.rdp_port);
+  const port = rawPort > 0 && rawPort <= 65535 ? rawPort : 3389;
+  const username = String(rdp.username || rdp.rdp_user || '').trim();
+  const password = String(rdp.password || rdp.swarm_rdp_pass || '');
   return {
     rdp: {
       host: String(rdp.host || '').trim(),
-      lanIp: String(rdp.lanIp || '').trim(),
-      tailscaleIp: String(rdp.tailscaleIp || '').trim(),
-      port: Number(rdp.port) > 0 && Number(rdp.port) <= 65535 ? Number(rdp.port) : 3389,
-      username: String(rdp.username || '').trim(),
-      password: String(rdp.password || '')
+      lanIp,
+      lan_ip: lanIp,
+      tailscaleIp,
+      tailscale_ip: tailscaleIp,
+      port,
+      rdp_port: port,
+      username,
+      rdp_user: username,
+      password,
+      swarm_rdp_pass: password
     },
     rustdesk: {
       installed: Boolean(rd.installed),

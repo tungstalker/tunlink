@@ -1362,38 +1362,90 @@ export async function applyLocalRdpCredentials({ username, password, port = 3389
   };
 }
 
+const windowsCmdkeyTimers = new Map();
+
+export function buildLinuxRdpLaunchArgs({
+  host,
+  port = 3389,
+  username = '',
+  password = '',
+  targetName = '',
+  useStdin = true
+} = {}) {
+  const cleanHost = String(host || '').trim().replace(/[^a-zA-Z0-9._:-]/g, '');
+  const cleanPort = Number(port) || 3389;
+  const cleanUser = String(username || '').trim();
+  const cleanPass = String(password || '');
+  const cleanTitle = String(targetName || cleanHost).replace(/[\r\n"]/g, '').trim() || cleanHost;
+  const stdinAuth = Boolean(useStdin && cleanPass);
+  return [
+    `/v:${cleanHost}:${cleanPort}`,
+    ...(cleanUser ? [`/u:${cleanUser}`] : []),
+    '/d:',
+    ...(stdinAuth ? ['/from-stdin'] : []),
+    ...(!stdinAuth && cleanPass ? [`/p:${cleanPass}`] : []),
+    '/cert:ignore',
+    '/dynamic-resolution',
+    '+clipboard',
+    '/gfx:avc444',
+    `/t:TunLink — ${cleanTitle}`
+  ];
+}
+
+export async function findLinuxFreeRdpBin({ execFileFn = execFileAsync } = {}) {
+  for (const freerdpBin of ['xfreerdp3', 'xfreerdp']) {
+    try {
+      await execFileFn('which', [freerdpBin], { timeout: 2000 });
+      return freerdpBin;
+    } catch {}
+  }
+  return '';
+}
+
 export async function launchRdpWithCredentials({
   host,
   port = 3389,
   username = '',
   password = '',
-  targetPlatform = ''
+  targetPlatform = '',
+  targetName = '',
+  allowRemminaFallback = false,
+  platform = process.platform,
+  spawnFn = spawn,
+  execFileFn = execFileAsync
 }) {
   const cleanHost = String(host || '').trim().replace(/[^a-zA-Z0-9._:-]/g, '');
   const cleanPort = Number(port) || (targetPlatform === 'darwin' ? 5900 : 3389);
   const cleanUser = String(username || '').trim();
   const cleanPass = String(password || '');
+  const cleanTitle = String(targetName || cleanHost).replace(/[\r\n"]/g, '').trim() || cleanHost;
   if (!cleanHost) throw new Error('Thiếu địa chỉ IP hoặc Tailscale IP của máy đích.');
 
   // Windows Client
-  if (process.platform === 'win32') {
+  if (platform === 'win32') {
     if (targetPlatform === 'darwin' && cleanPort === 5900) {
       const vncUrl = cleanUser
         ? `vnc://${encodeURIComponent(cleanUser)}@${cleanHost}:${cleanPort}`
         : `vnc://${cleanHost}:${cleanPort}`;
-      spawn('cmd.exe', ['/c', 'start', '', vncUrl], { detached: true, stdio: 'ignore' }).unref();
+      spawnFn('cmd.exe', ['/c', 'start', '', vncUrl], { detached: true, stdio: 'ignore' }).unref();
       return { ok: true, client: 'vnc', target: `${cleanHost}:${cleanPort}` };
     }
 
-    // Store credential in Windows Credential Manager for seamless auto-login via mstsc.exe
+    const existingTimer = windowsCmdkeyTimers.get(cleanHost);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      windowsCmdkeyTimers.delete(cleanHost);
+    }
+
+    // Store credential in Windows Credential Manager for zero-prompt auto-login via mstsc.exe
     if (cleanUser && cleanPass) {
-      await execFileAsync(
+      await execFileFn(
         'cmdkey.exe',
         [`/generic:TERMSRV/${cleanHost}`, `/user:${cleanUser}`, `/pass:${cleanPass}`],
         { timeout: 4000, windowsHide: true }
       ).catch(() => {});
       if (cleanPort !== 3389) {
-        await execFileAsync(
+        await execFileFn(
           'cmdkey.exe',
           [`/generic:TERMSRV/${cleanHost}:${cleanPort}`, `/user:${cleanUser}`, `/pass:${cleanPass}`],
           { timeout: 4000, windowsHide: true }
@@ -1401,23 +1453,19 @@ export async function launchRdpWithCredentials({
       }
     }
 
-    const rdpPath = path.join(os.tmpdir(), `tunlink-${crypto.randomBytes(4).toString('hex')}.rdp`);
-    const lines = [
-      `full address:s:${cleanHost}:${cleanPort}`,
-      'screen mode id:i:2',
-      'smart sizing:i:1',
-      'dynamic resolution:i:1',
-      'redirectclipboard:i:1',
-      'authentication level:i:2',
-      'enablecredsspsupport:i:1',
-      'negotiate security layer:i:1',
-      cleanUser ? `username:s:${cleanUser}` : '',
-      cleanUser && cleanPass ? 'prompt for credentials:i:0' : 'prompt for credentials:i:1'
-    ].filter(Boolean);
+    spawnFn('mstsc.exe', [`/v:${cleanHost}:${cleanPort}`], { detached: true, stdio: 'ignore' }).unref();
 
-    fs.writeFileSync(rdpPath, lines.join('\r\n') + '\r\n', 'utf8');
-    spawn('mstsc.exe', [rdpPath], { detached: true, stdio: 'ignore' }).unref();
-    setTimeout(() => { try { fs.unlinkSync(rdpPath); } catch {} }, 60000);
+    if (cleanUser && cleanPass) {
+      const cleanupTimer = setTimeout(() => {
+        windowsCmdkeyTimers.delete(cleanHost);
+        execFileFn('cmdkey.exe', [`/delete:TERMSRV/${cleanHost}`], { timeout: 4000, windowsHide: true }).catch(() => {});
+        if (cleanPort !== 3389) {
+          execFileFn('cmdkey.exe', [`/delete:TERMSRV/${cleanHost}:${cleanPort}`], { timeout: 4000, windowsHide: true }).catch(() => {});
+        }
+      }, 30000);
+      if (typeof cleanupTimer.unref === 'function') cleanupTimer.unref();
+      windowsCmdkeyTimers.set(cleanHost, cleanupTimer);
+    }
 
     return {
       ok: true,
@@ -1428,12 +1476,12 @@ export async function launchRdpWithCredentials({
   }
 
   // macOS Client
-  if (process.platform === 'darwin') {
+  if (platform === 'darwin') {
     if (targetPlatform === 'darwin' || cleanPort === 5900) {
       const auth = cleanUser
         ? `${encodeURIComponent(cleanUser)}${cleanPass ? ':' + encodeURIComponent(cleanPass) : ''}@`
         : '';
-      spawn('open', [`vnc://${auth}${cleanHost}:${cleanPort}`], { detached: true, stdio: 'ignore' }).unref();
+      spawnFn('open', [`vnc://${auth}${cleanHost}:${cleanPort}`], { detached: true, stdio: 'ignore' }).unref();
       return { ok: true, client: 'macOS Screen Sharing', target: `${cleanHost}:${cleanPort}` };
     }
     const rdpPath = path.join(os.tmpdir(), `tunlink-${crypto.randomBytes(4).toString('hex')}.rdp`);
@@ -1443,53 +1491,70 @@ export async function launchRdpWithCredentials({
       'redirectclipboard:i:1'
     ].filter(Boolean);
     fs.writeFileSync(rdpPath, lines.join('\n') + '\n', 'utf8');
-    spawn('open', [rdpPath], { detached: true, stdio: 'ignore' }).unref();
+    spawnFn('open', [rdpPath], { detached: true, stdio: 'ignore' }).unref();
     setTimeout(() => { try { fs.unlinkSync(rdpPath); } catch {} }, 60000);
     return { ok: true, client: 'macOS RDP', target: `${cleanHost}:${cleanPort}` };
   }
 
-  // Linux / Ubuntu Client
+  // Linux / Ubuntu Client — zero-prompt xfreerdp3 (fallback xfreerdp) with stdin password piping
   const env = linuxGuiEnv();
-  // Prefer xfreerdp3 (fallback xfreerdp) with AVC444 gfx & direct auto-login (/u /p)
-  for (const freerdpBin of ['xfreerdp3', 'xfreerdp']) {
+  const freerdpBin = await findLinuxFreeRdpBin({ execFileFn });
+  if (freerdpBin) {
+    const useStdin = Boolean(cleanPass);
+    const args = buildLinuxRdpLaunchArgs({
+      host: cleanHost,
+      port: cleanPort,
+      username: cleanUser,
+      password: cleanPass,
+      targetName: cleanTitle,
+      useStdin
+    });
+    const child = spawnFn(freerdpBin, args, {
+      detached: true,
+      stdio: [useStdin ? 'pipe' : 'ignore', 'ignore', 'ignore'],
+      env
+    });
+    if (useStdin && child?.stdin) {
+      child.stdin.on?.('error', () => {});
+      child.stdin.write(`${cleanPass}\n`);
+      child.stdin.end();
+    }
+    child?.unref?.();
+    return {
+      ok: true,
+      client: freerdpBin,
+      target: `${cleanHost}:${cleanPort}`,
+      autoLogin: Boolean(cleanUser && cleanPass),
+      stdinAuth: useStdin
+    };
+  }
+
+  // Optional manual fallback ONLY when explicitly requested from the gear (⚙️) modal
+  if (allowRemminaFallback) {
     try {
-      await execFileAsync('which', [freerdpBin], { timeout: 2000 });
-      const args = [
-        `/v:${cleanHost}:${cleanPort}`,
-        ...(cleanUser ? [`/u:${cleanUser}`] : []),
-        ...(cleanPass ? [`/p:${cleanPass}`] : []),
-        '/cert:ignore',
-        '/dynamic-resolution',
-        '+clipboard',
-        '/gfx:avc444'
-      ];
-      spawn(freerdpBin, args, { detached: true, stdio: 'ignore', env }).unref();
-      return { ok: true, client: freerdpBin, target: `${cleanHost}:${cleanPort}`, autoLogin: Boolean(cleanUser && cleanPass) };
+      await execFileFn('which', ['remmina'], { timeout: 2000 });
+      const remPath = path.join(os.tmpdir(), `tunlink-${crypto.randomBytes(4).toString('hex')}.remmina`);
+      const proto = targetPlatform === 'darwin' && cleanPort === 5900 ? 'VNC' : 'RDP';
+      const remContent = [
+        '[remmina]',
+        `name=TunLink ${cleanTitle}`,
+        `protocol=${proto}`,
+        `server=${cleanHost}:${cleanPort}`,
+        cleanUser ? `username=${cleanUser}` : '',
+        'cert_ignore=1',
+        'resolution_mode=2',
+        'disableclipboard=0'
+      ].filter(Boolean).join('\n') + '\n';
+      fs.writeFileSync(remPath, remContent, 'utf8');
+      spawnFn('remmina', ['-c', remPath], { detached: true, stdio: 'ignore', env }).unref();
+      setTimeout(() => { try { fs.unlinkSync(remPath); } catch {} }, 60000);
+      return { ok: true, client: 'remmina', target: `${cleanHost}:${cleanPort}`, autoLogin: false, fallback: true };
     } catch {}
   }
 
-  // Fallback to Remmina (pre-installed on Ubuntu!)
-  try {
-    await execFileAsync('which', ['remmina'], { timeout: 2000 });
-    const remPath = path.join(os.tmpdir(), `tunlink-${crypto.randomBytes(4).toString('hex')}.remmina`);
-    const proto = targetPlatform === 'darwin' && cleanPort === 5900 ? 'VNC' : 'RDP';
-    const remContent = [
-      '[remmina]',
-      `name=TunLink ${cleanHost}`,
-      `protocol=${proto}`,
-      `server=${cleanHost}:${cleanPort}`,
-      cleanUser ? `username=${cleanUser}` : '',
-      'cert_ignore=1',
-      'resolution_mode=2',
-      'disableclipboard=0'
-    ].filter(Boolean).join('\n') + '\n';
-    fs.writeFileSync(remPath, remContent, 'utf8');
-    spawn('remmina', ['-c', remPath], { detached: true, stdio: 'ignore', env }).unref();
-    setTimeout(() => { try { fs.unlinkSync(remPath); } catch {} }, 60000);
-    return { ok: true, client: 'remmina', target: `${cleanHost}:${cleanPort}` };
-  } catch {}
-
-  throw new Error('Ubuntu chưa cài Remmina hoặc FreeRDP. Cài nhanh: sudo apt install -y freerdp3-x11 freerdp2-x11 remmina');
+  const err = new Error('Ubuntu chưa cài xfreerdp3 / xfreerdp (FreeRDP) để mở RDP tự động không hỏi mật khẩu. Cài nhanh: sudo apt install -y freerdp3-x11 (hoặc freerdp2-x11).');
+  err.code = 'FREERDP_NOT_INSTALLED';
+  throw err;
 }
 
 /**

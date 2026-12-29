@@ -192,7 +192,9 @@ import {
   updatePowerGuardPolicy,
   getActiveDesktopWindow,
   listDesktopWindows,
-  focusDesktopWindow
+  focusDesktopWindow,
+  waylandRdpBridge,
+  closeWaylandRdpBridges
 } from './control.mjs';
 import {
   detectRustDesk,
@@ -496,7 +498,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.232';
+let APP_VERSION = '5.25.233';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -2494,6 +2496,108 @@ async function runBoundedRotation({ reason = 'control-revoked' } = {}) {
   } catch (err) {
     return { ok: false, error: err?.message || 'rotate failed', reason };
   }
+}
+
+async function triggerRdpProvisionAndSync({ reason = 'control-grant', force = true } = {}) {
+  const lanIp = getPrimaryLanIp() || '127.0.0.1';
+  const tailscaleIp = await getLocalTailscaleIpBestEffort();
+  const osCreds = getSavedOsCredentials({ dataDir: DATA_DIR });
+  try {
+    const out = await provisionRemoteCredentials({
+      kind: 'rdp',
+      config,
+      saveConfig,
+      dataDir: DATA_DIR,
+      lanIp,
+      tailscaleIp,
+      osCredentials: osCreds,
+      force,
+      ignoreSyncFlag: false,
+      localVault: remoteVault,
+      syncToHostFn: syncOwnRemoteCredentialsToHostVault
+    });
+    invalidateSystemProfileCache();
+    return out;
+  } catch (err) {
+    return { ok: false, error: err?.message || 'rdp provision failed', reason };
+  }
+}
+
+function getLocalWaylandRdpFallback() {
+  const port = Number(config.rdpCredentials?.port) || 3389;
+  const username = String(config.rdpCredentials?.username || getOsUsername() || '').trim();
+  const password = String(config.rdpCredentials?.password || '');
+  if (!username || !password) return null;
+  return { key: 'local-wayland', host: '127.0.0.1', port, username, password };
+}
+
+async function resolveTargetWaylandBridgeOpts(resolved) {
+  if (!resolved || resolved.isSelf || !resolved.node) return null;
+  const targetId = resolved.node.nodeId;
+  const peer = resolved.peer || null;
+  const fallbackHost = resolved.node.routeType === 'tailscale' && (resolved.node.tailscaleIp || peer?.tailscaleIp)
+    ? (resolved.node.tailscaleIp || peer.tailscaleIp)
+    : (resolved.node.lanIp || peer?.lanIp || resolved.node.tailscaleIp || peer?.tailscaleIp || '');
+  let controlAllowed = false;
+  try {
+    const aclRes = await peerFetch(resolved, '/api/control-acl/status', { timeoutMs: 3500 });
+    if (aclRes.ok) {
+      const aclData = await aclRes.json().catch(() => ({}));
+      controlAllowed = aclData.allowed === true && aclData.control_granted !== false;
+    }
+  } catch {
+    controlAllowed = resolved.node.callerControlAllowed === true && peer?.control_granted !== false;
+  }
+  if (!controlAllowed) return null;
+
+  let vaultEntry = await remoteVault.getCredentials(targetId).catch(() => null);
+  let rdp = vaultEntry?.credentials?.rdp || null;
+  let host = String(rdp?.host || rdp?.lan_ip || rdp?.tailscale_ip || fallbackHost || '').trim();
+  let port = Number(rdp?.rdp_port || rdp?.port || resolved.node.rdp?.port || 3389);
+  let username = String(rdp?.rdp_user || rdp?.username || peer?.savedRdp?.username || resolved.node.osUser || '').trim();
+  let password = String(rdp?.swarm_rdp_pass || rdp?.password || peer?.savedRdp?.password || '');
+
+  if ((!username || !password) && resolved.node.online) {
+    try {
+      const credRes = await peerFetch(resolved, '/api/integrations/peer-creds?autoProvision=1', { timeoutMs: 5000 });
+      if (credRes.ok) {
+        const remoteCreds = await credRes.json().catch(() => ({}));
+        if (!username) username = String(remoteCreds.rdp?.rdp_user || remoteCreds.rdp?.username || '').trim();
+        if (!password) password = String(remoteCreds.rdp?.swarm_rdp_pass || remoteCreds.rdp?.password || '');
+        if (remoteCreds.rdp?.port || remoteCreds.rdp?.rdp_port) {
+          port = Number(remoteCreds.rdp.rdp_port || remoteCreds.rdp.port) || port;
+        }
+        if (username && password) {
+          await remoteVault.upsertCredentials({
+            nodeId: targetId,
+            nodeName: resolved.node.nodeName || targetId,
+            platform: resolved.node.platform || 'linux',
+            sessionType: resolved.node.sessionType || 'wayland',
+            credentials: {
+              ...(vaultEntry?.credentials || {}),
+              rdp: {
+                host: fallbackHost || host,
+                lanIp: resolved.node.lanIp || peer?.lanIp || '',
+                tailscaleIp: resolved.node.tailscaleIp || peer?.tailscaleIp || '',
+                port,
+                username,
+                password
+              }
+            }
+          }).catch(() => {});
+        }
+      }
+    } catch {}
+  }
+
+  if (!host || !username || !password) return null;
+  return {
+    key: `peer-${targetId}`,
+    host: fallbackHost || host,
+    port,
+    username,
+    password
+  };
 }
 
 function enforceProfileAuth({ req, res, profileSlug = 'default', password = '', mcpActor = null, allowHostLocalBypass = false, isPeerRoute = false }) {
@@ -9714,8 +9818,10 @@ async function handleRequestInner(req, res) {
           nodeName: inc.fromNodeName,
           grantedBy: 'join-approve'
         });
+        triggerRdpProvisionAndSync({ reason: 'join-approve' }).catch(() => {});
       } else {
         revokePeerControl(config, inc.fromNodeId);
+        clearCachedPeerRemoteCreds(inc.fromNodeId);
       }
       saveConfig(config);
       pairing.deleteJoinIncoming(reqId);
@@ -18938,6 +19044,7 @@ async function handleRequestInner(req, res) {
         saveConfig(config);
         agentTunnel.notifyControlAcl(body.nodeId, true);
         desktopTunnelClient.pushProfilesNow().catch(() => {});
+        triggerRdpProvisionAndSync({ reason: 'control-acl-grant' }).catch(() => {});
         return sendJson(res, 200, {
           ok: true,
           entry: result.entry,
@@ -18953,6 +19060,7 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req);
         const result = revokePeerControl(config, body.nodeId);
         saveConfig(config);
+        clearCachedPeerRemoteCreds(body.nodeId);
         agentTunnel.notifyControlAcl(body.nodeId, false);
         desktopTunnelClient.pushProfilesNow().catch(() => {});
         const rotated = await runBoundedRotation({ reason: 'control-revoked' });
@@ -19140,6 +19248,7 @@ async function handleRequestInner(req, res) {
             saveConfig(config);
             agentTunnel.notifyControlAcl(updated.from_node_id, true);
             desktopTunnelClient.pushProfilesNow().catch(() => {});
+            triggerRdpProvisionAndSync({ reason: 'access-request-approved' }).catch(() => {});
           }
           // Push result back to requester node (best-effort)
           const fromResolved = findLinkedTarget(updated.from_node_id, null);
@@ -20496,16 +20605,23 @@ async function handleRequestInner(req, res) {
         if (resolved.isSelf) {
           let frame;
           try {
-            frame = await captureScreenJpeg({ quality, maxWidth });
+            frame = await captureScreenJpeg({ quality, maxWidth, waylandRdpFallback: getLocalWaylandRdpFallback() });
           } catch (err) {
-            return sendJson(res, 409, { ok: false, error: err?.message || 'Máy này không cho phép chụp màn hình.' });
+            const msg = err?.message || 'Máy này không cho phép chụp màn hình.';
+            const isWaylandErr = err?.code === 'WAYLAND_NOT_SUPPORTED' || /wayland/i.test(msg);
+            return sendJson(res, 409, {
+              ok: false,
+              ...(isWaylandErr ? { code: 'WAYLAND_NOT_SUPPORTED', fallbackProtocol: 'rdp' } : {}),
+              error: msg
+            });
           }
           res.writeHead(200, {
             'Content-Type': 'image/jpeg',
             'Content-Length': frame.buffer.length,
             'Cache-Control': 'no-store',
             'X-Screen-Width': String(frame.width),
-            'X-Screen-Height': String(frame.height)
+            'X-Screen-Height': String(frame.height),
+            ...(frame.viaBridge ? { 'X-TunLink-Wayland-Bridge': '1' } : {})
           });
           return res.end(frame.buffer);
         }
@@ -20531,6 +20647,28 @@ async function handleRequestInner(req, res) {
         if (!remoteRes.ok) {
           let err = {};
           try { err = await remoteRes.json(); } catch {}
+          if (remoteRes.status === 409 && (err?.code === 'WAYLAND_NOT_SUPPORTED' || /wayland/i.test(err?.error || ''))) {
+            if (await waylandRdpBridge.isAvailable().catch(() => false)) {
+              const bridgeOpts = await resolveTargetWaylandBridgeOpts(resolved);
+              if (bridgeOpts) {
+                try {
+                  const frame = await waylandRdpBridge.captureFrame(
+                    { ...bridgeOpts, width: Math.min(1280, Number(maxWidth) || 1280), height: 720 },
+                    { quality, maxWidth }
+                  );
+                  res.writeHead(200, {
+                    'Content-Type': 'image/jpeg',
+                    'Content-Length': frame.buffer.length,
+                    'Cache-Control': 'no-store',
+                    'X-Screen-Width': String(frame.width),
+                    'X-Screen-Height': String(frame.height),
+                    'X-TunLink-Wayland-Bridge': '1'
+                  });
+                  return res.end(frame.buffer);
+                } catch {}
+              }
+            }
+          }
           return sendJson(res, remoteRes.status, {
             ...err,
             error: err.error || 'Không chụp được màn hình máy đích.'
@@ -20564,15 +20702,31 @@ async function handleRequestInner(req, res) {
         const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
         if (resolved.isSelf) {
-          return sendJson(res, 200, await sendRemoteInput(body));
+          return sendJson(res, 200, await sendRemoteInput(body, { waylandRdpFallback: getLocalWaylandRdpFallback() }));
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const peerKey = `peer-${resolved.node.nodeId}`;
+        if (waylandRdpBridge.sessions.has(peerKey)) {
+          const bridgeOpts = await resolveTargetWaylandBridgeOpts(resolved);
+          if (bridgeOpts) {
+            return sendJson(res, 200, await waylandRdpBridge.sendInput({ ...bridgeOpts, width: 1280, height: 720 }, body));
+          }
+        }
         const remoteRes = await peerFetch(resolved, '/api/remote/input', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body)
         });
-        return sendJson(res, remoteRes.status, await remoteRes.json());
+        const rData = await remoteRes.json().catch(() => ({}));
+        if (!remoteRes.ok && (rData?.code === 'WAYLAND_NOT_SUPPORTED' || /wayland/i.test(rData?.error || ''))) {
+          if (await waylandRdpBridge.isAvailable().catch(() => false)) {
+            const bridgeOpts = await resolveTargetWaylandBridgeOpts(resolved);
+            if (bridgeOpts) {
+              return sendJson(res, 200, await waylandRdpBridge.sendInput({ ...bridgeOpts, width: 1280, height: 720 }, body));
+            }
+          }
+        }
+        return sendJson(res, remoteRes.status, rData);
       }
 
       // === 1-TOUCH QR / LINK INVITE MANAGEMENT (For Mobile Rust Agents!) ===
@@ -22171,7 +22325,7 @@ async function handleRequestInner(req, res) {
         const needsFetch = (() => {
           if (resolved.isSelf) return false;
           if (!creds) return true;
-          if (protocol === 'rdp') return !creds.rdp?.username || !creds.rdp?.password;
+          if (protocol === 'rdp') return !(creds.rdp?.rdp_user || creds.rdp?.username) || !(creds.rdp?.swarm_rdp_pass || creds.rdp?.password);
           if (protocol === 'rustdesk') return !creds.rustdesk?.id || !creds.rustdesk?.password;
           if (protocol === 'crossdesk') return (!/^\d{9}$/.test(String(creds.crossdesk?.id || '').trim()) && !creds.crossdesk?.direct_endpoint) || !creds.crossdesk?.password;
           return false;
@@ -22224,9 +22378,9 @@ async function handleRequestInner(req, res) {
                   host: fallbackHost || creds?.rdp?.host || '',
                   lanIp: node?.lanIp || peer?.lanIp || creds?.rdp?.lanIp || '',
                   tailscaleIp: node?.tailscaleIp || peer?.tailscaleIp || creds?.rdp?.tailscaleIp || '',
-                  port: Number(remoteCreds.rdp?.port || creds?.rdp?.port || node?.rdp?.port || (targetPlatform === 'darwin' ? 5900 : 3389)),
-                  username: String(remoteCreds.rdp?.username || creds?.rdp?.username || peer?.savedRdp?.username || node?.osUser || '').trim(),
-                  password: String(remoteCreds.rdp?.password || creds?.rdp?.password || peer?.savedRdp?.password || '')
+                  port: Number(remoteCreds.rdp?.rdp_port || remoteCreds.rdp?.port || creds?.rdp?.rdp_port || creds?.rdp?.port || node?.rdp?.port || (targetPlatform === 'darwin' ? 5900 : 3389)),
+                  username: String(remoteCreds.rdp?.rdp_user || remoteCreds.rdp?.username || creds?.rdp?.rdp_user || creds?.rdp?.username || peer?.savedRdp?.username || node?.osUser || '').trim(),
+                  password: String(remoteCreds.rdp?.swarm_rdp_pass || remoteCreds.rdp?.password || creds?.rdp?.swarm_rdp_pass || creds?.rdp?.password || peer?.savedRdp?.password || '')
                 },
                 rustdesk: {
                   installed: Boolean(remoteCreds.rustdesk?.id || remoteCreds.rustdesk?.password || creds?.rustdesk?.installed),
@@ -22255,10 +22409,10 @@ async function handleRequestInner(req, res) {
         }
 
         if (protocol === 'rdp') {
-          const host = String(creds?.rdp?.host || fallbackHost || '').trim();
-          const port = Number(creds?.rdp?.port || node?.rdp?.port || (targetPlatform === 'darwin' ? 5900 : 3389));
-          const username = String(creds?.rdp?.username || peer?.savedRdp?.username || node?.rdp?.username || node?.osUser || '').trim();
-          const password = String(creds?.rdp?.password || peer?.savedRdp?.password || '');
+          const host = String(creds?.rdp?.host || creds?.rdp?.lan_ip || creds?.rdp?.tailscale_ip || fallbackHost || '').trim();
+          const port = Number(creds?.rdp?.rdp_port || creds?.rdp?.port || node?.rdp?.port || (targetPlatform === 'darwin' ? 5900 : 3389));
+          const username = String(creds?.rdp?.rdp_user || creds?.rdp?.username || peer?.savedRdp?.username || node?.rdp?.username || node?.osUser || '').trim();
+          const password = String(creds?.rdp?.swarm_rdp_pass || creds?.rdp?.password || peer?.savedRdp?.password || '');
           if (!host || (!password && !resolved.isSelf && mode !== 'file' && body.requireCredentials !== false)) {
             return sendJson(res, 200, {
               ok: false,
@@ -22292,19 +22446,45 @@ async function handleRequestInner(req, res) {
               nodeName
             });
           }
-          const launched = await launchRdpWithCredentials({ host, port, username, password, targetPlatform });
-          return sendJson(res, 200, {
-            ...launched,
-            control_granted: true,
-            launched: true,
-            protocol: 'rdp',
-            host,
-            port,
-            username,
-            rdpFileReady: true,
-            rdpFileUrl,
-            nodeName
-          });
+          try {
+            const launched = await launchRdpWithCredentials({
+              host,
+              port,
+              username,
+              password,
+              targetPlatform,
+              targetName: nodeName,
+              allowRemminaFallback: Boolean(body.allowRemminaFallback)
+            });
+            return sendJson(res, 200, {
+              ...launched,
+              control_granted: true,
+              launched: true,
+              protocol: 'rdp',
+              host,
+              port,
+              username,
+              rdpFileReady: true,
+              rdpFileUrl,
+              nodeName
+            });
+          } catch (err) {
+            if (err?.code === 'FREERDP_NOT_INSTALLED') {
+              return sendJson(res, 424, {
+                ok: false,
+                control_granted: true,
+                code: 'FREERDP_NOT_INSTALLED',
+                needFreeRdpInstall: true,
+                error: err.message,
+                host,
+                port,
+                username,
+                rdpFileUrl,
+                nodeName
+              });
+            }
+            throw err;
+          }
         }
 
         if (protocol === 'rustdesk') {
@@ -22639,7 +22819,15 @@ async function handleRequestInner(req, res) {
           });
         }
 
-        const result = await launchRdpWithCredentials({ host, port, username, password, targetPlatform });
+        const result = await launchRdpWithCredentials({
+          host,
+          port,
+          username,
+          password,
+          targetPlatform,
+          targetName: node?.nodeName || peer?.nodeName || host,
+          allowRemminaFallback: Boolean(body.allowRemminaFallback)
+        });
         return sendJson(res, 200, {
           ...result,
           rdpFileReady: true,
@@ -26836,6 +27024,7 @@ async function handleRequestInner(req, res) {
         saveConfig(config);
         agentTunnel.notifyControlAcl(auth.peerNodeId, true);
         desktopTunnelClient.pushProfilesNow().catch(() => {});
+        triggerRdpProvisionAndSync({ reason: 'control-acl-unlock' }).catch(() => {});
         accessRequestManager.resolvePendingByPin({
           from_node_id: auth.peerNodeId,
           to_node_id: config.nodeId
@@ -27665,10 +27854,10 @@ async function handleRequestInner(req, res) {
         const maxWidth = url.searchParams.get('maxWidth') || '1280';
         let frame;
         try {
-          frame = await captureScreenJpeg({ quality, maxWidth });
+          frame = await captureScreenJpeg({ quality, maxWidth, waylandRdpFallback: getLocalWaylandRdpFallback() });
         } catch (err) {
           const msg = err?.message || 'Máy này không cho phép chụp màn hình.';
-          const isWaylandErr = /wayland/i.test(msg);
+          const isWaylandErr = err?.code === 'WAYLAND_NOT_SUPPORTED' || /wayland/i.test(msg);
           return sendJson(res, 409, {
             ok: false,
             ...(isWaylandErr ? { code: 'WAYLAND_NOT_SUPPORTED', fallbackProtocol: 'rdp' } : {}),
@@ -27682,6 +27871,7 @@ async function handleRequestInner(req, res) {
           'X-Screen-Width': String(frame.width),
           'X-Screen-Height': String(frame.height),
           'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height',
+          ...(frame.viaBridge ? { 'X-TunLink-Wayland-Bridge': '1' } : {}),
           ...(res.__tunlinkCorsHeaders || {})
         });
         return res.end(frame.buffer);
@@ -27689,7 +27879,17 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/remote/input') {
         const body = await readJsonBody(req);
-        return sendJson(res, 200, await sendRemoteInput(body));
+        try {
+          return sendJson(res, 200, await sendRemoteInput(body, { waylandRdpFallback: getLocalWaylandRdpFallback() }));
+        } catch (err) {
+          const msg = err?.message || 'Không gửi được thao tác điều khiển.';
+          const isWaylandErr = err?.code === 'WAYLAND_NOT_SUPPORTED' || /wayland/i.test(msg);
+          return sendJson(res, isWaylandErr ? 409 : 500, {
+            ok: false,
+            ...(isWaylandErr ? { code: 'WAYLAND_NOT_SUPPORTED', fallbackProtocol: 'rdp' } : {}),
+            error: msg
+          });
+        }
       }
 
       // Remote File Explorer on THIS machine (authenticated peers only)
@@ -31249,6 +31449,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { taskLeaseManager.stopSweeper(); } catch {}
     try { studioModules.stopAll(); } catch {}
     try { integrationHub.flush?.(); } catch {}
+    try { closeWaylandRdpBridges(); } catch {}
     try { remoteVault.close(); } catch {}
     try { centralMemoryProfiles.closeAll().catch(() => {}); } catch {}
     try { tunnel.stop(); } catch {}

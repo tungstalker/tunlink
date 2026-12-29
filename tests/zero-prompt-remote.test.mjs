@@ -19,6 +19,9 @@ import {
   ensureUbuntuGnomeRdp,
   provisionRemoteCredentials
 } from '../src/remote-credentials.mjs';
+import { launchRdpWithCredentials } from '../src/integrations.mjs';
+import { WaylandRdpBridge } from '../src/wayland-rdp-bridge.mjs';
+import { EventEmitter } from 'node:events';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -107,11 +110,14 @@ test('RemoteCredentialVault persists encrypted payloads in SQLite WAL across res
   }
 });
 
-test('ensureUbuntuGnomeRdp runs winpr-makecert, grdctl user commands, and --system mode when sudo available', async () => {
+test('ensureUbuntuGnomeRdp runs winpr-makecert, grdctl user commands, systemd user service, and --system mode when sudo available', async () => {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-grd-home-'));
   const calls = [];
   const mockExec = async (cmd, args) => {
     calls.push([cmd, ...args]);
+    if (cmd === 'systemctl' && args.includes('is-active')) {
+      return { stdout: 'active\n', stderr: '' };
+    }
     return { stdout: '', stderr: '' };
   };
   try {
@@ -122,18 +128,23 @@ test('ensureUbuntuGnomeRdp runs winpr-makecert, grdctl user commands, and --syst
       platform: 'linux',
       homeDir: tmpHome,
       uid: 1000,
-      execFileFn: mockExec
+      execFileFn: mockExec,
+      checkPortFn: async () => true
     });
     assert.equal(res.ok, true);
     assert.equal(res.appliedToOs, true);
     assert.equal(res.mode, 'both');
     assert.equal(res.tlsCertReady, true);
+    assert.equal(res.serviceActive, true);
+    assert.equal(res.portListening, true);
 
     const joined = calls.map((c) => c.join(' '));
     assert.ok(joined.some((c) => c.includes('winpr-makecert -silent -rdp -path')));
     assert.ok(joined.includes('grdctl rdp enable'));
     assert.ok(joined.includes('grdctl rdp disable-view-only'));
     assert.ok(joined.includes('grdctl rdp set-credentials ubuntu TestPassword!1'));
+    assert.ok(joined.includes('systemctl --user enable --now gnome-remote-desktop.service'));
+    assert.ok(joined.includes('systemctl --user is-active gnome-remote-desktop.service'));
     assert.ok(joined.includes('sudo -n grdctl --system rdp enable'));
     assert.ok(joined.includes('sudo -n grdctl --system rdp disable-view-only'));
     assert.ok(joined.includes('sudo -n grdctl --system rdp set-credentials ubuntu TestPassword!1'));
@@ -220,26 +231,39 @@ test('inspectCrossDeskCredentialsLocal reads 9-digit ID and password from config
   }
 });
 
-test('Linux RDP launch args, integrations.mjs, GTK wrapper, and frontend contracts', () => {
-  const args = buildLinuxRdpLaunchArgs({ host: '100.64.0.5', port: 3389, username: 'bob', password: 'pw!' });
+test('Linux RDP launch args use /from-stdin (never /p:), integrations.mjs, GTK wrapper, and frontend contracts', () => {
+  const args = buildLinuxRdpLaunchArgs({
+    host: '100.64.0.5',
+    port: 3389,
+    username: 'bob',
+    password: 'pw!',
+    targetName: 'tungstalker-ubuntu24',
+    useStdin: true
+  });
   assert.deepEqual(args, [
     '/v:100.64.0.5:3389',
     '/u:bob',
-    '/p:pw!',
+    '/d:',
+    '/from-stdin',
     '/cert:ignore',
     '/dynamic-resolution',
     '+clipboard',
-    '/gfx:avc444'
+    '/gfx:avc444',
+    '/t:TunLink — tungstalker-ubuntu24'
   ]);
+  assert.ok(!args.some((a) => a.startsWith('/p:')));
 
   const integrationsSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'integrations.mjs'), 'utf8');
   assert.match(integrationsSrc, /\['xfreerdp3', 'xfreerdp'\]/);
+  assert.match(integrationsSrc, /\/from-stdin/);
   assert.match(integrationsSrc, /\/gfx:avc444/);
+  assert.match(integrationsSrc, /FREERDP_NOT_INSTALLED/);
   assert.match(integrationsSrc, /cmdkey\.exe/);
   assert.match(integrationsSrc, /mstsc\.exe/);
 
   const gtkPy = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'linux', 'tunlink-desktop-gtk.py'), 'utf8');
   assert.match(gtkPy, /shutil\.which\("xfreerdp3"\) or shutil\.which\("xfreerdp"\)/);
+  assert.match(gtkPy, /\/from-stdin/);
   assert.match(gtkPy, /\/gfx:avc444/);
 
   const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
@@ -247,14 +271,203 @@ test('Linux RDP launch args, integrations.mjs, GTK wrapper, and frontend contrac
   assert.match(indexHtml, /id="btn-open-crossdesk-settings"/);
   assert.match(indexHtml, /id="btn-remote-rdp-settings"/);
   assert.match(indexHtml, /id="btn-remote-crossdesk-settings"/);
+  assert.match(indexHtml, /id="rdp-allow-remmina"/);
 
   const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
   assert.match(appJs, /\/api\/nodes\/\$\{encodeURIComponent\(nodeId\)\}\/remote-launch/);
   assert.match(appJs, /function isWaylandTargetNode\(/);
+  assert.match(appJs, /function canSpawnNativeRdpOnViewer\(/);
   assert.match(appJs, /WAYLAND_NOT_SUPPORTED/);
   assert.match(appJs, /fromWaylandFallback:\s*true/);
   assert.match(appJs, /btn-open-rdp-settings/);
   assert.match(appJs, /btn-open-crossdesk-settings/);
+  assert.match(appJs, /Đích chạy Wayland → tự mở RDP 60fps trực tiếp/);
+});
+
+test('provisionRemoteCredentials always reconciles grdctl on Linux even when password already exists and persists vault aliases', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-prov-always-'));
+  const secret = crypto.randomBytes(32).toString('hex');
+  const vault = new RemoteCredentialVault({ dataDir: tmpDir, swarmSecret: secret });
+  let ensureCalls = 0;
+  try {
+    const cfg = {
+      nodeId: 'node-reconcile',
+      nodeName: 'Reconcile-Ubuntu',
+      allow_remote_sync: true,
+      remoteProvisionState: { provisionedAt: new Date().toISOString(), lastRotatedAt: null },
+      rdpCredentials: { username: 'ubuntu', password: 'ExistingPassword#1', port: 3389 },
+      rustdesk: { id: '', password: '' },
+      crossdesk: { id: '', password: '', directPort: 52888, direct_endpoint: '' }
+    };
+    const res = await provisionRemoteCredentials({
+      kind: 'rdp',
+      config: cfg,
+      dataDir: tmpDir,
+      lanIp: '192.168.1.55',
+      tailscaleIp: '100.64.0.55',
+      force: false,
+      localVault: vault,
+      deps: {
+        platform: 'linux',
+        ensureUbuntuGnomeRdp: async (opts) => {
+          ensureCalls += 1;
+          assert.equal(opts.username, 'ubuntu');
+          assert.equal(opts.password, 'ExistingPassword#1');
+          return { ok: true, appliedToOs: true, mode: 'user', tlsCertReady: true, serviceActive: true, portListening: true };
+        },
+        ensureLocalRdpReady: async () => ({ ok: true, changed: false, rdpFileReady: true, rdpFileName: 'tunlink.rdp' })
+      }
+    });
+    assert.equal(ensureCalls, 1);
+    assert.equal(res.rdp.serviceActive, true);
+    assert.equal(res.rdp.portListening, true);
+    const vaulted = await vault.getCredentials('node-reconcile');
+    assert.equal(vaulted.credentials.rdp.rdp_user, 'ubuntu');
+    assert.equal(vaulted.credentials.rdp.swarm_rdp_pass, 'ExistingPassword#1');
+    assert.equal(vaulted.credentials.rdp.rdp_port, 3389);
+    assert.equal(vaulted.credentials.rdp.lan_ip, '192.168.1.55');
+    assert.equal(vaulted.credentials.rdp.tailscale_ip, '100.64.0.55');
+  } finally {
+    vault.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('launchRdpWithCredentials pipes password via stdin to xfreerdp3 and rejects silent Remmina fallback', async () => {
+  const spawnCalls = [];
+  const makeChild = () => {
+    const child = new EventEmitter();
+    child.written = '';
+    child.ended = false;
+    child.unrefCalled = false;
+    child.stdin = {
+      on() {},
+      write(chunk) { child.written += String(chunk); },
+      end() { child.ended = true; }
+    };
+    child.unref = () => { child.unrefCalled = true; };
+    return child;
+  };
+  let lastChild = null;
+  const okRes = await launchRdpWithCredentials({
+    host: '192.168.1.100',
+    port: 3389,
+    username: 'demo',
+    password: 'SecretValue!42',
+    targetName: 'demo-box',
+    platform: 'linux',
+    execFileFn: async (cmd, args) => {
+      if (cmd === 'which' && args[0] === 'xfreerdp3') return { stdout: '/usr/bin/xfreerdp3\n', stderr: '' };
+      throw new Error('not found');
+    },
+    spawnFn: (bin, args, opts) => {
+      lastChild = makeChild();
+      spawnCalls.push({ bin, args, opts });
+      return lastChild;
+    }
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.client, 'xfreerdp3');
+  assert.equal(okRes.stdinAuth, true);
+  assert.equal(spawnCalls.length, 1);
+  assert.ok(spawnCalls[0].args.includes('/from-stdin'));
+  assert.ok(spawnCalls[0].args.includes('/d:'));
+  assert.ok(!spawnCalls[0].args.some((a) => a.includes('SecretValue!42')));
+  assert.equal(lastChild.written, 'SecretValue!42\n');
+  assert.equal(lastChild.ended, true);
+  assert.equal(lastChild.unrefCalled, true);
+
+  await assert.rejects(
+    () => launchRdpWithCredentials({
+      host: '192.168.1.100',
+      port: 3389,
+      username: 'demo',
+      password: 'SecretValue!42',
+      platform: 'linux',
+      allowRemminaFallback: false,
+      execFileFn: async (cmd, args) => {
+        if (cmd === 'which' && args[0] === 'remmina') return { stdout: '/usr/bin/remmina\n', stderr: '' };
+        throw new Error('not found');
+      },
+      spawnFn: () => { throw new Error('Should not spawn remmina without explicit opt-in'); }
+    }),
+    (err) => err && err.code === 'FREERDP_NOT_INSTALLED'
+  );
+});
+
+test('WaylandRdpBridge starts Xvfb + xfreerdp3 stdin session, captures JPEG, forwards xdotool input, and cleans up', async () => {
+  const spawns = [];
+  const execs = [];
+  const mockFs = {
+    files: new Map(),
+    sockets: new Set(),
+    existsSync(p) {
+      if (String(p).startsWith('/tmp/.X11-unix/X')) return this.sockets.has(p);
+      return this.files.has(p);
+    },
+    readFileSync(p) { return this.files.get(p) || Buffer.from('jpegdata'); },
+    unlinkSync(p) { this.files.delete(p); }
+  };
+  const makeProc = () => {
+    const p = new EventEmitter();
+    p.killed = false;
+    p.exitCode = null;
+    p.signalCode = null;
+    p.written = '';
+    p.stdin = {
+      on() {},
+      write(chunk) { p.written += String(chunk); },
+      end() {}
+    };
+    p.kill = () => { p.killed = true; p.exitCode = 0; };
+    return p;
+  };
+  const bridge = new WaylandRdpBridge({
+    coldStartDelayMs: 0,
+    idleTimeoutMs: 60_000,
+    fsMod: mockFs,
+    execFileFn: async (cmd, args, opts) => {
+      execs.push({ cmd, args, display: opts?.env?.DISPLAY });
+      if (cmd === 'which') return { stdout: `/usr/bin/${args[0]}\n`, stderr: '' };
+      if (cmd === 'scrot') mockFs.files.set(args[3], Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+      return { stdout: '', stderr: '' };
+    },
+    spawnFn: (bin, args, opts) => {
+      const proc = makeProc();
+      if (bin === 'Xvfb' && args[0]) {
+        mockFs.sockets.add(`/tmp/.X11-unix/X${String(args[0]).replace(/^:/, '')}`);
+      }
+      spawns.push({ bin, args, env: opts?.env, proc });
+      return proc;
+    }
+  });
+  try {
+    const frame = await bridge.captureFrame(
+      { key: 'test-wl', host: '127.0.0.1', port: 3389, username: 'wluser', password: 'WlPass!1', width: 1280, height: 720 },
+      { quality: 60, maxWidth: 1280 }
+    );
+    assert.equal(frame.viaBridge, true);
+    assert.equal(frame.width, 1280);
+    assert.equal(spawns.length, 2);
+    assert.equal(spawns[0].bin, 'Xvfb');
+    assert.equal(spawns[1].bin, 'xfreerdp3');
+    assert.equal(spawns[1].proc.written, 'WlPass!1\n');
+    assert.ok(!spawns[1].args.some((a) => a.includes('WlPass!1')));
+
+    const inp = await bridge.sendInput(
+      { key: 'test-wl', host: '127.0.0.1', port: 3389, username: 'wluser', password: 'WlPass!1', width: 1280, height: 720 },
+      { cmd: 'click', nx: 0.5, ny: 0.5, button: 'left' }
+    );
+    assert.equal(inp.ok, true);
+    assert.equal(spawns.length, 2); // reused session
+    assert.ok(execs.some((e) => e.cmd === 'xdotool' && e.display === ':90'));
+
+    bridge.closeAll();
+    assert.equal(spawns[0].proc.killed, true);
+    assert.equal(spawns[1].proc.killed, true);
+  } finally {
+    bridge.closeAll();
+  }
 });
 
 test('Live HTTP integration: reprovision-remote, remote-vault/sync, remote-launch ACL gate, and revoke rotation', async () => {

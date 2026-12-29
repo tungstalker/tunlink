@@ -11,6 +11,7 @@ import { runLinuxAdminCommand } from './machine-credentials.mjs';
 import { powerGuard, restorePowerGuardOnStartup, stopPowerGuard, updatePowerGuardPolicy } from './power-guard.mjs';
 import { parseXsetDpmsOutput, resolveLinuxGuiEnv } from './linux-dpms-guard.mjs';
 import { CHAT_MEDIA_MIME_EXT, inferChatMediaMime, normalizeLocalMediaPath } from './chat-media-utils.mjs';
+import { WaylandRdpBridge } from './wayland-rdp-bridge.mjs';
 
 export { powerGuard, restorePowerGuardOnStartup, stopPowerGuard, updatePowerGuardPolicy };
 
@@ -680,9 +681,12 @@ export async function readOsClipboardMedia() {
   return { found: false };
 }
 
-export async function openRdpClient(host, port = 3389) {
+export async function openRdpClient(host, port = 3389, { username = '', password = '', targetName = '' } = {}) {
   const cleanHost = String(host || '').trim().replace(/[^a-zA-Z0-9._:-]/g, '');
   const cleanPort = Number(port) || 3389;
+  const cleanUser = String(username || '').trim();
+  const cleanPass = String(password || '');
+  const cleanTitle = String(targetName || cleanHost).replace(/[\r\n"]/g, '').trim() || cleanHost;
   if (!cleanHost) throw new Error('Thiếu địa chỉ IP/Host của máy đích để mở RDP.');
 
   if (process.platform === 'win32') {
@@ -690,16 +694,35 @@ export async function openRdpClient(host, port = 3389) {
     return { ok: true, client: 'mstsc.exe', target: `${cleanHost}:${cleanPort}` };
   }
   const env = linuxGuiEnv();
-  const cmd = `if command -v remmina >/dev/null 2>&1; then nohup remmina -c "rdp://${cleanHost}:${cleanPort}" >/dev/null 2>&1 & elif command -v xfreerdp >/dev/null 2>&1; then nohup xfreerdp /v:${cleanHost}:${cleanPort} /dynamic-resolution >/dev/null 2>&1 & else echo "__NO_RDP_CLIENT__" >&2; exit 127; fi`;
-  try {
-    await execFileAsync('sh', ['-c', cmd], { env, timeout: 4000 });
-    return { ok: true, client: 'linux-rdp', target: `${cleanHost}:${cleanPort}` };
-  } catch (err) {
-    if (String(err.stderr || '').includes('__NO_RDP_CLIENT__')) {
-      throw new Error('Ubuntu chưa cài ứng dụng RDP client. Cài nhanh: sudo apt install -y remmina');
-    }
-    throw err;
+  for (const freerdpBin of ['xfreerdp3', 'xfreerdp']) {
+    try {
+      await execFileAsync('which', [freerdpBin], { timeout: 2000 });
+      const args = [
+        `/v:${cleanHost}:${cleanPort}`,
+        ...(cleanUser ? [`/u:${cleanUser}`] : []),
+        '/d:',
+        ...(cleanPass ? ['/from-stdin'] : []),
+        '/cert:ignore',
+        '/dynamic-resolution',
+        '+clipboard',
+        '/gfx:avc444',
+        `/t:TunLink — ${cleanTitle}`
+      ];
+      const child = spawn(freerdpBin, args, {
+        detached: true,
+        stdio: [cleanPass ? 'pipe' : 'ignore', 'ignore', 'ignore'],
+        env
+      });
+      if (cleanPass && child.stdin) {
+        child.stdin.on('error', () => {});
+        child.stdin.write(`${cleanPass}\n`);
+        child.stdin.end();
+      }
+      child.unref();
+      return { ok: true, client: freerdpBin, target: `${cleanHost}:${cleanPort}`, stdinAuth: Boolean(cleanPass) };
+    } catch {}
   }
+  throw new Error('Ubuntu chưa cài xfreerdp3 / xfreerdp (FreeRDP). Cài nhanh: sudo apt install -y freerdp3-x11 (hoặc freerdp2-x11).');
 }
 
 export async function openUrlOnMachine(rawUrl) {
@@ -931,18 +954,37 @@ function isGnomeWaylandSession(env) {
   return false;
 }
 
-async function linuxCaptureScreen(quality = 60, maxWidth = 1280) {
+export const waylandRdpBridge = new WaylandRdpBridge({
+  normalizeInputFn: normalizeRemoteInputPayload
+});
+
+export function closeWaylandRdpBridges() {
+  waylandRdpBridge.closeAll();
+}
+
+async function linuxCaptureScreen(quality = 60, maxWidth = 1280, { waylandRdpFallback = null } = {}) {
   const env = linuxGuiEnv();
   const gnomeWayland = isGnomeWaylandSession(env);
 
-  // On Ubuntu GNOME Wayland, scrot only sees XWayland (returns solid black!) and GNOME blocks DBus Screenshot.
-  // Give a crystal-clear actionable message pointing to built-in 60 FPS RDP or switching to Ubuntu on Xorg (X11).
+  // On Ubuntu GNOME Wayland, route Remote Web through the headless Web-RDP bridge pointed at 127.0.0.1:3389 when available.
   if (gnomeWayland) {
-    throw new Error(
-      'Máy Ubuntu đang chạy chế độ GNOME Wayland (Wayland chặn chụp màn hình & điều khiển chuột của scrot/xdotool). ' +
-      'Cách 1 (Khuyên dùng — Mượt 60 FPS ngay lập tức): Bấm nút "⚡ Mở RDP 60 FPS" ở thanh trên. ' +
-      'Cách 2 (Muốn điều khiển trực tiếp trong trình duyệt TunLink): Đăng xuất Ubuntu → chọn biểu tượng bánh răng góc dưới → chọn "Ubuntu on Xorg (X11)" rồi đăng nhập lại.'
-    );
+    if (waylandRdpFallback?.username && waylandRdpFallback?.password && await waylandRdpBridge.isAvailable().catch(() => false)) {
+      return waylandRdpBridge.captureFrame(
+        {
+          key: waylandRdpFallback.key || 'local',
+          host: waylandRdpFallback.host || '127.0.0.1',
+          port: Number(waylandRdpFallback.port) || 3389,
+          username: waylandRdpFallback.username,
+          password: waylandRdpFallback.password,
+          width: Math.min(1280, Number(maxWidth) || 1280),
+          height: 720
+        },
+        { quality, maxWidth }
+      );
+    }
+    const err = new Error('Máy đích đang chạy GNOME Wayland — tự chuyển sang RDP 60fps hoặc Wayland Web-RDP bridge.');
+    err.code = 'WAYLAND_NOT_SUPPORTED';
+    throw err;
   }
 
   const tmpFile = path.join(os.tmpdir(), `tunlink-scr-${crypto.randomBytes(4).toString('hex')}.jpg`);
@@ -1043,10 +1085,26 @@ export function normalizeRemoteInputPayload(payload = {}, screenSize = { width: 
   return out;
 }
 
-async function linuxRemoteInput(payload) {
+async function linuxRemoteInput(payload, { waylandRdpFallback = null } = {}) {
   const env = linuxGuiEnv();
   if (isGnomeWaylandSession(env)) {
-    throw new Error('Ubuntu đang dùng GNOME Wayland (chặn xdotool). Hãy bấm "⚡ Mở RDP 60 FPS" hoặc chuyển sang phiên "Ubuntu on Xorg (X11)".');
+    if (waylandRdpFallback?.username && waylandRdpFallback?.password && await waylandRdpBridge.isAvailable().catch(() => false)) {
+      return waylandRdpBridge.sendInput(
+        {
+          key: waylandRdpFallback.key || 'local',
+          host: waylandRdpFallback.host || '127.0.0.1',
+          port: Number(waylandRdpFallback.port) || 3389,
+          username: waylandRdpFallback.username,
+          password: waylandRdpFallback.password,
+          width: 1280,
+          height: 720
+        },
+        payload
+      );
+    }
+    const err = new Error('Đích chạy GNOME Wayland — tự chuyển sang RDP 60fps hoặc Wayland Web-RDP bridge.');
+    err.code = 'WAYLAND_NOT_SUPPORTED';
+    throw err;
   }
   const size = await linuxScreenSize();
   const { width, height } = size;
@@ -1218,7 +1276,7 @@ async function windowsPowerShellInput(payload) {
   return { ok: true, fallback: 'powershell' };
 }
 
-export async function captureScreenJpeg({ quality = 60, maxWidth = 1280 } = {}) {
+export async function captureScreenJpeg({ quality = 60, maxWidth = 1280, waylandRdpFallback = null } = {}) {
   const q = Math.max(20, Math.min(90, Number(quality) || 60));
   const mw = Math.max(640, Math.min(1920, Number(maxWidth) || 1280));
 
@@ -1237,10 +1295,10 @@ export async function captureScreenJpeg({ quality = 60, maxWidth = 1280 } = {}) 
       throw err;
     }
   }
-  return linuxCaptureScreen(q, mw);
+  return linuxCaptureScreen(q, mw, { waylandRdpFallback });
 }
 
-export async function sendRemoteInput(payload) {
+export async function sendRemoteInput(payload, { waylandRdpFallback = null } = {}) {
   const norm = normalizeRemoteInputPayload(payload);
   if (process.platform === 'win32') {
     const sendWin = async (p) => {
@@ -1263,7 +1321,7 @@ export async function sendRemoteInput(payload) {
     }
     return sendWin(norm);
   }
-  return linuxRemoteInput(payload);
+  return linuxRemoteInput(payload, { waylandRdpFallback });
 }
 
 export async function getActiveDesktopWindow() {
