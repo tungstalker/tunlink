@@ -225,7 +225,7 @@ import {
   encryptRemoteCredentials,
   decryptRemoteCredentials
 } from './remote-vault.mjs';
-import { detectGlass, buildGlassUrl, ensureGlassServiceHealed, probeGlassHttpEndpoint } from './glass-sidecar.mjs';
+import { detectGlass, buildGlassUrl, ensureGlassServiceHealed, probeGlassHttpEndpoint, createGlassRemoteMagicLink } from './glass-sidecar.mjs';
 import { handleTcpTunnelUpgrade, openLocalTcpOverWsTunnel, probeTcpPort } from './tcp-tunnel.mjs';
 import {
   provisionRemoteCredentials,
@@ -528,7 +528,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.256';
+let APP_VERSION = '5.25.257';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -19344,6 +19344,23 @@ async function handleRequestInner(req, res) {
         return { wsUrl, headers: peerAuthHeaders(hubPeer), hubBase: chosenBase };
       };
 
+      const normalizeRdpDisplayOptions = (src = {}) => {
+        const displayMode = String(src?.displayMode || '').trim().toLowerCase();
+        const multiMonitor = Boolean(src?.multiMonitor) || displayMode === 'multimon';
+        const spanMonitors = Boolean(src?.spanMonitors) || displayMode === 'span';
+        const fullscreen = Boolean(src?.fullscreen) || displayMode === 'fullscreen';
+        const smartSizing = Boolean(src?.smartSizing) || spanMonitors;
+        const monitors = String(src?.monitors || '').trim();
+        return {
+          displayMode: spanMonitors ? 'span' : (multiMonitor ? 'multimon' : (fullscreen ? 'fullscreen' : 'single')),
+          multiMonitor,
+          spanMonitors,
+          fullscreen,
+          smartSizing,
+          monitors
+        };
+      };
+
       if (req.method === 'POST' && pathname === '/api/local/launch-rdp') {
         const pinCors = buildPinCorsHeaders(req);
         if (req.headers.origin && !isTrustedPortalOrigin(req)) {
@@ -19385,6 +19402,7 @@ async function handleRequestInner(req, res) {
           }
         }
         try {
+          const rdpDisplay = normalizeRdpDisplayOptions(body);
           const launched = await launchRdpWithCredentials({
             host: connectHost,
             port: connectPort,
@@ -19393,11 +19411,17 @@ async function handleRequestInner(req, res) {
             targetPlatform: body.targetPlatform || '',
             targetName: body.targetName || body.nodeName || '',
             allowRemminaFallback: Boolean(body.allowRemminaFallback),
+            multiMonitor: rdpDisplay.multiMonitor,
+            spanMonitors: rdpDisplay.spanMonitors,
+            fullscreen: rdpDisplay.fullscreen,
+            monitors: rdpDisplay.monitors,
+            smartSizing: rdpDisplay.smartSizing,
             verifyConnectivity: true,
             verifyAliveMs: tunneledViaHub ? 1800 : 1500
           });
           return sendJson(res, 200, {
             ...launched,
+            displayMode: rdpDisplay.displayMode,
             ok: true,
             verified: true,
             tunneledViaHub,
@@ -19452,53 +19476,23 @@ async function handleRequestInner(req, res) {
               webUrl: rawWebUrl
             }, pinCors);
           }
-          return sendJson(res, 200, { ok: true, webUrl: rawWebUrl, tunneledViaHub: false }, pinCors);
+          return sendJson(res, 200, { ok: true, webUrl: rawWebUrl, directLan: true, tunneledViaHub: false }, pinCors);
         }
-        if (targetNodeId) {
-          const hubTunnel = await resolveLocalHubTunnel('glass', targetNodeId);
-          if (hubTunnel) {
-            try {
-              const tunnelHandle = await openLocalTcpOverWsTunnel({
-                wsUrl: hubTunnel.wsUrl,
-                headers: hubTunnel.headers,
-                idleTimeoutMs: 300_000,
-                connectTimeoutMs: 6000
-              });
-              const tunnelUrl = `http://127.0.0.1:${tunnelHandle.port}/`;
-              const probe = await probeGlassHttpEndpoint(tunnelUrl, { timeoutMs: 2200 });
-              if (!probe.ok) {
-                try { tunnelHandle.close(); } catch {}
-                const detail = probe.status ? `HTTP ${probe.status}${probe.server ? ` / ${probe.server}` : ''}` : (probe.reason || 'không phải Glass');
-                return sendJson(res, 424, {
-                  ok: false,
-                  code: 'GLASS_INVALID_RESPONSE',
-                  error: `Cổng Glass (${host || targetNodeId}:${port}) trên máy đích không phản hồi Glass hợp lệ (${detail}). Hãy kiểm tra dịch vụ Glass hoặc dùng Remote Web.`
-                }, pinCors);
-              }
-              return sendJson(res, 200, {
-                ok: true,
-                webUrl: tunnelUrl,
-                tunneledViaHub: true,
-                tunnelTarget: `${host || targetNodeId}:${port}`
-              }, pinCors);
-            } catch (err) {
-              return sendJson(res, 424, {
-                ok: false,
-                code: 'GLASS_TUNNEL_FAILED',
-                error: `Không kết nối được Glass (${host}:${port}) trực tiếp và Hub tunnel thất bại: ${err?.message || 'lỗi tunnel'}`
-              }, pinCors);
-            }
-          }
-        }
-        if (rawWebUrl) {
-          return sendJson(res, 424, {
-            ok: false,
-            code: 'GLASS_UNREACHABLE',
-            error: `Không kết nối được tới Glass (${host}:${port}) từ máy này.`,
-            webUrl: rawWebUrl
+        const remoteWebRtcUrl = String(body.remoteWebRtcUrl || '').trim();
+        if (/^https:\/\//i.test(remoteWebRtcUrl)) {
+          return sendJson(res, 200, {
+            ok: true,
+            webUrl: remoteWebRtcUrl,
+            remoteWebRtc: true,
+            tunneledViaHub: false
           }, pinCors);
         }
-        return sendJson(res, 400, { ok: false, error: 'Thiếu địa chỉ Glass đích.' }, pinCors);
+        return sendJson(res, 424, {
+          ok: false,
+          code: 'GLASS_NEEDS_WEBRTC_OR_VPN',
+          error: 'Máy đích khác mạng LAN (không có VPN) nên không thể stream Glass trực tiếp qua LAN/127.0.0.1 (Glass cần UDP WebTransport 4433). Hãy cập nhật máy đích lên v5.25.257 để tự tạo link Glass WebRTC qua Internet, hoặc dùng RDP 60fps / RustDesk / Remote Web.',
+          ...(rawWebUrl ? { webUrl: rawWebUrl } : {})
+        }, pinCors);
       }
 
       if (req.method === 'POST' && pathname === '/api/local/launch-rustdesk') {
@@ -23669,6 +23663,23 @@ async function handleRequestInner(req, res) {
               nodeName
             });
           }
+          let remoteWebRtcUrl = '';
+          if (!resolved.isSelf) {
+            try {
+              const mr = await peerFetch(resolved, '/api/glass/magic-link', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ duration: '24h' }),
+                timeoutMs: 7000
+              });
+              if (mr.ok) {
+                const md = await mr.json().catch(() => null);
+                if (md?.ok && /^https:\/\//i.test(String(md.url || ''))) {
+                  remoteWebRtcUrl = String(md.url).trim();
+                }
+              }
+            } catch {}
+          }
           return sendJson(res, 200, {
             ok: true,
             control_granted: true,
@@ -23677,6 +23688,7 @@ async function handleRequestInner(req, res) {
             protocol: 'glass',
             selectedEngine: 'glass',
             webUrl: g.url,
+            ...(remoteWebRtcUrl ? { remoteWebRtcUrl } : {}),
             host: g.host,
             port: g.port,
             encoder: g.encoder,
@@ -23743,7 +23755,24 @@ async function handleRequestInner(req, res) {
               });
               return null;
             }
-            attempts.push({ engine: 'glass', ok: true, reason: `Glass online (${g.encoder || 'Web'})` });
+            let remoteWebRtcUrl = '';
+            if (!resolved.isSelf) {
+              try {
+                const mr = await peerFetch(resolved, '/api/glass/magic-link', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ duration: '24h' }),
+                  timeoutMs: 7000
+                });
+                if (mr.ok) {
+                  const md = await mr.json().catch(() => null);
+                  if (md?.ok && /^https:\/\//i.test(String(md.url || ''))) {
+                    remoteWebRtcUrl = String(md.url).trim();
+                  }
+                }
+              } catch {}
+            }
+            attempts.push({ engine: 'glass', ok: true, reason: `Glass online (${g.encoder || 'Web'}${remoteWebRtcUrl ? ' • WebRTC' : ''})` });
             return {
               ok: true,
               control_granted: true,
@@ -23752,6 +23781,7 @@ async function handleRequestInner(req, res) {
               protocol: 'glass',
               selectedEngine: 'glass',
               webUrl: g.url,
+              ...(remoteWebRtcUrl ? { remoteWebRtcUrl } : {}),
               host: g.host,
               port: g.port,
               encoder: g.encoder,
@@ -23950,7 +23980,9 @@ async function handleRequestInner(req, res) {
               nodeName
             });
           }
-          const rdpFileUrl = `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(resolvedNodeId)}&host=${encodeURIComponent(host)}&port=${encodeURIComponent(String(port))}&username=${encodeURIComponent(username)}`;
+          const rdpDisplay = normalizeRdpDisplayOptions(body);
+          const extraQs = `${rdpDisplay.multiMonitor ? '&multimon=1' : ''}${rdpDisplay.spanMonitors ? '&span=1' : ''}`;
+          const rdpFileUrl = `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(resolvedNodeId)}&host=${encodeURIComponent(host)}&port=${encodeURIComponent(String(port))}&username=${encodeURIComponent(username)}${extraQs}`;
           if (clientSideOnly || resolved.isSelf) {
             return sendJson(res, 200, {
               ok: true,
@@ -23965,6 +23997,7 @@ async function handleRequestInner(req, res) {
               username,
               password,
               autoLogin: Boolean(username && password),
+              ...rdpDisplay,
               rdpFileReady: true,
               rdpFileUrl,
               nodeName
@@ -23989,10 +24022,16 @@ async function handleRequestInner(req, res) {
               password,
               targetPlatform,
               targetName: nodeName,
-              allowRemminaFallback: Boolean(body.allowRemminaFallback)
+              allowRemminaFallback: Boolean(body.allowRemminaFallback),
+              multiMonitor: rdpDisplay.multiMonitor,
+              spanMonitors: rdpDisplay.spanMonitors,
+              fullscreen: rdpDisplay.fullscreen,
+              monitors: rdpDisplay.monitors,
+              smartSizing: rdpDisplay.smartSizing
             });
             return sendJson(res, 200, {
               ...launched,
+              ...rdpDisplay,
               autoInstalledFreeRdp,
               control_granted: true,
               launched: true,
@@ -24237,7 +24276,9 @@ async function handleRequestInner(req, res) {
           (resolved.isSelf ? config.rdpCredentials?.username || getOsUsername() : '') ||
           ''
         ).trim();
-        const rdpText = buildRdpFileContent({ host, port, username, targetPlatform });
+        const multiMonitor = url.searchParams.get('multimon') === '1';
+        const spanMonitors = url.searchParams.get('span') === '1';
+        const rdpText = buildRdpFileContent({ host, port, username, targetPlatform, multiMonitor, spanMonitors });
         const targetNodeName = node?.nodeName || peer?.nodeName || resolved.nodeName || nodeId;
         const safeFileName = sanitizeFileName(`tunlink-${targetNodeName}.rdp`);
         res.writeHead(200, {
@@ -24375,7 +24416,9 @@ async function handleRequestInner(req, res) {
           }).catch(() => {});
         }
 
-        const rdpFileUrl = `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(node?.nodeId || body.targetNodeId)}&host=${encodeURIComponent(host)}&port=${encodeURIComponent(String(port))}&username=${encodeURIComponent(username)}`;
+        const rdpDisplay = normalizeRdpDisplayOptions(body);
+        const extraQs = `${rdpDisplay.multiMonitor ? '&multimon=1' : ''}${rdpDisplay.spanMonitors ? '&span=1' : ''}`;
+        const rdpFileUrl = `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(node?.nodeId || body.targetNodeId)}&host=${encodeURIComponent(host)}&port=${encodeURIComponent(String(port))}&username=${encodeURIComponent(username)}${extraQs}`;
         if (resolved.isSelf || !localViewer || mode === 'file' || mode === 'info') {
           return sendJson(res, 200, {
             ok: true,
@@ -24387,6 +24430,7 @@ async function handleRequestInner(req, res) {
             username,
             password,
             autoLogin: Boolean(username && password),
+            ...rdpDisplay,
             rdpFileReady: true,
             rdpFileUrl,
             nodeName: node?.nodeName || peer?.nodeName || config.nodeName,
@@ -24401,10 +24445,16 @@ async function handleRequestInner(req, res) {
           password,
           targetPlatform,
           targetName: node?.nodeName || peer?.nodeName || host,
-          allowRemminaFallback: Boolean(body.allowRemminaFallback)
+          allowRemminaFallback: Boolean(body.allowRemminaFallback),
+          multiMonitor: rdpDisplay.multiMonitor,
+          spanMonitors: rdpDisplay.spanMonitors,
+          fullscreen: rdpDisplay.fullscreen,
+          monitors: rdpDisplay.monitors,
+          smartSizing: rdpDisplay.smartSizing
         });
         return sendJson(res, 200, {
           ...result,
+          ...rdpDisplay,
           rdpFileReady: true,
           rdpFileUrl,
           nodeName: node?.nodeName || peer?.nodeName,
@@ -29765,6 +29815,13 @@ async function handleRequestInner(req, res) {
           });
         }
         return sendJson(res, 200, g);
+      }
+
+      // Create Zero-VPN Glass WebRTC Magic Link (Peer-authenticated)
+      if (req.method === 'POST' && pathname === '/api/glass/magic-link') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await createGlassRemoteMagicLink({ duration: body?.duration || '24h' });
+        return sendJson(res, out.ok ? 200 : 424, out);
       }
 
       // Remote Desktop Monitor List & Screen Capture & Input on THIS machine

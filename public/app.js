@@ -1616,6 +1616,7 @@ function renderAll() {
               <div class="remote-engine-dropdown hidden" role="menu">
                 <button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectGlass('${safeNodeId}', '${safeNodeName}')">🪟 Mở Glass Web</button>
                 ${n.platform !== 'android' ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectRdp('${safeNodeId}')">⚡ Mở RDP 60fps</button>` : ''}
+                ${n.platform !== 'android' ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectRdp('${safeNodeId}', { displayMode: 'multimon' })">🖥️🖥️ Mở RDP Đa màn hình</button>` : ''}
                 ${n.platform !== 'android' ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); launchRustDeskPeer('${safeNodeId}', '${safeNodeName}')">🦀 Mở RustDesk</button>` : ''}
                 ${n.platform !== 'android' ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectCrossDesk('${safeNodeId}', '${safeNodeName}', 'desktop')">💠 Mở CrossDesk</button>` : ''}
                 <button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); openRemoteDesktop('${safeNodeId}', '${safeNodeName}', { forceWeb: true })">🖥️ Mở Remote Web</button>
@@ -6150,6 +6151,24 @@ function triggerRustDeskUri(uri) {
   }
 }
 
+function getSavedRdpDisplayMode(nodeId) {
+  if (!nodeId) return 'single';
+  try {
+    const v = String(localStorage.getItem(`tunlink_rdp_display_mode_${nodeId}`) || 'single').toLowerCase();
+    return ['single', 'multimon', 'span', 'fullscreen'].includes(v) ? v : 'single';
+  } catch {
+    return 'single';
+  }
+}
+
+function saveRdpDisplayMode(nodeId, mode) {
+  if (!nodeId) return;
+  const clean = ['single', 'multimon', 'span', 'fullscreen'].includes(mode) ? mode : 'single';
+  try {
+    localStorage.setItem(`tunlink_rdp_display_mode_${nodeId}`, clean);
+  } catch {}
+}
+
 window.openRdpModal = function (nodeId) {
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
   if (!node) return showToast('Không tìm thấy máy này trong mạng.');
@@ -6176,6 +6195,8 @@ window.openRdpModal = function (nodeId) {
   document.getElementById('rdp-port').value = String(port);
   document.getElementById('rdp-user').value = user;
   document.getElementById('rdp-pass').value = '';
+  const dispSel = document.getElementById('rdp-display-mode');
+  if (dispSel) dispSel.value = getSavedRdpDisplayMode(nodeId);
   document.getElementById('rdp-apply-target').checked = node.platform === 'linux';
   document.getElementById('rdp-cred-hint').textContent = node.rdp?.hasPassword
     ? '✅ Máy đích đã có sẵn tài khoản RDP — bấm Kết nối (hoặc Tải .rdp nếu đang xem từ máy/điện thoại khác).'
@@ -6194,7 +6215,9 @@ document.getElementById('btn-rdp-download-file')?.addEventListener('click', () =
   const host = document.getElementById('rdp-host')?.value.trim() || '';
   const port = document.getElementById('rdp-port')?.value.trim() || '3389';
   const username = document.getElementById('rdp-user')?.value.trim() || '';
-  const dlUrl = `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(rdpModalNodeId)}&host=${encodeURIComponent(host)}&port=${encodeURIComponent(port)}&username=${encodeURIComponent(username)}`;
+  const dispMode = document.getElementById('rdp-display-mode')?.value || 'single';
+  const extraQs = `${dispMode === 'multimon' ? '&multimon=1' : ''}${dispMode === 'span' ? '&span=1' : ''}`;
+  const dlUrl = `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(rdpModalNodeId)}&host=${encodeURIComponent(host)}&port=${encodeURIComponent(port)}&username=${encodeURIComponent(username)}${extraQs}`;
   const a = document.createElement('a');
   a.href = dlUrl;
   a.download = `tunlink-remote-${rdpModalNodeId}.rdp`;
@@ -6219,11 +6242,17 @@ document.getElementById('rdp-connect-form').addEventListener('submit', async (e)
         port: Number(document.getElementById('rdp-port').value) || 3389,
         username: document.getElementById('rdp-user').value.trim(),
         password: document.getElementById('rdp-pass').value,
+        displayMode: document.getElementById('rdp-display-mode')?.value || 'single',
+        multiMonitor: (document.getElementById('rdp-display-mode')?.value || '') === 'multimon',
+        spanMonitors: (document.getElementById('rdp-display-mode')?.value || '') === 'span',
+        fullscreen: (document.getElementById('rdp-display-mode')?.value || '') === 'fullscreen',
         applyOnTarget: document.getElementById('rdp-apply-target').checked,
         saveForPeer: document.getElementById('rdp-save-peer').checked,
         allowRemminaFallback: Boolean(document.getElementById('rdp-allow-remmina')?.checked)
       })
     });
+    const chosenDispMode = document.getElementById('rdp-display-mode')?.value || 'single';
+    saveRdpDisplayMode(rdpModalNodeId, chosenDispMode);
     const data = await safeReadJson(res);
     if (!res.ok || !data) {
       if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
@@ -6234,26 +6263,13 @@ document.getElementById('rdp-connect-form').addEventListener('submit', async (e)
       }
       return showToast(`❌ ${data?.error || 'Không kết nối được Remote Desktop'}`);
     }
-    if (data.clientSideOnly && data.rdpFileUrl) {
-      const targetHost = document.getElementById('rdp-host')?.value.trim() || '';
-      const targetPort = Number(document.getElementById('rdp-port')?.value) || 3389;
-      if (window.__TUNLINK_DESKTOP__?.launchRdp && targetHost) {
-        window.__TUNLINK_DESKTOP__.launchRdp(targetHost, targetPort);
-        document.getElementById('rdp-modal').classList.add('hidden');
-        const extra = data.provisionedMsg ? ` • ${data.provisionedMsg}` : '';
-        showToast(`⚡ Đã mở Remote Desktop (mstsc) tới ${data.nodeName} (${data.target})${extra}`);
-        fetchMesh();
-        return;
-      }
-      const a = document.createElement('a');
-      a.href = data.rdpFileUrl;
-      a.download = `tunlink-${data.nodeName || 'remote'}.rdp`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+    if (data.clientSideOnly) {
       document.getElementById('rdp-modal').classList.add('hidden');
-      const extra = data.provisionedMsg ? ` • ${data.provisionedMsg}` : '';
-      showToast(`⬇️ Đã tải file .rdp tới ${data.nodeName} (${data.target})${extra} — bấm mở file để kết nối!`);
+      await launchClientSideRdpVerified(
+        { ...data, displayMode: data.displayMode || chosenDispMode },
+        data.nodeName || rdpModalNodeId,
+        rdpModalNodeId
+      );
       fetchMesh();
       return;
     }
@@ -6600,21 +6616,35 @@ window.resyncNodeRemoteCreds = async function (nodeId) {
 
 async function openClientSideGlassVerified(data, label, nodeId) {
   let finalUrl = String(data?.webUrl || '').trim();
+  const remoteWebRtcUrl = String(data?.remoteWebRtcUrl || '').trim();
+  let remoteWebRtc = false;
+  let directLan = false;
   let tunneled = false;
   let localDaemonError = null;
-  if (!isMobileWebClient() && (finalUrl || (data?.host && data?.port))) {
+  if (isMobileWebClient() && /^https:\/\//i.test(remoteWebRtcUrl)) {
+    finalUrl = remoteWebRtcUrl;
+    remoteWebRtc = true;
+  } else if (!isMobileWebClient() && (finalUrl || remoteWebRtcUrl || (data?.host && data?.port))) {
     const localClientId = getLocalClientNodeId();
     const localBase = localClientId ? await ensureLocalAgentBaseUrlForNode(localClientId).catch(() => '') : '';
     try {
       const r = await fetchLocalDaemon(localBase || 'http://127.0.0.1:48788', '/api/local/launch-glass', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ webUrl: finalUrl, host: data?.host || '', port: data?.port || 8080, targetNodeId: nodeId }),
+        body: JSON.stringify({
+          webUrl: finalUrl,
+          remoteWebRtcUrl,
+          host: data?.host || '',
+          port: data?.port || 8080,
+          targetNodeId: nodeId
+        }),
         timeoutMs: 9000
       });
       const resData = await r.json().catch(() => null);
       if (resData?.ok && resData?.webUrl) {
         finalUrl = resData.webUrl;
+        remoteWebRtc = Boolean(resData.remoteWebRtc);
+        directLan = Boolean(resData.directLan);
         tunneled = Boolean(resData.tunneledViaHub);
       } else if (resData && resData.ok === false && resData.error) {
         showRemoteFallbackToast(label, resData.error, [{ engine: 'glass', ok: false, reason: resData.error }], nodeId);
@@ -6622,6 +6652,11 @@ async function openClientSideGlassVerified(data, label, nodeId) {
       }
     } catch (err) {
       localDaemonError = err || new Error('Không gọi được Desktop Agent cục bộ');
+      if (/^https:\/\//i.test(remoteWebRtcUrl)) {
+        finalUrl = remoteWebRtcUrl;
+        remoteWebRtc = true;
+        localDaemonError = null;
+      }
     }
   }
   if (!finalUrl) {
@@ -6633,13 +6668,14 @@ async function openClientSideGlassVerified(data, label, nodeId) {
   if (localDaemonError && (isLegacyDesktop || (isPrivateLanUrl && window.location.protocol === 'https:'))) {
     const reason = isLegacyDesktop
       ? 'App TunLink Desktop cũ không gọi được Desktop Agent cục bộ để mở/tunnel Glass (hãy đóng và mở lại app mới).'
-      : `Không kết nối được Desktop Agent cục bộ để kiểm tra & tunnel Glass tới ${finalUrl} (${localDaemonError?.message || 'lỗi mạng'}).`;
+      : `Không kết nối được Desktop Agent cục bộ để kiểm tra Glass tới ${finalUrl} (${localDaemonError?.message || 'lỗi mạng'}).`;
     showRemoteFallbackToast(label, reason, [{ engine: 'glass', ok: false, reason }], nodeId);
     return false;
   }
+  const modeTag = remoteWebRtc ? ' • WebRTC (Không cần VPN)' : (directLan ? ' • LAN/VPN trực tiếp' : (tunneled ? ' • via Hub Tunnel' : ''));
   if (window.__TUNLINK_DESKTOP__?.openExternal) {
     window.__TUNLINK_DESKTOP__.openExternal(finalUrl);
-    showToast(`🪟 Đã mở Glass Web trong trình duyệt tới ${label} (${data?.encoder || '60–120 FPS'}${tunneled ? ' • via Hub Tunnel' : ''})`);
+    showToast(`🪟 Đã mở Glass Web trong trình duyệt tới ${label} (${data?.encoder || '60–120 FPS'}${modeTag})`);
     return true;
   }
   const popup = window.open(finalUrl, '_blank', 'noopener');
@@ -6652,7 +6688,7 @@ async function openClientSideGlassVerified(data, label, nodeId) {
     );
     return false;
   }
-  showToast(`🪟 Đã mở Glass Web tới ${label} (${data?.encoder || '60–120 FPS'}${tunneled ? ' • via Hub Tunnel' : ''})`);
+  showToast(`🪟 Đã mở Glass Web tới ${label} (${data?.encoder || '60–120 FPS'}${modeTag})`);
   return true;
 }
 
@@ -6709,13 +6745,32 @@ async function launchClientSideRdpVerified(data, label, nodeId) {
   const localBase = localClientId ? await ensureLocalAgentBaseUrlForNode(localClientId).catch(() => '') : '';
   let result = null;
 
+  const displayMode = String(data?.displayMode || getSavedRdpDisplayMode(nodeId) || 'single').toLowerCase();
+  const dispOpts = {
+    displayMode,
+    multiMonitor: Boolean(data?.multiMonitor) || displayMode === 'multimon',
+    spanMonitors: Boolean(data?.spanMonitors) || displayMode === 'span',
+    fullscreen: Boolean(data?.fullscreen) || displayMode === 'fullscreen',
+    monitors: String(data?.monitors || ''),
+    smartSizing: Boolean(data?.smartSizing) || displayMode === 'span'
+  };
+
   // Path A: Verified launch via local daemon (/api/local/launch-rdp)
   if (localBase || window.__TUNLINK_DESKTOP__?.localFetch || !isMobileWebClient()) {
     try {
       const r = await fetchLocalDaemon(localBase || 'http://127.0.0.1:48788', '/api/local/launch-rdp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetNodeId: nodeId, host, port, username, password, targetName: targetLabel, targetPlatform: data?.targetPlatform || '' }),
+        body: JSON.stringify({
+          targetNodeId: nodeId,
+          host,
+          port,
+          username,
+          password,
+          targetName: targetLabel,
+          targetPlatform: data?.targetPlatform || '',
+          ...dispOpts
+        }),
         timeoutMs: 14000
       });
       result = await r.json().catch(() => null);
@@ -6725,7 +6780,7 @@ async function launchClientSideRdpVerified(data, label, nodeId) {
   // Path B: Desktop GTK async verified bridge
   if (!result && window.__TUNLINK_DESKTOP__?.launchRdp) {
     try {
-      const br = await Promise.resolve(window.__TUNLINK_DESKTOP__.launchRdp(host, port, username, password, targetLabel));
+      const br = await Promise.resolve(window.__TUNLINK_DESKTOP__.launchRdp(host, port, username, password, targetLabel, dispOpts));
       if (br && typeof br === 'object') {
         result = br;
       } else {
@@ -6739,7 +6794,8 @@ async function launchClientSideRdpVerified(data, label, nodeId) {
 
   if (result?.ok === true && result?.verified === true) {
     const viaHint = result.tunneledViaHub ? ' [via Hub Tunnel]' : '';
-    showToast(`⚡ Đã mở ${result.client || 'xfreerdp3'} (PID ${result.pid || '?'}) → ${targetLabel} (${result.tunnelTarget || `${host}:${port}`})${viaHint}${username && password ? ' [Tự đăng nhập]' : ''}`);
+    const monHint = dispOpts.multiMonitor ? ' [Đa màn hình]' : (dispOpts.spanMonitors ? ' [Gộp màn hình]' : (dispOpts.fullscreen ? ' [Toàn màn hình]' : ''));
+    showToast(`⚡ Đã mở ${result.client || 'xfreerdp3'} (PID ${result.pid || '?'}) → ${targetLabel} (${result.tunnelTarget || `${host}:${port}`})${viaHint}${monHint}${username && password ? ' [Tự đăng nhập]' : ''}`);
     return true;
   }
 
@@ -6909,6 +6965,11 @@ document.getElementById('btn-open-rdp')?.addEventListener('click', () => {
   quickConnectRdp(nodeId);
 });
 
+document.getElementById('btn-open-rdp-multimon')?.addEventListener('click', () => {
+  const nodeId = document.getElementById('ctrl-target-node').value;
+  quickConnectRdp(nodeId, { displayMode: 'multimon' });
+});
+
 document.getElementById('btn-open-rdp-settings')?.addEventListener('click', () => {
   const nodeId = document.getElementById('ctrl-target-node').value;
   openRdpModal(nodeId);
@@ -7016,11 +7077,21 @@ window.quickConnectRdp = async function (nodeId, opts = {}) {
     showToast('Đang tự cài freerdp3-x11 (chỉ 1 lần)...');
   }
   try {
+    const displayMode = String(opts?.displayMode || getSavedRdpDisplayMode(nodeId) || 'single').toLowerCase();
+    if (opts?.displayMode) saveRdpDisplayMode(nodeId, displayMode);
     const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/remote-launch`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ protocol: 'rdp', clientSideOnly: !viewerOnHost, fromWaylandFallback: Boolean(opts?.fromWaylandFallback) })
+      body: JSON.stringify({
+        protocol: 'rdp',
+        clientSideOnly: !viewerOnHost,
+        fromWaylandFallback: Boolean(opts?.fromWaylandFallback),
+        displayMode,
+        multiMonitor: displayMode === 'multimon',
+        spanMonitors: displayMode === 'span',
+        fullscreen: displayMode === 'fullscreen'
+      })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) {
@@ -24304,6 +24375,7 @@ function renderHomeMachineTiles(nodes) {
             <div class="remote-engine-dropdown hidden" role="menu">
               <button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectGlass('${safeNodeIdJs}', '${safeNodeNameJs}')">🪟 Mở Glass Web</button>
               ${!m.isMobile ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectRdp('${safeNodeIdJs}')">⚡ Mở RDP 60fps</button>` : ''}
+              ${!m.isMobile ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectRdp('${safeNodeIdJs}', { displayMode: 'multimon' })">🖥️🖥️ Mở RDP Đa màn hình</button>` : ''}
               ${!m.isMobile ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); launchRustDeskPeer('${safeNodeIdJs}', '${safeNodeNameJs}')">🦀 Mở RustDesk</button>` : ''}
               ${!m.isMobile ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectCrossDesk('${safeNodeIdJs}', '${safeNodeNameJs}', 'desktop')">💠 Mở CrossDesk</button>` : ''}
               <button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); openRemoteDesktop('${safeNodeIdJs}', '${safeNodeNameJs}', { forceWeb: true })">🖥️ Mở Remote Web</button>

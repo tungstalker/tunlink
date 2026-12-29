@@ -14,9 +14,15 @@ import {
   inspectLinuxGlassSockets,
   detectGlass,
   ensureGlassServiceHealed,
-  probeGlassHttpEndpoint
+  probeGlassHttpEndpoint,
+  createGlassRemoteMagicLink
 } from '../src/glass-sidecar.mjs';
-import { launchRustDeskConnect, linuxGuiEnv } from '../src/integrations.mjs';
+import {
+  launchRustDeskConnect,
+  linuxGuiEnv,
+  buildLinuxRdpLaunchArgs,
+  buildRdpFileContent
+} from '../src/integrations.mjs';
 import { handleTcpTunnelUpgrade, openLocalTcpOverWsTunnel } from '../src/tcp-tunnel.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -446,4 +452,99 @@ test('server.mjs and public/app.js wire GLASS_INVALID_RESPONSE and legacy deskto
   assert.match(appJs, /LEGACY_BRIDGE[\s\S]*RustDesk/);
   assert.match(appJs, /localDaemonError/);
   assert.match(appJs, /Trình duyệt đã chặn cửa sổ popup Glass Web/);
+});
+
+test('createGlassRemoteMagicLink parses JSON output and handles missing binary', async () => {
+  const missing = await createGlassRemoteMagicLink({
+    platform: 'linux',
+    homeDir: '/home/u',
+    fsMod: { existsSync: () => false },
+    execFileFn: async () => { throw new Error('missing'); }
+  });
+  assert.equal(missing.ok, false);
+  assert.match(missing.error, /Chưa cài Glass/);
+
+  const seenArgs = [];
+  const okRes = await createGlassRemoteMagicLink({
+    duration: '12h',
+    platform: 'linux',
+    homeDir: '/home/u',
+    fsMod: { existsSync: (p) => p === '/home/u/.glass/bin/glass' },
+    execFileFn: async (bin, args) => {
+      seenArgs.push([bin, ...args]);
+      return {
+        stdout: JSON.stringify({
+          url: 'https://glassdesk.dev/app/#r=abc123&l=xyz789',
+          link_expires: '2026-12-30T10:00:00Z',
+          grant_secs: 43200,
+          summary: '24h remote link'
+        })
+      };
+    }
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.remoteWebRtc, true);
+  assert.equal(okRes.url, 'https://glassdesk.dev/app/#r=abc123&l=xyz789');
+  assert.deepEqual(seenArgs[0], ['/home/u/.glass/bin/glass', 'link', '--for', '12h', '--json']);
+});
+
+test('buildLinuxRdpLaunchArgs and buildRdpFileContent support multiMonitor, spanMonitors, fullscreen, and monitors', () => {
+  const singleArgs = buildLinuxRdpLaunchArgs({ host: '192.168.1.5', username: 'tun', password: 'pw', targetName: 'PC' });
+  assert.ok(singleArgs.includes('/dynamic-resolution'));
+  assert.ok(!singleArgs.includes('/multimon'));
+  assert.ok(!singleArgs.includes('+span'));
+
+  const multiArgs = buildLinuxRdpLaunchArgs({
+    host: '192.168.1.5',
+    username: 'tun',
+    password: 'pw',
+    targetName: 'PC',
+    multiMonitor: true,
+    monitors: '0,1'
+  });
+  assert.ok(multiArgs.includes('/multimon'));
+  assert.ok(multiArgs.includes('+f'));
+  assert.ok(multiArgs.includes('/floatbar:sticky:off,default:visible,show:fullscreen'));
+  assert.ok(multiArgs.includes('/monitors:0,1'));
+
+  const spanArgs = buildLinuxRdpLaunchArgs({
+    host: '192.168.1.5',
+    username: 'tun',
+    password: 'pw',
+    targetName: 'PC',
+    spanMonitors: true
+  });
+  assert.ok(spanArgs.includes('+span'));
+  assert.ok(spanArgs.includes('+smart-sizing'));
+  assert.ok(!spanArgs.includes('/dynamic-resolution'));
+
+  const fullArgs = buildLinuxRdpLaunchArgs({
+    host: '192.168.1.5',
+    username: 'tun',
+    password: 'pw',
+    targetName: 'PC',
+    fullscreen: true,
+    monitors: '1'
+  });
+  assert.ok(fullArgs.includes('+f'));
+  assert.ok(fullArgs.includes('/monitors:1'));
+
+  const rdpMulti = buildRdpFileContent({ host: '192.168.1.5', username: 'tun', multiMonitor: true });
+  assert.match(rdpMulti, /use multimon:i:1/);
+  const rdpSpan = buildRdpFileContent({ host: '192.168.1.5', username: 'tun', spanMonitors: true });
+  assert.match(rdpSpan, /span monitors:i:1/);
+});
+
+test('v5.25.257 wires /api/glass/magic-link, GLASS_NEEDS_WEBRTC_OR_VPN, remoteWebRtcUrl, rdp-display-mode, and btn-open-rdp-multimon', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8');
+  const serverMjs = fs.readFileSync(path.join(ROOT, 'src/server.mjs'), 'utf8');
+  assert.match(serverMjs, /pathname === '\/api\/glass\/magic-link'/);
+  assert.match(serverMjs, /GLASS_NEEDS_WEBRTC_OR_VPN/);
+  assert.match(serverMjs, /remoteWebRtcUrl/);
+  assert.match(html, /id="rdp-display-mode"/);
+  assert.match(html, /id="btn-open-rdp-multimon"/);
+  assert.match(appJs, /remoteWebRtcUrl/);
+  assert.match(appJs, /btn-open-rdp-multimon/);
+  assert.match(appJs, /rdp-display-mode/);
 });

@@ -1539,14 +1539,34 @@ export function buildLinuxRdpLaunchArgs({
   username = '',
   password = '',
   targetName = '',
-  useStdin = true
+  useStdin = true,
+  multiMonitor = false,
+  spanMonitors = false,
+  fullscreen = false,
+  monitors = '',
+  smartSizing = false
 } = {}) {
   const cleanHost = String(host || '').trim().replace(/[^a-zA-Z0-9._:-]/g, '');
   const cleanPort = Number(port) || 3389;
   const cleanUser = String(username || '').trim();
   const cleanPass = String(password || '');
   const cleanTitle = String(targetName || cleanHost).replace(/[\r\n"]/g, '').trim() || cleanHost;
+  const cleanMonitors = String(monitors || '').trim();
+  const validMonitors = /^\d+(,\d+)*$/.test(cleanMonitors) ? cleanMonitors : '';
   const stdinAuth = Boolean(useStdin && cleanPass);
+  const displayArgs = [];
+  if (spanMonitors) {
+    displayArgs.push('+span', '+smart-sizing');
+  } else if (multiMonitor) {
+    displayArgs.push('/multimon', '+f', '/floatbar:sticky:off,default:visible,show:fullscreen');
+    if (validMonitors) displayArgs.push(`/monitors:${validMonitors}`);
+  } else if (fullscreen) {
+    displayArgs.push('/dynamic-resolution', '+f', '/floatbar:sticky:off,default:visible,show:fullscreen');
+    if (validMonitors) displayArgs.push(`/monitors:${validMonitors}`);
+  } else {
+    displayArgs.push('/dynamic-resolution');
+    if (smartSizing) displayArgs.push('+smart-sizing');
+  }
   return [
     `/v:${cleanHost}:${cleanPort}`,
     ...(cleanUser ? [`/u:${cleanUser}`] : []),
@@ -1554,7 +1574,7 @@ export function buildLinuxRdpLaunchArgs({
     ...(stdinAuth ? ['/from-stdin'] : []),
     ...(!stdinAuth && cleanPass ? [`/p:${cleanPass}`] : []),
     '/cert:ignore',
-    '/dynamic-resolution',
+    ...displayArgs,
     '+clipboard',
     '/gfx',
     `/t:TunLink — ${cleanTitle}`
@@ -1579,6 +1599,11 @@ export async function launchRdpWithCredentials({
   targetPlatform = '',
   targetName = '',
   allowRemminaFallback = false,
+  multiMonitor = false,
+  spanMonitors = false,
+  fullscreen = false,
+  monitors = '',
+  smartSizing = false,
   platform = process.platform,
   spawnFn = spawn,
   execFileFn = execFileAsync,
@@ -1646,7 +1671,11 @@ export async function launchRdpWithCredentials({
       }
     }
 
-    spawnFn('mstsc.exe', [`/v:${cleanHost}:${cleanPort}`], { detached: true, stdio: 'ignore' }).unref();
+    const mstscArgs = [
+      ...(multiMonitor ? ['/multimon'] : (spanMonitors ? ['/span'] : (fullscreen ? ['/f'] : []))),
+      `/v:${cleanHost}:${cleanPort}`
+    ];
+    spawnFn('mstsc.exe', mstscArgs, { detached: true, stdio: 'ignore' }).unref();
 
     if (cleanUser && cleanPass) {
       const cleanupTimer = setTimeout(() => {
@@ -1700,7 +1729,12 @@ export async function launchRdpWithCredentials({
       username: cleanUser,
       password: cleanPass,
       targetName: cleanTitle,
-      useStdin
+      useStdin,
+      multiMonitor,
+      spanMonitors,
+      fullscreen,
+      monitors,
+      smartSizing
     });
     const child = spawnFn(freerdpBin, args, {
       detached: true,
@@ -1792,7 +1826,7 @@ export async function launchRdpWithCredentials({
 /**
  * Generate portable .rdp connection content so any browser client OS can launch Remote Desktop cleanly.
  */
-export function buildRdpFileContent({ host, port = 3389, username = '', targetPlatform = '' }) {
+export function buildRdpFileContent({ host, port = 3389, username = '', targetPlatform = '', multiMonitor = false, spanMonitors = false }) {
   const cleanHost = String(host || '').trim().replace(/[^a-zA-Z0-9._:-]/g, '');
   const cleanPort = Number(port) || (targetPlatform === 'darwin' ? 5900 : 3389);
   const cleanUser = String(username || '').trim();
@@ -1800,6 +1834,8 @@ export function buildRdpFileContent({ host, port = 3389, username = '', targetPl
   const lines = [
     `full address:s:${cleanHost}:${cleanPort}`,
     'screen mode id:i:2',
+    multiMonitor ? 'use multimon:i:1' : '',
+    spanMonitors ? 'span monitors:i:1' : '',
     'smart sizing:i:1',
     'dynamic resolution:i:1',
     'redirectclipboard:i:1',

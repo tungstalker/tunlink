@@ -554,3 +554,40 @@ export async function rotateGlassCredentials({
   invalidateGlassCache();
   return { ok: true, rotated: true, restarted, tokenPath };
 }
+
+export async function createGlassRemoteMagicLink({
+  duration = '24h',
+  platform = process.platform,
+  homeDir = os.homedir(),
+  fsMod = fs,
+  execFileFn = execFileAsync
+} = {}) {
+  const cleanDuration = /^\d+[mhd]$/i.test(String(duration || '').trim())
+    ? String(duration).trim().toLowerCase()
+    : '24h';
+  const binPath = await findGlassBinary({ platform, homeDir, fsMod, execFileFn });
+  if (!binPath) {
+    return { ok: false, error: 'Chưa cài Glass trên máy này.' };
+  }
+  try {
+    const { stdout } = await execFileFn(binPath, ['link', '--for', cleanDuration, '--json'], { timeout: 10_000 });
+    const parsed = JSON.parse(String(stdout || '{}').trim() || '{}');
+    const url = String(parsed?.url || '').trim();
+    if (!/^https?:\/\//i.test(url)) {
+      return { ok: false, error: 'Glass không trả về link WebRTC hợp lệ.' };
+    }
+    return {
+      ok: true,
+      url,
+      linkExpires: parsed?.link_expires || null,
+      grantSecs: Number(parsed?.grant_secs) || 0,
+      summary: String(parsed?.summary || ''),
+      remoteWebRtc: true
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: String(err?.stderr || err?.message || 'Không tạo được link Glass WebRTC.').trim().slice(0, 300)
+    };
+  }
+}

@@ -98,8 +98,9 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
     platform: "linux",
     version: "__APP_VERSION__",
     localAgent: __LOCAL_AGENT_JSON__,
-    launchRdp(host, port, username, password, targetName) {
+    launchRdp(host, port, username, password, targetName, opts) {
       return new Promise((resolve) => {
+        const o = opts && typeof opts === 'object' ? opts : {};
         const reqId = 'rdp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
         const pending = (window.__tunlinkRdpPending = window.__tunlinkRdpPending || {});
         const timer = setTimeout(() => {
@@ -110,7 +111,21 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
           clearTimeout(timer);
           resolve(payload || { ok: false, verified: false, error: 'Không có phản hồi từ Desktop Bridge.' });
         };
-        if (!post({ cmd: 'launch_rdp', reqId, host: String(host || ''), port: Number(port) || 3389, username: String(username || ''), password: String(password || ''), targetName: String(targetName || '') })) {
+        if (!post({
+          cmd: 'launch_rdp',
+          reqId,
+          host: String(host || ''),
+          port: Number(port) || 3389,
+          username: String(username || ''),
+          password: String(password || ''),
+          targetName: String(targetName || ''),
+          displayMode: String(o.displayMode || ''),
+          multiMonitor: Boolean(o.multiMonitor),
+          spanMonitors: Boolean(o.spanMonitors),
+          fullscreen: Boolean(o.fullscreen),
+          monitors: String(o.monitors || ''),
+          smartSizing: Boolean(o.smartSizing)
+        })) {
           clearTimeout(timer);
           delete pending[reqId];
           resolve({ ok: false, verified: false, error: 'Không gửi được lệnh tới Desktop Bridge.' });
@@ -606,7 +621,7 @@ def open_local_terminal(cwd_str):
                 continue
 
 
-def launch_native_rdp(host, port, username="", password="", target_name=""):
+def launch_native_rdp(host, port, username="", password="", target_name="", multi_monitor=False, span_monitors=False, fullscreen=False, monitors="", smart_sizing=False):
     clean_host = (host or "").strip()
     if not clean_host or len(clean_host) > 253 or not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", clean_host):
         return {"ok": False, "verified": False, "code": "RDP_INVALID_HOST", "error": "Địa chỉ host RDP không hợp lệ."}
@@ -635,7 +650,24 @@ def launch_native_rdp(host, port, username="", password="", target_name=""):
     args.append("/d:")
     if clean_pass:
         args.append("/from-stdin")
-    args.extend(["/cert:ignore", "/dynamic-resolution", "+clipboard", "/gfx", f"/t:TunLink — {clean_title}"])
+    args.append("/cert:ignore")
+    clean_monitors = str(monitors or "").strip()
+    valid_monitors = clean_monitors if re.fullmatch(r"\d+(,\d+)*", clean_monitors) else ""
+    if span_monitors:
+        args.extend(["+span", "+smart-sizing"])
+    elif multi_monitor:
+        args.extend(["/multimon", "+f", "/floatbar:sticky:off,default:visible,show:fullscreen"])
+        if valid_monitors:
+            args.append(f"/monitors:{valid_monitors}")
+    elif fullscreen:
+        args.extend(["/dynamic-resolution", "+f", "/floatbar:sticky:off,default:visible,show:fullscreen"])
+        if valid_monitors:
+            args.append(f"/monitors:{valid_monitors}")
+    else:
+        args.append("/dynamic-resolution")
+        if smart_sizing:
+            args.append("+smart-sizing")
+    args.extend(["+clipboard", "/gfx", f"/t:TunLink — {clean_title}"])
     try:
         proc = subprocess.Popen(
             args,
@@ -1490,12 +1522,22 @@ def main():
             toggle_pin()
         elif cmd == "launch_rdp":
             req_id = str(msg.get("reqId") or "").strip()
+            disp_mode = str(msg.get("displayMode") or "").strip().lower()
+            is_multi = bool(msg.get("multiMonitor")) or disp_mode == "multimon"
+            is_span = bool(msg.get("spanMonitors")) or disp_mode == "span"
+            is_full = bool(msg.get("fullscreen")) or disp_mode == "fullscreen"
+            is_smart = bool(msg.get("smartSizing")) or is_span
             rdp_args = (
                 msg.get("host") or "",
                 msg.get("port") or 3389,
                 msg.get("username") or "",
                 msg.get("password") or "",
                 msg.get("targetName") or "",
+                is_multi,
+                is_span,
+                is_full,
+                str(msg.get("monitors") or ""),
+                is_smart,
             )
             def _rdp_worker():
                 res = launch_native_rdp(*rdp_args)
