@@ -21,3 +21,10 @@
 3. **Zero Data Loss**: Never delete user data, `data/`, backups, databases, or model stores without explicit human confirmation.
 4. **Zero Hardware/OS Harm & Guarded Evolution**: Respect GPU cool-down, `GAMING`/`HEAVY_GPU` eviction, low-RAM/VRAM guards, and SSD TBW limits. Self-evolution runs only when `IDLE` inside isolated sandboxes and requires human/Telegram approval before promoting core code or core prompts.
 5. **Hard 80% OS Disk Cap Rule**: The **80% ceiling** (`OS_DISK_HARD_CAP_PERCENT = 80`) applies strictly to the **OS disk (`/`)** (including blocking writes to unmounted mountpoints that fall back onto `/`) to prevent OS freezes and `failed to start gdm.service`. Dedicated model storage drives (`HDD 2TB`, `SSD 120GB`) are NOT capped at 80% and use their normal `minReserveGb` headroom. Clean stale `.tmp` files and runaway Xorg logs proactively.
+
+## Modular Architecture & Self-Evolution Rules
+
+- **Layer 1 (Frozen Kernel):** `src/auth.mjs`, `src/brain-vault.mjs`, `src/control-acl.mjs`, `src/config.mjs`, `src/atomic-fs.mjs`, `src/dev-worktree.mjs`, `src/host-first-updater.mjs`, `src/arch-link.mjs`, `src/help-requests.mjs` — forbidden for Local AI self-modification; manual owner approval only.
+- **Layer 2 (Modular Domain):** Single `index.mjs` entrypoint per domain; forbid external deep-imports; target ≤ 400 LOC for new/refactored files; one-way deps `channels -> orchestrator -> (routing, runtime, brain, mesh) -> core`.
+- **Layer 3 (Hot-Evolvable):** Prompts, Skills, Connectors, Routing weights, MCP Memory — prioritize self-evolution here before modifying core code.
+- **Mandatory AI Rules:** Prefer shrinking/reusing existing code before creating new files; after code edits, run `node scripts/check-boundaries.mjs` and `node --test tests/smoke-architecture.test.mjs`.

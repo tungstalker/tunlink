@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { analyzeArchitecture } from './check-boundaries.mjs';
 
 const EXCLUDED_DIRS = new Set([
   '.git',
@@ -21,6 +22,8 @@ const EXCLUDED_DIRS = new Set([
 
 const PROTECTED_FILES = new Set([
   'src/auth.mjs',
+  'src/brain-vault.mjs',
+  'src/control-acl.mjs',
   'src/secret-guard.mjs',
   'src/owner-sovereignty.mjs',
   'src/tunlink-rules.mjs'
@@ -128,32 +131,21 @@ function collectTree(rootDir, maxDepth = 3, maxEntries = 140) {
   return lines;
 }
 
-function listModuleExports(rootDir, relDir) {
-  const absDir = path.join(rootDir, relDir);
-  if (!fs.existsSync(absDir)) return [];
-  const files = fs.readdirSync(absDir)
-    .filter((f) => /\.(?:mjs|js|py)$/.test(f) && !EXCLUDED_FILE_RE.test(f))
-    .sort();
-  const out = [];
-  for (const file of files) {
-    const rel = `${relDir}/${file}`;
-    if (PROTECTED_FILES.has(rel)) {
-      out.push(`- \`${rel}\` (protected)`);
-      continue;
-    }
-    let exportsList = [];
-    try {
-      const content = fs.readFileSync(path.join(absDir, file), 'utf8');
-      const re = /^export\s+(?:async\s+)?(?:function|class|const)\s+([A-Za-z0-9_]+)/gm;
-      let m;
-      while ((m = re.exec(content)) !== null) {
-        exportsList.push(m[1]);
-        if (exportsList.length >= 6) break;
-      }
-    } catch {}
-    out.push(exportsList.length > 0 ? `- \`${rel}\`: ${exportsList.join(', ')}` : `- \`${rel}\``);
+function formatCompactModuleInventory(files, dirName) {
+  const prefix = `${dirName}/`;
+  const items = files
+    .filter((f) => f.dir === dirName)
+    .map((f) => {
+      const shortRel = f.path.startsWith(prefix) ? f.path.slice(prefix.length) : f.path;
+      return f.protected ? `\`${shortRel} (protected)\`` : `\`${shortRel} (${f.loc})\``;
+    });
+  if (items.length === 0) return [];
+  const lines = [`### ${dirName}/ (${items.length} files)`];
+  const chunkSize = 8;
+  for (let i = 0; i < items.length; i += chunkSize) {
+    lines.push(items.slice(i, i + chunkSize).join(', '));
   }
-  return out;
+  return lines;
 }
 
 function collectContextConstants(rootDir) {
@@ -208,9 +200,20 @@ export function generateArchMapMarkdown({ rootDir = process.cwd(), extraSecrets 
   const { branch, commit } = getGitInfo(absRoot);
   const generatedAt = new Date().toISOString();
   const treeLines = collectTree(absRoot, 3, 120);
-  const srcModules = listModuleExports(absRoot, 'src').slice(0, 80);
-  const hubModules = listModuleExports(absRoot, 'hub');
-  const ledgerModules = listModuleExports(absRoot, 'ledger');
+  const arch = analyzeArchitecture({
+    rootDir: absRoot,
+    protectedFiles: PROTECTED_FILES,
+    skipProtectedContent: true
+  });
+  const srcInventory = formatCompactModuleInventory(arch.files, 'src');
+  const hubInventory = formatCompactModuleInventory(arch.files, 'hub');
+  const ledgerInventory = formatCompactModuleInventory(arch.files, 'ledger');
+  const top15Largest = arch.largestFiles.slice(0, 15).map((f, idx) => `| ${idx + 1} | \`${f.path}\` | ${f.loc} |`);
+  const top10FanIn = arch.fanIn.filter((x) => x.count > 0).slice(0, 10).map((x) => `\`${x.file}\` (${x.count})`);
+  const top10FanOut = arch.fanOut.filter((x) => x.count > 0).slice(0, 10).map((x) => `\`${x.file}\` (${x.count})`);
+  const circularLines = arch.circularImports.length > 0
+    ? arch.circularImports.map((cyc) => `- \`${cyc.join(' -> ')}\``)
+    : ['- None detected.'];
   const constRows = collectContextConstants(absRoot);
 
   const mdParts = [
@@ -219,6 +222,7 @@ export function generateArchMapMarkdown({ rootDir = process.cwd(), extraSecrets 
     `- **Branch / Commit**: \`${branch}\` @ \`${commit}\``,
     `- **Generated**: \`${generatedAt}\``,
     `- **Runtime**: Node.js ESM (zero npm runtime deps), SQLite FTS5 via Python stdlib worker, Vanilla PWA`,
+    `- **Totals**: ${arch.totalFiles} \`.mjs\` files, ${arch.totalLoc} LOC (protected files unread)`,
     '',
     '## 1. Request Flow',
     '```mermaid',
@@ -236,13 +240,23 @@ export function generateArchMapMarkdown({ rootDir = process.cwd(), extraSecrets 
     ...treeLines,
     '```',
     '',
-    '## 3. Core Modules & Exports',
-    '### src/',
-    ...srcModules,
-    ...(hubModules.length > 0 ? ['', '### hub/', ...hubModules] : []),
-    ...(ledgerModules.length > 0 ? ['', '### ledger/', ...ledgerModules] : []),
+    '## 3. Full `.mjs` Module Inventory (Compact LOC)',
+    ...srcInventory,
+    ...(hubInventory.length > 0 ? ['', ...hubInventory] : []),
+    ...(ledgerInventory.length > 0 ? ['', ...ledgerInventory] : []),
     '',
-    '## 4. Node Heartbeat / Registry Schema (fields only)',
+    '## 4. Top 15 Largest Files (God Files)',
+    '| # | File | LOC |',
+    '| :--- | :--- | ---: |',
+    ...top15Largest,
+    '',
+    '## 5. Import & Coupling Summary',
+    `- **Top 10 Fan-in (Most Imported)**: ${top10FanIn.length > 0 ? top10FanIn.join(', ') : 'None'}`,
+    `- **Top 10 Fan-out (Most Outgoing Imports)**: ${top10FanOut.length > 0 ? top10FanOut.join(', ') : 'None'}`,
+    '- **Circular Imports**:',
+    ...circularLines,
+    '',
+    '## 6. Node Heartbeat / Registry Schema (fields only)',
     '```json',
     '{',
     '  "nodeId": "string", "nodeName": "string", "version": "string",',
@@ -257,13 +271,13 @@ export function generateArchMapMarkdown({ rootDir = process.cwd(), extraSecrets 
     '}',
     '```',
     '',
-    '## 5. Context & Routing Constants Snapshot',
+    '## 7. Context & Routing Constants Snapshot',
     '| Location | Snippet |',
     '| :--- | :--- |',
     ...constRows,
     '',
-    '## 6. Security & Redaction Notice',
-    '- Protected files (auth/secrets/sovereignty/rules) are never inspected for internals.',
+    '## 8. Security & Redaction Notice',
+    '- Protected files (auth/brain-vault/control-acl/secrets/sovereignty/rules) are never inspected for internals.',
     '- All IPv4/IPv6 addresses, absolute paths, OS usernames, internal ports, and token-like patterns are redacted.',
     ''
   ];

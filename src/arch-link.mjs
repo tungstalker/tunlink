@@ -413,3 +413,5 @@ export class EphemeralArchLinkManager {
     return this.entries.length;
   }
 }
+
+export { generateArchMap, generateArchMapMarkdown, redactArchText } from '../scripts/gen-arch-map.mjs';
