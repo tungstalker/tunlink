@@ -322,6 +322,35 @@ export function enforceHonestPartialFailureSummary({ summary = '', failedParts =
   return { status: 'partial_failure', summary: [lines.join('\n'), cleaned].filter(Boolean).join('\n\n'), enforced: true };
 }
 
+const SYNTHESIS_RE = /(tổng hợp|dán nguyên văn|báo cáo kết quả|kết luận cuối|synthesize|summarize)/iu;
+const VERBATIM_RE = /(dán nguyên văn|nguyên văn|verbatim|raw output)/iu;
+
+export function isShellExecutionSubtask(sub = {}) {
+  return String(sub?.engine || '').trim().toLowerCase() === 'shell' || sub?.subtaskType === 'shell_command';
+}
+
+export function isPureSynthesisSubtask(sub = {}, upstreamSubs = []) {
+  if (isShellExecutionSubtask(sub) || (Array.isArray(sub?.targetFiles) && sub.targetFiles.length > 0)) return false;
+  if (!Array.isArray(upstreamSubs) || upstreamSubs.length === 0) return false;
+  return SYNTHESIS_RE.test(`${sub?.title || ''} ${sub?.instruction || ''}`);
+}
+
+export function isVerbatimShellSynthesis(sub = {}, upstreamSubs = []) {
+  return isPureSynthesisSubtask(sub, upstreamSubs)
+    && upstreamSubs.every((u) => isShellExecutionSubtask(u))
+    && VERBATIM_RE.test(`${sub?.title || ''} ${sub?.instruction || ''}`);
+}
+
+export function buildVerbatimShellSynthesis(upstreamSubs = []) {
+  return (Array.isArray(upstreamSubs) ? upstreamSubs : []).map((u) => {
+    const icon = u?.status === 'error' ? '❌' : (u?.status === 'warning' ? '⚠️' : '✅');
+    const cmds = Array.isArray(u?.commandOutputs) && u.commandOutputs.length > 0
+      ? u.commandOutputs.map((c) => `**Lệnh:** \`${c.command}\` *(exit ${c.exitCode})*\n\`\`\`\n${String(c.output || '(Không có output)').slice(0, 4000)}\n\`\`\``).join('\n\n')
+      : String(u?.output || '(Không có output)').trim();
+    return `### ${icon} ${u?.title || u?.id || 'Shell'} (*${u?.targetNodeName || u?.nodeName || 'host'}*)\n${cmds}`;
+  }).join('\n\n');
+}
+
 export function formatFailoverTrail(steps = []) {
   const clean = [];
   for (const raw of (Array.isArray(steps) ? steps : [])) {

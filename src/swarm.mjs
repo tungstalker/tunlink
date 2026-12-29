@@ -100,7 +100,12 @@ import {
   shouldAutoFanOut,
   enforceHonestPartialFailureSummary,
   shouldNudgeZeroToolActionReply,
-  ZERO_TOOL_NUDGE_PROMPT
+  ZERO_TOOL_NUDGE_PROMPT,
+  isShellExecutionSubtask,
+  isPureSynthesisSubtask,
+  isVerbatimShellSynthesis,
+  buildVerbatimShellSynthesis,
+  findGitRepoRoot
 } from './swarm-stability-guards.mjs';
 
 import {
@@ -4852,6 +4857,15 @@ export class SwarmOrchestrator {
         ? (cfg.projects || []).find((p) => p.id === projectId || p.name === projectId)
         : null;
       let effectiveProjectPath = projectPath || localProj?.path || '';
+      if (
+        effectiveProjectPath
+        && !findGitRepoRoot(effectiveProjectPath)
+        && !fs.existsSync(path.join(effectiveProjectPath, 'package.json'))
+        && findGitRepoRoot(process.cwd())
+        && fs.existsSync(path.join(process.cwd(), 'package.json'))
+      ) {
+        effectiveProjectPath = process.cwd();
+      }
       if (localProj?.storage?.replica && this.projectReplicaManager) {
         const linkedForReplica = await this.getLinkedNodes().catch(() => []);
         const target = await this.projectReplicaManager.resolveExecutionTarget(localProj.id, {
@@ -4879,7 +4893,7 @@ export class SwarmOrchestrator {
         nodeId: resolvedNodeId,
         callExternalApiFn: this.callMeshExternalApi,
         projectPath: effectiveProjectPath,
-        useGitWorktree: Boolean(effectiveProjectPath),
+        useGitWorktree: effectiveEng === 'shell' ? false : Boolean(effectiveProjectPath),
         harness,
         verifyCommand,
         maxRepairRounds,
@@ -5269,6 +5283,57 @@ export class SwarmOrchestrator {
     }
   }
 
+  async _runBoundedSynthesis({ job, sub, roster = [], upstreamSubs = [], effectiveInstruction = '', timeoutMs = 55_000, signal = null } = {}) {
+    const t0 = Date.now();
+    const rawBlock = buildVerbatimShellSynthesis(upstreamSubs);
+    const msgs = [
+      { role: 'system', content: 'Tổng hợp trung thực kết quả các bước bên dưới, giữ nguyên mã exit và nội dung lỗi nếu có. KHÔNG bịa đặt.' },
+      { role: 'user', content: `${effectiveInstruction || sub?.instruction || ''}\n\n${rawBlock}` }
+    ];
+    const runBounded = async (engine, targetNodeId, model, limitMs) => {
+      const ctrl = new AbortController();
+      const onParent = () => ctrl.abort(signal?.reason || new Error('ABORTED'));
+      if (signal) {
+        if (signal.aborted) ctrl.abort(signal.reason || new Error('ABORTED'));
+        else signal.addEventListener('abort', onParent, { once: true });
+      }
+      let timer = null;
+      try {
+        return await Promise.race([
+          this.callNodeAi({ targetNodeId, engine, model, messages: msgs, prompt: msgs[1].content, signal: ctrl.signal, noFailover: true }),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              const e = new Error(`Synthesis timeout sau ${limitMs}ms`);
+              e.code = 'SYNTHESIS_TIMEOUT';
+              ctrl.abort(e);
+              reject(e);
+            }, Math.max(20, Number(limitMs) || 55_000));
+          })
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onParent);
+      }
+    };
+    const canApi = !job?.intent?.wantsLocalPrivacy && this._hasHealthyExternalApi(roster);
+    try {
+      if (canApi) {
+        const res = await runBounded('external-api', sub?.targetNodeId || this.getConfig().nodeId, '', Math.min(timeoutMs, 45_000));
+        if (res?.reply) return { ok: true, output: res.reply, model: res.model || 'external-api', patches: [], commandOutputs: [], durationMs: Date.now() - t0 };
+      }
+      const res = await runBounded(sub?.engine || 'local-ai', sub?.targetNodeId || this.getConfig().nodeId, sub?.model || '', timeoutMs);
+      if (res?.reply) return { ok: true, output: res.reply, model: res.model || sub?.model || 'local-ai', patches: [], commandOutputs: [], durationMs: Date.now() - t0 };
+    } catch {
+      if (canApi && !signal?.aborted) {
+        try {
+          const fb = await runBounded('external-api', sub?.targetNodeId || this.getConfig().nodeId, '', Math.min(timeoutMs, 45_000));
+          if (fb?.reply) return { ok: true, output: fb.reply, model: fb.model || 'external-api', failover: true, patches: [], commandOutputs: [], durationMs: Date.now() - t0 };
+        } catch {}
+      }
+    }
+    return { ok: true, output: rawBlock, model: 'direct-shell-synthesis', patches: [], commandOutputs: [], durationMs: Date.now() - t0 };
+  }
+
   // Failover a failed/quota-exhausted non-local worker subtask across healthy Swarm CLIs, External API, and ALL online Local AI nodes.
   async _failoverWorkerSubtask({
     job,
@@ -5289,6 +5354,9 @@ export class SwarmOrchestrator {
     failReason = ''
   }) {
     const failedEngine = prevEngine || sub.engine;
+    if (String(failedEngine || '').toLowerCase() === 'shell' || isShellExecutionSubtask(sub)) {
+      return { recovered: false };
+    }
     const cfg = this.getConfig();
     const jobImages = Array.isArray(job?.imageParts) ? job.imageParts.map((p) => p?.base64).filter(Boolean) : [];
     const jobImageParts = Array.isArray(job?.imageParts) ? job.imageParts : [];
@@ -7801,7 +7869,10 @@ export class SwarmOrchestrator {
           targetNode = selfNode || targetNode;
         }
       } else if (eng === 'external-api' || eng === 'auto-rotate' || eng === 'web-ai' || eng === 'image-gen' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || eng === 'shell') {
-        if (targetNode.deviceType === 'mobile' && eng !== 'shell') {
+        if (eng === 'shell' && job.hostNodeId && (!s.targetNodeId || targetNode.deviceType === 'mobile')) {
+          const hostNode = roster.find((r) => r.nodeId === job.hostNodeId && r.online !== false && r.deviceType !== 'mobile');
+          if (hostNode) targetNode = hostNode;
+        } else if (targetNode.deviceType === 'mobile' && eng !== 'shell') {
           targetNode = selfNode || targetNode;
         }
       } else if (eng === 'local-ai') {
@@ -8178,11 +8249,38 @@ export class SwarmOrchestrator {
                 actionLabel: `Wave ${wave.waveIndex}: ${sub.title}`,
                 engine: sub.engine,
                 model: sub.model || sub.engine,
-                detail: sub.instruction.slice(0, 100)
+                detail: sub.instruction.slice(0, 100),
+                signal: jobAbort?.signal || null
               });
 
               const subProjectPath = (sub.targetNodeId === job.hostNodeId || (!job.hostNodeId && cfg.nodeId === sub.targetNodeId)) ? (job.projectPath || '') : '';
-              let workerRes = await this.dispatchWorkerSubtask({
+              const completedUpstreamSubs = (job.subtasks || []).filter((u) => (
+                u && u.id !== sub.id
+                && (u.status === 'done' || u.status === 'warning' || u.status === 'error')
+                && (u.output || (Array.isArray(u.commandOutputs) && u.commandOutputs.length > 0))
+              ));
+              let workerRes;
+              if (isVerbatimShellSynthesis(sub, completedUpstreamSubs)) {
+                workerRes = {
+                  ok: true,
+                  output: buildVerbatimShellSynthesis(completedUpstreamSubs),
+                  model: 'direct-shell-synthesis',
+                  patches: [],
+                  commandOutputs: [],
+                  durationMs: 1
+                };
+              } else if (isPureSynthesisSubtask(sub, completedUpstreamSubs)) {
+                workerRes = await this._runBoundedSynthesis({
+                  job,
+                  sub,
+                  roster,
+                  upstreamSubs: completedUpstreamSubs,
+                  effectiveInstruction,
+                  timeoutMs: Number(process.env.TUNLINK_SYNTHESIS_TIMEOUT_MS) || 55_000,
+                  signal: jobAbort?.signal || null
+                });
+              } else {
+                workerRes = await this.dispatchWorkerSubtask({
                 targetNodeId: sub.targetNodeId,
                 engine: sub.engine,
                 model: sub.model,
@@ -8215,9 +8313,10 @@ export class SwarmOrchestrator {
                     this.upsertJobDownload(job, dl);
                   }
                 }
-              });
+                });
+              }
 
-              if (sub.engine !== 'local-ai' && isCliOrShellFailoverEligible(sub.engine, workerRes)) {
+              if (sub.engine !== 'local-ai' && !isShellExecutionSubtask(sub) && isCliOrShellFailoverEligible(sub.engine, workerRes)) {
                 const prevEngine = sub.engine;
                 const failReason = String(workerRes?.error || workerRes?.output || 'CLI hết quota/lỗi').slice(0, 160);
                 const recovered = await this._failoverWorkerSubtask({
@@ -8428,7 +8527,7 @@ export class SwarmOrchestrator {
               break;
             } catch (err) {
               if (workerFlow) this.matrix?.endFlow(workerFlow, { status: 'error', detail: err.message });
-              if (sub.engine !== 'local-ai' && isCliOrShellFailoverEligible(sub.engine, { ok: false, error: err.message })) {
+              if (sub.engine !== 'local-ai' && !isShellExecutionSubtask(sub) && isCliOrShellFailoverEligible(sub.engine, { ok: false, error: err.message })) {
                 const prevEngine = sub.engine;
                 const recovered = await this._failoverWorkerSubtask({
                   job,
@@ -8502,7 +8601,7 @@ export class SwarmOrchestrator {
                   })
                   .sort((a, b) => b.score - a.score);
                 let nextNode = fallbackCands[0]?.rosterNode || (selfNode && !triedNodeIds.has(selfNode.nodeId) ? selfNode : null);
-                if (sub.engine !== 'local-ai' && isCliOrShellFailoverEligible(sub.engine, { ok: false, error: err.message })) {
+                if (sub.engine !== 'local-ai' && !isShellExecutionSubtask(sub) && isCliOrShellFailoverEligible(sub.engine, { ok: false, error: err.message })) {
                   const localCandidates = (roster || [])
                     .filter((r) => isLocalCapableRosterNode(r))
                     .sort((a, b) => {

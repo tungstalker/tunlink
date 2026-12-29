@@ -14,6 +14,8 @@ import {
   shouldAutoFanOut,
   enforceHonestPartialFailureSummary,
   shouldNudgeZeroToolActionReply,
+  isVerbatimShellSynthesis,
+  buildVerbatimShellSynthesis,
   rankLocalFailoverNodes,
   formatFailoverTrail
 } from '../src/swarm-stability-guards.mjs';
@@ -584,5 +586,72 @@ describe('5. 19:41 Regression Guards (No Spec Shredding, MapReduce FailoverTrail
       reply: 'Đã tiếp nhận yêu cầu. REST API là kiến trúc giao tiếp HTTP.',
       toolCallCount: 0
     }), false);
+  });
+});
+
+describe('6. 21:32 Regression Guards (Strict Shell Pinning & Zero-Hang Synthesis)', () => {
+  it('refuses to failover engine=shell subtasks to peer CLI or External Cloud API', async () => {
+    const dataDir = makeTempDir('tunlink-shell-pin-');
+    try {
+      const swarm = makeTestSwarm({ dataDir });
+      let dispatchCalls = 0;
+      swarm.dispatchWorkerSubtask = async () => { dispatchCalls += 1; return { ok: true, output: 'wrong' }; };
+      const sub = { id: 's1', title: 'Run boundaries', engine: 'shell', targetNodeId: 'node-3080', targetNodeName: 'tun-ubun-3080', subtaskType: 'shell_command' };
+      const rec = await swarm._failoverWorkerSubtask({
+        job: { id: 'j1', hostNodeId: 'node-3080', intent: {} },
+        sub,
+        roster: makeMockNodes(),
+        effectiveInstruction: 'node scripts/check-boundaries.mjs --strict',
+        prevEngine: 'shell',
+        failReason: 'exit 1'
+      });
+      assert.equal(rec.recovered, false);
+      assert.equal(sub.engine, 'shell');
+      assert.equal(sub.targetNodeId, 'node-3080');
+      assert.equal(dispatchCalls, 0);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('bypasses LLM for verbatim shell synthesis and stitches exact stdout/stderr', () => {
+    const upstream = [
+      { id: 's1', title: 'Check boundaries', engine: 'shell', targetNodeName: 'tun-ubun-3080', status: 'done', commandOutputs: [{ command: 'node scripts/check-boundaries.mjs --strict', exitCode: 0, output: 'Result: OK' }] },
+      { id: 's2', title: 'Run tests', engine: 'shell', targetNodeName: 'tun-ubun-3080', status: 'error', commandOutputs: [{ command: 'node --test tests/x.test.mjs', exitCode: 1, output: 'AssertionError: fail' }] }
+    ];
+    const synthSub = { id: 's3', title: 'Tổng hợp & dán nguyên văn kết quả 2 lệnh', engine: 'local-ai', instruction: 'Dán nguyên văn output' };
+    assert.equal(isVerbatimShellSynthesis(synthSub, upstream), true);
+    const stitched = buildVerbatimShellSynthesis(upstream);
+    assert.match(stitched, /Result: OK/);
+    assert.match(stitched, /AssertionError: fail/);
+    assert.match(stitched, /exit 1/);
+  });
+
+  it('times out hanging local synthesis and falls back to rotating external API', async () => {
+    const dataDir = makeTempDir('tunlink-synth-timeout-');
+    try {
+      const fakePool = { getPublicState: () => ({ apiProviders: [{ id: 'p1', enabled: true, provider: 'nvidia', hasKey: true, inCooldown: false }] }) };
+      const swarm = makeTestSwarm({
+        dataDir,
+        aiPool: fakePool,
+        callMeshExternalApi: async () => ({ ok: true, reply: 'api-synth-ok', model: 'nvidia:llama' })
+      });
+      swarm.callNodeAi = async ({ engine, signal }) => {
+        if (engine === 'external-api') return { ok: true, reply: 'api-synth-ok', model: 'nvidia:llama' };
+        return new Promise((_res, rej) => signal?.addEventListener('abort', () => rej(new Error('ABORTED')), { once: true }));
+      };
+      const out = await swarm._runBoundedSynthesis({
+        job: { id: 'j2', intent: { wantsLocalPrivacy: false } },
+        sub: { id: 's3', title: 'Tổng hợp kết quả', engine: 'local-ai', targetNodeId: 'node-3080', model: 'qwen4:35b-a3b' },
+        roster: makeMockNodes(),
+        upstreamSubs: [{ id: 's1', title: 'Cmd 1', engine: 'shell', targetNodeName: 'tun-ubun-3080', status: 'done', output: 'raw-out' }],
+        effectiveInstruction: 'Tổng hợp',
+        timeoutMs: 50
+      });
+      assert.equal(out.ok, true);
+      assert.equal(out.output, 'api-synth-ok');
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });
