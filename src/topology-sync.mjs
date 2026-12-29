@@ -272,6 +272,8 @@ export function sanitizeSwarmMemberSnapshot(live, peerCfg = {}, slot = null) {
   const detectedEngines = sanitizeDetectedEngines(live?.detected_engines);
   const telemetry = sanitizeTelemetrySummary(live);
   const uptimeSec = Number(telemetry?.uptimeSec ?? live?.uptimeSec ?? 0) || 0;
+  const cpuModel = String(live?.cpu?.model || live?.cpuModel || '').trim().slice(0, 96);
+  const cpuCores = Number(live?.cpu?.cores ?? telemetry?.cpuCores ?? 0) || 0;
   const ramUsedGb = Number(telemetry?.ramUsedGb ?? live?.ram?.usedGb ?? 0) || 0;
   const ramFreeGb = Number(live?.ram?.freeGb ?? (ramGb > 0 && ramUsedGb > 0 ? Math.max(0, Math.round((ramGb - ramUsedGb) * 10) / 10) : 0)) || 0;
   const aiPoolSummary = sanitizeAiPoolSummary(live?.aiPoolSummary);
@@ -304,6 +306,7 @@ export function sanitizeSwarmMemberSnapshot(live, peerCfg = {}, slot = null) {
     ...(gpuName ? { gpuName } : {}),
     ...(gpus.length > 0 ? { gpus } : {}),
     ...(monitors.length > 0 ? { monitors, monitorCount } : (monitorCount > 0 ? { monitorCount } : {})),
+    ...(cpuModel || cpuCores > 0 ? { cpu: { ...(cpuModel ? { model: cpuModel } : {}), ...(cpuCores > 0 ? { cores: cpuCores } : {}) } } : {}),
     ramGb,
     ...(ramGb > 0 ? { ram: { totalGb: ramGb, ...(ramUsedGb > 0 ? { usedGb: ramUsedGb, freeGb: ramFreeGb } : {}) } } : {}),
     ...(uptimeSec > 0 ? { uptimeSec } : {}),
@@ -358,6 +361,8 @@ export function normalizeKnownPeerRecord(m, nid) {
   const unsloth = sanitizeEngineSummary(m?.unsloth);
   const detectedEngines = sanitizeDetectedEngines(m?.detected_engines);
   const telemetry = sanitizeTelemetrySummary(m);
+  const cpuModel = String(m?.cpu?.model || m?.cpuModel || '').trim().slice(0, 96);
+  const cpuCores = Number(m?.cpu?.cores ?? telemetry?.cpuCores ?? 0) || 0;
   const uptimeSec = Number(telemetry?.uptimeSec ?? m?.uptimeSec ?? 0) || 0;
   const aiPoolSummary = sanitizeAiPoolSummary(m?.aiPoolSummary);
   const capabilities = Array.isArray(m?.capabilities)
@@ -386,6 +391,7 @@ export function normalizeKnownPeerRecord(m, nid) {
     ...(gpuName ? { gpuName } : {}),
     ...(gpus.length > 0 ? { gpus } : {}),
     ...(monitors.length > 0 ? { monitors, monitorCount } : (monitorCount > 0 ? { monitorCount } : {})),
+    ...(cpuModel || cpuCores > 0 ? { cpu: { ...(cpuModel ? { model: cpuModel } : {}), ...(cpuCores > 0 ? { cores: cpuCores } : {}) } } : {}),
     ...(ramGb > 0 ? { ramGb } : {}),
     ...(uptimeSec > 0 ? { uptimeSec } : {}),
     ...(telemetry ? { telemetry, ...(telemetry.disk ? { disk: telemetry.disk } : {}) } : {}),
@@ -469,6 +475,8 @@ export function hydrateHubSiblingNode(sibId, kp, {
   const detectedEngines = sanitizeDetectedEngines(kp?.detected_engines);
   const telemetry = sanitizeTelemetrySummary(kp);
   const uptimeSec = Number(telemetry?.uptimeSec ?? kp?.uptimeSec ?? 0) || 0;
+  const cpuModel = String(kp?.cpu?.model || kp?.cpuModel || '').trim().slice(0, 96);
+  const cpuCores = Number(kp?.cpu?.cores ?? telemetry?.cpuCores ?? 0) || 0;
   const ramUsedGb = Number(telemetry?.ramUsedGb ?? kp?.ram?.usedGb ?? 0) || 0;
   const ramFreeGb = Number(kp?.ram?.freeGb ?? (ramGb > 0 && ramUsedGb > 0 ? Math.max(0, Math.round((ramGb - ramUsedGb) * 10) / 10) : 0)) || 0;
 
@@ -518,6 +526,7 @@ export function hydrateHubSiblingNode(sibId, kp, {
     ...(Array.isArray(kp?.capabilities) && kp.capabilities.length > 0 ? { capabilities: kp.capabilities } : {}),
     ...(Number(kp?.maxContext || 0) > 0 ? { maxContext: Number(kp.maxContext) } : {}),
     ...(kp?.aiPoolSummary ? { aiPoolSummary: kp.aiPoolSummary } : {}),
+    ...(cpuModel || cpuCores > 0 ? { cpu: { ...(cpuModel ? { model: cpuModel } : {}), ...(cpuCores > 0 ? { cores: cpuCores } : {}) } } : {}),
     ramGb,
     ...(ramGb > 0 ? { ram: { totalGb: ramGb, ...(ramUsedGb > 0 ? { usedGb: ramUsedGb, freeGb: ramFreeGb } : {}) } } : {}),
     ...(uptimeSec > 0 ? { uptimeSec } : {}),

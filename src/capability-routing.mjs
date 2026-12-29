@@ -96,6 +96,9 @@ function collectModelNames(node = {}) {
     Array.isArray(node.splashModels) ? node.splashModels : [],
     Array.isArray(node.omlxModels) ? node.omlxModels : [],
     Array.isArray(node.lmstudioModels) ? node.lmstudioModels : [],
+    Array.isArray(node.unslothModels) ? node.unslothModels : [],
+    Array.isArray(node.unsloth?.models) ? node.unsloth.models : [],
+    node.unsloth?.activeModel ? [node.unsloth.activeModel] : [],
     detectedModels
   ];
   return [...new Set(groups.flat().map(modelName).filter(Boolean))];
@@ -112,12 +115,20 @@ function collectCliNames(node = {}) {
 function totalVramGb(node = {}) {
   const gpus = Array.isArray(node.gpu?.gpus) ? node.gpu.gpus : (Array.isArray(node.gpus) ? node.gpus : []);
   const sum = gpus.reduce((acc, gpu) => acc + (Number(gpu?.vramGb ?? gpu?.vram ?? gpu?.memoryGb) || 0), 0);
-  return Math.max(
+  const direct = Math.max(
     numberFrom(node.vramGb),
     numberFrom(node.gpu?.vramGb),
     numberFrom(sum),
     numberFrom(node.hardware?.vramGb)
   );
+  if (direct > 0) return direct;
+  const plat = String(node.platform || '').toLowerCase();
+  const gpuName = String(node.gpu?.name || node.gpu || '');
+  const ramGb = numberFrom(node.ramGb, node.ram?.totalGb, node.totalRamGb, node.memory?.totalGb, node.hardware?.ramGb);
+  if (plat === 'darwin' && /apple\s+m\d/i.test(gpuName) && ramGb >= 16) {
+    return Math.round(ramGb * 0.75);
+  }
+  return 0;
 }
 
 function normalizeNodeState(node = {}) {
@@ -159,6 +170,7 @@ export function inferNodeCapabilities(node = {}) {
   const hasLocalLlm = Boolean(
     node.ollamaAvailable || node.ollama?.available
     || node.strataAvailable || node.strata?.available
+    || node.unslothAvailable || node.unsloth?.available
     || node.splashAvailable || node.omlxAvailable || node.lmstudioAvailable
     || hasDetectedRunningLlm
   ) && allModels.length > 0;

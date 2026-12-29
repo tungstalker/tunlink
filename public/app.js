@@ -689,12 +689,13 @@ async function refreshLocalBrowserIdentityAndPin(force = false) {
         if (res.ok) {
           const data = await safeReadJson(res);
           const pinVal = String(data?.controlPin || data?.pairPassword || '').trim();
-          if (data?.pinVisible && pinVal) {
+          const perms = Array.isArray(data?.permissions) ? data.permissions : null;
+          if ((data?.pinVisible && pinVal) || perms) {
             localBrowserOwnPin = {
               nodeId: data.nodeId || agent.nodeId,
-              controlPin: pinVal,
-              pairPassword: String(data?.pairPassword || pinVal),
-              permissions: Array.isArray(data?.permissions) ? data.permissions : [],
+              controlPin: (data?.pinVisible && pinVal) ? pinVal : (localBrowserOwnPin?.nodeId === (data.nodeId || agent.nodeId) ? (localBrowserOwnPin.controlPin || '') : ''),
+              pairPassword: (data?.pinVisible && pinVal) ? String(data?.pairPassword || pinVal) : (localBrowserOwnPin?.nodeId === (data.nodeId || agent.nodeId) ? (localBrowserOwnPin.pairPassword || '') : ''),
+              permissions: perms || (localBrowserOwnPin?.nodeId === (data.nodeId || agent.nodeId) ? (localBrowserOwnPin.permissions || []) : []),
               localBaseUrl: agent.localBaseUrl,
               fetchedAt: Date.now()
             };
@@ -24017,8 +24018,17 @@ window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hub
     });
     const data = out.data || {};
     if (!out.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
-    if (localBrowserOwnPin && localBrowserOwnPin.nodeId === localNodeId && Array.isArray(data.permissions)) {
-      localBrowserOwnPin.permissions = data.permissions;
+    const savedPerms = Array.isArray(data.permissions) ? data.permissions : null;
+    if (savedPerms) {
+      localBrowserOwnPin = {
+        ...(localBrowserOwnPin && localBrowserOwnPin.nodeId === localNodeId ? localBrowserOwnPin : {}),
+        nodeId: localNodeId,
+        permissions: savedPerms,
+        localBaseUrl: effectiveLocalBase,
+        fetchedAt: Date.now()
+      };
+      lastHomeGridFp = '';
+      if (meshData?.nodes) renderHomeMachineTiles(meshData.nodes);
     }
     showToast(
       out.autoUpdated && out.updatedVersion
@@ -24031,6 +24041,17 @@ window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hub
     pendingLocalAclRetryFn = null;
     await fetch('/api/mesh/sync', { method: 'POST' }).catch(() => {});
     await Promise.all([fetchMesh(), refreshLocalBrowserIdentityAndPin(true)]);
+    if (savedPerms && (!localBrowserOwnPin || !Array.isArray(localBrowserOwnPin.permissions) || localBrowserOwnPin.permissions.length === 0)) {
+      localBrowserOwnPin = {
+        ...(localBrowserOwnPin || {}),
+        nodeId: localNodeId,
+        permissions: savedPerms,
+        localBaseUrl: effectiveLocalBase,
+        fetchedAt: Date.now()
+      };
+    }
+    lastHomeGridFp = '';
+    if (meshData?.nodes) renderHomeMachineTiles(meshData.nodes);
     if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
     if (typeof onGranted === 'function') {
       try { await onGranted(); } catch {}
@@ -24068,10 +24089,18 @@ window.revokeHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hu
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return showToast(`❌ ${data.error || 'Không thu hồi được quyền điều khiển.'}`);
-    if (localBrowserOwnPin && localBrowserOwnPin.nodeId === localNodeId && Array.isArray(data.permissions)) {
-      localBrowserOwnPin.permissions = data.permissions;
-    }
     const rotMsg = data?.rotated?.ok ? ' (đã tự xoay mật khẩu remote mới)' : '';
+    if (Array.isArray(data.permissions)) {
+      localBrowserOwnPin = {
+        ...(localBrowserOwnPin && localBrowserOwnPin.nodeId === localNodeId ? localBrowserOwnPin : {}),
+        nodeId: localNodeId,
+        permissions: data.permissions,
+        localBaseUrl: localBase,
+        fetchedAt: Date.now()
+      };
+      lastHomeGridFp = '';
+      if (meshData?.nodes) renderHomeMachineTiles(meshData.nodes);
+    }
     showToast(`🔒 Đã thu hồi quyền của ${hubNodeName || hubNodeId} trên ${localName}${rotMsg}.`);
     focusedSlotSettings = null;
     lastControlAclFp = '';
@@ -32272,6 +32301,13 @@ async function loadGpuFan(targetNodeId) {
   const sudoWrap = document.getElementById('gpu-fan-sudo-wrap');
   const id = getSelectedTargetNodeId(targetNodeId);
   if (!id) return;
+  const targetNode = (meshData?.nodes || []).find((n) => n && n.nodeId === id);
+  const targetPlat = String(targetNode?.platform || '').toLowerCase();
+  if (targetPlat === 'darwin' || targetPlat === 'android') {
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
   try {
     const res = await meshOrLocalFetch(id, {
       localPath: '/api/gpu/fan',
@@ -32279,6 +32315,11 @@ async function loadGpuFan(targetNodeId) {
     });
     const d = await safeReadJson(res);
     if (!res.ok || !d) throw new Error(d?.error || ('HTTP ' + res.status));
+    if (d.fanless || d.unsupported || d.supported === false || (!d.offline && !d.peerNeedsUpdate && (d.gpus || []).length === 0 && (d.systemFans || []).length === 0)) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
 
     if (d.offline) {
       if (pill) { pill.className = 'pill pill-off'; pill.textContent = 'Máy Offline'; }

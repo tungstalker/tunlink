@@ -530,11 +530,17 @@ export async function detectGpu() {
         const name = (blk.split(/\r?\n/)[0] || '').trim();
         if (!name) continue;
         const mVram = blk.match(/VRAM[^:]*:\s*(\d+)\s*(GB|MB)/i);
-        const vramGb = mVram ? (mVram[2].toUpperCase() === 'GB' ? Number(mVram[1]) : Math.round((Number(mVram[1]) / 1024) * 10) / 10) : 0;
+        let vramGb = mVram ? (mVram[2].toUpperCase() === 'GB' ? Number(mVram[1]) : Math.round((Number(mVram[1]) / 1024) * 10) / 10) : 0;
+        const isAppleSilicon = /apple\s+m\d/i.test(name);
+        if (vramGb === 0 && isAppleSilicon) {
+          const totalRamGb = os.totalmem() / (1024 ** 3);
+          vramGb = Math.round(totalRamGb * 0.75);
+        }
         macGpus.push({
           index: i,
           name,
           vramGb,
+          ...(isAppleSilicon ? { unifiedMemory: true } : {}),
           vendor: /apple/i.test(name) ? 'Apple' : (/amd|radeon/i.test(name) ? 'AMD' : 'Other'),
           pciBusId: ''
         });

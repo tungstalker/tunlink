@@ -243,7 +243,13 @@ export async function discoverMacosEngines({
 
   const probeSplashAndOmlx = async () => {
     const [splashBin, omlxBin, omlxApp] = await Promise.all([
-      findBinary(['/opt/homebrew/bin/splash', '/usr/local/bin/splash', 'splash'], { env, execFileFn, existsSyncFn, pathEnv }),
+      findBinary([
+        '/opt/homebrew/bin/splash',
+        '/usr/local/bin/splash',
+        home ? path.join(home, '.local', 'bin', 'splash') : '',
+        home ? path.join(home, '.cargo', 'bin', 'splash') : '',
+        'splash'
+      ], { env, execFileFn, existsSyncFn, pathEnv }),
       findBinary(['omlx', home ? path.join(home, '.omlx', 'bin', 'omlx') : '', '/opt/homebrew/bin/omlx', '/usr/local/bin/omlx'], { env, execFileFn, existsSyncFn, pathEnv }),
       Promise.resolve(existsSyncFn('/Applications/oMLX.app') ? '/Applications/oMLX.app' : '')
     ]);
@@ -294,7 +300,7 @@ export async function discoverMacosEngines({
     return [
       {
         type: 'splash',
-        installed: Boolean(splashBin),
+        installed: Boolean(splashBin || splashRunning),
         binary_path: splashBin || '',
         version: splashVer,
         running: splashRunning,

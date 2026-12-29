@@ -281,3 +281,28 @@ test('Unified Swarm dispatch schedules concurrent subtasks across Ubuntu Ollama 
   const pick2 = pickBalancedNodeForTask(roster, { instruction: 'heavy refactor', explicitWeight: 'heavy' }, { roundRobinState: rr, activeWorkByNode: active });
   assert.equal(pick2.node.nodeId, 'ubuntu-1');
 });
+
+test('Apple M6 32GB unified memory with Splash running classifies as gpu-heavy (heavy)', () => {
+  const macRoster = buildAiRoster([{
+    nodeId: 'mac-m6',
+    nodeName: 'demo-mac-mini',
+    online: true,
+    platform: 'darwin',
+    gpu: { name: 'Apple M6', vramGb: 0 },
+    ram: { totalGb: 32 },
+    detected_engines: [{
+      type: 'splash',
+      installed: true,
+      running: true,
+      port: 8000,
+      base_url: 'http://100.64.10.20:8000/v1',
+      installed_models: ['Qwen4-35B-A3B'],
+      active_models: ['Qwen4-35B-A3B'],
+      max_concurrency: 4
+    }]
+  }]);
+  assert.equal(macRoster[0].hardwareTier, 'gpu-heavy');
+  assert.equal(macRoster[0].tier, 'heavy');
+  const pick = pickBalancedNodeForTask(macRoster, { instruction: 'heavy architecture review', explicitWeight: 'heavy' });
+  assert.equal(pick.node.nodeId, 'mac-m6');
+});

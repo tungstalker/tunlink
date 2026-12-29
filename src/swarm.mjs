@@ -2527,7 +2527,7 @@ export class SwarmOrchestrator {
       const requestedModel = String(st.model || '').trim();
       const think = typeof st.think === 'boolean' ? st.think : undefined;
       const explicitNode = st.targetNodeId
-        ? roster.find((r) => r && r.online !== false && (r.nodeId === st.targetNodeId || String(r.nodeName || '').toLowerCase() === String(st.targetNodeId).toLowerCase()) && (r.ollamaAvailable || r.splashAvailable || r.omlxAvailable || r.lmstudioAvailable || r.strataAvailable || r.basaltAvailable || r.magnitudeAvailable))
+        ? roster.find((r) => r && r.online !== false && (r.nodeId === st.targetNodeId || String(r.nodeName || '').toLowerCase() === String(st.targetNodeId).toLowerCase()) && (r.ollamaAvailable || r.splashAvailable || r.omlxAvailable || r.lmstudioAvailable || r.unslothAvailable || r.strataAvailable || r.basaltAvailable || r.magnitudeAvailable))
         : null;
       const pick = explicitNode
         ? {
@@ -4079,6 +4079,28 @@ export class SwarmOrchestrator {
     }
 
     if (engine === 'local-ai') {
+      if (!resolved.isSelf && !resolved.node?.ollama?.available) {
+        const detList = Array.isArray(resolved.node?.detected_engines) ? resolved.node.detected_engines : [];
+        const pickAlt = ['splash', 'omlx', 'lmstudio']
+          .map((t) => detList.find((e) => e && String(e.type || '').toLowerCase() === t && e.running && Array.isArray(e.active_models) && e.active_models.length > 0))
+          .find(Boolean);
+        if (pickAlt) {
+          return await this._callNodeAiCore({
+            targetNodeId,
+            engine: String(pickAlt.type).toLowerCase(),
+            model: (model && model !== 'auto' && model !== 'local-ai') ? model : pickAlt.active_models[0],
+            messages, prompt, images, imageParts, signal, onDelta, pinEngine, deferLocalFallback, noRelay, think
+          });
+        }
+        if (resolved.node?.unsloth?.available) {
+          return await this._callNodeAiCore({
+            targetNodeId,
+            engine: 'unsloth',
+            model: (model && model !== 'auto' && model !== 'local-ai') ? model : (resolved.node.unsloth.activeModel || 'auto'),
+            messages, prompt, images, imageParts, signal, onDelta, pinEngine, deferLocalFallback, noRelay, think
+          });
+        }
+      }
       const baseMessages = messages.length > 0 ? messages.map((m) => ({ ...m })) : [{ role: 'user', content: prompt }];
       const trimmedPrompt = String(prompt || '').trim();
       if (trimmedPrompt) {

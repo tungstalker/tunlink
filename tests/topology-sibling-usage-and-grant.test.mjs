@@ -124,3 +124,23 @@ test('Live Topology no longer truncates at 8 machines and sorts online machines 
   assert.match(topoSrc, /sortedMachineNodes\.slice\(0,\s*32\)/);
   assert.match(topoSrc, /if \(aOnline !== bOnline\) return bOnline - aOnline;/);
 });
+
+test('topology-sync preserves cpu model/cores and app.js hides GPU fan panel on fanless macOS', () => {
+  const snap = sanitizeSwarmMemberSnapshot({
+    nodeId: 'mac-m6-demo',
+    nodeName: 'Demo-Mac-Mini.local',
+    platform: 'darwin',
+    online: true,
+    cpu: { model: 'Apple M6', cores: 12 },
+    ram: { totalGb: 32, usedGb: 12.4 },
+    gpu: { name: 'Apple M6', vramGb: 24, unifiedMemory: true }
+  }, { nodeId: 'mac-m6-demo' });
+  const norm = normalizeKnownPeerRecord(snap, 'mac-m6-demo');
+  const hyd = hydrateHubSiblingNode('mac-m6-demo', norm, { hubNodeId: 'hub-1', hubOnline: true });
+  assert.deepEqual(hyd.cpu, { model: 'Apple M6', cores: 12 });
+  assert.equal(hyd.gpu.vramGb, 24);
+
+  const appSrc = fs.readFileSync(path.join(ROOT_DIR, 'public/app.js'), 'utf8');
+  assert.match(appSrc, /targetPlat === 'darwin' \|\| targetPlat === 'android'/);
+  assert.match(appSrc, /d\.fanless \|\| d\.unsupported \|\| d\.supported === false/);
+});

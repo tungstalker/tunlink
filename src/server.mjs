@@ -554,7 +554,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.286';
+let APP_VERSION = '5.25.287';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -7181,6 +7181,32 @@ function findKnownHubPeer(targetNodeId, swarmId = '') {
     }
   }
   return null;
+}
+
+async function tryProxyMeshViaHub(req, res, { targetNodeId, meshPath, method = req.method, body = undefined, timeoutMs = 15000 } = {}) {
+  const tid = String(targetNodeId || '').trim();
+  if (!tid || tid === config.nodeId) return false;
+  const kp = typeof swarm?.getKnownPeer === 'function' ? swarm.getKnownPeer(tid) : findKnownHubPeer(tid);
+  const activeSwarmId = getActiveSwarmId(config);
+  const trustedNodes = discovery.getTrustedNodes();
+  const hubNodeId = kp?.hubNodeId || resolveSwarmHostNodeId(config, activeSwarmId, trustedNodes);
+  if (!hubNodeId || hubNodeId === config.nodeId) return false;
+  const hubPeer = config.trustedPeers?.[hubNodeId];
+  const hubNode = trustedNodes.find((n) => n.nodeId === hubNodeId) || null;
+  if (!hubPeer || (hubNode && !hubNode.online)) return false;
+  try {
+    const opts = { method, timeoutMs };
+    if (body !== undefined && method !== 'GET' && method !== 'HEAD') {
+      opts.headers = { 'Content-Type': 'application/json' };
+      opts.body = typeof body === 'string' ? body : JSON.stringify(body);
+    }
+    const hr = await peerFetch({ isSelf: false, peer: hubPeer, node: hubNode }, meshPath, opts);
+    sendJson(res, hr.status, await safeParseJsonResponse(hr));
+    return true;
+  } catch (err) {
+    sendJson(res, 502, { ok: false, error: `Lỗi chuyển tiếp qua Swarm Hub: ${err?.message || 'network'}` });
+    return true;
+  }
 }
 
 async function getLinkedNodes({ includeHubSiblings = false, swarmId = '' } = {}) {
@@ -14100,8 +14126,15 @@ async function handleRequestInner(req, res) {
       if (!webCtx.ok && req.method === 'GET' && pathname === '/api/machine/readiness' && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-readiness', controlDenied: false };
       }
-      if (!webCtx.ok && (pathname === '/api/mesh/remote/monitors' || pathname === '/api/mesh/remote/monitors/select') && isSwarmPeerAuthorized(req)) {
-        webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-monitors', controlDenied: false };
+      if (!webCtx.ok && (
+        pathname === '/api/mesh/remote/monitors'
+        || pathname === '/api/mesh/remote/monitors/select'
+        || pathname === '/api/mesh/control'
+        || pathname === '/api/mesh/gpu/fan'
+        || pathname.startsWith('/api/mesh/machine/')
+        || pathname.startsWith('/api/mesh/macos/')
+      ) && isSwarmPeerAuthorized(req)) {
+        webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-mesh-relay', controlDenied: false };
       }
       if (!webCtx.ok && (pathname === '/api/gpu/fan' || pathname.startsWith('/api/image-engine/')) && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-node-api', controlDenied: false };
@@ -19952,8 +19985,12 @@ async function handleRequestInner(req, res) {
       // Execute System Control Action (Power / Clipboard / Volume / Open URL / Kill Process)
       if (req.method === 'POST' && pathname === '/api/mesh/control') {
         const body = await readJsonBody(req);
-        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        const ctrlNodeId = body.targetNodeId || config.nodeId;
+        const resolved = findLinkedTarget(ctrlNodeId, null);
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: ctrlNodeId, meshPath: '/api/mesh/control', method: 'POST', body, timeoutMs: 15000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         const ctrlFlowId = matrix.beginFlow({
           fromNodeId: config.nodeId,
           fromNodeName: config.nodeName,
@@ -19991,7 +20028,10 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/mesh/machine/software') {
         const nodeId = url.searchParams.get('nodeId') || config.nodeId;
         const resolved = findLinkedTarget(nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: nodeId, meshPath: `/api/mesh/machine/software${url.search || ''}`, method: 'GET', timeoutMs: 20000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           return sendJson(res, 200, await detectMachineSoftwareStatus());
         }
@@ -20574,7 +20614,10 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/mesh/machine/settings') {
         const nodeId = url.searchParams.get('nodeId') || config.nodeId;
         const resolved = findLinkedTarget(nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: nodeId, meshPath: `/api/mesh/machine/settings?nodeId=${encodeURIComponent(nodeId)}`, method: 'GET', timeoutMs: 12000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           return sendJson(res, 200, await getMachineSettingsStatus());
         }
@@ -20604,8 +20647,12 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/mesh/machine/settings') {
         const body = await readJsonBody(req);
-        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        const setNodeId = body.targetNodeId || config.nodeId;
+        const resolved = findLinkedTarget(setNodeId, null);
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: setNodeId, meshPath: '/api/mesh/machine/settings', method: 'POST', body, timeoutMs: 15000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           try {
             const out = await executeMachineSettingAction(body.action, body.value ?? null);
@@ -20710,26 +20757,19 @@ async function handleRequestInner(req, res) {
         const body0 = req.method === 'GET' ? {} : await readJsonBody(req);
         const targetId = fanNodeId || body0.targetNodeId || config.nodeId;
         let resolved = findLinkedTarget(targetId, null);
+        const knownPeerFan = !resolved ? (typeof swarm?.getKnownPeer === 'function' ? swarm.getKnownPeer(targetId) : findKnownHubPeer(targetId)) : null;
+        const targetPlatFan = String(resolved?.isSelf ? process.platform : (resolved?.node?.platform || knownPeerFan?.platform || '')).toLowerCase();
+        if (targetPlatFan === 'darwin' || targetPlatFan === 'android') {
+          return sendJson(res, 200, { ok: true, supported: false, fanless: true, platform: targetPlatFan, controllable: false, gpus: [], systemFans: [], warnings: [] });
+        }
         if (!resolved && targetId && targetId !== config.nodeId) {
-          const activeSwarmId = getActiveSwarmId(config);
-          const trustedNodes = discovery.getTrustedNodes();
-          const hubNodeId = resolveSwarmHostNodeId(config, activeSwarmId, trustedNodes);
-          const hubPeer = hubNodeId && hubNodeId !== config.nodeId ? config.trustedPeers?.[hubNodeId] : null;
-          if (hubPeer) {
-            try {
-              const hr = req.method === 'GET'
-                ? await peerFetch({ isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null }, `/api/gpu/fan`, { timeoutMs: 8000 })
-                : await peerFetch({ isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null }, `/api/mesh/gpu/fan?nodeId=${encodeURIComponent(targetId)}`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ ...body0, targetNodeId: targetId }),
-                    timeoutMs: 8000
-                  });
-              return sendJson(res, hr.status, await safeParseJsonResponse(hr));
-            } catch (err) {
-              return sendJson(res, 502, { ok: false, error: 'Lỗi kết nối Swarm Hub: ' + (err?.message || 'network') });
-            }
-          }
+          if (await tryProxyMeshViaHub(req, res, {
+            targetNodeId: targetId,
+            meshPath: `/api/mesh/gpu/fan?nodeId=${encodeURIComponent(targetId)}`,
+            method: req.method,
+            body: req.method === 'GET' ? undefined : { ...body0, targetNodeId: targetId },
+            timeoutMs: 8000
+          })) return;
           return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
         }
         if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
@@ -31080,7 +31120,7 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   if (process.platform === 'darwin') {
     Promise.resolve()
       .then(async () => {
-        const tsIp = await getLocalTailscaleIpBestEffort().catch(() => '');
+        const tsIp = (await getLocalTailscaleIpBestEffort().catch(() => '')) || detectLocalTailscaleIfaceIp();
         const lanIp = getPrimaryLanIp() || '';
         const boot = await macEngineManager.autoStartOnBoot({ tailscaleIp: tsIp, lanIp });
         console.log(`  macOS Eng   : ${boot.action}${boot.model ? ` (${boot.model} :${boot.port || ''})` : ''}`);

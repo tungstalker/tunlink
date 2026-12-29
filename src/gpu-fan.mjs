@@ -825,6 +825,19 @@ async function state() {
 }
 
 export async function handleGpuFanRequest(req, res, url, sendJson, readJsonBody) {
+  if (process.platform === 'darwin') {
+    return sendJson(res, 200, {
+      ok: true,
+      supported: false,
+      fanless: true,
+      platform: 'darwin',
+      controllable: false,
+      gpus: [],
+      systemFans: [],
+      warnings: [],
+      message: 'macOS không hỗ trợ điều khiển quạt GPU rời.'
+    });
+  }
   loadConfig();
   if (req.method === 'GET') {
     return sendJson(res, 200, await state());
