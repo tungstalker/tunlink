@@ -13,7 +13,8 @@ import {
   findGlassBinary,
   inspectLinuxGlassSockets,
   detectGlass,
-  ensureGlassServiceHealed
+  ensureGlassServiceHealed,
+  probeGlassHttpEndpoint
 } from '../src/glass-sidecar.mjs';
 import { launchRustDeskConnect, linuxGuiEnv } from '../src/integrations.mjs';
 import { handleTcpTunnelUpgrade, openLocalTcpOverWsTunnel } from '../src/tcp-tunnel.mjs';
@@ -356,4 +357,93 @@ test('linuxGuiEnv populates DBUS_SESSION_BUS_ADDRESS and XDG_SESSION_TYPE', () =
     if (prevDbus !== undefined) process.env.DBUS_SESSION_BUS_ADDRESS = prevDbus;
     if (prevType !== undefined) process.env.XDG_SESSION_TYPE = prevType;
   }
+});
+
+test('probeGlassHttpEndpoint validates real Glass HTML and rejects nginx 404', async () => {
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/glass') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><head><meta name="glass-config" content="{}"></head><body>Glass</body></html>');
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'text/html', Server: 'nginx/1.31.6' });
+    res.end('<html><body>404 Not Found nginx</body></html>');
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  try {
+    const okRes = await probeGlassHttpEndpoint(`http://127.0.0.1:${port}/glass`, { timeoutMs: 1500 });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.status, 200);
+
+    const badRes = await probeGlassHttpEndpoint(`http://127.0.0.1:${port}/nginx`, { timeoutMs: 1500 });
+    assert.equal(badRes.ok, false);
+    assert.equal(badRes.status, 404);
+    assert.equal(badRes.server, 'nginx/1.31.6');
+  } finally {
+    srv.close();
+  }
+});
+
+test('detectGlass ignores port 8080 occupied by nginx and ensureGlassServiceHealed selects fallback port 8088', async () => {
+  const ssNginx = [
+    'State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process',
+    'LISTEN 0      511    0.0.0.0:8080       0.0.0.0:*         users:(("nginx",pid=111,fd=6))'
+  ].join('\n');
+
+  const det = await detectGlass({
+    platform: 'linux',
+    homeDir: '/home/u',
+    lanIp: '192.168.34.191',
+    force: true,
+    fsMod: { existsSync: (p) => p === '/home/u/.glass/bin/glass' },
+    checkPortFn: async (p) => p === 8080,
+    execFileFn: async (bin, args) => {
+      if (bin === 'ss') return { stdout: ssNginx, stderr: '' };
+      if (bin === '/home/u/.glass/bin/glass' && args[0] === 'status') {
+        return { stdout: JSON.stringify({ running: false, status: { running: false } }), stderr: '' };
+      }
+      throw new Error(`unexpected ${bin}`);
+    }
+  });
+  assert.equal(det.installed, true);
+  assert.equal(det.online, false);
+  assert.match(det.diagnostic, /8080/);
+
+  const files = new Map([
+    ['/home/u/.glass/bin/glass', 'bin'],
+    ['/home/u/.config/systemd/user/glass.service', '[Service]\nExecStart=/home/u/.glass/bin/glass --bind 0.0.0.0 --http-port 8080\n']
+  ]);
+  const healed = await ensureGlassServiceHealed({
+    platform: 'linux',
+    homeDir: '/home/u',
+    fsMod: {
+      existsSync: (p) => files.has(p),
+      readFileSync: (p) => files.get(p) || '',
+      mkdirSync: () => {},
+      writeFileSync: (p, c) => files.set(p, c)
+    },
+    execFileFn: async (bin, args) => {
+      if (bin === 'ss') return { stdout: ssNginx, stderr: '' };
+      if (bin === 'systemctl' && args.includes('is-active')) {
+        return { stdout: files.get('/home/u/.config/systemd/user/glass.service').includes('--http-port 8088') ? 'active\n' : 'failed\n' };
+      }
+      return { stdout: '', stderr: '' };
+    },
+    waitMs: 0
+  });
+  assert.equal(healed.ok, true);
+  assert.equal(healed.healed, true);
+  assert.equal(healed.httpPort, 8088);
+  assert.match(files.get('/home/u/.config/systemd/user/glass.service'), /--http-port 8088/);
+});
+
+test('server.mjs and public/app.js wire GLASS_INVALID_RESPONSE and legacy desktop bridge guards', () => {
+  const serverMjs = fs.readFileSync(path.join(ROOT, 'src/server.mjs'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8');
+  assert.match(serverMjs, /\bprobeGlassHttpEndpoint\b[\s\S]*from '\.\/glass-sidecar\.mjs'/);
+  assert.match(serverMjs, /GLASS_INVALID_RESPONSE/);
+  assert.match(appJs, /LEGACY_BRIDGE[\s\S]*RustDesk/);
+  assert.match(appJs, /localDaemonError/);
+  assert.match(appJs, /Trình duyệt đã chặn cửa sổ popup Glass Web/);
 });

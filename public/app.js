@@ -6305,6 +6305,13 @@ async function launchClientSideRustDeskVerified(data, label, nodeId) {
     } catch (err) {
       result = { ok: false, verified: false, error: err?.message || 'Lỗi Desktop Bridge' };
     }
+  } else if (!result && window.__TUNLINK_DESKTOP__ && !window.__TUNLINK_DESKTOP__.localFetch && !window.__TUNLINK_DESKTOP__.launchRustDesk) {
+    result = {
+      ok: false,
+      verified: false,
+      code: 'LEGACY_BRIDGE',
+      error: 'App TunLink Desktop cũ không hỗ trợ mở RustDesk cục bộ (hãy đóng và mở lại app mới).'
+    };
   }
 
   if (result?.ok === true && result?.verified === true) {
@@ -6594,6 +6601,7 @@ window.resyncNodeRemoteCreds = async function (nodeId) {
 async function openClientSideGlassVerified(data, label, nodeId) {
   let finalUrl = String(data?.webUrl || '').trim();
   let tunneled = false;
+  let localDaemonError = null;
   if (!isMobileWebClient() && (finalUrl || (data?.host && data?.port))) {
     const localClientId = getLocalClientNodeId();
     const localBase = localClientId ? await ensureLocalAgentBaseUrlForNode(localClientId).catch(() => '') : '';
@@ -6612,15 +6620,39 @@ async function openClientSideGlassVerified(data, label, nodeId) {
         showRemoteFallbackToast(label, resData.error, [{ engine: 'glass', ok: false, reason: resData.error }], nodeId);
         return false;
       }
-    } catch {}
+    } catch (err) {
+      localDaemonError = err || new Error('Không gọi được Desktop Agent cục bộ');
+    }
   }
   if (!finalUrl) {
     showRemoteFallbackToast(label, `Thiếu địa chỉ Glass cho "${label}".`, [{ engine: 'glass', ok: false, reason: 'Thiếu URL Glass' }], nodeId);
     return false;
   }
-  if (window.__TUNLINK_DESKTOP__?.openExternal) window.__TUNLINK_DESKTOP__.openExternal(finalUrl);
-  else window.open(finalUrl, '_blank', 'noopener');
-  showToast(`🪟 Đang mở Glass Web tới ${label} (${data?.encoder || '60–120 FPS'}${tunneled ? ' • via Hub Tunnel' : ''})`);
+  const isPrivateLanUrl = /^https?:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(finalUrl);
+  const isLegacyDesktop = Boolean(window.__TUNLINK_DESKTOP__ && !window.__TUNLINK_DESKTOP__.localFetch);
+  if (localDaemonError && (isLegacyDesktop || (isPrivateLanUrl && window.location.protocol === 'https:'))) {
+    const reason = isLegacyDesktop
+      ? 'App TunLink Desktop cũ không gọi được Desktop Agent cục bộ để mở/tunnel Glass (hãy đóng và mở lại app mới).'
+      : `Không kết nối được Desktop Agent cục bộ để kiểm tra & tunnel Glass tới ${finalUrl} (${localDaemonError?.message || 'lỗi mạng'}).`;
+    showRemoteFallbackToast(label, reason, [{ engine: 'glass', ok: false, reason }], nodeId);
+    return false;
+  }
+  if (window.__TUNLINK_DESKTOP__?.openExternal) {
+    window.__TUNLINK_DESKTOP__.openExternal(finalUrl);
+    showToast(`🪟 Đã mở Glass Web trong trình duyệt tới ${label} (${data?.encoder || '60–120 FPS'}${tunneled ? ' • via Hub Tunnel' : ''})`);
+    return true;
+  }
+  const popup = window.open(finalUrl, '_blank', 'noopener');
+  if (!popup || popup.closed) {
+    showRemoteFallbackToast(
+      label,
+      `Trình duyệt đã chặn cửa sổ popup Glass Web (${finalUrl}) — hãy cho phép popup hoặc dùng Remote Web.`,
+      [{ engine: 'glass', ok: false, reason: 'Trình duyệt chặn popup' }],
+      nodeId
+    );
+    return false;
+  }
+  showToast(`🪟 Đã mở Glass Web tới ${label} (${data?.encoder || '60–120 FPS'}${tunneled ? ' • via Hub Tunnel' : ''})`);
   return true;
 }
 

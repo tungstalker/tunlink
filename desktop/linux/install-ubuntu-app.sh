@@ -41,6 +41,26 @@ if [ -f "$APP_DIR/desktop/src-tauri/icons/icon.png" ]; then
   cp -f "$APP_DIR/desktop/src-tauri/icons/icon.png" "$ICON_BASE/256x256/apps/tunlink.png"
 fi
 
+# Remove obsolete system .deb package (< 5.25) so /usr/bin/tunlink-desktop doesn't shadow ~/.local/bin/tunlink-desktop
+if command -v dpkg-query >/dev/null 2>&1; then
+  OLD_DEB_INFO="$(dpkg-query -W -f='${Status} ${Version}\n' tunlink-desktop 2>/dev/null || true)"
+  if echo "$OLD_DEB_INFO" | grep -q '^install ok installed '; then
+    OLD_DEB_VER="$(echo "$OLD_DEB_INFO" | awk '{print $4}')"
+    if dpkg --compare-versions "$OLD_DEB_VER" lt "5.25" 2>/dev/null || file /usr/bin/tunlink-desktop 2>/dev/null | grep -qi 'ELF'; then
+      echo "[*] Phát hiện gói hệ thống cũ tunlink-desktop ($OLD_DEB_VER) tại /usr/bin/tunlink-desktop."
+      if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+        if sudo -n dpkg -r tunlink-desktop >/dev/null 2>&1; then
+          echo "[OK] Đã gỡ gói cũ tunlink-desktop ($OLD_DEB_VER)."
+        else
+          echo "[!] Không thể tự gỡ tunlink-desktop ($OLD_DEB_VER). Hãy chạy: sudo dpkg -r tunlink-desktop"
+        fi
+      else
+        echo "[!] Hãy chạy lệnh sau để gỡ bản cũ: sudo dpkg -r tunlink-desktop"
+      fi
+    fi
+  fi
+fi
+
 # Symlink launcher binary into ~/.local/bin
 ln -sfn "$APP_DIR/desktop/linux/tunlink-desktop" "$BIN_DIR/tunlink-desktop"
 

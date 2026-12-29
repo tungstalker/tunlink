@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,9 +47,10 @@ function defaultCheckPort(port, timeoutMs = 350) {
   });
 }
 
-export function buildGlassLinuxSystemdUnit({ binPath, hasNvidiaGpu = false } = {}) {
+export function buildGlassLinuxSystemdUnit({ binPath, hasNvidiaGpu = false, httpPort = GLASS_DEFAULT_HTTP_PORT } = {}) {
   const cleanBin = String(binPath || '').trim() || 'glass';
   const binDir = path.posix.dirname(cleanBin.replace(/\\/g, '/'));
+  const port = Number(httpPort) > 0 && Number(httpPort) <= 65535 ? Number(httpPort) : GLASS_DEFAULT_HTTP_PORT;
   const lines = [
     '[Unit]',
     'Description=Glass Remote Desktop Host (TunLink Sidecar)',
@@ -57,7 +60,7 @@ export function buildGlassLinuxSystemdUnit({ binPath, hasNvidiaGpu = false } = {
     'Type=simple',
     ...(binDir && binDir !== '.' ? [`Environment=PATH=${binDir}:/usr/local/bin:/usr/bin:/bin`] : []),
     ...(hasNvidiaGpu ? ['Environment=GLASS_ENCODER=nvenc'] : []),
-    `ExecStart=${cleanBin} --bind 0.0.0.0 --http-port 8080`,
+    `ExecStart=${cleanBin} --bind 0.0.0.0 --http-port ${port}`,
     'Restart=on-failure',
     'RestartSec=3',
     '',
@@ -143,26 +146,98 @@ export function buildGlassUrl({ host = '', port = GLASS_DEFAULT_HTTP_PORT, hasHt
   return `${proto}://${hostPart}:${cleanPort}/`;
 }
 
+export function probeGlassHttpEndpoint(baseUrl, { timeoutMs = 1800 } = {}) {
+  return new Promise((resolve) => {
+    let parsed;
+    try {
+      parsed = new URL(String(baseUrl || '').trim());
+    } catch {
+      return resolve({ ok: false, status: 0, server: '', reason: 'URL Glass không hợp lệ' });
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return resolve({ ok: false, status: 0, server: '', reason: `Giao thức không hỗ trợ: ${parsed.protocol}` });
+    }
+    const mod = parsed.protocol === 'https:' ? https : http;
+    const ms = Math.max(250, Number(timeoutMs) || 1800);
+    let settled = false;
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const req = mod.request(
+      parsed,
+      {
+        method: 'GET',
+        timeout: ms,
+        ...(parsed.protocol === 'https:' ? { rejectUnauthorized: false } : {}),
+        headers: { 'User-Agent': 'TunLink-GlassProbe/1.0', Accept: 'text/html,*/*' }
+      },
+      (resp) => {
+        const status = Number(resp.statusCode) || 0;
+        const server = String(resp.headers?.server || '').trim();
+        let bytesRead = 0;
+        const chunks = [];
+        const finish = () => {
+          const body = Buffer.concat(chunks).toString('utf8');
+          if (status === 200 && /glass-config|glassdesk/i.test(body)) {
+            done({ ok: true, status, server });
+          } else if (status === 200) {
+            done({ ok: false, status, server, reason: 'Phản hồi HTTP 200 nhưng không phải giao diện Glass' });
+          } else {
+            done({ ok: false, status, server, reason: `HTTP ${status || 'error'}${server ? ` (${server})` : ''}` });
+          }
+          try { resp.destroy(); } catch {}
+        };
+        resp.on('data', (chunk) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk || '');
+          const remaining = 4096 - bytesRead;
+          if (remaining > 0) {
+            chunks.push(buf.subarray(0, remaining));
+            bytesRead += Math.min(buf.length, remaining);
+          }
+          if (bytesRead >= 4096) finish();
+        });
+        resp.on('end', finish);
+        resp.on('error', (err) => done({ ok: false, status, server, reason: err?.message || 'Lỗi đọc phản hồi' }));
+      }
+    );
+    req.on('timeout', () => {
+      try { req.destroy(); } catch {}
+      done({ ok: false, status: 0, server: '', reason: `Timeout (${ms}ms)` });
+    });
+    req.on('error', (err) => {
+      done({ ok: false, status: 0, server: '', reason: err?.message || 'Lỗi kết nối HTTP' });
+    });
+    req.end();
+  });
+}
+
 export async function inspectLinuxGlassSockets({ execFileFn = execFileAsync } = {}) {
   const ports = [];
   const bindAddrs = [];
+  const allOccupiedPorts = [];
+  let ssSucceeded = false;
   try {
     const { stdout } = await execFileFn('ss', ['-tlnp'], { timeout: 2000 });
+    ssSucceeded = true;
     for (const line of String(stdout || '').split(/\r?\n/)) {
-      if (!/glass/i.test(line)) continue;
       const parts = line.trim().split(/\s+/);
+      if (parts.length < 4 || parts[0] !== 'LISTEN') continue;
       const localAddr = parts[3] || '';
       const m = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(localAddr);
       if (!m) continue;
       const addr = (m[1] || m[2] || '').trim().toLowerCase();
       const p = Number(m[3]);
+      if (p > 0 && p <= 65535 && !allOccupiedPorts.includes(p)) allOccupiedPorts.push(p);
+      if (!/glass/i.test(line)) continue;
       if (p > 0 && p <= 65535 && !ports.includes(p)) ports.push(p);
       if (addr && !bindAddrs.includes(addr)) bindAddrs.push(addr);
     }
   } catch {}
   const isLoopback = (a) => a === '127.0.0.1' || a === '::1' || a === 'localhost';
   const loopbackOnly = bindAddrs.length > 0 && bindAddrs.every(isLoopback);
-  return { ports, bindAddrs, loopbackOnly };
+  return { ports, bindAddrs, loopbackOnly, ssSucceeded, allOccupiedPorts };
 }
 
 export async function detectGlass({
@@ -174,7 +249,8 @@ export async function detectGlass({
   homeDir = os.homedir(),
   fsMod = fs,
   execFileFn = execFileAsync,
-  checkPortFn = defaultCheckPort
+  checkPortFn = defaultCheckPort,
+  probeGlassHttpFn = null
 } = {}) {
   const cacheKey = `${platform}|${tailscaleIp}|${lanIp}|${hasNvidiaGpu ? 1 : 0}`;
   if (!force && cachedGlassStatus.data && cachedGlassStatus.key === cacheKey && Date.now() - cachedGlassStatus.at < 10_000) {
@@ -213,7 +289,9 @@ export async function detectGlass({
     } catch {}
   }
 
-  const sockInfo = platform === 'linux' ? await inspectLinuxGlassSockets({ execFileFn }) : { ports: [], bindAddrs: [], loopbackOnly: false };
+  const sockInfo = platform === 'linux'
+    ? await inspectLinuxGlassSockets({ execFileFn })
+    : { ports: [], bindAddrs: [], loopbackOnly: false, ssSucceeded: false, allOccupiedPorts: [] };
   if (sockInfo.ports.length > 0 && !sockInfo.ports.includes(port)) {
     port = sockInfo.ports.includes(443) ? 443 : (sockInfo.ports.includes(8080) ? 8080 : sockInfo.ports[0]);
   }
@@ -229,7 +307,24 @@ export async function detectGlass({
   const effectivePort = p443
     ? GLASS_DEFAULT_HTTPS_PORT
     : (sockInfo.ports.length > 0 ? port : (pCustom ? port : GLASS_DEFAULT_HTTP_PORT));
-  const online = Boolean((binPath || sockInfo.ports.length > 0) && (serviceActive || sockInfo.ports.length > 0 || p443 || p8080 || pCustom));
+
+  let verifiedTcp = p443 || p8080 || pCustom;
+  if (platform === 'linux' && sockInfo.ssSucceeded && sockInfo.ports.length === 0 && !serviceActive) {
+    verifiedTcp = false;
+  } else if (
+    sockInfo.ports.length === 0 &&
+    !serviceActive &&
+    !sockInfo.ssSucceeded &&
+    verifiedTcp &&
+    (typeof probeGlassHttpFn === 'function' || checkPortFn === defaultCheckPort)
+  ) {
+    const prober = typeof probeGlassHttpFn === 'function' ? probeGlassHttpFn : probeGlassHttpEndpoint;
+    const probeUrl = p443 ? 'https://127.0.0.1/' : `http://127.0.0.1:${effectivePort}/`;
+    const probeRes = await prober(probeUrl, { timeoutMs: 1200 }).catch(() => ({ ok: false }));
+    verifiedTcp = Boolean(probeRes?.ok);
+  }
+
+  const online = Boolean((binPath || sockInfo.ports.length > 0) && (serviceActive || sockInfo.ports.length > 0 || verifiedTcp));
   const preferredHost = String(tailscaleIp || lanIp || '').trim();
   const rawNestedUrl = String(statusJson?.url || statusJson?.status?.tailscale_url || statusJson?.status?.url || '').trim();
   const nestedIsLoopback = /^https?:\/\/(127\.0\.0\.1|localhost|\[?::1\]?)(:\d+)?(\/|$)/i.test(rawNestedUrl);
@@ -242,8 +337,13 @@ export async function detectGlass({
   if (!binPath && sockInfo.ports.length === 0) {
     diagnostic = 'Chưa cài Glass (glassdesk.dev).';
   } else if (!online) {
+    const portConflict = platform === 'linux' && sockInfo.ssSucceeded && sockInfo.allOccupiedPorts.includes(GLASS_DEFAULT_HTTP_PORT) && !sockInfo.ports.includes(GLASS_DEFAULT_HTTP_PORT);
     const prob = Array.isArray(statusJson?.remote_problems) ? statusJson.remote_problems[0] : '';
-    diagnostic = `Đã cài Glass (${binPath || 'detected'}) nhưng dịch vụ chưa chạy${prob ? `: ${prob}` : ''}.`;
+    if (portConflict) {
+      diagnostic = `Đã cài Glass (${binPath || 'detected'}) nhưng dịch vụ chưa chạy (cổng 8080 đang bị dịch vụ khác chiếm).`;
+    } else {
+      diagnostic = `Đã cài Glass (${binPath || 'detected'}) nhưng dịch vụ chưa chạy${prob ? `: ${prob}` : ''}.`;
+    }
   } else if (sockInfo.loopbackOnly) {
     diagnostic = `Glass đang chạy ở cổng ${effectivePort} nhưng chỉ bind 127.0.0.1 — chưa mở LAN/Tailscale (chạy với --bind 0.0.0.0 hoặc bật Tailscale).`;
   }
@@ -258,7 +358,7 @@ export async function detectGlass({
     bindAddrs: sockInfo.bindAddrs,
     loopbackOnly: sockInfo.loopbackOnly,
     diagnostic,
-    serviceActive: Boolean(serviceActive || sockInfo.ports.length > 0 || p443 || p8080 || pCustom)
+    serviceActive: Boolean(serviceActive || sockInfo.ports.length > 0 || verifiedTcp)
   };
   cachedGlassStatus = { at: Date.now(), key: cacheKey, data: result };
   return result;
@@ -292,13 +392,21 @@ export async function ensureGlassServiceHealed({
     active = String(st?.stdout || '').trim() === 'active';
   } catch {}
 
-  const brokenUnit = !existingUnit || existingUnit.includes('service-run');
+  const sockInfo = await inspectLinuxGlassSockets({ execFileFn });
+  const port8080Conflict = sockInfo.ssSucceeded && sockInfo.allOccupiedPorts.includes(GLASS_DEFAULT_HTTP_PORT) && !sockInfo.ports.includes(GLASS_DEFAULT_HTTP_PORT);
+  let httpPort = GLASS_DEFAULT_HTTP_PORT;
+  if (port8080Conflict) {
+    const fallbackPorts = [8088, 8089, 18080, 18081];
+    httpPort = fallbackPorts.find((p) => !sockInfo.allOccupiedPorts.includes(p)) || 8088;
+  }
+
+  const brokenUnit = !existingUnit || existingUnit.includes('service-run') || (!active && httpPort !== GLASS_DEFAULT_HTTP_PORT && existingUnit.includes('--http-port 8080'));
   if (!brokenUnit && active) {
-    return { ok: true, installed: true, healed: false, active: true, binPath };
+    return { ok: true, installed: true, healed: false, active: true, binPath, httpPort };
   }
 
   try {
-    const unitBody = buildGlassLinuxSystemdUnit({ binPath, hasNvidiaGpu });
+    const unitBody = buildGlassLinuxSystemdUnit({ binPath, hasNvidiaGpu, httpPort });
     fsMod.mkdirSync(unitDir, { recursive: true });
     fsMod.writeFileSync(unitPath, unitBody, 'utf8');
   } catch (err) {
@@ -318,7 +426,7 @@ export async function ensureGlassServiceHealed({
   } catch {
     active = false;
   }
-  return { ok: active, installed: true, healed: true, active, binPath };
+  return { ok: active, installed: true, healed: true, active, binPath, httpPort };
 }
 
 export async function installGlassOnThisMachine({

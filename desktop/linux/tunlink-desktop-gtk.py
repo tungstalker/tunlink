@@ -550,12 +550,27 @@ def unique_download_path(directory: Path, filename: str) -> Path:
 
 
 def open_in_os_browser(url_str):
-    if not (url_str.startswith("http://") or url_str.startswith("https://")):
+    clean = (url_str or "").strip()
+    if not (clean.startswith("http://") or clean.startswith("https://")):
         return
-    try:
-        subprocess.Popen(["xdg-open", url_str], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
-        pass
+    cmd = ["gio", "open", clean] if shutil.which("gio") else ["xdg-open", clean]
+
+    def _launch():
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_launch, daemon=True).start()
 
 
 def open_local_folder(path_str):

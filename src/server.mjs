@@ -225,7 +225,7 @@ import {
   encryptRemoteCredentials,
   decryptRemoteCredentials
 } from './remote-vault.mjs';
-import { detectGlass, buildGlassUrl, ensureGlassServiceHealed } from './glass-sidecar.mjs';
+import { detectGlass, buildGlassUrl, ensureGlassServiceHealed, probeGlassHttpEndpoint } from './glass-sidecar.mjs';
 import { handleTcpTunnelUpgrade, openLocalTcpOverWsTunnel, probeTcpPort } from './tcp-tunnel.mjs';
 import {
   provisionRemoteCredentials,
@@ -528,7 +528,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.255';
+let APP_VERSION = '5.25.256';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -19442,6 +19442,16 @@ async function handleRequestInner(req, res) {
         const targetNodeId = String(body.targetNodeId || '').trim();
         const directOk = host ? await probeTcpPort(host, port, 800) : false;
         if (directOk && rawWebUrl) {
+          const probe = await probeGlassHttpEndpoint(rawWebUrl, { timeoutMs: 1800 });
+          if (!probe.ok) {
+            const detail = probe.status ? `HTTP ${probe.status}${probe.server ? ` / ${probe.server}` : ''}` : (probe.reason || 'không phải Glass');
+            return sendJson(res, 424, {
+              ok: false,
+              code: 'GLASS_INVALID_RESPONSE',
+              error: `Cổng Glass (${host || targetNodeId}:${port}) trên máy đích không phản hồi Glass hợp lệ (${detail}). Hãy kiểm tra dịch vụ Glass hoặc dùng Remote Web.`,
+              webUrl: rawWebUrl
+            }, pinCors);
+          }
           return sendJson(res, 200, { ok: true, webUrl: rawWebUrl, tunneledViaHub: false }, pinCors);
         }
         if (targetNodeId) {
@@ -19454,9 +19464,20 @@ async function handleRequestInner(req, res) {
                 idleTimeoutMs: 300_000,
                 connectTimeoutMs: 6000
               });
+              const tunnelUrl = `http://127.0.0.1:${tunnelHandle.port}/`;
+              const probe = await probeGlassHttpEndpoint(tunnelUrl, { timeoutMs: 2200 });
+              if (!probe.ok) {
+                try { tunnelHandle.close(); } catch {}
+                const detail = probe.status ? `HTTP ${probe.status}${probe.server ? ` / ${probe.server}` : ''}` : (probe.reason || 'không phải Glass');
+                return sendJson(res, 424, {
+                  ok: false,
+                  code: 'GLASS_INVALID_RESPONSE',
+                  error: `Cổng Glass (${host || targetNodeId}:${port}) trên máy đích không phản hồi Glass hợp lệ (${detail}). Hãy kiểm tra dịch vụ Glass hoặc dùng Remote Web.`
+                }, pinCors);
+              }
               return sendJson(res, 200, {
                 ok: true,
-                webUrl: `http://127.0.0.1:${tunnelHandle.port}/`,
+                webUrl: tunnelUrl,
                 tunneledViaHub: true,
                 tunnelTarget: `${host || targetNodeId}:${port}`
               }, pinCors);
