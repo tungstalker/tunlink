@@ -148,7 +148,25 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
         }
       });
     },
-    launchRustDesk(targetId, password) { return post({ cmd: 'launch_rustdesk', targetId: String(targetId || ''), password: String(password || '') }); },
+    launchRustDesk(targetId, password) {
+      return new Promise((resolve) => {
+        const reqId = 'rd-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+        const pending = (window.__tunlinkRustDeskPending = window.__tunlinkRustDeskPending || {});
+        const timer = setTimeout(() => {
+          delete pending[reqId];
+          resolve({ ok: false, verified: false, code: 'RUSTDESK_BRIDGE_TIMEOUT', error: 'Hết thời gian chờ Desktop Bridge mở RustDesk.' });
+        }, 6000);
+        pending[reqId] = (payload) => {
+          clearTimeout(timer);
+          resolve(payload || { ok: false, verified: false, error: 'Không có phản hồi từ Desktop Bridge.' });
+        };
+        if (!post({ cmd: 'launch_rustdesk', reqId, targetId: String(targetId || ''), password: String(password || '') })) {
+          clearTimeout(timer);
+          delete pending[reqId];
+          resolve({ ok: false, verified: false, error: 'Không gửi được lệnh tới Desktop Bridge.' });
+        }
+      });
+    },
     launchCrossDesk(targetId, password, directAddress) { return post({ cmd: 'launch_crossdesk', targetId: String(targetId || ''), password: String(password || ''), directAddress: String(directAddress || '') }); },
     openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
     openTerminal(cwd) { return post({ cmd: 'open_terminal', cwd: String(cwd || '') }); },
@@ -189,6 +207,14 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
   };
   window.__onDesktopLaunchRdpResult = (reqId, payload) => {
     const pending = window.__tunlinkRdpPending || {};
+    const cb = pending[reqId];
+    if (typeof cb === 'function') {
+      delete pending[reqId];
+      cb(payload);
+    }
+  };
+  window.__onDesktopLaunchRustDeskResult = (reqId, payload) => {
+    const pending = window.__tunlinkRustDeskPending || {};
     const cb = pending[reqId];
     if (typeof cb === 'function') {
       delete pending[reqId];
@@ -683,15 +709,55 @@ def _copy_text_clipboard_linux(value):
 def launch_native_rustdesk(target_id, password=""):
     clean_id = re.sub(r"\s+", "", str(target_id or "")).strip()
     if not clean_id or len(clean_id) > 128 or not re.fullmatch(r"[A-Za-z0-9._:@-]+", clean_id):
-        return
-    bin_path = shutil.which("rustdesk")
-    if not bin_path:
-        return
-    args = [bin_path, "--connect", clean_id]
+        return {"ok": False, "verified": False, "code": "RUSTDESK_INVALID_TARGET", "error": "RustDesk ID không hợp lệ."}
+    bin_path = None
+    for cand in (shutil.which("rustdesk"), "/usr/bin/rustdesk", "/usr/local/bin/rustdesk"):
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            bin_path = cand
+            break
+    args = None
+    if bin_path:
+        args = [bin_path, "--connect", clean_id]
+    else:
+        try:
+            chk = subprocess.run(["flatpak", "info", "com.rustdesk.RustDesk"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+            if chk.returncode == 0:
+                args = ["flatpak", "run", "com.rustdesk.RustDesk", "--connect", clean_id]
+        except Exception:
+            pass
+    if not args:
+        host_name = socket.gethostname()
+        return {
+            "ok": False,
+            "verified": False,
+            "code": "RUSTDESK_NOT_INSTALLED",
+            "clientNodeName": host_name,
+            "error": f"Máy hiện tại ({host_name}) chưa cài RustDesk.",
+        }
     clean_pass = str(password or "").strip()
     if clean_pass:
         args.extend(["--password", clean_pass])
-    subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _copy_text_clipboard_linux(clean_pass)
+    try:
+        proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=os.environ.copy())
+    except Exception as exc:
+        return {"ok": False, "verified": False, "code": "RUSTDESK_LAUNCH_FAILED", "error": f"Không mở được RustDesk: {exc}"}
+    deadline = time.time() + 1.2
+    while time.time() < deadline:
+        rc = proc.poll()
+        if rc is not None:
+            raw_err = ""
+            try:
+                raw_err = (proc.stderr.read() or b"").decode("utf-8", errors="replace").strip()
+            except Exception:
+                pass
+            if clean_pass:
+                raw_err = raw_err.replace(clean_pass, "<redacted>")
+            if rc != 0:
+                return {"ok": False, "verified": False, "code": "RUSTDESK_LAUNCH_FAILED", "error": f"RustDesk thoát lỗi (code={rc}).", "stderr": raw_err[-300:]}
+            break
+        time.sleep(0.15)
+    return {"ok": True, "verified": True, "pid": proc.pid, "client": "rustdesk", "targetId": clean_id}
 
 
 def launch_native_crossdesk(target_id="", password="", direct_address=""):
@@ -1421,7 +1487,14 @@ def main():
                     eval_js(f"window.__onDesktopLocalFetchResult && window.__onDesktopLocalFetchResult({json.dumps(req_id)}, {json.dumps(res)});")
             threading.Thread(target=_lf_worker, daemon=True).start()
         elif cmd == "launch_rustdesk":
-            launch_native_rustdesk(msg.get("targetId") or "", msg.get("password") or "")
+            req_id = str(msg.get("reqId") or "").strip()
+            rd_target = msg.get("targetId") or ""
+            rd_pass = msg.get("password") or ""
+            def _rd_worker():
+                res = launch_native_rustdesk(rd_target, rd_pass)
+                if req_id:
+                    eval_js(f"window.__onDesktopLaunchRustDeskResult && window.__onDesktopLaunchRustDeskResult({json.dumps(req_id)}, {json.dumps(res)});")
+            threading.Thread(target=_rd_worker, daemon=True).start()
         elif cmd == "launch_crossdesk":
             launch_native_crossdesk(msg.get("targetId") or "", msg.get("password") or "", msg.get("directAddress") or "")
         elif cmd == "open_local_folder":

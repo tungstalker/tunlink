@@ -956,18 +956,22 @@ function showToast(msg, opts = {}) {
 }
 window.showToast = showToast;
 
-function showRemoteFallbackToast(label, message, attempts = [], nodeId = '') {
+function showRemoteFallbackToast(label, message, attempts = [], nodeId = '', extraOpts = {}) {
   const el = document.getElementById('toast');
   if (!el) return;
   const fails = Array.isArray(attempts) ? attempts.filter((a) => a && a.ok === false) : [];
   const detailLines = fails.length > 0
     ? `<div class="toast-attempts">${fails.map((a) => `• <strong>${escapeHtml(String(a.engine || '').toUpperCase())}</strong>: ${escapeHtml(a.reason || 'Không khả dụng')}`).join('<br/>')}</div>`
     : '';
+  const installRdBtn = extraOpts?.installRustDeskNodeId
+    ? `<button type="button" class="btn btn-xs btn-primary toast-install-rd-btn" data-install-rd-node="${escapeHtml(extraOpts.installRustDeskNodeId)}" data-install-rd-name="${escapeHtml(extraOpts.installRustDeskNodeName || 'máy này')}">⬇️ Cài RustDesk ngay trên máy này</button>`
+    : '';
   const webBtn = nodeId
     ? `<button type="button" class="btn btn-xs btn-accent toast-fallback-btn" data-fallback-web-node="${escapeHtml(nodeId)}" data-fallback-web-name="${escapeHtml(label)}">🌐 Mở Remote Web</button>`
     : '';
+  const actionsHtml = `${installRdBtn}${webBtn}`;
   el.classList.add('toast-rich');
-  el.innerHTML = `<div class="toast-rich-msg">⚠️ ${escapeHtml(message || `Không mở được Remote tới ${label}.`)}</div>${detailLines}${webBtn ? `<div class="toast-rich-actions">${webBtn}</div>` : ''}`;
+  el.innerHTML = `<div class="toast-rich-msg">⚠️ ${escapeHtml(message || `Không mở được Remote tới ${label}.`)}</div>${detailLines}${actionsHtml ? `<div class="toast-rich-actions">${actionsHtml}</div>` : ''}`;
   el.classList.remove('hidden');
   el.querySelector('[data-fallback-web-node]')?.addEventListener('click', (ev) => {
     const btn = ev.currentTarget;
@@ -976,8 +980,32 @@ function showRemoteFallbackToast(label, message, attempts = [], nodeId = '') {
     el.classList.add('hidden');
     if (nid) window.openRemoteDesktop(nid, nname, { forceWeb: true });
   });
+  el.querySelector('[data-install-rd-node]')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    const targetNid = btn?.getAttribute('data-install-rd-node') || '';
+    const targetName = btn?.getAttribute('data-install-rd-name') || 'máy này';
+    btn.disabled = true;
+    btn.textContent = '⏳ Đang cài RustDesk...';
+    try {
+      const localBase = targetNid ? await ensureLocalAgentBaseUrlForNode(targetNid).catch(() => '') : '';
+      const r = await fetchLocalDaemon(localBase || 'http://127.0.0.1:48788', '/api/machine/software/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'rustdesk' }),
+        timeoutMs: 120000
+      });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d?.ok !== false) {
+        showToast(`✅ Đã cài RustDesk trên ${targetName}! Bấm lại nút RustDesk để kết nối.`);
+      } else {
+        showToast(`❌ Chưa cài được RustDesk trên ${targetName}: ${d?.error || `HTTP ${r.status}`}`);
+      }
+    } catch (err) {
+      showToast(`❌ Lỗi cài RustDesk cục bộ: ${err?.message || err}`);
+    }
+  });
   clearTimeout(window.__toastTimer);
-  window.__toastTimer = setTimeout(() => el.classList.add('hidden'), 10000);
+  window.__toastTimer = setTimeout(() => el.classList.add('hidden'), 12000);
 }
 window.showRemoteFallbackToast = showRemoteFallbackToast;
 
@@ -5440,8 +5468,102 @@ const remoteState = {
   fetching: false,
   lastBlobUrl: null,
   width: 1920,
-  height: 1080
+  height: 1080,
+  monitorId: '',
+  monitors: [],
+  monitorRect: null,
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+  spacePressed: false,
+  panning: false
 };
+
+function applyRemoteZoomTransform() {
+  const img = document.getElementById('remote-img');
+  const stage = document.getElementById('remote-stage');
+  const lbl = document.getElementById('remote-zoom-label');
+  const z = Math.max(1, Math.min(3, Number(remoteState.zoom) || 1));
+  remoteState.zoom = z;
+  if (z <= 1) {
+    remoteState.panX = 0;
+    remoteState.panY = 0;
+  }
+  if (img) {
+    img.style.transform = z <= 1 ? '' : `translate(${Math.round(remoteState.panX)}px, ${Math.round(remoteState.panY)}px) scale(${z})`;
+  }
+  if (stage) {
+    stage.classList.toggle('is-zoomed', z > 1);
+    stage.classList.toggle('is-panning', Boolean(remoteState.panning));
+  }
+  if (lbl) lbl.textContent = `${Math.round(z * 100)}%`;
+}
+
+function resetRemoteZoom() {
+  remoteState.zoom = 1;
+  remoteState.panX = 0;
+  remoteState.panY = 0;
+  remoteState.panning = false;
+  applyRemoteZoomTransform();
+}
+
+function setRemoteZoom(nextZoom) {
+  remoteState.zoom = Math.max(1, Math.min(3, Math.round((Number(nextZoom) || 1) * 100) / 100));
+  applyRemoteZoomTransform();
+}
+
+document.getElementById('btn-remote-zoom-in')?.addEventListener('click', () => setRemoteZoom(remoteState.zoom + 0.25));
+document.getElementById('btn-remote-zoom-out')?.addEventListener('click', () => setRemoteZoom(remoteState.zoom - 0.25));
+document.getElementById('btn-remote-zoom-reset')?.addEventListener('click', resetRemoteZoom);
+
+async function loadRemoteMonitors(nodeId) {
+  const sel = document.getElementById('remote-monitor');
+  if (!sel) return;
+  remoteState.monitors = [];
+  remoteState.monitorId = '';
+  remoteState.monitorRect = null;
+  sel.classList.add('hidden');
+  sel.innerHTML = '';
+  try {
+    const res = await meshOrLocalFetch(nodeId, {
+      localPath: '/api/remote/monitors',
+      meshPath: `/api/mesh/remote/monitors?nodeId=${encodeURIComponent(nodeId)}`
+    });
+    const data = await res.json().catch(() => ({}));
+    const list = Array.isArray(data?.monitors) ? data.monitors : [];
+    remoteState.monitors = list;
+    if (list.length <= 1) return;
+
+    let saved = '';
+    try { saved = localStorage.getItem(`tunlink_remote_monitor_${nodeId}`) || ''; } catch {}
+    const validIds = new Set(['all', 'primary', ...list.map((m) => String(m.id))]);
+    const pick = (saved && validIds.has(saved)) ? saved : 'primary';
+    const primaryMon = list.find((m) => m.primary) || list[0];
+
+    sel.innerHTML = [
+      ...list.map((m, idx) => `<option value="${escapeHtml(String(m.id))}">🖥️ Màn hình ${idx + 1} (${m.width}×${m.height}${m.primary ? ' • Chính' : ''})</option>`),
+      '<option value="all">🗔 Tất cả (Gộp)</option>'
+    ].join('');
+    const resolvedVal = pick === 'primary' ? String(primaryMon.id) : pick;
+    sel.value = resolvedVal;
+    remoteState.monitorId = resolvedVal;
+    const chosen = list.find((m) => String(m.id) === resolvedVal) || null;
+    remoteState.monitorRect = chosen ? { x: chosen.x, y: chosen.y, width: chosen.width, height: chosen.height } : null;
+    sel.classList.remove('hidden');
+  } catch {}
+}
+
+document.getElementById('remote-monitor')?.addEventListener('change', (e) => {
+  const val = String(e.target.value || 'all');
+  remoteState.monitorId = val;
+  const chosen = remoteState.monitors.find((m) => String(m.id) === val) || null;
+  remoteState.monitorRect = chosen ? { x: chosen.x, y: chosen.y, width: chosen.width, height: chosen.height } : null;
+  try {
+    if (remoteState.nodeId) localStorage.setItem(`tunlink_remote_monitor_${remoteState.nodeId}`, val);
+  } catch {}
+  resetRemoteZoom();
+  scheduleRemoteFrame(true);
+});
 
 function isWaylandTargetNode(node) {
   if (!node || node.platform !== 'linux') return false;
@@ -5470,6 +5592,7 @@ window.openRemoteDesktop = function (nodeId, nodeName, opts = {}) {
   remoteState.open = true;
   remoteState.nodeId = nodeId;
   remoteState.nodeName = friendlyName;
+  resetRemoteZoom();
   document.getElementById('remote-title').textContent = `🖥️ Remote Desktop — ${friendlyName}`;
   document.getElementById('remote-meta').textContent = 'Đang kết nối...';
   const androidCtrls = document.getElementById('remote-android-controls');
@@ -5481,7 +5604,9 @@ window.openRemoteDesktop = function (nodeId, nodeName, opts = {}) {
   document.getElementById('remote-overlay-msg').classList.add('hidden');
   document.getElementById('remote-modal').classList.remove('hidden');
   document.getElementById('remote-stage').focus();
-  scheduleRemoteFrame(true);
+  loadRemoteMonitors(nodeId).finally(() => {
+    if (remoteState.open && remoteState.nodeId === nodeId) scheduleRemoteFrame(true);
+  });
 };
 
 function closeRemoteDesktop() {
@@ -5520,9 +5645,10 @@ async function scheduleRemoteFrame(immediate = false) {
     remoteState.abortCtrl = abortCtrl;
     try {
       const [q, mw] = (document.getElementById('remote-quality').value || '65|1280').split('|');
+      const monQs = remoteState.monitorId ? `&monitor=${encodeURIComponent(remoteState.monitorId)}` : '';
       const res = await meshOrLocalFetch(remoteState.nodeId, {
-        localPath: `/api/remote/screen?quality=${q}&maxWidth=${mw}`,
-        meshPath: `/api/mesh/remote/screen?nodeId=${encodeURIComponent(remoteState.nodeId)}&quality=${q}&maxWidth=${mw}`,
+        localPath: `/api/remote/screen?quality=${q}&maxWidth=${mw}${monQs}`,
+        meshPath: `/api/mesh/remote/screen?nodeId=${encodeURIComponent(remoteState.nodeId)}&quality=${q}&maxWidth=${mw}${monQs}`,
         ...(abortCtrl ? { signal: abortCtrl.signal } : {})
       });
       if (!res.ok) {
@@ -5587,6 +5713,13 @@ async function scheduleRemoteFrame(immediate = false) {
         document.getElementById('remote-overlay-actions')?.classList.add('hidden');
         remoteState.width = Number(res.headers.get('x-screen-width')) || 1920;
         remoteState.height = Number(res.headers.get('x-screen-height')) || 1080;
+        const mrHdr = res.headers.get('x-screen-monitor-rect') || '';
+        if (mrHdr) {
+          const mp = mrHdr.split(',').map(Number);
+          if (mp.length === 4 && mp[2] > 0 && mp[3] > 0) {
+            remoteState.monitorRect = { x: mp[0], y: mp[1], width: mp[2], height: mp[3] };
+          }
+        }
         const url = URL.createObjectURL(blob);
         const img = document.getElementById('remote-img');
         img.classList.remove('hidden');
@@ -5611,13 +5744,18 @@ let lastRemoteInputErrToastAt = 0;
 async function postRemoteInput(payload) {
   if (!remoteState.open || !remoteState.nodeId) return;
   try {
+    const withMon = {
+      ...payload,
+      ...(remoteState.monitorId ? { monitor: remoteState.monitorId } : {}),
+      ...(remoteState.monitorRect ? { monitorRect: remoteState.monitorRect } : {})
+    };
     const res = await meshOrLocalFetch(remoteState.nodeId, {
       localPath: '/api/remote/input',
       meshPath: '/api/mesh/remote/input',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      localBody: JSON.stringify({ ...payload }),
-      meshBody: JSON.stringify({ targetNodeId: remoteState.nodeId, ...payload })
+      localBody: JSON.stringify(withMon),
+      meshBody: JSON.stringify({ targetNodeId: remoteState.nodeId, ...withMon })
     });
     if (!res.ok) {
       const cmd = String(payload?.cmd || '').toLowerCase();
@@ -5676,8 +5814,33 @@ function getNormalizedCoords(evt) {
 
 const remoteImg = document.getElementById('remote-img');
 let dragState = { down: false, button: 'left', startX: 0, startY: 0, moved: false, lastMoveAt: 0 };
+let panState = { active: false, startX: 0, startY: 0, origPanX: 0, origPanY: 0, moved: false, suppressContextMenu: false };
+
+window.addEventListener('keydown', (e) => {
+  if (!remoteState.open) return;
+  const tag = String(e.target?.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  if (e.code === 'Space' && remoteState.zoom > 1) {
+    remoteState.spacePressed = true;
+    applyRemoteZoomTransform();
+  }
+});
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'Space') {
+    remoteState.spacePressed = false;
+    if (!panState.active) remoteState.panning = false;
+    applyRemoteZoomTransform();
+  }
+});
 
 remoteImg.addEventListener('mousedown', (e) => {
+  if (remoteState.zoom > 1 && (e.button === 2 || (e.button === 0 && remoteState.spacePressed))) {
+    panState = { active: true, startX: e.clientX, startY: e.clientY, origPanX: remoteState.panX, origPanY: remoteState.panY, moved: false, suppressContextMenu: false };
+    remoteState.panning = true;
+    applyRemoteZoomTransform();
+    e.preventDefault();
+    return;
+  }
   if (e.button === 2) return; // handled by contextmenu
   const c = getNormalizedCoords(e);
   if (!c) return;
@@ -5692,7 +5855,18 @@ remoteImg.addEventListener('mousedown', (e) => {
   document.getElementById('remote-stage').focus();
 });
 
+window.addEventListener('mousemove', (e) => {
+  if (!panState.active) return;
+  const dx = e.clientX - panState.startX;
+  const dy = e.clientY - panState.startY;
+  if (Math.hypot(dx, dy) > 6) panState.moved = true;
+  remoteState.panX = panState.origPanX + dx;
+  remoteState.panY = panState.origPanY + dy;
+  applyRemoteZoomTransform();
+});
+
 remoteImg.addEventListener('mousemove', (e) => {
+  if (panState.active) return;
   if (!dragState.down) return;
   const dist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
   const now = performance.now();
@@ -5710,6 +5884,13 @@ remoteImg.addEventListener('mousemove', (e) => {
 });
 
 window.addEventListener('mouseup', (e) => {
+  if (panState.active) {
+    panState.suppressContextMenu = panState.moved;
+    panState.active = false;
+    remoteState.panning = false;
+    applyRemoteZoomTransform();
+    return;
+  }
   if (!dragState.down) return;
   const wasMoved = dragState.moved;
   const btn = dragState.button;
@@ -5730,11 +5911,19 @@ remoteImg.addEventListener('dblclick', (e) => {
 });
 remoteImg.addEventListener('contextmenu', (e) => {
   e.preventDefault();
+  if (panState.suppressContextMenu) {
+    panState.suppressContextMenu = false;
+    return;
+  }
   const c = getNormalizedCoords(e);
   if (c) postRemoteInput({ cmd: 'click', button: 'right', ...c });
 });
 remoteImg.addEventListener('wheel', (e) => {
   e.preventDefault();
+  if (e.ctrlKey || e.metaKey) {
+    setRemoteZoom(remoteState.zoom + (e.deltaY < 0 ? 0.25 : -0.25));
+    return;
+  }
   postRemoteInput({ cmd: 'wheel', delta: e.deltaY > 0 ? -120 : 120 });
 }, { passive: false });
 
@@ -6079,57 +6268,116 @@ document.getElementById('rdp-connect-form').addEventListener('submit', async (e)
   }
 });
 
+async function launchClientSideRustDeskVerified(data, label, nodeId) {
+  const targetId = String(data?.targetId || data?.target || '').trim();
+  const password = String(data?.password || '').trim();
+  const directHost = String(data?.directHost || '').trim();
+  const targetLabel = label || data?.nodeName || targetId;
+  showToast(`⏳ Đang kiểm tra & mở RustDesk trên máy này...`, { durationMs: 3000 });
+
+  const localClientId = getLocalClientNodeId();
+  const localName = getFriendlyNodeName(localClientId, 'máy này');
+  const localBase = localClientId ? await ensureLocalAgentBaseUrlForNode(localClientId).catch(() => '') : '';
+  let result = null;
+
+  // Path A: Verified launch via local daemon (/api/local/launch-rustdesk)
+  if (localBase || window.__TUNLINK_DESKTOP__?.localFetch) {
+    try {
+      const r = await fetchLocalDaemon(localBase || 'http://127.0.0.1:48788', '/api/local/launch-rustdesk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetId, directHost, password }),
+        timeoutMs: 8000
+      });
+      result = await r.json().catch(() => null);
+    } catch {}
+  }
+
+  // Path B: Desktop GTK async verified bridge
+  if (!result && window.__TUNLINK_DESKTOP__?.launchRustDesk) {
+    try {
+      const br = await Promise.resolve(window.__TUNLINK_DESKTOP__.launchRustDesk(targetId, password));
+      if (br && typeof br === 'object') {
+        result = br;
+      } else {
+        result = { ok: false, verified: false, code: 'LEGACY_BRIDGE', error: 'App TunLink Desktop cũ không xác minh được RustDesk (hãy mở lại app mới).' };
+      }
+    } catch (err) {
+      result = { ok: false, verified: false, error: err?.message || 'Lỗi Desktop Bridge' };
+    }
+  }
+
+  if (result?.ok === true && result?.verified === true) {
+    showToast(`🦀 Đã mở RustDesk (PID ${result.pid || '?'}) → ${targetLabel} (${targetId})${password ? ' • đã điền/copy mật khẩu' : ''}!`);
+    return true;
+  }
+
+  if (result?.code === 'RUSTDESK_NOT_INSTALLED') {
+    showRemoteFallbackToast(
+      targetLabel,
+      result.error || `Máy hiện tại (${localName}) chưa cài RustDesk.`,
+      [{ engine: 'rustdesk', ok: false, reason: `Chưa cài RustDesk trên ${result.clientNodeName || localName}` }],
+      nodeId,
+      { installRustDeskNodeId: result.clientNodeId || localClientId, installRustDeskNodeName: result.clientNodeName || localName }
+    );
+    return false;
+  }
+
+  showRemoteFallbackToast(
+    targetLabel,
+    result?.error || `Không mở được ứng dụng RustDesk cục bộ trên máy này (${localName}).`,
+    [{ engine: 'rustdesk', ok: false, reason: result?.error || 'Thiếu Desktop Agent cục bộ hoặc chưa cài RustDesk' }],
+    nodeId,
+    localClientId ? { installRustDeskNodeId: localClientId, installRustDeskNodeName: localName } : {}
+  );
+  return false;
+}
+
 window.launchRustDeskPeer = async function (nodeId, nodeName) {
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  const label = getFriendlyNodeName(nodeId, nodeName);
   if (isViewingOnSameNode(nodeId)) {
     return showToast('Bạn đang ngồi trực tiếp trên máy này rồi — hãy chọn máy khác để remote bằng RustDesk.');
   }
   if (node && !node.isSelf && node.online && node.canControl === false) {
     openPairKeypadModal('control-unlock', {
       targetNodeId: nodeId,
-      targetNodeName: nodeName || node.nodeName || nodeId,
+      targetNodeName: label,
       scope: 'remote.rustdesk',
       autoSendRequest: true,
-      onUnlocked: () => window.launchRustDeskPeer(nodeId, nodeName)
+      onUnlocked: () => window.launchRustDeskPeer(nodeId, label)
     });
     return;
   }
-  const viewerOnHost = isViewingOnSameNode(meshData?.selfNodeId);
+  const nodeCtx = getNodeContext(nodeId);
+  const viewerOnHost = Boolean(nodeCtx.localClientNodeId && nodeCtx.hubHostNodeId && nodeCtx.localClientNodeId === nodeCtx.hubHostNodeId);
   try {
     const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/remote-launch`, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ protocol: 'rustdesk', allowUriFallback: true, clientSideOnly: !viewerOnHost })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) {
-      if (handleControlPermissionError(res, data || {}, nodeId, nodeName || node?.nodeName || '', () => window.launchRustDeskPeer(nodeId, nodeName), 'remote.rustdesk')) return;
-      return showToast(`❌ ${data?.error || 'Không mở được RustDesk'}`);
+      if (handleControlPermissionError(res, data || {}, nodeId, label, () => window.launchRustDeskPeer(nodeId, label), 'remote.rustdesk')) return;
+      return showRemoteFallbackToast(label, data?.error || `Không mở được RustDesk tới "${label}".`, [{ engine: 'rustdesk', ok: false, reason: data?.error || 'Lỗi RustDesk' }], nodeId);
     }
     if (data.needsManualCredentials) {
-      return showToast('⚠️ Máy đích chưa có RustDesk ID hoặc IP để kết nối.');
-    }
-    if (data.password) {
-      window.tunlinkCopyText(data.password);
-    } else if (data.targetId) {
-      window.tunlinkCopyText(data.targetId);
+      return showRemoteFallbackToast(label, `Máy "${label}" chưa có RustDesk ID hoặc IP để kết nối.`, [{ engine: 'rustdesk', ok: false, reason: 'Thiếu RustDesk ID' }], nodeId);
     }
     if (data.clientSideOnly) {
-      if (window.__TUNLINK_DESKTOP__?.launchRustDesk && data.targetId) {
-        window.__TUNLINK_DESKTOP__.launchRustDesk(data.targetId, data.password || '');
-        const pwInfo = data.password ? ' • đã tự điền ID & mật khẩu' : ' • đã tự điền ID';
-        showToast(`🦀 Đang mở RustDesk tới ${nodeName || data.nodeName} (${data.targetId})${pwInfo}!`);
-        return;
-      }
-      if (data.uri) triggerRustDeskUri(data.uri);
-      const clipInfo = data.password ? ' (đã copy sẵn mật khẩu)' : (data.targetId ? ' (đã copy ID)' : '');
-      showToast(`🦀 Đang mở RustDesk tới ${nodeName || data.nodeName} (${data.target})${clipInfo}!`);
+      await launchClientSideRustDeskVerified(data, label, nodeId);
+      return;
+    }
+    if (data.verified === false) {
+      showRemoteFallbackToast(label, `RustDesk chưa xác minh được tiến trình khởi chạy tới "${label}".`, [{ engine: 'rustdesk', ok: false, reason: 'Chưa xác minh PID' }], nodeId);
       return;
     }
     const autoInfo = data.usedPassword ? ' • đã tự điền ID & mật khẩu' : '';
-    showToast(`🦀 Đã mở RustDesk kết nối tới ${nodeName || data.nodeName} (${data.target})${autoInfo}!`);
+    showToast(`🦀 Đã mở RustDesk (PID ${data.pid || '?'}) kết nối tới ${label} (${data.target})${autoInfo}!`);
   } catch (err) {
-    showToast(`❌ Không mở được RustDesk: ${err?.message || err}`);
+    showRemoteFallbackToast(label, `Không mở được RustDesk: ${err?.message || err}`, [{ engine: 'rustdesk', ok: false, reason: err?.message || 'network' }], nodeId);
   }
 };
 
@@ -6366,14 +6614,15 @@ window.quickConnectGlass = async function (nodeId, nodeName) {
     const data = await safeReadJson(res);
     if (!res.ok || !data) {
       if (handleControlPermissionError(res, data || {}, nodeId, label, () => window.quickConnectGlass(nodeId, label), 'remote.glass')) return;
-      if (data?.code === 'GLASS_NOT_INSTALLED') {
-        showRemoteFallbackToast(label, `Máy "${label}" chưa cài hoặc chưa bật Glass (glassdesk.dev).`, [{ engine: 'glass', ok: false, reason: 'Chưa cài hoặc chưa bật dịch vụ Glass' }], nodeId);
+      if (data?.code === 'GLASS_NOT_INSTALLED' || data?.code === 'GLASS_NOT_RUNNING' || data?.code === 'GLASS_LOOPBACK_ONLY') {
+        showRemoteFallbackToast(label, data.error || `Glass chưa sẵn sàng trên "${label}".`, [{ engine: 'glass', ok: false, reason: data.error || 'Glass chưa bật' }], nodeId);
         return;
       }
       return showToast(`⚠️ ${data?.error || `Glass chưa sẵn sàng trên "${label}".`}`);
     }
     if (data.webUrl) {
-      window.open(data.webUrl, '_blank', 'noopener');
+      if (window.__TUNLINK_DESKTOP__?.openExternal) window.__TUNLINK_DESKTOP__.openExternal(data.webUrl);
+      else window.open(data.webUrl, '_blank', 'noopener');
       showToast(`🪟 Đang mở Glass Web tới ${label} (${data.encoder || '60–120 FPS'})`);
     }
   } catch (err) {
@@ -6495,14 +6744,15 @@ window.quickRemoteNow = async function (nodeId, nodeName) {
     }
     const targetLabel = getFriendlyNodeName(nodeId, data.nodeName || label);
     if (data.protocol === 'glass' && data.webUrl) {
-      window.open(data.webUrl, '_blank', 'noopener');
+      if (window.__TUNLINK_DESKTOP__?.openExternal) window.__TUNLINK_DESKTOP__.openExternal(data.webUrl);
+      else window.open(data.webUrl, '_blank', 'noopener');
       showToast(`🪟 Glass Web → ${targetLabel} (${data.encoder || '60–120 FPS'})`);
       return;
     }
     if (data.protocol === 'rustdesk') {
-      if (data.password) window.tunlinkCopyText(data.password);
-      if (data.clientSideOnly && window.__TUNLINK_DESKTOP__?.launchRustDesk && data.targetId) {
-        window.__TUNLINK_DESKTOP__.launchRustDesk(data.targetId, data.password || '');
+      if (data.clientSideOnly) {
+        await launchClientSideRustDeskVerified(data, targetLabel, nodeId);
+        return;
       }
       showToast(`🦀 RustDesk 1-Click → ${targetLabel} (${data.targetId || data.target})`);
       return;

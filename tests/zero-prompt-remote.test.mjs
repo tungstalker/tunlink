@@ -326,7 +326,8 @@ test('Linux RDP launch args use /from-stdin (never /p:), integrations.mjs, GTK w
 test('Glass sidecar builds systemd unit (NVENC), cross-OS install plans, and resolves browser URLs', async () => {
   const unitNv = buildGlassLinuxSystemdUnit({ binPath: '/home/u/.glass/glass', hasNvidiaGpu: true });
   assert.match(unitNv, /Environment=GLASS_ENCODER=nvenc/);
-  assert.match(unitNv, /ExecStart=\/home\/u\/\.glass\/glass service-run/);
+  assert.match(unitNv, /ExecStart=\/home\/u\/\.glass\/glass\b/);
+  assert.ok(!unitNv.includes('service-run'));
 
   const unitSw = buildGlassLinuxSystemdUnit({ binPath: '/usr/local/bin/glass', hasNvidiaGpu: false });
   assert.ok(!unitSw.includes('GLASS_ENCODER=nvenc'));

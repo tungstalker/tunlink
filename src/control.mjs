@@ -981,12 +981,92 @@ export function closeWaylandRdpBridges() {
   waylandRdpBridge.closeAll();
 }
 
-async function linuxCaptureScreen(quality = 60, maxWidth = 1280, { waylandRdpFallback = null } = {}) {
+let cachedMonitors = { at: 0, list: null };
+
+export function parseXrandrMonitors(stdout = '') {
+  const out = [];
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    const m = /^\s*(\d+):\s+([+*]*\S+)\s+(\d+)(?:\/\d+)?x(\d+)(?:\/\d+)?([+-]\d+)([+-]\d+)\s+(\S+)/.exec(line);
+    if (!m) continue;
+    const idx = Number(m[1]);
+    const flags = m[2] || '';
+    const w = Number(m[3]);
+    const h = Number(m[4]);
+    const x = Number(m[5]);
+    const y = Number(m[6]);
+    const name = m[7] || `Display ${idx + 1}`;
+    if (w > 0 && h > 0) {
+      out.push({
+        id: String(idx),
+        index: idx,
+        name,
+        x,
+        y,
+        width: w,
+        height: h,
+        primary: flags.includes('*')
+      });
+    }
+  }
+  if (out.length > 0 && !out.some((m) => m.primary)) out[0].primary = true;
+  return out;
+}
+
+export function resolveMonitorRect(monitors = [], monitorId = '') {
+  const list = Array.isArray(monitors) ? monitors.filter((m) => m && m.width > 0 && m.height > 0) : [];
+  if (list.length === 0) return null;
+  const raw = String(monitorId ?? '').trim();
+  if (!raw || raw.toLowerCase() === 'all') return null;
+  if (raw.toLowerCase() === 'primary') {
+    const p = list.find((m) => m.primary) || list[0];
+    return { id: p.id, name: p.name, x: Number(p.x) || 0, y: Number(p.y) || 0, width: Number(p.width), height: Number(p.height) };
+  }
+  const hit = list.find((m) => String(m.id) === raw || String(m.index) === raw || String(m.name || '').toLowerCase() === raw.toLowerCase());
+  if (!hit) return null;
+  return { id: hit.id, name: hit.name, x: Number(hit.x) || 0, y: Number(hit.y) || 0, width: Number(hit.width), height: Number(hit.height) };
+}
+
+export async function listDesktopMonitors({ force = false } = {}) {
+  if (!force && cachedMonitors.list && Date.now() - cachedMonitors.at < 5000) {
+    return cachedMonitors.list;
+  }
+  let list = [];
+  if (process.platform === 'win32') {
+    try {
+      const ps = 'Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.DeviceName)|$($_.Bounds.X)|$($_.Bounds.Y)|$($_.Bounds.Width)|$($_.Bounds.Height)|$($_.Primary)" }';
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { timeout: 3000, windowsHide: true });
+      list = String(stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l, idx) => {
+        const [name, x, y, w, h, prim] = l.split('|');
+        return { id: String(idx), index: idx, name: name || `Display ${idx + 1}`, x: Number(x) || 0, y: Number(y) || 0, width: Number(w) || 1920, height: Number(h) || 1080, primary: /^true$/i.test(prim || '') };
+      });
+    } catch {}
+    if (list.length === 0) list = [{ id: '0', index: 0, name: 'Display 1', x: 0, y: 0, width: 1920, height: 1080, primary: true }];
+  } else if (process.platform === 'linux') {
+    const env = linuxGuiEnv();
+    try {
+      const { stdout } = await execFileAsync('xrandr', ['--listmonitors'], { env, timeout: 2000 });
+      list = parseXrandrMonitors(stdout);
+    } catch {}
+    if (list.length === 0) {
+      const sz = await linuxScreenSize();
+      list = [{ id: '0', index: 0, name: 'Display 1', x: 0, y: 0, width: sz.width, height: sz.height, primary: true }];
+    }
+  } else {
+    list = [{ id: '0', index: 0, name: 'Display 1', x: 0, y: 0, width: 1920, height: 1080, primary: true }];
+  }
+  if (list.length > 0 && !list.some((m) => m.primary)) list[0].primary = true;
+  cachedMonitors = { at: Date.now(), list };
+  return list;
+}
+
+async function linuxCaptureScreen(quality = 60, maxWidth = 1280, { monitor = '', waylandRdpFallback = null } = {}) {
   const env = linuxGuiEnv();
   const gnomeWayland = isGnomeWaylandSession(env);
+  const monitors = await listDesktopMonitors().catch(() => []);
+  const monitorRect = resolveMonitorRect(monitors, monitor);
 
   // On Ubuntu GNOME Wayland, route Remote Web through the headless Web-RDP bridge pointed at 127.0.0.1:3389 when available.
-  // Use FULL physical monitor resolution for Xvfb so GNOME RDP is never top-left cropped, then scale down to maxWidth.
+  // Use FULL physical monitor resolution for Xvfb so GNOME RDP is never top-left cropped, then crop (optional monitor) & scale down to maxWidth.
   if (gnomeWayland) {
     if (waylandRdpFallback?.username && waylandRdpFallback?.password && await waylandRdpBridge.isAvailable().catch(() => false)) {
       const phys = await linuxScreenSize();
@@ -1002,7 +1082,7 @@ async function linuxCaptureScreen(quality = 60, maxWidth = 1280, { waylandRdpFal
           width: capW,
           height: capH
         },
-        { quality, maxWidth }
+        { quality, maxWidth, monitorRect }
       );
     }
     const err = new Error('Máy đích đang chạy GNOME Wayland — tự chuyển sang RDP 60fps hoặc Wayland Web-RDP bridge.');
@@ -1023,17 +1103,23 @@ async function linuxCaptureScreen(quality = 60, maxWidth = 1280, { waylandRdpFal
     ].join(' ');
     await execFileAsync('sh', ['-c', cmd], { env, timeout: 6000 });
 
-    // Resize full physical capture smoothly with Pillow if wider than maxWidth (never crops top-left!)
+    // Optionally crop to the selected monitor, then resize smoothly with Pillow (never crops top-left unintentionally!)
     let rawWidth = 0;
     let rawHeight = 0;
     let outWidth = 0;
     let outHeight = 0;
+    const cropSpec = monitorRect
+      ? `${Math.max(0, Math.round(monitorRect.x))},${Math.max(0, Math.round(monitorRect.y))},${Math.round(monitorRect.width)},${Math.round(monitorRect.height)}`
+      : '';
     try {
       const { stdout: dimOut } = await execFileAsync(
         'python3',
         [
           '-c',
           `from PIL import Image; im=Image.open("${tmpFile}"); w,h=im.size; ` +
+          (cropSpec
+            ? `mx,my,mw0,mh0=map(int,"${cropSpec}".split(",")); x0=max(0,min(w-1,mx)); y0=max(0,min(h-1,my)); x1=max(x0+1,min(w,mx+mw0)); y1=max(y0+1,min(h,my+mh0)); im=im.crop((x0,y0,x1,y1)) if (x1-x0<w or y1-y0<h) else im; w,h=im.size; `
+            : '') +
           `nw,nh=(${mw}, max(1, int(round(h*${mw}/w)))) if w>${mw} else (w,h); ` +
           `resample=getattr(getattr(Image,"Resampling",Image),"LANCZOS",Image.BILINEAR); ` +
           `im=(im.resize((nw, nh), resample) if (nw,nh)!=(w,h) else im); ` +
@@ -1056,10 +1142,11 @@ async function linuxCaptureScreen(quality = 60, maxWidth = 1280, { waylandRdpFal
     const { width, height } = await linuxScreenSize();
     return {
       buffer: buf,
-      width: outWidth || width,
-      height: outHeight || height,
-      rawWidth: rawWidth || width,
-      rawHeight: rawHeight || height
+      width: outWidth || (monitorRect ? monitorRect.width : width),
+      height: outHeight || (monitorRect ? monitorRect.height : height),
+      rawWidth: rawWidth || (monitorRect ? monitorRect.width : width),
+      rawHeight: rawHeight || (monitorRect ? monitorRect.height : height),
+      ...(monitorRect ? { monitorRect } : {})
     };
   } catch (err) {
     if (String(err.stderr || '').includes('__NO_SCREEN_TOOL__')) {
@@ -1161,8 +1248,18 @@ async function linuxRemoteInput(payload, { waylandRdpFallback = null } = {}) {
   }
   const size = await linuxScreenSize();
   const { width, height } = size;
-  const norm = normalizeRemoteInputPayload(payload, size);
+  const monRect = (payload?.monitorRect && Number(payload.monitorRect.width) > 0 && Number(payload.monitorRect.height) > 0)
+    ? {
+        x: Number(payload.monitorRect.x) || 0,
+        y: Number(payload.monitorRect.y) || 0,
+        width: Number(payload.monitorRect.width),
+        height: Number(payload.monitorRect.height)
+      }
+    : (payload?.monitor ? resolveMonitorRect(await listDesktopMonitors().catch(() => []), payload.monitor) : null);
+  const norm = normalizeRemoteInputPayload(payload, monRect ? { width: monRect.width, height: monRect.height } : size);
   const cmd = norm.cmd;
+  const mapX = (nxVal) => (monRect ? monRect.x + Math.round(Number(nxVal ?? 0.5) * monRect.width) : Math.round(Number(nxVal ?? 0.5) * width));
+  const mapY = (nyVal) => (monRect ? monRect.y + Math.round(Number(nyVal ?? 0.5) * monRect.height) : Math.round(Number(nyVal ?? 0.5) * height));
 
   const ensureXdotool = async (args) => {
     try {
@@ -1176,38 +1273,28 @@ async function linuxRemoteInput(payload, { waylandRdpFallback = null } = {}) {
   };
 
   if (cmd === 'move') {
-    const px = Math.round(Number(norm.nx ?? 0.5) * width);
-    const py = Math.round(Number(norm.ny ?? 0.5) * height);
-    await ensureXdotool(['mousemove', String(px), String(py)]);
+    await ensureXdotool(['mousemove', String(mapX(norm.nx)), String(mapY(norm.ny))]);
     return { ok: true };
   }
   if (cmd === 'mousedown' || cmd === 'mouseup') {
-    const px = Math.round(Number(norm.nx ?? 0.5) * width);
-    const py = Math.round(Number(norm.ny ?? 0.5) * height);
     const btn = norm.button === 'right' ? '3' : norm.button === 'middle' ? '2' : '1';
-    await ensureXdotool(['mousemove', String(px), String(py), cmd, btn]);
+    await ensureXdotool(['mousemove', String(mapX(norm.nx)), String(mapY(norm.ny)), cmd, btn]);
     return { ok: true };
   }
   if (cmd === 'click' || cmd === 'dblclick') {
-    const px = Math.round(Number(norm.nx ?? 0.5) * width);
-    const py = Math.round(Number(norm.ny ?? 0.5) * height);
     const btn = norm.button === 'right' ? '3' : norm.button === 'middle' ? '2' : '1';
-    const args = ['mousemove', String(px), String(py), 'click'];
+    const args = ['mousemove', String(mapX(norm.nx)), String(mapY(norm.ny)), 'click'];
     if (cmd === 'dblclick') args.push('--repeat', '2', '--delay', '60');
     args.push(btn);
     await ensureXdotool(args);
     return { ok: true };
   }
   if (cmd === 'drag') {
-    const x1 = Math.round(Number(norm.fromNx ?? 0.3) * width);
-    const y1 = Math.round(Number(norm.fromNy ?? 0.5) * height);
-    const x2 = Math.round(Number(norm.toNx ?? 0.7) * width);
-    const y2 = Math.round(Number(norm.toNy ?? 0.5) * height);
     const btn = norm.button === 'right' ? '3' : norm.button === 'middle' ? '2' : '1';
     await ensureXdotool([
-      'mousemove', String(x1), String(y1),
+      'mousemove', String(mapX(norm.fromNx ?? 0.3)), String(mapY(norm.fromNy ?? 0.5)),
       'mousedown', btn,
-      'mousemove', String(x2), String(y2),
+      'mousemove', String(mapX(norm.toNx ?? 0.7)), String(mapY(norm.toNy ?? 0.5)),
       'mouseup', btn
     ]);
     return { ok: true };
@@ -1329,17 +1416,20 @@ async function windowsPowerShellInput(payload) {
   return { ok: true, fallback: 'powershell' };
 }
 
-export async function captureScreenJpeg({ quality = 60, maxWidth = 1280, waylandRdpFallback = null } = {}) {
+export async function captureScreenJpeg({ quality = 60, maxWidth = 1280, monitor = '', waylandRdpFallback = null } = {}) {
   const q = Math.max(20, Math.min(90, Number(quality) || 60));
   const mw = Math.max(640, Math.min(1920, Number(maxWidth) || 1280));
 
   if (process.platform === 'win32') {
+    const monitors = await listDesktopMonitors().catch(() => []);
+    const monitorRect = resolveMonitorRect(monitors, monitor);
     try {
-      const res = await winWorker.send({ cmd: 'screen', quality: q, maxWidth: mw }, 10000);
+      const res = await winWorker.send({ cmd: 'screen', quality: q, maxWidth: mw, ...(monitorRect ? { monitorRect } : {}) }, 10000);
       return {
         buffer: Buffer.from(res.jpeg, 'base64'),
         width: res.width,
-        height: res.height
+        height: res.height,
+        ...(monitorRect ? { monitorRect } : {})
       };
     } catch (err) {
       if (/(Python|Pillow|PIL|exit|No module)/i.test(String(err?.message || ''))) {
@@ -1348,7 +1438,7 @@ export async function captureScreenJpeg({ quality = 60, maxWidth = 1280, wayland
       throw err;
     }
   }
-  return linuxCaptureScreen(q, mw, { waylandRdpFallback });
+  return linuxCaptureScreen(q, mw, { monitor, waylandRdpFallback });
 }
 
 export async function sendRemoteInput(payload, { waylandRdpFallback = null } = {}) {

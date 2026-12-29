@@ -607,6 +607,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   display: flex;
   justify-content: flex-end;
   gap: 6px;
+  flex-wrap: wrap;
 }
 
 /* Telemetry & Control Actions */
@@ -692,6 +693,30 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   font-size: 0.76rem;
   max-width: 150px;
 }
+.remote-zoom-group {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.75);
+}
+.remote-zoom-label {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  min-width: 38px;
+  text-align: center;
+  color: #cbd5e1;
+}
+.remote-stage.is-zoomed {
+  cursor: grab;
+}
+.remote-stage.is-panning,
+.remote-stage.is-panning img {
+  cursor: grabbing !important;
+}
 .remote-stage {
   flex: 1;
   display: flex;
@@ -716,6 +741,8 @@ select:focus, input:focus, textarea:focus { border-color: var(--primary); }
   border-radius: 0;
   user-select: none;
   display: block;
+  transform-origin: center center;
+  will-change: transform;
 }
 .remote-android-controls {
   display: inline-flex;

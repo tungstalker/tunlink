@@ -181,6 +181,7 @@ import {
   readOsClipboardMedia,
   openUrlOnMachine,
   captureScreenJpeg,
+  listDesktopMonitors,
   sendRemoteInput,
   stopRemoteWorkers,
   MACHINE_SETTING_ACTIONS,
@@ -525,7 +526,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.247';
+let APP_VERSION = '5.25.248';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -6416,6 +6417,7 @@ function isPinSensitivePath(pathname) {
   return (
     p === '/api/control-acl' ||
     p === '/api/local/launch-rdp' ||
+    p === '/api/local/launch-rustdesk' ||
     p === '/api/control-acl/pin' ||
     p === '/api/control-acl/grant' ||
     p === '/api/control-acl/revoke' ||
@@ -13678,6 +13680,8 @@ async function handleRequestInner(req, res) {
       '/api/machine/readiness',
       '/api/control-acl',
       '/api/local/launch-rdp',
+      '/api/local/launch-rustdesk',
+      '/api/mesh/remote/monitors',
       '/api/control-acl/pin',
       '/api/control-acl/grant',
       '/api/control-acl/revoke',
@@ -19336,6 +19340,57 @@ async function handleRequestInner(req, res) {
         }
       }
 
+      if (req.method === 'POST' && pathname === '/api/local/launch-rustdesk') {
+        const pinCors = buildPinCorsHeaders(req);
+        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+          return sendJson(res, 403, { ok: false, error: 'Origin không được phép mở RustDesk cục bộ.' }, pinCors);
+        }
+        if (!isLocalRequest(req)) {
+          return sendJson(res, 403, { ok: false, error: 'Chỉ localhost trên chính máy client được phép mở RustDesk cục bộ.' }, pinCors);
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const rdBin = await findRustDeskBinary(true).catch(() => '');
+        if (!rdBin) {
+          return sendJson(res, 424, {
+            ok: false,
+            verified: false,
+            code: 'RUSTDESK_NOT_INSTALLED',
+            clientNodeId: config.nodeId,
+            clientNodeName: config.nodeName,
+            error: `Máy hiện tại (${config.nodeName}) chưa cài RustDesk.`
+          }, pinCors);
+        }
+        const rdTarget = String(body.targetId || body.target || body.directHost || '').trim();
+        const rdPass = String(body.password || '').trim();
+        if (rdPass || rdTarget) {
+          try { await setClipboardText(rdPass || rdTarget); } catch {}
+        }
+        try {
+          const launched = await launchRustDeskConnect({
+            targetId: rdTarget,
+            directHost: String(body.directHost || '').trim(),
+            password: rdPass,
+            healthCheckMs: 1200
+          });
+          return sendJson(res, 200, {
+            ...launched,
+            ok: true,
+            verified: true,
+            clientNodeId: config.nodeId,
+            clientNodeName: config.nodeName
+          }, pinCors);
+        } catch (err) {
+          return sendJson(res, 424, {
+            ok: false,
+            verified: false,
+            code: err?.code || 'RUSTDESK_LAUNCH_FAILED',
+            clientNodeId: config.nodeId,
+            clientNodeName: config.nodeName,
+            error: err?.message || 'Không khởi chạy được RustDesk trên máy này.'
+          }, pinCors);
+        }
+      }
+
       if (req.method === 'GET' && pathname === '/api/control-acl') {
         const pinCors = buildPinCorsHeaders(req);
         if (req.headers.origin && !isTrustedPortalOrigin(req)) {
@@ -21024,18 +21079,54 @@ async function handleRequestInner(req, res) {
         }
       }
 
+      // Remote Desktop Monitor Enumeration (Multi-Monitor Switcher)
+      if (req.method === 'GET' && pathname === '/api/mesh/remote/monitors') {
+        const nodeId = url.searchParams.get('nodeId') || config.nodeId;
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved && nodeId && nodeId !== config.nodeId) {
+          const activeSwarmId = getActiveSwarmId(config);
+          const trustedNodes = discovery.getTrustedNodes();
+          const hubNodeId = resolveSwarmHostNodeId(config, activeSwarmId, trustedNodes);
+          const hubPeer = hubNodeId && hubNodeId !== config.nodeId ? config.trustedPeers?.[hubNodeId] : null;
+          if (hubPeer) {
+            try {
+              const hr = await peerFetch(
+                { isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null },
+                `/api/mesh/remote/monitors?nodeId=${encodeURIComponent(nodeId)}`,
+                { timeoutMs: 5000 }
+              );
+              return sendJson(res, hr.status, await safeParseJsonResponse(hr));
+            } catch {}
+          }
+          return sendJson(res, 200, { ok: true, monitors: [] });
+        }
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, { ok: true, monitors: await listDesktopMonitors() });
+        }
+        if (!resolved.node.online) return sendJson(res, 200, { ok: true, offline: true, monitors: [] });
+        try {
+          const remoteRes = await peerFetch(resolved, '/api/remote/monitors', { timeoutMs: 5000 });
+          if (remoteRes.ok) return sendJson(res, 200, await remoteRes.json());
+          return sendJson(res, 200, { ok: true, monitors: [] });
+        } catch {
+          return sendJson(res, 200, { ok: true, monitors: [] });
+        }
+      }
+
       // Live Remote Desktop Screen Frame (JPEG)
       if (req.method === 'GET' && pathname === '/api/mesh/remote/screen') {
         const nodeId = url.searchParams.get('nodeId') || config.nodeId;
         const quality = url.searchParams.get('quality') || '60';
         const maxWidth = url.searchParams.get('maxWidth') || '1280';
+        const monitor = url.searchParams.get('monitor') || '';
         const resolved = findLinkedTarget(nodeId, null);
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
 
         if (resolved.isSelf) {
           let frame;
           try {
-            frame = await captureScreenJpeg({ quality, maxWidth, waylandRdpFallback: getLocalWaylandRdpFallback() });
+            frame = await captureScreenJpeg({ quality, maxWidth, monitor, waylandRdpFallback: getLocalWaylandRdpFallback() });
           } catch (err) {
             const msg = err?.message || 'Máy này không cho phép chụp màn hình.';
             const isWaylandErr = err?.code === 'WAYLAND_NOT_SUPPORTED' || /wayland/i.test(msg);
@@ -21045,6 +21136,7 @@ async function handleRequestInner(req, res) {
               error: msg
             });
           }
+          const mrHdr = frame.monitorRect ? `${frame.monitorRect.x},${frame.monitorRect.y},${frame.monitorRect.width},${frame.monitorRect.height}` : '';
           res.writeHead(200, {
             'Content-Type': 'image/jpeg',
             'Content-Length': frame.buffer.length,
@@ -21053,6 +21145,7 @@ async function handleRequestInner(req, res) {
             'X-Screen-Height': String(frame.height),
             ...(frame.rawWidth ? { 'X-Screen-Raw-Width': String(frame.rawWidth) } : {}),
             ...(frame.rawHeight ? { 'X-Screen-Raw-Height': String(frame.rawHeight) } : {}),
+            ...(mrHdr ? { 'X-Screen-Monitor-Rect': mrHdr } : {}),
             ...(frame.viaBridge ? { 'X-TunLink-Wayland-Bridge': '1' } : {})
           });
           return res.end(frame.buffer);
@@ -21074,7 +21167,7 @@ async function handleRequestInner(req, res) {
         }
         const remoteRes = await peerFetch(
           resolved,
-          `/api/remote/screen?quality=${encodeURIComponent(quality)}&maxWidth=${encodeURIComponent(maxWidth)}`
+          `/api/remote/screen?quality=${encodeURIComponent(quality)}&maxWidth=${encodeURIComponent(maxWidth)}${monitor ? `&monitor=${encodeURIComponent(monitor)}` : ''}`
         );
         if (!remoteRes.ok) {
           let err = {};
@@ -21125,7 +21218,8 @@ async function handleRequestInner(req, res) {
           'X-Screen-Width': remoteRes.headers.get('x-screen-width') || '1080',
           'X-Screen-Height': remoteRes.headers.get('x-screen-height') || '2340',
           ...(remoteRes.headers.get('x-screen-raw-width') ? { 'X-Screen-Raw-Width': remoteRes.headers.get('x-screen-raw-width') } : {}),
-          ...(remoteRes.headers.get('x-screen-raw-height') ? { 'X-Screen-Raw-Height': remoteRes.headers.get('x-screen-raw-height') } : {})
+          ...(remoteRes.headers.get('x-screen-raw-height') ? { 'X-Screen-Raw-Height': remoteRes.headers.get('x-screen-raw-height') } : {}),
+          ...(remoteRes.headers.get('x-screen-monitor-rect') ? { 'X-Screen-Monitor-Rect': remoteRes.headers.get('x-screen-monitor-rect') } : {})
         });
         return res.end(buf);
       }
@@ -23337,16 +23431,30 @@ async function handleRequestInner(req, res) {
         }
 
         const resolveGlassTarget = async () => {
-          const g = resolved.isSelf
-            ? await detectGlass({ lanIp: fallbackHost, tailscaleIp: await getLocalTailscaleIpBestEffort() }).catch(() => null)
+          let g = resolved.isSelf
+            ? await detectGlass({ lanIp: fallbackHost, tailscaleIp: await getLocalTailscaleIpBestEffort(), force: true }).catch(() => null)
             : (node?.glass || null);
+          if (!resolved.isSelf && (!g || !g.online || !g.url)) {
+            try {
+              const gr = await peerFetch(resolved, '/api/glass/status?force=1', { timeoutMs: 4000 });
+              if (gr.ok) {
+                const liveG = await gr.json().catch(() => null);
+                if (liveG && typeof liveG === 'object') {
+                  g = liveG;
+                  if (node) node.glass = liveG;
+                }
+              }
+            } catch {}
+          }
           const gHost = String(node?.tailscaleIp || peer?.tailscaleIp || node?.lanIp || peer?.lanIp || fallbackHost || '').trim();
           const gPort = Number(g?.port) || 8080;
           const online = Boolean(g?.online);
+          const loopbackOnly = Boolean(g?.loopbackOnly);
           const webUrl = online
             ? (String(g?.url || '').trim() || buildGlassUrl({ host: gHost, port: gPort, hasHttps443: gPort === 443 }))
             : '';
-          return { online, installed: Boolean(g?.installed), host: gHost, port: gPort, url: webUrl, encoder: g?.encoder || '' };
+          const diagnostic = String(g?.diagnostic || '').trim();
+          return { online, installed: Boolean(g?.installed), loopbackOnly, diagnostic, host: gHost, port: gPort, url: webUrl, encoder: g?.encoder || '' };
         };
 
         if (protocol === 'web') {
@@ -23364,12 +23472,23 @@ async function handleRequestInner(req, res) {
 
         if (protocol === 'glass') {
           const g = await resolveGlassTarget();
+          if (g.online && g.loopbackOnly) {
+            return sendJson(res, 424, {
+              ok: false,
+              control_granted: true,
+              code: 'GLASS_LOOPBACK_ONLY',
+              error: g.diagnostic || `Máy "${nodeName}" đang chạy Glass ở cổng ${g.port} nhưng chỉ bind 127.0.0.1 — chưa mở LAN/Tailscale.`,
+              nodeName
+            });
+          }
           if (!g.online || !g.url) {
             return sendJson(res, 424, {
               ok: false,
               control_granted: true,
-              code: 'GLASS_NOT_INSTALLED',
-              error: `Máy "${nodeName}" chưa cài hoặc chưa bật Glass (glassdesk.dev).`,
+              code: g.installed ? 'GLASS_NOT_RUNNING' : 'GLASS_NOT_INSTALLED',
+              error: g.diagnostic || (g.installed
+                ? `Máy "${nodeName}" đã cài Glass nhưng dịch vụ chưa chạy (cổng ${g.port}).`
+                : `Máy "${nodeName}" chưa cài hoặc chưa bật Glass (glassdesk.dev).`),
               nodeName
             });
           }
@@ -29446,13 +29565,28 @@ async function handleRequestInner(req, res) {
         }
       }
 
-      // Remote Desktop Screen Capture & Input on THIS machine
+      // Glass Remote Desktop Live Status (Peer-authenticated)
+      if (req.method === 'GET' && pathname === '/api/glass/status') {
+        const force = url.searchParams.get('force') === '1';
+        const g = await detectGlass({
+          lanIp: getPrimaryLanIp() || '',
+          tailscaleIp: await getLocalTailscaleIpBestEffort().catch(() => ''),
+          force
+        });
+        return sendJson(res, 200, g);
+      }
+
+      // Remote Desktop Monitor List & Screen Capture & Input on THIS machine
+      if (req.method === 'GET' && pathname === '/api/remote/monitors') {
+        return sendJson(res, 200, { ok: true, monitors: await listDesktopMonitors({ force: url.searchParams.get('force') === '1' }) });
+      }
       if (req.method === 'GET' && pathname === '/api/remote/screen') {
         const quality = url.searchParams.get('quality') || '60';
         const maxWidth = url.searchParams.get('maxWidth') || '1280';
+        const monitor = url.searchParams.get('monitor') || '';
         let frame;
         try {
-          frame = await captureScreenJpeg({ quality, maxWidth, waylandRdpFallback: getLocalWaylandRdpFallback() });
+          frame = await captureScreenJpeg({ quality, maxWidth, monitor, waylandRdpFallback: getLocalWaylandRdpFallback() });
         } catch (err) {
           const msg = err?.message || 'Máy này không cho phép chụp màn hình.';
           const isWaylandErr = err?.code === 'WAYLAND_NOT_SUPPORTED' || /wayland/i.test(msg);
@@ -29462,6 +29596,7 @@ async function handleRequestInner(req, res) {
             error: msg
           });
         }
+        const mrHdr = frame.monitorRect ? `${frame.monitorRect.x},${frame.monitorRect.y},${frame.monitorRect.width},${frame.monitorRect.height}` : '';
         res.writeHead(200, {
           'Content-Type': 'image/jpeg',
           'Content-Length': frame.buffer.length,
@@ -29470,7 +29605,8 @@ async function handleRequestInner(req, res) {
           'X-Screen-Height': String(frame.height),
           ...(frame.rawWidth ? { 'X-Screen-Raw-Width': String(frame.rawWidth) } : {}),
           ...(frame.rawHeight ? { 'X-Screen-Raw-Height': String(frame.rawHeight) } : {}),
-          'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-Screen-Raw-Width, X-Screen-Raw-Height',
+          ...(mrHdr ? { 'X-Screen-Monitor-Rect': mrHdr } : {}),
+          'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-Screen-Raw-Width, X-Screen-Raw-Height, X-Screen-Monitor-Rect',
           ...(frame.viaBridge ? { 'X-TunLink-Wayland-Bridge': '1' } : {}),
           ...(res.__tunlinkCorsHeaders || {})
         });

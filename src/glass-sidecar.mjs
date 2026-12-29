@@ -47,6 +47,7 @@ function defaultCheckPort(port, timeoutMs = 350) {
 
 export function buildGlassLinuxSystemdUnit({ binPath, hasNvidiaGpu = false } = {}) {
   const cleanBin = String(binPath || '').trim() || 'glass';
+  const binDir = path.posix.dirname(cleanBin.replace(/\\/g, '/'));
   const lines = [
     '[Unit]',
     'Description=Glass Remote Desktop Host (TunLink Sidecar)',
@@ -54,8 +55,9 @@ export function buildGlassLinuxSystemdUnit({ binPath, hasNvidiaGpu = false } = {
     '',
     '[Service]',
     'Type=simple',
+    ...(binDir && binDir !== '.' ? [`Environment=PATH=${binDir}:/usr/local/bin:/usr/bin:/bin`] : []),
     ...(hasNvidiaGpu ? ['Environment=GLASS_ENCODER=nvenc'] : []),
-    `ExecStart=${cleanBin} service-run`,
+    `ExecStart=${cleanBin}`,
     'Restart=on-failure',
     'RestartSec=3',
     '',
@@ -99,10 +101,13 @@ export async function findGlassBinary({
 } = {}) {
   const candidates = platform === 'win32'
     ? [
+        path.join(homeDir, '.glass', 'bin', 'glass.exe'),
         path.join(homeDir, '.glass', 'glass.exe'),
         path.join(process.env.LOCALAPPDATA || '', 'Glass', 'glass.exe')
       ]
     : [
+        path.join(homeDir, '.glass', 'bin', 'glass'),
+        path.join(homeDir, '.local', 'bin', 'glass'),
         path.join(homeDir, '.glass', 'glass'),
         '/usr/local/bin/glass',
         '/opt/homebrew/bin/glass',
@@ -116,22 +121,48 @@ export async function findGlassBinary({
   }
   try {
     const probe = platform === 'win32' ? 'where' : 'which';
-    const { stdout } = await execFileFn(probe, ['glass'], { timeout: 2000 });
+    const env = platform === 'win32'
+      ? process.env
+      : { ...process.env, PATH: `${path.join(homeDir, '.local', 'bin')}:${path.join(homeDir, '.glass', 'bin')}:${process.env.PATH || ''}` };
+    const { stdout } = await execFileFn(probe, ['glass'], { timeout: 2000, env });
     const first = String(stdout || '').split(/\r?\n/).map((s) => s.trim()).find(Boolean);
     if (first) return first;
   } catch {}
   return '';
 }
 
-export function buildGlassUrl({ host = '', port = GLASS_DEFAULT_HTTP_PORT, hasHttps443 = false } = {}) {
+export function buildGlassUrl({ host = '', port = GLASS_DEFAULT_HTTP_PORT, hasHttps443 = false, scheme = 'https' } = {}) {
   const cleanHost = String(host || '').trim().replace(/^\[|\]$/g, '');
   if (!cleanHost) return '';
+  const proto = String(scheme || 'https').toLowerCase() === 'http' ? 'http' : 'https';
   const hostPart = cleanHost.includes(':') ? `[${cleanHost}]` : cleanHost;
-  if (hasHttps443 || Number(port) === GLASS_DEFAULT_HTTPS_PORT) {
+  if (hasHttps443 || (proto === 'https' && Number(port) === GLASS_DEFAULT_HTTPS_PORT)) {
     return `https://${hostPart}/`;
   }
   const cleanPort = Number(port) > 0 && Number(port) <= 65535 ? Number(port) : GLASS_DEFAULT_HTTP_PORT;
-  return `https://${hostPart}:${cleanPort}/`;
+  return `${proto}://${hostPart}:${cleanPort}/`;
+}
+
+export async function inspectLinuxGlassSockets({ execFileFn = execFileAsync } = {}) {
+  const ports = [];
+  const bindAddrs = [];
+  try {
+    const { stdout } = await execFileFn('ss', ['-tlnp'], { timeout: 2000 });
+    for (const line of String(stdout || '').split(/\r?\n/)) {
+      if (!/glass/i.test(line)) continue;
+      const parts = line.trim().split(/\s+/);
+      const localAddr = parts[3] || '';
+      const m = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(localAddr);
+      if (!m) continue;
+      const addr = (m[1] || m[2] || '').trim().toLowerCase();
+      const p = Number(m[3]);
+      if (p > 0 && p <= 65535 && !ports.includes(p)) ports.push(p);
+      if (addr && !bindAddrs.includes(addr)) bindAddrs.push(addr);
+    }
+  } catch {}
+  const isLoopback = (a) => a === '127.0.0.1' || a === '::1' || a === 'localhost';
+  const loopbackOnly = bindAddrs.length > 0 && bindAddrs.every(isLoopback);
+  return { ports, bindAddrs, loopbackOnly };
 }
 
 export async function detectGlass({
@@ -158,17 +189,33 @@ export async function detectGlass({
 
   if (binPath) {
     try {
-      const { stdout } = await execFileFn(binPath, ['status', '--json'], { timeout: 2000 });
+      const { stdout } = await execFileFn(binPath, ['status', '--json'], { timeout: 2500 });
       const parsed = JSON.parse(String(stdout || '{}').trim() || '{}');
       if (parsed && typeof parsed === 'object') {
         statusJson = parsed;
-        if (parsed.running === true || parsed.active === true || parsed.status === 'running') {
+        const nested = parsed.status && typeof parsed.status === 'object' ? parsed.status : {};
+        if (
+          parsed.running === true ||
+          parsed.active === true ||
+          parsed.status === 'running' ||
+          parsed.remote_ready === true ||
+          nested.running === true ||
+          nested.active === true
+        ) {
           serviceActive = true;
         }
-        const p = Number(parsed.port || parsed.httpPort || parsed.httpsPort);
+        const p = Number(
+          parsed.port || parsed.httpPort || parsed.httpsPort ||
+          nested.port || nested.http_port || nested.https_port
+        );
         if (Number.isFinite(p) && p > 0 && p <= 65535) port = p;
       }
     } catch {}
+  }
+
+  const sockInfo = platform === 'linux' ? await inspectLinuxGlassSockets({ execFileFn }) : { ports: [], bindAddrs: [], loopbackOnly: false };
+  if (sockInfo.ports.length > 0 && !sockInfo.ports.includes(port)) {
+    port = sockInfo.ports.includes(443) ? 443 : (sockInfo.ports.includes(8080) ? 8080 : sockInfo.ports[0]);
   }
 
   const [p443, p8080, pCustom] = await Promise.all([
@@ -179,21 +226,37 @@ export async function detectGlass({
       : Promise.resolve(false)
   ]);
 
-  const effectivePort = p443 ? GLASS_DEFAULT_HTTPS_PORT : (pCustom ? port : GLASS_DEFAULT_HTTP_PORT);
-  const online = Boolean(binPath && (serviceActive || p443 || p8080 || pCustom));
+  const effectivePort = p443
+    ? GLASS_DEFAULT_HTTPS_PORT
+    : (sockInfo.ports.length > 0 ? port : (pCustom ? port : GLASS_DEFAULT_HTTP_PORT));
+  const online = Boolean((binPath || sockInfo.ports.length > 0) && (serviceActive || sockInfo.ports.length > 0 || p443 || p8080 || pCustom));
   const preferredHost = String(tailscaleIp || lanIp || '').trim();
+  const nestedUrl = String(statusJson?.url || statusJson?.status?.tailscale_url || statusJson?.status?.url || '').trim();
   const url = online
-    ? (String(statusJson?.url || '').trim() || buildGlassUrl({ host: preferredHost || '127.0.0.1', port: effectivePort, hasHttps443: p443 }))
+    ? (nestedUrl || buildGlassUrl({ host: preferredHost || '127.0.0.1', port: effectivePort, hasHttps443: p443 }))
     : '';
 
+  let diagnostic = '';
+  if (!binPath && sockInfo.ports.length === 0) {
+    diagnostic = 'Chưa cài Glass (glassdesk.dev).';
+  } else if (!online) {
+    const prob = Array.isArray(statusJson?.remote_problems) ? statusJson.remote_problems[0] : '';
+    diagnostic = `Đã cài Glass (${binPath || 'detected'}) nhưng dịch vụ chưa chạy${prob ? `: ${prob}` : ''}.`;
+  } else if (sockInfo.loopbackOnly) {
+    diagnostic = `Glass đang chạy ở cổng ${effectivePort} nhưng chỉ bind 127.0.0.1 — chưa mở LAN/Tailscale (chạy với --bind 0.0.0.0 hoặc bật Tailscale).`;
+  }
+
   const result = {
-    installed: Boolean(binPath),
+    installed: Boolean(binPath || sockInfo.ports.length > 0),
     online,
     binPath,
     port: effectivePort,
     url,
     encoder,
-    serviceActive: Boolean(serviceActive || p443 || p8080 || pCustom)
+    bindAddrs: sockInfo.bindAddrs,
+    loopbackOnly: sockInfo.loopbackOnly,
+    diagnostic,
+    serviceActive: Boolean(serviceActive || sockInfo.ports.length > 0 || p443 || p8080 || pCustom)
   };
   cachedGlassStatus = { at: Date.now(), key: cacheKey, data: result };
   return result;

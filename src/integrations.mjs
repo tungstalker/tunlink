@@ -415,13 +415,15 @@ export async function launchRustDeskConnect({
 } = {}) {
   const bin = await findBinFn(true);
   if (!bin) {
-    throw new Error(
+    const err = new Error(
       process.platform === 'win32'
         ? 'Máy này chưa cài RustDesk. Bấm nút "⬇️ Cài" để TunLink tự tải từ GitHub và cài đặt!'
         : process.platform === 'darwin'
         ? 'Máy Mac này chưa cài RustDesk. Chạy: brew install --cask rustdesk'
         : 'Máy Ubuntu này chưa cài RustDesk. Tải từ https://github.com/rustdesk/rustdesk/releases/latest'
     );
+    err.code = 'RUSTDESK_NOT_INSTALLED';
+    throw err;
   }
   const cleanTargetId = normalizeRustDeskId(targetId);
   const cleanHost = String(directHost || '').trim();
@@ -457,7 +459,6 @@ export async function launchRustDeskConnect({
           settled = true;
           resolve();
         }, waitMs);
-        if (typeof timer.unref === 'function') timer.unref();
         const fail = (err) => {
           if (settled) return;
           settled = true;
@@ -498,6 +499,9 @@ export async function launchRustDeskConnect({
   child?.unref?.();
   return {
     ok: true,
+    verified: healthCheckMs > 0,
+    pid: child?.pid || null,
+    client: 'rustdesk',
     target,
     targetId: cleanTargetId,
     usedPassword: Boolean(cleanPass),

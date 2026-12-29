@@ -255,7 +255,7 @@ export class WaylandRdpBridge {
     }
   }
 
-  async captureFrame(opts = {}, { quality = 60, maxWidth = 1280 } = {}) {
+  async captureFrame(opts = {}, { quality = 60, maxWidth = 1280, monitorRect = null } = {}) {
     const session = await this.ensureSession(opts);
     const q = Math.max(20, Math.min(95, Number(quality) || 60));
     const mw = Math.max(640, Math.min(1920, Number(maxWidth) || 1280));
@@ -270,12 +270,18 @@ export class WaylandRdpBridge {
       let rawH = session.height;
       let actualW = session.width;
       let actualH = session.height;
+      const cropSpec = (monitorRect && Number(monitorRect.width) > 0 && Number(monitorRect.height) > 0)
+        ? `${Math.max(0, Math.round(monitorRect.x || 0))},${Math.max(0, Math.round(monitorRect.y || 0))},${Math.round(monitorRect.width)},${Math.round(monitorRect.height)}`
+        : '';
       try {
         const res = await this.execFileFn(
           'python3',
           [
             '-c',
             `from PIL import Image; im=Image.open("${tmpFile}"); w,h=im.size; ` +
+            (cropSpec
+              ? `mx,my,mw0,mh0=map(int,"${cropSpec}".split(",")); x0=max(0,min(w-1,mx)); y0=max(0,min(h-1,my)); x1=max(x0+1,min(w,mx+mw0)); y1=max(y0+1,min(h,my+mh0)); im=im.crop((x0,y0,x1,y1)) if (x1-x0<w or y1-y0<h) else im; w,h=im.size; `
+              : '') +
             `nw,nh=(${mw}, max(1, int(round(h*${mw}/w)))) if w>${mw} else (w,h); ` +
             `resample=getattr(getattr(Image,"Resampling",Image),"LANCZOS",Image.BILINEAR); ` +
             `im=(im.resize((nw, nh), resample) if (nw,nh)!=(w,h) else im); ` +
@@ -298,7 +304,7 @@ export class WaylandRdpBridge {
       }
       const buffer = this.fsMod.readFileSync(tmpFile);
       this._resetIdleTimer(session);
-      return { buffer, width: actualW, height: actualH, rawWidth: rawW, rawHeight: rawH, viaBridge: true };
+      return { buffer, width: actualW, height: actualH, rawWidth: rawW, rawHeight: rawH, ...(monitorRect ? { monitorRect } : {}), viaBridge: true };
     } finally {
       try {
         if (this.fsMod.existsSync(tmpFile)) this.fsMod.unlinkSync(tmpFile);
@@ -309,15 +315,25 @@ export class WaylandRdpBridge {
   async sendInput(opts = {}, payload = {}) {
     const cleanKey = String(opts?.key || 'local').trim() || 'local';
     const session = this.getActiveSession(cleanKey) || await this.ensureSession(opts);
-    const size = { width: session.width, height: session.height };
+    const monRect = (payload?.monitorRect && Number(payload.monitorRect.width) > 0 && Number(payload.monitorRect.height) > 0)
+      ? {
+          x: Number(payload.monitorRect.x) || 0,
+          y: Number(payload.monitorRect.y) || 0,
+          width: Number(payload.monitorRect.width),
+          height: Number(payload.monitorRect.height)
+        }
+      : null;
+    const size = monRect ? { width: monRect.width, height: monRect.height } : { width: session.width, height: session.height };
     const norm = typeof this.normalizeInputFn === 'function'
       ? this.normalizeInputFn(payload, size)
       : { ...payload, cmd: String(payload?.cmd || '').trim().toLowerCase(), button: String(payload?.button || 'left').toLowerCase() };
     const btnMap = { left: '1', middle: '2', right: '3' };
     const btn = btnMap[norm.button] || '1';
     const xdotool = (args) => this.execFileFn('xdotool', args, { env: session.env, timeout: 4000 });
-    const px = Math.round(Number(norm.nx ?? 0.5) * session.width);
-    const py = Math.round(Number(norm.ny ?? 0.5) * session.height);
+    const mapX = (val) => (monRect ? monRect.x + Math.round(Number(val ?? 0.5) * monRect.width) : Math.round(Number(val ?? 0.5) * session.width));
+    const mapY = (val) => (monRect ? monRect.y + Math.round(Number(val ?? 0.5) * monRect.height) : Math.round(Number(val ?? 0.5) * session.height));
+    const px = mapX(norm.nx);
+    const py = mapY(norm.ny);
 
     if (norm.cmd === 'move') {
       await xdotool(['mousemove', String(px), String(py)]);
@@ -330,10 +346,10 @@ export class WaylandRdpBridge {
     } else if (norm.cmd === 'mouseup') {
       await xdotool(['mousemove', String(px), String(py), 'mouseup', btn]);
     } else if (norm.cmd === 'drag') {
-      const x1 = Math.round(Number(norm.fromNx ?? 0.3) * session.width);
-      const y1 = Math.round(Number(norm.fromNy ?? 0.5) * session.height);
-      const x2 = Math.round(Number(norm.toNx ?? 0.7) * session.width);
-      const y2 = Math.round(Number(norm.toNy ?? 0.5) * session.height);
+      const x1 = mapX(norm.fromNx ?? 0.3);
+      const y1 = mapY(norm.fromNy ?? 0.5);
+      const x2 = mapX(norm.toNx ?? 0.7);
+      const y2 = mapY(norm.toNy ?? 0.5);
       await xdotool(['mousemove', String(x1), String(y1), 'mousedown', btn, 'mousemove', String(x2), String(y2), 'mouseup', btn]);
     } else if (norm.cmd === 'wheel') {
       const up = Number(norm.delta) > 0;

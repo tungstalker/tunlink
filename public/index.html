@@ -6012,6 +6012,7 @@
         <span id="remote-meta" class="pill pill-blue">Đang kết nối...</span>
       </div>
       <div class="remote-bar-right">
+        <select id="remote-monitor" class="hidden" title="Chọn màn hình đích"></select>
         <select id="remote-fps" title="Tốc độ khung hình">
           <option value="500">2 FPS (Tiết kiệm)</option>
           <option value="200" selected>5 FPS (Cân bằng)</option>
@@ -6022,6 +6023,12 @@
           <option value="65|1280" selected>Chuẩn (65% • 1280px)</option>
           <option value="82|1600">Nét (82% • 1600px)</option>
         </select>
+        <div class="remote-zoom-group" role="group" aria-label="Phóng to thu nhỏ">
+          <button type="button" id="btn-remote-zoom-out" class="btn btn-xs btn-ghost" title="Thu nhỏ (−)">−</button>
+          <span id="remote-zoom-label" class="remote-zoom-label">100%</span>
+          <button type="button" id="btn-remote-zoom-in" class="btn btn-xs btn-ghost" title="Phóng to (+)">+</button>
+          <button type="button" id="btn-remote-zoom-reset" class="btn btn-xs btn-ghost" title="Vừa khung">Vừa khung</button>
+        </div>
         <button type="button" id="btn-remote-modal-now" class="btn btn-xs btn-accent" title="1-Click Remote tự động chọn engine tốt nhất">⚡ Remote ngay</button>
         <div class="remote-dropdown-wrap">
           <button type="button" id="btn-remote-modal-menu-toggle" class="btn btn-xs btn-ghost" aria-haspopup="menu" aria-expanded="false" title="Đổi engine Remote">⚙️</button>

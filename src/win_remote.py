@@ -71,16 +71,28 @@ def get_screen_size():
     return (w if w > 0 else 1920), (h if h > 0 else 1080)
 
 
-def capture_screen(quality=60, max_width=1280):
+def capture_screen(quality=60, max_width=1280, monitor_rect=None):
     if not HAS_PIL:
         return {"ok": False, "error": "Chưa cài thư viện Pillow cho Python. Chạy: pip install pillow"}
     try:
+        img = ImageGrab.grab(all_screens=bool(monitor_rect))
+    except TypeError:
         img = ImageGrab.grab()
     except OSError as exc:
         return {
             "ok": False,
             "error": f"Không chụp được màn hình ({exc}). Nếu máy đang khóa màn hình (Win+L) hoặc chạy trong phiên ngầm không có Desktop, hãy mở TunLink trực tiếp bằng Start-TunLink.bat trên màn hình chính."
         }
+    if isinstance(monitor_rect, dict) and monitor_rect.get("width") and monitor_rect.get("height"):
+        w0, h0 = img.size
+        mx = max(0, int(round(float(monitor_rect.get("x", 0)))))
+        my = max(0, int(round(float(monitor_rect.get("y", 0)))))
+        mw0 = max(1, int(round(float(monitor_rect.get("width", w0)))))
+        mh0 = max(1, int(round(float(monitor_rect.get("height", h0)))))
+        x1 = min(w0, mx + mw0)
+        y1 = min(h0, my + mh0)
+        if x1 > mx and y1 > my:
+            img = img.crop((mx, my, x1, y1))
     orig_w, orig_h = img.size
     if max_width > 0 and orig_w > max_width:
         new_h = max(1, int(round(orig_h * (max_width / float(orig_w)))))
@@ -142,19 +154,29 @@ def main():
             cmd = req.get("cmd")
             w, h = get_screen_size()
 
+            mr = req.get("monitorRect") if isinstance(req.get("monitorRect"), dict) else None
+            def map_xy(nx_val, ny_val):
+                if mr and mr.get("width") and mr.get("height"):
+                    return (
+                        int(round(float(mr.get("x", 0)) + float(nx_val) * float(mr.get("width")))),
+                        int(round(float(mr.get("y", 0)) + float(ny_val) * float(mr.get("height")))),
+                    )
+                return (
+                    int(round(float(nx_val) * w)),
+                    int(round(float(ny_val) * h)),
+                )
+
             if cmd == "screen":
-                res = capture_screen(req.get("quality", 60), req.get("maxWidth", 1280))
+                res = capture_screen(req.get("quality", 60), req.get("maxWidth", 1280), mr)
                 sys.stdout.write(json.dumps(res) + "\n")
                 sys.stdout.flush()
             elif cmd == "move":
-                px = int(round(float(req.get("nx", 0)) * w))
-                py = int(round(float(req.get("ny", 0)) * h))
+                px, py = map_xy(req.get("nx", 0), req.get("ny", 0))
                 user32.SetCursorPos(px, py)
                 sys.stdout.write('{"ok":true}\n')
                 sys.stdout.flush()
             elif cmd in ("mousedown", "mouseup"):
-                px = int(round(float(req.get("nx", 0)) * w))
-                py = int(round(float(req.get("ny", 0)) * h))
+                px, py = map_xy(req.get("nx", 0), req.get("ny", 0))
                 user32.SetCursorPos(px, py)
                 btn = req.get("button", "left")
                 flag = 0x0002 if cmd == "mousedown" else 0x0004
@@ -166,8 +188,7 @@ def main():
                 sys.stdout.write('{"ok":true}\n')
                 sys.stdout.flush()
             elif cmd in ("click", "dblclick"):
-                px = int(round(float(req.get("nx", 0)) * w))
-                py = int(round(float(req.get("ny", 0)) * h))
+                px, py = map_xy(req.get("nx", 0), req.get("ny", 0))
                 user32.SetCursorPos(px, py)
                 btn = req.get("button", "left")
                 down_flag, up_flag = (0x0002, 0x0004)
