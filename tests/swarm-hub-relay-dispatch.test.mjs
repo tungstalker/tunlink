@@ -147,6 +147,8 @@ test('runParallelFanOut fails over failed subtask to healthy peer node', async (
     ]);
     fakeOrch.activeWorkByNode = new Map();
     fakeOrch.roundRobinState = new Map();
+    fakeOrch.nodeGpuQueue = { run: async (_id, _lim, fn) => fn() };
+    fakeOrch.engineSlots = { run: async (_opts, fn) => fn({ waitedMs: 0 }) };
     fakeOrch.dispatchLogPath = path.join(tmp, 'dispatch.jsonl');
     fakeOrch.postBusMessage = () => {};
     fakeOrch.callNodeAi = async ({ targetNodeId, model, prompt }) => {
@@ -476,6 +478,8 @@ test('runParallelFanOut honors explicit subtask.model and threads think flag thr
     ]);
     fakeOrch.activeWorkByNode = new Map();
     fakeOrch.roundRobinState = new Map();
+    fakeOrch.nodeGpuQueue = { run: async (_id, _lim, fn) => fn() };
+    fakeOrch.engineSlots = { run: async (_opts, fn) => fn({ waitedMs: 0 }) };
     fakeOrch.dispatchLogPath = path.join(tmp, 'dispatch.jsonl');
     fakeOrch.postBusMessage = () => {};
     fakeOrch.callNodeAi = async ({ targetNodeId, model, think }) => {

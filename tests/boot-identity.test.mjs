@@ -108,8 +108,8 @@ test('createBootIdentityReader notices a checkout that changed the files on disk
 });
 
 test('/api/health exposes the boot identity check', () => {
-  const source = fs.readFileSync(new URL('../src/server.mjs', import.meta.url), 'utf8');
-  const health = source.slice(source.indexOf("pathname === '/api/health'"));
-  assert.ok(health.includes('bootIdentity'), 'health payload must include bootIdentity');
-  assert.ok(source.includes("createBootIdentityReader(ROOT_DIR, APP_VERSION)"));
+  const serverSource = fs.readFileSync(new URL('../src/server.mjs', import.meta.url), 'utf8');
+  const healthSource = fs.readFileSync(new URL('../src/routes/health-routes.mjs', import.meta.url), 'utf8');
+  assert.ok(healthSource.includes('bootIdentity'), 'health-routes.mjs payload must include bootIdentity');
+  assert.ok(serverSource.includes('createBootIdentityReader(ROOT_DIR, APP_VERSION)'));
 });

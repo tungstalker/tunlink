@@ -23,6 +23,7 @@ import { decomposeTask, isDecomposable, runMapReduce } from '../src/task-decompo
 import { ActivityMatrix } from '../src/activity-matrix.mjs';
 import { runShell, runShellWithProgress } from '../src/executor.mjs';
 import { AiPoolManager } from '../src/ai-pool.mjs';
+import { ExternalApiAntiBanPacer } from '../src/routing/index.mjs';
 import { SwarmOrchestrator } from '../src/swarm.mjs';
 import { planSelfHealRecovery } from '../src/swarm-self-heal.mjs';
 import { CircuitBreakerRegistry, apiProviderKey } from '../src/circuit-breaker.mjs';
@@ -327,8 +328,9 @@ describe('4. 3-Tier failover chain (Rotating API -> Primary Local -> Secondary L
       assert.equal(okRes.failoverTrail, 'API[gemini:429] → API[nvidia:ok]');
       assert.equal(pool.breakers.state(apiProviderKey(geminiProv.id)).state, 'open');
 
-      // Case B: Reset breakers & errors; Gemini stalls -> aborted as API_STREAM_STALL -> Nvidia also stalls -> API[exhausted]
+      // Case B: Reset breakers, anti-ban pacer & errors; Gemini stalls -> aborted as API_STREAM_STALL -> Nvidia also stalls -> API[exhausted]
       pool.breakers.resetAll();
+      pool.antiBanPacer = new ExternalApiAntiBanPacer();
       geminiProv.stats.cooldownUntil = null;
       geminiProv.stats.lastError = null;
       nvidiaProv.stats.cooldownUntil = null;

@@ -121,7 +121,7 @@ test('PowerGuardManager builds Win32 SetThreadExecutionState bitmask & EncodedCo
     assert.equal(macSt.active, true);
     assert.equal(macSt.backend, 'caffeinate');
     assert.equal(macSpawner.spawned[0].bin, 'caffeinate');
-    assert.deepEqual(macSpawner.spawned[0].args, ['-i', '-s', '-m', '-d']);
+    assert.deepEqual(macSpawner.spawned[0].args, ['-dims']);
     assert.deepEqual(getRequestedLocks(macSt.policy), ['idle', 'sleep']);
     macMgr.stop();
   } finally {

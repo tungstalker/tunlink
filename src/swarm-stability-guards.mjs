@@ -100,7 +100,7 @@ export function normalizeFanOutSubtasks(rawPlan = [], originalInstruction = '', 
     const prompt = String(item.prompt || item.instruction || item.title || '').trim();
     const stripped = stripMarkdownForLength(prompt);
     if (!prompt || !stripped || BARE_IDENT_RE.test(stripped) || (!prompt.includes('\n') && HEADING_ONLY_RE.test(prompt))) continue;
-    if ((!callerExplicit || !item.allowShort) && stripped.length < minRealChars) continue;
+    if (!callerExplicit && !item.allowShort && stripped.length < minRealChars) continue;
     const rawTitle = String(item.title || '').trim();
     const badTitle = !rawTitle || BARE_IDENT_RE.test(rawTitle) || HEADING_ONLY_RE.test(rawTitle);
     valid.push({ ...item, id: String(item.id || `s${valid.length + 1}`), title: extractCleanSubtaskTitle(badTitle ? prompt : rawTitle, `Subtask ${valid.length + 1}`), prompt });
