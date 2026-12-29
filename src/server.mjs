@@ -565,7 +565,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.299';
+let APP_VERSION = '5.25.300';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -5931,6 +5931,29 @@ overnightEvolver = new OvernightEvolver({
     postTaskEvolution?.enqueueTaskTrace?.(trace);
   },
   reflectWithLocalAiFn: async (snapshot, testResult) => {
+    const prompt = [
+      TUNLINK_SAFETY_PROMPT,
+      'Based on this TunLink overnight health snapshot and regression test summary, propose 1 concise safe improvement as JSON.',
+      'Return ONLY JSON: {"proposals":[{"id":"ovp-...","title":"...","type":"prompt_patch|routing_rule|skill_draft|test_case","summary":"...","max_steps":3}]}',
+      'Snapshot:', JSON.stringify(snapshot || {}),
+      'TestResult:', JSON.stringify(testResult || {})
+    ].join('\n');
+    // Prefer Swarm routing (Mac Mini M6 Splash / 3080 / paced free APIs) before local Ollama fallback
+    if (swarm && typeof swarm.callNodeAi === 'function') {
+      try {
+        const sResp = await swarm.callNodeAi({
+          targetNodeId: '',
+          engine: 'auto',
+          prompt,
+          signal: AbortSignal.timeout(45_000)
+        });
+        const m = String(sResp?.reply || '').match(/\{[\s\S]*\}/);
+        if (m) {
+          const parsedSwarm = JSON.parse(m[0]);
+          if (Array.isArray(parsedSwarm?.proposals)) return parsedSwarm.proposals;
+        }
+      } catch {}
+    }
     const ollamaUrl = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
     let model = String(config.defaultLocalModel || config.ollamaModel || 'qwen2.5-coder:7b');
     try {
@@ -5941,13 +5964,6 @@ overnightEvolver = new OvernightEvolver({
         if (hotName) model = String(hotName);
       }
     } catch {}
-    const prompt = [
-      TUNLINK_SAFETY_PROMPT,
-      'Based on this TunLink overnight health snapshot and regression test summary, propose 1 concise safe improvement as JSON.',
-      'Return ONLY JSON: {"proposals":[{"id":"ovp-...","title":"...","type":"prompt_patch|routing_rule|skill_draft|test_case","summary":"...","max_steps":3}]}',
-      'Snapshot:', JSON.stringify(snapshot || {}),
-      'TestResult:', JSON.stringify(testResult || {})
-    ].join('\n');
     await localRuntimeSwitcher?.ensureOllamaExclusive?.('background_ollama');
     const res = await fetch(`${ollamaUrl}/api/chat`, {
       method: 'POST',
@@ -5964,6 +5980,18 @@ overnightEvolver = new OvernightEvolver({
     const data = await res.json();
     const parsed = JSON.parse(data?.message?.content || '{}');
     return Array.isArray(parsed?.proposals) ? parsed.proposals : [];
+  },
+  autonomousDevelopFn: async ({ snapshot, testResult, proposals }) => {
+    if (!selfEvolve?.state?.settings?.autoFixEnabled) {
+      return { skipped: true, reason: 'SELF_EVOLVE_AUTOFIX_DISABLED' };
+    }
+    const notes = Array.isArray(proposals) && proposals.length
+      ? proposals.map((p) => p?.title || p?.summary || '').filter(Boolean).join('; ')
+      : 'Autonomous Swarm R&D: UI/UX, 3-OS stability, VRAM routing, Swarm Alliance & /v1 API';
+    await selfEvolve.planEvolutionRoadmap({ notes, enableWebResearch: true });
+    return selfEvolve.runAutonomousEvolutionCycle({
+      mode: selfEvolve.state.settings.mode || 'canary'
+    });
   },
   publishAllianceKnowledgeFn: async (entry) => {
     if (!allianceGlobalMesh) return { ok: false, reason: 'mesh_not_ready' };

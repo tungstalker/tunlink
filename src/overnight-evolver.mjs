@@ -10,7 +10,8 @@ import { checkDiskCapGuard, DISK_HARD_CAP_PERCENT } from './disk-watch.mjs';
 import {
   evaluateChangedFilesPolicy,
   EvolutionStrikeTracker,
-  buildEvolutionEscalationPayload
+  buildEvolutionEscalationPayload,
+  shouldTriggerAutonomousDevelop
 } from './evolution/index.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -25,7 +26,9 @@ export const DEFAULT_OVERNIGHT_CONFIG = Object.freeze({
   testTimeoutMs: 45_000,
   schedulerIntervalMs: 45 * 60 * 1000,
   minFreeRamGb: 4,
-  maxDiskUsedPercent: DISK_HARD_CAP_PERCENT
+  maxDiskUsedPercent: DISK_HARD_CAP_PERCENT,
+  autonomousDevelopEnabled: true,
+  maxAutonomousReleasesPerWindow: 4
 });
 
 export const CORE_REGRESSION_TESTS = Object.freeze([
@@ -78,6 +81,7 @@ export class OvernightEvolver {
     reflectWithLocalAiFn = null,
     publishAllianceKnowledgeFn = null,
     brainConsolidateFn = null,
+    autonomousDevelopFn = null,
     onCycleCompleteFn = null,
     helpRequests = null,
     getArchLinkUrl = null,
@@ -97,6 +101,7 @@ export class OvernightEvolver {
     this.reflectWithLocalAiFn = reflectWithLocalAiFn;
     this.publishAllianceKnowledgeFn = publishAllianceKnowledgeFn;
     this.brainConsolidateFn = typeof brainConsolidateFn === 'function' ? brainConsolidateFn : null;
+    this.autonomousDevelopFn = typeof autonomousDevelopFn === 'function' ? autonomousDevelopFn : null;
     this.onCycleCompleteFn = typeof onCycleCompleteFn === 'function' ? onCycleCompleteFn : null;
     this.helpRequests = helpRequests;
     this.getArchLinkUrl = typeof getArchLinkUrl === 'function' ? getArchLinkUrl : null;
@@ -437,6 +442,34 @@ export class OvernightEvolver {
           cycle.brainConsolidation = await this.brainConsolidateFn();
         } catch (err) {
           cycle.warnings.push(`brain_consolidate_failed:${err?.message || 'error'}`);
+        }
+      }
+
+      // 5c) Guarded Autonomous Swarm R&D (web research -> isolated worktree -> verify -> auto-release)
+      if (this.autonomousDevelopFn) {
+        const recentReleases = this._recentWindowCycles(this.nowFn())
+          .filter((c) => Boolean(c?.autonomousDevelop?.published || c?.autonomousDevelop?.ok && c?.autonomousDevelop?.result?.published)).length;
+        const devGate = shouldTriggerAutonomousDevelop({
+          enabled: Boolean(this.config.autonomousDevelopEnabled),
+          hostState: gate.hostState,
+          peerHealingActive: Boolean(this.isPeerHealingActive?.()),
+          diskOk: true,
+          testsOk: Boolean(cycle.testResult.ok && chaosOk),
+          recentAutoReleases: recentReleases,
+          maxReleasesPerWindow: Number(this.config.maxAutonomousReleasesPerWindow || 4)
+        });
+        if (devGate.allow) {
+          try {
+            cycle.autonomousDevelop = await this.autonomousDevelopFn({
+              snapshot,
+              testResult: cycle.testResult,
+              proposals: cycle.proposals
+            });
+          } catch (err) {
+            cycle.warnings.push(`autonomous_develop_failed:${err?.message || 'error'}`);
+          }
+        } else {
+          cycle.autonomousDevelop = { skipped: true, reason: devGate.reason };
         }
       }
 

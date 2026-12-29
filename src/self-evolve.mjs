@@ -15,7 +15,8 @@ import {
   checkDomainFileSizeGuard,
   runBoundariesStrictCheck,
   EvolutionStrikeTracker,
-  buildEvolutionEscalationPayload
+  buildEvolutionEscalationPayload,
+  buildAutonomousResearchQuery
 } from './evolution/index.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -899,8 +900,24 @@ export class SelfEvolveManager {
       const modifiedSet = new Set();
       let lastVerify = { ok: false, logs: [], error: 'Chưa kiểm tra' };
       let fixSummary = '';
+      let webResearchHint = '';
 
       for (let round = 1; round <= roundsLimit; round += 1) {
+        if (round === 2 && !webResearchHint && typeof this.swarm?._runAutonomousWebResearch === 'function') {
+          try {
+            const rq = buildAutonomousResearchQuery({
+              openBugs: [{ title: `${issue.title} ${String(lastVerify.error || '').slice(0, 120)}`, file: issue.fileHint || candidateFiles[0] || '' }]
+            });
+            const wr = await Promise.race([
+              this.swarm._runAutonomousWebResearch(rq, { maxSources: 3 }),
+              new Promise((resolve) => setTimeout(() => resolve({ ok: false }), 6500))
+            ]);
+            if (wr?.ok) {
+              webResearchHint = [wr.note || '', ...(Array.isArray(wr.sources) ? wr.sources : [])].filter(Boolean).join('\n').slice(0, 900);
+              runRec.steps.push(`🌐 Đã tự tra cứu Internet trước vòng ${round}: ${rq.slice(0, 90)}`);
+            }
+          } catch {}
+        }
         const roundFiles = round > 1
           ? [...new Set([...candidateFiles, ...modifiedSet])].slice(0, 5)
           : candidateFiles;
@@ -921,6 +938,7 @@ export class SelfEvolveManager {
           `Sự cố: ${issue.title}`,
           issue.detail ? `Chi tiết: ${issue.detail}` : '',
           round > 1 ? `Lỗi kiểm thử vòng trước cần khắc phục:\n${lastVerify.error}\nLogs:\n${(lastVerify.logs || []).join('\n')}` : '',
+          webResearchHint ? `Gợi ý tra cứu Internet:\n${webResearchHint}` : '',
           contextBlocks.join('\n\n'),
           'Trả về DUY NHẤT 1 JSON:',
           '{',
@@ -1543,13 +1561,29 @@ export class SelfEvolveManager {
     return roadmap;
   }
 
-  async planEvolutionRoadmap({ bugTracker = null, notes = '', roadmapPath = ROADMAP_PATH } = {}) {
+  async planEvolutionRoadmap({ bugTracker = null, notes = '', roadmapPath = ROADMAP_PATH, enableWebResearch = true } = {}) {
     const openBugs = bugTracker && typeof bugTracker.listBugs === 'function'
       ? bugTracker.listBugs({ status: 'open' }).slice(0, 8)
       : this.state.issues.filter((i) => i.status === 'open').slice(0, 8);
     const existing = this.getRoadmap(roadmapPath);
     let proposals = [];
     let source = 'deterministic-fallback';
+    let webResearchSources = [];
+    let webResearchNote = '';
+
+    if (enableWebResearch !== false && typeof this.swarm?._runAutonomousWebResearch === 'function') {
+      try {
+        const query = buildAutonomousResearchQuery({ openBugs, notes });
+        const wr = await Promise.race([
+          this.swarm._runAutonomousWebResearch(query, { maxSources: 3 }),
+          new Promise((resolve) => setTimeout(() => resolve({ ok: false }), 6500))
+        ]);
+        if (wr?.ok) {
+          webResearchSources = Array.isArray(wr.sources) ? wr.sources.slice(0, 3) : [];
+          webResearchNote = String(wr.note || '').slice(0, 500);
+        }
+      } catch {}
+    }
 
     if (this.swarm && typeof this.swarm.callNodeAi === 'function') {
       const cfg = this.getConfig ? this.getConfig() : {};
@@ -1558,6 +1592,8 @@ export class SelfEvolveManager {
         'Bạn là kiến trúc sư tiến hóa tự động của TunLink (Node.js ESM).',
         `Số lỗi đang mở: ${openBugs.length}`,
         openBugs.length ? `Lỗi ưu tiên:\n${openBugs.map((b) => `- [${b.severity || 'medium'}] ${b.title} (${b.file || 'unknown'})`).join('\n')}` : '',
+        webResearchNote ? `Kết quả tự nghiên cứu Internet:\n${webResearchNote}` : '',
+        webResearchSources.length ? `Nguồn tham khảo:\n${webResearchSources.join('\n')}` : '',
         notes ? `Ghi chú người dùng: ${notes}` : '',
         'Đề xuất tối đa 4 cải tiến cụ thể, an toàn, có kiểm thử. Trả về JSON:',
         '{"proposals":[{"id":"prop-1","title":"...","priority":"high","category":"reliability|ux|swarm|perf","files":["src/..."],"acceptanceTest":"tests/...","summary":"..."}]}'
@@ -1618,6 +1654,7 @@ export class SelfEvolveManager {
       updatedAt: new Date().toISOString(),
       lastPlanSource: source,
       openBugsCount: openBugs.length,
+      webResearchSources,
       proposals: [...proposals, ...(existing.proposals || []).filter((e) => e.status === 'done')].slice(0, 20)
     };
     this.saveRoadmap(roadmap, roadmapPath);

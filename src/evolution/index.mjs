@@ -22,3 +22,8 @@ export {
   EvolutionStrikeTracker,
   buildEvolutionEscalationPayload
 } from './escalation-bridge.mjs';
+
+export {
+  buildAutonomousResearchQuery,
+  shouldTriggerAutonomousDevelop
+} from './autonomous-rnd.mjs';
