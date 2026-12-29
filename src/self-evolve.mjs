@@ -980,7 +980,8 @@ export class SelfEvolveManager {
           '  "summary": "Mô tả ngắn đã sửa gì",',
           '  "edits": [{ "path": "src/...", "find": "đoạn code chính xác", "replace": "đoạn code mới" }],',
           '  "regressionTest": { "path": "tests/auto-....test.mjs", "content": "tùy chọn: nội dung node:test kiểm chứng lỗi" }',
-          '}'
+          '}',
+          'QUY TẮC: Chỉ import các file ĐÃ TỒN TẠI trong repo (tái sử dụng module sẵn có như src/concurrency-guard.mjs, src/circuit-breaker.mjs). Cấm tạo regressionTest import file src/ chưa tồn tại!'
         ].filter(Boolean).join('\n');
 
         let patchResp;

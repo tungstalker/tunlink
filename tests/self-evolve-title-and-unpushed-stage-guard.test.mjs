@@ -62,4 +62,9 @@ describe('v5.25.307 autonomous Self-Evolve stability guards', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('src/self-evolve.mjs forbids phantom imports in regressionTest', () => {
+    const src = fs.readFileSync(path.join(process.cwd(), 'src', 'self-evolve.mjs'), 'utf8');
+    assert.ok(src.includes('Chỉ import các file ĐÃ TỒN TẠI trong repo'));
+  });
 });
