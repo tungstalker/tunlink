@@ -9,7 +9,8 @@ import { atomicWriteFileSync } from './atomic-fs.mjs';
 import {
   DEFAULT_BUSY_GRACE_MS,
   shouldSyncMacDesktopBundle,
-  evaluateBusyUpdateDeferral
+  evaluateBusyUpdateDeferral,
+  isTransientGitNetworkError
 } from './update-busy-guard.mjs';
 import {
   stageHostUpdateBundle,
@@ -1215,12 +1216,14 @@ export class AutoUpdater {
       }
 
       // 2. Fetch from GitHub origin cleanly with explicit refspec (no interactive prompt)
-      await runGit(
-        gitBin,
-        ['-c', 'credential.helper=', 'fetch', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`, '--tags', '--quiet'],
-        this.repoDir,
-        25000
-      );
+      const fetchArgs = ['-c', 'credential.helper=', 'fetch', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`, '--tags', '--quiet'];
+      try {
+        await runGit(gitBin, fetchArgs, this.repoDir, 25000);
+      } catch (fetchErr) {
+        if (!isTransientGitNetworkError(fetchErr)) throw fetchErr;
+        await new Promise((r) => setTimeout(r, 800));
+        await runGit(gitBin, fetchArgs, this.repoDir, 25000);
+      }
 
       const remoteRes = await runGit(gitBin, ['rev-parse', '--short', `origin/${branch}`], this.repoDir);
       this.state.remoteCommit = remoteRes.stdout;

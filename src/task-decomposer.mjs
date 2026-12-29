@@ -101,12 +101,12 @@ export function isDecomposable(instruction = '', { minChars = 700, minParts = 2,
   const effectiveMinChars = multiNode ? Math.min(minChars, 180) : minChars;
   if (text.length < effectiveMinChars) return false;
   if (isStructuredAuditOrSpecPrompt(text)) return false;
-  if (!shouldAutoFanOut(text, { explicitFanOut: explicitParallel })) return false;
   const rawBullets = extractNonRuleBullets(text);
   const bullets = rawBullets.filter((b) => {
     const stripped = stripMarkdownForLength(b);
     return stripped.length >= 20 && !isDegenerateSubtaskText(b, { minRealChars: 20 });
   }).length;
+  if (!explicitParallel && !multiNode && bullets < minParts && !shouldAutoFanOut(text, { explicitFanOut: explicitParallel })) return false;
   const paragraphs = text.split(/\n\s*\n+/).filter((p) => stripMarkdownForLength(p).length >= 40).length;
   const files = extractMentionedFiles(text).length;
   const sentences = (text.match(/[.!?;](?:\s|$)/g) || []).length;

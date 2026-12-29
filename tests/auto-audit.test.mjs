@@ -194,15 +194,20 @@ test('AI pool reports a non-JSON provider reply and still releases the slot', as
 });
 
 test('corrupt AI vault is backed up instead of being silently overwritten', () => {
-  const vaultPath = path.join(TMP_DIR, 'ai-pool.vault.json');
-  fs.writeFileSync(vaultPath, '{ this is not json', 'utf8');
-  const pool = new AiPoolManager();
-  assert.deepEqual(pool.vault.apiProviders, []);
-  const backups = fs.readdirSync(TMP_DIR).filter((f) => f.startsWith('ai-pool.vault.json.corrupt-'));
-  assert.ok(backups.length >= 1, 'phải giữ bản vault hỏng để phục hồi');
-  pool.save();
-  const parsed = JSON.parse(fs.readFileSync(vaultPath, 'utf8'));
-  assert.equal(parsed.version, 2, 'vault mới phải ghi được sau khi phục hồi');
+  const isoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-corrupt-vault-'));
+  try {
+    const vaultPath = path.join(isoDir, 'ai-pool.vault.json');
+    fs.writeFileSync(vaultPath, '{ this is not json', 'utf8');
+    const pool = new AiPoolManager({ vaultPath, isTest: true });
+    assert.deepEqual(pool.vault.apiProviders, []);
+    const backups = fs.readdirSync(isoDir).filter((f) => f.startsWith('ai-pool.vault.json.corrupt-'));
+    assert.ok(backups.length >= 1, 'phải giữ bản vault hỏng để phục hồi');
+    pool.save();
+    const parsed = JSON.parse(fs.readFileSync(vaultPath, 'utf8'));
+    assert.equal(parsed.version, 2, 'vault mới phải ghi được sau khi phục hồi');
+  } finally {
+    fs.rmSync(isoDir, { recursive: true, force: true });
+  }
 });
 
 test('config initialisation works without a passwd entry and backs up corrupt config', () => {

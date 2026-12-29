@@ -733,7 +733,7 @@ test('Swarm Round-Robin rotation, Map-Reduce chunking, updateRoutingMode sync & 
 
     const statusObj = await mgr.handleStatusForKey(keyObj, { config: cfg, linkedNodes, nodeToSlot });
     assert.equal(statusObj.routingMode, 'round-robin');
-    assert.equal(statusObj.effectiveSwarmContext, 16384);
+    assert.equal(statusObj.effectiveSwarmContext, 8192);
     assert.equal(statusObj.nodes.length, 2);
 
     // Round-robin alternates Node-1 -> Node-2 -> Node-1

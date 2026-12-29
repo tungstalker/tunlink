@@ -66,3 +66,29 @@ export function pickPeerWatchdogHealAction(pingData = {}) {
   if ((pingData.issues || []).length > 0) return 'auto-heal';
   return null;
 }
+
+/**
+ * Determines whether a git error is a transient network/proxy issue
+ * that may succeed on retry, as opposed to a permanent/local error.
+ */
+export function isTransientGitNetworkError(err) {
+  if (err == null) return false;
+
+  let text = '';
+  if (typeof err === 'string') {
+    text = err;
+  } else if (typeof err === 'object') {
+    text = [err.message, err.stderr].filter(Boolean).join(' ');
+  } else {
+    return false;
+  }
+  if (!text) return false;
+
+  const permanentPattern =
+    /not a git repository|permission denied|authentication failed|merge conflict|corrupt|invalid object|bad revision|401|403|404/i;
+  if (permanentPattern.test(text)) return false;
+
+  const transientPattern =
+    /timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|Could not resolve host|Connection reset|Failed to connect|RPC failed|HTTP 50[234]|unable to access|SSL connection timeout|early EOF|The remote end hung up/i;
+  return transientPattern.test(text);
+}
