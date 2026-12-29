@@ -98,7 +98,56 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
     platform: "linux",
     version: "__APP_VERSION__",
     localAgent: __LOCAL_AGENT_JSON__,
-    launchRdp(host, port, username, password, targetName) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389, username: String(username || ''), password: String(password || ''), targetName: String(targetName || '') }); },
+    launchRdp(host, port, username, password, targetName) {
+      return new Promise((resolve) => {
+        const reqId = 'rdp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+        const pending = (window.__tunlinkRdpPending = window.__tunlinkRdpPending || {});
+        const timer = setTimeout(() => {
+          delete pending[reqId];
+          resolve({ ok: false, verified: false, code: 'RDP_BRIDGE_TIMEOUT', error: 'Hết thời gian chờ Desktop Bridge mở FreeRDP.' });
+        }, 8000);
+        pending[reqId] = (payload) => {
+          clearTimeout(timer);
+          resolve(payload || { ok: false, verified: false, error: 'Không có phản hồi từ Desktop Bridge.' });
+        };
+        if (!post({ cmd: 'launch_rdp', reqId, host: String(host || ''), port: Number(port) || 3389, username: String(username || ''), password: String(password || ''), targetName: String(targetName || '') })) {
+          clearTimeout(timer);
+          delete pending[reqId];
+          resolve({ ok: false, verified: false, error: 'Không gửi được lệnh tới Desktop Bridge.' });
+        }
+      });
+    },
+    localFetch(apiPath, opts) {
+      return new Promise((resolve, reject) => {
+        const reqId = 'lf-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+        const pending = (window.__tunlinkLocalFetchPending = window.__tunlinkLocalFetchPending || {});
+        const o = opts && typeof opts === 'object' ? opts : {};
+        const timer = setTimeout(() => {
+          delete pending[reqId];
+          reject(new Error('localFetch timeout'));
+        }, Number(o.timeoutMs) || 12000);
+        pending[reqId] = (payload) => {
+          clearTimeout(timer);
+          if (!payload || payload.transportError) {
+            reject(new Error(payload?.transportError || 'localFetch failed'));
+            return;
+          }
+          resolve(payload);
+        };
+        if (!post({
+          cmd: 'local_api_fetch',
+          reqId,
+          path: String(apiPath || '/'),
+          method: String(o.method || 'GET').toUpperCase(),
+          headers: (o.headers && typeof o.headers === 'object') ? o.headers : {},
+          body: typeof o.body === 'string' ? o.body : (o.body ? JSON.stringify(o.body) : ''),
+        })) {
+          clearTimeout(timer);
+          delete pending[reqId];
+          reject(new Error('localFetch IPC unavailable'));
+        }
+      });
+    },
     launchRustDesk(targetId, password) { return post({ cmd: 'launch_rustdesk', targetId: String(targetId || ''), password: String(password || '') }); },
     launchCrossDesk(targetId, password, directAddress) { return post({ cmd: 'launch_crossdesk', targetId: String(targetId || ''), password: String(password || ''), directAddress: String(directAddress || '') }); },
     openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
@@ -132,6 +181,22 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
   };
   window.__onDesktopClipboardMedia = (reqId, payload) => {
     const pending = window.__tunlinkClipPending || {};
+    const cb = pending[reqId];
+    if (typeof cb === 'function') {
+      delete pending[reqId];
+      cb(payload);
+    }
+  };
+  window.__onDesktopLaunchRdpResult = (reqId, payload) => {
+    const pending = window.__tunlinkRdpPending || {};
+    const cb = pending[reqId];
+    if (typeof cb === 'function') {
+      delete pending[reqId];
+      cb(payload);
+    }
+  };
+  window.__onDesktopLocalFetchResult = (reqId, payload) => {
+    const pending = window.__tunlinkLocalFetchPending || {};
     const cb = pending[reqId];
     if (typeof cb === 'function') {
       delete pending[reqId];
@@ -337,7 +402,7 @@ def probe_local_agent_info(port=DEFAULT_PORT):
                 return None
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
             if isinstance(data, dict) and data.get("app") == "TunLink" and data.get("nodeId"):
-                return {
+                info = {
                     "app": "TunLink",
                     "nodeId": str(data.get("nodeId") or ""),
                     "nodeName": str(data.get("nodeName") or ""),
@@ -348,6 +413,23 @@ def probe_local_agent_info(port=DEFAULT_PORT):
                     "localPort": int(port),
                     "localBaseUrl": f"http://127.0.0.1:{int(port)}",
                 }
+                try:
+                    acl_req = urllib.request.Request(f"http://127.0.0.1:{port}/api/control-acl", method="GET")
+                    with urllib.request.urlopen(acl_req, timeout=0.8) as acl_resp:
+                        if 200 <= acl_resp.status < 300:
+                            acl_data = json.loads(acl_resp.read().decode("utf-8", errors="replace"))
+                            pin_val = str(acl_data.get("controlPin") or acl_data.get("pairPassword") or "").strip()
+                            if acl_data.get("pinVisible") and pin_val:
+                                info["ownPin"] = {
+                                    "nodeId": str(acl_data.get("nodeId") or info["nodeId"]),
+                                    "controlPin": pin_val,
+                                    "pairPassword": str(acl_data.get("pairPassword") or pin_val),
+                                    "permissions": acl_data.get("permissions") if isinstance(acl_data.get("permissions"), list) else [],
+                                    "localBaseUrl": info["localBaseUrl"],
+                                }
+                except Exception:
+                    pass
+                return info
     except Exception:
         pass
     return None
@@ -474,16 +556,26 @@ def open_local_terminal(cwd_str):
 def launch_native_rdp(host, port, username="", password="", target_name=""):
     clean_host = (host or "").strip()
     if not clean_host or len(clean_host) > 253 or not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", clean_host):
-        return
+        return {"ok": False, "verified": False, "code": "RDP_INVALID_HOST", "error": "Địa chỉ host RDP không hợp lệ."}
     port = int(port or 3389)
     if port <= 0 or port > 65535:
-        return
+        return {"ok": False, "verified": False, "code": "RDP_INVALID_PORT", "error": "Cổng RDP không hợp lệ."}
+    try:
+        with socket.create_connection((clean_host, port), timeout=1.8):
+            pass
+    except Exception as exc:
+        return {
+            "ok": False,
+            "verified": False,
+            "code": "RDP_PORT_UNREACHABLE",
+            "error": f"Không kết nối được cổng RDP {clean_host}:{port} từ máy này ({exc}).",
+        }
     clean_user = str(username or "").strip()
     clean_pass = str(password or "")
     clean_title = re.sub(r'[\r\n"]', "", str(target_name or clean_host)).strip() or clean_host
     rdp_bin = shutil.which("xfreerdp3") or shutil.which("xfreerdp")
     if not rdp_bin:
-        return
+        return {"ok": False, "verified": False, "code": "FREERDP_NOT_INSTALLED", "error": "Máy này chưa cài xfreerdp3 / xfreerdp."}
     args = [rdp_bin, f"/v:{clean_host}:{port}"]
     if clean_user:
         args.append(f"/u:{clean_user}")
@@ -491,12 +583,15 @@ def launch_native_rdp(host, port, username="", password="", target_name=""):
     if clean_pass:
         args.append("/from-stdin")
     args.extend(["/cert:ignore", "/dynamic-resolution", "+clipboard", "/gfx", f"/t:TunLink — {clean_title}"])
-    proc = subprocess.Popen(
-        args,
-        stdin=subprocess.PIPE if clean_pass else subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    try:
+        proc = subprocess.Popen(
+            args,
+            stdin=subprocess.PIPE if clean_pass else subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+    except Exception as exc:
+        return {"ok": False, "verified": False, "code": "RDP_LAUNCH_FAILED", "error": f"Không khởi chạy được FreeRDP: {exc}"}
     if clean_pass and proc.stdin is not None:
         try:
             proc.stdin.write((clean_pass + "\n").encode("utf-8"))
@@ -508,6 +603,67 @@ def launch_native_rdp(host, port, username="", password="", target_name=""):
                 proc.stdin.close()
             except Exception:
                 pass
+    deadline = time.time() + 1.5
+    while time.time() < deadline:
+        rc = proc.poll()
+        if rc is not None:
+            raw_err = ""
+            try:
+                raw_err = (proc.stderr.read() or b"").decode("utf-8", errors="replace").strip()
+            except Exception:
+                pass
+            if clean_pass:
+                raw_err = raw_err.replace(clean_pass, "<redacted>")
+            raw_err = raw_err[-360:]
+            return {
+                "ok": False,
+                "verified": False,
+                "code": "RDP_LAUNCH_FAILED",
+                "error": f"FreeRDP thoát sớm (code={rc}) khi kết nối {clean_host}:{port}.",
+                "stderr": raw_err,
+            }
+        time.sleep(0.15)
+    return {
+        "ok": True,
+        "verified": True,
+        "pid": proc.pid,
+        "client": os.path.basename(rdp_bin),
+        "target": f"{clean_host}:{port}",
+        "autoLogin": bool(clean_user and clean_pass),
+    }
+
+
+def _handle_local_api_fetch(port, api_path, method="GET", headers=None, body=""):
+    clean_path = str(api_path or "").strip()
+    if not clean_path.startswith("/") or clean_path.startswith("//"):
+        return {"ok": False, "status": 400, "transportError": "Invalid local API path"}
+    url = f"http://127.0.0.1:{int(port)}{clean_path}"
+    req_method = str(method or "GET").upper()
+    if req_method not in ("GET", "POST", "PATCH", "PUT", "DELETE"):
+        return {"ok": False, "status": 400, "transportError": "Unsupported method"}
+    req_headers = {}
+    if isinstance(headers, dict):
+        for k, v in headers.items():
+            lk = str(k).lower()
+            if lk in ("content-type", "accept"):
+                req_headers[str(k)] = str(v)
+    data = None
+    if req_method in ("POST", "PATCH", "PUT") and body:
+        data = str(body).encode("utf-8")
+        req_headers.setdefault("Content-Type", "application/json")
+    try:
+        req = urllib.request.Request(url, data=data, headers=req_headers, method=req_method)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return {"ok": 200 <= resp.status < 300, "status": resp.status, "contentType": resp.headers.get("Content-Type", "application/json"), "bodyText": raw}
+    except urllib.error.HTTPError as exc:
+        try:
+            raw = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            raw = ""
+        return {"ok": False, "status": exc.code, "contentType": exc.headers.get("Content-Type", "application/json") if exc.headers else "application/json", "bodyText": raw}
+    except Exception as exc:
+        return {"ok": False, "status": 0, "transportError": str(exc)}
 
 
 def _copy_text_clipboard_linux(value):
@@ -1239,13 +1395,31 @@ def main():
         elif cmd == "toggle_always_on_top":
             toggle_pin()
         elif cmd == "launch_rdp":
-            launch_native_rdp(
+            req_id = str(msg.get("reqId") or "").strip()
+            rdp_args = (
                 msg.get("host") or "",
                 msg.get("port") or 3389,
                 msg.get("username") or "",
                 msg.get("password") or "",
                 msg.get("targetName") or "",
             )
+            def _rdp_worker():
+                res = launch_native_rdp(*rdp_args)
+                if req_id:
+                    eval_js(f"window.__onDesktopLaunchRdpResult && window.__onDesktopLaunchRdpResult({json.dumps(req_id)}, {json.dumps(res)});")
+            threading.Thread(target=_rdp_worker, daemon=True).start()
+        elif cmd == "local_api_fetch":
+            req_id = str(msg.get("reqId") or "").strip()
+            api_path = msg.get("path") or "/"
+            method = msg.get("method") or "GET"
+            headers = msg.get("headers") if isinstance(msg.get("headers"), dict) else {}
+            body = msg.get("body") or ""
+            local_port = state["local_port"]
+            def _lf_worker():
+                res = _handle_local_api_fetch(local_port, api_path, method, headers, body)
+                if req_id:
+                    eval_js(f"window.__onDesktopLocalFetchResult && window.__onDesktopLocalFetchResult({json.dumps(req_id)}, {json.dumps(res)});")
+            threading.Thread(target=_lf_worker, daemon=True).start()
         elif cmd == "launch_rustdesk":
             launch_native_rustdesk(msg.get("targetId") or "", msg.get("password") or "")
         elif cmd == "launch_crossdesk":

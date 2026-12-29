@@ -525,7 +525,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.243';
+let APP_VERSION = '5.25.244';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -6126,7 +6126,7 @@ function sendJson(res, status, data, extraHeaders = {}) {
     'Access-Control-Allow-Private-Network': 'true',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Version, X-TunLink-Swarm-Host, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Join-Intent, X-TunLink-Portal-Proxy, X-TunLink-Chat-Proxy, X-TunLink-Chat-Local, Range, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-File-Name, X-TunLink-Version, X-TunLink-Node, X-TunLink-Swarm-Host',
+    'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-Screen-Raw-Width, X-Screen-Raw-Height, X-File-Name, X-TunLink-Version, X-TunLink-Node, X-TunLink-Swarm-Host',
     ...swarmHeaders,
     ...(res.__tunlinkCorsHeaders || {}),
     ...extraHeaders
@@ -13771,7 +13771,10 @@ async function handleRequestInner(req, res) {
       if (!webCtx.ok && req.method === 'GET' && pathname === '/api/machine/readiness' && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-readiness', controlDenied: false };
       }
-      if (!webCtx.ok && req.method === 'POST' && pathname.startsWith('/api/nodes/') && pathname.endsWith('/remote-launch') && isSwarmPeerAuthorized(req)) {
+      if (!webCtx.ok && (pathname === '/api/gpu/fan' || pathname.startsWith('/api/image-engine/')) && isSwarmPeerAuthorized(req)) {
+        webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-node-api', controlDenied: false };
+      }
+      if (!webCtx.ok && req.method === 'POST' && pathname.startsWith('/api/nodes/') && (pathname.endsWith('/remote-launch') || pathname.includes('/image-engine/')) && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-remote-launch', controlDenied: false };
       }
       if (!webCtx.ok && (pathname === '/api/mobile/reports' || pathname.startsWith('/api/mobile/reports/')) && (isMobileOrLocalAuthorized(req) || isSwarmPeerAuthorized(req))) {
@@ -13791,6 +13794,89 @@ async function handleRequestInner(req, res) {
           error: 'Vui lòng đăng nhập mật khẩu để truy cập TunLink.',
           code: 'AUTH_REQUIRED'
         });
+      }
+
+      if (webCtx.authMethod === 'swarm-peer-node-api') {
+        if (pathname === '/api/gpu/fan') {
+          try { return await handleGpuFanRequest(req, res, url, sendJson, readJsonBody); }
+          catch (err) { return sendJson(res, 400, { ok: false, error: err && err.message ? err.message : 'GPU fan error' }); }
+        }
+        if (pathname === '/api/image-engine/status' && req.method === 'GET') {
+          return sendJson(res, 200, await localImageEngine.getStatus());
+        }
+        if (pathname === '/api/image-engine/disk-check' && req.method === 'POST') {
+          const body = await readJsonBody(req).catch(() => ({}));
+          return sendJson(res, 200, inspectInstallPathDisk(body.installDir || getDefaultImageEngineDir() || ''));
+        }
+        if (pathname === '/api/image-engine/config' && req.method === 'POST') {
+          const body = await readJsonBody(req).catch(() => ({}));
+          try {
+            const updated = localImageEngine.updateConfig(body);
+            invalidateSystemProfileCache();
+            return sendJson(res, 200, { ok: true, imageEngine: updated, status: await localImageEngine.getStatus() });
+          } catch (err) {
+            return sendJson(res, 400, { ok: false, error: err.message });
+          }
+        }
+        if (pathname === '/api/image-engine/install' && req.method === 'POST') {
+          const body = await readJsonBody(req).catch(() => ({}));
+          try {
+            const out = await localImageEngine.startInstall({
+              installDir: body.installDir || body.install_dir || '',
+              modelDir: body.modelDir || body.model_dir || '',
+              port: body.port || null,
+              gpuDevice: body.gpuDevice || ''
+            });
+            invalidateSystemProfileCache();
+            return sendJson(res, 202, out);
+          } catch (err) {
+            return sendJson(res, 400, { ok: false, error: err.message });
+          }
+        }
+        if (pathname === '/api/image-engine/download-model' && req.method === 'POST') {
+          const body = await readJsonBody(req).catch(() => ({}));
+          try {
+            const out = await localImageEngine.startDownloadPreset(body.presetId || body.model || 'z-image-turbo-int8');
+            invalidateSystemProfileCache();
+            return sendJson(res, 202, out);
+          } catch (err) {
+            return sendJson(res, 400, { ok: false, error: err.message });
+          }
+        }
+        if (pathname === '/api/image-engine/control' && req.method === 'POST') {
+          const body = await readJsonBody(req).catch(() => ({}));
+          const ctrlAction = String(body.action || 'status').toLowerCase();
+          try {
+            let out;
+            if (ctrlAction === 'start') out = await localImageEngine.startComfyUi({ gpuDevice: body.gpuDevice || '' });
+            else if (ctrlAction === 'stop') out = await localImageEngine.stopComfyUi();
+            else if (ctrlAction === 'restart') out = await localImageEngine.restartComfyUi({ gpuDevice: body.gpuDevice || '' });
+            else out = await localImageEngine.getStatus();
+            invalidateSystemProfileCache();
+            return sendJson(res, 200, { ...out, status: await localImageEngine.getStatus() });
+          } catch (err) {
+            return sendJson(res, 400, { ok: false, error: err.message });
+          }
+        }
+        if (pathname === '/api/image-engine/generate' && req.method === 'POST') {
+          const body = await readJsonBody(req).catch(() => ({}));
+          try {
+            const out = await localImageEngine.generateImage({
+              prompt: body.prompt || '',
+              negativePrompt: body.negativePrompt || '',
+              presetId: body.presetId || body.model || '',
+              width: Number(body.width) || 1024,
+              height: Number(body.height) || 1024,
+              steps: body.steps || null,
+              cfg: body.cfg ?? null,
+              seed: body.seed ?? null,
+              translateFn: translateViPromptViaOllama
+            });
+            return sendJson(res, 200, out);
+          } catch (err) {
+            return sendJson(res, 502, { ok: false, error: err.message });
+          }
+        }
       }
 
       // Slot assignment management (/1, /2, /3...)
@@ -19212,6 +19298,42 @@ async function handleRequestInner(req, res) {
         }
       }
 
+      if (req.method === 'POST' && pathname === '/api/local/launch-rdp') {
+        const pinCors = buildPinCorsHeaders(req);
+        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+          return sendJson(res, 403, { ok: false, error: 'Origin không được phép mở RDP cục bộ.' }, pinCors);
+        }
+        if (!isLocalRequest(req)) {
+          return sendJson(res, 403, { ok: false, error: 'Chỉ localhost trên chính máy client được phép mở FreeRDP cục bộ.' }, pinCors);
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        try {
+          const launched = await launchRdpWithCredentials({
+            host: body.host || '',
+            port: Number(body.port) || 3389,
+            username: body.username || '',
+            password: body.password || '',
+            targetPlatform: body.targetPlatform || '',
+            targetName: body.targetName || body.nodeName || '',
+            allowRemminaFallback: Boolean(body.allowRemminaFallback),
+            verifyConnectivity: true,
+            verifyAliveMs: 1500
+          });
+          return sendJson(res, 200, { ...launched, ok: true, verified: true }, pinCors);
+        } catch (err) {
+          return sendJson(res, 424, {
+            ok: false,
+            verified: false,
+            code: err?.code || 'RDP_LAUNCH_FAILED',
+            error: err?.message || 'Không mở được RDP trên máy này.',
+            stderr: String(err?.stderr || '').slice(0, 400),
+            installCommand: err?.code === 'FREERDP_NOT_INSTALLED'
+              ? 'sudo apt-get update && (sudo apt-get install -y freerdp3-x11 || sudo apt-get install -y freerdp2-x11)'
+              : ''
+          }, pinCors);
+        }
+      }
+
       if (req.method === 'GET' && pathname === '/api/control-acl') {
         const pinCors = buildPinCorsHeaders(req);
         if (req.headers.origin && !isTrustedPortalOrigin(req)) {
@@ -20848,7 +20970,29 @@ async function handleRequestInner(req, res) {
         const fanNodeId = url.searchParams.get('nodeId') || (req.method === 'GET' ? config.nodeId : '');
         const body0 = req.method === 'GET' ? {} : await readJsonBody(req);
         const targetId = fanNodeId || body0.targetNodeId || config.nodeId;
-        const resolved = findLinkedTarget(targetId, null);
+        let resolved = findLinkedTarget(targetId, null);
+        if (!resolved && targetId && targetId !== config.nodeId) {
+          const activeSwarmId = getActiveSwarmId(config);
+          const trustedNodes = discovery.getTrustedNodes();
+          const hubNodeId = resolveSwarmHostNodeId(config, activeSwarmId, trustedNodes);
+          const hubPeer = hubNodeId && hubNodeId !== config.nodeId ? config.trustedPeers?.[hubNodeId] : null;
+          if (hubPeer) {
+            try {
+              const hr = req.method === 'GET'
+                ? await peerFetch({ isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null }, `/api/gpu/fan`, { timeoutMs: 8000 })
+                : await peerFetch({ isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null }, `/api/mesh/gpu/fan?nodeId=${encodeURIComponent(targetId)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ...body0, targetNodeId: targetId }),
+                    timeoutMs: 8000
+                  });
+              return sendJson(res, hr.status, await safeParseJsonResponse(hr));
+            } catch (err) {
+              return sendJson(res, 502, { ok: false, error: 'Lỗi kết nối Swarm Hub: ' + (err?.message || 'network') });
+            }
+          }
+          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
+        }
         if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
         if (resolved.isSelf) {
           try {
@@ -20905,6 +21049,8 @@ async function handleRequestInner(req, res) {
             'Cache-Control': 'no-store',
             'X-Screen-Width': String(frame.width),
             'X-Screen-Height': String(frame.height),
+            ...(frame.rawWidth ? { 'X-Screen-Raw-Width': String(frame.rawWidth) } : {}),
+            ...(frame.rawHeight ? { 'X-Screen-Raw-Height': String(frame.rawHeight) } : {}),
             ...(frame.viaBridge ? { 'X-TunLink-Wayland-Bridge': '1' } : {})
           });
           return res.end(frame.buffer);
@@ -20975,7 +21121,9 @@ async function handleRequestInner(req, res) {
           'Content-Length': buf.length,
           'Cache-Control': 'no-store',
           'X-Screen-Width': remoteRes.headers.get('x-screen-width') || '1080',
-          'X-Screen-Height': remoteRes.headers.get('x-screen-height') || '2340'
+          'X-Screen-Height': remoteRes.headers.get('x-screen-height') || '2340',
+          ...(remoteRes.headers.get('x-screen-raw-width') ? { 'X-Screen-Raw-Width': remoteRes.headers.get('x-screen-raw-width') } : {}),
+          ...(remoteRes.headers.get('x-screen-raw-height') ? { 'X-Screen-Raw-Height': remoteRes.headers.get('x-screen-raw-height') } : {})
         });
         return res.end(buf);
       }
@@ -22456,7 +22604,33 @@ async function handleRequestInner(req, res) {
         if (match) {
           const targetId = decodeURIComponent(match[1]);
           const action = match[2];
-          const resolved = findLinkedTarget(targetId, null);
+          let resolved = findLinkedTarget(targetId, null);
+          if (!resolved && targetId && targetId !== config.nodeId) {
+            const activeSwarmId = getActiveSwarmId(config);
+            const trustedNodes = discovery.getTrustedNodes();
+            const hubNodeId = resolveSwarmHostNodeId(config, activeSwarmId, trustedNodes);
+            const hubPeer = hubNodeId && hubNodeId !== config.nodeId ? config.trustedPeers?.[hubNodeId] : null;
+            if (hubPeer) {
+              try {
+                const body = req.method === 'GET' ? null : await readJsonBody(req).catch(() => ({}));
+                const hr = await peerFetch(
+                  { isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null },
+                  `/api/nodes/${encodeURIComponent(targetId)}/image-engine/${action}`,
+                  {
+                    method: req.method,
+                    headers: body ? { 'Content-Type': 'application/json' } : {},
+                    ...(body ? { body: JSON.stringify(body) } : {}),
+                    timeoutMs: 25000
+                  }
+                );
+                const data = await hr.json().catch(() => ({ ok: false, error: `HTTP ${hr.status}` }));
+                return sendJson(res, hr.status, data);
+              } catch (err) {
+                return sendJson(res, 502, { ok: false, error: `Không chuyển tiếp được qua Swarm Hub: ${err?.message || 'network'}` });
+              }
+            }
+            return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
+          }
           if (!resolved) {
             return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
           }
@@ -22613,7 +22787,29 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req).catch(() => ({}));
         const command = String(body.command || '').trim();
         if (!command) return sendJson(res, 400, { ok: false, error: 'Thiếu command.' });
-        const resolved = findLinkedTarget(targetId, null);
+        let resolved = findLinkedTarget(targetId, null);
+        if (!resolved && targetId && targetId !== config.nodeId) {
+          const activeSwarmId = getActiveSwarmId(config);
+          const trustedNodes = discovery.getTrustedNodes();
+          const hubNodeId = resolveSwarmHostNodeId(config, activeSwarmId, trustedNodes);
+          const hubPeer = hubNodeId && hubNodeId !== config.nodeId ? config.trustedPeers?.[hubNodeId] : null;
+          if (hubPeer) {
+            try {
+              const hr = req.method === 'GET'
+                ? await peerFetch({ isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null }, `/api/gpu/fan`, { timeoutMs: 8000 })
+                : await peerFetch({ isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null }, `/api/mesh/gpu/fan?nodeId=${encodeURIComponent(targetId)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ...body0, targetNodeId: targetId }),
+                    timeoutMs: 8000
+                  });
+              return sendJson(res, hr.status, await safeParseJsonResponse(hr));
+            } catch (err) {
+              return sendJson(res, 502, { ok: false, error: 'Lỗi kết nối Swarm Hub: ' + (err?.message || 'network') });
+            }
+          }
+          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
+        }
         if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
         const _admAuth = isLocalRequest(req) ? { isLocal: true, peerNodeId: '', peer: null } : authenticatePeer(req);
         if (!_admAuth.isLocal && !isPeerFullAdminAllowed(config, _admAuth.peerNodeId)) {
@@ -22673,7 +22869,29 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req).catch(() => ({}));
         const pkgId = String(body.id || body.packageId || body.engine || '').trim();
         if (!pkgId) return sendJson(res, 400, { ok: false, error: 'Thiếu id phần mềm.' });
-        const resolved = findLinkedTarget(targetId, null);
+        let resolved = findLinkedTarget(targetId, null);
+        if (!resolved && targetId && targetId !== config.nodeId) {
+          const activeSwarmId = getActiveSwarmId(config);
+          const trustedNodes = discovery.getTrustedNodes();
+          const hubNodeId = resolveSwarmHostNodeId(config, activeSwarmId, trustedNodes);
+          const hubPeer = hubNodeId && hubNodeId !== config.nodeId ? config.trustedPeers?.[hubNodeId] : null;
+          if (hubPeer) {
+            try {
+              const hr = req.method === 'GET'
+                ? await peerFetch({ isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null }, `/api/gpu/fan`, { timeoutMs: 8000 })
+                : await peerFetch({ isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null }, `/api/mesh/gpu/fan?nodeId=${encodeURIComponent(targetId)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ...body0, targetNodeId: targetId }),
+                    timeoutMs: 8000
+                  });
+              return sendJson(res, hr.status, await safeParseJsonResponse(hr));
+            } catch (err) {
+              return sendJson(res, 502, { ok: false, error: 'Lỗi kết nối Swarm Hub: ' + (err?.message || 'network') });
+            }
+          }
+          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
+        }
         if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
         const _admAuth = isLocalRequest(req) ? { isLocal: true, peerNodeId: '', peer: null } : authenticatePeer(req);
         if (!_admAuth.isLocal && !isPeerFullAdminAllowed(config, _admAuth.peerNodeId)) {
@@ -22749,7 +22967,29 @@ async function handleRequestInner(req, res) {
         if (!mappedPkg) {
           return sendJson(res, 400, { ok: false, error: 'Engine không hợp lệ (hỗ trợ: glass, freerdp, remote-tools, rustdesk, crossdesk).' });
         }
-        const resolved = findLinkedTarget(targetId, null);
+        let resolved = findLinkedTarget(targetId, null);
+        if (!resolved && targetId && targetId !== config.nodeId) {
+          const activeSwarmId = getActiveSwarmId(config);
+          const trustedNodes = discovery.getTrustedNodes();
+          const hubNodeId = resolveSwarmHostNodeId(config, activeSwarmId, trustedNodes);
+          const hubPeer = hubNodeId && hubNodeId !== config.nodeId ? config.trustedPeers?.[hubNodeId] : null;
+          if (hubPeer) {
+            try {
+              const hr = req.method === 'GET'
+                ? await peerFetch({ isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null }, `/api/gpu/fan`, { timeoutMs: 8000 })
+                : await peerFetch({ isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null }, `/api/mesh/gpu/fan?nodeId=${encodeURIComponent(targetId)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ...body0, targetNodeId: targetId }),
+                    timeoutMs: 8000
+                  });
+              return sendJson(res, hr.status, await safeParseJsonResponse(hr));
+            } catch (err) {
+              return sendJson(res, 502, { ok: false, error: 'Lỗi kết nối Swarm Hub: ' + (err?.message || 'network') });
+            }
+          }
+          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
+        }
         if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
         if (resolved.isSelf) {
           try {
@@ -22805,7 +23045,29 @@ async function handleRequestInner(req, res) {
           return sendJson(res, 400, { ok: false, error: 'Target node ID không hợp lệ.' });
         }
         const body = await readJsonBody(req).catch(() => ({}));
-        const resolved = findLinkedTarget(targetId, null);
+        let resolved = findLinkedTarget(targetId, null);
+        if (!resolved && targetId && targetId !== config.nodeId) {
+          const activeSwarmId = getActiveSwarmId(config);
+          const trustedNodes = discovery.getTrustedNodes();
+          const hubNodeId = resolveSwarmHostNodeId(config, activeSwarmId, trustedNodes);
+          const hubPeer = hubNodeId && hubNodeId !== config.nodeId ? config.trustedPeers?.[hubNodeId] : null;
+          if (hubPeer) {
+            try {
+              const hr = req.method === 'GET'
+                ? await peerFetch({ isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null }, `/api/gpu/fan`, { timeoutMs: 8000 })
+                : await peerFetch({ isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null }, `/api/mesh/gpu/fan?nodeId=${encodeURIComponent(targetId)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ...body0, targetNodeId: targetId }),
+                    timeoutMs: 8000
+                  });
+              return sendJson(res, hr.status, await safeParseJsonResponse(hr));
+            } catch (err) {
+              return sendJson(res, 502, { ok: false, error: 'Lỗi kết nối Swarm Hub: ' + (err?.message || 'network') });
+            }
+          }
+          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
+        }
         if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
         if (resolved.isSelf) {
           const out = await provisionRemoteCredentials({
@@ -29204,7 +29466,9 @@ async function handleRequestInner(req, res) {
           'Cache-Control': 'no-store',
           'X-Screen-Width': String(frame.width),
           'X-Screen-Height': String(frame.height),
-          'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height',
+          ...(frame.rawWidth ? { 'X-Screen-Raw-Width': String(frame.rawWidth) } : {}),
+          ...(frame.rawHeight ? { 'X-Screen-Raw-Height': String(frame.rawHeight) } : {}),
+          'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-Screen-Raw-Width, X-Screen-Raw-Height',
           ...(frame.viaBridge ? { 'X-TunLink-Wayland-Bridge': '1' } : {}),
           ...(res.__tunlinkCorsHeaders || {})
         });

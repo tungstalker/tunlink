@@ -140,8 +140,8 @@ export class WaylandRdpBridge {
     const cleanPort = Number(port) || 3389;
     const cleanUser = String(username || '').trim();
     const cleanPass = String(password || '');
-    const w = Math.max(640, Math.min(1920, Number(width) || 1280));
-    const h = Math.max(480, Math.min(1200, Number(height) || 720));
+    const w = Math.max(640, Math.min(3840, Number(width) || 1920));
+    const h = Math.max(480, Math.min(2160, Number(height) || 1080));
 
     if (!cleanHost || !cleanUser || !cleanPass) {
       const err = new Error('Thiếu thông tin đăng nhập RDP tự động cho Wayland Web-RDP bridge.');
@@ -266,6 +266,8 @@ export class WaylandRdpBridge {
       } else {
         await this.execFileFn('import', ['-window', 'root', '-quality', String(q), tmpFile], { env: session.env, timeout: 6000 });
       }
+      let rawW = session.width;
+      let rawH = session.height;
       let actualW = session.width;
       let actualH = session.height;
       try {
@@ -277,19 +279,26 @@ export class WaylandRdpBridge {
             `nw,nh=(${mw}, max(1, int(round(h*${mw}/w)))) if w>${mw} else (w,h); ` +
             `resample=getattr(getattr(Image,"Resampling",Image),"LANCZOS",Image.BILINEAR); ` +
             `im=(im.resize((nw, nh), resample) if (nw,nh)!=(w,h) else im); ` +
-            `im.convert("RGB").save("${tmpFile}", "JPEG", quality=${q}); print(f"{nw}x{nh}")`
+            `im.convert("RGB").save("${tmpFile}", "JPEG", quality=${q}); print(f"{w}x{h}->{nw}x{nh}")`
           ],
           { timeout: 4000 }
         );
-        const dimMatch = /^(\d+)x(\d+)$/.exec(String(res?.stdout || '').trim());
+        const dimMatch = /^(\d+)x(\d+)->(\d+)x(\d+)$/.exec(String(res?.stdout || '').trim());
         if (dimMatch) {
-          actualW = Number(dimMatch[1]) || actualW;
-          actualH = Number(dimMatch[2]) || actualH;
+          rawW = Number(dimMatch[1]) || rawW;
+          rawH = Number(dimMatch[2]) || rawH;
+          actualW = Number(dimMatch[3]) || actualW;
+          actualH = Number(dimMatch[4]) || actualH;
         }
       } catch {}
+      const dimSig = `${rawW}x${rawH}->${actualW}x${actualH}`;
+      if (session._lastCaptureDimSig !== dimSig) {
+        session._lastCaptureDimSig = dimSig;
+        console.log(`[WaylandRdpBridge] capture raw=${rawW}x${rawH} -> out=${actualW}x${actualH} (maxWidth=${mw})`);
+      }
       const buffer = this.fsMod.readFileSync(tmpFile);
       this._resetIdleTimer(session);
-      return { buffer, width: actualW, height: actualH, viaBridge: true };
+      return { buffer, width: actualW, height: actualH, rawWidth: rawW, rawHeight: rawH, viaBridge: true };
     } finally {
       try {
         if (this.fsMod.existsSync(tmpFile)) this.fsMod.unlinkSync(tmpFile);
@@ -311,24 +320,30 @@ export class WaylandRdpBridge {
     const py = Math.round(Number(norm.ny ?? 0.5) * session.height);
 
     if (norm.cmd === 'move') {
-      await xdotool(['mousemove', '--sync', String(px), String(py)]);
+      await xdotool(['mousemove', String(px), String(py)]);
     } else if (norm.cmd === 'click') {
-      await xdotool(['mousemove', '--sync', String(px), String(py), 'click', btn]);
+      await xdotool(['mousemove', String(px), String(py), 'click', btn]);
     } else if (norm.cmd === 'dblclick') {
-      await xdotool(['mousemove', '--sync', String(px), String(py), 'click', '--repeat', '2', '--delay', '80', btn]);
+      await xdotool(['mousemove', String(px), String(py), 'click', '--repeat', '2', '--delay', '80', btn]);
     } else if (norm.cmd === 'mousedown') {
-      await xdotool(['mousemove', '--sync', String(px), String(py), 'mousedown', btn]);
+      await xdotool(['mousemove', String(px), String(py), 'mousedown', btn]);
     } else if (norm.cmd === 'mouseup') {
-      await xdotool(['mousemove', '--sync', String(px), String(py), 'mouseup', btn]);
+      await xdotool(['mousemove', String(px), String(py), 'mouseup', btn]);
     } else if (norm.cmd === 'drag') {
       const x1 = Math.round(Number(norm.fromNx ?? 0.3) * session.width);
       const y1 = Math.round(Number(norm.fromNy ?? 0.5) * session.height);
       const x2 = Math.round(Number(norm.toNx ?? 0.7) * session.width);
       const y2 = Math.round(Number(norm.toNy ?? 0.5) * session.height);
-      await xdotool(['mousemove', '--sync', String(x1), String(y1), 'mousedown', btn, 'mousemove', '--sync', String(x2), String(y2), 'mouseup', btn]);
+      await xdotool(['mousemove', String(x1), String(y1), 'mousedown', btn, 'mousemove', String(x2), String(y2), 'mouseup', btn]);
     } else if (norm.cmd === 'wheel') {
       const up = Number(norm.delta) > 0;
-      await xdotool(['mousemove', '--sync', String(px), String(py), 'click', '--repeat', '3', up ? '4' : '5']);
+      try {
+        await xdotool(['mousemove', String(px), String(py)]);
+        await xdotool(['click', '--repeat', '3', '--delay', '25', up ? '4' : '5']);
+      } catch {
+        this._resetIdleTimer(session);
+        return { ok: true, viaBridge: true, warning: 'wheel-ignored' };
+      }
     } else if (norm.cmd === 'type' || norm.cmd === 'paste') {
       if (norm.text) await xdotool(['type', '--delay', '8', '--clearmodifiers', '--', String(norm.text)]);
     } else if (norm.cmd === 'key') {

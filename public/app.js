@@ -491,13 +491,103 @@ let localBrowserAgent = null;
 let localBrowserOwnPin = null;
 let localBrowserPinProbePromise = null;
 
+async function fetchLocalDaemon(localBase, apiPath, opts = {}) {
+  const cleanPath = String(apiPath || '').startsWith('/') ? String(apiPath) : `/${String(apiPath || '')}`;
+  const method = String(opts.method || 'GET').toUpperCase();
+  if (window.__TUNLINK_DESKTOP__ && typeof window.__TUNLINK_DESKTOP__.localFetch === 'function') {
+    try {
+      const bridgeRes = await window.__TUNLINK_DESKTOP__.localFetch(cleanPath, {
+        method,
+        headers: opts.headers || {},
+        body: opts.body,
+        timeoutMs: opts.timeoutMs || 15000
+      });
+      if (bridgeRes && typeof bridgeRes.status === 'number' && bridgeRes.status > 0) {
+        const bodyText = String(bridgeRes.bodyText || '');
+        return {
+          ok: Boolean(bridgeRes.ok),
+          status: bridgeRes.status,
+          headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? (bridgeRes.contentType || 'application/json') : '') },
+          json: async () => JSON.parse(bodyText || '{}'),
+          text: async () => bodyText
+        };
+      }
+    } catch {}
+  }
+  return fetch(`${String(localBase || '').replace(/\/+$/, '')}${cleanPath}`, {
+    ...opts,
+    method,
+    mode: 'cors',
+    cache: 'no-store'
+  });
+}
+
+function getHubHostNodeId() {
+  return String(meshData?.selfNodeId || '').trim();
+}
+
+function getLocalClientNodeId() {
+  const bridgeAgent = getDesktopBridgeLocalAgent();
+  const candidates = [
+    localBrowserOwnPin?.nodeId,
+    localBrowserAgent?.nodeId,
+    loginLocalAgent?.nodeId,
+    bridgeAgent?.ownPin?.nodeId,
+    bridgeAgent?.nodeId,
+    meshData?.isLocal ? meshData?.selfNodeId : '',
+    (meshData?.viewerHintNodeId && ['peer-ip', 'tunnel-ip', 'self-secondary-slot'].includes(meshData?.viewerHintReason))
+      ? meshData.viewerHintNodeId
+      : ''
+  ];
+  for (const c of candidates) {
+    const clean = String(c || '').trim();
+    if (clean) return clean;
+  }
+  return '';
+}
+
+function getSelectedTargetNodeId(explicitId = '') {
+  const candidates = [
+    explicitId,
+    typeof activeHomeDetailNodeId === 'string' ? activeHomeDetailNodeId : '',
+    document.getElementById('ctrl-target-node')?.value || '',
+    getLocalClientNodeId(),
+    getHubHostNodeId()
+  ];
+  for (const c of candidates) {
+    const clean = String(c || '').trim();
+    if (clean) return clean;
+  }
+  return '';
+}
+
+function getNodeContext(explicitTargetId = '') {
+  const hubHostNodeId = getHubHostNodeId();
+  const localClientNodeId = getLocalClientNodeId();
+  const selectedTargetNodeId = getSelectedTargetNodeId(explicitTargetId);
+  const isSelfNode = Boolean(selectedTargetNodeId && localClientNodeId && selectedTargetNodeId === localClientNodeId);
+  return { hubHostNodeId, localClientNodeId, selectedTargetNodeId, isSelfNode };
+}
+window.getTunLinkNodeContext = getNodeContext;
+
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('tunlink-desktop-local-agent', (ev) => {
     const info = ev?.detail;
     if (!info || typeof info !== 'object' || !info.nodeId) return;
     localBrowserAgent = { ...info, probedAt: Date.now() };
+    if (info.ownPin && info.ownPin.controlPin && info.ownPin.nodeId) {
+      localBrowserOwnPin = {
+        nodeId: info.ownPin.nodeId,
+        controlPin: info.ownPin.controlPin,
+        pairPassword: info.ownPin.pairPassword || info.ownPin.controlPin,
+        permissions: Array.isArray(info.ownPin.permissions) ? info.ownPin.permissions : [],
+        localBaseUrl: info.ownPin.localBaseUrl || info.localBaseUrl || 'http://127.0.0.1:48788',
+        fetchedAt: Date.now()
+      };
+    }
     if (typeof updateVersionBadgeDisplay === 'function') updateVersionBadgeDisplay();
     if (typeof updateRemoteJoinSwarmBanner === 'function') updateRemoteJoinSwarmBanner();
+    if (typeof renderPairPasswordDisplay === 'function') renderPairPasswordDisplay();
     if (meshData?.nodes) {
       lastHomeGridFp = '';
       renderHomeMachineTiles(meshData.nodes);
@@ -549,11 +639,7 @@ async function refreshLocalBrowserIdentityAndPin(force = false) {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 1500);
       try {
-        const res = await fetch(`${agent.localBaseUrl}/api/control-acl`, {
-          mode: 'cors',
-          cache: 'no-store',
-          signal: ctrl.signal
-        });
+        const res = await fetchLocalDaemon(agent.localBaseUrl, '/api/control-acl', { signal: ctrl.signal });
         clearTimeout(timer);
         if (res.ok) {
           const data = await safeReadJson(res);
@@ -612,6 +698,13 @@ function getVerifiedOwnPinInfo(targetNodeId) {
     const localPin = String(localBrowserOwnPin.controlPin || localBrowserOwnPin.pairPassword || '').trim();
     if (localPin) {
       return { pin: localPin, source: 'local-agent', localBaseUrl: localBrowserOwnPin.localBaseUrl || '' };
+    }
+  }
+  const bridgePin = getDesktopBridgeLocalAgent()?.ownPin;
+  if (bridgePin && bridgePin.nodeId === wantedId) {
+    const bp = String(bridgePin.controlPin || bridgePin.pairPassword || '').trim();
+    if (bp) {
+      return { pin: bp, source: 'local-agent', localBaseUrl: bridgePin.localBaseUrl || 'http://127.0.0.1:48788' };
     }
   }
   return null;
@@ -692,14 +785,12 @@ async function meshOrLocalFetch(targetNodeId, {
   const cleanId = String(targetNodeId || '').trim();
   if (cleanId && cleanId !== meshData?.selfNodeId && localPath) {
     const localBase = await ensureLocalAgentBaseUrlForNode(cleanId);
-    if (localBase) {
+    if (localBase || (getLocalClientNodeId() === cleanId && window.__TUNLINK_DESKTOP__?.localFetch)) {
       try {
-        const localRes = await fetch(`${localBase}${localPath}`, {
+        const localRes = await fetchLocalDaemon(localBase || 'http://127.0.0.1:48788', localPath, {
           method,
           headers: localHeaders || headers,
           body: localBody,
-          mode: 'cors',
-          cache: 'no-store',
           ...(signal ? { signal } : {})
         });
         if (localRes.status !== 401 && localRes.status !== 403 && localRes.status !== 404) {
@@ -712,6 +803,7 @@ async function meshOrLocalFetch(targetNodeId, {
   }
   return fetch(meshPath, {
     method,
+    credentials: 'same-origin',
     headers: meshHeaders || headers,
     body: meshBody,
     ...(signal ? { signal } : {})
@@ -3776,13 +3868,12 @@ document.getElementById('btn-autopush-now')?.addEventListener('click', async () 
 });
 
 async function rotateVerifiedOwnPin(customPassword = '') {
-  const targetNodeId = getFocusedSlotNode()?.nodeId || meshData?.selfNodeId || '';
+  const targetNodeId = getLocalClientNodeId() || getFocusedSlotNode()?.nodeId || getHubHostNodeId();
   const verified = getVerifiedOwnPinInfo(targetNodeId);
   const payload = customPassword ? { customPassword } : {};
   if (verified?.source === 'local-agent' && verified.localBaseUrl) {
-    return fetch(`${verified.localBaseUrl}/api/pair/regenerate`, {
+    return fetchLocalDaemon(verified.localBaseUrl, '/api/pair/regenerate', {
       method: 'POST',
-      mode: 'cors',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
@@ -3795,7 +3886,7 @@ async function rotateVerifiedOwnPin(customPassword = '') {
 }
 
 document.getElementById('btn-copy-pass').addEventListener('click', async () => {
-  const targetNodeId = getFocusedSlotNode()?.nodeId || meshData?.selfNodeId || '';
+  const targetNodeId = getLocalClientNodeId() || getFocusedSlotNode()?.nodeId || getHubHostNodeId();
   const pw = getVerifiedOwnPinInfo(targetNodeId)?.pin;
   if (!pw) return;
   const ok = await window.tunlinkCopyText(pw);
@@ -5516,6 +5607,7 @@ async function scheduleRemoteFrame(immediate = false) {
   }, delay);
 }
 
+let lastRemoteInputErrToastAt = 0;
 async function postRemoteInput(payload) {
   if (!remoteState.open || !remoteState.nodeId) return;
   try {
@@ -5528,8 +5620,15 @@ async function postRemoteInput(payload) {
       meshBody: JSON.stringify({ targetNodeId: remoteState.nodeId, ...payload })
     });
     if (!res.ok) {
+      const cmd = String(payload?.cmd || '').toLowerCase();
+      if (cmd === 'wheel' || cmd === 'move') return;
+      const now = Date.now();
+      if (now - lastRemoteInputErrToastAt < 5000) return;
       const data = await res.json().catch(() => ({}));
-      if (data.error) showToast(`⚠️ ${data.error}`);
+      if (data.error) {
+        lastRemoteInputErrToastAt = now;
+        showToast(`⚠️ ${data.error}`);
+      }
     }
   } catch {}
 }
@@ -6282,6 +6381,76 @@ window.quickConnectGlass = async function (nodeId, nodeName) {
   }
 };
 
+async function launchClientSideRdpVerified(data, label, nodeId) {
+  const host = String(data?.host || '').trim();
+  const port = Number(data?.port) || 3389;
+  const username = String(data?.username || '').trim();
+  const password = String(data?.password || '');
+  const targetLabel = label || data?.nodeName || host;
+  if (!host) {
+    showRemoteFallbackToast(targetLabel, 'Thiếu địa chỉ IP/Tailscale để mở RDP.', [{ engine: 'rdp', ok: false, reason: 'Thiếu host RDP' }], nodeId);
+    return false;
+  }
+  showToast(`⏳ Đang kiểm tra cổng RDP ${host}:${port} & mở FreeRDP trên máy này...`, { durationMs: 3500 });
+
+  const localClientId = getLocalClientNodeId();
+  const localBase = localClientId ? await ensureLocalAgentBaseUrlForNode(localClientId).catch(() => '') : '';
+  let result = null;
+
+  // Path A: Verified launch via local daemon (/api/local/launch-rdp)
+  if (localBase || window.__TUNLINK_DESKTOP__?.localFetch) {
+    try {
+      const r = await fetchLocalDaemon(localBase || 'http://127.0.0.1:48788', '/api/local/launch-rdp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host, port, username, password, targetName: targetLabel, targetPlatform: data?.targetPlatform || '' }),
+        timeoutMs: 9000
+      });
+      result = await r.json().catch(() => null);
+    } catch {}
+  }
+
+  // Path B: Desktop GTK async verified bridge
+  if (!result && window.__TUNLINK_DESKTOP__?.launchRdp) {
+    try {
+      const br = await Promise.resolve(window.__TUNLINK_DESKTOP__.launchRdp(host, port, username, password, targetLabel));
+      if (br && typeof br === 'object') {
+        result = br;
+      } else {
+        // Legacy fire-and-forget boolean bridge (e.g. old .deb 5.18.51) — never fake success!
+        result = { ok: false, verified: false, code: 'LEGACY_BRIDGE', error: 'App TunLink Desktop cũ không xác minh được cửa sổ FreeRDP (hãy mở lại app mới).' };
+      }
+    } catch (err) {
+      result = { ok: false, verified: false, error: err?.message || 'Lỗi Desktop Bridge' };
+    }
+  }
+
+  if (result?.ok === true && result?.verified === true) {
+    showToast(`⚡ Đã mở ${result.client || 'xfreerdp3'} (PID ${result.pid || '?'}) → ${targetLabel} (${host}:${port})${username && password ? ' [Tự đăng nhập]' : ''}`);
+    return true;
+  }
+
+  if (result) {
+    const errMsg = `${result.error || 'Không mở được RDP 60fps'}${result.stderr ? ` — ${result.stderr}` : ''}`;
+    showRemoteFallbackToast(targetLabel, errMsg, [{ engine: 'rdp', ok: false, reason: result.error || 'Lỗi khởi chạy RDP' }], nodeId);
+    return false;
+  }
+
+  // Path C: Plain browser without local daemon -> download .rdp file honestly
+  if (data?.rdpFileUrl) {
+    const a = document.createElement('a');
+    a.href = data.rdpFileUrl;
+    a.download = `tunlink-${targetLabel}.rdp`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showToast(`⬇️ Đã tải file .rdp tới ${targetLabel} (${host}:${port}) — mở bằng RDP client.`);
+    return true;
+  }
+  showRemoteFallbackToast(targetLabel, 'Không có TunLink Desktop Agent cục bộ để mở RDP tự động.', [{ engine: 'rdp', ok: false, reason: 'Thiếu Desktop Agent cục bộ' }], nodeId);
+  return false;
+}
+
 window.quickRemoteNow = async function (nodeId, nodeName) {
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
   if (!node) return showToast('Không tìm thấy máy này trong mạng.');
@@ -6300,17 +6469,20 @@ window.quickRemoteNow = async function (nodeId, nodeName) {
     return;
   }
   const canNative = canSpawnNativeRdpOnViewer();
+  const nodeCtx = getNodeContext(nodeId);
+  const viewerIsHub = Boolean(nodeCtx.localClientNodeId && nodeCtx.hubHostNodeId && nodeCtx.localClientNodeId === nodeCtx.hubHostNodeId);
   const selfNode = (meshData?.nodes || []).find((n) => n.isSelf);
-  if (canNative && selfNode?.platform === 'linux' && selfNode?.admin_privileged === true && selfNode?.rdp?.clientReady === false) {
+  if (viewerIsHub && canNative && selfNode?.platform === 'linux' && selfNode?.admin_privileged === true && selfNode?.rdp?.clientReady === false) {
     showToast('Đang tự cài freerdp3-x11 (chỉ 1 lần)...');
   }
   try {
     const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/remote-launch`, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         protocol: 'auto',
-        clientSideOnly: !canNative,
+        clientSideOnly: !viewerIsHub || !canNative,
         isMobile: isMobileWebClient(),
         hasDesktopBridge: Boolean(window.__TUNLINK_DESKTOP__?.launchRdp)
       })
@@ -6336,8 +6508,9 @@ window.quickRemoteNow = async function (nodeId, nodeName) {
       return;
     }
     if (data.protocol === 'rdp') {
-      if (data.clientSideOnly && window.__TUNLINK_DESKTOP__?.launchRdp && data.host) {
-        window.__TUNLINK_DESKTOP__.launchRdp(data.host, Number(data.port) || 3389, data.username || '', data.password || '', targetLabel);
+      if (data.clientSideOnly) {
+        await launchClientSideRdpVerified(data, targetLabel, nodeId);
+        return;
       }
       showToast(`⚡ RDP 60fps (${data.client || 'xfreerdp3'}) → ${targetLabel} (${data.target || `${data.host}:${data.port}`})`);
       return;
@@ -6510,20 +6683,22 @@ window.quickConnectCrossDesk = async function (nodeId, nodeName, mode = 'desktop
 window.quickConnectRdp = async function (nodeId, opts = {}) {
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
   if (!node) return showToast('Không tìm thấy máy này trong mạng.');
+  const label = getFriendlyNodeName(nodeId, node.nodeName);
   if (isViewingOnSameNode(node.nodeId)) {
     return showToast('Bạn đang ngồi trực tiếp trên máy này rồi — chọn máy khác để mở RDP.');
   }
   if (!node.isSelf && node.online && node.canControl === false) {
     openPairKeypadModal('control-unlock', {
       targetNodeId: nodeId,
-      targetNodeName: node.nodeName || nodeId,
+      targetNodeName: label,
       scope: 'remote.rdp',
       autoSendRequest: true,
       onUnlocked: () => window.quickConnectRdp(nodeId, opts)
     });
     return;
   }
-  const viewerOnHost = isViewingOnSameNode(meshData?.selfNodeId);
+  const nodeCtx = getNodeContext(nodeId);
+  const viewerOnHost = Boolean(nodeCtx.localClientNodeId && nodeCtx.hubHostNodeId && nodeCtx.localClientNodeId === nodeCtx.hubHostNodeId);
   const selfNodeRdp = (meshData?.nodes || []).find((n) => n.isSelf);
   if (viewerOnHost && selfNodeRdp?.platform === 'linux' && selfNodeRdp?.admin_privileged === true && selfNodeRdp?.rdp?.clientReady === false) {
     showToast('Đang tự cài freerdp3-x11 (chỉ 1 lần)...');
@@ -6531,44 +6706,39 @@ window.quickConnectRdp = async function (nodeId, opts = {}) {
   try {
     const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/remote-launch`, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ protocol: 'rdp', clientSideOnly: !viewerOnHost, fromWaylandFallback: Boolean(opts?.fromWaylandFallback) })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) {
       if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
-        handleControlPermissionError(res, data, nodeId, node.nodeName || '', () => window.quickConnectRdp(nodeId, opts), 'remote.rdp');
+        handleControlPermissionError(res, data, nodeId, label, () => window.quickConnectRdp(nodeId, opts), 'remote.rdp');
         return;
       }
       if (data?.code === 'FREERDP_NOT_INSTALLED' || data?.needFreeRdpInstall) {
         const cmdHint = data.installCommand ? ` — Chạy: ${data.installCommand}` : '';
         if (data.installCommand) window.tunlinkCopyText(data.installCommand);
-        showToast(`⚠️ ${data.error || 'Chưa cài xfreerdp3 / xfreerdp.'}${cmdHint}`);
+        showRemoteFallbackToast(label, `${data.error || 'Chưa cài xfreerdp3 / xfreerdp.'}${cmdHint}`, [{ engine: 'rdp', ok: false, reason: 'Thiếu freerdp3-x11' }], nodeId);
         return;
       }
-      return window.openRdpModal(nodeId);
+      showRemoteFallbackToast(label, data?.error || `Không mở được RDP 60fps tới "${label}".`, [{ engine: 'rdp', ok: false, reason: data?.error || 'Lỗi RDP' }], nodeId);
+      return;
     }
     if (data.needsManualCredentials || data.fallbackToModal) {
       return window.openRdpModal(nodeId);
     }
-    if (data.clientSideOnly && data.rdpFileUrl) {
-      if (window.__TUNLINK_DESKTOP__?.launchRdp && data.host) {
-        window.__TUNLINK_DESKTOP__.launchRdp(data.host, Number(data.port) || 3389, data.username || '', data.password || '', data.nodeName || '');
-        showToast(`⚡ Đã mở Remote Desktop tới ${data.nodeName} (${data.target})${data.username && data.password ? ' [Tự đăng nhập]' : ''}!`);
-        return;
-      }
-      const a = document.createElement('a');
-      a.href = data.rdpFileUrl;
-      a.download = `tunlink-${data.nodeName || 'remote'}.rdp`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      showToast(`⬇️ Đã tải file .rdp tới ${data.nodeName} (${data.target})!`);
+    if (data.clientSideOnly) {
+      await launchClientSideRdpVerified(data, label, nodeId);
       return;
     }
-    showToast(`⚡ Đã mở ${data.client} tới ${data.nodeName} (${data.target})${data.autoLogin ? ' [Tự đăng nhập]' : ''}!`);
-  } catch {
-    window.openRdpModal(nodeId);
+    if (data.verified === false) {
+      showRemoteFallbackToast(label, `RDP (${data.client || 'xfreerdp3'}) chưa xác minh được kết nối tới ${data.target || label}.`, [{ engine: 'rdp', ok: false, reason: 'Chưa xác minh PID/port' }], nodeId);
+      return;
+    }
+    showToast(`⚡ Đã mở ${data.client} (PID ${data.pid || '?'}) tới ${label} (${data.target})${data.autoLogin ? ' [Tự đăng nhập]' : ''}!`);
+  } catch (err) {
+    showRemoteFallbackToast(label, err?.message || `Lỗi mở RDP tới "${label}".`, [{ engine: 'rdp', ok: false, reason: err?.message || 'network' }], nodeId);
   }
 };
 
@@ -15503,7 +15673,7 @@ function renderPairPasswordDisplay() {
   const customForm = document.getElementById('custom-pass-form');
   if (!codeEl) return;
 
-  const targetNodeId = getFocusedSlotNode()?.nodeId || meshData?.selfNodeId || '';
+  const targetNodeId = getLocalClientNodeId() || getFocusedSlotNode()?.nodeId || getHubHostNodeId();
   const verified = getVerifiedOwnPinInfo(targetNodeId);
   const raw = verified?.pin || '';
 
@@ -15541,7 +15711,7 @@ function renderPairPasswordDisplay() {
 }
 
 function togglePairPasswordReveal() {
-  const targetNodeId = getFocusedSlotNode()?.nodeId || meshData?.selfNodeId || '';
+  const targetNodeId = getLocalClientNodeId() || getFocusedSlotNode()?.nodeId || getHubHostNodeId();
   if (!getVerifiedOwnPinInfo(targetNodeId)) {
     return showToast('🔒 Mã PIN chỉ xem được khi trình duyệt mở trên chính máy đó.');
   }
@@ -24610,7 +24780,8 @@ function updateHomeDetailHeader(nodeId) {
       ? `<div class="btn-group"><button type="button" class="btn btn-secondary btn-xs" onclick="openLocalPinPopup('${escapeJsAttr(node.nodeId)}')">👁️ Xem PIN ${targetEsc}</button></div>`
       : '');
 
-  if (!node.isSelf) {
+  const nodeCtx = getNodeContext(node.nodeId);
+  if (!nodeCtx.isSelfNode) {
     const peerNameEsc = escapeHtml(node.nodeName || node.nodeId);
     const safeId = escapeHtml(node.nodeId).replace(/'/g, "\\'");
     const safeName = escapeHtml(node.nodeName || node.nodeId).replace(/'/g, "\\'");
@@ -24763,8 +24934,14 @@ function updateHomeDetailHeader(nodeId) {
     return;
   }
 
-  // Viewing THIS machine itself: show its own Control PIN when on localhost OR physically running on this machine via loopback verification!
-  const peers = nodes.filter((n) => !n.isSelf);
+  // Viewing THIS physical machine itself (localClientNodeId === selectedTargetNodeId):
+  // Show its own Control PIN and ONLY list OTHER machines — NEVER a bogus self-relation with Hub!
+  const selfDisplayName = escapeHtml(node.nodeName || getFriendlyNodeName(nodeCtx.localClientNodeId, 'Máy này'));
+  const isViewerAlsoHub = Boolean(nodeCtx.localClientNodeId && nodeCtx.localClientNodeId === nodeCtx.hubHostNodeId);
+  const localPermsList = Array.isArray(localBrowserOwnPin?.permissions) && localBrowserOwnPin?.nodeId === node.nodeId
+    ? localBrowserOwnPin.permissions
+    : [];
+  const peers = nodes.filter((n) => n.nodeId !== node.nodeId && n.deviceType !== 'browser');
   const pinHeaderHtml = ownPinBadgeHtml || '<span class="pill pill-off">🔒 Mã PIN chỉ xem được trên chính máy này</span>';
   const peerRows = peers.length === 0
     ? '<p class="muted small-text" style="margin:4px 0 0;">Chưa có máy nào khác trong cụm.</p>'
@@ -24772,21 +24949,29 @@ function updateHomeDetailHeader(nodeId) {
         const pName = escapeHtml(p.nodeName || p.nodeId);
         const safeId = escapeHtml(p.nodeId).replace(/'/g, "\\'");
         const safeName = escapeHtml(p.nodeName || p.nodeId).replace(/'/g, "\\'");
-        const inbound = Boolean(p.allowsInboundControl);
-        const outbound = Boolean(p.canControl);
+        const localPerm = localPermsList.find((x) => x.nodeId === p.nodeId);
+        const inbound = isViewerAlsoHub
+          ? Boolean(p.allowsInboundControl)
+          : (localPerm ? Boolean(localPerm.allowed) : Boolean(node.canControl && p.isSelf));
+        const outbound = isViewerAlsoHub ? Boolean(p.canControl) : false;
         const outBadge = !p.online
           ? '<span class="tag">⚫ Offline</span>'
           : outbound
           ? '<span class="tag tag-ok">🎮 Máy này điều khiển được máy kia</span>'
           : `<button type="button" class="btn btn-primary btn-xs" onclick="unlockRemoteControlWithPin('${safeId}', '${safeName}')">🔑 Nhập PIN của ${pName}</button>`;
-        const inBtn = inbound
-          ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeInboundControlQuick('${safeId}', '${safeName}')">🔒 Thu hồi quyền</button>`
-          : `<button type="button" class="btn btn-accent btn-xs" onclick="grantInboundControlQuick('${safeId}', '${safeName}')">${isPhysicallyOnHostNode(meshData?.selfNodeId) ? '✅ Cấp quyền (không cần PIN)' : `🔑 Nhập PIN ${selfNameEsc} để cấp quyền`}</button>`;
+        const safeNodeIdJs = escapeJsAttr(node.nodeId);
+        const inBtn = isViewerAlsoHub
+          ? (inbound
+            ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeInboundControlQuick('${safeId}', '${safeName}')">🔒 Thu hồi quyền</button>`
+            : `<button type="button" class="btn btn-accent btn-xs" onclick="grantInboundControlQuick('${safeId}', '${safeName}')">${isPhysicallyOnHostNode(meshData?.selfNodeId) ? '✅ Cấp quyền (không cần PIN)' : `🔑 Nhập PIN ${selfDisplayName} để cấp quyền`}</button>`)
+          : (inbound
+            ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="revokeHubControlOnLocalAgent('${safeNodeIdJs}', '${safeId}', '${safeName}')">🔒 Thu hồi quyền</button>`
+            : `<button type="button" class="btn btn-accent btn-xs" onclick="grantHubControlOnLocalAgent('${safeNodeIdJs}', '${safeId}', '${safeName}')">✅ Cấp quyền cho ${pName}</button>`);
         return `
           <div class="acl-rel-row ${inbound ? 'is-allowed' : 'is-locked'}">
             <div class="acl-rel-info">
               <span class="acl-rel-dir">${pName} ${p.online ? '🟢' : '⚪'}</span>
-              <span class="acl-rel-state">${inbound ? `✅ Được phép điều khiển ${selfNameEsc}` : `🛡️ Chưa được phép điều khiển ${selfNameEsc}`}</span>
+              <span class="acl-rel-state">${inbound ? `✅ Được phép điều khiển ${selfDisplayName}` : `🛡️ Chưa được phép điều khiển ${selfDisplayName}`}</span>
             </div>
             <div class="acl-rel-actions">
               ${outBadge}
@@ -24797,7 +24982,7 @@ function updateHomeDetailHeader(nodeId) {
 
   relBox.innerHTML = `
     <div class="acl-rel-head">
-      <strong>🔐 Quyền điều khiển 2 chiều trên ${selfNameEsc}</strong>
+      <strong>🔐 Quyền điều khiển trên ${selfDisplayName} (Máy này)</strong>
       ${pinHeaderHtml}
     </div>
     <div class="acl-rel-list">${peerRows}</div>`;
@@ -25486,7 +25671,18 @@ async function loadMachineSoftware(nodeId, { silent = false } = {}) {
         const node = (meshData?.nodes || []).find((n) => n.nodeId === targetId);
         const safeId = escapeHtml(targetId).replace(/'/g, "\\'");
         const safeName = escapeHtml(data.targetNodeName || node?.nodeName || targetId).replace(/'/g, "\\'");
-        if (isPhysicalLocalTarget(targetId)) {
+        const { isSelfNode } = getNodeContext(targetId);
+        if (isSelfNode) {
+          if (osPill) {
+            osPill.className = 'pill pill-blue';
+            osPill.textContent = '🔄 Đang kết nối cục bộ';
+          }
+          grid.innerHTML = `
+            <div class="control-access-banner" style="grid-column:1 / -1;margin-bottom:0;">
+              <div class="control-access-msg">Đang đọc danh sách phần mềm trực tiếp từ máy này (${escapeHtml(node?.nodeName || targetId)})...</div>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="refreshLocalBrowserIdentityAndPin(true).then(() => loadMachineSetupPanel('${safeId}'))">🔄 Thử tải lại cục bộ</button>
+            </div>`;
+        } else if (isPhysicalLocalTarget(targetId)) {
           const hubId =
             (data?.requiredPeerNodeId && data.requiredPeerNodeId !== targetId ? data.requiredPeerNodeId : '') ||
             meshData?.selfNodeId ||
@@ -25671,7 +25867,7 @@ function renderImageEnginePanelData(data) {
 window.loadImageEnginePanel = async function (nodeId, { silent = false } = {}) {
   const box = document.getElementById('machine-image-engine-box');
   if (!box) return;
-  const targetId = nodeId || activeHomeDetailNodeId || meshData?.selfNodeId || '';
+  const targetId = getSelectedTargetNodeId(nodeId);
   if (!targetId) return;
   imageEngineCurrentNodeId = targetId;
   const node = (meshData?.nodes || []).find((n) => n.nodeId === targetId);
@@ -25680,8 +25876,15 @@ window.loadImageEnginePanel = async function (nodeId, { silent = false } = {}) {
     return;
   }
   box.classList.remove('hidden');
+  if (!silent) {
+    const diskEl = document.getElementById('img-eng-disk-info');
+    if (diskEl) diskEl.textContent = 'Đang kiểm tra ổ đĩa...';
+  }
   try {
-    const res = await fetch(`/api/nodes/${encodeURIComponent(targetId)}/image-engine/status`);
+    const res = await meshOrLocalFetch(targetId, {
+      localPath: '/api/image-engine/status',
+      meshPath: `/api/nodes/${encodeURIComponent(targetId)}/image-engine/status`
+    });
     const data = await safeReadJson(res);
     if (!res.ok || !data?.ok) {
       if (!silent) {
@@ -25700,13 +25903,17 @@ window.loadImageEnginePanel = async function (nodeId, { silent = false } = {}) {
 };
 
 window.downloadImageEnginePreset = async function (presetId) {
-  const targetId = imageEngineCurrentNodeId || activeHomeDetailNodeId || meshData?.selfNodeId || '';
+  const targetId = getSelectedTargetNodeId(imageEngineCurrentNodeId);
   if (!targetId) return;
   try {
-    const res = await fetch(`/api/nodes/${encodeURIComponent(targetId)}/image-engine/download-model`, {
+    const bodyStr = JSON.stringify({ presetId });
+    const res = await meshOrLocalFetch(targetId, {
+      localPath: '/api/image-engine/download-model',
+      meshPath: `/api/nodes/${encodeURIComponent(targetId)}/image-engine/download-model`,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ presetId })
+      localBody: bodyStr,
+      meshBody: bodyStr
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Không thể tải model'}`);
@@ -25719,12 +25926,16 @@ window.downloadImageEnginePreset = async function (presetId) {
 };
 
 window.selectImageEnginePreset = async function (presetId) {
-  const targetId = imageEngineCurrentNodeId || activeHomeDetailNodeId || meshData?.selfNodeId || '';
+  const targetId = getSelectedTargetNodeId(imageEngineCurrentNodeId);
   if (!targetId) return;
-  const res = await fetch(`/api/nodes/${encodeURIComponent(targetId)}/image-engine/config`, {
+  const bodyStr = JSON.stringify({ activePreset: presetId });
+  const res = await meshOrLocalFetch(targetId, {
+    localPath: '/api/image-engine/config',
+    meshPath: `/api/nodes/${encodeURIComponent(targetId)}/image-engine/config`,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ activePreset: presetId })
+    localBody: bodyStr,
+    meshBody: bodyStr
   });
   const data = await safeReadJson(res);
   if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Không đổi được preset'}`);
@@ -25734,24 +25945,32 @@ window.selectImageEnginePreset = async function (presetId) {
 
 document.getElementById('btn-img-eng-refresh')?.addEventListener('click', () => loadImageEnginePanel(imageEngineCurrentNodeId));
 document.getElementById('btn-img-eng-check-disk')?.addEventListener('click', async () => {
-  const targetId = imageEngineCurrentNodeId || activeHomeDetailNodeId || meshData?.selfNodeId || '';
+  const targetId = getSelectedTargetNodeId(imageEngineCurrentNodeId);
   const installDir = document.getElementById('img-eng-install-dir')?.value.trim() || '';
-  const res = await fetch(`/api/nodes/${encodeURIComponent(targetId)}/image-engine/disk-check`, {
+  const bodyStr = JSON.stringify({ installDir });
+  const res = await meshOrLocalFetch(targetId, {
+    localPath: '/api/image-engine/disk-check',
+    meshPath: `/api/nodes/${encodeURIComponent(targetId)}/image-engine/disk-check`,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ installDir })
+    localBody: bodyStr,
+    meshBody: bodyStr
   });
   const disk = await safeReadJson(res);
   if (disk) renderImageEngineDiskInfo(disk);
 });
 document.getElementById('btn-img-eng-save')?.addEventListener('click', async () => {
-  const targetId = imageEngineCurrentNodeId || activeHomeDetailNodeId || meshData?.selfNodeId || '';
+  const targetId = getSelectedTargetNodeId(imageEngineCurrentNodeId);
   const installDir = document.getElementById('img-eng-install-dir')?.value.trim() || '';
   const gpuDevice = document.getElementById('img-eng-gpu-select')?.value || 'auto';
-  const res = await fetch(`/api/nodes/${encodeURIComponent(targetId)}/image-engine/config`, {
+  const bodyStr = JSON.stringify({ installDir, gpuDevice });
+  const res = await meshOrLocalFetch(targetId, {
+    localPath: '/api/image-engine/config',
+    meshPath: `/api/nodes/${encodeURIComponent(targetId)}/image-engine/config`,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ installDir, gpuDevice })
+    localBody: bodyStr,
+    meshBody: bodyStr
   });
   const data = await safeReadJson(res);
   if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Không lưu được cấu hình'}`);
@@ -25759,13 +25978,17 @@ document.getElementById('btn-img-eng-save')?.addEventListener('click', async () 
   if (data.status) renderImageEnginePanelData(data.status);
 });
 document.getElementById('btn-img-eng-install')?.addEventListener('click', async () => {
-  const targetId = imageEngineCurrentNodeId || activeHomeDetailNodeId || meshData?.selfNodeId || '';
+  const targetId = getSelectedTargetNodeId(imageEngineCurrentNodeId);
   const installDir = document.getElementById('img-eng-install-dir')?.value.trim() || '';
   const gpuDevice = document.getElementById('img-eng-gpu-select')?.value || 'auto';
-  const res = await fetch(`/api/nodes/${encodeURIComponent(targetId)}/image-engine/install`, {
+  const bodyStr = JSON.stringify({ installDir, gpuDevice });
+  const res = await meshOrLocalFetch(targetId, {
+    localPath: '/api/image-engine/install',
+    meshPath: `/api/nodes/${encodeURIComponent(targetId)}/image-engine/install`,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ installDir, gpuDevice })
+    localBody: bodyStr,
+    meshBody: bodyStr
   });
   const data = await safeReadJson(res);
   if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Không thể cài đặt ComfyUI'}`);
@@ -25774,12 +25997,16 @@ document.getElementById('btn-img-eng-install')?.addEventListener('click', async 
 });
 for (const [btnId, act] of [['btn-img-eng-start', 'start'], ['btn-img-eng-stop', 'stop'], ['btn-img-eng-restart', 'restart']]) {
   document.getElementById(btnId)?.addEventListener('click', async () => {
-    const targetId = imageEngineCurrentNodeId || activeHomeDetailNodeId || meshData?.selfNodeId || '';
+    const targetId = getSelectedTargetNodeId(imageEngineCurrentNodeId);
     const gpuDevice = document.getElementById('img-eng-gpu-select')?.value || 'auto';
-    const res = await fetch(`/api/nodes/${encodeURIComponent(targetId)}/image-engine/control`, {
+    const bodyStr = JSON.stringify({ action: act, gpuDevice });
+    const res = await meshOrLocalFetch(targetId, {
+      localPath: '/api/image-engine/control',
+      meshPath: `/api/nodes/${encodeURIComponent(targetId)}/image-engine/control`,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: act, gpuDevice })
+      localBody: bodyStr,
+      meshBody: bodyStr
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `Lỗi ${act} ComfyUI`}`);
@@ -31100,7 +31327,7 @@ async function loadGpuFan(targetNodeId) {
   const msg = document.getElementById('gpu-fan-msg');
   const targetSel = document.getElementById('gpu-fan-target');
   const sudoWrap = document.getElementById('gpu-fan-sudo-wrap');
-  const id = targetNodeId || (document.getElementById('ctrl-target-node') || {}).value || (meshData && meshData.selfNodeId) || '';
+  const id = getSelectedTargetNodeId(targetNodeId);
   if (!id) return;
   try {
     const res = await meshOrLocalFetch(id, {

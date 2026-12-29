@@ -928,6 +928,25 @@ function linuxGuiEnv() {
 
 async function linuxScreenSize() {
   const env = linuxGuiEnv();
+  // On GNOME Wayland, query Mutter DisplayConfig for exact physical monitor resolution.
+  if (isGnomeWaylandSession(env)) {
+    try {
+      const { stdout } = await execFileAsync(
+        'gdbus',
+        [
+          'call', '--session',
+          '--dest', 'org.gnome.Mutter.DisplayConfig',
+          '--object-path', '/org/gnome/Mutter/DisplayConfig',
+          '--method', 'org.gnome.Mutter.DisplayConfig.GetCurrentState'
+        ],
+        { env, timeout: 2500 }
+      );
+      const mMode = /\((\d+),\s*(\d+),\s*[0-9.]+,\s*[0-9.]+,\s*\[[^\]]*\],\s*\{[^}]*'is-current':\s*<true>/i.exec(String(stdout || ''));
+      const mw = Number(mMode?.[1]);
+      const mh = Number(mMode?.[2]);
+      if (mw > 0 && mh > 0) return { width: mw, height: mh };
+    } catch {}
+  }
   // Prefer xrandr virtual framebuffer size so multi-monitor X11 desktops match full scrot captures 1:1.
   try {
     const { stdout } = await execFileAsync('xrandr', ['--current'], { env, timeout: 2000 });
@@ -967,12 +986,12 @@ async function linuxCaptureScreen(quality = 60, maxWidth = 1280, { waylandRdpFal
   const gnomeWayland = isGnomeWaylandSession(env);
 
   // On Ubuntu GNOME Wayland, route Remote Web through the headless Web-RDP bridge pointed at 127.0.0.1:3389 when available.
+  // Use FULL physical monitor resolution for Xvfb so GNOME RDP is never top-left cropped, then scale down to maxWidth.
   if (gnomeWayland) {
     if (waylandRdpFallback?.username && waylandRdpFallback?.password && await waylandRdpBridge.isAvailable().catch(() => false)) {
       const phys = await linuxScreenSize();
-      const targetW = Math.max(640, Math.min(1920, Number(maxWidth) || 1280));
-      const aspect = phys.width > 0 && phys.height > 0 ? (phys.height / phys.width) : (9 / 16);
-      const targetH = Math.max(480, Math.min(1200, Math.round((targetW * aspect) / 2) * 2));
+      const capW = Math.max(1280, Math.min(3840, Number(phys.width) || 1920));
+      const capH = Math.max(720, Math.min(2160, Number(phys.height) || 1080));
       return waylandRdpBridge.captureFrame(
         {
           key: waylandRdpFallback.key || 'local',
@@ -980,8 +999,8 @@ async function linuxCaptureScreen(quality = 60, maxWidth = 1280, { waylandRdpFal
           port: Number(waylandRdpFallback.port) || 3389,
           username: waylandRdpFallback.username,
           password: waylandRdpFallback.password,
-          width: targetW,
-          height: targetH
+          width: capW,
+          height: capH
         },
         { quality, maxWidth }
       );
@@ -1005,25 +1024,43 @@ async function linuxCaptureScreen(quality = 60, maxWidth = 1280, { waylandRdpFal
     await execFileAsync('sh', ['-c', cmd], { env, timeout: 6000 });
 
     // Resize full physical capture smoothly with Pillow if wider than maxWidth (never crops top-left!)
+    let rawWidth = 0;
+    let rawHeight = 0;
+    let outWidth = 0;
+    let outHeight = 0;
     try {
-      await execFileAsync(
+      const { stdout: dimOut } = await execFileAsync(
         'python3',
         [
           '-c',
           `from PIL import Image; im=Image.open("${tmpFile}"); w,h=im.size; ` +
+          `nw,nh=(${mw}, max(1, int(round(h*${mw}/w)))) if w>${mw} else (w,h); ` +
           `resample=getattr(getattr(Image,"Resampling",Image),"LANCZOS",Image.BILINEAR); ` +
-          `im=im.resize((${mw}, max(1, int(round(h*${mw}/w)))), resample) if w>${mw} else im; ` +
-          `im.convert("RGB").save("${tmpFile}", "JPEG", quality=${q})`
+          `im=(im.resize((nw, nh), resample) if (nw,nh)!=(w,h) else im); ` +
+          `im.convert("RGB").save("${tmpFile}", "JPEG", quality=${q}); print(f"{w}x{h}->{nw}x{nh}")`
         ],
         { timeout: 4000 }
       );
+      const dm = /^(\d+)x(\d+)->(\d+)x(\d+)$/.exec(String(dimOut || '').trim());
+      if (dm) {
+        rawWidth = Number(dm[1]);
+        rawHeight = Number(dm[2]);
+        outWidth = Number(dm[3]);
+        outHeight = Number(dm[4]);
+      }
     } catch {
       // keep raw captured file if python3/PIL unavailable
     }
 
     const buf = fs.readFileSync(tmpFile);
     const { width, height } = await linuxScreenSize();
-    return { buffer: buf, width, height };
+    return {
+      buffer: buf,
+      width: outWidth || width,
+      height: outHeight || height,
+      rawWidth: rawWidth || width,
+      rawHeight: rawHeight || height
+    };
   } catch (err) {
     if (String(err.stderr || '').includes('__NO_SCREEN_TOOL__')) {
       throw new Error('Ubuntu chưa có công cụ chụp màn hình. Chạy: sudo apt install -y scrot xdotool xclip');
@@ -1105,7 +1142,20 @@ async function linuxRemoteInput(payload, { waylandRdpFallback = null } = {}) {
         payload
       );
     }
-    const err = new Error('Đích chạy GNOME Wayland — tự chuyển sang RDP 60fps hoặc Wayland Web-RDP bridge.');
+    // Check Wayland-native input tools (ydotool / dotool) before failing cleanly
+    const normWl = normalizeRemoteInputPayload(payload, await linuxScreenSize());
+    try {
+      await execFileAsync('which', ['ydotool'], { env, timeout: 1500 });
+      if (normWl.cmd === 'click' || normWl.cmd === 'dblclick') {
+        await execFileAsync('ydotool', ['click', normWl.button === 'right' ? '0xC1' : '0xC0'], { env, timeout: 2500 });
+        return { ok: true, method: 'ydotool' };
+      }
+      if (normWl.cmd === 'wheel') {
+        await execFileAsync('ydotool', ['mousemove', '--wheel', '-y', String(Number(normWl.delta) > 0 ? 3 : -3)], { env, timeout: 2500 }).catch(() => {});
+        return { ok: true, method: 'ydotool' };
+      }
+    } catch {}
+    const err = new Error('Đích chạy GNOME Wayland — hãy dùng RDP 60fps hoặc Wayland Web-RDP bridge để điều khiển chuột/phím.');
     err.code = 'WAYLAND_NOT_SUPPORTED';
     throw err;
   }
@@ -1128,21 +1178,21 @@ async function linuxRemoteInput(payload, { waylandRdpFallback = null } = {}) {
   if (cmd === 'move') {
     const px = Math.round(Number(norm.nx ?? 0.5) * width);
     const py = Math.round(Number(norm.ny ?? 0.5) * height);
-    await ensureXdotool(['mousemove', '--sync', String(px), String(py)]);
+    await ensureXdotool(['mousemove', String(px), String(py)]);
     return { ok: true };
   }
   if (cmd === 'mousedown' || cmd === 'mouseup') {
     const px = Math.round(Number(norm.nx ?? 0.5) * width);
     const py = Math.round(Number(norm.ny ?? 0.5) * height);
     const btn = norm.button === 'right' ? '3' : norm.button === 'middle' ? '2' : '1';
-    await ensureXdotool(['mousemove', '--sync', String(px), String(py), cmd, btn]);
+    await ensureXdotool(['mousemove', String(px), String(py), cmd, btn]);
     return { ok: true };
   }
   if (cmd === 'click' || cmd === 'dblclick') {
     const px = Math.round(Number(norm.nx ?? 0.5) * width);
     const py = Math.round(Number(norm.ny ?? 0.5) * height);
     const btn = norm.button === 'right' ? '3' : norm.button === 'middle' ? '2' : '1';
-    const args = ['mousemove', '--sync', String(px), String(py), 'click'];
+    const args = ['mousemove', String(px), String(py), 'click'];
     if (cmd === 'dblclick') args.push('--repeat', '2', '--delay', '60');
     args.push(btn);
     await ensureXdotool(args);
@@ -1155,16 +1205,16 @@ async function linuxRemoteInput(payload, { waylandRdpFallback = null } = {}) {
     const y2 = Math.round(Number(norm.toNy ?? 0.5) * height);
     const btn = norm.button === 'right' ? '3' : norm.button === 'middle' ? '2' : '1';
     await ensureXdotool([
-      'mousemove', '--sync', String(x1), String(y1),
+      'mousemove', String(x1), String(y1),
       'mousedown', btn,
-      'mousemove', '--sync', String(x2), String(y2),
+      'mousemove', String(x2), String(y2),
       'mouseup', btn
     ]);
     return { ok: true };
   }
   if (cmd === 'wheel') {
     const btn = Number(norm.delta) > 0 ? '4' : '5';
-    await ensureXdotool(['click', '--repeat', '3', btn]);
+    await ensureXdotool(['click', '--repeat', '3', '--delay', '25', btn]).catch(() => {});
     return { ok: true };
   }
   if (cmd === 'paste' || (cmd === 'type' && (norm.useClipboard || /[^\x20-\x7E]/.test(String(norm.text || ''))))) {

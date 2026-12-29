@@ -1543,7 +1543,10 @@ export async function launchRdpWithCredentials({
   allowRemminaFallback = false,
   platform = process.platform,
   spawnFn = spawn,
-  execFileFn = execFileAsync
+  execFileFn = execFileAsync,
+  probePortFn = null,
+  verifyConnectivity = undefined,
+  verifyAliveMs = undefined
 }) {
   const cleanHost = String(host || '').trim().replace(/[^a-zA-Z0-9._:-]/g, '');
   const cleanPort = Number(port) || (targetPlatform === 'darwin' ? 5900 : 3389);
@@ -1551,6 +1554,27 @@ export async function launchRdpWithCredentials({
   const cleanPass = String(password || '');
   const cleanTitle = String(targetName || cleanHost).replace(/[\r\n"]/g, '').trim() || cleanHost;
   if (!cleanHost) throw new Error('Thiếu địa chỉ IP hoặc Tailscale IP của máy đích.');
+
+  const isMockSpawn = spawnFn !== spawn;
+  const shouldVerifyConn = verifyConnectivity !== undefined ? Boolean(verifyConnectivity) : !isMockSpawn;
+  const aliveWaitMs = verifyAliveMs !== undefined ? Math.max(0, Number(verifyAliveMs) || 0) : (isMockSpawn ? 0 : 1500);
+
+  if (shouldVerifyConn) {
+    const checkPort = typeof probePortFn === 'function'
+      ? probePortFn
+      : (h, p, ms = 1800) => new Promise((resolve) => {
+          const sock = net.createConnection({ host: h, port: Number(p) });
+          const timer = setTimeout(() => { try { sock.destroy(); } catch {} resolve(false); }, ms);
+          sock.once('connect', () => { clearTimeout(timer); try { sock.destroy(); } catch {} resolve(true); });
+          sock.once('error', () => { clearTimeout(timer); try { sock.destroy(); } catch {} resolve(false); });
+        });
+    const reachable = await checkPort(cleanHost, cleanPort, 1800);
+    if (!reachable) {
+      const err = new Error(`Không kết nối được cổng RDP ${cleanHost}:${cleanPort} từ máy này (khác mạng LAN, Tailscale chưa bật hoặc GNOME Remote Desktop chưa mở).`);
+      err.code = 'RDP_PORT_UNREACHABLE';
+      throw err;
+    }
+  }
 
   // Windows Client
   if (platform === 'win32') {
@@ -1642,7 +1666,7 @@ export async function launchRdpWithCredentials({
     });
     const child = spawnFn(freerdpBin, args, {
       detached: true,
-      stdio: [useStdin ? 'pipe' : 'ignore', 'ignore', 'ignore'],
+      stdio: [useStdin ? 'pipe' : 'ignore', 'ignore', aliveWaitMs > 0 ? 'pipe' : 'ignore'],
       env
     });
     if (useStdin && child?.stdin) {
@@ -1650,9 +1674,48 @@ export async function launchRdpWithCredentials({
       child.stdin.write(`${cleanPass}\n`);
       child.stdin.end();
     }
+
+    if (aliveWaitMs > 0 && child && typeof child.once === 'function') {
+      let stderrBuf = '';
+      if (child.stderr && typeof child.stderr.on === 'function') {
+        child.stderr.on('data', (chunk) => {
+          stderrBuf += String(chunk || '');
+          if (stderrBuf.length > 1600) stderrBuf = stderrBuf.slice(-1600);
+        });
+      }
+      const sanitizeErr = (raw) => {
+        let out = String(raw || '').trim();
+        if (cleanPass) out = out.split(cleanPass).join('<redacted>');
+        return out.slice(-400);
+      };
+      const outcome = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (val) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        };
+        const timer = setTimeout(() => finish({ alive: true }), aliveWaitMs);
+        child.once('error', (err) => finish({ alive: false, err }));
+        child.once('exit', (code, signal) => finish({ alive: false, code, signal }));
+      });
+      if (!outcome.alive) {
+        const cleanedStderr = sanitizeErr(stderrBuf || outcome.err?.message || '');
+        const err = new Error(
+          `FreeRDP (${freerdpBin}) thoát sớm (code=${outcome.code ?? outcome.signal ?? 'error'}) khi kết nối ${cleanHost}:${cleanPort}.${cleanedStderr ? ` ${cleanedStderr}` : ''}`
+        );
+        err.code = 'RDP_LAUNCH_FAILED';
+        err.stderr = cleanedStderr;
+        throw err;
+      }
+    }
+
     child?.unref?.();
     return {
       ok: true,
+      verified: aliveWaitMs > 0,
+      pid: child?.pid || null,
       client: freerdpBin,
       target: `${cleanHost}:${cleanPort}`,
       autoLogin: Boolean(cleanUser && cleanPass),
