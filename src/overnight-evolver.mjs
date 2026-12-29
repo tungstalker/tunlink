@@ -18,18 +18,18 @@ const execFileAsync = promisify(execFile);
 
 export const DEFAULT_OVERNIGHT_CONFIG = Object.freeze({
   enabled: true,
-  maxCyclesPerWindow: 48,
+  maxCyclesPerWindow: 72,
   windowMs: 12 * 60 * 60 * 1000,
   consecutiveFailureThreshold: 2,
   cooldownMs: 45 * 60 * 1000,
   maxCyclesStored: 40,
   testTimeoutMs: 45_000,
-  schedulerIntervalMs: 12 * 60 * 1000,
+  schedulerIntervalMs: 8 * 60 * 1000,
   initialDelayMs: 60_000,
   minFreeRamGb: 4,
   maxDiskUsedPercent: DISK_HARD_CAP_PERCENT,
   autonomousDevelopEnabled: true,
-  maxAutonomousReleasesPerWindow: 16
+  maxAutonomousReleasesPerWindow: 24
 });
 
 export const CORE_REGRESSION_TESTS = Object.freeze([

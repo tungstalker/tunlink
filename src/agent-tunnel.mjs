@@ -917,16 +917,18 @@ export class DesktopOutboundTunnelClient {
       out.push(clean);
     };
 
-    const remote = String(peer.remoteUrl || '').trim().replace(/\/+$/, '');
-    if (remote && (!selfPublic || remote !== selfPublic)) {
-      add(remote);
+    // Prefer direct low-latency LAN -> Tailscale -> public remoteUrl fallback
+    // so restarts reconnect quickly without hanging behind a proxy/CF tunnel.
+    const lan = peer.lanUrl || (peer.lanIp ? `http://${peer.lanIp}:${peer.httpPort || 48788}` : '');
+    if (lan) {
+      add(lan);
     }
     if (peer.tailscaleIp) {
       add(`http://${peer.tailscaleIp}:${peer.httpPort || 48788}`);
     }
-    const lan = peer.lanUrl || (peer.lanIp ? `http://${peer.lanIp}:${peer.httpPort || 48788}` : '');
-    if (lan) {
-      add(lan);
+    const remote = String(peer.remoteUrl || '').trim().replace(/\/+$/, '');
+    if (remote && (!selfPublic || remote !== selfPublic)) {
+      add(remote);
     }
     return out;
   }

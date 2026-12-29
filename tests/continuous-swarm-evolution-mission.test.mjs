@@ -20,11 +20,11 @@ describe('Continuous Swarm evolution mission helpers', () => {
     assert.match(SWARM_CONTINUOUS_MISSION_BRIEF, /Linux\/macOS\/Windows/i);
   });
 
-  it('buildSwarmResearchFanOutSubtasks returns 3 independent subtasks with valid weights', () => {
+  it('buildSwarmResearchFanOutSubtasks returns 6 independent subtasks with valid weights', () => {
     const subs = buildSwarmResearchFanOutSubtasks({ snapshot: { onlineNodes: 3, driftedNodes: 0 }, openBugs: [] });
-    assert.equal(subs.length, 3);
-    assert.deepEqual(subs.map((s) => s.id), ['ui-buttons', 'cross-os-config', 'swarm-code-quality']);
-    assert.deepEqual(subs.map((s) => s.weight), ['light', 'heavy', 'heavy']);
+    assert.equal(subs.length, 6);
+    assert.deepEqual(subs.slice(0, 3).map((s) => s.id), ['ui-buttons', 'cross-os-config', 'swarm-code-quality']);
+    assert.deepEqual(subs.slice(0, 3).map((s) => s.weight), ['light', 'heavy', 'heavy']);
     assert.ok(subs.every((s) => s.prompt.length >= 40));
   });
 
@@ -39,10 +39,10 @@ describe('Continuous Swarm evolution mission helpers', () => {
     assert.equal(shouldEscalateNodeOffline({ nodeId: 'node-1', reason: 'LEASE_EXPIRED' }), true);
   });
 
-  it('DEFAULT_OVERNIGHT_CONFIG runs continuously on 12m cadence with initial delay', () => {
-    assert.equal(DEFAULT_OVERNIGHT_CONFIG.schedulerIntervalMs, 12 * 60 * 1000);
-    assert.equal(DEFAULT_OVERNIGHT_CONFIG.maxCyclesPerWindow, 48);
-    assert.equal(DEFAULT_OVERNIGHT_CONFIG.maxAutonomousReleasesPerWindow, 16);
+  it('DEFAULT_OVERNIGHT_CONFIG runs continuously on 8m cadence with initial delay', () => {
+    assert.equal(DEFAULT_OVERNIGHT_CONFIG.schedulerIntervalMs, 8 * 60 * 1000);
+    assert.equal(DEFAULT_OVERNIGHT_CONFIG.maxCyclesPerWindow, 72);
+    assert.equal(DEFAULT_OVERNIGHT_CONFIG.maxAutonomousReleasesPerWindow, 24);
     assert.equal(DEFAULT_OVERNIGHT_CONFIG.initialDelayMs, 60_000);
 
     const ev = new OvernightEvolver({ config: { initialDelayMs: 60_000 } });

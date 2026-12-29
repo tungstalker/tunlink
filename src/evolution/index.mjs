@@ -30,5 +30,6 @@ export {
   selectHealthyFailoverPeersForRequeue,
   SWARM_CONTINUOUS_MISSION_BRIEF,
   buildSwarmResearchFanOutSubtasks,
-  shouldEscalateNodeOffline
+  shouldEscalateNodeOffline,
+  pickStrongestAiNodeForEvolution
 } from './autonomous-rnd.mjs';

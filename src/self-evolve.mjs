@@ -17,7 +17,8 @@ import {
   EvolutionStrikeTracker,
   buildEvolutionEscalationPayload,
   buildAutonomousResearchQuery,
-  migrateLegacySelfEvolveSettings
+  migrateLegacySelfEvolveSettings,
+  pickStrongestAiNodeForEvolution
 } from './evolution/index.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -816,6 +817,19 @@ export class SelfEvolveManager {
   // =========================================================
   // 3. Self-Evolve v2 Pipeline (Worktree + 3-Round Repair + Review/Canary)
   // =========================================================
+  async _resolveBestAiTarget(cfg = {}) {
+    const rawNode = String(cfg?.leadAi?.nodeId || '').trim();
+    const isAuto = !rawNode || rawNode === '__auto__' || rawNode === 'auto';
+    if (isAuto && typeof this.swarm?.getLinkedNodes === 'function') {
+      try {
+        const nodes = await this.swarm.getLinkedNodes({ includeHubSiblings: true });
+        const best = pickStrongestAiNodeForEvolution(nodes, cfg?.nodeId);
+        if (best?.targetNodeId) return best;
+      } catch {}
+    }
+    return resolveSelfEvolveAiTarget(cfg);
+  }
+
   async runSelfHealV2(issueId, { mode = null, maxRounds = 3, autoPublish = null } = {}) {
     const diskGuard = this._checkDiskCap();
     if (!diskGuard.allowed) {
@@ -880,7 +894,7 @@ export class SelfEvolveManager {
         '\nTrả về JSON: {"readFiles":["tối đa 3 đường dẫn"], "searchTerms":["tên hàm/biến/route cần tìm nếu file dài"], "hypothesis":"..."}'
       ].filter(Boolean).join('\n');
 
-      const aiTarget = resolveSelfEvolveAiTarget(cfg);
+      const aiTarget = await this._resolveBestAiTarget(cfg);
       let locJson = null;
       try {
         const locResp = await this.swarm.callNodeAi({
@@ -1358,7 +1372,7 @@ export class SelfEvolveManager {
         '\nTrả về DUY NHẤT JSON: {"readFiles":["tối đa 3 đường dẫn file liên quan nhất"],"hypothesis":"nguyên nhân dự đoán"}'
       ].filter(Boolean).join('\n');
 
-      const aiTarget = resolveSelfEvolveAiTarget(cfg);
+      const aiTarget = await this._resolveBestAiTarget(cfg);
       const locResp = await this.swarm.callNodeAi({
         targetNodeId: aiTarget.targetNodeId,
         engine: aiTarget.engine,
@@ -1589,7 +1603,7 @@ export class SelfEvolveManager {
 
     if (this.swarm && typeof this.swarm.callNodeAi === 'function') {
       const cfg = this.getConfig ? this.getConfig() : {};
-      const aiTarget = resolveSelfEvolveAiTarget(cfg);
+      const aiTarget = await this._resolveBestAiTarget(cfg);
       const prompt = [
         'Bạn là kiến trúc sư tiến hóa tự động của TunLink (Node.js ESM).',
         `Số lỗi đang mở: ${openBugs.length}`,

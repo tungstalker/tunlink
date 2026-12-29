@@ -3,7 +3,8 @@ import {
   selectHealthyFailoverPeersForRequeue,
   SWARM_CONTINUOUS_MISSION_BRIEF,
   buildSwarmResearchFanOutSubtasks,
-  shouldEscalateNodeOffline
+  shouldEscalateNodeOffline,
+  pickStrongestAiNodeForEvolution
 } from './evolution/index.mjs';
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
@@ -571,7 +572,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.302';
+let APP_VERSION = '5.25.303';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -6040,7 +6041,9 @@ overnightEvolver = new OvernightEvolver({
     let fanOutInsights = '';
     if (swarm && typeof swarm.runParallelFanOut === 'function') {
       try {
-        const subtasks = buildSwarmResearchFanOutSubtasks({ snapshot });
+        const linked = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
+        const strongest = pickStrongestAiNodeForEvolution(linked, config.nodeId);
+        const subtasks = buildSwarmResearchFanOutSubtasks({ snapshot, strongestNodeId: strongest.targetNodeId });
         const fan = await swarm.runParallelFanOut({
           rootTaskId: `rnd-${Date.now()}`,
           subtasks,

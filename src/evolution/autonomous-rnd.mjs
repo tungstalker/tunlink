@@ -138,10 +138,59 @@ export function selectHealthyFailoverPeersForRequeue(nodes = [], previousNodeId 
 export const SWARM_CONTINUOUS_MISSION_BRIEF =
   'Ensure UX simplicity with 100% working buttons, modals, and forms. Research deep Linux/macOS/Windows configurations for sensible auto-configs. Maintain clean modular code (Layer-2/3 only, strict boundaries, zero broken updates).';
 
-export function buildSwarmResearchFanOutSubtasks({ snapshot = {}, openBugs = [] } = {}) {
+export function pickStrongestAiNodeForEvolution(nodes = [], selfNodeId = '') {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const qualifying = list.filter((n) => {
+    if (!n || typeof n !== 'object' || n.online === false) return false;
+    if (typeof n.nodeId !== 'string' || !n.nodeId.trim()) return false;
+    const engines = Array.isArray(n.detected_engines) ? n.detected_engines : [];
+    const hasSplash = Boolean(n.splashAvailable || engines.some((e) => e?.running && String(e.type).toLowerCase() === 'splash'));
+    const hasOmlx = Boolean(n.omlxAvailable || engines.some((e) => e?.running && String(e.type).toLowerCase() === 'omlx'));
+    const hasOther = Boolean(n.ollama?.available || n.lmstudioAvailable || n.unsloth?.available || engines.some((e) => e?.running));
+    return hasSplash || hasOmlx || hasOther;
+  });
+
+  if (qualifying.length === 0) {
+    return { targetNodeId: String(selfNodeId || ''), engine: 'local-ai', model: '', maxConcurrency: 1, nodeName: '' };
+  }
+
+  let best = null;
+  let bestScore = -1;
+  for (const n of qualifying) {
+    const engines = Array.isArray(n.detected_engines) ? n.detected_engines : [];
+    const hasSplash = Boolean(n.splashAvailable || engines.some((e) => e?.running && String(e.type).toLowerCase() === 'splash'));
+    const hasOmlx = Boolean(n.omlxAvailable || engines.some((e) => e?.running && String(e.type).toLowerCase() === 'omlx'));
+    const vram = Number(n.gpu?.vramGb || n.vramGb || (n.platform === 'darwin' && n.ram?.totalGb ? Math.round(n.ram.totalGb * 0.75) : 0));
+    const conc = Math.max(1, Number(n.maxConcurrency || n.splashConcurrency || (hasSplash ? 4 : 1)));
+    const score = vram * 3 + conc * 20 + (hasSplash ? 120 : hasOmlx ? 100 : 0) + (n.ollama?.available ? 20 : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      best = n;
+    }
+  }
+
+  const engines = Array.isArray(best.detected_engines) ? best.detected_engines : [];
+  const hasSplash = Boolean(best.splashAvailable || engines.some((e) => e?.running && String(e.type).toLowerCase() === 'splash'));
+  const hasOmlx = Boolean(best.omlxAvailable || engines.some((e) => e?.running && String(e.type).toLowerCase() === 'omlx'));
+  const conc = Math.max(1, Number(best.maxConcurrency || best.splashConcurrency || (hasSplash ? 4 : 1)));
+  const engine = hasSplash ? 'splash' : (hasOmlx ? 'omlx' : 'local-ai');
+  const model = hasSplash ? (best.splashModels?.[0] || best.activeModel || '') : (best.activeModel || '');
+
+  return {
+    targetNodeId: best.nodeId.trim(),
+    engine,
+    model: String(model || ''),
+    maxConcurrency: conc,
+    nodeName: String(best.nodeName || best.nodeId)
+  };
+}
+
+export function buildSwarmResearchFanOutSubtasks({ snapshot = {}, openBugs = [], strongestNodeId = '' } = {}) {
   const hint = snapshot && typeof snapshot === 'object'
     ? ` (online=${Number(snapshot.onlineNodes || 0)}, drifted=${Number(snapshot.driftedNodes || 0)}, openBugs=${Array.isArray(openBugs) ? openBugs.length : 0})`
     : '';
+  const pin = String(strongestNodeId || '').trim();
+  const withPin = (sub) => (pin ? { ...sub, targetNodeId: pin } : sub);
   return [
     {
       id: 'ui-buttons',
@@ -150,20 +199,41 @@ export function buildSwarmResearchFanOutSubtasks({ snapshot = {}, openBugs = [] 
       prompt:
         `Audit interactive UI elements (buttons, modals, forms) for simplicity and reliability${hint}. Ensure safe JSON error handling, graceful fallback states, and zero broken user flows.`
     },
-    {
+    withPin({
       id: 'cross-os-config',
       title: 'Cross-Platform OS Configuration & Auto-Detection',
       weight: 'heavy',
       prompt:
         'Research Linux/macOS/Windows system configurations for AI engines. Verify sensible auto-detected defaults for paths, VRAM, power management, updater strategies, and tunnel reconnect with zero platform regressions.'
-    },
+    }),
     {
       id: 'swarm-code-quality',
       title: 'Swarm Routing, Lease Failover & Layer-2/3 Code Quality',
       weight: 'heavy',
       prompt:
         'Review swarm routing, lease failover, and anti-ban external API rotation. Maintain modular Layer-2/3 architecture with strict boundaries, zero leaked secrets, and smooth multi-node task distribution.'
-    }
+    },
+    withPin({
+      id: 'm6-deep-ui-ux',
+      title: 'Deep UI/UX Polish & Responsive Flows',
+      weight: 'heavy',
+      prompt:
+        'Analyze desktop and mobile UX across Home, Swarm Chat, Products, Hub, and Mobile AI pages. Identify dead buttons, stuck loading states, confusing labels, and propose concrete zero-regression improvements.'
+    }),
+    withPin({
+      id: 'm6-3os-installers',
+      title: '3-OS Installer, Launchd/Systemd & Zero-Brick Updates',
+      weight: 'heavy',
+      prompt:
+        'Review Linux systemd, macOS launchd/sudoers/Splash/oMLX, and Windows PowerShell/AV-lock edge cases. Propose safe auto-configs so TunLink installs cleanly and never bricks after auto-update.'
+    }),
+    withPin({
+      id: 'm6-model-vram-perf',
+      title: 'Model Selection, VRAM Budget & Throughput Tuning',
+      weight: 'heavy',
+      prompt:
+        'Optimize local model routing, 90% VRAM-fit guard, dynamic context sizing, and parallel concurrency scheduling across Apple Silicon unified memory and discrete NVIDIA GPUs for maximum throughput.'
+    })
   ];
 }
 
