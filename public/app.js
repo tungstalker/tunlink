@@ -22606,12 +22606,12 @@ window.saveAutoProvisionConfig = async function (btnEl = null) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) throw new Error(data.error || 'Không lưu được cấu hình tự động');
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) throw new Error(data?.error || `Không lưu được cấu hình tự động (HTTP ${res.status})`);
     showToast('✅ Đã lưu & cập nhật cấu hình sẵn cho GPT4All, Hermes và OpenClaw!');
     await refreshEcosystemState();
   } catch (err) {
-    showToast(`❌ ${err.message}`);
+    showToast(`❌ ${err?.message || 'Đã xảy ra lỗi không xác định'}`);
   } finally {
     if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
   }
@@ -22626,16 +22626,16 @@ window.runSwarmAutoProvision = async function (installMissing = true, btnEl = nu
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ installMissing: Boolean(installMissing), pushToPeers: true })
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) throw new Error(data.error || 'Tự động cài/cấu hình gặp lỗi');
-    if (meshData && data.ecosystem) { meshData.ecosystem = data.ecosystem; lastEcoFp = ''; renderEcosystemPanel(); }
-    const peerNote = Array.isArray(data.run?.peerResults) && data.run.peerResults.length
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) throw new Error(data?.error || `Tự động cài/cấu hình gặp lỗi (HTTP ${res.status})`);
+    if (meshData && data?.ecosystem) { meshData.ecosystem = data.ecosystem; lastEcoFp = ''; renderEcosystemPanel(); }
+    const peerNote = Array.isArray(data?.run?.peerResults) && data.run.peerResults.length
       ? ` (+${data.run.peerResults.filter((p) => p.ok).length}/${data.run.peerResults.length} máy Swarm)`
       : '';
     showToast(`✅ Swarm đã tự cài & cấu hình sẵn GPT4All, Hermes, OpenClaw${peerNote}!`);
     await refreshEcosystemState();
   } catch (err) {
-    showToast(`❌ ${err.message}`);
+    showToast(`❌ ${err?.message || 'Đã xảy ra lỗi không xác định'}`);
   } finally {
     if (btnEl) { btnEl.disabled = false; btnEl.textContent = origText; }
   }

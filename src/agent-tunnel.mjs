@@ -824,7 +824,7 @@ export function resolveOutboundWebSocketCtor() {
 // Allows newly joined PCs without a public tunnel to connect outbound to Hub's /api/agent/ws!
 // =========================================================
 export class DesktopOutboundTunnelClient {
-  constructor({ getConfig, getLocalProfile, isPeerAllowed, onHello = null, wsCtor = null, pingIntervalMs = 8000, pongTimeoutMs = 20000 } = {}) {
+  constructor({ getConfig, getLocalProfile, isPeerAllowed, onHello = null, wsCtor = null, pingIntervalMs = 8000, pongTimeoutMs = 20000, connectTimeoutMs = 12000 } = {}) {
     this.getConfig = getConfig;
     this.getLocalProfile = getLocalProfile;
     this.isPeerAllowed = isPeerAllowed;
@@ -832,6 +832,7 @@ export class DesktopOutboundTunnelClient {
     this.wsCtor = wsCtor;
     this.pingIntervalMs = Math.max(20, Number(pingIntervalMs) || 8000);
     this.pongTimeoutMs = Math.max(50, Number(pongTimeoutMs) || 20000);
+    this.connectTimeoutMs = Math.max(1000, Number(connectTimeoutMs) || 12000);
     this.connections = new Map(); // peerNodeId -> state
     this.scanTimer = null;
     this.stopped = false;
@@ -862,6 +863,8 @@ export class DesktopOutboundTunnelClient {
   closeConnection(peerId, st, { sendBye = false, reason = 'closed' } = {}) {
     if (!st) return;
     clearTimeout(st.reconnectTimer);
+    clearTimeout(st.connectTimer);
+    st.connectTimer = null;
     clearInterval(st.pingTimer);
     clearInterval(st.profileTimer);
     if (st.ws) {
@@ -979,6 +982,7 @@ export class DesktopOutboundTunnelClient {
       ws: null,
       backoffMs: 2000,
       reconnectTimer: null,
+      connectTimer: null,
       pingTimer: null,
       profileTimer: null
     };
@@ -994,6 +998,8 @@ export class DesktopOutboundTunnelClient {
     const onClosed = () => {
       if (closed) return;
       closed = true;
+      clearTimeout(st.connectTimer);
+      st.connectTimer = null;
       clearInterval(st.pingTimer);
       clearInterval(st.profileTimer);
       st.pingTimer = null;
@@ -1007,7 +1013,17 @@ export class DesktopOutboundTunnelClient {
     try {
       ws = new WsCtor(wsUrl);
       st.ws = ws;
+      st.connectTimer = setTimeout(() => {
+        if (!closed && st.ws === ws && !st.openedOnce) {
+          console.warn(`[TunLink TunnelClient] Quá hạn bắt tay WebSocket tới ${peerId} (${targetBase}, ${this.connectTimeoutMs}ms), thử lại...`);
+          try { ws.close(); } catch {}
+          onClosed();
+        }
+      }, this.connectTimeoutMs);
+      if (typeof st.connectTimer.unref === 'function') st.connectTimer.unref();
     } catch {
+      clearTimeout(st.connectTimer);
+      st.connectTimer = null;
       this.scheduleReconnect(peerId, st, sharedSecret);
       return;
     }
@@ -1029,6 +1045,8 @@ export class DesktopOutboundTunnelClient {
     };
 
     ws.addEventListener('open', () => {
+      clearTimeout(st.connectTimer);
+      st.connectTimer = null;
       st.openedOnce = true;
       st.lastRxAt = Date.now();
       st.backoffMs = 2000;
