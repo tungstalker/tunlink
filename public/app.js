@@ -10575,19 +10575,20 @@ function renderDownloadModalBody(osKey) {
       <p class="muted small-text" style="margin:0;">🍎 <strong>macOS (Apple Silicon / Intel):</strong> Dán 1 dòng vào Terminal/SSH — nhập mật khẩu Admin 1 lần ngay đầu, tự cài trọn gói <strong>Node.js 20 LTS</strong>, <code>TunLink.app</code>, Auto-Update nền như Ubuntu &amp; mở dùng ngay:</p>
       <div class="download-cmd-box">
         <code id="dl-modal-cmd">${escapeHtml(cmd)}</code>
-        <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd').textContent, '📋 Đã copy lệnh cài trọn gói macOS!')">📋 Copy</button>
+        <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd').textContent, '📋 Đã copy lệnh cài trọn gói macOS!'); const b=this; const o=b.textContent; b.textContent='✅ Đã copy!'; setTimeout(()=>{ b.textContent=o; }, 2000);">📋 Copy</button>
       </div>
       <div class="download-cmd-box">
         <code id="dl-modal-cmd-mac-gh">${escapeHtml(ghCmd)}</code>
-        <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd-mac-gh').textContent, '📋 Đã copy lệnh cài trọn gói macOS từ GitHub!')">📋 Copy GH</button>
+        <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd-mac-gh').textContent, '📋 Đã copy lệnh cài trọn gói macOS từ GitHub!'); const b=this; const o=b.textContent; b.textContent='✅ Đã copy!'; setTimeout(()=>{ b.textContent=o; }, 2000);">📋 Copy GH</button>
       </div>
       <div class="btn-group" style="flex-wrap:wrap;">
         <a href="/download/macos-dmg" download="TunLink-Desktop-macos-universal.dmg" class="btn btn-primary btn-xs">🏠 Tải từ Host (.dmg)</a>
         <a href="/download/macos-dmg?source=github" download="TunLink-Desktop-macos-universal.dmg" class="btn btn-secondary btn-xs">🐙 .dmg từ GitHub</a>
         <a href="/download/setup-macos.sh" download="setup-macos.sh" class="btn btn-secondary btn-xs">⬇️ setup-macos.sh</a>
         <a href="/download/uninstall-macos.sh" download="uninstall-macos.sh" class="btn btn-ghost btn-xs">🗑️ uninstall-macos.sh</a>
-        <a href="${zipUrl}" class="btn btn-ghost btn-xs">📦 Tải ZIP từ GitHub</a>
-      </div>`;
+        <a href="/download/source-zip" download="TunLink-main.zip" class="btn btn-ghost btn-xs">📦 Tải ZIP từ GitHub</a>
+      </div>
+      <div class="muted small-text" style="margin:0;">💡 Nếu Safari chưa tự tải: vào <strong>Safari → Settings → Websites → Downloads → chọn Allow</strong> (hoặc dán lệnh 1 dòng trên vào Terminal để cài trọn gói nhanh nhất).</div>`;
   } else {
     const apkUrl = `${origin}/tunlink-agent.apk`;
     const ghApkUrl = 'https://github.com/tungstalker/tunlink/releases/download/mobile-latest/tunlink-agent.apk';
@@ -12463,6 +12464,12 @@ function handleNativeOrBrowserDownloadClick(e) {
     || ((navigator.vendor || '').includes('Apple') && !/CriOS|FxiOS|EdgiOS/i.test(navigator.userAgent || ''));
   const isApkDownload = /\.apk($|\?)/i.test(parsedUrl.pathname) || parsedUrl.pathname.endsWith('/api/mobile/apk');
   const isGithubSource = parsedUrl.searchParams.get('source') === 'github';
+  if (isSafariBrowser && !isCrossOrigin && parsedUrl.pathname.startsWith('/download/')) {
+    e.preventDefault();
+    showToast(`⬇️ Đang tải ${fileName} — nếu Safari hỏi "Allow downloads", hãy bấm Allow (hoặc chuột phải → Download Linked File).`);
+    window.location.href = parsedUrl.href;
+    return;
+  }
   if (isCrossOrigin || isMobileBrowser || isSafariBrowser || isApkDownload || isGithubSource) {
     showToast(`⬇️ Trình duyệt đang tải ${fileName} — kiểm tra thanh thông báo / thư mục Downloads.`);
     return;

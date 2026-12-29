@@ -104,6 +104,8 @@ test('All-in-one install-macos.sh, setup-macos.sh, updater, admin-privilege, and
   assert.match(installMac, /SUDO_KEEPALIVE_PID/);
   assert.match(installMac, /nodejs\.org\/dist\/latest-v20\.x/);
   assert.match(installMac, /ditto -x -k/);
+  assert.match(installMac, /fetch --depth 1 origin main/);
+  assert.match(installMac, /reset --hard FETCH_HEAD/);
   assert.match(installMac, /bash setup-macos\.sh/);
 
   const setupMac = fs.readFileSync(path.join(ROOT_DIR, 'setup-macos.sh'), 'utf8');
@@ -125,6 +127,8 @@ test('All-in-one install-macos.sh, setup-macos.sh, updater, admin-privilege, and
 
   const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
   assert.match(appJs, /isSafariBrowser/);
+  assert.match(appJs, /window\.location\.href = parsedUrl\.href;/);
+  assert.match(appJs, /\/download\/source-zip/);
   assert.doesNotMatch(appJs, /\/download\/macos-dmg\?source=github"[^>]*target="_blank"/);
 
   const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
@@ -262,6 +266,9 @@ test('Server /download routes expose Ubuntu & macOS desktop app installers', asy
     const dmgRes = await fetch(`${baseUrl}/download/macos-dmg`, { redirect: 'manual' });
     assert.ok(dmgRes.status === 200 || dmgRes.status === 302, `/download/macos-dmg returned ${dmgRes.status}`);
     if (dmgRes.status === 200) {
+      assert.equal(dmgRes.headers.get('content-type'), 'application/x-apple-diskimage');
+      assert.equal(dmgRes.headers.get('cache-control'), 'private, no-cache, must-revalidate');
+      assert.equal(dmgRes.headers.get('cdn-cache-control'), 'no-store');
       assert.match(dmgRes.headers.get('content-disposition') || '', /attachment;\s*filename="TunLink-Desktop-macos-universal\.dmg"/);
       assert.equal((dmgRes.headers.get('x-content-type-options') || '').toLowerCase(), 'nosniff');
     } else if (dmgRes.status === 302) {

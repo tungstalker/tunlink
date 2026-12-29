@@ -528,7 +528,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.259';
+let APP_VERSION = '5.25.260';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -32082,10 +32082,10 @@ async function handleRequestInner(req, res) {
         ['/download/TunLink-Desktop-amd64.deb', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-amd64.deb'), name: 'TunLink-Desktop-amd64.deb' }],
         ['/download/linux-tar', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-linux-x86_64.tar.gz'), name: 'TunLink-Desktop-linux-x86_64.tar.gz' }],
         ['/download/TunLink-Desktop-linux-x86_64.tar.gz', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-linux-x86_64.tar.gz'), name: 'TunLink-Desktop-linux-x86_64.tar.gz' }],
-        ['/download/macos-dmg', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.dmg'), name: 'TunLink-Desktop-macos-universal.dmg' }],
-        ['/download/TunLink-Desktop-macos-universal.dmg', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.dmg'), name: 'TunLink-Desktop-macos-universal.dmg' }],
-        ['/download/macos-zip', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.zip'), name: 'TunLink-Desktop-macos-universal.zip' }],
-        ['/download/TunLink-Desktop-macos-universal.zip', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.zip'), name: 'TunLink-Desktop-macos-universal.zip' }],
+        ['/download/macos-dmg', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.dmg'), name: 'TunLink-Desktop-macos-universal.dmg', contentType: 'application/x-apple-diskimage' }],
+        ['/download/TunLink-Desktop-macos-universal.dmg', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.dmg'), name: 'TunLink-Desktop-macos-universal.dmg', contentType: 'application/x-apple-diskimage' }],
+        ['/download/macos-zip', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.zip'), name: 'TunLink-Desktop-macos-universal.zip', contentType: 'application/zip' }],
+        ['/download/TunLink-Desktop-macos-universal.zip', { rel: path.join('desktop', 'dist', 'TunLink-Desktop-macos-universal.zip'), name: 'TunLink-Desktop-macos-universal.zip', contentType: 'application/zip' }],
         ['/download/desktop-version.json', { rel: path.join('desktop', 'dist', 'desktop-version.json'), name: 'desktop-version.json', contentType: 'application/json; charset=utf-8' }]
       ]);
       const dlSlotMatch = parseSlotRoute(pathname);
@@ -32389,6 +32389,12 @@ async function handleRequestInner(req, res) {
       var isSafari = /^((?!chrome|chromium|crios|fxios|edg|opr|android).)*safari/i.test(navigator.userAgent || '') || ((navigator.vendor || '').indexOf('Apple') !== -1 && !/CriOS|FxiOS|EdgiOS/i.test(navigator.userAgent || ''));
       var isApk = new RegExp('\\\\.apk($|\\\\?)', 'i').test(parsed.pathname) || parsed.pathname.indexOf('/api/mobile/apk') !== -1;
       var isGithubSource = parsed.search.indexOf('source=github') !== -1;
+      if (isSafari && !isCrossOrigin && parsed.pathname.indexOf('/download/') === 0) {
+        e.preventDefault();
+        showDlToast('⬇️ Đang tải ' + fname + ' — nếu Safari hỏi "Allow downloads", hãy bấm Allow.');
+        window.location.href = fullUrl;
+        return;
+      }
       if (isCrossOrigin || isMobile || isApk || isSafari || isGithubSource) {
         showDlToast('⬇️ Trình duyệt đang tải ' + fname + ' — xem thanh thông báo / thư mục Downloads.');
         return;
@@ -32466,7 +32472,7 @@ async function handleRequestInner(req, res) {
                 'Content-Disposition': buildAttachmentDisposition(fileName),
                 'X-Content-Type-Options': 'nosniff',
                 'X-TunLink-Source': 'github-proxy',
-                'Cache-Control': 'no-store',
+                'Cache-Control': 'private, no-cache, must-revalidate',
                 'CDN-Cache-Control': 'no-store'
               };
               const upLen = upRes.headers.get('content-length');
@@ -32499,13 +32505,17 @@ async function handleRequestInner(req, res) {
             'Accept-Ranges': 'bytes',
             'X-Content-Type-Options': 'nosniff',
             'X-TunLink-Source': 'host',
-            'Cache-Control': 'no-store',
+            'Cache-Control': 'private, no-cache, must-revalidate',
             'CDN-Cache-Control': 'no-store'
           });
           return req.method === 'HEAD' ? res.end() : fs.createReadStream(fpath).pipe(res);
         }
         const rawGithubUrl = `https://raw.githubusercontent.com/tungstalker/tunlink/main/${relFile.replace(/\\/g, '/')}`;
         return await proxyGithubDownloadOrRedirect(rawGithubUrl, fname, 'application/octet-stream');
+      }
+      if (downloadPath === '/download/source-zip') {
+        const ghZipUrl = 'https://github.com/tungstalker/tunlink/archive/refs/heads/main.zip';
+        return await proxyGithubDownloadOrRedirect(ghZipUrl, 'TunLink-main.zip', 'application/zip');
       }
       if (desktopReleaseFiles.has(downloadPath)) {
         const entry = desktopReleaseFiles.get(downloadPath);
@@ -32520,7 +32530,7 @@ async function handleRequestInner(req, res) {
             'Accept-Ranges': 'bytes',
             'X-Content-Type-Options': 'nosniff',
             'X-TunLink-Source': 'host',
-            'Cache-Control': 'no-store',
+            'Cache-Control': 'private, no-cache, must-revalidate',
             'CDN-Cache-Control': 'no-store'
           });
           return req.method === 'HEAD' ? res.end() : fs.createReadStream(fpath).pipe(res);

@@ -266,7 +266,11 @@ if [ -n "$GIT_BIN" ]; then
   echo "[OK] Git: $("$GIT_BIN" --version) ($GIT_BIN)"
   if [ -d "$TARGET_DIR/.git" ]; then
     echo "[*] Đang cập nhật mã nguồn hiện có tại $TARGET_DIR..."
-    run_as_real_user "$GIT_BIN" -C "$TARGET_DIR" pull --ff-only || true
+    if run_as_real_user "$GIT_BIN" -C "$TARGET_DIR" fetch --depth 1 origin main; then
+      run_as_real_user "$GIT_BIN" -C "$TARGET_DIR" reset --hard FETCH_HEAD
+    else
+      run_as_real_user "$GIT_BIN" -C "$TARGET_DIR" pull --ff-only || true
+    fi
   else
     if [ -d "$TARGET_DIR" ] && [ -d "$TARGET_DIR/data" ]; then
       echo "[*] Phát hiện thư mục TunLink đã có data/ nhưng chưa có .git — tải bản mới & giữ nguyên data/..."
