@@ -500,12 +500,17 @@ test('buildLinuxRdpLaunchArgs and buildRdpFileContent support multiMonitor, span
     password: 'pw',
     targetName: 'PC',
     multiMonitor: true,
+    fitWidth: 1800,
+    fitHeight: 1050,
     monitors: '0,1'
   });
-  assert.ok(multiArgs.includes('/multimon'));
-  assert.ok(multiArgs.includes('+f'));
-  assert.ok(multiArgs.includes('/floatbar:sticky:off,default:visible,show:fullscreen'));
-  assert.ok(multiArgs.includes('/monitors:0,1'));
+  assert.ok(multiArgs.includes('+decorations'));
+  assert.ok(multiArgs.includes('+workarea'));
+  assert.ok(multiArgs.includes('/smart-sizing:1800x1050'));
+  assert.ok(!multiArgs.includes('+f'));
+  assert.ok(!multiArgs.includes('/f'));
+  assert.ok(!multiArgs.includes('+span'));
+  assert.ok(!multiArgs.includes('/dynamic-resolution'));
 
   const spanArgs = buildLinuxRdpLaunchArgs({
     host: '192.168.1.5',
@@ -516,8 +521,12 @@ test('buildLinuxRdpLaunchArgs and buildRdpFileContent support multiMonitor, span
     fitWidth: 1800,
     fitHeight: 1050
   });
-  assert.ok(spanArgs.includes('+span'));
+  assert.ok(spanArgs.includes('+decorations'));
+  assert.ok(spanArgs.includes('+workarea'));
   assert.ok(spanArgs.includes('/smart-sizing:1800x1050'));
+  assert.ok(!spanArgs.includes('+f'));
+  assert.ok(!spanArgs.includes('/f'));
+  assert.ok(!spanArgs.includes('+span'));
   assert.ok(!spanArgs.includes('/dynamic-resolution'));
 
   const fitArgs = buildLinuxRdpLaunchArgs({
@@ -529,8 +538,12 @@ test('buildLinuxRdpLaunchArgs and buildRdpFileContent support multiMonitor, span
     fitWidth: 1800,
     fitHeight: 1050
   });
+  assert.ok(fitArgs.includes('+decorations'));
   assert.ok(fitArgs.includes('+workarea'));
   assert.ok(fitArgs.includes('/smart-sizing:1800x1050'));
+  assert.ok(!fitArgs.includes('+f'));
+  assert.ok(!fitArgs.includes('/f'));
+  assert.ok(!fitArgs.includes('+span'));
   assert.ok(!fitArgs.includes('/dynamic-resolution'));
 
   const fullArgs = buildLinuxRdpLaunchArgs({
@@ -569,4 +582,16 @@ test('v5.25.257 wires /api/glass/magic-link, GLASS_NEEDS_WEBRTC_OR_VPN, remoteWe
   assert.match(appJs, /btn-remote-rdp-multimon/);
   assert.match(appJs, /btn-remote-rdp-span/);
   assert.match(appJs, /rdp-display-mode/);
+
+  // v5.25.262 embedded RDP viewer + floating control bar + monitorsList forwarding
+  const integrationsMjs = fs.readFileSync(path.join(ROOT, 'src/integrations.mjs'), 'utf8');
+  const gtkPy = fs.readFileSync(path.join(ROOT, 'desktop/linux/tunlink-desktop-gtk.py'), 'utf8');
+  const viewerPy = fs.readFileSync(path.join(ROOT, 'desktop/linux/tunlink-rdp-viewer.py'), 'utf8');
+  assert.match(integrationsMjs, /tunlink-rdp-viewer\.py/);
+  assert.match(gtkPy, /tunlink-rdp-viewer\.py/);
+  assert.match(serverMjs, /monitorsList/);
+  assert.match(appJs, /monitorsList/);
+  assert.match(viewerPy, /compute_viewport_transform/);
+  assert.match(viewerPy, /Tắt RDP/);
+  assert.match(viewerPy, /Thoát Full/);
 });

@@ -531,7 +531,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.261';
+let APP_VERSION = '5.25.262';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -19606,6 +19606,7 @@ async function handleRequestInner(req, res) {
         }
         try {
           const rdpDisplay = normalizeRdpDisplayOptions(body);
+          const monitorsList = Array.isArray(body.monitorsList) ? body.monitorsList : [];
           const launched = await launchRdpWithCredentials({
             host: connectHost,
             port: connectPort,
@@ -19621,6 +19622,8 @@ async function handleRequestInner(req, res) {
             smartSizing: rdpDisplay.smartSizing,
             fitWidth: rdpDisplay.fitWidth || 0,
             fitHeight: rdpDisplay.fitHeight || 0,
+            monitorsList,
+            displayMode: rdpDisplay.displayMode,
             verifyConnectivity: true,
             verifyAliveMs: tunneledViaHub ? 1800 : 1500
           });
@@ -24245,6 +24248,20 @@ async function handleRequestInner(req, res) {
             });
           }
           const rdpDisplay = normalizeRdpDisplayOptions(body);
+          let monitorsList = Array.isArray(body.monitorsList) ? body.monitorsList : [];
+          if (monitorsList.length === 0) {
+            try {
+              if (resolved.isSelf) {
+                monitorsList = await listDesktopMonitors({ force: false });
+              } else {
+                const mr = await peerFetch(resolved, '/api/remote/monitors', { timeoutMs: 3000 });
+                if (mr.ok) {
+                  const md = await mr.json().catch(() => null);
+                  if (Array.isArray(md?.monitors)) monitorsList = md.monitors;
+                }
+              }
+            } catch {}
+          }
           const extraQs = `${rdpDisplay.multiMonitor ? '&multimon=1' : ''}${rdpDisplay.spanMonitors ? '&span=1' : ''}`;
           const rdpFileUrl = `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(resolvedNodeId)}&host=${encodeURIComponent(host)}&port=${encodeURIComponent(String(port))}&username=${encodeURIComponent(username)}${extraQs}`;
           if (clientSideOnly || resolved.isSelf) {
@@ -24262,6 +24279,7 @@ async function handleRequestInner(req, res) {
               password,
               autoLogin: Boolean(username && password),
               ...rdpDisplay,
+              monitorsList,
               rdpFileReady: true,
               rdpFileUrl,
               nodeName
@@ -24293,7 +24311,9 @@ async function handleRequestInner(req, res) {
               monitors: rdpDisplay.monitors,
               smartSizing: rdpDisplay.smartSizing,
               fitWidth: rdpDisplay.fitWidth || 0,
-              fitHeight: rdpDisplay.fitHeight || 0
+              fitHeight: rdpDisplay.fitHeight || 0,
+              monitorsList,
+              displayMode: rdpDisplay.displayMode
             });
             return sendJson(res, 200, {
               ...launched,
@@ -24683,6 +24703,20 @@ async function handleRequestInner(req, res) {
         }
 
         const rdpDisplay = normalizeRdpDisplayOptions(body);
+        let monitorsList = Array.isArray(body.monitorsList) ? body.monitorsList : [];
+        if (monitorsList.length === 0) {
+          try {
+            if (resolved.isSelf) {
+              monitorsList = await listDesktopMonitors({ force: false });
+            } else {
+              const mr = await peerFetch(resolved, '/api/remote/monitors', { timeoutMs: 3000 });
+              if (mr.ok) {
+                const md = await mr.json().catch(() => null);
+                if (Array.isArray(md?.monitors)) monitorsList = md.monitors;
+              }
+            }
+          } catch {}
+        }
         const extraQs = `${rdpDisplay.multiMonitor ? '&multimon=1' : ''}${rdpDisplay.spanMonitors ? '&span=1' : ''}`;
         const rdpFileUrl = `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(node?.nodeId || body.targetNodeId)}&host=${encodeURIComponent(host)}&port=${encodeURIComponent(String(port))}&username=${encodeURIComponent(username)}${extraQs}`;
         if (resolved.isSelf || !localViewer || mode === 'file' || mode === 'info') {
@@ -24697,6 +24731,7 @@ async function handleRequestInner(req, res) {
             password,
             autoLogin: Boolean(username && password),
             ...rdpDisplay,
+            monitorsList,
             rdpFileReady: true,
             rdpFileUrl,
             nodeName: node?.nodeName || peer?.nodeName || config.nodeName,
@@ -24718,7 +24753,9 @@ async function handleRequestInner(req, res) {
           monitors: rdpDisplay.monitors,
           smartSizing: rdpDisplay.smartSizing,
           fitWidth: rdpDisplay.fitWidth || 0,
-          fitHeight: rdpDisplay.fitHeight || 0
+          fitHeight: rdpDisplay.fitHeight || 0,
+          monitorsList,
+          displayMode: rdpDisplay.displayMode
         });
         return sendJson(res, 200, {
           ...result,

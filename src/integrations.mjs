@@ -1561,16 +1561,14 @@ export function buildLinuxRdpLaunchArgs({
   const stdinAuth = Boolean(useStdin && cleanPass);
   const displayArgs = [];
   // FreeRDP 3.33+ rejects /dynamic-resolution combined with /smart-sizing; never emit both together.
-  if (spanMonitors) {
-    displayArgs.push('+span', smartSizingArg);
-  } else if (multiMonitor) {
-    displayArgs.push('/multimon', '+f', '/floatbar:sticky:off,default:visible,show:fullscreen');
-    if (validMonitors) displayArgs.push(`/monitors:${validMonitors}`);
+  // Never force fullscreen (+f) or +span for fit/multimon/span modes so the user always keeps window controls.
+  if (spanMonitors || multiMonitor) {
+    displayArgs.push('+decorations', '+workarea', smartSizingArg);
   } else if (fullscreen) {
     displayArgs.push(smartSizing ? smartSizingArg : '/dynamic-resolution', '+f', '/floatbar:sticky:off,default:visible,show:fullscreen');
     if (validMonitors) displayArgs.push(`/monitors:${validMonitors}`);
   } else if (smartSizing) {
-    displayArgs.push('+workarea', smartSizingArg);
+    displayArgs.push('+decorations', '+workarea', smartSizingArg);
   } else {
     displayArgs.push('/dynamic-resolution');
   }
@@ -1613,6 +1611,9 @@ export async function launchRdpWithCredentials({
   smartSizing = false,
   fitWidth = 0,
   fitHeight = 0,
+  monitorsList = [],
+  displayMode = '',
+  useEmbeddedViewer = undefined,
   platform = process.platform,
   spawnFn = spawn,
   execFileFn = execFileAsync,
@@ -1732,6 +1733,88 @@ export async function launchRdpWithCredentials({
   const freerdpBin = await findLinuxFreeRdpBin({ execFileFn });
   if (freerdpBin) {
     const useStdin = Boolean(cleanPass);
+    const viewerScript = path.resolve(import.meta.dirname, '..', 'desktop', 'linux', 'tunlink-rdp-viewer.py');
+    const shouldUseEmbedded = useEmbeddedViewer !== undefined
+      ? Boolean(useEmbeddedViewer)
+      : (!isMockSpawn && fs.existsSync(viewerScript));
+    const resolvedMode = String(
+      displayMode ||
+      (spanMonitors ? 'span' : (multiMonitor ? 'multimon' : (fullscreen ? 'fullscreen' : (smartSizing ? 'fit' : 'fit'))))
+    ).toLowerCase();
+
+    if (shouldUseEmbedded) {
+      const viewerArgs = [
+        viewerScript,
+        '--rdp-bin', freerdpBin,
+        '--host', cleanHost,
+        '--port', String(cleanPort),
+        '--title', cleanTitle,
+        '--mode', resolvedMode,
+        '--fit-width', String(Math.round(Number(fitWidth) || 0)),
+        '--fit-height', String(Math.round(Number(fitHeight) || 0)),
+        '--monitors-json', JSON.stringify(Array.isArray(monitorsList) ? monitorsList : [])
+      ];
+      if (cleanUser) viewerArgs.push('--user', cleanUser);
+      if (useStdin) viewerArgs.push('--password-stdin');
+
+      const viewerChild = spawnFn('python3', viewerArgs, {
+        detached: true,
+        stdio: [useStdin ? 'pipe' : 'ignore', 'ignore', aliveWaitMs > 0 ? 'pipe' : 'ignore'],
+        env: { ...env, GDK_BACKEND: 'x11' }
+      });
+      if (useStdin && viewerChild?.stdin) {
+        viewerChild.stdin.on?.('error', () => {});
+        viewerChild.stdin.write(`${cleanPass}\n`);
+        viewerChild.stdin.end();
+      }
+      if (aliveWaitMs > 0 && viewerChild && typeof viewerChild.once === 'function') {
+        let stderrBuf = '';
+        if (viewerChild.stderr && typeof viewerChild.stderr.on === 'function') {
+          viewerChild.stderr.on('data', (chunk) => {
+            stderrBuf += String(chunk || '');
+            if (stderrBuf.length > 1600) stderrBuf = stderrBuf.slice(-1600);
+          });
+        }
+        const sanitizeErr = (raw) => {
+          let out = String(raw || '').trim();
+          if (cleanPass) out = out.split(cleanPass).join('<redacted>');
+          return out.slice(-400);
+        };
+        const outcome = await new Promise((resolve) => {
+          let settled = false;
+          const finish = (val) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(val);
+          };
+          const timer = setTimeout(() => finish({ alive: true }), aliveWaitMs);
+          viewerChild.once('error', (err) => finish({ alive: false, err }));
+          viewerChild.once('exit', (code, signal) => finish({ alive: false, code, signal }));
+        });
+        if (!outcome.alive) {
+          const cleanedStderr = sanitizeErr(stderrBuf || outcome.err?.message || '');
+          const err = new Error(
+            `RDP Viewer thoát sớm (code=${outcome.code ?? outcome.signal ?? 'error'}) khi kết nối ${cleanHost}:${cleanPort}.${cleanedStderr ? ` ${cleanedStderr}` : ''}`
+          );
+          err.code = 'RDP_LAUNCH_FAILED';
+          err.stderr = cleanedStderr;
+          throw err;
+        }
+      }
+      viewerChild?.unref?.();
+      return {
+        ok: true,
+        verified: aliveWaitMs > 0,
+        pid: viewerChild?.pid || null,
+        client: `tunlink-rdp-viewer (${freerdpBin})`,
+        target: `${cleanHost}:${cleanPort}`,
+        autoLogin: Boolean(cleanUser && cleanPass),
+        stdinAuth: useStdin,
+        floatingBar: true
+      };
+    }
+
     const args = buildLinuxRdpLaunchArgs({
       host: cleanHost,
       port: cleanPort,

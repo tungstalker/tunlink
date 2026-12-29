@@ -126,7 +126,8 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
           monitors: String(o.monitors || ''),
           smartSizing: Boolean(o.smartSizing),
           fitWidth: Number(o.fitWidth) || 0,
-          fitHeight: Number(o.fitHeight) || 0
+          fitHeight: Number(o.fitHeight) || 0,
+          monitorsList: Array.isArray(o.monitorsList) ? o.monitorsList : []
         })) {
           clearTimeout(timer);
           delete pending[reqId];
@@ -623,7 +624,7 @@ def open_local_terminal(cwd_str):
                 continue
 
 
-def launch_native_rdp(host, port, username="", password="", target_name="", multi_monitor=False, span_monitors=False, fullscreen=False, monitors="", smart_sizing=False, fit_width=0, fit_height=0):
+def launch_native_rdp(host, port, username="", password="", target_name="", multi_monitor=False, span_monitors=False, fullscreen=False, monitors="", smart_sizing=False, fit_width=0, fit_height=0, monitors_list=None, display_mode=""):
     clean_host = (host or "").strip()
     if not clean_host or len(clean_host) > 253 or not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", clean_host):
         return {"ok": False, "verified": False, "code": "RDP_INVALID_HOST", "error": "Địa chỉ host RDP không hợp lệ."}
@@ -646,6 +647,83 @@ def launch_native_rdp(host, port, username="", password="", target_name="", mult
     rdp_bin = shutil.which("xfreerdp3") or shutil.which("xfreerdp")
     if not rdp_bin:
         return {"ok": False, "verified": False, "code": "FREERDP_NOT_INSTALLED", "error": "Máy này chưa cài xfreerdp3 / xfreerdp."}
+    try:
+        fw = int(fit_width or 0)
+        fh = int(fit_height or 0)
+    except Exception:
+        fw = 0
+        fh = 0
+    viewer_script = Path(__file__).resolve().parent / "tunlink-rdp-viewer.py"
+    resolved_mode = str(display_mode or ("span" if span_monitors else ("multimon" if multi_monitor else ("fullscreen" if fullscreen else "fit")))).lower()
+    if viewer_script.is_file():
+        v_args = [
+            sys.executable,
+            str(viewer_script),
+            "--rdp-bin", rdp_bin,
+            "--host", clean_host,
+            "--port", str(port),
+            "--title", clean_title,
+            "--mode", resolved_mode,
+            "--fit-width", str(fw),
+            "--fit-height", str(fh),
+            "--monitors-json", json.dumps(monitors_list if isinstance(monitors_list, list) else []),
+        ]
+        if clean_user:
+            v_args.extend(["--user", clean_user])
+        if clean_pass:
+            v_args.append("--password-stdin")
+        v_env = os.environ.copy()
+        v_env["GDK_BACKEND"] = "x11"
+        try:
+            proc = subprocess.Popen(
+                v_args,
+                stdin=subprocess.PIPE if clean_pass else subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                env=v_env,
+            )
+        except Exception as exc:
+            return {"ok": False, "verified": False, "code": "RDP_LAUNCH_FAILED", "error": f"Không khởi chạy được RDP Viewer: {exc}"}
+        if clean_pass and proc.stdin is not None:
+            try:
+                proc.stdin.write((clean_pass + "\n").encode("utf-8"))
+                proc.stdin.flush()
+            except Exception:
+                pass
+            finally:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+        deadline = time.time() + 1.5
+        while time.time() < deadline:
+            rc = proc.poll()
+            if rc is not None:
+                raw_err = ""
+                try:
+                    raw_err = (proc.stderr.read() or b"").decode("utf-8", errors="replace").strip()
+                except Exception:
+                    pass
+                if clean_pass:
+                    raw_err = raw_err.replace(clean_pass, "<redacted>")
+                return {
+                    "ok": False,
+                    "verified": False,
+                    "code": "RDP_LAUNCH_FAILED",
+                    "error": f"RDP Viewer thoát sớm (code={rc}) khi kết nối {clean_host}:{port}.",
+                    "stderr": raw_err[-360:],
+                }
+            time.sleep(0.15)
+        return {
+            "ok": True,
+            "verified": True,
+            "pid": proc.pid,
+            "client": f"tunlink-rdp-viewer ({os.path.basename(rdp_bin)})",
+            "target": f"{clean_host}:{port}",
+            "autoLogin": bool(clean_user and clean_pass),
+            "floatingBar": True,
+        }
+
     args = [rdp_bin, f"/v:{clean_host}:{port}"]
     if clean_user:
         args.append(f"/u:{clean_user}")
@@ -655,25 +733,15 @@ def launch_native_rdp(host, port, username="", password="", target_name="", mult
     args.append("/cert:ignore")
     clean_monitors = str(monitors or "").strip()
     valid_monitors = clean_monitors if re.fullmatch(r"\d+(,\d+)*", clean_monitors) else ""
-    try:
-        fw = int(fit_width or 0)
-        fh = int(fit_height or 0)
-    except Exception:
-        fw = 0
-        fh = 0
     smart_arg = f"/smart-sizing:{fw}x{fh}" if (640 <= fw <= 7680 and 480 <= fh <= 4320) else "+smart-sizing"
-    if span_monitors:
-        args.extend(["+span", smart_arg])
-    elif multi_monitor:
-        args.extend(["/multimon", "+f", "/floatbar:sticky:off,default:visible,show:fullscreen"])
-        if valid_monitors:
-            args.append(f"/monitors:{valid_monitors}")
+    if span_monitors or multi_monitor:
+        args.extend(["+decorations", "+workarea", smart_arg])
     elif fullscreen:
         args.extend([smart_arg if smart_sizing else "/dynamic-resolution", "+f", "/floatbar:sticky:off,default:visible,show:fullscreen"])
         if valid_monitors:
             args.append(f"/monitors:{valid_monitors}")
     elif smart_sizing:
-        args.extend(["+workarea", smart_arg])
+        args.extend(["+decorations", "+workarea", smart_arg])
     else:
         args.append("/dynamic-resolution")
     args.extend(["+clipboard", "/gfx", f"/t:TunLink — {clean_title}"])
@@ -1549,6 +1617,8 @@ def main():
                 is_smart,
                 msg.get("fitWidth") or 0,
                 msg.get("fitHeight") or 0,
+                msg.get("monitorsList") if isinstance(msg.get("monitorsList"), list) else [],
+                disp_mode,
             )
             def _rdp_worker():
                 res = launch_native_rdp(*rdp_args)
