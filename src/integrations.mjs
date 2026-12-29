@@ -23,7 +23,7 @@ let cachedCrossDeskStatus = { at: 0, data: null };
 let cachedTailscaleBin = { at: 0, bin: undefined };
 let cachedTailscaleStatus = { at: 0, data: null };
 
-function linuxGuiEnv() {
+export function linuxGuiEnv() {
   const env = { ...process.env };
   const uid = typeof process.getuid === 'function' ? process.getuid() : 1000;
   const runtimeDir = env.XDG_RUNTIME_DIR || `/run/user/${uid}`;
@@ -87,7 +87,7 @@ function getRustDeskConfigPaths() {
   return Array.from(new Set(paths));
 }
 
-function inspectRustDeskToml() {
+export function inspectRustDeskToml() {
   let id = '';
   let hasPermanentPassword = false;
   let configPath = '';
@@ -620,7 +620,7 @@ export function selectCrossDeskReleaseAsset(assets, targetPlatform = process.pla
   );
 }
 
-function getCrossDeskDataDirs(binPath = '') {
+export function getCrossDeskDataDirs(binPath = '') {
   const dirs = [];
   if (process.platform === 'win32') {
     if (process.env.LOCALAPPDATA) {
@@ -1392,6 +1392,13 @@ export async function launchRdpWithCredentials({
         [`/generic:TERMSRV/${cleanHost}`, `/user:${cleanUser}`, `/pass:${cleanPass}`],
         { timeout: 4000, windowsHide: true }
       ).catch(() => {});
+      if (cleanPort !== 3389) {
+        await execFileAsync(
+          'cmdkey.exe',
+          [`/generic:TERMSRV/${cleanHost}:${cleanPort}`, `/user:${cleanUser}`, `/pass:${cleanPass}`],
+          { timeout: 4000, windowsHide: true }
+        ).catch(() => {});
+      }
     }
 
     const rdpPath = path.join(os.tmpdir(), `tunlink-${crypto.randomBytes(4).toString('hex')}.rdp`);
@@ -1443,15 +1450,23 @@ export async function launchRdpWithCredentials({
 
   // Linux / Ubuntu Client
   const env = linuxGuiEnv();
-  // Prefer xfreerdp if installed (supports direct auto-login /u /p!)
-  try {
-    await execFileAsync('which', ['xfreerdp'], { timeout: 2000 });
-    const args = [`/v:${cleanHost}:${cleanPort}`, '/cert:ignore', '/dynamic-resolution', '+clipboard'];
-    if (cleanUser) args.push(`/u:${cleanUser}`);
-    if (cleanPass) args.push(`/p:${cleanPass}`);
-    spawn('xfreerdp', args, { detached: true, stdio: 'ignore', env }).unref();
-    return { ok: true, client: 'xfreerdp', target: `${cleanHost}:${cleanPort}`, autoLogin: Boolean(cleanUser && cleanPass) };
-  } catch {}
+  // Prefer xfreerdp3 (fallback xfreerdp) with AVC444 gfx & direct auto-login (/u /p)
+  for (const freerdpBin of ['xfreerdp3', 'xfreerdp']) {
+    try {
+      await execFileAsync('which', [freerdpBin], { timeout: 2000 });
+      const args = [
+        `/v:${cleanHost}:${cleanPort}`,
+        ...(cleanUser ? [`/u:${cleanUser}`] : []),
+        ...(cleanPass ? [`/p:${cleanPass}`] : []),
+        '/cert:ignore',
+        '/dynamic-resolution',
+        '+clipboard',
+        '/gfx:avc444'
+      ];
+      spawn(freerdpBin, args, { detached: true, stdio: 'ignore', env }).unref();
+      return { ok: true, client: freerdpBin, target: `${cleanHost}:${cleanPort}`, autoLogin: Boolean(cleanUser && cleanPass) };
+    } catch {}
+  }
 
   // Fallback to Remmina (pre-installed on Ubuntu!)
   try {
@@ -1474,7 +1489,7 @@ export async function launchRdpWithCredentials({
     return { ok: true, client: 'remmina', target: `${cleanHost}:${cleanPort}` };
   } catch {}
 
-  throw new Error('Ubuntu chưa cài Remmina hoặc FreeRDP. Cài nhanh: sudo apt install -y freerdp2-x11 remmina');
+  throw new Error('Ubuntu chưa cài Remmina hoặc FreeRDP. Cài nhanh: sudo apt install -y freerdp3-x11 freerdp2-x11 remmina');
 }
 
 /**

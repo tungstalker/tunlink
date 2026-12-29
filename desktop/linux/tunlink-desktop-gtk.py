@@ -480,12 +480,14 @@ def launch_native_rdp(host, port, username="", password=""):
         return
     clean_user = str(username or "").strip()
     clean_pass = str(password or "")
-    if shutil.which("xfreerdp"):
-        args = ["xfreerdp", f"/v:{clean_host}:{port}", "/cert:ignore", "/dynamic-resolution", "+clipboard"]
+    rdp_bin = shutil.which("xfreerdp3") or shutil.which("xfreerdp")
+    if rdp_bin:
+        args = [rdp_bin, f"/v:{clean_host}:{port}"]
         if clean_user:
             args.append(f"/u:{clean_user}")
         if clean_pass:
             args.append(f"/p:{clean_pass}")
+        args.extend(["/cert:ignore", "/dynamic-resolution", "+clipboard", "/gfx:avc444"])
         subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     elif shutil.which("remmina"):
         try:

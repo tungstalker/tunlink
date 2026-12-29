@@ -579,6 +579,22 @@ export async function detectOllama(ollamaUrl) {
   }
 }
 
+export function detectLinuxSessionType() {
+  if (process.platform !== 'linux') return os.platform();
+  const xdg = String(process.env.XDG_SESSION_TYPE || '').trim().toLowerCase();
+  if (xdg === 'wayland' || xdg === 'x11') return xdg;
+  if (String(process.env.WAYLAND_DISPLAY || '').trim()) return 'wayland';
+  try {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : 1000;
+    const runtimeDir = process.env.XDG_RUNTIME_DIR || `/run/user/${uid}`;
+    if (fs.existsSync(runtimeDir)) {
+      const hasWaylandSock = fs.readdirSync(runtimeDir).some((f) => /^wayland-\d+$/.test(f));
+      if (hasWaylandSock) return 'wayland';
+    }
+  } catch {}
+  return 'x11';
+}
+
 export async function getSystemProfile(config, busyState, { force = false } = {}) {
   const now = Date.now();
   const nodeId = String(config?.nodeId || '');
@@ -636,6 +652,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       ...(config.selfMacAddress ? [config.selfMacAddress] : [])
     ].filter(Boolean)));
     const physicalHostId = computePhysicalHostId(macAddresses);
+    const sessionType = detectLinuxSessionType();
 
     const profile = {
       nodeId: config.nodeId,
@@ -644,7 +661,9 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       platform: os.platform(),
       arch: os.arch(),
       osUser: getOsUsername(),
-      sessionType: process.platform === 'linux' ? (process.env.XDG_SESSION_TYPE || (process.env.WAYLAND_DISPLAY ? 'wayland' : 'x11')) : os.platform(),
+      sessionType,
+      isWayland: sessionType === 'wayland',
+      allow_remote_sync: config?.allow_remote_sync !== false,
       aiRole: config.aiRole || 'auto',
       preferredLocalEngine: config.preferredLocalEngine || 'auto',
       localEngines: normalizeLocalEngineTogglesForProfile(config.localEngines),
@@ -670,6 +689,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
         id: crossdesk.id || '',
         hasPassword: crossdesk.hasPassword,
         directPort: crossdesk.directPort || 52888,
+        direct_endpoint: config?.crossdesk?.direct_endpoint || '',
         webUrl: crossdesk.webUrl || 'https://web.crossdesk.cn/'
       },
       tailscale: {

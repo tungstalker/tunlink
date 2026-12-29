@@ -530,6 +530,7 @@ export function loadConfig() {
           id: '',
           password: '',
           directPort: 52888,
+          direct_endpoint: '',
           serverHost: '',
           serverPort: 9099,
           webUrl: 'https://web.crossdesk.cn/'
@@ -538,6 +539,7 @@ export function loadConfig() {
       } else {
         if (typeof parsed.crossdesk.id !== 'string') { parsed.crossdesk.id = ''; changed = true; }
         if (typeof parsed.crossdesk.password !== 'string') { parsed.crossdesk.password = ''; changed = true; }
+        if (typeof parsed.crossdesk.direct_endpoint !== 'string') { parsed.crossdesk.direct_endpoint = ''; changed = true; }
         if (!Number.isFinite(Number(parsed.crossdesk.directPort)) || Number(parsed.crossdesk.directPort) < 1) {
           parsed.crossdesk.directPort = 52888;
           changed = true;
@@ -551,6 +553,18 @@ export function loadConfig() {
           parsed.crossdesk.webUrl = 'https://web.crossdesk.cn/';
           changed = true;
         }
+      }
+      if (typeof parsed.allow_remote_sync !== 'boolean') { parsed.allow_remote_sync = true; changed = true; }
+      if (typeof parsed.swarmSecret !== 'string' || !/^[a-fA-F0-9]{64}$/.test(parsed.swarmSecret)) {
+        parsed.swarmSecret = crypto.randomBytes(32).toString('hex');
+        changed = true;
+      }
+      if (!parsed.remoteProvisionState || typeof parsed.remoteProvisionState !== 'object' || Array.isArray(parsed.remoteProvisionState)) {
+        parsed.remoteProvisionState = { provisionedAt: null, lastRotatedAt: null };
+        changed = true;
+      } else {
+        if (parsed.remoteProvisionState.provisionedAt === undefined) { parsed.remoteProvisionState.provisionedAt = null; changed = true; }
+        if (parsed.remoteProvisionState.lastRotatedAt === undefined) { parsed.remoteProvisionState.lastRotatedAt = null; changed = true; }
       }
       if (typeof parsed.publicUrl !== 'string') { parsed.publicUrl = ''; changed = true; }
       if (typeof parsed.tunnelMode !== 'string') { parsed.tunnelMode = 'manual'; changed = true; } // manual | named | config | quick
@@ -754,7 +768,10 @@ export function loadConfig() {
     clipboardSync: false,
     rdpCredentials: { username: getOsUsername(), password: '', port: os.platform() === 'darwin' ? 5900 : 3389 },
     rustdesk: { id: '', password: '' },
-    crossdesk: { id: '', password: '', directPort: 52888, serverHost: '', serverPort: 9099, webUrl: 'https://web.crossdesk.cn/' },
+    crossdesk: { id: '', password: '', directPort: 52888, direct_endpoint: '', serverHost: '', serverPort: 9099, webUrl: 'https://web.crossdesk.cn/' },
+    allow_remote_sync: true,
+    swarmSecret: crypto.randomBytes(32).toString('hex'),
+    remoteProvisionState: { provisionedAt: null, lastRotatedAt: null },
     publicUrl: process.env.TUNLINK_PUBLIC_URL ? normalizeEndpointUrl(process.env.TUNLINK_PUBLIC_URL) : '',
     tunnelMode: 'manual',
     cfTunnelToken: '',

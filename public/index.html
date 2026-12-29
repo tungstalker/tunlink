@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.225</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.228</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -194,7 +194,7 @@
         <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
           <div class="brand-title-row">
-            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.225</span></h1>
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.228</span></h1>
             <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
@@ -584,9 +584,11 @@
                   </div>
                   <div class="btn-group">
                     <button type="button" id="btn-open-remote" class="btn btn-primary btn-xs">🖥️ Remote Web</button>
-                    <button type="button" id="btn-open-rdp" class="btn btn-accent btn-xs easy-adv-only">⚡ RDP 60fps</button>
+                    <button type="button" id="btn-open-rdp" class="btn btn-accent btn-xs easy-adv-only" title="Kết nối nhanh RDP 60 FPS (1-click)">⚡ RDP 60fps</button>
+                    <button type="button" id="btn-open-rdp-settings" class="btn btn-ghost btn-xs easy-adv-only" title="Cấu hình RDP thủ công">⚙️</button>
                     <button type="button" id="btn-open-rustdesk" class="btn btn-secondary btn-xs easy-adv-only">🦀 RustDesk</button>
-                    <button type="button" id="btn-open-crossdesk" class="btn btn-secondary btn-xs easy-adv-only">💠 CrossDesk</button>
+                    <button type="button" id="btn-open-crossdesk" class="btn btn-secondary btn-xs easy-adv-only" title="Kết nối nhanh CrossDesk (1-click)">💠 CrossDesk</button>
+                    <button type="button" id="btn-open-crossdesk-settings" class="btn btn-ghost btn-xs easy-adv-only" title="Cấu hình CrossDesk thủ công">⚙️</button>
                     <button type="button" id="btn-detail-terminal" class="btn btn-ghost btn-xs easy-adv-only">💻 Terminal</button>
                     <button type="button" id="btn-detail-explorer" class="btn btn-ghost btn-xs">🗂️ File</button>
                     <button type="button" id="btn-detail-ext-api" class="btn btn-accent btn-xs easy-adv-only">🔌 Cấp API</button>
@@ -5937,9 +5939,11 @@
           <option value="65|1280" selected>Chuẩn (65% • 1280px)</option>
           <option value="82|1600">Nét (82% • 1600px)</option>
         </select>
-        <button type="button" id="btn-remote-rdp" class="btn btn-xs btn-accent">⚡ RDP 60 FPS</button>
+        <button type="button" id="btn-remote-rdp" class="btn btn-xs btn-accent" title="Chuyển ngay sang RDP 60 FPS (1-click)">⚡ RDP 60 FPS</button>
+        <button type="button" id="btn-remote-rdp-settings" class="btn btn-xs btn-ghost" title="Cấu hình RDP thủ công">⚙️</button>
         <button type="button" id="btn-remote-rustdesk" class="btn btn-xs btn-secondary">🦀 RustDesk</button>
-        <button type="button" id="btn-remote-crossdesk" class="btn btn-xs btn-secondary">💠 CrossDesk</button>
+        <button type="button" id="btn-remote-crossdesk" class="btn btn-xs btn-secondary" title="Kết nối nhanh CrossDesk (1-click)">💠 CrossDesk</button>
+        <button type="button" id="btn-remote-crossdesk-settings" class="btn btn-xs btn-ghost" title="Cấu hình CrossDesk thủ công">⚙️</button>
         <button type="button" id="btn-remote-always-on" class="btn btn-xs btn-primary" title="Bật chống ngủ / chống gập 24/7 trên máy đang remote">⚡ 24/7</button>
         <button type="button" id="btn-remote-lid-ignore" class="btn btn-xs btn-secondary" title="Không ngủ khi gập màn hình trên máy đang remote">💻 Chống gập</button>
         <button type="button" id="btn-remote-screen-on" class="btn btn-xs btn-ghost" title="Đánh thức màn hình máy đang remote">💡 Bật MH</button>

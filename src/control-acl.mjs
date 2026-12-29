@@ -624,7 +624,8 @@ const MEMBERSHIP_EXACT_PATHS = new Set([
   '/api/ai-pool/chat',
   '/api/wol/relay',
   '/api/update/host-manifest',
-  '/api/update/host-bundle'
+  '/api/update/host-bundle',
+  '/api/remote-vault/sync'
 ]);
 
 export function isControlProtectedPeerPath(pathname, method = 'GET', searchParams = null, headers = null) {
@@ -731,7 +732,10 @@ export function isLocalOriginRestrictedPath(pathname) {
   ) {
     return true;
   }
-  if (p === '/api/node/settings-snapshot' || p === '/api/config') {
+  if (p === '/api/node/settings-snapshot' || p === '/api/node/reprovision-remote' || p === '/api/config') {
+    return true;
+  }
+  if (p.startsWith('/api/nodes/') || p.startsWith('/api/remote-vault/')) {
     return true;
   }
   if (p.startsWith('/api/update/') || p === '/api/autopush/now') {
