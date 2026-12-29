@@ -2393,7 +2393,7 @@ export class SwarmOrchestrator {
     return null;
   }
 
-  async runParallelFanOut({ rootTaskId = '', instruction = '', subtasks = null, from = 'AI Agent', swarmId = '', subtaskTimeoutMs = 180_000, engine = 'local-ai', wantsLocalPrivacy = false, pinLocal = false } = {}) {
+  async runParallelFanOut({ rootTaskId = '', instruction = '', subtasks = null, from = 'AI Agent', swarmId = '', subtaskTimeoutMs = 180_000, engine = 'auto', wantsLocalPrivacy = false, pinLocal = false } = {}) {
     const rid = rootTaskId || `fanout-${crypto.randomBytes(4).toString('hex')}`;
     const cfg = this.getConfig() || {};
     const allNodes = await this.getLinkedNodes();

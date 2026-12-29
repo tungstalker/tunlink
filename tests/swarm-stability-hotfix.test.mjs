@@ -404,4 +404,46 @@ describe('4. 3-Tier failover chain (Rotating API -> Primary Local -> Secondary L
     assert.equal(ranked.ordered[0].nodeName, 'tun-ubun-3080');
     assert.equal(ranked.ordered[1].nodeName, 'tiny-cpu');
   });
+
+  it('defaults runParallelFanOut to auto mode using rotating API when healthy and cascading on failure', async () => {
+    const dataDir = makeTempDir('tunlink-fanout-auto-');
+    try {
+      const fakePool = {
+        getPublicState: () => ({
+          apiProviders: [{ id: 'p-auto', enabled: true, provider: 'nvidia', hasKey: true, inCooldown: false }]
+        })
+      };
+      const seen = [];
+      const swarm = makeTestSwarm({
+        dataDir,
+        aiPool: fakePool,
+        callMeshExternalApi: async () => {
+          seen.push('api');
+          const e = new Error('api exhausted');
+          e.code = 'EXTERNAL_API_EXHAUSTED';
+          e.failoverSteps = ['API[nvidia:429]', 'API[exhausted]'];
+          throw e;
+        }
+      });
+      const origCore = swarm._callNodeAiCore.bind(swarm);
+      swarm._callNodeAiCore = async (args) => {
+        if (args.engine === 'external-api') return origCore(args);
+        seen.push(`${args.targetNodeId}:${args.engine}`);
+        return { ok: true, nodeId: 'node-3080', nodeName: 'tun-ubun-3080', engine: 'local-ai', model: 'qwen4:35b-a3b', reply: 'auto-local-ok' };
+      };
+
+      const res = await swarm.runParallelFanOut({
+        rootTaskId: 'auto-default-test',
+        subtasks: [
+          { id: 'a1', title: 'Auto subtask one', prompt: 'Analyze backend latency metrics and propose safe tuning improvements.' }
+        ]
+      });
+      assert.equal(res.succeededCount, 1);
+      assert.equal(res.results[0].reply, 'auto-local-ok');
+      assert.equal(res.results[0].failoverTrail, 'API[nvidia:429] → API[exhausted] → Local[tun-ubun-3080:ok]');
+      assert.deepEqual(seen, ['api', 'node-3080:local-ai']);
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
 });
