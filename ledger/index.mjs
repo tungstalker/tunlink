@@ -20,6 +20,7 @@ import {
 import { SurvivalLedger, POUW_CHAIN_ID } from './survival-ledger.mjs';
 import { PouwEscrowEngine, DEFAULT_FEE_BPS } from './pouw-escrow.mjs';
 import { PouwAntiAbuseGuard } from './pouw-guard.mjs';
+import { handlePouwApi as _handlePouwApi, isPouwPath } from './pouw-api.mjs';
 import { estimatePouwTokenBudget } from '../src/autonomous-router.mjs';
 
 export * from './crypto-wallet.mjs';
@@ -176,4 +177,10 @@ export function publicWalletInfo(wallet) {
 
 export function sanitizePouwResponse(payload) {
   return redactPrivateMaterial(payload);
+}
+
+export { isPouwPath };
+
+export function handlePouwApi(options = {}) {
+  return _handlePouwApi({ getPouwSystem, ...options });
 }

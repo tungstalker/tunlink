@@ -4,14 +4,13 @@
 
 import fs from 'node:fs';
 import {
-  getPouwSystem,
   createKeystore,
   decryptKeystore,
   saveKeystore,
   generateWallet,
   walletPublicInfo,
   sha256Hex
-} from './index.mjs';
+} from './crypto-wallet.mjs';
 
 function jsonError(sendJson, res, status, code, error, extra = {}) {
   return sendJson(res, status, { ok: false, code, error, ...extra });
@@ -31,10 +30,14 @@ export async function handlePouwApi({
   nodeId = '',
   readJsonBody,
   sendJson,
-  logger = null
+  logger = null,
+  getPouwSystem
 }) {
   const pathname = url.pathname;
   if (!pathname.startsWith('/api/pouw/')) return false;
+  if (typeof getPouwSystem !== 'function') {
+    throw new Error('handlePouwApi requires getPouwSystem');
+  }
 
   const password = process.env.TUNLINK_POUW_KEYSTORE_PASSWORD || '';
   const system = getPouwSystem({ dataDir, nodeId, password, difficulty: 2 });

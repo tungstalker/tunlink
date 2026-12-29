@@ -8,6 +8,10 @@
 // Env switches:
 //   TUNLINK_CAPABILITY_ROUTING=0   -> fall back to the legacy "sort by VRAM" order
 
+import { parseModelContextLimit, inferMaxContext } from './routing/index.mjs';
+
+export { parseModelContextLimit };
+
 const TIER_ORDER = { thin: 0, cpu: 1, 'gpu-light': 2, 'gpu-heavy': 3 };
 
 export const VISION_MODEL_RE = /(vl|vision|llava|minicpm-v|pixtral|bakllava|moondream|qwen2\.5-vl|qwen2-vl|llama3\.2-vision|gemma3|gemma-3|gemma4|gemma-4|llama4|qwen4|qwen3\.5|mimo|mistral-small3\.1|inkling)/i;
@@ -67,35 +71,6 @@ function envFlag(name, fallback = true) {
 
 export function isCapabilityRoutingEnabled() {
   return envFlag('TUNLINK_CAPABILITY_ROUTING', true);
-}
-
-export function parseModelContextLimit(name = '') {
-  const raw = String(name || '').toLowerCase();
-  if (!raw) return 0;
-  if (/(?:^|[:\-_/\s])1m\b/.test(raw)) return 1048576;
-  const explicitK = raw.match(/(\d{2,3})\s*k\b/);
-  if (explicitK) return clamp(Number(explicitK[1]) * 1024, 2048, 1048576);
-  if (/512k/.test(raw)) return 524288;
-  if (/256k/.test(raw)) return 262144;
-  if (/128k/.test(raw)) return 131072;
-  if (/long[-_ ]?context/.test(raw)) return 65536;
-  const isModernLongCtx = /(qwen4|qwen3|qwen2\.5|gemma3|gemma4|deepseek-r1|llama3\.3|llama4|mistral-small3|phi4)/i.test(raw);
-  const billions = raw.match(/(\d+(?:\.\d+)?)b\b/);
-  if (billions) {
-    const size = Number(billions[1]);
-    if (isModernLongCtx) {
-      if (size >= 30) return 131072;
-      if (size >= 7) return 65536;
-      if (size >= 3) return 32768;
-      return 16384;
-    }
-    if (size >= 70) return 65536;
-    if (size >= 30) return 65536;
-    if (size >= 12) return 32768;
-    if (size >= 7) return 16384;
-    return 8192;
-  }
-  return isModernLongCtx ? 32768 : 16384;
 }
 
 function numberFrom(...values) {
@@ -255,17 +230,13 @@ export function inferNodeCapabilities(node = {}) {
   );
   const reportedMax = Math.max(0, maxLoadedCtx, maxModelMetaCtx, configuredCtx);
   const parsedModelMax = allModels.reduce((max, m) => Math.max(max, parseModelContextLimit(m)), 0);
-  const vramFallbackCap = vramGb >= 64 ? 131072 : vramGb >= 24 ? 65536 : vramGb >= 12 ? 32768 : vramGb >= 8 ? 16384 : (vramGb > 0 ? 8192 : 0);
-  const inferredMaxContext = reportedMax > 0
-    ? reportedMax
-    : ((sensorMaxCtx !== null && sensorMaxCtx > 0)
-      ? sensorMaxCtx
-      : (parsedModelMax > 0
-        ? (vramFallbackCap > 0 && vramGb <= 8 ? Math.min(parsedModelMax, vramFallbackCap) : parsedModelMax)
-        : (hasLocalLlm ? (vramFallbackCap || 8192) : 0)));
-  const maxContext = (sensorMaxCtx !== null && sensorMaxCtx > 0)
-    ? Math.min(inferredMaxContext || sensorMaxCtx, sensorMaxCtx)
-    : inferredMaxContext;
+  const maxContext = inferMaxContext({
+    reportedMax,
+    parsedModelMax,
+    vramGb,
+    sensorMaxCtx,
+    hasLocalLlm
+  });
 
   return {
     nodeId: String(node.nodeId || ''),

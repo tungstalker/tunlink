@@ -12,6 +12,7 @@ import { ResponseCache, compressMessages, extractMessageText } from './token-opt
 import { classifyRoutingTier } from './autonomous-router.mjs';
 import { extractPromptPreview } from './activity-matrix.mjs';
 import { buildOpenAiLoopBreakResponse } from './swarm-loop-breaker.mjs';
+import { resolveNodeNumCtx, computeEffectiveSwarmContext } from './routing/index.mjs';
 
 const INTERNAL_MEDIA_URL_RE = /(^file:\/\/|\/api\/chat\/attachments\/|\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|[^/:]+\.local)(?::\d+)?(?:\/|$))/i;
 
@@ -1515,16 +1516,7 @@ export class ExternalApiManager {
     const models = this.listModelsForKey(key, context);
     const eligible = this.getEligibleNodesForKey(key, context);
     const nodes = eligible.map((n) => {
-      const numCtx = Number(
-        n.hostSensor?.max_ctx ||
-        n.max_ctx ||
-        n.ollama?.loadedModels?.[0]?.contextLength ||
-        n.localAiConfig?.ollama?.ollamaNumCtx ||
-        n.ollamaNumCtx ||
-        n.ollama?.numCtx ||
-        context.config?.ollamaNumCtx ||
-        8192
-      );
+      const numCtx = resolveNodeNumCtx(n, context.config?.ollamaNumCtx || 8192);
       const engines = this.getNodeLocalEngines(n);
       const modelsCount = engines.reduce((acc, e) => acc + e.models.length, 0);
       return {
@@ -1537,7 +1529,7 @@ export class ExternalApiManager {
         engines: engines.map((e) => e.engine)
       };
     });
-    const effectiveSwarmContext = nodes.reduce((max, n) => Math.max(max, n.numCtx), 0);
+    const effectiveSwarmContext = computeEffectiveSwarmContext(nodes);
     const effectiveSwarmVramGb = Math.round(nodes.reduce((acc, n) => acc + n.vramGb, 0) * 10) / 10;
     const effectiveSwarmRamGb = Math.round(nodes.reduce((acc, n) => acc + n.ramGb, 0) * 10) / 10;
     return {

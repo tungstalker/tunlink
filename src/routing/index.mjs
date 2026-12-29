@@ -1,0 +1,5 @@
+/**
+ * TunLink `routing` domain — public entrypoint.
+ * External callers should import from `src/routing/index.mjs`.
+ */
+export * from './context-policy.mjs';

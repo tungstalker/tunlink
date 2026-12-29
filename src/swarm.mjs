@@ -89,7 +89,6 @@ import {
   runMapReduce
 } from './task-decomposer.mjs';
 import {
-  parseModelContextLimit,
   routeTaskWithFallback,
   isVisionModel,
   getVisionModelsForNode,
@@ -99,7 +98,7 @@ import {
   classifyTaskWeight,
   pickBalancedNodeForTask
 } from './capability-routing.mjs';
-import { selectDynamicNumCtx } from './bandit-router.mjs';
+import { parseModelContextLimit, selectDynamicNumCtx } from './routing/index.mjs';
 import { hasSharedMemoryTag } from './mcp-memory-service.mjs';
 import { parseHtmlPageSummary } from './browser-agent.mjs';
 

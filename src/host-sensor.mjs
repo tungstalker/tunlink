@@ -11,6 +11,13 @@
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import {
+  DEFAULT_LIGHT_TIER_MAX_CTX,
+  computeVramContextCap,
+  computeLightTierContext
+} from './routing/index.mjs';
+
+export { computeVramContextCap };
 
 const execFileAsync = promisify(execFile);
 
@@ -67,7 +74,7 @@ export const DEFAULT_HOST_SENSOR_CONFIG = Object.freeze({
   externalVramLightMb: 512,
   gamingFallbackMode: 'pause', // 'pause' | 'cpu_only'
   cpuOnlyMaxThreads: 4,
-  lightTierMaxCtx: 4096,
+  lightTierMaxCtx: DEFAULT_LIGHT_TIER_MAX_CTX,
   fullTierMaxCtx: 0,
   configuredNumCtx: 0,
   lightModelTier: 'light',
@@ -219,15 +226,6 @@ export function parseGdbusIdleOutput(stdout = '') {
   const ms = Number(m[1]);
   if (!Number.isFinite(ms) || ms < 0) return null;
   return Math.floor(ms / 1000);
-}
-
-export function computeVramContextCap(vramTotalMb = 0) {
-  const vramGb = (Number(vramTotalMb) || 0) / 1024;
-  if (vramGb >= 64) return 131072;
-  if (vramGb >= 24) return 65536;
-  if (vramGb >= 12) return 32768;
-  if (vramGb >= 8) return 16384;
-  return 8192;
 }
 
 function normalizeConfig(input = {}) {
@@ -680,25 +678,16 @@ export class HostSensorManager {
           const vramFreeMb = vram.available ? (Number(vram.vramFreeMb) || 0) : 0;
           const extVramLowForCtx = !vram.available || Number(vram.externalVramMb || 0) < cfg.externalVramLightMb;
           const envCtx = Math.max(0, Math.round(Number(process.env.OLLAMA_CONTEXT_LENGTH) || 0));
-          const vramCap = computeVramContextCap(vramTotalMb);
-          const safeConfiguredCeiling = vramTotalMb >= 65536 ? 131072 : (vramTotalMb >= 16384 ? 65536 : 32768);
-          const configuredLightCtx = (!this._explicitLightTierMaxCtx && extVramLowForCtx && cfg.configuredNumCtx >= 8192)
-            ? Math.min(cfg.configuredNumCtx, safeConfiguredCeiling)
-            : 0;
-          let activeLightCtx;
-          if (this._explicitLightTierMaxCtx) {
-            activeLightCtx = cfg.lightTierMaxCtx;
-          } else if (vram.available && vramFreeMb >= 16384) {
-            activeLightCtx = Math.max(32768, envCtx, configuredLightCtx, extVramLowForCtx ? vramCap : 32768);
-          } else if (vram.available && vramFreeMb >= 8192) {
-            activeLightCtx = Math.max(16384, configuredLightCtx, extVramLowForCtx ? Math.min(32768, vramCap) : 16384);
-          } else {
-            activeLightCtx = Math.max(
-              cfg.lightTierMaxCtx,
-              configuredLightCtx,
-              (vram.available && vramFreeMb >= 4096 && extVramLowForCtx) ? 8192 : 0
-            );
-          }
+          const activeLightCtx = computeLightTierContext({
+            vramAvailable: vram.available,
+            vramFreeMb,
+            vramTotalMb,
+            extVramLowForCtx,
+            envCtx,
+            configuredNumCtx: cfg.configuredNumCtx,
+            lightTierMaxCtx: cfg.lightTierMaxCtx,
+            explicitLightTierMaxCtx: this._explicitLightTierMaxCtx
+          });
           this.effectiveMaxCtx = activeLightCtx;
           this.lastActiveAt = nowMs;
           this.evictedForEpisode = false;

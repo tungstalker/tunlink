@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
+import { computeCodingDynCap } from './routing/index.mjs';
 
 export const DEFAULT_GGUF_DIR = '/media/tun/HDD 2TB/ModelAI-HDD-27122026/gguf';
 export const DEFAULT_LLAMA_SERVER_BIN = '/home/tun/.local/bin/llama-server';
@@ -657,7 +658,7 @@ export function diagnoseTaskProfile({
       };
     }
   } else if (category === 'coding') {
-    const codingDynCap = vramFreeGb >= 48 ? 131072 : (vramFreeGb >= 16 ? 65536 : 32768);
+    const codingDynCap = computeCodingDynCap(vramFreeGb);
     const codingOllamaCtx = targetCtx > 16384 && vramFreeGb >= 16
       ? Math.min(codingDynCap, targetCtx)
       : 16384;
@@ -688,7 +689,7 @@ export function diagnoseTaskProfile({
     }
   } else {
     // fast_chat
-    const chatDynCap = vramFreeGb >= 48 ? 131072 : (vramFreeGb >= 16 ? 65536 : 32768);
+    const chatDynCap = computeCodingDynCap(vramFreeGb);
     const chatOllamaCtx = targetCtx > 16384 && vramFreeGb >= 16
       ? Math.min(chatDynCap, targetCtx)
       : 16384;

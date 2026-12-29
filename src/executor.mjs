@@ -15,6 +15,9 @@ import { openUrlOnMachine, setClipboardText } from './control.mjs';
 import { extractNasActionsFromReply } from './nas-webdav.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { assertPathWithinRealRoot } from './files.mjs';
+import { getWorkerFileCharBudget } from './routing/index.mjs';
+
+export { getWorkerFileCharBudget };
 import {
   createIsolatedWorktree,
   collectWorktreeChanges,
@@ -1670,13 +1673,6 @@ async function runLocalAiAgent({ projectRoot, instruction, aiEndpoint, authHeade
 // =========================================================
 // Distributed Swarm Worker (Runs on ANY remote machine & returns file patches back to Host!)
 // =========================================================
-export function getWorkerFileCharBudget(activeNumCtx = 0) {
-  const ctx = Number(activeNumCtx) || 0;
-  if (ctx >= 65536) return 32000;
-  if (ctx >= 32768) return 16000;
-  if (ctx >= 16384) return 10000;
-  return 6000;
-}
 
 export function compactToolOutput({ text = '', kind = 'tool', jobId = '', maxChars = 6000, tempDir = '' } = {}) {
   const raw = String(text ?? '');

@@ -8,34 +8,41 @@ import { spawnSync } from 'node:child_process';
 const ROOT_DIR = process.cwd();
 const CHECK_SCRIPT = path.join(ROOT_DIR, 'scripts', 'check-boundaries.mjs');
 
-test('check-boundaries.mjs runs in report mode (exit 0) and prints valid summary', () => {
-  const res = spawnSync(process.execPath, [CHECK_SCRIPT], {
+test('check-boundaries.mjs --strict passes with 0 deep-imports and 0 circular imports', () => {
+  const res = spawnSync(process.execPath, [CHECK_SCRIPT, '--strict'], {
     cwd: ROOT_DIR,
     encoding: 'utf8'
   });
 
-  assert.equal(res.status, 0, `expected exit 0, got ${res.status}: ${res.stderr}`);
+  assert.equal(res.status, 0, `expected exit 0, got ${res.status}: ${res.stderr}\n${res.stdout}`);
   assert.equal(res.stderr, '');
   assert.match(res.stdout, /TunLink Architecture Boundary Report/);
+  assert.match(res.stdout, /Mode:\s+strict/);
   assert.match(res.stdout, /Total \.mjs files:\s+\d+\s+\|\s+Total LOC:\s+\d+/);
   assert.match(res.stdout, /Layer 1 Frozen Kernel:\s+\d+\/9 present/);
   assert.match(res.stdout, /God Files \(> 400 LOC\):\s+\d+/);
-  assert.match(res.stdout, /Deep-Import Violations:\s+\d+/);
-  assert.match(res.stdout, /Circular Imports:\s+\d+/);
+  assert.match(res.stdout, /Deep-Import Violations:\s+0/);
+  assert.match(res.stdout, /Circular Imports:\s+0/);
   assert.match(res.stdout, /hub\/index\.mjs/);
   assert.match(res.stdout, /ledger\/index\.mjs/);
+  assert.match(res.stdout, /src\/routing\/index\.mjs/);
 });
 
-test('hub/index.mjs, ledger/index.mjs, and src/arch-link.mjs import cleanly with full arch snapshot', async () => {
-  const [hubMod, ledgerMod, archMod] = await Promise.all([
+test('hub/index.mjs, ledger/index.mjs, src/routing/index.mjs, and src/arch-link.mjs import cleanly with full arch snapshot', async () => {
+  const [hubMod, ledgerMod, routingMod, archMod] = await Promise.all([
     import('../hub/index.mjs'),
     import('../ledger/index.mjs'),
+    import('../src/routing/index.mjs'),
     import('../src/arch-link.mjs')
   ]);
 
   assert.equal(typeof hubMod.createIntegrationHub, 'function');
   assert.ok('SurvivalLedger' in ledgerMod);
   assert.ok('PouwEscrowEngine' in ledgerMod);
+  assert.equal(typeof ledgerMod.handlePouwApi, 'function');
+  assert.equal(typeof routingMod.selectDynamicNumCtx, 'function');
+  assert.equal(typeof routingMod.parseModelContextLimit, 'function');
+  assert.equal(typeof routingMod.computeCodingDynCap, 'function');
   assert.equal(typeof archMod.EphemeralArchLinkManager, 'function');
   assert.equal(typeof archMod.generateArchMapMarkdown, 'function');
 

@@ -9,7 +9,7 @@ import {
   verifyPayloadSignature,
   deriveWalletAddress,
   walletPublicInfo
-} from '../ledger/crypto-wallet.mjs';
+} from '../ledger/index.mjs';
 
 export { generateWallet, walletPublicInfo, deriveWalletAddress, sha256Hex, canonicalJson };
 

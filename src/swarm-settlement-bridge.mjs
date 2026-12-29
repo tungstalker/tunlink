@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from './config.mjs';
-import { DEFAULT_ANCHOR_FILENAME } from '../ledger/survival-ledger.mjs';
+import { DEFAULT_ANCHOR_FILENAME } from '../ledger/index.mjs';
 import {
   SUPPORTED_SETTLEMENT_RAILS,
   normalizeSettlementRail,

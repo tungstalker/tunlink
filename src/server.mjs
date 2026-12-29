@@ -35,8 +35,7 @@ import {
   getOsUsername
 } from './config.mjs';
 import { getSystemProfile, getPrimaryLanIp, getPhysicalMacInfo, invalidateSystemProfileCache, detectGpu, detectLinuxSessionType } from './system.mjs';
-import { getPouwSystem, localKeystorePassphrase } from '../ledger/index.mjs';
-import { handlePouwApi } from '../ledger/pouw-api.mjs';
+import { getPouwSystem, localKeystorePassphrase, handlePouwApi } from '../ledger/index.mjs';
 import {
   SwarmEconomyGateway,
   computeNodeReputation,
@@ -546,7 +545,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.265';
+let APP_VERSION = '5.25.266';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
