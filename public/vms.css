@@ -418,6 +418,12 @@ body.tl-vm-remote-active .site-header {
   flex-shrink: 0;
 }
 
+body.tl-vm-remote-active #ws-tabbar-dock {
+  position: relative;
+  top: auto;
+  flex-shrink: 0;
+}
+
 body.tl-vm-remote-active .app {
   flex: 1;
   min-height: 0;

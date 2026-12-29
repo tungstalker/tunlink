@@ -1,6 +1,9 @@
 (function () {
   'use strict';
 
+  if (window.__TUNLINK_DETACH_TABS_INIT__) return;
+  window.__TUNLINK_DETACH_TABS_INIT__ = true;
+
   const MIME_TYPE = 'application/x-tunlink-tab';
   const CHANNEL_NAME = 'tunlink-tabs-v1';
   const WINDOW_ID = `tlw-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -9,26 +12,98 @@
   let isDetachedWindow = false;
   try {
     isDetachedWindow = new URLSearchParams(window.location.search || '').get('detached') === '1';
-    if (isDetachedWindow) {
-      document.body?.classList.add('tl-detached-window');
-    }
   } catch {}
 
-  const dockedTransfers = new Set();
+  function injectStyles() {
+    if (document.getElementById('tl-detach-tabs-style')) return;
+    const st = document.createElement('style');
+    st.id = 'tl-detach-tabs-style';
+    st.textContent = `
+      body.tl-detached-window .left-sidebar { display: none !important; }
+      body.tl-detached-window .main-grid { grid-template-columns: minmax(0, 1fr) !important; }
+      .vm-tabbar-drop-active {
+        outline: 2px dashed #38bdf8 !important;
+        outline-offset: 2px !important;
+        background: rgba(56, 189, 248, 0.14) !important;
+      }
+      .tl-ws-tab.is-drag-over {
+        box-shadow: inset 3px 0 0 #38bdf8 !important;
+      }
+      .tl-tab-ctx-menu {
+        position: fixed;
+        z-index: 9800;
+        min-width: 210px;
+        padding: 5px;
+        border-radius: 10px;
+        border: 1px solid rgba(148, 163, 184, 0.3);
+        background: #0f172a;
+        box-shadow: 0 16px 38px rgba(0, 0, 0, 0.55);
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .tl-tab-ctx-item {
+        width: 100%;
+        text-align: left;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        color: #e2e8f0;
+        padding: 7px 10px;
+        font-size: 0.82rem;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .tl-tab-ctx-item:hover {
+        background: rgba(56, 189, 248, 0.18);
+        color: #f8fafc;
+      }
+      .tl-tab-ctx-item.is-danger:hover {
+        background: rgba(239, 68, 68, 0.22);
+        color: #fca5a5;
+      }
+      .tl-tab-tearoff-hint {
+        position: fixed;
+        top: 14px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 9700;
+        padding: 7px 14px;
+        border-radius: 999px;
+        border: 1px solid #38bdf8;
+        background: rgba(15, 23, 42, 0.94);
+        color: #bae6fd;
+        font-size: 0.8rem;
+        font-weight: 600;
+        pointer-events: none;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+      }
+    `;
+    (document.head || document.documentElement)?.appendChild(st);
+  }
+
+  const sameWindowHandled = new Set();
+  const remoteDockedTransfers = new Set();
   const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(CHANNEL_NAME) : null;
+
+  let dragState = null; // { desc, transferId, sourceRect, sourceContainer }
+  let hintEl = null;
+  let ctxMenuEl = null;
+
   if (channel) {
     channel.addEventListener('message', (ev) => {
       const msg = ev?.data;
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'tab_docked' && msg.fromWindowId === WINDOW_ID && msg.transferId) {
-        dockedTransfers.add(msg.transferId);
+        remoteDockedTransfers.add(msg.transferId);
+        if (dragState && dragState.transferId === msg.transferId) {
+          closeTab(dragState.desc);
+        }
       }
     });
   }
-
-  let dragState = null; // { desc, transferId, sourceRect }
-  let hintEl = null;
-  let ctxMenuEl = null;
 
   function showTearoffHint(show, text = '🪟 Thả chuột để tách tab ra cửa sổ riêng') {
     if (!show) {
@@ -56,10 +131,56 @@
     return m ? `/${m[1]}` : '';
   }
 
+  function toCleanRelativeUrl(rawUrl) {
+    try {
+      const u = new URL(rawUrl || '/', window.location.origin);
+      u.searchParams.delete('embed');
+      u.searchParams.delete('detached');
+      const qs = u.searchParams.toString();
+      return `${u.pathname}${qs ? `?${qs}` : ''}${u.hash || ''}`;
+    } catch {
+      return String(rawUrl || '/');
+    }
+  }
+
+  function toDetachedFullUrl(rawUrl) {
+    try {
+      const u = new URL(rawUrl || '/', window.location.origin);
+      u.searchParams.delete('embed');
+      u.searchParams.set('detached', '1');
+      return u.toString();
+    } catch {
+      const base = `${window.location.origin}${rawUrl || '/'}`;
+      return base.includes('?') ? `${base}&detached=1` : `${base}?detached=1`;
+    }
+  }
+
   function extractTabDescriptor(el) {
     if (!el) return null;
     const origin = window.location.origin;
 
+    // 1. Global Top Workspace Tab Bar (#tl-ws-tabbar .tl-ws-tab)
+    if (el.matches?.('.tl-ws-tab[data-detach-kind="ws-top-tab"], .tl-ws-tab[data-ws-id]')) {
+      const wsId = el.dataset.wsId || '';
+      const rawUrl = el.dataset.wsUrl || `${window.location.pathname}${window.location.search || ''}`;
+      const cleanUrl = toCleanRelativeUrl(rawUrl);
+      const label = (el.dataset.wsLabel || el.querySelector('.tl-ws-tab-lbl')?.textContent || 'TunLink').trim().slice(0, 48);
+      const icon = (el.dataset.wsIcon || el.querySelector('.tl-ws-tab-ic')?.textContent || '📄').trim().slice(0, 4);
+      const hasMoreTabs = Boolean(window.TunLinkWorkspaceTabs?.getState?.()?.tabs?.length > 0);
+      return {
+        kind: 'ws-top-tab',
+        wsId,
+        cleanUrl,
+        label,
+        icon,
+        title: `${label} — TunLink`,
+        url: toDetachedFullUrl(cleanUrl),
+        canOpenInTopBar: false,
+        closeable: wsId !== 'main' || isDetachedWindow || hasMoreTabs
+      };
+    }
+
+    // 2. VM Remote Tab (#vms-workspace-tabs)
     if (el.matches?.('.vm-ws-tab[data-detach-kind="vm-remote"]')) {
       const tabId = el.dataset.detachId || '';
       const hostNodeId = el.dataset.detachHost || '';
@@ -80,41 +201,51 @@
         name,
         engine,
         scaleMode,
+        cleanUrl: `${buildSlotPrefix()}/vms?openRemoteHost=${encodeURIComponent(hostNodeId)}&openRemoteVm=${encodeURIComponent(name)}&openRemoteEngine=${encodeURIComponent(engine)}&scale=${encodeURIComponent(scaleMode)}`,
+        label: name,
+        icon: '🖥️',
         title: `🖥️ ${name} — TunLink`,
         url: `${origin}${buildSlotPrefix()}/vms?${q.toString()}`,
         closeable: true
       };
     }
 
+    // 3. VM Management Tab
     if (el.matches?.('.vm-ws-tab[data-detach-kind="vm-manage"]')) {
+      const cleanUrl = `${buildSlotPrefix()}/vms`;
       return {
         kind: 'vm-manage',
         tabDomId: 'tab-vms',
+        cleanUrl,
+        label: 'Quản lý Máy ảo',
+        icon: '📋',
         title: '📋 Quản lý Máy ảo — TunLink',
-        url: `${origin}${buildSlotPrefix()}/vms?detached=1`,
+        url: toDetachedFullUrl(cleanUrl),
+        canOpenInTopBar: true,
         closeable: isDetachedWindow
       };
     }
 
-    if (el.matches?.('#workspace-tabs .tab-btn[data-tab]')) {
+    // 4. ALL Sidebar Tabs & Links (including /chat, /products, /help, /hub, /download & custom plugin tabs)
+    if (el.matches?.('#workspace-tabs a.tab-btn[href], #workspace-tabs .tab-btn[data-tab], #custom-sidebar-tabs-wrap .custom-tab-btn')) {
       const tabDomId = el.dataset.tab || '';
       const slug = el.dataset.slug || '';
-      const rawHref = el.getAttribute('href') || (slug ? `/${slug}` : '/');
-      let targetUrl = `${origin}${rawHref}`;
-      try {
-        const u = new URL(rawHref, origin);
-        u.searchParams.set('detached', '1');
-        if (el.dataset.subview) u.searchParams.set('subview', el.dataset.subview);
-        targetUrl = u.toString();
-      } catch {}
-      const label = (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 48) || 'TunLink';
+      const rawHref = el.getAttribute('href') || (slug ? `${buildSlotPrefix()}/${slug}` : (buildSlotPrefix() || '/'));
+      const cleanUrl = toCleanRelativeUrl(rawHref);
+      const icon = (el.querySelector('.nav-ic')?.textContent || '📄').trim().slice(0, 4);
+      const rawLabel = (el.textContent || '').replace('↗', '').trim().replace(/\s+/g, ' ');
+      const label = rawLabel.replace(icon, '').trim().slice(0, 36) || rawLabel.slice(0, 36) || 'TunLink';
       return {
         kind: 'workspace-tab',
         tabDomId,
         slug,
+        cleanUrl,
+        label,
+        icon,
         title: `${label} — TunLink`,
-        url: targetUrl,
-        closeable: isDetachedWindow || tabDomId !== 'tab-control'
+        url: toDetachedFullUrl(rawHref),
+        canOpenInTopBar: true,
+        closeable: isDetachedWindow || (Boolean(tabDomId) && tabDomId !== 'tab-control')
       };
     }
 
@@ -123,6 +254,21 @@
 
   function closeTab(desc) {
     if (!desc) return;
+    if (desc.kind === 'ws-top-tab') {
+      if (desc.wsId && desc.wsId !== 'main' && window.TunLinkWorkspaceTabs?.closeTab) {
+        window.TunLinkWorkspaceTabs.closeTab(desc.wsId);
+        return;
+      }
+      if (desc.wsId === 'main') {
+        if (window.TunLinkWorkspaceTabs?.promoteAfterMainDetached?.()) {
+          return;
+        }
+        if (isDetachedWindow) {
+          try { window.close(); } catch {}
+        }
+      }
+      return;
+    }
     if (desc.kind === 'vm-remote' && desc.tabId && window.TunLinkVms?.closeRemoteTab) {
       window.TunLinkVms.closeRemoteTab(desc.tabId);
       if (isDetachedWindow && !document.querySelector('.vm-ws-tab[data-detach-kind="vm-remote"]')) {
@@ -172,7 +318,11 @@
       window.open(desc.url, winName, `noopener,width=${width},height=${height},left=${left},top=${top}`);
     }
 
-    if (desc.kind === 'vm-remote' || (desc.kind === 'workspace-tab' && desc.tabDomId !== 'tab-control')) {
+    if (
+      desc.kind === 'vm-remote' ||
+      (desc.kind === 'ws-top-tab' && (desc.wsId !== 'main' || window.TunLinkWorkspaceTabs?.getState?.()?.tabs?.length > 0)) ||
+      (desc.kind === 'workspace-tab' && desc.tabDomId && desc.tabDomId !== 'tab-control')
+    ) {
       closeTab(desc);
     }
     return true;
@@ -191,25 +341,50 @@
     );
   }
 
-  function handleDockedDrop(payload) {
-    if (!payload || payload.fromWindowId === WINDOW_ID) return;
-    if (payload.kind === 'vm-remote' && payload.hostNodeId && payload.name) {
-      window.switchWorkspaceTab?.('tab-vms', { pushHistory: true });
-      setTimeout(() => {
-        window.TunLinkVms?.openRemote(payload.hostNodeId, payload.name, payload.engine || 'docker', payload.scaleMode || 'scale');
-      }, 30);
-    } else if (payload.tabDomId) {
-      window.switchWorkspaceTab?.(payload.tabDomId, { pushHistory: true });
+  function handleDropPayload(payload, container, dropTargetEl) {
+    if (!payload) return;
+    const isTopBar = container?.id === 'tl-ws-tabbar';
+    const isVmBar = container?.id === 'vms-workspace-tabs';
+    const sameWindow = payload.fromWindowId === WINDOW_ID;
+
+    // 1. Same-window reorder inside #tl-ws-tabbar
+    if (sameWindow && isTopBar && payload.kind === 'ws-top-tab') {
+      const toTabEl = dropTargetEl?.closest?.('.tl-ws-tab[data-ws-id]');
+      const toId = toTabEl?.dataset.wsId || '';
+      if (toId && payload.wsId && toId !== payload.wsId) {
+        window.TunLinkWorkspaceTabs?.reorderTab?.(payload.wsId, toId);
+      }
+      return;
     }
-    if (channel && payload.transferId) {
-      try {
-        channel.postMessage({
-          type: 'tab_docked',
-          transferId: payload.transferId,
-          fromWindowId: payload.fromWindowId,
-          toWindowId: WINDOW_ID
-        });
-      } catch {}
+
+    // 2. Same-window drag from sidebar (#workspace-tabs) onto Top Tab Bar (#tl-ws-tabbar)
+    if (sameWindow && isTopBar && payload.kind === 'workspace-tab' && payload.cleanUrl) {
+      window.TunLinkWorkspaceTabs?.openTab?.(payload.cleanUrl, payload.label || 'Tab', payload.icon || '📄');
+      return;
+    }
+
+    // 3. Cross-window drop (re-dock from Window A into Window B)
+    if (!sameWindow) {
+      if ((isVmBar || payload.kind === 'vm-remote') && payload.kind === 'vm-remote' && payload.hostNodeId && payload.name && !isTopBar) {
+        window.switchWorkspaceTab?.('tab-vms', { pushHistory: true });
+        setTimeout(() => {
+          window.TunLinkVms?.openRemote(payload.hostNodeId, payload.name, payload.engine || 'docker', payload.scaleMode || 'scale');
+        }, 30);
+      } else if (payload.cleanUrl && window.TunLinkWorkspaceTabs?.openTab) {
+        window.TunLinkWorkspaceTabs.openTab(payload.cleanUrl, payload.label || 'Tab', payload.icon || '📄');
+      } else if (payload.tabDomId) {
+        window.switchWorkspaceTab?.(payload.tabDomId, { pushHistory: true });
+      }
+      if (channel && payload.transferId) {
+        try {
+          channel.postMessage({
+            type: 'tab_docked',
+            transferId: payload.transferId,
+            fromWindowId: payload.fromWindowId,
+            toWindowId: WINDOW_ID
+          });
+        } catch {}
+      }
     }
   }
 
@@ -228,6 +403,18 @@
       detachTab(desc, { screenX, screenY });
     });
     menu.appendChild(btnDetach);
+
+    if (desc.canOpenInTopBar && desc.cleanUrl && window.TunLinkWorkspaceTabs?.openTab) {
+      const btnNewTab = document.createElement('button');
+      btnNewTab.type = 'button';
+      btnNewTab.className = 'tl-tab-ctx-item';
+      btnNewTab.textContent = '➕ Mở thêm tab mới trong TunLink';
+      btnNewTab.addEventListener('click', () => {
+        closeContextMenu();
+        window.TunLinkWorkspaceTabs.openTab(desc.cleanUrl, desc.label || 'Tab', desc.icon || '📄');
+      });
+      menu.appendChild(btnNewTab);
+    }
 
     if (desc.closeable) {
       const btnClose = document.createElement('button');
@@ -251,18 +438,25 @@
   }
 
   function findTabElement(target, container) {
-    const el = target?.closest?.('.vm-ws-tab[data-detach-kind], .tab-btn[data-tab]');
+    const el = target?.closest?.('.tl-ws-tab[data-ws-id], .vm-ws-tab[data-detach-kind], a.tab-btn[href], .tab-btn[data-tab], .custom-tab-btn');
     if (!el || (container && !container.contains(el))) return null;
     return el;
   }
 
-  function bindContainer(container) {
-    if (!container || container.dataset.tlDetachBound === '1') return;
-    container.dataset.tlDetachBound = '1';
-
-    container.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
-      btn.setAttribute('draggable', 'true');
+  function markDraggableItems(container) {
+    if (!container) return;
+    container.querySelectorAll('.tl-ws-tab[data-ws-id], .vm-ws-tab[data-detach-kind], a.tab-btn[href], .tab-btn[data-tab], .custom-tab-btn').forEach((el) => {
+      if (el.getAttribute('draggable') !== 'true') {
+        el.setAttribute('draggable', 'true');
+      }
     });
+  }
+
+  function bindContainer(container) {
+    if (!container) return;
+    markDraggableItems(container);
+    if (container.dataset.tlDetachBound === '1') return;
+    container.dataset.tlDetachBound = '1';
 
     container.addEventListener('dragstart', (e) => {
       const tabEl = findTabElement(e.target, container);
@@ -274,6 +468,7 @@
       dragState = {
         desc,
         transferId,
+        sourceContainer: container,
         sourceRect: container.getBoundingClientRect()
       };
       try {
@@ -285,35 +480,49 @@
 
     container.addEventListener('dragover', (e) => {
       const types = e.dataTransfer?.types ? [...e.dataTransfer.types] : [];
-      if (types.includes(MIME_TYPE)) {
-        e.preventDefault();
-        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-        container.classList.add('vm-tabbar-drop-active');
+      if (!types.includes(MIME_TYPE)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      container.classList.add('vm-tabbar-drop-active');
+      if (container.id === 'tl-ws-tabbar') {
+        container.querySelectorAll('.tl-ws-tab.is-drag-over').forEach((x) => x.classList.remove('is-drag-over'));
+        const overTab = e.target?.closest?.('.tl-ws-tab[data-ws-id]');
+        if (overTab && dragState?.desc?.wsId !== overTab.dataset.wsId) {
+          overTab.classList.add('is-drag-over');
+        }
       }
     });
 
     container.addEventListener('dragleave', (e) => {
       if (!container.contains(e.relatedTarget)) {
         container.classList.remove('vm-tabbar-drop-active');
+        container.querySelectorAll('.tl-ws-tab.is-drag-over').forEach((x) => x.classList.remove('is-drag-over'));
       }
     });
 
     container.addEventListener('drop', (e) => {
       container.classList.remove('vm-tabbar-drop-active');
+      container.querySelectorAll('.tl-ws-tab.is-drag-over').forEach((x) => x.classList.remove('is-drag-over'));
       let raw = '';
       try { raw = e.dataTransfer?.getData(MIME_TYPE) || ''; } catch {}
       if (!raw) return;
       e.preventDefault();
       try {
         const payload = JSON.parse(raw);
-        if (payload?.fromWindowId && payload.fromWindowId !== WINDOW_ID) {
-          handleDockedDrop(payload);
+        if (payload?.fromWindowId) {
+          if (payload.fromWindowId === WINDOW_ID && dragState) {
+            sameWindowHandled.add(payload.transferId);
+            handleDropPayload(payload, container, e.target);
+            return;
+          }
+          handleDropPayload(payload, container, e.target);
         }
       } catch {}
     });
 
     container.addEventListener('dragend', (e) => {
       container.classList.remove('vm-tabbar-drop-active');
+      document.querySelectorAll('.tl-ws-tab.is-drag-over').forEach((x) => x.classList.remove('is-drag-over'));
       showTearoffHint(false);
       if (!dragState) return;
       const { desc, transferId, sourceRect } = dragState;
@@ -324,8 +533,7 @@
       dragState = null;
 
       setTimeout(() => {
-        if (dockedTransfers.has(transferId)) {
-          closeTab(desc);
+        if (sameWindowHandled.has(transferId) || remoteDockedTransfers.has(transferId)) {
           return;
         }
         if (isOutsideRect(sourceRect, cx, cy)) {
@@ -360,13 +568,19 @@
   window.addEventListener('scroll', closeContextMenu, true);
 
   function autoBind() {
+    injectStyles();
     if (isDetachedWindow) {
       document.body?.classList.add('tl-detached-window');
     }
-    const sidebarTabs = document.getElementById('workspace-tabs');
-    if (sidebarTabs) bindContainer(sidebarTabs);
-    const vmTabs = document.getElementById('vms-workspace-tabs');
-    if (vmTabs) bindContainer(vmTabs);
+    ['tl-ws-tabbar', 'workspace-tabs', 'custom-sidebar-tabs-wrap', 'vms-workspace-tabs'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) bindContainer(el);
+    });
+    const customWrap = document.getElementById('custom-sidebar-tabs-wrap');
+    if (customWrap && typeof MutationObserver === 'function') {
+      const mo = new MutationObserver(() => markDraggableItems(customWrap));
+      mo.observe(customWrap, { childList: true, subtree: true });
+    }
   }
 
   if (document.readyState === 'loading') {

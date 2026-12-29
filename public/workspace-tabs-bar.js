@@ -740,20 +740,22 @@
     }
 
     const mainMeta = detectCurrentTabMeta();
+    const mainCleanUrl = stripEmbedUrl(`${window.location.pathname || '/'}${window.location.search || ''}`);
     const tabsHtml = [
-      `<button type="button" class="tl-ws-tab ${state.activeId === 'main' ? 'active' : ''} ${state.splitId === 'main' ? 'is-split' : ''}" data-ws-id="main" title="Trang hiện tại (${esc(window.location.pathname)})">
+      `<button type="button" class="tl-ws-tab ${state.activeId === 'main' ? 'active' : ''} ${state.splitId === 'main' ? 'is-split' : ''}" draggable="true" data-detach-kind="ws-top-tab" data-ws-id="main" data-ws-url="${esc(mainCleanUrl)}" data-ws-label="${esc(mainMeta.label)}" data-ws-icon="${esc(mainMeta.icon)}" title="Trang hiện tại (${esc(window.location.pathname)}) — Kéo ra ngoài để tách cửa sổ">
         <span class="tl-ws-tab-ic">${esc(mainMeta.icon)}</span><span class="tl-ws-tab-lbl">${esc(mainMeta.label)}</span>
       </button>`,
       ...state.tabs.map((t) => {
         const isAct = state.activeId === t.id;
         const isSplit = state.splitId === t.id;
-        return `<div class="tl-ws-tab ${isAct ? 'active' : ''} ${isSplit ? 'is-split' : ''}" data-ws-id="${esc(t.id)}">
-          <button type="button" class="tl-ws-tab-main" data-ws-activate="${esc(t.id)}" title="${esc(t.url)}">
+        const cleanUrl = stripEmbedUrl(t.url);
+        return `<div class="tl-ws-tab ${isAct ? 'active' : ''} ${isSplit ? 'is-split' : ''}" draggable="true" data-detach-kind="ws-top-tab" data-ws-id="${esc(t.id)}" data-ws-url="${esc(cleanUrl)}" data-ws-label="${esc(t.label || 'Tab')}" data-ws-icon="${esc(t.icon || '📄')}">
+          <button type="button" class="tl-ws-tab-main" data-ws-activate="${esc(t.id)}" title="${esc(cleanUrl)} — Kéo ra ngoài để tách cửa sổ">
             <span class="tl-ws-tab-ic">${esc(t.icon || '📄')}</span>
             <span class="tl-ws-tab-lbl">${esc(t.label || 'Tab')}</span>
           </button>
           <button type="button" class="tl-ws-tab-x" data-ws-reload="${esc(t.id)}" title="Tải lại tab này">↻</button>
-          <button type="button" class="tl-ws-tab-x" data-ws-popout="${esc(t.id)}" title="Mở cửa sổ riêng">↗</button>
+          <button type="button" class="tl-ws-tab-x" data-ws-popout="${esc(t.id)}" title="Tách ra cửa sổ riêng">↗</button>
           <button type="button" class="tl-ws-tab-x" data-ws-close="${esc(t.id)}" title="Đóng tab">×</button>
         </div>`;
       }),
@@ -829,7 +831,28 @@
       el.addEventListener('click', (e) => {
         e.stopPropagation();
         const t = state.tabs.find((x) => x.id === el.dataset.wsPopout);
-        if (t) window.open(stripEmbedUrl(t.url), '_blank', 'noopener');
+        if (!t) return;
+        const cleanUrl = stripEmbedUrl(t.url);
+        if (window.TunLinkDetachTabs && typeof window.TunLinkDetachTabs.detachTab === 'function') {
+          let detachedUrl = `${window.location.origin}${cleanUrl}`;
+          try {
+            const u = new URL(cleanUrl, window.location.origin);
+            u.searchParams.set('detached', '1');
+            detachedUrl = u.toString();
+          } catch {}
+          window.TunLinkDetachTabs.detachTab({
+            kind: 'ws-top-tab',
+            wsId: t.id,
+            url: detachedUrl,
+            cleanUrl,
+            label: t.label || 'Tab',
+            icon: t.icon || '📄',
+            title: `${t.label || 'Tab'} — TunLink`,
+            closeable: true
+          }, { screenX: e.screenX, screenY: e.screenY });
+        } else {
+          window.open(cleanUrl, '_blank', 'noopener');
+        }
       });
     });
     barEl.querySelector('#tl-ws-btn-cmd')?.addEventListener('click', () => window.TunLinkCommandPalette?.open?.());
@@ -839,6 +862,9 @@
 
     syncBarVisibility();
     saveState();
+    if (window.TunLinkDetachTabs && typeof window.TunLinkDetachTabs.bindContainer === 'function') {
+      window.TunLinkDetachTabs.bindContainer(barEl);
+    }
   }
 
   function openTab(url, label = 'Tab', icon = '📄') {
@@ -875,6 +901,34 @@
     }
     if (state.splitId === id) state.splitId = '';
     renderTabs();
+  }
+
+  function reorderTab(fromId, toId) {
+    if (!fromId || !toId || fromId === toId || fromId === 'main' || toId === 'main') return false;
+    const fromIdx = state.tabs.findIndex((t) => t.id === fromId);
+    const toIdx = state.tabs.findIndex((t) => t.id === toId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return false;
+    const [moved] = state.tabs.splice(fromIdx, 1);
+    state.tabs.splice(toIdx, 0, moved);
+    renderTabs();
+    return true;
+  }
+
+  function promoteAfterMainDetached() {
+    if (state.tabs.length === 0) return false;
+    const next = state.tabs.shift();
+    const el = frameEls.get(next.id);
+    if (el) el.remove();
+    frameEls.delete(next.id);
+    state.activeId = 'main';
+    state.splitId = '';
+    saveState();
+    window.location.href = stripEmbedUrl(next.url);
+    return true;
+  }
+
+  function getTabById(id) {
+    return state.tabs.find((t) => t.id === id) || null;
   }
 
   function resetTabs() {
@@ -1109,6 +1163,10 @@
     openTab,
     closeTab,
     activateTab,
+    reorderTab,
+    promoteAfterMainDetached,
+    getTabById,
+    stripEmbedUrl,
     toggleSplit,
     resetTabs,
     goHome,
