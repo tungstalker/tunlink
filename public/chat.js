@@ -1105,7 +1105,14 @@ async function fetchChatState({ force = false, seq = profileSwitchSeq, expectedP
       }
       if (optimisticPendingTurn && optimisticPendingTurn.convId === (activeConversationId || incoming?.activeConversationId)) {
         const alreadyInServer = (incoming.messages || []).some((m) => m.role === 'user' && m.text === optimisticPendingTurn.userMsg.text && Math.abs(new Date(m.createdAt).getTime() - optimisticPendingTurn.createdAt) < 15000);
-        if (!alreadyInServer && Array.isArray(incoming.messages)) {
+        if (alreadyInServer) {
+          const matchedJob = optimisticPendingTurn.jobId
+            ? (incoming.jobs || []).find((j) => j && j.id === optimisticPendingTurn.jobId)
+            : (incoming.jobs || []).find((j) => j && (j.conversationId || 'conv-default') === optimisticPendingTurn.convId && TERMINAL_JOB_STATUSES.has(String(j.status || '')));
+          if (matchedJob && (matchedJob.finishedAt || TERMINAL_JOB_STATUSES.has(String(matchedJob.status || '')))) {
+            optimisticPendingTurn = null;
+          }
+        } else if (Array.isArray(incoming.messages)) {
           incoming.messages = [...incoming.messages, optimisticPendingTurn.userMsg, optimisticPendingTurn.assistantMsg];
         }
       }
@@ -1433,8 +1440,9 @@ function renderLatestUpdates(updates) {
   }
 
   const top = updates[0];
-  const pillCls = top.status === 'error' ? 'pill-err' : (top.status === 'running' || top.status === 'planning' ? 'pill-run' : 'pill-done');
-  const stIcon = top.status === 'error' ? '❌' : (top.status === 'running' || top.status === 'planning' ? '⏳' : '🆕');
+  const isTopWarn = ['warning', 'partial', 'partial_failure', 'completed_with_errors'].includes(top.status);
+  const pillCls = (top.status === 'error' || top.status === 'failed') ? 'pill-err' : (isTopWarn ? 'pill-warn' : (top.status === 'running' || top.status === 'planning' ? 'pill-run' : 'pill-done'));
+  const stIcon = (top.status === 'error' || top.status === 'failed') ? '❌' : (isTopWarn ? '⚠️' : (top.status === 'running' || top.status === 'planning' ? '⏳' : '🆕'));
   mainEl.innerHTML = `
     <span class="pill ${pillCls}">${stIcon} Cập nhật lúc ${esc(formatTime(top.at) || 'mới nhất')}</span>
     <span class="latest-text"><strong>${esc(top.actor)}:</strong> ${esc(top.summary)}</span>
@@ -1444,7 +1452,8 @@ function renderLatestUpdates(updates) {
   document.getElementById('mob-more-dot')?.classList.toggle('hidden', top.status !== 'running' && top.status !== 'planning');
 
   listEl.innerHTML = updates.slice(0, 6).map((u) => {
-    const ic = u.status === 'error' ? '❌' : (u.status === 'running' || u.status === 'planning' ? '⏳' : (u.kind === 'swarm' ? '🔀' : (u.kind === 'worklog' ? '📋' : '💬')));
+    const isWarn = ['warning', 'partial', 'partial_failure', 'completed_with_errors'].includes(u.status);
+    const ic = (u.status === 'error' || u.status === 'failed') ? '❌' : (isWarn ? '⚠️' : (u.status === 'running' || u.status === 'planning' ? '⏳' : (u.kind === 'swarm' ? '🔀' : (u.kind === 'worklog' ? '📋' : '💬'))));
     return `
       <div class="upd-item">
         <div class="upd-item-summary">${ic} <strong>${esc(u.actor)}</strong>: ${esc(u.summary)}</div>
@@ -1460,7 +1469,7 @@ function checkVoiceReplyCompletion(messages, jobs) {
 
   const job = lastAssistant.jobId ? jobs.find((j) => j.id === lastAssistant.jobId) : null;
   const status = job?.status || lastAssistant.meta?.status || 'done';
-  const isFinished = status === 'done' || status === 'error';
+  const isFinished = TERMINAL_JOB_STATUSES.has(status) || Boolean(job?.finishedAt);
   if (!isFinished) return;
 
   const msgKey = `${lastAssistant.id}:${lastAssistant.updatedAt || lastAssistant.createdAt}:${status}`;
@@ -2456,23 +2465,21 @@ function renderMessages(messages, jobs) {
     const job = m.jobId ? jobMap.get(m.jobId) : null;
     let jobHtml = '';
     if (job && job.subtasks && job.subtasks.length > 0) {
-      const stPill =
-        job.status === 'done'
-          ? '<span class="pill pill-done">Hoàn thành</span>'
-          : job.status === 'error'
-          ? '<span class="pill pill-err">Có lỗi</span>'
-          : `<span class="pill pill-run">Đang xử lý...</span>`;
+      const disp = resolveSwarmJobDisplayStatus(job);
+      const stPill = `<span class="pill ${disp.pillClass}">${esc(disp.label)}</span>`;
       const subHtml = job.subtasks.map((s) => {
-        const ic = s.status === 'done' ? '✅' : s.status === 'error' ? '❌' : s.status === 'running' ? '⏳' : '🕒';
+        const ic = s.status === 'done' ? '✅' : s.status === 'warning' ? '⚠️' : (s.status === 'error' || s.status === 'failed') ? '❌' : s.status === 'cancelled' ? '⏹️' : s.status === 'running' ? '⏳' : '🕒';
         const filesTag = s.modifiedFiles?.length ? ` • 📝 Tệp đã sửa: ${esc(s.modifiedFiles.join(', '))}` : '';
+        const exitTag = typeof s.exitCode === 'number' && s.exitCode !== 0 ? ` • exit ${s.exitCode}` : '';
+        const previewOut = s.output || s.stderr || s.error || '';
         return `
           <div class="subtask-item">
             <div class="subtask-top">
               <strong>${ic} ${esc(s.title)}</strong>
-              <span class="hdr-sub">${esc(s.targetNodeName)} (${esc(s.model || s.engine)})</span>
+              <span class="hdr-sub">${esc(s.targetNodeName)} (${esc(s.model || s.engine)})${esc(exitTag)}</span>
             </div>
             ${filesTag ? `<div class="hdr-sub">${filesTag}</div>` : ''}
-            ${s.output ? `<div class="subtask-out">${esc(s.output.slice(0, 320))}</div>` : ''}
+            ${previewOut ? `<div class="subtask-out">${esc(String(previewOut).slice(0, 320))}</div>` : ''}
           </div>`;
       }).join('');
       jobHtml = `
@@ -2544,11 +2551,14 @@ function renderMessages(messages, jobs) {
       const msgDownloads = Array.isArray(job?.downloads) && job.downloads.length > 0
         ? job.downloads
         : (Array.isArray(m.meta?.downloads) ? m.meta.downloads : []);
-      const TERMINAL_JOB_STATUSES = new Set(['done', 'error', 'cancelled', 'warning']);
       const jobStatus = String(job?.status || '');
       const metaStatus = String(m.meta?.status || '');
-      const msgStatus = TERMINAL_JOB_STATUSES.has(jobStatus) ? jobStatus : (metaStatus || jobStatus || '');
-      const activeRun = ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(msgStatus);
+      const allSubsDone = Array.isArray(job?.subtasks) && job.subtasks.length > 0 && job.subtasks.every((s) => TERMINAL_SUBTASK_STATUSES.has(String(s?.status || '')));
+      const resolvedJobStatus = (job && (TERMINAL_JOB_STATUSES.has(jobStatus) || job.finishedAt || allSubsDone))
+        ? resolveSwarmJobDisplayStatus(job).state
+        : '';
+      const msgStatus = resolvedJobStatus || (TERMINAL_JOB_STATUSES.has(metaStatus) ? metaStatus : (metaStatus || jobStatus || ''));
+      const activeRun = ACTIVE_JOB_STATUSES.has(msgStatus) && !job?.finishedAt && !(allSubsDone && !['reviewing', 'syncing', 'verifying'].includes(jobStatus));
       const hasDownloadingItem = msgDownloads.some((d) => d.status === 'downloading');
       if ((steps.length > 0 && (activeRun || expandedMsgIds.has(m.id))) || msgDownloads.length > 0) {
         const doneStepCnt = steps.filter((st) => st.status === 'done' || st.status === 'warning').length;
@@ -4227,6 +4237,33 @@ window.addEventListener('resize', syncChatInputHeight);
 
 const PROMPT_QUEUE_STORAGE_KEY = 'tunlink_chat_prompt_queues_v1';
 const ACTIVE_JOB_STATUSES = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
+const TERMINAL_JOB_STATUSES = new Set(['done', 'error', 'failed', 'cancelled', 'warning', 'partial', 'partial_failure', 'completed_with_errors']);
+const TERMINAL_SUBTASK_STATUSES = new Set(['done', 'warning', 'error', 'failed', 'cancelled']);
+
+function resolveSwarmJobDisplayStatus(job) {
+  const st = String(job?.status || '').trim().toLowerCase();
+  const subs = Array.isArray(job?.subtasks) ? job.subtasks : [];
+  const hasFailedSub = subs.some((s) => s && (s.status === 'error' || s.status === 'failed'));
+  const hasWarnSub = subs.some((s) => s && s.status === 'warning');
+  const allSubsTerminal = subs.length > 0 && subs.every((s) => TERMINAL_SUBTASK_STATUSES.has(String(s?.status || '')));
+  if (st === 'error' || st === 'failed') return { state: 'error', pillClass: 'pill-err', label: 'Thất bại' };
+  if (st === 'warning' || st === 'partial' || st === 'partial_failure' || st === 'completed_with_errors') {
+    return { state: 'warning', pillClass: 'pill-warn', label: 'Hoàn tất có lỗi' };
+  }
+  if (st === 'cancelled') return { state: 'cancelled', pillClass: 'pill-err', label: 'Đã dừng' };
+  if (st === 'done') {
+    return hasFailedSub
+      ? { state: 'warning', pillClass: 'pill-warn', label: 'Hoàn tất có lỗi' }
+      : { state: 'done', pillClass: 'pill-done', label: 'Hoàn thành' };
+  }
+  if (allSubsTerminal && !['reviewing', 'syncing', 'verifying'].includes(st)) {
+    const doneCnt = subs.filter((s) => s.status === 'done').length;
+    if (doneCnt === 0 && !hasWarnSub && hasFailedSub) return { state: 'error', pillClass: 'pill-err', label: 'Thất bại' };
+    if (hasFailedSub || hasWarnSub) return { state: 'warning', pillClass: 'pill-warn', label: 'Hoàn tất có lỗi' };
+    return { state: 'done', pillClass: 'pill-done', label: 'Hoàn thành' };
+  }
+  return { state: 'running', pillClass: 'pill-run', label: 'Đang xử lý...' };
+}
 let promptQueuesByConv = {};
 try {
   promptQueuesByConv = JSON.parse(sessionStorage.getItem(PROMPT_QUEUE_STORAGE_KEY) || '{}') || {};
@@ -4256,7 +4293,14 @@ function getActiveConversationJob() {
   }
   const jobs = chatState?.jobs || [];
   const convId = activeConversationId || chatState?.activeConversationId || 'conv-default';
-  return jobs.find((j) => j && ACTIVE_JOB_STATUSES.has(j.status) && ((j.conversationId || 'conv-default') === convId)) || null;
+  return jobs.find((j) => {
+    if (!j || ((j.conversationId || 'conv-default') !== convId)) return false;
+    if (j.finishedAt || !ACTIVE_JOB_STATUSES.has(j.status)) return false;
+    const subs = Array.isArray(j.subtasks) ? j.subtasks : [];
+    const allSubsTerminal = subs.length > 0 && subs.every((s) => TERMINAL_SUBTASK_STATUSES.has(String(s?.status || '')));
+    if (allSubsTerminal && !['reviewing', 'syncing', 'verifying'].includes(j.status)) return false;
+    return true;
+  }) || null;
 }
 
 function renderPromptQueueBar() {

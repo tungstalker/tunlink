@@ -547,7 +547,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.280';
+let APP_VERSION = '5.25.281';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -27957,6 +27957,7 @@ async function handleRequestInner(req, res) {
           const execRes = await executeTaskLocally({
             project,
             engine,
+            command: body.command || '',
             instruction: instruction.trim(),
             continueLast: Boolean(continueLast),
             aiHub,
@@ -29104,7 +29105,9 @@ async function handleRequestInner(req, res) {
         const matchedProj = body.projectId
           ? (config.projects || []).find((p) => p.id === body.projectId || p.name === body.projectId)
           : null;
+        const isShellBody = String(body.engine || 'local-ai').trim().toLowerCase() === 'shell';
         const result = await runIsolatedWorkerSubtask({
+          command: body.command || '',
           instruction: body.instruction,
           projectTree: body.projectTree || [],
           filesContext: body.filesContext || [],
@@ -29120,13 +29123,14 @@ async function handleRequestInner(req, res) {
           nodeId: config.nodeId,
           callExternalApiFn: callMeshExternalApi,
           projectPath: matchedProj?.path || '',
-          useGitWorktree: body.useGitWorktree !== false,
-          harness: body.harness || null,
-          verifyCommand: body.verifyCommand || '',
+          useGitWorktree: isShellBody ? false : (body.useGitWorktree !== false),
+          harness: isShellBody ? null : (body.harness || null),
+          verifyCommand: isShellBody ? '' : (body.verifyCommand || ''),
           maxRepairRounds: body.maxRepairRounds ?? 2,
           images: Array.isArray(body.images) ? body.images : [],
           imageParts: Array.isArray(body.imageParts) ? body.imageParts : [],
-          deferLocalFallback: Boolean(body.deferLocalFallback)
+          deferLocalFallback: Boolean(body.deferLocalFallback),
+          ...(isShellBody ? { memoryContext: '' } : {})
         });
         return sendJson(res, 200, result);
       }

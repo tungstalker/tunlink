@@ -128,6 +128,9 @@ import {
   localEngineModelFor,
   listEnabledLocalEngines,
   buildInterAiHandoffBlock,
+  prepareSubtaskExecutionInput,
+  isShellEngine,
+  resolvePureShellCommand,
   CLI_ENGINE_SET,
   CLI_OR_SHELL_ERROR_RE,
   isThirdPartyAuthError,
@@ -974,7 +977,8 @@ export class SwarmOrchestrator {
         targetNodeId: sub.targetNodeId,
         engine: sub.engine,
         model: sub.model,
-        instruction: sub.instruction,
+        command: sub.command || '',
+        instruction: isShellEngine(sub) ? (sub.command || sub.instruction) : sub.instruction,
         projectTree,
         filesContext,
         targetFiles: sub.targetFiles,
@@ -983,8 +987,14 @@ export class SwarmOrchestrator {
       });
       sub.output = workerRes.output || '(Hoàn tất)';
       if (Array.isArray(workerRes.commandOutputs)) sub.commandOutputs = workerRes.commandOutputs;
+      if (typeof workerRes.exitCode === 'number') sub.exitCode = workerRes.exitCode;
+      if (typeof workerRes.stdout === 'string') sub.stdout = workerRes.stdout;
+      if (typeof workerRes.stderr === 'string') sub.stderr = workerRes.stderr;
       sub.durationMs = workerRes.durationMs || 0;
       sub.status = workerRes.ok === false ? 'error' : 'done';
+      if (sub.status === 'error') {
+        sub.error = workerRes.error || sub.stderr || sub.output || `exit ${sub.exitCode ?? 1}`;
+      }
       if (Array.isArray(workerRes.patches) && workerRes.patches.length > 0 && job.hostNodeId && job.projectId) {
         sub.patchesCount = workerRes.patches.length;
         sub.modifiedFiles = workerRes.patches.map((p) => p.path);
@@ -992,9 +1002,18 @@ export class SwarmOrchestrator {
         job.appliedFiles = Array.from(new Set([...(job.appliedFiles || []), ...(applyRes.applied || [])]));
         if (applyRes.git) job.git = applyRes.git;
       }
-      if (job.subtasks.every((s) => s.status === 'done')) {
-        job.status = 'done';
-        this._setWorkflowStage(job, 'done', 'done');
+      const termSet = new Set(['done', 'warning', 'error', 'failed', 'cancelled']);
+      if (job.subtasks.length > 0 && job.subtasks.every((s) => termSet.has(String(s?.status || '')))) {
+        const doneCnt = job.subtasks.filter((s) => s.status === 'done').length;
+        const warnCnt = job.subtasks.filter((s) => s.status === 'warning').length;
+        const errCnt = job.subtasks.filter((s) => s.status === 'error' || s.status === 'failed').length;
+        const nextStatus = doneCnt === 0 && warnCnt === 0 && errCnt > 0
+          ? 'error'
+          : (errCnt > 0 || warnCnt > 0 ? 'warning' : 'done');
+        job.status = nextStatus;
+        job.finishedAt = new Date().toISOString();
+        this._setWorkflowStage(job, 'done', nextStatus === 'error' ? 'error' : 'done');
+        this.updateChatByJobId(job.id, { meta: { status: nextStatus } });
       }
       this.saveJobs();
       return { ok: true, job, subtask: sub };
@@ -4333,10 +4352,13 @@ export class SwarmOrchestrator {
     }
 
     // CLI Engine & Auto-Rotate CLI (auto-rotate, agy, claude, opencode, codex, gemini, openclaw, hermes)
-    const sysMsg = (messages || []).find((m) => m && m.role === 'system' && m.content)?.content || '';
-    const promptText = prompt
-      ? (sysMsg ? `${sysMsg}\n\n---\n\n${prompt}` : prompt)
-      : messages.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n');
+    const isShellCall = isShellEngine(engine);
+    const sysMsg = isShellCall ? '' : ((messages || []).find((m) => m && m.role === 'system' && m.content)?.content || '');
+    const promptText = isShellCall
+      ? String(prompt || '')
+      : (prompt
+        ? (sysMsg ? `${sysMsg}\n\n---\n\n${prompt}` : prompt)
+        : messages.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n'));
     const cliTargetId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
     const cliTargetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
     try {
@@ -4344,6 +4366,7 @@ export class SwarmOrchestrator {
         targetNodeId: cliTargetId,
         engine,
         model,
+        command: isShellCall ? promptText : '',
         instruction: promptText,
         projectTree: [],
         filesContext: [],
@@ -4574,6 +4597,7 @@ export class SwarmOrchestrator {
     targetNodeId,
     engine,
     model,
+    command = '',
     instruction,
     projectTree,
     filesContext,
@@ -4850,6 +4874,35 @@ export class SwarmOrchestrator {
 
     const resolvedNodeId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
     const effectiveEng = eng;
+    const isShellDispatch = isShellEngine(effectiveEng);
+    let pureShellCmd = '';
+    if (isShellDispatch) {
+      const shellCheck = resolvePureShellCommand({ command, instruction });
+      if (!shellCheck.ok) {
+        return {
+          ok: false,
+          exitCode: 2,
+          stdout: '',
+          stderr: shellCheck.error,
+          output: shellCheck.error,
+          error: shellCheck.error,
+          engine: 'shell',
+          model: 'shell',
+          patches: [],
+          commandOutputs: [{
+            command: String(command || '').trim(),
+            exitCode: 2,
+            stdout: '',
+            stderr: shellCheck.error,
+            output: shellCheck.error,
+            blocked: true,
+            blockCode: shellCheck.code
+          }],
+          durationMs: Date.now() - startedAt
+        };
+      }
+      pureShellCmd = shellCheck.command;
+    }
 
     if (resolved.isSelf) {
       const selfClis = Object.values(resolved.node?.agents || {}).filter((a) => a && a.available).map((a) => a.id);
@@ -4878,7 +4931,8 @@ export class SwarmOrchestrator {
         if (target.path) effectiveProjectPath = target.path;
       }
       return runIsolatedWorkerSubtask({
-        instruction,
+        command: isShellDispatch ? pureShellCmd : '',
+        instruction: isShellDispatch ? pureShellCmd : instruction,
         projectTree,
         filesContext,
         targetFiles,
@@ -4893,9 +4947,9 @@ export class SwarmOrchestrator {
         nodeId: resolvedNodeId,
         callExternalApiFn: this.callMeshExternalApi,
         projectPath: effectiveProjectPath,
-        useGitWorktree: effectiveEng === 'shell' ? false : Boolean(effectiveProjectPath),
-        harness,
-        verifyCommand,
+        useGitWorktree: isShellDispatch ? false : Boolean(effectiveProjectPath),
+        harness: isShellDispatch ? null : harness,
+        verifyCommand: isShellDispatch ? '' : verifyCommand,
         maxRepairRounds,
         images,
         imageParts,
@@ -4903,7 +4957,8 @@ export class SwarmOrchestrator {
         onProgress,
         onDownload,
         onDelta,
-        localMemory: this.localMemory
+        localMemory: isShellDispatch ? null : this.localMemory,
+        memoryContext: isShellDispatch ? '' : undefined
       });
     }
 
@@ -4917,7 +4972,8 @@ export class SwarmOrchestrator {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        instruction,
+        command: isShellDispatch ? pureShellCmd : '',
+        instruction: isShellDispatch ? pureShellCmd : instruction,
         projectTree,
         filesContext,
         targetFiles,
@@ -4926,12 +4982,13 @@ export class SwarmOrchestrator {
         model,
         nasTaskDir,
         projectId,
-        harness,
-        verifyCommand,
+        harness: isShellDispatch ? null : harness,
+        verifyCommand: isShellDispatch ? '' : verifyCommand,
         maxRepairRounds,
         images,
         imageParts,
-        deferLocalFallback
+        deferLocalFallback,
+        ...(isShellDispatch ? { useGitWorktree: false, memoryContext: '' } : {})
       })
     });
     const data = await res.json();
@@ -6270,6 +6327,27 @@ export class SwarmOrchestrator {
       throw err;
     } finally {
       this._jobAbortControllers.delete(job.id);
+      const activeSts = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
+      const termSts = new Set(['done', 'warning', 'error', 'failed', 'cancelled']);
+      if (
+        !this.cancelledJobs.has(job.id)
+        && activeSts.has(String(job.status || ''))
+        && Array.isArray(job.subtasks)
+        && job.subtasks.length > 0
+        && job.subtasks.every((s) => s && termSts.has(String(s.status || '')))
+      ) {
+        const doneCnt = job.subtasks.filter((s) => s.status === 'done').length;
+        const warnCnt = job.subtasks.filter((s) => s.status === 'warning').length;
+        const errCnt = job.subtasks.filter((s) => s.status === 'error' || s.status === 'failed').length;
+        const reconciled = doneCnt === 0 && warnCnt === 0 && errCnt > 0
+          ? 'error'
+          : (errCnt > 0 || warnCnt > 0 ? 'warning' : 'done');
+        job.status = reconciled;
+        job.finishedAt = job.finishedAt || new Date().toISOString();
+        this._setWorkflowStage(job, 'done', reconciled === 'error' ? 'error' : 'done');
+        try { this.saveJobs(); } catch {}
+        try { this.updateChatByJobId(job.id, { meta: { status: reconciled, steps: job.progressSteps || [], downloads: job.downloads || [] } }); } catch {}
+      }
     }
   }
 
@@ -7441,12 +7519,14 @@ export class SwarmOrchestrator {
       '      "actions": [{"action":"open_url","url":"https://..."}],',
       '      "readFiles": [],',
       '      "targetFiles": [],',
-      '      "instruction": "Hướng dẫn chi tiết, cụ thể để thực thi"',
+      '      "command": "<CHỈ điền khi engine=shell: lệnh shell thuần túy, TUYỆT ĐỐI không ghi văn xuôi tiếng Việt/Anh>",',
+      '      "description": "Mô tả dễ hiểu bằng tiếng Việt cho con người/UI",',
+      '      "instruction": "Hướng dẫn chi tiết, cụ thể để thực thi (với engine=shell đặt lệnh thuần ở command)"',
       '    }',
       '  ],',
       '  "verifyCommand": ""',
       '}',
-      'Lưu ý: Chỉ chọn nodeId & engine có sẵn. Dùng "deps": ["sub-1"] khi việc sau phụ thuộc kết quả việc trước; giữ targetFiles tách biệt giữa các việc chạy song song. Trả về DUY NHẤT JSON.'
+      'Lưu ý: Chỉ chọn nodeId & engine có sẵn. Với engine="shell", bắt buộc tách riêng lệnh thực thi thuần vào "command" và mô tả vào "description". Dùng "deps": ["sub-1"] khi việc sau phụ thuộc kết quả việc trước; giữ targetFiles tách biệt giữa các việc chạy song song. Trả về DUY NHẤT JSON.'
     ].join('\n');
 
     const targetConvId = job.conversationId || DEFAULT_CONVERSATION_ID;
@@ -7940,6 +8020,18 @@ export class SwarmOrchestrator {
         ? (preferredPinnedMod || targetNode.activeModel || (s.model && targetNode.models.includes(s.model) ? s.model : '') || targetNode.models[0] || '')
         : (s.model || eng);
 
+      const rawCommand = typeof s.command === 'string'
+        ? s.command.trim()
+        : (typeof s.cmd === 'string' ? s.cmd.trim() : '');
+      const rawDescription = typeof s.description === 'string'
+        ? s.description.trim()
+        : (typeof s.prompt === 'string'
+          ? s.prompt.trim()
+          : (rawCommand && typeof s.instruction === 'string' && s.instruction.trim() !== rawCommand ? s.instruction.trim() : ''));
+      const subInstruction = isShellEngine(eng)
+        ? (rawCommand || (typeof s.instruction === 'string' ? s.instruction.trim() : ''))
+        : (s.instruction || job.instruction);
+
       return {
         id: s.id || `sub-${idx + 1}`,
         title: s.title || `Việc con #${idx + 1}`,
@@ -7960,8 +8052,13 @@ export class SwarmOrchestrator {
         actions: Array.isArray(s.actions) ? s.actions : null,
         readFiles: Array.isArray(s.readFiles) ? s.readFiles : [],
         targetFiles: Array.isArray(s.targetFiles) ? s.targetFiles : [],
-        instruction: s.instruction || job.instruction,
+        command: rawCommand,
+        description: rawDescription,
+        instruction: subInstruction,
         status: 'pending',
+        exitCode: null,
+        stdout: '',
+        stderr: '',
         output: '',
         patchesCount: 0,
         modifiedFiles: [],
@@ -8071,28 +8168,60 @@ export class SwarmOrchestrator {
             meta: { status: 'running', steps: job.progressSteps }
           });
 
-          // Inject shared Swarm blackboard + handoff + Obsidian memory context so all AIs understand each other
-          const interAiBlock = buildInterAiHandoffBlock(job, sub, subById, roster);
+          // For engine=shell, bypass ALL prompt/rule/harness/memory/handoff injection strictly.
+          const isShellSub = isShellEngine(sub);
+          const interAiBlock = isShellSub ? '' : buildInterAiHandoffBlock(job, sub, subById, roster);
           let obsWorkerHint = '';
-          try {
-            obsWorkerHint = this.obsidianVault?.buildAiMemoryContext(`${sub.title} ${sub.instruction}`, { projectName: job.projectName || '', maxChars: 1400 }) || '';
-          } catch {}
-          const workerProjectCtx = this._getProjectContextBlock(job, 2200);
-          let effectiveInstruction = workerProjectCtx
-            ? `${workerProjectCtx}\n\n${sub.instruction}\n\n${interAiBlock}`
-            : `${sub.instruction}\n\n${interAiBlock}`;
-          if (obsWorkerHint) {
-            effectiveInstruction = `${effectiveInstruction}\n\n${obsWorkerHint}`;
+          if (!isShellSub) {
+            try {
+              obsWorkerHint = this.obsidianVault?.buildAiMemoryContext(`${sub.title} ${sub.instruction}`, { projectName: job.projectName || '', maxChars: 1400 }) || '';
+            } catch {}
           }
-          if (skillsRulesHint) {
-            effectiveInstruction = `${effectiveInstruction}\n\n${skillsRulesHint.slice(0, 3600)}`;
+          const workerProjectCtx = isShellSub ? '' : this._getProjectContextBlock(job, 2200);
+          const preparedInput = prepareSubtaskExecutionInput(sub, {
+            workerProjectCtx,
+            interAiBlock,
+            obsWorkerHint,
+            skillsRulesHint,
+            harness: effectiveHarness,
+            localMemory: this.localMemory
+          });
+          let effectiveInstruction = preparedInput.instruction;
+          const subHarness = preparedInput.harness;
+          const baseInstruction = effectiveInstruction;
+
+          if (preparedInput.isShell && !preparedInput.ok) {
+            sub.status = 'error';
+            sub.exitCode = 2;
+            sub.stdout = '';
+            sub.stderr = preparedInput.error;
+            sub.error = preparedInput.error;
+            sub.errorCode = preparedInput.errorCode;
+            sub.output = preparedInput.error;
+            sub.commandOutputs = [{
+              command: sub.command || '',
+              exitCode: 2,
+              stdout: '',
+              stderr: preparedInput.error,
+              output: preparedInput.error,
+              blocked: true,
+              blockCode: preparedInput.errorCode
+            }];
+            this.saveJobs();
+            if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
+              this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'error', `Chặn shell: ${String(sub.error).slice(0, 60)}`);
+              this.updateChatByJobId(job.id, {
+                text: renderLiveProgressText(`Gặp lỗi ở bước: ${sub.title}`),
+                meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
+              });
+            }
+            return;
           }
 
           let attempt = 0;
           const triedNodeIds = new Set();
           // Error-aware self-healing retry loop: max_self_heal = 2 default, every retry MUST change strategy/node/model
           let healRound = 0;
-          const baseInstruction = effectiveInstruction;
           const MAX_HEAL_ROUNDS = Math.max(0, Math.min(10, Number(wf.maxSelfHeal ?? wf.maxHealRounds ?? DEFAULT_MAX_SELF_HEAL)));
           const triedStrategies = new Set();
           const healNodesTried = new Set(sub.targetNodeId ? [sub.targetNodeId] : []);
@@ -8171,7 +8300,11 @@ export class SwarmOrchestrator {
             if (planHeal.nextModel) {
               sub.model = planHeal.nextModel;
             }
-            effectiveInstruction = `${baseInstruction}\n\n${planHeal.repairPromptNote || `[TỰ KHẮC PHỤC vòng ${healRound}/${MAX_HEAL_ROUNDS}] ${String(reasonRaw || '').slice(0, 400)}`}`;
+            if (isShellEngine(sub)) {
+              effectiveInstruction = baseInstruction;
+            } else {
+              effectiveInstruction = `${baseInstruction}\n\n${planHeal.repairPromptNote || `[TỰ KHẮC PHỤC vòng ${healRound}/${MAX_HEAL_ROUNDS}] ${String(reasonRaw || '').slice(0, 400)}`}`;
+            }
             sub.status = 'running';
             sub.error = '';
             try {
@@ -8256,10 +8389,13 @@ export class SwarmOrchestrator {
               });
 
               const subProjectPath = (sub.targetNodeId === job.hostNodeId || (!job.hostNodeId && cfg.nodeId === sub.targetNodeId)) ? (job.projectPath || '') : '';
+              const depIdSet = new Set(Array.isArray(sub.deps) ? sub.deps.map((d) => String(d)) : []);
+              const upstreamStatusSet = new Set(['done', 'warning', 'error', 'failed']);
               const completedUpstreamSubs = (job.subtasks || []).filter((u) => (
                 u && u.id !== sub.id
-                && (u.status === 'done' || u.status === 'warning' || u.status === 'error')
-                && (u.output || (Array.isArray(u.commandOutputs) && u.commandOutputs.length > 0))
+                && upstreamStatusSet.has(String(u.status || ''))
+                && (depIdSet.has(String(u.id)) || (u.waveIndex || 1) < (sub.waveIndex || 1))
+                && (u.status === 'error' || u.status === 'failed' || u.output || u.stdout || u.stderr || u.error || (Array.isArray(u.commandOutputs) && u.commandOutputs.length > 0))
               ));
               let workerRes;
               if (isVerbatimShellSynthesis(sub, completedUpstreamSubs)) {
@@ -8286,6 +8422,7 @@ export class SwarmOrchestrator {
                 targetNodeId: sub.targetNodeId,
                 engine: sub.engine,
                 model: sub.model,
+                command: isShellSub ? preparedInput.command : (sub.command || ''),
                 instruction: effectiveInstruction,
                 projectTree,
                 filesContext,
@@ -8296,8 +8433,8 @@ export class SwarmOrchestrator {
                 nasTaskDir: nasHydrated?.localDir || '',
                 projectId: sub.targetNodeId === job.hostNodeId ? (job.projectId || '') : '',
                 projectPath: subProjectPath,
-                harness: effectiveHarness,
-                verifyCommand: subVerifyCmd,
+                harness: subHarness,
+                verifyCommand: isShellSub ? '' : subVerifyCmd,
                 maxRepairRounds: subMaxRepairs,
                 images: (Array.isArray(job.imageParts) ? job.imageParts.map((p) => p?.base64).filter(Boolean) : []),
                 imageParts: Array.isArray(job.imageParts) ? job.imageParts : [],
@@ -8385,6 +8522,20 @@ export class SwarmOrchestrator {
 
               sub.output = workerRes.output || '(Hoàn tất)';
               sub.commandOutputs = Array.isArray(workerRes.commandOutputs) ? workerRes.commandOutputs : [];
+              sub.exitCode = typeof workerRes.exitCode === 'number'
+                ? workerRes.exitCode
+                : (sub.commandOutputs.length > 0 && typeof sub.commandOutputs[sub.commandOutputs.length - 1]?.exitCode === 'number'
+                  ? sub.commandOutputs[sub.commandOutputs.length - 1].exitCode
+                  : (workerRes.ok === false ? 1 : 0));
+              sub.stdout = typeof workerRes.stdout === 'string'
+                ? workerRes.stdout
+                : sub.commandOutputs.map((c) => c?.stdout || '').filter(Boolean).join('\n');
+              sub.stderr = typeof workerRes.stderr === 'string'
+                ? workerRes.stderr
+                : sub.commandOutputs.map((c) => c?.stderr || '').filter(Boolean).join('\n');
+              if (workerRes.ok === false && !sub.error) {
+                sub.error = String(workerRes.error || sub.stderr || sub.output || `exit ${sub.exitCode}`).slice(0, 1200);
+              }
               // Site B: If worker returned 0 tool calls & hollow acknowledgment for an action subtask, nudge ONCE.
               if (
                 !sub._zeroToolNudgeTried &&
@@ -8665,8 +8816,20 @@ export class SwarmOrchestrator {
               }
 
               sub.status = 'error';
+              sub.exitCode = typeof err.exitCode === 'number' ? err.exitCode : (typeof sub.exitCode === 'number' && sub.exitCode !== 0 ? sub.exitCode : 1);
+              sub.stdout = sub.stdout || String(err.stdout || '');
+              sub.stderr = sub.stderr || String(err.stderr || err.message || '');
               sub.error = err.message;
-              sub.output = `Lỗi: ${err.message}`;
+              sub.output = sub.output || `Lỗi: ${err.message}`;
+              if (isShellSub && (!Array.isArray(sub.commandOutputs) || sub.commandOutputs.length === 0)) {
+                sub.commandOutputs = [{
+                  command: preparedInput.command || sub.command || '',
+                  exitCode: sub.exitCode,
+                  stdout: sub.stdout,
+                  stderr: sub.stderr,
+                  output: [sub.stdout, sub.stderr].filter(Boolean).join('\n--- STDERR ---\n') || err.message
+                }];
+              }
               try {
                 this.worklog?.addReport({
                   nodeId: sub.targetNodeId,
@@ -8827,7 +8990,7 @@ export class SwarmOrchestrator {
 
     const doneCount = job.subtasks.filter((s) => s.status === 'done').length;
     const warnCount = job.subtasks.filter((s) => s.status === 'warning').length;
-    const errCount = job.subtasks.filter((s) => s.status === 'error').length;
+    const errCount = job.subtasks.filter((s) => s.status === 'error' || s.status === 'failed').length;
     const hasAllFailed = job.subtasks.length > 0 && doneCount === 0 && warnCount === 0;
     const hasPartialOrWarn = errCount > 0 || warnCount > 0 || verifyFailed || (job.blockedVerifySubtasks?.length > 0) || (Array.isArray(job.rejectedPatches) && job.rejectedPatches.length > 0);
     const finalStatus = hasAllFailed ? 'error' : (hasPartialOrWarn ? 'warning' : 'done');

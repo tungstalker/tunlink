@@ -16,7 +16,7 @@ import { extractNasActionsFromReply } from './nas-webdav.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { assertPathWithinRealRoot } from './files.mjs';
 import { getWorkerFileCharBudget } from './routing/index.mjs';
-import { validateAiShellCommand, resolveEffectiveShellCwd } from './swarm-stability-guards.mjs';
+import { validateAiShellCommand, resolveEffectiveShellCwd, isShellEngine, resolvePureShellCommand } from './swarm-stability-guards.mjs';
 
 export { getWorkerFileCharBudget, validateAiShellCommand };
 import {
@@ -1749,6 +1749,7 @@ function snapshotDirHashes(rootDir) {
 }
 
 export async function runIsolatedWorkerSubtask({
+  command = '',
   instruction,
   projectTree = [],
   filesContext = [],
@@ -1782,21 +1783,22 @@ export async function runIsolatedWorkerSubtask({
   // Chuẩn hoá model về STRING trước khi gửi AI Hub/Ollama (AI Hub Go chỉ nhận string, không nhận object).
   model = coerceModelName(model);
 
-  let effectiveMemoryContext = String(memoryContext || '').trim();
-  if (!effectiveMemoryContext && localMemory && typeof localMemory.buildPromptContext === 'function') {
+  const isShellTask = isShellEngine(engine);
+  let effectiveMemoryContext = isShellTask ? '' : String(memoryContext || '').trim();
+  if (!isShellTask && !effectiveMemoryContext && localMemory && typeof localMemory.buildPromptContext === 'function') {
     try {
       const memRes = await localMemory.buildPromptContext(instruction, { topK: 3, maxTokens: 1500, projectKey: projectPath });
       effectiveMemoryContext = memRes?.context || '';
     } catch {}
   }
   const baseInstruction = String(instruction || '');
-  if (effectiveMemoryContext && !baseInstruction.includes('[BỘ NHỚ DÀI HẠN LIÊN QUAN')) {
+  if (!isShellTask && effectiveMemoryContext && !baseInstruction.includes('[BỘ NHỚ DÀI HẠN LIÊN QUAN')) {
     instruction = `${effectiveMemoryContext}\n\n${baseInstruction}`;
   }
   const startedAt = Date.now();
   const effectiveNodeId = String(nodeId || config?.nodeId || '').trim();
   const isCliEngine = engine === 'auto-rotate' || ['agy', 'claude', 'opencode', 'codex', 'gemini', 'openclaw', 'hermes'].includes(engine);
-  const effectiveUseWorktree = useGitWorktree !== false && harness?.worktreeIsolation !== false;
+  const effectiveUseWorktree = isShellTask ? false : (useGitWorktree !== false && harness?.worktreeIsolation !== false);
   const canUseWorktree = Boolean(
     effectiveUseWorktree &&
       projectPath &&
@@ -1841,6 +1843,8 @@ export async function runIsolatedWorkerSubtask({
 
     const before = wtHandle ? null : snapshotDirHashes(workDir);
     let output = '';
+    let stdoutText = '';
+    let stderrText = '';
     let exitCode = 0;
     let resolvedModel = model;
     let usedFallbackApi = false;
@@ -2337,102 +2341,65 @@ export async function runIsolatedWorkerSubtask({
       }
     } else {
       const shCwd = projectPath && fs.existsSync(projectPath) ? projectPath : workDir;
-      const pullMatch = String(instruction || '').match(/(?:ollama\s+pull|(?:cài(?:\s+đặt)?|install|tải|pull)\s+model(?:\s+ollama)?)\s+([a-z0-9._:-]+)/i);
-      const urlMatch = String(instruction || '').match(/https?:\/\/\S+/i);
-      const wantsDl = /(?:^|\s)(tải|download|tải về|lưu file)(?:\s|$)/i.test(String(instruction || ''));
-
-      if (looksLikeNaturalLanguageProse(instruction) && pullMatch && config?.ollamaUrl) {
-        const pullName = pullMatch[1].trim();
-        onProgress?.(`📦 Đang tải model Ollama: ${pullName}...`);
-        const pRes = await pullOllamaModelWithProgress(config.ollamaUrl, pullName, {
-          nodeName: nodeDisplayName,
-          onDownload
+      const shellCheck = resolvePureShellCommand({ command, instruction });
+      if (!shellCheck.ok) {
+        exitCode = 2;
+        stdoutText = '';
+        stderrText = shellCheck.error;
+        output = shellCheck.error;
+        commandOutputs.push({
+          command: String(command || '').trim(),
+          exitCode: 2,
+          stdout: '',
+          stderr: shellCheck.error,
+          blocked: true,
+          blockCode: shellCheck.code,
+          output: shellCheck.error
         });
-        exitCode = 0;
-        resolvedModel = `ollama pull ${pullName}`;
-        downloads.push({ id: `ollama-${pullName}`, label: `Ollama: ${pullName}`, path: pullName, status: 'done' });
-        output = `📦 Đã tải xong model Ollama \`${pullName}\` trong ${(pRes.durationMs / 1000).toFixed(1)}s.`;
-      } else if (looksLikeNaturalLanguageProse(instruction) && urlMatch && wantsDl) {
-        const cleanUrl = urlMatch[0].replace(/[),.;]+$/, '');
-        onProgress?.(`⬇️ Đang tải ${cleanUrl}...`);
-        const dlRes = await downloadFileWithProgress(cleanUrl, '', {
-          nodeName: nodeDisplayName,
-          onDownload
-        });
-        exitCode = 0;
-        resolvedModel = 'http-download';
-        downloads.push({ id: dlRes.id, label: dlRes.fileName, path: dlRes.path, status: 'done', bytes: dlRes.downloadedBytes });
-        output = `⬇️ Đã tải xong \`${dlRes.fileName}\` (${formatProgressBytes(dlRes.downloadedBytes)}) vào \`${dlRes.path}\`.`;
       } else {
-        let cmdsToRun = [instruction];
-        if (looksLikeNaturalLanguageProse(instruction) && config?.ollamaUrl) {
-          const translateModel = model || config.activeModel || config.defaultModel || '';
-          try {
-            onProgress?.(`🧠 Đang chuyển yêu cầu thành lệnh ${process.platform} (${translateModel})...`);
-            const trReply = await callOllamaChat(
-              `${config.ollamaUrl}/api/chat`,
-              null,
-              translateModel,
-              [
-                {
-                  role: 'system',
-                  content: `Chuyển yêu cầu sau thành 1-2 lệnh shell an toàn cho hệ điều hành ${process.platform}. Trả về DUY NHẤT JSON: {"commands":["..."]}.`
-                },
-                { role: 'user', content: instruction }
-              ],
-              { numCtx: config?.ollamaNumCtx || 0, temperature: 0.1 }
-            );
-            const trJson = extractJsonObject(trReply);
-            if (Array.isArray(trJson?.commands) && trJson.commands.length > 0) {
-              cmdsToRun = trJson.commands.map((c) => String(c || '').trim()).filter((c) => c && !isUnsafeLocalAiCommand(c));
-            }
-          } catch {}
-        }
-
-        const sections = [];
-        let finalCode = 0;
-        for (const cmdText of cmdsToRun.slice(0, 3)) {
-          if (isUnsafeLocalAiCommand(cmdText)) {
-            finalCode = 1;
-            sections.push(`🛡️ Đã chặn lệnh nguy hiểm: \`${cmdText}\``);
-            continue;
-          }
+        const cmdText = shellCheck.command;
+        if (isUnsafeLocalAiCommand(cmdText)) {
+          exitCode = 1;
+          stderrText = `🛡️ Đã chặn lệnh nguy hiểm: \`${cmdText}\``;
+          output = stderrText;
+          commandOutputs.push({ command: cmdText, exitCode: 1, stdout: '', stderr: stderrText, blocked: true, output: stderrText });
+        } else {
           const effCwd = resolveEffectiveShellCwd(cmdText, shCwd, [projectPath, workDir, process.cwd()]).cwd;
           const shGuard = validateAiShellCommand(cmdText, effCwd);
           if (!shGuard.ok) {
-            finalCode = 2;
-            sections.push(shGuard.reason);
-            commandOutputs.push({ command: cmdText, exitCode: 2, blocked: true, blockCode: shGuard.code, output: shGuard.reason });
-            continue;
-          }
-          if (isLongRunningServerCommand(cmdText)) {
-            sections.push(`⏭️ Bỏ qua lệnh khởi chạy server thường trực (${cmdText}) trong worker — hãy dùng node --check <file> hoặc node --test <file>`);
-            continue;
-          }
-          onProgress?.(`💻 Đang chạy: ${cmdText.slice(0, 80)}`);
-          const shRes = await runShellWithProgress(
-            cmdText,
-            effCwd,
-            300000,
-            nasTaskDir ? { TUNLINK_NAS_TASK_DIR: nasTaskDir } : null,
-            {
-              nodeName: nodeDisplayName,
-              downloadLabel: cmdText.slice(0, 72),
-              onDownload,
-              onOutput: (info) => {
-                if (info?.preview) {
-                  try { onProgress?.(`💻 ${info.preview}`); } catch {}
+            exitCode = 2;
+            stderrText = shGuard.reason;
+            output = shGuard.reason;
+            commandOutputs.push({ command: cmdText, exitCode: 2, stdout: '', stderr: shGuard.reason, blocked: true, blockCode: shGuard.code, output: shGuard.reason });
+          } else if (isLongRunningServerCommand(cmdText)) {
+            output = `⏭️ Bỏ qua lệnh khởi chạy server thường trực (${cmdText}) trong worker — hãy dùng node --check <file> hoặc node --test <file>`;
+            stdoutText = output;
+          } else {
+            onProgress?.(`💻 Đang chạy: ${cmdText.slice(0, 80)}`);
+            const shRes = await runShellWithProgress(
+              cmdText,
+              effCwd,
+              300000,
+              nasTaskDir ? { TUNLINK_NAS_TASK_DIR: nasTaskDir } : null,
+              {
+                nodeName: nodeDisplayName,
+                downloadLabel: cmdText.slice(0, 72),
+                onDownload,
+                onOutput: (info) => {
+                  if (info?.preview) {
+                    try { onProgress?.(`💻 ${info.preview}`); } catch {}
+                  }
                 }
               }
-            }
-          );
-          if (shRes.exitCode !== 0) finalCode = shRes.exitCode;
-          const body = [shRes.stdout, shRes.stderr].filter(Boolean).join('\n--- STDERR ---\n') || '(Không có output)';
-          commandOutputs.push({ command: cmdText, exitCode: shRes.exitCode, output: body.slice(0, 4000) });
-          sections.push(cmdsToRun.length > 1 ? `$ ${cmdText} (exit ${shRes.exitCode})\n${body}` : body);
+            );
+            exitCode = shRes.exitCode;
+            stdoutText = shRes.stdout || '';
+            stderrText = shRes.stderr || '';
+            const body = [stdoutText, stderrText].filter(Boolean).join('\n--- STDERR ---\n') || '(Không có output)';
+            commandOutputs.push({ command: cmdText, exitCode: shRes.exitCode, stdout: stdoutText.slice(0, 4000), stderr: stderrText.slice(0, 4000), output: body.slice(0, 4000) });
+            output = body;
+          }
         }
-        exitCode = finalCode;
-        output = sections.join('\n\n') || '(Không có output)';
       }
     }
 
@@ -2558,6 +2525,9 @@ export async function runIsolatedWorkerSubtask({
       model: resolvedModel || (engine === 'local-ai' ? (model || config.activeModel || config.defaultModel) : engine),
       usedFallbackApi,
       output,
+      stdout: stdoutText,
+      stderr: stderrText,
+      error: exitCode !== 0 ? (stderrText || output) : '',
       handoffNote,
       downloads,
       commandOutputs,
@@ -2584,6 +2554,7 @@ export async function executeTaskLocally({
   project,
   engine,
   model,
+  command = '',
   instruction,
   continueLast,
   aiHub,
@@ -2600,14 +2571,15 @@ export async function executeTaskLocally({
     throw new Error(`Thư mục không tồn tại: ${projectRoot}`);
   }
 
-  let effectiveMemoryContext = String(memoryContext || '').trim();
-  if (!effectiveMemoryContext && localMemory && typeof localMemory.buildPromptContext === 'function') {
+  const isShellTask = isShellEngine(engine);
+  let effectiveMemoryContext = isShellTask ? '' : String(memoryContext || '').trim();
+  if (!isShellTask && !effectiveMemoryContext && localMemory && typeof localMemory.buildPromptContext === 'function') {
     try {
       const memRes = await localMemory.buildPromptContext(instruction, { topK: 3, maxTokens: 1500, projectKey: projectRoot });
       effectiveMemoryContext = memRes?.context || '';
     } catch {}
   }
-  if (effectiveMemoryContext && !String(instruction || '').includes('[BỘ NHỚ DÀI HẠN LIÊN QUAN')) {
+  if (!isShellTask && effectiveMemoryContext && !String(instruction || '').includes('[BỘ NHỚ DÀI HẠN LIÊN QUAN')) {
     instruction = `${effectiveMemoryContext}\n\n${instruction}`;
   }
 
@@ -2662,9 +2634,21 @@ export async function executeTaskLocally({
       } catch {}
     }
   } else if (engine === 'shell') {
-    const shRes = await runShell(instruction, projectRoot, 120000);
-    result.exitCode = shRes.exitCode;
-    result.output = [shRes.stdout, shRes.stderr].filter(Boolean).join('\n--- STDERR ---\n') || '(Không có output)';
+    const shellCheck = resolvePureShellCommand({ command, instruction });
+    if (!shellCheck.ok) {
+      result.exitCode = 2;
+      result.stdout = '';
+      result.stderr = shellCheck.error;
+      result.error = shellCheck.error;
+      result.output = shellCheck.error;
+    } else {
+      const shRes = await runShell(shellCheck.command, projectRoot, 120000);
+      result.exitCode = shRes.exitCode;
+      result.stdout = shRes.stdout || '';
+      result.stderr = shRes.stderr || '';
+      result.error = shRes.exitCode !== 0 ? (shRes.stderr || shRes.stdout || `exit ${shRes.exitCode}`) : '';
+      result.output = [shRes.stdout, shRes.stderr].filter(Boolean).join('\n--- STDERR ---\n') || '(Không có output)';
+    }
   } else {
     let localErr = null;
     if (!aiHub) {

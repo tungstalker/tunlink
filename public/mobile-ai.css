@@ -582,6 +582,7 @@ html, body {
 }
 .ma-pill-run { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
 .ma-pill-done { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+.ma-pill-warn { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
 .ma-pill-err { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
 .ma-pill-off { background: rgba(148, 163, 184, 0.16); color: var(--text-dim); }
 

@@ -32,6 +32,9 @@ export {
 
 export {
   buildInterAiHandoffBlock,
+  prepareSubtaskExecutionInput,
+  isShellEngine,
+  resolvePureShellCommand,
   CLI_ENGINE_SET,
   CLI_OR_SHELL_ERROR_RE,
   isThirdPartyAuthError,

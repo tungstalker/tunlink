@@ -324,30 +324,38 @@ export function enforceHonestPartialFailureSummary({ summary = '', failedParts =
 
 const SYNTHESIS_RE = /(tổng hợp|dán nguyên văn|báo cáo kết quả|kết luận cuối|synthesize|summarize)/iu;
 const VERBATIM_RE = /(dán nguyên văn|nguyên văn|verbatim|raw output)/iu;
+const INJECTED_PROMPT_RE = /(?:^|\n)\s*(?:\[(?:BỘ NHỚ|BỘ QUY TẮC|NGỮ CẢNH|CÔNG CỤ|TỰ KHẮC PHỤC|HARNESS|SKILL|RULE|MEMORY|WORKSPACE)[^\]]*\]|===\s*BẢNG GIAO TIẾP SWARM|TUÂN\s+(?:THỦ|THEO)\b|##\s+(?:QUY TẮC|BỘ NHỚ|HARNESS|SKILLS|RULES|NGỮ CẢNH))/im;
+const EN_PROSE_CMD_RE = /^(?:please|check|inspect|analyze|summarize|explain|write|create|help|follow|obey|ensure|you must|we need)\s+[a-z]+\s+[a-z]+/i;
+const SHELL_START_RE = /^(?:[./~]|[A-Za-z_][A-Za-z0-9_]*=|\(|git|npm|npx|node|python3?|pip3?|curl|wget|ollama|bash|sh|zsh|ls|cat|mkdir|rm|cp|mv|chmod|docker|systemctl|journalctl|nvidia-smi|ffmpeg|ffprobe|find|grep|rg|df|free|ps|kill|echo|cd|tar|unzip|zip|ssh|scp|rsync|ping|ip|ss|lsof|env|pwd|whoami|uname|hostname|date|head|tail|wc|awk|sed|cut|sort|uniq|printf|test|true|false|which|type|command|stat|du|lsblk|mount|export)\b/i;
 
-export function isShellExecutionSubtask(sub = {}) {
-  return String(sub?.engine || '').trim().toLowerCase() === 'shell' || sub?.subtaskType === 'shell_command';
-}
+export const isShellEngine = (v = '') => String((typeof v === 'string' ? v : v?.engine) || '').trim().toLowerCase() === 'shell';
+export const isShellExecutionSubtask = (sub = {}) => isShellEngine(sub) || sub?.subtaskType === 'shell_command';
+export const isPureSynthesisSubtask = (sub = {}, up = []) => !isShellExecutionSubtask(sub) && !(sub?.targetFiles?.length) && Array.isArray(up) && up.length > 0 && SYNTHESIS_RE.test(`${sub?.title || ''} ${sub?.instruction || ''}`);
+export const isVerbatimShellSynthesis = (sub = {}, up = []) => isPureSynthesisSubtask(sub, up) && up.every(isShellExecutionSubtask) && VERBATIM_RE.test(`${sub?.title || ''} ${sub?.instruction || ''}`);
 
-export function isPureSynthesisSubtask(sub = {}, upstreamSubs = []) {
-  if (isShellExecutionSubtask(sub) || (Array.isArray(sub?.targetFiles) && sub.targetFiles.length > 0)) return false;
-  if (!Array.isArray(upstreamSubs) || upstreamSubs.length === 0) return false;
-  return SYNTHESIS_RE.test(`${sub?.title || ''} ${sub?.instruction || ''}`);
-}
-
-export function isVerbatimShellSynthesis(sub = {}, upstreamSubs = []) {
-  return isPureSynthesisSubtask(sub, upstreamSubs)
-    && upstreamSubs.every((u) => isShellExecutionSubtask(u))
-    && VERBATIM_RE.test(`${sub?.title || ''} ${sub?.instruction || ''}`);
+export function resolvePureShellCommand(input = {}) {
+  const isObj = input !== null && typeof input === 'object';
+  const rawCmd = isObj ? String(input.command || input.cmd || '').trim() : '';
+  const chosen = rawCmd || (isObj ? String(input.instruction || '').trim() : String(input || '').trim());
+  const source = rawCmd ? 'command' : 'instruction';
+  if (!chosen) return { ok: false, command: '', source, code: 'SHELL_COMMAND_MISSING', error: 'Subtask engine=shell thiếu trường command thuần (không fallback chạy description/prompt qua /bin/sh).' };
+  const blk = chosen.match(/^```(?:sh|bash|zsh|shell|cmd|powershell)?\s*\r?\n([\s\S]*?)\r?\n```$/i);
+  const cleaned = blk ? blk[1].trim() : (chosen.match(/^`([^`\r\n]+)`$/)?.[1]?.trim() || chosen);
+  const unq = cleaned.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, ' ');
+  const bad = !cleaned || INJECTED_PROMPT_RE.test(cleaned) || /[\u00C0-\u1EF9]/.test(unq) || /^\s*(?:#{1,6}\s+\S|[-*]\s+\*\*|\d+\.\s+[A-Z])/.test(unq) || (!SHELL_START_RE.test(unq.trim()) && EN_PROSE_CMD_RE.test(unq.trim()));
+  if (bad) return { ok: false, command: '', source, code: 'SHELL_PROSE_COMMAND_REJECTED', error: rawCmd ? 'Từ chối chạy /bin/sh: trường command chứa văn xuôi hoặc prompt/rule/memory bị chèn.' : 'Subtask engine=shell không có trường command thuần — từ chối fallback chạy văn xuôi/prompt qua /bin/sh.' };
+  return { ok: true, command: cleaned, source };
 }
 
 export function buildVerbatimShellSynthesis(upstreamSubs = []) {
   return (Array.isArray(upstreamSubs) ? upstreamSubs : []).map((u) => {
-    const icon = u?.status === 'error' ? '❌' : (u?.status === 'warning' ? '⚠️' : '✅');
-    const cmds = Array.isArray(u?.commandOutputs) && u.commandOutputs.length > 0
-      ? u.commandOutputs.map((c) => `**Lệnh:** \`${c.command}\` *(exit ${c.exitCode})*\n\`\`\`\n${String(c.output || '(Không có output)').slice(0, 4000)}\n\`\`\``).join('\n\n')
-      : String(u?.output || '(Không có output)').trim();
-    return `### ${icon} ${u?.title || u?.id || 'Shell'} (*${u?.targetNodeName || u?.nodeName || 'host'}*)\n${cmds}`;
+    const isErr = u?.status === 'error' || u?.status === 'failed';
+    const icon = isErr ? '❌' : (u?.status === 'warning' ? '⚠️' : '✅');
+    const hdr = `### ${icon} ${u?.title || u?.id || 'Shell'} (*${u?.targetNodeName || u?.nodeName || 'host'}*)`;
+    const body = Array.isArray(u?.commandOutputs) && u.commandOutputs.length > 0
+      ? u.commandOutputs.map((c) => [`**Lệnh:** \`${c.command || ''}\` *(exit ${c.exitCode ?? u.exitCode ?? '?'})*`, c.stdout ? `STDOUT:\n\`\`\`\n${String(c.stdout).slice(0, 2000)}\n\`\`\`` : '', c.stderr ? `STDERR:\n\`\`\`\n${String(c.stderr).slice(0, 2000)}\n\`\`\`` : '', !c.stdout && !c.stderr ? `\`\`\`\n${String(c.output || '(Không có output)').slice(0, 4000)}\n\`\`\`` : ''].filter(Boolean).join('\n')).join('\n\n')
+      : [typeof u?.exitCode === 'number' ? `*(exit ${u.exitCode})*` : '', u?.stdout ? `STDOUT:\n\`\`\`\n${String(u.stdout).slice(0, 2000)}\n\`\`\`` : '', u?.stderr ? `STDERR:\n\`\`\`\n${String(u.stderr).slice(0, 2000)}\n\`\`\`` : '', isErr && u?.error && !String(u.stderr || '').includes(String(u.error)) ? `ERROR: ${String(u.error).slice(0, 1000)}` : '', !u?.stdout && !u?.stderr ? String(u?.output || '(Không có output)').trim() : ''].filter(Boolean).join('\n');
+    return `${hdr}\n${body || '(Không có output)'}`;
   }).join('\n\n');
 }
 

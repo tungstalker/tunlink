@@ -1917,6 +1917,7 @@ html[data-theme="light"] .swarm-card {
 }
 html[data-theme="light"] .pill-done { background: var(--accent-soft); color: var(--accent-ink); }
 html[data-theme="light"] .pill-run { background: var(--warn-soft); color: var(--warn-ink); }
+html[data-theme="light"] .pill-warn { background: var(--warn-soft); color: var(--warn-ink); }
 html[data-theme="light"] .pill-err { background: var(--danger-soft); color: var(--danger-ink); }
 html[data-theme="light"] .pill-muted { background: rgba(100, 116, 139, 0.13); color: var(--muted); }
 html[data-theme="light"] .pill-blue { background: var(--primary-soft); color: var(--primary-ink); }

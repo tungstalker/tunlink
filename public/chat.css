@@ -1109,6 +1109,7 @@ body {
 }
 .pill-done { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
 .pill-run { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+.pill-warn { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
 .pill-err { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
 .pill-muted { background: rgba(148, 163, 184, 0.16); color: #94a3b8; }
 .pill-blue { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }

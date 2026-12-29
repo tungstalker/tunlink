@@ -1,3 +1,55 @@
+import { isShellEngine, resolvePureShellCommand } from '../swarm-stability-guards.mjs';
+
+export { isShellEngine, resolvePureShellCommand };
+
+const FINISHED_UPSTREAM_STATUSES = new Set(['done', 'warning', 'error', 'failed']);
+
+export function prepareSubtaskExecutionInput(sub = {}, ctx = {}) {
+  if (isShellEngine(sub)) {
+    const resolved = resolvePureShellCommand(sub);
+    return {
+      isShell: true,
+      ok: resolved.ok,
+      command: resolved.command,
+      instruction: resolved.command,
+      harness: null,
+      localMemory: null,
+      memoryContext: '',
+      error: resolved.error || '',
+      errorCode: resolved.code || ''
+    };
+  }
+  const {
+    workerProjectCtx = '',
+    interAiBlock = '',
+    obsWorkerHint = '',
+    skillsRulesHint = '',
+    harness = null,
+    localMemory = null,
+    memoryContext = ''
+  } = ctx || {};
+  let effectiveInstruction = workerProjectCtx
+    ? `${workerProjectCtx}\n\n${sub.instruction}\n\n${interAiBlock}`
+    : `${sub.instruction}\n\n${interAiBlock}`;
+  if (obsWorkerHint) {
+    effectiveInstruction = `${effectiveInstruction}\n\n${obsWorkerHint}`;
+  }
+  if (skillsRulesHint) {
+    effectiveInstruction = `${effectiveInstruction}\n\n${String(skillsRulesHint).slice(0, 3600)}`;
+  }
+  return {
+    isShell: false,
+    ok: true,
+    command: '',
+    instruction: effectiveInstruction,
+    harness: harness || null,
+    localMemory: localMemory || null,
+    memoryContext: memoryContext || '',
+    error: '',
+    errorCode: ''
+  };
+}
+
 export function buildInterAiHandoffBlock(job, sub, subById, roster = []) {
   const peerSummary = (roster || [])
     .filter((r) => r && r.online !== false)
@@ -12,28 +64,57 @@ export function buildInterAiHandoffBlock(job, sub, subById, roster = []) {
   const seenIds = new Set();
   for (const depId of Array.isArray(sub?.deps) ? sub.deps : []) {
     const depSub = subById?.get ? subById.get(depId) : null;
-    if (depSub && (depSub.status === 'done' || depSub.status === 'warning') && depSub.id !== sub.id) {
+    if (depSub && FINISHED_UPSTREAM_STATUSES.has(String(depSub.status || '')) && depSub.id !== sub.id) {
       seenIds.add(depSub.id);
       completedUpstream.push(depSub);
     }
   }
   for (const other of job?.subtasks || []) {
     if (!other || other.id === sub?.id || seenIds.has(other.id)) continue;
-    if ((other.status === 'done' || other.status === 'warning') && (other.waveIndex || 1) < (sub?.waveIndex || 1)) {
+    if (FINISHED_UPSTREAM_STATUSES.has(String(other.status || '')) && (other.waveIndex || 1) < (sub?.waveIndex || 1)) {
       seenIds.add(other.id);
       completedUpstream.push(other);
     }
   }
 
   const handoffLines = completedUpstream.map((u) => {
+    const isFailed = u.status === 'error' || u.status === 'failed';
+    const statusLabel = isFailed ? 'FAILED' : (u.status === 'warning' ? 'WARNING' : 'DONE');
     const filesTag = (u.modifiedFiles || []).length > 0 ? ` | Files: ${u.modifiedFiles.join(', ')}` : '';
     const dlTag = (u.downloads || []).length > 0
       ? ` | Downloads: ${u.downloads.map((d) => `${d.label || d.path} (${d.status})`).join(', ')}`
       : '';
-    const noteBody = u.handoffNote
-      ? `Ghi chú: ${u.handoffNote}\nKết quả: ${String(u.output || '').slice(0, 1500)}`
-      : String(u.output || '').slice(0, 2200);
-    return `### [${u.id}] ${u.title} (${u.targetNodeName} • ${u.model || u.engine}${filesTag}${dlTag})\n${noteBody}`;
+    const hasCmdData = Array.isArray(u.commandOutputs) && u.commandOutputs.length > 0;
+    const hasStdStreams = typeof u.exitCode === 'number' || Boolean(u.stdout) || Boolean(u.stderr);
+    let noteBody = '';
+    if (isFailed || hasCmdData || hasStdStreams) {
+      const parts = [`Trạng thái: ${statusLabel}${typeof u.exitCode === 'number' ? ` | exitCode: ${u.exitCode}` : ''}`];
+      if (hasCmdData) {
+        for (const c of u.commandOutputs) {
+          parts.push(`Lệnh: ${c.command || u.command || ''} | exitCode: ${c.exitCode ?? u.exitCode ?? '?'}`);
+          if (c.stdout) parts.push(`STDOUT:\n${String(c.stdout).slice(0, 1500)}`);
+          if (c.stderr) parts.push(`STDERR:\n${String(c.stderr).slice(0, 2000)}`);
+          if (!c.stdout && !c.stderr && c.output) parts.push(`OUTPUT:\n${String(c.output).slice(0, 2000)}`);
+        }
+      } else {
+        if (u.command) parts.push(`Lệnh: ${u.command}`);
+        if (u.stdout) parts.push(`STDOUT:\n${String(u.stdout).slice(0, 1500)}`);
+        if (u.stderr) parts.push(`STDERR:\n${String(u.stderr).slice(0, 2000)}`);
+      }
+      if (isFailed && u.error && !parts.some((p) => p.includes(String(u.error).slice(0, 80)))) {
+        parts.push(`ERROR: ${String(u.error).slice(0, 1000)}`);
+      }
+      if (!hasCmdData && !u.stdout && !u.stderr && u.output) {
+        parts.push(`Kết quả: ${String(u.output).slice(0, 2200)}`);
+      }
+      if (u.handoffNote) parts.unshift(`Ghi chú: ${u.handoffNote}`);
+      noteBody = parts.join('\n');
+    } else {
+      noteBody = u.handoffNote
+        ? `Ghi chú: ${u.handoffNote}\nKết quả: ${String(u.output || '').slice(0, 1500)}`
+        : String(u.output || '').slice(0, 2200);
+    }
+    return `### [${u.id}] ${u.title} [${statusLabel}] (${u.targetNodeName} • ${u.model || u.engine}${filesTag}${dlTag})\n${noteBody}`;
   });
 
   return [
@@ -43,7 +124,7 @@ export function buildInterAiHandoffBlock(job, sub, subById, roster = []) {
     `Máy & Model hiện tại bạn đang chạy: ${sub?.targetNodeName || ''} (${sub?.model || sub?.engine || 'local-ai'})`,
     peerSummary ? `Các máy AI đồng đội trong mạng:\n${peerSummary}` : '',
     handoffLines.length > 0
-      ? `Ngữ cảnh bàn giao từ các bước trước (hãy kế thừa chính xác, không làm lại từ đầu):\n${handoffLines.join('\n\n')}`
+      ? `Ngữ cảnh bàn giao từ các bước trước (gồm cả bước FAILED kèm exitCode/stdout/stderr — hãy báo cáo trung thực, không bịa đặt):\n${handoffLines.join('\n\n')}`
       : 'Đây là bước khởi đầu — hãy thực thi rõ ràng và ghi tóm tắt kết quả + handoffNote nếu có bước sau.'
   ].filter(Boolean).join('\n\n');
 }

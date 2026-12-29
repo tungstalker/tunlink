@@ -408,10 +408,28 @@
 
   function renderSubtasksCard(job) {
     if (!job || !Array.isArray(job.subtasks) || job.subtasks.length === 0) return '';
-    const pillClass = job.status === 'done' ? 'ma-pill-done' : job.status === 'error' ? 'ma-pill-err' : 'ma-pill-run';
-    const pillTxt = job.status === 'done' ? 'Hoàn thành' : job.status === 'error' ? 'Có lỗi' : 'Đang xử lý';
-    const items = job.subtasks.map((s) => {
-      const ic = s.status === 'done' ? '✅' : s.status === 'error' ? '❌' : s.status === 'running' ? '⏳' : '🕒';
+    const subs = job.subtasks;
+    const termSubs = new Set(['done', 'warning', 'error', 'failed', 'cancelled']);
+    const hasErr = subs.some((s) => s && (s.status === 'error' || s.status === 'failed'));
+    const hasWarn = subs.some((s) => s && s.status === 'warning');
+    const allTerm = subs.every((s) => termSubs.has(String(s?.status || '')));
+    const st = String(job.status || '').toLowerCase();
+    let pillClass = 'ma-pill-run';
+    let pillTxt = 'Đang xử lý';
+    if (st === 'error' || st === 'failed') { pillClass = 'ma-pill-err'; pillTxt = 'Thất bại'; }
+    else if (['warning', 'partial', 'partial_failure', 'completed_with_errors'].includes(st) || (st === 'done' && hasErr)) {
+      pillClass = 'ma-pill-warn'; pillTxt = 'Hoàn tất có lỗi';
+    } else if (st === 'cancelled') { pillClass = 'ma-pill-err'; pillTxt = 'Đã dừng'; }
+    else if (st === 'done') { pillClass = 'ma-pill-done'; pillTxt = 'Hoàn thành'; }
+    else if (allTerm && !['reviewing', 'syncing', 'verifying'].includes(st)) {
+      const doneCnt = subs.filter((s) => s.status === 'done').length;
+      if (doneCnt === 0 && !hasWarn && hasErr) { pillClass = 'ma-pill-err'; pillTxt = 'Thất bại'; }
+      else if (hasErr || hasWarn) { pillClass = 'ma-pill-warn'; pillTxt = 'Hoàn tất có lỗi'; }
+      else { pillClass = 'ma-pill-done'; pillTxt = 'Hoàn thành'; }
+    }
+    const items = subs.map((s) => {
+      const ic = s.status === 'done' ? '✅' : s.status === 'warning' ? '⚠️' : (s.status === 'error' || s.status === 'failed') ? '❌' : s.status === 'cancelled' ? '⏹' : s.status === 'running' ? '⏳' : '🕒';
+      const preview = s.output || s.stderr || s.error || '';
       return `
         <div class="ma-subtask">
           <div class="ma-subtask-top">
@@ -419,7 +437,7 @@
             <span class="ma-subtask-node">${esc(s.targetNodeName || '')}</span>
           </div>
           ${s.modifiedFiles?.length ? `<div class="ma-subtask-files">📝 ${esc(s.modifiedFiles.join(', '))}</div>` : ''}
-          ${s.output ? `<div class="ma-subtask-out">${esc(String(s.output).slice(0, 260))}</div>` : ''}
+          ${preview ? `<div class="ma-subtask-out">${esc(String(preview).slice(0, 260))}</div>` : ''}
         </div>`;
     }).join('');
     return `
