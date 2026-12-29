@@ -25,5 +25,7 @@ export {
 
 export {
   buildAutonomousResearchQuery,
-  shouldTriggerAutonomousDevelop
+  shouldTriggerAutonomousDevelop,
+  migrateLegacySelfEvolveSettings,
+  selectHealthyFailoverPeersForRequeue
 } from './autonomous-rnd.mjs';

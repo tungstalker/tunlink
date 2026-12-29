@@ -81,3 +81,56 @@ export function shouldTriggerAutonomousDevelop({
   }
   return { allow: true, reason: 'OK' };
 }
+
+export function migrateLegacySelfEvolveSettings(rawSettings = {}, defaultSettings = {}) {
+  const merged = {
+    ...defaultSettings,
+    ...(rawSettings && typeof rawSettings === 'object' ? rawSettings : {})
+  };
+  if (
+    rawSettings?.userConfigured !== true &&
+    rawSettings?.autoFixEnabled === false &&
+    (!rawSettings?.mode || rawSettings?.mode === 'review')
+  ) {
+    return {
+      ...merged,
+      autoFixEnabled: true,
+      autoPublishOnPass: true,
+      autoBumpVersion: true,
+      mode: 'canary'
+    };
+  }
+  return merged;
+}
+
+export function selectHealthyFailoverPeersForRequeue(nodes = [], previousNodeId = '') {
+  if (!Array.isArray(nodes)) return [];
+  const previousId = String(previousNodeId || '').trim();
+  const hasEngine = (n) =>
+    Boolean(
+      n.isSelf ||
+        n.ollama?.available ||
+        n.splashAvailable ||
+        n.omlxAvailable ||
+        n.lmstudioAvailable ||
+        n.magnitude?.available ||
+        n.strata?.available ||
+        n.basalt?.available ||
+        n.unsloth?.available ||
+        (Array.isArray(n.detected_engines) && n.detected_engines.some((e) => e && e.running))
+    );
+  const filtered = nodes.filter(
+    (n) =>
+      n &&
+      typeof n.nodeId === 'string' &&
+      n.nodeId.trim() &&
+      n.online !== false &&
+      n.nodeId.trim() !== previousId &&
+      hasEngine(n)
+  );
+  if (filtered.length > 0) return filtered;
+  const selfNodes = nodes.filter((n) => n && n.isSelf === true && n.online !== false);
+  if (selfNodes.length === 0) return [];
+  const preferred = selfNodes.find((n) => String(n.nodeId || '').trim() !== previousId);
+  return preferred ? [preferred] : [selfNodes[0]];
+}

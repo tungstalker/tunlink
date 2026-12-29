@@ -1,4 +1,5 @@
 import { handleGpuFanRequest, initGpuFanOnStartup, stopGpuFanLoop } from './gpu-fan.mjs';
+import { selectHealthyFailoverPeersForRequeue } from './evolution/index.mjs';
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.mjs';
@@ -565,7 +566,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.300';
+let APP_VERSION = '5.25.301';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -1622,6 +1623,21 @@ const taskLeaseManager = new TaskLeaseManager({
     if (escrowId && swarmMarketplace?.refundEscrow) {
       try { swarmMarketplace.refundEscrow({ escrowId, reason: reason || 'lease_expired' }); } catch {}
     }
+  },
+  onTaskRequeued: (task, { reason, previousNodeId, resumeCheckpoint } = {}) => {
+    console.warn(`[TunLink LeaseFailover] Requeue task ${task?.taskId} từ ${previousNodeId || '?'} (${reason || 'PEER_DOWN'}, checkpoint=${resumeCheckpoint ? 'yes' : 'no'})`);
+    Promise.resolve()
+      .then(async () => {
+        const nodes = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
+        const candidates = selectHealthyFailoverPeersForRequeue(nodes, previousNodeId);
+        if (candidates.length > 0 && task?.taskId) {
+          taskLeaseManager.dispatchTask(task.taskId, candidates);
+        }
+        if (previousNodeId && swarmPeerHealer?.reportNodeFailure) {
+          await swarmPeerHealer.reportNodeFailure({ nodeId: previousNodeId, reason: reason || 'LEASE_EXPIRED' }).catch(() => {});
+        }
+      })
+      .catch(() => {});
   },
   onTaskComplete: (trace) => {
     try { postTaskEvolution?.enqueueTaskTrace?.(trace); } catch {}
@@ -5703,13 +5719,25 @@ swarmPeerHealer = new SwarmPeerHealer({
   config: config.peerHealer || {},
   getSelfVersionFn: () => APP_VERSION,
   getPeersFn: async () => {
-    const nodes = await getLinkedNodes().catch(() => []);
+    const nodes = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
     return Array.isArray(nodes) ? nodes : [];
   },
   probeNodeFn: async (targetNodeId) => {
     const resolved = findLinkedTarget(targetNodeId, null);
     if (!resolved) return { ok: false, error: 'peer_not_found' };
     if (resolved.isSelf) {
+      if (process.platform === 'darwin') {
+        try {
+          const macCheck = await macEngineManager?.checkHealth?.();
+          if (macCheck?.ok) return { ok: true, self: true, platform: 'darwin' };
+        } catch {}
+        try {
+          const rMac = await fetch('http://127.0.0.1:8000/v1/models', { signal: AbortSignal.timeout(4000) });
+          return rMac.ok ? { ok: true, self: true, platform: 'darwin' } : { ok: false, error: `SPLASH_HTTP_${rMac.status}` };
+        } catch (err) {
+          return { ok: false, error: err?.message || 'mac_engine_unreachable' };
+        }
+      }
       try {
         const base = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
         const r = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(4000) });
@@ -5721,7 +5749,7 @@ swarmPeerHealer = new SwarmPeerHealer({
     const r = await peerFetch(resolved, '/api/health', { timeoutMs: 5000 });
     if (!r.ok) return { ok: false, error: `HTTP_${r.status}` };
     const h = await r.json().catch(() => ({}));
-    if (h?.ollama && h.ollama.available === false) return { ok: false, error: 'peer_ollama_unavailable' };
+    if (h?.platform !== 'darwin' && h?.ollama && h.ollama.available === false) return { ok: false, error: 'peer_ollama_unavailable' };
     return {
       ok: true,
       version: String(h?.version || ''),

@@ -16,7 +16,8 @@ import {
   runBoundariesStrictCheck,
   EvolutionStrikeTracker,
   buildEvolutionEscalationPayload,
-  buildAutonomousResearchQuery
+  buildAutonomousResearchQuery,
+  migrateLegacySelfEvolveSettings
 } from './evolution/index.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -414,11 +415,11 @@ export class SelfEvolveManager {
     return {
       settings: {
         autoCaptureErrors: true,
-        autoFixEnabled: false,
+        autoFixEnabled: true,
         autoPublishOnPass: true,
         autoBumpVersion: true,
         verifyCommand: '',
-        mode: 'review' // review | canary
+        mode: 'canary' // review | canary
       },
       issues: [],
       runs: []
@@ -432,7 +433,7 @@ export class SelfEvolveManager {
       const parsed = JSON.parse(fs.readFileSync(this.issuesPath, 'utf8'));
       const def = this.defaultState();
       return {
-        settings: { ...def.settings, ...(parsed.settings || {}) },
+        settings: migrateLegacySelfEvolveSettings(parsed.settings || {}, def.settings),
         issues: Array.isArray(parsed.issues) ? parsed.issues.slice(0, 120) : [],
         runs: Array.isArray(parsed.runs) ? parsed.runs.slice(0, 60) : []
       };
@@ -491,6 +492,7 @@ export class SelfEvolveManager {
     if (typeof patch.autoBumpVersion === 'boolean') s.autoBumpVersion = patch.autoBumpVersion;
     if (typeof patch.verifyCommand === 'string') s.verifyCommand = patch.verifyCommand.trim().slice(0, 240);
     if (patch.mode === 'review' || patch.mode === 'canary') s.mode = patch.mode;
+    s.userConfigured = true;
     this.save();
     return this.getPublicState();
   }
