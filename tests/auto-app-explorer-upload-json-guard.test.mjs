@@ -17,7 +17,11 @@ function blockFrom(marker, len) {
   return src.slice(i, i + len);
 }
 
-const mkdirBlock = blockFrom(MKDIR_START, 1500);
+const mkdirStartIdx = src.indexOf(MKDIR_START);
+const mkdirEndIdx = src.indexOf('const expUploadInput =', mkdirStartIdx);
+assert.notEqual(mkdirStartIdx, -1, 'Thiếu marker MKDIR_START trong public/app.js');
+assert.ok(mkdirEndIdx > mkdirStartIdx, 'Thiếu mốc kết thúc expUploadInput sau btn-exp-mkdir');
+const mkdirBlock = src.slice(mkdirStartIdx, mkdirEndIdx);
 const uploadBlock = blockFrom(UPLOAD_START, 2800);
 
 test('safeReadJson helper vẫn được dùng trong app.js', () => {

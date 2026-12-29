@@ -33669,8 +33669,8 @@ if (document.readyState === 'loading') {
     if (!document.getElementById('card-mobile-report-push')) return;
     try {
       const res = await fetch('/api/mobile/reports');
-      if (!res.ok) return;
-      const data = await res.json();
+      const data = await safeReadJson(res);
+      if (!res.ok || !data) return;
       renderMobileReportPush(data);
     } catch {}
   }
@@ -33695,12 +33695,12 @@ if (document.readyState === 'loading') {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data?.error || 'Lưu thất bại');
+        const data = await safeReadJson(res);
+        if (!res.ok || !data) throw new Error(data?.error || `Lưu thất bại (HTTP ${res.status})`);
         renderMobileReportPush(data);
         if (typeof showToast === 'function') showToast('💾 Đã lưu cấu hình đẩy báo cáo Android.');
       } catch (err) {
-        if (typeof showToast === 'function') showToast(`❌ ${err.message}`);
+        if (typeof showToast === 'function') showToast(`❌ ${err?.message || 'Lưu thất bại'}`);
       }
     });
     document.getElementById('btn-mrp-test')?.addEventListener('click', async () => {
@@ -33710,8 +33710,8 @@ if (document.readyState === 'loading') {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({})
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data?.error || 'Gửi thử thất bại');
+        const data = await safeReadJson(res);
+        if (!res.ok || !data) throw new Error(data?.error || `Gửi thử thất bại (HTTP ${res.status})`);
         if (data?.status) renderMobileReportPush(data.status);
         const pushed = Array.isArray(data?.pushedNodes) ? data.pushedNodes.length : 0;
         const queued = Array.isArray(data?.queuedNodes) ? data.queuedNodes.length : 0;
@@ -33721,7 +33721,7 @@ if (document.readyState === 'loading') {
             : (queued > 0 ? `⏳ Đã xếp hàng gửi bù cho ${queued} Android offline.` : '💾 Đã lưu báo cáo thử vào hộp thư.'));
         }
       } catch (err) {
-        if (typeof showToast === 'function') showToast(`❌ ${err.message}`);
+        if (typeof showToast === 'function') showToast(`❌ ${err?.message || 'Gửi thử thất bại'}`);
       }
     });
   }

@@ -824,7 +824,7 @@ export function resolveOutboundWebSocketCtor() {
 // Allows newly joined PCs without a public tunnel to connect outbound to Hub's /api/agent/ws!
 // =========================================================
 export class DesktopOutboundTunnelClient {
-  constructor({ getConfig, getLocalProfile, isPeerAllowed, onHello = null, wsCtor = null, pingIntervalMs = 8000, pongTimeoutMs = 20000, connectTimeoutMs = 12000 } = {}) {
+  constructor({ getConfig, getLocalProfile, isPeerAllowed, onHello = null, wsCtor = null, pingIntervalMs = 8000, pongTimeoutMs = 20000, connectTimeoutMs = 12000, fastReconnectMs = 1200 } = {}) {
     this.getConfig = getConfig;
     this.getLocalProfile = getLocalProfile;
     this.isPeerAllowed = isPeerAllowed;
@@ -833,6 +833,7 @@ export class DesktopOutboundTunnelClient {
     this.pingIntervalMs = Math.max(20, Number(pingIntervalMs) || 8000);
     this.pongTimeoutMs = Math.max(50, Number(pongTimeoutMs) || 20000);
     this.connectTimeoutMs = Math.max(1000, Number(connectTimeoutMs) || 12000);
+    this.fastReconnectMs = Math.max(200, Number(fastReconnectMs) || 1200);
     this.connections = new Map(); // peerNodeId -> state
     this.scanTimer = null;
     this.stopped = false;
@@ -1091,6 +1092,15 @@ export class DesktopOutboundTunnelClient {
         }
         return;
       }
+      if (msg.type === 'bye') {
+        if (st.openedOnce) {
+          st.backoffMs = Math.max(1000, this.fastReconnectMs);
+          st.fastReconnectOnce = true;
+        }
+        try { ws.close(1000, String(msg.reason || 'peer-bye')); } catch {}
+        onClosed();
+        return;
+      }
       if (msg.type === 'pong' || msg.type !== 'req' || !msg.id) return;
 
       const port = cfg.httpPort || 48788;
@@ -1148,11 +1158,19 @@ export class DesktopOutboundTunnelClient {
   scheduleReconnect(peerId, st, sharedSecret) {
     if (this.stopped || st.reconnectTimer) return;
     const hasMultiple = Array.isArray(st.candidates) && st.candidates.length > 1;
-    const nextIdx = !st.openedOnce && hasMultiple
-      ? (st.candIndex + 1) % st.candidates.length
-      : st.candIndex;
-    const wait = !st.openedOnce && hasMultiple ? 1000 : st.backoffMs;
-    st.backoffMs = Math.min(6000, Math.round(st.backoffMs * 1.5));
+    let nextIdx;
+    let wait;
+    if (st.fastReconnectOnce) {
+      st.fastReconnectOnce = false;
+      wait = Math.max(1000, this.fastReconnectMs);
+      nextIdx = st.candIndex;
+    } else {
+      nextIdx = !st.openedOnce && hasMultiple
+        ? (st.candIndex + 1) % st.candidates.length
+        : st.candIndex;
+      wait = !st.openedOnce && hasMultiple ? 1000 : st.backoffMs;
+      st.backoffMs = Math.min(6000, Math.round(st.backoffMs * 1.5));
+    }
     st.reconnectTimer = setTimeout(() => {
       st.reconnectTimer = null;
       if (!this.stopped && this.connections.get(peerId) === st) {

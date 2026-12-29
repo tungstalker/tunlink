@@ -1523,7 +1523,7 @@
     if (isLoading && !force) return;
     isLoading = true;
     if (typeof refreshLocalVmHealth === 'function') refreshLocalVmHealth().catch(() => {});
-    refreshCatalog().catch(() => {});
+    if (typeof refreshCatalog === 'function') refreshCatalog().catch(() => {});
     try {
       const res = await fetch('/api/mesh/vms/overview');
       if (!res.ok) return;
