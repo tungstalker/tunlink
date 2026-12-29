@@ -90,8 +90,8 @@ test('UI, Desktop bridge, and installers include 1-click auto-fill, target popup
   const ubuntuSh = fs.readFileSync(path.join(ROOT_DIR, 'setup-ubuntu.sh'), 'utf8');
   const winBat = fs.readFileSync(path.join(ROOT_DIR, 'Install-TunLink.bat'), 'utf8');
 
-  assert.match(appJs, /onclick="quickConnectRdp\('/);
-  assert.match(appJs, /onclick="quickConnectCrossDesk\('/);
+  assert.match(appJs, /onclick="(?:closeAllRemoteDropdowns\(\);\s*)?quickConnectRdp\('/);
+  assert.match(appJs, /onclick="(?:closeAllRemoteDropdowns\(\);\s*)?quickConnectCrossDesk\('/);
   assert.match(appJs, /'remote\.rustdesk':/);
   assert.match(appJs, /'remote\.crossdesk':/);
   assert.match(appJs, /'remote\.rdp':/);

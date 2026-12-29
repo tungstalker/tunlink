@@ -21,6 +21,18 @@ import {
 } from '../src/remote-credentials.mjs';
 import { launchRdpWithCredentials } from '../src/integrations.mjs';
 import { WaylandRdpBridge } from '../src/wayland-rdp-bridge.mjs';
+import {
+  buildGlassLinuxSystemdUnit,
+  buildGlassInstallPlan,
+  buildGlassUrl,
+  detectGlass
+} from '../src/glass-sidecar.mjs';
+import { PowerGuardManager } from '../src/power-guard.mjs';
+import {
+  MACOS_TCC_LINKS,
+  getMacOsTccStatus,
+  openMacOsTccSettings
+} from '../src/control.mjs';
 import { EventEmitter } from 'node:events';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -267,21 +279,119 @@ test('Linux RDP launch args use /from-stdin (never /p:), integrations.mjs, GTK w
   assert.match(gtkPy, /\/gfx:avc444/);
 
   const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+  assert.match(indexHtml, /id="btn-remote-now"/);
+  assert.match(indexHtml, /⚡ Remote ngay/);
+  assert.match(indexHtml, /id="btn-remote-menu-toggle"/);
+  assert.match(indexHtml, /id="remote-engine-dropdown"/);
+  assert.match(indexHtml, /id="btn-open-glass"/);
   assert.match(indexHtml, /id="btn-open-rdp-settings"/);
   assert.match(indexHtml, /id="btn-open-crossdesk-settings"/);
+  assert.match(indexHtml, /id="btn-remote-modal-now"/);
+  assert.match(indexHtml, /id="btn-remote-modal-menu-toggle"/);
   assert.match(indexHtml, /id="btn-remote-rdp-settings"/);
   assert.match(indexHtml, /id="btn-remote-crossdesk-settings"/);
   assert.match(indexHtml, /id="rdp-allow-remmina"/);
+  assert.match(indexHtml, /id="mset-macos-tcc-box"/);
 
   const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
   assert.match(appJs, /\/api\/nodes\/\$\{encodeURIComponent\(nodeId\)\}\/remote-launch/);
+  assert.match(appJs, /window\.quickRemoteNow\s*=/);
+  assert.match(appJs, /protocol:\s*'auto'/);
   assert.match(appJs, /function isWaylandTargetNode\(/);
   assert.match(appJs, /function canSpawnNativeRdpOnViewer\(/);
   assert.match(appJs, /WAYLAND_NOT_SUPPORTED/);
   assert.match(appJs, /fromWaylandFallback:\s*true/);
   assert.match(appJs, /btn-open-rdp-settings/);
   assert.match(appJs, /btn-open-crossdesk-settings/);
+  assert.match(appJs, /mset-macos-tcc-box/);
   assert.match(appJs, /Đích chạy Wayland → tự mở RDP 60fps trực tiếp/);
+});
+
+test('Glass sidecar builds systemd unit (NVENC), cross-OS install plans, and resolves browser URLs', async () => {
+  const unitNv = buildGlassLinuxSystemdUnit({ binPath: '/home/u/.glass/glass', hasNvidiaGpu: true });
+  assert.match(unitNv, /Environment=GLASS_ENCODER=nvenc/);
+  assert.match(unitNv, /ExecStart=\/home\/u\/\.glass\/glass service-run/);
+
+  const unitSw = buildGlassLinuxSystemdUnit({ binPath: '/usr/local/bin/glass', hasNvidiaGpu: false });
+  assert.ok(!unitSw.includes('GLASS_ENCODER=nvenc'));
+
+  const pLinux = buildGlassInstallPlan({ platform: 'linux', hasNvidiaGpu: true });
+  assert.equal(pLinux.encoder, 'nvenc');
+  assert.match(pLinux.command, /glassdesk\.dev/);
+
+  const pMac = buildGlassInstallPlan({ platform: 'darwin' });
+  assert.equal(pMac.encoder, 'videotoolbox');
+  assert.match(pMac.command, /glassdesk\.dev/);
+
+  const pWin = buildGlassInstallPlan({ platform: 'win32' });
+  assert.match(pWin.command, /glassdesk\.dev\/install\.ps1/);
+
+  assert.equal(buildGlassUrl({ host: '100.64.0.9', port: 443, hasHttps443: true }), 'https://100.64.0.9/');
+  assert.equal(buildGlassUrl({ host: '192.168.1.50', port: 8080, hasHttps443: false }), 'https://192.168.1.50:8080/');
+
+  const det = await detectGlass({
+    lanIp: '192.168.1.50',
+    tailscaleIp: '100.64.0.9',
+    hasNvidiaGpu: true,
+    force: true,
+    platform: 'linux',
+    homeDir: '/home/u',
+    fsMod: { existsSync: (p) => p === '/home/u/.glass/glass' },
+    execFileFn: async () => ({ stdout: JSON.stringify({ running: true, port: 8080 }) }),
+    checkPortFn: async (port) => port === 8080
+  });
+  assert.equal(det.installed, true);
+  assert.equal(det.online, true);
+  assert.equal(det.encoder, 'nvenc');
+  assert.equal(det.url, 'https://100.64.0.9:8080/');
+});
+
+test('macOS PowerGuard uses caffeinate -dims and TCC helpers check permissions and open System Settings URLs', async () => {
+  const spawns = [];
+  const tmpState = path.join(os.tmpdir(), `tunlink-pg-darwin-${Date.now()}.json`);
+  const pg = new PowerGuardManager({
+    statePath: tmpState,
+    platform: 'darwin',
+    enableDpmsEnforcer: false,
+    spawnImpl: (bin, args) => {
+      spawns.push({ bin, args });
+      const proc = new EventEmitter();
+      proc.killed = false;
+      proc.exitCode = null;
+      proc.pid = 4242;
+      proc.kill = () => { proc.killed = true; proc.exitCode = 0; };
+      return proc;
+    }
+  });
+  try {
+    pg.applyPolicyPatch({ alwaysOn247: true, disableAutoSleep: true, disableAutoScreenOff: true, lidIgnore: true });
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0].bin, 'caffeinate');
+    assert.deepEqual(spawns[0].args, ['-dims']);
+  } finally {
+    pg.stop();
+    try { fs.unlinkSync(tmpState); } catch {}
+  }
+
+  const tcc = await getMacOsTccStatus({
+    platform: 'darwin',
+    execFileFn: async (_cmd, args) => {
+      if (args.join(' ').includes('CGPreflightScreenCaptureAccess')) return { stdout: 'true\n' };
+      return { stdout: 'false\n' };
+    }
+  });
+  assert.equal(tcc.supported, true);
+  assert.equal(tcc.screenRecording.granted, true);
+  assert.equal(tcc.accessibility.granted, false);
+  assert.equal(tcc.screenRecording.deepLink, MACOS_TCC_LINKS.screen_recording);
+  assert.equal(tcc.accessibility.deepLink, MACOS_TCC_LINKS.accessibility);
+
+  const opened = [];
+  await openMacOsTccSettings('screen_recording', {
+    platform: 'darwin',
+    execFileFn: async (cmd, args) => { opened.push([cmd, ...args]); }
+  });
+  assert.deepEqual(opened, [['open', 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture']]);
 });
 
 test('provisionRemoteCredentials always reconciles grdctl on Linux even when password already exists and persists vault aliases', async () => {
@@ -683,6 +793,26 @@ test('Live HTTP integration: reprovision-remote, remote-vault/sync, remote-launc
     assert.equal(okCdData.ok, true);
     assert.equal(okCdData.control_granted, true);
     assert.equal(okCdData.direct_endpoint, '100.64.9.9:52088');
+
+    // 4b. protocol: "auto" picks desktop bridge engine (rustdesk/rdp) or remote-web fallback cleanly
+    const autoWebRes = await fetch(`${baseUrl}/api/nodes/peer-mock-1/remote-launch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ protocol: 'auto', clientSideOnly: true, isMobile: true })
+    });
+    assert.equal(autoWebRes.status, 200);
+    const autoWebData = await autoWebRes.json();
+    assert.equal(autoWebData.ok, true);
+    assert.equal(autoWebData.protocol, 'web');
+    assert.equal(autoWebData.selectedEngine, 'remote-web');
+
+    // 4c. remote-engine/install rejects unknown engine IDs
+    const badEngRes = await fetch(`${baseUrl}/api/nodes/peer-mock-1/remote-engine/install`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ engine: 'unknown-xyz' })
+    });
+    assert.equal(badEngRes.status, 400);
 
     // 5. Revoke control triggers local password rotation
     const revokeRes = await fetch(`${baseUrl}/api/control-acl/revoke`, {

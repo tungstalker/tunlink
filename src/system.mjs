@@ -4,6 +4,7 @@ import net from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { detectRustDesk, detectCrossDesk, detectTailscale } from './integrations.mjs';
+import { detectGlass } from './glass-sidecar.mjs';
 import { detectAllAiClis, getOllamaDetails, getStrataDetails, getBasaltDetails, DEFAULT_BASALT_URL, getMagnitudeDetails, DEFAULT_MAGNITUDE_URL, getUnslothDetails, DEFAULT_UNSLOTH_URL, getGpt4AllDetails, DEFAULT_GPT4ALL_URL, recommendLocalAiEngine, getEffectiveOllamaRuntimeSettings } from './ai-models.mjs';
 import { getCachedLiveSnapshot } from './control.mjs';
 import { getMachineHardwareId, computePhysicalHostId } from './machine-identity.mjs';
@@ -654,6 +655,13 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
     const physicalHostId = computePhysicalHostId(macAddresses);
     const sessionType = detectLinuxSessionType();
 
+    const hasNvidiaGpu = /nvidia/i.test(String(gpu?.vendor || gpu?.name || ''));
+    const glass = await detectGlass({
+      lanIp: primaryLan.address,
+      tailscaleIp: tailscale?.selfIp || '',
+      hasNvidiaGpu
+    }).catch(() => ({ installed: false, online: false, port: 8080, url: '', encoder: hasNvidiaGpu ? 'nvenc' : 'software', serviceActive: false }));
+
     const profile = {
       nodeId: config.nodeId,
       nodeName: config.nodeName,
@@ -678,6 +686,14 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
         vnc5900: vncPortOpen,
         username: config?.rdpCredentials?.username || getOsUsername(),
         hasPassword: Boolean(config?.rdpCredentials?.password)
+      },
+      glass: {
+        installed: Boolean(glass.installed),
+        online: Boolean(glass.online),
+        port: glass.port || 8080,
+        url: glass.url || '',
+        encoder: glass.encoder || '',
+        serviceActive: Boolean(glass.serviceActive)
       },
       rustdesk: {
         installed: rustdesk.installed,

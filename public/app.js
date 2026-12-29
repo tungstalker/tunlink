@@ -1435,10 +1435,21 @@ function renderAll() {
         ? `
           <div class="node-actions">
             ${unlockPeerBtn}
-            <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${safeNodeId}', '${safeNodeName}')">🖥️ Remote</button>
-            ${n.platform !== 'android' ? `<button type="button" class="btn btn-accent btn-xs" onclick="quickConnectRdp('${safeNodeId}')">⚡ RDP</button>` : ''}
-            ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="launchRustDeskPeer('${safeNodeId}', '${safeNodeName}')">🦀 RustDesk</button>` : ''}
-            ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="quickConnectCrossDesk('${safeNodeId}', '${safeNodeName}', 'desktop')">💠 CrossDesk</button>` : ''}
+            <button type="button" class="btn btn-primary btn-xs" onclick="quickRemoteNow('${safeNodeId}', '${safeNodeName}')">⚡ Remote ngay</button>
+            <div class="remote-dropdown-wrap" onclick="event.stopPropagation()">
+              <button type="button" class="btn btn-ghost btn-xs" aria-haspopup="menu" aria-expanded="false" title="Chọn engine Remote &amp; Cài đặt" onclick="toggleRemoteDropdownMenu(this)">⚙️</button>
+              <div class="remote-engine-dropdown hidden" role="menu">
+                <button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectGlass('${safeNodeId}', '${safeNodeName}')">🪟 Mở Glass Web</button>
+                ${n.platform !== 'android' ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectRdp('${safeNodeId}')">⚡ Mở RDP 60fps</button>` : ''}
+                ${n.platform !== 'android' ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); launchRustDeskPeer('${safeNodeId}', '${safeNodeName}')">🦀 Mở RustDesk</button>` : ''}
+                ${n.platform !== 'android' ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectCrossDesk('${safeNodeId}', '${safeNodeName}', 'desktop')">💠 Mở CrossDesk</button>` : ''}
+                <button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); openRemoteDesktop('${safeNodeId}', '${safeNodeName}', { forceWeb: true })">🖥️ Mở Remote Web</button>
+                ${n.platform !== 'android' ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); downloadRdpFileForNode('${safeNodeId}')">⬇️ Tải file .rdp</button>` : ''}
+                <div class="remote-menu-sep" role="separator"></div>
+                <button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); openRemoteEngineInstaller('${safeNodeId}')">🛠️ Cài / Sửa Engine Remote</button>
+                <button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); resyncNodeRemoteCreds('${safeNodeId}')">🔐 Đồng bộ lại mật khẩu Remote</button>
+              </div>
+            </div>
             <button type="button" class="btn btn-secondary btn-xs" onclick="openExplorerFor('${safeNodeId}')">🗂️ File</button>
             ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="openTerminalFor('${safeNodeId}')">💻 Term</button>` : ''}
             <button type="button" class="btn btn-ghost btn-xs" onclick="focusControlNode('${safeNodeId}')" title="Điều khiển">🎮</button>
@@ -5987,7 +5998,225 @@ document.getElementById('btn-overlay-crossdesk')?.addEventListener('click', () =
   quickConnectCrossDesk(nid, nname, 'desktop');
 });
 
-document.getElementById('btn-open-rdp').addEventListener('click', () => {
+window.closeAllRemoteDropdowns = function () {
+  document.querySelectorAll('.remote-engine-dropdown').forEach((menu) => menu.classList.add('hidden'));
+  document.querySelectorAll('[aria-haspopup="menu"]').forEach((btn) => btn.setAttribute('aria-expanded', 'false'));
+};
+
+window.toggleRemoteDropdownMenu = function (btnEl, menuId = '') {
+  const menu = menuId ? document.getElementById(menuId) : btnEl?.nextElementSibling;
+  if (!menu) return;
+  const wasHidden = menu.classList.contains('hidden');
+  window.closeAllRemoteDropdowns();
+  if (wasHidden) {
+    menu.classList.remove('hidden');
+    btnEl?.setAttribute('aria-expanded', 'true');
+  }
+};
+
+document.addEventListener('click', (e) => {
+  if (!e.target?.closest?.('.remote-dropdown-wrap')) {
+    window.closeAllRemoteDropdowns();
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') window.closeAllRemoteDropdowns();
+});
+
+window.downloadRdpFileForNode = function (nodeId) {
+  if (!nodeId) return;
+  window.open(`/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(nodeId)}`, '_blank', 'noopener');
+};
+
+window.openRemoteEngineInstaller = function (nodeId) {
+  if (!nodeId) return showToast('Hãy chọn một máy hợp lệ.');
+  if (typeof window.openSoftwareModal === 'function') {
+    window.openSoftwareModal(nodeId);
+  } else {
+    document.getElementById('btn-detail-software')?.click();
+  }
+};
+
+window.resyncNodeRemoteCreds = async function (nodeId) {
+  if (!nodeId) return showToast('Hãy chọn một máy hợp lệ.');
+  try {
+    const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/reprovision-remote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'all', force: true })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || data?.ok === false) {
+      return showToast(`❌ ${data?.error || 'Không đồng bộ được mật khẩu Remote.'}`);
+    }
+    showToast('🔐 Đã đồng bộ lại mật khẩu Remote & Vault thành công!');
+    fetchMesh(true);
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi đồng bộ mật khẩu Remote.'}`);
+  }
+};
+
+window.quickConnectGlass = async function (nodeId, nodeName) {
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  if (!node) return showToast('Không tìm thấy máy này.');
+  if (!node.isSelf && node.online && node.canControl === false) {
+    openPairKeypadModal('control-unlock', {
+      targetNodeId: nodeId,
+      targetNodeName: nodeName || node.nodeName || nodeId,
+      scope: 'remote.glass',
+      autoSendRequest: true,
+      onUnlocked: () => window.quickConnectGlass(nodeId, nodeName)
+    });
+    return;
+  }
+  try {
+    const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/remote-launch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ protocol: 'glass' })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      if (handleControlPermissionError(res, data || {}, nodeId, nodeName || node.nodeName || '', () => window.quickConnectGlass(nodeId, nodeName), 'remote.glass')) return;
+      return showToast(`⚠️ ${data?.error || 'Glass chưa sẵn sàng trên máy đích.'}`);
+    }
+    if (data.webUrl) {
+      window.open(data.webUrl, '_blank', 'noopener');
+      showToast(`🪟 Đang mở Glass Web tới ${nodeName || data.nodeName} (${data.encoder || '60–120 FPS'})`);
+    }
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Không mở được Glass.'}`);
+  }
+};
+
+window.quickRemoteNow = async function (nodeId, nodeName) {
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  if (!node) return showToast('Không tìm thấy máy này trong mạng.');
+  const label = nodeName || node.nodeName || nodeId;
+  if (isViewingOnSameNode(node.nodeId)) {
+    return showToast('Bạn đang ngồi trực tiếp trên máy này rồi — chọn máy khác để remote.');
+  }
+  if (!node.isSelf && node.online && node.canControl === false) {
+    openPairKeypadModal('control-unlock', {
+      targetNodeId: nodeId,
+      targetNodeName: label,
+      scope: 'remote.auto',
+      autoSendRequest: true,
+      onUnlocked: () => window.quickRemoteNow(nodeId, label)
+    });
+    return;
+  }
+  const canNative = canSpawnNativeRdpOnViewer();
+  try {
+    const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/remote-launch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        protocol: 'auto',
+        clientSideOnly: !canNative,
+        isMobile: isMobileWebClient(),
+        hasDesktopBridge: Boolean(window.__TUNLINK_DESKTOP__?.launchRdp)
+      })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) {
+      if (handleControlPermissionError(res, data || {}, nodeId, label, () => window.quickRemoteNow(nodeId, label), 'remote.auto')) return;
+      return showToast(`❌ ${data?.error || 'Không mở được Remote.'}`);
+    }
+    if (data.protocol === 'glass' && data.webUrl) {
+      window.open(data.webUrl, '_blank', 'noopener');
+      showToast(`🪟 Glass Web → ${label} (${data.encoder || '60–120 FPS'})`);
+      return;
+    }
+    if (data.protocol === 'rustdesk') {
+      if (data.password) window.tunlinkCopyText(data.password);
+      if (data.clientSideOnly && window.__TUNLINK_DESKTOP__?.launchRustDesk && data.targetId) {
+        window.__TUNLINK_DESKTOP__.launchRustDesk(data.targetId, data.password || '');
+      }
+      showToast(`🦀 RustDesk 1-Click → ${label} (${data.targetId || data.target})`);
+      return;
+    }
+    if (data.protocol === 'rdp') {
+      if (data.clientSideOnly && window.__TUNLINK_DESKTOP__?.launchRdp && data.host) {
+        window.__TUNLINK_DESKTOP__.launchRdp(data.host, Number(data.port) || 3389, data.username || '', data.password || '', data.nodeName || label);
+      }
+      showToast(`⚡ RDP 60fps (${data.client || 'xfreerdp3'}) → ${label} (${data.target || `${data.host}:${data.port}`})`);
+      return;
+    }
+    // Fallback: Remote Web / WaylandRdpBridge
+    window.openRemoteDesktop(nodeId, label, { forceWeb: true });
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi mở Remote ngay.'}`);
+  }
+};
+
+document.getElementById('btn-remote-now')?.addEventListener('click', () => {
+  const nodeId = document.getElementById('ctrl-target-node')?.value;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  window.quickRemoteNow(nodeId, node?.nodeName || nodeId);
+});
+
+document.getElementById('btn-remote-menu-toggle')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  window.toggleRemoteDropdownMenu(e.currentTarget, 'remote-engine-dropdown');
+});
+
+document.getElementById('remote-engine-dropdown')?.addEventListener('click', (e) => {
+  if (e.target?.closest?.('.remote-menu-item')) window.closeAllRemoteDropdowns();
+});
+
+document.getElementById('btn-open-glass')?.addEventListener('click', () => {
+  const nodeId = document.getElementById('ctrl-target-node')?.value;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  window.quickConnectGlass(nodeId, node?.nodeName || nodeId);
+});
+
+document.getElementById('btn-open-rdp-file')?.addEventListener('click', () => {
+  const nodeId = document.getElementById('ctrl-target-node')?.value;
+  window.downloadRdpFileForNode(nodeId);
+});
+
+document.getElementById('btn-remote-install-engines')?.addEventListener('click', () => {
+  const nodeId = document.getElementById('ctrl-target-node')?.value;
+  window.openRemoteEngineInstaller(nodeId);
+});
+
+document.getElementById('btn-remote-resync-creds')?.addEventListener('click', () => {
+  const nodeId = document.getElementById('ctrl-target-node')?.value;
+  window.resyncNodeRemoteCreds(nodeId);
+});
+
+document.getElementById('btn-remote-modal-now')?.addEventListener('click', () => {
+  if (!remoteState.nodeId) return;
+  const nid = remoteState.nodeId;
+  const nname = remoteState.nodeName;
+  closeRemoteDesktop();
+  window.quickRemoteNow(nid, nname);
+});
+
+document.getElementById('btn-remote-modal-menu-toggle')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  window.toggleRemoteDropdownMenu(e.currentTarget, 'remote-modal-dropdown');
+});
+
+document.getElementById('remote-modal-dropdown')?.addEventListener('click', (e) => {
+  if (e.target?.closest?.('.remote-menu-item')) window.closeAllRemoteDropdowns();
+});
+
+document.getElementById('btn-remote-glass')?.addEventListener('click', () => {
+  if (!remoteState.nodeId) return;
+  const nid = remoteState.nodeId;
+  const nname = remoteState.nodeName;
+  closeRemoteDesktop();
+  window.quickConnectGlass(nid, nname);
+});
+
+document.getElementById('btn-remote-rdp-file')?.addEventListener('click', () => {
+  if (!remoteState.nodeId) return;
+  window.downloadRdpFileForNode(remoteState.nodeId);
+});
+
+document.getElementById('btn-open-rdp')?.addEventListener('click', () => {
   const nodeId = document.getElementById('ctrl-target-node').value;
   quickConnectRdp(nodeId);
 });
@@ -5997,7 +6226,7 @@ document.getElementById('btn-open-rdp-settings')?.addEventListener('click', () =
   openRdpModal(nodeId);
 });
 
-document.getElementById('btn-open-rustdesk').addEventListener('click', () => {
+document.getElementById('btn-open-rustdesk')?.addEventListener('click', () => {
   const nodeId = document.getElementById('ctrl-target-node').value;
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
   if (!node) return showToast('Hãy chọn một máy hợp lệ.');
@@ -23306,6 +23535,9 @@ function renderHomeMachineTiles(nodes) {
     if (m.crossdeskInstalled || m.crossdeskId) {
       tags.push(`<span class="tag">💠 CrossDesk${m.crossdeskId ? `: ${escapeHtml(m.crossdeskId)}` : ''}</span>`);
     }
+    if (m.glassOnline || m.glass?.online) {
+      tags.push('<span class="tag">🪟 Glass 60–120fps</span>');
+    }
     if (m.rdpAvailable) {
       tags.push('<span class="tag">⚡ RDP Sẵn sàng</span>');
     }
@@ -23343,12 +23575,24 @@ function renderHomeMachineTiles(nodes) {
 
     const remoteQuickBarHtml = (m.online && !isViewerCard && m.deviceType !== 'browser')
       ? `<div class="hmc-remote-row" onclick="event.stopPropagation()">
-          <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${safeNodeIdJs}', '${safeNodeNameJs}')">🖥️ Remote Web</button>
-          ${!m.isMobile ? `<button type="button" class="btn btn-accent btn-xs" onclick="quickConnectRdp('${safeNodeIdJs}')" title="${m.rdpAvailable ? 'RDP sẵn sàng (1-click, 60 FPS)' : 'Kết nối RDP / tải file .rdp'}">⚡ RDP</button>` : ''}
-          ${!m.isMobile ? `<button type="button" class="btn btn-ghost btn-xs" onclick="openRdpModal('${safeNodeIdJs}')" title="Cấu hình RDP thủ công">⚙️</button>` : ''}
-          ${!m.isMobile ? `<button type="button" class="btn btn-secondary btn-xs" onclick="launchRustDeskPeer('${safeNodeIdJs}', '${safeNodeNameJs}')" title="${m.rustdeskId ? `RustDesk ID: ${escapeHtml(m.rustdeskId)}` : 'Mở RustDesk'}">🦀 RustDesk</button>` : ''}
-          ${!m.isMobile ? `<button type="button" class="btn btn-secondary btn-xs" onclick="quickConnectCrossDesk('${safeNodeIdJs}', '${safeNodeNameJs}', 'desktop')" title="${m.crossdeskId ? `CrossDesk ID: ${escapeHtml(m.crossdeskId)}` : 'Mở CrossDesk'}">💠 CrossDesk</button>` : ''}
-          ${!m.isMobile ? `<button type="button" class="btn btn-ghost btn-xs" onclick="openCrossDeskModal('${safeNodeIdJs}', '${safeNodeNameJs}')" title="Cấu hình CrossDesk thủ công">⚙️</button>` : ''}
+          <button type="button" class="btn btn-primary btn-xs" onclick="quickRemoteNow('${safeNodeIdJs}', '${safeNodeNameJs}')" title="1-Click Remote tự động chọn engine tốt nhất">⚡ Remote ngay</button>
+          <div class="remote-dropdown-wrap">
+            <button type="button" class="btn btn-ghost btn-xs" aria-haspopup="menu" aria-expanded="false" title="Chọn engine Remote &amp; Cài đặt" onclick="toggleRemoteDropdownMenu(this)">⚙️</button>
+            <div class="remote-engine-dropdown hidden" role="menu">
+              <button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectGlass('${safeNodeIdJs}', '${safeNodeNameJs}')">🪟 Mở Glass Web</button>
+              ${!m.isMobile ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectRdp('${safeNodeIdJs}')">⚡ Mở RDP 60fps</button>` : ''}
+              ${!m.isMobile ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); launchRustDeskPeer('${safeNodeIdJs}', '${safeNodeNameJs}')">🦀 Mở RustDesk</button>` : ''}
+              ${!m.isMobile ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); quickConnectCrossDesk('${safeNodeIdJs}', '${safeNodeNameJs}', 'desktop')">💠 Mở CrossDesk</button>` : ''}
+              <button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); openRemoteDesktop('${safeNodeIdJs}', '${safeNodeNameJs}', { forceWeb: true })">🖥️ Mở Remote Web</button>
+              ${!m.isMobile ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); downloadRdpFileForNode('${safeNodeIdJs}')">⬇️ Tải file .rdp</button>` : ''}
+              <div class="remote-menu-sep" role="separator"></div>
+              <button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); openRemoteEngineInstaller('${safeNodeIdJs}')">🛠️ Cài / Sửa Engine Remote</button>
+              <button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); resyncNodeRemoteCreds('${safeNodeIdJs}')">🔐 Đồng bộ lại mật khẩu Remote</button>
+              ${!m.isMobile ? `<div class="remote-menu-sep" role="separator"></div>` : ''}
+              ${!m.isMobile ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); openRdpModal('${safeNodeIdJs}')">⚙️ Cài đặt nâng cao RDP / Remmina</button>` : ''}
+              ${!m.isMobile ? `<button type="button" class="remote-menu-item" role="menuitem" onclick="closeAllRemoteDropdowns(); openCrossDeskModal('${safeNodeIdJs}', '${safeNodeNameJs}')">⚙️ Cài đặt nâng cao CrossDesk</button>` : ''}
+            </div>
+          </div>
         </div>`
       : '';
 
@@ -26101,6 +26345,38 @@ function renderMachineSettings(data) {
   const alwaysBtn = document.getElementById('btn-mset-always-on');
   if (!box || !pill) return;
   const androidKaBox = document.getElementById('mset-android-keepalive-box');
+  const macTccBox = document.getElementById('mset-macos-tcc-box');
+  if (macTccBox) {
+    if (data?.platform === 'darwin') {
+      macTccBox.classList.remove('hidden');
+      const guardPill = document.getElementById('mset-macos-guard-pill');
+      if (guardPill) {
+        guardPill.textContent = data.pmsetPreventSleep
+          ? 'pmset + caffeinate -dims'
+          : (data.powerGuard?.active ? 'caffeinate -dims' : 'caffeinate sẵn sàng');
+        guardPill.className = `pill ${data.powerGuard?.active || data.pmsetPreventSleep ? 'pill-ok' : 'pill-blue'}`;
+      }
+      const scrPill = document.getElementById('mset-tcc-screen-pill');
+      const accPill = document.getElementById('mset-tcc-access-pill');
+      const renderTccPill = (el, state) => {
+        if (!el) return;
+        if (state?.granted === true) {
+          el.textContent = '✅ Đã cấp';
+          el.className = 'pill pill-ok';
+        } else if (state?.granted === false) {
+          el.textContent = '⚠️ Thiếu quyền';
+          el.className = 'pill pill-warn';
+        } else {
+          el.textContent = 'Chưa xác định';
+          el.className = 'pill pill-off';
+        }
+      };
+      renderTccPill(scrPill, data.macosTcc?.screenRecording);
+      renderTccPill(accPill, data.macosTcc?.accessibility);
+    } else {
+      macTccBox.classList.add('hidden');
+    }
+  }
 
   if (!data || data.offline) {
     pill.className = 'pill pill-off';

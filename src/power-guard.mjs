@@ -105,8 +105,13 @@ function buildKeeperSpec(platform, policy) {
   }
 
   if (platform === 'darwin') {
-    const flags = ['-i', '-s', '-m'];
-    if (locks.includes('idle')) flags.push('-d');
+    const hasSleep = locks.includes('sleep');
+    const hasIdle = locks.includes('idle');
+    const flags = hasSleep && hasIdle
+      ? ['-dims']
+      : hasSleep
+        ? ['-ims']
+        : ['-d'];
     return {
       backend: 'caffeinate',
       bin: 'caffeinate',

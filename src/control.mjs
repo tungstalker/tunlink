@@ -1811,29 +1811,106 @@ async function getLinuxMachineSettingsStatus() {
   };
 }
 
-function getDarwinMachineSettingsStatus() {
+export const MACOS_TCC_LINKS = {
+  screen_recording: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+  accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+};
+
+export async function getMacOsTccStatus({
+  platform = process.platform,
+  execFileFn = execFileAsync
+} = {}) {
+  if (platform !== 'darwin') {
+    return { supported: false };
+  }
+  let screenGranted = null;
+  let accessGranted = null;
+  try {
+    const { stdout } = await execFileFn('swift', ['-e', 'import CoreGraphics; print(CGPreflightScreenCaptureAccess())'], { timeout: 4000 });
+    const val = String(stdout || '').trim().toLowerCase();
+    if (val === 'true') screenGranted = true;
+    else if (val === 'false') screenGranted = false;
+  } catch {}
+  try {
+    const { stdout } = await execFileFn('swift', ['-e', 'import ApplicationServices; print(AXIsProcessTrusted())'], { timeout: 4000 });
+    const val = String(stdout || '').trim().toLowerCase();
+    if (val === 'true') accessGranted = true;
+    else if (val === 'false') accessGranted = false;
+  } catch {
+    try {
+      const { stdout } = await execFileFn('osascript', ['-e', 'tell application "System Events" to return UI elements enabled'], { timeout: 3000 });
+      const val = String(stdout || '').trim().toLowerCase();
+      if (val === 'true') accessGranted = true;
+      else if (val === 'false') accessGranted = false;
+    } catch {}
+  }
+  return {
+    supported: true,
+    checkedAt: new Date().toISOString(),
+    screenRecording: {
+      granted: screenGranted,
+      deepLink: MACOS_TCC_LINKS.screen_recording
+    },
+    accessibility: {
+      granted: accessGranted,
+      deepLink: MACOS_TCC_LINKS.accessibility
+    }
+  };
+}
+
+export async function openMacOsTccSettings(kind, {
+  platform = process.platform,
+  execFileFn = execFileAsync
+} = {}) {
+  if (platform !== 'darwin') {
+    throw new Error('Cài đặt quyền TCC chỉ hỗ trợ trên macOS.');
+  }
+  const url = MACOS_TCC_LINKS[String(kind || '').trim().toLowerCase()];
+  if (!url) {
+    throw new Error(`Loại quyền TCC không hợp lệ: ${kind}`);
+  }
+  await execFileFn('open', [url], { timeout: 4000 });
+  return { ok: true, kind, url };
+}
+
+async function getDarwinMachineSettingsStatus() {
   const guard = powerGuard.getStatus();
+  let pmsetSleepMin = null;
+  let pmsetDisplaySleepMin = null;
+  let pmsetPreventSleep = false;
+  try {
+    const { stdout } = await execFileAsync('pmset', ['-g'], { timeout: 3000 });
+    const text = String(stdout || '');
+    const mSleep = /^\s*sleep\s+(\d+)/mi.exec(text);
+    const mDisp = /^\s*displaysleep\s+(\d+)/mi.exec(text);
+    if (mSleep) pmsetSleepMin = Number(mSleep[1]);
+    if (mDisp) pmsetDisplaySleepMin = Number(mDisp[1]);
+    pmsetPreventSleep = /^\s*SleepDisabled\s+1\b/mi.test(text) || pmsetSleepMin === 0;
+  } catch {}
+  const macosTcc = await getMacOsTccStatus().catch(() => ({ supported: true, screenRecording: { granted: null, deepLink: MACOS_TCC_LINKS.screen_recording }, accessibility: { granted: null, deepLink: MACOS_TCC_LINKS.accessibility } }));
+  const sleepDisabled = guard.locks.includes('sleep') || pmsetPreventSleep;
+  const idleDisabled = guard.locks.includes('idle') || pmsetDisplaySleepMin === 0;
   return {
     ok: true,
     platform: 'darwin',
     brightness: { supported: false, percent: null },
     autoSleep: {
       supported: true,
-      disabled: guard.locks.includes('sleep'),
+      disabled: sleepDisabled,
       guardActive: guard.locks.includes('sleep'),
-      acMinutes: guard.locks.includes('sleep') ? 0 : null,
+      acMinutes: sleepDisabled ? 0 : pmsetSleepMin,
       dcMinutes: null
     },
     autoScreenOff: {
       supported: true,
-      disabled: guard.locks.includes('idle'),
+      disabled: idleDisabled,
       guardActive: guard.locks.includes('idle'),
-      acMinutes: guard.locks.includes('idle') ? 0 : null,
+      acMinutes: idleDisabled ? 0 : pmsetDisplaySleepMin,
       dcMinutes: null
     },
     autoShutdown: {
       supported: true,
-      disabled: Boolean(guard.policy.disableAutoShutdown || guard.locks.includes('sleep')),
+      disabled: Boolean(guard.policy.disableAutoShutdown || sleepDisabled),
       guardActive: Boolean(guard.policy.disableAutoShutdown || guard.locks.includes('sleep')),
       scheduled: Boolean(guard.policy.scheduledShutdownAt),
       scheduledAt: guard.policy.scheduledShutdownAt || null
@@ -1843,6 +1920,8 @@ function getDarwinMachineSettingsStatus() {
       ignoreOnLidClose: guard.locks.includes('handle-lid-switch'),
       guardActive: guard.locks.includes('handle-lid-switch')
     },
+    pmsetPreventSleep,
+    macosTcc,
     powerPlan: { supported: false, current: 'balanced' },
     powerGuard: guard
   };
@@ -2296,11 +2375,21 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
     }
     if (act === 'always_on_mode') {
       powerGuard.applyPolicyPatch({ alwaysOn247: true, disableAutoSleep: true, disableAutoScreenOff: true, disableAutoShutdown: true, lidIgnore: true });
-      return { ok: true, settings: await getMachineSettingsStatus(), message: '⚡ Đã bật Chế độ Treo máy 24/7 trên macOS (caffeinate).' };
+      await execFileAsync('sudo', ['-n', 'pmset', '-a', 'disablesleep', '1'], { timeout: 3000 }).catch(() => {});
+      return { ok: true, settings: await getMachineSettingsStatus(), message: '⚡ Đã bật Chế độ Treo máy 24/7 trên macOS (caffeinate -dims / pmset).' };
     }
     if (act === 'disable_always_on_mode') {
       powerGuard.applyPolicyPatch({ alwaysOn247: false, disableAutoSleep: false, disableAutoScreenOff: false, disableAutoShutdown: false, lidIgnore: false });
+      await execFileAsync('sudo', ['-n', 'pmset', '-a', 'disablesleep', '0'], { timeout: 3000 }).catch(() => {});
       return { ok: true, settings: await getMachineSettingsStatus(), message: 'Đã tắt chế độ Treo máy 24/7 trên macOS.' };
+    }
+    if (act === 'open_macos_tcc_screen_recording') {
+      const opened = await openMacOsTccSettings('screen_recording');
+      return { ...opened, settings: await getMachineSettingsStatus(), message: 'Đã mở Cài đặt Screen Recording trên macOS.' };
+    }
+    if (act === 'open_macos_tcc_accessibility') {
+      const opened = await openMacOsTccSettings('accessibility');
+      return { ...opened, settings: await getMachineSettingsStatus(), message: 'Đã mở Cài đặt Accessibility trên macOS.' };
     }
     if (act === 'power_plan_performance' || act === 'power_plan_balanced') {
       return { ok: true, settings: await getMachineSettingsStatus(), message: 'macOS tự quản lý hiệu năng nguồn.' };

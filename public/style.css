@@ -8107,3 +8107,65 @@ html[data-ui-mode="easy"] .side-dock-expand-btn {
   color: #fecaca;
   font-size: 0.82rem;
 }
+
+/* v5.25.235: Unified 1-Click Remote button + compact engine dropdown & macOS TCC panel */
+.remote-dropdown-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.remote-engine-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 248px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.28));
+  background: var(--bg-elevated, #111827);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.remote-engine-dropdown.hidden {
+  display: none !important;
+}
+.remote-menu-item {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 7px;
+  padding: 7px 10px;
+  background: transparent;
+  color: var(--text, #e5e7eb);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.remote-menu-item:hover,
+.remote-menu-item:focus-visible {
+  background: rgba(59, 130, 246, 0.2);
+  outline: none;
+}
+.remote-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border, rgba(148, 163, 184, 0.22));
+}
+.hmc-remote-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.mset-macos-tcc-box .mset-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

@@ -15,6 +15,7 @@ import {
   fetchLatestCrossDeskAsset,
   findTailscaleBinary
 } from './integrations.mjs';
+import { detectGlass, installGlassOnThisMachine } from './glass-sidecar.mjs';
 import { findGitBinary } from './updater.mjs';
 import {
   getEnhancedEnv,
@@ -199,6 +200,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         commandHint: 'GitHub Releases kunkundi/crossdesk .exe (/S)'
       },
       {
+        id: 'glass',
+        name: 'Glass Remote (60–120 FPS Web)',
+        icon: '🪟',
+        category: 'remote',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Remote Desktop Web 60–120 FPS siêu mượt qua trình duyệt (Ntarasiuk/glass, chạy LAN/Tailscale).',
+        commandHint: 'irm glassdesk.dev/install.ps1 | iex'
+      },
+      {
         id: 'tailscale',
         name: 'Tailscale VPN Mesh',
         icon: '🛡️',
@@ -325,6 +336,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         commandHint: 'GitHub Releases .deb && sudo apt-get install -y ./crossdesk.deb'
       },
       {
+        id: 'glass',
+        name: 'Glass Remote (60–120 FPS Web)',
+        icon: '🪟',
+        category: 'remote',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Remote Desktop Web 60–120 FPS hỗ trợ Wayland/X11 + NVENC (Ntarasiuk/glass, systemd --user).',
+        commandHint: 'curl -fsSL glassdesk.dev | sh (GLASS_ENCODER=nvenc + systemd --user)'
+      },
+      {
         id: 'tailscale',
         name: 'Tailscale VPN Mesh',
         icon: '🛡️',
@@ -439,6 +460,16 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         requiresAdmin: true,
         description: 'Điều khiển màn hình macOS siêu nhẹ (hỗ trợ Web Client & Direct IP).',
         commandHint: 'GitHub Releases kunkundi/crossdesk .pkg'
+      },
+      {
+        id: 'glass',
+        name: 'Glass Remote (60–120 FPS Web)',
+        icon: '🪟',
+        category: 'remote',
+        essential: false,
+        requiresAdmin: false,
+        description: 'Remote Desktop Web 60–120 FPS tăng tốc VideoToolbox trên macOS (Ntarasiuk/glass).',
+        commandHint: 'curl -fsSL glassdesk.dev | sh (VideoToolbox)'
       },
       {
         id: 'tailscale',
@@ -958,9 +989,10 @@ export async function detectMachineSoftwareStatus() {
   const platform = normalizePlatform(process.platform);
   const catalog = getEssentialSoftwareCatalog(platform);
 
-  const [rustdeskBin, crossdeskBin, tailscaleBin, gitBin, ollamaPort, ollamaCmd, strataInfo, basaltInfo, magnitudeInfo, cf, autoStart, pyInfo, linuxTools, aiClis, obsidianInfo] = await Promise.all([
+  const [rustdeskBin, crossdeskBin, glassInfo, tailscaleBin, gitBin, ollamaPort, ollamaCmd, strataInfo, basaltInfo, magnitudeInfo, cf, autoStart, pyInfo, linuxTools, aiClis, obsidianInfo] = await Promise.all([
     findRustDeskBinary(true).catch(() => null),
     findCrossDeskBinary(true).catch(() => null),
+    detectGlass({ force: false }).catch(() => ({ installed: false, online: false, binPath: '', port: 8080, url: '', encoder: '' })),
     findTailscaleBinary(true).catch(() => null),
     findGitBinary().catch(() => null),
     probeTcpPort(11434),
@@ -1010,6 +1042,13 @@ export async function detectMachineSoftwareStatus() {
   const statusMap = {
     rustdesk: { installed: Boolean(rustdeskBin), version: rustdeskVer, detail: rustdeskBin || '' },
     crossdesk: { installed: Boolean(crossdeskBin), version: crossdeskVer, detail: crossdeskBin || '' },
+    glass: {
+      installed: Boolean(glassInfo?.installed),
+      version: glassInfo?.online ? 'running' : '',
+      detail: glassInfo?.online
+        ? `Đang chạy (:${glassInfo.port || 8080} • ${glassInfo.encoder || 'auto'})`
+        : (glassInfo?.binPath || '')
+    },
     tailscale: { installed: Boolean(tailscaleBin), version: tailscaleVer, detail: tailscaleBin || '' },
     git: { installed: Boolean(gitBin), version: gitVer, detail: gitBin || '' },
     ollama: {
@@ -2133,6 +2172,9 @@ async function installMachineSoftwareInternal({ id, sudoPassword = '', forceUpda
     if (pkgId === 'crossdesk') {
       return installCrossDeskOnThisMachine();
     }
+    if (pkgId === 'glass') {
+      return installGlassOnThisMachine({ hasNvidiaGpu: false });
+    }
 
     const wingetMap = {
       tailscale: { wingetId: 'Tailscale.Tailscale', label: 'Tailscale VPN', admin: true },
@@ -2327,6 +2369,15 @@ ${wingetCmd}
       }
     }
 
+    if (pkgId === 'glass') {
+      let hasNvidia = false;
+      try {
+        const { stdout } = await execFileAsync('nvidia-smi', ['-L'], { timeout: 2500 });
+        hasNvidia = /GPU\s+\d+:/i.test(String(stdout || ''));
+      } catch {}
+      return installGlassOnThisMachine({ hasNvidiaGpu: hasNvidia });
+    }
+
     if (pkgId === 'crossdesk') {
       const existing = await findCrossDeskBinary(true);
       if (existing && !forceUpdate) {
@@ -2379,6 +2430,9 @@ ${wingetCmd}
 
   // MACOS INSTALLERS
   if (process.platform === 'darwin') {
+    if (pkgId === 'glass') {
+      return installGlassOnThisMachine({ hasNvidiaGpu: false });
+    }
     if (pkgId === 'crossdesk') {
       const existing = await findCrossDeskBinary(true);
       if (existing && !forceUpdate) {
@@ -2440,6 +2494,7 @@ const UPSTREAM_SOFTWARE_SOURCES = {
   obsidian: { type: 'github', repo: 'obsidianmd/obsidian-releases' },
   rustdesk: { type: 'github', repo: 'rustdesk/rustdesk' },
   crossdesk: { type: 'github', repo: 'kunkundi/crossdesk' },
+  glass: { type: 'github', repo: 'Ntarasiuk/glass' },
   cloudflared: { type: 'github', repo: 'cloudflare/cloudflared' },
   tailscale: { type: 'github', repo: 'tailscale/tailscale' },
   git: { type: 'github', repo: 'git-for-windows/git', unixRepo: 'git/git' },
