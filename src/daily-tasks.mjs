@@ -935,7 +935,7 @@ export class DailyTaskManager {
   async _computeClusterStatus() {
     const nowMs = this._now().getTime();
     if (this.swarm && typeof this.swarm.reapStaleJobs === 'function') {
-      try { this.swarm.reapStaleJobs(); } catch {}
+      try { this.swarm.reapStaleJobs(20 * 60 * 1000, { inactivityMs: 10 * 60 * 1000 }); } catch {}
     }
     const nodes = await Promise.resolve(this.getLinkedNodes()).catch(() => []);
     const liveMatrix = this.matrix && typeof this.matrix.getSnapshot === 'function'

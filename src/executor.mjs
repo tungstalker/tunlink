@@ -929,7 +929,9 @@ export async function callOllamaChat(aiEndpoint, authHeaders, rawModel, messages
   // killed long Local AI generations ("chạy 1 chút rồi ngưng"). Timeout is now IDLE-based: it only
   // fires when Ollama sends nothing for `idleTimeoutMs` (model loading / stuck), plus a generous hard cap.
   const controller = new AbortController();
-  const idleTimeoutMs = Math.max(15000, Number(options.idleTimeoutMs) || Number(options.timeoutMs) || 300000);
+  const isHeavyLocalModel = /(?:3[0-9]|4[0-9]|5[0-9]|6[0-9]|7[0-9]|1[0-9]{2})b|qwen4/i.test(String(model || ''));
+  const defaultIdleMs = isHeavyLocalModel ? 480000 : 300000;
+  const idleTimeoutMs = Math.max(15000, Number(options.idleTimeoutMs) || Number(options.timeoutMs) || defaultIdleMs);
   const totalTimeoutMs = Math.max(idleTimeoutMs, Number(options.totalTimeoutMs) || 30 * 60 * 1000);
   let abortReason = '';
   let idleTimer = null;
@@ -1046,10 +1048,11 @@ export async function callOllamaChat(aiEndpoint, authHeaders, rawModel, messages
   const emitDelta = (force = false) => {
     if (!onDeltaFn) return;
     const now = Date.now();
-    if (!force && (content.length <= lastDeltaLen || now - lastDeltaAt < 350)) return;
-    if (content.length === lastDeltaLen && !thinking) return;
+    const totalLen = content.length + thinking.length;
+    if (!force && (totalLen <= lastDeltaLen || now - lastDeltaAt < 350)) return;
+    if (force && totalLen === 0) return;
     lastDeltaAt = now;
-    lastDeltaLen = content.length;
+    lastDeltaLen = totalLen;
     try { onDeltaFn({ content, thinking }); } catch {}
   };
   const decoder = new TextDecoder();

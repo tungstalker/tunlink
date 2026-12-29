@@ -2101,7 +2101,15 @@ export class SwarmOrchestrator {
         job.finishedAt = nowIso;
         this.cancelledJobs.add(job.id);
         this.activeJobIds.delete(job.id);
+        try { this._jobAbortControllers.get(job.id)?.abort(); } catch {}
+        this._jobAbortControllers.delete(job.id);
         this._setWorkflowStage(job, 'done', 'error', 'Timeout/Stale');
+        try {
+          this.updateChatByJobId(job.id, {
+            text: `❌ Lỗi: ${job.error}`,
+            meta: { status: 'error', resumable: true, steps: job.progressSteps || [] }
+          });
+        } catch {}
         try { this.onJobFinished?.(job); } catch {}
         reaped++;
       }
@@ -2206,6 +2214,7 @@ export class SwarmOrchestrator {
     const idx = job.downloads.findIndex((d) => d.id === id);
     if (idx >= 0) job.downloads[idx] = { ...job.downloads[idx], ...entry };
     else job.downloads.push(entry);
+    this.touchJobActivity(job);
 
     const now = Date.now();
     const isTerminal = entry.status === 'done' || entry.status === 'error';
@@ -3507,6 +3516,11 @@ export class SwarmOrchestrator {
     if (msg) {
       Object.assign(msg, patch, { updatedAt: new Date().toISOString() });
       saveJsonArray(this.chatPath, this.chatMessages, 800);
+    }
+    const status = String(patch?.meta?.status || '').toLowerCase();
+    if (status && !['done', 'error', 'cancelled', 'warning'].includes(status)) {
+      const activeJob = this.jobs.find((j) => j && j.id === jobId);
+      if (activeJob) this.touchJobActivity(activeJob);
     }
   }
 
@@ -7694,7 +7708,8 @@ export class SwarmOrchestrator {
           reason: proactiveEsc.reason,
           failedEngine: job.leadAi.engine,
           bridgeOnly: true,
-          signal: jobAbort?.signal || null
+          signal: jobAbort?.signal || null,
+          onDelta: () => this.touchJobActivity(job)
         }).catch(() => null);
         if (proOut?.escalated && proOut.res?.reply) {
           job.escalatedFrom = { ...job.leadAi, reason: proactiveEsc.reason };
@@ -7718,17 +7733,34 @@ export class SwarmOrchestrator {
             images: jobImages,
             imageParts: jobImageParts,
             signal: jobAbort?.signal || null,
-            onDelta: ({ content }) => {
+            onDelta: ({ content, thinking }) => {
               if (this.cancelledJobs.has(job.id) || jobAbort?.signal?.aborted) return;
               const txt = String(content || '').trim();
-              if (!txt) return;
+              const thinkTxt = String(thinking || '').trim();
+              if (!txt && !thinkTxt) return;
+              this.touchJobActivity(job);
               const now = Date.now();
-              if (now - lastStreamPushAt < 450) return;
-              lastStreamPushAt = now;
-              this.updateChatByJobId(job.id, {
-                text: txt,
-                meta: { status: 'running', streaming: true, steps: job.progressSteps }
-              });
+              if (txt) {
+                if (now - lastStreamPushAt < 450) return;
+                lastStreamPushAt = now;
+                this.updateChatByJobId(job.id, {
+                  text: txt,
+                  meta: { status: 'running', streaming: true, steps: job.progressSteps }
+                });
+              } else if (now - lastStreamPushAt >= 1200) {
+                lastStreamPushAt = now;
+                this.pushJobStep(
+                  job,
+                  'generate',
+                  '🧠 Local AI đang suy luận',
+                  'running',
+                  `${job.leadAi.model || job.leadAi.engine} (${thinkTxt.length} ký tự)`
+                );
+                this.updateChatByJobId(job.id, {
+                  text: `🧠 **${job.leadAi.nodeName} (${job.leadAi.model || job.leadAi.engine})** đang suy luận (${thinkTxt.length} ký tự)...`,
+                  meta: { status: 'running', streaming: true, thinking: true, steps: job.progressSteps }
+                });
+              }
             },
             messages: [...directMessages, { role: 'user', content: directUserPrompt }],
             prompt: directUserPrompt
@@ -7771,7 +7803,8 @@ export class SwarmOrchestrator {
           reason: failReason,
           failedEngine: job.leadAi.engine,
           bridgeOnly: true,
-          signal: jobAbort?.signal || null
+          signal: jobAbort?.signal || null,
+          onDelta: () => this.touchJobActivity(job)
         });
         if (esc.escalated && esc.res) {
           job.escalatedFrom = { ...job.leadAi, reason: failReason };
@@ -8191,6 +8224,8 @@ export class SwarmOrchestrator {
                 targetNodeId: worker.nodeId,
                 engine: 'local-ai',
                 model: worker.activeModel || worker.models?.[0] || '',
+                signal: jobAbort?.signal || null,
+                onDelta: () => this.touchJobActivity(job),
                 messages: [
                   { role: 'system', content: 'Bạn là worker trong swarm TunLink. Chỉ xử lý phần được giao, trả lời tiếng Việt, súc tích và nêu rõ kết luận.' },
                   { role: 'user', content: part.instruction }
@@ -8209,6 +8244,8 @@ export class SwarmOrchestrator {
               targetNodeId: lead.nodeId,
               engine: lead.engine,
               model: lead.model,
+              signal: jobAbort?.signal || null,
+              onDelta: () => this.touchJobActivity(job),
               messages: [
                 { role: 'system', content: 'Bạn là AI tổng hợp của TunLink. Gộp các kết quả thành một câu trả lời hoàn chỉnh, loại bỏ trùng lặp, giữ chi tiết kỹ thuật quan trọng.' },
                 { role: 'user', content: `Yêu cầu gốc:\n${job.instruction}\n\nKết quả từng phần:\n${partials}\n\nHãy tổng hợp thành câu trả lời cuối.` }
@@ -8574,7 +8611,9 @@ export class SwarmOrchestrator {
           imageParts: Array.isArray(job.imageParts) ? job.imageParts : [],
           reason: err.message,
           failedEngine: job.leadAi.engine,
-          bridgeOnly: true
+          bridgeOnly: true,
+          signal: jobAbort?.signal || null,
+          onDelta: () => this.touchJobActivity(job)
         });
         if (escPlan.escalated && escPlan.res) {
           this.updateChatByJobId(job.id, {
