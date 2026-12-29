@@ -173,6 +173,8 @@
         cursor: pointer;
         white-space: nowrap;
         flex-shrink: 0;
+        user-select: none;
+        -webkit-user-select: none;
         transition: background 0.14s ease, border-color 0.14s ease;
       }
       html[data-theme="light"] .tl-ws-tab {

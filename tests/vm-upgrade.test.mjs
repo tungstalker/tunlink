@@ -260,9 +260,12 @@ test('remote layout & detachable tabs: flex below header, tear-off tabs, context
 
   const detachJs = fs.readFileSync(path.join(process.cwd(), 'public/detachable-tabs.js'), 'utf8');
   assert.ok(detachJs.includes("new BroadcastChannel(CHANNEL_NAME)") && detachJs.includes('tunlink-tabs-v1'), 'missing BroadcastChannel handshake');
-  assert.ok(detachJs.includes('application/x-tunlink-tab'), 'missing tab drag MIME type');
+  assert.ok(detachJs.includes('pointerdown') && detachJs.includes('pointermove') && detachJs.includes('pointerup'), 'missing pointer-event drag engine');
+  assert.ok(detachJs.includes('tl-tab-drag-shield') && detachJs.includes('tl-tab-drag-ghost'), 'missing iframe drag shield or ghost preview');
+  assert.ok(detachJs.includes('tab_dock_commit'), 'missing cross-window dock commit handshake');
   assert.ok(detachJs.includes('openDetachedWindow'), 'missing desktop IPC bridge call');
   assert.ok(detachJs.includes('window.open('), 'missing browser fallback window.open');
+  assert.ok(!/setTimeout\([\s\S]{0,160}detachTab\(/.test(detachJs), 'detachTab must be synchronous inside pointerup');
   assert.ok(detachJs.includes('Tách ra cửa sổ riêng'), 'missing detach context menu item');
   assert.ok(detachJs.includes('Đóng tab'), 'missing close context menu item');
   assert.ok(detachJs.includes('ws-top-tab'), 'missing global top tab support');

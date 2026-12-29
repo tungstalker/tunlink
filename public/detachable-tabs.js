@@ -4,15 +4,27 @@
   if (window.__TUNLINK_DETACH_TABS_INIT__) return;
   window.__TUNLINK_DETACH_TABS_INIT__ = true;
 
-  const MIME_TYPE = 'application/x-tunlink-tab';
   const CHANNEL_NAME = 'tunlink-tabs-v1';
   const WINDOW_ID = `tlw-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const TEAROFF_THRESHOLD_PX = 36;
+  const DRAG_ACTIVATE_PX = 8;
+  const TEAROFF_THRESHOLD_PX = 32;
 
   let isDetachedWindow = false;
   try {
     isDetachedWindow = new URLSearchParams(window.location.search || '').get('detached') === '1';
   } catch {}
+
+  function notify(msg) {
+    if (typeof window.showToast === 'function') {
+      window.showToast(msg);
+      return;
+    }
+    const toast = document.createElement('div');
+    toast.className = 'tl-tab-toast';
+    toast.textContent = msg;
+    document.body?.appendChild(toast);
+    setTimeout(() => toast.remove(), 4200);
+  }
 
   function injectStyles() {
     if (document.getElementById('tl-detach-tabs-style')) return;
@@ -21,6 +33,7 @@
     st.textContent = `
       body.tl-detached-window .left-sidebar { display: none !important; }
       body.tl-detached-window .main-grid { grid-template-columns: minmax(0, 1fr) !important; }
+      .tl-ws-tab, .vm-ws-tab { user-select: none; -webkit-user-select: none; touch-action: none; }
       .vm-tabbar-drop-active {
         outline: 2px dashed #38bdf8 !important;
         outline-offset: 2px !important;
@@ -29,9 +42,58 @@
       .tl-ws-tab.is-drag-over {
         box-shadow: inset 3px 0 0 #38bdf8 !important;
       }
+      .tl-tab-drag-shield {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483500;
+        cursor: grabbing;
+        background: transparent;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .tl-tab-drag-ghost {
+        position: fixed;
+        z-index: 2147483600;
+        pointer-events: none;
+        padding: 6px 12px;
+        border-radius: 9px;
+        border: 1px solid #38bdf8;
+        background: rgba(15, 23, 42, 0.96);
+        color: #f8fafc;
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+        font-size: 12.5px;
+        font-weight: 600;
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+        white-space: nowrap;
+        transform: translate(-24px, -16px);
+      }
+      .tl-tab-drag-ghost.is-tearoff {
+        border-color: #38bdf8;
+        box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35), 0 12px 30px rgba(0, 0, 0, 0.55);
+        color: #bae6fd;
+      }
+      .tl-tab-drag-ghost.is-dock-target {
+        border-color: #34d399;
+        box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.4), 0 12px 30px rgba(0, 0, 0, 0.55);
+        color: #a7f3d0;
+      }
+      .tl-tab-toast {
+        position: fixed;
+        bottom: 18px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 2147483601;
+        padding: 9px 14px;
+        border-radius: 10px;
+        border: 1px solid rgba(251, 191, 36, 0.55);
+        background: rgba(15, 23, 42, 0.96);
+        color: #fde68a;
+        font-size: 13px;
+        box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+      }
       .tl-tab-ctx-menu {
         position: fixed;
-        z-index: 9800;
+        z-index: 2147483550;
         min-width: 210px;
         padding: 5px;
         border-radius: 10px;
@@ -64,60 +126,16 @@
         background: rgba(239, 68, 68, 0.22);
         color: #fca5a5;
       }
-      .tl-tab-tearoff-hint {
-        position: fixed;
-        top: 14px;
-        left: 50%;
-        transform: translateX(-50%);
-        z-index: 9700;
-        padding: 7px 14px;
-        border-radius: 999px;
-        border: 1px solid #38bdf8;
-        background: rgba(15, 23, 42, 0.94);
-        color: #bae6fd;
-        font-size: 0.8rem;
-        font-weight: 600;
-        pointer-events: none;
-        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
-      }
     `;
     (document.head || document.documentElement)?.appendChild(st);
   }
 
-  const sameWindowHandled = new Set();
-  const remoteDockedTransfers = new Set();
   const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(CHANNEL_NAME) : null;
-
-  let dragState = null; // { desc, transferId, sourceRect, sourceContainer }
-  let hintEl = null;
+  let drag = null; // { desc, sourceContainer, sourceRect, startX, startY, pointerId, active, shieldEl, ghostEl }
+  let activeRemoteTarget = '';
+  let lastHoverBroadcastMs = 0;
+  let suppressClickUntil = 0;
   let ctxMenuEl = null;
-
-  if (channel) {
-    channel.addEventListener('message', (ev) => {
-      const msg = ev?.data;
-      if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'tab_docked' && msg.fromWindowId === WINDOW_ID && msg.transferId) {
-        remoteDockedTransfers.add(msg.transferId);
-        if (dragState && dragState.transferId === msg.transferId) {
-          closeTab(dragState.desc);
-        }
-      }
-    });
-  }
-
-  function showTearoffHint(show, text = '🪟 Thả chuột để tách tab ra cửa sổ riêng') {
-    if (!show) {
-      if (hintEl) hintEl.remove();
-      hintEl = null;
-      return;
-    }
-    if (!hintEl) {
-      hintEl = document.createElement('div');
-      hintEl.className = 'tl-tab-tearoff-hint';
-      document.body.appendChild(hintEl);
-    }
-    hintEl.textContent = text;
-  }
 
   function closeContextMenu() {
     if (ctxMenuEl) {
@@ -298,7 +316,9 @@
     const top = Number.isFinite(rawY) ? Math.max(0, Math.round(rawY - 24)) : Math.max(0, Math.round(window.screenY + 40));
 
     let opened = false;
+    let usedDesktopIpc = false;
     if (window.__TUNLINK_DESKTOP__ && typeof window.__TUNLINK_DESKTOP__.openDetachedWindow === 'function') {
+      usedDesktopIpc = true;
       try {
         opened = Boolean(window.__TUNLINK_DESKTOP__.openDetachedWindow({
           url: desc.url,
@@ -313,9 +333,20 @@
       }
     }
 
-    if (!opened) {
+    if (!opened && !usedDesktopIpc) {
       const winName = `tunlink_tab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      window.open(desc.url, winName, `noopener,width=${width},height=${height},left=${left},top=${top}`);
+      const popup = window.open(desc.url, winName, `width=${width},height=${height},left=${left},top=${top}`);
+      if (!popup) {
+        notify('⚠️ Trình duyệt đang chặn cửa sổ bật lên (Popup). Hãy bấm "Cho phép popup" trên thanh địa chỉ rồi kéo lại.');
+        return false;
+      }
+      opened = true;
+      try { popup.focus?.(); } catch {}
+    }
+
+    if (!opened) {
+      notify('⚠️ Không mở được cửa sổ TunLink mới.');
+      return false;
     }
 
     if (
@@ -328,63 +359,217 @@
     return true;
   }
 
+  function isInsideRect(rect, x, y, pad = 0) {
+    return Boolean(
+      rect &&
+      x >= rect.left - pad &&
+      x <= rect.right + pad &&
+      y >= rect.top - pad &&
+      y <= rect.bottom + pad
+    );
+  }
+
   function isOutsideRect(rect, clientX, clientY, margin = TEAROFF_THRESHOLD_PX) {
     if (!rect) return false;
     if (clientX <= 0 || clientY <= 0 || clientX >= window.innerWidth || clientY >= window.innerHeight) {
       return true;
     }
-    return (
-      clientX < rect.left - margin ||
-      clientX > rect.right + margin ||
-      clientY < rect.top - margin ||
-      clientY > rect.bottom + margin
-    );
+    return !isInsideRect(rect, clientX, clientY, margin);
   }
 
-  function handleDropPayload(payload, container, dropTargetEl) {
-    if (!payload) return;
-    const isTopBar = container?.id === 'tl-ws-tabbar';
-    const isVmBar = container?.id === 'vms-workspace-tabs';
-    const sameWindow = payload.fromWindowId === WINDOW_ID;
+  function clearDropHighlights() {
+    document.querySelectorAll('.vm-tabbar-drop-active').forEach((el) => el.classList.remove('vm-tabbar-drop-active'));
+    document.querySelectorAll('.tl-ws-tab.is-drag-over').forEach((el) => el.classList.remove('is-drag-over'));
+  }
 
-    // 1. Same-window reorder inside #tl-ws-tabbar
-    if (sameWindow && isTopBar && payload.kind === 'ws-top-tab') {
-      const toTabEl = dropTargetEl?.closest?.('.tl-ws-tab[data-ws-id]');
-      const toId = toTabEl?.dataset.wsId || '';
-      if (toId && payload.wsId && toId !== payload.wsId) {
-        window.TunLinkWorkspaceTabs?.reorderTab?.(payload.wsId, toId);
+  function cleanupDrag() {
+    clearDropHighlights();
+    if (drag?.shieldEl) {
+      try { drag.shieldEl.releasePointerCapture?.(drag.pointerId); } catch {}
+      drag.shieldEl.remove();
+    }
+    if (drag?.ghostEl) drag.ghostEl.remove();
+    drag = null;
+    activeRemoteTarget = '';
+  }
+
+  function findTopBarHit(clientX, clientY) {
+    const topBar = document.getElementById('tl-ws-tabbar');
+    if (!topBar || topBar.classList.contains('hidden')) return null;
+    const rect = topBar.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    if (!isInsideRect(rect, clientX, clientY, 6)) return null;
+    let targetWsId = '';
+    topBar.querySelectorAll('.tl-ws-tab[data-ws-id]').forEach((tabEl) => {
+      const tr = tabEl.getBoundingClientRect();
+      if (isInsideRect(tr, clientX, clientY, 4)) {
+        targetWsId = tabEl.dataset.wsId || '';
+      }
+    });
+    return { topBar, targetWsId };
+  }
+
+  function dockIncomingTab(desc) {
+    if (!desc) return;
+    if (desc.kind === 'vm-remote' && desc.hostNodeId && desc.name) {
+      window.switchWorkspaceTab?.('tab-vms', { pushHistory: true });
+      setTimeout(() => {
+        window.TunLinkVms?.openRemote(desc.hostNodeId, desc.name, desc.engine || 'docker', desc.scaleMode || 'scale');
+      }, 30);
+    } else if (desc.cleanUrl && window.TunLinkWorkspaceTabs?.openTab) {
+      window.TunLinkWorkspaceTabs.openTab(desc.cleanUrl, desc.label || 'Tab', desc.icon || '📄');
+    } else if (desc.tabDomId) {
+      window.switchWorkspaceTab?.(desc.tabDomId, { pushHistory: true });
+    }
+    try { window.focus?.(); } catch {}
+  }
+
+  // Cross-window hover & dock handshake over BroadcastChannel
+  if (channel) {
+    channel.addEventListener('message', (ev) => {
+      const msg = ev?.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'tab_drag_hover' && msg.fromWindowId !== WINDOW_ID) {
+        const hit =
+          msg.screenX >= window.screenX &&
+          msg.screenX <= window.screenX + window.outerWidth &&
+          msg.screenY >= window.screenY &&
+          msg.screenY <= window.screenY + 140;
+        const topBar = document.getElementById('tl-ws-tabbar');
+        if (topBar) topBar.classList.toggle('vm-tabbar-drop-active', Boolean(hit));
+        channel.postMessage({
+          type: 'tab_drag_target',
+          forWindowId: msg.fromWindowId,
+          targetWindowId: WINDOW_ID,
+          active: Boolean(hit)
+        });
+      } else if (msg.type === 'tab_drag_end' && msg.fromWindowId !== WINDOW_ID) {
+        clearDropHighlights();
+      } else if (msg.type === 'tab_drag_target' && msg.forWindowId === WINDOW_ID) {
+        if (msg.active) activeRemoteTarget = msg.targetWindowId;
+        else if (activeRemoteTarget === msg.targetWindowId) activeRemoteTarget = '';
+      } else if (msg.type === 'tab_dock_commit' && msg.targetWindowId === WINDOW_ID) {
+        clearDropHighlights();
+        dockIncomingTab(msg.desc);
+      }
+    });
+  }
+
+  function onPointerMove(e) {
+    if (!drag) return;
+    if (!drag.active) {
+      const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
+      if (dist < DRAG_ACTIVATE_PX) return;
+      drag.active = true;
+      closeContextMenu();
+
+      const shield = document.createElement('div');
+      shield.className = 'tl-tab-drag-shield';
+      document.body.appendChild(shield);
+      try { shield.setPointerCapture?.(drag.pointerId); } catch {}
+      drag.shieldEl = shield;
+
+      const ghost = document.createElement('div');
+      ghost.className = 'tl-tab-drag-ghost';
+      ghost.textContent = `${drag.desc.icon || '📄'} ${drag.desc.label || 'Tab'}`;
+      document.body.appendChild(ghost);
+      drag.ghostEl = ghost;
+    }
+
+    if (drag.ghostEl) {
+      drag.ghostEl.style.left = `${e.clientX}px`;
+      drag.ghostEl.style.top = `${e.clientY}px`;
+    }
+
+    clearDropHighlights();
+    const topHit = findTopBarHit(e.clientX, e.clientY);
+    if (topHit) {
+      topHit.topBar.classList.add('vm-tabbar-drop-active');
+      if (drag.desc.kind === 'ws-top-tab' && topHit.targetWsId && topHit.targetWsId !== drag.desc.wsId) {
+        const overEl = topHit.topBar.querySelector(`.tl-ws-tab[data-ws-id="${CSS.escape(topHit.targetWsId)}"]`);
+        if (overEl) overEl.classList.add('is-drag-over');
+      }
+    }
+
+    const now = Date.now();
+    if (channel && now - lastHoverBroadcastMs > 50) {
+      lastHoverBroadcastMs = now;
+      try {
+        channel.postMessage({
+          type: 'tab_drag_hover',
+          fromWindowId: WINDOW_ID,
+          screenX: e.screenX,
+          screenY: e.screenY
+        });
+      } catch {}
+    }
+
+    const outside = isOutsideRect(drag.sourceRect, e.clientX, e.clientY, TEAROFF_THRESHOLD_PX);
+    if (drag.ghostEl) {
+      drag.ghostEl.classList.toggle('is-dock-target', Boolean(activeRemoteTarget));
+      drag.ghostEl.classList.toggle('is-tearoff', Boolean(outside && !topHit && !activeRemoteTarget));
+      if (activeRemoteTarget) {
+        drag.ghostEl.textContent = `🧲 Gộp "${drag.desc.label || 'Tab'}" vào cửa sổ TunLink kia`;
+      } else if (outside && !topHit) {
+        drag.ghostEl.textContent = `🪟 Thả ra để mở cửa sổ "${drag.desc.label || 'Tab'}" mới`;
+      } else {
+        drag.ghostEl.textContent = `${drag.desc.icon || '📄'} ${drag.desc.label || 'Tab'}`;
+      }
+    }
+  }
+
+  function onPointerUp(e) {
+    if (!drag) return;
+    if (!drag.active) {
+      drag = null;
+      return;
+    }
+
+    suppressClickUntil = Date.now() + 300;
+    const { desc, sourceRect } = drag;
+    const remoteTarget = activeRemoteTarget;
+    const cx = e.clientX;
+    const cy = e.clientY;
+    const sx = e.screenX;
+    const sy = e.screenY;
+
+    const topHit = findTopBarHit(cx, cy);
+    cleanupDrag();
+
+    if (channel) {
+      try { channel.postMessage({ type: 'tab_drag_end', fromWindowId: WINDOW_ID }); } catch {}
+    }
+
+    // 1. Dropped onto THIS window's top workspace tab bar
+    if (topHit) {
+      if (desc.kind === 'ws-top-tab' && topHit.targetWsId && topHit.targetWsId !== desc.wsId) {
+        window.TunLinkWorkspaceTabs?.reorderTab?.(desc.wsId, topHit.targetWsId);
+        return;
+      }
+      if (desc.kind === 'workspace-tab' && desc.cleanUrl) {
+        window.TunLinkWorkspaceTabs?.openTab?.(desc.cleanUrl, desc.label || 'Tab', desc.icon || '📄');
+        return;
       }
       return;
     }
 
-    // 2. Same-window drag from sidebar (#workspace-tabs) onto Top Tab Bar (#tl-ws-tabbar)
-    if (sameWindow && isTopBar && payload.kind === 'workspace-tab' && payload.cleanUrl) {
-      window.TunLinkWorkspaceTabs?.openTab?.(payload.cleanUrl, payload.label || 'Tab', payload.icon || '📄');
+    // 2. Dropped onto another open TunLink window's tab bar
+    if (remoteTarget && channel) {
+      try {
+        channel.postMessage({
+          type: 'tab_dock_commit',
+          targetWindowId: remoteTarget,
+          fromWindowId: WINDOW_ID,
+          desc
+        });
+      } catch {}
+      closeTab(desc);
       return;
     }
 
-    // 3. Cross-window drop (re-dock from Window A into Window B)
-    if (!sameWindow) {
-      if ((isVmBar || payload.kind === 'vm-remote') && payload.kind === 'vm-remote' && payload.hostNodeId && payload.name && !isTopBar) {
-        window.switchWorkspaceTab?.('tab-vms', { pushHistory: true });
-        setTimeout(() => {
-          window.TunLinkVms?.openRemote(payload.hostNodeId, payload.name, payload.engine || 'docker', payload.scaleMode || 'scale');
-        }, 30);
-      } else if (payload.cleanUrl && window.TunLinkWorkspaceTabs?.openTab) {
-        window.TunLinkWorkspaceTabs.openTab(payload.cleanUrl, payload.label || 'Tab', payload.icon || '📄');
-      } else if (payload.tabDomId) {
-        window.switchWorkspaceTab?.(payload.tabDomId, { pushHistory: true });
-      }
-      if (channel && payload.transferId) {
-        try {
-          channel.postMessage({
-            type: 'tab_docked',
-            transferId: payload.transferId,
-            fromWindowId: payload.fromWindowId,
-            toWindowId: WINDOW_ID
-          });
-        } catch {}
-      }
+    // 3. Dropped outside source tab bar or outside window -> synchronous tear-off!
+    if (isOutsideRect(sourceRect, cx, cy, TEAROFF_THRESHOLD_PX)) {
+      detachTab(desc, { screenX: sx, screenY: sy });
     }
   }
 
@@ -443,103 +628,35 @@
     return el;
   }
 
-  function markDraggableItems(container) {
-    if (!container) return;
-    container.querySelectorAll('.tl-ws-tab[data-ws-id], .vm-ws-tab[data-detach-kind], a.tab-btn[href], .tab-btn[data-tab], .custom-tab-btn').forEach((el) => {
-      if (el.getAttribute('draggable') !== 'true') {
-        el.setAttribute('draggable', 'true');
-      }
-    });
-  }
-
   function bindContainer(container) {
-    if (!container) return;
-    markDraggableItems(container);
-    if (container.dataset.tlDetachBound === '1') return;
+    if (!container || container.dataset.tlDetachBound === '1') return;
     container.dataset.tlDetachBound = '1';
 
+    // Suppress conflicting native HTML5 link drag inside tab bars
     container.addEventListener('dragstart', (e) => {
+      if (findTabElement(e.target, container)) {
+        e.preventDefault();
+      }
+    });
+
+    container.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      if (e.target?.closest?.('.tl-ws-tab-x, .vm-ws-tab-close, .tl-ws-pop-tab, .tl-ws-plus-btn, .tl-ws-btn')) return;
       const tabEl = findTabElement(e.target, container);
       if (!tabEl) return;
       const desc = extractTabDescriptor(tabEl);
       if (!desc) return;
-      const transferId = `tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const payload = { ...desc, transferId, fromWindowId: WINDOW_ID };
-      dragState = {
+      drag = {
         desc,
-        transferId,
         sourceContainer: container,
-        sourceRect: container.getBoundingClientRect()
+        sourceRect: container.getBoundingClientRect(),
+        startX: e.clientX,
+        startY: e.clientY,
+        pointerId: e.pointerId,
+        active: false,
+        shieldEl: null,
+        ghostEl: null
       };
-      try {
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData(MIME_TYPE, JSON.stringify(payload));
-        e.dataTransfer.setData('text/plain', desc.url);
-      } catch {}
-    });
-
-    container.addEventListener('dragover', (e) => {
-      const types = e.dataTransfer?.types ? [...e.dataTransfer.types] : [];
-      if (!types.includes(MIME_TYPE)) return;
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-      container.classList.add('vm-tabbar-drop-active');
-      if (container.id === 'tl-ws-tabbar') {
-        container.querySelectorAll('.tl-ws-tab.is-drag-over').forEach((x) => x.classList.remove('is-drag-over'));
-        const overTab = e.target?.closest?.('.tl-ws-tab[data-ws-id]');
-        if (overTab && dragState?.desc?.wsId !== overTab.dataset.wsId) {
-          overTab.classList.add('is-drag-over');
-        }
-      }
-    });
-
-    container.addEventListener('dragleave', (e) => {
-      if (!container.contains(e.relatedTarget)) {
-        container.classList.remove('vm-tabbar-drop-active');
-        container.querySelectorAll('.tl-ws-tab.is-drag-over').forEach((x) => x.classList.remove('is-drag-over'));
-      }
-    });
-
-    container.addEventListener('drop', (e) => {
-      container.classList.remove('vm-tabbar-drop-active');
-      container.querySelectorAll('.tl-ws-tab.is-drag-over').forEach((x) => x.classList.remove('is-drag-over'));
-      let raw = '';
-      try { raw = e.dataTransfer?.getData(MIME_TYPE) || ''; } catch {}
-      if (!raw) return;
-      e.preventDefault();
-      try {
-        const payload = JSON.parse(raw);
-        if (payload?.fromWindowId) {
-          if (payload.fromWindowId === WINDOW_ID && dragState) {
-            sameWindowHandled.add(payload.transferId);
-            handleDropPayload(payload, container, e.target);
-            return;
-          }
-          handleDropPayload(payload, container, e.target);
-        }
-      } catch {}
-    });
-
-    container.addEventListener('dragend', (e) => {
-      container.classList.remove('vm-tabbar-drop-active');
-      document.querySelectorAll('.tl-ws-tab.is-drag-over').forEach((x) => x.classList.remove('is-drag-over'));
-      showTearoffHint(false);
-      if (!dragState) return;
-      const { desc, transferId, sourceRect } = dragState;
-      const cx = e.clientX;
-      const cy = e.clientY;
-      const sx = e.screenX;
-      const sy = e.screenY;
-      dragState = null;
-
-      setTimeout(() => {
-        if (sameWindowHandled.has(transferId) || remoteDockedTransfers.has(transferId)) {
-          return;
-        }
-        if (isOutsideRect(sourceRect, cx, cy)) {
-          detachTab(desc, { screenX: sx, screenY: sy });
-        }
-      }, 90);
     });
 
     container.addEventListener('contextmenu', (e) => {
@@ -552,17 +669,36 @@
     });
   }
 
-  document.addEventListener('dragover', (e) => {
-    if (!dragState) return;
-    const out = isOutsideRect(dragState.sourceRect, e.clientX, e.clientY);
-    showTearoffHint(out);
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('pointercancel', () => {
+    if (drag) {
+      cleanupDrag();
+      if (channel) {
+        try { channel.postMessage({ type: 'tab_drag_end', fromWindowId: WINDOW_ID }); } catch {}
+      }
+    }
   });
 
   document.addEventListener('click', (e) => {
+    if (Date.now() < suppressClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (ctxMenuEl && !ctxMenuEl.contains(e.target)) closeContextMenu();
-  });
+  }, true);
+
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeContextMenu();
+    if (e.key === 'Escape') {
+      closeContextMenu();
+      if (drag) {
+        cleanupDrag();
+        if (channel) {
+          try { channel.postMessage({ type: 'tab_drag_end', fromWindowId: WINDOW_ID }); } catch {}
+        }
+      }
+    }
   });
   window.addEventListener('blur', closeContextMenu);
   window.addEventListener('scroll', closeContextMenu, true);
@@ -576,11 +712,6 @@
       const el = document.getElementById(id);
       if (el) bindContainer(el);
     });
-    const customWrap = document.getElementById('custom-sidebar-tabs-wrap');
-    if (customWrap && typeof MutationObserver === 'function') {
-      const mo = new MutationObserver(() => markDraggableItems(customWrap));
-      mo.observe(customWrap, { childList: true, subtree: true });
-    }
   }
 
   if (document.readyState === 'loading') {
