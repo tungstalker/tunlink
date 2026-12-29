@@ -337,7 +337,11 @@
       const winName = `tunlink_tab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const popup = window.open(desc.url, winName, `width=${width},height=${height},left=${left},top=${top}`);
       if (!popup) {
-        notify('⚠️ Trình duyệt đang chặn cửa sổ bật lên (Popup). Hãy bấm "Cho phép popup" trên thanh địa chỉ rồi kéo lại.');
+        if (window.__TUNLINK_DESKTOP__?.isDesktop) {
+          notify('⚠️ Hãy khởi động lại app TunLink Desktop để nạp tính năng tách cửa sổ mới.');
+        } else {
+          notify('⚠️ Trình duyệt đang chặn cửa sổ bật lên (Popup). Hãy bấm "Cho phép popup" trên thanh địa chỉ rồi kéo lại.');
+        }
         return false;
       }
       opened = true;
@@ -457,6 +461,10 @@
 
   function onPointerMove(e) {
     if (!drag) return;
+    drag.lastClientX = e.clientX;
+    drag.lastClientY = e.clientY;
+    drag.lastScreenX = e.screenX;
+    drag.lastScreenY = e.screenY;
     if (!drag.active) {
       const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
       if (dist < DRAG_ACTIVATE_PX) return;
@@ -526,12 +534,12 @@
     }
 
     suppressClickUntil = Date.now() + 300;
-    const { desc, sourceRect } = drag;
+    const { desc, sourceRect, lastClientX, lastClientY, lastScreenX, lastScreenY } = drag;
     const remoteTarget = activeRemoteTarget;
-    const cx = e.clientX;
-    const cy = e.clientY;
-    const sx = e.screenX;
-    const sy = e.screenY;
+    const cx = (e.clientX === 0 && e.clientY === 0 && Number.isFinite(lastClientX)) ? lastClientX : e.clientX;
+    const cy = (e.clientX === 0 && e.clientY === 0 && Number.isFinite(lastClientY)) ? lastClientY : e.clientY;
+    const sx = (e.screenX === 0 && e.screenY === 0 && Number.isFinite(lastScreenX)) ? lastScreenX : e.screenX;
+    const sy = (e.screenX === 0 && e.screenY === 0 && Number.isFinite(lastScreenY)) ? lastScreenY : e.screenY;
 
     const topHit = findTopBarHit(cx, cy);
     cleanupDrag();
@@ -652,6 +660,10 @@
         sourceRect: container.getBoundingClientRect(),
         startX: e.clientX,
         startY: e.clientY,
+        lastClientX: e.clientX,
+        lastClientY: e.clientY,
+        lastScreenX: e.screenX,
+        lastScreenY: e.screenY,
         pointerId: e.pointerId,
         active: false,
         shieldEl: null,

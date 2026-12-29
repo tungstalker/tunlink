@@ -1624,69 +1624,92 @@ def main():
     ucm.connect("script-message-received::ipc", on_ipc_message)
 
     def spawn_detached_window(target_url, title=WINDOW_TITLE, x=None, y=None, width=1280, height=820):
-        u = str(target_url or "").strip()
-        if not (u.startswith("http://") or u.startswith("https://")):
-            return False
-        child_win = Gtk.Window(title=title or WINDOW_TITLE)
-        child_win.set_wmclass("tunlink", "tunlink-desktop")
-        child_win.set_icon_name("tunlink")
-        child_win.set_default_size(max(720, min(int(width or 1280), 2560)), max(500, min(int(height or 820), 1600)))
-        if x is not None and y is not None:
-            try:
-                child_win.move(max(0, int(x)), max(0, int(y)))
-            except Exception:
-                pass
-        child_ucm = WebKit2.UserContentManager()
-        child_ucm.register_script_message_handler("ipc")
-        child_ucm.add_script(
-            WebKit2.UserScript(
-                init_js,
-                WebKit2.UserContentInjectedFrames.TOP_FRAME,
-                WebKit2.UserScriptInjectionTime.START,
-                None,
-                None,
-            )
-        )
-        child_ucm.connect("script-message-received::ipc", on_ipc_message)
-        child_wv = WebKit2.WebView(web_context=web_ctx, user_content_manager=child_ucm)
-        c_settings = child_wv.get_settings()
-        c_settings.set_enable_developer_extras(True)
-        c_settings.set_javascript_can_open_windows_automatically(True)
         try:
-            c_settings.set_javascript_can_access_clipboard(True)
-        except Exception:
-            pass
-        c_rgba = Gdk.RGBA()
-        c_rgba.parse("#0b0f19")
-        child_wv.set_background_color(c_rgba)
-        child_wv.connect("create", on_create_window)
-        child_win.add(child_wv)
-        state["child_windows"].append(child_win)
-
-        def _on_child_destroy(_w):
+            u = str(target_url or "").strip()
+            if not (u.startswith("http://") or u.startswith("https://")):
+                return False
+            child_win = Gtk.Window(title=title or WINDOW_TITLE)
+            child_win.set_wmclass("tunlink", "tunlink-desktop")
+            child_win.set_icon_name("tunlink")
+            for ic in icon_candidates:
+                if ic.is_file():
+                    try:
+                        child_win.set_icon_from_file(str(ic))
+                        break
+                    except Exception:
+                        pass
+            child_win.set_default_size(max(720, min(int(width or 1280), 2560)), max(500, min(int(height or 820), 1600)))
+            if x is not None and y is not None:
+                try:
+                    child_win.move(max(0, int(x)), max(0, int(y)))
+                except Exception:
+                    pass
+            child_ucm = WebKit2.UserContentManager()
+            child_ucm.register_script_message_handler("ipc")
+            child_ucm.add_script(
+                WebKit2.UserScript(
+                    init_js,
+                    WebKit2.UserContentInjectedFrames.TOP_FRAME,
+                    WebKit2.UserScriptInjectionTime.START,
+                    None,
+                    None,
+                )
+            )
+            child_ucm.connect("script-message-received::ipc", on_ipc_message)
+            child_wv = WebKit2.WebView(web_context=web_ctx, user_content_manager=child_ucm)
+            c_settings = child_wv.get_settings()
+            c_settings.set_enable_developer_extras(True)
+            c_settings.set_javascript_can_open_windows_automatically(True)
             try:
-                if _w in state["child_windows"]:
-                    state["child_windows"].remove(_w)
+                c_settings.set_javascript_can_access_clipboard(True)
             except Exception:
                 pass
+            c_rgba = Gdk.RGBA()
+            c_rgba.parse("#0b0f19")
+            child_wv.set_background_color(c_rgba)
+            child_wv.connect("create", on_create_window)
+            child_wv.connect("close", lambda _wv: child_win.destroy())
 
-        child_win.connect("destroy", _on_child_destroy)
-        child_wv.load_uri(u)
-        child_win.show_all()
-        child_win.present()
-        return True
+            def _on_child_key_press(_w, ev):
+                ctrl = bool(ev.state & Gdk.ModifierType.CONTROL_MASK)
+                key = (Gdk.keyval_name(ev.keyval) or "").lower()
+                if ctrl and key == "w":
+                    child_win.destroy()
+                    return True
+                return False
+
+            child_win.connect("key-press-event", _on_child_key_press)
+            child_win.add(child_wv)
+            state["child_windows"].append(child_win)
+
+            def _on_child_destroy(_w):
+                try:
+                    if _w in state["child_windows"]:
+                        state["child_windows"].remove(_w)
+                except Exception:
+                    pass
+
+            child_win.connect("destroy", _on_child_destroy)
+            child_wv.load_uri(u)
+            child_win.show_all()
+            child_win.present()
+            return True
+        except Exception as exc:
+            sys.stderr.write(f"[TunLink Desktop] spawn_detached_window failed: {exc}\n")
+            traceback.print_exc(file=sys.stderr)
+            return False
 
     def on_create_window(_wv, nav_action):
         req = nav_action.get_request()
         uri = req.get_uri() if req else ""
         if uri:
+            if (uri.startswith("http://") or uri.startswith("https://")) and "detached=1" in uri:
+                spawn_detached_window(uri)
+                return None
             with state_lock:
                 active_origin = state["active_base_url"]
             if extract_origin(uri) == active_origin:
-                if "detached=1" in uri:
-                    spawn_detached_window(uri)
-                else:
-                    webview.load_uri(uri)
+                webview.load_uri(uri)
             else:
                 open_in_os_browser(uri)
         return None
