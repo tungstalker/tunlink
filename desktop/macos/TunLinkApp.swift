@@ -41,6 +41,7 @@ private let desktopBridgeTemplate = """
     isDesktop: true,
     platform: "macos",
     version: "__APP_VERSION__",
+    localAgent: __LOCAL_AGENT_JSON__,
     launchRdp(host, port) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389 }); },
     openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
     openTerminal(cwd) { return post({ cmd: 'open_terminal', cwd: String(cwd || '') }); },
@@ -180,38 +181,122 @@ func isValidAppDir(_ url: URL) -> Bool {
     return FileManager.default.isReadableFile(atPath: launcher.path)
 }
 
-func resolveTunLinkDir(cliAppDir: URL?) -> URL? {
-    if let d = cliAppDir, isValidAppDir(d) {
-        return d
+func buildMacosPath(nodeExe: String?) -> String {
+    let fm = FileManager.default
+    let home = fm.homeDirectoryForCurrentUser
+    var parts: [String] = []
+    if let exe = nodeExe, !exe.isEmpty, exe.contains("/") {
+        let dir = URL(fileURLWithPath: exe).deletingLastPathComponent().path
+        if !dir.isEmpty { parts.append(dir) }
     }
-    if let envDir = ProcessInfo.processInfo.environment["TUNLINK_DIR"] {
-        let u = URL(fileURLWithPath: envDir)
-        if isValidAppDir(u) { return u }
+    parts.append(contentsOf: [
+        "/opt/homebrew/bin",
+        "/opt/homebrew/opt/node@20/bin",
+        "/opt/homebrew/sbin",
+        "/usr/local/bin",
+        "/usr/local/opt/node@20/bin",
+        home.appendingPathComponent(".tunlink/node/bin").path,
+        home.appendingPathComponent(".volta/bin").path,
+        home.appendingPathComponent(".asdf/shims").path,
+        home.appendingPathComponent(".fnm/current/bin").path
+    ])
+    let nvmDir = home.appendingPathComponent(".nvm/versions/node")
+    if let items = try? fm.contentsOfDirectory(at: nvmDir, includingPropertiesForKeys: nil) {
+        let sorted = items.map { $0.appendingPathComponent("bin").path }
+            .filter { fm.fileExists(atPath: $0) }
+            .sorted()
+        if let latest = sorted.last { parts.append(latest) }
     }
-    if let resPath = Bundle.main.resourcePath {
-        let bundled = URL(fileURLWithPath: resPath).appendingPathComponent("tunlink")
-        if isValidAppDir(bundled) { return bundled }
+    parts.append(contentsOf: ["/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+    if let existing = ProcessInfo.processInfo.environment["PATH"], !existing.isEmpty {
+        parts.append(contentsOf: existing.split(separator: ":").map(String.init))
     }
-    let home = FileManager.default.homeDirectoryForCurrentUser
-    let instFile = home
+    var seen = Set<String>()
+    return parts.filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: ":")
+}
+
+func macosAppSupportDir() -> URL {
+    FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library")
         .appendingPathComponent("Application Support")
         .appendingPathComponent("TunLink")
-        .appendingPathComponent("instance.json")
+}
+
+func writeMacosInstanceJson(appDir: URL) {
+    let fm = FileManager.default
+    let support = macosAppSupportDir()
+    try? fm.createDirectory(at: support, withIntermediateDirectories: true)
+    let instFile = support.appendingPathComponent("instance.json")
+    if let data = try? JSONSerialization.data(withJSONObject: ["appDir": appDir.path], options: [.prettyPrinted]) {
+        try? data.write(to: instFile, options: .atomic)
+    }
+}
+
+func copyTreePreservingData(from srcDir: URL, to dstDir: URL) throws {
+    let fm = FileManager.default
+    try fm.createDirectory(at: dstDir, withIntermediateDirectories: true)
+    let skipNames: Set<String> = ["data", ".env", "node_modules", ".git"]
+    let items = try fm.contentsOfDirectory(at: srcDir, includingPropertiesForKeys: [.isDirectoryKey], options: [])
+    for item in items {
+        let name = item.lastPathComponent
+        if skipNames.contains(name) { continue }
+        let target = dstDir.appendingPathComponent(name)
+        var isDir: ObjCBool = false
+        fm.fileExists(atPath: item.path, isDirectory: &isDir)
+        if isDir.boolValue {
+            try copyTreePreservingData(from: item, to: target)
+        } else {
+            if fm.fileExists(atPath: target.path) {
+                try? fm.removeItem(at: target)
+            }
+            try fm.copyItem(at: item, to: target)
+        }
+    }
+}
+
+func bootstrapBundledAgentIfNeeded(bundledDir: URL) -> (URL, URL?) {
+    let fm = FileManager.default
+    let homeTarget = fm.homeDirectoryForCurrentUser.appendingPathComponent("TunLink")
+    if isValidAppDir(homeTarget) {
+        writeMacosInstanceJson(appDir: homeTarget)
+        return (homeTarget, nil)
+    }
+    do {
+        try copyTreePreservingData(from: bundledDir, to: homeTarget)
+        if isValidAppDir(homeTarget) {
+            writeMacosInstanceJson(appDir: homeTarget)
+            return (homeTarget, nil)
+        }
+    } catch {}
+    let fallbackDataDir = macosAppSupportDir().appendingPathComponent("data")
+    try? fm.createDirectory(at: fallbackDataDir, withIntermediateDirectories: true)
+    return (bundledDir, fallbackDataDir)
+}
+
+func resolveTunLinkDirAndDataOverride(cliAppDir: URL?) -> (URL?, URL?) {
+    if let d = cliAppDir, isValidAppDir(d) {
+        return (d, nil)
+    }
+    if let envDir = ProcessInfo.processInfo.environment["TUNLINK_DIR"] {
+        let u = URL(fileURLWithPath: envDir)
+        if isValidAppDir(u) { return (u, nil) }
+    }
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    let instFile = macosAppSupportDir().appendingPathComponent("instance.json")
     if let data = try? Data(contentsOf: instFile),
        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
         if let appDirStr = json["appDir"] as? String {
             let u = URL(fileURLWithPath: appDirStr)
-            if isValidAppDir(u) { return u }
+            if isValidAppDir(u) { return (u, nil) }
         }
         if let dataDirStr = json["canonicalDataDir"] as? String {
             let parent = URL(fileURLWithPath: dataDirStr).deletingLastPathComponent()
-            if isValidAppDir(parent) { return parent }
+            if isValidAppDir(parent) { return (parent, nil) }
         }
     }
     var cur = URL(fileURLWithPath: Bundle.main.bundlePath).deletingLastPathComponent()
     for _ in 0..<5 {
-        if isValidAppDir(cur) { return cur }
+        if isValidAppDir(cur) { return (cur, nil) }
         cur = cur.deletingLastPathComponent()
     }
     for candidate in [
@@ -220,21 +305,33 @@ func resolveTunLinkDir(cliAppDir: URL?) -> URL? {
         URL(fileURLWithPath: "/opt/tunlink"),
         URL(fileURLWithPath: "/usr/local/share/tunlink")
     ] {
-        if isValidAppDir(candidate) { return candidate }
+        if isValidAppDir(candidate) { return (candidate, nil) }
     }
-    return nil
+    if let resPath = Bundle.main.resourcePath {
+        let bundled = URL(fileURLWithPath: resPath).appendingPathComponent("tunlink")
+        if isValidAppDir(bundled) {
+            return bootstrapBundledAgentIfNeeded(bundledDir: bundled)
+        }
+    }
+    return (nil, nil)
 }
 
-func findNodeExe() -> String {
+func resolveNodeExe() -> String? {
     let fm = FileManager.default
     if let envNode = ProcessInfo.processInfo.environment["TUNLINK_NODE_BIN"], fm.isExecutableFile(atPath: envNode) {
         return envNode
     }
-    for fixed in ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"] {
+    for fixed in [
+        "/opt/homebrew/bin/node",
+        "/opt/homebrew/opt/node@20/bin/node",
+        "/usr/local/bin/node",
+        "/usr/local/opt/node@20/bin/node",
+        "/usr/bin/node"
+    ] {
         if fm.isExecutableFile(atPath: fixed) { return fixed }
     }
     let home = fm.homeDirectoryForCurrentUser
-    for rel in [".volta/bin/node", ".asdf/shims/node", ".fnm/current/bin/node"] {
+    for rel in [".tunlink/node/bin/node", ".volta/bin/node", ".asdf/shims/node", ".fnm/current/bin/node"] {
         let p = home.appendingPathComponent(rel).path
         if fm.isExecutableFile(atPath: p) { return p }
     }
@@ -245,7 +342,63 @@ func findNodeExe() -> String {
             .sorted()
         if let latest = sorted.last { return latest }
     }
-    return "node"
+    if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+        for seg in pathEnv.split(separator: ":") {
+            let p = "\(seg)/node"
+            if fm.isExecutableFile(atPath: p) { return p }
+        }
+    }
+    return nil
+}
+
+func probeLocalAgentJson(port: UInt16 = defaultPort) -> String {
+    guard let url = URL(string: "http://127.0.0.1:\(port)/api/health") else { return "null" }
+    let sem = DispatchSemaphore(value: 0)
+    var out = "null"
+    var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 0.8)
+    req.httpMethod = "GET"
+    URLSession.shared.dataTask(with: req) { data, resp, _ in
+        if let http = resp as? HTTPURLResponse,
+           (200..<300).contains(http.statusCode),
+           let data = data,
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           (obj["app"] as? String) == "TunLink",
+           let nodeId = obj["nodeId"] as? String, !nodeId.isEmpty {
+            let info: [String: Any] = [
+                "app": "TunLink",
+                "nodeId": nodeId,
+                "nodeName": obj["nodeName"] as? String ?? nodeId,
+                "machineId": obj["machineId"] as? String ?? "",
+                "physicalHostId": obj["physicalHostId"] as? String ?? "",
+                "platform": obj["platform"] as? String ?? "darwin",
+                "version": obj["version"] as? String ?? appVersion(),
+                "localBaseUrl": "http://127.0.0.1:\(port)",
+                "localPort": Int(port)
+            ]
+            if let encoded = try? JSONSerialization.data(withJSONObject: info),
+               let str = String(data: encoded, encoding: .utf8) {
+                out = str
+            }
+        }
+        sem.signal()
+    }.resume()
+    _ = sem.wait(timeout: .now() + 1.0)
+    return out
+}
+
+func macosAgentLogUrl() -> URL {
+    let fm = FileManager.default
+    let logDir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/TunLink")
+    try? fm.createDirectory(at: logDir, withIntermediateDirectories: true)
+    return logDir.appendingPathComponent("agent-desktop.log")
+}
+
+func readTailText(url: URL, maxChars: Int = 400) -> String {
+    guard let data = try? Data(contentsOf: url),
+          let txt = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !txt.isEmpty else { return "" }
+    if txt.count <= maxChars { return txt }
+    return String(txt.suffix(maxChars))
 }
 
 func probeLocalHealth(port: UInt16 = defaultPort) -> Bool {
@@ -477,6 +630,7 @@ class TunLinkSchemeHandler: NSObject, WKURLSchemeHandler {
 class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     let cli: CliOptions
     let appDir: URL?
+    let dataDirOverride: URL?
     let serverMode: String
     let initialPath: String
     var activeBaseUrl: String
@@ -486,14 +640,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
     var exiting = false
     var childProc: Process?
     var lastError: String?
+    var supervisorActive = false
 
     var window: NSWindow!
     var webview: WKWebView!
     var statusItem: NSStatusItem?
 
-    init(cli: CliOptions, appDir: URL?, alreadyRunning: Bool) {
+    init(cli: CliOptions, appDir: URL?, dataDirOverride: URL?, alreadyRunning: Bool) {
         self.cli = cli
         self.appDir = appDir
+        self.dataDirOverride = dataDirOverride
         if alreadyRunning {
             self.serverMode = "attached"
         } else if appDir != nil {
@@ -595,7 +751,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         cfg.websiteDataStore = .default()
         cfg.setURLSchemeHandler(TunLinkSchemeHandler(html: resolveLauncherHtml(appDir: appDir)), forURLScheme: "tunlink")
 
-        let bridgeJs = desktopBridgeTemplate.replacingOccurrences(of: "__APP_VERSION__", with: appVersion())
+        let bridgeJs = desktopBridgeTemplate
+            .replacingOccurrences(of: "__APP_VERSION__", with: appVersion())
+            .replacingOccurrences(of: "__LOCAL_AGENT_JSON__", with: probeLocalAgentJson(port: defaultPort))
         let userScript = WKUserScript(source: bridgeJs, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         cfg.userContentController.addUserScript(userScript)
         cfg.userContentController.add(self, name: "ipc")
@@ -783,9 +941,28 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
             if let uStr = msg["url"] as? String, let u = URL(string: uStr.trimmingCharacters(in: .whitespacesAndNewlines)) {
                 NSWorkspace.shared.open(u)
             }
+        case "restart_agent":
+            lastError = nil
+            stopManagedChild()
+            if let dir = appDir, !supervisorActive {
+                startNodeSupervisor(appDir: dir)
+            }
         default:
             break
         }
+    }
+
+    func pushLocalAgentToWebView() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let json = probeLocalAgentJson(port: defaultPort)
+            guard json != "null" else { return }
+            let js = "(function(){var info=\(json);try{if(window.__TUNLINK_DESKTOP__)window.__TUNLINK_DESKTOP__.localAgent=info;}catch(e){}try{window.dispatchEvent(new CustomEvent('tunlink-desktop-local-agent',{detail:info}));}catch(e){}})();"
+            self.evalJs(js)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        pushLocalAgentToWebView()
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
@@ -801,27 +978,64 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
     }
 
     func startNodeSupervisor(appDir: URL) {
+        if supervisorActive { return }
+        supervisorActive = true
         DispatchQueue.global(qos: .background).async {
-            let nodeExe = findNodeExe()
+            defer { self.supervisorActive = false }
             let launcher = appDir.appendingPathComponent("src/launcher.mjs").path
+            let logUrl = macosAgentLogUrl()
             while !self.exiting {
                 if probeLocalHealth(port: defaultPort) {
+                    self.lastError = nil
                     Thread.sleep(forTimeInterval: 1.5)
+                    continue
+                }
+                guard let nodeExe = resolveNodeExe() else {
+                    self.lastError = "Không tìm thấy Node.js trên máy này (đã kiểm tra /opt/homebrew/bin, /usr/local/bin, ~/.tunlink/node, ~/.nvm). Hãy cài Node.js 20 LTS (brew install node hoặc https://nodejs.org) rồi bấm Thử khởi động lại Agent."
+                    Thread.sleep(forTimeInterval: 5.0)
                     continue
                 }
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: nodeExe)
                 proc.arguments = [launcher]
                 proc.currentDirectoryURL = appDir
+                var env = ProcessInfo.processInfo.environment
+                env["PATH"] = buildMacosPath(nodeExe: nodeExe)
+                if let ov = self.dataDirOverride {
+                    env["TUNLINK_DATA_DIR"] = ov.path
+                } else if appDir.path.contains(".app/Contents/Resources/") {
+                    let fallback = macosAppSupportDir().appendingPathComponent("data")
+                    try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+                    env["TUNLINK_DATA_DIR"] = fallback.path
+                }
+                proc.environment = env
                 proc.standardInput = FileHandle.nullDevice
-                proc.standardOutput = FileHandle.nullDevice
-                proc.standardError = FileHandle.nullDevice
+                if !FileManager.default.fileExists(atPath: logUrl.path) {
+                    FileManager.default.createFile(atPath: logUrl.path, contents: nil)
+                }
+                if let fh = try? FileHandle(forWritingTo: logUrl) {
+                    fh.seekToEndOfFile()
+                    proc.standardOutput = fh
+                    proc.standardError = fh
+                } else {
+                    proc.standardOutput = FileHandle.nullDevice
+                    proc.standardError = FileHandle.nullDevice
+                }
                 do {
                     try proc.run()
                     self.lastError = nil
                     self.childProc = proc
                     proc.waitUntilExit()
                     self.childProc = nil
+                    if !self.exiting && !probeLocalHealth(port: defaultPort) {
+                        let tail = readTailText(url: logUrl)
+                        let status = proc.terminationStatus
+                        if !tail.isEmpty {
+                            self.lastError = "TunLink Agent dừng sớm (exit \(status)): \(tail)"
+                        } else {
+                            self.lastError = "TunLink Agent dừng sớm (exit \(status)). Xem log: \(logUrl.path)"
+                        }
+                    }
                 } catch {
                     self.lastError = "Không khởi chạy được Node.js (\(nodeExe)): \(error.localizedDescription)"
                 }
@@ -877,13 +1091,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
 }
 
 let cli = parseCliArgs()
-let appDir = resolveTunLinkDir(cliAppDir: cli.appDir)
+let (appDir, dataDirOverride) = resolveTunLinkDirAndDataOverride(cliAppDir: cli.appDir)
 let healthy = probeLocalHealth(port: defaultPort)
 
 if cli.selfTest {
     let (recUrl, recName, recRoute, _) = discoverAutoHubs(appDir: appDir)
     print("TunLink Desktop v\(appVersion()) (Swift/WKWebView)")
     print("AppDir: \(appDir?.path ?? "none (remote-client mode)")")
+    print("NodeExe: \(resolveNodeExe() ?? "MISSING")")
     print("LocalHealth(\(defaultPort)): \(healthy)")
     if let u = recUrl {
         print("RecommendedHub: \(u) (\(recName ?? ""), \(recRoute ?? ""))")
@@ -896,6 +1111,6 @@ if cli.waitRelaunch {
 }
 
 let app = NSApplication.shared
-let delegate = AppDelegate(cli: cli, appDir: appDir, alreadyRunning: healthy)
+let delegate = AppDelegate(cli: cli, appDir: appDir, dataDirOverride: dataDirOverride, alreadyRunning: healthy)
 app.delegate = delegate
 app.run()

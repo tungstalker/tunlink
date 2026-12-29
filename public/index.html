@@ -6552,11 +6552,28 @@
         <button type="button" id="btn-join-swarm-modal-close" class="btn btn-danger-xs">✖ Đóng</button>
       </div>
 
+      <div class="download-os-tabs mt-12" id="join-role-switcher" role="tablist" aria-label="Chọn vai trò kết nối">
+        <button type="button" class="download-os-tab active" data-join-role="worker">📥 Tham gia máy này vào Swarm khác (Worker/Client)</button>
+        <button type="button" class="download-os-tab" data-join-role="host">➕ Thêm máy con vào Swarm này (Host)</button>
+      </div>
+      <div id="join-role-desc" class="muted small-text mt-8" style="margin-top:8px;">
+        Chạy từ <strong>Agent cục bộ (<code>127.0.0.1:48788</code>)</strong> trên máy hiện tại để gia nhập vào Swarm Hub khác.
+      </div>
+      <div id="join-remote-browser-guard" class="hidden mt-8" style="margin-top:10px;padding:12px;border:1px solid rgba(245,158,11,0.5);border-radius:10px;background:rgba(245,158,11,0.1);">
+        <div class="small-text" style="margin-bottom:8px;">
+          <strong>⚠️ Bạn đang điều khiển Hub từ xa chứ chưa chạy Agent trên máy này — hãy khởi động Agent cục bộ hoặc chạy lệnh join trên Terminal.</strong>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" id="btn-join-guard-reprobe" class="btn btn-secondary btn-xs">🔄 Kiểm tra lại 127.0.0.1:48788</button>
+          <button type="button" id="btn-join-guard-goto-cli" class="btn btn-accent btn-xs">⚡ Mở lệnh 1 dòng trên Terminal</button>
+        </div>
+      </div>
+
       <div class="download-os-tabs mt-12" id="join-mode-tabs" role="tablist">
-        <button type="button" class="download-os-tab active" data-join-mode="quick">🚀 Tham gia nhanh (1 bước)</button>
-        <button type="button" class="download-os-tab" data-join-mode="cli">⚡ Lệnh 1 dòng</button>
-        <button type="button" class="download-os-tab" data-join-mode="direct">🌐 Ghép qua IP / Tailscale</button>
-        <button type="button" class="download-os-tab" data-join-mode="local">💻 Popup localhost</button>
+        <button type="button" id="tab-join-mode-quick" class="download-os-tab active" data-join-mode="quick">🚀 Tham gia nhanh (1 bước)</button>
+        <button type="button" id="tab-join-mode-cli" class="download-os-tab" data-join-mode="cli">⚡ Lệnh 1 dòng</button>
+        <button type="button" id="tab-join-mode-direct" class="download-os-tab" data-join-mode="direct">🌐 Ghép qua IP / Tailscale</button>
+        <button type="button" id="tab-join-mode-local" class="download-os-tab" data-join-mode="local">💻 Popup localhost</button>
       </div>
 
       <!-- Mode 0: 1-Step Quick Join (LAN auto-pick + Smart paste + 6-digit code OR 1-touch approval) -->
@@ -6612,23 +6629,23 @@
         </div>
       </div>
 
-      <!-- Mode 2: Server-to-Server Direct Pair by LAN/Tailscale IP or Domain -->
+      <!-- Mode 2: Server-to-Server / Local-Agent Direct Pair by LAN/Tailscale IP or Domain -->
       <form id="join-mode-direct" class="task-form mt-12 hidden">
-        <p class="muted small-text" style="margin:0 0 10px;">
-          Máy chủ Swarm hiện tại sẽ chủ động gọi thẳng tới địa chỉ LAN / Tailscale / Domain của máy kia để ghép đôi (không cần trình duyệt gọi <code>127.0.0.1</code>).
+        <p id="join-direct-desc" class="muted small-text" style="margin:0 0 10px;">
+          Agent cục bộ (<code>127.0.0.1:48788</code>) trên máy này sẽ gửi yêu cầu tham gia tới Swarm Hub đích.
         </p>
         <label class="full-width">
-          <span>Địa chỉ máy muốn thêm (IP LAN, IP Tailscale hoặc Domain) *</span>
-          <input id="join-direct-target-url" type="text" placeholder="VD: 192.168.1.105:48788 hoặc http://100.x.y.z:48788" autocomplete="off" required />
+          <span id="join-direct-url-label">Địa chỉ máy chủ Swarm đích (IP LAN / Tailscale / Domain) *</span>
+          <input id="join-direct-target-url" type="text" placeholder="VD: 100.64.0.10:48788 hoặc https://hub.example.com" autocomplete="off" required />
         </label>
         <label class="full-width mt-8">
-          <span>Mã ghép đôi (Pair Password) của máy đó *</span>
-          <input id="join-direct-target-pw" type="text" placeholder="VD: 123-456 (xem ở màn hình TunLink của máy đó)" autocomplete="off" required />
+          <span id="join-direct-pw-label">Mã ghép đôi / Mã mời của Swarm Hub đích *</span>
+          <input id="join-direct-target-pw" type="text" placeholder="VD: 123-456 hoặc inv_..." autocomplete="off" required />
         </label>
         <div id="join-direct-error" class="login-error hidden mt-8"></div>
         <div class="form-footer mt-12">
           <button type="button" class="btn btn-ghost btn-xs" onclick="closeJoinSwarmModal()">Đóng</button>
-          <button type="submit" id="btn-join-direct-submit" class="btn btn-accent btn-xs">🔗 Ghép đôi ngay</button>
+          <button type="submit" id="btn-join-direct-submit" class="btn btn-accent btn-xs">🚀 Tham gia Swarm bằng Agent cục bộ</button>
         </div>
       </form>
 

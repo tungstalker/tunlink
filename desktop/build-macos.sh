@@ -55,9 +55,42 @@ else
 fi
 chmod 755 "$BIN_OUT"
 
-echo "=== 2/4 Generating Info.plist & TunLink.icns ==="
+echo "=== 2/4 Generating Info.plist, Bundling Agent & TunLink.icns ==="
 sed "s/__APP_VERSION__/$VERSION/g" "$SCRIPT_DIR/macos/Info.plist.template" > "$APP_BUNDLE/Contents/Info.plist"
 cp -f "$SCRIPT_DIR/ui/index.html" "$APP_BUNDLE/Contents/Resources/ui/index.html"
+
+BUNDLE_AGENT_DIR="$APP_BUNDLE/Contents/Resources/tunlink"
+rm -rf "$BUNDLE_AGENT_DIR"
+mkdir -p "$BUNDLE_AGENT_DIR"
+for f in package.json tools_manifest.json setup-macos.sh install-macos.sh start-tunlink.sh update-tunlink.sh uninstall-macos.sh; do
+  if [ -f "$ROOT_DIR/$f" ]; then
+    cp -f "$ROOT_DIR/$f" "$BUNDLE_AGENT_DIR/$f"
+  fi
+done
+for d in src public hub ledger scripts; do
+  if [ -d "$ROOT_DIR/$d" ]; then
+    if command -v rsync >/dev/null 2>&1; then
+      rsync -a \
+        --exclude '.git' \
+        --exclude 'data' \
+        --exclude 'node_modules' \
+        --exclude '*.bak' \
+        --exclude '*.tmp' \
+        --exclude '.env' \
+        --exclude 'desktop/dist' \
+        --exclude 'desktop/build' \
+        "$ROOT_DIR/$d" "$BUNDLE_AGENT_DIR/"
+    else
+      cp -R "$ROOT_DIR/$d" "$BUNDLE_AGENT_DIR/$d"
+      find "$BUNDLE_AGENT_DIR/$d" \( -name '*.bak' -o -name '*.tmp' -o -name '.env' \) -delete 2>/dev/null || true
+    fi
+  fi
+done
+chmod +x "$BUNDLE_AGENT_DIR/setup-macos.sh" "$BUNDLE_AGENT_DIR/install-macos.sh" "$BUNDLE_AGENT_DIR/start-tunlink.sh" "$BUNDLE_AGENT_DIR/update-tunlink.sh" "$BUNDLE_AGENT_DIR/uninstall-macos.sh" 2>/dev/null || true
+if [ ! -f "$BUNDLE_AGENT_DIR/src/launcher.mjs" ]; then
+  echo "[!] Thiếu src/launcher.mjs trong $BUNDLE_AGENT_DIR — hủy đóng gói TunLink.app"
+  exit 1
+fi
 
 ICON_PNG="$TAURI_DIR/icons/icon.png"
 if [ -f "$ICON_PNG" ] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then

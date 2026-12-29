@@ -40,6 +40,7 @@ const DESKTOP_BRIDGE_TEMPLATE: &str = r#"
     isDesktop: true,
     platform: "__APP_PLATFORM__",
     version: "__APP_VERSION__",
+    localAgent: __LOCAL_AGENT_JSON__,
     launchRdp(host, port, username, password, targetName) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389, username: String(username || ''), password: String(password || ''), targetName: String(targetName || '') }); },
     openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
     openTerminal(cwd) { return post({ cmd: 'open_terminal', cwd: String(cwd || '') }); },
@@ -448,6 +449,7 @@ struct AppState {
     server_mode: String,
     local_port: u16,
     app_dir: Option<PathBuf>,
+    data_dir_override: Option<PathBuf>,
     initial_path: String,
     direct_url: Option<String>,
     active_base_url: Mutex<String>,
@@ -455,6 +457,7 @@ struct AppState {
     on_launcher: AtomicBool,
     always_on_top: AtomicBool,
     exiting: AtomicBool,
+    supervisor_running: AtomicBool,
     child_proc: Mutex<Option<Child>>,
     last_error: Mutex<Option<String>>,
 }
@@ -513,6 +516,82 @@ fn decode_png_rgba(bytes: &[u8]) -> (Vec<u8>, u32, u32) {
 
 fn is_valid_app_dir(dir: &Path) -> bool {
     dir.join("src").join("launcher.mjs").is_file()
+}
+
+#[cfg(target_os = "macos")]
+fn macos_app_support_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| {
+        PathBuf::from(h)
+            .join("Library")
+            .join("Application Support")
+            .join("TunLink")
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn write_macos_instance_json(app_dir: &Path) {
+    if let Some(support) = macos_app_support_dir() {
+        let _ = std::fs::create_dir_all(&support);
+        let payload = serde_json::json!({ "appDir": app_dir.to_string_lossy().to_string() });
+        if let Ok(raw) = serde_json::to_string_pretty(&payload) {
+            let _ = std::fs::write(support.join("instance.json"), raw);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn copy_tree_preserving_data(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if matches!(name_str.as_ref(), "data" | ".env" | "node_modules" | ".git") {
+            continue;
+        }
+        let src_path = entry.path();
+        let dst_path = dst.join(&name);
+        let ft = entry.file_type()?;
+        if ft.is_dir() {
+            copy_tree_preserving_data(&src_path, &dst_path)?;
+        } else {
+            let _ = std::fs::copy(&src_path, &dst_path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn bootstrap_bundled_agent_if_needed(bundled_dir: &Path) -> (PathBuf, Option<PathBuf>) {
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let home_target = home.join("TunLink");
+        if is_valid_app_dir(&home_target) {
+            write_macos_instance_json(&home_target);
+            return (home_target, None);
+        }
+        if copy_tree_preserving_data(bundled_dir, &home_target).is_ok() && is_valid_app_dir(&home_target) {
+            write_macos_instance_json(&home_target);
+            return (home_target, None);
+        }
+    }
+    if let Some(support) = macos_app_support_dir() {
+        let fallback_data = support.join("data");
+        let _ = std::fs::create_dir_all(&fallback_data);
+        return (bundled_dir.to_path_buf(), Some(fallback_data));
+    }
+    (bundled_dir.to_path_buf(), None)
+}
+
+fn resolve_tunlink_dir_and_data_override(cli_app_dir: Option<&PathBuf>) -> (Option<PathBuf>, Option<PathBuf>) {
+    if let Some(dir) = resolve_tunlink_dir(cli_app_dir) {
+        #[cfg(target_os = "macos")]
+        if dir.to_string_lossy().contains(".app/Contents/Resources/") {
+            let (target, ov) = bootstrap_bundled_agent_if_needed(&dir);
+            return (Some(target), ov);
+        }
+        return (Some(dir), None);
+    }
+    (None, None)
 }
 
 fn resolve_tunlink_dir(cli_app_dir: Option<&PathBuf>) -> Option<PathBuf> {
@@ -582,20 +661,6 @@ fn resolve_tunlink_dir(cli_app_dir: Option<&PathBuf>) -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        #[cfg(target_os = "macos")]
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(macos_dir) = exe.parent() {
-                let bundled = macos_dir
-                    .parent()
-                    .map(|p| p.join("Resources").join("tunlink"));
-                if let Some(ref b) = bundled {
-                    if is_valid_app_dir(b) {
-                        return Some(b.clone());
-                    }
-                }
-            }
-        }
-
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
             #[cfg(target_os = "macos")]
             let inst_file = home
@@ -641,8 +706,144 @@ fn resolve_tunlink_dir(cli_app_dir: Option<&PathBuf>) -> Option<PathBuf> {
                 return Some(p.to_path_buf());
             }
         }
+
+        #[cfg(target_os = "macos")]
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(macos_dir) = exe.parent() {
+                let bundled = macos_dir
+                    .parent()
+                    .map(|p| p.join("Resources").join("tunlink"));
+                if let Some(ref b) = bundled {
+                    if is_valid_app_dir(b) {
+                        return Some(b.clone());
+                    }
+                }
+            }
+        }
     }
     None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn build_unix_path(node_exe: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !node_exe.is_empty() && node_exe.contains('/') {
+        if let Some(parent) = Path::new(node_exe).parent() {
+            let p = parent.to_string_lossy().to_string();
+            if !p.is_empty() {
+                parts.push(p);
+            }
+        }
+    }
+    parts.extend([
+        "/opt/homebrew/bin".to_string(),
+        "/opt/homebrew/opt/node@20/bin".to_string(),
+        "/opt/homebrew/sbin".to_string(),
+        "/usr/local/bin".to_string(),
+        "/usr/local/opt/node@20/bin".to_string(),
+    ]);
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        for rel in [
+            ".tunlink/node/bin",
+            ".volta/bin",
+            ".asdf/shims",
+            ".fnm/current/bin",
+        ] {
+            parts.push(home.join(rel).to_string_lossy().to_string());
+        }
+        let nvm_dir = home.join(".nvm").join("versions").join("node");
+        if let Ok(entries) = std::fs::read_dir(&nvm_dir) {
+            let mut bins: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path().join("bin"))
+                .filter(|p| p.is_dir())
+                .collect();
+            bins.sort();
+            if let Some(latest) = bins.pop() {
+                parts.push(latest.to_string_lossy().to_string());
+            }
+        }
+    }
+    parts.extend([
+        "/usr/bin".to_string(),
+        "/bin".to_string(),
+        "/usr/sbin".to_string(),
+        "/sbin".to_string(),
+    ]);
+    if let Some(existing) = std::env::var_os("PATH") {
+        for seg in existing.to_string_lossy().split(':') {
+            if !seg.is_empty() {
+                parts.push(seg.to_string());
+            }
+        }
+    }
+    let mut dedup: Vec<String> = Vec::new();
+    for p in parts {
+        if !p.is_empty() && !dedup.contains(&p) {
+            dedup.push(p);
+        }
+    }
+    dedup.join(":")
+}
+
+fn resolve_node_exe() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        return Some(find_node_exe());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(env_bin) = std::env::var_os("TUNLINK_NODE_BIN") {
+            let p = PathBuf::from(env_bin);
+            if p.is_file() {
+                return Some(p.to_string_lossy().to_string());
+            }
+        }
+        for fixed in [
+            "/opt/homebrew/bin/node",
+            "/opt/homebrew/opt/node@20/bin/node",
+            "/usr/local/bin/node",
+            "/usr/local/opt/node@20/bin/node",
+            "/usr/bin/node",
+            "/snap/bin/node",
+        ] {
+            if Path::new(fixed).is_file() {
+                return Some(fixed.to_string());
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            for rel in [
+                ".tunlink/node/bin/node",
+                ".volta/bin/node",
+                ".asdf/shims/node",
+                ".fnm/current/bin/node",
+            ] {
+                let p = home.join(rel);
+                if p.is_file() {
+                    return Some(p.to_string_lossy().to_string());
+                }
+            }
+            let nvm_dir = home.join(".nvm").join("versions").join("node");
+            if let Ok(entries) = std::fs::read_dir(&nvm_dir) {
+                let mut candidates: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path().join("bin").join("node"))
+                    .filter(|p| p.is_file())
+                    .collect();
+                candidates.sort();
+                if let Some(latest) = candidates.pop() {
+                    return Some(latest.to_string_lossy().to_string());
+                }
+            }
+        }
+        for seg in build_unix_path("").split(':') {
+            let cand = Path::new(seg).join("node");
+            if cand.is_file() {
+                return Some(cand.to_string_lossy().to_string());
+            }
+        }
+        None
+    }
 }
 
 fn find_node_exe() -> String {
@@ -734,6 +935,88 @@ fn probe_local_health(port: u16) -> bool {
     }
     let head = String::from_utf8_lossy(&buf[..n]);
     head.starts_with("HTTP/1.") && head.contains(" 200 ")
+}
+
+fn probe_local_agent_json(port: u16) -> String {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(450)) else {
+        return "null".to_string();
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(750)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let req = format!(
+        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+        port
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return "null".to_string();
+    }
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 2048];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&buf[..n]);
+                if raw.len() > 65536 {
+                    break;
+                }
+            }
+        }
+    }
+    let text = String::from_utf8_lossy(&raw);
+    if !text.starts_with("HTTP/1.") || !text.contains(" 200 ") {
+        return "null".to_string();
+    }
+    let Some((_, body)) = text.split_once("\r\n\r\n").or_else(|| text.split_once("\n\n")) else {
+        return "null".to_string();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body.trim()) else {
+        return "null".to_string();
+    };
+    if val.get("app").and_then(|v| v.as_str()) != Some("TunLink") {
+        return "null".to_string();
+    }
+    let Some(node_id) = val.get("nodeId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+        return "null".to_string();
+    };
+    let info = serde_json::json!({
+        "app": "TunLink",
+        "nodeId": node_id,
+        "nodeName": val.get("nodeName").and_then(|v| v.as_str()).unwrap_or(node_id),
+        "machineId": val.get("machineId").and_then(|v| v.as_str()).unwrap_or(""),
+        "physicalHostId": val.get("physicalHostId").and_then(|v| v.as_str()).unwrap_or(""),
+        "platform": val.get("platform").and_then(|v| v.as_str()).unwrap_or(std::env::consts::OS),
+        "version": val.get("version").and_then(|v| v.as_str()).unwrap_or(APP_VERSION),
+        "localBaseUrl": format!("http://127.0.0.1:{}", port),
+        "localPort": port
+    });
+    serde_json::to_string(&info).unwrap_or_else(|_| "null".to_string())
+}
+
+fn agent_log_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let dir = home.join("Library").join("Logs").join("TunLink");
+        let _ = std::fs::create_dir_all(&dir);
+        return dir.join("agent-desktop.log");
+    }
+    std::env::temp_dir().join("tunlink-agent-desktop.log")
+}
+
+fn read_log_tail(path: &Path, max_chars: usize) -> String {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= max_chars {
+        return trimmed.to_string();
+    }
+    chars[chars.len() - max_chars..].iter().collect()
 }
 
 fn health_response_matches(body: &str, expected_node_id: Option<&str>) -> bool {
@@ -1414,22 +1697,52 @@ fn native_download_file(url_str: &str, filename_hint: &str) -> Result<PathBuf, S
 }
 
 fn start_node_supervisor(state: Arc<AppState>, app_dir: PathBuf) {
+    if state.supervisor_running.swap(true, Ordering::SeqCst) {
+        return;
+    }
     std::thread::spawn(move || {
-        let node_exe = find_node_exe();
         let launcher = app_dir.join("src").join("launcher.mjs");
+        let log_file = agent_log_path();
 
         while !state.exiting.load(Ordering::SeqCst) {
             if probe_local_health(state.local_port) {
+                *state.last_error.lock().unwrap() = None;
                 std::thread::sleep(Duration::from_millis(1500));
                 continue;
             }
 
+            let Some(node_exe) = resolve_node_exe() else {
+                *state.last_error.lock().unwrap() = Some(
+                    "Không tìm thấy Node.js trên máy này (đã kiểm tra /opt/homebrew/bin, /usr/local/bin, ~/.tunlink/node, ~/.nvm). Hãy cài Node.js 20 LTS (brew install node hoặc https://nodejs.org) rồi bấm Thử khởi động lại Agent.".to_string()
+                );
+                std::thread::sleep(Duration::from_millis(5000));
+                continue;
+            };
+
             let mut cmd = Command::new(&node_exe);
             cmd.arg(&launcher)
                 .current_dir(&app_dir)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
+                .stdin(Stdio::null());
+
+            #[cfg(not(target_os = "windows"))]
+            {
+                cmd.env("PATH", build_unix_path(&node_exe));
+            }
+            if let Some(ref ov) = state.data_dir_override {
+                cmd.env("TUNLINK_DATA_DIR", ov);
+            }
+
+            if let Ok(fh) = std::fs::OpenOptions::new().create(true).append(true).open(&log_file) {
+                let err_fh = fh.try_clone().ok();
+                cmd.stdout(Stdio::from(fh));
+                if let Some(ef) = err_fh {
+                    cmd.stderr(Stdio::from(ef));
+                } else {
+                    cmd.stderr(Stdio::null());
+                }
+            } else {
+                cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            }
 
             #[cfg(target_os = "windows")]
             {
@@ -1444,6 +1757,7 @@ fn start_node_supervisor(state: Arc<AppState>, app_dir: PathBuf) {
                         let mut guard = state.child_proc.lock().unwrap();
                         *guard = Some(child);
                     }
+                    let mut exit_code: Option<i32> = None;
                     loop {
                         if state.exiting.load(Ordering::SeqCst) {
                             break;
@@ -1452,7 +1766,12 @@ fn start_node_supervisor(state: Arc<AppState>, app_dir: PathBuf) {
                             let mut guard = state.child_proc.lock().unwrap();
                             match guard.as_mut() {
                                 Some(c) => match c.try_wait() {
-                                    Ok(Some(_)) | Err(_) => {
+                                    Ok(Some(st)) => {
+                                        exit_code = st.code();
+                                        *guard = None;
+                                        true
+                                    }
+                                    Err(_) => {
                                         *guard = None;
                                         true
                                     }
@@ -1465,6 +1784,22 @@ fn start_node_supervisor(state: Arc<AppState>, app_dir: PathBuf) {
                             break;
                         }
                         std::thread::sleep(Duration::from_millis(450));
+                    }
+                    if !state.exiting.load(Ordering::SeqCst) && !probe_local_health(state.local_port) {
+                        let tail = read_log_tail(&log_file, 400);
+                        let code_txt = exit_code.map(|c| c.to_string()).unwrap_or_else(|| "signal".to_string());
+                        if !tail.is_empty() {
+                            *state.last_error.lock().unwrap() = Some(format!(
+                                "TunLink Agent dừng sớm (exit {}): {}",
+                                code_txt, tail
+                            ));
+                        } else {
+                            *state.last_error.lock().unwrap() = Some(format!(
+                                "TunLink Agent dừng sớm (exit {}). Xem log: {}",
+                                code_txt,
+                                log_file.to_string_lossy()
+                            ));
+                        }
                     }
                 }
                 Err(e) => {
@@ -1480,6 +1815,7 @@ fn start_node_supervisor(state: Arc<AppState>, app_dir: PathBuf) {
             }
             std::thread::sleep(Duration::from_millis(2500));
         }
+        state.supervisor_running.store(false, Ordering::SeqCst);
     });
 }
 
@@ -1598,7 +1934,7 @@ fn build_boot_state(state: &AppState) -> BootStateResponse {
 
 fn main() {
     let cli = parse_cli_args();
-    let app_dir = resolve_tunlink_dir(cli.app_dir.as_ref());
+    let (app_dir, data_dir_override) = resolve_tunlink_dir_and_data_override(cli.app_dir.as_ref());
     let already_running = probe_local_health(DEFAULT_PORT);
 
     if cli.self_test {
@@ -1614,6 +1950,10 @@ fn main() {
                 .as_ref()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|| "none (remote-client mode)".to_string())
+        );
+        println!(
+            "NodeExe: {}",
+            resolve_node_exe().unwrap_or_else(|| "MISSING".to_string())
         );
         println!("LocalHealth({}): {}", DEFAULT_PORT, already_running);
         if let Some(u) = rec_url {
@@ -1668,6 +2008,7 @@ fn main() {
         server_mode: server_mode.clone(),
         local_port: DEFAULT_PORT,
         app_dir: app_dir.clone(),
+        data_dir_override,
         initial_path,
         direct_url: cli.direct_url,
         active_base_url: Mutex::new(default_base),
@@ -1675,6 +2016,7 @@ fn main() {
         on_launcher: AtomicBool::new(true),
         always_on_top: AtomicBool::new(false),
         exiting: AtomicBool::new(false),
+        supervisor_running: AtomicBool::new(false),
         child_proc: Mutex::new(None),
         last_error: Mutex::new(None),
     });
@@ -1743,7 +2085,8 @@ fn main() {
     };
     let init_bridge_js = DESKTOP_BRIDGE_TEMPLATE
         .replace("__APP_VERSION__", APP_VERSION)
-        .replace("__APP_PLATFORM__", platform_name);
+        .replace("__APP_PLATFORM__", platform_name)
+        .replace("__LOCAL_AGENT_JSON__", &probe_local_agent_json(state.local_port));
     let mut web_context = WebContext::new(resolve_webview_data_dir());
     let ipc_proxy = event_loop.create_proxy();
     let dl_start_proxy = event_loop.create_proxy();
@@ -2103,6 +2446,13 @@ fn main() {
                         "open_external_url" => {
                             if let Some(u) = msg.url {
                                 let _ = open_in_os_browser(u.trim());
+                            }
+                        }
+                        "restart_agent" => {
+                            *state.last_error.lock().unwrap() = None;
+                            stop_managed_child(&state);
+                            if let Some(dir) = state.app_dir.clone() {
+                                start_node_supervisor(state.clone(), dir);
                             }
                         }
                         _ => {}

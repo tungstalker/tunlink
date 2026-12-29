@@ -502,11 +502,13 @@
       bootState = st;
       bootMeta.textContent = st.appDir
         ? `Thư mục: ${st.appDir}`
-        : 'Chế độ Remote Client (không có Node server cục bộ)';
+        : 'Chế độ Remote Client (không có Agent cục bộ trên máy này)';
 
       if (st.error) {
         errBox.textContent = st.error;
         errBox.classList.remove('hidden');
+      } else {
+        errBox.classList.add('hidden');
       }
 
       if (!st.pickerRequested && st.directUrl) {
@@ -515,26 +517,41 @@
         return;
       }
 
+      const retryBtn = document.getElementById('btn-retry-boot');
+      if (retryBtn) {
+        retryBtn.textContent = '↻ Thử khởi động lại Agent';
+      }
+
+      // Never silently redirect to a remote Hub when local Agent failed or returned an error
+      if (st.error && !st.localHealthy) {
+        bootMsg.textContent = '❌ Không thể khởi động TunLink Agent cục bộ (127.0.0.1:48788)';
+        showPicker(st);
+        return;
+      }
+
       const mode = getHubMode();
       const manualUrl = getManualHubUrl();
-      if (!st.pickerRequested && mode === 'auto' && st.recommendedHubUrl) {
-        const routeTag = st.recommendedHubRoute ? st.recommendedHubRoute.toUpperCase() : 'HUB';
-        bootMsg.textContent = `Đang tự kết nối Swarm Hub ${st.recommendedHubName || ''} (${routeTag})...`;
-        openHub(st.recommendedHubUrl, st.initialPath || '/');
-        return;
-      }
+      const hasAutoHubs = Array.isArray(st.autoHubs) && st.autoHubs.length > 0;
 
-      if (!st.pickerRequested && mode === 'manual' && manualUrl) {
-        bootMsg.textContent = `Đang mở Hub đã chọn (${manualUrl})...`;
-        openHub(manualUrl, st.initialPath || '/');
-        return;
-      }
-
-      if (!st.pickerRequested && (st.serverMode === 'attached' || st.serverMode === 'managed') && st.localHealthy) {
-        bootMsg.textContent = 'TunLink đã sẵn sàng! Đang mở giao diện...';
-        const suffix = st.initialPath || '/';
-        openHub(st.localUrl, suffix);
-        return;
+      if (st.localHealthy) {
+        if (!st.pickerRequested && mode === 'auto' && st.recommendedHubUrl) {
+          const routeTag = st.recommendedHubRoute ? st.recommendedHubRoute.toUpperCase() : 'HUB';
+          bootMsg.textContent = `Đang tự kết nối Swarm Hub ${st.recommendedHubName || ''} (${routeTag})...`;
+          openHub(st.recommendedHubUrl, st.initialPath || '/');
+          return;
+        }
+        // Only honor saved manual remote Hub when this node already belongs to a Swarm (hasAutoHubs);
+        // a brand-new unpaired Mac/PC with a healthy local Agent MUST open 127.0.0.1:48788 first!
+        if (!st.pickerRequested && mode === 'manual' && manualUrl && hasAutoHubs) {
+          bootMsg.textContent = `Đang mở Hub đã chọn (${manualUrl})...`;
+          openHub(manualUrl, st.initialPath || '/');
+          return;
+        }
+        if (!st.pickerRequested && (st.serverMode === 'attached' || st.serverMode === 'managed')) {
+          bootMsg.textContent = 'TunLink đã sẵn sàng! Đang mở giao diện...';
+          openHub(st.localUrl, st.initialPath || '/');
+          return;
+        }
       }
 
       if (st.pickerRequested) {
@@ -543,11 +560,11 @@
         return;
       }
 
-      if (st.serverMode === 'managed' && pollAttempts < 40) {
+      if (st.serverMode === 'managed' && !st.error && pollAttempts < 40) {
         pollAttempts += 1;
         bootSpinner.classList.remove('hidden');
         bootMsg.textContent = `Đang khởi động TunLink Server cục bộ... (${Math.ceil(pollAttempts * 0.5)}s)`;
-        if (pollAttempts >= 6) {
+        if (pollAttempts >= 12) {
           pickerView.classList.remove('hidden');
           renderAutoHubs(st);
           renderSavedHubs();
@@ -556,9 +573,10 @@
         return;
       }
 
+      // Remote-client mode: NEVER auto-redirect to a remote Hub; require explicit user action
       bootMsg.textContent = st.serverMode === 'remote-client'
-        ? 'Chế độ Remote Client — Nhập hoặc chọn Hub TunLink để điều khiển'
-        : 'Không thấy phản hồi từ localhost:48788 — Bạn có thể thử lại hoặc kết nối Hub từ xa';
+        ? '⚠️ Máy này chưa cài / chưa chạy TunLink Agent cục bộ (127.0.0.1:48788) — bấm mở Hub từ xa thủ công hoặc cài Agent cục bộ.'
+        : 'Không thấy phản hồi từ localhost:48788 — hãy bấm "Thử khởi động lại Agent" hoặc kiểm tra lỗi ở trên.';
       showPicker(st);
     };
 
@@ -596,7 +614,9 @@
       pollAttempts = 0;
       errBox.classList.add('hidden');
       bootSpinner.classList.remove('hidden');
-      sendIpc({ cmd: 'get_boot_state', clearPicker: true });
+      bootMsg.textContent = 'Đang khởi động lại TunLink Agent cục bộ...';
+      sendIpc({ cmd: 'restart_agent' });
+      setTimeout(() => sendIpc({ cmd: 'get_boot_state', clearPicker: true }), 400);
     };
 
     sendIpc({ cmd: 'get_boot_state' });

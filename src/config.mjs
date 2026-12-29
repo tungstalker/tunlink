@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureControlAclConfig } from './control-acl.mjs';
 import { ensureSwarmState } from './swarm-membership.mjs';
 import { ensureSwarmWebPasswordState, createDefaultSwarmWebPasswordState } from './swarm-web-password.mjs';
-import { maybeInheritCanonicalData } from './machine-identity.mjs';
+import { maybeInheritCanonicalData, generateMachineNodeId } from './machine-identity.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { cloneAutonomousPreset } from './tunlink-rules.mjs';
 
@@ -368,7 +368,7 @@ export function generateMobilePin() {
 }
 
 export function generateNodeId() {
-  return `node-${crypto.randomBytes(4).toString('hex')}`;
+  return generateMachineNodeId();
 }
 
 export function normalizeEndpointUrl(raw, defaultPort = HTTP_PORT) {

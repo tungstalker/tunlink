@@ -26,6 +26,50 @@ export function normalizeMacList(list) {
   return out;
 }
 
+export function readMacPlatformUuid({ platform = process.platform, execFileSyncFn = execFileSync } = {}) {
+  if (platform !== 'darwin') return '';
+  const macPath = `/usr/sbin:/usr/bin:/bin:/sbin:${process.env.PATH || ''}`;
+  const attempts = [
+    { bin: '/usr/sbin/ioreg', env: { ...process.env, PATH: macPath } },
+    { bin: 'ioreg', env: { ...process.env, PATH: macPath } }
+  ];
+  for (const attempt of attempts) {
+    try {
+      const out = execFileSyncFn(
+        attempt.bin,
+        ['-rd1', '-c', 'IOPlatformExpertDevice'],
+        { encoding: 'utf8', timeout: 2000, env: attempt.env }
+      );
+      const m = /"IOPlatformUUID"\s*=\s*"([^"]+)"/i.exec(out || '');
+      const uuid = m ? m[1].trim() : '';
+      if (uuid && !/^0+(-0+)*$/.test(uuid)) {
+        return uuid;
+      }
+    } catch {}
+  }
+  return '';
+}
+
+export function deriveMacNodeIdFromPlatformUuid(uuid) {
+  const clean = String(uuid || '').trim().toLowerCase();
+  if (!clean || /^0+(-0+)*$/.test(clean)) return '';
+  const hex = crypto
+    .createHash('sha256')
+    .update(`tunlink-mac-node-id-v1:${clean}`)
+    .digest('hex')
+    .slice(0, 10);
+  return `node-mac-${hex}`;
+}
+
+export function generateMachineNodeId({ platform = process.platform, execFileSyncFn = execFileSync } = {}) {
+  if (platform === 'darwin') {
+    const uuid = readMacPlatformUuid({ platform, execFileSyncFn });
+    const macNodeId = deriveMacNodeIdFromPlatformUuid(uuid);
+    if (macNodeId) return macNodeId;
+  }
+  return `node-${crypto.randomBytes(4).toString('hex')}`;
+}
+
 function readRawOsMachineGuid() {
   try {
     if (process.platform === 'win32') {
@@ -48,14 +92,9 @@ function readRawOsMachineGuid() {
         } catch {}
       }
     } else if (process.platform === 'darwin') {
-      const out = execFileSync(
-        'ioreg',
-        ['-rd1', '-c', 'IOPlatformExpertDevice'],
-        { encoding: 'utf8', timeout: 2000 }
-      );
-      const m = /"IOPlatformUUID"\s*=\s*"([^"]+)"/i.exec(out || '');
-      if (m && m[1].trim() && !/^0+$/.test(m[1].trim())) {
-        return { value: m[1].trim(), isFallback: false };
+      const uuid = readMacPlatformUuid();
+      if (uuid) {
+        return { value: uuid, isFallback: false };
       }
     }
   } catch {}
@@ -85,8 +124,95 @@ export function getDefaultInstanceRegistryPath() {
     const localApp = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
     return path.join(localApp, 'TunLink', 'instance.json');
   }
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', 'TunLink', 'instance.json');
+  }
   const xdgCfg = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
   return path.join(xdgCfg, 'tunlink', 'instance.json');
+}
+
+function normalizeIdentityIp(raw) {
+  let ip = String(raw || '').trim().toLowerCase();
+  if (!ip) return '';
+  if (ip.startsWith('[') && ip.endsWith(']')) ip = ip.slice(1, -1);
+  if (ip.includes('%')) ip = ip.split('%')[0];
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+  return ip;
+}
+
+function extractTargetHostFromUrl(targetUrl) {
+  const raw = String(targetUrl || '').trim();
+  if (!raw) return '';
+  try {
+    return normalizeIdentityIp(new URL(raw).hostname);
+  } catch {
+    try {
+      const withScheme = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+      return normalizeIdentityIp(new URL(withScheme).hostname);
+    } catch {
+      const bare = raw.split('/')[0];
+      if (bare.startsWith('[')) {
+        const end = bare.indexOf(']');
+        return end > 0 ? normalizeIdentityIp(bare.slice(1, end)) : '';
+      }
+      return normalizeIdentityIp(bare.split(':')[0]);
+    }
+  }
+}
+
+export function evaluateSelfSwarmJoinTarget({
+  selfNodeId = '',
+  selfNodeName = '',
+  selfSwarmId = '',
+  selfIps = [],
+  targetUrl = '',
+  targetNodeId = '',
+  targetSwarmId = '',
+  targetNodeName = ''
+} = {}) {
+  const cleanSelfNodeId = String(selfNodeId || '').trim();
+  const cleanSelfNodeName = String(selfNodeName || '').trim();
+  const cleanSelfSwarmId = String(selfSwarmId || '').trim();
+  const cleanTargetNodeId = String(targetNodeId || '').trim();
+  const cleanTargetSwarmId = String(targetSwarmId || '').trim();
+  const cleanTargetNodeName = String(targetNodeName || '').trim();
+
+  const ownIpSet = new Set();
+  for (const rawIp of Array.isArray(selfIps) ? selfIps : []) {
+    const clean = normalizeIdentityIp(rawIp);
+    if (clean) ownIpSet.add(clean);
+  }
+
+  const targetHost = extractTargetHostFromUrl(targetUrl);
+  const targetHostIsIpLiteral = Boolean(
+    targetHost && (/^\d{1,3}(\.\d{1,3}){3}$/.test(targetHost) || targetHost.includes(':'))
+  );
+  const targetHostIsOwnIp = Boolean(targetHost && targetHostIsIpLiteral && ownIpSet.has(targetHost));
+
+  const nodeIdMatch = Boolean(cleanSelfNodeId && cleanTargetNodeId && cleanSelfNodeId === cleanTargetNodeId);
+  const swarmIdMatch = Boolean(cleanSelfSwarmId && cleanTargetSwarmId && cleanSelfSwarmId === cleanTargetSwarmId);
+  const isSelf = nodeIdMatch && (!cleanTargetSwarmId || !cleanSelfSwarmId || swarmIdMatch);
+
+  if (!isSelf) {
+    return { isSelf: false, code: '', error: '', matchedIp: '' };
+  }
+
+  const displayName = cleanSelfNodeName || cleanTargetNodeName || cleanSelfNodeId;
+  if (targetHostIsOwnIp) {
+    return {
+      isSelf: true,
+      code: 'SELF_HUB_IP_ENTERED',
+      matchedIp: targetHost,
+      error: `Bạn vừa nhập IP của chính máy chủ Swarm hiện tại (${displayName}). Nếu muốn thêm máy con mới, hãy nhập IP của máy con; nếu muốn máy khác gia nhập Swarm này, hãy chạy thao tác trên Agent cục bộ của máy đó.`
+    };
+  }
+
+  return {
+    isSelf: true,
+    code: 'ALREADY_SWARM_HOST',
+    matchedIp: '',
+    error: `Máy này đã là Host của Swarm này rồi (${displayName}).`
+  };
 }
 
 export function readInstanceRegistry(registryPath = '') {

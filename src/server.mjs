@@ -485,7 +485,7 @@ import {
 } from './tool-benchmarks.mjs';
 import { getGuideLibrary, syncGuideDocWithLibrary } from './guide-library.mjs';
 import { HelpRequestManager, buildHelpVerifier } from './help-requests.mjs';
-import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
+import { getMachineHardwareId, computePhysicalHostId, annotateMultiBootSiblings, recordCanonicalInstance, reconcileDuplicatePeerByHardware, normalizeMacList, evaluateSelfSwarmJoinTarget } from './machine-identity.mjs';
 import {
   collectLocalAutoConfigSnapshot,
   generateLocalAutoConfigPlan,
@@ -546,7 +546,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.278';
+let APP_VERSION = '5.25.279';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -6515,6 +6515,25 @@ function getOwnInterfaceIps() {
   return ips;
 }
 
+function getBackendOwnIps() {
+  const ips = new Set(['127.0.0.1', '::1']);
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const entries of Object.values(ifaces || {})) {
+      for (const info of entries || []) {
+        if (info && info.address) ips.add(String(info.address).trim());
+      }
+    }
+  } catch {}
+  if (config?.lanIp) ips.add(String(config.lanIp).trim());
+  if (config?.tailscaleIp) ips.add(String(config.tailscaleIp).trim());
+  try {
+    const primaryLan = getPrimaryLanIp();
+    if (primaryLan) ips.add(String(primaryLan).trim());
+  } catch {}
+  return Array.from(ips).filter(Boolean);
+}
+
 function isLocalRequest(req) {
   if (
     String(req.headers['x-tunlink-tunneled-peer'] || '') === '1' ||
@@ -10204,44 +10223,138 @@ async function handleRequestInner(req, res) {
         const sh = [
           '#!/usr/bin/env bash',
           'set -e',
+          'export PATH="/opt/homebrew/bin:/opt/homebrew/opt/node@20/bin:/usr/local/bin:/usr/local/opt/node@20/bin:$HOME/.tunlink/node/bin:$HOME/.volta/bin:$HOME/.asdf/shims:$HOME/.fnm/current/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"',
           `HUB_URL=${JSON.stringify(hubUrl)}`,
           `INVITE_TOKEN=${JSON.stringify(rawInvite)}`,
           'LOCAL_PORT="${TUNLINK_PORT:-48788}"',
           'LOCAL_BASE="http://127.0.0.1:${LOCAL_PORT}"',
           '',
+          'find_node_bin() {',
+          '  if command -v node >/dev/null 2>&1; then command -v node; return 0; fi',
+          '  for nb in "/opt/homebrew/bin/node" "/opt/homebrew/opt/node@20/bin/node" "/usr/local/bin/node" "/usr/local/opt/node@20/bin/node" "$HOME/.tunlink/node/bin/node" "$HOME/.volta/bin/node" "$HOME/.asdf/shims/node" "$HOME/.fnm/current/bin/node" "/usr/bin/node"; do',
+          '    if [ -x "$nb" ]; then printf "%s" "$nb"; return 0; fi',
+          '  done',
+          '  if [ -d "$HOME/.nvm/versions/node" ]; then',
+          '    for nb in $(ls -1d "$HOME/.nvm/versions/node/"*/bin/node 2>/dev/null | sort -r); do',
+          '      if [ -x "$nb" ]; then printf "%s" "$nb"; return 0; fi',
+          '    done',
+          '  fi',
+          '  return 1',
+          '}',
+          '',
+          'NODE_BIN="$(find_node_bin || true)"',
+          'if [ -z "$NODE_BIN" ]; then',
+          '  echo "Loi: Chua tim thay Node.js (da kiem tra /opt/homebrew/bin, /usr/local/bin, ~/.tunlink/node, ~/.nvm)." >&2',
+          '  echo "Hay cai Node.js 20 LTS hoac chay trinh cai tron goi:" >&2',
+          '  echo "  bash -c \\"$(curl -fsSL ${HUB_URL}/download/macos)\\"" >&2',
+          '  exit 1',
+          'fi',
+          '',
+          'write_macos_instance_json() {',
+          '  local app_dir="$1"',
+          '  if [ "$(uname -s)" = "Darwin" ]; then',
+          '    local inst_dir="$HOME/Library/Application Support/TunLink"',
+          '    mkdir -p "$inst_dir"',
+          '    printf \'{"appDir":"%s"}\\n\' "$app_dir" > "$inst_dir/instance.json"',
+          '  fi',
+          '}',
+          '',
+          'copy_agent_preserving_data() {',
+          '  local src_dir="$1"',
+          '  local dst_dir="$2"',
+          '  mkdir -p "$dst_dir"',
+          '  if command -v rsync >/dev/null 2>&1; then',
+          '    rsync -a --exclude "data" --exclude ".env" --exclude "node_modules" --exclude ".git" "$src_dir/" "$dst_dir/"',
+          '  else',
+          '    for item in "$src_dir"/*; do',
+          '      local base',
+          '      base="$(basename "$item")"',
+          '      case "$base" in data|.env|node_modules|.git) continue ;; esac',
+          '      cp -R "$item" "$dst_dir/"',
+          '    done',
+          '  fi',
+          '}',
+          '',
           'if ! curl -sf "${LOCAL_BASE}/api/health" >/dev/null 2>&1; then',
           '  echo ">>> TunLink Agent chua chay tren may nay. Dang tim va khoi dong..."',
           '  FOUND_DIR=""',
-          '  for d in "$PWD" "$HOME/TunLink" "$HOME/tunlink" "/opt/tunlink" "$HOME/NOD AI/TunLink"; do',
+          '  for d in "$PWD" "$HOME/TunLink" "$HOME/tunlink" "/opt/tunlink" "/usr/local/share/tunlink" "$HOME/NOD AI/TunLink"; do',
           '    if [ -f "$d/src/launcher.mjs" ]; then FOUND_DIR="$d"; break; fi',
           '  done',
+          '',
           '  if [ -z "$FOUND_DIR" ]; then',
-          '    echo "Loi: Khong tim thay TunLink tren may nay (~/TunLink/src/launcher.mjs)." >&2',
-          '    echo "Hay cai hoac chay TunLink truoc, roi chay lai lenh nay." >&2',
+          '    for app_res in "/Applications/TunLink.app/Contents/Resources/tunlink" "$HOME/Applications/TunLink.app/Contents/Resources/tunlink"; do',
+          '      if [ -f "$app_res/src/launcher.mjs" ]; then',
+          '        echo ">>> Tim thay Agent dong goi trong $app_res. Dang giai nen ve $HOME/TunLink..."',
+          '        if copy_agent_preserving_data "$app_res" "$HOME/TunLink" 2>/dev/null && [ -f "$HOME/TunLink/src/launcher.mjs" ]; then',
+          '          FOUND_DIR="$HOME/TunLink"',
+          '          write_macos_instance_json "$FOUND_DIR"',
+          '        else',
+          '          FOUND_DIR="$app_res"',
+          '          export TUNLINK_DATA_DIR="$HOME/Library/Application Support/TunLink/data"',
+          '          mkdir -p "$TUNLINK_DATA_DIR"',
+          '        fi',
+          '        break',
+          '      fi',
+          '    done',
+          '  fi',
+          '',
+          '  if [ -z "$FOUND_DIR" ]; then',
+          '    echo ">>> Chua thay Agent cuc bo. Dang tu dong tai goi TunLink ve $HOME/TunLink..."',
+          '    TMP_DL="$(mktemp -d)"',
+          '    trap \'rm -rf "$TMP_DL"\' EXIT',
+          '    ZIP_FILE="$TMP_DL/tunlink.zip"',
+          '    EXT_DIR="$TMP_DL/ext"',
+          '    mkdir -p "$EXT_DIR"',
+          '    if ! curl -fsSL --retry 2 --connect-timeout 15 --max-time 180 -o "$ZIP_FILE" "${HUB_URL}/download/source-zip"; then',
+          '      curl -fsSL --retry 2 --connect-timeout 15 --max-time 180 -o "$ZIP_FILE" "https://github.com/tungstalker/tunlink/archive/refs/heads/main.zip"',
+          '    fi',
+          '    if command -v ditto >/dev/null 2>&1; then',
+          '      ditto -x -k "$ZIP_FILE" "$EXT_DIR"',
+          '    elif command -v unzip >/dev/null 2>&1; then',
+          '      unzip -q "$ZIP_FILE" -d "$EXT_DIR"',
+          '    else',
+          '      python3 -m zipfile -e "$ZIP_FILE" "$EXT_DIR"',
+          '    fi',
+          '    UNPACKED="$(find "$EXT_DIR" -maxdepth 2 -type f -path "*/src/launcher.mjs" | head -n 1 || true)"',
+          '    if [ -z "$UNPACKED" ]; then',
+          '      echo "Loi: Khong giai nen duoc goi TunLink Agent (thieu src/launcher.mjs)." >&2',
+          '      exit 1',
+          '    fi',
+          '    UNPACKED_ROOT="$(dirname "$(dirname "$UNPACKED")")"',
+          '    copy_agent_preserving_data "$UNPACKED_ROOT" "$HOME/TunLink"',
+          '    FOUND_DIR="$HOME/TunLink"',
+          '    write_macos_instance_json "$FOUND_DIR"',
+          '  fi',
+          '',
+          '  if [ -z "$FOUND_DIR" ] || [ ! -f "$FOUND_DIR/src/launcher.mjs" ]; then',
+          '    echo "Loi: Khong tim thay hoac khong tai duoc TunLink Agent tren may nay." >&2',
           '    exit 1',
           '  fi',
+          '',
           '  cd "$FOUND_DIR"',
-          '  nohup node src/launcher.mjs >/tmp/tunlink-agent.log 2>&1 &',
-          '  for i in $(seq 1 24); do',
+          '  nohup "$NODE_BIN" src/launcher.mjs >/tmp/tunlink-agent.log 2>&1 &',
+          '  for i in $(seq 1 30); do',
           '    if curl -sf "${LOCAL_BASE}/api/health" >/dev/null 2>&1; then break; fi',
           '    sleep 0.5',
           '  done',
           '  if ! curl -sf "${LOCAL_BASE}/api/health" >/dev/null 2>&1; then',
-          '    echo "Loi: Khong khoi dong duoc TunLink Agent. Xem log: /tmp/tunlink-agent.log" >&2',
+          '    echo "Loi: Khong khoi dong duoc TunLink Agent. Log gan nhat (/tmp/tunlink-agent.log):" >&2',
+          '    tail -n 20 /tmp/tunlink-agent.log >&2 2>/dev/null || true',
           '    exit 1',
           '  fi',
           'fi',
           '',
           'echo ">>> Dang lay phien cuc bo tu ${LOCAL_BASE}/join-swarm..."',
           'JOIN_HTML="$(curl -sf "${LOCAL_BASE}/join-swarm")"',
-          'UI_NONCE="$(printf "%s" "$JOIN_HTML" | node -e \'const fs=require("fs");const s=fs.readFileSync(0,"utf8");const m=s.match(/"uiNonce":"([^"]+)"/);if(m)process.stdout.write(m[1]);\')"',
+          'UI_NONCE="$(printf "%s" "$JOIN_HTML" | "$NODE_BIN" -e \'const fs=require("fs");const s=fs.readFileSync(0,"utf8");const m=s.match(/"uiNonce":"([^"]+)"/);if(m)process.stdout.write(m[1]);\')"',
           'if [ -z "$UI_NONCE" ]; then',
           '  echo "Loi: Khong lay duoc uiNonce tu ${LOCAL_BASE}/join-swarm" >&2',
           '  exit 1',
           'fi',
           '',
           'echo ">>> Dang gia nhap Swarm ${HUB_URL}..."',
-          'PAYLOAD="$(HUB_URL="$HUB_URL" INVITE_TOKEN="$INVITE_TOKEN" UI_NONCE="$UI_NONCE" node -e \'process.stdout.write(JSON.stringify({hubUrl:process.env.HUB_URL,invite:process.env.INVITE_TOKEN,uiNonce:process.env.UI_NONCE}))\')"',
+          'PAYLOAD="$(HUB_URL="$HUB_URL" INVITE_TOKEN="$INVITE_TOKEN" UI_NONCE="$UI_NONCE" "$NODE_BIN" -e \'process.stdout.write(JSON.stringify({hubUrl:process.env.HUB_URL,invite:process.env.INVITE_TOKEN,uiNonce:process.env.UI_NONCE}))\')"',
           'RESP="$(curl -s -w "\\n%{http_code}" -X POST "${LOCAL_BASE}/api/swarm/local-join" -H "Content-Type: application/json" -d "$PAYLOAD")"',
           'HTTP_CODE="$(printf "%s" "$RESP" | tail -n1)"',
           'BODY="$(printf "%s" "$RESP" | sed "$ d")"',
@@ -10546,6 +10659,7 @@ async function handleRequestInner(req, res) {
 
       let hubNodeId = String(body.hubNodeId || '').trim();
       let hubNodeName = String(body.hubName || '').trim();
+      let hubSwarmId = String(body.hubSwarmId || '').trim();
       if (!hubNodeId) {
         const probeCtrl = new AbortController();
         const probeTimer = setTimeout(() => probeCtrl.abort(), 5000);
@@ -10558,6 +10672,7 @@ async function handleRequestInner(req, res) {
           const info = await infoRes.json();
           hubNodeId = String(info.nodeId || '').trim();
           hubNodeName = hubNodeName || String(info.nodeName || hubNodeId).trim();
+          hubSwarmId = hubSwarmId || String(info.swarmId || '').trim();
         } catch (err) {
           clearTimeout(probeTimer);
           return sendJson(res, 502, { error: `Không kết nối được tới ${hubUrl}: ${err.message}` });
@@ -10566,8 +10681,26 @@ async function handleRequestInner(req, res) {
       if (!hubNodeId) {
         return sendJson(res, 400, { error: 'Không xác định được nodeId của Swarm đích.' });
       }
-      if (hubNodeId === config.nodeId) {
-        return sendJson(res, 400, { error: 'Máy này chính là chủ Swarm này rồi.' });
+      const selfLocalJoinCheck = evaluateSelfSwarmJoinTarget({
+        selfNodeId: config.nodeId,
+        selfNodeName: config.nodeName,
+        selfSwarmId: ownSwarmId(config),
+        selfIps: getBackendOwnIps(),
+        targetUrl: hubUrl,
+        targetNodeId: hubNodeId,
+        targetSwarmId: hubSwarmId,
+        targetNodeName: hubNodeName
+      });
+      if (selfLocalJoinCheck.isSelf) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: selfLocalJoinCheck.error,
+          code: selfLocalJoinCheck.code,
+          selfNodeId: config.nodeId,
+          selfNodeName: config.nodeName,
+          selfSwarmId: ownSwarmId(config),
+          matchedIp: selfLocalJoinCheck.matchedIp
+        });
       }
 
       if (body.invite) {
@@ -17812,8 +17945,27 @@ async function handleRequestInner(req, res) {
 
         const hubNodeId = String(hubInfo.nodeId).trim();
         const hubNodeName = String(hubInfo.nodeName || hubNodeId).trim();
-        if (hubNodeId === config.nodeId) {
-          return sendJson(res, 400, { error: 'Máy này chính là chủ Swarm này rồi.' });
+        const hubSwarmId = String(hubInfo.swarmId || '').trim();
+        const selfQuickJoinCheck = evaluateSelfSwarmJoinTarget({
+          selfNodeId: config.nodeId,
+          selfNodeName: config.nodeName,
+          selfSwarmId: ownSwarmId(config),
+          selfIps: getBackendOwnIps(),
+          targetUrl: hubUrl,
+          targetNodeId: hubNodeId,
+          targetSwarmId: hubSwarmId,
+          targetNodeName: hubNodeName
+        });
+        if (selfQuickJoinCheck.isSelf) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: selfQuickJoinCheck.error,
+            code: selfQuickJoinCheck.code,
+            selfNodeId: config.nodeId,
+            selfNodeName: config.nodeName,
+            selfSwarmId: ownSwarmId(config),
+            matchedIp: selfQuickJoinCheck.matchedIp
+          });
         }
 
         const code = parsed.code;
@@ -19113,17 +19265,40 @@ async function handleRequestInner(req, res) {
 
         let resolvedNodeId = targetNodeId;
         let resolvedNodeName = targetNodeName;
+        let resolvedSwarmId = String(body.targetSwarmId || '').trim();
         let discoveredPublicUrl = '';
         let targetSlotAuthority = false;
         let targetSwarmName = '';
         if (!resolvedNodeId) {
-          const probed = await discovery.probeManualUrl(targetUrl);
+          const probed = await discovery.probeManualUrl(targetUrl, { includeSelfInfo: true });
           if (!probed) return sendJson(res, 502, { error: `Không kết nối được tới ${targetUrl}` });
           resolvedNodeId = probed.nodeId;
           resolvedNodeName = probed.nodeName;
+          resolvedSwarmId = String(probed.swarmId || '').trim();
           discoveredPublicUrl = probed.publicUrl || '';
           targetSlotAuthority = Boolean(probed.slotAuthority);
           targetSwarmName = String(probed.swarmName || '');
+        }
+        const selfPairCheck = evaluateSelfSwarmJoinTarget({
+          selfNodeId: config.nodeId,
+          selfNodeName: config.nodeName,
+          selfSwarmId: ownSwarmId(config),
+          selfIps: getBackendOwnIps(),
+          targetUrl,
+          targetNodeId: resolvedNodeId,
+          targetSwarmId: resolvedSwarmId,
+          targetNodeName: resolvedNodeName
+        });
+        if (selfPairCheck.isSelf) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: selfPairCheck.error,
+            code: selfPairCheck.code,
+            selfNodeId: config.nodeId,
+            selfNodeName: config.nodeName,
+            selfSwarmId: ownSwarmId(config),
+            matchedIp: selfPairCheck.matchedIp
+          });
         }
         const selfIsAuthForPair = Boolean(
           config.slotAuthority === true ||

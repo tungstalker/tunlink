@@ -731,11 +731,13 @@ function isConfirmedPhysicalLocalNode(nodeId) {
   const cleanId = String(nodeId || '').trim();
   if (!cleanId) return false;
   if (cleanId === meshData?.selfNodeId && meshData?.isLocal) return true;
-  const knownLocalId = localBrowserOwnPin?.nodeId || localBrowserAgent?.nodeId || loginLocalAgent?.nodeId || '';
+  const bridgeAgent = getDesktopBridgeLocalAgent();
+  const knownLocalId = localBrowserOwnPin?.nodeId || localBrowserAgent?.nodeId || loginLocalAgent?.nodeId || bridgeAgent?.nodeId || '';
   if (knownLocalId) return knownLocalId === cleanId;
   if (
+    meshData?.isLocal &&
     meshData?.viewerHintNodeId === cleanId &&
-    (meshData?.viewerHintReason === 'peer-ip' || meshData?.viewerHintReason === 'self-secondary-slot')
+    meshData?.viewerHintReason === 'self-secondary-slot'
   ) {
     return true;
   }
@@ -23988,22 +23990,9 @@ function getViewerNode(nodesList = []) {
     const detected = list.find((n) => n.nodeId === bridgeAgent.nodeId);
     if (detected) return detected;
   }
-  if (activeSlotNum) {
-    const slotted = list.find((n) => Number(n.slot) === Number(activeSlotNum));
-    if (slotted) return slotted;
-  }
-  if (meshData?.viewerHintNodeId) {
-    const hinted = list.find((n) => n.nodeId === meshData.viewerHintNodeId);
-    if (hinted) return hinted;
-  }
   const host = window.location.hostname;
   const isLocalOrigin = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
   if (!isLocalOrigin && !meshData?.isLocal) {
-    const browserPlatform = detectBrowserOsPlatform();
-    if (browserPlatform) {
-      const osMatches = list.filter((n) => n.deviceType !== 'browser' && n.platform === browserPlatform);
-      if (osMatches.length === 1) return osMatches[0];
-    }
     return null;
   }
   return list.find((n) => n.isSelf) || list[0] || null;
@@ -29121,7 +29110,158 @@ function renderJoinQuickLanList() {
   listEl.appendChild(wrap);
 }
 
+const JOIN_REMOTE_BROWSER_GUIDANCE = 'Bạn đang điều khiển Hub từ xa chứ chưa chạy Agent trên máy này — hãy khởi động Agent cục bộ hoặc chạy lệnh join trên Terminal.';
+let activeJoinModalRole = 'worker';
+let activeJoinModalMode = 'quick';
+
+function getJoinModalContext() {
+  const host = window.location.hostname;
+  const isLocalOrigin = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  const localAgent = joinModalProbedAgent || localBrowserAgent || loginLocalAgent || getDesktopBridgeLocalAgent() || null;
+  const hasLocalAgent = isLocalOrigin || Boolean(localAgent?.localBaseUrl && localAgent?.nodeId);
+  const localAgentOrigin = isLocalOrigin ? window.location.origin : String(localAgent?.localBaseUrl || '').replace(/\/+$/, '');
+  const isRemoteBrowserMode = !isLocalOrigin && !hasLocalAgent;
+  const hubNodeId = String(meshData?.selfNodeId || lastLoginSession?.nodeId || '').trim();
+  const hubNodeName = String(meshData?.self?.nodeName || lastLoginSession?.nodeName || window.location.host).trim();
+  return {
+    isLocalOrigin,
+    localAgent,
+    hasLocalAgent,
+    localAgentOrigin,
+    isRemoteBrowserMode,
+    hubNodeId,
+    hubNodeName
+  };
+}
+
+function syncJoinModalContextUi() {
+  const ctx = getJoinModalContext();
+  document.querySelectorAll('#join-role-switcher .download-os-tab[data-join-role]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.joinRole === activeJoinModalRole);
+  });
+
+  const roleDesc = document.getElementById('join-role-desc');
+  const guardEl = document.getElementById('join-remote-browser-guard');
+  const quickTab = document.getElementById('tab-join-mode-quick');
+  const directTab = document.getElementById('tab-join-mode-direct');
+  const localTab = document.getElementById('tab-join-mode-local');
+  const quickSubmit = document.getElementById('btn-join-quick-submit');
+  const quickErrEl = document.getElementById('join-quick-error');
+
+  const directDesc = document.getElementById('join-direct-desc');
+  const directUrlLbl = document.getElementById('join-direct-url-label');
+  const directUrlInp = document.getElementById('join-direct-target-url');
+  const directPwLbl = document.getElementById('join-direct-pw-label');
+  const directPwInp = document.getElementById('join-direct-target-pw');
+  const directSubmit = document.getElementById('btn-join-direct-submit');
+
+  if (activeJoinModalRole === 'host') {
+    guardEl?.classList.add('hidden');
+    quickTab?.classList.add('hidden');
+    localTab?.classList.add('hidden');
+    if (directTab) {
+      directTab.disabled = false;
+      directTab.removeAttribute('aria-disabled');
+      directTab.title = '';
+      directTab.textContent = '🌐 Ghép máy con qua IP / Tailscale';
+    }
+    if (roleDesc) {
+      roleDesc.innerHTML = `Chế độ <strong>Host (${escapeHtml(ctx.hubNodeName)})</strong>: gọi từ máy chủ Swarm hiện tại tới IP / Tailscale của <strong>máy con (Worker) mới</strong>.`;
+    }
+    if (directDesc) {
+      directDesc.innerHTML = `Máy chủ Swarm hiện tại (<strong>${escapeHtml(ctx.hubNodeName)}</strong>) sẽ chủ động gọi tới địa chỉ IP LAN / Tailscale của máy con (Worker) mới để thêm vào Swarm này (không nhập IP của chính Hub ${escapeHtml(ctx.hubNodeName)}).`;
+    }
+    if (directUrlLbl) directUrlLbl.textContent = 'Địa chỉ máy con (Worker) mới (IP LAN / Tailscale / Domain) *';
+    if (directUrlInp) directUrlInp.placeholder = 'VD: 192.168.1.105:48788 hoặc http://100.64.0.10:48788';
+    if (directPwLbl) directPwLbl.textContent = 'Mã ghép đôi (Pair Password) của máy con đó *';
+    if (directPwInp) directPwInp.placeholder = 'VD: 123-456 (xem ở màn hình TunLink của máy con)';
+    if (directSubmit) {
+      directSubmit.disabled = false;
+      directSubmit.textContent = '➕ Thêm máy con vào Swarm này';
+    }
+    if (activeJoinModalMode !== 'direct' && activeJoinModalMode !== 'cli') {
+      switchJoinModalMode('direct');
+    }
+    return;
+  }
+
+  // Worker / Client role: MUST call local Agent (127.0.0.1:48788), NEVER send to remote Hub
+  quickTab?.classList.remove('hidden');
+  localTab?.classList.remove('hidden');
+  if (roleDesc) {
+    roleDesc.innerHTML = ctx.isRemoteBrowserMode
+      ? 'Chế độ <strong>Worker/Client</strong>: cần <strong>Agent cục bộ (<code>127.0.0.1:48788</code>)</strong> trên máy hiện tại để tham gia Swarm — trình duyệt từ xa chưa có Agent cục bộ.'
+      : `Chế độ <strong>Worker/Client</strong>: gửi yêu cầu qua <strong>Agent cục bộ (<code>${escapeHtml(ctx.localAgentOrigin || 'http://127.0.0.1:48788')}</code>)</strong> trên máy này để gia nhập Swarm khác.`;
+  }
+  guardEl?.classList.toggle('hidden', !ctx.isRemoteBrowserMode);
+
+  if (directTab) {
+    if (ctx.isRemoteBrowserMode) {
+      directTab.disabled = true;
+      directTab.setAttribute('aria-disabled', 'true');
+      directTab.title = JOIN_REMOTE_BROWSER_GUIDANCE;
+      directTab.textContent = '🔒 Ghép qua IP / Tailscale';
+    } else {
+      directTab.disabled = false;
+      directTab.removeAttribute('aria-disabled');
+      directTab.title = '';
+      directTab.textContent = '🌐 Ghép qua IP / Tailscale';
+    }
+  }
+  if (directDesc) {
+    directDesc.innerHTML = `Agent cục bộ (<code>${escapeHtml(ctx.localAgentOrigin || 'http://127.0.0.1:48788')}</code>) trên máy này sẽ gửi yêu cầu tham gia tới Swarm Hub đích.`;
+  }
+  if (directUrlLbl) directUrlLbl.textContent = 'Địa chỉ máy chủ Swarm đích (IP LAN / Tailscale / Domain) *';
+  if (directUrlInp) directUrlInp.placeholder = 'VD: 100.64.0.10:48788 hoặc https://hub.example.com';
+  if (directPwLbl) directPwLbl.textContent = 'Mã ghép đôi / Mã mời của Swarm Hub đích *';
+  if (directPwInp) directPwInp.placeholder = 'VD: 123-456 hoặc inv_...';
+  if (directSubmit) {
+    directSubmit.disabled = ctx.isRemoteBrowserMode;
+    directSubmit.textContent = '🚀 Tham gia Swarm bằng Agent cục bộ';
+  }
+  if (quickSubmit) {
+    quickSubmit.disabled = ctx.isRemoteBrowserMode;
+  }
+  if (ctx.isRemoteBrowserMode && quickErrEl) {
+    quickErrEl.textContent = JOIN_REMOTE_BROWSER_GUIDANCE;
+    quickErrEl.classList.remove('hidden');
+  } else if (!ctx.isRemoteBrowserMode && quickErrEl && quickErrEl.textContent === JOIN_REMOTE_BROWSER_GUIDANCE) {
+    quickErrEl.textContent = '';
+    quickErrEl.classList.add('hidden');
+  }
+}
+
+function setJoinModalRole(role = 'worker') {
+  activeJoinModalRole = role === 'host' ? 'host' : 'worker';
+  const directErrEl = document.getElementById('join-direct-error');
+  const quickErrEl = document.getElementById('join-quick-error');
+  if (directErrEl) {
+    directErrEl.textContent = '';
+    directErrEl.classList.add('hidden');
+  }
+  if (quickErrEl && quickErrEl.textContent !== JOIN_REMOTE_BROWSER_GUIDANCE) {
+    quickErrEl.textContent = '';
+    quickErrEl.classList.add('hidden');
+  }
+  syncJoinModalContextUi();
+  const ctx = getJoinModalContext();
+  if (activeJoinModalRole === 'host') {
+    switchJoinModalMode('direct');
+  } else {
+    switchJoinModalMode(ctx.isRemoteBrowserMode ? 'cli' : 'quick');
+  }
+}
+
 function switchJoinModalMode(mode = 'quick') {
+  const ctx = getJoinModalContext();
+  if (activeJoinModalRole === 'worker' && ctx.isRemoteBrowserMode && mode === 'direct') {
+    mode = 'cli';
+    showToast(JOIN_REMOTE_BROWSER_GUIDANCE);
+  }
+  if (activeJoinModalRole === 'host' && mode !== 'direct' && mode !== 'cli') {
+    mode = 'direct';
+  }
+  activeJoinModalMode = mode;
   document.querySelectorAll('#join-mode-tabs .download-os-tab[data-join-mode]').forEach((t) => {
     t.classList.toggle('active', t.dataset.joinMode === mode);
   });
@@ -29135,7 +29275,7 @@ function switchJoinModalMode(mode = 'quick') {
     ensureJoinModalCliInvite(false);
   } else if (mode === 'local') {
     refreshJoinModalDirectUrlPreview();
-    probeJoinModalLocalAgent();
+    probeJoinModalLocalAgent().then(() => syncJoinModalContextUi());
   }
 }
 
@@ -29233,8 +29373,20 @@ function openJoinSwarmModal(prefillHubUrl = '', prefillInvite = '') {
   if (prefillInvite) {
     ensureJoinModalCliInvite(false, prefillInvite);
   }
+  activeJoinModalRole = 'worker';
   renderJoinQuickLanList();
-  switchJoinModalMode(isLocalOrigin ? 'quick' : 'cli');
+  syncJoinModalContextUi();
+  const initialCtx = getJoinModalContext();
+  switchJoinModalMode(initialCtx.isRemoteBrowserMode ? 'cli' : 'quick');
+  if (!isLocalOrigin) {
+    probeJoinModalLocalAgent().then(() => {
+      syncJoinModalContextUi();
+      const updatedCtx = getJoinModalContext();
+      if (activeJoinModalRole === 'worker' && updatedCtx.isRemoteBrowserMode && activeJoinModalMode === 'direct') {
+        switchJoinModalMode('cli');
+      }
+    }).catch(() => {});
+  }
 }
 
 function closeJoinSwarmModal() {
@@ -29333,9 +29485,29 @@ function initMultiSwarmListeners() {
     if (e.target.id === 'join-swarm-modal') closeJoinSwarmModal();
   });
 
+  document.getElementById('join-role-switcher')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.download-os-tab[data-join-role]');
+    if (btn) setJoinModalRole(btn.dataset.joinRole);
+  });
+
+  document.getElementById('btn-join-guard-reprobe')?.addEventListener('click', async () => {
+    await probeJoinModalLocalAgent();
+    syncJoinModalContextUi();
+    const ctx = getJoinModalContext();
+    if (ctx.hasLocalAgent) {
+      showToast(`✅ Đã phát hiện Agent cục bộ tại ${ctx.localAgentOrigin}!`);
+    } else {
+      showToast('⚠️ Chưa thấy TunLink Agent chạy tại 127.0.0.1:48788 trên máy này.');
+    }
+  });
+
+  document.getElementById('btn-join-guard-goto-cli')?.addEventListener('click', () => {
+    switchJoinModalMode('cli');
+  });
+
   document.getElementById('join-mode-tabs')?.addEventListener('click', (e) => {
     const tab = e.target.closest('.download-os-tab[data-join-mode]');
-    if (tab) switchJoinModalMode(tab.dataset.joinMode);
+    if (tab && !tab.disabled) switchJoinModalMode(tab.dataset.joinMode);
   });
 
   document.getElementById('btn-join-cli-copy-sh')?.addEventListener('click', async () => {
@@ -29373,23 +29545,43 @@ function initMultiSwarmListeners() {
     errEl?.classList.add('hidden');
     if (!targetUrl || !targetPassword) {
       if (errEl) {
-        errEl.textContent = 'Vui lòng nhập đủ địa chỉ IP/Domain và Mã ghép đôi của máy kia.';
+        errEl.textContent = 'Vui lòng nhập đủ địa chỉ IP/Domain và Mã ghép đôi.';
         errEl.classList.remove('hidden');
       }
       return;
     }
+
+    const ctx = getJoinModalContext();
+    if (activeJoinModalRole === 'worker' && ctx.isRemoteBrowserMode) {
+      if (errEl) {
+        errEl.textContent = JOIN_REMOTE_BROWSER_GUIDANCE;
+        errEl.classList.remove('hidden');
+      }
+      return;
+    }
+
     btn.disabled = true;
     try {
-      let res = await fetch('/api/swarm/quick-join', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input: targetUrl, code: targetPassword })
-      });
-      if (res.status === 404) {
+      let res;
+      if (activeJoinModalRole === 'host') {
         res = await fetch('/api/pair/initiate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ targetUrl, targetPassword, asMemberSwarm: true })
+          body: JSON.stringify({ targetUrl, targetPassword, asMemberSwarm: false, joinRole: 'host-add-worker' })
+        });
+      } else if (ctx.isLocalOrigin) {
+        res = await fetch('/api/swarm/quick-join', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ input: targetUrl, code: targetPassword })
+        });
+      } else {
+        // Remote Hub portal with a verified local Agent: ALWAYS call local Agent (127.0.0.1:48788),
+        // NEVER send request to the remote Hub!
+        res = await fetchLocalDaemon(ctx.localAgentOrigin, '/api/swarm/quick-join', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-TunLink-Join-Intent': '1' },
+          body: JSON.stringify({ input: targetUrl, code: targetPassword })
         });
       }
       const data = await safeReadJson(res);
@@ -29405,7 +29597,9 @@ function initMultiSwarmListeners() {
         lastHomeGridFp = '';
         lastRenderedSettingsNodeId = '';
         closeJoinSwarmModal();
-        showToast(`🎉 Đã gia nhập Swarm ${data?.swarmName || data?.hubNodeName || ''} thành công!`);
+        showToast(activeJoinModalRole === 'host'
+          ? `🎉 Đã thêm máy con vào Swarm thành công!`
+          : `🎉 Đã gia nhập Swarm ${data?.swarmName || data?.hubNodeName || ''} thành công!`);
         fetchMesh(true, { refresh: true });
         return;
       }
@@ -29414,11 +29608,13 @@ function initMultiSwarmListeners() {
       fetchMesh(true, { refresh: true });
     } catch (err) {
       if (errEl) {
-        errEl.textContent = `Lỗi kết nối: ${err?.message || 'Không thể kết nối máy đích'}`;
+        errEl.textContent = activeJoinModalRole === 'worker' && !ctx.isLocalOrigin
+          ? `Không gọi được Agent cục bộ (${ctx.localAgentOrigin}): ${err?.message || 'Agent không phản hồi'}`
+          : `Lỗi kết nối: ${err?.message || 'Không thể kết nối máy đích'}`;
         errEl.classList.remove('hidden');
       }
     } finally {
-      btn.disabled = false;
+      btn.disabled = activeJoinModalRole === 'worker' && getJoinModalContext().isRemoteBrowserMode;
     }
   });
 
@@ -29531,13 +29727,27 @@ function initMultiSwarmListeners() {
       }
       return;
     }
+    const ctx = getJoinModalContext();
+    if (!ctx.hasLocalAgent) {
+      if (errEl) {
+        errEl.textContent = JOIN_REMOTE_BROWSER_GUIDANCE;
+        errEl.classList.remove('hidden');
+      }
+      return;
+    }
     btn.disabled = true;
     try {
-      const res = await fetch('/api/swarm/quick-join', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input, code })
-      });
+      const res = ctx.isLocalOrigin
+        ? await fetch('/api/swarm/quick-join', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ input, code })
+          })
+        : await fetchLocalDaemon(ctx.localAgentOrigin, '/api/swarm/quick-join', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-TunLink-Join-Intent': '1' },
+            body: JSON.stringify({ input, code })
+          });
       const data = await safeReadJson(res);
       if (!res.ok || !data?.ok) {
         if (errEl) {
@@ -29566,7 +29776,10 @@ function initMultiSwarmListeners() {
         const hubNodeId = String(data?.hubNodeId || '');
         joinQuickPollTimer = setInterval(async () => {
           try {
-            const pRes = await fetch(`/api/swarm/quick-join-status?reqId=${encodeURIComponent(reqId)}&hubNodeId=${encodeURIComponent(hubNodeId)}`);
+            const statusPath = `/api/swarm/quick-join-status?reqId=${encodeURIComponent(reqId)}&hubNodeId=${encodeURIComponent(hubNodeId)}`;
+            const pRes = ctx.isLocalOrigin
+              ? await fetch(statusPath)
+              : await fetchLocalDaemon(ctx.localAgentOrigin, statusPath);
             const pData = await safeReadJson(pRes);
             if (!pRes.ok || !pData?.ok) return;
             if (pData?.status === 'joined') {

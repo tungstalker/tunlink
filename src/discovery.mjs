@@ -758,7 +758,7 @@ export class MeshDiscovery {
       return configDirty;
   }
 
-  async probeManualUrl(rawUrl) {
+  async probeManualUrl(rawUrl, options = {}) {
     const cfg = this.getConfig();
     let cleanUrl;
     try {
@@ -775,7 +775,21 @@ export class MeshDiscovery {
       clearTimeout(timer);
       if (!res.ok) return null;
       const info = await res.json();
-      if (!info.nodeId || info.nodeId === cfg.nodeId) return null;
+      if (!info.nodeId) return null;
+      if (info.nodeId === cfg.nodeId) {
+        if (options?.includeSelfInfo === true) {
+          return {
+            isSelf: true,
+            nodeId: info.nodeId,
+            nodeName: info.nodeName || info.nodeId,
+            swarmId: String(info.swarmId || '').trim(),
+            swarmName: String(info.swarmName || '').trim(),
+            slotAuthority: Boolean(info.slotAuthority),
+            endpointUrl: cleanUrl
+          };
+        }
+        return null;
+      }
       if (this.isBlocked(info.nodeId)) return null;
 
       const parsed = new URL(cleanUrl);
@@ -783,6 +797,9 @@ export class MeshDiscovery {
       const entry = {
         nodeId: info.nodeId,
         nodeName: info.nodeName || info.nodeId,
+        swarmId: String(info.swarmId || '').trim(),
+        swarmName: String(info.swarmName || '').trim(),
+        slotAuthority: Boolean(info.slotAuthority),
         platform: info.platform || 'unknown',
         arch: info.arch || '',
         lanIp: isLan ? parsed.hostname : (info.lanIp || ''),
