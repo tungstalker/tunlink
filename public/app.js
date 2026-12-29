@@ -2970,7 +2970,8 @@ async function postGrantControlAcl(targetHostId, targetHostName, peerNodeId, pee
       body: JSON.stringify(grantBodyBase)
     });
   }
-  const localBase = ownPinInfo?.localBaseUrl || await ensureLocalAgentBaseUrlForNode(targetHostId);
+  const hasDesktopBridge = Boolean(window.__TUNLINK_DESKTOP__ && typeof window.__TUNLINK_DESKTOP__.localFetch === 'function');
+  const localBase = ownPinInfo?.localBaseUrl || await ensureLocalAgentBaseUrlForNode(targetHostId) || (hasDesktopBridge && targetHostId === localBrowserAgent?.nodeId ? `http://127.0.0.1:${localBrowserAgent?.localPort || 48788}` : '');
   if (localBase) {
     const out = await grantControlOnLocalBaseWithAutoUpdate(localBase, targetHostId, targetHostName, grantBodyBase);
     return {
@@ -2981,8 +2982,20 @@ async function postGrantControlAcl(targetHostId, targetHostName, peerNodeId, pee
       json: async () => out.data
     };
   }
-  const pin = prompt(`Nhập Mã PIN của máy "${targetHostName || targetHostId}" để cấp quyền cho "${peerNodeName || peerNodeId}" điều khiển:`);
-  if (!pin || !pin.trim()) return null;
+  if (window.__TUNLINK_DESKTOP__) {
+    showToast(`⚠️ Không kết nối được TunLink cục bộ trên "${targetHostName || targetHostId}". Hãy mở app TunLink hoặc nhập PIN trực tiếp.`);
+    return null;
+  }
+  let pin = null;
+  try {
+    pin = prompt(`Nhập Mã PIN của máy "${targetHostName || targetHostId}" để cấp quyền cho "${peerNodeName || peerNodeId}" điều khiển:`);
+  } catch {
+    pin = null;
+  }
+  if (!pin || !pin.trim()) {
+    showToast(`⚠️ Đã hủy cấp quyền (chưa nhập Mã PIN của "${targetHostName || targetHostId}").`);
+    return null;
+  }
   return await (useSlotProxy ? slotApiFetch : fetch)('/api/control-acl/grant', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -23965,12 +23978,15 @@ window.openLocalPinPopup = function (expectedNodeId = '') {
 };
 
 window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hubNodeName = '', onGranted = null) {
+  const hasDesktopBridge = Boolean(window.__TUNLINK_DESKTOP__ && typeof window.__TUNLINK_DESKTOP__.localFetch === 'function');
   const localBase = getVerifiedOwnPinInfo(localNodeId)?.localBaseUrl || await ensureLocalAgentBaseUrlForNode(localNodeId);
+  const effectiveLocalBase = localBase || (hasDesktopBridge ? `http://127.0.0.1:${localBrowserAgent?.localPort || 48788}` : '');
   const localName = (meshData?.nodes || []).find((n) => n.nodeId === localNodeId)?.nodeName || localNodeId || 'máy';
   const peerObj = (meshData?.nodes || []).find((n) => n.nodeId === hubNodeId);
-  const viaHubNodeId = meshData?.selfNodeId && meshData.selfNodeId !== localNodeId ? meshData.selfNodeId : '';
+  const viaHubNodeId = meshData?.selfNodeId && meshData.selfNodeId !== localNodeId ? meshData.selfNodeId : (peerObj?.hubNodeId || '');
   const swarmId = typeof getActiveSwarmIdUi === 'function' ? getActiveSwarmIdUi() : '';
-  if (!localBase) {
+  showToast(`⏳ Đang cấp quyền cho ${hubNodeName || hubNodeId} điều khiển ${localName}...`);
+  if (!effectiveLocalBase) {
     if (typeof onGranted === 'function') pendingLocalAclRetryFn = onGranted;
     const qs = new URLSearchParams({
       action: 'grant',
@@ -23983,11 +23999,16 @@ window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hub
     const port = localBrowserAgent?.localPort || 48788;
     const url = `http://127.0.0.1:${port}/grant-control?${qs.toString()}`;
     const pop = window.open(url, 'tunlinkGrantAcl', 'width=460,height=340');
-    if (!pop) window.open(url, '_blank');
+    if (!pop) {
+      const opened = window.open(url, '_blank');
+      if (!opened) {
+        showToast(`⚠️ Không kết nối được TunLink cục bộ (:${port}) và trình duyệt chặn popup. Hãy mở ${url}`);
+      }
+    }
     return;
   }
   try {
-    const out = await grantControlOnLocalBaseWithAutoUpdate(localBase, localNodeId, localName, {
+    const out = await grantControlOnLocalBaseWithAutoUpdate(effectiveLocalBase, localNodeId, localName, {
       nodeId: hubNodeId,
       nodeName: hubNodeName,
       platform: peerObj?.platform || '',
@@ -24925,6 +24946,7 @@ window.grantInboundControlQuick = async function (nodeId, nodeName = '') {
   try {
     const targetHostId = meshData?.selfNodeId;
     const targetHostName = getSelfNodeName() || targetHostId;
+    showToast(`⏳ Đang cấp quyền cho ${nodeName || nodeId} điều khiển ${targetHostName}...`);
     const res = await postGrantControlAcl(targetHostId, targetHostName, nodeId, nodeName, false);
     if (!res) return;
     const data = await res.json().catch(() => ({}));

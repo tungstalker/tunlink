@@ -476,7 +476,19 @@
     });
 
     // 4. Right Side: Every Machine + Attached Satellite Chips for ALL Configured & Active AI / API / Web / Software
-    const machineNodes = rawNodes.slice(0, 8);
+    const sortedMachineNodes = rawNodes.slice().sort((a, b) => {
+      const aOnline = a?.online ? 1 : 0;
+      const bOnline = b?.online ? 1 : 0;
+      if (aOnline !== bOnline) return bOnline - aOnline;
+      const aSelf = a?.isSelf ? 1 : 0;
+      const bSelf = b?.isSelf ? 1 : 0;
+      if (aSelf !== bSelf) return bSelf - aSelf;
+      const aSlot = Number.isInteger(Number(a?.slot)) ? Number(a.slot) : 9999;
+      const bSlot = Number.isInteger(Number(b?.slot)) ? Number(b.slot) : 9999;
+      if (aSlot !== bSlot) return aSlot - bSlot;
+      return String(a?.nodeName || a?.nodeId || '').localeCompare(String(b?.nodeName || b?.nodeId || ''));
+    });
+    const machineNodes = sortedMachineNodes.slice(0, 32);
     const buildFallbackServices = (n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm) => {
       if (Array.isArray(matN?.aiServices) && matN.aiServices.length > 0) {
         return matN.aiServices;
@@ -540,7 +552,11 @@
           verified: Boolean(n.strata?.available)
         });
       }
-      for (const eng of [{ key: 'magnitude', id: 'magnitude-ai', label: 'Magnitude AI', icon: '🧲', port: 10100 }, { key: 'basalt', id: 'basalt-ai', label: 'Basalt AI', icon: '🪨', port: 0 }]) {
+      for (const eng of [
+        { key: 'magnitude', id: 'magnitude-ai', label: 'Magnitude AI', icon: '🧲', port: 10100 },
+        { key: 'basalt', id: 'basalt-ai', label: 'Basalt AI', icon: '🪨', port: 0 },
+        { key: 'unsloth', id: 'unsloth-ai', label: 'Unsloth MLX', icon: '🦥', port: 8888 }
+      ]) {
         const es = n[eng.key] || {};
         if (!(es.available || es.starting || es.installed || n.preferredLocalEngine === eng.key)) continue;
         const activeEng = String(matN?.activeEngine || '').toLowerCase();
@@ -660,7 +676,8 @@
 
     const MACHINE_BLOCK_GAP = 56;
     const totalStackH = machinePrepared.reduce((acc, item) => acc + item.blockHeight, 0) + Math.max(0, machinePrepared.length - 1) * MACHINE_BLOCK_GAP;
-    let cursorY = machinePrepared.length === 1 ? Math.max(110, 380 - machinePrepared[0].blockHeight / 2) : Math.max(48, Math.round((WORLD_H - totalStackH) / 2));
+    const dynamicWorldH = Math.max(WORLD_H, totalStackH + 160);
+    let cursorY = machinePrepared.length === 1 ? Math.max(110, 380 - machinePrepared[0].blockHeight / 2) : Math.max(48, Math.round((dynamicWorldH - totalStackH) / 2));
 
     machinePrepared.forEach(({ n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm, services, blockHeight }) => {
       const mFlows = n.online ? freshFlows.filter((f) => f.fromNodeId === n.nodeId || f.toNodeId === n.nodeId) : [];

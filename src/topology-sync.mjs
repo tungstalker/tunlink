@@ -90,6 +90,81 @@ function sanitizeEngineSummary(eng) {
   };
 }
 
+function sanitizeDetectedEngines(list) {
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const out = [];
+  for (const e of list.slice(0, 8)) {
+    if (!e || typeof e !== 'object') continue;
+    const type = String(e.type || '').trim().toLowerCase();
+    if (!type) continue;
+    out.push({
+      type,
+      installed: Boolean(e.installed),
+      running: Boolean(e.running),
+      managed_by_tunlink: Boolean(e.managed_by_tunlink),
+      ...(Number(e.port) > 0 ? { port: Number(e.port) } : {}),
+      ...(e.base_url ? { base_url: String(e.base_url).trim().slice(0, 160) } : {}),
+      ...(e.api_format ? { api_format: String(e.api_format).trim().slice(0, 24) } : {}),
+      installed_models: Array.isArray(e.installed_models) ? e.installed_models.map((m) => String(m || '').trim()).filter(Boolean).slice(0, 24) : [],
+      active_models: Array.isArray(e.active_models) ? e.active_models.map((m) => String(m || '').trim()).filter(Boolean).slice(0, 8) : [],
+      max_concurrency: Math.max(1, Math.min(64, Number(e.max_concurrency) || 1))
+    });
+  }
+  return out;
+}
+
+function sanitizeDiskSummary(disk) {
+  if (!disk || typeof disk !== 'object') return null;
+  const pickDrive = (d) => {
+    if (!d || typeof d !== 'object') return null;
+    const totalGb = Number(d.totalGb || 0);
+    if (!Number.isFinite(totalGb) || totalGb <= 0) return null;
+    return {
+      mount: String(d.mount || '/').slice(0, 32),
+      freeGb: Number(d.freeGb || 0),
+      totalGb,
+      usedGb: Number(d.usedGb || 0),
+      usedPercent: Math.max(0, Math.min(100, Number(d.usedPercent || 0)))
+    };
+  };
+  const primary = pickDrive(disk.primary);
+  const drives = Array.isArray(disk.drives) ? disk.drives.slice(0, 6).map(pickDrive).filter(Boolean) : (primary ? [primary] : []);
+  if (!primary && drives.length === 0) return null;
+  return {
+    primary: primary || drives[0] || null,
+    drives,
+    totalFreeGb: Number(disk.totalFreeGb || 0),
+    totalGb: Number(disk.totalGb || 0)
+  };
+}
+
+function sanitizeTelemetrySummary(source) {
+  const t = source?.telemetry && typeof source.telemetry === 'object' ? source.telemetry : null;
+  const disk = sanitizeDiskSummary(t?.disk || source?.disk);
+  const ramTotalGb = Number(t?.ramTotalGb ?? source?.ram?.totalGb ?? source?.ramGb ?? 0);
+  const ramUsedGb = Number(t?.ramUsedGb ?? source?.ram?.usedGb ?? 0);
+  const ramPercent = t?.ramPercent != null
+    ? Number(t.ramPercent)
+    : (ramTotalGb > 0 && ramUsedGb > 0 ? Math.round((ramUsedGb / ramTotalGb) * 100) : null);
+  const cpuPercent = t?.cpuPercent != null && Number.isFinite(Number(t.cpuPercent)) ? Number(t.cpuPercent) : null;
+  const cpuTempC = t?.cpuTempC != null && Number.isFinite(Number(t.cpuTempC)) ? Number(t.cpuTempC) : null;
+  const cpuCores = Number(t?.cpuCores ?? source?.cpu?.cores ?? 0) || 0;
+  const uptimeSec = Number(t?.uptimeSec ?? source?.uptimeSec ?? 0) || 0;
+  if (!t && !disk && ramUsedGb <= 0 && cpuPercent == null && uptimeSec <= 0) return undefined;
+  return {
+    ...(cpuPercent != null ? { cpuPercent } : {}),
+    ...(cpuTempC != null ? { cpuTempC } : {}),
+    ...(cpuCores > 0 ? { cpuCores } : {}),
+    ...(ramTotalGb > 0 ? { ramTotalGb } : {}),
+    ...(ramUsedGb > 0 ? { ramUsedGb } : {}),
+    ...(ramPercent != null ? { ramPercent } : {}),
+    ...(uptimeSec > 0 ? { uptimeSec } : {}),
+    ...(disk ? { disk } : {}),
+    ...(t?.battery && typeof t.battery === 'object' ? { battery: { percent: Number(t.battery.percent || 0), charging: Boolean(t.battery.charging) } } : {}),
+    ...(t?.gpu && typeof t.gpu === 'object' ? { gpu: { name: String(t.gpu.name || '').slice(0, 80), utilPercent: t.gpu.utilPercent ?? null, tempC: t.gpu.tempC ?? null, vramUsedGb: t.gpu.vramUsedGb ?? null, vramTotalGb: t.gpu.vramTotalGb ?? null } } : {})
+  };
+}
+
 function sanitizeAgentsAndClis(source) {
   const agents = {};
   const cliSet = new Set();
@@ -194,6 +269,11 @@ export function sanitizeSwarmMemberSnapshot(live, peerCfg = {}, slot = null) {
   const basalt = sanitizeEngineSummary(live?.basalt);
   const magnitude = sanitizeEngineSummary(live?.magnitude);
   const unsloth = sanitizeEngineSummary(live?.unsloth);
+  const detectedEngines = sanitizeDetectedEngines(live?.detected_engines);
+  const telemetry = sanitizeTelemetrySummary(live);
+  const uptimeSec = Number(telemetry?.uptimeSec ?? live?.uptimeSec ?? 0) || 0;
+  const ramUsedGb = Number(telemetry?.ramUsedGb ?? live?.ram?.usedGb ?? 0) || 0;
+  const ramFreeGb = Number(live?.ram?.freeGb ?? (ramGb > 0 && ramUsedGb > 0 ? Math.max(0, Math.round((ramGb - ramUsedGb) * 10) / 10) : 0)) || 0;
   const aiPoolSummary = sanitizeAiPoolSummary(live?.aiPoolSummary);
   const capabilities = Array.isArray(live?.capabilities)
     ? live.capabilities.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 24)
@@ -225,6 +305,10 @@ export function sanitizeSwarmMemberSnapshot(live, peerCfg = {}, slot = null) {
     ...(gpus.length > 0 ? { gpus } : {}),
     ...(monitors.length > 0 ? { monitors, monitorCount } : (monitorCount > 0 ? { monitorCount } : {})),
     ramGb,
+    ...(ramGb > 0 ? { ram: { totalGb: ramGb, ...(ramUsedGb > 0 ? { usedGb: ramUsedGb, freeGb: ramFreeGb } : {}) } } : {}),
+    ...(uptimeSec > 0 ? { uptimeSec } : {}),
+    ...(telemetry ? { telemetry, ...(telemetry.disk ? { disk: telemetry.disk } : {}) } : {}),
+    ...(detectedEngines.length > 0 ? { detected_engines: detectedEngines } : {}),
     ...(clis.length > 0 ? { clis } : {}),
     ...(Object.keys(agents).length > 0 ? { agents } : {}),
     ...(strata ? { strata } : {}),
@@ -272,6 +356,9 @@ export function normalizeKnownPeerRecord(m, nid) {
   const basalt = sanitizeEngineSummary(m?.basalt);
   const magnitude = sanitizeEngineSummary(m?.magnitude);
   const unsloth = sanitizeEngineSummary(m?.unsloth);
+  const detectedEngines = sanitizeDetectedEngines(m?.detected_engines);
+  const telemetry = sanitizeTelemetrySummary(m);
+  const uptimeSec = Number(telemetry?.uptimeSec ?? m?.uptimeSec ?? 0) || 0;
   const aiPoolSummary = sanitizeAiPoolSummary(m?.aiPoolSummary);
   const capabilities = Array.isArray(m?.capabilities)
     ? m.capabilities.map((c) => String(c || '').trim()).filter(Boolean).slice(0, 24)
@@ -300,6 +387,9 @@ export function normalizeKnownPeerRecord(m, nid) {
     ...(gpus.length > 0 ? { gpus } : {}),
     ...(monitors.length > 0 ? { monitors, monitorCount } : (monitorCount > 0 ? { monitorCount } : {})),
     ...(ramGb > 0 ? { ramGb } : {}),
+    ...(uptimeSec > 0 ? { uptimeSec } : {}),
+    ...(telemetry ? { telemetry, ...(telemetry.disk ? { disk: telemetry.disk } : {}) } : {}),
+    ...(detectedEngines.length > 0 ? { detected_engines: detectedEngines } : {}),
     ...(clis.length > 0 ? { clis } : {}),
     ...(Object.keys(agents).length > 0 ? { agents } : {}),
     ...(strata ? { strata } : {}),
@@ -376,6 +466,11 @@ export function hydrateHubSiblingNode(sibId, kp, {
   const basalt = hydrateEngine(kp?.basalt);
   const magnitude = hydrateEngine(kp?.magnitude);
   const unsloth = hydrateEngine(kp?.unsloth);
+  const detectedEngines = sanitizeDetectedEngines(kp?.detected_engines);
+  const telemetry = sanitizeTelemetrySummary(kp);
+  const uptimeSec = Number(telemetry?.uptimeSec ?? kp?.uptimeSec ?? 0) || 0;
+  const ramUsedGb = Number(telemetry?.ramUsedGb ?? kp?.ram?.usedGb ?? 0) || 0;
+  const ramFreeGb = Number(kp?.ram?.freeGb ?? (ramGb > 0 && ramUsedGb > 0 ? Math.max(0, Math.round((ramGb - ramUsedGb) * 10) / 10) : 0)) || 0;
 
   return {
     nodeId: sibId,
@@ -424,7 +519,10 @@ export function hydrateHubSiblingNode(sibId, kp, {
     ...(Number(kp?.maxContext || 0) > 0 ? { maxContext: Number(kp.maxContext) } : {}),
     ...(kp?.aiPoolSummary ? { aiPoolSummary: kp.aiPoolSummary } : {}),
     ramGb,
-    ...(ramGb > 0 ? { ram: { totalGb: ramGb } } : {}),
+    ...(ramGb > 0 ? { ram: { totalGb: ramGb, ...(ramUsedGb > 0 ? { usedGb: ramUsedGb, freeGb: ramFreeGb } : {}) } } : {}),
+    ...(uptimeSec > 0 ? { uptimeSec } : {}),
+    ...(telemetry ? { telemetry, ...(telemetry.disk ? { disk: telemetry.disk } : {}) } : {}),
+    ...(detectedEngines.length > 0 ? { detected_engines: detectedEngines } : {}),
     gpu: (vramGb > 0 || gpuName || gpus.length > 0)
       ? {
           name: gpuName || 'GPU',

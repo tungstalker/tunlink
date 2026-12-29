@@ -554,7 +554,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.285';
+let APP_VERSION = '5.25.286';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -14094,6 +14094,9 @@ async function handleRequestInner(req, res) {
       if (!webCtx.ok && req.method === 'GET' && pathname === '/api/matrix' && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-matrix', controlDenied: false };
       }
+      if (!webCtx.ok && req.method === 'GET' && pathname === '/api/mesh/telemetry' && isSwarmPeerAuthorized(req)) {
+        webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-telemetry', controlDenied: false };
+      }
       if (!webCtx.ok && req.method === 'GET' && pathname === '/api/machine/readiness' && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-readiness', controlDenied: false };
       }
@@ -14403,7 +14406,7 @@ async function handleRequestInner(req, res) {
           pinVisible: allowPin,
           pairPassword: allowPin ? config.pairPassword : '',
           controlPin: allowPin ? config.controlPin : '',
-          controlPermissions: listControlPermissions(config, discovery.getTrustedNodes()),
+          controlPermissions: listControlPermissions(config, [...discovery.getTrustedNodes(), ...getHubSiblingNodes(discovery.getTrustedNodes())]),
           preferredLocalEngine: config.preferredLocalEngine || 'auto',
           strataIdleAutoStopMin: getStrataIdleAutoStopMin(),
           inboxDir: config.inboxDir,
@@ -18977,7 +18980,7 @@ async function handleRequestInner(req, res) {
           pinVisible: allowPin,
           controlPin: allowPin ? config.controlPin : '',
           pairPassword: allowPin ? config.pairPassword : '',
-          permissions: listControlPermissions(config, discovery.getTrustedNodes())
+          permissions: listControlPermissions(config, [...discovery.getTrustedNodes(), ...getHubSiblingNodes(discovery.getTrustedNodes())])
         }, pinCors);
       }
 
@@ -19043,7 +19046,7 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, {
           ok: true,
           entry: result.entry,
-          permissions: listControlPermissions(config, discovery.getTrustedNodes())
+          permissions: listControlPermissions(config, [...discovery.getTrustedNodes(), ...getHubSiblingNodes(discovery.getTrustedNodes())])
         }, pinCors);
       }
 
@@ -19069,7 +19072,7 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, {
           ok: true,
           entry: out.entry,
-          permissions: listControlPermissions(config, discovery.getTrustedNodes())
+          permissions: listControlPermissions(config, [...discovery.getTrustedNodes(), ...getHubSiblingNodes(discovery.getTrustedNodes())])
         }, pinCors);
       }
 
@@ -19115,7 +19118,7 @@ async function handleRequestInner(req, res) {
           removed: result.removed,
           rotated,
           targetRotated,
-          permissions: listControlPermissions(config, discovery.getTrustedNodes())
+          permissions: listControlPermissions(config, [...discovery.getTrustedNodes(), ...getHubSiblingNodes(discovery.getTrustedNodes())])
         }, pinCors);
       }
 
@@ -19865,7 +19868,21 @@ async function handleRequestInner(req, res) {
         const nodeId = url.searchParams.get('nodeId') || config.nodeId;
         const resolved = findLinkedTarget(nodeId, null);
         if (!resolved) {
-          const kp = typeof swarm?.getKnownPeer === 'function' ? swarm.getKnownPeer(nodeId) : null;
+          const kp = typeof swarm?.getKnownPeer === 'function' ? swarm.getKnownPeer(nodeId) : findKnownHubPeer(nodeId);
+          if (kp?.hubNodeId) {
+            const hubResolved = findLinkedTarget(kp.hubNodeId, null);
+            if (hubResolved && !hubResolved.isSelf && hubResolved.node?.online) {
+              try {
+                const viaRes = await peerFetch(hubResolved, `/api/mesh/telemetry?nodeId=${encodeURIComponent(nodeId)}`, { timeoutMs: 8000 });
+                if (viaRes.ok) {
+                  const viaData = await parseRemoteJsonSafe(viaRes, '');
+                  if (viaData && typeof viaData === 'object' && !viaData.unsupported) {
+                    return sendJson(res, 200, { ...viaData, viaHub: true, nodeId: kp.nodeId || nodeId });
+                  }
+                }
+              } catch {}
+            }
+          }
           if (kp) {
             return sendJson(res, 200, {
               ok: true,
