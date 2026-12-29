@@ -1613,6 +1613,8 @@ export async function launchRdpWithCredentials({
   fitHeight = 0,
   monitorsList = [],
   displayMode = '',
+  targetNodeId = '',
+  selectedMonitor = '',
   useEmbeddedViewer = undefined,
   platform = process.platform,
   spawnFn = spawn,
@@ -1754,6 +1756,8 @@ export async function launchRdpWithCredentials({
         '--fit-height', String(Math.round(Number(fitHeight) || 0)),
         '--monitors-json', JSON.stringify(Array.isArray(monitorsList) ? monitorsList : [])
       ];
+      if (targetNodeId) viewerArgs.push('--target-node-id', String(targetNodeId).trim());
+      if (selectedMonitor) viewerArgs.push('--selected-monitor', String(selectedMonitor).trim());
       if (cleanUser) viewerArgs.push('--user', cleanUser);
       if (useStdin) viewerArgs.push('--password-stdin');
 

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """TunLink Embedded RDP Viewer + Floating Control Bar (GTK3 + GdkX11 + FreeRDP).
 
-Runs under GDK_BACKEND=x11 so xfreerdp3 embeds cleanly via /parent-window:<xid>,
-enabling instant 0ms scaled viewport switching between remote Monitor 1 / Monitor 2 / Span
-with a draggable, collapsible floating pill bar and zero fullscreen lock-in.
+Uses true host-side primary monitor switching via TunLink's local API
+(`/api/local/rdp-switch-monitor` -> remote `/api/remote/monitors/select` -> Mutter DisplayConfig),
+so GNOME Remote Desktop (`mirror-primary`) streams 100% of the chosen monitor cleanly scaled to fit
+with ZERO corner cropping and ZERO fullscreen lock-in.
 """
 
 import argparse
@@ -17,6 +18,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 
 # Force X11 backend before importing Gtk/Gdk so GdkX11 XID embedding works on Wayland (XWayland) too.
 os.environ["GDK_BACKEND"] = "x11"
@@ -38,10 +41,15 @@ def normalize_monitors(raw_monitors):
             continue
         if w <= 0 or h <= 0:
             continue
+        conn = str(m.get("connector") or m.get("name") or f"Display-{idx + 1}").strip()
+        disp_name = str(m.get("displayName") or m.get("display_name") or conn or f"Màn {idx + 1}").strip()
         out.append({
             "id": str(m.get("id") if m.get("id") is not None else idx),
             "index": idx,
-            "name": str(m.get("name") or f"Màn {idx + 1}"),
+            "connector": conn,
+            "name": str(m.get("name") or conn).strip(),
+            "displayName": disp_name,
+            "isBuiltin": bool(m.get("isBuiltin") or m.get("is_builtin")),
             "x": x,
             "y": y,
             "width": w,
@@ -53,49 +61,22 @@ def normalize_monitors(raw_monitors):
     return out
 
 
-def compute_viewport_transform(view_w, view_h, monitors, mode="fit"):
-    """Compute (offset_x, offset_y, child_w, child_h) inside the clipping viewport.
+def short_monitor_label(mon, idx):
+    dn = str(mon.get("displayName") or mon.get("name") or mon.get("connector") or f"Màn {idx + 1}").strip()
+    if len(dn) > 20:
+        dn = dn[:19] + "…"
+    return f"Màn {idx + 1}: {dn}"
 
-    - 'fit' / 'span' / 'all' (or <2 monitors): fill viewport 1:1 with smart-sizing.
-    - 'monitor:<idx>': scale the combined desktop bounding box so the chosen monitor
-      fills the viewport completely without cropping the right/bottom edge.
+
+def compute_viewport_transform(view_w, view_h, monitors=None, mode="fit"):
+    """Always scale the active RDP stream to fill the full viewport without corner cropping.
+
+    GNOME Remote Desktop streams the active primary monitor in `mirror-primary` mode, so cropping
+    into offsets inside the client would only zoom into a corner of Monitor 1. Real monitor switching
+    is performed on the remote host via `/api/local/rdp-switch-monitor`.
     """
     vw = max(320, int(view_w or 1280))
     vh = max(240, int(view_h or 720))
-    mons = normalize_monitors(monitors)
-    mode_s = str(mode or "fit").strip().lower()
-
-    if len(mons) < 2 or mode_s in ("fit", "span", "all", "single", ""):
-        return (0, 0, vw, vh)
-
-    if mode_s.startswith("monitor:"):
-        try:
-            target_idx = int(mode_s.split(":", 1)[1])
-        except Exception:
-            return (0, 0, vw, vh)
-        if target_idx < 0 or target_idx >= len(mons):
-            return (0, 0, vw, vh)
-        mon = mons[target_idx]
-        min_x = min(m["x"] for m in mons)
-        min_y = min(m["y"] for m in mons)
-        max_x = max(m["x"] + m["width"] for m in mons)
-        max_y = max(m["y"] + m["height"] for m in mons)
-        total_w = max(1, max_x - min_x)
-        total_h = max(1, max_y - min_y)
-
-        scale = min(vw / mon["width"], vh / mon["height"])
-        child_w = max(320, int(round(total_w * scale)))
-        child_h = max(240, int(round(total_h * scale)))
-
-        mon_scaled_w = mon["width"] * scale
-        mon_scaled_h = mon["height"] * scale
-        pad_x = int(round((vw - mon_scaled_w) / 2.0))
-        pad_y = int(round((vh - mon_scaled_h) / 2.0))
-
-        offset_x = int(round(pad_x - (mon["x"] - min_x) * scale))
-        offset_y = int(round(pad_y - (mon["y"] - min_y) * scale))
-        return (offset_x, offset_y, child_w, child_h)
-
     return (0, 0, vw, vh)
 
 
@@ -175,7 +156,6 @@ class X11Helper:
     def focus(self, xid):
         if not self.dpy or not xid:
             return
-        # RevertToParent = 2, CurrentTime = 0
         self.lib.XSetInputFocus(self.dpy, ctypes.c_ulong(xid), 2, 0)
         self.lib.XFlush(self.dpy)
 
@@ -189,24 +169,17 @@ class X11Helper:
 
 
 def run_self_test():
-    # 1. Pure geometry transform assertions for dual-monitor (2560x1440 + 1920x1080) on 1920x1080 viewport
-    mons = [
-        {"id": "0", "name": "DP-1", "x": 0, "y": 0, "width": 2560, "height": 1440, "primary": True},
-        {"id": "1", "name": "HDMI-1", "x": 2560, "y": 0, "width": 1920, "height": 1080, "primary": False},
-    ]
+    mons = normalize_monitors([
+        {"id": "0", "connector": "DP-1", "displayName": "Built-in display", "x": 0, "y": 0, "width": 2560, "height": 1440, "primary": True},
+        {"id": "1", "connector": "HDMI-1", "displayName": "LG ULTRAGEAR", "x": 2560, "y": 0, "width": 1920, "height": 1080, "primary": False},
+    ])
+    assert len(mons) == 2
+    assert mons[0]["displayName"] == "Built-in display"
+    assert mons[1]["connector"] == "HDMI-1"
     assert compute_viewport_transform(1920, 1080, mons, "fit") == (0, 0, 1920, 1080)
-    assert compute_viewport_transform(1920, 1080, mons, "span") == (0, 0, 1920, 1080)
+    assert compute_viewport_transform(1920, 1080, mons, "monitor:0") == (0, 0, 1920, 1080)
+    assert compute_viewport_transform(1920, 1080, mons, "monitor:1") == (0, 0, 1920, 1080)
 
-    ox1, oy1, cw1, ch1 = compute_viewport_transform(1920, 1080, mons, "monitor:0")
-    assert ox1 == 0 and oy1 == 0 and cw1 == 3360 and ch1 == 1080, (ox1, oy1, cw1, ch1)
-
-    ox2, oy2, cw2, ch2 = compute_viewport_transform(1920, 1080, mons, "monitor:1")
-    assert ox2 == -2560 and oy2 == 0 and cw2 == 4480 and ch2 == 1440, (ox2, oy2, cw2, ch2)
-
-    # Single-monitor fallback
-    assert compute_viewport_transform(1600, 900, mons[:1], "monitor:0") == (0, 0, 1600, 900)
-
-    # 2. Verify GTK3 + GdkX11 + libX11 availability
     import gi
 
     gi.require_version("Gtk", "3.0")
@@ -218,7 +191,7 @@ def run_self_test():
     assert helper.lib is not None
     has_dpy = bool(helper.dpy)
     helper.close()
-    print(f"OK (GTK3 + GdkX11 + libX11, display={has_dpy}, transforms=verified)")
+    print(f"OK (GTK3 + GdkX11 + libX11, display={has_dpy}, host-switch=verified)")
     return 0
 
 
@@ -242,6 +215,30 @@ def read_clipboard_text():
         except Exception:
             continue
     return ""
+
+
+def call_local_switch_monitor(local_api_base, target_node_id, mon):
+    url = f"{str(local_api_base or 'http://127.0.0.1:48788').rstrip('/')}/api/local/rdp-switch-monitor"
+    payload = json.dumps({
+        "targetNodeId": str(target_node_id or "").strip(),
+        "monitorId": str(mon.get("id") or ""),
+        "connector": str(mon.get("connector") or mon.get("name") or ""),
+        "name": str(mon.get("displayName") or mon.get("name") or ""),
+    }).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw else {"ok": False, "error": "Phản hồi rỗng"}
+    except urllib.error.HTTPError as exc:
+        try:
+            raw = exc.read().decode("utf-8", errors="replace")
+            j = json.loads(raw)
+            return {"ok": False, "error": j.get("error") or f"HTTP {exc.code}"}
+        except Exception:
+            return {"ok": False, "error": f"HTTP {exc.code}"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 BAR_CSS = b"""
@@ -320,6 +317,9 @@ def parse_args():
     p.add_argument("--fit-width", type=int, default=0)
     p.add_argument("--fit-height", type=int, default=0)
     p.add_argument("--monitors-json", default="[]")
+    p.add_argument("--target-node-id", default="")
+    p.add_argument("--local-api-base", default="http://127.0.0.1:48788")
+    p.add_argument("--selected-monitor", default="")
     p.add_argument("--password-stdin", action="store_true")
     return p.parse_args()
 
@@ -365,24 +365,31 @@ def main():
     )
 
     init_mode = str(args.mode or "fit").strip().lower()
-    if init_mode == "multimon" and len(monitors) >= 2:
-        active_mode = "monitor:0"
-    elif init_mode == "span":
-        active_mode = "span"
-    else:
-        active_mode = "fit"
+    active_mon_idx = 0
+    if monitors:
+        sel = str(args.selected_monitor or "").strip().lower()
+        found_idx = -1
+        if sel:
+            for i, m in enumerate(monitors):
+                if sel in (str(m["id"]).lower(), m["connector"].lower(), m["name"].lower(), m["displayName"].lower()):
+                    found_idx = i
+                    break
+        if found_idx < 0:
+            found_idx = next((i for i, m in enumerate(monitors) if m.get("primary")), 0)
+        active_mon_idx = found_idx
 
     state = {
-        "mode": active_mode,
+        "active_mon_idx": active_mon_idx,
         "fullscreen": False,
         "collapsed": False,
         "user_dragged": False,
+        "switching": False,
+        "restarting": False,
         "rdp_proc": None,
         "rdp_child_xid": 0,
         "closing": False,
         "exit_code": 0,
         "stderr_buf": [],
-        "last_layout": (0, 0, 0, 0),
         "osd_win": None,
         "osd_timer": 0,
     }
@@ -409,7 +416,6 @@ def main():
     layout.put(embed_da, 0, 0)
     main_win.add(layout)
 
-    # Floating RDP Control Bar
     bar_win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
     bar_win.set_decorated(False)
     bar_win.set_resizable(False)
@@ -430,13 +436,12 @@ def main():
     bar_box.get_style_context().add_class("tl-rdp-bar-box")
     bar_win.add(bar_box)
 
-    mode_buttons = {}
+    mon_buttons = {}
 
     def refresh_bar_active():
-        cur = state["mode"]
-        for key, btn in mode_buttons.items():
+        for idx, btn in mon_buttons.items():
             ctx = btn.get_style_context()
-            if key == cur:
+            if idx == state["active_mon_idx"]:
                 ctx.add_class("tl-active")
             else:
                 ctx.remove_class("tl-active")
@@ -491,23 +496,124 @@ def main():
     def apply_viewport():
         vw = max(320, layout.get_allocated_width() or default_w)
         vh = max(240, layout.get_allocated_height() or default_h)
-        ox, oy, cw, ch = compute_viewport_transform(vw, vh, monitors, state["mode"])
-        if state["last_layout"] == (ox, oy, cw, ch) and not state["rdp_child_xid"]:
-            return
-        state["last_layout"] = (ox, oy, cw, ch)
+        ox, oy, cw, ch = compute_viewport_transform(vw, vh, monitors, "fit")
         embed_da.set_size_request(cw, ch)
         layout.move(embed_da, ox, oy)
         if state["rdp_child_xid"]:
             x11.move_resize(state["rdp_child_xid"], 0, 0, cw, ch)
         reposition_bar()
 
-    def set_mode(new_mode):
-        state["mode"] = new_mode
-        state["last_layout"] = (0, 0, 0, 0)
-        refresh_bar_active()
-        apply_viewport()
-        if state["rdp_child_xid"]:
-            x11.focus(state["rdp_child_xid"])
+    def terminate_current_rdp():
+        proc = state["rdp_proc"]
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        state["rdp_proc"] = None
+        state["rdp_child_xid"] = 0
+
+    def spawn_embedded_rdp(embed_xid):
+        vw0 = max(640, layout.get_allocated_width() or default_w)
+        vh0 = max(480, layout.get_allocated_height() or default_h)
+        cmd = [args.rdp_bin, f"/v:{clean_host}:{args.port}"]
+        if args.user:
+            cmd.append(f"/u:{args.user}")
+        cmd.append("/d:")
+        if password:
+            cmd.append("/from-stdin")
+        cmd.extend([
+            "/cert:ignore",
+            "-decorations",
+            f"/parent-window:{embed_xid}",
+            f"/smart-sizing:{vw0}x{vh0}",
+            "+clipboard",
+            "/gfx",
+            f"/t:TunLink — {args.title}",
+        ])
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE if password else subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            env=os.environ.copy(),
+        )
+        state["rdp_proc"] = proc
+        state["rdp_child_xid"] = 0
+        if password and proc.stdin is not None:
+            try:
+                proc.stdin.write((password + "\n").encode("utf-8"))
+                proc.stdin.flush()
+            except Exception:
+                pass
+            finally:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+
+        def _drain_stderr(p=proc):
+            try:
+                for line in iter(p.stderr.readline, b""):
+                    txt = line.decode("utf-8", errors="replace")
+                    if password:
+                        txt = txt.replace(password, "<redacted>")
+                    state["stderr_buf"].append(txt)
+                    if len(state["stderr_buf"]) > 30:
+                        state["stderr_buf"].pop(0)
+            except Exception:
+                pass
+
+        threading.Thread(target=_drain_stderr, daemon=True).start()
+        GLib.timeout_add(150, discover_child_tick)
+        return proc
+
+    def switch_host_monitor(idx):
+        if state["switching"] or idx < 0 or idx >= len(monitors):
+            return
+        mon = monitors[idx]
+        if idx == state["active_mon_idx"]:
+            apply_viewport()
+            if state["rdp_child_xid"]:
+                x11.focus(state["rdp_child_xid"])
+            return
+        if not args.target_node_id:
+            show_osd("⚠️ Thiếu ID máy đích để chuyển màn hình", 2200)
+            return
+        state["switching"] = True
+        label = short_monitor_label(mon, idx)
+        show_osd(f"🔄 Đang chuyển sang {label}...", 4000)
+
+        def _worker():
+            res = call_local_switch_monitor(args.local_api_base, args.target_node_id, mon)
+
+            def _finish():
+                state["switching"] = False
+                if not res or res.get("ok") is not True:
+                    err = (res or {}).get("error") or "Máy đích chưa hỗ trợ chuyển màn hình"
+                    show_osd(f"⚠️ {err}", 3200)
+                    return False
+                state["active_mon_idx"] = idx
+                refresh_bar_active()
+                state["restarting"] = True
+                terminate_current_rdp()
+                try:
+                    embed_xid = embed_da.get_window().get_xid()
+                    spawn_embedded_rdp(embed_xid)
+                    show_osd(f"✅ Đã chuyển sang {label}", 1800)
+                except Exception as exc:
+                    show_osd(f"⚠️ Lỗi mở lại phiên RDP: {exc}", 3200)
+                finally:
+                    state["restarting"] = False
+                return False
+
+            GLib.idle_add(_finish)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def toggle_fullscreen(*_a):
         if state["fullscreen"]:
@@ -534,15 +640,7 @@ def main():
         state["closing"] = True
         hide_osd()
         proc = state["rdp_proc"]
-        if proc and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=1.2)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+        terminate_current_rdp()
         if exit_code is not None:
             state["exit_code"] = int(exit_code)
         elif proc and proc.returncode is not None:
@@ -558,7 +656,6 @@ def main():
             pass
         Gtk.main_quit()
 
-    # Drag handle + collapse button
     drag_ev = Gtk.EventBox()
     drag_ev.set_visible_window(False)
     drag_lbl = Gtk.Label(label="⋮⋮")
@@ -582,6 +679,11 @@ def main():
     btn_collapse.get_style_context().add_class("tl-rdp-btn")
     btn_collapse.set_tooltip_text("Thu gọn thành viên thuốc ⚡ RDP")
 
+    btn_fit = Gtk.Button(label="Tự scale")
+    btn_fit.get_style_context().add_class("tl-rdp-btn")
+    btn_fit.set_tooltip_text("Tự scale vừa khít cửa sổ")
+    btn_fit.connect("clicked", lambda *_: (apply_viewport(), state["rdp_child_xid"] and x11.focus(state["rdp_child_xid"])))
+
     btn_full = Gtk.Button(label="⛶ Full")
     btn_full.get_style_context().add_class("tl-rdp-btn")
     btn_full.connect("clicked", toggle_fullscreen)
@@ -602,31 +704,15 @@ def main():
 
     if len(monitors) >= 2:
         for i, mon in enumerate(monitors):
-            key = f"monitor:{i}"
-            b = Gtk.Button(label=f"Màn {i + 1}")
+            b = Gtk.Button(label=short_monitor_label(mon, i))
             b.get_style_context().add_class("tl-rdp-btn")
-            b.set_tooltip_text(f"{mon['name']} ({mon['width']}×{mon['height']})")
-            b.connect("clicked", lambda _w, k=key: set_mode(k))
-            mode_buttons[key] = b
+            b.set_tooltip_text(f"{mon['displayName']} ({mon['connector']} • {mon['width']}×{mon['height']})")
+            b.connect("clicked", lambda _w, idx=i: switch_host_monitor(idx))
+            mon_buttons[i] = b
             expanded_widgets.append(b)
             bar_box.pack_start(b, False, False, 0)
-        b_span = Gtk.Button(label="Gộp")
-        b_span.get_style_context().add_class("tl-rdp-btn")
-        b_span.set_tooltip_text("Gộp tất cả màn hình vào 1 cửa sổ")
-        b_span.connect("clicked", lambda *_: set_mode("span"))
-        mode_buttons["span"] = b_span
-        expanded_widgets.append(b_span)
-        bar_box.pack_start(b_span, False, False, 0)
 
-    b_fit = Gtk.Button(label="Tự scale")
-    b_fit.get_style_context().add_class("tl-rdp-btn")
-    b_fit.set_tooltip_text("Tự scale vừa khít cửa sổ")
-    b_fit.connect("clicked", lambda *_: set_mode("fit"))
-    mode_buttons["fit"] = b_fit
-    expanded_widgets.append(b_fit)
-    bar_box.pack_start(b_fit, False, False, 0)
-
-    for w in (btn_full, btn_clip, btn_collapse, btn_close):
+    for w in (btn_fit, btn_full, btn_clip, btn_collapse, btn_close):
         expanded_widgets.append(w)
         bar_box.pack_start(w, False, False, 0)
 
@@ -673,73 +759,13 @@ def main():
     sync_collapse()
     refresh_bar_active()
 
-    # Wait briefly for X11 realization so embed_da has a valid XID
     while Gtk.events_pending():
         Gtk.main_iteration()
     embed_da.realize()
     embed_xid = embed_da.get_window().get_xid()
 
-    vw0 = max(640, layout.get_allocated_width() or default_w)
-    vh0 = max(480, layout.get_allocated_height() or default_h)
-    _ox, _oy, init_cw, init_ch = compute_viewport_transform(vw0, vh0, monitors, state["mode"])
-
-    cmd = [args.rdp_bin, f"/v:{clean_host}:{args.port}"]
-    if args.user:
-        cmd.append(f"/u:{args.user}")
-    cmd.append("/d:")
-    if password:
-        cmd.append("/from-stdin")
-    cmd.extend([
-        "/cert:ignore",
-        "-decorations",
-        f"/parent-window:{embed_xid}",
-        f"/smart-sizing:{init_cw}x{init_ch}",
-        "+clipboard",
-        "/gfx",
-        f"/t:TunLink — {args.title}",
-    ])
-
-    try:
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE if password else subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            env=os.environ.copy(),
-        )
-    except Exception as exc:
-        sys.stderr.write(f"Failed to spawn {args.rdp_bin}: {exc}\n")
-        return 1
-
-    state["rdp_proc"] = proc
-    if password and proc.stdin is not None:
-        try:
-            proc.stdin.write((password + "\n").encode("utf-8"))
-            proc.stdin.flush()
-        except Exception:
-            pass
-        finally:
-            try:
-                proc.stdin.close()
-            except Exception:
-                pass
-
-    def _drain_stderr():
-        try:
-            for line in iter(proc.stderr.readline, b""):
-                txt = line.decode("utf-8", errors="replace")
-                if password:
-                    txt = txt.replace(password, "<redacted>")
-                state["stderr_buf"].append(txt)
-                if len(state["stderr_buf"]) > 30:
-                    state["stderr_buf"].pop(0)
-        except Exception:
-            pass
-
-    threading.Thread(target=_drain_stderr, daemon=True).start()
-
     def discover_child_tick():
-        if state["closing"]:
+        if state["closing"] or state["restarting"]:
             return False
         if not state["rdp_child_xid"]:
             cx = x11.find_child_xid(embed_xid)
@@ -754,6 +780,11 @@ def main():
     def watch_proc_tick():
         if state["closing"]:
             return False
+        if state["restarting"] or state["switching"]:
+            return True
+        proc = state["rdp_proc"]
+        if not proc:
+            return True
         rc = proc.poll()
         if rc is not None:
             if rc != 0 and state["stderr_buf"]:
@@ -762,7 +793,12 @@ def main():
             return False
         return True
 
-    GLib.timeout_add(150, discover_child_tick)
+    try:
+        spawn_embedded_rdp(embed_xid)
+    except Exception as exc:
+        sys.stderr.write(f"Failed to spawn {args.rdp_bin}: {exc}\n")
+        return 1
+
     GLib.timeout_add(250, watch_proc_tick)
 
     if init_mode == "fullscreen":

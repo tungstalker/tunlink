@@ -33,6 +33,30 @@ function sanitizeLoadedModels(loaded, limit = 8) {
   return out;
 }
 
+function sanitizeMonitors(monitors, limit = 8) {
+  if (!Array.isArray(monitors)) return [];
+  return monitors
+    .filter((m) => m && Number(m.width) > 0 && Number(m.height) > 0)
+    .slice(0, limit)
+    .map((m, idx) => {
+      const connector = String(m.connector || m.name || `Display-${idx + 1}`).trim().slice(0, 48);
+      const displayName = String(m.displayName || m.name || connector).trim().slice(0, 64);
+      return {
+        id: String(m.id ?? idx).slice(0, 16),
+        index: Number.isInteger(Number(m.index)) ? Number(m.index) : idx,
+        connector,
+        name: String(m.name || connector).trim().slice(0, 48),
+        displayName,
+        isBuiltin: Boolean(m.isBuiltin),
+        x: Math.round(Number(m.x) || 0),
+        y: Math.round(Number(m.y) || 0),
+        width: Math.round(Number(m.width) || 0),
+        height: Math.round(Number(m.height) || 0),
+        primary: Boolean(m.primary)
+      };
+    });
+}
+
 function sanitizeGpus(gpus, limit = 8) {
   if (!Array.isArray(gpus)) return [];
   return gpus
@@ -161,6 +185,8 @@ export function sanitizeSwarmMemberSnapshot(live, peerCfg = {}, slot = null) {
   const vramGb = Number.isFinite(vramGbRaw) && vramGbRaw > 0 ? Math.round(vramGbRaw * 10) / 10 : 0;
   const gpuName = String(live?.gpu?.name || live?.gpuName || '').trim().slice(0, 128);
   const gpus = sanitizeGpus(live?.gpu?.gpus || live?.gpus);
+  const monitors = sanitizeMonitors(live?.monitors);
+  const monitorCount = monitors.length > 0 ? monitors.length : (Number(live?.monitorCount) || 0);
   const models = sanitizeModelList(live?.ollama?.models || live?.models, 24);
   const loadedModels = sanitizeLoadedModels(live?.ollama?.loadedModels || live?.loadedModels, 8);
   const { clis, agents } = sanitizeAgentsAndClis(live || {});
@@ -197,6 +223,7 @@ export function sanitizeSwarmMemberSnapshot(live, peerCfg = {}, slot = null) {
     vramGb,
     ...(gpuName ? { gpuName } : {}),
     ...(gpus.length > 0 ? { gpus } : {}),
+    ...(monitors.length > 0 ? { monitors, monitorCount } : (monitorCount > 0 ? { monitorCount } : {})),
     ramGb,
     ...(clis.length > 0 ? { clis } : {}),
     ...(Object.keys(agents).length > 0 ? { agents } : {}),
@@ -236,6 +263,8 @@ export function normalizeKnownPeerRecord(m, nid) {
   const vramGb = Number.isFinite(vramGbRaw) && vramGbRaw > 0 ? Math.round(vramGbRaw * 10) / 10 : 0;
   const gpuName = String(m?.gpuName || m?.gpu?.name || '').trim().slice(0, 128);
   const gpus = sanitizeGpus(m?.gpus || m?.gpu?.gpus);
+  const monitors = sanitizeMonitors(m?.monitors);
+  const monitorCount = monitors.length > 0 ? monitors.length : (Number(m?.monitorCount) || 0);
   const models = sanitizeModelList(m?.models || m?.ollama?.models, 24);
   const loadedModels = sanitizeLoadedModels(m?.loadedModels || m?.ollama?.loadedModels, 8);
   const { clis, agents } = sanitizeAgentsAndClis(m || {});
@@ -269,6 +298,7 @@ export function normalizeKnownPeerRecord(m, nid) {
     ...(vramGb > 0 ? { vramGb } : {}),
     ...(gpuName ? { gpuName } : {}),
     ...(gpus.length > 0 ? { gpus } : {}),
+    ...(monitors.length > 0 ? { monitors, monitorCount } : (monitorCount > 0 ? { monitorCount } : {})),
     ...(ramGb > 0 ? { ramGb } : {}),
     ...(clis.length > 0 ? { clis } : {}),
     ...(Object.keys(agents).length > 0 ? { agents } : {}),
@@ -331,6 +361,8 @@ export function hydrateHubSiblingNode(sibId, kp, {
   const ramGb = Number(kp?.ramGb || kp?.ram?.totalGb || 0);
   const vramGb = Number(kp?.vramGb || kp?.gpu?.vramGb || 0);
   const gpus = sanitizeGpus(kp?.gpus || kp?.gpu?.gpus);
+  const monitors = sanitizeMonitors(kp?.monitors);
+  const monitorCount = monitors.length > 0 ? monitors.length : (Number(kp?.monitorCount) || 0);
   const gpuName = String(kp?.gpuName || kp?.gpu?.name || (vramGb > 0 ? 'GPU' : '')).trim();
   const kpModels = Array.isArray(kp?.models) && kp.models.length > 0
     ? kp.models.map((m) => (typeof m === 'string' ? { name: m } : m)).filter((m) => m?.name)
@@ -400,6 +432,7 @@ export function hydrateHubSiblingNode(sibId, kp, {
           ...(gpus.length > 0 ? { gpus, count: gpus.length } : {})
         }
       : undefined,
+    ...(monitors.length > 0 ? { monitors, monitorCount } : (monitorCount > 0 ? { monitorCount } : {})),
     projects: Array.isArray(kp?.projects) ? kp.projects : [],
     routeType: 'hub-relay',
     canControl: false,

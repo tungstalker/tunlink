@@ -127,7 +127,9 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
           smartSizing: Boolean(o.smartSizing),
           fitWidth: Number(o.fitWidth) || 0,
           fitHeight: Number(o.fitHeight) || 0,
-          monitorsList: Array.isArray(o.monitorsList) ? o.monitorsList : []
+          monitorsList: Array.isArray(o.monitorsList) ? o.monitorsList : [],
+          targetNodeId: String(o.targetNodeId || ''),
+          selectedMonitor: String(o.selectedMonitor || o.selectedMonitorConnector || o.selectedMonitorId || '')
         })) {
           clearTimeout(timer);
           delete pending[reqId];
@@ -624,7 +626,7 @@ def open_local_terminal(cwd_str):
                 continue
 
 
-def launch_native_rdp(host, port, username="", password="", target_name="", multi_monitor=False, span_monitors=False, fullscreen=False, monitors="", smart_sizing=False, fit_width=0, fit_height=0, monitors_list=None, display_mode=""):
+def launch_native_rdp(host, port, username="", password="", target_name="", multi_monitor=False, span_monitors=False, fullscreen=False, monitors="", smart_sizing=False, fit_width=0, fit_height=0, monitors_list=None, display_mode="", target_node_id="", selected_monitor=""):
     clean_host = (host or "").strip()
     if not clean_host or len(clean_host) > 253 or not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", clean_host):
         return {"ok": False, "verified": False, "code": "RDP_INVALID_HOST", "error": "Địa chỉ host RDP không hợp lệ."}
@@ -668,6 +670,10 @@ def launch_native_rdp(host, port, username="", password="", target_name="", mult
             "--fit-height", str(fh),
             "--monitors-json", json.dumps(monitors_list if isinstance(monitors_list, list) else []),
         ]
+        if target_node_id:
+            v_args.extend(["--target-node-id", str(target_node_id).strip()])
+        if selected_monitor:
+            v_args.extend(["--selected-monitor", str(selected_monitor).strip()])
         if clean_user:
             v_args.extend(["--user", clean_user])
         if clean_pass:
@@ -1619,6 +1625,8 @@ def main():
                 msg.get("fitHeight") or 0,
                 msg.get("monitorsList") if isinstance(msg.get("monitorsList"), list) else [],
                 disp_mode,
+                str(msg.get("targetNodeId") or ""),
+                str(msg.get("selectedMonitor") or ""),
             )
             def _rdp_worker():
                 res = launch_native_rdp(*rdp_args)

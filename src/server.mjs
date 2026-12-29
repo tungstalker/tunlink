@@ -183,6 +183,7 @@ import {
   openUrlOnMachine,
   captureScreenJpeg,
   listDesktopMonitors,
+  setPrimaryDesktopMonitor,
   sendRemoteInput,
   stopRemoteWorkers,
   MACHINE_SETTING_ACTIONS,
@@ -531,7 +532,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.262';
+let APP_VERSION = '5.25.263';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -1647,8 +1648,17 @@ async function getLocalProfile() {
   const localBrowserBackends = detectBrowserBackends();
   const localBrowserCaps = Array.isArray(localBrowserBackends.capabilities) ? localBrowserBackends.capabilities : [];
   const imageEngineSummary = await localImageEngine.getSummary().catch(() => null);
+  const monitors = await listDesktopMonitors().catch(() => []);
+  const monitorFp = monitors.map((m) => `${m.connector || m.name}:${m.displayName || ''}:${m.width}x${m.height}:${m.primary ? 1 : 0}`).join('|');
+  if (globalThis.__tunlinkLastMonitorFp && globalThis.__tunlinkLastMonitorFp !== monitorFp) {
+    console.log(`[Monitors] Thay đổi màn hình cục bộ (${monitors.length} màn): ${monitorFp}`);
+    setTimeout(() => { try { desktopTunnelClient.pushProfilesNow().catch(() => {}); } catch {} }, 150);
+  }
+  globalThis.__tunlinkLastMonitorFp = monitorFp;
   return {
     ...base,
+    monitors,
+    monitorCount: monitors.length,
     imageEngine: imageEngineSummary,
     version: APP_VERSION,
     lanUrl: `http://${base.lanIp}:${base.httpPort}`,
@@ -6587,6 +6597,7 @@ function isPinSensitivePath(pathname) {
     p === '/api/local/launch-rdp' ||
     p === '/api/local/launch-rustdesk' ||
     p === '/api/local/launch-glass' ||
+    p === '/api/local/rdp-switch-monitor' ||
     p === '/api/control-acl/pin' ||
     p === '/api/control-acl/grant' ||
     p === '/api/control-acl/revoke' ||
@@ -13820,7 +13831,9 @@ async function handleRequestInner(req, res) {
       '/api/local/launch-rdp',
       '/api/local/launch-rustdesk',
       '/api/local/launch-glass',
+      '/api/local/rdp-switch-monitor',
       '/api/mesh/remote/monitors',
+      '/api/mesh/remote/monitors/select',
       '/api/control-acl/pin',
       '/api/control-acl/grant',
       '/api/control-acl/revoke',
@@ -13915,6 +13928,9 @@ async function handleRequestInner(req, res) {
       }
       if (!webCtx.ok && req.method === 'GET' && pathname === '/api/machine/readiness' && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-readiness', controlDenied: false };
+      }
+      if (!webCtx.ok && (pathname === '/api/mesh/remote/monitors' || pathname === '/api/mesh/remote/monitors/select') && isSwarmPeerAuthorized(req)) {
+        webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-monitors', controlDenied: false };
       }
       if (!webCtx.ok && (pathname === '/api/gpu/fan' || pathname.startsWith('/api/image-engine/')) && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-node-api', controlDenied: false };
@@ -19624,6 +19640,8 @@ async function handleRequestInner(req, res) {
             fitHeight: rdpDisplay.fitHeight || 0,
             monitorsList,
             displayMode: rdpDisplay.displayMode,
+            targetNodeId,
+            selectedMonitor: String(body.selectedMonitor || body.selectedMonitorConnector || body.selectedMonitorId || '').trim(),
             verifyConnectivity: true,
             verifyAliveMs: tunneledViaHub ? 1800 : 1500
           });
@@ -19650,6 +19668,62 @@ async function handleRequestInner(req, res) {
               : ''
           }, pinCors);
         }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/local/rdp-switch-monitor') {
+        const pinCors = buildPinCorsHeaders(req);
+        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+          return sendJson(res, 403, { ok: false, error: 'Origin không được phép chuyển màn hình.' }, pinCors);
+        }
+        if (!isLocalRequest(req)) {
+          return sendJson(res, 403, { ok: false, error: 'Chỉ localhost trên chính máy client được phép gọi.' }, pinCors);
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const targetNodeId = String(body.targetNodeId || config.nodeId).trim();
+        const payload = {
+          monitorId: body.monitorId ?? '',
+          connector: String(body.connector || '').trim(),
+          name: String(body.name || '').trim()
+        };
+        const resolved = findLinkedTarget(targetNodeId, null);
+        if (resolved?.isSelf) {
+          return sendJson(res, 200, await setPrimaryDesktopMonitor(payload), pinCors);
+        }
+        if (resolved?.node?.online) {
+          try {
+            const rr = await peerFetch(resolved, '/api/remote/monitors/select', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+              timeoutMs: 6000
+            });
+            return sendJson(res, rr.status, await safeParseJsonResponse(rr), pinCors);
+          } catch (err) {
+            return sendJson(res, 502, { ok: false, error: err?.message || 'Lỗi chuyển màn trên máy đích.' }, pinCors);
+          }
+        }
+        const activeSwarmId = getActiveSwarmId(config);
+        const trustedNodes = discovery.getTrustedNodes();
+        const hubNodeId = resolveSwarmHostNodeId(config, activeSwarmId, trustedNodes);
+        const hubPeer = hubNodeId && hubNodeId !== config.nodeId ? config.trustedPeers?.[hubNodeId] : null;
+        if (hubPeer) {
+          try {
+            const hr = await peerFetch(
+              { isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null },
+              '/api/mesh/remote/monitors/select',
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ targetNodeId, ...payload }),
+                timeoutMs: 7000
+              }
+            );
+            return sendJson(res, hr.status, await safeParseJsonResponse(hr), pinCors);
+          } catch (err) {
+            return sendJson(res, 502, { ok: false, error: err?.message || 'Lỗi chuyển màn qua Hub.' }, pinCors);
+          }
+        }
+        return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích để chuyển màn hình.' }, pinCors);
       }
 
       if (req.method === 'POST' && pathname === '/api/local/launch-glass') {
@@ -21545,6 +21619,78 @@ async function handleRequestInner(req, res) {
           return sendJson(res, 200, { ok: true, monitors: [] });
         } catch {
           return sendJson(res, 200, { ok: true, monitors: [] });
+        }
+      }
+
+      // Remote Desktop Monitor Switch (set active primary monitor on target machine)
+      if (req.method === 'POST' && pathname === '/api/mesh/remote/monitors/select') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const nodeId = String(body.targetNodeId || body.nodeId || config.nodeId).trim();
+        const payload = {
+          monitorId: body.monitorId ?? '',
+          connector: String(body.connector || '').trim(),
+          name: String(body.name || '').trim()
+        };
+        const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved && nodeId && nodeId !== config.nodeId) {
+          const activeSwarmId = getActiveSwarmId(config);
+          const trustedNodes = discovery.getTrustedNodes();
+          const hubNodeId = resolveSwarmHostNodeId(config, activeSwarmId, trustedNodes);
+          const hubPeer = hubNodeId && hubNodeId !== config.nodeId ? config.trustedPeers?.[hubNodeId] : null;
+          if (hubPeer) {
+            try {
+              const hr = await peerFetch(
+                { isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null },
+                '/api/mesh/remote/monitors/select',
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ targetNodeId: nodeId, ...payload }),
+                  timeoutMs: 7000
+                }
+              );
+              return sendJson(res, hr.status, await safeParseJsonResponse(hr));
+            } catch (err) {
+              return sendJson(res, 502, { ok: false, error: err?.message || 'Lỗi chuyển màn qua Hub.' });
+            }
+          }
+          return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
+        }
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
+        if (resolved.isSelf) {
+          return sendJson(res, 200, await setPrimaryDesktopMonitor(payload));
+        }
+        if (!resolved.node?.online) {
+          return sendJson(res, 503, { ok: false, error: `Máy "${resolved.node?.nodeName || nodeId}" đang offline.` });
+        }
+        if (resolved.node?.controlAclSupported && resolved.node?.callerControlAllowed !== true) {
+          try {
+            const aclRes = await peerFetch(resolved, '/api/control-acl/status', { timeoutMs: 4000 });
+            if (aclRes.ok) {
+              const aclData = await aclRes.json().catch(() => ({}));
+              if (aclData.allowed === false) {
+                return sendJson(res, 403, {
+                  ok: false,
+                  code: 'CONTROL_PERMISSION_REQUIRED',
+                  scope: 'remote.rdp',
+                  targetNodeId: resolved.node.nodeId,
+                  targetNodeName: resolved.node.nodeName || resolved.node.nodeId,
+                  error: `Máy "${resolved.node.nodeName || resolved.node.nodeId}" chưa cấp quyền điều khiển.`
+                });
+              }
+            }
+          } catch {}
+        }
+        try {
+          const rr = await peerFetch(resolved, '/api/remote/monitors/select', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            timeoutMs: 6000
+          });
+          return sendJson(res, rr.status, await safeParseJsonResponse(rr));
+        } catch (err) {
+          return sendJson(res, 502, { ok: false, error: err?.message || 'Không gọi được /api/remote/monitors/select trên máy đích.' });
         }
       }
 
@@ -24262,6 +24408,24 @@ async function handleRequestInner(req, res) {
               }
             } catch {}
           }
+          const selMonId = body.selectedMonitorId !== undefined ? String(body.selectedMonitorId).trim() : '';
+          const selMonConn = String(body.selectedMonitorConnector || '').trim();
+          if (selMonId || selMonConn) {
+            try {
+              const selPayload = { monitorId: selMonId, connector: selMonConn };
+              const selRes = resolved.isSelf
+                ? await setPrimaryDesktopMonitor(selPayload)
+                : await peerFetch(resolved, '/api/remote/monitors/select', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(selPayload),
+                    timeoutMs: 5000
+                  }).then((r) => r.json()).catch(() => null);
+              if (Array.isArray(selRes?.monitors) && selRes.monitors.length > 0) {
+                monitorsList = selRes.monitors;
+              }
+            } catch {}
+          }
           const extraQs = `${rdpDisplay.multiMonitor ? '&multimon=1' : ''}${rdpDisplay.spanMonitors ? '&span=1' : ''}`;
           const rdpFileUrl = `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(resolvedNodeId)}&host=${encodeURIComponent(host)}&port=${encodeURIComponent(String(port))}&username=${encodeURIComponent(username)}${extraQs}`;
           if (clientSideOnly || resolved.isSelf) {
@@ -24279,6 +24443,8 @@ async function handleRequestInner(req, res) {
               password,
               autoLogin: Boolean(username && password),
               ...rdpDisplay,
+              targetNodeId: resolvedNodeId,
+              selectedMonitor: selMonConn || selMonId,
               monitorsList,
               rdpFileReady: true,
               rdpFileUrl,
@@ -30134,6 +30300,18 @@ async function handleRequestInner(req, res) {
       // Remote Desktop Monitor List & Screen Capture & Input on THIS machine
       if (req.method === 'GET' && pathname === '/api/remote/monitors') {
         return sendJson(res, 200, { ok: true, monitors: await listDesktopMonitors({ force: url.searchParams.get('force') === '1' }) });
+      }
+      if (req.method === 'POST' && pathname === '/api/remote/monitors/select') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await setPrimaryDesktopMonitor({
+          monitorId: body.monitorId ?? '',
+          connector: String(body.connector || '').trim(),
+          name: String(body.name || '').trim()
+        });
+        if (out?.ok) {
+          setTimeout(() => { try { desktopTunnelClient.pushProfilesNow().catch(() => {}); } catch {} }, 100);
+        }
+        return sendJson(res, out?.ok ? 200 : 400, out);
       }
       if (req.method === 'GET' && pathname === '/api/remote/screen') {
         const quality = url.searchParams.get('quality') || '60';

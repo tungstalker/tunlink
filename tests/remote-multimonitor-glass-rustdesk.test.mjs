@@ -4,7 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 
-import { parseXrandrMonitors, resolveMonitorRect } from '../src/control.mjs';
+import { parseXrandrMonitors, resolveMonitorRect, parseMutterMonitorsState } from '../src/control.mjs';
+import {
+  sanitizeSwarmMemberSnapshot,
+  normalizeKnownPeerRecord,
+  hydrateHubSiblingNode
+} from '../src/topology-sync.mjs';
 import { WaylandRdpBridge } from '../src/wayland-rdp-bridge.mjs';
 import http from 'node:http';
 import net from 'node:net';
@@ -594,4 +599,56 @@ test('v5.25.257 wires /api/glass/magic-link, GLASS_NEEDS_WEBRTC_OR_VPN, remoteWe
   assert.match(viewerPy, /compute_viewport_transform/);
   assert.match(viewerPy, /Tắt RDP/);
   assert.match(viewerPy, /Thoát Full/);
+});
+
+test('parseMutterMonitorsState and topology-sync preserve monitor count, names, and hot-plug updates', () => {
+  const singleRaw = JSON.stringify({
+    serial: 1,
+    monitors: [{ id: '0', connector: 'eDP-1', displayName: 'Built-in display', isBuiltin: true, x: 0, y: 0, width: 1920, height: 1200, scale: 1, primary: true }]
+  });
+  const single = parseMutterMonitorsState(singleRaw);
+  assert.equal(single.length, 1);
+  assert.equal(single[0].displayName, 'Built-in display');
+  assert.equal(single[0].connector, 'eDP-1');
+  assert.equal(single[0].isBuiltin, true);
+
+  const dualRaw = JSON.stringify({
+    serial: 2,
+    monitors: [
+      { id: '0', connector: 'eDP-1', displayName: 'Built-in display', isBuiltin: true, x: 0, y: 0, width: 1920, height: 1200, scale: 1, primary: true },
+      { id: '1', connector: 'DP-1', displayName: 'LG ULTRAGEAR', isBuiltin: false, x: 1920, y: 0, width: 2560, height: 1440, scale: 1, primary: false }
+    ]
+  });
+  const dual = parseMutterMonitorsState(dualRaw);
+  assert.equal(dual.length, 2);
+  assert.equal(dual[1].displayName, 'LG ULTRAGEAR');
+  assert.equal(dual[1].connector, 'DP-1');
+
+  const snap = sanitizeSwarmMemberSnapshot({ nodeId: 'n1', nodeName: '3080', online: true, monitors: dual, monitorCount: 2 });
+  assert.equal(snap.monitorCount, 2);
+  assert.equal(snap.monitors.length, 2);
+  assert.equal(snap.monitors[1].displayName, 'LG ULTRAGEAR');
+
+  const kp = normalizeKnownPeerRecord(snap, 'n1');
+  assert.equal(kp.monitorCount, 2);
+  assert.equal(kp.monitors[0].displayName, 'Built-in display');
+
+  const hydrated = hydrateHubSiblingNode('n1', kp, { activeSwarmId: 'sw', hubNodeId: 'hub', hubOnline: true });
+  assert.equal(hydrated.monitorCount, 2);
+  assert.equal(hydrated.monitors.length, 2);
+  assert.equal(hydrated.monitors[1].connector, 'DP-1');
+});
+
+test('v5.25.263 wires /api/remote/monitors/select, /api/local/rdp-switch-monitor, and per-monitor UI helpers', () => {
+  const serverMjs = fs.readFileSync(path.join(ROOT, 'src/server.mjs'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8');
+  const viewerPy = fs.readFileSync(path.join(ROOT, 'desktop/linux/tunlink-rdp-viewer.py'), 'utf8');
+  assert.match(serverMjs, /pathname === '\/api\/remote\/monitors\/select'/);
+  assert.match(serverMjs, /pathname === '\/api\/mesh\/remote\/monitors\/select'/);
+  assert.match(serverMjs, /pathname === '\/api\/local\/rdp-switch-monitor'/);
+  assert.match(serverMjs, /setPrimaryDesktopMonitor/);
+  assert.match(appJs, /function formatNodeMonitorsTag\(/);
+  assert.match(appJs, /function renderPerMonitorRdpMenuItems\(/);
+  assert.match(viewerPy, /\/api\/local\/rdp-switch-monitor/);
+  assert.match(viewerPy, /short_monitor_label/);
 });

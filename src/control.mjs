@@ -1026,37 +1026,326 @@ export function resolveMonitorRect(monitors = [], monitorId = '') {
   return { id: hit.id, name: hit.name, x: Number(hit.x) || 0, y: Number(hit.y) || 0, width: Number(hit.width), height: Number(hit.height) };
 }
 
+export function formatMonitorShortLabel(m = {}, fallbackIdx = 0) {
+  const dn = String(m?.displayName || m?.name || m?.connector || '').trim();
+  if (dn) return dn.length > 26 ? `${dn.slice(0, 25)}…` : dn;
+  return `Màn ${fallbackIdx + 1}`;
+}
+
+export function parseMutterMonitorsState(rawJson = '') {
+  try {
+    const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson || '{}') : rawJson;
+    const arr = Array.isArray(parsed?.monitors) ? parsed.monitors : [];
+    const out = arr
+      .filter((m) => m && Number(m.width) > 0 && Number(m.height) > 0)
+      .map((m, idx) => {
+        const connector = String(m.connector || m.name || `Display-${idx + 1}`).trim();
+        const displayName = String(m.displayName || m.display_name || connector || `Display ${idx + 1}`).trim();
+        return {
+          id: String(m.id ?? idx),
+          index: idx,
+          connector,
+          name: connector,
+          displayName,
+          vendor: String(m.vendor || '').trim(),
+          product: String(m.product || '').trim(),
+          isBuiltin: Boolean(m.isBuiltin ?? m.is_builtin),
+          x: Number(m.x) || 0,
+          y: Number(m.y) || 0,
+          width: Math.round(Number(m.width) || 0),
+          height: Math.round(Number(m.height) || 0),
+          scale: Number(m.scale) > 0 ? Number(m.scale) : 1,
+          primary: Boolean(m.primary)
+        };
+      });
+    if (out.length > 0 && !out.some((m) => m.primary)) out[0].primary = true;
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+const MUTTER_LIST_MONITORS_PY = `
+import json, gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+res = bus.call_sync(
+    "org.gnome.Mutter.DisplayConfig",
+    "/org/gnome/Mutter/DisplayConfig",
+    "org.gnome.Mutter.DisplayConfig",
+    "GetCurrentState",
+    None, None, Gio.DBusCallFlags.NONE, 1800, None
+)
+serial, monitors, logical_monitors, props = res.unpack()
+phys_map = {}
+for m in monitors:
+    (conn, vendor, product, sn), modes, mprops = m
+    cur = next((md for md in modes if md[6].get("is-current")), None)
+    phys_map[conn] = {
+        "connector": conn,
+        "vendor": vendor or "",
+        "product": product or "",
+        "displayName": str(mprops.get("display-name") or conn),
+        "isBuiltin": bool(mprops.get("is-builtin", False)),
+        "width": int(cur[1]) if cur else 0,
+        "height": int(cur[2]) if cur else 0,
+    }
+out = []
+for idx, lm in enumerate(logical_monitors):
+    x, y, scale, transform, is_primary, lm_mons, lm_props = lm
+    conn = lm_mons[0][0] if lm_mons else f"Display-{idx+1}"
+    p = phys_map.get(conn, {})
+    pw = int(p.get("width") or 0)
+    ph = int(p.get("height") or 0)
+    sc = float(scale or 1.0)
+    if sc > 0 and pw > 0 and ph > 0:
+        lw, lh = int(round(pw / sc)), int(round(ph / sc))
+    else:
+        lw, lh = pw, ph
+    out.append({
+        "id": str(idx),
+        "index": idx,
+        "connector": conn,
+        "name": conn,
+        "displayName": str(p.get("displayName") or conn),
+        "vendor": str(p.get("vendor") or ""),
+        "product": str(p.get("product") or ""),
+        "isBuiltin": bool(p.get("isBuiltin", False)),
+        "x": int(x),
+        "y": int(y),
+        "width": lw,
+        "height": lh,
+        "scale": sc,
+        "primary": bool(is_primary),
+    })
+print(json.dumps({"serial": serial, "monitors": out}))
+`.trim();
+
+const MUTTER_SET_PRIMARY_PY = `
+import json, sys, gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+target = json.loads(sys.argv[1])
+t_conn = str(target.get("connector") or "").strip().lower()
+t_id = str(target.get("monitorId") or "").strip().lower()
+t_name = str(target.get("name") or "").strip().lower()
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+res = bus.call_sync(
+    "org.gnome.Mutter.DisplayConfig",
+    "/org/gnome/Mutter/DisplayConfig",
+    "org.gnome.Mutter.DisplayConfig",
+    "GetCurrentState",
+    None, None, Gio.DBusCallFlags.NONE, 2000, None
+)
+serial, monitors, logical_monitors, props = res.unpack()
+cur_mode_by_conn = {}
+disp_name_by_conn = {}
+for m in monitors:
+    (conn, vendor, product, sn), modes, mprops = m
+    cur = next((md for md in modes if md[6].get("is-current")), None)
+    if cur:
+        cur_mode_by_conn[conn] = str(cur[0])
+    disp_name_by_conn[conn] = str(mprops.get("display-name") or conn).strip().lower()
+target_idx = -1
+for idx, lm in enumerate(logical_monitors):
+    _x, _y, _sc, _tr, _prim, lm_mons, _lp = lm
+    conns = [str(c[0]).strip().lower() for c in lm_mons]
+    dnames = [disp_name_by_conn.get(str(c[0]), "") for c in lm_mons]
+    if t_conn and t_conn in conns:
+        target_idx = idx
+        break
+    if t_id != "" and (str(idx) == t_id or t_id in conns):
+        target_idx = idx
+        break
+    if t_name and (t_name in conns or t_name in dnames):
+        target_idx = idx
+        break
+if target_idx < 0:
+    print(json.dumps({"ok": False, "error": "Monitor not found"}))
+    sys.exit(0)
+new_logical = []
+for idx, lm in enumerate(logical_monitors):
+    x, y, scale, transform, _prim, lm_mons, _lp = lm
+    mon_specs = []
+    for c in lm_mons:
+        conn = str(c[0])
+        mode_id = cur_mode_by_conn.get(conn, "")
+        if not mode_id:
+            print(json.dumps({"ok": False, "error": f"No current mode for {conn}"}))
+            sys.exit(0)
+        mon_specs.append((conn, mode_id, {}))
+    new_logical.append((int(x), int(y), float(scale), int(transform), bool(idx == target_idx), mon_specs))
+params = GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (int(serial), 1, new_logical, {}))
+bus.call_sync(
+    "org.gnome.Mutter.DisplayConfig",
+    "/org/gnome/Mutter/DisplayConfig",
+    "org.gnome.Mutter.DisplayConfig",
+    "ApplyMonitorsConfig",
+    params, None, Gio.DBusCallFlags.NONE, 4000, None
+)
+chosen_conn = str(logical_monitors[target_idx][5][0][0]) if logical_monitors[target_idx][5] else ""
+print(json.dumps({"ok": True, "method": "mutter-dbus", "connector": chosen_conn, "index": target_idx}))
+`.trim();
+
 export async function listDesktopMonitors({ force = false } = {}) {
-  if (!force && cachedMonitors.list && Date.now() - cachedMonitors.at < 5000) {
+  if (!force && cachedMonitors.list && Date.now() - cachedMonitors.at < 4000) {
     return cachedMonitors.list;
   }
   let list = [];
   if (process.platform === 'win32') {
     try {
-      const ps = 'Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { "$($_.DeviceName)|$($_.Bounds.X)|$($_.Bounds.Y)|$($_.Bounds.Width)|$($_.Bounds.Height)|$($_.Primary)" }';
-      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { timeout: 3000, windowsHide: true });
+      const ps = [
+        'Add-Type -AssemblyName System.Windows.Forms',
+        '$wmi = @{}',
+        'try { Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorID -ErrorAction SilentlyContinue | ForEach-Object { $n = ($_.UserFriendlyName | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ }) -join ""; if ($n) { $wmi[$_.InstanceName] = $n } } } catch {}',
+        '$names = @($wmi.Values)',
+        '$i = 0',
+        '[System.Windows.Forms.Screen]::AllScreens | ForEach-Object { $dn = if ($i -lt $names.Count) { $names[$i] } else { $_.DeviceName }; "$($_.DeviceName)|$dn|$($_.Bounds.X)|$($_.Bounds.Y)|$($_.Bounds.Width)|$($_.Bounds.Height)|$($_.Primary)"; $i++ }'
+      ].join('; ');
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], { timeout: 3500, windowsHide: true });
       list = String(stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l, idx) => {
-        const [name, x, y, w, h, prim] = l.split('|');
-        return { id: String(idx), index: idx, name: name || `Display ${idx + 1}`, x: Number(x) || 0, y: Number(y) || 0, width: Number(w) || 1920, height: Number(h) || 1080, primary: /^true$/i.test(prim || '') };
+        const [conn, disp, x, y, w, h, prim] = l.split('|');
+        const c = (conn || `DISPLAY${idx + 1}`).trim();
+        return {
+          id: String(idx),
+          index: idx,
+          connector: c,
+          name: c,
+          displayName: (disp || c).trim(),
+          isBuiltin: false,
+          x: Number(x) || 0,
+          y: Number(y) || 0,
+          width: Number(w) || 1920,
+          height: Number(h) || 1080,
+          scale: 1,
+          primary: /^true$/i.test(prim || '')
+        };
       });
     } catch {}
-    if (list.length === 0) list = [{ id: '0', index: 0, name: 'Display 1', x: 0, y: 0, width: 1920, height: 1080, primary: true }];
+    if (list.length === 0) list = [{ id: '0', index: 0, connector: 'DISPLAY1', name: 'Display 1', displayName: 'Display 1', isBuiltin: false, x: 0, y: 0, width: 1920, height: 1080, scale: 1, primary: true }];
   } else if (process.platform === 'linux') {
     const env = linuxGuiEnv();
     try {
-      const { stdout } = await execFileAsync('xrandr', ['--listmonitors'], { env, timeout: 2000 });
-      list = parseXrandrMonitors(stdout);
+      const { stdout } = await execFileAsync('python3', ['-c', MUTTER_LIST_MONITORS_PY], { env, timeout: 2500 });
+      list = parseMutterMonitorsState(stdout);
     } catch {}
     if (list.length === 0) {
-      const sz = await linuxScreenSize();
-      list = [{ id: '0', index: 0, name: 'Display 1', x: 0, y: 0, width: sz.width, height: sz.height, primary: true }];
+      try {
+        const { stdout } = await execFileAsync('xrandr', ['--listmonitors'], { env, timeout: 2000 });
+        list = parseXrandrMonitors(stdout).map((m) => ({
+          ...m,
+          connector: m.name,
+          displayName: m.name,
+          isBuiltin: /^eDP|^LVDS/i.test(m.name),
+          scale: 1
+        }));
+      } catch {}
     }
+    if (list.length === 0) {
+      const sz = await linuxScreenSize();
+      list = [{ id: '0', index: 0, connector: 'Display-1', name: 'Display 1', displayName: 'Display 1', isBuiltin: false, x: 0, y: 0, width: sz.width, height: sz.height, scale: 1, primary: true }];
+    }
+  } else if (process.platform === 'darwin') {
+    try {
+      const { stdout } = await execFileAsync('system_profiler', ['SPDisplaysDataType', '-json'], { timeout: 3500 });
+      const data = JSON.parse(String(stdout || '{}'));
+      let idx = 0;
+      for (const gpu of data?.SPDisplaysDataType || []) {
+        for (const nd of gpu?.spdisplays_ndrvs || []) {
+          const resStr = String(nd?._spdisplays_pixels || nd?._spdisplays_resolution || '');
+          const m = /(\d+)\s*x\s*(\d+)/.exec(resStr);
+          const w = m ? Number(m[1]) : 1920;
+          const h = m ? Number(m[2]) : 1080;
+          const dn = String(nd?._name || `Display ${idx + 1}`).trim();
+          list.push({
+            id: String(idx),
+            index: idx,
+            connector: `Display-${idx + 1}`,
+            name: dn,
+            displayName: dn,
+            isBuiltin: /built-in|color lcd/i.test(dn) || nd?.spdisplays_connection_type === 'spdisplays_internal',
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+            scale: 1,
+            primary: nd?.spdisplays_main === 'spdisplays_yes' || idx === 0
+          });
+          idx += 1;
+        }
+      }
+    } catch {}
+    if (list.length === 0) list = [{ id: '0', index: 0, connector: 'Display-1', name: 'Display 1', displayName: 'Display 1', isBuiltin: false, x: 0, y: 0, width: 1920, height: 1080, scale: 1, primary: true }];
   } else {
-    list = [{ id: '0', index: 0, name: 'Display 1', x: 0, y: 0, width: 1920, height: 1080, primary: true }];
+    list = [{ id: '0', index: 0, connector: 'Display-1', name: 'Display 1', displayName: 'Display 1', isBuiltin: false, x: 0, y: 0, width: 1920, height: 1080, scale: 1, primary: true }];
   }
   if (list.length > 0 && !list.some((m) => m.primary)) list[0].primary = true;
   cachedMonitors = { at: Date.now(), list };
   return list;
+}
+
+export async function setPrimaryDesktopMonitor(
+  { monitorId = '', connector = '', name = '' } = {},
+  { platform = process.platform, execFileFn = execFileAsync } = {}
+) {
+  if (platform !== 'linux') {
+    return { ok: false, error: 'Chuyển màn hình chính tự động hiện hỗ trợ Linux GNOME/X11.' };
+  }
+  const env = linuxGuiEnv();
+  const payload = JSON.stringify({
+    monitorId: monitorId === undefined || monitorId === null ? '' : String(monitorId),
+    connector: String(connector || '').trim(),
+    name: String(name || '').trim()
+  });
+
+  let switched = false;
+  let method = '';
+  let lastErr = '';
+
+  // Priority 1: GNOME Mutter DisplayConfig D-Bus (works natively on Wayland & GNOME X11, makes gnome-remote-desktop mirror chosen monitor)
+  try {
+    const { stdout } = await execFileFn('python3', ['-c', MUTTER_SET_PRIMARY_PY, payload], { env, timeout: 5000 });
+    const parsed = JSON.parse(String(stdout || '{}').trim() || '{}');
+    if (parsed?.ok) {
+      switched = true;
+      method = parsed.method || 'mutter-dbus';
+    } else if (parsed?.error) {
+      lastErr = String(parsed.error);
+    }
+  } catch (err) {
+    lastErr = err?.message || 'mutter-dbus failed';
+  }
+
+  // Priority 2: xrandr fallback for non-GNOME X11 sessions
+  if (!switched) {
+    try {
+      const curList = await listDesktopMonitors({ force: true });
+      const rawKey = String(connector || monitorId || name || '').trim().toLowerCase();
+      const target = curList.find((m) =>
+        (connector && String(m.connector || m.name || '').toLowerCase() === String(connector).trim().toLowerCase()) ||
+        (rawKey !== '' && (String(m.id) === rawKey || String(m.index) === rawKey || String(m.name || '').toLowerCase() === rawKey || String(m.displayName || '').toLowerCase() === rawKey))
+      );
+      if (target && (target.connector || target.name)) {
+        const outName = String(target.connector || target.name);
+        await execFileFn('xrandr', ['--output', outName, '--primary'], { env, timeout: 3000 });
+        switched = true;
+        method = 'xrandr';
+      }
+    } catch (err) {
+      if (!lastErr) lastErr = err?.message || 'xrandr failed';
+    }
+  }
+
+  if (!switched) {
+    return { ok: false, error: lastErr || 'Không chuyển được màn hình chính trên máy đích.' };
+  }
+
+  cachedMonitors = { at: 0, list: null };
+  await new Promise((r) => setTimeout(r, 250));
+  const monitors = await listDesktopMonitors({ force: true }).catch(() => []);
+  const selectedMonitor = monitors.find((m) => m.primary) || monitors[0] || null;
+  return { ok: true, method, selectedMonitor, monitors };
 }
 
 async function linuxCaptureScreen(quality = 60, maxWidth = 1280, { monitor = '', waylandRdpFallback = null } = {}) {
