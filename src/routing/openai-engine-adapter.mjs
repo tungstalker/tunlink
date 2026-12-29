@@ -1,13 +1,21 @@
 /**
- * OpenAI-compatible inference adapter for Splash, oMLX & LM Studio local engines.
- * Always passes explicit temperature/top_p (Splash defaults to greedy 0.0) and guards thinking max_tokens.
+ * OpenAI-compatible inference adapter for Splash, oMLX & LM Studio local/remote engines.
+ * - Always passes explicit temperature/top_p (Splash /v1 defaults to greedy 0.0).
+ * - Defaults reasoning_effort to "none"; enforces max_tokens >= 1024 when thinking is active.
+ * - Retries once on empty content with finish_reason="length", never returns empty silently.
+ * - Reads API key at call time only and redacts Authorization/secrets at a single choke point.
  */
+import { redactAuthHeaders } from '../engines/index.mjs';
+
+export { redactAuthHeaders };
 export const DEFAULT_SPLASH_TEMPERATURE = 0.4;
 export const DEFAULT_SPLASH_TOP_P = 0.95;
+export const DEFAULT_SPLASH_REASONING_EFFORT = 'none';
 export const MIN_THINKING_MAX_TOKENS = 1024;
 export const DEFAULT_THINKING_MAX_TOKENS = 2048;
 
 const THINKING_EFFORTS = new Set(['low', 'medium', 'high']);
+const VALID_EFFORTS = new Set(['none', 'low', 'medium', 'high']);
 
 export function normalizeOpenAiChatEndpoint(baseUrl = '') {
   const clean = String(baseUrl || '').trim().replace(/\/+$/, '');
@@ -48,12 +56,16 @@ export function buildOpenAiChatPayload({
   };
 
   let effort = typeof reasoning_effort === 'string' ? reasoning_effort.trim().toLowerCase() : '';
-  if (!effort && think === false) effort = 'none';
-  if (effort && ['none', 'low', 'medium', 'high'].includes(effort)) {
+  if (!effort) {
+    effort = think === true ? 'medium' : DEFAULT_SPLASH_REASONING_EFFORT;
+  }
+  if (VALID_EFFORTS.has(effort)) {
     payload.reasoning_effort = effort;
+  } else {
+    payload.reasoning_effort = DEFAULT_SPLASH_REASONING_EFFORT;
   }
 
-  const thinkingActive = think === true || THINKING_EFFORTS.has(effort);
+  const thinkingActive = think === true || THINKING_EFFORTS.has(payload.reasoning_effort);
   const rawMax = Number(max_tokens);
   if (Number.isFinite(rawMax) && rawMax > 0) {
     payload.max_tokens = thinkingActive ? Math.max(MIN_THINKING_MAX_TOKENS, Math.round(rawMax)) : Math.round(rawMax);
@@ -64,9 +76,40 @@ export function buildOpenAiChatPayload({
   return payload;
 }
 
+function resolveCallTimeKey(apiKey, getApiKey) {
+  if (typeof getApiKey === 'function') {
+    const k = String(getApiKey() || '').trim();
+    if (k) return k;
+  }
+  return String(apiKey || '').trim();
+}
+
+async function postChatOnce({ fetchFn, endpoint, payload, cleanKey, reqSignal }) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (cleanKey) headers.Authorization = `Bearer ${cleanKey}`;
+  const res = await fetchFn(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    signal: reqSignal
+  });
+  const rawText = await res.text();
+  if (!res.ok) {
+    const safeErr = redactAuthHeaders(rawText.slice(0, 260), [cleanKey]);
+    throw new Error(`HTTP ${res.status}: ${safeErr}`);
+  }
+  let data = {};
+  try { data = JSON.parse(rawText); } catch {}
+  const choice = data?.choices?.[0] || {};
+  const finishReason = String(choice?.finish_reason || '');
+  const reply = String(choice?.message?.content ?? data?.message?.content ?? '').trim();
+  return { data, finishReason, reply };
+}
+
 export async function callOpenAiEngineChat({
   baseUrl = '',
   apiKey = '',
+  getApiKey = null,
   model = 'auto',
   messages = [],
   prompt = '',
@@ -85,36 +128,50 @@ export async function callOpenAiEngineChat({
   const payload = buildOpenAiChatPayload({
     model, messages, prompt, temperature, top_p, max_tokens, reasoning_effort, think, stream: false
   });
-  const headers = { 'Content-Type': 'application/json' };
-  const cleanKey = String(apiKey || '').trim();
-  if (cleanKey) headers.Authorization = `Bearer ${cleanKey}`;
-
+  const cleanKey = resolveCallTimeKey(apiKey, getApiKey);
   const reqSignal = signal || AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || 120000));
-  const res = await fetchFn(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-    signal: reqSignal
-  });
-  const rawText = await res.text();
-  if (!res.ok) {
-    const safeErr = rawText.slice(0, 220).replaceAll(cleanKey || '\0', '[REDACTED]');
-    throw new Error(`HTTP ${res.status}: ${safeErr}`);
+
+  let attempt;
+  try {
+    attempt = await postChatOnce({ fetchFn, endpoint, payload, cleanKey, reqSignal });
+  } catch (err) {
+    throw new Error(redactAuthHeaders(String(err?.message || 'OpenAI engine request failed'), [cleanKey]));
   }
-  let data = {};
-  try { data = JSON.parse(rawText); } catch {}
-  const choice = data?.choices?.[0] || {};
-  const finishReason = String(choice?.finish_reason || '');
-  const reply = String(choice?.message?.content ?? data?.message?.content ?? '').trim();
-  if (!reply && finishReason === 'length') {
-    throw new Error('Engine trả nội dung rỗng với finish_reason=length (tăng max_tokens >= 1024 hoặc đặt reasoning_effort=none).');
+
+  let retriedForLength = false;
+  if (!attempt.reply && attempt.finishReason === 'length') {
+    retriedForLength = true;
+    const retryPayload = { ...payload };
+    const thinkingWasActive = THINKING_EFFORTS.has(retryPayload.reasoning_effort);
+    if (thinkingWasActive && (Number(retryPayload.max_tokens) || 0) >= 4096) {
+      retryPayload.reasoning_effort = 'none';
+      retryPayload.max_tokens = Math.max(MIN_THINKING_MAX_TOKENS, Number(retryPayload.max_tokens) || 2048);
+    } else if (thinkingWasActive) {
+      retryPayload.max_tokens = Math.max(2048, (Number(retryPayload.max_tokens) || MIN_THINKING_MAX_TOKENS) * 2);
+    } else {
+      retryPayload.max_tokens = Math.min(4096, Math.max(MIN_THINKING_MAX_TOKENS, (Number(retryPayload.max_tokens) || 512) * 2));
+    }
+    try {
+      attempt = await postChatOnce({ fetchFn, endpoint, payload: retryPayload, cleanKey, reqSignal });
+    } catch (err) {
+      throw new Error(redactAuthHeaders(String(err?.message || 'OpenAI engine retry failed'), [cleanKey]));
+    }
   }
+
+  if (!attempt.reply && attempt.finishReason === 'length') {
+    const err = new Error('Engine trả nội dung rỗng với finish_reason=length sau khi retry (tăng max_tokens hoặc đặt reasoning_effort=none).');
+    err.code = 'EMPTY_LENGTH_TRUNCATION';
+    err.finishReason = 'length';
+    throw err;
+  }
+
   return {
     ok: true,
-    model: String(data?.model || payload.model),
-    reply,
-    finishReason,
-    usage: data?.usage || null
+    model: String(attempt.data?.model || payload.model),
+    reply: attempt.reply,
+    finishReason: attempt.finishReason,
+    retriedForLength,
+    usage: attempt.data?.usage || null
   };
 }
 

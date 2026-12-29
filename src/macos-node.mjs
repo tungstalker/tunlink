@@ -927,6 +927,16 @@ export async function auditMacOsReadiness({
       sshPort: 22,
       ardRunning
     },
+    checklist: {
+      screen_sharing_5900: Boolean(vncOpen && !ardRunning),
+      remote_login_ssh_22: Boolean(sshOpen),
+      sudoers_tunlink: Boolean(sudoOk),
+      tcc: {
+        accessibility: 'manual_verify',
+        screen_recording: 'manual_verify',
+        full_disk_access: Boolean(safariReadable)
+      }
+    },
     volumes: scannedVolumes,
     checks
   };

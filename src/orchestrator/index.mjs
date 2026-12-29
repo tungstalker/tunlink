@@ -64,3 +64,18 @@ export {
   getHostProjectFileDiff,
   verifyHostProject
 } from './host-project-ops.mjs';
+
+export {
+  makeEngineSlotKey,
+  EngineSlotAccountant
+} from './slot-accounting.mjs';
+
+export {
+  DEFAULT_SPLASH_TEMPERATURE,
+  DEFAULT_SPLASH_TOP_P,
+  DEFAULT_SPLASH_REASONING_EFFORT,
+  MIN_THINKING_MAX_TOKENS,
+  buildOpenAiChatPayload,
+  callOpenAiEngineChat,
+  redactAuthHeaders
+} from '../routing/index.mjs';

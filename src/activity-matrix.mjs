@@ -232,23 +232,43 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     const instMod = Array.isArray(de.installed_models) && de.installed_models.length > 0 ? String(de.installed_models[0]) : '';
     const modelTxt = activeMod || instMod || (de.port ? `:${de.port}` : item.label);
     const slots = Math.max(1, Number(de.max_concurrency) || 1);
+    const activeSlots = Math.max(0, Number(de.active_slots) || 0);
     const flowOn = hasFlowEngine(item.key) || hasFlowEngine(item.id);
+    const squattedBy = de.port_squatted_by ? String(de.port_squatted_by) : '';
+    const rawStatus = String(de.status || '').toUpperCase();
+    const effStatus = squattedBy
+      ? 'SQUATTED'
+      : (activeSlots > 0 || flowOn ? 'BUSY' : (rawStatus || (isRun ? (activeMod ? 'RUNNING' : 'IDLE') : 'STOPPED')));
+    const agentTag = (node.agentless || de.agentless) ? ' • Agentless' : '';
     if (item.key === 'splash' && isRun && activeMod) splashActiveModel = activeMod;
     services.push({
       id: item.id,
       kind: 'local',
-      label: item.label,
+      label: `${item.label} (${effStatus})`,
       icon: item.icon,
-      detail: isRun ? `${modelTxt} (${slots} slots)` : `${modelTxt} (đã dừng)`,
+      detail: squattedBy
+        ? `Chiếm cổng bởi ${squattedBy} (:${de.port || ''})`
+        : `${modelTxt} • ${activeSlots}/${slots} slots${agentTag}`,
       activeModel: modelTxt,
+      engineStatus: effStatus,
+      agentless: Boolean(node.agentless || de.agentless),
+      portSquattedBy: squattedBy || null,
       maxConcurrency: slots,
       quota: { label: 'Local Unlimited', remainingPct: 100, unlimited: true },
-      signalHealth: { status: 'ok', error: '', hint: '' },
-      setupCompliance: { ok: true, label: '✅ Đúng tiêu chí setup', detail: isRun ? `${item.label} đang chạy (${slots} slots)` : 'Sẵn sàng bật' },
-      status: isRun ? ((activeMod || flowOn) ? 'active' : 'configured') : 'stopped',
-      active: Boolean(isRun && (activeMod || flowOn)),
+      signalHealth: squattedBy
+        ? { status: 'no-signal', error: `Port :${de.port} bị ${squattedBy} chiếm`, hint: 'Đổi port hoặc dừng tiến trình xung đột.' }
+        : (effStatus === 'STALE'
+          ? { status: 'no-signal', error: 'Endpoint mất phản hồi (STALE)', hint: 'Kiểm tra Tailscale và engine từ xa.' }
+          : { status: 'ok', error: '', hint: '' }),
+      setupCompliance: {
+        ok: !squattedBy && effStatus !== 'STALE',
+        label: squattedBy ? '⚠️ Xung đột cổng' : (effStatus === 'STALE' ? '⚠️ STALE' : '✅ Đúng tiêu chí setup'),
+        detail: squattedBy ? `Bị ${squattedBy} chiếm cổng` : `${item.label} ${effStatus} (${activeSlots}/${slots} slots)`
+      },
+      status: squattedBy || effStatus === 'STALE' ? 'stopped' : (isRun ? ((activeMod || flowOn || activeSlots > 0) ? 'active' : 'configured') : 'stopped'),
+      active: Boolean(!squattedBy && isRun && (activeMod || flowOn || activeSlots > 0)),
       configured: true,
-      verified: isRun
+      verified: Boolean(!squattedBy && isRun)
     });
   }
   if (unslothOn) {

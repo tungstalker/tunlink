@@ -4,6 +4,7 @@ import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.mjs';
 import { dispatchModularRoutes, handleMacosVncBridgeUpgrade } from './routes/index.mjs';
 import { createMacEngineLifecycleManager } from './runtime/index.mjs';
+import { createRemoteEngineRegistry, createEngineOpQueue } from './engines/index.mjs';
 import { buildOpenAiChatPayload } from './routing/index.mjs';
 import {
   findTailscalePeerIp,
@@ -554,7 +555,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.288';
+let APP_VERSION = '5.25.289';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -4367,7 +4368,11 @@ function serveChatAttachmentBuffer(req, res, plainBuf, mimeType) {
   return res.end(plainBuf);
 }
 
+const remoteEngineRegistry = createRemoteEngineRegistry({ dataDir: DATA_DIR, env: process.env });
+const engineOpQueue = createEngineOpQueue();
+
 const swarm = new SwarmOrchestrator({
+  remoteEngineRegistry,
   helpRequests,
   getConfig: () => config,
   getLinkedNodes: () => getLinkedNodes({ includeHubSiblings: true }),
@@ -7213,8 +7218,13 @@ async function getLinkedNodes({ includeHubSiblings = false, swarmId = '' } = {})
   const local = await getLocalProfile();
   const trusted = discovery.getTrustedNodes().map((p) => ({ ...p, isSelf: false }));
   const base = [{ ...local, isSelf: true, online: true, paired: true, routeType: 'self', source: 'self' }, ...trusted];
-  if (!includeHubSiblings) return base;
-  return [...base, ...getHubSiblingNodes(base, swarmId)];
+  const merged = includeHubSiblings ? [...base, ...getHubSiblingNodes(base, swarmId)] : base;
+  const seenIds = new Set(merged.map((n) => n?.nodeId).filter(Boolean));
+  const remoteNodes = remoteEngineRegistry.toLinkedNodes({
+    activeWorkByNode: swarm?.activeWorkByNode,
+    slotAccountant: swarm?.engineSlots
+  }).filter((n) => n?.nodeId && !seenIds.has(n.nodeId));
+  return [...merged, ...remoteNodes];
 }
 
 async function buildAndroidToolCtx() {
@@ -8032,6 +8042,16 @@ function findLinkedTarget(targetNodeId, projectId) {
     if (found) {
       const peer = config.trustedPeers[found.nodeId];
       return { isSelf: false, node: found, peer, baseUrl: getPeerBaseUrl(found, peer) };
+    }
+    const remoteHit = remoteEngineRegistry.findByIdOrName(targetNodeId);
+    if (remoteHit) {
+      const linkedRemote = remoteEngineRegistry.toLinkedNodes({
+        activeWorkByNode: swarm?.activeWorkByNode,
+        slotAccountant: swarm?.engineSlots
+      }).find((n) => n.nodeId === remoteHit.node_id);
+      if (linkedRemote) {
+        return { isSelf: false, agentless: true, node: linkedRemote, remoteEngine: remoteHit, baseUrl: remoteHit.base_url };
+      }
     }
     return null;
   }
@@ -14294,6 +14314,8 @@ async function handleRequestInner(req, res) {
         detectTailscale,
         isPeerScopeAllowed,
         macEngineManager,
+        remoteEngineRegistry,
+        engineOpQueue,
         tryProxyMeshViaHub,
         discovery,
         invalidateSystemProfileCache,
@@ -28532,6 +28554,8 @@ async function handleRequestInner(req, res) {
         provisionGpt4AllConfig,
         installLocalGpt4All,
         macEngineManager,
+        remoteEngineRegistry,
+        engineOpQueue,
         stopLocalGpt4All,
         stopLocalUnsloth,
         stopLocalMagnitude,
@@ -29413,7 +29437,7 @@ async function handleRequestInner(req, res) {
         } else if (reqEngine === 'basalt') {
           targetBase = String(config.basaltUrl || DEFAULT_BASALT_URL).replace(/\/+$/, '');
         } else if (reqEngine === 'splash' || reqEngine === 'omlx' || reqEngine === 'lmstudio') {
-          const defPort = reqEngine === 'lmstudio' ? 1234 : 8000;
+          const defPort = reqEngine === 'lmstudio' ? 1234 : (reqEngine === 'omlx' ? 8001 : 8000);
           const engPort = macEngineManager?.getEnginePort?.(reqEngine) || defPort;
           targetBase = `http://127.0.0.1:${engPort}`;
           if (reqEngine === 'splash' || reqEngine === 'omlx') {
@@ -30104,6 +30128,20 @@ async function handleRequestInner(req, res) {
           'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'no-store',
           'CDN-Cache-Control': 'no-store'
+        });
+        return res.end(script);
+      }
+      if (downloadPath === '/download/macos-worker-bootstrap.sh') {
+        const bootPath = path.join(ROOT_DIR, 'scripts', 'bootstrap-macos-worker.sh');
+        if (!fs.existsSync(bootPath)) {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+          return res.end('echo "bootstrap-macos-worker.sh not found" >&2; exit 1\n');
+        }
+        const script = fs.readFileSync(bootPath, 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'text/x-shellscript; charset=utf-8',
+          'Content-Disposition': 'inline; filename="bootstrap-macos-worker.sh"',
+          'Cache-Control': 'no-store'
         });
         return res.end(script);
       }
@@ -31161,6 +31199,8 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   };
   runDiskHygiene();
   setInterval(runDiskHygiene, 15 * 60 * 1000).unref();
+  remoteEngineRegistry.probeAll().catch(() => {});
+  setInterval(() => { remoteEngineRegistry.probeAll().catch(() => {}); }, 30 * 1000).unref();
   macEngineManager = createMacEngineLifecycleManager({
     dataDir: DATA_DIR,
     config,

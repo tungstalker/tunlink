@@ -501,17 +501,21 @@
           const meta = de && engMetaMerge[String(de.type || '').toLowerCase()];
           if (!meta || !(de.installed || de.running) || merged.some((s) => s && s.id === meta.id)) continue;
           const isRun = Boolean(de.running && Array.isArray(de.active_models) && de.active_models.length > 0);
+          const squatted = de.port_squatted_by ? `SQUATTED:${de.port_squatted_by}` : '';
+          const stText = squatted || String(de.status || '').toUpperCase() || (de.running ? (isRun ? 'RUNNING' : 'IDLE') : 'STOPPED');
           const modelTxt = isRun ? de.active_models[0] : (de.installed_models?.[0] || `:${de.port || ''}`);
+          const agentTag = (n.agentless || de.agentless) ? ' • Agentless' : '';
+          const activeSlots = Number(de.active_slots) || 0;
           merged.unshift({
             id: meta.id,
             kind: 'local',
-            label: `${meta.label} (${de.running ? (isRun ? 'RUNNING' : 'IDLE') : 'STOPPED'})`,
+            label: `${meta.label} (${stText})`,
             icon: meta.icon,
-            detail: `${modelTxt} • ${Number(de.max_concurrency) || 1} slots`,
-            status: de.running ? (isRun ? 'active' : 'configured') : 'stopped',
-            active: isRun,
+            detail: `${modelTxt} • ${activeSlots}/${Number(de.max_concurrency) || 1} slots${agentTag}`,
+            status: squatted || stText === 'STALE' ? 'stopped' : (de.running ? (isRun ? 'active' : 'configured') : 'stopped'),
+            active: !squatted && isRun,
             configured: true,
-            verified: Boolean(de.running)
+            verified: Boolean(!squatted && de.running)
           });
         }
         return merged;
@@ -540,18 +544,21 @@
         const meta = de && engMetaMap[String(de.type || '').toLowerCase()];
         if (!meta || !(de.installed || de.running)) continue;
         const isRun = Boolean(de.running && Array.isArray(de.active_models) && de.active_models.length > 0);
-        const stLabel = de.running ? (matN?.state === 'running' ? 'BUSY' : (isRun ? 'RUNNING' : 'IDLE')) : 'STOPPED';
+        const squatted = de.port_squatted_by ? `SQUATTED:${de.port_squatted_by}` : '';
+        const stLabel = squatted || String(de.status || '').toUpperCase() || (de.running ? (matN?.state === 'running' ? 'BUSY' : (isRun ? 'RUNNING' : 'IDLE')) : 'STOPPED');
         const modelTxt = isRun ? de.active_models[0] : (de.installed_models?.[0] || `:${de.port || ''}`);
+        const agentTag = (n.agentless || de.agentless) ? ' • Agentless' : '';
+        const activeSlots = Number(de.active_slots) || 0;
         out.push({
           id: meta.id,
           kind: 'local',
           label: `${meta.label} (${stLabel})`,
           icon: meta.icon,
-          detail: `${modelTxt} • ${Number(de.max_concurrency) || 1} slots`,
-          status: de.running ? (matN?.state === 'running' ? 'active' : 'configured') : 'stopped',
-          active: Boolean(de.running && matN?.state === 'running'),
+          detail: `${modelTxt} • ${activeSlots}/${Number(de.max_concurrency) || 1} slots${agentTag}`,
+          status: squatted || stLabel === 'STALE' ? 'stopped' : (de.running ? (matN?.state === 'running' || stLabel === 'BUSY' ? 'active' : 'configured') : 'stopped'),
+          active: Boolean(!squatted && de.running && (matN?.state === 'running' || stLabel === 'BUSY')),
           configured: true,
-          verified: Boolean(de.running)
+          verified: Boolean(!squatted && de.running)
         });
       }
       if (n.strata?.available || n.strata?.starting || n.strata?.installed || n.preferredLocalEngine === 'strata' || matN?.strataAvailable) {

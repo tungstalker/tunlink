@@ -17,7 +17,6 @@ import {
   sanitizeCachedEngine,
   buildEngineSpawnArgs,
   probeEngineReady,
-  forceKillByPort,
   stopManagedChildEntry,
   getSavedPortOverrides
 } from './splash-proc-helpers.mjs';
@@ -102,16 +101,20 @@ export function createMacEngineLifecycleManager({
   };
 
   const spawnEngineProcess = (engine, binaryPath, model, opts = {}) => {
+    const cleanModel = engine === 'ollama' ? '' : sanitizeModelId(model);
+    if (engine !== 'ollama' && !cleanModel) {
+      throw new Error(`model_id không hợp lệ cho ${engine}.`);
+    }
     const port = resolveEnginePort(engine, env, opts.port ?? persisted.engines?.[engine]?.port);
     const saved = persisted.engines?.[engine] || {};
     const args = buildEngineSpawnArgs({
-      engine, model, port,
+      engine, model: cleanModel, port,
       apiKey: getInternalApiKey(),
       persistentCache: opts.persistent_cache !== undefined ? Boolean(opts.persistent_cache) : (saved.persistent_cache !== false),
       maxMemory: String(opts.max_memory ?? saved.max_memory ?? '').trim()
     });
     const child = spawnFn(binaryPath, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env } });
-    const entry = { child, pid: child?.pid || 0, model, port, managed: true };
+    const entry = { child, pid: child?.pid || 0, model: cleanModel, port, managed: true };
     managedProcs.set(engine, entry);
     if (child && typeof child.once === 'function') {
       child.once('exit', () => {
@@ -137,20 +140,24 @@ export function createMacEngineLifecycleManager({
       return { ok: true, action: 'disabled_by_env' };
     }
     const splashPort = getEnginePort('splash');
-    // 1. Probe first — attach without spawning over an existing running instance
-    if (await probeEngineReady({ fetchFn, engine: 'splash', port: splashPort })) {
-      const ins = await inspect({ tailscaleIp, lanIp, forceScan });
-      return { ok: true, action: 'attached', managed_by_tunlink: false, engine: ins.detected_engines.find((e) => e.type === 'splash') || null, detected_engines: ins.detected_engines };
+    // 1. Probe first — verify fingerprint before attaching (never spawn over or attach to squatted port)
+    const preIns = await inspect({ tailscaleIp, lanIp, forceScan });
+    const preSplash = preIns.detected_engines.find((e) => e.type === 'splash');
+    if (preSplash?.port_squatted_by) {
+      logger?.warn?.(`[Splash] Cổng :${splashPort} đang bị chiếm bởi ${preSplash.port_squatted_by} — bỏ qua attach/spawn.`);
+      return { ok: false, action: 'port_squatted', code: 'EADDRINUSE_FOREIGN', port: splashPort, port_squatted_by: preSplash.port_squatted_by, detected_engines: preIns.detected_engines };
+    }
+    if (preSplash?.running) {
+      return { ok: true, action: 'attached', managed_by_tunlink: false, engine: preSplash, detected_engines: preIns.detected_engines };
     }
     // 2. Discover installed Splash & models
-    const ins = await inspect({ tailscaleIp, lanIp, forceScan });
-    const sp = ins.detected_engines.find((e) => e.type === 'splash');
-    if (!sp || !sp.installed || !sp.binary_path) return { ok: false, action: 'not_installed', detected_engines: ins.detected_engines };
+    const sp = preSplash;
+    if (!sp || !sp.installed || !sp.binary_path) return { ok: false, action: 'not_installed', detected_engines: preIns.detected_engines };
     // 3. Pick model: persisted -> TUNLINK_SPLASH_MODEL -> first from splash list
     const chosenModel = sanitizeModelId(persisted.engines?.splash?.model || env.TUNLINK_SPLASH_MODEL || sp.installed_models?.[0] || '');
     if (!chosenModel) {
       logger?.warn?.('[Splash] Đã cài nhưng chưa có model trong `splash list` — chờ gán model từ xa.');
-      return { ok: false, action: 'no_model', detected_engines: ins.detected_engines };
+      return { ok: false, action: 'no_model', detected_engines: preIns.detected_engines };
     }
     spawnEngineProcess('splash', sp.binary_path, chosenModel, { port: splashPort });
     if (!(await waitForReady('splash', splashPort, readyTimeoutMs))) {
@@ -193,15 +200,21 @@ export function createMacEngineLifecycleManager({
       return { ok: true, engine: eng, model_id: cleanModel, previous_model: previousModel, detected_engines: after.detected_engines };
     }
 
-    if (cur.running && !cur.managed_by_tunlink && !force_takeover) {
+    if (cur.port_squatted_by) {
       return {
-        ok: false, statusCode: 409, code: 'ENGINE_UNMANAGED_RUNNING',
-        error: `Engine "${eng}" đang chạy ngoài quản lý của TunLink. Bật force_takeover=true để tiếp quản và đổi model.`
+        ok: false, statusCode: 409, code: 'EADDRINUSE_FOREIGN', port_squatted_by: cur.port_squatted_by,
+        error: `Cổng :${cur.port} đang bị chiếm bởi engine khác (${cur.port_squatted_by}). TunLink không được phép kill tiến trình ngoài.`
+      };
+    }
+
+    if (cur.running && !cur.managed_by_tunlink) {
+      return {
+        ok: false, statusCode: 409, code: 'EADDRINUSE_FOREIGN',
+        error: `Port :${cur.port} đang được tiến trình ngoài TunLink sử dụng (managed_by_tunlink=false). TunLink chỉ được phép dừng/khởi động lại tiến trình do chính TunLink spawn.`
       };
     }
 
     if (cur.managed_by_tunlink) await stopManagedProcess(eng);
-    else if (cur.running && force_takeover) await forceKillByPort({ execFileFn, platform, port: usePort });
 
     spawnEngineProcess(eng, cur.binary_path, cleanModel, { port: usePort, persistent_cache, max_memory });
     if (!(await waitForReady(eng, usePort, readyTimeoutMs))) {
@@ -252,13 +265,20 @@ export function createMacEngineLifecycleManager({
     const ins = await inspect({ tailscaleIp, lanIp, forceScan });
     const cur = ins.detected_engines.find((e) => e.type === eng);
     if (action === 'stop') {
-      if (cur?.managed_by_tunlink) await stopManagedProcess(eng);
-      else if (cur?.running && force_takeover) await forceKillByPort({ execFileFn, platform, port: cur.port });
-      else if (cur?.running) return { ok: false, statusCode: 409, code: 'ENGINE_UNMANAGED_RUNNING', error: `Engine "${eng}" chạy ngoài quản lý TunLink — cần force_takeover=true để dừng.` };
+      if (cur?.managed_by_tunlink) {
+        await stopManagedProcess(eng);
+      } else if (cur?.port_squatted_by) {
+        return { ok: false, statusCode: 409, code: 'EADDRINUSE_FOREIGN', port_squatted_by: cur.port_squatted_by, error: `Cổng :${cur.port} đang bị chiếm bởi ${cur.port_squatted_by}.` };
+      } else if (cur?.running) {
+        return { ok: false, statusCode: 409, code: 'EADDRINUSE_FOREIGN', error: `Engine "${eng}" chạy ngoài quản lý TunLink — chỉ dừng được tiến trình managed_by_tunlink=true.` };
+      }
       const after = await inspect({ tailscaleIp, lanIp, forceScan });
       return { ok: true, action: 'stopped', engine: eng, detected_engines: after.detected_engines };
     }
     if (!cur?.installed) return { ok: false, statusCode: 404, error: `Engine "${eng}" chưa được cài.` };
+    if (cur?.port_squatted_by) {
+      return { ok: false, statusCode: 409, code: 'EADDRINUSE_FOREIGN', port_squatted_by: cur.port_squatted_by, error: `Cổng :${cur.port} đang bị chiếm bởi ${cur.port_squatted_by}.` };
+    }
     const useModel = sanitizeModelId(model || persisted.engines?.[eng]?.model || cur.active_models?.[0] || cur.installed_models?.[0] || '');
     if (eng !== 'ollama' && !useModel) return { ok: false, statusCode: 400, error: `Chưa có model để khởi động "${eng}".` };
     if (eng === 'ollama' && !cur.running) {

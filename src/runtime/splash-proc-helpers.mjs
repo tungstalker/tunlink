@@ -3,9 +3,14 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveEnginePort } from './macos-engine-discovery.mjs';
+import {
+  SAFE_MODEL_ID_RE,
+  sanitizeModelId,
+  resolveEnginePort,
+  sanitizeEnginePublicView
+} from '../engines/index.mjs';
 
-export const SAFE_MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$/;
+export { SAFE_MODEL_ID_RE, sanitizeModelId };
 export const ALLOWED_MANAGED_ENGINES = new Set(['splash', 'omlx', 'ollama']);
 export const SAFE_MEMORY_RE = /^\d+(?:\.\d+)?(?:GB|MB|G|M)?$/i;
 
@@ -33,14 +38,8 @@ export function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
 }
 
-export function sanitizeModelId(raw) {
-  const s = String(raw || '').trim();
-  if (!s || s.includes('..') || /\s/.test(s) || !SAFE_MODEL_ID_RE.test(s)) return '';
-  return s;
-}
-
 export function sanitizeCachedEngine(e) {
-  return {
+  return sanitizeEnginePublicView({
     type: e.type,
     installed: Boolean(e.installed),
     binary_path: String(e.binary_path || ''),
@@ -48,12 +47,14 @@ export function sanitizeCachedEngine(e) {
     running: Boolean(e.running),
     managed_by_tunlink: Boolean(e.managed_by_tunlink),
     port: Number(e.port) || 0,
+    port_squatted_by: e.port_squatted_by || null,
     base_url: String(e.base_url || ''),
     api_format: String(e.api_format || 'openai'),
     installed_models: Array.isArray(e.installed_models) ? [...e.installed_models] : [],
     active_models: Array.isArray(e.active_models) ? [...e.active_models] : [],
-    max_concurrency: Number(e.max_concurrency) || 1
-  };
+    max_concurrency: Number(e.max_concurrency) || 1,
+    api_key_state: e.api_key_state === 'SET' ? 'SET' : 'UNSET'
+  });
 }
 
 export function buildEngineSpawnArgs({ engine, model, port, apiKey = '', persistentCache = true, maxMemory = '' }) {
@@ -91,21 +92,6 @@ export async function probeEngineReady({ fetchFn, engine, port, apiKey = '', tim
       signal: AbortSignal.timeout(timeoutMs)
     });
     return Boolean(r?.ok);
-  } catch {
-    return false;
-  }
-}
-
-export async function forceKillByPort({ execFileFn, platform, port }) {
-  if (platform !== 'darwin' && platform !== 'linux') return false;
-  try {
-    const out = await execFileFn('lsof', [`-tiTCP:${port}`, '-sTCP:LISTEN'], { timeout: 2500 });
-    const pids = String(out?.stdout || '').split(/\s+/).map(Number).filter((n) => Number.isInteger(n) && n > 1 && n !== process.pid);
-    for (const pid of pids) {
-      try { process.kill(pid, 'SIGTERM'); } catch {}
-    }
-    if (pids.length > 0) await sleepMs(400);
-    return pids.length > 0;
   } catch {
     return false;
   }

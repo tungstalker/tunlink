@@ -20,8 +20,9 @@ import { handlePeerAiMemoryRoutes } from './peer-ai-memory-routes.mjs';
 import { handlePeerAiModelLabRoutes } from './peer-ai-modellab-routes.mjs';
 import { handleMacosRemoteRoutes, handleMacosVncBridgeUpgrade } from './macos-remote-routes.mjs';
 import { handleEngineControlRoutes, validateEngineSetupPayload, validateAssignModelPayload } from './engine-control-routes.mjs';
+import { handleRemoteEnginesRoutes } from './remote-engines-routes.mjs';
 
-export { handleMacosRemoteRoutes, handleMacosVncBridgeUpgrade, handleEngineControlRoutes, validateEngineSetupPayload, validateAssignModelPayload };
+export { handleMacosRemoteRoutes, handleMacosVncBridgeUpgrade, handleEngineControlRoutes, handleRemoteEnginesRoutes, validateEngineSetupPayload, validateAssignModelPayload };
 
 export const MODULAR_ROUTE_HANDLERS = Object.freeze([
   handleHealthRoutes,
@@ -41,7 +42,8 @@ export const MODULAR_ROUTE_HANDLERS = Object.freeze([
   handlePeerAiMemoryRoutes,
   handlePeerAiModelLabRoutes,
   handleMacosRemoteRoutes,
-  handleEngineControlRoutes
+  handleEngineControlRoutes,
+  handleRemoteEnginesRoutes
 ]);
 
 /**

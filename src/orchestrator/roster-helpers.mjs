@@ -95,7 +95,7 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
         engines.push('image-gen');
       }
       for (const c of cliList) engines.push(c);
-      engines.push('shell');
+      if (!n.agentless) engines.push('shell');
 
       const gpusList = Array.isArray(n.gpu?.gpus) ? n.gpu.gpus : (Array.isArray(n.gpus) ? n.gpus : []);
       const modelsList = (() => {
@@ -137,6 +137,9 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
         online: Boolean(n.online),
         viaHub: Boolean(n.viaHub),
         hubNodeId: n.hubNodeId || '',
+        agentless: Boolean(n.agentless),
+        engine_status: n.engine_status || '',
+        api_key_state: n.api_key_state === 'SET' ? 'SET' : 'UNSET',
         routeType: n.routeType || (n.isSelf ? 'self' : 'direct'),
         active_work: {
           count: activeTasks.length,

@@ -149,7 +149,7 @@ test('Splash lifecycle spawns safely with argv array, assigns model, rolls back 
   }
 });
 
-test('assignModel returns 409 for unmanaged running instance without force_takeover', async () => {
+test('assignModel returns 409 EADDRINUSE_FOREIGN for unmanaged running instance even with force_takeover', async () => {
   const dir = makeTmpDir();
   try {
     const mgr = createMacEngineLifecycleManager({
@@ -164,10 +164,10 @@ test('assignModel returns 409 for unmanaged running instance without force_takeo
       },
       spawnFn: () => makeFakeChild()
     });
-    const res = await mgr.assignModel({ engine: 'splash', model_id: 'Llama-4-8B' });
+    const res = await mgr.assignModel({ engine: 'splash', model_id: 'Llama-4-8B', force_takeover: true });
     assert.equal(res.ok, false);
     assert.equal(res.statusCode, 409);
-    assert.equal(res.code, 'ENGINE_UNMANAGED_RUNNING');
+    assert.equal(res.code, 'EADDRINUSE_FOREIGN');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

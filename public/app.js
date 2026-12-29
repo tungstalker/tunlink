@@ -12855,6 +12855,9 @@ document.addEventListener('click', (e) => {
   if (e.target?.closest?.('#btn-home-download-sw')) {
     openSoftwareDownloadModal();
   }
+  if (e.target?.closest?.('#btn-add-remote-engine')) {
+    window.TunLinkEngineModal?.openAddRemoteModal?.();
+  }
 });
 document.getElementById('btn-sw-copy-permalink')?.addEventListener('click', async () => {
   const txt = document.getElementById('sw-dl-permalink-url')?.textContent?.trim();

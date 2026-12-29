@@ -155,6 +155,8 @@ import {
   applyHostProjectPatches,
   getHostProjectFileDiff,
   verifyHostProject,
+  EngineSlotAccountant,
+  makeEngineSlotKey,
   extractFeedbackTagsFromReply,
   extractOtpRequestsFromReply,
   extractPhoneVerifyRequestsFromReply,
@@ -223,7 +225,7 @@ function saveJsonArray(filePath, arr, max = 120) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, centralMemory = null, centralMemoryProfiles = null, brainHub = null, brainVault = null, brainEvolverFn = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null, projectReplicaManager = null, projectContextManager = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, centralMemory = null, centralMemoryProfiles = null, brainHub = null, brainVault = null, brainEvolverFn = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null, projectReplicaManager = null, projectContextManager = null, remoteEngineRegistry = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -277,12 +279,14 @@ export class SwarmOrchestrator {
     this.localRuntimeSwitcher = localRuntimeSwitcher;
     this.projectReplicaManager = projectReplicaManager;
     this.projectContextManager = projectContextManager;
+    this.remoteEngineRegistry = remoteEngineRegistry || null;
     this.swarmPeerHealer = null;
     this.breakers = getSharedCircuitBreakers();
     this.telemetry = getSharedTelemetry();
     this.warmPool = new WarmPool();
     this._warmPoolStarted = false;
     this.nodeGpuQueue = new NodeConcurrencyQueue();
+    this.engineSlots = new EngineSlotAccountant();
     this.cancelledJobs = new Set();
     this.activeJobIds = new Set();
     this.localEngineCursor = new Map();
@@ -2386,11 +2390,13 @@ export class SwarmOrchestrator {
         continue;
       }
       const gpuLimit = Math.max(1, Number(cand.ollamaNumParallel || process.env.OLLAMA_NUM_PARALLEL || 1));
+      const candDet = (Array.isArray(cand.detected_engines) ? cand.detected_engines : []).find((e) => e && String(e.type || '').toLowerCase() === engine);
+      const slotLimit = Math.max(gpuLimit, Number(candDet?.max_concurrency) || (engine === 'splash' || engine === 'omlx' ? 4 : 1));
+      const slotEndpoint = String(candDet?.base_url || '');
       const workTok = this.beginNodeWork(cand.nodeId, { rootTaskId: args.rootTaskId || '', model });
       try {
-        const res = await this.nodeGpuQueue.run(
-          cand.nodeId,
-          gpuLimit,
+        const res = await this.engineSlots.run(
+          { nodeId: cand.nodeId, engineType: engine, endpoint: slotEndpoint, limit: slotLimit },
           () => this._callNodeAiCore({
             ...args,
             targetNodeId: cand.nodeId,
@@ -2630,7 +2636,15 @@ export class SwarmOrchestrator {
         const chosenModel = canUseRequested
           ? requestedModel
           : (pick.node?.activeModel || pick.node?.models?.[0] || '');
-        const gpuLimit = Math.max(1, Number(pick.node?.ollamaNumParallel || process.env.OLLAMA_NUM_PARALLEL || 1));
+        const detListSub = Array.isArray(pick.node?.detected_engines) ? pick.node.detected_engines : [];
+        const pickAltSub = !pick.node?.ollamaAvailable
+          ? ['splash', 'omlx', 'lmstudio']
+              .map((t) => detListSub.find((e) => e && String(e.type || '').toLowerCase() === t && e.running && Array.isArray(e.active_models) && e.active_models.length > 0))
+              .find(Boolean)
+          : null;
+        const subEngine = useAutoApi ? 'auto' : (pickAltSub ? String(pickAltSub.type).toLowerCase() : 'local-ai');
+        const subEndpoint = String(pickAltSub?.base_url || '');
+        const gpuLimit = Math.max(1, Number(pickAltSub?.max_concurrency || pick.node?.ollamaNumParallel || process.env.OLLAMA_NUM_PARALLEL || 1));
 
         const subCtrl = new AbortController();
         const flowId = this.matrix?.beginFlow({
@@ -2640,7 +2654,7 @@ export class SwarmOrchestrator {
           toNodeName: useAutoApi ? 'External API Cloud' : targetNodeName,
           actionType: useAutoApi ? 'api-call' : 'ai-work',
           actionLabel: `Fan-Out [${subId}]: ${title}`,
-          engine: useAutoApi ? 'auto' : 'local-ai',
+          engine: subEngine,
           model: useAutoApi ? 'auto-rotate' : chosenModel,
           detail: subPrompt.slice(0, 90),
           signal: subCtrl.signal
@@ -2655,7 +2669,7 @@ export class SwarmOrchestrator {
         try {
           const callSpec = {
             targetNodeId,
-            engine: useAutoApi ? 'auto' : 'local-ai',
+            engine: subEngine,
             model: useAutoApi ? '' : chosenModel,
             prompt: subPrompt,
             pinEngine: !useAutoApi,
@@ -2681,9 +2695,8 @@ export class SwarmOrchestrator {
 
           const r = useAutoApi
             ? await executeSubCall()
-            : await this.nodeGpuQueue.run(
-                targetNodeId,
-                gpuLimit,
+            : await this.engineSlots.run(
+                { nodeId: targetNodeId, engineType: subEngine, endpoint: subEndpoint, limit: gpuLimit },
                 ({ waitedMs }) => {
                   queuedMs = waitedMs;
                   return executeSubCall();
@@ -3947,19 +3960,24 @@ export class SwarmOrchestrator {
       const promptText = prompt || messages?.[messages.length - 1]?.content || '';
       const targetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
       const targetId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
-      const defPort = engine === 'lmstudio' ? 1234 : 8000;
+      const defPort = engine === 'lmstudio' ? 1234 : (engine === 'omlx' ? 8001 : 8000);
       const detList = Array.isArray(resolved.node?.detected_engines) ? resolved.node.detected_engines : [];
       const det = detList.find((e) => e && String(e.type || '').toLowerCase() === engine) || null;
+      const isAgentless = Boolean(resolved.agentless || resolved.node?.agentless || det?.agentless);
       const useModel = (model && model !== 'auto' && model !== engine)
         ? model
         : (det?.active_models?.[0] || resolved.node?.[`${engine}Models`]?.[0] || resolved.node?.activeModel || 'auto');
+      const slotLimit = Math.max(1, Number(det?.max_concurrency) || (engine === 'splash' || engine === 'omlx' ? 4 : 2));
+      const directBase = isAgentless
+        ? String(det?.base_url || resolved.remoteEngine?.base_url || '').trim()
+        : `http://127.0.0.1:${det?.port || defPort}/v1`;
       const flowId = this.matrix?.beginFlow({
         fromNodeId: cfg.nodeId,
         fromNodeName: cfg.nodeName,
         toNodeId: targetId,
         toNodeName: targetName,
         actionType: 'local-llm',
-        actionLabel: `Chạy ${engine} AI (${targetName})`,
+        actionLabel: `Chạy ${engine} AI (${targetName}${isAgentless ? ' • agentless' : ''})`,
         engine,
         model: useModel,
         detail: extractTextFromMessageContent(promptText).slice(0, 90),
@@ -3970,36 +3988,53 @@ export class SwarmOrchestrator {
         const chatMessages = validImageParts.length > 0
           ? buildProviderMultimodalMessages(baseChatMsgs, validImageParts, 'openai').messages
           : baseChatMsgs;
-        const reasoningEffort = think === false ? 'none' : undefined;
-        if (!resolved.isSelf) {
-          const data = await this.callRemoteLocalEngine({
-            engine,
-            resolved,
-            model: useModel,
-            messages: chatMessages,
-            reasoning_effort: reasoningEffort,
-            think,
-            timeoutMs: 320000
-          });
-          this.matrix?.endFlow(flowId, { status: 'done', model: `${engine}: ${data.model || useModel}` });
-          this.clearLocalEngineFailure(targetId, engine);
-          return { ok: true, nodeId: targetId, nodeName: targetName, engine, model: data.model || useModel, reply: data.reply };
-        }
-        const localBase = `http://127.0.0.1:${det?.port || defPort}/v1`;
-        const apiKey = (engine === 'splash' || engine === 'omlx') ? String(process.env.TUNLINK_SPLASH_API_KEY || cfg.swarmSecret || cfg.mobileSecret || '').trim() : '';
-        const out = await callOpenAiEngineChat({
-          baseUrl: localBase,
-          apiKey,
-          model: useModel,
-          messages: chatMessages,
-          reasoning_effort: reasoningEffort,
-          think,
-          timeoutMs: 320000,
-          signal
-        });
-        this.matrix?.endFlow(flowId, { status: 'done', model: `${engine}: ${out.model || useModel}` });
+        const reasoningEffort = think === true ? 'medium' : 'none';
+        const result = await this.engineSlots.run(
+          { nodeId: targetId, engineType: engine, endpoint: directBase || `${engine}:${defPort}`, limit: slotLimit },
+          async () => {
+            if (isAgentless) {
+              if (!directBase) throw new Error(`Remote agentless engine "${targetName}" thiếu base_url đã ghim.`);
+              const out = await callOpenAiEngineChat({
+                baseUrl: directBase,
+                getApiKey: () => this.remoteEngineRegistry?.getSecretKey?.(targetId) || '',
+                model: useModel,
+                messages: chatMessages,
+                reasoning_effort: reasoningEffort,
+                think,
+                timeoutMs: 320000,
+                signal
+              });
+              return { model: out.model || useModel, reply: out.reply };
+            }
+            if (!resolved.isSelf) {
+              const data = await this.callRemoteLocalEngine({
+                engine,
+                resolved,
+                model: useModel,
+                messages: chatMessages,
+                reasoning_effort: reasoningEffort,
+                think,
+                timeoutMs: 320000
+              });
+              return { model: data.model || useModel, reply: data.reply };
+            }
+            const out = await callOpenAiEngineChat({
+              baseUrl: directBase,
+              getApiKey: () => ((engine === 'splash' || engine === 'omlx') ? String(process.env.TUNLINK_SPLASH_API_KEY || cfg.swarmSecret || cfg.mobileSecret || '').trim() : ''),
+              model: useModel,
+              messages: chatMessages,
+              reasoning_effort: reasoningEffort,
+              think,
+              timeoutMs: 320000,
+              signal
+            });
+            return { model: out.model || useModel, reply: out.reply };
+          },
+          { signal }
+        );
+        this.matrix?.endFlow(flowId, { status: 'done', model: `${engine}: ${result.model}` });
         this.clearLocalEngineFailure(targetId, engine);
-        return { ok: true, nodeId: targetId, nodeName: targetName, engine, model: out.model || useModel, reply: out.reply };
+        return { ok: true, nodeId: targetId, nodeName: targetName, engine, model: result.model, reply: result.reply };
       } catch (err) {
         this.markLocalEngineFailure(targetId, engine);
         this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
@@ -7465,11 +7500,14 @@ export class SwarmOrchestrator {
               const worker = workerForIndex(index) || roster[0] || { nodeId: cfg.nodeId, nodeName: cfg.nodeName, models: [] };
               const effSignal = taskSignal || jobAbort?.signal || null;
               const useAuto = canUseApiMr;
-              const gpuLimit = Math.max(1, Number(worker.ollamaNumParallel || process.env.OLLAMA_NUM_PARALLEL || 1));
+              const workerDet = (Array.isArray(worker.detected_engines) ? worker.detected_engines : [])
+                .find((e) => e && e.running && Array.isArray(e.active_models) && e.active_models.length > 0 && ['splash', 'omlx', 'lmstudio'].includes(String(e.type || '').toLowerCase()));
+              const workerEng = useAuto ? 'auto' : (workerDet && !worker.ollamaAvailable ? String(workerDet.type).toLowerCase() : 'local-ai');
+              const gpuLimit = Math.max(1, Number(workerDet?.max_concurrency || worker.ollamaNumParallel || process.env.OLLAMA_NUM_PARALLEL || 1));
               const invoke = () => this.callNodeAi({
                 targetNodeId: worker.nodeId,
-                engine: useAuto ? 'auto' : 'local-ai',
-                model: useAuto ? '' : (worker.activeModel || worker.models?.[0] || ''),
+                engine: workerEng,
+                model: useAuto ? '' : (workerDet?.active_models?.[0] || worker.activeModel || worker.models?.[0] || ''),
                 wantsLocalPrivacy: Boolean(job.intent?.wantsLocalPrivacy),
                 signal: effSignal,
                 onDelta: () => this.touchJobActivity(job),
@@ -7482,7 +7520,11 @@ export class SwarmOrchestrator {
               try {
                 const res = useAuto
                   ? await invoke()
-                  : await this.nodeGpuQueue.run(worker.nodeId, gpuLimit, invoke, { signal: effSignal });
+                  : await this.engineSlots.run(
+                      { nodeId: worker.nodeId, engineType: workerEng, endpoint: String(workerDet?.base_url || ''), limit: gpuLimit },
+                      invoke,
+                      { signal: effSignal }
+                    );
                 return {
                   output: String(res?.reply || ''),
                   failoverTrail: res?.failoverTrail || '',

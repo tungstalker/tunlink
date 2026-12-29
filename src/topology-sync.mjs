@@ -90,20 +90,32 @@ function sanitizeEngineSummary(eng) {
   };
 }
 
-function sanitizeDetectedEngines(list) {
+import { enforcePinnedHostForHeartbeat } from './engines/index.mjs';
+
+function sanitizeDetectedEngines(list, pinnedHost = '') {
   if (!Array.isArray(list) || list.length === 0) return [];
   const out = [];
   for (const e of list.slice(0, 8)) {
     if (!e || typeof e !== 'object') continue;
     const type = String(e.type || '').trim().toLowerCase();
     if (!type) continue;
+    let safeBaseUrl = e.base_url ? String(e.base_url).trim().slice(0, 160) : '';
+    if (safeBaseUrl && pinnedHost) {
+      const check = enforcePinnedHostForHeartbeat(pinnedHost, safeBaseUrl);
+      if (!check.allowed) safeBaseUrl = '';
+    }
     out.push({
       type,
       installed: Boolean(e.installed),
       running: Boolean(e.running),
       managed_by_tunlink: Boolean(e.managed_by_tunlink),
+      ...(e.agentless ? { agentless: true } : {}),
+      ...(e.status ? { status: String(e.status).trim().slice(0, 24) } : {}),
+      ...(e.port_squatted_by ? { port_squatted_by: String(e.port_squatted_by).trim().slice(0, 24) } : {}),
+      ...(Number(e.active_slots) > 0 ? { active_slots: Number(e.active_slots) } : {}),
+      api_key_state: e.api_key_state === 'SET' ? 'SET' : 'UNSET',
       ...(Number(e.port) > 0 ? { port: Number(e.port) } : {}),
-      ...(e.base_url ? { base_url: String(e.base_url).trim().slice(0, 160) } : {}),
+      ...(safeBaseUrl ? { base_url: safeBaseUrl } : {}),
       ...(e.api_format ? { api_format: String(e.api_format).trim().slice(0, 24) } : {}),
       installed_models: Array.isArray(e.installed_models) ? e.installed_models.map((m) => String(m || '').trim()).filter(Boolean).slice(0, 24) : [],
       active_models: Array.isArray(e.active_models) ? e.active_models.map((m) => String(m || '').trim()).filter(Boolean).slice(0, 8) : [],
@@ -269,7 +281,7 @@ export function sanitizeSwarmMemberSnapshot(live, peerCfg = {}, slot = null) {
   const basalt = sanitizeEngineSummary(live?.basalt);
   const magnitude = sanitizeEngineSummary(live?.magnitude);
   const unsloth = sanitizeEngineSummary(live?.unsloth);
-  const detectedEngines = sanitizeDetectedEngines(live?.detected_engines);
+  const detectedEngines = sanitizeDetectedEngines(live?.detected_engines, live?.pinned_host || live?.tailscale?.selfIp || '');
   const telemetry = sanitizeTelemetrySummary(live);
   const uptimeSec = Number(telemetry?.uptimeSec ?? live?.uptimeSec ?? 0) || 0;
   const cpuModel = String(live?.cpu?.model || live?.cpuModel || '').trim().slice(0, 96);
@@ -359,7 +371,7 @@ export function normalizeKnownPeerRecord(m, nid) {
   const basalt = sanitizeEngineSummary(m?.basalt);
   const magnitude = sanitizeEngineSummary(m?.magnitude);
   const unsloth = sanitizeEngineSummary(m?.unsloth);
-  const detectedEngines = sanitizeDetectedEngines(m?.detected_engines);
+  const detectedEngines = sanitizeDetectedEngines(m?.detected_engines, m?.pinned_host || m?.tailscale?.selfIp || '');
   const telemetry = sanitizeTelemetrySummary(m);
   const cpuModel = String(m?.cpu?.model || m?.cpuModel || '').trim().slice(0, 96);
   const cpuCores = Number(m?.cpu?.cores ?? telemetry?.cpuCores ?? 0) || 0;
@@ -472,7 +484,7 @@ export function hydrateHubSiblingNode(sibId, kp, {
   const basalt = hydrateEngine(kp?.basalt);
   const magnitude = hydrateEngine(kp?.magnitude);
   const unsloth = hydrateEngine(kp?.unsloth);
-  const detectedEngines = sanitizeDetectedEngines(kp?.detected_engines);
+  const detectedEngines = sanitizeDetectedEngines(kp?.detected_engines, kp?.pinned_host || kp?.tailscale?.selfIp || '');
   const telemetry = sanitizeTelemetrySummary(kp);
   const uptimeSec = Number(telemetry?.uptimeSec ?? kp?.uptimeSec ?? 0) || 0;
   const cpuModel = String(kp?.cpu?.model || kp?.cpuModel || '').trim().slice(0, 96);

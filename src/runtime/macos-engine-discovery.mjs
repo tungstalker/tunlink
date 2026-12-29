@@ -7,6 +7,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import {
+  resolveEnginePort,
+  resolveEngineConcurrency,
+  fingerprintEngineEndpoint,
+  sanitizeEnginePublicView
+} from '../engines/index.mjs';
+
+export { resolveEnginePort, resolveEngineConcurrency };
 
 const execFileAsync = promisify(execFile);
 
@@ -18,27 +26,6 @@ const MAC_PATH_EXTRAS = [
   '/usr/sbin',
   '/sbin'
 ];
-
-const DEFAULT_PORTS = Object.freeze({
-  splash: 8000,
-  omlx: 8000,
-  ollama: 11434,
-  lmstudio: 1234
-});
-
-const DEFAULT_CONCURRENCY = Object.freeze({
-  splash: 4,
-  omlx: 4,
-  ollama: 1,
-  lmstudio: 2
-});
-
-const CONCURRENCY_ENV_KEYS = Object.freeze({
-  splash: 'TUNLINK_SPLASH_MAX_CONCURRENCY',
-  omlx: 'TUNLINK_OMLX_MAX_CONCURRENCY',
-  ollama: 'TUNLINK_OLLAMA_MAX_CONCURRENCY',
-  lmstudio: 'TUNLINK_LMSTUDIO_MAX_CONCURRENCY'
-});
 
 function buildMacPath(env = process.env) {
   const home = env.HOME || os.homedir() || '';
@@ -61,31 +48,6 @@ function uniqueStrings(list) {
     out.push(s);
   }
   return out;
-}
-
-export function resolveEngineConcurrency(type, env = process.env) {
-  const key = String(type || '').trim().toLowerCase();
-  const fallback = DEFAULT_CONCURRENCY[key] ?? 1;
-  const envKey = CONCURRENCY_ENV_KEYS[key];
-  if (!envKey) return fallback;
-  const raw = Number(env?.[envKey]);
-  if (Number.isInteger(raw) && raw >= 1 && raw <= 64) return raw;
-  return fallback;
-}
-
-export function resolveEnginePort(type, env = process.env, overridePort = 0) {
-  const explicit = Number(overridePort);
-  if (Number.isInteger(explicit) && explicit >= 1024 && explicit <= 65535) return explicit;
-  const key = String(type || '').trim().toLowerCase();
-  const envMap = {
-    splash: env?.SPLASH_PORT,
-    omlx: env?.OMLX_PORT,
-    ollama: env?.OLLAMA_PORT,
-    lmstudio: env?.LMSTUDIO_PORT
-  };
-  const fromEnv = Number(envMap[key]);
-  if (Number.isInteger(fromEnv) && fromEnv >= 1024 && fromEnv <= 65535) return fromEnv;
-  return DEFAULT_PORTS[key] ?? 8000;
 }
 
 export function parseSplashListOutput(stdout = '') {
@@ -132,35 +94,15 @@ export function parseOpenAiModelsPayload(json) {
 }
 
 export function distinguishSplashVsOmlx({ healthStatus = 0, healthJson = null, modelsHeaders = null, modelsJson = null } = {}) {
-  const getHeader = (name) => {
-    if (!modelsHeaders) return '';
-    if (typeof modelsHeaders.get === 'function') return String(modelsHeaders.get(name) || '');
-    for (const [k, v] of Object.entries(modelsHeaders)) {
-      if (k.toLowerCase() === name.toLowerCase()) return String(v || '');
-    }
-    return '';
-  };
-  const serverHdr = `${getHeader('server')} ${getHeader('x-powered-by')} ${getHeader('x-engine')}`.toLowerCase();
-  if (/splash/.test(serverHdr)) return 'splash';
-  if (/omlx/.test(serverHdr)) return 'omlx';
-
-  const healthEngine = String(healthJson?.engine || healthJson?.service || healthJson?.server || '').toLowerCase();
-  if (/splash/.test(healthEngine)) return 'splash';
-  if (/omlx/.test(healthEngine)) return 'omlx';
-
-  const owners = parseOpenAiModelsPayload(modelsJson).length > 0
-    ? (Array.isArray(modelsJson?.data) ? modelsJson.data.map((m) => String(m?.owned_by || '').toLowerCase()).join(' ') : '')
-    : '';
-  if (/splash|incoai/.test(owners)) return 'splash';
-  if (/omlx/.test(owners)) return 'omlx';
-
-  if (healthStatus === 200 && String(healthJson?.status || '').toLowerCase() === 'ok') {
-    return 'splash';
-  }
-  if (Array.isArray(modelsJson?.data) || Array.isArray(modelsJson?.models)) {
-    return 'omlx';
-  }
-  return 'unknown';
+  const fp = fingerprintEngineEndpoint({
+    expectedType: '',
+    healthStatus,
+    healthJson,
+    modelsStatus: modelsJson ? 200 : 0,
+    modelsHeaders,
+    modelsJson
+  });
+  return fp.detectedType;
 }
 
 async function fetchJsonQuick(fetchFn, url, { timeoutMs = 2000, apiKey = '' } = {}) {
@@ -270,35 +212,45 @@ export async function discoverMacosEngines({
     const omlxHealthRes = samePort
       ? splashHealth
       : await fetchJsonQuick(fetchFn, `http://127.0.0.1:${omlxPort}/health`, { timeoutMs });
+    const splashTagsRes = (!splashHealth.ok || !splashModelsRes.ok)
+      ? await fetchJsonQuick(fetchFn, `http://127.0.0.1:${splashPort}/api/tags`, { timeoutMs: Math.min(timeoutMs, 1500) })
+      : { ok: false, status: 0, json: null };
 
-    const portOwnerSplash = distinguishSplashVsOmlx({
+    const fpSplash = fingerprintEngineEndpoint({
+      expectedType: 'splash',
       healthStatus: splashHealth.status,
       healthJson: splashHealth.json,
+      modelsStatus: splashModelsRes.status,
       modelsHeaders: splashModelsRes.headers,
-      modelsJson: splashModelsRes.json
+      modelsJson: splashModelsRes.json,
+      ollamaTagsStatus: splashTagsRes.status,
+      ollamaTagsJson: splashTagsRes.json
     });
-    const portOwnerOmlx = samePort
-      ? portOwnerSplash
-      : distinguishSplashVsOmlx({
-          healthStatus: omlxHealthRes.status,
-          healthJson: omlxHealthRes.json,
-          modelsHeaders: omlxModelsRes.headers,
-          modelsJson: omlxModelsRes.json
-        });
+    const fpOmlx = fingerprintEngineEndpoint({
+      expectedType: 'omlx',
+      healthStatus: omlxHealthRes.status,
+      healthJson: omlxHealthRes.json,
+      modelsStatus: omlxModelsRes.status,
+      modelsHeaders: omlxModelsRes.headers,
+      modelsJson: omlxModelsRes.json,
+      ollamaTagsStatus: samePort ? splashTagsRes.status : 0,
+      ollamaTagsJson: samePort ? splashTagsRes.json : null
+    });
 
-    const splashRunning = portOwnerSplash === 'splash' && (
+    const splashRunning = !fpSplash.port_squatted_by && fpSplash.matched && (
       (splashHealth.status === 200 && String(splashHealth.json?.status || '').toLowerCase() === 'ok')
       || splashModelsRes.ok
     );
-    const omlxRunning = portOwnerOmlx === 'omlx' && omlxModelsRes.ok;
+    const omlxRunning = !fpOmlx.port_squatted_by && fpOmlx.matched && omlxModelsRes.ok;
 
     const splashInstalledModels = parseSplashListOutput(splashListRaw);
     const splashActiveModels = splashRunning ? parseOpenAiModelsPayload(splashModelsRes.json) : [];
     const omlxActiveModels = omlxRunning ? parseOpenAiModelsPayload(omlxModelsRes.json) : [];
     const omlxVer = await readVersion(omlxBin, ['--version'], { env, execFileFn, pathEnv });
+    const hasKey = Boolean(String(apiKey || '').trim());
 
     return [
-      {
+      sanitizeEnginePublicView({
         type: 'splash',
         installed: Boolean(splashBin || splashRunning),
         binary_path: splashBin || '',
@@ -306,26 +258,28 @@ export async function discoverMacosEngines({
         running: splashRunning,
         managed_by_tunlink: Boolean(managedState?.splash?.managed),
         port: splashPort,
+        port_squatted_by: fpSplash.port_squatted_by,
         base_url: buildBaseUrl('splash', hostForUrl, splashPort),
         api_format: 'openai',
         installed_models: uniqueStrings([...splashInstalledModels, ...splashActiveModels]),
         active_models: splashActiveModels,
         max_concurrency: resolveEngineConcurrency('splash', env)
-      },
-      {
+      }, { hasKey }),
+      sanitizeEnginePublicView({
         type: 'omlx',
-        installed: Boolean(omlxBin || omlxApp),
+        installed: Boolean(omlxBin || omlxApp || omlxRunning),
         binary_path: omlxBin || omlxApp || '',
         version: omlxVer,
         running: omlxRunning,
         managed_by_tunlink: Boolean(managedState?.omlx?.managed),
         port: omlxPort,
+        port_squatted_by: fpOmlx.port_squatted_by,
         base_url: buildBaseUrl('omlx', hostForUrl, omlxPort),
         api_format: 'openai',
         installed_models: omlxActiveModels,
         active_models: omlxActiveModels,
         max_concurrency: resolveEngineConcurrency('omlx', env)
-      }
+      }, { hasKey })
     ];
   };
 
@@ -339,10 +293,15 @@ export async function discoverMacosEngines({
       fetchJsonQuick(fetchFn, `http://127.0.0.1:${ollamaPort}/api/tags`, { timeoutMs }),
       fetchJsonQuick(fetchFn, `http://127.0.0.1:${ollamaPort}/api/ps`, { timeoutMs })
     ]);
-    const running = Boolean(tagsRes.ok);
+    const fpOllama = fingerprintEngineEndpoint({
+      expectedType: 'ollama',
+      ollamaTagsStatus: tagsRes.status,
+      ollamaTagsJson: tagsRes.json
+    });
+    const running = !fpOllama.port_squatted_by && fpOllama.matched && Boolean(tagsRes.ok);
     const installedModels = running ? parseOllamaTagsPayload(tagsRes.json) : [];
-    const activeModels = psRes.ok ? parseOllamaPsPayload(psRes.json) : [];
-    return {
+    const activeModels = (running && psRes.ok) ? parseOllamaPsPayload(psRes.json) : [];
+    return sanitizeEnginePublicView({
       type: 'ollama',
       installed: Boolean(bin || app || running),
       binary_path: bin || app || '',
@@ -350,12 +309,13 @@ export async function discoverMacosEngines({
       running,
       managed_by_tunlink: Boolean(managedState?.ollama?.managed),
       port: ollamaPort,
+      port_squatted_by: fpOllama.port_squatted_by,
       base_url: buildBaseUrl('ollama', hostForUrl, ollamaPort),
       api_format: 'ollama',
       installed_models: installedModels,
       active_models: activeModels,
       max_concurrency: resolveEngineConcurrency('ollama', env)
-    };
+    }, { hasKey: false });
   };
 
   const probeLmStudio = async () => {
@@ -367,9 +327,15 @@ export async function discoverMacosEngines({
       readVersion(bin, ['--version'], { env, execFileFn, pathEnv }),
       fetchJsonQuick(fetchFn, `http://127.0.0.1:${lmsPort}/v1/models`, { timeoutMs })
     ]);
-    const running = Boolean(modelsRes.ok);
+    const fpLms = fingerprintEngineEndpoint({
+      expectedType: 'lmstudio',
+      modelsStatus: modelsRes.status,
+      modelsHeaders: modelsRes.headers,
+      modelsJson: modelsRes.json
+    });
+    const running = !fpLms.port_squatted_by && fpLms.matched && Boolean(modelsRes.ok);
     const activeModels = running ? parseOpenAiModelsPayload(modelsRes.json) : [];
-    return {
+    return sanitizeEnginePublicView({
       type: 'lmstudio',
       installed: Boolean(bin || app || running),
       binary_path: bin || app || '',
@@ -377,12 +343,13 @@ export async function discoverMacosEngines({
       running,
       managed_by_tunlink: Boolean(managedState?.lmstudio?.managed),
       port: lmsPort,
+      port_squatted_by: fpLms.port_squatted_by,
       base_url: buildBaseUrl('lmstudio', hostForUrl, lmsPort),
       api_format: 'openai',
       installed_models: activeModels,
       active_models: activeModels,
       max_concurrency: resolveEngineConcurrency('lmstudio', env)
-    };
+    }, { hasKey: false });
   };
 
   const [[splash, omlx], ollama, lmstudio] = await Promise.all([
