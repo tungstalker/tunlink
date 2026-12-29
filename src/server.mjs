@@ -511,7 +511,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.238';
+let APP_VERSION = '5.25.239';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -13510,6 +13510,7 @@ async function handleRequestInner(req, res) {
       '/api/mesh/control-acl/unlock',
       '/api/mesh/control-acl/relinquish',
       '/api/node/reprovision-remote',
+      '/api/node/exec-admin',
       '/api/node/bootstrap-admin',
       '/api/node/admin-audit',
       '/api/remote-vault/sync'

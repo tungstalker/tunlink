@@ -80,12 +80,12 @@ if [[ $IS_CLOUD -eq 0 && $CHECK_ONLY -eq 0 ]] && command -v apt-get >/dev/null 2
       apt-get update -qq || true
       [[ ${#MISSING_PKGS[@]} -gt 0 ]] && apt-get install -y -qq "${MISSING_PKGS[@]}" || true
       [[ $NEED_FREERDP -eq 1 ]] && (apt-get install -y -qq freerdp3-x11 || apt-get install -y -qq freerdp2-x11) || true
-      [[ $NEED_WINPR -eq 1 ]] && (apt-get install -y -qq libwinpr3-tools || apt-get install -y -qq winpr-utils) || true
+      [[ $NEED_WINPR -eq 1 ]] && (apt-get install -y -qq winpr3-utils || apt-get install -y -qq libwinpr3-tools || apt-get install -y -qq winpr-utils) || true
     elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
       sudo apt-get update -qq || true
       [[ ${#MISSING_PKGS[@]} -gt 0 ]] && sudo apt-get install -y -qq "${MISSING_PKGS[@]}" || true
       [[ $NEED_FREERDP -eq 1 ]] && (sudo apt-get install -y -qq freerdp3-x11 || sudo apt-get install -y -qq freerdp2-x11) || true
-      [[ $NEED_WINPR -eq 1 ]] && (sudo apt-get install -y -qq libwinpr3-tools || sudo apt-get install -y -qq winpr-utils) || true
+      [[ $NEED_WINPR -eq 1 ]] && (sudo apt-get install -y -qq winpr3-utils || sudo apt-get install -y -qq libwinpr3-tools || sudo apt-get install -y -qq winpr-utils) || true
     else
       echo "[INFO] Optional desktop packages (${MISSING_PKGS[*]}$([[ $NEED_FREERDP -eq 1 ]] && echo ' freerdp3-x11')$([[ $NEED_WINPR -eq 1 ]] && echo ' winpr-utils')) not installed (no passwordless sudo)."
     fi

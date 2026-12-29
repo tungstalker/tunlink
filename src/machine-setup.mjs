@@ -828,7 +828,7 @@ export async function ensureUbuntuRemotePrerequisites({
       installCmdParts.push('(DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 freerdp3-x11 || DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 freerdp2-x11)');
     }
     if (missing.includes('winpr-utils')) {
-      installCmdParts.push('(DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 libwinpr3-tools || DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 winpr-utils)');
+      installCmdParts.push('(DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 winpr3-utils || DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 libwinpr3-tools || DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 winpr-utils)');
     }
     const installCommand = `sudo apt-get update && ${installCmdParts.join(' && ')}`;
 

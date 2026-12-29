@@ -25,7 +25,7 @@ if command -v apt-get >/dev/null 2>&1; then
   echo "[*] Dang kiem tra cong cu Remote Man hinh, FreeRDP, WinPR & WebKit2GTK cho App Desktop..."
   sudo apt-get update -qq && sudo apt-get install -y -qq scrot xdotool xclip xvfb gnome-remote-desktop python3-gi gir1.2-webkit2-4.1 gir1.2-ayatanaappindicator3-0.1 >/dev/null 2>&1 || true
   sudo apt-get install -y -qq freerdp3-x11 >/dev/null 2>&1 || sudo apt-get install -y -qq freerdp2-x11 >/dev/null 2>&1 || true
-  sudo apt-get install -y -qq libwinpr3-tools >/dev/null 2>&1 || sudo apt-get install -y -qq winpr-utils >/dev/null 2>&1 || true
+  sudo apt-get install -y -qq winpr3-utils >/dev/null 2>&1 || sudo apt-get install -y -qq libwinpr3-tools >/dev/null 2>&1 || sudo apt-get install -y -qq winpr-utils >/dev/null 2>&1 || true
 fi
 
 # Mo tuong lua UFW neu dang bat
