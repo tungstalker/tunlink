@@ -382,7 +382,7 @@ export class PairingManager {
     this.rateLimits.delete(normalizeIp(rawIp));
   }
 
-  createOutgoing({ targetNodeId, targetNodeName, targetUrl, targetLanUrl = '', targetRemoteUrl = '' }) {
+  createOutgoing({ targetNodeId, targetNodeName, targetUrl, targetLanUrl = '', targetRemoteUrl = '', asMemberSwarm = false, hubSwarmName = '' }) {
     this.prune();
     for (const [id, item] of this.outgoing.entries()) {
       if (item.targetNodeId === targetNodeId) this.outgoing.delete(id);
@@ -396,6 +396,8 @@ export class PairingManager {
       targetUrl,
       targetLanUrl,
       targetRemoteUrl,
+      asMemberSwarm: Boolean(asMemberSwarm),
+      hubSwarmName: String(hubSwarmName || ''),
       halfSecretA,
       createdAt: Date.now()
     };

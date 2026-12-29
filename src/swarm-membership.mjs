@@ -118,6 +118,10 @@ export function ensureSwarmState(config) {
     const latestHubName = String(hubPeer.nodeName || sw.hubNodeName || hubId).trim();
     if (sw.hubNodeName !== latestHubName) { sw.hubNodeName = latestHubName; changed = true; }
     if (typeof sw.name !== 'string' || !sw.name.trim()) { sw.name = latestHubName; changed = true; }
+    if (sw.hubUrl !== undefined && typeof sw.hubUrl !== 'string') {
+      sw.hubUrl = String(sw.hubUrl || '').trim();
+      changed = true;
+    }
     if (typeof sw.joinedAt !== 'string' || !sw.joinedAt) { sw.joinedAt = new Date().toISOString(); changed = true; }
     if (!isPlainObject(sw.nodeSlots)) { sw.nodeSlots = {}; changed = true; }
     const upd = Number(sw.nodeSlotsUpdatedAt) || 0;
@@ -233,7 +237,13 @@ export function tagPeerSwarm(config, nodeId, swarmId) {
   return false;
 }
 
-export function addMemberSwarm(config, { hubNodeId, hubNodeName = '' } = {}) {
+export function addMemberSwarm(config, {
+  hubNodeId,
+  hubNodeName = '',
+  swarmName = '',
+  hubUrl = '',
+  removeFromOwnSwarm = true
+} = {}) {
   if (!isPlainObject(config)) throw new Error('Thiếu cấu hình config.');
   const cleanHubId = String(hubNodeId || '').trim();
   if (!cleanHubId) throw new Error('Thiếu hubNodeId của Swarm cần tham gia.');
@@ -241,19 +251,27 @@ export function addMemberSwarm(config, { hubNodeId, hubNodeName = '' } = {}) {
     throw new Error('Không thể thêm chính máy này làm Swarm thành viên.');
   }
 
-  ensureOwnSwarmEntry(config, !config.activeSwarmId || config.activeSwarmId === ownSwarmId(config));
+  const ownId = ownSwarmId(config);
+  ensureOwnSwarmEntry(config, !config.activeSwarmId || config.activeSwarmId === ownId);
 
   const swarmId = `swarm-${cleanHubId}`;
   const peer = config.trustedPeers?.[cleanHubId];
   const resolvedHubName = String(hubNodeName || peer?.nodeName || cleanHubId).trim().slice(0, 60) || cleanHubId;
+  const cleanSwarmName = String(swarmName || '').trim().slice(0, 60);
+  const cleanHubUrl = String(hubUrl || '').trim();
   const existing = config.swarms[swarmId];
 
   if (isPlainObject(existing)) {
     existing.swarmId = swarmId;
     existing.hubNodeId = cleanHubId;
     existing.hubNodeName = resolvedHubName;
-    if (!existing.name || !String(existing.name).trim()) {
-      existing.name = resolvedHubName;
+    if (cleanSwarmName && (!existing.name || !String(existing.name).trim() || existing.name === cleanHubId || existing.name === resolvedHubName)) {
+      existing.name = cleanSwarmName;
+    } else if (!existing.name || !String(existing.name).trim()) {
+      existing.name = cleanSwarmName || resolvedHubName;
+    }
+    if (cleanHubUrl) {
+      existing.hubUrl = cleanHubUrl;
     }
     existing.role = 'member';
     if (!existing.joinedAt) existing.joinedAt = new Date().toISOString();
@@ -264,7 +282,8 @@ export function addMemberSwarm(config, { hubNodeId, hubNodeName = '' } = {}) {
       swarmId,
       hubNodeId: cleanHubId,
       hubNodeName: resolvedHubName,
-      name: resolvedHubName,
+      name: cleanSwarmName || resolvedHubName,
+      ...(cleanHubUrl ? { hubUrl: cleanHubUrl } : {}),
       role: 'member',
       joinedAt: new Date().toISOString(),
       nodeSlots: {},
@@ -274,9 +293,113 @@ export function addMemberSwarm(config, { hubNodeId, hubNodeName = '' } = {}) {
 
   if (peer) {
     tagPeerSwarm(config, cleanHubId, swarmId);
+    if (removeFromOwnSwarm !== false && Array.isArray(peer.swarmIds)) {
+      peer.swarmIds = peer.swarmIds.filter((sid) => sid !== ownId);
+      if (peer.swarmIds.length === 0) {
+        peer.swarmIds = [swarmId];
+      }
+    }
   }
 
   return config.swarms[swarmId];
+}
+
+export function reconcileJoinedHubSwarmState(config, liveNodes = []) {
+  if (!isPlainObject(config) || !config.nodeId) {
+    return { changed: false, migratedSwarms: [], switchedTo: '' };
+  }
+  const selfIsAuthority = Boolean(
+    config.slotAuthority === true ||
+    config.tunnelMode === 'named' ||
+    config.tunnelMode === 'config' ||
+    (config.publicUrl && !String(config.publicUrl).includes('.trycloudflare.com'))
+  );
+  if (selfIsAuthority) {
+    return { changed: false, migratedSwarms: [], switchedTo: '' };
+  }
+
+  let changed = ensureSwarmState(config);
+  const ownId = ownSwarmId(config);
+  const liveById = new Map();
+  for (const n of liveNodes || []) {
+    if (n && n.nodeId) liveById.set(n.nodeId, n);
+  }
+
+  const ownPeers = Object.keys(config.trustedPeers || {}).filter((pid) =>
+    getPeerSwarmIds(config, pid).includes(ownId)
+  );
+  const migratedSwarms = [];
+
+  for (const [peerId, peer] of Object.entries(config.trustedPeers || {})) {
+    if (!isPlainObject(peer) || peerId === config.nodeId) continue;
+    const live = liveById.get(peerId) || null;
+    const inOwn = getPeerSwarmIds(config, peerId).includes(ownId);
+    const peerKnown = isPlainObject(peer.knownPeers) ? peer.knownPeers : null;
+    const hasPeerKnown = Boolean(peerKnown && Object.keys(peerKnown).length > 0);
+    const memberSwarmId = `swarm-${peerId}`;
+    const hasExistingMember = isPlainObject(config.swarms?.[memberSwarmId]) && config.swarms[memberSwarmId].role === 'member';
+    const isRemoteAuthority = Boolean(
+      hasPeerKnown ||
+      live?.nodeSlotsAuthority === true ||
+      (Array.isArray(live?.swarmMembers) && live.swarmMembers.length > 0) ||
+      hasExistingMember ||
+      (ownPeers.length === 1 && (
+        (peer.remoteUrl && !String(peer.remoteUrl).includes('.trycloudflare.com')) ||
+        (live?.publicUrl && !String(live.publicUrl).includes('.trycloudflare.com'))
+      ))
+    );
+
+    if (inOwn && isRemoteAuthority) {
+      addMemberSwarm(config, {
+        hubNodeId: peerId,
+        hubNodeName: live?.nodeName || peer.nodeName || peerId,
+        swarmName: live?.swarmName || peer.swarmName || '',
+        hubUrl: peer.remoteUrl || live?.publicUrl || peer.lanUrl || '',
+        removeFromOwnSwarm: true
+      });
+      if (!migratedSwarms.includes(memberSwarmId)) {
+        migratedSwarms.push(memberSwarmId);
+      }
+      changed = true;
+    }
+
+    // Migrate any leftover knownPeers from trustedPeers[peerId] into swarms[memberSwarmId].knownPeers
+    const targetMemberSw = config.swarms?.[memberSwarmId];
+    if (isPlainObject(targetMemberSw) && targetMemberSw.role === 'member' && hasPeerKnown) {
+      if (!isPlainObject(targetMemberSw.knownPeers)) {
+        targetMemberSw.knownPeers = {};
+      }
+      for (const [kpId, kp] of Object.entries(peerKnown)) {
+        if (!kpId || kpId === config.nodeId || kpId === peerId || !isPlainObject(kp)) continue;
+        const cur = targetMemberSw.knownPeers[kpId];
+        if (!cur || (!cur.ramGb && kp.ramGb) || (!cur.vramGb && kp.vramGb) || (cur.nodeName === kpId && kp.nodeName && kp.nodeName !== kpId)) {
+          targetMemberSw.knownPeers[kpId] = { ...(cur || {}), ...kp };
+        }
+      }
+      delete peer.knownPeers;
+      changed = true;
+    }
+  }
+
+  let switchedTo = '';
+  if (migratedSwarms.length > 0) {
+    ensureSwarmState(config);
+    if (config.activeSwarmId === ownId && config.activeSwarmUserPinned !== true) {
+      const sorted = [...migratedSwarms].sort((a, b) => {
+        const ca = Object.keys(config.swarms?.[a]?.knownPeers || {}).length;
+        const cb = Object.keys(config.swarms?.[b]?.knownPeers || {}).length;
+        return cb - ca;
+      });
+      const bestId = sorted[0];
+      if (bestId && config.swarms?.[bestId]) {
+        setActiveSwarm(config, bestId);
+        switchedTo = bestId;
+        changed = true;
+      }
+    }
+  }
+
+  return { changed, migratedSwarms, switchedTo };
 }
 
 export function getPeerSwarmIds(config, nodeId) {
@@ -512,7 +635,7 @@ export function listSwarmViews(config, nodes = []) {
       if (role === 'member' && isPlainObject(sw.knownPeers)) {
         const blockedIds = new Set((config.blockedPeers || []).map((b) => b?.nodeId).filter(Boolean));
         for (const [kpId, kp] of Object.entries(sw.knownPeers)) {
-          if (!kpId || members.has(kpId) || blockedIds.has(kpId)) continue;
+          if (!kpId || kpId.startsWith('__') || members.has(kpId) || blockedIds.has(kpId)) continue;
           memberCount += 1;
           if (hubOnline && kp?.online) {
             onlineCount += 1;

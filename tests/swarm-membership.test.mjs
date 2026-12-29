@@ -18,7 +18,8 @@ import {
   sharedSwarmIds,
   leaveSwarm,
   renameSwarm,
-  listSwarmViews
+  listSwarmViews,
+  reconcileJoinedHubSwarmState
 } from '../src/swarm-membership.mjs';
 import {
   syncNodeSlots,
@@ -515,4 +516,90 @@ test('isNodeInSwarm rejects Object.prototype keys in both default and includeKno
     assert.equal(isNodeInSwarm(cfg, key, 'swarm-1'), false);
     assert.equal(isNodeInSwarm(cfg, key, 'swarm-1', { includeKnownPeers: true }), false);
   }
+});
+
+test('reconcileJoinedHubSwarmState heals stuck macOS 2/2 owner state into 6/6 member Swarm and never demotes a real Hub', () => {
+  const stuckCfg = {
+    nodeId: 'node-macos',
+    nodeName: 'macOS',
+    activeSwarmId: 'swarm-node-macos',
+    trustedPeers: {
+      'node-host': {
+        nodeId: 'node-host',
+        nodeName: 'tungstalker-ubuntu24',
+        remoteUrl: 'https://hub.example.com',
+        pairedAt: '2026-12-29T00:00:00.000Z',
+        swarmIds: ['swarm-node-macos'],
+        knownPeers: {
+          'node-sib-1': { nodeId: 'node-sib-1', nodeName: 'ThinkPad', platform: 'linux', online: true, ramGb: 16 },
+          'node-sib-2': { nodeId: 'node-sib-2', nodeName: 'Win-PC', platform: 'win32', online: true, ramGb: 32, vramGb: 8 },
+          'node-sib-3': { nodeId: 'node-sib-3', nodeName: 'Android-Phone', platform: 'android', deviceType: 'mobile', online: true, ramGb: 6 },
+          'node-sib-4': { nodeId: 'node-sib-4', nodeName: 'GPU-Box', platform: 'linux', online: true, ramGb: 64, vramGb: 24 }
+        }
+      }
+    },
+    swarms: {
+      'swarm-node-macos': {
+        swarmId: 'swarm-node-macos',
+        hubNodeId: 'node-macos',
+        hubNodeName: 'macOS',
+        name: 'Swarm của macOS',
+        role: 'owner',
+        nodeSlots: { '1': 'node-macos', '2': 'node-host' }
+      }
+    }
+  };
+
+  const rec = reconcileJoinedHubSwarmState(stuckCfg, [
+    { nodeId: 'node-host', nodeName: 'tungstalker-ubuntu24', swarmName: 'Swarm chính', nodeSlotsAuthority: true, online: true }
+  ]);
+  assert.equal(rec.changed, true);
+  assert.equal(rec.switchedTo, 'swarm-node-host');
+  assert.equal(stuckCfg.activeSwarmId, 'swarm-node-host');
+  assert.deepEqual(stuckCfg.trustedPeers['node-host'].swarmIds, ['swarm-node-host']);
+  assert.equal(stuckCfg.trustedPeers['node-host'].knownPeers, undefined);
+  assert.equal(stuckCfg.swarms['swarm-node-host'].role, 'member');
+  assert.equal(stuckCfg.swarms['swarm-node-host'].name, 'Swarm chính');
+  assert.equal(Object.keys(stuckCfg.swarms['swarm-node-host'].knownPeers).length, 4);
+
+  const views = listSwarmViews(stuckCfg, [
+    { nodeId: 'node-macos', nodeName: 'macOS', isSelf: true, online: true },
+    { nodeId: 'node-host', nodeName: 'tungstalker-ubuntu24', online: true }
+  ]);
+  const ownView = views.find((v) => v.swarmId === 'swarm-node-macos');
+  const hostView = views.find((v) => v.swarmId === 'swarm-node-host');
+  assert.equal(ownView.memberCount, 1);
+  assert.equal(ownView.onlineCount, 1);
+  assert.equal(hostView.role, 'member');
+  assert.equal(hostView.hubNodeName, 'tungstalker-ubuntu24');
+  assert.equal(hostView.memberCount, 6);
+  assert.equal(hostView.onlineCount, 6);
+
+  // Real authoritative Hub must NEVER be demoted
+  const hubCfg = {
+    nodeId: 'node-real-hub',
+    nodeName: 'Real-Hub',
+    slotAuthority: true,
+    publicUrl: 'https://hub.example.com',
+    activeSwarmId: 'swarm-node-real-hub',
+    trustedPeers: {
+      'node-other': {
+        nodeId: 'node-other',
+        nodeName: 'Other',
+        remoteUrl: 'https://other.example.com',
+        swarmIds: ['swarm-node-real-hub'],
+        knownPeers: { 'node-x': { nodeId: 'node-x', online: true } }
+      }
+    },
+    swarms: {
+      'swarm-node-real-hub': {
+        swarmId: 'swarm-node-real-hub',
+        hubNodeId: 'node-real-hub',
+        role: 'owner'
+      }
+    }
+  };
+  const hubRec = reconcileJoinedHubSwarmState(hubCfg, []);
+  assert.equal(hubRec.changed, false);
+  assert.equal(hubCfg.activeSwarmId, 'swarm-node-real-hub');
 });

@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { computeNonceProof, verifySecret } from './pairing.mjs';
 import { normalizeEndpointUrl, isPrivateLanUrl } from './config.mjs';
 import { adoptCanonicalNodeSlots, adoptSwarmNodeSlots } from './slots.mjs';
-import { ensureSwarmState } from './swarm-membership.mjs';
+import { ensureSwarmState, reconcileJoinedHubSwarmState } from './swarm-membership.mjs';
 import { reconcileDuplicatePeerByHardware, normalizeMacList } from './machine-identity.mjs';
 import { syncSwarmKnownPeers } from './control-acl.mjs';
 
@@ -569,6 +569,19 @@ export class MeshDiscovery {
             nodeSlotsAuthority: Boolean(prof.nodeSlotsAuthority)
           })) {
             configDirty = true;
+          }
+          if (prof.nodeSlotsAuthority || (Array.isArray(prof.swarmMembers) && prof.swarmMembers.length > 0)) {
+            const recRes = reconcileJoinedHubSwarmState(cfg, [{
+              nodeId: peerId,
+              nodeName: prof.nodeName || peer.nodeName || peerId,
+              swarmName: prof.swarmName || '',
+              nodeSlotsAuthority: Boolean(prof.nodeSlotsAuthority),
+              publicUrl: prof.publicUrl || peer.remoteUrl || '',
+              swarmMembers: Array.isArray(prof.swarmMembers) ? prof.swarmMembers : []
+            }]);
+            if (recRes.changed) {
+              configDirty = true;
+            }
           }
           if (prof.version && peer.version !== prof.version) {
             peer.version = prof.version;

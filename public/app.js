@@ -1870,13 +1870,15 @@ function renderAll() {
   // Mobile Chat PIN & Links + AI Swarm Fleet & Jobs
   renderMobileChatAndSwarm();
 
+  const hostIdForLabels = meshData?.swarmHostNodeId || '';
+  const roleTagFor = (n) => (hostIdForLabels && n.nodeId === hostIdForLabels ? ' (Hub)' : (n.isSelf ? ' (Máy này)' : ''));
   const wolRelay = document.getElementById('wol-relay-node');
   const prevRelay = wolRelay.value;
   const onlinePeers = nodes.filter((n) => n.online);
   wolRelay.innerHTML = onlinePeers
     .map(
       (n) =>
-        `<option value="${escapeHtml(n.nodeId)}">${n.isSelf ? `Gửi trực tiếp từ ${escapeHtml(n.nodeName)} (Hub)` : `Gửi qua máy trung gian: ${escapeHtml(n.nodeName)}${n.platform === 'android' ? ' 📱' : ''}`}</option>`
+        `<option value="${escapeHtml(n.nodeId)}">${n.isSelf ? `Gửi trực tiếp từ ${escapeHtml(n.nodeName)}${roleTagFor(n)}` : `Gửi qua máy trung gian: ${escapeHtml(n.nodeName)}${roleTagFor(n)}${n.platform === 'android' ? ' 📱' : ''}`}</option>`
     )
     .join('');
   if (prevRelay && onlinePeers.some((n) => n.nodeId === prevRelay)) {
@@ -1900,7 +1902,7 @@ function renderAll() {
           return `
             <div class="file-item">
               <div>
-                <strong>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Hub)' : ''}</strong> ${statusBadge}
+                <strong>${escapeHtml(n.nodeName)}${roleTagFor(n)}</strong> ${statusBadge}
                 <div class="proj-path">${macBadge}</div>
               </div>
               <div class="btn-group">
@@ -1920,7 +1922,7 @@ function renderAll() {
     selNode.innerHTML = nodes
       .map(
         (n) =>
-          `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Hub)' : ''}${n.online ? '' : ' [Offline]'}</option>`
+          `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${roleTagFor(n)}${n.online ? '' : ' [Offline]'}</option>`
       )
       .join('');
     if (prevNode && nodes.some((n) => n.nodeId === prevNode)) {
@@ -1937,7 +1939,7 @@ function renderAll() {
   fileNode.innerHTML = fileTargets
     .map(
       (n) =>
-        `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${n.isSelf ? ' (Hub)' : ''}${n.online ? '' : ' [Offline]'}</option>`
+        `<option value="${escapeHtml(n.nodeId)}" ${n.online ? '' : 'disabled'}>${escapeHtml(n.nodeName)}${roleTagFor(n)}${n.online ? '' : ' [Offline]'}</option>`
     )
     .join('');
   if (prevFileNode && fileTargets.some((n) => n.nodeId === prevFileNode)) {
@@ -10904,8 +10906,15 @@ function renderWebPortalV5() {
   // Update header domain pill
   const domPill = document.getElementById('header-domain-pill');
   if (domPill) {
-    const pub = meshData.remote?.activePublicUrl;
-    domPill.textContent = pub ? pub.replace(/^https?:\/\//, '') : window.location.host;
+    const activeSwarm = getSwarmsList().find((s) => s.swarmId === getActiveSwarmIdUi()) || null;
+    if (activeSwarm?.role === 'member') {
+      const hostPub = meshData.hostTunnelInfo?.publicUrl || '';
+      const hostLabel = hostPub ? hostPub.replace(/^https?:\/\//, '') : (activeSwarm.hubNodeName || 'Host');
+      domPill.textContent = hostPub ? `Worker • ${hostLabel}` : 'Local • Thành viên';
+    } else {
+      const pub = meshData.remote?.activePublicUrl;
+      domPill.textContent = pub ? pub.replace(/^https?:\/\//, '') : window.location.host;
+    }
   }
 
   try {
@@ -13238,7 +13247,7 @@ function renderWorkerAllocation(pool, force = false) {
               <div class="ap-worker-title">
                 <span class="ap-worker-icon">${icon}</span>
                 <div style="min-width:0;">
-                  <div class="ap-worker-name">${escapeHtml(w.nodeName)}${w.nodeId === getActualCurrentMachineNodeId() ? ' <span class="tag">Máy này</span>' : (w.isSelf ? ' <span class="tag">Hub</span>' : '')}</div>
+                  <div class="ap-worker-name">${escapeHtml(w.nodeName)}${w.nodeId === getActualCurrentMachineNodeId() ? ' <span class="tag">Máy này</span>' : (w.nodeId === meshData?.swarmHostNodeId ? ' <span class="tag">Hub</span>' : '')}</div>
                 </div>
               </div>
               <div class="ap-worker-badges">
@@ -28097,12 +28106,35 @@ function renderMultiSwarmUI() {
   // 1. Header compact switcher pill
   if (headerSwitcher) {
     headerSwitcher.classList.remove('hidden');
+    headerSwitcher.classList.toggle('is-member-swarm', activeSwarm.role === 'member');
     const nameEl = document.getElementById('header-swarm-name');
     const countEl = document.getElementById('header-swarm-count');
     const metaEl = document.getElementById('header-swarm-menu-meta');
+    const toggleBtn = document.getElementById('btn-header-swarm-toggle');
+    const profMetaEl = document.getElementById('header-profile-menu-meta');
+    const leaveMenuBtn = document.getElementById('btn-swarm-menu-leave');
+    const deskHubBtn = document.getElementById('btn-desktop-hub');
+    const roleLabel = activeSwarm.role === 'owner' ? 'Chủ Swarm' : 'Thành viên';
     if (nameEl) nameEl.textContent = activeSwarm.name;
     if (countEl) countEl.textContent = `${activeSwarm.onlineCount}/${activeSwarm.memberCount}`;
     if (metaEl) metaEl.textContent = `${swarms.length} Swarm`;
+    if (toggleBtn) toggleBtn.title = `${roleLabel} • Hub: ${activeSwarm.hubNodeName || activeSwarm.hubNodeId}`;
+    if (profMetaEl) profMetaEl.textContent = activeSwarm.role === 'owner' ? 'Host' : 'Thành viên';
+    if (deskHubBtn) {
+      deskHubBtn.innerHTML = '🔀 <span class="desktop-only">Đổi Hub</span>';
+    }
+    if (leaveMenuBtn) {
+      const canLeave = activeSwarm.role === 'member';
+      leaveMenuBtn.classList.toggle('hidden', !canLeave);
+      if (canLeave) {
+        leaveMenuBtn.onclick = () => {
+          closeHeaderSwarmMenu();
+          confirmLeaveSwarm(activeSwarm.swarmId, activeSwarm.name);
+        };
+      } else {
+        leaveMenuBtn.onclick = null;
+      }
+    }
   }
   if (activeId && activeId !== window.__lastLoadedProfilesSwarmId && typeof window.refreshHeaderMemoryProfiles === 'function') {
     window.__lastLoadedProfilesSwarmId = activeId;
@@ -29213,22 +29245,38 @@ function initMultiSwarmListeners() {
     }
     btn.disabled = true;
     try {
-      const res = await fetch('/api/pair/initiate', {
+      let res = await fetch('/api/swarm/quick-join', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetUrl, targetPassword })
+        body: JSON.stringify({ input: targetUrl, code: targetPassword })
       });
+      if (res.status === 404) {
+        res = await fetch('/api/pair/initiate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetUrl, targetPassword, asMemberSwarm: true })
+        });
+      }
       const data = await safeReadJson(res);
-      if (!res.ok) {
+      if (!res.ok || data?.ok === false) {
         if (errEl) {
-          errEl.textContent = data?.error || `Không ghép đôi được tới địa chỉ đó (HTTP ${res.status}).`;
+          errEl.textContent = data?.error || `Không tham gia được Swarm tại địa chỉ đó (HTTP ${res.status}).`;
           errEl.classList.remove('hidden');
         }
         return;
       }
+      if (data?.joined || data?.paired) {
+        lastSwarmsUiFp = '';
+        lastHomeGridFp = '';
+        lastRenderedSettingsNodeId = '';
+        closeJoinSwarmModal();
+        showToast(`🎉 Đã gia nhập Swarm ${data?.swarmName || data?.hubNodeName || ''} thành công!`);
+        fetchMesh(true, { refresh: true });
+        return;
+      }
       closeJoinSwarmModal();
-      showToast(data?.paired ? '🎉 Đã ghép đôi & thêm máy vào Swarm thành công!' : '📨 Đã gửi yêu cầu ghép đôi tới máy đích!');
-      fetchMesh();
+      showToast(data?.message || '📨 Đã gửi yêu cầu ghép đôi tới máy đích!');
+      fetchMesh(true, { refresh: true });
     } catch (err) {
       if (errEl) {
         errEl.textContent = `Lỗi kết nối: ${err?.message || 'Không thể kết nối máy đích'}`;
@@ -29366,9 +29414,10 @@ function initMultiSwarmListeners() {
       if (data?.joined) {
         lastSwarmsUiFp = '';
         lastHomeGridFp = '';
+        lastRenderedSettingsNodeId = '';
         closeJoinSwarmModal();
-        showToast(`🎉 Đã gia nhập Swarm ${data?.hubNodeName || ''} thành công!`);
-        fetchMesh();
+        showToast(`🎉 Đã gia nhập Swarm ${data?.swarmName || data?.hubNodeName || ''} thành công!`);
+        fetchMesh(true, { refresh: true });
         return;
       }
       if (data?.status === 'pending_approval') {
@@ -29389,9 +29438,10 @@ function initMultiSwarmListeners() {
               stopJoinQuickPoll();
               lastSwarmsUiFp = '';
               lastHomeGridFp = '';
+              lastRenderedSettingsNodeId = '';
               closeJoinSwarmModal();
-              showToast(`🎉 Đã gia nhập Swarm ${pData?.hubNodeName || ''} thành công!`);
-              fetchMesh();
+              showToast(`🎉 Đã gia nhập Swarm ${pData?.swarmName || pData?.hubNodeName || ''} thành công!`);
+              fetchMesh(true, { refresh: true });
             } else if (pData?.status === 'rejected') {
               stopJoinQuickPoll();
               stEl?.classList.add('hidden');
