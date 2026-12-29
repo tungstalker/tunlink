@@ -43,6 +43,16 @@ import {
 } from './executor.mjs';
 import { openUrlOnMachine, setClipboardText } from './control.mjs';
 import { getStrataLocalApiKey } from './ai-models.mjs';
+import {
+  DEFAULT_MAX_SELF_HEAL,
+  formatCurrentDateTimeContext,
+  classifySubtaskType,
+  shouldApplyCodeEditAntiCheatGate,
+  requiresNodeToolExecution,
+  isTextOnlyCloudApiEngine,
+  classifySubtaskFailure,
+  planSelfHealRecovery
+} from './swarm-self-heal.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { enforceNoLiesGate, detectDishonestNoOpClaim } from './verification-harness.mjs';
 import {
@@ -109,7 +119,8 @@ export function buildDirectSystemPrompt({
   skillsRulesHint = '',
   memoryHint = ''
 } = {}) {
-  const baseLine = `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${nodeName}. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt. TUYỆT ĐỐI không làm qua loa, không bỏ sót ý, không viết placeholder kiểu '// ... phần còn lại', và không báo hoàn thành nếu chưa đưa đủ kết quả thực tế.`;
+  const dateTimeCtx = formatCurrentDateTimeContext();
+  const baseLine = `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${nodeName}. ${dateTimeCtx.promptLine} Trả lời ngắn gọn, rõ ràng bằng tiếng Việt. TUYỆT ĐỐI không làm qua loa, không bỏ sót ý, không viết placeholder kiểu '// ... phần còn lại', và không báo hoàn thành nếu chưa đưa đủ kết quả thực tế.`;
   const category = classifyRoutingCategory(instruction);
   const weight = classifyTaskWeight(instruction, { contextLength: String(instruction || '').length });
   const isHeavyAuditOrRefactor = weight === 'heavy' || /(refactor|audit|kiến trúc|architecture|tối ưu toàn bộ|viết lại)/i.test(String(instruction || ''));
@@ -6511,10 +6522,11 @@ export class SwarmOrchestrator {
       }
     }
 
-    // 2. Try External API Pool if allowed (privacy & media shield respected)
+    // 2. Try External API Pool if allowed (privacy, media shield, and tool-execution guard respected)
     const poolState = this.aiPool?.getPublicState?.();
     const allowExt =
       failedEngine !== 'external-api' &&
+      !requiresNodeToolExecution(sub) &&
       !job?.intent?.wantsLocalPrivacy &&
       !blockCloudForMedia &&
       poolState?.rotation?.fallbackToExternalApi !== false &&
@@ -8443,12 +8455,14 @@ export class SwarmOrchestrator {
       : '';
     const preferLocalOnly = job.leadAi?.engine === 'local-ai' && !job.intent?.explicitCli && !job.intent?.wantsOnlineModel;
 
+    const dateTimeCtx = formatCurrentDateTimeContext();
     const plannerSystem = [
       'Bạn là AI Điều phối trưởng TỰ ĐỘNG (Autonomous Lead Orchestrator) của hệ sinh thái TunLink (PC + Điện thoại Android + Máy ảo Sandbox + Trình duyệt + Cloud + Agents).',
+      dateTimeCtx.promptLine,
       'Nhiệm vụ: đọc yêu cầu người dùng và tự quyết định chiến lược TỐI ƯU NHẤT (dùng Local AI, External API, Xoay vòng API/CLI, Máy ảo Sandbox, Phần mềm/Agent, Điều khiển máy tính/Trình duyệt, Điện thoại Android, hay Cloud):',
       '',
       'Quy tắc chọn engine thông minh:',
-      '1. Câu hỏi trò chuyện đơn giản không cần thao tác thiết bị → trả về JSON: {"mode":"answer_only","directReply":"câu trả lời tiếng Việt chi tiết"}',
+      '1. Câu hỏi trò chuyện đơn giản hoặc hỏi ngày/thứ/giờ hiện tại (trả lời thẳng từ `current_datetime`, KHÔNG tạo shell subtask) → trả về JSON: {"mode":"answer_only","directReply":"câu trả lời tiếng Việt chi tiết"}',
       '2. Tác vụ nhanh, riêng tư, miễn phí, Daily Task hoặc khi máy có GPU/Ollama đang rảnh → ưu tiên dùng engine="local-ai" để tận dụng Local AI GPU không tốn quota.',
       preferLocalOnly
         ? `3. QUAN TRỌNG — Người dùng đã chọn Lead AI = local-ai (tiết kiệm 100% quota cloud): mọi bước phân tích, viết code, tích hợp API/UI, viết test và phát hành PHẢI dùng engine="local-ai" trên máy GPU (${job.leadAi.nodeId || job.hostNodeId || 'node có Ollama'}, chọn model coding mạnh nhất như qwen2.5-coder:14b / qwen4:35b-a3b). KHÔNG giao cho claude/codex/gemini/agy trừ khi người dùng nêu tên rõ ràng; KHÔNG dùng engine="shell" cho hướng dẫn bằng văn xuôi.`
@@ -8472,6 +8486,7 @@ export class SwarmOrchestrator {
       '    {',
       '      "id": "sub-1",',
       '      "title": "Tên việc con ngắn gọn",',
+      '      "type": "code_edit | shell_command | media_gen | text_qa",',
       '      "role": "researcher | coder | reviewer | tester",',
       '      "deps": [],',
       '      "targetNodeId": "đúng nodeId trong danh sách (PC hoặc Android)",',
@@ -8922,6 +8937,21 @@ export class SwarmOrchestrator {
       const preferredPinnedMod = job.explicitPin && job.leadAi?.engine === 'local-ai' && targetNode.nodeId === job.leadAi?.nodeId && job.leadAi?.model && targetNode.models.includes(job.leadAi.model)
         ? job.leadAi.model
         : '';
+      const subtaskType = classifySubtaskType({ ...s, engine: eng }, job.instruction);
+      // Never route tool-requiring subtasks (shell_command / code_edit) to text-only Cloud APIs
+      if (isTextOnlyCloudApiEngine(eng) && requiresNodeToolExecution({ ...s, engine: eng, subtaskType })) {
+        const cliHolder = desktopNodes.find((r) => Array.isArray(r.clis) && r.clis.length > 0);
+        const localHolder = desktopNodes.find((r) => r.ollamaAvailable);
+        if (cliHolder && subtaskType === 'code_edit') {
+          targetNode = cliHolder;
+          eng = 'auto-rotate';
+          hwReason = 'Tác vụ cần công cụ file/shell → chuyển sang CLI node thay vì Cloud API text-only';
+        } else if (localHolder) {
+          targetNode = localHolder;
+          eng = subtaskType === 'shell_command' ? 'shell' : 'local-ai';
+          hwReason = 'Tác vụ cần công cụ file/shell → chuyển về node local thay vì Cloud API text-only';
+        }
+      }
       const mod = eng === 'local-ai'
         ? (preferredPinnedMod || targetNode.activeModel || (s.model && targetNode.models.includes(s.model) ? s.model : '') || targetNode.models[0] || '')
         : (s.model || eng);
@@ -8929,7 +8959,12 @@ export class SwarmOrchestrator {
       return {
         id: s.id || `sub-${idx + 1}`,
         title: s.title || `Việc con #${idx + 1}`,
-        role: String(s.role || 'coder').trim(),
+        role: String(s.role || (subtaskType === 'code_edit' ? 'coder' : 'researcher')).trim(),
+        subtaskType,
+        bypassCodeEditGate: false,
+        selfHealAttempts: 0,
+        selfHealHistory: [],
+        selfHealSummary: '',
         deps: Array.isArray(s.deps) ? s.deps.map((d) => String(d)) : [],
         targetNodeId: targetNode.nodeId,
         targetNodeName: targetNode.nodeName,
@@ -9071,71 +9106,113 @@ export class SwarmOrchestrator {
 
           let attempt = 0;
           const triedNodeIds = new Set();
-          // Self-heal: Local AI đọc lại lỗi & tự làm lại đến khi xong (trừ khi người dùng bấm dừng)
+          // Error-aware self-healing retry loop: max_self_heal = 2 default, every retry MUST change strategy/node/model
           let healRound = 0;
-          // Keep the pristine instruction: appending repair notes onto the already-appended
-          // string made the prompt grow with every round (duplicate blocks up to 10x).
           const baseInstruction = effectiveInstruction;
-          const MAX_HEAL_ROUNDS = Math.max(0, Math.min(10, Number(wf.maxHealRounds ?? 3)));
-          // A retry that fails again with the exact same reason on the same node+engine has no new
-          // information to work with: stop burning heal rounds (and user wait time) on it.
-          let lastHealKey = '';
+          const MAX_HEAL_ROUNDS = Math.max(0, Math.min(10, Number(wf.maxSelfHeal ?? wf.maxHealRounds ?? DEFAULT_MAX_SELF_HEAL)));
+          const triedStrategies = new Set();
+          const healNodesTried = new Set(sub.targetNodeId ? [sub.targetNodeId] : []);
           const healAttemptedSteps = [
             'Đã tra MCP Memory / Local Memory / Project Context trước khi thực thi'
           ];
-          const tryHeal = async (reasonRaw) => {
+          const tryHeal = async (reasonRaw, { workerRes = null, rawOutput = '' } = {}) => {
             if (this.cancelledJobs.has(job.id) || job.status === 'cancelled' || job.workflow?.cancelled || jobAbort?.signal?.aborted) return false;
-            healAttemptedSteps.push(`Vòng repair/failover ${healRound} (${sub.engine}${sub.targetNodeName ? ` @ ${sub.targetNodeName}` : ''}): ${String(reasonRaw || '').replace(/\s+/g, ' ').slice(0, 160)}`);
-            if (healRound >= MAX_HEAL_ROUNDS) {
+            const errorCode = classifySubtaskFailure(reasonRaw, { sub, workerRes });
+            sub.errorCode = errorCode;
+            const planHeal = planSelfHealRecovery({
+              errorCode,
+              reasonRaw,
+              sub,
+              roster,
+              hostNodeId: job.hostNodeId || '',
+              triedStrategies,
+              triedNodes: healNodesTried,
+              healRound,
+              maxSelfHeal: MAX_HEAL_ROUNDS,
+              checkpointNote: sub.handoffNote || ''
+            });
+            if (planHeal.acceptExistingOutputIfValid && rawOutput && !/^(Lỗi:|🚫)/i.test(String(rawOutput).trim())) {
+              sub.subtaskType = planHeal.nextSubtaskType || 'text_qa';
+              sub.bypassCodeEditGate = true;
+              sub.output = rawOutput;
+              sub.error = '';
+              sub.blockedByVerify = false;
+              sub.dishonestCompletionBlocked = false;
+              sub.status = 'done';
+              sub.selfHealAttempts = healRound + 1;
+              sub.selfHealHistory = Array.isArray(sub.selfHealHistory) ? sub.selfHealHistory : [];
+              sub.selfHealHistory.push({ round: healRound + 1, errorCode, strategy: planHeal.strategy, detail: planHeal.detail });
+              if (Array.isArray(job.blockedVerifySubtasks)) {
+                job.blockedVerifySubtasks = job.blockedVerifySubtasks.filter((b) => b.id !== sub.id);
+              }
+              try {
+                this.postBusMessage({
+                  from: 'orchestrator',
+                  channel: job.id,
+                  content: `✅ Tự khắc phục [${errorCode}]: "${sub.title}" được phân loại lại sang ${sub.subtaskType} (read-only) — bỏ chặn anti-cheat.`
+                });
+              } catch {}
+              this.saveJobs();
+              return 'recovered-in-place';
+            }
+            if (!planHeal.canRetry) {
+              sub.selfHealSummary = planHeal.summary || '';
+              healAttemptedSteps.push(`Circuit breaker [${errorCode}]: ${planHeal.summary}`);
               await this._escalateToHelpRequest(job, sub, reasonRaw, { final: true, attemptedSteps: healAttemptedSteps });
               return false;
             }
-            const healKey = `${String(reasonRaw || '').replace(/\s+/g, ' ').trim().slice(0, 300)}|${sub.targetNodeId || ''}|${sub.engine || ''}`;
-            if (healRound > 0 && healKey === lastHealKey) {
-              await this._escalateToHelpRequest(job, sub, reasonRaw, { final: true, attemptedSteps: healAttemptedSteps });
-              return false;
-            }
-            lastHealKey = healKey;
-            await this._escalateToHelpRequest(job, sub, reasonRaw, { final: false, attemptedSteps: healAttemptedSteps });
+            triedStrategies.add(planHeal.strategyKey);
+            if (planHeal.nextNodeId) healNodesTried.add(planHeal.nextNodeId);
             healRound++;
+            sub.selfHealAttempts = healRound;
+            sub.selfHealHistory = Array.isArray(sub.selfHealHistory) ? sub.selfHealHistory : [];
+            sub.selfHealHistory.push({ round: healRound, errorCode, strategy: planHeal.strategy, detail: planHeal.detail });
+            healAttemptedSteps.push(`Vòng ${healRound}/${MAX_HEAL_ROUNDS} [${errorCode} • ${planHeal.strategy}]: ${planHeal.detail}`);
+            await this._escalateToHelpRequest(job, sub, reasonRaw, { final: false, attemptedSteps: healAttemptedSteps });
             attempt = 0;
             triedNodeIds.clear();
-            const brief = String(reasonRaw || 'không rõ').replace(/\s+/g, ' ').slice(0, 600);
-            effectiveInstruction = `${baseInstruction}\n\n[TỰ KHẮC PHỤC vòng ${healRound}/${MAX_HEAL_ROUNDS}] Lần trước thất bại: ${brief}. Hãy đọc kỹ lỗi, tìm nguyên nhân gốc và làm lại bằng cách khác cho đến khi hoàn thành.`;
-            const localEngs = new Set(['local-ai', 'strata', 'basalt', 'magnitude']);
-            if (isThirdPartyAuthError(reasonRaw) && !localEngs.has(String(sub.engine || '').toLowerCase())) {
-              const lnode = (roster || []).filter((r) => isLocalCapableRosterNode(r))
-                .sort((a, b) => (b.nodeId === job.hostNodeId ? 1 : 0) - (a.nodeId === job.hostNodeId ? 1 : 0) || (b.vramGb || 0) - (a.vramGb || 0))[0];
-              if (lnode) {
-                sub.retriedFrom = sub.retriedFrom || `${sub.targetNodeName} (${sub.engine})`;
-                sub.engine = 'local-ai';
-                sub.targetNodeId = lnode.nodeId;
-                sub.targetNodeName = lnode.nodeName;
-                sub.model = lnode.activeModel || lnode.models?.[0] || 'auto';
-                effectiveInstruction = `${effectiveInstruction}\n\n[ĐIỀU PHỐI VỀ LOCAL AI] Dịch vụ bên thứ 3 lỗi xác thực. Không dùng dịch vụ cần đăng nhập/API key; hãy tự hoàn thành bằng công cụ & model local trong Swarm.`;
-                try { this.postBusMessage({ from: 'orchestrator', channel: job.id, content: `🔐 Lỗi xác thực bên thứ 3 → điều phối "${sub.title}" về Local AI ${lnode.nodeName}` }); } catch {}
-              }
+            if (planHeal.nextSubtaskType) sub.subtaskType = planHeal.nextSubtaskType;
+            if (typeof planHeal.bypassCodeEditGate === 'boolean') sub.bypassCodeEditGate = planHeal.bypassCodeEditGate;
+            if (planHeal.nextNodeId && planHeal.nextNodeId !== sub.targetNodeId) {
+              sub.retriedFrom = sub.retriedFrom || `${sub.targetNodeName} (${sub.engine})`;
+              sub.targetNodeId = planHeal.nextNodeId;
+              sub.targetNodeName = planHeal.nextNodeName || planHeal.nextNodeId;
             }
+            if (planHeal.nextEngine && planHeal.nextEngine !== sub.engine) {
+              sub.retriedFrom = sub.retriedFrom || `${sub.targetNodeName} (${sub.engine})`;
+              sub.engine = planHeal.nextEngine;
+            }
+            if (planHeal.nextModel) {
+              sub.model = planHeal.nextModel;
+            }
+            effectiveInstruction = `${baseInstruction}\n\n${planHeal.repairPromptNote || `[TỰ KHẮC PHỤC vòng ${healRound}/${MAX_HEAL_ROUNDS}] ${String(reasonRaw || '').slice(0, 400)}`}`;
             sub.status = 'running';
             sub.error = '';
             try {
-              this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', `🔁 Tự khắc phục vòng ${healRound}: ${brief.slice(0, 80)}`);
+              this.pushJobStep(job, `sub:${sub.id}`, sub.title, 'running', `🔁 Tự khắc phục vòng ${healRound}/${MAX_HEAL_ROUNDS}: ${planHeal.detail.slice(0, 80)}`);
               this.updateChatByJobId(job.id, {
-                text: renderLiveProgressText(`🔁 Đọc lại lỗi & tự làm lại (vòng ${healRound}/${MAX_HEAL_ROUNDS}): ${sub.title}`),
+                text: renderLiveProgressText(`🔁 Tự khắc phục [${errorCode}] vòng ${healRound}/${MAX_HEAL_ROUNDS}: ${sub.title}`),
                 meta: { status: 'running', steps: job.progressSteps, downloads: job.downloads || [] }
               });
-              this.postBusMessage({ from: 'orchestrator', channel: job.id, content: `🔁 "${sub.title}" lỗi (${brief.slice(0, 160)}) → Local AI đọc lỗi và tự làm lại (vòng ${healRound}/${MAX_HEAL_ROUNDS})` });
+              this.postBusMessage({
+                from: 'orchestrator',
+                channel: job.id,
+                content: `🔁 "${sub.title}" [${errorCode}] → ${planHeal.detail} (vòng ${healRound}/${MAX_HEAL_ROUNDS})`
+              });
             } catch {}
             this.saveJobs();
-            await new Promise((r) => setTimeout(r, Math.min(1500 * healRound, 4000)));
+            await new Promise((r) => setTimeout(r, Math.min(200 * healRound, 1000)));
             return !(this.cancelledJobs.has(job.id) || jobAbort?.signal?.aborted);
           };
           while (attempt <= maxRetries) {
             triedNodeIds.add(sub.targetNodeId);
             let workerFlow = null;
+            let filesContext = [];
+            let seedPatchesForSub = [];
+            const subVerifyCmd = String(plan.verifyCommand || wf.verifyCommand || '').trim();
+            const subMaxRepairs = effectiveHarness?.maxRepairRounds ?? 2;
             try {
               const contextPaths = Array.from(new Set([...(sub.readFiles || []), ...(sub.targetFiles || [])]));
-              let filesContext = [];
               if (job.hostNodeId && job.projectId && contextPaths.length > 0) {
                 const readFlow = this.matrix?.beginFlow({
                   fromNodeId: sub.targetNodeId,
@@ -9164,7 +9241,7 @@ export class SwarmOrchestrator {
                 }
               }
               // Overlay upstream wave patches onto filesContext so downstream steps see latest edits immediately
-              const seedPatchesForSub = effectiveHarness?.seedUpstreamPatches !== false ? [...allPatches] : [];
+              seedPatchesForSub = effectiveHarness?.seedUpstreamPatches !== false ? [...allPatches] : [];
               if (seedPatchesForSub.length > 0 && contextPaths.length > 0) {
                 const patchMap = new Map(seedPatchesForSub.map((p) => [p.path, p.content]));
                 for (const ctxPath of contextPaths) {
@@ -9187,8 +9264,6 @@ export class SwarmOrchestrator {
                 detail: sub.instruction.slice(0, 100)
               });
 
-              const subVerifyCmd = String(plan.verifyCommand || wf.verifyCommand || '').trim();
-              const subMaxRepairs = effectiveHarness?.maxRepairRounds ?? 2;
               const subProjectPath = (sub.targetNodeId === job.hostNodeId || (!job.hostNodeId && cfg.nodeId === sub.targetNodeId)) ? (job.projectPath || '') : '';
               let workerRes = await this.dispatchWorkerSubtask({
                 targetNodeId: sub.targetNodeId,
@@ -9255,7 +9330,8 @@ export class SwarmOrchestrator {
                 const subCheck = isLocalAiFailureOrInadequate(workerRes?.output || '', null, { instruction: effectiveInstruction });
                 const needsEsc = workerRes.ok === false || subCheck.inadequate || hasPlaceholderOrMissingTool(workerRes?.output || '');
                 if (needsEsc && !job.intent?.wantsLocalPrivacy && this.aiPool?.vault?.rotation?.autoEscalateLocalToApi !== false) {
-                  const hasExt = roster.some((r) => (r.engines || []).includes('external-api')) || (this.aiPool?.getPublicState?.().activeApiCount || 0) > 0;
+                  const needsTools = requiresNodeToolExecution(sub);
+                  const hasExt = !needsTools && (roster.some((r) => (r.engines || []).includes('external-api')) || (this.aiPool?.getPublicState?.().activeApiCount || 0) > 0);
                   const cliHost = roster.find((r) => r.deviceType !== 'mobile' && r.platform !== 'android' && (r.clis?.length || 0) > 0);
                   const escEngine = hasExt ? 'external-api' : (cliHost ? 'auto-rotate' : '');
                   if (escEngine) {
@@ -9306,10 +9382,8 @@ export class SwarmOrchestrator {
               sub.verification = workerRes.verification || null;
               sub.gitDiff = workerRes.gitDiff || '';
               const verifyBlocked = Boolean(workerRes.verification && workerRes.verification.ok === false);
-              const subKindLower = `${sub.role || ''} ${sub.title || ''}`.toLowerCase();
-              const isCodeOrFixSub = sub.engine !== 'local-ai'
-                && /(code|fix|sửa|implement|refactor|patch|test|module|feature|tính năng)/.test(subKindLower)
-                && !/(review|audit|plan|phân tích|tóm tắt|summary|brainstorm|docs|hướng dẫn)/.test(subKindLower);
+              const rawOutputBeforeGate = sub.output;
+              const isCodeOrFixSub = shouldApplyCodeEditAntiCheatGate(sub);
               let dishonestBlocked = false;
               let dishonestReason = '';
               if (!verifyBlocked && workerRes.ok !== false && isCodeOrFixSub) {
@@ -9324,7 +9398,7 @@ export class SwarmOrchestrator {
                 });
                 if (noOp) {
                   dishonestBlocked = true;
-                  dishonestReason = 'Bị chặn chống gian dối: subtask code/fix báo hoàn thành nhưng không có diff/patch hay lệnh kiểm chứng nào thành công.';
+                  dishonestReason = 'ANTI_CHEAT_NO_DIFF: Bị chặn chống gian dối: subtask code_edit báo hoàn thành nhưng không có diff/patch hay lệnh kiểm chứng nào thành công.';
                 } else if (workerRes.verification && Array.isArray(workerRes.verification.checks) && workerRes.verification.checks.length > 0) {
                   const gate = enforceNoLiesGate({
                     taskKind: 'code-fix',
@@ -9335,7 +9409,7 @@ export class SwarmOrchestrator {
                   });
                   if (!gate.passed) {
                     dishonestBlocked = true;
-                    dishonestReason = `Bị chặn chống gian dối (Harness): ${gate.reasons.join(' | ')}`;
+                    dishonestReason = `ANTI_CHEAT_NO_DIFF: Bị chặn chống gian dối (Harness): ${gate.reasons.join(' | ')}`;
                   }
                 }
               }
@@ -9344,8 +9418,9 @@ export class SwarmOrchestrator {
               sub.blockedByVerify = verifyBlocked || dishonestBlocked;
               sub.dishonestCompletionBlocked = dishonestBlocked;
               if (dishonestBlocked) {
+                sub.errorCode = 'ANTI_CHEAT_NO_DIFF';
                 sub.error = dishonestReason;
-                sub.output = `🚫 ${dishonestReason}\n\n${sub.output}`;
+                sub.output = `🚫 ${dishonestReason}\n\n${rawOutputBeforeGate}`;
               }
 
               if (verifyBlocked || dishonestBlocked) {
@@ -9399,7 +9474,10 @@ export class SwarmOrchestrator {
                   source: 'swarm-worker'
                 });
               } catch {}
-              if (sub.status === 'error' && await tryHeal(sub.error || sub.output || workerRes?.error)) continue;
+              if (sub.status === 'error') {
+                const healOutcome = await tryHeal(sub.error || sub.output || workerRes?.error, { workerRes, rawOutput: rawOutputBeforeGate });
+                if (healOutcome === true) continue;
+              }
               break;
             } catch (err) {
               if (workerFlow) this.matrix?.endFlow(workerFlow, { status: 'error', detail: err.message });
@@ -9512,8 +9590,9 @@ export class SwarmOrchestrator {
                 }
               }
 
-              if (sub.engine === 'local-ai' && !job.intent?.wantsLocalPrivacy && this.aiPool?.vault?.rotation?.autoEscalateLocalToApi !== false) {
-                const hasExt = roster.some((r) => (r.engines || []).includes('external-api')) || (this.aiPool?.getPublicState?.().activeApiCount || 0) > 0;
+              if (attempt < maxRetries && sub.engine === 'local-ai' && !job.intent?.wantsLocalPrivacy && this.aiPool?.vault?.rotation?.autoEscalateLocalToApi !== false) {
+                const needsTools = requiresNodeToolExecution(sub);
+                const hasExt = !needsTools && (roster.some((r) => (r.engines || []).includes('external-api')) || (this.aiPool?.getPublicState?.().activeApiCount || 0) > 0);
                 const cliHost = desktopNodes.find((r) => (r.clis?.length || 0) > 0);
                 const escEngine = hasExt ? 'external-api' : (cliHost ? 'auto-rotate' : '');
                 if (escEngine) {
@@ -9556,6 +9635,11 @@ export class SwarmOrchestrator {
               if (await tryHeal(err.message)) { sub.status = 'running'; continue; }
               break;
             }
+          }
+          if (sub.status === 'running' || sub.status === 'pending') {
+            sub.status = 'error';
+            sub.error = sub.error || 'Tất cả lượt thử & tự khắc phục đều không thành công.';
+            sub.output = sub.output || `Lỗi: ${sub.error}`;
           }
           this.saveJobs();
           if (!this.cancelledJobs.has(job.id) && !jobAbort?.signal?.aborted) {
@@ -9688,7 +9772,7 @@ export class SwarmOrchestrator {
     const doneCount = job.subtasks.filter((s) => s.status === 'done').length;
     const warnCount = job.subtasks.filter((s) => s.status === 'warning').length;
     const errCount = job.subtasks.filter((s) => s.status === 'error').length;
-    const hasAllFailed = job.subtasks.length > 0 && doneCount === 0 && warnCount === 0 && errCount > 0;
+    const hasAllFailed = job.subtasks.length > 0 && doneCount === 0 && warnCount === 0;
     const hasPartialOrWarn = errCount > 0 || warnCount > 0 || verifyFailed || (job.blockedVerifySubtasks?.length > 0) || (Array.isArray(job.rejectedPatches) && job.rejectedPatches.length > 0);
     const finalStatus = hasAllFailed ? 'error' : (hasPartialOrWarn ? 'warning' : 'done');
     const leadHeader = finalStatus === 'error'
@@ -9729,7 +9813,9 @@ export class SwarmOrchestrator {
           : ` • 🛡️ Harness FAIL (đã chặn ghi đè)`)
         : '';
       lines.push(`${icon} **[W${sub.waveIndex || 1}] ${sub.title}** (*${sub.targetNodeName} • ${sub.model || sub.engine}${wtTag}${vTag}*)${retryTag}${filesTag}`);
-      if (sub.output) {
+      if (sub.status === 'error' && sub.selfHealSummary) {
+        lines.push(quoteOutput(`🛠️ ${sub.selfHealSummary}`, 800));
+      } else if (sub.output) {
         if (subCount === 1 && sub.status === 'done' && sub.modifiedFiles.length === 0) {
           lines.push('', String(sub.output).trim());
         } else {
