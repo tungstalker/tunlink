@@ -400,14 +400,86 @@ html[data-theme="light"] .vm-num-field input {
   color: #0f172a;
 }
 
+body.tl-vm-remote-active {
+  overflow: hidden;
+}
+
+body.tl-vm-remote-active .site-shell {
+  height: calc(100vh - var(--tl-topbar-h, 0px));
+  max-height: calc(100vh - var(--tl-topbar-h, 0px));
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+body.tl-vm-remote-active .site-header {
+  position: relative;
+  top: auto;
+  flex-shrink: 0;
+}
+
+body.tl-vm-remote-active .app {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 100%;
+  padding: 6px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+body.tl-vm-remote-active .main-grid {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  align-items: stretch;
+  overflow: hidden;
+  gap: 10px;
+}
+
+body.tl-vm-remote-active .col-side {
+  display: none !important;
+}
+
+body.tl-vm-remote-active .col-main,
+body.tl-vm-remote-active #tab-vms.tab-pane,
+body.tl-vm-remote-active #vms-root,
+body.tl-vm-remote-active .vms-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  gap: 6px;
+}
+
+body.tl-detached-window .left-sidebar {
+  display: none !important;
+}
+
+body.tl-detached-window .main-grid {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
 .vm-workspace-tabs {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 6px;
   overflow-x: auto;
-  padding: 4px 2px 8px;
-  margin-bottom: 6px;
+  padding: 2px 2px 6px;
+  margin-bottom: 0;
   border-bottom: 1px solid var(--border);
+  border-radius: 6px 6px 0 0;
+  transition: background 0.14s ease, outline-color 0.14s ease;
+}
+
+.vm-tabbar-drop-active {
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
+  background: rgba(56, 189, 248, 0.12) !important;
 }
 
 .vm-ws-tab {
@@ -423,6 +495,7 @@ html[data-theme="light"] .vm-num-field input {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
+  user-select: none;
   transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
@@ -454,14 +527,17 @@ html[data-theme="light"] .vm-num-field input {
 }
 
 .vm-remote-workspace {
-  height: calc(100vh - 108px);
-  min-height: 540px;
+  flex: 1;
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .vm-remote-pane {
   flex: 1;
+  height: 100%;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -481,6 +557,7 @@ html[data-theme="light"] .vm-num-field input {
 .vm-remote-toolbar {
   height: 36px;
   min-height: 36px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -512,19 +589,80 @@ html[data-theme="light"] .vm-num-field input {
 
 .vm-remote-viewport {
   flex: 1;
-  min-height: 300px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
   position: relative;
-  resize: vertical;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   background: #020617;
 }
 
 .vm-remote-iframe {
+  flex: 1;
   width: 100%;
   height: 100%;
+  min-height: 0;
   border: 0;
   display: block;
   background: #000;
+}
+
+.tl-tab-ctx-menu {
+  position: fixed;
+  z-index: 9800;
+  min-width: 196px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #0f172a;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tl-tab-ctx-item {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #e2e8f0;
+  padding: 7px 10px;
+  font-size: 0.82rem;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tl-tab-ctx-item:hover {
+  background: rgba(56, 189, 248, 0.16);
+  color: #f8fafc;
+}
+
+.tl-tab-ctx-item.is-danger:hover {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+.tl-tab-tearoff-hint {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9700;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: rgba(15, 23, 42, 0.94);
+  color: #bae6fd;
+  font-size: 0.8rem;
+  font-weight: 600;
+  pointer-events: none;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
 }
 
 .vm-remote-error-box {

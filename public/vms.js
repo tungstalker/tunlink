@@ -1260,13 +1260,14 @@
     const remoteWs = document.getElementById('vms-remote-workspace');
     if (!bar || !manageView || !remoteWs) return;
 
+    const paneVisible = !document.getElementById('tab-vms')?.classList.contains('hidden');
     const manageActive = activeWorkspaceTab === 'manage';
     bar.innerHTML = [
-      `<button type="button" class="vm-ws-tab ${manageActive ? 'is-active' : ''}" onclick="window.TunLinkVms.switchWorkspaceTab('manage')">📋 Quản lý Máy ảo</button>`,
+      `<button type="button" class="vm-ws-tab ${manageActive ? 'is-active' : ''}" draggable="true" data-detach-kind="vm-manage" data-detach-title="Quản lý Máy ảo" onclick="window.TunLinkVms.switchWorkspaceTab('manage')">📋 Quản lý Máy ảo</button>`,
       ...openRemoteTabs.map((t) => {
         const isAct = activeWorkspaceTab === t.tabId;
         const dot = t.containerState?.unhealthy ? '🔴' : (t.loading ? '🟡' : '🖥️');
-        return `<span class="vm-ws-tab ${isAct ? 'is-active' : ''}" onclick="window.TunLinkVms.switchWorkspaceTab('${escAttr(t.tabId)}')">
+        return `<span class="vm-ws-tab ${isAct ? 'is-active' : ''}" draggable="true" data-detach-kind="vm-remote" data-detach-id="${esc(t.tabId)}" data-detach-host="${esc(t.hostNodeId)}" data-detach-name="${esc(t.name)}" data-detach-engine="${esc(t.engine)}" data-detach-scale="${esc(t.scaleMode || 'scale')}" onclick="window.TunLinkVms.switchWorkspaceTab('${escAttr(t.tabId)}')">
           <span>${dot} ${esc(t.name)}</span>
           <button type="button" class="vm-ws-tab-close" title="Đóng tab" onclick="event.stopPropagation(); window.TunLinkVms.closeRemoteTab('${escAttr(t.tabId)}')">×</button>
         </span>`;
@@ -1275,12 +1276,20 @@
 
     manageView.classList.toggle('hidden', !manageActive);
     remoteWs.classList.toggle('hidden', manageActive);
+    document.body.classList.toggle('tl-vm-remote-active', Boolean(paneVisible && !manageActive));
+    if (paneVisible && !manageActive) {
+      window.scrollTo(0, 0);
+    }
 
     // Keep live panes mounted when switching tabs so noVNC sessions persist
     openRemoteTabs.forEach((t) => {
       const paneEl = remoteWs.querySelector(`[data-remote-pane="${t.tabId}"]`);
       if (paneEl) paneEl.style.display = activeWorkspaceTab === t.tabId ? 'flex' : 'none';
     });
+
+    if (window.TunLinkDetachTabs && typeof window.TunLinkDetachTabs.bindContainer === 'function') {
+      window.TunLinkDetachTabs.bindContainer(bar);
+    }
   }
 
   function renderRemotePane(tab) {
@@ -1395,16 +1404,35 @@
     }
   }
 
-  async function openRemote(hostNodeId, name, engine) {
+  async function openRemote(hostNodeId, name, engine, initialScale = 'scale') {
     const tabId = `${hostNodeId}__${engine}__${name}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const scaleMode = initialScale === 'off' ? 'off' : 'scale';
     let tab = openRemoteTabs.find((t) => t.tabId === tabId);
     if (!tab) {
-      tab = { tabId, hostNodeId, name, engine, scaleMode: 'scale', remote: null, containerState: null, loading: true, error: '' };
+      tab = { tabId, hostNodeId, name, engine, scaleMode, remote: null, containerState: null, loading: true, error: '' };
       openRemoteTabs.push(tab);
+    } else if (initialScale === 'off' || initialScale === 'scale') {
+      tab.scaleMode = scaleMode;
     }
     activeWorkspaceTab = tabId;
     renderWorkspaceTabs();
     await reloadRemoteTab(tabId);
+  }
+
+  let _autoOpenedFromUrl = false;
+  function maybeAutoOpenRemoteFromUrl() {
+    if (_autoOpenedFromUrl) return;
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      const host = params.get('openRemoteHost') || '';
+      const vm = params.get('openRemoteVm') || '';
+      const eng = params.get('openRemoteEngine') || 'docker';
+      const scale = params.get('scale') || 'scale';
+      if (host && vm) {
+        _autoOpenedFromUrl = true;
+        openRemote(host, vm, eng, scale);
+      }
+    } catch {}
   }
 
   function switchWorkspaceTab(tabId) {
@@ -1593,6 +1621,8 @@
 
   function onTabShown() {
     ensureShellHtml();
+    maybeAutoOpenRemoteFromUrl();
+    renderWorkspaceTabs();
     refresh(true);
     clearInterval(pollTimer);
     pollTimer = setInterval(() => {
@@ -1606,6 +1636,7 @@
   function onTabHidden() {
     clearInterval(pollTimer);
     pollTimer = null;
+    document.body.classList.remove('tl-vm-remote-active');
   }
 
   window.TunLinkVms = {

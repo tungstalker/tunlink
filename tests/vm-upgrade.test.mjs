@@ -251,6 +251,27 @@ test('vms.js: remote tab workspace, noVNC scale, crash logs & form guards wired'
   assert.ok(!vmsJs.includes('id="vm-remote-modal"'), 'legacy small popup modal should be removed');
 });
 
+test('remote layout & detachable tabs: flex below header, tear-off tabs, context menu & GTK IPC', () => {
+  const vmsCss = fs.readFileSync(path.join(process.cwd(), 'public/vms.css'), 'utf8');
+  assert.ok(vmsCss.includes('body.tl-vm-remote-active'), 'missing flex viewport lock scope');
+  assert.ok(vmsCss.includes('flex-shrink: 0'), 'toolbar must have flex-shrink: 0');
+  assert.ok(!vmsCss.includes('height: calc(100vh - 108px)'), 'legacy fixed calc height should be removed');
+  assert.ok(vmsCss.includes('.tl-tab-ctx-menu'), 'missing context menu styling');
+
+  const detachJs = fs.readFileSync(path.join(process.cwd(), 'public/detachable-tabs.js'), 'utf8');
+  assert.ok(detachJs.includes("new BroadcastChannel(CHANNEL_NAME)") && detachJs.includes('tunlink-tabs-v1'), 'missing BroadcastChannel handshake');
+  assert.ok(detachJs.includes('application/x-tunlink-tab'), 'missing tab drag MIME type');
+  assert.ok(detachJs.includes('openDetachedWindow'), 'missing desktop IPC bridge call');
+  assert.ok(detachJs.includes('window.open('), 'missing browser fallback window.open');
+  assert.ok(detachJs.includes('Tách ra cửa sổ riêng'), 'missing detach context menu item');
+  assert.ok(detachJs.includes('Đóng tab'), 'missing close context menu item');
+
+  const gtkPy = fs.readFileSync(path.join(process.cwd(), 'desktop/linux/tunlink-desktop-gtk.py'), 'utf8');
+  assert.ok(gtkPy.includes('openDetachedWindow'), 'missing JS bridge openDetachedWindow');
+  assert.ok(gtkPy.includes('open_detached_window'), 'missing Python IPC handler open_detached_window');
+  assert.ok(gtkPy.includes('spawn_detached_window'), 'missing GTK child window spawner');
+});
+
 test('vm-manager: execInLocalVm strictly rejects forAi when allowAiUse is false', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-vm-ai-guard-'));
   try {
