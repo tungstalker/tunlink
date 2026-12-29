@@ -199,6 +199,7 @@ import {
   applyLocalRustDeskPassword,
   launchRustDeskConnect,
   installRustDeskOnThisMachine,
+  normalizeRustDeskId,
   detectCrossDesk,
   launchCrossDeskApp,
   installCrossDeskOnThisMachine,
@@ -208,6 +209,9 @@ import {
   applyLocalRdpCredentials,
   launchRdpWithCredentials,
   buildRdpFileContent,
+  ensureLocalRdpReady,
+  syncPeerRdpFiles,
+  notifyIncomingAccessRequestOs,
   autoProvisionRemoteCredentials
 } from './integrations.mjs';
 import {
@@ -384,7 +388,7 @@ import {
 import { CliAutoPilotManager } from './cli-autopilot.mjs';
 import { FreeLlmApiManager } from './freellmapi.mjs';
 import { checkTextForSecrets } from './secret-guard.mjs';
-import { saveOsCredentials } from './machine-credentials.mjs';
+import { saveOsCredentials, getSavedOsCredentials } from './machine-credentials.mjs';
 import {
   STUDIO_PRODUCTS,
   StudioCompanionManager,
@@ -476,7 +480,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.226';
+let APP_VERSION = '5.25.227';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -3920,11 +3924,30 @@ const wsEventHub = new WsEventHub({
   })
 });
 
+const ACCESS_SCOPE_OS_LABELS = {
+  'remote.rustdesk': 'Điều khiển từ xa qua RustDesk',
+  'remote.crossdesk': 'Điều khiển từ xa qua CrossDesk',
+  'remote.rdp': 'Điều khiển từ xa qua RDP (60 FPS)',
+  'remote.web': 'Điều khiển màn hình từ xa',
+  'nas.host': 'Quản lý ổ đĩa & chia sẻ NAS',
+  'explorer': 'Duyệt tệp từ xa',
+  'machine-setup': 'Xem / cài đặt phần mềm',
+  'control.all': 'Điều khiển máy từ xa'
+};
 const accessRequestManager = new AccessRequestManager({
   onEvent: (event, request) => {
     try {
       wsEventHub.broadcast('access.requests', { event, request });
     } catch {}
+    if (event === 'access_request.created' && request?.status === 'pending' && request?.to_node_id === config.nodeId) {
+      const scopeLabel = ACCESS_SCOPE_OS_LABELS[request.scope] || request.scope || 'Điều khiển máy từ xa';
+      try {
+        notifyIncomingAccessRequestOs({
+          fromNodeName: request.from_node_name || request.from_node_id,
+          scopeLabel
+        });
+      } catch {}
+    }
   }
 });
 accessRequestManager.startSweep();
@@ -13019,6 +13042,7 @@ async function handleRequestInner(req, res) {
       '/api/mesh/remote/rustdesk',
       '/api/mesh/remote/crossdesk',
       '/api/integrations/rdp-creds',
+      '/api/integrations/rdp-ready',
       '/api/integrations/rustdesk',
       '/api/integrations/crossdesk',
       '/api/integrations/tailscale',
@@ -13397,7 +13421,9 @@ async function handleRequestInner(req, res) {
             rdpCredentials: {
               username: config.rdpCredentials?.username || getOsUsername() || '',
               hasPassword: Boolean(config.rdpCredentials?.password),
-              port: config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389)
+              port: config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389),
+              rdpFileReady: true,
+              rdpFileUrl: `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(config.nodeId)}`
             },
             rustdesk: localRustDesk,
             crossdesk: localCrossDesk,
@@ -13717,7 +13743,9 @@ async function handleRequestInner(req, res) {
             rdpCredentials: {
               username: config.rdpCredentials?.username || getOsUsername() || '',
               hasPassword: Boolean(config.rdpCredentials?.password),
-              port: config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389)
+              port: config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389),
+              rdpFileReady: true,
+              rdpFileUrl: `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(config.nodeId)}`
             },
             rustdesk: localRustDesk,
             crossdesk: localCrossDesk,
@@ -21724,7 +21752,7 @@ async function handleRequestInner(req, res) {
         if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
         const { node, peer } = resolved;
         const targetPlatform = node?.platform || peer?.platform || os.platform();
-        if (!resolved.isSelf && node?.online && node?.controlAclSupported && node?.callerControlAllowed === false) {
+        if (!resolved.isSelf && node?.online && node?.controlAclSupported && node?.callerControlAllowed !== true) {
           try {
             const aclRes = await peerFetch(resolved, '/api/control-acl/status');
             if (aclRes.ok) {
@@ -21733,6 +21761,7 @@ async function handleRequestInner(req, res) {
                 return sendJson(res, 403, {
                   ok: false,
                   code: 'CONTROL_PERMISSION_REQUIRED',
+                  scope: 'remote.rdp',
                   targetNodeId: node.nodeId,
                   targetNodeName: node.nodeName || peer?.nodeName || node.nodeId,
                   error: `Máy "${node.nodeName || peer?.nodeName || node.nodeId}" chưa cấp quyền điều khiển cho máy này.`
@@ -21795,7 +21824,7 @@ async function handleRequestInner(req, res) {
         let password = typeof body.password === 'string' ? body.password : '';
 
         // Zero-Trust Control ACL check on remote machine when peer supports Control ACL
-        if (!resolved.isSelf && node?.online && node?.controlAclSupported && node?.callerControlAllowed === false) {
+        if (!resolved.isSelf && node?.online && node?.controlAclSupported && node?.callerControlAllowed !== true) {
           try {
             const aclRes = await peerFetch(resolved, '/api/control-acl/status');
             if (aclRes.ok) {
@@ -21804,6 +21833,7 @@ async function handleRequestInner(req, res) {
                 return sendJson(res, 403, {
                   ok: false,
                   code: 'CONTROL_PERMISSION_REQUIRED',
+                  scope: 'remote.rdp',
                   targetNodeId: node.nodeId,
                   targetNodeName: node.nodeName || peer?.nodeName || node.nodeId,
                   error: `Máy "${node.nodeName || peer?.nodeName || node.nodeId}" chưa cấp quyền điều khiển cho máy này. Hãy bấm "Xin cấp quyền truy cập" và nhập Mã PIN điều khiển của máy đó.`
@@ -21866,7 +21896,7 @@ async function handleRequestInner(req, res) {
           }
         }
 
-        if (body.quickConnect && !password && targetPlatform === 'win32') {
+        if (body.quickConnect && !host) {
           return sendJson(res, 200, {
             ok: false,
             needsManualCredentials: true,
@@ -21892,7 +21922,9 @@ async function handleRequestInner(req, res) {
             host,
             port,
             username,
-            autoLogin: false,
+            password,
+            autoLogin: Boolean(username && password),
+            rdpFileReady: true,
             rdpFileUrl,
             nodeName: node?.nodeName || peer?.nodeName || config.nodeName,
             provisionedMsg
@@ -21902,10 +21934,32 @@ async function handleRequestInner(req, res) {
         const result = await launchRdpWithCredentials({ host, port, username, password, targetPlatform });
         return sendJson(res, 200, {
           ...result,
+          rdpFileReady: true,
           rdpFileUrl,
           nodeName: node?.nodeName || peer?.nodeName,
           username,
           provisionedMsg
+        });
+      }
+
+      // Ensure local .rdp file & RDP configuration are ready (1-click RDP readiness)
+      if (req.method === 'GET' && pathname === '/api/integrations/rdp-ready') {
+        const osCreds = getSavedOsCredentials({ dataDir: DATA_DIR });
+        const rdpReady = await ensureLocalRdpReady({
+          config,
+          dataDir: DATA_DIR,
+          host: getPrimaryLanIp() || '127.0.0.1',
+          saveConfig,
+          osCredentials: osCreds
+        });
+        const peerSync = syncPeerRdpFiles({
+          dataDir: DATA_DIR,
+          peers: Object.values(config.trustedPeers || {})
+        });
+        return sendJson(res, 200, {
+          ...rdpReady,
+          rdpFileUrl: `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(config.nodeId)}`,
+          peerFilesCount: peerSync.count
         });
       }
 
@@ -21923,7 +21977,14 @@ async function handleRequestInner(req, res) {
           config.rdpCredentials = { username, password, port };
           saveConfig(config);
           const applied = await applyLocalRdpCredentials({ username, password, port });
-          return sendJson(res, 200, applied);
+          const ready = await ensureLocalRdpReady({
+            config,
+            dataDir: DATA_DIR,
+            host: getPrimaryLanIp() || '127.0.0.1',
+            saveConfig,
+            osCredentials: getSavedOsCredentials({ dataDir: DATA_DIR })
+          }).catch(() => null);
+          return sendJson(res, 200, { ...applied, rdpFileReady: Boolean(ready?.rdpFileReady), rdpFileName: ready?.rdpFileName || '' });
         }
 
         if (!resolved.node.online || !resolved.baseUrl) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
@@ -22039,7 +22100,7 @@ async function handleRequestInner(req, res) {
           : (node?.lanIp || peer?.lanIp || node?.tailscaleIp || peer?.tailscaleIp || '');
 
         // Zero-Trust Control ACL check on remote machine when peer supports Control ACL
-        if (!resolved.isSelf && node?.online && node?.controlAclSupported && node?.callerControlAllowed === false) {
+        if (!resolved.isSelf && node?.online && node?.controlAclSupported && node?.callerControlAllowed !== true) {
           try {
             const aclRes = await peerFetch(resolved, '/api/control-acl/status');
             if (aclRes.ok) {
@@ -22048,6 +22109,7 @@ async function handleRequestInner(req, res) {
                 return sendJson(res, 403, {
                   ok: false,
                   code: 'CONTROL_PERMISSION_REQUIRED',
+                  scope: 'remote.rustdesk',
                   targetNodeId: node.nodeId,
                   targetNodeName: node.nodeName || peer?.nodeName || node.nodeId,
                   error: `Máy "${node.nodeName || peer?.nodeName || node.nodeId}" chưa cấp quyền điều khiển cho máy này. Hãy bấm "Xin cấp quyền truy cập" và nhập Mã PIN điều khiển của máy đó.`
@@ -22068,7 +22130,7 @@ async function handleRequestInner(req, res) {
               if (!targetId && creds.rustdesk?.id) targetId = creds.rustdesk.id;
               if (!password && creds.rustdesk?.password) password = creds.rustdesk.password;
               if (peer && (targetId || password)) {
-                if (targetId) peer.rustdeskId = targetId;
+                if (targetId) peer.rustdeskId = normalizeRustDeskId(targetId);
                 if (password) peer.savedRustDeskPassword = password;
                 saveConfig(config);
               }
@@ -22076,6 +22138,7 @@ async function handleRequestInner(req, res) {
           } catch {}
         }
 
+        targetId = normalizeRustDeskId(targetId);
         if (body.saveForPeer && peer) {
           if (targetId) peer.rustdeskId = targetId;
           if (password) peer.savedRustDeskPassword = password;
@@ -22096,6 +22159,7 @@ async function handleRequestInner(req, res) {
             password,
             directHost,
             usedPassword: Boolean(password),
+            autoFilled: Boolean(targetId && password),
             uri: rustdeskUri,
             nodeName: node?.nodeName || peer?.nodeName || config.nodeName
           });
@@ -22107,6 +22171,7 @@ async function handleRequestInner(req, res) {
             ...result,
             targetId,
             password,
+            autoFilled: Boolean(result.autoFilled),
             uri: rustdeskUri,
             nodeName: node?.nodeName || peer?.nodeName
           });
@@ -22121,6 +22186,7 @@ async function handleRequestInner(req, res) {
               targetId,
               password,
               usedPassword: Boolean(password),
+              autoFilled: Boolean(targetId && password),
               uri: rustdeskUri,
               nodeName: node?.nodeName || peer?.nodeName
             });
@@ -22250,7 +22316,7 @@ async function handleRequestInner(req, res) {
             : (node?.lanIp || peer?.lanIp || node?.tailscaleIp || peer?.tailscaleIp || ''));
 
         // Zero-Trust Control ACL check on remote machine when peer supports Control ACL
-        if (!resolved.isSelf && node?.online && node?.controlAclSupported && node?.callerControlAllowed === false) {
+        if (!resolved.isSelf && node?.online && node?.controlAclSupported && node?.callerControlAllowed !== true) {
           try {
             const aclRes = await peerFetch(resolved, '/api/control-acl/status');
             if (aclRes.ok) {
@@ -22259,6 +22325,7 @@ async function handleRequestInner(req, res) {
                 return sendJson(res, 403, {
                   ok: false,
                   code: 'CONTROL_PERMISSION_REQUIRED',
+                  scope: 'remote.crossdesk',
                   targetNodeId: node.nodeId,
                   targetNodeName: node.nodeName || peer?.nodeName || node.nodeId,
                   error: `Máy "${node.nodeName || peer?.nodeName || node.nodeId}" chưa cấp quyền điều khiển cho máy này. Hãy bấm "Xin cấp quyền truy cập" và nhập Mã PIN điều khiển của máy đó.`
@@ -22317,6 +22384,7 @@ async function handleRequestInner(req, res) {
             targetId,
             password,
             hasPassword: Boolean(password),
+            autoFilled: Boolean((targetId || directAddress) && password),
             directHost,
             directPort,
             directAddress,
@@ -22331,12 +22399,14 @@ async function handleRequestInner(req, res) {
           directPort,
           password,
           mode: 'desktop',
-          webUrl
+          webUrl,
+          autoFill: body.autoFill !== false
         });
         return sendJson(res, 200, {
           ...result,
           nodeName,
           password,
+          autoFilled: Boolean(result.autoFilled),
           directHost,
           directPort,
           localInstalled: true
@@ -26893,11 +26963,21 @@ async function handleRequestInner(req, res) {
       // Trusted Peer Credentials Exchange (for 1-click Auto-Login RDP, RustDesk & CrossDesk!)
       if (req.method === 'GET' && pathname === '/api/integrations/peer-creds') {
         if (url.searchParams.get('autoProvision') !== '0') {
-          await autoProvisionRemoteCredentials({ kind: 'all', config, saveConfig }).catch(() => null);
+          await autoProvisionRemoteCredentials({
+            kind: 'all',
+            config,
+            saveConfig,
+            dataDir: DATA_DIR,
+            host: getPrimaryLanIp() || '127.0.0.1',
+            osCredentials: getSavedOsCredentials({ dataDir: DATA_DIR })
+          }).catch(() => null);
         }
         const [rd, cd] = await Promise.all([detectRustDesk(config), detectCrossDesk(config)]);
         return sendJson(res, 200, {
-          rdp: config.rdpCredentials || { username: getOsUsername() || '', password: '', port: os.platform() === 'darwin' ? 5900 : 3389 },
+          rdp: {
+            ...(config.rdpCredentials || { username: getOsUsername() || '', password: '', port: os.platform() === 'darwin' ? 5900 : 3389 }),
+            rdpFileReady: true
+          },
           rustdesk: { id: config.rustdesk?.id || rd.id || '', password: config.rustdesk?.password || '' },
           crossdesk: {
             id: config.crossdesk?.id || cd.id || '',
@@ -26915,7 +26995,15 @@ async function handleRequestInner(req, res) {
         const port = Number(body.port) || config.rdpCredentials?.port || (os.platform() === 'darwin' ? 5900 : 3389);
         config.rdpCredentials = { username, password, port };
         saveConfig(config);
-        return sendJson(res, 200, await applyLocalRdpCredentials({ username, password, port }));
+        const applied = await applyLocalRdpCredentials({ username, password, port });
+        const ready = await ensureLocalRdpReady({
+          config,
+          dataDir: DATA_DIR,
+          host: getPrimaryLanIp() || '127.0.0.1',
+          saveConfig,
+          osCredentials: getSavedOsCredentials({ dataDir: DATA_DIR })
+        }).catch(() => null);
+        return sendJson(res, 200, { ...applied, rdpFileReady: Boolean(ready?.rdpFileReady), rdpFileName: ready?.rdpFileName || '' });
       }
 
       if (req.method === 'GET' && pathname === '/api/update/host-manifest') {
@@ -29697,6 +29785,13 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   }
   desktopTunnelClient.start();
   bridge.start();
+  setTimeout(() => {
+    const primaryHost = getPrimaryLanIp() || '127.0.0.1';
+    const osCreds = getSavedOsCredentials({ dataDir: DATA_DIR });
+    ensureLocalRdpReady({ config, dataDir: DATA_DIR, host: primaryHost, saveConfig, osCredentials: osCreds }).catch(() => {});
+    autoProvisionRemoteCredentials({ kind: 'all', config, saveConfig, dataDir: DATA_DIR, host: primaryHost, osCredentials: osCreds }).catch(() => {});
+    try { syncPeerRdpFiles({ dataDir: DATA_DIR, peers: Object.values(config.trustedPeers || {}) }); } catch {}
+  }, 2000).unref();
   setTimeout(() => { restorePersistedLocalEngines().catch(() => null); }, 7000).unref();
   setTimeout(() => { recoverAntigravityTasks().catch(() => {}); }, 6000).unref();
   antigravityBridge.startWatchdog({ intervalMs: 60_000, staleAfterMs: 8 * 60_000 });

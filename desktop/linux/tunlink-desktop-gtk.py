@@ -98,7 +98,9 @@ DESKTOP_BRIDGE_TEMPLATE = r"""
     platform: "linux",
     version: "__APP_VERSION__",
     localAgent: __LOCAL_AGENT_JSON__,
-    launchRdp(host, port) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389 }); },
+    launchRdp(host, port, username, password) { return post({ cmd: 'launch_rdp', host: String(host || ''), port: Number(port) || 3389, username: String(username || ''), password: String(password || '') }); },
+    launchRustDesk(targetId, password) { return post({ cmd: 'launch_rustdesk', targetId: String(targetId || ''), password: String(password || '') }); },
+    launchCrossDesk(targetId, password, directAddress) { return post({ cmd: 'launch_crossdesk', targetId: String(targetId || ''), password: String(password || ''), directAddress: String(directAddress || '') }); },
     openLocalFolder(path) { return post({ cmd: 'open_local_folder', path: String(path || '') }); },
     openTerminal(cwd) { return post({ cmd: 'open_terminal', cwd: String(cwd || '') }); },
     downloadFile(url, fileName) { return post({ cmd: 'download_file', url: String(url || ''), path: String(fileName || '') }); },
@@ -469,17 +471,102 @@ def open_local_terminal(cwd_str):
                 continue
 
 
-def launch_native_rdp(host, port):
+def launch_native_rdp(host, port, username="", password=""):
     clean_host = (host or "").strip()
     if not clean_host or len(clean_host) > 253 or not re.fullmatch(r"[A-Za-z0-9.:\[\]-]+", clean_host):
         return
     port = int(port or 3389)
     if port <= 0 or port > 65535:
         return
-    if shutil.which("remmina"):
-        subprocess.Popen(["remmina", "-c", f"rdp://{clean_host}:{port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    elif shutil.which("xfreerdp"):
-        subprocess.Popen(["xfreerdp", f"/v:{clean_host}:{port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    clean_user = str(username or "").strip()
+    clean_pass = str(password or "")
+    if shutil.which("xfreerdp"):
+        args = ["xfreerdp", f"/v:{clean_host}:{port}", "/cert:ignore", "/dynamic-resolution", "+clipboard"]
+        if clean_user:
+            args.append(f"/u:{clean_user}")
+        if clean_pass:
+            args.append(f"/p:{clean_pass}")
+        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif shutil.which("remmina"):
+        try:
+            import tempfile
+            fd, rem_path = tempfile.mkstemp(prefix="tunlink-", suffix=".remmina")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                lines = [
+                    "[remmina]",
+                    f"name=TunLink {clean_host}",
+                    "protocol=RDP",
+                    f"server={clean_host}:{port}",
+                    f"username={clean_user}" if clean_user else "",
+                    "cert_ignore=1",
+                    "resolution_mode=2",
+                    "disableclipboard=0",
+                ]
+                fh.write("\n".join(x for x in lines if x) + "\n")
+            subprocess.Popen(["remmina", "-c", rem_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            subprocess.Popen(["remmina", "-c", f"rdp://{clean_host}:{port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _copy_text_clipboard_linux(value):
+    val = str(value or "")
+    if not val:
+        return
+    for cmd in (["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
+        if shutil.which(cmd[0]):
+            try:
+                p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                p.communicate(input=val.encode("utf-8"), timeout=2)
+                return
+            except Exception:
+                pass
+
+
+def launch_native_rustdesk(target_id, password=""):
+    clean_id = re.sub(r"\s+", "", str(target_id or "")).strip()
+    if not clean_id or len(clean_id) > 128 or not re.fullmatch(r"[A-Za-z0-9._:@-]+", clean_id):
+        return
+    bin_path = shutil.which("rustdesk")
+    if not bin_path:
+        return
+    args = [bin_path, "--connect", clean_id]
+    clean_pass = str(password or "").strip()
+    if clean_pass:
+        args.extend(["--password", clean_pass])
+    subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def launch_native_crossdesk(target_id="", password="", direct_address=""):
+    bin_path = shutil.which("crossdesk")
+    if not bin_path:
+        return
+    subprocess.Popen([bin_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    clip = str(target_id or direct_address or "").strip()
+    if clip:
+        _copy_text_clipboard_linux(clip)
+    clean_pass = str(password or "").strip()
+    if clean_pass and shutil.which("xdotool"):
+        script = (
+            'TARGET_ID="$1"; TARGET_PW="$2"; '
+            'WIN=""; for i in $(seq 1 24); do '
+            'WIN="$(xdotool search --onlyvisible --name "CrossDesk" 2>/dev/null | head -n 1 || true)"; '
+            '[ -n "$WIN" ] && break; sleep 0.25; done; '
+            '[ -z "$WIN" ] && exit 0; '
+            'xdotool windowactivate --sync "$WIN" 2>/dev/null || exit 0; sleep 0.2; '
+            'TITLE="$(xdotool getactivewindow getwindowname 2>/dev/null || true)"; '
+            'case "$TITLE" in *[Cc][Rr][Oo][Ss][Ss][Dd][Ee][Ss][Kk]*) ;; *) exit 0 ;; esac; '
+            'if command -v xclip >/dev/null 2>&1; then '
+            'printf "%s" "$TARGET_ID" | xclip -selection clipboard 2>/dev/null || true; '
+            'xdotool key --clearmodifiers ctrl+a ctrl+v 2>/dev/null || true; '
+            'if [ -n "$TARGET_PW" ]; then sleep 0.15; '
+            'TITLE2="$(xdotool getactivewindow getwindowname 2>/dev/null || true)"; '
+            'case "$TITLE2" in *[Cc][Rr][Oo][Ss][Ss][Dd][Ee][Ss][Kk]*) printf "%s" "$TARGET_PW" | xclip -selection clipboard 2>/dev/null || true ;; esac; '
+            'fi; fi'
+        )
+        try:
+            subprocess.Popen(["sh", "-c", script, "--", clip, clean_pass], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
 
 
 def native_download_file(url_str, filename_hint):
@@ -1153,7 +1240,11 @@ def main():
         elif cmd == "toggle_always_on_top":
             toggle_pin()
         elif cmd == "launch_rdp":
-            launch_native_rdp(msg.get("host") or "", msg.get("port") or 3389)
+            launch_native_rdp(msg.get("host") or "", msg.get("port") or 3389, msg.get("username") or "", msg.get("password") or "")
+        elif cmd == "launch_rustdesk":
+            launch_native_rustdesk(msg.get("targetId") or "", msg.get("password") or "")
+        elif cmd == "launch_crossdesk":
+            launch_native_crossdesk(msg.get("targetId") or "", msg.get("password") or "", msg.get("directAddress") or "")
         elif cmd == "open_local_folder":
             open_local_folder(msg.get("path") or "")
         elif cmd == "open_terminal":

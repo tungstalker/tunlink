@@ -307,6 +307,10 @@ export async function applyLocalRustDeskPassword(password) {
   };
 }
 
+export function normalizeRustDeskId(raw) {
+  return String(raw || '').replace(/\s+/g, '').trim();
+}
+
 export async function launchRustDeskConnect({ targetId = '', directHost = '', password = '' }) {
   const bin = await findRustDeskBinary(true);
   if (!bin) {
@@ -318,19 +322,27 @@ export async function launchRustDeskConnect({ targetId = '', directHost = '', pa
         : 'Máy Ubuntu này chưa cài RustDesk. Tải từ https://github.com/rustdesk/rustdesk/releases/latest'
     );
   }
-  const target = String(targetId || directHost || '').trim();
+  const cleanTargetId = normalizeRustDeskId(targetId);
+  const target = cleanTargetId || String(directHost || '').trim();
   if (!target) {
     throw new Error('Máy đích chưa có RustDesk ID hoặc IP để kết nối.');
   }
 
+  const cleanPass = String(password || '').trim();
   const args = ['--connect', target];
-  if (password && String(password).trim()) {
-    args.push('--password', String(password).trim());
+  if (cleanPass) {
+    args.push('--password', cleanPass);
   }
 
   const env = process.platform === 'linux' ? linuxGuiEnv() : process.env;
   spawn(bin, args, { detached: true, stdio: 'ignore', env }).unref();
-  return { ok: true, target, usedPassword: Boolean(password) };
+  return {
+    ok: true,
+    target,
+    targetId: cleanTargetId,
+    usedPassword: Boolean(cleanPass),
+    autoFilled: Boolean(target && cleanPass)
+  };
 }
 
 export async function fetchLatestRustDeskAsset(targetPlatform = process.platform) {
@@ -971,19 +983,144 @@ export async function installCrossDeskOnThisMachine() {
   return { ok: false, error: 'Trên Ubuntu hãy dùng trung tâm "📦 Cài phần mềm" hoặc tải gói .deb tại https://github.com/kunkundi/crossdesk/releases/latest rồi chạy: sudo apt install -y ./crossdesk-*.deb' };
 }
 
+export function generateCrossDeskPassword() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(6);
+  let out = '';
+  for (let i = 0; i < 6; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+function setOsClipboardBestEffort(text, env = process.env) {
+  const value = String(text || '');
+  if (!value) return;
+  try {
+    if (process.platform === 'linux') {
+      const child = spawn('xclip', ['-selection', 'clipboard'], { detached: false, stdio: ['pipe', 'ignore', 'ignore'], env });
+      child.on('error', () => {
+        try {
+          const fb = spawn('xsel', ['--clipboard', '--input'], { detached: false, stdio: ['pipe', 'ignore', 'ignore'], env });
+          fb.on('error', () => {});
+          fb.stdin.end(value);
+        } catch {}
+      });
+      child.stdin.end(value);
+    } else if (process.platform === 'win32') {
+      const escaped = value.replace(/'/g, "''");
+      const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', `Set-Clipboard -Value '${escaped}'`], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      });
+      child.on('error', () => {});
+      child.unref();
+    } else if (process.platform === 'darwin') {
+      const child = spawn('pbcopy', [], { detached: false, stdio: ['pipe', 'ignore', 'ignore'] });
+      child.on('error', () => {});
+      child.stdin.end(value);
+    }
+  } catch {}
+}
+
+function scheduleCrossDeskAutoFill({ targetId = '', password = '', directAddress = '' } = {}) {
+  const cleanId = String(targetId || '').trim() || String(directAddress || '').trim();
+  const cleanPass = String(password || '').trim();
+  if (!cleanId) return;
+  const env = process.platform === 'linux' ? linuxGuiEnv() : process.env;
+  setOsClipboardBestEffort(cleanId, env);
+
+  if (process.platform === 'linux') {
+    const script = [
+      'TARGET_ID="$1"',
+      'TARGET_PW="$2"',
+      'command -v xdotool >/dev/null 2>&1 || exit 0',
+      'WIN=""',
+      'for i in $(seq 1 24); do',
+      '  WIN="$(xdotool search --onlyvisible --name "CrossDesk" 2>/dev/null | head -n 1 || true)"',
+      '  [ -n "$WIN" ] && break',
+      '  sleep 0.25',
+      'done',
+      '[ -z "$WIN" ] && exit 0',
+      'xdotool windowactivate --sync "$WIN" 2>/dev/null || exit 0',
+      'sleep 0.2',
+      'TITLE="$(xdotool getactivewindow getwindowname 2>/dev/null || true)"',
+      'case "$TITLE" in *[Cc][Rr][Oo][Ss][Ss][Dd][Ee][Ss][Kk]*) ;; *) exit 0 ;; esac',
+      'if command -v xclip >/dev/null 2>&1; then',
+      '  printf "%s" "$TARGET_ID" | xclip -selection clipboard 2>/dev/null || true',
+      '  xdotool key --clearmodifiers ctrl+a ctrl+v 2>/dev/null || true',
+      'fi',
+      'if [ -n "$TARGET_PW" ]; then',
+      '  sleep 0.15',
+      '  TITLE2="$(xdotool getactivewindow getwindowname 2>/dev/null || true)"',
+      '  case "$TITLE2" in *[Cc][Rr][Oo][Ss][Ss][Dd][Ee][Ss][Kk]*) ;; *) exit 0 ;; esac',
+      '  if command -v xclip >/dev/null 2>&1; then',
+      '    printf "%s" "$TARGET_PW" | xclip -selection clipboard 2>/dev/null || true',
+      '  fi',
+      'fi'
+    ].join('\n');
+    try {
+      const child = spawn('sh', ['-c', script, '--', cleanId, cleanPass], { detached: true, stdio: 'ignore', env });
+      child.on('error', () => {});
+      child.unref();
+    } catch {}
+    return;
+  }
+
+  if (process.platform === 'win32') {
+    const idB64 = Buffer.from(cleanId, 'utf8').toString('base64');
+    const pwB64 = Buffer.from(cleanPass, 'utf8').toString('base64');
+    const psScript = [
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '$sig = \'[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);\'',
+      '$w = Add-Type -MemberDefinition $sig -Name WinApiCD -Namespace TunLink -PassThru',
+      `$id = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${idB64}'))`,
+      `$pw = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${pwB64}'))`,
+      'for ($i = 0; $i -lt 24; $i++) {',
+      '  $p = Get-Process -Name "CrossDesk","crossdesk" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1',
+      '  if ($p) {',
+      '    [void]$w::SetForegroundWindow($p.MainWindowHandle)',
+      '    Start-Sleep -Milliseconds 250',
+      '    $sb = New-Object System.Text.StringBuilder 256',
+      '    [void]$w::GetWindowText($w::GetForegroundWindow(), $sb, 256)',
+      '    if ($sb.ToString() -match "(?i)crossdesk") {',
+      '      Set-Clipboard -Value $id',
+      '      [System.Windows.Forms.SendKeys]::SendWait("^a^v")',
+      '      if ($pw) { Start-Sleep -Milliseconds 150; Set-Clipboard -Value $pw }',
+      '    }',
+      '    break',
+      '  }',
+      '  Start-Sleep -Milliseconds 250',
+      '}'
+    ].join('; ');
+    try {
+      const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psScript], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      });
+      child.on('error', () => {});
+      child.unref();
+    } catch {}
+  }
+}
+
 export async function launchCrossDeskApp({
   targetId = '',
   directHost = '',
   directPort = 52888,
   password = '',
   mode = 'desktop',
-  webUrl = CROSSDESK_DEFAULT_WEB_URL
+  webUrl = CROSSDESK_DEFAULT_WEB_URL,
+  autoFill = true
 } = {}) {
   const cleanWebUrl = normalizeCrossDeskWebUrl(webUrl);
   const cleanPort = Number(directPort) || 52888;
   const cleanHost = String(directHost || '').trim();
   const directAddress = cleanHost ? `${cleanHost}:${cleanPort}` : '';
   const cleanTargetId = String(targetId || '').trim();
+  const cleanPassword = String(password || '').trim();
 
   if (mode === 'web') {
     return {
@@ -993,7 +1130,8 @@ export async function launchCrossDeskApp({
       webUrl: cleanWebUrl,
       targetId: cleanTargetId,
       directAddress,
-      usedPassword: Boolean(password)
+      usedPassword: Boolean(cleanPassword),
+      autoFilled: false
     };
   }
 
@@ -1004,6 +1142,9 @@ export async function launchCrossDeskApp({
 
   const env = process.platform === 'linux' ? linuxGuiEnv() : process.env;
   spawn(bin, [], { detached: true, stdio: 'ignore', env }).unref();
+  if (autoFill !== false && (cleanTargetId || directAddress)) {
+    scheduleCrossDeskAutoFill({ targetId: cleanTargetId, password: cleanPassword, directAddress });
+  }
   return {
     ok: true,
     mode: 'desktop',
@@ -1012,7 +1153,8 @@ export async function launchCrossDeskApp({
     targetId: cleanTargetId,
     directAddress,
     webUrl: cleanWebUrl,
-    usedPassword: Boolean(password)
+    usedPassword: Boolean(cleanPassword),
+    autoFilled: Boolean((cleanTargetId || directAddress) && cleanPassword)
   };
 }
 
@@ -1365,11 +1507,193 @@ export function generateAutoRemotePassword() {
   return `TL${crypto.randomBytes(6).toString('base64url').slice(0, 10)}`;
 }
 
+export function getRdpFilesDir(dataDir) {
+  return path.join(String(dataDir || ''), 'rdp');
+}
+
+export function sanitizeRdpFileStem(name) {
+  const stem = String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return stem || 'machine';
+}
+
+export function writeRdpConnectionFile({ dataDir, fileName, host, port = 3389, username = '', targetPlatform = '' }) {
+  if (!dataDir) throw new Error('Thiếu thư mục dataDir để tạo file .rdp.');
+  const rdpDir = getRdpFilesDir(dataDir);
+  fs.mkdirSync(rdpDir, { recursive: true });
+  const rawName = String(fileName || '').trim();
+  const safeBase = sanitizeRdpFileStem(rawName.replace(/\.rdp$/i, ''));
+  const finalName = `${safeBase}.rdp`;
+  const cleanPort = Number(port) || (targetPlatform === 'darwin' ? 5900 : 3389);
+  const content = buildRdpFileContent({ host, port: cleanPort, username, targetPlatform });
+  const filePath = path.join(rdpDir, finalName);
+  fs.writeFileSync(filePath, content, 'utf8');
+  return {
+    ok: true,
+    filePath,
+    fileName: finalName,
+    host: String(host || '').trim().replace(/[^a-zA-Z0-9._:-]/g, ''),
+    port: cleanPort,
+    username: String(username || '').trim()
+  };
+}
+
+export async function ensureLocalRdpReady({ config, dataDir, host = '', saveConfig = null, osCredentials = null } = {}) {
+  if (!config || typeof config !== 'object') {
+    return { ok: false, changed: false, rdpFileReady: false, error: 'Missing config' };
+  }
+  const defaultPort = process.platform === 'darwin' ? 5900 : 3389;
+  let changed = false;
+  if (!config.rdpCredentials || typeof config.rdpCredentials !== 'object') {
+    config.rdpCredentials = { username: '', password: '', port: defaultPort };
+    changed = true;
+  }
+  if (!Number.isFinite(Number(config.rdpCredentials.port)) || Number(config.rdpCredentials.port) <= 0) {
+    config.rdpCredentials.port = defaultPort;
+    changed = true;
+  }
+  if (!config.rdpCredentials.username) {
+    const resolvedUser = String(osCredentials?.username || getOsUsername() || '').trim();
+    if (resolvedUser) {
+      config.rdpCredentials.username = resolvedUser;
+      changed = true;
+    }
+  }
+  if (process.platform === 'linux' && !config.rdpCredentials.password) {
+    const pw = generateAutoRemotePassword();
+    await applyLocalRdpCredentials({
+      username: config.rdpCredentials.username,
+      password: pw,
+      port: Number(config.rdpCredentials.port) || 3389
+    }).catch(() => {});
+    config.rdpCredentials.password = pw;
+    changed = true;
+  } else if (process.platform === 'win32' && !config.rdpCredentials.password && osCredentials?.password) {
+    config.rdpCredentials.password = String(osCredentials.password);
+    changed = true;
+  }
+
+  if (changed && typeof saveConfig === 'function') {
+    try { saveConfig(config); } catch {}
+  }
+
+  const effectiveHost = String(host || '127.0.0.1').trim() || '127.0.0.1';
+  const port = Number(config.rdpCredentials.port) || defaultPort;
+  const username = String(config.rdpCredentials.username || getOsUsername() || '').trim();
+  const fileStem = `tunlink-${sanitizeRdpFileStem(config.nodeName || 'local')}`;
+  let fileInfo = null;
+  if (dataDir) {
+    fileInfo = writeRdpConnectionFile({
+      dataDir,
+      fileName: `${fileStem}.rdp`,
+      host: effectiveHost,
+      port,
+      username,
+      targetPlatform: process.platform
+    });
+  }
+
+  return {
+    ok: true,
+    changed,
+    username,
+    hasPassword: Boolean(config.rdpCredentials.password),
+    port,
+    host: effectiveHost,
+    rdpFileReady: Boolean(fileInfo?.filePath),
+    rdpFilePath: fileInfo?.filePath || '',
+    rdpFileName: fileInfo?.fileName || ''
+  };
+}
+
+export function syncPeerRdpFiles({ dataDir, peers = [] } = {}) {
+  if (!dataDir) return { ok: false, count: 0, files: [] };
+  const list = Array.isArray(peers) ? peers : [];
+  const files = [];
+  for (const peer of list) {
+    if (!peer || typeof peer !== 'object') continue;
+    if (peer.platform === 'android') continue;
+    const host = String(peer.lanIp || peer.tailscaleIp || '').trim();
+    if (!host) continue;
+    const targetPlatform = peer.platform || '';
+    const port = Number(peer.savedRdp?.port || peer.rdp?.port) || (targetPlatform === 'darwin' ? 5900 : 3389);
+    const username = String(peer.savedRdp?.username || peer.rdp?.username || peer.osUser || '').trim();
+    const stem = `tunlink-${sanitizeRdpFileStem(peer.nodeName || peer.nodeId || host)}`;
+    try {
+      const info = writeRdpConnectionFile({
+        dataDir,
+        fileName: `${stem}.rdp`,
+        host,
+        port,
+        username,
+        targetPlatform
+      });
+      files.push(info);
+    } catch {}
+  }
+  return { ok: true, count: files.length, files };
+}
+
+export function notifyIncomingAccessRequestOs({ fromNodeName = 'Máy khác', scopeLabel = 'Điều khiển máy từ xa' } = {}) {
+  const title = `TunLink: ${String(fromNodeName || 'Máy khác').slice(0, 80)} xin quyền điều khiển`;
+  const body = `Phạm vi: ${String(scopeLabel || 'Điều khiển máy từ xa').slice(0, 120)}. Mở TunLink để Cho phép hoặc Từ chối (60s).`;
+  try {
+    if (process.platform === 'linux') {
+      const child = spawn('notify-send', ['-u', 'critical', '-a', 'TunLink', title, body], {
+        detached: true,
+        stdio: 'ignore',
+        env: linuxGuiEnv()
+      });
+      child.on('error', () => {});
+      child.unref();
+      return { ok: true, channel: 'notify-send' };
+    }
+    if (process.platform === 'darwin') {
+      const esc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      const child = spawn('osascript', ['-e', `display notification "${esc(body)}" with title "${esc(title)}"`], {
+        detached: true,
+        stdio: 'ignore'
+      });
+      child.on('error', () => {});
+      child.unref();
+      return { ok: true, channel: 'osascript' };
+    }
+    if (process.platform === 'win32') {
+      const titleB64 = Buffer.from(title, 'utf8').toString('base64');
+      const bodyB64 = Buffer.from(body, 'utf8').toString('base64');
+      const ps = [
+        'Add-Type -AssemblyName System.Windows.Forms',
+        'Add-Type -AssemblyName System.Drawing',
+        '$n = New-Object System.Windows.Forms.NotifyIcon',
+        '$n.Icon = [System.Drawing.SystemIcons]::Shield',
+        '$n.Visible = $true',
+        `$t = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${titleB64}'))`,
+        `$b = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${bodyB64}'))`,
+        '$n.ShowBalloonTip(8000, $t, $b, [System.Windows.Forms.ToolTipIcon]::Warning)',
+        'Start-Sleep -Seconds 9',
+        '$n.Dispose()'
+      ].join('; ');
+      const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true
+      });
+      child.on('error', () => {});
+      child.unref();
+      return { ok: true, channel: 'powershell-toast' };
+    }
+  } catch {}
+  return { ok: false, channel: 'none' };
+}
+
 /**
  * Auto-detect and auto-provision remote access IDs & fixed passwords on this machine
  * so linked swarm peers can connect with 1 click and zero manual entry.
  */
-export async function autoProvisionRemoteCredentials({ kind = 'all', config, saveConfig } = {}) {
+export async function autoProvisionRemoteCredentials({ kind = 'all', config, saveConfig, dataDir = '', host = '', osCredentials = null } = {}) {
   if (!config || typeof config !== 'object') {
     return { ok: false, changed: false, error: 'Missing config' };
   }
@@ -1383,6 +1707,7 @@ export async function autoProvisionRemoteCredentials({ kind = 'all', config, sav
   let changed = false;
   let rdInfo = null;
   let cdInfo = null;
+  let rdpReadyInfo = null;
 
   if (kinds.includes('rustdesk')) {
     config.rustdesk = config.rustdesk && typeof config.rustdesk === 'object'
@@ -1421,7 +1746,7 @@ export async function autoProvisionRemoteCredentials({ kind = 'all', config, sav
     }
     if (cd.installed && !config.crossdesk.password) {
       const detectedPw = String(cd.detectedPassword || cd.password || '').trim();
-      config.crossdesk.password = detectedPw || generateAutoRemotePassword();
+      config.crossdesk.password = detectedPw || generateCrossDeskPassword();
       changed = true;
     }
     cdInfo = {
@@ -1434,25 +1759,30 @@ export async function autoProvisionRemoteCredentials({ kind = 'all', config, sav
   }
 
   if (kinds.includes('rdp')) {
-    config.rdpCredentials = config.rdpCredentials && typeof config.rdpCredentials === 'object'
-      ? config.rdpCredentials
-      : { username: getOsUsername(), password: '', port: process.platform === 'darwin' ? 5900 : 3389 };
-    if (!config.rdpCredentials.username) {
-      const u = getOsUsername();
-      if (u) {
-        config.rdpCredentials.username = u;
+    if (dataDir) {
+      rdpReadyInfo = await ensureLocalRdpReady({ config, dataDir, host, saveConfig, osCredentials }).catch(() => null);
+      if (rdpReadyInfo?.changed) changed = true;
+    } else {
+      config.rdpCredentials = config.rdpCredentials && typeof config.rdpCredentials === 'object'
+        ? config.rdpCredentials
+        : { username: getOsUsername(), password: '', port: process.platform === 'darwin' ? 5900 : 3389 };
+      if (!config.rdpCredentials.username) {
+        const u = getOsUsername();
+        if (u) {
+          config.rdpCredentials.username = u;
+          changed = true;
+        }
+      }
+      if (process.platform === 'linux' && !config.rdpCredentials.password) {
+        const pw = generateAutoRemotePassword();
+        await applyLocalRdpCredentials({
+          username: config.rdpCredentials.username,
+          password: pw,
+          port: Number(config.rdpCredentials.port) || 3389
+        }).catch(() => {});
+        config.rdpCredentials.password = pw;
         changed = true;
       }
-    }
-    if (process.platform === 'linux' && !config.rdpCredentials.password) {
-      const pw = generateAutoRemotePassword();
-      await applyLocalRdpCredentials({
-        username: config.rdpCredentials.username,
-        password: pw,
-        port: Number(config.rdpCredentials.port) || 3389
-      }).catch(() => {});
-      config.rdpCredentials.password = pw;
-      changed = true;
     }
   }
 
@@ -1478,7 +1808,9 @@ export async function autoProvisionRemoteCredentials({ kind = 'all', config, sav
     rdp: {
       username: config.rdpCredentials?.username || getOsUsername() || '',
       hasPassword: Boolean(config.rdpCredentials?.password),
-      port: Number(config.rdpCredentials?.port) || (process.platform === 'darwin' ? 5900 : 3389)
+      port: Number(config.rdpCredentials?.port) || (process.platform === 'darwin' ? 5900 : 3389),
+      rdpFileReady: Boolean(rdpReadyInfo?.rdpFileReady),
+      rdpFileName: rdpReadyInfo?.rdpFileName || ''
     }
   };
 }

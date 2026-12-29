@@ -1436,9 +1436,9 @@ function renderAll() {
           <div class="node-actions">
             ${unlockPeerBtn}
             <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${safeNodeId}', '${safeNodeName}')">🖥️ Remote</button>
-            ${n.platform !== 'android' ? `<button type="button" class="btn btn-accent btn-xs" onclick="openRdpModal('${safeNodeId}')">⚡ RDP</button>` : ''}
+            ${n.platform !== 'android' ? `<button type="button" class="btn btn-accent btn-xs" onclick="quickConnectRdp('${safeNodeId}')">⚡ RDP</button>` : ''}
             ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="launchRustDeskPeer('${safeNodeId}', '${safeNodeName}')">🦀 RustDesk</button>` : ''}
-            ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="openCrossDeskModal('${safeNodeId}', '${safeNodeName}')">💠 CrossDesk</button>` : ''}
+            ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="quickConnectCrossDesk('${safeNodeId}', '${safeNodeName}', 'desktop')">💠 CrossDesk</button>` : ''}
             <button type="button" class="btn btn-secondary btn-xs" onclick="openExplorerFor('${safeNodeId}')">🗂️ File</button>
             ${n.platform !== 'android' ? `<button type="button" class="btn btn-secondary btn-xs" onclick="openTerminalFor('${safeNodeId}')">💻 Term</button>` : ''}
             <button type="button" class="btn btn-ghost btn-xs" onclick="focusControlNode('${safeNodeId}')" title="Điều khiển">🎮</button>
@@ -2062,11 +2062,12 @@ window.cancelSwarmJoin = async function (reqId) {
   }
 };
 
-function handleControlPermissionError(res, data, targetNodeId, targetNodeName = '', retryFn = null) {
+function handleControlPermissionError(res, data, targetNodeId, targetNodeName = '', retryFn = null, scope = 'control.all') {
   if (res?.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
     const resolvedId = data.targetNodeId || targetNodeId || '';
     const node = (meshData?.nodes || []).find((n) => n.nodeId === resolvedId);
     const resolvedName = data.targetNodeName || targetNodeName || node?.nodeName || resolvedId || 'Máy đích';
+    const resolvedScope = data?.scope || scope || 'control.all';
     if (isPhysicalLocalTarget(resolvedId)) {
       const hubId =
         (data?.requiredPeerNodeId && data.requiredPeerNodeId !== resolvedId ? data.requiredPeerNodeId : '') ||
@@ -2084,6 +2085,8 @@ function handleControlPermissionError(res, data, targetNodeId, targetNodeName = 
     openPairKeypadModal('control-unlock', {
       targetNodeId: resolvedId,
       targetNodeName: resolvedName,
+      scope: resolvedScope,
+      autoSendRequest: true,
       onUnlocked: typeof retryFn === 'function' ? retryFn : null
     });
     return true;
@@ -5716,6 +5719,8 @@ window.openRdpModal = function (nodeId) {
     openPairKeypadModal('control-unlock', {
       targetNodeId: node.nodeId,
       targetNodeName: node.nodeName,
+      scope: 'remote.rdp',
+      autoSendRequest: true,
       onUnlocked: () => window.openRdpModal(node.nodeId)
     });
     return;
@@ -5826,6 +5831,16 @@ window.launchRustDeskPeer = async function (nodeId, nodeName) {
   if (isViewingOnSameNode(nodeId)) {
     return showToast('Bạn đang ngồi trực tiếp trên máy này rồi — hãy chọn máy khác để remote bằng RustDesk.');
   }
+  if (node && !node.isSelf && node.online && node.canControl === false) {
+    openPairKeypadModal('control-unlock', {
+      targetNodeId: nodeId,
+      targetNodeName: nodeName || node.nodeName || nodeId,
+      scope: 'remote.rustdesk',
+      autoSendRequest: true,
+      onUnlocked: () => window.launchRustDeskPeer(nodeId, nodeName)
+    });
+    return;
+  }
   let targetId = node?.rustdesk?.id || node?.rustdeskId || '';
   const viewerOnHost = isViewingOnSameNode(meshData?.selfNodeId);
   try {
@@ -5836,7 +5851,7 @@ window.launchRustDeskPeer = async function (nodeId, nodeName) {
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) {
-      if (handleControlPermissionError(res, data || {}, nodeId, nodeName || node?.nodeName || '', () => window.launchRustDeskPeer(nodeId, nodeName))) return;
+      if (handleControlPermissionError(res, data || {}, nodeId, nodeName || node?.nodeName || '', () => window.launchRustDeskPeer(nodeId, nodeName), 'remote.rustdesk')) return;
       return showToast(`❌ ${data?.error || 'Không mở được RustDesk'}`);
     }
     if (data.password) {
@@ -5845,12 +5860,19 @@ window.launchRustDeskPeer = async function (nodeId, nodeName) {
       window.tunlinkCopyText(data.targetId);
     }
     if (data.clientSideOnly) {
+      if (window.__TUNLINK_DESKTOP__?.launchRustDesk && data.targetId) {
+        window.__TUNLINK_DESKTOP__.launchRustDesk(data.targetId, data.password || '');
+        const pwInfo = data.password ? ' • đã tự điền ID & mật khẩu' : ' • đã tự điền ID';
+        showToast(`🦀 Đang mở RustDesk tới ${nodeName || data.nodeName} (${data.targetId})${pwInfo}!`);
+        return;
+      }
       if (data.uri) triggerRustDeskUri(data.uri);
       const clipInfo = data.password ? ' (đã copy sẵn mật khẩu)' : (data.targetId ? ' (đã copy ID)' : '');
       showToast(`🦀 Đang mở RustDesk tới ${nodeName || data.nodeName} (${data.target})${clipInfo}!`);
       return;
     }
-    showToast(`🦀 Đã mở RustDesk kết nối tới ${nodeName || data.nodeName} (${data.target})!`);
+    const autoInfo = data.usedPassword ? ' • đã tự điền ID & mật khẩu' : '';
+    showToast(`🦀 Đã mở RustDesk kết nối tới ${nodeName || data.nodeName} (${data.target})${autoInfo}!`);
   } catch (err) {
     showToast(`❌ Không mở được RustDesk: ${err?.message || err}`);
   }
@@ -5931,17 +5953,33 @@ window.quickConnectCrossDesk = async function (nodeId, nodeName, mode = 'desktop
   if (isViewingOnSameNode(node.nodeId) && mode === 'desktop') {
     return showToast('Bạn đang ngồi trực tiếp trên máy này rồi — chọn máy khác để remote bằng CrossDesk.');
   }
+  if (!node.isSelf && node.online && node.canControl === false) {
+    openPairKeypadModal('control-unlock', {
+      targetNodeId: nodeId,
+      targetNodeName: nodeName || node.nodeName || nodeId,
+      scope: 'remote.crossdesk',
+      autoSendRequest: true,
+      onUnlocked: () => window.quickConnectCrossDesk(nodeId, nodeName, mode)
+    });
+    return;
+  }
   try {
     const res = await fetch('/api/mesh/remote/crossdesk', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId: nodeId, mode, autoProvision: true, saveForPeer: true })
+      body: JSON.stringify({ targetNodeId: nodeId, mode, autoFill: true, autoProvision: true, saveForPeer: true })
     });
     const data = await safeReadJson(res);
     if (!res.ok || !data) {
-      if (handleControlPermissionError(res, data || {}, nodeId, nodeName || node.nodeName || '', () => window.quickConnectCrossDesk(nodeId, nodeName, mode))) return;
+      if (handleControlPermissionError(res, data || {}, nodeId, nodeName || node.nodeName || '', () => window.quickConnectCrossDesk(nodeId, nodeName, mode), 'remote.crossdesk')) return;
       return window.openCrossDeskModal(nodeId, nodeName || node.nodeName);
     }
+    const idInp = document.getElementById('cd-target-id');
+    const passInp = document.getElementById('cd-target-pass');
+    const addrInp = document.getElementById('cd-direct-addr');
+    if (idInp && data.targetId) idInp.value = data.targetId;
+    if (passInp && data.password) passInp.value = data.password;
+    if (addrInp && data.directAddress) addrInp.value = data.directAddress;
     const clipTarget = data.password || data.targetId || data.directAddress || '';
     if (clipTarget) window.tunlinkCopyText(clipTarget);
     if (data.targetId || data.directAddress) {
@@ -5950,8 +5988,15 @@ window.quickConnectCrossDesk = async function (nodeId, nodeName, mode = 'desktop
         showToast(`🌐 Đã mở CrossDesk Web tới ${nodeName || data.nodeName}${data.targetId ? ` (ID: ${data.targetId})` : ''}${data.password ? ' • đã copy Pass' : ''}!`);
         return;
       }
+      if (data.clientSideOnly && window.__TUNLINK_DESKTOP__?.launchCrossDesk) {
+        window.__TUNLINK_DESKTOP__.launchCrossDesk(data.targetId || '', data.password || '', data.directAddress || '');
+        const pwInfo = data.password ? ' • đã tự điền ID & copy Pass' : ' • đã tự điền ID';
+        showToast(`💠 Đã mở CrossDesk tới ${nodeName || data.nodeName}${data.targetId ? ` (${data.targetId})` : ''}${pwInfo}!`);
+        return;
+      }
       if (!data.clientSideOnly) {
-        showToast(`💠 Đã mở CrossDesk tới ${nodeName || data.nodeName}${data.targetId ? ` (ID: ${data.targetId})` : ''}${data.password ? ' • đã copy Pass' : ''}!`);
+        const autoInfo = data.autoFilled ? ' • đã tự điền ID & copy Pass' : (data.targetId ? ' • đã tự điền ID' : '');
+        showToast(`💠 Đã mở CrossDesk tới ${nodeName || data.nodeName}${data.targetId ? ` (ID: ${data.targetId})` : ''}${autoInfo}!`);
         return;
       }
     }
@@ -5967,6 +6012,16 @@ window.quickConnectRdp = async function (nodeId) {
   if (isViewingOnSameNode(node.nodeId)) {
     return showToast('Bạn đang ngồi trực tiếp trên máy này rồi — chọn máy khác để mở RDP.');
   }
+  if (!node.isSelf && node.online && node.canControl === false) {
+    openPairKeypadModal('control-unlock', {
+      targetNodeId: nodeId,
+      targetNodeName: node.nodeName || nodeId,
+      scope: 'remote.rdp',
+      autoSendRequest: true,
+      onUnlocked: () => window.quickConnectRdp(nodeId)
+    });
+    return;
+  }
   try {
     const res = await fetch('/api/mesh/remote/rdp', {
       method: 'POST',
@@ -5976,7 +6031,7 @@ window.quickConnectRdp = async function (nodeId) {
     const data = await safeReadJson(res);
     if (!res.ok || !data) {
       if (res.status === 403 && data?.code === 'CONTROL_PERMISSION_REQUIRED') {
-        handleControlPermissionError(res, data, nodeId, node.nodeName || '', () => window.quickConnectRdp(nodeId));
+        handleControlPermissionError(res, data, nodeId, node.nodeName || '', () => window.quickConnectRdp(nodeId), 'remote.rdp');
         return;
       }
       return window.openRdpModal(nodeId);
@@ -5986,8 +6041,8 @@ window.quickConnectRdp = async function (nodeId) {
     }
     if (data.clientSideOnly && data.rdpFileUrl) {
       if (window.__TUNLINK_DESKTOP__?.launchRdp && data.host) {
-        window.__TUNLINK_DESKTOP__.launchRdp(data.host, Number(data.port) || 3389);
-        showToast(`⚡ Đã mở Remote Desktop (mstsc) tới ${data.nodeName} (${data.target})!`);
+        window.__TUNLINK_DESKTOP__.launchRdp(data.host, Number(data.port) || 3389, data.username || '', data.password || '');
+        showToast(`⚡ Đã mở Remote Desktop tới ${data.nodeName} (${data.target})${data.username && data.password ? ' [Tự đăng nhập]' : ''}!`);
         return;
       }
       const a = document.createElement('a');
@@ -6066,6 +6121,8 @@ window.openCrossDeskModal = async function (nodeId, nodeName) {
     openPairKeypadModal('control-unlock', {
       targetNodeId: node.nodeId,
       targetNodeName: node.nodeName,
+      scope: 'remote.crossdesk',
+      autoSendRequest: true,
       onUnlocked: () => window.openCrossDeskModal(node.nodeId, node.nodeName)
     });
     return;
@@ -14994,8 +15051,127 @@ const keypadState = {
   reqId: '',
   digits: '',
   masked: false,
-  onUnlocked: null
+  onUnlocked: null,
+  scope: 'control.all',
+  accessReqId: '',
+  accessCountdownTimer: null,
+  accessPollTimer: null
 };
+
+function clearKeypadAccessTimers() {
+  if (keypadState.accessCountdownTimer) {
+    clearInterval(keypadState.accessCountdownTimer);
+    keypadState.accessCountdownTimer = null;
+  }
+  if (keypadState.accessPollTimer) {
+    clearInterval(keypadState.accessPollTimer);
+    keypadState.accessPollTimer = null;
+  }
+  keypadState.accessReqId = '';
+}
+
+function attachKeypadAccessRequestWatch(reqObj) {
+  const box = document.getElementById('keypad-live-request-box');
+  const txt = document.getElementById('keypad-live-request-text');
+  const cd = document.getElementById('keypad-live-request-countdown');
+  const resendBtn = document.getElementById('btn-keypad-resend-req');
+  if (!reqObj || !reqObj.request_id || !box) return;
+  clearKeypadAccessTimers();
+  keypadState.accessReqId = reqObj.request_id;
+  box.classList.remove('hidden');
+  resendBtn?.classList.add('hidden');
+  if (txt) txt.textContent = `🔔 Đã hiện popup xin cấp quyền trên "${keypadState.targetNodeName}" — chờ chủ máy bấm Cho phép...`;
+  const expiresAtMs = Number(reqObj.expires_at_ms) || Date.parse(reqObj.expires_at || '') || (Date.now() + 60_000);
+  const updateCd = () => {
+    const rem = Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000));
+    if (cd) cd.textContent = `${rem}s`;
+    if (rem <= 0) {
+      clearKeypadAccessTimers();
+      if (txt) txt.textContent = `⌛ Yêu cầu cấp quyền tới "${keypadState.targetNodeName}" đã hết hạn.`;
+      resendBtn?.classList.remove('hidden');
+    }
+  };
+  updateCd();
+  keypadState.accessCountdownTimer = setInterval(updateCd, 1000);
+
+  const handleResolved = async (resolvedReq) => {
+    if (!resolvedReq || resolvedReq.request_id !== reqObj.request_id) return;
+    if (resolvedReq.status === 'pending') return;
+    clearKeypadAccessTimers();
+    if (resolvedReq.status === 'approved' || resolvedReq.status === 'resolved_by_pin') {
+      const unlockCallback = keypadState.onUnlocked;
+      const targetName = keypadState.targetNodeName;
+      closePairKeypadModal();
+      showToast(`✅ "${targetName}" đã cấp quyền! Đang tự động kết nối...`);
+      await fetchMesh(true);
+      if (typeof unlockCallback === 'function') {
+        try { await unlockCallback(); } catch {}
+      }
+      return;
+    }
+    if (txt) {
+      txt.textContent = resolvedReq.status === 'rejected'
+        ? `❌ "${keypadState.targetNodeName}" đã từ chối yêu cầu cấp quyền.`
+        : `⌛ Yêu cầu cấp quyền tới "${keypadState.targetNodeName}" đã hết hạn.`;
+    }
+    if (cd) cd.textContent = '0s';
+    resendBtn?.classList.remove('hidden');
+  };
+
+  activeRemoteAccessCallbacks.set(reqObj.request_id, handleResolved);
+  keypadState.accessPollTimer = setInterval(async () => {
+    if (keypadState.accessReqId !== reqObj.request_id) {
+      clearKeypadAccessTimers();
+      return;
+    }
+    try {
+      const r = await fetch(`/access-requests/${encodeURIComponent(reqObj.request_id)}`);
+      if (!r.ok) return;
+      const d = await safeReadJson(r);
+      if (d?.request && d.request.status !== 'pending') {
+        activeRemoteAccessCallbacks.delete(reqObj.request_id);
+        await handleResolved(d.request);
+      }
+    } catch {}
+  }, 1500);
+}
+
+async function sendKeypadLiveAccessRequest() {
+  if (keypadState.mode !== 'control-unlock' || !keypadState.targetNodeId) return;
+  const box = document.getElementById('keypad-live-request-box');
+  const txt = document.getElementById('keypad-live-request-text');
+  const cd = document.getElementById('keypad-live-request-countdown');
+  const resendBtn = document.getElementById('btn-keypad-resend-req');
+  if (!box || typeof window.requestRemoteControlAccess !== 'function') return;
+  clearKeypadAccessTimers();
+  box.classList.remove('hidden');
+  resendBtn?.classList.add('hidden');
+  if (cd) cd.textContent = '...';
+  if (txt) txt.textContent = `📨 Đang gửi popup xin cấp quyền tới "${keypadState.targetNodeName}"...`;
+  try {
+    const out = await window.requestRemoteControlAccess({
+      targetNodeId: keypadState.targetNodeId,
+      targetNodeName: keypadState.targetNodeName,
+      scope: keypadState.scope || 'control.all',
+      remember_grant: true
+    });
+    if (out?.request?.request_id) {
+      attachKeypadAccessRequestWatch(out.request);
+      return;
+    }
+    if (txt) txt.textContent = `⚠️ ${out?.error || 'Không gửi được popup tới máy đích — bạn vẫn có thể nhập Mã PIN 6 số bên dưới.'}`;
+    if (cd) cd.textContent = 'PIN';
+    resendBtn?.classList.remove('hidden');
+  } catch (err) {
+    if (txt) txt.textContent = `⚠️ ${err?.message || 'Lỗi gửi yêu cầu cấp quyền'} — hãy nhập Mã PIN 6 số bên dưới.`;
+    if (cd) cd.textContent = 'PIN';
+    resendBtn?.classList.remove('hidden');
+  }
+}
+
+document.getElementById('btn-keypad-resend-req')?.addEventListener('click', () => {
+  sendKeypadLiveAccessRequest();
+});
 
 function formatKeypadDigits(digits) {
   const clean = String(digits || '').replace(/\D+/g, '').slice(0, 12);
@@ -15012,6 +15188,7 @@ function syncKeypadInput() {
 }
 
 window.openPairKeypadModal = function (mode, payload = {}) {
+  clearKeypadAccessTimers();
   keypadState.mode = mode === 'approve'
     ? 'approve'
     : mode === 'control-unlock'
@@ -15021,9 +15198,15 @@ window.openPairKeypadModal = function (mode, payload = {}) {
   keypadState.targetNodeName = payload.targetNodeName || payload.fromNodeName || 'Máy đích';
   keypadState.targetUrl = payload.targetUrl || '';
   keypadState.reqId = payload.reqId || '';
+  keypadState.scope = payload.scope || 'control.all';
   keypadState.digits = '';
   keypadState.masked = false;
   keypadState.onUnlocked = typeof payload.onUnlocked === 'function' ? payload.onUnlocked : null;
+
+  const liveBox = document.getElementById('keypad-live-request-box');
+  if (liveBox && keypadState.mode !== 'control-unlock') {
+    liveBox.classList.add('hidden');
+  }
 
   const titleEl = document.getElementById('keypad-modal-title');
   const subEl = document.getElementById('keypad-modal-sub');
@@ -15060,10 +15243,15 @@ window.openPairKeypadModal = function (mode, payload = {}) {
   syncKeypadInput();
   document.getElementById('pair-keypad-modal')?.classList.remove('hidden');
   document.getElementById('keypad-code-input')?.focus();
+  if (keypadState.mode === 'control-unlock' && payload.autoSendRequest !== false && keypadState.targetNodeId) {
+    sendKeypadLiveAccessRequest();
+  }
 };
 
 function closePairKeypadModal() {
+  clearKeypadAccessTimers();
   document.getElementById('pair-keypad-modal')?.classList.add('hidden');
+  document.getElementById('keypad-live-request-box')?.classList.add('hidden');
   keypadState.digits = '';
   keypadState.onUnlocked = null;
 }
@@ -18889,6 +19077,10 @@ window.requestRemoteControlAccess = async function ({ targetNodeId, targetNodeNa
 
 // Global target-node incoming access request popup & WS realtime listener
 const ACCESS_SCOPE_LABELS = {
+  'remote.rustdesk': 'Điều khiển từ xa qua RustDesk',
+  'remote.crossdesk': 'Điều khiển từ xa qua CrossDesk',
+  'remote.rdp': 'Điều khiển từ xa qua RDP (60 FPS)',
+  'remote.web': 'Điều khiển màn hình từ xa',
   'nas.host': 'Quản lý ổ đĩa & chia sẻ NAS',
   'explorer': 'Duyệt tệp từ xa',
   'machine-setup': 'Xem / cài đặt phần mềm',
@@ -23070,9 +23262,9 @@ function renderHomeMachineTiles(nodes) {
     const remoteQuickBarHtml = (m.online && !isViewerCard && m.deviceType !== 'browser')
       ? `<div class="hmc-remote-row" onclick="event.stopPropagation()">
           <button type="button" class="btn btn-primary btn-xs" onclick="openRemoteDesktop('${safeNodeIdJs}', '${safeNodeNameJs}')">🖥️ Remote Web</button>
-          ${!m.isMobile ? `<button type="button" class="btn btn-accent btn-xs" onclick="openRdpModal('${safeNodeIdJs}')" title="${m.rdpAvailable ? 'RDP sẵn sàng (60 FPS)' : 'Kết nối RDP / tải file .rdp'}">⚡ RDP</button>` : ''}
+          ${!m.isMobile ? `<button type="button" class="btn btn-accent btn-xs" onclick="quickConnectRdp('${safeNodeIdJs}')" title="${m.rdpAvailable ? 'RDP sẵn sàng (1-click, 60 FPS)' : 'Kết nối RDP / tải file .rdp'}">⚡ RDP</button>` : ''}
           ${!m.isMobile ? `<button type="button" class="btn btn-secondary btn-xs" onclick="launchRustDeskPeer('${safeNodeIdJs}', '${safeNodeNameJs}')" title="${m.rustdeskId ? `RustDesk ID: ${escapeHtml(m.rustdeskId)}` : 'Mở RustDesk'}">🦀 RustDesk</button>` : ''}
-          ${!m.isMobile ? `<button type="button" class="btn btn-secondary btn-xs" onclick="openCrossDeskModal('${safeNodeIdJs}', '${safeNodeNameJs}')" title="${m.crossdeskId ? `CrossDesk ID: ${escapeHtml(m.crossdeskId)}` : 'Mở CrossDesk'}">💠 CrossDesk</button>` : ''}
+          ${!m.isMobile ? `<button type="button" class="btn btn-secondary btn-xs" onclick="quickConnectCrossDesk('${safeNodeIdJs}', '${safeNodeNameJs}', 'desktop')" title="${m.crossdeskId ? `CrossDesk ID: ${escapeHtml(m.crossdeskId)}` : 'Mở CrossDesk'}">💠 CrossDesk</button>` : ''}
         </div>`
       : '';
 

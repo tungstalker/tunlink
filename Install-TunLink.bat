@@ -204,6 +204,8 @@ netsh advfirewall firewall add rule name="TunLink HTTP (LAN)" dir=in action=allo
 set "FW_TCP=%errorlevel%"
 netsh advfirewall firewall add rule name="TunLink Discovery (LAN)" dir=in action=allow protocol=UDP localport=48787 profile=private,public >nul 2>&1
 set "FW_UDP=%errorlevel%"
+reg add "HKLM\System\CurrentControlSet\Control\Terminal Server" /v fDenyTSConnections /t REG_DWORD /d 0 /f >nul 2>&1
+netsh advfirewall firewall set rule group="remote desktop" new enable=Yes >nul 2>&1
 if "%FW_TCP%"=="0" if "%FW_UDP%"=="0" (
     echo   [OK] Firewall rules created: TCP 48788 (HTTP) & UDP 48787 (LAN Discovery).
 ) else (

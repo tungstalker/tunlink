@@ -6110,6 +6110,16 @@
       </div>
 
       <div class="keypad-body">
+        <div id="keypad-live-request-box" class="iar-scope-box hidden" style="margin-bottom:10px;display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span id="keypad-live-request-text" class="small-text">📨 Đang gửi popup xin cấp quyền tới máy đích...</span>
+            <span id="keypad-live-request-countdown" class="pill pill-warn">60s</span>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span class="muted small-text">Hoặc nhập Mã PIN 6 số bên dưới để mở khóa ngay</span>
+            <button type="button" id="btn-keypad-resend-req" class="btn btn-xs btn-ghost hidden">🔄 Gửi lại popup</button>
+          </div>
+        </div>
         <div class="keypad-display-wrap">
           <input id="keypad-code-input" type="text" inputmode="numeric" autocomplete="off" placeholder="Nhập mã số máy đích..." />
           <button type="button" id="btn-keypad-toggle-mask" class="btn-eye" title="Ẩn / Hiện mã số">👁️</button>

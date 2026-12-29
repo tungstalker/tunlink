@@ -17,7 +17,7 @@ echo "[OK] Node.js: $(node -v)"
 # Cai cong cu nhe cho Remote Desktop, Clipboard & Native Desktop App (GTK + WebKit2GTK)
 if command -v apt-get >/dev/null 2>&1; then
   echo "[*] Dang kiem tra cong cu Remote Man hinh & WebKit2GTK cho App Desktop..."
-  sudo apt-get update -qq && sudo apt-get install -y -qq scrot xdotool xclip python3-gi gir1.2-webkit2-4.1 gir1.2-ayatanaappindicator3-0.1 >/dev/null 2>&1 || true
+  sudo apt-get update -qq && sudo apt-get install -y -qq scrot xdotool xclip freerdp2-x11 python3-gi gir1.2-webkit2-4.1 gir1.2-ayatanaappindicator3-0.1 >/dev/null 2>&1 || true
 fi
 
 # Mo tuong lua UFW neu dang bat
@@ -26,9 +26,16 @@ if command -v ufw >/dev/null 2>&1; then
     echo "[*] Dang mo cong LAN (48788/TCP va 48787/UDP) tren UFW..."
     sudo ufw allow 48788/tcp comment "TunLink HTTP"
     sudo ufw allow 48787/udp comment "TunLink LAN Discovery"
+    sudo ufw allow 3389/tcp comment "TunLink RDP" >/dev/null 2>&1 || true
   else
     echo "[OK] UFW khong bat, khong can mo cong."
   fi
+fi
+
+# Cau hinh san GNOME Remote Desktop (RDP) neu may co grdctl
+if command -v grdctl >/dev/null 2>&1; then
+  grdctl rdp disable-view-only >/dev/null 2>&1 || true
+  grdctl rdp enable >/dev/null 2>&1 || true
 fi
 
 # Cai systemd user service de tu dong chay khi dang nhap Ubuntu
