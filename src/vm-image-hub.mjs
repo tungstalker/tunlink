@@ -150,8 +150,17 @@ export function resolveVmLocations({ config = {}, nasVolumes = [], dataDir = DAT
   const writableNas = (Array.isArray(nasVolumes) ? nasVolumes : []).filter(
     (v) => v && v.status !== 'offline' && v.access_mode !== 'ro' && v.share_path
   );
+  const localWritableNas = writableNas.filter(
+    (v) => (!config?.nodeId || v.node_id === config.nodeId) && fs.existsSync(v.share_path)
+  );
+  const localPreferredNas =
+    localWritableNas.find((v) => v.volume_id === saved.nasVolumeId) ||
+    localWritableNas.find((v) => !v.os_disk_warning) ||
+    localWritableNas[0] ||
+    null;
   const preferredNas =
     writableNas.find((v) => v.volume_id === saved.nasVolumeId) ||
+    localPreferredNas ||
     writableNas.find((v) => !v.os_disk_warning) ||
     writableNas[0] ||
     null;
@@ -160,8 +169,8 @@ export function resolveVmLocations({ config = {}, nasVolumes = [], dataDir = DAT
     ? path.join(nonOsDisk.mount, 'TunLink-VM-Hub')
     : path.join(path.resolve(String(dataDir || DATA_DIR)), 'vm-hub');
   const nasSubPath = String(saved.nasSubPath || '').replace(/^[/\\]+/, '').trim();
-  const nasHubRoot = preferredNas
-    ? path.join(preferredNas.share_path, nasSubPath || '.', HUB_DIR_NAME)
+  const nasHubRoot = localPreferredNas
+    ? path.join(localPreferredNas.share_path, nasSubPath || '.', HUB_DIR_NAME)
     : path.join(fallbackHubRoot, HUB_DIR_NAME);
 
   const defaultRuntimeDir = nonOsDisk

@@ -15,6 +15,7 @@ import {
   acquireHubLock,
   releaseHubLock,
   safeCrossDeviceCopy,
+  resolveVmLocations,
   saveVmLocations,
   saveGoldenImageFromDir,
   listGoldenImages,
@@ -126,6 +127,30 @@ test('image hub: directory structure, lock contention, safeCrossDeviceCopy & gol
 
     const cat = getCatalogWithNasStatus({ hubRoot: tmp, engineId: 'docker' });
     assert.ok(cat.osTemplates.length > 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('image hub: resolveVmLocations ignores remote peer non-local share_path for local rootPath', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-vm-loc-test-'));
+  try {
+    const resolved = resolveVmLocations({
+      config: { nodeId: 'node-local-a' },
+      dataDir: tmp,
+      nasVolumes: [
+        {
+          volume_id: 'remote-hdd',
+          node_id: 'node-remote-b',
+          label: 'Remote HDD',
+          status: 'online',
+          access_mode: 'rw',
+          share_path: '/nonexistent/remote-peer/share',
+          free_bytes: 500 * 1024 * 1024 * 1024
+        }
+      ]
+    });
+    assert.ok(!resolved.nasHubLocation.rootPath.startsWith('/nonexistent/remote-peer/share'));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

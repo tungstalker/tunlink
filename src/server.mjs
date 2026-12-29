@@ -525,7 +525,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.242';
+let APP_VERSION = '5.25.243';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -28935,7 +28935,8 @@ async function handleRequestInner(req, res) {
           });
         }
         const resolved = findLinkedTarget(targetNodeId, null);
-        const pending = accessRequestManager.list().find(
+        const { outgoing = [] } = accessRequestManager.listForNode(config.nodeId);
+        const pending = outgoing.find(
           (r) => r.status === 'pending' && r.from_node_id === config.nodeId && r.to_node_id === targetNodeId
         ) || null;
         if (!resolved || !resolved.node?.online) {
