@@ -211,7 +211,7 @@ async function syncFocusedSlotSettings(force = false) {
         }
       } catch {}
     }
-    const res = await fetch(`/${focused.slot}/api/node/settings-snapshot`);
+    const res = await robustFetch(`/${focused.slot}/api/node/settings-snapshot`);
     if (res.ok) {
       const data = await safeReadJson(res);
       if (data) {
