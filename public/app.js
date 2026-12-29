@@ -9048,6 +9048,23 @@ function localEngineRunning(node, key) {
 function buildLocalEngineTogglesHtml(node, nodeIdAttr, { disabled = false } = {}) {
   if (!node) return '';
   const online = node.online !== false;
+  const detList = Array.isArray(node.detected_engines) ? node.detected_engines : [];
+  const detBadges = detList
+    .filter((de) => de && ['splash', 'omlx', 'lmstudio'].includes(String(de.type || '').toLowerCase()) && (de.installed || de.running))
+    .map((de) => {
+      const icon = de.type === 'splash' ? '🌊' : (de.type === 'omlx' ? '🍏' : '🧪');
+      const name = de.type === 'splash' ? 'Splash' : (de.type === 'omlx' ? 'oMLX' : 'LM Studio');
+      const activeMod = Array.isArray(de.active_models) && de.active_models[0] ? de.active_models[0] : '';
+      const cls = de.running ? 'is-on' : 'is-off';
+      const title = `${name} :${de.port || ''} — ${activeMod || 'Chưa nạp model'} (${de.max_concurrency || 1} slots)`;
+      return `<button type="button" class="engine-power ${cls}" title="${escapeHtml(title)}" onclick="window.TunLinkEngineModal?.open((meshData?.nodes||[]).find(x=>x.nodeId==='${nodeIdAttr}')||{nodeId:'${nodeIdAttr}'})">
+        <span class="engine-power-name">${icon} ${name}</span>
+        <span class="engine-power-state">${de.running ? `Bật • ${Number(de.max_concurrency) || 1}s` : 'Tắt'}</span>
+      </button>`;
+    }).join('');
+  const manageBtn = (node.platform === 'darwin' || detBadges)
+    ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window.TunLinkEngineModal?.open((meshData?.nodes||[]).find(x=>x.nodeId==='${nodeIdAttr}')||{nodeId:'${nodeIdAttr}'})">🧠 Engines &amp; Model</button>`
+    : '';
   const items = LOCAL_ENGINE_META.map((meta) => {
     const installed = localEngineInstalled(node, meta.key);
     const running = localEngineRunning(node, meta.key);
@@ -9072,7 +9089,7 @@ function buildLocalEngineTogglesHtml(node, nodeIdAttr, { disabled = false } = {}
     : (String(node.preferredLocalEngine || '').toLowerCase() === 'parallel'
       ? '<span class="engine-power-badge">⚡ Chế độ song song</span>'
       : '');
-  return `<div class="engine-power-row">${items}${parallelBadge}</div>`;
+  return `<div class="engine-power-row">${detBadges}${items}${manageBtn}${parallelBadge}</div>`;
 }
 
 async function postLocalAiSwitchWithSudo(nodeId, apiPath, payload = {}) {
@@ -24018,18 +24035,22 @@ window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hub
     });
     const data = out.data || {};
     if (!out.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
-    const savedPerms = Array.isArray(data.permissions) ? data.permissions : null;
-    if (savedPerms) {
-      localBrowserOwnPin = {
-        ...(localBrowserOwnPin && localBrowserOwnPin.nodeId === localNodeId ? localBrowserOwnPin : {}),
-        nodeId: localNodeId,
-        permissions: savedPerms,
-        localBaseUrl: effectiveLocalBase,
-        fetchedAt: Date.now()
-      };
-      lastHomeGridFp = '';
-      if (meshData?.nodes) renderHomeMachineTiles(meshData.nodes);
+    const savedPerms = Array.isArray(data.permissions) ? data.permissions.slice() : [];
+    const existingPermIdx = savedPerms.findIndex((p) => p && p.nodeId === hubNodeId);
+    if (existingPermIdx >= 0) {
+      savedPerms[existingPermIdx] = { ...savedPerms[existingPermIdx], allowed: true, fullAdmin: true };
+    } else {
+      savedPerms.push({ nodeId: hubNodeId, nodeName: hubNodeName || hubNodeId, allowed: true, fullAdmin: true });
     }
+    localBrowserOwnPin = {
+      ...(localBrowserOwnPin && localBrowserOwnPin.nodeId === localNodeId ? localBrowserOwnPin : {}),
+      nodeId: localNodeId,
+      permissions: savedPerms,
+      localBaseUrl: effectiveLocalBase,
+      fetchedAt: Date.now()
+    };
+    lastHomeGridFp = '';
+    if (meshData?.nodes) renderHomeMachineTiles(meshData.nodes);
     showToast(
       out.autoUpdated && out.updatedVersion
         ? `✅ Đã cập nhật ${localName} lên v${out.updatedVersion} và cấp quyền cho ${hubNodeName || hubNodeId}!`
@@ -24041,7 +24062,8 @@ window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hub
     pendingLocalAclRetryFn = null;
     await fetch('/api/mesh/sync', { method: 'POST' }).catch(() => {});
     await Promise.all([fetchMesh(), refreshLocalBrowserIdentityAndPin(true)]);
-    if (savedPerms && (!localBrowserOwnPin || !Array.isArray(localBrowserOwnPin.permissions) || localBrowserOwnPin.permissions.length === 0)) {
+    const afterPerms = Array.isArray(localBrowserOwnPin?.permissions) ? localBrowserOwnPin.permissions : [];
+    if (!afterPerms.some((p) => p && p.nodeId === hubNodeId && p.allowed)) {
       localBrowserOwnPin = {
         ...(localBrowserOwnPin || {}),
         nodeId: localNodeId,
@@ -24213,6 +24235,23 @@ function getMachineAiServices(node) {
   const matNode = (meshData?.liveMatrix?.nodes || []).find((mn) => mn.nodeId === node.nodeId);
   if (Array.isArray(matNode?.aiServices) && matNode.aiServices.length > 0) {
     const cloned = matNode.aiServices.slice();
+    for (const de of (Array.isArray(node.detected_engines) ? node.detected_engines : [])) {
+      if (!de || !(de.running || de.installed)) continue;
+      const t = String(de.type || '').toLowerCase();
+      if (!['splash', 'omlx', 'lmstudio'].includes(t) || cloned.some((s) => s && s.id === `${t}-ai`)) continue;
+      const mod = Array.isArray(de.active_models) && de.active_models[0] ? de.active_models[0] : (de.installed_models?.[0] || `:${de.port || ''}`);
+      cloned.unshift({
+        id: `${t}-ai`,
+        kind: 'local',
+        label: t === 'splash' ? 'Splash' : (t === 'omlx' ? 'oMLX' : 'LM Studio'),
+        icon: t === 'splash' ? '🌊' : (t === 'omlx' ? '🍏' : '🧪'),
+        detail: `${mod} (${Number(de.max_concurrency) || 1} slots)`,
+        status: de.running ? 'active' : 'stopped',
+        active: Boolean(de.running),
+        configured: true,
+        verified: Boolean(de.running)
+      });
+    }
     if (!cloned.some((s) => s.id === 'api:hub-shared')) {
       const sharedBadge = buildHubSharedApiServiceForNode(node);
       if (sharedBadge) cloned.push(sharedBadge);

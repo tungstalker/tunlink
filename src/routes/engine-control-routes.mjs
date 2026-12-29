@@ -115,7 +115,7 @@ export async function handleEngineControlRoutes(req, res, ctx = {}) {
   if (!nodeMatch && !selfMatch) return false;
 
   const {
-    config = {}, sendJson, readJsonBody, findLinkedTarget, peerFetch,
+    config = {}, sendJson, readJsonBody, findLinkedTarget, peerFetch, tryProxyMeshViaHub,
     macEngineManager, isLocalRequest, authenticatePeer, checkRequestControlPermission,
     getPrimaryLanIp, getLocalTailscaleIpBestEffort, discovery,
     invalidateSystemProfileCache, desktopTunnelClient
@@ -182,6 +182,16 @@ export async function handleEngineControlRoutes(req, res, ctx = {}) {
 
   const resolved = typeof findLinkedTarget === 'function' ? findLinkedTarget(rawNodeId, null) : null;
   if (!resolved) {
+    if (typeof tryProxyMeshViaHub === 'function') {
+      const proxied = await tryProxyMeshViaHub(req, res, {
+        targetNodeId: rawNodeId,
+        meshPath: `/api/nodes/${encodeURIComponent(rawNodeId)}/engines/${op}`,
+        method: 'POST',
+        body: validated,
+        timeoutMs: op === 'inspect' ? 15000 : 135000
+      });
+      if (proxied) return true;
+    }
     sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
     return true;
   }

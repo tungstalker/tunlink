@@ -952,8 +952,11 @@ export class SwarmOrchestrator {
       if (!picked) throw new Error('Máy được chọn không nằm trong Swarm của job này.');
       sub.targetNodeId = picked.nodeId;
       sub.targetNodeName = picked.nodeName;
-      if (sub.engine === 'local-ai' && picked.ollamaAvailable && picked.models.length > 0) {
+      if (sub.engine === 'local-ai' && isLocalCapableRosterNode(picked) && picked.models.length > 0) {
         sub.model = picked.activeModel || picked.models[0];
+        if (!picked.ollamaAvailable) {
+          sub.engine = picked.splashAvailable ? 'splash' : (picked.omlxAvailable ? 'omlx' : (picked.lmstudioAvailable ? 'lmstudio' : (picked.unslothAvailable ? 'unsloth' : sub.engine)));
+        }
       }
     }
 
@@ -1434,13 +1437,15 @@ export class SwarmOrchestrator {
     if (preferredLead && preferredLead.nodeId && preferredLead.nodeId !== '__auto__' && usable(preferredLead)) {
       return preferredLead;
     }
-    const localSelf = list.find((r) => r.isSelf && r.ollamaAvailable && r.models?.length > 0);
+    const localSelf = list.find((r) => r.isSelf && isLocalCapableRosterNode(r) && r.models?.length > 0);
     if (localSelf) {
-      return { nodeId: localSelf.nodeId, engine: 'local-ai', model: localSelf.activeModel || localSelf.models[0] };
+      const eng = localSelf.ollamaAvailable ? 'local-ai' : (localSelf.splashAvailable ? 'splash' : (localSelf.omlxAvailable ? 'omlx' : (localSelf.lmstudioAvailable ? 'lmstudio' : 'local-ai')));
+      return { nodeId: localSelf.nodeId, engine: eng, model: localSelf.activeModel || localSelf.models[0] };
     }
-    const anyLocal = list.find((r) => r.ollamaAvailable && r.models?.length > 0);
+    const anyLocal = list.find((r) => isLocalCapableRosterNode(r) && r.models?.length > 0);
     if (anyLocal) {
-      return { nodeId: anyLocal.nodeId, engine: 'local-ai', model: anyLocal.activeModel || anyLocal.models[0] };
+      const eng = anyLocal.ollamaAvailable ? 'local-ai' : (anyLocal.splashAvailable ? 'splash' : (anyLocal.omlxAvailable ? 'omlx' : (anyLocal.lmstudioAvailable ? 'lmstudio' : 'local-ai')));
+      return { nodeId: anyLocal.nodeId, engine: eng, model: anyLocal.activeModel || anyLocal.models[0] };
     }
     const anyExt = list.find((r) => Array.isArray(r.engines) && r.engines.includes('external-api'));
     if (anyExt) {
@@ -2354,6 +2359,18 @@ export class SwarmOrchestrator {
       if (cand.ollamaAvailable && Array.isArray(cand.models) && cand.models.length > 0) {
         engine = 'local-ai';
         model = cand.activeModel || cand.models[0];
+      } else if (cand.splashAvailable) {
+        engine = 'splash';
+        model = cand.splashModels?.[0] || cand.activeModel || 'auto';
+      } else if (cand.omlxAvailable) {
+        engine = 'omlx';
+        model = cand.omlxModels?.[0] || cand.activeModel || 'auto';
+      } else if (cand.lmstudioAvailable) {
+        engine = 'lmstudio';
+        model = cand.lmstudioModels?.[0] || cand.activeModel || 'auto';
+      } else if (cand.unslothAvailable) {
+        engine = 'unsloth';
+        model = cand.unslothModels?.[0] || cand.activeModel || 'auto';
       } else if (cand.strataAvailable) {
         engine = 'strata';
         model = cand.strataModels?.[0] || 'auto';
@@ -3278,6 +3295,15 @@ export class SwarmOrchestrator {
       if (r.ollamaAvailable && Array.isArray(r.models) && r.models.length > 0) {
         const pickedMod = r.activeModel || pickBestModelForTask(promptText, r.models, r.activeModel)?.recommendedModel || r.models[0];
         nodeEngines.push({ engine: 'local-ai', model: pickedMod });
+      }
+      if (r.splashAvailable) {
+        nodeEngines.push({ engine: 'splash', model: r.splashModels?.[0] || r.activeModel || 'auto' });
+      }
+      if (r.omlxAvailable) {
+        nodeEngines.push({ engine: 'omlx', model: r.omlxModels?.[0] || r.activeModel || 'auto' });
+      }
+      if (r.lmstudioAvailable) {
+        nodeEngines.push({ engine: 'lmstudio', model: r.lmstudioModels?.[0] || r.activeModel || 'auto' });
       }
       if (r.strataAvailable) {
         nodeEngines.push({ engine: 'strata', model: r.strataModels?.[0] || 'auto' });
@@ -5674,6 +5700,18 @@ export class SwarmOrchestrator {
         const fbModel = fbNode.activeModel || pickedFb?.recommendedModel || fbNode.models[0] || 'auto';
         engineSpecs.push({ engine: 'local-ai', model: fbModel });
       }
+      if (fbNode.splashAvailable) {
+        engineSpecs.push({ engine: 'splash', model: fbNode.splashModels?.[0] || fbNode.activeModel || 'auto' });
+      }
+      if (fbNode.omlxAvailable) {
+        engineSpecs.push({ engine: 'omlx', model: fbNode.omlxModels?.[0] || fbNode.activeModel || 'auto' });
+      }
+      if (fbNode.lmstudioAvailable) {
+        engineSpecs.push({ engine: 'lmstudio', model: fbNode.lmstudioModels?.[0] || fbNode.activeModel || 'auto' });
+      }
+      if (fbNode.unslothAvailable) {
+        engineSpecs.push({ engine: 'unsloth', model: fbNode.unslothModels?.[0] || fbNode.activeModel || 'auto' });
+      }
       if (fbNode.strataAvailable) {
         engineSpecs.push({ engine: 'strata', model: fbNode.strataModels?.[0] || 'auto' });
       }
@@ -5988,15 +6026,16 @@ export class SwarmOrchestrator {
       if (n) {
         const eng = preferred.engine || (n.ollamaAvailable ? 'local-ai' : n.clis[0] || 'local-ai');
         const mod = preferred.model || n.activeModel || n.models[0] || '';
-        if (eng === 'external-api' || eng === 'auto-rotate' || eng === 'web-ai' || eng === 'image-gen' || eng === 'android-gemini' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || (eng === 'local-ai' ? n.ollamaAvailable : n.clis.includes(eng))) {
+        if (eng === 'external-api' || eng === 'auto-rotate' || eng === 'web-ai' || eng === 'image-gen' || eng === 'android-gemini' || eng === 'splash' || eng === 'omlx' || eng === 'lmstudio' || eng === 'unsloth' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || (eng === 'local-ai' ? isLocalCapableRosterNode(n) : n.clis.includes(eng))) {
           return { nodeId: n.nodeId, nodeName: n.nodeName, engine: eng, model: mod };
         }
       }
     }
-    const withOllama = roster.filter((r) => r.ollamaAvailable && r.models.length > 0).sort((a, b) => b.vramGb - a.vramGb);
+    const withOllama = roster.filter((r) => isLocalCapableRosterNode(r) && r.models.length > 0).sort((a, b) => b.vramGb - a.vramGb);
     if (withOllama.length > 0) {
       const best = withOllama[0];
-      return { nodeId: best.nodeId, nodeName: best.nodeName, engine: 'local-ai', model: best.activeModel || best.models[0] };
+      const bestEng = best.ollamaAvailable ? 'local-ai' : (best.splashAvailable ? 'splash' : (best.omlxAvailable ? 'omlx' : (best.lmstudioAvailable ? 'lmstudio' : (best.unslothAvailable ? 'unsloth' : 'local-ai'))));
+      return { nodeId: best.nodeId, nodeName: best.nodeName, engine: bestEng, model: best.activeModel || best.models[0] };
     }
     const withCli = roster.find((r) => r.clis.length > 0);
     if (withCli) {
@@ -8044,7 +8083,7 @@ export class SwarmOrchestrator {
           if (bestHealthyCli) {
             hwReason = `${eng} hết quota → chuyển ${bestHealthyCli.id} (${bestHealthyCli.remainingPct}%)`;
             eng = bestHealthyCli.id;
-          } else if (desktopNodes.some((d) => d.ollamaAvailable)) {
+          } else if (desktopNodes.some((d) => isLocalCapableRosterNode(d))) {
             hwReason = `${eng} hết quota → chuyển Local AI`;
             eng = 'local-ai';
           }
@@ -8059,7 +8098,7 @@ export class SwarmOrchestrator {
         if (targetNode.deviceType === 'mobile' || targetNode.platform === 'android') {
           targetNode = selfNode || targetNode;
         }
-      } else if (eng === 'external-api' || eng === 'auto-rotate' || eng === 'web-ai' || eng === 'image-gen' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || eng === 'shell') {
+      } else if (eng === 'external-api' || eng === 'auto-rotate' || eng === 'web-ai' || eng === 'image-gen' || eng === 'splash' || eng === 'omlx' || eng === 'lmstudio' || eng === 'unsloth' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || eng === 'shell') {
         if (eng === 'shell' && job.hostNodeId && (!s.targetNodeId || targetNode.deviceType === 'mobile')) {
           const hostNode = roster.find((r) => r.nodeId === job.hostNodeId && r.online !== false && r.deviceType !== 'mobile');
           if (hostNode) targetNode = hostNode;
@@ -8068,14 +8107,14 @@ export class SwarmOrchestrator {
         }
       } else if (eng === 'local-ai') {
         const pinnedLeadNode = job.explicitPin && job.leadAi?.engine === 'local-ai'
-          ? desktopNodes.find((d) => d.nodeId === job.leadAi.nodeId && d.ollamaAvailable)
+          ? desktopNodes.find((d) => d.nodeId === job.leadAi.nodeId && isLocalCapableRosterNode(d))
           : null;
         if (pinnedLeadNode) {
           targetNode = pinnedLeadNode;
           hwReason = `Giữ nguyên máy & model đã chọn (${pinnedLeadNode.nodeName})`;
         } else if (hwPolicy.mode !== 'manual' && desktopNodes.length > 0) {
           const leadHasLarge = Boolean(job.leadAi?.model && /(12b|14b|20b|24b|27b|30b|32b|35b|70b|72b|qwen4|qwen3\.5)/i.test(String(job.leadAi.model)));
-          const allOllamaNodes = desktopNodes.filter((d) => d.ollamaAvailable);
+          const allOllamaNodes = desktopNodes.filter((d) => isLocalCapableRosterNode(d));
           const capablePool = leadHasLarge
             ? allOllamaNodes.filter((d) => !isTinyOnlyNode(d))
             : allOllamaNodes;
@@ -8094,15 +8133,18 @@ export class SwarmOrchestrator {
             hwReason = picked.reason;
           }
         }
-        if (!targetNode.ollamaAvailable) {
-          const fallbackLocal = desktopNodes.find((r) => r.ollamaAvailable);
+        if (!isLocalCapableRosterNode(targetNode)) {
+          const fallbackLocal = desktopNodes.find((r) => isLocalCapableRosterNode(r));
           if (fallbackLocal) targetNode = fallbackLocal;
           else eng = targetNode.engines.includes('external-api') ? 'external-api' : (targetNode.clis[0] || 'shell');
+        }
+        if (eng === 'local-ai' && !targetNode.ollamaAvailable && isLocalCapableRosterNode(targetNode)) {
+          eng = targetNode.splashAvailable ? 'splash' : (targetNode.omlxAvailable ? 'omlx' : (targetNode.lmstudioAvailable ? 'lmstudio' : (targetNode.unslothAvailable ? 'unsloth' : 'local-ai')));
         }
       } else if (!targetNode.clis.includes(eng)) {
         const cliHolder = desktopNodes.find((r) => r.clis.includes(eng));
         if (cliHolder) targetNode = cliHolder;
-        else eng = targetNode.ollamaAvailable ? 'local-ai' : (targetNode.engines.includes('external-api') ? 'external-api' : (targetNode.clis[0] || 'shell'));
+        else eng = isLocalCapableRosterNode(targetNode) ? (targetNode.ollamaAvailable ? 'local-ai' : (targetNode.splashAvailable ? 'splash' : (targetNode.omlxAvailable ? 'omlx' : 'local-ai'))) : (targetNode.engines.includes('external-api') ? 'external-api' : (targetNode.clis[0] || 'shell'));
       }
 
       if (targetNode?.nodeId) {
@@ -8858,7 +8900,7 @@ export class SwarmOrchestrator {
               const canRetry = attempt < maxRetries && !isShellExecutionSubtask(sub) && sub.engine !== 'android-agent' && sub.engine !== 'computer-control' && sub.engine !== 'vm-agent';
               if (canRetry) {
                 const fallbackCands = desktopNodes
-                  .filter((d) => !triedNodeIds.has(d.nodeId) && (sub.engine !== 'local-ai' || d.ollamaAvailable))
+                  .filter((d) => !triedNodeIds.has(d.nodeId) && (sub.engine !== 'local-ai' || isLocalCapableRosterNode(d)))
                   .map((d) => {
                     const merged = { ...(hwNodeById.get(d.nodeId) || {}), ...d };
                     return { rosterNode: d, ...scoreNodeForSubtask(merged, sub, hwPolicy, {}) };

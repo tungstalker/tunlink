@@ -99,13 +99,19 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
 
       const gpusList = Array.isArray(n.gpu?.gpus) ? n.gpu.gpus : (Array.isArray(n.gpus) ? n.gpus : []);
       const modelsList = (() => {
-        const fromOllama = (n.ollama?.models || []).map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean);
-        const fromDetected = detectedEngines
+        const fromOllama = (n.ollama?.available ? (n.ollama?.models || []) : []).map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean);
+        const fromDetectedActive = detectedEngines
           .filter((e) => e && e.running)
-          .flatMap((e) => [...(e.active_models || []), ...(e.installed_models || [])])
+          .flatMap((e) => (e.active_models || []))
           .map((m) => (typeof m === 'string' ? m : m?.name || m?.id))
           .filter(Boolean);
-        const merged = [...new Set([...fromOllama, ...fromDetected])];
+        const fromDetectedInst = detectedEngines
+          .flatMap((e) => (e?.installed_models || []))
+          .map((m) => (typeof m === 'string' ? m : m?.name || m?.id))
+          .filter(Boolean);
+        const fromUnsloth = (n.unsloth?.available ? (n.unsloth?.models || []) : []).map((m) => (typeof m === 'string' ? m : m?.name || m?.id)).filter(Boolean);
+        const fromOllamaFallback = (!n.ollama?.available ? (n.ollama?.models || []) : []).map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean);
+        const merged = [...new Set([...fromDetectedActive, ...fromOllama, ...fromUnsloth, ...fromDetectedInst, ...fromOllamaFallback])];
         if (merged.length > 0) return merged;
         return (Array.isArray(n.models) ? n.models : []).map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean);
       })();
@@ -204,7 +210,14 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
         lmstudioModels: Array.isArray(lmstudioEng?.active_models) ? lmstudioEng.active_models : [],
         localAiRecommendation: n.localAiRecommendation || null,
         localAiConfig: n.localAiConfig || null,
-        activeModel: n.activeModel || n.ollama?.loadedModels?.[0]?.name || splashEng?.active_models?.[0] || omlxEng?.active_models?.[0] || lmstudioEng?.active_models?.[0] || n.ollama?.models?.[0]?.name || '',
+        activeModel: (n.ollama?.available && n.ollama?.loadedModels?.[0]?.name)
+          || splashEng?.active_models?.[0]
+          || omlxEng?.active_models?.[0]
+          || lmstudioEng?.active_models?.[0]
+          || (n.unsloth?.available ? n.unsloth?.activeModel : '')
+          || n.activeModel
+          || n.ollama?.models?.[0]?.name
+          || '',
         models: modelsList,
         ollamaPulls: Array.isArray(n.ollama?.pulls) ? n.ollama.pulls : [],
         probeError: n.probeError || n.error || '',

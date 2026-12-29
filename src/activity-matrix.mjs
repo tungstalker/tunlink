@@ -87,11 +87,20 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
   const strataOn = Boolean(node.strata?.available);
   const basaltOn = Boolean(node.basalt?.available);
   const magnitudeOn = Boolean(node.magnitude?.available);
+  const unslothOn = Boolean(node.unsloth?.available);
+  const detectedEngines = Array.isArray(node.detected_engines) ? node.detected_engines : [];
+  const splashDet = detectedEngines.find((e) => e && String(e.type || '').toLowerCase() === 'splash' && (e.running || e.installed)) || null;
+  const omlxDet = detectedEngines.find((e) => e && String(e.type || '').toLowerCase() === 'omlx' && (e.running || e.installed)) || null;
+  const lmsDet = detectedEngines.find((e) => e && String(e.type || '').toLowerCase() === 'lmstudio' && (e.running || e.installed)) || null;
+  const altLocalRunning = Boolean(
+    strataOn || basaltOn || magnitudeOn || unslothOn
+    || splashDet?.running || omlxDet?.running || lmsDet?.running
+  );
   const strataStarting = Boolean(node.strata?.starting);
   const strataInstalled = Boolean(node.strata?.installed || prefEngine === 'strata');
   const preferStrataOnly = prefEngine === 'strata' && strataOn;
   const preferNonOllamaOnly = (prefEngine === 'strata' && strataOn) || (prefEngine === 'magnitude' && magnitudeOn) || (prefEngine === 'basalt' && basaltOn);
-  const ollamaExpected = prefEngine === 'ollama' || (prefEngine === 'auto' && !strataOn && !basaltOn && !magnitudeOn);
+  const ollamaExpected = prefEngine === 'ollama' || (prefEngine === 'auto' && !altLocalRunning);
   const strataExpected = prefEngine === 'strata' || (prefEngine === 'auto' && !ollamaAvail && !basaltOn && !magnitudeOn && !hasFlowEngine('local-ai'));
   if (ollamaOn) {
     const runningModel = loadedModels[0]?.name || (hasFlowEngine('local-ai') ? activeModel : '');
@@ -206,6 +215,61 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
       configured: true,
       verified: on
     });
+  }
+
+  // 1D. macOS/OpenAI Detected Engines (Splash, oMLX, LM Studio) & Unsloth MLX
+  const detMeta = [
+    { key: 'splash', id: 'splash-ai', label: 'Splash', icon: '🌊', det: splashDet },
+    { key: 'omlx', id: 'omlx-ai', label: 'oMLX', icon: '🍏', det: omlxDet },
+    { key: 'lmstudio', id: 'lmstudio-ai', label: 'LM Studio', icon: '🧪', det: lmsDet }
+  ];
+  let splashActiveModel = '';
+  for (const item of detMeta) {
+    const de = item.det;
+    if (!de) continue;
+    const isRun = Boolean(de.running);
+    const activeMod = Array.isArray(de.active_models) && de.active_models.length > 0 ? String(de.active_models[0]) : '';
+    const instMod = Array.isArray(de.installed_models) && de.installed_models.length > 0 ? String(de.installed_models[0]) : '';
+    const modelTxt = activeMod || instMod || (de.port ? `:${de.port}` : item.label);
+    const slots = Math.max(1, Number(de.max_concurrency) || 1);
+    const flowOn = hasFlowEngine(item.key) || hasFlowEngine(item.id);
+    if (item.key === 'splash' && isRun && activeMod) splashActiveModel = activeMod;
+    services.push({
+      id: item.id,
+      kind: 'local',
+      label: item.label,
+      icon: item.icon,
+      detail: isRun ? `${modelTxt} (${slots} slots)` : `${modelTxt} (đã dừng)`,
+      activeModel: modelTxt,
+      maxConcurrency: slots,
+      quota: { label: 'Local Unlimited', remainingPct: 100, unlimited: true },
+      signalHealth: { status: 'ok', error: '', hint: '' },
+      setupCompliance: { ok: true, label: '✅ Đúng tiêu chí setup', detail: isRun ? `${item.label} đang chạy (${slots} slots)` : 'Sẵn sàng bật' },
+      status: isRun ? ((activeMod || flowOn) ? 'active' : 'configured') : 'stopped',
+      active: Boolean(isRun && (activeMod || flowOn)),
+      configured: true,
+      verified: isRun
+    });
+  }
+  if (unslothOn) {
+    const uModel = String(node.unsloth?.activeModel || node.unsloth?.models?.[0]?.name || ':8888');
+    if (!splashActiveModel || uModel !== splashActiveModel) {
+      services.push({
+        id: 'unsloth-ai',
+        kind: 'local',
+        label: 'Unsloth MLX',
+        icon: '🦥',
+        detail: uModel,
+        activeModel: uModel,
+        quota: { label: 'Local Unlimited', remainingPct: 100, unlimited: true },
+        signalHealth: { status: 'ok', error: '', hint: '' },
+        setupCompliance: { ok: true, label: '✅ Đúng tiêu chí setup', detail: `Unsloth (${uModel})` },
+        status: hasFlowEngine('unsloth') ? 'active' : 'configured',
+        active: Boolean(hasFlowEngine('unsloth')),
+        configured: true,
+        verified: true
+      });
+    }
   }
 
   // 2. Installed AI CLIs & Software Agents (Antigravity, Claude Code, OpenCode, Gemini, Codex, OpenClaw, Hermes)

@@ -148,12 +148,13 @@ export function isLocalCapableRosterNode(r) {
   const nodeState = String(r.node_state || r.hostSensor?.node_state || '').trim().toUpperCase();
   if (nodeState === 'DRAINED' || nodeState === 'OFFLINE') return false;
   if (r.ollamaAvailable && Array.isArray(r.models) && r.models.length > 0) return true;
+  if (r.splashAvailable || r.omlxAvailable || r.lmstudioAvailable) return true;
   return Boolean(r.magnitudeAvailable || r.strataAvailable || r.basaltAvailable || r.unslothAvailable || r.gpt4allAvailable);
 }
 
 export function isCliOrShellFailoverEligible(engine, workerRes) {
   const eng = String(engine || '').trim().toLowerCase();
-  if (!eng || eng === 'local-ai' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || eng === 'unsloth' || eng === 'gpt4all') return false;
+  if (!eng || eng === 'local-ai' || eng === 'splash' || eng === 'omlx' || eng === 'lmstudio' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || eng === 'unsloth' || eng === 'gpt4all') return false;
   const out = String(workerRes?.output || '') + ' ' + String(workerRes?.error || '');
   if (isThirdPartyAuthError(out)) return true;
   if (!FAILOVER_ELIGIBLE_ENGINES.has(eng)) return false;

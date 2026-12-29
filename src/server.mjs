@@ -554,7 +554,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.287';
+let APP_VERSION = '5.25.288';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -14131,6 +14131,8 @@ async function handleRequestInner(req, res) {
         || pathname === '/api/mesh/remote/monitors/select'
         || pathname === '/api/mesh/control'
         || pathname === '/api/mesh/gpu/fan'
+        || pathname.startsWith('/api/mesh/control-acl/')
+        || pathname.startsWith('/api/mesh/remote/')
         || pathname.startsWith('/api/mesh/machine/')
         || pathname.startsWith('/api/mesh/macos/')
       ) && isSwarmPeerAuthorized(req)) {
@@ -14292,6 +14294,7 @@ async function handleRequestInner(req, res) {
         detectTailscale,
         isPeerScopeAllowed,
         macEngineManager,
+        tryProxyMeshViaHub,
         discovery,
         invalidateSystemProfileCache,
         desktopTunnelClient,
@@ -19158,7 +19161,10 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/mesh/control-acl/unlock') {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: body.targetNodeId, meshPath: '/api/mesh/control-acl/unlock', method: 'POST', body, timeoutMs: 12000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           return sendJson(res, 200, {
             ok: true,
@@ -19349,7 +19355,10 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/mesh/control-acl/relinquish') {
         const body = await readJsonBody(req);
         const resolved = findLinkedTarget(body.targetNodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: body.targetNodeId, meshPath: '/api/mesh/control-acl/relinquish', method: 'POST', body, timeoutMs: 12000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           return sendJson(res, 400, { error: 'Không thể tự bỏ quyền điều khiển chính máy này.' });
         }
@@ -20093,7 +20102,10 @@ async function handleRequestInner(req, res) {
         const nodeId = url.searchParams.get('nodeId') || config.nodeId;
         const pkgId = url.searchParams.get('id') || '';
         const resolved = findLinkedTarget(nodeId, null);
-        if (!resolved) return sendJson(res, 200, { ok: true, progress: null });
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: nodeId, meshPath: `/api/mesh/machine/software/progress${url.search || ''}`, method: 'GET', timeoutMs: 8000 })) return;
+          return sendJson(res, 200, { ok: true, progress: null });
+        }
         if (resolved.isSelf) {
           const raw = getMachineSoftwareInstallProgress(pkgId);
           return sendJson(res, 200, { ok: true, ...(pkgId ? { progress: raw } : raw) });
@@ -20116,8 +20128,12 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/mesh/machine/software/install') {
         const body = await readJsonBody(req);
-        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        const instNodeId = body.targetNodeId || config.nodeId;
+        const resolved = findLinkedTarget(instNodeId, null);
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: instNodeId, meshPath: '/api/mesh/machine/software/install', method: 'POST', body, timeoutMs: 180000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           const out = await installMachineSoftware({ id: body.id, sudoPassword: body.sudoPassword || '' });
           const idLow = String(body.id || '').toLowerCase();
@@ -20207,7 +20223,10 @@ async function handleRequestInner(req, res) {
         const nodeId = url.searchParams.get('nodeId') || body.targetNodeId || config.nodeId;
         const force = url.searchParams.get('force') === '1' || body.force === true;
         const resolved = findLinkedTarget(nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: nodeId, meshPath: `/api/mesh/machine/software/check-updates?nodeId=${encodeURIComponent(nodeId)}${force ? '&force=1' : ''}`, method: 'GET', timeoutMs: 35000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           return sendJson(res, 200, await checkMachineSoftwareUpdates({ force }));
         }
@@ -20229,8 +20248,12 @@ async function handleRequestInner(req, res) {
       // Update One Software Package OR All Installed Updatable Software ('all-updates')
       if (req.method === 'POST' && pathname === '/api/mesh/machine/software/update') {
         const body = await readJsonBody(req);
-        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        const updNodeId = body.targetNodeId || config.nodeId;
+        const resolved = findLinkedTarget(updNodeId, null);
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: updNodeId, meshPath: '/api/mesh/machine/software/update', method: 'POST', body, timeoutMs: 180000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           const out = await updateMachineSoftware({
             id: body.id || 'all-updates',
@@ -20270,7 +20293,10 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/mesh/machine/autologin') {
         const nodeId = url.searchParams.get('nodeId') || config.nodeId;
         const resolved = findLinkedTarget(nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: nodeId, meshPath: `/api/mesh/machine/autologin?nodeId=${encodeURIComponent(nodeId)}`, method: 'GET', timeoutMs: 12000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           return sendJson(res, 200, await getAutoLoginStatus());
         }
@@ -20319,8 +20345,12 @@ async function handleRequestInner(req, res) {
       // Configure Auto-Login on Boot + Auto-Start TunLink on Local or Remote Machine
       if (req.method === 'POST' && pathname === '/api/mesh/machine/autologin') {
         const body = await readJsonBody(req);
-        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        const alNodeId = body.targetNodeId || config.nodeId;
+        const resolved = findLinkedTarget(alNodeId, null);
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: alNodeId, meshPath: '/api/mesh/machine/autologin', method: 'POST', body, timeoutMs: 15000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           const out = await configureAutoLogin({
             enabled: body.enabled !== false,
@@ -20371,7 +20401,10 @@ async function handleRequestInner(req, res) {
         const nodeId = url.searchParams.get('nodeId') || body.targetNodeId || config.nodeId;
         const force = url.searchParams.get('force') === '1' || body.force === true;
         const resolved = findLinkedTarget(nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: nodeId, meshPath: `/api/mesh/machine/software/check-updates?nodeId=${encodeURIComponent(nodeId)}${force ? '&force=1' : ''}`, method: 'GET', timeoutMs: 35000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           return sendJson(res, 200, await checkMachineSoftwareUpdates({ force }));
         }
@@ -20393,8 +20426,12 @@ async function handleRequestInner(req, res) {
       // Update One Software Package OR All Installed Updatable Software ('all-updates')
       if (req.method === 'POST' && pathname === '/api/mesh/machine/software/update') {
         const body = await readJsonBody(req);
-        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        const updNodeId = body.targetNodeId || config.nodeId;
+        const resolved = findLinkedTarget(updNodeId, null);
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: updNodeId, meshPath: '/api/mesh/machine/software/update', method: 'POST', body, timeoutMs: 180000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           const out = await updateMachineSoftware({
             id: body.id || 'all-updates',
@@ -20432,8 +20469,12 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/mesh/machine/credentials') {
         const body = await readJsonBody(req);
-        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        const crNodeId = body.targetNodeId || config.nodeId;
+        const resolved = findLinkedTarget(crNodeId, null);
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: crNodeId, meshPath: '/api/mesh/machine/credentials', method: 'POST', body, timeoutMs: 15000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           const out = await configureSavedOsCredentials({
             action: body.action || 'save',
@@ -20493,7 +20534,10 @@ async function handleRequestInner(req, res) {
         const nodeId = url.searchParams.get('nodeId') || body.targetNodeId || config.nodeId;
         const force = url.searchParams.get('force') === '1' || body.force === true;
         const resolved = findLinkedTarget(nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: nodeId, meshPath: `/api/mesh/machine/software/check-updates?nodeId=${encodeURIComponent(nodeId)}${force ? '&force=1' : ''}`, method: 'GET', timeoutMs: 35000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           return sendJson(res, 200, await checkMachineSoftwareUpdates({ force }));
         }
@@ -20515,8 +20559,12 @@ async function handleRequestInner(req, res) {
       // Update One Software Package OR All Installed Updatable Software ('all-updates')
       if (req.method === 'POST' && pathname === '/api/mesh/machine/software/update') {
         const body = await readJsonBody(req);
-        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        const updNodeId = body.targetNodeId || config.nodeId;
+        const resolved = findLinkedTarget(updNodeId, null);
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: updNodeId, meshPath: '/api/mesh/machine/software/update', method: 'POST', body, timeoutMs: 180000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           const out = await updateMachineSoftware({
             id: body.id || 'all-updates',
@@ -21021,8 +21069,12 @@ async function handleRequestInner(req, res) {
       // Live Remote Desktop Input (Mouse / Keyboard / Android Touch & Keys)
       if (req.method === 'POST' && pathname === '/api/mesh/remote/input') {
         const body = await readJsonBody(req);
-        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
-        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        const inNodeId = body.targetNodeId || config.nodeId;
+        const resolved = findLinkedTarget(inNodeId, null);
+        if (!resolved) {
+          if (await tryProxyMeshViaHub(req, res, { targetNodeId: inNodeId, meshPath: '/api/mesh/remote/input', method: 'POST', body, timeoutMs: 8000 })) return;
+          return sendJson(res, 404, { error: 'Không tìm thấy máy đích.' });
+        }
         if (resolved.isSelf) {
           return sendJson(res, 200, await sendRemoteInput(body, { waylandRdpFallback: getLocalWaylandRdpFallback() }));
         }

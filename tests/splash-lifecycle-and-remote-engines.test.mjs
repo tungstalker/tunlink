@@ -16,7 +16,8 @@ import {
   validateAssignModelPayload,
   handleEngineControlRoutes
 } from '../src/routes/index.mjs';
-import { buildAiRoster } from '../src/orchestrator/index.mjs';
+import { buildAiRoster, isLocalCapableRosterNode } from '../src/orchestrator/index.mjs';
+import { buildNodeAiServices } from '../src/activity-matrix.mjs';
 import { pickBalancedNodeForTask } from '../src/capability-routing.mjs';
 
 function makeTmpDir() {
@@ -303,6 +304,67 @@ test('Apple M6 32GB unified memory with Splash running classifies as gpu-heavy (
   }]);
   assert.equal(macRoster[0].hardwareTier, 'gpu-heavy');
   assert.equal(macRoster[0].tier, 'heavy');
+  assert.equal(isLocalCapableRosterNode(macRoster[0]), true);
   const pick = pickBalancedNodeForTask(macRoster, { instruction: 'heavy architecture review', explicitWeight: 'heavy' });
   assert.equal(pick.node.nodeId, 'mac-m6');
+});
+
+test('buildNodeAiServices surfaces Splash badge without false Ollama error & roster prefers active Splash model', () => {
+  const macNode = {
+    nodeId: 'mac-m6',
+    nodeName: 'demo-mac-mini',
+    online: true,
+    platform: 'darwin',
+    activeModel: 'stale-ollama-model',
+    ollama: { available: false, models: [{ name: 'stale-ollama-model' }], loadedModels: [] },
+    unsloth: { available: true, activeModel: 'Qwen4-35B-A3B', models: [{ name: 'Qwen4-35B-A3B' }] },
+    detected_engines: [{
+      type: 'splash',
+      installed: true,
+      running: true,
+      port: 8000,
+      base_url: 'http://100.64.10.20:8000/v1',
+      installed_models: ['Qwen4-35B-A3B'],
+      active_models: ['Qwen4-35B-A3B'],
+      max_concurrency: 4
+    }]
+  };
+  const services = buildNodeAiServices(macNode, {});
+  const splashSvc = services.find((s) => s.id === 'splash-ai');
+  const ollamaSvc = services.find((s) => s.id === 'local-ai');
+  assert.ok(splashSvc, 'must include splash-ai badge');
+  assert.equal(splashSvc.status, 'active');
+  assert.match(splashSvc.detail, /Qwen4-35B-A3B.*4 slots/);
+  assert.equal(services.some((s) => s.id === 'unsloth-ai'), false, 'must avoid duplicating same activeModel');
+  assert.equal(ollamaSvc.signalHealth.status, 'ok', 'must not show false Ollama no-signal warning when Splash is running');
+
+  const roster = buildAiRoster([macNode]);
+  assert.equal(roster[0].activeModel, 'Qwen4-35B-A3B');
+  assert.equal(roster[0].models[0], 'Qwen4-35B-A3B');
+});
+
+test('handleEngineControlRoutes proxies via tryProxyMeshViaHub for viaHub siblings', async () => {
+  let proxiedArgs = null;
+  let resp = null;
+  const handled = await handleEngineControlRoutes(
+    { method: 'POST', url: '/api/nodes/mac-sib/engines/inspect' },
+    {},
+    {
+      phase: 'auth',
+      pathname: '/api/nodes/mac-sib/engines/inspect',
+      config: { nodeId: 'ubuntu-1', nodeName: 'Ubuntu' },
+      sendJson: (_r, code, body) => { resp = { code, body }; },
+      readJsonBody: async () => ({}),
+      findLinkedTarget: () => null,
+      tryProxyMeshViaHub: async (_req, _res, opts) => {
+        proxiedArgs = opts;
+        resp = { code: 200, body: { ok: true, proxied: true } };
+        return true;
+      }
+    }
+  );
+  assert.equal(handled, true);
+  assert.equal(proxiedArgs.targetNodeId, 'mac-sib');
+  assert.equal(proxiedArgs.meshPath, '/api/nodes/mac-sib/engines/inspect');
+  assert.equal(resp.code, 200);
 });

@@ -491,7 +491,30 @@
     const machineNodes = sortedMachineNodes.slice(0, 32);
     const buildFallbackServices = (n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm) => {
       if (Array.isArray(matN?.aiServices) && matN.aiServices.length > 0) {
-        return matN.aiServices;
+        const merged = matN.aiServices.slice();
+        const engMetaMerge = {
+          splash: { id: 'splash-ai', label: 'Splash', icon: '🌊' },
+          omlx: { id: 'omlx-ai', label: 'oMLX', icon: '🍏' },
+          lmstudio: { id: 'lmstudio-ai', label: 'LM Studio', icon: '🧪' }
+        };
+        for (const de of (Array.isArray(n.detected_engines) ? n.detected_engines : [])) {
+          const meta = de && engMetaMerge[String(de.type || '').toLowerCase()];
+          if (!meta || !(de.installed || de.running) || merged.some((s) => s && s.id === meta.id)) continue;
+          const isRun = Boolean(de.running && Array.isArray(de.active_models) && de.active_models.length > 0);
+          const modelTxt = isRun ? de.active_models[0] : (de.installed_models?.[0] || `:${de.port || ''}`);
+          merged.unshift({
+            id: meta.id,
+            kind: 'local',
+            label: `${meta.label} (${de.running ? (isRun ? 'RUNNING' : 'IDLE') : 'STOPPED'})`,
+            icon: meta.icon,
+            detail: `${modelTxt} • ${Number(de.max_concurrency) || 1} slots`,
+            status: de.running ? (isRun ? 'active' : 'configured') : 'stopped',
+            active: isRun,
+            configured: true,
+            verified: Boolean(de.running)
+          });
+        }
+        return merged;
       }
       const out = [];
       if (n.ollama?.available || installedModels.length > 0 || loadedModels.length > 0) {
