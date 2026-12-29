@@ -830,6 +830,30 @@ export class SelfEvolveManager {
     return resolveSelfEvolveAiTarget(cfg);
   }
 
+  async _callAiWithFallback(aiTarget, prompt, { timeoutMs = 0 } = {}) {
+    const makeSignal = () => (timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined);
+    try {
+      const resp = await this.swarm.callNodeAi({
+        targetNodeId: aiTarget.targetNodeId,
+        engine: aiTarget.engine,
+        model: aiTarget.model,
+        prompt,
+        ...(timeoutMs > 0 ? { signal: makeSignal() } : {})
+      });
+      if (resp && resp.ok !== false && resp.reply) return resp;
+      throw new Error(resp?.error || 'AI returned empty response');
+    } catch (primaryErr) {
+      if (aiTarget.engine === 'auto' && !aiTarget.targetNodeId) throw primaryErr;
+      return this.swarm.callNodeAi({
+        targetNodeId: '',
+        engine: 'auto',
+        model: '',
+        prompt,
+        ...(timeoutMs > 0 ? { signal: makeSignal() } : {})
+      });
+    }
+  }
+
   async runSelfHealV2(issueId, { mode = null, maxRounds = 3, autoPublish = null } = {}) {
     const diskGuard = this._checkDiskCap();
     if (!diskGuard.allowed) {
@@ -897,13 +921,7 @@ export class SelfEvolveManager {
       const aiTarget = await this._resolveBestAiTarget(cfg);
       let locJson = null;
       try {
-        const locResp = await this.swarm.callNodeAi({
-          targetNodeId: aiTarget.targetNodeId,
-          engine: aiTarget.engine,
-          model: aiTarget.model,
-          prompt: locatePrompt,
-          signal: AbortSignal.timeout(SELF_EVOLVE_LOCATE_TIMEOUT_MS)
-        });
+        const locResp = await this._callAiWithFallback(aiTarget, locatePrompt, { timeoutMs: SELF_EVOLVE_LOCATE_TIMEOUT_MS });
         locJson = extractJsonObject(locResp.reply || '');
       } catch (locErr) {
         runRec.steps.push(`⚠️ Locate timeout/lỗi (${locErr?.message || locErr}), fallback theo fileHint.`);
@@ -967,13 +985,7 @@ export class SelfEvolveManager {
 
         let patchResp;
         try {
-          patchResp = await this.swarm.callNodeAi({
-            targetNodeId: aiTarget.targetNodeId,
-            engine: aiTarget.engine,
-            model: aiTarget.model,
-            prompt: patchPrompt,
-            signal: AbortSignal.timeout(SELF_EVOLVE_ROUND_TIMEOUT_MS)
-          });
+          patchResp = await this._callAiWithFallback(aiTarget, patchPrompt, { timeoutMs: SELF_EVOLVE_ROUND_TIMEOUT_MS });
         } catch (aiErr) {
           const msg = aiErr?.message || String(aiErr || 'AI timeout');
           lastVerify = { ok: false, logs: [], error: `AI timeout/lỗi ở vòng ${round}: ${msg}` };
@@ -1373,12 +1385,7 @@ export class SelfEvolveManager {
       ].filter(Boolean).join('\n');
 
       const aiTarget = await this._resolveBestAiTarget(cfg);
-      const locResp = await this.swarm.callNodeAi({
-        targetNodeId: aiTarget.targetNodeId,
-        engine: aiTarget.engine,
-        model: aiTarget.model,
-        prompt: locatePrompt
-      });
+      const locResp = await this._callAiWithFallback(aiTarget, locatePrompt);
       const locJson = extractJsonObject(locResp.reply || '');
       const candidateFiles = Array.isArray(locJson?.readFiles)
         ? locJson.readFiles.slice(0, 3)
@@ -1416,12 +1423,7 @@ export class SelfEvolveManager {
         'Nếu không đủ ngữ cảnh để sửa an toàn, đặt "canFix": false và giải thích trong "summary".'
       ].filter(Boolean).join('\n');
 
-      const patchResp = await this.swarm.callNodeAi({
-        targetNodeId: aiTarget.targetNodeId,
-        engine: aiTarget.engine,
-        model: aiTarget.model,
-        prompt: patchPrompt
-      });
+      const patchResp = await this._callAiWithFallback(aiTarget, patchPrompt);
       const patchPlan = extractJsonObject(patchResp.reply || '');
 
       if (!patchPlan || !patchPlan.canFix || !Array.isArray(patchPlan.edits) || patchPlan.edits.length === 0) {
@@ -1615,13 +1617,7 @@ export class SelfEvolveManager {
         '{"proposals":[{"id":"prop-1","title":"...","priority":"high","category":"reliability|ux|swarm|perf","files":["src/..."],"acceptanceTest":"tests/...","summary":"..."}]}'
       ].filter(Boolean).join('\n');
       try {
-        const resp = await this.swarm.callNodeAi({
-          targetNodeId: aiTarget.targetNodeId,
-          engine: aiTarget.engine,
-          model: aiTarget.model,
-          prompt,
-          signal: AbortSignal.timeout(45000)
-        });
+        const resp = await this._callAiWithFallback(aiTarget, prompt, { timeoutMs: 45000 });
         const parsed = extractJsonObject(resp?.reply || '');
         if (Array.isArray(parsed?.proposals) && parsed.proposals.length > 0) {
           proposals = parsed.proposals.slice(0, 6).map((p, idx) => ({
