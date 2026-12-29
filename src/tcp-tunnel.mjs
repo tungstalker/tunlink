@@ -60,7 +60,13 @@ function writeHttpUpgradeError(socket, statusCode, message) {
  * Used when a client on one subnet (e.g. X1 Carbon on 192.168.1.x) needs to
  * reach RDP (3389) or Glass (8080) on a peer in another subnet (e.g. 192.168.34.x).
  */
-export function handleTcpTunnelUpgrade(req, socket, head, { host, port, connectTimeoutMs = 5000 } = {}) {
+export function handleTcpTunnelUpgrade(req, socket, head, {
+  host,
+  port,
+  connectTimeoutMs = 5000,
+  keepaliveIntervalMs = 0,
+  onClose = null
+} = {}) {
   const wsKey = String(req?.headers?.['sec-websocket-key'] || '').trim();
   const cleanHost = String(host || '').trim();
   const cleanPort = Number(port);
@@ -72,10 +78,21 @@ export function handleTcpTunnelUpgrade(req, socket, head, { host, port, connectT
   let closed = false;
   let tcp = null;
   let upgraded = false;
+  let connectTimer = null;
+  let pingTimer = null;
+  let missedPongs = 0;
 
   const cleanup = () => {
     if (closed) return;
     closed = true;
+    if (connectTimer) {
+      clearTimeout(connectTimer);
+      connectTimer = null;
+    }
+    if (pingTimer) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
     if (tcp) {
       try { tcp.destroy(); } catch {}
       tcp = null;
@@ -84,13 +101,17 @@ export function handleTcpTunnelUpgrade(req, socket, head, { host, port, connectT
       if (upgraded) sendWsClose(socket, 1000);
       try { socket.destroy(); } catch {}
     }
+    if (typeof onClose === 'function') {
+      try { onClose(); } catch {}
+    }
   };
 
   socket.on('error', cleanup);
+  socket.on('end', cleanup);
   socket.on('close', cleanup);
 
   tcp = net.createConnection({ host: cleanHost, port: cleanPort });
-  const connectTimer = setTimeout(() => {
+  connectTimer = setTimeout(() => {
     if (!upgraded) {
       writeHttpUpgradeError(socket, 502, `TCP connect timeout to ${cleanHost}:${cleanPort}`);
       cleanup();
@@ -98,7 +119,10 @@ export function handleTcpTunnelUpgrade(req, socket, head, { host, port, connectT
   }, Math.max(500, Number(connectTimeoutMs) || 5000));
 
   tcp.once('error', (err) => {
-    clearTimeout(connectTimer);
+    if (connectTimer) {
+      clearTimeout(connectTimer);
+      connectTimer = null;
+    }
     if (!upgraded) {
       writeHttpUpgradeError(socket, 502, `TCP connect failed: ${err?.message || 'error'}`);
     }
@@ -106,14 +130,19 @@ export function handleTcpTunnelUpgrade(req, socket, head, { host, port, connectT
   });
 
   tcp.once('connect', () => {
-    clearTimeout(connectTimer);
+    if (connectTimer) {
+      clearTimeout(connectTimer);
+      connectTimer = null;
+    }
     if (closed || socket.destroyed) {
       cleanup();
       return;
     }
     upgraded = true;
     try { tcp.setNoDelay(true); } catch {}
+    try { tcp.setKeepAlive(true, 15000); } catch {}
     try { socket.setNoDelay(true); } catch {}
+    try { socket.setKeepAlive(true, 15000); } catch {}
 
     const acceptKey = crypto
       .createHash('sha1')
@@ -139,6 +168,7 @@ export function handleTcpTunnelUpgrade(req, socket, head, { host, port, connectT
 
     const parser = new WsFrameParser(
       (opcode, payload) => {
+        missedPongs = 0;
         if (closed || !tcp || tcp.destroyed || !tcp.writable) return;
         if (opcode === 0x2 || opcode === 0x1) {
           const ok = tcp.write(payload);
@@ -151,14 +181,41 @@ export function handleTcpTunnelUpgrade(req, socket, head, { host, port, connectT
         }
       },
       (pingPayload) => {
+        missedPongs = 0;
         if (!closed) sendWsPong(socket, pingPayload);
       },
-      () => {},
+      () => {
+        missedPongs = 0;
+      },
       cleanup,
       cleanup
     );
 
-    socket.on('data', (chunk) => parser.push(chunk));
+    const kaMs = Number(keepaliveIntervalMs) || 0;
+    if (kaMs > 0) {
+      pingTimer = setInterval(() => {
+        if (closed || !socket || socket.destroyed || !socket.writable) {
+          cleanup();
+          return;
+        }
+        if (missedPongs >= 2) {
+          cleanup();
+          return;
+        }
+        missedPongs += 1;
+        try {
+          socket.write(buildWsFrame(0x9, Buffer.alloc(0)));
+        } catch {
+          cleanup();
+        }
+      }, Math.max(40, kaMs));
+      if (typeof pingTimer.unref === 'function') pingTimer.unref();
+    }
+
+    socket.on('data', (chunk) => {
+      missedPongs = 0;
+      parser.push(chunk);
+    });
     tcp.on('data', (chunk) => {
       if (closed || !socket || socket.destroyed || !socket.writable) return;
       const frame = buildWsFrame(0x2, chunk);

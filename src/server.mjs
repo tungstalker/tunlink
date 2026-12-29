@@ -3,6 +3,11 @@ import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.mjs';
 import { dispatchModularRoutes, handleMacosVncBridgeUpgrade } from './routes/index.mjs';
+import {
+  findTailscalePeerIp,
+  detectLocalTailscaleIfaceIp,
+  selectMacRemoteHost
+} from './macos-remote-endpoints.mjs';
 import { generateArchMapMarkdown, cleanupLegacyArchMapFile } from '../scripts/gen-arch-map.mjs';
 import http from 'node:http';
 import https from 'node:https';
@@ -547,7 +552,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.283';
+let APP_VERSION = '5.25.284';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -878,6 +883,7 @@ const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
@@ -14238,6 +14244,8 @@ async function handleRequestInner(req, res) {
         checkRequestControlPermission,
         getPrimaryLanIp,
         getLocalTailscaleIpBestEffort,
+        detectTailscale,
+        isPeerScopeAllowed,
         getOsUsername,
         rootDir: ROOT_DIR,
         dataDir: DATA_DIR,
@@ -22217,9 +22225,35 @@ async function handleRequestInner(req, res) {
             sock.once('connect', () => { clearTimeout(t); try { sock.destroy(); } catch {} resolve(true); });
             sock.once('error', () => { clearTimeout(t); try { sock.destroy(); } catch {} resolve(false); });
           });
-          const macTsIp = String(node?.tailscaleIp || peer?.tailscaleIp || '').trim();
+          let macTsIp = String(node?.tailscaleIp || node?.tailscale?.selfIp || peer?.tailscaleIp || '').trim();
+          let macTailscaleOnline = false;
+          if (!resolved.isSelf) {
+            try {
+              const ts = await detectTailscale();
+              const peers = Array.isArray(ts?.peers) ? ts.peers : [];
+              const match = findTailscalePeerIp(nodeName, peers);
+              if (!macTsIp && match.ip) {
+                macTsIp = match.ip;
+                macTailscaleOnline = match.online;
+              } else if (macTsIp) {
+                const direct = peers.find((p) => String(p?.ip || '').trim() === macTsIp);
+                macTailscaleOnline = direct ? Boolean(direct.online ?? direct.Online) : (match.ip === macTsIp ? match.online : false);
+              }
+            } catch {}
+          } else if (!macTsIp) {
+            macTsIp = detectLocalTailscaleIfaceIp();
+            macTailscaleOnline = Boolean(macTsIp);
+          } else {
+            macTailscaleOnline = true;
+          }
           const macLanIp = String(node?.lanIp || peer?.lanIp || '').trim();
-          const macHost = macTsIp || macLanIp || String(fallbackHost || '').trim();
+          const macSelected = selectMacRemoteHost({
+            tailscaleIp: macTsIp,
+            lanIp: macLanIp,
+            fallbackHost: String(fallbackHost || '').trim(),
+            prefer: 'tailscale'
+          });
+          const macHost = macSelected.host;
           const vncPort = Math.max(1, Math.min(65535, Number(node?.nativeRemote?.vncPort || node?.rdp?.port || 5900) || 5900));
           const sshPort = Math.max(1, Math.min(65535, Number(node?.nativeRemote?.sshPort || 22) || 22));
           const sshUser = String(node?.osUser || node?.rdp?.username || peer?.sshUser || '').trim();
@@ -22245,6 +22279,8 @@ async function handleRequestInner(req, res) {
             host: macHost,
             tailscaleIp: macTsIp,
             lanIp: macLanIp,
+            tailscaleOnline: Boolean(macTailscaleOnline),
+            preferredTransport: macSelected.transport,
             vncPort,
             sshPort,
             vncAvailable: Boolean(vncAvailable),
@@ -22253,6 +22289,7 @@ async function handleRequestInner(req, res) {
             wsBridgePath: `/ws/macos-vnc-bridge?targetNodeId=${encodeURIComponent(resolvedNodeId)}&port=${vncPort}`,
             sshUser,
             sshCommand: macHost ? `ssh ${sshUser ? `${sshUser}@` : ''}${macHost}${sshPort !== 22 ? ` -p ${sshPort}` : ''}` : '',
+            moonlightUri: macHost ? `moonlight://${macHost}` : '',
             rustdeskAvailable,
             rustdeskId: rdId,
             commands: buildMacNativeRemoteCommands()
@@ -22501,9 +22538,35 @@ async function handleRequestInner(req, res) {
 
           const tryMacNativeVnc = async () => {
             if (!isMacTarget) return null;
-            const macTsIp = String(node?.tailscaleIp || peer?.tailscaleIp || '').trim();
+            let macTsIp = String(node?.tailscaleIp || node?.tailscale?.selfIp || peer?.tailscaleIp || '').trim();
+            let macTailscaleOnline = false;
+            if (!resolved.isSelf) {
+              try {
+                const ts = await detectTailscale();
+                const peers = Array.isArray(ts?.peers) ? ts.peers : [];
+                const match = findTailscalePeerIp(nodeName, peers);
+                if (!macTsIp && match.ip) {
+                  macTsIp = match.ip;
+                  macTailscaleOnline = match.online;
+                } else if (macTsIp) {
+                  const direct = peers.find((p) => String(p?.ip || '').trim() === macTsIp);
+                  macTailscaleOnline = direct ? Boolean(direct.online ?? direct.Online) : (match.ip === macTsIp ? match.online : false);
+                }
+              } catch {}
+            } else if (!macTsIp) {
+              macTsIp = detectLocalTailscaleIfaceIp();
+              macTailscaleOnline = Boolean(macTsIp);
+            } else {
+              macTailscaleOnline = true;
+            }
             const macLanIp = String(node?.lanIp || peer?.lanIp || '').trim();
-            const macHost = macTsIp || macLanIp || String(fallbackHost || '').trim();
+            const macSelected = selectMacRemoteHost({
+              tailscaleIp: macTsIp,
+              lanIp: macLanIp,
+              fallbackHost: String(fallbackHost || '').trim(),
+              prefer: 'tailscale'
+            });
+            const macHost = macSelected.host;
             const vncPort = Math.max(1, Math.min(65535, Number(node?.nativeRemote?.vncPort || node?.rdp?.port || 5900) || 5900));
             const sshPort = Math.max(1, Math.min(65535, Number(node?.nativeRemote?.sshPort || 22) || 22));
             const sshUser = String(node?.osUser || node?.rdp?.username || peer?.sshUser || '').trim();
@@ -22536,6 +22599,8 @@ async function handleRequestInner(req, res) {
               host: macHost,
               tailscaleIp: macTsIp,
               lanIp: macLanIp,
+              tailscaleOnline: Boolean(macTailscaleOnline),
+              preferredTransport: macSelected.transport,
               vncPort,
               sshPort,
               vncAvailable: true,
@@ -22544,6 +22609,7 @@ async function handleRequestInner(req, res) {
               wsBridgePath: `/ws/macos-vnc-bridge?targetNodeId=${encodeURIComponent(resolvedNodeId)}&port=${vncPort}`,
               sshUser,
               sshCommand: `ssh ${sshUser ? `${sshUser}@` : ''}${macHost}${sshPort !== 22 ? ` -p ${sshPort}` : ''}`,
+              moonlightUri: `moonlight://${macHost}`,
               rustdeskAvailable,
               rustdeskId: rdId,
               commands: buildMacNativeRemoteCommands(),
@@ -22551,18 +22617,12 @@ async function handleRequestInner(req, res) {
             };
           };
 
-          // Fallback chain: Glass -> RustDesk -> (macOS Native VNC :5900 | FreeRDP/RDP) -> Remote Web
+          // Fallback chain: Glass -> (macOS Native VNC :5900) -> RustDesk -> FreeRDP/RDP -> Remote Web
           try {
             const gRes = await tryGlass();
             if (gRes) return sendJson(res, 200, gRes);
           } catch (err) {
             attempts.push({ engine: 'glass', ok: false, reason: err?.message || 'Lỗi kiểm tra Glass' });
-          }
-          try {
-            const rdRes = await tryRustDesk();
-            if (rdRes) return sendJson(res, 200, rdRes);
-          } catch (err) {
-            attempts.push({ engine: 'rustdesk', ok: false, reason: err?.message || 'Không khởi chạy được RustDesk' });
           }
           if (isMacTarget) {
             try {
@@ -22571,6 +22631,12 @@ async function handleRequestInner(req, res) {
             } catch (err) {
               attempts.push({ engine: 'macos-vnc', ok: false, reason: err?.message || 'Lỗi kiểm tra Screen Sharing' });
             }
+          }
+          try {
+            const rdRes = await tryRustDesk();
+            if (rdRes) return sendJson(res, 200, rdRes);
+          } catch (err) {
+            attempts.push({ engine: 'rustdesk', ok: false, reason: err?.message || 'Không khởi chạy được RustDesk' });
           }
           try {
             const rdpRes = await tryLaunchRdp();
@@ -27483,11 +27549,19 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/control-acl/status') {
         const allowed = auth.isLocal ? true : isPeerControlAllowed(config, auth.peerNodeId);
         const fullAdmin = auth.isLocal ? true : isPeerFullAdminAllowed(config, auth.peerNodeId);
+        const scopes = auth.isLocal
+          ? ['full_control', 'remote_desktop_power']
+          : getPeerGrantedScopes(config, auth.peerNodeId).scopes;
+        const remoteDesktopPower = auth.isLocal
+          ? true
+          : isPeerScopeAllowed(config, auth.peerNodeId, 'remote_desktop_power');
         return sendJson(res, 200, {
           ok: true,
           allowed,
           control_granted: allowed,
           full_admin: fullAdmin,
+          scopes,
+          remote_desktop_power: remoteDesktopPower,
           targetNodeId: config.nodeId,
           targetNodeName: config.nodeName
         });
@@ -30123,8 +30197,10 @@ server.on('upgrade', async (req, socket, head) => {
         authenticatePeer,
         getWebAuthContext,
         checkRequestControlPermission,
+        isPeerScopeAllowed,
         findLinkedTarget,
         peerFetch,
+        detectTailscale,
         parsedUrl
       });
       return;

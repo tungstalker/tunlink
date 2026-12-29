@@ -7,6 +7,12 @@ import {
   detectMacNativeRemote,
   enableMacNativeRemote
 } from '../macos-node.mjs';
+import {
+  findTailscalePeerIp,
+  detectLocalTailscaleIfaceIp,
+  selectMacRemoteHost,
+  buildMacRemoteUris
+} from '../macos-remote-endpoints.mjs';
 import { probeTcpPort, handleTcpTunnelUpgrade } from '../tcp-tunnel.mjs';
 
 function rejectUpgrade(socket, code, reason, body = reason) {
@@ -25,19 +31,42 @@ function clampPort(raw, fallback) {
   return Math.max(1, Math.min(65535, Number(raw) || fallback));
 }
 
-function buildPayload({ nodeId, nodeName, platform, host, tailscaleIp, lanIp, nativeRemote, sshUser, rustdeskAvailable, rustdeskId }) {
+function buildPayload({
+  nodeId, nodeName, platform, host, tailscaleIp, lanIp,
+  tailscaleOnline = false, preferredTransport = '',
+  nativeRemote, sshUser, rustdeskAvailable, rustdeskId
+}) {
   const vncPort = clampPort(nativeRemote?.vncPort, 5900);
   const sshPort = clampPort(nativeRemote?.sshPort, 22);
-  const cleanHost = String(host || '').trim();
+  const cleanTs = String(tailscaleIp || '').trim();
+  const cleanLan = String(lanIp || '').trim();
+  const selected = selectMacRemoteHost({
+    tailscaleIp: cleanTs,
+    lanIp: cleanLan,
+    fallbackHost: String(host || '').trim(),
+    prefer: 'tailscale'
+  });
+  const finalHost = selected.host;
+  const transport = preferredTransport || selected.transport;
   const cleanUser = String(sshUser || '').trim().replace(/[^a-zA-Z0-9._-]/g, '');
+  const uris = buildMacRemoteUris({
+    nodeId,
+    host: finalHost,
+    vncPort,
+    sshPort,
+    sshUser: cleanUser,
+    transport: transport === 'lan' ? 'tailscale' : transport
+  });
   return {
     ok: true,
     nodeId,
     nodeName,
     platform,
-    host: cleanHost,
-    tailscaleIp: String(tailscaleIp || '').trim(),
-    lanIp: String(lanIp || '').trim(),
+    host: finalHost,
+    tailscaleIp: cleanTs,
+    lanIp: cleanLan,
+    tailscaleOnline: Boolean(tailscaleOnline),
+    preferredTransport: transport,
     nativeRemote: {
       supported: platform === 'darwin',
       vncAvailable: Boolean(nativeRemote?.vncAvailable),
@@ -46,14 +75,37 @@ function buildPayload({ nodeId, nodeName, platform, host, tailscaleIp, lanIp, na
       sshPort,
       ardRunning: Boolean(nativeRemote?.ardRunning)
     },
-    vncUri: cleanHost ? `vnc://${cleanHost}:${vncPort}` : '',
-    wsBridgePath: `/ws/macos-vnc-bridge?targetNodeId=${encodeURIComponent(nodeId)}&port=${vncPort}`,
+    vncUri: uris.vncUri,
+    wsBridgePath: uris.wsBridgePath,
     sshUser: cleanUser,
-    sshCommand: cleanHost ? `ssh ${cleanUser ? `${cleanUser}@` : ''}${cleanHost}${sshPort !== 22 ? ` -p ${sshPort}` : ''}` : '',
+    sshCommand: uris.sshCommand,
+    moonlightUri: uris.moonlightUri,
     rustdeskAvailable: Boolean(rustdeskAvailable),
     rustdeskId: String(rustdeskId || '').trim(),
     commands: buildMacNativeRemoteCommands()
   };
+}
+
+async function resolvePeerTailscaleBestEffort(nodeName, rawTsIp, detectTailscaleFn) {
+  let tailscaleIp = String(rawTsIp || '').trim();
+  let tailscaleOnline = false;
+  if (typeof detectTailscaleFn !== 'function') {
+    return { tailscaleIp, tailscaleOnline };
+  }
+  try {
+    const ts = await detectTailscaleFn();
+    const peers = Array.isArray(ts?.peers) ? ts.peers : [];
+    const match = findTailscalePeerIp(nodeName, peers);
+    if (!tailscaleIp && match.ip) {
+      tailscaleIp = match.ip;
+      tailscaleOnline = match.online;
+    } else if (tailscaleIp) {
+      const direct = peers.find((p) => String(p?.ip || '').trim() === tailscaleIp);
+      if (direct) tailscaleOnline = Boolean(direct.online ?? direct.Online);
+      else if (match.ip === tailscaleIp) tailscaleOnline = match.online;
+    }
+  } catch {}
+  return { tailscaleIp, tailscaleOnline };
 }
 
 const ROUTES = new Set([
@@ -71,7 +123,7 @@ export async function handleMacosRemoteRoutes(req, res, ctx = {}) {
   const {
     url, config = {}, sendJson, readJsonBody, findLinkedTarget, peerFetch,
     isLocalRequest, authenticatePeer, checkRequestControlPermission,
-    getPrimaryLanIp, getLocalTailscaleIpBestEffort, getOsUsername
+    getPrimaryLanIp, getLocalTailscaleIpBestEffort, detectTailscale, getOsUsername
   } = ctx;
 
   if (req.method === 'GET' && pathname.endsWith('/native-remote')) {
@@ -84,19 +136,23 @@ export async function handleMacosRemoteRoutes(req, res, ctx = {}) {
     }
 
     if (resolved.isSelf) {
-      const [det, tsIp] = await Promise.all([
+      const [det, tsIpRaw] = await Promise.all([
         detectMacNativeRemote({ platform: process.platform }),
         typeof getLocalTailscaleIpBestEffort === 'function' ? getLocalTailscaleIpBestEffort().catch(() => '') : Promise.resolve('')
       ]);
+      const tsIp = String(tsIpRaw || '').trim() || detectLocalTailscaleIfaceIp();
       const lanIp = typeof getPrimaryLanIp === 'function' ? (getPrimaryLanIp() || '') : '';
+      const selected = selectMacRemoteHost({ tailscaleIp: tsIp, lanIp, fallbackHost: '127.0.0.1', prefer: 'tailscale' });
       const rdId = String(config.rustdesk?.id || '').trim();
       sendJson(res, 200, buildPayload({
         nodeId: config.nodeId,
         nodeName: config.nodeName,
         platform: process.platform,
-        host: tsIp || lanIp || '127.0.0.1',
+        host: selected.host,
         tailscaleIp: tsIp,
         lanIp,
+        tailscaleOnline: Boolean(tsIp),
+        preferredTransport: selected.transport,
         nativeRemote: det,
         sshUser: typeof getOsUsername === 'function' ? (getOsUsername() || '') : '',
         rustdeskAvailable: Boolean(rdId && config.rustdesk?.password),
@@ -112,9 +168,13 @@ export async function handleMacosRemoteRoutes(req, res, ctx = {}) {
 
     const peerNode = resolved.node || {};
     const peerCfg = resolved.peer || {};
-    const tsIp = String(peerNode.tailscaleIp || peerCfg.tailscaleIp || '').trim();
+    const peerDisplayName = peerNode.nodeName || peerCfg.nodeName || targetNodeId;
+    const rawTsIp = String(peerNode.tailscaleIp || peerNode.tailscale?.selfIp || peerCfg.tailscaleIp || '').trim();
+    const tsResolved = await resolvePeerTailscaleBestEffort(peerDisplayName, rawTsIp, detectTailscale);
+    const tsIp = tsResolved.tailscaleIp;
     const lanIp = String(peerNode.lanIp || peerCfg.lanIp || '').trim();
-    const host = tsIp || lanIp || '';
+    const selected = selectMacRemoteHost({ tailscaleIp: tsIp, lanIp, prefer: 'tailscale' });
+    const host = selected.host;
     const vncPort = clampPort(peerNode.nativeRemote?.vncPort || peerNode.rdp?.port, 5900);
     const sshPort = clampPort(peerNode.nativeRemote?.sshPort, 22);
     const sshUser = String(peerNode.osUser || peerNode.rdp?.username || peerCfg.sshUser || '').trim();
@@ -126,13 +186,26 @@ export async function handleMacosRemoteRoutes(req, res, ctx = {}) {
       if (rr.ok) {
         const live = await rr.json().catch(() => null);
         if (live?.ok && live.nativeRemote) {
+          const liveTsRaw = tsIp || String(live.tailscaleIp || '').trim();
+          const liveTs = liveTsRaw
+            ? { tailscaleIp: liveTsRaw, tailscaleOnline: tsResolved.tailscaleOnline || Boolean(live.tailscaleOnline) }
+            : await resolvePeerTailscaleBestEffort(peerNode.nodeName || live.nodeName || targetNodeId, '', detectTailscale);
+          const mergedLan = lanIp || String(live.lanIp || '').trim();
+          const liveSel = selectMacRemoteHost({
+            tailscaleIp: liveTs.tailscaleIp,
+            lanIp: mergedLan,
+            fallbackHost: String(live.host || '').trim(),
+            prefer: 'tailscale'
+          });
           sendJson(res, 200, buildPayload({
             nodeId: peerNode.nodeId || targetNodeId,
             nodeName: peerNode.nodeName || live.nodeName || targetNodeId,
             platform: peerNode.platform || live.platform || 'darwin',
-            host: tsIp || live.tailscaleIp || lanIp || live.lanIp || live.host || '',
-            tailscaleIp: tsIp || live.tailscaleIp || '',
-            lanIp: lanIp || live.lanIp || '',
+            host: liveSel.host,
+            tailscaleIp: liveTs.tailscaleIp,
+            lanIp: mergedLan,
+            tailscaleOnline: liveTs.tailscaleOnline,
+            preferredTransport: liveSel.transport,
             nativeRemote: live.nativeRemote,
             sshUser: sshUser || live.sshUser || '',
             rustdeskAvailable: rdOk || Boolean(live.rustdeskAvailable),
@@ -154,11 +227,13 @@ export async function handleMacosRemoteRoutes(req, res, ctx = {}) {
 
     sendJson(res, 200, buildPayload({
       nodeId: peerNode.nodeId || targetNodeId,
-      nodeName: peerNode.nodeName || targetNodeId,
+      nodeName: peerDisplayName,
       platform: peerNode.platform || 'darwin',
       host,
       tailscaleIp: tsIp,
       lanIp,
+      tailscaleOnline: tsResolved.tailscaleOnline,
+      preferredTransport: selected.transport,
       nativeRemote: {
         vncAvailable: Boolean(vncProbe),
         vncPort,
@@ -236,7 +311,9 @@ export async function handleMacosRemoteRoutes(req, res, ctx = {}) {
 export async function handleMacosVncBridgeUpgrade(req, socket, head, ctx = {}) {
   const {
     config = {}, authenticatePeer, getWebAuthContext,
-    checkRequestControlPermission, findLinkedTarget, peerFetch, parsedUrl
+    checkRequestControlPermission, isPeerScopeAllowed,
+    findLinkedTarget, peerFetch, detectTailscale, parsedUrl,
+    keepaliveIntervalMs = 25000, onBridgeClose = null
   } = ctx;
 
   const urlObj = parsedUrl || new URL(req.url || '/', 'http://localhost');
@@ -256,6 +333,12 @@ export async function handleMacosVncBridgeUpgrade(req, socket, head, ctx = {}) {
       return false;
     }
   }
+  if (peerOk && !peerAuth.isLocal && typeof isPeerScopeAllowed === 'function') {
+    if (!isPeerScopeAllowed(config, peerAuth.peerNodeId, 'remote_desktop_power')) {
+      rejectUpgrade(socket, 403, 'Forbidden', 'CONTROL_PERMISSION_REQUIRED');
+      return false;
+    }
+  }
 
   const targetNodeId = String(urlObj.searchParams.get('targetNodeId') || config.nodeId || '').trim();
   const resolved = typeof findLinkedTarget === 'function' ? findLinkedTarget(targetNodeId, null) : null;
@@ -271,7 +354,9 @@ export async function handleMacosVncBridgeUpgrade(req, socket, head, ctx = {}) {
       const aclRes = await peerFetch(resolved, '/api/control-acl/status', { timeoutMs: 4000 });
       if (aclRes.ok) {
         const aclData = await aclRes.json().catch(() => ({}));
-        controlGranted = aclData.allowed === true && aclData.control_granted !== false;
+        controlGranted = aclData.allowed === true
+          && aclData.control_granted !== false
+          && aclData.remote_desktop_power !== false;
         checkedLive = true;
       }
     } catch {}
@@ -287,9 +372,22 @@ export async function handleMacosVncBridgeUpgrade(req, socket, head, ctx = {}) {
     return false;
   }
 
-  const host = resolved.isSelf
-    ? '127.0.0.1'
-    : String(resolved.node?.tailscaleIp || resolved.peer?.tailscaleIp || resolved.node?.lanIp || resolved.peer?.lanIp || '').trim();
+  const prefer = String(urlObj.searchParams.get('prefer') || 'tailscale').trim().toLowerCase() === 'lan'
+    ? 'lan'
+    : 'tailscale';
+  let host = '';
+  if (resolved.isSelf) {
+    host = '127.0.0.1';
+  } else {
+    const peerNode = resolved.node || {};
+    const peerCfg = resolved.peer || {};
+    const rawTsIp = String(peerNode.tailscaleIp || peerNode.tailscale?.selfIp || peerCfg.tailscaleIp || '').trim();
+    const peerName = peerNode.nodeName || peerCfg.nodeName || targetNodeId;
+    const { tailscaleIp } = await resolvePeerTailscaleBestEffort(peerName, rawTsIp, detectTailscale);
+    const lanIp = String(peerNode.lanIp || peerCfg.lanIp || '').trim();
+    const selected = selectMacRemoteHost({ tailscaleIp, lanIp, prefer });
+    host = selected.host;
+  }
   const allowedPort = clampPort(
     resolved.isSelf ? config.rdpCredentials?.port : (resolved.node?.nativeRemote?.vncPort || resolved.node?.rdp?.port),
     5900
@@ -305,6 +403,12 @@ export async function handleMacosVncBridgeUpgrade(req, socket, head, ctx = {}) {
     return false;
   }
 
-  handleTcpTunnelUpgrade(req, socket, head, { host, port: reqPort, connectTimeoutMs: 6000 });
+  handleTcpTunnelUpgrade(req, socket, head, {
+    host,
+    port: reqPort,
+    connectTimeoutMs: 6000,
+    keepaliveIntervalMs: Number(keepaliveIntervalMs),
+    onClose: onBridgeClose
+  });
   return true;
 }
