@@ -13,6 +13,65 @@ import { ResponseCache, compressMessages } from './token-optimizer.mjs';
 import { getSharedCircuitBreakers, apiProviderKey, cliAccountKey } from './circuit-breaker.mjs';
 import { getSharedTelemetry } from './telemetry-scoring.mjs';
 import { getOrCreateVaultKeyFile, encryptVaultSecret, decryptVaultSecret } from './vault-crypto.mjs';
+import { formatFailoverTrail } from './swarm-stability-guards.mjs';
+
+async function readResponseTextWithStallTimeout(res, stallTimeoutMs, abortController) {
+  const ms = Math.max(20, Number(stallTimeoutMs) || 28000);
+  const makeStallErr = () => {
+    const e = new Error(`Stream đứng > ${Math.round(ms / 1000)}s không có token mới`);
+    e.code = 'API_STREAM_STALL';
+    return e;
+  };
+  if (res?.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let out = '';
+    try {
+      while (true) {
+        let timer = null;
+        let result;
+        try {
+          result = await Promise.race([
+            reader.read(),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => {
+                const sErr = makeStallErr();
+                try { abortController?.abort(sErr); } catch {}
+                try { reader.cancel(sErr).catch?.(() => {}); } catch {}
+                reject(sErr);
+              }, ms);
+              if (typeof timer.unref === 'function') timer.unref();
+            })
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+        if (result?.done) break;
+        if (result?.value) out += decoder.decode(result.value, { stream: true });
+      }
+      out += decoder.decode();
+      return out;
+    } finally {
+      try { reader.releaseLock?.(); } catch {}
+    }
+  }
+  let timer = null;
+  try {
+    return await Promise.race([
+      res.text(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const sErr = makeStallErr();
+          try { abortController?.abort(sErr); } catch {}
+          reject(sErr);
+        }, ms);
+        if (typeof timer.unref === 'function') timer.unref();
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -4661,7 +4720,7 @@ export class AiPoolManager {
   // Execute Chat Completion against External API Pool (with Automatic Failover & Rotation!)
   // =========================================================
   // One provider call: bounded concurrency, safe retries, clear HTTP errors.
-  async requestProviderChat({ prov, apiKey, useModel, chatMessages, imageParts = [], temperature = 0.2, timeoutMs = 90000 }) {
+  async requestProviderChat({ prov, apiKey, useModel, chatMessages, imageParts = [], temperature = 0.2, timeoutMs = 90000, stallTimeoutMs = 0, signal = null }) {
     const rotation = this.vault.rotation || {};
     const attempts = Math.max(1, Math.min(4, Number(rotation.retryAttempts) || DEFAULT_API_RETRY_ATTEMPTS));
     const baseDelayMs = Math.max(50, Math.min(5000, Number(rotation.retryBaseDelayMs) || 400));
@@ -4670,10 +4729,36 @@ export class AiPoolManager {
     if (prov?.provider === 'freellmapi') {
       requestTimeoutMs = Math.min(requestTimeoutMs, 20000);
     }
+    const rawStall = Number(stallTimeoutMs) || Number(rotation.apiStallTimeoutMs) || Number(process.env.TUNLINK_API_STALL_TIMEOUT_MS) || 28000;
+    const effStallMs = Math.max(20, Math.min(requestTimeoutMs, rawStall));
 
     return withRetry(async () => {
       // Slot is always released in finally, including timeout / abort / parse failure.
       const release = await this.apiCallSlots.acquire({ timeoutMs: this.apiCallSlotTimeoutMs });
+      const reqCtrl = new AbortController();
+      const onCallerAbort = () => reqCtrl.abort(signal?.reason || new Error('ABORTED'));
+      if (signal) {
+        if (signal.aborted) reqCtrl.abort(signal.reason || new Error('ABORTED'));
+        else signal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+      const totalTimer = setTimeout(() => {
+        const tErr = new Error(`Timeout gọi API sau ${Math.round(requestTimeoutMs / 1000)}s`);
+        tErr.name = 'TimeoutError';
+        tErr.code = 'API_TIMEOUT';
+        reqCtrl.abort(tErr);
+      }, requestTimeoutMs);
+      totalTimer.unref?.();
+      let firstByteTimer = null;
+      const clearFirstByteTimer = () => {
+        if (firstByteTimer) { clearTimeout(firstByteTimer); firstByteTimer = null; }
+      };
+      const firstByteMs = stallTimeoutMs > 0 ? effStallMs : Math.min(requestTimeoutMs, Math.max(effStallMs, 30000));
+      firstByteTimer = setTimeout(() => {
+        const sErr = new Error(`API không phản hồi (stall > ${firstByteMs}ms)`);
+        sErr.code = 'API_STREAM_STALL';
+        reqCtrl.abort(sErr);
+      }, firstByteMs);
+
       try {
         let reply = '';
         let estTokens = 0;
@@ -4697,9 +4782,10 @@ export class AiPoolManager {
               ...(sysMsgs ? { system: sysMsgs } : {}),
               messages: nonSys.length > 0 ? nonSys : [{ role: 'user', content: extractTextFromMessageContent(chatMessages[0]?.content) || 'Hello' }]
             }),
-            signal: AbortSignal.timeout(requestTimeoutMs)
+            signal: reqCtrl.signal
           });
-          const rawText = await res.text();
+          clearFirstByteTimer();
+          const rawText = await readResponseTextWithStallTimeout(res, effStallMs, reqCtrl);
           if (!res.ok) {
             let errDetail = rawText.slice(0, 300);
             try {
@@ -4735,9 +4821,10 @@ export class AiPoolManager {
               temperature,
               messages: built.messages
             }),
-            signal: AbortSignal.timeout(requestTimeoutMs)
+            signal: reqCtrl.signal
           });
-          const rawText = await res.text();
+          clearFirstByteTimer();
+          const rawText = await readResponseTextWithStallTimeout(res, effStallMs, reqCtrl);
           if (!res.ok) {
             let errDetail = rawText.slice(0, 300);
             try {
@@ -4758,14 +4845,22 @@ export class AiPoolManager {
         }
 
         return { reply: String(reply || '').trim(), estTokens };
+      } catch (err) {
+        if (reqCtrl.signal.aborted && reqCtrl.signal.reason?.code === 'API_STREAM_STALL') {
+          throw reqCtrl.signal.reason;
+        }
+        throw err;
       } finally {
+        clearFirstByteTimer();
+        clearTimeout(totalTimer);
+        if (signal) signal.removeEventListener('abort', onCallerAbort);
         release();
       }
     }, {
       attempts,
       baseDelayMs,
       maxDelayMs,
-      shouldRetry: isRetryableError,
+      shouldRetry: (err) => err?.status !== 429 && err?.code !== 'API_STREAM_STALL' && err?.code !== 'API_TIMEOUT' && isRetryableError(err),
       onRetry: ({ attempt, delayMs, error }) => {
         try {
           this.recordLog({
@@ -4801,15 +4896,27 @@ export class AiPoolManager {
     workerNodeId = '',
     meshRequest = false,
     strictProviderId = false,
-    temperature = 0.2
+    temperature = 0.2,
+    timeoutMs = 90000,
+    stallTimeoutMs = 0,
+    stallCooldownMs = 0,
+    signal = null
   } = {}) {
     const chatMessages = messages.length > 0 ? messages : [{ role: 'user', content: String(prompt || '') }];
     const triedIds = [];
+    const trail = [];
     let lastErr = null;
     const workerTag = workerNodeId ? ` [${workerNodeId}]` : '';
 
     const maxAttempts = strictProviderId && providerId ? 1 : Math.max(1, this.vault.apiProviders.length);
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (signal?.aborted) {
+        const abortErr = signal.reason instanceof Error ? signal.reason : new Error('Đã hủy gọi External API.');
+        abortErr.name = abortErr.name || 'AbortError';
+        abortErr.failoverSteps = [...trail];
+        abortErr.failoverTrail = formatFailoverTrail(trail);
+        throw abortErr;
+      }
       let prov = null;
       if (strictProviderId && providerId) {
         prov = (this.vault.apiProviders || []).find((p) => p && p.id === providerId) || null;
@@ -4827,7 +4934,9 @@ export class AiPoolManager {
       triedIds.push(prov.id);
 
       const cbKey = apiProviderKey(prov.id);
+      const provTag = String(prov.provider || prov.name || prov.id).toLowerCase();
       if (!strictProviderId && !this.breakers.allow(cbKey)) {
+        trail.push(`API[${provTag}:cooldown]`);
         lastErr = new Error(`Nguồn ${prov.name} đang tạm ngắt bởi circuit breaker; chuyển nguồn khác.`);
         continue;
       }
@@ -4848,7 +4957,10 @@ export class AiPoolManager {
             useModel: activeModel,
             chatMessages,
             imageParts,
-            temperature
+            temperature,
+            timeoutMs,
+            stallTimeoutMs,
+            signal
           });
         } catch (firstErr) {
           const msg = String(firstErr?.message || '');
@@ -4868,7 +4980,10 @@ export class AiPoolManager {
                 useModel: fbModel,
                 chatMessages,
                 imageParts,
-                temperature
+                temperature,
+                timeoutMs,
+                stallTimeoutMs,
+                signal
               });
               activeModel = fbModel;
               prov.model = fbModel;
@@ -4899,6 +5014,8 @@ export class AiPoolManager {
         this.save();
         this.breakers.success(cbKey);
         this.telemetry.record({ key: `api:${prov.id}`, ok: true, latencyMs: elapsedMs, tokens: estTokens });
+        trail.push(`API[${provTag}:ok]`);
+        const failoverTrail = formatFailoverTrail(trail);
 
         this.recordLog({
           kind: 'external-api',
@@ -4907,9 +5024,9 @@ export class AiPoolManager {
           status: 'ok',
           durationMs: Date.now() - startedAt,
           estTokens,
-          message: meshRequest
-            ? `Phục vụ máy Worker${workerTag || ' trong mạng'}`
-            : `Gọi API thành công${workerTag}`
+          message: trail.length > 1
+            ? `${failoverTrail}${workerTag}`
+            : (meshRequest ? `Phục vụ máy Worker${workerTag || ' trong mạng'}` : `Gọi API thành công${workerTag}`)
         });
 
         return {
@@ -4920,29 +5037,47 @@ export class AiPoolManager {
           model: activeModel,
           reply,
           estTokens,
-          durationMs: Date.now() - startedAt
+          durationMs: Date.now() - startedAt,
+          failoverSteps: [...trail],
+          failoverTrail
         };
       } catch (err) {
         lastErr = err;
+        if (signal?.aborted) {
+          err.failoverSteps = [...trail];
+          err.failoverTrail = formatFailoverTrail(trail);
+          throw err;
+        }
+        const errMsg = String(err.message || err).slice(0, 220);
         prov.stats.errors = (prov.stats.errors || 0) + 1;
-        prov.stats.lastError = String(err.message || err).slice(0, 220);
+        prov.stats.lastError = errMsg;
 
-        // Auto-cooldown on rate-limit / quota / 429 / auth failure so pool immediately rotates!
-        const rateLimited = isRateLimitError(err.message) || /HTTP (401|402|403|429)/i.test(err.message);
+        // Auto-cooldown on rate-limit / quota / 429 / auth failure / stall / timeout so pool immediately rotates!
+        const rateLimited = isRateLimitError(errMsg) || /HTTP (401|402|403|429)/i.test(errMsg);
+        const isStall = err?.code === 'API_STREAM_STALL' || /stall|đứng stream|không có token/i.test(errMsg);
+        const isTimeout = err?.code === 'API_TIMEOUT' || err?.name === 'TimeoutError' || /timeout|timed out/i.test(errMsg);
+        const errTag = rateLimited ? (/\b429\b/.test(errMsg) ? '429' : 'quota') : (isStall ? 'stall' : (isTimeout ? 'timeout' : (err?.status ? `http${err.status}` : 'err')));
+        trail.push(`API[${provTag}:${errTag}]`);
+
         const cdMin = Math.max(5, Number(this.vault.rotation.cooldownMinutes) || 30);
-        if (rateLimited) {
-          prov.stats.cooldownUntil = new Date(Date.now() + cdMin * 60 * 1000).toISOString();
+        const cdMs = rateLimited
+          ? cdMin * 60 * 1000
+          : (isStall || isTimeout)
+            ? (Number(stallCooldownMs) > 0 ? Number(stallCooldownMs) : Math.min(cdMin * 60 * 1000, 120_000))
+            : 0;
+        if (cdMs > 0) {
+          prov.stats.cooldownUntil = new Date(Date.now() + cdMs).toISOString();
         }
         this.breakers.failure(cbKey, {
-          rateLimit: rateLimited,
-          cooldownMs: rateLimited ? cdMin * 60 * 1000 : 0,
-          error: prov.stats.lastError
+          rateLimit: rateLimited || isStall || isTimeout,
+          cooldownMs: cdMs,
+          error: errMsg
         });
         this.telemetry.record({
           key: `api:${prov.id}`,
           ok: false,
           latencyMs: Date.now() - startedAt,
-          error: prov.stats.lastError
+          error: errMsg
         });
         this.save();
 
@@ -4951,16 +5086,21 @@ export class AiPoolManager {
           engine: prov.provider,
           target: `${prov.name} (${activeModel})${workerTag}`,
           status: 'failover',
-          message: `Chuyển xoay vòng${workerTag} do lỗi: ${prov.stats.lastError}`
+          message: `Chuyển xoay vòng${workerTag} [${errTag}]: ${errMsg}`
         });
       }
     }
 
-    throw new Error(
+    trail.push('API[exhausted]');
+    const exhaustedErr = new Error(
       lastErr
         ? `Tất cả External API đều lỗi hoặc hết hạn mức. Lỗi cuối: ${lastErr.message}`
         : 'Chưa có External API nào đang bật (hoặc tất cả đang trong thời gian chờ cooldown).'
     );
+    exhaustedErr.code = 'EXTERNAL_API_EXHAUSTED';
+    exhaustedErr.failoverSteps = [...trail];
+    exhaustedErr.failoverTrail = formatFailoverTrail(trail);
+    throw exhaustedErr;
   }
 
   // =========================================================

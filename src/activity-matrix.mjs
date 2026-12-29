@@ -615,6 +615,7 @@ export class ActivityMatrix {
     this.channelSignals = new Map(); // `${nodeId}::${serviceId}` -> { status, error, hint, model, engine, updatedAt }
     // Số liệu request theo nguồn gọi vào cụm: world (API công khai), alliance (liên minh), friend-group (nhóm bạn)
     this.sourceStats = new Map();
+    this._flowCleanups = new Map();
   }
 
   noteRequestSource(source = '', { peerName = '', model = '', detail = '', running = false } = {}) {
@@ -684,8 +685,8 @@ export class ActivityMatrix {
     return rec;
   }
 
-  reapStaleFlows(maxAgeMs = 8 * 60 * 1000) {
-    const limit = Math.max(1000, Number(maxAgeMs) || 8 * 60 * 1000);
+  reapStaleFlows(maxAgeMs = 4 * 60 * 1000) {
+    const limit = Math.max(1000, Number(maxAgeMs) || 4 * 60 * 1000);
     const now = Date.now();
     let reaped = 0;
     for (const f of this.flows) {
@@ -702,6 +703,16 @@ export class ActivityMatrix {
     return reaped;
   }
 
+  _clearFlowCleanup(flowId) {
+    const handle = this._flowCleanups?.get(flowId);
+    if (!handle) return;
+    if (handle.timer) clearTimeout(handle.timer);
+    if (handle.signal && handle.onAbort) {
+      try { handle.signal.removeEventListener('abort', handle.onAbort); } catch {}
+    }
+    this._flowCleanups.delete(flowId);
+  }
+
   beginFlow({
     fromNodeId = '',
     fromNodeName = '',
@@ -713,7 +724,9 @@ export class ActivityMatrix {
     engine = '',
     model = '',
     detail = '',
-    source = ''
+    source = '',
+    timeoutMs = 0,
+    signal = null
   } = {}) {
     const meta = ACTION_META[actionType] || ACTION_META['ai-work'];
     const cleanSource = String(source || '').trim().toLowerCase();
@@ -741,7 +754,7 @@ export class ActivityMatrix {
       model: model || '',
       source: cleanSource,
       detail: String(detail || '').slice(0, 220),
-      status: 'running', // running | done | error
+      status: 'running', // running | done | error | cancelled
       startedAt: now,
       finishedAt: null,
       durationMs: 0
@@ -755,6 +768,30 @@ export class ActivityMatrix {
     this._touchNode(entry.fromNodeId, entry, 'source');
     if (entry.toNodeId && entry.toNodeId !== entry.fromNodeId) {
       this._touchNode(entry.toNodeId, entry, 'target');
+    }
+
+    if (signal?.aborted) {
+      this.endFlow(id, { status: 'cancelled', detail: '⏹️ Luồng đã hủy / abort' });
+      return id;
+    }
+
+    let timer = null;
+    let onAbort = null;
+    if (signal && typeof signal.addEventListener === 'function') {
+      onAbort = () => {
+        this.endFlow(id, { status: 'cancelled', detail: '⏹️ Luồng đã hủy / abort' });
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const ms = Math.max(0, Number(timeoutMs) || 0);
+    if (ms > 0) {
+      timer = setTimeout(() => {
+        this.endFlow(id, { status: 'error', detail: `⏱️ Tự dọn zombie sau timeout ${Math.round(ms / 1000)}s` });
+      }, ms);
+      if (typeof timer.unref === 'function') timer.unref();
+    }
+    if (timer || onAbort) {
+      this._flowCleanups.set(id, { timer, signal, onAbort });
     }
     return id;
   }
@@ -775,8 +812,10 @@ export class ActivityMatrix {
   }
 
   endFlow(flowId, { status = 'done', detail = '', engine = '', model = '' } = {}) {
+    if (!flowId) return;
+    this._clearFlowCleanup(flowId);
     const f = this.flows.find((x) => x.id === flowId);
-    if (!f) return;
+    if (!f || f.status !== 'running') return;
     f.status = status;
     if (f.source) this.releaseRequestSource(f.source);
     f.finishedAt = new Date().toISOString();
@@ -787,6 +826,20 @@ export class ActivityMatrix {
     this._touchNode(f.fromNodeId, f, 'source');
     if (f.toNodeId && f.toNodeId !== f.fromNodeId) {
       this._touchNode(f.toNodeId, f, 'target');
+    }
+  }
+
+  async withFlow(params, fn) {
+    const flowId = this.beginFlow(params);
+    try {
+      const result = await fn(flowId);
+      this.endFlow(flowId, { status: 'done' });
+      return result;
+    } catch (err) {
+      this.endFlow(flowId, { status: 'error', detail: err?.message || String(err) });
+      throw err;
+    } finally {
+      this.endFlow(flowId, { status: 'done' });
     }
   }
 

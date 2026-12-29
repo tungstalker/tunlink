@@ -546,7 +546,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.271';
+let APP_VERSION = '5.25.272';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -1935,8 +1935,8 @@ const bridge = new BridgeManager({
   peerAuthHeaders
 });
 
-// Call External API locally first; if none configured locally, seamlessly proxy via any online Trusted Peer sharing API!
-async function callMeshExternalApi({ messages = [], prompt = '', imageParts = [], model = '', providerId = '', preferredProvider = '', workerNodeId = '', targetNodeId = '' } = {}) {
+// Call External API locally first; if none configured or all local keys fail/exhaust, seamlessly proxy via any online Trusted Peer sharing API!
+async function callMeshExternalApi({ messages = [], prompt = '', imageParts = [], model = '', providerId = '', preferredProvider = '', workerNodeId = '', targetNodeId = '', signal = null } = {}) {
   const effectiveWorkerId = workerNodeId || config.nodeId;
   const localState = aiPool.getPublicState();
   const tryRemotePeer = async (peerNode) => {
@@ -1989,6 +1989,7 @@ async function callMeshExternalApi({ messages = [], prompt = '', imageParts = []
     if (target) return tryRemotePeer(target);
   }
 
+  let localApiErr = null;
   if (localState.activeApiCount > 0) {
     const flowId = matrix.beginFlow({
       fromNodeId: effectiveWorkerId,
@@ -1999,7 +2000,8 @@ async function callMeshExternalApi({ messages = [], prompt = '', imageParts = []
       actionLabel: 'Gọi External API (0% RAM/GPU)',
       engine: 'external-api',
       model: model || 'auto',
-      detail: extractTextFromMessageContent(prompt || messages?.[messages.length - 1]?.content || '').slice(0, 90)
+      detail: extractTextFromMessageContent(prompt || messages?.[messages.length - 1]?.content || '').slice(0, 90),
+      signal
     });
     try {
       const res = await aiPool.callExternalApi({
@@ -2010,13 +2012,17 @@ async function callMeshExternalApi({ messages = [], prompt = '', imageParts = []
         providerId,
         preferredProvider,
         workerNodeId: effectiveWorkerId,
-        meshRequest: false
+        meshRequest: false,
+        signal
       });
       matrix.endFlow(flowId, { status: 'done', model: `${res.providerName || res.provider}: ${res.model}`, detail: `~${res.estTokens || 0} tok` });
       return { ...res, servedByNodeId: config.nodeId, servedByNodeName: config.nodeName };
     } catch (err) {
       matrix.endFlow(flowId, { status: 'error', detail: err.message });
-      throw err;
+      if (signal?.aborted) throw err;
+      localApiErr = err;
+    } finally {
+      matrix.endFlow(flowId, { status: 'error', detail: 'External API kết thúc bất thường' });
     }
   }
 
@@ -2033,7 +2039,8 @@ async function callMeshExternalApi({ messages = [], prompt = '', imageParts = []
       actionLabel: `Mượn External API từ ${peerNode.nodeName}`,
       engine: 'external-api',
       model: model || 'shared-api',
-      detail: 'Dùng chung API trong mạng TunLink'
+      detail: 'Dùng chung API trong mạng TunLink',
+      signal
     });
     try {
       const r = await tryRemotePeer(peerNode);
@@ -2041,9 +2048,12 @@ async function callMeshExternalApi({ messages = [], prompt = '', imageParts = []
       return r;
     } catch (err) {
       matrix.endFlow(flowId, { status: 'error', detail: err.message });
+    } finally {
+      matrix.endFlow(flowId, { status: 'error', detail: 'Mượn External API kết thúc bất thường' });
     }
   }
 
+  if (localApiErr) throw localApiErr;
   throw new Error('Chưa có External API nào trong mạng. Hãy thêm API Key ở tab "🔑 API & Xoay vòng AI"!');
 }
 

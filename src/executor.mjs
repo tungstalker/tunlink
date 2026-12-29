@@ -16,8 +16,9 @@ import { extractNasActionsFromReply } from './nas-webdav.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { assertPathWithinRealRoot } from './files.mjs';
 import { getWorkerFileCharBudget } from './routing/index.mjs';
+import { validateAiShellCommand } from './swarm-stability-guards.mjs';
 
-export { getWorkerFileCharBudget };
+export { getWorkerFileCharBudget, validateAiShellCommand };
 import {
   createIsolatedWorktree,
   collectWorktreeChanges,
@@ -333,6 +334,10 @@ export function isLongRunningServerCommand(cmd = '') {
 }
 
 export async function runShell(command, cwd, timeoutMs = 120000, extraEnv = null) {
+  const guard = validateAiShellCommand(command, cwd);
+  if (!guard.ok) {
+    return { exitCode: 2, blocked: true, blockCode: guard.code, stdout: '', stderr: guard.reason };
+  }
   const env = extraEnv ? { ...getEnhancedEnv(), ...extraEnv } : getEnhancedEnv();
   try {
     const { stdout, stderr } = await execAsync(command, {
@@ -357,11 +362,17 @@ export async function runShellWithProgress(
   cwd,
   timeoutMs = 300000,
   extraEnv = null,
-  { onOutput = null, onDownload = null, downloadId = '', downloadLabel = '', nodeName = '', signal = null } = {}
+  { onOutput = null, onDownload = null, downloadId = '', downloadLabel = '', nodeName = '', signal = null, skipAiGuard = false } = {}
 ) {
   const env = extraEnv ? { ...getEnhancedEnv(), ...extraEnv } : getEnhancedEnv();
   const cmdStr = String(command || '').trim();
   if (!cmdStr) return { exitCode: 1, stdout: '', stderr: 'Lệnh shell rỗng.' };
+  if (!skipAiGuard) {
+    const guard = validateAiShellCommand(cmdStr, cwd);
+    if (!guard.ok) {
+      return { exitCode: 2, blocked: true, blockCode: guard.code, stdout: '', stderr: guard.reason };
+    }
+  }
   const dlId = downloadId || `sh-dl-${crypto.randomBytes(4).toString('hex')}`;
   const isDlLikely = /\b(curl|wget|aria2c|yt-dlp|git\s+clone|pip3?\s+install|npm\s+install|ollama\s+pull|apt(?:-get)?\s+install)\b/i.test(cmdStr);
   const effectiveLabel = downloadLabel || (isDlLikely ? cmdStr.slice(0, 72) : '');
@@ -1651,6 +1662,12 @@ async function runLocalAiAgent({ projectRoot, instruction, aiEndpoint, authHeade
         messages.push({ role: 'user', content: 'Lệnh git push bị chặn vì lý do an toàn. Hãy trả về action "done".' });
         continue;
       }
+      const shGuard = validateAiShellCommand(actionObj.command, projectRoot);
+      if (!shGuard.ok) {
+        logs.push(`[Step ${step}] ${shGuard.reason}`);
+        messages.push({ role: 'user', content: `${shGuard.reason} Hãy sửa lệnh cho đúng rồi thử lại.` });
+        continue;
+      }
       logs.push(`[Step ${step}] Chạy lệnh: ${actionObj.command}`);
       const res = await runShell(actionObj.command, projectRoot, 60000);
       const rawOut = `exit=${res.exitCode}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`;
@@ -1973,6 +1990,13 @@ export async function runIsolatedWorkerSubtask({
             if (isUnsafeLocalAiCommand(cmdText)) {
               logs.push(`🛡️ Đã chặn lệnh nguy hiểm từ AI: ${cmdText}`);
               execReports.push(`🛡️ Đã chặn lệnh nguy hiểm: \`${cmdText}\``);
+              continue;
+            }
+            const shGuard = validateAiShellCommand(cmdText, cmdCwd);
+            if (!shGuard.ok) {
+              logs.push(shGuard.reason);
+              execReports.push(shGuard.reason);
+              commandOutputs.push({ command: cmdText, exitCode: 2, blocked: true, blockCode: shGuard.code, output: shGuard.reason });
               continue;
             }
             if (isLongRunningServerCommand(cmdText)) {
@@ -2370,6 +2394,13 @@ export async function runIsolatedWorkerSubtask({
           if (isUnsafeLocalAiCommand(cmdText)) {
             finalCode = 1;
             sections.push(`🛡️ Đã chặn lệnh nguy hiểm: \`${cmdText}\``);
+            continue;
+          }
+          const shGuard = validateAiShellCommand(cmdText, shCwd);
+          if (!shGuard.ok) {
+            finalCode = 2;
+            sections.push(shGuard.reason);
+            commandOutputs.push({ command: cmdText, exitCode: 2, blocked: true, blockCode: shGuard.code, output: shGuard.reason });
             continue;
           }
           if (isLongRunningServerCommand(cmdText)) {

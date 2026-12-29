@@ -91,6 +91,13 @@ import {
 import { selectDynamicNumCtx } from './routing/index.mjs';
 import { hasSharedMemoryTag } from './mcp-memory-service.mjs';
 import { parseHtmlPageSummary } from './browser-agent.mjs';
+import {
+  normalizeFanOutSubtasks,
+  NodeConcurrencyQueue,
+  rankLocalFailoverNodes,
+  formatFailoverTrail,
+  extractCleanSubtaskTitle
+} from './swarm-stability-guards.mjs';
 
 import {
   buildDirectSystemPrompt,
@@ -258,6 +265,7 @@ export class SwarmOrchestrator {
     this.telemetry = getSharedTelemetry();
     this.warmPool = new WarmPool();
     this._warmPoolStarted = false;
+    this.nodeGpuQueue = new NodeConcurrencyQueue();
     this.cancelledJobs = new Set();
     this.activeJobIds = new Set();
     this.localEngineCursor = new Map();
@@ -484,6 +492,33 @@ export class SwarmOrchestrator {
     let changed = false;
     for (const job of this.jobs) {
       if (!job || !activeStatuses.has(job.status) || this.activeJobIds.has(job.id)) continue;
+      const subtasks = Array.isArray(job.subtasks) ? job.subtasks : [];
+      const steps = Array.isArray(job.progressSteps) ? job.progressSteps : [];
+      const hasRealWork = subtasks.length > 0
+        || steps.some((st) => st && st.status === 'done')
+        || Boolean(String(job.finalReply || job.output || '').trim())
+        || (Array.isArray(job.appliedFiles) && job.appliedFiles.length > 0);
+      if (!hasRealWork) {
+        job.status = 'cancelled';
+        job.expired = true;
+        job.interruptedByRestart = false;
+        job.resumable = false;
+        job.error = '';
+        job.finishedAt = job.finishedAt || nowIso;
+        for (const st of steps) {
+          if (st && (st.status === 'pending' || st.status === 'running')) {
+            st.status = 'cancelled';
+            st.updatedAt = nowIso;
+          }
+        }
+        this._setWorkflowStage(job, 'done', 'cancelled', 'Expired (0/0 bước)');
+        this.updateChatByJobId(job.id, {
+          text: '⏹️ Tác vụ chưa chạy bước nào (0/0 bước) — đã tự đóng.',
+          meta: { status: 'cancelled', resumable: false, steps }
+        });
+        changed = true;
+        continue;
+      }
       job.status = 'error';
       job.error = job.error || 'Bị gián đoạn do khởi động lại máy chủ TunLink';
       job.interruptedByRestart = true;
@@ -549,6 +584,7 @@ export class SwarmOrchestrator {
     const targetConv = String(conversationId || '').trim();
     return (this.jobs || [])
       .filter((j) => j && j.resumable && !j.resumedByJobId && ['error', 'cancelled', 'warning'].includes(j.status))
+      .filter((j) => (Array.isArray(j.subtasks) && j.subtasks.length > 0) || (Array.isArray(j.progressSteps) && j.progressSteps.some((s) => s && s.status === 'done')))
       .filter((j) => !targetConv || (j.conversationId || 'default') === targetConv)
       .slice(0, 10)
       .map((j) => ({
@@ -2244,7 +2280,120 @@ export class SwarmOrchestrator {
     }
   }
 
-  async runParallelFanOut({ rootTaskId = '', instruction = '', subtasks = null, from = 'AI Agent', swarmId = '', subtaskTimeoutMs = 180_000 } = {}) {
+  _hasHealthyExternalApi(roster = []) {
+    if (typeof this.callMeshExternalApi !== 'function') return false;
+    const poolState = this.aiPool?.getPublicState?.();
+    const localHasHealthy = Boolean((poolState?.apiProviders || []).some((p) => {
+      if (!p || !p.enabled || p.provider === 'strata' || p.inCooldown) return false;
+      if (!(p.hasKey || p.provider === 'custom')) return false;
+      if (p.id && this.breakers?.state?.(`api:${p.id}`)?.state === 'open') return false;
+      return true;
+    }));
+    if (localHasHealthy) return true;
+    return (Array.isArray(roster) ? roster : []).some((r) => (
+      r && r.online !== false && ((r.aiPoolSummary?.sharedApiCount || 0) > 0 || (r.engines || []).includes('external-api'))
+    ));
+  }
+
+  async _tryLocalFailoverChain(args = {}, reason = '', { trail = [], excludeNodeIds = [], taskWeight = '' } = {}) {
+    if (args.noFailover || args.signal?.aborted) return null;
+    let roster = [];
+    try {
+      const nodes = await this.getLinkedNodes();
+      roster = buildAiRoster(Array.isArray(nodes) ? nodes : [], { activeWorkByNode: this.activeWorkByNode });
+    } catch {
+      return null;
+    }
+    const promptText = String(args.prompt || args.messages?.[args.messages?.length - 1]?.content || '');
+    const effWeight = taskWeight || classifyTaskWeight(promptText);
+    const ranked = rankLocalFailoverNodes(roster, {
+      excludeNodeIds,
+      activeWorkByNode: this.activeWorkByNode,
+      taskWeight: effWeight,
+      isBreakerOpen: (nid) => this.breakers?.state?.(nodeEngineKey(nid, 'local-ai'))?.state === 'open'
+    });
+    const steps = [...trail];
+    for (const cand of ranked.ordered) {
+      if (args.signal?.aborted) return null;
+      let engine = 'local-ai';
+      let model = '';
+      if (cand.ollamaAvailable && Array.isArray(cand.models) && cand.models.length > 0) {
+        engine = 'local-ai';
+        model = cand.activeModel || cand.models[0];
+      } else if (cand.strataAvailable) {
+        engine = 'strata';
+        model = cand.strataModels?.[0] || 'auto';
+      } else if (cand.basaltAvailable) {
+        engine = 'basalt';
+        model = cand.basaltModels?.[0] || 'auto';
+      } else if (cand.magnitudeAvailable) {
+        engine = 'magnitude';
+        model = cand.magnitudeModels?.[0] || 'auto';
+      }
+      if (cand.busy && ranked.idleCapable.some((n) => !n.isWeak && n.nodeId !== cand.nodeId)) {
+        steps.push(`Local[${cand.nodeName}:busy]`);
+        continue;
+      }
+      const gpuLimit = Math.max(1, Number(cand.ollamaNumParallel || process.env.OLLAMA_NUM_PARALLEL || 1));
+      const workTok = this.beginNodeWork(cand.nodeId, { rootTaskId: args.rootTaskId || '', model });
+      try {
+        const res = await this.nodeGpuQueue.run(
+          cand.nodeId,
+          gpuLimit,
+          () => this._callNodeAiCore({
+            ...args,
+            targetNodeId: cand.nodeId,
+            engine,
+            model,
+            pinEngine: true,
+            deferLocalFallback: false,
+            failoverFrom: `tier-failover:${reason}`
+          }),
+          { signal: args.signal || null }
+        );
+        if (res?.reply && res?.ok !== false) {
+          this.breakers?.success?.(nodeEngineKey(cand.nodeId, engine));
+          steps.push(`Local[${cand.nodeName}:ok]`);
+          const failoverTrail = formatFailoverTrail(steps);
+          try {
+            this.recordLog?.({
+              kind: 'failover',
+              engine,
+              status: 'local-ai',
+              message: failoverTrail
+            });
+          } catch {}
+          try {
+            this.postBusMessage?.({
+              from: 'orchestrator',
+              channel: args.rootTaskId || 'global',
+              content: `🔁 Failover: ${failoverTrail}`
+            });
+          } catch {}
+          return {
+            ...res,
+            failover: true,
+            failoverTrail,
+            failoverSteps: [...steps],
+            failoverReason: reason
+          };
+        }
+        steps.push(`Local[${cand.nodeName}:empty]`);
+      } catch (localErr) {
+        const aborted = localErr?.code === 'JOB_CANCELLED' || localErr?.name === 'AbortError' || args.signal?.aborted;
+        if (aborted) throw localErr;
+        const msg = String(localErr?.message || localErr || 'Local AI failed').slice(0, 220);
+        const tag = /timeout|timed out/i.test(msg) ? 'timeout' : 'err';
+        steps.push(`Local[${cand.nodeName}:${tag}]`);
+        this.breakers?.failure?.(nodeEngineKey(cand.nodeId, engine), { error: msg });
+      } finally {
+        this.endNodeWork(cand.nodeId, workTok);
+      }
+    }
+    return null;
+  }
+
+  async runParallelFanOut({ rootTaskId = '', instruction = '', subtasks = null, from = 'AI Agent', swarmId = '', subtaskTimeoutMs = 180_000, engine = 'local-ai', wantsLocalPrivacy = false, pinLocal = false } = {}) {
     const rid = rootTaskId || `fanout-${crypto.randomBytes(4).toString('hex')}`;
     const cfg = this.getConfig() || {};
     const allNodes = await this.getLinkedNodes();
@@ -2255,7 +2404,8 @@ export class SwarmOrchestrator {
       : allNodes;
     const roster = buildAiRoster(scopedNodes, { activeWorkByNode: this.activeWorkByNode });
 
-    let plan = Array.isArray(subtasks) ? subtasks.filter((s) => s && (s.prompt || s.instruction || s.title)) : [];
+    const callerExplicit = Array.isArray(subtasks) && subtasks.length > 0;
+    let plan = callerExplicit ? subtasks.filter((s) => s && (s.prompt || s.instruction || s.title)) : [];
     let decomposedBy = plan.length > 0 ? 'caller' : 'none';
 
     if (plan.length === 0 && instruction) {
@@ -2268,6 +2418,8 @@ export class SwarmOrchestrator {
         try {
           const decompPrompt = [
             'Break the following multi-step request into 2 to 4 independent subtasks as a strict JSON array ONLY (no markdown, no explanation).',
+            'IMPORTANT: NEVER split machine hostnames (e.g. tun-ubun-3080, DESKTOP-NNDGK3C) or bare Markdown headings into subtasks. Each subtask prompt MUST be a self-contained task >= 40 characters.',
+            'If this is a single unified audit/analysis request, return [].',
             'Each item must have: {"id":"s1","title":"...","weight":"light"|"heavy"|"vision","prompt":"..."}',
             'Use "light" for summarizing, log filtering, formatting, boilerplate, unit tests, or short answers. Use "heavy" for deep reasoning/architecture/multi-file code. Use "vision" only if analyzing images.',
             `Request: ${instruction}`
@@ -2286,11 +2438,11 @@ export class SwarmOrchestrator {
             if (Array.isArray(parsed) && parsed.length > 0) {
               plan = parsed.slice(0, 6).map((s, i) => ({
                 id: String(s?.id || `s${i + 1}`),
-                title: String(s?.title || `Subtask ${i + 1}`),
+                title: extractCleanSubtaskTitle(String(s?.title || s?.prompt || `Subtask ${i + 1}`)),
                 weight: ['light', 'heavy', 'vision'].includes(String(s?.weight || '').toLowerCase())
                   ? String(s.weight).toLowerCase()
                   : classifyTaskWeight(String(s?.prompt || s?.title || '')),
-                prompt: String(s?.prompt || s?.instruction || s?.title || instruction)
+                prompt: String(s?.prompt || s?.instruction || s?.title || '')
               }));
               decomposedBy = `${plannerPick.node.nodeName}:${dRes.model}`;
             }
@@ -2300,7 +2452,7 @@ export class SwarmOrchestrator {
       if (plan.length === 0) {
         plan = [{
           id: 's1',
-          title: 'Primary task',
+          title: extractCleanSubtaskTitle(instruction, 'Primary task'),
           weight: classifyTaskWeight(instruction),
           prompt: instruction
         }];
@@ -2308,7 +2460,20 @@ export class SwarmOrchestrator {
       }
     }
 
+    const normalized = normalizeFanOutSubtasks(plan, instruction, { minRealChars: 40, callerExplicit });
+    plan = normalized.plan.map((s, idx) => ({
+      ...s,
+      id: String(s.id || `s${idx + 1}`),
+      weight: ['light', 'heavy', 'vision'].includes(String(s?.weight || '').toLowerCase())
+        ? String(s.weight).toLowerCase()
+        : classifyTaskWeight(String(s?.prompt || s?.title || ''))
+    }));
+    if (normalized.collapsedToSingle) {
+      decomposedBy = 'single-unified';
+    }
+
     const fanStart = Date.now();
+    const canUseRotatingApi = !wantsLocalPrivacy && !pinLocal && engine === 'auto' && this._hasHealthyExternalApi(roster);
     // Pre-assign targets sequentially so round-robin cursor + simulated in-flight counts distribute across distinct nodes!
     const plannedCounts = new Map(
       Array.from(this.activeWorkByNode.entries()).map(([k, v]) => [k, v.size])
@@ -2336,20 +2501,32 @@ export class SwarmOrchestrator {
       if (pick.node?.nodeId) {
         plannedCounts.set(pick.node.nodeId, (plannedCounts.get(pick.node.nodeId) || 0) + 1);
       }
-      return { subId, title: String(st.title || subId), prompt: subPrompt, weight: explicitWeight, requestedModel, think, pick };
+      const useAutoApi = canUseRotatingApi && !st.targetNodeId && !pinLocal;
+      return {
+        subId,
+        title: String(st.title || subId),
+        prompt: subPrompt,
+        weight: explicitWeight,
+        requestedModel,
+        think,
+        pick,
+        hasExplicitTarget: Boolean(st.targetNodeId),
+        useAutoApi
+      };
     });
 
-    const runWithTimeout = async (fn, timeoutMs) => {
+    const runWithAbortTimeout = async (fn, timeoutMs, ctrl) => {
       const ms = Math.max(0, Number(timeoutMs) || 0);
-      if (ms <= 0) return fn();
+      if (ms <= 0) return fn(ctrl.signal);
       let timer = null;
       try {
         return await Promise.race([
-          Promise.resolve().then(() => fn()),
+          Promise.resolve().then(() => fn(ctrl.signal)),
           new Promise((_, reject) => {
             timer = setTimeout(() => {
               const e = new Error(`Subtask timeout sau ${Math.round(ms / 1000)}s`);
               e.code = 'FANOUT_SUBTASK_TIMEOUT';
+              try { ctrl.abort(e); } catch {}
               reject(e);
             }, ms);
             if (typeof timer.unref === 'function') timer.unref();
@@ -2364,13 +2541,13 @@ export class SwarmOrchestrator {
       from,
       to: `Swarm (${assignments.length} subtasks)`,
       channel: 'fan-out',
-      content: `[${rid}] Khởi chạy ${assignments.length} tác vụ song song: ${assignments.map((a) => `${a.subId}→${a.pick.node?.nodeName || 'none'}`).join(', ')}`
+      content: `[${rid}] Khởi chạy ${assignments.length} tác vụ song song: ${assignments.map((a) => `${a.subId}→${a.useAutoApi ? 'API/Auto' : (a.pick.node?.nodeName || 'none')}`).join(', ')}`
     });
 
     const settled = await Promise.allSettled(
-      assignments.map(async ({ subId, title, prompt: subPrompt, weight: explicitWeight, requestedModel, think, pick }) => {
+      assignments.map(async ({ subId, title, prompt: subPrompt, weight: explicitWeight, requestedModel, think, pick, hasExplicitTarget, useAutoApi }) => {
         const t0 = Date.now();
-        if (!pick.node) {
+        if (!pick.node && !useAutoApi) {
           const rec = this.recordDispatchTelemetry({
             root_task_id: rid,
             subtask_id: subId,
@@ -2385,33 +2562,88 @@ export class SwarmOrchestrator {
           });
           return { subtask_id: subId, title, ok: false, weight: pick.weight, routingReason: pick.reason, error: pick.reason, telemetry: rec };
         }
-        const hasNodeModels = Array.isArray(pick.node.models) && pick.node.models.length > 0;
+        const targetNodeId = pick.node?.nodeId || cfg.nodeId || '';
+        const targetNodeName = pick.node?.nodeName || cfg.nodeName || targetNodeId;
+        const hasNodeModels = Array.isArray(pick.node?.models) && pick.node.models.length > 0;
         const canUseRequested = Boolean(requestedModel)
           && requestedModel.toLowerCase() !== 'auto'
           && (!hasNodeModels || pick.node.models.includes(requestedModel));
         const chosenModel = canUseRequested
           ? requestedModel
-          : (pick.node.activeModel || pick.node.models?.[0] || '');
+          : (pick.node?.activeModel || pick.node?.models?.[0] || '');
+        const gpuLimit = Math.max(1, Number(pick.node?.ollamaNumParallel || process.env.OLLAMA_NUM_PARALLEL || 1));
+
+        const subCtrl = new AbortController();
+        const flowId = this.matrix?.beginFlow({
+          fromNodeId: cfg.nodeId || '',
+          fromNodeName: from || cfg.nodeName || 'Swarm',
+          toNodeId: useAutoApi ? '__external_api__' : targetNodeId,
+          toNodeName: useAutoApi ? 'External API Cloud' : targetNodeName,
+          actionType: useAutoApi ? 'api-call' : 'ai-work',
+          actionLabel: `Fan-Out [${subId}]: ${title}`,
+          engine: useAutoApi ? 'auto' : 'local-ai',
+          model: useAutoApi ? 'auto-rotate' : chosenModel,
+          detail: subPrompt.slice(0, 90),
+          signal: subCtrl.signal
+        });
+
+        let queuedMs = 0;
+        let inferenceMs = 0;
+        let flowStatus = 'error';
+        let flowDetail = '';
+        let flowModel = useAutoApi ? 'auto' : chosenModel;
+
         try {
-          const r = await runWithTimeout(() => this.callNodeAi({
-            targetNodeId: pick.node.nodeId,
-            engine: 'local-ai',
-            model: chosenModel,
+          const callSpec = {
+            targetNodeId,
+            engine: useAutoApi ? 'auto' : 'local-ai',
+            model: useAutoApi ? '' : chosenModel,
             prompt: subPrompt,
-            pinEngine: true,
+            pinEngine: !useAutoApi,
+            wantsLocalPrivacy,
             rootTaskId: rid,
             ...(typeof think === 'boolean' ? { think } : {})
-          }), subtaskTimeoutMs);
+          };
+          const executeSubCall = async () => {
+            const infStart = Date.now();
+            try {
+              const out = await runWithAbortTimeout(
+                (sig) => this.callNodeAi({ ...callSpec, signal: sig }),
+                subtaskTimeoutMs,
+                subCtrl
+              );
+              inferenceMs = Math.max(0, Date.now() - infStart);
+              return out;
+            } catch (e) {
+              inferenceMs = Math.max(0, Date.now() - infStart);
+              throw e;
+            }
+          };
+
+          const r = useAutoApi
+            ? await executeSubCall()
+            : await this.nodeGpuQueue.run(
+                targetNodeId,
+                gpuLimit,
+                ({ waitedMs }) => {
+                  queuedMs = waitedMs;
+                  return executeSubCall();
+                },
+                { signal: null }
+              );
+
           if (r?.ok === false) {
             throw new Error(r?.error || 'Local AI returned ok=false');
           }
+          flowStatus = 'done';
+          flowModel = r?.model || flowModel;
           const duration_ms = Date.now() - t0;
           const tokens = estimateTextTokens(subPrompt) + estimateTextTokens(r?.reply || '');
           const rec = this.recordDispatchTelemetry({
             root_task_id: rid,
             subtask_id: subId,
-            node_id: r?.nodeId || pick.node.nodeId,
-            node_name: r?.nodeName || pick.node.nodeName,
+            node_id: r?.nodeId || targetNodeId,
+            node_name: r?.nodeName || targetNodeName,
             model: r?.model || chosenModel,
             weight: pick.weight,
             duration_ms,
@@ -2422,7 +2654,7 @@ export class SwarmOrchestrator {
             from,
             to: `${rec.node_name} (${rec.model})`,
             channel: 'fan-out',
-            content: `[${rid}/${subId} • ${pick.weight}] ${title}: ${subPrompt.slice(0, 140)}`
+            content: `[${rid}/${subId} • ${pick.weight}] ${title}: ${subPrompt.slice(0, 140)}${r?.failoverTrail ? ` | ${r.failoverTrail}` : ''}`
           });
           return {
             subtask_id: subId,
@@ -2433,19 +2665,23 @@ export class SwarmOrchestrator {
             model: rec.model,
             weight: pick.weight,
             duration_ms,
+            queued_ms: queuedMs,
+            inference_ms: inferenceMs,
             tokens,
             routingReason: pick.reason,
+            ...(r?.failoverTrail ? { failoverTrail: r.failoverTrail } : {}),
             reply: r?.reply || '',
             telemetry: rec
           };
         } catch (err) {
           const firstErr = String(err?.message || err || 'Primary node failed');
+          flowDetail = firstErr;
           const primaryDur = Date.now() - t0;
           const primaryRec = this.recordDispatchTelemetry({
             root_task_id: rid,
             subtask_id: subId,
-            node_id: pick.node.nodeId,
-            node_name: pick.node.nodeName,
+            node_id: targetNodeId,
+            node_name: targetNodeName,
             model: chosenModel,
             weight: pick.weight,
             duration_ms: primaryDur,
@@ -2454,8 +2690,11 @@ export class SwarmOrchestrator {
             error: firstErr
           });
 
-          const fallbackRoster = filterFallbackRoster(roster, pick.node, firstErr);
-          if (fallbackRoster.length > 0) {
+          const isTimeoutAbort = err?.code === 'FANOUT_SUBTASK_TIMEOUT' || subCtrl.signal.aborted;
+          const fallbackRoster = (!isTimeoutAbort && pick.node)
+            ? filterFallbackRoster(roster, pick.node, firstErr)
+            : [];
+          if (fallbackRoster.length > 0 && !hasExplicitTarget) {
             const fbPick = pickBalancedNodeForTask(
               fallbackRoster,
               { instruction: subPrompt, explicitWeight: explicitWeight || '' },
@@ -2463,20 +2702,35 @@ export class SwarmOrchestrator {
             );
             if (fbPick.node) {
               const fbModel = fbPick.node.activeModel || fbPick.node.models?.[0] || '';
+              const fbGpuLimit = Math.max(1, Number(fbPick.node.ollamaNumParallel || process.env.OLLAMA_NUM_PARALLEL || 1));
               const fbStart = Date.now();
+              const fbCtrl = new AbortController();
               try {
-                const fbRes = await runWithTimeout(() => this.callNodeAi({
-                  targetNodeId: fbPick.node.nodeId,
-                  engine: 'local-ai',
-                  model: fbModel,
-                  prompt: subPrompt,
-                  pinEngine: true,
-                  rootTaskId: rid,
-                  ...(typeof think === 'boolean' ? { think } : {})
-                }), subtaskTimeoutMs);
+                const fbRes = await this.nodeGpuQueue.run(
+                  fbPick.node.nodeId,
+                  fbGpuLimit,
+                  () => runWithAbortTimeout(
+                    (sig) => this.callNodeAi({
+                      targetNodeId: fbPick.node.nodeId,
+                      engine: 'local-ai',
+                      model: fbModel,
+                      prompt: subPrompt,
+                      pinEngine: true,
+                      wantsLocalPrivacy,
+                      rootTaskId: rid,
+                      signal: sig,
+                      ...(typeof think === 'boolean' ? { think } : {})
+                    }),
+                    subtaskTimeoutMs,
+                    fbCtrl
+                  )
+                );
                 if (fbRes?.ok === false) {
                   throw new Error(fbRes?.error || 'Fallback Local AI returned ok=false');
                 }
+                flowStatus = 'done';
+                flowModel = fbRes?.model || fbModel;
+                flowDetail = `failover → ${fbPick.node.nodeName}`;
                 const duration_ms = Date.now() - t0;
                 const tokens = estimateTextTokens(subPrompt) + estimateTextTokens(fbRes?.reply || '');
                 const fbRec = this.recordDispatchTelemetry({
@@ -2490,11 +2744,15 @@ export class SwarmOrchestrator {
                   tokens,
                   ok: true
                 });
+                const trail = formatFailoverTrail([
+                  `Local[${targetNodeName}:err]`,
+                  `Local[${fbRec.node_name}:ok]`
+                ]);
                 this.postBusMessage({
                   from,
                   to: `${fbRec.node_name} (${fbRec.model})`,
                   channel: 'fan-out',
-                  content: `🔁 Failover [${rid}/${subId}] ${pick.node.nodeName} → ${fbRec.node_name} (${firstErr.slice(0, 80)})`
+                  content: `🔁 Failover [${rid}/${subId}] ${trail} (${firstErr.slice(0, 80)})`
                 });
                 return {
                   subtask_id: subId,
@@ -2505,15 +2763,19 @@ export class SwarmOrchestrator {
                   model: fbRec.model,
                   weight: pick.weight,
                   duration_ms,
+                  queued_ms: queuedMs,
+                  inference_ms: inferenceMs,
                   tokens,
                   routingReason: pick.reason,
-                  failoverFrom: pick.node.nodeName,
+                  failoverFrom: targetNodeName,
                   failoverError: firstErr,
+                  failoverTrail: trail,
                   reply: fbRes?.reply || '',
                   telemetry: fbRec
                 };
               } catch (fbErr) {
                 const fbErrMsg = String(fbErr?.message || fbErr || 'Fallback failed');
+                flowDetail = fbErrMsg;
                 const fbFailRec = this.recordDispatchTelemetry({
                   root_task_id: rid,
                   subtask_id: `${subId}-fb`,
@@ -2535,6 +2797,8 @@ export class SwarmOrchestrator {
                   model: fbFailRec.model,
                   weight: pick.weight,
                   duration_ms: Date.now() - t0,
+                  queued_ms: queuedMs,
+                  inference_ms: inferenceMs,
                   tokens: fbFailRec.tokens,
                   routingReason: pick.reason,
                   failoverAttempted: true,
@@ -2555,11 +2819,17 @@ export class SwarmOrchestrator {
             model: primaryRec.model,
             weight: pick.weight,
             duration_ms: primaryDur,
+            queued_ms: queuedMs,
+            inference_ms: inferenceMs,
             tokens: primaryRec.tokens,
             routingReason: pick.reason,
             error: firstErr,
             telemetry: primaryRec
           };
+        } finally {
+          if (flowId) {
+            this.matrix?.endFlow(flowId, { status: flowStatus, model: flowModel, detail: flowDetail });
+          }
         }
       })
     );
@@ -2568,13 +2838,13 @@ export class SwarmOrchestrator {
     const totalTokens = results.reduce((sum, r) => sum + (Number(r.tokens) || 0), 0);
     return {
       ok: results.some((r) => r.ok),
-      mode: 'fan-out',
+      mode: normalized.collapsedToSingle ? 'single' : 'fan-out',
       root_task_id: rid,
       decomposedBy,
       subtaskCount: results.length,
       succeededCount: results.filter((r) => r.ok).length,
       failedCount: results.filter((r) => !r.ok).length,
-      failoverCount: results.filter((r) => Boolean(r.failoverFrom)).length,
+      failoverCount: results.filter((r) => Boolean(r.failoverFrom || r.failoverTrail)).length,
       total_duration_ms: Date.now() - fanStart,
       total_tokens: totalTokens,
       results
@@ -2584,16 +2854,73 @@ export class SwarmOrchestrator {
   // Public guarded entry: circuit breaker + telemetry + local->cloud & CLI->CLI/LocalAI failover.
   async callNodeAi(args = {}) {
     const startedAt = Date.now();
-    const engine = String(args.engine || 'local-ai');
+    const rawEngine = String(args.engine || 'local-ai');
+    const engine = rawEngine;
+    const isAutoEngine = rawEngine.toLowerCase() === 'auto';
     const isCliEng = CLI_ENGINE_SET.has(engine.toLowerCase());
     const targetId = args.targetNodeId || this.getConfig().nodeId;
     const cbKey = nodeEngineKey(targetId, engine);
     const msgOf = (err) => String(err?.message || err || '').slice(0, 220);
 
+    // 3-Tier Automatic Routing: Rotating External API -> Primary Local AI -> Secondary Local AI Queue
+    if (isAutoEngine && !args.failoverFrom) {
+      const hasMedia = (Array.isArray(args.images) && args.images.length > 0) || (Array.isArray(args.imageParts) && args.imageParts.length > 0);
+      const blockCloudMedia = hasMedia && this.getConfig?.()?.mediaStorage?.blockMediaToCloudApi !== false;
+      const allowCloud = !args.wantsLocalPrivacy && !blockCloudMedia && this._hasHealthyExternalApi();
+      let apiTrail = [];
+      let apiReason = 'API không khả dụng';
+      if (allowCloud) {
+        try {
+          const apiRes = await this.callNodeAi({
+            ...args,
+            engine: 'external-api',
+            noFailover: true,
+            failoverFrom: 'auto-tier-a'
+          });
+          if (apiRes?.reply && apiRes?.ok !== false) {
+            return apiRes;
+          }
+          apiTrail = ['API[empty]'];
+          apiReason = 'External API trả về rỗng';
+        } catch (apiErr) {
+          const aborted = apiErr?.code === 'JOB_CANCELLED' || apiErr?.name === 'AbortError' || args.signal?.aborted;
+          if (aborted) throw apiErr;
+          apiTrail = Array.isArray(apiErr?.failoverSteps) && apiErr.failoverSteps.length > 0
+            ? [...apiErr.failoverSteps]
+            : ['API[exhausted]'];
+          apiReason = msgOf(apiErr);
+        }
+      } else {
+        apiTrail = [args.wantsLocalPrivacy ? 'API[local-only]' : 'API[unavailable]'];
+      }
+      const localRes = await this._tryLocalFailoverChain(
+        { ...args, engine: 'local-ai', model: '' },
+        apiReason,
+        { trail: apiTrail }
+      );
+      if (localRes) return localRes;
+      const err = new Error(`Tất cả API xoay vòng và Local AI đều lỗi/bận (${formatFailoverTrail(apiTrail)}): ${apiReason}`);
+      err.code = 'ALL_TIERS_EXHAUSTED';
+      err.failoverSteps = apiTrail;
+      err.failoverTrail = formatFailoverTrail(apiTrail);
+      throw err;
+    }
+
     if (!this.breakers.allow(cbKey)) {
-      const fail = isCliEng
-        ? await this._tryCliFailover(args, `circuit breaker mở cho ${cbKey}`)
-        : await this._tryCloudFailover(args, `circuit breaker mở cho ${cbKey}`);
+      let fail = null;
+      if (isCliEng) {
+        fail = await this._tryCliFailover(args, `circuit breaker mở cho ${cbKey}`);
+      } else if (engine.toLowerCase() === 'external-api') {
+        fail = await this._tryLocalFailoverChain(args, `circuit breaker mở cho ${cbKey}`, { trail: ['API[exhausted]'] });
+      } else {
+        fail = await this._tryCloudFailover(args, `circuit breaker mở cho ${cbKey}`);
+        if (!fail && ['local-ai', 'strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all'].includes(engine.toLowerCase())) {
+          fail = await this._tryLocalFailoverChain(args, `circuit breaker mở cho ${cbKey}`, {
+            trail: [`Local[${targetId}:cooldown]`],
+            excludeNodeIds: [targetId]
+          });
+        }
+      }
       if (fail) return fail;
       const err = new Error(`Nguồn ${cbKey} đang tạm ngắt sau lỗi liên tiếp; thử lại sau ít giây.`);
       err.code = 'CIRCUIT_OPEN';
@@ -2767,9 +3094,23 @@ export class SwarmOrchestrator {
       });
       this.telemetry.record({ key: cbKey, ok: false, latencyMs: Date.now() - startedAt, error: message });
       this.warmPool.markCold(targetId, message);
-      const fail = isCliEng
-        ? await this._tryCliFailover(args, message, err)
-        : await this._tryCloudFailover(args, message);
+      let fail = null;
+      if (isCliEng) {
+        fail = await this._tryCliFailover(args, message, err);
+      } else if (engine.toLowerCase() === 'external-api') {
+        const apiTrail = Array.isArray(err?.failoverSteps) && err.failoverSteps.length > 0
+          ? [...err.failoverSteps]
+          : ['API[exhausted]'];
+        fail = await this._tryLocalFailoverChain(args, message, { trail: apiTrail });
+      } else {
+        fail = await this._tryCloudFailover(args, message);
+        if (!fail && ['local-ai', 'strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all'].includes(engine.toLowerCase())) {
+          fail = await this._tryLocalFailoverChain(args, message, {
+            trail: [`Local[${targetId}:err]`],
+            excludeNodeIds: [targetId]
+          });
+        }
+      }
       if (fail) return fail;
       throw err;
     } finally {
@@ -3064,17 +3405,30 @@ export class SwarmOrchestrator {
           imageParts: validImageParts,
           model,
           targetNodeId,
-          workerNodeId: extTargetId
+          workerNodeId: extTargetId,
+          signal
         });
         this.matrix?.recordChannelSignal(extTargetId, `api:${String(res.provider || 'external').toLowerCase()}`, { status: 'ok', engine: 'external-api', model: res.model });
         this.matrix?.recordChannelSignal(extTargetId, 'external-api', { status: 'ok', engine: 'external-api', model: res.model });
+        if (res.failoverTrail && Array.isArray(res.failoverSteps) && res.failoverSteps.length > 1) {
+          try {
+            this.recordLog?.({
+              kind: 'failover',
+              engine: 'external-api',
+              status: 'ok',
+              message: res.failoverTrail
+            });
+          } catch {}
+        }
         return {
           ok: true,
           nodeId: res.servedByNodeId || cfg.nodeId,
           nodeName: res.servedByNodeName || cfg.nodeName,
           engine: 'external-api',
           model: `${res.providerName || res.provider}: ${res.model}`,
-          reply: res.reply
+          reply: res.reply,
+          ...(res.failoverTrail ? { failoverTrail: res.failoverTrail } : {}),
+          ...(Array.isArray(res.failoverSteps) ? { failoverSteps: res.failoverSteps } : {})
         };
       } catch (err) {
         this.matrix?.recordChannelSignal(extTargetId, 'external-api', {
@@ -3105,7 +3459,8 @@ export class SwarmOrchestrator {
         actionLabel: 'Chạy AI Bản Web',
         engine: 'web-ai',
         model: model || 'Web AI',
-        detail: String(promptText).slice(0, 90)
+        detail: String(promptText).slice(0, 90),
+        signal
       });
       try {
         const matchedWeb = model && model !== 'web-ai' && model !== 'auto'
@@ -3131,6 +3486,8 @@ export class SwarmOrchestrator {
       } catch (err) {
         this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
         throw err;
+      } finally {
+        this.matrix?.endFlow(flowId, { status: 'error', detail: 'Luồng kết thúc bất thường' });
       }
     }
 
@@ -3203,7 +3560,8 @@ export class SwarmOrchestrator {
         actionLabel: `Chạy Basalt AI (${targetName})`,
         engine: 'basalt',
         model: useModel,
-        detail: extractTextFromMessageContent(promptText).slice(0, 90)
+        detail: extractTextFromMessageContent(promptText).slice(0, 90),
+        signal
       });
       try {
         const baseChatMsgs = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
@@ -3263,6 +3621,8 @@ export class SwarmOrchestrator {
           }
         }
         throw err;
+      } finally {
+        this.matrix?.endFlow(flowId, { status: 'error', detail: 'Luồng Basalt AI kết thúc bất thường' });
       }
     }
 
@@ -3281,7 +3641,8 @@ export class SwarmOrchestrator {
         actionLabel: `Chạy Magnitude AI (${targetName})`,
         engine: 'magnitude',
         model: useModel,
-        detail: extractTextFromMessageContent(promptText).slice(0, 90)
+        detail: extractTextFromMessageContent(promptText).slice(0, 90),
+        signal
       });
       try {
         const baseChatMsgs = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
@@ -3341,6 +3702,8 @@ export class SwarmOrchestrator {
           }
         }
         throw err;
+      } finally {
+        this.matrix?.endFlow(flowId, { status: 'error', detail: 'Luồng Magnitude AI kết thúc bất thường' });
       }
     }
 
@@ -3359,7 +3722,8 @@ export class SwarmOrchestrator {
         actionLabel: `Chạy GPT4All (${targetName})`,
         engine: 'gpt4all',
         model: useModel,
-        detail: extractTextFromMessageContent(promptText).slice(0, 90)
+        detail: extractTextFromMessageContent(promptText).slice(0, 90),
+        signal
       });
       try {
         const baseChatMsgs = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
@@ -3419,6 +3783,8 @@ export class SwarmOrchestrator {
           }
         }
         throw err;
+      } finally {
+        this.matrix?.endFlow(flowId, { status: 'error', detail: 'Luồng GPT4All kết thúc bất thường' });
       }
     }
 
@@ -3437,7 +3803,8 @@ export class SwarmOrchestrator {
         actionLabel: `Chạy Unsloth Studio (${targetName})`,
         engine: 'unsloth',
         model: useModel,
-        detail: extractTextFromMessageContent(promptText).slice(0, 90)
+        detail: extractTextFromMessageContent(promptText).slice(0, 90),
+        signal
       });
       try {
         const baseChatMsgs = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
@@ -3497,6 +3864,8 @@ export class SwarmOrchestrator {
           }
         }
         throw err;
+      } finally {
+        this.matrix?.endFlow(flowId, { status: 'error', detail: 'Luồng Unsloth kết thúc bất thường' });
       }
     }
 
@@ -3515,7 +3884,8 @@ export class SwarmOrchestrator {
         actionLabel: `Chạy Strata AI (${targetName})`,
         engine: 'strata',
         model: useModel,
-        detail: extractTextFromMessageContent(promptText).slice(0, 90)
+        detail: extractTextFromMessageContent(promptText).slice(0, 90),
+        signal
       });
       try {
         if (this.callMeshExternalApi && (this.aiPool?.getPublicState()?.apiProviders || []).some((p) => p.enabled && p.provider === 'strata')) {
@@ -3589,6 +3959,8 @@ export class SwarmOrchestrator {
           model: useModel
         });
         throw err;
+      } finally {
+        this.matrix?.endFlow(flowId, { status: 'error', detail: 'Luồng Strata AI kết thúc bất thường' });
       }
     }
 
@@ -3693,7 +4065,8 @@ export class SwarmOrchestrator {
         actionLabel: 'Đang suy luận Local AI',
         engine: 'local-ai',
         model: useModel,
-        detail: extractTextFromMessageContent(prompt || chatMessages[chatMessages.length - 1]?.content || '').slice(0, 90)
+        detail: extractTextFromMessageContent(prompt || chatMessages[chatMessages.length - 1]?.content || '').slice(0, 90),
+        signal
       });
       const numCtx = Number(cfg.ollamaNumCtx) || 0;
       const estimatedInputTokens = chatMessages.reduce(
@@ -3930,6 +4303,8 @@ export class SwarmOrchestrator {
           model: useModel
         });
         throw err;
+      } finally {
+        this.matrix?.endFlow(flowId, { status: 'error', detail: 'Luồng Local AI kết thúc bất thường' });
       }
     }
 
@@ -5567,6 +5942,8 @@ export class SwarmOrchestrator {
           this.matrix?.endFlow(swFlow, { status: 'done', model: targetModel });
         } catch (swErr) {
           this.matrix?.endFlow(swFlow, { status: 'error', detail: swErr.message });
+        } finally {
+          this.matrix?.endFlow(swFlow, { status: 'error', detail: 'Xoay model kết thúc bất thường' });
         }
       }
     }
@@ -6709,6 +7086,8 @@ export class SwarmOrchestrator {
       } catch (err) {
         this.matrix?.endFlow(treeFlow, { status: 'error', detail: err.message });
         this.postBusMessage({ from: 'orchestrator', content: `Cảnh báo đọc cây dự án: ${err.message}` });
+      } finally {
+        this.matrix?.endFlow(treeFlow, { status: 'error', detail: 'Quét cây dự án kết thúc bất thường' });
       }
     } else if (nasHydrated?.tree?.length > 0) {
       projectTree = nasHydrated.tree;
@@ -7676,8 +8055,12 @@ export class SwarmOrchestrator {
                   model: sub.model || sub.engine,
                   detail: contextPaths.slice(0, 3).join(', ')
                 });
-                filesContext = await this.hostReadFiles(job.hostNodeId, job.projectId, contextPaths);
-                this.matrix?.endFlow(readFlow, { status: 'done', detail: `Đã nhận ${filesContext.length} file` });
+                try {
+                  filesContext = await this.hostReadFiles(job.hostNodeId, job.projectId, contextPaths);
+                  this.matrix?.endFlow(readFlow, { status: 'done', detail: `Đã nhận ${filesContext.length} file` });
+                } finally {
+                  this.matrix?.endFlow(readFlow, { status: 'error', detail: 'Đọc file ngữ cảnh kết thúc bất thường' });
+                }
               }
               if (nasHydrated?.filesContext?.length > 0) {
                 const existing = new Set(filesContext.map((f) => f.path));
@@ -8161,7 +8544,14 @@ export class SwarmOrchestrator {
         model: job.projectName || 'Host',
         detail: allPatches.map((p) => p.path).slice(0, 4).join(', ')
       });
-      const applyRes = await this.hostApplyPatches(job.hostNodeId, job.projectId, allPatches);
+      const applyRes = await (async () => {
+        try {
+          return await this.hostApplyPatches(job.hostNodeId, job.projectId, allPatches);
+        } catch (syncErr) {
+          this.matrix?.endFlow(syncFlow, { status: 'error', detail: syncErr.message });
+          throw syncErr;
+        }
+      })();
       job.appliedFiles = applyRes.applied || [];
       job.rejectedPatches = applyRes.rejected || [];
       job.fileChanges = Array.isArray(applyRes.fileChanges) && applyRes.fileChanges.length > 0

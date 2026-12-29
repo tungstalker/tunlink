@@ -11,6 +11,11 @@
 // the fallback/accelerator behind TUNLINK_MAP_REDUCE=1.
 
 import { ZeroLeakSlotManager } from './slot-manager.mjs';
+import {
+  extractCleanSubtaskTitle,
+  isDegenerateSubtaskText,
+  stripMarkdownForLength
+} from './swarm-stability-guards.mjs';
 
 function envFlag(name, fallback = false) {
   const raw = process.env[name];
@@ -73,8 +78,12 @@ export function isDecomposable(instruction = '', { minChars = 700, minParts = 2,
   const effectiveMinChars = multiNode ? Math.min(minChars, 180) : minChars;
   if (text.length < effectiveMinChars) return false;
   const lines = text.split(/\r?\n/).filter((l) => l.trim());
-  const bullets = lines.filter((l) => BULLET_RE.test(l)).length;
-  const paragraphs = text.split(/\n\s*\n+/).filter((p) => p.trim().length > 0).length;
+  const rawBullets = lines.map((l) => l.match(BULLET_RE)?.[1]).filter(Boolean);
+  const bullets = rawBullets.filter((b) => {
+    const stripped = stripMarkdownForLength(b);
+    return stripped.length >= 20 && !isDegenerateSubtaskText(b, { minRealChars: 20 });
+  }).length;
+  const paragraphs = text.split(/\n\s*\n+/).filter((p) => stripMarkdownForLength(p).length >= 40).length;
   const files = extractMentionedFiles(text).length;
   const sentences = (text.match(/[.!?;](?:\s|$)/g) || []).length;
   const hasMultiClause = multiNode && /(?:^|[\s,.;])(đồng thời|ngoài ra|cũng như|sau đó|song song|alongside|meanwhile|additionally)(?:$|[\s,.;])/i.test(text);
@@ -114,7 +123,9 @@ export function splitInstruction(instruction = '', { maxParts = 4, provenance = 
   }
   const context = contextHeader(text);
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const bullets = lines.map((l) => l.match(BULLET_RE)?.[1]).filter(Boolean);
+  const bullets = lines
+    .map((l) => l.match(BULLET_RE)?.[1])
+    .filter((b) => b && !isDegenerateSubtaskText(b, { minRealChars: 40 }));
 
   let bodies = [];
   let titles = [];
@@ -124,37 +135,41 @@ export function splitInstruction(instruction = '', { maxParts = 4, provenance = 
     const buckets = Array.from({ length: groups }, () => []);
     bullets.forEach((b, i) => buckets[i % groups].push(b));
     bodies = buckets.map((b) => b.map((x) => `- ${x}`).join('\n'));
-    titles = buckets.map((b, i) => {
-      const first = String(b[0] || '').trim();
-      return (first.split(/[.:;–-]/)[0] || first).slice(0, 80) || `Phần ${i + 1}`;
-    });
+    titles = buckets.map((b, i) => extractCleanSubtaskTitle(String(b[0] || ''), `Phần ${i + 1}`));
   } else {
     const files = extractMentionedFiles(text);
     if (files.length >= 2) {
       bodies = files.slice(0, limit).map((f) => `Tập trung phân tích / sửa file \`${f}\` trong bối cảnh yêu cầu chung. Nêu rõ thay đổi cần làm cho file này.`);
       titles = files.slice(0, limit);
     } else {
-      const paragraphs = text.split(/\n\s*\n+/).map((p) => p.trim()).filter(Boolean);
+      const paragraphs = text.split(/\n\s*\n+/).map((p) => p.trim()).filter((p) => !isDegenerateSubtaskText(p, { minRealChars: 40 }));
       if (paragraphs.length >= 2) {
         const groups = Math.min(limit, paragraphs.length);
         bodies = Array.from({ length: groups }, () => []);
         paragraphs.forEach((p, i) => bodies[i % groups].push(p));
         bodies = bodies.map((g) => g.join('\n\n'));
-        titles = bodies.map((b, i) => `Nhóm nội dung ${i + 1}`);
+        titles = bodies.map((b, i) => extractCleanSubtaskTitle(b, `Nhóm nội dung ${i + 1}`));
       } else {
-        const clauses = text.split(/(?:;\s+|(?:\s*,\s*|\s+)(?:đồng thời|ngoài ra|cũng như|alongside|meanwhile|additionally)\s+|(?<=[.!?])\s+)/i).map((s) => s.trim()).filter((s) => s.length >= 16);
+        const clauses = text
+          .split(/(?:;\s+|(?:\s*,\s*|\s+)(?:đồng thời|ngoài ra|cũng như|alongside|meanwhile|additionally)\s+|(?<=[.!?])\s+)/i)
+          .map((s) => s.trim())
+          .filter((s) => !isDegenerateSubtaskText(s, { minRealChars: 40 }));
         if (clauses.length >= 2) {
           const groups = Math.min(limit, clauses.length);
           bodies = Array.from({ length: groups }, () => []);
           clauses.forEach((s, i) => bodies[i % groups].push(s));
           bodies = bodies.map((g) => g.join(' '));
-          titles = bodies.map((b, i) => b.split(/[.:;,–-]/)[0].slice(0, 60) || `Đoạn suy luận ${i + 1}`);
+          titles = bodies.map((b, i) => extractCleanSubtaskTitle(b, `Đoạn suy luận ${i + 1}`));
         }
       }
     }
   }
 
-  bodies = bodies.map((b) => String(b || '').trim()).filter(Boolean);
+  const validPairs = bodies
+    .map((b, i) => ({ body: String(b || '').trim(), title: titles[i] }))
+    .filter(({ body }) => body && !isDegenerateSubtaskText(body, { minRealChars: 40 }));
+  bodies = validPairs.map((p) => p.body);
+  titles = validPairs.map((p) => p.title);
   if (bodies.length < 2) return [];
   const parts = bodies.map((body, i) => buildPart(i, bodies.length, titles[i], body, context));
   if (!provenance) return parts;
