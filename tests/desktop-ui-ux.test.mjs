@@ -38,13 +38,19 @@ test('Failsafe bar & Workspace tabs support Back button and reliable Home across
 
 test('Header removes Hide Module button, hides Update in desktop app, and provides right sidebar expand button', () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, 'public/index.html'), 'utf8');
+  const chatHtml = fs.readFileSync(path.join(ROOT_DIR, 'public/chat.html'), 'utf8');
   const css = fs.readFileSync(path.join(ROOT_DIR, 'public/style.css'), 'utf8');
+  const chatCss = fs.readFileSync(path.join(ROOT_DIR, 'public/chat.css'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public/app.js'), 'utf8');
 
   assert.doesNotMatch(html, /id="btn-header-toggle-side"/);
-  assert.match(html, /id="btn-side-dock-expand"/);
+  assert.match(html, /id="btn-side-dock-expand"[^>]*>[\s\S]*?class="dock-expand-label"/);
+  assert.match(chatHtml, /id="btn-chat-right-dock-expand"[^>]*>[\s\S]*?class="dock-expand-label"/);
   assert.match(css, /html\.tl-desktop-app\s+#btn-check-update/);
-  assert.match(css, /\.side-dock-expand-btn/);
+  assert.match(css, /\.side-dock-expand-btn\s*\{[\s\S]*?flex-direction:\s*column[\s\S]*?width:\s*28px/);
+  assert.match(css, /\.side-dock-expand-btn\s+\.dock-expand-label\s*\{[\s\S]*?writing-mode:\s*vertical-rl/);
+  assert.match(chatCss, /\.right-dock-expand-pill\s*\{[\s\S]*?flex-direction:\s*column[\s\S]*?width:\s*28px/);
+  assert.match(chatCss, /\.right-dock-expand-pill\s+\.dock-expand-label\s*\{[\s\S]*?writing-mode:\s*vertical-rl/);
   assert.match(appJs, /btn-side-dock-expand/);
   assert.match(appJs, /classList\.add\('tl-desktop-app'\)/);
 });
