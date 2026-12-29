@@ -9,7 +9,9 @@ import {
   buildOpenAiChatPayload,
   SWARM_PEER_RELAY_ALLOWED_ENGINES,
   pickVramFittingModel,
-  findAlternativeNodeForModel
+  findAlternativeNodeForModel,
+  ExternalApiAntiBanPacer,
+  collectNodeExternalModelsAndEngines
 } from './routing/index.mjs';
 import {
   findTailscalePeerIp,
@@ -562,7 +564,8 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.293';
+let APP_VERSION = '5.25.294';
+const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -5156,7 +5159,7 @@ async function buildExternalApiEndpoints(req = null) {
   const { slotToNode, nodeToSlot } = syncNodeSlots(config, saveConfig);
   const { localOrigin, lanOrigin, publicOrigin, preferredOrigin } = resolvePreferredGatewayOrigins(req);
   const activeSwarmId = getActiveSwarmId(config);
-  const allNodes = await getLinkedNodes();
+  const allNodes = await getLinkedNodes({ includeHubSiblings: true });
   const swarmNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
 
   const machines = swarmNodes.map((n) => {
@@ -5168,6 +5171,7 @@ async function buildExternalApiEndpoints(req = null) {
     const directV1 = directOrigin && !directOrigin.startsWith('agent-ws://') ? `${directOrigin}/v1` : '';
     const hubSlotV1 = slot ? `${preferredOrigin}/${slot}/v1` : '';
     const publicSlotV1 = publicOrigin && slot ? `${publicOrigin}/${slot}/v1` : '';
+    const extMeta = collectNodeExternalModelsAndEngines(n);
     return {
       nodeId: n.nodeId,
       nodeName: n.nodeName || n.nodeId,
@@ -5176,15 +5180,10 @@ async function buildExternalApiEndpoints(req = null) {
       online: Boolean(n.online),
       platform: n.platform || '',
       gpu: n.gpu?.name || 'CPU',
-      vramGb: Number(n.gpu?.vramGb || 0),
-      models: (n.ollama?.models || []).map((m) => m.name),
-      modelsCount: (n.ollama?.models || []).length,
-      engines: {
-        ollama: Boolean(n.ollama?.available),
-        magnitude: Boolean(n.magnitude?.available),
-        strata: Boolean(n.strata?.available),
-        basalt: Boolean(n.basalt?.available)
-      },
+      vramGb: extMeta.vramGb,
+      models: extMeta.models,
+      modelsCount: extMeta.models.length,
+      engines: extMeta.engines,
       magnitudeModels: (n.magnitude?.models || []).map((m) => m.name).filter(Boolean),
       directV1Url: directV1,
       hubSlotV1Url: hubSlotV1,
@@ -5203,6 +5202,7 @@ async function buildExternalApiEndpoints(req = null) {
     publicV1Url: publicOrigin ? `${publicOrigin}/v1` : '',
     swarmV1Url: `${preferredOrigin}/v1`,
     totalSwarmVramGb,
+    antiBanPacer: externalApiAntiBanPacer.getTelemetry(),
     slotToNode,
     nodeToSlot,
     machines
@@ -17672,6 +17672,24 @@ async function handleRequestInner(req, res) {
         const id = decodeURIComponent(pathname.slice('/api/evolve/issues/'.length));
         selfEvolve.deleteIssue(id);
         return sendJson(res, 200, { ok: true, selfEvolve: selfEvolve.getPublicState() });
+      }
+      if (req.method === 'POST' && /^\/api\/evolve\/review\/[^/]+\/approve$/.test(pathname)) {
+        const issueId = decodeURIComponent(pathname.split('/')[4] || '');
+        try {
+          const out = await selfEvolve.approveReviewAndMerge(issueId);
+          return sendJson(res, out?.ok === false ? 400 : 200, { ...out, selfEvolve: selfEvolve.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message, selfEvolve: selfEvolve.getPublicState() });
+        }
+      }
+      if (req.method === 'POST' && /^\/api\/evolve\/review\/[^/]+\/discard$/.test(pathname)) {
+        const issueId = decodeURIComponent(pathname.split('/')[4] || '');
+        try {
+          const out = await selfEvolve.discardReview(issueId);
+          return sendJson(res, out?.ok === false ? 400 : 200, { ...out, selfEvolve: selfEvolve.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err.message, selfEvolve: selfEvolve.getPublicState() });
+        }
       }
       if (req.method === 'POST' && pathname === '/api/self-evolve/self-control') {
         const body = await readJsonBody(req).catch(() => ({}));
