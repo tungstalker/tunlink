@@ -1387,7 +1387,7 @@ export function buildLinuxRdpLaunchArgs({
     '/cert:ignore',
     '/dynamic-resolution',
     '+clipboard',
-    '/gfx:avc444',
+    '/gfx',
     `/t:TunLink — ${cleanTitle}`
   ];
 }

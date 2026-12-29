@@ -260,7 +260,7 @@ test('Linux RDP launch args use /from-stdin (never /p:), integrations.mjs, GTK w
     '/cert:ignore',
     '/dynamic-resolution',
     '+clipboard',
-    '/gfx:avc444',
+    '/gfx',
     '/t:TunLink — tungstalker-ubuntu24'
   ]);
   assert.ok(!args.some((a) => a.startsWith('/p:')));
@@ -268,7 +268,7 @@ test('Linux RDP launch args use /from-stdin (never /p:), integrations.mjs, GTK w
   const integrationsSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'integrations.mjs'), 'utf8');
   assert.match(integrationsSrc, /\['xfreerdp3', 'xfreerdp'\]/);
   assert.match(integrationsSrc, /\/from-stdin/);
-  assert.match(integrationsSrc, /\/gfx:avc444/);
+  assert.match(integrationsSrc, /\/gfx/);
   assert.match(integrationsSrc, /FREERDP_NOT_INSTALLED/);
   assert.match(integrationsSrc, /cmdkey\.exe/);
   assert.match(integrationsSrc, /mstsc\.exe/);
@@ -276,7 +276,7 @@ test('Linux RDP launch args use /from-stdin (never /p:), integrations.mjs, GTK w
   const gtkPy = fs.readFileSync(path.join(ROOT_DIR, 'desktop', 'linux', 'tunlink-desktop-gtk.py'), 'utf8');
   assert.match(gtkPy, /shutil\.which\("xfreerdp3"\) or shutil\.which\("xfreerdp"\)/);
   assert.match(gtkPy, /\/from-stdin/);
-  assert.match(gtkPy, /\/gfx:avc444/);
+  assert.match(gtkPy, /\/gfx/);
 
   const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
   assert.match(indexHtml, /id="btn-remote-now"/);

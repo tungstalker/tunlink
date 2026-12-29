@@ -490,7 +490,7 @@ def launch_native_rdp(host, port, username="", password="", target_name=""):
     args.append("/d:")
     if clean_pass:
         args.append("/from-stdin")
-    args.extend(["/cert:ignore", "/dynamic-resolution", "+clipboard", "/gfx:avc444", f"/t:TunLink — {clean_title}"])
+    args.extend(["/cert:ignore", "/dynamic-resolution", "+clipboard", "/gfx", f"/t:TunLink — {clean_title}"])
     proc = subprocess.Popen(
         args,
         stdin=subprocess.PIPE if clean_pass else subprocess.DEVNULL,

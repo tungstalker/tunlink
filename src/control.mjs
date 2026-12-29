@@ -705,7 +705,7 @@ export async function openRdpClient(host, port = 3389, { username = '', password
         '/cert:ignore',
         '/dynamic-resolution',
         '+clipboard',
-        '/gfx:avc444',
+        '/gfx',
         `/t:TunLink — ${cleanTitle}`
       ];
       const child = spawn(freerdpBin, args, {

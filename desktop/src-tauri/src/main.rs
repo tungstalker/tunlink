@@ -1136,7 +1136,7 @@ fn launch_native_rdp(
                 "/cert:ignore",
                 "/dynamic-resolution",
                 "+clipboard",
-                "/gfx:avc444",
+                "/gfx",
                 &format!("/t:TunLink — {}", title),
             ])
             .stdout(Stdio::null())
