@@ -8157,14 +8157,16 @@ export class SwarmOrchestrator {
             triedNodeIds.clear();
             if (planHeal.nextSubtaskType) sub.subtaskType = planHeal.nextSubtaskType;
             if (typeof planHeal.bypassCodeEditGate === 'boolean') sub.bypassCodeEditGate = planHeal.bypassCodeEditGate;
-            if (planHeal.nextNodeId && planHeal.nextNodeId !== sub.targetNodeId) {
-              sub.retriedFrom = sub.retriedFrom || `${sub.targetNodeName} (${sub.engine})`;
-              sub.targetNodeId = planHeal.nextNodeId;
-              sub.targetNodeName = planHeal.nextNodeName || planHeal.nextNodeId;
-            }
-            if (planHeal.nextEngine && planHeal.nextEngine !== sub.engine) {
-              sub.retriedFrom = sub.retriedFrom || `${sub.targetNodeName} (${sub.engine})`;
-              sub.engine = planHeal.nextEngine;
+            if (!isShellExecutionSubtask(sub)) {
+              if (planHeal.nextNodeId && planHeal.nextNodeId !== sub.targetNodeId) {
+                sub.retriedFrom = sub.retriedFrom || `${sub.targetNodeName} (${sub.engine})`;
+                sub.targetNodeId = planHeal.nextNodeId;
+                sub.targetNodeName = planHeal.nextNodeName || planHeal.nextNodeId;
+              }
+              if (planHeal.nextEngine && planHeal.nextEngine !== sub.engine) {
+                sub.retriedFrom = sub.retriedFrom || `${sub.targetNodeName} (${sub.engine})`;
+                sub.engine = planHeal.nextEngine;
+              }
             }
             if (planHeal.nextModel) {
               sub.model = planHeal.nextModel;
@@ -8571,7 +8573,7 @@ export class SwarmOrchestrator {
                   if (sub.status === 'done') break;
                 }
               }
-              if ((sub.engine === 'computer-control' || sub.engine === 'browser-control' || sub.engine === 'shell') && attempt < maxRetries) {
+              if ((sub.engine === 'computer-control' || sub.engine === 'browser-control') && attempt < maxRetries) {
                 const localNode = roster.find((r) => r.nodeId === sub.targetNodeId && r.ollamaAvailable)
                   || desktopNodes.find((d) => d.ollamaAvailable);
                 if (localNode) {
@@ -8591,7 +8593,7 @@ export class SwarmOrchestrator {
                   continue;
                 }
               }
-              const canRetry = attempt < maxRetries && sub.engine !== 'android-agent' && sub.engine !== 'computer-control' && sub.engine !== 'vm-agent';
+              const canRetry = attempt < maxRetries && !isShellExecutionSubtask(sub) && sub.engine !== 'android-agent' && sub.engine !== 'computer-control' && sub.engine !== 'vm-agent';
               if (canRetry) {
                 const fallbackCands = desktopNodes
                   .filter((d) => !triedNodeIds.has(d.nodeId) && (sub.engine !== 'local-ai' || d.ollamaAvailable))

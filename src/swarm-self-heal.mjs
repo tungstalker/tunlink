@@ -243,6 +243,31 @@ export function planSelfHealRecovery({
   const curEngine = String(sub?.engine || '').toLowerCase();
   const curModel = String(sub?.model || '');
   const cleanReason = String(reasonRaw || 'không rõ').replace(/\s+/g, ' ').trim().slice(0, 500);
+
+  // Shell subtasks are OS/host-bound: never reroute to another machine or OS (e.g. Linux -> Windows)
+  if (curEngine === 'shell' || sub?.subtaskType === 'shell_command') {
+    const strategyKey = `shell-same-node-retry:${curNodeId}:${healRound}`;
+    if (healRound >= maxSelfHeal || triedStrategies.has(strategyKey)) {
+      return {
+        canRetry: false,
+        circuitBroken: true,
+        errorCode,
+        summary: formatSelfHealSummary({ errorCode, reasonRaw, history, maxSelfHeal })
+      };
+    }
+    return {
+      canRetry: true,
+      errorCode,
+      strategy: 'shell-same-node-retry',
+      strategyKey,
+      nextNodeId: curNodeId,
+      nextNodeName: sub?.targetNodeName || '',
+      nextEngine: 'shell',
+      nextModel: curModel,
+      detail: `Giữ nguyên máy ${sub?.targetNodeName || curNodeId} (shell) để thử lại cùng OS (${healRound + 1}/${maxSelfHeal})`,
+      repairPromptNote: `[TỰ KHẮC PHỤC shell cùng máy vòng ${healRound + 1}/${maxSelfHeal}] Lần trước lỗi: ${cleanReason}. Giữ nguyên máy đích và sửa lệnh cho đúng.`
+    };
+  }
   const desktopRoster = (Array.isArray(roster) ? roster : []).filter(
     (r) => r && r.online !== false && r.deviceType !== 'mobile' && r.platform !== 'android'
   );

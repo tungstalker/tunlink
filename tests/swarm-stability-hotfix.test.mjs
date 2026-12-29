@@ -24,6 +24,7 @@ import { ActivityMatrix } from '../src/activity-matrix.mjs';
 import { runShell, runShellWithProgress } from '../src/executor.mjs';
 import { AiPoolManager } from '../src/ai-pool.mjs';
 import { SwarmOrchestrator } from '../src/swarm.mjs';
+import { planSelfHealRecovery } from '../src/swarm-self-heal.mjs';
 import { CircuitBreakerRegistry, apiProviderKey } from '../src/circuit-breaker.mjs';
 
 function makeTempDir(prefix = 'tunlink-hotfix-') {
@@ -653,5 +654,35 @@ describe('6. 21:32 Regression Guards (Strict Shell Pinning & Zero-Hang Synthesis
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
+  });
+
+  it('never reroutes Linux shell subtask to Windows peer during self-heal', () => {
+    const sub = { id: 'w2', title: 'Read discovery log', engine: 'shell', targetNodeId: 'node-3080', targetNodeName: 'tun-ubun-3080', subtaskType: 'shell_command' };
+    const plan0 = planSelfHealRecovery({
+      errorCode: 'AUTO_REAPED',
+      reasonRaw: 'exit 1',
+      sub,
+      roster: makeMockNodes(),
+      hostNodeId: 'node-3080',
+      triedNodes: new Set(['node-3080']),
+      healRound: 0
+    });
+    assert.equal(plan0.canRetry, true);
+    assert.equal(plan0.nextNodeId, 'node-3080');
+    assert.equal(plan0.nextEngine, 'shell');
+    assert.notEqual(plan0.nextNodeId, 'node-3070');
+
+    const plan1 = planSelfHealRecovery({
+      errorCode: 'GENERIC',
+      reasonRaw: 'exit 1',
+      sub,
+      roster: makeMockNodes(),
+      hostNodeId: 'node-3080',
+      triedNodes: new Set(['node-3080']),
+      triedStrategies: new Set([plan0.strategyKey]),
+      healRound: 1,
+      maxSelfHeal: 1
+    });
+    assert.equal(plan1.canRetry, false);
   });
 });
