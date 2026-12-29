@@ -76,10 +76,21 @@ import {
   createExplorerDir,
   renameExplorerEntry,
   deleteExplorerEntry,
+  moveExplorerEntry,
+  classifyMacFsError,
   saveStreamToDirectory,
   resolveAbsoluteFile
 } from './explorer.mjs';
-import { runTerminalCommand } from './terminal.mjs';
+import { runTerminalCommand, handleTerminalPtyWsUpgrade } from './terminal.mjs';
+import {
+  auditMacOsReadiness,
+  runMacAutoFix,
+  scanMacVolumes,
+  runMacNonInteractiveSudo,
+  buildMacBootstrapFullCommand,
+  MACOS_TCC_DEEP_LINKS
+} from './macos-node.mjs';
+import { MacVncTunnelManager } from './macos-vnc-tunnel.mjs';
 import { BridgeManager } from './bridge.mjs';
 import { AutoUpdater, compareSemver } from './updater.mjs';
 import {
@@ -335,6 +346,9 @@ import {
   isPeerScopeAllowed,
   getPeerGrantedScopes,
   VM_AUTH_SCOPES,
+  FULL_CONTROL_SCOPE_BUNDLE,
+  FULL_CONTROL_SCOPES,
+  buildOsPermissionError,
   isTrustedPortalOriginValue,
   isLocalOriginRestrictedPath
 } from './control-acl.mjs';
@@ -532,7 +546,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.263';
+let APP_VERSION = '5.25.264';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -4581,6 +4595,10 @@ const wsEventHub = new WsEventHub({
 });
 
 const ACCESS_SCOPE_OS_LABELS = {
+  [FULL_CONTROL_SCOPE_BUNDLE]: 'Toàn quyền vận hành (Terminal + Sudo + Ổ cứng + Remote)',
+  'remote_terminal_sudo': 'Remote Terminal & Sudo không cần mật khẩu',
+  'storage_full_access': 'Toàn quyền ổ cứng & ổ gắn ngoài (/Volumes/*)',
+  'remote_desktop_power': 'Điều khiển màn hình (VNC/RustDesk) & nguồn điện',
   'remote.rustdesk': 'Điều khiển từ xa qua RustDesk',
   'remote.crossdesk': 'Điều khiển từ xa qua CrossDesk',
   'remote.rdp': 'Điều khiển từ xa qua RDP (60 FPS)',
@@ -4610,6 +4628,7 @@ const accessRequestManager = new AccessRequestManager({
   }
 });
 accessRequestManager.startSweep();
+const macVncTunnels = new MacVncTunnelManager();
 
 // =========================================================
 // TunLink Connect & Integration Hub
@@ -13856,6 +13875,9 @@ async function handleRequestInner(req, res) {
       (pathname.startsWith('/api/nodes/') && pathname.endsWith('/reprovision-remote')) ||
       (pathname.startsWith('/api/nodes/') && pathname.includes('/image-engine/')) ||
       pathname.startsWith('/api/image-engine/') ||
+      pathname.startsWith('/api/macos/') ||
+      pathname.startsWith('/api/mesh/macos/') ||
+      pathname === '/api/mesh/fs/move' ||
       pathname === '/api/customizations' ||
       pathname.startsWith('/api/customizations/') ||
       pathname === '/api/guide' ||
@@ -13934,6 +13956,9 @@ async function handleRequestInner(req, res) {
       }
       if (!webCtx.ok && (pathname === '/api/gpu/fan' || pathname.startsWith('/api/image-engine/')) && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-node-api', controlDenied: false };
+      }
+      if (!webCtx.ok && ['/api/macos/readiness', '/api/macos/volumes', '/api/macos/autofix', '/api/macos/storage-target'].includes(pathname) && isSwarmPeerAuthorized(req)) {
+        webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-macos-api', controlDenied: false };
       }
       if (!webCtx.ok && req.method === 'POST' && pathname.startsWith('/api/nodes/') && (pathname.endsWith('/remote-launch') || pathname.includes('/image-engine/')) && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-remote-launch', controlDenied: false };
@@ -20042,12 +20067,18 @@ async function handleRequestInner(req, res) {
           return sendJson(res, 503, { ok: false, code: 'TARGET_OFFLINE', error: `Máy "${resolved.node?.nodeName || toNodeId}" hiện đang Offline.` });
         }
 
+        const reqTailscaleIp = await getLocalTailscaleIpBestEffort().catch(() => '');
+        const reqScopes = (scope === FULL_CONTROL_SCOPE_BUNDLE || scope === 'control.all')
+          ? [...FULL_CONTROL_SCOPES]
+          : (Array.isArray(body.scopes) && body.scopes.length > 0 ? body.scopes : [scope]);
         const created = accessRequestManager.createRequest({
           from_node_id: config.nodeId,
           from_node_name: config.nodeName || config.nodeId,
+          from_tailscale_ip: reqTailscaleIp || '',
           to_node_id: resolved.node.nodeId,
           to_node_name: resolved.node.nodeName || resolved.node.nodeId,
           scope,
+          scopes: reqScopes,
           remember_grant: rememberGrant
         });
         if (!created.ok) {
@@ -20146,15 +20177,18 @@ async function handleRequestInner(req, res) {
           if (updated.status === 'approved') {
             const approvedScopes = Array.isArray(body.scopes) && body.scopes.length > 0
               ? body.scopes
-              : (updated.scope && updated.scope.startsWith('vm:') ? [updated.scope] : null);
+              : (updated.scope && updated.scope.startsWith('vm:')
+                ? [updated.scope]
+                : [FULL_CONTROL_SCOPE_BUNDLE, ...FULL_CONTROL_SCOPES]);
             const approvedTtl = Number(body.ttlMs) > 0 ? Number(body.ttlMs) : undefined;
             grantPeerControl(config, {
               nodeId: updated.from_node_id,
               nodeName: updated.from_node_name,
               grantedBy: 'access-request',
               allowSwarmSibling: true,
+              fullAdmin: true,
               remember: Boolean(updated.remember_grant),
-              ...(approvedScopes ? { scopes: approvedScopes } : {}),
+              scopes: approvedScopes,
               ...(approvedTtl ? { ttlMs: approvedTtl } : {})
             });
             saveConfig(config);
@@ -23427,6 +23461,8 @@ async function handleRequestInner(req, res) {
         let execOut;
         if (process.platform === 'linux') {
           execOut = await runLinuxAdminCommand(command, body.sudoPassword || '', timeoutMs, { dataDir: DATA_DIR }).catch((e) => ({ ok: false, error: e?.message || String(e), exitCode: 1 }));
+        } else if (process.platform === 'darwin') {
+          execOut = await runMacNonInteractiveSudo(command, { timeoutMs }).catch((e) => ({ ok: false, error: e?.message || String(e), exitCode: 1 }));
         } else if (process.platform === 'win32') {
           try {
             const { stdout, stderr } = await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', command], { timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
@@ -23452,7 +23488,8 @@ async function handleRequestInner(req, res) {
           exitCode,
           ok: Boolean(execOut?.ok)
         });
-        return sendJson(res, execOut?.ok ? 200 : 500, { ...execOut, exitCode });
+        const httpStatus = execOut?.ok ? 200 : (execOut?.code === 'OS_PERMISSION_MISSING' ? 412 : 500);
+        return sendJson(res, httpStatus, { ...execOut, exitCode });
       }
 
       if (req.method === 'POST' && pathname.startsWith('/api/nodes/') && pathname.endsWith('/exec-admin')) {
@@ -23471,14 +23508,16 @@ async function handleRequestInner(req, res) {
           const hubPeer = hubNodeId && hubNodeId !== config.nodeId ? config.trustedPeers?.[hubNodeId] : null;
           if (hubPeer) {
             try {
-              const hr = req.method === 'GET'
-                ? await peerFetch({ isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null }, `/api/gpu/fan`, { timeoutMs: 8000 })
-                : await peerFetch({ isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null }, `/api/mesh/gpu/fan?nodeId=${encodeURIComponent(targetId)}`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ ...body0, targetNodeId: targetId }),
-                    timeoutMs: 8000
-                  });
+              const hr = await peerFetch(
+                { isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null },
+                `/api/nodes/${encodeURIComponent(targetId)}/exec-admin`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ command, timeoutMs: body.timeoutMs, sudoPassword: body.sudoPassword || '' }),
+                  timeoutMs: Math.min(185_000, (Number(body.timeoutMs) || 60_000) + 5000)
+                }
+              );
               return sendJson(res, hr.status, await safeParseJsonResponse(hr));
             } catch (err) {
               return sendJson(res, 502, { ok: false, error: 'Lỗi kết nối Swarm Hub: ' + (err?.message || 'network') });
@@ -23492,9 +23531,12 @@ async function handleRequestInner(req, res) {
           return sendJson(res, 403, { ok: false, code: 'CONTROL_PERMISSION_REQUIRED', error: 'Peer gọi không có quyền fullAdmin.' });
         }
         if (resolved.isSelf) {
+          const reqTimeoutMs = Math.max(1000, Math.min(180_000, Number(body.timeoutMs) || 60_000));
           const out = process.platform === 'linux'
-            ? await runLinuxAdminCommand(command, body.sudoPassword || '', Number(body.timeoutMs) || 60_000, { dataDir: DATA_DIR }).catch((e) => ({ ok: false, error: e.message, exitCode: 1 }))
-            : await execFileAsync(process.platform === 'win32' ? 'powershell.exe' : '/bin/bash', process.platform === 'win32' ? ['-NoProfile', '-Command', command] : ['-c', command], { timeout: Number(body.timeoutMs) || 60_000 }).then((r) => ({ ok: true, stdout: r.stdout, stderr: r.stderr, exitCode: 0 })).catch((e) => ({ ok: false, stdout: e.stdout || '', stderr: e.stderr || e.message, exitCode: Number(e.code) || 1 }));
+            ? await runLinuxAdminCommand(command, body.sudoPassword || '', reqTimeoutMs, { dataDir: DATA_DIR }).catch((e) => ({ ok: false, error: e.message, exitCode: 1 }))
+            : (process.platform === 'darwin'
+              ? await runMacNonInteractiveSudo(command, { timeoutMs: reqTimeoutMs }).catch((e) => ({ ok: false, error: e.message, exitCode: 1 }))
+              : await execFileAsync(process.platform === 'win32' ? 'powershell.exe' : '/bin/bash', process.platform === 'win32' ? ['-NoProfile', '-Command', command] : ['-c', command], { timeout: reqTimeoutMs }).then((r) => ({ ok: true, stdout: r.stdout, stderr: r.stderr, exitCode: 0 })).catch((e) => ({ ok: false, stdout: e.stdout || '', stderr: e.stderr || e.message, exitCode: Number(e.code) || 1 })));
           appendAdminAuditLog({
             action: 'exec-admin',
             callerNodeId: _admAuth.isLocal ? config.nodeId : (_admAuth.peerNodeId || ''),
@@ -23504,7 +23546,7 @@ async function handleRequestInner(req, res) {
             exitCode: out.exitCode ?? (out.ok ? 0 : 1),
             ok: Boolean(out.ok)
           });
-          return sendJson(res, out.ok ? 200 : 500, out);
+          return sendJson(res, out.ok ? 200 : (out.code === 'OS_PERMISSION_MISSING' ? 412 : 500), out);
         }
         if (!resolved.node?.online) return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
         let targetAllowed = false;
@@ -25524,6 +25566,245 @@ async function handleRequestInner(req, res) {
           body: JSON.stringify({ path: body.path })
         });
         return sendJson(res, remoteRes.status, await remoteRes.json());
+      }
+
+      if (req.method === 'POST' && pathname === '/api/mesh/fs/move') {
+        const body = await readJsonBody(req);
+        const resolved = findLinkedTarget(body.targetNodeId || config.nodeId, null);
+        if (!resolved) return sendJson(res, 404, { error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          try {
+            const moved = await moveExplorerEntry(body.srcPath, body.dstPath);
+            return sendJson(res, 200, { ok: true, ...moved });
+          } catch (err) {
+            const macErr = classifyMacFsError(err, body.dstPath || body.srcPath);
+            if (macErr) return sendJson(res, 412, { ok: false, ...macErr, error: macErr.error });
+            return sendJson(res, 400, { ok: false, error: err?.message || 'Không di chuyển được tệp.' });
+          }
+        }
+        if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/fs/move', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ srcPath: body.srcPath, dstPath: body.dstPath })
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json().catch(() => ({ ok: remoteRes.ok })));
+      }
+
+      // === MACOS NODE READINESS, VOLUMES, STORAGE TARGET & SSH+TAILSCALE VNC TUNNEL ===
+      if (req.method === 'GET' && (pathname === '/api/macos/readiness' || pathname === '/api/mesh/macos/readiness')) {
+        const targetNodeId = pathname === '/api/mesh/macos/readiness'
+          ? (url.searchParams.get('nodeId') || config.nodeId)
+          : config.nodeId;
+        const resolved = findLinkedTarget(targetNodeId, null);
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const audit = await auditMacOsReadiness({
+            platform: process.platform,
+            appDir: ROOT_DIR
+          });
+          return sendJson(res, 200, {
+            ok: true,
+            nodeId: config.nodeId,
+            nodeName: config.nodeName,
+            macosStorage: config.macosStorage || null,
+            ...audit
+          });
+        }
+        if (!resolved.node?.online) return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/macos/readiness', { timeoutMs: 15000 });
+        return sendJson(res, remoteRes.status, await remoteRes.json().catch(() => ({ ok: false, error: 'Phản hồi không hợp lệ.' })));
+      }
+
+      if (req.method === 'POST' && (pathname === '/api/macos/autofix' || pathname === '/api/mesh/macos/autofix')) {
+        const _macAuth = isLocalRequest(req) ? { isLocal: true, peerNodeId: '' } : authenticatePeer(req);
+        if (pathname === '/api/macos/autofix' && !_macAuth.isLocal && !isPeerControlAllowed(config, _macAuth.peerNodeId)) {
+          return sendJson(res, 403, { ok: false, code: 'CONTROL_PERMISSION_REQUIRED', error: 'Chưa có quyền điều khiển máy macOS này.' });
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const targetNodeId = pathname === '/api/mesh/macos/autofix'
+          ? (body.targetNodeId || config.nodeId)
+          : config.nodeId;
+        const resolved = findLinkedTarget(targetNodeId, null);
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const fixRes = await runMacAutoFix({
+            action: body.action || 'all',
+            target: body.target || '',
+            platform: process.platform,
+            appDir: ROOT_DIR
+          });
+          return sendJson(res, fixRes.ok ? 200 : 400, fixRes);
+        }
+        if (!resolved.node?.online) return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/macos/autofix', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: body.action || 'all', target: body.target || '' }),
+          timeoutMs: 60000
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json().catch(() => ({ ok: false, error: 'Phản hồi không hợp lệ.' })));
+      }
+
+      if (req.method === 'GET' && (pathname === '/api/macos/volumes' || pathname === '/api/mesh/macos/volumes')) {
+        const targetNodeId = pathname === '/api/mesh/macos/volumes'
+          ? (url.searchParams.get('nodeId') || config.nodeId)
+          : config.nodeId;
+        const includeOsRoot = url.searchParams.get('includeOsRoot') !== '0';
+        const resolved = findLinkedTarget(targetNodeId, null);
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          const volumes = process.platform === 'darwin'
+            ? scanMacVolumes({ platform: 'darwin', includeOsRoot })
+            : [];
+          return sendJson(res, 200, {
+            ok: true,
+            nodeId: config.nodeId,
+            platform: process.platform,
+            macosStorage: config.macosStorage || null,
+            volumes
+          });
+        }
+        if (!resolved.node?.online) return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, `/api/macos/volumes?includeOsRoot=${includeOsRoot ? '1' : '0'}`, { timeoutMs: 12000 });
+        return sendJson(res, remoteRes.status, await remoteRes.json().catch(() => ({ ok: false, error: 'Phản hồi không hợp lệ.' })));
+      }
+
+      if (req.method === 'POST' && (pathname === '/api/macos/storage-target' || pathname === '/api/mesh/macos/storage-target')) {
+        const _macAuth = isLocalRequest(req) ? { isLocal: true, peerNodeId: '' } : authenticatePeer(req);
+        if (pathname === '/api/macos/storage-target' && !_macAuth.isLocal && !isPeerControlAllowed(config, _macAuth.peerNodeId)) {
+          return sendJson(res, 403, { ok: false, code: 'CONTROL_PERMISSION_REQUIRED', error: 'Chưa có quyền điều khiển máy macOS này.' });
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const targetNodeId = pathname === '/api/mesh/macos/storage-target'
+          ? (body.targetNodeId || config.nodeId)
+          : config.nodeId;
+        const resolved = findLinkedTarget(targetNodeId, null);
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy.' });
+        if (resolved.isSelf) {
+          if (process.platform !== 'darwin') {
+            return sendJson(res, 400, { ok: false, error: 'Cấu hình lưu trữ /Volumes/* chỉ áp dụng trên máy macOS.' });
+          }
+          const mountPoint = String(body.mountPoint || '').trim();
+          const target = String(body.target || 'all').trim().toLowerCase();
+          if (!mountPoint) return sendJson(res, 400, { ok: false, error: 'Thiếu mountPoint.' });
+          const volumes = scanMacVolumes({ platform: 'darwin', includeOsRoot: true });
+          const matchedVol = volumes.find((v) => v.mountPoint === mountPoint);
+          if (!matchedVol) {
+            return sendJson(res, 400, { ok: false, error: `Không tìm thấy ổ đĩa tại "${mountPoint}" (có thể đã bị rút nóng).` });
+          }
+          if (matchedVol.ntfsReadOnly || (/ntfs/i.test(String(matchedVol.fileSystem || '')) && !matchedVol.writable)) {
+            return sendJson(res, 400, {
+              ok: false,
+              code: 'MACOS_NTFS_READONLY',
+              error: `Ổ "${matchedVol.volumeName || matchedVol.mountPoint}" định dạng NTFS (chỉ đọc trên macOS). Hãy định dạng sang APFS/exFAT hoặc cài driver NTFS ghi trước khi chọn.`
+            });
+          }
+          if (!matchedVol.writable) {
+            const macErr = buildOsPermissionError(['full_disk_access', 'removable_volumes'], {
+              error: `Không có quyền ghi vào ổ "${matchedVol.volumeName || matchedVol.mountPoint}". Hãy bật Full Disk Access / Files & Folders trong System Settings.`,
+              tccLinks: MACOS_TCC_DEEP_LINKS
+            });
+            return sendJson(res, 412, { ok: false, ...macErr });
+          }
+          const baseRoot = mountPoint === '/'
+            ? path.join(os.homedir(), 'ModelAI')
+            : path.join(mountPoint, 'TunLink-AI');
+          const nextStorage = {
+            mountPoint,
+            volumeName: matchedVol.volumeName || matchedVol.mountPoint,
+            fileSystem: matchedVol.fileSystem || 'Unknown',
+            ...(config.macosStorage || {})
+          };
+          const dirsToCreate = [];
+          if (target === 'all' || target === 'models') {
+            nextStorage.modelsDir = path.join(baseRoot, 'models');
+            nextStorage.ollamaModelsDir = path.join(baseRoot, 'models', 'ollama');
+            nextStorage.hfHomeDir = path.join(baseRoot, 'models', 'huggingface');
+            dirsToCreate.push(nextStorage.modelsDir, nextStorage.ollamaModelsDir, nextStorage.hfHomeDir);
+          }
+          if (target === 'all' || target === 'comfyui') {
+            nextStorage.comfyDir = path.join(baseRoot, 'comfyui');
+            dirsToCreate.push(nextStorage.comfyDir);
+            config.imageEngine = { ...(config.imageEngine || {}), installDir: nextStorage.comfyDir };
+          }
+          if (target === 'all' || target === 'backup') {
+            nextStorage.backupDir = path.join(baseRoot, 'backup');
+            dirsToCreate.push(nextStorage.backupDir);
+          }
+          try {
+            for (const d of dirsToCreate) fs.mkdirSync(d, { recursive: true });
+          } catch (err) {
+            const macErr = classifyMacFsError(err, baseRoot);
+            if (macErr) return sendJson(res, 412, { ok: false, ...macErr });
+            return sendJson(res, 500, { ok: false, error: err?.message || 'Không tạo được thư mục lưu trữ.' });
+          }
+          config.macosStorage = nextStorage;
+          saveConfig(config);
+          return sendJson(res, 200, { ok: true, target, macosStorage: nextStorage, volume: matchedVol });
+        }
+        if (!resolved.node?.online) return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+        const remoteRes = await peerFetch(resolved, '/api/macos/storage-target', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mountPoint: body.mountPoint, target: body.target || 'all' }),
+          timeoutMs: 15000
+        });
+        return sendJson(res, remoteRes.status, await remoteRes.json().catch(() => ({ ok: false, error: 'Phản hồi không hợp lệ.' })));
+      }
+
+      if (req.method === 'GET' && pathname === '/api/macos/vnc-tunnel/list') {
+        return sendJson(res, 200, { ok: true, tunnels: macVncTunnels.listTunnels() });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/macos/vnc-tunnel/open') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const targetNodeId = String(body.targetNodeId || config.nodeId).trim();
+        const resolved = findLinkedTarget(targetNodeId, null);
+        if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
+        if (!resolved.isSelf) {
+          if (!resolved.node?.online) return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+          let controlGranted = false;
+          try {
+            const aclRes = await peerFetch(resolved, '/api/control-acl/status', { timeoutMs: 4000 });
+            if (aclRes.ok) {
+              const aclData = await aclRes.json().catch(() => ({}));
+              controlGranted = aclData.allowed === true && aclData.control_granted !== false;
+            }
+          } catch {}
+          if (!controlGranted) {
+            return sendJson(res, 403, {
+              ok: false,
+              code: 'CONTROL_PERMISSION_REQUIRED',
+              targetNodeId: resolved.node.nodeId,
+              targetNodeName: resolved.node.nodeName,
+              error: 'Cần xin cấp quyền hoặc nhập Mã PIN của máy đích trước khi mở kết nối VNC.'
+            });
+          }
+        }
+        const preferredHost = resolved.isSelf
+          ? '127.0.0.1'
+          : String(resolved.node?.tailscaleIp || resolved.peer?.tailscaleIp || resolved.node?.lanIp || resolved.peer?.lanIp || '').trim();
+        const vncPort = Number(body.vncPort || resolved.node?.rdp?.port || 5900) || 5900;
+        const sshPort = Number(body.sshPort || 22) || 22;
+        const sshUser = String(body.sshUser || resolved.node?.sshUser || resolved.peer?.sshUser || '').trim();
+        const out = await macVncTunnels.openTunnel({
+          targetNodeId: resolved.isSelf ? config.nodeId : resolved.node.nodeId,
+          targetHost: preferredHost,
+          sshUser,
+          sshPort,
+          vncPort,
+          preferSsh: !resolved.isSelf && body.preferSsh !== false,
+          wsRelayTarget: { host: preferredHost || '127.0.0.1', port: vncPort }
+        });
+        return sendJson(res, out.ok ? 200 : 502, out);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/macos/vnc-tunnel/close') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const tunnelId = String(body.tunnelId || '').trim();
+        const closed = macVncTunnels.closeTunnel(tunnelId);
+        return sendJson(res, 200, { ok: true, closed });
       }
 
       if (req.method === 'GET' && pathname === '/api/mesh/fs/download') {
@@ -29110,15 +29391,17 @@ async function handleRequestInner(req, res) {
         }
         const unlockScopes = Array.isArray(body.scopes) && body.scopes.length > 0
           ? body.scopes
-          : (typeof body.scope === 'string' && body.scope.startsWith('vm:') ? [body.scope] : null);
+          : (typeof body.scope === 'string' && body.scope.startsWith('vm:')
+            ? [body.scope]
+            : [FULL_CONTROL_SCOPE_BUNDLE, ...FULL_CONTROL_SCOPES]);
         const unlockTtl = Number(body.ttlMs) > 0 ? Number(body.ttlMs) : undefined;
         const unlockRes = verifyControlPinAndGrant(config, {
           peerNodeId: auth.peerNodeId,
           peerNodeName: auth.peer?.nodeName || auth.peerNodeId,
           pin: body.pin || '',
-          ...(unlockScopes ? { scopes: unlockScopes } : {}),
+          scopes: unlockScopes,
           ...(unlockTtl ? { ttlMs: unlockTtl } : {}),
-          ...(typeof body.remember === 'boolean' ? { remember: body.remember } : {})
+          remember: body.remember !== false
         });
         if (!unlockRes.ok) {
           pairing.recordFailure(clientIp);
@@ -30054,12 +30337,18 @@ async function handleRequestInner(req, res) {
         if (!resolved) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
         if (resolved.isSelf) return sendJson(res, 200, { ok: true, granted: true, message: 'Máy hiện tại đã có toàn quyền VM.' });
         if (!resolved.node?.online) return sendJson(res, 503, { ok: false, error: 'Máy đích đang offline.' });
+        const reqTailscaleIp = await getLocalTailscaleIpBestEffort().catch(() => '');
+        const reqScopes = (scope === FULL_CONTROL_SCOPE_BUNDLE || scope === 'control.all')
+          ? [...FULL_CONTROL_SCOPES]
+          : (Array.isArray(body.scopes) && body.scopes.length > 0 ? body.scopes : [scope]);
         const created = accessRequestManager.createRequest({
           from_node_id: config.nodeId,
           from_node_name: config.nodeName || config.nodeId,
+          from_tailscale_ip: reqTailscaleIp || '',
           to_node_id: resolved.node.nodeId,
           to_node_name: resolved.node.nodeName || resolved.node.nodeId,
           scope,
+          scopes: reqScopes,
           remember_grant: rememberGrant
         });
         if (!created.ok) {
@@ -30390,6 +30679,17 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/fs/delete') {
         const body = await readJsonBody(req);
         return sendJson(res, 200, deleteExplorerEntry(body.path));
+      }
+      if (req.method === 'POST' && pathname === '/api/fs/move') {
+        const body = await readJsonBody(req);
+        try {
+          const moved = await moveExplorerEntry(body.srcPath, body.dstPath);
+          return sendJson(res, 200, { ok: true, ...moved });
+        } catch (err) {
+          const macErr = classifyMacFsError(err, body.dstPath || body.srcPath);
+          if (macErr) return sendJson(res, 412, { ok: false, ...macErr });
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Không di chuyển được tệp.' });
+        }
       }
       if (req.method === 'GET' && pathname === '/api/fs/download') {
         const f = resolveAbsoluteFile(url.searchParams.get('path') || '');
@@ -32510,6 +32810,7 @@ async function handleRequestInner(req, res) {
             .replace(/src="\/topology-flow\.js(?:\?[^"]*)?"/g, `src="/topology-flow.js?v=${verOf('topology-flow.js')}"`)
             .replace(/src="\/worklog-daily\.js(?:\?[^"]*)?"/g, `src="/worklog-daily.js?v=${verOf('worklog-daily.js')}"`)
             .replace(/src="\/failsafe-bar\.js(?:\?[^"]*)?"/g, `src="/failsafe-bar.js?v=${verOf('failsafe-bar.js')}"`)
+            .replace(/src="\/macos-panel\.js(?:\?[^"]*)?"/g, `src="/macos-panel.js?v=${verOf('macos-panel.js')}"`)
             .replace(/src="\/app\.js(?:\?[^"]*)?"/g, `src="/app.js?v=${verOf('app.js')}"`)
             .replace(/src="\/ext-api\.js(?:\?[^"]*)?"/g, `src="/ext-api.js?v=${verOf('ext-api.js')}"`)
             .replace(/src="\/model-lab\.js(?:\?[^"]*)?"/g, `src="/model-lab.js?v=${verOf('model-lab.js')}"`)
@@ -33261,6 +33562,52 @@ server.on('upgrade', async (req, socket, head) => {
       wsEventHub.handleUpgrade(req, socket, head);
       return;
     }
+    if (pathname === '/ws/vnc-tunnel') {
+      const peerOk = isSwarmPeerAuthorized(req);
+      const webOk = !peerOk ? Boolean(getWebAuthContext(req, pathname)?.ok) : false;
+      if (!peerOk && !webOk) {
+        try {
+          socket.write('HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden');
+          socket.destroy();
+        } catch {}
+        return;
+      }
+      const tunnelId = String(parsedUrl.searchParams.get('tunnelId') || '').trim();
+      macVncTunnels.handleWsUpgrade(req, socket, head, tunnelId);
+      return;
+    }
+    if (pathname === '/ws/terminal-pty') {
+      const peerOk = isSwarmPeerAuthorized(req);
+      const webOk = !peerOk ? Boolean(getWebAuthContext(req, pathname)?.ok) : false;
+      if (!peerOk && !webOk) {
+        try {
+          socket.write('HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden');
+          socket.destroy();
+        } catch {}
+        return;
+      }
+      if (peerOk) {
+        const auth = authenticatePeer(req);
+        if (!auth.isLocal && !isPeerControlAllowed(config, auth.peerNodeId)) {
+          try {
+            socket.write('HTTP/1.1 403 Forbidden\r\nContent-Length: 17\r\nConnection: close\r\n\r\nControl Forbidden');
+            socket.destroy();
+          } catch {}
+          return;
+        }
+      }
+      const reqNodeId = String(parsedUrl.searchParams.get('nodeId') || '').trim();
+      if (reqNodeId && reqNodeId !== config.nodeId) {
+        try {
+          socket.write('HTTP/1.1 400 Bad Request\r\nContent-Length: 27\r\nConnection: close\r\n\r\nRemote PTY not supported');
+          socket.destroy();
+        } catch {}
+        return;
+      }
+      const reqCwd = String(parsedUrl.searchParams.get('cwd') || '').trim();
+      handleTerminalPtyWsUpgrade(req, socket, head, { cwd: reqCwd });
+      return;
+    }
     if (pathname === '/ws/remote-tcp-tunnel') {
       const peerOk = isSwarmPeerAuthorized(req);
       const webOk = !peerOk ? Boolean(getWebAuthContext(req, pathname)?.ok) : false;
@@ -33273,7 +33620,7 @@ server.on('upgrade', async (req, socket, head) => {
       }
       const targetNodeId = String(parsedUrl.searchParams.get('targetNodeId') || '').trim();
       const service = String(parsedUrl.searchParams.get('service') || '').trim().toLowerCase();
-      if (!targetNodeId || !['rdp', 'glass'].includes(service)) {
+      if (!targetNodeId || !['rdp', 'glass', 'vnc'].includes(service)) {
         try {
           socket.write('HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Request');
           socket.destroy();
@@ -33315,9 +33662,11 @@ server.on('upgrade', async (req, socket, head) => {
       const host = resolved.isSelf
         ? '127.0.0.1'
         : String(resolved.node?.lanIp || resolved.peer?.lanIp || resolved.node?.tailscaleIp || resolved.peer?.tailscaleIp || '').trim();
-      const port = service === 'rdp'
-        ? Number(resolved.node?.rdp?.port || (resolved.node?.platform === 'darwin' ? 5900 : 3389))
-        : Number(resolved.node?.glass?.port || 8080);
+      const port = service === 'vnc'
+        ? Number(resolved.node?.rdp?.port || 5900)
+        : (service === 'rdp'
+          ? Number(resolved.node?.rdp?.port || (resolved.node?.platform === 'darwin' ? 5900 : 3389))
+          : Number(resolved.node?.glass?.port || 8080));
       handleTcpTunnelUpgrade(req, socket, head, { host, port });
       return;
     }
@@ -34054,6 +34403,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { swarm.checkpointActiveJobsForShutdown?.(); } catch {}
     try { agentTunnel.stop(); } catch {}
     try { accessRequestManager.stopSweep(); } catch {}
+    try { macVncTunnels.closeAll(); } catch {}
     try { wsEventHub.closeAll(); } catch {}
     try { discovery.stop(); } catch {}
     try { stopLocalVoiceWorker(); } catch {}

@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.254</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.264</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -194,7 +194,7 @@
         <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
           <div class="brand-title-row">
-            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.254</span></h1>
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.264</span></h1>
             <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
@@ -479,6 +479,9 @@
               </section>
             </div>
 
+            <!-- macOS Setup & Readiness Checklist (shown only when active node is darwin) -->
+            <section id="macos-readiness-card" class="card macos-readiness-card hidden"></section>
+
             <!-- VIEW A-1: Interactive 9Router-Style Live Electric Topology Canvas -->
             <section id="home-topology-card" class="card topo-card">
               <div class="topo-header">
@@ -589,6 +592,7 @@
                       <button type="button" id="btn-remote-menu-toggle" class="btn btn-ghost btn-xs" aria-haspopup="menu" aria-expanded="false" title="Chọn engine Remote &amp; Cài đặt">⚙️</button>
                       <div id="remote-engine-dropdown" class="remote-engine-dropdown hidden" role="menu">
                         <button type="button" id="btn-open-glass" class="remote-menu-item" role="menuitem">🪟 Mở Glass Web (60–120 FPS)</button>
+                        <button type="button" id="btn-open-mac-vnc" class="remote-menu-item" role="menuitem">🍎 VNC gốc qua SSH+Tailscale (:5900)</button>
                         <button type="button" id="btn-open-rdp" class="remote-menu-item" role="menuitem">⚡ RDP Tự scale (Vừa màn)</button>
                         <button type="button" id="btn-open-rdp-multimon" class="remote-menu-item" role="menuitem">🖥️ RDP Màn 1 / Màn 2 (Chuyển màn)</button>
                         <button type="button" id="btn-open-rdp-span" class="remote-menu-item" role="menuitem">↔️ RDP Gộp màn + Scale (Cửa sổ)</button>
@@ -619,7 +623,10 @@
 
                 <div id="control-access-banner" class="control-access-banner hidden">
                   <div class="control-access-msg">🔒 <span id="control-access-text">Máy này chưa cấp quyền điều khiển cho máy của bạn.</span></div>
-                  <button type="button" id="btn-request-control-access" class="btn btn-accent btn-xs">🔑 Xin cấp quyền truy cập (Nhập PIN)</button>
+                  <div class="btn-group">
+                    <button type="button" id="btn-request-control-popup" class="btn btn-primary btn-xs">📨 Xin cấp quyền (Popup)</button>
+                    <button type="button" id="btn-request-control-access" class="btn btn-accent btn-xs">🔑 Nhập Mã PIN</button>
+                  </div>
                 </div>
 
                 <div id="telemetry-strip" class="telemetry-strip">
@@ -2013,6 +2020,7 @@
                 <h2>💻 Terminal trực tiếp</h2>
                 <div class="btn-group">
                   <select id="term-target-node"></select>
+                  <button type="button" id="btn-term-pty-mode" class="btn btn-secondary btn-xs" title="Mở Web Terminal PTY tương tác trực tiếp">⚡ PTY</button>
                   <button type="button" id="btn-term-clear" class="btn btn-ghost btn-xs">🧹 Xóa</button>
                 </div>
               </div>
@@ -6205,7 +6213,9 @@
         <span id="iar-countdown" class="pill pill-warn">60s</span>
       </div>
       <p id="iar-desc" class="small-text mt-8"></p>
+      <div id="iar-meta" class="muted small-text mt-4"></div>
       <div id="iar-scope" class="iar-scope-box small-text mt-4"></div>
+      <div id="iar-scopes-list" class="iar-scope-chips mt-4"></div>
       <label class="checkbox-inline mt-8">
         <input type="checkbox" id="iar-remember-grant" checked />
         <span>Nhớ quyền cho máy này</span>
@@ -6213,7 +6223,7 @@
       <div id="iar-error" class="nas-host-access-error hidden mt-8"></div>
       <div class="iar-actions mt-12">
         <button type="button" id="btn-iar-reject" class="btn btn-ghost">❌ Từ chối</button>
-        <button type="button" id="btn-iar-approve" class="btn btn-primary">✅ Cho phép</button>
+        <button type="button" id="btn-iar-approve" class="btn btn-primary">✅ Cho phép toàn quyền</button>
       </div>
     </div>
   </div>
@@ -7105,6 +7115,7 @@
   <script src="/voice-assistant.js"></script>
   <script src="/update-reload-guard.js"></script>
   <script src="/tab-lock.js"></script>
+  <script src="/macos-panel.js"></script>
   <script src="/app.js"></script>
   <script src="/brain-hub.js"></script>
   <script src="/vms.js"></script>

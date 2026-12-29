@@ -5,6 +5,10 @@
   if (document.getElementById('incoming-access-request-modal')) return;
 
   const SCOPE_LABELS = {
+    'full_control': 'Toàn quyền vận hành (Terminal + Sudo + Ổ cứng + Remote)',
+    'remote_terminal_sudo': 'Terminal & Sudo không hỏi mật khẩu',
+    'storage_full_access': 'Toàn quyền ổ cứng & /Volumes/*',
+    'remote_desktop_power': 'Màn hình từ xa (VNC/RustDesk) & Nguồn điện',
     'remote.rustdesk': 'Điều khiển từ xa qua RustDesk',
     'remote.crossdesk': 'Điều khiển từ xa qua CrossDesk',
     'remote.rdp': 'Điều khiển từ xa qua RDP (60 FPS)',
@@ -88,7 +92,10 @@
       descEl.appendChild(strong);
       descEl.appendChild(document.createTextNode(' đang xin quyền truy cập máy này.'));
     }
-    if (scopeEl) scopeEl.textContent = `Phạm vi: ${scopeText} (${reqObj.scope || 'control.all'})`;
+    if (scopeEl) {
+      const ipNote = reqObj.from_tailscale_ip ? ` • Tailscale: ${reqObj.from_tailscale_ip}` : '';
+      scopeEl.textContent = `Phạm vi: ${scopeText} (${reqObj.scope || 'full_control'})${ipNote}`;
+    }
     if (rememberEl) rememberEl.checked = reqObj.remember_grant !== false;
     if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
     if (approveBtn) approveBtn.disabled = false;

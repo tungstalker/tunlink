@@ -2064,6 +2064,9 @@ function renderAll() {
   if (window.TunLinkWorklogDaily && typeof window.TunLinkWorklogDaily.onMeshUpdated === 'function') {
     window.TunLinkWorklogDaily.onMeshUpdated(meshData);
   }
+  if (window.TunLinkMacOsPanel && typeof window.TunLinkMacOsPanel.onMeshUpdated === 'function') {
+    window.TunLinkMacOsPanel.onMeshUpdated(meshData, activeHomeDetailNodeId || '');
+  }
   renderStorageSettings();
   if (typeof renderIncidentAndHostCache === 'function') renderIncidentAndHostCache();
   syncSidebarModulesFromServer(meshData.sidebarModules);
@@ -5097,6 +5100,9 @@ async function executeTerminalCommand(cmd) {
         eDiv.textContent = data.stderr;
         outEl.appendChild(eDiv);
       }
+      if (data.code === 'OS_PERMISSION_MISSING' && window.TunLinkMacOsPanel && typeof window.TunLinkMacOsPanel.expandForMissingPermission === 'function') {
+        window.TunLinkMacOsPanel.expandForMissingPermission(data.os_permission_missing || []);
+      }
     }
     outEl.scrollTop = outEl.scrollHeight;
   } catch (err) {
@@ -5142,6 +5148,19 @@ document.getElementById('term-target-node').addEventListener('change', (e) => {
 
 document.getElementById('btn-term-clear').addEventListener('click', () => {
   document.getElementById('term-output').innerHTML = '';
+});
+document.getElementById('btn-term-pty-mode')?.addEventListener('click', () => {
+  const targetId = document.getElementById('term-target-node')?.value || meshData?.selfNodeId || '';
+  if (window.TunLinkMacOsPanel && typeof window.TunLinkMacOsPanel.openInteractivePtyModal === 'function') {
+    window.TunLinkMacOsPanel.openInteractivePtyModal(termCwds[targetId] || '', targetId);
+  }
+});
+document.getElementById('btn-open-mac-vnc')?.addEventListener('click', () => {
+  const targetId = document.getElementById('ctrl-target-node')?.value || activeHomeDetailNodeId || '';
+  document.getElementById('remote-engine-dropdown')?.classList.add('hidden');
+  if (window.TunLinkMacOsPanel && typeof window.TunLinkMacOsPanel.openMacVncTunnel === 'function') {
+    window.TunLinkMacOsPanel.openMacVncTunnel(targetId);
+  }
 });
 
 // ==========================================
@@ -20291,6 +20310,10 @@ window.requestRemoteControlAccess = async function ({ targetNodeId, targetNodeNa
 
 // Global target-node incoming access request popup & WS realtime listener
 const ACCESS_SCOPE_LABELS = {
+  'full_control': 'Toàn quyền vận hành (Terminal + Sudo + Ổ cứng + Remote)',
+  'remote_terminal_sudo': 'Terminal & Sudo không hỏi mật khẩu',
+  'storage_full_access': 'Toàn quyền ổ cứng & /Volumes/*',
+  'remote_desktop_power': 'Màn hình từ xa (VNC/RustDesk) & Nguồn điện',
   'remote.rustdesk': 'Điều khiển từ xa qua RustDesk',
   'remote.crossdesk': 'Điều khiển từ xa qua CrossDesk',
   'remote.rdp': 'Điều khiển từ xa qua RDP (60 FPS)',
@@ -20337,7 +20360,37 @@ function showIncomingAccessModal(reqObj) {
   const fromName = reqObj.from_node_name || reqObj.from_node_id || 'Máy khác';
   const scopeText = ACCESS_SCOPE_LABELS[reqObj.scope] || reqObj.scope || 'Điều khiển máy từ xa';
   if (desc) desc.innerHTML = `Máy <strong>"${escapeHtml(fromName)}"</strong> đang xin quyền truy cập máy này.`;
+  const metaEl = document.getElementById('iar-meta');
+  if (metaEl) {
+    metaEl.textContent = reqObj.from_tailscale_ip ? `IP Tailscale: ${reqObj.from_tailscale_ip}` : '';
+  }
   if (scopeEl) scopeEl.textContent = `Phạm vi yêu cầu: ${scopeText} (${reqObj.scope || 'control.all'})`;
+  const chipsEl = document.getElementById('iar-scopes-list');
+  if (chipsEl) {
+    const scList = Array.isArray(reqObj.scopes) && reqObj.scopes.length > 0
+      ? reqObj.scopes
+      : (reqObj.scope === 'full_control' || reqObj.scope === 'control.all'
+        ? ['remote_terminal_sudo', 'storage_full_access', 'remote_desktop_power']
+        : []);
+    chipsEl.innerHTML = scList
+      .map((s) => `<span class="iar-scope-chip">${escapeHtml(ACCESS_SCOPE_LABELS[s] || s)}</span>`)
+      .join('');
+  }
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 880;
+      gain.gain.value = 0.04;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      setTimeout(() => { try { osc.stop(); ctx.close(); } catch {} }, 180);
+    }
+  } catch {}
   if (rememberChk) rememberChk.checked = reqObj.remember_grant !== false;
   if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
   if (approveBtn) approveBtn.disabled = false;
@@ -25758,10 +25811,16 @@ window.openHomeMachineControl = function (nodeId) {
   loadMachineSetupPanel(nodeId);
   if (typeof loadImageEnginePanel === 'function') loadImageEnginePanel(nodeId);
   if (typeof loadMachineReadiness === 'function') loadMachineReadiness(nodeId);
+  if (window.TunLinkMacOsPanel && typeof window.TunLinkMacOsPanel.refresh === 'function') {
+    window.TunLinkMacOsPanel.refresh(nodeId, { force: true, mesh: meshData });
+  }
 };
 
 window.closeHomeMachineControl = function () {
   activeHomeDetailNodeId = '';
+  if (window.TunLinkMacOsPanel && typeof window.TunLinkMacOsPanel.onMeshUpdated === 'function') {
+    window.TunLinkMacOsPanel.onMeshUpdated(meshData, '');
+  }
   isRenamingMachine = false;
   renamingNodeId = '';
   document.getElementById('home-rename-form')?.classList.add('hidden');
@@ -27986,6 +28045,30 @@ async function loadAllianceDefaultSettings() {
   } catch {}
 }
 window.loadAllianceDefaultSettings = loadAllianceDefaultSettings;
+
+document.getElementById('btn-request-control-popup')?.addEventListener('click', async () => {
+  const nodeId = document.getElementById('ctrl-target-node')?.value || activeHomeDetailNodeId;
+  const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
+  if (!node) return showToast('⚠️ Hãy chọn máy cần xin quyền trước.');
+  try {
+    const res = await fetch('/request-access', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        to_node_id: node.nodeId,
+        scope: 'full_control',
+        remember_grant: true
+      })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.ok) {
+      return showToast(`⚠️ ${data?.error || `HTTP ${res.status}`}`);
+    }
+    showToast(`📨 Đã gửi popup xin toàn quyền tới "${node.nodeName || node.nodeId}" (hạn 60s).`);
+  } catch (err) {
+    showToast(`❌ Lỗi gửi yêu cầu: ${err?.message || 'network'}`);
+  }
+});
 
 document.getElementById('btn-request-control-access')?.addEventListener('click', () => {
   const nodeId = document.getElementById('ctrl-target-node')?.value || activeHomeDetailNodeId;

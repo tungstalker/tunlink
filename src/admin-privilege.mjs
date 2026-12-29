@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 export const SUDOERS_DROPIN_PATH = '/etc/sudoers.d/tunlink-swarm';
+export const MACOS_SUDOERS_DROPIN_PATH = '/etc/sudoers.d/tunlink';
 export const MACOS_LAUNCH_DAEMON_PATH = '/Library/LaunchDaemons/com.tunlink.agent.plist';
 export const DEFAULT_ADMIN_AUDIT_LOG_PATH = path.join(os.homedir(), '.tunlink', 'admin-audit.log');
 
@@ -89,7 +90,11 @@ export async function detectAdminPrivileged({
       } catch {}
     }
   } else if (platform === 'darwin') {
-    try { sudoersInstalled = Boolean(fsMod.existsSync(SUDOERS_DROPIN_PATH)); } catch {}
+    try {
+      sudoersInstalled = Boolean(
+        fsMod.existsSync(SUDOERS_DROPIN_PATH) || fsMod.existsSync(MACOS_SUDOERS_DROPIN_PATH)
+      );
+    } catch {}
     try { launchDaemonInstalled = Boolean(fsMod.existsSync(MACOS_LAUNCH_DAEMON_PATH)); } catch {}
     if (uid === 0) {
       adminPrivileged = true;

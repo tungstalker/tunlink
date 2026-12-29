@@ -4,6 +4,7 @@ import os from 'node:os';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { OS_DISK_HARD_CAP_PERCENT } from './disk-watch.mjs';
+import { buildMacExecEnv, stripMacQuarantine, detectMacMetalCapability } from './macos-node.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -133,9 +134,12 @@ export function getImageModelPreset(presetId) {
   return IMAGE_MODEL_PRESETS.find((p) => p.id === clean) || null;
 }
 
-export function getDefaultImageEngineDir({ fsMod = fs } = {}) {
+export function getDefaultImageEngineDir({ fsMod = fs, platform = process.platform, homeDir = os.homedir() } = {}) {
   try {
-    if (process.platform === 'linux' && fsMod.existsSync('/media/tun/HDD 2TB')) {
+    if (platform === 'darwin') {
+      return path.join(homeDir, 'ModelAI', 'comfyui');
+    }
+    if (platform === 'linux' && fsMod.existsSync('/media/tun/HDD 2TB')) {
       return DEFAULT_COMFY_MOUNT_DIR;
     }
   } catch {}
@@ -883,7 +887,7 @@ export class LocalImageEngineManager {
     for (const d of ensureDirs) fs.mkdirSync(d, { recursive: true });
 
     const installEnv = {
-      ...process.env,
+      ...(process.platform === 'darwin' ? buildMacExecEnv() : process.env),
       HF_HOME: paths.hfHome,
       HUGGINGFACE_HUB_CACHE: path.join(paths.hfHome, 'hub'),
       PIP_CACHE_DIR: paths.pipCacheDir,
@@ -949,21 +953,29 @@ export class LocalImageEngineManager {
       });
     };
 
-    try {
-      await pipInstall(['torch', 'torchvision', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/cu128']);
-    } catch (err) {
-      this._pushLog(`cu128 failed (${err.message.slice(0, 120)}), retrying cu124...`);
+    if (process.platform === 'darwin') {
+      this._updateTask({ stage: 'Đang cài PyTorch (Metal/MPS cho Apple Silicon)...', percent: 45 });
+      await pipInstall(['torch', 'torchvision', 'torchaudio']);
+    } else {
       try {
-        await pipInstall(['torch', 'torchvision', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/cu124']);
-      } catch (err2) {
-        this._pushLog(`cu124 failed (${err2.message.slice(0, 120)}), retrying default PyTorch wheel...`);
-        await pipInstall(['torch', 'torchvision', 'torchaudio']);
+        await pipInstall(['torch', 'torchvision', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/cu128']);
+      } catch (err) {
+        this._pushLog(`cu128 failed (${err.message.slice(0, 120)}), retrying cu124...`);
+        try {
+          await pipInstall(['torch', 'torchvision', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/cu124']);
+        } catch (err2) {
+          this._pushLog(`cu124 failed (${err2.message.slice(0, 120)}), retrying default PyTorch wheel...`);
+          await pipInstall(['torch', 'torchvision', 'torchaudio']);
+        }
       }
     }
 
     // 5. Install ComfyUI requirements
     this._updateTask({ stage: 'Đang cài thư viện phụ thuộc của ComfyUI...', percent: 80 });
     await pipInstall(['-r', path.join(paths.comfyDir, 'requirements.txt')]);
+    if (process.platform === 'darwin') {
+      await stripMacQuarantine(paths.comfyDir);
+    }
 
     this._pushLog('ComfyUI installation complete!');
     this._updateTask({
@@ -1127,7 +1139,7 @@ export class LocalImageEngineManager {
     }
 
     const env = {
-      ...process.env,
+      ...(process.platform === 'darwin' ? buildMacExecEnv() : process.env),
       HF_HOME: paths.hfHome,
       HUGGINGFACE_HUB_CACHE: path.join(paths.hfHome, 'hub'),
       TORCH_HOME: paths.torchHome,
@@ -1149,6 +1161,16 @@ export class LocalImageEngineManager {
       '--extra-model-paths-config', paths.extraPathsFile,
       '--disable-auto-launch'
     ];
+    if (process.platform === 'darwin') {
+      const metalCap = await detectMacMetalCapability().catch(() => ({ hasMetal: false, useCpuFallback: true }));
+      if (metalCap.useCpuFallback) {
+        args.push('--cpu');
+        this._pushLog(`macOS Metal unavailable (${metalCap.reason || 'vm'}) -> falling back to --cpu`);
+      } else {
+        env.PYTORCH_ENABLE_MPS_FALLBACK = '1';
+        this._pushLog('macOS Apple Silicon Metal/MPS enabled (PYTORCH_ENABLE_MPS_FALLBACK=1)');
+      }
+    }
     const logPath = path.join(paths.installDir, 'comfyui.log');
     const logFd = fs.openSync(logPath, 'a');
     const proc = spawn(paths.venvPython, args, {

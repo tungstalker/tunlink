@@ -25,6 +25,7 @@ const ALLOWED_GATEWAY_PREFIXES = [
   '/api/vms/',
   '/api/remote/',
   '/api/fs/',
+  '/api/macos/',
   '/api/terminal/',
   '/api/bridge/',
   '/api/integrations/peer-',
@@ -75,7 +76,11 @@ const ALLOWED_PORTAL_SLOT_EXACT = new Set([
   '/api/mcp',
   '/api/help/requests',
   '/api/help-requests',
-  '/api/v1/system/power'
+  '/api/v1/system/power',
+  '/api/macos/readiness',
+  '/api/macos/volumes',
+  '/api/macos/autofix',
+  '/api/macos/storage-target'
 ]);
 
 const ALLOWED_PORTAL_SLOT_PREFIXES = [

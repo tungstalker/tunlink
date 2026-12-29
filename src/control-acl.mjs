@@ -291,12 +291,34 @@ export function checkRequestControlPermission(config, req, auth) {
 
 export const VM_AUTH_SCOPES = ['vm:view', 'vm:control', 'vm:admin'];
 
+export const FULL_CONTROL_SCOPE_BUNDLE = 'full_control';
+export const FULL_CONTROL_SCOPES = Object.freeze([
+  'remote_terminal_sudo',
+  'storage_full_access',
+  'remote_desktop_power'
+]);
+
 const SCOPE_IMPLICATIONS = {
-  'control.all': ['control.all', 'vm:admin', 'vm:control', 'vm:view'],
+  'control.all': ['control.all', FULL_CONTROL_SCOPE_BUNDLE, ...FULL_CONTROL_SCOPES, ...VM_AUTH_SCOPES],
+  [FULL_CONTROL_SCOPE_BUNDLE]: ['control.all', FULL_CONTROL_SCOPE_BUNDLE, ...FULL_CONTROL_SCOPES, ...VM_AUTH_SCOPES],
+  remote_terminal_sudo: ['remote_terminal_sudo'],
+  storage_full_access: ['storage_full_access'],
+  remote_desktop_power: ['remote_desktop_power'],
   'vm:admin': ['vm:admin', 'vm:control', 'vm:view'],
   'vm:control': ['vm:control', 'vm:view'],
   'vm:view': ['vm:view']
 };
+
+export function buildOsPermissionError(missing = [], extra = {}) {
+  const list = [...new Set((Array.isArray(missing) ? missing : [missing]).map((s) => String(s || '').trim()).filter(Boolean))];
+  return {
+    ok: false,
+    code: 'OS_PERMISSION_MISSING',
+    os_permission_missing: list,
+    error: extra.error || `Máy macOS đích chưa bật quyền cấp hệ điều hành: ${list.join(', ')}.`,
+    ...extra
+  };
+}
 
 function normalizeScopesList(scopes) {
   if (!Array.isArray(scopes)) return [];
@@ -307,7 +329,14 @@ function mergeScopes(existing, incoming) {
   const cur = normalizeScopesList(existing);
   const add = normalizeScopesList(incoming);
   if (add.length === 0) return cur;
-  if (cur.includes('control.all') || add.includes('control.all')) return ['control.all'];
+  if (
+    cur.includes('control.all') ||
+    add.includes('control.all') ||
+    cur.includes(FULL_CONTROL_SCOPE_BUNDLE) ||
+    add.includes(FULL_CONTROL_SCOPE_BUNDLE)
+  ) {
+    return [FULL_CONTROL_SCOPE_BUNDLE, ...FULL_CONTROL_SCOPES, 'control.all'];
+  }
   return [...new Set([...cur, ...add])];
 }
 
@@ -750,7 +779,10 @@ export function isControlProtectedPeerPath(pathname, method = 'GET', searchParam
     p.startsWith('/api/remote/') ||
     p.startsWith('/api/fs/') ||
     p.startsWith('/api/terminal/') ||
-    p.startsWith('/api/integrations/peer-')
+    p.startsWith('/api/integrations/peer-') ||
+    p === '/api/macos/autofix' ||
+    p === '/api/macos/storage-target' ||
+    p.startsWith('/api/macos/vnc-tunnel/')
   ) {
     return true;
   }
@@ -821,7 +853,8 @@ export function isLocalOriginRestrictedPath(pathname) {
     p.startsWith('/api/vms/') ||
     p.startsWith('/api/remote/') ||
     p.startsWith('/api/fs/') ||
-    p.startsWith('/api/terminal/')
+    p.startsWith('/api/terminal/') ||
+    p.startsWith('/api/macos/')
   ) {
     return true;
   }

@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { MAX_FILE_SIZE_BYTES, sanitizeFileName } from './files.mjs';
 import { detectLocalCloudFolders, BACKUPS_DIR } from './cloud-hub.mjs';
+import { scanMacVolumes, safeMovePath } from './macos-node.mjs';
 
 let cachedDrives = null;
 let cachedDrivesAt = 0;
@@ -258,46 +259,24 @@ function detectLinuxDrives({ includeOsRoot = false } = {}) {
 }
 
 function detectMacDrives({ includeOsRoot = false } = {}) {
-  const results = [];
-  if (includeOsRoot) {
-    results.push({
-      label: '💾 Macintosh HD (/)',
-      shortLabel: '💾 Macintosh HD (/)',
-      path: '/',
-      category: 'drive',
-      kind: 'fixed',
-      isExternal: false,
-      busType: '',
-      volumeName: 'Macintosh HD',
-      fileSystem: '',
-      sizeGb: 0,
-      freeGb: 0
-    });
-  }
-  try {
-    if (!fs.existsSync('/Volumes')) return results;
-    for (const ent of fs.readdirSync('/Volumes', { withFileTypes: true })) {
-      const full = path.join('/Volumes', ent.name);
-      try {
-        if (fs.lstatSync(full).isSymbolicLink()) continue; // skip root Macintosh HD symlink
-        if (!fs.statSync(full).isDirectory()) continue;
-        results.push({
-          label: `🔌 Ổ gắn ngoài: ${ent.name}`,
-          shortLabel: `🔌 ${ent.name}`,
-          path: full,
-          category: 'external',
-          kind: 'external',
-          isExternal: true,
-          busType: 'VOLUME',
-          volumeName: ent.name,
-          fileSystem: '',
-          sizeGb: 0,
-          freeGb: 0
-        });
-      } catch {}
-    }
-  } catch {}
-  return results;
+  return scanMacVolumes({ platform: 'darwin', includeOsRoot });
+}
+
+export function classifyMacFsError(err, targetPath = '') {
+  if (process.platform !== 'darwin') return null;
+  const code = String(err?.code || '');
+  if (code !== 'EACCES' && code !== 'EPERM') return null;
+  const norm = String(targetPath || '');
+  return {
+    code: 'OS_PERMISSION_MISSING',
+    os_permission_missing: norm.startsWith('/Volumes/')
+      ? ['full_disk_access', 'removable_volumes']
+      : ['full_disk_access']
+  };
+}
+
+export async function moveExplorerEntry(srcPath, dstPath) {
+  return safeMovePath(srcPath, dstPath);
 }
 
 export function detectStorageDevices({ refresh = false, includeOsRoot = false } = {}) {

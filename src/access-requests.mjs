@@ -103,9 +103,11 @@ export class AccessRequestManager {
     request_id = '',
     from_node_id = '',
     from_node_name = '',
+    from_tailscale_ip = '',
     to_node_id = '',
     to_node_name = '',
     scope = 'control.all',
+    scopes = null,
     remember_grant = true,
     ttlMs = 0
   } = {}) {
@@ -134,13 +136,22 @@ export class AccessRequestManager {
     const effectiveTtl = Number.isFinite(Number(ttlMs)) && Number(ttlMs) > 0 ? Number(ttlMs) : this.ttlMs;
     const expiresAtMs = nowMs + effectiveTtl;
     const cleanId = String(request_id || '').trim() || `areq-${crypto.randomBytes(6).toString('hex')}`;
+    const cleanScope = String(scope || 'control.all').trim().slice(0, 64) || 'control.all';
+    const defaultBundleScopes = (cleanScope === 'full_control' || cleanScope === 'control.all')
+      ? ['remote_terminal_sudo', 'storage_full_access', 'remote_desktop_power']
+      : [cleanScope];
+    const cleanScopes = Array.isArray(scopes) && scopes.length > 0
+      ? [...new Set(scopes.map((s) => String(s || '').trim().slice(0, 64)).filter(Boolean))]
+      : defaultBundleScopes;
     const record = {
       request_id: cleanId,
       from_node_id: fromId,
       from_node_name: String(from_node_name || fromId).trim().slice(0, 120),
+      from_tailscale_ip: String(from_tailscale_ip || '').trim().slice(0, 64),
       to_node_id: toId,
       to_node_name: String(to_node_name || toId).trim().slice(0, 120),
-      scope: String(scope || 'control.all').trim().slice(0, 64) || 'control.all',
+      scope: cleanScope,
+      scopes: cleanScopes,
       remember_grant: Boolean(remember_grant),
       status: ACCESS_REQUEST_STATUSES.PENDING,
       reason: '',
@@ -190,9 +201,11 @@ export class AccessRequestManager {
       request_id: reqId,
       from_node_id: fromId,
       from_node_name: remoteReq.from_node_name || fromId,
+      from_tailscale_ip: remoteReq.from_tailscale_ip || '',
       to_node_id: toId,
       to_node_name: remoteReq.to_node_name || toId,
       scope: remoteReq.scope || 'control.all',
+      scopes: Array.isArray(remoteReq.scopes) ? remoteReq.scopes : null,
       remember_grant: remoteReq.remember_grant !== false,
       ttlMs: clampedTtl
     });
@@ -287,9 +300,11 @@ export class AccessRequestManager {
       request_id: reqId,
       from_node_id: fromId,
       from_node_name: String(remoteReq.from_node_name || fromId),
+      from_tailscale_ip: String(remoteReq.from_tailscale_ip || '').trim().slice(0, 64),
       to_node_id: toId,
       to_node_name: String(remoteReq.to_node_name || toId),
       scope: String(remoteReq.scope || 'control.all'),
+      scopes: Array.isArray(remoteReq.scopes) ? [...new Set(remoteReq.scopes.map((s) => String(s || '').trim()).filter(Boolean))] : [],
       remember_grant: Boolean(remoteReq.remember_grant),
       status,
       reason: String(remoteReq.reason || '').slice(0, 240),
