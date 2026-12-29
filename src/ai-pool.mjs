@@ -14,6 +14,7 @@ import { getSharedCircuitBreakers, apiProviderKey, cliAccountKey } from './circu
 import { getSharedTelemetry } from './telemetry-scoring.mjs';
 import { getOrCreateVaultKeyFile, encryptVaultSecret, decryptVaultSecret } from './vault-crypto.mjs';
 import { formatFailoverTrail } from './swarm-stability-guards.mjs';
+import { ExternalApiAntiBanPacer } from './routing/index.mjs';
 
 async function readResponseTextWithStallTimeout(res, stallTimeoutMs, abortController) {
   const ms = Math.max(20, Number(stallTimeoutMs) || 28000);
@@ -1512,7 +1513,7 @@ function parseProviderJson(rawText, res) {
 }
 
 export class AiPoolManager {
-  constructor({ getExtraEnv = null, modelCatalog = null, vaultPath = '', cliProfilesDir = '', isTest = false } = {}) {
+  constructor({ getExtraEnv = null, modelCatalog = null, vaultPath = '', cliProfilesDir = '', isTest = false, antiBanPacer = null } = {}) {
     this.getExtraEnv = getExtraEnv;
     this.modelCatalog = modelCatalog;
     this.isTest = Boolean(isTest);
@@ -1536,6 +1537,7 @@ export class AiPoolManager {
     this.apiCallSlotTimeoutMs = Math.max(5000, Math.min(300000, Number(rotation.apiSlotTimeoutMs) || 120000));
     this.breakers = getSharedCircuitBreakers();
     this.telemetry = getSharedTelemetry();
+    this.antiBanPacer = antiBanPacer || new ExternalApiAntiBanPacer();
     // Zero-leak slot manager: idempotent release + periodic reclaim of slots whose
     // worker died without calling release().
     this.apiCallSlots = new ZeroLeakSlotManager({
@@ -4886,6 +4888,10 @@ export class AiPoolManager {
     });
   }
 
+  getAntiBanTelemetry({ now } = {}) {
+    return this.antiBanPacer.getTelemetry({ now });
+  }
+
   async callExternalApi({
     messages = [],
     prompt = '',
@@ -4940,6 +4946,14 @@ export class AiPoolManager {
         lastErr = new Error(`Nguồn ${prov.name} đang tạm ngắt bởi circuit breaker; chuyển nguồn khác.`);
         continue;
       }
+      if (!strictProviderId && attempt < maxAttempts - 1) {
+        const pace = this.antiBanPacer.canDispatch(prov.id, prov.provider);
+        if (!pace.ok) {
+          trail.push(`API[${provTag}:paced]`);
+          lastErr = new Error(`Nguồn ${prov.name} đang được giãn nhịp chống ban (${pace.reason}, chờ ${Math.ceil(pace.waitMs / 1000)}s); chuyển nguồn khác.`);
+          continue;
+        }
+      }
 
       const apiKey = decryptSecret(prov.apiKeyEnc);
       let activeModel = (attempt === 0 && model) ? model : prov.model;
@@ -4947,6 +4961,7 @@ export class AiPoolManager {
       prov.stats = prov.stats || { requests: 0, success: 0, errors: 0, estTokens: 0 };
       prov.stats.requests += 1;
       prov.stats.lastUsedAt = new Date().toISOString();
+      this.antiBanPacer.recordDispatch(prov.id, prov.provider);
 
       try {
         let chatOut;
@@ -5013,6 +5028,7 @@ export class AiPoolManager {
         prov.stats.cooldownUntil = null;
         this.save();
         this.breakers.success(cbKey);
+        this.antiBanPacer.recordSuccess(prov.id);
         this.telemetry.record({ key: `api:${prov.id}`, ok: true, latencyMs: elapsedMs, tokens: estTokens });
         trail.push(`API[${provTag}:ok]`);
         const failoverTrail = formatFailoverTrail(trail);
@@ -5073,6 +5089,9 @@ export class AiPoolManager {
           cooldownMs: cdMs,
           error: errMsg
         });
+        if (rateLimited) {
+          this.antiBanPacer.recordRateLimit(prov.id, { retryAfterMs: cdMs });
+        }
         this.telemetry.record({
           key: `api:${prov.id}`,
           ok: false,

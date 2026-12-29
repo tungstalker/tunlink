@@ -227,3 +227,82 @@ export class ExternalApiAntiBanPacer {
     };
   }
 }
+
+/**
+ * Filters and deduplicates nodes for external API consumption so worker nodes
+ * include hub-sibling machines (e.g. macOS Splash via Hub relay) matching the active swarm.
+ *
+ * @param {Array<object>} nodes
+ * @param {object} config
+ * @param {string} activeSwarmId
+ * @param {Function|null} isNodeInSwarmFn
+ * @returns {Array<object>}
+ */
+export function filterSwarmMachinesForExternalApi(
+  nodes = [],
+  config = {},
+  activeSwarmId = '',
+  isNodeInSwarmFn = null
+) {
+  if (!Array.isArray(nodes)) return [];
+
+  const seen = new Set();
+  const result = [];
+
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (n == null) continue;
+
+    const rawId = n.nodeId;
+    if (typeof rawId !== 'string' || rawId.trim() === '') continue;
+
+    const trimmedId = rawId.trim();
+    if (seen.has(trimmedId)) continue;
+
+    if (Boolean(n.isSelf)) {
+      seen.add(trimmedId);
+      result.push(n);
+      continue;
+    }
+
+    if (typeof isNodeInSwarmFn === 'function') {
+      let inSwarm = false;
+      try {
+        inSwarm =
+          isNodeInSwarmFn(config, rawId, activeSwarmId) ||
+          isNodeInSwarmFn(config, rawId, activeSwarmId, { includeKnownPeers: true });
+      } catch {
+        inSwarm = false;
+      }
+      if (inSwarm) {
+        seen.add(trimmedId);
+        result.push(n);
+        continue;
+      }
+    }
+
+    const isHubSibling = Boolean(
+      n.viaHub ||
+      n.relayedViaHub ||
+      n.hubSibling ||
+      n.isHubSibling ||
+      n.source === 'hub-sibling' ||
+      n.connectionType === 'hub-relay'
+    );
+
+    if (isHubSibling) {
+      const nodeSwarmId = n.swarmId;
+      const hasNodeSwarm = typeof nodeSwarmId === 'string' && nodeSwarmId.trim() !== '';
+      const hasActiveSwarm = typeof activeSwarmId === 'string' && activeSwarmId.trim() !== '';
+
+      if (hasNodeSwarm && hasActiveSwarm && String(nodeSwarmId) !== String(activeSwarmId)) {
+        continue;
+      }
+
+      seen.add(trimmedId);
+      result.push(n);
+    }
+  }
+
+  return result;
+}

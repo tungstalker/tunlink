@@ -11,7 +11,8 @@ import {
   pickVramFittingModel,
   findAlternativeNodeForModel,
   ExternalApiAntiBanPacer,
-  collectNodeExternalModelsAndEngines
+  collectNodeExternalModelsAndEngines,
+  filterSwarmMachinesForExternalApi
 } from './routing/index.mjs';
 import {
   findTailscalePeerIp,
@@ -564,7 +565,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.294';
+let APP_VERSION = '5.25.295';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -5160,7 +5161,7 @@ async function buildExternalApiEndpoints(req = null) {
   const { localOrigin, lanOrigin, publicOrigin, preferredOrigin } = resolvePreferredGatewayOrigins(req);
   const activeSwarmId = getActiveSwarmId(config);
   const allNodes = await getLinkedNodes({ includeHubSiblings: true });
-  const swarmNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
+  const swarmNodes = filterSwarmMachinesForExternalApi(allNodes, config, activeSwarmId, isNodeInSwarm);
 
   const machines = swarmNodes.map((n) => {
     const slot = nodeToSlot[n.nodeId] || (n.isSelf ? 1 : null);
@@ -5202,7 +5203,9 @@ async function buildExternalApiEndpoints(req = null) {
     publicV1Url: publicOrigin ? `${publicOrigin}/v1` : '',
     swarmV1Url: `${preferredOrigin}/v1`,
     totalSwarmVramGb,
-    antiBanPacer: externalApiAntiBanPacer.getTelemetry(),
+    antiBanPacer: typeof aiPool?.getAntiBanTelemetry === 'function'
+      ? aiPool.getAntiBanTelemetry()
+      : externalApiAntiBanPacer.getTelemetry(),
     slotToNode,
     nodeToSlot,
     machines
@@ -30348,6 +30351,7 @@ async function handleRequestInner(req, res) {
         res.writeHead(200, {
           'Content-Type': 'text/x-shellscript; charset=utf-8',
           'Content-Disposition': 'inline; filename="bootstrap-macos-worker.sh"',
+          'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'no-store'
         });
         return res.end(script);
