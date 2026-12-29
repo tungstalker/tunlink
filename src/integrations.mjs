@@ -408,6 +408,8 @@ export async function launchRustDeskConnect({
   directHost = '',
   password = '',
   preferDirectIp = false,
+  healthCheckMs = 0,
+  rdpFallbackOpts = null,
   spawnFn = spawn,
   findBinFn = findRustDeskBinary
 } = {}) {
@@ -435,7 +437,65 @@ export async function launchRustDeskConnect({
   }
 
   const env = process.platform === 'linux' ? linuxGuiEnv() : process.env;
-  spawnFn(bin, args, { detached: true, stdio: 'ignore', env }).unref();
+  const child = spawnFn(bin, args, { detached: true, stdio: 'ignore', env });
+
+  const launchMs = Date.now();
+  let triggeredFallback = false;
+  const triggerRdpFallback = () => {
+    if (triggeredFallback || !rdpFallbackOpts?.host || !rdpFallbackOpts?.username || !rdpFallbackOpts?.password) return;
+    triggeredFallback = true;
+    launchRdpWithCredentials(rdpFallbackOpts).catch(() => {});
+  };
+
+  if (child && typeof child.on === 'function') {
+    if (healthCheckMs > 0) {
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        const waitMs = Math.min(1500, Math.max(100, Number(healthCheckMs) || 1200));
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        }, waitMs);
+        if (typeof timer.unref === 'function') timer.unref();
+        const fail = (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          const e = err instanceof Error ? err : new Error(String(err || 'RustDesk exited early'));
+          e.code = 'RUSTDESK_LAUNCH_FAILED';
+          reject(e);
+        };
+        child.once('error', fail);
+        child.once('exit', (code, signal) => {
+          if (settled) {
+            if ((code && code !== 0) || (signal && Date.now() - launchMs < 8000)) {
+              triggerRdpFallback();
+            }
+            return;
+          }
+          if (code && code !== 0) {
+            fail(new Error(`RustDesk exited with code ${code}`));
+          } else if (signal) {
+            fail(new Error(`RustDesk killed by ${signal}`));
+          } else {
+            settled = true;
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+    } else if (rdpFallbackOpts) {
+      child.once('error', () => triggerRdpFallback());
+      child.once('exit', (code) => {
+        if (code && code !== 0 && Date.now() - launchMs < 8000) {
+          triggerRdpFallback();
+        }
+      });
+    }
+  }
+
+  child?.unref?.();
   return {
     ok: true,
     target,

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { detectRustDesk, detectCrossDesk, detectTailscale } from './integrations.mjs';
+import { detectRustDesk, detectCrossDesk, detectTailscale, findLinuxFreeRdpBin } from './integrations.mjs';
 import { detectGlass } from './glass-sidecar.mjs';
 import { detectAdminPrivileged } from './admin-privilege.mjs';
 import { detectAllAiClis, getOllamaDetails, getStrataDetails, getBasaltDetails, DEFAULT_BASALT_URL, getMagnitudeDetails, DEFAULT_MAGNITUDE_URL, getUnslothDetails, DEFAULT_UNSLOTH_URL, getGpt4AllDetails, DEFAULT_GPT4ALL_URL, recommendLocalAiEngine, getEffectiveOllamaRuntimeSettings } from './ai-models.mjs';
@@ -657,13 +657,14 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
     const sessionType = detectLinuxSessionType();
 
     const hasNvidiaGpu = /nvidia/i.test(String(gpu?.vendor || gpu?.name || ''));
-    const [glass, adminPriv] = await Promise.all([
+    const [glass, adminPriv, freerdpBin] = await Promise.all([
       detectGlass({
         lanIp: primaryLan.address,
         tailscaleIp: tailscale?.selfIp || '',
         hasNvidiaGpu
       }).catch(() => ({ installed: false, online: false, port: 8080, url: '', encoder: hasNvidiaGpu ? 'nvenc' : 'software', serviceActive: false })),
-      detectAdminPrivileged({ username: getOsUsername() }).catch(() => ({ admin_privileged: false, method: 'none', sudoersInstalled: false, launchDaemonInstalled: false, bootstrapCommand: '' }))
+      detectAdminPrivileged({ username: getOsUsername() }).catch(() => ({ admin_privileged: false, method: 'none', sudoersInstalled: false, launchDaemonInstalled: false, bootstrapCommand: '' })),
+      os.platform() === 'linux' ? findLinuxFreeRdpBin().catch(() => '') : Promise.resolve('native')
     ]);
 
     const profile = {
@@ -693,6 +694,7 @@ export async function getSystemProfile(config, busyState, { force = false } = {}
       agy: agents.agy || { available: false, version: null },
       rdp: {
         available: rdpPortOpen || (os.platform() === 'darwin' && vncPortOpen),
+        clientReady: os.platform() !== 'linux' || Boolean(freerdpBin),
         port: rdpPort,
         rdp3389: rdpPortOpen,
         vnc5900: vncPortOpen,

@@ -359,6 +359,7 @@ import {
   detectMachineSoftwareStatus,
   installAiCliOnThisMachine,
   installMachineSoftware,
+  ensureUbuntuRemotePrerequisites,
   getMachineSoftwareInstallProgress,
   reportMachineSoftwareProgress,
   checkMachineSoftwareUpdates,
@@ -510,7 +511,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.237';
+let APP_VERSION = '5.25.238';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -12933,6 +12934,7 @@ async function handleRequestInner(req, res) {
           switchOllamaModel,
           invalidateSystemProfileCache,
           installMachineSoftware,
+  ensureUbuntuRemotePrerequisites,
           executeMachineSettingAction,
           setupCloudflareNamedDomain,
           clearCloudflaredCache,
@@ -22860,86 +22862,55 @@ async function handleRequestInner(req, res) {
           const isMobileCaller = Boolean(body.isMobile);
           const hasDesktopBridge = Boolean(body.hasDesktopBridge);
           const isAndroidTarget = targetPlatform === 'android';
+          const isMacTarget = targetPlatform === 'darwin';
 
-          // Priority 1: Glass (Web 60-120 FPS)
-          const g = await resolveGlassTarget();
-          if (g.online && g.url) {
-            return sendJson(res, 200, {
-              ok: true,
-              control_granted: true,
-              launched: false,
-              clientSideOnly: true,
-              protocol: 'glass',
-              selectedEngine: 'glass',
-              webUrl: g.url,
-              host: g.host,
-              port: g.port,
-              encoder: g.encoder,
-              nodeName
-            });
-          }
+          const probeTcpPort = (h, p, ms = 450) => new Promise((resolve) => {
+            if (!h || !p) return resolve(false);
+            const sock = net.createConnection({ host: h, port: Number(p) });
+            const t = setTimeout(() => { try { sock.destroy(); } catch {} resolve(false); }, ms);
+            sock.once('connect', () => { clearTimeout(t); try { sock.destroy(); } catch {} resolve(true); });
+            sock.once('error', () => { clearTimeout(t); try { sock.destroy(); } catch {} resolve(false); });
+          });
 
-          // Priority 2: RustDesk 1-Click (Direct IP + synced pass)
-          const rdId = normalizeRustDeskId(creds?.rustdesk?.id || node?.rustdesk?.id || peer?.rustdeskId || '');
-          const rdPass = String(creds?.rustdesk?.password || peer?.savedRustDeskPassword || '').trim();
-          const directHost = String(creds?.rustdesk?.directHost || fallbackHost || '').trim();
-          if (!isAndroidTarget && !isMobileCaller && rdPass && (rdId || directHost)) {
-            let rdTarget = rdId || directHost;
-            if (directHost) {
-              const directReachable = await new Promise((resolve) => {
-                const sock = net.createConnection({ host: directHost, port: 21118 });
-                const t = setTimeout(() => { try { sock.destroy(); } catch {} resolve(false); }, 250);
-                sock.once('connect', () => { clearTimeout(t); try { sock.destroy(); } catch {} resolve(true); });
-                sock.once('error', () => { clearTimeout(t); try { sock.destroy(); } catch {} resolve(false); });
-              });
-              if (directReachable) rdTarget = directHost;
+          const ensureFreeRdpReadyForLaunch = async () => {
+            if (process.platform !== 'linux') return { ready: true, autoInstalled: false };
+            if (await findLinuxFreeRdpBin().catch(() => '')) return { ready: true, autoInstalled: false };
+            const adm = await detectAdminPrivileged({ username: getOsUsername() }).catch(() => ({ admin_privileged: false }));
+            if (!adm?.admin_privileged) {
+              return {
+                ready: false,
+                admin_privileged: false,
+                installCommand: 'sudo apt-get update && (sudo apt-get install -y freerdp3-x11 || sudo apt-get install -y freerdp2-x11)'
+              };
             }
-            const rustdeskUri = rdId ? `rustdesk://connection/new/${rdId}` : '';
-            if (clientSideOnly && hasDesktopBridge && !resolved.isSelf) {
-              return sendJson(res, 200, {
-                ok: true,
-                control_granted: true,
-                launched: false,
-                clientSideOnly: true,
-                protocol: 'rustdesk',
-                selectedEngine: 'rustdesk',
-                target: rdTarget,
-                targetId: rdTarget,
-                password: rdPass,
-                directHost,
-                usedPassword: true,
-                autoFilled: true,
-                uri: rustdeskUri,
-                nodeName
-              });
+            const healed = await ensureUbuntuRemotePrerequisites({ onlyFreeRdp: true, reason: 'on-click-auto' }).catch(() => ({ ok: false }));
+            const binAfter = await findLinuxFreeRdpBin().catch(() => '');
+            if (healed?.ok && binAfter) {
+              invalidateSystemProfileCache();
+              return { ready: true, autoInstalled: true };
             }
-            if (!clientSideOnly && !resolved.isSelf) {
-              try {
-                const launched = await launchRustDeskConnect({ targetId: rdTarget, directHost, password: rdPass });
-                return sendJson(res, 200, {
-                  ...launched,
-                  control_granted: true,
-                  launched: true,
-                  protocol: 'rustdesk',
-                  selectedEngine: 'rustdesk',
-                  targetId: rdTarget,
-                  password: rdPass,
-                  uri: rustdeskUri,
-                  nodeName
-                });
-              } catch {}
-            }
-          }
+            return {
+              ready: false,
+              admin_privileged: true,
+              error: healed?.error || 'Không tự cài được freerdp3-x11.',
+              installCommand: 'sudo apt-get update && (sudo apt-get install -y freerdp3-x11 || sudo apt-get install -y freerdp2-x11)'
+            };
+          };
 
-          // Priority 3: xfreerdp3 / RDP 60fps (Linux / Win)
           const rdpHost = String(creds?.rdp?.host || creds?.rdp?.lan_ip || creds?.rdp?.tailscale_ip || fallbackHost || '').trim();
-          const rdpPort = Number(creds?.rdp?.rdp_port || creds?.rdp?.port || node?.rdp?.port || (targetPlatform === 'darwin' ? 5900 : 3389));
+          const rdpPort = Number(creds?.rdp?.rdp_port || creds?.rdp?.port || node?.rdp?.port || (isMacTarget ? 5900 : 3389));
           const rdpUser = String(creds?.rdp?.rdp_user || creds?.rdp?.username || peer?.savedRdp?.username || node?.rdp?.username || node?.osUser || '').trim();
           const rdpPass = String(creds?.rdp?.swarm_rdp_pass || creds?.rdp?.password || peer?.savedRdp?.password || '');
-          if (!isAndroidTarget && !isMobileCaller && rdpHost && rdpUser && rdpPass) {
-            const rdpFileUrl = `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(resolvedNodeId)}&host=${encodeURIComponent(rdpHost)}&port=${encodeURIComponent(String(rdpPort))}&username=${encodeURIComponent(rdpUser)}`;
+          const rdpFileUrl = rdpHost
+            ? `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(resolvedNodeId)}&host=${encodeURIComponent(rdpHost)}&port=${encodeURIComponent(String(rdpPort))}&username=${encodeURIComponent(rdpUser)}`
+            : '';
+
+          const tryLaunchRdp = async () => {
+            if (isAndroidTarget || isMacTarget || isMobileCaller || !rdpHost || !rdpUser || !rdpPass) return null;
+            const portReady = node?.rdp?.available === true || node?.rdp?.rdp3389 === true || await probeTcpPort(rdpHost, rdpPort, 450);
+            if (!portReady) return null;
             if (clientSideOnly && hasDesktopBridge && !resolved.isSelf) {
-              return sendJson(res, 200, {
+              return {
                 ok: true,
                 control_granted: true,
                 launched: false,
@@ -22955,40 +22926,133 @@ async function handleRequestInner(req, res) {
                 rdpFileReady: true,
                 rdpFileUrl,
                 nodeName
-              });
+              };
             }
             if (!clientSideOnly && !resolved.isSelf) {
-              const hasNativeRdp = process.platform !== 'linux' || Boolean(await findLinuxFreeRdpBin().catch(() => ''));
-              if (hasNativeRdp) {
-                try {
-                  const launched = await launchRdpWithCredentials({
-                    host: rdpHost,
-                    port: rdpPort,
-                    username: rdpUser,
-                    password: rdpPass,
-                    targetPlatform,
-                    targetName: nodeName,
-                    allowRemminaFallback: false
-                  });
-                  return sendJson(res, 200, {
-                    ...launched,
-                    control_granted: true,
-                    launched: true,
-                    protocol: 'rdp',
-                    selectedEngine: 'rdp',
-                    host: rdpHost,
-                    port: rdpPort,
-                    username: rdpUser,
-                    rdpFileReady: true,
-                    rdpFileUrl,
-                    nodeName
-                  });
-                } catch {}
-              }
+              const rdpReady = await ensureFreeRdpReadyForLaunch();
+              if (!rdpReady.ready) return null;
+              const launched = await launchRdpWithCredentials({
+                host: rdpHost,
+                port: rdpPort,
+                username: rdpUser,
+                password: rdpPass,
+                targetPlatform,
+                targetName: nodeName,
+                allowRemminaFallback: false
+              });
+              return {
+                ...launched,
+                control_granted: true,
+                launched: true,
+                protocol: 'rdp',
+                selectedEngine: 'rdp',
+                autoInstalledFreeRdp: Boolean(rdpReady.autoInstalled),
+                host: rdpHost,
+                port: rdpPort,
+                username: rdpUser,
+                rdpFileReady: true,
+                rdpFileUrl,
+                nodeName
+              };
             }
+            return null;
+          };
+
+          const tryGlass = async () => {
+            const g = await resolveGlassTarget();
+            if (!g.online || !g.url) return null;
+            return {
+              ok: true,
+              control_granted: true,
+              launched: false,
+              clientSideOnly: true,
+              protocol: 'glass',
+              selectedEngine: 'glass',
+              webUrl: g.url,
+              host: g.host,
+              port: g.port,
+              encoder: g.encoder,
+              nodeName
+            };
+          };
+
+          const tryRustDesk = async () => {
+            const rdId = normalizeRustDeskId(creds?.rustdesk?.id || node?.rustdesk?.id || peer?.rustdeskId || '');
+            const rdPass = String(creds?.rustdesk?.password || peer?.savedRustDeskPassword || '').trim();
+            const directHost = String(creds?.rustdesk?.directHost || fallbackHost || '').trim();
+            if (isAndroidTarget || isMobileCaller || !rdPass || (!rdId && !directHost)) return null;
+            let rdTarget = rdId || directHost;
+            if (directHost && await probeTcpPort(directHost, 21118, 250)) {
+              rdTarget = directHost;
+            }
+            const rustdeskUri = rdId ? `rustdesk://connection/new/${rdId}` : '';
+            if (clientSideOnly && hasDesktopBridge && !resolved.isSelf) {
+              return {
+                ok: true,
+                control_granted: true,
+                launched: false,
+                clientSideOnly: true,
+                protocol: 'rustdesk',
+                selectedEngine: 'rustdesk',
+                target: rdTarget,
+                targetId: rdTarget,
+                password: rdPass,
+                directHost,
+                usedPassword: true,
+                autoFilled: true,
+                uri: rustdeskUri,
+                nodeName
+              };
+            }
+            if (!clientSideOnly && !resolved.isSelf) {
+              const rdpFallbackOpts = (!isMacTarget && rdpHost && rdpUser && rdpPass)
+                ? { host: rdpHost, port: rdpPort, username: rdpUser, password: rdpPass, targetPlatform, targetName: nodeName, allowRemminaFallback: false }
+                : null;
+              const launched = await launchRustDeskConnect({
+                targetId: rdTarget,
+                directHost,
+                password: rdPass,
+                healthCheckMs: 1200,
+                rdpFallbackOpts
+              });
+              return {
+                ...launched,
+                control_granted: true,
+                launched: true,
+                protocol: 'rustdesk',
+                selectedEngine: 'rustdesk',
+                targetId: rdTarget,
+                password: rdPass,
+                uri: rustdeskUri,
+                nodeName
+              };
+            }
+            return null;
+          };
+
+          if (isMacTarget) {
+            // macOS (no native RDP): Glass -> RustDesk -> Remote Web
+            const gRes = await tryGlass();
+            if (gRes) return sendJson(res, 200, gRes);
+            try {
+              const rdRes = await tryRustDesk();
+              if (rdRes) return sendJson(res, 200, rdRes);
+            } catch {}
+          } else if (!isAndroidTarget) {
+            // Linux (Wayland/X11) & Windows: RDP 60fps -> Glass -> RustDesk (last resort) -> Remote Web
+            try {
+              const rdpRes = await tryLaunchRdp();
+              if (rdpRes) return sendJson(res, 200, rdpRes);
+            } catch {}
+            const gRes = await tryGlass();
+            if (gRes) return sendJson(res, 200, gRes);
+            try {
+              const rdRes = await tryRustDesk();
+              if (rdRes) return sendJson(res, 200, rdRes);
+            } catch {}
           }
 
-          // Priority 4: Remote Web / WaylandRdpBridge fallback (mobile/browser)
+          // Mobile / browser fallback: Remote Web / WaylandRdpBridge
           return sendJson(res, 200, {
             ok: true,
             control_granted: true,
@@ -23039,6 +23103,17 @@ async function handleRequestInner(req, res) {
               nodeName
             });
           }
+          let autoInstalledFreeRdp = false;
+          if (process.platform === 'linux' && !(await findLinuxFreeRdpBin().catch(() => ''))) {
+            const adm = await detectAdminPrivileged({ username: getOsUsername() }).catch(() => ({ admin_privileged: false }));
+            if (adm?.admin_privileged) {
+              const healed = await ensureUbuntuRemotePrerequisites({ onlyFreeRdp: true, reason: 'on-click-rdp' }).catch(() => ({ ok: false }));
+              if (healed?.ok && (await findLinuxFreeRdpBin().catch(() => ''))) {
+                autoInstalledFreeRdp = true;
+                invalidateSystemProfileCache();
+              }
+            }
+          }
           try {
             const launched = await launchRdpWithCredentials({
               host,
@@ -23051,6 +23126,7 @@ async function handleRequestInner(req, res) {
             });
             return sendJson(res, 200, {
               ...launched,
+              autoInstalledFreeRdp,
               control_granted: true,
               launched: true,
               protocol: 'rdp',
@@ -23063,11 +23139,14 @@ async function handleRequestInner(req, res) {
             });
           } catch (err) {
             if (err?.code === 'FREERDP_NOT_INSTALLED') {
+              const adm = await detectAdminPrivileged({ username: getOsUsername() }).catch(() => ({ admin_privileged: false }));
               return sendJson(res, 424, {
                 ok: false,
                 control_granted: true,
+                admin_privileged: Boolean(adm?.admin_privileged),
                 code: 'FREERDP_NOT_INSTALLED',
                 needFreeRdpInstall: true,
+                installCommand: 'sudo apt-get update && (sudo apt-get install -y freerdp3-x11 || sudo apt-get install -y freerdp2-x11)',
                 error: err.message,
                 host,
                 port,
@@ -23114,7 +23193,18 @@ async function handleRequestInner(req, res) {
             });
           }
           try {
-            const launched = await launchRustDeskConnect({ targetId: rdId, directHost, password: rdPass });
+            const rdpFallbackOpts = (targetPlatform !== 'darwin' && targetPlatform !== 'android' && creds?.rdp?.username && creds?.rdp?.password && (creds?.rdp?.host || fallbackHost))
+              ? {
+                  host: creds.rdp.host || fallbackHost,
+                  port: Number(creds.rdp.rdp_port || creds.rdp.port) || 3389,
+                  username: creds.rdp.rdp_user || creds.rdp.username,
+                  password: creds.rdp.swarm_rdp_pass || creds.rdp.password,
+                  targetPlatform,
+                  targetName: nodeName,
+                  allowRemminaFallback: false
+                }
+              : null;
+            const launched = await launchRustDeskConnect({ targetId: rdId, directHost, password: rdPass, healthCheckMs: 1200, rdpFallbackOpts });
             return sendJson(res, 200, {
               ...launched,
               control_granted: true,
@@ -23126,6 +23216,31 @@ async function handleRequestInner(req, res) {
               nodeName
             });
           } catch (err) {
+            if (targetPlatform !== 'darwin' && targetPlatform !== 'android' && creds?.rdp?.username && creds?.rdp?.password && (creds?.rdp?.host || fallbackHost)) {
+              try {
+                const rdpLaunched = await launchRdpWithCredentials({
+                  host: creds.rdp.host || fallbackHost,
+                  port: Number(creds.rdp.rdp_port || creds.rdp.port) || 3389,
+                  username: creds.rdp.rdp_user || creds.rdp.username,
+                  password: creds.rdp.swarm_rdp_pass || creds.rdp.password,
+                  targetPlatform,
+                  targetName: nodeName,
+                  allowRemminaFallback: false
+                });
+                return sendJson(res, 200, {
+                  ...rdpLaunched,
+                  control_granted: true,
+                  launched: true,
+                  protocol: 'rdp',
+                  selectedEngine: 'rdp',
+                  fallbackFrom: 'rustdesk',
+                  host: creds.rdp.host || fallbackHost,
+                  port: Number(creds.rdp.rdp_port || creds.rdp.port) || 3389,
+                  username: creds.rdp.rdp_user || creds.rdp.username,
+                  nodeName
+                });
+              } catch {}
+            }
             if (rdId && body.allowUriFallback !== false) {
               return sendJson(res, 200, {
                 ok: true,
@@ -31476,6 +31591,10 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   desktopTunnelClient.start();
   bridge.start();
   setTimeout(async () => {
+    if (process.platform === 'linux') {
+      const healRes = await ensureUbuntuRemotePrerequisites({ reason: 'startup' }).catch(() => null);
+      if (healRes?.autoInstalled) invalidateSystemProfileCache();
+    }
     const primaryHost = getPrimaryLanIp() || '127.0.0.1';
     const tailscaleIp = await getLocalTailscaleIpBestEffort();
     const osCreds = getSavedOsCredentials({ dataDir: DATA_DIR });
@@ -31568,6 +31687,16 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
       tx.verifiedAt = new Date().toISOString();
       writeUpdateTransaction(DATA_DIR, tx);
       console.log(`[TunLink Updater] ✅ Bản cập nhật ${tx.toVersion || tx.toSha?.slice(0, 7)} đã chạy ổn định & xác thực Tunnel xong!`);
+      if (process.platform === 'linux') {
+        ensureUbuntuRemotePrerequisites({ reason: 'post-update' })
+          .then((r) => {
+            if (r?.autoInstalled) {
+              invalidateSystemProfileCache();
+              triggerRdpProvisionAndSync({ reason: 'post-update-self-heal' }).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
 
       const activeId = getActiveSwarmId(config);
       const hostId = resolveSwarmHostNodeId(config, activeId, []);

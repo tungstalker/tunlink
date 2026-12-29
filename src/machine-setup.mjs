@@ -16,6 +16,7 @@ import {
   findTailscaleBinary
 } from './integrations.mjs';
 import { detectGlass, installGlassOnThisMachine } from './glass-sidecar.mjs';
+import { detectAdminPrivileged, appendAdminAuditLog } from './admin-privilege.mjs';
 import { findGitBinary } from './updater.mjs';
 import {
   getEnhancedEnv,
@@ -312,8 +313,8 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         category: 'remote',
         essential: true,
         requiresAdmin: true,
-        description: 'Cài scrot, xdotool, xclip, python3-pil, xvfb, freerdp3-x11 (hoặc freerdp2-x11) cho Remote Web, Wayland Bridge & RDP 0-prompt.',
-        commandHint: 'sudo apt-get install -y scrot xdotool xclip python3-pil xvfb && (sudo apt-get install -y freerdp3-x11 || sudo apt-get install -y freerdp2-x11)'
+        description: 'Cài scrot, xdotool, xclip, python3-pil, xvfb, gnome-remote-desktop, freerdp3-x11 (hoặc freerdp2-x11), libwinpr3-tools (hoặc winpr-utils) cho Remote Web, Wayland Bridge & RDP 0-prompt.',
+        commandHint: 'sudo apt-get install -y scrot xdotool xclip python3-pil xvfb gnome-remote-desktop && (sudo apt-get install -y freerdp3-x11 || sudo apt-get install -y freerdp2-x11) && (sudo apt-get install -y libwinpr3-tools || sudo apt-get install -y winpr-utils)'
       },
       {
         id: 'rustdesk',
@@ -769,20 +770,108 @@ async function detectTunLinkAutoStart() {
 }
 
 async function detectLinuxRemoteTools() {
-  const bins = ['scrot', 'xdotool', 'xclip'];
+  const bins = ['scrot', 'xdotool', 'xclip', 'grdctl'];
   const missing = [];
   for (const b of bins) {
     const ok = await commandExists('which', [b], 2000);
-    if (!ok) missing.push(b);
+    if (!ok) missing.push(b === 'grdctl' ? 'gnome-remote-desktop' : b);
   }
   const hasFreeRdp = (await commandExists('which', ['xfreerdp3'], 2000)) || (await commandExists('which', ['xfreerdp'], 2000));
   if (!hasFreeRdp) missing.push('freerdp3-x11');
   const hasXvfb = await commandExists('which', ['Xvfb'], 2000);
   if (!hasXvfb) missing.push('xvfb');
+  const hasWinpr = (await commandExists('which', ['winpr-makecert'], 2000)) || (await commandExists('which', ['winpr-makecert3'], 2000));
+  if (!hasWinpr) missing.push('winpr-utils');
   return {
     installed: missing.length === 0,
-    detail: missing.length === 0 ? 'scrot, xdotool, xclip, FreeRDP, Xvfb' : `Thiếu: ${missing.join(', ')}`
+    missing,
+    detail: missing.length === 0 ? 'scrot, xdotool, xclip, FreeRDP, Xvfb, GRD, WinPR' : `Thiếu: ${missing.join(', ')}`
   };
+}
+
+let ubuntuRemoteHealInFlight = null;
+
+export async function ensureUbuntuRemotePrerequisites({
+  onlyFreeRdp = false,
+  reason = 'startup',
+  platform = process.platform,
+  detectAdminFn = detectAdminPrivileged,
+  commandExistsFn = commandExists,
+  runAdminFn = runLinuxAdminShell,
+  auditFn = appendAdminAuditLog
+} = {}) {
+  if (platform !== 'linux') {
+    return { ok: true, skipped: true, reason: 'non-linux', missing: [], installedNow: [] };
+  }
+  const runOnce = async () => {
+    const hasFreeRdp = (await commandExistsFn('which', ['xfreerdp3'], 2000)) || (await commandExistsFn('which', ['xfreerdp'], 2000));
+    const missing = [];
+    if (!hasFreeRdp) missing.push('freerdp3-x11');
+    if (!onlyFreeRdp) {
+      if (!(await commandExistsFn('which', ['Xvfb'], 2000))) missing.push('xvfb');
+      if (!(await commandExistsFn('which', ['grdctl'], 2000))) missing.push('gnome-remote-desktop');
+      const hasWinpr = (await commandExistsFn('which', ['winpr-makecert'], 2000)) || (await commandExistsFn('which', ['winpr-makecert3'], 2000));
+      if (!hasWinpr) missing.push('winpr-utils');
+      if (!(await commandExistsFn('which', ['scrot'], 2000))) missing.push('scrot');
+      if (!(await commandExistsFn('which', ['xdotool'], 2000))) missing.push('xdotool');
+    }
+    if (missing.length === 0) {
+      return { ok: true, alreadyReady: true, missing: [], installedNow: [] };
+    }
+
+    const installCmdParts = [];
+    const directPkgs = missing.filter((p) => !['freerdp3-x11', 'winpr-utils'].includes(p));
+    if (directPkgs.length > 0) {
+      installCmdParts.push(`DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 ${directPkgs.join(' ')}`);
+    }
+    if (missing.includes('freerdp3-x11')) {
+      installCmdParts.push('(DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 freerdp3-x11 || DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 freerdp2-x11)');
+    }
+    if (missing.includes('winpr-utils')) {
+      installCmdParts.push('(DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 libwinpr3-tools || DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 winpr-utils)');
+    }
+    const installCommand = `sudo apt-get update && ${installCmdParts.join(' && ')}`;
+
+    const adm = await detectAdminFn().catch(() => ({ admin_privileged: false }));
+    if (!adm?.admin_privileged) {
+      return {
+        ok: false,
+        admin_privileged: false,
+        needsAdminBootstrap: true,
+        missing,
+        installedNow: [],
+        installCommand
+      };
+    }
+
+    const shellCmd = `DEBIAN_FRONTEND=noninteractive apt-get update -qq && ${installCmdParts.join(' && ')}`;
+    const r = await runAdminFn(shellCmd, '', 180000);
+    auditFn({
+      action: 'self-heal-remote-deps',
+      detail: `reason=${reason} missing=${missing.join(',')} ok=${Boolean(r?.ok)}`,
+      exitCode: r?.ok ? 0 : 1,
+      ok: Boolean(r?.ok)
+    });
+    if (!r?.ok) {
+      return {
+        ok: false,
+        admin_privileged: true,
+        missing,
+        installedNow: [],
+        installCommand,
+        error: r?.error || 'Không thể tự cài các gói remote trên Ubuntu.'
+      };
+    }
+    return { ok: true, autoInstalled: true, admin_privileged: true, missing, installedNow: missing };
+  };
+
+  if (ubuntuRemoteHealInFlight) {
+    return ubuntuRemoteHealInFlight;
+  }
+  ubuntuRemoteHealInFlight = runOnce().finally(() => {
+    ubuntuRemoteHealInFlight = null;
+  });
+  return ubuntuRemoteHealInFlight;
 }
 
 function detectNodInstallation() {
@@ -2312,12 +2401,12 @@ ${wingetCmd}
   if (process.platform === 'linux') {
     if (pkgId === 'remote-tools') {
       const r = await runLinuxAdminShell(
-        'DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y scrot xdotool xclip python3-pil xvfb && (DEBIAN_FRONTEND=noninteractive apt-get install -y freerdp3-x11 || DEBIAN_FRONTEND=noninteractive apt-get install -y freerdp2-x11)',
+        'DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 scrot xdotool xclip python3-pil xvfb gnome-remote-desktop && (DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 freerdp3-x11 || DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 freerdp2-x11) && (DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 libwinpr3-tools || DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=60 winpr-utils)',
         sudoPassword,
         180000
       );
       if (!r.ok) return r;
-      return { ok: true, message: 'Đã cài xong bộ công cụ Remote & Wayland Bridge Ubuntu (scrot, xdotool, xclip, python3-pil, xvfb, FreeRDP)!' };
+      return { ok: true, message: 'Đã cài xong bộ công cụ Remote & Wayland Bridge Ubuntu (scrot, xdotool, xclip, python3-pil, xvfb, gnome-remote-desktop, FreeRDP, WinPR)!' };
     }
 
     if (pkgId === 'git') {

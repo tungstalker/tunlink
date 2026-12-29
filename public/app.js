@@ -6107,6 +6107,10 @@ window.quickRemoteNow = async function (nodeId, nodeName) {
     return;
   }
   const canNative = canSpawnNativeRdpOnViewer();
+  const selfNode = (meshData?.nodes || []).find((n) => n.isSelf);
+  if (canNative && selfNode?.platform === 'linux' && selfNode?.admin_privileged === true && selfNode?.rdp?.clientReady === false) {
+    showToast('Đang tự cài freerdp3-x11 (chỉ 1 lần)...');
+  }
   try {
     const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/remote-launch`, {
       method: 'POST',
@@ -6321,6 +6325,10 @@ window.quickConnectRdp = async function (nodeId, opts = {}) {
     return;
   }
   const viewerOnHost = isViewingOnSameNode(meshData?.selfNodeId);
+  const selfNodeRdp = (meshData?.nodes || []).find((n) => n.isSelf);
+  if (viewerOnHost && selfNodeRdp?.platform === 'linux' && selfNodeRdp?.admin_privileged === true && selfNodeRdp?.rdp?.clientReady === false) {
+    showToast('Đang tự cài freerdp3-x11 (chỉ 1 lần)...');
+  }
   try {
     const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/remote-launch`, {
       method: 'POST',
@@ -6334,7 +6342,9 @@ window.quickConnectRdp = async function (nodeId, opts = {}) {
         return;
       }
       if (data?.code === 'FREERDP_NOT_INSTALLED' || data?.needFreeRdpInstall) {
-        showToast(`⚠️ ${data.error || 'Chưa cài xfreerdp3 / xfreerdp.'}`);
+        const cmdHint = data.installCommand ? ` — Chạy: ${data.installCommand}` : '';
+        if (data.installCommand) window.tunlinkCopyText(data.installCommand);
+        showToast(`⚠️ ${data.error || 'Chưa cài xfreerdp3 / xfreerdp.'}${cmdHint}`);
         return;
       }
       return window.openRdpModal(nodeId);

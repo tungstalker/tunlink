@@ -42,6 +42,7 @@ import {
   readAdminAuditLog
 } from '../src/admin-privilege.mjs';
 import { applyLocalRustDeskPassword } from '../src/integrations.mjs';
+import { ensureUbuntuRemotePrerequisites } from '../src/machine-setup.mjs';
 import {
   grantPeerControl,
   setPeerFullAdmin,
@@ -503,6 +504,55 @@ test('applyLocalRustDeskPassword configures elevated unattended RustDesk and no 
   assert.equal(isPeerFullAdminAllowed(cfg, 'p1'), false);
 });
 
+test('ensureUbuntuRemotePrerequisites self-heals via sudo -n when privileged and gates cleanly when not', async () => {
+  const ready = await ensureUbuntuRemotePrerequisites({
+    platform: 'linux',
+    commandExistsFn: async () => true,
+    detectAdminFn: async () => ({ admin_privileged: false })
+  });
+  assert.equal(ready.ok, true);
+  assert.equal(ready.alreadyReady, true);
+
+  const denied = await ensureUbuntuRemotePrerequisites({
+    platform: 'linux',
+    commandExistsFn: async (_cmd, args) => args[0] !== 'xfreerdp3' && args[0] !== 'xfreerdp',
+    detectAdminFn: async () => ({ admin_privileged: false }),
+    runAdminFn: async () => { throw new Error('Should not run apt-get when not privileged'); }
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.needsAdminBootstrap, true);
+  assert.ok(denied.missing.includes('freerdp3-x11'));
+
+  const aptCmds = [];
+  const audits = [];
+  const healed = await ensureUbuntuRemotePrerequisites({
+    platform: 'linux',
+    reason: 'unit-test',
+    commandExistsFn: async (_cmd, args) => !['xfreerdp3', 'xfreerdp', 'Xvfb', 'winpr-makecert', 'winpr-makecert3'].includes(args[0]),
+    detectAdminFn: async () => ({ admin_privileged: true }),
+    runAdminFn: async (cmd) => { aptCmds.push(cmd); return { ok: true }; },
+    auditFn: (e) => { audits.push(e); }
+  });
+  assert.equal(healed.ok, true);
+  assert.equal(healed.autoInstalled, true);
+  assert.equal(aptCmds.length, 1);
+  assert.match(aptCmds[0], /freerdp3-x11/);
+  assert.match(aptCmds[0], /xvfb/);
+  assert.match(aptCmds[0], /libwinpr3-tools/);
+  assert.equal(audits[0]?.action, 'self-heal-remote-deps');
+
+  const setupUbuntu = fs.readFileSync(path.join(ROOT_DIR, 'setup-ubuntu.sh'), 'utf8');
+  const envSetup = fs.readFileSync(path.join(ROOT_DIR, 'scripts', 'env-setup.sh'), 'utf8');
+  for (const script of [setupUbuntu, envSetup]) {
+    assert.match(script, /freerdp3-x11/);
+    assert.match(script, /xvfb/);
+    assert.match(script, /gnome-remote-desktop/);
+    assert.match(script, /libwinpr3-tools/);
+    assert.match(script, /scrot/);
+    assert.match(script, /xdotool/);
+  }
+});
+
 test('provisionRemoteCredentials always reconciles grdctl on Linux even when password already exists and persists vault aliases', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-prov-always-'));
   const secret = crypto.randomBytes(32).toString('hex');
@@ -903,7 +953,18 @@ test('Live HTTP integration: reprovision-remote, remote-vault/sync, remote-launc
     assert.equal(okCdData.control_granted, true);
     assert.equal(okCdData.direct_endpoint, '100.64.9.9:52088');
 
-    // 4b. protocol: "auto" picks desktop bridge engine (rustdesk/rdp) or remote-web fallback cleanly
+    // 4b. protocol: "auto" picks RDP 60fps FIRST on Linux desktop bridge (ahead of RustDesk), and remote-web on mobile
+    const autoDesktopRes = await fetch(`${baseUrl}/api/nodes/peer-mock-1/remote-launch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ protocol: 'auto', clientSideOnly: true, hasDesktopBridge: true })
+    });
+    assert.equal(autoDesktopRes.status, 200);
+    const autoDesktopData = await autoDesktopRes.json();
+    assert.equal(autoDesktopData.ok, true);
+    assert.equal(autoDesktopData.protocol, 'rdp');
+    assert.equal(autoDesktopData.selectedEngine, 'rdp');
+
     const autoWebRes = await fetch(`${baseUrl}/api/nodes/peer-mock-1/remote-launch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
