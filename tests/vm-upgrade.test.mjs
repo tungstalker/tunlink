@@ -192,8 +192,9 @@ test('vm-manager: buildDockurrCreatePlan for macOS 15/26, Windows 11 & port allo
     name: 'mac-seq-1',
     template: 'macos-15-sequoia',
     cpus: 6,
-    ramGb: 12,
-    diskGb: 80,
+    ramGb: '12GB',
+    diskGb: '80GB',
+    resolution: '1600x900',
     storagePath: '/mnt/data/mac-seq-1/storage',
     ports,
     kvmAvailable: true
@@ -203,18 +204,51 @@ test('vm-manager: buildDockurrCreatePlan for macOS 15/26, Windows 11 & port allo
   assert.equal(plan.env.CPU_CORES, '6');
   assert.equal(plan.env.RAM_SIZE, '12G');
   assert.equal(plan.env.DISK_SIZE, '80G');
+  assert.equal(plan.env.WIDTH, '1600');
+  assert.equal(plan.env.HEIGHT, '900');
+  assert.equal(plan.resolution, '1600x900');
+  assert.ok(plan.dockerArgs.includes('-e'));
+  assert.ok(plan.dockerArgs.includes('WIDTH=1600'));
+  assert.ok(plan.dockerArgs.includes('HEIGHT=900'));
   assert.ok(plan.dockerArgs.includes('--device=/dev/kvm'));
   assert.ok(plan.dockerArgs.includes(`${ports.novncPort}:8006`));
   assert.ok(plan.dockerArgs.includes(`${ports.sshPort}:22`));
 
+  // Disk < 32G rejected for macOS & Windows
+  assert.throws(
+    () => buildDockurrCreatePlan({ name: 'mac-tiny', template: 'macos-15-sequoia', diskGb: 20, kvmAvailable: true }),
+    /tối thiểu 32 GB/i
+  );
+  assert.throws(
+    () => buildDockurrCreatePlan({ name: 'win-tiny', template: 'windows-11', diskGb: '16GB', kvmAvailable: true }),
+    /tối thiểu 32 GB/i
+  );
+
+  // Default resolution 1920x1080 and normalized trailing G
   const tahoePlan = buildDockurrCreatePlan({ name: 'mac-tahoe-1', template: 'macos-26-tahoe', kvmAvailable: true });
   assert.equal(tahoePlan.env.VERSION, '26');
+  assert.equal(tahoePlan.env.CPU_CORES, '4');
+  assert.equal(tahoePlan.env.RAM_SIZE, '8G');
+  assert.equal(tahoePlan.env.DISK_SIZE, '64G');
+  assert.equal(tahoePlan.env.WIDTH, '1920');
+  assert.equal(tahoePlan.env.HEIGHT, '1080');
   assert.ok(tahoePlan.warnings.some((w) => /Metal/i.test(w)));
 
   const winPlan = buildDockurrCreatePlan({ name: 'win-11-1', template: 'windows-11', kvmAvailable: true });
   assert.equal(winPlan.image, 'dockurr/windows');
   assert.equal(winPlan.env.VERSION, '11');
   assert.ok(winPlan.dockerArgs.includes('3389:3389'));
+});
+
+test('vms.js: remote tab workspace, noVNC scale, crash logs & form guards wired', () => {
+  const vmsJs = fs.readFileSync(path.join(process.cwd(), 'public/vms.js'), 'utf8');
+  assert.ok(vmsJs.includes('applyTemplateDefaults'), 'missing applyTemplateDefaults');
+  assert.ok(vmsJs.includes('vms-workspace-tabs'), 'missing workspace tab bar');
+  assert.ok(vmsJs.includes('resize=scale') || vmsJs.includes("u.searchParams.set('resize'"), 'missing noVNC scale query');
+  assert.ok(vmsJs.includes('window.open('), 'missing popout window.open');
+  assert.ok(vmsJs.includes('requestFullscreen'), 'missing fullscreen toggle');
+  assert.ok(vmsJs.includes('containerState'), 'missing container health/logs handling');
+  assert.ok(!vmsJs.includes('id="vm-remote-modal"'), 'legacy small popup modal should be removed');
 });
 
 test('vm-manager: execInLocalVm strictly rejects forAi when allowAiUse is false', async () => {

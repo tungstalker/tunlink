@@ -361,10 +361,212 @@ html[data-theme="light"] .vms-create-grid select {
   gap: 5px;
 }
 
-.vm-novnc-frame {
-  width: 100%;
-  height: 62vh;
+.vm-num-field {
+  display: flex;
+  align-items: stretch;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: #070b14;
+  overflow: hidden;
+  background: #0b1220;
+}
+
+.vm-num-field input {
+  flex: 1;
+  min-width: 0;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: #f8fafc;
+  padding: 7px 10px;
+}
+
+.vm-num-unit {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  background: rgba(148, 163, 184, 0.12);
+  border-left: 1px solid var(--border);
+  user-select: none;
+}
+
+html[data-theme="light"] .vm-num-field {
+  background: #ffffff;
+}
+
+html[data-theme="light"] .vm-num-field input {
+  color: #0f172a;
+}
+
+.vm-workspace-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px 2px 8px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.vm-ws-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px 8px 0 0;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.45);
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.vm-ws-tab:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.vm-ws-tab.is-active {
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.vm-ws-tab-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.75;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
+.vm-ws-tab-close:hover {
+  opacity: 1;
+  color: #f87171;
+}
+
+.vm-remote-workspace {
+  height: calc(100vh - 108px);
+  min-height: 540px;
+  display: flex;
+  flex-direction: column;
+}
+
+.vm-remote-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #020617;
+}
+
+.vm-remote-pane:fullscreen {
+  border: 0;
+  border-radius: 0;
+  width: 100vw;
+  height: 100vh;
+}
+
+.vm-remote-toolbar {
+  height: 36px;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+  background: #0f172a;
+  border-bottom: 1px solid var(--border);
+  color: #e2e8f0;
+  font-size: 0.8rem;
+  overflow-x: auto;
+}
+
+.vm-remote-toolbar-left,
+.vm-remote-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.vm-remote-toolbar select {
+  background: #0b1220;
+  color: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 0.76rem;
+}
+
+.vm-remote-viewport {
+  flex: 1;
+  min-height: 300px;
+  position: relative;
+  resize: vertical;
+  overflow: hidden;
+  background: #020617;
+}
+
+.vm-remote-iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: #000;
+}
+
+.vm-remote-error-box {
+  height: 100%;
+  padding: 22px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: rgba(127, 29, 29, 0.2);
+  color: #fecaca;
+}
+
+.vm-remote-error-title {
+  font-size: 1rem;
+  font-weight: 700;
+  color: #f87171;
+}
+
+.vm-remote-logs {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  background: #090d16;
+  color: #fca5a5;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 55vh;
+  overflow: auto;
+}
+
+.vm-remote-info-empty {
+  height: 100%;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  justify-content: center;
+  align-items: flex-start;
+  color: #e2e8f0;
 }

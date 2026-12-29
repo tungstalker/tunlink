@@ -11,6 +11,8 @@
   let activeExecVm = null; // { hostNodeId, hostNodeName, name, engine }
   let activeDeleteVm = null;
   let activeCloneVm = null;
+  let activeWorkspaceTab = 'manage'; // 'manage' | tabId
+  const openRemoteTabs = []; // [{ tabId, hostNodeId, name, engine, scaleMode, remote, containerState, loading, error }]
   const authPendingMsg = {};
 
   function esc(str) {
@@ -55,6 +57,8 @@
     root.dataset.initialized = '1';
     root.innerHTML = `
       <div class="vms-shell">
+        <div id="vms-workspace-tabs" class="vm-workspace-tabs"></div>
+        <div id="vms-manage-view" style="display:flex;flex-direction:column;gap:14px;">
         <section class="card">
           <div class="vms-header-card">
             <div>
@@ -170,15 +174,34 @@
               </label>
               <label>
                 <span>CPU (luồng)</span>
-                <input id="vm-create-cpus" type="number" min="1" max="64" value="2" />
+                <div class="vm-num-field">
+                  <input id="vm-create-cpus" type="number" inputmode="numeric" autocomplete="off" min="1" max="64" step="1" value="2" data-last-valid="2" />
+                  <span class="vm-num-unit">vCPU</span>
+                </div>
               </label>
               <label>
-                <span>RAM (GB)</span>
-                <input id="vm-create-ram" type="number" min="0.5" max="256" step="0.5" value="4" />
+                <span>RAM</span>
+                <div class="vm-num-field">
+                  <input id="vm-create-ram" type="number" inputmode="decimal" autocomplete="off" min="0.5" max="256" step="0.5" value="4" data-last-valid="4" />
+                  <span class="vm-num-unit">GB</span>
+                </div>
               </label>
               <label>
-                <span>Ổ đĩa (GB - Multipass)</span>
-                <input id="vm-create-disk" type="number" min="5" max="200" value="20" />
+                <span>Ổ đĩa</span>
+                <div class="vm-num-field">
+                  <input id="vm-create-disk" type="number" inputmode="numeric" autocomplete="off" min="5" max="2000" step="1" value="20" data-last-valid="20" />
+                  <span class="vm-num-unit">GB</span>
+                </div>
+                <span id="vm-create-disk-hint" class="vm-warn-text hidden"></span>
+              </label>
+              <label>
+                <span>Độ phân giải (macOS / Win)</span>
+                <select id="vm-create-resolution">
+                  <option value="1920x1080" selected>1920×1080 (Full HD — Khuyên dùng)</option>
+                  <option value="1600x900">1600×900 (HD+)</option>
+                  <option value="1280x720">1280×720 (HD nhẹ)</option>
+                  <option value="2560x1440">2560×1440 (2K)</option>
+                </select>
               </label>
               <label>
                 <span>Mục đích sử dụng (tùy chọn)</span>
@@ -229,6 +252,8 @@
             <button type="button" class="vm-prompt-chip" data-copy-prompt="Tắt máy ảo ai-test-1 sau khi hoàn tất kiểm thử">📋 "Tắt máy ảo ai-test-1 sau khi hoàn tất kiểm thử"</button>
           </div>
         </section>
+        </div>
+        <div id="vms-remote-workspace" class="vm-remote-workspace hidden"></div>
       </div>
 
       <div id="vm-exec-modal" class="editor-modal hidden" style="z-index:2780;" role="dialog" aria-modal="true" aria-label="Chạy lệnh trong Máy ảo">
@@ -282,23 +307,6 @@
             <button type="button" id="btn-vm-delete-cancel" class="btn btn-ghost btn-xs">Hủy</button>
             <button type="button" id="btn-vm-delete-confirm" class="btn btn-danger-xs btn-xs">🗑️ Xác nhận xóa</button>
           </div>
-        </div>
-      </div>
-
-      <div id="vm-remote-modal" class="editor-modal hidden" style="z-index:2795;" role="dialog" aria-modal="true" aria-label="Remote Máy ảo">
-        <div class="rdp-dialog" style="max-width:960px;width:96vw;">
-          <div class="editor-head">
-            <div>
-              <strong id="vm-remote-title">🖥️ Remote Máy ảo</strong>
-              <div id="vm-remote-sub" class="proj-path"></div>
-            </div>
-            <div style="display:flex;gap:6px;">
-              <a id="vm-remote-open-tab" class="btn btn-secondary btn-xs hidden" target="_blank" rel="noopener">↗️ Mở tab mới</a>
-              <button type="button" id="btn-vm-remote-close" class="btn btn-xs btn-ghost">✕</button>
-            </div>
-          </div>
-          <div id="vm-remote-info-bar" class="small-text muted" style="margin:8px 0;"></div>
-          <iframe id="vm-remote-iframe" class="vm-novnc-frame hidden" src="about:blank" title="noVNC Viewer"></iframe>
         </div>
       </div>
     `;
@@ -370,10 +378,33 @@
       await executeVmAction(target.hostNodeId, target.name, target.engine, 'delete', undefined, purgeDisk);
     });
 
-    document.getElementById('btn-vm-remote-close')?.addEventListener('click', () => {
-      const iframe = document.getElementById('vm-remote-iframe');
-      if (iframe) iframe.src = 'about:blank';
-      document.getElementById('vm-remote-modal')?.classList.add('hidden');
+    // Guard numeric inputs against clearing on blur or pasting values like "8GB"
+    ['vm-create-cpus', 'vm-create-ram', 'vm-create-disk'].forEach((id) => {
+      const inp = document.getElementById(id);
+      if (!inp) return;
+      inp.addEventListener('input', () => {
+        const raw = String(inp.value || '').trim();
+        const num = Number(raw);
+        if (raw !== '' && Number.isFinite(num) && num > 0) {
+          inp.dataset.lastValid = raw;
+        }
+      });
+      inp.addEventListener('paste', (e) => {
+        const text = e.clipboardData?.getData('text') || '';
+        const cleaned = text.trim().replace(/\s*(gb|g|vcpu|cpu)\s*$/i, '').trim();
+        if (cleaned !== text.trim() && /^\d+(\.\d+)?$/.test(cleaned)) {
+          e.preventDefault();
+          inp.value = cleaned;
+          inp.dataset.lastValid = cleaned;
+        }
+      });
+      inp.addEventListener('blur', () => {
+        const raw = String(inp.value || '').trim();
+        const num = Number(raw);
+        if (raw === '' || !Number.isFinite(num) || num <= 0) {
+          inp.value = inp.dataset.lastValid || (id === 'vm-create-cpus' ? '2' : id === 'vm-create-ram' ? '4' : '20');
+        }
+      });
     });
 
     async function fetchJsonWithTimeout(url, opts = {}, ms = 15000) {
@@ -471,14 +502,7 @@
     });
 
     document.getElementById('vm-create-template')?.addEventListener('change', (e) => {
-      const tpl = (vmOverview?.templates || []).find((t) => t.id === e.target.value);
-      if (!tpl) return;
-      const cpuInp = document.getElementById('vm-create-cpus');
-      const ramInp = document.getElementById('vm-create-ram');
-      const diskInp = document.getElementById('vm-create-disk');
-      if (cpuInp) cpuInp.value = String(tpl.defaultCpus || 2);
-      if (ramInp) ramInp.value = String(tpl.defaultRamGb || 4);
-      if (diskInp) diskInp.value = String(tpl.defaultDiskGb || 20);
+      applyTemplateDefaults(e.target.value);
     });
 
     document.getElementById('vms-create-form')?.addEventListener('submit', async (e) => {
@@ -486,10 +510,14 @@
       const targetNodeId = document.getElementById('vm-create-host')?.value;
       const name = document.getElementById('vm-create-name')?.value.trim();
       const engine = document.getElementById('vm-create-engine')?.value || 'docker';
-      const template = document.getElementById('vm-create-template')?.value || 'ubuntu-ai';
-      const cpus = Number(document.getElementById('vm-create-cpus')?.value) || 2;
-      const ramGb = Number(document.getElementById('vm-create-ram')?.value) || 4;
-      const diskGb = Number(document.getElementById('vm-create-disk')?.value) || 20;
+      const template = document.getElementById('vm-create-template')?.value || 'ubuntu-24.04-ai';
+      const cpuInp = document.getElementById('vm-create-cpus');
+      const ramInp = document.getElementById('vm-create-ram');
+      const diskInp = document.getElementById('vm-create-disk');
+      const cpus = Number(cpuInp?.value || cpuInp?.dataset.lastValid) || 2;
+      const ramGb = Number(ramInp?.value || ramInp?.dataset.lastValid) || 4;
+      const diskGb = Number(diskInp?.value || diskInp?.dataset.lastValid) || 20;
+      const resolution = document.getElementById('vm-create-resolution')?.value || '1920x1080';
       const purpose = document.getElementById('vm-create-purpose')?.value.trim() || '';
       const allowAiUse = document.getElementById('vm-create-allow-ai')?.checked !== false;
       const autoConnectTunLink = Boolean(document.getElementById('vm-create-autoconnect')?.checked);
@@ -497,6 +525,11 @@
       const statusEl = document.getElementById('vms-create-status');
 
       if (!targetNodeId || !name) return notify('⚠️ Chọn máy chủ và nhập tên máy ảo.');
+      const tplObj = findTemplateById(template);
+      const isMacOrWin = tplObj?.family === 'macos' || tplObj?.family === 'windows' || /macos|windows/i.test(template);
+      if (isMacOrWin && diskGb < 32) {
+        return notify(`⚠️ Ổ đĩa cho ${tplObj?.family === 'macos' ? 'macOS' : 'Windows'} tối thiểu 32 GB (khuyên dùng 64 GB).`);
+      }
 
       const orig = btn ? btn.textContent : '';
       if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang tạo máy ảo...'; }
@@ -517,6 +550,7 @@
           cpus,
           ramGb,
           diskGb,
+          resolution,
           purpose,
           allowAiUse,
           autoConnectTunLink
@@ -599,6 +633,61 @@
     });
   }
 
+  function findTemplateById(templateId) {
+    const id = String(templateId || '').trim();
+    const listA = Array.isArray(vmCatalog?.osTemplates) ? vmCatalog.osTemplates : [];
+    const listB = Array.isArray(vmOverview?.templates) ? vmOverview.templates : [];
+    return listA.find((t) => t.id === id) || listB.find((t) => t.id === id) || null;
+  }
+
+  function applyTemplateDefaults(templateId) {
+    const tpl = findTemplateById(templateId);
+    const isMacOrWin = tpl?.family === 'macos' || tpl?.family === 'windows' || /macos|windows/i.test(String(templateId || ''));
+    const cpuInp = document.getElementById('vm-create-cpus');
+    const ramInp = document.getElementById('vm-create-ram');
+    const diskInp = document.getElementById('vm-create-disk');
+    const diskHint = document.getElementById('vm-create-disk-hint');
+
+    const cpus = isMacOrWin ? (tpl?.defaults?.cpus || tpl?.defaultCpus || 4) : (tpl?.defaults?.cpus || tpl?.defaultCpus || 2);
+    const ram = isMacOrWin ? (tpl?.defaults?.ramGb || tpl?.defaultRamGb || 8) : (tpl?.defaults?.ramGb || tpl?.defaultRamGb || 4);
+    const disk = isMacOrWin ? Math.max(32, tpl?.defaults?.diskGb || tpl?.defaultDiskGb || 64) : (tpl?.defaults?.diskGb || tpl?.defaultDiskGb || 20);
+
+    if (cpuInp) { cpuInp.value = String(cpus); cpuInp.dataset.lastValid = String(cpus); }
+    if (ramInp) { ramInp.value = String(ram); ramInp.dataset.lastValid = String(ram); }
+    if (diskInp) {
+      diskInp.min = isMacOrWin ? '32' : '5';
+      diskInp.value = String(disk);
+      diskInp.dataset.lastValid = String(disk);
+    }
+    if (diskHint) {
+      if (isMacOrWin) {
+        diskHint.textContent = 'Tối thiểu 32 GB (khuyên dùng 64 GB)';
+        diskHint.classList.remove('hidden');
+      } else {
+        diskHint.textContent = '';
+        diskHint.classList.add('hidden');
+      }
+    }
+  }
+
+  function updateSelectIfChanged(sel, optionsHtml, sig, desiredValue) {
+    if (!sel) return;
+    const form = document.getElementById('vms-create-form');
+    if (form && form.contains(document.activeElement)) return;
+    if (sel.dataset.optSig === sig) {
+      if (desiredValue && sel.value !== desiredValue) sel.value = desiredValue;
+      return;
+    }
+    const prevVal = sel.value;
+    sel.innerHTML = optionsHtml;
+    sel.dataset.optSig = sig;
+    if (desiredValue && [...sel.options].some((o) => o.value === desiredValue)) {
+      sel.value = desiredValue;
+    } else if (prevVal && [...sel.options].some((o) => o.value === prevVal)) {
+      sel.value = prevVal;
+    }
+  }
+
   function syncCreateFormDefaults() {
     const hosts = vmOverview?.hosts || [];
     const hostSel = document.getElementById('vm-create-host');
@@ -608,7 +697,8 @@
     const submitBtn = document.getElementById('btn-vm-create-submit');
 
     if (hostSel) {
-      hostSel.innerHTML = hosts
+      const hostSig = hosts.map((h) => `${h.nodeId}:${h.online ? 1 : 0}:${h.capabilities?.canCreateVm ? 1 : 0}`).join('|');
+      const hostOpts = hosts
         .map((h) => {
           const badge = !h.online
             ? '(Offline)'
@@ -617,41 +707,50 @@
             : h.capabilities?.canInstallEngine
             ? '🛠️ Cần cài Engine'
             : '⚠️ Chưa hỗ trợ';
-          return `<option value="${esc(h.nodeId)}" ${h.nodeId === selectedHostNodeId ? 'selected' : ''}>${esc(h.nodeName)} ${badge}</option>`;
+          return `<option value="${esc(h.nodeId)}">${esc(h.nodeName)} ${badge}</option>`;
         })
         .join('');
-      if (selectedHostNodeId) hostSel.value = selectedHostNodeId;
+      updateSelectIfChanged(hostSel, hostOpts, hostSig, selectedHostNodeId);
     }
 
-    if (tplSel && tplSel.options.length === 0) {
+    if (tplSel) {
       const templates = vmCatalog?.osTemplates || vmOverview?.templates || [];
-      tplSel.innerHTML = templates
+      const tplSig = templates.map((t) => t.id).join('|');
+      const tplOpts = templates
         .map((t) => `<option value="${esc(t.id)}">${esc(t.label || t.name)}${t.badge ? ` (${esc(t.badge)})` : ''}</option>`)
         .join('');
+      const hadNone = tplSel.options.length === 0;
+      updateSelectIfChanged(tplSel, tplOpts, tplSig, tplSel.value);
+      if (hadNone && tplSel.value) applyTemplateDefaults(tplSel.value);
     }
+
     const goldenSel = document.getElementById('vm-create-golden');
     if (goldenSel) {
-      const curVal = goldenSel.value;
-      const gList = vmOverview?.goldenImages || vmCatalog?.goldenImages || [];
-      goldenSel.innerHTML = '<option value="">— Tạo sạch từ OS Template —</option>' + gList
-        .filter((g) => g.exists !== false)
+      const gList = (vmOverview?.goldenImages || vmCatalog?.goldenImages || []).filter((g) => g.exists !== false);
+      const gSig = gList.map((g) => g.id).join('|');
+      const gOpts = '<option value="">— Tạo sạch từ OS Template —</option>' + gList
         .map((g) => `<option value="${esc(g.id)}">⭐ ${esc(g.name || g.id)} (${esc(g.templateId || g.engine)})</option>`)
         .join('');
-      if (curVal) goldenSel.value = curVal;
+      updateSelectIfChanged(goldenSel, gOpts, gSig, goldenSel.value);
     }
 
     const host = hosts.find((h) => h.nodeId === (hostSel?.value || selectedHostNodeId));
     const runnableCreators = (host?.capabilities?.engines || []).filter((e) => e.runnable && e.canCreate);
     if (engSel) {
       if (runnableCreators.length > 0) {
-        engSel.innerHTML = runnableCreators
+        const eSig = runnableCreators.map((e) => e.id).join('|');
+        const eOpts = runnableCreators
           .map((e) => `<option value="${esc(e.id)}">${e.id === 'docker' ? '🐳' : '🐧'} ${esc(e.name)}</option>`)
           .join('');
+        updateSelectIfChanged(engSel, eOpts, eSig, engSel.value);
         engSel.disabled = false;
       } else {
-        engSel.innerHTML = `
-          <option value="docker">🐳 Docker Sandbox (cần cài trên máy chủ)</option>
-          <option value="multipass">🐧 Multipass Ubuntu VM (cần cài trên máy chủ)</option>`;
+        updateSelectIfChanged(
+          engSel,
+          `<option value="docker">🐳 Docker Sandbox (cần cài trên máy chủ)</option><option value="multipass">🐧 Multipass Ubuntu VM (cần cài trên máy chủ)</option>`,
+          'fallback',
+          engSel.value
+        );
       }
     }
 
@@ -969,6 +1068,7 @@
       navBadge.classList.toggle('hidden', running <= 0);
     }
 
+    renderWorkspaceTabs();
     renderHosts();
     renderOsCatalogAndLocations();
     syncCreateFormDefaults();
@@ -1038,8 +1138,9 @@
   function pickTemplateForCreate(templateId) {
     const sel = document.getElementById('vm-create-template');
     if (sel) sel.value = templateId;
+    applyTemplateDefaults(templateId);
     document.getElementById('vm-create-name')?.focus();
-    notify(`✅ Đã chọn mẫu "${templateId}" để tạo VM.`);
+    notify(`✅ Đã chọn mẫu "${templateId}" và tự nâng cấu hình mặc định.`);
   }
 
   async function requestVmAccess(nodeId) {
@@ -1125,41 +1226,249 @@
     }
   }
 
-  async function openRemote(hostNodeId, name, engine) {
-    const title = document.getElementById('vm-remote-title');
-    const sub = document.getElementById('vm-remote-sub');
-    const bar = document.getElementById('vm-remote-info-bar');
-    const iframe = document.getElementById('vm-remote-iframe');
-    const openLink = document.getElementById('vm-remote-open-tab');
-    if (title) title.textContent = `🖥️ Remote: ${name}`;
-    if (sub) sub.textContent = `Engine: ${engine}`;
-    if (bar) bar.textContent = 'Đang lấy thông tin kết nối...';
-    if (iframe) { iframe.src = 'about:blank'; iframe.classList.add('hidden'); }
-    if (openLink) openLink.classList.add('hidden');
-    document.getElementById('vm-remote-modal')?.classList.remove('hidden');
+  function buildNoVncUrl(baseUrl, scaleMode = 'scale') {
+    const raw = String(baseUrl || '').trim();
+    if (!raw) return '';
+    try {
+      const u = new URL(raw);
+      u.searchParams.set('autoconnect', '1');
+      u.searchParams.set('resize', scaleMode === 'off' ? 'off' : 'scale');
+      return u.toString();
+    } catch {
+      const sep = raw.includes('?') ? '&' : '?';
+      return `${raw}${sep}autoconnect=1&resize=${scaleMode === 'off' ? 'off' : 'scale'}`;
+    }
+  }
+
+  async function copyRemoteText(text, label = 'lệnh') {
+    if (!text) return;
+    try {
+      if (typeof window.tunlinkCopyText === 'function') {
+        await window.tunlinkCopyText(text);
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+      notify(`📋 Đã copy ${label}: ${text}`);
+    } catch {
+      notify(`⚠️ Không copy được tự động: ${text}`);
+    }
+  }
+
+  function renderWorkspaceTabs() {
+    const bar = document.getElementById('vms-workspace-tabs');
+    const manageView = document.getElementById('vms-manage-view');
+    const remoteWs = document.getElementById('vms-remote-workspace');
+    if (!bar || !manageView || !remoteWs) return;
+
+    const manageActive = activeWorkspaceTab === 'manage';
+    bar.innerHTML = [
+      `<button type="button" class="vm-ws-tab ${manageActive ? 'is-active' : ''}" onclick="window.TunLinkVms.switchWorkspaceTab('manage')">📋 Quản lý Máy ảo</button>`,
+      ...openRemoteTabs.map((t) => {
+        const isAct = activeWorkspaceTab === t.tabId;
+        const dot = t.containerState?.unhealthy ? '🔴' : (t.loading ? '🟡' : '🖥️');
+        return `<span class="vm-ws-tab ${isAct ? 'is-active' : ''}" onclick="window.TunLinkVms.switchWorkspaceTab('${escAttr(t.tabId)}')">
+          <span>${dot} ${esc(t.name)}</span>
+          <button type="button" class="vm-ws-tab-close" title="Đóng tab" onclick="event.stopPropagation(); window.TunLinkVms.closeRemoteTab('${escAttr(t.tabId)}')">×</button>
+        </span>`;
+      })
+    ].join('');
+
+    manageView.classList.toggle('hidden', !manageActive);
+    remoteWs.classList.toggle('hidden', manageActive);
+
+    // Keep live panes mounted when switching tabs so noVNC sessions persist
+    openRemoteTabs.forEach((t) => {
+      const paneEl = remoteWs.querySelector(`[data-remote-pane="${t.tabId}"]`);
+      if (paneEl) paneEl.style.display = activeWorkspaceTab === t.tabId ? 'flex' : 'none';
+    });
+  }
+
+  function renderRemotePane(tab) {
+    const remoteWs = document.getElementById('vms-remote-workspace');
+    if (!remoteWs || !tab) return;
+    let paneEl = remoteWs.querySelector(`[data-remote-pane="${tab.tabId}"]`);
+    if (!paneEl) {
+      paneEl = document.createElement('div');
+      paneEl.className = 'vm-remote-pane';
+      paneEl.dataset.remotePane = tab.tabId;
+      remoteWs.appendChild(paneEl);
+    }
+    paneEl.style.display = activeWorkspaceTab === tab.tabId ? 'flex' : 'none';
+
+    const r = tab.remote || {};
+    const cs = tab.containerState;
+    const unhealthy = Boolean(cs?.unhealthy);
+    const dot = unhealthy ? '🔴' : (tab.loading ? '🟡' : '🟢');
+    const safeTab = escAttr(tab.tabId);
+    const safeHost = escAttr(tab.hostNodeId);
+    const safeName = escAttr(tab.name);
+    const safeEngine = escAttr(tab.engine);
+    const novncSrc = r.novncUrl ? buildNoVncUrl(r.novncUrl, tab.scaleMode) : '';
+
+    let bodyHtml = '';
+    if (tab.loading) {
+      bodyHtml = `<div class="vm-remote-info-empty"><div>⏳ Đang kiểm tra trạng thái container &amp; kết nối noVNC cho <strong>${esc(tab.name)}</strong>...</div></div>`;
+    } else if (tab.error) {
+      bodyHtml = `<div class="vm-remote-error-box">
+        <div class="vm-remote-error-title">⛔ Không lấy được thông tin Remote của "${esc(tab.name)}"</div>
+        <div>${esc(tab.error)}</div>
+        <div><button type="button" class="btn btn-secondary btn-xs" onclick="window.TunLinkVms.reloadRemoteTab('${safeTab}')">🔄 Thử lại</button></div>
+      </div>`;
+    } else if (unhealthy) {
+      bodyHtml = `<div class="vm-remote-error-box">
+        <div class="vm-remote-error-title">⛔ Container "${esc(tab.name)}" đang ở trạng thái: ${esc((cs.status || 'unhealthy').toUpperCase())}${cs.exitCode ? ` (exit ${cs.exitCode})` : ''}</div>
+        ${cs.error ? `<div>${esc(cs.error)}</div>` : ''}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-xs" onclick="window.TunLinkVms.startAndReloadRemoteTab('${safeTab}')">▶️ Bật lại VM</button>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="window.TunLinkVms.reloadRemoteTab('${safeTab}')">🔄 Kiểm tra lại</button>
+        </div>
+        <div class="small-text"><strong>15 dòng log cuối (<code>docker logs --tail 15 ${esc(tab.name)}</code>):</strong></div>
+        <pre class="vm-remote-logs">${esc(cs.recentLogs || '(Chưa có log từ Docker)')}</pre>
+      </div>`;
+    } else if (novncSrc) {
+      bodyHtml = `<iframe class="vm-remote-iframe" data-remote-iframe="${esc(tab.tabId)}" src="${esc(novncSrc)}" allow="clipboard-read; clipboard-write; fullscreen" allowfullscreen title="Remote ${esc(tab.name)}"></iframe>`;
+    } else {
+      bodyHtml = `<div class="vm-remote-info-empty">
+        <div><strong>VM "${esc(tab.name)}" chưa có port đồ họa noVNC.</strong></div>
+        ${r.sshCmd ? `<div>SSH: <code>${esc(r.sshCmd)}</code></div>` : ''}
+        <button type="button" class="btn btn-secondary btn-xs" onclick="window.TunLinkVms.openExec('${safeHost}', '${safeHost}', '${safeName}', '${safeEngine}')">💻 Chạy lệnh terminal</button>
+      </div>`;
+    }
+
+    paneEl.innerHTML = `
+      <div class="vm-remote-toolbar">
+        <div class="vm-remote-toolbar-left">
+          <span>${dot}</span>
+          <strong>${esc(tab.name)}</strong>
+          <span class="tag">${esc(tab.engine)}</span>
+          ${r.resolution ? `<span class="tag">${esc(r.resolution)}</span>` : ''}
+          ${r.sshCmd ? `<button type="button" class="btn btn-ghost btn-xs" onclick="window.TunLinkVms.copyRemoteTabInfo('${safeTab}', 'ssh')">📋 SSH</button>` : ''}
+          ${r.vncAddr ? `<button type="button" class="btn btn-ghost btn-xs" onclick="window.TunLinkVms.copyRemoteTabInfo('${safeTab}', 'vnc')">📋 VNC</button>` : ''}
+          ${r.rdpAddr ? `<button type="button" class="btn btn-ghost btn-xs" onclick="window.TunLinkVms.copyRemoteTabInfo('${safeTab}', 'rdp')">📋 RDP</button>` : ''}
+        </div>
+        <div class="vm-remote-toolbar-right">
+          <select aria-label="Chế độ scale" onchange="window.TunLinkVms.setRemoteScale('${safeTab}', this.value)">
+            <option value="scale" ${tab.scaleMode !== 'off' ? 'selected' : ''}>Fit (Scale)</option>
+            <option value="off" ${tab.scaleMode === 'off' ? 'selected' : ''}>1:1 (Gốc)</option>
+          </select>
+          <button type="button" class="btn btn-ghost btn-xs" onclick="window.TunLinkVms.reloadRemoteTab('${safeTab}')">🔄 Tải lại</button>
+          <button type="button" class="btn btn-ghost btn-xs" onclick="window.TunLinkVms.toggleRemoteFullscreen('${safeTab}')">⛶ Fullscreen</button>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="window.TunLinkVms.popoutRemoteTab('${safeTab}')">↗️ Cửa sổ riêng</button>
+          <button type="button" class="btn btn-danger-xs btn-xs" onclick="window.TunLinkVms.closeRemoteTab('${safeTab}')">✕ Đóng</button>
+        </div>
+      </div>
+      <div class="vm-remote-viewport">${bodyHtml}</div>
+    `;
+  }
+
+  async function reloadRemoteTab(tabId) {
+    const tab = openRemoteTabs.find((t) => t.tabId === tabId);
+    if (!tab) return;
+    tab.loading = true;
+    tab.error = '';
+    renderWorkspaceTabs();
+    renderRemotePane(tab);
     try {
       const res = await fetch('/api/vm/action', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetNodeId: hostNodeId, name, engine, action: 'remote-info' })
+        body: JSON.stringify({
+          targetNodeId: tab.hostNodeId,
+          name: tab.name,
+          engine: tab.engine,
+          action: 'remote-info'
+        })
       });
       const data = await res.json().catch(() => ({}));
-      const r = data?.remote || {};
-      const parts = [];
-      if (r.novncUrl) parts.push(`noVNC: <code>${esc(r.novncUrl)}</code>`);
-      if (r.sshCmd) parts.push(`SSH: <code>${esc(r.sshCmd)}</code>`);
-      if (r.vncAddr) parts.push(`VNC: <code>${esc(r.vncAddr)}</code>`);
-      if (r.rdpAddr) parts.push(`RDP: <code>${esc(r.rdpAddr)}</code>`);
-      if (bar) bar.innerHTML = parts.length > 0 ? parts.join(' • ') : 'Container này chưa mở port đồ họa (dùng nút "💻 Chạy lệnh" để thao tác terminal).';
-      if (r.novncUrl && iframe && openLink) {
-        iframe.src = r.novncUrl;
-        iframe.classList.remove('hidden');
-        openLink.href = r.novncUrl;
-        openLink.classList.remove('hidden');
+      if (!res.ok || data.ok === false) {
+        tab.error = data.error || `HTTP ${res.status}`;
+      } else {
+        tab.remote = data.remote || {};
+        tab.containerState = data.containerState || null;
       }
     } catch (err) {
-      if (bar) bar.textContent = `Lỗi lấy thông tin remote: ${err.message}`;
+      tab.error = err.message;
+    } finally {
+      tab.loading = false;
+      renderWorkspaceTabs();
+      renderRemotePane(tab);
     }
+  }
+
+  async function openRemote(hostNodeId, name, engine) {
+    const tabId = `${hostNodeId}__${engine}__${name}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+    let tab = openRemoteTabs.find((t) => t.tabId === tabId);
+    if (!tab) {
+      tab = { tabId, hostNodeId, name, engine, scaleMode: 'scale', remote: null, containerState: null, loading: true, error: '' };
+      openRemoteTabs.push(tab);
+    }
+    activeWorkspaceTab = tabId;
+    renderWorkspaceTabs();
+    await reloadRemoteTab(tabId);
+  }
+
+  function switchWorkspaceTab(tabId) {
+    activeWorkspaceTab = tabId || 'manage';
+    renderWorkspaceTabs();
+  }
+
+  function closeRemoteTab(tabId) {
+    const idx = openRemoteTabs.findIndex((t) => t.tabId === tabId);
+    if (idx === -1) return;
+    openRemoteTabs.splice(idx, 1);
+    const paneEl = document.querySelector(`[data-remote-pane="${tabId}"]`);
+    if (paneEl) {
+      const iframe = paneEl.querySelector('iframe');
+      if (iframe) iframe.src = 'about:blank';
+      paneEl.remove();
+    }
+    if (activeWorkspaceTab === tabId) {
+      activeWorkspaceTab = openRemoteTabs[openRemoteTabs.length - 1]?.tabId || 'manage';
+    }
+    renderWorkspaceTabs();
+  }
+
+  function setRemoteScale(tabId, scaleMode) {
+    const tab = openRemoteTabs.find((t) => t.tabId === tabId);
+    if (!tab) return;
+    tab.scaleMode = scaleMode === 'off' ? 'off' : 'scale';
+    const iframe = document.querySelector(`[data-remote-iframe="${tabId}"]`);
+    if (iframe && tab.remote?.novncUrl) {
+      iframe.src = buildNoVncUrl(tab.remote.novncUrl, tab.scaleMode);
+    }
+  }
+
+  function toggleRemoteFullscreen(tabId) {
+    const paneEl = document.querySelector(`[data-remote-pane="${tabId}"]`);
+    if (!paneEl) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    } else {
+      paneEl.requestFullscreen?.().catch(() => notify('⚠️ Trình duyệt chặn chế độ toàn màn hình.'));
+    }
+  }
+
+  function popoutRemoteTab(tabId) {
+    const tab = openRemoteTabs.find((t) => t.tabId === tabId);
+    const url = tab?.remote?.novncUrl ? buildNoVncUrl(tab.remote.novncUrl, tab.scaleMode) : '';
+    if (!url) return notify('⚠️ VM này chưa có đường dẫn noVNC để mở cửa sổ riêng.');
+    const winName = `tunlink-vm-${String(tab.name || 'remote').replace(/[^a-zA-Z0-9_]/g, '_')}`;
+    window.open(url, winName, 'noopener,width=1440,height=900,menubar=no,toolbar=no,location=no');
+  }
+
+  function copyRemoteTabInfo(tabId, kind) {
+    const tab = openRemoteTabs.find((t) => t.tabId === tabId);
+    const r = tab?.remote || {};
+    if (kind === 'ssh') copyRemoteText(r.sshCmd, 'SSH');
+    else if (kind === 'vnc') copyRemoteText(r.vncAddr, 'VNC');
+    else if (kind === 'rdp') copyRemoteText(r.rdpAddr, 'RDP');
+  }
+
+  async function startAndReloadRemoteTab(tabId) {
+    const tab = openRemoteTabs.find((t) => t.tabId === tabId);
+    if (!tab) return;
+    await executeVmAction(tab.hostNodeId, tab.name, tab.engine, 'start');
+    setTimeout(() => reloadRemoteTab(tabId), 1200);
   }
 
   async function refreshLocalVmHealth() {
@@ -1311,6 +1620,14 @@
     openClone,
     openDelete,
     openRemote,
+    switchWorkspaceTab,
+    closeRemoteTab,
+    reloadRemoteTab,
+    startAndReloadRemoteTab,
+    setRemoteScale,
+    toggleRemoteFullscreen,
+    popoutRemoteTab,
+    copyRemoteTabInfo,
     saveGoldenImage,
     downloadOsImage,
     cancelHubDownload,

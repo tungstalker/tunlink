@@ -790,12 +790,54 @@ function isDockurrTemplate(tpl) {
   return Boolean(tpl && (tpl.artifact?.type === 'dockurr' || /^dockurr\//i.test(tpl.dockerImage || tpl.artifact?.source || '')));
 }
 
+function parseSizeGb(raw, fallback) {
+  if (raw === undefined || raw === null) return fallback;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? raw : fallback;
+  }
+  const cleaned = String(raw).trim().replace(/\s*(gb|g)\s*$/i, '').trim();
+  if (!cleaned) return fallback;
+  const n = Number(cleaned);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function formatSizeG(num, allowDecimal = false) {
+  const n = Number(num);
+  if (!Number.isFinite(n) || n <= 0) return allowDecimal ? '8G' : '64G';
+  if (allowDecimal) {
+    const rounded = Math.round(n * 10) / 10;
+    return `${Number.isInteger(rounded) ? rounded : rounded}G`;
+  }
+  return `${Math.round(n)}G`;
+}
+
+function parseResolution(resolution = '', width = null, height = null, fallback = { width: 1920, height: 1080 }) {
+  let w = width !== null && width !== undefined && width !== '' ? Number(width) : 0;
+  let h = height !== null && height !== undefined && height !== '' ? Number(height) : 0;
+  if ((!(Number.isFinite(w) && w > 0) || !(Number.isFinite(h) && h > 0)) && resolution) {
+    const m = String(resolution).trim().match(/^(\d{3,4})\s*[xX×]\s*(\d{3,4})$/);
+    if (m) {
+      w = Number(m[1]);
+      h = Number(m[2]);
+    }
+  }
+  if (!Number.isFinite(w) || w <= 0) w = fallback.width;
+  if (!Number.isFinite(h) || h <= 0) h = fallback.height;
+  return {
+    width: Math.max(800, Math.min(3840, Math.round(w))),
+    height: Math.max(600, Math.min(2160, Math.round(h)))
+  };
+}
+
 export function buildDockurrCreatePlan({
   name,
   template = 'macos-15-sequoia',
   cpus,
   ramGb,
   diskGb,
+  resolution = '',
+  width = null,
+  height = null,
   storagePath = '',
   ports = {},
   kvmAvailable = process.platform === 'linux' ? fs.existsSync('/dev/kvm') : false,
@@ -808,9 +850,17 @@ export function buildDockurrCreatePlan({
   const isWin = tpl.family === 'windows';
   const image = isMac ? 'dockurr/macos' : (isWin ? 'dockurr/windows' : (tpl.dockerImage || 'dockurr/macos'));
   const versionEnv = String(tpl.artifact?.versionEnv || (isMac ? '15' : '11'));
+  const parsedRamGb = parseSizeGb(ramGb, tpl.defaults?.ramGb || 8);
+  const parsedDiskGb = parseSizeGb(diskGb, tpl.defaults?.diskGb || 64);
+
+  if ((isMac || isWin) && parsedDiskGb < 32) {
+    throw new Error(`Ổ đĩa cho ${isMac ? 'macOS' : 'Windows'} tối thiểu 32 GB (nhận: ${parsedDiskGb} GB). Vui lòng nhập >= 32 GB (khuyên dùng 64 GB).`);
+  }
+
   const finalCpus = clampInt(cpus, 1, 64, tpl.defaults?.cpus || 4);
-  const finalRamGb = clampFloat(ramGb, 1, 256, tpl.defaults?.ramGb || 8);
-  const finalDiskGb = clampInt(diskGb, 16, 2000, tpl.defaults?.diskGb || 64);
+  const finalRamGb = clampFloat(parsedRamGb, 1, 256, tpl.defaults?.ramGb || 8);
+  const finalDiskGb = clampInt(parsedDiskGb, (isMac || isWin) ? 32 : 16, 2000, tpl.defaults?.diskGb || 64);
+  const res = parseResolution(resolution, width, height, { width: 1920, height: 1080 });
   const resolvedStorage = storagePath || path.join(DATA_DIR, 'vms-runtime', cleanName, 'storage');
 
   const novncPort = Number(ports.novncPort) || 8006;
@@ -827,8 +877,10 @@ export function buildDockurrCreatePlan({
   const env = {
     VERSION: versionEnv,
     CPU_CORES: String(finalCpus),
-    RAM_SIZE: `${finalRamGb}G`,
-    DISK_SIZE: `${finalDiskGb}G`
+    RAM_SIZE: formatSizeG(finalRamGb, true),
+    DISK_SIZE: formatSizeG(finalDiskGb, false),
+    WIDTH: String(res.width),
+    HEIGHT: String(res.height)
   };
 
   const dockerArgs = [
@@ -845,6 +897,8 @@ export function buildDockurrCreatePlan({
     '-e', `CPU_CORES=${env.CPU_CORES}`,
     '-e', `RAM_SIZE=${env.RAM_SIZE}`,
     '-e', `DISK_SIZE=${env.DISK_SIZE}`,
+    '-e', `WIDTH=${env.WIDTH}`,
+    '-e', `HEIGHT=${env.HEIGHT}`,
     '-p', `${novncPort}:8006`,
     '-v', `${resolvedStorage}:/storage`
   ];
@@ -869,6 +923,7 @@ export function buildDockurrCreatePlan({
     cpus: finalCpus,
     ramGb: finalRamGb,
     diskGb: finalDiskGb,
+    resolution: `${res.width}x${res.height}`,
     storagePath: resolvedStorage,
     env,
     ports: { novncPort, sshPort, vncPort, rdpPort },
@@ -902,6 +957,9 @@ export async function createLocalVm({
   cpus,
   ramGb,
   diskGb,
+  resolution = '',
+  width = null,
+  height = null,
   storagePath = '',
   runtimeStorageDir = '',
   goldenImageId = '',
@@ -936,6 +994,9 @@ export async function createLocalVm({
       cpus,
       ramGb,
       diskGb,
+      resolution,
+      width,
+      height,
       storagePath: targetStorage,
       ports
     });
@@ -964,9 +1025,16 @@ export async function createLocalVm({
     throw new Error(`Engine "${chosenEngine}" trên máy này chưa sẵn sàng. Hãy cài hoặc bật "${chosenEngine}" trước.`);
   }
 
+  const parsedRamGb = parseSizeGb(ramGb, tpl.defaultRamGb || 4);
+  const parsedDiskGb = parseSizeGb(diskGb, tpl.defaultDiskGb || 20);
+  if (isDockurr && (resolvedTpl.family === 'macos' || resolvedTpl.family === 'windows') && parsedDiskGb < 32) {
+    throw new Error(`Ổ đĩa cho ${resolvedTpl.family === 'macos' ? 'macOS' : 'Windows'} tối thiểu 32 GB (nhận: ${parsedDiskGb} GB). Vui lòng nhập >= 32 GB (khuyên dùng 64 GB).`);
+  }
   const finalCpus = clampInt(cpus, 1, Math.max(1, caps.cpuCores), tpl.defaultCpus || 2);
-  const finalRamGb = clampFloat(ramGb, 0.5, Math.max(1, caps.ramTotalGb), tpl.defaultRamGb || 4);
-  const finalDiskGb = clampInt(diskGb, 5, 2000, tpl.defaultDiskGb || 20);
+  const finalRamGb = clampFloat(parsedRamGb, 0.5, Math.max(1, caps.ramTotalGb), tpl.defaultRamGb || 4);
+  const finalDiskGb = clampInt(parsedDiskGb, isDockurr ? 32 : 5, 2000, tpl.defaultDiskGb || 20);
+  const parsedRes = parseResolution(resolution, width, height, { width: 1920, height: 1080 });
+  const finalResolution = `${parsedRes.width}x${parsedRes.height}`;
   const finalImage = image
     ? validateVmImage(image)
     : (chosenEngine === 'docker' ? (tpl.dockerImage || resolvedTpl.dockerImage || 'ubuntu:24.04') : (tpl.multipassImage || '24.04'));
@@ -1018,6 +1086,7 @@ export async function createLocalVm({
       cpus: finalCpus,
       ramGb: finalRamGb,
       diskGb: finalDiskGb,
+      resolution: finalResolution,
       storagePath: targetStorage,
       ports,
       kvmAvailable: Boolean(caps.hardwareVirt?.kvmAvailable)
@@ -1036,6 +1105,7 @@ export async function createLocalVm({
       sshUser,
       vncPort: plan.ports.vncPort,
       rdpPort: plan.ports.rdpPort,
+      resolution: plan.resolution,
       lanIp,
       tailscaleIp: ''
     };
@@ -1083,6 +1153,7 @@ export async function createLocalVm({
     cpus: finalCpus,
     ramGb: finalRamGb,
     diskGb: finalDiskGb,
+    resolution: isDockurr ? finalResolution : '',
     storagePath: (isDockurr || storagePath || goldenImageId) ? targetStorage : '',
     goldenImageId: String(goldenImageId || ''),
     execTransport,
@@ -1283,15 +1354,60 @@ export async function controlLocalVm({ name, engine, action, allowAiUse, purgeDi
     const lanIp = saved?.remote?.lanIp || getDefaultHostIp();
     const r = saved?.remote || {};
     const ipForUrl = tailscaleIp || r.tailscaleIp || lanIp;
+    const novncUrl = r.novncPort ? `http://${ipForUrl}:${r.novncPort}` : '';
+    const novncScaleUrl = novncUrl ? `${novncUrl}/?autoconnect=1&resize=scale` : '';
+
+    let containerState = null;
+    if (eng === 'docker') {
+      const insp = await execDocker(
+        ['inspect', '--format', '{{.State.Status}}|{{.State.ExitCode}}|{{.State.Restarting}}|{{.State.Error}}', cleanName],
+        5000
+      );
+      if (!insp.ok) {
+        containerState = {
+          status: 'missing',
+          exitCode: 0,
+          restarting: false,
+          error: (insp.stderr || insp.error || 'Container không tồn tại').trim().slice(0, 400),
+          unhealthy: true,
+          recentLogs: ''
+        };
+      } else {
+        const rawLine = String(insp.stdout || '').trim().split(/\r?\n/)[0] || '';
+        const [stRaw = 'unknown', exitRaw = '0', restartRaw = 'false', ...errParts] = rawLine.split('|');
+        const status = stRaw.trim().toLowerCase() || 'unknown';
+        const restarting = restartRaw.trim().toLowerCase() === 'true';
+        const exitCode = Number(exitRaw) || 0;
+        const error = errParts.join('|').trim().slice(0, 400);
+        const unhealthy = status !== 'running' || restarting;
+        let recentLogs = '';
+        if (unhealthy) {
+          const logsRes = await execDocker(['logs', '--tail', '15', cleanName], 6000);
+          const combined = [logsRes.stdout, logsRes.stderr].filter(Boolean).join('\n').trim();
+          recentLogs = combined.split(/\r?\n/).slice(-15).join('\n').slice(0, 4000);
+        }
+        containerState = {
+          status,
+          exitCode,
+          restarting,
+          error,
+          unhealthy,
+          recentLogs
+        };
+      }
+    }
+
     return {
       ok: true,
       name: cleanName,
       engine: eng,
+      containerState,
       remote: {
         ...r,
         lanIp,
         tailscaleIp: tailscaleIp || r.tailscaleIp || '',
-        novncUrl: r.novncPort ? `http://${ipForUrl}:${r.novncPort}` : '',
+        novncUrl,
+        novncScaleUrl,
         sshCmd: r.sshPort ? `ssh -p ${r.sshPort} ${r.sshUser || 'docker'}@${ipForUrl}` : '',
         vncAddr: r.vncPort ? `${ipForUrl}:${r.vncPort}` : '',
         rdpAddr: r.rdpPort ? `${ipForUrl}:${r.rdpPort}` : ''
