@@ -555,7 +555,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.289';
+let APP_VERSION = '5.25.290';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -26396,7 +26396,7 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/ai-bus/ask') {
         const body = await readJsonBody(req);
         const requestedEngine = String(body.engine || 'local-ai').trim().toLowerCase();
-        if (webCtx?.authMethod === 'swarm-peer-relay' && !['local-ai', 'strata', 'basalt', 'magnitude'].includes(requestedEngine)) {
+        if (webCtx?.authMethod === 'swarm-peer-relay' && !['local-ai', 'strata', 'basalt', 'magnitude', 'splash', 'omlx', 'lmstudio', 'unsloth', 'gpt4all'].includes(requestedEngine)) {
           return sendJson(res, 403, { ok: false, error: 'Hub-relay chỉ cho phép Local AI engine.' });
         }
         const rawPromptText = body.prompt || body.instruction || '';

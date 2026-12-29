@@ -2213,14 +2213,25 @@ export class SwarmOrchestrator {
   // direct fetch from here would hit our own 127.0.0.1. Ask the peer to run the
   // engine locally and return the answer through the authenticated peer API.
   async callRemoteLocalEngine({ engine, resolved, model, messages, temperature, top_p, max_tokens, reasoning_effort, think, timeoutMs = 120000 }) {
-    const base = String(resolved?.baseUrl || '').replace(/\/+$/, '');
-    if (!base) throw new Error(`Máy "${resolved?.node?.nodeName || ''}" không có địa chỉ kết nối.`);
-    const res = await fetch(`${base}/api/peer-ai/engine-chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
-      body: JSON.stringify({ engine, model, messages, temperature, top_p, max_tokens, reasoning_effort, think }),
-      signal: AbortSignal.timeout(timeoutMs)
-    });
+    const bodyPayload = JSON.stringify({ engine, model, messages, temperature, top_p, max_tokens, reasoning_effort, think });
+    let res;
+    if (typeof this.peerFetch === 'function') {
+      res = await this.peerFetch(resolved, '/api/peer-ai/engine-chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyPayload,
+        timeoutMs
+      });
+    } else {
+      const base = String(resolved?.baseUrl || '').replace(/\/+$/, '');
+      if (!base) throw new Error(`Máy "${resolved?.node?.nodeName || ''}" không có địa chỉ kết nối.`);
+      res = await fetch(`${base}/api/peer-ai/engine-chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
+        body: bodyPayload,
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+    }
     const rawText = await res.text();
     let data = {};
     try { data = JSON.parse(rawText); } catch {}
@@ -3429,7 +3440,7 @@ export class SwarmOrchestrator {
               }),
               signal: signal || undefined
             },
-            120000,
+            320000,
             `Hub-relay ${hubResolved.node?.nodeName || hubNodeId}`
           );
           const relayData = await relayRes.json().catch(() => ({}));
