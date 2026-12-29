@@ -525,7 +525,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.244';
+let APP_VERSION = '5.25.245';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -6415,6 +6415,7 @@ function isPinSensitivePath(pathname) {
   const p = String(pathname || '');
   return (
     p === '/api/control-acl' ||
+    p === '/api/local/launch-rdp' ||
     p === '/api/control-acl/pin' ||
     p === '/api/control-acl/grant' ||
     p === '/api/control-acl/revoke' ||
@@ -13676,6 +13677,7 @@ async function handleRequestInner(req, res) {
       '/api/workflows/job/control',
       '/api/machine/readiness',
       '/api/control-acl',
+      '/api/local/launch-rdp',
       '/api/control-acl/pin',
       '/api/control-acl/grant',
       '/api/control-acl/revoke',
