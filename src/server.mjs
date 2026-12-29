@@ -225,7 +225,8 @@ import {
   encryptRemoteCredentials,
   decryptRemoteCredentials
 } from './remote-vault.mjs';
-import { detectGlass, buildGlassUrl } from './glass-sidecar.mjs';
+import { detectGlass, buildGlassUrl, ensureGlassServiceHealed } from './glass-sidecar.mjs';
+import { handleTcpTunnelUpgrade, openLocalTcpOverWsTunnel, probeTcpPort } from './tcp-tunnel.mjs';
 import {
   provisionRemoteCredentials,
   rotateLocalRemoteCredentials,
@@ -527,7 +528,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.254';
+let APP_VERSION = '5.25.255';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -6419,6 +6420,7 @@ function isPinSensitivePath(pathname) {
     p === '/api/control-acl' ||
     p === '/api/local/launch-rdp' ||
     p === '/api/local/launch-rustdesk' ||
+    p === '/api/local/launch-glass' ||
     p === '/api/control-acl/pin' ||
     p === '/api/control-acl/grant' ||
     p === '/api/control-acl/revoke' ||
@@ -13682,6 +13684,7 @@ async function handleRequestInner(req, res) {
       '/api/control-acl',
       '/api/local/launch-rdp',
       '/api/local/launch-rustdesk',
+      '/api/local/launch-glass',
       '/api/mesh/remote/monitors',
       '/api/control-acl/pin',
       '/api/control-acl/grant',
@@ -19305,6 +19308,42 @@ async function handleRequestInner(req, res) {
         }
       }
 
+      const resolveLocalHubTunnel = async (service, targetNodeId) => {
+        const cleanTarget = String(targetNodeId || '').trim();
+        const cleanSvc = String(service || '').trim().toLowerCase();
+        if (!cleanTarget || !['rdp', 'glass'].includes(cleanSvc)) return null;
+        const activeSwarmId = getActiveSwarmId(config);
+        const trustedNodes = discovery.getTrustedNodes();
+        const hubNodeId = resolveSwarmHostNodeId(config, activeSwarmId, trustedNodes);
+        const hubPeer = hubNodeId && hubNodeId !== config.nodeId ? config.trustedPeers?.[hubNodeId] : null;
+        if (!hubPeer) return null;
+        const hubNode = trustedNodes.find((n) => n.nodeId === hubNodeId) || null;
+        const candidates = [
+          hubNode?.lanUrl,
+          hubPeer?.lanUrl,
+          hubNode?.lanIp ? `http://${hubNode.lanIp}:${hubPeer.httpPort || 48788}` : '',
+          hubPeer?.lanIp ? `http://${hubPeer.lanIp}:${hubPeer.httpPort || 48788}` : '',
+          hubNode?.remoteUrl,
+          hubPeer?.remoteUrl,
+          hubPeer?.publicUrl
+        ].map((u) => String(u || '').trim().replace(/\/+$/, '')).filter(Boolean);
+        let chosenBase = '';
+        for (const base of Array.from(new Set(candidates))) {
+          try {
+            const parsed = new URL(base);
+            const port = Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 80);
+            if (await probeTcpPort(parsed.hostname, port, 700)) {
+              chosenBase = base;
+              break;
+            }
+          } catch {}
+        }
+        if (!chosenBase) return null;
+        const wsBase = chosenBase.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+        const wsUrl = `${wsBase}/ws/remote-tcp-tunnel?targetNodeId=${encodeURIComponent(cleanTarget)}&service=${encodeURIComponent(cleanSvc)}`;
+        return { wsUrl, headers: peerAuthHeaders(hubPeer), hubBase: chosenBase };
+      };
+
       if (req.method === 'POST' && pathname === '/api/local/launch-rdp') {
         const pinCors = buildPinCorsHeaders(req);
         if (req.headers.origin && !isTrustedPortalOrigin(req)) {
@@ -19314,20 +19353,60 @@ async function handleRequestInner(req, res) {
           return sendJson(res, 403, { ok: false, error: 'Chỉ localhost trên chính máy client được phép mở FreeRDP cục bộ.' }, pinCors);
         }
         const body = await readJsonBody(req).catch(() => ({}));
+        const origHost = String(body.host || '').trim();
+        const origPort = Number(body.port) || 3389;
+        const targetNodeId = String(body.targetNodeId || '').trim();
+        let connectHost = origHost;
+        let connectPort = origPort;
+        let tunneledViaHub = false;
+        let tunnelHandle = null;
+        const directReachable = origHost ? await probeTcpPort(origHost, origPort, 1000) : false;
+        if (!directReachable && targetNodeId) {
+          const hubTunnel = await resolveLocalHubTunnel('rdp', targetNodeId);
+          if (hubTunnel) {
+            try {
+              tunnelHandle = await openLocalTcpOverWsTunnel({
+                wsUrl: hubTunnel.wsUrl,
+                headers: hubTunnel.headers,
+                idleTimeoutMs: 300_000,
+                connectTimeoutMs: 6000
+              });
+              connectHost = tunnelHandle.host;
+              connectPort = tunnelHandle.port;
+              tunneledViaHub = true;
+            } catch (err) {
+              return sendJson(res, 424, {
+                ok: false,
+                verified: false,
+                code: 'RDP_TUNNEL_FAILED',
+                error: `Không thể kết nối trực tiếp ${origHost}:${origPort} và mở Hub tunnel thất bại: ${err?.message || 'lỗi tunnel'}`
+              }, pinCors);
+            }
+          }
+        }
         try {
           const launched = await launchRdpWithCredentials({
-            host: body.host || '',
-            port: Number(body.port) || 3389,
+            host: connectHost,
+            port: connectPort,
             username: body.username || '',
             password: body.password || '',
             targetPlatform: body.targetPlatform || '',
             targetName: body.targetName || body.nodeName || '',
             allowRemminaFallback: Boolean(body.allowRemminaFallback),
             verifyConnectivity: true,
-            verifyAliveMs: 1500
+            verifyAliveMs: tunneledViaHub ? 1800 : 1500
           });
-          return sendJson(res, 200, { ...launched, ok: true, verified: true }, pinCors);
+          return sendJson(res, 200, {
+            ...launched,
+            ok: true,
+            verified: true,
+            tunneledViaHub,
+            ...(tunneledViaHub ? { tunnelTarget: `${origHost}:${origPort}` } : {})
+          }, pinCors);
         } catch (err) {
+          if (tunnelHandle) {
+            try { tunnelHandle.close(); } catch {}
+          }
           return sendJson(res, 424, {
             ok: false,
             verified: false,
@@ -19339,6 +19418,66 @@ async function handleRequestInner(req, res) {
               : ''
           }, pinCors);
         }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/local/launch-glass') {
+        const pinCors = buildPinCorsHeaders(req);
+        if (req.headers.origin && !isTrustedPortalOrigin(req)) {
+          return sendJson(res, 403, { ok: false, error: 'Origin không được phép mở Glass cục bộ.' }, pinCors);
+        }
+        if (!isLocalRequest(req)) {
+          return sendJson(res, 403, { ok: false, error: 'Chỉ localhost trên chính máy client được phép mở Glass cục bộ.' }, pinCors);
+        }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const rawWebUrl = String(body.webUrl || '').trim();
+        let host = String(body.host || '').trim();
+        let port = Number(body.port) || 8080;
+        if ((!host || !port) && rawWebUrl) {
+          try {
+            const u = new URL(rawWebUrl);
+            if (!host) host = u.hostname;
+            if (!body.port) port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
+          } catch {}
+        }
+        const targetNodeId = String(body.targetNodeId || '').trim();
+        const directOk = host ? await probeTcpPort(host, port, 800) : false;
+        if (directOk && rawWebUrl) {
+          return sendJson(res, 200, { ok: true, webUrl: rawWebUrl, tunneledViaHub: false }, pinCors);
+        }
+        if (targetNodeId) {
+          const hubTunnel = await resolveLocalHubTunnel('glass', targetNodeId);
+          if (hubTunnel) {
+            try {
+              const tunnelHandle = await openLocalTcpOverWsTunnel({
+                wsUrl: hubTunnel.wsUrl,
+                headers: hubTunnel.headers,
+                idleTimeoutMs: 300_000,
+                connectTimeoutMs: 6000
+              });
+              return sendJson(res, 200, {
+                ok: true,
+                webUrl: `http://127.0.0.1:${tunnelHandle.port}/`,
+                tunneledViaHub: true,
+                tunnelTarget: `${host || targetNodeId}:${port}`
+              }, pinCors);
+            } catch (err) {
+              return sendJson(res, 424, {
+                ok: false,
+                code: 'GLASS_TUNNEL_FAILED',
+                error: `Không kết nối được Glass (${host}:${port}) trực tiếp và Hub tunnel thất bại: ${err?.message || 'lỗi tunnel'}`
+              }, pinCors);
+            }
+          }
+        }
+        if (rawWebUrl) {
+          return sendJson(res, 424, {
+            ok: false,
+            code: 'GLASS_UNREACHABLE',
+            error: `Không kết nối được tới Glass (${host}:${port}) từ máy này.`,
+            webUrl: rawWebUrl
+          }, pinCors);
+        }
+        return sendJson(res, 400, { ok: false, error: 'Thiếu địa chỉ Glass đích.' }, pinCors);
       }
 
       if (req.method === 'POST' && pathname === '/api/local/launch-rustdesk') {
@@ -19361,16 +19500,27 @@ async function handleRequestInner(req, res) {
             error: `Máy hiện tại (${config.nodeName}) chưa cài RustDesk.`
           }, pinCors);
         }
-        const rdTarget = String(body.targetId || body.target || body.directHost || '').trim();
+        const numericId = normalizeRustDeskId(body.targetId || '');
+        const fallbackTarget = String(body.target || body.directHost || '').trim();
+        const rdTarget = numericId || fallbackTarget;
+        if (!rdTarget) {
+          return sendJson(res, 400, {
+            ok: false,
+            verified: false,
+            code: 'MISSING_TARGET',
+            error: 'Thiếu RustDesk ID hoặc địa chỉ máy đích.'
+          }, pinCors);
+        }
         const rdPass = String(body.password || '').trim();
         if (rdPass || rdTarget) {
           try { await setClipboardText(rdPass || rdTarget); } catch {}
         }
         try {
           const launched = await launchRustDeskConnect({
-            targetId: rdTarget,
+            targetId: numericId || rdTarget,
             directHost: String(body.directHost || '').trim(),
             password: rdPass,
+            preferDirectIp: false,
             healthCheckMs: 1200
           });
           return sendJson(res, 200, {
@@ -19387,7 +19537,8 @@ async function handleRequestInner(req, res) {
             code: err?.code || 'RUSTDESK_LAUNCH_FAILED',
             clientNodeId: config.nodeId,
             clientNodeName: config.nodeName,
-            error: err?.message || 'Không khởi chạy được RustDesk trên máy này.'
+            error: err?.message || 'Không khởi chạy được RustDesk trên máy này.',
+            ...(err?.stderr ? { stderr: String(err.stderr).slice(0, 400) } : {})
           }, pinCors);
         }
       }
@@ -23437,7 +23588,7 @@ async function handleRequestInner(req, res) {
             : (node?.glass || null);
           if (!resolved.isSelf && (!g || !g.online || !g.url)) {
             try {
-              const gr = await peerFetch(resolved, '/api/glass/status?force=1', { timeoutMs: 4000 });
+              const gr = await peerFetch(resolved, '/api/glass/status?force=1&heal=1', { timeoutMs: 8000 });
               if (gr.ok) {
                 const liveG = await gr.json().catch(() => null);
                 if (liveG && typeof liveG === 'object') {
@@ -23451,8 +23602,12 @@ async function handleRequestInner(req, res) {
           const gPort = Number(g?.port) || 8080;
           const online = Boolean(g?.online);
           const loopbackOnly = Boolean(g?.loopbackOnly);
+          const rawUrl = String(g?.url || '').trim();
+          const isLoopbackUrl = /^https?:\/\/(127\.0\.0\.1|localhost|\[?::1\]?)(:\d+)?(\/|$)/i.test(rawUrl);
           const webUrl = online
-            ? (String(g?.url || '').trim() || buildGlassUrl({ host: gHost, port: gPort, hasHttps443: gPort === 443 }))
+            ? ((rawUrl && (!isLoopbackUrl || !gHost))
+                ? rawUrl
+                : buildGlassUrl({ host: gHost, port: gPort, hasHttps443: gPort === 443, scheme: gPort === 443 ? 'https' : 'http' }))
             : '';
           const diagnostic = String(g?.diagnostic || '').trim();
           return { online, installed: Boolean(g?.installed), loopbackOnly, diagnostic, host: gHost, port: gPort, url: webUrl, encoder: g?.encoder || '' };
@@ -23597,7 +23752,7 @@ async function handleRequestInner(req, res) {
               return null;
             }
             let rdTarget = rdId || directHost;
-            if (directHost && await probeTcpPort(directHost, 21118, 250)) {
+            if (!clientSideOnly && directHost && await probeTcpPort(directHost, 21118, 250)) {
               rdTarget = directHost;
             }
             const rustdeskUri = rdId ? `rustdesk://connection/new/${rdId}` : '';
@@ -23610,8 +23765,8 @@ async function handleRequestInner(req, res) {
                 clientSideOnly: true,
                 protocol: 'rustdesk',
                 selectedEngine: 'rustdesk',
-                target: rdTarget,
-                targetId: rdTarget,
+                target: rdId || directHost,
+                targetId: rdId || directHost,
                 password: rdPass,
                 directHost,
                 usedPassword: true,
@@ -29569,11 +29724,25 @@ async function handleRequestInner(req, res) {
       // Glass Remote Desktop Live Status (Peer-authenticated)
       if (req.method === 'GET' && pathname === '/api/glass/status') {
         const force = url.searchParams.get('force') === '1';
-        const g = await detectGlass({
-          lanIp: getPrimaryLanIp() || '',
-          tailscaleIp: await getLocalTailscaleIpBestEffort().catch(() => ''),
+        const wantHeal = url.searchParams.get('heal') === '1';
+        const lanIpNow = getPrimaryLanIp() || '';
+        const tailscaleIpNow = await getLocalTailscaleIpBestEffort().catch(() => '');
+        let g = await detectGlass({
+          lanIp: lanIpNow,
+          tailscaleIp: tailscaleIpNow,
           force
         });
+        if (wantHeal && g.installed && !g.online && process.platform === 'linux') {
+          const gpuInfo = await detectGpu().catch(() => null);
+          const hasNvidiaGpu = /nvidia/i.test(String(gpuInfo?.name || ''));
+          await ensureGlassServiceHealed({ hasNvidiaGpu }).catch(() => null);
+          g = await detectGlass({
+            lanIp: lanIpNow,
+            tailscaleIp: tailscaleIpNow,
+            hasNvidiaGpu,
+            force: true
+          });
+        }
         return sendJson(res, 200, g);
       }
 
@@ -32458,11 +32627,72 @@ async function handleRequestInner(req, res) {
 const server = http.createServer(handleRequest);
 // Allow multi-GB P2P model blob transfers and long remote benchmarks without Node's default 300s requestTimeout abort
 server.requestTimeout = 0;
-server.on('upgrade', (req, socket, head) => {
+server.on('upgrade', async (req, socket, head) => {
   try {
-    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    const parsedUrl = new URL(req.url || '/', 'http://localhost');
+    const pathname = parsedUrl.pathname;
     if (pathname === '/ws/events' || pathname === '/v1/ws') {
       wsEventHub.handleUpgrade(req, socket, head);
+      return;
+    }
+    if (pathname === '/ws/remote-tcp-tunnel') {
+      const peerOk = isSwarmPeerAuthorized(req);
+      const webOk = !peerOk ? Boolean(getWebAuthContext(req, pathname)?.ok) : false;
+      if (!peerOk && !webOk) {
+        try {
+          socket.write('HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden');
+          socket.destroy();
+        } catch {}
+        return;
+      }
+      const targetNodeId = String(parsedUrl.searchParams.get('targetNodeId') || '').trim();
+      const service = String(parsedUrl.searchParams.get('service') || '').trim().toLowerCase();
+      if (!targetNodeId || !['rdp', 'glass'].includes(service)) {
+        try {
+          socket.write('HTTP/1.1 400 Bad Request\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Request');
+          socket.destroy();
+        } catch {}
+        return;
+      }
+      const resolved = findLinkedTarget(targetNodeId, null);
+      if (!resolved) {
+        try {
+          socket.write('HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found');
+          socket.destroy();
+        } catch {}
+        return;
+      }
+      let controlGranted = resolved.isSelf;
+      if (!controlGranted && resolved.node?.online) {
+        let checkedLive = false;
+        try {
+          const aclRes = await peerFetch(resolved, '/api/control-acl/status', { timeoutMs: 4000 });
+          if (aclRes.ok) {
+            const aclData = await aclRes.json().catch(() => ({}));
+            controlGranted = aclData.allowed === true && aclData.control_granted !== false;
+            checkedLive = true;
+          }
+        } catch {}
+        if (!checkedLive) {
+          controlGranted = resolved.node?.callerControlAllowed === true && resolved.peer?.control_granted !== false;
+        }
+      } else if (!controlGranted) {
+        controlGranted = resolved.node?.callerControlAllowed === true && resolved.peer?.control_granted !== false;
+      }
+      if (!controlGranted) {
+        try {
+          socket.write('HTTP/1.1 403 Forbidden\r\nContent-Length: 17\r\nConnection: close\r\n\r\nControl Forbidden');
+          socket.destroy();
+        } catch {}
+        return;
+      }
+      const host = resolved.isSelf
+        ? '127.0.0.1'
+        : String(resolved.node?.lanIp || resolved.peer?.lanIp || resolved.node?.tailscaleIp || resolved.peer?.tailscaleIp || '').trim();
+      const port = service === 'rdp'
+        ? Number(resolved.node?.rdp?.port || (resolved.node?.platform === 'darwin' ? 5900 : 3389))
+        : Number(resolved.node?.glass?.port || 8080);
+      handleTcpTunnelUpgrade(req, socket, head, { host, port });
       return;
     }
   } catch {}
@@ -32613,6 +32843,9 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
     if (process.platform === 'linux') {
       const healRes = await ensureUbuntuRemotePrerequisites({ reason: 'startup' }).catch(() => null);
       if (healRes?.autoInstalled) invalidateSystemProfileCache();
+      detectGpu()
+        .then((gpu) => ensureGlassServiceHealed({ hasNvidiaGpu: /nvidia/i.test(String(gpu?.name || '')) }))
+        .catch(() => {});
     }
     const primaryHost = getPrimaryLanIp() || '127.0.0.1';
     const tailscaleIp = await getLocalTailscaleIpBestEffort();

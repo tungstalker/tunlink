@@ -6,13 +6,17 @@ import { EventEmitter } from 'node:events';
 
 import { parseXrandrMonitors, resolveMonitorRect } from '../src/control.mjs';
 import { WaylandRdpBridge } from '../src/wayland-rdp-bridge.mjs';
+import http from 'node:http';
+import net from 'node:net';
 import {
   buildGlassLinuxSystemdUnit,
   findGlassBinary,
   inspectLinuxGlassSockets,
-  detectGlass
+  detectGlass,
+  ensureGlassServiceHealed
 } from '../src/glass-sidecar.mjs';
-import { launchRustDeskConnect } from '../src/integrations.mjs';
+import { launchRustDeskConnect, linuxGuiEnv } from '../src/integrations.mjs';
+import { handleTcpTunnelUpgrade, openLocalTcpOverWsTunnel } from '../src/tcp-tunnel.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -215,4 +219,141 @@ test('UI/server/GTK wiring includes monitor switcher, zoom/pan, Glass status, an
   // GTK async Promise bridge
   assert.match(gtkPy, /__onDesktopLaunchRustDeskResult/);
   assert.match(gtkPy, /launch_native_rustdesk/);
+
+  // Cross-subnet TCP tunnel & client-side Glass/RDP/RustDesk wiring
+  assert.match(serverMjs, /pathname === '\/ws\/remote-tcp-tunnel'/);
+  assert.match(serverMjs, /pathname === '\/api\/local\/launch-glass'/);
+  assert.match(serverMjs, /!clientSideOnly && directHost && await probeTcpPort\(directHost, 21118/);
+  assert.match(serverMjs, /target:\s*rdId\s*\|\|\s*directHost/);
+  assert.match(appJs, /async function openClientSideGlassVerified\(/);
+  assert.match(appJs, /\/api\/local\/launch-glass/);
+  assert.match(appJs, /targetNodeId:\s*nodeId/);
+  assert.match(appJs, /!node\.isSelf && !node\.viaHub && node\.online && node\.canControl === false/);
+});
+
+test('handleTcpTunnelUpgrade + openLocalTcpOverWsTunnel echoes binary TCP frames and rejects unauthorized upgrade', async () => {
+  const echoServer = net.createServer((sock) => {
+    sock.on('data', (chunk) => sock.write(chunk));
+  });
+  await new Promise((r) => echoServer.listen(0, '127.0.0.1', r));
+  const echoPort = echoServer.address().port;
+
+  const hubServer = http.createServer();
+  hubServer.on('upgrade', (req, socket, head) => {
+    if (req.headers['x-test-auth'] !== 'ok') {
+      socket.write('HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden');
+      socket.destroy();
+      return;
+    }
+    handleTcpTunnelUpgrade(req, socket, head, { host: '127.0.0.1', port: echoPort });
+  });
+  await new Promise((r) => hubServer.listen(0, '127.0.0.1', r));
+  const hubPort = hubServer.address().port;
+  const wsUrl = `ws://127.0.0.1:${hubPort}/ws/remote-tcp-tunnel`;
+
+  let tunnel = null;
+  try {
+    await assert.rejects(
+      () => openLocalTcpOverWsTunnel({ wsUrl, headers: { 'x-test-auth': 'bad' }, connectTimeoutMs: 2000 }),
+      /403|từ chối|Unexpected/i
+    );
+
+    tunnel = await openLocalTcpOverWsTunnel({
+      wsUrl,
+      headers: { 'x-test-auth': 'ok' },
+      connectTimeoutMs: 2000,
+      idleTimeoutMs: 5000
+    });
+
+    const echoed = await new Promise((resolve, reject) => {
+      const c = net.createConnection({ host: tunnel.host, port: tunnel.port });
+      const payload = Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe, 0x41, 0x42, 0x43]);
+      let got = Buffer.alloc(0);
+      c.once('error', reject);
+      c.once('connect', () => c.write(payload));
+      c.on('data', (chunk) => {
+        got = Buffer.concat([got, chunk]);
+        if (got.length >= payload.length) {
+          c.end();
+          resolve(got);
+        }
+      });
+    });
+    assert.deepEqual(echoed, Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe, 0x41, 0x42, 0x43]));
+  } finally {
+    try { tunnel?.close(); } catch {}
+    echoServer.close();
+    hubServer.close();
+  }
+});
+
+test('ensureGlassServiceHealed repairs legacy service-run unit and detectGlass uses http:// for port 8080', async () => {
+  const files = new Map([
+    ['/home/u/.glass/bin/glass', 'bin'],
+    ['/home/u/.config/systemd/user/glass.service', '[Service]\nExecStart=/home/u/.glass/bin/glass service-run\n']
+  ]);
+  const cmds = [];
+  const fakeFs = {
+    existsSync: (p) => files.has(p),
+    readFileSync: (p) => files.get(p) || '',
+    mkdirSync: () => {},
+    writeFileSync: (p, content) => files.set(p, content)
+  };
+  const fakeExec = async (bin, args) => {
+    cmds.push([bin, ...args]);
+    if (bin === 'systemctl' && args.includes('is-active')) {
+      return { stdout: files.get('/home/u/.config/systemd/user/glass.service').includes('service-run') ? 'activating\n' : 'active\n' };
+    }
+    return { stdout: '', stderr: '' };
+  };
+
+  const healed = await ensureGlassServiceHealed({
+    platform: 'linux',
+    homeDir: '/home/u',
+    fsMod: fakeFs,
+    execFileFn: fakeExec,
+    waitMs: 0
+  });
+  assert.equal(healed.ok, true);
+  assert.equal(healed.healed, true);
+  const newUnit = files.get('/home/u/.config/systemd/user/glass.service');
+  assert.ok(!newUnit.includes('service-run'));
+  assert.match(newUnit, /ExecStart=\/home\/u\/\.glass\/bin\/glass --bind 0\.0\.0\.0 --http-port 8080/);
+  assert.ok(cmds.some((c) => c[0] === 'systemctl' && c.includes('daemon-reload')));
+
+  const det = await detectGlass({
+    platform: 'linux',
+    homeDir: '/home/u',
+    lanIp: '192.168.34.161',
+    tailscaleIp: '',
+    force: true,
+    fsMod: { existsSync: (p) => p === '/home/u/.glass/bin/glass' },
+    checkPortFn: async (port) => port === 8080,
+    execFileFn: async (bin, args) => {
+      if (bin === 'ss') return { stdout: 'LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("glass",pid=1,fd=5))', stderr: '' };
+      if (bin === '/home/u/.glass/bin/glass' && args[0] === 'status') {
+        return { stdout: JSON.stringify({ running: true, status: { running: true, url: 'http://localhost:8080/' } }), stderr: '' };
+      }
+      throw new Error(`unexpected ${bin}`);
+    }
+  });
+  assert.equal(det.url, 'http://192.168.34.161:8080/');
+});
+
+test('linuxGuiEnv populates DBUS_SESSION_BUS_ADDRESS and XDG_SESSION_TYPE', () => {
+  const prevDbus = process.env.DBUS_SESSION_BUS_ADDRESS;
+  const prevType = process.env.XDG_SESSION_TYPE;
+  try {
+    delete process.env.DBUS_SESSION_BUS_ADDRESS;
+    delete process.env.XDG_SESSION_TYPE;
+    const env = linuxGuiEnv();
+    assert.ok(env.DISPLAY);
+    assert.ok(env.XDG_SESSION_TYPE === 'wayland' || env.XDG_SESSION_TYPE === 'x11');
+    if (fs.existsSync(`${env.XDG_RUNTIME_DIR}/bus`)) {
+      assert.equal(env.DBUS_SESSION_BUS_ADDRESS, `unix:path=${env.XDG_RUNTIME_DIR}/bus`);
+    }
+  } finally {
+    if (prevDbus !== undefined) process.env.DBUS_SESSION_BUS_ADDRESS = prevDbus;
+    if (prevType !== undefined) process.env.XDG_SESSION_TYPE = prevType;
+  }
 });

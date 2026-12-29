@@ -3,10 +3,10 @@ import http from 'node:http';
 import https from 'node:https';
 import { verifySecret } from './pairing.mjs';
 
-const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+export const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_FRAME_BYTES = 16 * 1024 * 1024; // 16 MB max (screenshots / files)
 
-function buildWsFrame(opcode, payloadBuf) {
+export function buildWsFrame(opcode, payloadBuf) {
   const payload = Buffer.isBuffer(payloadBuf) ? payloadBuf : Buffer.from(String(payloadBuf || ''), 'utf8');
   const len = payload.length;
   let header;
@@ -28,7 +28,7 @@ function buildWsFrame(opcode, payloadBuf) {
   return Buffer.concat([header, payload]);
 }
 
-function buildMaskedWsFrame(opcode, payloadBuf) {
+export function buildMaskedWsFrame(opcode, payloadBuf) {
   const payload = Buffer.isBuffer(payloadBuf) ? payloadBuf : Buffer.from(String(payloadBuf || ''), 'utf8');
   const len = payload.length;
   const maskKey = crypto.randomBytes(4);
@@ -69,7 +69,7 @@ function sendWsText(socket, obj) {
   }
 }
 
-function sendWsPong(socket, payload) {
+export function sendWsPong(socket, payload) {
   if (!socket || socket.destroyed || !socket.writable) return;
   try {
     socket.write(buildWsFrame(0xA, payload || Buffer.alloc(0)));
@@ -83,7 +83,7 @@ function sendWsPing(socket) {
   } catch {}
 }
 
-function sendWsClose(socket, code = 1000) {
+export function sendWsClose(socket, code = 1000) {
   if (!socket || socket.destroyed || !socket.writable) return;
   try {
     const buf = Buffer.alloc(2);
@@ -92,7 +92,7 @@ function sendWsClose(socket, code = 1000) {
   } catch {}
 }
 
-class WsFrameParser {
+export class WsFrameParser {
   constructor(onMessage, onPing, onPong, onClose, onError) {
     this.buffer = Buffer.alloc(0);
     this.fragChunks = [];
@@ -625,7 +625,7 @@ export class AgentTunnelManager {
 // RFC 6455 zero-dependency WebSocket client fallback for Node.js 20.x
 // (where globalThis.WebSocket is undefined).
 export class NodeNativeWebSocket {
-  constructor(rawUrl) {
+  constructor(rawUrl, options = {}) {
     this.url = String(rawUrl || '');
     this.readyState = 0; // 0=CONNECTING, 1=OPEN, 2=CLOSING, 3=CLOSED
     this._listeners = new Map();
@@ -662,6 +662,7 @@ export class NodeNativeWebSocket {
       .update(wsKey + WS_GUID)
       .digest('base64');
 
+    const extraHeaders = (options && options.headers && typeof options.headers === 'object') ? options.headers : {};
     const req = client.request({
       protocol: isSecure ? 'https:' : 'http:',
       hostname: parsed.hostname,
@@ -669,6 +670,7 @@ export class NodeNativeWebSocket {
       path: `${parsed.pathname || '/'}${parsed.search || ''}`,
       method: 'GET',
       headers: {
+        ...extraHeaders,
         Connection: 'Upgrade',
         Upgrade: 'websocket',
         'Sec-WebSocket-Version': '13',
@@ -788,8 +790,11 @@ export class NodeNativeWebSocket {
     if (this.readyState !== 1 || !this._socket || this._socket.destroyed || !this._socket.writable) {
       throw new Error('WebSocket is not open');
     }
-    const payload = Buffer.isBuffer(data) ? data : Buffer.from(String(data ?? ''), 'utf8');
-    const opcode = Buffer.isBuffer(data) ? 0x2 : 0x1;
+    const isBinary = Buffer.isBuffer(data) || data instanceof Uint8Array;
+    const payload = Buffer.isBuffer(data)
+      ? data
+      : (data instanceof Uint8Array ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(String(data ?? ''), 'utf8'));
+    const opcode = isBinary ? 0x2 : 0x1;
     this._socket.write(buildMaskedWsFrame(opcode, payload));
   }
 

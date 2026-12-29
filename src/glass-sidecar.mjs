@@ -57,7 +57,7 @@ export function buildGlassLinuxSystemdUnit({ binPath, hasNvidiaGpu = false } = {
     'Type=simple',
     ...(binDir && binDir !== '.' ? [`Environment=PATH=${binDir}:/usr/local/bin:/usr/bin:/bin`] : []),
     ...(hasNvidiaGpu ? ['Environment=GLASS_ENCODER=nvenc'] : []),
-    `ExecStart=${cleanBin}`,
+    `ExecStart=${cleanBin} --bind 0.0.0.0 --http-port 8080`,
     'Restart=on-failure',
     'RestartSec=3',
     '',
@@ -231,9 +231,11 @@ export async function detectGlass({
     : (sockInfo.ports.length > 0 ? port : (pCustom ? port : GLASS_DEFAULT_HTTP_PORT));
   const online = Boolean((binPath || sockInfo.ports.length > 0) && (serviceActive || sockInfo.ports.length > 0 || p443 || p8080 || pCustom));
   const preferredHost = String(tailscaleIp || lanIp || '').trim();
-  const nestedUrl = String(statusJson?.url || statusJson?.status?.tailscale_url || statusJson?.status?.url || '').trim();
+  const rawNestedUrl = String(statusJson?.url || statusJson?.status?.tailscale_url || statusJson?.status?.url || '').trim();
+  const nestedIsLoopback = /^https?:\/\/(127\.0\.0\.1|localhost|\[?::1\]?)(:\d+)?(\/|$)/i.test(rawNestedUrl);
+  const usableNestedUrl = rawNestedUrl && (!nestedIsLoopback || !preferredHost) ? rawNestedUrl : '';
   const url = online
-    ? (nestedUrl || buildGlassUrl({ host: preferredHost || '127.0.0.1', port: effectivePort, hasHttps443: p443 }))
+    ? (usableNestedUrl || buildGlassUrl({ host: preferredHost || '127.0.0.1', port: effectivePort, hasHttps443: p443, scheme: p443 ? 'https' : 'http' }))
     : '';
 
   let diagnostic = '';
@@ -260,6 +262,63 @@ export async function detectGlass({
   };
   cachedGlassStatus = { at: Date.now(), key: cacheKey, data: result };
   return result;
+}
+
+export async function ensureGlassServiceHealed({
+  hasNvidiaGpu = false,
+  platform = process.platform,
+  homeDir = os.homedir(),
+  fsMod = fs,
+  execFileFn = execFileAsync,
+  waitMs = 1200
+} = {}) {
+  if (platform !== 'linux') {
+    return { ok: false, installed: false, healed: false, active: false, binPath: '' };
+  }
+  const binPath = await findGlassBinary({ platform, homeDir, fsMod, execFileFn });
+  if (!binPath) {
+    return { ok: false, installed: false, healed: false, active: false, binPath: '' };
+  }
+  const unitDir = path.join(homeDir, '.config', 'systemd', 'user');
+  const unitPath = path.join(unitDir, 'glass.service');
+  let existingUnit = '';
+  try {
+    if (fsMod.existsSync(unitPath)) existingUnit = String(fsMod.readFileSync(unitPath, 'utf8') || '');
+  } catch {}
+
+  let active = false;
+  try {
+    const st = await execFileFn('systemctl', ['--user', 'is-active', 'glass.service'], { timeout: 3000 });
+    active = String(st?.stdout || '').trim() === 'active';
+  } catch {}
+
+  const brokenUnit = !existingUnit || existingUnit.includes('service-run');
+  if (!brokenUnit && active) {
+    return { ok: true, installed: true, healed: false, active: true, binPath };
+  }
+
+  try {
+    const unitBody = buildGlassLinuxSystemdUnit({ binPath, hasNvidiaGpu });
+    fsMod.mkdirSync(unitDir, { recursive: true });
+    fsMod.writeFileSync(unitPath, unitBody, 'utf8');
+  } catch (err) {
+    return { ok: false, installed: true, healed: false, active: false, binPath, error: err?.message || 'write unit failed' };
+  }
+
+  await execFileFn('systemctl', ['--user', 'daemon-reload'], { timeout: 5000 }).catch(() => {});
+  await execFileFn('systemctl', ['--user', 'enable', '--now', 'glass.service'], { timeout: 8000 }).catch(() => {});
+  await execFileFn('systemctl', ['--user', 'restart', 'glass.service'], { timeout: 8000 }).catch(() => {});
+  if (waitMs > 0) {
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+  invalidateGlassCache();
+  try {
+    const st = await execFileFn('systemctl', ['--user', 'is-active', 'glass.service'], { timeout: 3000 });
+    active = String(st?.stdout || '').trim() === 'active';
+  } catch {
+    active = false;
+  }
+  return { ok: active, installed: true, healed: true, active, binPath };
 }
 
 export async function installGlassOnThisMachine({

@@ -360,7 +360,7 @@ test('Glass sidecar builds systemd unit (NVENC), cross-OS install plans, and res
   assert.equal(det.installed, true);
   assert.equal(det.online, true);
   assert.equal(det.encoder, 'nvenc');
-  assert.equal(det.url, 'https://100.64.0.9:8080/');
+  assert.equal(det.url, 'http://100.64.0.9:8080/');
 });
 
 test('macOS PowerGuard uses caffeinate -dims and TCC helpers check permissions and open System Settings URLs', async () => {

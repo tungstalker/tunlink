@@ -6281,12 +6281,12 @@ async function launchClientSideRustDeskVerified(data, label, nodeId) {
   let result = null;
 
   // Path A: Verified launch via local daemon (/api/local/launch-rustdesk)
-  if (localBase || window.__TUNLINK_DESKTOP__?.localFetch) {
+  if (localBase || window.__TUNLINK_DESKTOP__?.localFetch || !isMobileWebClient()) {
     try {
       const r = await fetchLocalDaemon(localBase || 'http://127.0.0.1:48788', '/api/local/launch-rustdesk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetId, directHost, password }),
+        body: JSON.stringify({ targetNodeId: nodeId, targetId, directHost, password }),
         timeoutMs: 8000
       });
       result = await r.json().catch(() => null);
@@ -6339,7 +6339,7 @@ window.launchRustDeskPeer = async function (nodeId, nodeName) {
   if (isViewingOnSameNode(nodeId)) {
     return showToast('Bạn đang ngồi trực tiếp trên máy này rồi — hãy chọn máy khác để remote bằng RustDesk.');
   }
-  if (node && !node.isSelf && node.online && node.canControl === false) {
+  if (node && !node.isSelf && !node.viaHub && node.online && node.canControl === false) {
     openPairKeypadModal('control-unlock', {
       targetNodeId: nodeId,
       targetNodeName: label,
@@ -6591,11 +6591,44 @@ window.resyncNodeRemoteCreds = async function (nodeId) {
   }
 };
 
+async function openClientSideGlassVerified(data, label, nodeId) {
+  let finalUrl = String(data?.webUrl || '').trim();
+  let tunneled = false;
+  if (!isMobileWebClient() && (finalUrl || (data?.host && data?.port))) {
+    const localClientId = getLocalClientNodeId();
+    const localBase = localClientId ? await ensureLocalAgentBaseUrlForNode(localClientId).catch(() => '') : '';
+    try {
+      const r = await fetchLocalDaemon(localBase || 'http://127.0.0.1:48788', '/api/local/launch-glass', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ webUrl: finalUrl, host: data?.host || '', port: data?.port || 8080, targetNodeId: nodeId }),
+        timeoutMs: 9000
+      });
+      const resData = await r.json().catch(() => null);
+      if (resData?.ok && resData?.webUrl) {
+        finalUrl = resData.webUrl;
+        tunneled = Boolean(resData.tunneledViaHub);
+      } else if (resData && resData.ok === false && resData.error) {
+        showRemoteFallbackToast(label, resData.error, [{ engine: 'glass', ok: false, reason: resData.error }], nodeId);
+        return false;
+      }
+    } catch {}
+  }
+  if (!finalUrl) {
+    showRemoteFallbackToast(label, `Thiếu địa chỉ Glass cho "${label}".`, [{ engine: 'glass', ok: false, reason: 'Thiếu URL Glass' }], nodeId);
+    return false;
+  }
+  if (window.__TUNLINK_DESKTOP__?.openExternal) window.__TUNLINK_DESKTOP__.openExternal(finalUrl);
+  else window.open(finalUrl, '_blank', 'noopener');
+  showToast(`🪟 Đang mở Glass Web tới ${label} (${data?.encoder || '60–120 FPS'}${tunneled ? ' • via Hub Tunnel' : ''})`);
+  return true;
+}
+
 window.quickConnectGlass = async function (nodeId, nodeName) {
   const node = (meshData?.nodes || []).find((n) => n.nodeId === nodeId);
   if (!node) return showToast('Không tìm thấy máy này.');
   const label = getFriendlyNodeName(nodeId, nodeName);
-  if (!node.isSelf && node.online && node.canControl === false) {
+  if (!node.isSelf && !node.viaHub && node.online && node.canControl === false) {
     openPairKeypadModal('control-unlock', {
       targetNodeId: nodeId,
       targetNodeName: label,
@@ -6621,9 +6654,7 @@ window.quickConnectGlass = async function (nodeId, nodeName) {
       return showToast(`⚠️ ${data?.error || `Glass chưa sẵn sàng trên "${label}".`}`);
     }
     if (data.webUrl) {
-      if (window.__TUNLINK_DESKTOP__?.openExternal) window.__TUNLINK_DESKTOP__.openExternal(data.webUrl);
-      else window.open(data.webUrl, '_blank', 'noopener');
-      showToast(`🪟 Đang mở Glass Web tới ${label} (${data.encoder || '60–120 FPS'})`);
+      await openClientSideGlassVerified(data, label, nodeId);
     }
   } catch (err) {
     showToast(`❌ ${err?.message || 'Không mở được Glass.'}`);
@@ -6647,13 +6678,13 @@ async function launchClientSideRdpVerified(data, label, nodeId) {
   let result = null;
 
   // Path A: Verified launch via local daemon (/api/local/launch-rdp)
-  if (localBase || window.__TUNLINK_DESKTOP__?.localFetch) {
+  if (localBase || window.__TUNLINK_DESKTOP__?.localFetch || !isMobileWebClient()) {
     try {
       const r = await fetchLocalDaemon(localBase || 'http://127.0.0.1:48788', '/api/local/launch-rdp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ host, port, username, password, targetName: targetLabel, targetPlatform: data?.targetPlatform || '' }),
-        timeoutMs: 9000
+        body: JSON.stringify({ targetNodeId: nodeId, host, port, username, password, targetName: targetLabel, targetPlatform: data?.targetPlatform || '' }),
+        timeoutMs: 14000
       });
       result = await r.json().catch(() => null);
     } catch {}
@@ -6675,7 +6706,8 @@ async function launchClientSideRdpVerified(data, label, nodeId) {
   }
 
   if (result?.ok === true && result?.verified === true) {
-    showToast(`⚡ Đã mở ${result.client || 'xfreerdp3'} (PID ${result.pid || '?'}) → ${targetLabel} (${host}:${port})${username && password ? ' [Tự đăng nhập]' : ''}`);
+    const viaHint = result.tunneledViaHub ? ' [via Hub Tunnel]' : '';
+    showToast(`⚡ Đã mở ${result.client || 'xfreerdp3'} (PID ${result.pid || '?'}) → ${targetLabel} (${result.tunnelTarget || `${host}:${port}`})${viaHint}${username && password ? ' [Tự đăng nhập]' : ''}`);
     return true;
   }
 
@@ -6707,7 +6739,7 @@ window.quickRemoteNow = async function (nodeId, nodeName) {
   if (isViewingOnSameNode(node.nodeId)) {
     return showToast('Bạn đang ngồi trực tiếp trên máy này rồi — chọn máy khác để remote.');
   }
-  if (!node.isSelf && node.online && node.canControl === false) {
+  if (!node.isSelf && !node.viaHub && node.online && node.canControl === false) {
     openPairKeypadModal('control-unlock', {
       targetNodeId: nodeId,
       targetNodeName: label,
@@ -6733,7 +6765,7 @@ window.quickRemoteNow = async function (nodeId, nodeName) {
         protocol: 'auto',
         clientSideOnly: !viewerIsHub || !canNative,
         isMobile: isMobileWebClient(),
-        hasDesktopBridge: Boolean(window.__TUNLINK_DESKTOP__?.launchRdp)
+        hasDesktopBridge: Boolean(window.__TUNLINK_DESKTOP__?.launchRdp || window.__TUNLINK_DESKTOP__?.localFetch || localBrowserAgent?.baseUrl || !isMobileWebClient())
       })
     });
     const data = await safeReadJson(res);
@@ -6744,9 +6776,7 @@ window.quickRemoteNow = async function (nodeId, nodeName) {
     }
     const targetLabel = getFriendlyNodeName(nodeId, data.nodeName || label);
     if (data.protocol === 'glass' && data.webUrl) {
-      if (window.__TUNLINK_DESKTOP__?.openExternal) window.__TUNLINK_DESKTOP__.openExternal(data.webUrl);
-      else window.open(data.webUrl, '_blank', 'noopener');
-      showToast(`🪟 Glass Web → ${targetLabel} (${data.encoder || '60–120 FPS'})`);
+      await openClientSideGlassVerified(data, targetLabel, nodeId);
       return;
     }
     if (data.protocol === 'rustdesk') {
@@ -6937,7 +6967,7 @@ window.quickConnectRdp = async function (nodeId, opts = {}) {
   if (isViewingOnSameNode(node.nodeId)) {
     return showToast('Bạn đang ngồi trực tiếp trên máy này rồi — chọn máy khác để mở RDP.');
   }
-  if (!node.isSelf && node.online && node.canControl === false) {
+  if (!node.isSelf && !node.viaHub && node.online && node.canControl === false) {
     openPairKeypadModal('control-unlock', {
       targetNodeId: nodeId,
       targetNodeName: label,

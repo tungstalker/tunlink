@@ -35,6 +35,12 @@ export function linuxGuiEnv() {
         if (wl) env.WAYLAND_DISPLAY = wl;
       } catch {}
     }
+    if (!env.DBUS_SESSION_BUS_ADDRESS) {
+      const busPath = path.join(runtimeDir, 'bus');
+      try {
+        if (fs.existsSync(busPath)) env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${busPath}`;
+      } catch {}
+    }
     if (!env.XAUTHORITY) {
       const candidates = [
         path.join(os.homedir(), '.Xauthority'),
@@ -50,6 +56,7 @@ export function linuxGuiEnv() {
     }
   }
   if (!env.DISPLAY) env.DISPLAY = ':0';
+  if (!env.XDG_SESSION_TYPE) env.XDG_SESSION_TYPE = env.WAYLAND_DISPLAY ? 'wayland' : 'x11';
   return env;
 }
 
@@ -427,7 +434,16 @@ export async function launchRustDeskConnect({
   }
   const cleanTargetId = normalizeRustDeskId(targetId);
   const cleanHost = String(directHost || '').trim();
-  const target = (preferDirectIp && cleanHost) ? cleanHost : (cleanTargetId || cleanHost);
+  let useDirectHost = false;
+  if (preferDirectIp && cleanHost) {
+    useDirectHost = await new Promise((resolve) => {
+      const sock = net.createConnection({ host: cleanHost, port: 21118 });
+      const t = setTimeout(() => { try { sock.destroy(); } catch {} resolve(false); }, 300);
+      sock.once('connect', () => { clearTimeout(t); try { sock.destroy(); } catch {} resolve(true); });
+      sock.once('error', () => { clearTimeout(t); try { sock.destroy(); } catch {} resolve(false); });
+    });
+  }
+  const target = useDirectHost ? cleanHost : (cleanTargetId || cleanHost);
   if (!target) {
     throw new Error('Máy đích chưa có RustDesk ID hoặc IP để kết nối.');
   }
@@ -439,7 +455,11 @@ export async function launchRustDeskConnect({
   }
 
   const env = process.platform === 'linux' ? linuxGuiEnv() : process.env;
-  const child = spawnFn(bin, args, { detached: true, stdio: 'ignore', env });
+  const child = spawnFn(bin, args, {
+    detached: true,
+    stdio: healthCheckMs > 0 ? ['ignore', 'ignore', 'pipe'] : 'ignore',
+    env
+  });
 
   const launchMs = Date.now();
   let triggeredFallback = false;
@@ -451,6 +471,18 @@ export async function launchRustDeskConnect({
 
   if (child && typeof child.on === 'function') {
     if (healthCheckMs > 0) {
+      let stderrBuf = '';
+      if (child.stderr && typeof child.stderr.on === 'function') {
+        child.stderr.on('data', (chunk) => {
+          stderrBuf += String(chunk || '');
+          if (stderrBuf.length > 1600) stderrBuf = stderrBuf.slice(-1600);
+        });
+      }
+      const sanitizeErr = (raw) => {
+        let out = String(raw || '').trim();
+        if (cleanPass) out = out.split(cleanPass).join('<redacted>');
+        return out.slice(-400);
+      };
       await new Promise((resolve, reject) => {
         let settled = false;
         const waitMs = Math.min(1500, Math.max(100, Number(healthCheckMs) || 1200));
@@ -459,15 +491,16 @@ export async function launchRustDeskConnect({
           settled = true;
           resolve();
         }, waitMs);
-        const fail = (err) => {
+        const fail = (err, cleanedStderr = '') => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
           const e = err instanceof Error ? err : new Error(String(err || 'RustDesk exited early'));
           e.code = 'RUSTDESK_LAUNCH_FAILED';
+          if (cleanedStderr) e.stderr = cleanedStderr;
           reject(e);
         };
-        child.once('error', fail);
+        child.once('error', (err) => fail(err, sanitizeErr(stderrBuf)));
         child.once('exit', (code, signal) => {
           if (settled) {
             if ((code && code !== 0) || (signal && Date.now() - launchMs < 8000)) {
@@ -475,10 +508,11 @@ export async function launchRustDeskConnect({
             }
             return;
           }
+          const cleaned = sanitizeErr(stderrBuf);
           if (code && code !== 0) {
-            fail(new Error(`RustDesk exited with code ${code}`));
+            fail(new Error(`RustDesk exited with code ${code}${cleaned ? `: ${cleaned}` : ''}`), cleaned);
           } else if (signal) {
-            fail(new Error(`RustDesk killed by ${signal}`));
+            fail(new Error(`RustDesk killed by ${signal}${cleaned ? `: ${cleaned}` : ''}`), cleaned);
           } else {
             settled = true;
             clearTimeout(timer);
