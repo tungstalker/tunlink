@@ -1,0 +1,187 @@
+/**
+ * Modular routes for `/api/memory/state|search|add|reindex|profiles*|brain/*`
+ * (local RAG memory, multi-profile management, and Brain Hub + Antigravity sync).
+ */
+import os from 'node:os';
+import path from 'node:path';
+
+export function makeMemoryAdminActor(config, agentName = 'dashboard-admin') {
+  return {
+    isAdmin: true,
+    role: 'host',
+    nodeId: config.nodeId,
+    agentName,
+    scopes: ['memory:admin', 'memory:write_shared']
+  };
+}
+
+export async function handleMemoryProfilesRoutes(req, res, ctx = {}) {
+  if (ctx.phase && ctx.phase !== 'auth') return false;
+  const pathname = ctx.pathname ?? '';
+  if (!pathname.startsWith('/api/memory/')) return false;
+
+  const {
+    url, config = {}, sendJson, readJsonBody, dataDir, rootDir,
+    localMemory, obsidianVault, learningSignals, selfEvolve,
+    resolveSwarmMemoryHostTarget, maybeProxyMemoryToHost, getActiveSwarmId,
+    centralMemoryProfiles, enforceProfileAuth, handleProfileActionRoute,
+    buildRemoteBrainAdapter, getAntigravitySyncStatus, syncToAntigravity,
+    handleBrainApiRequest, profileSessions
+  } = ctx;
+
+  if (req.method === 'GET' && pathname === '/api/memory/state') {
+    sendJson(res, 200, localMemory.getPublicState());
+    return true;
+  }
+  if (req.method === 'GET' && pathname === '/api/memory/search') {
+    const q = url.searchParams.get('q') || '';
+    const topK = Number(url.searchParams.get('topK') || 3);
+    const projectKey = url.searchParams.get('projectKey') || '';
+    sendJson(res, 200, await localMemory.search(q, { topK, projectKey }));
+    return true;
+  }
+  if (req.method === 'POST' && pathname === '/api/memory/add') {
+    const body = await readJsonBody(req);
+    try {
+      const item = await localMemory.addMemory(body);
+      sendJson(res, 200, { ok: true, item, state: localMemory.getPublicState() });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err.message });
+    }
+    return true;
+  }
+  if (req.method === 'POST' && pathname === '/api/memory/reindex') {
+    const body = await readJsonBody(req).catch(() => ({}));
+    const out = await localMemory.reindex({
+      vaultDir: obsidianVault?.vaultDir || path.join(dataDir, 'obsidian-vault'),
+      learningSignals,
+      selfEvolve,
+      clearAutoSources: Boolean(body.clearAutoSources)
+    });
+    sendJson(res, 200, { ...out, state: localMemory.getPublicState() });
+    return true;
+  }
+
+  if (pathname === '/api/memory/profiles' && req.method === 'GET') {
+    const hostTarget = await resolveSwarmMemoryHostTarget();
+    if (hostTarget.isRemoteHost) {
+      const proxied = await maybeProxyMemoryToHost({ req, res, hostTarget, peerPath: '/api/peer-ai/memory/profiles', method: 'GET' });
+      if (proxied !== false) return true;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      source: 'local',
+      activeSwarmId: hostTarget.activeSwarmId || getActiveSwarmId(config),
+      hostNodeId: config.nodeId,
+      hostNodeName: config.nodeName || os.hostname(),
+      profiles: centralMemoryProfiles.listProfiles()
+    });
+    return true;
+  }
+  if (pathname === '/api/memory/profiles' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const hostTarget = await resolveSwarmMemoryHostTarget();
+    if (hostTarget.isRemoteHost) {
+      const proxied = await maybeProxyMemoryToHost({ req, res, hostTarget, peerPath: '/api/peer-ai/memory/profiles', method: 'POST', body });
+      if (proxied !== false) return true;
+    }
+    const editSlug = String(body.slug || '').trim().toLowerCase();
+    if (editSlug && centralMemoryProfiles.getProfile(editSlug, { includePrivateHashes: true })) {
+      if (!enforceProfileAuth({ req, res, profileSlug: editSlug })) return true;
+    }
+    try {
+      const out = centralMemoryProfiles.upsertProfile(body, { nodeId: config.nodeId });
+      sendJson(res, 200, { ...out, source: 'local', hostNodeId: config.nodeId, hostNodeName: config.nodeName || os.hostname(), profiles: centralMemoryProfiles.listProfiles() });
+    } catch (err) {
+      sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'MEMORY_PROFILE_ERROR', error: err.message });
+    }
+    return true;
+  }
+
+  if (pathname.startsWith('/api/memory/profiles/') && req.method === 'POST') {
+    const body = await readJsonBody(req).catch(() => ({}));
+    const hostTarget = await resolveSwarmMemoryHostTarget();
+    if (hostTarget.isRemoteHost) {
+      const relPath = pathname.slice('/api/memory/profiles'.length);
+      const proxied = await maybeProxyMemoryToHost({ req, res, hostTarget, peerPath: `/api/peer-ai/memory/profiles${relPath}`, method: 'POST', body, query: url.search || '' });
+      if (proxied !== false) return true;
+    }
+    try {
+      const handled = await handleProfileActionRoute({ req, res, pathname, basePrefix: '/api/memory/profiles', body, isPeerRoute: false });
+      if (handled !== false) return true;
+    } catch (err) {
+      sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'PROFILE_ACTION_ERROR', error: err.message });
+      return true;
+    }
+  }
+
+  if (pathname.startsWith('/api/memory/brain/')) {
+    const subPath = pathname.slice('/api/memory/brain'.length);
+    const body = (req.method === 'POST' || req.method === 'PUT') ? await readJsonBody(req).catch(() => ({})) : {};
+    const reqProf = String(body?.profile || body?.profile_slug || url.searchParams.get('profile') || 'default').trim().toLowerCase() || 'default';
+    const hostTarget = await resolveSwarmMemoryHostTarget();
+    if (hostTarget.isRemoteHost && ((subPath === '/sync/status' && req.method === 'GET') || (subPath === '/sync/antigravity' && req.method === 'POST'))) {
+      try {
+        const localBaseUrl = body.baseUrl || `http://127.0.0.1:${Number(config.httpPort) || 48788}`;
+        const remoteAdapter = buildRemoteBrainAdapter({ req, hostTarget, profile: reqProf });
+        const wsDir = body.workspaceDir || url.searchParams.get('workspaceDir') || rootDir;
+        if (subPath === '/sync/status') {
+          const st = await getAntigravitySyncStatus({ profileSlug: reqProf, brainHub: remoteAdapter, baseUrl: localBaseUrl, workspaceDir: wsDir });
+          sendJson(res, 200, { ok: true, profile: reqProf, localMachine: os.hostname(), source: 'swarm-host-to-local', ...st });
+          return true;
+        }
+        const rep = await syncToAntigravity({
+          profileSlug: reqProf,
+          brainHub: remoteAdapter,
+          baseUrl: localBaseUrl,
+          workspaceDir: wsDir,
+          syncWorkspace: Boolean(body.syncWorkspace),
+          importLocalSkills: body.importLocalSkills !== false,
+          dryRun: Boolean(body.dryRun)
+        });
+        const st = await getAntigravitySyncStatus({ profileSlug: reqProf, brainHub: remoteAdapter, baseUrl: localBaseUrl, workspaceDir: wsDir });
+        sendJson(res, 200, { ...rep, localMachine: os.hostname(), source: 'swarm-host-to-local', syncStatus: st });
+      } catch (err) {
+        sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'SYNC_ERROR', error: err.message });
+      }
+      return true;
+    }
+    if (hostTarget.isRemoteHost) {
+      const proxied = await maybeProxyMemoryToHost({
+        req, res, hostTarget,
+        peerPath: `/api/peer-ai/memory/brain${subPath}`,
+        method: req.method,
+        body: (req.method === 'POST' || req.method === 'PUT') ? body : null,
+        query: url.search || ''
+      });
+      if (proxied !== false) return true;
+    }
+    if (!enforceProfileAuth({ req, res, profileSlug: reqProf })) return true;
+    try {
+      await handleBrainApiRequest({ method: req.method, subPath, url, body, res });
+    } catch (err) {
+      sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'BRAIN_ERROR', error: err.message });
+    }
+    return true;
+  }
+
+  if (pathname.startsWith('/api/memory/profiles/') && req.method === 'DELETE') {
+    const slug = decodeURIComponent(pathname.slice('/api/memory/profiles/'.length));
+    const hostTarget = await resolveSwarmMemoryHostTarget();
+    if (hostTarget.isRemoteHost) {
+      const proxied = await maybeProxyMemoryToHost({ req, res, hostTarget, peerPath: `/api/peer-ai/memory/profiles/${encodeURIComponent(slug)}`, method: 'DELETE' });
+      if (proxied !== false) return true;
+    }
+    if (!enforceProfileAuth({ req, res, profileSlug: slug })) return true;
+    try {
+      const out = await centralMemoryProfiles.deleteProfile(slug);
+      profileSessions.lockProfile(slug);
+      sendJson(res, 200, { ...out, source: 'local', hostNodeId: config.nodeId, hostNodeName: config.nodeName || os.hostname(), profiles: centralMemoryProfiles.listProfiles() });
+    } catch (err) {
+      sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'MEMORY_PROFILE_ERROR', error: err.message });
+    }
+    return true;
+  }
+
+  return false;
+}

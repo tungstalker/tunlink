@@ -5,11 +5,21 @@
 import { handleHealthRoutes } from './health-routes.mjs';
 import { handleArchRoutes } from './arch-routes.mjs';
 import { handleHelpRoutes } from './help-routes.mjs';
+import { handleExtApiStateRoutes } from './ext-api-state-routes.mjs';
+import { handleExtApiKeysRoutes } from './ext-api-keys-routes.mjs';
+import { handleMemoryProfilesRoutes } from './memory-profiles-routes.mjs';
+import { handleMemoryEntriesRoutes } from './memory-entries-routes.mjs';
+import { handleVmRoutes } from './vm-routes.mjs';
 
 export const MODULAR_ROUTE_HANDLERS = Object.freeze([
   handleHealthRoutes,
   handleArchRoutes,
-  handleHelpRoutes
+  handleHelpRoutes,
+  handleExtApiStateRoutes,
+  handleExtApiKeysRoutes,
+  handleMemoryProfilesRoutes,
+  handleMemoryEntriesRoutes,
+  handleVmRoutes
 ]);
 
 /**
