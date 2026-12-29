@@ -6465,15 +6465,15 @@
             <span class="sw-dl-rec-badge hidden">⭐ Khuyên dùng cho máy này</span>
           </div>
           <p class="muted small-text">
-            Tải bộ cài <strong>TunLink.dmg</strong> (Apple Silicon M1-M4 &amp; Intel) hoặc chạy 1 dòng lệnh để cài <strong>TunLink.app</strong> vào Applications + tự khởi động nền:
+            Tải bộ cài <strong>TunLink.dmg</strong> (Apple Silicon M1-M4 &amp; Intel) hoặc dán 1 lệnh vào Terminal/SSH — nhập mật khẩu Admin 1 lần ngay đầu, tự cài trọn gói <strong>Node.js 20 LTS</strong>, <strong>TunLink.app</strong>, Auto-Update nền như Ubuntu &amp; mở dùng ngay:
           </p>
           <div class="sw-dl-cmd-box mt-8">
-            <code id="sw-dl-mac-cmd">curl -fsSL http://localhost:48788/download/macos | bash</code>
+            <code id="sw-dl-mac-cmd">bash -c "$(curl -fsSL http://localhost:48788/download/macos)"</code>
             <button type="button" id="btn-sw-copy-mac" class="btn btn-secondary btn-xs">📋 Copy</button>
           </div>
           <div class="btn-group mt-8" style="flex-wrap:wrap;">
             <a href="/download/macos-dmg" download="TunLink-Desktop-macos-universal.dmg" class="btn btn-primary btn-xs">⬇️ Tải TunLink.dmg (Universal)</a>
-            <a href="/download/macos-dmg?source=github" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">🐙 .dmg từ GitHub</a>
+            <a href="/download/macos-dmg?source=github" download="TunLink-Desktop-macos-universal.dmg" class="btn btn-secondary btn-xs">🐙 .dmg từ GitHub</a>
             <a href="/download/setup-macos.sh" download="setup-macos.sh" class="btn btn-ghost btn-xs">⬇️ setup-macos.sh</a>
             <a href="/download/uninstall-macos.sh" download="uninstall-macos.sh" class="btn btn-ghost btn-xs">🗑️ uninstall-macos.sh</a>
           </div>

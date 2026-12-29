@@ -193,7 +193,28 @@ export async function verifyRepoJsSyntax(repoDir) {
 export async function findGitBinary() {
   if (cachedGitBin) return cachedGitBin;
 
-  const candidates = ['git'];
+  const candidates = [];
+  if (process.platform === 'darwin') {
+    candidates.push(
+      '/opt/homebrew/bin/git',
+      '/usr/local/bin/git',
+      '/Library/Developer/CommandLineTools/usr/bin/git',
+      '/Applications/Xcode.app/Contents/Developer/usr/bin/git'
+    );
+    let hasCltOrXcode = false;
+    try {
+      await execFileAsync('xcode-select', ['-p'], { timeout: 2000, windowsHide: true });
+      hasCltOrXcode = true;
+    } catch {
+      hasCltOrXcode = fs.existsSync('/Library/Developer/CommandLineTools/usr/bin/git')
+        || fs.existsSync('/Applications/Xcode.app/Contents/Developer/usr/bin/git');
+    }
+    if (hasCltOrXcode) {
+      candidates.push('git');
+    }
+  } else {
+    candidates.push('git');
+  }
   if (process.platform === 'win32') {
     const localApp = process.env.LOCALAPPDATA || '';
     candidates.push(
@@ -236,17 +257,40 @@ export async function findGitBinary() {
   return null;
 }
 
+function buildPlatformExecEnv(extra = {}) {
+  const env = { ...process.env, ...extra };
+  if (process.platform === 'darwin') {
+    const home = os.homedir() || '';
+    const extraPaths = [
+      '/opt/homebrew/bin',
+      '/opt/homebrew/opt/node@20/bin',
+      '/usr/local/bin',
+      '/usr/local/opt/node@20/bin',
+      home ? path.join(home, '.tunlink', 'node', 'bin') : '',
+      '/usr/bin',
+      '/bin',
+      '/usr/sbin',
+      '/sbin'
+    ].filter(Boolean);
+    const curParts = String(env.PATH || '').split(':').filter(Boolean);
+    for (const p of extraPaths) {
+      if (!curParts.includes(p)) curParts.push(p);
+    }
+    env.PATH = curParts.join(':');
+  }
+  return env;
+}
+
 async function runGit(gitBin, args, cwd = ROOT_DIR, timeoutMs = 25000) {
   const { stdout, stderr } = await execFileAsync(gitBin, args, {
     cwd,
     timeout: timeoutMs,
     maxBuffer: 4 * 1024 * 1024,
     windowsHide: true,
-    env: {
-      ...process.env,
+    env: buildPlatformExecEnv({
       GIT_TERMINAL_PROMPT: '0',
       GCM_INTERACTIVE: 'never'
-    }
+    })
   });
   return { stdout: (stdout || '').trim(), stderr: (stderr || '').trim() };
 }
@@ -701,6 +745,7 @@ export class AutoUpdater {
       'update-tunlink.sh',
       'uninstall-tunlink.sh',
       'setup-macos.sh',
+      'install-macos.sh',
       'uninstall-macos.sh',
       path.join('desktop', 'linux', 'tunlink-desktop'),
       path.join('desktop', 'linux', 'tunlink-desktop-gtk.py'),
@@ -804,100 +849,123 @@ export class AutoUpdater {
       return { synced: true, platform: 'linux-gtk' };
     }
 
-    if (process.platform === 'darwin') {
-      try {
-        const candidates = ['/Applications/TunLink.app', path.join(homeDir, 'Applications', 'TunLink.app')];
-        const installedApp = candidates.find((p) => fs.existsSync(path.join(p, 'Contents', 'Info.plist')));
-        if (!installedApp) return { synced: false };
+        if (process.platform === 'darwin') {
+          try {
+            const macEnv = buildPlatformExecEnv();
+            const appSupportDir = path.join(homeDir, 'Library', 'Application Support', 'TunLink');
+            fs.mkdirSync(appSupportDir, { recursive: true });
+            fs.writeFileSync(
+              path.join(appSupportDir, 'instance.json'),
+              JSON.stringify({ appDir: this.repoDir }, null, 2),
+              'utf8'
+            );
 
-        let installedVer = '';
-        try {
-          const plist = fs.readFileSync(path.join(installedApp, 'Contents', 'Info.plist'), 'utf8');
-          const m = plist.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
-          if (m) installedVer = m[1].trim();
-        } catch {}
-
-        const desiredVer = targetVersion || this._readLocalPackageVersion();
-        if (installedVer && desiredVer && compareSemver(desiredVer, installedVer) <= 0) {
-          return { synced: false, upToDate: true };
-        }
-
-        let updatedBundle = null;
-        const pref = this._getUpdateSourcePreference();
-        const hostSrc = (pref !== 'github' && typeof this.getHostUpdateSource === 'function')
-          ? await this.getHostUpdateSource().catch(() => null)
-          : null;
-        let fetchedMeta = null;
-        if (hostSrc && typeof hostSrc.fetch === 'function') {
-          const hr = await hostSrc.fetch('/download/desktop-version.json', { timeoutMs: 5000 }).catch(() => null);
-          if (hr && hr.ok) fetchedMeta = { meta: await hr.json().catch(() => null), fromHost: true };
-        }
-        if (!fetchedMeta?.meta) {
-          const metaRes = await fetch(
-            'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/desktop-version.json',
-            { signal: AbortSignal.timeout(4000), headers: { 'User-Agent': 'TunLink-Updater' } }
-          ).catch(() => null);
-          if (metaRes && metaRes.ok) {
-            fetchedMeta = { meta: await metaRes.json().catch(() => null), fromHost: false };
-          }
-        }
-        if (fetchedMeta?.meta) {
-          const relVer = String(fetchedMeta.meta?.version || '').trim();
-          if (relVer && (!installedVer || compareSemver(relVer, installedVer) > 0)) {
-            let zipRes = null;
-            if (fetchedMeta.fromHost && hostSrc && typeof hostSrc.fetch === 'function') {
-              zipRes = await hostSrc.fetch('/download/TunLink-Desktop-macos-universal.zip', { timeoutMs: 45000 }).catch(() => null);
-            }
-            if (!zipRes || !zipRes.ok) {
-              zipRes = await fetch(
-                'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/TunLink-Desktop-macos-universal.zip',
-                { signal: AbortSignal.timeout(45000), headers: { 'User-Agent': 'TunLink-Updater' } }
-              ).catch(() => null);
-            }
-            if (zipRes && zipRes.ok) {
-              const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-mac-upd-'));
+            const replaceMacAppBundle = async (srcApp, dstApp) => {
+              const stageApp = `${dstApp}.new.${process.pid}`;
+              const backupApp = `${dstApp}.old.${process.pid}`;
               try {
-                const zipPath = path.join(tmpDir, 'TunLink-mac.zip');
-                fs.writeFileSync(zipPath, Buffer.from(await zipRes.arrayBuffer()));
-                await execFileAsync('ditto', ['-x', '-k', zipPath, tmpDir], { timeout: 20000 });
-                const extApp = path.join(tmpDir, 'TunLink.app');
-                if (fs.existsSync(path.join(extApp, 'Contents', 'MacOS', 'TunLink'))) {
-                  const stageApp = `${installedApp}.new.${process.pid}`;
-                  const backupApp = `${installedApp}.old.${process.pid}`;
-                  await execFileAsync('cp', ['-R', extApp, stageApp], { timeout: 15000 });
-                  fs.renameSync(installedApp, backupApp);
-                  fs.renameSync(stageApp, installedApp);
-                  try { fs.rmSync(backupApp, { recursive: true, force: true }); } catch {}
-                  await execFileAsync('xattr', ['-dr', 'com.apple.quarantine', installedApp], { timeout: 5000 }).catch(() => {});
-                  updatedBundle = installedApp;
+                await execFileAsync('cp', ['-R', srcApp, stageApp], { timeout: 15000, env: macEnv });
+                fs.renameSync(dstApp, backupApp);
+                fs.renameSync(stageApp, dstApp);
+                try { fs.rmSync(backupApp, { recursive: true, force: true }); } catch {}
+                await execFileAsync('xattr', ['-dr', 'com.apple.quarantine', dstApp], { timeout: 5000, env: macEnv }).catch(() => {});
+                return true;
+              } catch (err) {
+                try { fs.rmSync(stageApp, { recursive: true, force: true }); } catch {}
+                if (err?.code === 'EACCES' || err?.code === 'EPERM' || /permission denied/i.test(String(err?.stderr || err?.message || ''))) {
+                  const userName = (() => {
+                    try { return os.userInfo().username || ''; } catch { return process.env.USER || ''; }
+                  })();
+                  const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+                  const chownCmd = userName ? ` && chown -R ${q(`${userName}:staff`)} ${q(dstApp)}` : '';
+                  const script = `rm -rf ${q(stageApp)} && cp -R ${q(srcApp)} ${q(stageApp)} && mv ${q(dstApp)} ${q(backupApp)} && mv ${q(stageApp)} ${q(dstApp)} && rm -rf ${q(backupApp)} && (xattr -dr com.apple.quarantine ${q(dstApp)} || true)${chownCmd}`;
+                  await execFileAsync('sudo', ['-n', 'sh', '-c', script], { timeout: 25000, env: macEnv });
+                  return true;
                 }
-              } finally {
-                try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+                throw err;
+              }
+            };
+
+            const candidates = ['/Applications/TunLink.app', path.join(homeDir, 'Applications', 'TunLink.app')];
+            const installedApp = candidates.find((p) => fs.existsSync(path.join(p, 'Contents', 'Info.plist')));
+            if (!installedApp) return { synced: false };
+
+            let installedVer = '';
+            try {
+              const plist = fs.readFileSync(path.join(installedApp, 'Contents', 'Info.plist'), 'utf8');
+              const m = plist.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
+              if (m) installedVer = m[1].trim();
+            } catch {}
+
+            const desiredVer = targetVersion || this._readLocalPackageVersion();
+            if (installedVer && desiredVer && compareSemver(desiredVer, installedVer) <= 0) {
+              return { synced: false, upToDate: true };
+            }
+
+            let updatedBundle = null;
+            const pref = this._getUpdateSourcePreference();
+            const hostSrc = (pref !== 'github' && typeof this.getHostUpdateSource === 'function')
+              ? await this.getHostUpdateSource().catch(() => null)
+              : null;
+            let fetchedMeta = null;
+            if (hostSrc && typeof hostSrc.fetch === 'function') {
+              const hr = await hostSrc.fetch('/download/desktop-version.json', { timeoutMs: 5000 }).catch(() => null);
+              if (hr && hr.ok) fetchedMeta = { meta: await hr.json().catch(() => null), fromHost: true };
+            }
+            if (!fetchedMeta?.meta) {
+              const metaRes = await fetch(
+                'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/desktop-version.json',
+                { signal: AbortSignal.timeout(4000), headers: { 'User-Agent': 'TunLink-Updater' } }
+              ).catch(() => null);
+              if (metaRes && metaRes.ok) {
+                fetchedMeta = { meta: await metaRes.json().catch(() => null), fromHost: false };
               }
             }
-          }
-        }
-
-        if (!updatedBundle) {
-          const buildScript = path.join(this.repoDir, 'desktop', 'build-macos.sh');
-          const builtApp = path.join(this.repoDir, 'desktop', 'dist', 'TunLink.app');
-          if (fs.existsSync(buildScript)) {
-            await execFileAsync('bash', [buildScript], { cwd: this.repoDir, timeout: 120000 }).catch(() => {});
-            if (fs.existsSync(path.join(builtApp, 'Contents', 'MacOS', 'TunLink'))) {
-              const stageApp = `${installedApp}.new.${process.pid}`;
-              const backupApp = `${installedApp}.old.${process.pid}`;
-              await execFileAsync('cp', ['-R', builtApp, stageApp], { timeout: 15000 });
-              fs.renameSync(installedApp, backupApp);
-              fs.renameSync(stageApp, installedApp);
-              try { fs.rmSync(backupApp, { recursive: true, force: true }); } catch {}
-              await execFileAsync('xattr', ['-dr', 'com.apple.quarantine', installedApp], { timeout: 5000 }).catch(() => {});
-              updatedBundle = installedApp;
+            if (fetchedMeta?.meta) {
+              const relVer = String(fetchedMeta.meta?.version || '').trim();
+              if (relVer && (!installedVer || compareSemver(relVer, installedVer) > 0)) {
+                let zipRes = null;
+                if (fetchedMeta.fromHost && hostSrc && typeof hostSrc.fetch === 'function') {
+                  zipRes = await hostSrc.fetch('/download/TunLink-Desktop-macos-universal.zip', { timeoutMs: 45000 }).catch(() => null);
+                }
+                if (!zipRes || !zipRes.ok) {
+                  zipRes = await fetch(
+                    'https://github.com/tungstalker/tunlink/releases/download/desktop-latest/TunLink-Desktop-macos-universal.zip',
+                    { signal: AbortSignal.timeout(45000), headers: { 'User-Agent': 'TunLink-Updater' } }
+                  ).catch(() => null);
+                }
+                if (zipRes && zipRes.ok) {
+                  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-mac-upd-'));
+                  try {
+                    const zipPath = path.join(tmpDir, 'TunLink-mac.zip');
+                    fs.writeFileSync(zipPath, Buffer.from(await zipRes.arrayBuffer()));
+                    await execFileAsync('ditto', ['-x', '-k', zipPath, tmpDir], { timeout: 20000, env: macEnv });
+                    const extApp = path.join(tmpDir, 'TunLink.app');
+                    if (fs.existsSync(path.join(extApp, 'Contents', 'MacOS', 'TunLink'))) {
+                      await replaceMacAppBundle(extApp, installedApp);
+                      updatedBundle = installedApp;
+                    }
+                  } finally {
+                    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+                  }
+                }
+              }
             }
-          }
+
+            if (!updatedBundle) {
+              const buildScript = path.join(this.repoDir, 'desktop', 'build-macos.sh');
+              const builtApp = path.join(this.repoDir, 'desktop', 'dist', 'TunLink.app');
+              if (fs.existsSync(buildScript)) {
+                await execFileAsync('bash', [buildScript], { cwd: this.repoDir, timeout: 120000, env: macEnv }).catch(() => {});
+                if (fs.existsSync(path.join(builtApp, 'Contents', 'MacOS', 'TunLink'))) {
+                  await replaceMacAppBundle(builtApp, installedApp);
+                  updatedBundle = installedApp;
+                }
+              }
+            }
+            return { synced: Boolean(updatedBundle), platform: 'darwin', appPath: updatedBundle };
+          } catch {}
         }
-        return { synced: Boolean(updatedBundle), platform: 'darwin', appPath: updatedBundle };
-      } catch {}
-    }
     return { synced: false };
   }
 

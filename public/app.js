@@ -10521,24 +10521,24 @@ function renderDownloadModalBody(osKey) {
         <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">📦 Tải ZIP từ GitHub</a>
       </div>`;
   } else if (activeDownloadOs === 'darwin') {
-    const cmd = `curl -fsSL ${origin}/download/macos | bash`;
-    const gitCmd = 'git clone https://github.com/tungstalker/tunlink.git ~/TunLink && cd ~/TunLink && bash setup-macos.sh';
+    const cmd = `bash -c "$(curl -fsSL ${origin}/download/macos)"`;
+    const ghCmd = 'bash -c "$(curl -fsSL https://raw.githubusercontent.com/tungstalker/tunlink/main/install-macos.sh)"';
     body.innerHTML = `
-      <p class="muted small-text" style="margin:0;">🍎 <strong>macOS (Apple Silicon / Intel):</strong> Tải <code>TunLink.dmg</code> hoặc chạy 1 dòng lệnh để cài App Desktop <code>TunLink.app</code> + tự khởi động nền:</p>
+      <p class="muted small-text" style="margin:0;">🍎 <strong>macOS (Apple Silicon / Intel):</strong> Dán 1 dòng vào Terminal/SSH — nhập mật khẩu Admin 1 lần ngay đầu, tự cài trọn gói <strong>Node.js 20 LTS</strong>, <code>TunLink.app</code>, Auto-Update nền như Ubuntu &amp; mở dùng ngay:</p>
       <div class="download-cmd-box">
         <code id="dl-modal-cmd">${escapeHtml(cmd)}</code>
-        <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd').textContent, '📋 Đã copy lệnh cài đặt macOS!')">📋 Copy</button>
+        <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd').textContent, '📋 Đã copy lệnh cài trọn gói macOS!')">📋 Copy</button>
       </div>
       <div class="download-cmd-box">
-        <code id="dl-modal-cmd-mac-git">${escapeHtml(gitCmd)}</code>
-        <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd-mac-git').textContent, '📋 Đã copy lệnh Git + setup-macos.sh!')">📋 Copy</button>
+        <code id="dl-modal-cmd-mac-gh">${escapeHtml(ghCmd)}</code>
+        <button type="button" class="btn btn-ghost btn-xs" onclick="copyText(document.getElementById('dl-modal-cmd-mac-gh').textContent, '📋 Đã copy lệnh cài trọn gói macOS từ GitHub!')">📋 Copy GH</button>
       </div>
       <div class="btn-group" style="flex-wrap:wrap;">
         <a href="/download/macos-dmg" download="TunLink-Desktop-macos-universal.dmg" class="btn btn-primary btn-xs">🏠 Tải từ Host (.dmg)</a>
-        <a href="/download/macos-dmg?source=github" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">🐙 .dmg từ GitHub</a>
+        <a href="/download/macos-dmg?source=github" download="TunLink-Desktop-macos-universal.dmg" class="btn btn-secondary btn-xs">🐙 .dmg từ GitHub</a>
         <a href="/download/setup-macos.sh" download="setup-macos.sh" class="btn btn-secondary btn-xs">⬇️ setup-macos.sh</a>
         <a href="/download/uninstall-macos.sh" download="uninstall-macos.sh" class="btn btn-ghost btn-xs">🗑️ uninstall-macos.sh</a>
-        <a href="${zipUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">📦 Tải ZIP từ GitHub</a>
+        <a href="${zipUrl}" class="btn btn-ghost btn-xs">📦 Tải ZIP từ GitHub</a>
       </div>`;
   } else {
     const apkUrl = `${origin}/tunlink-agent.apk`;
@@ -12300,7 +12300,7 @@ function openSoftwareDownloadModal() {
   }
   const macCmdEl = document.getElementById('sw-dl-mac-cmd');
   if (macCmdEl) {
-    macCmdEl.textContent = `curl -fsSL ${window.location.origin}/download/macos | bash`;
+    macCmdEl.textContent = `bash -c "$(curl -fsSL ${window.location.origin}/download/macos)"`;
   }
   modal.querySelectorAll('.sw-dl-card[data-sw-os]').forEach((card) => {
     const match = card.dataset.swOs === osKey;
@@ -12335,9 +12335,11 @@ async function triggerRealInstallerDownload(fullUrl, fileName, triggerEl = null)
   const parsedUrl = new URL(fullUrl, window.location.origin);
   const isCrossOrigin = parsedUrl.origin !== window.location.origin;
   const isMobileBrowser = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  const isSafariBrowser = /^((?!chrome|chromium|crios|fxios|edg|opr|android).)*safari/i.test(navigator.userAgent || '')
+    || ((navigator.vendor || '').includes('Apple') && !/CriOS|FxiOS|EdgiOS/i.test(navigator.userAgent || ''));
   const isApkDownload = /\.apk($|\?)/i.test(parsedUrl.pathname) || parsedUrl.pathname.endsWith('/api/mobile/apk');
   const isGithubSource = parsedUrl.searchParams.get('source') === 'github';
-  if (isCrossOrigin || isMobileBrowser || isApkDownload || isGithubSource) {
+  if (isCrossOrigin || isMobileBrowser || isSafariBrowser || isApkDownload || isGithubSource) {
     showToast(`⬇️ Trình duyệt đang tải ${fileName} — kiểm tra thanh thông báo / thư mục Downloads.`);
     window.location.assign(parsedUrl.href);
     return;
@@ -12409,9 +12411,11 @@ function handleNativeOrBrowserDownloadClick(e) {
   }
   const isCrossOrigin = parsedUrl.origin !== window.location.origin;
   const isMobileBrowser = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  const isSafariBrowser = /^((?!chrome|chromium|crios|fxios|edg|opr|android).)*safari/i.test(navigator.userAgent || '')
+    || ((navigator.vendor || '').includes('Apple') && !/CriOS|FxiOS|EdgiOS/i.test(navigator.userAgent || ''));
   const isApkDownload = /\.apk($|\?)/i.test(parsedUrl.pathname) || parsedUrl.pathname.endsWith('/api/mobile/apk');
   const isGithubSource = parsedUrl.searchParams.get('source') === 'github';
-  if (isCrossOrigin || isMobileBrowser || isApkDownload || isGithubSource) {
+  if (isCrossOrigin || isMobileBrowser || isSafariBrowser || isApkDownload || isGithubSource) {
     showToast(`⬇️ Trình duyệt đang tải ${fileName} — kiểm tra thanh thông báo / thư mục Downloads.`);
     return;
   }

@@ -15,6 +15,11 @@ import {
   listSwarmViews,
   getSwarmMemberIds
 } from '../src/swarm-membership.mjs';
+import {
+  buildAdminBootstrapCommand,
+  detectAdminPrivileged,
+  SUDOERS_DROPIN_PATH
+} from '../src/admin-privilege.mjs';
 import http from 'node:http';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -77,6 +82,7 @@ test('Ubuntu desktop runtime syntax and --self-test verification', (t) => {
 test('All Ubuntu & macOS shell scripts pass bash -n syntax check', () => {
   const scripts = [
     'setup-ubuntu.sh',
+    'install-macos.sh',
     'setup-macos.sh',
     'uninstall-macos.sh',
     'uninstall-tunlink.sh',
@@ -90,6 +96,55 @@ test('All Ubuntu & macOS shell scripts pass bash -n syntax check', () => {
     assert.ok(fs.existsSync(abs), `${rel} should exist`);
     execFileSync('bash', ['-n', abs], { cwd: ROOT_DIR, stdio: 'pipe' });
   }
+});
+
+test('All-in-one install-macos.sh, setup-macos.sh, updater, admin-privilege, and Safari downloads', async () => {
+  const installMac = fs.readFileSync(path.join(ROOT_DIR, 'install-macos.sh'), 'utf8');
+  assert.match(installMac, /sudo -v <\/dev\/tty/);
+  assert.match(installMac, /SUDO_KEEPALIVE_PID/);
+  assert.match(installMac, /nodejs\.org\/dist\/latest-v20\.x/);
+  assert.match(installMac, /ditto -x -k/);
+  assert.match(installMac, /bash setup-macos\.sh/);
+
+  const setupMac = fs.readFileSync(path.join(ROOT_DIR, 'setup-macos.sh'), 'utf8');
+  assert.match(setupMac, /nodejs\.org\/dist\/latest-v20\.x/);
+  assert.doesNotMatch(setupMac, /Máy chưa có Node\.js 18\+/);
+  assert.match(setupMac, /com\.tunlink\.server\.plist/);
+  assert.match(setupMac, /\/etc\/sudoers\.d\/tunlink-swarm/);
+  assert.match(setupMac, /visudo -cf/);
+  assert.match(setupMac, /com\.tunlink\.agent\.plist/);
+  assert.match(setupMac, /launchctl bootstrap/);
+  assert.match(setupMac, /api\/health/);
+  assert.match(setupMac, /open -a "\$TARGET_APP"/);
+
+  const updaterSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'updater.mjs'), 'utf8');
+  assert.match(updaterSrc, /\/opt\/homebrew\/bin\/git/);
+  assert.match(updaterSrc, /\/usr\/local\/bin\/git/);
+  assert.match(updaterSrc, /\/Library\/Developer\/CommandLineTools\/usr\/bin\/git/);
+  assert.match(updaterSrc, /'install-macos\.sh'/);
+
+  const appJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'app.js'), 'utf8');
+  assert.match(appJs, /isSafariBrowser/);
+  assert.doesNotMatch(appJs, /\/download\/macos-dmg\?source=github"[^>]*target="_blank"/);
+
+  const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'index.html'), 'utf8');
+  assert.doesNotMatch(indexHtml, /\/download\/macos-dmg\?source=github"[^>]*target="_blank"/);
+
+  assert.doesNotMatch(
+    buildAdminBootstrapCommand({ platform: 'darwin', appDir: '/Users/demo/TunLink' }),
+    /^sudo\s+/
+  );
+  const macAdmin = await detectAdminPrivileged({
+    platform: 'darwin',
+    username: 'demo-mac',
+    uid: 501,
+    force: true,
+    fsMod: { existsSync: (p) => p === SUDOERS_DROPIN_PATH },
+    execFileFn: async () => ({ stdout: '', stderr: '' })
+  });
+  assert.equal(macAdmin.admin_privileged, true);
+  assert.equal(macAdmin.sudoersInstalled, true);
+  assert.equal(macAdmin.method, 'sudoers-nopasswd');
 });
 
 test('macOS bundle template, Swift fallback, Rust cross-platform & CI workflow integrity', () => {
@@ -180,12 +235,15 @@ test('Server /download routes expose Ubuntu & macOS desktop app installers', asy
     assert.match(html, /\/download\/macos-dmg/);
     assert.match(html, /\/download\/macos/);
     assert.match(html, /setup-macos\.sh/);
+    assert.match(html, /isSafari/);
+    assert.doesNotMatch(html, /\/download\/macos-dmg\?source=github"[^>]*target="_blank"/);
 
     const macScriptRes = await fetch(`${baseUrl}/download/macos`);
     assert.equal(macScriptRes.status, 200);
     const macScript = await macScriptRes.text();
     assert.ok(macScript.startsWith('#!/usr/bin/env bash'));
     assert.match(macScript, /bash setup-macos\.sh/);
+    assert.ok(macScript.includes(`TUNLINK_BOOTSTRAP_HOST="\${TUNLINK_BOOTSTRAP_HOST:-${baseUrl}}"`));
 
     const setupMacRes = await fetch(`${baseUrl}/download/setup-macos.sh`);
     assert.equal(setupMacRes.status, 200);
@@ -203,7 +261,10 @@ test('Server /download routes expose Ubuntu & macOS desktop app installers', asy
 
     const dmgRes = await fetch(`${baseUrl}/download/macos-dmg`, { redirect: 'manual' });
     assert.ok(dmgRes.status === 200 || dmgRes.status === 302, `/download/macos-dmg returned ${dmgRes.status}`);
-    if (dmgRes.status === 302) {
+    if (dmgRes.status === 200) {
+      assert.match(dmgRes.headers.get('content-disposition') || '', /attachment;\s*filename="TunLink-Desktop-macos-universal\.dmg"/);
+      assert.equal((dmgRes.headers.get('x-content-type-options') || '').toLowerCase(), 'nosniff');
+    } else if (dmgRes.status === 302) {
       assert.match(dmgRes.headers.get('location') || '', /TunLink-Desktop-macos-universal\.dmg$/);
     }
   } finally {

@@ -48,7 +48,7 @@ export function buildAdminBootstrapCommand({
   appDir = process.cwd()
 } = {}) {
   if (platform === 'darwin') {
-    return `sudo TUNLINK_FULL_CONTROL=1 bash "${appDir}/setup-macos.sh"`;
+    return `TUNLINK_FULL_CONTROL=1 bash "${appDir}/setup-macos.sh"`;
   }
   if (platform === 'win32') {
     return `powershell -ExecutionPolicy Bypass -File "${appDir}\\setup-windows.ps1"`;
@@ -89,6 +89,7 @@ export async function detectAdminPrivileged({
       } catch {}
     }
   } else if (platform === 'darwin') {
+    try { sudoersInstalled = Boolean(fsMod.existsSync(SUDOERS_DROPIN_PATH)); } catch {}
     try { launchDaemonInstalled = Boolean(fsMod.existsSync(MACOS_LAUNCH_DAEMON_PATH)); } catch {}
     if (uid === 0) {
       adminPrivileged = true;
@@ -97,7 +98,7 @@ export async function detectAdminPrivileged({
       try {
         await execFileFn('sudo', ['-n', 'true'], { timeout: 1500 });
         adminPrivileged = true;
-        method = 'sudo-nopasswd';
+        method = sudoersInstalled ? 'sudoers-nopasswd' : 'sudo-nopasswd';
       } catch {}
     }
   } else if (platform === 'win32') {

@@ -440,7 +440,7 @@ export function getEssentialSoftwareCatalog(rawPlatform = process.platform) {
         essential: true,
         requiresAdmin: false,
         description: 'Tạo LaunchAgent tự khởi chạy TunLink ngay khi đăng nhập macOS.',
-        commandHint: '~/Library/LaunchAgents/com.tunlink.agent.plist'
+        commandHint: '~/Library/LaunchAgents/com.tunlink.server.plist'
       },
       {
         id: 'rustdesk',
@@ -755,8 +755,11 @@ async function detectTunLinkAutoStart() {
   }
 
   if (process.platform === 'darwin') {
-    const plist = path.join(os.homedir(), 'Library', 'LaunchAgents', 'com.tunlink.agent.plist');
-    return { installed: fs.existsSync(plist), detail: fs.existsSync(plist) ? plist : '' };
+    const serverPlist = path.join(os.homedir(), 'Library', 'LaunchAgents', 'com.tunlink.server.plist');
+    const legacyPlist = path.join(os.homedir(), 'Library', 'LaunchAgents', 'com.tunlink.agent.plist');
+    if (fs.existsSync(serverPlist)) return { installed: true, detail: serverPlist };
+    if (fs.existsSync(legacyPlist)) return { installed: true, detail: legacyPlist };
+    return { installed: false, detail: '' };
   }
 
   const desktopFile = path.join(os.homedir(), '.config', 'autostart', 'tunlink.desktop');
@@ -1527,28 +1530,77 @@ netsh advfirewall firewall add rule name="TunLink Discovery (LAN)" dir=in action
 
   if (process.platform === 'darwin') {
     const nodeBin = process.execPath;
-    const agentsDir = path.join(os.homedir(), 'Library', 'LaunchAgents');
+    const nodeDir = path.dirname(nodeBin);
+    const homeDir = os.homedir();
+    const uid = typeof process.getuid === 'function' ? process.getuid() : '';
+    const agentsDir = path.join(homeDir, 'Library', 'LaunchAgents');
+    const logsDir = path.join(homeDir, 'Library', 'Logs', 'TunLink');
     fs.mkdirSync(agentsDir, { recursive: true });
-    const plistPath = path.join(agentsDir, 'com.tunlink.agent.plist');
+    fs.mkdirSync(logsDir, { recursive: true });
+
+    const legacyPlistPath = path.join(agentsDir, 'com.tunlink.agent.plist');
+    if (fs.existsSync(legacyPlistPath)) {
+      if (uid !== '') {
+        await execFileAsync('launchctl', ['bootout', `gui/${uid}/com.tunlink.agent`], { timeout: 5000 }).catch(() => {});
+      }
+      await execFileAsync('launchctl', ['unload', legacyPlistPath], { timeout: 5000 }).catch(() => {});
+      try { fs.unlinkSync(legacyPlistPath); } catch {}
+    }
+
+    const launchPath = [
+      nodeDir,
+      '/opt/homebrew/bin',
+      '/opt/homebrew/opt/node@20/bin',
+      '/usr/local/bin',
+      '/usr/local/opt/node@20/bin',
+      path.join(homeDir, '.tunlink', 'node', 'bin'),
+      '/usr/bin',
+      '/bin',
+      '/usr/sbin',
+      '/sbin'
+    ].filter((v, i, arr) => v && arr.indexOf(v) === i).join(':');
+
+    const plistPath = path.join(agentsDir, 'com.tunlink.server.plist');
     const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.tunlink.agent</string>
+  <key>Label</key><string>com.tunlink.server</string>
   <key>ProgramArguments</key>
   <array>
     <string>${nodeBin}</string>
     <string>${path.join(ROOT_DIR, 'src', 'launcher.mjs')}</string>
   </array>
   <key>WorkingDirectory</key><string>${ROOT_DIR}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>${launchPath}</string>
+    <key>HOME</key><string>${homeDir}</string>
+    <key>TUNLINK_NODE_BIN</key><string>${nodeBin}</string>
+  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>3</integer>
+  <key>StandardOutPath</key><string>${path.join(logsDir, 'server.log')}</string>
+  <key>StandardErrorPath</key><string>${path.join(logsDir, 'server.err.log')}</string>
 </dict>
 </plist>
 `;
     fs.writeFileSync(plistPath, plist, 'utf8');
-    await execFileAsync('launchctl', ['load', '-w', plistPath], { timeout: 5000 }).catch(() => {});
-    return { ok: true, message: 'Đã cài macOS LaunchAgent tự khởi chạy TunLink khi đăng nhập!' };
+    if (uid !== '') {
+      await execFileAsync('launchctl', ['bootout', `gui/${uid}/com.tunlink.server`], { timeout: 5000 }).catch(() => {});
+      const booted = await execFileAsync('launchctl', ['bootstrap', `gui/${uid}`, plistPath], { timeout: 5000 })
+        .then(() => true)
+        .catch(() => false);
+      if (!booted) {
+        await execFileAsync('launchctl', ['load', '-w', plistPath], { timeout: 5000 }).catch(() => {});
+      }
+      await execFileAsync('launchctl', ['kickstart', '-k', `gui/${uid}/com.tunlink.server`], { timeout: 5000 }).catch(() => {});
+    } else {
+      await execFileAsync('launchctl', ['unload', plistPath], { timeout: 5000 }).catch(() => {});
+      await execFileAsync('launchctl', ['load', '-w', plistPath], { timeout: 5000 }).catch(() => {});
+    }
+    return { ok: true, message: 'Đã cài macOS LaunchAgent (com.tunlink.server) tự khởi chạy TunLink khi đăng nhập!' };
   }
 
   // Linux / Ubuntu: install BOTH systemd --user AND XDG Desktop Autostart (for GUI remote control)

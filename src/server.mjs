@@ -528,7 +528,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.257';
+let APP_VERSION = '5.25.258';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -32276,14 +32276,18 @@ async function handleRequestInner(req, res) {
 
       <div class="card">
         <h2>🍎 macOS (App Desktop Universal)</h2>
-        <p>Tải file <strong>TunLink.dmg</strong> (Apple Silicon M1-M4 &amp; Intel) hoặc chạy 1 dòng lệnh để tự cài <strong>TunLink.app</strong> vào Applications + tự khởi động nền:</p>
+        <p>Tải file <strong>TunLink.dmg</strong> (Apple Silicon M1-M4 &amp; Intel) hoặc dán 1 lệnh vào Terminal/SSH: nhập mật khẩu Admin 1 lần ngay đầu, tự cài trọn gói <strong>Node.js 20 LTS</strong>, <strong>TunLink.app</strong>, tự động cập nhật nền như Ubuntu &amp; mở dùng ngay:</p>
         <div class="cmd">
-          <code id="p-macos">curl -fsSL ${publicOrigin}/download/macos | bash</code>
+          <code id="p-macos">bash -c "$(curl -fsSL ${publicOrigin}/download/macos)"</code>
           <button type="button" class="btn" onclick="copyPerma('p-macos')">📋 Copy</button>
+        </div>
+        <div class="cmd">
+          <code id="p-macos-gh">bash -c "$(curl -fsSL https://raw.githubusercontent.com/tungstalker/tunlink/main/install-macos.sh)"</code>
+          <button type="button" class="btn" onclick="copyPerma('p-macos-gh')">📋 Copy GH</button>
         </div>
         <div class="btns">
           <a class="btn btn-primary" href="/download/macos-dmg" download="TunLink-Desktop-macos-universal.dmg">${hostCatalog.items.macosDmg.hostAvailable ? `🏠 Tải .dmg từ Host (${dmgSize})` : '⬇️ Tải TunLink.dmg (Universal)'}</a>
-          <a class="btn" href="/download/macos-dmg?source=github" target="_blank" rel="noopener">🐙 .dmg từ GitHub</a>
+          <a class="btn" href="/download/macos-dmg?source=github" download="TunLink-Desktop-macos-universal.dmg">🐙 .dmg từ GitHub</a>
           <a class="btn" href="/download/setup-macos.sh" download="setup-macos.sh">⬇️ setup-macos.sh</a>
           <a class="btn" href="/download/uninstall-macos.sh" download="uninstall-macos.sh">🗑️ uninstall-macos.sh</a>
         </div>
@@ -32371,9 +32375,10 @@ async function handleRequestInner(req, res) {
       }
       var isCrossOrigin = parsed.origin !== location.origin;
       var isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+      var isSafari = /^((?!chrome|chromium|crios|fxios|edg|opr|android).)*safari/i.test(navigator.userAgent || '') || ((navigator.vendor || '').indexOf('Apple') !== -1 && !/CriOS|FxiOS|EdgiOS/i.test(navigator.userAgent || ''));
       var isApk = new RegExp('\\\\.apk($|\\\\?)', 'i').test(parsed.pathname) || parsed.pathname.indexOf('/api/mobile/apk') !== -1;
       var isGithubSource = parsed.search.indexOf('source=github') !== -1;
-      if (isCrossOrigin || isMobile || isApk || isGithubSource) {
+      if (isCrossOrigin || isMobile || isApk || isSafari || isGithubSource) {
         showDlToast('⬇️ Trình duyệt đang tải ' + fname + ' — xem thanh thông báo / thư mục Downloads.');
         return;
       }
@@ -32427,6 +32432,48 @@ async function handleRequestInner(req, res) {
         return req.method === 'HEAD' ? res.end() : res.end(dlHtml);
       }
 
+      const isSafariDownloadClient = () => {
+        const ua = String(req.headers['user-agent'] || '');
+        return /safari/i.test(ua) && !/chrome|chromium|crios|fxios|edg|edgios|opr|opera|android/i.test(ua);
+      };
+      const buildAttachmentDisposition = (fileName) => {
+        const safeAscii = String(fileName || 'TunLink').replace(/["\\\r\n]/g, '');
+        return `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(safeAscii)}`;
+      };
+      const proxyGithubDownloadOrRedirect = async (targetGithubUrl, fileName, contentType = 'application/octet-stream') => {
+        const shouldProxy = req.method === 'GET' && (isSafariDownloadClient() || url.searchParams.get('proxy') === '1');
+        if (shouldProxy) {
+          try {
+            const upRes = await fetch(targetGithubUrl, {
+              redirect: 'follow',
+              signal: AbortSignal.timeout(60000),
+              headers: { 'User-Agent': 'TunLink-Host-Proxy' }
+            });
+            if (upRes.ok && upRes.body) {
+              const outHeaders = {
+                'Content-Type': contentType || 'application/octet-stream',
+                'Content-Disposition': buildAttachmentDisposition(fileName),
+                'X-Content-Type-Options': 'nosniff',
+                'X-TunLink-Source': 'github-proxy',
+                'Cache-Control': 'no-store',
+                'CDN-Cache-Control': 'no-store'
+              };
+              const upLen = upRes.headers.get('content-length');
+              if (upLen && /^\d+$/.test(upLen)) outHeaders['Content-Length'] = upLen;
+              res.writeHead(200, outHeaders);
+              return Readable.fromWeb(upRes.body).pipe(res);
+            }
+          } catch {}
+        }
+        res.writeHead(302, {
+          Location: targetGithubUrl,
+          'X-TunLink-Source': 'github',
+          'Cache-Control': 'no-store',
+          'CDN-Cache-Control': 'no-store'
+        });
+        return res.end();
+      };
+
       if (installerFiles.has(downloadPath)) {
         const relFile = installerFiles.get(downloadPath);
         const fname = path.basename(relFile);
@@ -32436,7 +32483,7 @@ async function handleRequestInner(req, res) {
           const stat = fs.statSync(fpath);
           res.writeHead(200, {
             'Content-Type': 'application/octet-stream',
-            'Content-Disposition': `attachment; filename="${fname}"`,
+            'Content-Disposition': buildAttachmentDisposition(fname),
             'Content-Length': stat.size,
             'Accept-Ranges': 'bytes',
             'X-Content-Type-Options': 'nosniff',
@@ -32447,13 +32494,7 @@ async function handleRequestInner(req, res) {
           return req.method === 'HEAD' ? res.end() : fs.createReadStream(fpath).pipe(res);
         }
         const rawGithubUrl = `https://raw.githubusercontent.com/tungstalker/tunlink/main/${relFile.replace(/\\/g, '/')}`;
-        res.writeHead(302, {
-          Location: rawGithubUrl,
-          'X-TunLink-Source': 'github',
-          'Cache-Control': 'no-store',
-          'CDN-Cache-Control': 'no-store'
-        });
-        return res.end();
+        return await proxyGithubDownloadOrRedirect(rawGithubUrl, fname, 'application/octet-stream');
       }
       if (desktopReleaseFiles.has(downloadPath)) {
         const entry = desktopReleaseFiles.get(downloadPath);
@@ -32463,7 +32504,7 @@ async function handleRequestInner(req, res) {
           const stat = fs.statSync(fpath);
           res.writeHead(200, {
             'Content-Type': entry.contentType || 'application/octet-stream',
-            'Content-Disposition': `attachment; filename="${entry.name}"`,
+            'Content-Disposition': buildAttachmentDisposition(entry.name),
             'Content-Length': stat.size,
             'Accept-Ranges': 'bytes',
             'X-Content-Type-Options': 'nosniff',
@@ -32473,13 +32514,8 @@ async function handleRequestInner(req, res) {
           });
           return req.method === 'HEAD' ? res.end() : fs.createReadStream(fpath).pipe(res);
         }
-        res.writeHead(302, {
-          Location: `${GITHUB_DESKTOP_RELEASE_BASE}/${entry.name}`,
-          'X-TunLink-Source': 'github',
-          'Cache-Control': 'no-store',
-          'CDN-Cache-Control': 'no-store'
-        });
-        return res.end();
+        const ghDesktopUrl = `${GITHUB_DESKTOP_RELEASE_BASE}/${entry.name}`;
+        return await proxyGithubDownloadOrRedirect(ghDesktopUrl, entry.name, entry.contentType || 'application/octet-stream');
       }
       if (downloadPath === '/download/install-ubuntu.sh' || downloadPath === '/download/linux') {
         const script = [
@@ -32516,26 +32552,43 @@ async function handleRequestInner(req, res) {
         return res.end(script);
       }
       if (downloadPath === '/download/install-macos.sh' || downloadPath === '/download/macos') {
-        const script = [
-          '#!/usr/bin/env bash',
-          'set -euo pipefail',
-          'echo "=== TunLink 1-Click macOS Installer ==="',
-          'if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then',
-          '  echo "[!] Can git va curl. Hay chay: xcode-select --install"',
-          '  exit 1',
-          'fi',
-          'TARGET_DIR="$HOME/TunLink"',
-          'if [ -d "$TARGET_DIR/.git" ]; then',
-          '  echo "[*] Updating existing $TARGET_DIR..."',
-          '  git -C "$TARGET_DIR" pull --ff-only || true',
-          'else',
-          '  echo "[*] Cloning TunLink into $TARGET_DIR..."',
-          '  git clone --depth 1 https://github.com/tungstalker/tunlink.git "$TARGET_DIR"',
-          'fi',
-          'cd "$TARGET_DIR"',
-          'bash setup-macos.sh',
-          ''
-        ].join('\n');
+        const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+        const proto = forwardedProto === 'https' || req.socket?.encrypted ? 'https' : 'http';
+        const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || `127.0.0.1:${PORT}`).split(',')[0].trim();
+        const safeHost = rawHost.replace(/[^a-zA-Z0-9.:[\]-]/g, '') || `127.0.0.1:${PORT}`;
+        const publicOrigin = `${proto}://${safeHost}`;
+        const installMacPath = path.join(ROOT_DIR, 'install-macos.sh');
+        let script = '';
+        if (fs.existsSync(installMacPath)) {
+          const rawScript = fs.readFileSync(installMacPath, 'utf8');
+          const injected = `TUNLINK_BOOTSTRAP_HOST="\${TUNLINK_BOOTSTRAP_HOST:-${publicOrigin}}"\nexport TUNLINK_BOOTSTRAP_HOST\n`;
+          if (rawScript.startsWith('#!/usr/bin/env bash\n')) {
+            script = `#!/usr/bin/env bash\n${injected}${rawScript.slice('#!/usr/bin/env bash\n'.length)}`;
+          } else {
+            script = `#!/usr/bin/env bash\n${injected}${rawScript}`;
+          }
+        } else {
+          script = [
+            '#!/usr/bin/env bash',
+            'set -euo pipefail',
+            `export TUNLINK_BOOTSTRAP_HOST="\${TUNLINK_BOOTSTRAP_HOST:-${publicOrigin}}"`,
+            'echo "=== TunLink 1-Click macOS Installer ==="',
+            'TARGET_DIR="$HOME/TunLink"',
+            'if [ -d "$TARGET_DIR/.git" ] && xcode-select -p >/dev/null 2>&1; then',
+            '  git -C "$TARGET_DIR" pull --ff-only || true',
+            'else',
+            '  TMP_DIR="$(mktemp -d)"',
+            '  curl -fsSL -o "$TMP_DIR/tunlink.zip" "https://github.com/tungstalker/tunlink/archive/refs/heads/main.zip"',
+            '  ditto -x -k "$TMP_DIR/tunlink.zip" "$TMP_DIR"',
+            '  mkdir -p "$TARGET_DIR"',
+            '  cp -R "$TMP_DIR"/tunlink-*/. "$TARGET_DIR/"',
+            '  rm -rf "$TMP_DIR"',
+            'fi',
+            'cd "$TARGET_DIR"',
+            'bash setup-macos.sh',
+            ''
+          ].join('\n');
+        }
         res.writeHead(200, {
           'Content-Type': 'text/plain; charset=utf-8',
           'Content-Disposition': 'inline; filename="install-macos.sh"',
@@ -32543,7 +32596,7 @@ async function handleRequestInner(req, res) {
           'Cache-Control': 'no-store',
           'CDN-Cache-Control': 'no-store'
         });
-        return res.end(script);
+        return req.method === 'HEAD' ? res.end() : res.end(script);
       }
 
       const mobileShortcuts = new Map([
