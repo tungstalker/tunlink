@@ -724,8 +724,19 @@ export class AutoUpdater {
     if (process.platform === 'linux') {
       try {
         const desktopEntry = path.join(homeDir, '.local', 'share', 'applications', 'tunlink.desktop');
+        const debInstalled = fs.existsSync('/usr/share/applications/tunlink.desktop') || fs.existsSync('/usr/bin/tunlink-desktop');
         const installScript = path.join(this.repoDir, 'desktop', 'linux', 'install-ubuntu-app.sh');
-        if (fs.existsSync(desktopEntry) && fs.existsSync(installScript)) {
+        let shouldSyncLauncher = fs.existsSync(desktopEntry);
+        if (!shouldSyncLauncher && debInstalled && fs.existsSync(installScript)) {
+          try {
+            await execFileAsync('python3', [
+              '-c',
+              'import gi; gi.require_version("Gtk","3.0"); gi.require_version("WebKit2","4.1"); from gi.repository import Gtk, WebKit2'
+            ], { timeout: 5000, windowsHide: true });
+            shouldSyncLauncher = true;
+          } catch {}
+        }
+        if (shouldSyncLauncher && fs.existsSync(installScript)) {
           await execFileAsync('bash', [installScript, '--no-desktop'], {
             cwd: this.repoDir,
             timeout: 12000,

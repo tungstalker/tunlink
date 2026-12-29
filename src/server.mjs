@@ -511,7 +511,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.239';
+let APP_VERSION = '5.25.240';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -1502,6 +1502,48 @@ async function getLocalProfile() {
   };
 }
 
+const PEER_OBSERVED_IP_TTL_MS = 30 * 60 * 1000;
+const peerObservedRemoteIps = new Map(); // nodeId -> Map<cleanIp, lastSeenMs>
+
+function recordPeerObservedRemoteIp(nodeId, rawIp) {
+  const id = String(nodeId || '').trim();
+  const clean = normalizeIp(String(rawIp || '').split(',')[0].trim()).toLowerCase();
+  if (!id || !clean || clean === '127.0.0.1' || clean === '::1' || clean === '0.0.0.0') return;
+  const now = Date.now();
+  let ipMap = peerObservedRemoteIps.get(id);
+  if (!ipMap) {
+    ipMap = new Map();
+    peerObservedRemoteIps.set(id, ipMap);
+  }
+  ipMap.set(clean, now);
+  if (ipMap.size > 4) {
+    const sorted = Array.from(ipMap.entries()).sort((a, b) => b[1] - a[1]);
+    ipMap.clear();
+    for (const [k, v] of sorted.slice(0, 4)) ipMap.set(k, v);
+  }
+}
+
+function getPeerObservedRemoteIpsMap() {
+  const now = Date.now();
+  const out = {};
+  for (const [id, ipMap] of peerObservedRemoteIps.entries()) {
+    const valid = [];
+    for (const [ip, ts] of ipMap.entries()) {
+      if (now - ts <= PEER_OBSERVED_IP_TTL_MS) {
+        valid.push(ip);
+      } else {
+        ipMap.delete(ip);
+      }
+    }
+    if (valid.length > 0) {
+      out[id] = valid;
+    } else if (ipMap.size === 0) {
+      peerObservedRemoteIps.delete(id);
+    }
+  }
+  return out;
+}
+
 const agentTunnel = new AgentTunnelManager({
   getConfig: () => config,
   getLocalMacInfo: () => syncSelfMacToConfig(),
@@ -1523,6 +1565,10 @@ const agentTunnel = new AgentTunnelManager({
   },
   onPeerUpdated: (nodeId, profile) => {
     try { swarmPeerHealer?.resolveIncident?.(nodeId, { by: 'peer_reconnected' }); } catch {}
+    try {
+      const sessIp = agentTunnel.getAllSessions().find((s) => s.nodeId === nodeId)?.remoteIp || '';
+      if (sessIp) recordPeerObservedRemoteIp(nodeId, sessIp);
+    } catch {}
     if (Array.isArray(profile?.nasVolumes)) {
       try {
         nasMeshRegistry.ingestPeerVolumes(nodeId, profile.nasVolumes, {
@@ -6354,6 +6400,7 @@ function authenticatePeer(req) {
   if (!verifySecret(token, peer.sharedSecret)) {
     return { ok: false, code: 'UNPAIRED', error: 'Token xác thực không hợp lệ.' };
   }
+  recordPeerObservedRemoteIp(senderId, getClientIp(req));
   return { ok: true, isLocal: false, peerNodeId: senderId, peer };
 }
 
@@ -10506,10 +10553,12 @@ async function handleRequestInner(req, res) {
       const { slotToNode, nodeToSlot } = syncNodeSlots(config, saveConfig);
       const trustedNodes = discovery.getTrustedNodes();
       const tunnelSessionsForHint = agentTunnel.getAllSessions();
+      const observedIpsForHint = getPeerObservedRemoteIpsMap();
       const slotHint = resolveClientSlotHint({
         config,
         trustedNodes,
         agentTunnelSessions: tunnelSessionsForHint,
+        peerRemoteIps: observedIpsForHint,
         clientIp,
         directRemoteIp,
         isLocal: ctx.isLocal,
@@ -10521,6 +10570,7 @@ async function handleRequestInner(req, res) {
         config,
         trustedNodes,
         agentTunnelSessions: tunnelSessionsForHint,
+        peerRemoteIps: observedIpsForHint,
         clientIp,
         userAgent: req.headers['user-agent'] || '',
         secChUaPlatform: req.headers['sec-ch-ua-platform'] || ''
@@ -13922,10 +13972,12 @@ async function handleRequestInner(req, res) {
           }
         }
         const tunnelSessionsForHint = agentTunnel.getAllSessions();
+        const observedIpsForHint = getPeerObservedRemoteIpsMap();
         const viewerHint = resolveClientSlotHint({
           config,
           trustedNodes: rawNodes,
           agentTunnelSessions: tunnelSessionsForHint,
+          peerRemoteIps: observedIpsForHint,
           clientIp,
           directRemoteIp,
           isLocal: isLocalRequest(req),
@@ -13937,6 +13989,7 @@ async function handleRequestInner(req, res) {
           config,
           trustedNodes: rawNodes,
           agentTunnelSessions: tunnelSessionsForHint,
+          peerRemoteIps: observedIpsForHint,
           clientIp,
           userAgent: req.headers['user-agent'] || '',
           secChUaPlatform: req.headers['sec-ch-ua-platform'] || ''
@@ -31356,6 +31409,7 @@ async function handleRequestInner(req, res) {
             config,
             trustedNodes: discovery.getTrustedNodes(),
             agentTunnelSessions: agentTunnel.getAllSessions(),
+            peerRemoteIps: getPeerObservedRemoteIpsMap(),
             clientIp,
             directRemoteIp,
             isLocal: isLocalRequest(req),

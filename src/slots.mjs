@@ -354,6 +354,53 @@ function normalizeCleanIp(raw) {
   return ip;
 }
 
+export function getIpv6Prefix64(rawIp) {
+  const ip = normalizeCleanIp(rawIp);
+  if (!ip || !ip.includes(':')) return '';
+  // Exclude loopback, link-local, unique-local, IPv4-mapped, and addresses with trailing dotted quad
+  if (ip === '::' || ip === '::1' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd') || ip.includes('.')) {
+    return '';
+  }
+  const zoneIdx = ip.indexOf('%');
+  const clean = zoneIdx >= 0 ? ip.slice(0, zoneIdx) : ip;
+  const parts = clean.split('::');
+  if (parts.length > 2) return '';
+  const left = parts[0] ? parts[0].split(':').filter(Boolean) : [];
+  const right = parts.length === 2 && parts[1] ? parts[1].split(':').filter(Boolean) : [];
+  const missing = 8 - (left.length + right.length);
+  if (parts.length === 2) {
+    if (missing < 0) return '';
+  } else if (left.length !== 8) {
+    return '';
+  }
+  const groups = parts.length === 2
+    ? [...left, ...Array(missing).fill('0'), ...right]
+    : left;
+  if (groups.length !== 8) return '';
+  const norm = [];
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return '';
+    norm.push(g.padStart(4, '0'));
+  }
+  // Ignore IPv4-mapped / unspecified prefixes just in case
+  if (norm[0] === '0000' && norm[1] === '0000' && norm[2] === '0000' && norm[3] === '0000') {
+    return '';
+  }
+  return norm.slice(0, 4).join(':');
+}
+
+export function isSameClientNetworkIp(rawA, rawB) {
+  const a = normalizeCleanIp(rawA);
+  const b = normalizeCleanIp(rawB);
+  if (!a || !b) return false;
+  if (a === '127.0.0.1' || a === '::1' || a === '0.0.0.0') return false;
+  if (b === '127.0.0.1' || b === '::1' || b === '0.0.0.0') return false;
+  if (a === b) return true;
+  const p64A = getIpv6Prefix64(a);
+  const p64B = getIpv6Prefix64(b);
+  return Boolean(p64A && p64B && p64A === p64B);
+}
+
 export function isPrivateOrTailscaleIp(rawIp) {
   const ip = normalizeCleanIp(rawIp);
   if (!ip || ip === '127.0.0.1' || ip === '::1' || ip === '0.0.0.0') return false;
@@ -408,6 +455,7 @@ export function findSameIpTunnelDesktopNodes({
   config,
   trustedNodes = [],
   agentTunnelSessions = [],
+  peerRemoteIps = null,
   clientIp = '',
   userAgent = '',
   secChUaPlatform = ''
@@ -440,6 +488,16 @@ export function findSameIpTunnelDesktopNodes({
     if (ip) sessionIpMap.set(String(s.nodeId), ip);
   }
 
+  const getObservedIpsForPeer = (nodeId) => {
+    if (!peerRemoteIps) return [];
+    const entry = peerRemoteIps instanceof Map
+      ? peerRemoteIps.get(nodeId)
+      : (typeof peerRemoteIps === 'object' ? peerRemoteIps[nodeId] : null);
+    if (!entry) return [];
+    const arr = Array.isArray(entry) ? entry : (entry instanceof Set ? Array.from(entry) : [entry]);
+    return arr.map((ip) => normalizeCleanIp(ip)).filter(Boolean);
+  };
+
   const matches = [];
   for (const peer of peerMap.values()) {
     if (!isDesktopPeer(peer)) continue;
@@ -449,8 +507,21 @@ export function findSameIpTunnelDesktopNodes({
     if (!slot || slot <= 1) continue;
 
     const liveSessIp = sessionIpMap.get(peer.nodeId) || '';
-    const peerTunnelIp = liveSessIp || normalizeCleanIp(peer.tunnelRemoteIp);
-    if (!peerTunnelIp || peerTunnelIp !== normClientIp) continue;
+    const candidateIps = [];
+    if (liveSessIp) candidateIps.push(liveSessIp);
+    for (const obsIp of getObservedIpsForPeer(peer.nodeId)) {
+      if (!candidateIps.includes(obsIp)) candidateIps.push(obsIp);
+    }
+    const singlePeerIp = normalizeCleanIp(peer.tunnelRemoteIp);
+    if (singlePeerIp && !candidateIps.includes(singlePeerIp)) candidateIps.push(singlePeerIp);
+    if (Array.isArray(peer.tunnelRemoteIps)) {
+      for (const rawIp of peer.tunnelRemoteIps) {
+        const cleanIp = normalizeCleanIp(rawIp);
+        if (cleanIp && !candidateIps.includes(cleanIp)) candidateIps.push(cleanIp);
+      }
+    }
+    if (candidateIps.length === 0) continue;
+    if (!candidateIps.some((ip) => isSameClientNetworkIp(ip, normClientIp))) continue;
 
     const isOnline = liveSessIp
       ? true
@@ -475,6 +546,7 @@ export function resolveClientSlotHint({
   config,
   trustedNodes = [],
   agentTunnelSessions = [],
+  peerRemoteIps = null,
   clientIp = '',
   directRemoteIp = '',
   isLocal = false,
@@ -587,6 +659,7 @@ export function resolveClientSlotHint({
     config,
     trustedNodes,
     agentTunnelSessions,
+    peerRemoteIps,
     clientIp,
     userAgent,
     secChUaPlatform

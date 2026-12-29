@@ -1156,6 +1156,23 @@ def main():
         else:
             navigate_home()
 
+    def push_local_agent_to_webview():
+        port = state["local_port"]
+        def _probe_and_push():
+            info = probe_local_agent_info(port)
+            if not info:
+                return
+            payload_json = json.dumps(info)
+            script = (
+                "(function(){"
+                f"var info={payload_json};"
+                "try{if(window.__TUNLINK_DESKTOP__)window.__TUNLINK_DESKTOP__.localAgent=info;}catch(e){}"
+                "try{window.dispatchEvent(new CustomEvent('tunlink-desktop-local-agent',{detail:info}));}catch(e){}"
+                "})();"
+            )
+            eval_js(script)
+        threading.Thread(target=_probe_and_push, daemon=True).start()
+
     def on_load_changed(_wv, load_event):
         btn_back.set_sensitive(webview.can_go_back())
         uri = webview.get_uri() or ""
@@ -1168,6 +1185,8 @@ def main():
                 is_launcher = parsed_u.hostname == "tunlink.localhost" or parsed_u.scheme == "tunlink"
                 is_external = parsed_u.scheme in ("http", "https") and extract_origin(uri) != active_origin
                 is_preview = any(k in p for k in ("/deliverables/", "/files/preview", "/fs/download"))
+                if not is_launcher and parsed_u.scheme in ("http", "https") and load_event in (WebKit2.LoadEvent.COMMITTED, WebKit2.LoadEvent.FINISHED):
+                    push_local_agent_to_webview()
                 if is_launcher or is_external or is_preview:
                     topbar.set_visible(True)
                 if is_preview:

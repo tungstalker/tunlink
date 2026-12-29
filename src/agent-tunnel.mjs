@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import http from 'node:http';
+import https from 'node:https';
 import { verifySecret } from './pairing.mjs';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -24,6 +26,36 @@ function buildWsFrame(opcode, payloadBuf) {
     header.writeBigUInt64BE(BigInt(len), 2);
   }
   return Buffer.concat([header, payload]);
+}
+
+function buildMaskedWsFrame(opcode, payloadBuf) {
+  const payload = Buffer.isBuffer(payloadBuf) ? payloadBuf : Buffer.from(String(payloadBuf || ''), 'utf8');
+  const len = payload.length;
+  const maskKey = crypto.randomBytes(4);
+  let header;
+  if (len < 126) {
+    header = Buffer.allocUnsafe(2 + 4);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = 0x80 | len;
+    maskKey.copy(header, 2);
+  } else if (len < 65536) {
+    header = Buffer.allocUnsafe(4 + 4);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(len, 2);
+    maskKey.copy(header, 4);
+  } else {
+    header = Buffer.allocUnsafe(10 + 4);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = 0x80 | 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+    maskKey.copy(header, 10);
+  }
+  const masked = Buffer.allocUnsafe(len);
+  for (let i = 0; i < len; i++) {
+    masked[i] = payload[i] ^ maskKey[i & 3];
+  }
+  return Buffer.concat([header, masked]);
 }
 
 function sendWsText(socket, obj) {
@@ -590,16 +622,209 @@ export class AgentTunnelManager {
   }
 }
 
+// RFC 6455 zero-dependency WebSocket client fallback for Node.js 20.x
+// (where globalThis.WebSocket is undefined).
+export class NodeNativeWebSocket {
+  constructor(rawUrl) {
+    this.url = String(rawUrl || '');
+    this.readyState = 0; // 0=CONNECTING, 1=OPEN, 2=CLOSING, 3=CLOSED
+    this._listeners = new Map();
+    this._socket = null;
+    this._req = null;
+    this._closedEmitted = false;
+
+    let parsed;
+    try {
+      parsed = new URL(this.url);
+    } catch (err) {
+      queueMicrotask(() => {
+        this._emit('error', { error: err });
+        this._finishClose(1006, 'Invalid URL');
+      });
+      return;
+    }
+
+    const isSecure = parsed.protocol === 'wss:' || parsed.protocol === 'https:';
+    const isPlain = parsed.protocol === 'ws:' || parsed.protocol === 'http:';
+    if (!isSecure && !isPlain) {
+      queueMicrotask(() => {
+        this._emit('error', { error: new Error(`Unsupported WebSocket protocol: ${parsed.protocol}`) });
+        this._finishClose(1006, 'Unsupported protocol');
+      });
+      return;
+    }
+
+    const client = isSecure ? https : http;
+    const defaultPort = isSecure ? 443 : 80;
+    const wsKey = crypto.randomBytes(16).toString('base64');
+    const expectedAccept = crypto
+      .createHash('sha1')
+      .update(wsKey + WS_GUID)
+      .digest('base64');
+
+    const req = client.request({
+      protocol: isSecure ? 'https:' : 'http:',
+      hostname: parsed.hostname,
+      port: parsed.port ? Number(parsed.port) : defaultPort,
+      path: `${parsed.pathname || '/'}${parsed.search || ''}`,
+      method: 'GET',
+      headers: {
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': wsKey,
+        Host: parsed.host
+      }
+    });
+    this._req = req;
+
+    req.on('upgrade', (res, socket, head) => {
+      const acceptHdr = String(res.headers['sec-websocket-accept'] || '').trim();
+      if (acceptHdr !== expectedAccept) {
+        try { socket.destroy(); } catch {}
+        this._emit('error', { error: new Error('Invalid Sec-WebSocket-Accept header') });
+        this._finishClose(1002, 'Invalid accept header');
+        return;
+      }
+
+      if (this.readyState !== 0) {
+        try { socket.destroy(); } catch {}
+        this._finishClose(1000, 'Closed before open');
+        return;
+      }
+
+      this._socket = socket;
+      this.readyState = 1;
+      try { socket.setNoDelay(true); } catch {}
+
+      const parser = new WsFrameParser(
+        (opcode, payload) => {
+          if (opcode === 0x1) {
+            this._emit('message', { data: payload.toString('utf8') });
+          } else if (opcode === 0x2) {
+            this._emit('message', { data: payload });
+          }
+        },
+        (pingPayload) => {
+          if (this.readyState === 1 && !socket.destroyed && socket.writable) {
+            try { socket.write(buildMaskedWsFrame(0xA, pingPayload || Buffer.alloc(0))); } catch {}
+          }
+        },
+        () => {},
+        () => {
+          this._finishClose(1000, 'Server closed');
+        },
+        (err) => {
+          this._emit('error', { error: err });
+          this._finishClose(1002, err?.message || 'Protocol error');
+        }
+      );
+
+      socket.on('data', (chunk) => parser.push(chunk));
+      socket.on('error', (err) => {
+        this._emit('error', { error: err });
+        this._finishClose(1006, err?.message || 'Socket error');
+      });
+      socket.on('close', () => {
+        this._finishClose(1006, 'Socket closed');
+      });
+
+      this._emit('open', {});
+      if (head && head.length > 0 && !this._closedEmitted) {
+        parser.push(head);
+      }
+    });
+
+    req.on('response', (res) => {
+      try { res.resume(); } catch {}
+      this._emit('error', { error: new Error(`Unexpected WebSocket HTTP status ${res.statusCode || 0}`) });
+      this._finishClose(1006, `HTTP ${res.statusCode || 0}`);
+    });
+
+    req.on('error', (err) => {
+      this._emit('error', { error: err });
+      this._finishClose(1006, err?.message || 'Request error');
+    });
+
+    req.end();
+  }
+
+  addEventListener(type, listener) {
+    if (typeof listener !== 'function') return;
+    let set = this._listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this._listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+
+  _emit(type, event) {
+    const set = this._listeners.get(type);
+    if (!set || set.size === 0) return;
+    for (const fn of Array.from(set)) {
+      try { fn(event); } catch {}
+    }
+  }
+
+  _finishClose(code = 1000, reason = '') {
+    if (this._closedEmitted) return;
+    this._closedEmitted = true;
+    this.readyState = 3;
+    const sock = this._socket;
+    this._socket = null;
+    if (sock) {
+      try { sock.destroy(); } catch {}
+    }
+    const req = this._req;
+    this._req = null;
+    if (req) {
+      try { req.destroy(); } catch {}
+    }
+    this._emit('close', { code, reason });
+  }
+
+  send(data) {
+    if (this.readyState !== 1 || !this._socket || this._socket.destroyed || !this._socket.writable) {
+      throw new Error('WebSocket is not open');
+    }
+    const payload = Buffer.isBuffer(data) ? data : Buffer.from(String(data ?? ''), 'utf8');
+    const opcode = Buffer.isBuffer(data) ? 0x2 : 0x1;
+    this._socket.write(buildMaskedWsFrame(opcode, payload));
+  }
+
+  close(code = 1000, reason = '') {
+    if (this.readyState === 3) return;
+    const prevState = this.readyState;
+    this.readyState = 2;
+    if (prevState === 1 && this._socket && !this._socket.destroyed && this._socket.writable) {
+      try {
+        const reasonBuf = reason ? Buffer.from(String(reason), 'utf8').subarray(0, 123) : Buffer.alloc(0);
+        const buf = Buffer.allocUnsafe(2 + reasonBuf.length);
+        buf.writeUInt16BE(Number(code) || 1000, 0);
+        if (reasonBuf.length > 0) reasonBuf.copy(buf, 2);
+        this._socket.write(buildMaskedWsFrame(0x8, buf));
+      } catch {}
+    }
+    this._finishClose(Number(code) || 1000, String(reason || ''));
+  }
+}
+
+export function resolveOutboundWebSocketCtor() {
+  return typeof globalThis.WebSocket === 'function' ? globalThis.WebSocket : NodeNativeWebSocket;
+}
+
 // =========================================================
 // Outbound Reverse WebSocket Client for Desktop Nodes behind NAT
 // Allows newly joined PCs without a public tunnel to connect outbound to Hub's /api/agent/ws!
 // =========================================================
 export class DesktopOutboundTunnelClient {
-  constructor({ getConfig, getLocalProfile, isPeerAllowed, onHello = null, pingIntervalMs = 20000, pongTimeoutMs = 60000 } = {}) {
+  constructor({ getConfig, getLocalProfile, isPeerAllowed, onHello = null, wsCtor = null, pingIntervalMs = 20000, pongTimeoutMs = 60000 } = {}) {
     this.getConfig = getConfig;
     this.getLocalProfile = getLocalProfile;
     this.isPeerAllowed = isPeerAllowed;
     this.onHello = onHello;
+    this.wsCtor = wsCtor;
     this.pingIntervalMs = Math.max(20, Number(pingIntervalMs) || 20000);
     this.pongTimeoutMs = Math.max(50, Number(pongTimeoutMs) || 60000);
     this.connections = new Map(); // peerNodeId -> state
@@ -607,9 +832,14 @@ export class DesktopOutboundTunnelClient {
     this.stopped = false;
   }
 
+  _getWsCtor() {
+    return typeof this.wsCtor === 'function' ? this.wsCtor : resolveOutboundWebSocketCtor();
+  }
+
   start() {
     this.stopped = false;
-    if (typeof globalThis.WebSocket !== 'function') return;
+    const WsCtor = this._getWsCtor();
+    if (!WsCtor) return;
     setTimeout(() => this.syncPeers(), 1500).unref();
     this.scanTimer = setInterval(() => this.syncPeers(), 12000);
     if (typeof this.scanTimer.unref === 'function') this.scanTimer.unref();
@@ -693,7 +923,8 @@ export class DesktopOutboundTunnelClient {
   }
 
   syncPeers() {
-    if (this.stopped || typeof globalThis.WebSocket !== 'function') return;
+    const WsCtor = this._getWsCtor();
+    if (this.stopped || !WsCtor) return;
     const cfg = this.getConfig ? this.getConfig() : null;
     if (!cfg || !cfg.nodeId) return;
     const blocked = new Set((cfg.blockedPeers || []).map((b) => b.nodeId));
@@ -722,7 +953,8 @@ export class DesktopOutboundTunnelClient {
   }
 
   connectToPeer(peerId, candidates, sharedSecret, candIndex = 0, prevSt = null) {
-    if (this.stopped || typeof globalThis.WebSocket !== 'function') return;
+    const WsCtor = this._getWsCtor();
+    if (this.stopped || !WsCtor) return;
     const cfg = this.getConfig();
     if (!cfg?.nodeId || !Array.isArray(candidates) || candidates.length === 0) return;
 
@@ -768,7 +1000,7 @@ export class DesktopOutboundTunnelClient {
     };
 
     try {
-      ws = new globalThis.WebSocket(wsUrl);
+      ws = new WsCtor(wsUrl);
       st.ws = ws;
     } catch {
       this.scheduleReconnect(peerId, st, sharedSecret);

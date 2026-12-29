@@ -6,6 +6,8 @@ import {
   adoptCanonicalNodeSlots,
   resolveClientSlotHint,
   findSameIpTunnelDesktopNodes,
+  getIpv6Prefix64,
+  isSameClientNetworkIp,
   isAllowedGatewayApiPath,
   isAllowedPortalSlotApiPath,
   isPrivateOrTailscaleIp
@@ -317,6 +319,78 @@ test('findSameIpTunnelDesktopNodes and resolveClientSlotHint detect same-OS peer
       config: cfg,
       agentTunnelSessions: [{ nodeId: 'node-thinkpad', remoteIp: '127.0.0.1' }],
       clientIp: '127.0.0.1',
+      userAgent: linuxUa
+    }),
+    []
+  );
+});
+
+test('getIpv6Prefix64 and isSameClientNetworkIp match same /64 IPv6 privacy addresses and reject other subnets', () => {
+  assert.equal(getIpv6Prefix64('2402:800:63b6:c1ce:e077:9b46:24a7:d164'), '2402:0800:63b6:c1ce');
+  assert.equal(getIpv6Prefix64('2402:800:63b6:c1ce::1'), '2402:0800:63b6:c1ce');
+  assert.equal(getIpv6Prefix64('fe80::1'), '');
+  assert.equal(getIpv6Prefix64('::1'), '');
+  assert.equal(getIpv6Prefix64('171.247.168.117'), '');
+
+  assert.equal(
+    isSameClientNetworkIp('2402:800:63b6:c1ce:e077:9b46:24a7:d164', '2402:800:63b6:c1ce:f70c:d448:dcec:cf67'),
+    true
+  );
+  assert.equal(
+    isSameClientNetworkIp('2402:800:63b6:c1ce:e077:9b46:24a7:d164', '2402:800:63b6:c1cf:f70c:d448:dcec:cf67'),
+    false
+  );
+  assert.equal(isSameClientNetworkIp('171.247.168.117', '171.247.168.117'), true);
+  assert.equal(isSameClientNetworkIp('171.247.168.117', '171.247.168.118'), false);
+  assert.equal(isSameClientNetworkIp('127.0.0.1', '127.0.0.1'), false);
+});
+
+test('findSameIpTunnelDesktopNodes matches IPv6 /64 peers and HTTP-observed peerRemoteIps', () => {
+  const cfg = {
+    nodeId: 'node-hub-linux',
+    nodeName: 'Hub-Ubuntu',
+    nodeSlots: {},
+    trustedPeers: {
+      'node-x1': {
+        nodeId: 'node-x1',
+        nodeName: 'ThinkPad-X1',
+        platform: 'linux',
+        deviceType: 'desktop',
+        pairedAt: '2026-12-28T17:56:33.000Z'
+      }
+    }
+  };
+  syncNodeSlots(cfg, null);
+  const linuxUa = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
+
+  // Live WS tunnel on temporary IPv6 address matches browser on stable IPv6 in same /64
+  const wsMatches = findSameIpTunnelDesktopNodes({
+    config: cfg,
+    agentTunnelSessions: [{ nodeId: 'node-x1', remoteIp: '2402:800:63b6:c1ce:e077:9b46:24a7:d164' }],
+    clientIp: '2402:800:63b6:c1ce:f70c:d448:dcec:cf67',
+    userAgent: linuxUa
+  });
+  assert.equal(wsMatches.length, 1);
+  assert.equal(wsMatches[0].nodeId, 'node-x1');
+
+  // Observed HTTP remote IPs match IPv4 browser even when WS session is on IPv6 (or absent)
+  const obsMatches = findSameIpTunnelDesktopNodes({
+    config: cfg,
+    trustedNodes: [{ nodeId: 'node-x1', online: true, platform: 'linux', deviceType: 'desktop' }],
+    agentTunnelSessions: [],
+    peerRemoteIps: { 'node-x1': ['171.247.168.117', '2402:800:63b6:c1ce:e077:9b46:24a7:d164'] },
+    clientIp: '171.247.168.117',
+    userAgent: linuxUa
+  });
+  assert.equal(obsMatches.length, 1);
+  assert.equal(obsMatches[0].nodeId, 'node-x1');
+
+  // Different IPv6 /64 does NOT match
+  assert.deepEqual(
+    findSameIpTunnelDesktopNodes({
+      config: cfg,
+      agentTunnelSessions: [{ nodeId: 'node-x1', remoteIp: '2402:800:63b6:c1ce:e077:9b46:24a7:d164' }],
+      clientIp: '2402:800:9999:0001::5',
       userAgent: linuxUa
     }),
     []

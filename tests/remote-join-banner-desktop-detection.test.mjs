@@ -56,3 +56,19 @@ test('src/server.mjs wires agentTunnelSessions and exposes viewerSameIpDesktopAg
   const countViewerSameIp = (serverMjs.match(/viewerSameIpDesktopAgents/g) || []).length;
   assert.ok(countViewerSameIp >= 4, `expected viewerSameIpDesktopAgents computed & returned in /api/auth/session and /api/mesh/nodes, got ${countViewerSameIp}`);
 });
+
+test('getViewerNode does not mislabel remote Hub as current machine and listens for GTK localAgent updates', () => {
+  const viewerSlice = extractSlice(appJs, 'function getViewerNode(', 'function isViewingOnSameNode(');
+  assert.ok(viewerSlice.includes('getDesktopBridgeLocalAgent()'), 'getViewerNode must check getDesktopBridgeLocalAgent()');
+  assert.ok(viewerSlice.includes('!isLocalOrigin && !meshData?.isLocal'), 'getViewerNode must guard remote fallback');
+  assert.ok(viewerSlice.includes('return null;'), 'getViewerNode must return null instead of Hub isSelf on unconfirmed remote origin');
+
+  assert.ok(appJs.includes("'tunlink-desktop-local-agent'"), 'app.js must listen for tunlink-desktop-local-agent event');
+  assert.ok(gtkPy.includes('tunlink-desktop-local-agent'), 'GTK app must dispatch tunlink-desktop-local-agent event on page loads');
+
+  const renderSlice = extractSlice(appJs, 'const viewerNode = getViewerNode(normalized);', 'const swarmHostId = getSwarmHostNodeId();');
+  assert.ok(renderSlice.includes("const viewerId = viewerNode?.nodeId || '';"), 'renderHomeMachineTiles must not fall back viewerId to selfNodeId');
+
+  const installSh = readFileSync(join(repoRoot, 'desktop', 'linux', 'install-ubuntu-app.sh'), 'utf8');
+  assert.ok(installSh.includes('data["appDir"] = app_dir'), 'install-ubuntu-app.sh must merge appDir into existing instance.json');
+});

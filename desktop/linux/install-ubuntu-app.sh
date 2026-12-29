@@ -44,12 +44,33 @@ fi
 # Symlink launcher binary into ~/.local/bin
 ln -sfn "$APP_DIR/desktop/linux/tunlink-desktop" "$BIN_DIR/tunlink-desktop"
 
-# Record canonical TunLink repo path for standalone binaries
-cat > "$CFG_DIR/instance.json" <<EOF
+# Record canonical TunLink repo path for standalone binaries (preserving existing identity fields)
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$CFG_DIR/instance.json" "$APP_DIR" <<'PYEOF'
+import json, os, sys
+cfg_path, app_dir = sys.argv[1], sys.argv[2]
+data = {}
+if os.path.isfile(cfg_path):
+    try:
+        loaded = json.loads(open(cfg_path, "r", encoding="utf-8-sig").read())
+        if isinstance(loaded, dict):
+            data = loaded
+    except Exception:
+        data = {}
+data["appDir"] = app_dir
+os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
+tmp_path = cfg_path + ".tmp"
+with open(tmp_path, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+os.replace(tmp_path, cfg_path)
+PYEOF
+else
+  cat > "$CFG_DIR/instance.json" <<EOF
 {
   "appDir": "$APP_DIR"
 }
 EOF
+fi
 
 # Install .desktop application entry
 DESKTOP_FILE="$APPS_DIR/tunlink.desktop"

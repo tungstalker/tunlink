@@ -491,6 +491,23 @@ let localBrowserAgent = null;
 let localBrowserOwnPin = null;
 let localBrowserPinProbePromise = null;
 
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('tunlink-desktop-local-agent', (ev) => {
+    const info = ev?.detail;
+    if (!info || typeof info !== 'object' || !info.nodeId) return;
+    localBrowserAgent = { ...info, probedAt: Date.now() };
+    if (typeof updateVersionBadgeDisplay === 'function') updateVersionBadgeDisplay();
+    if (typeof updateRemoteJoinSwarmBanner === 'function') updateRemoteJoinSwarmBanner();
+    if (meshData?.nodes) {
+      lastHomeGridFp = '';
+      renderHomeMachineTiles(meshData.nodes);
+    }
+    if (typeof activeHomeDetailNodeId === 'string' && activeHomeDetailNodeId) {
+      updateHomeDetailHeader(activeHomeDetailNodeId);
+    }
+  });
+}
+
 function getCandidateLocalAgentPorts() {
   const ports = [48788];
   const winPort = Number(window.location.port);
@@ -23036,6 +23053,11 @@ function getViewerNode(nodesList = []) {
     const detected = list.find((n) => n.nodeId === loginLocalAgent.nodeId);
     if (detected) return detected;
   }
+  const bridgeAgent = getDesktopBridgeLocalAgent();
+  if (bridgeAgent?.nodeId) {
+    const detected = list.find((n) => n.nodeId === bridgeAgent.nodeId);
+    if (detected) return detected;
+  }
   if (activeSlotNum) {
     const slotted = list.find((n) => Number(n.slot) === Number(activeSlotNum));
     if (slotted) return slotted;
@@ -23046,12 +23068,13 @@ function getViewerNode(nodesList = []) {
   }
   const host = window.location.hostname;
   const isLocalOrigin = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
-  if (!isLocalOrigin) {
+  if (!isLocalOrigin && !meshData?.isLocal) {
     const browserPlatform = detectBrowserOsPlatform();
     if (browserPlatform) {
       const osMatches = list.filter((n) => n.deviceType !== 'browser' && n.platform === browserPlatform);
       if (osMatches.length === 1) return osMatches[0];
     }
+    return null;
   }
   return list.find((n) => n.isSelf) || list[0] || null;
 }
@@ -23422,12 +23445,12 @@ function renderHomeMachineTiles(nodes) {
   });
 
   const viewerNode = getViewerNode(normalized);
-  const viewerId = viewerNode?.nodeId || meshData?.selfNodeId || '';
+  const viewerId = viewerNode?.nodeId || '';
   const viewerName = viewerNode?.nodeName || getSelfNodeName();
   const viewerNameEsc = escapeHtml(viewerName);
-  const safeViewerIdJs = escapeJsAttr(viewerId);
+  const safeViewerIdJs = escapeJsAttr(viewerId || meshData?.selfNodeId || '');
   const safeViewerNameJs = escapeJsAttr(viewerName);
-  const viewerIsHub = Boolean(viewerNode?.isSelf);
+  const viewerIsHub = viewerNode ? Boolean(viewerNode.isSelf) : true;
   const localPerms = (localBrowserOwnPin?.nodeId === viewerId && Array.isArray(localBrowserOwnPin?.permissions))
     ? localBrowserOwnPin.permissions
     : [];
