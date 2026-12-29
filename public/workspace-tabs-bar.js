@@ -581,7 +581,10 @@
     const lbl = mainBtn.querySelector('.tl-ws-tab-lbl');
     if (ic) ic.textContent = meta.icon;
     if (lbl) lbl.textContent = meta.label;
-    mainBtn.title = `Trang hiện tại (${pathTitle})`;
+    mainBtn.dataset.wsUrl = stripEmbedUrl(pathTitle);
+    mainBtn.dataset.wsLabel = meta.label;
+    mainBtn.dataset.wsIcon = meta.icon;
+    mainBtn.title = `Trang hiện tại (${pathTitle}) — Kéo ra ngoài để tách cửa sổ`;
   }
 
   function toEmbedUrl(rawUrl) {
@@ -680,6 +683,9 @@
         if (ic) ic.textContent = meta.icon;
         if (lbl) lbl.textContent = meta.label;
         if (mainBtn) mainBtn.title = cleanPath;
+        tabNode.dataset.wsUrl = cleanPath;
+        tabNode.dataset.wsLabel = meta.label;
+        tabNode.dataset.wsIcon = meta.icon;
       }
       saveState();
     } catch {}
@@ -832,9 +838,12 @@
     barEl.querySelectorAll('[data-ws-popout]').forEach((el) => {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
+        const live = getLiveTabInfo(el.dataset.wsPopout);
         const t = state.tabs.find((x) => x.id === el.dataset.wsPopout);
-        if (!t) return;
-        const cleanUrl = stripEmbedUrl(t.url);
+        if (!live && !t) return;
+        const cleanUrl = live?.url || stripEmbedUrl(t.url);
+        const label = live?.label || t?.label || 'Tab';
+        const icon = live?.icon || t?.icon || '📄';
         if (window.TunLinkDetachTabs && typeof window.TunLinkDetachTabs.detachTab === 'function') {
           let detachedUrl = `${window.location.origin}${cleanUrl}`;
           try {
@@ -844,12 +853,12 @@
           } catch {}
           window.TunLinkDetachTabs.detachTab({
             kind: 'ws-top-tab',
-            wsId: t.id,
+            wsId: el.dataset.wsPopout,
             url: detachedUrl,
             cleanUrl,
-            label: t.label || 'Tab',
-            icon: t.icon || '📄',
-            title: `${t.label || 'Tab'} — TunLink`,
+            label,
+            icon,
+            title: `${label} — TunLink`,
             closeable: true
           }, { screenX: e.screenX, screenY: e.screenY });
         } else {
@@ -931,6 +940,27 @@
 
   function getTabById(id) {
     return state.tabs.find((t) => t.id === id) || null;
+  }
+
+  function getLiveTabInfo(id) {
+    if (id === 'main') {
+      const mainMeta = detectCurrentTabMeta();
+      const url = stripEmbedUrl(`${window.location.pathname || '/'}${window.location.search || ''}${window.location.hash || ''}`);
+      return { id: 'main', url, label: mainMeta.label, icon: mainMeta.icon };
+    }
+    const tab = state.tabs.find((t) => t.id === id);
+    if (!tab) return null;
+    const wrap = frameEls.get(tab.id);
+    const iframe = wrap?.querySelector('iframe');
+    if (iframe) {
+      syncTabFromIframe(tab, iframe);
+    }
+    return {
+      id: tab.id,
+      url: stripEmbedUrl(tab.url),
+      label: tab.label || 'Tab',
+      icon: tab.icon || '📄'
+    };
   }
 
   function resetTabs() {
@@ -1074,6 +1104,9 @@
             const lbl = tabNode.querySelector('.tl-ws-tab-lbl');
             if (ic) ic.textContent = meta.icon;
             if (lbl) lbl.textContent = meta.label;
+            tabNode.dataset.wsUrl = tab.url;
+            tabNode.dataset.wsLabel = meta.label;
+            tabNode.dataset.wsIcon = meta.icon;
           }
           saveState();
           break;
@@ -1168,6 +1201,7 @@
     reorderTab,
     promoteAfterMainDetached,
     getTabById,
+    getLiveTabInfo,
     stripEmbedUrl,
     toggleSplit,
     resetTabs,

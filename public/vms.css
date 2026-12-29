@@ -461,11 +461,11 @@ body.tl-vm-remote-active .vms-shell {
   gap: 6px;
 }
 
-body.tl-detached-window .left-sidebar {
+body.tl-vm-remote-active.tl-detached-window .left-sidebar {
   display: none !important;
 }
 
-body.tl-detached-window .main-grid {
+body.tl-vm-remote-active.tl-detached-window .main-grid {
   grid-template-columns: minmax(0, 1fr) !important;
 }
 

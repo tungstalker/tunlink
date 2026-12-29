@@ -269,11 +269,15 @@ test('remote layout & detachable tabs: flex below header, tear-off tabs, context
   assert.ok(detachJs.includes('Tách ra cửa sổ riêng'), 'missing detach context menu item');
   assert.ok(detachJs.includes('Đóng tab'), 'missing close context menu item');
   assert.ok(detachJs.includes('ws-top-tab'), 'missing global top tab support');
+  assert.ok(detachJs.includes('getLiveTabInfo'), 'detachable-tabs must resolve live tab URL via getLiveTabInfo');
+  assert.ok(!detachJs.includes('body.tl-detached-window .left-sidebar { display: none'), 'detached windows must keep left menu sidebar on normal pages');
   assert.ok(detachJs.includes('tl-ws-tabbar') && detachJs.includes('workspace-tabs') && detachJs.includes('custom-sidebar-tabs-wrap') && detachJs.includes('vms-workspace-tabs'), 'missing universal tab containers');
 
   const topBarJs = fs.readFileSync(path.join(process.cwd(), 'public/workspace-tabs-bar.js'), 'utf8');
   assert.ok(topBarJs.includes('draggable="true"'), 'top bar tabs must be draggable');
   assert.ok(topBarJs.includes('reorderTab'), 'top bar must support reorderTab');
+  assert.ok(topBarJs.includes('getLiveTabInfo'), 'top bar must expose getLiveTabInfo');
+  assert.ok(topBarJs.includes('tabNode.dataset.wsUrl = cleanPath'), 'syncTabFromIframe must update dataset.wsUrl');
   assert.ok(topBarJs.includes('TunLinkDetachTabs'), 'top bar must bind TunLinkDetachTabs');
 
   for (const page of ['public/index.html', 'public/chat.html', 'public/hub.html', 'public/products.html', 'public/help.html']) {

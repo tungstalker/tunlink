@@ -31,8 +31,6 @@
     const st = document.createElement('style');
     st.id = 'tl-detach-tabs-style';
     st.textContent = `
-      body.tl-detached-window .left-sidebar { display: none !important; }
-      body.tl-detached-window .main-grid { grid-template-columns: minmax(0, 1fr) !important; }
       .tl-ws-tab, .vm-ws-tab { user-select: none; -webkit-user-select: none; touch-action: none; }
       .vm-tabbar-drop-active {
         outline: 2px dashed #38bdf8 !important;
@@ -180,10 +178,11 @@
     // 1. Global Top Workspace Tab Bar (#tl-ws-tabbar .tl-ws-tab)
     if (el.matches?.('.tl-ws-tab[data-detach-kind="ws-top-tab"], .tl-ws-tab[data-ws-id]')) {
       const wsId = el.dataset.wsId || '';
-      const rawUrl = el.dataset.wsUrl || `${window.location.pathname}${window.location.search || ''}`;
+      const liveInfo = window.TunLinkWorkspaceTabs?.getLiveTabInfo?.(wsId) || null;
+      const rawUrl = liveInfo?.url || el.dataset.wsUrl || `${window.location.pathname}${window.location.search || ''}`;
       const cleanUrl = toCleanRelativeUrl(rawUrl);
-      const label = (el.dataset.wsLabel || el.querySelector('.tl-ws-tab-lbl')?.textContent || 'TunLink').trim().slice(0, 48);
-      const icon = (el.dataset.wsIcon || el.querySelector('.tl-ws-tab-ic')?.textContent || '📄').trim().slice(0, 4);
+      const label = (liveInfo?.label || el.dataset.wsLabel || el.querySelector('.tl-ws-tab-lbl')?.textContent || 'TunLink').trim().slice(0, 48);
+      const icon = (liveInfo?.icon || el.dataset.wsIcon || el.querySelector('.tl-ws-tab-ic')?.textContent || '📄').trim().slice(0, 4);
       const hasMoreTabs = Boolean(window.TunLinkWorkspaceTabs?.getState?.()?.tabs?.length > 0);
       return {
         kind: 'ws-top-tab',
