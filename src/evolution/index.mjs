@@ -27,5 +27,8 @@ export {
   buildAutonomousResearchQuery,
   shouldTriggerAutonomousDevelop,
   migrateLegacySelfEvolveSettings,
-  selectHealthyFailoverPeersForRequeue
+  selectHealthyFailoverPeersForRequeue,
+  SWARM_CONTINUOUS_MISSION_BRIEF,
+  buildSwarmResearchFanOutSubtasks,
+  shouldEscalateNodeOffline
 } from './autonomous-rnd.mjs';

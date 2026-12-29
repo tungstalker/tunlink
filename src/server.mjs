@@ -1,5 +1,10 @@
 import { handleGpuFanRequest, initGpuFanOnStartup, stopGpuFanLoop } from './gpu-fan.mjs';
-import { selectHealthyFailoverPeersForRequeue } from './evolution/index.mjs';
+import {
+  selectHealthyFailoverPeersForRequeue,
+  SWARM_CONTINUOUS_MISSION_BRIEF,
+  buildSwarmResearchFanOutSubtasks,
+  shouldEscalateNodeOffline
+} from './evolution/index.mjs';
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.mjs';
@@ -566,7 +571,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.301';
+let APP_VERSION = '5.25.302';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -1615,6 +1620,25 @@ const taskLeaseManager = new TaskLeaseManager({
   onNodeOffline: (nodeId, reason) => {
     try { discovery?.markPeerOffline?.(nodeId, reason || 'LEASE_EXPIRED'); } catch {}
     try { swarmPeerHealer?.reportNodeFailure?.({ nodeId, reason: reason || 'LEASE_EXPIRED' }).catch(() => {}); } catch {}
+    if (shouldEscalateNodeOffline({ nodeId, reason })) {
+      try {
+        antigravityBridge?.recordCallback?.({
+          title: `Node Offline: ${nodeId}`,
+          summary: `Node ${nodeId} ngừng không rõ lý do (${reason || 'UNKNOWN'}). Swarm đã tự failover task và khởi động peer-heal.`,
+          source: 'node-watchdog',
+          severity: 'critical'
+        });
+      } catch {}
+      try {
+        helpRequests?.create?.({
+          title: `Cảnh báo node ngừng bất ngờ: ${nodeId}`,
+          summary: `Node ${nodeId} mất kết nối (${reason || 'UNKNOWN'}). Cần kiểm tra nếu peer-heal không tự khôi phục được.`,
+          kind: 'node_offline',
+          severity: 'high',
+          source: { nodeId, engine: 'task-lease-watchdog', by: 'TaskLeaseManager' }
+        });
+      } catch {}
+    }
   },
   onLeaseExpired: ({ jobId, escrowId, reason }) => {
     if (jobId && pouwSystem?.engine?.failJob) {
@@ -6013,9 +6037,27 @@ overnightEvolver = new OvernightEvolver({
     if (!selfEvolve?.state?.settings?.autoFixEnabled) {
       return { skipped: true, reason: 'SELF_EVOLVE_AUTOFIX_DISABLED' };
     }
-    const notes = Array.isArray(proposals) && proposals.length
+    let fanOutInsights = '';
+    if (swarm && typeof swarm.runParallelFanOut === 'function') {
+      try {
+        const subtasks = buildSwarmResearchFanOutSubtasks({ snapshot });
+        const fan = await swarm.runParallelFanOut({
+          rootTaskId: `rnd-${Date.now()}`,
+          subtasks,
+          from: 'OvernightEvolver',
+          engine: 'auto',
+          subtaskTimeoutMs: 90_000
+        });
+        const okParts = Array.isArray(fan?.results) ? fan.results.filter((r) => r?.ok && r?.reply) : [];
+        if (okParts.length > 0) {
+          fanOutInsights = okParts.map((r) => `[${r.subtask_id}@${r.node_name || r.node_id}]: ${String(r.reply).slice(0, 260)}`).join('\n');
+        }
+      } catch {}
+    }
+    const propNotes = Array.isArray(proposals) && proposals.length
       ? proposals.map((p) => p?.title || p?.summary || '').filter(Boolean).join('; ')
-      : 'Autonomous Swarm R&D: UI/UX, 3-OS stability, VRAM routing, Swarm Alliance & /v1 API';
+      : '';
+    const notes = [SWARM_CONTINUOUS_MISSION_BRIEF, propNotes, fanOutInsights].filter(Boolean).join('\n');
     await selfEvolve.planEvolutionRoadmap({ notes, enableWebResearch: true });
     return selfEvolve.runAutonomousEvolutionCycle({
       mode: selfEvolve.state.settings.mode || 'canary'
@@ -26944,7 +26986,7 @@ async function handleRequestInner(req, res) {
           const lease = taskLeaseManager.acquireLease(taskId, String(body.nodeId));
           return sendJson(res, lease.ok ? 200 : 409, { ...lease, taskId });
         }
-        const nodes = await getLinkedNodes();
+        const nodes = await getLinkedNodes({ includeHubSiblings: true });
         const dispatched = taskLeaseManager.dispatchTask(taskId, nodes);
         return sendJson(res, 200, { ok: true, taskId, ...dispatched });
       }

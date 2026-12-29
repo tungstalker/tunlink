@@ -18,17 +18,18 @@ const execFileAsync = promisify(execFile);
 
 export const DEFAULT_OVERNIGHT_CONFIG = Object.freeze({
   enabled: true,
-  maxCyclesPerWindow: 6,
+  maxCyclesPerWindow: 48,
   windowMs: 12 * 60 * 60 * 1000,
   consecutiveFailureThreshold: 2,
   cooldownMs: 45 * 60 * 1000,
   maxCyclesStored: 40,
   testTimeoutMs: 45_000,
-  schedulerIntervalMs: 45 * 60 * 1000,
+  schedulerIntervalMs: 12 * 60 * 1000,
+  initialDelayMs: 60_000,
   minFreeRamGb: 4,
   maxDiskUsedPercent: DISK_HARD_CAP_PERCENT,
   autonomousDevelopEnabled: true,
-  maxAutonomousReleasesPerWindow: 4
+  maxAutonomousReleasesPerWindow: 16
 });
 
 export const CORE_REGRESSION_TESTS = Object.freeze([
@@ -598,9 +599,17 @@ export class OvernightEvolver {
     };
   }
 
-  startScheduler(intervalMs = this.config.schedulerIntervalMs) {
+  startScheduler(intervalMs = this.config.schedulerIntervalMs, { initialDelayMs = this.config.initialDelayMs } = {}) {
     this.stopScheduler();
     const every = Math.max(60_000, Number(intervalMs) || DEFAULT_OVERNIGHT_CONFIG.schedulerIntervalMs);
+    const delay = Number(initialDelayMs) || 0;
+    if (delay > 0) {
+      this._initialTimer = setTimeout(() => {
+        this._initialTimer = null;
+        this.runCycle({ force: false, reason: 'scheduled-initial' }).catch(() => {});
+      }, delay);
+      this._initialTimer.unref?.();
+    }
     this._timer = setInterval(() => {
       this.runCycle({ force: false, reason: 'scheduled' }).catch(() => {});
     }, every);
@@ -609,6 +618,10 @@ export class OvernightEvolver {
   }
 
   stopScheduler() {
+    if (this._initialTimer) {
+      clearTimeout(this._initialTimer);
+      this._initialTimer = null;
+    }
     if (this._timer) {
       clearInterval(this._timer);
       this._timer = null;

@@ -134,3 +134,42 @@ export function selectHealthyFailoverPeersForRequeue(nodes = [], previousNodeId 
   const preferred = selfNodes.find((n) => String(n.nodeId || '').trim() !== previousId);
   return preferred ? [preferred] : [selfNodes[0]];
 }
+
+export const SWARM_CONTINUOUS_MISSION_BRIEF =
+  'Ensure UX simplicity with 100% working buttons, modals, and forms. Research deep Linux/macOS/Windows configurations for sensible auto-configs. Maintain clean modular code (Layer-2/3 only, strict boundaries, zero broken updates).';
+
+export function buildSwarmResearchFanOutSubtasks({ snapshot = {}, openBugs = [] } = {}) {
+  const hint = snapshot && typeof snapshot === 'object'
+    ? ` (online=${Number(snapshot.onlineNodes || 0)}, drifted=${Number(snapshot.driftedNodes || 0)}, openBugs=${Array.isArray(openBugs) ? openBugs.length : 0})`
+    : '';
+  return [
+    {
+      id: 'ui-buttons',
+      title: 'UI Usability & Interaction Integrity',
+      weight: 'light',
+      prompt:
+        `Audit interactive UI elements (buttons, modals, forms) for simplicity and reliability${hint}. Ensure safe JSON error handling, graceful fallback states, and zero broken user flows.`
+    },
+    {
+      id: 'cross-os-config',
+      title: 'Cross-Platform OS Configuration & Auto-Detection',
+      weight: 'heavy',
+      prompt:
+        'Research Linux/macOS/Windows system configurations for AI engines. Verify sensible auto-detected defaults for paths, VRAM, power management, updater strategies, and tunnel reconnect with zero platform regressions.'
+    },
+    {
+      id: 'swarm-code-quality',
+      title: 'Swarm Routing, Lease Failover & Layer-2/3 Code Quality',
+      weight: 'heavy',
+      prompt:
+        'Review swarm routing, lease failover, and anti-ban external API rotation. Maintain modular Layer-2/3 architecture with strict boundaries, zero leaked secrets, and smooth multi-node task distribution.'
+    }
+  ];
+}
+
+export function shouldEscalateNodeOffline({ nodeId = '', reason = '', updaterStatus = '' } = {}) {
+  if (typeof nodeId !== 'string' || !nodeId.trim()) return false;
+  if (/^(updating|restarting|applying)$/i.test(String(updaterStatus || '').trim())) return false;
+  if (/(update[-_ ]?restart|shutdown|manual[-_ ]?stop|graceful|planned)/i.test(String(reason || ''))) return false;
+  return true;
+}
