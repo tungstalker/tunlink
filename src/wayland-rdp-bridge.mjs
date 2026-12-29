@@ -109,6 +109,16 @@ export class WaylandRdpBridge {
     if (typeof session.idleTimer.unref === 'function') session.idleTimer.unref();
   }
 
+  getActiveSession(key) {
+    const cleanKey = String(key || 'local').trim() || 'local';
+    const existing = this.sessions.get(cleanKey);
+    if (existing && isAlive(existing.xvfb) && isAlive(existing.rdp)) {
+      this._resetIdleTimer(existing);
+      return existing;
+    }
+    return null;
+  }
+
   _credsSignature({ host, port, username, password, width, height }) {
     return crypto
       .createHash('sha256')
@@ -196,6 +206,12 @@ export class WaylandRdpBridge {
         useStdin: true
       });
       const args = rawArgs.map((a) => (a === '/dynamic-resolution' ? `/size:${w}x${h}` : a));
+      if (!args.some((a) => a.startsWith('/smart-sizing'))) {
+        args.push(`/smart-sizing:${w}x${h}`);
+      }
+      if (!args.includes('-decorations')) {
+        args.push('-decorations');
+      }
       const rdp = this.spawnFn(tools.freerdp, args, {
         stdio: ['pipe', 'ignore', 'ignore'],
         env: rdpEnv
@@ -250,21 +266,30 @@ export class WaylandRdpBridge {
       } else {
         await this.execFileFn('import', ['-window', 'root', '-quality', String(q), tmpFile], { env: session.env, timeout: 6000 });
       }
-      if (session.width > mw) {
-        await this.execFileFn(
+      let actualW = session.width;
+      let actualH = session.height;
+      try {
+        const res = await this.execFileFn(
           'python3',
           [
             '-c',
             `from PIL import Image; im=Image.open("${tmpFile}"); w,h=im.size; ` +
-            `im=im.resize((${mw}, max(1, int(h*${mw}/w))), Image.BILINEAR) if w>${mw} else im; ` +
-            `im.convert("RGB").save("${tmpFile}", "JPEG", quality=${q})`
+            `nw,nh=(${mw}, max(1, int(round(h*${mw}/w)))) if w>${mw} else (w,h); ` +
+            `resample=getattr(getattr(Image,"Resampling",Image),"LANCZOS",Image.BILINEAR); ` +
+            `im=(im.resize((nw, nh), resample) if (nw,nh)!=(w,h) else im); ` +
+            `im.convert("RGB").save("${tmpFile}", "JPEG", quality=${q}); print(f"{nw}x{nh}")`
           ],
           { timeout: 4000 }
-        ).catch(() => {});
-      }
+        );
+        const dimMatch = /^(\d+)x(\d+)$/.exec(String(res?.stdout || '').trim());
+        if (dimMatch) {
+          actualW = Number(dimMatch[1]) || actualW;
+          actualH = Number(dimMatch[2]) || actualH;
+        }
+      } catch {}
       const buffer = this.fsMod.readFileSync(tmpFile);
       this._resetIdleTimer(session);
-      return { buffer, width: session.width, height: session.height, viaBridge: true };
+      return { buffer, width: actualW, height: actualH, viaBridge: true };
     } finally {
       try {
         if (this.fsMod.existsSync(tmpFile)) this.fsMod.unlinkSync(tmpFile);
@@ -273,7 +298,8 @@ export class WaylandRdpBridge {
   }
 
   async sendInput(opts = {}, payload = {}) {
-    const session = await this.ensureSession(opts);
+    const cleanKey = String(opts?.key || 'local').trim() || 'local';
+    const session = this.getActiveSession(cleanKey) || await this.ensureSession(opts);
     const size = { width: session.width, height: session.height };
     const norm = typeof this.normalizeInputFn === 'function'
       ? this.normalizeInputFn(payload, size)

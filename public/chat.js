@@ -10289,14 +10289,72 @@ window.refreshResumableBanner = async function () {
     if (jobs.length === 0) {
       el.classList.add('hidden');
       el.innerHTML = '';
+      window.syncChatUnifiedStatusBar?.();
       return;
     }
     const top = jobs[0];
     el.classList.remove('hidden');
     el.innerHTML = `<span>⏸️ Có <strong>${jobs.length}</strong> tác vụ bị gián đoạn${top.interruptedByRestart ? ' do khởi động lại' : ''}: <em>${esc(String(top.instruction || '').slice(0, 70))}</em> (${top.completedSteps}/${top.totalSteps} bước)</span>`
-      + `<span style="display:inline-flex;gap:6px;"><button type="button" class="btn btn-xs btn-primary" onclick="resumeChatJob('${esc(top.id)}', '${esc(top.conversationId || '')}').then(() => window.refreshResumableBanner?.())">▶️ Tiếp tục ngay</button><button type="button" class="btn btn-xs btn-ghost" onclick="document.getElementById('chat-resumable-banner')?.classList.add('hidden')">✕</button></span>`;
+      + `<span style="display:inline-flex;gap:6px;"><button type="button" class="btn btn-xs btn-primary" onclick="resumeChatJob('${esc(top.id)}', '${esc(top.conversationId || '')}').then(() => window.refreshResumableBanner?.())">▶️ Tiếp tục ngay</button><button type="button" class="btn btn-xs btn-ghost" onclick="document.getElementById('chat-resumable-banner')?.classList.add('hidden');window.syncChatUnifiedStatusBar?.();">✕</button></span>`;
+    window.syncChatUnifiedStatusBar?.();
   } catch {}
 };
+
+window.syncChatUnifiedStatusBar = function () {
+  const bar = document.getElementById('chat-unified-status-bar');
+  const sumEl = document.getElementById('chat-unified-status-summary');
+  if (!bar || !sumEl) return;
+  const parts = [];
+  const updTxt = (document.querySelector('#latest-strip-summary .latest-text')?.textContent || '').trim();
+  if (updTxt) {
+    parts.push(`<span class="cus-summary-item">🆕 ${esc(updTxt)}</span>`);
+  }
+  const matStrip = document.getElementById('chat-matrix-mini-strip');
+  if (matStrip && !matStrip.classList.contains('hidden')) {
+    const matTxt = (document.getElementById('chat-matrix-mini-text')?.textContent || '').trim();
+    if (matTxt) parts.push(`<span class="pill pill-busy">${esc(matTxt)}</span>`);
+  }
+  const resStrip = document.getElementById('chat-resumable-banner');
+  if (resStrip && !resStrip.classList.contains('hidden')) {
+    const resMatch = (resStrip.textContent || '').match(/Có\s+\d+\s+tác vụ bị gián đoạn/);
+    parts.push(`<span class="pill pill-warn">⏸️ ${esc(resMatch ? resMatch[0] : 'Có tác vụ gián đoạn')}</span>`);
+  }
+  if (parts.length === 0) {
+    sumEl.innerHTML = '<span class="cus-summary-item muted">🟢 Hệ thống sẵn sàng</span>';
+  } else {
+    sumEl.innerHTML = parts.join('');
+  }
+};
+
+(function initUnifiedChatStatusBar() {
+  const bind = () => {
+    const toggleBtn = document.getElementById('btn-chat-unified-status-toggle');
+    const detailsEl = document.getElementById('chat-unified-status-details');
+    if (toggleBtn && detailsEl && !toggleBtn.dataset.bound) {
+      toggleBtn.dataset.bound = '1';
+      toggleBtn.addEventListener('click', () => {
+        const isCollapsed = detailsEl.classList.toggle('is-collapsed');
+        toggleBtn.setAttribute('aria-expanded', String(!isCollapsed));
+        toggleBtn.textContent = isCollapsed ? 'Chi tiết ▼' : 'Thu gọn ▲';
+      });
+    }
+    const obsTargets = ['latest-updates-strip', 'chat-matrix-mini-strip', 'chat-resumable-banner']
+      .map((id) => document.getElementById(id))
+      .filter(Boolean);
+    if (typeof MutationObserver === 'function' && obsTargets.length > 0) {
+      const obs = new MutationObserver(() => window.syncChatUnifiedStatusBar?.());
+      for (const node of obsTargets) {
+        obs.observe(node, { attributes: true, childList: true, subtree: true, characterData: true });
+      }
+    }
+    window.syncChatUnifiedStatusBar?.();
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bind);
+  } else {
+    bind();
+  }
+})();
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => setTimeout(() => window.refreshResumableBanner?.(), 800));
 } else {

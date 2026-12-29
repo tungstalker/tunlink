@@ -953,7 +953,7 @@ test('Live HTTP integration: reprovision-remote, remote-vault/sync, remote-launc
     assert.equal(okCdData.control_granted, true);
     assert.equal(okCdData.direct_endpoint, '100.64.9.9:52088');
 
-    // 4b. protocol: "auto" picks RDP 60fps FIRST on Linux desktop bridge (ahead of RustDesk), and remote-web on mobile
+    // 4b. protocol: "auto" follows Glass -> RustDesk -> FreeRDP/RDP -> Remote Web (Glass unavailable in mock -> RustDesk)
     const autoDesktopRes = await fetch(`${baseUrl}/api/nodes/peer-mock-1/remote-launch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -962,8 +962,11 @@ test('Live HTTP integration: reprovision-remote, remote-vault/sync, remote-launc
     assert.equal(autoDesktopRes.status, 200);
     const autoDesktopData = await autoDesktopRes.json();
     assert.equal(autoDesktopData.ok, true);
-    assert.equal(autoDesktopData.protocol, 'rdp');
-    assert.equal(autoDesktopData.selectedEngine, 'rdp');
+    assert.equal(autoDesktopData.protocol, 'rustdesk');
+    assert.equal(autoDesktopData.selectedEngine, 'rustdesk');
+    assert.ok(Array.isArray(autoDesktopData.attempts));
+    assert.equal(autoDesktopData.attempts[0]?.engine, 'glass');
+    assert.equal(autoDesktopData.attempts[0]?.ok, false);
 
     const autoWebRes = await fetch(`${baseUrl}/api/nodes/peer-mock-1/remote-launch`, {
       method: 'POST',

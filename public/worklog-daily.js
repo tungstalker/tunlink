@@ -564,7 +564,7 @@
           </div>
 
           <div class="dtp-readiness-line">
-            <span>📡 ${esc(t.diagnosticReason || t.readinessText || 'Sẵn sàng')}</span>
+            <span>📡 ${esc(String(t.diagnosticReason || t.readinessText || 'Sẵn sàng').replace(/Chờ giãn cách\s*\([^)]*(?:-\d+|~?0)\s*phút[^)]*\)/gi, 'Sẵn sàng chạy (Đến hạn)'))}</span>
             <span class="muted">Lần cuối: ${t.lastRunAt ? `${lastSt.icon} ${esc(lastWhen)}` : 'Chưa chạy'}</span>
           </div>
 

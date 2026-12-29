@@ -172,6 +172,13 @@ body {
   border-bottom: 1px solid var(--border);
   font-size: 0.87rem;
   flex-shrink: 0;
+  min-width: 0;
+}
+.ws-aside-head strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .workspace-tree-list {
   flex: 1;
@@ -579,7 +586,7 @@ body {
   border-bottom: 1px solid var(--border);
   font-size: 0.9rem;
 }
-.menu-head-btns { display: flex; gap: 4px; align-items: center; }
+.menu-head-btns { display: inline-flex; gap: 4px; align-items: center; flex-shrink: 0; }
 .menu-group {
   display: flex;
   flex-direction: column;
@@ -1760,7 +1767,40 @@ body {
   align-items: center;
   gap: 6px;
 }
-.proj-add-mini { padding: 3px 8px; font-size: 0.71rem; }
+.proj-add-mini { padding: 3px 8px; font-size: 0.71rem; white-space: nowrap; flex-shrink: 0; }
+
+.chat-unified-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 12px;
+  background: rgba(15, 23, 42, 0.72);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.76rem;
+  min-height: 28px;
+}
+.chat-unified-status-bar.hidden {
+  display: none !important;
+}
+.cus-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.cus-summary-item {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 340px;
+}
+.cus-details.is-collapsed {
+  display: none !important;
+}
 .sidebar-projects-list {
   display: flex;
   flex-direction: column;

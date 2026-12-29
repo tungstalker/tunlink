@@ -323,27 +323,38 @@
         </div>
       </header>
 
-      <!-- Latest Updates Bar -->
-      <section id="latest-updates-strip" class="latest-strip">
-        <div class="latest-strip-row">
-          <div class="latest-strip-main" id="latest-strip-summary">
-            <span class="pill pill-done">🆕 Cập nhật mới nhất</span>
-            <span class="latest-text">Đang đồng bộ các cập nhật gần nhất...</span>
-          </div>
-          <div class="latest-strip-actions">
-            <button type="button" id="btn-expand-updates" class="btn btn-xs btn-ghost" title="Xem danh sách các cập nhật gần nhất">Xem thêm ▼</button>
-          </div>
+      <!-- Unified Compact Status Bar (wraps latest updates, running matrix & interrupted banner) -->
+      <div id="chat-unified-status-bar" class="chat-unified-status-bar">
+        <div id="chat-unified-status-summary" class="cus-summary">
+          <span class="cus-summary-item">🆕 Đang đồng bộ trạng thái...</span>
         </div>
-        <div id="latest-updates-list" class="latest-updates-list hidden"></div>
-      </section>
+        <button type="button" id="btn-chat-unified-status-toggle" class="btn btn-xs btn-ghost" aria-expanded="false" aria-controls="chat-unified-status-details">Chi tiết ▼</button>
+      </div>
+      <div id="chat-unified-status-details" class="cus-details is-collapsed">
+        <!-- Latest Updates Bar -->
+        <section id="latest-updates-strip" class="latest-strip">
+          <div class="latest-strip-row">
+            <div class="latest-strip-main" id="latest-strip-summary">
+              <span class="pill pill-done">🆕 Cập nhật mới nhất</span>
+              <span class="latest-text">Đang đồng bộ các cập nhật gần nhất...</span>
+            </div>
+            <div class="latest-strip-actions">
+              <button type="button" id="btn-expand-updates" class="btn btn-xs btn-ghost" title="Xem danh sách các cập nhật gần nhất">Xem thêm ▼</button>
+            </div>
+          </div>
+          <div id="latest-updates-list" class="latest-updates-list hidden"></div>
+        </section>
 
-      <!-- Live AI Activity Matrix Mini Strip (shown only when collapsed & machines are actively running) -->
-      <div id="chat-matrix-mini-strip" class="chat-matrix-mini-strip hidden" role="button" tabindex="0" title="Bấm để mở rộng Ma trận hoạt động AI trực tiếp">
-        <div class="cmm-left">
-          <span class="cmm-pulse" aria-hidden="true"></span>
-          <span id="chat-matrix-mini-text" class="cmm-text">⚡ Đang chạy...</span>
+        <!-- Live AI Activity Matrix Mini Strip (shown only when collapsed & machines are actively running) -->
+        <div id="chat-matrix-mini-strip" class="chat-matrix-mini-strip hidden" role="button" tabindex="0" title="Bấm để mở rộng Ma trận hoạt động AI trực tiếp">
+          <div class="cmm-left">
+            <span class="cmm-pulse" aria-hidden="true"></span>
+            <span id="chat-matrix-mini-text" class="cmm-text">⚡ Đang chạy...</span>
+          </div>
+          <button type="button" id="btn-expand-matrix" class="btn btn-xs btn-ghost">Mở rộng ▼</button>
         </div>
-        <button type="button" id="btn-expand-matrix" class="btn btn-xs btn-ghost">Mở rộng ▼</button>
+
+        <div id="chat-resumable-banner" class="hidden" style="margin:6px 12px 6px;padding:8px 12px;border-radius:10px;border:1px solid rgba(251,191,36,0.45);background:rgba(251,191,36,0.1);font-size:12.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"></div>
       </div>
 
       <!-- Live AI Activity Matrix Strip -->
@@ -531,7 +542,6 @@
       </section>
 
       <div class="stream-wrap">
-        <div id="chat-resumable-banner" class="hidden" style="margin:8px 12px 0;padding:8px 12px;border-radius:10px;border:1px solid rgba(251,191,36,0.45);background:rgba(251,191,36,0.1);font-size:12.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"></div>
         <main id="chat-stream" class="chat-stream"></main>
         <button type="button" id="btn-jump-latest" class="jump-latest-btn hidden" title="Kéo xuống dưới cùng để đọc tin nhắn mới nhất">
           <span class="jump-unread-dot hidden" id="jump-unread-dot"></span>

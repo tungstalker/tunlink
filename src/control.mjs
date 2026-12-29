@@ -969,6 +969,10 @@ async function linuxCaptureScreen(quality = 60, maxWidth = 1280, { waylandRdpFal
   // On Ubuntu GNOME Wayland, route Remote Web through the headless Web-RDP bridge pointed at 127.0.0.1:3389 when available.
   if (gnomeWayland) {
     if (waylandRdpFallback?.username && waylandRdpFallback?.password && await waylandRdpBridge.isAvailable().catch(() => false)) {
+      const phys = await linuxScreenSize();
+      const targetW = Math.max(640, Math.min(1920, Number(maxWidth) || 1280));
+      const aspect = phys.width > 0 && phys.height > 0 ? (phys.height / phys.width) : (9 / 16);
+      const targetH = Math.max(480, Math.min(1200, Math.round((targetW * aspect) / 2) * 2));
       return waylandRdpBridge.captureFrame(
         {
           key: waylandRdpFallback.key || 'local',
@@ -976,8 +980,8 @@ async function linuxCaptureScreen(quality = 60, maxWidth = 1280, { waylandRdpFal
           port: Number(waylandRdpFallback.port) || 3389,
           username: waylandRdpFallback.username,
           password: waylandRdpFallback.password,
-          width: Math.min(1280, Number(maxWidth) || 1280),
-          height: 720
+          width: targetW,
+          height: targetH
         },
         { quality, maxWidth }
       );
@@ -1000,14 +1004,15 @@ async function linuxCaptureScreen(quality = 60, maxWidth = 1280, { waylandRdpFal
     ].join(' ');
     await execFileAsync('sh', ['-c', cmd], { env, timeout: 6000 });
 
-    // Resize smoothly with Pillow if wider than maxWidth (great for dual-monitor 3840x1080!)
+    // Resize full physical capture smoothly with Pillow if wider than maxWidth (never crops top-left!)
     try {
       await execFileAsync(
         'python3',
         [
           '-c',
           `from PIL import Image; im=Image.open("${tmpFile}"); w,h=im.size; ` +
-          `im=im.resize((${mw}, max(1, int(h*${mw}/w))), Image.BILINEAR) if w>${mw} else im; ` +
+          `resample=getattr(getattr(Image,"Resampling",Image),"LANCZOS",Image.BILINEAR); ` +
+          `im=im.resize((${mw}, max(1, int(round(h*${mw}/w)))), resample) if w>${mw} else im; ` +
           `im.convert("RGB").save("${tmpFile}", "JPEG", quality=${q})`
         ],
         { timeout: 4000 }
@@ -1095,9 +1100,7 @@ async function linuxRemoteInput(payload, { waylandRdpFallback = null } = {}) {
           host: waylandRdpFallback.host || '127.0.0.1',
           port: Number(waylandRdpFallback.port) || 3389,
           username: waylandRdpFallback.username,
-          password: waylandRdpFallback.password,
-          width: 1280,
-          height: 720
+          password: waylandRdpFallback.password
         },
         payload
       );

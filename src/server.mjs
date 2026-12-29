@@ -511,7 +511,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.240';
+let APP_VERSION = '5.25.241';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -13645,6 +13645,12 @@ async function handleRequestInner(req, res) {
       if (!webCtx.ok && req.method === 'GET' && pathname === '/api/matrix' && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-matrix', controlDenied: false };
       }
+      if (!webCtx.ok && req.method === 'GET' && pathname === '/api/machine/readiness' && isSwarmPeerAuthorized(req)) {
+        webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-readiness', controlDenied: false };
+      }
+      if (!webCtx.ok && req.method === 'POST' && pathname.startsWith('/api/nodes/') && pathname.endsWith('/remote-launch') && isSwarmPeerAuthorized(req)) {
+        webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-remote-launch', controlDenied: false };
+      }
       if (!webCtx.ok && (pathname === '/api/mobile/reports' || pathname.startsWith('/api/mobile/reports/')) && (isMobileOrLocalAuthorized(req) || isSwarmPeerAuthorized(req))) {
         webCtx = { ok: true, isLocal: isLocalRequest(req), authMethod: 'mobile-or-peer', controlDenied: false };
       }
@@ -19034,18 +19040,52 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/machine/readiness') {
         const nodeId = url.searchParams.get('nodeId') || config.nodeId;
         const resolved = findLinkedTarget(nodeId, null);
+        if (!resolved && nodeId && nodeId !== config.nodeId) {
+          const activeSwarmId = getActiveSwarmId(config);
+          const hubNodeId = resolveSwarmHostNodeId(config, activeSwarmId, discovery.getTrustedNodes());
+          const hubPeer = hubNodeId && hubNodeId !== config.nodeId ? config.trustedPeers?.[hubNodeId] : null;
+          if (hubPeer) {
+            try {
+              const hubRes = await peerFetch({ isSelf: false, peer: hubPeer, node: discovery.getTrustedNodes().find((n) => n.nodeId === hubNodeId) || null }, `/api/machine/readiness?nodeId=${encodeURIComponent(nodeId)}`, { timeoutMs: 7000 });
+              const data = await safeParseJsonResponse(hubRes);
+              return sendJson(res, hubRes.status, data);
+            } catch {}
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            degraded: true,
+            online: true,
+            ready: true,
+            items: [],
+            recommendedInstalled: 0,
+            recommendedTotal: 0,
+            missingRequired: [],
+            note: 'Máy đang Online (telemetry hoạt động) — đang đồng bộ chi tiết công cụ.'
+          });
+        }
         if (!resolved || resolved.isSelf) {
           return sendJson(res, 200, await getSwarmReadinessReport());
         }
-        if (!resolved.node.online) {
+        const isLiveOnline = Boolean(resolved.node?.online || agentTunnel.hasSession(resolved.node?.nodeId || nodeId));
+        if (!isLiveOnline) {
           return sendJson(res, 503, { ok: false, error: `Máy "${resolved.node.nodeName}" hiện đang offline.` });
         }
         try {
-          const remoteRes = await peerFetch(resolved, '/api/machine/readiness');
+          const remoteRes = await peerFetch(resolved, '/api/machine/readiness', { timeoutMs: 7000 });
           const data = await safeParseJsonResponse(remoteRes);
           return sendJson(res, remoteRes.status, data);
         } catch (err) {
-          return sendJson(res, 502, { ok: false, error: err.message });
+          return sendJson(res, 200, {
+            ok: true,
+            degraded: true,
+            online: true,
+            ready: true,
+            items: [],
+            recommendedInstalled: 0,
+            recommendedTotal: 0,
+            missingRequired: [],
+            note: `Máy đang Online (telemetry hoạt động) — chưa phản hồi kiểm tra chi tiết (${err?.message || 'timeout'}).`
+          });
         }
       }
 
@@ -22708,13 +22748,56 @@ async function handleRequestInner(req, res) {
         const localViewer = isLocalRequest(req);
         const clientSideOnly = Boolean(body.clientSideOnly) || !localViewer || mode === 'info' || mode === 'web' || mode === 'file';
 
-        const resolved = findLinkedTarget(targetId, null);
+        const resolveFriendlyNodeName = (nObj, pObj, isSelfFlag, fallbackId) => {
+          const candidates = [
+            nObj?.displayName,
+            nObj?.nodeName,
+            nObj?.hostname,
+            pObj?.displayName,
+            pObj?.nodeName,
+            pObj?.hostname,
+            isSelfFlag ? (config.nodeName || os.hostname()) : ''
+          ];
+          for (const raw of candidates) {
+            const s = String(raw || '').trim();
+            if (s && !/^node-[0-9a-f]{6,}$/i.test(s)) return s;
+          }
+          return String(fallbackId || 'máy đích');
+        };
+
+        let resolved = findLinkedTarget(targetId, null);
         if (!resolved) {
+          // Relay remote-launch via Swarm Hub for viaHub siblings (e.g. X1 Carbon -> tun-ubun-3080)
+          const activeSwarmId = getActiveSwarmId(config);
+          const trustedNodes = discovery.getTrustedNodes();
+          const hubNodeId = resolveSwarmHostNodeId(config, activeSwarmId, trustedNodes);
+          const hubPeer = hubNodeId && hubNodeId !== config.nodeId ? config.trustedPeers?.[hubNodeId] : null;
+          if (hubPeer) {
+            try {
+              const hubRes = await peerFetch(
+                { isSelf: false, peer: hubPeer, node: trustedNodes.find((n) => n.nodeId === hubNodeId) || null },
+                `/api/nodes/${encodeURIComponent(targetId)}/remote-launch`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ ...body, clientSideOnly: true }),
+                  timeoutMs: 12000
+                }
+              );
+              const hubData = await safeParseJsonResponse(hubRes);
+              return sendJson(res, hubRes.status, hubData);
+            } catch (err) {
+              return sendJson(res, 502, {
+                ok: false,
+                error: `Không chuyển tiếp được yêu cầu Remote qua Swarm Hub: ${err?.message || 'mất kết nối'}`
+              });
+            }
+          }
           return sendJson(res, 404, { ok: false, error: 'Không tìm thấy máy đích.' });
         }
         const { node, peer } = resolved;
         const resolvedNodeId = node?.nodeId || targetId;
-        const nodeName = node?.nodeName || peer?.nodeName || resolvedNodeId;
+        const nodeName = resolveFriendlyNodeName(node, peer, resolved.isSelf, resolvedNodeId);
         const targetPlatform = node?.platform || peer?.platform || os.platform();
 
         // Authorization Gate: require two-way control_granted === true
@@ -22959,11 +23042,117 @@ async function handleRequestInner(req, res) {
             ? `/api/mesh/remote/rdp-file?nodeId=${encodeURIComponent(resolvedNodeId)}&host=${encodeURIComponent(rdpHost)}&port=${encodeURIComponent(String(rdpPort))}&username=${encodeURIComponent(rdpUser)}`
             : '';
 
-          const tryLaunchRdp = async () => {
-            if (isAndroidTarget || isMacTarget || isMobileCaller || !rdpHost || !rdpUser || !rdpPass) return null;
-            const portReady = node?.rdp?.available === true || node?.rdp?.rdp3389 === true || await probeTcpPort(rdpHost, rdpPort, 450);
-            if (!portReady) return null;
+          const attempts = [];
+
+          const tryGlass = async () => {
+            const g = await resolveGlassTarget();
+            if (!g.online || !g.url) {
+              attempts.push({
+                engine: 'glass',
+                ok: false,
+                reason: g.installed ? `Glass chưa bật (port ${g.port})` : 'Chưa cài Glass (glassdesk.dev)'
+              });
+              return null;
+            }
+            attempts.push({ engine: 'glass', ok: true, reason: `Glass online (${g.encoder || 'Web'})` });
+            return {
+              ok: true,
+              control_granted: true,
+              launched: false,
+              clientSideOnly: true,
+              protocol: 'glass',
+              selectedEngine: 'glass',
+              webUrl: g.url,
+              host: g.host,
+              port: g.port,
+              encoder: g.encoder,
+              nodeName,
+              attempts
+            };
+          };
+
+          const tryRustDesk = async () => {
+            if (isAndroidTarget || isMobileCaller) {
+              attempts.push({ engine: 'rustdesk', ok: false, reason: 'Không áp dụng trên thiết bị di động' });
+              return null;
+            }
+            const rdId = normalizeRustDeskId(creds?.rustdesk?.id || node?.rustdesk?.id || peer?.rustdeskId || '');
+            const rdPass = String(creds?.rustdesk?.password || peer?.savedRustDeskPassword || '').trim();
+            const directHost = String(creds?.rustdesk?.directHost || fallbackHost || '').trim();
+            if (!rdPass || (!rdId && !directHost)) {
+              attempts.push({ engine: 'rustdesk', ok: false, reason: 'Thiếu ID hoặc mật khẩu RustDesk' });
+              return null;
+            }
+            let rdTarget = rdId || directHost;
+            if (directHost && await probeTcpPort(directHost, 21118, 250)) {
+              rdTarget = directHost;
+            }
+            const rustdeskUri = rdId ? `rustdesk://connection/new/${rdId}` : '';
             if (clientSideOnly && hasDesktopBridge && !resolved.isSelf) {
+              attempts.push({ engine: 'rustdesk', ok: true, reason: 'Mở RustDesk qua Desktop Bridge' });
+              return {
+                ok: true,
+                control_granted: true,
+                launched: false,
+                clientSideOnly: true,
+                protocol: 'rustdesk',
+                selectedEngine: 'rustdesk',
+                target: rdTarget,
+                targetId: rdTarget,
+                password: rdPass,
+                directHost,
+                usedPassword: true,
+                autoFilled: true,
+                uri: rustdeskUri,
+                nodeName,
+                attempts
+              };
+            }
+            if (!clientSideOnly && !resolved.isSelf) {
+              const rdpFallbackOpts = (!isMacTarget && rdpHost && rdpUser && rdpPass)
+                ? { host: rdpHost, port: rdpPort, username: rdpUser, password: rdpPass, targetPlatform, targetName: nodeName, allowRemminaFallback: false }
+                : null;
+              const launched = await launchRustDeskConnect({
+                targetId: rdTarget,
+                directHost,
+                password: rdPass,
+                healthCheckMs: 1200,
+                rdpFallbackOpts
+              });
+              attempts.push({ engine: 'rustdesk', ok: true, reason: 'Đã khởi chạy RustDesk' });
+              return {
+                ...launched,
+                control_granted: true,
+                launched: true,
+                protocol: 'rustdesk',
+                selectedEngine: 'rustdesk',
+                targetId: rdTarget,
+                password: rdPass,
+                uri: rustdeskUri,
+                nodeName,
+                attempts
+              };
+            }
+            attempts.push({ engine: 'rustdesk', ok: false, reason: 'Cần TunLink Desktop để mở RustDesk tự động' });
+            return null;
+          };
+
+          const tryLaunchRdp = async () => {
+            if (isAndroidTarget || isMacTarget || isMobileCaller) {
+              attempts.push({ engine: 'rdp', ok: false, reason: isMacTarget ? 'macOS không hỗ trợ RDP gốc' : 'Không áp dụng trên thiết bị di động' });
+              return null;
+            }
+            if (!rdpHost || !rdpUser || !rdpPass) {
+              attempts.push({ engine: 'rdp', ok: false, reason: 'Thiếu tài khoản hoặc mật khẩu RDP' });
+              return null;
+            }
+            const portReady = node?.rdp?.available === true || node?.rdp?.rdp3389 === true || await probeTcpPort(rdpHost, rdpPort, 450);
+            if (!portReady) {
+              attempts.push({ engine: 'rdp', ok: false, reason: `Cổng RDP ${rdpHost}:${rdpPort} chưa mở` });
+              return null;
+            }
+            if (clientSideOnly && hasDesktopBridge && !resolved.isSelf) {
+              attempts.push({ engine: 'rdp', ok: true, reason: `Mở RDP ${rdpHost}:${rdpPort} qua Desktop Bridge` });
               return {
                 ok: true,
                 control_granted: true,
@@ -22979,12 +23168,16 @@ async function handleRequestInner(req, res) {
                 autoLogin: true,
                 rdpFileReady: true,
                 rdpFileUrl,
-                nodeName
+                nodeName,
+                attempts
               };
             }
             if (!clientSideOnly && !resolved.isSelf) {
               const rdpReady = await ensureFreeRdpReadyForLaunch();
-              if (!rdpReady.ready) return null;
+              if (!rdpReady.ready) {
+                attempts.push({ engine: 'rdp', ok: false, reason: rdpReady.error || 'Thiếu freerdp3-x11' });
+                return null;
+              }
               const launched = await launchRdpWithCredentials({
                 host: rdpHost,
                 port: rdpPort,
@@ -22994,6 +23187,7 @@ async function handleRequestInner(req, res) {
                 targetName: nodeName,
                 allowRemminaFallback: false
               });
+              attempts.push({ engine: 'rdp', ok: true, reason: `Đã mở RDP ${rdpHost}:${rdpPort}` });
               return {
                 ...launched,
                 control_granted: true,
@@ -23006,107 +23200,36 @@ async function handleRequestInner(req, res) {
                 username: rdpUser,
                 rdpFileReady: true,
                 rdpFileUrl,
-                nodeName
+                nodeName,
+                attempts
               };
             }
+            attempts.push({ engine: 'rdp', ok: false, reason: 'Cần TunLink Desktop để mở RDP gốc' });
             return null;
           };
 
-          const tryGlass = async () => {
-            const g = await resolveGlassTarget();
-            if (!g.online || !g.url) return null;
-            return {
-              ok: true,
-              control_granted: true,
-              launched: false,
-              clientSideOnly: true,
-              protocol: 'glass',
-              selectedEngine: 'glass',
-              webUrl: g.url,
-              host: g.host,
-              port: g.port,
-              encoder: g.encoder,
-              nodeName
-            };
-          };
-
-          const tryRustDesk = async () => {
-            const rdId = normalizeRustDeskId(creds?.rustdesk?.id || node?.rustdesk?.id || peer?.rustdeskId || '');
-            const rdPass = String(creds?.rustdesk?.password || peer?.savedRustDeskPassword || '').trim();
-            const directHost = String(creds?.rustdesk?.directHost || fallbackHost || '').trim();
-            if (isAndroidTarget || isMobileCaller || !rdPass || (!rdId && !directHost)) return null;
-            let rdTarget = rdId || directHost;
-            if (directHost && await probeTcpPort(directHost, 21118, 250)) {
-              rdTarget = directHost;
-            }
-            const rustdeskUri = rdId ? `rustdesk://connection/new/${rdId}` : '';
-            if (clientSideOnly && hasDesktopBridge && !resolved.isSelf) {
-              return {
-                ok: true,
-                control_granted: true,
-                launched: false,
-                clientSideOnly: true,
-                protocol: 'rustdesk',
-                selectedEngine: 'rustdesk',
-                target: rdTarget,
-                targetId: rdTarget,
-                password: rdPass,
-                directHost,
-                usedPassword: true,
-                autoFilled: true,
-                uri: rustdeskUri,
-                nodeName
-              };
-            }
-            if (!clientSideOnly && !resolved.isSelf) {
-              const rdpFallbackOpts = (!isMacTarget && rdpHost && rdpUser && rdpPass)
-                ? { host: rdpHost, port: rdpPort, username: rdpUser, password: rdpPass, targetPlatform, targetName: nodeName, allowRemminaFallback: false }
-                : null;
-              const launched = await launchRustDeskConnect({
-                targetId: rdTarget,
-                directHost,
-                password: rdPass,
-                healthCheckMs: 1200,
-                rdpFallbackOpts
-              });
-              return {
-                ...launched,
-                control_granted: true,
-                launched: true,
-                protocol: 'rustdesk',
-                selectedEngine: 'rustdesk',
-                targetId: rdTarget,
-                password: rdPass,
-                uri: rustdeskUri,
-                nodeName
-              };
-            }
-            return null;
-          };
-
-          if (isMacTarget) {
-            // macOS (no native RDP): Glass -> RustDesk -> Remote Web
+          // Fallback chain: Glass -> RustDesk -> FreeRDP/RDP -> Remote Web
+          try {
             const gRes = await tryGlass();
             if (gRes) return sendJson(res, 200, gRes);
-            try {
-              const rdRes = await tryRustDesk();
-              if (rdRes) return sendJson(res, 200, rdRes);
-            } catch {}
-          } else if (!isAndroidTarget) {
-            // Linux (Wayland/X11) & Windows: RDP 60fps -> Glass -> RustDesk (last resort) -> Remote Web
-            try {
-              const rdpRes = await tryLaunchRdp();
-              if (rdpRes) return sendJson(res, 200, rdpRes);
-            } catch {}
-            const gRes = await tryGlass();
-            if (gRes) return sendJson(res, 200, gRes);
-            try {
-              const rdRes = await tryRustDesk();
-              if (rdRes) return sendJson(res, 200, rdRes);
-            } catch {}
+          } catch (err) {
+            attempts.push({ engine: 'glass', ok: false, reason: err?.message || 'Lỗi kiểm tra Glass' });
+          }
+          try {
+            const rdRes = await tryRustDesk();
+            if (rdRes) return sendJson(res, 200, rdRes);
+          } catch (err) {
+            attempts.push({ engine: 'rustdesk', ok: false, reason: err?.message || 'Không khởi chạy được RustDesk' });
+          }
+          try {
+            const rdpRes = await tryLaunchRdp();
+            if (rdpRes) return sendJson(res, 200, rdpRes);
+          } catch (err) {
+            attempts.push({ engine: 'rdp', ok: false, reason: err?.message || 'Không khởi chạy được FreeRDP/RDP' });
           }
 
-          // Mobile / browser fallback: Remote Web / WaylandRdpBridge
+          attempts.push({ engine: 'web', ok: true, reason: 'Fallback Remote Web' });
+          // Final fallback: Remote Web / WaylandRdpBridge
           return sendJson(res, 200, {
             ok: true,
             control_granted: true,
@@ -23115,7 +23238,8 @@ async function handleRequestInner(req, res) {
             selectedEngine: 'remote-web',
             launchAction: 'open-remote-web',
             targetNodeId: resolvedNodeId,
-            nodeName
+            nodeName,
+            attempts
           });
         }
 

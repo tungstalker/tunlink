@@ -6083,12 +6083,14 @@
         <button type="button" class="btn btn-xs btn-ghost" title="Cuộn lên" onclick="postRemoteInput({ cmd: 'wheel', delta: 240 })">⬆️ Cuộn</button>
         <button type="button" class="btn btn-xs btn-ghost" title="Cuộn xuống" onclick="postRemoteInput({ cmd: 'wheel', delta: -240 })">⬇️ Cuộn</button>
         <button type="button" class="btn btn-xs btn-ghost" title="Chuột phải ở giữa màn hình" onclick="postRemoteInput({ cmd: 'click', button: 'right', nx: 0.5, ny: 0.5 })">🖱️ Chuột phải</button>
-        <span style="opacity:0.4;margin:0 4px;">|</span>
-        <button type="button" class="btn btn-xs btn-secondary" title="Android Back" onclick="sendRemoteHotkey('back')">◀ Back</button>
-        <button type="button" class="btn btn-xs btn-secondary" title="Android Home" onclick="sendRemoteHotkey('home')">⬤ Home</button>
-        <button type="button" class="btn btn-xs btn-secondary" title="Android Recents" onclick="sendRemoteHotkey('recents')">▢ Apps</button>
-        <button type="button" class="btn btn-xs btn-secondary" title="Android Notifications" onclick="sendRemoteHotkey('notifications')">🔔 Notif</button>
-        <button type="button" class="btn btn-xs btn-accent" title="Đánh thức màn hình Android" onclick="sendRemoteHotkey('wake')">💡 Wake</button>
+        <span id="remote-android-controls" class="remote-android-controls hidden">
+          <span style="opacity:0.4;margin:0 4px;">|</span>
+          <button type="button" class="btn btn-xs btn-secondary" title="Android Back" onclick="sendRemoteHotkey('back')">◀ Back</button>
+          <button type="button" class="btn btn-xs btn-secondary" title="Android Home" onclick="sendRemoteHotkey('home')">⬤ Home</button>
+          <button type="button" class="btn btn-xs btn-secondary" title="Android Recents" onclick="sendRemoteHotkey('recents')">▢ Apps</button>
+          <button type="button" class="btn btn-xs btn-secondary" title="Android Notifications" onclick="sendRemoteHotkey('notifications')">🔔 Notif</button>
+          <button type="button" class="btn btn-xs btn-accent" title="Đánh thức màn hình Android" onclick="sendRemoteHotkey('wake')">💡 Wake</button>
+        </span>
       </div>
     </div>
   </div>

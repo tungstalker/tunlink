@@ -1480,7 +1480,9 @@ export class DailyTaskManager {
     }
     if (this._isOnCooldown(task, now)) {
       const remMs = (Number(task.cooldownMin) || 60) * 60000 - (now.getTime() - new Date(task.lastRunAt).getTime());
-      const remMin = Math.max(1, Math.ceil(remMs / 60000));
+      if (!Number.isFinite(remMs) || remMs <= 0) return 'Sẵn sàng chạy';
+      const remMin = Math.ceil(remMs / 60000);
+      if (remMin <= 0) return 'Sẵn sàng chạy';
       return `Chờ giãn cách (~${remMin} phút nữa)`;
     }
     const labels = normalizeConditionList(task.conditions).map((c) => CONDITION_META[c]?.label || c);
