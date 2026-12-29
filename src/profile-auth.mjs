@@ -1,6 +1,22 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  ProfileSessionStore,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  PROFILE_COOKIE_PREFIX,
+  CLIENT_ID_HEADER,
+  filterProfileCookies,
+  buildSessionSetCookies
+} from './profile-session-store.mjs';
+
+export {
+  ProfileSessionStore,
+  PROFILE_COOKIE_PREFIX,
+  CLIENT_ID_HEADER,
+  filterProfileCookies,
+  buildSessionSetCookies
+};
 
 export const PROXY_HEADERS = Object.freeze([
   'x-forwarded-for',
@@ -16,7 +32,6 @@ export const PROXY_HEADERS = Object.freeze([
 
 const SCRYPT_PARAMS = Object.freeze({ N: 16384, r: 8, p: 1 });
 const SCRYPT_KEYLEN = 64;
-const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
 function timingSafeEqualHex(a, b) {
   const sa = String(a || '');
@@ -151,154 +166,13 @@ export function isVerifiedNonProxiedHostLocal(
   return { ok: false, reason: 'INVALID_HOST_LOCAL_TOKEN' };
 }
 
-function parseCookieHeader(cookieHeader = '') {
-  const out = {};
-  const raw = String(cookieHeader || '');
-  if (!raw) return out;
-  for (const part of raw.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx <= 0) continue;
-    const k = part.slice(0, idx).trim();
-    const v = part.slice(idx + 1).trim();
-    if (!k) continue;
-    try {
-      out[k] = decodeURIComponent(v);
-    } catch {
-      out[k] = v;
-    }
-  }
-  return out;
-}
-
-export class ProfileSessionManager {
-  constructor({ idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS } = {}) {
-    this.idleTimeoutMs = Math.max(1000, Number(idleTimeoutMs) || DEFAULT_IDLE_TIMEOUT_MS);
-    this._sessions = new Map();
-  }
-
-  _purgeExpired(now = Date.now()) {
-    for (const [token, entry] of this._sessions.entries()) {
-      if (!entry || now > entry.expiresAt) {
-        this._sessions.delete(token);
-      }
-    }
-  }
-
-  createSession(slug, { now = Date.now() } = {}) {
-    const cleanSlug = String(slug || '').trim().toLowerCase();
-    if (!cleanSlug) throw new Error('Profile slug required for session');
-    this._purgeExpired(now);
-    const token = `ptk_${crypto.randomBytes(24).toString('hex')}`;
-    const expiresAt = now + this.idleTimeoutMs;
-    this._sessions.set(token, {
-      slug: cleanSlug,
-      createdAt: now,
-      lastUsedAt: now,
-      expiresAt
+export class ProfileSessionManager extends ProfileSessionStore {
+  constructor(opts = {}) {
+    super({
+      idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
+      verifyPassword: verifyProfilePassword,
+      ...opts
     });
-    return {
-      token,
-      slug: cleanSlug,
-      expiresAt,
-      idleTimeoutMs: this.idleTimeoutMs
-    };
-  }
-
-  validateSession(slug, token, { now = Date.now() } = {}) {
-    const cleanSlug = String(slug || '').trim().toLowerCase();
-    const cleanTok = String(token || '').trim();
-    if (!cleanSlug || !cleanTok) return false;
-    const entry = this._sessions.get(cleanTok);
-    if (!entry) return false;
-    if (now > entry.expiresAt) {
-      this._sessions.delete(cleanTok);
-      return false;
-    }
-    if (entry.slug !== cleanSlug) return false;
-    entry.lastUsedAt = now;
-    entry.expiresAt = now + this.idleTimeoutMs;
-    return true;
-  }
-
-  revokeSession(token) {
-    const cleanTok = String(token || '').trim();
-    if (!cleanTok) return false;
-    return this._sessions.delete(cleanTok);
-  }
-
-  lockProfile(slug) {
-    const cleanSlug = String(slug || '').trim().toLowerCase();
-    let count = 0;
-    for (const [token, entry] of this._sessions.entries()) {
-      if (entry?.slug === cleanSlug) {
-        this._sessions.delete(token);
-        count += 1;
-      }
-    }
-    return count;
-  }
-
-  extractTokenFromRequest(req, slug = '') {
-    const cleanSlug = String(slug || '').trim().toLowerCase();
-    const headers = req?.headers && typeof req.headers === 'object' ? req.headers : {};
-    const direct = String(headers['x-tunlink-profile-token'] || '').trim();
-    if (direct && (!cleanSlug || this._sessions.get(direct)?.slug === cleanSlug || direct.startsWith('mpt_'))) {
-      return direct;
-    }
-    const multiRaw = String(headers['x-tunlink-profile-tokens'] || '').trim();
-    if (multiRaw && cleanSlug) {
-      try {
-        const parsed = JSON.parse(multiRaw);
-        if (parsed && typeof parsed === 'object' && typeof parsed[cleanSlug] === 'string') {
-          return parsed[cleanSlug].trim();
-        }
-      } catch {}
-    }
-    if (cleanSlug) {
-      const cookies = parseCookieHeader(headers.cookie || '');
-      const cTok = cookies[`tunlink_profile_token_${cleanSlug}`];
-      if (cTok) return String(cTok).trim();
-    }
-    return direct || '';
-  }
-
-  getUnlockedSlugs(req, { now = Date.now() } = {}) {
-    this._purgeExpired(now);
-    const unlocked = new Set();
-    const headers = req?.headers && typeof req.headers === 'object' ? req.headers : {};
-    const direct = String(headers['x-tunlink-profile-token'] || '').trim();
-    if (direct) {
-      const entry = this._sessions.get(direct);
-      if (entry && now <= entry.expiresAt) {
-        entry.lastUsedAt = now;
-        entry.expiresAt = now + this.idleTimeoutMs;
-        unlocked.add(entry.slug);
-      }
-    }
-    const multiRaw = String(headers['x-tunlink-profile-tokens'] || '').trim();
-    if (multiRaw) {
-      try {
-        const parsed = JSON.parse(multiRaw);
-        if (parsed && typeof parsed === 'object') {
-          for (const [slug, tok] of Object.entries(parsed)) {
-            if (this.validateSession(slug, tok, { now })) {
-              unlocked.add(String(slug).trim().toLowerCase());
-            }
-          }
-        }
-      } catch {}
-    }
-    const cookies = parseCookieHeader(headers.cookie || '');
-    const prefix = 'tunlink_profile_token_';
-    for (const [k, v] of Object.entries(cookies)) {
-      if (k.startsWith(prefix)) {
-        const slug = k.slice(prefix.length).trim().toLowerCase();
-        if (slug && this.validateSession(slug, v, { now })) {
-          unlocked.add(slug);
-        }
-      }
-    }
-    return unlocked;
   }
 }
 
@@ -319,8 +193,11 @@ export function authorizeProfileAccess({
   const slug = String(profile.slug || '').trim().toLowerCase();
   const headers = req?.headers && typeof req.headers === 'object' ? req.headers : {};
   const token = sessionMgr ? sessionMgr.extractTokenFromRequest(req, slug) : String(headers['x-tunlink-profile-token'] || '').trim();
+  const clientId = sessionMgr?.extractClientIdFromRequest
+    ? sessionMgr.extractClientIdFromRequest(req)
+    : String(headers[CLIENT_ID_HEADER] || headers['x-client-id'] || '').trim();
 
-  if (sessionMgr && token && sessionMgr.validateSession(slug, token)) {
+  if (sessionMgr && token && sessionMgr.validateSession(slug, token, { clientId })) {
     return { ok: true, via: 'session' };
   }
   if (password && verifyProfilePassword(password, profile.password_hash)) {

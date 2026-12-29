@@ -168,17 +168,22 @@
     } catch {}
 
     try {
-      const pRes = await fetch('/api/memory/profiles', { cache: 'no-store' });
+      const hdrs = window.TunLinkProfileSession?.getAuthHeaders?.('', activeSwarmId || 'local') || {};
+      const pRes = await fetch('/api/memory/profiles', { cache: 'no-store', headers: hdrs });
       const pData = await safeJson(pRes);
       if (pRes.ok && pData?.ok && Array.isArray(pData.profiles)) {
         activeProfiles = pData.profiles;
         activeSwarmId = pData.activeSwarmId || activeSwarmId;
         let saved = 'default';
-        try {
-          saved = localStorage.getItem(`tunlink_mcp_memory_profile::${activeSwarmId || 'local'}`)
-            || localStorage.getItem('tunlink_mcp_memory_profile')
-            || 'default';
-        } catch {}
+        if (window.TunLinkProfileSession?.getActiveProfile) {
+          saved = window.TunLinkProfileSession.getActiveProfile(activeSwarmId || 'local');
+        } else {
+          try {
+            saved = localStorage.getItem(`tunlink_mcp_memory_profile::${activeSwarmId || 'local'}`)
+              || localStorage.getItem('tunlink_mcp_memory_profile')
+              || 'default';
+          } catch {}
+        }
         currentProfileSlug = activeProfiles.some((p) => p.slug === saved) ? saved : (activeProfiles[0]?.slug || 'default');
         renderProfileMenu();
       }
@@ -258,34 +263,43 @@
       }
     });
 
-    document.getElementById('chat-header-profile-list')?.addEventListener('click', (e) => {
+    document.getElementById('chat-header-profile-list')?.addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-chat-profile-slug]');
       if (!btn) return;
       const slug = btn.dataset.chatProfileSlug || 'default';
       const label = btn.querySelector('.swarm-menu-item-name')?.textContent?.trim() || slug;
-      currentProfileSlug = slug;
-      try {
-        localStorage.setItem(`tunlink_mcp_memory_profile::${activeSwarmId || 'local'}`, slug);
-        localStorage.setItem('tunlink_mcp_memory_profile', slug);
-      } catch {}
-      renderProfileMenu();
       closeAllMenus();
-      const hiddenSel = document.getElementById('hdr-chat-profile');
-      if (hiddenSel) {
-        if (!Array.from(hiddenSel.options || []).some((o) => o.value === slug)) {
-          const opt = document.createElement('option');
-          opt.value = slug;
-          opt.textContent = label;
-          hiddenSel.appendChild(opt);
-        }
-        hiddenSel.value = slug;
-      }
       if (typeof window.__tunlinkSwitchChatProfile === 'function') {
-        window.__tunlinkSwitchChatProfile(slug);
+        const switched = await window.__tunlinkSwitchChatProfile(slug);
+        if (switched === false) {
+          renderProfileMenu();
+          return;
+        }
+        currentProfileSlug = slug;
+        renderProfileMenu();
+        const hiddenSel = document.getElementById('hdr-chat-profile');
+        if (hiddenSel) {
+          if (!Array.from(hiddenSel.options || []).some((o) => o.value === slug)) {
+            const opt = document.createElement('option');
+            opt.value = slug;
+            opt.textContent = label;
+            hiddenSel.appendChild(opt);
+          }
+          hiddenSel.value = slug;
+        }
+        return;
+      }
+      if (window.TunLinkProfileSession?.switchProfile) {
+        const out = await window.TunLinkProfileSession.switchProfile(slug, {
+          swarmKey: activeSwarmId || 'local',
+          promptPassword: (ctx) => window.prompt(`${ctx?.error ? ctx.error + '\n' : ''}Nhập mật khẩu profile "${ctx?.profile || slug}":`)
+        });
+        if (!out?.ok) return;
       } else {
         window.dispatchEvent(new CustomEvent('tunlink:profile-changed', { detail: { slug } }));
-        if (hiddenSel) hiddenSel.dispatchEvent(new Event('change', { bubbles: true }));
       }
+      currentProfileSlug = slug;
+      renderProfileMenu();
     });
 
     document.getElementById('chat-header-swarm-list')?.addEventListener('click', async (e) => {
@@ -338,6 +352,13 @@
     }
 
     // Keep profile/swarm mode synced if changed elsewhere
+    window.addEventListener('tunlink:profile-session-changed', (ev) => {
+      const next = String(ev?.detail?.slug || ev?.detail?.profile || '').trim().toLowerCase();
+      if (next && next !== currentProfileSlug) {
+        currentProfileSlug = next;
+        renderProfileMenu();
+      }
+    });
     window.addEventListener('storage', (ev) => {
       if (ev.key === UI_MODE_KEY && (ev.newValue === 'easy' || ev.newValue === 'advanced')) {
         document.documentElement.dataset.uiMode = ev.newValue;

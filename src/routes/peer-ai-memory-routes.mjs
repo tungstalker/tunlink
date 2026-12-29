@@ -32,6 +32,27 @@ export async function handlePeerAiMemoryRoutes(req, res, ctx = {}) {
     agentName: 'swarm-peer-ui', scopes: ['memory:admin', 'memory:write_shared']
   };
 
+  if (pathname === '/api/peer-ai/memory/profiles/session' && req.method === 'GET') {
+    const clientId = profileSessions.extractClientIdFromRequest(req);
+    const reqProf = String(url.searchParams.get('profile') || req.headers['x-tunlink-memory-profile'] || '').trim().toLowerCase();
+    const cs = profileSessions.getClientSession(clientId);
+    const effectiveSlug = reqProf || cs.activeProfile || 'default';
+    const rawProfile = centralMemoryProfiles.getProfile(effectiveSlug, { includePrivateHashes: true });
+    const isLocked = Boolean(rawProfile?.password_hash);
+    const reqTok = profileSessions.extractTokenFromRequest(req, effectiveSlug);
+    const valid = !isLocked || Boolean(reqTok && profileSessions.validateSession(effectiveSlug, reqTok, { clientId }));
+    sendJson(res, 200, {
+      ok: true,
+      clientId,
+      activeProfile: cs.activeProfile || 'default',
+      profile: effectiveSlug,
+      authenticated: valid,
+      isLocked,
+      requiresUnlock: isLocked && !valid,
+      expiresAt: valid && isLocked ? (cs.expiresAt || 0) : 0
+    });
+    return true;
+  }
   if (pathname === '/api/peer-ai/memory/profiles' && req.method === 'GET') {
     sendJson(res, 200, {
       ok: true, hostNodeId: config.nodeId,

@@ -25,22 +25,50 @@
   const qs = (p = '') => `profile=${encodeURIComponent(p || currentProfile())}`;
 
   // ==================== PROFILE TOKEN STORE & UNLOCK MODAL ====================
+  const getSessionStore = () => window.TunLinkProfileSession || null;
   const ProfileAuth = {
-    getToken(slug) {
-      try { return sessionStorage.getItem(`tunlink_profile_token:${String(slug || 'default').toLowerCase()}`) || ''; } catch { return ''; }
+    getClientId() {
+      return getSessionStore()?.getClientId?.() || '';
     },
-    setToken(slug, token) {
-      const k = `tunlink_profile_token:${String(slug || 'default').toLowerCase()}`;
+    getToken(slug) {
+      const target = String(slug || currentProfile() || 'default').trim().toLowerCase() || 'default';
+      const s = getSessionStore();
+      if (s?.getToken) return s.getToken(target);
+      try { return sessionStorage.getItem(`tunlink_profile_token:${target}`) || ''; } catch { return ''; }
+    },
+    setToken(slug, token, meta = {}) {
+      const target = String(slug || currentProfile() || 'default').trim().toLowerCase() || 'default';
+      const s = getSessionStore();
+      if (s?.setSession) {
+        s.setSession({
+          profile: target,
+          token: token || '',
+          isLocked: meta.isLocked !== undefined ? Boolean(meta.isLocked) : Boolean(token),
+          expiresAt: Number(meta.expiresAt) || 0,
+          silent: Boolean(meta.silent)
+        });
+        return;
+      }
+      const k = `tunlink_profile_token:${target}`;
       try {
         if (token) sessionStorage.setItem(k, token);
         else sessionStorage.removeItem(k);
       } catch {}
     },
     clearToken(slug) {
-      this.setToken(slug, '');
+      const target = String(slug || currentProfile() || 'default').trim().toLowerCase() || 'default';
+      const s = getSessionStore();
+      if (s?.clearToken) {
+        s.clearToken(target);
+        return;
+      }
+      this.setToken(target, '');
     },
     getHeaders(slug) {
-      const tok = this.getToken(slug || currentProfile());
+      const target = String(slug || currentProfile() || 'default').trim().toLowerCase() || 'default';
+      const s = getSessionStore();
+      if (s?.getAuthHeaders) return s.getAuthHeaders(target);
+      const tok = this.getToken(target);
       return tok ? { 'X-TunLink-Profile-Token': tok } : {};
     },
     promptUnlock(slug) {
@@ -70,17 +98,58 @@
           const password = pwEl?.value || '';
           const res = await fetch(`/api/memory/profiles/${encodeURIComponent(target)}/unlock`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ password })
+            headers: {
+              'Content-Type': 'application/json',
+              ...(getSessionStore()?.getClientId ? { 'X-TunLink-Client-Id': getSessionStore().getClientId() } : {})
+            },
+            body: JSON.stringify({
+              password,
+              clientId: getSessionStore()?.getClientId?.() || ''
+            })
           });
           const data = await readJson(res);
           if (!res.ok || !data?.ok || !data.token) {
             if (errEl) { errEl.textContent = data?.error || 'Mật khẩu không đúng.'; errEl.classList.remove('hidden'); }
             return;
           }
-          ProfileAuth.setToken(target, data.token);
+          ProfileAuth.setToken(target, data.token, { isLocked: true, expiresAt: data.expiresAt || 0 });
           toast(`🔓 Đã mở khóa profile "${target}".`);
           cleanup(true);
+        };
+        form.addEventListener('submit', onSubmit);
+        modal.querySelectorAll('[data-close-modal="modal-profile-unlock"]').forEach((b) => b.addEventListener('click', onCancel));
+      });
+    },
+    promptPasswordValue({ profile, error = '' } = {}) {
+      const target = String(profile || currentProfile()).trim().toLowerCase() || 'default';
+      return new Promise((resolve) => {
+        const modal = document.getElementById('modal-profile-unlock');
+        const form = document.getElementById('form-profile-unlock');
+        const slugEl = document.getElementById('mpu-profile-slug');
+        const pwEl = document.getElementById('mpu-password');
+        const errEl = document.getElementById('mpu-error');
+        if (!modal || !form) {
+          const val = window.prompt(`${error ? error + '\n' : ''}Profile "${target}" đang khóa mật khẩu. Nhập mật khẩu để mở khóa:`);
+          return resolve(val || '');
+        }
+        if (slugEl) slugEl.textContent = target;
+        if (pwEl) pwEl.value = '';
+        if (errEl) {
+          errEl.textContent = error || '';
+          errEl.classList.toggle('hidden', !error);
+        }
+        modal.classList.remove('hidden');
+        setTimeout(() => pwEl?.focus(), 40);
+        const cleanup = (val) => {
+          modal.classList.add('hidden');
+          form.removeEventListener('submit', onSubmit);
+          modal.querySelectorAll('[data-close-modal="modal-profile-unlock"]').forEach((b) => b.removeEventListener('click', onCancel));
+          resolve(val);
+        };
+        const onCancel = () => cleanup(null);
+        const onSubmit = (ev) => {
+          ev.preventDefault();
+          cleanup(pwEl?.value || '');
         };
         form.addEventListener('submit', onSubmit);
         modal.querySelectorAll('[data-close-modal="modal-profile-unlock"]').forEach((b) => b.addEventListener('click', onCancel));
@@ -744,7 +813,7 @@
       });
       const d = await readJson(res);
       if (!res.ok || !d?.ok) return showErr('mpp-error', d?.error || `HTTP ${res.status}`);
-      if (d.token) ProfileAuth.setToken(p, d.token);
+      if (d.token) ProfileAuth.setToken(p, d.token, { isLocked: true, expiresAt: d.expiresAt || 0 });
       else ProfileAuth.clearToken(p);
       document.getElementById('modal-profile-password')?.classList.add('hidden');
       toast(newPassword ? `🔑 Đã cập nhật mật khẩu cho "${p}".` : `🔓 Đã gỡ mật khẩu khóa khỏi "${p}".`);

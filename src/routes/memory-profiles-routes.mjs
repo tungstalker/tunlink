@@ -62,6 +62,32 @@ export async function handleMemoryProfilesRoutes(req, res, ctx = {}) {
     return true;
   }
 
+  if (pathname === '/api/memory/profiles/session' && req.method === 'GET') {
+    const hostTarget = await resolveSwarmMemoryHostTarget();
+    if (hostTarget.isRemoteHost) {
+      const proxied = await maybeProxyMemoryToHost({ req, res, hostTarget, peerPath: '/api/peer-ai/memory/profiles/session', method: 'GET', query: url.search || '' });
+      if (proxied !== false) return true;
+    }
+    const clientId = profileSessions.extractClientIdFromRequest(req);
+    const reqProf = String(url.searchParams.get('profile') || req.headers['x-tunlink-memory-profile'] || '').trim().toLowerCase();
+    const cs = profileSessions.getClientSession(clientId);
+    const effectiveSlug = reqProf || cs.activeProfile || 'default';
+    const rawProfile = centralMemoryProfiles.getProfile(effectiveSlug, { includePrivateHashes: true });
+    const isLocked = Boolean(rawProfile?.password_hash);
+    const reqTok = profileSessions.extractTokenFromRequest(req, effectiveSlug);
+    const valid = !isLocked || Boolean(reqTok && profileSessions.validateSession(effectiveSlug, reqTok, { clientId }));
+    sendJson(res, 200, {
+      ok: true,
+      clientId,
+      activeProfile: cs.activeProfile || 'default',
+      profile: effectiveSlug,
+      authenticated: valid,
+      isLocked,
+      requiresUnlock: isLocked && !valid,
+      expiresAt: valid && isLocked ? (cs.expiresAt || 0) : 0
+    });
+    return true;
+  }
   if (pathname === '/api/memory/profiles' && req.method === 'GET') {
     const hostTarget = await resolveSwarmMemoryHostTarget();
     if (hostTarget.isRemoteHost) {

@@ -518,7 +518,9 @@ import { McpMemoryProfileManager, normalizeProfileSlug } from './mcp-memory-prof
 import {
   ProfileSessionManager,
   authorizeProfileAccess,
-  ensureHostLocalAdminToken
+  ensureHostLocalAdminToken,
+  filterProfileCookies,
+  buildSessionSetCookies
 } from './profile-auth.mjs';
 import {
   exportProfileBundle,
@@ -555,7 +557,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.290';
+let APP_VERSION = '5.25.291';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -2652,7 +2654,10 @@ const centralMemoryProfiles = new McpMemoryProfileManager({
   sharedStore: centralMemoryStore,
   getConfig: () => config
 });
-const profileSessions = new ProfileSessionManager({ idleTimeoutMs: 30 * 60 * 1000 });
+const profileSessions = new ProfileSessionManager({
+  idleTimeoutMs: 30 * 60 * 1000,
+  persistPath: path.join(DATA_DIR, 'profile-sessions.json')
+});
 const hostLocalAdminToken = ensureHostLocalAdminToken(DATA_DIR);
 try {
   if (!process.env.TUNLINK_DATA_DIR && config?.nodeId) {
@@ -2932,14 +2937,46 @@ function getLockedProfileSlugsForRequest(req) {
   return locked;
 }
 
-function buildRemoteBrainAdapter({ req, hostTarget, profile }) {
-  const tokHeaders = {};
+function buildForwardedProfileHeaders(req) {
+  const out = {};
+  if (req?.headers?.['x-tunlink-client-id']) {
+    out['X-TunLink-Client-Id'] = String(req.headers['x-tunlink-client-id']);
+  }
+  if (req?.headers?.['x-tunlink-memory-profile']) {
+    out['X-TunLink-Memory-Profile'] = String(req.headers['x-tunlink-memory-profile']);
+  }
   if (req?.headers?.['x-tunlink-profile-token']) {
-    tokHeaders['X-TunLink-Profile-Token'] = String(req.headers['x-tunlink-profile-token']);
+    out['X-TunLink-Profile-Token'] = String(req.headers['x-tunlink-profile-token']);
   }
   if (req?.headers?.['x-tunlink-profile-tokens']) {
-    tokHeaders['X-TunLink-Profile-Tokens'] = String(req.headers['x-tunlink-profile-tokens']);
+    out['X-TunLink-Profile-Tokens'] = String(req.headers['x-tunlink-profile-tokens']);
   }
+  const filteredCookies = filterProfileCookies(req?.headers?.cookie || '');
+  if (filteredCookies) {
+    out.Cookie = filteredCookies;
+  }
+  return out;
+}
+
+function getSetCookiesFromResponse(remoteRes) {
+  try {
+    if (typeof remoteRes?.headers?.getSetCookie === 'function') {
+      const list = remoteRes.headers.getSetCookie();
+      if (Array.isArray(list) && list.length > 0) return list;
+    }
+    const single = remoteRes?.headers?.get?.('set-cookie');
+    if (single) return [single];
+  } catch {}
+  return [];
+}
+
+function isSecureCookieRequest(req) {
+  const xfProto = String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return xfProto === 'https' || Boolean(req?.socket?.encrypted);
+}
+
+function buildRemoteBrainAdapter({ req, hostTarget, profile }) {
+  const tokHeaders = buildForwardedProfileHeaders(req);
   const fetchJson = async (peerPath, opts = {}) => {
     const r = await peerFetch(hostTarget.resolved, peerPath, {
       ...opts,
@@ -2974,7 +3011,33 @@ function buildRemoteBrainAdapter({ req, hostTarget, profile }) {
 }
 
 async function handleProfileActionRoute({ req, res, pathname, basePrefix, body = {}, isPeerRoute = false }) {
-  const rel = pathname.slice(basePrefix.length); // e.g. "/tungstalker/unlock" or "/import/preview"
+  const rel = pathname.slice(basePrefix.length); // e.g. "/tungstalker/unlock" or "/switch" or "/import/preview"
+  const reqClientId = profileSessions.extractClientIdFromRequest(req) || profileSessions.normalizeClientId(body.clientId || '');
+  if (rel === '/switch' && req.method === 'POST') {
+    const targetSlug = normalizeProfileSlug(body.targetProfile || body.profile || body.profileSlug || body.slug || 'default') || 'default';
+    const rawProfile = centralMemoryProfiles.getProfile(targetSlug, { includePrivateHashes: true });
+    if (!rawProfile) {
+      return sendJson(res, 404, { ok: false, code: 'MEMORY_PROFILE_NOT_FOUND', error: `Không tìm thấy profile "${targetSlug}".` });
+    }
+    const curTok = String(body.currentToken || '').trim() || profileSessions.extractTokenFromRequest(req, targetSlug);
+    const out = profileSessions.switchProfile({
+      clientId: reqClientId,
+      targetProfile: rawProfile,
+      password: String(body.password || ''),
+      currentToken: curTok
+    });
+    if (!out.ok) {
+      return sendJson(res, out.statusCode || 401, out);
+    }
+    const setCookies = buildSessionSetCookies({
+      activeSlug: out.profile,
+      token: out.token || '',
+      revokedSlugs: out.revokedSlugs || [],
+      idleTimeoutMs: out.idleTimeoutMs,
+      secure: isSecureCookieRequest(req)
+    });
+    return sendJson(res, 200, out, setCookies.length > 0 ? { 'Set-Cookie': setCookies } : {});
+  }
   if (rel === '/import/preview' && req.method === 'POST') {
     const preview = previewImportBundle(body.bundle || body);
     return sendJson(res, 200, preview);
@@ -3012,32 +3075,54 @@ async function handleProfileActionRoute({ req, res, pathname, basePrefix, body =
   }
   if (action === 'unlock') {
     if (!rawProfile.password_hash) {
-      const sess = profileSessions.createSession(slug);
-      return sendJson(res, 200, { ok: true, profile: slug, isLocked: false, ...sess });
+      const out = profileSessions.unlockProfile({ clientId: reqClientId, profile: rawProfile });
+      const setCookies = buildSessionSetCookies({
+        activeSlug: slug,
+        token: '',
+        revokedSlugs: out.revokedSlugs || [],
+        idleTimeoutMs: out.idleTimeoutMs,
+        secure: isSecureCookieRequest(req)
+      });
+      return sendJson(res, 200, out, setCookies.length > 0 ? { 'Set-Cookie': setCookies } : {});
     }
-    const gate = authorizeProfileAccess({
-      req,
+    const out = profileSessions.unlockProfile({
+      clientId: reqClientId,
       profile: rawProfile,
-      sessionMgr: profileSessions,
-      password: String(body.password || ''),
-      allowHostLocalBypass: false
+      password: String(body.password || '')
     });
-    if (!gate.ok) {
-      return sendJson(res, 401, { ok: false, code: 'INVALID_PROFILE_PASSWORD', error: 'Mật khẩu profile không đúng.' });
+    if (!out.ok) {
+      return sendJson(res, out.statusCode || 401, out);
     }
-    const sess = profileSessions.createSession(slug);
-    return sendJson(res, 200, { ok: true, profile: slug, isLocked: true, ...sess });
+    const setCookies = buildSessionSetCookies({
+      activeSlug: slug,
+      token: out.token || '',
+      revokedSlugs: out.revokedSlugs || [],
+      idleTimeoutMs: out.idleTimeoutMs,
+      secure: isSecureCookieRequest(req)
+    });
+    return sendJson(res, 200, out, setCookies.length > 0 ? { 'Set-Cookie': setCookies } : {});
   }
   if (action === 'lock') {
     const tok = profileSessions.extractTokenFromRequest(req, slug);
+    let revokedSlugs = [slug];
     if (body.all === true) {
       profileSessions.lockProfile(slug);
+    } else if (reqClientId) {
+      revokedSlugs = profileSessions.revokeClientSessions(reqClientId);
+      if (tok) profileSessions.revokeSession(tok);
+      if (!revokedSlugs.includes(slug)) revokedSlugs.push(slug);
     } else if (tok) {
       profileSessions.revokeSession(tok);
     } else {
       profileSessions.lockProfile(slug);
     }
-    return sendJson(res, 200, { ok: true, profile: slug, locked: true });
+    const setCookies = buildSessionSetCookies({
+      activeSlug: slug,
+      token: '',
+      revokedSlugs,
+      secure: isSecureCookieRequest(req)
+    });
+    return sendJson(res, 200, { ok: true, profile: slug, locked: true, revokedSlugs }, setCookies.length > 0 ? { 'Set-Cookie': setCookies } : {});
   }
   if (action === 'password') {
     if (rawProfile.password_hash) {
@@ -3263,14 +3348,8 @@ async function resolveSwarmMemoryHostTarget() {
 async function maybeProxyMemoryToHost({ req, res, hostTarget, peerPath, method = 'GET', body = null, query = '' }) {
   if (!hostTarget?.isRemoteHost || !hostTarget?.resolved) return false;
   try {
-    const headers = { 'Content-Type': 'application/json' };
-    // Forward profile session token(s) cleanly — NEVER forward host-local bypass/owner tokens!
-    if (req?.headers?.['x-tunlink-profile-token']) {
-      headers['X-TunLink-Profile-Token'] = String(req.headers['x-tunlink-profile-token']);
-    }
-    if (req?.headers?.['x-tunlink-profile-tokens']) {
-      headers['X-TunLink-Profile-Tokens'] = String(req.headers['x-tunlink-profile-tokens']);
-    }
+    // Forward per-machine clientId, profile session token(s) & filtered profile cookies — NEVER forward host-local bypass/owner tokens!
+    const headers = { 'Content-Type': 'application/json', ...buildForwardedProfileHeaders(req) };
     const fetchOpts = {
       method,
       headers,
@@ -3283,11 +3362,13 @@ async function maybeProxyMemoryToHost({ req, res, hostTarget, peerPath, method =
     const txt = await r.text();
     let parsed = null;
     try { parsed = JSON.parse(txt); } catch {}
+    const setCookies = getSetCookiesFromResponse(r);
+    const extraHeaders = setCookies.length > 0 ? { 'Set-Cookie': setCookies } : {};
     if (r.ok && parsed && typeof parsed === 'object') {
-      return sendJson(res, r.status, { ...parsed, activeSwarmId: hostTarget.activeSwarmId || '', source: 'swarm-host', hostNodeId: hostTarget.hostNodeId, hostNodeName: hostTarget.hostNodeName });
+      return sendJson(res, r.status, { ...parsed, activeSwarmId: hostTarget.activeSwarmId || '', source: 'swarm-host', hostNodeId: hostTarget.hostNodeId, hostNodeName: hostTarget.hostNodeName }, extraHeaders);
     }
     if (r.status === 404 || r.status >= 500) return false;
-    return sendJson(res, r.status, parsed || { ok: false, error: txt || `Host HTTP ${r.status}` });
+    return sendJson(res, r.status, parsed || { ok: false, error: txt || `Host HTTP ${r.status}` }, extraHeaders);
   } catch {
     return false;
   }
@@ -6391,7 +6472,7 @@ function sendJson(res, status, data, extraHeaders = {}) {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Private-Network': 'true',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Version, X-TunLink-Swarm-Host, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Join-Intent, X-TunLink-Portal-Proxy, X-TunLink-Chat-Proxy, X-TunLink-Chat-Local, X-TunLink-Local-Token, Range, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-TunLink-Node, X-TunLink-Version, X-TunLink-Swarm-Host, X-TunLink-Origin-Node, X-TunLink-Pin, X-TunLink-Join-Intent, X-TunLink-Portal-Proxy, X-TunLink-Chat-Proxy, X-TunLink-Chat-Local, X-TunLink-Local-Token, X-TunLink-Client-Id, X-TunLink-Memory-Profile, X-TunLink-Profile-Token, X-TunLink-Profile-Tokens, Range, X-File-Name, X-Target-Node, X-Target-Dir, X-Project-Id, X-Sub-Dir',
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'Access-Control-Expose-Headers': 'X-Screen-Width, X-Screen-Height, X-Screen-Raw-Width, X-Screen-Raw-Height, X-File-Name, X-TunLink-Version, X-TunLink-Node, X-TunLink-Swarm-Host',
     ...swarmHeaders,
@@ -11518,8 +11599,8 @@ async function handleRequestInner(req, res) {
           preReadBodyBuf = (req.method !== 'GET' && req.method !== 'HEAD')
             ? await readStreamLimited(req, maxBodyBytes)
             : null;
-          const fwdHeaders = { 'x-tunlink-chat-proxy': '1' };
-          for (const hName of ['content-type', 'range', 'x-file-name', 'x-target-dir', 'x-target-node', 'x-project-id', 'x-sub-dir', 'x-attachment-mime', 'x-attachment-name', 'x-tunlink-profile-token', 'x-tunlink-profile-tokens', 'x-tunlink-memory-profile']) {
+          const fwdHeaders = { 'x-tunlink-chat-proxy': '1', ...buildForwardedProfileHeaders(req) };
+          for (const hName of ['content-type', 'range', 'x-file-name', 'x-target-dir', 'x-target-node', 'x-project-id', 'x-sub-dir', 'x-attachment-mime', 'x-attachment-name']) {
             if (req.headers[hName]) fwdHeaders[hName] = req.headers[hName];
           }
           const timeoutMs = pathname === '/api/chat/send'
@@ -11551,9 +11632,11 @@ async function handleRequestInner(req, res) {
                 hostNodeName: swarmHostInfo.hostName
               };
             }
+            const setCookies = getSetCookiesFromResponse(remoteRes);
             return sendJson(res, remoteRes.status, parsed, {
               'Cache-Control': 'no-store, no-cache, must-revalidate',
-              'CDN-Cache-Control': 'no-store'
+              'CDN-Cache-Control': 'no-store',
+              ...(setCookies.length > 0 ? { 'Set-Cookie': setCookies } : {})
             });
           }
           const ab = await remoteRes.arrayBuffer();
@@ -11930,7 +12013,7 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/chat/conversations/export') {
         const convId = url.searchParams.get('conversationId') || '';
         const targetConv = (swarm.conversations || []).find((c) => c.id === convId);
-        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profile_id || 'default' })) return;
+        if (targetConv && !enforceProfileAuth({ req, res, profileSlug: targetConv.profileSlug || targetConv.profile_id || 'default' })) return;
         try {
           const exported = swarm.exportConversationMarkdown(convId);
           return sendJson(res, 200, exported);
@@ -12645,6 +12728,9 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/chat/context/clear') {
         const body = await readJsonOrPreRead(req, preReadBodyBuf).catch(() => ({}));
+        const targetConv = body?.conversationId ? (swarm.conversations || []).find((c) => c.id === body.conversationId) : null;
+        const clearProf = normalizeProfileSlug(targetConv?.profileSlug || targetConv?.profile_id || body?.profileSlug || body?.profile || req.headers['x-tunlink-memory-profile'] || 'default') || 'default';
+        if (!enforceProfileAuth({ req, res, profileSlug: clearProf })) return;
         const cleared = swarm.clearConversationContext(body?.conversationId || '');
         const nodes = await getLinkedNodes({ includeHubSiblings: true });
         const chatRoster = buildAiRoster(nodes);

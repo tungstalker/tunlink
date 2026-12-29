@@ -15,8 +15,25 @@ let chatFetchAbortCtrl = null;
 let pendingProfileSwitchPick = false;
 let forceEmptyNewConv = false;
 let currentProfileSlug = (() => {
+  if (window.TunLinkProfileSession?.getActiveProfile) {
+    return window.TunLinkProfileSession.getActiveProfile('local');
+  }
   try { return String(localStorage.getItem('tunlink_mcp_memory_profile') || 'default').trim().toLowerCase() || 'default'; } catch { return 'default'; }
 })();
+
+function getChatProfileHeaders(slug = '') {
+  const target = String(slug || currentProfileSlug || 'default').trim().toLowerCase() || 'default';
+  const swarmKey = (typeof chatProfilesState !== 'undefined' && chatProfilesState?.activeSwarmId) || 'local';
+  if (window.TunLinkProfileSession?.getAuthHeaders) {
+    return window.TunLinkProfileSession.getAuthHeaders(target, swarmKey);
+  }
+  let tok = '';
+  try { tok = sessionStorage.getItem(`tunlink_profile_token:${target}`) || ''; } catch {}
+  return {
+    'X-TunLink-Memory-Profile': target,
+    ...(tok ? { 'X-TunLink-Profile-Token': tok } : {})
+  };
+}
 let expandedWorkspaceKeys = new Set(['']);
 const MAX_VISIBLE_CONVS_PER_PROJECT = 5;
 const expandedAllWorkspaces = new Set();
@@ -1052,17 +1069,13 @@ async function fetchChatState({ force = false, seq = profileSwitchSeq, expectedP
       else if (forceEmptyNewConv) params.set('conversationId', '__new__');
       params.set('profile', activeProf);
       const qs = `?${params.toString()}`;
-      const profTok = (() => { try { return sessionStorage.getItem(`tunlink_profile_token:${activeProf}`) || ''; } catch { return ''; } })();
       const stateTimer = setTimeout(() => stateCtrl.abort(), 12000);
       let res;
       try {
         res = await fetch(`/api/chat/state${qs}`, {
           cache: 'no-store',
           signal: stateCtrl.signal,
-          headers: {
-            'X-TunLink-Memory-Profile': activeProf,
-            ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {})
-          }
+          headers: getChatProfileHeaders(activeProf)
         });
       } finally {
         clearTimeout(stateTimer);
@@ -1073,19 +1086,35 @@ async function fetchChatState({ force = false, seq = profileSwitchSeq, expectedP
       if (res.status === 401) {
         const errData = await res.clone().json().catch(() => null);
         if (errData?.code === 'PROFILE_LOCKED') {
-          showToast(`🔒 Profile "${errData.profile || activeProf}" đang khóa mật khẩu.`);
-          const pw = window.prompt(`Profile "${errData.profile || activeProf}" đang khóa mật khẩu. Nhập mật khẩu để mở khóa:`);
+          const targetSlug = String(errData.profile || activeProf).trim().toLowerCase();
+          showToast(`🔒 Profile "${targetSlug}" đang khóa mật khẩu.`);
+          const pw = window.prompt(`Profile "${targetSlug}" đang khóa mật khẩu. Nhập mật khẩu để mở khóa:`);
           if (pw) {
-            const uRes = await fetch(`/api/memory/profiles/${encodeURIComponent(errData.profile || activeProf)}/unlock`, {
+            const clientId = window.TunLinkProfileSession?.getClientId?.() || '';
+            const uRes = await fetch(`/api/memory/profiles/${encodeURIComponent(targetSlug)}/unlock`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ password: pw })
+              headers: {
+                'Content-Type': 'application/json',
+                ...(clientId ? { 'X-TunLink-Client-Id': clientId } : {})
+              },
+              body: JSON.stringify({ password: pw, clientId })
             });
             const uData = await safeReadJson(uRes);
             if (uRes.ok && uData?.ok && uData.token) {
-              try { sessionStorage.setItem(`tunlink_profile_token:${(errData.profile || activeProf).toLowerCase()}`, uData.token); } catch {}
+              if (window.TunLinkProfileSession?.setSession) {
+                window.TunLinkProfileSession.setSession({
+                  swarmKey: chatProfilesState?.activeSwarmId || 'local',
+                  profile: targetSlug,
+                  token: uData.token,
+                  isLocked: true,
+                  expiresAt: uData.expiresAt || 0,
+                  silent: true
+                });
+              } else {
+                try { sessionStorage.setItem(`tunlink_profile_token:${targetSlug}`, uData.token); } catch {}
+              }
               if (chatFetchInFlight === runPromise) chatFetchInFlight = null;
-              return fetchChatState({ force: true, seq: reqSeq, expectedProfile: activeProf });
+              return fetchChatState({ force: true, seq: reqSeq, expectedProfile: targetSlug });
             }
             showToast(`❌ ${uData?.error || 'Mật khẩu không đúng.'}`);
           }
@@ -1320,10 +1349,11 @@ async function clearChatContextNow() {
   if (clearBtn) clearBtn.disabled = true;
   if (popBtn) popBtn.disabled = true;
   try {
+    const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/context/clear', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conversationId: activeConversationId || '' })
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
+      body: JSON.stringify({ conversationId: activeConversationId || '', profileSlug: activeProf })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data?.ok) {
@@ -4549,13 +4579,11 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false,
 
   try {
     const activeProf = getActiveChatMemoryProfile();
-    const profTok = (() => { try { return sessionStorage.getItem(`tunlink_profile_token:${activeProf.toLowerCase()}`) || ''; } catch { return ''; } })();
     const res = await fetch('/api/chat/send', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-TunLink-Memory-Profile': activeProf,
-        ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {})
+        ...getChatProfileHeaders(activeProf)
       },
       body: JSON.stringify({
         text,
@@ -6799,7 +6827,7 @@ window.togglePinConversation = async function (convId) {
     const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/update', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
       body: JSON.stringify({ conversationId: convId, pinned: !conv.pinned, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
@@ -6820,7 +6848,7 @@ window.toggleStarConversation = async function (convId) {
     const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/update', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
       body: JSON.stringify({ conversationId: convId, starred: !conv.starred, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
@@ -6839,11 +6867,10 @@ window.toggleShareConversation = async function (convId) {
   if (!conv) return;
   const nextShared = !conv.is_shared_with_project;
   const activeProf = getActiveChatMemoryProfile();
-  const profTok = (() => { try { return sessionStorage.getItem(`tunlink_profile_token:${activeProf.toLowerCase()}`) || ''; } catch { return ''; } })();
   try {
     const res = await fetch('/api/chat/conversations/update', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf, ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {}) },
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
       body: JSON.stringify({ conversationId: convId, is_shared_with_project: nextShared, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
@@ -6865,7 +6892,7 @@ window.toggleArchiveConversation = async function (convId) {
     const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/update', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
       body: JSON.stringify({ conversationId: convId, archived: nextArchived, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
@@ -6923,7 +6950,7 @@ window.commitInlineRenameConversation = async function (convId, newTitleRaw) {
     const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/rename', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
       body: JSON.stringify({ conversationId: convId, title: clean, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
@@ -6947,7 +6974,7 @@ window.autoTitleConversationAction = async function (convId) {
     const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/auto-title', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
       body: JSON.stringify({ conversationId: convId, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
@@ -6963,7 +6990,9 @@ window.autoTitleConversationAction = async function (convId) {
 window.copyConversationMarkdown = async function (convId) {
   closeConvActionMenu();
   try {
-    const res = await fetch(`/api/chat/conversations/export?conversationId=${encodeURIComponent(convId)}`);
+    const res = await fetch(`/api/chat/conversations/export?conversationId=${encodeURIComponent(convId)}`, {
+      headers: getChatProfileHeaders(getActiveChatMemoryProfile())
+    });
     const data = await safeReadJson(res);
     if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không sao chép được'}`);
     const ok = await window.tunlinkCopyText(data.markdown || '');
@@ -6977,7 +7006,9 @@ window.copyConversationMarkdown = async function (convId) {
 window.downloadConversationMarkdown = async function (convId) {
   closeConvActionMenu();
   try {
-    const res = await fetch(`/api/chat/conversations/export?conversationId=${encodeURIComponent(convId)}`);
+    const res = await fetch(`/api/chat/conversations/export?conversationId=${encodeURIComponent(convId)}`, {
+      headers: getChatProfileHeaders(getActiveChatMemoryProfile())
+    });
     const data = await safeReadJson(res);
     if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không xuất được file'}`);
     const blob = new Blob([data.markdown || ''], { type: 'text/markdown;charset=utf-8' });
@@ -7039,7 +7070,7 @@ window.confirmMoveConversation = async function (hostNodeId, projectId, projectN
     const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/move', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
       body: JSON.stringify({ conversationId: convId, hostNodeId, projectId, projectName, nodeName, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
@@ -7102,10 +7133,9 @@ window.createNewConversation = async function (hostNodeId = '', projectId = '') 
   try {
     const projInfo = buildUnifiedProjects(chatState?.roster || []).find((p) => p.hostNodeId === hostNodeId && p.projectId === projectId);
     const activeProf = getActiveChatMemoryProfile();
-    const profTok = (() => { try { return sessionStorage.getItem(`tunlink_profile_token:${activeProf.toLowerCase()}`) || ''; } catch { return ''; } })();
     const res = await fetch('/api/chat/conversations/create', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf, ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {}) },
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
       body: JSON.stringify({
         hostNodeId,
         projectId,
@@ -7159,7 +7189,7 @@ window.renameConversationPrompt = async function (convId, oldTitle) {
     const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/rename', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
       body: JSON.stringify({ conversationId: convId, title: nextTitle.trim(), profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
@@ -7178,7 +7208,7 @@ window.deleteConversationItem = async function (convId, title) {
     const activeProf = getActiveChatMemoryProfile();
     const res = await fetch('/api/chat/conversations/delete', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf },
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
       body: JSON.stringify({ conversationId: convId, profileSlug: activeProf })
     });
     const data = await safeReadJson(res);
@@ -7221,10 +7251,9 @@ window.selectWorkspaceProject = async function (hostNodeId, projectId) {
   } else {
     try {
       const activeProf = getActiveChatMemoryProfile();
-      const profTok = (() => { try { return sessionStorage.getItem(`tunlink_profile_token:${activeProf.toLowerCase()}`) || ''; } catch { return ''; } })();
       const res = await fetch('/api/chat/conversations/create', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-TunLink-Memory-Profile': activeProf, ...(profTok ? { 'X-TunLink-Profile-Token': profTok } : {}) },
+        headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
         body: JSON.stringify({ hostNodeId, projectId, title: 'Hội thoại mới', profileSlug: activeProf, profileId: activeProf, memoryProfile: activeProf })
       });
       const data = await safeReadJson(res);
@@ -9929,16 +9958,44 @@ function saveChatMemoryProfile(swarmKey, slug) {
   const clean = String(slug || 'default').trim().toLowerCase() || 'default';
   currentProfileSlug = clean;
   chatProfilesState.activeProfile = clean;
+  if (window.TunLinkProfileSession?.setSession) {
+    const curTok = window.TunLinkProfileSession.getToken(clean, swarmKey || 'local');
+    const curSess = window.TunLinkProfileSession.getSession(swarmKey || 'local');
+    const sameSlug = curSess && curSess.activeProfile === clean;
+    window.TunLinkProfileSession.setSession({
+      swarmKey: swarmKey || 'local',
+      profile: clean,
+      token: sameSlug ? curTok : '',
+      isLocked: sameSlug ? Boolean(curSess?.isLocked) : false,
+      expiresAt: sameSlug ? (Number(curSess?.expiresAt) || 0) : 0,
+      silent: true
+    });
+    return;
+  }
   try {
     if (swarmKey) localStorage.setItem(`tunlink_mcp_memory_profile::${swarmKey}`, clean);
     localStorage.setItem('tunlink_mcp_memory_profile', clean);
   } catch {}
 }
 
-function switchChatProfile(rawSlug, { silent = false } = {}) {
+async function switchChatProfile(rawSlug, { silent = false, skipServerSwitch = false } = {}) {
+  const prev = getActiveChatMemoryProfile();
   const next = String(rawSlug || 'default').trim().toLowerCase() || 'default';
-  saveChatMemoryProfile(chatProfilesState.activeSwarmId, next);
+  const swarmKey = chatProfilesState.activeSwarmId || 'local';
   const sel = document.getElementById('hdr-chat-profile');
+  if (!skipServerSwitch && window.TunLinkProfileSession?.switchProfile) {
+    const swOut = await window.TunLinkProfileSession.switchProfile(next, {
+      swarmKey,
+      silent: true,
+      promptPassword: (ctx) => window.prompt(`${ctx?.error ? ctx.error + '\n' : ''}Profile "${ctx?.profile || next}" đang khóa mật khẩu. Nhập mật khẩu để mở khóa:`)
+    });
+    if (!swOut?.ok) {
+      if (sel) sel.value = prev;
+      if (!swOut?.cancelled && swOut?.error) showToast(`❌ ${swOut.error}`);
+      return false;
+    }
+  }
+  saveChatMemoryProfile(swarmKey, next);
   if (sel) {
     if (!Array.from(sel.options || []).some((o) => o.value === next)) {
       const opt = document.createElement('option');
@@ -9978,7 +10035,8 @@ function switchChatProfile(rawSlug, { silent = false } = {}) {
     stream.innerHTML = `<div class="chat-loading-profile" style="padding:28px 18px;text-align:center;color:var(--text-muted,#94a3b8);font-size:0.92rem;">⏳ Đang tải hội thoại của Profile <strong>${escapeHtml(prof?.name || next)}</strong>...</div>`;
   }
   renderWorkspaceTree(chatState?.roster || [], []);
-  return fetchChatState({ force: true, seq: mySeq, expectedProfile: next });
+  await fetchChatState({ force: true, seq: mySeq, expectedProfile: next });
+  return true;
 }
 window.__tunlinkSwitchChatProfile = switchChatProfile;
 
@@ -10005,21 +10063,26 @@ function renderChatProfileSelector() {
 
 async function loadChatMemoryProfiles() {
   try {
-    const res = await fetch('/api/memory/profiles', { cache: 'no-store' });
+    const res = await fetch('/api/memory/profiles', { cache: 'no-store', headers: getChatProfileHeaders() });
     const data = await safeReadJson(res);
     if (!res.ok || !data?.ok || !Array.isArray(data.profiles)) return;
     const swarmKey = data.activeSwarmId || 'local';
     chatProfilesState.activeSwarmId = swarmKey;
     chatProfilesState.profiles = data.profiles;
     let saved = 'default';
-    try {
-      saved = localStorage.getItem(`tunlink_mcp_memory_profile::${swarmKey}`) ||
-        localStorage.getItem('tunlink_mcp_memory_profile') ||
-        'default';
-    } catch {}
+    if (window.TunLinkProfileSession?.getActiveProfile) {
+      saved = window.TunLinkProfileSession.getActiveProfile(swarmKey);
+    } else {
+      try {
+        saved = localStorage.getItem(`tunlink_mcp_memory_profile::${swarmKey}`) ||
+          localStorage.getItem('tunlink_mcp_memory_profile') ||
+          'default';
+      } catch {}
+    }
     chatProfilesState.activeProfile = data.profiles.some((p) => p.slug === saved)
       ? saved
       : (data.profiles[0]?.slug || 'default');
+    currentProfileSlug = chatProfilesState.activeProfile;
     renderChatProfileSelector();
   } catch {}
 }
@@ -10056,7 +10119,7 @@ async function packCurrentSkillsHarnessToProfile(btn) {
     }));
     const res = await fetch('/api/memory/profiles', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf.slug) },
       body: JSON.stringify({
         slug: activeProf.slug,
         name: activeProf.name || activeProf.slug,
@@ -10106,9 +10169,16 @@ function initSkillsRulesControls() {
     switchChatProfile(next);
   });
   window.addEventListener('tunlink:profile-changed', (e) => {
-    const next = String(e?.detail?.slug || 'default').trim().toLowerCase() || 'default';
+    const next = String(e?.detail?.slug || e?.detail?.profile || 'default').trim().toLowerCase() || 'default';
     if (next === currentProfileSlug && profileSwitchSeq > 0) return;
-    switchChatProfile(next);
+    switchChatProfile(next, { skipServerSwitch: true, silent: true });
+  });
+  window.addEventListener('tunlink:profile-session-changed', (e) => {
+    if (!e?.detail?.fromStorage) return;
+    const next = String(e?.detail?.slug || e?.detail?.profile || 'default').trim().toLowerCase() || 'default';
+    if (next !== currentProfileSlug) {
+      switchChatProfile(next, { skipServerSwitch: true, silent: true });
+    }
   });
   document.getElementById('btn-sr-pack-to-profile')?.addEventListener('click', (e) => packCurrentSkillsHarnessToProfile(e.currentTarget));
   document.getElementById('btn-open-skills-rules')?.addEventListener('click', () => openSkillsRulesModal('skills'));

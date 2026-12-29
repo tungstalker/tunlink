@@ -33746,6 +33746,9 @@ if (document.readyState === 'loading') {
   }
 
   function loadSavedProfileForSwarm(swarmKey) {
+    if (window.TunLinkProfileSession?.getActiveProfile) {
+      return window.TunLinkProfileSession.getActiveProfile(swarmKey);
+    }
     try {
       return localStorage.getItem(`tunlink_mcp_memory_profile::${swarmKey}`) ||
         localStorage.getItem('tunlink_mcp_memory_profile') ||
@@ -33756,10 +33759,31 @@ if (document.readyState === 'loading') {
   }
 
   function saveProfileForSwarm(swarmKey, slug) {
+    if (window.TunLinkProfileSession?.setSession) {
+      const curTok = window.TunLinkProfileSession.getToken(slug, swarmKey);
+      const curSess = window.TunLinkProfileSession.getSession(swarmKey);
+      const sameSlug = curSess && curSess.activeProfile === String(slug || 'default').trim().toLowerCase();
+      window.TunLinkProfileSession.setSession({
+        swarmKey,
+        profile: slug,
+        token: sameSlug ? curTok : '',
+        isLocked: sameSlug ? Boolean(curSess?.isLocked) : false,
+        expiresAt: sameSlug ? (Number(curSess?.expiresAt) || 0) : 0,
+        silent: true
+      });
+      return;
+    }
     try {
       localStorage.setItem(`tunlink_mcp_memory_profile::${swarmKey}`, slug);
       localStorage.setItem('tunlink_mcp_memory_profile', slug);
     } catch {}
+  }
+
+  function getMemAuthHeaders(slug = '') {
+    const target = slug || state.activeProfile || 'default';
+    return window.TunLinkProfileSession?.getAuthHeaders?.(target, state.activeSwarmKey || getCurrentSwarmKey())
+      || window.TunLinkProfileAuth?.getHeaders?.(target)
+      || {};
   }
 
   let state = {
@@ -34004,7 +34028,7 @@ if (document.readyState === 'loading') {
 
   async function loadProfiles() {
     try {
-      const res = await fetch('/api/memory/profiles');
+      const res = await fetch('/api/memory/profiles', { headers: getMemAuthHeaders() });
       const data = await safeReadJson(res);
       if (res.ok && data?.ok && Array.isArray(data.profiles)) {
         const swarmKey = data.activeSwarmId || getCurrentSwarmKey();
@@ -34068,12 +34092,30 @@ if (document.readyState === 'loading') {
 
   window.selectMcpMemoryProfile = async function (slug) {
     closeHeaderProfileMenu();
-    const next = String(slug || 'default').trim() || 'default';
+    const next = String(slug || 'default').trim().toLowerCase() || 'default';
+    const prev = state.activeProfile || 'default';
+    const swarmKey = state.activeSwarmKey || getCurrentSwarmKey();
+    if (window.TunLinkProfileSession?.switchProfile) {
+      const out = await window.TunLinkProfileSession.switchProfile(next, {
+        swarmKey,
+        promptPassword: (ctx) => window.TunLinkProfileAuth?.promptPasswordValue
+          ? window.TunLinkProfileAuth.promptPasswordValue(ctx)
+          : window.prompt(`${ctx?.error ? ctx.error + '\n' : ''}Nhập mật khẩu mở khóa profile "${ctx?.profile || next}":`)
+      });
+      if (!out?.ok) {
+        const sel = document.getElementById('mcp-mem-profile-select');
+        if (sel) sel.value = prev;
+        if (!out?.cancelled && out?.error) showToast(`❌ ${out.error}`);
+        return false;
+      }
+    }
     state.activeProfile = next;
-    saveProfileForSwarm(state.activeSwarmKey || getCurrentSwarmKey(), next);
+    saveProfileForSwarm(swarmKey, next);
     renderProfileBar();
     await Promise.all([loadConfig(), loadNamespaces(), loadEntries()]);
+    try { window.TunLinkBrainHub?.refresh?.(state.activeProfile); } catch {}
     showToast(`🧠 Đã chuyển sang Profile: ${getActiveProfileObj()?.name || next}`);
+    return true;
   };
 
   window.refreshHeaderMemoryProfiles = async function () {
@@ -34196,7 +34238,7 @@ if (document.readyState === 'loading') {
 
   async function loadConfig() {
     try {
-      const res = await fetch(`/api/memory/config${profileQs('?')}`);
+      const res = await fetch(`/api/memory/config${profileQs('?')}`, { headers: getMemAuthHeaders() });
       const data = await safeReadJson(res);
       if (res.ok && data?.ok) {
         renderConfigs(data);
@@ -34207,8 +34249,7 @@ if (document.readyState === 'loading') {
 
   async function loadNamespaces() {
     try {
-      const authHdrs = window.TunLinkProfileAuth?.getHeaders?.(state.activeProfile) || {};
-      const res = await fetch(`/api/memory/namespaces${profileQs('?')}`, { headers: authHdrs });
+      const res = await fetch(`/api/memory/namespaces${profileQs('?')}`, { headers: getMemAuthHeaders() });
       const data = await safeReadJson(res);
       if (res.ok && data?.ok) {
         renderNamespaceOptions(data.namespaces || []);
@@ -34229,8 +34270,7 @@ if (document.readyState === 'loading') {
     else params.set('include_drafts', '1');
     params.set('limit', '60');
     try {
-      const authHdrs = window.TunLinkProfileAuth?.getHeaders?.(state.activeProfile) || {};
-      const res = await fetch(`/api/memory/entries?${params.toString()}`, { headers: authHdrs });
+      const res = await fetch(`/api/memory/entries?${params.toString()}`, { headers: getMemAuthHeaders() });
       const data = await safeReadJson(res);
       if (res.status === 401 && data?.code === 'PROFILE_LOCKED') {
         const unlocked = await window.TunLinkProfileAuth?.promptUnlock?.(data.profile || state.activeProfile);
@@ -34298,11 +34338,27 @@ if (document.readyState === 'loading') {
     state.bound = true;
 
     document.getElementById('mcp-mem-profile-select')?.addEventListener('change', async (e) => {
-      const next = String(e.target?.value || 'default').trim() || 'default';
+      const next = String(e.target?.value || 'default').trim().toLowerCase() || 'default';
+      const prev = state.activeProfile || 'default';
+      const swarmKey = state.activeSwarmKey || getCurrentSwarmKey();
+      if (window.TunLinkProfileSession?.switchProfile) {
+        const out = await window.TunLinkProfileSession.switchProfile(next, {
+          swarmKey,
+          promptPassword: (ctx) => window.TunLinkProfileAuth?.promptPasswordValue
+            ? window.TunLinkProfileAuth.promptPasswordValue(ctx)
+            : window.prompt(`${ctx?.error ? ctx.error + '\n' : ''}Nhập mật khẩu mở khóa profile "${ctx?.profile || next}":`)
+        });
+        if (!out?.ok) {
+          if (e.target) e.target.value = prev;
+          if (!out?.cancelled && out?.error) showToast(`❌ ${out.error}`);
+          return;
+        }
+      }
       state.activeProfile = next;
-      saveProfileForSwarm(state.activeSwarmKey || getCurrentSwarmKey(), next);
+      saveProfileForSwarm(swarmKey, next);
       renderProfileBar();
       await Promise.all([loadConfig(), loadNamespaces(), loadEntries()]);
+      try { window.TunLinkBrainHub?.refresh?.(state.activeProfile); } catch {}
       showToast(`📁 Đã chuyển góc nhìn sang profile "${next}" (không ảnh hưởng phiên người khác).`);
     });
     document.getElementById('btn-mcp-prof-new')?.addEventListener('click', () => openProfileForm(null));
@@ -34372,7 +34428,7 @@ if (document.readyState === 'loading') {
       try {
         const res = await fetch(`/api/memory/profiles/${encodeURIComponent(active.slug)}`, {
           method: 'DELETE',
-          headers: window.TunLinkProfileAuth?.getHeaders?.(active.slug) || {}
+          headers: getMemAuthHeaders(active.slug)
         });
         const data = await safeReadJson(res);
         if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
@@ -34438,7 +34494,7 @@ if (document.readyState === 'loading') {
       try {
         const res = await fetch('/api/memory/profiles', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...(window.TunLinkProfileAuth?.getHeaders?.(payload.slug) || {}) },
+          headers: { 'Content-Type': 'application/json', ...getMemAuthHeaders(payload.slug) },
           body: JSON.stringify(payload)
         });
         const data = await safeReadJson(res);
@@ -34526,7 +34582,7 @@ if (document.readyState === 'loading') {
       try {
         const res = await fetch('/api/memory/upsert', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...(window.TunLinkProfileAuth?.getHeaders?.(state.activeProfile) || {}) },
+          headers: { 'Content-Type': 'application/json', ...getMemAuthHeaders(state.activeProfile) },
           body: JSON.stringify(payload)
         });
         const data = await safeReadJson(res);
@@ -34548,7 +34604,7 @@ if (document.readyState === 'loading') {
         try {
           const res = await fetch('/api/memory/approve', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...(window.TunLinkProfileAuth?.getHeaders?.(state.activeProfile) || {}) },
+            headers: { 'Content-Type': 'application/json', ...getMemAuthHeaders(state.activeProfile) },
             body: JSON.stringify({ id, profile: state.activeProfile || 'default' })
           });
           const data = await safeReadJson(res);
@@ -34574,7 +34630,7 @@ if (document.readyState === 'loading') {
         try {
           const res = await fetch(`/api/memory/entries/${encodeURIComponent(id)}${profileQs('?')}`, {
             method: 'DELETE',
-            headers: window.TunLinkProfileAuth?.getHeaders?.(state.activeProfile) || {}
+            headers: getMemAuthHeaders(state.activeProfile)
           });
           const data = await safeReadJson(res);
           if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || `HTTP ${res.status}`}`);
