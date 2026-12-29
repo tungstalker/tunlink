@@ -96,7 +96,9 @@ import {
   NodeConcurrencyQueue,
   rankLocalFailoverNodes,
   formatFailoverTrail,
-  extractCleanSubtaskTitle
+  extractCleanSubtaskTitle,
+  shouldAutoFanOut,
+  enforceHonestPartialFailureSummary
 } from './swarm-stability-guards.mjs';
 
 import {
@@ -2393,7 +2395,7 @@ export class SwarmOrchestrator {
     return null;
   }
 
-  async runParallelFanOut({ rootTaskId = '', instruction = '', subtasks = null, from = 'AI Agent', swarmId = '', subtaskTimeoutMs = 180_000, engine = 'auto', wantsLocalPrivacy = false, pinLocal = false } = {}) {
+  async runParallelFanOut({ rootTaskId = '', instruction = '', subtasks = null, from = 'AI Agent', swarmId = '', subtaskTimeoutMs = 180_000, engine = 'auto', wantsLocalPrivacy = false, pinLocal = false, explicitFanOut = false } = {}) {
     const rid = rootTaskId || `fanout-${crypto.randomBytes(4).toString('hex')}`;
     const cfg = this.getConfig() || {};
     const allNodes = await this.getLinkedNodes();
@@ -2408,7 +2410,15 @@ export class SwarmOrchestrator {
     let plan = callerExplicit ? subtasks.filter((s) => s && (s.prompt || s.instruction || s.title)) : [];
     let decomposedBy = plan.length > 0 ? 'caller' : 'none';
 
-    if (plan.length === 0 && instruction) {
+    if (plan.length === 0 && instruction && !shouldAutoFanOut(instruction, { explicitFanOut })) {
+      plan = [{
+        id: 's1',
+        title: extractCleanSubtaskTitle(instruction, 'Primary task'),
+        weight: classifyTaskWeight(instruction),
+        prompt: instruction
+      }];
+      decomposedBy = 'single-unified';
+    } else if (plan.length === 0 && instruction) {
       const plannerPick = pickBalancedNodeForTask(
         roster,
         { instruction, explicitWeight: 'heavy' },
@@ -2691,6 +2701,11 @@ export class SwarmOrchestrator {
           });
 
           const isTimeoutAbort = err?.code === 'FANOUT_SUBTASK_TIMEOUT' || subCtrl.signal.aborted;
+          const subFailTrail = String(
+            err?.failoverTrail
+            || (Array.isArray(err?.failoverSteps) && err.failoverSteps.length > 0 ? formatFailoverTrail(err.failoverSteps) : '')
+            || formatFailoverTrail([useAutoApi ? `API[${isTimeoutAbort ? 'timeout' : 'err'}]` : `Local[${targetNodeName}:${isTimeoutAbort ? 'timeout' : 'err'}]`])
+          );
           const fallbackRoster = (!isTimeoutAbort && pick.node)
             ? filterFallbackRoster(roster, pick.node, firstErr)
             : [];
@@ -2823,7 +2838,8 @@ export class SwarmOrchestrator {
             inference_ms: inferenceMs,
             tokens: primaryRec.tokens,
             routingReason: pick.reason,
-            error: firstErr,
+            failoverTrail: subFailTrail,
+            error: `${firstErr} [${subFailTrail}]`,
             telemetry: primaryRec
           };
         } finally {
@@ -7097,12 +7113,13 @@ export class SwarmOrchestrator {
     // Large multi-part briefs are split into independent chunks, each chunk runs
     // on an idle Local AI node at the same time, then the lead AI merges them.
     // Any failure here falls back to the normal planner below.
-    if (isMapReduceEnabled() && job.mode !== 'direct' && !job.mapReduceTried) {
+    if (isMapReduceEnabled() && job.mode !== 'direct' && !job.mapReduceTried && shouldAutoFanOut(job.instruction, { explicitFanOut: Boolean(job.explicitFanOut) })) {
       job.mapReduceTried = true;
       try {
-        const dec = decomposeTask(job.instruction, { maxParts: mapReduceMaxParts(), multiNode: true });
+        const dec = decomposeTask(job.instruction, { maxParts: mapReduceMaxParts(), multiNode: true, explicitParallel: Boolean(job.explicitFanOut) });
+        const canUseApiMr = !job.intent?.wantsLocalPrivacy && this._hasHealthyExternalApi(roster);
         const localWorkers = roster.filter((r) => r.nodeId && r.ollamaAvailable && (r.models?.length || 0) > 0);
-        if (dec.parts.length >= 2 && localWorkers.length > 0) {
+        if (dec.parts.length >= 2 && (localWorkers.length > 0 || canUseApiMr)) {
           const heavyWorkers = [...localWorkers].filter((w) => (w.vramGb || 0) >= 12 || w.tier === 'heavy').sort((a, b) => (b.vramGb || 0) - (a.vramGb || 0));
           const lightWorkers = [...localWorkers].filter((w) => !heavyWorkers.includes(w)).sort((a, b) => (b.ramGb || 0) - (a.ramGb || 0));
           const sortedWorkers = [...heavyWorkers, ...lightWorkers];
@@ -7145,13 +7162,17 @@ export class SwarmOrchestrator {
                 `${Math.round((ev.durationMs || 0) / 1000)}s`
               );
             },
-            runTask: async (part, index) => {
-              const worker = workerForIndex(index);
-              const res = await this.callNodeAi({
+            runTask: async (part, index, { signal: taskSignal } = {}) => {
+              const worker = workerForIndex(index) || roster[0] || { nodeId: cfg.nodeId, nodeName: cfg.nodeName, models: [] };
+              const effSignal = taskSignal || jobAbort?.signal || null;
+              const useAuto = canUseApiMr;
+              const gpuLimit = Math.max(1, Number(worker.ollamaNumParallel || process.env.OLLAMA_NUM_PARALLEL || 1));
+              const invoke = () => this.callNodeAi({
                 targetNodeId: worker.nodeId,
-                engine: 'local-ai',
-                model: worker.activeModel || worker.models?.[0] || '',
-                signal: jobAbort?.signal || null,
+                engine: useAuto ? 'auto' : 'local-ai',
+                model: useAuto ? '' : (worker.activeModel || worker.models?.[0] || ''),
+                wantsLocalPrivacy: Boolean(job.intent?.wantsLocalPrivacy),
+                signal: effSignal,
                 onDelta: () => this.touchJobActivity(job),
                 messages: [
                   { role: 'system', content: 'Bạn là worker trong swarm TunLink. Chỉ xử lý phần được giao, trả lời tiếng Việt, súc tích và nêu rõ kết luận.' },
@@ -7159,55 +7180,79 @@ export class SwarmOrchestrator {
                 ],
                 prompt: part.instruction
               });
-              return String(res?.reply || '');
+              try {
+                const res = useAuto
+                  ? await invoke()
+                  : await this.nodeGpuQueue.run(worker.nodeId, gpuLimit, invoke, { signal: effSignal });
+                return {
+                  output: String(res?.reply || ''),
+                  failoverTrail: res?.failoverTrail || '',
+                  nodeName: res?.nodeName || worker.nodeName,
+                  engine: res?.engine || (useAuto ? 'auto' : 'local-ai'),
+                  model: res?.model || ''
+                };
+              } catch (err) {
+                if (err && typeof err === 'object' && !err.failoverTrail) {
+                  err.failoverTrail = formatFailoverTrail([
+                    useAuto ? 'API[err]' : `Local[${worker.nodeName}:err]`
+                  ]);
+                }
+                throw err;
+              }
             }
           });
 
           const partials = mr.results.filter((r) => r.ok).map((r) => `### ${r.task.title}\n${r.output}`).join('\n\n');
-          let finalText = mr.summary;
-          try {
-            const lead = job.leadAi;
-            const synth = await this.callNodeAi({
-              targetNodeId: lead.nodeId,
-              engine: lead.engine,
-              model: lead.model,
-              signal: jobAbort?.signal || null,
-              onDelta: () => this.touchJobActivity(job),
-              messages: [
-                { role: 'system', content: 'Bạn là AI tổng hợp của TunLink. Gộp các kết quả thành một câu trả lời hoàn chỉnh, loại bỏ trùng lặp, giữ chi tiết kỹ thuật quan trọng.' },
-                { role: 'user', content: `Yêu cầu gốc:\n${job.instruction}\n\nKết quả từng phần:\n${partials}\n\nHãy tổng hợp thành câu trả lời cuối.` }
-              ],
-              prompt: `Tổng hợp kết quả map-reduce cho yêu cầu: ${job.instruction.slice(0, 400)}`
-            });
-            if (synth?.reply) finalText = synth.reply;
-          } catch {}
-
-          const failedNote = mr.failed > 0
-            ? `\n\n⚠️ ${mr.failed}/${mr.total} phần lỗi: ${mr.failures.map((f) => `${f.title || f.id}${f.error ? ` (${f.error})` : ''}`).join(', ')}`
+          const failureContext = mr.failed > 0
+            ? `\n\nDANH SÁCH PHẦN LỖI (${mr.failed}/${mr.total}):\n${mr.failures.map((f) => `- ${f.title || f.id}: ${f.error}${f.failoverTrail ? ` [${f.failoverTrail}]` : ''}`).join('\n')}`
             : '';
+          let finalText = mr.summary;
+          if (mr.succeeded > 0) {
+            try {
+              const lead = job.leadAi;
+              const synth = await this.callNodeAi({
+                targetNodeId: lead.nodeId,
+                engine: lead.engine,
+                model: lead.model,
+                signal: jobAbort?.signal || null,
+                onDelta: () => this.touchJobActivity(job),
+                messages: [
+                  { role: 'system', content: 'Bạn là AI tổng hợp của TunLink. Gộp các kết quả thành một câu trả lời hoàn chỉnh, loại bỏ trùng lặp, giữ chi tiết kỹ thuật quan trọng. TUYỆT ĐỐI KHÔNG kết luận hệ thống ổn định hoặc hoàn thành toàn bộ khi có phần lỗi.' },
+                  { role: 'user', content: `Yêu cầu gốc:\n${job.instruction}\n\nKết quả từng phần:\n${partials}${failureContext}\n\nHãy tổng hợp thành câu trả lời cuối trung thực.` }
+                ],
+                prompt: `Tổng hợp kết quả map-reduce cho yêu cầu: ${job.instruction.slice(0, 400)}`
+              });
+              if (synth?.reply) finalText = synth.reply;
+            } catch {}
+          }
+
           const mrAllFailed = mr.total > 0 && mr.failed >= mr.total;
           const mrFinalStatus = mrAllFailed ? 'error' : (mr.failed > 0 ? 'warning' : 'done');
+          const honestMr = enforceHonestPartialFailureSummary({
+            summary: mrAllFailed ? '' : finalText,
+            failedParts: mr.failures,
+            totalParts: mr.total
+          });
           job.status = mrFinalStatus;
           job.planSummary = dec.reason;
           job.subtasks = mr.results.map((r) => {
-            const worker = workerForIndex(r.index);
+            const worker = workerForIndex(r.index) || { nodeId: '', nodeName: '', activeModel: '', models: [] };
             return {
               id: r.task.id,
               title: r.task.title,
               role: 'map',
               status: r.ok ? 'done' : 'error',
               nodeId: worker.nodeId,
-              nodeName: worker.nodeName,
-              engine: 'local-ai',
-              model: worker.activeModel || worker.models?.[0] || '',
+              nodeName: r.nodeName || worker.nodeName,
+              engine: r.engine || (canUseApiMr ? 'auto' : 'local-ai'),
+              model: r.model || worker.activeModel || worker.models?.[0] || '',
               output: String(r.output || '').slice(0, 4000),
               error: r.error || '',
+              ...(r.failoverTrail ? { failoverTrail: r.failoverTrail } : {}),
               durationMs: r.durationMs
             };
           });
-          job.finalSummary = mrAllFailed
-            ? `❌ **Swarm không hoàn thành được phần nào (0/${mr.total} phần xong).**${failedNote}`
-            : `${finalText}${failedNote}`;
+          job.finalSummary = mr.failed > 0 ? honestMr.summary : finalText;
           job.finishedAt = new Date().toISOString();
           this._setWorkflowStage(job, 'execute', mrAllFailed ? 'error' : 'done');
           this._setWorkflowStage(job, 'sync', 'skipped');
@@ -8685,8 +8730,21 @@ export class SwarmOrchestrator {
       lines.push('', `🧪 **Kiểm tra:**\n\`\`\`\n${job.verifyOutput.slice(0, 800)}\n\`\`\``);
     }
 
-    job.status = finalStatus;
-    job.finalSummary = lines.join('\n');
+    const failedSubs = (job.subtasks || []).filter((s) => s && s.status === 'error');
+    const failedCmds = (job.subtasks || []).flatMap((s) => (
+      Array.isArray(s?.commandOutputs)
+        ? s.commandOutputs.filter((c) => c && Number(c.exitCode) !== 0).map((c) => ({ command: c.command, exitCode: c.exitCode, output: c.output }))
+        : []
+    ));
+    const rawWaveSummary = lines.join('\n');
+    const honestWave = enforceHonestPartialFailureSummary({
+      summary: rawWaveSummary,
+      failedParts: failedSubs.map((s) => ({ title: s.title, id: s.id, error: s.error || s.selfHealSummary || 'failed', failoverTrail: s.failoverTrail || '' })),
+      failedCommands: failedCmds,
+      totalParts: (job.subtasks || []).length
+    });
+    job.status = (failedSubs.length > 0 || failedCmds.length > 0) && finalStatus === 'done' ? 'warning' : finalStatus;
+    job.finalSummary = honestWave.enforced ? honestWave.summary : rawWaveSummary;
     job.finishedAt = new Date().toISOString();
     this._setWorkflowStage(job, 'done', finalStatus === 'error' ? 'error' : 'done');
     this.saveJobs();

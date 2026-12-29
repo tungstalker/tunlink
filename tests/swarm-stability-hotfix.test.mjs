@@ -10,10 +10,13 @@ import {
   normalizeFanOutSubtasks,
   NodeConcurrencyQueue,
   validateAiShellCommand,
+  resolveEffectiveShellCwd,
+  shouldAutoFanOut,
+  enforceHonestPartialFailureSummary,
   rankLocalFailoverNodes,
   formatFailoverTrail
 } from '../src/swarm-stability-guards.mjs';
-import { decomposeTask } from '../src/task-decomposer.mjs';
+import { decomposeTask, isDecomposable, runMapReduce } from '../src/task-decomposer.mjs';
 import { ActivityMatrix } from '../src/activity-matrix.mjs';
 import { runShell, runShellWithProgress } from '../src/executor.mjs';
 import { AiPoolManager } from '../src/ai-pool.mjs';
@@ -445,5 +448,92 @@ describe('4. 3-Tier failover chain (Rotating API -> Primary Local -> Secondary L
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('5. 19:41 Regression Guards (No Spec Shredding, MapReduce FailoverTrail, Git CWD, Honest Partial Failure)', () => {
+  it('blocks auto fan-out on structured Prompt 1 audit/rule headings', () => {
+    const prompt1 = [
+      'Tổng kiểm tra lỗi TunLink trên dự án tunlink.',
+      '',
+      '### Nguyên tắc bắt buộc',
+      '- **CHỈ ĐỌC, CHẠY TEST CÔ LẬP VÀ BÁO CÁO** — tuyệt đối không sửa mã nguồn và không restart server chính.',
+      '- **Tận dụng tối đa cụm máy theo chế độ AI Tự động** để kiểm chứng Backend, Swarm và giao diện Mobile trên SM-M307F, SM-A566B.',
+      '',
+      '### 5 hạng mục kiểm tra',
+      '- **Kiến trúc & Ranh giới:** chạy node scripts/check-boundaries.mjs --strict và xác nhận 0 deep-import, 0 circular import.',
+      '- **Git status:** xác nhận trạng thái nhánh hiện tại mà không làm bẩn workspace.'
+    ].join('\n');
+
+    assert.equal(isDecomposable(prompt1, { multiNode: true }), false);
+    assert.equal(decomposeTask(prompt1, { multiNode: true }).parts.length, 0);
+    assert.equal(shouldAutoFanOut(prompt1), false);
+    assert.equal(shouldAutoFanOut(prompt1, { explicitFanOut: true }), false);
+  });
+
+  it('allows explicit parallel independent task list when no rule/audit structure exists', () => {
+    const parallelPrompt = [
+      'Hãy chạy song song các tác vụ độc lập sau trên nhiều máy:',
+      '- Tóm tắt toàn bộ nhật ký hiệu năng ngày hôm qua của dịch vụ API cổng 8080 và xuất bảng ngắn gọn.',
+      '- Tạo danh sách 5 trường hợp kiểm thử đơn vị cho module tính toán chi phí vận chuyển quốc tế.'
+    ].join('\n');
+
+    assert.equal(shouldAutoFanOut(parallelPrompt, { explicitFanOut: true }), true);
+    assert.equal(isDecomposable(parallelPrompt, { multiNode: true, explicitParallel: true }), true);
+    assert.ok(decomposeTask(parallelPrompt, { multiNode: true, explicitParallel: true }).parts.length >= 2);
+  });
+
+  it('aborts timed-out runMapReduce tasks and preserves failoverTrail on failure', async () => {
+    let sawAbort = false;
+    const mr = await runMapReduce({
+      tasks: [{ id: 'm1', title: 'Slow audit part' }],
+      taskTimeoutMs: 40,
+      runTask: async (_task, _idx, { signal }) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          sawAbort = true;
+          const e = new Error('timed out via signal');
+          e.failoverTrail = 'API[gemini:429] → Local[tun-ubun-3080:timeout]';
+          reject(e);
+        }, { once: true });
+      })
+    });
+    assert.equal(mr.failed, 1);
+    assert.equal(sawAbort, true);
+    assert.equal(mr.failures[0].failoverTrail, 'API[gemini:429] → Local[tun-ubun-3080:timeout]');
+  });
+
+  it('blocks git status in non-repo cwd and redirects via resolveEffectiveShellCwd', () => {
+    const nonGit = makeTempDir('tunlink-nongit-');
+    try {
+      const chk = validateAiShellCommand('git status', nonGit);
+      assert.equal(chk.ok, false);
+      assert.equal(chk.code, 'GIT_NOT_A_REPO');
+      const resolved = resolveEffectiveShellCwd('git status', nonGit, [process.cwd()]);
+      assert.equal(resolved.redirected, true);
+      assert.equal(resolved.cwd, process.cwd());
+      assert.equal(validateAiShellCommand('git status', resolved.cwd).ok, true);
+    } finally {
+      fs.rmSync(nonGit, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces honest PARTIAL_FAILURE summary instead of fake all-clear text', () => {
+    const res = enforceHonestPartialFailureSummary({
+      summary: 'Hệ thống vận hành ổn định, không phát hiện lỗi.\nChi tiết khác giữ nguyên.',
+      totalParts: 4,
+      failedParts: [
+        { title: 'Kiến trúc & Ranh giới', error: 'timeout 180000ms', failoverTrail: 'API[exhausted] → Local[tun-ubun-3080:timeout]' }
+      ],
+      failedCommands: [
+        { command: 'git status', exitCode: 128, output: 'not a git repository' }
+      ]
+    });
+    assert.equal(res.status, 'partial_failure');
+    assert.equal(res.enforced, true);
+    assert.match(res.summary, /^⚠️ \*\*PARTIAL_FAILURE\*\*/);
+    assert.ok(!/không phát hiện lỗi/i.test(res.summary));
+    assert.match(res.summary, /Kiến trúc & Ranh giới/);
+    assert.match(res.summary, /API\[exhausted\] → Local\[tun-ubun-3080:timeout\]/);
+    assert.match(res.summary, /git status.*exit 128/);
   });
 });

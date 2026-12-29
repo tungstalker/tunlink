@@ -14,8 +14,31 @@ import { ZeroLeakSlotManager } from './slot-manager.mjs';
 import {
   extractCleanSubtaskTitle,
   isDegenerateSubtaskText,
-  stripMarkdownForLength
+  stripMarkdownForLength,
+  isRuleSectionHeading,
+  isStructuredAuditOrSpecPrompt,
+  shouldAutoFanOut
 } from './swarm-stability-guards.mjs';
+
+const RULE_BULLET_RE = /^\*{0,2}(?:CHỈ ĐỌC|KHÔNG ĐƯỢC|TUYỆT ĐỐI|BẮT BUỘC|LƯU Ý)\b/i;
+
+function extractNonRuleBullets(text = '') {
+  const out = [];
+  let inRuleSection = false;
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (/^#{1,6}\s+/.test(trimmed)) {
+      inRuleSection = isRuleSectionHeading(trimmed);
+      continue;
+    }
+    const m = trimmed.match(BULLET_RE);
+    if (!m || !m[1]) continue;
+    if (inRuleSection || RULE_BULLET_RE.test(m[1].trim())) continue;
+    out.push(m[1]);
+  }
+  return out;
+}
 
 function envFlag(name, fallback = false) {
   const raw = process.env[name];
@@ -73,12 +96,13 @@ export function classifyPartWeight(text = '') {
   return lower.length >= 280 ? 'heavy' : 'light';
 }
 
-export function isDecomposable(instruction = '', { minChars = 700, minParts = 2, multiNode = false } = {}) {
+export function isDecomposable(instruction = '', { minChars = 700, minParts = 2, multiNode = false, explicitParallel = false } = {}) {
   const text = String(instruction || '').trim();
   const effectiveMinChars = multiNode ? Math.min(minChars, 180) : minChars;
   if (text.length < effectiveMinChars) return false;
-  const lines = text.split(/\r?\n/).filter((l) => l.trim());
-  const rawBullets = lines.map((l) => l.match(BULLET_RE)?.[1]).filter(Boolean);
+  if (isStructuredAuditOrSpecPrompt(text)) return false;
+  if (!shouldAutoFanOut(text, { explicitFanOut: explicitParallel })) return false;
+  const rawBullets = extractNonRuleBullets(text);
   const bullets = rawBullets.filter((b) => {
     const stripped = stripMarkdownForLength(b);
     return stripped.length >= 20 && !isDegenerateSubtaskText(b, { minRealChars: 20 });
@@ -112,9 +136,9 @@ function buildPart(index, total, title, body, context) {
   };
 }
 
-export function splitInstruction(instruction = '', { maxParts = 4, provenance = null } = {}) {
+export function splitInstruction(instruction = '', { maxParts = 4, provenance = null, explicitParallel = false } = {}) {
   const text = String(instruction || '').trim();
-  if (!text) return [];
+  if (!text || isStructuredAuditOrSpecPrompt(text)) return [];
   const rawLimit = provenance ? Math.min(POUW_MAX_FANOUT, Number(maxParts) || POUW_MAX_FANOUT) : (Number(maxParts) || 4);
   const limit = Math.max(2, Math.min(provenance ? POUW_MAX_FANOUT : 8, rawLimit));
   const nextDepth = provenance ? Number(provenance.depth || 0) + 1 : 0;
@@ -122,9 +146,7 @@ export function splitInstruction(instruction = '', { maxParts = 4, provenance = 
     return [];
   }
   const context = contextHeader(text);
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const bullets = lines
-    .map((l) => l.match(BULLET_RE)?.[1])
+  const bullets = extractNonRuleBullets(text)
     .filter((b) => b && !isDegenerateSubtaskText(b, { minRealChars: 40 }));
 
   let bodies = [];
@@ -191,7 +213,7 @@ export function splitInstruction(instruction = '', { maxParts = 4, provenance = 
   }));
 }
 
-export function decomposeTask(instruction = '', { maxParts = mapReduceMaxParts(), minChars = 700, multiNode = false, provenance = null } = {}) {
+export function decomposeTask(instruction = '', { maxParts = mapReduceMaxParts(), minChars = 700, multiNode = false, provenance = null, explicitParallel = false } = {}) {
   if (provenance) {
     const nextDepth = Number(provenance.depth || 0) + 1;
     const maxDepth = Math.min(POUW_MAX_DEPTH, Number(provenance.max_depth ?? POUW_MAX_DEPTH));
@@ -205,11 +227,14 @@ export function decomposeTask(instruction = '', { maxParts = mapReduceMaxParts()
       };
     }
   }
-  if (!isDecomposable(instruction, { minChars, multiNode })) {
-    return { enabled: isMapReduceEnabled(), parts: [], reason: 'Yêu cầu ngắn hoặc không có cấu trúc để chia nhỏ.' };
+  if (isStructuredAuditOrSpecPrompt(instruction)) {
+    return { enabled: isMapReduceEnabled(), parts: [], reason: 'Prompt là spec/audit có cấu trúc — chạy luồng single-lead bền bỉ thay vì fan-out.' };
+  }
+  if (!isDecomposable(instruction, { minChars, multiNode, explicitParallel })) {
+    return { enabled: isMapReduceEnabled(), parts: [], reason: 'Yêu cầu ngắn hoặc không yêu cầu chạy song song rõ ràng.' };
   }
   const effectiveMax = provenance ? Math.min(POUW_MAX_FANOUT, maxParts) : maxParts;
-  const parts = splitInstruction(instruction, { maxParts: effectiveMax, provenance });
+  const parts = splitInstruction(instruction, { maxParts: effectiveMax, provenance, explicitParallel });
   return {
     enabled: isMapReduceEnabled(),
     parts,
@@ -263,29 +288,61 @@ export async function runMapReduce({
 
   const runOne = async (task, index) => {
     const t0 = Date.now();
+    const taskCtrl = new AbortController();
+    const onParentAbort = () => taskCtrl.abort(signal?.reason || new Error('ABORTED'));
+    if (signal) {
+      if (signal.aborted) taskCtrl.abort(signal.reason || new Error('ABORTED'));
+      else signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+    let abortTimer = null;
+    if (Number(taskTimeoutMs) > 0) {
+      abortTimer = setTimeout(() => {
+        const tErr = new Error(`Phần "${task.title || task.id}" quá thời gian ${taskTimeoutMs}ms.`);
+        tErr.code = 'MAP_TIMEOUT';
+        taskCtrl.abort(tErr);
+      }, Number(taskTimeoutMs));
+    }
     try {
-      const output = await slots.run(
+      const rawOut = await slots.run(
         () => withTimeout(
-          Promise.resolve().then(() => runTask(task, index)),
+          Promise.resolve().then(() => runTask(task, index, { signal: taskCtrl.signal })),
           taskTimeoutMs,
           `Phần "${task.title || task.id}" quá thời gian ${taskTimeoutMs}ms.`
         ),
         { timeoutMs: taskTimeoutMs + 1500, owner: task.id || `part-${index + 1}` }
       );
-      const item = { task, index, ok: true, output, durationMs: Math.max(1, Date.now() - t0) };
+      const isObj = rawOut && typeof rawOut === 'object';
+      const output = isObj ? String(rawOut.output ?? '') : String(rawOut ?? '');
+      const failoverTrail = isObj ? String(rawOut.failoverTrail || '') : '';
+      const item = {
+        task,
+        index,
+        ok: true,
+        output,
+        ...(failoverTrail ? { failoverTrail } : {}),
+        ...(isObj && rawOut.nodeName ? { nodeName: rawOut.nodeName } : {}),
+        ...(isObj && rawOut.engine ? { engine: rawOut.engine } : {}),
+        ...(isObj && rawOut.model ? { model: rawOut.model } : {}),
+        durationMs: Math.max(1, Date.now() - t0)
+      };
       try { onProgress?.({ type: 'done', ...item }); } catch {}
       return item;
     } catch (err) {
+      const failoverTrail = String(err?.failoverTrail || (Array.isArray(err?.failoverSteps) ? err.failoverSteps.join(' → ') : '') || '');
       const item = {
         task,
         index,
         ok: false,
         output: '',
         error: String(err?.message || err).slice(0, 300),
+        ...(failoverTrail ? { failoverTrail } : {}),
         durationMs: Math.max(1, Date.now() - t0)
       };
       try { onProgress?.({ type: 'failed', ...item }); } catch {}
       return item;
+    } finally {
+      if (abortTimer) clearTimeout(abortTimer);
+      if (signal) signal.removeEventListener('abort', onParentAbort);
     }
   };
 
@@ -328,7 +385,7 @@ export async function runMapReduce({
     succeeded: succeeded.length,
     failed: failed.length,
     results,
-    failures: failed.map((r) => ({ id: r.task?.id, title: r.task?.title, error: r.error })),
+    failures: failed.map((r) => ({ id: r.task?.id, title: r.task?.title, error: r.error, ...(r.failoverTrail ? { failoverTrail: r.failoverTrail } : {}) })),
     summary,
     synthesisMode,
     durationMs: Math.max(1, Date.now() - startedAt),

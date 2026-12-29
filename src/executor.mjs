@@ -16,7 +16,7 @@ import { extractNasActionsFromReply } from './nas-webdav.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { assertPathWithinRealRoot } from './files.mjs';
 import { getWorkerFileCharBudget } from './routing/index.mjs';
-import { validateAiShellCommand } from './swarm-stability-guards.mjs';
+import { validateAiShellCommand, resolveEffectiveShellCwd } from './swarm-stability-guards.mjs';
 
 export { getWorkerFileCharBudget, validateAiShellCommand };
 import {
@@ -1992,7 +1992,8 @@ export async function runIsolatedWorkerSubtask({
               execReports.push(`🛡️ Đã chặn lệnh nguy hiểm: \`${cmdText}\``);
               continue;
             }
-            const shGuard = validateAiShellCommand(cmdText, cmdCwd);
+            const effCwd = resolveEffectiveShellCwd(cmdText, cmdCwd, [projectPath, workDir, process.cwd()]).cwd;
+            const shGuard = validateAiShellCommand(cmdText, effCwd);
             if (!shGuard.ok) {
               logs.push(shGuard.reason);
               execReports.push(shGuard.reason);
@@ -2010,7 +2011,7 @@ export async function runIsolatedWorkerSubtask({
             } catch {}
             const sh = await runShellWithProgress(
               cmdText,
-              cmdCwd,
+              effCwd,
               180000,
               nasTaskDir ? { TUNLINK_NAS_TASK_DIR: nasTaskDir } : null,
               {
@@ -2396,7 +2397,8 @@ export async function runIsolatedWorkerSubtask({
             sections.push(`🛡️ Đã chặn lệnh nguy hiểm: \`${cmdText}\``);
             continue;
           }
-          const shGuard = validateAiShellCommand(cmdText, shCwd);
+          const effCwd = resolveEffectiveShellCwd(cmdText, shCwd, [projectPath, workDir, process.cwd()]).cwd;
+          const shGuard = validateAiShellCommand(cmdText, effCwd);
           if (!shGuard.ok) {
             finalCode = 2;
             sections.push(shGuard.reason);
@@ -2410,7 +2412,7 @@ export async function runIsolatedWorkerSubtask({
           onProgress?.(`💻 Đang chạy: ${cmdText.slice(0, 80)}`);
           const shRes = await runShellWithProgress(
             cmdText,
-            shCwd,
+            effCwd,
             300000,
             nasTaskDir ? { TUNLINK_NAS_TASK_DIR: nasTaskDir } : null,
             {

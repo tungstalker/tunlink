@@ -12,8 +12,41 @@ const PLACEHOLDER_TAG_RE = /<([a-zA-Z][a-zA-Z0-9_.-]{1,48})>/g;
 const MUSTACHE_PLACEHOLDER_RE = /\{\{\s*([a-zA-Z_][a-zA-Z0-9_.-]*)\s*\}\}/g;
 const NPM_RUN_RE = /^(?:npm|pnpm|yarn)\s+run(?:\s+(?:--silent|-s))?\s+([a-zA-Z0-9:._/@-]+)(?:\s|$)/i;
 const CD_SEGMENT_RE = /^cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i;
+const GIT_REPO_CMD_RE = /^git\s+(?!init\b|clone\b|help\b|--version\b|-v\b)[a-z]/i;
 const WEAK_MODEL_RE = /(?:^|[^0-9])(0\.5|1|1\.5|2|3|4)b(?:[^0-9a-z]|$)/i;
 const STRONG_MODEL_RE = /(?:^|[^0-9])(7|8|9|12|14|20|22|24|27|30|32|35|70|72)b(?:[^0-9a-z]|$)/i;
+const RULE_SECTION_KW_RE = /(nguyên tắc|quy tắc|ràng buộc|đầu ra|kiểm tra|bắt buộc|lưu ý|hạng mục|tiêu chí|quy trình|yêu cầu|phạm vi|bàn giao|rules?|constraints?|requirements?|outputs?|checklist|guidelines?|scope|deliverables?)/i;
+const PARALLEL_INTENT_RE = /(chạy song song|fan-?out|chia đều.*máy|giao nhiều máy độc lập|tách thành.*subtask độc lập|run in parallel|parallel fan-?out)/i;
+const AUDIT_SPEC_RE = /(tổng kiểm tra|read-only audit|chỉ đọc.*báo cáo|chỉ đọc.*kiểm tra|kiểm tra toàn bộ|phân tích tổng thể|quét lỗi toàn|báo cáo lỗi.*tổng|audit toàn bộ|chạy test cô lập và báo cáo)/i;
+const FAKE_ALL_CLEAR_RE = /(hệ thống.*vận hành ổn định|không phát hiện lỗi|tất cả.*đều ổn|all systems? (?:are )?healthy|no issues? found)/i;
+
+export function isRuleSectionHeading(line = '') {
+  const s = String(line || '').trim();
+  if (!s) return false;
+  if (/^#{1,6}\s+/.test(s) || /^\*\*[^*\r\n]{2,90}\*\*:?$/.test(s)) return RULE_SECTION_KW_RE.test(s);
+  return false;
+}
+
+export function hasExplicitParallelIntent(instruction = '') {
+  return PARALLEL_INTENT_RE.test(String(instruction || ''));
+}
+
+export function isStructuredAuditOrSpecPrompt(instruction = '') {
+  const text = String(instruction || '').trim();
+  if (!text) return false;
+  if (AUDIT_SPEC_RE.test(text)) return true;
+  const lines = text.split(/\r?\n/);
+  if (lines.some((l) => isRuleSectionHeading(l))) return true;
+  const headings = lines.filter((l) => /^#{1,6}\s+/.test(l.trim())).length;
+  const bullets = lines.filter((l) => /^\s*(?:[-*•]|\d+[.)])\s+/.test(l)).length;
+  return headings >= 2 && bullets >= 1;
+}
+
+export function shouldAutoFanOut(instruction = '', { explicitFanOut = false } = {}) {
+  if (isStructuredAuditOrSpecPrompt(instruction)) return false;
+  if (explicitFanOut) return true;
+  return hasExplicitParallelIntent(instruction);
+}
 
 export function stripMarkdownForLength(text = '') {
   return String(text || '')
@@ -56,8 +89,7 @@ export function normalizeFanOutSubtasks(rawPlan = [], originalInstruction = '', 
     if ((!callerExplicit || !item.allowShort) && stripped.length < minRealChars) continue;
     const rawTitle = String(item.title || '').trim();
     const badTitle = !rawTitle || BARE_IDENT_RE.test(rawTitle) || HEADING_ONLY_RE.test(rawTitle);
-    const title = extractCleanSubtaskTitle(badTitle ? prompt : rawTitle, `Subtask ${valid.length + 1}`);
-    valid.push({ ...item, id: String(item.id || `s${valid.length + 1}`), title, prompt });
+    valid.push({ ...item, id: String(item.id || `s${valid.length + 1}`), title: extractCleanSubtaskTitle(badTitle ? prompt : rawTitle, `Subtask ${valid.length + 1}`), prompt });
   }
   const origTrimmed = String(originalInstruction || '').trim();
   if (valid.length < 2 && origTrimmed) {
@@ -75,77 +107,66 @@ function makeAbortError(message = 'Aborted while waiting in node queue') {
 }
 
 export class NodeConcurrencyQueue {
-  constructor() {
-    this._buckets = new Map();
-  }
-
+  constructor() { this._buckets = new Map(); }
   _getBucket(nodeId, limit = 1) {
     const key = String(nodeId || '__default__').trim() || '__default__';
     const effLimit = Math.max(1, Math.floor(Number(limit) || 1));
     let bucket = this._buckets.get(key);
-    if (!bucket) {
-      bucket = { active: 0, limit: effLimit, queue: [] };
-      this._buckets.set(key, bucket);
-    } else {
-      bucket.limit = effLimit;
-    }
+    if (!bucket) this._buckets.set(key, (bucket = { active: 0, limit: effLimit, queue: [] }));
+    else bucket.limit = effLimit;
     return { key, bucket };
   }
-
-  getActiveCount(nodeId) {
-    return this._buckets.get(String(nodeId || '__default__').trim() || '__default__')?.active || 0;
-  }
-
-  getPendingCount(nodeId) {
-    return this._buckets.get(String(nodeId || '__default__').trim() || '__default__')?.queue.length || 0;
-  }
-
+  getActiveCount(nodeId) { return this._buckets.get(String(nodeId || '__default__').trim() || '__default__')?.active || 0; }
+  getPendingCount(nodeId) { return this._buckets.get(String(nodeId || '__default__').trim() || '__default__')?.queue.length || 0; }
   async run(nodeId, limit = 1, fn, { signal = null } = {}) {
     if (signal?.aborted) throw makeAbortError();
     const { key, bucket } = this._getBucket(nodeId, limit);
     const enqueueAt = Date.now();
-    if (bucket.active < bucket.limit) {
-      bucket.active += 1;
-    } else {
+    if (bucket.active < bucket.limit) bucket.active += 1;
+    else {
       await new Promise((resolve, reject) => {
-        const entry = {
-          resolve: () => { cleanup(); resolve(); },
-          reject: (err) => { cleanup(); reject(err); }
-        };
-        const onAbort = () => {
-          const idx = bucket.queue.indexOf(entry);
-          if (idx >= 0) bucket.queue.splice(idx, 1);
-          entry.reject(makeAbortError());
-        };
+        const entry = { resolve: () => { cleanup(); resolve(); }, reject: (e) => { cleanup(); reject(e); } };
+        const onAbort = () => { const i = bucket.queue.indexOf(entry); if (i >= 0) bucket.queue.splice(i, 1); entry.reject(makeAbortError()); };
         const cleanup = () => { if (signal) signal.removeEventListener('abort', onAbort); };
         if (signal) signal.addEventListener('abort', onAbort, { once: true });
         bucket.queue.push(entry);
       });
     }
-    if (signal?.aborted) {
-      bucket.active = Math.max(0, bucket.active - 1);
-      this._drain(key);
-      throw makeAbortError();
-    }
+    if (signal?.aborted) { bucket.active = Math.max(0, bucket.active - 1); this._drain(key); throw makeAbortError(); }
     const waitedMs = Math.max(0, Date.now() - enqueueAt);
-    try {
-      return await fn({ waitedMs });
-    } finally {
-      bucket.active = Math.max(0, bucket.active - 1);
-      this._drain(key);
-    }
+    try { return await fn({ waitedMs }); } finally { bucket.active = Math.max(0, bucket.active - 1); this._drain(key); }
   }
-
   _drain(key) {
     const bucket = this._buckets.get(key);
     if (!bucket) return;
-    while (bucket.active < bucket.limit && bucket.queue.length > 0) {
-      const next = bucket.queue.shift();
-      bucket.active += 1;
-      next.resolve();
-    }
+    while (bucket.active < bucket.limit && bucket.queue.length > 0) { bucket.active += 1; bucket.queue.shift().resolve(); }
     if (bucket.active === 0 && bucket.queue.length === 0) this._buckets.delete(key);
   }
+}
+
+export function findGitRepoRoot(dir = '') {
+  if (!dir) return '';
+  let cur;
+  try { cur = path.resolve(String(dir)); } catch { return ''; }
+  while (cur) {
+    if (fs.existsSync(path.join(cur, '.git'))) return cur;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return '';
+}
+
+export function resolveEffectiveShellCwd(command = '', cwd = '', fallbackDirs = []) {
+  const cmd = String(command || '').trim();
+  const hasGitCmd = cmd.split(/(?:&&|\|\||;)/).some((s) => GIT_REPO_CMD_RE.test(s.trim()));
+  if (!hasGitCmd || (cwd && findGitRepoRoot(cwd))) return { cwd, redirected: false };
+  for (const cand of (Array.isArray(fallbackDirs) ? fallbackDirs : [])) {
+    if (!cand) continue;
+    const root = findGitRepoRoot(cand);
+    if (root) return { cwd: root, redirected: true, originalCwd: cwd };
+  }
+  return { cwd, redirected: false };
 }
 
 export function validateAiShellCommand(command = '', cwd = '') {
@@ -156,11 +177,8 @@ export function validateAiShellCommand(command = '', cwd = '') {
   let m;
   PLACEHOLDER_TAG_RE.lastIndex = 0;
   while ((m = PLACEHOLDER_TAG_RE.exec(cmd)) !== null) {
-    const inner = String(m[1] || '');
-    if (HTML_SAFE_TAGS.has(inner.toLowerCase())) continue;
-    const prev = m.index > 0 ? cmd[m.index - 1] : '';
-    const next = cmd[m.index + m[0].length] || '';
-    if (prev === '<' || next === '<') continue;
+    if (HTML_SAFE_TAGS.has(String(m[1] || '').toLowerCase())) continue;
+    if ((m.index > 0 ? cmd[m.index - 1] : '') === '<' || (cmd[m.index + m[0].length] || '') === '<') continue;
     if (!seen.has(m[0])) { seen.add(m[0]); placeholders.push(m[0]); }
   }
   if (!/--format\b/i.test(cmd)) {
@@ -171,12 +189,7 @@ export function validateAiShellCommand(command = '', cwd = '') {
     }
   }
   if (placeholders.length > 0) {
-    return {
-      ok: false,
-      code: 'SHELL_PLACEHOLDER_DETECTED',
-      placeholders,
-      reason: `🛡️ Đã chặn lệnh vì chứa placeholder chưa thay thế (${placeholders.join(', ')}). Hãy thay bằng giá trị thật rồi thử lại.`
-    };
+    return { ok: false, code: 'SHELL_PLACEHOLDER_DETECTED', placeholders, reason: `🛡️ Đã chặn lệnh vì chứa placeholder chưa thay thế (${placeholders.join(', ')}). Hãy thay bằng giá trị thật rồi thử lại.` };
   }
   let effectiveDir = cwd ? path.resolve(String(cwd)) : '';
   for (const seg of cmd.split(/(?:&&|\|\||;)/).map((s) => s.trim()).filter(Boolean)) {
@@ -185,6 +198,9 @@ export function validateAiShellCommand(command = '', cwd = '') {
       const target = cdMatch[1] || cdMatch[2] || cdMatch[3] || '';
       if (target) effectiveDir = path.isAbsolute(target) ? target : path.resolve(effectiveDir || process.cwd(), target);
       continue;
+    }
+    if (GIT_REPO_CMD_RE.test(seg) && effectiveDir && !findGitRepoRoot(effectiveDir)) {
+      return { ok: false, code: 'GIT_NOT_A_REPO', cwd: effectiveDir, reason: `🛡️ Thư mục "${effectiveDir}" không phải git repository (.git không tồn tại) — chặn chạy "${seg}" để tránh exit 128.` };
     }
     const npmMatch = seg.match(NPM_RUN_RE);
     if (!npmMatch) continue;
@@ -214,8 +230,7 @@ export function validateAiShellCommand(command = '', cwd = '') {
 function isNodeWeakModel(node = {}, vramGb = 0, minHeavyVramGb = 8) {
   if (vramGb >= minHeavyVramGb) return false;
   const models = [...(Array.isArray(node.models) ? node.models : []), node.activeModel || '']
-    .map((x) => String(typeof x === 'string' ? x : x?.name || x?.model || '').toLowerCase())
-    .filter(Boolean);
+    .map((x) => String(typeof x === 'string' ? x : x?.name || x?.model || '').toLowerCase()).filter(Boolean);
   if (models.length === 0) return vramGb < minHeavyVramGb;
   return !models.some((x) => STRONG_MODEL_RE.test(x)) && models.every((x) => WEAK_MODEL_RE.test(x));
 }
@@ -246,15 +261,33 @@ export function rankLocalFailoverNodes(
     else idleStrong.push(entry);
   }
   const byPower = (a, b) => (b.vramGb - a.vramGb) || (a.inFlight - b.inFlight) || (Number(b.ramGb || 0) - Number(a.ramGb || 0));
-  idleStrong.sort(byPower);
-  busyStrong.sort(byPower);
-  idleWeak.sort(byPower);
-  weakOnly.sort(byPower);
+  idleStrong.sort(byPower); busyStrong.sort(byPower); idleWeak.sort(byPower); weakOnly.sort(byPower);
   const busyWeak = weakOnly.filter((x) => x.busy);
   const ordered = String(taskWeight || 'heavy').toLowerCase() === 'heavy'
     ? [...idleStrong, ...busyStrong, ...idleWeak, ...busyWeak]
     : [...idleStrong, ...idleWeak, ...busyStrong, ...busyWeak];
   return { ordered, idleCapable: [...idleStrong, ...idleWeak], busyStrong, weakOnly };
+}
+
+export function enforceHonestPartialFailureSummary({ summary = '', failedParts = [], failedCommands = [], totalParts = 0 } = {}) {
+  const parts = Array.isArray(failedParts) ? failedParts.filter(Boolean) : [];
+  const cmds = Array.isArray(failedCommands) ? failedCommands.filter(Boolean) : [];
+  if (parts.length === 0 && cmds.length === 0) return { status: 'done', summary, enforced: false };
+  const head = `⚠️ **PARTIAL_FAILURE** (${parts.length}${totalParts > 0 ? `/${totalParts}` : ''} phần lỗi${cmds.length > 0 ? `, ${cmds.length} lệnh tool lỗi` : ''} — KHÔNG kết luận hệ thống ổn định):`;
+  const lines = [head];
+  for (const p of parts) {
+    const trail = p.failoverTrail ? ` [${p.failoverTrail}]` : '';
+    lines.push(`- **${p.title || p.id || 'subtask'}**: ${String(p.error || 'failed').slice(0, 220)}${trail}`);
+  }
+  for (const c of cmds) {
+    lines.push(`- Lệnh \`${c.command || ''}\` *(exit ${c.exitCode ?? '?'})*: ${String(c.error || c.output || '').slice(0, 140)}`);
+  }
+  const cleaned = String(summary || '')
+    .split(/\r?\n/)
+    .filter((l) => !FAKE_ALL_CLEAR_RE.test(l))
+    .join('\n')
+    .trim();
+  return { status: 'partial_failure', summary: [lines.join('\n'), cleaned].filter(Boolean).join('\n\n'), enforced: true };
 }
 
 export function formatFailoverTrail(steps = []) {
