@@ -1,0 +1,24 @@
+export {
+  LAYER1_FROZEN_KERNEL,
+  LAYER1_SECURITY_FILES,
+  PROTECTED_DEV_PATH_RE,
+  MODULAR_DOMAIN_DIRS,
+  normalizeRepoPath,
+  isDomainModulePath,
+  classifyFileTier,
+  classifyEvolutionTier,
+  evaluateChangedFilesPolicy
+} from './tier-policy.mjs';
+
+export {
+  DOMAIN_MAX_LOC,
+  checkDomainFileSizeGuard,
+  runBoundariesStrictCheck,
+  runSmokeAndTargetedTests,
+  runEvolutionAutoGate
+} from './auto-gate.mjs';
+
+export {
+  EvolutionStrikeTracker,
+  buildEvolutionEscalationPayload
+} from './escalation-bridge.mjs';

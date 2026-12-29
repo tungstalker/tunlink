@@ -10,6 +10,13 @@ import { checkDiskCapGuard, DISK_HARD_CAP_PERCENT } from './disk-watch.mjs';
 import { checkPathAllowed } from './secret-guard.mjs';
 import { extractJsonObject, listProjectFiles, runShell } from './executor.mjs';
 import { enforceNoLiesGate } from './verification-harness.mjs';
+import {
+  evaluateChangedFilesPolicy,
+  checkDomainFileSizeGuard,
+  runBoundariesStrictCheck,
+  EvolutionStrikeTracker,
+  buildEvolutionEscalationPayload
+} from './evolution/index.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -373,6 +380,8 @@ export class SelfEvolveManager {
     onVersionBump = null,
     localMemory = null,
     onEscalateAntigravity = null,
+    helpRequests = null,
+    getArchLinkUrl = null,
     dataDir = DATA_DIR,
     repoRoot = ROOT_DIR
   } = {}) {
@@ -384,6 +393,9 @@ export class SelfEvolveManager {
     this.onVersionBump = onVersionBump;
     this.localMemory = localMemory;
     this.onEscalateAntigravity = typeof onEscalateAntigravity === 'function' ? onEscalateAntigravity : null;
+    this.helpRequests = helpRequests;
+    this.getArchLinkUrl = typeof getArchLinkUrl === 'function' ? getArchLinkUrl : null;
+    this.strikeTracker = new EvolutionStrikeTracker({ maxStrikes: 2 });
     this.dataDir = dataDir || DATA_DIR;
     this.repoRoot = repoRoot || ROOT_DIR;
     this.issuesPath = path.join(this.dataDir, 'self-evolve.state.json');
@@ -730,6 +742,15 @@ export class SelfEvolveManager {
       }
     }
 
+    if (fs.existsSync(path.join(root, 'scripts', 'check-boundaries.mjs'))) {
+      const bRes = runBoundariesStrictCheck({ worktreeDir: root });
+      if (!bRes.ok) {
+        logs.push(`❌ Boundaries FAIL: ${bRes.error}`);
+        return { ok: false, logs, error: `Kiểm tra ranh giới kiến trúc (--strict) thất bại: ${bRes.error}` };
+      }
+      logs.push('✅ Boundaries --strict OK');
+    }
+
     for (const tRel of testTargets) {
       const tFull = path.resolve(root, tRel);
       if (!fs.existsSync(tFull)) continue;
@@ -1004,8 +1025,58 @@ export class SelfEvolveManager {
         runRec.status = 'rolled-back';
         runRec.finishedAt = new Date().toISOString();
         this.save();
-        try { this.onEscalateAntigravity?.({ issue, run: runRec, reason: issue.lastError }); } catch {}
+        const strike = this.strikeTracker.recordFailure(issue.id, { reason: issue.lastError, decision: 'TEST_FAIL' });
+        if (strike.shouldEscalate && this.helpRequests?.create) {
+          try {
+            const archUrl = this.getArchLinkUrl ? this.getArchLinkUrl() : '';
+            this.helpRequests.create(buildEvolutionEscalationPayload({
+              taskKey: issue.id,
+              title: `Self-Evolve Escalation: ${issue.title.slice(0, 100)}`,
+              changedFiles: modifiedFiles,
+              gateResult: { decision: 'TEST_FAIL', tier: 2, summary: issue.lastError },
+              archLinkUrl: archUrl,
+              strikes: strike.strikes,
+              maxStrikes: strike.maxStrikes,
+              source: { nodeName: this.getConfig?.()?.nodeName || 'Hub', engine: 'self-evolve', by: 'SelfEvolveManager' }
+            }));
+          } catch {}
+        }
+        try { this.onEscalateAntigravity?.({ issue, run: runRec, reason: issue.lastError, strike }); } catch {}
         return { ok: false, rolledBack: true, escalateToAntigravity: true, error: issue.lastError, issue, run: runRec };
+      }
+
+      const policy = evaluateChangedFilesPolicy(modifiedFiles, { actor: 'local-ai' });
+      const sizeGuard = checkDomainFileSizeGuard({ worktreeDir: wt.wtDir, changedFiles: modifiedFiles });
+      runRec.evolutionPolicy = policy;
+      if (!policy.allowed || policy.decision === 'BLOCK_LAYER1' || !sizeGuard.ok) {
+        await this._cleanupWorktree(wt.wtDir, wt.branch);
+        issue.worktreeBranch = '';
+        issue.worktreeDir = '';
+        issue.status = 'failed';
+        issue.lastError = !policy.allowed
+          ? `Evolution Policy chặn Layer 1: ${policy.reason}`
+          : `Evolution Size Guard chặn: ${sizeGuard.reason}`;
+        runRec.status = 'rolled-back';
+        runRec.steps.push(`🚫 ${issue.lastError}`);
+        runRec.finishedAt = new Date().toISOString();
+        this.save();
+        const strike = this.strikeTracker.recordFailure(issue.id, { reason: issue.lastError, decision: policy.decision, tier: policy.tier });
+        if (strike.shouldEscalate && this.helpRequests?.create) {
+          try {
+            const archUrl = this.getArchLinkUrl ? this.getArchLinkUrl() : '';
+            this.helpRequests.create(buildEvolutionEscalationPayload({
+              taskKey: issue.id,
+              title: `Self-Evolve Policy Escalation: ${issue.title.slice(0, 100)}`,
+              changedFiles: modifiedFiles,
+              gateResult: { decision: !policy.allowed ? policy.decision : 'SIZE_GUARD_FAIL', tier: policy.tier, checks: { policy, sizeGuard }, summary: issue.lastError },
+              archLinkUrl: archUrl,
+              strikes: strike.strikes,
+              maxStrikes: strike.maxStrikes,
+              source: { nodeName: this.getConfig?.()?.nodeName || 'Hub', engine: 'self-evolve', by: 'SelfEvolveManager' }
+            }));
+          } catch {}
+        }
+        return { ok: false, rolledBack: true, blockedByPolicy: true, policy, sizeGuard, error: issue.lastError, issue, run: runRec };
       }
 
       issue.fixSummary = fixSummary || `Đã sửa ${modifiedFiles.length} file trong Worktree.`;
@@ -1016,7 +1087,9 @@ export class SelfEvolveManager {
         worktreeDir: wt.wtDir,
         modifiedFiles,
         verifyResult: lastVerify,
-        gitDiff: issue.reviewDiff
+        gitDiff: issue.reviewDiff,
+        actor: 'local-ai',
+        checkBoundaries: false
       });
       if (!antiLieGate.passed) {
         await this._cleanupWorktree(wt.wtDir, wt.branch);
@@ -1033,13 +1106,15 @@ export class SelfEvolveManager {
       runRec.modifiedFiles = modifiedFiles;
       runRec.harnessEvidence = antiLieGate.evidenceSummary;
 
-      if (effectiveMode === 'review') {
+      this.strikeTracker.recordSuccess(issue.id);
+
+      if (effectiveMode === 'review' || (effectiveMode === 'auto' && policy.decision === 'REQUIRE_APPROVAL')) {
         issue.status = 'awaiting_review';
         runRec.status = 'awaiting_review';
-        runRec.steps.push(`👀 Sẵn sàng duyệt Diff trong Worktree ${wt.branch} trước khi merge vào main.`);
+        runRec.steps.push(`👀 Sẵn sàng duyệt Diff trong Worktree ${wt.branch} trước khi merge vào main (tier=${policy.tier}, ${policy.decision}).`);
         runRec.finishedAt = new Date().toISOString();
         this.save();
-        return { ok: true, awaitingReview: true, issue, run: runRec };
+        return { ok: true, awaitingReview: true, policy, issue, run: runRec };
       }
 
       // Canary auto-merge mode

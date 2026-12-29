@@ -25,15 +25,17 @@ test('check-boundaries.mjs --strict passes with 0 deep-imports and 0 circular im
   assert.match(res.stdout, /Circular Imports:\s+0/);
   assert.match(res.stdout, /hub\/index\.mjs/);
   assert.match(res.stdout, /ledger\/index\.mjs/);
+  assert.match(res.stdout, /src\/evolution\/index\.mjs/);
   assert.match(res.stdout, /src\/orchestrator\/index\.mjs/);
   assert.match(res.stdout, /src\/routes\/index\.mjs/);
   assert.match(res.stdout, /src\/routing\/index\.mjs/);
 });
 
-test('hub/index.mjs, ledger/index.mjs, src/orchestrator/index.mjs, src/routes/index.mjs, src/routing/index.mjs, and src/arch-link.mjs import cleanly with full arch snapshot', async () => {
-  const [hubMod, ledgerMod, orchestratorMod, routesMod, routingMod, archMod] = await Promise.all([
+test('hub/index.mjs, ledger/index.mjs, src/evolution/index.mjs, src/orchestrator/index.mjs, src/routes/index.mjs, src/routing/index.mjs, and src/arch-link.mjs import cleanly with full arch snapshot', async () => {
+  const [hubMod, ledgerMod, evolutionMod, orchestratorMod, routesMod, routingMod, archMod] = await Promise.all([
     import('../hub/index.mjs'),
     import('../ledger/index.mjs'),
+    import('../src/evolution/index.mjs'),
     import('../src/orchestrator/index.mjs'),
     import('../src/routes/index.mjs'),
     import('../src/routing/index.mjs'),
@@ -44,6 +46,11 @@ test('hub/index.mjs, ledger/index.mjs, src/orchestrator/index.mjs, src/routes/in
   assert.ok('SurvivalLedger' in ledgerMod);
   assert.ok('PouwEscrowEngine' in ledgerMod);
   assert.equal(typeof ledgerMod.handlePouwApi, 'function');
+  assert.equal(typeof evolutionMod.classifyFileTier, 'function');
+  assert.equal(typeof evolutionMod.evaluateChangedFilesPolicy, 'function');
+  assert.equal(typeof evolutionMod.runEvolutionAutoGate, 'function');
+  assert.equal(typeof evolutionMod.EvolutionStrikeTracker, 'function');
+  assert.equal(typeof evolutionMod.buildEvolutionEscalationPayload, 'function');
   assert.equal(typeof orchestratorMod.buildDirectSystemPrompt, 'function');
   assert.equal(typeof orchestratorMod.buildAiRoster, 'function');
   assert.equal(typeof orchestratorMod.buildUnifiedFileDiff, 'function');

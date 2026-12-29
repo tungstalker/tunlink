@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { DATA_DIR, ROOT_DIR, ensureDataDir } from './config.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { WriteAheadJournal } from './wal-journal.mjs';
+import { evaluateChangedFilesPolicy, runBoundariesStrictCheck } from './evolution/index.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -83,10 +84,15 @@ export function enforceNoLiesGate({
   executedCommands = [],
   verifyResult = null,
   gitDiff = '',
-  expectedChecklist = []
+  expectedChecklist = [],
+  actor = 'local-ai',
+  checkEvolutionPolicy = true,
+  checkBoundaries = false
 } = {}) {
   const reasons = [];
   const evidence = [];
+  let evolutionPolicy = null;
+  let boundaryCheck = null;
   const kind = String(taskKind || 'code-fix').toLowerCase();
   const files = Array.isArray(modifiedFiles) ? modifiedFiles.filter(Boolean) : [];
   const cmds = Array.isArray(executedCommands) ? executedCommands.filter(Boolean) : [];
@@ -97,6 +103,14 @@ export function enforceNoLiesGate({
       reasons.push('Không có thay đổi file/diff thực tế nào nhưng vẫn báo hoàn thành.');
     } else {
       evidence.push(`files=${files.length}, diffBytes=${String(gitDiff || '').length}`);
+    }
+
+    if (checkEvolutionPolicy !== false && files.length > 0) {
+      evolutionPolicy = evaluateChangedFilesPolicy(files, { actor });
+      evidence.push(`evolutionTier=${evolutionPolicy.tier}(${evolutionPolicy.decision})`);
+      if (!evolutionPolicy.allowed || evolutionPolicy.decision === 'BLOCK_LAYER1') {
+        reasons.push(`Evolution 3-layer policy blocked Layer 1 file(s): ${evolutionPolicy.blockedFiles.join(', ')}`);
+      }
     }
 
     const stubHits = findAddedStubLines(gitDiff);
@@ -119,6 +133,14 @@ export function enforceNoLiesGate({
           }
         } catch (err) {
           reasons.push(`Không đọc được test file ${rel}: ${err.message}`);
+        }
+      }
+      if (checkBoundaries === true || (checkBoundaries !== false && fs.existsSync(path.join(worktreeDir, 'scripts', 'check-boundaries.mjs')))) {
+        boundaryCheck = runBoundariesStrictCheck({ worktreeDir });
+        if (!boundaryCheck.ok) {
+          reasons.push(`Boundary check (--strict) thất bại: ${boundaryCheck.error}`);
+        } else if (!boundaryCheck.skipped) {
+          evidence.push('boundaries=strict-ok');
         }
       }
     }
@@ -203,7 +225,9 @@ export function enforceNoLiesGate({
     passed,
     reasons,
     evidenceSummary: evidence.join(', ') || (passed ? 'verified' : 'no-evidence'),
-    rejectedAsDishonest: !passed
+    rejectedAsDishonest: !passed,
+    evolutionPolicy,
+    boundaryCheck
   };
 }
 

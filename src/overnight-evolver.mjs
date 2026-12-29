@@ -7,6 +7,11 @@ import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { validateProposalJson } from './post-task-evolution.mjs';
 import { evaluateSafetyGuard } from './tunlink-rules.mjs';
 import { checkDiskCapGuard, DISK_HARD_CAP_PERCENT } from './disk-watch.mjs';
+import {
+  evaluateChangedFilesPolicy,
+  EvolutionStrikeTracker,
+  buildEvolutionEscalationPayload
+} from './evolution/index.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -74,6 +79,8 @@ export class OvernightEvolver {
     publishAllianceKnowledgeFn = null,
     brainConsolidateFn = null,
     onCycleCompleteFn = null,
+    helpRequests = null,
+    getArchLinkUrl = null,
     nowFn = () => Date.now()
   } = {}) {
     this.dataDir = String(dataDir || '').trim();
@@ -91,6 +98,9 @@ export class OvernightEvolver {
     this.publishAllianceKnowledgeFn = publishAllianceKnowledgeFn;
     this.brainConsolidateFn = typeof brainConsolidateFn === 'function' ? brainConsolidateFn : null;
     this.onCycleCompleteFn = typeof onCycleCompleteFn === 'function' ? onCycleCompleteFn : null;
+    this.helpRequests = helpRequests;
+    this.getArchLinkUrl = typeof getArchLinkUrl === 'function' ? getArchLinkUrl : null;
+    this.strikeTracker = new EvolutionStrikeTracker({ maxStrikes: Number(this.config.consecutiveFailureThreshold || 2) });
     this.nowFn = nowFn;
 
     this.running = false;
@@ -363,7 +373,15 @@ export class OvernightEvolver {
           for (const prop of arr) {
             const schemaCheck = validateProposalJson(prop);
             const safetyCheck = evaluateSafetyGuard({ text: JSON.stringify(prop || {}) });
-            if (!schemaCheck.valid || safetyCheck?.allowed === false) {
+            const propFiles = [
+              ...(Array.isArray(prop?.files) ? prop.files : []),
+              ...(Array.isArray(prop?.targetFiles) ? prop.targetFiles : []),
+              ...(Array.isArray(prop?.changedFiles) ? prop.changedFiles : [])
+            ].filter(Boolean);
+            const tierCheck = propFiles.length > 0
+              ? evaluateChangedFilesPolicy(propFiles, { actor: 'local-ai' })
+              : { allowed: true, tier: 3, decision: 'AUTO_PROMOTE' };
+            if (!schemaCheck.valid || safetyCheck?.allowed === false || !tierCheck.allowed || tierCheck.decision === 'BLOCK_LAYER1') {
               cycle.rejectedProposals += 1;
               this.stats.proposalsRejected += 1;
               continue;
@@ -373,7 +391,9 @@ export class OvernightEvolver {
               type: String(prop.type),
               title: String(prop.title).slice(0, 120),
               summary: String(prop.summary || '').slice(0, 400),
-              max_steps: Number(prop.max_steps ?? prop.maxSteps ?? 3)
+              max_steps: Number(prop.max_steps ?? prop.maxSteps ?? 3),
+              evolutionTier: tierCheck.tier,
+              evolutionDecision: tierCheck.decision
             });
             this.stats.proposalsGenerated += 1;
           }
@@ -429,9 +449,33 @@ export class OvernightEvolver {
         this.stats.passedCycles += 1;
         this.stats.consecutiveFailures = 0;
         this.stats.cooldownUntil = 0;
+        this.strikeTracker.recordSuccess('overnight-evolver');
       } else {
         this.stats.failedCycles += 1;
         this.stats.consecutiveFailures += 1;
+        const strike = this.strikeTracker.recordFailure('overnight-evolver', {
+          reason: cycle.testResult?.excerpt || (chaosOk ? 'cycle_failed' : 'chaos_failed'),
+          decision: 'CYCLE_FAILED'
+        });
+        if (strike.shouldEscalate && this.helpRequests?.create) {
+          try {
+            const archUrl = this.getArchLinkUrl ? this.getArchLinkUrl() : '';
+            this.helpRequests.create(buildEvolutionEscalationPayload({
+              taskKey: 'overnight-evolver',
+              title: `Overnight Evolver Escalation (${cycle.id})`,
+              changedFiles: [],
+              gateResult: {
+                decision: 'CYCLE_FAILED',
+                tier: 2,
+                summary: cycle.testResult?.excerpt || 'Overnight regression/chaos cycle failed repeatedly.'
+              },
+              archLinkUrl: archUrl,
+              strikes: strike.strikes,
+              maxStrikes: strike.maxStrikes,
+              source: { nodeName: 'OvernightEvolver', engine: 'overnight-evolver', by: 'OvernightEvolver' }
+            }));
+          } catch {}
+        }
         if (this.stats.consecutiveFailures >= Number(this.config.consecutiveFailureThreshold || 2)) {
           this.stats.cooldownUntil = this.nowFn() + Number(this.config.cooldownMs || 45 * 60 * 1000);
         }

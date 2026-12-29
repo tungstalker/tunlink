@@ -546,7 +546,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.270';
+let APP_VERSION = '5.25.271';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -5444,6 +5444,7 @@ const selfEvolve = new SelfEvolveManager({
   cloudHub,
   worklog,
   localMemory,
+  helpRequests,
   onEscalateAntigravity: ({ issue, reason }) => {
     antigravityBridge.recordCallback?.({
       title: `Self-Evolve Escalation: ${issue?.id || 'unknown'}`,
@@ -5736,6 +5737,7 @@ overnightEvolver = new OvernightEvolver({
   config: config.overnightEvolver || {},
   getHostState: () => hostSensor?.getStatus?.()?.state || 'IDLE',
   isPeerHealingActive: () => Boolean(swarmPeerHealer?.isHealingPriorityActive?.()),
+  helpRequests,
   runChaosSuiteFn: () => swarmChaosTester.runAll({ mode: 'live', reason: 'overnight_evolver' }),
   brainConsolidateFn: () => runDreamingConsolidation({ profileSlug: 'default', brainHub }),
   collectSnapshotFn: async () => {
