@@ -2033,9 +2033,53 @@ export class SwarmOrchestrator {
           sub.error = sub.error || 'Bị gián đoạn do khởi động lại';
         }
       }
+      if (Array.isArray(job.progressSteps)) {
+        for (const st of job.progressSteps) {
+          if (st && (st.status === 'pending' || st.status === 'running')) {
+            st.status = 'error';
+            st.updatedAt = nowIso;
+          }
+        }
+      }
       this._setWorkflowStage(job, 'done', 'error', 'Interrupted');
+      this.updateChatByJobId(job.id, {
+        text: `❌ Lỗi: ${job.error}`,
+        meta: { status: 'error', resumable: true, steps: job.progressSteps || [] }
+      });
       changed = true;
     }
+    let chatChanged = false;
+    for (const msg of this.chatMessages || []) {
+      if (!msg || msg.role !== 'assistant' || !activeStatuses.has(String(msg.meta?.status || ''))) continue;
+      const linkedJob = msg.jobId ? this.jobs.find((j) => j && j.id === msg.jobId) : null;
+      if (linkedJob && activeStatuses.has(linkedJob.status) && this.activeJobIds.has(linkedJob.id)) continue;
+      const resolvedStatus = linkedJob?.status && !activeStatuses.has(linkedJob.status)
+        ? linkedJob.status
+        : 'cancelled';
+      const stepFinalStatus = resolvedStatus === 'error' ? 'error' : 'cancelled';
+      const nextSteps = Array.isArray(linkedJob?.progressSteps) && linkedJob.progressSteps.length > 0
+        ? linkedJob.progressSteps
+        : (Array.isArray(msg.meta?.steps) ? msg.meta.steps : []);
+      for (const st of nextSteps) {
+        if (st && (st.status === 'pending' || st.status === 'running')) {
+          st.status = stepFinalStatus;
+          st.updatedAt = nowIso;
+        }
+      }
+      msg.meta = {
+        ...(msg.meta || {}),
+        status: resolvedStatus,
+        steps: nextSteps
+      };
+      if (resolvedStatus === 'error' && linkedJob?.error && !String(msg.text || '').startsWith('❌')) {
+        msg.text = `❌ Lỗi: ${linkedJob.error}`;
+      } else if (resolvedStatus === 'cancelled' && !String(msg.text || '').startsWith('⏹️')) {
+        msg.text = '⏹️ Đã dừng Local AI theo yêu cầu.';
+      }
+      msg.updatedAt = nowIso;
+      chatChanged = true;
+    }
+    if (chatChanged) saveJsonArray(this.chatPath, this.chatMessages, 800);
     if (changed) this.saveJobs();
   }
 
@@ -2103,6 +2147,14 @@ export class SwarmOrchestrator {
         this.activeJobIds.delete(job.id);
         try { this._jobAbortControllers.get(job.id)?.abort(); } catch {}
         this._jobAbortControllers.delete(job.id);
+        if (Array.isArray(job.progressSteps)) {
+          for (const st of job.progressSteps) {
+            if (st && (st.status === 'pending' || st.status === 'running')) {
+              st.status = 'error';
+              st.updatedAt = nowIso;
+            }
+          }
+        }
         this._setWorkflowStage(job, 'done', 'error', 'Timeout/Stale');
         try {
           this.updateChatByJobId(job.id, {
@@ -2281,7 +2333,9 @@ export class SwarmOrchestrator {
     }
     this._setWorkflowStage(job, 'execute', 'cancelled');
     this._setWorkflowStage(job, 'done', 'cancelled');
+    this.activeJobIds.delete(job.id);
     job.status = 'cancelled';
+    job.resumable = false;
     job.finishedAt = new Date().toISOString();
     job.finalSummary = '⏹️ Đã dừng Local AI theo yêu cầu.';
     this.saveJobs();
@@ -2304,6 +2358,37 @@ export class SwarmOrchestrator {
         stoppedJobIds.push(job.id);
       } catch {}
     }
+    const nowIso = new Date().toISOString();
+    let chatChanged = false;
+    for (const msg of this.chatMessages || []) {
+      if (!msg || msg.role !== 'assistant' || !activeStatuses.has(String(msg.meta?.status || ''))) continue;
+      if (targetConv && (msg.conversationId || DEFAULT_CONVERSATION_ID) !== targetConv) continue;
+      const linkedJob = msg.jobId ? this.jobs.find((j) => j && j.id === msg.jobId) : null;
+      if (linkedJob) {
+        try {
+          this.cancelJob(linkedJob.id);
+          if (!stoppedJobIds.includes(linkedJob.id)) stoppedJobIds.push(linkedJob.id);
+        } catch {}
+        continue;
+      }
+      const nextSteps = Array.isArray(msg.meta?.steps) ? msg.meta.steps : [];
+      for (const st of nextSteps) {
+        if (st && (st.status === 'pending' || st.status === 'running')) {
+          st.status = 'cancelled';
+          st.updatedAt = nowIso;
+        }
+      }
+      msg.text = '⏹️ Đã dừng Local AI theo yêu cầu.';
+      msg.meta = {
+        ...(msg.meta || {}),
+        status: 'cancelled',
+        steps: nextSteps
+      };
+      msg.updatedAt = nowIso;
+      chatChanged = true;
+      stoppedJobIds.push(msg.jobId || msg.id);
+    }
+    if (chatChanged) saveJsonArray(this.chatPath, this.chatMessages, 800);
     return stoppedJobIds;
   }
 

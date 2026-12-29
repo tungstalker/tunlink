@@ -140,3 +140,104 @@ test('reapStaleJobs aborts in-memory AbortController and updates assistant chat 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('cancelActiveJobsInConversation stops stale planning messages even when linked job already errored or is missing', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-stop-stale-'));
+  try {
+    const sw = new SwarmOrchestrator({
+      dataDir: tmp,
+      getConfig: () => ({ nodeId: 'n1', nodeName: 'N1' })
+    });
+    sw.jobs = [{
+      id: 'job-already-errored',
+      conversationId: 'conv-1',
+      status: 'error',
+      resumable: true,
+      progressSteps: [{ id: 'plan', title: 'Planning', status: 'running' }],
+      workflow: { stages: [{ id: 'execute', status: 'running' }, { id: 'done', status: 'pending' }] }
+    }];
+    sw.chatMessages = [
+      {
+        id: 'msg-stale-linked',
+        conversationId: 'conv-1',
+        jobId: 'job-already-errored',
+        role: 'assistant',
+        text: 'Đang đọc ngữ cảnh...',
+        meta: { status: 'planning', steps: [{ id: 'plan', title: 'Planning', status: 'running' }] }
+      },
+      {
+        id: 'msg-orphan',
+        conversationId: 'conv-1',
+        jobId: 'job-missing',
+        role: 'assistant',
+        text: 'Đang suy nghĩ...',
+        meta: { status: 'running', steps: [{ id: 'gen', title: 'Generate', status: 'running' }] }
+      }
+    ];
+
+    const stopped = sw.cancelActiveJobsInConversation('conv-1');
+    assert.ok(stopped.includes('job-already-errored'));
+    assert.ok(stopped.includes('job-missing'));
+    assert.equal(sw.jobs[0].status, 'cancelled');
+    assert.equal(sw.jobs[0].resumable, false);
+    assert.equal(sw.jobs[0].progressSteps[0].status, 'cancelled');
+    assert.equal(sw.chatMessages[0].meta.status, 'cancelled');
+    assert.equal(sw.chatMessages[0].meta.steps[0].status, 'cancelled');
+    assert.equal(sw.chatMessages[1].meta.status, 'cancelled');
+    assert.equal(sw.chatMessages[1].meta.steps[0].status, 'cancelled');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('_reconcileInterruptedJobs syncs stale assistant chatMessages and progressSteps after restart', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-reconcile-chat-'));
+  try {
+    const sw = new SwarmOrchestrator({
+      dataDir: tmp,
+      getConfig: () => ({ nodeId: 'n1', nodeName: 'N1' })
+    });
+    sw.jobs = [{
+      id: 'job-rst-chat',
+      conversationId: 'conv-1',
+      status: 'running',
+      progressSteps: [{ id: 'plan', title: 'Plan', status: 'running' }],
+      workflow: { stages: [{ id: 'done', status: 'pending' }] }
+    }];
+    sw.chatMessages = [
+      {
+        id: 'msg-rst',
+        conversationId: 'conv-1',
+        jobId: 'job-rst-chat',
+        role: 'assistant',
+        text: 'Đang xử lý...',
+        meta: { status: 'running', steps: [{ id: 'plan', title: 'Plan', status: 'running' }] }
+      },
+      {
+        id: 'msg-ghost',
+        conversationId: 'conv-1',
+        jobId: 'job-gone',
+        role: 'assistant',
+        text: 'Đang lập kế hoạch...',
+        meta: { status: 'planning', steps: [{ id: 'plan', title: 'Plan', status: 'running' }] }
+      }
+    ];
+    sw._reconcileInterruptedJobs();
+    assert.equal(sw.jobs[0].status, 'error');
+    assert.equal(sw.jobs[0].progressSteps[0].status, 'error');
+    assert.equal(sw.chatMessages[0].meta.status, 'error');
+    assert.equal(sw.chatMessages[0].meta.steps[0].status, 'error');
+    assert.equal(sw.chatMessages[1].meta.status, 'cancelled');
+    assert.equal(sw.chatMessages[1].meta.steps[0].status, 'cancelled');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('public/chat.js gives terminal job.status precedence and passes jobId to stopActiveChatJob', () => {
+  const src = fs.readFileSync(new URL('../public/chat.js', import.meta.url), 'utf8');
+  assert.match(src, /const TERMINAL_JOB_STATUSES = new Set\(\['done', 'error', 'cancelled', 'warning'\]\)/);
+  assert.match(src, /TERMINAL_JOB_STATUSES\.has\(jobStatus\) \? jobStatus : \(metaStatus \|\| jobStatus \|\| ''\)/);
+  assert.match(src, /stopActiveChatJob\(\{ jobId:/);
+  assert.match(src, /async function stopActiveChatJob\(\{ silent = false, jobId = '' \} = \{\}\)/);
+});

@@ -2538,13 +2538,16 @@ function renderMessages(messages, jobs) {
     let footerHtml = '';
 
     if (isAssistant) {
-      const steps = Array.isArray(m.meta?.steps) && m.meta.steps.length > 0
-        ? m.meta.steps
-        : (Array.isArray(job?.progressSteps) ? job.progressSteps : []);
+      const steps = (Array.isArray(job?.progressSteps) && job.progressSteps.length > 0)
+        ? job.progressSteps
+        : (Array.isArray(m.meta?.steps) ? m.meta.steps : []);
       const msgDownloads = Array.isArray(job?.downloads) && job.downloads.length > 0
         ? job.downloads
         : (Array.isArray(m.meta?.downloads) ? m.meta.downloads : []);
-      const msgStatus = m.meta?.status || job?.status || '';
+      const TERMINAL_JOB_STATUSES = new Set(['done', 'error', 'cancelled', 'warning']);
+      const jobStatus = String(job?.status || '');
+      const metaStatus = String(m.meta?.status || '');
+      const msgStatus = TERMINAL_JOB_STATUSES.has(jobStatus) ? jobStatus : (metaStatus || jobStatus || '');
       const activeRun = ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(msgStatus);
       const hasDownloadingItem = msgDownloads.some((d) => d.status === 'downloading');
       if ((steps.length > 0 && (activeRun || expandedMsgIds.has(m.id))) || msgDownloads.length > 0) {
@@ -2558,7 +2561,7 @@ function renderMessages(messages, jobs) {
           ? `${steps.length > 1 || activeRun ? `
             <div class="msg-steps-head">
               <span>${activeRun ? (isStalled ? '⚠️ Tạm chậm' : '⚡ Đang thực thi') : '📋 Tiến độ'}: <strong>${doneStepCnt}/${steps.length} bước</strong>${elapsedSec > 0 ? ` • ${elapsedSec}s` : ''}${isStalled ? ` • chưa có nhịp mới ${idleSec}s` : ''}</span>
-              ${activeRun ? `<span style="display:inline-flex;gap:4px;">${isStalled && job?.id ? `<button type="button" class="btn btn-xs btn-secondary" onclick="resumeChatJob('${esc(job.id)}', '${esc(activeConversationId || '')}')" title="Tiếp tục hoàn thành từ checkpoint">▶️ Tiếp tục</button>` : ''}<button type="button" class="btn btn-xs btn-danger" onclick="stopActiveChatJob()">⏹ Dừng</button></span>` : ''}
+              ${activeRun ? `<span style="display:inline-flex;gap:4px;">${isStalled && job?.id ? `<button type="button" class="btn btn-xs btn-secondary" onclick="resumeChatJob('${esc(job.id)}', '${esc(activeConversationId || '')}')" title="Tiếp tục hoàn thành từ checkpoint">▶️ Tiếp tục</button>` : ''}<button type="button" class="btn btn-xs btn-danger" onclick="stopActiveChatJob({ jobId: '${esc(m.jobId || job?.id || '')}' })">⏹ Dừng</button></span>` : ''}
             </div>
             <div class="msg-steps-bar"><div class="msg-steps-bar-fill${activeRun && pctSteps < 15 ? ' indeterminate' : ''}" style="width:${Math.max(8, pctSteps)}%"></div></div>` : ''}
             ${steps.map((st) => {
@@ -4324,17 +4327,24 @@ document.getElementById('btn-queue-clear')?.addEventListener('click', () => {
   renderPromptQueueBar();
 });
 
-async function stopActiveChatJob({ silent = false } = {}) {
+async function stopActiveChatJob({ silent = false, jobId = '' } = {}) {
   queuePausedByStop = true;
   if (typeof stopSpeaking === 'function') stopSpeaking();
   const activeJob = getActiveConversationJob();
+  const convId = activeConversationId || chatState?.activeConversationId || 'conv-default';
+  const staleActiveMsg = !jobId && !activeJob?.id
+    ? [...(chatState?.messages || [])]
+        .reverse()
+        .find((m) => m && m.role === 'assistant' && ((m.conversationId || 'conv-default') === convId) && ACTIVE_JOB_STATUSES.has(String(m.meta?.status || '')))
+    : null;
+  const targetJobId = String(jobId || activeJob?.id || staleActiveMsg?.jobId || '').trim();
   optimisticPendingTurn = null;
   try {
     const res = await fetch('/api/chat/stop', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        jobId: activeJob?.id || '',
+        jobId: targetJobId,
         conversationId: activeConversationId || ''
       })
     });
