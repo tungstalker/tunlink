@@ -1,3 +1,5 @@
+import { callOpenAiEngineChat } from '../routing/index.mjs';
+
 /**
  * Modular routes for `/api/peer-ai/{ext-api/lookup-key-hash,switch-model,unload-model,emergency-stop,pull-*,engine-chat,toggle-engine,set-role,set-strata-idle,install-gpt4all,auto-provision}` (`phase: 'peer-control'`).
  */
@@ -15,7 +17,7 @@ export async function handlePeerAiModelsRoutes(req, res, ctx = {}) {
     DEFAULT_MAGNITUDE_URL, DEFAULT_UNSLOTH_URL, DEFAULT_GPT4ALL_URL, DEFAULT_BASALT_URL,
     getStrataLocalApiKey, LOCAL_ENGINE_IDS, applyLocalEngineToggle,
     maybeSaveValidSudoPassword, normalizeLocalEngineToggles, touchStrataActivity,
-    swarmAutoProvisioner, provisionGpt4AllConfig, installLocalGpt4All
+    swarmAutoProvisioner, provisionGpt4AllConfig, installLocalGpt4All, macEngineManager
   } = ctx;
 
   if (req.method === 'POST' && pathname === '/api/peer-ai/ext-api/lookup-key-hash') {
@@ -98,7 +100,12 @@ export async function handlePeerAiModelsRoutes(req, res, ctx = {}) {
     else if (engine === 'gpt4all') base = `${String(config.localAiConfig?.gpt4all?.endpointUrl || config.gpt4allUrl || DEFAULT_GPT4ALL_URL).replace(/\/+$/, '')}/v1`;
     else if (engine === 'basalt') base = `${String(config.basaltUrl || DEFAULT_BASALT_URL).replace(/\/+$/, '')}/v1`;
     else if (engine === 'strata') base = `${String(config.strataUrl || 'http://127.0.0.1:11435').replace(/\/+$/, '')}/v1`;
-    else { sendJson(res, 400, { ok: false, error: 'Động cơ không hợp lệ (strata, basalt, magnitude, unsloth hoặc gpt4all).' }); return true; }
+    else if (engine === 'splash' || engine === 'omlx' || engine === 'lmstudio') {
+      const defPort = engine === 'lmstudio' ? 1234 : 8000;
+      const engPort = macEngineManager?.getEnginePort?.(engine) || defPort;
+      base = `http://127.0.0.1:${engPort}/v1`;
+    }
+    else { sendJson(res, 400, { ok: false, error: 'Động cơ không hợp lệ (strata, basalt, magnitude, unsloth, gpt4all, splash, omlx hoặc lmstudio).' }); return true; }
     const endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
     const headers = { 'Content-Type': 'application/json' };
     if (engine === 'strata') {
@@ -114,6 +121,24 @@ export async function handlePeerAiModelsRoutes(req, res, ctx = {}) {
       actionType: 'local-llm', actionLabel: `Chạy ${engine} AI`, engine, model, detail: `${messages.length} msgs`
     });
     try {
+      if (engine === 'splash' || engine === 'omlx' || engine === 'lmstudio') {
+        const apiKey = (engine === 'splash' || engine === 'omlx') ? (macEngineManager?.getInternalApiKey?.() || '') : '';
+        const out = await callOpenAiEngineChat({
+          baseUrl: base,
+          apiKey,
+          model,
+          messages,
+          temperature: body.temperature,
+          top_p: body.top_p,
+          max_tokens: body.max_tokens,
+          reasoning_effort: body.reasoning_effort,
+          think: body.think,
+          timeoutMs: engineTimeoutMs
+        });
+        matrix.endFlow(flowId, { status: 'done', model: out.model || model });
+        sendJson(res, 200, { ok: true, engine, model: out.model || model, reply: out.reply, finishReason: out.finishReason });
+        return true;
+      }
       const upstream = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ model, temperature: 0.2, messages }), signal: AbortSignal.timeout(engineTimeoutMs) });
       const rawText = await upstream.text();
       if (!upstream.ok) {

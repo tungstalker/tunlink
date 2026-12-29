@@ -109,6 +109,11 @@ import {
 } from './swarm-stability-guards.mjs';
 
 import {
+  buildOpenAiChatPayload,
+  callOpenAiEngineChat
+} from './routing/index.mjs';
+
+import {
   buildDirectSystemPrompt,
   estimateTextTokens,
   extractRosterNodeMaxContext,
@@ -2198,13 +2203,13 @@ export class SwarmOrchestrator {
   // Remote Strata/Basalt/Magnitude live on the other machine's loopback, so a
   // direct fetch from here would hit our own 127.0.0.1. Ask the peer to run the
   // engine locally and return the answer through the authenticated peer API.
-  async callRemoteLocalEngine({ engine, resolved, model, messages, timeoutMs = 120000 }) {
+  async callRemoteLocalEngine({ engine, resolved, model, messages, temperature, top_p, max_tokens, reasoning_effort, think, timeoutMs = 120000 }) {
     const base = String(resolved?.baseUrl || '').replace(/\/+$/, '');
     if (!base) throw new Error(`Máy "${resolved?.node?.nodeName || ''}" không có địa chỉ kết nối.`);
     const res = await fetch(`${base}/api/peer-ai/engine-chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...this.peerAuthHeaders(resolved.peer) },
-      body: JSON.stringify({ engine, model, messages }),
+      body: JSON.stringify({ engine, model, messages, temperature, top_p, max_tokens, reasoning_effort, think }),
       signal: AbortSignal.timeout(timeoutMs)
     });
     const rawText = await res.text();
@@ -2522,7 +2527,7 @@ export class SwarmOrchestrator {
       const requestedModel = String(st.model || '').trim();
       const think = typeof st.think === 'boolean' ? st.think : undefined;
       const explicitNode = st.targetNodeId
-        ? roster.find((r) => r && r.online !== false && (r.nodeId === st.targetNodeId || String(r.nodeName || '').toLowerCase() === String(st.targetNodeId).toLowerCase()) && (r.ollamaAvailable || r.strataAvailable || r.basaltAvailable || r.magnitudeAvailable))
+        ? roster.find((r) => r && r.online !== false && (r.nodeId === st.targetNodeId || String(r.nodeName || '').toLowerCase() === String(st.targetNodeId).toLowerCase()) && (r.ollamaAvailable || r.splashAvailable || r.omlxAvailable || r.lmstudioAvailable || r.strataAvailable || r.basaltAvailable || r.magnitudeAvailable))
         : null;
       const pick = explicitNode
         ? {
@@ -3912,6 +3917,72 @@ export class SwarmOrchestrator {
       }
     }
 
+    if (engine === 'splash' || engine === 'omlx' || engine === 'lmstudio') {
+      const promptText = prompt || messages?.[messages.length - 1]?.content || '';
+      const targetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
+      const targetId = resolved.isSelf ? cfg.nodeId : resolved.node.nodeId;
+      const defPort = engine === 'lmstudio' ? 1234 : 8000;
+      const detList = Array.isArray(resolved.node?.detected_engines) ? resolved.node.detected_engines : [];
+      const det = detList.find((e) => e && String(e.type || '').toLowerCase() === engine) || null;
+      const useModel = (model && model !== 'auto' && model !== engine)
+        ? model
+        : (det?.active_models?.[0] || resolved.node?.[`${engine}Models`]?.[0] || resolved.node?.activeModel || 'auto');
+      const flowId = this.matrix?.beginFlow({
+        fromNodeId: cfg.nodeId,
+        fromNodeName: cfg.nodeName,
+        toNodeId: targetId,
+        toNodeName: targetName,
+        actionType: 'local-llm',
+        actionLabel: `Chạy ${engine} AI (${targetName})`,
+        engine,
+        model: useModel,
+        detail: extractTextFromMessageContent(promptText).slice(0, 90),
+        signal
+      });
+      try {
+        const baseChatMsgs = messages.length > 0 ? messages : [{ role: 'user', content: promptText }];
+        const chatMessages = validImageParts.length > 0
+          ? buildProviderMultimodalMessages(baseChatMsgs, validImageParts, 'openai').messages
+          : baseChatMsgs;
+        const reasoningEffort = think === false ? 'none' : undefined;
+        if (!resolved.isSelf) {
+          const data = await this.callRemoteLocalEngine({
+            engine,
+            resolved,
+            model: useModel,
+            messages: chatMessages,
+            reasoning_effort: reasoningEffort,
+            think,
+            timeoutMs: 320000
+          });
+          this.matrix?.endFlow(flowId, { status: 'done', model: `${engine}: ${data.model || useModel}` });
+          this.clearLocalEngineFailure(targetId, engine);
+          return { ok: true, nodeId: targetId, nodeName: targetName, engine, model: data.model || useModel, reply: data.reply };
+        }
+        const localBase = `http://127.0.0.1:${det?.port || defPort}/v1`;
+        const apiKey = (engine === 'splash' || engine === 'omlx') ? String(process.env.TUNLINK_SPLASH_API_KEY || cfg.swarmSecret || cfg.mobileSecret || '').trim() : '';
+        const out = await callOpenAiEngineChat({
+          baseUrl: localBase,
+          apiKey,
+          model: useModel,
+          messages: chatMessages,
+          reasoning_effort: reasoningEffort,
+          think,
+          timeoutMs: 320000,
+          signal
+        });
+        this.matrix?.endFlow(flowId, { status: 'done', model: `${engine}: ${out.model || useModel}` });
+        this.clearLocalEngineFailure(targetId, engine);
+        return { ok: true, nodeId: targetId, nodeName: targetName, engine, model: out.model || useModel, reply: out.reply };
+      } catch (err) {
+        this.markLocalEngineFailure(targetId, engine);
+        this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
+        throw err;
+      } finally {
+        this.matrix?.endFlow(flowId, { status: 'error', detail: `Luồng ${engine} kết thúc bất thường` });
+      }
+    }
+
     if (engine === 'strata') {
       const promptText = prompt || messages?.[messages.length - 1]?.content || '';
       const targetName = resolved.isSelf ? cfg.nodeName : resolved.node.nodeName;
@@ -4729,6 +4800,24 @@ export class SwarmOrchestrator {
         ? `🎨 **Đã tạo ảnh** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'image'}\`):\n\n![${safeAlt}](${res.imageUrl})`
         : (res.reply || '🎨 Đã mở kênh Web để tạo ảnh.');
       return { ok: true, output, model: res.model || 'Gemini Image', patches: [], durationMs: Date.now() - startedAt };
+    }
+
+    if (eng === 'splash' || eng === 'omlx' || eng === 'lmstudio') {
+      const res = await this.callNodeAi({
+        targetNodeId: targetNodeId || cfg.nodeId,
+        engine: eng,
+        model: model || 'auto',
+        prompt: instruction,
+        images,
+        imageParts
+      });
+      return {
+        ok: true,
+        output: res.reply || '',
+        model: `${eng}: ${res.model || 'auto'}`,
+        patches: [],
+        durationMs: Date.now() - startedAt
+      };
     }
 
     // 3D. Strata AI (:11435) & Basalt AI (:11436) Local Parallel Engines

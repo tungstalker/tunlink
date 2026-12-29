@@ -3,6 +3,8 @@ import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.mjs';
 import { dispatchModularRoutes, handleMacosVncBridgeUpgrade } from './routes/index.mjs';
+import { createMacEngineLifecycleManager } from './runtime/index.mjs';
+import { buildOpenAiChatPayload } from './routing/index.mjs';
 import {
   findTailscalePeerIp,
   detectLocalTailscaleIfaceIp,
@@ -552,7 +554,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.284';
+let APP_VERSION = '5.25.285';
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
 const SERVER_BOOT_ID = crypto.randomBytes(6).toString('hex');
@@ -1622,6 +1624,7 @@ let overnightEvolver = null;
 let hostFirstUpdater = null;
 let swarmChaosTester = null;
 
+let macEngineManager = null;
 async function getLocalProfile() {
   const base = await getSystemProfile(config, busyState);
   const publicUrl = tunnel.getActivePublicUrl();
@@ -1678,6 +1681,7 @@ async function getLocalProfile() {
   globalThis.__tunlinkLastMonitorFp = monitorFp;
   return {
     ...base,
+    detected_engines: macEngineManager ? macEngineManager.getCachedEngines() : [],
     monitors,
     monitorCount: monitors.length,
     imageEngine: imageEngineSummary,
@@ -14009,6 +14013,8 @@ async function handleRequestInner(req, res) {
     if (
       webPortalRoutes.has(pathname) ||
       (pathname.startsWith('/api/nodes/') && pathname.endsWith('/remote-launch')) ||
+      (pathname.startsWith('/api/nodes/') && pathname.includes('/engines/')) ||
+      pathname.startsWith('/api/node/engines/') ||
       (pathname.startsWith('/api/nodes/') && pathname.endsWith('/remote-engine/install')) ||
       (pathname.startsWith('/api/nodes/') && pathname.endsWith('/software/install')) ||
       (pathname.startsWith('/api/nodes/') && pathname.endsWith('/exec-admin')) ||
@@ -14099,6 +14105,9 @@ async function handleRequestInner(req, res) {
       }
       if (!webCtx.ok && ['/api/macos/readiness', '/api/macos/volumes', '/api/macos/autofix', '/api/macos/storage-target', '/api/macos/native-remote', '/api/macos/native-remote/enable'].includes(pathname) && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-macos-api', controlDenied: false };
+      }
+      if (!webCtx.ok && req.method === 'POST' && (pathname.startsWith('/api/node/engines/') || (pathname.startsWith('/api/nodes/') && pathname.includes('/engines/'))) && isSwarmPeerAuthorized(req)) {
+        webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-engines-api', controlDenied: false };
       }
       if (!webCtx.ok && req.method === 'POST' && pathname.startsWith('/api/nodes/') && (pathname.endsWith('/remote-launch') || pathname.includes('/image-engine/')) && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-remote-launch', controlDenied: false };
@@ -14246,6 +14255,10 @@ async function handleRequestInner(req, res) {
         getLocalTailscaleIpBestEffort,
         detectTailscale,
         isPeerScopeAllowed,
+        macEngineManager,
+        discovery,
+        invalidateSystemProfileCache,
+        desktopTunnelClient,
         getOsUsername,
         rootDir: ROOT_DIR,
         dataDir: DATA_DIR,
@@ -28409,6 +28422,7 @@ async function handleRequestInner(req, res) {
         swarmAutoProvisioner,
         provisionGpt4AllConfig,
         installLocalGpt4All,
+        macEngineManager,
         stopLocalGpt4All,
         stopLocalUnsloth,
         stopLocalMagnitude,
@@ -29289,6 +29303,14 @@ async function handleRequestInner(req, res) {
           if (strataKey) upstreamHeaders.Authorization = `Bearer ${strataKey}`;
         } else if (reqEngine === 'basalt') {
           targetBase = String(config.basaltUrl || DEFAULT_BASALT_URL).replace(/\/+$/, '');
+        } else if (reqEngine === 'splash' || reqEngine === 'omlx' || reqEngine === 'lmstudio') {
+          const defPort = reqEngine === 'lmstudio' ? 1234 : 8000;
+          const engPort = macEngineManager?.getEnginePort?.(reqEngine) || defPort;
+          targetBase = `http://127.0.0.1:${engPort}`;
+          if (reqEngine === 'splash' || reqEngine === 'omlx') {
+            const internalKey = macEngineManager?.getInternalApiKey?.() || '';
+            if (internalKey) upstreamHeaders.Authorization = `Bearer ${internalKey}`;
+          }
         }
         const targetUrl = `${targetBase}${subPath}`;
         let parsedBody = null;
@@ -29298,6 +29320,9 @@ async function handleRequestInner(req, res) {
             await localRuntimeSwitcher?.ensureOllamaExclusive?.('ollama_proxy');
           }
           parsedBody = await readJsonBody(req, 32 * 1024 * 1024);
+          if ((reqEngine === 'splash' || reqEngine === 'omlx' || reqEngine === 'lmstudio') && /chat\/completions/i.test(subPath) && parsedBody && typeof parsedBody === 'object') {
+            parsedBody = buildOpenAiChatPayload(parsedBody);
+          }
           rawBody = JSON.stringify(parsedBody);
         }
         const isInferencePost = req.method === 'POST' && /(?:chat\/completions|completions|\/api\/chat|\/api\/generate)/i.test(subPath);
@@ -29436,6 +29461,7 @@ async function handleRequestInner(req, res) {
             .replace(/src="\/worklog-daily\.js(?:\?[^"]*)?"/g, `src="/worklog-daily.js?v=${verOf('worklog-daily.js')}"`)
             .replace(/src="\/failsafe-bar\.js(?:\?[^"]*)?"/g, `src="/failsafe-bar.js?v=${verOf('failsafe-bar.js')}"`)
             .replace(/src="\/macos-panel\.js(?:\?[^"]*)?"/g, `src="/macos-panel.js?v=${verOf('macos-panel.js')}"`)
+            .replace(/src="\/macos-engine-modal\.js(?:\?[^"]*)?"/g, `src="/macos-engine-modal.js?v=${verOf('macos-engine-modal.js')}"`)
             .replace(/src="\/app\.js(?:\?[^"]*)?"/g, `src="/app.js?v=${verOf('app.js')}"`)
             .replace(/src="\/ext-api\.js(?:\?[^"]*)?"/g, `src="/ext-api.js?v=${verOf('ext-api.js')}"`)
             .replace(/src="\/model-lab\.js(?:\?[^"]*)?"/g, `src="/model-lab.js?v=${verOf('model-lab.js')}"`)
@@ -31026,6 +31052,24 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   };
   runDiskHygiene();
   setInterval(runDiskHygiene, 15 * 60 * 1000).unref();
+  macEngineManager = createMacEngineLifecycleManager({
+    dataDir: DATA_DIR,
+    config,
+    onStateChange: () => {
+      try { invalidateSystemProfileCache(); } catch {}
+      try { desktopTunnelClient.pushProfilesNow().catch(() => {}); } catch {}
+    }
+  });
+  if (process.platform === 'darwin') {
+    Promise.resolve()
+      .then(async () => {
+        const tsIp = await getLocalTailscaleIpBestEffort().catch(() => '');
+        const lanIp = getPrimaryLanIp() || '';
+        const boot = await macEngineManager.autoStartOnBoot({ tailscaleIp: tsIp, lanIp });
+        console.log(`  macOS Eng   : ${boot.action}${boot.model ? ` (${boot.model} :${boot.port || ''})` : ''}`);
+      })
+      .catch((e) => console.warn('[macOS Engines] Boot init warning:', e?.message || e));
+  }
   console.log(`  GPU / RAM   : ${profile.gpu.count > 1 ? `[${profile.gpu.count} VGA] ` : ''}${profile.gpu.name} (${profile.gpu.vramGb} GB VRAM) • ${profile.ram.totalGb} GB RAM`);
   console.log(`  Ollama      : ${profile.ollama.available ? profile.ollama.models.map((m) => m.name).join(', ') : 'Chưa chạy'}`);
   console.log('======================================================');
@@ -31058,6 +31102,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { swarmPeerHealer?.stopHealthMonitor?.(); } catch {}
     try { overnightEvolver?.stopScheduler?.(); } catch {}
     try { localRuntimeSwitcher?.stopAllNonTargetEngines?.('none', 'shutdown'); } catch {}
+    try { await macEngineManager?.shutdown?.(); } catch {}
     try { globalThis.__tunlinkStudioWebHost?.stopAll?.({ preservePersisted: true }); } catch {}
     try { taskLeaseManager.stopSweeper(); } catch {}
     try { studioModules.stopAll(); } catch {}

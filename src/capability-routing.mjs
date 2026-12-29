@@ -82,6 +82,9 @@ function numberFrom(...values) {
 }
 
 function collectModelNames(node = {}) {
+  const detectedModels = Array.isArray(node.detected_engines)
+    ? node.detected_engines.flatMap((e) => [...(Array.isArray(e?.active_models) ? e.active_models : []), ...(Array.isArray(e?.installed_models) ? e.installed_models : [])])
+    : [];
   const groups = [
     Array.isArray(node.models) ? node.models : [],
     Array.isArray(node.ollama?.models) ? node.ollama.models : [],
@@ -89,7 +92,11 @@ function collectModelNames(node = {}) {
     Array.isArray(node.loadedModels) ? node.loadedModels : [],
     Array.isArray(node.strataModels) ? node.strataModels : [],
     Array.isArray(node.basaltModels) ? node.basaltModels : [],
-    Array.isArray(node.magnitudeModels) ? node.magnitudeModels : []
+    Array.isArray(node.magnitudeModels) ? node.magnitudeModels : [],
+    Array.isArray(node.splashModels) ? node.splashModels : [],
+    Array.isArray(node.omlxModels) ? node.omlxModels : [],
+    Array.isArray(node.lmstudioModels) ? node.lmstudioModels : [],
+    detectedModels
   ];
   return [...new Set(groups.flat().map(modelName).filter(Boolean))];
 }
@@ -147,7 +154,14 @@ export function inferNodeCapabilities(node = {}) {
   const vramGb = totalVramGb(node);
   const ramGb = numberFrom(node.ramGb, node.ram?.totalGb, node.totalRamGb, node.memory?.totalGb, node.hardware?.ramGb);
   const isMobile = node.deviceType === 'mobile' || String(node.platform || '').toLowerCase() === 'android';
-  const hasLocalLlm = Boolean(node.ollamaAvailable || node.ollama?.available || node.strataAvailable || node.strata?.available) && allModels.length > 0;
+  const hasDetectedRunningLlm = Array.isArray(node.detected_engines)
+    && node.detected_engines.some((e) => e && e.running && Array.isArray(e.active_models) && e.active_models.length > 0);
+  const hasLocalLlm = Boolean(
+    node.ollamaAvailable || node.ollama?.available
+    || node.strataAvailable || node.strata?.available
+    || node.splashAvailable || node.omlxAvailable || node.lmstudioAvailable
+    || hasDetectedRunningLlm
+  ) && allModels.length > 0;
   const isLocalGPU = !isMobile && hasLocalLlm && vramGb >= 6;
   const nodeState = normalizeNodeState(node);
   const sensorVramFree = sensorNumber(node, 'vram_free', 'vram_free');
@@ -590,8 +604,8 @@ export function pickBalancedNodeForTask(nodes = [], options = {}, state = {}) {
   if (weight === 'light') {
     const lightPool = candidates.filter((c) => c.cap.swarmTier === 'light');
     if (lightPool.length > 0) {
-      const getLightCap = (c) => (c.cap.vramGb >= 8 ? 2 : 1);
-      const getHeavyCap = (c) => Math.max(2, Math.floor((c.cap.vramGb || 16) / 8));
+      const getLightCap = (c) => Math.max(c.cap.vramGb >= 8 ? 2 : 1, Number(c.node?.max_concurrency) || 1);
+      const getHeavyCap = (c) => Math.max(2, Math.floor((c.cap.vramGb || 16) / 8), Number(c.node?.max_concurrency) || 1);
       const unsaturatedLight = lightPool.filter((c) => {
         const lowVram = c.cap.vramGb > 0 && Number.isFinite(c.cap.vramFreeGb) && c.cap.vramFreeGb > 0 && c.cap.vramFreeGb < 2.0;
         return !lowVram && c.activeCount < getLightCap(c);

@@ -495,6 +495,30 @@
           verified: true
         });
       }
+      const detEngines = Array.isArray(n.detected_engines) ? n.detected_engines : [];
+      const engMetaMap = {
+        splash: { id: 'splash-ai', label: 'Splash', icon: '🌊' },
+        omlx: { id: 'omlx-ai', label: 'oMLX', icon: '🍏' },
+        lmstudio: { id: 'lmstudio-ai', label: 'LM Studio', icon: '🧪' }
+      };
+      for (const de of detEngines) {
+        const meta = de && engMetaMap[String(de.type || '').toLowerCase()];
+        if (!meta || !(de.installed || de.running)) continue;
+        const isRun = Boolean(de.running && Array.isArray(de.active_models) && de.active_models.length > 0);
+        const stLabel = de.running ? (matN?.state === 'running' ? 'BUSY' : (isRun ? 'RUNNING' : 'IDLE')) : 'STOPPED';
+        const modelTxt = isRun ? de.active_models[0] : (de.installed_models?.[0] || `:${de.port || ''}`);
+        out.push({
+          id: meta.id,
+          kind: 'local',
+          label: `${meta.label} (${stLabel})`,
+          icon: meta.icon,
+          detail: `${modelTxt} • ${Number(de.max_concurrency) || 1} slots`,
+          status: de.running ? (matN?.state === 'running' ? 'active' : 'configured') : 'stopped',
+          active: Boolean(de.running && matN?.state === 'running'),
+          configured: true,
+          verified: Boolean(de.running)
+        });
+      }
       if (n.strata?.available || n.strata?.starting || n.strata?.installed || n.preferredLocalEngine === 'strata' || matN?.strataAvailable) {
         const strataModels = Array.isArray(n.strata?.models)
           ? n.strata.models.map((m) => m.name || m.id || m)
@@ -1940,6 +1964,7 @@
     if (node.kind === 'machine' || node.kind === 'llm' || node.kind === 'cli' || node.kind === 'hub') {
       actionsHtml = `
         <button type="button" class="btn btn-xs btn-primary" data-topo-act="control" data-topo-target="${nid}">🎮 Điều khiển &amp; Remote</button>
+        <button type="button" class="btn btn-xs btn-secondary" data-topo-act="engines" data-topo-target="${nid}">🧠 Engines &amp; Model</button>
         <button type="button" class="btn btn-xs btn-accent" data-topo-act="extapi" data-topo-target="${nid}">🔌 Cấp API</button>
         ${startStrataBtnHtml}
         ${strataAutoSleepBtnHtml}
@@ -2653,6 +2678,9 @@
       }
       if (act === 'control' && target && typeof window.openHomeMachineControl === 'function') {
         window.openHomeMachineControl(target);
+      } else if (act === 'engines' && target && window.TunLinkEngineModal?.open) {
+        const rawNode = (state.meshData?.nodes || window.meshData?.nodes || []).find((x) => x && x.nodeId === target) || { nodeId: target, nodeName: target };
+        window.TunLinkEngineModal.open(rawNode);
       } else if (act === 'extapi' && target && window.TunLinkExtApi?.openForMachine) {
         window.TunLinkExtApi.openForMachine(target);
       } else if (act === 'swarmapi' && window.TunLinkExtApi?.openForSwarm) {

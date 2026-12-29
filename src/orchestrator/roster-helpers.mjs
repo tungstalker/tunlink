@@ -28,9 +28,34 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
       ].filter(Boolean)));
       const prefLocal = String(n.preferredLocalEngine || 'auto').toLowerCase();
       const engines = [];
+      const detectedEngines = Array.isArray(n.detected_engines) ? n.detected_engines : [];
+      const findDet = (type) => detectedEngines.find((e) => e && String(e.type || '').toLowerCase() === type) || null;
+      const splashEng = findDet('splash');
+      const omlxEng = findDet('omlx');
+      const lmstudioEng = findDet('lmstudio');
+      const splashReady = Boolean(splashEng?.running && (splashEng.active_models?.length || 0) > 0);
+      const omlxReady = Boolean(omlxEng?.running && (omlxEng.active_models?.length || 0) > 0);
+      const lmstudioReady = Boolean(lmstudioEng?.running && (lmstudioEng.active_models?.length || 0) > 0);
+      const maxConcurrency = Math.max(
+        1,
+        Number(n.max_concurrency) || 0,
+        ...detectedEngines
+          .filter((e) => e && e.running && (e.active_models?.length || 0) > 0)
+          .map((e) => Number(e.max_concurrency) || 1)
+      );
+
       if (prefLocal !== 'none') {
         if (n.ollama?.available && (n.ollama.models?.length || 0) > 0) {
           engines.push('local-ai');
+        }
+        if (splashReady) {
+          engines.push('splash');
+        }
+        if (omlxReady) {
+          engines.push('omlx');
+        }
+        if (lmstudioReady) {
+          engines.push('lmstudio');
         }
         if (n.strata?.available) {
           engines.push('strata');
@@ -75,7 +100,13 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
       const gpusList = Array.isArray(n.gpu?.gpus) ? n.gpu.gpus : (Array.isArray(n.gpus) ? n.gpus : []);
       const modelsList = (() => {
         const fromOllama = (n.ollama?.models || []).map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean);
-        if (fromOllama.length > 0) return fromOllama;
+        const fromDetected = detectedEngines
+          .filter((e) => e && e.running)
+          .flatMap((e) => [...(e.active_models || []), ...(e.installed_models || [])])
+          .map((m) => (typeof m === 'string' ? m : m?.name || m?.id))
+          .filter(Boolean);
+        const merged = [...new Set([...fromOllama, ...fromDetected])];
+        if (merged.length > 0) return merged;
         return (Array.isArray(n.models) ? n.models : []).map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean);
       })();
       const ollamaModelsMaxCtx = (Array.isArray(n.ollama?.models) ? n.ollama.models : []).reduce(
@@ -161,9 +192,19 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
         gpt4allModels: (n.gpt4all?.models || []).map((m) => m.name || m.id || m).filter(Boolean),
         gpt4allLatencyMs: Number(n.gpt4all?.latencyMs || 0),
         gpt4allBaseUrl: n.gpt4all?.apiBaseUrl || '',
+        detected_engines: detectedEngines,
+        max_concurrency: maxConcurrency,
+        splashAvailable: splashReady,
+        splashModels: Array.isArray(splashEng?.active_models) ? splashEng.active_models : [],
+        splashBaseUrl: String(splashEng?.base_url || ''),
+        omlxAvailable: omlxReady,
+        omlxModels: Array.isArray(omlxEng?.active_models) ? omlxEng.active_models : [],
+        omlxBaseUrl: String(omlxEng?.base_url || ''),
+        lmstudioAvailable: lmstudioReady,
+        lmstudioModels: Array.isArray(lmstudioEng?.active_models) ? lmstudioEng.active_models : [],
         localAiRecommendation: n.localAiRecommendation || null,
         localAiConfig: n.localAiConfig || null,
-        activeModel: n.activeModel || n.ollama?.loadedModels?.[0]?.name || n.ollama?.models?.[0]?.name || '',
+        activeModel: n.activeModel || n.ollama?.loadedModels?.[0]?.name || splashEng?.active_models?.[0] || omlxEng?.active_models?.[0] || lmstudioEng?.active_models?.[0] || n.ollama?.models?.[0]?.name || '',
         models: modelsList,
         ollamaPulls: Array.isArray(n.ollama?.pulls) ? n.ollama.pulls : [],
         probeError: n.probeError || n.error || '',
@@ -199,6 +240,9 @@ export function normalizePlannedEngine(rawEngine = '', targetNode = null) {
   if (!low || ['local', 'local_ai', 'local-ai', 'ollama', 'local-llm', 'localllm', 'llm', 'ai'].includes(low)) {
     return 'local-ai';
   }
+  if (['splash', 'splash-ai', 'splash_ai'].includes(low)) return 'splash';
+  if (['omlx', 'omlx-ai', 'omlx_ai'].includes(low)) return 'omlx';
+  if (['lmstudio', 'lm-studio', 'lm_studio', 'lms'].includes(low)) return 'lmstudio';
   if (['strata', 'strata-ai', 'strata_ai'].includes(low)) return 'strata';
   if (['basalt', 'basalt-ai', 'basalt_ai'].includes(low)) return 'basalt';
   if (['magnitude', 'magnitude-ai', 'magnitude_ai'].includes(low)) return 'magnitude';
@@ -222,6 +266,9 @@ export function normalizePlannedEngine(rawEngine = '', targetNode = null) {
 
 export const PARALLEL_LOCAL_ENGINES = [
   { key: 'ollama', engine: 'local-ai', label: 'Ollama' },
+  { key: 'splash', engine: 'splash', label: 'Splash' },
+  { key: 'omlx', engine: 'omlx', label: 'oMLX' },
+  { key: 'lmstudio', engine: 'lmstudio', label: 'LM Studio' },
   { key: 'strata', engine: 'strata', label: 'Strata' },
   { key: 'basalt', engine: 'basalt', label: 'Basalt' },
   { key: 'magnitude', engine: 'magnitude', label: 'Magnitude' },
@@ -246,6 +293,9 @@ export function localEngineRuntimeAvailable(node, key) {
     const modelCount = (node.models?.length || 0) + (node.loadedModels?.length || 0) + (node.ollama?.models?.length || 0) + (node.ollama?.loadedModels?.length || 0);
     return on && modelCount > 0;
   }
+  if (key === 'splash') return Boolean(node.splashAvailable || (Array.isArray(node.detected_engines) && node.detected_engines.some((e) => e?.type === 'splash' && e.running && (e.active_models?.length || 0) > 0)));
+  if (key === 'omlx') return Boolean(node.omlxAvailable || (Array.isArray(node.detected_engines) && node.detected_engines.some((e) => e?.type === 'omlx' && e.running && (e.active_models?.length || 0) > 0)));
+  if (key === 'lmstudio') return Boolean(node.lmstudioAvailable || (Array.isArray(node.detected_engines) && node.detected_engines.some((e) => e?.type === 'lmstudio' && e.running && (e.active_models?.length || 0) > 0)));
   if (key === 'strata') return Boolean(node.strataAvailable !== undefined ? node.strataAvailable : node.strata?.available);
   if (key === 'basalt') return Boolean(node.basaltAvailable !== undefined ? node.basaltAvailable : node.basalt?.available);
   if (key === 'magnitude') return Boolean(node.magnitudeAvailable !== undefined ? node.magnitudeAvailable : node.magnitude?.available);
@@ -257,6 +307,9 @@ export function localEngineRuntimeAvailable(node, key) {
 export function localEngineModelFor(node, key) {
   if (!node) return '';
   if (key === 'ollama') return node.activeModel || node.ollama?.loadedModels?.[0]?.name || node.models?.[0] || node.ollama?.models?.[0]?.name || '';
+  if (key === 'splash') return node.splashModels?.[0] || (Array.isArray(node.detected_engines) ? node.detected_engines.find((e) => e?.type === 'splash')?.active_models?.[0] : '') || 'auto';
+  if (key === 'omlx') return node.omlxModels?.[0] || (Array.isArray(node.detected_engines) ? node.detected_engines.find((e) => e?.type === 'omlx')?.active_models?.[0] : '') || 'auto';
+  if (key === 'lmstudio') return node.lmstudioModels?.[0] || (Array.isArray(node.detected_engines) ? node.detected_engines.find((e) => e?.type === 'lmstudio')?.active_models?.[0] : '') || 'auto';
   if (key === 'strata') return node.strataModels?.[0] || node.strata?.activeModel || 'auto';
   if (key === 'basalt') return node.basaltModels?.[0] || node.basalt?.activeModel || 'auto';
   if (key === 'magnitude') return node.magnitudeModels?.[0] || node.magnitude?.activeModel || 'auto';
