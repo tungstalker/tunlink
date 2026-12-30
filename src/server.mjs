@@ -16,7 +16,7 @@ import {
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.mjs';
-import { dispatchModularRoutes, handleMacosVncBridgeUpgrade, handleMobileRunnerStudioUpgrade, buildUnifiedProjectsList } from './routes/index.mjs';
+import { dispatchModularRoutes, handleMacosVncBridgeUpgrade, handleMobileRunnerStudioUpgrade, buildUnifiedProjectsList, FileBridgeOutbox } from './routes/index.mjs';
 import {
   createMacEngineLifecycleManager,
   probeNodeFactSheet,
@@ -609,7 +609,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.386';
+let APP_VERSION = '5.25.387';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -2019,6 +2019,8 @@ const discovery = new MeshDiscovery(
         });
       }
       try { maybeAutoSyncNasToPeer(peerId); } catch {}
+      try { bridge?.onPeerConnected?.(peerId); } catch {}
+      try { fileBridgeOutbox?.flushPending?.({ targetNodeId: peerId }).catch(() => {}); } catch {}
       const peerPwMeta = prof?.swarmWebPasswordMeta;
       if (peerPwMeta && (peerPwMeta.web_password_initialized || peerPwMeta.web_password_setup_skipped)) {
         const localPw = ensureSwarmWebPasswordState(config).state;
@@ -2059,6 +2061,8 @@ const desktopTunnelClient = new DesktopOutboundTunnelClient({
         });
       } catch {}
     }
+    try { bridge?.onPeerConnected?.(peerId); } catch {}
+    try { fileBridgeOutbox?.flushPending?.({ targetNodeId: peerId }).catch(() => {}); } catch {}
   }
 });
 
@@ -2072,7 +2076,24 @@ const bridge = new BridgeManager({
         const peer = config.trustedPeers[n.nodeId];
         return { node: n, peer, baseUrl: getPeerBaseUrl(n, peer) };
       }),
-  peerAuthHeaders
+  peerAuthHeaders,
+  peerFetch,
+  getSwarmHostProxyTarget,
+  getFilesHistory: () => filesLog,
+  onRemoteFileEvent: (transfer) => mergeRemoteFileTransfer(transfer),
+  onBridgeEvent: (event, payload) => {
+    try { wsEventHub.broadcast('bridge.sync', { event, ...payload }); } catch {}
+  }
+});
+
+const fileBridgeOutbox = new FileBridgeOutbox({
+  findLinkedTarget,
+  peerFetch,
+  recordFileTransfer: (entry) => recordFileTransfer(entry),
+  notifyFileTransfer: (entry) => bridge.notifyFileTransfer(entry),
+  onBridgeEvent: (event, payload) => {
+    try { wsEventHub.broadcast('bridge.sync', { event, ...payload }); } catch {}
+  }
 });
 
 // Call External API locally first; if none configured or all local keys fail/exhaust, seamlessly proxy via any online Trusted Peer sharing API!
@@ -6723,6 +6744,7 @@ const updater = new AutoUpdater({
     watchdog.stop();
     updater.stop();
     bridge.stop();
+    fileBridgeOutbox.stop();
     tunnel.stop();
     stopRemoteWorkers();
     clearInterval(claimPoller);
@@ -8163,9 +8185,45 @@ function recordHistory(entry) {
 }
 
 function recordFileTransfer(entry) {
-  filesLog.unshift(entry);
+  if (!entry || typeof entry !== 'object') return null;
+  const merged = {
+    ...entry,
+    syncStatus: entry.syncStatus || 'synced',
+    lastSyncError: String(entry.lastSyncError || '')
+  };
+  const idx = merged.id ? filesLog.findIndex((f) => f.id === merged.id) : -1;
+  if (idx >= 0) {
+    filesLog[idx] = { ...filesLog[idx], ...merged };
+  } else {
+    filesLog.unshift(merged);
+  }
   if (filesLog.length > 200) filesLog = filesLog.slice(0, 200);
   saveFilesLog(filesLog);
+  try {
+    wsEventHub.broadcast('bridge.sync', { event: 'file.updated', transfer: idx >= 0 ? filesLog[idx] : merged });
+  } catch {}
+  return idx >= 0 ? filesLog[idx] : merged;
+}
+
+function mergeRemoteFileTransfer(entry) {
+  if (!entry || typeof entry !== 'object' || !entry.id) return null;
+  const normalized = {
+    ...entry,
+    syncStatus: entry.syncStatus || 'synced',
+    lastSyncError: String(entry.lastSyncError || '')
+  };
+  const idx = filesLog.findIndex((f) => f.id === normalized.id);
+  if (idx >= 0) {
+    if (filesLog[idx].syncStatus === 'pending_sync' && normalized.syncStatus === 'synced') {
+      filesLog[idx] = { ...filesLog[idx], ...normalized };
+      saveFilesLog(filesLog);
+    }
+    return filesLog[idx];
+  }
+  filesLog.unshift(normalized);
+  if (filesLog.length > 200) filesLog = filesLog.slice(0, 200);
+  saveFilesLog(filesLog);
+  return normalized;
 }
 
 async function notifyPeersShutdown(reason = 'shutdown') {
@@ -14814,6 +14872,8 @@ async function handleRequestInner(req, res) {
       '/api/mesh/fs/upload',
       '/api/mesh/terminal/exec',
       '/api/mesh/bridge/note',
+      '/api/mesh/bridge/sync',
+      '/api/mesh/bridge/retry',
       '/api/mesh/bridge/clipboard-sync',
       '/api/chat/pin',
       '/api/ai-control/switch-model',
@@ -15312,7 +15372,11 @@ async function handleRequestInner(req, res) {
         studioWorkflows,
         planWorkflowFromPrompt,
         antigravityBridge,
-        skyDiveAgent
+        skyDiveAgent,
+        bridge,
+        fileBridgeOutbox,
+        listInboxFiles,
+        getFilesLog: () => filesLog
       })) return;
 
       // 1-Click AI Video & Media Tool Installer (status + SSE streaming install)
@@ -25296,15 +25360,20 @@ async function handleRequestInner(req, res) {
       // === SHARED NOTES & AUTO CLIPBOARD SYNC ===
       if (req.method === 'POST' && pathname === '/api/mesh/bridge/note') {
         const body = await readJsonBody(req);
-        const entry = bridge.addLocalNote(body.text, config.nodeId, config.nodeName);
-        bridge.broadcastNote(entry).catch(() => {});
-        return sendJson(res, 200, { ok: true, note: entry });
+        const entry = bridge.addLocalNote(body.text, config.nodeId, config.nodeName, { id: body.id });
+        const syncRes = await bridge.syncNote(entry);
+        return sendJson(res, 200, {
+          ok: true,
+          note: syncRes.note || entry,
+          syncStatus: syncRes.status,
+          syncError: syncRes.error || ''
+        });
       }
 
       if (req.method === 'DELETE' && pathname.startsWith('/api/mesh/bridge/note/')) {
         const id = decodeURIComponent(pathname.slice('/api/mesh/bridge/note/'.length));
-        bridge.deleteNote(id);
-        return sendJson(res, 200, { ok: true });
+        await bridge.deleteNoteAndSync(id);
+        return sendJson(res, 200, { ok: true, id });
       }
 
       if (req.method === 'POST' && pathname === '/api/mesh/bridge/clipboard-sync') {
@@ -28421,7 +28490,34 @@ async function handleRequestInner(req, res) {
         }
 
         const { node, peer, baseUrl } = resolved;
-        if (!node.online) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
+        const contentLen = Number(req.headers['content-length'] || 0);
+        const canSpool = contentLen > 0 && contentLen <= 25 * 1024 * 1024;
+        const transferId = `file-${crypto.randomBytes(4).toString('hex')}`;
+        const spoolAndRespond = async (reason) => {
+          const buf = await readStreamLimited(req, 25 * 1024 * 1024);
+          const queued = fileBridgeOutbox.enqueue({
+            id: transferId,
+            targetNodeId: node.nodeId,
+            targetNodeName: node.nodeName,
+            fromNodeId: config.nodeId,
+            fromNodeName: config.nodeName,
+            fileName,
+            projectId,
+            subDir,
+            buffer: buf,
+            error: reason
+          });
+          return sendJson(res, 202, { ok: true, queued: true, syncStatus: 'pending_sync', transfer: queued, error: reason });
+        };
+
+        if (!node.online) {
+          if (canSpool) {
+            try { return await spoolAndRespond(`Máy "${node.nodeName}" hiện đang offline.`); } catch (err) {
+              return sendJson(res, 503, { error: err?.message || `Máy "${node.nodeName}" hiện đang offline.` });
+            }
+          }
+          return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
+        }
         matrix.recordInstant({
           fromNodeId: config.nodeId,
           fromNodeName: config.nodeName,
@@ -28433,60 +28529,125 @@ async function handleRequestInner(req, res) {
         });
 
         const isWs = !baseUrl || baseUrl.startsWith('agent-ws://') || node.routeType === 'agent-ws' || agentTunnel.hasSession(node.nodeId);
+        let spooledBuf = null;
         let remoteRes;
-        if (isWs && (!baseUrl || baseUrl.startsWith('agent-ws://') || node.routeType === 'agent-ws')) {
-          let buf;
-          try {
-            buf = await readStreamLimited(req, 11 * 1024 * 1024);
-          } catch (err) {
-            return sendJson(res, err.statusCode || 413, { error: err.message });
+        try {
+          if (isWs && (!baseUrl || baseUrl.startsWith('agent-ws://') || node.routeType === 'agent-ws')) {
+            try {
+              spooledBuf = await readStreamLimited(req, 11 * 1024 * 1024);
+            } catch (err) {
+              return sendJson(res, err.statusCode || 413, { error: err.message });
+            }
+            remoteRes = await peerFetch(resolved, '/api/files/receive', {
+              method: 'POST',
+              timeoutMs: 60000,
+              headers: {
+                'X-File-Name': encodeURIComponent(fileName),
+                'X-Project-Id': encodeURIComponent(projectId),
+                'X-Sub-Dir': encodeURIComponent(subDir)
+              },
+              body: spooledBuf
+            });
+          } else {
+            if (!baseUrl) {
+              if (canSpool) return await spoolAndRespond(`Máy "${node.nodeName}" hiện đang offline.`);
+              return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
+            }
+            if (canSpool) {
+              spooledBuf = await readStreamLimited(req, 25 * 1024 * 1024);
+              remoteRes = await fetch(`${baseUrl}/api/files/receive`, {
+                method: 'POST',
+                headers: {
+                  ...peerAuthHeaders(peer),
+                  'X-File-Name': encodeURIComponent(fileName),
+                  'X-Project-Id': encodeURIComponent(projectId),
+                  'X-Sub-Dir': encodeURIComponent(subDir)
+                },
+                body: spooledBuf
+              });
+            } else {
+              remoteRes = await fetch(`${baseUrl}/api/files/receive`, {
+                method: 'POST',
+                headers: {
+                  ...peerAuthHeaders(peer),
+                  'X-File-Name': encodeURIComponent(fileName),
+                  'X-Project-Id': encodeURIComponent(projectId),
+                  'X-Sub-Dir': encodeURIComponent(subDir)
+                },
+                body: Readable.toWeb(req),
+                duplex: 'half'
+              });
+            }
           }
-          remoteRes = await peerFetch(resolved, '/api/files/receive', {
-            method: 'POST',
-            timeoutMs: 60000,
-            headers: {
-              'X-File-Name': encodeURIComponent(fileName),
-              'X-Project-Id': encodeURIComponent(projectId),
-              'X-Sub-Dir': encodeURIComponent(subDir)
-            },
-            body: buf
-          });
-        } else {
-          if (!baseUrl) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
-          remoteRes = await fetch(`${baseUrl}/api/files/receive`, {
-            method: 'POST',
-            headers: {
-              ...peerAuthHeaders(peer),
-              'X-File-Name': encodeURIComponent(fileName),
-              'X-Project-Id': encodeURIComponent(projectId),
-              'X-Sub-Dir': encodeURIComponent(subDir)
-            },
-            body: Readable.toWeb(req),
-            duplex: 'half'
-          });
+        } catch (err) {
+          const reason = err?.message || `Lỗi mạng khi gửi file tới "${node.nodeName}"`;
+          if (spooledBuf) {
+            try {
+              const queued = fileBridgeOutbox.enqueue({
+                id: transferId,
+                targetNodeId: node.nodeId,
+                targetNodeName: node.nodeName,
+                fromNodeId: config.nodeId,
+                fromNodeName: config.nodeName,
+                fileName,
+                projectId,
+                subDir,
+                buffer: spooledBuf,
+                error: reason
+              });
+              return sendJson(res, 202, { ok: true, queued: true, syncStatus: 'pending_sync', transfer: queued, error: reason });
+            } catch {}
+          }
+          return sendJson(res, 502, { error: reason });
         }
 
         const data = await safeParseJsonResponse(remoteRes);
         if (!remoteRes.ok || !data?.transfer) {
+          const reason = data?.error || `Máy "${node.nodeName}" trả về lỗi HTTP ${remoteRes.status}`;
+          if (spooledBuf && (remoteRes.status >= 500 || remoteRes.status === 0)) {
+            try {
+              const queued = fileBridgeOutbox.enqueue({
+                id: transferId,
+                targetNodeId: node.nodeId,
+                targetNodeName: node.nodeName,
+                fromNodeId: config.nodeId,
+                fromNodeName: config.nodeName,
+                fileName,
+                projectId,
+                subDir,
+                buffer: spooledBuf,
+                error: reason
+              });
+              return sendJson(res, 202, { ok: true, queued: true, syncStatus: 'pending_sync', transfer: queued, error: reason });
+            } catch {}
+          }
           return sendJson(res, remoteRes.ok ? 502 : remoteRes.status, {
             ...data,
-            error: data?.error || `Máy "${node.nodeName}" trả về lỗi HTTP ${remoteRes.status}`
+            error: reason
           });
         }
 
         const entry = {
-          id: `file-${crypto.randomBytes(4).toString('hex')}`,
+          id: transferId,
           direction: 'sent',
+          fromNodeId: config.nodeId,
           fromNodeName: config.nodeName,
+          toNodeId: node.nodeId,
           toNodeName: node.nodeName,
+          targetNodeId: node.nodeId,
+          projectId,
+          subDir,
           fileName: data.transfer.fileName,
           savedPath: data.transfer.savedPath,
           size: data.transfer.size,
           sha256: data.transfer.sha256,
           destinationName: data.transfer.destinationName,
+          syncStatus: 'synced',
+          lastSyncError: '',
           createdAt: new Date().toISOString()
         };
         recordFileTransfer(entry);
+        bridge.notifyFileTransfer(entry).catch(() => {});
         return sendJson(res, 200, { ok: true, transfer: entry });
       }
 
@@ -28500,12 +28661,39 @@ async function handleRequestInner(req, res) {
         if (!fs.existsSync(localPath) || !fs.statSync(localPath).isFile()) {
           return sendJson(res, 404, { error: `File nguồn không tồn tại: ${localPath}` });
         }
+        const fileName = path.basename(localPath);
+        const stat = fs.statSync(localPath);
         const resolved = findLinkedTarget(targetNodeId, null);
         if (!resolved || resolved.isSelf) {
           return sendJson(res, 404, { error: 'Không tìm thấy máy đích đã liên kết.' });
         }
         const { node, peer, baseUrl } = resolved;
-        if (!node.online) return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
+        const transferId = `file-${crypto.randomBytes(4).toString('hex')}`;
+        const spoolFromPath = (reason) => {
+          const buf = fs.readFileSync(localPath);
+          const queued = fileBridgeOutbox.enqueue({
+            id: transferId,
+            targetNodeId: node.nodeId,
+            targetNodeName: node.nodeName,
+            fromNodeId: config.nodeId,
+            fromNodeName: config.nodeName,
+            fileName,
+            projectId,
+            subDir,
+            buffer: buf,
+            error: reason
+          });
+          return sendJson(res, 202, { ok: true, queued: true, syncStatus: 'pending_sync', transfer: queued, error: reason });
+        };
+
+        if (!node.online) {
+          if (stat.size <= 25 * 1024 * 1024) {
+            try { return spoolFromPath(`Máy "${node.nodeName}" hiện đang offline.`); } catch (err) {
+              return sendJson(res, 503, { error: err?.message || `Máy "${node.nodeName}" hiện đang offline.` });
+            }
+          }
+          return sendJson(res, 503, { error: `Máy "${node.nodeName}" hiện đang offline.` });
+        }
         matrix.recordInstant({
           fromNodeId: config.nodeId,
           fromNodeName: config.nodeName,
@@ -28516,61 +28704,79 @@ async function handleRequestInner(req, res) {
           detail: fileName
         });
 
-        const fileName = path.basename(localPath);
         const useWs = !baseUrl || baseUrl.startsWith('agent-ws://') || node.routeType === 'agent-ws';
         let remoteRes;
-        if (useWs) {
-          const stat = fs.statSync(localPath);
-          if (stat.size > 11 * 1024 * 1024) {
-            return sendJson(res, 413, { error: 'File vượt quá giới hạn 11 MB khi gửi qua Reverse WebSocket Tunnel.' });
+        try {
+          if (useWs) {
+            if (stat.size > 11 * 1024 * 1024) {
+              return sendJson(res, 413, { error: 'File vượt quá giới hạn 11 MB khi gửi qua Reverse WebSocket Tunnel.' });
+            }
+            const fileBuf = fs.readFileSync(localPath);
+            remoteRes = await peerFetch(resolved, '/api/files/receive', {
+              method: 'POST',
+              timeoutMs: 60000,
+              headers: {
+                'X-File-Name': encodeURIComponent(fileName),
+                'X-Project-Id': encodeURIComponent(projectId),
+                'X-Sub-Dir': encodeURIComponent(subDir)
+              },
+              body: fileBuf
+            });
+          } else {
+            const fileStream = fs.createReadStream(localPath);
+            remoteRes = await fetch(`${baseUrl}/api/files/receive`, {
+              method: 'POST',
+              headers: {
+                ...peerAuthHeaders(peer),
+                'X-File-Name': encodeURIComponent(fileName),
+                'X-Project-Id': encodeURIComponent(projectId),
+                'X-Sub-Dir': encodeURIComponent(subDir)
+              },
+              body: Readable.toWeb(fileStream),
+              duplex: 'half'
+            });
           }
-          const fileBuf = fs.readFileSync(localPath);
-          remoteRes = await peerFetch(resolved, '/api/files/receive', {
-            method: 'POST',
-            timeoutMs: 60000,
-            headers: {
-              'X-File-Name': encodeURIComponent(fileName),
-              'X-Project-Id': encodeURIComponent(projectId),
-              'X-Sub-Dir': encodeURIComponent(subDir)
-            },
-            body: fileBuf
-          });
-        } else {
-          const fileStream = fs.createReadStream(localPath);
-          remoteRes = await fetch(`${baseUrl}/api/files/receive`, {
-            method: 'POST',
-            headers: {
-              ...peerAuthHeaders(peer),
-              'X-File-Name': encodeURIComponent(fileName),
-              'X-Project-Id': encodeURIComponent(projectId),
-              'X-Sub-Dir': encodeURIComponent(subDir)
-            },
-            body: Readable.toWeb(fileStream),
-            duplex: 'half'
-          });
+        } catch (err) {
+          const reason = err?.message || `Lỗi mạng khi gửi file tới "${node.nodeName}"`;
+          if (stat.size <= 25 * 1024 * 1024) {
+            try { return spoolFromPath(reason); } catch {}
+          }
+          return sendJson(res, 502, { error: reason });
         }
 
         const data = await safeParseJsonResponse(remoteRes);
         if (!remoteRes.ok || !data?.transfer) {
+          const reason = data?.error || `Máy "${node.nodeName}" trả về lỗi HTTP ${remoteRes.status}`;
+          if (remoteRes.status >= 500 && stat.size <= 25 * 1024 * 1024) {
+            try { return spoolFromPath(reason); } catch {}
+          }
           return sendJson(res, remoteRes.ok ? 502 : remoteRes.status, {
             ...data,
-            error: data?.error || `Máy "${node.nodeName}" trả về lỗi HTTP ${remoteRes.status}`
+            error: reason
           });
         }
 
         const entry = {
-          id: `file-${crypto.randomBytes(4).toString('hex')}`,
+          id: transferId,
           direction: 'sent',
+          fromNodeId: config.nodeId,
           fromNodeName: config.nodeName,
+          toNodeId: node.nodeId,
           toNodeName: node.nodeName,
+          targetNodeId: node.nodeId,
+          projectId,
+          subDir,
           fileName: data.transfer.fileName,
           savedPath: data.transfer.savedPath,
           size: data.transfer.size,
           sha256: data.transfer.sha256,
           destinationName: data.transfer.destinationName,
+          syncStatus: 'synced',
+          lastSyncError: '',
           createdAt: new Date().toISOString()
         };
         recordFileTransfer(entry);
+        bridge.notifyFileTransfer(entry).catch(() => {});
         return sendJson(res, 200, { ok: true, transfer: entry });
       }
 
@@ -29236,12 +29442,18 @@ async function handleRequestInner(req, res) {
         const entry = {
           id: `file-${crypto.randomBytes(4).toString('hex')}`,
           direction: 'received',
+          fromNodeId: fromId,
           fromNodeName: fromName,
+          toNodeId: config.nodeId,
           toNodeName: config.nodeName,
+          targetNodeId: config.nodeId,
+          syncStatus: 'synced',
+          lastSyncError: '',
           ...saved,
           createdAt: new Date().toISOString()
         };
         recordFileTransfer(entry);
+        bridge.notifyFileTransfer(entry).catch(() => {});
         return sendJson(res, 200, { ok: true, transfer: entry });
       }
 
@@ -30030,10 +30242,14 @@ async function handleRequestInner(req, res) {
       }
 
       // Shared Notes, Work Log & Auto Clipboard Sync receiver
+      if (req.method === 'GET' && pathname === '/api/bridge/note') {
+        return sendJson(res, 200, bridge.getSyncSnapshot());
+      }
       if (req.method === 'POST' && pathname === '/api/bridge/note') {
         const body = await readJsonBody(req);
-        bridge.receiveNote(body);
-        return sendJson(res, 200, { ok: true });
+        const isHub = !getSwarmHostProxyTarget();
+        const out = await bridge.receiveBridgeMessage(body, { fromNodeId: auth.peerNodeId || '', isHub });
+        return sendJson(res, 200, { ok: true, ...out });
       }
       if (req.method === 'POST' && pathname === '/api/worklog/sync') {
         const body = await readJsonBody(req);
@@ -31757,6 +31973,11 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   }
   desktopTunnelClient.start();
   bridge.start();
+  fileBridgeOutbox.start();
+  setTimeout(() => {
+    bridge.pullSyncFromHub().catch(() => {});
+    fileBridgeOutbox.flushPending().catch(() => {});
+  }, 3000).unref?.();
   setTimeout(async () => {
     if (process.platform === 'linux') {
       const healRes = await ensureUbuntuRemotePrerequisites({ reason: 'startup' }).catch(() => null);

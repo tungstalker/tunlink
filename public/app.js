@@ -2085,7 +2085,10 @@ function renderAll() {
             <strong>${t.direction === 'sent' ? '📤 Đã gửi' : '📥 Đã nhận'}: ${escapeHtml(t.fileName)}</strong>
             <div class="proj-path">${escapeHtml(t.fromNodeName)} → ${escapeHtml(t.toNodeName)} (${escapeHtml(t.destinationName || 'Inbox')}) • ${formatBytes(t.size)}</div>
           </div>
-          <span class="muted">${new Date(t.createdAt).toLocaleTimeString('vi-VN')}</span>
+          <div class="bridge-item-meta">
+            ${renderBridgeSyncBadge(t.syncStatus, t.lastSyncError, 'file', t.id)}
+            <span class="muted">${new Date(t.createdAt).toLocaleTimeString('vi-VN')}</span>
+          </div>
         </div>`
       )
       .join('');
@@ -4239,6 +4242,7 @@ document.getElementById('file-form').addEventListener('submit', async (e) => {
 
   btn.disabled = true;
   let successCount = 0;
+  let queuedCount = 0;
   try {
     for (let i = 0; i < selectedFiles.length; i++) {
       const file = selectedFiles[i];
@@ -4256,12 +4260,19 @@ document.getElementById('file-form').addEventListener('submit', async (e) => {
       const data = await safeReadJson(res);
       if (!res.ok || !data) {
         showToast(`❌ Lỗi gửi ${file.name}: ${data?.error || 'Phản hồi không hợp lệ'}`);
+      } else if (data?.queued || data?.transfer?.syncStatus === 'pending_sync') {
+        queuedCount += 1;
+        successCount += 1;
       } else {
         successCount += 1;
       }
     }
     if (successCount > 0) {
-      showToast(`✅ Đã gửi thành công ${successCount}/${selectedFiles.length} file!`);
+      if (queuedCount > 0) {
+        showToast(`⏳ Đã lưu hàng đợi ${queuedCount}/${selectedFiles.length} file (đang chờ máy đích/Hub online để tự gửi lại).`);
+      } else {
+        showToast(`✅ Đã gửi thành công ${successCount}/${selectedFiles.length} file!`);
+      }
       selectedFiles = [];
       fileInput.value = '';
       updateSelectedFilesUi();
@@ -5318,9 +5329,106 @@ document.getElementById('btn-open-mac-vnc')?.addEventListener('click', () => {
 // ==========================================
 // Shared Notes & Auto Clipboard Sync
 // ==========================================
+function renderBridgeSyncBadge(status, errorMsg, kind, id) {
+  const st = String(status || 'synced');
+  const title = errorMsg ? ` title="${escapeHtml(errorMsg)}"` : '';
+  const safeId = escapeJsAttr(id || '');
+  if (st === 'pending_sync' || st === 'syncing') {
+    return `<span class="bridge-sync-badge sync-pending"${title}>⏳ Đang gửi...</span>` +
+      (id ? `<button type="button" class="btn btn-xs btn-ghost" onclick="retryBridgeItem('${kind}', '${safeId}')">🔄 Gửi lại</button>` : '');
+  }
+  if (st === 'failed') {
+    return `<span class="bridge-sync-badge sync-failed"${title}>⚠️ Lỗi gửi</span>` +
+      (id ? `<button type="button" class="btn btn-xs btn-secondary" onclick="retryBridgeItem('${kind}', '${safeId}')">🔄 Gửi lại</button>` : '');
+  }
+  return '<span class="bridge-sync-badge sync-ok">✅ Đã đồng bộ</span>';
+}
+
+let _bridgeSyncTimer = null;
+let _bridgeSyncInFlight = false;
+async function syncBridgeFromServer({ silent = true, debounceMs = 0 } = {}) {
+  if (debounceMs > 0) {
+    if (_bridgeSyncTimer) clearTimeout(_bridgeSyncTimer);
+    _bridgeSyncTimer = setTimeout(() => { _bridgeSyncTimer = null; syncBridgeFromServer({ silent }); }, debounceMs);
+    return;
+  }
+  if (_bridgeSyncInFlight) return;
+  _bridgeSyncInFlight = true;
+  try {
+    const res = await fetch('/api/mesh/bridge/sync');
+    const out = await safeReadJson(res);
+    if (!res.ok || !out?.ok) return;
+    if (meshData && typeof meshData === 'object') {
+      if (out.bridge) meshData.bridge = out.bridge;
+      if (Array.isArray(out.inboxFiles)) meshData.inboxFiles = out.inboxFiles;
+      if (Array.isArray(out.filesHistory)) meshData.filesHistory = out.filesHistory;
+    }
+    lastNotesFp = '';
+    if (out.bridge && Array.isArray(out.bridge.notes)) {
+      renderSharedNotes(out.bridge.notes);
+    }
+    const inboxEl = document.getElementById('inbox-list');
+    if (inboxEl && Array.isArray(out.inboxFiles)) {
+      inboxEl.innerHTML = out.inboxFiles.length === 0
+        ? '<p class="muted">Chưa có file nào trong hộp thư.</p>'
+        : out.inboxFiles.map((f) => `
+        <div class="file-item">
+          <div>
+            <strong>${escapeHtml(f.name)}</strong>
+            <div class="proj-path">${formatBytes(f.size)} • ${new Date(f.modifiedAt).toLocaleString('vi-VN')}</div>
+          </div>
+          <div class="btn-group">
+            <a class="btn btn-xs btn-secondary" href="/api/files/download/${encodeURIComponent(f.name)}">⬇ Tải</a>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="copyText('${escapeJsAttr(f.path)}', 'Đã copy đường dẫn file!')">📋 Path</button>
+            <button type="button" class="btn btn-danger-xs" onclick="deleteInboxFile('${escapeJsAttr(f.name)}')">Xoá</button>
+          </div>
+        </div>`).join('');
+    }
+    const fhEl = document.getElementById('files-history');
+    if (fhEl && Array.isArray(out.filesHistory)) {
+      fhEl.innerHTML = out.filesHistory.length === 0
+        ? '<p class="muted">Chưa có lịch sử truyền file.</p>'
+        : out.filesHistory.slice(0, 15).map((t) => `
+        <div class="file-item">
+          <div>
+            <strong>${t.direction === 'sent' ? '📤 Đã gửi' : '📥 Đã nhận'}: ${escapeHtml(t.fileName)}</strong>
+            <div class="proj-path">${escapeHtml(t.fromNodeName)} → ${escapeHtml(t.toNodeName)} (${escapeHtml(t.destinationName || 'Inbox')}) • ${formatBytes(t.size)}</div>
+          </div>
+          <div class="bridge-item-meta">
+            ${renderBridgeSyncBadge(t.syncStatus, t.lastSyncError, 'file', t.id)}
+            <span class="muted">${new Date(t.createdAt).toLocaleTimeString('vi-VN')}</span>
+          </div>
+        </div>`).join('');
+    }
+  } catch (err) {
+    if (!silent) showToast(`⚠️ Không đồng bộ được Ghi chú/File: ${err?.message || 'Lỗi mạng'}`);
+  } finally {
+    _bridgeSyncInFlight = false;
+  }
+}
+
+window.retryBridgeItem = async function (kind, id) {
+  try {
+    const res = await fetch('/api/mesh/bridge/retry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind, id })
+    });
+    const out = await safeReadJson(res);
+    if (res.ok && out?.ok) {
+      showToast('✅ Đã đồng bộ lại thành công!');
+    } else {
+      showToast(`⚠️ Vẫn chưa gửi được: ${out?.error || `HTTP ${res.status}`}`);
+    }
+    await syncBridgeFromServer({ silent: true });
+  } catch (err) {
+    showToast(`❌ Lỗi khi gửi lại: ${err?.message || 'Network error'}`, 'error');
+  }
+};
+
 let lastNotesFp = '';
 function renderSharedNotes(notes) {
-  const fp = JSON.stringify(notes.map((n) => n.id));
+  const fp = JSON.stringify(notes.map((n) => `${n.id}|${n.syncStatus || 'synced'}|${n.lastSyncError || ''}`));
   if (fp === lastNotesFp) return;
   lastNotesFp = fp;
 
@@ -5340,7 +5448,10 @@ function renderSharedNotes(notes) {
         <div class="note-item">
           <div class="hist-top">
             <strong>${escapeHtml(n.fromNodeName)}</strong>
-            <span class="muted">${new Date(n.createdAt).toLocaleString('vi-VN')}</span>
+            <div class="bridge-item-meta">
+              ${renderBridgeSyncBadge(n.syncStatus, n.lastSyncError, 'note', n.id)}
+              <span class="muted">${new Date(n.createdAt).toLocaleString('vi-VN')}</span>
+            </div>
           </div>
           <div class="note-body">${safeText}</div>
           <div class="btn-group">
@@ -5390,7 +5501,14 @@ document.getElementById('note-form').addEventListener('submit', async (e) => {
     if (res.ok && out?.ok !== false) {
       inp.value = '';
       lastNotesFp = '';
-      showToast('📨 Đã gửi ghi chú tới tất cả các máy đã liên kết!');
+      const st = out?.note?.syncStatus || out?.syncStatus || 'synced';
+      if (st === 'pending_sync' || st === 'syncing') {
+        showToast('⏳ Đã lưu ghi chú cục bộ — đang chờ Hub hồi phục để tự đồng bộ!');
+      } else if (st === 'failed') {
+        showToast(`⚠️ Đã lưu ghi chú nhưng lỗi đồng bộ Hub: ${out?.syncError || out?.note?.lastSyncError || 'Lỗi kết nối'}`);
+      } else {
+        showToast('📨 Đã gửi và đồng bộ ghi chú tới tất cả các máy!');
+      }
       fetchMesh();
     } else {
       showToast(`❌ Lỗi gửi ghi chú chung: ${out?.error || `HTTP ${res.status}`}`, 'error');
@@ -20860,14 +20978,17 @@ function connectAccessRequestWs() {
     const ws = new WebSocket(`${proto}//${location.host}/ws/events`);
     accessReqWs = ws;
     ws.onopen = () => {
-      try { ws.send(JSON.stringify({ type: 'subscribe', channels: ['access.requests'] })); } catch {}
+      try { ws.send(JSON.stringify({ type: 'subscribe', channels: ['access.requests', 'bridge.sync'] })); } catch {}
       pollAccessRequestsOnce();
+      syncBridgeFromServer({ silent: true, debounceMs: 150 });
     };
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data || '{}');
         if (msg?.type === 'event' && msg.channel === 'access.requests' && msg.payload?.request) {
           dispatchAccessRequestEvent(msg.payload.event, msg.payload.request);
+        } else if (msg?.type === 'event' && msg.channel === 'bridge.sync') {
+          syncBridgeFromServer({ silent: true, debounceMs: 250 });
         }
       } catch {}
     };
@@ -20895,6 +21016,11 @@ function initAccessRequestListener() {
 }
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   setTimeout(initAccessRequestListener, 800);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      syncBridgeFromServer({ silent: true, debounceMs: 200 });
+    }
+  });
 }
 
 window.submitNasHostAccessPin = async function (event) {
