@@ -1,0 +1,9 @@
+{
+  "id": "example-prompt-pack",
+  "name": "Gói Prompt mẫu (Tùy biến)",
+  "version": "1.0.0",
+  "kind": "prompt",
+  "enabled": false,
+  "description": "Ví dụ module cách ly trong custom-modules/ — không ảnh hưởng mã nguồn gốc TunLink.",
+  "prompt": "Tóm tắt ngắn gọn trạng thái công việc trong ngày bằng tiếng Việt."
+}

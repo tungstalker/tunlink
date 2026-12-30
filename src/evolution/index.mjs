@@ -95,3 +95,24 @@ export {
   microSmokeTest,
   executeProvisionPlan
 } from './provision-executor.mjs';
+
+export {
+  OVERNIGHT_DAILY_TASK_ID,
+  VALID_RUN_CONDITIONS,
+  DEFAULT_OVERNIGHT_DAILY_CONFIG,
+  formatLocalDateKey,
+  normalizeOvernightDailyConfig,
+  isWithinOvernightSchedule,
+  evaluateOvernightRunGate,
+  shouldPublishOvernightReport,
+  OvernightDailyController
+} from './overnight-daily-bridge.mjs';
+
+export {
+  CUSTOM_MODULES_DIR_NAME,
+  VALID_CUSTOM_MODULE_KINDS,
+  validateCustomModuleManifest,
+  assertInsideCustomModulesDir,
+  evaluateEvolutionWriteAccess,
+  CustomModuleManager
+} from './custom-modules.mjs';

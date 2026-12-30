@@ -370,6 +370,7 @@ export class DailyTaskManager {
     modelCatalog = null,
     selfEvolve = null,
     worklog = null,
+    overnightDailyController = null,
     onTaskFinished = null,
     nowProvider = () => new Date()
   } = {}) {
@@ -382,6 +383,9 @@ export class DailyTaskManager {
     this.modelCatalog = modelCatalog;
     this.selfEvolve = selfEvolve;
     this.worklog = worklog;
+    this.getOvernightDailyController = typeof overnightDailyController === 'function'
+      ? overnightDailyController
+      : () => overnightDailyController || null;
     this.onTaskFinished = typeof onTaskFinished === 'function' ? onTaskFinished : null;
     this.nowProvider = nowProvider;
 
@@ -443,6 +447,39 @@ export class DailyTaskManager {
       let addedBuiltIn = false;
       if (!tasks.some((t) => t.id === 'dt-daily-model-catalog' || t.systemAction === 'refresh_model_catalog')) {
         tasks.unshift(createModelCatalogDailyTask());
+        addedBuiltIn = true;
+      }
+      if (!tasks.some((t) => t.id === 'dt-overnight-evolver' || t.systemAction === 'overnight_evolver')) {
+        const nowIso = this._now().toISOString();
+        tasks.push({
+          id: 'dt-overnight-evolver',
+          title: '🌙 Overnight Evolver (Tự tiến hóa theo lịch)',
+          prompt: 'Chạy vòng kiểm chứng & tự tiến hóa an toàn theo lịch Daily Task (mặc định tắt cho người dùng thường).',
+          systemAction: 'overnight_evolver',
+          enabled: false,
+          scope: 'machines',
+          startTime: '01:00',
+          endTime: '05:30',
+          daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+          conditions: ['machines_idle'],
+          idleMinutes: 5,
+          cooldownMin: 60,
+          maxRunsPerDay: 12,
+          mode: 'auto',
+          targetNodeId: '',
+          targetNodeIds: [],
+          priority: 'low',
+          lastRunAt: null,
+          lastTriggerReason: '',
+          lastJobId: null,
+          lastStatus: 'idle',
+          lastOutputPreview: '',
+          runsToday: 0,
+          runsDate: formatLocalDateKey(this._now()),
+          totalRuns: 0,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        });
         addedBuiltIn = true;
       }
       const nowMs = this._now().getTime();
@@ -738,12 +775,31 @@ export class DailyTaskManager {
     return task;
   }
 
+  syncOvernightTaskConfig(cfg = {}) {
+    const task = this.state.tasks.find((t) => t.id === 'dt-overnight-evolver' || t.systemAction === 'overnight_evolver');
+    if (!task) return null;
+    if (typeof cfg.enabled === 'boolean') task.enabled = cfg.enabled;
+    if (cfg.schedule && typeof cfg.schedule === 'object') {
+      if (Array.isArray(cfg.schedule.days_of_week)) task.daysOfWeek = normalizeDaysOfWeek(cfg.schedule.days_of_week);
+      if (parseTimeToMinutes(cfg.schedule.start_time) !== null) task.startTime = cfg.schedule.start_time;
+      if (parseTimeToMinutes(cfg.schedule.end_time) !== null) task.endTime = cfg.schedule.end_time;
+    }
+    if (cfg.run_condition === 'always_at_time') task.conditions = ['schedule_interval'];
+    else if (cfg.run_condition === 'only_when_swarm_idle') task.conditions = ['machines_idle'];
+    task.updatedAt = this._now().toISOString();
+    this.save();
+    return task;
+  }
+
   toggleTask(id, enabled) {
     const task = this.state.tasks.find((t) => t.id === id);
     if (!task) throw new Error('Không tìm thấy Daily Task.');
     task.enabled = typeof enabled === 'boolean' ? enabled : !task.enabled;
     task.updatedAt = this._now().toISOString();
     this.save();
+    if (task.id === 'dt-overnight-evolver' || task.systemAction === 'overnight_evolver') {
+      try { this.getOvernightDailyController()?.updateConfig?.({ enabled: task.enabled }); } catch {}
+    }
     return task;
   }
 
@@ -1129,6 +1185,71 @@ export class DailyTaskManager {
   } = {}) {
     if (!task) throw new Error('Không tìm thấy Daily Task.');
 
+    // Built-in deterministic system Daily Task: Overnight Evolver (scheduled via Daily Task only)
+    if (task.systemAction === 'overnight_evolver') {
+      const ctrl = this.getOvernightDailyController();
+      const now = this._now();
+      this._resetDailyCountIfNeeded(task, now);
+      const triggerLabel = triggerType === 'manual' ? '▶️ Chạy thủ công' : '🌙 Theo lịch Daily Task';
+      const runEntry = {
+        id: `drun-${crypto.randomBytes(4).toString('hex')}`,
+        taskId: task.id,
+        taskTitle: task.title,
+        scope: 'machines',
+        projectName: '',
+        targetNodeId: '',
+        targetNodeName: 'Overnight Evolver',
+        triggerType,
+        triggerLabel,
+        triggerDetail: String(triggerDetail || '').slice(0, 220),
+        jobId: null,
+        status: 'running',
+        dateKey: formatLocalDateKey(now),
+        startedAt: now.toISOString(),
+        finishedAt: null,
+        durationMs: 0,
+        summary: 'Đang chạy vòng kiểm chứng Overnight Evolver...',
+        report: '',
+        source: triggerType === 'manual' ? 'manual' : 'auto'
+      };
+      this.runningTaskIds.add(task.id);
+      task.lastRunAt = now.toISOString();
+      task.lastTriggerReason = triggerLabel;
+      task.lastStatus = 'running';
+      task.runsToday = (task.runsToday || 0) + 1;
+      task.totalRuns = (task.totalRuns || 0) + 1;
+      task.updatedAt = now.toISOString();
+      this.state.runs.unshift(runEntry);
+      this.save();
+      try {
+        const res = ctrl && typeof ctrl.runNow === 'function'
+          ? await ctrl.runNow({ force: triggerType === 'manual', reason: `daily_task:${triggerType}` })
+          : { ok: false, skipped: true, reason: 'overnight_daily_unavailable' };
+        const fin = this._now();
+        runEntry.status = res?.ok ? 'done' : (res?.skipped ? 'warning' : 'error');
+        runEntry.finishedAt = fin.toISOString();
+        runEntry.durationMs = Math.max(0, fin.getTime() - now.getTime());
+        runEntry.summary = res?.report?.summary || (res?.skipped ? `Bỏ qua: ${res.reason}` : 'Hoàn tất Overnight Evolver');
+        runEntry.report = res?.report?.markdown || runEntry.summary;
+        task.lastStatus = runEntry.status;
+        task.lastOutputPreview = String(runEntry.summary || '').slice(0, 320);
+        this.runningTaskIds.delete(task.id);
+        this.save();
+        return { ok: Boolean(res?.ok), skipped: Boolean(res?.skipped), reason: res?.reason || '', run: runEntry };
+      } catch (err) {
+        const fin = this._now();
+        runEntry.status = 'error';
+        runEntry.finishedAt = fin.toISOString();
+        runEntry.durationMs = Math.max(0, fin.getTime() - now.getTime());
+        runEntry.summary = err?.message || 'Lỗi chạy Overnight Evolver';
+        runEntry.report = runEntry.summary;
+        task.lastStatus = 'error';
+        this.runningTaskIds.delete(task.id);
+        this.save();
+        return { ok: false, error: runEntry.summary, run: runEntry };
+      }
+    }
+
     // Built-in deterministic system Daily Task: Live Model Catalog Refresh across ALL apps & accounts!
     if (task.systemAction === 'refresh_model_catalog' && this.modelCatalog && typeof this.modelCatalog.refreshAll === 'function') {
       const now = this._now();
@@ -1348,6 +1469,7 @@ export class DailyTaskManager {
     try {
       this.purgeExpiredTrash();
       this._syncStaleRunningTasks();
+      try { this.getOvernightDailyController()?.checkScheduledReport?.(this._now()); } catch {}
       const cluster = await this._computeClusterStatus();
       const now = this._now();
 
@@ -1370,6 +1492,16 @@ export class DailyTaskManager {
         if (this.runningTaskIds.size >= maxConc) break;
         if (this.runningTaskIds.has(task.id) || task.lastStatus === 'running') continue;
         if (task.systemAction === 'refresh_model_catalog' && !this.modelCatalog) continue;
+        if (task.systemAction === 'overnight_evolver') {
+          const ovCtrl = this.getOvernightDailyController();
+          if (!ovCtrl) continue;
+          const gate = ovCtrl.evaluateGate({ force: false, now });
+          if (gate?.allowed && !this._isOnCooldown(task, now)) {
+            const res = await this.executeTask(task, { triggerType: 'schedule_interval', triggerDetail: 'Đủ điều kiện lịch Overnight Evolver', cluster });
+            if (res.ok) triggered.push({ taskId: task.id, title: task.title, triggerType: 'schedule_interval' });
+          }
+          continue;
+        }
 
         this._resetDailyCountIfNeeded(task, now);
         if (!isWithinActiveWindow(task, now)) continue;

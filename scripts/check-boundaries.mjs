@@ -29,7 +29,7 @@ export const FROZEN_KERNEL_FILES = Object.freeze([
 export const GOD_FILE_LOC_THRESHOLD = 400;
 export const SCAN_ROOTS = Object.freeze(['src', 'hub', 'ledger']);
 
-const SKIP_DIRS = new Set(['.git', 'node_modules', 'data']);
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'data', 'custom-modules']);
 
 function toPosix(p) {
   return String(p || '').replace(/\\/g, '/');
@@ -393,6 +393,7 @@ export function formatBoundaryReport(analysis, { strict = false } = {}) {
   }
 
   const strictFailed = strict && (analysis.deepImports.length > 0 || analysis.circularImports.length > 0);
+  lines.push('', 'Custom Modules Isolation: custom-modules/ (user extensions; Source Evolution requires owner_dev_mode)');
   lines.push('', `Result: ${strictFailed ? 'FAIL (strict violations found)' : 'OK'}`);
   return lines.join('\n');
 }

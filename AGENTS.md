@@ -27,7 +27,7 @@
 
 - **Layer 1 (Frozen Kernel):** `src/auth.mjs`, `src/brain-vault.mjs`, `src/control-acl.mjs`, `src/config.mjs`, `src/atomic-fs.mjs`, `src/dev-worktree.mjs`, `src/host-first-updater.mjs`, `src/arch-link.mjs`, `src/help-requests.mjs` — forbidden for Local AI self-modification; manual owner approval only.
 - **Layer 2 (Modular Domain):** Single `index.mjs` entrypoint per domain; forbid external deep-imports; target ≤ 400 LOC for new/refactored files; one-way deps `channels -> orchestrator -> (routing, runtime, brain, mesh) -> core`.
-- **Layer 3 (Hot-Evolvable):** Prompts, Skills, Connectors, Routing weights, MCP Memory — prioritize self-evolution here before modifying core code.
+- **Layer 3 (Hot-Evolvable):** Prompts, Skills, Connectors, Routing weights, MCP Memory — prioritize self-evolution here before modifying core code. User-specific prompts/tasks/optimizations live strictly inside `custom-modules/` (never overwrite core source); Source Evolution requires `owner_dev_mode: true`.
 - **Mandatory AI Rules:** Prefer shrinking/reusing existing code before creating new files; after code edits, run `node scripts/check-boundaries.mjs` and `node --test tests/smoke-architecture.test.mjs`.
 
 ### Contract-First Parallel Swarm Rule

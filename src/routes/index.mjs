@@ -42,6 +42,7 @@ import {
 import { handleProvisionRoutes } from './provision-routes.mjs';
 import { handleNodeAliasRoutes } from './node-alias-routes.mjs';
 import { handleOrchestratorRoutingRoutes } from './orchestrator-routing-routes.mjs';
+import { handleOvernightDailyRoutes } from './overnight-daily-routes.mjs';
 
 export {
   handleHelpRoutes,
@@ -65,7 +66,8 @@ export {
   validateAssignModelPayload,
   handleProvisionRoutes,
   handleNodeAliasRoutes,
-  handleOrchestratorRoutingRoutes
+  handleOrchestratorRoutingRoutes,
+  handleOvernightDailyRoutes
 };
 
 export const MODULAR_ROUTE_HANDLERS = Object.freeze([
@@ -92,7 +94,8 @@ export const MODULAR_ROUTE_HANDLERS = Object.freeze([
   handleProductsCanvixRoutes,
   handleProvisionRoutes,
   handleNodeAliasRoutes,
-  handleOrchestratorRoutingRoutes
+  handleOrchestratorRoutingRoutes,
+  handleOvernightDailyRoutes
 ]);
 
 /**

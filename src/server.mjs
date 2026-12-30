@@ -9,7 +9,9 @@ import {
   planCapabilityProvision,
   executeProvisionPlan,
   executeSafeModelPull,
-  ProvisionRateLimiter
+  ProvisionRateLimiter,
+  OvernightDailyController,
+  CustomModuleManager
 } from './evolution/index.mjs';
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
@@ -586,7 +588,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.363';
+let APP_VERSION = '5.25.364';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -1688,6 +1690,8 @@ let swarmPeerHealer = null;
 let mobileReportPush = null;
 let lastOsDiskAlertAtMs = 0;
 let overnightEvolver = null;
+let overnightDailyController = null;
+let customModuleManager = new CustomModuleManager({ repoRoot: ROOT_DIR });
 let hostFirstUpdater = null;
 let swarmChaosTester = null;
 
@@ -4733,6 +4737,7 @@ dailyTasks = new DailyTaskManager({
   modelCatalog,
   selfEvolve: () => selfEvolve,
   worklog,
+  overnightDailyController: () => overnightDailyController,
   onTaskFinished: ({ task, run, status, summary, report }) => {
     try {
       const cat = task?.scope === 'machines' ? 'swarmTasks' : 'dailyTasks';
@@ -6180,6 +6185,9 @@ overnightEvolver = new OvernightEvolver({
     return Array.isArray(parsed?.proposals) ? parsed.proposals : [];
   },
   autonomousDevelopFn: async ({ snapshot, testResult, proposals }) => {
+    if (!overnightDailyController?.isOwnerDevModeEnabled?.()) {
+      return { skipped: true, reason: 'OWNER_DEV_MODE_REQUIRED' };
+    }
     if (!selfEvolve?.state?.settings?.autoFixEnabled) {
       return { skipped: true, reason: 'SELF_EVOLVE_AUTOFIX_DISABLED' };
     }
@@ -6253,7 +6261,20 @@ overnightEvolver = new OvernightEvolver({
     } catch {}
   }
 });
-overnightEvolver.startScheduler();
+overnightDailyController = new OvernightDailyController({
+  filePath: path.join(DATA_DIR, 'overnight-daily-config.json'),
+  getOvernightEvolver: () => overnightEvolver,
+  getHostState: () => hostSensor?.getStatus?.()?.state || 'IDLE',
+  getActiveRequests: () => {
+    try {
+      const snap = matrix?.getSnapshot?.();
+      if (Array.isArray(snap?.flows)) return snap.flows.filter((f) => f && f.status === 'running').length;
+    } catch {}
+    return 0;
+  },
+  onSyncDailyTask: (cfg) => { try { dailyTasks?.syncOvernightTaskConfig?.(cfg); } catch {} }
+});
+// OvernightEvolver is scheduled strictly through DailyTaskManager (default enabled: false).
 
 setTimeout(() => {
   if ((localMemory.index?.chunks?.length || 0) === 0) {
@@ -14796,6 +14817,8 @@ async function handleRequestInner(req, res) {
         executeSafeModelPull,
         nodeAliasStore,
         orchestratorBrainStore,
+        overnightDailyController,
+        customModuleManager,
         resolveOrchestratorBrainState,
         buildLiveTopologySnapshot: async () => {
           const [nodes, ecoState] = await Promise.all([

@@ -1,0 +1,112 @@
+/**
+ * Web UI panel for isolated `custom-modules/` user extensions.
+ * Never overwrites TunLink core source files.
+ */
+(function () {
+  'use strict';
+
+  const esc = (s) => (typeof window.escapeHtml === 'function' ? window.escapeHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
+  let state = { dir: 'custom-modules', modules: [], invalid: [], owner_dev_mode: false };
+
+  function render() {
+    const root = document.getElementById('card-custom-modules');
+    if (!root) return;
+    const mods = state.modules || [];
+    const invalid = state.invalid || [];
+    root.innerHTML = `
+      <div class="card-head">
+        <div>
+          <h2>🧩 Custom Modules (Vùng mở rộng cách ly <code>custom-modules/</code>)</h2>
+          <span class="muted small-text">Mọi prompt/task/skill/tối ưu riêng chỉ lưu trong <code>custom-modules/</code>, tuyệt đối không ghi đè source gốc TunLink.</span>
+        </div>
+        <span class="pill ${state.owner_dev_mode ? 'pill-busy' : 'pill-ok'}">${state.owner_dev_mode ? '🛡️ Source Evolution: BẬT' : '🔒 Core được bảo vệ'}</span>
+      </div>
+      <div class="mt-10" style="display:grid;gap:6px;">
+        ${mods.length === 0 ? '<p class="muted small-text">Chưa có module tùy biến nào.</p>' : mods.map((m) => `
+          <div style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;">
+            <input type="checkbox" data-cm-toggle="${esc(m.id)}" ${m.enabled ? 'checked' : ''} />
+            <div style="flex:1;min-width:0;">
+              <strong>${esc(m.name)}</strong> <span class="muted small-text">(${esc(m.id)} • ${esc(m.kind)} • v${esc(m.version)})</span>
+              <div class="muted small-text">${esc(m.description || '')}</div>
+            </div>
+            <button type="button" class="btn btn-danger btn-xs" data-cm-del="${esc(m.id)}">Xóa</button>
+          </div>`).join('')}
+        ${invalid.map((inv) => `<div class="small-text" style="color:#f87171;">⚠️ Module lỗi <code>${esc(inv.id)}</code>: ${esc((inv.errors || []).join('; '))}</div>`).join('')}
+      </div>
+      <form id="cm-create-form" class="mt-12" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;align-items:end;">
+        <label class="cfg-field"><span>ID (a-z, 0-9, -, _)</span><input id="cm-id" placeholder="my-prompt-pack" required /></label>
+        <label class="cfg-field"><span>Tên module</span><input id="cm-name" placeholder="Tên dễ nhớ" required /></label>
+        <label class="cfg-field"><span>Loại</span>
+          <select id="cm-kind">
+            <option value="prompt">prompt</option>
+            <option value="task">task</option>
+            <option value="skill">skill</option>
+            <option value="optimization">optimization</option>
+          </select>
+        </label>
+        <label class="cfg-field" style="grid-column:1 / -1;"><span>Mô tả</span><input id="cm-desc" placeholder="Mô tả ngắn mục đích module..." /></label>
+        <label class="cfg-field" style="grid-column:1 / -1;"><span>Nội dung / Prompt (tùy chọn)</span><textarea id="cm-prompt" rows="2" placeholder="Nhập prompt hoặc ghi chú tối ưu riêng..."></textarea></label>
+        <div><button type="submit" class="btn btn-primary btn-xs">➕ Thêm Custom Module</button></div>
+      </form>
+      <div id="cm-status" class="small-text muted mt-8"></div>`;
+
+    root.querySelectorAll('[data-cm-toggle]').forEach((el) => {
+      el.addEventListener('change', () => toggleModule(el.getAttribute('data-cm-toggle'), el.checked));
+    });
+    root.querySelectorAll('[data-cm-del]').forEach((el) => {
+      el.addEventListener('click', () => deleteModule(el.getAttribute('data-cm-del')));
+    });
+    root.querySelector('#cm-create-form')?.addEventListener('submit', createModule);
+  }
+
+  async function load() {
+    try {
+      const resp = await fetch('/api/custom-modules');
+      const data = await resp.json();
+      if (resp.ok && data.ok) { state = data; render(); }
+    } catch {}
+  }
+
+  async function createModule(ev) {
+    ev.preventDefault();
+    const st = document.getElementById('cm-status');
+    const payload = {
+      id: document.getElementById('cm-id')?.value.trim(),
+      name: document.getElementById('cm-name')?.value.trim(),
+      kind: document.getElementById('cm-kind')?.value || 'prompt',
+      description: document.getElementById('cm-desc')?.value.trim() || '',
+      prompt: document.getElementById('cm-prompt')?.value || '',
+      enabled: false
+    };
+    try {
+      const resp = await fetch('/api/custom-modules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await resp.json();
+      if (resp.ok && data.ok) { await load(); }
+      else if (st) st.textContent = `❌ ${data.error || 'Không lưu được module'}`;
+    } catch (err) {
+      if (st) st.textContent = `❌ ${err.message}`;
+    }
+  }
+
+  async function toggleModule(id, enabled) {
+    await fetch(`/api/custom-modules/${encodeURIComponent(id)}/toggle`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: Boolean(enabled) })
+    }).catch(() => {});
+    await load();
+  }
+
+  async function deleteModule(id) {
+    await fetch(`/api/custom-modules/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+    await load();
+  }
+
+  window.loadCustomModulesPanel = load;
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', load);
+  else load();
+})();
