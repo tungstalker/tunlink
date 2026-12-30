@@ -888,6 +888,7 @@
           id: satId,
           kind: satKind,
           compactChild: true,
+          parentId: mTopoId,
           nodeId: n.nodeId,
           title: String(svc.label || satKind).replace(/\s*\((IDLE|RUNNING|BUSY|STOPPED|STALE)\)/i, ''),
           iconKind: satKind,
@@ -2366,7 +2367,25 @@
         const nodeObj = state.nodes.find((n) => n.id === nid);
         if (!nodeObj) return;
         const pos = getNodePos(nodeObj);
-        nodeEl.classList.add('is-dragging');
+        const helpers = window.TunLinkTopoHelpers;
+        const groupNodes = helpers && typeof helpers.collectDragGroupNodes === 'function'
+          ? helpers.collectDragGroupNodes(nodeObj, state.nodes, state.edges, { altKey: Boolean(e.altKey) })
+          : [nodeObj];
+        const members = groupNodes.map((n) => {
+          const r = getNodeRect(n);
+          const mEl = state.nodeEls.get(n.id);
+          if (mEl) mEl.classList.add('is-dragging');
+          return { id: n.id, origX: r.x, origY: r.y, w: r.w, h: r.h };
+        });
+        const vp = document.getElementById('topo-viewport');
+        const vpW = (vp && vp.offsetWidth) || WORLD_W;
+        const vpH = (vp && vp.offsetHeight) || WORLD_H;
+        const bounds = {
+          minX: 0,
+          minY: 0,
+          maxX: Math.max(vpW, state.layoutMeta?.bounds?.width || 0),
+          maxY: Math.max(vpH, state.layoutMeta?.bounds?.height || 0)
+        };
         try { stage.setPointerCapture(e.pointerId); } catch {}
         state.dragNode = {
           id: nid,
@@ -2374,6 +2393,9 @@
           startClientY: e.clientY,
           origX: pos.x,
           origY: pos.y,
+          members,
+          bounds,
+          altKey: Boolean(e.altKey),
           moved: false
         };
         return;
@@ -2417,14 +2439,26 @@
         if (Math.hypot(e.clientX - state.dragNode.startClientX, e.clientY - state.dragNode.startClientY) > 4) {
           state.dragNode.moved = true;
         }
-        // Generous virtual canvas bounds so nodes can be dragged freely with no tight box clamp
-        const nx = Math.max(-4000, Math.min(8000, state.dragNode.origX + dx));
-        const ny = Math.max(-4000, Math.min(6000, state.dragNode.origY + dy));
-        state.customPos[state.dragNode.id] = { x: nx, y: ny };
-        const el = state.nodeEls.get(state.dragNode.id);
-        if (el) {
-          el.style.left = `${nx}px`;
-          el.style.top = `${ny}px`;
+        const helpers = window.TunLinkTopoHelpers;
+        if (helpers && typeof helpers.computeClampedGroupMove === 'function' && Array.isArray(state.dragNode.members)) {
+          const moved = helpers.computeClampedGroupMove(state.dragNode.members, dx, dy, state.dragNode.bounds);
+          for (const p of moved.positions) {
+            state.customPos[p.id] = { x: p.x, y: p.y };
+            const mEl = state.nodeEls.get(p.id);
+            if (mEl) {
+              mEl.style.left = `${p.x}px`;
+              mEl.style.top = `${p.y}px`;
+            }
+          }
+        } else {
+          const nx = Math.max(0, Math.min(WORLD_W, state.dragNode.origX + dx));
+          const ny = Math.max(0, Math.min(WORLD_H, state.dragNode.origY + dy));
+          state.customPos[state.dragNode.id] = { x: nx, y: ny };
+          const el = state.nodeEls.get(state.dragNode.id);
+          if (el) {
+            el.style.left = `${nx}px`;
+            el.style.top = `${ny}px`;
+          }
         }
         syncEdgePositions();
         return;
@@ -2473,8 +2507,11 @@
       if (state.pointers.size < 2) state.pinchState = null;
 
       if (state.dragNode) {
-        const el = state.nodeEls.get(state.dragNode.id);
-        if (el) el.classList.remove('is-dragging');
+        const members = Array.isArray(state.dragNode.members) ? state.dragNode.members : [{ id: state.dragNode.id }];
+        for (const m of members) {
+          const mEl = state.nodeEls.get(m.id);
+          if (mEl) mEl.classList.remove('is-dragging');
+        }
         if (state.dragNode.moved) {
           savePositions();
         } else {

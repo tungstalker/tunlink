@@ -144,6 +144,104 @@
     return parts.length === 0 ? 'Sẵn sàng' : parts.join(' · ');
   }
 
+  function collectDragGroupNodes(targetNode, allNodes, edges, opts) {
+    if (!targetNode) return [];
+    if ((opts && opts.altKey === true) || targetNode.compactChild === true) {
+      return [targetNode];
+    }
+    var eligible =
+      targetNode.kind === 'machine' ||
+      targetNode.kind === 'hub' ||
+      targetNode.kind === 'brain' ||
+      Boolean(targetNode.isBrain);
+    if (!eligible) return [targetNode];
+
+    var nodes = Array.isArray(allNodes) ? allNodes : [];
+    var edgeList = Array.isArray(edges) ? edges : [];
+    var edgeChildIds = {};
+    for (var i = 0; i < edgeList.length; i++) {
+      var e = edgeList[i];
+      if (e && e.from === targetNode.id) edgeChildIds[e.to] = true;
+    }
+
+    var hasSeparateMachineOwner = false;
+    if (targetNode.kind === 'hub' && targetNode.nodeId) {
+      for (var j = 0; j < nodes.length; j++) {
+        var m = nodes[j];
+        if (
+          m &&
+          m.id !== targetNode.id &&
+          !m.compactChild &&
+          (m.kind === 'machine' || m.kind === 'brain' || Boolean(m.isBrain)) &&
+          m.nodeId === targetNode.nodeId
+        ) {
+          hasSeparateMachineOwner = true;
+          break;
+        }
+      }
+    }
+
+    var result = [targetNode];
+    var seen = {};
+    seen[targetNode.id] = true;
+    for (var k = 0; k < nodes.length; k++) {
+      var c = nodes[k];
+      if (!c || c.compactChild !== true || c.id === targetNode.id) continue;
+      var matches =
+        c.parentId === targetNode.id ||
+        Boolean(edgeChildIds[c.id]) ||
+        (!c.parentId &&
+          targetNode.nodeId &&
+          c.nodeId === targetNode.nodeId &&
+          !(targetNode.kind === 'hub' && hasSeparateMachineOwner));
+      if (matches && !seen[c.id]) {
+        seen[c.id] = true;
+        result.push(c);
+      }
+    }
+    return result;
+  }
+
+  function computeClampedGroupMove(members, dx, dy, bounds) {
+    if (!Array.isArray(members) || members.length === 0) {
+      return { dx: 0, dy: 0, positions: [] };
+    }
+    var b = bounds || {};
+    var minX = Number.isFinite(b.minX) ? b.minX : 0;
+    var minY = Number.isFinite(b.minY) ? b.minY : 0;
+    var maxX = Number.isFinite(b.maxX) ? b.maxX : 2240;
+    var maxY = Number.isFinite(b.maxY) ? b.maxY : 1040;
+    var reqDx = Number(dx) || 0;
+    var reqDy = Number(dy) || 0;
+
+    var gMinX = Infinity, gMinY = Infinity, gMaxX = -Infinity, gMaxY = -Infinity;
+    for (var i = 0; i < members.length; i++) {
+      var m = members[i];
+      var ox = m.origX !== undefined ? m.origX : m.x;
+      var oy = m.origY !== undefined ? m.origY : m.y;
+      var w = m.w !== undefined ? m.w : 216;
+      var h = m.h !== undefined ? m.h : 96;
+      if (ox < gMinX) gMinX = ox;
+      if (oy < gMinY) gMinY = oy;
+      if (ox + w > gMaxX) gMaxX = ox + w;
+      if (oy + h > gMaxY) gMaxY = oy + h;
+    }
+
+    var minDx = minX - gMinX, maxDx = maxX - gMaxX;
+    var minDy = minY - gMinY, maxDy = maxY - gMaxY;
+    var clampedDx = minDx <= maxDx ? Math.max(minDx, Math.min(maxDx, reqDx)) : minDx;
+    var clampedDy = minDy <= maxDy ? Math.max(minDy, Math.min(maxDy, reqDy)) : minDy;
+
+    var positions = [];
+    for (var p = 0; p < members.length; p++) {
+      var item = members[p];
+      var ox2 = item.origX !== undefined ? item.origX : item.x;
+      var oy2 = item.origY !== undefined ? item.origY : item.y;
+      positions.push({ id: item.id, x: ox2 + clampedDx, y: oy2 + clampedDy });
+    }
+    return { dx: clampedDx, dy: clampedDy, positions: positions };
+  }
+
   var api = {
     formatElapsedSec: formatElapsedSec,
     resolveEdgeDestination: resolveEdgeDestination,
@@ -151,7 +249,9 @@
     buildNodeTooltipData: buildNodeTooltipData,
     hostStateDotColor: hostStateDotColor,
     dedupeRunningMatrixFlows: dedupeRunningMatrixFlows,
-    formatServiceSummaryChip: formatServiceSummaryChip
+    formatServiceSummaryChip: formatServiceSummaryChip,
+    collectDragGroupNodes: collectDragGroupNodes,
+    computeClampedGroupMove: computeClampedGroupMove
   };
   if (typeof window !== 'undefined') window.TunLinkTopoHelpers = api;
   if (typeof globalThis !== 'undefined') globalThis.TunLinkTopoHelpers = api;
