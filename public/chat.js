@@ -1149,10 +1149,10 @@ async function fetchChatState({ force = false, seq = profileSwitchSeq, expectedP
       const prevConvId = requestedConvId;
       syncActiveConversationWithState(incoming.activeConversationId || '');
       const hasConvs = Array.isArray(incoming.conversations) && incoming.conversations.length > 0;
-      if (!hasConvs || !activeConversationId) {
+      if ((!hasConvs || !activeConversationId) && !optimisticPendingTurn) {
         chatState.messages = [];
         forceEmptyNewConv = true;
-      } else {
+      } else if (activeConversationId) {
         forceEmptyNewConv = false;
       }
       syncConversationUrlForProfile(activeConversationId);
@@ -4615,7 +4615,7 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false,
         hostNodeId: proj.hostNodeId || '',
         projectId: proj.projectId || '',
         nasFolder,
-        conversationId: activeConversationId || '',
+        conversationId: activeConversationId || (forceEmptyNewConv ? '__new__' : ''),
         profileSlug: activeProf,
         profileId: activeProf,
         memoryProfile: getActiveChatMemoryProfile(),
@@ -4646,6 +4646,7 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false,
     }
     optimisticPendingTurn = null;
     if (data.conversation?.id) {
+      forceEmptyNewConv = false;
       activeConversationId = data.conversation.id;
       saveActiveConversationForWorkspace(getActiveWorkspaceKey(), activeConversationId);
     }
@@ -6450,6 +6451,12 @@ function syncActiveConversationWithState(serverSuggestedConvId = '') {
     forceEmptyNewConv = true;
     saveActiveConversationForWorkspace(wsKey, '', activeProf);
     lastMsgFingerprint = '';
+    return;
+  }
+
+  // Keep user on empty draft conversation across background polls until first message or explicit switch
+  if (!pendingProfileSwitchPick && forceEmptyNewConv && !activeConversationId) {
+    forceEmptyNewConv = true;
     return;
   }
 

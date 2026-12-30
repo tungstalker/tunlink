@@ -193,4 +193,33 @@ describe('v5.25.324 Chat project lifecycle, zero-empty chats & Hermes live brain
     assert.ok(chatJs.includes('dismissSuggestedProjectMove'));
     assert.ok(chatJs.includes('hermes-updates-strip'));
   });
+
+  it('resolveOrCreateConversation creates a brand-new thread when conversationId is "__new__"', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-swarm-new-'));
+    try {
+      const swarm = new SwarmOrchestrator({
+        dataDir: tmp,
+        getConfig: () => ({ nodeId: 'n1', nodeName: 'local' }),
+        getLinkedNodes: async () => [],
+        resolveTarget: () => null,
+        peerAuthHeaders: () => ({})
+      });
+      const existing = swarm.createConversation({ title: 'Cũ', profileSlug: 'default' });
+      swarm.chatMessages.push({ id: 'm1', conversationId: existing.id, role: 'user', sender: 'Bạn', text: 'Hello', createdAt: new Date().toISOString() });
+
+      const fresh = swarm.resolveOrCreateConversation({ conversationId: '__new__', profileSlug: 'default' });
+      assert.notEqual(fresh.id, existing.id, 'Must NOT snap back to existing conversation on __new__');
+      assert.equal(fresh.messageCount, 0);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('public/chat.js preserves new-chat draft across background polls and sends "__new__"', () => {
+    const chatJs = fs.readFileSync(path.join(ROOT, 'public', 'chat.js'), 'utf8');
+    assert.ok(chatJs.includes('if (!pendingProfileSwitchPick && forceEmptyNewConv && !activeConversationId)'));
+    assert.ok(chatJs.includes("conversationId: activeConversationId || (forceEmptyNewConv ? '__new__' : '')"));
+    assert.ok(chatJs.includes('if ((!hasConvs || !activeConversationId) && !optimisticPendingTurn)'));
+    assert.match(chatJs, /if \(data\.conversation\?\.id\) \{\s*forceEmptyNewConv = false;/);
+  });
 });

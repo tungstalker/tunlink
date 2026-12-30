@@ -1924,6 +1924,10 @@ export class SwarmOrchestrator {
 
   resolveOrCreateConversation({ conversationId = '', hostNodeId = '', projectId = '', projectName = '', nodeName = '', profileSlug = '', profileId = 'default' } = {}) {
     const cleanProfile = normalizeProfileSlug(profileSlug || profileId || 'default') || 'default';
+    const wsKey = makeWorkspaceKey(hostNodeId, projectId);
+    if (String(conversationId || '').trim() === '__new__') {
+      return this.createConversation({ hostNodeId, projectId, projectName, nodeName, profileSlug: cleanProfile, profileId: cleanProfile, title: wsKey ? 'Hội thoại mới' : 'Hội thoại chung' });
+    }
     if (conversationId) {
       const existing = this.conversations.find((c) => c.id === conversationId);
       if (existing) {
@@ -1933,7 +1937,6 @@ export class SwarmOrchestrator {
         }
       }
     }
-    const wsKey = makeWorkspaceKey(hostNodeId, projectId);
     const latestInWs = this.getConversations({ workspaceKey: wsKey, includeArchived: false, profileSlug: cleanProfile, profileId: cleanProfile })[0]
       || this.getConversations({ workspaceKey: wsKey, profileSlug: cleanProfile, profileId: cleanProfile })[0];
     if (latestInWs) {
