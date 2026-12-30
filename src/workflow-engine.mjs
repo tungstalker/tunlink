@@ -5,7 +5,8 @@ import { atomicWriteFileSync } from './atomic-fs.mjs';
 import {
   inspectNodeComputeProfile,
   summarizeClusterCompute,
-  buildCapabilityStages
+  buildCapabilityStages,
+  estimateModelTierScore
 } from './routing/index.mjs';
 
 export const GLOBAL_WORKFLOW_KEY = '__global__';
@@ -309,6 +310,17 @@ export function scoreNodeForSubtask(node, subtask = {}, hardwarePolicy = {}, act
     if (cp.isAppleSilicon && (cp.splashActive || cp.omlxActive)) {
       score += 18;
       reasons.push(`Apple Silicon ${cp.primaryEngine} (${cp.unifiedRamTotalGb}GB Unified)`);
+    }
+    const allModels = Array.isArray(cp.activeModels) ? cp.activeModels : [];
+    const nonUtilModels = allModels.filter((m) => !/(embed|rerank|bge-|ocr|whisper|tts)/i.test(String(m)));
+    const tierModels = nonUtilModels.length > 0 ? nonUtilModels : allModels;
+    let bestTier = 0;
+    for (const m of tierModels) {
+      const t = estimateModelTierScore(m);
+      if (t > bestTier) bestTier = t;
+    }
+    if (bestTier > 0) {
+      score += Math.min(45, Math.round(bestTier * 0.25));
     }
   }
 

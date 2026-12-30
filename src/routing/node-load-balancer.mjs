@@ -5,7 +5,217 @@
  * Pure ESM, ≤ 180 LOC, zero cross-domain imports, zero npm dependencies.
  */
 
+import { estimateModelTierScore } from './orchestrator-brain.mjs';
+
 const defaultCursorMap = new Map();
+const BLOCKED_SYNTH_HOST_STATES = new Set(['GAMING', 'HEAVY_GPU']);
+const NON_LLM_SYNTH_ENGINES = new Set([
+  'shell',
+  'android-agent',
+  'android-gemini',
+  'computer-control',
+  'browser-control',
+  'vm-agent',
+  'cloud-action',
+  'image-gen'
+]);
+const UTILITY_ONLY_MODEL_RE = /(embed|rerank|bge-|ocr|whisper|tts)/i;
+const SYNTH_ROLE_RE = /(research|review|analy|synth|report|plan)/i;
+const SYNTH_TEXT_RE = /(tổng\s*hợp|báo\s*cáo|phân\s*tích|tóm\s*tắt|đánh\s*giá|nhận\s*xét|kết\s*luận|suy\s*luận|so\s*sánh|giải\s*thích|synthesi[sz]|analy[sz]|summar|report|reason|compar|review|diagnos)/i;
+
+function normalizeModelName(m) {
+  if (!m) return '';
+  if (typeof m === 'string') return m.trim();
+  return String(m.name || m.model || m.id || '').trim();
+}
+
+function isShellLikeSubtask(sub = {}) {
+  const eng = String(sub?.engine || '').trim().toLowerCase();
+  if (eng === 'shell' || eng === 'bash' || eng === 'sh' || eng === 'zsh' || eng === 'powershell' || eng === 'pwsh' || eng === 'cmd') return true;
+  return String(sub?.subtaskType || sub?.type || '').trim().toLowerCase() === 'shell_command';
+}
+
+export function isSynthesisOrAnalysisSubtask(sub = {}, allSubtasks = []) {
+  if (!sub || typeof sub !== 'object') return false;
+  const eng = String(sub.engine || '').trim().toLowerCase();
+  if (NON_LLM_SYNTH_ENGINES.has(eng) || eng.startsWith('ecosystem:')) return false;
+  if (isShellLikeSubtask(sub)) return false;
+  if (Array.isArray(sub.targetFiles) && sub.targetFiles.length > 0) return false;
+
+  const role = String(sub.role || '').trim();
+  if (role && SYNTH_ROLE_RE.test(role)) return true;
+
+  const combinedText = `${sub.title || ''} ${sub.instruction || ''} ${sub.description || ''}`;
+  if (SYNTH_TEXT_RE.test(combinedText)) return true;
+
+  const deps = Array.isArray(sub.deps) ? sub.deps.map((d) => String(d)) : [];
+  if (deps.length > 0 && Array.isArray(allSubtasks) && allSubtasks.length > 0) {
+    const depSet = new Set(deps);
+    const hasShellUpstream = allSubtasks.some((u, idx) => {
+      if (!u || typeof u !== 'object') return false;
+      const uid = String(u.id || `sub-${idx + 1}`);
+      return depSet.has(uid) && isShellLikeSubtask(u);
+    });
+    if (hasShellUpstream) return true;
+  }
+  return false;
+}
+
+function collectNodeLocalLlmPairs(node = {}) {
+  const pairs = [];
+  const addList = (list, engine, bonus) => {
+    for (const raw of Array.isArray(list) ? list : []) {
+      const model = normalizeModelName(raw);
+      if (model) pairs.push({ engine, model, bonus });
+    }
+  };
+  const activeModel = normalizeModelName(node.activeModel);
+
+  addList(node.splashModels, 'splash', 18);
+  if ((!Array.isArray(node.splashModels) || node.splashModels.length === 0) && node.splashAvailable && activeModel) {
+    pairs.push({ engine: 'splash', model: activeModel, bonus: 18 });
+  }
+  addList(node.omlxModels, 'omlx', 18);
+  if ((!Array.isArray(node.omlxModels) || node.omlxModels.length === 0) && node.omlxAvailable && activeModel) {
+    pairs.push({ engine: 'omlx', model: activeModel, bonus: 18 });
+  }
+  addList(node.strataModels, 'strata', 4);
+  addList(node.basaltModels, 'basalt', 4);
+  addList(node.magnitudeModels, 'magnitude', 4);
+  addList(node.lmstudioModels, 'lmstudio', 4);
+  addList(node.unslothModels, 'unsloth', 4);
+
+  const hasOllama = Boolean(node.ollamaAvailable || node.ollama?.available);
+  const hasAnyLocal = Boolean(
+    hasOllama
+    || node.splashAvailable
+    || node.omlxAvailable
+    || node.lmstudioAvailable
+    || node.unslothAvailable
+    || node.strataAvailable
+  );
+  if (hasAnyLocal) {
+    const inferredEng = hasOllama
+      ? 'local-ai'
+      : (node.splashAvailable ? 'splash'
+        : (node.omlxAvailable ? 'omlx'
+          : (node.strataAvailable ? 'strata'
+            : (node.lmstudioAvailable ? 'lmstudio'
+              : (node.unslothAvailable ? 'unsloth' : 'local-ai')))));
+    const inferredBonus = (inferredEng === 'splash' || inferredEng === 'omlx') ? 18 : 0;
+    addList(node.models, inferredEng, inferredBonus);
+    addList(node.ollama?.models, hasOllama ? 'local-ai' : inferredEng, hasOllama ? 0 : inferredBonus);
+    if (activeModel) pairs.push({ engine: inferredEng, model: activeModel, bonus: inferredBonus });
+  }
+
+  // Deduplicate by engine+model preserving highest bonus
+  const dedupMap = new Map();
+  for (const p of pairs) {
+    const key = `${p.engine}::${p.model.toLowerCase()}`;
+    const prev = dedupMap.get(key);
+    if (!prev || p.bonus > prev.bonus) dedupMap.set(key, p);
+  }
+  const all = [...dedupMap.values()];
+  const nonUtility = all.filter((p) => !UTILITY_ONLY_MODEL_RE.test(p.model));
+  return nonUtility.length > 0 ? nonUtility : all;
+}
+
+/**
+ * Select the strongest online desktop Local LLM worker for synthesis/analysis subtasks.
+ * Always prefers top-tier models (e.g. Qwen4-35B on Mac Mini Splash) with free capacity,
+ * balanced evenly across equal-tier nodes, falling back to smaller models (e.g. 7B)
+ * only when all stronger nodes are offline or saturated.
+ */
+export function selectStrongestSynthesisWorker(
+  roster = [],
+  {
+    activeLoadByNode = {},
+    excludeNodeIds = [],
+    poolKey = 'synthesis-worker',
+    scoreTolerance = 10,
+    advanceCursor = true,
+    requireCapacity = false
+  } = {}
+) {
+  const excluded = new Set((Array.isArray(excludeNodeIds) ? excludeNodeIds : []).filter(Boolean).map(String));
+  const list = Array.isArray(roster) ? roster : [];
+  const entries = [];
+
+  for (const node of list) {
+    if (!node || typeof node !== 'object') continue;
+    if (node.online === false) continue;
+    if (node.deviceType === 'mobile' || String(node.platform || '').toLowerCase() === 'android') continue;
+    const nodeId = String(node.nodeId || node.id || '').trim();
+    if (!nodeId || excluded.has(nodeId)) continue;
+    const hs = String(node.host_state || node.hostState || 'IDLE').trim().toUpperCase();
+    if (BLOCKED_SYNTH_HOST_STATES.has(hs)) continue;
+
+    const pairs = collectNodeLocalLlmPairs(node);
+    if (pairs.length === 0) continue;
+
+    const memGb = Number(node.vramGb || node.ramGb || node.ram?.totalGb || 0) || 0;
+    const memBonus = Math.min(8, memGb * 0.15);
+    let best = null;
+    for (const p of pairs) {
+      const sc = estimateModelTierScore(p.model) + p.bonus + memBonus;
+      if (!best || sc > best.score) best = { engine: p.engine, model: p.model, score: Math.round(sc * 10) / 10 };
+    }
+    if (!best) continue;
+
+    const baseLoad = getNodeActiveLoad(node);
+    const inWaveLoad = Math.max(0, Number(activeLoadByNode?.[nodeId]) || 0);
+    const effectiveActive = baseLoad.active + inWaveLoad;
+    const maxConcurrency = baseLoad.maxConcurrency;
+    const hasCapacity = effectiveActive < maxConcurrency;
+
+    entries.push({
+      node,
+      nodeId,
+      nodeName: node.nodeName || nodeId,
+      engine: best.engine,
+      model: best.model,
+      score: best.score,
+      hasCapacity,
+      activeLoad: effectiveActive,
+      maxConcurrency,
+      _balNode: { ...node, activeWorkCount: effectiveActive, maxConcurrency }
+    });
+  }
+
+  if (entries.length === 0) return null;
+
+  const withCapacity = entries.filter((e) => e.hasCapacity);
+  const saturated = entries.filter((e) => !e.hasCapacity);
+
+  const rankedWithCapacity = withCapacity.length > 0
+    ? rankEqualTierWithLoadBalance(
+      withCapacity.map((e) => ({ node: e._balNode, score: e.score, _orig: e })),
+      { poolKey, scoreTolerance, advanceCursor }
+    ).map((x) => x._orig)
+    : [];
+
+  const rankedSaturated = saturated.sort((a, b) => (
+    ((a.activeLoad / a.maxConcurrency) - (b.activeLoad / b.maxConcurrency))
+    || (b.score - a.score)
+  ));
+
+  if (requireCapacity && rankedWithCapacity.length === 0) return null;
+
+  const rankedCandidates = [...rankedWithCapacity, ...rankedSaturated].map(({ _balNode, ...rest }) => rest);
+  const picked = rankedCandidates[0];
+  if (!picked) return null;
+
+  const capLabel = `${picked.activeLoad}/${picked.maxConcurrency} luồng`;
+  const reason = picked.hasCapacity
+    ? `Ưu tiên synthesis model mạnh ${picked.model} (${picked.engine}, ${capLabel})`
+    : `Tất cả node mạnh đang kín tải → fallback ${picked.model} (${picked.engine}, ${capLabel})`;
+
+  return {
+    ...picked,
+    rankedCandidates,
+    reason
+  };
+}
 
 export function getNodeActiveLoad(node = {}) {
   const activeRaw = node?.activeWorkCount
@@ -15,6 +225,7 @@ export function getNodeActiveLoad(node = {}) {
     ?? (node?.busy ? 1 : 0);
   const active = Math.max(0, Number(activeRaw) || 0);
   const maxRaw = node?.maxConcurrency
+    ?? node?.max_concurrency
     ?? node?.splash?.maxConcurrency
     ?? node?.omlx?.maxConcurrency
     ?? 4;

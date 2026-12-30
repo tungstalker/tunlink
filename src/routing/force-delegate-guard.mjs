@@ -14,10 +14,68 @@ export const REAL_NODE_INSPECTION_RE = /(?:kiểm\s*tra|xem|đo|quét|liệt\s*k
 
 const NODE_ACTION_VERB_RE = /(?:kiểm\s*tra|xem|đo|quét|chạy|check|inspect|run|list|thông\s*số|ổ\s*đĩa|dung\s*lượng|disk|gpu|vram|ram|thư\s*mục|tiến\s*trình|folder|process)/i;
 
-const RAW_CMD_OUTPUT_RE = /(?:Filesystem\s+Size\s+Used\s+Avail|\bMounted on\b|\bNVIDIA-SMI\b|Driver Version:|GPU-Util|^\s*Mem:\s+\d+|^\s*Swap:\s+\d+|NAME\s+ID\s+SIZE\s+MODIFIED|USER\s+PID\s+%CPU|đã\s+chạy\s+lệnh|kết\s+quả\s+(?:chạy\s+)?lệnh\s*`?(?:df|nvidia-smi|free|ollama|git|ls|ps))/im;
+const SIMULATED_CMD_OUTPUT_RE = /(?:Filesystem\s+Size\s+Used\s+Avail|\bMounted on\b|\/dev\/\S+\s+\d+(?:\.\d+)?[KMGT]i?\s+\d+(?:\.\d+)?[KMGT]i?\s+\d+(?:\.\d+)?[KMGT]i?\s+\d+%|Driver Version:\s*[\d.]+|\bGPU-Util\b|\d+\s*MiB\s*\/\s*\d+\s*MiB|^\s*Mem:\s+\d+|^\s*Swap:\s+\d+|total\s+used\s+free\s+shared\s+buff\/cache\s+available|NAME\s+ID\s+SIZE\s+MODIFIED|USER\s+PID\s+%CPU|\bup\s+\d+\s+(?:days?|min|hrs?|\d+:\d+)[^\n]*load\s+average:\s*[\d.,]+|\bload\s+average:\s*\d+\.\d+,\s*\d+\.\d+,\s*\d+\.\d+|CPU(?:\s+usage|\s+load)?\s*[:=]\s*\d+(?:\.\d+)?%[^\n]*(?:RAM|Mem)|(?:RAM|Memory)\s*(?:used|đã\s*dùng)\s*[:=]\s*\d+(?:\.\d+)?\s*(?:GiB|MiB|GB|MB)\s*\/\s*\d+(?:\.\d+)?\s*(?:GiB|GB)|Uptime\s*[:=]\s*(?:up\s+)?\d+\s*(?:days?|ngày|hours?|giờ)|(?:tôi|hệ\s+thống|mình|em)\s+(?:vừa|đã)\s+chạy\s+(?:xong\s+)?(?:lệnh\s+)?`?(?:df\s+-|nvidia-smi|free\s+-|uptime|top|htop|ps\s+aux|ollama\s+list)`?)/im;
 
-const MARKDOWN_TABLE_RE = /\|[^\n]+\|\s*\r?\n\s*\|[\s:|-]+\|/;
-const TABLE_HARDWARE_KW_RE = /(?:df\s*-h|nvidia-smi|free\s*-h|ollama\s+list|\bvram\b|ổ\s*đĩa|dung\s*lượng|\bavail\b|\bmounted\b|used%|\b\d+(?:\.\d+)?\s*(?:gib|mib|gb|mb|tb)\b)/i;
+const NVIDIA_SMI_HEADER_RE = /\bNVIDIA-SMI\b/;
+const EXPLANATORY_QUESTION_RE = /^\s*(?:tại\s+sao|vì\s+sao|giải\s+thích|làm\s+sao|như\s+thế\s+nào|cơ\s+chế|why\b|explain\b|how\s+(?:does|did|do)\b)/i;
+
+function matchesSimulatedCommandOutput(text = '') {
+  const s = String(text || '');
+  return SIMULATED_CMD_OUTPUT_RE.test(s) || NVIDIA_SMI_HEADER_RE.test(s);
+}
+
+const TABLE_SEP_RE = /^\s*\|[\s:|-]+\|\s*$/;
+const TABLE_ROW_RE = /^\s*\|.+\|\s*$/;
+const LIVE_METRIC_CELL_RE = /(?:\d+(?:\.\d+)?%|\d+(?:\.\d+)?\s*(?:GiB|MiB|GB|MB)\s*(?:\/|\|)|\bup\s+\d+\b|\bload\s+average\b|\/dev\/)/i;
+
+function extractMarkdownTables(text = '') {
+  const lines = String(text || '').split(/\r?\n/);
+  const tables = [];
+  let i = 0;
+  while (i < lines.length - 1) {
+    if (TABLE_ROW_RE.test(lines[i]) && TABLE_SEP_RE.test(lines[i + 1])) {
+      const header = lines[i];
+      const bodyLines = [];
+      let j = i + 2;
+      while (j < lines.length && TABLE_ROW_RE.test(lines[j])) {
+        bodyLines.push(lines[j]);
+        j += 1;
+      }
+      tables.push({ header, body: bodyLines.join('\n') });
+      i = j;
+    } else {
+      i += 1;
+    }
+  }
+  return tables;
+}
+
+export function hasSimulatedSystemTable(text = '') {
+  const tables = extractMarkdownTables(text);
+  for (const { header, body } of tables) {
+    const h = header.toLowerCase();
+    const b = body.toLowerCase();
+    const full = `${h}\n${b}`;
+
+    // Disk (df -h) table
+    if (/(?:filesystem|mount(?:ed)?|ổ\s*đĩa|phân\s*vùng)/i.test(h) && /(?:size|used|avail|use%|used%|còn\s*trống|đã\s*dùng|khả\s*dụng)/i.test(h)) {
+      return true;
+    }
+    // GPU (nvidia-smi) table
+    if (/(?:gpu-?util|temp(?:erature)?|nhiệt\s*độ|memory-?usage|vram\s+(?:used|đã\s*dùng|free|trống)|\bpower\b|\bpwr\b)/i.test(h)
+      || /\d+\s*mib\s*\/\s*\d+\s*mib/i.test(b)
+      || /\bnvidia-smi\b/i.test(b)) {
+      return true;
+    }
+    // RAM / CPU / Uptime (free -h / top / uptime) live measurement table
+    if (/(?:used|free|avail(?:able)?|buff\/cache|đã\s*dùng|còn\s*trống|uptime|load\s*average|cpu\s*%|%\s*cpu)/i.test(h)
+      && /(?:mem(?:ory)?|\bram\b|swap|\bcpu\b|uptime|load\s*average)/i.test(full)
+      && LIVE_METRIC_CELL_RE.test(body)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function matchNamedNode(instruction = '', roster = []) {
   const lower = String(instruction || '').toLowerCase();
@@ -112,8 +170,9 @@ export function evaluateForceDelegateGuard(instruction = '', { roster = [], fall
 
   const hasExplicitCmd = FORCE_DELEGATE_COMMAND_RE.test(clean);
   const hasRealInspect = REAL_NODE_INSPECTION_RE.test(clean);
+  const isExplanatoryQuestion = EXPLANATORY_QUESTION_RE.test(clean);
   const namedNode = matchNamedNode(clean, roster);
-  const hasNamedNodeCheck = Boolean(namedNode && NODE_ACTION_VERB_RE.test(clean));
+  const hasNamedNodeCheck = Boolean(namedNode && NODE_ACTION_VERB_RE.test(clean) && !isExplanatoryQuestion);
 
   if (!hasExplicitCmd && !hasRealInspect && !hasNamedNodeCheck) {
     return { forceDelegate: false, reason: '', targetNode: null, suggestedSubtasks: [] };
@@ -156,16 +215,19 @@ export function countExecutedSubtasks(subtasks = []) {
 export function detectSimulatedCommandReport(text = '') {
   const s = String(text || '');
   if (!s.trim()) return false;
-  if (RAW_CMD_OUTPUT_RE.test(s)) return true;
-  return MARKDOWN_TABLE_RE.test(s) && TABLE_HARDWARE_KW_RE.test(s);
+  return matchesSimulatedCommandOutput(s) || hasSimulatedSystemTable(s);
 }
 
-export function guardZeroSubtaskReply({ reply = '', executedSubtasks = 0, hasLiveTelemetry = false } = {}) {
+export function guardZeroSubtaskReply({ reply = '', executedSubtasks = 0, hasLiveTelemetry = false, instruction = '', mode = 'direct' } = {}) {
   const count = Math.max(0, Number(executedSubtasks) || 0);
   const raw = String(reply || '');
   if (count > 0) return { blocked: false, reply: raw, executedSubtasks: count, reason: '' };
 
-  const shouldBlock = RAW_CMD_OUTPUT_RE.test(raw) || (!hasLiveTelemetry && detectSimulatedCommandReport(raw));
+  void instruction;
+  void mode;
+  const hasRawSimulated = matchesSimulatedCommandOutput(raw);
+  const hasSimulatedTable = hasSimulatedSystemTable(raw);
+  const shouldBlock = hasRawSimulated || (!hasLiveTelemetry && hasSimulatedTable);
   if (!shouldBlock) return { blocked: false, reply: raw, executedSubtasks: 0, reason: '' };
 
   return {

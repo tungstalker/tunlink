@@ -95,7 +95,9 @@ import {
   findAlternativeNodeForModel,
   unloadOllamaModelBestEffort,
   estimateModelTierScore,
-  pickLeastBusyBalancedNode
+  pickLeastBusyBalancedNode,
+  selectStrongestSynthesisWorker,
+  isSynthesisOrAnalysisSubtask
 } from './routing/index.mjs';
 import { hasSharedMemoryTag } from './mcp-memory-service.mjs';
 import { parseHtmlPageSummary } from './browser-agent.mjs';
@@ -5844,13 +5846,103 @@ export class SwarmOrchestrator {
       }
     };
     const canApi = !job?.intent?.wantsLocalPrivacy && this._hasHealthyExternalApi(roster);
+    const mergedLiveNodes = (() => {
+      const byId = new Map();
+      for (const n of Array.isArray(rawNodes) ? rawNodes : []) {
+        if (n?.nodeId) byId.set(n.nodeId, { ...n });
+      }
+      for (const r of Array.isArray(roster) ? roster : []) {
+        if (!r?.nodeId) continue;
+        const raw = byId.get(r.nodeId) || {};
+        const mergedActive = Math.max(
+          Number(raw.activeWorkCount ?? raw.active_work?.count ?? 0) || 0,
+          Number(r.activeWorkCount ?? r.active_work?.count ?? 0) || 0
+        );
+        const splashModels = (Array.isArray(r.splashModels) && r.splashModels.length > 0) ? r.splashModels : (Array.isArray(raw.splashModels) ? raw.splashModels : []);
+        const omlxModels = (Array.isArray(r.omlxModels) && r.omlxModels.length > 0) ? r.omlxModels : (Array.isArray(raw.omlxModels) ? raw.omlxModels : []);
+        const models = (Array.isArray(r.models) && r.models.length > 0) ? r.models : (Array.isArray(raw.models) ? raw.models : []);
+        byId.set(r.nodeId, {
+          ...raw,
+          ...r,
+          splashAvailable: Boolean(r.splashAvailable || raw.splashAvailable || splashModels.length > 0),
+          splashModels,
+          omlxAvailable: Boolean(r.omlxAvailable || raw.omlxAvailable || omlxModels.length > 0),
+          omlxModels,
+          models,
+          activeWorkCount: mergedActive,
+          maxConcurrency: Number(r.maxConcurrency ?? r.max_concurrency ?? raw.maxConcurrency ?? raw.max_concurrency ?? 4) || 4
+        });
+      }
+      return [...byId.values()];
+    })();
+    const synthPick = selectStrongestSynthesisWorker(mergedLiveNodes, {
+      poolKey: 'synthesis-exec',
+      scoreTolerance: 10,
+      advanceCursor: false
+    });
+    const localSynthCandidates = (() => {
+      const list = Array.isArray(synthPick?.rankedCandidates) ? [...synthPick.rankedCandidates] : [];
+      if (sub?.targetNodeId && list.length > 0) {
+        const curIdx = list.findIndex((c) => c.nodeId === sub.targetNodeId);
+        const topScore = list[0].score;
+        if (curIdx > 0 && list[curIdx].hasCapacity && (topScore - list[curIdx].score) <= 10) {
+          const [cur] = list.splice(curIdx, 1);
+          list.unshift(cur);
+        } else if (curIdx === -1 && job?.explicitPin) {
+          list.unshift({
+            nodeId: sub.targetNodeId,
+            nodeName: sub.targetNodeName || sub.targetNodeId,
+            engine: sub.engine || 'local-ai',
+            model: sub.model || '',
+            score: 0,
+            hasCapacity: true
+          });
+        }
+      } else if (list.length === 0) {
+        const fbNodeId = sub?.targetNodeId || this.getConfig().nodeId;
+        list.push({
+          nodeId: fbNodeId,
+          nodeName: sub?.targetNodeName || fbNodeId,
+          engine: sub?.engine || 'local-ai',
+          model: sub?.model || '',
+          score: 0,
+          hasCapacity: true
+        });
+      }
+      return list.slice(0, 3);
+    })();
     try {
       if (canApi) {
         const res = await runBounded('external-api', sub?.targetNodeId || this.getConfig().nodeId, '', Math.min(timeoutMs, 45_000));
         if (res?.reply) return { ok: true, output: res.reply, model: res.model || 'external-api', patches: [], commandOutputs: [], durationMs: Date.now() - t0 };
       }
-      const res = await runBounded(sub?.engine || 'local-ai', sub?.targetNodeId || this.getConfig().nodeId, sub?.model || '', timeoutMs);
-      if (res?.reply) return { ok: true, output: res.reply, model: res.model || sub?.model || 'local-ai', patches: [], commandOutputs: [], durationMs: Date.now() - t0 };
+      for (const cand of localSynthCandidates) {
+        if (signal?.aborted) break;
+        if (sub) {
+          sub.targetNodeId = cand.nodeId;
+          sub.targetNodeName = cand.nodeName;
+          sub.engine = cand.engine;
+          if (cand.model) sub.model = cand.model;
+        }
+        try {
+          const res = await runBounded(cand.engine || 'local-ai', cand.nodeId, cand.model || '', timeoutMs);
+          if (res?.reply) {
+            return {
+              ok: true,
+              output: res.reply,
+              model: res.model || cand.model || cand.engine || 'local-ai',
+              nodeId: cand.nodeId,
+              nodeName: cand.nodeName,
+              engine: cand.engine,
+              patches: [],
+              commandOutputs: [],
+              durationMs: Date.now() - t0
+            };
+          }
+        } catch (err) {
+          if (signal?.aborted) throw err;
+        }
+      }
     } catch {
       if (canApi && !signal?.aborted) {
         try {
@@ -7796,7 +7888,9 @@ export class SwarmOrchestrator {
       const zeroGuard = guardZeroSubtaskReply({
         reply: strippedReply,
         executedSubtasks: 0,
-        hasLiveTelemetry: Boolean(liveTelemetryHint)
+        hasLiveTelemetry: Boolean(liveTelemetryHint),
+        instruction: job.instruction,
+        mode: job.mode || 'direct'
       });
       const finalReply = zeroGuard.blocked ? zeroGuard.reply : strippedReply;
       job.executedSubtasks = 0;
@@ -8600,7 +8694,9 @@ export class SwarmOrchestrator {
       const zeroGuardPlan = guardZeroSubtaskReply({
         reply: rawAnswerSummary,
         executedSubtasks: 0,
-        hasLiveTelemetry: Boolean(plannerLiveTelemetry)
+        hasLiveTelemetry: Boolean(plannerLiveTelemetry),
+        instruction: job.instruction,
+        mode: job.mode || 'direct'
       });
       const finalSt = (looksBrokenJson || stillHollowAfterNudge || zeroGuardPlan.blocked) ? 'warning' : 'done';
       job.status = finalSt;
@@ -8668,6 +8764,29 @@ export class SwarmOrchestrator {
       return stagesCfg.find((st) => st.id === 'coder');
     };
 
+    const LOCAL_LLM_ENGINES = new Set(['local-ai', 'splash', 'omlx', 'lmstudio', 'unsloth', 'strata', 'basalt', 'magnitude', 'gpt4all']);
+    const mergedDesktopNodes = desktopNodes.map((d) => {
+      const raw = hwNodeById.get(d.nodeId) || {};
+      const splashModels = (Array.isArray(d.splashModels) && d.splashModels.length > 0) ? d.splashModels : (Array.isArray(raw.splashModels) ? raw.splashModels : []);
+      const omlxModels = (Array.isArray(d.omlxModels) && d.omlxModels.length > 0) ? d.omlxModels : (Array.isArray(raw.omlxModels) ? raw.omlxModels : []);
+      const models = (Array.isArray(d.models) && d.models.length > 0) ? d.models : (Array.isArray(raw.models) ? raw.models : []);
+      const mergedActive = Math.max(
+        Number(raw.activeWorkCount ?? raw.active_work?.count ?? 0) || 0,
+        Number(d.activeWorkCount ?? d.active_work?.count ?? 0) || 0
+      );
+      return {
+        ...raw,
+        ...d,
+        splashAvailable: Boolean(d.splashAvailable || raw.splashAvailable || splashModels.length > 0),
+        splashModels,
+        omlxAvailable: Boolean(d.omlxAvailable || raw.omlxAvailable || omlxModels.length > 0),
+        omlxModels,
+        models,
+        activeWorkCount: mergedActive,
+        maxConcurrency: Number(d.maxConcurrency ?? d.max_concurrency ?? raw.maxConcurrency ?? raw.max_concurrency ?? 4) || 4
+      };
+    });
+
     job.planSummary = plan.planSummary || `Đã chia thành ${plan.subtasks.length} công việc con.`;
     job.subtasks = rawSubs.map((s, idx) => {
       const subId = s.id || `sub-${idx + 1}`;
@@ -8676,6 +8795,7 @@ export class SwarmOrchestrator {
       const activeLoadByNode = activeLoadByWave.get(waveDepth);
       let targetNode = roster.find((r) => r.nodeId === s.targetNodeId) || selfNode || roster[0];
       let eng = normalizePlannedEngine(s.engine || job.recommendedWorkerEngine || 'local-ai', targetNode);
+      let preferredSynthModel = '';
       let hwScore = null;
       let hwReason = '';
 
@@ -8706,7 +8826,30 @@ export class SwarmOrchestrator {
         }
       }
 
-      if (eng === 'android-agent' || eng === 'android-gemini') {
+      const isSynthOrAnalysis = isSynthesisOrAnalysisSubtask({ ...s, engine: eng }, rawSubs);
+      const pinnedLeadNode = job.explicitPin && LOCAL_LLM_ENGINES.has(job.leadAi?.engine)
+        ? desktopNodes.find((d) => d.nodeId === job.leadAi.nodeId && isLocalCapableRosterNode(d))
+        : null;
+      let pickedSynth = null;
+      if (!stagePin?.enabled && !pinnedLeadNode && hwPolicy.mode !== 'manual' && LOCAL_LLM_ENGINES.has(eng) && isSynthOrAnalysis) {
+        pickedSynth = selectStrongestSynthesisWorker(mergedDesktopNodes, {
+          activeLoadByNode,
+          poolKey: 'synthesis-w2',
+          scoreTolerance: 10,
+          advanceCursor: true
+        });
+        if (pickedSynth) {
+          targetNode = roster.find((r) => r.nodeId === pickedSynth.nodeId) || pickedSynth.node;
+          eng = pickedSynth.engine;
+          preferredSynthModel = pickedSynth.model;
+          hwScore = pickedSynth.score;
+          hwReason = pickedSynth.reason;
+        }
+      }
+
+      if (pickedSynth) {
+        // Already assigned strongest available synthesis worker
+      } else if (eng === 'android-agent' || eng === 'android-gemini') {
         if (targetNode.deviceType !== 'mobile' && targetNode.platform !== 'android' && androidNodes.length > 0) {
           targetNode = androidNodes[0];
         }
@@ -8722,9 +8865,6 @@ export class SwarmOrchestrator {
           targetNode = selfNode || targetNode;
         }
       } else if (eng === 'local-ai') {
-        const pinnedLeadNode = job.explicitPin && job.leadAi?.engine === 'local-ai'
-          ? desktopNodes.find((d) => d.nodeId === job.leadAi.nodeId && isLocalCapableRosterNode(d))
-          : null;
         if (pinnedLeadNode) {
           targetNode = pinnedLeadNode;
           hwReason = `Giữ nguyên máy & model đã chọn (${pinnedLeadNode.nodeName})`;
@@ -8785,9 +8925,20 @@ export class SwarmOrchestrator {
           hwReason = 'Tác vụ cần công cụ file/shell → chuyển về node local thay vì Cloud API text-only';
         }
       }
-      const mod = eng === 'local-ai'
-        ? (preferredPinnedMod || targetNode.activeModel || (s.model && targetNode.models.includes(s.model) ? s.model : '') || targetNode.models[0] || '')
-        : (s.model || eng);
+      const mod = preferredSynthModel
+        ? preferredSynthModel
+        : (LOCAL_LLM_ENGINES.has(eng)
+          ? (preferredPinnedMod
+            || (eng === 'splash' ? (targetNode.splashModels?.[0] || targetNode.activeModel || targetNode.models?.[0])
+              : eng === 'omlx' ? (targetNode.omlxModels?.[0] || targetNode.activeModel || targetNode.models?.[0])
+                : eng === 'strata' ? (targetNode.strataModels?.[0] || targetNode.activeModel || targetNode.models?.[0])
+                  : eng === 'basalt' ? (targetNode.basaltModels?.[0] || targetNode.activeModel || targetNode.models?.[0])
+                    : eng === 'magnitude' ? (targetNode.magnitudeModels?.[0] || targetNode.activeModel || targetNode.models?.[0])
+                      : eng === 'lmstudio' ? (targetNode.lmstudioModels?.[0] || targetNode.activeModel || targetNode.models?.[0])
+                        : eng === 'unsloth' ? (targetNode.unslothModels?.[0] || targetNode.activeModel || targetNode.models?.[0])
+                          : (targetNode.activeModel || (s.model && targetNode.models?.includes(s.model) ? s.model : '') || targetNode.models?.[0]))
+            || eng)
+          : (s.model || eng));
 
       const rawCommand = typeof s.command === 'string'
         ? s.command.trim()
@@ -9144,6 +9295,56 @@ export class SwarmOrchestrator {
                 }
               }
 
+              const subProjectPath = (sub.targetNodeId === job.hostNodeId || (!job.hostNodeId && cfg.nodeId === sub.targetNodeId)) ? (job.projectPath || '') : '';
+              const depIdSet = new Set(Array.isArray(sub.deps) ? sub.deps.map((d) => String(d)) : []);
+              const upstreamStatusSet = FINISHED_OR_INTERRUPTED_UPSTREAM_STATUSES;
+              const completedUpstreamSubs = (job.subtasks || []).filter((u) => (
+                u && u.id !== sub.id
+                && upstreamStatusSet.has(String(u.status || '').toLowerCase())
+                && (depIdSet.has(String(u.id)) || (u.waveIndex || 1) < (sub.waveIndex || 1))
+              ));
+              const isSynthExec = isPureSynthesisSubtask(sub, completedUpstreamSubs) || isSynthesisReportingSubtask(sub, completedUpstreamSubs);
+              if (isSynthExec && !job.explicitPin && !isVerbatimShellSynthesis(sub, completedUpstreamSubs)) {
+                const liveById = new Map();
+                for (const n of Array.isArray(rawNodes) ? rawNodes : []) {
+                  if (n?.nodeId) liveById.set(n.nodeId, { ...n });
+                }
+                for (const r of Array.isArray(roster) ? roster : []) {
+                  if (!r?.nodeId) continue;
+                  const raw = liveById.get(r.nodeId) || {};
+                  const splashModels = (Array.isArray(r.splashModels) && r.splashModels.length > 0) ? r.splashModels : (Array.isArray(raw.splashModels) ? raw.splashModels : []);
+                  const omlxModels = (Array.isArray(r.omlxModels) && r.omlxModels.length > 0) ? r.omlxModels : (Array.isArray(raw.omlxModels) ? raw.omlxModels : []);
+                  const models = (Array.isArray(r.models) && r.models.length > 0) ? r.models : (Array.isArray(raw.models) ? raw.models : []);
+                  const mergedActive = Math.max(
+                    Number(raw.activeWorkCount ?? raw.active_work?.count ?? 0) || 0,
+                    Number(r.activeWorkCount ?? r.active_work?.count ?? 0) || 0
+                  );
+                  liveById.set(r.nodeId, {
+                    ...raw,
+                    ...r,
+                    splashAvailable: Boolean(r.splashAvailable || raw.splashAvailable || splashModels.length > 0),
+                    splashModels,
+                    omlxAvailable: Boolean(r.omlxAvailable || raw.omlxAvailable || omlxModels.length > 0),
+                    omlxModels,
+                    models,
+                    activeWorkCount: mergedActive,
+                    maxConcurrency: Number(r.maxConcurrency ?? r.max_concurrency ?? raw.maxConcurrency ?? raw.max_concurrency ?? 4) || 4
+                  });
+                }
+                const liveSynthPick = selectStrongestSynthesisWorker([...liveById.values()], {
+                  poolKey: 'synthesis-exec',
+                  scoreTolerance: 10,
+                  advanceCursor: true
+                });
+                if (liveSynthPick) {
+                  sub.targetNodeId = liveSynthPick.nodeId;
+                  sub.targetNodeName = liveSynthPick.nodeName;
+                  sub.engine = liveSynthPick.engine;
+                  sub.model = liveSynthPick.model;
+                  sub.hardwareReason = liveSynthPick.reason;
+                }
+              }
+
               workerFlow = this.matrix?.beginFlow({
                 fromNodeId: job.leadAi.nodeId,
                 fromNodeName: job.leadAi.nodeName,
@@ -9157,14 +9358,6 @@ export class SwarmOrchestrator {
                 signal: jobAbort?.signal || null
               });
 
-              const subProjectPath = (sub.targetNodeId === job.hostNodeId || (!job.hostNodeId && cfg.nodeId === sub.targetNodeId)) ? (job.projectPath || '') : '';
-              const depIdSet = new Set(Array.isArray(sub.deps) ? sub.deps.map((d) => String(d)) : []);
-              const upstreamStatusSet = FINISHED_OR_INTERRUPTED_UPSTREAM_STATUSES;
-              const completedUpstreamSubs = (job.subtasks || []).filter((u) => (
-                u && u.id !== sub.id
-                && upstreamStatusSet.has(String(u.status || '').toLowerCase())
-                && (depIdSet.has(String(u.id)) || (u.waveIndex || 1) < (sub.waveIndex || 1))
-              ));
               let workerRes;
               if (isVerbatimShellSynthesis(sub, completedUpstreamSubs)) {
                 workerRes = {
@@ -9175,7 +9368,7 @@ export class SwarmOrchestrator {
                   commandOutputs: [],
                   durationMs: 1
                 };
-              } else if (isPureSynthesisSubtask(sub, completedUpstreamSubs) || isSynthesisReportingSubtask(sub, completedUpstreamSubs)) {
+              } else if (isSynthExec) {
                 workerRes = await this._runBoundedSynthesis({
                   job,
                   sub,
