@@ -9,3 +9,5 @@ export * from './ext-api-pacer.mjs';
 export * from './capability-provision-hook.mjs';
 export * from './topology-flow-state.mjs';
 export * from './orchestrator-brain.mjs';
+export * from './context-optimizer-registry.mjs';
+export * from './profile-settings.mjs';

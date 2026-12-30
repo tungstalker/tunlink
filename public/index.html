@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.368</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.369</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -194,7 +194,7 @@
         <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
           <div class="brand-title-row">
-            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.368</span></h1>
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.369</span></h1>
             <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
@@ -222,6 +222,7 @@
                   <strong>🧠 Profile MCP</strong>
                   <span id="header-profile-menu-meta" class="muted small-text">Host</span>
                 </div>
+                <div class="small-text muted" style="padding:6px 10px 2px;line-height:1.35;">Profile cá nhân chỉ áp dụng cho phiên làm việc của bạn; API ngoài/Liên minh/Nhóm bạn dùng Profile <strong>External Inbound</strong>.</div>
                 <div id="header-profile-menu-list" class="swarm-menu-list"></div>
                 <div class="swarm-menu-foot">
                   <button type="button" id="btn-header-profile-new" class="btn btn-accent btn-xs">+ Tạo Profile mới</button>
@@ -309,6 +310,16 @@
         <div class="stat-card">
           <span class="stat-label">Workflow đang chạy</span>
           <strong id="stat-workflows" class="stat-val stat-small">0 đang chạy</strong>
+        </div>
+        <div class="stat-card" id="stat-optimizer-card" role="button" tabindex="0" title="Bấm để đổi provider/chế độ Tối ưu Token theo Profile đang chọn">
+          <div class="tl-opt-head">
+            <span class="stat-label" style="margin-bottom:0;">Tối ưu Token</span>
+            <label class="tl-opt-switch" title="Bật/tắt nhanh Tối ưu Token" onclick="event.stopPropagation()">
+              <input type="checkbox" id="kpi-optimizer-toggle" aria-label="Bật hoặc tắt Tối ưu Token" />
+              <span class="tl-opt-slider"></span>
+            </label>
+          </div>
+          <strong id="stat-optimizer" class="stat-val stat-small">RemGraph · Bật ▾</strong>
         </div>
         <div class="stat-card">
           <span class="stat-label">Tổng RAM / VRAM cụm</span>
@@ -4995,6 +5006,7 @@
                 </div>
               </div>
               <div id="mcp-prof-summary" class="mcp-prof-summary mt-8"></div>
+              <div class="small-text muted" style="margin-top:6px;">ℹ️ Profile cá nhân chỉ áp dụng cho phiên làm việc của bạn; API ngoài/Liên minh/Nhóm bạn dùng Profile <strong>External Inbound</strong>.</div>
 
               <div class="brain-identity-bar mt-8">
                 <span id="mcp-identity-summary" class="small-text">👤 Đang tải User Identity...</span>
@@ -5036,6 +5048,7 @@
                   <strong>⚙️ Cấu hình Profile (lưu tập trung trên Host Swarm)</strong>
                   <button type="button" id="btn-mcp-prof-cancel" class="btn btn-ghost btn-xs">✖ Đóng</button>
                 </div>
+                <div class="small-text muted" style="margin-top:4px;">Profile cá nhân chỉ áp dụng cho phiên làm việc của bạn; API ngoài/Liên minh/Nhóm bạn dùng Profile <strong>External Inbound</strong>.</div>
                 <div class="form-row mt-8">
                   <label>
                     <span>Slug (định danh URL ?profile=...) *</span>
@@ -5099,6 +5112,54 @@
                     <span>Node ưu tiên (tuỳ chọn)</span>
                     <select id="mcp-prof-node">
                       <option value="">Tự chọn node phù hợp</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>
+                    <span>Não điều phối</span>
+                    <select id="mcp-prof-brain-mode">
+                      <option value="auto">Tự động (auto)</option>
+                      <option value="by_task">Theo task (by_task)</option>
+                      <option value="manual">Thủ công (manual)</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Workflow mode</span>
+                    <select id="mcp-prof-workflow-mode">
+                      <option value="auto">Auto</option>
+                      <option value="gpu-vram-first">GPU VRAM first</option>
+                      <option value="resource-saver">Resource saver</option>
+                      <option value="quality-first">Quality first</option>
+                      <option value="cloud-first">Cloud first</option>
+                      <option value="speed-first">Speed first</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Engine routing</span>
+                    <select id="mcp-prof-engine-pref">
+                      <option value="auto">Auto</option>
+                      <option value="builtin_first">Builtin first</option>
+                      <option value="external_first">External first</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label style="display:flex;align-items:flex-end;">
+                    <span class="checkbox-inline"><input type="checkbox" id="mcp-prof-opt-enabled" checked /><span>⚡ Bật Tối ưu Token</span></span>
+                  </label>
+                  <label>
+                    <span>Optimizer provider</span>
+                    <select id="mcp-prof-opt-provider">
+                      <option value="rem-graph">RemGraph (Code Graph)</option>
+                      <option value="none">Tắt (None)</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Optimizer mode</span>
+                    <select id="mcp-prof-opt-mode">
+                      <option value="token_saver">Tiết kiệm token</option>
+                      <option value="standard">Tiêu chuẩn</option>
                     </select>
                   </label>
                 </div>
@@ -7167,6 +7228,7 @@
   <script src="/workspace-tabs-bar.js"></script>
   <script src="/command-palette.js"></script>
   <script src="/orchestrator-brain-picker.js"></script>
+  <script src="/profile-settings-ui.js"></script>
   <script src="/provision-hitl-card.js"></script>
   <script src="/overnight-daily-panel.js"></script>
   <script src="/custom-modules-panel.js"></script>

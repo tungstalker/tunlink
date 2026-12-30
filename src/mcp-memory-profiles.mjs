@@ -10,6 +10,10 @@ import {
   DEFAULT_MEMORY_INJECT_MAX_TOKENS,
   normalizeNamespace
 } from './mcp-memory-service.mjs';
+import {
+  EXTERNAL_INBOUND_PROFILE_SLUG,
+  buildExternalInboundProfileDefinition
+} from './routing/index.mjs';
 
 const VALID_STORAGE_MODES = new Set(['shared-db', 'isolated-db']);
 const VALID_WORKER_POLICIES = new Set(['strict', 'auto-draft']);
@@ -322,6 +326,7 @@ export function buildDefaultProfile(nowIso = new Date().toISOString()) {
     slug: 'default',
     name: 'Mặc định (Swarm)',
     description: 'Profile mặc định dùng chung cho toàn Swarm (kế thừa shared/ & project/).',
+    isSystem: true,
     storageMode: 'shared-db',
     readNamespaces: ['shared/', 'project/'],
     defaultNamespace: 'shared/infra',
@@ -360,7 +365,8 @@ export function normalizeProfileInput(raw = {}, existing = null, { nodeId = '' }
   const description = String(raw.description ?? existing?.description ?? '').trim().slice(0, 300);
 
   const rawStorage = String(raw.storageMode ?? existing?.storageMode ?? 'shared-db').trim().toLowerCase();
-  const storageMode = slug === 'default'
+  const isSystem = Boolean(existing?.isSystem || raw.isSystem || slug === 'default' || slug === EXTERNAL_INBOUND_PROFILE_SLUG);
+  const storageMode = slug === 'default' || slug === EXTERNAL_INBOUND_PROFILE_SLUG
     ? 'shared-db'
     : (VALID_STORAGE_MODES.has(rawStorage) ? rawStorage : 'shared-db');
 
@@ -433,6 +439,7 @@ export function normalizeProfileInput(raw = {}, existing = null, { nodeId = '' }
     slug,
     name,
     description,
+    isSystem,
     storageMode,
     readNamespaces,
     defaultNamespace,
@@ -472,7 +479,9 @@ export class McpMemoryProfileManager {
   _loadProfiles() {
     const map = new Map();
     const def = buildDefaultProfile();
+    const extInbound = buildExternalInboundProfileDefinition();
     map.set('default', def);
+    map.set(EXTERNAL_INBOUND_PROFILE_SLUG, extInbound);
     try {
       if (fs.existsSync(this.profilesPath)) {
         const parsed = JSON.parse(fs.readFileSync(this.profilesPath, 'utf8') || '{}');
@@ -480,7 +489,10 @@ export class McpMemoryProfileManager {
         for (const raw of list) {
           if (!raw || typeof raw !== 'object') continue;
           try {
-            const norm = normalizeProfileInput(raw, raw.slug === 'default' ? def : null);
+            const base = raw.slug === 'default'
+              ? def
+              : (raw.slug === EXTERNAL_INBOUND_PROFILE_SLUG ? extInbound : null);
+            const norm = normalizeProfileInput(raw, base);
             map.set(norm.slug, norm);
           } catch {}
         }
@@ -504,6 +516,8 @@ export class McpMemoryProfileManager {
       .sort((a, b) => {
         if (a.slug === 'default') return -1;
         if (b.slug === 'default') return 1;
+        if (a.slug === EXTERNAL_INBOUND_PROFILE_SLUG) return 1;
+        if (b.slug === EXTERNAL_INBOUND_PROFILE_SLUG) return -1;
         return a.slug.localeCompare(b.slug);
       })
       .map((p) => (includePrivateHashes ? p : sanitizeProfileForPublic(p)));
@@ -572,8 +586,8 @@ export class McpMemoryProfileManager {
   async deleteProfile(slug) {
     const clean = String(slug || '').trim().toLowerCase();
     if (!clean) throw makeProfileError('Thiếu slug profile.', 'MEMORY_PROFILE_INVALID_SLUG', 400);
-    if (clean === 'default') {
-      throw makeProfileError('Không thể xóa profile mặc định "default".', 'MEMORY_PROFILE_PROTECTED', 400);
+    if (clean === 'default' || clean === EXTERNAL_INBOUND_PROFILE_SLUG) {
+      throw makeProfileError(`Không thể xóa profile hệ thống "${clean}".`, 'MEMORY_PROFILE_PROTECTED', 400);
     }
     const existing = this._profiles.get(clean);
     if (!existing) {

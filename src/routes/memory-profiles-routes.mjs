@@ -26,8 +26,22 @@ export async function handleMemoryProfilesRoutes(req, res, ctx = {}) {
     resolveSwarmMemoryHostTarget, maybeProxyMemoryToHost, getActiveSwarmId,
     centralMemoryProfiles, enforceProfileAuth, handleProfileActionRoute,
     buildRemoteBrainAdapter, getAntigravitySyncStatus, syncToAntigravity,
-    handleBrainApiRequest, profileSessions
+    handleBrainApiRequest, profileSessions, profileSettingsStore
   } = ctx;
+
+  const enrichProfile = (p) => {
+    if (!p || !profileSettingsStore) return p;
+    return { ...p, settings: profileSettingsStore.getSettings(p.slug) };
+  };
+  const listEnrichedProfiles = () => centralMemoryProfiles.listProfiles().map(enrichProfile);
+  const extractSettingsPatch = (body) => {
+    if (!body || typeof body !== 'object') return null;
+    const base = body.settings && typeof body.settings === 'object' ? { ...body.settings } : {};
+    for (const k of ['orchestrator_brain', 'workflow_mode', 'context_optimizer', 'engine_preference', 'swarm_shield_strict', 'owner_dev_mode']) {
+      if (body[k] !== undefined && base[k] === undefined) base[k] = body[k];
+    }
+    return Object.keys(base).length > 0 ? base : null;
+  };
 
   if (req.method === 'GET' && pathname === '/api/memory/state') {
     sendJson(res, 200, localMemory.getPublicState());
@@ -84,7 +98,8 @@ export async function handleMemoryProfilesRoutes(req, res, ctx = {}) {
       authenticated: valid,
       isLocked,
       requiresUnlock: isLocked && !valid,
-      expiresAt: valid && isLocked ? (cs.expiresAt || 0) : 0
+      expiresAt: valid && isLocked ? (cs.expiresAt || 0) : 0,
+      ...(profileSettingsStore ? { settings: profileSettingsStore.getSettings(effectiveSlug) } : {})
     });
     return true;
   }
@@ -100,7 +115,7 @@ export async function handleMemoryProfilesRoutes(req, res, ctx = {}) {
       activeSwarmId: hostTarget.activeSwarmId || getActiveSwarmId(config),
       hostNodeId: config.nodeId,
       hostNodeName: config.nodeName || os.hostname(),
-      profiles: centralMemoryProfiles.listProfiles()
+      profiles: listEnrichedProfiles()
     });
     return true;
   }
@@ -117,7 +132,22 @@ export async function handleMemoryProfilesRoutes(req, res, ctx = {}) {
     }
     try {
       const out = centralMemoryProfiles.upsertProfile(body, { nodeId: config.nodeId });
-      sendJson(res, 200, { ...out, source: 'local', hostNodeId: config.nodeId, hostNodeName: config.nodeName || os.hostname(), profiles: centralMemoryProfiles.listProfiles() });
+      const settingsPatch = extractSettingsPatch(body);
+      if (settingsPatch && profileSettingsStore) {
+        const savedSettings = profileSettingsStore.updateSettings(out.profile.slug, settingsPatch);
+        if (!savedSettings.ok) {
+          sendJson(res, savedSettings.statusCode || 400, savedSettings);
+          return true;
+        }
+      }
+      sendJson(res, 200, {
+        ...out,
+        profile: enrichProfile(out.profile),
+        source: 'local',
+        hostNodeId: config.nodeId,
+        hostNodeName: config.nodeName || os.hostname(),
+        profiles: listEnrichedProfiles()
+      });
     } catch (err) {
       sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'MEMORY_PROFILE_ERROR', error: err.message });
     }
@@ -202,7 +232,8 @@ export async function handleMemoryProfilesRoutes(req, res, ctx = {}) {
     try {
       const out = await centralMemoryProfiles.deleteProfile(slug);
       profileSessions.lockProfile(slug);
-      sendJson(res, 200, { ...out, source: 'local', hostNodeId: config.nodeId, hostNodeName: config.nodeName || os.hostname(), profiles: centralMemoryProfiles.listProfiles() });
+      profileSettingsStore?.deleteSettings?.(slug);
+      sendJson(res, 200, { ...out, source: 'local', hostNodeId: config.nodeId, hostNodeName: config.nodeName || os.hostname(), profiles: listEnrichedProfiles() });
     } catch (err) {
       sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'MEMORY_PROFILE_ERROR', error: err.message });
     }

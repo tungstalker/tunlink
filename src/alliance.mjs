@@ -378,7 +378,8 @@ export class SwarmAllianceManager {
     grantDifficulty = GRANT_POW_DIFFICULTY,
     attestationVerifier = null,
     defaultBootstrapSeeds = [],
-    matrix = null
+    matrix = null,
+    resolveInboundProfile = null
   } = {}) {
     this.dataDir = path.resolve(dataDir || DATA_DIR);
     this.rootDir = path.resolve(rootDir || ROOT_DIR);
@@ -398,6 +399,7 @@ export class SwarmAllianceManager {
     this.isLocalSwarmBusy = isLocalSwarmBusy;
     this.fetchFn = fetchFn;
     this.matrix = matrix;
+    this.resolveInboundProfile = typeof resolveInboundProfile === 'function' ? resolveInboundProfile : null;
 
     fs.mkdirSync(this.dataDir, { recursive: true });
 
@@ -1531,6 +1533,14 @@ export class SwarmAllianceManager {
       ? (activeGroup.name || 'Nhóm bạn')
       : (this.state.peers?.[reqPayload.requesterAddress]?.nodeName || body.requesterName || reqPayload.requesterAddress.slice(0, 14));
     const flowSource = isPrivateGroup ? 'friend-group' : 'alliance';
+    const inbound = this.resolveInboundProfile
+      ? this.resolveInboundProfile({ source: flowSource })
+      : {
+          profileId: 'external-inbound',
+          isExternalInbound: true,
+          lockMemoryProfile: true,
+          policy: { swarm_shield_strict: true, owner_dev_mode: false, allow_internal_code_graph: false }
+        };
     this.activeIncomingBySource[flowSource] = Number(this.activeIncomingBySource[flowSource] || 0) + 1;
     const flowId = this.matrix?.beginFlow?.({
       fromNodeId: isPrivateGroup ? '__friend_group__' : '__alliance_peer__',
@@ -1541,7 +1551,7 @@ export class SwarmAllianceManager {
       source: flowSource,
       engine: policyCheck.resolvedEngine || '',
       model: policyCheck.resolvedModel || '',
-      detail: `${isPrivateGroup ? 'Nhóm bạn' : 'Liên minh'} • ${String(reqPayload.jobId || '').slice(0, 14)}${budget ? ` • ${budget} TLT` : ''}`
+      detail: `${isPrivateGroup ? 'Nhóm bạn' : 'Liên minh'} [${inbound.profileId}] • ${String(reqPayload.jobId || '').slice(0, 14)}${budget ? ` • ${budget} TLT` : ''}`
     });
     try {
       const messages = [];
@@ -1564,7 +1574,11 @@ export class SwarmAllianceManager {
           model: usedModel,
           messages,
           targetNodeId: policyCheck.resolvedNodeId || '',
-          maxTokens: this.state.policy.maxTokensPerJob
+          maxTokens: this.state.policy.maxTokensPerJob,
+          memoryProfile: inbound.profileId,
+          swarmShieldStrict: inbound.policy.swarm_shield_strict,
+          ownerDevMode: false,
+          allowInternalCodeGraph: false
         });
         output = typeof aiRes === 'string' ? aiRes : String(aiRes?.content || aiRes?.output || '');
         if (Number(aiRes?.promptTokens) > 0) promptTokens = Math.floor(Number(aiRes.promptTokens));
@@ -1578,7 +1592,11 @@ export class SwarmAllianceManager {
           messages,
           prompt: String(prompt),
           providerId: policyCheck.resolvedProviderId,
-          model: usedModel
+          model: usedModel,
+          memoryProfile: inbound.profileId,
+          swarmShieldStrict: inbound.policy.swarm_shield_strict,
+          ownerDevMode: false,
+          allowInternalCodeGraph: false
         });
         output = String(aiRes?.content || aiRes?.text || '');
         completionTokens = estimateTokens(output);
@@ -1681,6 +1699,7 @@ export class SwarmAllianceManager {
           ok: true,
           billingMode: isPrivateGroup ? 'group-free' : 'blockchain-token',
           groupId: isPrivateGroup ? reqGroupId : '',
+          inboundProfile: inbound.profileId,
           output,
           jobResult,
           durationMs

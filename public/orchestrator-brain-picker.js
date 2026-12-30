@@ -67,9 +67,31 @@
     }
   }
 
-  async function fetchState() {
+  function getProfileHeaders(profileId) {
     try {
-      const resp = await fetch('/api/routing/orchestrator', { cache: 'no-store' });
+      if (window.TunLinkProfileSession?.getAuthHeaders) {
+        return window.TunLinkProfileSession.getAuthHeaders(profileId);
+      }
+    } catch {}
+    return {};
+  }
+
+  function getActiveProfileId() {
+    try {
+      if (window.TunLinkProfileSession?.getActiveProfile) {
+        return String(window.TunLinkProfileSession.getActiveProfile() || 'default').trim().toLowerCase() || 'default';
+      }
+    } catch {}
+    return 'default';
+  }
+
+  async function fetchState() {
+    const pid = getActiveProfileId();
+    try {
+      const resp = await fetch(`/api/routing/orchestrator?profile=${encodeURIComponent(pid)}`, {
+        cache: 'no-store',
+        headers: getProfileHeaders(pid)
+      });
       if (!resp.ok) return null;
       const data = await resp.json().catch(() => null);
       if (data?.ok) {
@@ -142,10 +164,13 @@
       saveBtn.disabled = true;
       const [manual_node_id, manual_engine, manual_model_id] = String(select.value || '').split('|||');
       try {
+        const pid = getActiveProfileId();
+        const hdrs = Object.assign({ 'Content-Type': 'application/json' }, getProfileHeaders(pid));
         const resp = await fetch('/api/routing/orchestrator', {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: hdrs,
           body: JSON.stringify({
+            profile_id: pid,
             mode: selectedMode,
             manual_node_id: selectedMode === 'manual' ? (manual_node_id || '') : (data.config?.manual_node_id || ''),
             manual_engine: selectedMode === 'manual' ? (manual_engine || '') : (data.config?.manual_engine || ''),
@@ -183,6 +208,8 @@
     document.addEventListener('click', (ev) => {
       if (popoverEl && !popoverEl.contains(ev.target) && !ev.target.closest('#stat-aihub-card')) closePopover();
     });
+    window.addEventListener('tunlink:profile-changed', () => { closePopover(); fetchState(); });
+    window.addEventListener('tunlink:profile-session-changed', () => { closePopover(); fetchState(); });
   }
 
   window.TunLinkBrainPicker = {

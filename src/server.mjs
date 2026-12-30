@@ -33,7 +33,10 @@ import {
   buildCanonicalTopologyPayload,
   OrchestratorBrainStore,
   selectOrchestratorBrain,
-  extractBrainCandidates
+  extractBrainCandidates,
+  ProfileSettingsStore,
+  defaultContextOptimizerRegistry,
+  EXTERNAL_INBOUND_PROFILE_SLUG
 } from './routing/index.mjs';
 import {
   findTailscalePeerIp,
@@ -588,7 +591,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.368';
+let APP_VERSION = '5.25.369';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -3130,7 +3133,7 @@ async function handleProfileActionRoute({ req, res, pathname, basePrefix, body =
       idleTimeoutMs: out.idleTimeoutMs,
       secure: isSecureCookieRequest(req)
     });
-    return sendJson(res, 200, out, setCookies.length > 0 ? { 'Set-Cookie': setCookies } : {});
+    return sendJson(res, 200, { ...out, settings: profileSettingsStore.getSettings(out.profile) }, setCookies.length > 0 ? { 'Set-Cookie': setCookies } : {});
   }
   if (rel === '/import/preview' && req.method === 'POST') {
     const preview = previewImportBundle(body.bundle || body);
@@ -3177,7 +3180,7 @@ async function handleProfileActionRoute({ req, res, pathname, basePrefix, body =
         idleTimeoutMs: out.idleTimeoutMs,
         secure: isSecureCookieRequest(req)
       });
-      return sendJson(res, 200, out, setCookies.length > 0 ? { 'Set-Cookie': setCookies } : {});
+      return sendJson(res, 200, { ...out, settings: profileSettingsStore.getSettings(slug) }, setCookies.length > 0 ? { 'Set-Cookie': setCookies } : {});
     }
     const out = profileSessions.unlockProfile({
       clientId: reqClientId,
@@ -3194,7 +3197,7 @@ async function handleProfileActionRoute({ req, res, pathname, basePrefix, body =
       idleTimeoutMs: out.idleTimeoutMs,
       secure: isSecureCookieRequest(req)
     });
-    return sendJson(res, 200, out, setCookies.length > 0 ? { 'Set-Cookie': setCookies } : {});
+    return sendJson(res, 200, { ...out, settings: profileSettingsStore.getSettings(slug) }, setCookies.length > 0 ? { 'Set-Cookie': setCookies } : {});
   }
   if (action === 'lock') {
     const tok = profileSessions.extractTokenFromRequest(req, slug);
@@ -4615,8 +4618,12 @@ const provisionHook = new CapabilityProvisionHook({
 startLruCleanupScheduler(provisionLedger);
 const nodeAliasStore = new NodeAliasStore({ filePath: path.join(DATA_DIR, 'node-aliases.json') });
 const orchestratorBrainStore = new OrchestratorBrainStore({ filePath: path.join(DATA_DIR, 'orchestrator-brain.json') });
+const profileSettingsStore = new ProfileSettingsStore({
+  filePath: path.join(DATA_DIR, 'profile-settings.json'),
+  optimizerRegistry: defaultContextOptimizerRegistry
+});
 
-async function resolveOrchestratorBrainState(preloadedNodes = null, taskType = 'general') {
+async function resolveOrchestratorBrainState(preloadedNodes = null, taskType = 'general', profileId = '') {
   const nodes = Array.isArray(preloadedNodes) ? preloadedNodes : await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
   const roster = buildAiRoster(nodes, { activeWorkByNode: swarm?.activeWorkByNode });
   const enriched = nodes.map((n) => {
@@ -4624,7 +4631,10 @@ async function resolveOrchestratorBrainState(preloadedNodes = null, taskType = '
     return r ? { ...n, active_work: r.active_work, splashModels: r.splashModels } : n;
   });
   const candidates = extractBrainCandidates(enriched, { aliasStore: nodeAliasStore, ledger: provisionLedger });
-  const cfg = orchestratorBrainStore.getConfig();
+  const cleanProf = String(profileId || '').trim().toLowerCase();
+  const cfg = cleanProf
+    ? profileSettingsStore.getSettings(cleanProf).orchestrator_brain
+    : (profileSettingsStore.getSettings('default').orchestrator_brain || orchestratorBrainStore.getConfig());
   const resolved = selectOrchestratorBrain({
     config: cfg,
     candidates,
@@ -4850,6 +4860,7 @@ const swarmAlliance = new SwarmAllianceManager({
     try { activeFlows = Number(matrix.getSnapshot([], null)?.activeCount || 0) > 0; } catch {}
     return activeSwarm || activeFlows;
   },
+  resolveInboundProfile: (opts) => profileSettingsStore.resolveExternalInboundProfile(opts),
   matrix
 });
 swarm.setSwarmAlliance(swarmAlliance);
@@ -9665,7 +9676,8 @@ async function handleRequestInner(req, res) {
             aiPool,
             swarm,
             getStrataLocalApiKey,
-            loopBreaker: swarmLoopBreaker
+            loopBreaker: swarmLoopBreaker,
+            profileSettingsStore
           }
         });
       }
@@ -9683,11 +9695,21 @@ async function handleRequestInner(req, res) {
           res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
           return res.end(JSON.stringify(err.body));
         }
+        const inbound = profileSettingsStore.resolveExternalInboundProfile({
+          source: 'world-api',
+          keyProfile: extKey.memoryProfile || '',
+          lockKeyProfile: Boolean(extKey.lockMemoryProfile)
+        });
         const job = await swarm.submitChatRequest({
           text: instruction,
           mode: body.mode === 'direct' ? 'direct' : 'swarm',
           swarmId: extKey.swarmId || getActiveSwarmId(config),
-          sender: `API:${extKey.name}`
+          sender: `API:${extKey.name}`,
+          memoryProfile: inbound.profileId || EXTERNAL_INBOUND_PROFILE_SLUG,
+          lockMemoryProfile: inbound.lockMemoryProfile,
+          swarmShieldStrict: inbound.policy.swarm_shield_strict,
+          ownerDevMode: inbound.policy.owner_dev_mode,
+          allowInternalCodeGraph: inbound.policy.allow_internal_code_graph
         });
         externalApi.recordUsage(extKey, {
           model: 'swarm/tasks',
@@ -14818,6 +14840,9 @@ async function handleRequestInner(req, res) {
         executeSafeModelPull,
         nodeAliasStore,
         orchestratorBrainStore,
+        profileSettingsStore,
+        contextOptimizerRegistry: defaultContextOptimizerRegistry,
+        workflowEngine,
         overnightDailyController,
         customModuleManager,
         resolveOrchestratorBrainState,
@@ -15272,7 +15297,14 @@ async function handleRequestInner(req, res) {
           controlPermissions: listControlPermissions(config, nodes),
           inboxDir: config.inboxDir,
           aiHub: aiHub ? { nodeId: aiHub.nodeId, nodeName: nodeAliasStore.resolveDisplayName(aiHub.nodeId, aiHub.nodeName), model: aiHub.model, isRemote: aiHub.isRemote } : null,
-          orchestratorBrain: await resolveOrchestratorBrainState(nodes, 'general').catch(() => null),
+          orchestratorBrain: await (() => {
+            const reqProf = String(req.headers['x-tunlink-memory-profile'] || profileSessions.getClientSession(profileSessions.extractClientIdFromRequest(req))?.activeProfile || 'default').trim().toLowerCase() || 'default';
+            return resolveOrchestratorBrainState(nodes, 'general', reqProf).catch(() => null);
+          })(),
+          activeProfileSettings: (() => {
+            const reqProf = String(req.headers['x-tunlink-memory-profile'] || profileSessions.getClientSession(profileSessions.extractClientIdFromRequest(req))?.activeProfile || 'default').trim().toLowerCase() || 'default';
+            return profileSettingsStore.getSettings(reqProf);
+          })(),
           nodes,
           slots: slotToNode,
           portalUrl: portalBase,

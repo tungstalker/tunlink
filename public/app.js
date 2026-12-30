@@ -34120,16 +34120,18 @@ if (document.readyState === 'loading') {
       } else {
         listEl.innerHTML = state.profiles.map((p) => {
           const isAct = p.slug === state.activeProfile;
-          const icon = p.storageMode === 'isolated-db' ? '🔒' : '🔗';
+          const isExt = p.slug === 'external-inbound';
+          const icon = isExt ? '🛡️' : (p.storageMode === 'isolated-db' ? '🔒' : '🔗');
           const nsInfo = Array.isArray(p.readNamespaces) && p.readNamespaces.length ? p.readNamespaces.join(', ') : 'all';
           const safeSlug = escapeHtml(p.slug).replace(/'/g, "\\'");
+          const badge = isExt ? 'Hệ thống' : (p.storageMode === 'isolated-db' ? 'DB riêng' : 'Chung DB');
           return `
             <button type="button" class="swarm-menu-item ${isAct ? 'is-active' : ''}" role="menuitem" onclick="selectMcpMemoryProfile('${safeSlug}')">
               <div class="swarm-menu-item-main">
                 <span class="swarm-menu-item-name">${isAct ? '✅ ' : `${icon} `}${escapeHtml(p.name || p.slug)}</span>
                 <span class="swarm-menu-item-sub">${escapeHtml(p.slug)} • NS: ${escapeHtml(nsInfo)}</span>
               </div>
-              <span class="swarm-menu-item-count">${p.storageMode === 'isolated-db' ? 'DB riêng' : 'Chung DB'}</span>
+              <span class="swarm-menu-item-count">${badge}</span>
             </button>`;
         }).join('');
       }
@@ -34190,7 +34192,7 @@ if (document.readyState === 'loading') {
       srcPill.className = `pill ${state.source === 'swarm-host' ? 'pill-blue' : 'pill-ok'}`;
     }
     const active = getActiveProfileObj();
-    if (delBtn) delBtn.classList.toggle('hidden', !active || active.slug === 'default');
+    if (delBtn) delBtn.classList.toggle('hidden', !active || active.slug === 'default' || active.slug === 'external-inbound');
     if (summaryEl && active) {
       // Removed redundant capability chips (Harness/Skills/Rules/Plugins/Devices) since the 6 tabs already display exact counts
       const storageLabel = active.storageMode === 'isolated-db' ? '🔒 SQLite riêng' : '🔗 Chung DB';
@@ -34275,12 +34277,12 @@ if (document.readyState === 'loading') {
     const readNsEl = document.getElementById('mcp-prof-read-ns');
     const defaultNsEl = document.getElementById('mcp-prof-default-ns');
     slugEl.value = prof?.slug || '';
-    slugEl.readOnly = Boolean(isEdit && prof?.slug === 'default');
+    slugEl.readOnly = Boolean(isEdit && (prof?.slug === 'default' || prof?.slug === 'external-inbound'));
     slugEl.dataset.autoFilled = isEdit ? '0' : '1';
     nameEl.value = prof?.name || '';
     document.getElementById('mcp-prof-desc').value = prof?.description || '';
     document.getElementById('mcp-prof-storage').value = prof?.storageMode || 'shared-db';
-    document.getElementById('mcp-prof-storage').disabled = Boolean(isEdit && prof?.slug === 'default');
+    document.getElementById('mcp-prof-storage').disabled = Boolean(isEdit && (prof?.slug === 'default' || prof?.slug === 'external-inbound'));
     readNsEl.value = isEdit && Array.isArray(prof?.readNamespaces) ? prof.readNamespaces.join(', ') : '';
     readNsEl.dataset.autoFilled = isEdit ? '0' : '1';
     defaultNsEl.value = isEdit ? (prof?.defaultNamespace || '') : '';
@@ -34293,6 +34295,20 @@ if (document.readyState === 'loading') {
     document.getElementById('mcp-prof-max-tokens').value = String(prof?.maxTokens || 600);
     document.getElementById('mcp-prof-auto-inject').checked = prof ? prof.autoInject !== false : true;
     document.getElementById('mcp-prof-instruction').value = prof?.systemInstruction || '';
+    const pSet = prof?.settings || {};
+    const bModeEl = document.getElementById('mcp-prof-brain-mode');
+    if (bModeEl) bModeEl.value = pSet.orchestrator_brain?.mode || 'auto';
+    const wfModeEl = document.getElementById('mcp-prof-workflow-mode');
+    if (wfModeEl) wfModeEl.value = pSet.workflow_mode || 'auto';
+    const engPrefEl = document.getElementById('mcp-prof-engine-pref');
+    if (engPrefEl) engPrefEl.value = pSet.engine_preference || 'auto';
+    const isExtIn = Boolean(prof?.slug === 'external-inbound');
+    const optEnEl = document.getElementById('mcp-prof-opt-enabled');
+    if (optEnEl) optEnEl.checked = pSet.context_optimizer ? Boolean(pSet.context_optimizer.enabled) : !isExtIn;
+    const optProvEl = document.getElementById('mcp-prof-opt-provider');
+    if (optProvEl) optProvEl.value = pSet.context_optimizer?.provider || (isExtIn ? 'none' : 'rem-graph');
+    const optModeEl = document.getElementById('mcp-prof-opt-mode');
+    if (optModeEl) optModeEl.value = pSet.context_optimizer?.mode || (isExtIn ? 'standard' : 'token_saver');
     state.stagedPack = null;
     updateProfilePackSummary(prof);
     form.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
@@ -34797,6 +34813,18 @@ if (document.readyState === 'loading') {
         maxTokens,
         autoInject: Boolean(document.getElementById('mcp-prof-auto-inject')?.checked),
         systemInstruction: document.getElementById('mcp-prof-instruction')?.value.trim() || '',
+        settings: {
+          orchestrator_brain: {
+            mode: document.getElementById('mcp-prof-brain-mode')?.value || 'auto'
+          },
+          workflow_mode: document.getElementById('mcp-prof-workflow-mode')?.value || 'auto',
+          engine_preference: document.getElementById('mcp-prof-engine-pref')?.value || 'auto',
+          context_optimizer: {
+            enabled: Boolean(document.getElementById('mcp-prof-opt-enabled')?.checked),
+            provider: document.getElementById('mcp-prof-opt-provider')?.value || 'rem-graph',
+            mode: document.getElementById('mcp-prof-opt-mode')?.value || 'token_saver'
+          }
+        },
         ...(state.stagedPack ? {
           harness: state.stagedPack.harness,
           skills: state.stagedPack.skills,
@@ -34830,6 +34858,8 @@ if (document.readyState === 'loading') {
         }
         state.stagedPack = null;
         document.getElementById('mcp-prof-form')?.classList.add('hidden');
+        try { window.TunLinkProfileSettingsUI?.refresh?.(state.activeProfile); } catch {}
+        try { window.TunLinkBrainPicker?.refresh?.(); } catch {}
         showToast(data.created ? `✅ Đã tạo profile "${state.activeProfile}" trên Host!` : `✅ Đã cập nhật profile "${state.activeProfile}"!`);
         await refreshAll();
       } catch (err) {

@@ -12,7 +12,7 @@ import { ResponseCache, compressMessages, extractMessageText } from './token-opt
 import { classifyRoutingTier } from './autonomous-router.mjs';
 import { extractPromptPreview } from './activity-matrix.mjs';
 import { buildOpenAiLoopBreakResponse } from './swarm-loop-breaker.mjs';
-import { resolveNodeNumCtx, computeEffectiveSwarmContext } from './routing/index.mjs';
+import { resolveNodeNumCtx, computeEffectiveSwarmContext, EXTERNAL_INBOUND_PROFILE_SLUG } from './routing/index.mjs';
 
 const INTERNAL_MEDIA_URL_RE = /(^file:\/\/|\/api\/chat\/attachments\/|\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|[^/:]+\.local)(?::\d+)?(?:\/|$))/i;
 
@@ -1570,10 +1570,29 @@ export class ExternalApiManager {
    * - Standard prompts: Dispatch parallel complementary/verification passes across online machines,
    *   then synthesize into one unified answer.
    */
-  async runMultiNodeOrchestration({ key, messages, config, linkedNodes = [], nodeToSlot = {}, modelLab = null, matrix = null, swarm }) {
+  async runMultiNodeOrchestration({ key, messages, config, linkedNodes = [], nodeToSlot = {}, modelLab = null, matrix = null, swarm, profileSettingsStore = null }) {
     if (!swarm || typeof swarm.callNodeAi !== 'function') {
       throw new Error('Bộ điều phối Swarm chưa sẵn sàng.');
     }
+    const inbound = profileSettingsStore
+      ? profileSettingsStore.resolveExternalInboundProfile({
+          source: 'world-api',
+          keyProfile: key?.memoryProfile || '',
+          lockKeyProfile: Boolean(key?.lockMemoryProfile)
+        })
+      : {
+          profileId: key?.memoryProfile || EXTERNAL_INBOUND_PROFILE_SLUG,
+          isExternalInbound: !key?.memoryProfile,
+          lockMemoryProfile: !key?.memoryProfile || Boolean(key?.lockMemoryProfile),
+          policy: { swarm_shield_strict: !key?.memoryProfile, owner_dev_mode: false, allow_internal_code_graph: false }
+        };
+    const inboundCallOpts = {
+      memoryProfile: inbound.profileId,
+      lockMemoryProfile: inbound.lockMemoryProfile,
+      swarmShieldStrict: inbound.policy.swarm_shield_strict,
+      ownerDevMode: inbound.policy.owner_dev_mode,
+      allowInternalCodeGraph: inbound.policy.allow_internal_code_graph
+    };
     const candidates = this.resolveLocalModelCandidates({
       key,
       requestedModel: 'swarm/auto',
@@ -1596,7 +1615,7 @@ export class ExternalApiManager {
           engine: (target.engine && target.engine !== 'ollama') ? target.engine : 'local-ai',
           model: target.model,
           messages,
-          ...(key?.memoryProfile ? { memoryProfile: key.memoryProfile, lockMemoryProfile: Boolean(key.lockMemoryProfile) } : {})
+          ...inboundCallOpts
         });
         return {
           reply: out?.reply || '',
@@ -1686,7 +1705,7 @@ export class ExternalApiManager {
             engine: (w.engine && w.engine !== 'ollama') ? w.engine : 'local-ai',
             model: w.model,
             messages: workerMessages,
-            ...(key?.memoryProfile ? { memoryProfile: key.memoryProfile, lockMemoryProfile: Boolean(key.lockMemoryProfile) } : {})
+            ...inboundCallOpts
           });
           if (flowId) matrix?.endFlow?.(flowId, { status: 'done', model: out?.model || w.model });
           return {
@@ -1742,7 +1761,7 @@ export class ExternalApiManager {
           ...(systemText ? [{ role: 'system', content: systemText }] : []),
           { role: 'user', content: synthPrompt }
         ],
-        ...(key?.memoryProfile ? { memoryProfile: key.memoryProfile, lockMemoryProfile: Boolean(key.lockMemoryProfile) } : {})
+        ...inboundCallOpts
       });
       finalReply = String(synthOut?.reply || '').trim();
     } catch {
@@ -1831,7 +1850,7 @@ export class ExternalApiManager {
       return res.end(JSON.stringify(err.body));
     }
 
-    const { config, linkedNodes, nodeToSlot, modelLab, matrix, callMeshExternalApi, peerFetch, findLinkedTarget, peerAuthHeaders, aiPool, aiPoolState, swarm, getStrataLocalApiKey, loopBreaker } = deps;
+    const { config, linkedNodes, nodeToSlot, modelLab, matrix, callMeshExternalApi, peerFetch, findLinkedTarget, peerAuthHeaders, aiPool, aiPoolState, swarm, getStrataLocalApiKey, loopBreaker, profileSettingsStore = null } = deps;
 
     if (loopBreaker && body?.bypassLoopBreaker !== true) {
       const callerKey = `${key?.id || 'ext'}::${clientIp || 'local'}::${requestedModel}`;
@@ -2003,7 +2022,8 @@ export class ExternalApiManager {
               nodeToSlot,
               modelLab,
               matrix,
-              swarm
+              swarm,
+              profileSettingsStore
             });
           }
           return sendOpenAiJsonReply(

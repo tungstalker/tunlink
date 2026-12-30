@@ -43,6 +43,7 @@ import { handleProvisionRoutes } from './provision-routes.mjs';
 import { handleNodeAliasRoutes } from './node-alias-routes.mjs';
 import { handleOrchestratorRoutingRoutes } from './orchestrator-routing-routes.mjs';
 import { handleOvernightDailyRoutes } from './overnight-daily-routes.mjs';
+import { handleProfileSettingsRoutes } from './profile-settings-routes.mjs';
 
 export {
   handleHelpRoutes,
@@ -67,7 +68,8 @@ export {
   handleProvisionRoutes,
   handleNodeAliasRoutes,
   handleOrchestratorRoutingRoutes,
-  handleOvernightDailyRoutes
+  handleOvernightDailyRoutes,
+  handleProfileSettingsRoutes
 };
 
 export const MODULAR_ROUTE_HANDLERS = Object.freeze([
@@ -95,7 +97,8 @@ export const MODULAR_ROUTE_HANDLERS = Object.freeze([
   handleProvisionRoutes,
   handleNodeAliasRoutes,
   handleOrchestratorRoutingRoutes,
-  handleOvernightDailyRoutes
+  handleOvernightDailyRoutes,
+  handleProfileSettingsRoutes
 ]);
 
 /**

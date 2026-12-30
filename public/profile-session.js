@@ -119,15 +119,15 @@
     clearLegacySessionStorageTokens();
   }
 
-  function emitChanged(swarmKey, session, previousProfile, silent) {
+  function emitChanged(swarmKey, session, previousProfile, silent, settings) {
     if (silent) return;
     var slug = session.activeProfile;
     try {
       window.dispatchEvent(new CustomEvent('tunlink:profile-session-changed', {
-        detail: { swarmKey: normalizeSwarm(swarmKey), session: session, slug: slug, profile: slug, previousProfile: previousProfile || null }
+        detail: { swarmKey: normalizeSwarm(swarmKey), session: session, slug: slug, profile: slug, previousProfile: previousProfile || null, settings: settings || null }
       }));
       window.dispatchEvent(new CustomEvent('tunlink:profile-changed', {
-        detail: { swarmKey: normalizeSwarm(swarmKey), slug: slug, profile: slug, previousProfile: previousProfile || null }
+        detail: { swarmKey: normalizeSwarm(swarmKey), slug: slug, profile: slug, previousProfile: previousProfile || null, settings: settings || null }
       }));
     } catch (_) {}
   }
@@ -192,7 +192,7 @@
         updatedAt: Date.now()
       };
       writeSession(sk, session);
-      emitChanged(sk, session, prev, Boolean(opts.silent));
+      emitChanged(sk, session, prev, Boolean(opts.silent), opts.settings || null);
       return session;
     },
 
@@ -281,6 +281,7 @@
             token: data.token || '',
             isLocked: Boolean(data.isLocked),
             expiresAt: Number(data.expiresAt) || 0,
+            settings: data.settings || null,
             silent: silent
           });
           return Object.assign({}, data, { ok: true, profile: nextSlug, session: newSession });
