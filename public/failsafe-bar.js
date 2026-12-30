@@ -364,11 +364,11 @@
       credentials: 'same-origin',
       body: JSON.stringify({ apply: true })
     });
-    const text = await res.text();
     let data = {};
     try {
-      data = text ? JSON.parse(text) : {};
-    } catch {}
+      const text = await res.text();
+      if (text) data = JSON.parse(text);
+    } catch { /* safeReadJson fallback – keep empty object */ }
     return { res, data };
   }
 

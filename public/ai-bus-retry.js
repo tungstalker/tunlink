@@ -1,6 +1,8 @@
 // public/ai-bus-retry.js — Retry wrapper for AI Bus endpoints
 // Layer 3: handles transient 500 from nodes that are temporarily down
 
+import { safeReadJson } from '../utils/safe-json.mjs';
+
 const AI_BUS_RETRY_MAX = 3;
 const AI_BUS_RETRY_BASE_MS = 800;
 
@@ -26,8 +28,7 @@ export async function callAiBusEndpoint(path, opts = {}, cfg = {}) {
         headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) }
       });
 
-      const text = await lastRes.text();
-      try { lastData = text ? JSON.parse(text) : {}; } catch { lastData = {}; }
+      lastData = (await safeReadJson(lastRes)) || {};
 
       // 2xx or 4xx → return immediately (client error, not transient)
       if (lastRes.status < 500) {
