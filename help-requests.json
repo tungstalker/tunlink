@@ -1,0 +1,92 @@
+{
+  "items": [
+    {
+      "id": "help-my9sxnkm-834896",
+      "dedupeKey": "evolution-escalation:topic:blocked-evolution-gate",
+      "kind": "ai_advice",
+      "projectId": "",
+      "title": "Evolution Gate Blocked",
+      "taskGoal": "Resolve evolution gate failure for Evolution Gate Blocked without violating 3-layer architecture rules.",
+      "blockerError": "Domain file exceeded 400 LOC | SizeGuard: src/routing/context-policy.mjs (420/400 LOC)",
+      "detail": "TaskKey: issue-99\nStrikes: 2/2\nChanged files: src/routing/context-policy.mjs\nGate decision: GATE_FAILED (tier=2)\nBlocker: Domain file exceeded 400 LOC | SizeGuard: src/routing/context-policy.mjs (420/400 LOC)\nEphemeral Arch Link: https://example.com/arch/token.md",
+      "attemptedSteps": [
+        "Checked MCP memory, local memory, and project context for prior fix patterns.",
+        "Attempted autonomous repair/retry across 2/2 strikes in isolated worktree.",
+        "Reviewed evolution gate evidence and performed web research / boundary lookup before escalating."
+      ],
+      "steps": [
+        "Inspect blocker summary and affected files in the diff/worktree.",
+        "Propose a minimal patch respecting Layer 1 frozen kernel and <= 400 LOC domain file limits.",
+        "Re-run node scripts/check-boundaries.mjs --strict and relevant node --test suites."
+      ],
+      "needs": [],
+      "severity": "high",
+      "source": {
+        "jobId": "",
+        "subtaskId": "",
+        "nodeName": "Local Evolution",
+        "engine": "evolution-gate",
+        "by": "EvolutionGate"
+      },
+      "verifyCommand": "node scripts/check-boundaries.mjs --strict && node --test tests/smoke-architecture.test.mjs",
+      "verifyUrl": "",
+      "status": "pending",
+      "resolutionStatus": "PENDING",
+      "userNote": "",
+      "responseText": "",
+      "respondedAt": "",
+      "resumedJobId": "",
+      "memorySaved": false,
+      "verification": null,
+      "attempts": 0,
+      "createdAt": "2026-12-30T07:16:44.567Z",
+      "updatedAt": "2026-12-30T07:16:44.567Z",
+      "completedAt": "",
+      "externalAiPrompt": "# Yêu cầu hỗ trợ kỹ thuật từ TunLink Swarm\n\n## Mục tiêu gốc\nResolve evolution gate failure for Evolution Gate Blocked without violating 3-layer architecture rules.\n\n## Các bước Swarm đã tự thử\n1. Checked MCP memory, local memory, and project context for prior fix patterns.\n2. Attempted autonomous repair/retry across 2/2 strikes in isolated worktree.\n3. Reviewed evolution gate evidence and performed web research / boundary lookup before escalating.\n\n## Điểm nghẽn / Lỗi chính xác\nDomain file exceeded 400 LOC | SizeGuard: src/routing/context-policy.mjs (420/400 LOC)\n\n## Cách phản hồi\nBạn có thể trả lời bằng **văn bản thuần** hoặc **prompt/kế hoạch thực thi từng bước**. TunLink Swarm sẽ đọc phản hồi của bạn và tự động thực hiện tiếp cho đến khi hoàn tất."
+    },
+    {
+      "id": "help-my8myxd3-6dc401",
+      "dedupeKey": "evolution-escalation:issue-99",
+      "kind": "ai_advice",
+      "projectId": "",
+      "title": "Evolution Gate Blocked",
+      "taskGoal": "Resolve evolution gate failure for issue-99 without violating 3-layer architecture rules.",
+      "blockerError": "Domain file exceeded 400 LOC | SizeGuard: src/routing/context-policy.mjs (420/400 LOC)",
+      "detail": "TaskKey: issue-99\nStrikes: 2/2\nChanged files: src/routing/context-policy.mjs\nGate decision: GATE_FAILED (tier=2)\nBlocker: Domain file exceeded 400 LOC | SizeGuard: src/routing/context-policy.mjs (420/400 LOC)\nEphemeral Arch Link: https://example.com/arch/token.md",
+      "attemptedSteps": [
+        "Checked MCP memory, local memory, and project context for prior fix patterns.",
+        "Attempted autonomous repair/retry across 2/2 strikes in isolated worktree.",
+        "Reviewed evolution gate evidence and performed web research / boundary lookup before escalating."
+      ],
+      "steps": [
+        "Inspect blocker summary and affected files in the diff/worktree.",
+        "Propose a minimal patch respecting Layer 1 frozen kernel and <= 400 LOC domain file limits.",
+        "Re-run node scripts/check-boundaries.mjs --strict and relevant node --test suites."
+      ],
+      "needs": [],
+      "severity": "high",
+      "source": {
+        "jobId": "",
+        "subtaskId": "",
+        "nodeName": "Local Evolution",
+        "engine": "evolution-gate",
+        "by": "EvolutionGate"
+      },
+      "verifyCommand": "node scripts/check-boundaries.mjs --strict && node --test tests/smoke-architecture.test.mjs",
+      "verifyUrl": "",
+      "status": "pending",
+      "resolutionStatus": "PENDING",
+      "userNote": "",
+      "responseText": "",
+      "respondedAt": "",
+      "resumedJobId": "",
+      "memorySaved": false,
+      "verification": null,
+      "attempts": 0,
+      "createdAt": "2026-12-29T11:42:00.039Z",
+      "updatedAt": "2026-12-29T11:42:00.039Z",
+      "completedAt": "",
+      "externalAiPrompt": "# Yêu cầu hỗ trợ kỹ thuật từ TunLink Swarm\n\n## Mục tiêu gốc\nResolve evolution gate failure for issue-99 without violating 3-layer architecture rules.\n\n## Các bước Swarm đã tự thử\n1. Checked MCP memory, local memory, and project context for prior fix patterns.\n2. Attempted autonomous repair/retry across 2/2 strikes in isolated worktree.\n3. Reviewed evolution gate evidence and performed web research / boundary lookup before escalating.\n\n## Điểm nghẽn / Lỗi chính xác\nDomain file exceeded 400 LOC | SizeGuard: src/routing/context-policy.mjs (420/400 LOC)\n\n## Cách phản hồi\nBạn có thể trả lời bằng **văn bản thuần** hoặc **prompt/kế hoạch thực thi từng bước**. TunLink Swarm sẽ đọc phản hồi của bạn và tự động thực hiện tiếp cho đến khi hoàn tất."
+    }
+  ]
+}
