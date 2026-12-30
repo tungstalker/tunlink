@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { parseListeningServices, auditListeningBinds } from './swarm-shield.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -301,10 +302,25 @@ async function probeLocalModeBSlotEngines(gpus, { fetchFn = globalThis.fetch, ti
   return Object.keys(map).length > 0 ? map : null;
 }
 
+function collectBindServices(detectedEngines = [], extraServices = [], listenStdout = '', platform = 'linux') {
+  const list = [...parseListeningServices(listenStdout, { platform })];
+  for (const s of Array.isArray(extraServices) ? extraServices : []) {
+    if (s && typeof s === 'object') list.push(s);
+  }
+  for (const eng of Array.isArray(detectedEngines) ? detectedEngines : []) {
+    if (!eng?.running || !eng?.base_url) continue;
+    try {
+      const u = new URL(eng.base_url);
+      list.push({ host: u.hostname, port: Number(u.port) || (u.protocol === 'https:' ? 443 : 80), serviceName: eng.type || 'engine' });
+    } catch { /* ignore invalid URL */ }
+  }
+  return list;
+}
+
 export async function probeNodeFactSheet({
   platform = process.platform, arch = process.arch, execFileFn = null,
   hostSensor = null, hostState = '', config = {}, baseProfile = null,
-  detectedEngines = [], nowFn = Date.now, force = false, cacheTtlMs = 5000
+  detectedEngines = [], services = [], nowFn = Date.now, force = false, cacheTtlMs = 5000
 } = {}) {
   const useCache = execFileFn === null && !force;
   const nowMs = nowFn();
@@ -320,35 +336,43 @@ export async function probeNodeFactSheet({
   let macSysctl = null;
   let storage = [];
   let slotEnginesMap = null;
+  let listenOut = '';
 
   if (platform === 'darwin') {
-    const [sysctlOut, vmStatOut, dfOut] = await Promise.all([
+    const [sysctlOut, vmStatOut, dfOut, lsofOut] = await Promise.all([
       runCmd(runner, 'sysctl', ['hw.memsize', 'machdep.cpu.brand_string', 'hw.optional.arm64']),
       runCmd(runner, 'vm_stat', []),
-      runCmd(runner, 'df', ['-kP'])
+      runCmd(runner, 'df', ['-kP']),
+      runCmd(runner, 'lsof', ['-nP', '-iTCP', '-sTCP:LISTEN'])
     ]);
     macSysctl = parseMacSysctl(sysctlOut, vmStatOut);
     storage = parseDfOutput(dfOut, { platform: 'darwin', modelPaths });
+    listenOut = lsofOut;
   } else if (platform === 'win32') {
-    const [nvidiaOut, diskOut] = await Promise.all([
+    const [nvidiaOut, diskOut, netstatOut] = await Promise.all([
       runCmd(runner, 'nvidia-smi', ['--query-gpu=index,name,memory.total,memory.free', '--format=csv,noheader,nounits']),
-      runCmd(runner, 'powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Select-Object DeviceID,FreeSpace,Size | ConvertTo-Json -Compress'])
+      runCmd(runner, 'powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Select-Object DeviceID,FreeSpace,Size | ConvertTo-Json -Compress']),
+      runCmd(runner, 'netstat', ['-ano', '-p', 'TCP'])
     ]);
     gpus = parseNvidiaSmiGpus(nvidiaOut);
     storage = parseWindowsDiskOutput(diskOut, { systemDrive: process.env.SystemDrive || 'C:', modelPaths });
+    listenOut = netstatOut;
   } else {
-    const [nvidiaOut, dfOut] = await Promise.all([
+    const [nvidiaOut, dfOut, ssOut] = await Promise.all([
       runCmd(runner, 'nvidia-smi', ['--query-gpu=index,name,memory.total,memory.free', '--format=csv,noheader,nounits']),
-      runCmd(runner, 'df', ['-kP'])
+      runCmd(runner, 'df', ['-kP']),
+      runCmd(runner, 'ss', ['-H', '-ltnp'])
     ]);
     gpus = parseNvidiaSmiGpus(nvidiaOut);
     storage = parseDfOutput(dfOut, { platform: 'linux', modelPaths });
+    listenOut = ssOut;
     if (execFileFn === null && gpus.length > 0) {
       slotEnginesMap = await probeLocalModeBSlotEngines(gpus);
     }
   }
 
   const { engines, loadedModels } = deriveProfileEnginesAndModels(baseProfile);
+  const security_warnings = auditListeningBinds(collectBindServices(detectedEngines, services, listenOut, platform), { audit: true });
   const sheet = {
     schema_version: FACT_SHEET_SCHEMA_VERSION,
     os: platform,
@@ -356,6 +380,7 @@ export async function probeNodeFactSheet({
     host_state: normalizeHostState(rawState),
     storage,
     compute_slots: buildComputeSlots({ platform, gpus, macSysctl, engines, detectedEngines, loadedModels, slotEnginesMap }),
+    security_warnings,
     probed_at: new Date(nowMs).toISOString()
   };
   if (execFileFn === null) cachedFactSheet = { at: nowMs, value: sheet };

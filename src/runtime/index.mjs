@@ -30,3 +30,22 @@ export {
   clearFactSheetCache,
   probeNodeFactSheet
 } from './probe-node.mjs';
+
+export {
+  DEFAULT_AUDIT_MAX_ENTRIES,
+  DEFAULT_LOOP_WINDOW_MS,
+  DEFAULT_MAX_RUNS_PER_HOUR,
+  configureShieldAudit,
+  recordShieldEvent,
+  getShieldAuditLog,
+  clearShieldAuditLog,
+  checkPathAllowed,
+  redactSecrets,
+  validateServiceBind,
+  checkLoopBreaker,
+  isTaskQuarantined,
+  resetLoopBreaker,
+  getLoopBreakerSnapshot,
+  parseListeningServices,
+  auditListeningBinds
+} from './swarm-shield.mjs';

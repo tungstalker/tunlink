@@ -329,4 +329,45 @@ describe('probeNodeFactSheet and roster compatibility', () => {
     assert.equal(roster[0].vram_free, 10);
     assert.deepEqual(roster[0].fact_sheet, winSheet);
   });
+
+  it('emits UNSAFE_PUBLIC_BIND warnings for 0.0.0.0 listeners and none for loopback/Tailscale', async () => {
+    clearFactSheetCache();
+    const unsafeSheet = await probeNodeFactSheet({
+      platform: 'linux',
+      arch: 'x64',
+      execFileFn: async (cmd) => {
+        if (cmd === 'ss') {
+          return {
+            stdout: [
+              'LISTEN 0 128 0.0.0.0:8188 0.0.0.0:* users:(("comfyui",pid=42,fd=3))',
+              'LISTEN 0 128 127.0.0.1:11434 0.0.0.0:* users:(("ollama",pid=43,fd=3))',
+              'LISTEN 0 128 100.64.0.1:48788 0.0.0.0:* users:(("node",pid=44,fd=3))'
+            ].join('\n')
+          };
+        }
+        return { stdout: '' };
+      }
+    });
+    assert.equal(unsafeSheet.security_warnings.length, 1);
+    assert.equal(unsafeSheet.security_warnings[0].code, 'UNSAFE_PUBLIC_BIND');
+    assert.equal(unsafeSheet.security_warnings[0].service, 'comfyui');
+    assert.equal(unsafeSheet.security_warnings[0].port, 8188);
+
+    const safeSheet = await probeNodeFactSheet({
+      platform: 'linux',
+      arch: 'x64',
+      execFileFn: async (cmd) => {
+        if (cmd === 'ss') {
+          return {
+            stdout: [
+              'LISTEN 0 128 127.0.0.1:11434 0.0.0.0:* users:(("ollama",pid=43,fd=3))',
+              'LISTEN 0 128 100.64.0.1:48788 0.0.0.0:* users:(("node",pid=44,fd=3))'
+            ].join('\n')
+          };
+        }
+        return { stdout: '' };
+      }
+    });
+    assert.deepEqual(safeSheet.security_warnings, []);
+  });
 });
