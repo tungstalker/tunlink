@@ -349,32 +349,66 @@ html[data-theme="light"] .topo-edge-idle {
   to { stroke-dashoffset: 0; }
 }
 
-/* Swarm Shield Perimeter & Gateway Badge (60fps lightweight SVG) */
+/* Shared Swarm Shield Gates & AGY Badges (60fps lightweight SVG) */
 .topo-shield-layer {
   pointer-events: none;
 }
 
-.topo-shield-rect {
-  pointer-events: none;
-  shape-rendering: geometricPrecision;
-}
-
-.topo-shield-hit {
-  pointer-events: stroke;
-  cursor: pointer;
-}
-
-.topo-shield-badge {
+.topo-shield-gate {
   pointer-events: auto;
   cursor: pointer;
 }
 
-.topo-shield-badge text {
+.topo-shield-gate-bar {
+  shape-rendering: geometricPrecision;
+}
+
+.topo-shield-gate text {
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 9.5px;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  user-select: none;
+}
+
+.topo-shield-pill {
+  cursor: pointer;
+  user-select: none;
+}
+
+.topo-agy-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.04em;
-  user-select: none;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.8);
+  cursor: help;
+}
+
+.topo-agy-badge.is-active {
+  border-color: #f59e0b;
+  color: #fde68a;
+  background: rgba(120, 53, 15, 0.85);
+}
+
+.topo-edge-outer {
+  fill: none;
+  stroke-width: 2.2;
+  stroke-dasharray: 5 4;
+  stroke-linecap: round;
+  opacity: 0.82;
+}
+
+.topo-edge-inner {
+  fill: none;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  opacity: 0.95;
 }
 
 .topo-shield-tip-divider {

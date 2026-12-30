@@ -16348,8 +16348,22 @@ function renderSideAiMatrix(mat) {
       parts.push(`<div class="side-ready-strip">${view.ready.map((n) => {
         const dName = displayNameOf(n);
         const hs = n?.hostSensor?.host_state || n?.host_state || 'IDLE';
-        return `<span class="side-ready-chip" title="${escapeHtml(`${dName} (${hs})`)}"><span class="side-host-dot" style="background:${escapeHtml(dotColorOf(n))};"></span>${escapeHtml(dName)}${n.isSelf ? ' ★' : ''}</span>`;
+        const agy = n?.agy_status || n?.fact_sheet?.agy_status || null;
+        const agyTag = agy && (agy.running || agy.active_recent) ? ' <span class="topo-agy-badge is-active" title="Antigravity đang hoạt động">AGY</span>' : (agy?.installed ? ' <span class="topo-agy-badge" title="Antigravity đã cài">AGY</span>' : '');
+        return `<span class="side-ready-chip" title="${escapeHtml(`${dName} (${hs})`)}"><span class="side-host-dot" style="background:${escapeHtml(dotColorOf(n))};"></span>${escapeHtml(dName)}${n.isSelf ? ' ★' : ''}${agyTag}</span>`;
       }).join('')}</div>`);
+    }
+    const agyActs = Array.isArray(mat.agy_activities) ? mat.agy_activities.filter((a) => a && a.node_id) : [];
+    if (agyActs.length > 0) {
+      parts.push(`<div class="side-matrix-sec-title" style="margin-top:8px;">AGY Real-time (${agyActs.length})</div>`);
+      parts.push(agyActs.slice(0, 4).map((a) => {
+        const isReply = a.phase === 'reply' || a.phase === 'done';
+        const color = isReply ? '#34d399' : '#fbbf24';
+        const dir = isReply ? '← Reply' : '→ Request';
+        return `<div class="side-mflow is-running" style="border-left:2px solid ${color};padding-left:6px;">
+          <span class="side-mflow-text"><strong style="color:${color};">AGY ${dir}</strong> ${escapeHtml(a.node_id)}${a.peer_node_id ? ` ↔ ${escapeHtml(a.peer_node_id)}` : ''}${a.task_label ? ` • ${escapeHtml(a.task_label)}` : ''}</span>
+        </div>`;
+      }).join(''));
     }
     nodesEl.innerHTML = parts.join('');
   }

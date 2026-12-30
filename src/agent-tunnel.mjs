@@ -197,12 +197,13 @@ export class WsFrameParser {
 }
 
 export class AgentTunnelManager {
-  constructor({ getConfig, getLocalMacInfo, onPeerUpdated, onPeerConnected = null, onPeerDisconnected = null, isPeerControlAllowed = null, getSwarmMembersForPeer = null, heartbeatIntervalMs = 10000, appTimeoutMs = 45000 }) {
+  constructor({ getConfig, getLocalMacInfo, onPeerUpdated, onPeerConnected = null, onPeerDisconnected = null, onAgyActivity = null, isPeerControlAllowed = null, getSwarmMembersForPeer = null, heartbeatIntervalMs = 10000, appTimeoutMs = 45000 }) {
     this.getConfig = getConfig;
     this.getLocalMacInfo = getLocalMacInfo;
     this.onPeerUpdated = onPeerUpdated;
     this.onPeerConnected = onPeerConnected;
     this.onPeerDisconnected = onPeerDisconnected;
+    this.onAgyActivity = onAgyActivity;
     this.isPeerControlAllowed = isPeerControlAllowed;
     this.getSwarmMembersForPeer = getSwarmMembersForPeer;
     this.heartbeatIntervalMs = Math.max(50, Number(heartbeatIntervalMs) || 10000);
@@ -460,6 +461,18 @@ export class AgentTunnelManager {
       if (typeof this.onPeerUpdated === 'function') {
         this.onPeerUpdated(sess.nodeId, sess.profile);
       }
+      return;
+    }
+    if (msg.type === 'AGY_ACTIVITY' && typeof this.onAgyActivity === 'function') {
+      try {
+        this.onAgyActivity({
+          node_id: sess.nodeId,
+          peer_node_id: String(msg.peer_node_id || '').trim(),
+          phase: String(msg.phase || 'working').trim().toLowerCase(),
+          task_label: String(msg.task_label || '').slice(0, 120),
+          ts: Number(msg.ts) || Date.now()
+        });
+      } catch {}
       return;
     }
     if (msg.type === 'ping') {
@@ -1224,5 +1237,22 @@ export class DesktopOutboundTunnelClient {
       }
     }, wait);
     if (typeof st.reconnectTimer.unref === 'function') st.reconnectTimer.unref();
+  }
+
+  sendAgyActivity(payload = {}) {
+    const body = JSON.stringify({
+      type: 'AGY_ACTIVITY',
+      peer_node_id: String(payload.peer_node_id || '').trim(),
+      phase: String(payload.phase || 'working').trim().toLowerCase(),
+      task_label: String(payload.task_label || '').slice(0, 120),
+      ts: Number(payload.ts) || Date.now()
+    });
+    let sent = 0;
+    for (const st of this.connections.values()) {
+      if (st?.ws && st.ws.readyState === 1) {
+        try { st.ws.send(body); sent += 1; } catch {}
+      }
+    }
+    return sent;
   }
 }

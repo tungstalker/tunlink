@@ -21,7 +21,8 @@ import {
   createMacEngineLifecycleManager,
   probeNodeFactSheet,
   guardBoundaryPayload,
-  getSwarmShieldTelemetry
+  getSwarmShieldTelemetry,
+  AgyActivityTracker
 } from './runtime/index.mjs';
 import { createRemoteEngineRegistry, createEngineOpQueue, createMobileRunnerAdapter } from './engines/index.mjs';
 import {
@@ -596,7 +597,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.371';
+let APP_VERSION = '5.25.372';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -1856,11 +1857,22 @@ function getPeerObservedRemoteIpsMap() {
   return out;
 }
 
+const agyActivityTracker = new AgyActivityTracker();
+
+function recordAndBroadcastAgyActivity({ node_id, peer_node_id = '', phase = 'working', task_label = '', ts = Date.now(), broadcast = false } = {}) {
+  const entry = agyActivityTracker.record({ node_id: node_id || config.nodeId, peer_node_id, phase, task_label, ts });
+  if (broadcast && entry) {
+    try { desktopTunnelClient?.sendAgyActivity?.({ peer_node_id: entry.peer_node_id, phase: entry.phase, task_label: entry.task_label, ts: entry.ts }); } catch {}
+  }
+  return entry;
+}
+
 const agentTunnel = new AgentTunnelManager({
   getConfig: () => config,
   getLocalMacInfo: () => syncSelfMacToConfig(),
   isPeerControlAllowed: (peerId) => isPeerControlAllowed(config, peerId),
   getSwarmMembersForPeer: (peerNodeId) => buildOwnSwarmMembersForPeer(peerNodeId),
+  onAgyActivity: (payload) => { try { agyActivityTracker.record(payload); } catch {} },
   onPeerConnected: (nodeId) => {
     const t = setTimeout(() => {
       try { mobileReportPush?.flushPendingForNode?.(nodeId); } catch {}
@@ -5730,13 +5742,18 @@ async function buildCanonicalLiveMatrix(nodes = [], ecosystemState = null, { req
       aliasStore: nodeAliasStore,
       swarmShield
     });
+    const agyNodes = topo.nodes.map((n) => ({
+      ...n,
+      agy_status: n.agy_status || n.fact_sheet?.agy_status || null
+    }));
     return {
       ...mat,
-      nodes: topo.nodes,
+      nodes: agyNodes,
       edges: topo.edges,
       orchestrator_node_id: topo.orchestrator_node_id,
       aliases: nodeAliasStore.getAll(),
-      swarm_shield: swarmShield
+      swarm_shield: swarmShield,
+      agy_activities: agyActivityTracker.getActive()
     };
   };
   if (isProxyReq || !resolvedHostId || resolvedHostId === config.nodeId) {
@@ -27113,6 +27130,16 @@ async function handleRequestInner(req, res) {
         }
 
         const t0 = Date.now();
+        const isAgyCaller = /antigravity|agy/i.test(String(body.from || ''));
+        if (isAgyCaller) {
+          recordAndBroadcastAgyActivity({
+            node_id: config.nodeId,
+            peer_node_id: targetNodeId,
+            phase: 'request',
+            task_label: String(promptText).slice(0, 80),
+            broadcast: true
+          });
+        }
         const result = await swarm.callNodeAi({
           targetNodeId,
           engine: engineToUse || 'local-ai',
@@ -27127,6 +27154,15 @@ async function handleRequestInner(req, res) {
           noRelay: Boolean(body.noRelay),
           ...(typeof body.think === 'boolean' ? { think: body.think } : {})
         });
+        if (isAgyCaller) {
+          recordAndBroadcastAgyActivity({
+            node_id: result.nodeId || targetNodeId,
+            peer_node_id: config.nodeId,
+            phase: 'reply',
+            task_label: String(result.model || modelToUse || 'AGY reply').slice(0, 80),
+            broadcast: true
+          });
+        }
         const duration_ms = Date.now() - t0;
         const tokens = Math.ceil((String(promptText).length + String(result.reply || '').length) / 3.2);
         swarm.recordDispatchTelemetry({

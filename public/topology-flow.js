@@ -1179,6 +1179,20 @@
   }
 
   function positionEdgeLabels(nodeMap) {
+    const portsHelper = window.TunLinkTopoPorts;
+    if (portsHelper && typeof portsHelper.computeNonCrossingPortMap === 'function') {
+      const rectMap = new Map();
+      nodeMap.forEach((n, id) => rectMap.set(id, getNodeRect(n)));
+      const pMap = portsHelper.computeNonCrossingPortMap(state.edges, rectMap, { minSpacing: 14, maxSpacing: 16 });
+      for (const ed of state.edges) {
+        if (out.has(ed.id)) continue;
+        const fp = pMap.getPort(ed.id, 'from');
+        const tp = pMap.getPort(ed.id, 'to');
+        if (fp && tp && typeof portsHelper.buildNearestEdgeOrthogonalPath === 'function') {
+          out.set(ed.id, portsHelper.buildNearestEdgeOrthogonalPath(fp, tp, { laneOffset: ed.laneOffset || 0, radius: 8 }));
+        }
+      }
+    }
     const router = window.TunLinkTopoRouter;
     if (!router || typeof router.placeEdgeLabelAvoidingObstacles !== 'function') return;
     const allNodeRects = [];
@@ -1306,6 +1320,20 @@
         });
       }
     }
+    const portsHelper = window.TunLinkTopoPorts;
+    if (portsHelper && typeof portsHelper.computeNonCrossingPortMap === 'function') {
+      const rectMap = new Map();
+      nodeMap.forEach((n, id) => rectMap.set(id, getNodeRect(n)));
+      const pMap = portsHelper.computeNonCrossingPortMap(state.edges, rectMap, { minSpacing: 14, maxSpacing: 16 });
+      for (const ed of state.edges) {
+        if (out.has(ed.id)) continue;
+        const fp = pMap.getPort(ed.id, 'from');
+        const tp = pMap.getPort(ed.id, 'to');
+        if (fp && tp && typeof portsHelper.buildNearestEdgeOrthogonalPath === 'function') {
+          out.set(ed.id, portsHelper.buildNearestEdgeOrthogonalPath(fp, tp, { laneOffset: ed.laneOffset || 0, radius: 8 }));
+        }
+      }
+    }
     const router = window.TunLinkTopoRouter;
     if (router && typeof router.routeOrthogonalAvoidingObstacles === 'function') {
       const allRects = [];
@@ -1363,26 +1391,47 @@
     return computeRawEdgePath(fromNode, toNode, edge);
   }
 
+  function syncSharedShieldGates(svgIdle, shield) {
+    const shieldData = state.liveMatrix?.swarm_shield || state.meshData?.liveMatrix?.swarm_shield || null;
+    const nodeRects = state.nodes.map((n) => {
+      const r = getNodeRect(n);
+      return { id: n.id, kind: n.kind, isBrain: Boolean(n.isBrain), online: n.online !== false, compactChild: Boolean(n.compactChild), x: r.x, y: r.y, w: r.w, h: r.h };
+    });
+    const gatesInfo = typeof shield.computeSharedShieldGates === 'function'
+      ? shield.computeSharedShieldGates(nodeRects)
+      : { gates: [], inboundGate: null, outboundGate: null, hasFullMapFrame: false };
+    state.shieldGates = gatesInfo;
+    if (typeof shield.renderSharedShieldGatesSvg === 'function') {
+      shield.renderSharedShieldGatesSvg(svgIdle, gatesInfo, shieldData);
+    }
+    state.edgeEls.forEach((rec) => {
+      if (!rec.edge || !rec.pts) return;
+      const isCross = typeof shield.isBoundaryCrossingEdge === 'function' && shield.isBoundaryCrossingEdge(rec.edge);
+      if (!isCross || typeof shield.splitWireAtShieldGate !== 'function') return;
+      const isOutbound = rec.edge.from === 'cloud-pool' || rec.edge.to === 'cloud-pool';
+      const gate = isOutbound ? gatesInfo.outboundGate : gatesInfo.inboundGate;
+      if (!gate) return;
+      const ptsArr = Array.isArray(rec.pts.points) ? rec.pts.points : [];
+      const split = shield.splitWireAtShieldGate(ptsArr, gate, { radius: 6 });
+      const colors = shield.resolveEdgeShieldColors(rec.edge, shieldData);
+      if (rec.outerPath) {
+        rec.outerPath.setAttribute('d', split.outerPathD || '');
+        rec.outerPath.setAttribute('stroke', colors.outerColor);
+      }
+      if (rec.innerPath) {
+        rec.innerPath.setAttribute('d', split.innerPathD || '');
+        rec.innerPath.setAttribute('stroke', colors.gateAccent);
+      }
+    });
+  }
+
   function syncShieldPerimeter() {
     const svgIdle = document.getElementById('topo-svg');
     const shield = window.TunLinkTopoShield;
-    if (!svgIdle || !shield || typeof shield.computeLocalSwarmPerimeter !== 'function') return;
-    const nodeRects = state.nodes.map((n) => {
-      const r = getNodeRect(n);
-      return {
-        id: n.id,
-        kind: n.kind,
-        online: n.online !== false,
-        compactChild: Boolean(n.compactChild),
-        x: r.x,
-        y: r.y,
-        w: r.w,
-        h: r.h
-      };
-    });
-    const perimeter = shield.computeLocalSwarmPerimeter(nodeRects, { padX: 24, padY: 22 });
-    const shieldData = state.liveMatrix?.swarm_shield || state.meshData?.liveMatrix?.swarm_shield || null;
-    shield.renderShieldPerimeterSvg(svgIdle, perimeter, shieldData);
+    if (!svgIdle || !shield) return;
+    if (typeof shield.computeSharedShieldGates === 'function') {
+      syncSharedShieldGates(svgIdle, shield);
+    }
   }
 
   function syncEdgePositions() {
@@ -1446,8 +1495,29 @@
     svgIdle.appendChild(buildSvgDefs(SVG_NS));
     const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
     const bundledPaths = buildBundledEdgePaths(nodeMap);
+    const shieldApi = window.TunLinkTopoShield;
+    const shieldDataNow = state.liveMatrix?.swarm_shield || state.meshData?.liveMatrix?.swarm_shield || null;
+    const agyActs = Array.isArray(state.liveMatrix?.agy_activities) ? state.liveMatrix.agy_activities : [];
+    const renderEdges = [...state.edges];
+    agyActs.forEach((act, idx) => {
+      const srcId = act.node_id ? `node-${act.node_id}` : '';
+      const dstId = act.peer_node_id ? `node-${act.peer_node_id}` : 'hub-core';
+      if (!nodeMap.has(srcId) || !nodeMap.has(dstId) || srcId === dstId) return;
+      const isReply = act.phase === 'reply' || act.phase === 'done';
+      renderEdges.push({
+        id: `edge-agy-${idx}-${act.phase}`,
+        from: srcId,
+        to: dstId,
+        direction: isReply ? 'inbound' : 'outbound',
+        electric: true,
+        isAgy: true,
+        tone: isReply ? 'emerald' : 'amber',
+        laneOffset: isReply ? 7 : -7,
+        label: ''
+      });
+    });
 
-    for (const edge of state.edges) {
+    for (const edge of renderEdges) {
       const fromN = nodeMap.get(edge.from);
       const toN = nodeMap.get(edge.to);
       if (!fromN || !toN) continue;
@@ -1477,8 +1547,25 @@
         glowPath: null,
         corePath: null,
         pulsePath: null,
+        outerPath: null,
+        innerPath: null,
         labelEl: null
       };
+
+      const isBoundary = Boolean(shieldApi && typeof shieldApi.isBoundaryCrossingEdge === 'function' && shieldApi.isBoundaryCrossingEdge(edge));
+      if (isBoundary) {
+        const outerPath = document.createElementNS(SVG_NS, 'path');
+        outerPath.setAttribute('class', 'topo-edge-outer');
+        outerPath.setAttribute('stroke', shieldApi.SHIELD_WIRE_COLORS?.untrusted || '#7c6f9f');
+        edgeGroup.appendChild(outerPath);
+        rec.outerPath = outerPath;
+
+        const innerPath = document.createElementNS(SVG_NS, 'path');
+        innerPath.setAttribute('class', 'topo-edge-inner');
+        innerPath.setAttribute('stroke', (shieldApi.resolveEdgeShieldColors?.(edge, shieldDataNow)?.gateAccent) || color);
+        edgeGroup.appendChild(innerPath);
+        rec.innerPath = innerPath;
+      }
 
       if (!edge.electric) {
         const idlePath = document.createElementNS(SVG_NS, 'path');
@@ -1558,11 +1645,17 @@
 
       const dotCls = sigStatus === 'no-signal' ? 'err' : (n.electric ? 'hot' : (n.online ? 'on' : ''));
       const subCls = n.subKind === 'err' ? 'is-err' : (n.subKind === 'running' ? 'is-running' : (n.subKind === 'ctrl' ? 'is-ctrl' : (n.subKind === 'configured' ? 'is-configured' : '')));
+      const rawMatNode = n.nodeId ? (state.liveMatrix?.nodes || []).find((m) => m.nodeId === n.nodeId) : null;
+      const agySt = rawMatNode?.agy_status || rawMatNode?.fact_sheet?.agy_status || null;
+      const agyAct = n.nodeId ? (state.liveMatrix?.agy_activities || []).find((a) => a.node_id === n.nodeId || a.peer_node_id === n.nodeId) : null;
+      const showAgy = Boolean(n.kind === 'machine' && (agySt?.installed || agySt?.running || agyAct));
+      const agyTipText = agySt ? `AGY: ${agySt.running ? 'Đang chạy' : (agySt.installed ? 'Đã cài' : 'Tắt')}${agySt.account ? ` • ${agySt.account}` : ''}${agySt.quota?.label ? ` • Quota: ${agySt.quota.label}` : ''}` : 'Antigravity';
       el.innerHTML = `
         <div class="topo-node-row">
           <span class="topo-icon-badge ${esc(n.iconCls)}">${getSvgIcon(n.iconKind)}</span>
           <span class="topo-node-title" title="${esc(n.title)}">${esc(n.title)}</span>
           ${n.isBrain ? '<span class="topo-brain-badge">BRAIN</span>' : ''}
+          ${showAgy ? `<span class="topo-agy-badge${agySt?.running || agySt?.active_recent || agyAct ? ' is-active' : ''}" title="${esc(agyTipText)}">AGY</span>` : ''}
           ${n.kind === 'machine' && n.nodeId ? `<button type="button" class="topo-alias-btn" data-topo-rename-node="${esc(n.nodeId)}" title="Đổi tên hiển thị">✏️</button>` : ''}
           ${n.countBadge > 0 ? `<span class="topo-count-pill">${n.countBadge}</span>` : `<span class="topo-status-dot ${dotCls}"></span>`}
         </div>
@@ -1858,14 +1951,14 @@
     positionHoverTip(tip, stage, clientX, clientY);
   }
 
-  function showShieldHoverTip(clientX, clientY) {
+  function showShieldHoverTip(clientX, clientY, gateLabel) {
     stopHoverTick();
     const tip = document.getElementById('topo-hover-tip');
     const stage = document.getElementById('topo-stage');
     const shield = window.TunLinkTopoShield;
     if (!tip || !stage || !shield) return;
     const shieldData = state.liveMatrix?.swarm_shield || state.meshData?.liveMatrix?.swarm_shield || null;
-    tip.innerHTML = shield.buildShieldTooltipHtml(shieldData, {});
+    tip.innerHTML = shield.buildShieldTooltipHtml(shieldData, { gateLabel: gateLabel || 'Swarm Shield' });
     tip.classList.remove('hidden');
     state.hoverTip = { shield: true, clientX, clientY };
     positionHoverTip(tip, stage, clientX, clientY);
@@ -2512,16 +2605,17 @@
         return;
       }
 
-      const hoverShieldBadgeEl = e.target.closest('[data-topo-shield-badge="1"]');
+      const hoverShieldGateEl = e.target.closest('[data-shield-gate-id], [data-topo-shield-badge="1"]');
       const hoverShieldEl = e.target.closest('[data-topo-shield="1"]');
       const hoverNodeEl = e.target.closest('.topo-node[data-topo-node-id]');
       const hoverEdgeEl = e.target.closest('.topo-edge-hit[data-edge-id], .topo-edge-group[data-edge-id]');
-      if (hoverShieldBadgeEl && !e.target.closest('#topo-inspector')) {
+      if (hoverShieldGateEl && !e.target.closest('#topo-inspector')) {
         if (state.hoverNodeId) {
           state.hoverNodeId = '';
           applyTopologyFocusHighlight();
         }
-        showShieldHoverTip(e.clientX, e.clientY);
+        const gId = hoverShieldGateEl.getAttribute('data-shield-gate-id') || '';
+        showShieldHoverTip(e.clientX, e.clientY, gId === 'outbound-shield' ? 'Outbound Shield' : (gId === 'inbound-shield' ? 'Inbound Shield' : 'Swarm Shield'));
       } else if (hoverNodeEl && !e.target.closest('#topo-inspector')) {
         const nextHoverId = hoverNodeEl.dataset.topoNodeId;
         if (state.hoverNodeId !== nextHoverId) {
@@ -2756,6 +2850,9 @@
       signalBannerHovering = true;
       clearSignalBannerTimer();
     });
+    const shieldPillEl = document.getElementById('topo-shield-pill');
+    shieldPillEl?.addEventListener('mouseenter', (ev) => showShieldHoverTip(ev.clientX, ev.clientY, 'Swarm Shield'));
+    shieldPillEl?.addEventListener('mouseleave', () => hideHoverTip());
     sigBannerEl?.addEventListener('mouseleave', () => {
       signalBannerHovering = false;
       if (signalBannerLastFp && signalBannerLastFp !== signalBannerDismissedFp) {

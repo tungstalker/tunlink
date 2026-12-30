@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { parseListeningServices, auditListeningBinds } from './swarm-shield.mjs';
 import { BUILTIN_ENGINE_ID, probeBuiltinEngineStatus, detectMacMlxAdapter } from './builtin-engine.mjs';
+import { probeAgyStatus } from './agy-status.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -385,11 +386,11 @@ export async function probeNodeFactSheet({
     if (mlx.available && mlx.engine && !engines.includes(mlx.engine)) engines.push(mlx.engine);
   }
   const security_warnings = auditListeningBinds(collectBindServices(detectedEngines, services, listenOut, platform), { audit: true });
+  const agy_status = await probeAgyStatus({ platform, execFileFn, nowFn }).catch(() => ({ installed: false, running: false, active_recent: false, account: null, quota: { available: false, label: 'Không có API local' } }));
   const sheet = {
-    schema_version: FACT_SHEET_SCHEMA_VERSION, os: platform, arch,
-    host_state: normalizeHostState(rawState), storage,
+    schema_version: FACT_SHEET_SCHEMA_VERSION, os: platform, arch, host_state: normalizeHostState(rawState), storage,
     compute_slots: buildComputeSlots({ platform, gpus, macSysctl, engines, detectedEngines, loadedModels, slotEnginesMap }),
-    security_warnings, probed_at: new Date(nowMs).toISOString()
+    security_warnings, agy_status, probed_at: new Date(nowMs).toISOString()
   };
   if (execFileFn === null) cachedFactSheet = { at: nowMs, value: sheet };
   return sheet;

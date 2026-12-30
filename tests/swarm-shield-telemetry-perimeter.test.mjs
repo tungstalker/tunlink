@@ -405,81 +405,69 @@ describe('TunLinkTopoShield', () => {
     assert.equal(shield.isBoundaryCrossingEdge({ from: 'world-api', to: 'cloud-pool' }), false);
   });
 
-  it('resolveShieldBadgeMeta returns SHIELD ON for ok status', () => {
+  it('resolveShieldBadgeMeta returns Shield: OK for ok status', () => {
     const meta = shield.resolveShieldBadgeMeta({ status: 'ok' });
-    assert.ok(meta);
-    assert.ok(meta.label.includes('SHIELD ON') || meta.text === 'SHIELD ON' || meta.label === 'SHIELD ON');
+    assert.equal(meta.label, 'Shield: OK');
   });
 
-  it('resolveShieldBadgeMeta returns SHIELD WARN for warn status', () => {
+  it('resolveShieldBadgeMeta returns Shield: WARN for warn status', () => {
     const meta = shield.resolveShieldBadgeMeta({ status: 'warn' });
-    assert.ok(meta);
-    assert.ok(meta.label.includes('SHIELD WARN') || meta.text === 'SHIELD WARN' || meta.label === 'SHIELD WARN');
+    assert.equal(meta.label, 'Shield: WARN');
   });
 
-  it('resolveShieldBadgeMeta returns SHIELD ALERT for alert status', () => {
+  it('resolveShieldBadgeMeta returns Shield: ALERT for alert status', () => {
     const meta = shield.resolveShieldBadgeMeta({ status: 'alert' });
-    assert.ok(meta);
-    assert.ok(meta.label.includes('SHIELD ALERT') || meta.text === 'SHIELD ALERT' || meta.label === 'SHIELD ALERT');
+    assert.equal(meta.label, 'Shield: ALERT');
   });
 
-  it('computeLocalSwarmPerimeter excludes external nodes', () => {
-    const nodeRects = {
-      'world-api': { x: 0, y: 0, w: 100, h: 100 },
-      'alliance-api': { x: 100, y: 0, w: 100, h: 100 },
-      'group-api': { x: 200, y: 0, w: 100, h: 100 },
-      'cloud-pool': { x: 300, y: 0, w: 100, h: 100 },
-      'hub-core': { x: 400, y: 0, w: 100, h: 100 },
-    };
-    const result = shield.computeLocalSwarmPerimeter(nodeRects, {});
-    assert.ok(result);
-    // Perimeter should not include external nodes
-    const ids = result.map ? result.map(n => n.id || n) : Object.keys(result);
-    for (const ext of ['world-api', 'alliance-api', 'group-api', 'cloud-pool']) {
-      assert.ok(!ids.includes(ext), `perimeter must exclude ${ext}`);
-    }
+  it('computeSharedShieldGates excludes full-map box around external nodes', () => {
+    const info = shield.computeSharedShieldGates([
+      { id: 'world-api', kind: 'external', x: 40, y: 48, w: 216, h: 96 },
+      { id: 'alliance-api', kind: 'external', x: 40, y: 164, w: 216, h: 96 },
+      { id: 'group-api', kind: 'external', x: 40, y: 280, w: 216, h: 96 },
+      { id: 'hub-core', kind: 'hub', x: 380, y: 48, w: 216, h: 96 },
+      { id: 'cloud-pool', kind: 'external', x: 1120, y: 48, w: 216, h: 96 }
+    ]);
+    assert.equal(info.hasFullMapFrame, false);
+    assert.equal(info.gates.length, 2);
+    assert.equal(info.gates[0].id, 'inbound-shield');
+    assert.equal(info.gates[1].id, 'outbound-shield');
   });
 
-  it('computeLocalSwarmPerimeter excludes offline nodes', () => {
-    const nodeRects = {
-      'hub-core': { x: 0, y: 0, w: 100, h: 100 },
-      'node-off': { x: 100, y: 0, w: 100, h: 100, online: false },
-    };
-    const result = shield.computeLocalSwarmPerimeter(nodeRects, {
-      nodes: {
-        'hub-core': { online: true },
-        'node-off': { online: false },
-      },
-    });
-    assert.ok(result);
-    const ids = result.map ? result.map(n => n.id || n) : Object.keys(result);
-    assert.ok(!ids.includes('node-off'), 'perimeter must exclude offline nodes');
-  });
-
-  it('computeLocalSwarmPerimeter includes hub-core and online machines', () => {
-    const nodeRects = [
+  it('computeSharedShieldGates ignores offline nodes', () => {
+    const info = shield.computeSharedShieldGates([
       { id: 'hub-core', kind: 'hub', online: true, x: 380, y: 48, w: 216, h: 96 },
-      { id: 'worker-1', kind: 'machine', online: true, x: 380, y: 240, w: 216, h: 96 },
-      { id: 'world-api', kind: 'external', online: true, x: 40, y: 48, w: 216, h: 96 },
-      { id: 'offline-1', kind: 'machine', online: false, x: 900, y: 600, w: 216, h: 96 }
-    ];
-    const result = shield.computeLocalSwarmPerimeter(nodeRects, { padX: 24, padY: 22 });
-    assert.equal(result.visible, true);
-    assert.equal(result.memberCount, 2);
-    assert.equal(result.x, 380 - 24);
-    assert.equal(result.y, 48 - 22);
-    assert.ok(result.routerGate && result.routerGate.x === 388);
+      { id: 'node-off', kind: 'machine', online: false, x: 900, y: 500, w: 216, h: 96 }
+    ]);
+    assert.equal(info.hasFullMapFrame, false);
+    assert.equal(info.gates.length, 0);
   });
 
-  it('computeLocalSwarmPerimeter includes online compactChild', () => {
-    const nodeRects = [
+  it('computeSharedShieldGates replaces legacy full-map perimeter', () => {
+    const gates = shield.computeSharedShieldGates([
+      { id: 'world-api', kind: 'external', x: 40, y: 48, w: 216, h: 96 },
       { id: 'hub-core', kind: 'hub', online: true, x: 380, y: 48, w: 216, h: 96 },
-      { id: 'child-1', kind: 'service', compactChild: true, online: true, x: 640, y: 180, w: 138, h: 56 }
-    ];
-    const result = shield.computeLocalSwarmPerimeter(nodeRects, { padX: 24, padY: 22 });
-    assert.equal(result.visible, true);
-    assert.equal(result.memberCount, 2);
-    assert.ok(result.x + result.width >= 640 + 138 + 24);
+      { id: 'cloud-pool', kind: 'external', x: 1120, y: 48, w: 216, h: 96 }
+    ]);
+    assert.equal(gates.hasFullMapFrame, false);
+    assert.equal(gates.gates.length, 2);
+  });
+
+  it('computeSharedShieldGates excludes external nodes from gate bars', () => {
+    const gates = shield.computeSharedShieldGates([
+      { id: 'world-api', kind: 'external', x: 40, y: 48, w: 216, h: 96 },
+      { id: 'hub-core', kind: 'hub', online: true, x: 380, y: 48, w: 216, h: 96 }
+    ]);
+    assert.equal(gates.hasFullMapFrame, false);
+    assert.equal(gates.inboundGate.id, 'inbound-shield');
+  });
+
+  it('legacy exclusion guard replaced by computeSharedShieldGates', () => {
+    const gates = shield.computeSharedShieldGates([
+      { id: 'world-api', kind: 'external', x: 40, y: 48, w: 216, h: 96 },
+      { id: 'hub-core', kind: 'hub', online: true, x: 380, y: 48, w: 216, h: 96 }
+    ]);
+    assert.equal(gates.hasFullMapFrame, false);
   });
 
   it('buildShieldTooltipHtml escapes <script> tags', () => {
