@@ -1,7 +1,7 @@
 /**
- * Collision-free Horizontal Tier + Child Grid auto-layout, orthogonal bus-lane
- * routing, bounding-box collision checks, and flat 16x16 SVG icons.
- * Zero dependencies, <= 290 LOC.
+ * Collision-free Horizontal Tier + Child Grid auto-layout, PCB trunk bundling,
+ * ingress bundling, bounding-box collision checks, and flat 16x16 SVG icons.
+ * Zero dependencies, <= 390 LOC.
  */
 (function () {
   'use strict';
@@ -26,8 +26,7 @@
   };
 
   function detectPlatformIconKind(platform, deviceType) {
-    var p = String(platform || '').toLowerCase();
-    var dt = String(deviceType || '').toLowerCase();
+    var p = String(platform || '').toLowerCase(), dt = String(deviceType || '').toLowerCase();
     if (p === 'android' || dt === 'mobile' || dt.indexOf('android') !== -1) return 'android';
     if (p === 'darwin' || p === 'mac' || p === 'macos' || dt.indexOf('mac') !== -1) return 'mac';
     if (p === 'win32' || p === 'windows' || dt.indexOf('win') !== -1) return 'windows';
@@ -35,8 +34,7 @@
   }
 
   function getFlatIconSvg(kind) {
-    var key = ICON_PATHS[kind] ? kind : 'hub';
-    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">' + ICON_PATHS[key] + '</svg>';
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">' + (ICON_PATHS[kind] || ICON_PATHS.hub) + '</svg>';
   }
 
   function getId(item) {
@@ -44,218 +42,222 @@
   }
 
   function segmentIntersectsRect(seg, rect) {
-    var x1 = seg.x1, y1 = seg.y1, x2 = seg.x2, y2 = seg.y2;
-    var minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
-    var minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
-    var rx1 = rect.x, ry1 = rect.y, rx2 = rect.x + rect.w, ry2 = rect.y + rect.h;
-    if (Math.abs(y1 - y2) < 0.5) {
-      return y1 > ry1 && y1 < ry2 && maxX > rx1 && minX < rx2;
-    }
-    if (Math.abs(x1 - x2) < 0.5) {
-      return x1 > rx1 && x1 < rx2 && maxY > ry1 && minY < ry2;
-    }
+    var minX = Math.min(seg.x1, seg.x2), maxX = Math.max(seg.x1, seg.x2);
+    var minY = Math.min(seg.y1, seg.y2), maxY = Math.max(seg.y1, seg.y2);
+    if (Math.abs(seg.y1 - seg.y2) < 0.5) return seg.y1 > rect.y && seg.y1 < rect.y + rect.h && maxX > rect.x && minX < rect.x + rect.w;
+    if (Math.abs(seg.x1 - seg.x2) < 0.5) return seg.x1 > rect.x && seg.x1 < rect.x + rect.w && maxY > rect.y && minY < rect.y + rect.h;
     return false;
   }
 
   function pathIntersectsRect(segments, rect) {
-    for (var i = 0; i < (segments || []).length; i++) {
-      if (segmentIntersectsRect(segments[i], rect)) return true;
-    }
+    for (var i = 0; i < (segments || []).length; i++) if (segmentIntersectsRect(segments[i], rect)) return true;
     return false;
   }
 
   function buildRoundedPolyPath(pts, radius) {
     if (!pts || pts.length < 2) return { d: '', segments: [] };
-    var segs = [];
-    for (var s = 0; s < pts.length - 1; s++) {
-      segs.push({ x1: pts[s].x, y1: pts[s].y, x2: pts[s + 1].x, y2: pts[s + 1].y });
+    var clean = [pts[0]];
+    for (var k = 1; k < pts.length; k++) {
+      var prevP = clean[clean.length - 1];
+      if (Math.hypot(pts[k].x - prevP.x, pts[k].y - prevP.y) > 0.5) clean.push(pts[k]);
     }
-    var rMax = Math.max(0, Number(radius) || 10);
-    var d = 'M ' + pts[0].x.toFixed(1) + ' ' + pts[0].y.toFixed(1);
-    for (var i = 1; i < pts.length - 1; i++) {
-      var prev = pts[i - 1], cur = pts[i], next = pts[i + 1];
-      var dx1 = cur.x - prev.x, dy1 = cur.y - prev.y;
-      var dx2 = next.x - cur.x, dy2 = next.y - cur.y;
+    if (clean.length < 2) return { d: '', segments: [] };
+    var segs = [];
+    for (var s = 0; s < clean.length - 1; s++) segs.push({ x1: clean[s].x, y1: clean[s].y, x2: clean[s + 1].x, y2: clean[s + 1].y });
+    var rMax = Math.max(0, Number(radius) || 8);
+    var d = 'M ' + clean[0].x.toFixed(1) + ' ' + clean[0].y.toFixed(1);
+    for (var i = 1; i < clean.length - 1; i++) {
+      var prev = clean[i - 1], cur = clean[i], next = clean[i + 1];
+      var dx1 = cur.x - prev.x, dy1 = cur.y - prev.y, dx2 = next.x - cur.x, dy2 = next.y - cur.y;
       var len1 = Math.hypot(dx1, dy1), len2 = Math.hypot(dx2, dy2);
       var r = Math.min(rMax, len1 * 0.45, len2 * 0.45);
-      if (r < 1) {
-        d += ' L ' + cur.x.toFixed(1) + ' ' + cur.y.toFixed(1);
-      } else {
-        var bx = cur.x - (dx1 / len1) * r, by = cur.y - (dy1 / len1) * r;
-        var ax = cur.x + (dx2 / len2) * r, ay = cur.y + (dy2 / len2) * r;
-        d += ' L ' + bx.toFixed(1) + ' ' + by.toFixed(1) +
-             ' Q ' + cur.x.toFixed(1) + ' ' + cur.y.toFixed(1) + ' ' + ax.toFixed(1) + ' ' + ay.toFixed(1);
-      }
+      if (r < 1) d += ' L ' + cur.x.toFixed(1) + ' ' + cur.y.toFixed(1);
+      else d += ' L ' + (cur.x - (dx1 / len1) * r).toFixed(1) + ' ' + (cur.y - (dy1 / len1) * r).toFixed(1) +
+        ' Q ' + cur.x.toFixed(1) + ' ' + cur.y.toFixed(1) + ' ' + (cur.x + (dx2 / len2) * r).toFixed(1) + ' ' + (cur.y + (dy2 / len2) * r).toFixed(1);
     }
-    var last = pts[pts.length - 1];
-    d += ' L ' + last.x.toFixed(1) + ' ' + last.y.toFixed(1);
-    return { d: d, segments: segs };
+    var last = clean[clean.length - 1];
+    return { d: d + ' L ' + last.x.toFixed(1) + ' ' + last.y.toFixed(1), segments: segs };
+  }
+
+  function makeWireEntry(pts, radius, meta) {
+    var built = buildRoundedPolyPath(pts, radius);
+    return Object.assign({ d: built.d, segments: built.segments, points: pts }, meta);
+  }
+
+  /** Planar PCB trunk bundling (unique busY per wire, outerX clearance when childBounds expanded). */
+  function computePcbTrunkBundle(opts) {
+    var o = opts || {}, sourceRect = o.sourceRect, childBounds = o.sourceChildBounds || null;
+    var targets = Array.isArray(o.targets) ? o.targets : [];
+    var laneStep = Math.max(8, Number(o.laneStep) || 9), radius = o.radius != null ? Number(o.radius) : 8;
+    var result = new Map();
+    if (!sourceRect || targets.length === 0) return result;
+
+    var sorted = targets.map(function (t) { return { id: t.id, rect: t.rect, cx: t.rect.x + t.rect.w / 2 }; })
+      .sort(function (a, b) { return a.cx - b.cx; });
+    var N = sorted.length;
+    var busTopY = Number.isFinite(o.busTopY) ? o.busTopY : (sourceRect.y + sourceRect.h + 18);
+
+    if (!childBounds) {
+      var srcCx = sourceRect.x + sourceRect.w / 2, srcBotY = sourceRect.y + sourceRect.h;
+      var leftGroup = sorted.filter(function (t) { return t.cx < srcCx; });
+      var rightGroup = sorted.filter(function (t) { return t.cx >= srcCx; });
+      var botSpan = Math.max(0, Math.min(sourceRect.w - 36, (N - 1) * laneStep));
+      var botStartX = srcCx - botSpan / 2, laneCounter = 0;
+      var emitBot = function (t, portPos) {
+        var laneIndex = laneCounter++, busY = busTopY + laneIndex * laneStep;
+        var sx = N > 1 ? botStartX + (portPos / (N - 1)) * botSpan : srcCx;
+        result.set(t.id, makeWireEntry([{ x: sx, y: srcBotY }, { x: sx, y: busY }, { x: t.cx, y: busY }, { x: t.cx, y: t.rect.y }], radius,
+          { busY: busY, outerX: sx, laneIndex: laneIndex, startX: sx, startY: srcBotY, endX: t.cx, endY: t.rect.y, midX: (sx + t.cx) / 2, midY: busY }));
+      };
+      leftGroup.forEach(function (t, i) { emitBot(t, i); });
+      for (var ri = rightGroup.length - 1; ri >= 0; ri--) emitBot(rightGroup[ri], leftGroup.length + ri);
+      return result;
+    }
+
+    var baseX = Math.max(sourceRect.x + sourceRect.w, childBounds.x + childBounds.w);
+    var portSpan = Math.max(0, Math.min(sourceRect.h - 24, (N - 1) * Math.min(6, laneStep)));
+    var portTopY = sourceRect.y + (sourceRect.h - portSpan) / 2;
+    sorted.forEach(function (t, laneIndex) {
+      var busY = busTopY + laneIndex * laneStep;
+      var outerX = baseX + 18 + (N - 1 - laneIndex) * laneStep;
+      var sx = sourceRect.x + sourceRect.w;
+      var sy = N > 1 ? portTopY + (laneIndex / (N - 1)) * portSpan : sourceRect.y + sourceRect.h / 2;
+      result.set(t.id, makeWireEntry(
+        [{ x: sx, y: sy }, { x: outerX, y: sy }, { x: outerX, y: busY }, { x: t.cx, y: busY }, { x: t.cx, y: t.rect.y }],
+        radius,
+        { busY: busY, outerX: outerX, laneIndex: laneIndex, startX: sx, startY: sy, endX: t.cx, endY: t.rect.y, midX: (outerX + t.cx) / 2, midY: busY }
+      ));
+    });
+    return result;
+  }
+
+  /** Parallel vertical ingress bundle entering Hub's left edge (distinct laneX >= laneStep). */
+  function computeIngressBundle(opts) {
+    var o = opts || {}, sources = Array.isArray(o.sources) ? o.sources : [], hubRect = o.hubRect;
+    var laneStep = Math.max(8, Number(o.laneStep) || 9), radius = o.radius != null ? Number(o.radius) : 8;
+    var result = new Map();
+    if (!hubRect || sources.length === 0) return result;
+    var sorted = sources.map(function (s) { return { id: s.id, rect: s.rect, cy: s.rect.y + s.rect.h / 2 }; })
+      .sort(function (a, b) { return a.cy - b.cy; });
+    var N = sorted.length, portTop = hubRect.y + 14, portStep = N > 1 ? (hubRect.h - 28) / (N - 1) : 0;
+    sorted.forEach(function (s, laneIndex) {
+      var laneX = hubRect.x - 24 - laneIndex * laneStep;
+      var sx = s.rect.x + s.rect.w, sy = s.cy, ex = hubRect.x;
+      var ey = N > 1 ? portTop + laneIndex * portStep : hubRect.y + hubRect.h / 2;
+      var pts = Math.abs(sy - ey) < 1.5 ? [{ x: sx, y: sy }, { x: ex, y: ey }] : [{ x: sx, y: sy }, { x: laneX, y: sy }, { x: laneX, y: ey }, { x: ex, y: ey }];
+      result.set(s.id, makeWireEntry(pts, radius, { laneX: laneX, laneIndex: laneIndex, startX: sx, startY: sy, endX: ex, endY: ey, midX: laneX, midY: (sy + ey) / 2 }));
+    });
+    return result;
   }
 
   function computeOrthogonalBusPath(fromRect, toRect, opts) {
-    var o = opts || {};
-    var radius = o.radius != null ? o.radius : 10;
-    var offset = Number(o.laneOffset) || 0;
+    var o = opts || {}, radius = o.radius != null ? o.radius : 8, offset = Number(o.laneOffset) || 0;
     var fCx = fromRect.x + fromRect.w / 2, fCy = fromRect.y + fromRect.h / 2;
     var tCx = toRect.x + toRect.w / 2, tCy = toRect.y + toRect.h / 2;
-
-    // Same-tier horizontal: right-center -> left-center (or reverse)
     if (Math.abs(fCy - tCy) < 42) {
-      var rightToLeft = tCx < fCx;
-      var sx = rightToLeft ? fromRect.x : fromRect.x + fromRect.w;
-      var ex = rightToLeft ? toRect.x + toRect.w : toRect.x;
-      var midX = (sx + ex) / 2;
-      var ptsH = Math.abs(fCy - tCy) < 2
-        ? [{ x: sx, y: fCy }, { x: ex, y: tCy }]
-        : [{ x: sx, y: fCy }, { x: midX, y: fCy }, { x: midX, y: tCy }, { x: ex, y: tCy }];
-      var builtH = buildRoundedPolyPath(ptsH, radius);
-      return { d: builtH.d, segments: builtH.segments, midX: midX, midY: (fCy + tCy) / 2 };
+      var r2l = tCx < fCx, sx = r2l ? fromRect.x : fromRect.x + fromRect.w, ex = r2l ? toRect.x + toRect.w : toRect.x, mx = (sx + ex) / 2;
+      var ptsH = Math.abs(fCy - tCy) < 2 ? [{ x: sx, y: fCy }, { x: ex, y: tCy }] : [{ x: sx, y: fCy }, { x: mx, y: fCy }, { x: mx, y: tCy }, { x: ex, y: tCy }];
+      return makeWireEntry(ptsH, radius, { midX: mx, midY: (fCy + tCy) / 2 });
     }
-
-    // Cross-tier vertical: bottom-center -> top-center via horizontal bus lane in gap
-    var goingDown = tCy >= fCy;
-    var x1 = fCx;
-    var y1 = goingDown ? fromRect.y + fromRect.h : fromRect.y;
-    var x2 = tCx;
-    var y2 = goingDown ? toRect.y : toRect.y + toRect.h;
+    var down = tCy >= fCy, y1 = down ? fromRect.y + fromRect.h : fromRect.y, y2 = down ? toRect.y : toRect.y + toRect.h;
     var rawBusY = Number.isFinite(o.busY) ? o.busY : (y1 + y2) / 2;
-    var minGapY = Math.min(y1, y2) + 12;
-    var maxGapY = Math.max(y1, y2) - 12;
-    var busY = maxGapY > minGapY ? Math.max(minGapY, Math.min(maxGapY, rawBusY + offset)) : (y1 + y2) / 2;
-
-    var ptsV = Math.abs(x1 - x2) < 2
-      ? [{ x: x1, y: y1 }, { x: x2, y: y2 }]
-      : [{ x: x1, y: y1 }, { x: x1, y: busY }, { x: x2, y: busY }, { x: x2, y: y2 }];
-    var builtV = buildRoundedPolyPath(ptsV, radius);
-    return { d: builtV.d, segments: builtV.segments, midX: (x1 + x2) / 2, midY: busY };
+    var minG = Math.min(y1, y2) + 12, maxG = Math.max(y1, y2) - 12;
+    var busY = maxG > minG ? Math.max(minG, Math.min(maxG, rawBusY + offset)) : (y1 + y2) / 2;
+    var ptsV = Math.abs(fCx - tCx) < 2 ? [{ x: fCx, y: y1 }, { x: tCx, y: y2 }] : [{ x: fCx, y: y1 }, { x: fCx, y: busY }, { x: tCx, y: busY }, { x: tCx, y: y2 }];
+    return makeWireEntry(ptsV, radius, { midX: (fCx + tCx) / 2, midY: busY });
   }
 
   function computeTieredLayout(opts) {
-    var o = opts || {};
-    var hubId = o.hubId || 'hub-router';
-    var brainNodeId = o.brainNodeId || '';
+    var o = opts || {}, hubId = o.hubId || 'hub-router', brainNodeId = o.brainNodeId || '';
     var onlineMachines = Array.isArray(o.onlineMachines) ? o.onlineMachines : [];
     var offlineMachines = Array.isArray(o.offlineMachines) ? o.offlineMachines : [];
     var childCounts = o.childCountsByNode || {};
-    var hasCloud = o.hasCloud !== false;
-    var hasWorld = o.hasWorld !== false;
-    var hasAlliance = Boolean(o.hasAlliance);
-    var hasGroup = Boolean(o.hasGroup);
-
-    var NODE_H = 68;
-    var COL_W = 310;
-    var COL_GAP = 44;
-    var SAT_W = 138;
-    var SAT_H = 48;
-    var SAT_GAP_X = 12;
-    var SAT_GAP_Y = 10;
-    var CHILD_OFFSET_Y = 92;
-    var ROW_GAP_Y = 76;
-    var OFFLINE_GAP = 236;
-    var topY = 48;
-    var centerX = 680;
-
-    var positions = {};
-    var childGrid = {};
-    var rowLanes = [];
-
-    var brainId = '';
-    for (var b = 0; b < onlineMachines.length; b++) {
-      if (getId(onlineMachines[b]) === brainNodeId) { brainId = brainNodeId; break; }
-    }
-
+    var NODE_W = 216, NODE_H = 82, SAT_W = 138, SAT_H = 48, SAT_GAP_X = 12, SAT_GAP_Y = 10, CHILD_OFFSET_Y = 98, TOP_Y = 48, LANE_STEP = 9;
+    var positions = {}, childGrid = {}, rowCorridors = [], rowLanes = [];
+    var brainId = onlineMachines.map(getId).indexOf(brainNodeId) >= 0 ? brainNodeId : '';
     var hasDistinctBrain = Boolean(brainId && brainId !== hubId);
-    if (hasDistinctBrain) {
-      positions[hubId] = { x: centerX - 260, y: topY };
-      positions[brainId] = { x: centerX + 56, y: topY };
-      if (hasWorld) positions['world-api'] = { x: centerX - 556, y: topY };
-      if (hasCloud) positions['cloud-pool'] = { x: centerX + 372, y: topY };
-    } else {
-      positions[hubId] = { x: centerX - 108, y: topY };
-      if (hasWorld) positions['world-api'] = { x: centerX - 404, y: topY };
-      if (hasCloud) positions['cloud-pool'] = { x: centerX + 196, y: topY };
-    }
-    if (hasAlliance) positions['alliance-api'] = { x: centerX - 556, y: topY + 94 };
-    if (hasGroup) positions['group-api'] = { x: centerX + 372, y: topY + 94 };
+    var workerIds = onlineMachines.map(getId).filter(function (id) { return Boolean(id && id !== brainId); });
+    var wireCount = Math.max(1, workerIds.length);
 
-    var topBottomY = topY + NODE_H + (hasAlliance || hasGroup ? 94 : 0);
+    var ingressY = TOP_Y, ingressBottomY = TOP_Y + NODE_H;
+    [['world-api', o.hasWorld !== false], ['alliance-api', Boolean(o.hasAlliance)], ['group-api', Boolean(o.hasGroup)]].forEach(function (pair) {
+      if (!pair[1]) return;
+      positions[pair[0]] = { x: 40, y: ingressY };
+      ingressBottomY = ingressY + NODE_H;
+      ingressY += 92;
+    });
+
+    positions[hubId] = { x: 344, y: TOP_Y };
+    var row0BottomY = Math.max(ingressBottomY, TOP_Y + NODE_H), brainChildBounds = null;
     if (hasDistinctBrain) {
+      positions[brainId] = { x: 636, y: TOP_Y };
       var bCount = Math.max(0, Number(childCounts[brainId]) || 0);
       if (bCount > 0) {
-        var bRows = Math.ceil(bCount / 2);
-        var bGrid = [];
-        for (var bc = 0; bc < bCount; bc++) {
-          bGrid.push({
-            x: positions[brainId].x - 36 + (bc % 2) * (SAT_W + SAT_GAP_X),
-            y: positions[brainId].y + CHILD_OFFSET_Y + Math.floor(bc / 2) * (SAT_H + SAT_GAP_Y)
-          });
-        }
+        var bRows = Math.ceil(bCount / 2), bGrid = [], bGridX = positions[brainId].x - 36;
+        for (var bc = 0; bc < bCount; bc++) bGrid.push({ x: bGridX + (bc % 2) * (SAT_W + SAT_GAP_X), y: positions[brainId].y + CHILD_OFFSET_Y + Math.floor(bc / 2) * (SAT_H + SAT_GAP_Y) });
         childGrid[brainId] = bGrid;
-        topBottomY = Math.max(topBottomY, positions[brainId].y + CHILD_OFFSET_Y + bRows * (SAT_H + SAT_GAP_Y));
+        var bGridBottom = positions[brainId].y + CHILD_OFFSET_Y + bRows * SAT_H + Math.max(0, bRows - 1) * SAT_GAP_Y;
+        brainChildBounds = { x: bGridX, y: positions[brainId].y + CHILD_OFFSET_Y, w: Math.min(2, bCount) * SAT_W + (bCount > 1 ? SAT_GAP_X : 0), h: bGridBottom - (positions[brainId].y + CHILD_OFFSET_Y) };
+        row0BottomY = Math.max(row0BottomY, bGridBottom);
       }
+      if (o.hasCloud !== false) {
+        var rightEdge = Math.max(positions[brainId].x + NODE_W, brainChildBounds ? brainChildBounds.x + brainChildBounds.w : 0);
+        positions['cloud-pool'] = { x: Math.round(rightEdge + 18 + wireCount * LANE_STEP + 44), y: TOP_Y };
+      }
+    } else if (o.hasCloud !== false) {
+      positions['cloud-pool'] = { x: 636, y: TOP_Y };
     }
 
-    var workerIds = onlineMachines.map(getId).filter(function (id) { return Boolean(id && id !== brainId); });
-    var topToMidGap = 86;
-    var middleY = topBottomY + topToMidGap;
-    var topToMidBusY = topBottomY + Math.round(topToMidGap / 2);
-
-    var maxCols = Math.min(4, Math.max(1, workerIds.length));
-    var totalRowWidth = maxCols * COL_W + Math.max(0, maxCols - 1) * COL_GAP;
-    var rowStartX = centerX - totalRowWidth / 2;
-
-    var curY = middleY;
-    var onlineBottomY = middleY;
+    var busH = Math.max(48, wireCount * 10 + 28), busTopY = row0BottomY + 14, middleY = row0BottomY + busH;
+    var maxCols = Math.min(6, Math.max(1, workerIds.length)), colWidths = [], COL_GAP = 32;
+    for (var ci = 0; ci < maxCols; ci++) {
+      var expandedInCol = false;
+      for (var ri = ci; ri < workerIds.length; ri += maxCols) if ((Number(childCounts[workerIds[ri]]) || 0) > 0) { expandedInCol = true; break; }
+      colWidths.push(expandedInCol ? 298 : 236);
+    }
+    var totalRowW = colWidths.reduce(function (a, b) { return a + b; }, 0) + Math.max(0, maxCols - 1) * COL_GAP;
+    var maxRight = Math.max(40 + totalRowW, o.hasCloud !== false ? positions['cloud-pool'].x + NODE_W : 0);
+    var curY = middleY, onlineBottomY = middleY;
     for (var start = 0; start < workerIds.length; start += maxCols) {
-      var rowIds = workerIds.slice(start, start + maxCols);
-      var rowMaxChildRows = 0;
+      var rowIds = workerIds.slice(start, start + maxCols), rowMaxBottom = curY + NODE_H, cursorX = 40;
       for (var r = 0; r < rowIds.length; r++) {
-        var wid = rowIds[r];
-        var cnt = Math.max(0, Number(childCounts[wid]) || 0);
-        rowMaxChildRows = Math.max(rowMaxChildRows, Math.ceil(cnt / 2));
-        positions[wid] = { x: Math.round(rowStartX + r * (COL_W + COL_GAP) + (COL_W - 216) / 2), y: curY };
+        var wid = rowIds[r], cw = colWidths[r], cnt = Math.max(0, Number(childCounts[wid]) || 0);
+        positions[wid] = { x: Math.round(cursorX + (cw - NODE_W) / 2), y: curY };
         if (cnt > 0) {
-          var wg = [];
-          for (var wc = 0; wc < cnt; wc++) {
-            wg.push({
-              x: Math.round(rowStartX + r * (COL_W + COL_GAP) + 11 + (wc % 2) * (SAT_W + SAT_GAP_X)),
-              y: curY + CHILD_OFFSET_Y + Math.floor(wc / 2) * (SAT_H + SAT_GAP_Y)
-            });
-          }
+          var wg = [], wRows = Math.ceil(cnt / 2);
+          for (var wc = 0; wc < cnt; wc++) wg.push({ x: Math.round(cursorX + 5 + (wc % 2) * (SAT_W + SAT_GAP_X)), y: curY + CHILD_OFFSET_Y + Math.floor(wc / 2) * (SAT_H + SAT_GAP_Y) });
           childGrid[wid] = wg;
+          rowMaxBottom = Math.max(rowMaxBottom, curY + CHILD_OFFSET_Y + wRows * SAT_H + Math.max(0, wRows - 1) * SAT_GAP_Y);
         }
+        cursorX += cw + COL_GAP;
       }
-      var rowBlockH = rowMaxChildRows > 0 ? CHILD_OFFSET_Y + rowMaxChildRows * (SAT_H + SAT_GAP_Y) : NODE_H + 14;
-      onlineBottomY = curY + rowBlockH;
-      rowLanes.push(onlineBottomY + Math.round(ROW_GAP_Y / 2));
-      curY = onlineBottomY + ROW_GAP_Y;
+      onlineBottomY = rowMaxBottom;
+      var nextCount = Math.min(maxCols, Math.max(0, workerIds.length - (start + maxCols)));
+      if (nextCount > 0) {
+        var nextBusH = Math.max(48, nextCount * 10 + 28);
+        rowCorridors.push({ topY: onlineBottomY + 14, height: nextBusH, wireCount: nextCount });
+        rowLanes.push(onlineBottomY + Math.round(nextBusH / 2));
+        curY = onlineBottomY + nextBusH;
+      } else curY = onlineBottomY;
     }
 
-    var offlineIds = offlineMachines.map(getId).filter(Boolean);
-    var offlineY = onlineBottomY + 72;
-    var offlineTotalW = offlineIds.length * OFFLINE_GAP;
-    var offlineStartX = Math.round(centerX - offlineTotalW / 2);
-    for (var j = 0; j < offlineIds.length; j++) {
-      positions[offlineIds[j]] = { x: offlineStartX + j * OFFLINE_GAP, y: offlineY };
-    }
-
+    var offlineIds = offlineMachines.map(getId).filter(Boolean), offlineY = onlineBottomY + 68, offlineTotalW = offlineIds.length * 236;
+    offlineIds.forEach(function (oid, j) { positions[oid] = { x: 40 + j * 236, y: offlineY }; });
     return {
-      positions: positions,
-      childGrid: childGrid,
-      tiers: { topY: topY, middleY: middleY, offlineY: offlineY },
-      busLanes: { topToMidY: topToMidBusY, rowLanes: rowLanes },
-      offlineDivider: { x: offlineStartX, y: offlineY - 30, width: Math.max(220, offlineTotalW - 14), count: offlineIds.length },
-      bounds: { width: Math.max(1280, totalRowWidth + 140, offlineTotalW + 140), height: offlineIds.length > 0 ? offlineY + NODE_H + 40 : onlineBottomY + 48 }
+      positions: positions, childGrid: childGrid, brainChildBounds: brainChildBounds,
+      tiers: { topY: TOP_Y, row0BottomY: row0BottomY, middleY: middleY, offlineY: offlineY },
+      busLanes: { topToMidY: busTopY, busTopY: busTopY, busH: busH, rowLanes: rowLanes },
+      busCorridors: { topToMid: { topY: busTopY, height: busH, wireCount: wireCount }, rowCorridors: rowCorridors },
+      offlineDivider: { x: 40, y: offlineY - 30, width: Math.max(220, offlineTotalW - 14), count: offlineIds.length },
+      bounds: { width: Math.max(1280, Math.max(maxRight, 40 + offlineTotalW) + 60), height: offlineIds.length > 0 ? offlineY + NODE_H + 40 : onlineBottomY + 48 }
     };
   }
 
   var api = {
-    getFlatIconSvg: getFlatIconSvg,
-    detectPlatformIconKind: detectPlatformIconKind,
-    computeTieredLayout: computeTieredLayout,
-    computeOrthogonalBusPath: computeOrthogonalBusPath,
-    segmentIntersectsRect: segmentIntersectsRect,
-    pathIntersectsRect: pathIntersectsRect
+    getFlatIconSvg: getFlatIconSvg, detectPlatformIconKind: detectPlatformIconKind,
+    computeTieredLayout: computeTieredLayout, computePcbTrunkBundle: computePcbTrunkBundle,
+    computeIngressBundle: computeIngressBundle, computeOrthogonalBusPath: computeOrthogonalBusPath,
+    segmentIntersectsRect: segmentIntersectsRect, pathIntersectsRect: pathIntersectsRect
   };
   if (typeof window !== 'undefined') window.TunLinkTopoLayout = api;
   if (typeof globalThis !== 'undefined') globalThis.TunLinkTopoLayout = api;

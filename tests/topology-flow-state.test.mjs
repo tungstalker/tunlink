@@ -284,4 +284,115 @@ describe('public/topology-layout.js tiered grid & flat SVG icons', () => {
       { kind: 'local' }, { kind: 'local' }, { kind: 'api' }, { kind: 'web' }, { kind: 'cli' }
     ]), 'Local: 2 · API: 2 · Tool: 1');
   });
+
+  it('enforces PCB trunk bundling, dynamic row Y, strict left-to-right order, zero collisions and zero overlaps', () => {
+    const code = fs.readFileSync(path.resolve('public/topology-layout.js'), 'utf8');
+    const ctx = { window: {}, globalThis: {} };
+    vm.runInNewContext(code, ctx);
+    const {
+      computeTieredLayout,
+      computePcbTrunkBundle,
+      computeIngressBundle,
+      pathIntersectsRect
+    } = ctx.globalThis.TunLinkTopoLayout;
+
+    const workerIds = ['node-w1', 'node-w2', 'node-w3', 'node-w4', 'node-w5'];
+    const layout = computeTieredLayout({
+      hubId: 'hub-router',
+      brainNodeId: 'node-mac',
+      onlineMachines: ['node-mac', ...workerIds],
+      offlineMachines: ['node-off1'],
+      childCountsByNode: { 'node-mac': 4, 'node-w1': 0, 'node-w2': 0, 'node-w3': 0, 'node-w4': 0, 'node-w5': 0 },
+      hasWorld: true,
+      hasAlliance: true,
+      hasGroup: true,
+      hasCloud: true
+    });
+
+    // Strict Row 0 Left -> Right order
+    assert.ok(layout.positions['world-api'].x < layout.positions['hub-router'].x);
+    assert.ok(layout.positions['hub-router'].x < layout.positions['node-mac'].x);
+    assert.ok(layout.positions['node-mac'].x < layout.positions['cloud-pool'].x);
+
+    // Dynamic Row Y accounts for expanded Brain child grid + empty bus corridor
+    const expectedBusH = Math.max(48, workerIds.length * 10 + 28);
+    assert.ok(layout.busCorridors.topToMid.height >= expectedBusH);
+    assert.ok(layout.tiers.middleY >= layout.tiers.row0BottomY + expectedBusH);
+
+    // 5 online workers fit on 1 horizontal row left-to-right
+    for (let i = 0; i < workerIds.length; i++) {
+      assert.equal(layout.positions[workerIds[i]].y, layout.tiers.middleY);
+      if (i > 0) {
+        assert.ok(layout.positions[workerIds[i - 1]].x < layout.positions[workerIds[i]].x);
+      }
+    }
+
+    // PCB Trunk bundling: 5 workers + 4 expanded Brain child cards
+    const brainRect = { ...layout.positions['node-mac'], w: 216, h: 82 };
+    const hubRect = { ...layout.positions['hub-router'], w: 216, h: 82 };
+    const cloudRect = { ...layout.positions['cloud-pool'], w: 216, h: 82 };
+    const workerRects = workerIds.map((id) => ({ id, rect: { ...layout.positions[id], w: 216, h: 82 } }));
+    const brainChildRects = layout.childGrid['node-mac'].map((p, idx) => ({ id: `brain-child-${idx}`, rect: { x: p.x, y: p.y, w: 138, h: 48 } }));
+
+    const trunk = computePcbTrunkBundle({
+      sourceRect: brainRect,
+      sourceChildBounds: layout.brainChildBounds,
+      targets: workerRects,
+      busTopY: layout.busLanes.busTopY,
+      laneStep: 9,
+      radius: 8
+    });
+
+    assert.equal(trunk.size, 5);
+    const busYs = [...trunk.values()].map((v) => v.busY).sort((a, b) => a - b);
+    assert.equal(new Set(busYs).size, 5, 'every PCB wire must have a unique busY coordinate');
+    for (let i = 1; i < busYs.length; i++) {
+      assert.ok(busYs[i] - busYs[i - 1] >= 8, `busY gap ${busYs[i] - busYs[i - 1]} must be >= 8px`);
+    }
+
+    // Verify startY stays strictly inside brainRect
+    for (const v of trunk.values()) {
+      assert.ok(v.startY > brainRect.y && v.startY < brainRect.y + brainRect.h);
+      assert.ok(v.d.startsWith('M ') && v.d.includes('Q '));
+    }
+
+    // (a) Zero collisions against Hub, Cloud, every Brain child card, and every unrelated Worker card
+    const fixedObstacles = [
+      { id: 'hub-router', rect: hubRect },
+      { id: 'cloud-pool', rect: cloudRect },
+      ...brainChildRects
+    ];
+    for (const target of workerRects) {
+      const wire = trunk.get(target.id);
+      for (const obs of fixedObstacles) {
+        assert.equal(pathIntersectsRect(wire.segments, obs.rect), false, `wire ${target.id} must not hit ${obs.id}`);
+      }
+      for (const other of workerRects) {
+        if (other.id === target.id) continue;
+        assert.equal(pathIntersectsRect(wire.segments, other.rect), false, `wire ${target.id} must not hit ${other.id}`);
+      }
+    }
+
+    // Ingress bundling: 3 sources into Hub with unique vertical laneX >= 8px apart and 0 collisions
+    const ingressSources = ['world-api', 'alliance-api', 'group-api'].map((id) => ({
+      id,
+      rect: { ...layout.positions[id], w: 216, h: 82 }
+    }));
+    const ingress = computeIngressBundle({ sources: ingressSources, hubRect, laneStep: 9, radius: 8 });
+    assert.equal(ingress.size, 3);
+    const laneXs = [...ingress.values()].map((v) => v.laneX).sort((a, b) => a - b);
+    assert.equal(new Set(laneXs).size, 3);
+    for (let i = 1; i < laneXs.length; i++) {
+      assert.ok(laneXs[i] - laneXs[i - 1] >= 8);
+    }
+    for (const src of ingressSources) {
+      const wire = ingress.get(src.id);
+      assert.ok(wire.laneX < hubRect.x && wire.laneX > src.rect.x + src.rect.w);
+      for (const other of ingressSources) {
+        if (other.id === src.id) continue;
+        assert.equal(pathIntersectsRect(wire.segments, other.rect), false, `ingress ${src.id} must not hit ${other.id}`);
+      }
+      assert.equal(pathIntersectsRect(wire.segments, hubRect), false, `ingress ${src.id} must not enter hub body`);
+    }
+  });
 });

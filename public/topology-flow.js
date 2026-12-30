@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const STORAGE_POS_KEY = 'tunlink_topo_pos_v3';
+  const STORAGE_POS_KEY = 'tunlink_topo_pos_v4';
   const STORAGE_THEME_KEY = 'tunlink_topo_theme_v1';
   const STORAGE_HEIGHT_KEY = 'tunlink_topo_height_v1';
   const DEFAULT_STAGE_H = 460;
@@ -696,6 +696,7 @@
         })
       : null;
     state.busLanes = tiered?.busLanes || null;
+    state.layoutMeta = tiered || null;
 
     if (tiered) {
       for (const topNode of nodes) {
@@ -1139,32 +1140,104 @@
     });
   }
 
-  function computeEdgePathData(fromNode, toNode, edge) {
-    const p1 = getNodePos(fromNode);
-    const p2 = getNodePos(toNode);
-    const w1 = fromNode.compactChild ? 138 : 216;
-    const h1 = fromNode.compactChild ? 48 : 68;
-    const w2 = toNode.compactChild ? 138 : 216;
-    const h2 = toNode.compactChild ? 48 : 68;
-    const fromRect = { x: p1.x, y: p1.y, w: w1, h: h1 };
-    const toRect = { x: p2.x, y: p2.y, w: w2, h: h2 };
+  function getNodeRect(n) {
+    const p = getNodePos(n);
+    const el = state.nodeEls.get(n.id);
+    const w = (el && el.offsetWidth) || (n.compactChild ? 138 : 216);
+    const h = (el && el.offsetHeight) || (n.compactChild ? 48 : 82);
+    return { x: p.x, y: p.y, w, h };
+  }
+
+  function buildBundledEdgePaths(nodeMap) {
+    const out = new Map();
+    const layout = window.TunLinkTopoLayout;
+    if (!layout) return out;
+    const hubNode = nodeMap.get('hub-core');
+    if (hubNode && typeof layout.computeIngressBundle === 'function') {
+      const ingressEdges = state.edges.filter((ed) => ed.to === 'hub-core' && (ed.from === 'world-api' || ed.from === 'alliance-api' || ed.from === 'group-api'));
+      const sources = ingressEdges.map((ed) => {
+        const sn = nodeMap.get(ed.from);
+        return sn ? { id: ed.id, rect: getNodeRect(sn) } : null;
+      }).filter(Boolean);
+      if (sources.length > 0) {
+        const ing = layout.computeIngressBundle({ sources, hubRect: getNodeRect(hubNode), laneStep: 9, radius: 8 });
+        ing.forEach((val, key) => out.set(key, val));
+      }
+    }
+    if (typeof layout.computePcbTrunkBundle === 'function') {
+      const trunkEdges = state.edges.filter((ed) => {
+        const fn = nodeMap.get(ed.from);
+        const tn = nodeMap.get(ed.to);
+        if (!fn || !tn) return false;
+        const isTrunkSource = fn.isBrain || fn.kind === 'hub';
+        const isWorkerTarget = tn.kind === 'machine' && tn.online && !tn.isBrain && !tn.compactChild && tn.id !== 'hub-core';
+        return isTrunkSource && isWorkerTarget && ed.id.startsWith('edge-hub-');
+      });
+      if (trunkEdges.length > 0) {
+        const grouped = new Map();
+        for (const ed of trunkEdges) {
+          if (!grouped.has(ed.from)) grouped.set(ed.from, []);
+          grouped.get(ed.from).push(ed);
+        }
+        grouped.forEach((eds, fromId) => {
+          const fn = nodeMap.get(fromId);
+          if (!fn) return;
+          const srcRect = getNodeRect(fn);
+          let childBounds = null;
+          if (fn.nodeId) {
+            const kids = state.nodes.filter((kn) => kn.compactChild && kn.nodeId === fn.nodeId);
+            if (kids.length > 0) {
+              let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+              for (const k of kids) {
+                const r = getNodeRect(k);
+                minX = Math.min(minX, r.x);
+                minY = Math.min(minY, r.y);
+                maxX = Math.max(maxX, r.x + r.w);
+                maxY = Math.max(maxY, r.y + r.h);
+              }
+              childBounds = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+            }
+          }
+          if (!childBounds && state.layoutMeta?.brainChildBounds && fn.isBrain) {
+            childBounds = state.layoutMeta.brainChildBounds;
+          }
+          const targets = eds.map((ed) => {
+            const tn = nodeMap.get(ed.to);
+            return tn ? { id: ed.id, rect: getNodeRect(tn) } : null;
+          }).filter(Boolean);
+          const busTopY = state.layoutMeta?.busLanes?.busTopY || (srcRect.y + srcRect.h + 14);
+          const trunk = layout.computePcbTrunkBundle({ sourceRect: srcRect, sourceChildBounds: childBounds, targets, busTopY, laneStep: 9, radius: 8 });
+          trunk.forEach((val, key) => out.set(key, val));
+        });
+      }
+    }
+    return out;
+  }
+
+  function computeEdgePathData(fromNode, toNode, edge, bundledPaths) {
+    if (bundledPaths && edge && bundledPaths.has(edge.id)) {
+      return bundledPaths.get(edge.id);
+    }
+    const fromRect = getNodeRect(fromNode);
+    const toRect = getNodeRect(toNode);
     if (window.TunLinkTopoLayout && typeof window.TunLinkTopoLayout.computeOrthogonalBusPath === 'function') {
       const busY = (fromNode.kind === 'hub' || fromNode.isBrain) && !toNode.compactChild && state.busLanes?.topToMidY
         ? state.busLanes.topToMidY
         : undefined;
-      return window.TunLinkTopoLayout.computeOrthogonalBusPath(fromRect, toRect, { busY, laneOffset: edge?.laneOffset || 0, radius: 10 });
+      return window.TunLinkTopoLayout.computeOrthogonalBusPath(fromRect, toRect, { busY, laneOffset: edge?.laneOffset || 0, radius: 8 });
     }
     return computeBezierPoints(fromNode, toNode, edge?.curveOffset || 0);
   }
 
   function syncEdgePositions() {
     const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
+    const bundledPaths = buildBundledEdgePaths(nodeMap);
     for (const edge of state.edges) {
       const fromN = nodeMap.get(edge.from);
       const toN = nodeMap.get(edge.to);
       const rec = state.edgeEls.get(edge.id);
       if (!fromN || !toN || !rec) continue;
-      const pts = computeEdgePathData(fromN, toN, edge);
+      const pts = computeEdgePathData(fromN, toN, edge, bundledPaths);
       rec.pts = pts;
       if (rec.hitPath) rec.hitPath.setAttribute('d', pts.d);
       if (rec.idlePath) rec.idlePath.setAttribute('d', pts.d);
@@ -1212,6 +1285,7 @@
     const SVG_NS = 'http://www.w3.org/2000/svg';
     svgIdle.appendChild(buildSvgDefs(SVG_NS));
     const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
+    const bundledPaths = buildBundledEdgePaths(nodeMap);
 
     for (const edge of state.edges) {
       const fromN = nodeMap.get(edge.from);
@@ -1224,7 +1298,7 @@
       edgeGroup.setAttribute('data-to', edge.to);
       edgeGroup.setAttribute('data-direction', edge.direction === 'inbound' ? 'inbound' : 'outbound');
       (edge.electric ? svgActive : svgIdle).appendChild(edgeGroup);
-      const pts = computeEdgePathData(fromN, toN, edge);
+      const pts = computeEdgePathData(fromN, toN, edge, bundledPaths);
       const color = TONE_HEX[edge.tone] || TONE_HEX.blue;
 
       const hitPath = document.createElementNS(SVG_NS, 'path');
