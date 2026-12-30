@@ -462,7 +462,10 @@ export function hydrateHubSiblingNode(sibId, kp, {
   hubOnline = false,
   hubBase = '',
   hubLan = '',
-  slot = null
+  slot = null,
+  canControl = false,
+  allowsInboundControl = false,
+  allowsFullAdmin = false
 } = {}) {
   const platform = String(kp?.platform || 'unknown');
   const deviceType = String(kp?.deviceType || (platform === 'android' ? 'mobile' : 'desktop'));
@@ -554,8 +557,10 @@ export function hydrateHubSiblingNode(sibId, kp, {
     ...(monitors.length > 0 ? { monitors, monitorCount } : (monitorCount > 0 ? { monitorCount } : {})),
     projects: Array.isArray(kp?.projects) ? kp.projects : [],
     routeType: 'hub-relay',
-    canControl: false,
-    allowsInboundControl: false
+    canControl: Boolean(canControl),
+    control_granted: Boolean(canControl),
+    allowsInboundControl: Boolean(allowsInboundControl),
+    allowsFullAdmin: Boolean(allowsFullAdmin)
   };
 }
 

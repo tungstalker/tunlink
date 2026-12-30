@@ -14,6 +14,7 @@ import {
 } from '../src/routing/index.mjs';
 import { rankLocalFailoverNodes } from '../src/swarm-stability-guards.mjs';
 import { pickBalancedNodeForTask } from '../src/capability-routing.mjs';
+import { hydrateHubSiblingNode } from '../src/topology-sync.mjs';
 import { callOllamaChat } from '../src/executor.mjs';
 import { SwarmOrchestrator } from '../src/swarm.mjs';
 
@@ -365,4 +366,27 @@ test('Control ACL grant UI uses virtual keypad modal (no desktop dead-end) and s
   const serverSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src', 'server.mjs'), 'utf8');
   assert.ok(serverSrc.includes("unlockHeaders['X-TunLink-Origin-Node'] = originNodeId"), '/api/mesh/control-acl/unlock must forward X-TunLink-Origin-Node');
   assert.ok(serverSrc.includes('__tunlinkMacEngineWatchTimer'), 'macOS periodic Splash auto-discovery timer must be registered and cleaned up');
+});
+
+test('hydrateHubSiblingNode reflects granted allowsInboundControl/allowsFullAdmin for Swarm siblings', () => {
+  const denied = hydrateHubSiblingNode('node-679f1574', { nodeName: 'tun-ubun-3080', online: true }, {
+    hubNodeId: 'node-9888bc6c',
+    hubOnline: true
+  });
+  assert.equal(denied.allowsInboundControl, false);
+  assert.equal(denied.allowsFullAdmin, false);
+
+  const granted = hydrateHubSiblingNode('node-679f1574', { nodeName: 'tun-ubun-3080', online: true }, {
+    hubNodeId: 'node-9888bc6c',
+    hubOnline: true,
+    allowsInboundControl: true,
+    allowsFullAdmin: true
+  });
+  assert.equal(granted.allowsInboundControl, true);
+  assert.equal(granted.allowsFullAdmin, true);
+
+  const serverSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src', 'server.mjs'), 'utf8');
+  const matches = serverSrc.match(/hydrateHubSiblingNode\(/g) || [];
+  const wired = serverSrc.match(/allowsInboundControl:\s*isPeerControlAllowed\(config,\s*sibId\)/g) || [];
+  assert.equal(wired.length, matches.length, 'Every hydrateHubSiblingNode call site in server.mjs must wire isPeerControlAllowed(config, sibId)');
 });

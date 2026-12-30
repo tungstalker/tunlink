@@ -574,7 +574,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.339';
+let APP_VERSION = '5.25.340';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -7468,7 +7468,9 @@ function getHubSiblingNodes(baseNodes = [], swarmId = '') {
       hubOnline,
       hubBase,
       hubLan,
-      slot: siblingSlot
+      slot: siblingSlot,
+      allowsInboundControl: isPeerControlAllowed(config, sibId),
+      allowsFullAdmin: isPeerFullAdminAllowed(config, sibId)
     }));
     existingIds.add(sibId);
   }
@@ -14953,7 +14955,9 @@ async function handleRequestInner(req, res) {
               hubOnline,
               hubBase,
               hubLan,
-              slot: siblingSlot
+              slot: siblingSlot,
+              allowsInboundControl: isPeerControlAllowed(config, sibId),
+              allowsFullAdmin: isPeerFullAdminAllowed(config, sibId)
             }));
             existingIds.add(sibId);
           }
@@ -15067,7 +15071,9 @@ async function handleRequestInner(req, res) {
               hubOnline: Boolean(hostPeerNode?.online ?? true),
               hubBase: hubBaseForMatrix,
               hubLan: hubLanForMatrix,
-              slot: siblingSlot
+              slot: siblingSlot,
+              allowsInboundControl: isPeerControlAllowed(config, sibId),
+              allowsFullAdmin: isPeerFullAdminAllowed(config, sibId)
             }));
             existingIdsAfterMatrix.add(sibId);
             addedOrEnrichedSiblings = true;

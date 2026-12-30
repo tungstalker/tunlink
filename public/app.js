@@ -24724,7 +24724,9 @@ function renderHomeMachineTiles(nodes) {
       online: Boolean(n.online),
       busy: Boolean(n.busy),
       canControl: n.isSelf ? true : (n.canControl !== false),
-      allowsInboundControl: n.isSelf ? true : Boolean(n.allowsInboundControl),
+      allowsInboundControl: n.isSelf
+        ? true
+        : (Boolean(n.allowsInboundControl) || Boolean((meshData?.controlPermissions || []).some((p) => p && p.nodeId === n.nodeId && p.allowed))),
       canGrantSelfWithoutPin: isPhysicallyOnHostNode(meshData?.selfNodeId),
       ownPin,
       pinRevealed: Boolean(ownPin && revealedHomeCardPins.has(n.nodeId)),
@@ -25250,10 +25252,20 @@ window.grantInboundControlQuick = async function (nodeId, nodeName = '') {
     if (!res) return;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
+    if (Array.isArray(data.permissions) && meshData) {
+      meshData.controlPermissions = data.permissions;
+    }
+    const grantedNode = (meshData?.nodes || []).find((n) => n && n.nodeId === nodeId);
+    if (grantedNode) {
+      grantedNode.allowsInboundControl = true;
+      if (data?.entry?.fullAdmin !== undefined) grantedNode.allowsFullAdmin = Boolean(data.entry.fullAdmin);
+    }
     showToast(`✅ Đã cấp quyền cho ${nodeName || nodeId} điều khiển ${targetHostName}!`);
     focusedSlotSettings = null;
     lastControlAclFp = '';
     lastHomeGridFp = '';
+    if (meshData?.nodes) renderHomeMachineTiles(meshData.nodes);
+    if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
     await fetchMesh();
     if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
   } catch (err) {
@@ -25732,12 +25744,13 @@ function updateHomeDetailHeader(nodeId) {
   const nodeCtx = getNodeContext(node.nodeId);
   if (!nodeCtx.isSelfNode) {
     const peerNameEsc = escapeHtml(node.nodeName || node.nodeId);
-    const safeId = escapeHtml(node.nodeId).replace(/'/g, "\\'");
-    const safeName = escapeHtml(node.nodeName || node.nodeId).replace(/'/g, "\\'");
-    const inboundAllowed = Boolean(node.allowsInboundControl);
+    const safeId = escapeJsAttr(node.nodeId);
+    const safeName = escapeJsAttr(node.nodeName || node.nodeId);
+    const permEntryForNode = (meshData?.controlPermissions || []).find((p) => p && p.nodeId === node.nodeId);
+    const inboundAllowed = Boolean(node.allowsInboundControl) || Boolean(permEntryForNode?.allowed);
     const outboundAllowed = Boolean(node.canControl);
 
-    const inboundFullAdmin = Boolean(node.allowsFullAdmin !== false);
+    const inboundFullAdmin = Boolean(permEntryForNode ? permEntryForNode.fullAdmin !== false : node.allowsFullAdmin !== false);
     const adminBootstrapCmd = String(node.adminPrivilege?.bootstrapCommand || '').trim();
     const adminPrivRow = `<div class="acl-rel-row ${node.admin_privileged ? 'is-allowed' : 'is-locked'}">
           <div class="acl-rel-info">
