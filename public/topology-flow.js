@@ -1148,6 +1148,67 @@
     return { x: p.x, y: p.y, w, h };
   }
 
+  function ensureLabelsLayer() {
+    let layer = document.getElementById('topo-labels-layer');
+    if (layer) return layer;
+    const vp = document.getElementById('topo-viewport');
+    if (!vp) return null;
+    layer = document.createElement('div');
+    layer.id = 'topo-labels-layer';
+    layer.className = 'topo-labels-layer';
+    vp.appendChild(layer);
+    return layer;
+  }
+
+  function computeRawEdgePath(fromNode, toNode, edge) {
+    const fromRect = getNodeRect(fromNode);
+    const toRect = getNodeRect(toNode);
+    if (window.TunLinkTopoLayout && typeof window.TunLinkTopoLayout.computeOrthogonalBusPath === 'function') {
+      const busY = (fromNode.kind === 'hub' || fromNode.isBrain) && !toNode.compactChild && state.busLanes?.topToMidY
+        ? state.busLanes.topToMidY
+        : undefined;
+      return window.TunLinkTopoLayout.computeOrthogonalBusPath(fromRect, toRect, { busY, laneOffset: edge?.laneOffset || 0, radius: 8 });
+    }
+    return computeBezierPoints(fromNode, toNode, edge?.curveOffset || 0);
+  }
+
+  function positionEdgeLabels(nodeMap) {
+    const router = window.TunLinkTopoRouter;
+    if (!router || typeof router.placeEdgeLabelAvoidingObstacles !== 'function') return;
+    const allNodeRects = [];
+    nodeMap.forEach((n) => allNodeRects.push(getNodeRect(n)));
+    const allWireSegments = [];
+    state.edgeEls.forEach((rec) => {
+      const segs = rec.pts?.segments;
+      if (Array.isArray(segs)) {
+        for (let i = 0; i < segs.length; i++) allWireSegments.push(segs[i]);
+      }
+    });
+    const placedLabels = [];
+    state.edgeEls.forEach((rec) => {
+      if (!rec.labelEl) return;
+      const segs = rec.pts?.segments || [];
+      if (segs.length === 0) {
+        rec.labelEl.style.left = `${(rec.pts?.midX || 0).toFixed(1)}px`;
+        rec.labelEl.style.top = `${(rec.pts?.midY || 0).toFixed(1)}px`;
+        return;
+      }
+      const labelW = Math.min(210, rec.labelEl.offsetWidth || 148);
+      const labelH = rec.labelEl.offsetHeight || 24;
+      const placed = router.placeEdgeLabelAvoidingObstacles({
+        segments: segs,
+        labelW,
+        labelH,
+        obstacles: allNodeRects,
+        wireSegments: allWireSegments,
+        placedLabels
+      });
+      rec.labelEl.style.left = `${placed.x.toFixed(1)}px`;
+      rec.labelEl.style.top = `${placed.y.toFixed(1)}px`;
+      placedLabels.push(placed.rect);
+    });
+  }
+
   function buildBundledEdgePaths(nodeMap) {
     const out = new Map();
     const layout = window.TunLinkTopoLayout;
@@ -1239,6 +1300,34 @@
         });
       }
     }
+    const router = window.TunLinkTopoRouter;
+    if (router && typeof router.routeOrthogonalAvoidingObstacles === 'function') {
+      const allRects = [];
+      nodeMap.forEach((n, id) => allRects.push({ id, rect: getNodeRect(n) }));
+      let rerouteLane = 0;
+      for (const ed of state.edges) {
+        const fn = nodeMap.get(ed.from);
+        const tn = nodeMap.get(ed.to);
+        if (!fn || !tn) continue;
+        const obstacles = [];
+        for (let i = 0; i < allRects.length; i++) {
+          if (allRects[i].id !== ed.from && allRects[i].id !== ed.to) obstacles.push(allRects[i].rect);
+        }
+        const preferred = out.get(ed.id) || computeRawEdgePath(fn, tn, ed);
+        const routed = router.routeOrthogonalAvoidingObstacles({
+          fromRect: getNodeRect(fn),
+          toRect: getNodeRect(tn),
+          obstacles,
+          preferredPath: preferred,
+          pad: 10,
+          laneIndex: rerouteLane,
+          laneStep: 9,
+          radius: 8
+        });
+        if (routed && routed.rerouted) rerouteLane += 1;
+        out.set(ed.id, routed);
+      }
+    }
     return out;
   }
 
@@ -1246,15 +1335,7 @@
     if (bundledPaths && edge && bundledPaths.has(edge.id)) {
       return bundledPaths.get(edge.id);
     }
-    const fromRect = getNodeRect(fromNode);
-    const toRect = getNodeRect(toNode);
-    if (window.TunLinkTopoLayout && typeof window.TunLinkTopoLayout.computeOrthogonalBusPath === 'function') {
-      const busY = (fromNode.kind === 'hub' || fromNode.isBrain) && !toNode.compactChild && state.busLanes?.topToMidY
-        ? state.busLanes.topToMidY
-        : undefined;
-      return window.TunLinkTopoLayout.computeOrthogonalBusPath(fromRect, toRect, { busY, laneOffset: edge?.laneOffset || 0, radius: 8 });
-    }
-    return computeBezierPoints(fromNode, toNode, edge?.curveOffset || 0);
+    return computeRawEdgePath(fromNode, toNode, edge);
   }
 
   function syncEdgePositions() {
@@ -1278,6 +1359,7 @@
         rec.labelEl.style.top = `${pts.midY.toFixed(1)}px`;
       }
     }
+    positionEdgeLabels(nodeMap);
   }
 
   function renderDOM() {
@@ -1307,6 +1389,8 @@
       svgActive.innerHTML = '';
     }
     nodesLayer.innerHTML = '';
+    const labelsLayer = ensureLabelsLayer();
+    if (labelsLayer) labelsLayer.innerHTML = '';
     state.nodeEls.clear();
     state.edgeEls.clear();
 
@@ -1387,7 +1471,7 @@
         }
         lbl.style.left = `${pts.midX.toFixed(1)}px`;
         lbl.style.top = `${pts.midY.toFixed(1)}px`;
-        nodesLayer.appendChild(lbl);
+        (labelsLayer || nodesLayer).appendChild(lbl);
         rec.labelEl = lbl;
       }
 

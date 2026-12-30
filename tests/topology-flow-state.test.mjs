@@ -476,3 +476,86 @@ describe('public/topology-layout.js tiered grid & flat SVG icons', () => {
     }
   });
 });
+
+describe('public/topology-router.js obstacle avoidance & smart edge labels', () => {
+  function loadRouter() {
+    const code = fs.readFileSync(path.resolve('public/topology-router.js'), 'utf8');
+    const ctx = { window: {}, globalThis: {} };
+    vm.runInNewContext(code, ctx);
+    return ctx.globalThis.TunLinkTopoRouter;
+  }
+
+  it('reroutes same-row peer-to-peer wire around 3 intermediate machine cards', () => {
+    const { routeOrthogonalAvoidingObstacles, pathIntersectsAnyRect } = loadRouter();
+    const fromRect = { x: 300, y: 360, w: 216, h: 96 }; // tungstalker-ubuntu24
+    const obstacles = [
+      { x: 548, y: 360, w: 216, h: 96 }, // DESKTOP
+      { x: 796, y: 360, w: 216, h: 96 }, // SM-M307F
+      { x: 1044, y: 360, w: 216, h: 96 } // SM-A566B
+    ];
+    const toRect = { x: 1292, y: 360, w: 216, h: 96 }; // Quangs-Mac-Mini
+
+    const routed = routeOrthogonalAvoidingObstacles({ fromRect, toRect, obstacles, pad: 10, laneIndex: 0, radius: 8 });
+    assert.equal(routed.rerouted, true);
+    assert.ok(routed.d.startsWith('M '));
+    assert.equal(pathIntersectsAnyRect(routed.segments, obstacles), false);
+  });
+
+  it('automatically reroutes when a card is dragged across a wire or blocks simple channels', () => {
+    const { routeOrthogonalAvoidingObstacles, pathIntersectsAnyRect } = loadRouter();
+    const hubRect = { x: 344, y: 48, w: 216, h: 96 };
+    const workerRect = { x: 344, y: 320, w: 216, h: 96 };
+    // Drag 1 card right onto the straight path between Hub and Worker
+    const draggedOne = [{ x: 360, y: 185, w: 216, h: 96 }];
+    const r1 = routeOrthogonalAvoidingObstacles({ fromRect: hubRect, toRect: workerRect, obstacles: draggedOne, pad: 10 });
+    assert.equal(pathIntersectsAnyRect(r1.segments, draggedOne), false);
+
+    // Drag 2 staggered cards creating a tighter maze
+    const draggedTwo = [
+      { x: 330, y: 175, w: 216, h: 80 },
+      { x: 575, y: 175, w: 216, h: 80 }
+    ];
+    const r2 = routeOrthogonalAvoidingObstacles({ fromRect: hubRect, toRect: workerRect, obstacles: draggedTwo, pad: 10 });
+    assert.equal(pathIntersectsAnyRect(r2.segments, draggedTwo), false);
+  });
+
+  it('places active task labels above electric wires without overlapping cards, wires, or other labels', () => {
+    const { placeEdgeLabelAvoidingObstacles, rectIntersectsRect, pathIntersectsAnyRect } = loadRouter();
+    const obstacles = [
+      { x: 300, y: 100, w: 216, h: 96 },
+      { x: 650, y: 100, w: 216, h: 96 },
+      { x: 470, y: 260, w: 216, h: 96 }
+    ];
+    const wire1 = [{ x1: 516, y1: 148, x2: 650, y2: 148 }];
+    const wire2 = [{ x1: 516, y1: 162, x2: 880, y2: 162 }];
+    const allWires = [...wire1, ...wire2];
+    const placedLabels = [];
+
+    for (const segs of [wire1, wire2]) {
+      const placed = placeEdgeLabelAvoidingObstacles({
+        segments: segs,
+        labelW: 132,
+        labelH: 24,
+        obstacles,
+        wireSegments: allWires,
+        placedLabels
+      });
+      for (const obs of obstacles) {
+        assert.equal(rectIntersectsRect(placed.rect, obs), false, 'label must not overlap any node card');
+      }
+      for (const prev of placedLabels) {
+        assert.equal(rectIntersectsRect(placed.rect, prev), false, 'label must not overlap another label');
+      }
+      assert.equal(pathIntersectsAnyRect(allWires, [placed.rect]), false, 'label must not sit over electric wires');
+      placedLabels.push(placed.rect);
+    }
+  });
+
+  it('keeps .topo-labels-layer above .topo-svg-active with zero drop-shadow filters', () => {
+    const css = fs.readFileSync(path.resolve('public/topology-flow.css'), 'utf8');
+    const activeZ = Number((css.match(/\.topo-svg-active\s*\{[^}]*z-index:\s*(\d+)/) || [])[1]);
+    const labelZ = Number((css.match(/\.topo-labels-layer\s*\{[^}]*z-index:\s*(\d+)/) || [])[1]);
+    assert.ok(activeZ > 0 && labelZ > activeZ, `expected .topo-labels-layer z-index (${labelZ}) > .topo-svg-active (${activeZ})`);
+    assert.equal(/drop-shadow/i.test(css), false);
+  });
+});
