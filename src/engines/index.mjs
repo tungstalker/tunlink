@@ -43,6 +43,7 @@ export {
 } from './mobile-runner-adapter.mjs';
 export {
   DEFAULT_UPSCALE_MODELS,
+  DEFAULT_DETAIL_REFINE_CONFIG,
   classifyResolutionBadge,
   normalizeResolutionTier,
   parseMediaResolutionAndAspect,

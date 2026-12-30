@@ -609,7 +609,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.384';
+let APP_VERSION = '5.25.385';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -12124,7 +12124,7 @@ async function handleRequestInner(req, res) {
       if (swarmHostInfo?.target) {
         try {
           const isUpload = pathname === '/api/chat/attachments/upload';
-          const isMediaBody = isUpload || pathname.endsWith('/frames') || pathname === '/api/chat/send' || pathname === '/api/chat/voice/transcribe';
+          const isMediaBody = isUpload || pathname.endsWith('/frames') || pathname === '/api/chat/send' || pathname === '/api/chat/media-result' || pathname === '/api/chat/voice/transcribe';
           const maxBodyBytes = isUpload ? 105 * 1024 * 1024 : 32 * 1024 * 1024;
           preReadBodyBuf = (req.method !== 'GET' && req.method !== 'HEAD')
             ? await readStreamLimited(req, maxBodyBytes)
@@ -12518,6 +12518,55 @@ async function handleRequestInner(req, res) {
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: err.message });
         }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/media-result') {
+        const body = await readJsonOrPreRead(req, preReadBodyBuf, 64 * 1024 * 1024);
+        const profSlug = profileSessions.resolveActiveProfileFromRequest(req, { body, url });
+        if (!enforceProfileAuth({ req, res, profileSlug: profSlug })) return;
+        let saved = null;
+        if (body?.base64) {
+          try {
+            saved = aiPool.saveGeneratedImageBase64({
+              base64: body.base64,
+              mimeType: body.mimeType || 'image/png'
+            });
+          } catch (err) {
+            return sendJson(res, 400, { ok: false, error: err?.message || 'Không lưu được file media trên Hub.' });
+          }
+        }
+        const scopedConvs = swarm.getConversations({ profileSlug: profSlug, profileId: profSlug });
+        const reqConvId = String(body?.conversationId || '').trim();
+        const targetConvId = (reqConvId && reqConvId !== '__new__')
+          ? reqConvId
+          : (scopedConvs.find((c) => !c.archived)?.id || scopedConvs[0]?.id || 'conv-default');
+        const mediaUrl = saved?.imageUrl || String(body?.mediaUrl || '').trim();
+        const rawText = String(body?.text || '').trim();
+        const finalText = rawText
+          ? rawText.replace(/__MEDIA_URL__/g, mediaUrl)
+          : (mediaUrl ? `![Media](${mediaUrl})` : '');
+        const meta = {
+          ...(body?.meta && typeof body.meta === 'object' ? body.meta : {}),
+          status: 'done',
+          mediaUrl,
+          persistedOnHub: true
+        };
+        const msg = swarm.appendChat({
+          conversationId: targetConvId,
+          profileSlug: profSlug,
+          role: 'assistant',
+          sender: String(body?.sender || `🤖 ${config.nodeName || 'ComfyUI'}`),
+          text: finalText,
+          meta
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          persistedOnHub: true,
+          conversationId: targetConvId,
+          imageUrl: mediaUrl,
+          fileName: saved?.fileName || body?.fileName || '',
+          message: msg
+        });
       }
 
       if (req.method === 'POST' && pathname === '/api/chat/conversations/move') {

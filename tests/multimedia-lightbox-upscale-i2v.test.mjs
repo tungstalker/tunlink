@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_DETAIL_REFINE_CONFIG,
   classifyResolutionBadge,
   parseMediaResolutionAndAspect,
   computeTargetDimsFromSource,
@@ -12,7 +13,13 @@ import {
   buildWan22I2vWorkflow,
   planDualGpuMediaExecution
 } from '../src/engines/index.mjs';
-import { buildComfyWorkflow } from '../src/image-engine.mjs';
+import {
+  getImageModelPreset,
+  buildComfyWorkflow,
+  translatePromptForImageGen,
+  enhancePromptForPhotorealism,
+  PHOTOREALISM_ENHANCER_SUFFIX
+} from '../src/image-engine.mjs';
 import { handleImageMediaRoutes } from '../src/routes/index.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -239,4 +246,132 @@ test('Chat AI UI wires full-screen Lightbox, zoom, dimensions/tier badge, inline
   assert.match(chatJs, /<video class="md-video-player"/);
   assert.match(chatJs, /naturalWidth/);
   assert.match(chatJs, /ev\.key === 'Escape'/);
+  assert.match(chatJs, /setLightboxActionsLocked/);
+  assert.match(chatJs, /resolveActiveConversationIdForMedia/);
+  assert.match(chatJs, /Đã upscale xong ảnh/);
+  assert.match(chatCss, /\.lb-status\.is-loading/);
+  assert.match(chatCss, /\.lb-status\.is-success/);
+  assert.match(chatCss, /\.lb-status\.is-error/);
+  assert.match(chatCss, /\.toast\.is-success/);
+});
+
+test('Z-Image-Turbo tuned defaults, Auto Prompt Enhancer, and Img2Img Detail Refine pass (<=2048px VRAM safe)', async () => {
+  const zPreset = getImageModelPreset('z-image-turbo-int8');
+  assert.ok(zPreset.steps >= 8 && zPreset.steps <= 9, `expected steps 8..9, got ${zPreset.steps}`);
+  assert.ok(zPreset.cfg >= 1.0 && zPreset.cfg <= 1.5, `expected cfg 1.0..1.5, got ${zPreset.cfg}`);
+
+  // Workflow uses CLIPTextEncode negative prompt when cfg > 1.05
+  const baseWf = buildComfyWorkflow({ presetId: 'z-image-turbo-int8', prompt: 'portrait of young woman' });
+  assert.equal(baseWf['6'].class_type, 'CLIPTextEncode');
+  assert.match(baseWf['6'].inputs.text, /distorted face/);
+
+  // Auto Prompt Enhancer enriches Vietnamese prompt with photographic realism cues, leaves anime intact
+  const enhanced = await translatePromptForImageGen('Tạo ảnh chân dung cô gái tại quán cà phê Sài Gòn ánh đèn vàng ấm', {
+    translateFn: async () => { throw new Error('LLM busy'); }
+  });
+  assert.match(enhanced, /photorealistic candid photography/i);
+  assert.match(enhanced, /sharp natural facial features/i);
+  assert.match(enhanced, /realistic skin texture/i);
+  assert.match(enhanced, /35mm lens/i);
+  assert.equal(enhancePromptForPhotorealism('cute anime girl with cat ears', { originalPrompt: 'vẽ anime cô gái' }), 'cute anime girl with cat ears');
+  assert.ok(PHOTOREALISM_ENHANCER_SUFFIX.includes('35mm lens'));
+
+  // Img2Img Detail Refine pass on 4K upscale caps VAEEncode stage at <=2048px and uses low denoise/steps/cfg
+  const refineWf = buildStandaloneUpscaleWorkflow({
+    inputImageName: 'src.png',
+    upscaleModelName: '4x-UltraSharp.pth',
+    targetWidth: 3840,
+    targetHeight: 2160,
+    detailRefine: {
+      unetFile: 'z_image_turbo_int8_convrot.safetensors',
+      clipFile: 'qwen_3_4b_fp8_mixed.safetensors',
+      vaeFile: 'ae.safetensors',
+      prompt: enhanced,
+      ...DEFAULT_DETAIL_REFINE_CONFIG
+    }
+  });
+  const nodes = Object.values(refineWf);
+  const classTypes = nodes.map((n) => n.class_type);
+  assert.ok(classTypes.includes('UpscaleModelLoader'));
+  assert.ok(classTypes.includes('ImageUpscaleWithModel'));
+  assert.ok(classTypes.includes('VAEEncode'));
+  assert.ok(classTypes.includes('KSampler'));
+  assert.ok(classTypes.includes('VAEDecode'));
+  assert.equal(classTypes.filter((t) => t === 'SaveImage').length, 1);
+
+  const scaleNodes = nodes.filter((n) => n.class_type === 'ImageScale');
+  assert.equal(scaleNodes.length, 2, 'must scale to 2K refine stage then final 4K target');
+  assert.ok(Math.max(scaleNodes[0].inputs.width, scaleNodes[0].inputs.height) <= 2048, 'Img2Img refine stage must be capped <=2048px for 12GB VRAM safety');
+  assert.equal(scaleNodes[1].inputs.width, 3840);
+  assert.equal(scaleNodes[1].inputs.height, 2160);
+
+  const kNode = nodes.find((n) => n.class_type === 'KSampler');
+  assert.ok(kNode.inputs.denoise >= 0.25 && kNode.inputs.denoise <= 0.30, `denoise out of range: ${kNode.inputs.denoise}`);
+  assert.ok(kNode.inputs.steps >= 4 && kNode.inputs.steps <= 6, `steps out of range: ${kNode.inputs.steps}`);
+  assert.ok(kNode.inputs.cfg >= 1.0 && kNode.inputs.cfg <= 1.2, `cfg out of range: ${kNode.inputs.cfg}`);
+});
+
+test('handleImageMediaRoutes durably syncs upscale/I2V message to Hub POST /api/chat/media-result with conversationId', async () => {
+  const pngB64 = makePngHeader(1024, 1024).toString('base64');
+  const syncCalls = [];
+  const res = { statusCode: 0, body: null };
+
+  const handled = await handleImageMediaRoutes(
+    { method: 'POST' },
+    res,
+    {
+      phase: 'auth',
+      pathname: '/api/image-engine/upscale',
+      config: { nodeId: 'u3080', nodeName: 'TunU3080' },
+      readJsonBody: async () => ({
+        imageBase64: pngB64,
+        targetResolution: '8K',
+        conversationId: 'conv-persist-42',
+        profileSlug: 'default',
+        appendToChat: true
+      }),
+      localImageEngine: {
+        getSummary: async () => ({ installed: true, installedPresets: ['z-image-turbo-int8'] }),
+        upscaleImage: async () => ({
+          ok: true,
+          base64: pngB64,
+          mimeType: 'image/png',
+          model: '4x-UltraSharp.pth',
+          detailRefined: true,
+          width: 8192,
+          height: 8192,
+          resolutionBadge: '8K'
+        })
+      },
+      getSwarmHostProxyTarget: () => ({ target: { nodeId: 'hub-1', nodeName: 'Hub' } }),
+      peerFetch: async (_target, urlPath, opts) => {
+        const payload = JSON.parse(opts.body);
+        syncCalls.push({ urlPath, payload });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            persistedOnHub: true,
+            conversationId: payload.conversationId,
+            imageUrl: '/api/ai-pool/images/hub_8k_persisted.png',
+            fileName: 'hub_8k_persisted.png',
+            message: { id: 'msg-hub-8k', conversationId: payload.conversationId }
+          })
+        };
+      },
+      aiPool: { saveGeneratedImageBase64: () => ({ imageUrl: '/api/ai-pool/images/local_8k.png', fileName: 'local_8k.png' }) },
+      sendJson: (r, status, payload) => { r.statusCode = status; r.body = payload; }
+    }
+  );
+
+  assert.equal(handled, true);
+  assert.equal(res.statusCode, 200);
+  assert.equal(syncCalls.length, 1);
+  assert.equal(syncCalls[0].urlPath, '/api/chat/media-result');
+  assert.equal(syncCalls[0].payload.conversationId, 'conv-persist-42');
+  assert.equal(res.body.persistedOnHub, true);
+  assert.equal(res.body.conversationId, 'conv-persist-42');
+  assert.equal(res.body.imageUrl, '/api/ai-pool/images/hub_8k_persisted.png');
+  assert.equal(res.body.detailRefined, true);
 });

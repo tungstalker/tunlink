@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { OS_DISK_HARD_CAP_PERCENT } from './disk-watch.mjs';
 import { buildMacExecEnv, stripMacQuarantine, detectMacMetalCapability } from './macos-node.mjs';
 import {
+  DEFAULT_DETAIL_REFINE_CONFIG,
   classifyResolutionBadge,
   parseMediaResolutionAndAspect,
   readImageDimensionsFromBuffer,
@@ -33,8 +34,8 @@ export const IMAGE_MODEL_PRESETS = Object.freeze([
     vramLabel: '~6–8 GB VRAM',
     requiredVramMb: 7500,
     totalSizeGb: 12.14,
-    steps: 8,
-    cfg: 1.0,
+    steps: 9,
+    cfg: 1.2,
     sampler: 'res_multistep',
     scheduler: 'simple',
     clipType: 'lumina2',
@@ -428,8 +429,24 @@ export function buildExtraModelPathsYaml(paths) {
   ].join('\n');
 }
 
+export const PHOTOREALISM_ENHANCER_SUFFIX = 'photorealistic candid photography, sharp natural facial features, realistic skin texture, natural lighting, 35mm lens, high detail';
+export const DEFAULT_NEGATIVE_PHOTO_PROMPT = 'blurry, out of focus, distorted face, asymmetrical eyes, deformed fingers, oversaturated, neon color burn, plastic skin, wax figure, lowres, jpeg artifacts, watermark, text';
+export const NON_PHOTO_STYLE_RE = /\b(anime|manga|cartoon|chibi|pixel\s*art|watercolor|oil\s*painting|sketch|line\s*art|comic|vector|svg|3d\s*render|low\s*poly|isometric|tranh\s*vẽ|hoạt\s*hình)\b/i;
+
 const VI_SCENE_DICT = [
-  [/buổi chiều hoàng hôn yên bình/gi, 'peaceful golden afternoon sunset over a calm horizon, warm soft sunlight, serene atmosphere, gentle clouds, ultra detailed photography'],
+  [/buổi chiều hoàng hôn yên bình/gi, 'peaceful golden afternoon sunset over a calm horizon, warm soft sunlight, serene atmosphere, gentle clouds'],
+  [/quán cà phê|cà phê/gi, 'cozy coffee shop cafe'],
+  [/sài gòn/gi, 'Saigon Ho Chi Minh City'],
+  [/hà nội/gi, 'Hanoi'],
+  [/đà lạt/gi, 'Da Lat misty highlands'],
+  [/mưa nhẹ/gi, 'light soft rain with wet street reflections'],
+  [/ánh đèn vàng ấm/gi, 'warm golden tungsten ambient lights'],
+  [/buổi tối/gi, 'evening night atmosphere'],
+  [/điện ảnh/gi, 'cinematic film look'],
+  [/chân dung/gi, 'natural portrait'],
+  [/khuôn mặt/gi, 'expressive face'],
+  [/đường phố/gi, 'vibrant street scene'],
+  [/nước cocktail|cocktail/gi, 'artisanal craft cocktail glass'],
   [/hoàng hôn/gi, 'golden hour sunset'],
   [/bình minh/gi, 'serene sunrise morning light'],
   [/buổi chiều/gi, 'warm afternoon light'],
@@ -449,7 +466,7 @@ const VI_SCENE_DICT = [
   [/mưa/gi, 'soft rain reflections'],
   [/tuyết/gi, 'snowy winter landscape'],
   [/tranh vẽ|vẽ/gi, 'digital illustration artwork'],
-  [/chân thực|ảnh thật/gi, 'photorealistic cinematic photography'],
+  [/chân thực|ảnh thật/gi, 'photorealistic'],
   [/tạo ảnh|vẽ ảnh/gi, '']
 ];
 
@@ -457,27 +474,39 @@ function hasVietnameseText(text = '') {
   return /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(String(text || ''));
 }
 
-export async function translatePromptForImageGen(rawPrompt = '', { translateFn = null } = {}) {
+export function enhancePromptForPhotorealism(englishPrompt = '', { originalPrompt = '' } = {}) {
+  const clean = String(englishPrompt || '').replace(/\s{2,}/g, ' ').trim();
+  if (!clean) return PHOTOREALISM_ENHANCER_SUFFIX;
+  if (NON_PHOTO_STYLE_RE.test(originalPrompt) || NON_PHOTO_STYLE_RE.test(clean)) return clean;
+  if (/photorealistic candid photography/i.test(clean)) return clean;
+  return `${clean.replace(/[.,;:\s]+$/g, '')}, ${PHOTOREALISM_ENHANCER_SUFFIX}`.slice(0, 760);
+}
+
+export async function translatePromptForImageGen(rawPrompt = '', { translateFn = null, enhance = true } = {}) {
   const clean = String(rawPrompt || '').trim();
   if (!clean) return '';
-  if (!hasVietnameseText(clean)) return clean;
-  if (typeof translateFn === 'function') {
-    try {
-      const translated = String(await translateFn(clean) || '').trim();
-      if (translated && translated.length >= 4 && !hasVietnameseText(translated)) {
-        return translated.slice(0, 600);
+  let base = clean;
+  if (hasVietnameseText(clean)) {
+    let translated = '';
+    if (typeof translateFn === 'function') {
+      try {
+        const res = String(await translateFn(clean) || '').trim();
+        if (res && res.length >= 4 && !hasVietnameseText(res)) {
+          translated = res.slice(0, 600);
+        }
+      } catch {}
+    }
+    if (translated) {
+      base = translated;
+    } else {
+      let fallback = clean;
+      for (const [re, rep] of VI_SCENE_DICT) {
+        fallback = fallback.replace(re, rep);
       }
-    } catch {}
+      base = fallback.replace(/\s{2,}/g, ' ').replace(/^[,\s]+|[,\s]+$/g, '').trim() || clean;
+    }
   }
-  let fallback = clean;
-  for (const [re, rep] of VI_SCENE_DICT) {
-    fallback = fallback.replace(re, rep);
-  }
-  fallback = fallback.replace(/\s{2,}/g, ' ').trim();
-  if (fallback === clean || hasVietnameseText(fallback)) {
-    return `${fallback}, photorealistic, high detail, balanced lighting, natural colors`;
-  }
-  return fallback;
+  return enhance !== false ? enhancePromptForPhotorealism(base, { originalPrompt: clean }) : base;
 }
 
 export function buildComfyWorkflow({
@@ -723,10 +752,15 @@ export function buildComfyWorkflow({
       class_type: 'CLIPTextEncode',
       inputs: { text: prompt, clip: ['3', 0] }
     },
-    '6': {
-      class_type: 'ConditioningZeroOut',
-      inputs: { conditioning: ['5', 0] }
-    },
+    '6': effCfg > 1.05
+      ? {
+          class_type: 'CLIPTextEncode',
+          inputs: { text: negativePrompt || DEFAULT_NEGATIVE_PHOTO_PROMPT, clip: ['3', 0] }
+        }
+      : {
+          class_type: 'ConditioningZeroOut',
+          inputs: { conditioning: ['5', 0] }
+        },
     '7': {
       class_type: 'EmptySD3LatentImage',
       inputs: { width: w, height: h, batch_size: 1 }
@@ -1602,6 +1636,9 @@ export class LocalImageEngineManager {
     targetResolution = '4K',
     targetWidth = 0,
     targetHeight = 0,
+    prompt = '',
+    negativePrompt = '',
+    enableDetailRefine = true,
     dataDir = '',
     fetchFn = fetch,
     queryGpusFn = queryNvidiaGpus,
@@ -1657,12 +1694,27 @@ export class LocalImageEngineManager {
       mimeType,
       fetchFn
     });
+    const zPreset = getImageModelPreset('z-image-turbo-int8');
+    const zInstalled = this.listPresetStatuses(paths).some((p) => p.id === 'z-image-turbo-int8' && p.installed);
+    const detailRefine = (enableDetailRefine !== false && zInstalled && zPreset)
+      ? {
+          unetFile: zPreset.files.find((f) => f.role === 'unet')?.fileName || '',
+          clipFile: zPreset.files.find((f) => f.role === 'clip')?.fileName || '',
+          vaeFile: zPreset.files.find((f) => f.role === 'vae')?.fileName || '',
+          clipType: zPreset.clipType || 'lumina2',
+          prompt: enhancePromptForPhotorealism(String(prompt || 'high resolution detailed photograph')),
+          negativePrompt: negativePrompt || DEFAULT_NEGATIVE_PHOTO_PROMPT,
+          ...DEFAULT_DETAIL_REFINE_CONFIG
+        }
+      : null;
+
     const workflow = buildStandaloneUpscaleWorkflow({
       inputImageName: uploadedName,
       upscaleModelName,
       targetWidth: dimsPlan.gpuTargetWidth,
       targetHeight: dimsPlan.gpuTargetHeight,
-      filenamePrefix: `tunlink-upscale-${dimsPlan.resolutionTier.toLowerCase()}`
+      filenamePrefix: `tunlink-upscale-${dimsPlan.resolutionTier.toLowerCase()}`,
+      detailRefine
     });
     const { buf: gpuBuf, imageMeta, promptId } = await this._submitAndWaitComfy({
       port,
@@ -1673,6 +1725,7 @@ export class LocalImageEngineManager {
 
     let finalBuf = gpuBuf;
     let upscalePipeline = upscaleModelName ? `comfy:${upscaleModelName}` : 'comfy:lanczos';
+    if (detailRefine) upscalePipeline = `${upscalePipeline}+img2img-refine(${detailRefine.denoise})`;
     if (dimsPlan.needsCpu8kStage) {
       const cpuRes = await upscaleImageCpuSafe({
         inputBuffer: gpuBuf,
@@ -1694,6 +1747,7 @@ export class LocalImageEngineManager {
       mode: 'local-comfyui-upscale',
       providerName: 'Local ComfyUI Upscale',
       model: upscaleModelName || 'lanczos',
+      detailRefined: Boolean(detailRefine),
       fileName: imageMeta.filename,
       mimeType: 'image/png',
       base64: finalBuf.toString('base64'),

@@ -5182,11 +5182,43 @@ html[data-theme="light"] .msg-retry-btn {
   font-size: 0.76rem;
 }
 .lb-status {
-  padding: 7px 14px;
-  font-size: 0.78rem;
-  border-top: 1px solid rgba(148, 163, 184, 0.16);
-  background: rgba(15, 23, 42, 0.88);
+  padding: 8px 14px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(15, 23, 42, 0.9);
   color: #cbd5e1;
+}
+.lb-status.is-loading {
+  background: linear-gradient(90deg, rgba(30, 64, 175, 0.35), rgba(14, 116, 144, 0.45), rgba(30, 64, 175, 0.35));
+  background-size: 200% 100%;
+  animation: lbShimmer 1.6s linear infinite;
+  border-top-color: rgba(56, 189, 248, 0.5);
+  color: #bae6fd;
+}
+.lb-status.is-success {
+  background: rgba(6, 78, 59, 0.65);
+  border-top-color: rgba(16, 185, 129, 0.7);
+  color: #a7f3d0;
+}
+.lb-status.is-error {
+  background: rgba(127, 29, 29, 0.72);
+  border-top-color: rgba(248, 113, 113, 0.75);
+  color: #fecaca;
+}
+@keyframes lbShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.toast.is-success {
+  background: rgba(6, 78, 59, 0.96) !important;
+  border-color: rgba(16, 185, 129, 0.8) !important;
+  color: #ecfdf5 !important;
+}
+.toast.is-error {
+  background: rgba(127, 29, 29, 0.96) !important;
+  border-color: rgba(248, 113, 113, 0.85) !important;
+  color: #fef2f2 !important;
 }
 .tl-sr-file-input {
   position: fixed;

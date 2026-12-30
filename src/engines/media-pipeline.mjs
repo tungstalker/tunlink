@@ -12,6 +12,15 @@ const execFileAsync = promisify(execFile);
 
 export const DEFAULT_UPSCALE_MODELS = Object.freeze(['4x-UltraSharp.pth', 'RealESRGAN_x4plus.pth']);
 
+export const DEFAULT_DETAIL_REFINE_CONFIG = Object.freeze({
+  denoise: 0.28,
+  steps: 5,
+  cfg: 1.15,
+  maxRefineLongEdge: 2048,
+  sampler: 'res_multistep',
+  scheduler: 'simple'
+});
+
 const BASE_IMAGE_DIMS = Object.freeze({
   '1:1': { width: 1024, height: 1024 },
   '16:9': { width: 1344, height: 768 },
@@ -246,11 +255,14 @@ export function appendUpscaleNodesToWorkflow(
     targetWidth = 2048,
     targetHeight = 2048,
     filenamePrefix = 'tunlink-upscaled',
-    saveNodeId = ''
+    saveNodeId = '',
+    detailRefine = null
   } = {}
 ) {
   const nextId = nextNodeIdFactory(workflow);
   if (saveNodeId && workflow[saveNodeId]) delete workflow[saveNodeId];
+  const outW = roundEven(targetWidth, 2048);
+  const outH = roundEven(targetHeight, 2048);
 
   let imgRef = [String(sourceImageNodeId), 0];
   if (upscaleModelName) {
@@ -267,14 +279,87 @@ export function appendUpscaleNodesToWorkflow(
     imgRef = [upscaleId, 0];
   }
 
+  const canRefine = Boolean(
+    detailRefine && detailRefine.unetFile && detailRefine.clipFile && detailRefine.vaeFile
+  );
+  if (canRefine) {
+    // Cap Img2Img refine pass at <= 2048px long edge (multiples of 16) for 12GB VRAM safety on RTX 3080
+    const maxEdge = Math.min(2048, Math.max(1024, Number(detailRefine.maxRefineLongEdge) || DEFAULT_DETAIL_REFINE_CONFIG.maxRefineLongEdge));
+    const scaleFactor = Math.min(1, maxEdge / Math.max(outW, outH));
+    const refW = Math.max(256, Math.round((outW * scaleFactor) / 16) * 16);
+    const refH = Math.max(256, Math.round((outH * scaleFactor) / 16) * 16);
+
+    const refScaleId = nextId();
+    workflow[refScaleId] = {
+      class_type: 'ImageScale',
+      inputs: { image: imgRef, upscale_method: 'lanczos', width: refW, height: refH, crop: 'disabled' }
+    };
+    const unetId = nextId();
+    const auraId = nextId();
+    const clipId = nextId();
+    const vaeId = nextId();
+    const posId = nextId();
+    const negId = nextId();
+    const vaeEncId = nextId();
+    const kId = nextId();
+    const vaeDecId = nextId();
+
+    const effDenoise = Math.max(0.15, Math.min(0.45, Number(detailRefine.denoise) || DEFAULT_DETAIL_REFINE_CONFIG.denoise));
+    const effSteps = Math.max(3, Math.min(12, Math.round(Number(detailRefine.steps) || DEFAULT_DETAIL_REFINE_CONFIG.steps)));
+    const effCfg = Math.max(1.0, Math.min(2.0, Number(detailRefine.cfg) || DEFAULT_DETAIL_REFINE_CONFIG.cfg));
+    const effSeed = detailRefine.seed !== undefined && detailRefine.seed !== null && Number.isFinite(Number(detailRefine.seed))
+      ? Math.floor(Number(detailRefine.seed))
+      : Math.floor(Math.random() * 2147483647);
+
+    workflow[unetId] = { class_type: 'UNETLoader', inputs: { unet_name: detailRefine.unetFile, weight_dtype: 'default' } };
+    workflow[auraId] = { class_type: 'ModelSamplingAuraFlow', inputs: { model: [unetId, 0], shift: 3.0 } };
+    workflow[clipId] = { class_type: 'CLIPLoader', inputs: { clip_name: detailRefine.clipFile, type: detailRefine.clipType || 'lumina2' } };
+    workflow[vaeId] = { class_type: 'VAELoader', inputs: { vae_name: detailRefine.vaeFile } };
+    workflow[posId] = { class_type: 'CLIPTextEncode', inputs: { text: String(detailRefine.prompt || 'photorealistic candid photography, sharp natural facial features, realistic skin texture, natural lighting'), clip: [clipId, 0] } };
+    workflow[negId] = { class_type: 'CLIPTextEncode', inputs: { text: String(detailRefine.negativePrompt || 'blurry, distorted face, asymmetrical eyes, plastic skin, oversaturated, color burn, lowres, watermark'), clip: [clipId, 0] } };
+    workflow[vaeEncId] = { class_type: 'VAEEncode', inputs: { pixels: [refScaleId, 0], vae: [vaeId, 0] } };
+    workflow[kId] = {
+      class_type: 'KSampler',
+      inputs: {
+        seed: effSeed,
+        steps: effSteps,
+        cfg: effCfg,
+        sampler_name: detailRefine.sampler || DEFAULT_DETAIL_REFINE_CONFIG.sampler,
+        scheduler: detailRefine.scheduler || DEFAULT_DETAIL_REFINE_CONFIG.scheduler,
+        denoise: effDenoise,
+        model: [auraId, 0],
+        positive: [posId, 0],
+        negative: [negId, 0],
+        latent_image: [vaeEncId, 0]
+      }
+    };
+    workflow[vaeDecId] = { class_type: 'VAEDecode', inputs: { samples: [kId, 0], vae: [vaeId, 0] } };
+    imgRef = [vaeDecId, 0];
+
+    if (outW > refW || outH > refH) {
+      const finalScaleId = nextId();
+      workflow[finalScaleId] = {
+        class_type: 'ImageScale',
+        inputs: { image: imgRef, upscale_method: 'lanczos', width: outW, height: outH, crop: 'disabled' }
+      };
+      imgRef = [finalScaleId, 0];
+    }
+    const outSaveId = nextId();
+    workflow[outSaveId] = {
+      class_type: 'SaveImage',
+      inputs: { filename_prefix: filenamePrefix, images: imgRef }
+    };
+    return workflow;
+  }
+
   const scaleId = nextId();
   workflow[scaleId] = {
     class_type: 'ImageScale',
     inputs: {
       image: imgRef,
       upscale_method: 'lanczos',
-      width: roundEven(targetWidth, 2048),
-      height: roundEven(targetHeight, 2048),
+      width: outW,
+      height: outH,
       crop: 'disabled'
     }
   };
@@ -291,7 +376,8 @@ export function buildStandaloneUpscaleWorkflow({
   upscaleModelName = '',
   targetWidth = 2048,
   targetHeight = 2048,
-  filenamePrefix = 'tunlink-upscale'
+  filenamePrefix = 'tunlink-upscale',
+  detailRefine = null
 } = {}) {
   const wf = {
     '1': {
@@ -304,7 +390,8 @@ export function buildStandaloneUpscaleWorkflow({
     upscaleModelName,
     targetWidth,
     targetHeight,
-    filenamePrefix
+    filenamePrefix,
+    detailRefine
   });
 }
 

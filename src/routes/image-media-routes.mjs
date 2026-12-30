@@ -178,6 +178,9 @@ export async function handleImageMediaRoutes(req, res, ctx = {}) {
             targetResolution: body.targetResolution || '4K',
             targetWidth: Number(body.targetWidth) || 0,
             targetHeight: Number(body.targetHeight) || 0,
+            prompt: body.prompt || '',
+            negativePrompt: body.negativePrompt || '',
+            enableDetailRefine: body.enableDetailRefine !== false,
             dataDir
           });
       if (flowId) matrix?.endFlow?.(flowId, { status: 'done', model: result.model });
@@ -276,28 +279,78 @@ export async function handleImageMediaRoutes(req, res, ctx = {}) {
       fs.writeFileSync(workspaceFilePath, Buffer.from(result.base64, 'base64'));
     } catch {}
   }
-  const mediaUrl = saved?.imageUrl || result?.imageUrl || '';
-  const fileName = saved?.fileName || result?.fileName || '';
+  let mediaUrl = saved?.imageUrl || result?.imageUrl || '';
+  let fileName = saved?.fileName || result?.fileName || '';
+  const targetConvId = String(body.conversationId || '').trim();
+  let persistedConvId = targetConvId;
+  let persistedOnHub = false;
+  let appendedMsg = null;
 
-  if (body.appendToChat !== false && body.conversationId && mediaUrl && typeof swarm?.appendChat === 'function') {
+  if (body.appendToChat !== false && (mediaUrl || result?.base64)) {
     const dimsTxt = result.width && result.height ? `${result.width}×${result.height}` : '';
-    const replyText = isAnimate
-      ? `🎬 **Đã tạo video I2V thành công** (\`wan2.2-ti2v-5b\`${dimsTxt ? ` • ${dimsTxt}` : ''}${servedByNodeName ? ` qua **${servedByNodeName}**` : ''}):\n\n[Xem/Tải video I2V](${mediaUrl})`
-      : `✨ **Đã upscale ảnh ${result.resolutionBadge || body.targetResolution || '4K'}** (${dimsTxt || 'HD'} • \`${result.model || '4x-UltraSharp.pth'}\`${servedByNodeName ? ` qua **${servedByNodeName}**` : ''}):\n\n![Upscale ${result.resolutionBadge || body.targetResolution || '4K'}](${mediaUrl})`;
-    swarm.appendChat({
-      conversationId: String(body.conversationId),
-      profileSlug: String(body.profileSlug || 'default'),
-      role: 'assistant',
-      sender: `🤖 ${servedByNodeName || 'ComfyUI'}`,
-      text: replyText,
-      meta: {
-        status: 'done',
-        engine: 'image-gen',
-        model: result.model || '',
-        mediaUrl,
-        resolutionBadge: result.resolutionBadge || (isAnimate ? 'VIDEO' : '')
-      }
-    });
+    const refineNote = result.detailRefined ? ' + Img2Img Detail Refine' : '';
+    const senderLabel = `🤖 ${servedByNodeName || 'ComfyUI'}`;
+    const replyTemplate = isAnimate
+      ? `🎬 **Đã tạo video I2V thành công** (\`wan2.2-ti2v-5b\`${dimsTxt ? ` • ${dimsTxt}` : ''}${servedByNodeName ? ` qua **${servedByNodeName}**` : ''}):\n\n[Xem/Tải video I2V](__MEDIA_URL__)`
+      : `✨ **Đã upscale ảnh ${result.resolutionBadge || body.targetResolution || '4K'}** (${dimsTxt || 'HD'} • \`${result.model || '4x-UltraSharp.pth'}\`${refineNote}${servedByNodeName ? ` qua **${servedByNodeName}**` : ''}):\n\n![Upscale ${result.resolutionBadge || body.targetResolution || '4K'}](__MEDIA_URL__)`;
+    const msgMeta = {
+      status: 'done',
+      engine: 'image-gen',
+      model: result.model || '',
+      resolutionBadge: result.resolutionBadge || (isAnimate ? 'VIDEO' : ''),
+      width: result.width || 0,
+      height: result.height || 0,
+      detailRefined: Boolean(result.detailRefined)
+    };
+
+    const hostProxy = typeof getSwarmHostProxyTarget === 'function' ? getSwarmHostProxyTarget() : null;
+    if (hostProxy?.target && typeof peerFetch === 'function') {
+      try {
+        const syncRes = await peerFetch(hostProxy.target, '/api/chat/media-result', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-tunlink-chat-proxy': '1' },
+          body: JSON.stringify({
+            conversationId: targetConvId,
+            profileSlug: activeProfileId,
+            base64: result.base64 || '',
+            mimeType: result.mimeType || (isAnimate ? 'video/mp4' : 'image/png'),
+            fileName,
+            mediaUrl,
+            text: replyTemplate,
+            sender: senderLabel,
+            meta: msgMeta
+          }),
+          timeoutMs: 30000
+        });
+        const syncData = await syncRes.json().catch(() => ({}));
+        if (syncRes.ok && syncData?.ok) {
+          persistedOnHub = true;
+          persistedConvId = syncData.conversationId || targetConvId;
+          mediaUrl = syncData.imageUrl || mediaUrl;
+          fileName = syncData.fileName || fileName;
+          appendedMsg = syncData.message || null;
+        }
+      } catch {}
+    }
+
+    if (!persistedOnHub && typeof swarm?.appendChat === 'function') {
+      const fallbackConvId = targetConvId
+        || (typeof swarm?.getConversations === 'function'
+          ? (swarm.getConversations({ profileSlug: activeProfileId })?.find((c) => !c.archived)?.id || swarm.getConversations({ profileSlug: activeProfileId })?.[0]?.id || '')
+          : '')
+        || 'conv-default';
+      persistedConvId = fallbackConvId;
+      const finalText = replyTemplate.replace(/__MEDIA_URL__/g, mediaUrl);
+      appendedMsg = swarm.appendChat({
+        conversationId: fallbackConvId,
+        profileSlug: activeProfileId,
+        role: 'assistant',
+        sender: senderLabel,
+        text: finalText,
+        meta: { ...msgMeta, mediaUrl, persistedOnHub: true }
+      });
+      persistedOnHub = true;
+    }
   }
 
   sendJson(res, 200, {
@@ -306,6 +359,9 @@ export async function handleImageMediaRoutes(req, res, ctx = {}) {
     imageUrl: mediaUrl,
     videoUrl: isAnimate ? mediaUrl : undefined,
     fileName,
+    conversationId: persistedConvId,
+    persistedOnHub,
+    message: appendedMsg,
     profileId: activeProfileId,
     workspaceFilePath,
     servedByNodeId,

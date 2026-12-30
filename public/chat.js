@@ -139,13 +139,15 @@ let codeReviewState = {
   error: ''
 };
 
-function showToast(msg) {
+function showToast(msg, variant = '') {
   const el = document.getElementById('toast');
   if (!el) return;
   el.textContent = msg;
-  el.classList.remove('hidden');
+  el.classList.remove('hidden', 'is-success', 'is-error');
+  if (variant === 'success') el.classList.add('is-success');
+  if (variant === 'error') el.classList.add('is-error');
   clearTimeout(window.__t);
-  window.__t = setTimeout(() => el.classList.add('hidden'), 3400);
+  window.__t = setTimeout(() => el.classList.add('hidden'), variant === 'error' ? 4800 : 3600);
 }
 
 function esc(str) {
@@ -4039,14 +4041,30 @@ window.stepChatLightboxZoom = function (delta = 0.25) {
   applyChatLightboxZoom();
 };
 
-function updateLightboxStatus(msg = '') {
+function resolveActiveConversationIdForMedia() {
+  return String(activeConversationId || chatState?.activeConversationId || '').trim();
+}
+
+function setLightboxActionsLocked(locked = false) {
+  const group = document.getElementById('lb-image-only-actions');
+  if (!group) return;
+  group.querySelectorAll('button, input').forEach((el) => {
+    el.disabled = Boolean(locked);
+  });
+}
+
+function updateLightboxStatus(msg = '', state = '') {
   const el = document.getElementById('lb-action-status');
   if (!el) return;
+  el.classList.remove('is-loading', 'is-success', 'is-error');
   if (!msg) {
     el.classList.add('hidden');
     el.textContent = '';
   } else {
     el.classList.remove('hidden');
+    if (state === 'loading' || state === 'success' || state === 'error') {
+      el.classList.add(`is-${state}`);
+    }
     el.textContent = msg;
   }
 }
@@ -4129,17 +4147,20 @@ window.triggerChatMediaUpscale = async function (imageUrl, targetResolution = '4
   if (!imageUrl) return;
   const origTxt = btnEl?.textContent || '';
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = `⏳ ${targetResolution}...`; }
-  updateLightboxStatus(`⏳ Đang upscale ảnh lên ${targetResolution} bằng 4x-UltraSharp...`);
+  setLightboxActionsLocked(true);
+  updateLightboxStatus(`⏳ Đang upscale ảnh ${targetResolution} trên TunU3080 (4x-UltraSharp + Detail Refine)...`, 'loading');
   showToast(`✨ Đang upscale ảnh lên ${targetResolution}...`);
   try {
     const activeProf = typeof getActiveChatMemoryProfile === 'function' ? getActiveChatMemoryProfile() : 'default';
+    const convId = resolveActiveConversationIdForMedia();
     const res = await fetch('/api/image-engine/upscale', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
       body: JSON.stringify({
         imageUrl,
         targetResolution,
-        conversationId: activeConversationId || '',
+        prompt: chatLightboxState.alt || '',
+        conversationId: convId,
         profileSlug: activeProf,
         appendToChat: true
       })
@@ -4147,17 +4168,27 @@ window.triggerChatMediaUpscale = async function (imageUrl, targetResolution = '4
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data?.ok || !data.imageUrl) throw new Error(data?.error || `HTTP ${res.status}`);
     const badge = data.resolutionBadge || targetResolution;
-    const dims = data.width && data.height ? `${data.width}×${data.height}` : badge;
-    updateLightboxStatus(`✅ Upscale ${badge} hoàn tất (${dims}) qua ${data.servedByNodeName || 'ComfyUI'}`);
-    showToast(`✅ Đã upscale ảnh lên ${badge} (${dims})!`);
-    if (document.getElementById('chat-media-lightbox') && !document.getElementById('chat-media-lightbox').classList.contains('hidden')) {
+    const dims = data.width && data.height ? `${data.width} × ${data.height}` : badge;
+    const lbBox = document.getElementById('chat-media-lightbox');
+    if (lbBox && !lbBox.classList.contains('hidden')) {
       window.openChatMediaLightbox(data.imageUrl, `Upscale ${badge} (${dims})`, { kind: 'image' });
+      const dimsEl = document.getElementById('lb-meta-dims');
+      const tierEl = document.getElementById('lb-meta-tier');
+      if (dimsEl) dimsEl.textContent = dims;
+      if (tierEl) {
+        tierEl.textContent = badge;
+        tierEl.className = `lb-badge-tier tier-${badge.toLowerCase()}`;
+        tierEl.classList.remove('hidden');
+      }
+      updateLightboxStatus(`✅ Đã upscale xong ảnh ${badge} (${dims}) qua ${data.servedByNodeName || 'TunU3080'} và lưu vào hội thoại!`, 'success');
     }
-    if (typeof fetchChatState === 'function') fetchChatState();
+    showToast(`✅ Đã upscale xong ảnh ${badge} và lưu vào hội thoại!`, 'success');
+    if (typeof fetchChatState === 'function') await fetchChatState({ force: true });
   } catch (err) {
-    updateLightboxStatus(`❌ Upscale ${targetResolution} lỗi: ${err?.message || ''}`);
-    showToast(`❌ Upscale ${targetResolution} thất bại: ${err?.message || ''}`);
+    updateLightboxStatus(`❌ Upscale ${targetResolution} thất bại: ${err?.message || 'Lỗi không xác định'}`, 'error');
+    showToast(`❌ Upscale ${targetResolution} thất bại: ${err?.message || ''}`, 'error');
   } finally {
+    setLightboxActionsLocked(false);
     if (btnEl) { btnEl.disabled = false; btnEl.textContent = origTxt || `✨ ${targetResolution}`; }
   }
 };
@@ -4166,17 +4197,19 @@ window.triggerChatMediaAnimateI2v = async function (imageUrl, promptHint = '', b
   if (!imageUrl) return;
   const origTxt = btnEl?.textContent || '';
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ I2V...'; }
-  updateLightboxStatus('⏳ Đang tạo Video I2V (Wan 2.2 TI2V-5B) từ frame ảnh này...');
+  setLightboxActionsLocked(true);
+  updateLightboxStatus('⏳ Đang tạo Video I2V (Wan 2.2 TI2V-5B) trên TunU3080...', 'loading');
   showToast('🎬 Đang tạo Video (I2V) bằng Wan 2.2 TI2V-5B...');
   try {
     const activeProf = typeof getActiveChatMemoryProfile === 'function' ? getActiveChatMemoryProfile() : 'default';
+    const convId = resolveActiveConversationIdForMedia();
     const res = await fetch('/api/image-engine/animate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
       body: JSON.stringify({
         imageUrl,
         prompt: String(promptHint || '').trim(),
-        conversationId: activeConversationId || '',
+        conversationId: convId,
         profileSlug: activeProf,
         appendToChat: true
       })
@@ -4184,16 +4217,18 @@ window.triggerChatMediaAnimateI2v = async function (imageUrl, promptHint = '', b
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data?.ok || !(data.videoUrl || data.imageUrl)) throw new Error(data?.error || `HTTP ${res.status}`);
     const videoUrl = data.videoUrl || data.imageUrl;
-    updateLightboxStatus(`✅ Video I2V hoàn tất qua ${data.servedByNodeName || 'ComfyUI'}`);
-    showToast('✅ Đã tạo xong Video I2V (Wan 2.2)!');
-    if (document.getElementById('chat-media-lightbox') && !document.getElementById('chat-media-lightbox').classList.contains('hidden')) {
+    const lbBox = document.getElementById('chat-media-lightbox');
+    if (lbBox && !lbBox.classList.contains('hidden')) {
       window.openChatMediaLightbox(videoUrl, 'Video I2V (Wan 2.2 TI2V-5B)', { kind: 'video' });
+      updateLightboxStatus(`✅ Đã tạo xong Video I2V qua ${data.servedByNodeName || 'TunU3080'} và lưu vào hội thoại!`, 'success');
     }
-    if (typeof fetchChatState === 'function') fetchChatState();
+    showToast('✅ Đã tạo xong Video I2V và lưu vào hội thoại!', 'success');
+    if (typeof fetchChatState === 'function') await fetchChatState({ force: true });
   } catch (err) {
-    updateLightboxStatus(`❌ I2V lỗi: ${err?.message || ''}`);
-    showToast(`❌ Tạo Video I2V thất bại: ${err?.message || ''}`);
+    updateLightboxStatus(`❌ Tạo Video I2V thất bại: ${err?.message || 'Lỗi không xác định'}`, 'error');
+    showToast(`❌ Tạo Video I2V thất bại: ${err?.message || ''}`, 'error');
   } finally {
+    setLightboxActionsLocked(false);
     if (btnEl) { btnEl.disabled = false; btnEl.textContent = origTxt || '🎬 I2V'; }
   }
 };
