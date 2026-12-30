@@ -302,6 +302,15 @@
       renderProfileMenu();
     });
 
+    document.getElementById('btn-chat-header-profile-new')?.addEventListener('click', () => {
+      closeAllMenus();
+      window.location.assign('/memory?create=1');
+    });
+    document.getElementById('btn-chat-header-profile-manage')?.addEventListener('click', () => {
+      closeAllMenus();
+      window.location.assign('/memory');
+    });
+
     document.getElementById('chat-header-swarm-list')?.addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-chat-swarm-id]');
       if (!btn) return;

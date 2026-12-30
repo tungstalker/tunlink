@@ -533,6 +533,7 @@ import { McpMemoryProfileManager, normalizeProfileSlug } from './mcp-memory-prof
 import {
   ProfileSessionManager,
   authorizeProfileAccess,
+  authorizeProfilePasswordChange,
   ensureHostLocalAdminToken,
   filterProfileCookies,
   buildSessionSetCookies
@@ -572,7 +573,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.318';
+let APP_VERSION = '5.25.322';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -3175,22 +3176,62 @@ async function handleProfileActionRoute({ req, res, pathname, basePrefix, body =
     return sendJson(res, 200, { ok: true, profile: slug, locked: true, revokedSlugs }, setCookies.length > 0 ? { 'Set-Cookie': setCookies } : {});
   }
   if (action === 'password') {
-    if (rawProfile.password_hash) {
-      if (!enforceProfileAuth({ req, res, profileSlug: slug, password: String(body.currentPassword || body.password || ''), allowHostLocalBypass: true, isPeerRoute })) {
-        return;
+    const authRes = authorizeProfilePasswordChange({
+      rawProfile,
+      body,
+      webAuth,
+      fallbackEnforce: () => enforceProfileAuth({
+        req,
+        res,
+        profileSlug: slug,
+        password: String(body.currentPassword || body.password || ''),
+        allowHostLocalBypass: true,
+        isPeerRoute
+      })
+    });
+    if (!authRes.ok) {
+      if (!authRes.handledByFallback) {
+        return sendJson(res, authRes.statusCode || 401, {
+          ok: false,
+          code: authRes.code || 'PROFILE_LOCKED',
+          error: authRes.error || 'Không thể đổi mật khẩu profile.'
+        });
       }
+      return;
     }
     const nextPass = String(body.newPassword ?? '');
     const updated = centralMemoryProfiles.setProfilePassword(slug, nextPass);
     profileSessions.lockProfile(slug);
-    const sess = nextPass ? profileSessions.createSession(slug) : null;
-    return sendJson(res, 200, {
-      ok: true,
-      profile: updated,
+    let sess = null;
+    if (nextPass) {
+      const updatedRaw = centralMemoryProfiles.getProfile(slug, { includePrivateHashes: true });
+      const unlocked = profileSessions.unlockProfile({
+        clientId: reqClientId,
+        profile: updatedRaw,
+        password: nextPass
+      });
+      sess = unlocked?.ok ? unlocked : profileSessions.createSession(slug, { clientId: reqClientId });
+    }
+    const setCookies = buildSessionSetCookies({
+      activeSlug: slug,
       token: sess?.token || '',
-      expiresAt: sess?.expiresAt || 0,
-      profiles: centralMemoryProfiles.listProfiles()
+      revokedSlugs: nextPass ? [] : [slug],
+      idleTimeoutMs: sess?.idleTimeoutMs,
+      secure: isSecureCookieRequest(req)
     });
+    return sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        resetViaSwarmPassword: Boolean(authRes.resetViaSwarmPassword),
+        profile: updated,
+        token: sess?.token || '',
+        expiresAt: sess?.expiresAt || 0,
+        profiles: centralMemoryProfiles.listProfiles()
+      },
+      setCookies.length > 0 ? { 'Set-Cookie': setCookies } : {}
+    );
   }
   if (action === 'mcp-token') {
     if (!enforceProfileAuth({ req, res, profileSlug: slug, password: String(body.password || ''), allowHostLocalBypass: true, isPeerRoute })) {

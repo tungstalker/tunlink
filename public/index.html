@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.317</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.322</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -194,7 +194,7 @@
         <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
           <div class="brand-title-row">
-            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.317</span></h1>
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.322</span></h1>
             <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
@@ -225,7 +225,7 @@
                 <div id="header-profile-menu-list" class="swarm-menu-list"></div>
                 <div class="swarm-menu-foot">
                   <button type="button" id="btn-header-profile-new" class="btn btn-accent btn-xs">+ Tạo Profile mới</button>
-                  <button type="button" id="btn-header-profile-manage" class="btn btn-ghost btn-xs">⚙️ Quản lý</button>
+                  <button type="button" id="btn-header-profile-manage" class="btn btn-ghost btn-xs">⚙️ Quản lý hồ sơ</button>
                 </div>
               </div>
             </div>
@@ -6914,9 +6914,12 @@
       <form id="form-profile-unlock" class="task-form mt-12" novalidate>
         <label><span>Mật khẩu Profile</span><input id="mpu-password" type="password" autocomplete="current-password" placeholder="Nhập mật khẩu..." /></label>
         <div id="mpu-error" class="small-text hidden" style="color:var(--danger-ink);"></div>
-        <div class="btn-group mt-12" style="justify-content:flex-end;">
-          <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-profile-unlock">Hủy</button>
-          <button type="submit" class="btn btn-primary btn-sm">🔓 Mở khóa</button>
+        <div class="btn-group mt-12" style="justify-content:space-between;align-items:center;width:100%;flex-wrap:wrap;gap:6px;">
+          <button type="button" id="btn-mpu-reset-by-swarm" class="btn btn-ghost btn-xs">🔑 Quên mật khẩu? Reset bằng mật khẩu Swarm</button>
+          <div class="btn-group" style="margin-left:auto;">
+            <button type="button" class="btn btn-ghost btn-sm" data-close-modal="modal-profile-unlock">Hủy</button>
+            <button type="submit" class="btn btn-primary btn-sm">🔓 Mở khóa</button>
+          </div>
         </div>
       </form>
     </div>
@@ -6930,7 +6933,12 @@
       </div>
       <p class="small-text muted mt-8">Để trống mật khẩu mới nếu muốn gỡ khóa (chuyển đổi tự do).</p>
       <form id="form-profile-password" class="task-form mt-12" novalidate>
+        <div id="mpp-session-ok-hint" class="small-text hidden" style="color:var(--ok-ink,#10b981);padding:6px 8px;border-radius:8px;background:rgba(16,185,129,0.12);">✅ Phiên đã mở khóa — bạn có thể đổi mật khẩu trực tiếp không cần nhập mật khẩu cũ.</div>
         <label id="mpp-current-wrap" class="hidden"><span>Mật khẩu hiện tại</span><input id="mpp-current" type="password" autocomplete="current-password" placeholder="Mật khẩu hiện tại..." /></label>
+        <div id="mpp-swarm-toggle-row" class="hidden">
+          <button type="button" id="btn-mpp-toggle-swarm-reset" class="btn btn-ghost btn-xs">🔑 Quên mật khẩu cũ? Dùng mật khẩu Swarm để reset</button>
+        </div>
+        <label id="mpp-swarm-wrap" class="hidden"><span>Mật khẩu Swarm (quản trị)</span><input id="mpp-swarm-password" type="password" autocomplete="off" placeholder="Nhập mật khẩu đăng nhập Swarm..." /></label>
         <label><span>Mật khẩu mới (tối thiểu 4 ký tự)</span><input id="mpp-new" type="password" autocomplete="new-password" placeholder="Để trống để gỡ khóa" /></label>
         <div id="mpp-error" class="small-text hidden" style="color:var(--danger-ink);"></div>
         <div class="btn-group mt-12" style="justify-content:space-between;width:100%;">

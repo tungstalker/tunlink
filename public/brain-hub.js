@@ -90,9 +90,16 @@
           modal.classList.add('hidden');
           form.removeEventListener('submit', onSubmit);
           modal.querySelectorAll('[data-close-modal="modal-profile-unlock"]').forEach((b) => b.removeEventListener('click', onCancel));
+          document.getElementById('btn-mpu-reset-by-swarm')?.removeEventListener('click', onResetBySwarm);
           resolve(ok);
         };
         const onCancel = () => cleanup(false);
+        const onResetBySwarm = () => {
+          cleanup(false);
+          if (typeof window.openProfilePasswordModal === 'function') {
+            window.openProfilePasswordModal(target, { swarmReset: true });
+          }
+        };
         const onSubmit = async (ev) => {
           ev.preventDefault();
           const password = pwEl?.value || '';
@@ -118,6 +125,7 @@
         };
         form.addEventListener('submit', onSubmit);
         modal.querySelectorAll('[data-close-modal="modal-profile-unlock"]').forEach((b) => b.addEventListener('click', onCancel));
+        document.getElementById('btn-mpu-reset-by-swarm')?.addEventListener('click', onResetBySwarm);
       });
     },
     promptPasswordValue({ profile, error = '' } = {}) {
@@ -144,15 +152,23 @@
           modal.classList.add('hidden');
           form.removeEventListener('submit', onSubmit);
           modal.querySelectorAll('[data-close-modal="modal-profile-unlock"]').forEach((b) => b.removeEventListener('click', onCancel));
+          document.getElementById('btn-mpu-reset-by-swarm')?.removeEventListener('click', onResetBySwarm);
           resolve(val);
         };
         const onCancel = () => cleanup(null);
+        const onResetBySwarm = () => {
+          cleanup(null);
+          if (typeof window.openProfilePasswordModal === 'function') {
+            window.openProfilePasswordModal(target, { swarmReset: true });
+          }
+        };
         const onSubmit = (ev) => {
           ev.preventDefault();
           cleanup(pwEl?.value || '');
         };
         form.addEventListener('submit', onSubmit);
         modal.querySelectorAll('[data-close-modal="modal-profile-unlock"]').forEach((b) => b.addEventListener('click', onCancel));
+        document.getElementById('btn-mpu-reset-by-swarm')?.addEventListener('click', onResetBySwarm);
       });
     }
   };
@@ -805,34 +821,65 @@
       toast(`🔒 Đã khóa phiên profile "${p}".`);
     });
 
-    // Password modal
-    document.getElementById('btn-mcp-prof-password')?.addEventListener('click', () => {
-      const p = currentProfile();
-      const profObj = window.getMcpProfileObj ? window.getMcpProfileObj(p) : null;
-      const isLocked = Boolean(profObj?.isLocked);
-      document.getElementById('mpp-profile-slug').textContent = p;
-      document.getElementById('mpp-current-wrap')?.classList.toggle('hidden', !isLocked);
+    // Password modal (supports unlocked-session direct edit + Swarm password reset)
+    let pwModalTargetSlug = '';
+    let pwModalSwarmMode = false;
+    const syncPasswordModalMode = (isLocked, hasTok) => {
+      document.getElementById('mpp-session-ok-hint')?.classList.toggle('hidden', !(isLocked && hasTok && !pwModalSwarmMode));
+      document.getElementById('mpp-current-wrap')?.classList.toggle('hidden', !(isLocked && !hasTok && !pwModalSwarmMode));
+      document.getElementById('mpp-swarm-toggle-row')?.classList.toggle('hidden', !(isLocked && !pwModalSwarmMode));
+      document.getElementById('mpp-swarm-wrap')?.classList.toggle('hidden', !(isLocked && pwModalSwarmMode));
       document.getElementById('btn-mpp-clear')?.classList.toggle('hidden', !isLocked);
-      document.getElementById('mpp-current').value = '';
-      document.getElementById('mpp-new').value = '';
+    };
+    const openProfilePasswordModal = (slugOverride = '', { swarmReset = false } = {}) => {
+      const p = String(slugOverride || currentProfile()).trim().toLowerCase() || 'default';
+      pwModalTargetSlug = p;
+      const profObj = window.getMcpProfileObj ? window.getMcpProfileObj(p) : null;
+      const isLocked = Boolean(profObj?.isLocked || swarmReset);
+      const hasTok = Boolean(ProfileAuth.getToken(p));
+      pwModalSwarmMode = Boolean(swarmReset);
+      document.getElementById('mpp-profile-slug').textContent = p;
+      const curEl = document.getElementById('mpp-current');
+      const swEl = document.getElementById('mpp-swarm-password');
+      const newEl = document.getElementById('mpp-new');
+      if (curEl) curEl.value = '';
+      if (swEl) swEl.value = '';
+      if (newEl) newEl.value = '';
+      syncPasswordModalMode(isLocked, hasTok);
       showErr('mpp-error', '');
       document.getElementById('modal-profile-password')?.classList.remove('hidden');
+      setTimeout(() => (pwModalSwarmMode ? swEl : (isLocked && !hasTok ? curEl : newEl))?.focus(), 40);
+    };
+    window.openProfilePasswordModal = openProfilePasswordModal;
+    document.getElementById('btn-mcp-prof-password')?.addEventListener('click', () => openProfilePasswordModal());
+    document.getElementById('btn-mpp-toggle-swarm-reset')?.addEventListener('click', () => {
+      pwModalSwarmMode = true;
+      const p = pwModalTargetSlug || currentProfile();
+      const profObj = window.getMcpProfileObj ? window.getMcpProfileObj(p) : null;
+      syncPasswordModalMode(Boolean(profObj?.isLocked || true), Boolean(ProfileAuth.getToken(p)));
+      document.getElementById('mpp-swarm-password')?.focus();
     });
     const submitProfilePassword = async (clear = false) => {
-      const p = currentProfile();
+      const p = pwModalTargetSlug || currentProfile();
       const currentPassword = document.getElementById('mpp-current')?.value || '';
+      const swarmPassword = pwModalSwarmMode ? (document.getElementById('mpp-swarm-password')?.value || '') : '';
       const newPassword = clear ? '' : (document.getElementById('mpp-new')?.value || '');
       const res = await bFetch(`/api/memory/profiles/${encodeURIComponent(p)}/password`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ currentPassword, newPassword })
-      });
+        body: JSON.stringify({
+          currentPassword,
+          swarmPassword,
+          newPassword,
+          clientId: ProfileAuth.getClientId()
+        })
+      }, !swarmPassword);
       const d = await readJson(res);
       if (!res.ok || !d?.ok) return showErr('mpp-error', d?.error || `HTTP ${res.status}`);
       if (d.token) ProfileAuth.setToken(p, d.token, { isLocked: true, expiresAt: d.expiresAt || 0 });
       else ProfileAuth.clearToken(p);
       document.getElementById('modal-profile-password')?.classList.add('hidden');
-      toast(newPassword ? `🔑 Đã cập nhật mật khẩu cho "${p}".` : `🔓 Đã gỡ mật khẩu khóa khỏi "${p}".`);
+      toast(newPassword ? `🔑 Đã cập nhật mật khẩu cho "${p}"${d.resetViaSwarmPassword ? ' (qua mật khẩu Swarm)' : ''}.` : `🔓 Đã gỡ mật khẩu khóa khỏi "${p}".`);
       if (typeof window.loadMcpMemoryTab === 'function') window.loadMcpMemoryTab();
       updateLockControls();
     };

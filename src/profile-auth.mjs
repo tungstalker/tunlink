@@ -232,3 +232,44 @@ export function authorizeProfileAccess({
     error: `Profile "${slug}" đang khóa mật khẩu. Vui lòng mở khóa trước khi truy cập.`
   };
 }
+
+export function authorizeProfilePasswordChange({
+  rawProfile = null,
+  body = {},
+  webAuth = null,
+  fallbackEnforce = null
+} = {}) {
+  if (!rawProfile || !rawProfile.password_hash) {
+    return { ok: true, resetViaSwarmPassword: false };
+  }
+  const swarmPw = String(body?.swarmPassword || '').trim();
+  if (swarmPw) {
+    if (!webAuth || (typeof webAuth.needsPasswordSetup === 'function' && webAuth.needsPasswordSetup())) {
+      return {
+        ok: false,
+        statusCode: 400,
+        code: 'SWARM_PASSWORD_NOT_SET',
+        error: 'Swarm chưa thiết lập mật khẩu quản trị. Hãy đặt mật khẩu Swarm ở mục Bảo mật trước.'
+      };
+    }
+    if (typeof webAuth.verifyWebPassword !== 'function' || !webAuth.verifyWebPassword(String(body.swarmPassword))) {
+      return {
+        ok: false,
+        statusCode: 401,
+        code: 'INVALID_SWARM_PASSWORD',
+        error: 'Mật khẩu Swarm không đúng.'
+      };
+    }
+    return { ok: true, resetViaSwarmPassword: true };
+  }
+  if (typeof fallbackEnforce === 'function') {
+    const allowed = Boolean(fallbackEnforce());
+    return { ok: allowed, handledByFallback: true, resetViaSwarmPassword: false };
+  }
+  return {
+    ok: false,
+    statusCode: 401,
+    code: 'PROFILE_LOCKED',
+    error: 'Cần phiên đã mở khóa, mật khẩu hiện tại, hoặc mật khẩu Swarm để đổi mật khẩu Profile.'
+  };
+}

@@ -34113,15 +34113,38 @@ if (document.readyState === 'loading') {
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') closeHeaderProfileMenu();
     });
-    document.getElementById('btn-header-profile-manage')?.addEventListener('click', () => {
+    const openProfileManager = () => {
       closeHeaderProfileMenu();
       if (typeof switchWorkspaceTab === 'function') switchWorkspaceTab('tab-memory');
-    });
-    document.getElementById('btn-header-profile-new')?.addEventListener('click', () => {
+      bindOnce();
+      window.loadMcpMemoryTab?.();
+      requestAnimationFrame(() => {
+        document.querySelector('#tab-memory .mcp-prof-bar')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      });
+    };
+    const openProfileCreator = () => {
       closeHeaderProfileMenu();
       if (typeof switchWorkspaceTab === 'function') switchWorkspaceTab('tab-memory');
       bindOnce();
       openProfileForm(null);
+    };
+    window.openMcpMemoryProfileManager = openProfileManager;
+    document.getElementById('btn-header-profile-manage')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openProfileManager();
+    });
+    document.getElementById('btn-header-profile-new')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openProfileCreator();
+    });
+    document.getElementById('header-profile-menu')?.addEventListener('click', (e) => {
+      if (e.target?.closest?.('#btn-header-profile-manage')) {
+        e.stopPropagation();
+        openProfileManager();
+      } else if (e.target?.closest?.('#btn-header-profile-new')) {
+        e.stopPropagation();
+        openProfileCreator();
+      }
     });
   }
 
@@ -34358,8 +34381,8 @@ if (document.readyState === 'loading') {
     try {
       const res = await fetch('/api/memory/config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch)
+        headers: { 'Content-Type': 'application/json', ...getMemAuthHeaders(state.activeProfile) },
+        body: JSON.stringify({ profile: state.activeProfile || 'default', ...patch })
       });
       const data = await safeReadJson(res);
       if (res.ok && data?.ok) showToast('✅ Đã lưu cài đặt tự động nạp Memory.');
@@ -34702,9 +34725,13 @@ if (document.readyState === 'loading') {
   function bootMcpMemoryUi() {
     bindHeaderOnce();
     bindOnce();
+    const wantsCreate = new URLSearchParams(window.location.search).get('create') === '1';
     const memTab = document.getElementById('tab-memory');
     if (memTab && !memTab.classList.contains('hidden')) {
-      refreshAll();
+      refreshAll().then(() => { if (wantsCreate) openProfileForm(null); });
+    } else if (wantsCreate && /^\/memory\/?$/i.test(window.location.pathname || '')) {
+      if (typeof switchWorkspaceTab === 'function') switchWorkspaceTab('tab-memory');
+      refreshAll().then(() => openProfileForm(null));
     } else {
       loadProfiles();
     }

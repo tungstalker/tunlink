@@ -65,21 +65,24 @@
     };
   }
 
-  function readSession(swarmKey) {
-    var sk = normalizeSwarm(swarmKey);
-    var raw = null;
-    try { raw = localStorage.getItem(sessionKey(sk)); } catch (_) {}
-    if (!raw && sk === DEFAULT_SWARM) {
-      try { raw = localStorage.getItem(LS_SESSION_PREFIX); } catch (_) {}
-    } else if (!raw) {
-      try { raw = localStorage.getItem(LS_SESSION_PREFIX); } catch (_) {}
-    }
+  function parseRawSession(raw) {
     if (!raw) return null;
     try {
       return normalizeSession(JSON.parse(raw));
     } catch (_) {
       return null;
     }
+  }
+
+  function readSession(swarmKey) {
+    var sk = normalizeSwarm(swarmKey);
+    var bySwarm = null;
+    var globalSess = null;
+    try { bySwarm = parseRawSession(localStorage.getItem(sessionKey(sk))); } catch (_) {}
+    try { globalSess = parseRawSession(localStorage.getItem(LS_SESSION_PREFIX)); } catch (_) {}
+    if (!bySwarm) return globalSess;
+    if (!globalSess) return bySwarm;
+    return globalSess.updatedAt >= bySwarm.updatedAt ? globalSess : bySwarm;
   }
 
   function syncLegacyProfileKeys(swarmKey, profile) {
@@ -109,6 +112,7 @@
     var raw = JSON.stringify(session);
     try {
       localStorage.setItem(sessionKey(sk), raw);
+      localStorage.setItem(sessionKey(DEFAULT_SWARM), raw);
       localStorage.setItem(LS_SESSION_PREFIX, raw);
     } catch (_) {}
     syncLegacyProfileKeys(sk, session.activeProfile);
@@ -162,10 +166,17 @@
     },
 
     getToken: function (slug, swarmKey) {
+      var target = slug ? normalizeSlug(slug) : '';
       var s = readSession(swarmKey);
-      if (!s || !s.token || isTokenExpired(s.expiresAt)) return '';
-      if (slug && normalizeSlug(slug) !== s.activeProfile) return '';
-      return s.token;
+      if (s && s.token && !isTokenExpired(s.expiresAt) && (!target || target === s.activeProfile)) {
+        return s.token;
+      }
+      var globalSess = null;
+      try { globalSess = parseRawSession(localStorage.getItem(LS_SESSION_PREFIX)); } catch (_) {}
+      if (globalSess && globalSess.token && !isTokenExpired(globalSess.expiresAt) && (!target || target === globalSess.activeProfile)) {
+        return globalSess.token;
+      }
+      return '';
     },
 
     setSession: function (opts) {
@@ -209,7 +220,7 @@
       if (slug && normalizeSlug(slug) !== s.activeProfile) return;
       s.token = '';
       s.expiresAt = 0;
-      s.updatedAt = Date.now();
+      s.updatedAt = Math.max(Date.now(), (Number(s.updatedAt) || 0) + 1);
       writeSession(sk, s);
       emitChanged(sk, s, s.activeProfile, false);
     },

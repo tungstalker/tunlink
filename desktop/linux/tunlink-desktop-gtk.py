@@ -1784,10 +1784,10 @@ def main():
                 if profiles:
                     profile_menu.append(Gtk.SeparatorMenuItem())
                 mi_new = Gtk.MenuItem(label="➕ Tạo Profile mới")
-                mi_new.connect("activate", lambda *_: eval_js("window.openMcpMemoryProfileCreator && window.openMcpMemoryProfileCreator();"))
+                mi_new.connect("activate", lambda *_: eval_js("window.openMcpMemoryProfileCreator ? window.openMcpMemoryProfileCreator() : window.location.assign('/memory?create=1');"))
                 profile_menu.append(mi_new)
-                mi_mgr = Gtk.MenuItem(label="⚙️ Quản lý Profile")
-                mi_mgr.connect("activate", lambda *_: eval_js("window.switchWorkspaceTab && window.switchWorkspaceTab('tab-memory');"))
+                mi_mgr = Gtk.MenuItem(label="⚙️ Quản lý hồ sơ")
+                mi_mgr.connect("activate", lambda *_: eval_js("window.openMcpMemoryProfileManager ? window.openMcpMemoryProfileManager() : (window.switchWorkspaceTab ? window.switchWorkspaceTab('tab-memory') : window.location.assign('/memory'));"))
                 profile_menu.append(mi_mgr)
                 profile_menu.show_all()
                 btn_profile.set_label(f"🧠 {active_label} ▾")
