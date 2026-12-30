@@ -3,6 +3,8 @@
  * and self-healing retry planning for TunLink SwarmOrchestrator.
  */
 
+import { isTechnicalSystemTaskPrompt } from './routing/index.mjs';
+
 export const VALID_SUBTASK_TYPES = Object.freeze(['code_edit', 'shell_command', 'media_gen', 'text_qa']);
 export const DEFAULT_MAX_SELF_HEAL = 2;
 
@@ -84,8 +86,8 @@ export function classifySubtaskType(sub = {}, jobInstruction = '') {
   const subText = `${sub?.title || ''} ${sub?.instruction || ''}`.trim();
   const combined = `${subText} ${!sub?.title && !sub?.instruction ? jobInstruction : ''}`.trim();
 
-  // Media generation always takes highest precedence
-  if (engine === 'image-gen' || MEDIA_GEN_RE.test(subText)) {
+  // Media generation takes highest precedence, unless it is a shell/tool/setup technical subtask
+  if (engine === 'image-gen' || (!TOOL_ENGINES.has(engine) && MEDIA_GEN_RE.test(subText) && !isTechnicalSystemTaskPrompt(subText))) {
     return 'media_gen';
   }
 

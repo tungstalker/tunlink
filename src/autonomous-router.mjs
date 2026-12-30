@@ -26,6 +26,7 @@ import {
   VISION_MODEL_MISSING_HINT
 } from './capability-routing.mjs';
 import { getSharedCircuitBreakers, nodeEngineKey, cliAccountKey } from './circuit-breaker.mjs';
+import { isTechnicalSystemTaskPrompt, shouldTriggerImageGenIntent } from './routing/index.mjs';
 export { isLocalAiFailureOrInadequate };
 
 const execFileAsync = promisify(execFile);
@@ -518,8 +519,8 @@ export function analyzePromptIntent(instruction = '') {
   const text = String(instruction || '').trim();
   const lower = text.toLowerCase();
 
-  const isVisionReadIntent = /(đọc ảnh|xem ảnh|nhận diện ảnh|phân tích ảnh|ocr|chụp màn hình)/i.test(lower);
-  const wantsImageGen = !isVisionReadIntent && /(tạo ảnh|vẽ ảnh|vẽ hình|tạo hình ảnh|sinh ảnh|vẽ minh họa|vẽ tranh|generate image|create image|draw an? (?:image|picture|illustration)|text[- ]to[- ]image|\bimagen\b)/i.test(lower);
+  const isTechnicalSystemTask = isTechnicalSystemTaskPrompt(text);
+  const wantsImageGen = shouldTriggerImageGenIntent(text);
   const wantsAndroidGemini = /(android gemini|gemini trên điện thoại|gemini điện thoại|gemini mobile|gemini android|dùng gemini (?:ở|trên) (?:đt|điện thoại|android|phone))/i.test(lower);
   const wantsAndroid = /(điện thoại|android|mobile|phone|trên máy điện thoại|mở app trên đt|zalo trên đt|thông báo điện thoại|pin điện thoại|chụp màn hình đt|vuốt màn hình)/i.test(lower);
   const wantsBrowser = /(trình duyệt|browser|mở web|mở trang|mở link|đọc web|đọc trang|đọc trình duyệt|điền form|webbrowser|web browser|https?:\/\/|tìm trên google|tìm kiếm trên mạng|youtube|facebook|shopee|tiktok|tra cứu web|lên web|mở chrome|mở edge|mở firefox)/i.test(lower);
@@ -549,6 +550,7 @@ export function analyzePromptIntent(instruction = '') {
   const isLongOrComplex = text.length > 260 || wantsCodeOrDeepWork || /(nhiều bước|tự chia việc|phân bổ|song song|kế hoạch)/i.test(lower);
 
   return {
+    isTechnicalSystemTask,
     wantsImageGen,
     wantsAndroidGemini,
     wantsAndroid,

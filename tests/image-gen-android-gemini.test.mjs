@@ -410,6 +410,52 @@ test('Autonomous router directs image-gen & android-gemini cleanly without break
   // Ensure vision-reading prompt is NOT misclassified as image-gen
   const readImgIntent = analyzePromptIntent('Hãy đọc ảnh chụp màn hình lỗi và phân tích OCR chi tiết.');
   assert.equal(readImgIntent.wantsImageGen, false);
+
+  // Technical/system prompts mentioning image-gen / model setup MUST NOT route to image-gen
+  const technicalPrompts = [
+    'Chạy shell với CUDA_VISIBLE_DEVICES=0 khởi động ComfyUI tạo ảnh',
+    'Dùng wget tải model tạo ảnh Z-Image vào ComfyUI và kiểm tra df -h, nvidia-smi',
+    'Cấu hình ComfyUI và ollama để tạo ảnh cục bộ',
+    'Cài đặt và setup model text-to-image trên GPU'
+  ];
+  for (const prompt of technicalPrompts) {
+    const intent = analyzePromptIntent(prompt);
+    assert.equal(intent.isTechnicalSystemTask, true, `Expected technical task for: ${prompt}`);
+    assert.equal(intent.wantsImageGen, false, `Must NOT trigger image-gen for: ${prompt}`);
+    const strat = selectSmartComputeStrategy({ instruction: prompt, roster, aiPool: mockPool });
+    assert.notEqual(strat.leadAi?.engine, 'image-gen', `Must NOT route to image-gen for: ${prompt}`);
+  }
+
+  // Legitimate image-gen prompts must STILL trigger image-gen
+  for (const prompt of [
+    'Vẽ tranh phong cảnh Đà Lạt',
+    'Generate an image of a golden retriever'
+  ]) {
+    const intent = analyzePromptIntent(prompt);
+    assert.equal(intent.wantsImageGen, true, `Expected image-gen for: ${prompt}`);
+    const strat = selectSmartComputeStrategy({ instruction: prompt, roster, aiPool: mockPool });
+    assert.equal(strat.leadAi?.engine, 'image-gen', `Expected route to image-gen for: ${prompt}`);
+  }
+});
+
+test('classifySubtaskType does not misclassify shell/ComfyUI download subtasks as media_gen', async () => {
+  const { classifySubtaskType } = await import('../src/swarm-self-heal.mjs');
+  assert.equal(
+    classifySubtaskType({
+      title: 'Tải model tạo ảnh cho ComfyUI',
+      engine: 'shell',
+      instruction: 'wget https://example.com/model.safetensors'
+    }),
+    'shell_command'
+  );
+  assert.equal(
+    classifySubtaskType({
+      title: 'Tạo ảnh minh họa sản phẩm',
+      engine: 'local-ai',
+      instruction: 'Vẽ ảnh nền cho banner'
+    }),
+    'media_gen'
+  );
 });
 
 test('Environment config & UI wiring files are present and valid', () => {

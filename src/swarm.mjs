@@ -9423,7 +9423,7 @@ export class SwarmOrchestrator {
                   sub.retriedFrom = sub.retriedFrom || sub.targetNodeName;
                   sub.targetNodeId = nextNode.nodeId;
                   sub.targetNodeName = nextNode.nodeName;
-                  if (!workerRes?.hardFailGate && sub.engine === 'local-ai') {
+                  if (sub.engine === 'local-ai') {
                     const pickedRetry = Array.isArray(nextNode.models) && nextNode.models.length > 0
                       ? pickBestModelForTask(effectiveInstruction, nextNode.models, nextNode.activeModel)
                       : null;
