@@ -32,6 +32,12 @@ import {
   MOBILE_RUNNER_API_PREFIX,
   MOBILE_RUNNER_STUDIO_PREFIX
 } from './mobile-runner-routes.mjs';
+import {
+  handleProductsCanvixRoutes,
+  probeCanvixHealth,
+  CANVIX_HEALTH_PATH,
+  CANVIX_HEALTH_TIMEOUT_MS
+} from './products-canvix-routes.mjs';
 
 export {
   handleHelpRoutes,
@@ -46,6 +52,10 @@ export {
   handleMobileRunnerStudioUpgrade,
   MOBILE_RUNNER_API_PREFIX,
   MOBILE_RUNNER_STUDIO_PREFIX,
+  handleProductsCanvixRoutes,
+  probeCanvixHealth,
+  CANVIX_HEALTH_PATH,
+  CANVIX_HEALTH_TIMEOUT_MS,
   validateEngineSetupPayload,
   validateAssignModelPayload
 };
@@ -70,7 +80,8 @@ export const MODULAR_ROUTE_HANDLERS = Object.freeze([
   handleMacosRemoteRoutes,
   handleEngineControlRoutes,
   handleRemoteEnginesRoutes,
-  handleMobileRunnerRoutes
+  handleMobileRunnerRoutes,
+  handleProductsCanvixRoutes
 ]);
 
 /**

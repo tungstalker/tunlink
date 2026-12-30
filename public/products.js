@@ -31,6 +31,15 @@
   let studioTaskPollTimer = null;
   let studioElapsedTickTimer = null;
   let knownRunningTaskIds = new Set();
+  let canvixHealthState = {
+    loading: true,
+    configured: false,
+    online: false,
+    url: '',
+    mcpEnabled: false,
+    latencyMs: null,
+    version: null
+  };
   const PRODUCT_ICONS = { video: '🎬', game: '🎮', design: '🎨', web: '🌐', admin: '🛡️', bridge: '🌉', openmotion: '🎞️' };
   const wireLog = [];
 
@@ -278,6 +287,7 @@
     if (valid === 'bridge') renderBridgeHub();
     if (valid === 'web') refreshHostedWebSites();
     if (valid === 'openmotion') refreshOpenMotionStatus();
+    if (valid === 'launcher') refreshCanvixHealth().catch(() => {});
     renderToolsBars();
     if (valid !== 'launcher') {
       loadStudioFoldersAndRouting().catch(() => {});
@@ -300,6 +310,115 @@
         : optsHtml;
       if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
     }
+  }
+
+  function formatCanvixVersionLabel(rawVersion) {
+    const clean = String(rawVersion || '').trim();
+    if (!clean) return '';
+    return /^v/i.test(clean) ? clean : `v${clean}`;
+  }
+
+  function renderCanvixCardHtml(state = canvixHealthState) {
+    const s = state || {};
+    const mcpBadgeHtml = s.mcpEnabled === true
+      ? '<span class="module-status-pill is-installed canvix-mcp-badge">MCP Ready</span>'
+      : '';
+    let dotClass = 'is-loading';
+    let statusText = 'Đang kiểm tra trạng thái...';
+    if (!s.loading) {
+      if (!s.configured) {
+        dotClass = 'is-unconfigured';
+        statusText = 'Chưa cấu hình';
+      } else if (s.online) {
+        dotClass = 'is-online';
+        const parts = ['Online'];
+        if (Number.isFinite(Number(s.latencyMs))) parts.push(`${Math.max(0, Math.round(Number(s.latencyMs)))}ms`);
+        const verLabel = formatCanvixVersionLabel(s.version);
+        if (verLabel) parts.push(verLabel);
+        statusText = parts.join(' • ');
+      } else {
+        dotClass = 'is-offline';
+        statusText = 'Offline';
+      }
+    }
+    const actionHtml = s.configured && s.url
+      ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-primary" style="width:100%;justify-content:center;">Mở Canvix ↗</a>`
+      : '<button type="button" class="studio-btn studio-btn-primary" style="width:100%;justify-content:center;" disabled title="Chưa cấu hình CANVIX_URL">Mở Canvix ↗</button>';
+
+    return `
+      <article id="canvix-studio-card" class="product-card" style="--card-accent:#ec4899;">
+        <div>
+          <div class="product-card-top">
+            <div class="product-card-ic">🎨</div>
+            <div class="canvix-card-badges">
+              <span class="studio-tag">Design</span>
+              ${mcpBadgeHtml}
+            </div>
+          </div>
+          <h3>Canvix Studio</h3>
+          <p>Thiết kế đồ họa mã nguồn mở thay thế Canva (PNG/SVG/PDF/PPTX &amp; MCP).</p>
+        </div>
+        <div class="canvix-status-row" aria-live="polite">
+          <span class="canvix-status-dot ${dotClass}" aria-hidden="true"></span>
+          <span>${esc(statusText)}</span>
+        </div>
+        <div>
+          ${actionHtml}
+        </div>
+      </article>`;
+  }
+
+  function mountOrUpdateCanvixCard() {
+    const grid = document.getElementById('launcher-products-grid');
+    if (!grid) return;
+    const html = renderCanvixCardHtml(canvixHealthState);
+    const existing = document.getElementById('canvix-studio-card');
+    if (existing) {
+      existing.outerHTML = html;
+    } else {
+      grid.insertAdjacentHTML('beforeend', html);
+    }
+  }
+
+  async function refreshCanvixHealth() {
+    const hadResult = !canvixHealthState.loading;
+    if (!hadResult) mountOrUpdateCanvixCard();
+    try {
+      const res = await fetch(withSlotPrefix('/api/products/canvix/health'), { cache: 'no-store' });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      if (data && typeof data === 'object') {
+        canvixHealthState = {
+          loading: false,
+          configured: Boolean(data.configured),
+          online: Boolean(data.online),
+          url: typeof data.url === 'string' ? data.url : '',
+          mcpEnabled: Boolean(data.mcpEnabled),
+          latencyMs: typeof data.latencyMs === 'number' && Number.isFinite(data.latencyMs) ? data.latencyMs : null,
+          version: data.version != null && String(data.version).trim() ? String(data.version).trim() : null
+        };
+      } else {
+        canvixHealthState = {
+          loading: false,
+          configured: hadResult ? canvixHealthState.configured : false,
+          online: false,
+          url: hadResult ? canvixHealthState.url : '',
+          mcpEnabled: hadResult ? canvixHealthState.mcpEnabled : false,
+          latencyMs: null,
+          version: null
+        };
+      }
+    } catch {
+      canvixHealthState = {
+        loading: false,
+        configured: hadResult ? canvixHealthState.configured : false,
+        online: false,
+        url: hadResult ? canvixHealthState.url : '',
+        mcpEnabled: hadResult ? canvixHealthState.mcpEnabled : false,
+        latencyMs: null,
+        version: null
+      };
+    }
+    mountOrUpdateCanvixCard();
   }
 
   function renderLauncher() {
@@ -341,7 +460,7 @@
             <a href="${esc(p.path)}" class="studio-btn studio-btn-primary" style="width:100%;justify-content:center;" data-product-nav="${esc(p.id)}">Mở ${esc(p.shortName || p.name)} →</a>
           </div>
         </article>`;
-    }).join('');
+    }).join('') + renderCanvixCardHtml(canvixHealthState);
 
     renderOptionalModulesGrid();
     renderToolsCatalogGrid();
@@ -2754,9 +2873,12 @@
     applyStudioMode(getStudioMode());
 
   navigateProduct(resolveViewFromPath(), { pushState: false });
+    mountOrUpdateCanvixCard();
+    refreshCanvixHealth().catch(() => {});
     await refreshOverview().catch((err) => {
       const pill = document.getElementById('mcp-status-pill');
       if (pill) pill.textContent = `⚠️ ${err.message || 'Chưa kết nối MCP'}`;
+      mountOrUpdateCanvixCard();
     });
     loadStudioProjects().catch(() => {});
     refreshToolsCatalog().catch(() => {});

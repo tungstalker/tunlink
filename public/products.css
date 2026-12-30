@@ -927,6 +927,51 @@ select:focus {
   color: #fca5a5;
 }
 
+.canvix-card-badges {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.canvix-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  color: #cbd5e1;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border);
+}
+
+.canvix-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: #94a3b8;
+}
+
+.canvix-status-dot.is-online {
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.65);
+}
+
+.canvix-status-dot.is-offline {
+  background: #ef4444;
+}
+
+.canvix-status-dot.is-unconfigured {
+  background: #94a3b8;
+}
+
+.canvix-status-dot.is-loading {
+  background: #f59e0b;
+}
+
 .module-card-actions {
   display: flex;
   flex-wrap: wrap;
