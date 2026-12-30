@@ -1620,6 +1620,9 @@
         if (typeof window.renderSideAiMatrix === 'function' && state.liveMatrix) {
           window.renderSideAiMatrix(state.liveMatrix);
         }
+        if (window.TunLinkBrainPicker && typeof window.TunLinkBrainPicker.refresh === 'function') {
+          window.TunLinkBrainPicker.refresh();
+        }
       } catch {
         saveBtn.disabled = false;
       }

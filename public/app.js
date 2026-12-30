@@ -1429,9 +1429,13 @@ function renderAll() {
   const totalRam = onlineNodes.reduce((s, n) => s + (n.ram?.totalGb || 0), 0);
   const totalVram = onlineNodes.reduce((s, n) => s + (n.gpu?.vramGb || 0), 0);
   document.getElementById('stat-resources').textContent = `${Math.round(totalRam)} GB RAM / ${Math.round(totalVram * 10) / 10} GB VRAM`;
-  document.getElementById('stat-aihub').textContent = meshData.aiHub
-    ? `${meshData.aiHub.nodeName} (${meshData.aiHub.model})`
-    : 'Chưa có Ollama chạy';
+  if (window.TunLinkBrainPicker && typeof window.TunLinkBrainPicker.updateFromMesh === 'function') {
+    window.TunLinkBrainPicker.updateFromMesh(meshData);
+  } else {
+    document.getElementById('stat-aihub').textContent = meshData.aiHub
+      ? `${meshData.aiHub.display_name || meshData.aiHub.nodeName} (${meshData.aiHub.model})`
+      : 'Chưa có Ollama chạy';
+  }
   if (typeof renderSettingsLocalAiNodes === 'function') {
     renderSettingsLocalAiNodes(nodes);
   }

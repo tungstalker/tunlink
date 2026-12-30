@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.353</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.354</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -194,7 +194,7 @@
         <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
           <div class="brand-title-row">
-            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.353</span></h1>
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.354</span></h1>
             <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
@@ -314,9 +314,10 @@
           <span class="stat-label">Tổng RAM / VRAM cụm</span>
           <strong id="stat-resources" class="stat-val stat-small">0 GB / 0 GB</strong>
         </div>
-        <div class="stat-card">
-          <span class="stat-label">Local AI mạnh nhất</span>
-          <strong id="stat-aihub" class="stat-val stat-small">Đang kiểm tra...</strong>
+        <div class="stat-card" id="stat-aihub-card" role="button" tabindex="0" title="Bấm để chọn Não điều phối AI (không đổi Hub vật lý)">
+          <span class="stat-label">Não điều phối AI</span>
+          <strong id="stat-aihub" class="stat-val stat-small">Tự động • Đang tải... ▾</strong>
+          <span id="stat-aihub-warn" class="tl-brain-warn" style="display:none;"></span>
         </div>
       </section>
 
@@ -7158,6 +7159,7 @@
   <script src="/tool-installer.js"></script>
   <script src="/workspace-tabs-bar.js"></script>
   <script src="/command-palette.js"></script>
+  <script src="/orchestrator-brain-picker.js"></script>
   <script src="/provision-hitl-card.js"></script>
 </body>
 </html>

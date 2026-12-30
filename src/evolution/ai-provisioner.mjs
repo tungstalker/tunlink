@@ -111,6 +111,7 @@ export function createTier1SwarmCaller({
   targetNodeId = '',
   engine = 'splash',
   model = DEFAULT_TIER1_MODEL,
+  resolveBrainFn = null,
   fetchFn = globalThis.fetch,
   timeoutMs = 45000
 } = {}) {
@@ -118,7 +119,17 @@ export function createTier1SwarmCaller({
   return async (prompt) => {
     if (typeof fetchFn !== 'function') throw new Error('fetch is not available');
     let chosenNodeId = String(targetNodeId || '').trim();
+    let chosenEngine = String(engine || 'splash').trim();
     let chosenModel = String(model || DEFAULT_TIER1_MODEL).trim();
+
+    if (!chosenNodeId && typeof resolveBrainFn === 'function') {
+      const picked = await resolveBrainFn({ taskType: 'reasoning' });
+      if (picked?.node_id) {
+        chosenNodeId = String(picked.node_id).trim();
+        chosenEngine = String(picked.engine || chosenEngine).trim();
+        chosenModel = String(picked.model || chosenModel).trim();
+      }
+    }
 
     if (!chosenNodeId) {
       const rosterResp = await fetchFn(`${root}/api/ai-bus/roster`, {
@@ -137,7 +148,7 @@ export function createTier1SwarmCaller({
     const askResp = await fetchFn(`${root}/api/ai-bus/ask`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetNodeId: chosenNodeId, engine, model: chosenModel, from: 'AIProvisioner', prompt }),
+      body: JSON.stringify({ targetNodeId: chosenNodeId, engine: chosenEngine, model: chosenModel, from: 'AIProvisioner', prompt }),
       signal: AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined
     });
     if (!askResp.ok) throw new Error(`Swarm ask failed: HTTP ${askResp.status}`);

@@ -28,7 +28,10 @@ import {
   CapabilityProvisionHook,
   detectMissingCapabilityTag,
   NodeAliasStore,
-  buildCanonicalTopologyPayload
+  buildCanonicalTopologyPayload,
+  OrchestratorBrainStore,
+  selectOrchestratorBrain,
+  extractBrainCandidates
 } from './routing/index.mjs';
 import {
   findTailscalePeerIp,
@@ -583,7 +586,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.353';
+let APP_VERSION = '5.25.354';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -4584,7 +4587,16 @@ const mobileRunner = createMobileRunnerAdapter({ hostSensor });
 const provisionLedger = new ProvisionModelLedger({ filePath: path.join(DATA_DIR, 'provision-model-ledger.json') });
 const provisionRateLimiter = new ProvisionRateLimiter();
 const provisionHook = new CapabilityProvisionHook({
-  planFn: planCapabilityProvision,
+  planFn: (cap, sheets, opts = {}) => planCapabilityProvision(cap, sheets, {
+    ...opts,
+    callerOptions: {
+      ...(opts.callerOptions || {}),
+      resolveBrainFn: async ({ taskType = 'reasoning' } = {}) => {
+        const st = await resolveOrchestratorBrainState(null, taskType).catch(() => null);
+        return st?.resolved?.node_id ? st.resolved : null;
+      }
+    }
+  }),
   executeFn: executeProvisionPlan,
   ledger: provisionLedger,
   rateLimiter: provisionRateLimiter,
@@ -4598,6 +4610,26 @@ const provisionHook = new CapabilityProvisionHook({
 });
 startLruCleanupScheduler(provisionLedger);
 const nodeAliasStore = new NodeAliasStore({ filePath: path.join(DATA_DIR, 'node-aliases.json') });
+const orchestratorBrainStore = new OrchestratorBrainStore({ filePath: path.join(DATA_DIR, 'orchestrator-brain.json') });
+
+async function resolveOrchestratorBrainState(preloadedNodes = null, taskType = 'general') {
+  const nodes = Array.isArray(preloadedNodes) ? preloadedNodes : await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
+  const roster = buildAiRoster(nodes, { activeWorkByNode: swarm?.activeWorkByNode });
+  const enriched = nodes.map((n) => {
+    const r = roster.find((x) => x.nodeId === n.nodeId);
+    return r ? { ...n, active_work: r.active_work, splashModels: r.splashModels } : n;
+  });
+  const candidates = extractBrainCandidates(enriched, { aliasStore: nodeAliasStore, ledger: provisionLedger });
+  const cfg = orchestratorBrainStore.getConfig();
+  const resolved = selectOrchestratorBrain({
+    config: cfg,
+    candidates,
+    taskType,
+    ledger: provisionLedger,
+    aliasStore: nodeAliasStore
+  });
+  return { config: cfg, resolved, candidates };
+}
 
 const swarm = new SwarmOrchestrator({
   remoteEngineRegistry,
@@ -14558,6 +14590,7 @@ async function handleRequestInner(req, res) {
       pathname.startsWith('/api/provision/') ||
       pathname.startsWith('/api/nodes/') ||
       pathname.startsWith('/api/topology/') ||
+      pathname.startsWith('/api/routing/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
       const isLocalCompanionRoute = isLocalRequest(req) && pathname.startsWith('/api/studio/companions/');
@@ -14762,6 +14795,8 @@ async function handleRequestInner(req, res) {
         provisionHook,
         executeSafeModelPull,
         nodeAliasStore,
+        orchestratorBrainStore,
+        resolveOrchestratorBrainState,
         buildLiveTopologySnapshot: async () => {
           const [nodes, ecoState] = await Promise.all([
             getLinkedNodes({ includeHubSiblings: true }),
@@ -15212,7 +15247,8 @@ async function handleRequestInner(req, res) {
           controlPin: allowPin ? config.controlPin : '',
           controlPermissions: listControlPermissions(config, nodes),
           inboxDir: config.inboxDir,
-          aiHub: aiHub ? { nodeId: aiHub.nodeId, nodeName: aiHub.nodeName, model: aiHub.model, isRemote: aiHub.isRemote } : null,
+          aiHub: aiHub ? { nodeId: aiHub.nodeId, nodeName: nodeAliasStore.resolveDisplayName(aiHub.nodeId, aiHub.nodeName), model: aiHub.model, isRemote: aiHub.isRemote } : null,
+          orchestratorBrain: await resolveOrchestratorBrainState(nodes, 'general').catch(() => null),
           nodes,
           slots: slotToNode,
           portalUrl: portalBase,
