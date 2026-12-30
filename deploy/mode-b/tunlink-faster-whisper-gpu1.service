@@ -1,0 +1,19 @@
+[Unit]
+Description=TunLink Faster-Whisper STT Server (GPU 1)
+After=network-online.target local-fs.target
+RequiresMountsFor="/media/tun/HDD 2TB"
+Wants=network-online.target
+ConditionPathExists=/media/tun/HDD 2TB/ModelAI-HDD-27122026/faster-whisper/.venv/bin/python
+
+[Service]
+User=tun
+Type=simple
+Environment="CUDA_DEVICE_ORDER=PCI_BUS_ID"
+Environment="CUDA_VISIBLE_DEVICES=1"
+Environment="HF_HOME=/media/tun/HDD 2TB/ModelAI-HDD-27122026/hf_cache"
+ExecStart="/media/tun/HDD 2TB/ModelAI-HDD-27122026/faster-whisper/.venv/bin/python" -m uvicorn server:app --host 127.0.0.1 --port 8001
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

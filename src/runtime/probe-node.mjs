@@ -198,16 +198,22 @@ function collectEnginesAndModels({ engines = [], detectedEngines = [], loadedMod
 
 export function buildComputeSlots({
   platform = process.platform, gpus = [], macSysctl = null,
-  engines = [], detectedEngines = [], loadedModels = []
+  engines = [], detectedEngines = [], loadedModels = [], slotEnginesMap = null
 } = {}) {
   const { engineList, normalizedModels } = collectEnginesAndModels({ engines, detectedEngines, loadedModels });
   if (Array.isArray(gpus) && gpus.length > 0) {
-    const slots = gpus.map((gpu, i) => ({
-      slot_id: gpu.slot_id || `gpu${i}`, kind: gpu.kind || 'cuda', name: gpu.name || 'GPU',
-      cuda_visible: gpu.cuda_visible != null ? String(gpu.cuda_visible) : String(i),
-      vram_total_gb: round2(Number(gpu.vram_total_gb) || 0), vram_free_gb: round2(Number(gpu.vram_free_gb) || 0),
-      engines: [...engineList], loaded_models: []
-    }));
+    const slots = gpus.map((gpu, i) => {
+      const slotId = gpu.slot_id || `gpu${i}`;
+      const perSlot = slotEnginesMap && typeof slotEnginesMap === 'object' ? slotEnginesMap[slotId] : null;
+      const mergedEngines = [...new Set([...engineList, ...(Array.isArray(perSlot?.engines) ? perSlot.engines : [])])];
+      const slotModels = Array.isArray(perSlot?.loaded_models) ? [...new Set(perSlot.loaded_models.filter(Boolean))] : [];
+      return {
+        slot_id: slotId, kind: gpu.kind || 'cuda', name: gpu.name || 'GPU',
+        cuda_visible: gpu.cuda_visible != null ? String(gpu.cuda_visible) : String(i),
+        vram_total_gb: round2(Number(gpu.vram_total_gb) || 0), vram_free_gb: round2(Number(gpu.vram_free_gb) || 0),
+        engines: mergedEngines, loaded_models: slotModels
+      };
+    });
     for (const item of normalizedModels) {
       const target = (item.gpuKey !== null && item.gpuKey !== '')
         ? (slots.find((s, idx) => s.cuda_visible === item.gpuKey || s.slot_id === `gpu${item.gpuKey}` || String(idx) === item.gpuKey) || slots[0])
@@ -254,6 +260,47 @@ function deriveProfileEnginesAndModels(baseProfile = null) {
   return { engines, loadedModels };
 }
 
+async function probeJsonOk(fetchFn, url, timeoutMs = 400) {
+  try {
+    const signal = AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined;
+    const resp = await fetchFn(url, { signal });
+    if (!resp?.ok) return null;
+    return await resp.json().catch(() => ({}));
+  } catch { return null; }
+}
+
+async function probeLocalModeBSlotEngines(gpus, { fetchFn = globalThis.fetch, timeoutMs = 400 } = {}) {
+  if (typeof fetchFn !== 'function' || !Array.isArray(gpus) || gpus.length === 0) return null;
+  const map = {};
+  const slotDefs = {
+    gpu0: { ollamaPort: 11434, extras: [['comfyui', 'http://127.0.0.1:8188/system_stats']] },
+    gpu1: { ollamaPort: 11435, extras: [['faster-whisper', 'http://127.0.0.1:8001/health'], ['tts', 'http://127.0.0.1:8002/health']] }
+  };
+  await Promise.all(gpus.map(async (gpu) => {
+    const def = slotDefs[gpu?.slot_id];
+    if (!def) return;
+    const engines = [];
+    const loaded_models = [];
+    const [psData, tagsData, ...extraResults] = await Promise.all([
+      probeJsonOk(fetchFn, `http://127.0.0.1:${def.ollamaPort}/api/ps`, timeoutMs),
+      probeJsonOk(fetchFn, `http://127.0.0.1:${def.ollamaPort}/api/tags`, timeoutMs),
+      ...def.extras.map(([, url]) => probeJsonOk(fetchFn, url, timeoutMs))
+    ]);
+    if (psData || tagsData) {
+      engines.push('ollama');
+      for (const m of Array.isArray(psData?.models) ? psData.models : []) {
+        const name = String(m?.name || m?.model || '').trim();
+        if (name && !loaded_models.includes(name)) loaded_models.push(name);
+      }
+    }
+    def.extras.forEach(([engName], idx) => {
+      if (extraResults[idx]) engines.push(engName);
+    });
+    if (engines.length > 0 || loaded_models.length > 0) map[gpu.slot_id] = { engines, loaded_models };
+  }));
+  return Object.keys(map).length > 0 ? map : null;
+}
+
 export async function probeNodeFactSheet({
   platform = process.platform, arch = process.arch, execFileFn = null,
   hostSensor = null, hostState = '', config = {}, baseProfile = null,
@@ -272,6 +319,7 @@ export async function probeNodeFactSheet({
   let gpus = [];
   let macSysctl = null;
   let storage = [];
+  let slotEnginesMap = null;
 
   if (platform === 'darwin') {
     const [sysctlOut, vmStatOut, dfOut] = await Promise.all([
@@ -295,6 +343,9 @@ export async function probeNodeFactSheet({
     ]);
     gpus = parseNvidiaSmiGpus(nvidiaOut);
     storage = parseDfOutput(dfOut, { platform: 'linux', modelPaths });
+    if (execFileFn === null && gpus.length > 0) {
+      slotEnginesMap = await probeLocalModeBSlotEngines(gpus);
+    }
   }
 
   const { engines, loadedModels } = deriveProfileEnginesAndModels(baseProfile);
@@ -304,7 +355,7 @@ export async function probeNodeFactSheet({
     arch,
     host_state: normalizeHostState(rawState),
     storage,
-    compute_slots: buildComputeSlots({ platform, gpus, macSysctl, engines, detectedEngines, loadedModels }),
+    compute_slots: buildComputeSlots({ platform, gpus, macSysctl, engines, detectedEngines, loadedModels, slotEnginesMap }),
     probed_at: new Date(nowMs).toISOString()
   };
   if (execFileFn === null) cachedFactSheet = { at: nowMs, value: sheet };

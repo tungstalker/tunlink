@@ -249,6 +249,22 @@ describe('buildComputeSlots', () => {
     assert.equal(slots[0].slot_id, 'cpu0');
     assert.equal(slots[0].kind, 'cpu');
   });
+
+  it('merges per-slot engines and loaded_models from slotEnginesMap', () => {
+    const gpus = parseNvidiaSmiGpus('0, RTX 3080, 12288, 11000\n1, RTX 3060, 12288, 8000');
+    const slots = buildComputeSlots({
+      platform: 'linux',
+      gpus,
+      slotEnginesMap: {
+        gpu0: { engines: ['ollama', 'comfyui'], loaded_models: ['qwen2.5-coder:7b'] },
+        gpu1: { engines: ['ollama', 'faster-whisper', 'tts'], loaded_models: ['qwen2.5:3b'] }
+      }
+    });
+    assert.deepEqual(slots[0].engines, ['ollama', 'comfyui']);
+    assert.deepEqual(slots[0].loaded_models, ['qwen2.5-coder:7b']);
+    assert.deepEqual(slots[1].engines, ['ollama', 'faster-whisper', 'tts']);
+    assert.deepEqual(slots[1].loaded_models, ['qwen2.5:3b']);
+  });
 });
 
 describe('probeNodeFactSheet and roster compatibility', () => {
