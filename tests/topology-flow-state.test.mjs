@@ -558,4 +558,96 @@ describe('public/topology-router.js obstacle avoidance & smart edge labels', () 
     assert.ok(activeZ > 0 && labelZ > activeZ, `expected .topo-labels-layer z-index (${labelZ}) > .topo-svg-active (${activeZ})`);
     assert.equal(/drop-shadow/i.test(css), false);
   });
+
+  it('expands all 6 online workers (up to 8 child services each) with airy gaps, 0 collisions, and opt-out collapse', () => {
+    const layoutCode = fs.readFileSync(path.resolve('public/topology-layout.js'), 'utf8');
+    const ctx = { window: {}, globalThis: {} };
+    vm.runInNewContext(layoutCode, ctx);
+    const {
+      computeTieredLayout,
+      computeChildSpineBundle,
+      computePcbTrunkBundle,
+      pathIntersectsRect
+    } = ctx.globalThis.TunLinkTopoLayout;
+
+    const workers = ['node-w1', 'node-w2', 'node-w3', 'node-w4', 'node-w5', 'node-w6'];
+    const childCounts = {
+      'node-mac': 6,
+      'node-w1': 8,
+      'node-w2': 6,
+      'node-w3': 4,
+      'node-w4': 5,
+      'node-w5': 4,
+      'node-w6': 7
+    };
+    const layout = computeTieredLayout({
+      hubId: 'hub-router',
+      brainNodeId: 'node-mac',
+      onlineMachines: ['node-mac', ...workers],
+      offlineMachines: ['node-off1'],
+      childCountsByNode: childCounts,
+      hasWorld: true,
+      hasAlliance: true,
+      hasGroup: true,
+      hasCloud: true
+    });
+
+    // Adjacent worker expanded child grids must have >= 48px horizontal clearance
+    const childMaxX = (id) => Math.max(...layout.childGrid[id].map((p) => p.x + 138));
+    const childMinX = (id) => Math.min(...layout.childGrid[id].map((p) => p.x));
+    for (let i = 0; i < workers.length - 1; i++) {
+      const gap = childMinX(workers[i + 1]) - childMaxX(workers[i]);
+      assert.ok(gap >= 48, `gap between ${workers[i]} and ${workers[i + 1]} child grids must be >= 48px, got ${gap}`);
+    }
+
+    // 8-child spine (4 rows x 2 cols) has 0 collisions and unique spineX
+    const w1Rect = { ...layout.positions['node-w1'], w: 216, h: 96 };
+    const w1Children = layout.childGrid['node-w1'].map((p, idx) => ({ id: `w1-c${idx}`, rect: { x: p.x, y: p.y, w: 138, h: 56 } }));
+    const w1Spine = computeChildSpineBundle({ parentRect: w1Rect, children: w1Children, spineStep: 6, radius: 8 });
+    assert.equal(w1Spine.size, 8);
+    const seenX = new Set();
+    for (const ch of w1Children) {
+      const wire = w1Spine.get(ch.id);
+      assert.ok(!seenX.has(wire.spineX));
+      seenX.add(wire.spineX);
+      assert.equal(pathIntersectsRect(wire.segments, w1Rect), false);
+      for (const card of w1Children) {
+        assert.equal(pathIntersectsRect(wire.segments, card.rect), false);
+      }
+    }
+
+    // PCB trunk for 6 workers with 6 expanded Brain child cards: busY gap >= 10px & 0 collisions
+    const brainRect = { ...layout.positions['node-mac'], w: 216, h: 96 };
+    const hubRect = { ...layout.positions['hub-router'], w: 216, h: 96 };
+    const cloudRect = { ...layout.positions['cloud-pool'], w: 216, h: 96 };
+    const brainChildren = layout.childGrid['node-mac'].map((p, idx) => ({ x: p.x, y: p.y, w: 138, h: 56 }));
+    const targets = workers.map((id) => ({ id, rect: { ...layout.positions[id], w: 216, h: 96 } }));
+    const trunk = computePcbTrunkBundle({
+      sourceRect: brainRect,
+      sourceChildBounds: layout.brainChildBounds,
+      targets,
+      busTopY: layout.busLanes.busTopY,
+      laneStep: 11,
+      radius: 8
+    });
+    const busYs = [...trunk.values()].map((v) => v.busY).sort((a, b) => a - b);
+    for (let i = 1; i < busYs.length; i++) {
+      assert.ok(busYs[i] - busYs[i - 1] >= 10, `busY gap ${busYs[i] - busYs[i - 1]} must be >= 10px`);
+    }
+    for (const t of targets) {
+      const wire = trunk.get(t.id);
+      for (const obs of [hubRect, cloudRect, ...brainChildren]) {
+        assert.equal(pathIntersectsRect(wire.segments, obs), false);
+      }
+      for (const other of targets) {
+        if (other.id === t.id) continue;
+        assert.equal(pathIntersectsRect(wire.segments, other.rect), false);
+      }
+    }
+
+    // Confirm public/topology-flow.js uses opt-out collapsedNodes (expanded by default)
+    const flowCode = fs.readFileSync(path.resolve('public/topology-flow.js'), 'utf8');
+    assert.ok(flowCode.includes('collapsedNodes: new Set()'));
+    assert.equal(flowCode.includes('expandedNodes'), false);
+  });
 });

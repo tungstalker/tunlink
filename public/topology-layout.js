@@ -91,7 +91,7 @@
   function computeChildSpineBundle(opts) {
     var o = opts || {}, parentRect = o.parentRect;
     var children = Array.isArray(o.children) ? o.children : [];
-    var spineStep = Math.max(2, Number(o.spineStep) || 5);
+    var spineStep = Math.max(2, Number(o.spineStep) || 6);
     var radius = o.radius != null ? Number(o.radius) : 8;
     var result = new Map();
     if (!parentRect || children.length === 0) return result;
@@ -156,7 +156,7 @@
   function computePcbTrunkBundle(opts) {
     var o = opts || {}, sourceRect = o.sourceRect, childBounds = o.sourceChildBounds || null;
     var targets = Array.isArray(o.targets) ? o.targets : [];
-    var laneStep = Math.max(8, Number(o.laneStep) || 9), radius = o.radius != null ? Number(o.radius) : 8;
+    var laneStep = Math.max(8, Number(o.laneStep) || 11), radius = o.radius != null ? Number(o.radius) : 8;
     var result = new Map();
     if (!sourceRect || targets.length === 0) return result;
 
@@ -204,7 +204,7 @@
   /** Parallel vertical ingress bundle entering Hub's left edge (distinct laneX >= laneStep). */
   function computeIngressBundle(opts) {
     var o = opts || {}, sources = Array.isArray(o.sources) ? o.sources : [], hubRect = o.hubRect;
-    var laneStep = Math.max(8, Number(o.laneStep) || 9), radius = o.radius != null ? Number(o.radius) : 8;
+    var laneStep = Math.max(8, Number(o.laneStep) || 11), radius = o.radius != null ? Number(o.radius) : 8;
     var result = new Map();
     if (!hubRect || sources.length === 0) return result;
     var sorted = sources.map(function (s) { return { id: s.id, rect: s.rect, cy: s.rect.y + s.rect.h / 2 }; })
@@ -259,7 +259,7 @@
     var onlineMachines = Array.isArray(o.onlineMachines) ? o.onlineMachines : [];
     var offlineMachines = Array.isArray(o.offlineMachines) ? o.offlineMachines : [];
     var childCounts = o.childCountsByNode || {};
-    var NODE_W = 216, NODE_H = 96, SAT_W = 138, SAT_H = 56, SAT_GAP_X = 48, SAT_GAP_Y = 14, CHILD_OFFSET_Y = 116, TOP_Y = 48, LANE_STEP = 9;
+    var NODE_W = 216, NODE_H = 96, SAT_W = 138, SAT_H = 56, SAT_GAP_X = 56, SAT_GAP_Y = 20, CHILD_OFFSET_Y = 128, TOP_Y = 48, LANE_STEP = 11;
     var positions = {}, childGrid = {}, rowCorridors = [], rowLanes = [];
     var brainId = onlineMachines.map(getId).indexOf(brainNodeId) >= 0 ? brainNodeId : '';
     var hasDistinctBrain = Boolean(brainId && brainId !== hubId);
@@ -271,13 +271,13 @@
       if (!pair[1]) return;
       positions[pair[0]] = { x: 40, y: ingressY };
       ingressBottomY = ingressY + NODE_H;
-      ingressY += 108;
+      ingressY += 116;
     });
 
-    positions[hubId] = { x: 344, y: TOP_Y };
+    positions[hubId] = { x: 380, y: TOP_Y };
     var row0BottomY = Math.max(ingressBottomY, TOP_Y + NODE_H), brainChildBounds = null;
     if (hasDistinctBrain) {
-      positions[brainId] = { x: 668, y: TOP_Y };
+      positions[brainId] = { x: 760, y: TOP_Y };
       var bCount = Math.max(0, Number(childCounts[brainId]) || 0);
       if (bCount > 0) {
         var bBuilt = buildCenteredChildGrid(positions[brainId], bCount, NODE_W, SAT_W, SAT_H, SAT_GAP_X, SAT_GAP_Y, CHILD_OFFSET_Y);
@@ -287,18 +287,18 @@
       }
       if (o.hasCloud !== false) {
         var rightEdge = Math.max(positions[brainId].x + NODE_W, brainChildBounds ? brainChildBounds.x + brainChildBounds.w : 0);
-        positions['cloud-pool'] = { x: Math.round(rightEdge + 18 + wireCount * LANE_STEP + 48), y: TOP_Y };
+        positions['cloud-pool'] = { x: Math.round(rightEdge + 24 + wireCount * LANE_STEP + 72), y: TOP_Y };
       }
     } else if (o.hasCloud !== false) {
-      positions['cloud-pool'] = { x: 668, y: TOP_Y };
+      positions['cloud-pool'] = { x: 760, y: TOP_Y };
     }
 
-    var busH = Math.max(48, wireCount * 10 + 28), busTopY = row0BottomY + 14, middleY = row0BottomY + busH;
-    var maxCols = Math.min(6, Math.max(1, workerIds.length)), colWidths = [], COL_GAP = 32;
+    var busH = Math.max(72, wireCount * 12 + 44), busTopY = row0BottomY + 22, middleY = row0BottomY + busH;
+    var maxCols = Math.min(6, Math.max(1, workerIds.length)), colWidths = [], COL_GAP = 56;
     for (var ci = 0; ci < maxCols; ci++) {
       var expandedInCol = false;
       for (var ri = ci; ri < workerIds.length; ri += maxCols) if ((Number(childCounts[workerIds[ri]]) || 0) > 0) { expandedInCol = true; break; }
-      colWidths.push(expandedInCol ? 336 : 236);
+      colWidths.push(expandedInCol ? 352 : 252);
     }
     var totalRowW = colWidths.reduce(function (a, b) { return a + b; }, 0) + Math.max(0, maxCols - 1) * COL_GAP;
     var maxRight = Math.max(40 + totalRowW, o.hasCloud !== false ? positions['cloud-pool'].x + NODE_W : 0);
@@ -318,15 +318,15 @@
       onlineBottomY = rowMaxBottom;
       var nextCount = Math.min(maxCols, Math.max(0, workerIds.length - (start + maxCols)));
       if (nextCount > 0) {
-        var nextBusH = Math.max(48, nextCount * 10 + 28);
-        rowCorridors.push({ topY: onlineBottomY + 14, height: nextBusH, wireCount: nextCount });
+        var nextBusH = Math.max(72, nextCount * 12 + 44);
+        rowCorridors.push({ topY: onlineBottomY + 22, height: nextBusH, wireCount: nextCount });
         rowLanes.push(onlineBottomY + Math.round(nextBusH / 2));
         curY = onlineBottomY + nextBusH;
       } else curY = onlineBottomY;
     }
 
-    var offlineIds = offlineMachines.map(getId).filter(Boolean), offlineY = onlineBottomY + 68, offlineTotalW = offlineIds.length * 236;
-    offlineIds.forEach(function (oid, j) { positions[oid] = { x: 40 + j * 236, y: offlineY }; });
+    var offlineIds = offlineMachines.map(getId).filter(Boolean), offlineY = onlineBottomY + 96, offlineTotalW = offlineIds.length * 256;
+    offlineIds.forEach(function (oid, j) { positions[oid] = { x: 40 + j * 256, y: offlineY }; });
     return {
       positions: positions, childGrid: childGrid, brainChildBounds: brainChildBounds,
       tiers: { topY: TOP_Y, row0BottomY: row0BottomY, middleY: middleY, offlineY: offlineY },

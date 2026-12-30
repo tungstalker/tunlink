@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const STORAGE_POS_KEY = 'tunlink_topo_pos_v5';
+  const STORAGE_POS_KEY = 'tunlink_topo_pos_v6';
   const STORAGE_THEME_KEY = 'tunlink_topo_theme_v1';
   const STORAGE_HEIGHT_KEY = 'tunlink_topo_height_v1';
   const DEFAULT_STAGE_H = 460;
@@ -52,7 +52,7 @@
     hoverNodeId: '',
     hoverTip: null, // { nodeId, clientX, clientY }
     expanded: false,
-    expandedNodes: new Set(),
+    collapsedNodes: new Set(),
     demoSparkUntil: 0,
     dragNode: null, // { id, startClientX, startClientY, origX, origY, moved }
     panState: null, // { startClientX, startClientY, origX, origY }
@@ -672,14 +672,12 @@
     const offlineMachines = machinePrepared.filter((x) => !x.n.online);
     const shouldExpandNode = (entry) => {
       const nid = entry.n.nodeId;
-      if (state.expandedNodes && state.expandedNodes.has(nid)) return true;
-      if (servingNodeIds.has(nid)) return true;
-      return entry.services.some((svc) => svc && svc.status === 'active');
+      return entry.services.length > 0 && !(state.collapsedNodes && state.collapsedNodes.has(nid));
     };
     const expandedSet = new Set(onlineMachines.filter(shouldExpandNode).map((x) => x.n.nodeId));
     const childCountsByNode = {};
     onlineMachines.forEach(({ n, services }) => {
-      childCountsByNode[`node-${n.nodeId}`] = expandedSet.has(n.nodeId) ? Math.min(6, services.length) : 0;
+      childCountsByNode[`node-${n.nodeId}`] = expandedSet.has(n.nodeId) ? Math.min(8, services.length) : 0;
     });
     const brainTopoId = brainRawId && onlineMachines.some((x) => x.n.nodeId === brainRawId) ? `node-${brainRawId}` : '';
     const tiered = layoutHelper && typeof layoutHelper.computeTieredLayout === 'function'
@@ -840,15 +838,15 @@
       // Collapse satellite child cards unless active or explicitly expanded by user
       if (!n.online || !isExpanded) return;
 
-      const satItems = services.length > 6
+      const satItems = services.length > 8
         ? [
-            ...services.slice(0, 5),
+            ...services.slice(0, 7),
             {
               id: 'more',
               kind: 'software',
-              label: `+${services.length - 5} khác`,
+              label: `+${services.length - 7} khác`,
               icon: '',
-              detail: services.slice(5).map((s) => s.label).join(', '),
+              detail: services.slice(7).map((s) => s.label).join(', '),
               status: 'configured',
               active: false,
               configured: true,
@@ -1221,7 +1219,7 @@
         return sn ? { id: ed.id, rect: getNodeRect(sn) } : null;
       }).filter(Boolean);
       if (sources.length > 0) {
-        const ing = layout.computeIngressBundle({ sources, hubRect: getNodeRect(hubNode), laneStep: 9, radius: 8 });
+        const ing = layout.computeIngressBundle({ sources, hubRect: getNodeRect(hubNode), laneStep: 11, radius: 8 });
         ing.forEach((val, key) => out.set(key, val));
       }
     }
@@ -1237,7 +1235,7 @@
       childEdgesByParent.forEach((children, parentId) => {
         const pn = nodeMap.get(parentId);
         if (!pn) return;
-        const spine = layout.computeChildSpineBundle({ parentRect: getNodeRect(pn), children, spineStep: 5, radius: 8 });
+        const spine = layout.computeChildSpineBundle({ parentRect: getNodeRect(pn), children, spineStep: 6, radius: 8 });
         spine.forEach((val, key) => out.set(key, val));
       });
     }
@@ -1295,7 +1293,7 @@
             return tn ? { id: ed.id, rect: getNodeRect(tn) } : null;
           }).filter(Boolean);
           const busTopY = state.layoutMeta?.busLanes?.busTopY || (srcRect.y + srcRect.h + 14);
-          const trunk = layout.computePcbTrunkBundle({ sourceRect: srcRect, sourceChildBounds: childBounds, targets, busTopY, laneStep: 9, radius: 8 });
+          const trunk = layout.computePcbTrunkBundle({ sourceRect: srcRect, sourceChildBounds: childBounds, targets, busTopY, laneStep: 11, radius: 8 });
           trunk.forEach((val, key) => out.set(key, val));
         });
       }
@@ -1321,7 +1319,7 @@
           preferredPath: preferred,
           pad: 10,
           laneIndex: rerouteLane,
-          laneStep: 9,
+          laneStep: 11,
           radius: 8
         });
         if (routed && routed.rerouted) rerouteLane += 1;
@@ -2207,11 +2205,11 @@
       maxY = Math.max(maxY, p.y + h);
     }
 
-    const pad = 28;
+    const pad = 36;
     const contentW = Math.max(200, (maxX - minX) + pad * 2);
     const contentH = Math.max(160, (maxY - minY) + pad * 2);
     const rawScale = Math.min((rect.width * 0.92) / contentW, (rect.height * 0.92) / contentH);
-    const scale = Math.max(0.75, Math.min(1.2, rawScale));
+    const scale = Math.max(0.42, Math.min(1.2, rawScale));
 
     state.transform.scale = scale;
     state.transform.x = (rect.width - (maxX - minX) * scale) / 2 - minX * scale;
@@ -2491,8 +2489,8 @@
         e.stopPropagation();
         const tid = toggleChildBtn.getAttribute('data-topo-toggle-children');
         if (tid) {
-          if (state.expandedNodes.has(tid)) state.expandedNodes.delete(tid);
-          else state.expandedNodes.add(tid);
+          if (state.collapsedNodes.has(tid)) state.collapsedNodes.delete(tid);
+          else state.collapsedNodes.add(tid);
           refreshGraphFromState(true);
         }
         return;
