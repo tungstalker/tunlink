@@ -998,7 +998,7 @@ export class SelfEvolveManager {
           '  "edits": [{ "path": "src/...", "find": "đoạn code chính xác", "replace": "đoạn code mới" }],',
           '  "regressionTest": { "path": "tests/auto-....test.mjs", "content": "tùy chọn: nội dung node:test kiểm chứng lỗi" }',
           '}',
-          'QUY TẮC: Chỉ import các file ĐÃ TỒN TẠI trong repo (tái sử dụng module sẵn có như src/concurrency-guard.mjs, src/circuit-breaker.mjs). Cấm tạo regressionTest import file src/ hoặc public/ chưa tồn tại và cấm viết placeholder test (vd: assert.ok(true), typeof fetch === function).'
+          'QUY TẮC: Chỉ import các file ĐÃ TỒN TẠI trong repo (tái sử dụng module sẵn có như src/concurrency-guard.mjs, src/circuit-breaker.mjs). Cấm tạo regressionTest import file src/ hoặc public/ chưa tồn tại, cấm gọi hàm helper chưa định nghĩa (vd: robustFetch, fetchWithRetry), và cấm viết placeholder test (vd: assert.ok(true), typeof fetch === function).'
         ].filter(Boolean).join('\n');
 
         let patchResp;

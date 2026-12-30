@@ -962,6 +962,31 @@ export class DesktopOutboundTunnelClient {
           const nextIdx = (existing.candIndex + 1) % candidates.length;
           this.closeConnection(peerId, existing);
           this.connectToPeer(peerId, candidates, peer.sharedSecret, nextIdx);
+          continue;
+        }
+        // Watchdog safety: force reconnect if an already-opened socket silently stalls past pongTimeoutMs + 15s
+        // or lingers in CLOSING/CLOSED state without scheduling a reconnect.
+        const wsState = existing.ws ? Number(existing.ws.readyState) : -1;
+        const staleRef = existing.lastRxAt || existing.attemptStartedAt || 0;
+        const rxStale = Boolean(
+          existing.ws &&
+          existing.openedOnce &&
+          existing.lastRxAt &&
+          Date.now() - existing.lastRxAt > this.pongTimeoutMs + 15_000
+        );
+        const stuckClosingOrClosed = Boolean(
+          existing.ws &&
+          (wsState === 2 || wsState === 3) &&
+          !existing.reconnectTimer &&
+          staleRef > 0 &&
+          Date.now() - staleRef > 5000
+        );
+        if (rxStale || stuckClosingOrClosed) {
+          console.warn(`[TunLink TunnelClient] Phát hiện socket kẹt (${stuckClosingOrClosed ? `state=${wsState}` : 'rx-stale'}) cho ${peerId}, ép kết nối lại...`);
+          const nextIdx = (existing.candIndex + 1) % candidates.length;
+          this.closeConnection(peerId, existing);
+          this.connectToPeer(peerId, candidates, peer.sharedSecret, nextIdx);
+          continue;
         }
         continue;
       }
@@ -1060,6 +1085,7 @@ export class DesktopOutboundTunnelClient {
       st.connectTimer = null;
       st.openedOnce = true;
       st.lastWorkingUrl = targetBase;
+      st.consecutiveUnopenedFailures = 0;
       st.lastRxAt = Date.now();
       st.backoffMs = 2000;
       sendProfile();
@@ -1177,6 +1203,12 @@ export class DesktopOutboundTunnelClient {
       const preferredIdx = st.lastWorkingUrl ? st.candidates.indexOf(st.lastWorkingUrl) : -1;
       nextIdx = preferredIdx >= 0 ? preferredIdx : st.candIndex;
     } else {
+      if (!st.openedOnce) {
+        st.consecutiveUnopenedFailures = (Number(st.consecutiveUnopenedFailures) || 0) + 1;
+        if (st.consecutiveUnopenedFailures >= 2 && hasMultiple && st.lastWorkingUrl === st.targetBase) {
+          st.lastWorkingUrl = '';
+        }
+      }
       nextIdx = !st.openedOnce && hasMultiple
         ? (st.candIndex + 1) % st.candidates.length
         : (st.lastWorkingUrl && st.candidates.indexOf(st.lastWorkingUrl) >= 0

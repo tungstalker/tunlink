@@ -211,7 +211,7 @@ async function syncFocusedSlotSettings(force = false) {
         }
       } catch {}
     }
-    const res = await fetchWithRetry(`/${focused.slot}/api/node/settings-snapshot`, {}, { key: `node-settings:${focused.slot}` });
+    const res = await fetch(`/${focused.slot}/api/node/settings-snapshot`);
     if (res.ok) {
       const data = await safeReadJson(res);
       if (data) {
@@ -494,7 +494,7 @@ async function probeLocalTunLinkAgent(ports = [48788]) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 2500);
     try {
-      const res = await fetchWithRetry(endpoint, { mode: 'cors', cache: 'no-store', signal: ctrl.signal }, { key: `health-probe:${endpoint}` });
+      const res = await fetch(endpoint, { mode: 'cors', cache: 'no-store', signal: ctrl.signal });
       clearTimeout(timer);
       if (!res.ok) throw new Error('not ok');
       const data = await safeReadJson(res);
