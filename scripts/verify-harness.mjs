@@ -25,7 +25,8 @@ const CORE_FILES = [
   'src/dev-worktree.mjs',
   'src/verification-harness.mjs',
   'public/app.js',
-  'public/chat.js'
+  'public/chat.js',
+  'public/index.html'
 ];
 
 async function run() {
