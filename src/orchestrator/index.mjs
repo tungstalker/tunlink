@@ -114,3 +114,20 @@ export {
   isSystemOrSwarmStatusPrompt,
   buildHubLiveTelemetrySnapshot
 } from './synthesis-grounding.mjs';
+
+export {
+  REQUIRED_WEBSITE_ROUTES,
+  REQUIRED_SQLITE_TABLES,
+  buildWebsiteBlueprint,
+  validateWebsiteBlueprint,
+  scaffoldGoldenWebsiteProject
+} from './website-golden-template.mjs';
+
+export {
+  isAutonomousWebsiteFactoryPrompt,
+  validateAssetManifestFiles,
+  runWebsiteHardQaGate,
+  runFourWaveWebsiteFactory,
+  stopFactoryServer,
+  listFactorySites
+} from './website-factory.mjs';

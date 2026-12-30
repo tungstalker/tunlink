@@ -12,6 +12,16 @@ import {
   normalizeContextOptimizerConfig,
   defaultContextOptimizerRegistry
 } from './context-optimizer-registry.mjs';
+import {
+  DEFAULT_PROFILE_IDENTITY,
+  defaultWorkspaceRootForProfile,
+  normalizeProfileIdentity,
+  normalizeProfileWorkspace,
+  ensureProfileWorkspaceDirs,
+  scanProfileProjects,
+  slugifyProjectName,
+  buildActiveProfileContextBlock
+} from './profile-workspace.mjs';
 
 export const EXTERNAL_INBOUND_PROFILE_SLUG = 'external-inbound';
 export const EXTERNAL_INBOUND_PROFILE_NAME = 'External Inbound · API/Liên minh';
@@ -44,7 +54,8 @@ export const DEFAULT_PROFILE_SETTINGS = Object.freeze({
   context_optimizer: DEFAULT_CONTEXT_OPTIMIZER,
   engine_preference: 'auto',
   swarm_shield_strict: false,
-  owner_dev_mode: false
+  owner_dev_mode: false,
+  identity: DEFAULT_PROFILE_IDENTITY
 });
 
 export const EXTERNAL_INBOUND_DEFAULTS = Object.freeze({
@@ -53,7 +64,8 @@ export const EXTERNAL_INBOUND_DEFAULTS = Object.freeze({
   context_optimizer: EXTERNAL_INBOUND_CONTEXT_OPTIMIZER,
   engine_preference: 'auto',
   swarm_shield_strict: true,
-  owner_dev_mode: false
+  owner_dev_mode: false,
+  identity: DEFAULT_PROFILE_IDENTITY
 });
 
 const PROFILE_ID_RE = /[^a-z0-9._-]/g;
@@ -96,7 +108,8 @@ export function normalizeProfileSettings(raw = {}, fallback = DEFAULT_PROFILE_SE
     context_optimizer: normalizeContextOptimizerConfig(src.context_optimizer, base.context_optimizer),
     engine_preference: VALID_ENGINE_PREFERENCES.includes(rawEng) ? rawEng : (VALID_ENGINE_PREFERENCES.includes(base.engine_preference) ? base.engine_preference : 'auto'),
     swarm_shield_strict: src.swarm_shield_strict !== undefined ? Boolean(src.swarm_shield_strict) : Boolean(base.swarm_shield_strict),
-    owner_dev_mode: src.owner_dev_mode !== undefined ? Boolean(src.owner_dev_mode) : Boolean(base.owner_dev_mode)
+    owner_dev_mode: src.owner_dev_mode !== undefined ? Boolean(src.owner_dev_mode) : Boolean(base.owner_dev_mode),
+    identity: normalizeProfileIdentity(src.identity, base.identity)
   };
 }
 
@@ -164,8 +177,9 @@ function invalidSetting(error) {
 }
 
 export class ProfileSettingsStore {
-  constructor({ filePath = '', optimizerRegistry = defaultContextOptimizerRegistry } = {}) {
+  constructor({ filePath = '', dataDir = '', optimizerRegistry = defaultContextOptimizerRegistry } = {}) {
     this.filePath = filePath ? path.resolve(String(filePath)) : '';
+    this.dataDir = dataDir ? path.resolve(String(dataDir)) : (this.filePath ? path.dirname(this.filePath) : '');
     this.optimizerRegistry = optimizerRegistry || defaultContextOptimizerRegistry;
     this._overrides = {};
     if (this.filePath) this._load();
@@ -213,14 +227,22 @@ export class ProfileSettingsStore {
 
   getSettings(profileId = 'default', { inheritFromDefault = true } = {}) {
     const id = this.normalizeId(profileId);
+    const ownOverride = this._overrides[id] || {};
+    let merged;
     if (id === EXTERNAL_INBOUND_PROFILE_SLUG) {
-      return mergeSettingsLayers(EXTERNAL_INBOUND_DEFAULTS, this._overrides[id]);
+      merged = mergeSettingsLayers(EXTERNAL_INBOUND_DEFAULTS, ownOverride);
+    } else if (id === 'default' || !inheritFromDefault) {
+      merged = mergeSettingsLayers(DEFAULT_PROFILE_SETTINGS, ownOverride);
+    } else {
+      const defaultEffective = mergeSettingsLayers(DEFAULT_PROFILE_SETTINGS, this._overrides.default);
+      merged = mergeSettingsLayers(defaultEffective, ownOverride);
     }
-    if (id === 'default' || !inheritFromDefault) {
-      return mergeSettingsLayers(DEFAULT_PROFILE_SETTINGS, this._overrides[id]);
-    }
-    const defaultEffective = mergeSettingsLayers(DEFAULT_PROFILE_SETTINGS, this._overrides.default);
-    return mergeSettingsLayers(defaultEffective, this._overrides[id]);
+    // Workspace is STRICTLY isolated per profile — NEVER inherited from default
+    merged.workspace = normalizeProfileWorkspace(ownOverride.workspace, {
+      profileId: id,
+      dataDir: this.dataDir
+    });
+    return merged;
   }
 
   updateSettings(profileId = 'default', patch = {}) {
@@ -295,6 +317,23 @@ export class ProfileSettingsStore {
       cur.owner_dev_mode = Boolean(src.owner_dev_mode);
     }
 
+    if (src.identity !== undefined) {
+      if (!src.identity || typeof src.identity !== 'object' || Array.isArray(src.identity)) {
+        return invalidSetting('identity phải là object.');
+      }
+      cur.identity = normalizeProfileIdentity(src.identity, cur.identity);
+    }
+    if (src.workspace !== undefined) {
+      if (!src.workspace || typeof src.workspace !== 'object' || Array.isArray(src.workspace)) {
+        return invalidSetting('workspace phải là object.');
+      }
+      cur.workspace = normalizeProfileWorkspace(src.workspace, {
+        profileId: id,
+        dataDir: this.dataDir,
+        fallback: cur.workspace
+      });
+    }
+
     this._overrides[id] = cur;
     this._save();
     const effective = this.getSettings(id);
@@ -304,6 +343,46 @@ export class ProfileSettingsStore {
       overrides: this.getRawOverrides(id),
       settings: effective,
       effective
+    };
+  }
+
+  touchActiveProject(profileId = 'default', { slug, name = '', projectPath = '' } = {}) {
+    const id = this.normalizeId(profileId);
+    const cleanSlug = slugifyProjectName(slug || name || '');
+    if (!cleanSlug) return this.getSettings(id).workspace;
+    const curWs = this.getSettings(id).workspace;
+    const nextPath = String(projectPath || path.join(curWs.workspaceRoot, cleanSlug)).trim();
+    const nowIso = new Date().toISOString();
+    const rest = (curWs.recentProjects || []).filter((p) => p.slug !== cleanSlug);
+    const recentProjects = [{ slug: cleanSlug, name: String(name || cleanSlug).trim(), path: nextPath, updatedAt: nowIso }, ...rest].slice(0, 20);
+    const res = this.updateSettings(id, {
+      workspace: {
+        workspaceRoot: curWs.workspaceRoot,
+        activeProjectSlug: cleanSlug,
+        recentProjects
+      }
+    });
+    return res.settings?.workspace || curWs;
+  }
+
+  getProfileWorkspaceSnapshot(profileId = 'default') {
+    const id = this.normalizeId(profileId);
+    const settings = this.getSettings(id);
+    const workspaceRoot = settings.workspace.workspaceRoot || defaultWorkspaceRootForProfile(id, this.dataDir);
+    ensureProfileWorkspaceDirs(workspaceRoot);
+    const projects = scanProfileProjects(workspaceRoot, { ownerProfileId: id });
+    const contextBlock = buildActiveProfileContextBlock({
+      profileId: id,
+      identity: settings.identity,
+      workspace: { ...settings.workspace, workspaceRoot },
+      projects
+    });
+    return {
+      profileId: id,
+      identity: settings.identity,
+      workspace: { ...settings.workspace, workspaceRoot },
+      projects,
+      contextBlock
     };
   }
 

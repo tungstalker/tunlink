@@ -14,3 +14,5 @@ export * from './profile-settings.mjs';
 export * from './workflow-hardware.mjs';
 export * from './image-gen-intent-guard.mjs';
 export * from './force-delegate-guard.mjs';
+export * from './profile-workspace.mjs';
+export * from './smart-project-resolver.mjs';

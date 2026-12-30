@@ -248,7 +248,7 @@ function saveJsonArray(filePath, arr, max = 120) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, centralMemory = null, centralMemoryProfiles = null, brainHub = null, brainVault = null, brainEvolverFn = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null, projectReplicaManager = null, projectContextManager = null, remoteEngineRegistry = null, resolveOrchestratorBrain = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, centralMemory = null, centralMemoryProfiles = null, brainHub = null, brainVault = null, brainEvolverFn = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null, projectReplicaManager = null, projectContextManager = null, remoteEngineRegistry = null, resolveOrchestratorBrain = null, getProfileWorkspaceContextFn = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -304,6 +304,7 @@ export class SwarmOrchestrator {
     this.projectContextManager = projectContextManager;
     this.remoteEngineRegistry = remoteEngineRegistry || null;
     this.resolveOrchestratorBrain = typeof resolveOrchestratorBrain === 'function' ? resolveOrchestratorBrain : null;
+    this.getProfileWorkspaceContextFn = typeof getProfileWorkspaceContextFn === 'function' ? getProfileWorkspaceContextFn : null;
     this.swarmPeerHealer = null;
     this.breakers = getSharedCircuitBreakers();
     this.telemetry = getSharedTelemetry();
@@ -3699,7 +3700,10 @@ export class SwarmOrchestrator {
         res = await this.callMeshGenerateImage({
           prompt: promptText,
           model: model && model !== 'Gemini / Imagen' && model !== 'gemini-image' ? model : '',
-          workerNodeId: targetNodeId || cfg.nodeId
+          workerNodeId: targetNodeId || cfg.nodeId,
+          profileSlug: this._activeProfileSlug || 'default',
+          projectSlug: this._activeProjectSlug || '',
+          quickMedia: Boolean(this._activeQuickMedia)
         });
       } else if (this.aiPool && typeof this.aiPool.generateImage === 'function') {
         res = await this.aiPool.generateImage({
@@ -5109,15 +5113,24 @@ export class SwarmOrchestrator {
     // 3C. AI Image Generation (Gemini/Imagen API + Web fallback + Mesh sharing)
     if (eng === 'image-gen') {
       const res = this.callMeshGenerateImage
-        ? await this.callMeshGenerateImage({ prompt: instruction, model: model && model !== 'Gemini / Imagen' ? model : '', workerNodeId: targetNodeId || cfg.nodeId })
+        ? await this.callMeshGenerateImage({
+            prompt: instruction,
+            model: model && model !== 'Gemini / Imagen' ? model : '',
+            workerNodeId: targetNodeId || cfg.nodeId,
+            profileSlug: this._activeProfileSlug || 'default',
+            projectSlug: this._activeProjectSlug || '',
+            quickMedia: Boolean(this._activeQuickMedia)
+          })
         : await this.aiPool?.generateImage?.({ prompt: instruction, workerNodeId: targetNodeId || cfg.nodeId, openUrlFn: openUrlOnMachine, setClipboardFn: setClipboardText });
       if (!res) throw new Error('Dịch vụ tạo ảnh AI chưa sẵn sàng.');
       const safeAlt = String(instruction || 'Generated Media').replace(/[\[\]\r\n]/g, ' ').slice(0, 80);
       const isVideoOut = Boolean(res.mimeType?.startsWith('video/') || /\.(mp4|webm)$/i.test(res.imageUrl || ''));
+      const resBadge = res.resolutionBadge && !isVideoOut ? ` • ${res.resolutionBadge}` : '';
+      const dimsLabel = res.width && res.height ? ` • ${res.width}×${res.height}` : '';
       const output = res.imageUrl
         ? (isVideoOut
-          ? `🎬 **Đã tạo video** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'video'}\`):\n\n[Xem/Tải video](${res.imageUrl})`
-          : `🎨 **Đã tạo ảnh** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'image'}\`):\n\n![${safeAlt}](${res.imageUrl})`)
+          ? `🎬 **Đã tạo video** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'video'}\`${dimsLabel}):\n\n[Xem/Tải video](${res.imageUrl})`
+          : `🎨 **Đã tạo ảnh** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'image'}\`${dimsLabel}${resBadge}):\n\n![${safeAlt}](${res.imageUrl})`)
         : (res.reply || '🎨 Đã mở kênh Web để tạo ảnh.');
       return { ok: true, output, model: res.model || 'Gemini Image', mimeType: res.mimeType || '', patches: [], durationMs: Date.now() - startedAt };
     }
@@ -6358,7 +6371,10 @@ export class SwarmOrchestrator {
   }
 
   // Main Entry: Start a Chat / Auto-Swarm Job (returns immediately with jobId, runs async with live updates!)
-  async submitChatRequest({ text, attachments = [], mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', nasFolder = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', profileSlug = '', memoryProfile = '', workflowOverride = null, callback = null }) {
+  async submitChatRequest({ text, attachments = [], mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', nasFolder = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', profileSlug = '', memoryProfile = '', projectBadge = '', quickMedia = false, workflowOverride = null, callback = null }) {
+    this._activeProfileSlug = String(profileSlug || memoryProfile || 'default').trim().toLowerCase() || 'default';
+    this._activeProjectSlug = String(projectId || '').trim();
+    this._activeQuickMedia = Boolean(quickMedia);
     const cleanAttachments = (Array.isArray(attachments) ? attachments : [])
       .filter((a) => a && typeof a === 'object' && a.id)
       .slice(0, 8)
@@ -7312,6 +7328,13 @@ export class SwarmOrchestrator {
         : '';
       const directTempSpread = isStatusPrompt ? { temperature: SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE } : {};
       let lastStreamPushAt = 0;
+      let activeProfileContextHint = '';
+      if (this.getProfileWorkspaceContextFn) {
+        try {
+          const wsSnap = this.getProfileWorkspaceContextFn(job.profileSlug || job.memoryProfile || 'default');
+          activeProfileContextHint = wsSnap?.contextBlock || '';
+        } catch {}
+      }
       const directSystemPrompt = buildDirectSystemPrompt({
         nodeName: job.leadAi.nodeName,
         instruction: job.instruction,
@@ -7327,7 +7350,8 @@ export class SwarmOrchestrator {
         incidentHint,
         skillsRulesHint,
         memoryHint,
-        liveTelemetryHint
+        liveTelemetryHint,
+        activeProfileContextHint
       });
       const directMessages = [
         { role: 'system', content: directSystemPrompt },

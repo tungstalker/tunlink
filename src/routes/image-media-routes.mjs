@@ -4,6 +4,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveProfileMediaOutputDir } from '../routing/index.mjs';
 
 const SAFE_IMAGE_NAME_RE = /^[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp)$/i;
 
@@ -105,7 +106,9 @@ export async function handleImageMediaRoutes(req, res, ctx = {}) {
     translateViPromptViaOllama,
     swarm,
     matrix,
-    selectBestComfyMediaWorker
+    selectBestComfyMediaWorker,
+    profileSettingsStore,
+    profileSessions
   } = ctx;
 
   let body = {};
@@ -255,6 +258,24 @@ export async function handleImageMediaRoutes(req, res, ctx = {}) {
       mimeType: result.mimeType || (isAnimate ? 'video/mp4' : 'image/png')
     });
   }
+  const activeProfileId = profileSessions?.resolveActiveProfileFromRequest?.(req, { body, url: ctx.url })
+    || String(body.profileSlug || body.profileId || 'default').trim().toLowerCase()
+    || 'default';
+  let workspaceFilePath = '';
+  if (result?.base64 && profileSettingsStore?.getProfileWorkspaceSnapshot) {
+    try {
+      const wsSnap = profileSettingsStore.getProfileWorkspaceSnapshot(activeProfileId);
+      const outDir = resolveProfileMediaOutputDir({
+        workspaceRoot: wsSnap.workspace.workspaceRoot,
+        projectSlug: body.projectSlug || wsSnap.workspace.activeProjectSlug || '',
+        mediaKind: isAnimate ? 'video' : 'image',
+        quickMedia: Boolean(body.quickMedia || (!body.projectSlug && !wsSnap.workspace.activeProjectSlug))
+      });
+      const targetName = saved?.fileName || `${isAnimate ? 'i2v' : 'upscale'}_${Date.now()}.${isAnimate ? 'mp4' : 'png'}`;
+      workspaceFilePath = path.join(outDir, targetName);
+      fs.writeFileSync(workspaceFilePath, Buffer.from(result.base64, 'base64'));
+    } catch {}
+  }
   const mediaUrl = saved?.imageUrl || result?.imageUrl || '';
   const fileName = saved?.fileName || result?.fileName || '';
 
@@ -285,6 +306,8 @@ export async function handleImageMediaRoutes(req, res, ctx = {}) {
     imageUrl: mediaUrl,
     videoUrl: isAnimate ? mediaUrl : undefined,
     fileName,
+    profileId: activeProfileId,
+    workspaceFilePath,
     servedByNodeId,
     servedByNodeName
   });

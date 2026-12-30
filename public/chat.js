@@ -2699,6 +2699,28 @@ function renderMessages(messages, jobs) {
         : '';
       extraJobHtml += `<div class="muted small-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><span>🧠 ${esc(m.meta.brainToast)}</span>${undoBtn}<a href="/memory" class="small-text">Sửa</a></div>`;
     }
+    if (isAssistant && m.meta?.projectBadge) {
+      extraJobHtml += `<div class="msg-project-badge">${esc(m.meta.projectBadge)}</div>`;
+    }
+    if (isAssistant && m.meta?.projectDisambiguation) {
+      const pd = m.meta.projectDisambiguation;
+      const origEnc = encodeURIComponent(String(pd.originalPrompt || ''));
+      const cardId = `pd-new-${esc(m.id)}`;
+      const btns = (Array.isArray(pd.actions) ? pd.actions : []).map((a) => {
+        if (a.action === 'new_project') {
+          return `<button type="button" class="btn btn-xs btn-secondary" onclick="resolveProjectDisambiguationChoice('new_project', '__new_project__', '${origEnc}', '${cardId}', this)">${esc(a.label)}</button>`;
+        }
+        return `<button type="button" class="btn btn-xs btn-primary" onclick="resolveProjectDisambiguationChoice('${escJsAttr(a.action)}', '${escJsAttr(a.projectSlug || '')}', '${origEnc}', '', this)">${esc(a.label)}</button>`;
+      }).join('');
+      extraJobHtml += `
+        <div class="proj-disambig-card">
+          <div style="font-size:0.8rem;font-weight:600;color:#fde68a;">🤔 ${esc(pd.question || 'Bạn muốn lưu vào dự án nào?')}</div>
+          <div class="proj-disambig-actions">
+            ${btns}
+            <input type="text" id="${cardId}" class="proj-disambig-new-input" placeholder="Tên dự án mới (nếu chọn + Tạo mới)..." />
+          </div>
+        </div>`;
+    }
     if (isAssistant && m.meta?.suggestedProject && !getActiveWorkspaceProject()) {
       const sp = m.meta.suggestedProject;
       const spConvId = m.conversationId || activeConversationId || '';
@@ -7514,6 +7536,34 @@ window.forkConversationAction = async function (convId) {
     showToast(`🔀 Đã tạo nhánh hội thoại: "${data.conversation.title}"`);
   } catch (err) {
     showToast(`❌ ${err.message}`);
+  }
+};
+
+window.resolveProjectDisambiguationChoice = async function (action, projectSlug, encodedPrompt, newInputId = '', btnEl = null) {
+  const originalPrompt = decodeURIComponent(encodedPrompt || '');
+  const newProjectName = newInputId ? (document.getElementById(newInputId)?.value?.trim() || '') : '';
+  if (btnEl) btnEl.disabled = true;
+  try {
+    const activeProf = typeof getActiveChatMemoryProfile === 'function' ? getActiveChatMemoryProfile() : 'default';
+    const res = await fetch('/api/chat/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
+      body: JSON.stringify({
+        text: originalPrompt,
+        resolverAction: action,
+        resolvedProjectSlug: projectSlug,
+        newProjectName,
+        conversationId: activeConversationId || '',
+        profileSlug: activeProf
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${res.status}`);
+    if (typeof fetchChatState === 'function') await fetchChatState();
+  } catch (err) {
+    showToast(`❌ ${err?.message || 'Lỗi chọn dự án'}`);
+  } finally {
+    if (btnEl) btnEl.disabled = false;
   }
 };
 

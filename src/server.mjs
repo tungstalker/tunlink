@@ -45,7 +45,12 @@ import {
   defaultContextOptimizerRegistry,
   EXTERNAL_INBOUND_PROFILE_SLUG,
   selectBestComfyMediaWorker,
-  shouldRouteVideoGenComfyBeforeStudio
+  shouldRouteVideoGenComfyBeforeStudio,
+  resolveProfileMediaOutputDir,
+  ensureProfileProjectScaffold,
+  slugifyProjectName,
+  isProjectResolvableTask,
+  resolveTargetProjectForPrompt
 } from './routing/index.mjs';
 import {
   findTailscalePeerIp,
@@ -176,7 +181,11 @@ import {
 } from './project-replica.mjs';
 import { ProjectContextManager } from './project-context.mjs';
 import { ProjectArchiveManager, assertSafeProjectDeletePath, openFolderInOs } from './project-archive.mjs';
-import { pruneProjectsWithMissingFolders } from './orchestrator/index.mjs';
+import {
+  pruneProjectsWithMissingFolders,
+  isAutonomousWebsiteFactoryPrompt,
+  runFourWaveWebsiteFactory
+} from './orchestrator/index.mjs';
 import { EcosystemManager } from './ecosystem.mjs';
 import { ChatBridgeManager } from './chat-bridge.mjs';
 import { runComputerControlSequence, runAndroidAutonomousTask, selectBestLocalModelAcrossMesh } from './autonomous-router.mjs';
@@ -600,7 +609,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.383';
+let APP_VERSION = '5.25.384';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -2216,9 +2225,28 @@ async function callMeshGenerateImage({
   providerId = '',
   preferredProvider = '',
   channel = 'auto',
-  workerNodeId = ''
+  workerNodeId = '',
+  profileSlug = '',
+  projectSlug = '',
+  quickMedia = false
 } = {}) {
   const effectiveWorkerId = workerNodeId || config.nodeId;
+  const mirrorToProfileWorkspace = (base64, fileName, mimeType) => {
+    if (!base64 || !profileSettingsStore?.getProfileWorkspaceSnapshot) return '';
+    try {
+      const wsSnap = profileSettingsStore.getProfileWorkspaceSnapshot(profileSlug || 'default');
+      const isVid = String(mimeType || '').startsWith('video/') || /\.(mp4|webm)$/i.test(fileName || '');
+      const outDir = resolveProfileMediaOutputDir({
+        workspaceRoot: wsSnap.workspace.workspaceRoot,
+        projectSlug: quickMedia ? '' : (projectSlug || ''),
+        mediaKind: isVid ? 'video' : 'image',
+        quickMedia: Boolean(quickMedia || !projectSlug)
+      });
+      const dest = path.join(outDir, fileName || `gen_${Date.now()}.${isVid ? 'mp4' : 'png'}`);
+      fs.writeFileSync(dest, Buffer.from(base64, 'base64'));
+      return dest;
+    } catch { return ''; }
+  };
   const localState = aiPool.getPublicState();
   const wantChan = String(channel || 'auto').toLowerCase();
   const parseDims = (sz) => {
@@ -2258,12 +2286,14 @@ async function callMeshGenerateImage({
           translateFn: translateViPromptViaOllama
         });
         const saved = aiPool.saveGeneratedImageBase64({ base64: out.base64, mimeType: out.mimeType || 'image/png' });
+        const workspaceFilePath = mirrorToProfileWorkspace(out.base64, saved?.fileName || out.fileName, out.mimeType || 'image/png');
         matrix.endFlow(flowId, { status: 'done', model: out.model });
         return {
           ...out,
           base64: undefined,
           imageUrl: saved?.imageUrl || '',
           fileName: saved?.fileName || out.fileName,
+          workspaceFilePath,
           servedByNodeId: config.nodeId,
           servedByNodeName: config.nodeName
         };
@@ -2329,8 +2359,10 @@ async function callMeshGenerateImage({
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data?.ok) throw new Error(data.error || `HTTP ${res.status}`);
         let localSaved = null;
+        let workspaceFilePath = '';
         if (data.base64) {
           localSaved = aiPool.saveGeneratedImageBase64({ base64: data.base64, mimeType: data.mimeType || 'image/png' });
+          workspaceFilePath = mirrorToProfileWorkspace(data.base64, localSaved?.fileName || data.fileName, data.mimeType || 'image/png');
         }
         matrix.endFlow(flowId, { status: 'done', model: data.model || 'comfyui' });
         return {
@@ -2338,6 +2370,7 @@ async function callMeshGenerateImage({
           base64: undefined,
           imageUrl: localSaved?.imageUrl || data.imageUrl,
           fileName: localSaved?.fileName || data.fileName,
+          workspaceFilePath,
           servedByNodeId: peerNode.nodeId,
           servedByNodeName: peerNode.nodeName
         };
@@ -4692,6 +4725,7 @@ const nodeAliasStore = new NodeAliasStore({ filePath: path.join(DATA_DIR, 'node-
 const orchestratorBrainStore = new OrchestratorBrainStore({ filePath: path.join(DATA_DIR, 'orchestrator-brain.json') });
 const profileSettingsStore = new ProfileSettingsStore({
   filePath: path.join(DATA_DIR, 'profile-settings.json'),
+  dataDir: DATA_DIR,
   optimizerRegistry: defaultContextOptimizerRegistry
 });
 
@@ -4764,6 +4798,7 @@ const swarm = new SwarmOrchestrator({
   localRuntimeSwitcher,
   loopBreaker: swarmLoopBreaker,
   resolveOrchestratorBrain: (preloadedNodes, taskType, profileId) => resolveOrchestratorBrainState(preloadedNodes, taskType, profileId),
+  getProfileWorkspaceContextFn: (profileSlug) => profileSettingsStore.getProfileWorkspaceSnapshot(profileSlug || 'default'),
   onJobFinished: (job) => {
     if (chatMediaVault.getPolicy().deleteAfterAiRead && Array.isArray(job?.attachments) && job.attachments.length > 0) {
       const ids = job.attachments.map((a) => a?.id).filter(Boolean);
@@ -12541,8 +12576,96 @@ async function handleRequestInner(req, res) {
         if (!req.headers['x-tunlink-profile-token'] && body?.profileToken) {
           req.headers['x-tunlink-profile-token'] = String(body.profileToken);
         }
-        const chatProfSlug = normalizeProfileSlug(body.profileSlug || body.memoryProfile || body.profile || body.profileId || req.headers['x-tunlink-memory-profile'] || 'default') || 'default';
+        const chatProfSlug = profileSessions.resolveActiveProfileFromRequest(req, { body, url });
         if (!enforceProfileAuth({ req, res, profileSlug: chatProfSlug })) return;
+        const wsSnapshot = profileSettingsStore.getProfileWorkspaceSnapshot(chatProfSlug);
+        let resolvedProjectSlug = String(body.resolvedProjectSlug || body.projectId || '').trim();
+        let resolvedProjectBadge = '';
+        let quickMediaMode = body.resolverAction === 'quick_media' || resolvedProjectSlug === '__quick_media__';
+
+        if (body.resolverAction === 'new_project') {
+          const newName = String(body.newProjectName || body.projectName || body.text || 'Dự án mới').trim().slice(0, 80);
+          const created = ensureProfileProjectScaffold({
+            workspaceRoot: wsSnapshot.workspace.workspaceRoot,
+            slug: slugifyProjectName(newName),
+            name: newName,
+            summary: String(body.text || '').slice(0, 200),
+            type: 'general',
+            ownerProfileId: chatProfSlug
+          });
+          profileSettingsStore.touchActiveProject(chatProfSlug, { slug: created.slug, name: created.name, projectPath: created.projectDir });
+          resolvedProjectSlug = created.slug;
+          resolvedProjectBadge = `📁 Dự án: ${created.name}`;
+        } else if (quickMediaMode) {
+          resolvedProjectSlug = '';
+          resolvedProjectBadge = '⚡ _quick-media';
+        } else if (resolvedProjectSlug) {
+          const hit = wsSnapshot.projects.find((p) => p.slug === slugifyProjectName(resolvedProjectSlug));
+          if (hit) {
+            profileSettingsStore.touchActiveProject(chatProfSlug, { slug: hit.slug, name: hit.name, projectPath: hit.path });
+            resolvedProjectSlug = hit.slug;
+            resolvedProjectBadge = `📁 Dự án: ${hit.name}`;
+          }
+        } else if (isProjectResolvableTask(body.text) && !isAutonomousWebsiteFactoryPrompt(body.text)) {
+          const convHistory = body.conversationId ? swarm.getChatHistory(6, body.conversationId, { profileSlug: chatProfSlug }) : [];
+          const resCheck = resolveTargetProjectForPrompt({
+            prompt: body.text,
+            history: convHistory,
+            projects: wsSnapshot.projects,
+            activeProjectSlug: wsSnapshot.workspace.activeProjectSlug,
+            workspaceRoot: wsSnapshot.workspace.workspaceRoot
+          });
+          if (resCheck.status === 'ambiguous') {
+            const conv = swarm.resolveOrCreateConversation({
+              conversationId: body.conversationId || '',
+              hostNodeId: body.hostNodeId || config.nodeId,
+              projectId: '',
+              profileSlug: chatProfSlug,
+              profileId: chatProfSlug
+            });
+            swarm.appendChat({
+              conversationId: conv.id,
+              profileSlug: chatProfSlug,
+              role: 'user',
+              sender: body.sender || (isLocalRequest(req) ? 'Bạn (PC)' : 'Bạn (Điện thoại)'),
+              text: String(body.text || '').trim()
+            });
+            const askMsg = swarm.appendChat({
+              conversationId: conv.id,
+              profileSlug: chatProfSlug,
+              role: 'assistant',
+              sender: 'TunLink Project Resolver',
+              text: resCheck.question,
+              meta: {
+                status: 'done',
+                projectDisambiguation: {
+                  ...resCheck,
+                  originalPrompt: String(body.text || '').trim()
+                }
+              }
+            });
+            return sendJson(res, 200, {
+              ok: true,
+              needsProjectDisambiguation: true,
+              disambiguation: resCheck,
+              conversation: conv,
+              message: askMsg
+            });
+          }
+          if (resCheck.status === 'matched' && resCheck.project) {
+            profileSettingsStore.touchActiveProject(chatProfSlug, {
+              slug: resCheck.project.slug,
+              name: resCheck.project.name,
+              projectPath: resCheck.project.path
+            });
+            resolvedProjectSlug = resCheck.project.slug;
+            resolvedProjectBadge = resCheck.badge;
+          } else {
+            quickMediaMode = true;
+            resolvedProjectBadge = '⚡ _quick-media';
+          }
+        }
+
         const missingChatCap = detectMissingCapabilityTag(body.text, body.capability || '');
         if (missingChatCap) {
           const capNodes = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
@@ -12557,6 +12680,83 @@ async function handleRequestInner(req, res) {
           }
         }
         const allowOrch = !body.noOrchestrate && body.mode !== 'direct' && Boolean(globalThis.__tunlinkProjectOrchestrator);
+        if (allowOrch && !body.projectId && !body.resolverAction && isAutonomousWebsiteFactoryPrompt(body.text)) {
+          const senderLabel = body.sender || (isLocalRequest(req) ? 'Bạn (PC)' : 'Bạn (Điện thoại)');
+          const conv = swarm.resolveOrCreateConversation({
+            conversationId: body.conversationId || '',
+            hostNodeId: config.nodeId,
+            projectId: '',
+            profileSlug: chatProfSlug,
+            profileId: chatProfSlug
+          });
+          swarm.appendChat({ conversationId: conv.id, profileSlug: chatProfSlug, role: 'user', sender: senderLabel, text: String(body.text || '').trim() });
+          const factoryRes = await runFourWaveWebsiteFactory({
+            prompt: body.text,
+            profileId: chatProfSlug,
+            workspaceRoot: wsSnapshot.workspace.workspaceRoot,
+            enableTunnel: true,
+            getLanIpFn: getPrimaryLanIp,
+            callMediaGenFn: async (asset) => {
+              const out = await callMeshGenerateImage({
+                prompt: asset.prompt,
+                aspectRatio: asset.aspectRatio || '16:9',
+                targetResolution: asset.targetResolution || '1K',
+                model: asset.kind === 'video' ? 'wan2.2-ti2v-5b' : '',
+                profileSlug: chatProfSlug,
+                projectSlug: slugifyProjectName(body.newProjectName || body.text),
+                channel: 'local'
+              });
+              if (!out?.imageUrl) return null;
+              const fn = path.basename(String(out.imageUrl).split('?')[0]);
+              const fp = path.resolve(GENERATED_IMAGES_DIR, fn);
+              return fs.existsSync(fp) ? { buffer: fs.readFileSync(fp) } : null;
+            }
+          });
+          if (factoryRes?.slug) {
+            profileSettingsStore.touchActiveProject(chatProfSlug, {
+              slug: factoryRes.slug,
+              name: factoryRes.projectName,
+              projectPath: factoryRes.projectDir
+            });
+            if (!Array.isArray(config.projects)) config.projects = [];
+            if (!config.projects.some((p) => p.id === factoryRes.slug)) {
+              config.projects.push({ id: factoryRes.slug, name: factoryRes.projectName, path: factoryRes.projectDir });
+              saveConfig();
+            }
+          }
+          const summaryLines = [
+            factoryRes.ok
+              ? `✅ **4-Wave Website Factory hoàn tất & PASS Hard QA Gate** — **${factoryRes.projectName}**`
+              : `⚠️ **4-Wave Website Factory hoàn tất nhưng QA chưa đạt** (${(factoryRes.qa?.failedChecks || [factoryRes.error]).join(', ')})`,
+            `📁 Dự án (Profile \`${chatProfSlug}\`): \`${factoryRes.projectDir || ''}\``,
+            factoryRes.publicUrl ? `🌍 URL công khai: ${factoryRes.publicUrl}` : '',
+            factoryRes.lanUrl ? `🏠 LAN: ${factoryRes.lanUrl}` : '',
+            factoryRes.localUrl ? `💻 Local: ${factoryRes.localUrl}` : '',
+            factoryRes.qa ? `🧪 QA: 6/6 trang=${factoryRes.qa.routesOk ? 'PASS' : 'FAIL'} • SQLite=${factoryRes.qa.sqliteOk ? 'PASS' : 'FAIL'} • Assets=${factoryRes.qa.assetsOk ? 'PASS' : 'FAIL'}` : '',
+            factoryRes.studioUrl ? `\n[🚀 Mở trong Website Studio](${factoryRes.studioUrl})` : ''
+          ].filter(Boolean).join('\n');
+          const msg = swarm.appendChat({
+            conversationId: conv.id,
+            profileSlug: chatProfSlug,
+            role: 'assistant',
+            sender: 'TunLink 4-Wave Website Factory',
+            text: summaryLines,
+            meta: {
+              status: factoryRes.ok ? 'done' : 'warning',
+              projectBadge: `📁 Dự án: ${factoryRes.projectName || factoryRes.slug}`,
+              websiteFactory: {
+                slug: factoryRes.slug,
+                projectName: factoryRes.projectName,
+                localUrl: factoryRes.localUrl,
+                lanUrl: factoryRes.lanUrl,
+                publicUrl: factoryRes.publicUrl,
+                studioUrl: factoryRes.studioUrl,
+                qaPassed: Boolean(factoryRes.qaPassed)
+              }
+            }
+          });
+          return sendJson(res, 200, { ok: true, websiteFactory: factoryRes, conversation: conv, message: msg });
+        }
         const orchIntent = allowOrch
           ? detectOrchestrationIntent(body.text, { activeProjectId: body.projectId || '' })
           : { mode: 'normal_chat', targetProducts: [] };
@@ -12627,12 +12827,14 @@ async function handleRequestInner(req, res) {
           mode: body.mode || 'swarm',
           leadAi: body.leadAi || config.leadAi,
           hostNodeId: body.hostNodeId || '',
-          projectId: body.projectId || '',
+          projectId: resolvedProjectSlug || body.projectId || '',
           nasFolder: body.nasFolder || '',
           conversationId: body.conversationId || '',
           swarmId: body.swarmId || '',
           profileSlug: chatProfSlug,
           memoryProfile: chatProfSlug,
+          projectBadge: resolvedProjectBadge,
+          quickMedia: quickMediaMode,
           requestAlliance: Boolean(body.requestAlliance),
           allianceScope: body.allianceScope || '',
           allianceGroupId: body.allianceGroupId || '',
@@ -14926,7 +15128,9 @@ async function handleRequestInner(req, res) {
             translateViPromptViaOllama,
             swarm,
             matrix,
-            selectBestComfyMediaWorker
+            selectBestComfyMediaWorker,
+            profileSettingsStore,
+            profileSessions
           });
           if (handled) return;
         }

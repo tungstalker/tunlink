@@ -387,6 +387,29 @@ export class ProfileSessionStore {
     return unlocked;
   }
 
+  resolveActiveProfileFromRequest(req, { body = null, url = null, now = Date.now() } = {}) {
+    const explicit = body?.profileSlug
+      || body?.profileId
+      || body?.memoryProfile
+      || body?.profile
+      || url?.searchParams?.get('profileSlug')
+      || url?.searchParams?.get('profile_id')
+      || url?.searchParams?.get('profile')
+      || req?.headers?.['x-tunlink-memory-profile']
+      || '';
+    if (String(explicit || '').trim()) {
+      return this.normalizeSlug(explicit);
+    }
+    const clientId = this.extractClientIdFromRequest(req);
+    if (clientId) {
+      const cs = this.getClientSession(clientId, { now });
+      if (cs?.activeProfile) return this.normalizeSlug(cs.activeProfile);
+    }
+    const unlocked = [...this.getUnlockedSlugs(req, { now })].filter((s) => s && s !== 'default');
+    if (unlocked.length > 0) return this.normalizeSlug(unlocked[0]);
+    return 'default';
+  }
+
   unlockProfile({ clientId = '', profile, password = '', now = Date.now() } = {}) {
     const cleanClientId = this.normalizeClientId(clientId);
     if (!profile || typeof profile !== 'object') {
