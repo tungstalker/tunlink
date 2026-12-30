@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const STORAGE_POS_KEY = 'tunlink_topo_pos_v2';
+  const STORAGE_POS_KEY = 'tunlink_topo_pos_v3';
   const STORAGE_THEME_KEY = 'tunlink_topo_theme_v1';
   const STORAGE_HEIGHT_KEY = 'tunlink_topo_height_v1';
   const DEFAULT_STAGE_H = 460;
@@ -108,46 +108,10 @@
   }
 
   function getSvgIcon(kind) {
-    if (kind === 'cli') {
-      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
+    if (window.TunLinkTopoLayout && typeof window.TunLinkTopoLayout.getFlatIconSvg === 'function') {
+      return window.TunLinkTopoLayout.getFlatIconSvg(kind);
     }
-    if (kind === 'hub') {
-      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
-    }
-    if (kind === 'llm') {
-      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 6V2"/><path d="M15 6V2"/><path d="M9 22v-4"/><path d="M15 22v-4"/><path d="M6 9H2"/><path d="M6 15H2"/><path d="M22 9h-4"/><path d="M22 15h-4"/></svg>';
-    }
-    if (kind === 'world') {
-      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
-    }
-    if (kind === 'cloud') {
-      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>';
-    }
-    if (kind === 'api') {
-      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>';
-    }
-    if (kind === 'web') {
-      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
-    }
-    if (kind === 'software') {
-      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>';
-    }
-    if (kind === 'alliance') {
-      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 17 8.5 14.5a2.1 2.1 0 0 1 3-3l1 1 1-1a2.1 2.1 0 0 1 3 3L14 17"/><path d="M3 13l4-7 3 2"/><path d="M21 13l-4-7-3 2"/></svg>';
-    }
-    if (kind === 'group') {
-      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
-    }
-    if (kind === 'swarm') {
-      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="6" cy="17" r="2.5"/><circle cx="18" cy="17" r="2.5"/><path d="M10.8 7.2 7.2 14.8"/><path d="M13.2 7.2 16.8 14.8"/><path d="M8.5 17h7"/></svg>';
-    }
-    if (kind === 'android') {
-      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M12 18h.01"/></svg>';
-    }
-    if (kind === 'linux') {
-      return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
-    }
-    return '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>';
+    return '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><circle cx="12" cy="12" r="6"/></svg>';
   }
 
   function mapActionTone(actionType) {
@@ -701,28 +665,74 @@
       return { n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm, services, blockHeight };
     });
 
-    const MACHINE_BLOCK_GAP = 56;
-    const totalStackH = machinePrepared.reduce((acc, item) => acc + item.blockHeight, 0) + Math.max(0, machinePrepared.length - 1) * MACHINE_BLOCK_GAP;
-    const dynamicWorldH = Math.max(WORLD_H, totalStackH + 160);
-    let cursorY = machinePrepared.length === 1 ? Math.max(110, 380 - machinePrepared[0].blockHeight / 2) : Math.max(48, Math.round((dynamicWorldH - totalStackH) / 2));
+    const brainRawId = String(mesh.orchestratorBrain?.resolved?.node_id || mesh.leadAi?.nodeId || '').trim();
+    const layoutHelper = window.TunLinkTopoLayout;
+    const onlineMachines = machinePrepared.filter((x) => x.n.online);
+    const offlineMachines = machinePrepared.filter((x) => !x.n.online);
+    const childCountsByNode = {};
+    onlineMachines.forEach(({ n, services }) => {
+      childCountsByNode[`node-${n.nodeId}`] = Math.min(6, services.length);
+    });
+    const brainTopoId = brainRawId && onlineMachines.some((x) => x.n.nodeId === brainRawId) ? `node-${brainRawId}` : '';
+    const tiered = layoutHelper && typeof layoutHelper.computeTieredLayout === 'function'
+      ? layoutHelper.computeTieredLayout({
+          hubId,
+          brainNodeId: brainTopoId,
+          onlineMachines: onlineMachines.map((x) => `node-${x.n.nodeId}`),
+          offlineMachines: offlineMachines.map((x) => `node-${x.n.nodeId}`),
+          childCountsByNode,
+          hasCloud: Boolean(nodes.find((x) => x.id === 'cloud-pool')),
+          hasWorld: Boolean(nodes.find((x) => x.id === 'world-api')),
+          hasAlliance: Boolean(nodes.find((x) => x.id === 'alliance-api')),
+          hasGroup: Boolean(nodes.find((x) => x.id === 'group-api'))
+        })
+      : null;
 
-    machinePrepared.forEach(({ n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm, services, blockHeight }) => {
+    if (tiered) {
+      for (const topNode of nodes) {
+        if (tiered.positions[topNode.id]) {
+          topNode.defaultX = tiered.positions[topNode.id].x;
+          topNode.defaultY = tiered.positions[topNode.id].y;
+        }
+      }
+      state.offlineDivider = tiered.offlineDivider;
+    } else {
+      state.offlineDivider = null;
+    }
+
+    // Rewire Cloud API Pool edge through Brain when Brain is distinct and online (logical flow: Hub -> Brain -> Cloud)
+    const cloudEdge = edges.find((ed) => ed.id === 'edge-hub-cloud');
+    if (cloudEdge && brainTopoId && brainTopoId !== hubId) {
+      cloudEdge.from = brainTopoId;
+    }
+    // Remove legacy vertical swarm-active card from tiered layout
+    const swarmIdx = nodes.findIndex((x) => x.id === 'swarm-active');
+    if (swarmIdx >= 0) nodes.splice(swarmIdx, 1);
+    const swarmEdgeIdx = edges.findIndex((x) => x.id === 'edge-hub-swarm');
+    if (swarmEdgeIdx >= 0) edges.splice(swarmEdgeIdx, 1);
+
+    const anyWorkerActive = onlineMachines.some((x) => x.n.nodeId !== brainRawId && servingNodeIds.has(x.n.nodeId));
+    const brainHasFlow = Boolean(brainRawId && (servingNodeIds.has(brainRawId) || freshFlows.some((f) => f.status === 'running' && (f.fromNodeId === brainRawId || f.toNodeId === brainRawId))));
+
+    machinePrepared.forEach(({ n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm, services }, mIdx) => {
       const mFlows = n.online ? freshFlows.filter((f) => f.fromNodeId === n.nodeId || f.toNodeId === n.nodeId) : [];
       const isCtrlActive = Boolean(n.online) && mFlows.some((f) => f.status === 'running' && (f.actionType === 'remote-control' || f.actionType === 'send-file'));
       const isServingTraffic = Boolean(n.online) && servingNodeIds.has(n.nodeId);
+      const isBrainNode = Boolean(n.online && brainRawId && n.nodeId === brainRawId);
       const isAnyActive = Boolean(n.online) && (isServingTraffic || mFlows.some((f) => f.status === 'running') || hasRunningLlm || services.some((s) => s.status === 'active') || demoActive);
 
       const plat = String(n.platform || '').toLowerCase();
-      const iconKind = plat === 'android' || n.deviceType === 'mobile' ? 'android' : (plat === 'linux' ? 'linux' : 'desktop');
-      const iconCls = plat === 'android' || n.deviceType === 'mobile'
+      const iconKind = layoutHelper?.detectPlatformIconKind
+        ? layoutHelper.detectPlatformIconKind(plat, n.deviceType)
+        : (plat === 'android' || n.deviceType === 'mobile' ? 'android' : (plat === 'darwin' ? 'mac' : (plat === 'linux' ? 'linux' : 'windows')));
+      const iconCls = iconKind === 'android'
         ? 'topo-icon-android'
-        : (plat === 'linux' ? 'topo-icon-linux' : (plat === 'darwin' ? 'topo-icon-mac' : 'topo-icon-win'));
+        : (iconKind === 'linux' ? 'topo-icon-linux' : (iconKind === 'mac' ? 'topo-icon-mac' : 'topo-icon-win'));
 
       const mTopoId = `node-${n.nodeId}`;
-      const my = Math.round(cursorY + (blockHeight - 56) / 2);
-      const mx = 960;
-      const blockTopY = cursorY;
-      cursorY += blockHeight + MACHINE_BLOCK_GAP;
+      const pos = tiered?.positions?.[mTopoId] || { x: 200 + (mIdx % 4) * 300, y: n.online ? 240 : 520 };
+      const mx = pos.x;
+      const my = pos.y;
 
       const gpusList = Array.isArray(n.gpu?.gpus) ? n.gpu.gpus : [];
       const gpuCount = Number(n.gpu?.count) || (gpusList.length > 0 ? gpusList.length : (n.gpu?.vramGb > 0 ? 1 : 0));
@@ -731,7 +741,7 @@
         : '';
       const gpuLabel = `${gpuCount > 1 ? `${gpuCount}× VGA • ` : ''}${n.gpu?.name || 'CPU'}${n.gpu?.vramGb ? ` (${n.gpu.vramGb}GB VRAM)` : ''}${perGpuNote}`;
       const configuredSummary = services.length > 0
-        ? `${services.filter((s) => s.status === 'active').length > 0 ? '⚡ ' : '✅ '}${services.slice(0, 3).map((s) => s.label).join(' • ')}${services.length > 3 ? ` +${services.length - 3}` : ''}`
+        ? `${services.filter((s) => s.status === 'active').length > 0 ? '⚡ ' : ''}${services.length} dịch vụ`
         : `${gpuCount > 1 ? `${gpuCount}× VGA • ` : ''}${n.gpu?.name || 'CPU'}${n.gpu?.vramGb ? ` • ${n.gpu.vramGb}GB` : ''}`;
 
       const strataActiveName = (n.strata?.available && (n.preferredLocalEngine === 'strata' || matN?.activeEngine === 'strata'))
@@ -740,7 +750,6 @@
       const magnitudeActiveName = (n.magnitude?.available && (n.preferredLocalEngine === 'magnitude' || matN?.activeEngine === 'magnitude'))
         ? (n.magnitude?.activeModel || 'Magnitude AI')
         : '';
-      // Model thật đang phục vụ request (ưu tiên hơn model "đang nạp sẵn" của engine khác)
       let servingModelLabel = '';
       if (isServingTraffic) {
         const byFlow = trafficTargets.find((t) => t.nodeId === n.nodeId && t.model);
@@ -767,14 +776,15 @@
         id: mTopoId,
         kind: 'machine',
         nodeId: n.nodeId,
+        isBrain: isBrainNode,
         title: `${displayTitle}${n.isSelf ? ' ★' : ''}`,
         iconKind,
         iconCls,
         subText,
-        subKind: !n.online ? 'idle' : (isCtrlActive ? 'ctrl' : (isServingTraffic || hasRunningLlm || matN?.state === 'running' || services.some((s) => s.status === 'active') ? 'running' : 'idle')),
+        subKind: !n.online ? 'idle' : (isCtrlActive ? 'ctrl' : (isServingTraffic || hasRunningLlm || services.some((s) => s.status === 'active') ? 'running' : 'idle')),
         online: Boolean(n.online),
         electric: isAnyActive,
-        tone: !n.online ? 'idle' : (isCtrlActive ? 'amber' : (hasRunningLlm ? 'cyan' : 'emerald')),
+        tone: !n.online ? 'idle' : (isBrainNode ? 'amber' : (isCtrlActive ? 'amber' : (hasRunningLlm ? 'cyan' : 'emerald'))),
         defaultX: mx,
         defaultY: my,
         meta: {
@@ -787,32 +797,41 @@
           detail: [
             n.online ? '🟢 Online' : '⚪ Offline',
             gpuLabel,
-            services.length > 0 ? `AI & Phần mềm (${services.length}): ${services.map((s) => `${s.label}${s.status === 'active' ? ' ⚡' : ' ✓'}`).join(', ')}` : ''
+            services.length > 0 ? `AI & Phần mềm (${services.length}): ${services.map((s) => s.label).join(', ')}` : ''
           ].filter(Boolean).join(' • ')
         }
       });
 
-      // Connect Hub <-> Machine
-      const directHubFlow = mFlows.find((f) => (f.fromNodeId === hubRaw.nodeId && f.toNodeId === n.nodeId) || (f.fromNodeId === n.nodeId && f.toNodeId === hubRaw.nodeId));
-      edges.push({
-        id: `edge-hub-${n.nodeId}`,
-        from: hubId,
-        to: mTopoId,
-        electric: Boolean(directHubFlow?.status === 'running') || isServingTraffic || (demoActive && n.online),
-        tone: directHubFlow ? mapActionTone(directHubFlow.actionType) : (isServingTraffic ? servingToneFor(n.nodeId) : (n.online ? 'emerald' : 'idle')),
-        label: isServingTraffic ? `⚡ ${String(servingModelLabel || 'Swarm').slice(0, 26)}` : ''
-      });
+      // Strict Logical Flow: Router (Hub) -> Brain -> Workers (no electric wire to idle workers or offline nodes!)
+      if (n.online) {
+        const directFlow = mFlows.find((f) => f.status === 'running' && (f.fromNodeId === hubRaw.nodeId && f.toNodeId === n.nodeId || f.fromNodeId === n.nodeId && f.toNodeId === hubRaw.nodeId));
+        const edgeFrom = (brainTopoId && !isBrainNode) ? brainTopoId : hubId;
+        const edgeElectric = isBrainNode
+          ? (brainHasFlow || anyWorkerActive || demoActive)
+          : Boolean(directFlow || isServingTraffic || (demoActive && n.online));
+        edges.push({
+          id: `edge-hub-${n.nodeId}`,
+          from: edgeFrom,
+          to: mTopoId,
+          direction: directFlow && directFlow.fromNodeId === n.nodeId ? 'inbound' : 'outbound',
+          electric: edgeElectric,
+          tone: isBrainNode ? 'amber' : (directFlow ? mapActionTone(directFlow.actionType) : (isServingTraffic ? servingToneFor(n.nodeId) : 'emerald')),
+          label: edgeElectric && servingModelLabel ? String(servingModelLabel).slice(0, 22) : ''
+        });
+      }
 
-      // Fan out ALL configured & active AI / API / Web / Software satellites around the machine!
-      const satItems = services.length > 8
+      // Skip satellite child cards for offline machines to keep bottom row clean
+      if (!n.online) return;
+
+      const satItems = services.length > 6
         ? [
-            ...services.slice(0, 7),
+            ...services.slice(0, 5),
             {
               id: 'more',
               kind: 'software',
-              label: `+${services.length - 7} công cụ khác`,
-              icon: '➕',
-              detail: services.slice(7).map((s) => s.label).join(', '),
+              label: `+${services.length - 5} khác`,
+              icon: '',
+              detail: services.slice(5).map((s) => s.label).join(', '),
               status: 'configured',
               active: false,
               configured: true,
@@ -827,55 +846,45 @@
         'api-shared': 'topo-icon-api',
         web: 'topo-icon-web',
         cli: 'topo-icon-cli',
+        github: 'topo-icon-github',
         software: 'topo-icon-software'
       };
-      const useTwoCols = satItems.length >= 4;
-      const rowsPerCol = useTwoCols ? Math.ceil(satItems.length / 2) : satItems.length;
+      const childSlots = tiered?.childGrid?.[mTopoId] || [];
       let usedLegacyCliEdge = false;
 
       satItems.forEach((svc, sIdx) => {
-        const satKind = svc.kind === 'local' ? 'llm' : ((svc.kind === 'api' || svc.kind === 'api-shared') ? 'api' : (svc.kind === 'web' ? 'web' : (svc.kind === 'cli' ? 'cli' : 'software')));
+        const isGithub = /github/i.test(`${svc.id || ''} ${svc.label || ''}`);
+        const satKind = isGithub ? 'github' : (svc.kind === 'local' ? 'llm' : ((svc.kind === 'api' || svc.kind === 'api-shared') ? 'api' : (svc.kind === 'web' ? 'web' : (svc.kind === 'cli' ? 'cli' : 'software'))));
         const satId = `sat-${n.nodeId}-${svc.id}`;
-        const satTone = satKind === 'llm' ? 'cyan' : (satKind === 'api' ? 'purple' : (satKind === 'web' ? 'cyan' : (satKind === 'cli' ? 'amber' : 'emerald')));
-        const colIdx = useTwoCols ? Math.floor(sIdx / rowsPerCol) : 0;
-        const rowIdx = useTwoCols ? (sIdx % rowsPerCol) : sIdx;
-        const satY = blockTopY + rowIdx * 92;
+        const satTone = satKind === 'llm' ? 'cyan' : (satKind === 'api' ? 'purple' : (satKind === 'github' ? 'blue' : (satKind === 'cli' ? 'amber' : 'emerald')));
+        const cPos = childSlots[sIdx] || { x: mx + (sIdx % 2) * 146, y: my + 78 + Math.floor(sIdx / 2) * 54 };
 
-        const isSvcActive = Boolean(n.online) && svc.status === 'active';
-        const isSvcStarting = Boolean(n.online) && svc.status === 'starting';
-        const isSvcStopped = !n.online || svc.status === 'stopped' || svc.status === 'offline';
-        const isSvcCooldown = Boolean(n.online) && svc.status === 'cooldown';
-        const isSvcNoSignal = Boolean(n.online) && svc.signalHealth?.status === 'no-signal';
-        const isSvcDegraded = Boolean(n.online) && svc.signalHealth?.status === 'degraded';
-        const servingTarget = n.online ? findServingTarget(n.nodeId, svc) : null;
+        const isSvcActive = svc.status === 'active';
+        const isSvcStarting = svc.status === 'starting';
+        const isSvcStopped = svc.status === 'stopped' || svc.status === 'offline';
+        const isSvcCooldown = svc.status === 'cooldown';
+        const isSvcNoSignal = svc.signalHealth?.status === 'no-signal';
+        const servingTarget = findServingTarget(n.nodeId, svc);
         const isServing = Boolean(servingTarget);
-        const satElectric = Boolean(n.online) && (isSvcActive || isServing || demoActive);
-        const statusPrefix = !n.online
-          ? '⚪ Máy tắt'
-          : isSvcNoSignal
-          ? '🔴 Mất tín hiệu'
-          : (isServing
-              ? '⚡ Đang phục vụ'
-              : (isSvcActive
-                  ? '⚡ Đang dùng'
-                  : (isSvcStarting ? '⏳ Đang nạp model' : (isSvcStopped ? '⏸️ Đã dừng' : (isSvcCooldown ? '⏳ Cooldown' : '✅ Đã cấu hình')))));
-        const satSub = svc.detail ? `${statusPrefix} • ${svc.detail}` : statusPrefix;
+        const satElectric = Boolean(isSvcActive || isServing || demoActive);
+        const statusShort = isSvcNoSignal ? 'Mất tín hiệu' : (isServing || isSvcActive ? 'Đang chạy' : (isSvcStarting ? 'Đang nạp' : (isSvcStopped ? 'Dừng' : (isSvcCooldown ? 'Cooldown' : 'Sẵn sàng'))));
 
         nodes.push({
           id: satId,
           kind: satKind,
+          compactChild: true,
           nodeId: n.nodeId,
-          title: `${svc.icon ? `${svc.icon} ` : ''}${svc.label}`,
+          title: String(svc.label || satKind).replace(/\s*\((IDLE|RUNNING|BUSY|STOPPED|STALE)\)/i, ''),
           iconKind: satKind,
           iconCls: SAT_ICON_CLS[satKind] || 'topo-icon-software',
-          subText: satSub,
+          subText: statusShort,
           subKind: isSvcNoSignal ? 'err' : ((isServing || isSvcActive) ? 'running' : ((isSvcCooldown || isSvcStarting) ? 'ctrl' : 'configured')),
-          online: Boolean(n.online),
+          online: true,
           configured: true,
           electric: satElectric,
           tone: satTone,
-          defaultX: 1480 + colIdx * 300,
-          defaultY: satY,
+          defaultX: cPos.x,
+          defaultY: cPos.y,
           meta: {
             type: satKind,
             nodeId: n.nodeId,
@@ -886,7 +895,7 @@
             signalHealth: svc.signalHealth || { status: 'ok', error: '', hint: '' },
             setupCompliance: svc.setupCompliance || { ok: true, label: '✅ Đúng tiêu chí setup', detail: '' },
             url: svc.url || '',
-            detail: `${svc.label} trên ${n.nodeName}: ${statusPrefix}${svc.detail ? ` (${svc.detail})` : ''}`
+            detail: `${svc.label} trên ${displayTitle}: ${statusShort}${svc.detail ? ` (${svc.detail})` : ''}`
           }
         });
 
@@ -991,11 +1000,20 @@
       y2 = c2y >= c1y ? p2.y : p2.y + h2;
     }
 
-    const dx = (x2 - x1) * 0.48;
-    const cp1x = x1 + dx;
-    const cp1y = y1 - curveOffset;
-    const cp2x = x2 - dx;
-    const cp2y = y2 - curveOffset;
+    let cp1x, cp1y, cp2x, cp2y;
+    if (Math.abs(c2x - c1x) >= Math.abs(c2y - c1y)) {
+      const dx = (x2 - x1) * 0.48;
+      cp1x = x1 + dx;
+      cp1y = y1 - curveOffset;
+      cp2x = x2 - dx;
+      cp2y = y2 - curveOffset;
+    } else {
+      const dy = (y2 - y1) * 0.5;
+      cp1x = x1 + curveOffset * 0.4;
+      cp1y = y1 + dy;
+      cp2x = x2 - curveOffset * 0.4;
+      cp2y = y2 - dy;
+    }
 
     const midX = 0.125 * x1 + 0.375 * cp1x + 0.375 * cp2x + 0.125 * x2;
     const midY = 0.125 * y1 + 0.375 * cp1y + 0.375 * cp2y + 0.125 * y2;
@@ -1235,6 +1253,17 @@
       state.edgeEls.set(edge.id, rec);
     }
 
+    // Render Offline Tier Divider if offline machines exist
+    if (state.offlineDivider && state.offlineDivider.count > 0) {
+      const divEl = document.createElement('div');
+      divEl.className = 'topo-offline-divider';
+      divEl.style.left = `${state.offlineDivider.x}px`;
+      divEl.style.top = `${state.offlineDivider.y}px`;
+      divEl.style.width = `${state.offlineDivider.width}px`;
+      divEl.textContent = `Offline (${state.offlineDivider.count})`;
+      nodesLayer.appendChild(divEl);
+    }
+
     // Render Node Cards
     for (const n of state.nodes) {
       const pos = getNodePos(n);
@@ -1243,6 +1272,7 @@
       el.className = [
         'topo-node',
         `topo-node-${n.kind}`,
+        n.compactChild ? 'is-compact-child' : '',
         n.electric ? `is-electric tone-${n.tone || 'blue'}` : '',
         n.configured && !n.electric ? 'is-configured' : '',
         sigStatus === 'no-signal' ? 'is-no-signal' : (sigStatus === 'degraded' ? 'is-degraded' : ''),
@@ -1259,6 +1289,7 @@
         <div class="topo-node-row">
           <span class="topo-icon-badge ${esc(n.iconCls)}">${getSvgIcon(n.iconKind)}</span>
           <span class="topo-node-title" title="${esc(n.title)}">${esc(n.title)}</span>
+          ${n.isBrain ? '<span class="topo-brain-badge">BRAIN</span>' : ''}
           ${n.kind === 'machine' && n.nodeId ? `<button type="button" class="topo-alias-btn" data-topo-rename-node="${esc(n.nodeId)}" title="Đổi tên hiển thị">✏️</button>` : ''}
           ${n.countBadge > 0 ? `<span class="topo-count-pill">${n.countBadge}</span>` : `<span class="topo-status-dot ${dotCls}"></span>`}
         </div>

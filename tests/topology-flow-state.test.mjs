@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import {
   TOPOLOGY_EDGE_ACTIVE_TTL_MS,
   TOPOLOGY_EDGE_GRACE_MS,
@@ -213,5 +214,38 @@ describe('NodeAliasStore, validation & HTTP routes', () => {
     assert.equal(liveTopo.data.edges[0].target_id, 'node-mac-1');
     assert.equal(liveTopo.data.edges[1].source_id, 'node-mac-1');
     assert.equal(liveTopo.data.edges[1].target_id, 'external_api');
+  });
+});
+
+describe('public/topology-layout.js tiered grid & flat SVG icons', () => {
+  it('computes collision-free horizontal tiers, downward child grids, offline bottom row, and valid flat icons', () => {
+    const code = fs.readFileSync(path.resolve('public/topology-layout.js'), 'utf8');
+    const ctx = { window: {}, globalThis: {} };
+    vm.runInNewContext(code, ctx);
+    const { computeTieredLayout, getFlatIconSvg, detectPlatformIconKind } = ctx.globalThis.TunLinkTopoLayout;
+
+    const layout = computeTieredLayout({
+      hubId: 'hub-router',
+      brainNodeId: 'node-mac',
+      onlineMachines: ['node-mac', 'node-w1', 'node-w2', 'node-w3'],
+      offlineMachines: ['node-off1', 'node-off2'],
+      childCountsByNode: { 'node-mac': 2, 'node-w1': 4, 'node-w2': 2, 'node-w3': 1 }
+    });
+
+    assert.ok(layout.tiers.topY < layout.tiers.middleY);
+    assert.ok(layout.tiers.middleY < layout.tiers.offlineY);
+    assert.equal(layout.positions['node-w1'].y, layout.positions['node-w2'].y);
+    assert.ok(layout.positions['node-w1'].x < layout.positions['node-w2'].x);
+    assert.ok(layout.childGrid['node-w1'][0].y > layout.positions['node-w1'].y);
+    assert.ok(layout.positions['node-off1'].y === layout.tiers.offlineY);
+    assert.ok(layout.tiers.offlineY > layout.childGrid['node-w1'][3].y);
+
+    assert.equal(detectPlatformIconKind('darwin', ''), 'mac');
+    assert.equal(detectPlatformIconKind('win32', ''), 'windows');
+    assert.equal(detectPlatformIconKind('linux', ''), 'linux');
+    assert.equal(detectPlatformIconKind('android', 'mobile'), 'android');
+    for (const kind of ['hub', 'mac', 'linux', 'windows', 'android', 'llm', 'cloud', 'github']) {
+      assert.match(getFlatIconSvg(kind), /^<svg viewBox="0 0 24 24" width="16" height="16"/);
+    }
   });
 });
