@@ -588,7 +588,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.364';
+let APP_VERSION = '5.25.365';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -6239,6 +6239,7 @@ overnightEvolver = new OvernightEvolver({
       const passed = cycle?.testResult?.pass ?? 0;
       const total = cycle?.testResult?.total ?? 0;
       const propCount = Array.isArray(cycle?.proposals) ? cycle.proposals.length : 0;
+      if (total === 0 && propCount === 0) return;
       const lines = [
         `Trạng thái: ${ok ? 'PASS' : 'FAIL'} | Test: ${passed}/${total}`,
         `Đề xuất an toàn: ${propCount} | Tổng vòng: ${stats?.passedCycles ?? 0}/${stats?.totalCycles ?? 0}`
@@ -27380,7 +27381,10 @@ async function handleRequestInner(req, res) {
       }
       if (req.method === 'POST' && pathname === '/api/mobile/reports/clear') {
         const body = await readJsonBody(req).catch(() => ({}));
-        const out = mobileReportPush.clearReports({ clearPending: Boolean(body?.clearPending) });
+        const out = mobileReportPush.clearReports({
+          keepLatest: Math.max(0, Math.floor(Number(body?.keepLatest || 0))),
+          clearPending: Boolean(body?.clearPending)
+        });
         return sendJson(res, 200, { ...out, status: mobileReportPush.getStatus() });
       }
       if (req.method === 'GET' && pathname === '/api/evolve/chaos/status') {

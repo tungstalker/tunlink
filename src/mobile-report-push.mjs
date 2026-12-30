@@ -34,6 +34,14 @@ function cloneDefaultSettings() {
   };
 }
 
+export function isEmptyOvernightReport(report = {}) {
+  if (!report || typeof report !== 'object') return false;
+  const isOvernight = report.category === 'overnightEvolution' || report.source === 'overnight-evolver' || /Overnight Evolver/i.test(String(report.title || ''));
+  if (!isOvernight) return false;
+  const text = `${report.title || ''} ${report.summary || ''} ${report.body || ''}`;
+  return /Test:\s*0\/0\b/i.test(text) && !/Đề xuất an toàn:\s*[1-9]/i.test(text);
+}
+
 function normalizeCategory(raw) {
   const s = String(raw || '').trim();
   if (MOBILE_REPORT_CATEGORIES.includes(s)) return s;
@@ -99,7 +107,10 @@ export class MobileReportPushManager {
       const raw = JSON.parse(this.fsImpl.readFileSync(this.storagePath, 'utf8'));
       if (raw && typeof raw === 'object') {
         this.state.settings = sanitizeSettings(raw.settings || {}, cloneDefaultSettings());
-        this.state.reports = Array.isArray(raw.reports) ? raw.reports.slice(0, this.state.settings.maxStoredReports) : [];
+        const rawReports = Array.isArray(raw.reports) ? raw.reports.slice(0, this.state.settings.maxStoredReports) : [];
+        const cleanedReports = rawReports.filter((r) => !isEmptyOvernightReport(r));
+        this.state.reports = cleanedReports;
+        const shouldResave = cleanedReports.length !== rawReports.length;
         const pending = {};
         if (raw.pendingByNode && typeof raw.pendingByNode === 'object' && !Array.isArray(raw.pendingByNode)) {
           for (const [nodeId, list] of Object.entries(raw.pendingByNode)) {
@@ -108,6 +119,7 @@ export class MobileReportPushManager {
           }
         }
         this.state.pendingByNode = pending;
+        if (shouldResave) this._save();
       }
     } catch {
       this.state = {
@@ -201,6 +213,9 @@ export class MobileReportPushManager {
     bypassChannelCheck = false
   } = {}) {
     const cat = normalizeCategory(category);
+    if (isEmptyOvernightReport({ category: cat, title, summary, body, source })) {
+      return { ok: true, skipped: 'empty_overnight_report', category: cat, report: null, pushedNodes: [], queuedNodes: [] };
+    }
     if (!bypassChannelCheck) {
       if (!this.state.settings.enabled) {
         return { ok: true, skipped: 'disabled', category: cat, report: null, pushedNodes: [], queuedNodes: [] };
@@ -348,14 +363,14 @@ export class MobileReportPushManager {
     };
   }
 
-  clearReports({ clearPending = false } = {}) {
-    const removed = this.state.reports.length;
-    this.state.reports = [];
-    if (clearPending) {
-      this.state.pendingByNode = {};
-    }
+  clearReports({ keepLatest = 0, clearPending = false } = {}) {
+    const keep = Math.max(0, Math.floor(Number(keepLatest) || 0));
+    const prev = this.state.reports.length;
+    this.state.reports = keep > 0 ? this.state.reports.slice(0, keep) : [];
+    const removed = Math.max(0, prev - this.state.reports.length);
+    if (clearPending) this.state.pendingByNode = {};
     this._save();
-    return { ok: true, removed, totalReports: 0 };
+    return { ok: true, removed, totalReports: this.state.reports.length };
   }
 
   getStatus() {

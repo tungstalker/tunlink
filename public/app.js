@@ -33882,7 +33882,15 @@ if (document.readyState === 'loading') {
     alerts: '⚠️ Cảnh báo'
   };
 
+  let mrpExpanded = false;
+  let lastMrpData = null;
+  function isEmptyOvernightItem(r) {
+    const isOv = r?.category === 'overnightEvolution' || r?.source === 'overnight-evolver' || /Overnight Evolver/i.test(String(r?.title || ''));
+    return isOv && /Test:\s*0\/0\b/i.test(`${r?.title || ''} ${r?.summary || ''} ${r?.body || ''}`);
+  }
+
   function renderMobileReportPush(data) {
+    lastMrpData = data;
     const badge = document.getElementById('mrp-devices-badge');
     const listEl = document.getElementById('mrp-list');
     const devices = Array.isArray(data?.mobileDevices) ? data.mobileDevices : [];
@@ -33906,18 +33914,19 @@ if (document.readyState === 'loading') {
     setChk('mrp-ch-alerts', ch.alerts !== false);
 
     if (!listEl) return;
-    const reports = Array.isArray(data?.reports) ? data.reports.slice(0, 12) : [];
+    const filtered = (Array.isArray(data?.reports) ? data.reports : []).filter((r) => !isEmptyOvernightItem(r));
+    const reports = filtered.slice(0, mrpExpanded ? 25 : 4);
     if (!reports.length) {
       listEl.innerHTML = '<p class="muted small-text">Chưa có báo cáo AI nào được đẩy về Android.</p>';
       return;
     }
-    listEl.innerHTML = reports.map((r) => {
+    const itemsHtml = reports.map((r) => {
       const ts = r.createdAt ? new Date(r.createdAt).toLocaleString('vi-VN') : '';
       const cat = CAT_LABELS[r.category] || r.category || 'AI';
       const del = Array.isArray(r.deliveredTo) && r.deliveredTo.length
         ? `✅ Đã đẩy (${r.deliveredTo.length})`
         : (Array.isArray(r.queuedFor) && r.queuedFor.length ? `⏳ Đang chờ (${r.queuedFor.length})` : '💾 Chỉ lưu hộp thư');
-      return `<div style="border-top:1px solid var(--border,rgba(255,255,255,0.08));padding:8px 0;">
+      return `<div style="border-top:1px solid var(--border,rgba(255,255,255,0.08));padding:7px 0;">
         <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;">
           <strong>${esc(r.title || 'Báo cáo AI')}</strong>
           <span class="muted">${esc(cat)} · ${esc(del)} · ${esc(ts)}</span>
@@ -33925,6 +33934,14 @@ if (document.readyState === 'loading') {
         <div class="small-text muted" style="margin-top:2px;white-space:pre-wrap;">${esc(r.summary || r.body || '')}</div>
       </div>`;
     }).join('');
+    const moreBtn = filtered.length > 4
+      ? `<button type="button" id="btn-mrp-toggle-more" class="btn btn-ghost btn-xs mt-6">${mrpExpanded ? 'Thu gọn' : `Xem thêm (${filtered.length - 4})`}</button>`
+      : '';
+    listEl.innerHTML = itemsHtml + moreBtn;
+    document.getElementById('btn-mrp-toggle-more')?.addEventListener('click', () => {
+      mrpExpanded = !mrpExpanded;
+      if (lastMrpData) renderMobileReportPush(lastMrpData);
+    });
   }
 
   async function loadMobileReportPush() {
@@ -33941,6 +33958,21 @@ if (document.readyState === 'loading') {
 
   function bindEvents() {
     document.getElementById('btn-mrp-refresh')?.addEventListener('click', loadMobileReportPush);
+    document.getElementById('btn-mrp-clear-old')?.addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/mobile/reports/clear', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ keepLatest: 3 })
+        });
+        const data = await safeReadJson(res);
+        if (!res.ok || !data) throw new Error(data?.error || `Xóa thất bại (HTTP ${res.status})`);
+        if (data?.status) renderMobileReportPush(data.status);
+        if (typeof showToast === 'function') showToast(`🧹 Đã dọn ${data.removed || 0} báo cáo cũ (giữ 3 mới nhất).`);
+      } catch (err) {
+        if (typeof showToast === 'function') showToast(`❌ ${err?.message || 'Xóa thất bại'}`);
+      }
+    });
     document.getElementById('btn-mrp-save')?.addEventListener('click', async () => {
       const payload = {
         enabled: Boolean(document.getElementById('mrp-enabled')?.checked),

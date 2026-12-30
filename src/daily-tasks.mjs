@@ -6,6 +6,7 @@ import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { analyzeWorklogEntryHealth, shiftLocalDateKey } from './worklog.mjs';
 
 export const DAILY_TASKS_PATH = path.join(DATA_DIR, 'daily-tasks.json');
+export const DEFAULT_DAILY_TASK_TIMEOUT_MS = 15 * 60 * 1000;
 export const TRASH_RETENTION_DAYS = 7;
 export const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
@@ -253,10 +254,86 @@ function createModelCatalogDailyTask() {
   };
 }
 
+export function withDailyTaskTimeout(promise, timeoutMs = DEFAULT_DAILY_TASK_TIMEOUT_MS, label = 'Daily Task') {
+  const ms = Math.max(50, Number(timeoutMs) || DEFAULT_DAILY_TASK_TIMEOUT_MS);
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const mins = Math.max(1, Math.round(ms / 60000));
+      const err = new Error(`Quá thời gian chờ (${mins} phút): ${label}`);
+      err.code = 'DAILY_TASK_TIMEOUT';
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([Promise.resolve(promise), timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+export function createOvernightEvolverDailyTask(nowIso = new Date().toISOString()) {
+  return {
+    id: 'dt-overnight-evolver',
+    title: '🌙 Overnight Evolver (Tự tiến hóa theo lịch)',
+    prompt: 'Chạy vòng kiểm chứng & tự tiến hóa an toàn theo lịch Daily Task (mặc định tắt cho người dùng thường).',
+    systemAction: 'overnight_evolver',
+    enabled: false,
+    scope: 'machines',
+    startTime: '01:00',
+    endTime: '05:30',
+    daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+    conditions: ['machines_idle'],
+    run_condition: 'only_when_swarm_idle',
+    report_time: '07:30',
+    idleMinutes: 5,
+    cooldownMin: 60,
+    maxRunsPerDay: 12,
+    timeoutMs: DEFAULT_DAILY_TASK_TIMEOUT_MS,
+    mode: 'auto',
+    targetNodeId: '',
+    targetNodeIds: [],
+    hostNodeId: '',
+    hostNodeName: '',
+    projectId: '',
+    projectName: '',
+    projectPath: '',
+    priority: 'low',
+    lastRunAt: null,
+    lastTriggerReason: '',
+    lastJobId: null,
+    lastStatus: 'idle',
+    lastOutputPreview: '',
+    runsToday: 0,
+    runsDate: formatLocalDateKey(nowIso),
+    totalRuns: 0,
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+}
+
+export function ensureBuiltInDailyTasks(tasks = [], nowIso = new Date().toISOString()) {
+  const list = Array.isArray(tasks) ? tasks.slice() : [];
+  let added = false;
+  if (!list.some((t) => t && (t.id === 'dt-daily-model-catalog' || t.systemAction === 'refresh_model_catalog'))) {
+    list.unshift(createModelCatalogDailyTask());
+    added = true;
+  }
+  if (!list.some((t) => t && (t.id === 'dt-overnight-evolver' || t.systemAction === 'overnight_evolver'))) {
+    list.push(createOvernightEvolverDailyTask(nowIso));
+    added = true;
+  }
+  return { tasks: list, added };
+}
+
+export function loadDailyTasks(storagePath = DAILY_TASKS_PATH) {
+  const mgr = new DailyTaskManager({ storagePath });
+  return mgr.state;
+}
+
 function createStarterTasks() {
   const now = new Date().toISOString();
   return [
     createModelCatalogDailyTask(),
+    createOvernightEvolverDailyTask(now),
     {
       id: 'dt-starter-idle',
       title: 'Cập nhật phần mềm & bảo trì định kỳ trên máy',
@@ -443,45 +520,11 @@ export class DailyTaskManager {
       const parsed = JSON.parse(fs.readFileSync(this.storagePath, 'utf8'));
       const def = this.defaultState();
       const tasks = Array.isArray(parsed.tasks) ? parsed.tasks.map((t) => this._sanitizeLoadedTask(t)) : def.tasks;
-      // Ensure built-in daily live model catalog refresh task is present on upgraded installs
-      let addedBuiltIn = false;
-      if (!tasks.some((t) => t.id === 'dt-daily-model-catalog' || t.systemAction === 'refresh_model_catalog')) {
-        tasks.unshift(createModelCatalogDailyTask());
-        addedBuiltIn = true;
-      }
-      if (!tasks.some((t) => t.id === 'dt-overnight-evolver' || t.systemAction === 'overnight_evolver')) {
-        const nowIso = this._now().toISOString();
-        tasks.push({
-          id: 'dt-overnight-evolver',
-          title: '🌙 Overnight Evolver (Tự tiến hóa theo lịch)',
-          prompt: 'Chạy vòng kiểm chứng & tự tiến hóa an toàn theo lịch Daily Task (mặc định tắt cho người dùng thường).',
-          systemAction: 'overnight_evolver',
-          enabled: false,
-          scope: 'machines',
-          startTime: '01:00',
-          endTime: '05:30',
-          daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
-          conditions: ['machines_idle'],
-          idleMinutes: 5,
-          cooldownMin: 60,
-          maxRunsPerDay: 12,
-          mode: 'auto',
-          targetNodeId: '',
-          targetNodeIds: [],
-          priority: 'low',
-          lastRunAt: null,
-          lastTriggerReason: '',
-          lastJobId: null,
-          lastStatus: 'idle',
-          lastOutputPreview: '',
-          runsToday: 0,
-          runsDate: formatLocalDateKey(this._now()),
-          totalRuns: 0,
-          createdAt: nowIso,
-          updatedAt: nowIso
-        });
-        addedBuiltIn = true;
-      }
+      // Ensure built-in tasks (model catalog refresh + overnight evolver) exist on upgraded/legacy 4-task installs
+      const ensured = ensureBuiltInDailyTasks(tasks, this._now().toISOString());
+      tasks.length = 0;
+      tasks.push(...ensured.tasks);
+      const addedBuiltIn = ensured.added;
       const nowMs = this._now().getTime();
       const rawTrash = Array.isArray(parsed.trash) ? parsed.trash : [];
       const trash = [];
@@ -565,6 +608,9 @@ export class DailyTaskManager {
       endTime: parseTimeToMinutes(raw?.endTime) !== null ? String(raw.endTime).trim() : '22:00',
       daysOfWeek: normalizeDaysOfWeek(raw?.daysOfWeek),
       conditions: normalizeConditionList(raw?.conditions),
+      run_condition: raw?.run_condition === 'always_at_time' ? 'always_at_time' : (raw?.run_condition === 'only_when_swarm_idle' ? 'only_when_swarm_idle' : undefined),
+      report_time: parseTimeToMinutes(raw?.report_time) !== null ? String(raw.report_time).trim() : undefined,
+      timeoutMs: Number(raw?.timeoutMs) > 0 ? Math.max(10_000, Number(raw.timeoutMs)) : DEFAULT_DAILY_TASK_TIMEOUT_MS,
       idleMinutes: Math.max(1, Math.min(240, Number(raw?.idleMinutes) || 5)),
       cooldownMin: Math.max(1, Math.min(1440, Number(raw?.cooldownMin) || 60)),
       maxRunsPerDay: Math.max(0, Math.min(200, Number(raw?.maxRunsPerDay ?? 6))),
@@ -703,6 +749,12 @@ export class DailyTaskManager {
       existing.endTime = endTime;
       existing.daysOfWeek = normalizeDaysOfWeek(payload.daysOfWeek ?? existing.daysOfWeek);
       existing.conditions = normalizeConditionList(payload.conditions ?? existing.conditions);
+      if (payload.run_condition === 'always_at_time' || payload.run_condition === 'only_when_swarm_idle') {
+        existing.run_condition = payload.run_condition;
+      }
+      if (parseTimeToMinutes(payload.report_time) !== null) {
+        existing.report_time = String(payload.report_time).trim();
+      }
       existing.idleMinutes = Math.max(1, Math.min(240, Math.round(Number(payload.idleMinutes ?? existing.idleMinutes) || 5)));
       existing.cooldownMin = Math.max(1, Math.min(1440, Math.round(Number(payload.cooldownMin ?? existing.cooldownMin) || 60)));
       existing.maxRunsPerDay = Math.max(0, Math.min(200, Math.round(Number(payload.maxRunsPerDay ?? existing.maxRunsPerDay))));
@@ -717,6 +769,16 @@ export class DailyTaskManager {
       existing.priority = ['high', 'normal', 'low'].includes(payload.priority) ? payload.priority : existing.priority;
       existing.updatedAt = nowIso;
       this.save();
+      if (existing.id === 'dt-overnight-evolver' || existing.systemAction === 'overnight_evolver') {
+        try {
+          this.getOvernightDailyController()?.updateConfig?.({
+            enabled: existing.enabled,
+            schedule: { days_of_week: existing.daysOfWeek, start_time: existing.startTime, end_time: existing.endTime },
+            ...(existing.run_condition ? { run_condition: existing.run_condition } : {}),
+            ...(existing.report_time ? { report_time: existing.report_time } : {})
+          });
+        } catch {}
+      }
       return existing;
     }
 
@@ -960,12 +1022,13 @@ export class DailyTaskManager {
   }
 
   _syncStaleRunningTasks() {
-    if (!this.swarm || typeof this.swarm.getJob !== 'function') return;
     const nowMs = this._now().getTime();
+    let dirty = false;
     for (const task of this.state.tasks) {
       if (task.lastStatus !== 'running') continue;
+      const timeoutMs = Math.max(10_000, Number(task.timeoutMs) || Number(this.state.settings.defaultTimeoutMs) || DEFAULT_DAILY_TASK_TIMEOUT_MS);
       const tracked = this.runningJobsByTask.get(task.id);
-      if (tracked && tracked.size > 0) {
+      if (tracked && tracked.size > 0 && this.swarm && typeof this.swarm.getJob === 'function') {
         for (const jid of [...tracked]) {
           const job = this.swarm.getJob(jid);
           if (job && (job.status === 'done' || job.status === 'error')) {
@@ -973,19 +1036,39 @@ export class DailyTaskManager {
           }
         }
       } else {
-        const job = task.lastJobId ? this.swarm.getJob(task.lastJobId) : null;
+        const job = (task.lastJobId && this.swarm && typeof this.swarm.getJob === 'function')
+          ? this.swarm.getJob(task.lastJobId)
+          : null;
         if (job && (job.status === 'done' || job.status === 'error')) {
           this.onSwarmJobFinished(job);
-        } else if (!job) {
+        } else {
           const lastMs = new Date(task.lastRunAt || 0).getTime();
-          if (!lastMs || nowMs - lastMs > 30 * 60 * 1000) {
-            task.lastStatus = 'idle';
+          if (!lastMs || nowMs - lastMs > timeoutMs) {
+            const mins = Math.max(1, Math.round(timeoutMs / 60000));
+            task.lastStatus = 'error';
+            task.lastOutputPreview = `Quá thời gian chờ (timeout ${mins} phút)`;
             this.runningTaskIds.delete(task.id);
             this.runningJobsByTask.delete(task.id);
+            dirty = true;
           }
         }
       }
     }
+    for (const run of this.state.runs || []) {
+      if (!run || run.status !== 'running') continue;
+      const startedMs = new Date(run.startedAt || 0).getTime();
+      const timeoutMs = Math.max(10_000, Number(this.state.settings.defaultTimeoutMs) || DEFAULT_DAILY_TASK_TIMEOUT_MS);
+      if (startedMs && nowMs - startedMs > timeoutMs) {
+        const mins = Math.max(1, Math.round(timeoutMs / 60000));
+        run.status = 'error';
+        run.finishedAt = new Date(nowMs).toISOString();
+        run.durationMs = Math.max(0, nowMs - startedMs);
+        run.summary = `Quá thời gian chờ (timeout ${mins} phút)`;
+        run.report = run.summary;
+        dirty = true;
+      }
+    }
+    if (dirty) this.save();
   }
 
   async _computeClusterStatus() {
@@ -1222,8 +1305,9 @@ export class DailyTaskManager {
       this.state.runs.unshift(runEntry);
       this.save();
       try {
+        const taskTimeoutMs = Math.max(10_000, Number(task.timeoutMs) || Number(this.state.settings.defaultTimeoutMs) || DEFAULT_DAILY_TASK_TIMEOUT_MS);
         const res = ctrl && typeof ctrl.runNow === 'function'
-          ? await ctrl.runNow({ force: triggerType === 'manual', reason: `daily_task:${triggerType}` })
+          ? await withDailyTaskTimeout(ctrl.runNow({ force: triggerType === 'manual', reason: `daily_task:${triggerType}` }), taskTimeoutMs, task.title)
           : { ok: false, skipped: true, reason: 'overnight_daily_unavailable' };
         const fin = this._now();
         runEntry.status = res?.ok ? 'done' : (res?.skipped ? 'warning' : 'error');
@@ -1289,7 +1373,12 @@ export class DailyTaskManager {
       this.save();
 
       try {
-        const res = await this.modelCatalog.refreshAll({ includePeers: true, reason: `daily-task:${triggerType}` });
+        const taskTimeoutMs = Math.max(10_000, Number(task.timeoutMs) || Number(this.state.settings.defaultTimeoutMs) || DEFAULT_DAILY_TASK_TIMEOUT_MS);
+        const res = await withDailyTaskTimeout(
+          this.modelCatalog.refreshAll({ includePeers: true, reason: `daily-task:${triggerType}` }),
+          taskTimeoutMs,
+          task.title
+        );
         const summary = res?.summary || (res?.ok ? 'Đã cập nhật danh mục Model AI sống.' : (res?.error || 'Không quét được danh mục model.'));
         const fin = this._now();
         runEntry.status = res?.ok ? 'done' : 'error';
@@ -1824,6 +1913,11 @@ export class DailyTaskManager {
   getPublicState() {
     const now = this._now();
     this.purgeExpiredTrash(now);
+    const ensured = ensureBuiltInDailyTasks(this.state.tasks, now.toISOString());
+    if (ensured.added) {
+      this.state.tasks = ensured.tasks;
+      this.save();
+    }
     const nowMs = now.getTime();
     const processed = new Set(this.state.processedEventIds || []);
     const pendingEvents = (this.state.events || []).filter((e) => !processed.has(e.id));

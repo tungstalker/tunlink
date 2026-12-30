@@ -18,6 +18,16 @@ import {
   CustomModuleManager
 } from '../src/evolution/index.mjs';
 import { handleOvernightDailyRoutes } from '../src/routes/index.mjs';
+import {
+  DEFAULT_DAILY_TASK_TIMEOUT_MS,
+  DailyTaskManager,
+  loadDailyTasks,
+  withDailyTaskTimeout
+} from '../src/daily-tasks.mjs';
+import {
+  MobileReportPushManager,
+  isEmptyOvernightReport
+} from '../src/mobile-report-push.mjs';
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -198,5 +208,133 @@ describe('custom-modules isolation, owner_dev_mode & HTTP routes', () => {
     assert.equal(srv.includes('overnightEvolver.startScheduler('), false);
     assert.ok(srv.includes('new OvernightDailyController('));
     assert.ok(srv.includes('OWNER_DEV_MODE_REQUIRED'));
+  });
+});
+
+describe('DailyTask legacy upsert, 15m timeout & Android report spam cleanup', () => {
+  it('loadDailyTasks() upserts dt-overnight-evolver into legacy 4-task file without overwriting user edits', () => {
+    const tmp = makeTempDir('tunlink-dt-upsert-');
+    try {
+      const filePath = path.join(tmp, 'daily-tasks.json');
+      const legacy4 = {
+        settings: { schedulerEnabled: true },
+        tasks: [
+          { id: 'dt-daily-model-catalog', systemAction: 'refresh_model_catalog', title: 'Model Catalog', prompt: 'scan', enabled: true },
+          { id: 'dt-starter-idle', title: 'Idle', prompt: 'p1', enabled: false },
+          { id: 'dt-starter-worker', title: 'Worker', prompt: 'p2', enabled: false },
+          { id: 'dt-starter-fix', title: 'Fix', prompt: 'p3', enabled: false }
+        ],
+        trash: [],
+        events: [],
+        processedEventIds: [],
+        runs: []
+      };
+      fs.writeFileSync(filePath, JSON.stringify(legacy4, null, 2), 'utf8');
+
+      const loaded = loadDailyTasks(filePath);
+      assert.equal(loaded.tasks.length, 5);
+      const ov = loaded.tasks.find((t) => t.id === 'dt-overnight-evolver');
+      assert.ok(ov);
+      assert.equal(ov.enabled, false);
+      assert.equal(ov.systemAction, 'overnight_evolver');
+
+      // Persist user edits and confirm subsequent load preserves them
+      const mgr = new DailyTaskManager({ storagePath: filePath });
+      mgr.saveTask({
+        id: 'dt-overnight-evolver',
+        title: ov.title,
+        prompt: ov.prompt,
+        enabled: true,
+        startTime: '02:00',
+        endTime: '04:00',
+        run_condition: 'always_at_time',
+        report_time: '08:00'
+      });
+      const reloaded = loadDailyTasks(filePath);
+      assert.equal(reloaded.tasks.length, 5);
+      const ovAfter = reloaded.tasks.find((t) => t.id === 'dt-overnight-evolver');
+      assert.equal(ovAfter.enabled, true);
+      assert.equal(ovAfter.startTime, '02:00');
+      assert.equal(ovAfter.report_time, '08:00');
+      assert.equal(ovAfter.run_condition, 'always_at_time');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces 15m default timeout and reaps stale running Daily Tasks', async () => {
+    assert.equal(DEFAULT_DAILY_TASK_TIMEOUT_MS, 15 * 60 * 1000);
+    await assert.rejects(
+      () => withDailyTaskTimeout(new Promise(() => {}), 60, 'hang-test'),
+      (err) => err.code === 'DAILY_TASK_TIMEOUT'
+    );
+
+    const tmp = makeTempDir('tunlink-dt-timeout-');
+    try {
+      const filePath = path.join(tmp, 'daily-tasks.json');
+      const nowMs = Date.now();
+      const mgr = new DailyTaskManager({
+        storagePath: filePath,
+        nowProvider: () => new Date(nowMs),
+        modelCatalog: { refreshAll: () => new Promise(() => {}) }
+      });
+      const cat = mgr.state.tasks.find((t) => t.id === 'dt-daily-model-catalog');
+      cat.timeoutMs = 80;
+      const runRes = await mgr.executeTask(cat, { triggerType: 'manual' });
+      assert.equal(runRes.ok, false);
+      assert.equal(cat.lastStatus, 'error');
+      assert.match(cat.lastOutputPreview, /Quá thời gian chờ/);
+      assert.equal(mgr.runningTaskIds.has(cat.id), false);
+
+      // Reap task stuck > 15m even without swarm
+      cat.timeoutMs = DEFAULT_DAILY_TASK_TIMEOUT_MS;
+      cat.lastStatus = 'running';
+      cat.lastRunAt = new Date(nowMs - 20 * 60 * 1000).toISOString();
+      mgr.state.runs.unshift({
+        id: 'stale-run-1',
+        taskId: cat.id,
+        status: 'running',
+        startedAt: new Date(nowMs - 20 * 60 * 1000).toISOString(),
+        summary: 'Đang chạy'
+      });
+      mgr._syncStaleRunningTasks();
+      assert.equal(cat.lastStatus, 'error');
+      assert.equal(mgr.state.runs[0].status, 'error');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('drops empty Test: 0/0 Overnight spam reports and trims old reports with keepLatest', () => {
+    assert.equal(isEmptyOvernightReport({ category: 'overnightEvolution', title: '🌙 Overnight', summary: 'Trạng thái: PASS | Test: 0/0' }), true);
+    assert.equal(isEmptyOvernightReport({ category: 'overnightEvolution', title: '🌙 Overnight', summary: 'Trạng thái: PASS | Test: 5/5' }), false);
+
+    const tmp = makeTempDir('tunlink-mrp-');
+    try {
+      const storagePath = path.join(tmp, 'mobile-reports.json');
+      fs.writeFileSync(storagePath, JSON.stringify({
+        settings: { enabled: true, channels: { dailyTasks: true, overnightEvolution: true, swarmTasks: true, alerts: true } },
+        reports: [
+          { id: 'spam-1', category: 'overnightEvolution', source: 'overnight-evolver', title: 'Overnight', summary: 'Trạng thái: FAIL | Test: 0/0', body: 'Đề xuất an toàn: 0' },
+          { id: 'ok-1', category: 'dailyTasks', title: 'R1', summary: 'Real 1' },
+          { id: 'ok-2', category: 'dailyTasks', title: 'R2', summary: 'Real 2' },
+          { id: 'ok-3', category: 'dailyTasks', title: 'R3', summary: 'Real 3' },
+          { id: 'ok-4', category: 'dailyTasks', title: 'R4', summary: 'Real 4' }
+        ],
+        pendingByNode: {}
+      }), 'utf8');
+
+      const mrp = new MobileReportPushManager({ storagePath });
+      assert.equal(mrp.getStatus().totalReports, 4);
+      const blocked = mrp.pushReport({ category: 'overnightEvolution', source: 'overnight-evolver', title: 'Overnight', summary: 'Trạng thái: PASS | Test: 0/0' });
+      assert.equal(blocked.skipped, 'empty_overnight_report');
+      assert.equal(mrp.getStatus().totalReports, 4);
+
+      const trimmed = mrp.clearReports({ keepLatest: 3 });
+      assert.equal(trimmed.removed, 1);
+      assert.equal(trimmed.totalReports, 3);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
