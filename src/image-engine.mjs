@@ -126,6 +126,45 @@ export const IMAGE_MODEL_PRESETS = Object.freeze([
         role: 'vae'
       }
     ]
+  },
+  {
+    id: 'wan2.2-ti2v-5b',
+    name: 'Wan 2.2 TI2V-5B (FP16 Video)',
+    badge: 'Video 5B • 12GB VRAM',
+    mediaKind: 'video',
+    vramLabel: '~9–11 GB VRAM',
+    requiredVramMb: 9000,
+    totalSizeGb: 16.5,
+    steps: 20,
+    cfg: 5.0,
+    sampler: 'uni_pc',
+    scheduler: 'simple',
+    clipType: 'wan',
+    workflowKind: 'wan2.2-ti2v',
+    description: 'Tạo video từ văn bản/ảnh (Wan 2.2 TI2V-5B) tối ưu cho GPU 0 RTX 3080 12GB.',
+    files: [
+      {
+        subdir: 'diffusion_models',
+        fileName: 'wan2.2_ti2v_5B_fp16.safetensors',
+        url: 'https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors',
+        expectedBytes: 9000000000,
+        role: 'unet'
+      },
+      {
+        subdir: 'text_encoders',
+        fileName: 'umt5_xxl_fp8_e4m3fn_scaled.safetensors',
+        url: 'https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors',
+        expectedBytes: 5000000000,
+        role: 'clip'
+      },
+      {
+        subdir: 'vae',
+        fileName: 'wan2.2_vae.safetensors',
+        url: 'https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan2.2_vae.safetensors',
+        expectedBytes: 1200000000,
+        role: 'vae'
+      }
+    ]
   }
 ]);
 
@@ -555,6 +594,68 @@ export function buildComfyWorkflow({
     };
   }
 
+  if (preset.workflowKind === 'wan2.2-ti2v') {
+    const vidW = Math.max(256, Math.min(1280, Math.round((Number(width) || 832) / 32) * 32 || 832));
+    const vidH = Math.max(256, Math.min(1280, Math.round((Number(height) || 480) / 32) * 32 || 480));
+    return {
+      '1': {
+        class_type: 'UNETLoader',
+        inputs: { unet_name: unetFile, weight_dtype: 'default' }
+      },
+      '2': {
+        class_type: 'ModelSamplingSD3',
+        inputs: { model: ['1', 0], shift: 8.0 }
+      },
+      '3': {
+        class_type: 'CLIPLoader',
+        inputs: { clip_name: clipFile, type: 'wan' }
+      },
+      '4': {
+        class_type: 'VAELoader',
+        inputs: { vae_name: vaeFile }
+      },
+      '5': {
+        class_type: 'CLIPTextEncode',
+        inputs: { text: prompt, clip: ['3', 0] }
+      },
+      '6': {
+        class_type: 'CLIPTextEncode',
+        inputs: { text: negativePrompt || '', clip: ['3', 0] }
+      },
+      '7': {
+        class_type: 'Wan22ImageToVideoLatent',
+        inputs: { vae: ['4', 0], width: vidW, height: vidH, length: 49, batch_size: 1 }
+      },
+      '8': {
+        class_type: 'KSampler',
+        inputs: {
+          seed: effSeed,
+          steps: effSteps,
+          cfg: effCfg,
+          sampler_name: preset.sampler,
+          scheduler: preset.scheduler,
+          denoise: 1.0,
+          model: ['2', 0],
+          positive: ['5', 0],
+          negative: ['6', 0],
+          latent_image: ['7', 0]
+        }
+      },
+      '9': {
+        class_type: 'VAEDecode',
+        inputs: { samples: ['8', 0], vae: ['4', 0] }
+      },
+      '10': {
+        class_type: 'CreateVideo',
+        inputs: { images: ['9', 0], fps: 24 }
+      },
+      '11': {
+        class_type: 'SaveVideo',
+        inputs: { video: ['10', 0], filename_prefix: filenamePrefix, format: 'auto', codec: 'auto' }
+      }
+    };
+  }
+
   // Default: Z-Image-Turbo (8 steps, cfg 1.0, 1024x1024, AuraFlow shift=3)
   return {
     '1': {
@@ -667,14 +768,25 @@ export class LocalImageEngineManager {
   listPresetStatuses(paths) {
     return IMAGE_MODEL_PRESETS.map((preset) => {
       const files = preset.files.map((f) => {
-        const dest = paths.configured ? path.join(paths.modelDir, f.subdir, f.fileName) : '';
+        const candidates = paths.configured
+          ? [
+              path.join(paths.modelDir, f.subdir, f.fileName),
+              path.join(paths.comfyDir, 'models', f.subdir, f.fileName)
+            ]
+          : [];
+        let dest = candidates[0] || '';
         let sizeBytes = 0;
         let exists = false;
-        if (dest && fs.existsSync(dest)) {
+        for (const cand of candidates) {
+          if (!cand || !fs.existsSync(cand)) continue;
           try {
-            const st = fs.statSync(dest);
-            exists = st.isFile();
-            sizeBytes = st.size;
+            const st = fs.statSync(cand);
+            if (!st.isFile()) continue;
+            if (!exists || st.size > sizeBytes) {
+              dest = cand;
+              exists = true;
+              sizeBytes = st.size;
+            }
           } catch {}
         }
         const complete = exists && sizeBytes >= Math.floor(f.expectedBytes * 0.9);
@@ -684,6 +796,7 @@ export class LocalImageEngineManager {
         id: preset.id,
         name: preset.name,
         badge: preset.badge,
+        mediaKind: preset.mediaKind || 'image',
         vramLabel: preset.vramLabel,
         requiredVramMb: preset.requiredVramMb,
         totalSizeGb: preset.totalSizeGb,
@@ -1311,15 +1424,18 @@ export class LocalImageEngineManager {
       }
       const outputs = entry.outputs || {};
       for (const nodeOut of Object.values(outputs)) {
-        if (Array.isArray(nodeOut?.images) && nodeOut.images.length > 0) {
-          imageMeta = nodeOut.images[0];
-          break;
+        for (const key of ['images', 'videos', 'gifs']) {
+          if (Array.isArray(nodeOut?.[key]) && nodeOut[key].length > 0) {
+            imageMeta = nodeOut[key][0];
+            break;
+          }
         }
+        if (imageMeta) break;
       }
       if (imageMeta) break;
     }
     if (!imageMeta?.filename) {
-      throw new Error(`ComfyUI không trả về ảnh sau 240s (prompt_id=${promptId}).`);
+      throw new Error(`ComfyUI không trả về ảnh/video sau 240s (prompt_id=${promptId}).`);
     }
 
     const qs = new URLSearchParams({
@@ -1331,11 +1447,13 @@ export class LocalImageEngineManager {
       signal: AbortSignal.timeout(30000)
     });
     if (!viewRes.ok) {
-      throw new Error(`Không lấy được ảnh từ ComfyUI /view (HTTP ${viewRes.status}).`);
+      throw new Error(`Không lấy được file từ ComfyUI /view (HTTP ${viewRes.status}).`);
     }
     const buf = Buffer.from(await viewRes.arrayBuffer());
     const outputPath = path.join(paths.outputDir, imageMeta.subfolder || '', imageMeta.filename);
     const durationMs = Date.now() - t0;
+    const ext = path.extname(imageMeta.filename).toLowerCase();
+    const mimeType = ext === '.mp4' ? 'video/mp4' : (ext === '.webm' ? 'video/webm' : (ext === '.webp' ? 'image/webp' : 'image/png'));
 
     return {
       ok: true,
@@ -1345,7 +1463,7 @@ export class LocalImageEngineManager {
       modelName: preset.name,
       fileName: imageMeta.filename,
       outputPath,
-      mimeType: 'image/png',
+      mimeType,
       base64: buf.toString('base64'),
       bytes: buf.length,
       width: Number(width) || 1024,

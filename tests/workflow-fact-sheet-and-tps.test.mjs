@@ -136,7 +136,8 @@ describe('Capability-Based 5 Stages', () => {
       presetId: 'hardware-optimal',
       nodes,
       orchestratorBrain: { node_id: 'mac-1', engine: 'splash', model: 'Qwen4-35B-A3B' },
-      contextOptimizer: { enabled: true, provider: 'rem-graph' }
+      contextOptimizer: { enabled: true, provider: 'rem-graph' },
+      remGraphAvailable: true
     });
     assert.equal(stages.length, 5);
     assert.equal(stages[0].id, 'planner');

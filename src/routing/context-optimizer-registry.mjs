@@ -4,6 +4,10 @@
  * Zero cross-domain imports, zero npm dependencies.
  */
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 export const OPTIMIZER_MODES = Object.freeze(['token_saver', 'standard']);
 
 export const DEFAULT_CONTEXT_OPTIMIZER = Object.freeze({
@@ -19,6 +23,114 @@ export const EXTERNAL_INBOUND_CONTEXT_OPTIMIZER = Object.freeze({
 });
 
 const PROVIDER_ID_RE = /[^a-z0-9._-]/g;
+const REMGRAPH_BINARIES = Object.freeze(['rem-graph', 'remgraph', 'rem-graph-mcp']);
+const REMGRAPH_CACHE_TTL_MS = 15_000;
+let _remGraphProbeCache = { at: 0, value: null };
+
+export function isRemGraphProvider(id = '') {
+  return /^rem-?graph$/i.test(String(id || '').trim());
+}
+
+export function clearRemGraphAvailabilityCache() {
+  _remGraphProbeCache = { at: 0, value: null };
+}
+
+function isExecutableFile(filePath, fsMod = fs) {
+  try {
+    const st = fsMod.statSync(filePath);
+    if (!st.isFile()) return false;
+    if (process.platform === 'win32') return true;
+    return (st.mode & 0o111) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+function objectHasRemGraphMcp(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (obj.mcpServers && typeof obj.mcpServers === 'object') {
+    if (Object.keys(obj.mcpServers).some((k) => /rem-?graph/i.test(k))) return true;
+  }
+  if (obj.projects && typeof obj.projects === 'object') {
+    for (const proj of Object.values(obj.projects)) {
+      if (proj?.mcpServers && typeof proj.mcpServers === 'object') {
+        if (Object.keys(proj.mcpServers).some((k) => /rem-?graph/i.test(k))) return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function probeRemGraphAvailability({
+  cwd = process.cwd(),
+  homeDir = os.homedir(),
+  env = process.env,
+  fsMod = fs,
+  mcpConfigPaths = null
+} = {}) {
+  const isDefaultCall = mcpConfigPaths === null && fsMod === fs && cwd === process.cwd() && homeDir === os.homedir() && env === process.env;
+  const now = Date.now();
+  if (isDefaultCall && _remGraphProbeCache.value && (now - _remGraphProbeCache.at) < REMGRAPH_CACHE_TTL_MS) {
+    return _remGraphProbeCache.value;
+  }
+
+  const sep = process.platform === 'win32' ? ';' : ':';
+  const pathDirs = String(env?.PATH || '').split(sep).filter(Boolean);
+  const extraDirs = [
+    path.join(homeDir, '.local', 'bin'),
+    path.join(homeDir, '.cargo', 'bin'),
+    '/usr/local/bin'
+  ];
+  const dirs = [...new Set([...pathDirs, ...extraDirs])];
+  const exts = process.platform === 'win32' ? ['', '.exe', '.cmd', '.bat'] : [''];
+
+  let binaryPath = '';
+  for (const dir of dirs) {
+    for (const bin of REMGRAPH_BINARIES) {
+      for (const ext of exts) {
+        const cand = path.join(dir, `${bin}${ext}`);
+        if (isExecutableFile(cand, fsMod)) {
+          binaryPath = cand;
+          break;
+        }
+      }
+      if (binaryPath) break;
+    }
+    if (binaryPath) break;
+  }
+
+  const cfgPaths = Array.isArray(mcpConfigPaths) ? mcpConfigPaths : [
+    path.join(cwd, '.mcp.json'),
+    path.join(homeDir, '.mcp.json'),
+    path.join(homeDir, '.claude.json'),
+    path.join(homeDir, '.claude', 'settings.json'),
+    path.join(homeDir, '.gemini', 'config', 'mcp_config.json')
+  ];
+  let mcpSource = '';
+  for (const cfgPath of cfgPaths) {
+    try {
+      if (!fsMod.existsSync(cfgPath)) continue;
+      const parsed = JSON.parse(fsMod.readFileSync(cfgPath, 'utf8') || '{}');
+      if (objectHasRemGraphMcp(parsed)) {
+        mcpSource = cfgPath;
+        break;
+      }
+    } catch {}
+  }
+
+  const hasBinary = Boolean(binaryPath);
+  const hasMcp = Boolean(mcpSource);
+  const result = {
+    available: hasBinary || hasMcp,
+    hasBinary,
+    hasMcp,
+    binaryPath,
+    mcpSource,
+    reason: (hasBinary || hasMcp) ? '' : 'REMGRAPH_NOT_INSTALLED'
+  };
+  if (isDefaultCall) _remGraphProbeCache = { at: now, value: result };
+  return result;
+}
 
 export function normalizeOptimizerProviderId(raw, fallback = 'rem-graph') {
   const clean = String(raw ?? '')
@@ -26,7 +138,9 @@ export function normalizeOptimizerProviderId(raw, fallback = 'rem-graph') {
     .toLowerCase()
     .replace(PROVIDER_ID_RE, '')
     .slice(0, 48);
-  return clean || String(fallback || 'rem-graph').trim().toLowerCase() || 'rem-graph';
+  if (clean === 'remgraph') return 'rem-graph';
+  const resolved = clean || String(fallback || 'rem-graph').trim().toLowerCase() || 'rem-graph';
+  return resolved === 'remgraph' ? 'rem-graph' : resolved;
 }
 
 export function normalizeContextOptimizerConfig(raw, fallback = DEFAULT_CONTEXT_OPTIMIZER) {
@@ -68,8 +182,10 @@ function normalizeAdapter(adapter) {
 }
 
 export class ContextOptimizerRegistry {
-  constructor(initialAdapters = []) {
+  constructor(initialAdapters = [], { probeRemGraphFn = null } = {}) {
     this._adapters = new Map();
+    this._probeRemGraphFn = typeof probeRemGraphFn === 'function' ? probeRemGraphFn : null;
+    this._warnedFallback = false;
     this.register({
       id: 'rem-graph',
       label: 'RemGraph',
@@ -118,7 +234,12 @@ export class ContextOptimizerRegistry {
     }));
   }
 
-  resolveEffective(config, { allowInternalGraph = true } = {}) {
+  resolveEffective(config, {
+    allowInternalGraph = true,
+    remGraphAvailable = undefined,
+    probeRemGraphFn = null,
+    logger = console
+  } = {}) {
     const norm = normalizeContextOptimizerConfig(config, DEFAULT_CONTEXT_OPTIMIZER);
     if (!allowInternalGraph || !norm.enabled || norm.provider === 'none') {
       return {
@@ -129,6 +250,36 @@ export class ContextOptimizerRegistry {
         adapter: this.get('none'),
         label: 'Tắt'
       };
+    }
+    if (isRemGraphProvider(norm.provider)) {
+      let avail;
+      if (typeof remGraphAvailable === 'boolean') {
+        avail = { available: remGraphAvailable };
+      } else if (typeof probeRemGraphFn === 'function') {
+        avail = probeRemGraphFn();
+      } else if (typeof this._probeRemGraphFn === 'function') {
+        avail = this._probeRemGraphFn();
+      } else {
+        avail = probeRemGraphAvailability();
+      }
+      if (!avail?.available) {
+        const isCustomLogger = logger && logger !== console;
+        if (isCustomLogger || !this._warnedFallback) {
+          if (!isCustomLogger) this._warnedFallback = true;
+          logger?.warn?.('[ContextOptimizer] provider="rem-graph" được bật nhưng không tìm thấy binary/MCP RemGraph hợp lệ trên máy — tự động fallback về provider="none".');
+        }
+        return {
+          active: false,
+          enabled: false,
+          provider: 'none',
+          requestedProvider: norm.provider,
+          fallbackReason: 'REMGRAPH_NOT_INSTALLED',
+          warning: 'RemGraph chưa được cài đặt trên máy (thiếu binary/MCP hợp lệ) — đã fallback an toàn về provider="none".',
+          mode: norm.mode,
+          adapter: this.get('none'),
+          label: 'Tắt (RemGraph chưa cài)'
+        };
+      }
     }
     const adapter = this.get(norm.provider);
     const adapterLabel = adapter ? adapter.label : norm.provider;

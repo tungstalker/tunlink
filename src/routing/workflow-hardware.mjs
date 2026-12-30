@@ -4,6 +4,8 @@
  * Layer 2 `routing` domain: zero cross-domain imports, zero npm deps.
  */
 
+import { defaultContextOptimizerRegistry, isRemGraphProvider } from './context-optimizer-registry.mjs';
+
 export const WORKFLOW_PRESET_TO_MODE = Object.freeze({
   'hardware-optimal': 'auto',
   'parallel-gpu-swarm': 'gpu-vram-first',
@@ -316,13 +318,20 @@ export function buildCapabilityStages({
   presetId = DEFAULT_PRESET,
   nodes = [],
   orchestratorBrain = null,
-  contextOptimizer = null
+  contextOptimizer = null,
+  remGraphAvailable = undefined,
+  probeRemGraphFn = null,
+  logger = console
 } = {}) {
   const pid = presetIdFromWorkflowMode(presetId);
   const profiles = (Array.isArray(nodes) ? nodes : []).map(inspectNodeComputeProfile);
   const online = profiles.filter((p) => p.online);
   const embedNode = online.find((p) => p.primaryRole === 'embed/ocr/cpu');
-  const useRemGraph = Boolean(contextOptimizer?.enabled !== false && contextOptimizer?.provider !== 'none');
+  const resolvedOpt = defaultContextOptimizerRegistry.resolveEffective(
+    contextOptimizer || { enabled: false, provider: 'none' },
+    { remGraphAvailable, probeRemGraphFn, logger }
+  );
+  const useRemGraph = Boolean(resolvedOpt.active && isRemGraphProvider(resolvedOpt.provider));
 
   return [
     {
@@ -342,6 +351,11 @@ export function buildCapabilityStages({
       role: 'researcher',
       enabled: true,
       useRemGraph,
+      contextOptimizerResolved: {
+        active: resolvedOpt.active,
+        provider: resolvedOpt.provider,
+        fallbackReason: resolvedOpt.fallbackReason || ''
+      },
       preferredNodeId: embedNode?.nodeId || 'auto',
       preferredEngine: 'auto',
       preferredModel: '',

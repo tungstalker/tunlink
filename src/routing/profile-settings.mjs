@@ -331,7 +331,10 @@ export class ProfileSettingsStore {
     }
     const settings = this.getSettings(profileId);
     const isExternalInbound = profileId === EXTERNAL_INBOUND_PROFILE_SLUG;
-    const allowInternalCodeGraph = !isExternalInbound && Boolean(settings.context_optimizer?.enabled);
+    const resolvedOpt = this.optimizerRegistry.resolveEffective(settings.context_optimizer, {
+      allowInternalGraph: !isExternalInbound
+    });
+    const allowInternalCodeGraph = !isExternalInbound && Boolean(resolvedOpt.active);
     return {
       profileId,
       isExternalInbound,

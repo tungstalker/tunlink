@@ -1,3 +1,5 @@
+import { shouldSkipOllamaPullFastPath } from '../routing/index.mjs';
+
 const KNOWN_CODE_FILE_EXT_RE = /\.(?:mjs|cjs|js|jsx|ts|tsx|json|html|css|md|py|sh|bat|ps1|yml|yaml|toml|rs|swift|java|kt|go|txt)$/i;
 const IMPLEMENTATION_SPEC_RE = /(?:triển khai|yêu cầu kỹ thuật|tạo module|tích hợp backend|tích hợp ui|viết test|giai đoạn\s*\d+\s*\/\s*\d+|bump version|node\s+--check|node\s+--test)/i;
 const CODE_PATH_PREFIX_RE = /^(?:src|public|tests|test|data|api|docs|desktop|scripts|node_modules|components|routes|utils|models)$/i;
@@ -70,6 +72,7 @@ export function stitchContinuationText(base = '', extra = '') {
 export function parseDirectOllamaPullIntent(text = '') {
   const s = String(text || '').trim();
   if (!s) return null;
+  if (shouldSkipOllamaPullFastPath(s)) return null;
   const preferredQuant = extractPreferredQuantFromText(s);
   const hasPullVerb = /(tải|download|pull|kéo|nạp|cài(?:\s+đặt)?|install|thêm)/i.test(s);
   const hasModelContext = Boolean(

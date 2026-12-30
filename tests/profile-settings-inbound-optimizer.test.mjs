@@ -451,11 +451,14 @@ describe('Suite 3 · Context Optimizer Toggle & Registry', () => {
       optimize: (ctx) => ctx,
     });
 
-    const result = registry.resolveEffective({
-      enabled: true,
-      provider: 'rem-graph',
-      mode: 'token_saver',
-    });
+    const result = registry.resolveEffective(
+      {
+        enabled: true,
+        provider: 'rem-graph',
+        mode: 'token_saver',
+      },
+      { remGraphAvailable: true }
+    );
 
     assert.equal(result.active, true);
     assert.equal(result.enabled, true);
@@ -500,11 +503,11 @@ describe('Suite 3 · Context Optimizer Toggle & Registry', () => {
       optimize: (ctx) => ctx,
     });
 
-    const r1 = registry.resolveEffective({ enabled: true, provider: 'rem-graph', mode: 'token_saver' });
+    const r1 = registry.resolveEffective({ enabled: true, provider: 'rem-graph', mode: 'token_saver' }, { remGraphAvailable: true });
     assert.equal(r1.mode, 'token_saver');
     assert.equal(r1.active, true);
 
-    const r2 = registry.resolveEffective({ enabled: true, provider: 'rem-graph', mode: 'standard' });
+    const r2 = registry.resolveEffective({ enabled: true, provider: 'rem-graph', mode: 'standard' }, { remGraphAvailable: true });
     assert.equal(r2.mode, 'standard');
     assert.equal(r2.active, true);
   });
@@ -623,11 +626,14 @@ describe('Suite 3 · Context Optimizer Toggle & Registry', () => {
   });
 
   it('defaultContextOptimizerRegistry resolves rem-graph correctly', () => {
-    const result = defaultContextOptimizerRegistry.resolveEffective({
-      enabled: true,
-      provider: 'rem-graph',
-      mode: 'token_saver',
-    });
+    const result = defaultContextOptimizerRegistry.resolveEffective(
+      {
+        enabled: true,
+        provider: 'rem-graph',
+        mode: 'token_saver',
+      },
+      { remGraphAvailable: true }
+    );
     assert.equal(result.active, true);
     assert.equal(result.label, 'RemGraph · Bật');
   });
