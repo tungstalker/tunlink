@@ -31,6 +31,7 @@ export * from './pouw-loop-guard.mjs';
 export * from './pouw-verifier.mjs';
 export * from './pouw-vesting-ledger.mjs';
 export * from './pouw-guard.mjs';
+export * from './provision-model-ledger.mjs';
 
 export const POUW_WALLET_FILENAME = 'pouw-wallet.keystore.json';
 export const LEGACY_WALLET_FILENAME = 'swarm-alliance.wallet.json';

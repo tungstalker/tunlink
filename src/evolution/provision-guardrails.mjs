@@ -264,6 +264,17 @@ export function validateProvisionPlan(plan, swarmFactSheets = [], options = {}) 
     addViolation('registry', registry.reason.split(':')[0], registry.reason);
   }
 
+  const quarantinedList = Array.isArray(options.quarantinedModels)
+    ? options.quarantinedModels.map((m) => String(m || '').trim().toLowerCase())
+    : [];
+  const isModelQuarantined = Boolean(
+    options.ledger?.isQuarantined?.(plan.model_id, { node_id: plan.target_node_id }) ||
+    (plan.model_id && quarantinedList.includes(String(plan.model_id).trim().toLowerCase()))
+  );
+  if (isModelQuarantined) {
+    addViolation('quarantine', 'MODEL_QUARANTINED', `Model "${plan.model_id}" is quarantined in ledger`);
+  }
+
   const disk = factSheet
     ? checkDiskGuard(factSheet, {
         estimatedDiskGb: action === 'load_model' ? 0 : estDiskGb,

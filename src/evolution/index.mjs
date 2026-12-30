@@ -80,3 +80,18 @@ export {
   createTier1SwarmCaller,
   planCapabilityProvision
 } from './ai-provisioner.mjs';
+
+export {
+  PROVISION_COMMAND,
+  PROVISION_API_PATH,
+  MAX_PULLS_PER_HOUR_PER_NODE,
+  MAX_CONSECUTIVE_PULL_FAILURES,
+  PULL_FAILURE_COOLDOWN_MS,
+  MIN_SMOKE_TOK_PER_SEC,
+  SAFE_ENGINE_ALLOWLIST,
+  ProvisionRateLimiter,
+  dispatchProvisionCommand,
+  executeSafeModelPull,
+  microSmokeTest,
+  executeProvisionPlan
+} from './provision-executor.mjs';

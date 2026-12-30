@@ -20,7 +20,10 @@ export const PROVISION_PLAN_KEYS = Object.freeze([
 export const DEFAULT_TIER1_MODEL = 'mlx-community/Qwen4-35B-A3B-4bit';
 export const MAX_PROVISION_RETRIES = 1;
 
-export function buildProvisionPrompt(missingCapability, swarmFactSheets, { rejectionFeedback = '' } = {}) {
+export function buildProvisionPrompt(missingCapability, swarmFactSheets, { rejectionFeedback = '', quarantinedModels = [] } = {}) {
+  const quarantinedBlock = Array.isArray(quarantinedModels) && quarantinedModels.length > 0
+    ? `\nDO NOT SELECT THESE QUARANTINED MODELS: ${quarantinedModels.join(', ')}\n`
+    : '';
   const feedbackBlock = rejectionFeedback
     ? `\nPREVIOUS PLAN REJECTED BY HARD GUARDRAILS:\n${rejectionFeedback}\nFix every violation above or choose action="route_cloud_api".\n`
     : '';
@@ -31,6 +34,7 @@ export function buildProvisionPrompt(missingCapability, swarmFactSheets, { rejec
     'Hard rules: only use storage with allow_models=true and >=20GB free headroom; keep estimated_vram_gb <= 85% of discrete GPU vram_total_gb or <= 75% of Apple Silicon unified_ram vram_total_gb; use only whitelisted registries (Ollama official or HF orgs like Qwen/, mlx-community/, Systran/).',
     `Missing capability: ${typeof missingCapability === 'string' ? missingCapability : JSON.stringify(missingCapability)}`,
     `Swarm fact sheets: ${JSON.stringify(swarmFactSheets)}`,
+    quarantinedBlock,
     feedbackBlock
   ].join('\n');
 }
@@ -158,8 +162,13 @@ export async function planCapabilityProvision(
   const rejectionHistory = [];
   let lastReason = '';
 
+  const ledgerQuarantined = Array.isArray(guardrailOptions?.ledger?.listQuarantined?.())
+    ? guardrailOptions.ledger.listQuarantined().map((e) => e.model_id)
+    : [];
+  const quarantinedModels = [...new Set([...(Array.isArray(guardrailOptions?.quarantinedModels) ? guardrailOptions.quarantinedModels : []), ...ledgerQuarantined])];
+
   for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
-    const prompt = buildProvisionPrompt(missingCapability, swarmFactSheets, { rejectionFeedback: lastReason });
+    const prompt = buildProvisionPrompt(missingCapability, swarmFactSheets, { rejectionFeedback: lastReason, quarantinedModels });
     let rawOutput = '';
     try {
       rawOutput = await caller(prompt);
