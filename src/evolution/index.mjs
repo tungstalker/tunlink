@@ -55,3 +55,28 @@ export {
   classifyPatchFailureReason,
   formatZeroAppliedEditsReport
 } from './worktree-patch-guards.mjs';
+
+export {
+  MIN_DISK_HEADROOM_GB,
+  DISCRETE_GPU_VRAM_RATIO,
+  UNIFIED_RAM_VRAM_RATIO,
+  HITL_AUTO_APPROVE_MAX_GB,
+  DEFAULT_HF_ORG_WHITELIST,
+  ALLOWED_ACTIONS,
+  isRegistryWhitelisted,
+  checkDiskGuard,
+  checkVramGuard,
+  evaluateHitlGate,
+  validateProvisionPlan
+} from './provision-guardrails.mjs';
+
+export {
+  PROVISION_PLAN_KEYS,
+  DEFAULT_TIER1_MODEL,
+  MAX_PROVISION_RETRIES,
+  buildProvisionPrompt,
+  parseStrictProvisionJson,
+  buildCloudFallbackPlan,
+  createTier1SwarmCaller,
+  planCapabilityProvision
+} from './ai-provisioner.mjs';
