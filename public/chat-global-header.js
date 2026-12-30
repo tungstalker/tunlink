@@ -49,6 +49,7 @@
     const hdr = document.getElementById('chat-global-header');
     const loginView = document.getElementById('login-view');
     const loginVisible = Boolean(loginView && !loginView.classList.contains('hidden'));
+    const isMobile = window.innerWidth <= 768;
     if (!hdr || loginVisible) {
       if (hdr) hdr.classList.add('hidden');
       document.documentElement.classList.remove('tl-unified-header');
@@ -59,7 +60,7 @@
     hdr.classList.remove('hidden');
     document.documentElement.classList.add('tl-unified-header');
     document.documentElement.style.setProperty('--tl-topbar-h', '0px');
-    const h = Math.max(44, Math.round(hdr.getBoundingClientRect().height || 48));
+    const h = isMobile ? 0 : Math.max(44, Math.round(hdr.getBoundingClientRect().height || 48));
     document.documentElement.style.setProperty('--tl-chat-header-h', `${h}px`);
     window.TunLinkFailsafeBar?.syncBarVisibility?.();
   }

@@ -15,7 +15,21 @@
       return true;
     }
   })();
-  if (isEmbed) return;
+  const isMobileAppPage = (() => {
+    try {
+      const p = String(window.location.pathname || '/');
+      const qs = new URLSearchParams(window.location.search || '');
+      return (
+        p === '/mobile' || p.startsWith('/mobile/') ||
+        p === '/mobile-ai' || p.startsWith('/mobile-ai/') ||
+        qs.get('native') === '1' ||
+        Boolean(window.TunLinkNative)
+      );
+    } catch {
+      return false;
+    }
+  })();
+  if (isEmbed || isMobileAppPage) return;
 
   const NAV_ITEMS = [
     { id: 'home', href: '/?go_home=1', icon: '🏠', label: 'Trang chủ', match: (p) => p === '/' },

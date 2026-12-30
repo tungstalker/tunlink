@@ -1316,6 +1316,8 @@ async fn hub_proxy_handler(
         "x-file-name",
         "x-attachment-name",
         "x-attachment-mime",
+        "x-tunlink-client-id",
+        "x-tunlink-profile-token",
         "x-target-dir",
         "x-target-node",
         "x-project-id",

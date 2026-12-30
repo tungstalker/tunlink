@@ -574,7 +574,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.326';
+let APP_VERSION = '5.25.328';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -30625,6 +30625,7 @@ async function handleRequestInner(req, res) {
         ['/mobile-ai.html', 'mobile-ai.html'],
         ['/mobile-ai.css', 'mobile-ai.css'],
         ['/mobile-ai.js', 'mobile-ai.js'],
+        ['/mobile-media-helper.js', 'mobile-media-helper.js'],
         ['/mobile-manifest.json', 'mobile-manifest.json'],
         ['/qr.js', 'qr.js'],
         ['/chat', 'chat.html'],

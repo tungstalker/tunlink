@@ -33,7 +33,10 @@
     drawerOpen: false,
     toastTimer: null,
     failCount: 0,
-    lastCodeTexts: []
+    lastCodeTexts: [],
+    profiles: [],
+    activeProfileSlug: 'default',
+    activeSwarmId: 'local'
   };
 
   const $ = (id) => document.getElementById(id);
@@ -67,6 +70,15 @@
     state.toastTimer = setTimeout(() => el.classList.add('hidden'), duration);
   }
 
+  function getProfileAuthHeaders() {
+    try {
+      if (window.TunLinkProfileSession?.getAuthHeaders) {
+        return window.TunLinkProfileSession.getAuthHeaders(state.activeSwarmId || 'local') || {};
+      }
+    } catch {}
+    return {};
+  }
+
   async function safeFetchJson(url, opts = {}) {
     try {
       const res = await fetch(url, {
@@ -74,6 +86,7 @@
         ...opts,
         headers: {
           Accept: 'application/json',
+          ...getProfileAuthHeaders(),
           ...(opts.headers || {})
         }
       });
@@ -264,6 +277,7 @@
     el?.setAttribute('aria-hidden', 'false');
     if (id === 'ma-model-sheet') renderModelSheet();
     if (id === 'ma-project-sheet') renderProjectSheet();
+    if (id === 'ma-settings-sheet') renderSettingsSheet();
     if (id === 'ma-pair-sheet') loadPairInvite();
     updateBackdrop();
   }
@@ -830,6 +844,99 @@
     el.innerHTML = baseRow + rows;
   }
 
+  /* Settings & Profile Sheet */
+  function syncSettingsModeLabel() {
+    const lbl = $('ma-settings-mode-lbl');
+    if (lbl) lbl.textContent = state.mode === 'direct' ? 'Chế độ: Trực tiếp' : 'Chế độ: Swarm';
+  }
+
+  async function loadMobileProfiles() {
+    const res = await safeFetchJson('/api/memory/profiles');
+    if (!res.ok || !res.data?.ok || !Array.isArray(res.data.profiles)) return;
+    const swarmKey = res.data.activeSwarmId || 'local';
+    state.activeSwarmId = swarmKey;
+    state.profiles = res.data.profiles;
+    let saved = 'default';
+    if (window.TunLinkProfileSession?.getActiveProfile) {
+      saved = window.TunLinkProfileSession.getActiveProfile(swarmKey) || 'default';
+    }
+    state.activeProfileSlug = state.profiles.some((p) => p.slug === saved)
+      ? saved
+      : (state.profiles[0]?.slug || 'default');
+    renderSettingsSheet();
+  }
+
+  function renderSettingsSheet() {
+    syncSettingsModeLabel();
+    const nameEl = $('ma-settings-profile-name');
+    const listEl = $('ma-profile-list');
+    const list = state.profiles.length > 0
+      ? state.profiles
+      : [{ slug: 'default', name: 'Mặc định (Swarm)' }];
+    const active = list.find((p) => p.slug === state.activeProfileSlug) || list[0];
+    if (nameEl) nameEl.textContent = active?.name || active?.slug || 'Mặc định (Swarm)';
+    if (!listEl) return;
+    listEl.innerHTML = list.map((p) => {
+      const isAct = p.slug === (active?.slug || 'default');
+      const lockIcon = p.hasPassword ? '🔒 ' : '';
+      return `
+        <button type="button" class="ma-profile-item${isAct ? ' active' : ''}" data-ma-profile-slug="${esc(p.slug)}">
+          <span>${lockIcon}${esc(p.name || p.slug)}</span>
+          <span class="ma-profile-meta">${isAct ? '✓ Đang dùng' : 'Chuyển'}</span>
+        </button>`;
+    }).join('');
+  }
+
+  async function switchMobileProfile(slug) {
+    const targetSlug = String(slug || 'default');
+    const prof = (state.profiles || []).find((p) => p.slug === targetSlug);
+    if (window.TunLinkProfileSession?.switchProfile) {
+      const out = await window.TunLinkProfileSession.switchProfile(targetSlug, {
+        swarmKey: state.activeSwarmId || 'local',
+        promptPassword: (ctx) => window.prompt(`${ctx?.error ? ctx.error + '\n' : ''}Nhập mật khẩu hồ sơ "${prof?.name || ctx?.profile || targetSlug}":`)
+      });
+      if (!out?.ok) {
+        if (out?.error && !/hủy|cancel/i.test(out.error)) showToast(`⚠️ ${out.error}`);
+        return;
+      }
+    }
+    state.activeProfileSlug = targetSlug;
+    state.conversationId = '';
+    localStorage.removeItem('ma_conv_v1');
+    state.lastMsgFp = '';
+    renderSettingsSheet();
+    closeAllSheets();
+    showToast(`👤 Đã chuyển hồ sơ: ${prof?.name || targetSlug}`);
+    await loadState(true);
+  }
+
+  /* Viewport / Soft Keyboard Sync (handles older Android WebView + 3-button nav + IME) */
+  function initMobileViewportSync() {
+    let baseHeight = window.innerHeight || 0;
+    const apply = () => {
+      const vv = window.visualViewport;
+      const vh = Math.max(240, Math.round(vv?.height || window.innerHeight || 0));
+      if (vh > baseHeight) baseHeight = vh;
+      const isKbOpen = (baseHeight - vh) > 120;
+      document.documentElement.style.setProperty('--ma-vh', `${vh}px`);
+      const wasOpen = document.body.classList.contains('ma-kb-open');
+      document.body.classList.toggle('ma-kb-open', isKbOpen);
+      if (isKbOpen && !wasOpen) {
+        setTimeout(() => scrollToLatest(false), 60);
+      }
+    };
+    apply();
+    window.visualViewport?.addEventListener('resize', apply);
+    window.visualViewport?.addEventListener('scroll', apply);
+    window.addEventListener('resize', apply);
+    window.addEventListener('orientationchange', () => {
+      baseHeight = 0;
+      setTimeout(apply, 120);
+    });
+    $('ma-input')?.addEventListener('focus', () => setTimeout(apply, 180));
+    $('ma-input')?.addEventListener('blur', () => setTimeout(apply, 180));
+  }
+
   /* Pending Attachments Strip */
   function renderPendingAttachments() {
     const wrap = $('ma-pending-atts');
@@ -842,7 +949,7 @@
     wrap.classList.remove('hidden');
     wrap.innerHTML = state.pendingAttachments.map((a, idx) => `
       <div class="ma-att-chip">
-        ${a.kind === 'image' && (a.thumbUrl || a.url) ? `<img src="${esc(a.thumbUrl || a.url)}" alt="" />` : '<span>🎬</span>'}
+        ${a.uploading ? '<span>⏳</span>' : (a.kind === 'image' && (a.thumbUrl || a.url || a.previewUrl) ? `<img src="${esc(a.thumbUrl || a.url || a.previewUrl)}" alt="" />` : '<span>🎬</span>')}
         <span>${esc(a.name || 'media')}</span>
         <button type="button" class="ma-att-rm" data-rm-att="${idx}" aria-label="Xóa tệp">×</button>
       </div>`).join('');
@@ -1034,34 +1141,82 @@
   }
 
   async function uploadFiles(fileList) {
-    const files = Array.from(fileList || []).slice(0, 4);
-    if (files.length === 0) return;
+    const helper = window.TunLinkMobileMedia;
+    const rawFiles = Array.from(fileList || []).slice(0, 4);
+    const files = helper ? rawFiles.filter((f) => helper.isAcceptedMediaFile(f)) : rawFiles;
+    if (rawFiles.length === 0) return;
+    if (files.length === 0) {
+      showToast('⚠️ Định dạng tệp không được hỗ trợ.');
+      return;
+    }
     state.uploading = true;
     showToast(`⏳ Đang tải ${files.length} tệp...`, 5000);
+    let okCount = 0;
+    let lastError = '';
     for (const file of files) {
-      const mime = file.type || 'application/octet-stream';
-      const url = `/api/chat/attachments/upload?name=${encodeURIComponent(file.name || 'media')}&mimeType=${encodeURIComponent(mime)}`;
-      const res = await safeFetchJson(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': mime,
-          'x-attachment-name': encodeURIComponent(file.name || 'media'),
-          'x-attachment-mime': mime
-        },
-        body: file
+      const tempId = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      let previewUrl = '';
+      try {
+        if (!helper?.isVideoMediaFile?.(file) && typeof URL !== 'undefined' && URL.createObjectURL) {
+          previewUrl = URL.createObjectURL(file);
+        }
+      } catch {}
+      state.pendingAttachments.push({
+        tempId,
+        kind: helper?.isVideoMediaFile?.(file) ? 'video' : 'image',
+        name: file.name || 'photo.jpg',
+        previewUrl,
+        uploading: true
       });
-      if (res.ok && res.data?.attachment) {
-        state.pendingAttachments.push(res.data.attachment);
-      } else if (res.ok && res.data?.id) {
-        state.pendingAttachments.push(res.data);
+      renderPendingAttachments();
+
+      let out;
+      if (helper?.uploadMediaAttachment) {
+        out = await helper.uploadMediaAttachment(file, {
+          endpoint: '/api/chat/attachments/upload',
+          extraHeaders: getProfileAuthHeaders()
+        });
       } else {
-        showToast(`❌ ${res.data?.error || 'Tải tệp thất bại'}`);
+        const mime = file.type || 'image/jpeg';
+        const url = `/api/chat/attachments/upload?name=${encodeURIComponent(file.name || 'media')}&mimeType=${encodeURIComponent(mime)}`;
+        const res = await safeFetchJson(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': mime,
+            'x-attachment-name': encodeURIComponent(file.name || 'media'),
+            'x-attachment-mime': mime
+          },
+          body: file
+        });
+        out = {
+          ok: Boolean(res.ok && (res.data?.attachment || res.data?.id)),
+          attachment: res.data?.attachment || (res.data?.id ? res.data : null),
+          error: res.data?.error || 'Tải tệp thất bại'
+        };
       }
+
+      const idx = state.pendingAttachments.findIndex((x) => x.tempId === tempId);
+      if (previewUrl) {
+        try { URL.revokeObjectURL(previewUrl); } catch {}
+      }
+      if (out.ok && out.attachment) {
+        if (idx !== -1) state.pendingAttachments[idx] = out.attachment;
+        else state.pendingAttachments.push(out.attachment);
+        okCount += 1;
+      } else {
+        if (idx !== -1) state.pendingAttachments.splice(idx, 1);
+        lastError = out.error || 'Tải tệp thất bại';
+      }
+      renderPendingAttachments();
     }
     state.uploading = false;
     renderPendingAttachments();
     renderHeaderAndContext();
-    showToast('✅ Đã đính kèm tệp');
+    if (okCount > 0) {
+      showToast(okCount === files.length ? `✅ Đã đính kèm ${okCount} tệp` : `✅ Đã đính kèm ${okCount}/${files.length} tệp`);
+    } else {
+      showToast(`❌ ${lastError || 'Tải tệp thất bại'}`);
+    }
   }
 
   /* Voice input: MediaRecorder -> /api/chat/voice/transcribe, fallback Web Speech API */
@@ -1229,6 +1384,10 @@
     $('btn-drawer')?.addEventListener('click', openDrawer);
     $('btn-close-drawer')?.addEventListener('click', () => closeDrawer());
     $('btn-model-sheet')?.addEventListener('click', () => openSheet('ma-model-sheet'));
+    $('btn-ma-settings')?.addEventListener('click', () => {
+      openSheet('ma-settings-sheet');
+      loadMobileProfiles();
+    });
     $('btn-hub-pill')?.addEventListener('click', () => {
       if (window.TunLinkNative && typeof window.TunLinkNative.switchTab === 'function') {
         window.TunLinkNative.switchTab(1);
@@ -1271,7 +1430,12 @@
       await loadState(false);
     });
 
-    $('btn-attach')?.addEventListener('click', () => $('ma-file-input')?.click());
+    $('btn-attach')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        $('ma-file-input')?.click();
+      }
+    });
     $('ma-file-input')?.addEventListener('change', (e) => {
       uploadFiles(e.target.files);
       e.target.value = '';
@@ -1433,6 +1597,31 @@
       }
     });
 
+    // Settings & Profile sheet clicks
+    $('ma-settings-sheet')?.addEventListener('click', (e) => {
+      const pItem = e.target.closest('[data-ma-profile-slug]');
+      if (pItem) {
+        switchMobileProfile(pItem.dataset.maProfileSlug);
+        return;
+      }
+    });
+    $('btn-settings-mode')?.addEventListener('click', () => {
+      state.mode = state.mode === 'direct' ? 'swarm' : 'direct';
+      localStorage.setItem('ma_mode_v1', state.mode);
+      renderHeaderAndContext();
+      syncSettingsModeLabel();
+      showToast(state.mode === 'direct' ? '⚡ Chế độ: Local AI trực tiếp' : '🤖 Chế độ: Swarm Agent');
+    });
+    $('btn-settings-clear-ctx')?.addEventListener('click', () => {
+      closeAllSheets();
+      $('btn-ctx-clear')?.click();
+    });
+    $('btn-settings-pair')?.addEventListener('click', () => openSheet('ma-pair-sheet'));
+    $('btn-settings-agent')?.addEventListener('click', () => {
+      closeAllSheets();
+      window.TunLinkNative?.openAgentSettings?.();
+    });
+
     // Native Android buttons & Pair Sheet
     const openPair = () => openSheet('ma-pair-sheet');
     $('btn-drawer-pair')?.addEventListener('click', openPair);
@@ -1522,11 +1711,14 @@
       $('btn-drawer-agent')?.classList.remove('hidden');
       $('btn-quick-agent')?.classList.remove('hidden');
       $('btn-quick-update')?.classList.remove('hidden');
+      $('btn-settings-agent')?.classList.remove('hidden');
     }
 
+    initMobileViewportSync();
     bindEvents();
     const ok = await checkSession();
     if (ok) {
+      await loadMobileProfiles();
       await loadState(true);
       try {
         const qs = new URLSearchParams(window.location.search);

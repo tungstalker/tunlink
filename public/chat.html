@@ -139,6 +139,17 @@
         <strong>🧰 Công cụ &amp; Cài đặt nhanh</strong>
         <button type="button" id="btn-close-mob-sheet" class="btn btn-xs btn-ghost" aria-label="Đóng bảng công cụ">✕</button>
       </div>
+      <div class="mob-sheet-profile-card">
+        <div class="mob-sheet-profile-info">
+          <span class="mob-sheet-profile-lbl">👤 Hồ sơ (Profile MCP)</span>
+          <strong id="mob-sheet-profile-name">Mặc định (Swarm)</strong>
+        </div>
+        <div class="mob-sheet-profile-actions">
+          <button type="button" id="btn-mob-sheet-profile-switch" class="btn btn-xs btn-secondary">Chuyển</button>
+          <button type="button" id="btn-mob-sheet-profile-manage" class="btn btn-xs btn-ghost">Quản lý</button>
+        </div>
+      </div>
+      <div id="mob-sheet-profile-list" class="mob-sheet-profile-list hidden"></div>
       <label class="mob-sheet-row" for="mob-sheet-model-select">
         <span>✨ Trợ lý AI:</span>
         <select id="mob-sheet-model-select" class="mob-sheet-select" aria-label="Chọn Trợ lý AI hoặc Model"></select>
@@ -154,10 +165,13 @@
         <button type="button" id="btn-mob-sheet-modules" class="mob-sheet-tile">🧩 Module <span id="mob-sheet-mod-count" class="mini-count">0</span></button>
         <button type="button" id="btn-mob-sheet-skills" class="mob-sheet-tile">⚡ Skill • Rule <span id="mob-sheet-sr-count" class="mini-count">0</span></button>
         <button type="button" id="btn-mob-sheet-cfg" class="mob-sheet-tile">⚙️ Cài đặt AI</button>
+        <button type="button" id="btn-mob-sheet-swarm" class="mob-sheet-tile">🐝 Swarm <span id="mob-sheet-swarm-count" class="mini-count">•</span></button>
+        <button type="button" id="btn-mob-sheet-archives" class="mob-sheet-tile">🗄️ Lưu trữ</button>
         <button type="button" id="btn-mob-sheet-matrix" class="mob-sheet-tile">🗺️ Ma trận AI</button>
         <button type="button" id="btn-mob-sheet-autoconfig" class="mob-sheet-tile">🛠️ Tự cài 24/24</button>
         <button type="button" id="btn-mob-sheet-theme" class="mob-sheet-tile">🌓 Sáng / Tối</button>
         <button type="button" id="btn-mob-sheet-clear-ctx" class="mob-sheet-tile">🧹 Xóa ngữ cảnh</button>
+        <a href="/?go_home=1" class="mob-sheet-tile">🏠 Trang chủ</a>
         <a href="/feedback" class="mob-sheet-tile">📢 Góp ý</a>
       </div>
       <button type="button" id="mob-sheet-updates-btn" class="mob-sheet-updates-card">
@@ -686,12 +700,12 @@
         <form id="chat-form" class="composer composer-card">
           <div id="chat-drop-overlay" class="chat-drop-overlay hidden">📷 Thả ảnh hoặc video vào đây để Swarm đọc</div>
           <div id="chat-attachments-bar" class="chat-attachments-bar hidden" aria-label="Ảnh và video đính kèm"></div>
-          <input type="file" id="chat-media-input" accept="image/*,video/*" multiple class="hidden" />
+          <input type="file" id="chat-media-input" accept="image/*,video/*" multiple class="tl-sr-file-input" />
           <textarea id="chat-input" rows="1" placeholder="Nhập yêu cầu, Ctrl+V dán ảnh/video, kéo thả file hoặc bấm micro để nói..."></textarea>
           <div class="composer-toolbar">
             <div class="composer-tools-left">
               <button type="button" id="btn-mob-composer-extras" class="composer-icon-btn mob-extras-toggle-btn mob-only-btn" title="Mở Gợi ý nhanh, Liên minh Swarm &amp; NAS Folder" aria-label="Tiện ích mở rộng" aria-expanded="false" aria-controls="composer-extras-wrap">＋<span id="mob-extras-active-dot" class="mob-extras-dot hidden" aria-hidden="true"></span></button>
-              <button type="button" id="btn-attach-media" class="composer-icon-btn attach-media-btn icon-tip-btn" data-tooltip="Đính kèm ảnh / video (hoặc Ctrl+V / kéo thả)" title="Đính kèm ảnh / video (hoặc Ctrl+V / kéo thả)" aria-label="Đính kèm ảnh hoặc video"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg></button>
+              <label for="chat-media-input" id="btn-attach-media" role="button" tabindex="0" class="composer-icon-btn attach-media-btn icon-tip-btn" data-tooltip="Đính kèm ảnh / video (hoặc Ctrl+V / kéo thả)" title="Đính kèm ảnh / video (hoặc Ctrl+V / kéo thả)" aria-label="Đính kèm ảnh hoặc video"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg></label>
               <button type="button" id="btn-paste-clipboard" class="composer-icon-btn paste-media-btn icon-tip-btn" data-tooltip="Dán ảnh từ Clipboard (Ctrl+V)" title="Dán ảnh từ Clipboard (Ctrl+V)" aria-label="Dán ảnh từ Clipboard">📋</button>
               <button type="button" id="btn-mic" class="composer-icon-btn mic-btn icon-tip-btn" data-tooltip="Nói để nhập chữ (Voice-to-Text)" title="Nói để nhập chữ (Voice-to-Text)" aria-label="Nói để nhập chữ"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="21"></line><line x1="8" y1="21" x2="16" y2="21"></line></svg></button>
               <button type="button" id="btn-composer-voice-call" class="composer-icon-btn voice-call-btn icon-tip-btn" data-tooltip="Hội thoại giọng nói hai chiều với AI (Voice Chat)" title="Hội thoại giọng nói hai chiều với AI (Voice Chat)" aria-label="Voice Chat hai chiều"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="10" x2="4" y2="14"></line><line x1="9" y1="6" x2="9" y2="18"></line><line x1="14" y1="4" x2="14" y2="20"></line><line x1="19" y1="8" x2="19" y2="16"></line></svg></button>
@@ -707,7 +721,7 @@
                     <circle class="ctx-ring-bg" cx="10" cy="10" r="7.5"></circle>
                     <circle id="chat-ctx-ring-fg" class="ctx-ring-fg" cx="10" cy="10" r="7.5"></circle>
                   </svg>
-                  <span id="chat-ctx-label">Context --%</span>
+                  <span id="chat-ctx-label"><span class="ctx-lbl-prefix">Context </span>--%</span>
                 </button>
                 <button type="button" id="btn-clear-context" class="ctx-clear-btn" title="Xóa ngữ cảnh AI (giữ nguyên lịch sử tin nhắn hiển thị, AI bắt đầu bộ nhớ mới từ đây)">🧹 Clear context</button>
                 <div id="chat-ctx-popover" class="ctx-popover hidden" role="dialog" aria-label="Thông tin ngữ cảnh AI Swarm">
@@ -1881,6 +1895,7 @@
   <script src="/update-reload-guard.js"></script>
   <script>if (new URLSearchParams(location.search).get('embed') === '1') document.documentElement.classList.add('tl-embed-mode');</script>
   <script src="/profile-session.js"></script>
+  <script src="/mobile-media-helper.js"></script>
   <script src="/chat.js"></script>
   <script src="/command-palette.js"></script>
   <script>

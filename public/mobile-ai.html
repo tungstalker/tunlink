@@ -12,7 +12,6 @@
   <link rel="manifest" href="/mobile-manifest.json" />
   <title>TunLink AI — Local AI Controller</title>
   <link rel="stylesheet" href="/mobile-ai.css" />
-  <link rel="stylesheet" href="/global-header.css" />
 </head>
 <body>
   <!-- Reconnect Banner (non-blocking when Hub temporarily unreachable) -->
@@ -55,9 +54,13 @@
         <span class="ma-pill-caret" aria-hidden="true">▾</span>
       </button>
 
-      <button type="button" id="btn-hub-pill" class="ma-hub-pill" aria-label="Mở trạng thái Hub & Local AI">
+      <button type="button" id="btn-hub-pill" class="ma-hub-pill" aria-label="Mở trạng thái Hub &amp; Local AI">
         <span id="ma-hub-dot" class="ma-status-dot"></span>
         <span id="ma-hub-pill-label">-- PC</span>
+      </button>
+
+      <button type="button" id="btn-ma-settings" class="ma-icon-btn" aria-label="Cài đặt &amp; Hồ sơ">
+        <span aria-hidden="true">⚙️</span>
       </button>
     </header>
 
@@ -115,9 +118,9 @@
           <div id="ma-pending-atts" class="ma-pending-atts hidden"></div>
 
           <div class="ma-composer-box">
-            <input id="ma-file-input" type="file" accept="image/*,video/*" multiple class="hidden" />
-            <button type="button" id="btn-attach" class="ma-c-btn" aria-label="Đính kèm ảnh hoặc video">＋</button>
-            <textarea id="ma-input" class="ma-input" rows="1" placeholder="Nhắn lệnh cho Local AI hoặc Swarm..." enterkeyhint="send"></textarea>
+            <input id="ma-file-input" type="file" accept="image/*,video/*" multiple class="tl-sr-file-input" />
+            <label id="btn-attach" for="ma-file-input" class="ma-c-btn ma-attach-label" role="button" tabindex="0" aria-label="Đính kèm ảnh hoặc video">📷</label>
+            <textarea id="ma-input" class="ma-input" rows="1" placeholder="Nhắn lệnh cho AI..." enterkeyhint="send"></textarea>
             <button type="button" id="btn-mic" class="ma-c-btn" aria-label="Nhập bằng giọng nói">🎤</button>
             <button type="button" id="btn-send" class="ma-send-btn" aria-label="Gửi lệnh">➤</button>
           </div>
@@ -293,12 +296,61 @@
     </div>
   </section>
 
+  <!-- Settings & Profile Bottom Sheet -->
+  <section id="ma-settings-sheet" class="ma-sheet" role="dialog" aria-modal="true" aria-label="Cài đặt &amp; Hồ sơ" aria-hidden="true">
+    <div class="ma-sheet-handle"></div>
+    <div class="ma-sheet-head">
+      <h3>⚙️ Cài đặt &amp; Hồ sơ</h3>
+      <button type="button" class="ma-icon-btn ma-icon-sm" data-close-sheet="ma-settings-sheet" aria-label="Đóng">✕</button>
+    </div>
+    <div class="ma-sheet-body">
+      <div class="ma-group-lbl">👤 Hồ sơ người dùng (Profile MCP)</div>
+      <div class="ma-profile-current">
+        <span class="ma-profile-cur-lbl">Đang dùng:</span>
+        <strong id="ma-settings-profile-name">Mặc định (Swarm)</strong>
+      </div>
+      <div id="ma-profile-list" class="ma-profile-list"></div>
+
+      <div class="ma-group-lbl">🧰 Tiện ích nhanh</div>
+      <div class="ma-actions-grid">
+        <button type="button" id="btn-settings-mode" class="ma-action-tile">
+          <span>🤖</span>
+          <span id="ma-settings-mode-lbl">Chế độ: Swarm</span>
+        </button>
+        <button type="button" id="btn-settings-clear-ctx" class="ma-action-tile">
+          <span>🧹</span>
+          <span>Xóa ngữ cảnh</span>
+        </button>
+        <button type="button" id="btn-settings-pair" class="ma-action-tile">
+          <span>📱</span>
+          <span>Ghép App (QR)</span>
+        </button>
+        <button type="button" id="btn-settings-agent" class="ma-action-tile hidden">
+          <span>📲</span>
+          <span>Cài đặt thiết bị</span>
+        </button>
+        <a href="/memory" class="ma-action-tile">
+          <span>🧠</span>
+          <span>Quản lý hồ sơ</span>
+        </a>
+        <a href="/chat" class="ma-action-tile">
+          <span>💻</span>
+          <span>Giao diện /chat</span>
+        </a>
+        <a href="/" class="ma-action-tile">
+          <span>🏠</span>
+          <span>Trang chủ Hub</span>
+        </a>
+      </div>
+    </div>
+  </section>
+
   <!-- Toast Notification -->
   <div id="ma-toast" class="ma-toast hidden" role="status" aria-live="polite"></div>
 
   <script src="/qr.js"></script>
   <script src="/profile-session.js"></script>
+  <script src="/mobile-media-helper.js"></script>
   <script src="/mobile-ai.js"></script>
-  <script src="/global-header.js" defer></script>
 </body>
 </html>

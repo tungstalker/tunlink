@@ -153,6 +153,7 @@ function esc(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
+function escapeHtml(str) { return esc(str); }
 
 function escJsAttr(str) {
   return esc(
@@ -3686,9 +3687,13 @@ window.removePendingChatAttachment = function (idx) {
 const SUPPORTED_MEDIA_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif|svg|tiff?|mp4|m4v|webm|mov|mkv|ogv)$/i;
 function isSupportedMediaFile(file) {
   if (!file) return false;
+  if (window.TunLinkMobileMedia?.isAcceptedMediaFile) {
+    return window.TunLinkMobileMedia.isAcceptedMediaFile(file);
+  }
   if (/^image\//i.test(file.type) || /^video\//i.test(file.type)) return true;
   if (!file.type && file.name && SUPPORTED_MEDIA_EXT_RE.test(file.name)) return true;
   if (file.type === 'application/octet-stream' && file.name && SUPPORTED_MEDIA_EXT_RE.test(file.name)) return true;
+  if (Number(file.size) > 0 && (!file.type || file.type === 'application/octet-stream')) return true;
   return false;
 }
 
@@ -3702,8 +3707,11 @@ function blobToDataUrl(blob) {
 }
 
 async function normalizeImageForUpload(file) {
+  if (window.TunLinkMobileMedia?.normalizeImageForMobileUpload) {
+    return window.TunLinkMobileMedia.normalizeImageForMobileUpload(file);
+  }
   const mime = String(file.type || '').toLowerCase();
-  const needsTranscode = /image\/(bmp|x-ms-bmp|tiff|svg\+xml)/i.test(mime) || file.size > 5 * 1024 * 1024;
+  const needsTranscode = /image\/(bmp|x-ms-bmp|tiff|svg\+xml|heic|heif)/i.test(mime) || file.size > 3.5 * 1024 * 1024;
   if (!needsTranscode) {
     return { blob: file, name: file.name || 'image.png', mimeType: mime || 'image/png' };
   }
@@ -3855,11 +3863,18 @@ async function uploadLocalMediaPathForChat(filePath) {
 }
 
 async function uploadChatMediaFiles(fileList) {
-  const files = Array.from(fileList || []).filter((f) => isSupportedMediaFile(f));
+  const rawList = Array.from(fileList || []);
+  const files = rawList.filter((f) => isSupportedMediaFile(f));
+  if (rawList.length > 0 && files.length === 0) {
+    showToast('⚠️ Định dạng ảnh hoặc video không được hỗ trợ.');
+    return;
+  }
   if (files.length === 0) return;
   flashChatComposerPaste();
   for (const rawFile of files.slice(0, 6)) {
-    const isVideo = /^video\//i.test(rawFile.type) || /\.(mp4|m4v|webm|mov|mkv|ogv)$/i.test(rawFile.name || '');
+    const isVideo = window.TunLinkMobileMedia?.isVideoMediaFile
+      ? window.TunLinkMobileMedia.isVideoMediaFile(rawFile)
+      : (/^video\//i.test(rawFile.type) || /\.(mp4|m4v|webm|mov|mkv|ogv)$/i.test(rawFile.name || ''));
     const tempId = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     let localPreview = '';
     if (!isVideo) {
@@ -3891,33 +3906,39 @@ async function uploadChatMediaFiles(fileList) {
       }
 
       let res;
-      if (!isVideo && uploadBlob.size <= 8 * 1024 * 1024) {
+      const profileHdrs = typeof getChatProfileHeaders === 'function' ? getChatProfileHeaders() : {};
+      if (!isVideo && uploadBlob.size <= 10 * 1024 * 1024) {
         const dataBase64 = await blobToDataUrl(uploadBlob);
         res = await fetch('/api/chat/attachments/upload', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...profileHdrs },
           body: JSON.stringify({
             name: uploadName,
-            mimeType: uploadMime || 'image/png',
+            mimeType: uploadMime || 'image/jpeg',
             dataBase64
           })
         });
       } else {
         const qs = new URLSearchParams({
           name: uploadName,
-          mimeType: uploadMime || (isVideo ? 'video/mp4' : 'image/png'),
+          mimeType: uploadMime || (isVideo ? 'video/mp4' : 'image/jpeg'),
           ...(videoInfo.durationSec ? { durationSec: String(videoInfo.durationSec) } : {}),
           ...(videoInfo.width ? { width: String(videoInfo.width) } : {}),
           ...(videoInfo.height ? { height: String(videoInfo.height) } : {})
         });
+        let binBody = uploadBlob;
+        if (uploadBlob && typeof uploadBlob.arrayBuffer === 'function') {
+          try { binBody = await uploadBlob.arrayBuffer(); } catch {}
+        }
         res = await fetch(`/api/chat/attachments/upload?${qs.toString()}`, {
           method: 'POST',
           headers: {
             'Content-Type': uploadMime || 'application/octet-stream',
             'X-Attachment-Mime': uploadMime || '',
-            'X-Attachment-Name': encodeURIComponent(uploadName)
+            'X-Attachment-Name': encodeURIComponent(uploadName),
+            ...profileHdrs
           },
-          body: uploadBlob
+          body: binBody
         });
       }
 
@@ -4194,8 +4215,11 @@ async function handleChatPasteEvent(e) {
   return false;
 }
 
-document.getElementById('btn-attach-media')?.addEventListener('click', () => {
-  document.getElementById('chat-media-input')?.click();
+document.getElementById('btn-attach-media')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    document.getElementById('chat-media-input')?.click();
+  }
 });
 document.getElementById('btn-paste-clipboard')?.addEventListener('click', () => {
   uploadOsClipboardMediaForChat({ showNotFoundToast: true });
@@ -8976,6 +9000,28 @@ function syncMobileExtrasIndicator() {
   dot.classList.toggle('hidden', !allyOn && !nasSelected);
 }
 
+function renderMobileSheetProfiles() {
+  const listEl = document.getElementById('mob-sheet-profile-list');
+  const nameEl = document.getElementById('mob-sheet-profile-name');
+  let ps = null;
+  try { ps = chatProfilesState; } catch {}
+  const list = Array.isArray(ps?.profiles) && ps.profiles.length > 0
+    ? ps.profiles
+    : [{ slug: 'default', name: 'Mặc định (Swarm)' }];
+  const activeSlug = ps?.activeProfile || 'default';
+  const active = list.find((p) => p.slug === activeSlug) || list[0];
+  if (nameEl) {
+    const hdrName = document.getElementById('chat-header-profile-name')?.textContent?.trim();
+    nameEl.textContent = active?.name || hdrName || active?.slug || 'Mặc định (Swarm)';
+  }
+  if (!listEl) return;
+  listEl.innerHTML = list.map((p) => {
+    const isAct = p.slug === (active?.slug || 'default');
+    const lock = p.hasPassword ? '🔒 ' : '';
+    return `<button type="button" class="mob-sheet-profile-item${isAct ? ' active' : ''}" data-mob-profile-slug="${esc(p.slug)}"><span>${lock}${esc(p.name || p.slug)}</span><span>${isAct ? '✓' : '→'}</span></button>`;
+  }).join('');
+}
+
 function syncMobileSheetState() {
   const hdrSel = document.getElementById('hdr-quick-model');
   const mobSel = document.getElementById('mob-sheet-model-select');
@@ -8993,6 +9039,10 @@ function syncMobileSheetState() {
   const srCount = document.getElementById('skills-rules-count-badge')?.textContent || '0';
   const mobSrCount = document.getElementById('mob-sheet-sr-count');
   if (mobSrCount) mobSrCount.textContent = srCount;
+  const swarmCnt = document.getElementById('chat-header-swarm-count')?.textContent || '•';
+  const mobSwarmCnt = document.getElementById('mob-sheet-swarm-count');
+  if (mobSwarmCnt) mobSwarmCnt.textContent = swarmCnt;
+  renderMobileSheetProfiles();
 }
 
 function openMobileToolsSheet() {
@@ -9062,10 +9112,36 @@ function initMobileChatUx() {
   delegateSheetClick('btn-mob-sheet-modules', 'btn-toggle-right-dock');
   delegateSheetClick('btn-mob-sheet-skills', 'btn-open-skills-rules');
   delegateSheetClick('btn-mob-sheet-cfg', 'btn-toggle-cfg');
+  delegateSheetClick('btn-mob-sheet-swarm', 'btn-chat-header-swarm-toggle');
+  delegateSheetClick('btn-mob-sheet-archives', 'btn-chat-hdr-archives');
   delegateSheetClick('btn-mob-sheet-matrix', 'btn-toggle-matrix');
   delegateSheetClick('btn-mob-sheet-autoconfig', 'btn-local-autoconfig');
   delegateSheetClick('btn-mob-sheet-theme', 'btn-chat-theme-toggle');
   delegateSheetClick('btn-mob-sheet-clear-ctx', 'btn-clear-context');
+
+  document.getElementById('btn-mob-sheet-profile-switch')?.addEventListener('click', () => {
+    const listEl = document.getElementById('mob-sheet-profile-list');
+    if (!listEl) return;
+    renderMobileSheetProfiles();
+    listEl.classList.toggle('hidden');
+  });
+  document.getElementById('mob-sheet-profile-list')?.addEventListener('click', async (e) => {
+    const item = e.target.closest('[data-mob-profile-slug]');
+    if (!item) return;
+    const slug = item.dataset.mobProfileSlug || 'default';
+    item.closest('#mob-sheet-profile-list')?.classList.add('hidden');
+    closeMobileToolsSheet();
+    if (typeof window.__tunlinkSwitchChatProfile === 'function') {
+      await window.__tunlinkSwitchChatProfile(slug);
+      renderMobileSheetProfiles();
+    }
+  });
+  document.getElementById('btn-mob-sheet-profile-manage')?.addEventListener('click', () => {
+    closeMobileToolsSheet();
+    const manageBtn = document.getElementById('btn-chat-header-profile-manage');
+    if (manageBtn) manageBtn.click();
+    else window.location.assign('/memory');
+  });
 
   document.getElementById('btn-mob-mode-easy')?.addEventListener('click', () => setTimeout(closeMobileToolsSheet, 40));
   document.getElementById('btn-mob-mode-advanced')?.addEventListener('click', () => setTimeout(closeMobileToolsSheet, 40));
@@ -9099,22 +9175,38 @@ function initMobileChatUx() {
     if (window.innerWidth <= 768) setMobileComposerExtrasOpen(false);
   });
 
+  let mobBaseHeight = window.innerHeight || 0;
   const syncViewportHeight = () => {
     const shell = document.getElementById('chat-view');
     if (!shell) return;
-    if (window.innerWidth > 768 || !window.visualViewport) {
+    if (window.innerWidth > 768) {
       shell.style.removeProperty('--mob-vvh');
+      document.documentElement.style.removeProperty('--mob-vvh');
+      document.body.classList.remove('mob-kb-open');
+      mobBaseHeight = window.innerHeight || 0;
       return;
     }
     const bodyPadTop = parseFloat(getComputedStyle(document.body).paddingTop) || 0;
-    const topOffset = bodyPadTop > 0 ? bodyPadTop : (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tl-topbar-h')) || 0);
-    const vh = Math.max(260, Math.round(window.visualViewport.height - topOffset));
+    const rawVh = Math.round(window.visualViewport?.height || window.innerHeight || 0);
+    const vh = Math.max(240, rawVh - bodyPadTop);
+    if (rawVh > mobBaseHeight) mobBaseHeight = rawVh;
+    const isKbOpen = (mobBaseHeight - rawVh) > 120;
+    document.documentElement.style.setProperty('--mob-vvh', `${vh}px`);
     shell.style.setProperty('--mob-vvh', `${vh}px`);
+    document.body.classList.toggle('mob-kb-open', isKbOpen);
   };
+  syncViewportHeight();
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', syncViewportHeight);
+    window.visualViewport.addEventListener('scroll', syncViewportHeight);
   }
   window.addEventListener('resize', syncViewportHeight);
+  window.addEventListener('orientationchange', () => {
+    mobBaseHeight = 0;
+    setTimeout(syncViewportHeight, 120);
+  });
+  document.getElementById('chat-input')?.addEventListener('focus', () => setTimeout(syncViewportHeight, 180));
+  document.getElementById('chat-input')?.addEventListener('blur', () => setTimeout(syncViewportHeight, 180));
 
   syncMobileSheetState();
   syncMobileExtrasIndicator();
