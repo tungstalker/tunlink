@@ -33,3 +33,12 @@ export {
   shouldEscalateNodeOffline,
   pickStrongestAiNodeForEvolution
 } from './autonomous-rnd.mjs';
+
+export {
+  normalizeProposalTitle,
+  extractTopicTokens,
+  isSemanticallyDuplicateProposal,
+  filterAndDedupRoadmapProposals,
+  findUndefinedAddedCallsInDiff,
+  validateNewModuleFilePolicy
+} from './evolve-quality-guards.mjs';

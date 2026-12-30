@@ -18,7 +18,10 @@ import {
   buildEvolutionEscalationPayload,
   buildAutonomousResearchQuery,
   migrateLegacySelfEvolveSettings,
-  pickStrongestAiNodeForEvolution
+  pickStrongestAiNodeForEvolution,
+  filterAndDedupRoadmapProposals,
+  findUndefinedAddedCallsInDiff,
+  validateNewModuleFilePolicy
 } from './evolution/index.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -239,6 +242,25 @@ export function createWorktreeToolkit(worktreeDir) {
     return out;
   };
 
+  const assertRelativeImportsExist = (full, text, label = 'File') => {
+    const importPatterns = [
+      /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.\.?\/[^'"]+)['"]/g,
+      /\bimport\s*\(\s*['"](\.\.?\/[^'"]+)['"]\s*\)/g
+    ];
+    for (const rx of importPatterns) {
+      let match;
+      while ((match = rx.exec(text)) !== null) {
+        const spec = match[1];
+        const target = path.resolve(path.dirname(full), spec);
+        const hasExt = path.extname(spec).length > 0;
+        const exists = fs.existsSync(target) || (!hasExt && (fs.existsSync(`${target}.mjs`) || fs.existsSync(`${target}.js`)));
+        if (!exists) {
+          throw new Error(`${label} import file không tồn tại: ${spec} (chỉ được import module đã tồn tại trong repo)`);
+        }
+      }
+    }
+  };
+
   return {
     worktreeDir: root,
 
@@ -294,6 +316,20 @@ export function createWorktreeToolkit(worktreeDir) {
       return { ok: true, path: clean };
     },
 
+    createNewFile(relPath, content) {
+      const { clean, full } = safeRepoPath(relPath, root);
+      const v = validateNewModuleFilePolicy(clean, content, { maxLoc: 400 });
+      if (!v.ok) throw new Error(v.reason);
+      if (fs.existsSync(full)) {
+        throw new Error(`File đã tồn tại, hãy dùng edits (find/replace) thay vì newFiles: ${clean}`);
+      }
+      const text = String(content || '');
+      assertRelativeImportsExist(full, text, 'File mới');
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, text, 'utf8');
+      return { ok: true, path: clean, lines: v.lines };
+    },
+
     createRegressionTest(relPath, content) {
       const { clean, full } = safeRepoPath(relPath, root);
       if (!/^tests\/.+\.(?:test\.)?mjs$/i.test(clean)) {
@@ -303,22 +339,7 @@ export function createWorktreeToolkit(worktreeDir) {
       if (!text || text.trim().length < 20) {
         throw new Error('Nội dung regression test quá ngắn hoặc trống.');
       }
-      const importPatterns = [
-        /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.\.?\/[^'"]+)['"]/g,
-        /\bimport\s*\(\s*['"](\.\.?\/[^'"]+)['"]\s*\)/g
-      ];
-      for (const rx of importPatterns) {
-        let match;
-        while ((match = rx.exec(text)) !== null) {
-          const spec = match[1];
-          const target = path.resolve(path.dirname(full), spec);
-          const hasExt = path.extname(spec).length > 0;
-          const exists = fs.existsSync(target) || (!hasExt && (fs.existsSync(`${target}.mjs`) || fs.existsSync(`${target}.js`)));
-          if (!exists) {
-            throw new Error(`Regression test import file không tồn tại: ${spec} (chỉ được import module đã tồn tại trong repo)`);
-          }
-        }
-      }
+      assertRelativeImportsExist(full, text, 'Regression test');
       fs.mkdirSync(path.dirname(full), { recursive: true });
       fs.writeFileSync(full, text, 'utf8');
       return { ok: true, path: clean };
@@ -995,10 +1016,11 @@ export class SelfEvolveManager {
           '{',
           '  "canFix": true,',
           '  "summary": "Mô tả ngắn đã sửa gì",',
+          '  "newFiles": [{ "path": "src/routing/...mjs hoặc public/...js", "content": "tùy chọn: chỉ tạo file module mới <= 400 LOC thuộc Layer 2/3" }],',
           '  "edits": [{ "path": "src/...", "find": "đoạn code chính xác", "replace": "đoạn code mới" }],',
           '  "regressionTest": { "path": "tests/auto-....test.mjs", "content": "tùy chọn: nội dung node:test kiểm chứng lỗi" }',
           '}',
-          'QUY TẮC: Chỉ import các file ĐÃ TỒN TẠI trong repo (tái sử dụng module sẵn có như src/concurrency-guard.mjs, src/circuit-breaker.mjs). Cấm tạo regressionTest import file src/ hoặc public/ chưa tồn tại, cấm gọi hàm helper chưa định nghĩa (vd: robustFetch, fetchWithRetry), và cấm viết placeholder test (vd: assert.ok(true), typeof fetch === function).'
+          'QUY TẮC: Chỉ import các file ĐÃ TỒN TẠI trong repo hoặc được tạo trong "newFiles" cùng lượt (tái sử dụng module sẵn có như src/concurrency-guard.mjs, src/circuit-breaker.mjs). Cấm tạo regressionTest import file src/ hoặc public/ chưa tồn tại, cấm gọi hàm helper chưa định nghĩa (vd: robustFetch, fetchWithRetry), và cấm viết placeholder test (vd: assert.ok(true), typeof fetch === function).'
         ].filter(Boolean).join('\n');
 
         let patchResp;
@@ -1012,9 +1034,10 @@ export class SelfEvolveManager {
         }
         const plan = extractJsonObject(patchResp.reply || '');
         const hasEdits = Array.isArray(plan?.edits) && plan.edits.length > 0;
+        const hasNewFiles = Array.isArray(plan?.newFiles) && plan.newFiles.length > 0;
         const canTestOnlyRepair = round > 1 && modifiedSet.size > 0
           && Boolean(plan?.regressionTest?.path && plan?.regressionTest?.content);
-        if (!plan || !plan.canFix || (!hasEdits && !canTestOnlyRepair)) {
+        if (!plan || !plan.canFix || (!hasEdits && !hasNewFiles && !canTestOnlyRepair)) {
           if (round === 1) {
             const reason = plan?.summary || 'AI chưa tạo được bản vá an toàn.';
             await this._cleanupWorktree(wt.wtDir, wt.branch);
@@ -1032,6 +1055,26 @@ export class SelfEvolveManager {
         }
 
         fixSummary = plan.summary || fixSummary;
+        const beforeSources = new Map();
+        for (const ed of (plan.edits || []).slice(0, 6)) {
+          const cleanEdPath = String(ed?.path || '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
+          if (!cleanEdPath || !/\.(mjs|js|cjs)$/i.test(cleanEdPath) || beforeSources.has(cleanEdPath)) continue;
+          try {
+            const fullEd = path.resolve(wt.wtDir, cleanEdPath);
+            if (fs.existsSync(fullEd) && fs.statSync(fullEd).isFile()) {
+              beforeSources.set(cleanEdPath, fs.readFileSync(fullEd, 'utf8'));
+            }
+          } catch {}
+        }
+        for (const nf of (plan.newFiles || []).slice(0, 3)) {
+          if (!nf?.path || typeof nf.content !== 'string') continue;
+          try {
+            const nfRes = toolkit.createNewFile(nf.path, nf.content);
+            if (nfRes.ok) modifiedSet.add(nfRes.path);
+          } catch (nfErr) {
+            runRec.steps.push(`⚠️ Bỏ qua newFile (${nf.path}): ${nfErr.message}`);
+          }
+        }
         for (const ed of (plan.edits || []).slice(0, 6)) {
           if (!ed?.path || typeof ed.find !== 'string' || typeof ed.replace !== 'string') continue;
           try {
@@ -1065,6 +1108,46 @@ export class SelfEvolveManager {
 
         if (modifiedSet.size === 0) {
           lastVerify = { ok: false, logs: [], error: 'Không áp dụng được đoạn edit nào.' };
+          continue;
+        }
+
+        // Reject newly added bare calls to undefined helpers (e.g. fetchWithRetry/robustFetch) before verify/merge.
+        let publicSources = null;
+        let undefinedCallError = null;
+        for (const [relPath, beforeSrc] of beforeSources.entries()) {
+          if (!modifiedSet.has(relPath)) continue;
+          try {
+            const afterSrc = fs.readFileSync(path.resolve(wt.wtDir, relPath), 'utf8');
+            let siblingSources = [];
+            if (relPath.startsWith('public/')) {
+              if (publicSources === null) {
+                publicSources = [];
+                const pubDir = path.join(wt.wtDir, 'public');
+                if (fs.existsSync(pubDir)) {
+                  for (const ent of fs.readdirSync(pubDir)) {
+                    if (!ent.endsWith('.js')) continue;
+                    const sibRel = `public/${ent}`;
+                    if (sibRel === relPath) continue;
+                    try { publicSources.push(fs.readFileSync(path.join(pubDir, ent), 'utf8')); } catch {}
+                  }
+                }
+              }
+              siblingSources = publicSources;
+            }
+            const undef = findUndefinedAddedCallsInDiff(beforeSrc, afterSrc, { siblingSources });
+            if (undef.length > 0) {
+              undefinedCallError = {
+                ok: false,
+                logs: [`❌ Undefined call in ${relPath}: ${undef.join(', ')}`],
+                error: `Phát hiện lời gọi hàm chưa định nghĩa trong ${relPath}: ${undef.join(', ')}`
+              };
+              break;
+            }
+          } catch {}
+        }
+        if (undefinedCallError) {
+          lastVerify = undefinedCallError;
+          runRec.steps.push(`❌ Vòng ${round}: ${undefinedCallError.error}`);
           continue;
         }
 
@@ -1621,6 +1704,12 @@ export class SelfEvolveManager {
       } catch {}
     }
 
+    const settledProposals = (existing.proposals || []).filter((e) => e.status === 'done' || e.status === 'failed');
+    const failedTitles = settledProposals
+      .filter((e) => e.status === 'failed')
+      .map((e) => e.title)
+      .slice(0, 8);
+
     if (this.swarm && typeof this.swarm.callNodeAi === 'function') {
       const cfg = this.getConfig ? this.getConfig() : {};
       const aiTarget = await this._resolveBestAiTarget(cfg);
@@ -1628,9 +1717,11 @@ export class SelfEvolveManager {
         'Bạn là kiến trúc sư tiến hóa tự động của TunLink (Node.js ESM).',
         `Số lỗi đang mở: ${openBugs.length}`,
         openBugs.length ? `Lỗi ưu tiên:\n${openBugs.map((b) => `- [${b.severity || 'medium'}] ${b.title} (${b.file || 'unknown'})`).join('\n')}` : '',
+        failedTitles.length ? `CẤM đề xuất lại các đề tài đã thất bại sau (kể cả đổi từ đồng nghĩa):\n${failedTitles.map((t) => `- ${t}`).join('\n')}` : '',
         webResearchNote ? `Kết quả tự nghiên cứu Internet:\n${webResearchNote}` : '',
         webResearchSources.length ? `Nguồn tham khảo:\n${webResearchSources.join('\n')}` : '',
         notes ? `Ghi chú người dùng: ${notes}` : '',
+        'ƯU TIÊN đề xuất NHỎ, CỤ THỂ, BÁM LỖI THẬT (vá bug trong openBugs, thêm null-check/safeReadJson, sửa API/UI cụ thể trong 1-2 file, thêm unit test hồi quy thật). KHÔNG đề xuất tính năng lớn chung chung.',
         'Đề xuất tối đa 4 cải tiến cụ thể, an toàn, có kiểm thử. Trả về JSON:',
         '{"proposals":[{"id":"prop-1","title":"...","priority":"high","category":"reliability|ux|swarm|perf","files":["src/..."],"acceptanceTest":"tests/...","summary":"..."}]}'
       ].filter(Boolean).join('\n');
@@ -1638,7 +1729,7 @@ export class SelfEvolveManager {
         const resp = await this._callAiWithFallback(aiTarget, prompt, { timeoutMs: 45000 });
         const parsed = extractJsonObject(resp?.reply || '');
         if (Array.isArray(parsed?.proposals) && parsed.proposals.length > 0) {
-          proposals = parsed.proposals.slice(0, 6).map((p, idx) => ({
+          const rawProposals = parsed.proposals.slice(0, 6).map((p, idx) => ({
             id: String(p.id || `prop-${Date.now()}-${idx + 1}`),
             title: String(p.title || 'Cải tiến TunLink').slice(0, 140),
             priority: ['critical', 'high', 'medium', 'low'].includes(p.priority) ? p.priority : 'medium',
@@ -1649,44 +1740,30 @@ export class SelfEvolveManager {
             status: 'pending',
             createdAt: new Date().toISOString()
           }));
+          proposals = filterAndDedupRoadmapProposals(rawProposals, settledProposals).accepted;
           source = `swarm:${aiTarget.engine}:${aiTarget.model || 'auto'}`;
         }
       } catch {}
     }
 
     if (proposals.length === 0) {
-      const normalizeBugTitle = (t) => String(t || '')
-        .replace(/^(?:Khắc phục lỗi:\s*)+/i, '')
-        .trim()
-        .replace(/\s+/g, ' ')
-        .toLowerCase();
-      const settledTitles = new Set(
-        (existing.proposals || [])
-          .filter((e) => e.status === 'done' || e.status === 'failed')
-          .map((e) => normalizeBugTitle(e.title))
-          .filter(Boolean)
-      );
-      const seenTitles = new Set(settledTitles);
-      const dedupedOpenBugs = [];
-      for (const b of openBugs) {
+      const bugCandidates = openBugs.map((b, idx) => {
         const cleanBugTitle = String(b.title || '').replace(/^(?:Khắc phục lỗi:\s*)+/i, '').trim() || 'Sự cố TunLink';
-        const norm = normalizeBugTitle(cleanBugTitle);
-        if (!norm || seenTitles.has(norm)) continue;
-        seenTitles.add(norm);
-        dedupedOpenBugs.push({ b, cleanBugTitle });
-      }
-      proposals = dedupedOpenBugs.length > 0
-        ? dedupedOpenBugs.slice(0, 4).map(({ b, cleanBugTitle }, idx) => ({
-            id: `bugprop-${b.id || idx + 1}`,
-            title: `Khắc phục lỗi: ${cleanBugTitle}`,
-            priority: b.severity || 'high',
-            category: 'reliability',
-            files: b.file ? [b.file] : [],
-            acceptanceTest: 'node scripts/verify-harness.mjs',
-            summary: b.detail || cleanBugTitle,
-            status: 'pending',
-            createdAt: new Date().toISOString()
-          }))
+        return {
+          id: `bugprop-${b.id || idx + 1}`,
+          title: `Khắc phục lỗi: ${cleanBugTitle}`,
+          priority: b.severity || 'high',
+          category: 'reliability',
+          files: b.file ? [b.file] : [],
+          acceptanceTest: 'node scripts/verify-harness.mjs',
+          summary: b.detail || cleanBugTitle,
+          status: 'pending',
+          createdAt: new Date().toISOString()
+        };
+      });
+      const dedupedBugProps = filterAndDedupRoadmapProposals(bugCandidates, settledProposals).accepted;
+      proposals = dedupedBugProps.length > 0
+        ? dedupedBugProps.slice(0, 4)
         : [{
             id: `prop-health-${Date.now()}`,
             title: 'Mở rộng kiểm thử hồi quy cho các endpoint Swarm & Multi-Tab',
@@ -1705,7 +1782,7 @@ export class SelfEvolveManager {
       lastPlanSource: source,
       openBugsCount: openBugs.length,
       webResearchSources,
-      proposals: [...proposals, ...(existing.proposals || []).filter((e) => e.status === 'done' || e.status === 'failed')].slice(0, 20)
+      proposals: [...proposals, ...settledProposals].slice(0, 20)
     };
     this.saveRoadmap(roadmap, roadmapPath);
     return { ok: true, roadmap };
