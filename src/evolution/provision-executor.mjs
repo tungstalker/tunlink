@@ -5,6 +5,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { isRegistryWhitelisted } from './provision-guardrails.mjs';
+import { BUILTIN_ENGINE_ID, DEFAULT_BUILTIN_PORT, selectPreferredEngine } from '../runtime/index.mjs';
+export const selectProvisionEngine = selectPreferredEngine;
 
 const execFileAsync = promisify(execFile);
 
@@ -14,7 +16,7 @@ export const MAX_PULLS_PER_HOUR_PER_NODE = 2;
 export const MAX_CONSECUTIVE_PULL_FAILURES = 2;
 export const PULL_FAILURE_COOLDOWN_MS = 30 * 60 * 1000;
 export const MIN_SMOKE_TOK_PER_SEC = 5;
-export const SAFE_ENGINE_ALLOWLIST = Object.freeze(['ollama', 'splash', 'omlx', 'lmstudio', 'hf']);
+export const SAFE_ENGINE_ALLOWLIST = Object.freeze(['ollama', 'splash', 'omlx', 'lmstudio', 'hf', BUILTIN_ENGINE_ID]);
 
 const HOUR_MS = 60 * 60 * 1000;
 const FORBIDDEN_RAW_FIELDS = ['shell', 'cmd', 'command_line', 'script', 'raw_command'];
@@ -72,25 +74,10 @@ export class ProvisionRateLimiter {
   canAttemptPull(nodeId, modelId, nowMs = this.nowFn()) {
     const pairKey = this._pairKey(nodeId, modelId);
     const until = Number(this.pairCooldownUntil.get(pairKey) || 0);
-    if (until > nowMs) {
-      return {
-        ok: false,
-        code: 'PULL_COOLDOWN_ACTIVE',
-        reason: `Pull cooldown active for ${modelId} on ${nodeId}`,
-        retry_after_ms: until - nowMs
-      };
-    }
-    const recent = this._recentPulls(nodeId, nowMs);
-    if (recent.length >= this.maxPullsPerHour) {
-      const oldest = recent[0];
-      return {
-        ok: false,
-        code: 'PULL_RATE_LIMIT_EXCEEDED',
-        reason: `Node ${nodeId} reached ${this.maxPullsPerHour} pulls/hour limit`,
-        retry_after_ms: Math.max(0, HOUR_MS - (nowMs - oldest))
-      };
-    }
-    return { ok: true, code: '', reason: '', retry_after_ms: 0 };
+  if (until > nowMs) return { ok: false, code: 'PULL_COOLDOWN_ACTIVE', reason: `Pull cooldown active for ${modelId} on ${nodeId}`, retry_after_ms: until - nowMs };
+  const recent = this._recentPulls(nodeId, nowMs);
+  if (recent.length >= this.maxPullsPerHour) return { ok: false, code: 'PULL_RATE_LIMIT_EXCEEDED', reason: `Node ${nodeId} reached ${this.maxPullsPerHour} pulls/hour limit`, retry_after_ms: Math.max(0, HOUR_MS - (nowMs - recent[0])) };
+  return { ok: true, code: '', reason: '', retry_after_ms: 0 };
   }
 
   recordPullAttempt(nodeId, modelId, { ok = false, nowMs = this.nowFn() } = {}) {
@@ -175,6 +162,7 @@ export async function executeSafeModelPull({
   target_slot_id = 'gpu0',
   ollamaBaseUrl = 'http://127.0.0.1:11434',
   splashBaseUrl = 'http://127.0.0.1:8000/v1',
+  builtinBaseUrl = `http://127.0.0.1:${DEFAULT_BUILTIN_PORT}/v1`,
   fetchFn = globalThis.fetch,
   execFileFn = null,
   hfCliBin = 'huggingface-cli',
@@ -201,9 +189,10 @@ export async function executeSafeModelPull({
   }
 
   try {
+    const targetBase = safe.engine === BUILTIN_ENGINE_ID ? builtinBaseUrl : splashBaseUrl;
     const url = safe.engine === 'ollama'
       ? `${String(ollamaBaseUrl).replace(/\/+$/, '')}/api/pull`
-      : `${String(splashBaseUrl).replace(/\/v1\/?$/, '').replace(/\/+$/, '')}/api/pull`;
+      : `${String(targetBase).replace(/\/v1\/?$/, '').replace(/\/+$/, '')}/api/pull`;
     const body = safe.engine === 'ollama'
       ? { name: safe.model_id, stream: false }
       : { model: safe.model_id };
@@ -238,6 +227,7 @@ export async function microSmokeTest({
   target_slot_id = 'gpu0',
   ollamaBaseUrl = 'http://127.0.0.1:11434',
   splashBaseUrl = 'http://127.0.0.1:8000/v1',
+  builtinBaseUrl = `http://127.0.0.1:${DEFAULT_BUILTIN_PORT}/v1`,
   fetchFn = globalThis.fetch,
   nowFn = Date.now,
   minTokPerSec = MIN_SMOKE_TOK_PER_SEC,
@@ -275,7 +265,7 @@ export async function microSmokeTest({
         ? evalCount / (evalDurNs / 1e9)
         : (evalCount > 0 ? evalCount / elapsedSec : 0);
     } else {
-      const base = String(splashBaseUrl).replace(/\/+$/, '');
+      const base = String(cleanEngine === BUILTIN_ENGINE_ID ? builtinBaseUrl : splashBaseUrl).replace(/\/+$/, '');
       const url = base.endsWith('/v1') ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
       const resp = await fetchFn(url, {
         method: 'POST',

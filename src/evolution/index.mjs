@@ -93,7 +93,8 @@ export {
   dispatchProvisionCommand,
   executeSafeModelPull,
   microSmokeTest,
-  executeProvisionPlan
+  executeProvisionPlan,
+  selectProvisionEngine
 } from './provision-executor.mjs';
 
 export {

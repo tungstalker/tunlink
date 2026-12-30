@@ -56,3 +56,21 @@ export {
   getSwarmShieldTelemetry,
   guardBoundaryPayload
 } from './swarm-shield-telemetry.mjs';
+
+export {
+  BUILTIN_ENGINE_ID,
+  DEFAULT_BUILTIN_HOST,
+  DEFAULT_BUILTIN_PORT,
+  DEFAULT_STOP_GRACE_MS,
+  SPECIALIZED_ENGINES,
+  ENGINE_PREFERENCE_MODES,
+  resolveBuiltinBinaryPath,
+  detectBuiltinBackend,
+  detectMacMlxAdapter,
+  getAllowedModelRootsFromStorage,
+  validateBuiltinModelPath,
+  buildLlamaServerArgs,
+  selectPreferredEngine,
+  probeBuiltinEngineStatus,
+  BuiltinEngineManager
+} from './builtin-engine.mjs';

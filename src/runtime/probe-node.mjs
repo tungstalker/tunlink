@@ -7,6 +7,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { parseListeningServices, auditListeningBinds } from './swarm-shield.mjs';
+import { BUILTIN_ENGINE_ID, probeBuiltinEngineStatus, detectMacMlxAdapter } from './builtin-engine.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -372,16 +373,23 @@ export async function probeNodeFactSheet({
   }
 
   const { engines, loadedModels } = deriveProfileEnginesAndModels(baseProfile);
+  if (execFileFn === null) {
+    const bt = await probeBuiltinEngineStatus({ platform }).catch(() => null);
+    if (bt && (bt.installed || bt.running)) {
+      if (!engines.includes(BUILTIN_ENGINE_ID)) engines.push(BUILTIN_ENGINE_ID);
+      for (const m of bt.active_models || []) if (!loadedModels.includes(m)) loadedModels.push(m);
+    }
+  }
+  if (platform === 'darwin') {
+    const mlx = detectMacMlxAdapter({ platform, detectedEngines });
+    if (mlx.available && mlx.engine && !engines.includes(mlx.engine)) engines.push(mlx.engine);
+  }
   const security_warnings = auditListeningBinds(collectBindServices(detectedEngines, services, listenOut, platform), { audit: true });
   const sheet = {
-    schema_version: FACT_SHEET_SCHEMA_VERSION,
-    os: platform,
-    arch,
-    host_state: normalizeHostState(rawState),
-    storage,
+    schema_version: FACT_SHEET_SCHEMA_VERSION, os: platform, arch,
+    host_state: normalizeHostState(rawState), storage,
     compute_slots: buildComputeSlots({ platform, gpus, macSysctl, engines, detectedEngines, loadedModels, slotEnginesMap }),
-    security_warnings,
-    probed_at: new Date(nowMs).toISOString()
+    security_warnings, probed_at: new Date(nowMs).toISOString()
   };
   if (execFileFn === null) cachedFactSheet = { at: nowMs, value: sheet };
   return sheet;
