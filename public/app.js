@@ -209,6 +209,22 @@ function getEffectiveSettingsSource() {
 }
 
 async function syncFocusedSlotSettings(force = false) {
+  const MAX_RETRIES = 3;
+  const BASE_DELAY_MS = 500;
+
+  async function fetchWithRetry(url, options) {
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      try {
+        const res = await fetch(url, options);
+        if (res.ok) return res;
+        throw new Error(`HTTP error! status: ${res.status}`);
+      } catch (err) {
+        if (attempt === MAX_RETRIES) throw err;
+        await new Promise(r => setTimeout(r, BASE_DELAY_MS * Math.pow(2, attempt)));
+      }
+    }
+  }
+
   const focused = getFocusedSlotNode();
   if (!focused || focused.isSelf) {
     focusedSlotSettings = null;
@@ -234,7 +250,7 @@ async function syncFocusedSlotSettings(force = false) {
     const localBase = await ensureLocalAgentBaseUrlForNode(focused.nodeId);
     if (localBase) {
       try {
-        const localRes = await fetchLocalDaemon(localBase, '/api/node/settings-snapshot', {
+        const localRes = await fetchWithRetry(`${localBase}/api/node/settings-snapshot`, {
           method: 'GET',
           timeoutMs: 8000
         });
