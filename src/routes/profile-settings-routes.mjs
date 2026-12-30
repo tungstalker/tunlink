@@ -6,7 +6,10 @@
  */
 import {
   EXTERNAL_INBOUND_PROFILE_SLUG,
-  defaultContextOptimizerRegistry
+  defaultContextOptimizerRegistry,
+  WORKFLOW_PRESET_META,
+  presetIdFromWorkflowMode,
+  workflowModeFromPresetId
 } from '../routing/index.mjs';
 
 function resolveProfileId(req, url, body = {}, profileSessions = null) {
@@ -34,12 +37,18 @@ function buildSettingsResponse(store, registry, profileId) {
   const optimizerState = registry.resolveEffective(settings.context_optimizer, {
     allowInternalGraph: !isExternalInbound
   });
+  const presetId = presetIdFromWorkflowMode(settings.workflow_mode);
+  const presetMeta = WORKFLOW_PRESET_META.find((p) => p.presetId === presetId) || WORKFLOW_PRESET_META[0];
   return {
     ok: true,
     profile_id: id,
     is_external_inbound: isExternalInbound,
     settings,
     effective: settings,
+    workflow_preset_id: presetId,
+    workflow_preset_label: presetMeta.label,
+    workflow_preset_short_label: presetMeta.shortLabel,
+    workflow_presets: WORKFLOW_PRESET_META,
     optimizer_state: optimizerState,
     providers: registry.list()
   };
@@ -80,6 +89,10 @@ export async function handleProfileSettingsRoutes(req, res, ctx = {}) {
     const patch = body?.settings && typeof body.settings === 'object' ? { ...body.settings } : { ...body };
     delete patch.profile_id;
     delete patch.profile;
+    if (patch.workflow_preset_id !== undefined && patch.workflow_mode === undefined) {
+      patch.workflow_mode = workflowModeFromPresetId(patch.workflow_preset_id);
+    }
+    delete patch.workflow_preset_id;
     const saved = profileSettingsStore.updateSettings(profileId, patch);
     if (!saved.ok) {
       sendJson(res, saved.statusCode || 400, saved);
@@ -88,10 +101,15 @@ export async function handleProfileSettingsRoutes(req, res, ctx = {}) {
     if (saved.profile_id === 'default' && patch.orchestrator_brain && typeof orchestratorBrainStore?.updateConfig === 'function') {
       orchestratorBrainStore.updateConfig(saved.settings.orchestrator_brain);
     }
-    if (patch.workflow_mode !== undefined && typeof workflowEngine?.saveProfile === 'function') {
+    if (patch.workflow_mode !== undefined) {
+      const targetPresetId = presetIdFromWorkflowMode(saved.settings.workflow_mode);
+      const wfKey = saved.profile_id === 'default' ? '__global__' : saved.profile_id;
       try {
-        const wfKey = saved.profile_id === 'default' ? '__global__' : saved.profile_id;
-        workflowEngine.saveProfile(wfKey, { mode: saved.settings.workflow_mode });
+        if (typeof workflowEngine?.applyPreset === 'function') {
+          workflowEngine.applyPreset(wfKey, targetPresetId);
+        } else if (typeof workflowEngine?.saveProfile === 'function') {
+          workflowEngine.saveProfile(wfKey, { presetId: targetPresetId });
+        }
       } catch {}
     }
     sendJson(res, 200, buildSettingsResponse(profileSettingsStore, registry, saved.profile_id));

@@ -1276,3 +1276,23 @@ html[data-theme="light"] .topo-signal-chip { background: #ffffff; color: #991b1b
     font-size: 0.7rem;
   }
 }
+
+.topo-tps-pill {
+  font-size: 0.62rem;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.topo-tps-pill.is-live {
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(52, 211, 153, 0.65);
+  color: #6ee7b7;
+}
+.topo-tps-pill.is-avg {
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #cbd5e1;
+}

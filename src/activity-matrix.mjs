@@ -701,7 +701,26 @@ export class ActivityMatrix {
     this.channelSignals = new Map(); // `${nodeId}::${serviceId}` -> { status, error, hint, model, engine, updatedAt }
     // Số liệu request theo nguồn gọi vào cụm: world (API công khai), alliance (liên minh), friend-group (nhóm bạn)
     this.sourceStats = new Map();
+    this.nodeSpeedStats = new Map(); // nodeId -> { last: number|null, samples: number[], avg: number|null, updatedAt }
     this._flowCleanups = new Map();
+  }
+
+  recordNodeTokPerSec(nodeId = '', tokPerSec = null) {
+    const id = String(nodeId || '').trim();
+    const val = Number(tokPerSec);
+    if (!id || !Number.isFinite(val) || val <= 0) return null;
+    const clean = Number(val.toFixed(1));
+    const prev = this.nodeSpeedStats.get(id) || { last: null, samples: [], avg: null, updatedAt: null };
+    const samples = [...prev.samples, clean].slice(-12);
+    const avg = Number((samples.reduce((s, x) => s + x, 0) / samples.length).toFixed(1));
+    const next = { last: clean, samples, avg, updatedAt: new Date().toISOString() };
+    this.nodeSpeedStats.set(id, next);
+    return next;
+  }
+
+  getNodeSpeedStats(nodeId = '') {
+    const st = this.nodeSpeedStats.get(String(nodeId || '').trim());
+    return st ? { last: st.last, avg: st.avg, updatedAt: st.updatedAt } : { last: null, avg: null, updatedAt: null };
   }
 
   noteRequestSource(source = '', { peerName = '', model = '', detail = '', running = false } = {}) {
@@ -840,6 +859,7 @@ export class ActivityMatrix {
       model: model || '',
       source: cleanSource,
       detail: String(detail || '').slice(0, 220),
+      tok_per_sec: null,
       status: 'running', // running | done | error | cancelled
       startedAt: now,
       finishedAt: null,
@@ -891,13 +911,20 @@ export class ActivityMatrix {
     if (patch.actionLabel) f.actionLabel = patch.actionLabel;
     if (patch.toNodeId) f.toNodeId = patch.toNodeId;
     if (patch.toNodeName) f.toNodeName = patch.toNodeName;
+    if (patch.tok_per_sec !== undefined) {
+      const tps = Number(patch.tok_per_sec);
+      if (Number.isFinite(tps) && tps > 0) {
+        f.tok_per_sec = Number(tps.toFixed(1));
+        this.recordNodeTokPerSec(f.toNodeId || f.fromNodeId, f.tok_per_sec);
+      }
+    }
     this._touchNode(f.fromNodeId, f, 'source');
     if (f.toNodeId && f.toNodeId !== f.fromNodeId) {
       this._touchNode(f.toNodeId, f, 'target');
     }
   }
 
-  endFlow(flowId, { status = 'done', detail = '', engine = '', model = '' } = {}) {
+  endFlow(flowId, { status = 'done', detail = '', engine = '', model = '', tok_per_sec = undefined } = {}) {
     if (!flowId) return;
     this._clearFlowCleanup(flowId);
     const f = this.flows.find((x) => x.id === flowId);
@@ -909,6 +936,13 @@ export class ActivityMatrix {
     if (detail) f.detail = String(detail).slice(0, 180);
     if (engine) f.engine = engine;
     if (model) f.model = model;
+    if (tok_per_sec !== undefined) {
+      const tps = Number(tok_per_sec);
+      if (Number.isFinite(tps) && tps > 0) {
+        f.tok_per_sec = Number(tps.toFixed(1));
+        this.recordNodeTokPerSec(f.toNodeId || f.fromNodeId, f.tok_per_sec);
+      }
+    }
     this._touchNode(f.fromNodeId, f, 'source');
     if (f.toNodeId && f.toNodeId !== f.fromNodeId) {
       this._touchNode(f.toNodeId, f, 'target');
@@ -1111,6 +1145,8 @@ export class ActivityMatrix {
         actionColor: current?.color || (activeLocalEng ? activeLocalEng.color : (loadedModels.length > 0 ? 'cyan' : 'idle')),
         detail: current?.detail || '',
         peerName: current?.peerName || '',
+        tok_per_sec: running?.tok_per_sec ?? (this.getNodeSpeedStats(n.nodeId).last),
+        avg_tok_per_sec: this.getNodeSpeedStats(n.nodeId).avg,
         busy: Boolean(n.busy || running),
         updatedAt: current?.updatedAt || null
       };

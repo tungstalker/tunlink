@@ -1413,10 +1413,12 @@ function renderAll() {
   document.getElementById('stat-nodes').textContent = `${onlineNodes.length}/${visibleNodes.length}`;
   const activeWfCount = Number(meshData.workflowsSummary?.activeCount ?? (meshData.swarm?.jobs || []).filter((j) => j && ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(j.status)).length);
   const statWfEl = document.getElementById('stat-workflows');
-  if (statWfEl) {
+  if (window.TunLinkWorkflowPicker && typeof window.TunLinkWorkflowPicker.setRunningCount === 'function') {
+    window.TunLinkWorkflowPicker.setRunningCount(activeWfCount);
+  } else if (statWfEl) {
     statWfEl.textContent = activeWfCount > 0
       ? `${activeWfCount} đang chạy`
-      : (meshData.workflowsSummary?.globalPresetName || '0 đang chạy');
+      : `${meshData.workflowsSummary?.globalPresetName || 'Tối ưu phần cứng'} ▾`;
   }
   const navWfBadge = document.getElementById('nav-workflow-badge');
   if (navWfBadge) {
@@ -16212,7 +16214,7 @@ function renderAiMatrix(mat) {
               ${n.taskModel ? `<div class="matrix-model-tag" title="${escapeHtml(n.taskModel)}">🧠 ${escapeHtml(n.taskModelShort)}</div>` : ''}
               <div class="matrix-node-foot">
                 <span>${escapeHtml(hwStr)}</span>
-                <span>${n.state === 'running' ? 'Đang xử lý' : 'Cần kiểm tra'}</span>
+                <span>${n.state === 'running' ? (Number(n.tok_per_sec) > 0 ? `⚡ ~${Math.round(n.tok_per_sec)} tok/s` : 'Đang xử lý') : 'Cần kiểm tra'}</span>
               </div>
             </div>`;
         }).join(''));
@@ -16222,8 +16224,9 @@ function renderAiMatrix(mat) {
           <div class="matrix-ready-strip" style="grid-column: 1 / -1;">
             <span class="matrix-ready-label">🟢 Online sẵn sàng (${view.ready.length}):</span>
             ${view.ready.map((n) => {
-              const tip = [n.taskModel || 'Sẵn sàng', n.activeEngine || '', n.vramGb ? `${n.vramGb}GB VRAM` : ''].filter(Boolean).join(' • ');
-              return `<span class="matrix-ready-chip" title="${escapeHtml(tip)}">${escapeHtml(n.icon || '💻')} <strong>${escapeHtml(n.nodeName)}${n.isSelf ? ' ★' : ''}</strong>${n.taskModelShort ? ` <span class="muted">· ${escapeHtml(n.taskModelShort)}</span>` : ''}</span>`;
+              const avgTxt = Number(n.avg_tok_per_sec) > 0 ? `avg ${Math.round(n.avg_tok_per_sec)} tok/s` : '';
+              const tip = [n.taskModel || 'Sẵn sàng', n.activeEngine || '', n.vramGb ? `${n.vramGb}GB VRAM` : '', avgTxt].filter(Boolean).join(' • ');
+              return `<span class="matrix-ready-chip" title="${escapeHtml(tip)}">${escapeHtml(n.icon || '💻')} <strong>${escapeHtml(n.nodeName)}${n.isSelf ? ' ★' : ''}</strong>${n.taskModelShort ? ` <span class="muted">· ${escapeHtml(n.taskModelShort)}</span>` : ''}${avgTxt ? ` <span class="muted">· ${avgTxt}</span>` : ''}</span>`;
             }).join('')}
           </div>`);
       }
@@ -16252,7 +16255,7 @@ function renderAiMatrix(mat) {
           <div class="matrix-flow-row ${cls}">
             <div class="matrix-flow-endpoint" title="${escapeHtml(f.fromNodeName)}">🔹 ${escapeHtml(f.fromNodeName)}</div>
             <div class="matrix-flow-beam">
-              <div class="matrix-flow-badge">${escapeHtml(f.icon || '⚡')} ${escapeHtml(f.actionLabel)}${f.model ? ` • <code>${escapeHtml(shortDashMatrixModel(f.model))}</code>` : ''}</div>
+              <div class="matrix-flow-badge">${escapeHtml(f.icon || '⚡')} ${escapeHtml(f.actionLabel)}${f.model ? ` • <code>${escapeHtml(shortDashMatrixModel(f.model))}</code>` : ''}${Number(f.tok_per_sec) > 0 ? ` • <span class="tag tag-green">~${Math.round(f.tok_per_sec)} tok/s</span>` : ''}</div>
               <div class="matrix-flow-line"></div>
               ${f.detail ? `<div class="matrix-flow-sub" title="${escapeHtml(f.detail)}">${escapeHtml(f.detail)}</div>` : ''}
             </div>
@@ -30373,7 +30376,7 @@ function renderCliQuotaGraph(containerEl, summaryPillEl, graphData) {
     if (v >= 1000) return `${Math.round(v / 1000)}K`;
     return String(v);
   };
-  containerEl.innerHTML = items.map((it) => {
+  const renderRow = (it) => {
     const pct = Math.max(0, Math.min(100, Number(it.remainingPct) || 0));
     const fillCls = it.status === 'healthy' ? 'is-healthy' : (it.status === 'low' ? 'is-low' : (it.status === 'exhausted' ? 'is-exhausted' : 'is-none'));
     const statusBadge = it.status === 'healthy'
@@ -30383,8 +30386,9 @@ function renderCliQuotaGraph(containerEl, summaryPillEl, graphData) {
       : it.status === 'exhausted'
       ? '<span class="pill pill-err">⛔ Tạm tránh</span>'
       : '<span class="pill pill-off">⚪ Chưa cài</span>';
-    const pctLabel = it.unlimited
-      ? '∞ 100%'
+    const isLocalRow = Boolean(it.unlimited || /local|ollama|splash|builtin|omlx/i.test(String(it.id || it.label || '')));
+    const pctLabel = isLocalRow
+      ? 'Tải thực tế'
       : it.status === 'not_installed'
       ? '0%'
       : `${pct}%${it.estimated ? ' (ước tính)' : ''}`;
@@ -30410,7 +30414,46 @@ function renderCliQuotaGraph(containerEl, summaryPillEl, graphData) {
         </div>
         <div class="quota-row-detail muted small-text">${escapeHtml(it.detail || '')}</div>
       </div>`;
+  };
+  const locals = Array.isArray(wfOverviewData?.localAiNodes) ? wfOverviewData.localAiNodes.filter((n) => n.online) : [];
+  const localLoadRows = locals.map((n) => {
+    const cap = Math.max(1, Number(n.maxConcurrency) || 1);
+    const inf = Math.max(0, Number(n.inFlight) || 0);
+    const utilPct = Math.min(100, Math.round((inf / cap) * 100));
+    const memTxt = n.isAppleSilicon
+      ? `${n.freeUnifiedRamGb ?? n.unifiedRamGb ?? 0}/${n.unifiedRamGb ?? 0}GB Unified`
+      : `${n.freeVramGb ?? 0}/${n.vramGb ?? 0}GB VRAM`;
+    const tpsTxt = Number(n.tokPerSec) > 0
+      ? `~${Math.round(n.tokPerSec)} tok/s`
+      : (Number(n.avgTokPerSec) > 0 ? `avg ${Math.round(n.avgTokPerSec)} tok/s` : '— tok/s');
+    const roleTxt = n.primaryRole === 'embed/ocr/cpu' ? 'embed/ocr/cpu' : 'LLM Worker';
+    return `
+      <div class="quota-row is-healthy">
+        <div class="quota-row-head">
+          <div class="quota-row-title">
+            <span>${n.isAppleSilicon ? '🍏' : '🖥️'}</span>
+            <strong>${escapeHtml(n.nodeName)}</strong>
+            <span class="tag">${escapeHtml(n.primaryEngine || 'local-ai')}</span>
+            <span class="tag">${escapeHtml(roleTxt)}</span>
+          </div>
+          <div class="quota-row-meta">
+            <span class="quota-pct-num">${inf}/${cap} luồng • ${escapeHtml(tpsTxt)} • ${escapeHtml(memTxt)}</span>
+          </div>
+        </div>
+        <div class="quota-bar-track">
+          <div class="quota-bar-fill ${utilPct >= 90 ? 'is-low' : 'is-healthy'}" style="width:${Math.max(4, utilPct)}%"></div>
+        </div>
+      </div>`;
   }).join('');
+  const primaryItems = items.filter((it) => !it.unlimited && !it.estimated && it.status !== 'not_installed');
+  const collapsedItems = items.filter((it) => it.estimated || it.status === 'not_installed');
+  containerEl.innerHTML = [
+    localLoadRows,
+    primaryItems.map(renderRow).join(''),
+    collapsedItems.length > 0
+      ? `<details class="wf-estimated-cli-details" style="margin-top:8px;"><summary class="muted small-text" style="cursor:pointer;">▸ Xem thêm ${collapsedItems.length} CLI ước tính / chưa cài</summary><div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">${collapsedItems.map(renderRow).join('')}</div></details>`
+      : ''
+  ].filter(Boolean).join('');
 }
 
 function renderWorkflowLocalAndDaily() {
@@ -30425,16 +30468,32 @@ function renderWorkflowLocalAndDaily() {
       localGrid.innerHTML = '<span class="muted small-text">Chưa có máy tính nào đang online.</span>';
     } else {
       localGrid.innerHTML = locals.map((n) => {
-        const stCls = !n.online ? 'pill-off' : (n.state === 'running' ? 'pill-busy' : (n.ollamaAvailable ? 'pill-ok' : 'pill-idle'));
-        const stText = !n.online ? 'Offline' : (n.state === 'running' ? '⚡ Đang chạy' : (n.ollamaAvailable ? '🟢 Sẵn sàng' : '⚪ Chưa bật Ollama'));
+        const stCls = !n.online ? 'pill-off' : (n.state === 'running' ? 'pill-busy' : ((n.ollamaAvailable || n.splashActive || n.omlxActive) ? 'pill-ok' : 'pill-idle'));
+        const stText = !n.online ? 'Offline' : (n.state === 'running' ? '⚡ Đang chạy' : ((n.ollamaAvailable || n.splashActive || n.omlxActive) ? '🟢 Sẵn sàng' : '⚪ Chưa bật AI'));
+        const roleBadge = n.primaryRole === 'embed/ocr/cpu'
+          ? '<span class="tag">embed/ocr/cpu</span>'
+          : `<span class="tag tag-green">LLM (${n.inFlight || 0}/${n.maxConcurrency || 1})</span>`;
+        const memLine = n.isAppleSilicon
+          ? `Unified RAM: ${n.freeUnifiedRamGb ?? n.unifiedRamGb ?? 0}/${n.unifiedRamGb ?? 0}GB`
+          : (Array.isArray(n.slots) && n.slots.length > 1
+              ? `Slots: ${n.slots.map((sl) => `${sl.slot_id} ${sl.vram_free_gb}/${sl.vram_total_gb}GB`).join(' • ')}`
+              : `GPU: ${escapeHtml(n.gpu)} (${n.freeVramGb ?? 0}/${n.vramGb || 0}GB VRAM)`);
+        const tpsLine = Number(n.tokPerSec) > 0
+          ? ` • ~${Math.round(n.tokPerSec)} tok/s`
+          : (Number(n.avgTokPerSec) > 0 ? ` • avg ${Math.round(n.avgTokPerSec)} tok/s` : '');
         return `
           <div class="wf-local-card">
             <div class="wf-local-top">
-              <strong>🖥️ ${escapeHtml(n.nodeName)}</strong>
+              <strong>${n.isAppleSilicon ? '🍏' : '🖥️'} ${escapeHtml(n.nodeName)}</strong>
               <span class="pill ${stCls}">${stText}</span>
             </div>
+            <div class="muted small-text" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+              ${roleBadge}
+              <span>${escapeHtml(n.primaryEngine || 'local-ai')}</span>
+              <span>• ${n.modelsCount || 0} model${tpsLine}</span>
+            </div>
             <div class="muted small-text">
-              GPU: ${escapeHtml(n.gpu)} (${n.vramGb || 0}GB VRAM) • ${n.modelsCount || 0} model${n.activeModel ? ` • <code>${escapeHtml(n.activeModel)}</code>` : ''}
+              ${memLine}${n.activeModel ? ` • <code>${escapeHtml(n.activeModel)}</code>` : ''}
             </div>
             <div class="muted small-text">${escapeHtml(n.actionLabel || '')}</div>
           </div>`;
@@ -30476,10 +30535,23 @@ function renderWorkflowTab() {
   const hwBanner = document.getElementById('wf-hw-banner');
   const rec = wfOverviewData.hardwareRecommendation;
   if (hwBanner && rec) {
+    const unifiedTag = rec.appleSiliconNodes > 0
+      ? `<span class="tag tag-green">🍏 ${rec.appleSiliconNodes} Apple Silicon (${rec.totalUnifiedRamGb || 0}GB Unified)</span>`
+      : '';
+    const cudaTag = `<span class="tag tag-green">🎮 ${rec.cudaSlotCount ?? rec.gpuNodes ?? 0} CUDA slot (${rec.totalDedicatedVramGb ?? rec.totalVramGb ?? 0}GB VRAM${rec.maxSingleSlotVramGb ? `, max ${rec.maxSingleSlotVramGb}GB` : ''})</span>`;
+    const embedTag = rec.embedOnlyGpuNodes > 0
+      ? `<span class="tag">🧩 ${rec.embedOnlyGpuNodes} GPU ≤4GB (embed/ocr)</span>`
+      : '';
+    const ccTag = rec.totalEffectiveConcurrency > 0
+      ? `<span class="tag tag-blue">⚡ ~${rec.totalEffectiveConcurrency} luồng song song</span>`
+      : '';
     hwBanner.innerHTML = `
       <div class="wf-hw-stats">
         <span class="tag tag-blue">🖥️ ${rec.onlineDesktopCount} PC Online</span>
-        <span class="tag tag-green">🎮 ${rec.gpuNodes} GPU (${rec.totalVramGb} GB VRAM)</span>
+        ${unifiedTag}
+        ${cudaTag}
+        ${embedTag}
+        ${ccTag}
         <span class="tag">🧠 ${rec.totalRamGb} GB RAM</span>
         ${rec.hotNodes > 0 ? `<span class="tag tag-other-swarm">🌡️ ${rec.hotNodes} máy nóng ≥82°C</span>` : ''}
       </div>
@@ -30665,14 +30737,21 @@ function renderWorkflowEditor() {
   const stagesEl = document.getElementById('wf-stages-list');
   if (stagesEl) {
     const activeNodes = (meshData?.nodes || []).filter((n) => n.platform !== 'android' && (n.isSelf || n.inActiveSwarm !== false));
+    const capById = new Map((wfOverviewData.capabilityStages || []).map((c) => [c.id, c]));
     stagesEl.innerHTML = (prof.stages || []).map((st) => {
+      const cap = capById.get(st.id) || {};
+      const hintTxt = st.capabilityHint || cap.capabilityHint || '';
       const nodeOpts = [
         `<option value="auto" ${st.preferredNodeId === 'auto' ? 'selected' : ''}>✨ Tự chọn theo phần cứng</option>`,
         ...activeNodes.map((n) => `<option value="${escapeHtml(n.nodeId)}" ${st.preferredNodeId === n.nodeId ? 'selected' : ''}>${escapeHtml(n.nodeName)}</option>`)
       ].join('');
       const engines = [
         ['auto', '✨ Tự động'],
+        ['splash', '🍏 Splash AI'],
+        ['omlx', '🍏 oMLX'],
+        ['tunlink-builtin', '⚙️ tunlink-builtin'],
         ['local-ai', '🧠 Local AI (Ollama)'],
+        ['shell', '🖥️ shell (CPU, không GPU)'],
         ['external-api', '☁️ External API'],
         ['auto-rotate', '🔄 Xoay vòng CLI/API'],
         ['agy', 'Antigravity CLI'],
@@ -30685,6 +30764,7 @@ function renderWorkflowEditor() {
           <label class="checkbox-inline">
             <input type="checkbox" class="wf-stage-enabled" ${st.enabled ? 'checked' : ''} />
             <strong>${escapeHtml(st.label)}</strong>
+            ${hintTxt ? `<span class="tag" style="margin-left:4px;">${escapeHtml(hintTxt)}</span>` : ''}
           </label>
           <select class="wf-stage-node">${nodeOpts}</select>
           <select class="wf-stage-engine">${engOpts}</select>

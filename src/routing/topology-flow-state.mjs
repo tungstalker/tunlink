@@ -176,6 +176,8 @@ export function normalizeTopologyEdge(
   const elapsed_ms = Number.isFinite(Number(f.elapsed_ms)) && Number(f.elapsed_ms) >= 0
     ? Number(f.elapsed_ms)
     : (startedMs > 0 ? Math.max(0, endMs - startedMs) : 0);
+  const rawTps = Number(f.tok_per_sec);
+  const tok_per_sec = Number.isFinite(rawTps) && rawTps > 0 ? Number(rawTps.toFixed(1)) : null;
 
   return {
     id: String(f.id || `${source_id}->${target_id}:${f.task_id || f.jobId || 'flow'}`),
@@ -188,6 +190,7 @@ export function normalizeTopologyEdge(
     model_id: String(f.model_id || f.model || ''),
     started_at: startedMs > 0 ? new Date(startedMs).toISOString() : '',
     elapsed_ms,
+    tok_per_sec,
     status,
     active
   };
@@ -209,7 +212,11 @@ export function buildCanonicalTopologyPayload({
     const id = String(n?.node_id || n?.nodeId || '').trim();
     const hostname = String(n?.hostname || n?.nodeName || id).trim();
     const display_name = aliasStore ? aliasStore.resolveDisplayName(id, hostname) : (String(n?.display_name || '').trim() || hostname);
-    return { ...n, node_id: id, nodeId: id, hostname, display_name };
+    const rawTps = Number(n?.tok_per_sec);
+    const rawAvgTps = Number(n?.avg_tok_per_sec);
+    const tok_per_sec = Number.isFinite(rawTps) && rawTps > 0 ? Number(rawTps.toFixed(1)) : null;
+    const avg_tok_per_sec = Number.isFinite(rawAvgTps) && rawAvgTps > 0 ? Number(rawAvgTps.toFixed(1)) : null;
+    return { ...n, node_id: id, nodeId: id, hostname, display_name, tok_per_sec, avg_tok_per_sec };
   });
 
   const edgeMap = new Map();

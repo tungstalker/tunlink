@@ -4109,7 +4109,7 @@ export class SwarmOrchestrator {
                 timeoutMs: 320000,
                 signal
               });
-              return { model: out.model || useModel, reply: out.reply };
+              return { model: out.model || useModel, reply: out.reply, tok_per_sec: out.tok_per_sec ?? null };
             }
             if (!resolved.isSelf) {
               const data = await this.callRemoteLocalEngine({
@@ -4121,7 +4121,7 @@ export class SwarmOrchestrator {
                 think,
                 timeoutMs: 320000
               });
-              return { model: data.model || useModel, reply: data.reply };
+              return { model: data.model || useModel, reply: data.reply, tok_per_sec: Number.isFinite(Number(data?.tok_per_sec)) ? Number(data.tok_per_sec) : null };
             }
             const out = await callOpenAiEngineChat({
               baseUrl: directBase,
@@ -4134,13 +4134,13 @@ export class SwarmOrchestrator {
               timeoutMs: 320000,
               signal
             });
-            return { model: out.model || useModel, reply: out.reply };
+            return { model: out.model || useModel, reply: out.reply, tok_per_sec: out.tok_per_sec ?? null };
           },
           { signal }
         );
-        this.matrix?.endFlow(flowId, { status: 'done', model: `${engine}: ${result.model}` });
+        this.matrix?.endFlow(flowId, { status: 'done', model: `${engine}: ${result.model}`, tok_per_sec: result.tok_per_sec ?? undefined });
         this.clearLocalEngineFailure(targetId, engine);
-        return { ok: true, nodeId: targetId, nodeName: targetName, engine, model: result.model, reply: result.reply };
+        return { ok: true, nodeId: targetId, nodeName: targetName, engine, model: result.model, reply: result.reply, tok_per_sec: result.tok_per_sec ?? null };
       } catch (err) {
         this.markLocalEngineFailure(targetId, engine);
         this.matrix?.endFlow(flowId, { status: 'error', detail: err.message });
@@ -4563,8 +4563,15 @@ export class SwarmOrchestrator {
           // Ensure no llama-server/strata/magnitude process holds VRAM before calling Ollama directly
           await this.localRuntimeSwitcher?.ensureOllamaExclusive?.('swarm_ollama_call');
           let reply;
+          let measuredTps = null;
+          const onMetrics = (m) => {
+            if (m && Number.isFinite(Number(m.tok_per_sec)) && Number(m.tok_per_sec) > 0) {
+              measuredTps = Number(m.tok_per_sec);
+              this.matrix?.updateFlow(flowId, { tok_per_sec: measuredTps });
+            }
+          };
           try {
-            reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx: effectiveNumCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
+            reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx: effectiveNumCtx, signal, onDelta, onMetrics, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
           } catch (err) {
             if (err?.code === 'JOB_CANCELLED' || signal?.aborted) throw err;
             const errStr = String(err?.message || '');
@@ -4572,13 +4579,13 @@ export class SwarmOrchestrator {
               const fb = await resolveLiveOllamaFallback(`${cfg.ollamaUrl}/api/tags`, null, activeMod);
               if (!fb) throw err;
               activeMod = fb;
-              reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, fb, chatMessages, { numCtx: effectiveNumCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
+              reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, fb, chatMessages, { numCtx: effectiveNumCtx, signal, onDelta, onMetrics, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
             } else if (/out of memory|cuda|500|terminated|econnrefused|eof|socket hang up/i.test(errStr)) {
               try {
                 await this.localRuntimeSwitcher?.sleepAllLocalEngines?.('oom_auto_heal');
                 await new Promise((r) => setTimeout(r, 600));
                 const safeCtx = Math.min(Number(effectiveNumCtx) || 16384, 16384);
-                reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx: safeCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
+                reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx: safeCtx, signal, onDelta, onMetrics, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
               } catch (retryErr) {
                 if (retryErr?.code === 'JOB_CANCELLED' || signal?.aborted) throw retryErr;
                 try {
@@ -4596,8 +4603,8 @@ export class SwarmOrchestrator {
               throw err;
             }
           }
-          this.matrix?.endFlow(flowId, { status: 'done', model: activeMod });
-          return { ok: true, nodeId: cfg.nodeId, nodeName: cfg.nodeName, engine: 'local-ai', model: activeMod, reply };
+          this.matrix?.endFlow(flowId, { status: 'done', model: activeMod, tok_per_sec: measuredTps ?? undefined });
+          return { ok: true, nodeId: cfg.nodeId, nodeName: cfg.nodeName, engine: 'local-ai', model: activeMod, reply, tok_per_sec: measuredTps };
         }
         if (!resolved.node.online || (!resolved.baseUrl && !this.peerFetch)) {
           throw new Error(`Máy AI "${resolved.node?.nodeName || targetNodeId}" hiện đang offline.`);

@@ -150,7 +150,7 @@ export function classifyChatIntent(text, { mode = 'auto', hasAttachments = false
   if (normMode === 'swarm' && clean && !GREETING_OR_CASUAL_RE.test(clean)) {
     const looksLikeSimpleQuestion = /^(?:biết|nhớ|bạn\s+có|em\s+có|anh\s+thích|có\s+nhớ|là\s+gì|tại\s+sao|vì\s+sao|như\s+thế\s+nào|giải\s+thích|so\s+sánh|dịch|tóm\s+tắt|kể|nói\s+về)\b/i.test(clean)
       || (clean.length <= 120 && /\b(?:ko|không|hả|nhỉ|sao|thế\s+nào|gì)\s*[?？]?$/i.test(clean));
-    if (!looksLikeSimpleQuestion && (projectId || hasAttachments || clean.length > 160)) {
+    if (!looksLikeSimpleQuestion) {
       return {
         kind: 'multi_step_swarm',
         reason: 'actionable-or-multi-step-task',

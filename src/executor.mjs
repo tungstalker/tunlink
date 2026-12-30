@@ -1056,10 +1056,24 @@ export async function callOllamaChat(aiEndpoint, authHeaders, rawModel, messages
   }
 
   const ct = String(res.headers.get('content-type') || '');
+  const onMetricsFn = typeof options.onMetrics === 'function' ? options.onMetrics : null;
+  const emitOllamaMetrics = (obj) => {
+    const evalCount = Number(obj?.eval_count);
+    const evalDuration = Number(obj?.eval_duration);
+    if (Number.isFinite(evalCount) && evalCount > 0 && Number.isFinite(evalDuration) && evalDuration > 0) {
+      const tok_per_sec = Number((evalCount / (evalDuration / 1e9)).toFixed(1));
+      if (onMetricsFn) {
+        try { onMetricsFn({ tok_per_sec, eval_count: evalCount, eval_duration: evalDuration }); } catch {}
+      }
+      return tok_per_sec;
+    }
+    return null;
+  };
   // Some proxies/peers may still answer with a single JSON body (non-stream) → handle gracefully.
   if (!res.body || (ct.includes('application/json') && !ct.includes('ndjson'))) {
     try {
       const data = await res.json();
+      emitOllamaMetrics(data);
       return finalizeOllamaReply(
         data.message?.content || data.choices?.[0]?.message?.content || '',
         data.message?.thinking || '',
@@ -1096,7 +1110,10 @@ export async function callOllamaChat(aiEndpoint, authHeaders, rawModel, messages
     if (obj?.error) throw new Error(`AI Hub error: ${String(obj.error).slice(0, 300)}`);
     if (obj?.message?.content) content += obj.message.content;
     if (obj?.message?.thinking) thinking += obj.message.thinking;
-    if (obj?.done) doneReason = obj.done_reason || doneReason || 'stop';
+    if (obj?.done) {
+      doneReason = obj.done_reason || doneReason || 'stop';
+      emitOllamaMetrics(obj);
+    }
     emitDelta(false);
   };
   try {

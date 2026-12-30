@@ -44,6 +44,7 @@ describe('normalizeTopologyEdge & edge direction', () => {
       model_id: 'qwen2.5-coder:7b',
       started_at: new Date(now - 2000).toISOString(),
       elapsed_ms: 2000,
+      tok_per_sec: null,
       status: 'running',
       active: true
     });

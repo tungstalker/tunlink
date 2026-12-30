@@ -11,3 +11,4 @@ export * from './topology-flow-state.mjs';
 export * from './orchestrator-brain.mjs';
 export * from './context-optimizer-registry.mjs';
 export * from './profile-settings.mjs';
+export * from './workflow-hardware.mjs';

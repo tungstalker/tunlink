@@ -84,9 +84,25 @@ function resolveCallTimeKey(apiKey, getApiKey) {
   return String(apiKey || '').trim();
 }
 
+function extractRealTokPerSec(data, elapsedMs) {
+  const timed = Number(data?.timings?.predicted_per_second);
+  if (Number.isFinite(timed) && timed > 0) return Number(timed.toFixed(1));
+  const evalCount = Number(data?.eval_count);
+  const evalDurNs = Number(data?.eval_duration);
+  if (Number.isFinite(evalCount) && evalCount > 0 && Number.isFinite(evalDurNs) && evalDurNs > 0) {
+    return Number((evalCount / (evalDurNs / 1e9)).toFixed(1));
+  }
+  const completionTokens = Number(data?.usage?.completion_tokens);
+  if (Number.isFinite(completionTokens) && completionTokens > 0 && Number.isFinite(elapsedMs) && elapsedMs >= 20) {
+    return Number((completionTokens / (elapsedMs / 1000)).toFixed(1));
+  }
+  return null;
+}
+
 async function postChatOnce({ fetchFn, endpoint, payload, cleanKey, reqSignal }) {
   const headers = { 'Content-Type': 'application/json' };
   if (cleanKey) headers.Authorization = `Bearer ${cleanKey}`;
+  const t0 = Date.now();
   const res = await fetchFn(endpoint, {
     method: 'POST',
     headers,
@@ -94,6 +110,7 @@ async function postChatOnce({ fetchFn, endpoint, payload, cleanKey, reqSignal })
     signal: reqSignal
   });
   const rawText = await res.text();
+  const elapsedMs = Math.max(0, Date.now() - t0);
   if (!res.ok) {
     const safeErr = redactAuthHeaders(rawText.slice(0, 260), [cleanKey]);
     throw new Error(`HTTP ${res.status}: ${safeErr}`);
@@ -103,7 +120,8 @@ async function postChatOnce({ fetchFn, endpoint, payload, cleanKey, reqSignal })
   const choice = data?.choices?.[0] || {};
   const finishReason = String(choice?.finish_reason || '');
   const reply = String(choice?.message?.content ?? data?.message?.content ?? '').trim();
-  return { data, finishReason, reply };
+  const tok_per_sec = extractRealTokPerSec(data, elapsedMs);
+  return { data, finishReason, reply, tok_per_sec };
 }
 
 const UNPINNED_ENGINE_MODELS = new Set(['', 'auto', 'splash', 'omlx', 'lmstudio']);
@@ -246,7 +264,8 @@ export async function callOpenAiEngineChat({
     finishReason: attempt.finishReason,
     retriedForLength,
     retriedForModelNotFound,
-    usage: attempt.data?.usage || null
+    usage: attempt.data?.usage || null,
+    tok_per_sec: attempt.tok_per_sec ?? null
   };
 }
 

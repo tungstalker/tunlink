@@ -598,7 +598,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.375';
+let APP_VERSION = '5.25.376';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -16708,8 +16708,8 @@ async function handleRequestInner(req, res) {
       if (req.method === 'GET' && pathname === '/api/ai-pool/quota-graph') {
         ensureSwarmState(config);
         const activeSwarmId = getActiveSwarmId(config);
-        const allNodes = await getLinkedNodes();
-        const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
+        const allNodes = await getLinkedNodes({ includeKnownPeers: true }).catch(() => getLinkedNodes());
+        const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId, { includeKnownPeers: true }));
         const ecoState = await ecosystem.getPublicState().catch(() => null);
         return sendJson(res, 200, {
           ok: true,
@@ -16913,8 +16913,8 @@ async function handleRequestInner(req, res) {
         ]);
         ensureSwarmState(config);
         const activeSwarmId = getActiveSwarmId(config);
-        const allNodes = await getLinkedNodes();
-        const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
+        const allNodes = await getLinkedNodes({ includeKnownPeers: true }).catch(() => getLinkedNodes());
+        const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId, { includeKnownPeers: true }));
         const ecoState = await ecosystem.getPublicState(true).catch(() => null);
         return sendJson(res, 200, {
           ok: true,
@@ -19238,7 +19238,10 @@ async function handleRequestInner(req, res) {
           getLinkedNodes({ includeHubSiblings: true }),
           ecosystem.getPublicState().then((st) => (st ? { ...st, autoProvision: swarmAutoProvisioner.getStatus() } : null)).catch(() => null)
         ]);
-        const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
+        const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId, { includeKnownPeers: true }));
+        const reqProf = String(req.headers['x-tunlink-memory-profile'] || profileSessions.getClientSession(profileSessions.extractClientIdFromRequest(req))?.activeProfile || 'default').trim().toLowerCase() || 'default';
+        const profSettings = profileSettingsStore.getSettings(reqProf);
+        const brainState = await resolveOrchestratorBrainState(activeNodes, 'general', reqProf).catch(() => null);
         const quotaGraph = aiPool.buildCliQuotaGraph({ nodes: activeNodes, ecosystemState: ecoState });
         const liveMatrix = matrix.getSnapshot(activeNodes, aiPool.getPublicState(), buildMatrixExtras(activeNodes, ecoState));
         return sendJson(res, 200, workflowEngine.getOverview({
@@ -19247,7 +19250,9 @@ async function handleRequestInner(req, res) {
           activeSwarmId,
           quotaGraph,
           dailyTasksState: dailyTasks.getPublicState(),
-          liveMatrix
+          liveMatrix,
+          orchestratorBrain: brainState?.resolved || null,
+          contextOptimizer: profSettings?.context_optimizer || null
         }));
       }
 
@@ -19270,8 +19275,8 @@ async function handleRequestInner(req, res) {
         const projectKey = String(body?.projectKey || '__global__').trim() || '__global__';
         const presetId = String(body?.presetId || 'hardware-optimal').trim();
         const activeSwarmId = getActiveSwarmId(config);
-        const allNodes = await getLinkedNodes();
-        const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId));
+        const allNodes = await getLinkedNodes({ includeKnownPeers: true }).catch(() => getLinkedNodes());
+        const activeNodes = allNodes.filter((n) => n.isSelf || isNodeInSwarm(config, n.nodeId, activeSwarmId, { includeKnownPeers: true }));
         const out = workflowEngine.applyPreset(projectKey, presetId, {
           projectName: String(body?.projectName || ''),
           nodes: activeNodes

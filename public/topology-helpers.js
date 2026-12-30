@@ -59,6 +59,9 @@
       : (statusRaw === 'error' ? 'Lỗi'
         : (statusRaw === 'stale' ? 'Mất tín hiệu'
           : (statusRaw === 'completed' ? 'Hoàn tất' : 'Sẵn sàng')));
+    var rawTps = Number(e.tok_per_sec !== undefined ? e.tok_per_sec : e.tokPerSec);
+    var tokPerSec = Number.isFinite(rawTps) && rawTps > 0 ? Number(rawTps.toFixed(1)) : null;
+    var tokPerSecText = tokPerSec !== null ? ('~' + Math.round(tokPerSec) + ' tok/s') : '';
     return {
       route: src + ' → ' + dst,
       task: String(e.taskLabel || e.task_label || e.label || (active ? 'Xử lý tác vụ AI' : 'Kết nối rảnh')).trim(),
@@ -66,6 +69,8 @@
       statusLabel: statusLabel,
       elapsedText: startedAtMs > 0 || elapsedMs > 0 ? formatElapsedSec(elapsedMs) : '0s',
       destination: resolveEdgeDestination(e),
+      tokPerSec: tokPerSec,
+      tokPerSecText: tokPerSecText,
       active: active,
       direction: e.direction === 'inbound' ? 'inbound' : 'outbound',
       startedAtMs: startedAtMs
@@ -95,6 +100,13 @@
     if (vramGb > 0) hwParts.push(Math.round(vramGb) + 'GB VRAM');
     var ramGb = Number(r.ram?.totalGb || 0);
     if (ramGb > 0) hwParts.push(Math.round(ramGb) + 'GB RAM');
+    var rawNodeTps = Number(m.tok_per_sec !== undefined ? m.tok_per_sec : r.tok_per_sec);
+    var rawAvgTps = Number(m.avg_tok_per_sec !== undefined ? m.avg_tok_per_sec : r.avg_tok_per_sec);
+    var tokPerSec = Number.isFinite(rawNodeTps) && rawNodeTps > 0 ? Number(rawNodeTps.toFixed(1)) : null;
+    var avgTokPerSec = Number.isFinite(rawAvgTps) && rawAvgTps > 0 ? Number(rawAvgTps.toFixed(1)) : null;
+    var tokPerSecText = count > 0 && tokPerSec !== null
+      ? ('~' + Math.round(tokPerSec) + ' tok/s')
+      : (avgTokPerSec !== null ? ('avg ' + Math.round(avgTokPerSec) + ' tok/s') : '');
     return {
       displayName: displayName,
       originalName: originalName,
@@ -102,7 +114,10 @@
       taskSummary: count > 0 ? (count + ' task đang chạy') : (online ? 'Rảnh (0 task)' : 'Offline'),
       hardwareSummary: hwParts.join(' • ') || '-',
       hostState: online ? hostState : 'OFFLINE',
-      statusColor: hostStateDotColor(hostState, online)
+      statusColor: hostStateDotColor(hostState, online),
+      tokPerSec: tokPerSec,
+      avgTokPerSec: avgTokPerSec,
+      tokPerSecText: tokPerSecText
     };
   }
 

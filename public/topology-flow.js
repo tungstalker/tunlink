@@ -1713,11 +1713,21 @@
       const agyAct = n.nodeId ? (state.liveMatrix?.agy_activities || []).find((a) => a.node_id === n.nodeId || a.peer_node_id === n.nodeId) : null;
       const showAgy = Boolean(n.kind === 'machine' && (agySt?.installed || agySt?.running || agySt?.active_recent || agyAct));
       const agyTipText = agySt ? `AGY: ${agySt.running ? 'Đang chạy' : (agySt.installed ? 'Đã cài' : 'Tắt')}${agySt.account ? ` • ${agySt.account}` : ''}${agySt.quota?.label ? ` • Quota: ${agySt.quota.label}` : ''}` : 'Antigravity';
+      const nodeLiveTps = Number(rawMatNode?.tok_per_sec ?? rawMeshNode?.tok_per_sec);
+      const nodeAvgTps = Number(rawMatNode?.avg_tok_per_sec ?? rawMeshNode?.avg_tok_per_sec);
+      const tpsPillHtml = n.kind === 'machine'
+        ? (n.electric && Number.isFinite(nodeLiveTps) && nodeLiveTps > 0
+            ? `<span class="topo-tps-pill is-live" title="Tốc độ thực tế gần nhất">~${Math.round(nodeLiveTps)} tok/s</span>`
+            : (n.online && Number.isFinite(nodeAvgTps) && nodeAvgTps > 0
+                ? `<span class="topo-tps-pill is-avg" title="Tốc độ trung bình gần nhất">avg ${Math.round(nodeAvgTps)} tok/s</span>`
+                : ''))
+        : '';
       el.innerHTML = `
         <div class="topo-node-row">
           <span class="topo-icon-badge ${esc(n.iconCls)}">${getSvgIcon(n.iconKind)}</span>
           <span class="topo-node-title" title="${esc(n.title)}">${esc(n.title)}</span>
           ${n.isBrain ? '<span class="topo-brain-badge">BRAIN</span>' : ''}
+          ${tpsPillHtml}
           ${showAgy ? `<span class="topo-agy-badge${agySt?.running || agySt?.active_recent || agyAct ? ' is-active' : ''}" title="${esc(agyTipText)}">AGY</span>` : ''}
           ${n.kind === 'machine' && n.nodeId ? `<button type="button" class="topo-alias-btn" data-topo-rename-node="${esc(n.nodeId)}" title="Đổi tên hiển thị">✏️</button>` : ''}
           ${n.countBadge > 0 ? `<span class="topo-count-pill">${n.countBadge}</span>` : `<span class="topo-status-dot ${dotCls}"></span>`}
@@ -1962,6 +1972,7 @@
         <div class="topo-tip-head"><strong>${esc(info.route)}</strong><span class="topo-tip-pill">${esc(info.statusLabel)}</span></div>
         <div class="topo-tip-row"><span>Tác vụ:</span><strong>${esc(info.task)}</strong></div>
         <div class="topo-tip-row"><span>Engine / Model:</span><strong>${esc(info.engineModel)}</strong></div>
+        ${info.tokPerSecText ? `<div class="topo-tip-row"><span>Tốc độ:</span><strong>${esc(info.tokPerSecText)}</strong></div>` : ''}
         <div class="topo-tip-row"><span>Thời gian:</span><strong>${esc(info.elapsedText)}</strong></div>
         <div class="topo-tip-row"><span>Đích cuối:</span><strong>${esc(info.destination)}</strong></div>${boundaryExtra}`;
       tip.classList.remove('hidden');
@@ -2002,6 +2013,7 @@
         <div class="topo-tip-head"><strong><span class="side-host-dot" style="background:${esc(info.statusColor)};"></span>${esc(info.displayName)}</strong><span class="topo-tip-pill">${esc(info.roleLabel)}</span></div>
         ${info.originalName && info.originalName !== info.displayName ? `<div class="topo-tip-sub">Tên gốc: ${esc(info.originalName)}</div>` : ''}
         <div class="topo-tip-row"><span>Trạng thái:</span><strong>${esc(info.taskSummary)}</strong></div>
+        ${info.tokPerSecText ? `<div class="topo-tip-row"><span>Tốc độ:</span><strong>${esc(info.tokPerSecText)}</strong></div>` : ''}
         <div class="topo-tip-row"><span>Phần cứng:</span><strong>${esc(info.hardwareSummary)}</strong></div>`;
       state.hoverTip = { nodeId, clientX, clientY };
       tip.classList.remove('hidden');

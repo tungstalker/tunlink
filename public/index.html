@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.375</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.376</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -194,7 +194,7 @@
         <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
           <div class="brand-title-row">
-            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.375</span></h1>
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.376</span></h1>
             <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
@@ -307,9 +307,9 @@
           <span class="stat-label">Máy đã liên kết</span>
           <strong id="stat-nodes" class="stat-val">1</strong>
         </div>
-        <div class="stat-card">
+        <div class="stat-card" id="stat-workflow-card" role="button" tabindex="0" title="Bấm để chọn nhanh Workflow theo Profile đang chọn">
           <span class="stat-label">Workflow đang chạy</span>
-          <strong id="stat-workflows" class="stat-val stat-small">0 đang chạy</strong>
+          <strong id="stat-workflows" class="stat-val stat-small">Tối ưu phần cứng ▾</strong>
         </div>
         <div class="stat-card" id="stat-optimizer-card" role="button" tabindex="0" title="Bấm để đổi provider/chế độ Tối ưu Token theo Profile đang chọn">
           <div class="tl-opt-head">
@@ -7232,6 +7232,7 @@
   <script src="/command-palette.js"></script>
   <script src="/orchestrator-brain-picker.js"></script>
   <script src="/profile-settings-ui.js"></script>
+  <script src="/workflow-kpi-picker.js"></script>
   <script src="/provision-hitl-card.js"></script>
   <script src="/overnight-daily-panel.js"></script>
   <script src="/custom-modules-panel.js"></script>

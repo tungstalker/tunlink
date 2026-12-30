@@ -2,6 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
+import {
+  inspectNodeComputeProfile,
+  summarizeClusterCompute,
+  buildCapabilityStages
+} from './routing/index.mjs';
 
 export const GLOBAL_WORKFLOW_KEY = '__global__';
 
@@ -20,25 +25,25 @@ export const WORKFLOW_PRESETS = [
       allowCloudFallback: true
     },
     fileLocking: true,
-    autoReviewStage: false,
+    autoReviewStage: true,
     autoVerify: true,
     maxRetries: 1
   },
   {
     id: 'parallel-gpu-swarm',
-    name: '🚀 Song song tối đa đa máy GPU',
-    description: 'Ưu tiên máy có GPU/VRAM lớn, chạy nhiều wave song song trên nhiều máy cùng lúc, khóa file chống xung đột.',
+    name: '🚀 Song song tối đa GPU/Splash',
+    description: 'Ưu tiên máy có GPU/VRAM lớn & Apple Silicon Splash (2–4 luồng/máy theo max_concurrency thật), khóa file chống xung đột.',
     hardwarePolicy: {
       mode: 'gpu-vram-first',
-      maxParallelTotal: 6,
-      maxParallelPerGpuNode: 2,
+      maxParallelTotal: 8,
+      maxParallelPerGpuNode: 4,
       minFreeVramGb: 1.0,
       thermalThrottleTempC: 85,
       preferLoadedModel: true,
       allowCloudFallback: true
     },
     fileLocking: true,
-    autoReviewStage: false,
+    autoReviewStage: true,
     autoVerify: true,
     maxRetries: 1
   },
@@ -151,11 +156,14 @@ export const DEFAULT_STAGES = [
     id: 'reviewer',
     label: 'Review lỗi & Bảo mật',
     role: 'reviewer',
-    enabled: false,
+    enabled: true,
     preferredNodeId: 'auto',
     preferredEngine: 'auto',
     preferredModel: '',
-    parallel: false
+    parallel: false,
+    crossNodeReview: true,
+    swarmShield: true,
+    capabilityHint: 'Cross-review node khác + swarm-shield'
   },
   {
     id: 'tester',
@@ -163,9 +171,11 @@ export const DEFAULT_STAGES = [
     role: 'tester',
     enabled: true,
     preferredNodeId: 'auto',
-    preferredEngine: 'auto',
+    preferredEngine: 'shell',
     preferredModel: '',
-    parallel: false
+    parallel: false,
+    gpuRequired: false,
+    capabilityHint: 'shell thuần CPU (không chiếm GPU)'
   }
 ];
 
@@ -264,7 +274,8 @@ function extractNodeHardwareStats(node) {
 export function scoreNodeForSubtask(node, subtask = {}, hardwarePolicy = {}, activeLoadByNode = {}) {
   const policy = sanitizeHardwarePolicy(hardwarePolicy);
   const hw = extractNodeHardwareStats(node);
-  const activeLoad = Number(activeLoadByNode?.[node.nodeId]) || 0;
+  const cp = inspectNodeComputeProfile(node);
+  const activeLoad = Number(activeLoadByNode?.[node.nodeId]) || cp.inFlight || 0;
   const reasons = [];
   let score = 30;
 
@@ -281,24 +292,58 @@ export function scoreNodeForSubtask(node, subtask = {}, hardwarePolicy = {}, act
     };
   }
 
-  const isLocalAi = !subtask.engine || subtask.engine === 'local-ai';
-  const ollamaAvailable = Boolean(node.ollamaAvailable ?? node.ollama?.available);
-  if (isLocalAi && !ollamaAvailable) {
+  const subEngine = String(subtask.engine || 'local-ai').toLowerCase();
+  const subRole = String(subtask.role || '').toLowerCase();
+  const isShellTask = subEngine === 'shell';
+  const isLocalAi = !isShellTask && ['local-ai', 'splash', 'omlx', 'tunlink-builtin', 'strata', 'auto'].includes(subEngine);
+  const hasAnyLocalEngine = cp.ollamaAvailable || cp.splashActive || cp.omlxActive || cp.builtinActive || Boolean(node.strataAvailable);
+
+  if (isShellTask) {
+    score += 25;
+    reasons.push('CPU/shell (không chiếm GPU)');
+  } else if (isLocalAi && !hasAnyLocalEngine) {
     score -= 80;
-    reasons.push('Ollama tắt');
-  } else if (isLocalAi && ollamaAvailable) {
+    reasons.push('Chưa bật engine Local AI');
+  } else if (isLocalAi && hasAnyLocalEngine) {
     score += 20;
+    if (cp.isAppleSilicon && (cp.splashActive || cp.omlxActive)) {
+      score += 18;
+      reasons.push(`Apple Silicon ${cp.primaryEngine} (${cp.unifiedRamTotalGb}GB Unified)`);
+    }
   }
 
-  // VRAM scoring (Exo-inspired VRAM-first allocation)
-  const vramWeight = policy.mode === 'gpu-vram-first' ? 3.5 : policy.mode === 'resource-saver' ? 1.5 : 2.5;
-  score += Math.min(45, hw.freeVramGb * vramWeight);
-  if (hw.vramTotal > 0) {
-    reasons.push(`${hw.freeVramGb}/${hw.vramTotal}GB VRAM`);
+  // Embed/OCR/CPU (<=4GB VRAM) role routing
+  if (!isShellTask && cp.primaryRole === 'embed/ocr/cpu') {
+    if (subRole.includes('research') || subRole.includes('embed') || subRole.includes('ocr')) {
+      score += 20;
+      reasons.push('Vai trò embed/ocr/cpu');
+    } else if (subRole.includes('coder') || subRole.includes('planner') || subRole.includes('code')) {
+      score -= 45;
+      reasons.push('GPU ≤4GB (chỉ embed/ocr)');
+    }
   }
-  if (isLocalAi && hw.vramTotal > 0 && hw.freeVramGb < policy.minFreeVramGb) {
-    score -= 25;
-    reasons.push('VRAM trống thấp');
+
+  // Cross-review bonus: prefer a different node than coderNodeId
+  if (subRole.includes('review') && subtask.coderNodeId && node.nodeId !== subtask.coderNodeId) {
+    score += 25;
+    reasons.push('Cross-review node khác');
+  }
+
+  // VRAM / Unified RAM scoring
+  const effFreeMemGb = cp.isAppleSilicon ? cp.unifiedRamFreeGb : (cp.dedicatedVramFreeGb || hw.freeVramGb);
+  const effTotMemGb = cp.isAppleSilicon ? cp.unifiedRamTotalGb : (cp.maxSlotVramGb || hw.vramTotal);
+  const vramWeight = policy.mode === 'gpu-vram-first' ? 3.5 : policy.mode === 'resource-saver' ? 1.5 : 2.5;
+  if (!isShellTask) {
+    score += Math.min(45, effFreeMemGb * vramWeight);
+    if (effTotMemGb > 0) {
+      reasons.push(cp.isAppleSilicon
+        ? `${effFreeMemGb}/${effTotMemGb}GB Unified`
+        : `${cp.dedicatedVramFreeGb || hw.freeVramGb}/${cp.maxSlotVramGb || hw.vramTotal}GB slot`);
+    }
+    if (isLocalAi && effTotMemGb > 0 && effFreeMemGb < policy.minFreeVramGb) {
+      score -= 25;
+      reasons.push('Bộ nhớ trống thấp');
+    }
   }
 
   // RAM & CPU pressure
@@ -314,39 +359,36 @@ export function scoreNodeForSubtask(node, subtask = {}, hardwarePolicy = {}, act
     reasons.push(`Nhiệt cao ${hw.maxTempC}°C`);
   }
 
-  // Active wave concurrency cap / GPU load spreading
-  if (activeLoad >= policy.maxParallelPerGpuNode) {
+  // Real concurrency cap (Apple Silicon Splash allows 2–4 streams/node)
+  const nodeCap = Math.max(1, Math.min(policy.maxParallelPerGpuNode, cp.maxConcurrency || 1));
+  if (!isShellTask && activeLoad >= nodeCap) {
     score -= 60;
-    reasons.push(`Đang gánh ${activeLoad} việc`);
+    reasons.push(`Đang gánh ${activeLoad}/${nodeCap} luồng`);
   } else if (activeLoad > 0) {
-    score -= activeLoad * 18;
+    score -= activeLoad * 12;
   } else {
     score += 10;
     reasons.push('Đang rảnh');
   }
 
-  if (node.busy) {
+  if (node.busy && activeLoad >= nodeCap) {
     score -= 25;
     reasons.push('Đang bận');
   }
 
-  // Prefer node with model already loaded in VRAM to avoid cold model swap
-  const modelsList = Array.isArray(node.models)
-    ? node.models
-    : (node.ollama?.models || []).map((m) => m.name);
-  const activeModel = String(node.activeModel || node.ollama?.loadedModels?.[0]?.name || '').trim();
+  // Prefer node with model already loaded in memory to avoid cold model swap
+  const activeModel = cp.activeModels[0] || String(node.activeModel || node.ollama?.loadedModels?.[0]?.name || '').trim();
   if (policy.preferLoadedModel && isLocalAi && activeModel) {
     const requestedModel = String(subtask.model || '').trim();
     if (!requestedModel || activeModel === requestedModel || activeModel.startsWith(requestedModel)) {
       score += 15;
       reasons.push(`Sẵn model ${activeModel}`);
-    } else if (modelsList.includes(requestedModel)) {
+    } else if (cp.activeModels.includes(requestedModel)) {
       score += 6;
     }
   }
 
   // Role affinity
-  const subRole = String(subtask.role || '').toLowerCase();
   const nodeRole = String(node.aiRole || 'auto').toLowerCase();
   if (subRole && nodeRole && nodeRole !== 'auto' && subRole.includes(nodeRole)) {
     score += 12;
@@ -358,8 +400,10 @@ export function scoreNodeForSubtask(node, subtask = {}, hardwarePolicy = {}, act
     nodeName: node.nodeName || node.nodeId,
     score: Math.round(score * 10) / 10,
     reason: reasons.slice(0, 4).join(' • '),
-    vramGb: hw.vramTotal,
+    vramGb: cp.isAppleSilicon ? cp.unifiedRamTotalGb : cp.maxSlotVramGb || hw.vramTotal,
     ramGb: hw.ramTotal,
+    maxConcurrency: cp.maxConcurrency,
+    primaryRole: cp.primaryRole,
     activeLoad
   };
 }
@@ -430,11 +474,13 @@ export function buildExecutionWaves(subtasks = [], options = {}) {
       }
 
       const eng = String(sub.engine || 'local-ai');
-      const isGpuTask = eng === 'local-ai' || eng === 'auto-rotate';
+      const isGpuTask = ['local-ai', 'auto-rotate', 'splash', 'omlx', 'tunlink-builtin', 'strata'].includes(eng);
       const nid = String(sub.targetNodeId || '');
       if (isGpuTask && nid) {
         const curLoad = gpuLoadInWave.get(nid) || 0;
-        if (curLoad >= maxParallelPerGpuNode && waveSubs.length > 0) {
+        const perNodeCap = Number(options.nodeConcurrencyMap?.[nid] ?? sub.maxNodeConcurrency) || maxParallelPerGpuNode;
+        const effCap = Math.max(1, Math.min(4, perNodeCap));
+        if (curLoad >= effCap && waveSubs.length > 0) {
           continue;
         }
         gpuLoadInWave.set(nid, curLoad + 1);
@@ -470,71 +516,7 @@ export function buildExecutionWaves(subtasks = [], options = {}) {
 }
 
 export function generateHardwareRecommendation(nodes = []) {
-  const onlineDesktops = (Array.isArray(nodes) ? nodes : []).filter(
-    (n) => n && n.online && n.platform !== 'android' && n.deviceType !== 'mobile'
-  );
-
-  let gpuNodes = 0;
-  let strongGpuNodes = 0;
-  let totalVramGb = 0;
-  let maxSingleVramGb = 0;
-  let totalRamGb = 0;
-  let hotNodes = 0;
-
-  for (const n of onlineDesktops) {
-    const hw = extractNodeHardwareStats(n);
-    totalRamGb += hw.ramTotal;
-    if (hw.vramTotal > 0) {
-      gpuNodes++;
-      totalVramGb += hw.vramTotal;
-      if (hw.vramTotal > maxSingleVramGb) maxSingleVramGb = hw.vramTotal;
-      if (hw.vramTotal >= 6) strongGpuNodes++;
-    }
-    if (hw.maxTempC >= 82) hotNodes++;
-  }
-
-  totalVramGb = Math.round(totalVramGb * 10) / 10;
-  totalRamGb = Math.round(totalRamGb * 10) / 10;
-
-  let recommendedPresetId = 'hardware-optimal';
-  let suggestedMaxParallel = Math.max(1, Math.min(4, onlineDesktops.length || 1));
-  let suggestedPerGpu = 1;
-  let summary = '';
-
-  if (onlineDesktops.length <= 1 && maxSingleVramGb > 0 && maxSingleVramGb <= 4) {
-    recommendedPresetId = 'low-vram-sequential';
-    suggestedMaxParallel = 1;
-    summary = `Cụm hiện có 1 máy GPU ${maxSingleVramGb} GB VRAM — khuyên dùng chế độ Tiết kiệm VRAM (1 việc/lượt) để tránh tràn bộ nhớ GPU.`;
-  } else if (strongGpuNodes >= 2 || (gpuNodes >= 2 && totalVramGb >= 10)) {
-    recommendedPresetId = 'parallel-gpu-swarm';
-    suggestedMaxParallel = Math.min(6, Math.max(2, gpuNodes + 1));
-    summary = `Phát hiện ${gpuNodes} máy có GPU (tổng ${totalVramGb} GB VRAM) — khuyên dùng Song song đa máy GPU (${suggestedMaxParallel} luồng, tối đa 1 tác vụ GPU/máy mỗi lượt).`;
-  } else if (onlineDesktops.length >= 2) {
-    recommendedPresetId = 'hardware-optimal';
-    suggestedMaxParallel = Math.min(4, onlineDesktops.length);
-    summary = `Cụm có ${onlineDesktops.length} máy tính (${totalRamGb} GB RAM, ${totalVramGb} GB VRAM) — chế độ Tối ưu phần cứng tự động cân bằng tải phù hợp nhất.`;
-  } else {
-    recommendedPresetId = 'hardware-optimal';
-    suggestedMaxParallel = 2;
-    summary = `Đang có ${onlineDesktops.length} máy online (${totalRamGb} GB RAM, ${totalVramGb} GB VRAM).`;
-  }
-
-  if (hotNodes > 0) {
-    summary += ` ⚠️ Có ${hotNodes} máy nhiệt độ ≥ 82°C, ưu tiên điều phối sang máy mát hơn.`;
-  }
-
-  return {
-    recommendedPresetId,
-    suggestedMaxParallel,
-    suggestedPerGpu,
-    onlineDesktopCount: onlineDesktops.length,
-    gpuNodes,
-    totalVramGb,
-    maxSingleVramGb,
-    totalRamGb,
-    hotNodes,
-    summary
-  };
+  return summarizeClusterCompute(nodes);
 }
 
 export class WorkflowEngine {
@@ -689,7 +671,7 @@ export class WorkflowEngine {
     return this.getProfile(cleanKey);
   }
 
-  getOverview({ nodes = [], jobs = [], activeSwarmId = '', quotaGraph = null, dailyTasksState = null, liveMatrix = null } = {}) {
+  getOverview({ nodes = [], jobs = [], activeSwarmId = '', quotaGraph = null, dailyTasksState = null, liveMatrix = null, orchestratorBrain = null, contextOptimizer = null } = {}) {
     const globalProfile = this.getGlobalProfile();
     const projects = [];
     for (const n of nodes || []) {
@@ -730,30 +712,57 @@ export class WorkflowEngine {
       .map((n) => {
         const mx = matrixMap.get(n.nodeId);
         const hw = extractNodeHardwareStats(n);
+        const cp = inspectNodeComputeProfile(n);
         const clis = Object.values(n.agents || {}).filter((a) => a && a.available).map((a) => a.id);
-        const activeModel = n.activeModel || n.ollama?.loadedModels?.[0]?.name || n.ollama?.models?.[0]?.name || '';
+        const activeModel = cp.activeModels[0] || n.activeModel || n.ollama?.loadedModels?.[0]?.name || n.ollama?.models?.[0]?.name || '';
+        const liveTps = Number(mx?.tok_per_sec ?? cp.tokPerSec);
+        const avgTps = Number(mx?.avg_tok_per_sec ?? cp.avgTokPerSec);
         return {
           nodeId: n.nodeId,
           nodeName: n.nodeName || n.nodeId,
           online: Boolean(n.online),
-          gpu: n.gpu?.name || 'CPU',
-          vramGb: hw.vramTotal,
-          freeVramGb: hw.freeVramGb,
-          ramGb: hw.ramTotal,
+          platform: n.platform,
+          gpu: cp.isAppleSilicon ? (n.gpu?.name || 'Apple Silicon Unified RAM') : (n.gpu?.name || 'CPU'),
+          isAppleSilicon: cp.isAppleSilicon,
+          unifiedRamGb: cp.unifiedRamTotalGb,
+          freeUnifiedRamGb: cp.unifiedRamFreeGb,
+          vramGb: cp.isAppleSilicon ? cp.unifiedRamTotalGb : (cp.dedicatedVramTotalGb || hw.vramTotal),
+          freeVramGb: cp.isAppleSilicon ? cp.unifiedRamFreeGb : (cp.dedicatedVramFreeGb || hw.freeVramGb),
+          maxSlotVramGb: cp.maxSlotVramGb,
+          slots: cp.slots,
+          primaryRole: cp.primaryRole,
+          primaryEngine: cp.primaryEngine,
+          inFlight: cp.inFlight,
+          maxConcurrency: cp.maxConcurrency,
+          tokPerSec: Number.isFinite(liveTps) && liveTps > 0 ? liveTps : null,
+          avgTokPerSec: Number.isFinite(avgTps) && avgTps > 0 ? avgTps : null,
+          ramGb: hw.ramTotal || cp.unifiedRamTotalGb,
           ollamaAvailable: Boolean(n.ollama?.available),
-          modelsCount: (n.ollama?.models || []).length,
+          splashActive: cp.splashActive,
+          omlxActive: cp.omlxActive,
+          modelsCount: cp.activeModels.length,
+          activeModels: cp.activeModels,
           activeModel,
+          engines: cp.engines,
           clis,
           state: !n.online ? 'offline' : (mx?.state || (n.busy ? 'running' : 'idle')),
           actionLabel: mx?.actionLabel || (n.online ? 'Đang rảnh — Chờ lệnh' : 'Offline')
         };
       });
 
+    const capabilityStages = buildCapabilityStages({
+      presetId: globalProfile.presetId,
+      nodes,
+      orchestratorBrain,
+      contextOptimizer
+    });
+
     return {
       ok: true,
       activeSwarmId,
       presets: WORKFLOW_PRESETS,
       defaultStages: DEFAULT_STAGES,
+      capabilityStages,
       globalProfile,
       profiles,
       projects,
