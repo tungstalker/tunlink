@@ -106,11 +106,64 @@ async function postChatOnce({ fetchFn, endpoint, payload, cleanKey, reqSignal })
   return { data, finishReason, reply };
 }
 
+const UNPINNED_ENGINE_MODELS = new Set(['', 'auto', 'splash', 'omlx', 'lmstudio']);
+
+export function resolveOpenAiEngineModel({ requestedModel = '', availableModels = [], fallback = 'auto' } = {}) {
+  const rawReq = String(requestedModel || '').trim();
+  const req = UNPINNED_ENGINE_MODELS.has(rawReq.toLowerCase()) ? '' : rawReq;
+  const avail = (Array.isArray(availableModels) ? availableModels : [])
+    .map((m) => String(typeof m === 'string' ? m : (m?.id || m?.name || '')).trim())
+    .filter(Boolean);
+
+  if (avail.length > 0) {
+    if (req) {
+      const exact = avail.find((m) => m === req);
+      if (exact) return exact;
+      const reqLower = req.toLowerCase();
+      const ci = avail.find((m) => m.toLowerCase() === reqLower);
+      if (ci) return ci;
+    }
+    return avail[0];
+  }
+  return req || fallback;
+}
+
+export async function fetchOpenAiLoadedModels({
+  baseUrl = '',
+  apiKey = '',
+  getApiKey = null,
+  timeoutMs = 4000,
+  fetchFn = globalThis.fetch
+} = {}) {
+  const chatEndpoint = normalizeOpenAiChatEndpoint(baseUrl);
+  if (!chatEndpoint) return [];
+  const modelsUrl = chatEndpoint.replace(/\/chat\/completions$/i, '/models');
+  const cleanKey = resolveCallTimeKey(apiKey, getApiKey);
+  const headers = {};
+  if (cleanKey) headers.Authorization = `Bearer ${cleanKey}`;
+  try {
+    const res = await fetchFn(modelsUrl, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(Math.max(500, Number(timeoutMs) || 4000))
+    });
+    if (!res.ok) return [];
+    const j = await res.json();
+    const list = Array.isArray(j?.data) ? j.data : (Array.isArray(j?.models) ? j.models : []);
+    return list
+      .map((m) => String(typeof m === 'string' ? m : (m?.id || m?.name || '')).trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 export async function callOpenAiEngineChat({
   baseUrl = '',
   apiKey = '',
   getApiKey = null,
   model = 'auto',
+  availableModels = [],
   messages = [],
   prompt = '',
   temperature,
@@ -125,17 +178,38 @@ export async function callOpenAiEngineChat({
   const endpoint = normalizeOpenAiChatEndpoint(baseUrl);
   if (!endpoint) throw new Error('Thiếu địa chỉ baseUrl của OpenAI-compatible engine.');
 
+  const effectiveModel = resolveOpenAiEngineModel({ requestedModel: model, availableModels, fallback: 'auto' });
   const payload = buildOpenAiChatPayload({
-    model, messages, prompt, temperature, top_p, max_tokens, reasoning_effort, think, stream: false
+    model: effectiveModel, messages, prompt, temperature, top_p, max_tokens, reasoning_effort, think, stream: false
   });
   const cleanKey = resolveCallTimeKey(apiKey, getApiKey);
   const reqSignal = signal || AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || 120000));
 
   let attempt;
+  let retriedForModelNotFound = false;
   try {
     attempt = await postChatOnce({ fetchFn, endpoint, payload, cleanKey, reqSignal });
   } catch (err) {
-    throw new Error(redactAuthHeaders(String(err?.message || 'OpenAI engine request failed'), [cleanKey]));
+    const msg = String(err?.message || '');
+    const isModelNotFound404 = /HTTP 404\b/i.test(msg)
+      && /(model[_\s-]*not[_\s-]*found|model\b[^"]*not found|invalid_request_error)/i.test(msg);
+    if (isModelNotFound404) {
+      const liveModels = await fetchOpenAiLoadedModels({ baseUrl, apiKey, getApiKey, fetchFn });
+      const fallbackModel = liveModels.find((m) => m && m !== payload.model) || '';
+      if (fallbackModel) {
+        payload.model = fallbackModel;
+        retriedForModelNotFound = true;
+        try {
+          attempt = await postChatOnce({ fetchFn, endpoint, payload, cleanKey, reqSignal });
+        } catch (retryErr) {
+          throw new Error(redactAuthHeaders(String(retryErr?.message || 'OpenAI engine retry failed'), [cleanKey]));
+        }
+      } else {
+        throw new Error(redactAuthHeaders(msg || 'OpenAI engine request failed', [cleanKey]));
+      }
+    } else {
+      throw new Error(redactAuthHeaders(msg || 'OpenAI engine request failed', [cleanKey]));
+    }
   }
 
   let retriedForLength = false;
@@ -171,6 +245,7 @@ export async function callOpenAiEngineChat({
     reply: attempt.reply,
     finishReason: attempt.finishReason,
     retriedForLength,
+    retriedForModelNotFound,
     usage: attempt.data?.usage || null
   };
 }

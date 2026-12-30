@@ -123,10 +123,15 @@ export async function handlePeerAiModelsRoutes(req, res, ctx = {}) {
     try {
       if (engine === 'splash' || engine === 'omlx' || engine === 'lmstudio') {
         const apiKey = (engine === 'splash' || engine === 'omlx') ? (macEngineManager?.getInternalApiKey?.() || '') : '';
+        const cachedStatus = macEngineManager?.getCachedStatus?.();
+        const availableModels = Array.isArray(cachedStatus?.engines?.[engine]?.active_models)
+          ? cachedStatus.engines[engine].active_models
+          : [];
         const out = await callOpenAiEngineChat({
           baseUrl: base,
           apiKey,
           model,
+          availableModels,
           messages,
           temperature: body.temperature,
           top_p: body.top_p,

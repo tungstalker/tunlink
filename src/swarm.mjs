@@ -116,7 +116,8 @@ import {
 
 import {
   buildOpenAiChatPayload,
-  callOpenAiEngineChat
+  callOpenAiEngineChat,
+  resolveOpenAiEngineModel
 } from './routing/index.mjs';
 
 import {
@@ -3981,9 +3982,15 @@ export class SwarmOrchestrator {
       const detList = Array.isArray(resolved.node?.detected_engines) ? resolved.node.detected_engines : [];
       const det = detList.find((e) => e && String(e.type || '').toLowerCase() === engine) || null;
       const isAgentless = Boolean(resolved.agentless || resolved.node?.agentless || det?.agentless);
-      const useModel = (model && model !== 'auto' && model !== engine)
-        ? model
-        : (det?.active_models?.[0] || resolved.node?.[`${engine}Models`]?.[0] || resolved.node?.activeModel || 'auto');
+      const knownEngineModels = [
+        ...(Array.isArray(det?.active_models) ? det.active_models : []),
+        ...(Array.isArray(resolved.node?.[`${engine}Models`]) ? resolved.node[`${engine}Models`] : [])
+      ].filter(Boolean);
+      const useModel = resolveOpenAiEngineModel({
+        requestedModel: (model && model !== 'auto' && model !== engine) ? model : '',
+        availableModels: knownEngineModels,
+        fallback: resolved.node?.activeModel || 'auto'
+      });
       const slotLimit = Math.max(1, Number(det?.max_concurrency) || (engine === 'splash' || engine === 'omlx' ? 4 : 2));
       const directBase = isAgentless
         ? String(det?.base_url || resolved.remoteEngine?.base_url || '').trim()
@@ -4015,6 +4022,7 @@ export class SwarmOrchestrator {
                 baseUrl: directBase,
                 getApiKey: () => this.remoteEngineRegistry?.getSecretKey?.(targetId) || '',
                 model: useModel,
+                availableModels: knownEngineModels,
                 messages: chatMessages,
                 reasoning_effort: reasoningEffort,
                 think,
@@ -4039,6 +4047,7 @@ export class SwarmOrchestrator {
               baseUrl: directBase,
               getApiKey: () => ((engine === 'splash' || engine === 'omlx') ? String(process.env.TUNLINK_SPLASH_API_KEY || cfg.swarmSecret || cfg.mobileSecret || '').trim() : ''),
               model: useModel,
+              availableModels: knownEngineModels,
               messages: chatMessages,
               reasoning_effort: reasoningEffort,
               think,
@@ -4230,7 +4239,7 @@ export class SwarmOrchestrator {
       const nodePlatform = String(resolved.isSelf ? process.platform : (resolved.node?.platform || '')).trim();
       const rawPreferredModel = resolved.isSelf
         ? (cfg.activeModel || cfg.defaultModel || '')
-        : (resolved.node?.activeModel || cfg.defaultModel || '');
+        : (resolved.node?.activeModel || '');
       const hasExplicitPin = Boolean(model && String(model).trim() && String(model).trim().toLowerCase() !== 'auto');
       let useModel = hasExplicitPin ? String(model).trim() : '';
       if (!useModel) {
@@ -4238,6 +4247,7 @@ export class SwarmOrchestrator {
           models: nodeModelsRaw.length > 0 ? nodeModelsRaw : effectiveNodeModels,
           modelSizes: resolved.node?.modelSizes || null,
           preferred: rawPreferredModel,
+          loadedModels: Array.isArray(resolved.node?.ollama?.loadedModels) ? resolved.node.ollama.loadedModels : [],
           vramGb: nodeVramGb,
           ramGb: nodeRamGb,
           platform: nodePlatform

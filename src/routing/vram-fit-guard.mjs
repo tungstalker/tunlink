@@ -130,6 +130,7 @@ export function pickVramFittingModel({
   models = [],
   modelSizes = null,
   preferred = '',
+  loadedModels = [],
   bad = '',
   vramGb = 0,
   maxRatio = VRAM_FIT_MAX_RATIO,
@@ -170,11 +171,35 @@ export function pickVramFittingModel({
   }
 
   const prefClean = String(preferred || '').trim();
-  if (prefClean) {
-    const prefHit = fitting.find((f) => f.entry.name === prefClean);
-    if (prefHit) {
-      return { model: prefHit.entry.name, fits: true, fit: prefHit.fit, skippedOversized, reason: 'OK' };
+  const loadedNames = new Set(
+    (Array.isArray(loadedModels) ? loadedModels : []).map(nameFromEntry).filter(Boolean)
+  );
+  const prefHit = prefClean ? fitting.find((f) => f.entry.name === prefClean) : null;
+  if (prefHit && (loadedNames.size === 0 || loadedNames.has(prefClean))) {
+    return {
+      model: prefHit.entry.name,
+      fits: true,
+      fit: prefHit.fit,
+      skippedOversized,
+      stickyLoaded: loadedNames.has(prefClean),
+      reason: 'OK'
+    };
+  }
+  if (loadedNames.size > 0) {
+    const loadedHit = fitting.find((f) => loadedNames.has(f.entry.name));
+    if (loadedHit) {
+      return {
+        model: loadedHit.entry.name,
+        fits: true,
+        fit: loadedHit.fit,
+        skippedOversized,
+        stickyLoaded: true,
+        reason: 'STICKY_LOADED'
+      };
     }
+  }
+  if (prefHit) {
+    return { model: prefHit.entry.name, fits: true, fit: prefHit.fit, skippedOversized, reason: 'OK' };
   }
 
   fitting.sort((a, b) => {
