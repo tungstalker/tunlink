@@ -158,10 +158,21 @@
   };
   window.TunLinkProfileAuth = ProfileAuth;
 
-  async function bFetch(url, opts = {}, retry = true) {
+  async function bFetch(url, opts = {}, retry = true, _retryCount = 0) {
+    const MAX_5XX_RETRIES = 3;
     const prof = currentProfile();
     const headers = { ...ProfileAuth.getHeaders(prof), ...(opts.headers || {}) };
-    const res = await fetch(url, { ...opts, headers });
+    let res;
+    try {
+      res = await fetch(url, { ...opts, headers, cache: 'no-store' });
+    } catch (netErr) {
+      // Network-level failure – retry with exponential backoff
+      if (_retryCount < MAX_5XX_RETRIES) {
+        await new Promise((r) => setTimeout(r, 800 * Math.pow(2, _retryCount)));
+        return bFetch(url, opts, retry, _retryCount + 1);
+      }
+      throw netErr;
+    }
     if (res.status === 401 && retry) {
       const clone = res.clone();
       const data = await readJson(clone);
@@ -169,6 +180,11 @@
         const unlocked = await ProfileAuth.promptUnlock(data.profile || prof);
         if (unlocked) return bFetch(url, opts, false);
       }
+    }
+    // 500+ → node temporarily down after consecutive errors; retry with backoff
+    if (res.status >= 500 && _retryCount < MAX_5XX_RETRIES) {
+      await new Promise((r) => setTimeout(r, 800 * Math.pow(2, _retryCount)));
+      return bFetch(url, opts, retry, _retryCount + 1);
     }
     return res;
   }
