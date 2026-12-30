@@ -173,7 +173,15 @@ export class ProfileSessionStore {
 
   extractClientIdFromRequest(req) {
     const h = req?.headers && typeof req.headers === 'object' ? req.headers : {};
-    return this.normalizeClientId(h[CLIENT_ID_HEADER] || h['x-client-id'] || '');
+    const fromHeader = this.normalizeClientId(h[CLIENT_ID_HEADER] || h['x-client-id'] || '');
+    if (fromHeader) return fromHeader;
+    if (req?.url) {
+      try {
+        const parsed = new URL(req.url, 'http://localhost');
+        return this.normalizeClientId(parsed.searchParams.get('clientId') || '');
+      } catch {}
+    }
+    return '';
   }
 
   extractTokenFromRequest(req, slug = '') {

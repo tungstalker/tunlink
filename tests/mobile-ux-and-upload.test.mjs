@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { test } from 'node:test';
+import { ProfileSessionStore } from '../src/profile-session-store.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const helperSrc = fs.readFileSync(path.join(ROOT, 'public/mobile-media-helper.js'), 'utf8');
@@ -195,4 +196,35 @@ test('Structural: /chat collapses desktop chrome on mobile, disables touch hover
   assert.match(js, /mob-kb-open/);
   assert.match(js, /TunLinkMobileMedia/);
   assert.doesNotMatch(js, /getElementById\('btn-attach-media'\)\?\.addEventListener\('click'/);
+});
+
+test('ProfileSessionStore: extractClientIdFromRequest falls back to ?clientId= query and getUnlockedSlugs honors it', () => {
+  const store = new ProfileSessionStore({ dataDir: '' });
+  const headerReq = { headers: { 'x-tunlink-client-id': 'hdr-client-1' }, url: '/api/chat/state?clientId=qry-client-2' };
+  assert.equal(store.extractClientIdFromRequest(headerReq), 'hdr-client-1');
+
+  const queryReq = { headers: {}, url: '/api/chat/state?mobile=1&profile=tungstalker&clientId=mob-android-99' };
+  assert.equal(store.extractClientIdFromRequest(queryReq), 'mob-android-99');
+
+  store.createSession('tungstalker', { clientId: 'mob-android-99' });
+  const unlocked = store.getUnlockedSlugs(queryReq);
+  assert.equal(unlocked.has('tungstalker'), true);
+});
+
+test('Structural: mobile/peer profile sync auth gate and mobile-ai.js header/query/body wiring', () => {
+  const server = fs.readFileSync(path.join(ROOT, 'src/server.mjs'), 'utf8');
+  const mobJs = readPub('mobile-ai.js');
+  const chatJs = readPub('chat.js');
+
+  assert.match(server, /mobile-or-peer-profile/);
+  assert.match(server, /pathname === '\/api\/memory\/profiles' \|\| pathname === '\/api\/memory\/profiles\/session'/);
+  assert.match(server, /pathname === '\/api\/memory\/profiles\/switch'/);
+
+  assert.match(mobJs, /getAuthHeaders\(state\.activeProfileSlug \|\| '', state\.activeSwarmId \|\| 'local'\)/);
+  assert.match(mobJs, /p\.isLocked \|\| p\.hasPassword/);
+  assert.match(mobJs, /params\.set\('profile', profSlug\)/);
+  assert.match(mobJs, /params\.set\('clientId', cid\)/);
+  assert.match(mobJs, /profileSlug:\s*state\.activeProfileSlug \|\| 'default'/);
+  assert.match(mobJs, /PROFILE_LOCKED/);
+  assert.match(chatJs, /p\.isLocked \|\| p\.hasPassword/);
 });

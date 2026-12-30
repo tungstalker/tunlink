@@ -9017,7 +9017,7 @@ function renderMobileSheetProfiles() {
   if (!listEl) return;
   listEl.innerHTML = list.map((p) => {
     const isAct = p.slug === (active?.slug || 'default');
-    const lock = p.hasPassword ? '🔒 ' : '';
+    const lock = (p.isLocked || p.hasPassword) ? '🔒 ' : '';
     return `<button type="button" class="mob-sheet-profile-item${isAct ? ' active' : ''}" data-mob-profile-slug="${esc(p.slug)}"><span>${lock}${esc(p.name || p.slug)}</span><span>${isAct ? '✓' : '→'}</span></button>`;
   }).join('');
 }

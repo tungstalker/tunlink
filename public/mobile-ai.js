@@ -70,10 +70,24 @@
     state.toastTimer = setTimeout(() => el.classList.add('hidden'), duration);
   }
 
+  function getMobileClientId() {
+    try {
+      return window.TunLinkProfileSession?.getClientId?.() || '';
+    } catch {}
+    return '';
+  }
+
+  function getActiveProfileToken() {
+    try {
+      return window.TunLinkProfileSession?.getToken?.(state.activeProfileSlug || 'default', state.activeSwarmId || 'local') || '';
+    } catch {}
+    return '';
+  }
+
   function getProfileAuthHeaders() {
     try {
       if (window.TunLinkProfileSession?.getAuthHeaders) {
-        return window.TunLinkProfileSession.getAuthHeaders(state.activeSwarmId || 'local') || {};
+        return window.TunLinkProfileSession.getAuthHeaders(state.activeProfileSlug || '', state.activeSwarmId || 'local') || {};
       }
     } catch {}
     return {};
@@ -852,7 +866,12 @@
 
   async function loadMobileProfiles() {
     const res = await safeFetchJson('/api/memory/profiles');
-    if (!res.ok || !res.data?.ok || !Array.isArray(res.data.profiles)) return;
+    if (!res.ok || !res.data?.ok || !Array.isArray(res.data.profiles)) {
+      if (state.openSheetId === 'ma-settings-sheet') {
+        showToast(`⚠️ Không tải được danh sách hồ sơ (${res.status || 'lỗi mạng'})`);
+      }
+      return;
+    }
     const swarmKey = res.data.activeSwarmId || 'local';
     state.activeSwarmId = swarmKey;
     state.profiles = res.data.profiles;
@@ -878,7 +897,7 @@
     if (!listEl) return;
     listEl.innerHTML = list.map((p) => {
       const isAct = p.slug === (active?.slug || 'default');
-      const lockIcon = p.hasPassword ? '🔒 ' : '';
+      const lockIcon = (p.isLocked || p.hasPassword) ? '🔒 ' : '';
       return `
         <button type="button" class="ma-profile-item${isAct ? ' active' : ''}" data-ma-profile-slug="${esc(p.slug)}">
           <span>${lockIcon}${esc(p.name || p.slug)}</span>
@@ -977,8 +996,20 @@
 
   async function loadState(forceHub = false) {
     if (!state.authenticated) return;
-    const qs = state.conversationId ? `?mobile=1&conversationId=${encodeURIComponent(state.conversationId)}` : '?mobile=1';
+    const params = new URLSearchParams();
+    if (state.conversationId) params.set('conversationId', state.conversationId);
+    const profSlug = state.activeProfileSlug || 'default';
+    params.set('profile', profSlug);
+    const cid = getMobileClientId();
+    if (cid) params.set('clientId', cid);
+    const qs = `?mobile=1&${params.toString()}`;
     const res = await safeFetchJson(`/api/chat/state${qs}`);
+    if (res.status === 401 && res.data?.code === 'PROFILE_LOCKED') {
+      showToast(`🔒 Hồ sơ "${res.data?.profile || profSlug}" đang khóa — vui lòng mở khóa trong Cài đặt.`);
+      openSheet('ma-settings-sheet');
+      await loadMobileProfiles();
+      return;
+    }
     if (res.status === 401) {
       state.authenticated = false;
       $('ma-app')?.classList.add('hidden');
@@ -1066,6 +1097,9 @@
       hostNodeId: proj?.hostNodeId || '',
       projectId: proj?.projectId || '',
       conversationId: state.conversationId || '',
+      profileSlug: state.activeProfileSlug || 'default',
+      clientId: getMobileClientId(),
+      profileToken: getActiveProfileToken(),
       sender: isNative ? 'Bạn (Android)' : 'Bạn (Mobile)'
     };
 
@@ -1125,6 +1159,9 @@
         projectId: proj?.projectId || '',
         projectName: proj?.projectName || '',
         nodeName: proj?.nodeName || '',
+        profileSlug: state.activeProfileSlug || 'default',
+        clientId: getMobileClientId(),
+        profileToken: getActiveProfileToken(),
         title: ''
       })
     });
@@ -1374,6 +1411,7 @@
         state.authenticated = true;
         $('ma-login-view').classList.add('hidden');
         $('ma-app').classList.remove('hidden');
+        await loadMobileProfiles();
         await loadState(true);
       } else {
         $('ma-login-err').textContent = res.data?.error || 'Mã PIN không đúng!';

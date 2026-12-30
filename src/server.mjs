@@ -574,7 +574,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.328';
+let APP_VERSION = '5.25.329';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -12152,6 +12152,12 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/chat/conversations/create') {
         const body = await readJsonBody(req);
+        if (!req.headers['x-tunlink-client-id'] && body?.clientId) {
+          req.headers['x-tunlink-client-id'] = String(body.clientId);
+        }
+        if (!req.headers['x-tunlink-profile-token'] && body?.profileToken) {
+          req.headers['x-tunlink-profile-token'] = String(body.profileToken);
+        }
         const reqProf = normalizeProfileSlug(body.profileSlug || body.profileId || body.memoryProfile || body.profile || req.headers['x-tunlink-memory-profile'] || 'default') || 'default';
         if (!enforceProfileAuth({ req, res, profileSlug: reqProf })) return;
         const conv = swarm.createConversation({
@@ -12274,6 +12280,12 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/chat/send') {
         const body = await readJsonOrPreRead(req, preReadBodyBuf, 32 * 1024 * 1024);
+        if (!req.headers['x-tunlink-client-id'] && body?.clientId) {
+          req.headers['x-tunlink-client-id'] = String(body.clientId);
+        }
+        if (!req.headers['x-tunlink-profile-token'] && body?.profileToken) {
+          req.headers['x-tunlink-profile-token'] = String(body.profileToken);
+        }
         const chatProfSlug = normalizeProfileSlug(body.profileSlug || body.memoryProfile || body.profile || body.profileId || req.headers['x-tunlink-memory-profile'] || 'default') || 'default';
         if (!enforceProfileAuth({ req, res, profileSlug: chatProfSlug })) return;
         const allowOrch = !body.noOrchestrate && body.mode !== 'direct' && Boolean(globalThis.__tunlinkProjectOrchestrator);
@@ -14507,6 +14519,16 @@ async function handleRequestInner(req, res) {
       }
       if (!webCtx.ok && (pathname === '/api/mobile/reports' || pathname.startsWith('/api/mobile/reports/')) && (isMobileOrLocalAuthorized(req) || isSwarmPeerAuthorized(req))) {
         webCtx = { ok: true, isLocal: isLocalRequest(req), authMethod: 'mobile-or-peer', controlDenied: false };
+      }
+      if (
+        !webCtx.ok
+        && (
+          (req.method === 'GET' && (pathname === '/api/memory/profiles' || pathname === '/api/memory/profiles/session'))
+          || (req.method === 'POST' && (pathname === '/api/memory/profiles/switch' || (pathname.startsWith('/api/memory/profiles/') && pathname.endsWith('/unlock'))))
+        )
+        && (isMobileOrLocalAuthorized(req) || isSwarmPeerAuthorized(req))
+      ) {
+        webCtx = { ok: true, isLocal: isLocalRequest(req), authMethod: 'mobile-or-peer-profile', controlDenied: false };
       }
       if (!webCtx.ok) {
         if (webCtx.controlDenied) {
