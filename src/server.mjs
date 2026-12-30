@@ -598,7 +598,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.376';
+let APP_VERSION = '5.25.377';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -2065,7 +2065,8 @@ const bridge = new BridgeManager({
 });
 
 // Call External API locally first; if none configured or all local keys fail/exhaust, seamlessly proxy via any online Trusted Peer sharing API!
-async function callMeshExternalApi({ messages = [], prompt = '', imageParts = [], model = '', providerId = '', preferredProvider = '', workerNodeId = '', targetNodeId = '', signal = null } = {}) {
+async function callMeshExternalApi({ messages = [], prompt = '', imageParts = [], model = '', providerId = '', preferredProvider = '', workerNodeId = '', targetNodeId = '', signal = null, temperature = undefined } = {}) {
+  const optTemp = (typeof temperature === 'number' && Number.isFinite(temperature)) ? temperature : undefined;
   const effectiveWorkerId = workerNodeId || config.nodeId;
   const shieldRes = guardBoundaryPayload({
     boundary: 'cloud-api',
@@ -2105,7 +2106,8 @@ async function callMeshExternalApi({ messages = [], prompt = '', imageParts = []
             model,
             providerId,
             preferredProvider,
-            workerNodeId: effectiveWorkerId
+            workerNodeId: effectiveWorkerId,
+            ...(optTemp !== undefined ? { temperature: optTemp } : {})
           }),
           signal: AbortSignal.timeout(95000)
         });
@@ -2158,7 +2160,8 @@ async function callMeshExternalApi({ messages = [], prompt = '', imageParts = []
         preferredProvider,
         workerNodeId: effectiveWorkerId,
         meshRequest: false,
-        signal
+        signal,
+        ...(optTemp !== undefined ? { temperature: optTemp } : {})
       });
       matrix.endFlow(flowId, { status: 'done', model: `${res.providerName || res.provider}: ${res.model}`, detail: `~${res.estTokens || 0} tok` });
       return { ...res, servedByNodeId: config.nodeId, servedByNodeName: config.nodeName };
@@ -27179,7 +27182,8 @@ async function handleRequestInner(req, res) {
           disable_memory_inject: Boolean(body.disable_memory_inject || body.disableMemoryInject),
           rootTaskId,
           noRelay: Boolean(body.noRelay),
-          ...(typeof body.think === 'boolean' ? { think: body.think } : {})
+          ...(typeof body.think === 'boolean' ? { think: body.think } : {}),
+          ...(typeof body.temperature === 'number' && Number.isFinite(body.temperature) ? { temperature: body.temperature } : {})
         });
         if (isAgyCaller) {
           recordAndBroadcastAgyActivity({

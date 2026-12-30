@@ -120,7 +120,7 @@ export function classifyChatIntent(text, { mode = 'auto', hasAttachments = false
   const normMode = String(mode || 'auto').trim().toLowerCase();
   const hasActionVerb = IMPERATIVE_ACTION_RE.test(clean);
 
-  if (clean && SWARM_STATUS_QUERY_RE.test(clean) && !hasActionVerb) {
+  if (clean && SWARM_STATUS_QUERY_RE.test(clean) && !hasActionVerb && normMode !== 'direct') {
     return {
       kind: 'swarm_status',
       reason: 'live-swarm-status-query',

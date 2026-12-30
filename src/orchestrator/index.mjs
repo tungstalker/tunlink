@@ -92,3 +92,18 @@ export {
   resolvePreferredBrainLead,
   formatLiveSwarmStatusReply
 } from './chat-intent-router.mjs';
+
+export {
+  SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE,
+  FAILED_OR_INTERRUPTED_STATUSES,
+  FINISHED_OR_INTERRUPTED_UPSTREAM_STATUSES,
+  STRICT_EVIDENCE_SYNTHESIS_SYSTEM_PROMPT,
+  normalizeSubtaskEvidenceStatus,
+  extractSubtaskEvidence,
+  isSynthesisReportingSubtask,
+  evaluateSynthesisHardFailGate,
+  formatVerifiedToolOutputBlock,
+  buildStrictEvidenceSynthesisMessages,
+  isSystemOrSwarmStatusPrompt,
+  buildHubLiveTelemetrySnapshot
+} from './synthesis-grounding.mjs';

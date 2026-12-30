@@ -173,7 +173,14 @@ import {
   detectRelatedProjectForConversation,
   classifyChatIntent,
   resolvePreferredBrainLead,
-  formatLiveSwarmStatusReply
+  formatLiveSwarmStatusReply,
+  SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE,
+  FINISHED_OR_INTERRUPTED_UPSTREAM_STATUSES,
+  evaluateSynthesisHardFailGate,
+  buildStrictEvidenceSynthesisMessages,
+  isSynthesisReportingSubtask,
+  isSystemOrSwarmStatusPrompt,
+  buildHubLiveTelemetrySnapshot
 } from './orchestrator/index.mjs';
 import { stripBrainUpdateDirectives } from './brain-evolver.mjs';
 
@@ -2592,7 +2599,8 @@ export class SwarmOrchestrator {
             engine: 'local-ai',
             model: plannerPick.node.activeModel || plannerPick.node.models?.[0] || '',
             prompt: decompPrompt,
-            pinEngine: true
+            pinEngine: true,
+            temperature: SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE
           });
           const raw = String(dRes?.reply || '');
           const m = raw.match(/\[[\s\S]*\]/);
@@ -3497,8 +3505,11 @@ export class SwarmOrchestrator {
     }
   }
 
-  async _callNodeAiCore({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], imageParts = [], signal = null, onDelta = null, pinEngine = false, deferLocalFallback = false, noRelay = false, think = undefined }) {
+  async _callNodeAiCore({ targetNodeId, engine = 'local-ai', model = '', messages = [], prompt = '', images = [], imageParts = [], signal = null, onDelta = null, pinEngine = false, deferLocalFallback = false, noRelay = false, think = undefined, temperature = undefined }) {
     const optThink = typeof think === 'boolean' ? think : undefined;
+    const optTemperature = (temperature !== undefined && temperature !== null && Number.isFinite(Number(temperature)))
+      ? Number(temperature)
+      : undefined;
     const cfg = this.getConfig();
     const resolved = this.resolveTarget(targetNodeId || cfg.nodeId, null);
     if (!resolved || (resolved.node?.viaHub && !resolved.baseUrl)) {
@@ -3523,7 +3534,8 @@ export class SwarmOrchestrator {
                 prompt,
                 from: 'hub-relay',
                 noRelay: true,
-                ...(optThink !== undefined ? { think: optThink } : {})
+                ...(optThink !== undefined ? { think: optThink } : {}),
+                ...(optTemperature !== undefined ? { temperature: optTemperature } : {})
               }),
               signal: signal || undefined
             },
@@ -3591,7 +3603,8 @@ export class SwarmOrchestrator {
           model,
           targetNodeId,
           workerNodeId: extTargetId,
-          signal
+          signal,
+          ...(optTemperature !== undefined ? { temperature: optTemperature } : {})
         });
         this.matrix?.recordChannelSignal(extTargetId, `api:${String(res.provider || 'external').toLowerCase()}`, { status: 'ok', engine: 'external-api', model: res.model });
         this.matrix?.recordChannelSignal(extTargetId, 'external-api', { status: 'ok', engine: 'external-api', model: res.model });
@@ -3759,6 +3772,7 @@ export class SwarmOrchestrator {
             resolved,
             model: useModel,
             messages: chatMessages,
+            ...(optTemperature !== undefined ? { temperature: optTemperature } : {}),
             timeoutMs: 320000
           });
           this.matrix?.endFlow(flowId, { status: 'done', model: `Basalt AI: ${data.model || useModel}` });
@@ -3771,7 +3785,7 @@ export class SwarmOrchestrator {
           const res = await fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model: useModel, temperature: 0.2, messages: chatMessages }),
+            body: JSON.stringify({ model: useModel, temperature: optTemperature ?? 0.2, messages: chatMessages }),
             signal: AbortSignal.timeout(320000)
           });
           const rawText = await res.text();
@@ -3840,6 +3854,7 @@ export class SwarmOrchestrator {
             resolved,
             model: useModel,
             messages: chatMessages,
+            ...(optTemperature !== undefined ? { temperature: optTemperature } : {}),
             timeoutMs: 620000
           });
           this.matrix?.endFlow(flowId, { status: 'done', model: `Magnitude AI: ${data.model || useModel}` });
@@ -3852,7 +3867,7 @@ export class SwarmOrchestrator {
           const res = await fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model: useModel, temperature: 0.2, messages: chatMessages }),
+            body: JSON.stringify({ model: useModel, temperature: optTemperature ?? 0.2, messages: chatMessages }),
             signal: AbortSignal.timeout(620000)
           });
           const rawText = await res.text();
@@ -3921,6 +3936,7 @@ export class SwarmOrchestrator {
             resolved,
             model: useModel,
             messages: chatMessages,
+            ...(optTemperature !== undefined ? { temperature: optTemperature } : {}),
             timeoutMs: 620000
           });
           this.matrix?.endFlow(flowId, { status: 'done', model: `GPT4All: ${data.model || useModel}` });
@@ -3933,7 +3949,7 @@ export class SwarmOrchestrator {
           const res = await fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model: useModel, temperature: 0.2, messages: chatMessages }),
+            body: JSON.stringify({ model: useModel, temperature: optTemperature ?? 0.2, messages: chatMessages }),
             signal: AbortSignal.timeout(620000)
           });
           const rawText = await res.text();
@@ -4002,6 +4018,7 @@ export class SwarmOrchestrator {
             resolved,
             model: useModel,
             messages: chatMessages,
+            ...(optTemperature !== undefined ? { temperature: optTemperature } : {}),
             timeoutMs: 620000
           });
           this.matrix?.endFlow(flowId, { status: 'done', model: `Unsloth Studio: ${data.model || useModel}` });
@@ -4014,7 +4031,7 @@ export class SwarmOrchestrator {
           const res = await fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model: useModel, temperature: 0.2, messages: chatMessages }),
+            body: JSON.stringify({ model: useModel, temperature: optTemperature ?? 0.2, messages: chatMessages }),
             signal: AbortSignal.timeout(620000)
           });
           const rawText = await res.text();
@@ -4104,6 +4121,7 @@ export class SwarmOrchestrator {
                 model: useModel,
                 availableModels: knownEngineModels,
                 messages: chatMessages,
+                ...(optTemperature !== undefined ? { temperature: optTemperature } : {}),
                 reasoning_effort: reasoningEffort,
                 think,
                 timeoutMs: 320000,
@@ -4117,6 +4135,7 @@ export class SwarmOrchestrator {
                 resolved,
                 model: useModel,
                 messages: chatMessages,
+                ...(optTemperature !== undefined ? { temperature: optTemperature } : {}),
                 reasoning_effort: reasoningEffort,
                 think,
                 timeoutMs: 320000
@@ -4129,6 +4148,7 @@ export class SwarmOrchestrator {
               model: useModel,
               availableModels: knownEngineModels,
               messages: chatMessages,
+              ...(optTemperature !== undefined ? { temperature: optTemperature } : {}),
               reasoning_effort: reasoningEffort,
               think,
               timeoutMs: 320000,
@@ -4199,6 +4219,7 @@ export class SwarmOrchestrator {
             resolved,
             model: useModel,
             messages: chatMessages,
+            ...(optTemperature !== undefined ? { temperature: optTemperature } : {}),
             timeoutMs: 320000
           });
           this.matrix?.endFlow(flowId, { status: 'done', model: `Strata AI: ${data.model || useModel}` });
@@ -4216,7 +4237,7 @@ export class SwarmOrchestrator {
           const res = await fetch(endpoint, {
             method: 'POST',
             headers,
-            body: JSON.stringify({ model: useModel, temperature: 0.2, messages: chatMessages }),
+            body: JSON.stringify({ model: useModel, temperature: optTemperature ?? 0.2, messages: chatMessages }),
             signal: AbortSignal.timeout(320000)
           });
           const rawText = await res.text();
@@ -4532,8 +4553,8 @@ export class SwarmOrchestrator {
                 const sw = await switcher.ensureRuntime(plan);
                 if (sw.ok) {
                   const reply = plan.engine === 'llama-server'
-                    ? await switcher.chatWithLlamaServer(chatMessages, { signal, onDelta })
-                    : await switcher.chatWithOpenAiRuntime(chatMessages, { baseUrl: sw.runtime.baseUrl, model: sw.runtime.model, signal, onDelta });
+                    ? await switcher.chatWithLlamaServer(chatMessages, { signal, onDelta, ...(optTemperature !== undefined ? { temperature: optTemperature } : {}) })
+                    : await switcher.chatWithOpenAiRuntime(chatMessages, { baseUrl: sw.runtime.baseUrl, model: sw.runtime.model, signal, onDelta, ...(optTemperature !== undefined ? { temperature: optTemperature } : {}) });
                   this.matrix?.endFlow(flowId, { status: 'done', model: sw.runtime.model });
                   return {
                     ok: true,
@@ -4571,7 +4592,7 @@ export class SwarmOrchestrator {
             }
           };
           try {
-            reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx: effectiveNumCtx, signal, onDelta, onMetrics, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
+            reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx: effectiveNumCtx, signal, onDelta, onMetrics, keepAlive: effectiveKeepAlive, ...(optTemperature !== undefined ? { temperature: optTemperature } : {}), ...(optThink !== undefined ? { think: optThink } : {}) });
           } catch (err) {
             if (err?.code === 'JOB_CANCELLED' || signal?.aborted) throw err;
             const errStr = String(err?.message || '');
@@ -4579,13 +4600,13 @@ export class SwarmOrchestrator {
               const fb = await resolveLiveOllamaFallback(`${cfg.ollamaUrl}/api/tags`, null, activeMod);
               if (!fb) throw err;
               activeMod = fb;
-              reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, fb, chatMessages, { numCtx: effectiveNumCtx, signal, onDelta, onMetrics, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
+              reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, fb, chatMessages, { numCtx: effectiveNumCtx, signal, onDelta, onMetrics, keepAlive: effectiveKeepAlive, ...(optTemperature !== undefined ? { temperature: optTemperature } : {}), ...(optThink !== undefined ? { think: optThink } : {}) });
             } else if (/out of memory|cuda|500|terminated|econnrefused|eof|socket hang up/i.test(errStr)) {
               try {
                 await this.localRuntimeSwitcher?.sleepAllLocalEngines?.('oom_auto_heal');
                 await new Promise((r) => setTimeout(r, 600));
                 const safeCtx = Math.min(Number(effectiveNumCtx) || 16384, 16384);
-                reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx: safeCtx, signal, onDelta, onMetrics, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) });
+                reply = await callOllamaChat(`${cfg.ollamaUrl}/api/chat`, null, activeMod, chatMessages, { numCtx: safeCtx, signal, onDelta, onMetrics, keepAlive: effectiveKeepAlive, ...(optTemperature !== undefined ? { temperature: optTemperature } : {}), ...(optThink !== undefined ? { think: optThink } : {}) });
               } catch (retryErr) {
                 if (retryErr?.code === 'JOB_CANCELLED' || signal?.aborted) throw retryErr;
                 try {
@@ -4622,7 +4643,7 @@ export class SwarmOrchestrator {
               stream: false,
               keep_alive: effectiveKeepAlive,
               ...(optThink !== undefined && isThinkingCapableOllamaModel(modelToRun) ? { think: optThink } : {}),
-              options: { num_ctx: dynamicNumCtx }
+              options: { num_ctx: dynamicNumCtx, ...(optTemperature !== undefined ? { temperature: optTemperature } : {}) }
             }),
             timeoutMs: 320000
           });
@@ -4639,7 +4660,7 @@ export class SwarmOrchestrator {
               this.peerAuthHeaders(resolved.peer),
               remoteMod,
               chatMessages,
-              { numCtx: dynamicNumCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) }
+              { numCtx: dynamicNumCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optTemperature !== undefined ? { temperature: optTemperature } : {}), ...(optThink !== undefined ? { think: optThink } : {}) }
             );
           } else {
             reply = await callPeerOllamaViaTunnel(remoteMod);
@@ -4662,7 +4683,7 @@ export class SwarmOrchestrator {
                   this.peerAuthHeaders(resolved.peer),
                   fb,
                   chatMessages,
-                  { numCtx: dynamicNumCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optThink !== undefined ? { think: optThink } : {}) }
+                  { numCtx: dynamicNumCtx, signal, onDelta, keepAlive: effectiveKeepAlive, ...(optTemperature !== undefined ? { temperature: optTemperature } : {}), ...(optThink !== undefined ? { think: optThink } : {}) }
                 )
               : await callPeerOllamaViaTunnel(fb);
           } else if (this.peerFetch && resolved.baseUrl) {
@@ -5334,7 +5355,8 @@ export class SwarmOrchestrator {
         onDownload,
         onDelta,
         localMemory: isShellDispatch ? null : this.localMemory,
-        memoryContext: isShellDispatch ? '' : undefined
+        memoryContext: isShellDispatch ? '' : undefined,
+        temperature: SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE
       });
     }
 
@@ -5716,13 +5738,37 @@ export class SwarmOrchestrator {
     }
   }
 
-  async _runBoundedSynthesis({ job, sub, roster = [], upstreamSubs = [], effectiveInstruction = '', timeoutMs = 55_000, signal = null } = {}) {
+  async _runBoundedSynthesis({ job, sub, roster = [], rawNodes = [], upstreamSubs = [], effectiveInstruction = '', timeoutMs = 55_000, signal = null } = {}) {
     const t0 = Date.now();
+    const gate = evaluateSynthesisHardFailGate(upstreamSubs, { instruction: job?.instruction || effectiveInstruction || sub?.instruction || '' });
+    if (gate.blocked) {
+      return {
+        ok: false,
+        hardFailGate: true,
+        errorCode: gate.code,
+        error: gate.reason,
+        output: gate.report,
+        model: 'hard-fail-gate',
+        patches: [],
+        commandOutputs: [],
+        durationMs: Date.now() - t0
+      };
+    }
+    const telemetrySnapshot = isSystemOrSwarmStatusPrompt(job?.instruction || effectiveInstruction || sub?.instruction || '')
+      ? buildHubLiveTelemetrySnapshot({
+          nodes: Array.isArray(rawNodes) ? rawNodes : [],
+          roster,
+          matrixSnapshot: this.matrix?.getSnapshot?.() || null,
+          activeJobs: (this.jobs || []).filter((j) => ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(j?.status))
+        })
+      : '';
+    const msgs = buildStrictEvidenceSynthesisMessages({
+      instruction: job?.instruction || '',
+      subInstruction: effectiveInstruction || sub?.instruction || '',
+      upstreamSubs,
+      telemetrySnapshot
+    });
     const rawBlock = buildVerbatimShellSynthesis(upstreamSubs);
-    const msgs = [
-      { role: 'system', content: 'Tổng hợp trung thực kết quả các bước bên dưới, giữ nguyên mã exit và nội dung lỗi nếu có. KHÔNG bịa đặt.' },
-      { role: 'user', content: `${effectiveInstruction || sub?.instruction || ''}\n\n${rawBlock}` }
-    ];
     const runBounded = async (engine, targetNodeId, model, limitMs) => {
       const ctrl = new AbortController();
       const onParent = () => ctrl.abort(signal?.reason || new Error('ABORTED'));
@@ -5733,7 +5779,16 @@ export class SwarmOrchestrator {
       let timer = null;
       try {
         return await Promise.race([
-          this.callNodeAi({ targetNodeId, engine, model, messages: msgs, prompt: msgs[1].content, signal: ctrl.signal, noFailover: true }),
+          this.callNodeAi({
+            targetNodeId,
+            engine,
+            model,
+            messages: msgs,
+            prompt: msgs[1].content,
+            temperature: SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE,
+            signal: ctrl.signal,
+            noFailover: true
+          }),
           new Promise((_, reject) => {
             timer = setTimeout(() => {
               const e = new Error(`Synthesis timeout sau ${limitMs}ms`);
@@ -6012,7 +6067,8 @@ export class SwarmOrchestrator {
   }
 
   // Escalate automatically across ALL channels (External API <-> CLI Rotation <-> Healthy Local Ollama/Strata <-> Web AI Bridge)
-  async escalateFromLocalAi({ job, roster = [], messages = [], prompt = '', images = [], imageParts = [], reason = '', failedEngine = 'local-ai', bridgeOnly = true, signal = null, onDelta = null } = {}) {
+  async escalateFromLocalAi({ job, roster = [], messages = [], prompt = '', images = [], imageParts = [], reason = '', failedEngine = 'local-ai', bridgeOnly = true, signal = null, onDelta = null, temperature = undefined } = {}) {
+    const optTempSpread = (typeof temperature === 'number' && Number.isFinite(temperature)) ? { temperature } : {};
     const failedEngNorm = String(failedEngine || '').toLowerCase();
     const isCliFailed = CLI_ENGINE_SET.has(failedEngNorm);
     if (!isCliFailed && job?.intent?.wantsLocalPrivacy) return { escalated: false, attemptedFailures: [] };
@@ -6047,7 +6103,8 @@ export class SwarmOrchestrator {
           images: escImages,
           imageParts: escImageParts,
           signal,
-          onDelta
+          onDelta,
+          ...optTempSpread
         });
         if (res?.reply) {
           this.postBusMessage({
@@ -6085,7 +6142,8 @@ export class SwarmOrchestrator {
             images: escImages,
             imageParts: escImageParts,
             deferLocalFallback: true,
-            signal
+            signal,
+            ...optTempSpread
           });
           if (res?.ok && res?.reply) {
             this.postBusMessage({
@@ -6122,7 +6180,8 @@ export class SwarmOrchestrator {
             images: escImages,
             imageParts: escImageParts,
             signal,
-            onDelta
+            onDelta,
+            ...optTempSpread
           });
           if (res?.reply) {
             return {
@@ -6147,7 +6206,8 @@ export class SwarmOrchestrator {
             images: escImages,
             imageParts: escImageParts,
             signal,
-            onDelta
+            onDelta,
+            ...optTempSpread
           });
           if (res?.reply) {
             return {
@@ -6172,7 +6232,8 @@ export class SwarmOrchestrator {
             images: escImages,
             imageParts: escImageParts,
             signal,
-            onDelta
+            onDelta,
+            ...optTempSpread
           });
           if (res?.reply) {
             return {
@@ -6207,7 +6268,8 @@ export class SwarmOrchestrator {
             images: escImages,
             imageParts: escImageParts,
             signal,
-            onDelta
+            onDelta,
+            ...optTempSpread
           });
           if (res?.reply) {
             return {
@@ -7217,6 +7279,16 @@ export class SwarmOrchestrator {
         meta: { status: job.status, steps: job.progressSteps }
       });
 
+      const isStatusPrompt = isSystemOrSwarmStatusPrompt(job.instruction);
+      const liveTelemetryHint = isStatusPrompt
+        ? buildHubLiveTelemetrySnapshot({
+            nodes: Array.isArray(rawNodes) ? rawNodes : [],
+            roster,
+            matrixSnapshot: this.matrix?.getSnapshot?.() || null,
+            activeJobs: (this.jobs || []).filter((j) => ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(j?.status))
+          })
+        : '';
+      const directTempSpread = isStatusPrompt ? { temperature: SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE } : {};
       let lastStreamPushAt = 0;
       const directSystemPrompt = buildDirectSystemPrompt({
         nodeName: job.leadAi.nodeName,
@@ -7232,7 +7304,8 @@ export class SwarmOrchestrator {
         authOtpHint,
         incidentHint,
         skillsRulesHint,
-        memoryHint
+        memoryHint,
+        liveTelemetryHint
       });
       const directMessages = [
         { role: 'system', content: directSystemPrompt },
@@ -7280,7 +7353,8 @@ export class SwarmOrchestrator {
           failedEngine: job.leadAi.engine,
           bridgeOnly: true,
           signal: jobAbort?.signal || null,
-          onDelta: () => this.touchJobActivity(job)
+          onDelta: () => this.touchJobActivity(job),
+          ...directTempSpread
         }).catch(() => null);
         if (proOut?.escalated && proOut.res?.reply) {
           job.escalatedFrom = { ...job.leadAi, reason: proactiveEsc.reason };
@@ -7334,7 +7408,8 @@ export class SwarmOrchestrator {
               }
             },
             messages: [...directMessages, { role: 'user', content: directUserPrompt }],
-            prompt: directUserPrompt
+            prompt: directUserPrompt,
+            ...directTempSpread
           });
         } catch (err) {
           if (err?.code === 'JOB_CANCELLED' || jobAbort?.signal?.aborted) throw err;
@@ -7880,28 +7955,53 @@ export class SwarmOrchestrator {
           });
 
           const partials = mr.results.filter((r) => r.ok).map((r) => `### ${r.task.title}\n${r.output}`).join('\n\n');
-          const failureContext = mr.failed > 0
-            ? `\n\nDANH SÁCH PHẦN LỖI (${mr.failed}/${mr.total}):\n${mr.failures.map((f) => `- ${f.title || f.id}: ${f.error}${f.failoverTrail ? ` [${f.failoverTrail}]` : ''}`).join('\n')}`
-            : '';
+          const mrEvidenceItems = mr.results.map((r) => ({
+            id: r.task.id,
+            title: r.task.title,
+            targetNodeName: r.nodeName || '',
+            engine: r.engine || (canUseApiMr ? 'auto' : 'local-ai'),
+            model: r.model || '',
+            status: r.ok ? 'done' : 'error',
+            exitCode: r.ok ? 0 : 1,
+            stdout: r.ok ? String(r.output || '') : '',
+            stderr: String(r.error || ''),
+            output: String(r.output || ''),
+            error: String(r.error || '')
+          }));
+          const mrGate = evaluateSynthesisHardFailGate(mrEvidenceItems, { instruction: job.instruction });
           let finalText = mr.summary;
-          if (mr.succeeded > 0) {
+          if (mrGate.blocked) {
+            finalText = mrGate.report;
+          } else if (mr.succeeded > 0) {
             try {
               const lead = job.leadAi;
+              const mrTelemetry = isSystemOrSwarmStatusPrompt(job.instruction)
+                ? buildHubLiveTelemetrySnapshot({
+                    nodes: Array.isArray(rawNodes) ? rawNodes : [],
+                    roster,
+                    matrixSnapshot: this.matrix?.getSnapshot?.() || null,
+                    activeJobs: (this.jobs || []).filter((j) => ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(j?.status))
+                  })
+                : '';
+              const mrMsgs = buildStrictEvidenceSynthesisMessages({
+                instruction: job.instruction,
+                upstreamSubs: mrEvidenceItems,
+                telemetrySnapshot: mrTelemetry
+              });
               const synth = await this.callNodeAi({
                 targetNodeId: lead.nodeId,
                 engine: lead.engine,
                 model: lead.model,
+                temperature: SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE,
                 signal: jobAbort?.signal || null,
                 onDelta: () => this.touchJobActivity(job),
-                messages: [
-                  { role: 'system', content: 'Bạn là AI tổng hợp của TunLink. Gộp các kết quả thành một câu trả lời hoàn chỉnh, loại bỏ trùng lặp, giữ chi tiết kỹ thuật quan trọng. TUYỆT ĐỐI KHÔNG kết luận hệ thống ổn định hoặc hoàn thành toàn bộ khi có phần lỗi.' },
-                  { role: 'user', content: `Yêu cầu gốc:\n${job.instruction}\n\nKết quả từng phần:\n${partials}${failureContext}\n\nHãy tổng hợp thành câu trả lời cuối trung thực.` }
-                ],
-                prompt: `Tổng hợp kết quả map-reduce cho yêu cầu: ${job.instruction.slice(0, 400)}`
+                messages: mrMsgs,
+                prompt: mrMsgs[1].content
               });
               if (synth?.reply) finalText = synth.reply;
             } catch {}
           }
+          void partials;
 
           const mrAllFailed = mr.total > 0 && mr.failed >= mr.total;
           const mrFinalStatus = mrAllFailed ? 'error' : (mr.failed > 0 ? 'warning' : 'done');
@@ -8104,8 +8204,17 @@ export class SwarmOrchestrator {
       .join('\n');
 
     const plannerProjectContextHint = this._getProjectContextBlock(job, 2800);
+    const plannerLiveTelemetry = isSystemOrSwarmStatusPrompt(job.instruction)
+      ? buildHubLiveTelemetrySnapshot({
+          nodes: Array.isArray(rawNodes) ? rawNodes : [],
+          roster,
+          matrixSnapshot: this.matrix?.getSnapshot?.() || null,
+          activeJobs: (this.jobs || []).filter((j) => ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(j?.status))
+        })
+      : '';
     const plannerUser = [
       `Yêu cầu của người dùng:\n${job.instruction}`,
+      plannerLiveTelemetry ? `\n${plannerLiveTelemetry}` : '',
       plannerProjectContextHint ? `\n${plannerProjectContextHint}` : '',
       recentTurns.length > 0 ? `\nNgữ cảnh hội thoại gần nhất (${recentTurns.length} tin):\n${recentTurns.join('\n')}` : '',
       `\nWorkflow áp dụng: ${wf.presetName} (mode=${wf.hardwarePolicy?.mode || 'auto'}, maxParallel=${wf.hardwarePolicy?.maxParallelTotal || 4}, maxPerGpu=${wf.hardwarePolicy?.maxParallelPerGpuNode || 1}, fileLocking=${wf.fileLocking !== false})`,
@@ -8196,7 +8305,8 @@ export class SwarmOrchestrator {
           prompt: plannerUser,
           reason: planEscDecision.reason,
           failedEngine: job.leadAi.engine,
-          bridgeOnly: true
+          bridgeOnly: true,
+          temperature: SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE
         });
         if (smartPlanEsc.escalated && smartPlanEsc.res && extractJsonObject(smartPlanEsc.res.reply || '')) {
           job.plannerEscalated = {
@@ -8242,6 +8352,7 @@ export class SwarmOrchestrator {
           wantsLocalPrivacy: Boolean(job.intent?.wantsLocalPrivacy),
           images: jobImages,
           imageParts: jobImageParts,
+          temperature: SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE,
           signal: jobAbort?.signal || null,
           onDelta: emitPlanDelta,
           messages: [
@@ -8266,6 +8377,7 @@ export class SwarmOrchestrator {
           reason: err.message,
           failedEngine: job.leadAi.engine,
           bridgeOnly: true,
+          temperature: SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE,
           signal: jobAbort?.signal || null,
           onDelta: () => this.touchJobActivity(job)
         });
@@ -8293,6 +8405,7 @@ export class SwarmOrchestrator {
               targetNodeId: fallbackNode.nodeId,
               engine: 'local-ai',
               model: fbModel,
+              temperature: SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE,
               messages: [
                 { role: 'system', content: plannerSystem },
                 { role: 'user', content: plannerUser }
@@ -8317,7 +8430,8 @@ export class SwarmOrchestrator {
           ],
           prompt: plannerUser,
           reason: planCheck.reason || 'Kế hoạch JSON từ Local AI bị cắt',
-          bridgeOnly: true
+          bridgeOnly: true,
+          temperature: SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE
         });
         if (escPlan2.escalated && escPlan2.res?.reply) {
           job.leadAi = { nodeId: escPlan2.res.nodeId, nodeName: escPlan2.res.nodeName, engine: escPlan2.res.engine, model: escPlan2.res.model };
@@ -8343,6 +8457,7 @@ export class SwarmOrchestrator {
             targetNodeId: job.leadAi.nodeId,
             engine: job.leadAi.engine,
             model: job.leadAi.model,
+            temperature: SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE,
             signal: jobAbort?.signal || null,
             messages: [
               { role: 'system', content: plannerSystem },
@@ -8921,12 +9036,11 @@ export class SwarmOrchestrator {
 
               const subProjectPath = (sub.targetNodeId === job.hostNodeId || (!job.hostNodeId && cfg.nodeId === sub.targetNodeId)) ? (job.projectPath || '') : '';
               const depIdSet = new Set(Array.isArray(sub.deps) ? sub.deps.map((d) => String(d)) : []);
-              const upstreamStatusSet = new Set(['done', 'warning', 'error', 'failed']);
+              const upstreamStatusSet = FINISHED_OR_INTERRUPTED_UPSTREAM_STATUSES;
               const completedUpstreamSubs = (job.subtasks || []).filter((u) => (
                 u && u.id !== sub.id
-                && upstreamStatusSet.has(String(u.status || ''))
+                && upstreamStatusSet.has(String(u.status || '').toLowerCase())
                 && (depIdSet.has(String(u.id)) || (u.waveIndex || 1) < (sub.waveIndex || 1))
-                && (u.status === 'error' || u.status === 'failed' || u.output || u.stdout || u.stderr || u.error || (Array.isArray(u.commandOutputs) && u.commandOutputs.length > 0))
               ));
               let workerRes;
               if (isVerbatimShellSynthesis(sub, completedUpstreamSubs)) {
@@ -8938,11 +9052,12 @@ export class SwarmOrchestrator {
                   commandOutputs: [],
                   durationMs: 1
                 };
-              } else if (isPureSynthesisSubtask(sub, completedUpstreamSubs)) {
+              } else if (isPureSynthesisSubtask(sub, completedUpstreamSubs) || isSynthesisReportingSubtask(sub, completedUpstreamSubs)) {
                 workerRes = await this._runBoundedSynthesis({
                   job,
                   sub,
                   roster,
+                  rawNodes,
                   upstreamSubs: completedUpstreamSubs,
                   effectiveInstruction,
                   timeoutMs: Number(process.env.TUNLINK_SYNTHESIS_TIMEOUT_MS) || 55_000,
@@ -8986,7 +9101,7 @@ export class SwarmOrchestrator {
                 });
               }
 
-              if (sub.engine !== 'local-ai' && !isShellExecutionSubtask(sub) && isCliOrShellFailoverEligible(sub.engine, workerRes)) {
+              if (!workerRes?.hardFailGate && sub.engine !== 'local-ai' && !isShellExecutionSubtask(sub) && isCliOrShellFailoverEligible(sub.engine, workerRes)) {
                 const prevEngine = sub.engine;
                 const failReason = String(workerRes?.error || workerRes?.output || 'CLI hết quota/lỗi').slice(0, 160);
                 const recovered = await this._failoverWorkerSubtask({
@@ -9012,7 +9127,7 @@ export class SwarmOrchestrator {
                 }
               }
 
-              if (sub.engine === 'local-ai') {
+              if (!workerRes?.hardFailGate && sub.engine === 'local-ai') {
                 const subCheck = isLocalAiFailureOrInadequate(workerRes?.output || '', null, { instruction: effectiveInstruction });
                 const needsEsc = workerRes.ok === false || subCheck.inadequate || hasPlaceholderOrMissingTool(workerRes?.output || '');
                 if (needsEsc && !job.intent?.wantsLocalPrivacy && this.aiPool?.vault?.rotation?.autoEscalateLocalToApi !== false) {
@@ -9052,6 +9167,11 @@ export class SwarmOrchestrator {
               }
 
               sub.output = workerRes.output || '(Hoàn tất)';
+              if (workerRes.hardFailGate) {
+                sub.model = workerRes.model || 'hard-fail-gate';
+                sub.errorCode = workerRes.errorCode || 'SYNTHESIS_HARD_FAIL_GATE';
+                sub.hardFailGate = true;
+              }
               sub.commandOutputs = Array.isArray(workerRes.commandOutputs) ? workerRes.commandOutputs : [];
               sub.exitCode = typeof workerRes.exitCode === 'number'
                 ? workerRes.exitCode
@@ -9204,7 +9324,7 @@ export class SwarmOrchestrator {
                   source: 'swarm-worker'
                 });
               } catch {}
-              if (sub.status === 'error') {
+              if (sub.status === 'error' && !workerRes?.hardFailGate) {
                 const healOutcome = await tryHeal(sub.error || sub.output || workerRes?.error, { workerRes, rawOutput: rawOutputBeforeGate });
                 if (healOutcome === true) continue;
               }
@@ -9303,7 +9423,7 @@ export class SwarmOrchestrator {
                   sub.retriedFrom = sub.retriedFrom || sub.targetNodeName;
                   sub.targetNodeId = nextNode.nodeId;
                   sub.targetNodeName = nextNode.nodeName;
-                  if (sub.engine === 'local-ai') {
+                  if (!workerRes?.hardFailGate && sub.engine === 'local-ai') {
                     const pickedRetry = Array.isArray(nextNode.models) && nextNode.models.length > 0
                       ? pickBestModelForTask(effectiveInstruction, nextNode.models, nextNode.activeModel)
                       : null;
@@ -9346,7 +9466,9 @@ export class SwarmOrchestrator {
                 }
               }
 
-              sub.status = 'error';
+              const isInterruptedErr = err?.name === 'AbortError' || err?.code === 'ABORT_ERR' || err?.code === 'JOB_CANCELLED' || err?.code === 'SUBTASK_INTERRUPTED';
+              sub.status = isInterruptedErr ? 'interrupted' : 'error';
+              if (isInterruptedErr) sub.interrupted = true;
               sub.exitCode = typeof err.exitCode === 'number' ? err.exitCode : (typeof sub.exitCode === 'number' && sub.exitCode !== 0 ? sub.exitCode : 1);
               sub.stdout = sub.stdout || String(err.stdout || '');
               sub.stderr = sub.stderr || String(err.stderr || err.message || '');
@@ -9415,6 +9537,7 @@ export class SwarmOrchestrator {
           targetNodeId: job.leadAi.nodeId,
           engine: job.leadAi.engine,
           model: job.leadAi.model,
+          temperature: SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE,
           messages: [
             {
               role: 'system',
@@ -9519,9 +9642,10 @@ export class SwarmOrchestrator {
       return;
     }
 
+    const isFailOrInt = (st) => ['error', 'failed', 'interrupted', 'cancelled', 'canceled', 'aborted', 'timeout', 'timed_out'].includes(String(st || '').toLowerCase());
     const doneCount = job.subtasks.filter((s) => s.status === 'done').length;
     const warnCount = job.subtasks.filter((s) => s.status === 'warning').length;
-    const errCount = job.subtasks.filter((s) => s.status === 'error' || s.status === 'failed').length;
+    const errCount = job.subtasks.filter((s) => isFailOrInt(s?.status)).length;
     const hasAllFailed = job.subtasks.length > 0 && doneCount === 0 && warnCount === 0;
     const hasPartialOrWarn = errCount > 0 || warnCount > 0 || verifyFailed || (job.blockedVerifySubtasks?.length > 0) || (Array.isArray(job.rejectedPatches) && job.rejectedPatches.length > 0);
     const finalStatus = hasAllFailed ? 'error' : (hasPartialOrWarn ? 'warning' : 'done');
@@ -9594,7 +9718,7 @@ export class SwarmOrchestrator {
       lines.push('', `🧪 **Kiểm tra:**\n\`\`\`\n${job.verifyOutput.slice(0, 800)}\n\`\`\``);
     }
 
-    const failedSubs = (job.subtasks || []).filter((s) => s && s.status === 'error');
+    const failedSubs = (job.subtasks || []).filter((s) => s && ['error', 'failed', 'interrupted', 'cancelled', 'canceled', 'aborted', 'timeout', 'timed_out'].includes(String(s.status || '').toLowerCase()));
     const failedCmds = (job.subtasks || []).flatMap((s) => (
       Array.isArray(s?.commandOutputs)
         ? s.commandOutputs.filter((c) => c && Number(c.exitCode) !== 0).map((c) => ({ command: c.command, exitCode: c.exitCode, output: c.output }))

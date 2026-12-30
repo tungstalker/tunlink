@@ -19,7 +19,8 @@ export function buildDirectSystemPrompt({
   authOtpHint = '',
   incidentHint = '',
   skillsRulesHint = '',
-  memoryHint = ''
+  memoryHint = '',
+  liveTelemetryHint = ''
 } = {}) {
   const dateTimeCtx = formatCurrentDateTimeContext();
   const baseLine = `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${nodeName}. ${dateTimeCtx.promptLine} Trả lời ngắn gọn, rõ ràng bằng tiếng Việt. TUYỆT ĐỐI không làm qua loa, không bỏ sót ý, không viết placeholder kiểu '// ... phần còn lại', và không báo hoàn thành nếu chưa đưa đủ kết quả thực tế.`;
@@ -32,15 +33,16 @@ export function buildDirectSystemPrompt({
     const compactIdentity = identityHotHeader ? String(identityHotHeader).slice(0, 1000) : '';
     const compactMem = memoryHint ? String(memoryHint).slice(0, 1600) : '';
     const compactSkills = skillsRulesHint ? String(skillsRulesHint).slice(0, 600) : '';
-    const parts = [compactIdentity, baseLine, compactSkills, compactMem].filter(Boolean);
-    const joined = parts.join('\n\n');
-    return joined.length <= 4000 ? joined : `${joined.slice(0, 3997)}...`;
+    const baseParts = [compactIdentity, baseLine, compactSkills, compactMem].filter(Boolean).join('\n\n');
+    const trimmedBase = baseParts.length <= 4000 ? baseParts : `${baseParts.slice(0, 3997)}...`;
+    return liveTelemetryHint ? `${trimmedBase}\n\n${liveTelemetryHint}` : trimmedBase;
   }
 
   if (projectId || category === 'coding') {
     const parts = [
       identityHotHeader,
       baseLine,
+      liveTelemetryHint,
       projectContextHint,
       skillsRulesHint,
       memoryHint,
@@ -57,6 +59,7 @@ export function buildDirectSystemPrompt({
   return [
     identityHotHeader,
     baseLine,
+    liveTelemetryHint,
     projectContextHint,
     cloudHint,
     vmHint,

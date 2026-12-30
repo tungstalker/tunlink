@@ -366,22 +366,22 @@ describe('P1: FAILED subtask stdout/stderr handoff to synthesis & parent status 
     assert.match(verbatim, /ERR_PERMISSION_DENIED/);
   });
 
-  it('step 4 (qwen4:35b-a3b) receives full stdout/stderr of failed sub-1..3 and parent job finishes as warning (not running)', async () => {
+  it('Case A: hard fail gate skips LLM synthesis when all sub-1..3 fail; Case B: partial failure passes <verified_tool_output> at temperature=0.1', async () => {
     const tmpDir = makeTempDir();
     try {
       const swarm = makeTestSwarm({ dataDir: tmpDir });
-      let synthesisUserPrompt = '';
+      let synthesisCalls = 0;
       swarm.callNodeAi = async ({ messages, prompt }) => {
         const userTxt = String(prompt || messages?.find((m) => m.role === 'user')?.content || '');
-        if (userTxt.includes('=== BẢNG GIAO TIẾP SWARM ===') || userTxt.includes('STDERR:')) {
-          synthesisUserPrompt = userTxt;
+        if (userTxt.includes('<verified_tool_output>') || userTxt.includes('=== BẢNG GIAO TIẾP SWARM ===') || userTxt.includes('STDERR:')) {
+          synthesisCalls += 1;
           return {
             ok: true,
             nodeId: 'node-host',
             nodeName: 'host-linux',
             engine: 'local-ai',
             model: 'qwen4:35b-a3b',
-            reply: 'Đã tổng hợp 3 lỗi thực tế từ sub-1..3.'
+            reply: 'SHOULD_NOT_BE_CALLED'
           };
         }
         return {
@@ -424,16 +424,84 @@ describe('P1: FAILED subtask stdout/stderr handoff to synthesis & parent status 
       const { job } = await swarm.submitChatRequest({ text: 'Run 3 checks and summarize', mode: 'swarm' });
       await waitForJobTerminal(swarm, job);
 
-      assert.ok(synthesisUserPrompt.length > 0, 'Step 4 synthesis prompt must not be empty');
-      for (const expected of ['127', 'STDOUT_STEP_1', 'STDERR_STEP_1_NOT_FOUND', 'STDOUT_STEP_2', 'STDERR_STEP_2_SYNTAX', '13', 'STDOUT_STEP_3', 'STDERR_STEP_3_EACCES']) {
-        assert.ok(synthesisUserPrompt.includes(expected), `Synthesis prompt missing "${expected}"`);
-      }
-
+      assert.equal(synthesisCalls, 0, 'Hard Fail Gate must skip LLM synthesis when all subtasks fail');
       const sub4 = job.subtasks.find((s) => s.id === 'sub-4');
-      assert.equal(sub4.status, 'done');
-      assert.equal(job.status, 'warning');
+      assert.equal(sub4.status, 'error');
+      assert.equal(sub4.model, 'hard-fail-gate');
+      for (const expected of ['127', 'STDERR_STEP_1_NOT_FOUND', '2', 'STDERR_STEP_2_SYNTAX', '13', 'STDERR_STEP_3_EACCES']) {
+        assert.ok(sub4.output.includes(expected), `Deterministic report missing "${expected}"`);
+        assert.ok(job.finalSummary.includes(expected), `Final summary missing "${expected}"`);
+      }
+      assert.equal(job.status, 'error');
       assert.ok(job.finishedAt);
       assert.equal(swarm.activeJobIds.has(job.id), false);
+
+      // Case B: partial success — step 4 LLM synthesis IS invoked with <verified_tool_output> & temperature=0.1
+      let synthesisUserPrompt = '';
+      let synthesisTemp;
+      swarm.callNodeAi = async ({ messages, prompt, temperature }) => {
+        const userTxt = String(prompt || messages?.find((m) => m.role === 'user')?.content || '');
+        if (userTxt.includes('<verified_tool_output>')) {
+          synthesisUserPrompt = userTxt;
+          synthesisTemp = temperature;
+          return {
+            ok: true,
+            nodeId: 'node-host',
+            nodeName: 'host-linux',
+            engine: 'local-ai',
+            model: 'qwen4:35b-a3b',
+            reply: 'Đã tổng hợp trung thực sub-1 thành công và sub-2 lỗi.'
+          };
+        }
+        return {
+          ok: true,
+          nodeId: 'node-host',
+          nodeName: 'host-linux',
+          engine: 'local-ai',
+          model: 'qwen4:35b-a3b',
+          reply: JSON.stringify({
+            mode: 'delegate',
+            planSummary: 'Partial shell checks then synthesize',
+            subtasks: [
+              { id: 'sub-1', type: 'shell_command', title: 'Step 1', role: 'tester', deps: [], targetNodeId: 'node-host', engine: 'shell', command: 'check_ok' },
+              { id: 'sub-2', type: 'shell_command', title: 'Step 2', role: 'tester', deps: [], targetNodeId: 'node-host', engine: 'shell', command: 'check_two' },
+              { id: 'sub-3', type: 'text_qa', title: 'Tổng hợp báo cáo', role: 'reviewer', deps: ['sub-1', 'sub-2'], targetNodeId: 'node-host', engine: 'local-ai', model: 'qwen4:35b-a3b', instruction: 'Tổng hợp trung thực sub-1 và sub-2' }
+            ]
+          })
+        };
+      };
+      swarm.dispatchWorkerSubtask = async ({ command }) => {
+        if (command === 'check_ok') {
+          return {
+            ok: true,
+            exitCode: 0,
+            stdout: 'STDOUT_STEP_1',
+            stderr: '',
+            output: 'STDOUT_STEP_1',
+            commandOutputs: [{ command, exitCode: 0, stdout: 'STDOUT_STEP_1', stderr: '', output: 'STDOUT_STEP_1' }]
+          };
+        }
+        return {
+          ok: false,
+          exitCode: 2,
+          stdout: '',
+          stderr: 'STDERR_STEP_2_SYNTAX',
+          output: '',
+          error: 'STDERR_STEP_2_SYNTAX',
+          commandOutputs: [{ command, exitCode: 2, stdout: '', stderr: 'STDERR_STEP_2_SYNTAX', output: '' }]
+        };
+      };
+
+      const { job: partialJob } = await swarm.submitChatRequest({ text: 'Run 2 checks and summarize', mode: 'swarm' });
+      await waitForJobTerminal(swarm, partialJob);
+
+      assert.equal(synthesisTemp, 0.1);
+      for (const expected of ['<verified_tool_output>', 'STDOUT_STEP_1', 'status="FAILED"', 'exitCode="2"', 'STDERR_STEP_2_SYNTAX']) {
+        assert.ok(synthesisUserPrompt.includes(expected), `Partial synthesis prompt missing "${expected}"`);
+      }
+      assert.equal(partialJob.subtasks.find((s) => s.id === 'sub-3').status, 'done');
+      assert.equal(partialJob.status, 'warning');
+      assert.equal(swarm.activeJobIds.has(partialJob.id), false);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

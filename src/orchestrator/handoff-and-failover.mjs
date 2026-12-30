@@ -1,8 +1,15 @@
 import { isShellEngine, resolvePureShellCommand } from '../swarm-stability-guards.mjs';
+import {
+  FINISHED_OR_INTERRUPTED_UPSTREAM_STATUSES,
+  normalizeSubtaskEvidenceStatus,
+  formatVerifiedToolOutputBlock,
+  isSystemOrSwarmStatusPrompt,
+  buildHubLiveTelemetrySnapshot
+} from './synthesis-grounding.mjs';
 
 export { isShellEngine, resolvePureShellCommand };
 
-const FINISHED_UPSTREAM_STATUSES = new Set(['done', 'warning', 'error', 'failed']);
+const FINISHED_UPSTREAM_STATUSES = FINISHED_OR_INTERRUPTED_UPSTREAM_STATUSES;
 
 export function prepareSubtaskExecutionInput(sub = {}, ctx = {}) {
   if (isShellEngine(sub)) {
@@ -78,8 +85,8 @@ export function buildInterAiHandoffBlock(job, sub, subById, roster = []) {
   }
 
   const handoffLines = completedUpstream.map((u) => {
-    const isFailed = u.status === 'error' || u.status === 'failed';
-    const statusLabel = isFailed ? 'FAILED' : (u.status === 'warning' ? 'WARNING' : 'DONE');
+    const statusLabel = normalizeSubtaskEvidenceStatus(u);
+    const isFailed = statusLabel === 'FAILED' || statusLabel === 'INTERRUPTED';
     const filesTag = (u.modifiedFiles || []).length > 0 ? ` | Files: ${u.modifiedFiles.join(', ')}` : '';
     const dlTag = (u.downloads || []).length > 0
       ? ` | Downloads: ${u.downloads.map((d) => `${d.label || d.path} (${d.status})`).join(', ')}`
@@ -117,14 +124,22 @@ export function buildInterAiHandoffBlock(job, sub, subById, roster = []) {
     return `### [${u.id}] ${u.title} [${statusLabel}] (${u.targetNodeName} • ${u.model || u.engine}${filesTag}${dlTag})\n${noteBody}`;
   });
 
+  const verifiedBlock = completedUpstream.length > 0
+    ? `${formatVerifiedToolOutputBlock(completedUpstream)}\nCHỈ trích dẫn thông số có thật bên trong <verified_tool_output>; cấm suy đoán hoặc bịa thông số khi subtask FAILED/INTERRUPTED/stdout rỗng.`
+    : '';
+  const liveTelemetryBlock = (isSystemOrSwarmStatusPrompt(job?.instruction) && Array.isArray(roster) && roster.length > 0)
+    ? buildHubLiveTelemetrySnapshot({ roster })
+    : '';
+
   return [
     '=== BẢNG GIAO TIẾP SWARM (HIỂU NHAU GIỮA CÁC AI) ===',
     `Yêu cầu gốc của người dùng: ${String(job?.instruction || '').slice(0, 600)}`,
     job?.planSummary ? `Mục tiêu tổng thể: ${job.planSummary}` : '',
     `Máy & Model hiện tại bạn đang chạy: ${sub?.targetNodeName || ''} (${sub?.model || sub?.engine || 'local-ai'})`,
     peerSummary ? `Các máy AI đồng đội trong mạng:\n${peerSummary}` : '',
+    liveTelemetryBlock,
     handoffLines.length > 0
-      ? `Ngữ cảnh bàn giao từ các bước trước (gồm cả bước FAILED kèm exitCode/stdout/stderr — hãy báo cáo trung thực, không bịa đặt):\n${handoffLines.join('\n\n')}`
+      ? `Ngữ cảnh bàn giao từ các bước trước (gồm cả bước FAILED/INTERRUPTED kèm exitCode/stdout/stderr — hãy báo cáo trung thực, không bịa đặt):\n${handoffLines.join('\n\n')}\n\n${verifiedBlock}`
       : 'Đây là bước khởi đầu — hãy thực thi rõ ràng và ghi tóm tắt kết quả + handoffNote nếu có bước sau.'
   ].filter(Boolean).join('\n\n');
 }

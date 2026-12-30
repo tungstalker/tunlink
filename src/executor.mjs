@@ -1814,8 +1814,10 @@ export async function runIsolatedWorkerSubtask({
   imageParts = [],
   numCtx = 0,
   deferLocalFallback = false,
-  _cliRunner = null
+  _cliRunner = null,
+  temperature = 0.1
 }) {
+  const toolTemperature = (typeof temperature === 'number' && Number.isFinite(temperature)) ? temperature : 0.1;
   // Chuẩn hoá model về STRING trước khi gửi AI Hub/Ollama (AI Hub Go chỉ nhận string, không nhận object).
   model = coerceModelName(model);
 
@@ -2130,8 +2132,8 @@ export async function runIsolatedWorkerSubtask({
       }
       await runApiWorkerPrompt(async (msgs) => {
         const r = callExternalApiFn
-          ? await callExternalApiFn({ messages: msgs, imageParts, model, workerNodeId: effectiveNodeId })
-          : await aiPool.callExternalApi({ messages: msgs, imageParts, model, workerNodeId: effectiveNodeId });
+          ? await callExternalApiFn({ messages: msgs, imageParts, model, workerNodeId: effectiveNodeId, temperature: toolTemperature })
+          : await aiPool.callExternalApi({ messages: msgs, imageParts, model, workerNodeId: effectiveNodeId, temperature: toolTemperature });
         resolvedModel = `${r.providerName || r.provider}: ${r.model}`;
         logs.push(`☁️ External API: ${resolvedModel} (~${r.estTokens || 0} tok)`);
         return r.reply;
@@ -2171,7 +2173,7 @@ export async function runIsolatedWorkerSubtask({
       };
       try {
         await runApiWorkerPrompt(
-          (msgs) => callOllamaChatGuarded(`${config.ollamaUrl}/api/chat`, null, useModel, msgs, { numCtx: config?.ollamaNumCtx || 0, onDelta: forwardLocalDelta, probeTimeoutMs: 5000 }),
+          (msgs) => callOllamaChatGuarded(`${config.ollamaUrl}/api/chat`, null, useModel, msgs, { numCtx: config?.ollamaNumCtx || 0, temperature: toolTemperature, onDelta: forwardLocalDelta, probeTimeoutMs: 5000 }),
           useModel,
           getNasHintForModel(useModel)
         );
@@ -2193,7 +2195,7 @@ export async function runIsolatedWorkerSubtask({
             logs.push(`🔄 Local AI không phản hồi (${errText.slice(0, 90)}) → thử lại với model nhẹ "${retryModel}".`);
             try { onProgress?.(`⏳ Local AI treo → tự thử lại với model nhẹ (${retryModel})...`); } catch {}
             await runApiWorkerPrompt(
-              (msgs) => callOllamaChatGuarded(`${config.ollamaUrl}/api/chat`, null, retryModel, msgs, { numCtx: 0, onDelta: forwardLocalDelta }),
+              (msgs) => callOllamaChatGuarded(`${config.ollamaUrl}/api/chat`, null, retryModel, msgs, { numCtx: 0, temperature: toolTemperature, onDelta: forwardLocalDelta }),
               retryModel,
               getNasHintForModel(retryModel)
             );
@@ -2221,7 +2223,7 @@ export async function runIsolatedWorkerSubtask({
             useModel = fbModel;
             try {
               await runApiWorkerPrompt(
-                (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, fbModel, msgs, { numCtx: config?.ollamaNumCtx || 0, onDelta: forwardLocalDelta }),
+                (msgs) => callOllamaChat(`${config.ollamaUrl}/api/chat`, null, fbModel, msgs, { numCtx: config?.ollamaNumCtx || 0, temperature: toolTemperature, onDelta: forwardLocalDelta }),
                 fbModel,
                 getNasHintForModel(fbModel)
               );
@@ -2245,8 +2247,8 @@ export async function runIsolatedWorkerSubtask({
             logs.push(`⚡ Local AI không xử lý được (${adequacy.reason}) → Tự động đẩy sang External API...`);
             await runApiWorkerPrompt(async (msgs) => {
               const r = callExternalApiFn
-                ? await callExternalApiFn({ messages: msgs, model: '', workerNodeId: effectiveNodeId })
-                : await aiPool.callExternalApi({ messages: msgs, model: '', workerNodeId: effectiveNodeId });
+                ? await callExternalApiFn({ messages: msgs, model: '', workerNodeId: effectiveNodeId, temperature: toolTemperature })
+                : await aiPool.callExternalApi({ messages: msgs, model: '', workerNodeId: effectiveNodeId, temperature: toolTemperature });
               resolvedModel = `Escalated API: ${r.providerName || r.provider} (${r.model})`;
               logs.push(`☁️ External API giải quyết xong: ${resolvedModel}`);
               return r.reply;
@@ -2324,8 +2326,8 @@ export async function runIsolatedWorkerSubtask({
           logs.push('☁️ Tất cả CLI bận/hết quota → tự động chuyển sang External API Pool...');
           await runApiWorkerPrompt(async (msgs) => {
             const r = callExternalApiFn
-              ? await callExternalApiFn({ messages: msgs, model, workerNodeId: effectiveNodeId })
-              : await aiPool.callExternalApi({ messages: msgs, model, workerNodeId: effectiveNodeId });
+              ? await callExternalApiFn({ messages: msgs, model, workerNodeId: effectiveNodeId, temperature: toolTemperature })
+              : await aiPool.callExternalApi({ messages: msgs, model, workerNodeId: effectiveNodeId, temperature: toolTemperature });
             resolvedModel = `Fallback API: ${r.providerName || r.provider} (${r.model})`;
             usedFallbackApi = true;
             return r.reply;
@@ -2359,7 +2361,7 @@ export async function runIsolatedWorkerSubtask({
                 null,
                 localModel,
                 msgs,
-                { numCtx: Number(config?.ollamaNumCtx) || 0, onDelta }
+                { numCtx: Number(config?.ollamaNumCtx) || 0, temperature: toolTemperature, onDelta }
               );
               resolvedModel = `Fallback Local AI: ${localModel}`;
               return reply;
