@@ -6,6 +6,49 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { openFolderInOs } from '../project-archive.mjs';
 
+const _CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const _ABS_TAR_PATH_RE = /^(?:[\\/]|[A-Za-z]:[\\/])/;
+const _FORBIDDEN_SYSTEM_ROOTS = new Set([
+  '/', '/etc', '/usr', '/bin', '/sbin', '/lib', '/lib64',
+  '/boot', '/proc', '/sys', '/dev', '/root'
+]);
+
+export function validateTarEntriesSafe(entries = []) {
+  if (!Array.isArray(entries)) return { ok: false, badEntry: null, reason: 'invalid entries list' };
+  for (const entry of entries) {
+    const raw = typeof entry === 'string' ? entry : entry?.name;
+    if (typeof raw !== 'string') {
+      return { ok: false, badEntry: entry, reason: 'entry name is missing' };
+    }
+    const name = raw.trim();
+    if (!name) continue;
+    if (name.includes('\0') || _CTRL_CHAR_RE.test(name)) {
+      return { ok: false, badEntry: name, reason: 'control or null character in path' };
+    }
+    if (_ABS_TAR_PATH_RE.test(name)) {
+      return { ok: false, badEntry: name, reason: 'absolute path' };
+    }
+    if (name.split(/[/\\]/).includes('..')) {
+      return { ok: false, badEntry: name, reason: 'path traversal (..)' };
+    }
+  }
+  return { ok: true };
+}
+
+export function isForbiddenTransferTarget(absDst, { dataDir = '' } = {}) {
+  const resolved = path.resolve(String(absDst || '')).replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  if (resolved === '/' || _FORBIDDEN_SYSTEM_ROOTS.has(resolved)) return true;
+  const firstSeg = `/${resolved.split('/').filter(Boolean)[0] || ''}`;
+  if (['/etc', '/proc', '/sys', '/dev', '/boot', '/root', '/bin', '/sbin'].includes(firstSeg)) return true;
+  if (/^\/usr(?:\/|$)/.test(resolved) || /^\/lib(?:64)?(?:\/|$)/.test(resolved)) return true;
+  if (/(?:^|\/)\.ssh(?:\/|$)/i.test(resolved)) return true;
+  if (dataDir) {
+    const normData = path.resolve(String(dataDir)).replace(/\\/g, '/').replace(/\/+$/, '');
+    if (normData && (resolved === normData || resolved.startsWith(`${normData}/`))) return true;
+  }
+  return false;
+}
+
 export async function handlePeerAiProjectsRoutes(req, res, ctx = {}) {
   if (ctx.phase && ctx.phase !== 'peer-control') return false;
   const pathname = ctx.pathname ?? '';
@@ -142,15 +185,27 @@ export async function handlePeerAiProjectsRoutes(req, res, ctx = {}) {
         return true;
       }
       const absDst = path.resolve(targetPath);
+      if (isForbiddenTransferTarget(absDst, { dataDir: ctx.dataDir || '' })) {
+        sendJson(res, 403, { ok: false, code: 'FORBIDDEN_TRANSFER_TARGET', error: `Từ chối giải nén vào thư mục hệ thống hoặc dữ liệu nhạy cảm: ${absDst}` });
+        return true;
+      }
       if (fs.existsSync(absDst) && fs.readdirSync(absDst).length > 0 && !body.allowMerge) {
         sendJson(res, 409, { ok: false, error: `Thư mục đích không rỗng: ${absDst}` });
         return true;
       }
-      fs.mkdirSync(absDst, { recursive: true });
       const { execFile: ef } = await import('node:child_process');
       const { promisify: pr } = await import('node:util');
+      const execTar = pr(ef);
+      const listArgs = fmt === 'tar.zst' ? ['--zstd', '-tf', tmpZip] : ['-tzf', tmpZip];
+      const { stdout: listing } = await execTar('tar', listArgs, { timeout: 60 * 1000, maxBuffer: 16 * 1024 * 1024 });
+      const check = validateTarEntriesSafe(String(listing || '').split(/\r?\n/));
+      if (!check.ok) {
+        sendJson(res, 400, { ok: false, code: 'UNSAFE_ARCHIVE_ENTRIES', badEntry: check.badEntry, error: `Từ chối gói nén chứa đường dẫn không an toàn (${check.reason}): ${check.badEntry}` });
+        return true;
+      }
+      fs.mkdirSync(absDst, { recursive: true });
       const exArgs = fmt === 'tar.zst' ? ['--zstd', '-xf', tmpZip, '-C', absDst] : ['-xzf', tmpZip, '-C', absDst];
-      await pr(ef)('tar', exArgs, { timeout: 10 * 60 * 1000 });
+      await execTar('tar', exArgs, { timeout: 10 * 60 * 1000 });
       const nextProj = { id: String(body.projectId || `proj-${Date.now()}`), name: String(body.projectName || body.projectId || 'Project'), path: absDst, description: String(body.description || '') };
       if (!Array.isArray(config.projects)) config.projects = [];
       const idx = config.projects.findIndex((p) => p.id === nextProj.id);

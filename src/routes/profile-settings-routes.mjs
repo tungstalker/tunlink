@@ -93,6 +93,13 @@ export async function handleProfileSettingsRoutes(req, res, ctx = {}) {
       patch.workflow_mode = workflowModeFromPresetId(patch.workflow_preset_id);
     }
     delete patch.workflow_preset_id;
+    if (patch.owner_dev_mode !== undefined && ctx.ownerSovereignty && typeof ctx.ownerSovereignty.requireOwnerSession === 'function') {
+      const ownerGate = ctx.ownerSovereignty.requireOwnerSession(req.headers?.['x-tunlink-owner-token'], { allowWhenUnconfigured: true });
+      if (!ownerGate.ok) {
+        sendJson(res, 403, ownerGate);
+        return true;
+      }
+    }
     const saved = profileSettingsStore.updateSettings(profileId, patch);
     if (!saved.ok) {
       sendJson(res, saved.statusCode || 400, saved);
