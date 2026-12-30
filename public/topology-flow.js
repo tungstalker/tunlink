@@ -16,27 +16,17 @@
   let signalBannerLastFp = '';
   let signalBannerHovering = false;
 
-  const TOPO_THEMES = ['electric', 'starcraft', 'warhammer'];
+  const TOPO_THEMES = ['electric'];
   const THEME_META = {
     electric: {
-      btn: '⚡ Theme: Điện giật',
+      btn: '⚡ Điện giật',
       sparkBtn: '⚡ Giật điện thử',
       demoPill: '⚡ Đang bắn xung điện thử...',
-      activePill: (n) => `⚡ ${n} luồng đang giật điện`
-    },
-    starcraft: {
-      btn: '🛸 Theme: StarCraft',
-      sparkBtn: '🛸 Bắn thử Terran vs Zerg',
-      demoPill: '🛸 Terran vs Zerg đang giao tranh...',
-      activePill: (n) => `🛸 Terran vs Zerg • ${n} giao tranh`
-    },
-    warhammer: {
-      btn: '⚔️ Theme: Warhammer 40K',
-      sparkBtn: '⚔️ Bắn thử 40K (WAAAGH!)',
-      demoPill: '⚔️ Space Marine vs Ork (WAAAGH!)...',
-      activePill: (n) => `⚔️ 40K Marine vs Ork • ${n} giao tranh`
+      activePill: (n) => `⚡ ${n} luồng đang chạy`
     }
   };
+  let hoverTickTimer = null;
+  let activeAliasPopover = null;
 
   const TONE_HEX = {
     amber: '#fbbf24',
@@ -1037,127 +1027,20 @@
   }
 
   function buildSvgDefs(SVG_NS) {
-    const defs = document.createElementNS(SVG_NS, 'defs');
-    defs.innerHTML =
-      '<linearGradient id="grad-terran-armor" x1="0" y1="0" x2="1" y2="1">' +
-        '<stop offset="0%" stop-color="#60a5fa"/><stop offset="55%" stop-color="#2563eb"/><stop offset="100%" stop-color="#1e3a8a"/>' +
-      '</linearGradient>' +
-      '<linearGradient id="grad-zerg-chitin" x1="0" y1="0" x2="1" y2="1">' +
-        '<stop offset="0%" stop-color="#c084fc"/><stop offset="50%" stop-color="#7e22ce"/><stop offset="100%" stop-color="#4c1d95"/>' +
-      '</linearGradient>' +
-      '<linearGradient id="grad-marine-armor" x1="0" y1="0" x2="1" y2="1">' +
-        '<stop offset="0%" stop-color="#3b82f6"/><stop offset="55%" stop-color="#1d4ed8"/><stop offset="100%" stop-color="#172554"/>' +
-      '</linearGradient>' +
-      '<linearGradient id="grad-ork-skin" x1="0" y1="0" x2="1" y2="1">' +
-        '<stop offset="0%" stop-color="#84cc16"/><stop offset="60%" stop-color="#4d7c0f"/><stop offset="100%" stop-color="#365314"/>' +
-      '</linearGradient>' +
-      '<radialGradient id="grad-fire-blast">' +
-        '<stop offset="0%" stop-color="#ffffff"/><stop offset="35%" stop-color="#fde047"/><stop offset="70%" stop-color="#f97316"/><stop offset="100%" stop-color="rgba(220,38,38,0)"/>' +
-      '</radialGradient>' +
-      '<radialGradient id="grad-acid-blast">' +
-        '<stop offset="0%" stop-color="#ffffff"/><stop offset="40%" stop-color="#d9f99d"/><stop offset="75%" stop-color="#65a30d"/><stop offset="100%" stop-color="rgba(132,204,22,0)"/>' +
-      '</radialGradient>';
-    return defs;
-  }
-
-  function buildBattleUnitSvg(SVG_NS, unitType) {
-    const g = document.createElementNS(SVG_NS, 'g');
-    g.setAttribute('class', 'topo-battle-unit');
-    let markup = '';
-    if (unitType === 'terran') {
-      // Terran CMC-300 Marine: powered boots, backpack, curved blue shoulder pauldrons, cyan visor, C-14 Gauss Rifle + starburst muzzle flash
-      markup =
-        '<ellipse cx="0" cy="18" rx="14" ry="4" fill="rgba(2,6,23,0.45)"/>' +
-        '<rect x="-13" y="-6" width="6" height="14" rx="2" fill="#334155" stroke="#94a3b8" stroke-width="0.9"/>' +
-        '<rect x="-9" y="8" width="6" height="9" rx="2" fill="#1e3a8a" stroke="#60a5fa" stroke-width="0.9"/>' +
-        '<rect x="-1" y="8" width="6" height="9" rx="2" fill="#1d4ed8" stroke="#93c5fd" stroke-width="0.9"/>' +
-        '<rect x="-10" y="-7" width="16" height="16" rx="4" fill="url(#grad-terran-armor)" stroke="#93c5fd" stroke-width="1.1"/>' +
-        '<ellipse cx="-7" cy="-5" rx="7.5" ry="6" fill="url(#grad-terran-armor)" stroke="#bae6fd" stroke-width="1.2"/>' +
-        '<path d="M-11,-7 Q-7,-10 -3,-7" fill="none" stroke="#e0f2fe" stroke-width="1" opacity="0.8"/>' +
-        '<rect x="-5" y="-17" width="11" height="11" rx="4.5" fill="url(#grad-terran-armor)" stroke="#dbeafe" stroke-width="1.1"/>' +
-        '<rect x="0" y="-14" width="6.5" height="4" rx="1.5" fill="#22d3ee" stroke="#ecfeff" stroke-width="0.7"/>' +
-        '<rect x="1" y="-1" width="21" height="5" rx="1.5" fill="#475569" stroke="#cbd5e1" stroke-width="0.9"/>' +
-        '<rect x="6" y="4" width="5" height="3.5" rx="1" fill="#1e293b"/>' +
-        '<line x1="5" y1="1.5" x2="18" y2="1.5" stroke="#38bdf8" stroke-width="1"/>' +
-        '<polygon class="topo-muzzle-flash" points="22,-1 27,-6 25,0 32,1 25,3 27,8 22,3 23,1" fill="#fde047" style="color:#facc15;"/>';
-    } else if (unitType === 'zerg') {
-      // Zerg Hydralisk: segmented serpentine coil, spiked crest hood, twin scythe talons, glowing amber eyes & acid maw
-      markup =
-        '<ellipse cx="0" cy="18" rx="15" ry="4" fill="rgba(2,6,23,0.45)"/>' +
-        '<path d="M-16,12 C-12,17 -2,18 4,11 C-2,8 -10,9 -14,3 Z" fill="url(#grad-zerg-chitin)" stroke="#d8b4fe" stroke-width="0.9"/>' +
-        '<path d="M-11,9 C-14,-4 -3,-17 10,-12 C16,-9 15,-2 8,3 C10,8 4,13 -6,11 Z" fill="url(#grad-zerg-chitin)" stroke="#e879f9" stroke-width="1.1"/>' +
-        '<path d="M-10,-8 L-16,-14 L-6,-11 L-9,-18 L-1,-12 L4,-19 L7,-11" fill="#a855f7" stroke="#f0abfc" stroke-width="0.8"/>' +
-        '<path d="M4,2 L17,-4 L11,3 L19,7 L7,8 Z" fill="#d9f99d" stroke="#65a30d" stroke-width="0.9"/>' +
-        '<circle cx="7" cy="-6" r="2" fill="#facc15"/><circle cx="10" cy="-3" r="1.4" fill="#a3e635"/>' +
-        '<circle class="topo-muzzle-flash" cx="17" cy="-1" r="4" fill="#bef264" style="color:#84cc16;"/>';
-    } else if (unitType === 'zergling') {
-      // Fast Charging Zergling: hunched predator, twin wing-spikes, rapid claws
-      markup =
-        '<ellipse cx="0" cy="11" rx="11" ry="3" fill="rgba(2,6,23,0.4)"/>' +
-        '<path d="M-11,4 Q-4,-9 7,-5 Q12,-1 7,5 Q-2,7 -11,4 Z" fill="url(#grad-zerg-chitin)" stroke="#e879f9" stroke-width="1"/>' +
-        '<path d="M-4,-5 L-11,-13 L0,-8 M1,-5 L-3,-14 L5,-6" fill="#c084fc" stroke="#f5d0fe" stroke-width="0.8"/>' +
-        '<path d="M7,1 L14,-2 L9,5" fill="none" stroke="#bef264" stroke-width="1.6" stroke-linecap="round"/>' +
-        '<circle cx="7" cy="-3" r="1.5" fill="#fde047"/>';
-    } else if (unitType === 'marine') {
-      // Warhammer 40K Space Marine (Ultramarine): heavy greaves, power pack, giant gold-trimmed shoulder pauldrons, Aquila crest, crimson eyes, Bolter + huge fiery flash
-      markup =
-        '<ellipse cx="0" cy="19" rx="15" ry="4" fill="rgba(2,6,23,0.48)"/>' +
-        '<rect x="-15" y="-11" width="7" height="16" rx="2" fill="#1e3a8a" stroke="#fbbf24" stroke-width="1"/>' +
-        '<circle cx="-13" cy="-12" r="2.2" fill="#64748b"/>' +
-        '<rect x="-9" y="8" width="6.5" height="10" rx="2" fill="#1e40af" stroke="#fbbf24" stroke-width="1"/>' +
-        '<rect x="0" y="8" width="6.5" height="10" rx="2" fill="#1d4ed8" stroke="#fbbf24" stroke-width="1"/>' +
-        '<rect x="-10" y="-7" width="16" height="16" rx="3" fill="url(#grad-marine-armor)" stroke="#f59e0b" stroke-width="1.2"/>' +
-        '<path d="M-5,-2 L-1,1 L3,-2 L-1,2 Z" fill="#fbbf24" stroke="#fde68a" stroke-width="0.8"/>' +
-        '<path d="M-14,-8 Q-8,-14 -1,-8 L-2,1 L-13,1 Z" fill="url(#grad-marine-armor)" stroke="#fbbf24" stroke-width="1.5"/>' +
-        '<rect x="-5" y="-18" width="11" height="11" rx="3" fill="url(#grad-marine-armor)" stroke="#93c5fd" stroke-width="1.1"/>' +
-        '<polygon points="0,-14 5,-13 0,-11.5" fill="#ef4444" stroke="#fecaca" stroke-width="0.4"/>' +
-        '<rect x="1" y="-2" width="21" height="6.5" rx="1.2" fill="#111827" stroke="#fbbf24" stroke-width="1"/>' +
-        '<rect x="7" y="4.5" width="5" height="4" rx="1" fill="#374151" stroke="#9ca3af" stroke-width="0.6"/>' +
-        '<polygon class="topo-muzzle-flash" points="22,-1 29,-8 26,0 35,1 26,3 29,9 22,4 24,1" fill="#fb923c" stroke="#fef08a" stroke-width="0.7" style="color:#f97316;"/>';
-    } else if (unitType === 'ork') {
-      // Warhammer 40K Ork Shoota Boy: hulking green brute, bolted iron shoulder, horned helm, tusks, red eyes, oversized Shoota gun + Dakka flash
-      markup =
-        '<ellipse cx="0" cy="19" rx="16" ry="4" fill="rgba(2,6,23,0.48)"/>' +
-        '<rect x="-9" y="8" width="7" height="10" rx="2" fill="#3f6212" stroke="#1c1917" stroke-width="1"/>' +
-        '<rect x="0" y="8" width="7" height="10" rx="2" fill="#365314" stroke="#1c1917" stroke-width="1"/>' +
-        '<rect x="-11" y="-6" width="18" height="15" rx="4" fill="url(#grad-ork-skin)" stroke="#a3e635" stroke-width="1"/>' +
-        '<path d="M-12,-7 L-2,-9 L-3,1 L-13,0 Z" fill="#44403c" stroke="#ef4444" stroke-width="1.2"/>' +
-        '<rect x="-6" y="-17" width="12" height="11" rx="3" fill="url(#grad-ork-skin)" stroke="#bef264" stroke-width="1"/>' +
-        '<path d="M-6,-14 L4,-14 L3,-18 L-5,-18 Z" fill="#57534e" stroke="#a8a29e" stroke-width="0.8"/>' +
-        '<path d="M-5,-17 L-10,-23 L-2,-17 M2,-17 L8,-23 L5,-17" fill="#e7e5e4"/>' +
-        '<circle cx="2" cy="-12" r="1.8" fill="#ef4444"/>' +
-        '<polygon points="3,-7 6,-10 5,-6" fill="#fef3c7"/><polygon points="-1,-7 2,-10 1,-6" fill="#fef3c7"/>' +
-        '<rect x="2" y="-2" width="21" height="6" rx="1" fill="#292524" stroke="#f97316" stroke-width="1"/>' +
-        '<rect x="10" y="4" width="4" height="5" rx="0.8" fill="#78350f"/>' +
-        '<polygon class="topo-muzzle-flash" points="23,-1 30,-7 26,0 34,1 26,3 29,8 23,3" fill="#facc15" stroke="#ef4444" stroke-width="0.7" style="color:#f59e0b;"/>';
-    } else {
-      // Charging Ork Choppa Boy (berserker raising jagged steel Choppa axe)
-      markup =
-        '<ellipse cx="0" cy="13" rx="11" ry="3" fill="rgba(2,6,23,0.4)"/>' +
-        '<rect x="-8" y="-4" width="13" height="13" rx="3" fill="url(#grad-ork-skin)" stroke="#a3e635" stroke-width="1"/>' +
-        '<rect x="-4" y="-12" width="9" height="8" rx="2.5" fill="url(#grad-ork-skin)" stroke="#bef264" stroke-width="0.9"/>' +
-        '<circle cx="2" cy="-8" r="1.5" fill="#ef4444"/>' +
-        '<polygon points="3,-4 6,-7 5,-3" fill="#fef3c7"/>' +
-        '<path d="M3,-3 L12,-14 L16,-9 L10,-3 Z" fill="#94a3b8" stroke="#f8fafc" stroke-width="0.8"/>' +
-        '<rect x="0" y="-4" width="4" height="6" rx="1" fill="#78350f" transform="rotate(30 2 -1)"/>';
-    }
-    g.innerHTML = markup;
-    return g;
+    return document.createElementNS(SVG_NS, 'defs');
   }
 
   function syncThemeUi() {
-    const meta = THEME_META[state.theme] || THEME_META.electric;
+    const meta = THEME_META.electric;
     const stage = document.getElementById('topo-stage');
-    if (stage) stage.dataset.topoTheme = state.theme;
-    document.querySelectorAll('[data-topo-theme-pick]').forEach((pill) => {
-      const active = pill.getAttribute('data-topo-theme-pick') === state.theme;
-      pill.classList.toggle('active', active);
-      pill.setAttribute('aria-pressed', active ? 'true' : 'false');
-    });
+    if (stage) {
+      stage.dataset.topoTheme = 'electric';
+      stage.classList.toggle('is-tab-hidden', document.visibilityState !== 'visible');
+    }
     const themeBtn = document.getElementById('btn-topo-theme');
     if (themeBtn) {
       themeBtn.textContent = meta.btn;
-      themeBtn.setAttribute('data-theme-mode', state.theme);
+      themeBtn.setAttribute('data-theme-mode', 'electric');
     }
     const sparkBtn = document.getElementById('btn-topo-spark');
     if (sparkBtn) sparkBtn.textContent = meta.sparkBtn;
@@ -1222,36 +1105,6 @@
     });
   }
 
-  function positionBattleUnit(unitEl, pts, t, faceForward, offsetY = 0, scaleMul = 1, tiltDeg = 0) {
-    if (!unitEl || !pts) return;
-    const p = sampleCubicBezier(pts, t);
-    const dir = (pts.x2 >= pts.x1 ? 1 : -1) * (faceForward ? 1 : -1);
-    const sx = dir * scaleMul;
-    const sy = scaleMul;
-    unitEl.setAttribute(
-      'transform',
-      `translate(${p.x.toFixed(1)}, ${(p.y + offsetY).toFixed(1)}) scale(${sx.toFixed(2)}, ${sy.toFixed(2)}) rotate(${tiltDeg.toFixed(1)})`
-    );
-  }
-
-  function buildLightningPolylinePoints(pts) {
-    const steps = 11;
-    const out = [];
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const p = sampleCubicBezier(pts, t);
-      if (i === 0 || i === steps) {
-        out.push(`${p.x.toFixed(1)},${p.y.toFixed(1)}`);
-      } else {
-        const amp = 7.5;
-        const jx = (Math.random() - 0.5) * amp * 2;
-        const jy = (Math.random() - 0.5) * amp * 2;
-        out.push(`${(p.x + jx).toFixed(1)},${(p.y + jy).toFixed(1)}`);
-      }
-    }
-    return out.join(' ');
-  }
-
   function syncEdgePositions() {
     const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
     for (const edge of state.edges) {
@@ -1261,34 +1114,11 @@
       if (!fromN || !toN || !rec) continue;
       const pts = computeBezierPoints(fromN, toN, edge.curveOffset || 0);
       rec.pts = pts;
-      rec.unitScale = Math.max(0.76, Math.min(1.16, Math.hypot(pts.x2 - pts.x1, pts.y2 - pts.y1) / 240));
+      if (rec.hitPath) rec.hitPath.setAttribute('d', pts.d);
       if (rec.idlePath) rec.idlePath.setAttribute('d', pts.d);
       if (rec.glowPath) rec.glowPath.setAttribute('d', pts.d);
       if (rec.corePath) rec.corePath.setAttribute('d', pts.d);
-      // Tia sét + quả cầu phải bám theo nút khi kéo thả, nếu không sẽ bị tách rời khỏi nút
-      if (rec.boltEl) rec.boltEl.setAttribute('points', buildLightningPolylinePoints(pts));
-      if (rec.orb1) {
-        const o1 = sampleCubicBezier(pts, 0.18);
-        rec.orb1.setAttribute('cx', o1.x.toFixed(1));
-        rec.orb1.setAttribute('cy', o1.y.toFixed(1));
-      }
-      if (rec.orb2) {
-        const o2 = sampleCubicBezier(pts, 0.62);
-        rec.orb2.setAttribute('cx', o2.x.toFixed(1));
-        rec.orb2.setAttribute('cy', o2.y.toFixed(1));
-      }
-      if (rec.unitA) positionBattleUnit(rec.unitA, pts, 0.13, true, 0, rec.unitScale, 0);
-      if (rec.unitB) positionBattleUnit(rec.unitB, pts, 0.87, false, 0, rec.unitScale, 0);
-      if (rec.impactA) {
-        const pA = sampleCubicBezier(pts, 0.16);
-        rec.impactA.setAttribute('cx', pA.x.toFixed(1));
-        rec.impactA.setAttribute('cy', pA.y.toFixed(1));
-      }
-      if (rec.impactB) {
-        const pB = sampleCubicBezier(pts, 0.84);
-        rec.impactB.setAttribute('cx', pB.x.toFixed(1));
-        rec.impactB.setAttribute('cy', pB.y.toFixed(1));
-      }
+      if (rec.pulsePath) rec.pulsePath.setAttribute('d', pts.d);
       if (rec.labelEl) {
         rec.labelEl.style.left = `${pts.midX.toFixed(1)}px`;
         rec.labelEl.style.top = `${pts.midY.toFixed(1)}px`;
@@ -1325,7 +1155,6 @@
     const SVG_NS = 'http://www.w3.org/2000/svg';
     svgEl.appendChild(buildSvgDefs(SVG_NS));
     const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
-    const isBattleTheme = state.theme === 'starcraft' || state.theme === 'warhammer';
 
     for (const edge of state.edges) {
       const fromN = nodeMap.get(edge.from);
@@ -1336,38 +1165,26 @@
       edgeGroup.setAttribute('data-edge-id', edge.id);
       edgeGroup.setAttribute('data-from', edge.from);
       edgeGroup.setAttribute('data-to', edge.to);
+      edgeGroup.setAttribute('data-direction', edge.direction === 'inbound' ? 'inbound' : 'outbound');
       svgEl.appendChild(edgeGroup);
       const pts = computeBezierPoints(fromN, toN, edge.curveOffset || 0);
       const color = TONE_HEX[edge.tone] || TONE_HEX.blue;
-      const edgeLen = Math.hypot(pts.x2 - pts.x1, pts.y2 - pts.y1);
-      const unitScale = Math.max(0.76, Math.min(1.16, edgeLen / 240));
-      let phaseSeed = 0;
-      for (let c = 0; c < edge.id.length; c += 1) {
-        phaseSeed = ((phaseSeed * 31) + edge.id.charCodeAt(c)) % 10000;
-      }
+
+      const hitPath = document.createElementNS(SVG_NS, 'path');
+      hitPath.setAttribute('class', 'topo-edge-hit');
+      hitPath.setAttribute('d', pts.d);
+      hitPath.setAttribute('data-edge-id', edge.id);
+      edgeGroup.appendChild(hitPath);
 
       const rec = {
         edge,
         groupEl: edgeGroup,
         pts,
-        unitScale,
-        phaseSeed,
+        hitPath,
         idlePath: null,
         glowPath: null,
         corePath: null,
-        boltEl: null,
-        orb1: null,
-        orb2: null,
-        unitA: null,
-        unitB: null,
-        rusher: null,
-        midBlast: null,
-        shotsA: [],
-        shotsB: [],
-        impactA: null,
-        impactB: null,
-        shockA: null,
-        shockB: null,
+        pulsePath: null,
         labelEl: null
       };
 
@@ -1377,144 +1194,6 @@
         idlePath.setAttribute('d', pts.d);
         edgeGroup.appendChild(idlePath);
         rec.idlePath = idlePath;
-      } else if (isBattleTheme) {
-        const lane = document.createElementNS(SVG_NS, 'path');
-        lane.setAttribute('class', 'topo-battle-lane');
-        lane.setAttribute('d', pts.d);
-        edgeGroup.appendChild(lane);
-        rec.idlePath = lane;
-
-        const is40k = state.theme === 'warhammer';
-        const unitA = buildBattleUnitSvg(SVG_NS, is40k ? 'marine' : 'terran');
-        const unitB = buildBattleUnitSvg(SVG_NS, is40k ? 'ork' : 'zerg');
-        positionBattleUnit(unitA, pts, 0.13, true, 0, unitScale, 0);
-        positionBattleUnit(unitB, pts, 0.87, false, 0, unitScale, 0);
-        edgeGroup.appendChild(unitA);
-        edgeGroup.appendChild(unitB);
-        rec.unitA = unitA;
-        rec.unitB = unitB;
-
-        if (edgeLen >= 165) {
-          const rusher = buildBattleUnitSvg(SVG_NS, is40k ? 'ork-rusher' : 'zergling');
-          positionBattleUnit(rusher, pts, 0.72, false, 0, unitScale * 0.9, 0);
-          svgEl.appendChild(rusher);
-          rec.rusher = rusher;
-
-          const blastG = document.createElementNS(SVG_NS, 'g');
-          blastG.style.opacity = '0';
-          const blastFill = is40k ? 'url(#grad-fire-blast)' : 'url(#grad-acid-blast)';
-          const blastRingCol = is40k ? '#fb923c' : '#a3e635';
-          const core = document.createElementNS(SVG_NS, 'circle');
-          core.setAttribute('r', '18');
-          core.setAttribute('fill', blastFill);
-          blastG.appendChild(core);
-          const ring = document.createElementNS(SVG_NS, 'circle');
-          ring.setAttribute('class', 'topo-shockwave');
-          ring.setAttribute('r', '10');
-          ring.setAttribute('stroke', blastRingCol);
-          ring.style.color = blastRingCol;
-          blastG.appendChild(ring);
-          const shards = [];
-          for (let k = 0; k < 5; k += 1) {
-            const ang = (Math.PI * 2 * k) / 5 + 0.3;
-            const sh = document.createElementNS(SVG_NS, 'line');
-            sh.setAttribute('class', 'topo-spark-shard');
-            sh.setAttribute('stroke', is40k ? '#fde047' : '#d9f99d');
-            sh.style.color = blastRingCol;
-            sh.setAttribute('x1', (Math.cos(ang) * 4).toFixed(1));
-            sh.setAttribute('y1', (Math.sin(ang) * 4).toFixed(1));
-            sh.setAttribute('x2', (Math.cos(ang) * 18).toFixed(1));
-            sh.setAttribute('y2', (Math.sin(ang) * 18).toFixed(1));
-            blastG.appendChild(sh);
-            shards.push(sh);
-          }
-          svgEl.appendChild(blastG);
-          rec.midBlast = { g: blastG, core, ring, shards };
-        }
-
-        const shotCountA = is40k ? 3 : 4;
-        for (let s = 0; s < shotCountA; s += 1) {
-          if (is40k) {
-            const trail = document.createElementNS(SVG_NS, 'line');
-            trail.setAttribute('class', 'topo-proj-bolter-trail');
-            const head = document.createElementNS(SVG_NS, 'circle');
-            head.setAttribute('class', 'topo-proj-bolter-core');
-            head.setAttribute('r', '3.2');
-            svgEl.appendChild(trail);
-            svgEl.appendChild(head);
-            rec.shotsA.push({ el: head, trail, offset: s / shotCountA, spread: ((s % 2) - 0.5) * 4 });
-          } else {
-            const line = document.createElementNS(SVG_NS, 'line');
-            line.setAttribute('class', 'topo-proj-terran');
-            svgEl.appendChild(line);
-            rec.shotsA.push({ el: line, trail: null, offset: s / shotCountA, spread: ((s % 3) - 1) * 3.5 });
-          }
-        }
-
-        const shotCountB = is40k ? 4 : 3;
-        for (let s = 0; s < shotCountB; s += 1) {
-          if (is40k) {
-            const line = document.createElementNS(SVG_NS, 'line');
-            line.setAttribute('class', 'topo-proj-ork');
-            svgEl.appendChild(line);
-            rec.shotsB.push({ el: line, trail: null, offset: s / shotCountB, spread: ((s % 3) - 1) * 6 });
-          } else {
-            const tail = document.createElementNS(SVG_NS, 'line');
-            tail.setAttribute('class', 'topo-proj-acid-tail');
-            const el = document.createElementNS(SVG_NS, 'circle');
-            el.setAttribute('class', 'topo-proj-zerg');
-            el.setAttribute('r', '4.2');
-            svgEl.appendChild(tail);
-            svgEl.appendChild(el);
-            rec.shotsB.push({ el, trail: tail, offset: s / shotCountB, spread: ((s % 2) - 0.5) * 4 });
-          }
-        }
-
-        const pA = sampleCubicBezier(pts, 0.14);
-        const colA = is40k ? '#facc15' : '#a3e635';
-        const impactA = document.createElementNS(SVG_NS, 'circle');
-        impactA.setAttribute('class', 'topo-impact-burst');
-        impactA.setAttribute('cx', pA.x.toFixed(1));
-        impactA.setAttribute('cy', pA.y.toFixed(1));
-        impactA.setAttribute('r', '10');
-        impactA.setAttribute('fill', is40k ? 'url(#grad-fire-blast)' : 'url(#grad-acid-blast)');
-        impactA.style.color = colA;
-        svgEl.appendChild(impactA);
-        rec.impactA = impactA;
-
-        const shockA = document.createElementNS(SVG_NS, 'circle');
-        shockA.setAttribute('class', 'topo-shockwave');
-        shockA.setAttribute('cx', pA.x.toFixed(1));
-        shockA.setAttribute('cy', pA.y.toFixed(1));
-        shockA.setAttribute('r', '8');
-        shockA.setAttribute('stroke', colA);
-        shockA.style.color = colA;
-        shockA.style.opacity = '0';
-        svgEl.appendChild(shockA);
-        rec.shockA = shockA;
-
-        const pB = sampleCubicBezier(pts, 0.86);
-        const colB = is40k ? '#fb923c' : '#fde047';
-        const impactB = document.createElementNS(SVG_NS, 'circle');
-        impactB.setAttribute('class', 'topo-impact-burst');
-        impactB.setAttribute('cx', pB.x.toFixed(1));
-        impactB.setAttribute('cy', pB.y.toFixed(1));
-        impactB.setAttribute('r', '11');
-        impactB.setAttribute('fill', 'url(#grad-fire-blast)');
-        impactB.style.color = colB;
-        svgEl.appendChild(impactB);
-        rec.impactB = impactB;
-
-        const shockB = document.createElementNS(SVG_NS, 'circle');
-        shockB.setAttribute('class', 'topo-shockwave');
-        shockB.setAttribute('cx', pB.x.toFixed(1));
-        shockB.setAttribute('cy', pB.y.toFixed(1));
-        shockB.setAttribute('r', '8');
-        shockB.setAttribute('stroke', colB);
-        shockB.style.color = colB;
-        shockB.style.opacity = '0';
-        svgEl.appendChild(shockB);
-        rec.shockB = shockB;
       } else {
         const glowPath = document.createElementNS(SVG_NS, 'path');
         glowPath.setAttribute('class', 'topo-edge-glow');
@@ -1530,29 +1209,11 @@
         edgeGroup.appendChild(corePath);
         rec.corePath = corePath;
 
-        const boltEl = document.createElementNS(SVG_NS, 'polyline');
-        boltEl.setAttribute('class', 'topo-edge-bolt');
-        boltEl.setAttribute('stroke', '#ffffff');
-        boltEl.style.color = color;
-        boltEl.setAttribute('points', buildLightningPolylinePoints(pts));
-        edgeGroup.appendChild(boltEl);
-        rec.boltEl = boltEl;
-
-        const orb1 = document.createElementNS(SVG_NS, 'circle');
-        orb1.setAttribute('class', 'topo-edge-orb');
-        orb1.setAttribute('r', '4');
-        orb1.setAttribute('fill', '#ffffff');
-        orb1.style.color = color;
-        edgeGroup.appendChild(orb1);
-        rec.orb1 = orb1;
-
-        const orb2 = document.createElementNS(SVG_NS, 'circle');
-        orb2.setAttribute('class', 'topo-edge-orb');
-        orb2.setAttribute('r', '3');
-        orb2.setAttribute('fill', color);
-        orb2.style.color = color;
-        edgeGroup.appendChild(orb2);
-        rec.orb2 = orb2;
+        const pulsePath = document.createElementNS(SVG_NS, 'path');
+        pulsePath.setAttribute('class', 'topo-edge-pulse');
+        pulsePath.setAttribute('d', pts.d);
+        edgeGroup.appendChild(pulsePath);
+        rec.pulsePath = pulsePath;
       }
 
       if (edge.label) {
@@ -1598,6 +1259,7 @@
         <div class="topo-node-row">
           <span class="topo-icon-badge ${esc(n.iconCls)}">${getSvgIcon(n.iconKind)}</span>
           <span class="topo-node-title" title="${esc(n.title)}">${esc(n.title)}</span>
+          ${n.kind === 'machine' && n.nodeId ? `<button type="button" class="topo-alias-btn" data-topo-rename-node="${esc(n.nodeId)}" title="Đổi tên hiển thị">✏️</button>` : ''}
           ${n.countBadge > 0 ? `<span class="topo-count-pill">${n.countBadge}</span>` : `<span class="topo-status-dot ${dotCls}"></span>`}
         </div>
         ${n.subText ? `<div class="topo-sub-pill ${subCls}" title="${esc(n.subText)}">${esc(n.subText)}</div>` : ''}`;
@@ -1810,7 +1472,48 @@
     tip.style.top = `${relY}px`;
   }
 
+  function stopHoverTick() {
+    if (hoverTickTimer) {
+      clearInterval(hoverTickTimer);
+      hoverTickTimer = null;
+    }
+  }
+
+  function showEdgeHoverTip(edgeId, clientX, clientY) {
+    const tip = document.getElementById('topo-hover-tip');
+    const stage = document.getElementById('topo-stage');
+    const helpers = window.TunLinkTopoHelpers;
+    if (!tip || !stage || !helpers) return;
+    const edge = state.edges.find((ed) => ed.id === edgeId);
+    if (!edge) return hideHoverTip();
+    const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
+    const render = () => {
+      const info = helpers.buildEdgeTooltipData(edge, nodeMap, Date.now());
+      tip.innerHTML = `
+        <div class="topo-tip-head"><strong>${esc(info.route)}</strong><span class="topo-tip-pill">${esc(info.statusLabel)}</span></div>
+        <div class="topo-tip-row"><span>Tác vụ:</span><strong>${esc(info.task)}</strong></div>
+        <div class="topo-tip-row"><span>Engine / Model:</span><strong>${esc(info.engineModel)}</strong></div>
+        <div class="topo-tip-row"><span>Thời gian:</span><strong>${esc(info.elapsedText)}</strong></div>
+        <div class="topo-tip-row"><span>Đích cuối:</span><strong>${esc(info.destination)}</strong></div>`;
+      tip.classList.remove('hidden');
+      positionHoverTip(tip, stage, clientX, clientY);
+    };
+    state.hoverTip = { edgeId, clientX, clientY };
+    render();
+    stopHoverTick();
+    if (edge.electric && document.visibilityState === 'visible') {
+      hoverTickTimer = setInterval(() => {
+        if (document.visibilityState !== 'visible' || !state.hoverTip || state.hoverTip.edgeId !== edgeId) {
+          stopHoverTick();
+          return;
+        }
+        render();
+      }, 1000);
+    }
+  }
+
   function showHoverTip(nodeId, clientX, clientY) {
+    stopHoverTick();
     const tip = document.getElementById('topo-hover-tip');
     const stage = document.getElementById('topo-stage');
     if (!tip || !stage) return;
@@ -1820,6 +1523,22 @@
       tip.classList.add('hidden');
       return;
     }
+    const helpers = window.TunLinkTopoHelpers;
+    if (helpers && node.kind === 'machine') {
+      const rawNode = (state.meshData?.nodes || []).find((x) => x.nodeId === node.nodeId) || null;
+      const matNode = (state.liveMatrix?.nodes || []).find((x) => x.nodeId === node.nodeId) || null;
+      const runningCount = collectNodeTaskInfo(node).runningFlows.length;
+      const info = helpers.buildNodeTooltipData(node, matNode, rawNode, runningCount);
+      tip.innerHTML = `
+        <div class="topo-tip-head"><strong><span class="side-host-dot" style="background:${esc(info.statusColor)};"></span>${esc(info.displayName)}</strong><span class="topo-tip-pill">${esc(info.roleLabel)}</span></div>
+        ${info.originalName && info.originalName !== info.displayName ? `<div class="topo-tip-sub">Tên gốc: ${esc(info.originalName)}</div>` : ''}
+        <div class="topo-tip-row"><span>Trạng thái:</span><strong>${esc(info.taskSummary)}</strong></div>
+        <div class="topo-tip-row"><span>Phần cứng:</span><strong>${esc(info.hardwareSummary)}</strong></div>`;
+      state.hoverTip = { nodeId, clientX, clientY };
+      tip.classList.remove('hidden');
+      positionHoverTip(tip, stage, clientX, clientY);
+      return;
+    }
     state.hoverTip = { nodeId, clientX, clientY };
     tip.innerHTML = buildTelemetryHoverHtml(node);
     tip.classList.remove('hidden');
@@ -1827,9 +1546,90 @@
   }
 
   function hideHoverTip() {
+    stopHoverTick();
     state.hoverTip = null;
     const tip = document.getElementById('topo-hover-tip');
     if (tip) tip.classList.add('hidden');
+  }
+
+  function closeAliasPopover() {
+    if (activeAliasPopover) {
+      activeAliasPopover.remove();
+      activeAliasPopover = null;
+    }
+  }
+
+  function openAliasPopover(nodeId, anchorBtn) {
+    closeAliasPopover();
+    const stage = document.getElementById('topo-stage');
+    if (!stage || !nodeId) return;
+    const rawNode = (state.meshData?.nodes || []).find((x) => x.nodeId === nodeId) || {};
+    const matNode = (state.liveMatrix?.nodes || []).find((x) => x.nodeId === nodeId) || {};
+    const current = rawNode.display_name || matNode.display_name || rawNode.nodeName || '';
+
+    const pop = document.createElement('div');
+    pop.className = 'topo-alias-popover';
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.maxLength = 24;
+    inp.value = current;
+    inp.placeholder = 'Tên hiển thị (≤24)';
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'topo-alias-save';
+    saveBtn.textContent = 'Lưu';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'topo-alias-cancel';
+    cancelBtn.textContent = 'Hủy';
+    pop.appendChild(inp);
+    pop.appendChild(saveBtn);
+    pop.appendChild(cancelBtn);
+
+    const sRect = stage.getBoundingClientRect();
+    const bRect = anchorBtn.getBoundingClientRect();
+    pop.style.left = `${Math.max(8, Math.min(sRect.width - 260, bRect.left - sRect.left - 80))}px`;
+    pop.style.top = `${Math.max(8, Math.min(sRect.height - 46, bRect.bottom - sRect.top + 6))}px`;
+    stage.appendChild(pop);
+    activeAliasPopover = pop;
+    inp.focus();
+    inp.select();
+
+    const submit = async () => {
+      const alias = inp.value.trim();
+      saveBtn.disabled = true;
+      try {
+        const resp = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/alias`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ display_name: alias })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          saveBtn.disabled = false;
+          inp.title = data.error || 'Lỗi lưu tên';
+          return;
+        }
+        const nextName = data.display_name || '';
+        for (const list of [state.meshData?.nodes, state.liveMatrix?.nodes]) {
+          const hit = Array.isArray(list) ? list.find((x) => x.nodeId === nodeId) : null;
+          if (hit) hit.display_name = nextName || hit.hostname || hit.nodeName;
+        }
+        closeAliasPopover();
+        refreshGraphFromState(true);
+        if (typeof window.renderSideAiMatrix === 'function' && state.liveMatrix) {
+          window.renderSideAiMatrix(state.liveMatrix);
+        }
+      } catch {
+        saveBtn.disabled = false;
+      }
+    };
+    saveBtn.addEventListener('click', submit);
+    cancelBtn.addEventListener('click', closeAliasPopover);
+    inp.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') submit();
+      if (ev.key === 'Escape') closeAliasPopover();
+    });
   }
 
   function formatElapsedSec(ms) {
@@ -2101,235 +1901,30 @@
   }
 
   function ensureAnimationLoop() {
-    const hasElectric = state.edges.some((e) => e.electric);
-    if (!hasElectric || !topologyOnScreen()) {
-      if (state.rafId) {
-        cancelAnimationFrame(state.rafId);
-        state.rafId = null;
-      }
-      return;
+    const stage = document.getElementById('topo-stage');
+    const visible = document.visibilityState === 'visible';
+    if (stage) stage.classList.toggle('is-tab-hidden', !visible);
+    if (!visible) stopHoverTick();
+    if (state.demoSparkUntil > 0 && Date.now() >= state.demoSparkUntil) {
+      state.demoSparkUntil = 0;
+      refreshGraphFromState();
+    } else if (state.demoSparkUntil > 0) {
+      const delay = Math.max(200, state.demoSparkUntil - Date.now());
+      setTimeout(() => {
+        if (state.demoSparkUntil > 0 && Date.now() >= state.demoSparkUntil) {
+          state.demoSparkUntil = 0;
+          refreshGraphFromState();
+        }
+      }, delay);
     }
-    if (state.rafId) return;
-
-    const tick = (now) => {
-      const stillElectric = state.edges.some((e) => e.electric);
-      if ((now - state.lastVisibleCheck) > 500) {
-        state.lastVisibleCheck = now;
-        state.onScreen = topologyOnScreen();
-      }
-      if (!state.onScreen || !stillElectric) {
-        state.rafId = null;
-        return;
-      }
-
-      if (Date.now() >= state.demoSparkUntil && state.demoSparkUntil > 0) {
-        state.demoSparkUntil = 0;
-        state.rafId = null;
-        refreshGraphFromState();
-        setTimeout(() => { try { ensureAnimationLoop(); } catch {} }, 40);
-        return;
-      }
-
-      const refreshBolt = (now - state.lastBoltTick) > 85;
-      if (refreshBolt) state.lastBoltTick = now;
-      const tBase = (now % 1350) / 1350;
-      const isBattleTheme = state.theme === 'starcraft' || state.theme === 'warhammer';
-
-      for (const rec of state.edgeEls.values()) {
-        if (!rec.edge.electric || !rec.pts) continue;
-        if (isBattleTheme) {
-          const seed = rec.phaseSeed || 0;
-          const localTime = now + seed * 3.7;
-          const phase = localTime / 420;
-          const unitScale = rec.unitScale || 1;
-
-          // Dynamic strafe / kite + recoil for Unit A (Terran Marine / Space Marine)
-          const tA = 0.13 + Math.sin(phase) * 0.042;
-          const firePulseA = Math.max(0, Math.sin(localTime / 65));
-          const bobA = Math.sin(phase * 2.1) * 3.5;
-          const tiltA = -firePulseA * 4.5;
-          if (rec.unitA) {
-            positionBattleUnit(rec.unitA, rec.pts, tA, true, bobA, unitScale, tiltA);
-            const flashA = rec.unitA.querySelector('.topo-muzzle-flash');
-            if (flashA) {
-              flashA.style.opacity = firePulseA > 0.35 ? '0.98' : '0.15';
-              flashA.setAttribute('transform', `scale(${(0.75 + firePulseA * 0.65).toFixed(2)})`);
-            }
-          }
-
-          // Dynamic weave / recoil for Unit B (Zerg Hydralisk / Ork Shoota Boy)
-          const tB = 0.87 - Math.cos(phase * 1.15) * 0.04;
-          const firePulseB = Math.max(0, Math.sin(localTime / 78 + 1.2));
-          const bobB = Math.cos(phase * 1.9) * 4;
-          const tiltB = -firePulseB * 5;
-          if (rec.unitB) {
-            positionBattleUnit(rec.unitB, rec.pts, tB, false, bobB, unitScale, tiltB);
-            const flashB = rec.unitB.querySelector('.topo-muzzle-flash');
-            if (flashB) {
-              flashB.style.opacity = firePulseB > 0.3 ? '0.96' : '0.2';
-              flashB.setAttribute('transform', `scale(${(0.7 + firePulseB * 0.6).toFixed(2)})`);
-            }
-          }
-
-          // Charging Zergling / Ork Choppa Boy mid-lane dash & explosive kill
-          const rushCycle = ((localTime % 2500) / 2500);
-          if (rec.rusher && rec.midBlast) {
-            const killT = 0.34;
-            if (rushCycle < 0.68) {
-              const pRush = rushCycle / 0.68;
-              const tr = 0.82 - pRush * (0.82 - killT);
-              const leapY = -Math.abs(Math.sin(pRush * Math.PI * 5)) * 8;
-              rec.rusher.style.opacity = '1';
-              positionBattleUnit(rec.rusher, rec.pts, tr, false, leapY, unitScale * 0.9, -6);
-              rec.midBlast.g.style.opacity = '0';
-            } else if (rushCycle < 0.92) {
-              const bProg = (rushCycle - 0.68) / 0.24;
-              rec.rusher.style.opacity = '0';
-              const blastPos = sampleCubicBezier(rec.pts, killT);
-              rec.midBlast.g.setAttribute('transform', `translate(${blastPos.x.toFixed(1)}, ${blastPos.y.toFixed(1)})`);
-              rec.midBlast.g.style.opacity = String((1 - bProg * 0.85).toFixed(2));
-              rec.midBlast.core.setAttribute('r', (10 + bProg * 18).toFixed(1));
-              rec.midBlast.ring.setAttribute('r', (8 + bProg * 28).toFixed(1));
-              rec.midBlast.ring.style.opacity = String((1 - bProg).toFixed(2));
-              const shardScale = (0.6 + bProg * 1.1).toFixed(2);
-              for (const sh of rec.midBlast.shards) {
-                sh.setAttribute('transform', `scale(${shardScale})`);
-              }
-            } else {
-              rec.rusher.style.opacity = '0';
-              rec.midBlast.g.style.opacity = '0';
-            }
-          }
-
-          const tBattleA = (localTime % 980) / 980;
-          const tBattleB = (localTime % 1260) / 1260;
-
-          let hitB = 0;
-          let hitProgB = 0;
-          for (const s of rec.shotsA) {
-            const pNorm = (tBattleA + s.offset) % 1;
-            const t = (tA + 0.04) + pNorm * Math.max(0.15, (tB - tA - 0.06));
-            const pos = sampleCubicBezier(rec.pts, t);
-            const tan = sampleCubicBezierTangent(rec.pts, t);
-            const len = Math.max(1, Math.hypot(tan.dx, tan.dy));
-            const nx = (-tan.dy / len) * (s.spread || 0);
-            const ny = (tan.dx / len) * (s.spread || 0);
-            const px = pos.x + nx;
-            const py = pos.y + ny;
-            if (s.el.tagName === 'circle') {
-              const ux = (tan.dx / len) * 14;
-              const uy = (tan.dy / len) * 14;
-              s.el.setAttribute('cx', px.toFixed(1));
-              s.el.setAttribute('cy', py.toFixed(1));
-              if (s.trail) {
-                s.trail.setAttribute('x1', (px - ux).toFixed(1));
-                s.trail.setAttribute('y1', (py - uy).toFixed(1));
-                s.trail.setAttribute('x2', px.toFixed(1));
-                s.trail.setAttribute('y2', py.toFixed(1));
-              }
-            } else {
-              const ux = (tan.dx / len) * 16;
-              const uy = (tan.dy / len) * 16;
-              s.el.setAttribute('x1', (px - ux * 0.5).toFixed(1));
-              s.el.setAttribute('y1', (py - uy * 0.5).toFixed(1));
-              s.el.setAttribute('x2', (px + ux * 0.5).toFixed(1));
-              s.el.setAttribute('y2', (py + uy * 0.5).toFixed(1));
-            }
-            if (pNorm > 0.85) {
-              hitB = 0.95;
-              hitProgB = (pNorm - 0.85) / 0.15;
-            }
-          }
-
-          let hitA = 0;
-          let hitProgA = 0;
-          for (const s of rec.shotsB) {
-            const pNorm = (tBattleB + s.offset) % 1;
-            const t = (tB - 0.04) - pNorm * Math.max(0.15, (tB - tA - 0.06));
-            const pos = sampleCubicBezier(rec.pts, t);
-            const tan = sampleCubicBezierTangent(rec.pts, t);
-            const len = Math.max(1, Math.hypot(tan.dx, tan.dy));
-            const nx = (-tan.dy / len) * (s.spread || 0);
-            const ny = (tan.dx / len) * (s.spread || 0);
-            const px = pos.x + nx;
-            const py = pos.y + ny;
-            if (s.el.tagName === 'circle') {
-              const ux = (tan.dx / len) * 12;
-              const uy = (tan.dy / len) * 12;
-              s.el.setAttribute('cx', px.toFixed(1));
-              s.el.setAttribute('cy', py.toFixed(1));
-              if (s.trail) {
-                s.trail.setAttribute('x1', (px + ux).toFixed(1));
-                s.trail.setAttribute('y1', (py + uy).toFixed(1));
-                s.trail.setAttribute('x2', px.toFixed(1));
-                s.trail.setAttribute('y2', py.toFixed(1));
-              }
-            } else {
-              const ux = (tan.dx / len) * 13;
-              const uy = (tan.dy / len) * 13;
-              s.el.setAttribute('x1', (px + ux * 0.5).toFixed(1));
-              s.el.setAttribute('y1', (py + uy * 0.5).toFixed(1));
-              s.el.setAttribute('x2', (px - ux * 0.5).toFixed(1));
-              s.el.setAttribute('y2', (py - uy * 0.5).toFixed(1));
-            }
-            if (pNorm > 0.85) {
-              hitA = 0.92;
-              hitProgA = (pNorm - 0.85) / 0.15;
-            }
-          }
-
-          const endPosB = sampleCubicBezier(rec.pts, tB);
-          const endPosA = sampleCubicBezier(rec.pts, tA);
-          if (rec.impactB) {
-            rec.impactB.setAttribute('cx', endPosB.x.toFixed(1));
-            rec.impactB.setAttribute('cy', endPosB.y.toFixed(1));
-            rec.impactB.style.opacity = String(hitB);
-            rec.impactB.setAttribute('r', (9 + hitProgB * 10).toFixed(1));
-          }
-          if (rec.shockB) {
-            rec.shockB.setAttribute('cx', endPosB.x.toFixed(1));
-            rec.shockB.setAttribute('cy', endPosB.y.toFixed(1));
-            rec.shockB.style.opacity = hitB > 0 ? String((1 - hitProgB * 0.85).toFixed(2)) : '0';
-            rec.shockB.setAttribute('r', (8 + hitProgB * 18).toFixed(1));
-          }
-          if (rec.impactA) {
-            rec.impactA.setAttribute('cx', endPosA.x.toFixed(1));
-            rec.impactA.setAttribute('cy', endPosA.y.toFixed(1));
-            rec.impactA.style.opacity = String(hitA);
-            rec.impactA.setAttribute('r', (8 + hitProgA * 9).toFixed(1));
-          }
-          if (rec.shockA) {
-            rec.shockA.setAttribute('cx', endPosA.x.toFixed(1));
-            rec.shockA.setAttribute('cy', endPosA.y.toFixed(1));
-            rec.shockA.style.opacity = hitA > 0 ? String((1 - hitProgA * 0.85).toFixed(2)) : '0';
-            rec.shockA.setAttribute('r', (8 + hitProgA * 16).toFixed(1));
-          }
-          continue;
-        }
-        if (refreshBolt && rec.boltEl) {
-          rec.boltEl.setAttribute('points', buildLightningPolylinePoints(rec.pts));
-        }
-        if (rec.orb1) {
-          const p1 = sampleCubicBezier(rec.pts, tBase);
-          rec.orb1.setAttribute('cx', p1.x.toFixed(1));
-          rec.orb1.setAttribute('cy', p1.y.toFixed(1));
-        }
-        if (rec.orb2) {
-          const p2 = sampleCubicBezier(rec.pts, (tBase + 0.5) % 1);
-          rec.orb2.setAttribute('cx', p2.x.toFixed(1));
-          rec.orb2.setAttribute('cy', p2.y.toFixed(1));
-        }
-      }
-
-      state.rafId = requestAnimationFrame(tick);
-    };
-
-    state.rafId = requestAnimationFrame(tick);
   }
 
-  // Watchdog: tự khởi động lại vòng animation khi còn edge điện và tab Control đang mở
-  // (trước đây vòng RAF dừng hẳn sau demo spark hoặc khi rời tab, khiến tia sét đứng yên)
-  setInterval(() => { try { ensureAnimationLoop(); } catch {} }, 2500);
+  document.addEventListener('visibilitychange', () => {
+    const stage = document.getElementById('topo-stage');
+    const visible = document.visibilityState === 'visible';
+    if (stage) stage.classList.toggle('is-tab-hidden', !visible);
+    if (!visible) stopHoverTick();
+  });
 
   function fitView() {
     const stage = document.getElementById('topo-stage');
@@ -2552,6 +2147,7 @@
       }
 
       const hoverNodeEl = e.target.closest('.topo-node[data-topo-node-id]');
+      const hoverEdgeEl = e.target.closest('.topo-edge-hit[data-edge-id], .topo-edge-group[data-edge-id]');
       if (hoverNodeEl && !e.target.closest('#topo-inspector')) {
         const nextHoverId = hoverNodeEl.dataset.topoNodeId;
         if (state.hoverNodeId !== nextHoverId) {
@@ -2559,6 +2155,12 @@
           applyTopologyFocusHighlight();
         }
         showHoverTip(nextHoverId, e.clientX, e.clientY);
+      } else if (hoverEdgeEl && !e.target.closest('#topo-inspector')) {
+        if (state.hoverNodeId) {
+          state.hoverNodeId = '';
+          applyTopologyFocusHighlight();
+        }
+        showEdgeHoverTip(hoverEdgeEl.getAttribute('data-edge-id'), e.clientX, e.clientY);
       } else {
         if (state.hoverNodeId) {
           state.hoverNodeId = '';
@@ -2617,9 +2219,15 @@
       if (e.target.closest('#btn-topo-zoom-out')) { zoomBy(0.84); return; }
       if (e.target.closest('#btn-topo-fit')) { fitView(); return; }
       if (e.target.closest('#btn-topo-reset')) { resetLayout(); return; }
+      const renameBtn = e.target.closest('[data-topo-rename-node]');
+      if (renameBtn) {
+        e.stopPropagation();
+        openAliasPopover(renameBtn.getAttribute('data-topo-rename-node'), renameBtn);
+        return;
+      }
       const pickBtn = e.target.closest('[data-topo-theme-pick]');
       if (pickBtn) {
-        setTheme(pickBtn.getAttribute('data-topo-theme-pick'));
+        setTheme('electric');
         return;
       }
       if (e.target.closest('#btn-topo-theme')) {

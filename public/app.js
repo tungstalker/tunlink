@@ -16292,7 +16292,12 @@ function renderSideAiMatrix(mat) {
   const countEl = document.getElementById('side-matrix-flow-count');
 
   const view = buildDashboardMatrixView(mat);
-  const activeNodes = [...view.running, ...view.errored];
+  const helpers = window.TunLinkTopoHelpers;
+  const displayNameOf = (n) => (n?.display_name || n?.nodeName || n?.hostname || n?.nodeId || '-');
+  const dotColorOf = (n) => {
+    const hs = n?.hostSensor?.host_state || n?.host_state || 'IDLE';
+    return helpers ? helpers.hostStateDotColor(hs, n?.online !== false) : (n?.online !== false ? '#22c55e' : '#64748b');
+  };
 
   if (pill) {
     if (view.running.length > 0) {
@@ -16302,56 +16307,61 @@ function renderSideAiMatrix(mat) {
       pill.textContent = `⚠️ ${view.errored.length} lỗi`;
       pill.className = 'pill pill-err';
     } else {
-      pill.textContent = `🟢 ${view.ready.length} online`;
+      pill.textContent = `🟢 ${view.ready.length} sẵn sàng`;
       pill.className = 'pill pill-ok';
     }
   }
+
+  const runningEdges = (Array.isArray(view.orderedFlows) ? view.orderedFlows : []).filter((f) => f && f.status === 'running');
   if (nodesEl) {
-    if (activeNodes.length === 0 && view.ready.length === 0) {
-      nodesEl.innerHTML = '<p class="muted small-text">⚪ Chưa có máy nào đang trực tuyến.</p>';
+    const parts = [];
+    parts.push(`<div class="side-matrix-sec-title">Đang chạy (${runningEdges.length})</div>`);
+    if (runningEdges.length === 0 && view.errored.length === 0) {
+      parts.push('<div class="muted small-text">Chưa có task đang chạy.</div>');
     } else {
-      const parts = [];
-      if (activeNodes.length > 0) {
-        parts.push(activeNodes.map((n) => `
-          <div class="side-mnode state-${escapeHtml(n.state)}">
-            <div class="side-mnode-top">
-              <span class="side-mnode-name" title="${escapeHtml(n.nodeName)}">${escapeHtml(n.icon || '💻')} ${escapeHtml(n.nodeName)}${n.isSelf ? ' ★' : ''}</span>
-              <span>${n.state === 'running' ? `⚡ ${formatDashMatrixDuration(n.durationMs)}` : '⚠️'}</span>
-            </div>
-            <div class="side-mnode-act" title="${escapeHtml(n.taskDetail || n.taskTitle)}"><strong>${escapeHtml(n.taskTitle)}</strong>${n.taskDetail ? ` — ${escapeHtml(n.taskDetail)}` : ''}</div>
-            ${n.taskModel ? `<div class="side-mnode-meta"><span title="${escapeHtml(n.taskModel)}">🧠 ${escapeHtml(n.taskModelShort)}</span><span class="muted">${escapeHtml(n.taskEngine)}</span></div>` : ''}
-          </div>`).join(''));
-      }
-      if (view.ready.length > 0) {
-        parts.push(`<div class="side-ready-strip">
-          <span class="muted small-text">🟢 Sẵn sàng (${view.ready.length}):</span>
-          ${view.ready.map((n) => `<span class="side-ready-chip" title="${escapeHtml(n.taskModel || 'Sẵn sàng')}">${escapeHtml(n.icon || '💻')} ${escapeHtml(n.nodeName)}${n.isSelf ? ' ★' : ''}</span>`).join('')}
-        </div>`);
-      }
-      nodesEl.innerHTML = parts.join('');
+      parts.push(runningEdges.slice(0, 6).map((f) => {
+        const elapsed = helpers ? helpers.formatElapsedSec(f.liveDurationMs || f.durationMs || 0) : formatDashMatrixDuration(f.liveDurationMs || f.durationMs || 0);
+        const mdl = shortDashMatrixModel(f.model || f.model_id || f.engine || '');
+        return `<div class="side-mflow is-running" title="${escapeHtml(f.detail || f.actionLabel || '')}">
+          <span class="side-mflow-text"><strong>${escapeHtml(f.fromNodeName || f.source_id || '-')}</strong> → <strong>${escapeHtml(f.toNodeName || f.target_id || '-')}</strong>${mdl ? ` • ${escapeHtml(mdl)}` : ''}</span>
+          <span class="muted" style="flex-shrink:0;">${escapeHtml(elapsed)}</span>
+        </div>`;
+      }).join(''));
+      parts.push(view.errored.map((n) => `<div class="side-mnode state-error">
+        <div class="side-mnode-top"><span><span class="side-host-dot" style="background:#ef4444;"></span>${escapeHtml(displayNameOf(n))}</span><span>⚠️</span></div>
+      </div>`).join(''));
     }
+
+    parts.push(`<div class="side-matrix-sec-title" style="margin-top:8px;">Sẵn sàng / Chờ (${view.ready.length})</div>`);
+    if (view.ready.length === 0) {
+      parts.push('<div class="muted small-text">Chưa có máy online.</div>');
+    } else {
+      parts.push(`<div class="side-ready-strip">${view.ready.map((n) => {
+        const dName = displayNameOf(n);
+        const hs = n?.hostSensor?.host_state || n?.host_state || 'IDLE';
+        return `<span class="side-ready-chip" title="${escapeHtml(`${dName} (${hs})`)}"><span class="side-host-dot" style="background:${escapeHtml(dotColorOf(n))};"></span>${escapeHtml(dName)}${n.isSelf ? ' ★' : ''}</span>`;
+      }).join('')}</div>`);
+    }
+    nodesEl.innerHTML = parts.join('');
   }
-  const flows = view.orderedFlows;
+
   if (countEl) {
-    countEl.textContent = `${view.running.length} chạy • ${flows.length} luồng`;
+    countEl.textContent = `${runningEdges.length} chạy • ${view.ready.length} chờ`;
   }
   if (flowsEl) {
-    if (flows.length === 0) {
-      flowsEl.innerHTML = '<div class="muted small-text">Chưa có luồng xử lý nào gần đây.</div>';
-    } else {
-      flowsEl.innerHTML = flows.slice(0, 6).map((f) => {
-        const cls = f.status === 'running' ? 'is-running' : (f.status === 'error' ? 'is-error' : 'is-done');
-        const durSec = formatDashMatrixDuration(f.liveDurationMs || f.durationMs || 0);
-        const stIcon = f.status === 'running' ? '⏳' : (f.status === 'error' ? '❌' : '✅');
-        return `
-          <div class="side-mflow ${cls}" title="${escapeHtml(f.detail || f.actionLabel || '')}">
-            <span class="side-mflow-text">${escapeHtml(f.icon || '⚡')} <strong>${escapeHtml(f.fromNodeName)}</strong> → <strong>${escapeHtml(f.toNodeName)}</strong>: ${escapeHtml(f.actionLabel)}</span>
-            <span class="muted" style="flex-shrink:0;">${stIcon} ${durSec}</span>
+    const recentDone = view.orderedFlows.filter((f) => f && f.status !== 'running').slice(0, 4);
+    flowsEl.innerHTML = recentDone.length === 0
+      ? ''
+      : recentDone.map((f) => {
+          const elapsed = helpers ? helpers.formatElapsedSec(f.durationMs || 0) : formatDashMatrixDuration(f.durationMs || 0);
+          return `<div class="side-mflow ${f.status === 'error' ? 'is-error' : 'is-done'}">
+            <span class="side-mflow-text"><strong>${escapeHtml(f.fromNodeName || '-')}</strong> → <strong>${escapeHtml(f.toNodeName || '-')}</strong></span>
+            <span class="muted" style="flex-shrink:0;">${f.status === 'error' ? '❌' : '✅'} ${escapeHtml(elapsed)}</span>
           </div>`;
-      }).join('');
-    }
+        }).join('');
   }
 }
+window.renderSideAiMatrix = renderSideAiMatrix;
 
 document.getElementById('btn-matrix-clear')?.addEventListener('click', async () => {
   try {
