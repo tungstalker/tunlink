@@ -337,7 +337,7 @@ describe('Hub Live Telemetry Snapshot injection', () => {
       };
 
       const { job: directJob } = await swarm.submitChatRequest({
-        text: 'Kiểm tra cấu hình GPU RAM và trạng thái máy hiện tại',
+        text: 'Trạng thái Swarm hiện tại và các máy online thế nào?',
         mode: 'direct'
       });
       await waitForJobTerminal(swarm, directJob);

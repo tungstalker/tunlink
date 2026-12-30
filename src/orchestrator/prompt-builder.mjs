@@ -4,6 +4,7 @@ import { ROOT_DIR } from '../config.mjs';
 import { formatCurrentDateTimeContext } from '../swarm-self-heal.mjs';
 import { classifyRoutingCategory, classifyTaskWeight } from '../capability-routing.mjs';
 import { queryGuideLibraryForAi } from '../guide-library.mjs';
+import { DIRECT_MODE_ANTI_FABRICATION_RULE } from '../routing/index.mjs';
 
 export function buildDirectSystemPrompt({
   nodeName = '',
@@ -35,13 +36,14 @@ export function buildDirectSystemPrompt({
     const compactSkills = skillsRulesHint ? String(skillsRulesHint).slice(0, 600) : '';
     const baseParts = [compactIdentity, baseLine, compactSkills, compactMem].filter(Boolean).join('\n\n');
     const trimmedBase = baseParts.length <= 4000 ? baseParts : `${baseParts.slice(0, 3997)}...`;
-    return liveTelemetryHint ? `${trimmedBase}\n\n${liveTelemetryHint}` : trimmedBase;
+    return [trimmedBase, DIRECT_MODE_ANTI_FABRICATION_RULE, liveTelemetryHint].filter(Boolean).join('\n\n');
   }
 
   if (projectId || category === 'coding') {
     const parts = [
       identityHotHeader,
       baseLine,
+      DIRECT_MODE_ANTI_FABRICATION_RULE,
       liveTelemetryHint,
       projectContextHint,
       skillsRulesHint,
@@ -59,6 +61,7 @@ export function buildDirectSystemPrompt({
   return [
     identityHotHeader,
     baseLine,
+    DIRECT_MODE_ANTI_FABRICATION_RULE,
     liveTelemetryHint,
     projectContextHint,
     cloudHint,

@@ -180,7 +180,10 @@ import {
   buildStrictEvidenceSynthesisMessages,
   isSynthesisReportingSubtask,
   isSystemOrSwarmStatusPrompt,
-  buildHubLiveTelemetrySnapshot
+  buildHubLiveTelemetrySnapshot,
+  evaluateForceDelegateGuard,
+  countExecutedSubtasks,
+  guardZeroSubtaskReply
 } from './orchestrator/index.mjs';
 import { stripBrainUpdateDirectives } from './brain-evolver.mjs';
 
@@ -6400,7 +6403,8 @@ export class SwarmOrchestrator {
     const chatIntent = classifyChatIntent(rawText, {
       mode,
       hasAttachments: cleanAttachments.length > 0,
-      projectId
+      projectId,
+      roster
     });
 
     // Fast-path: live Swarm status query answers immediately without creating a 0/0 step DAG job!
@@ -6630,10 +6634,13 @@ export class SwarmOrchestrator {
         }
       }
     }
+    const forceDelegateEval = evaluateForceDelegateGuard(rawText, { roster, fallbackNode: chosenLead });
     const finalRoutingReason = `${usingOrchestratorBrain ? brainPick.reason : smart.reason}${autoSwitchNote}`;
-    const effectiveMode = (mode === 'direct' || (chatIntent.shouldSkipPlanner && !smart.intent?.wantsImageGen && !smart.intent?.wantsAndroidGemini))
-      ? 'direct'
-      : mode;
+    const effectiveMode = forceDelegateEval.forceDelegate
+      ? 'swarm'
+      : ((mode === 'direct' || (chatIntent.shouldSkipPlanner && !smart.intent?.wantsImageGen && !smart.intent?.wantsAndroidGemini))
+          ? 'direct'
+          : mode);
 
     let resolvedHostId = hostNodeId || '';
     let resolvedProjectId = projectId || '';
@@ -6747,6 +6754,10 @@ export class SwarmOrchestrator {
       conversationId: activeConvId,
       userMessageId: userMsg?.id || '',
       mode: effectiveMode,
+      forceDelegate: forceDelegateEval.forceDelegate,
+      forcedShellPlan: forceDelegateEval.forceDelegate
+        ? { mode: 'delegate', planSummary: forceDelegateEval.reason, subtasks: forceDelegateEval.suggestedSubtasks, verifyCommand: '' }
+        : null,
       explicitPin: Boolean(explicitPin),
       sender,
       instruction: cleanText,
@@ -7712,7 +7723,14 @@ export class SwarmOrchestrator {
         ? `> 🗄️ **NAS Folder:** \`${nasHydrated.nasFolderPath}\` (${nasHydrated.totalFiles} file đã nạp)\n\n`
         : '';
       const rawFinalReply = allianceFallbackNote + nasBadge + replyText;
-      const finalReply = stripBrainUpdateDirectives(rawFinalReply);
+      const strippedReply = stripBrainUpdateDirectives(rawFinalReply);
+      const zeroGuard = guardZeroSubtaskReply({
+        reply: strippedReply,
+        executedSubtasks: 0,
+        hasLiveTelemetry: Boolean(liveTelemetryHint)
+      });
+      const finalReply = zeroGuard.blocked ? zeroGuard.reply : strippedReply;
+      job.executedSubtasks = 0;
       job.status = 'done';
       this._pouwFinish(job, { ok: true, output: finalReply, reason: 'chat-complete' });
       job.finalSummary = finalReply;
@@ -7756,6 +7774,9 @@ export class SwarmOrchestrator {
         text: finalReply,
         meta: {
           status: 'done',
+          executedSubtasks: 0,
+          noCommandExecuted: true,
+          ...(zeroGuard.blocked ? { simulatedReportBlocked: true } : {}),
           steps: job.progressSteps || [],
           ...(suggestedProject ? { suggestedProject } : {})
         }
@@ -8030,13 +8051,14 @@ export class SwarmOrchestrator {
             };
           });
           job.finalSummary = mr.failed > 0 ? honestMr.summary : finalText;
+          job.executedSubtasks = countExecutedSubtasks(job.subtasks);
           job.finishedAt = new Date().toISOString();
           this._setWorkflowStage(job, 'execute', mrAllFailed ? 'error' : 'done');
           this._setWorkflowStage(job, 'sync', 'skipped');
           this._setWorkflowStage(job, 'verify', 'skipped');
           this._setWorkflowStage(job, 'done', mrFinalStatus === 'error' ? 'error' : 'done');
           this.saveJobs();
-          this.updateChatByJobId(job.id, { text: job.finalSummary, meta: { status: mrFinalStatus, steps: job.progressSteps } });
+          this.updateChatByJobId(job.id, { text: job.finalSummary, meta: { status: mrFinalStatus, executedSubtasks: job.executedSubtasks, steps: job.progressSteps } });
           this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
           try { this.onJobFinished?.(job); } catch {}
           return;
@@ -8114,7 +8136,7 @@ export class SwarmOrchestrator {
       'Nhiệm vụ: đọc yêu cầu người dùng và tự quyết định chiến lược TỐI ƯU NHẤT (dùng Local AI, External API, Xoay vòng API/CLI, Máy ảo Sandbox, Phần mềm/Agent, Điều khiển máy tính/Trình duyệt, Điện thoại Android, hay Cloud):',
       '',
       'Quy tắc chọn engine thông minh:',
-      '1. Câu hỏi trò chuyện đơn giản hoặc hỏi ngày/thứ/giờ hiện tại (trả lời thẳng từ `current_datetime`, KHÔNG tạo shell subtask) → trả về JSON: {"mode":"answer_only","directReply":"câu trả lời tiếng Việt chi tiết"}',
+      '1. Câu hỏi trò chuyện đơn giản hoặc hỏi ngày/thứ/giờ hiện tại (trả lời thẳng từ `current_datetime`, KHÔNG tạo shell subtask) → trả về JSON: {"mode":"answer_only","directReply":"câu trả lời tiếng Việt chi tiết"}. CẤM trả về {"mode":"direct"}; nếu người dùng yêu cầu kiểm tra thực tế trên máy/node hoặc chạy lệnh (df -h, nvidia-smi, free -h, ollama list, git, shell, ổ đĩa/GPU/RAM/thư mục/tiến trình) → BẮT BUỘC trả {"mode":"delegate"} với subtask engine="shell" nhắm đúng node đó.',
       '2. Tác vụ nhanh, riêng tư, miễn phí, Daily Task hoặc khi máy có GPU/Ollama đang rảnh → ưu tiên dùng engine="local-ai" để tận dụng Local AI GPU không tốn quota.',
       preferLocalOnly
         ? `3. QUAN TRỌNG — Người dùng đã chọn Lead AI = local-ai (tiết kiệm 100% quota cloud): mọi bước phân tích, viết code, tích hợp API/UI, viết test và phát hành PHẢI dùng engine="local-ai" trên máy GPU (${job.leadAi.nodeId || job.hostNodeId || 'node có Ollama'}, chọn model coding mạnh nhất như qwen2.5-coder:14b / qwen4:35b-a3b). KHÔNG giao cho claude/codex/gemini/agy trừ khi người dùng nêu tên rõ ràng; KHÔNG dùng engine="shell" cho hướng dẫn bằng văn xuôi.`
@@ -8445,9 +8467,26 @@ export class SwarmOrchestrator {
     }
 
     let plan = extractJsonObject(planResp.reply);
+    const forceCheck = job.forceDelegate
+      ? {
+          forceDelegate: true,
+          reason: job.forcedShellPlan?.planSummary || 'Yêu cầu kiểm tra thực tế/chạy lệnh trên node — bắt buộc mode="delegate" với engine="shell".',
+          suggestedSubtasks: job.forcedShellPlan?.subtasks || evaluateForceDelegateGuard(job.instruction, { roster }).suggestedSubtasks
+        }
+      : evaluateForceDelegateGuard(job.instruction, { roster });
+    const planWantsDirect = !plan || plan.mode === 'answer_only' || plan.mode === 'direct' || !Array.isArray(plan.subtasks) || plan.subtasks.length === 0;
+    const planMissingShellForForced = forceCheck.forceDelegate && (planWantsDirect || !plan.subtasks.some((s) => isShellEngine(s)));
+    if (planMissingShellForForced && Array.isArray(forceCheck.suggestedSubtasks) && forceCheck.suggestedSubtasks.length > 0) {
+      plan = {
+        mode: 'delegate',
+        planSummary: (plan && plan.planSummary) || forceCheck.reason || 'Thực thi lệnh kiểm tra thực tế trên node mục tiêu',
+        subtasks: forceCheck.suggestedSubtasks,
+        verifyCommand: ''
+      };
+    }
 
     // Site A: If Lead AI responded to an action/audit prompt with 0 subtasks & hollow ack, nudge ONCE to execute real tools.
-    if ((!plan || plan.mode === 'answer_only' || !Array.isArray(plan.subtasks) || plan.subtasks.length === 0) && !job._zeroToolNudgeTried) {
+    if ((!plan || plan.mode === 'answer_only' || plan.mode === 'direct' || !Array.isArray(plan.subtasks) || plan.subtasks.length === 0) && !job._zeroToolNudgeTried) {
       const firstAns = String(plan?.directReply || planResp.reply || '').trim();
       if (shouldNudgeZeroToolActionReply({ instruction: job.instruction, reply: firstAns, toolCallCount: 0 })) {
         job._zeroToolNudgeTried = true;
@@ -8476,13 +8515,11 @@ export class SwarmOrchestrator {
     }
 
     // If Lead AI answered directly or returned prose instead of delegation plan
-    if (!plan || plan.mode === 'answer_only' || !Array.isArray(plan.subtasks) || plan.subtasks.length === 0) {
+    if (!plan || plan.mode === 'answer_only' || plan.mode === 'direct' || !Array.isArray(plan.subtasks) || plan.subtasks.length === 0) {
       const answer = String(plan?.directReply || planResp.reply || '').trim();
       const looksBrokenJson = !plan && /^\s*\{\s*"mode"\s*:\s*"delegate"/i.test(answer);
       const stillHollowAfterNudge = Boolean(job._zeroToolNudgeTried) && shouldNudgeZeroToolActionReply({ instruction: job.instruction, reply: answer, toolCallCount: 0 });
-      const finalSt = (looksBrokenJson || stillHollowAfterNudge) ? 'warning' : 'done';
-      job.status = finalSt;
-      job.finalSummary = looksBrokenJson
+      const rawAnswerSummary = looksBrokenJson
         ? `⚠️ Lead AI trả về kế hoạch JSON chưa hoàn chỉnh (có thể do hết ngữ cảnh/timeout):\n\n${answer}`
         : (stillHollowAfterNudge
           ? enforceHonestPartialFailureSummary({
@@ -8491,6 +8528,15 @@ export class SwarmOrchestrator {
               totalParts: 1
             }).summary
           : answer);
+      const zeroGuardPlan = guardZeroSubtaskReply({
+        reply: rawAnswerSummary,
+        executedSubtasks: 0,
+        hasLiveTelemetry: Boolean(plannerLiveTelemetry)
+      });
+      const finalSt = (looksBrokenJson || stillHollowAfterNudge || zeroGuardPlan.blocked) ? 'warning' : 'done';
+      job.status = finalSt;
+      job.executedSubtasks = 0;
+      job.finalSummary = zeroGuardPlan.blocked ? zeroGuardPlan.reply : rawAnswerSummary;
       job.finishedAt = new Date().toISOString();
       this._setWorkflowStage(job, 'plan', looksBrokenJson ? 'error' : 'done');
       this._setWorkflowStage(job, 'execute', 'skipped');
@@ -8498,7 +8544,15 @@ export class SwarmOrchestrator {
       this._setWorkflowStage(job, 'verify', 'skipped');
       this._setWorkflowStage(job, 'done', finalSt);
       this.saveJobs();
-      this.updateChatByJobId(job.id, { text: job.finalSummary, meta: { status: finalSt } });
+      this.updateChatByJobId(job.id, {
+        text: job.finalSummary,
+        meta: {
+          status: finalSt,
+          executedSubtasks: 0,
+          noCommandExecuted: true,
+          ...(zeroGuardPlan.blocked ? { simulatedReportBlocked: true } : {})
+        }
+      });
       this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
       try { this.onJobFinished?.(job); } catch {}
       return;
@@ -9731,6 +9785,8 @@ export class SwarmOrchestrator {
       failedCommands: failedCmds,
       totalParts: (job.subtasks || []).length
     });
+    const executedSubtasks = countExecutedSubtasks(job.subtasks);
+    job.executedSubtasks = executedSubtasks;
     job.status = (failedSubs.length > 0 || failedCmds.length > 0) && finalStatus === 'done' ? 'warning' : finalStatus;
     job.finalSummary = honestWave.enforced ? honestWave.summary : rawWaveSummary;
     job.finishedAt = new Date().toISOString();
@@ -9740,6 +9796,7 @@ export class SwarmOrchestrator {
       text: job.finalSummary,
       meta: {
         status: job.status,
+        executedSubtasks,
         steps: job.progressSteps || [],
         downloads: job.downloads || [],
         appliedFiles: job.appliedFiles,

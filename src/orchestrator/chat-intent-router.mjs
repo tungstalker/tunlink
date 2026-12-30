@@ -1,7 +1,8 @@
 /**
  * Chat Intent Router & Orchestrator Brain Lead Selector.
- * Layer 2 `orchestrator` domain: zero cross-domain imports, zero npm deps.
+ * Layer 2 `orchestrator` domain: zero npm deps.
  */
+import { evaluateForceDelegateGuard } from '../routing/index.mjs';
 
 const BLOCKED_HOST_STATES = new Set(['GAMING', 'HEAVY_GPU']);
 
@@ -115,10 +116,23 @@ function resolveEngineForNodeModel(node, requestedEngine = '', requestedModel = 
   return null;
 }
 
-export function classifyChatIntent(text, { mode = 'auto', hasAttachments = false, projectId = '' } = {}) {
+export function classifyChatIntent(text, { mode = 'auto', hasAttachments = false, projectId = '', roster = [] } = {}) {
   const clean = String(text || '').trim();
   const normMode = String(mode || 'auto').trim().toLowerCase();
   const hasActionVerb = IMPERATIVE_ACTION_RE.test(clean);
+
+  const delegateGuard = evaluateForceDelegateGuard(clean, { roster });
+  if (delegateGuard.forceDelegate) {
+    return {
+      kind: 'multi_step_swarm',
+      reason: 'force-delegate-real-node-check',
+      shouldSkipPlanner: false,
+      preferOrchestratorBrain: true,
+      forceDelegate: true,
+      forcedSubtasks: delegateGuard.suggestedSubtasks,
+      forcedTargetNodeId: delegateGuard.targetNode?.nodeId || ''
+    };
+  }
 
   if (clean && SWARM_STATUS_QUERY_RE.test(clean) && !hasActionVerb && normMode !== 'direct') {
     return {

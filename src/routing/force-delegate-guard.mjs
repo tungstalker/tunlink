@@ -1,0 +1,177 @@
+/**
+ * Force Delegate Guard & Direct-Mode Anti-Fabrication Rule.
+ * Layer 2 `routing` domain: pure ESM, zero cross-domain imports, zero npm deps.
+ */
+
+export const DIRECT_MODE_ANTI_FABRICATION_RULE = [
+  '[QUY TẮC CHỐNG BỊA ĐẶT CHẾ ĐỘ DIRECT — 0 LỆNH THỰC THI]',
+  'KHÔNG có lệnh nào vừa được chạy. CẤM tuyệt đối việc giả vờ đã chạy lệnh, tạo bảng kết quả lệnh (df -h, nvidia-smi, ollama list...), hoặc báo dung lượng ổ đĩa/VRAM/RAM chưa kiểm chứng.'
+].join('\n');
+
+export const FORCE_DELEGATE_COMMAND_RE = /(?:(?:\bdf\s+-|\bnvidia-smi\b|\bfree\s+-|\bollama\s+(?:list|ps|show|run|pull|rm)\b|\bgit\s+(?:status|log|diff|branch|rev-parse|remote|pull|fetch|show)\b|\bshell\b|\bbash\b|\bls\s+-|\bdu\s+-|\bps\s+(?:aux|-ef|-e)\b|\blsof\b|\bss\s+-|\bnetstat\b|\bsystemctl\b|\bjournalctl\b|\buname\b|\btop\b|\bhtop\b|\bwget\b|\bcurl\b|CUDA_VISIBLE_DEVICES)|chạy\s+lệnh|run\s+command|execute\s+command)/i;
+
+export const REAL_NODE_INSPECTION_RE = /(?:kiểm\s*tra|xem|đo|quét|liệt\s*kê|check|inspect|verify|list|show)\s+(?:thực\s*tế\s+)?(?:ổ\s*đĩa|dung\s*lượng(?:\s+ổ\s*đĩa|\s+đĩa)?|disk|gpu|vram|ram|bộ\s*nhớ|cpu|nhiệt\s*độ|thư\s*mục|folder|directory|tiến\s*trình|process(?:es)?|cổng|port|dịch\s*vụ|service|model\s+(?:ollama|đã\s*cài|trên\s+máy))/i;
+
+const NODE_ACTION_VERB_RE = /(?:kiểm\s*tra|xem|đo|quét|chạy|check|inspect|run|list|thông\s*số|ổ\s*đĩa|dung\s*lượng|disk|gpu|vram|ram|thư\s*mục|tiến\s*trình|folder|process)/i;
+
+const RAW_CMD_OUTPUT_RE = /(?:Filesystem\s+Size\s+Used\s+Avail|\bMounted on\b|\bNVIDIA-SMI\b|Driver Version:|GPU-Util|^\s*Mem:\s+\d+|^\s*Swap:\s+\d+|NAME\s+ID\s+SIZE\s+MODIFIED|USER\s+PID\s+%CPU|đã\s+chạy\s+lệnh|kết\s+quả\s+(?:chạy\s+)?lệnh\s*`?(?:df|nvidia-smi|free|ollama|git|ls|ps))/im;
+
+const MARKDOWN_TABLE_RE = /\|[^\n]+\|\s*\r?\n\s*\|[\s:|-]+\|/;
+const TABLE_HARDWARE_KW_RE = /(?:df\s*-h|nvidia-smi|free\s*-h|ollama\s+list|\bvram\b|ổ\s*đĩa|dung\s*lượng|\bavail\b|\bmounted\b|used%|\b\d+(?:\.\d+)?\s*(?:gib|mib|gb|mb|tb)\b)/i;
+
+function matchNamedNode(instruction = '', roster = []) {
+  const lower = String(instruction || '').toLowerCase();
+  const list = Array.isArray(roster) ? roster.filter(Boolean) : [];
+  let best = null;
+  let bestLen = 0;
+  for (const n of list) {
+    for (const candidate of [n.nodeName, n.nodeId]) {
+      const token = String(candidate || '').trim().toLowerCase();
+      if (token.length < 3) continue;
+      if (lower.includes(token) && token.length > bestLen) {
+        best = n;
+        bestLen = token.length;
+      }
+    }
+  }
+  return best;
+}
+
+export function resolveTargetNodeFromPrompt(instruction = '', roster = [], fallbackNode = null) {
+  const list = Array.isArray(roster) ? roster.filter(Boolean) : [];
+  if (list.length === 0) return fallbackNode || null;
+
+  const named = matchNamedNode(instruction, list);
+  if (named) return named;
+
+  const lower = String(instruction || '').toLowerCase();
+  const desktops = list.filter((n) => n.deviceType !== 'mobile' && n.platform !== 'android');
+  const pool = desktops.length > 0 ? desktops : list;
+
+  if (/(?:macbook|mac\s*mini|macos|\bdarwin\b)/i.test(lower)) {
+    const matches = pool.filter((n) => String(n.platform || '').toLowerCase() === 'darwin');
+    if (matches.length === 1) return matches[0];
+  } else if (/(?:\bwindows\b|\bwin32\b)/i.test(lower)) {
+    const matches = pool.filter((n) => String(n.platform || '').toLowerCase() === 'win32');
+    if (matches.length === 1) return matches[0];
+  } else if (/(?:\bubuntu\b|\blinux\b)/i.test(lower)) {
+    const matches = pool.filter((n) => String(n.platform || '').toLowerCase() === 'linux');
+    if (matches.length === 1) return matches[0];
+  }
+
+  if (fallbackNode?.nodeId) {
+    const matchedFallback = list.find((n) => n.nodeId === fallbackNode.nodeId);
+    if (matchedFallback) return matchedFallback;
+  }
+  return pool.find((n) => n.isSelf && n.online !== false)
+    || pool.find((n) => n.online !== false)
+    || pool[0]
+    || null;
+}
+
+export function deriveDeterministicShellCommand(instruction = '', targetNode = null) {
+  const text = String(instruction || '');
+  const lower = text.toLowerCase();
+  const platform = String(targetNode?.platform || process.platform || 'linux').toLowerCase();
+  const cmds = [];
+  const push = (c) => { if (c && !cmds.includes(c)) cmds.push(c); };
+
+  if (/\bdf\s+-[a-z]*h\b|\bdf\s+-/i.test(text)) push('df -h');
+  if (/\bnvidia-smi\b/i.test(text)) push('nvidia-smi');
+  if (/\bfree\s+-[a-z]*h\b|\bfree\s+-/i.test(text)) push(platform === 'darwin' ? 'vm_stat' : 'free -h');
+  if (/\bollama\s+list\b/i.test(text)) push('ollama list');
+  if (/\bollama\s+ps\b/i.test(text)) push('ollama ps');
+  if (/\bgit\s+status\b/i.test(text)) push('git status -sb');
+  if (/\bgit\s+log\b/i.test(text)) push('git log -n 5 --oneline');
+  if (/\bgit\s+diff\b/i.test(text)) push('git diff --stat');
+  if (/\bgit\s+branch\b/i.test(text)) push('git branch -a');
+  if (/\bps\s+(?:aux|-ef|-e)\b/i.test(text)) push('ps aux | head -n 25');
+  if (/\bls\s+-/i.test(text)) push('ls -la');
+  if (/\buname\b/i.test(text)) push('uname -a');
+
+  if (cmds.length === 0) {
+    if (/(ổ\s*đĩa|dung\s*lượng|\bdisk\b)/i.test(lower)) push(platform === 'win32' ? 'powershell -NoProfile -Command "Get-PSDrive -PSProvider FileSystem"' : 'df -h');
+    if (/(\bgpu\b|\bvram\b)/i.test(lower)) {
+      push(platform === 'darwin' ? 'system_profiler SPDisplaysDataType' : 'nvidia-smi');
+    }
+    if (/(\bram\b|bộ\s*nhớ)/i.test(lower)) {
+      push(platform === 'darwin' ? 'vm_stat' : (platform === 'win32' ? 'powershell -NoProfile -Command "Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize,FreePhysicalMemory"' : 'free -h'));
+    }
+    if (/\bollama\b|model\s+(?:ollama|đã\s*cài|trên\s+máy)/i.test(lower)) push('ollama list');
+    if (/(thư\s*mục|folder|directory)/i.test(lower)) push(platform === 'win32' ? 'dir' : 'ls -la');
+    if (/(tiến\s*trình|process)/i.test(lower)) push(platform === 'win32' ? 'tasklist' : 'ps aux | head -n 25');
+    if (/\bgit\b/i.test(lower)) push('git status -sb');
+  }
+
+  return cmds.length > 0 ? cmds.join('; ') : (platform === 'win32' ? 'hostname' : 'uname -a; df -h');
+}
+
+export function evaluateForceDelegateGuard(instruction = '', { roster = [], fallbackNode = null } = {}) {
+  const clean = String(instruction || '').trim();
+  if (!clean) return { forceDelegate: false, reason: '', targetNode: null, suggestedSubtasks: [] };
+
+  const hasExplicitCmd = FORCE_DELEGATE_COMMAND_RE.test(clean);
+  const hasRealInspect = REAL_NODE_INSPECTION_RE.test(clean);
+  const namedNode = matchNamedNode(clean, roster);
+  const hasNamedNodeCheck = Boolean(namedNode && NODE_ACTION_VERB_RE.test(clean));
+
+  if (!hasExplicitCmd && !hasRealInspect && !hasNamedNodeCheck) {
+    return { forceDelegate: false, reason: '', targetNode: null, suggestedSubtasks: [] };
+  }
+
+  const targetNode = resolveTargetNodeFromPrompt(clean, roster, fallbackNode);
+  const command = deriveDeterministicShellCommand(clean, targetNode);
+  return {
+    forceDelegate: true,
+    reason: 'Yêu cầu kiểm tra thực tế/chạy lệnh trên node — bắt buộc mode="delegate" với engine="shell".',
+    targetNode,
+    suggestedSubtasks: [
+      {
+        id: 'sub-1',
+        type: 'shell_command',
+        title: `Chạy kiểm tra thực tế trên ${targetNode?.nodeName || 'host'}`,
+        role: 'tester',
+        deps: [],
+        targetNodeId: targetNode?.nodeId || '',
+        engine: 'shell',
+        command,
+        description: `Thực thi lệnh kiểm tra thực tế theo yêu cầu: ${command}`,
+        instruction: command
+      }
+    ]
+  };
+}
+
+export function countExecutedSubtasks(subtasks = []) {
+  if (!Array.isArray(subtasks)) return 0;
+  return subtasks.filter((s) => {
+    if (!s || typeof s !== 'object') return false;
+    const st = String(s.status || '').trim().toLowerCase();
+    if (st && st !== 'pending' && st !== 'skipped') return true;
+    if (Array.isArray(s.commandOutputs) && s.commandOutputs.length > 0) return true;
+    return Number(s.durationMs) > 0;
+  }).length;
+}
+
+export function detectSimulatedCommandReport(text = '') {
+  const s = String(text || '');
+  if (!s.trim()) return false;
+  if (RAW_CMD_OUTPUT_RE.test(s)) return true;
+  return MARKDOWN_TABLE_RE.test(s) && TABLE_HARDWARE_KW_RE.test(s);
+}
+
+export function guardZeroSubtaskReply({ reply = '', executedSubtasks = 0, hasLiveTelemetry = false } = {}) {
+  const count = Math.max(0, Number(executedSubtasks) || 0);
+  const raw = String(reply || '');
+  if (count > 0) return { blocked: false, reply: raw, executedSubtasks: count, reason: '' };
+
+  const shouldBlock = RAW_CMD_OUTPUT_RE.test(raw) || (!hasLiveTelemetry && detectSimulatedCommandReport(raw));
+  if (!shouldBlock) return { blocked: false, reply: raw, executedSubtasks: 0, reason: '' };
+
+  return {
+    blocked: true,
+    executedSubtasks: 0,
+    reason: 'SIMULATED_COMMAND_REPORT_BLOCKED',
+    reply: '⚠️ **Chưa có lệnh hay subtask thực tế nào được thực thi (executedSubtasks = 0).**\n\nHệ thống đã chặn báo cáo giả lập kết quả lệnh kiểm tra máy để tránh bịa thông số. Hãy yêu cầu chạy ở chế độ Swarm (`delegate` / `shell`) trên node mục tiêu để lấy kết quả thật.'
+  };
+}

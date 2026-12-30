@@ -2567,7 +2567,12 @@ function renderMessages(messages, jobs) {
       };
     }
     let jobHtml = '';
-    if (job && job.subtasks && job.subtasks.length > 0) {
+    const executedSubtasksCount = typeof m.meta?.executedSubtasks === 'number'
+      ? m.meta.executedSubtasks
+      : (Array.isArray(job?.subtasks)
+        ? job.subtasks.filter((s) => s && !['pending', 'skipped'].includes(String(s.status || '').toLowerCase())).length
+        : 0);
+    if (job && job.subtasks && job.subtasks.length > 0 && executedSubtasksCount > 0) {
       const disp = resolveSwarmJobDisplayStatus(job);
       const stPill = `<span class="pill ${disp.pillClass}">${esc(disp.label)}</span>`;
       const subHtml = job.subtasks.map((s) => {
@@ -2635,7 +2640,13 @@ function renderMessages(messages, jobs) {
     let stepsHtml = '';
     let extraJobHtml = jobHtml;
     if (m.meta?.orchestration && typeof m.meta.orchestration === 'object') {
-      extraJobHtml += renderOrchestrationCard(m.meta.orchestration);
+      const orch = m.meta.orchestration;
+      const orchExecCount = Array.isArray(orch.subtasks)
+        ? orch.subtasks.filter((s) => s && !['pending', 'skipped'].includes(String(s.status || '').toLowerCase())).length
+        : 0;
+      if (orchExecCount > 0 || ACTIVE_JOB_STATUSES.has(String(orch.status || ''))) {
+        extraJobHtml += renderOrchestrationCard(orch);
+      }
     }
     if (isAssistant && Array.isArray(m.meta?.brainUpdates) && m.meta.brainUpdates.length > 0) {
       const iconByKind = { skill: '⚡', harness: '🧪', plugin: '🔌', memory: '🧠', rule: '🛡️', device: '🖥️' };

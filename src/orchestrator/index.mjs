@@ -77,7 +77,14 @@ export {
   MIN_THINKING_MAX_TOKENS,
   buildOpenAiChatPayload,
   callOpenAiEngineChat,
-  redactAuthHeaders
+  redactAuthHeaders,
+  DIRECT_MODE_ANTI_FABRICATION_RULE,
+  evaluateForceDelegateGuard,
+  resolveTargetNodeFromPrompt,
+  deriveDeterministicShellCommand,
+  countExecutedSubtasks,
+  detectSimulatedCommandReport,
+  guardZeroSubtaskReply
 } from '../routing/index.mjs';
 
 export {
