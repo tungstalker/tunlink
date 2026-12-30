@@ -228,20 +228,42 @@ function getRunningEngineModels(node, type) {
   return [];
 }
 
+function getNodeInFlightCount(activeWorkByNode, node) {
+  let count = 0;
+  const nodeId = String(node?.nodeId || '').trim();
+  if (activeWorkByNode && nodeId) {
+    const entry = activeWorkByNode instanceof Map
+      ? activeWorkByNode.get(nodeId)
+      : activeWorkByNode[nodeId];
+    if (typeof entry === 'number' && Number.isFinite(entry)) count = Math.max(0, entry);
+    else if (entry && typeof entry.size === 'number') count = Math.max(0, entry.size);
+    else if (entry && typeof entry.count === 'number') count = Math.max(0, entry.count);
+  }
+  const reported = Number(node?.inFlight ?? node?.activeCount ?? 0);
+  if (Number.isFinite(reported) && reported > count) count = reported;
+  if (count === 0 && node?.busy === true) count = 1;
+  return count;
+}
+
 export function findAlternativeNodeForModel({
   nodes = [],
   excludeNodeId = '',
   model = '',
-  maxRatio = VRAM_FIT_MAX_RATIO
+  maxRatio = VRAM_FIT_MAX_RATIO,
+  activeWorkByNode = null,
+  roundRobinState = null
 } = {}) {
   const online = (Array.isArray(nodes) ? nodes : []).filter(
     (n) => n && n.online !== false && n.nodeId && n.nodeId !== excludeNodeId
   );
   if (online.length === 0) return null;
 
-  // 1. Prefer online Apple Silicon / MLX nodes running splash or omlx
+  // 1. Prefer online Apple Silicon / MLX nodes running splash or omlx,
+  //    load-balanced by in-flight count + round-robin cursor across equal-ranked nodes.
   const mlxCandidates = [];
   for (const n of online) {
+    const detList = Array.isArray(n.detected_engines) ? n.detected_engines : [];
+    const inFlight = getNodeInFlightCount(activeWorkByNode, n);
     for (const eng of ['splash', 'omlx']) {
       const active = getRunningEngineModels(n, eng);
       if (active.length === 0) continue;
@@ -251,19 +273,40 @@ export function findAlternativeNodeForModel({
       const pickedModel = (model && active.includes(model)) ? model : active[0];
       const fit = checkModelVramFit({ model: pickedModel, vramGb, maxRatio, ramGb, platform: n.platform || '', unifiedMemory });
       if (fit.fits) {
+        const det = detList.find((e) => e && String(e.type || '').toLowerCase() === eng);
+        const slotLimit = Math.max(1, Number(det?.max_concurrency) || 4);
+        const exactMatch = Boolean(model && active.includes(model));
         mlxCandidates.push({
           node: n,
           engine: eng,
           model: pickedModel,
-          score: (n.platform === 'darwin' ? 10 : 0) + (eng === 'splash' ? 5 : 2) + (model && active.includes(model) ? 20 : 0),
+          inFlight,
+          loadRatio: inFlight / slotLimit,
+          exactMatch,
+          score: (n.platform === 'darwin' ? 10 : 0) + (eng === 'splash' ? 5 : 2) + (exactMatch ? 20 : 0),
           reason: `VRAM-Fit reroute → ${n.nodeName || n.nodeId} (${eng}: ${pickedModel})`
         });
       }
     }
   }
   if (mlxCandidates.length > 0) {
-    mlxCandidates.sort((a, b) => b.score - a.score);
-    const best = mlxCandidates[0];
+    mlxCandidates.sort((a, b) =>
+      (Number(b.exactMatch) - Number(a.exactMatch))
+      || (a.inFlight - b.inFlight)
+      || (a.loadRatio - b.loadRatio)
+      || (b.score - a.score)
+      || String(a.node.nodeId).localeCompare(String(b.node.nodeId))
+    );
+    const top = mlxCandidates[0];
+    const tied = mlxCandidates.filter(
+      (c) => c.exactMatch === top.exactMatch && c.inFlight === top.inFlight && c.score === top.score
+    );
+    let best = top;
+    if (tied.length > 1 && roundRobinState && typeof roundRobinState === 'object') {
+      const idx = Math.abs(Number(roundRobinState.mlxCursor) || 0) % tied.length;
+      best = tied[idx];
+      roundRobinState.mlxCursor = (idx + 1) % tied.length;
+    }
     return { node: best.node, engine: best.engine, model: best.model, reason: best.reason };
   }
 
@@ -293,12 +336,18 @@ export function findAlternativeNodeForModel({
       engine: 'local-ai',
       model: picked.model,
       exactMatch: Boolean(model && picked.model === model),
+      inFlight: getNodeInFlightCount(activeWorkByNode, n),
       vramGb,
       reason: `VRAM-Fit reroute → ${n.nodeName || n.nodeId} (ollama: ${picked.model})`
     });
   }
   if (ollamaCandidates.length === 0) return null;
-  ollamaCandidates.sort((a, b) => (Number(b.exactMatch) - Number(a.exactMatch)) || (b.vramGb - a.vramGb));
+  ollamaCandidates.sort((a, b) =>
+    (Number(b.exactMatch) - Number(a.exactMatch))
+    || (a.inFlight - b.inFlight)
+    || (b.vramGb - a.vramGb)
+    || String(a.node.nodeId).localeCompare(String(b.node.nodeId))
+  );
   const best = ollamaCandidates[0];
   return { node: best.node, engine: best.engine, model: best.model, reason: best.reason };
 }

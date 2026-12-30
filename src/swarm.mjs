@@ -4308,6 +4308,33 @@ export class SwarmOrchestrator {
       const nodeModelsList = nodeModelsRaw.map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean);
       const fallbackModelsList = Array.isArray(resolved.node?.models) ? resolved.node.models.map((m) => (typeof m === 'string' ? m : m?.name || m?.model)).filter(Boolean) : [];
       const effectiveNodeModels = nodeModelsList.length > 0 ? nodeModelsList : fallbackModelsList;
+      const nodeDetectedEngines = Array.isArray(resolved.node?.detected_engines) ? resolved.node.detected_engines : [];
+      const selfRunningAltEngine = !resolved.node?.ollama?.available && nodeModelsList.length === 0
+        ? ['splash', 'omlx', 'lmstudio']
+            .map((t) => nodeDetectedEngines.find((e) => e && String(e.type || '').toLowerCase() === t && e.running && Array.isArray(e.active_models) && e.active_models.length > 0))
+            .find(Boolean) || null
+        : null;
+      if (selfRunningAltEngine) {
+        const altEngType = String(selfRunningAltEngine.type || '').toLowerCase();
+        const altModel = (model && selfRunningAltEngine.active_models.includes(model))
+          ? model
+          : selfRunningAltEngine.active_models[0];
+        return await this._callNodeAiCore({
+          targetNodeId: targetId,
+          engine: altEngType,
+          model: altModel,
+          messages: chatMessages,
+          prompt: '',
+          images: validImages,
+          imageParts: validImageParts,
+          signal,
+          onDelta,
+          pinEngine: true,
+          deferLocalFallback,
+          noRelay,
+          think
+        });
+      }
       const nodeVramGb = Number(resolved.node?.gpu?.vramGb || resolved.node?.vramGb || 0);
       const nodeRamGb = Number(resolved.node?.ram?.totalGb || resolved.node?.ramGb || 0);
       const nodePlatform = String(resolved.isSelf ? process.platform : (resolved.node?.platform || '')).trim();
@@ -4336,7 +4363,9 @@ export class SwarmOrchestrator {
           const alt = findAlternativeNodeForModel({
             nodes: Array.isArray(linkedNodes) ? linkedNodes : [],
             excludeNodeId: targetId,
-            model: oversizedName
+            model: oversizedName,
+            activeWorkByNode: this.activeWorkByNode,
+            roundRobinState: this.roundRobinState
           });
           if (alt?.node) {
             const rerouted = await this._callNodeAiCore({

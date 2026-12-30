@@ -12,6 +12,8 @@ import {
   findAlternativeNodeForModel,
   unloadOllamaModelBestEffort
 } from '../src/routing/index.mjs';
+import { rankLocalFailoverNodes } from '../src/swarm-stability-guards.mjs';
+import { pickBalancedNodeForTask } from '../src/capability-routing.mjs';
 import { callOllamaChat } from '../src/executor.mjs';
 import { SwarmOrchestrator } from '../src/swarm.mjs';
 
@@ -249,4 +251,118 @@ test('SWARM_PEER_RELAY_ALLOWED_ENGINES allows splash/omlx, blocks shell/external
 
   const serverSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src', 'server.mjs'), 'utf8');
   assert.ok(serverSrc.includes('SWARM_PEER_RELAY_ALLOWED_ENGINES'));
+});
+
+test('findAlternativeNodeForModel load-balances across multiple Splash Mac nodes by inFlight and roundRobinState', () => {
+  const nodes = [
+    {
+      nodeId: 'mac-a',
+      nodeName: 'Mac-A',
+      online: true,
+      platform: 'darwin',
+      vramGb: 24,
+      ramGb: 32,
+      detected_engines: [{ type: 'splash', running: true, max_concurrency: 4, active_models: ['mlx-community/Qwen4-35B-A3B-4bit'] }]
+    },
+    {
+      nodeId: 'mac-b',
+      nodeName: 'Mac-B',
+      online: true,
+      platform: 'darwin',
+      vramGb: 24,
+      ramGb: 32,
+      detected_engines: [{ type: 'splash', running: true, max_concurrency: 4, active_models: ['mlx-community/Qwen4-35B-A3B-4bit'] }]
+    }
+  ];
+
+  // When mac-a has active in-flight work, mac-b must be picked immediately
+  const activeWork = new Map([['mac-a', new Set(['job-1', 'job-2'])]]);
+  const pickBusy = findAlternativeNodeForModel({ nodes, activeWorkByNode: activeWork });
+  assert.equal(pickBusy?.node?.nodeId, 'mac-b');
+
+  // When both are equally idle, roundRobinState rotates evenly between mac-a and mac-b
+  const rr = { mlxCursor: 0 };
+  const first = findAlternativeNodeForModel({ nodes, roundRobinState: rr });
+  const second = findAlternativeNodeForModel({ nodes, roundRobinState: rr });
+  const third = findAlternativeNodeForModel({ nodes, roundRobinState: rr });
+  assert.equal(first?.node?.nodeId, 'mac-a');
+  assert.equal(second?.node?.nodeId, 'mac-b');
+  assert.equal(third?.node?.nodeId, 'mac-a');
+});
+
+test('rankLocalFailoverNodes includes Splash-only Mac nodes and prioritizes least-busy node', () => {
+  const roster = [
+    {
+      nodeId: 'mac-slot-9',
+      nodeName: 'Mac-9',
+      online: true,
+      platform: 'darwin',
+      vramGb: 24,
+      ramGb: 32,
+      ollamaAvailable: false,
+      splashAvailable: true,
+      splashModels: ['Shiftedx/Qwen4-35B-A3B-MLX-4bit-Abliterated'],
+      detected_engines: [{ type: 'splash', running: true, active_models: ['Shiftedx/Qwen4-35B-A3B-MLX-4bit-Abliterated'] }]
+    },
+    {
+      nodeId: 'mac-slot-10',
+      nodeName: 'Mac-10',
+      online: true,
+      platform: 'darwin',
+      vramGb: 24,
+      ramGb: 32,
+      ollamaAvailable: false,
+      splashAvailable: true,
+      splashModels: ['mlx-community/Qwen4-35B-A3B-4bit'],
+      detected_engines: [{ type: 'splash', running: true, active_models: ['mlx-community/Qwen4-35B-A3B-4bit'] }]
+    }
+  ];
+  const activeWork = new Map([['mac-slot-9', new Set(['t1', 't2'])]]);
+  const ranked = rankLocalFailoverNodes(roster, { activeWorkByNode: activeWork, taskWeight: 'heavy' });
+  assert.equal(ranked.ordered.length, 2);
+  assert.equal(ranked.ordered[0].nodeId, 'mac-slot-10');
+  assert.equal(ranked.ordered[1].nodeId, 'mac-slot-9');
+});
+
+test('pickBalancedNodeForTask rotates equal-tier heavy Splash nodes via heavyCursor', () => {
+  const nodes = [
+    {
+      nodeId: 'mac-1',
+      nodeName: 'Mac-1',
+      online: true,
+      platform: 'darwin',
+      vramGb: 24,
+      ramGb: 32,
+      detected_engines: [{ type: 'splash', running: true, active_models: ['mlx-community/Qwen4-35B-A3B-4bit'] }]
+    },
+    {
+      nodeId: 'mac-2',
+      nodeName: 'Mac-2',
+      online: true,
+      platform: 'darwin',
+      vramGb: 24,
+      ramGb: 32,
+      detected_engines: [{ type: 'splash', running: true, active_models: ['mlx-community/Qwen4-35B-A3B-4bit'] }]
+    }
+  ];
+  const rr = { lightCursor: 0, heavyCursor: 0 };
+  const p1 = pickBalancedNodeForTask(nodes, { explicitWeight: 'heavy', instruction: 'deep reasoning task' }, { roundRobinState: rr });
+  const p2 = pickBalancedNodeForTask(nodes, { explicitWeight: 'heavy', instruction: 'deep reasoning task' }, { roundRobinState: rr });
+  assert.equal(p1.node?.nodeId, 'mac-1');
+  assert.equal(p2.node?.nodeId, 'mac-2');
+});
+
+test('Control ACL grant UI uses virtual keypad modal (no desktop dead-end) and server forwards X-TunLink-Origin-Node', () => {
+  const appJs = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'public', 'app.js'), 'utf8');
+  assert.ok(appJs.includes("openPairKeypadModal('control-grant'"), 'postGrantControlAcl must open virtual keypad modal for remote PIN grants');
+  assert.equal(
+    appJs.includes("if (window.__TUNLINK_DESKTOP__) {\n    showToast(`⚠️ Không kết nối được TunLink cục bộ"),
+    false,
+    'Desktop webview must not dead-end on remote PIN grant'
+  );
+  assert.ok(appJs.includes('grantAclInFlightKeys'), 'grantHubControlOnLocalAgent must guard against double-submit');
+
+  const serverSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src', 'server.mjs'), 'utf8');
+  assert.ok(serverSrc.includes("unlockHeaders['X-TunLink-Origin-Node'] = originNodeId"), '/api/mesh/control-acl/unlock must forward X-TunLink-Origin-Node');
+  assert.ok(serverSrc.includes('__tunlinkMacEngineWatchTimer'), 'macOS periodic Splash auto-discovery timer must be registered and cleaned up');
 });

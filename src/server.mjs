@@ -574,7 +574,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.338';
+let APP_VERSION = '5.25.339';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -19575,15 +19575,34 @@ async function handleRequestInner(req, res) {
           });
         }
         if (!resolved.node.online) return sendJson(res, 503, { error: 'Máy đích đang offline.' });
+        const peerAuth = authenticatePeer(req);
+        let originNodeId = '';
+        let originNodeName = '';
+        if (peerAuth?.ok && !peerAuth.isLocal && peerAuth.peerNodeId && peerAuth.peerNodeId !== resolved.node.nodeId) {
+          originNodeId = peerAuth.peerNodeId;
+          originNodeName = peerAuth.peer?.nodeName || String(body.originNodeName || '').trim() || originNodeId;
+        } else if (body.originNodeId && String(body.originNodeId).trim() !== config.nodeId && String(body.originNodeId).trim() !== resolved.node.nodeId) {
+          const candOrigin = String(body.originNodeId).trim();
+          const knownOrigin = config.trustedPeers?.[candOrigin] || findKnownHubPeer(candOrigin);
+          if (knownOrigin) {
+            originNodeId = candOrigin;
+            originNodeName = knownOrigin.nodeName || String(body.originNodeName || '').trim() || candOrigin;
+          }
+        }
+        const unlockHeaders = { 'Content-Type': 'application/json' };
+        if (originNodeId) unlockHeaders['X-TunLink-Origin-Node'] = originNodeId;
         const remoteRes = await peerFetch(resolved, '/api/control-acl/unlock', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin: body.pin || '' })
+          headers: unlockHeaders,
+          body: JSON.stringify({
+            pin: body.pin || '',
+            ...(originNodeName ? { originNodeName } : {})
+          })
         });
         const data = await remoteRes.json().catch(() => ({ ok: false, error: 'Phản hồi không hợp lệ từ máy đích.' }));
         if (remoteRes.ok) {
           accessRequestManager.resolvePendingByPin({
-            from_node_id: config.nodeId,
+            from_node_id: originNodeId || config.nodeId,
             to_node_id: resolved.node.nodeId
           });
           await discovery.pollTrustedPeers().catch(() => {});
@@ -26790,6 +26809,7 @@ async function handleRequestInner(req, res) {
         const rootTaskId = String(body.rootTaskId || `ask-${crypto.randomBytes(4).toString('hex')}`);
         const shouldAutoRoute = body.targetNodeId === 'auto' || (!body.targetNodeId && (body.autoRoute === true || Boolean(body.taskWeight)));
         let targetNodeId = body.targetNodeId || config.nodeId;
+        let engineToUse = String(body.engine || '').trim().toLowerCase();
         let modelToUse = body.model || '';
         let weight = classifyTaskWeight(promptText, { explicitWeight: body.taskWeight || '' });
         let routingReason = '';
@@ -26806,29 +26826,45 @@ async function handleRequestInner(req, res) {
             return sendJson(res, 400, { ok: false, error: pick.reason, root_task_id: rootTaskId, weight: pick.weight });
           }
           targetNodeId = pick.node.nodeId;
+          if (!engineToUse) {
+            if (!pick.node.ollamaAvailable) {
+              if (pick.node.splashAvailable) engineToUse = 'splash';
+              else if (pick.node.omlxAvailable) engineToUse = 'omlx';
+              else if (pick.node.lmstudioAvailable) engineToUse = 'lmstudio';
+            }
+          }
           if (!modelToUse) {
-            const vramPick = pickVramFittingModel({
-              models: pick.node.models || [],
-              modelSizes: pick.node.modelSizes || null,
-              preferred: pick.node.activeModel || '',
-              vramGb: pick.node.vramGb || 0,
-              ramGb: pick.node.ramGb || 0,
-              platform: pick.node.platform || ''
-            });
-            if (vramPick.fits && vramPick.model) {
-              modelToUse = vramPick.model;
+            if (engineToUse === 'splash' || engineToUse === 'omlx' || engineToUse === 'lmstudio') {
+              const det = (Array.isArray(pick.node.detected_engines) ? pick.node.detected_engines : [])
+                .find((e) => e && String(e.type || '').toLowerCase() === engineToUse && e.running);
+              modelToUse = det?.active_models?.[0] || pick.node[`${engineToUse}Models`]?.[0] || pick.node.activeModel || '';
             } else {
-              const alt = findAlternativeNodeForModel({
-                nodes: roster,
-                excludeNodeId: pick.node.nodeId,
-                model: pick.node.activeModel || ''
+              const vramPick = pickVramFittingModel({
+                models: pick.node.models || [],
+                modelSizes: pick.node.modelSizes || null,
+                preferred: pick.node.activeModel || '',
+                vramGb: pick.node.vramGb || 0,
+                ramGb: pick.node.ramGb || 0,
+                platform: pick.node.platform || ''
               });
-              if (alt?.node) {
-                targetNodeId = alt.node.nodeId;
-                modelToUse = alt.model;
-                routingReason = `${pick.reason} → ${alt.reason}`;
+              if (vramPick.fits && vramPick.model) {
+                modelToUse = vramPick.model;
               } else {
-                modelToUse = pick.node.activeModel || pick.node.models?.[0] || '';
+                const alt = findAlternativeNodeForModel({
+                  nodes: roster,
+                  excludeNodeId: pick.node.nodeId,
+                  model: pick.node.activeModel || '',
+                  activeWorkByNode: swarm.activeWorkByNode,
+                  roundRobinState: swarm.roundRobinState
+                });
+                if (alt?.node) {
+                  targetNodeId = alt.node.nodeId;
+                  engineToUse = alt.engine || engineToUse;
+                  modelToUse = alt.model;
+                  routingReason = `${pick.reason} → ${alt.reason}`;
+                } else {
+                  modelToUse = pick.node.activeModel || pick.node.models?.[0] || '';
+                }
               }
             }
           }
@@ -26839,7 +26875,7 @@ async function handleRequestInner(req, res) {
         const t0 = Date.now();
         const result = await swarm.callNodeAi({
           targetNodeId,
-          engine: body.engine || 'local-ai',
+          engine: engineToUse || 'local-ai',
           pinEngine: true,
           model: modelToUse,
           messages: Array.isArray(body.messages) ? body.messages : [],
@@ -31658,23 +31694,66 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   setInterval(runDiskHygiene, 15 * 60 * 1000).unref();
   remoteEngineRegistry.probeAll().catch(() => {});
   setInterval(() => { remoteEngineRegistry.probeAll().catch(() => {}); }, 30 * 1000).unref();
+  let macEngineWatchTimer = null;
+  let macEngineScanInFlight = false;
+  let lastMacEngineFp = '';
+  let macSplashAutoStartAttempted = false;
+  const fingerprintMacEngines = (list = []) => JSON.stringify(
+    (Array.isArray(list) ? list : [])
+      .map((e) => ({
+        type: String(e?.type || ''),
+        installed: Boolean(e?.installed),
+        running: Boolean(e?.running),
+        port: Number(e?.port) || 0,
+        active: Array.isArray(e?.active_models) ? [...e.active_models].sort() : [],
+        installed_models: Array.isArray(e?.installed_models) ? [...e.installed_models].sort() : []
+      }))
+      .sort((a, b) => a.type.localeCompare(b.type))
+  );
   macEngineManager = createMacEngineLifecycleManager({
     dataDir: DATA_DIR,
     config,
-    onStateChange: () => {
+    onStateChange: (engines) => {
+      const nextFp = fingerprintMacEngines(engines);
+      if (nextFp === lastMacEngineFp) return;
+      lastMacEngineFp = nextFp;
       try { invalidateSystemProfileCache(); } catch {}
       try { desktopTunnelClient.pushProfilesNow().catch(() => {}); } catch {}
     }
   });
   if (process.platform === 'darwin') {
-    Promise.resolve()
-      .then(async () => {
+    const runMacEngineRefresh = async (isBoot = false) => {
+      if (macEngineScanInFlight || !macEngineManager) return;
+      macEngineScanInFlight = true;
+      try {
         const tsIp = (await getLocalTailscaleIpBestEffort().catch(() => '')) || detectLocalTailscaleIfaceIp();
         const lanIp = getPrimaryLanIp() || '';
-        const boot = await macEngineManager.autoStartOnBoot({ tailscaleIp: tsIp, lanIp });
-        console.log(`  macOS Eng   : ${boot.action}${boot.model ? ` (${boot.model} :${boot.port || ''})` : ''}`);
-      })
-      .catch((e) => console.warn('[macOS Engines] Boot init warning:', e?.message || e));
+        if (isBoot) {
+          const boot = await macEngineManager.autoStartOnBoot({ tailscaleIp: tsIp, lanIp });
+          if (boot.action === 'attached' || boot.action === 'spawned') macSplashAutoStartAttempted = true;
+          console.log(`  macOS Eng   : ${boot.action}${boot.model ? ` (${boot.model} :${boot.port || ''})` : ''}`);
+          return;
+        }
+        const prevFp = lastMacEngineFp;
+        const ins = await macEngineManager.inspect({ tailscaleIp: tsIp, lanIp });
+        const sp = (ins?.detected_engines || []).find((e) => e && e.type === 'splash');
+        if (sp?.installed && !sp.running && !sp.port_squatted_by && (sp.installed_models?.length || 0) > 0 && !macSplashAutoStartAttempted) {
+          macSplashAutoStartAttempted = true;
+          const started = await macEngineManager.autoStartOnBoot({ tailscaleIp: tsIp, lanIp });
+          console.log(`[macOS Engines] Tự phát hiện Splash mới cài → ${started.action}${started.model ? ` (${started.model} :${started.port || ''})` : ''}`);
+        } else if (lastMacEngineFp !== prevFp && sp?.running) {
+          console.log(`[macOS Engines] Đã tự phát hiện Splash đang chạy (${(sp.active_models || []).join(', ') || 'ready'} :${sp.port}) và đồng bộ lên Swarm.`);
+        }
+      } catch (e) {
+        if (isBoot) console.warn('[macOS Engines] Boot init warning:', e?.message || e);
+      } finally {
+        macEngineScanInFlight = false;
+      }
+    };
+    runMacEngineRefresh(true).catch(() => {});
+    macEngineWatchTimer = setInterval(() => { runMacEngineRefresh(false).catch(() => {}); }, 30 * 1000);
+    macEngineWatchTimer.unref?.();
+    globalThis.__tunlinkMacEngineWatchTimer = macEngineWatchTimer;
   }
   console.log(`  GPU / RAM   : ${profile.gpu.count > 1 ? `[${profile.gpu.count} VGA] ` : ''}${profile.gpu.name} (${profile.gpu.vramGb} GB VRAM) • ${profile.ram.totalGb} GB RAM`);
   console.log(`  Ollama      : ${profile.ollama.available ? profile.ollama.models.map((m) => m.name).join(', ') : 'Chưa chạy'}`);
@@ -31708,6 +31787,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { swarmPeerHealer?.stopHealthMonitor?.(); } catch {}
     try { overnightEvolver?.stopScheduler?.(); } catch {}
     try { localRuntimeSwitcher?.stopAllNonTargetEngines?.('none', 'shutdown'); } catch {}
+    try { if (globalThis.__tunlinkMacEngineWatchTimer) { clearInterval(globalThis.__tunlinkMacEngineWatchTimer); globalThis.__tunlinkMacEngineWatchTimer = null; } } catch {}
     try { await macEngineManager?.shutdown?.(); } catch {}
     try { mobileRunner?.dispose?.(); } catch {}
     try { globalThis.__tunlinkStudioWebHost?.stopAll?.({ preservePersisted: true }); } catch {}

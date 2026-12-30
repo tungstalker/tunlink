@@ -570,7 +570,13 @@ export function pickBalancedNodeForTask(nodes = [], options = {}, state = {}) {
     const v = ewmaLatencyByNode instanceof Map ? ewmaLatencyByNode.get(nodeId) : ewmaLatencyByNode[nodeId];
     return Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0;
   };
-  const isWarm = (n) => Array.isArray(n?.loadedModels) && n.loadedModels.length > 0 ? 1 : 0;
+  const isWarm = (n) => {
+    if (Array.isArray(n?.loadedModels) && n.loadedModels.length > 0) return 1;
+    if (Array.isArray(n?.detected_engines) && n.detected_engines.some((e) => e && e.running && Array.isArray(e.active_models) && e.active_models.length > 0)) {
+      return 1;
+    }
+    return 0;
+  };
   const excluded = new Set(Array.isArray(excludeNodeIds) ? excludeNodeIds.map((id) => String(id || '')).filter(Boolean) : []);
   const weight = classifyTaskWeight(instruction, { category, contextLength, hasMedia, needsVision, explicitWeight });
 
@@ -700,9 +706,25 @@ export function pickBalancedNodeForTask(nodes = [], options = {}, state = {}) {
     const latA = getLatencyMs(a.node.nodeId);
     const latB = getLatencyMs(b.node.nodeId);
     if (latA > 0 && latB > 0 && Math.abs(latA - latB) > 2000) return latA - latB;
-    return b.cap.vramGb - a.cap.vramGb;
+    if (b.cap.vramGb !== a.cap.vramGb) return b.cap.vramGb - a.cap.vramGb;
+    return String(a.node.nodeId).localeCompare(String(b.node.nodeId));
   });
-  const chosen = pool[0];
+  const topHeavy = pool[0];
+  const tiedHeavy = pool.filter((c) => {
+    if (c.activeCount !== topHeavy.activeCount) return false;
+    if (isWarm(c.node) !== isWarm(topHeavy.node)) return false;
+    if (c.cap.vramGb !== topHeavy.cap.vramGb) return false;
+    const latTop = getLatencyMs(topHeavy.node.nodeId);
+    const latC = getLatencyMs(c.node.nodeId);
+    if (latTop > 0 && latC > 0 && Math.abs(latTop - latC) > 2000) return false;
+    return true;
+  });
+  let chosen = topHeavy;
+  if (tiedHeavy.length > 1) {
+    const idx = Math.abs(Number(roundRobinState.heavyCursor) || 0) % tiedHeavy.length;
+    chosen = tiedHeavy[idx];
+    roundRobinState.heavyCursor = (idx + 1) % tiedHeavy.length;
+  }
   return {
     node: chosen.node,
     cap: chosen.cap,

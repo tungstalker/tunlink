@@ -2444,8 +2444,8 @@ function renderControlAclRowsInto(listEl, perms, slotNum, canGrantWithoutPin) {
   listEl.innerHTML = perms.map((p) => {
     const isMobile = p.platform === 'android';
     const osIcon = isMobile ? '📱' : (p.platform === 'linux' ? '🐧' : p.platform === 'darwin' ? '🍎' : '🪟');
-    const safeId = escapeHtml(p.nodeId).replace(/'/g, "\\'");
-    const safeName = escapeHtml(p.nodeName || p.nodeId).replace(/'/g, "\\'");
+    const safeId = escapeJsAttr(p.nodeId);
+    const safeName = escapeJsAttr(p.nodeName || p.nodeId);
     const grantedText = p.grantedBy === 'pin'
       ? 'qua PIN'
       : p.grantedBy === 'join-approve'
@@ -3023,7 +3023,10 @@ async function postGrantControlAcl(targetHostId, targetHostName, peerNodeId, pee
     viaHubNodeId,
     swarmId
   };
-  const isDirectLocal = Boolean(targetHostId === meshData?.selfNodeId && meshData?.pinVisible === true);
+  const isDirectLocal = Boolean(
+    targetHostId === meshData?.selfNodeId &&
+    (meshData?.pinVisible === true || (isLocalBrowserOrigin() && meshData?.isLocal !== false))
+  );
   if (isDirectLocal) {
     return await (useSlotProxy ? slotApiFetch : fetch)('/api/control-acl/grant', {
       method: 'POST',
@@ -3034,18 +3037,31 @@ async function postGrantControlAcl(targetHostId, targetHostName, peerNodeId, pee
   const hasDesktopBridge = Boolean(window.__TUNLINK_DESKTOP__ && typeof window.__TUNLINK_DESKTOP__.localFetch === 'function');
   const localBase = ownPinInfo?.localBaseUrl || await ensureLocalAgentBaseUrlForNode(targetHostId) || (hasDesktopBridge && targetHostId === localBrowserAgent?.nodeId ? `http://127.0.0.1:${localBrowserAgent?.localPort || 48788}` : '');
   if (localBase) {
-    const out = await grantControlOnLocalBaseWithAutoUpdate(localBase, targetHostId, targetHostName, grantBodyBase);
-    return {
-      ok: out.ok,
-      status: out.res?.status || (out.ok ? 200 : 400),
-      autoUpdated: Boolean(out.autoUpdated),
-      updatedVersion: out.updatedVersion || '',
-      json: async () => out.data
-    };
+    try {
+      const out = await grantControlOnLocalBaseWithAutoUpdate(localBase, targetHostId, targetHostName, grantBodyBase);
+      return {
+        ok: out.ok,
+        status: out.res?.status || (out.ok ? 200 : 400),
+        autoUpdated: Boolean(out.autoUpdated),
+        updatedVersion: out.updatedVersion || '',
+        json: async () => out.data
+      };
+    } catch {
+      // Fall through to interactive PIN keypad modal when local daemon fetch is blocked/unavailable.
+    }
   }
-  if (window.__TUNLINK_DESKTOP__) {
-    showToast(`⚠️ Không kết nối được TunLink cục bộ trên "${targetHostName || targetHostId}". Hãy mở app TunLink hoặc nhập PIN trực tiếp.`);
-    return null;
+  if (typeof window.openPairKeypadModal === 'function') {
+    return await new Promise((resolve) => {
+      window.openPairKeypadModal('control-grant', {
+        targetNodeId: targetHostId,
+        targetNodeName: targetHostName || targetHostId,
+        peerNodeId,
+        peerNodeName: peerNodeName || peerNodeId,
+        grantBodyBase,
+        useSlotProxy: Boolean(useSlotProxy),
+        onGrantResolve: resolve
+      });
+    });
   }
   let pin = null;
   try {
@@ -16444,7 +16460,7 @@ document.getElementById('btn-toggle-pass-eye')?.addEventListener('click', toggle
 // VIRTUAL NUMERIC KEYPAD MODAL FOR LAN / PEER PAIRING
 // =========================================================
 const keypadState = {
-  mode: 'initiate', // 'initiate' | 'approve' | 'control-unlock'
+  mode: 'initiate', // 'initiate' | 'approve' | 'control-unlock' | 'control-grant'
   targetNodeId: '',
   targetNodeName: '',
   targetUrl: '',
@@ -16452,6 +16468,11 @@ const keypadState = {
   digits: '',
   masked: false,
   onUnlocked: null,
+  grantPeerNodeId: '',
+  grantPeerNodeName: '',
+  grantBodyBase: null,
+  grantUseSlotProxy: false,
+  onGrantResolve: null,
   scope: 'control.all',
   accessReqId: '',
   accessCountdownTimer: null,
@@ -16589,10 +16610,17 @@ function syncKeypadInput() {
 
 window.openPairKeypadModal = function (mode, payload = {}) {
   clearKeypadAccessTimers();
+  if (typeof keypadState.onGrantResolve === 'function') {
+    const prevResolve = keypadState.onGrantResolve;
+    keypadState.onGrantResolve = null;
+    try { prevResolve(null); } catch {}
+  }
   keypadState.mode = mode === 'approve'
     ? 'approve'
     : mode === 'control-unlock'
     ? 'control-unlock'
+    : mode === 'control-grant'
+    ? 'control-grant'
     : 'initiate';
   keypadState.targetNodeId = payload.targetNodeId || '';
   keypadState.targetNodeName = payload.targetNodeName || payload.fromNodeName || 'Máy đích';
@@ -16602,6 +16630,11 @@ window.openPairKeypadModal = function (mode, payload = {}) {
   keypadState.digits = '';
   keypadState.masked = false;
   keypadState.onUnlocked = typeof payload.onUnlocked === 'function' ? payload.onUnlocked : null;
+  keypadState.grantPeerNodeId = payload.peerNodeId || '';
+  keypadState.grantPeerNodeName = payload.peerNodeName || payload.peerNodeId || 'Máy bạn';
+  keypadState.grantBodyBase = payload.grantBodyBase && typeof payload.grantBodyBase === 'object' ? payload.grantBodyBase : null;
+  keypadState.grantUseSlotProxy = Boolean(payload.useSlotProxy);
+  keypadState.onGrantResolve = typeof payload.onGrantResolve === 'function' ? payload.onGrantResolve : null;
 
   const liveBox = document.getElementById('keypad-live-request-box');
   if (liveBox && keypadState.mode !== 'control-unlock') {
@@ -16618,6 +16651,8 @@ window.openPairKeypadModal = function (mode, payload = {}) {
       ? `✅ Xác nhận liên kết: ${keypadState.targetNodeName}`
       : keypadState.mode === 'control-unlock'
       ? `🔑 Xin cấp quyền điều khiển: ${keypadState.targetNodeName}`
+      : keypadState.mode === 'control-grant'
+      ? `🔑 Nhập PIN của ${keypadState.targetNodeName}`
       : `🔗 Kết nối tới ${keypadState.targetNodeName}`;
   }
   if (subEl) {
@@ -16625,6 +16660,8 @@ window.openPairKeypadModal = function (mode, payload = {}) {
       ? `Nhập mã số ghép đôi của ${keypadState.targetNodeName} bằng bàn phím ảo bên dưới`
       : keypadState.mode === 'control-unlock'
       ? `Nhập Mã PIN điều khiển do chủ máy ${keypadState.targetNodeName} cung cấp`
+      : keypadState.mode === 'control-grant'
+      ? `Nhập Mã PIN của ${keypadState.targetNodeName} để cấp quyền cho ${keypadState.grantPeerNodeName} điều khiển`
       : `Nhập mã số ghép đôi hiển thị trên ${keypadState.targetNodeName} (${keypadState.targetUrl || 'LAN'})`;
   }
   if (submitBtn) {
@@ -16632,6 +16669,8 @@ window.openPairKeypadModal = function (mode, payload = {}) {
       ? '✅ Xác nhận liên kết'
       : keypadState.mode === 'control-unlock'
       ? '🔓 Xác nhận cấp quyền'
+      : keypadState.mode === 'control-grant'
+      ? '✅ Xác nhận cấp quyền'
       : '🔗 Kết nối ngay';
     submitBtn.disabled = false;
   }
@@ -16654,6 +16693,15 @@ function closePairKeypadModal() {
   document.getElementById('keypad-live-request-box')?.classList.add('hidden');
   keypadState.digits = '';
   keypadState.onUnlocked = null;
+  if (typeof keypadState.onGrantResolve === 'function') {
+    const pendingResolve = keypadState.onGrantResolve;
+    keypadState.onGrantResolve = null;
+    try { pendingResolve(null); } catch {}
+  }
+  keypadState.grantPeerNodeId = '';
+  keypadState.grantPeerNodeName = '';
+  keypadState.grantBodyBase = null;
+  keypadState.grantUseSlotProxy = false;
 }
 
 async function submitPairKeypad() {
@@ -16662,7 +16710,7 @@ async function submitPairKeypad() {
   const code = keypadState.digits.trim();
   if (code.length < 4) {
     if (errEl) {
-      errEl.textContent = keypadState.mode === 'control-unlock'
+      errEl.textContent = (keypadState.mode === 'control-unlock' || keypadState.mode === 'control-grant')
         ? 'Vui lòng nhập ít nhất 4 chữ số Mã PIN điều khiển.'
         : 'Vui lòng nhập ít nhất 4 chữ số của máy đích.';
       errEl.classList.remove('hidden');
@@ -16681,10 +16729,40 @@ async function submitPairKeypad() {
         body: JSON.stringify({ reqId: keypadState.reqId, requesterPassword: code })
       });
     } else if (keypadState.mode === 'control-unlock') {
+      const viewerNode = typeof getViewerNode === 'function' ? getViewerNode(meshData?.nodes || []) : null;
+      const unlockPayload = {
+        targetNodeId: keypadState.targetNodeId,
+        pin: code
+      };
+      if (viewerNode && !viewerNode.isSelf && viewerNode.nodeId && viewerNode.nodeId !== keypadState.targetNodeId) {
+        unlockPayload.originNodeId = viewerNode.nodeId;
+        unlockPayload.originNodeName = viewerNode.nodeName || viewerNode.nodeId;
+      }
       res = await fetch('/api/mesh/control-acl/unlock', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetNodeId: keypadState.targetNodeId, pin: code })
+        body: JSON.stringify(unlockPayload)
+      });
+    } else if (keypadState.mode === 'control-grant') {
+      const targetNodeObj = (meshData?.nodes || []).find((n) => n && n.nodeId === keypadState.targetNodeId);
+      const targetSlot = Number(targetNodeObj?.slot) || 0;
+      const grantUrl = keypadState.grantUseSlotProxy
+        ? '/api/control-acl/grant'
+        : (keypadState.targetNodeId && keypadState.targetNodeId !== meshData?.selfNodeId && targetSlot > 0
+          ? `/${targetSlot}/api/control-acl/grant`
+          : '/api/control-acl/grant');
+      const fetcher = keypadState.grantUseSlotProxy ? slotApiFetch : fetch;
+      const grantPayload = {
+        ...(keypadState.grantBodyBase || {
+          nodeId: keypadState.grantPeerNodeId,
+          nodeName: keypadState.grantPeerNodeName
+        }),
+        pin: code
+      };
+      res = await fetcher(grantUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(grantPayload)
       });
     } else {
       res = await fetch('/api/pair/initiate', {
@@ -16701,8 +16779,22 @@ async function submitPairKeypad() {
     const data = await safeReadJson(res);
     if (!res.ok || !data) {
       if (errEl) {
-        errEl.textContent = `❌ ${data?.error || (keypadState.mode === 'control-unlock' ? `Mã PIN điều khiển không đúng (HTTP ${res.status})` : `Mã số không đúng hoặc kết nối thất bại (HTTP ${res.status})`)}`;
+        errEl.textContent = `❌ ${data?.error || ((keypadState.mode === 'control-unlock' || keypadState.mode === 'control-grant') ? `Mã PIN điều khiển không đúng (HTTP ${res.status})` : `Mã số không đúng hoặc kết nối thất bại (HTTP ${res.status})`)}`;
         errEl.classList.remove('hidden');
+      }
+      return;
+    }
+
+    if (keypadState.mode === 'control-grant') {
+      const resolveFn = keypadState.onGrantResolve;
+      keypadState.onGrantResolve = null;
+      closePairKeypadModal();
+      if (typeof resolveFn === 'function') {
+        resolveFn({
+          ok: true,
+          status: res.status,
+          json: async () => data
+        });
       }
       return;
     }
@@ -24058,7 +24150,12 @@ window.openLocalPinPopup = function (expectedNodeId = '') {
   if (!pop) window.open(url, '_blank');
 };
 
+const grantAclInFlightKeys = new Set();
 window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hubNodeName = '', onGranted = null) {
+  const inflightKey = `${localNodeId || ''}->${hubNodeId || ''}`;
+  if (grantAclInFlightKeys.has(inflightKey)) return;
+  grantAclInFlightKeys.add(inflightKey);
+  try {
   const hasDesktopBridge = Boolean(window.__TUNLINK_DESKTOP__ && typeof window.__TUNLINK_DESKTOP__.localFetch === 'function');
   const localBase = getVerifiedOwnPinInfo(localNodeId)?.localBaseUrl || await ensureLocalAgentBaseUrlForNode(localNodeId);
   const effectiveLocalBase = localBase || (hasDesktopBridge ? `http://127.0.0.1:${localBrowserAgent?.localPort || 48788}` : '');
@@ -24066,8 +24163,41 @@ window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hub
   const peerObj = (meshData?.nodes || []).find((n) => n.nodeId === hubNodeId);
   const viaHubNodeId = meshData?.selfNodeId && meshData.selfNodeId !== localNodeId ? meshData.selfNodeId : (peerObj?.hubNodeId || '');
   const swarmId = typeof getActiveSwarmIdUi === 'function' ? getActiveSwarmIdUi() : '';
+  const grantBody = {
+    nodeId: hubNodeId,
+    nodeName: hubNodeName,
+    platform: peerObj?.platform || '',
+    viaHubNodeId,
+    swarmId
+  };
   showToast(`⏳ Đang cấp quyền cho ${hubNodeName || hubNodeId} điều khiển ${localName}...`);
-  if (!effectiveLocalBase) {
+
+  // Direct same-origin grant when user is already viewing this machine's own localhost portal.
+  if (localNodeId && localNodeId === meshData?.selfNodeId && isLocalBrowserOrigin()) {
+    try {
+      const res = await fetch('/api/control-acl/grant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(grantBody)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
+      showToast(`✅ Đã cấp quyền cho ${hubNodeName || hubNodeId} điều khiển ${localName}!`);
+      focusedSlotSettings = null;
+      lastControlAclFp = '';
+      lastHomeGridFp = '';
+      await fetchMesh();
+      if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+      if (typeof onGranted === 'function') {
+        try { await onGranted(); } catch {}
+      }
+      return;
+    } catch (err) {
+      return showToast(`❌ Lỗi cấp quyền cục bộ: ${err.message}`);
+    }
+  }
+
+  const triggerGrantFallback = async () => {
     if (typeof onGranted === 'function') pendingLocalAclRetryFn = onGranted;
     const qs = new URLSearchParams({
       action: 'grant',
@@ -24079,23 +24209,55 @@ window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hub
     });
     const port = localBrowserAgent?.localPort || 48788;
     const url = `http://127.0.0.1:${port}/grant-control?${qs.toString()}`;
+    if (window.__TUNLINK_DESKTOP__ && typeof window.__TUNLINK_DESKTOP__.openExternal === 'function') {
+      const openedExt = window.__TUNLINK_DESKTOP__.openExternal(url);
+      if (openedExt) {
+        showToast(`🌐 Đã mở trang xác nhận cấp quyền cục bộ tại trình duyệt (127.0.0.1:${port}).`);
+        return;
+      }
+    }
     const pop = window.open(url, 'tunlinkGrantAcl', 'width=460,height=340');
     if (!pop) {
       const opened = window.open(url, '_blank');
       if (!opened) {
+        if (typeof window.openPairKeypadModal === 'function') {
+          showToast(`🔑 Trình duyệt chặn popup cục bộ — nhập Mã PIN của ${localName} ngay tại đây để cấp quyền.`);
+          const pinRes = await new Promise((resolve) => {
+            window.openPairKeypadModal('control-grant', {
+              targetNodeId: localNodeId,
+              targetNodeName: localName,
+              peerNodeId: hubNodeId,
+              peerNodeName: hubNodeName || hubNodeId,
+              grantBodyBase: grantBody,
+              useSlotProxy: false,
+              onGrantResolve: resolve
+            });
+          });
+          if (pinRes && pinRes.ok) {
+            showToast(`✅ Đã cấp quyền cho ${hubNodeName || hubNodeId} điều khiển ${localName}!`);
+            focusedSlotSettings = null;
+            lastControlAclFp = '';
+            lastHomeGridFp = '';
+            await fetch('/api/mesh/sync', { method: 'POST' }).catch(() => {});
+            await Promise.all([fetchMesh(), refreshLocalBrowserIdentityAndPin(true)]);
+            if (activeHomeDetailNodeId) updateHomeDetailHeader(activeHomeDetailNodeId);
+            if (typeof onGranted === 'function') {
+              try { await onGranted(); } catch {}
+            }
+          }
+          return;
+        }
         showToast(`⚠️ Không kết nối được TunLink cục bộ (:${port}) và trình duyệt chặn popup. Hãy mở ${url}`);
       }
     }
+  };
+
+  if (!effectiveLocalBase) {
+    await triggerGrantFallback();
     return;
   }
   try {
-    const out = await grantControlOnLocalBaseWithAutoUpdate(effectiveLocalBase, localNodeId, localName, {
-      nodeId: hubNodeId,
-      nodeName: hubNodeName,
-      platform: peerObj?.platform || '',
-      viaHubNodeId,
-      swarmId
-    });
+    const out = await grantControlOnLocalBaseWithAutoUpdate(effectiveLocalBase, localNodeId, localName, grantBody);
     const data = out.data || {};
     if (!out.ok) return showToast(`❌ ${data.error || 'Không cấp được quyền điều khiển.'}`);
     const savedPerms = Array.isArray(data.permissions) ? data.permissions.slice() : [];
@@ -24142,7 +24304,10 @@ window.grantHubControlOnLocalAgent = async function (localNodeId, hubNodeId, hub
       try { await onGranted(); } catch {}
     }
   } catch (err) {
-    showToast(`❌ Lỗi kết nối máy cục bộ: ${err.message}`);
+    await triggerGrantFallback();
+  }
+  } finally {
+    grantAclInFlightKeys.delete(inflightKey);
   }
 };
 
@@ -24893,7 +25058,10 @@ function renderHomeMachineTiles(nodes) {
         } else if (!m.online) {
           row2Html = `<div class="hmc-acl-row"><span class="hmc-acl-label">⚫ <strong>${peerNameEsc}</strong> đang Offline</span></div>`;
         } else {
-          row2Html = `<div class="hmc-acl-row"><span class="hmc-acl-label">🌐 <strong>${viewerNameEsc}</strong> → ${peerNameEsc}: cấp quyền tại ${peerNameEsc}</span></div>`;
+          row2Html = `<div class="hmc-acl-row">
+              <span class="hmc-acl-label">🔒 <strong>${viewerNameEsc}</strong> chưa mở ĐK ${peerNameEsc}</span>
+              <button type="button" class="btn btn-primary btn-xs" onclick="unlockRemoteControlWithPin('${safeNodeIdJs}', '${safeNodeNameJs}')">🔑 Nhập PIN ${peerNameEsc}</button>
+            </div>`;
         }
       }
 
@@ -25728,8 +25896,8 @@ function updateHomeDetailHeader(nodeId) {
     ? '<p class="muted small-text" style="margin:4px 0 0;">Chưa có máy nào khác trong cụm.</p>'
     : peers.map((p) => {
         const pName = escapeHtml(p.nodeName || p.nodeId);
-        const safeId = escapeHtml(p.nodeId).replace(/'/g, "\\'");
-        const safeName = escapeHtml(p.nodeName || p.nodeId).replace(/'/g, "\\'");
+        const safeId = escapeJsAttr(p.nodeId);
+        const safeName = escapeJsAttr(p.nodeName || p.nodeId);
         const localPerm = localPermsList.find((x) => x.nodeId === p.nodeId);
         const inbound = isViewerAlsoHub
           ? Boolean(p.allowsInboundControl)

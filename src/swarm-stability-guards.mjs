@@ -259,9 +259,27 @@ export function validateAiShellCommand(command = '', cwd = '') {
   return { ok: true };
 }
 
+function getDetectedLocalEngineModels(node = {}) {
+  const out = [];
+  if (Array.isArray(node.detected_engines)) {
+    for (const eng of node.detected_engines) {
+      if (!eng || !eng.running) continue;
+      if (Array.isArray(eng.active_models)) out.push(...eng.active_models);
+    }
+  }
+  for (const key of ['splashModels', 'omlxModels', 'lmstudioModels', 'unslothModels']) {
+    if (Array.isArray(node[key])) out.push(...node[key]);
+  }
+  return out;
+}
+
 function isNodeWeakModel(node = {}, vramGb = 0, minHeavyVramGb = 8) {
   if (vramGb >= minHeavyVramGb) return false;
-  const models = [...(Array.isArray(node.models) ? node.models : []), node.activeModel || '']
+  const models = [
+    ...(Array.isArray(node.models) ? node.models : []),
+    ...getDetectedLocalEngineModels(node),
+    node.activeModel || ''
+  ]
     .map((x) => String(typeof x === 'string' ? x : x?.name || x?.model || '').toLowerCase()).filter(Boolean);
   if (models.length === 0) return vramGb < minHeavyVramGb;
   return !models.some((x) => STRONG_MODEL_RE.test(x)) && models.every((x) => WEAK_MODEL_RE.test(x));
@@ -278,7 +296,11 @@ export function rankLocalFailoverNodes(
   const idleWeak = [];
   for (const n of (Array.isArray(roster) ? roster : [])) {
     if (!n || n.online === false || !n.nodeId || excluded.has(n.nodeId)) continue;
+    const hasRunningDetectedEngine = Array.isArray(n.detected_engines)
+      && n.detected_engines.some((e) => e && e.running && Array.isArray(e.active_models) && e.active_models.length > 0);
     const hasLocal = (Boolean(n.ollamaAvailable) && Array.isArray(n.models) && n.models.length > 0)
+      || Boolean(n.splashAvailable || n.omlxAvailable || n.lmstudioAvailable || n.unslothAvailable)
+      || hasRunningDetectedEngine
       || Boolean(n.strataAvailable || n.basaltAvailable || n.magnitudeAvailable);
     if (!hasLocal || (typeof isBreakerOpen === 'function' && isBreakerOpen(n.nodeId))) continue;
     const vramGb = Number(n.vramGb ?? n.gpu?.vramGb ?? 0) || 0;
@@ -292,7 +314,7 @@ export function rankLocalFailoverNodes(
     else if (busy) busyStrong.push(entry);
     else idleStrong.push(entry);
   }
-  const byPower = (a, b) => (b.vramGb - a.vramGb) || (a.inFlight - b.inFlight) || (Number(b.ramGb || 0) - Number(a.ramGb || 0));
+  const byPower = (a, b) => (a.inFlight - b.inFlight) || (b.vramGb - a.vramGb) || (Number(b.ramGb || 0) - Number(a.ramGb || 0));
   idleStrong.sort(byPower); busyStrong.sort(byPower); idleWeak.sort(byPower); weakOnly.sort(byPower);
   const busyWeak = weakOnly.filter((x) => x.busy);
   const ordered = String(taskWeight || 'heavy').toLowerCase() === 'heavy'
