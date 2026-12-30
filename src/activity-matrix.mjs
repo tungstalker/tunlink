@@ -1097,17 +1097,62 @@ export class ActivityMatrix {
       const magOn = Boolean(n.magnitude?.available);
       const basOn = Boolean(n.basalt?.available);
       const strOn = Boolean(n.strata?.available);
+      const detList = Array.isArray(n.detected_engines) ? n.detected_engines : [];
+      const splashDet = detList.find((e) => e && String(e.type || '').toLowerCase() === 'splash');
+      const omlxDet = detList.find((e) => e && String(e.type || '').toLowerCase() === 'omlx');
+      const lmsDet = detList.find((e) => e && String(e.type || '').toLowerCase() === 'lmstudio');
+      const splashModels = Array.from(new Set([
+        ...(Array.isArray(splashDet?.active_models) ? splashDet.active_models : []),
+        ...(Array.isArray(splashDet?.models) ? splashDet.models : []),
+        ...(Array.isArray(n.splashModels) ? n.splashModels : []),
+        ...(Array.isArray(n.splash?.models) ? n.splash.models.map((m) => m.name || m.id || m) : [])
+      ].filter(Boolean)));
+      const omlxModels = Array.from(new Set([
+        ...(Array.isArray(omlxDet?.active_models) ? omlxDet.active_models : []),
+        ...(Array.isArray(omlxDet?.models) ? omlxDet.models : []),
+        ...(Array.isArray(n.omlxModels) ? n.omlxModels : []),
+        ...(Array.isArray(n.omlx?.models) ? n.omlx.models.map((m) => m.name || m.id || m) : [])
+      ].filter(Boolean)));
+      const lmsModels = Array.from(new Set([
+        ...(Array.isArray(lmsDet?.active_models) ? lmsDet.active_models : []),
+        ...(Array.isArray(lmsDet?.models) ? lmsDet.models : []),
+        ...(Array.isArray(n.lmstudioModels) ? n.lmstudioModels : [])
+      ].filter(Boolean)));
+      const splashOn = Boolean(splashDet?.running || n.splashAvailable || n.splash?.available || splashModels.length > 0);
+      const omlxOn = Boolean(omlxDet?.running || n.omlxAvailable || n.omlx?.available || omlxModels.length > 0);
+      const lmsOn = Boolean(lmsDet?.running || n.lmstudioAvailable || lmsModels.length > 0);
+      const splashModel = splashModels[0] || splashDet?.active_models?.[0] || 'Splash MLX';
+      const omlxModel = omlxModels[0] || omlxDet?.active_models?.[0] || 'oMLX';
+      const lmsModel = lmsModels[0] || lmsDet?.active_models?.[0] || 'LM Studio';
       const magModel = n.magnitude?.activeModel || n.magnitude?.models?.[0]?.name || n.magnitude?.models?.[0]?.id || 'Magnitude AI';
       const basModel = n.basalt?.activeModel || n.basalt?.models?.[0]?.name || n.basalt?.models?.[0]?.id || 'Basalt AI';
       const strModel = n.strata?.activeModel || n.strata?.models?.[0]?.name || n.strata?.models?.[0]?.id || 'Strata AI';
       const activeLocalEng =
-        (prefLow === 'magnitude' && magOn) ? { eng: 'magnitude', icon: '🧲', model: magModel, label: `Magnitude AI sẵn sàng: ${magModel}`, color: 'cyan' }
+        (prefLow === 'splash' && splashOn) ? { eng: 'splash', icon: '🍎', model: splashModel, label: `Splash MLX sẵn sàng: ${splashModel}`, color: 'cyan' }
+        : (prefLow === 'omlx' && omlxOn) ? { eng: 'omlx', icon: '🍎', model: omlxModel, label: `oMLX sẵn sàng: ${omlxModel}`, color: 'cyan' }
+        : (prefLow === 'magnitude' && magOn) ? { eng: 'magnitude', icon: '🧲', model: magModel, label: `Magnitude AI sẵn sàng: ${magModel}`, color: 'cyan' }
         : (prefLow === 'strata' && strOn) ? { eng: 'strata', icon: '⚡', model: strModel, label: `Strata AI sẵn sàng: ${strModel}`, color: 'cyan' }
         : (prefLow === 'basalt' && basOn) ? { eng: 'basalt', icon: '🪨', model: basModel, label: `Basalt AI sẵn sàng: ${basModel}`, color: 'cyan' }
+        : splashOn ? { eng: 'splash', icon: '🍎', model: splashModel, label: `Splash MLX sẵn sàng: ${splashModel}`, color: 'cyan' }
+        : omlxOn ? { eng: 'omlx', icon: '🍎', model: omlxModel, label: `oMLX sẵn sàng: ${omlxModel}`, color: 'cyan' }
+        : (!n.ollama?.available && lmsOn) ? { eng: 'lmstudio', icon: '🧩', model: lmsModel, label: `LM Studio sẵn sàng: ${lmsModel}`, color: 'cyan' }
         : (!n.ollama?.available && magOn) ? { eng: 'magnitude', icon: '🧲', model: magModel, label: `Magnitude AI sẵn sàng: ${magModel}`, color: 'cyan' }
         : (!n.ollama?.available && strOn) ? { eng: 'strata', icon: '⚡', model: strModel, label: `Strata AI sẵn sàng: ${strModel}`, color: 'cyan' }
         : (!n.ollama?.available && basOn) ? { eng: 'basalt', icon: '🪨', model: basModel, label: `Basalt AI sẵn sàng: ${basModel}`, color: 'cyan' }
         : null;
+
+      const workMap = extras?.activeWorkByNode;
+      const workBucket = workMap instanceof Map ? workMap.get(n.nodeId) : null;
+      const workTasks = workBucket instanceof Map
+        ? Array.from(workBucket.values())
+        : (Array.isArray(workBucket) ? workBucket : []);
+      const activeWorkCount = workBucket instanceof Map
+        ? workBucket.size
+        : (typeof workBucket === 'number' ? workBucket : (Number(n.active_work?.count) || workTasks.length || 0));
+      const hasActiveWork = nodeOnline && activeWorkCount > 0;
+      const isNodeRunning = Boolean(nodeOnline && (running || hasActiveWork));
+      const activeWorkObj = { count: activeWorkCount, busy: hasActiveWork, tasks: workTasks };
+      const isOrchestratorBrain = Boolean(extras?.orchestratorBrainNodeId && n.nodeId === extras.orchestratorBrainNodeId);
 
       return {
         nodeId: n.nodeId,
@@ -1126,6 +1171,14 @@ export class ActivityMatrix {
         strataAvailable: strOn,
         magnitudeAvailable: magOn,
         basaltAvailable: basOn,
+        splashAvailable: splashOn,
+        splashActive: splashOn,
+        splashModels,
+        omlxAvailable: omlxOn,
+        omlxActive: omlxOn,
+        omlxModels,
+        lmstudioAvailable: lmsOn,
+        lmstudioModels: lmsModels,
         preferredLocalEngine: n.preferredLocalEngine || 'auto',
         strataModels: Array.isArray(n.strata?.models) ? n.strata.models.map((m) => m.name || m.id || m) : [],
         magnitudeModels: Array.isArray(n.magnitude?.models) ? n.magnitude.models.map((m) => m.name || m.id || m) : [],
@@ -1137,18 +1190,20 @@ export class ActivityMatrix {
         quotaSummary: { avgRemainingPct: avgQuotaPct, label: `${avgQuotaPct}%` },
         signalHealth: nodeSignalHealth,
         setupCompliance: nodeCompliance,
-        activeModel: running?.model || (loadedModels[0]?.name || (activeLocalEng ? activeLocalEng.model : (n.activeModel || current?.model || defaultModel || (clis[0] ? `CLI: ${clis[0]}` : 'Sẵn sàng')))),
+        active_work: activeWorkObj,
+        isOrchestratorBrain,
+        activeModel: running?.model || workTasks[0]?.model || (loadedModels[0]?.name || (activeLocalEng ? activeLocalEng.model : (n.activeModel || current?.model || defaultModel || (clis[0] ? `CLI: ${clis[0]}` : 'Sẵn sàng')))),
         activeEngine: current?.engine || (activeLocalEng ? activeLocalEng.eng : (n.ollama?.available ? 'local-ai' : (clis[0] || (n.platform === 'android' ? 'android-agent' : 'idle')))),
-        state: !n.online ? 'offline' : (running ? 'running' : (current?.status === 'error' ? 'error' : (current ? 'recent' : 'idle'))),
-        actionIcon: current?.icon || (activeLocalEng ? activeLocalEng.icon : (loadedModels.length > 0 ? '🦙' : (n.online ? '💤' : '🔌'))),
-        actionLabel: current?.actionLabel || (activeLocalEng ? activeLocalEng.label : (loadedModels.length > 0 ? `Local LLM chạy: ${loadedModels[0].name}` : (n.online ? 'Đang rảnh — Chờ lệnh' : 'Đang offline'))),
-        actionColor: current?.color || (activeLocalEng ? activeLocalEng.color : (loadedModels.length > 0 ? 'cyan' : 'idle')),
+        state: !n.online ? 'offline' : (isNodeRunning ? 'running' : (current?.status === 'error' ? 'error' : (current ? 'recent' : 'idle'))),
+        actionIcon: current?.icon || (hasActiveWork ? '⚡' : (activeLocalEng ? activeLocalEng.icon : (loadedModels.length > 0 ? '🦙' : (n.online ? '💤' : '🔌')))),
+        actionLabel: current?.actionLabel || (hasActiveWork ? `⚡ Đang xử lý ${activeWorkCount} tác vụ AI` : (activeLocalEng ? activeLocalEng.label : (loadedModels.length > 0 ? `Local LLM chạy: ${loadedModels[0].name}` : (n.online ? 'Đang rảnh — Chờ lệnh' : 'Đang offline')))),
+        actionColor: current?.color || (hasActiveWork ? 'indigo' : (activeLocalEng ? activeLocalEng.color : (loadedModels.length > 0 ? 'cyan' : 'idle'))),
         detail: current?.detail || '',
         peerName: current?.peerName || '',
         tok_per_sec: running?.tok_per_sec ?? (this.getNodeSpeedStats(n.nodeId).last),
         avg_tok_per_sec: this.getNodeSpeedStats(n.nodeId).avg,
-        busy: Boolean(n.busy || running),
-        updatedAt: current?.updatedAt || null
+        busy: Boolean(n.busy || isNodeRunning),
+        updatedAt: current?.updatedAt || (hasActiveWork ? new Date(now).toISOString() : null)
       };
     });
 

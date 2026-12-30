@@ -292,10 +292,33 @@ export function buildCanonicalTopologyPayload({
     });
   }
 
+  const activeRunningEdges = [...edgeMap.values()].filter((e) => e && e.active && e.status === 'running');
+  const activeEdgeByNode = new Map();
+  for (const e of activeRunningEdges) {
+    if (e.target_id && !activeEdgeByNode.has(e.target_id)) activeEdgeByNode.set(e.target_id, e);
+    if (e.source_id && !activeEdgeByNode.has(e.source_id)) activeEdgeByNode.set(e.source_id, e);
+  }
+  const elevatedNodes = normalizedNodes.map((n) => {
+    if (!n || n.online === false || !n.node_id) return n;
+    const edge = activeEdgeByNode.get(n.node_id) || null;
+    const workCount = Number(n.active_work?.count) || 0;
+    if (!edge && workCount <= 0) return n;
+    const taskCount = Math.max(workCount, edge ? 1 : 0);
+    return {
+      ...n,
+      state: 'running',
+      busy: true,
+      activeTaskCount: taskCount,
+      activeModel: edge?.model_id || n.activeModel,
+      activeEngine: edge?.engine || n.activeEngine,
+      actionLabel: (n.state === 'running' && n.actionLabel) ? n.actionLabel : (edge?.task_label || '⚡ Đang xử lý AI')
+    };
+  });
+
   return {
     orchestrator_node_id: orchId,
     generated_at: new Date(nowMs).toISOString(),
-    nodes: normalizedNodes,
+    nodes: elevatedNodes,
     edges: [...edgeMap.values()],
     ...(swarmShield ? { swarm_shield: swarmShield } : {})
   };

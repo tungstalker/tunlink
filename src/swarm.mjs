@@ -93,7 +93,9 @@ import {
   checkModelVramFit,
   pickVramFittingModel,
   findAlternativeNodeForModel,
-  unloadOllamaModelBestEffort
+  unloadOllamaModelBestEffort,
+  estimateModelTierScore,
+  pickLeastBusyBalancedNode
 } from './routing/index.mjs';
 import { hasSharedMemoryTag } from './mcp-memory-service.mjs';
 import { parseHtmlPageSummary } from './browser-agent.mjs';
@@ -1533,15 +1535,28 @@ export class SwarmOrchestrator {
     if (preferredLead && preferredLead.nodeId && preferredLead.nodeId !== '__auto__' && usable(preferredLead)) {
       return preferredLead;
     }
-    const localSelf = list.find((r) => r.isSelf && isLocalCapableRosterNode(r) && r.models?.length > 0);
-    if (localSelf) {
-      const eng = localSelf.ollamaAvailable ? 'local-ai' : (localSelf.splashAvailable ? 'splash' : (localSelf.omlxAvailable ? 'omlx' : (localSelf.lmstudioAvailable ? 'lmstudio' : 'local-ai')));
-      return { nodeId: localSelf.nodeId, engine: eng, model: localSelf.activeModel || localSelf.models[0] };
-    }
-    const anyLocal = list.find((r) => isLocalCapableRosterNode(r) && r.models?.length > 0);
-    if (anyLocal) {
-      const eng = anyLocal.ollamaAvailable ? 'local-ai' : (anyLocal.splashAvailable ? 'splash' : (anyLocal.omlxAvailable ? 'omlx' : (anyLocal.lmstudioAvailable ? 'lmstudio' : 'local-ai')));
-      return { nodeId: anyLocal.nodeId, engine: eng, model: anyLocal.activeModel || anyLocal.models[0] };
+    const scoreRosterNode = (r) => {
+      const pairs = [];
+      for (const m of Array.isArray(r.splashModels) ? r.splashModels : []) pairs.push({ engine: 'splash', model: m, bonus: 18 });
+      for (const m of Array.isArray(r.omlxModels) ? r.omlxModels : []) pairs.push({ engine: 'omlx', model: m, bonus: 18 });
+      for (const m of Array.isArray(r.strataModels) ? r.strataModels : []) pairs.push({ engine: 'strata', model: m, bonus: 4 });
+      for (const m of Array.isArray(r.models) ? r.models : []) {
+        const eng = r.ollamaAvailable ? 'local-ai' : (r.splashAvailable ? 'splash' : (r.omlxAvailable ? 'omlx' : (r.lmstudioAvailable ? 'lmstudio' : 'local-ai')));
+        pairs.push({ engine: eng, model: m, bonus: (eng === 'splash' || eng === 'omlx') ? 18 : 0 });
+      }
+      if (pairs.length === 0) return null;
+      const busyPen = (Number(r.active_work?.count) || (r.busy ? 1 : 0)) * 12;
+      let best = null;
+      for (const p of pairs) {
+        const sc = estimateModelTierScore(p.model) + p.bonus + (Number(r.vramGb) || 0) * 0.2 - busyPen;
+        if (!best || sc > best.score) best = { node: r, engine: p.engine, model: p.model, score: sc };
+      }
+      return best;
+    };
+    const rankedLocal = list.filter((r) => isLocalCapableRosterNode(r)).map(scoreRosterNode).filter(Boolean).sort((a, b) => b.score - a.score);
+    if (rankedLocal.length > 0) {
+      const best = pickLeastBusyBalancedNode(rankedLocal, { poolKey: 'title-ai-lead', scoreTolerance: 8, advanceCursor: true }) || rankedLocal[0];
+      return { nodeId: best.node.nodeId, engine: best.engine, model: best.model };
     }
     const anyExt = list.find((r) => Array.isArray(r.engines) && r.engines.includes('external-api'));
     if (anyExt) {
@@ -6357,11 +6372,30 @@ export class SwarmOrchestrator {
         }
       }
     }
-    const withOllama = roster.filter((r) => isLocalCapableRosterNode(r) && r.models.length > 0).sort((a, b) => b.vramGb - a.vramGb);
-    if (withOllama.length > 0) {
-      const best = withOllama[0];
-      const bestEng = best.ollamaAvailable ? 'local-ai' : (best.splashAvailable ? 'splash' : (best.omlxAvailable ? 'omlx' : (best.lmstudioAvailable ? 'lmstudio' : (best.unslothAvailable ? 'unsloth' : 'local-ai'))));
-      return { nodeId: best.nodeId, nodeName: best.nodeName, engine: bestEng, model: best.activeModel || best.models[0] };
+    const scoreLocalLead = (r) => {
+      const pairs = [];
+      for (const m of Array.isArray(r.splashModels) ? r.splashModels : []) pairs.push({ engine: 'splash', model: m, bonus: 18 });
+      for (const m of Array.isArray(r.omlxModels) ? r.omlxModels : []) pairs.push({ engine: 'omlx', model: m, bonus: 18 });
+      for (const m of Array.isArray(r.strataModels) ? r.strataModels : []) pairs.push({ engine: 'strata', model: m, bonus: 4 });
+      for (const m of Array.isArray(r.basaltModels) ? r.basaltModels : []) pairs.push({ engine: 'basalt', model: m, bonus: 4 });
+      for (const m of Array.isArray(r.magnitudeModels) ? r.magnitudeModels : []) pairs.push({ engine: 'magnitude', model: m, bonus: 4 });
+      for (const m of Array.isArray(r.models) ? r.models : []) {
+        const eng = r.ollamaAvailable ? 'local-ai' : (r.splashAvailable ? 'splash' : (r.omlxAvailable ? 'omlx' : (r.lmstudioAvailable ? 'lmstudio' : (r.unslothAvailable ? 'unsloth' : 'local-ai'))));
+        pairs.push({ engine: eng, model: m, bonus: (eng === 'splash' || eng === 'omlx') ? 18 : 0 });
+      }
+      if (pairs.length === 0) return null;
+      const busyPen = (Number(r.active_work?.count) || (r.busy ? 1 : 0)) * 12;
+      let best = null;
+      for (const p of pairs) {
+        const sc = estimateModelTierScore(p.model) + p.bonus + (Number(r.vramGb) || 0) * 0.2 - busyPen;
+        if (!best || sc > best.score) best = { node: r, engine: p.engine, model: p.model, score: sc };
+      }
+      return best;
+    };
+    const rankedLocal = roster.filter((r) => isLocalCapableRosterNode(r)).map(scoreLocalLead).filter(Boolean).sort((a, b) => b.score - a.score);
+    if (rankedLocal.length > 0) {
+      const best = pickLeastBusyBalancedNode(rankedLocal, { poolKey: 'default-lead', scoreTolerance: 8, advanceCursor: true }) || rankedLocal[0];
+      return { nodeId: best.node.nodeId, nodeName: best.node.nodeName, engine: best.engine, model: best.model };
     }
     const withCli = roster.find((r) => r.clis.length > 0);
     if (withCli) {

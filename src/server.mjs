@@ -612,7 +612,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.391';
+let APP_VERSION = '5.25.392';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -5409,6 +5409,7 @@ function buildMatrixExtras(nodes = [], ecosystemState = null) {
     activeSwarmName: activeSwarm?.name || `Swarm của ${config.nodeName}`,
     swarmHostNodeId,
     swarmHostNodeName,
+    activeWorkByNode: swarm?.activeWorkByNode || null,
     swarms: swarms.map((s) => ({
       swarmId: s.swarmId,
       name: s.name,
@@ -27586,9 +27587,23 @@ async function handleRequestInner(req, res) {
         }
         const targetSwarmId = (requestedSwarmId && config.swarms?.[requestedSwarmId]) ? requestedSwarmId : getActiveSwarmId(config);
         const nodes = (await getLinkedNodes({ includeHubSiblings: true, swarmId: targetSwarmId })).filter((n) => isNodeInSwarm(config, n.nodeId, targetSwarmId, { includeKnownPeers: true }));
+        let effectiveLeadAi = config.leadAi;
+        if (!effectiveLeadAi?.nodeId || effectiveLeadAi.nodeId === '__auto__') {
+          try {
+            const brainState = await resolveOrchestratorBrainState(nodes);
+            if (brainState?.resolved?.node_id) {
+              effectiveLeadAi = {
+                nodeId: brainState.resolved.node_id,
+                nodeName: brainState.resolved.display_name || brainState.resolved.hostname || '',
+                engine: brainState.resolved.engine || 'local-ai',
+                model: brainState.resolved.model || ''
+              };
+            }
+          } catch {}
+        }
         return sendJson(res, 200, {
           swarmId: targetSwarmId,
-          leadAi: config.leadAi,
+          leadAi: effectiveLeadAi,
           roster: buildAiRoster(nodes, { includeOffline, activeWorkByNode: swarm.activeWorkByNode })
         });
       }
@@ -27698,20 +27713,43 @@ async function handleRequestInner(req, res) {
             broadcast: true
           });
         }
-        const result = await swarm.callNodeAi({
-          targetNodeId,
+        const askTargetMeta = findLinkedTarget(targetNodeId, null);
+        const askFlowId = matrix.beginFlow({
+          fromNodeId: config.nodeId,
+          fromNodeName: config.nodeName,
+          toNodeId: targetNodeId,
+          toNodeName: askTargetMeta?.node?.nodeName || targetNodeId,
+          actionType: 'ai-work',
+          actionLabel: `🤖 AI Bus (${body.from || 'Swarm'})`,
           engine: engineToUse || 'local-ai',
-          pinEngine: true,
-          model: modelToUse,
-          messages: Array.isArray(body.messages) ? body.messages : [],
-          prompt: promptText,
-          project: body.project || '',
-          memoryProfile: body.memoryProfile || body.memory_profile || '',
-          disable_memory_inject: Boolean(body.disable_memory_inject || body.disableMemoryInject),
-          rootTaskId,
-          noRelay: Boolean(body.noRelay),
-          ...(typeof body.think === 'boolean' ? { think: body.think } : {}),
-          ...(typeof body.temperature === 'number' && Number.isFinite(body.temperature) ? { temperature: body.temperature } : {})
+          model: modelToUse || 'auto',
+          detail: String(promptText).slice(0, 90)
+        });
+        let result;
+        try {
+          result = await swarm.callNodeAi({
+            targetNodeId,
+            engine: engineToUse || 'local-ai',
+            pinEngine: true,
+            model: modelToUse,
+            messages: Array.isArray(body.messages) ? body.messages : [],
+            prompt: promptText,
+            project: body.project || '',
+            memoryProfile: body.memoryProfile || body.memory_profile || '',
+            disable_memory_inject: Boolean(body.disable_memory_inject || body.disableMemoryInject),
+            rootTaskId,
+            noRelay: Boolean(body.noRelay),
+            ...(typeof body.think === 'boolean' ? { think: body.think } : {}),
+            ...(typeof body.temperature === 'number' && Number.isFinite(body.temperature) ? { temperature: body.temperature } : {})
+          });
+        } catch (askErr) {
+          matrix.endFlow(askFlowId, { status: 'error', detail: askErr?.message || 'ai-bus error' });
+          throw askErr;
+        }
+        matrix.endFlow(askFlowId, {
+          status: result?.ok === false ? 'error' : 'done',
+          model: result?.model || modelToUse,
+          tok_per_sec: result?.tok_per_sec
         });
         if (isAgyCaller) {
           recordAndBroadcastAgyActivity({

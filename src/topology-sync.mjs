@@ -583,15 +583,63 @@ export function mergeHubLiveMatrix(hubMatrix, localMatrix, {
     (Array.isArray(localMatrix?.nodes) ? localMatrix.nodes : []).map((n) => [n?.nodeId, n])
   );
 
+  const hubFlows = Array.isArray(hubMatrix.flows) ? hubMatrix.flows : [];
+  const seenFlowIds = new Set(hubFlows.map((f) => f?.id).filter(Boolean));
+  const localRunningFlows = (Array.isArray(localMatrix?.flows) ? localMatrix.flows : [])
+    .filter((f) => f && f.status === 'running' && (!f.id || !seenFlowIds.has(f.id)));
+  const mergedFlows = [...localRunningFlows, ...hubFlows].slice(0, 32);
+
+  const runningFlowByNodeId = new Map();
+  for (const f of mergedFlows) {
+    if (!f || f.status !== 'running') continue;
+    if (f.toNodeId && !runningFlowByNodeId.has(f.toNodeId)) runningFlowByNodeId.set(f.toNodeId, f);
+    if (f.fromNodeId && !runningFlowByNodeId.has(f.fromNodeId)) runningFlowByNodeId.set(f.fromNodeId, f);
+  }
+
+  const elevateWithLocal = (node) => {
+    if (!node || typeof node !== 'object') return node;
+    const localNode = localNodesById.get(node.nodeId);
+    const activeFlow = runningFlowByNodeId.get(node.nodeId) || null;
+    const mergedSplashAvail = Boolean(node.splashAvailable || node.splashActive || localNode?.splashAvailable || localNode?.splashActive);
+    const mergedSplashModels = (Array.isArray(node.splashModels) && node.splashModels.length > 0)
+      ? node.splashModels
+      : (Array.isArray(localNode?.splashModels) ? localNode.splashModels : []);
+    const mergedOmlxAvail = Boolean(node.omlxAvailable || node.omlxActive || localNode?.omlxAvailable || localNode?.omlxActive);
+    const mergedOmlxModels = (Array.isArray(node.omlxModels) && node.omlxModels.length > 0)
+      ? node.omlxModels
+      : (Array.isArray(localNode?.omlxModels) ? localNode.omlxModels : []);
+    const isLocallyActive = Boolean(activeFlow || localNode?.state === 'running' || localNode?.busy === true);
+    const patch = {
+      ...(mergedSplashAvail ? { splashAvailable: true, splashActive: true, splashModels: mergedSplashModels } : {}),
+      ...(mergedOmlxAvail ? { omlxAvailable: true, omlxActive: true, omlxModels: mergedOmlxModels } : {}),
+      ...(localNode?.isOrchestratorBrain ? { isOrchestratorBrain: true } : {})
+    };
+    if (!isLocallyActive || node.online === false) {
+      return Object.keys(patch).length > 0 ? { ...node, ...patch } : node;
+    }
+    return {
+      ...node,
+      ...patch,
+      state: 'running',
+      busy: true,
+      activeModel: activeFlow?.model || localNode?.activeModel || node.activeModel,
+      activeEngine: activeFlow?.engine || localNode?.activeEngine || node.activeEngine,
+      actionIcon: activeFlow?.icon || localNode?.actionIcon || '⚡',
+      actionLabel: activeFlow?.actionLabel || localNode?.actionLabel || '⚡ Đang xử lý AI',
+      actionColor: activeFlow?.color || localNode?.actionColor || 'indigo',
+      detail: activeFlow?.detail || localNode?.detail || node.detail || ''
+    };
+  };
+
   const mergedNodes = hubMatrix.nodes.map((hn) => {
     if (!hn || typeof hn !== 'object') return hn;
     const isSelf = Boolean(selfNodeId && hn.nodeId === selfNodeId);
     if (!isSelf) {
-      return { ...hn, isSelf: false };
+      return elevateWithLocal({ ...hn, isSelf: false });
     }
     const localSelf = localNodesById.get(selfNodeId);
     if (!localSelf) {
-      return { ...hn, isSelf: true, online: true };
+      return elevateWithLocal({ ...hn, isSelf: true, online: true });
     }
     const hubServices = Array.isArray(hn.aiServices) ? hn.aiServices : [];
     const seenSvcIds = new Set(hubServices.map((s) => s?.id).filter(Boolean));
@@ -603,27 +651,21 @@ export function mergeHubLiveMatrix(hubMatrix, localMatrix, {
       seenSvcIds.add(ls.id);
       mergedServices.push(ls);
     }
-    return {
+    return elevateWithLocal({
       ...hn,
       isSelf: true,
       online: true,
       ramGb: Number(hn.ramGb || localSelf.ramGb || 0),
       vramGb: Number(hn.vramGb || localSelf.vramGb || 0),
       aiServices: mergedServices
-    };
+    });
   });
 
   // Ensure self node is present even if Hub hasn't added it yet
   if (selfNodeId && !mergedNodes.some((n) => n?.nodeId === selfNodeId)) {
     const localSelf = localNodesById.get(selfNodeId);
-    if (localSelf) mergedNodes.push({ ...localSelf, isSelf: true, online: true });
+    if (localSelf) mergedNodes.push(elevateWithLocal({ ...localSelf, isSelf: true, online: true }));
   }
-
-  const hubFlows = Array.isArray(hubMatrix.flows) ? hubMatrix.flows : [];
-  const seenFlowIds = new Set(hubFlows.map((f) => f?.id).filter(Boolean));
-  const localRunningFlows = (Array.isArray(localMatrix?.flows) ? localMatrix.flows : [])
-    .filter((f) => f && f.status === 'running' && (!f.id || !seenFlowIds.has(f.id)));
-  const mergedFlows = [...localRunningFlows, ...hubFlows].slice(0, 32);
 
   const runningCount = mergedFlows.filter((f) => f && f.status === 'running').length;
   const activeCount = Math.max(Number(hubMatrix.activeCount || 0), runningCount);

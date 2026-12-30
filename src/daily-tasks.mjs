@@ -4,6 +4,62 @@ import crypto from 'node:crypto';
 import { DATA_DIR, ensureDataDir } from './config.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { analyzeWorklogEntryHealth, shiftLocalDateKey } from './worklog.mjs';
+import { estimateModelTierScore, pickLeastBusyBalancedNode } from './routing/index.mjs';
+
+export function scoreNodeForDailyOrchestration(node) {
+  if (!node || typeof node !== 'object') return { engine: 'auto-smart', model: '', score: -Infinity };
+  const pairs = [];
+  const seen = new Set();
+  const add = (eng, mod, bonus = 0) => {
+    const m = String(mod || '').trim();
+    const e = String(eng || '').trim().toLowerCase();
+    if (!m || !e) return;
+    const k = `${e}::${m.toLowerCase()}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    pairs.push({ engine: e, model: m, bonus });
+  };
+  const detList = Array.isArray(node.detected_engines) ? node.detected_engines : [];
+  for (const det of detList) {
+    if (!det?.running) continue;
+    const t = String(det.type || '').toLowerCase();
+    const bonus = (t === 'splash' || t === 'omlx') ? 18 : 0;
+    for (const m of [...(det.active_models || []), ...(det.models || [])]) add(t, m, bonus);
+  }
+  for (const m of Array.isArray(node.splashModels) ? node.splashModels : []) add('splash', m, 18);
+  for (const m of Array.isArray(node.omlxModels) ? node.omlxModels : []) add('omlx', m, 18);
+  for (const m of Array.isArray(node.strataModels) ? node.strataModels : []) add('strata', m, 4);
+  for (const m of Array.isArray(node.basaltModels) ? node.basaltModels : []) add('basalt', m, 4);
+  for (const m of Array.isArray(node.magnitudeModels) ? node.magnitudeModels : []) add('magnitude', m, 4);
+  for (const m of Array.isArray(node.ollama?.models) ? node.ollama.models : []) add('local-ai', m?.name || m, 0);
+  for (const m of Array.isArray(node.models) ? node.models : []) {
+    const eng = node.ollamaAvailable ? 'local-ai' : (node.splashAvailable ? 'splash' : (node.omlxAvailable ? 'omlx' : 'local-ai'));
+    add(eng, m?.name || m, eng === 'splash' || eng === 'omlx' ? 18 : 0);
+  }
+  if (node.activeModel) {
+    const eng = node.splashAvailable ? 'splash' : (node.omlxAvailable ? 'omlx' : (node.ollamaAvailable ? 'local-ai' : 'local-ai'));
+    add(eng, node.activeModel, eng === 'splash' || eng === 'omlx' ? 18 : 0);
+  }
+
+  const vramGb = Number(node.vramGb || node.gpu?.vramGb || 0);
+  const ramGb = Number(node.ramGb || node.ram?.totalGb || 0);
+  const activeCount = Number(node.active_work?.count) || (node.busy ? 1 : 0);
+  const tieBreak = vramGb * 0.4 + ramGb * 0.05 - activeCount * 15;
+
+  if (pairs.length === 0) {
+    return {
+      engine: node.splashAvailable ? 'splash' : (node.omlxAvailable ? 'omlx' : 'auto-smart'),
+      model: '',
+      score: Number(tieBreak.toFixed(2))
+    };
+  }
+  let best = null;
+  for (const p of pairs) {
+    const score = Number((estimateModelTierScore(p.model) + p.bonus + tieBreak).toFixed(2));
+    if (!best || score > best.score) best = { engine: p.engine, model: p.model, score };
+  }
+  return best;
+}
 
 export const DAILY_TASKS_PATH = path.join(DATA_DIR, 'daily-tasks.json');
 export const DEFAULT_DAILY_TASK_TIMEOUT_MS = 15 * 60 * 1000;
@@ -1205,7 +1261,7 @@ export class DailyTaskManager {
       if (onlyIdle && busySet.has(n.nodeId)) return false;
       return true;
     });
-    candidates.sort((a, b) => ((Number(b.vramGb) || 0) - (Number(a.vramGb) || 0)) || ((Number(b.ramGb) || 0) - (Number(a.ramGb) || 0)));
+    candidates.sort((a, b) => scoreNodeForDailyOrchestration(b).score - scoreNodeForDailyOrchestration(a).score);
     return candidates;
   }
 
@@ -1338,8 +1394,13 @@ export class DailyTaskManager {
         projectInfo
       });
 
+      const scoredCand = candidate?.nodeId ? scoreNodeForDailyOrchestration(candidate) : null;
       const leadAi = candidate?.nodeId
-        ? { nodeId: candidate.nodeId, engine: 'auto-smart', model: '' }
+        ? {
+          nodeId: candidate.nodeId,
+          engine: (scoredCand?.engine && scoredCand.engine !== 'auto-smart') ? scoredCand.engine : 'auto-smart',
+          model: scoredCand?.model || ''
+        }
         : (isProject && task.hostNodeId
           ? { nodeId: task.hostNodeId, engine: 'auto-smart', model: '' }
           : (cfg.leadAi || { nodeId: '__auto__', engine: 'auto-smart', model: '' }));
@@ -1589,17 +1650,39 @@ export class DailyTaskManager {
     this.save();
 
     const results = [];
-    for (const targetNode of targets) {
+    const shouldCoordinateSwarm = !isProject && task.mode === 'swarm' && targets.length > 1;
+    if (shouldCoordinateSwarm) {
+      const scored = targets.map((node) => ({ node, ...scoreNodeForDailyOrchestration(node) })).sort((a, b) => b.score - a.score);
+      const picked = pickLeastBusyBalancedNode(scored, { poolKey: `daily-swarm-lead:${task.id}`, scoreTolerance: 8, advanceCursor: true }) || scored[0];
+      const leadNode = picked.node;
+      const collaborators = scored.map((x) => x.node).filter((n) => n && n.nodeId !== leadNode?.nodeId);
+      const collabSummary = collaborators.length > 0
+        ? `Lead mạnh nhất: ${leadNode.nodeName || leadNode.nodeId} (${picked.model || 'auto'}) • Đồng phối hợp song song: ${collaborators.map((c) => c.nodeName || c.nodeId).join(', ')}`
+        : '';
       const r = await this._dispatchSingleRun(task, {
         triggerType,
-        triggerDetail,
+        triggerDetail: [triggerDetail, collabSummary].filter(Boolean).join(' | '),
         event,
-        idleNodes: liveCluster.idleNodes,
-        targetNode,
+        idleNodes: [...targets, ...collaborators].filter(Boolean),
+        targetNode: leadNode,
         projectInfo,
         cluster: liveCluster
       });
+      if (r.run) r.run.collaboratorNodes = collaborators.map((c) => ({ nodeId: c.nodeId, nodeName: c.nodeName || c.nodeId }));
       results.push(r);
+    } else {
+      for (const targetNode of targets) {
+        const r = await this._dispatchSingleRun(task, {
+          triggerType,
+          triggerDetail,
+          event,
+          idleNodes: liveCluster.idleNodes,
+          targetNode,
+          projectInfo,
+          cluster: liveCluster
+        });
+        results.push(r);
+      }
     }
 
     const tracked = this.runningJobsByTask.get(task.id);
