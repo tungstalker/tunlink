@@ -96,7 +96,7 @@ describe('Shared Shield Gates & 2-stage wire colors', () => {
     assert.ok(split.innerPathD.includes('380.0 96.0'));
 
     const local = shield.resolveEdgeShieldColors({ from: 'world-api', to: 'hub-core' }, { redacted_count: 0, blocked_count: 0 });
-    assert.equal(local.outerColor, '#7c6f9f');
+    assert.equal(local.outerColor, '#a78bfa');
     assert.equal(local.innerColor, '#22d3ee');
 
     const req = shield.resolveEdgeShieldColors({ from: 'node-b1', to: 'cloud-pool', isAgy: true, direction: 'outbound' }, {});

@@ -22,7 +22,8 @@ import {
   probeNodeFactSheet,
   guardBoundaryPayload,
   getSwarmShieldTelemetry,
-  AgyActivityTracker
+  AgyActivityTracker,
+  probeAgyStatus
 } from './runtime/index.mjs';
 import { createRemoteEngineRegistry, createEngineOpQueue, createMobileRunnerAdapter } from './engines/index.mjs';
 import {
@@ -597,7 +598,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.372';
+let APP_VERSION = '5.25.373';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -5726,8 +5727,23 @@ async function fetchHostMatrixCached(hostInfo, { forceRefresh = false } = {}) {
   return null;
 }
 
+let cachedSelfAgyStatus = { at: 0, value: null };
+async function getCachedSelfAgyStatus() {
+  const now = Date.now();
+  if (cachedSelfAgyStatus.value && now - cachedSelfAgyStatus.at < 5000) return cachedSelfAgyStatus.value;
+  try {
+    const val = await probeAgyStatus({ platform: process.platform });
+    cachedSelfAgyStatus = { at: now, value: val };
+    return val;
+  } catch {
+    return cachedSelfAgyStatus.value || null;
+  }
+}
+
 async function buildCanonicalLiveMatrix(nodes = [], ecosystemState = null, { req = null, hostNodeId = '', hostNodeName = '', forceRefresh = false } = {}) {
   const localMatrix = matrix.getSnapshot(nodes, aiPool.getPublicState(), buildMatrixExtras(nodes, ecosystemState));
+  const selfAgyStatus = await getCachedSelfAgyStatus();
+  const rawNodeById = new Map((Array.isArray(nodes) ? nodes : []).map((rn) => [rn?.nodeId, rn]));
   const isProxyReq = Boolean(req?.headers?.['x-tunlink-matrix-proxy']);
   const activeSwarmId = getActiveSwarmId(config);
   const resolvedHostId = String(hostNodeId || resolveSwarmHostNodeId(config, activeSwarmId, nodes) || '').trim();
@@ -5742,14 +5758,17 @@ async function buildCanonicalLiveMatrix(nodes = [], ecosystemState = null, { req
       aliasStore: nodeAliasStore,
       swarmShield
     });
-    const agyNodes = topo.nodes.map((n) => ({
-      ...n,
-      agy_status: n.agy_status || n.fact_sheet?.agy_status || null
-    }));
+    const agyNodes = topo.nodes.map((n) => {
+      const rn = rawNodeById.get(n.nodeId);
+      const agy = rn?.fact_sheet?.agy_status || rn?.agy_status || n.agy_status || n.fact_sheet?.agy_status || (n.nodeId === config.nodeId ? selfAgyStatus : null);
+      return { ...n, agy_status: agy || null };
+    });
+    const activeEdges = topo.edges.filter((e) => e && e.active);
     return {
       ...mat,
       nodes: agyNodes,
       edges: topo.edges,
+      activeEdges,
       orchestrator_node_id: topo.orchestrator_node_id,
       aliases: nodeAliasStore.getAll(),
       swarm_shield: swarmShield,
@@ -14689,6 +14708,8 @@ async function handleRequestInner(req, res) {
       pathname.startsWith('/api/help-requests/') ||
       pathname.startsWith('/api/provision/') ||
       pathname.startsWith('/api/nodes/') ||
+      pathname.startsWith('/api/profiles/') ||
+      pathname === '/api/topology' ||
       pathname.startsWith('/api/topology/') ||
       pathname.startsWith('/api/routing/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))

@@ -261,6 +261,29 @@ export function buildCanonicalTopologyPayload({
       }
     }
   }
+  const activeTargetIds = new Set([...edgeMap.values()].filter((e) => e.active).map((e) => e.target_id));
+  for (const n of normalizedNodes) {
+    if (!n || n.online === false || !n.node_id || n.node_id.startsWith('__') || activeTargetIds.has(n.node_id)) continue;
+    const svcs = Array.isArray(n.aiServices) ? n.aiServices : [];
+    const activeSvc = svcs.find((s) => s && (Number(s.active_requests) > 0 || s.status === 'active' || s.active === true));
+    if (!activeSvc && n.state !== 'running' && !n.busy) continue;
+    const src = orchId && orchId !== n.node_id ? orchId : 'orchestrator';
+    const eng = String(activeSvc?.id || n.activeEngine || 'local-ai').toLowerCase().replace(/-ai$/, '');
+    addEdge({
+      id: `live:${src}->${n.node_id}:${eng}`,
+      source_id: src,
+      target_id: n.node_id,
+      direction: 'outbound',
+      task_id: `live:${n.node_id}`,
+      task_label: String(activeSvc?.label || n.actionLabel || 'Đang xử lý'),
+      engine: eng,
+      model_id: String(activeSvc?.activeModel || n.activeModel || ''),
+      started_at: n.updatedAt || new Date(nowMs).toISOString(),
+      updated_at: new Date(nowMs).toISOString(),
+      status: 'running',
+      active_requests: Number(activeSvc?.active_requests) || 1
+    });
+  }
 
   return {
     orchestrator_node_id: orchId,

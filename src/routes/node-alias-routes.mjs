@@ -31,7 +31,7 @@ export async function handleNodeAliasRoutes(req, res, ctx = {}) {
     return true;
   }
 
-  if (req.method === 'GET' && pathname === '/api/topology/live') {
+  if (req.method === 'GET' && (pathname === '/api/topology/live' || pathname === '/api/topology')) {
     if (typeof ctx.buildLiveTopologySnapshot !== 'function') {
       sendJson(res, 503, { ok: false, error: 'Live topology builder unavailable' });
       return true;

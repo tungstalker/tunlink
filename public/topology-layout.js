@@ -156,7 +156,7 @@
   function computePcbTrunkBundle(opts) {
     var o = opts || {}, sourceRect = o.sourceRect, childBounds = o.sourceChildBounds || null;
     var targets = Array.isArray(o.targets) ? o.targets : [];
-    var laneStep = Math.max(8, Number(o.laneStep) || 11), radius = o.radius != null ? Number(o.radius) : 8;
+    var laneStep = Math.max(8, Number(o.laneStep) || 12), radius = o.radius != null ? Number(o.radius) : 8;
     var result = new Map();
     if (!sourceRect || targets.length === 0) return result;
 
@@ -204,14 +204,17 @@
   /** Parallel vertical ingress bundle entering Hub's left edge (distinct laneX >= laneStep). */
   function computeIngressBundle(opts) {
     var o = opts || {}, sources = Array.isArray(o.sources) ? o.sources : [], hubRect = o.hubRect;
-    var laneStep = Math.max(8, Number(o.laneStep) || 11), radius = o.radius != null ? Number(o.radius) : 8;
+    var laneStep = Math.max(8, Number(o.laneStep) || 12), radius = o.radius != null ? Number(o.radius) : 8;
     var result = new Map();
     if (!hubRect || sources.length === 0) return result;
     var sorted = sources.map(function (s) { return { id: s.id, rect: s.rect, cy: s.rect.y + s.rect.h / 2 }; })
       .sort(function (a, b) { return a.cy - b.cy; });
-    var N = sorted.length, portTop = hubRect.y + 14, portStep = N > 1 ? (hubRect.h - 28) / (N - 1) : 0;
+    var N = sorted.length, portTop = hubRect.y + 14;
+    var portStep = N > 1 ? Math.max(14, (hubRect.h - 28) / (N - 1)) : 0;
+    var totalSpan = portStep * Math.max(0, N - 1);
+    portTop = hubRect.y + (hubRect.h - totalSpan) / 2;
     sorted.forEach(function (s, laneIndex) {
-      var laneX = hubRect.x - 24 - laneIndex * laneStep;
+      var laneX = hubRect.x - 24 - laneIndex * Math.max(8, laneStep);
       var sx = s.rect.x + s.rect.w, sy = s.cy, ex = hubRect.x;
       var ey = N > 1 ? portTop + laneIndex * portStep : hubRect.y + hubRect.h / 2;
       var pts = Math.abs(sy - ey) < 1.5 ? [{ x: sx, y: sy }, { x: ex, y: ey }] : [{ x: sx, y: sy }, { x: laneX, y: sy }, { x: laneX, y: ey }, { x: ex, y: ey }];

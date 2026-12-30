@@ -15,7 +15,8 @@
     loop: 'Loop'
   };
   var SHIELD_WIRE_COLORS = {
-    untrusted: '#7c6f9f',
+    untrusted: '#a78bfa',
+    untrustedIdle: '#64748b',
     localAi: '#22d3ee',
     agyRequest: '#f59e0b',
     agyReply: '#10b981',
@@ -86,21 +87,20 @@
     var gates = [];
 
     if (hub && ingress.length > 0) {
-      var gateW = 26;
-      var gateX = Math.round(hub.x - 42);
-      var gateY = Math.round(hub.y + 2);
-      var gateH = Math.max(92, Math.round(hub.h - 4));
-      var midY = gateY + gateH / 2;
+      var gateSize = 26;
+      var gateX = Math.round(hub.x - 44);
+      var gateY = Math.round(hub.y + hub.h / 2 - gateSize / 2);
+      var midY = gateY + gateSize / 2;
       inboundGate = {
         id: 'inbound-shield',
-        label: 'Inbound Shield',
-        shortLabel: 'INBOUND',
-        x: gateX, y: gateY, width: gateW, height: gateH,
-        cx: gateX + gateW / 2, cy: midY,
+        label: 'Shield IN',
+        shortLabel: 'IN',
+        x: gateX, y: gateY, width: gateSize, height: gateSize,
+        cx: gateX + gateSize / 2, cy: midY,
         ports: [
-          { source: 'world-api', x: gateX + gateW / 2, y: Math.round(midY - 20) },
-          { source: 'alliance-api', x: gateX + gateW / 2, y: Math.round(midY) },
-          { source: 'group-api', x: gateX + gateW / 2, y: Math.round(midY + 20) }
+          { source: 'world-api', x: gateX + gateSize / 2, y: Math.round(midY - 14) },
+          { source: 'alliance-api', x: gateX + gateSize / 2, y: Math.round(midY) },
+          { source: 'group-api', x: gateX + gateSize / 2, y: Math.round(midY + 14) }
         ]
       };
       gates.push(inboundGate);
@@ -109,20 +109,19 @@
     if (cloud && (brain || hub)) {
       var anchorLeft = brain || hub;
       var localRight = anchorLeft.x + anchorLeft.w;
-      var outW = 26;
-      var outX = Math.round((localRight + cloud.x) / 2 - outW / 2);
-      var outY = Math.round(Math.min(anchorLeft.y, cloud.y) + 2);
-      var outH = Math.max(92, Math.round(cloud.h - 4));
-      var outMidY = outY + outH / 2;
+      var outSize = 26;
+      var outX = Math.round((localRight + cloud.x) / 2 - outSize / 2);
+      var outY = Math.round(Math.min(anchorLeft.y + anchorLeft.h / 2, cloud.y + cloud.h / 2) - outSize / 2);
+      var outMidY = outY + outSize / 2;
       outboundGate = {
         id: 'outbound-shield',
-        label: 'Outbound Shield',
-        shortLabel: 'OUTBOUND',
-        x: outX, y: outY, width: outW, height: outH,
-        cx: outX + outW / 2, cy: outMidY,
+        label: 'Shield OUT',
+        shortLabel: 'OUT',
+        x: outX, y: outY, width: outSize, height: outSize,
+        cx: outX + outSize / 2, cy: outMidY,
         ports: [
-          { lane: 'request', x: outX + outW / 2, y: Math.round(outMidY - 10) },
-          { lane: 'reply', x: outX + outW / 2, y: Math.round(outMidY + 10) }
+          { lane: 'request', x: outX + outSize / 2, y: Math.round(outMidY - 8) },
+          { lane: 'reply', x: outX + outSize / 2, y: Math.round(outMidY + 8) }
         ]
       };
       gates.push(outboundGate);
@@ -292,25 +291,25 @@
       bar.setAttribute('y', gate.y);
       bar.setAttribute('width', gate.width);
       bar.setAttribute('height', gate.height);
-      bar.setAttribute('rx', '7');
-      bar.setAttribute('fill', meta.fill);
+      bar.setAttribute('rx', '6');
+      bar.setAttribute('fill', '#0f172a');
       bar.setAttribute('stroke', meta.stroke);
-      bar.setAttribute('stroke-width', '1.5');
+      bar.setAttribute('stroke-width', '1.8');
       grp.appendChild(bar);
 
-      var dot = document.createElementNS(NS, 'circle');
-      dot.setAttribute('cx', gate.cx);
-      dot.setAttribute('cy', gate.y + 12);
-      dot.setAttribute('r', '3.5');
-      dot.setAttribute('fill', meta.dot);
-      grp.appendChild(dot);
+      var icon = document.createElementNS(NS, 'path');
+      icon.setAttribute('d', 'M ' + gate.cx + ' ' + (gate.y + 4) +
+        ' l 6 2.5 v 4.5 c 0 3.2 -2.3 5.7 -6 7 c -3.7 -1.3 -6 -3.8 -6 -7 v -4.5 z');
+      icon.setAttribute('fill', meta.badgeBg);
+      icon.setAttribute('stroke', meta.stroke);
+      icon.setAttribute('stroke-width', '1');
+      grp.appendChild(icon);
 
       var txt = document.createElementNS(NS, 'text');
       txt.setAttribute('x', gate.cx);
-      txt.setAttribute('y', gate.cy + 8);
+      txt.setAttribute('y', gate.y + gate.height + 10);
       txt.setAttribute('fill', meta.badgeText);
       txt.setAttribute('text-anchor', 'middle');
-      txt.setAttribute('transform', 'rotate(-90 ' + gate.cx + ' ' + (gate.cy + 8) + ')');
       txt.textContent = gate.shortLabel;
       grp.appendChild(txt);
 

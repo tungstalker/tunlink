@@ -366,8 +366,8 @@ html[data-theme="light"] .topo-edge-idle {
 .topo-shield-gate text {
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 8.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-weight: 800;
+  letter-spacing: 0.06em;
   user-select: none;
 }
 

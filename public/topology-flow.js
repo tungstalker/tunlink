@@ -140,7 +140,7 @@
       if (f.status === 'running') {
         const upd = f.updated_at || f.updatedAt || f.startedAt || f.started_at || '';
         const tUpd = upd ? Date.parse(upd) : 0;
-        return !tUpd || (now - tUpd) <= 15000;
+        return !tUpd || (now - tUpd) <= 180000;
       }
       const t = f.finishedAt ? Date.parse(f.finishedAt) : (f.finished_at ? Date.parse(f.finished_at) : 0);
       return Number.isFinite(t) && t > 0 && (now - t) <= 3000;
@@ -150,6 +150,9 @@
     const TRAFFIC_TTL_MS = 35000;
     const normKey = (v) => String(v || '').toLowerCase().trim();
     const trafficTargets = [];
+    const activeEdgesArr = Array.isArray(mat.activeEdges)
+      ? mat.activeEdges
+      : (Array.isArray(mat.edges) ? mat.edges.filter((ed) => ed && ed.active) : []);
     for (const f of freshFlows) {
       const toId = String(f.toNodeId || '');
       if (!toId || toId.startsWith('__')) continue;
@@ -161,6 +164,47 @@
         running: f.status === 'running',
         at: Date.parse(f.startedAt || f.finishedAt || '') || 0
       });
+    }
+    for (const ae of activeEdgesArr) {
+      const toId = String(ae?.target_id || '');
+      if (!toId || toId.startsWith('__')) continue;
+      trafficTargets.push({
+        nodeId: toId,
+        engine: normKey(ae.engine),
+        model: normKey(ae.model_id),
+        tone: 'cyan',
+        running: ae.status === 'running' || ae.active === true,
+        at: Date.parse(ae.started_at || '') || now
+      });
+    }
+    const agyActivities = Array.isArray(mat.agy_activities) ? mat.agy_activities.filter((a) => a && a.node_id) : [];
+    for (const act of agyActivities) {
+      const isReply = act.phase === 'reply' || act.phase === 'done';
+      const activeTarget = isReply ? act.node_id : (act.peer_node_id || act.node_id);
+      if (activeTarget && !String(activeTarget).startsWith('__')) {
+        trafficTargets.push({
+          nodeId: String(activeTarget),
+          engine: 'antigravity',
+          model: normKey(act.task_label),
+          tone: isReply ? 'emerald' : 'amber',
+          running: true,
+          at: Number(act.ts) || now
+        });
+      }
+    }
+    for (const mn of (mat.nodes || [])) {
+      if (!mn || mn.online === false || !mn.nodeId || mn.nodeId.startsWith('__')) continue;
+      const busySvc = (Array.isArray(mn.aiServices) ? mn.aiServices : []).find((s) => s && (Number(s.active_requests) > 0 || s.status === 'active' || s.active === true));
+      if (busySvc || mn.state === 'running' || mn.busy === true) {
+        trafficTargets.push({
+          nodeId: mn.nodeId,
+          engine: normKey(busySvc?.id || mn.activeEngine || 'local-ai'),
+          model: normKey(busySvc?.activeModel || mn.activeModel || ''),
+          tone: 'cyan',
+          running: true,
+          at: now
+        });
+      }
     }
     const activeJobs = Array.isArray(mat.activeJobs) ? mat.activeJobs : [];
     for (const job of activeJobs) {
@@ -720,7 +764,7 @@
     if (swarmEdgeIdx >= 0) edges.splice(swarmEdgeIdx, 1);
 
     const anyWorkerActive = onlineMachines.some((x) => x.n.nodeId !== brainRawId && servingNodeIds.has(x.n.nodeId));
-    const brainHasFlow = Boolean(brainRawId && (servingNodeIds.has(brainRawId) || freshFlows.some((f) => f.status === 'running' && (f.fromNodeId === brainRawId || f.toNodeId === brainRawId))));
+    const brainHasFlow = Boolean(brainRawId && (servingNodeIds.has(brainRawId) || activeEdgesArr.some((e) => e.target_id === brainRawId || e.source_id === brainRawId) || freshFlows.some((f) => f.status === 'running' && (f.fromNodeId === brainRawId || f.toNodeId === brainRawId))));
 
     machinePrepared.forEach(({ n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm, services }, mIdx) => {
       const mFlows = n.online ? freshFlows.filter((f) => f.fromNodeId === n.nodeId || f.toNodeId === n.nodeId) : [];
@@ -966,6 +1010,25 @@
         label: `${f.icon || '⚡'} ${f.actionLabel}`
       });
     }
+
+      // 5b. Live 2-way AGY real-time electric edges (amber outbound request / emerald inbound reply)
+    agyActivities.forEach((act, idx) => {
+      const srcId = act.node_id ? `node-${act.node_id}` : '';
+      const dstId = act.peer_node_id ? `node-${act.peer_node_id}` : hubId;
+      if (!nodeIdsSet.has(srcId) || !nodeIdsSet.has(dstId) || srcId === dstId) return;
+      const isReply = act.phase === 'reply' || act.phase === 'done';
+      edges.push({
+        id: `edge-agy-${idx}-${act.phase}`,
+        from: srcId,
+        to: dstId,
+        direction: isReply ? 'inbound' : 'outbound',
+        electric: true,
+        isAgy: true,
+        tone: isReply ? 'emerald' : 'amber',
+        laneOffset: isReply ? 8 : -8,
+        label: ''
+      });
+    });
 
     return { nodes, edges };
   }
@@ -1241,7 +1304,7 @@
         return sn ? { id: ed.id, rect: getNodeRect(sn) } : null;
       }).filter(Boolean);
       if (sources.length > 0) {
-        const ing = layout.computeIngressBundle({ sources, hubRect: getNodeRect(hubNode), laneStep: 11, radius: 8 });
+        const ing = layout.computeIngressBundle({ sources, hubRect: getNodeRect(hubNode), laneStep: 12, radius: 8 });
         ing.forEach((val, key) => out.set(key, val));
       }
     }
@@ -1315,7 +1378,7 @@
             return tn ? { id: ed.id, rect: getNodeRect(tn) } : null;
           }).filter(Boolean);
           const busTopY = state.layoutMeta?.busLanes?.busTopY || (srcRect.y + srcRect.h + 14);
-          const trunk = layout.computePcbTrunkBundle({ sourceRect: srcRect, sourceChildBounds: childBounds, targets, busTopY, laneStep: 11, radius: 8 });
+          const trunk = layout.computePcbTrunkBundle({ sourceRect: srcRect, sourceChildBounds: childBounds, targets, busTopY, laneStep: 12, radius: 8 });
           trunk.forEach((val, key) => out.set(key, val));
         });
       }
@@ -1497,27 +1560,8 @@
     const bundledPaths = buildBundledEdgePaths(nodeMap);
     const shieldApi = window.TunLinkTopoShield;
     const shieldDataNow = state.liveMatrix?.swarm_shield || state.meshData?.liveMatrix?.swarm_shield || null;
-    const agyActs = Array.isArray(state.liveMatrix?.agy_activities) ? state.liveMatrix.agy_activities : [];
-    const renderEdges = [...state.edges];
-    agyActs.forEach((act, idx) => {
-      const srcId = act.node_id ? `node-${act.node_id}` : '';
-      const dstId = act.peer_node_id ? `node-${act.peer_node_id}` : 'hub-core';
-      if (!nodeMap.has(srcId) || !nodeMap.has(dstId) || srcId === dstId) return;
-      const isReply = act.phase === 'reply' || act.phase === 'done';
-      renderEdges.push({
-        id: `edge-agy-${idx}-${act.phase}`,
-        from: srcId,
-        to: dstId,
-        direction: isReply ? 'inbound' : 'outbound',
-        electric: true,
-        isAgy: true,
-        tone: isReply ? 'emerald' : 'amber',
-        laneOffset: isReply ? 7 : -7,
-        label: ''
-      });
-    });
 
-    for (const edge of renderEdges) {
+    for (const edge of state.edges) {
       const fromN = nodeMap.get(edge.from);
       const toN = nodeMap.get(edge.to);
       if (!fromN || !toN) continue;
@@ -1568,11 +1612,13 @@
       }
 
       if (!edge.electric) {
-        const idlePath = document.createElementNS(SVG_NS, 'path');
-        idlePath.setAttribute('class', 'topo-edge-idle');
-        idlePath.setAttribute('d', pts.d);
-        edgeGroup.appendChild(idlePath);
-        rec.idlePath = idlePath;
+        if (!isBoundary) {
+          const idlePath = document.createElementNS(SVG_NS, 'path');
+          idlePath.setAttribute('class', 'topo-edge-idle');
+          idlePath.setAttribute('d', pts.d);
+          edgeGroup.appendChild(idlePath);
+          rec.idlePath = idlePath;
+        }
       } else {
         const haloPath = document.createElementNS(SVG_NS, 'path');
         haloPath.setAttribute('class', 'topo-edge-halo');
@@ -1646,9 +1692,10 @@
       const dotCls = sigStatus === 'no-signal' ? 'err' : (n.electric ? 'hot' : (n.online ? 'on' : ''));
       const subCls = n.subKind === 'err' ? 'is-err' : (n.subKind === 'running' ? 'is-running' : (n.subKind === 'ctrl' ? 'is-ctrl' : (n.subKind === 'configured' ? 'is-configured' : '')));
       const rawMatNode = n.nodeId ? (state.liveMatrix?.nodes || []).find((m) => m.nodeId === n.nodeId) : null;
-      const agySt = rawMatNode?.agy_status || rawMatNode?.fact_sheet?.agy_status || null;
+      const rawMeshNode = n.nodeId ? (state.meshData?.nodes || []).find((m) => m.nodeId === n.nodeId) : null;
+      const agySt = rawMatNode?.agy_status || rawMatNode?.fact_sheet?.agy_status || rawMeshNode?.fact_sheet?.agy_status || rawMeshNode?.agy_status || null;
       const agyAct = n.nodeId ? (state.liveMatrix?.agy_activities || []).find((a) => a.node_id === n.nodeId || a.peer_node_id === n.nodeId) : null;
-      const showAgy = Boolean(n.kind === 'machine' && (agySt?.installed || agySt?.running || agyAct));
+      const showAgy = Boolean(n.kind === 'machine' && (agySt?.installed || agySt?.running || agySt?.active_recent || agyAct));
       const agyTipText = agySt ? `AGY: ${agySt.running ? 'Đang chạy' : (agySt.installed ? 'Đã cài' : 'Tắt')}${agySt.account ? ` • ${agySt.account}` : ''}${agySt.quota?.label ? ` • Quota: ${agySt.quota.label}` : ''}` : 'Antigravity';
       el.innerHTML = `
         <div class="topo-node-row">
@@ -2437,6 +2484,8 @@
         x.meta?.setupCompliance?.ok ?? true
       ]),
       e: model.edges.map((x) => [x.id, x.from, x.to, x.electric, x.tone, x.label]),
+      agy: (state.liveMatrix?.agy_activities || []).map((a) => [a.node_id, a.peer_node_id, a.phase]),
+      sh: [state.liveMatrix?.swarm_shield?.status || 'ok', state.liveMatrix?.swarm_shield?.redacted_count || 0, state.liveMatrix?.swarm_shield?.blocked_count || 0],
       alerts: (state.liveMatrix?.signalAlerts || []).length,
       sel: state.selectedNodeId
     });

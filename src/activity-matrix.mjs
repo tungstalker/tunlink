@@ -1182,7 +1182,8 @@ export class ActivityMatrix {
 
     const flowsOut = this.flows.slice(0, 24).map((f) => ({
       ...f,
-      liveDurationMs: f.status === 'running' ? Math.max(0, now - new Date(f.startedAt).getTime()) : f.durationMs
+      liveDurationMs: f.status === 'running' ? Math.max(0, now - new Date(f.startedAt).getTime()) : f.durationMs,
+      ...(f.status === 'running' ? { updatedAt: new Date(now).toISOString(), updated_at: new Date(now).toISOString() } : {})
     }));
 
     const signalAlerts = [];
