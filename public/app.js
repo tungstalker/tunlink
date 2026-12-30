@@ -35,6 +35,50 @@ let editingSwarmId = '';
 let lastActiveSwarmIdForSelects = '';
 let lastSwarmsUiFp = '';
 
+// ── Image-engine status helper (Layer 3: retry on 500 / network errors) ──
+const IMG_ENGINE_RETRY_MAX = 3;
+const IMG_ENGINE_BASE_MS = 800;
+
+async function _imgEngineSleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function fetchNodeImageEngineStatus(nodeId, opts = {}) {
+  if (!nodeId || typeof nodeId !== 'string') {
+    return { ok: false, engine: null, status: 'invalid', error: 'nodeId is required', raw: null };
+  }
+  const url = `/api/nodes/${encodeURIComponent(nodeId)}/image-engine/status`;
+  let lastRes = null;
+  let lastData = null;
+
+  for (let attempt = 0; attempt <= IMG_ENGINE_RETRY_MAX; attempt++) {
+    try {
+      lastRes = await fetch(url, {
+        cache: 'no-store',
+        credentials: opts.credentials || 'same-origin',
+        signal: opts.signal || undefined,
+        headers: { 'Content-Type': 'application/json' }
+      });
+      const text = await lastRes.text();
+      try { lastData = text ? JSON.parse(text) : {}; } catch { lastData = {}; }
+      if (lastRes.status < 500) {
+        return { ok: lastRes.ok, engine: lastData.engine || null, status: lastData.status || (lastRes.ok ? 'unknown' : 'error'), error: lastData.error || null, raw: lastData };
+      }
+      if (attempt < IMG_ENGINE_RETRY_MAX) {
+        await _imgEngineSleep(IMG_ENGINE_BASE_MS * Math.pow(2, attempt));
+        continue;
+      }
+    } catch (err) {
+      lastData = { error: err?.message || 'Network error' };
+      if (attempt < IMG_ENGINE_RETRY_MAX) {
+        await _imgEngineSleep(IMG_ENGINE_BASE_MS * Math.pow(2, attempt));
+        continue;
+      }
+    }
+  }
+  return { ok: false, engine: lastData?.engine || null, status: 'unreachable', error: lastData?.error || `Image-engine status failed after ${IMG_ENGINE_RETRY_MAX + 1} attempts`, raw: lastData };
+}
+
 const TAB_TO_SLUG = {
   'tab-control': '',
   'tab-ai': 'ai',
