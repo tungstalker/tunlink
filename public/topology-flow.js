@@ -1454,7 +1454,7 @@
     return computeRawEdgePath(fromNode, toNode, edge);
   }
 
-  function syncSharedShieldGates(svgIdle, shield) {
+  function syncSharedShieldGates(svgShield, shield) {
     const shieldData = state.liveMatrix?.swarm_shield || state.meshData?.liveMatrix?.swarm_shield || null;
     const nodeRects = state.nodes.map((n) => {
       const r = getNodeRect(n);
@@ -1465,7 +1465,7 @@
       : { gates: [], inboundGate: null, outboundGate: null, hasFullMapFrame: false };
     state.shieldGates = gatesInfo;
     if (typeof shield.renderSharedShieldGatesSvg === 'function') {
-      shield.renderSharedShieldGatesSvg(svgIdle, gatesInfo, shieldData);
+      shield.renderSharedShieldGatesSvg(svgShield, gatesInfo, shieldData);
     }
     state.edgeEls.forEach((rec) => {
       if (!rec.edge || !rec.pts) return;
@@ -1488,12 +1488,28 @@
     });
   }
 
+  function ensureShieldSvgLayer() {
+    let svg = document.getElementById('topo-svg-shield');
+    if (svg) return svg;
+    const vp = document.getElementById('topo-viewport');
+    if (!vp) return document.getElementById('topo-svg');
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('id', 'topo-svg-shield');
+    svg.setAttribute('class', 'topo-svg topo-svg-shield');
+    svg.setAttribute('width', '2240');
+    svg.setAttribute('height', '1040');
+    svg.style.overflow = 'visible';
+    vp.appendChild(svg);
+    return svg;
+  }
+
   function syncShieldPerimeter() {
-    const svgIdle = document.getElementById('topo-svg');
+    const svgOverlay = ensureShieldSvgLayer();
     const shield = window.TunLinkTopoShield;
-    if (!svgIdle || !shield) return;
+    if (!svgOverlay || !shield) return;
     if (typeof shield.computeSharedShieldGates === 'function') {
-      syncSharedShieldGates(svgIdle, shield);
+      syncSharedShieldGates(svgOverlay, shield);
     }
   }
 

@@ -434,13 +434,15 @@ describe('TunLinkTopoShield', () => {
     assert.equal(info.gates[1].id, 'outbound-shield');
   });
 
-  it('computeSharedShieldGates ignores offline nodes', () => {
+  it('computeSharedShieldGates always renders IN and OUT shields even when offline/idle', () => {
     const info = shield.computeSharedShieldGates([
       { id: 'hub-core', kind: 'hub', online: true, x: 380, y: 48, w: 216, h: 96 },
       { id: 'node-off', kind: 'machine', online: false, x: 900, y: 500, w: 216, h: 96 }
     ]);
     assert.equal(info.hasFullMapFrame, false);
-    assert.equal(info.gates.length, 0);
+    assert.equal(info.gates.length, 2);
+    assert.equal(info.inboundGate.width, 32);
+    assert.equal(info.outboundGate.width, 32);
   });
 
   it('computeSharedShieldGates replaces legacy full-map perimeter', () => {

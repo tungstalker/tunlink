@@ -82,46 +82,58 @@
       if (INGRESS_NODE_IDS.indexOf(n.id) !== -1) ingress.push(n);
     }
 
+    var SIZE = 32;
+    var HALF = SIZE / 2;
     var inboundGate = null;
     var outboundGate = null;
     var gates = [];
 
-    if (hub && ingress.length > 0) {
-      var gateSize = 26;
-      var gateX = Math.round(hub.x - 44);
-      var gateY = Math.round(hub.y + hub.h / 2 - gateSize / 2);
-      var midY = gateY + gateSize / 2;
+    if (hub) {
+      var ingressRight = -Infinity;
+      for (var j = 0; j < ingress.length; j++) {
+        ingressRight = Math.max(ingressRight, ingress[j].x + ingress[j].w);
+      }
+      var inCx = Number.isFinite(ingressRight)
+        ? Math.round((ingressRight + hub.x) / 2)
+        : Math.round(hub.x - 40);
+      var gateX = Math.max(8, inCx - HALF);
+      var midY = Math.round(hub.y + hub.h / 2);
+      var gateY = Math.round(midY - HALF);
       inboundGate = {
         id: 'inbound-shield',
         label: 'Shield IN',
         shortLabel: 'IN',
-        x: gateX, y: gateY, width: gateSize, height: gateSize,
-        cx: gateX + gateSize / 2, cy: midY,
+        x: gateX, y: gateY, width: SIZE, height: SIZE,
+        cx: gateX + HALF, cy: midY,
         ports: [
-          { source: 'world-api', x: gateX + gateSize / 2, y: Math.round(midY - 14) },
-          { source: 'alliance-api', x: gateX + gateSize / 2, y: Math.round(midY) },
-          { source: 'group-api', x: gateX + gateSize / 2, y: Math.round(midY + 14) }
+          { source: 'world-api', x: gateX + HALF, y: Math.round(midY - 14) },
+          { source: 'alliance-api', x: gateX + HALF, y: Math.round(midY) },
+          { source: 'group-api', x: gateX + HALF, y: Math.round(midY + 14) }
         ]
       };
       gates.push(inboundGate);
     }
 
-    if (cloud && (brain || hub)) {
+    if (brain || hub) {
       var anchorLeft = brain || hub;
       var localRight = anchorLeft.x + anchorLeft.w;
-      var outSize = 26;
-      var outX = Math.round((localRight + cloud.x) / 2 - outSize / 2);
-      var outY = Math.round(Math.min(anchorLeft.y + anchorLeft.h / 2, cloud.y + cloud.h / 2) - outSize / 2);
-      var outMidY = outY + outSize / 2;
+      var outCx = cloud
+        ? Math.round((localRight + cloud.x) / 2)
+        : Math.round(localRight + 48);
+      var outX = Math.round(outCx - HALF);
+      var outMidY = cloud
+        ? Math.round((anchorLeft.y + anchorLeft.h / 2 + cloud.y + cloud.h / 2) / 2)
+        : Math.round(anchorLeft.y + anchorLeft.h / 2);
+      var outY = Math.round(outMidY - HALF);
       outboundGate = {
         id: 'outbound-shield',
         label: 'Shield OUT',
         shortLabel: 'OUT',
-        x: outX, y: outY, width: outSize, height: outSize,
-        cx: outX + outSize / 2, cy: outMidY,
+        x: outX, y: outY, width: SIZE, height: SIZE,
+        cx: outX + HALF, cy: outMidY,
         ports: [
-          { lane: 'request', x: outX + outSize / 2, y: Math.round(outMidY - 8) },
-          { lane: 'reply', x: outX + outSize / 2, y: Math.round(outMidY + 8) }
+          { lane: 'request', x: outX + HALF, y: Math.round(outMidY - 8) },
+          { lane: 'reply', x: outX + HALF, y: Math.round(outMidY + 8) }
         ]
       };
       gates.push(outboundGate);
@@ -277,6 +289,7 @@
     var layer = document.createElementNS(NS, 'g');
     layer.setAttribute('class', 'topo-shield-layer');
     layer.setAttribute('data-topo-shield', '1');
+    layer.setAttribute('opacity', '1');
 
     for (var gIdx = 0; gIdx < gates.length; gIdx++) {
       var gate = gates[gIdx];
@@ -284,6 +297,7 @@
       grp.setAttribute('class', 'topo-shield-gate');
       grp.setAttribute('data-topo-shield', '1');
       grp.setAttribute('data-shield-gate-id', gate.id);
+      grp.setAttribute('opacity', '1');
 
       var bar = document.createElementNS(NS, 'rect');
       bar.setAttribute('class', 'topo-shield-gate-bar');
@@ -291,23 +305,35 @@
       bar.setAttribute('y', gate.y);
       bar.setAttribute('width', gate.width);
       bar.setAttribute('height', gate.height);
-      bar.setAttribute('rx', '6');
+      bar.setAttribute('rx', '8');
       bar.setAttribute('fill', '#0f172a');
       bar.setAttribute('stroke', meta.stroke);
-      bar.setAttribute('stroke-width', '1.8');
+      bar.setAttribute('stroke-width', '2.2');
       grp.appendChild(bar);
 
       var icon = document.createElementNS(NS, 'path');
-      icon.setAttribute('d', 'M ' + gate.cx + ' ' + (gate.y + 4) +
-        ' l 6 2.5 v 4.5 c 0 3.2 -2.3 5.7 -6 7 c -3.7 -1.3 -6 -3.8 -6 -7 v -4.5 z');
+      icon.setAttribute('d', 'M ' + gate.cx + ' ' + (gate.y + 5) +
+        ' l 7.5 3 v 5.5 c 0 4 -2.9 7 -7.5 8.5 c -4.6 -1.5 -7.5 -4.5 -7.5 -8.5 v -5.5 z');
       icon.setAttribute('fill', meta.badgeBg);
       icon.setAttribute('stroke', meta.stroke);
-      icon.setAttribute('stroke-width', '1');
+      icon.setAttribute('stroke-width', '1.3');
       grp.appendChild(icon);
+
+      var pillW = gate.shortLabel.length > 2 ? 32 : 24;
+      var pillBg = document.createElementNS(NS, 'rect');
+      pillBg.setAttribute('x', Math.round(gate.cx - pillW / 2));
+      pillBg.setAttribute('y', gate.y + gate.height + 3);
+      pillBg.setAttribute('width', pillW);
+      pillBg.setAttribute('height', '13');
+      pillBg.setAttribute('rx', '4');
+      pillBg.setAttribute('fill', '#0f172a');
+      pillBg.setAttribute('stroke', meta.stroke);
+      pillBg.setAttribute('stroke-width', '1.2');
+      grp.appendChild(pillBg);
 
       var txt = document.createElementNS(NS, 'text');
       txt.setAttribute('x', gate.cx);
-      txt.setAttribute('y', gate.y + gate.height + 10);
+      txt.setAttribute('y', gate.y + gate.height + 12.5);
       txt.setAttribute('fill', meta.badgeText);
       txt.setAttribute('text-anchor', 'middle');
       txt.textContent = gate.shortLabel;
