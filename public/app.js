@@ -441,6 +441,8 @@ function showThrottledOfflineSlotToast(focused) {
   showToast(`⚠️ ${msg}`);
 }
 
+// safeReadJson — canonical implementation lives in utils/safe-response.mjs
+// This inline copy is kept for backward-compatibility with non-module consumers.
 async function safeReadJson(res) {
   try {
     const data = await res.json();
