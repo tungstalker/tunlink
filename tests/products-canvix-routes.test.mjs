@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   dispatchModularRoutes,
-  CANVIX_HEALTH_PATH
+  CANVIX_HEALTH_PATH,
+  CANVIX_CONFIG_PATH
 } from '../src/routes/index.mjs';
 
 function createMockRes() {
@@ -238,4 +242,143 @@ test('canvix health tolerates non-JSON 200 response and respects auth phase isol
   assert.equal(sent[0].status, 200);
   assert.equal(sent[0].data.online, true);
   assert.equal(sent[0].data.version, null);
+});
+
+test('canvix config POST/GET persists UI config, preserves or clears token, and never leaks token', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-canvix-cfg-'));
+  const secretToken = 'mock-ui-secret-token-777';
+  const fetchCalls = [];
+  const fetchImpl = async (url) => {
+    fetchCalls.push(url);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'ok', version: '3.0.0' })
+    };
+  };
+
+  try {
+    // Save full config
+    const postRes = createMockRes();
+    const postOut = createMockSendJson();
+    const postHandled = await dispatchModularRoutes(
+      { method: 'POST', headers: {} },
+      postRes,
+      {
+        phase: 'auth',
+        pathname: CANVIX_CONFIG_PATH,
+        sendJson: postOut.sendJson,
+        dataDir: tmpDir,
+        env: {},
+        fetchImpl,
+        readJsonBody: async () => ({
+          url: 'https://canvix.example.com/',
+          internalUrl: 'http://127.0.0.1:4100/',
+          mcpToken: secretToken
+        })
+      }
+    );
+    assert.equal(postHandled, true);
+    assert.equal(postOut.sent[0].status, 200);
+    assert.equal(postOut.sent[0].data.ok, true);
+    assert.deepEqual(postOut.sent[0].data.config, {
+      url: 'https://canvix.example.com',
+      internalUrl: 'http://127.0.0.1:4100',
+      mcpEnabled: true,
+      source: 'ui'
+    });
+    assert.equal(postOut.sent[0].data.health.online, true);
+    assert.equal(postOut.sent[0].data.health.version, '3.0.0');
+    assert.equal(postRes.state.body.includes(secretToken), false);
+    assert.equal(fetchCalls[0], 'http://127.0.0.1:4100/api/health?v=2');
+
+    // GET config never leaks token
+    const getRes = createMockRes();
+    const getOut = createMockSendJson();
+    await dispatchModularRoutes(
+      { method: 'GET', headers: {} },
+      getRes,
+      { phase: 'auth', pathname: CANVIX_CONFIG_PATH, sendJson: getOut.sendJson, dataDir: tmpDir, env: {} }
+    );
+    assert.equal(getOut.sent[0].status, 200);
+    assert.deepEqual(getOut.sent[0].data, {
+      ok: true,
+      url: 'https://canvix.example.com',
+      internalUrl: 'http://127.0.0.1:4100',
+      mcpEnabled: true,
+      source: 'ui'
+    });
+    assert.equal(getRes.state.body.includes(secretToken), false);
+
+    // Update URL with empty token preserves existing token
+    const updOut = createMockSendJson();
+    await dispatchModularRoutes(
+      { method: 'POST', headers: {} },
+      createMockRes(),
+      {
+        phase: 'auth',
+        pathname: CANVIX_CONFIG_PATH,
+        sendJson: updOut.sendJson,
+        dataDir: tmpDir,
+        env: {},
+        fetchImpl,
+        readJsonBody: async () => ({
+          url: 'https://canvix-2.example.com',
+          internalUrl: '',
+          mcpToken: ''
+        })
+      }
+    );
+    assert.equal(updOut.sent[0].data.config.url, 'https://canvix-2.example.com');
+    assert.equal(updOut.sent[0].data.config.mcpEnabled, true);
+
+    // Clear token and URL reverts to unconfigured
+    const clrOut = createMockSendJson();
+    await dispatchModularRoutes(
+      { method: 'POST', headers: {} },
+      createMockRes(),
+      {
+        phase: 'auth',
+        pathname: CANVIX_CONFIG_PATH,
+        sendJson: clrOut.sendJson,
+        dataDir: tmpDir,
+        env: {},
+        fetchImpl,
+        readJsonBody: async () => ({
+          url: '',
+          internalUrl: '',
+          clearMcpToken: true
+        })
+      }
+    );
+    assert.equal(clrOut.sent[0].data.config.mcpEnabled, false);
+    assert.equal(clrOut.sent[0].data.config.source, 'none');
+    assert.equal(clrOut.sent[0].data.health.configured, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('canvix config POST rejects invalid URL schemes with HTTP 400', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-canvix-bad-'));
+  try {
+    const out = createMockSendJson();
+    await dispatchModularRoutes(
+      { method: 'POST', headers: {} },
+      createMockRes(),
+      {
+        phase: 'auth',
+        pathname: CANVIX_CONFIG_PATH,
+        sendJson: out.sendJson,
+        dataDir: tmpDir,
+        env: {},
+        readJsonBody: async () => ({ url: 'javascript:alert(1)' })
+      }
+    );
+    assert.equal(out.sent[0].status, 400);
+    assert.equal(out.sent[0].data.ok, false);
+    assert.equal(fs.existsSync(path.join(tmpDir, 'canvix-config.json')), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

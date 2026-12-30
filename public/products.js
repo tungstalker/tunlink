@@ -40,6 +40,15 @@
     latencyMs: null,
     version: null
   };
+  let canvixConfigUiState = {
+    open: false,
+    saving: false,
+    url: '',
+    internalUrl: '',
+    mcpEnabled: false,
+    source: 'none',
+    error: ''
+  };
   const PRODUCT_ICONS = { video: '🎬', game: '🎮', design: '🎨', web: '🌐', admin: '🛡️', bridge: '🌉', openmotion: '🎞️' };
   const wireLog = [];
 
@@ -342,8 +351,31 @@
       }
     }
     const actionHtml = s.configured && s.url
-      ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-primary" style="width:100%;justify-content:center;">Mở Canvix ↗</a>`
-      : '<button type="button" class="studio-btn studio-btn-primary" style="width:100%;justify-content:center;" disabled title="Chưa cấu hình CANVIX_URL">Mở Canvix ↗</button>';
+      ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-primary" style="flex:1;justify-content:center;">Mở Canvix ↗</a>`
+      : '<button type="button" class="studio-btn studio-btn-primary" style="flex:1;justify-content:center;" disabled title="Chưa cấu hình CANVIX_URL">Mở Canvix ↗</button>';
+    const configFormHtml = canvixConfigUiState.open
+      ? `
+        <div class="canvix-config-form">
+          <label class="canvix-cfg-field">
+            <span>URL mở Canvix (CANVIX_URL)</span>
+            <input id="canvix-cfg-url" type="url" class="studio-input" placeholder="https://canvix.example.com" value="${esc(canvixConfigUiState.url)}" />
+          </label>
+          <label class="canvix-cfg-field">
+            <span>URL nội bộ health check (tùy chọn)</span>
+            <input id="canvix-cfg-internal-url" type="url" class="studio-input" placeholder="http://127.0.0.1:4100 (mặc định = URL trên)" value="${esc(canvixConfigUiState.internalUrl)}" />
+          </label>
+          <label class="canvix-cfg-field">
+            <span>MCP Token (tùy chọn — chỉ bật badge MCP Ready)</span>
+            <input id="canvix-cfg-token" type="password" class="studio-input" autocomplete="off" placeholder="${canvixConfigUiState.mcpEnabled ? 'Đã lưu token (để trống để giữ nguyên)' : 'CANVIX_MCP_TOKEN'}" />
+          </label>
+          ${canvixConfigUiState.mcpEnabled ? '<label class="canvix-cfg-check"><input id="canvix-cfg-clear-token" type="checkbox" /> Xóa MCP token đã lưu</label>' : ''}
+          ${canvixConfigUiState.error ? `<div class="canvix-cfg-error">${esc(canvixConfigUiState.error)}</div>` : ''}
+          <div class="canvix-cfg-actions">
+            <button type="button" class="studio-btn studio-btn-primary" style="flex:1;justify-content:center;" data-canvix-action="save-config" ${canvixConfigUiState.saving ? 'disabled' : ''}>${canvixConfigUiState.saving ? '⏳ Đang lưu...' : '💾 Lưu &amp; Kiểm tra'}</button>
+            <button type="button" class="studio-btn studio-btn-ghost" data-canvix-action="cancel-config" ${canvixConfigUiState.saving ? 'disabled' : ''}>Hủy</button>
+          </div>
+        </div>`
+      : '';
 
     return `
       <article id="canvix-studio-card" class="product-card" style="--card-accent:#ec4899;">
@@ -362,21 +394,113 @@
           <span class="canvix-status-dot ${dotClass}" aria-hidden="true"></span>
           <span>${esc(statusText)}</span>
         </div>
-        <div>
+        ${configFormHtml}
+        <div class="canvix-card-actions">
           ${actionHtml}
+          <button type="button" class="studio-btn studio-btn-ghost" data-canvix-action="toggle-config" title="Cấu hình URL &amp; MCP Token cho Canvix Studio">⚙️ Cấu hình</button>
         </div>
       </article>`;
   }
 
-  function mountOrUpdateCanvixCard() {
+  function mountOrUpdateCanvixCard({ force = false } = {}) {
     const grid = document.getElementById('launcher-products-grid');
     if (!grid) return;
-    const html = renderCanvixCardHtml(canvixHealthState);
     const existing = document.getElementById('canvix-studio-card');
+    if (!force && canvixConfigUiState.open && existing) return;
+    const html = renderCanvixCardHtml(canvixHealthState);
     if (existing) {
       existing.outerHTML = html;
     } else {
       grid.insertAdjacentHTML('beforeend', html);
+    }
+  }
+
+  async function openCanvixConfigForm() {
+    if (canvixConfigUiState.open) {
+      canvixConfigUiState.open = false;
+      canvixConfigUiState.error = '';
+      mountOrUpdateCanvixCard({ force: true });
+      return;
+    }
+    try {
+      const res = await fetch(withSlotPrefix('/api/products/canvix/config'), { cache: 'no-store' });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      canvixConfigUiState = {
+        open: true,
+        saving: false,
+        url: typeof data?.url === 'string' ? data.url : (canvixHealthState.url || ''),
+        internalUrl: typeof data?.internalUrl === 'string' ? data.internalUrl : '',
+        mcpEnabled: Boolean(data?.mcpEnabled ?? canvixHealthState.mcpEnabled),
+        source: typeof data?.source === 'string' ? data.source : 'none',
+        error: ''
+      };
+    } catch {
+      canvixConfigUiState = {
+        open: true,
+        saving: false,
+        url: canvixHealthState.url || '',
+        internalUrl: '',
+        mcpEnabled: Boolean(canvixHealthState.mcpEnabled),
+        source: 'none',
+        error: ''
+      };
+    }
+    mountOrUpdateCanvixCard({ force: true });
+    document.getElementById('canvix-cfg-url')?.focus();
+  }
+
+  async function saveCanvixConfigFromUi() {
+    const url = document.getElementById('canvix-cfg-url')?.value?.trim() || '';
+    const internalUrl = document.getElementById('canvix-cfg-internal-url')?.value?.trim() || '';
+    const mcpToken = document.getElementById('canvix-cfg-token')?.value?.trim() || '';
+    const clearMcpToken = Boolean(document.getElementById('canvix-cfg-clear-token')?.checked);
+    canvixConfigUiState = { ...canvixConfigUiState, url, internalUrl, saving: true, error: '' };
+    mountOrUpdateCanvixCard({ force: true });
+    try {
+      const res = await fetch(withSlotPrefix('/api/products/canvix/config'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, internalUrl, mcpToken, clearMcpToken })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        canvixConfigUiState = {
+          ...canvixConfigUiState,
+          saving: false,
+          error: data?.error || `HTTP ${res.status}`
+        };
+        mountOrUpdateCanvixCard({ force: true });
+        return;
+      }
+      if (data.health && typeof data.health === 'object') {
+        canvixHealthState = {
+          loading: false,
+          configured: Boolean(data.health.configured),
+          online: Boolean(data.health.online),
+          url: typeof data.health.url === 'string' ? data.health.url : '',
+          mcpEnabled: Boolean(data.health.mcpEnabled),
+          latencyMs: typeof data.health.latencyMs === 'number' && Number.isFinite(data.health.latencyMs) ? data.health.latencyMs : null,
+          version: data.health.version != null && String(data.health.version).trim() ? String(data.health.version).trim() : null
+        };
+      }
+      canvixConfigUiState = {
+        open: false,
+        saving: false,
+        url: typeof data.config?.url === 'string' ? data.config.url : '',
+        internalUrl: typeof data.config?.internalUrl === 'string' ? data.config.internalUrl : '',
+        mcpEnabled: Boolean(data.config?.mcpEnabled),
+        source: typeof data.config?.source === 'string' ? data.config.source : 'none',
+        error: ''
+      };
+      mountOrUpdateCanvixCard({ force: true });
+      showToast('✅ Đã lưu cấu hình Canvix Studio!');
+    } catch (err) {
+      canvixConfigUiState = {
+        ...canvixConfigUiState,
+        saving: false,
+        error: err?.message || 'Không thể lưu cấu hình.'
+      };
+      mountOrUpdateCanvixCard({ force: true });
     }
   }
 
@@ -1184,6 +1308,18 @@
     }, true);
 
     document.body.addEventListener('click', (e) => {
+      const canvixBtn = e.target.closest?.('[data-canvix-action]');
+      if (canvixBtn) {
+        e.preventDefault();
+        const act = canvixBtn.getAttribute('data-canvix-action');
+        if (act === 'toggle-config') openCanvixConfigForm();
+        else if (act === 'save-config') saveCanvixConfigFromUi();
+        else if (act === 'cancel-config') {
+          canvixConfigUiState = { ...canvixConfigUiState, open: false, saving: false, error: '' };
+          mountOrUpdateCanvixCard({ force: true });
+        }
+        return;
+      }
       const modBtn = e.target.closest?.('[data-mod-action]');
       if (modBtn) {
         e.preventDefault();

@@ -36,6 +36,7 @@ import {
   handleProductsCanvixRoutes,
   probeCanvixHealth,
   CANVIX_HEALTH_PATH,
+  CANVIX_CONFIG_PATH,
   CANVIX_HEALTH_TIMEOUT_MS
 } from './products-canvix-routes.mjs';
 
@@ -55,6 +56,7 @@ export {
   handleProductsCanvixRoutes,
   probeCanvixHealth,
   CANVIX_HEALTH_PATH,
+  CANVIX_CONFIG_PATH,
   CANVIX_HEALTH_TIMEOUT_MS,
   validateEngineSetupPayload,
   validateAssignModelPayload

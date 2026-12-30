@@ -972,6 +972,51 @@ select:focus {
   background: #f59e0b;
 }
 
+.canvix-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.canvix-config-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid var(--border);
+}
+
+.canvix-cfg-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.canvix-cfg-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.74rem;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.canvix-cfg-error {
+  font-size: 0.76rem;
+  color: #fca5a5;
+}
+
+.canvix-cfg-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .module-card-actions {
   display: flex;
   flex-wrap: wrap;
