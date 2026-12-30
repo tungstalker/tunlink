@@ -1236,8 +1236,115 @@ select:focus {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-height: 230px;
+  max-height: 460px;
   overflow: auto;
+}
+
+.studio-sidebar-context-card {
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(8, 12, 22, 0.78);
+}
+
+.studio-sidebar-active-proj {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-strong);
+  word-break: break-word;
+}
+
+.studio-project-host-tag {
+  font-size: 0.68rem;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.studio-deliverables-panel {
+  min-height: 220px;
+}
+
+.studio-filter-pills {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.studio-filter-pills .studio-chip-btn.active {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(96, 165, 250, 0.7);
+  color: var(--text-strong);
+}
+
+.studio-deliverables-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.studio-deliverable-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  background: rgba(8, 12, 22, 0.72);
+  border: 1px solid var(--border);
+}
+
+.studio-deliverable-card:hover {
+  border-color: rgba(96, 165, 250, 0.55);
+}
+
+.studio-deliverable-thumb {
+  width: 100%;
+  height: 132px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.9);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.studio-deliverable-thumb img,
+.studio-deliverable-thumb video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.studio-deliverable-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.studio-deliverable-meta strong {
+  font-size: 0.8rem;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-deliverable-meta small {
+  font-size: 0.7rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-deliverable-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .studio-sidebar-item {

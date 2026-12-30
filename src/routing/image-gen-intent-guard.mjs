@@ -14,7 +14,7 @@ export const HF_OLLAMA_FAST_PATH_BLOCK_RE = /(?:(?:\b(?:comfyui|wget|shell)\b)|\
 
 export const EXPLICIT_DESIGN_STUDIO_RE = /(?:\bsvg\b|\bvector\b|\bhtml\b|\bcss\b|\bui\b|giao\s*diện|design\s*studio|website|trang\s*web|landing\s*page|web\s*app|app\s*web|dự\s*án\s*web|name\s*card|danh\s*thiếp|\blogo\b|\bbanner\b|\bposter\b|\bmenu\b|thực\s*đơn|\blayout\b|\bwireframe\b|\bmockup\b|\bfigma\b)/i;
 
-export const VIDEO_GEN_INTENT_RE = /(?:tạo\s+video|sinh\s+video|render\s+video|generate\s+(?:a\s+)?video|create\s+(?:a\s+)?video|text[- ]to[- ]video|image[- ]to[- ]video|\bwan\s*2\.?2\b|\bti2v\b)/i;
+export const VIDEO_GEN_INTENT_RE = /(?:(?:tạo|sinh|render)\s+(?:(?:1|một)\s+)?video|generate\s+(?:a\s+)?video|create\s+(?:a\s+)?video|text[- ]to[- ]video|image[- ]to[- ]video|\bwan\s*2\.?2\b|\bti2v\b)/i;
 
 const MULTI_SCOPE_OR_MARKETING_RE = /(?:website|trang\s*web|kịch\s*bản\s*marketing|trọn\s*bộ|hoàn\s*chỉnh|dự\s*án|bán\s*hàng)/i;
 

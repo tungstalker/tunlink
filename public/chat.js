@@ -1031,6 +1031,12 @@ function showChatView() {
     const params = new URLSearchParams(window.location.search);
     const openSkillsTab = params.get('openSkills');
     const skillAction = params.get('action');
+    const handoff = parseStudioHandoffFromUrlOrStorage();
+    if (handoff) {
+      pendingStudioHandoff = handoff;
+      studioHandoffApplied = false;
+      renderStudioHandoffBar();
+    }
     if (params.get('autoconfig') === '1') {
       const cleanUrl = window.location.pathname + window.location.hash;
       window.history.replaceState({}, '', cleanUrl);
@@ -1264,6 +1270,7 @@ function renderState() {
   renderChatNasFolderBar(chatState.nasDrops);
   syncProjectAllianceBar();
   checkVoiceReplyCompletion(chatState.messages || [], chatState.jobs || []);
+  applyPendingStudioHandoff();
 
   const badge = document.getElementById('chat-bridge-badge');
   const cb = chatState.chatBridge;
@@ -2915,6 +2922,10 @@ function renderOrchestrationCard(orch) {
   const modeLabel = orch.mode === 'delta_subtask' ? 'Sửa riêng 1 phần' : 'Toàn bộ dự án';
   const subsArr = Array.isArray(orch.subtasks) ? orch.subtasks : [];
   const doneCnt = subsArr.filter((s) => s.status === 'done').length;
+  const primaryProduct = subsArr[0]?.productId || 'design';
+  const primaryStudioUrl = `/products/${encodeURIComponent(primaryProduct)}?projectId=${encodeURIComponent(orch.projectId || 'default')}${orch.hostNodeId ? `&hostNodeId=${encodeURIComponent(orch.hostNodeId)}` : ''}`;
+  const safePrimaryUrl = primaryStudioUrl.replace(/'/g, "\\'");
+  const safePrimaryLabel = String(orch.projectName || orch.projectId || 'Studio').replace(/'/g, "\\'").slice(0, 26);
   const statusPill = orch.status === 'done'
     ? '<span class="pill pill-done">✅ Hoàn tất</span>'
     : (orch.status === 'error'
@@ -2949,7 +2960,7 @@ function renderOrchestrationCard(orch) {
         ${errRow}
         ${(arts || siteLink) ? `<div class="orch-assets-row">${arts}${siteLink}</div>` : ''}
         <div class="orch-subtask-actions">
-          <button type="button" class="orch-open-tab-btn" onclick="openOrchestratedStudioTab('${safeUrl}', '${safeTitle}', '${ic}')">↗ Mở Tab mới (${esc(s.productId)})</button>
+          <button type="button" class="orch-open-tab-btn" onclick="openOrchestratedStudioTab('${safeUrl}', '${safeTitle}', '${ic}')">🚀 Mở trong Studio (${esc(s.productId)})</button>
         </div>
       </div>`;
   }).join('');
@@ -2960,13 +2971,150 @@ function renderOrchestrationCard(orch) {
           <strong>🧩 ${esc(orch.title || 'Kế hoạch Dự án Swarm')}</strong>
           <div class="hdr-sub">📁 ${esc(orch.projectName || orch.projectId || 'default')} • <code>${esc(orch.projectDir || '')}</code> • ${modeLabel}</div>
         </div>
-        ${statusPill}
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="orch-open-tab-btn" onclick="openOrchestratedStudioTab('${safePrimaryUrl}', '${safePrimaryLabel}', '${prodIcons[primaryProduct] || '🚀'}')">🚀 Mở trong Studio</button>
+          ${statusPill}
+        </div>
       </div>
       <div class="orch-progress-track"><div class="orch-progress-fill" style="width:${Math.max(4, Math.min(100, Number(orch.pct) || 5))}%;"></div></div>
       ${orch.script ? `<details class="orch-script"><summary>📜 Xem kịch bản phân bổ</summary><pre>${esc(orch.script)}</pre></details>` : ''}
       <div class="orch-subtasks-list">${subsHtml}</div>
     </div>`;
 }
+
+const STUDIO_HANDOFF_STORAGE_KEY = 'tunlink_studio_to_chat_handoff_v1';
+const STUDIO_PRODUCT_LABELS = {
+  video: 'Video Studio',
+  game: 'Game & 3D',
+  design: 'Design Studio',
+  web: 'Website Studio',
+  admin: 'Ops Studio',
+  bridge: 'Studio Bridge',
+  openmotion: 'OpenMotion'
+};
+const STUDIO_PRODUCT_ICONS = {
+  video: '🎬',
+  game: '🎮',
+  design: '🎨',
+  web: '🌐',
+  admin: '🛡️',
+  bridge: '🌉',
+  openmotion: '🎞️'
+};
+let pendingStudioHandoff = null;
+let studioHandoffApplied = false;
+
+function parseStudioHandoffFromUrlOrStorage() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const hasUrlHandoff = params.get('fromStudio') === '1' || params.has('studioProduct') || params.has('studioFile');
+    if (hasUrlHandoff) {
+      const payload = {
+        fromStudio: '1',
+        studioProduct: String(params.get('studioProduct') || '').trim().toLowerCase(),
+        projectId: String(params.get('projectId') || '').trim(),
+        hostNodeId: String(params.get('hostNodeId') || '').trim(),
+        projectName: String(params.get('projectName') || '').trim(),
+        studioFile: String(params.get('studioFile') || '').trim(),
+        studioFilePath: String(params.get('studioFilePath') || '').trim(),
+        studioFileUrl: String(params.get('studioFileUrl') || '').trim()
+      };
+      for (const key of ['fromStudio', 'studioProduct', 'projectId', 'hostNodeId', 'projectName', 'studioFile', 'studioFilePath', 'studioFileUrl']) {
+        params.delete(key);
+      }
+      const nextQs = params.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}${window.location.hash || ''}`);
+      return payload;
+    }
+    const raw = sessionStorage.getItem(STUDIO_HANDOFF_STORAGE_KEY);
+    if (raw) {
+      sessionStorage.removeItem(STUDIO_HANDOFF_STORAGE_KEY);
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && (parsed.fromStudio === '1' || parsed.studioProduct || parsed.studioFile || parsed.projectId)) {
+        return parsed;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function buildStudioBackUrl(h) {
+  if (!h) return '/products';
+  const prod = STUDIO_PRODUCT_LABELS[h.studioProduct] ? h.studioProduct : '';
+  const qs = new URLSearchParams();
+  if (h.projectId) qs.set('projectId', h.projectId);
+  if (h.hostNodeId) qs.set('hostNodeId', h.hostNodeId);
+  return `${prod ? `/products/${prod}` : '/products'}${qs.toString() ? `?${qs.toString()}` : ''}`;
+}
+
+function renderStudioHandoffBar() {
+  const bar = document.getElementById('chat-studio-handoff-bar');
+  if (!bar) return;
+  if (!pendingStudioHandoff) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+  }
+  const h = pendingStudioHandoff;
+  const prodIc = STUDIO_PRODUCT_ICONS[h.studioProduct] || '🎨';
+  const prodName = STUDIO_PRODUCT_LABELS[h.studioProduct] || 'Studio Hub';
+  const projLabel = h.projectName || h.projectId || '';
+  const backUrl = buildStudioBackUrl(h).replace(/'/g, "\\'");
+  bar.classList.remove('hidden');
+  bar.innerHTML = `
+    <div class="handoff-info">
+      <span>${prodIc} <strong>Đang chỉnh tiếp từ ${esc(prodName)}</strong></span>
+      ${projLabel ? `<span class="handoff-pill" title="Dự án">📁 ${esc(projLabel)}</span>` : ''}
+      ${h.studioFile ? `<span class="handoff-pill" title="${esc(h.studioFilePath || h.studioFile)}">📄 ${esc(h.studioFile)}</span>` : ''}
+    </div>
+    <div class="handoff-actions">
+      <button type="button" class="btn btn-xs btn-secondary" onclick="openOrchestratedStudioTab('${backUrl}', '${escJsAttr(prodName)}', '${prodIc}')">↗ Mở lại Studio</button>
+      <button type="button" class="btn btn-xs btn-ghost" onclick="clearStudioHandoff()" title="Gỡ ngữ cảnh Studio">✕</button>
+    </div>`;
+}
+
+window.clearStudioHandoff = function () {
+  pendingStudioHandoff = null;
+  studioHandoffApplied = false;
+  renderStudioHandoffBar();
+};
+
+function applyPendingStudioHandoff() {
+  if (!pendingStudioHandoff || studioHandoffApplied) return;
+  if (!chatState) return;
+  const h = pendingStudioHandoff;
+  studioHandoffApplied = true;
+  if (h.projectId && h.projectId !== 'default') {
+    const unified = buildUnifiedProjects(chatState?.roster || []);
+    const matched = unified.find((p) => h.hostNodeId ? (p.hostNodeId === h.hostNodeId && p.projectId === h.projectId) : p.projectId === h.projectId)
+      || unified.find((p) => p.projectId === h.projectId);
+    if (matched) {
+      const cur = getActiveWorkspaceProject();
+      if (!cur || cur.hostNodeId !== matched.hostNodeId || cur.projectId !== matched.projectId) {
+        window.selectWorkspaceProject(matched.hostNodeId, matched.projectId);
+      }
+    }
+  }
+  renderStudioHandoffBar();
+  const inp = document.getElementById('chat-input');
+  if (inp) setTimeout(() => inp.focus(), 60);
+  const ctxDesc = [STUDIO_PRODUCT_LABELS[h.studioProduct] || 'Studio', h.projectName || h.projectId, h.studioFile].filter(Boolean).join(' • ');
+  showToast(`💬 Đã gắn ngữ cảnh từ ${ctxDesc}`);
+}
+
+window.addEventListener('message', (ev) => {
+  if (ev.origin !== window.location.origin) return;
+  const data = ev.data;
+  if (!data || data.type !== 'tunlink-studio-to-chat' || !data.payload) return;
+  pendingStudioHandoff = data.payload;
+  studioHandoffApplied = false;
+  try { window.TunLinkWorkspaceTabs?.goHome?.(); } catch {}
+  if (chatState) {
+    applyPendingStudioHandoff();
+  } else {
+    renderStudioHandoffBar();
+  }
+});
 
 window.toggleMsgDetails = function (msgId) {
   if (expandedMsgIds.has(msgId)) expandedMsgIds.delete(msgId);
@@ -4794,6 +4942,10 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false,
 
   try {
     const activeProf = getActiveChatMemoryProfile();
+    const handoffPrefix = (pendingStudioHandoff && (pendingStudioHandoff.studioFile || pendingStudioHandoff.studioProduct))
+      ? `[Ngữ cảnh từ ${STUDIO_PRODUCT_LABELS[pendingStudioHandoff.studioProduct] || 'Studio'}${pendingStudioHandoff.projectName || pendingStudioHandoff.projectId ? ` | Dự án: ${pendingStudioHandoff.projectName || pendingStudioHandoff.projectId}` : ''}${pendingStudioHandoff.studioFile ? ` | File: ${pendingStudioHandoff.studioFile}${pendingStudioHandoff.studioFilePath ? ` (${pendingStudioHandoff.studioFilePath})` : ''}` : ''}]\n\n`
+      : '';
+    const outgoingText = handoffPrefix ? `${handoffPrefix}${text}` : text;
     const res = await fetch('/api/chat/send', {
       method: 'POST',
       headers: {
@@ -4801,7 +4953,7 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false,
         ...getChatProfileHeaders(activeProf)
       },
       body: JSON.stringify({
-        text,
+        text: outgoingText,
         attachments: attachmentsToSend,
         mode,
         leadAi,
@@ -4838,6 +4990,11 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false,
       return;
     }
     optimisticPendingTurn = null;
+    if (pendingStudioHandoff) {
+      pendingStudioHandoff = null;
+      studioHandoffApplied = false;
+      renderStudioHandoffBar();
+    }
     if (data.conversation?.id) {
       forceEmptyNewConv = false;
       activeConversationId = data.conversation.id;

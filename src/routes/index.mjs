@@ -44,6 +44,7 @@ import { handleNodeAliasRoutes } from './node-alias-routes.mjs';
 import { handleOrchestratorRoutingRoutes } from './orchestrator-routing-routes.mjs';
 import { handleOvernightDailyRoutes } from './overnight-daily-routes.mjs';
 import { handleProfileSettingsRoutes } from './profile-settings-routes.mjs';
+import { handleUnifiedProjectsRoutes, buildUnifiedProjectsList } from './unified-projects.mjs';
 
 export {
   handleHelpRoutes,
@@ -69,7 +70,9 @@ export {
   handleNodeAliasRoutes,
   handleOrchestratorRoutingRoutes,
   handleOvernightDailyRoutes,
-  handleProfileSettingsRoutes
+  handleProfileSettingsRoutes,
+  handleUnifiedProjectsRoutes,
+  buildUnifiedProjectsList
 };
 
 export const MODULAR_ROUTE_HANDLERS = Object.freeze([
@@ -98,7 +101,8 @@ export const MODULAR_ROUTE_HANDLERS = Object.freeze([
   handleNodeAliasRoutes,
   handleOrchestratorRoutingRoutes,
   handleOvernightDailyRoutes,
-  handleProfileSettingsRoutes
+  handleProfileSettingsRoutes,
+  handleUnifiedProjectsRoutes
 ]);
 
 /**

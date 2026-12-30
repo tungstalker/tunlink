@@ -16,7 +16,7 @@ import {
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.mjs';
-import { dispatchModularRoutes, handleMacosVncBridgeUpgrade, handleMobileRunnerStudioUpgrade } from './routes/index.mjs';
+import { dispatchModularRoutes, handleMacosVncBridgeUpgrade, handleMobileRunnerStudioUpgrade, buildUnifiedProjectsList } from './routes/index.mjs';
 import {
   createMacEngineLifecycleManager,
   probeNodeFactSheet,
@@ -600,7 +600,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.381';
+let APP_VERSION = '5.25.382';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -12184,21 +12184,17 @@ async function handleRequestInner(req, res) {
           || 'default'
         ) || 'default';
         const lockedProfiles = getLockedProfileSlugsForRequest(req);
-        const projectCatalog = [];
-        for (const n of nodes) {
-          for (const p of n.projects || []) {
-            projectCatalog.push({
-              workspaceKey: `${n.nodeId}:${p.id}`,
-              hostNodeId: n.nodeId,
-              nodeName: n.nodeName || n.nodeId,
-              platform: n.platform || 'win32',
-              online: Boolean(n.online),
-              projectId: p.id,
-              projectName: p.name || p.id,
-              projectPath: p.path || ''
-            });
-          }
-        }
+        const orchestrationRuns = typeof globalThis.__tunlinkProjectOrchestrator?.listOrchestrations === 'function'
+          ? globalThis.__tunlinkProjectOrchestrator.listOrchestrations({ limit: 50 })
+          : [];
+        const projectCatalog = buildUnifiedProjectsList({
+          nodes,
+          localProjects: config.projects || [],
+          selfNodeId: config.nodeId || '',
+          selfNodeName: config.nodeName || '',
+          selfPlatform: process.platform,
+          orchestrationRuns
+        });
         if (requestedProfileSlug && lockedProfiles.has(requestedProfileSlug)) {
           return sendJson(res, 401, {
             ok: false,
@@ -14922,6 +14918,8 @@ async function handleRequestInner(req, res) {
         verifyArchLinkSwarmPassword,
         createOnlineOrLocalArchLink,
         getLinkedNodes,
+        syncLocalProjectsFolderExistence,
+        projectOrchestrator: globalThis.__tunlinkProjectOrchestrator,
         getActiveSwarmId,
         resolveSwarmHostNodeId,
         config,

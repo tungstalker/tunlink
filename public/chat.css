@@ -4794,6 +4794,46 @@ html[data-theme="light"] .msg-retry-btn {
   border-color: #38bdf8 !important;
   box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35);
 }
+.chat-studio-handoff-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  margin-bottom: 4px;
+  border-radius: 10px;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(96, 165, 250, 0.42);
+  font-size: 0.78rem;
+  color: #e2e8f0;
+}
+.chat-studio-handoff-bar .handoff-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.chat-studio-handoff-bar .handoff-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  font-weight: 600;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-studio-handoff-bar .handoff-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .chat-attachments-bar {
   display: flex;
   flex-wrap: wrap;

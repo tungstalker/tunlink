@@ -32,6 +32,7 @@
         </nav>
       </div>
       <div class="studio-topbar-right">
+        <button type="button" id="btn-studio-continue-chat" class="studio-btn studio-btn-primary" title="Mở Chat AI với ngữ cảnh dự án &amp; file đang chọn">💬 Chỉnh tiếp trong Chat AI</button>
         <span id="mcp-status-pill" class="studio-pill">🟡 Đang kết nối MCP...</span>
         <button type="button" id="btn-open-studio-guide" class="studio-btn studio-btn-ghost">📖 Hướng dẫn cấu hình</button>
         <button type="button" id="btn-toggle-wirelog" class="studio-btn studio-btn-ghost">📡 MCP Log (<span id="wirelog-count">0</span>)</button>
@@ -40,11 +41,14 @@
     </header>
 
     <div class="studio-shell" id="studio-shell">
-      <aside id="studio-sidebar" class="studio-sidebar" aria-label="Dự án và Phiên trò chuyện Studio">
-        <div class="studio-sidebar-section">
+      <aside id="studio-sidebar" class="studio-sidebar" aria-label="Dự án và Ngữ cảnh Workspace Studio">
+        <div class="studio-sidebar-section" style="flex:1;min-height:0;display:flex;flex-direction:column;">
           <div class="studio-card-head">
             <strong>📁 Dự án (Projects)</strong>
-            <button type="button" id="btn-studio-new-project-toggle" class="studio-btn studio-btn-ghost" style="padding:3px 8px;font-size:0.74rem;">+ Tạo</button>
+            <div style="display:flex;gap:4px;">
+              <button type="button" id="btn-studio-sync-projects" class="studio-btn studio-btn-ghost" style="padding:3px 7px;font-size:0.74rem;" title="Đồng bộ danh sách Dự án từ Hub &amp; Swarm">🔄</button>
+              <button type="button" id="btn-studio-new-project-toggle" class="studio-btn studio-btn-ghost" style="padding:3px 8px;font-size:0.74rem;">+ Tạo</button>
+            </div>
           </div>
           <div id="studio-new-project-form" class="studio-new-project-form hidden">
             <input id="studio-new-proj-name" type="text" class="studio-input" placeholder="Tên dự án (vd: Video AI Q4)..." />
@@ -54,18 +58,21 @@
               <button type="button" id="btn-studio-cancel-project" class="studio-btn studio-btn-ghost">Hủy</button>
             </div>
           </div>
-          <div id="studio-project-list" class="studio-sidebar-list"></div>
+          <div id="studio-project-list" class="studio-sidebar-list" style="flex:1;max-height:none;"></div>
         </div>
 
         <div class="studio-divider"></div>
 
-        <div class="studio-sidebar-section" style="flex:1;min-height:0;display:flex;flex-direction:column;">
+        <div class="studio-sidebar-section studio-sidebar-context-card">
           <div class="studio-card-head">
-            <strong>💬 Hội thoại Studio</strong>
-            <button type="button" id="btn-studio-new-chat" class="studio-btn studio-btn-ghost" style="padding:3px 8px;font-size:0.74rem;">+ Chat mới</button>
+            <strong>🎯 Ngữ cảnh Workspace</strong>
           </div>
+          <div id="studio-sidebar-active-proj" class="studio-sidebar-active-proj">Dự án: Mặc định</div>
           <div id="studio-active-routing-summary" class="studio-muted-note">Inbox: Local • Export: Local • 0001</div>
-          <div id="studio-conv-list" class="studio-sidebar-list" style="overflow:auto;flex:1;"></div>
+          <button type="button" id="btn-studio-sidebar-chat" class="studio-btn studio-btn-primary" style="width:100%;justify-content:center;">💬 Chỉnh tiếp trong Chat AI</button>
+          <div class="studio-muted-note" style="font-size:0.72rem;line-height:1.4;">
+            Mọi trò chuyện &amp; điều phối Swarm tập trung tại <strong>1 Chat AI duy nhất</strong>. Studio chuyên hiển thị preview, file kết quả và điều khiển MCP.
+          </div>
         </div>
       </aside>
 
@@ -640,8 +647,8 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
         </div>
       </section>
 
-      <!-- SHARED STUDIO STORAGE ROUTING, UPLOAD & TUNLINK-STYLE CHAT WORKSPACE -->
-      <section id="studio-workspace-dock" class="studio-workspace-dock hidden" aria-label="Lưu trữ dự án, Upload &amp; Chat Studio">
+      <!-- SHARED STUDIO STORAGE ROUTING, UPLOAD & DELIVERABLES WORKSPACE -->
+      <section id="studio-workspace-dock" class="studio-workspace-dock hidden" aria-label="Workspace Dự án, File kết quả &amp; Điều khiển MCP">
         <div class="studio-panel studio-advance-only" id="studio-routing-panel">
           <div class="studio-card-head">
             <div>
@@ -687,7 +694,7 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
           <div id="studio-dropzone" class="studio-dropzone" tabindex="0">
             <div>
               <strong>📎 Kéo-thả, dán ảnh (Ctrl+V) hoặc chọn File / Hình ảnh để gửi vào thư mục đã chọn</strong>
-              <div class="studio-muted-note">Hệ thống tự lưu vào Dự án / NAS Swarm với tên <code>0001</code>, <code>0002</code>... hoặc tên bạn đặt, và đính kèm ngay vào Chat AI.</div>
+              <div class="studio-muted-note">Hệ thống tự lưu vào Dự án / NAS Swarm với tên <code>0001</code>, <code>0002</code>... hoặc tên bạn đặt, sẵn sàng mở/chỉnh tiếp qua Chat AI hoặc MCP.</div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <input id="studio-file-input" type="file" multiple class="hidden" />
@@ -766,32 +773,25 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
 
         <div id="studio-live-task-bar" class="studio-live-task-bar hidden" aria-live="polite"></div>
 
-        <div class="studio-panel studio-chat-panel" id="studio-chat-panel">
+        <div class="studio-panel studio-deliverables-panel" id="studio-deliverables-panel">
           <div class="studio-card-head">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <strong>💬 Bảng Chat TunLink Studio</strong>
-              <span id="studio-chat-project-badge" class="studio-tag">Dự án: Mặc định</span>
-              <button type="button" id="btn-studio-chat-new-inline" class="studio-btn studio-btn-outline" style="padding:3px 10px;font-size:0.76rem;">➕ Hội thoại mới</button>
+              <strong>📦 Sản phẩm &amp; File kết quả của Dự án</strong>
+              <span id="studio-workspace-project-badge" class="studio-tag">Dự án: Mặc định</span>
             </div>
-            <div class="studio-chat-toolbar">
-              <select id="studio-chat-node" class="studio-select" style="min-width:210px;max-width:300px;" aria-label="Chọn chế độ AI"></select>
-              <button type="button" id="btn-studio-gemini-login" class="studio-btn studio-btn-ghost" title="Mở tab Gemini Web trên Chromium để đăng nhập 1 lần">🌐 Gemini Web</button>
-              <button type="button" id="btn-studio-chatgpt-login" class="studio-btn studio-btn-ghost" title="Mở tab ChatGPT Web trên Chromium để đăng nhập 1 lần">💬 ChatGPT Web</button>
-              <button type="button" id="btn-studio-chat-export-last" class="studio-btn studio-btn-outline">📤 Xuất phản hồi cuối</button>
-              <button type="button" id="btn-studio-chat-clear" class="studio-btn studio-btn-ghost">🧹 Xóa chat</button>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div class="studio-filter-pills" role="tablist" aria-label="Lọc file kết quả">
+                <button type="button" class="studio-chip-btn active" data-deliverable-filter="all">Tất cả</button>
+                <button type="button" class="studio-chip-btn" data-deliverable-filter="export">📤 Xuất ra</button>
+                <button type="button" class="studio-chip-btn" data-deliverable-filter="inbox">📥 Đầu vào</button>
+              </div>
+              <button type="button" id="btn-studio-refresh-files" class="studio-btn studio-btn-ghost">🔄 Làm mới</button>
+              <button type="button" id="btn-studio-deliverables-chat" class="studio-btn studio-btn-primary">💬 Chỉnh tiếp trong Chat AI</button>
             </div>
           </div>
 
-          <div id="studio-chat-messages" class="studio-chat-messages">
-            <div class="studio-muted-note">Chọn Dự án ở cột bên trái, tải file/ảnh nếu cần rồi nhập yêu cầu bên dưới để trò chuyện với AI Swarm.</div>
-          </div>
-
-          <div id="studio-chat-pending" class="studio-chat-pending hidden"></div>
-
-          <div class="studio-chat-composer">
-            <button type="button" id="btn-studio-chat-attach" class="studio-btn studio-btn-ghost" title="Đính kèm file hoặc hình ảnh">📎</button>
-            <textarea id="studio-chat-input" rows="2" class="studio-input" placeholder="Nhập câu hỏi, kịch bản, lệnh Blender/FFmpeg hoặc dán ảnh (Ctrl+V)..."></textarea>
-            <button type="button" id="btn-studio-chat-send" class="studio-btn studio-btn-primary">🚀 Gửi</button>
+          <div id="studio-deliverables-grid" class="studio-deliverables-grid">
+            <div class="studio-muted-note">Chưa có sản phẩm/file kết quả nào cho dự án này. Hãy kéo thả file phía trên hoặc chạy tác vụ từ Studio / Chat AI.</div>
           </div>
         </div>
       </section>
@@ -836,7 +836,8 @@ print("BLENDER_MCP_OK:", obj.name, "verts=", len(obj.data.vertices))</textarea>
           <button type="button" id="btn-close-file-preview" class="studio-btn studio-btn-primary">← Quay lại</button>
           <strong id="studio-preview-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Xem file</strong>
         </div>
-        <div style="display:flex;gap:8px;flex-shrink:0;">
+        <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap;">
+          <button type="button" id="btn-preview-edit-in-chat" class="studio-btn studio-btn-primary">💬 Chỉnh tiếp trong Chat AI</button>
           <a id="studio-preview-download" href="#" download class="studio-btn studio-btn-outline">⬇️ Tải về</a>
           <a id="studio-preview-open-tab" href="#" target="_blank" rel="noopener noreferrer" class="studio-btn studio-btn-ghost">🔗 Tab mới</a>
         </div>

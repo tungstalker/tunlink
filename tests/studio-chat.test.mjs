@@ -70,7 +70,7 @@ test('buildStudioSystemPrompt injects project and routing context', () => {
   assert.match(sys, /sequence/);
 });
 
-test('Server and Products UI wire left project sidebar, routing/upload panel & Studio chat', () => {
+test('Server keeps Studio chat APIs backward-compatible while Products UI enforces single-chat workspace', () => {
   const studioChatRoutesJs = fs.readFileSync(path.join(ROOT_DIR, 'src', 'routes', 'studio-tasks-chat-routes.mjs'), 'utf8');
   const prodHtml = fs.readFileSync(path.join(ROOT_DIR, 'public', 'products.html'), 'utf8');
   const prodJs = fs.readFileSync(path.join(ROOT_DIR, 'public', 'products.js'), 'utf8');
@@ -84,13 +84,18 @@ test('Server and Products UI wire left project sidebar, routing/upload panel & S
   assert.match(prodHtml, /id="studio-project-list"/);
   assert.match(prodHtml, /id="studio-workspace-dock"/);
   assert.match(prodHtml, /id="studio-dropzone"/);
-  assert.match(prodHtml, /id="studio-chat-panel"/);
-  assert.match(prodHtml, /id="studio-chat-messages"/);
+  assert.match(prodHtml, /id="studio-deliverables-panel"/);
+  assert.match(prodHtml, /id="btn-studio-continue-chat"/);
+  assert.doesNotMatch(prodHtml, /id="studio-chat-panel"/);
+  assert.doesNotMatch(prodHtml, /id="studio-chat-input"/);
+  assert.doesNotMatch(prodHtml, /id="studio-conv-list"/);
 
-  assert.match(prodJs, /\/api\/studio\/(tasks\/start|chat\/send)/);
+  assert.match(prodJs, /\/api\/projects\/unified/);
+  assert.match(prodJs, /\/api\/studio\/tasks\/start/);
   assert.match(prodJs, /\/api\/studio\/upload/);
   assert.match(prodJs, /\/api\/studio\/export/);
   assert.match(prodJs, /\/api\/studio\/routing/);
+  assert.match(prodJs, /function openInChatAi/);
 });
 
 test('/api/studio/files/preview sets nosniff, sandbox CSP, and attachment for active markup', () => {
