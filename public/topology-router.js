@@ -11,6 +11,12 @@
     return { x: r.x - p, y: r.y - p, w: r.w + p * 2, h: r.h + p * 2 };
   }
 
+  function insetRect(r, inset) {
+    var raw = Number(inset);
+    var d = Math.min(Number.isFinite(raw) ? raw : 0, Math.max(0, r.w / 2 - 1), Math.max(0, r.h / 2 - 1));
+    return { x: r.x + d, y: r.y + d, w: Math.max(1, r.w - d * 2), h: Math.max(1, r.h - d * 2) };
+  }
+
   function rectIntersectsRect(a, b) {
     return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
   }
@@ -24,7 +30,19 @@
     if (Math.abs(seg.x1 - seg.x2) < 0.5) {
       return seg.x1 > rect.x && seg.x1 < rect.x + rect.w && maxY > rect.y && minY < rect.y + rect.h;
     }
-    return false;
+    var dx = seg.x2 - seg.x1, dy = seg.y2 - seg.y1;
+    var p = [-dx, dx, -dy, dy];
+    var q = [seg.x1 - rect.x, rect.x + rect.w - seg.x1, seg.y1 - rect.y, rect.y + rect.h - seg.y1];
+    var t0 = 0, t1 = 1;
+    for (var i = 0; i < 4; i++) {
+      if (p[i] === 0) { if (q[i] <= 0) return false; }
+      else {
+        var t = q[i] / p[i];
+        if (p[i] < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+        else { if (t < t0) return false; if (t < t1) t1 = t; }
+      }
+    }
+    return t0 < t1;
   }
 
   function pathIntersectsAnyRect(segments, rects) {
@@ -35,6 +53,14 @@
       }
     }
     return false;
+  }
+
+  function pathCutsEndpointInteriors(segments, fromRect, toRect, inset) {
+    var d = inset != null ? inset : 2;
+    var inners = [];
+    if (fromRect) inners.push(insetRect(fromRect, d));
+    if (toRect) inners.push(insetRect(toRect, d));
+    return pathIntersectsAnyRect(segments, inners);
   }
 
   function simplifyPoints(pts) {
@@ -112,24 +138,41 @@
     return out;
   }
 
-  function runHananAStar(fromRect, toRect, obstacles, pad) {
+  function uniqDesc(arr) {
+    var out = [];
+    arr.forEach(function (v) {
+      var n = Math.max(2, Number(v) || 0);
+      if (out.indexOf(n) === -1) out.push(n);
+    });
+    return out.sort(function (a, b) { return b - a; });
+  }
+
+  function runHananAStar(fromRect, toRect, obstacles, pad, blockedRects) {
     var fCx = fromRect.x + fromRect.w / 2, fCy = fromRect.y + fromRect.h / 2;
     var tCx = toRect.x + toRect.w / 2, tCy = toRect.y + toRect.h / 2;
+    var gPad = Math.max(2, Number(pad) || 10);
+    var portPads = uniqDesc([gPad, 4, 2]);
+    var fromInner = insetRect(fromRect, 2), toInner = insetRect(toRect, 2);
+    var fullBlocked = (Array.isArray(blockedRects) ? blockedRects : obstacles).concat([fromInner, toInner]);
     var allRects = obstacles.concat([fromRect, toRect]);
     var gMinX = Infinity, gMinY = Infinity, gMaxX = -Infinity, gMaxY = -Infinity;
-    var xs = [fCx, tCx, fromRect.x - pad, fromRect.x + fromRect.w + pad, toRect.x - pad, toRect.x + toRect.w + pad];
-    var ys = [fCy, tCy, fromRect.y - pad, fromRect.y + fromRect.h + pad, toRect.y - pad, toRect.y + toRect.h + pad];
+    var xs = [fCx, tCx];
+    var ys = [fCy, tCy];
+    portPads.forEach(function (pp) {
+      xs.push(fromRect.x - pp, fromRect.x + fromRect.w + pp, toRect.x - pp, toRect.x + toRect.w + pp);
+      ys.push(fromRect.y - pp, fromRect.y + fromRect.h + pp, toRect.y - pp, toRect.y + toRect.h + pp);
+    });
     for (var i = 0; i < allRects.length; i++) {
       var r = allRects[i];
       gMinX = Math.min(gMinX, r.x); gMinY = Math.min(gMinY, r.y);
       gMaxX = Math.max(gMaxX, r.x + r.w); gMaxY = Math.max(gMaxY, r.y + r.h);
     }
-    xs.push(gMinX - 32, gMaxX + 32);
-    ys.push(gMinY - 32, gMaxY + 32);
+    xs.push(gMinX - gPad - 24, gMaxX + gPad + 24);
+    ys.push(gMinY - gPad - 24, gMaxY + gPad + 24);
     for (var j = 0; j < obstacles.length; j++) {
       var o = obstacles[j];
-      xs.push(o.x - pad, o.x + o.w + pad);
-      ys.push(o.y - pad, o.y + o.h + pad);
+      xs.push(o.x - gPad - 1, o.x + o.w + gPad + 1);
+      ys.push(o.y - gPad - 1, o.y + o.h + gPad + 1);
     }
     xs = uniqSorted(xs); ys = uniqSorted(ys);
     var nx = xs.length, ny = ys.length;
@@ -142,24 +185,31 @@
       return -1;
     };
 
-    var makePort = function (rect, side) {
+    var makePort = function (rect, side, pp) {
       var cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
-      if (side === 'top') return { exact: { x: cx, y: rect.y }, gx: xIdx(cx), gy: yIdx(rect.y - pad) };
-      if (side === 'bot') return { exact: { x: cx, y: rect.y + rect.h }, gx: xIdx(cx), gy: yIdx(rect.y + rect.h + pad) };
-      if (side === 'left') return { exact: { x: rect.x, y: cy }, gx: xIdx(rect.x - pad), gy: yIdx(cy) };
-      return { exact: { x: rect.x + rect.w, y: cy }, gx: xIdx(rect.x + rect.w + pad), gy: yIdx(cy) };
+      if (side === 'top') return { exact: { x: cx, y: rect.y }, gx: xIdx(cx), gy: yIdx(rect.y - pp) };
+      if (side === 'bot') return { exact: { x: cx, y: rect.y + rect.h }, gx: xIdx(cx), gy: yIdx(rect.y + rect.h + pp) };
+      if (side === 'left') return { exact: { x: rect.x, y: cy }, gx: xIdx(rect.x - pp), gy: yIdx(cy) };
+      return { exact: { x: rect.x + rect.w, y: cy }, gx: xIdx(rect.x + rect.w + pp), gy: yIdx(cy) };
     };
-    var starts = ['top', 'bot', 'left', 'right'].map(function (s) { return makePort(fromRect, s); }).filter(function (p) {
-      return p.gx >= 0 && p.gy >= 0 && !segmentIntersectsRect({ x1: p.exact.x, y1: p.exact.y, x2: xs[p.gx], y2: ys[p.gy] }, toRect);
-    });
-    var goals = ['top', 'bot', 'left', 'right'].map(function (s) { return makePort(toRect, s); }).filter(function (p) {
-      return p.gx >= 0 && p.gy >= 0 && !segmentIntersectsRect({ x1: p.exact.x, y1: p.exact.y, x2: xs[p.gx], y2: ys[p.gy] }, fromRect);
-    });
+    var collectPorts = function (rect, otherRect) {
+      for (var pi = 0; pi < portPads.length; pi++) {
+        var pp = portPads[pi];
+        var list = ['top', 'bot', 'left', 'right'].map(function (s) { return makePort(rect, s, pp); }).filter(function (p) {
+          if (p.gx < 0 || p.gy < 0) return false;
+          var stub = { x1: p.exact.x, y1: p.exact.y, x2: xs[p.gx], y2: ys[p.gy] };
+          return !segmentIntersectsRect(stub, otherRect) && !pathIntersectsAnyRect([stub], fullBlocked);
+        });
+        if (list.length > 0) return list;
+      }
+      return [];
+    };
+    var starts = collectPorts(fromRect, toRect);
+    var goals = collectPorts(toRect, fromRect);
     var goalMap = {};
     goals.forEach(function (g) { goalMap[g.gx + ',' + g.gy] = g; });
     if (starts.length === 0 || goals.length === 0) return null;
 
-    // Lightweight A* over (gx, gy, dir) — dir: 0=none, 1=h, 2=v
     var dist = {}, prev = {}, open = [], closed = {};
     var hFn = function (gx, gy) {
       var best = Infinity;
@@ -194,7 +244,13 @@
           nodeKey = pInfo ? pInfo.fromKey : null;
         }
         chain.reverse();
-        return [stRef.exact].concat(chain).concat([hitGoal.exact]);
+        var fullPts = [stRef.exact].concat(chain).concat([hitGoal.exact]);
+        var fullSegs = [];
+        for (var fi = 0; fi < fullPts.length - 1; fi++) {
+          fullSegs.push({ x1: fullPts[fi].x, y1: fullPts[fi].y, x2: fullPts[fi + 1].x, y2: fullPts[fi + 1].y });
+        }
+        if (pathIntersectsAnyRect(fullSegs, fullBlocked)) return null;
+        return fullPts;
       }
       for (var di = 0; di < 4; di++) {
         var ngx = cur.gx + dirs[di][0], ngy = cur.gy + dirs[di][1], ndir = dirs[di][2];
@@ -202,7 +258,7 @@
         var nkey = ngx + ',' + ngy + ',' + ndir;
         if (closed[nkey]) continue;
         var seg = { x1: xs[cur.gx], y1: ys[cur.gy], x2: xs[ngx], y2: ys[ngy] };
-        if (pathIntersectsAnyRect([seg], obstacles)) continue;
+        if (pathIntersectsAnyRect([seg], fullBlocked)) continue;
         var stepCost = Math.abs(seg.x2 - seg.x1) + Math.abs(seg.y2 - seg.y1) + (cur.dir !== 0 && cur.dir !== ndir ? 32 : 0);
         var ng = cur.g + stepCost;
         if (dist[nkey] === undefined || ng < dist[nkey]) {
@@ -214,22 +270,76 @@
     return null;
   }
 
+  function countHits(segs, rects) {
+    var c = 0;
+    for (var i = 0; i < segs.length; i++) {
+      for (var j = 0; j < rects.length; j++) if (segmentIntersectsRect(segs[i], rects[j])) c++;
+    }
+    return c;
+  }
+
+  function buildOuterPerimeterFallback(fromRect, toRect, obstacles, padded, pad, laneOff, radius) {
+    var allRects = obstacles.concat([fromRect, toRect]);
+    var gMinX = Infinity, gMinY = Infinity, gMaxX = -Infinity, gMaxY = -Infinity;
+    allRects.forEach(function (r) {
+      gMinX = Math.min(gMinX, r.x); gMinY = Math.min(gMinY, r.y);
+      gMaxX = Math.max(gMaxX, r.x + r.w); gMaxY = Math.max(gMaxY, r.y + r.h);
+    });
+    var margin = pad + 14 + laneOff;
+    var topY = gMinY - margin, botY = gMaxY + margin, leftX = gMinX - margin, rightX = gMaxX + margin;
+    var fCx = fromRect.x + fromRect.w / 2, fCy = fromRect.y + fromRect.h / 2;
+    var tCx = toRect.x + toRect.w / 2, tCy = toRect.y + toRect.h / 2;
+    var fTop = { x: fCx, y: fromRect.y }, fBot = { x: fCx, y: fromRect.y + fromRect.h };
+    var fLeft = { x: fromRect.x, y: fCy }, fRight = { x: fromRect.x + fromRect.w, y: fCy };
+    var tTop = { x: tCx, y: toRect.y }, tBot = { x: tCx, y: toRect.y + toRect.h };
+    var tLeft = { x: toRect.x, y: tCy }, tRight = { x: toRect.x + toRect.w, y: tCy };
+    var candidates = [
+      [fTop, { x: fCx, y: topY }, { x: tCx, y: topY }, tTop],
+      [fBot, { x: fCx, y: botY }, { x: tCx, y: botY }, tBot],
+      [fLeft, { x: leftX, y: fCy }, { x: leftX, y: topY }, { x: tCx, y: topY }, tTop],
+      [fRight, { x: rightX, y: fCy }, { x: rightX, y: topY }, { x: tCx, y: topY }, tTop],
+      [fTop, { x: fCx, y: topY }, { x: rightX, y: topY }, { x: rightX, y: tCy }, tRight],
+      [fTop, { x: fCx, y: topY }, { x: leftX, y: topY }, { x: leftX, y: tCy }, tLeft],
+      [fLeft, { x: leftX, y: fCy }, { x: leftX, y: botY }, { x: tCx, y: botY }, tBot],
+      [fRight, { x: rightX, y: fCy }, { x: rightX, y: botY }, { x: tCx, y: botY }, tBot],
+      [fLeft, { x: leftX, y: fCy }, { x: leftX, y: tCy }, tLeft],
+      [fRight, { x: rightX, y: fCy }, { x: rightX, y: tCy }, tRight]
+    ];
+    var best = null, bestRank = Infinity, bestLen = Infinity;
+    candidates.forEach(function (pts) {
+      var built = buildRoundedPolyPath(pts, radius);
+      var selfHits = pathCutsEndpointInteriors(built.segments, fromRect, toRect, 2) ? 1 : 0;
+      var padHits = countHits(built.segments, padded);
+      var rawHits = countHits(built.segments, obstacles);
+      var rank = selfHits * 10000 + rawHits * 1000 + padHits * 10;
+      var len = scoreSegments(built.segments, []);
+      if (rank < bestRank || (rank === bestRank && len < bestLen)) {
+        bestRank = rank; bestLen = len; best = built;
+      }
+    });
+    return best;
+  }
+
   function routeOrthogonalAvoidingObstacles(opts) {
     var o = opts || {}, fromRect = o.fromRect, toRect = o.toRect;
     var obstacles = Array.isArray(o.obstacles) ? o.obstacles : [];
-    var pad = o.pad != null ? Number(o.pad) : 10;
+    var pad = o.pad != null ? Math.max(8, Number(o.pad)) : 10;
     var laneIndex = Number(o.laneIndex) || 0, laneStep = Math.max(8, Number(o.laneStep) || 9);
     var radius = o.radius != null ? Number(o.radius) : 8;
     var pref = o.preferredPath || null;
+    var padded = obstacles.map(function (r) { return inflateRect(r, pad); });
 
-    if (pref && Array.isArray(pref.segments) && pref.segments.length > 0 && !pathIntersectsAnyRect(pref.segments, obstacles)) {
+    if (
+      pref && Array.isArray(pref.segments) && pref.segments.length > 0 &&
+      !pathIntersectsAnyRect(pref.segments, padded) &&
+      !pathCutsEndpointInteriors(pref.segments, fromRect, toRect, 2)
+    ) {
       return pref;
     }
 
     var laneOff = laneIndex * laneStep;
     var fCx = fromRect.x + fromRect.w / 2, fCy = fromRect.y + fromRect.h / 2;
     var tCx = toRect.x + toRect.w / 2, tCy = toRect.y + toRect.h / 2;
-    var padded = obstacles.map(function (r) { return inflateRect(r, pad); });
     var spanBox = {
       x: Math.min(fromRect.x, toRect.x) - 24, y: Math.min(fromRect.y, toRect.y) - 24,
       w: Math.max(fromRect.x + fromRect.w, toRect.x + toRect.w) - Math.min(fromRect.x, toRect.x) + 48,
@@ -243,32 +353,33 @@
     obstacles.forEach(function (r) { gMinX = Math.min(gMinX, r.x); gMinY = Math.min(gMinY, r.y); gMaxX = Math.max(gMaxX, r.x + r.w); gMaxY = Math.max(gMaxY, r.y + r.h); });
 
     var candYs = [
-      Math.min(fromRect.y, toRect.y) - 18 - laneOff,
-      bMinY - 16 - laneOff, gMinY - 20 - laneOff,
-      Math.max(fromRect.y + fromRect.h, toRect.y + toRect.h) + 18 + laneOff,
-      bMaxY + 16 + laneOff, gMaxY + 20 + laneOff
+      Math.min(fromRect.y, toRect.y) - pad - 10 - laneOff,
+      bMinY - pad - 8 - laneOff, gMinY - pad - 12 - laneOff,
+      Math.max(fromRect.y + fromRect.h, toRect.y + toRect.h) + pad + 10 + laneOff,
+      bMaxY + pad + 8 + laneOff, gMaxY + pad + 12 + laneOff
     ];
     var candXs = [
-      Math.min(fromRect.x, toRect.x) - 18 - laneOff,
-      bMinX - 16 - laneOff, gMinX - 20 - laneOff,
-      Math.max(fromRect.x + fromRect.w, toRect.x + toRect.w) + 18 + laneOff,
-      bMaxX + 16 + laneOff, gMaxX + 20 + laneOff
+      Math.min(fromRect.x, toRect.x) - pad - 10 - laneOff,
+      bMinX - pad - 8 - laneOff, gMinX - pad - 12 - laneOff,
+      Math.max(fromRect.x + fromRect.w, toRect.x + toRect.w) + pad + 10 + laneOff,
+      bMaxX + pad + 8 + laneOff, gMaxX + pad + 12 + laneOff
     ];
     var byY = obstacles.slice().sort(function (a, b) { return a.y - b.y; });
     for (var yi = 0; yi < byY.length - 1; yi++) {
       var gapY = byY[yi + 1].y - (byY[yi].y + byY[yi].h);
-      if (gapY >= 16) candYs.push(byY[yi].y + byY[yi].h + gapY / 2);
+      if (gapY >= pad * 2 + 2) candYs.push(byY[yi].y + byY[yi].h + gapY / 2);
     }
     var byX = obstacles.slice().sort(function (a, b) { return a.x - b.x; });
     for (var xi = 0; xi < byX.length - 1; xi++) {
       var gapX = byX[xi + 1].x - (byX[xi].x + byX[xi].w);
-      if (gapX >= 16) candXs.push(byX[xi].x + byX[xi].w + gapX / 2);
+      if (gapX >= pad * 2 + 2) candXs.push(byX[xi].x + byX[xi].w + gapX / 2);
     }
 
     var best = null, bestScore = Infinity;
     var tryPts = function (pts) {
       var built = buildRoundedPolyPath(pts, radius);
-      if (pathIntersectsAnyRect(built.segments, obstacles)) return;
+      if (pathIntersectsAnyRect(built.segments, padded)) return;
+      if (pathCutsEndpointInteriors(built.segments, fromRect, toRect, 2)) return;
       var sc = scoreSegments(built.segments, padded);
       if (sc < bestScore) { bestScore = sc; best = built; }
     };
@@ -291,10 +402,16 @@
     });
 
     if (!best) {
-      var aStarPts = runHananAStar(fromRect, toRect, obstacles, pad);
+      var aStarPts = runHananAStar(fromRect, toRect, obstacles, pad, padded);
       if (aStarPts) best = buildRoundedPolyPath(aStarPts, radius);
     }
-    if (!best) return pref || buildRoundedPolyPath([{ x: fCx, y: fCy }, { x: tCx, y: tCy }], radius);
+    if (!best) {
+      var tightAStar = runHananAStar(fromRect, toRect, obstacles, 4, obstacles.map(function (r) { return inflateRect(r, 2); }));
+      if (tightAStar) best = buildRoundedPolyPath(tightAStar, radius);
+    }
+    if (!best) {
+      best = buildOuterPerimeterFallback(fromRect, toRect, obstacles, padded, pad, laneOff, radius);
+    }
     var mp = pickMidpoint(best.segments);
     return Object.assign(best, { midX: mp.midX, midY: mp.midY, rerouted: true });
   }
@@ -357,6 +474,7 @@
     routeOrthogonalAvoidingObstacles: routeOrthogonalAvoidingObstacles,
     placeEdgeLabelAvoidingObstacles: placeEdgeLabelAvoidingObstacles,
     pathIntersectsAnyRect: pathIntersectsAnyRect,
+    pathCutsEndpointInteriors: pathCutsEndpointInteriors,
     inflateRect: inflateRect,
     rectIntersectsRect: rectIntersectsRect
   };

@@ -225,6 +225,37 @@
     var fCx = fromRect.x + fromRect.w / 2, fCy = fromRect.y + fromRect.h / 2;
     var tCx = toRect.x + toRect.w / 2, tCy = toRect.y + toRect.h / 2;
     if (Math.abs(fCy - tCy) < 42) {
+      if (!Number.isFinite(o.portY)) {
+        var leftRight = Math.min(fromRect.x + fromRect.w, toRect.x + toRect.w);
+        var rightLeft = Math.max(fromRect.x, toRect.x);
+        var gapX = rightLeft - leftRight;
+        var rowTop = Math.min(fromRect.y, toRect.y) - 8;
+        var rowBot = Math.max(fromRect.y + fromRect.h, toRect.y + toRect.h) + 8;
+        var obs = Array.isArray(o.obstacles) ? o.obstacles : [];
+        var hasBetweenObstacle = obs.some(function (ob) {
+          return ob && ob.x + ob.w > leftRight - 4 && ob.x < rightLeft + 4 && ob.y + ob.h > rowTop && ob.y < rowBot;
+        });
+        if (o.forceOverhead === true || hasBetweenObstacle || gapX >= 260) {
+          var topEdge = Math.min(fromRect.y, toRect.y);
+          var absOff = Math.abs(offset);
+          var overheadY = topEdge - 22 - absOff;
+          if (Number.isFinite(o.trunkTopY) && Number.isFinite(o.trunkBottomY)) {
+            if (overheadY >= o.trunkTopY - 6 && overheadY <= o.trunkBottomY + 6) {
+              if (absOff === 0 && o.trunkBottomY + 10 <= topEdge - 10) {
+                overheadY = Math.min(topEdge - 12, o.trunkBottomY + 10);
+              } else {
+                overheadY = o.trunkTopY - 12 - absOff;
+              }
+            }
+          }
+          var ptsO = [{ x: fCx, y: fromRect.y }, { x: fCx, y: overheadY }, { x: tCx, y: overheadY }, { x: tCx, y: toRect.y }];
+          return makeWireEntry(ptsO, radius, {
+            busY: overheadY, overhead: true,
+            startX: fCx, startY: fromRect.y, endX: tCx, endY: toRect.y,
+            midX: (fCx + tCx) / 2, midY: overheadY
+          });
+        }
+      }
       var r2l = tCx < fCx, sx = r2l ? fromRect.x : fromRect.x + fromRect.w, ex = r2l ? toRect.x + toRect.w : toRect.x, mx = (sx + ex) / 2;
       var sy = Number.isFinite(o.portY) ? o.portY : fCy;
       var ey = Number.isFinite(o.portY) ? o.portY : tCy;

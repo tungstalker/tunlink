@@ -1158,14 +1158,21 @@
     return layer;
   }
 
-  function computeRawEdgePath(fromNode, toNode, edge) {
+  function computeRawEdgePath(fromNode, toNode, edge, extraOpts = {}) {
     const fromRect = getNodeRect(fromNode);
     const toRect = getNodeRect(toNode);
     if (window.TunLinkTopoLayout && typeof window.TunLinkTopoLayout.computeOrthogonalBusPath === 'function') {
       const busY = (fromNode.kind === 'hub' || fromNode.isBrain) && !toNode.compactChild && state.busLanes?.topToMidY
         ? state.busLanes.topToMidY
         : undefined;
-      return window.TunLinkTopoLayout.computeOrthogonalBusPath(fromRect, toRect, { busY, laneOffset: edge?.laneOffset || 0, radius: 8 });
+      return window.TunLinkTopoLayout.computeOrthogonalBusPath(fromRect, toRect, {
+        busY,
+        laneOffset: (edge?.laneOffset || 0) + (extraOpts?.laneOffset || 0),
+        obstacles: extraOpts?.obstacles,
+        trunkTopY: extraOpts?.trunkTopY,
+        trunkBottomY: extraOpts?.trunkBottomY,
+        radius: 8
+      });
     }
     return computeBezierPoints(fromNode, toNode, edge?.curveOffset || 0);
   }
@@ -1302,7 +1309,17 @@
     if (router && typeof router.routeOrthogonalAvoidingObstacles === 'function') {
       const allRects = [];
       nodeMap.forEach((n, id) => allRects.push({ id, rect: getNodeRect(n) }));
+      let trunkTopY = Infinity;
+      let trunkBottomY = -Infinity;
+      out.forEach((val) => {
+        if (val && Number.isFinite(val.busY)) {
+          trunkTopY = Math.min(trunkTopY, val.busY);
+          trunkBottomY = Math.max(trunkBottomY, val.busY);
+        }
+      });
+      const hasTrunk = Number.isFinite(trunkTopY) && Number.isFinite(trunkBottomY);
       let rerouteLane = 0;
+      let peerOverheadLane = 0;
       for (const ed of state.edges) {
         const fn = nodeMap.get(ed.from);
         const tn = nodeMap.get(ed.to);
@@ -1311,7 +1328,16 @@
         for (let i = 0; i < allRects.length; i++) {
           if (allRects[i].id !== ed.from && allRects[i].id !== ed.to) obstacles.push(allRects[i].rect);
         }
-        const preferred = out.get(ed.id) || computeRawEdgePath(fn, tn, ed);
+        let preferred = out.get(ed.id);
+        if (!preferred) {
+          preferred = computeRawEdgePath(fn, tn, ed, {
+            obstacles,
+            trunkTopY: hasTrunk ? trunkTopY : undefined,
+            trunkBottomY: hasTrunk ? trunkBottomY : undefined,
+            laneOffset: peerOverheadLane * 11
+          });
+          if (preferred && preferred.overhead) peerOverheadLane += 1;
+        }
         const routed = router.routeOrthogonalAvoidingObstacles({
           fromRect: getNodeRect(fn),
           toRect: getNodeRect(tn),

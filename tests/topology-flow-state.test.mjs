@@ -551,12 +551,82 @@ describe('public/topology-router.js obstacle avoidance & smart edge labels', () 
     }
   });
 
-  it('keeps .topo-labels-layer above .topo-svg-active with zero drop-shadow filters', () => {
+  it('keeps .topo-svg-idle < .topo-svg-active < .topo-nodes-layer < .topo-labels-layer with zero drop-shadow filters', () => {
     const css = fs.readFileSync(path.resolve('public/topology-flow.css'), 'utf8');
+    const idleZ = Number((css.match(/\.topo-svg-idle\s*\{[^}]*z-index:\s*(\d+)/) || [])[1]);
     const activeZ = Number((css.match(/\.topo-svg-active\s*\{[^}]*z-index:\s*(\d+)/) || [])[1]);
+    const nodesZ = Number((css.match(/\.topo-nodes-layer\s*\{[^}]*z-index:\s*(\d+)/) || [])[1]);
     const labelZ = Number((css.match(/\.topo-labels-layer\s*\{[^}]*z-index:\s*(\d+)/) || [])[1]);
-    assert.ok(activeZ > 0 && labelZ > activeZ, `expected .topo-labels-layer z-index (${labelZ}) > .topo-svg-active (${activeZ})`);
+    assert.ok(idleZ < activeZ && activeZ < nodesZ && nodesZ < labelZ, `expected idle(${idleZ}) < active(${activeZ}) < nodes(${nodesZ}) < labels(${labelZ})`);
     assert.equal(/drop-shadow/i.test(css), false);
+  });
+
+  it('routes 6-card same-row (card 2 <-> card 6) over overhead bus with 0 padded-obstacle or endpoint-interior cuts', () => {
+    const layoutCode = fs.readFileSync(path.resolve('public/topology-layout.js'), 'utf8');
+    const lCtx = { window: {}, globalThis: {} };
+    vm.runInNewContext(layoutCode, lCtx);
+    const { computeOrthogonalBusPath } = lCtx.globalThis.TunLinkTopoLayout;
+    const { routeOrthogonalAvoidingObstacles, pathIntersectsAnyRect, pathCutsEndpointInteriors, inflateRect } = loadRouter();
+
+    const row = Array.from({ length: 6 }, (_, i) => ({ x: 40 + i * 260, y: 360, w: 216, h: 96 }));
+    const fromRect = row[1]; // card 2
+    const toRect = row[5];   // card 6
+    const obstacles = row.filter((_, i) => i !== 1 && i !== 5);
+    const padded = obstacles.map((r) => inflateRect(r, 10));
+
+    const pref = computeOrthogonalBusPath(fromRect, toRect, { obstacles, trunkTopY: 332, trunkBottomY: 346, laneOffset: 0, radius: 8 });
+    assert.equal(pref.overhead, true);
+    assert.equal(pref.startY, fromRect.y);
+    assert.equal(pref.endY, toRect.y);
+    assert.ok(pref.busY < 332 || pref.busY > 346, `overhead busY=${pref.busY} must not overlap trunk [332..346]`);
+
+    const routed = routeOrthogonalAvoidingObstacles({ fromRect, toRect, obstacles, preferredPath: pref, pad: 10, laneIndex: 0, radius: 8 });
+    assert.equal(pathIntersectsAnyRect(routed.segments, padded), false, 'wire must not hit padded obstacles');
+    assert.equal(pathCutsEndpointInteriors(routed.segments, fromRect, toRect, 2), false, 'wire must not cut fromRect/toRect interiors');
+  });
+
+  it('reroutes cleanly without interior self-cuts when a card is dragged across a connected pair or traps ports', () => {
+    const { routeOrthogonalAvoidingObstacles, pathIntersectsAnyRect, pathCutsEndpointInteriors, inflateRect } = loadRouter();
+    // Drag 1 card directly across a horizontal pair
+    const leftCard = { x: 200, y: 300, w: 216, h: 96 };
+    const rightCard = { x: 760, y: 300, w: 216, h: 96 };
+    const blocker = [{ x: 480, y: 295, w: 216, h: 106 }];
+    const paddedBlocker = blocker.map((r) => inflateRect(r, 10));
+    const badPref = {
+      d: 'M 416.0 348.0 L 760.0 348.0',
+      segments: [{ x1: 416, y1: 348, x2: 760, y2: 348 }]
+    };
+    const r = routeOrthogonalAvoidingObstacles({ fromRect: leftCard, toRect: rightCard, obstacles: blocker, preferredPath: badPref, pad: 10 });
+    assert.equal(pathIntersectsAnyRect(r.segments, paddedBlocker), false);
+    assert.equal(pathCutsEndpointInteriors(r.segments, leftCard, rightCard, 2), false);
+
+    // Tight enclosure forcing tight A* port-pad fallback (pad 10 seals corners; pad 2 escapes cleanly)
+    const pinched = [
+      { x: 180, y: 220, w: 260, h: 64 },
+      { x: 180, y: 412, w: 260, h: 64 },
+      { x: 100, y: 220, w: 68, h: 256 },
+      { x: 460, y: 290, w: 260, h: 116 }
+    ];
+    const rPinched = routeOrthogonalAvoidingObstacles({ fromRect: leftCard, toRect: rightCard, obstacles: pinched, preferredPath: badPref, pad: 10 });
+    assert.equal(pathIntersectsAnyRect(rPinched.segments, pinched), false);
+    assert.equal(pathIntersectsAnyRect(rPinched.segments, pinched.map((c) => inflateRect(c, 2))), false);
+    assert.equal(pathCutsEndpointInteriors(rPinched.segments, leftCard, rightCard, 2), false);
+    for (const s of rPinched.segments) {
+      assert.ok(Math.abs(s.x1 - s.x2) < 0.5 || Math.abs(s.y1 - s.y2) < 0.5, 'tight fallback segment must be orthogonal');
+    }
+
+    // Open-gap maze requiring multi-bend routing around walls with full pad=10 clearance
+    const maze = [
+      { x: 180, y: 220, w: 260, h: 64 },
+      { x: 180, y: 412, w: 260, h: 64 },
+      { x: 460, y: 290, w: 260, h: 116 }
+    ];
+    const rMaze = routeOrthogonalAvoidingObstacles({ fromRect: leftCard, toRect: rightCard, obstacles: maze, preferredPath: badPref, pad: 10 });
+    assert.equal(pathIntersectsAnyRect(rMaze.segments, maze.map((c) => inflateRect(c, 10))), false);
+    assert.equal(pathCutsEndpointInteriors(rMaze.segments, leftCard, rightCard, 2), false);
+    for (const s of rMaze.segments) {
+      assert.ok(Math.abs(s.x1 - s.x2) < 0.5 || Math.abs(s.y1 - s.y2) < 0.5, 'maze segment must be orthogonal');
+    }
   });
 
   it('expands all 6 online workers (up to 8 child services each) with airy gaps, 0 collisions, and opt-out collapse', () => {

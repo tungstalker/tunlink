@@ -161,7 +161,7 @@ html[data-theme="light"] .topo-stage {
 }
 
 .topo-svg-idle { z-index: 2; }
-.topo-svg-active { z-index: 12; pointer-events: none; }
+.topo-svg-active { z-index: 4; pointer-events: none; }
 
 .topo-nodes-layer {
   position: absolute;
