@@ -266,6 +266,7 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
           );
         })(),
         active_model_tier: n.hostSensor?.active_model_tier || n.active_model_tier || '',
+        imageEngine: n.imageEngine || null,
         webAiChannels: Array.isArray(n.aiPoolSummary?.webAiChannels) ? n.aiPoolSummary.webAiChannels : [],
         configuredApis: Array.isArray(n.aiPoolSummary?.configuredApis) ? n.aiPoolSummary.configuredApis : [],
         engines,

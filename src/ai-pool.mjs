@@ -95,6 +95,8 @@ export const IMAGE_GEN_DEFAULT_MODELS = {
 
 function mimeToImageExt(mimeType = 'image/png') {
   const lower = String(mimeType || '').toLowerCase();
+  if (lower.includes('mp4')) return 'mp4';
+  if (lower.includes('webm')) return 'webm';
   if (lower.includes('jpeg') || lower.includes('jpg')) return 'jpg';
   if (lower.includes('webp')) return 'webp';
   return 'png';
@@ -227,7 +229,7 @@ export function saveGeneratedImageBuffer({ buffer, mimeType = 'image/png' } = {}
 
   try {
     const entries = fs.readdirSync(dir)
-      .filter((f) => /\.(png|jpg|jpeg|webp)$/i.test(f))
+      .filter((f) => /\.(png|jpg|jpeg|webp|mp4|webm)$/i.test(f))
       .map((f) => {
         const p = path.join(dir, f);
         return { name: f, path: p, mtimeMs: fs.statSync(p).mtimeMs };
@@ -5432,8 +5434,8 @@ export class AiPoolManager {
   }
 
   saveGeneratedImageBase64({ base64, mimeType = 'image/png' } = {}) {
-    const clean = String(base64 || '').replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').trim();
-    if (!clean) throw new Error('Thiếu dữ liệu base64 của ảnh.');
+    const clean = String(base64 || '').replace(/^data:(?:image|video)\/[a-z0-9.+-]+;base64,/i, '').trim();
+    if (!clean) throw new Error('Thiếu dữ liệu base64 của ảnh/video.');
     const buf = Buffer.from(clean, 'base64');
     return saveGeneratedImageBuffer({ buffer: buf, mimeType });
   }

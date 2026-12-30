@@ -43,7 +43,9 @@ import {
   extractBrainCandidates,
   ProfileSettingsStore,
   defaultContextOptimizerRegistry,
-  EXTERNAL_INBOUND_PROFILE_SLUG
+  EXTERNAL_INBOUND_PROFILE_SLUG,
+  selectBestComfyMediaWorker,
+  shouldRouteVideoGenComfyBeforeStudio
 } from './routing/index.mjs';
 import {
   findTailscalePeerIp,
@@ -598,7 +600,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.380';
+let APP_VERSION = '5.25.381';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -2225,29 +2227,33 @@ async function callMeshGenerateImage({
   const { width, height } = parseDims(size);
 
   // Priority 1A: Local ComfyUI on THIS machine (zero cloud API key required)
+  const mediaKind = (String(model || '').toLowerCase().includes('wan2.2') || shouldRouteVideoGenComfyBeforeStudio(prompt)) ? 'video' : 'image';
   if (wantChan !== 'web' && wantChan !== 'api' && config.imageEngine?.enabled !== false) {
     const localSummary = await localImageEngine.getSummary().catch(() => null);
-    if (localSummary?.installed && localSummary.installedPresets.length > 0) {
+    const localPick = localSummary?.installed
+      ? selectBestComfyMediaWorker([{ nodeId: config.nodeId, nodeName: config.nodeName, online: true, isSelf: true, imageEngine: localSummary }], { mediaKind, requestedPreset: model })
+      : null;
+    if (localPick) {
       const flowId = matrix.beginFlow({
         fromNodeId: effectiveWorkerId,
         fromNodeName: config.nodeName,
         toNodeId: config.nodeId,
         toNodeName: `${config.nodeName} (ComfyUI)`,
         actionType: 'image-gen',
-        actionLabel: 'Tạo ảnh Local ComfyUI',
+        actionLabel: mediaKind === 'video' ? 'Tạo video Local ComfyUI' : 'Tạo ảnh Local ComfyUI',
         engine: 'image-gen',
-        model: model || localSummary.activePreset || 'comfyui',
+        model: localPick.presetId || model || 'comfyui',
         detail: String(prompt || '').slice(0, 90)
       });
       try {
         const out = await localImageEngine.generateImage({
           prompt,
-          presetId: model && localSummary.installedPresets.includes(model) ? model : '',
+          presetId: localPick.presetId || '',
           width,
           height,
           translateFn: translateViPromptViaOllama
         });
-        const saved = aiPool.saveGeneratedImageBase64({ base64: out.base64, mimeType: 'image/png' });
+        const saved = aiPool.saveGeneratedImageBase64({ base64: out.base64, mimeType: out.mimeType || 'image/png' });
         matrix.endFlow(flowId, { status: 'done', model: out.model });
         return {
           ...out,
@@ -2266,11 +2272,28 @@ async function callMeshGenerateImage({
 
   // Priority 1B: Any online Swarm peer with Local ComfyUI ready (over LAN / Tailscale)
   if (wantChan !== 'web' && wantChan !== 'api') {
-    const nodes = await getLinkedNodes();
-    const comfyPeers = nodes
-      .filter((n) => !n.isSelf && n.online && n.imageEngine?.installed && Array.isArray(n.imageEngine.installedPresets) && n.imageEngine.installedPresets.length > 0)
-      .sort((a, b) => (b.nodeId === effectiveWorkerId ? 1 : 0) - (a.nodeId === effectiveWorkerId ? 1 : 0));
-    for (const peerNode of comfyPeers) {
+    const nodes = await getLinkedNodes({ includeHubSiblings: true });
+    const preferredPick = selectBestComfyMediaWorker(nodes, {
+      mediaKind,
+      requestedPreset: model,
+      preferredNodeId: effectiveWorkerId,
+      excludeSelf: true
+    });
+    const peerCandidates = [];
+    const seenPeerIds = new Set();
+    if (preferredPick?.node) {
+      seenPeerIds.add(preferredPick.node.nodeId);
+      peerCandidates.push(preferredPick);
+    }
+    for (const n of nodes) {
+      if (!n || n.isSelf || !n.online || seenPeerIds.has(n.nodeId)) continue;
+      const pick = selectBestComfyMediaWorker([n], { mediaKind, requestedPreset: model });
+      if (pick) {
+        seenPeerIds.add(n.nodeId);
+        peerCandidates.push(pick);
+      }
+    }
+    for (const { node: peerNode, presetId: chosenPreset } of peerCandidates) {
       const peerResolved = findLinkedTarget(peerNode.nodeId, null);
       if (!peerResolved || peerResolved.isSelf) continue;
       const flowId = matrix.beginFlow({
@@ -2279,16 +2302,16 @@ async function callMeshGenerateImage({
         toNodeId: peerNode.nodeId,
         toNodeName: `${peerNode.nodeName} (ComfyUI)`,
         actionType: 'image-gen',
-        actionLabel: `Tạo ảnh Local qua ${peerNode.nodeName}`,
+        actionLabel: mediaKind === 'video' ? `Tạo video Local qua ${peerNode.nodeName}` : `Tạo ảnh Local qua ${peerNode.nodeName}`,
         engine: 'image-gen',
-        model: model || peerNode.imageEngine?.activePreset || 'comfyui',
+        model: chosenPreset || model || 'comfyui',
         detail: String(prompt || '').slice(0, 90)
       });
       try {
         const res = await peerFetch(peerResolved, '/api/image-engine/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt, presetId: model || '', width, height, includeBase64: true }),
+          body: JSON.stringify({ prompt, presetId: chosenPreset || model || '', width, height, includeBase64: true }),
           timeoutMs: 250000
         });
         const data = await res.json().catch(() => ({}));
@@ -2312,7 +2335,7 @@ async function callMeshGenerateImage({
       }
     }
     if (wantChan === 'local' || wantChan === 'comfyui') {
-      throw new Error('Không tìm thấy node ComfyUI Local nào đã cài đặt model để tạo ảnh.');
+      throw new Error(`Không tìm thấy node ComfyUI Local nào sẵn sàng để tạo ${mediaKind === 'video' ? 'video' : 'ảnh'}.`);
     }
   }
 
@@ -14259,8 +14282,8 @@ async function handleRequestInner(req, res) {
 
       if (req.method === 'GET' && pathname.startsWith('/api/ai-pool/images/')) {
         const rawName = decodeURIComponent(pathname.slice('/api/ai-pool/images/'.length));
-        if (!/^[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp)$/i.test(rawName)) {
-          return sendJson(res, 400, { ok: false, error: 'Tên file ảnh không hợp lệ.' });
+        if (!/^[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp|mp4|webm)$/i.test(rawName)) {
+          return sendJson(res, 400, { ok: false, error: 'Tên file ảnh/video không hợp lệ.' });
         }
         const resolvedImg = path.resolve(GENERATED_IMAGES_DIR, rawName);
         if (!resolvedImg.startsWith(path.resolve(GENERATED_IMAGES_DIR) + path.sep) || !fs.existsSync(resolvedImg)) {
@@ -14282,7 +14305,7 @@ async function handleRequestInner(req, res) {
           return sendJson(res, 404, { ok: false, error: 'Không tìm thấy ảnh.' });
         }
         const ext = path.extname(rawName).toLowerCase();
-        const ctype = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : (ext === '.webp' ? 'image/webp' : 'image/png');
+        const ctype = ext === '.mp4' ? 'video/mp4' : (ext === '.webm' ? 'video/webm' : (ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : (ext === '.webp' ? 'image/webp' : 'image/png')));
         res.writeHead(200, {
           'Content-Type': ctype,
           'Cache-Control': 'private, max-age=86400'
@@ -28702,7 +28725,7 @@ async function handleRequestInner(req, res) {
             seed: body.seed ?? null,
             translateFn: translateViPromptViaOllama
           });
-          const saved = aiPool.saveGeneratedImageBase64({ base64: out.base64, mimeType: 'image/png' });
+          const saved = aiPool.saveGeneratedImageBase64({ base64: out.base64, mimeType: out.mimeType || 'image/png' });
           return sendJson(res, 200, {
             ...out,
             base64: body.includeBase64 ? out.base64 : undefined,

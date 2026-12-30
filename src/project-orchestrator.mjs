@@ -11,6 +11,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { evaluateSafetyGuard } from './tunlink-rules.mjs';
+import {
+  shouldRouteImageGenBeforeStudio,
+  shouldRouteVideoGenComfyBeforeStudio,
+  isExplicitDesignStudioPrompt
+} from './routing/index.mjs';
 
 const PRODUCT_META = Object.freeze({
   design: { icon: '🎨', label: 'Design Studio' },
@@ -78,12 +83,22 @@ export function detectOrchestrationIntent(prompt = '', { activeProjectId = '' } 
 
   const hasWebProject = /\b(website|web\s*app|app\s*web|landing\s*page|trang\s*web|cửa\s*hàng|shop|thương\s*hiệu|brand|dự\s*án)\b/i.test(lower);
   const cleanedForBuildVerb = lower.replace(/\b(đã|đang|vừa|mới)\s+làm\b/g, ' ').replace(/\blàm\s+(xong|được|gì|sao|thế\s+nào)\b/g, ' ');
-  const hasBuildVerb = /\b(làm|tạo|xây\s*dựng|hoàn\s*chỉnh|trọn\s*bộ|bán\s*hàng|bán|kèm|triển\s*khai|build|create|complete|full)\b/i.test(cleanedForBuildVerb);
+  const hasBuildVerb = /(?:^|[\s,.;:!?])(làm|tạo|thiết\s*kế|vẽ|xây\s*dựng|hoàn\s*chỉnh|trọn\s*bộ|bán\s*hàng|bán|kèm|triển\s*khai|build|create|design|complete|full)(?:$|[\s,.;:!?])/i.test(cleanedForBuildVerb);
   const hasFullScope = /\b(hoàn\s*chỉnh|trọn\s*bộ|đầy\s*đủ|complete|full|từ\s*a\s*đến\s*z|a-z)\b/i.test(lower);
   const hasEditOnly = /^\s*(sửa|chỉnh|đổi|cập\s*nhật|thay|fix)\b/i.test(lower) && !hasFullScope;
 
+  // Prefer ComfyUI image-gen / video-gen directly in chat before Design Studio
+  if (!hasEditOnly && !activeProjectId && shouldRouteImageGenBeforeStudio(raw)) {
+    return { mode: 'normal_chat', targetProducts: [], reason: 'prefer_image_gen_comfyui' };
+  }
+  if (!hasEditOnly && !activeProjectId && shouldRouteVideoGenComfyBeforeStudio(raw)) {
+    return { mode: 'normal_chat', targetProducts: [], reason: 'prefer_video_gen_comfyui' };
+  }
+
   const hits = [];
-  if (/(banner|name\s*card|danh\s*thiếp|poster|logo|hình\s*ảnh|ảnh|menu|thực\s*đơn|bìa|icon|màu\s*sắc|svg|png)/i.test(lower)) hits.push('design');
+  const hasExplicitDesignAsset = /(banner|name\s*card|danh\s*thiếp|poster|logo|menu|thực\s*đơn|bìa|icon|màu\s*sắc|\bsvg\b|\bvector\b)/i.test(lower);
+  const hasGenericImageWord = /(hình\s*ảnh|ảnh|\bpng\b)/i.test(lower);
+  if (hasExplicitDesignAsset || (hasGenericImageWord && (hasWebProject || hasEditOnly || isExplicitDesignStudioPrompt(raw)))) hits.push('design');
   if (/(video|kịch\s*bản|clip|storyboard|lồng\s*tiếng|tiktok|reels|short|trailer|quảng\s*cáo\s*video)/i.test(lower)) hits.push('video');
   if (/(game|blender|godot|3d|three\.?js|nhân\s*vật|scene\s*3d)/i.test(lower)) hits.push('game');
   if (/(trang\s*con|header|footer|navbar|form|liên\s*hệ|landing|nút|bố\s*cục|layout|css|giao\s*diện|trang\s*chủ|website|trang\s*web)/i.test(lower)) hits.push('web');

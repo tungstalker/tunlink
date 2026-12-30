@@ -26,7 +26,13 @@ import {
   VISION_MODEL_MISSING_HINT
 } from './capability-routing.mjs';
 import { getSharedCircuitBreakers, nodeEngineKey, cliAccountKey } from './circuit-breaker.mjs';
-import { isTechnicalSystemTaskPrompt, shouldTriggerImageGenIntent } from './routing/index.mjs';
+import {
+  isTechnicalSystemTaskPrompt,
+  shouldTriggerImageGenIntent,
+  shouldRouteVideoGenComfyBeforeStudio,
+  isExplicitDesignStudioPrompt,
+  selectBestComfyMediaWorker
+} from './routing/index.mjs';
 export { isLocalAiFailureOrInadequate };
 
 const execFileAsync = promisify(execFile);
@@ -520,7 +526,8 @@ export function analyzePromptIntent(instruction = '') {
   const lower = text.toLowerCase();
 
   const isTechnicalSystemTask = isTechnicalSystemTaskPrompt(text);
-  const wantsImageGen = shouldTriggerImageGenIntent(text);
+  const wantsImageGen = shouldTriggerImageGenIntent(text) && !isExplicitDesignStudioPrompt(text);
+  const wantsVideoGen = shouldRouteVideoGenComfyBeforeStudio(text);
   const wantsAndroidGemini = /(android gemini|gemini trên điện thoại|gemini điện thoại|gemini mobile|gemini android|dùng gemini (?:ở|trên) (?:đt|điện thoại|android|phone))/i.test(lower);
   const wantsAndroid = /(điện thoại|android|mobile|phone|trên máy điện thoại|mở app trên đt|zalo trên đt|thông báo điện thoại|pin điện thoại|chụp màn hình đt|vuốt màn hình)/i.test(lower);
   const wantsBrowser = /(trình duyệt|browser|mở web|mở trang|mở link|đọc web|đọc trang|đọc trình duyệt|điền form|webbrowser|web browser|https?:\/\/|tìm trên google|tìm kiếm trên mạng|youtube|facebook|shopee|tiktok|tra cứu web|lên web|mở chrome|mở edge|mở firefox)/i.test(lower);
@@ -552,6 +559,7 @@ export function analyzePromptIntent(instruction = '') {
   return {
     isTechnicalSystemTask,
     wantsImageGen,
+    wantsVideoGen,
     wantsAndroidGemini,
     wantsAndroid,
     wantsBrowser,
@@ -1031,22 +1039,42 @@ function selectSmartComputeStrategyCore({
     }
   }
 
-  // Case 0A1: AI Image Generation (Gemini/Imagen Free API + Web fallback + Mesh Hub sharing)
-  if (intent.wantsImageGen && (selfNode || roster[0])) {
-    const host = selfNode || desktopNodes[0] || roster[0];
-    return {
-      intent,
-      heaviness,
-      escalationChain,
-      leadAi: {
-        nodeId: host.nodeId,
-        nodeName: host.nodeName,
-        engine: 'image-gen',
-        model: 'Gemini / Imagen'
-      },
-      reason: '🎨 Yêu cầu tạo ảnh AI → dùng Gemini/Imagen API miễn phí (hoặc fallback kênh Web)',
-      recommendedWorkerEngine: 'image-gen'
-    };
+  // Case 0A1: AI Image / Video Generation (prefer Local/Swarm ComfyUI before Gemini/Cloud API)
+  if ((intent.wantsImageGen || intent.wantsVideoGen) && (selfNode || roster[0])) {
+    const mediaKind = intent.wantsVideoGen && !intent.wantsImageGen ? 'video' : 'image';
+    const comfyPick = selectBestComfyMediaWorker(roster, { mediaKind });
+    if (comfyPick) {
+      const label = mediaKind === 'video' ? 'video' : 'ảnh';
+      return {
+        intent,
+        heaviness,
+        escalationChain,
+        leadAi: {
+          nodeId: comfyPick.node.nodeId,
+          nodeName: comfyPick.node.nodeName,
+          engine: 'image-gen',
+          model: comfyPick.presetId
+        },
+        reason: `🎨 Yêu cầu tạo ${label} AI → route thẳng tới ComfyUI (${comfyPick.node.nodeName} • ${comfyPick.presetId})`,
+        recommendedWorkerEngine: 'image-gen'
+      };
+    }
+    if (intent.wantsImageGen) {
+      const host = selfNode || desktopNodes[0] || roster[0];
+      return {
+        intent,
+        heaviness,
+        escalationChain,
+        leadAi: {
+          nodeId: host.nodeId,
+          nodeName: host.nodeName,
+          engine: 'image-gen',
+          model: 'Gemini / Imagen'
+        },
+        reason: '🎨 Yêu cầu tạo ảnh AI → dùng Gemini/Imagen API miễn phí (hoặc fallback kênh Web)',
+        recommendedWorkerEngine: 'image-gen'
+      };
+    }
   }
 
   // Case 0A2: Android Gemini Worker (use Gemini app on linked Android phone)

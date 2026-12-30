@@ -3711,9 +3711,12 @@ export class SwarmOrchestrator {
       } else {
         throw new Error('Dịch vụ tạo ảnh AI chưa sẵn sàng.');
       }
-      const safeAlt = String(promptText || 'Generated Image').replace(/[\[\]\r\n]/g, ' ').slice(0, 80);
+      const safeAlt = String(promptText || 'Generated Media').replace(/[\[\]\r\n]/g, ' ').slice(0, 80);
+      const isVideoOut = Boolean(res.mimeType?.startsWith('video/') || /\.(mp4|webm)$/i.test(res.imageUrl || ''));
       const replyText = res.imageUrl
-        ? `🎨 **Đã tạo ảnh thành công** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'image'}\`${res.servedByNodeName ? ` qua **${res.servedByNodeName}**` : ''}):\n\n![${safeAlt}](${res.imageUrl})${res.revisedPrompt ? `\n\n> ${res.revisedPrompt}` : ''}`
+        ? (isVideoOut
+          ? `🎬 **Đã tạo video thành công** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'video'}\`${res.servedByNodeName ? ` qua **${res.servedByNodeName}**` : ''}):\n\n[Xem/Tải video](${res.imageUrl})${res.revisedPrompt ? `\n\n> ${res.revisedPrompt}` : ''}`
+          : `🎨 **Đã tạo ảnh thành công** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'image'}\`${res.servedByNodeName ? ` qua **${res.servedByNodeName}**` : ''}):\n\n![${safeAlt}](${res.imageUrl})${res.revisedPrompt ? `\n\n> ${res.revisedPrompt}` : ''}`)
         : (res.reply || '🎨 Đã chuyển yêu cầu tạo ảnh sang kênh Web.');
       return {
         ok: true,
@@ -3722,7 +3725,8 @@ export class SwarmOrchestrator {
         engine: 'image-gen',
         model: res.model || res.channelName || 'Gemini Image',
         reply: replyText,
-        imageUrl: res.imageUrl || ''
+        imageUrl: res.imageUrl || '',
+        mimeType: res.mimeType || (isVideoOut ? 'video/mp4' : 'image/png')
       };
     }
 
@@ -5106,11 +5110,14 @@ export class SwarmOrchestrator {
         ? await this.callMeshGenerateImage({ prompt: instruction, model: model && model !== 'Gemini / Imagen' ? model : '', workerNodeId: targetNodeId || cfg.nodeId })
         : await this.aiPool?.generateImage?.({ prompt: instruction, workerNodeId: targetNodeId || cfg.nodeId, openUrlFn: openUrlOnMachine, setClipboardFn: setClipboardText });
       if (!res) throw new Error('Dịch vụ tạo ảnh AI chưa sẵn sàng.');
-      const safeAlt = String(instruction || 'Generated Image').replace(/[\[\]\r\n]/g, ' ').slice(0, 80);
+      const safeAlt = String(instruction || 'Generated Media').replace(/[\[\]\r\n]/g, ' ').slice(0, 80);
+      const isVideoOut = Boolean(res.mimeType?.startsWith('video/') || /\.(mp4|webm)$/i.test(res.imageUrl || ''));
       const output = res.imageUrl
-        ? `🎨 **Đã tạo ảnh** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'image'}\`):\n\n![${safeAlt}](${res.imageUrl})`
+        ? (isVideoOut
+          ? `🎬 **Đã tạo video** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'video'}\`):\n\n[Xem/Tải video](${res.imageUrl})`
+          : `🎨 **Đã tạo ảnh** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'image'}\`):\n\n![${safeAlt}](${res.imageUrl})`)
         : (res.reply || '🎨 Đã mở kênh Web để tạo ảnh.');
-      return { ok: true, output, model: res.model || 'Gemini Image', patches: [], durationMs: Date.now() - startedAt };
+      return { ok: true, output, model: res.model || 'Gemini Image', mimeType: res.mimeType || '', patches: [], durationMs: Date.now() - startedAt };
     }
 
     if (eng === 'splash' || eng === 'omlx' || eng === 'lmstudio') {
@@ -6496,6 +6503,7 @@ export class SwarmOrchestrator {
     const skipBrainOverride = Boolean(
       explicitPin ||
       smart.intent?.wantsImageGen ||
+      smart.intent?.wantsVideoGen ||
       smart.intent?.wantsAndroidGemini ||
       smart.intent?.wantsWebAi ||
       smart.intent?.explicitCli ||
@@ -6636,9 +6644,10 @@ export class SwarmOrchestrator {
     }
     const forceDelegateEval = evaluateForceDelegateGuard(rawText, { roster, fallbackNode: chosenLead });
     const finalRoutingReason = `${usingOrchestratorBrain ? brainPick.reason : smart.reason}${autoSwitchNote}`;
+    const isDirectComfyMedia = !forceDelegateEval.forceDelegate && mode !== 'swarm' && chosenLead?.engine === 'image-gen';
     const effectiveMode = forceDelegateEval.forceDelegate
       ? 'swarm'
-      : ((mode === 'direct' || (chatIntent.shouldSkipPlanner && !smart.intent?.wantsImageGen && !smart.intent?.wantsAndroidGemini))
+      : ((mode === 'direct' || isDirectComfyMedia || (chatIntent.shouldSkipPlanner && !smart.intent?.wantsImageGen && !smart.intent?.wantsVideoGen && !smart.intent?.wantsAndroidGemini))
           ? 'direct'
           : mode);
 
