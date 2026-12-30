@@ -11,7 +11,7 @@ import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.mjs';
 import { dispatchModularRoutes, handleMacosVncBridgeUpgrade, handleMobileRunnerStudioUpgrade } from './routes/index.mjs';
-import { createMacEngineLifecycleManager } from './runtime/index.mjs';
+import { createMacEngineLifecycleManager, probeNodeFactSheet } from './runtime/index.mjs';
 import { createRemoteEngineRegistry, createEngineOpQueue, createMobileRunnerAdapter } from './engines/index.mjs';
 import {
   buildOpenAiChatPayload,
@@ -575,7 +575,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.343';
+let APP_VERSION = '5.25.345';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -1753,6 +1753,12 @@ async function getLocalProfile() {
         .map((t) => cachedMacEngines.find((e) => e && String(e.type || '').toLowerCase() === t && e.running && Array.isArray(e.active_models) && e.active_models.length > 0))
         .find(Boolean) || null
     : null;
+  const factSheet = await probeNodeFactSheet({
+    hostSensor,
+    config,
+    baseProfile: base,
+    detectedEngines: cachedMacEngines
+  }).catch(() => null);
   return {
     ...base,
     ...(runningMacAlt ? { activeModel: runningMacAlt.active_models[0] } : {}),
@@ -1770,6 +1776,7 @@ async function getLocalProfile() {
     browserBackends: localBrowserBackends,
     browserCapabilities: localBrowserCaps,
     hostSensor: hostSensorPayload,
+    fact_sheet: factSheet,
     node_state: hostSensorPayload.node_state,
     vram_free: hostSensorPayload.vram_free,
     max_ctx: hostSensorPayload.max_ctx,

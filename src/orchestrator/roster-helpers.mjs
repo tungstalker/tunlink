@@ -244,6 +244,7 @@ export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode 
         probeError: n.probeError || n.error || '',
         clis: cliList,
         hostSensor: n.hostSensor || null,
+        fact_sheet: n.fact_sheet || null,
         node_state: n.hostSensor?.node_state || n.node_state || 'READY',
         vram_free: n.hostSensor?.vram_free ?? n.vram_free ?? n.gpu?.vramGb ?? 0,
         modelMaxContext: ollamaModelsMaxCtx,

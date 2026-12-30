@@ -18,3 +18,15 @@ export {
   ALLOWED_MANAGED_ENGINES,
   createMacEngineLifecycleManager
 } from './splash-lifecycle.mjs';
+
+export {
+  FACT_SHEET_SCHEMA_VERSION,
+  normalizeHostState,
+  parseNvidiaSmiGpus,
+  parseDfOutput,
+  parseWindowsDiskOutput,
+  parseMacSysctl,
+  buildComputeSlots,
+  clearFactSheetCache,
+  probeNodeFactSheet
+} from './probe-node.mjs';
