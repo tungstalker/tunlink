@@ -3,9 +3,10 @@
 ## Mandatory Release & GitHub Auto-Update Rule
 
 1. **Always Bump Version After Any Code/Feature/Fix Change**:
-   - Before finishing any task that modifies TunLink source code, UI, config, or assets, ALWAYS increment the version number (e.g. patch `v5.18.41` -> `v5.18.42`) in **both** places:
+   - Before finishing any task that modifies TunLink source code, UI, config, or assets, ALWAYS increment the version number (e.g. patch `v5.18.41` -> `v5.18.42`) cleanly via `node scripts/bump-version.mjs <x.y.z|patch>` so **all three** stay in sync:
      - `package.json` (`"version"`)
      - `src/server.mjs` (`let APP_VERSION = '...'`)
+     - `public/index.html` (`#login-version` and `#badge-version`)
 2. **Verify Tests Before Pushing**:
    - Run relevant `node --test tests/*.test.mjs` suites and syntax checks (`node --check`) after the version bump and ensure all pass.
 3. **Commit & Push to GitHub (`origin/main`)**:
@@ -33,3 +34,12 @@
 
 - Every parallel batch that dispatches **code + test** tasks simultaneously across Swarm workers **MUST** include an explicit shared **Interface Contract** inside every worker prompt covering: exact module path/exports, method signatures, input/output shapes, and error codes (`code`, `statusCode`).
 - Do **not** dispatch implementation and unit tests in parallel without that contract (prevents hallucinated method names and wasted rework).
+
+## macOS Support & Operations Playbook
+
+- Whenever diagnosing, editing, updating, or testing TunLink on **macOS (Apple Silicon / Intel)**, read [docs/MACOS_AI_GUIDE.md](docs/MACOS_AI_GUIDE.md) first.
+- Key macOS invariants:
+  - **Attach-first Splash/oMLX**: Never kill user-managed engines (`managed_by_tunlink=false`); 30s background inspect syncs newly started Splash engines to the Hub automatically.
+  - **WKWebView (`TunLink.app`)**: Never rely on `window.prompt()` or `window.open()` after `await`; always use `openPairKeypadModal` or `window.__TUNLINK_DESKTOP__.openExternal()`.
+  - **Fast-update & Atomic App Swap**: Keep `NO_DESKTOP_CHANGES` fast restarts (Node-only), use `src/macos-app-updater.mjs` for `.app` changes, and respect `notifyPeerVersion` unpushed-Host backoff (`--no-tags`).
+  - **Non-interactive OS calls**: Never invoke interactive `sudo` or touch TCC-protected folders (`~/Downloads`) from background commands; use `src/macos-node.mjs` helpers.

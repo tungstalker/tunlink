@@ -446,6 +446,7 @@ export class AutoUpdater {
     this._pendingPeerUpdate = null;
     this._lastScheduledCheckAt = Date.now();
     this._lastPeerVersionTriggerAt = 0;
+    this._peerVersionMissBackoff = { version: '', misses: 0, nextAllowedAt: 0 };
     this._retryAtMs = 0;
     this.state = {
       available: false,
@@ -461,6 +462,7 @@ export class AutoUpdater {
       updateSource: 'github',
       hostSourceName: null,
       hostMirror: getHostUpdateManifest(this.dataDir),
+      hostAheadUnpushed: null,
       status: 'idle', // idle | checking | up-to-date | update-available | updating | rolling-back | restarting | dirty | unsupported | error
       lastCheckedAt: null,
       lastError: null
@@ -932,7 +934,7 @@ export class AutoUpdater {
               this.state.lastError = reason;
               console.error(`[TunLink Updater] ↩️ macOS TunLink.app rollback (${stage}): ${reason}`);
               try {
-                recordSystemIncident(DATA_DIR, {
+                recordSystemIncident(this.dataDir, {
                   code: 'MACOS_APP_UPDATE_ROLLBACK',
                   severity: 'error',
                   stage,
@@ -1232,8 +1234,8 @@ export class AutoUpdater {
         } catch {}
       }
 
-      // 2. Fetch from GitHub origin cleanly with explicit refspec (no interactive prompt)
-      const fetchArgs = ['-c', 'credential.helper=', 'fetch', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`, '--tags', '--quiet'];
+      // 2. Fetch from GitHub origin cleanly with explicit refspec (--no-tags avoids pulling 100+ release tags on every check)
+      const fetchArgs = ['-c', 'credential.helper=', 'fetch', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`, '--no-tags', '--quiet'];
       try {
         await runGit(gitBin, fetchArgs, this.repoDir, 25000);
       } catch (fetchErr) {
@@ -2053,7 +2055,8 @@ export class AutoUpdater {
     if (!info.available && !info.detached && !shouldBootstrapNonGit) {
       const diskVer = this._readLocalPackageVersion();
       const runningVer = typeof this.getAppVersion === 'function' ? String(this.getAppVersion() || '').trim() : '';
-      if (diskVer && runningVer && compareSemver(diskVer, runningVer) > 0 && allowAuto && !skipRestart) {
+      const gitIndexLocked = fs.existsSync(path.join(this.repoDir, '.git', 'index.lock'));
+      if (diskVer && runningVer && compareSemver(diskVer, runningVer) > 0 && allowAuto && !skipRestart && !gitIndexLocked) {
         if (this.isBusy()) {
           if (!this._pendingApplySince) this._pendingApplySince = Date.now();
           const deferral = evaluateBusyUpdateDeferral({
@@ -2129,6 +2132,10 @@ export class AutoUpdater {
       ''
     ).trim().replace(/^v/i, '');
     if (!runningVer || compareSemver(cleanPeerVer, runningVer) <= 0) {
+      if (this._peerVersionMissBackoff?.version === cleanPeerVer || (this.state.hostAheadUnpushed && compareSemver(this.state.hostAheadUnpushed.version || '0.0.0', runningVer || '0.0.0') <= 0)) {
+        this._peerVersionMissBackoff = { version: '', misses: 0, nextAllowedAt: 0 };
+        this.state.hostAheadUnpushed = null;
+      }
       return { triggered: false, reason: 'not_newer', peerVersion: cleanPeerVer, runningVer };
     }
     if (this.checking || this.isBusy?.()) {
@@ -2140,15 +2147,55 @@ export class AutoUpdater {
       return { triggered: false, deferred: true, reason: 'busy', peerVersion: cleanPeerVer, runningVer };
     }
     const now = Date.now();
+    // Reset backoff immediately if peer/Host moved to a newer version
+    if (this._peerVersionMissBackoff?.version && this._peerVersionMissBackoff.version !== cleanPeerVer) {
+      this._peerVersionMissBackoff = { version: '', misses: 0, nextAllowedAt: 0 };
+      this.state.hostAheadUnpushed = null;
+    }
+    if (this._peerVersionMissBackoff?.version === cleanPeerVer && now < (this._peerVersionMissBackoff.nextAllowedAt || 0)) {
+      return {
+        triggered: false,
+        reason: 'unpushed_backoff',
+        peerVersion: cleanPeerVer,
+        runningVer,
+        nextAllowedAt: this._peerVersionMissBackoff.nextAllowedAt
+      };
+    }
     if (this._lastPeerVersionTriggerAt && (now - this._lastPeerVersionTriggerAt) < cooldownMs) {
       return { triggered: false, reason: 'cooldown' };
     }
     this._lastPeerVersionTriggerAt = now;
-    console.log(`[TunLink Updater] ${fromHost ? 'Host' : 'Peer'} ${peerName || 'Swarm'} đang chạy v${cleanPeerVer} (> v${runningVer}) — kích hoạt tự cập nhật ngay...`);
+    const prevMisses = this._peerVersionMissBackoff?.version === cleanPeerVer ? (this._peerVersionMissBackoff.misses || 0) : 0;
+    if (prevMisses === 0) {
+      console.log(`[TunLink Updater] ${fromHost ? 'Host' : 'Peer'} ${peerName || 'Swarm'} đang chạy v${cleanPeerVer} (> v${runningVer}) — kích hoạt tự cập nhật ngay...`);
+    }
     Promise.resolve(this.checkAndMaybeUpdate({
       trigger: fromHost ? 'host-work-sync' : 'peer-version',
       allowWhenAutoUpdateDisabled: Boolean(fromHost)
-    })).catch(() => {});
+    }))
+      .then((res) => {
+        if (res?.updated || res?.restarting || res?.state?.available) {
+          this._peerVersionMissBackoff = { version: '', misses: 0, nextAllowedAt: 0 };
+          this.state.hostAheadUnpushed = null;
+          return;
+        }
+        const misses = prevMisses + 1;
+        const baseDelayMs = Math.min(300_000, 60_000 * Math.pow(2, Math.min(misses - 1, 3)));
+        const jitterFactor = 0.85 + Math.random() * 0.30; // ±15% jitter avoids LAN fetch storms
+        const nextAllowedAt = Date.now() + Math.round(baseDelayMs * jitterFactor);
+        this._peerVersionMissBackoff = { version: cleanPeerVer, misses, nextAllowedAt };
+        this.state.hostAheadUnpushed = {
+          version: cleanPeerVer,
+          peerName: peerName || (fromHost ? 'Host' : 'Swarm'),
+          misses,
+          checkedAt: new Date().toISOString(),
+          nextCheckAt: new Date(nextAllowedAt).toISOString()
+        };
+        if (misses === 1) {
+          console.log(`[TunLink Updater] ⏳ ${peerName || 'Host'} v${cleanPeerVer} chưa có trên GitHub/Host Cache — tạm lùi lịch kiểm tra (${Math.round(baseDelayMs / 1000)}s, tối đa 5 phút) để tránh spam fetch.`);
+        }
+      })
+      .catch(() => {});
     return { triggered: true, fromHost: Boolean(fromHost), peerVersion: cleanPeerVer, runningVer };
   }
 

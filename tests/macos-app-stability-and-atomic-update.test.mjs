@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { AutoUpdater } from '../src/updater.mjs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -173,6 +174,53 @@ test('macos-app-updater verifies SHA-256, arch, codesign, performs atomic .bak s
     assert.equal(findNewMacCrashReports(diagDir, 0).length, 1);
     assert.equal(fs.readFileSync(path.join(dstApp, 'Contents', 'Info.plist'), 'utf8'), '<plist>v2</plist>');
     assert.ok(openedArgs.some((a) => a[0] === '-a' && a[1] === dstApp), 'must relaunch previous app after rollback');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('AutoUpdater backs off unpushed Hub versions without git-fetch storms, uses --no-tags & this.dataDir, and ships macOS AI guide', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-mac-upd-backoff-'));
+  try {
+    let checkCalls = 0;
+    const upd = new AutoUpdater({
+      repoDir: tmp,
+      dataDir: tmp,
+      getConfig: () => ({ autoUpdate: true }),
+      getAppVersion: () => '5.25.340'
+    });
+    upd.checkAndMaybeUpdate = async () => {
+      checkCalls += 1;
+      return { ok: true, updated: false, state: { available: false, status: 'up-to-date' } };
+    };
+
+    const r1 = upd.notifyPeerVersion('5.25.341', { peerName: 'demo-hub', cooldownMs: 0, fromHost: true });
+    assert.equal(r1.triggered, true);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(checkCalls, 1);
+    assert.equal(upd.state.hostAheadUnpushed?.version, '5.25.341');
+
+    // Immediate repeat for same unpushed Hub version must back off
+    const r2 = upd.notifyPeerVersion('5.25.341', { peerName: 'demo-hub', cooldownMs: 0, fromHost: true });
+    assert.equal(r2.triggered, false);
+    assert.equal(r2.reason, 'unpushed_backoff');
+    assert.equal(checkCalls, 1);
+
+    // A newer Hub version resets backoff immediately
+    const r3 = upd.notifyPeerVersion('5.25.342', { peerName: 'demo-hub', cooldownMs: 0, fromHost: true });
+    assert.equal(r3.triggered, true);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(checkCalls, 2);
+
+    const updaterSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src', 'updater.mjs'), 'utf8');
+    assert.equal(updaterSrc.includes('recordSystemIncident(DATA_DIR,'), false, 'must use this.dataDir instead of undefined DATA_DIR');
+    assert.ok(updaterSrc.includes("'--no-tags'"), 'git fetch should use --no-tags for faster macOS checks');
+    assert.ok(updaterSrc.includes("'.git', 'index.lock'"), 'must guard disk-version auto-restart against .git/index.lock');
+
+    const guidePath = path.resolve(import.meta.dirname, '..', 'docs', 'MACOS_AI_GUIDE.md');
+    const agentsPath = path.resolve(import.meta.dirname, '..', 'AGENTS.md');
+    assert.equal(fs.existsSync(guidePath), true, 'docs/MACOS_AI_GUIDE.md must exist');
+    assert.ok(fs.readFileSync(agentsPath, 'utf8').includes('docs/MACOS_AI_GUIDE.md'), 'AGENTS.md must point to docs/MACOS_AI_GUIDE.md');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
