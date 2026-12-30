@@ -11,7 +11,8 @@ import {
   executeSafeModelPull,
   ProvisionRateLimiter,
   OvernightDailyController,
-  CustomModuleManager
+  CustomModuleManager,
+  ContributorReviewQueue
 } from './evolution/index.mjs';
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
@@ -611,7 +612,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.389';
+let APP_VERSION = '5.25.390';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -6431,6 +6432,7 @@ overnightEvolver = new OvernightEvolver({
     } catch {}
   }
 });
+const contributorReviewQueue = new ContributorReviewQueue({ dataDir: DATA_DIR, helpRequests });
 overnightDailyController = new OvernightDailyController({
   filePath: path.join(DATA_DIR, 'overnight-daily-config.json'),
   getOvernightEvolver: () => overnightEvolver,
@@ -15393,6 +15395,8 @@ async function handleRequestInner(req, res) {
         workflowEngine,
         overnightDailyController,
         customModuleManager,
+        contributorReviewQueue,
+        ownerSovereignty,
         resolveOrchestratorBrainState,
         buildLiveTopologySnapshot: async () => {
           const [nodes, ecoState] = await Promise.all([

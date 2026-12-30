@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { classifyFileTier, normalizeRepoPath } from './tier-policy.mjs';
+import { buildContributorAiReviewDirective, CONTRIBUTOR_REVIEW_ENDPOINT } from './contributor-review-queue.mjs';
 
 export const CUSTOM_MODULES_DIR_NAME = 'custom-modules';
 export const VALID_CUSTOM_MODULE_KINDS = Object.freeze(['prompt', 'task', 'skill', 'optimization']);
@@ -80,7 +81,7 @@ export function assertInsideCustomModulesDir(customModulesDir, targetPath) {
   return targetAbs;
 }
 
-export function evaluateEvolutionWriteAccess({ targetPath = '', ownerDevMode = false, repoRoot = process.cwd() } = {}) {
+export function evaluateEvolutionWriteAccess({ targetPath = '', ownerDevMode = false, repoRoot = process.cwd(), contributor = 'contributor' } = {}) {
   const raw = String(targetPath || '').trim();
   const norm = path.isAbsolute(raw)
     ? normalizeRepoPath(path.relative(path.resolve(repoRoot), raw))
@@ -94,19 +95,29 @@ export function evaluateEvolutionWriteAccess({ targetPath = '', ownerDevMode = f
   }
   const tierInfo = classifyFileTier(norm);
   if (tierInfo && tierInfo.tier === 1) {
+    const reason = 'Layer 1 Frozen Kernel bị khóa tuyệt đối với tự tiến hóa (chỉ Chủ sở hữu TungStalker duyệt thủ công)';
     return {
       allowed: false,
       code: 'FROZEN_KERNEL_BLOCKED',
       statusCode: 403,
-      reason: 'Layer 1 Frozen Kernel bị khóa tuyệt đối với tự tiến hóa'
+      reason,
+      ...(!ownerDevMode ? {
+        requireContributorAiAggregation: true,
+        reviewEndpoint: CONTRIBUTOR_REVIEW_ENDPOINT,
+        aiReviewDirective: buildContributorAiReviewDirective({ contributor, files: [norm], reason })
+      } : {})
     };
   }
   if (!ownerDevMode) {
+    const reason = 'Source Evolution cần bật owner_dev_mode: true (chỉ Chủ sở hữu TungStalker mới sửa core; contributor phải giao AI tổng hợp gửi review)';
     return {
       allowed: false,
       code: 'SOURCE_EVOLUTION_OWNER_ONLY',
       statusCode: 403,
-      reason: 'Source Evolution cần bật owner_dev_mode: true (người dùng thường chỉ sửa trong custom-modules/)'
+      reason,
+      requireContributorAiAggregation: true,
+      reviewEndpoint: CONTRIBUTOR_REVIEW_ENDPOINT,
+      aiReviewDirective: buildContributorAiReviewDirective({ contributor, files: [norm], reason })
     };
   }
   return { allowed: true, scope: 'source_evolution', path: norm };

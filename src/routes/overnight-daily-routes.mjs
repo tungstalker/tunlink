@@ -9,6 +9,13 @@ export async function handleOvernightDailyRoutes(req, res, ctx = {}) {
   const readJsonBody = ctx.readJsonBody || (async () => ({}));
   const ctrl = ctx.overnightDailyController;
   const modMgr = ctx.customModuleManager;
+  const reviewQueue = ctx.contributorReviewQueue;
+  const ownerSovereignty = ctx.ownerSovereignty;
+
+  const requireOwnerIfConfigured = () => {
+    if (!ownerSovereignty || typeof ownerSovereignty.requireOwnerSession !== 'function') return { ok: true };
+    return ownerSovereignty.requireOwnerSession(req.headers?.['x-tunlink-owner-token'], { allowWhenUnconfigured: true });
+  };
 
   if (method === 'GET' && pathname === '/api/daily-tasks/overnight') {
     if (!ctrl) return sendJson(res, 503, { ok: false, error: 'overnight_daily_unavailable' }), true;
@@ -18,6 +25,10 @@ export async function handleOvernightDailyRoutes(req, res, ctx = {}) {
   if (method === 'PATCH' && pathname === '/api/daily-tasks/overnight') {
     if (!ctrl) return sendJson(res, 503, { ok: false, error: 'overnight_daily_unavailable' }), true;
     const body = await readJsonBody(req).catch(() => ({}));
+    if (body?.owner_dev_mode !== undefined) {
+      const ownerGate = requireOwnerIfConfigured();
+      if (!ownerGate.ok) return sendJson(res, 403, ownerGate), true;
+    }
     const updated = ctrl.updateConfig(body || {});
     return sendJson(res, 200, { ok: true, ...updated, state: ctrl.getState() }), true;
   }
@@ -69,6 +80,41 @@ export async function handleOvernightDailyRoutes(req, res, ctx = {}) {
     if (!modMgr) return sendJson(res, 503, { ok: false, error: 'custom_modules_unavailable' }), true;
     try {
       const out = modMgr.deleteModule(decodeURIComponent(delMatch[1]));
+      return sendJson(res, 200, out), true;
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message, code: err.code || 'BAD_REQUEST' }), true;
+    }
+  }
+
+  if (method === 'GET' && pathname === '/api/evolution/contributor-proposals') {
+    if (!reviewQueue) return sendJson(res, 503, { ok: false, error: 'contributor_review_unavailable' }), true;
+    const status = ctx.url?.searchParams?.get('status') || '';
+    return sendJson(res, 200, reviewQueue.listProposals({ status })), true;
+  }
+
+  if (method === 'POST' && pathname === '/api/evolution/contributor-proposals') {
+    if (!reviewQueue) return sendJson(res, 503, { ok: false, error: 'contributor_review_unavailable' }), true;
+    try {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const out = reviewQueue.submitProposal(body || {});
+      return sendJson(res, 201, out), true;
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message, code: err.code || 'BAD_REQUEST' }), true;
+    }
+  }
+
+  const propReviewMatch = pathname.match(/^\/api\/evolution\/contributor-proposals\/([^/]+)\/review$/);
+  if (method === 'POST' && propReviewMatch) {
+    if (!reviewQueue) return sendJson(res, 503, { ok: false, error: 'contributor_review_unavailable' }), true;
+    const ownerGate = requireOwnerIfConfigured();
+    if (!ownerGate.ok) return sendJson(res, 403, ownerGate), true;
+    try {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const out = reviewQueue.reviewProposal(decodeURIComponent(propReviewMatch[1]), {
+        decision: body?.decision,
+        ownerNote: body?.ownerNote,
+        reviewedBy: body?.reviewedBy || 'TungStalker'
+      });
       return sendJson(res, 200, out), true;
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message, code: err.code || 'BAD_REQUEST' }), true;

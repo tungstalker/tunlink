@@ -117,3 +117,13 @@ export {
   evaluateEvolutionWriteAccess,
   CustomModuleManager
 } from './custom-modules.mjs';
+
+export {
+  CONTRIBUTOR_PROPOSALS_FILENAME,
+  CONTRIBUTOR_REVIEW_ENDPOINT,
+  CORE_SENSITIVE_PATH_RE,
+  classifyCoreSecuritySensitivity,
+  buildContributorAiReviewDirective,
+  containsLikelySecret,
+  ContributorReviewQueue
+} from './contributor-review-queue.mjs';

@@ -310,11 +310,65 @@ export function createOvernightEvolverDailyTask(nowIso = new Date().toISOString(
   };
 }
 
-export function ensureBuiltInDailyTasks(tasks = [], nowIso = new Date().toISOString()) {
+export const TUNLINK_SELF_EVOLVE_DAILY_TASK_ID = 'dt-tunlink-self-evolve-idle';
+
+export function createTunLinkSelfEvolveIdleTask(nowIso = new Date().toISOString()) {
+  return {
+    id: TUNLINK_SELF_EVOLVE_DAILY_TASK_ID,
+    title: '🧬 Tự tiến hóa TunLink toàn diện khi Swarm rảnh (Kiểm tra nút, bảo mật, code & UI)',
+    prompt: [
+      'Nhiệm vụ tự tiến hóa định kỳ toàn diện cho TunLink mỗi khi cụm Swarm rảnh ({{idle_nodes}}):',
+      '1. Kiểm tra từng nút bấm UI, modal, route, API trên toàn bộ `public/*.js` (chú ý event delegation và các module JS tách rời, tránh xóa nhầm nút đang hoạt động), phát hiện nút chết/lỗi console.',
+      '2. Rà soát bảo mật: kiểm tra `ownerSovereignty.requireOwnerSession` trên mọi endpoint nhạy cảm (`owner_dev_mode`, core/update/rollback), bảo vệ Layer 1 Frozen Kernel, chống rò rỉ secret, path traversal và leo thang đặc quyền.',
+      '3. Tối ưu code, kiến trúc 3 tầng (`node scripts/check-boundaries.mjs --strict`), độ ổn định auto-update, rollback, recovery plan và auto-failover giữa các máy.',
+      '4. Luật phân quyền Owner vs Contributor: CHỈ Chủ sở hữu TungStalker (`owner_dev_mode: true` + phiên Owner xác thực) mới có quyền sửa code core/bảo mật. Mọi contributor khác khi động tới core/bảo mật PHẢI gán lệnh cho AI của họ tổng hợp báo cáo (title, affectedFiles, securityImpact, patch, verification) gửi về `POST /api/evolution/contributor-proposals` để anh TungStalker review sau.',
+      '5. Thực thi phân tán trên toàn bộ máy Swarm online; nếu máy nào tắt hoặc lỗi thì tự động failover sang máy khác làm tiếp, không dừng giữa chừng.',
+      '6. Kiểm chứng thực tế bằng `node --check`, `node scripts/check-boundaries.mjs --strict`, và `node --test` liên quan; tổng hợp báo cáo rõ ràng các lỗi phát hiện & cải tiến đề xuất.'
+    ].join('\n'),
+    enabled: true,
+    scope: 'machines',
+    startTime: '00:00',
+    endTime: '00:00',
+    daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+    conditions: ['machines_idle', 'schedule_interval'],
+    idleMinutes: 5,
+    intervalMin: 180,
+    cooldownMin: 60,
+    maxRunsPerDay: 6,
+    timeoutMs: DEFAULT_DAILY_TASK_TIMEOUT_MS,
+    mode: 'swarm',
+    autoFailover: true,
+    targetNodeId: '',
+    targetNodeIds: [],
+    hostNodeId: '',
+    hostNodeName: '',
+    projectId: '',
+    projectName: '',
+    projectPath: '',
+    priority: 'high',
+    lastRunAt: null,
+    lastTriggerReason: '',
+    lastJobId: null,
+    lastStatus: 'idle',
+    lastOutputPreview: '',
+    runsToday: 0,
+    runsDate: formatLocalDateKey(nowIso),
+    totalRuns: 0,
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+}
+
+export function ensureBuiltInDailyTasks(tasks = [], nowIso = new Date().toISOString(), { trashIds = null, includeSelfEvolveIdle = false } = {}) {
   const list = Array.isArray(tasks) ? tasks.slice() : [];
+  const skipSet = trashIds instanceof Set ? trashIds : new Set(Array.isArray(trashIds) ? trashIds : []);
   let added = false;
   if (!list.some((t) => t && (t.id === 'dt-daily-model-catalog' || t.systemAction === 'refresh_model_catalog'))) {
     list.unshift(createModelCatalogDailyTask());
+    added = true;
+  }
+  if (includeSelfEvolveIdle && !skipSet.has(TUNLINK_SELF_EVOLVE_DAILY_TASK_ID) && !list.some((t) => t && t.id === TUNLINK_SELF_EVOLVE_DAILY_TASK_ID)) {
+    list.push(createTunLinkSelfEvolveIdleTask(nowIso));
     added = true;
   }
   if (!list.some((t) => t && (t.id === 'dt-overnight-evolver' || t.systemAction === 'overnight_evolver'))) {
@@ -519,14 +573,15 @@ export class DailyTaskManager {
     try {
       const parsed = JSON.parse(fs.readFileSync(this.storagePath, 'utf8'));
       const def = this.defaultState();
+      const rawTrash = Array.isArray(parsed.trash) ? parsed.trash : [];
+      const trashIds = new Set(rawTrash.map((it) => it?.id).filter(Boolean));
       const tasks = Array.isArray(parsed.tasks) ? parsed.tasks.map((t) => this._sanitizeLoadedTask(t)) : def.tasks;
-      // Ensure built-in tasks (model catalog refresh + overnight evolver) exist on upgraded/legacy 4-task installs
-      const ensured = ensureBuiltInDailyTasks(tasks, this._now().toISOString());
+      // Ensure built-in tasks (model catalog refresh + self-evolve idle + overnight evolver) exist on upgraded installs
+      const ensured = ensureBuiltInDailyTasks(tasks, this._now().toISOString(), { trashIds });
       tasks.length = 0;
       tasks.push(...ensured.tasks);
       const addedBuiltIn = ensured.added;
       const nowMs = this._now().getTime();
-      const rawTrash = Array.isArray(parsed.trash) ? parsed.trash : [];
       const trash = [];
       let purgedExpired = false;
       for (const item of rawTrash.slice(0, 100)) {
@@ -759,6 +814,7 @@ export class DailyTaskManager {
       existing.cooldownMin = Math.max(1, Math.min(1440, Math.round(Number(payload.cooldownMin ?? existing.cooldownMin) || 60)));
       existing.maxRunsPerDay = Math.max(0, Math.min(200, Math.round(Number(payload.maxRunsPerDay ?? existing.maxRunsPerDay))));
       existing.mode = ['auto', 'swarm', 'direct'].includes(payload.mode) ? payload.mode : existing.mode;
+      if (typeof payload.autoFailover === 'boolean') existing.autoFailover = payload.autoFailover;
       existing.targetNodeIds = targetNodeIds;
       existing.targetNodeId = targetNodeIds[0] || '';
       existing.hostNodeId = hostNodeId;
@@ -796,6 +852,7 @@ export class DailyTaskManager {
       cooldownMin: Math.max(1, Math.min(1440, Math.round(Number(payload.cooldownMin) || 60))),
       maxRunsPerDay: Math.max(0, Math.min(200, Math.round(Number(payload.maxRunsPerDay ?? 6)))),
       mode: ['auto', 'swarm', 'direct'].includes(payload.mode) ? payload.mode : 'auto',
+      autoFailover: payload.autoFailover !== false,
       targetNodeIds,
       targetNodeId: targetNodeIds[0] || '',
       hostNodeId,
@@ -1137,24 +1194,58 @@ export class DailyTaskManager {
     };
   }
 
+  _getHealthyAiFailoverNodes(cluster, { excludeNodeIds = [], onlyIdle = false } = {}) {
+    const exclude = excludeNodeIds instanceof Set ? excludeNodeIds : new Set(Array.isArray(excludeNodeIds) ? excludeNodeIds : []);
+    const online = Array.isArray(cluster?.onlineNodes) ? cluster.onlineNodes : [];
+    const busySet = cluster?.busyNodeIds || new Set();
+    const candidates = online.filter((n) => {
+      if (!n || !n.nodeId || n.online === false) return false;
+      if (exclude.has(n.nodeId)) return false;
+      if (String(n.platform || '').toLowerCase() === 'android' || String(n.deviceType || '').toLowerCase() === 'mobile') return false;
+      if (onlyIdle && busySet.has(n.nodeId)) return false;
+      return true;
+    });
+    candidates.sort((a, b) => ((Number(b.vramGb) || 0) - (Number(a.vramGb) || 0)) || ((Number(b.ramGb) || 0) - (Number(a.ramGb) || 0)));
+    return candidates;
+  }
+
   _resolveMachineTargets(task, cluster, { onlyIdle = false, fallbackActiveNodeId = '' } = {}) {
     const online = cluster?.onlineNodes || [];
     const busySet = cluster?.busyNodeIds || new Set();
     const tickedIds = normalizeNodeIdList(task?.targetNodeIds, task?.targetNodeId);
+    const allowFailover = task?.autoFailover !== false;
 
     if (tickedIds.length > 0) {
       const matched = online.filter((n) => tickedIds.includes(n.nodeId));
-      return onlyIdle ? matched.filter((n) => !busySet.has(n.nodeId)) : matched;
+      const available = onlyIdle ? matched.filter((n) => !busySet.has(n.nodeId)) : matched;
+      if (available.length > 0) return available;
+      if (allowFailover) {
+        const failoverIdle = this._getHealthyAiFailoverNodes(cluster, { excludeNodeIds: tickedIds, onlyIdle: true });
+        if (failoverIdle.length > 0) return [failoverIdle[0]];
+        const failoverAny = this._getHealthyAiFailoverNodes(cluster, { excludeNodeIds: tickedIds, onlyIdle: false });
+        if (failoverAny.length > 0) return [failoverAny[0]];
+      }
+      return [];
     }
 
-    // No specific machines ticked -> use active selected machine if provided, else config leadAi node, else null (auto)
+    // No specific machines ticked -> use active selected machine if provided, else config leadAi node, else healthiest AI failover node / null (auto)
     const cfg = this.getConfig() || {};
     const preferredId = String(fallbackActiveNodeId || (cfg.leadAi?.nodeId && cfg.leadAi.nodeId !== '__auto__' ? cfg.leadAi.nodeId : '')).trim();
     if (preferredId) {
       const found = online.find((n) => n.nodeId === preferredId);
       if (found) {
-        if (onlyIdle && busySet.has(found.nodeId)) return [];
+        if (onlyIdle && busySet.has(found.nodeId)) {
+          if (allowFailover) {
+            const alt = this._getHealthyAiFailoverNodes(cluster, { excludeNodeIds: [preferredId], onlyIdle: true });
+            return alt.length > 0 ? [alt[0]] : [];
+          }
+          return [];
+        }
         return [found];
+      }
+      if (allowFailover) {
+        const alt = this._getHealthyAiFailoverNodes(cluster, { excludeNodeIds: [preferredId], onlyIdle });
+        if (alt.length > 0) return [alt[0]];
       }
     }
     return [null]; // null means let Swarm auto-select best idle node
@@ -1166,36 +1257,31 @@ export class DailyTaskManager {
     event = null,
     idleNodes = [],
     targetNode = null,
-    projectInfo = null
+    projectInfo = null,
+    cluster = null
   } = {}) {
     const now = this._now();
     const meta = CONDITION_META[triggerType];
     const triggerLabel = triggerType === 'manual' ? '▶️ Chạy thủ công' : (meta ? `${meta.icon} ${meta.label}` : triggerType);
-
-    const finalPrompt = buildDailyPrompt(task, {
-      nowTime: formatLocalHHMM(now),
-      triggerType,
-      triggerLabel,
-      triggerDetail,
-      event,
-      idleNodes,
-      targetNode,
-      projectInfo
-    });
-
     const cfg = this.getConfig() || {};
     const isProject = Boolean(task.projectId);
-    const leadAi = targetNode?.nodeId
-      ? { nodeId: targetNode.nodeId, engine: 'auto-smart', model: '' }
-      : (isProject && task.hostNodeId
-        ? { nodeId: task.hostNodeId, engine: 'auto-smart', model: '' }
-        : (cfg.leadAi || { nodeId: '__auto__', engine: 'auto-smart', model: '' }));
-
-    const scopeSuffix = isProject
-      ? ` [${projectInfo?.name || task.projectName || task.projectId}]`
-      : (targetNode?.nodeName ? ` [${targetNode.nodeName}]` : '');
+    const allowFailover = task.autoFailover !== false;
 
     const runId = `drun-${crypto.randomBytes(4).toString('hex')}`;
+    const failoverChain = [];
+    const triedNodeIds = new Set();
+
+    const candidateQueue = [{ node: targetNode, autoFallback: false }];
+    if (allowFailover && !isProject) {
+      const initialExcl = targetNode?.nodeId ? [targetNode.nodeId] : [];
+      for (const alt of this._getHealthyAiFailoverNodes(cluster || this.lastClusterStatus, { excludeNodeIds: initialExcl })) {
+        candidateQueue.push({ node: alt, autoFallback: false });
+      }
+      if (targetNode?.nodeId) {
+        candidateQueue.push({ node: null, autoFallback: true });
+      }
+    }
+
     const runEntry = {
       id: runId,
       taskId: task.id,
@@ -1207,6 +1293,7 @@ export class DailyTaskManager {
       triggerType,
       triggerLabel,
       triggerDetail: String(triggerDetail || event?.title || '').slice(0, 220),
+      failoverChain,
       jobId: null,
       status: 'running',
       dateKey: formatLocalDateKey(now),
@@ -1219,43 +1306,94 @@ export class DailyTaskManager {
     };
 
     this.state.runs.unshift(runEntry);
+    let lastErr = null;
+    let prevFailedNode = null;
 
-    try {
-      const result = await this.swarm.submitChatRequest({
-        text: finalPrompt,
-        mode: task.mode || 'auto',
-        leadAi,
-        hostNodeId: isProject ? (task.hostNodeId || '') : '',
-        projectId: isProject ? (task.projectId || '') : '',
-        sender: `📅 Daily Task: ${task.title}${scopeSuffix}`
-      });
+    for (let idx = 0; idx < candidateQueue.length; idx += 1) {
+      const { node: candidate } = candidateQueue[idx];
+      const candKey = candidate?.nodeId || '__auto__';
+      if (triedNodeIds.has(candKey)) continue;
+      triedNodeIds.add(candKey);
 
-      const jobId = result?.job?.id || null;
-      runEntry.jobId = jobId;
-      task.lastJobId = jobId;
-      if (jobId) {
-        this.jobToRun.set(jobId, { taskId: task.id, runId });
-        if (!this.runningJobsByTask.has(task.id)) this.runningJobsByTask.set(task.id, new Set());
-        this.runningJobsByTask.get(task.id).add(jobId);
-      } else {
-        const fin = this._now();
-        runEntry.status = 'done';
-        runEntry.finishedAt = fin.toISOString();
-        runEntry.durationMs = Math.max(0, fin.getTime() - now.getTime());
-        runEntry.summary = 'Đã gửi yêu cầu thành công.';
-        runEntry.report = runEntry.summary;
+      if (prevFailedNode) {
+        failoverChain.push({
+          fromNodeId: prevFailedNode.nodeId || '__auto__',
+          fromNodeName: prevFailedNode.nodeName || 'Tự động',
+          toNodeId: candidate?.nodeId || '__auto__',
+          toNodeName: candidate?.nodeName || 'Tự động',
+          error: String(lastErr?.message || lastErr || 'node_unavailable').slice(0, 180)
+        });
       }
 
-      return { ok: true, run: runEntry, job: result?.job || null };
-    } catch (err) {
-      const fin = this._now();
-      runEntry.status = 'error';
-      runEntry.finishedAt = fin.toISOString();
-      runEntry.durationMs = Math.max(0, fin.getTime() - now.getTime());
-      runEntry.summary = err.message || 'Lỗi khi chạy Daily Task.';
-      runEntry.report = runEntry.summary;
-      return { ok: false, error: err.message, run: runEntry };
+      const finalPrompt = buildDailyPrompt(task, {
+        nowTime: formatLocalHHMM(now),
+        triggerType,
+        triggerLabel,
+        triggerDetail: failoverChain.length > 0
+          ? `${triggerDetail ? `${triggerDetail} • ` : ''}Auto-failover từ ${failoverChain[failoverChain.length - 1].fromNodeName}`
+          : triggerDetail,
+        event,
+        idleNodes,
+        targetNode: candidate,
+        projectInfo
+      });
+
+      const leadAi = candidate?.nodeId
+        ? { nodeId: candidate.nodeId, engine: 'auto-smart', model: '' }
+        : (isProject && task.hostNodeId
+          ? { nodeId: task.hostNodeId, engine: 'auto-smart', model: '' }
+          : (cfg.leadAi || { nodeId: '__auto__', engine: 'auto-smart', model: '' }));
+
+      const scopeSuffix = isProject
+        ? ` [${projectInfo?.name || task.projectName || task.projectId}]`
+        : (candidate?.nodeName ? ` [${candidate.nodeName}]` : '');
+
+      try {
+        const result = await this.swarm.submitChatRequest({
+          text: finalPrompt,
+          mode: task.mode || 'auto',
+          leadAi,
+          hostNodeId: isProject ? (task.hostNodeId || '') : '',
+          projectId: isProject ? (task.projectId || '') : '',
+          sender: `📅 Daily Task: ${task.title}${scopeSuffix}`
+        });
+
+        runEntry.targetNodeId = candidate?.nodeId || (isProject ? task.hostNodeId : '');
+        runEntry.targetNodeName = candidate?.nodeName || (isProject ? (projectInfo?.hostNodeName || '') : 'Tự động');
+        runEntry.failoverChain = failoverChain;
+        const jobId = result?.job?.id || null;
+        runEntry.jobId = jobId;
+        task.lastJobId = jobId;
+        if (jobId) {
+          this.jobToRun.set(jobId, { taskId: task.id, runId });
+          if (!this.runningJobsByTask.has(task.id)) this.runningJobsByTask.set(task.id, new Set());
+          this.runningJobsByTask.get(task.id).add(jobId);
+        } else {
+          const fin = this._now();
+          runEntry.status = 'done';
+          runEntry.finishedAt = fin.toISOString();
+          runEntry.durationMs = Math.max(0, fin.getTime() - now.getTime());
+          runEntry.summary = failoverChain.length > 0
+            ? `Đã auto-failover sang ${runEntry.targetNodeName} và gửi yêu cầu thành công.`
+            : 'Đã gửi yêu cầu thành công.';
+          runEntry.report = runEntry.summary;
+        }
+        return { ok: true, run: runEntry, job: result?.job || null, failoverChain };
+      } catch (err) {
+        lastErr = err;
+        prevFailedNode = candidate || { nodeId: '__auto__', nodeName: 'Tự động' };
+        if (!allowFailover || isProject) break;
+      }
     }
+
+    const fin = this._now();
+    runEntry.status = 'error';
+    runEntry.finishedAt = fin.toISOString();
+    runEntry.durationMs = Math.max(0, fin.getTime() - now.getTime());
+    runEntry.failoverChain = failoverChain;
+    runEntry.summary = lastErr?.message || 'Lỗi khi chạy Daily Task trên tất cả các máy online.';
+    runEntry.report = runEntry.summary;
+    return { ok: false, error: runEntry.summary, run: runEntry, failoverChain };
   }
 
   async executeTask(task, {
@@ -1458,7 +1596,8 @@ export class DailyTaskManager {
         event,
         idleNodes: liveCluster.idleNodes,
         targetNode,
-        projectInfo
+        projectInfo,
+        cluster: liveCluster
       });
       results.push(r);
     }

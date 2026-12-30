@@ -131,8 +131,15 @@ export async function handleMemoryProfilesRoutes(req, res, ctx = {}) {
       if (!enforceProfileAuth({ req, res, profileSlug: editSlug })) return true;
     }
     try {
-      const out = centralMemoryProfiles.upsertProfile(body, { nodeId: config.nodeId });
       const settingsPatch = extractSettingsPatch(body);
+      if (settingsPatch?.owner_dev_mode === true && ctx.ownerSovereignty && typeof ctx.ownerSovereignty.requireOwnerSession === 'function') {
+        const ownerGate = ctx.ownerSovereignty.requireOwnerSession(req.headers?.['x-tunlink-owner-token'], { allowWhenUnconfigured: true });
+        if (!ownerGate.ok) {
+          sendJson(res, 403, ownerGate);
+          return true;
+        }
+      }
+      const out = centralMemoryProfiles.upsertProfile(body, { nodeId: config.nodeId });
       if (settingsPatch && profileSettingsStore) {
         const savedSettings = profileSettingsStore.updateSettings(out.profile.slug, settingsPatch);
         if (!savedSettings.ok) {
