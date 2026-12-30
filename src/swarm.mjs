@@ -98,7 +98,7 @@ import {
   pickLeastBusyBalancedNode,
   selectStrongestSynthesisWorker,
   isSynthesisOrAnalysisSubtask
-} from './routing/index.mjs';
+, resolveLocalFirstWorker } from './routing/index.mjs';
 import { hasSharedMemoryTag } from './mcp-memory-service.mjs';
 import { parseHtmlPageSummary } from './browser-agent.mjs';
 import {

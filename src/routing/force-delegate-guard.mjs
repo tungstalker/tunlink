@@ -137,7 +137,7 @@ export function deriveDeterministicShellCommand(instruction = '', targetNode = n
   if (/\bdf\s+-[a-z]*h\b|\bdf\s+-/i.test(text)) push('df -h');
   if (/\bnvidia-smi\b/i.test(text)) push('nvidia-smi');
   if (/\bfree\s+-[a-z]*h\b|\bfree\s+-/i.test(text)) push(platform === 'darwin' ? 'vm_stat' : 'free -h');
-  if (/\bollama\s+list\b/i.test(text)) push('ollama list');
+  if (/\bollama\s+list\b/i.test(text)) push('(command -v ollama >/dev/null 2>&1 && ollama list || curl -s http://127.0.0.1:8000/v1/models || echo no-local-runtime)');
   if (/\bollama\s+ps\b/i.test(text)) push('ollama ps');
   if (/\bgit\s+status\b/i.test(text)) push('git status -sb');
   if (/\bgit\s+log\b/i.test(text)) push('git log -n 5 --oneline');
@@ -155,7 +155,7 @@ export function deriveDeterministicShellCommand(instruction = '', targetNode = n
     if (/(\bram\b|bộ\s*nhớ)/i.test(lower)) {
       push(platform === 'darwin' ? 'vm_stat' : (platform === 'win32' ? 'powershell -NoProfile -Command "Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize,FreePhysicalMemory"' : 'free -h'));
     }
-    if (/\bollama\b|model\s+(?:ollama|đã\s*cài|trên\s+máy)/i.test(lower)) push('ollama list');
+    if (/\bollama\b|model\s+(?:ollama|đã\s*cài|trên\s+máy)/i.test(lower)) push('(command -v ollama >/dev/null 2>&1 && ollama list || curl -s http://127.0.0.1:8000/v1/models || echo no-local-runtime)');
     if (/(thư\s*mục|folder|directory)/i.test(lower)) push(platform === 'win32' ? 'dir' : 'ls -la');
     if (/(tiến\s*trình|process)/i.test(lower)) push(platform === 'win32' ? 'tasklist' : 'ps aux | head -n 25');
     if (/\bgit\b/i.test(lower)) push('git status -sb');
