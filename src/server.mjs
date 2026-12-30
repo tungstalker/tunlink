@@ -5,7 +5,11 @@ import {
   buildSwarmResearchFanOutSubtasks,
   shouldEscalateNodeOffline,
   pickStrongestAiNodeForEvolution,
-  pickStrongestAiNodesForEvolution
+  pickStrongestAiNodesForEvolution,
+  planCapabilityProvision,
+  executeProvisionPlan,
+  executeSafeModelPull,
+  ProvisionRateLimiter
 } from './evolution/index.mjs';
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
@@ -20,7 +24,9 @@ import {
   findAlternativeNodeForModel,
   ExternalApiAntiBanPacer,
   collectNodeExternalModelsAndEngines,
-  filterSwarmMachinesForExternalApi
+  filterSwarmMachinesForExternalApi,
+  CapabilityProvisionHook,
+  detectMissingCapabilityTag
 } from './routing/index.mjs';
 import {
   findTailscalePeerIp,
@@ -60,7 +66,7 @@ import {
   getOsUsername
 } from './config.mjs';
 import { getSystemProfile, getPrimaryLanIp, getPhysicalMacInfo, invalidateSystemProfileCache, detectGpu, detectLinuxSessionType } from './system.mjs';
-import { getPouwSystem, localKeystorePassphrase, handlePouwApi } from '../ledger/index.mjs';
+import { getPouwSystem, localKeystorePassphrase, handlePouwApi, ProvisionModelLedger, startLruCleanupScheduler } from '../ledger/index.mjs';
 import {
   SwarmEconomyGateway,
   computeNodeReputation,
@@ -575,7 +581,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.349';
+let APP_VERSION = '5.25.351';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -4573,6 +4579,22 @@ function serveChatAttachmentBuffer(req, res, plainBuf, mimeType) {
 const remoteEngineRegistry = createRemoteEngineRegistry({ dataDir: DATA_DIR, env: process.env });
 const engineOpQueue = createEngineOpQueue();
 const mobileRunner = createMobileRunnerAdapter({ hostSensor });
+const provisionLedger = new ProvisionModelLedger({ filePath: path.join(DATA_DIR, 'provision-model-ledger.json') });
+const provisionRateLimiter = new ProvisionRateLimiter();
+const provisionHook = new CapabilityProvisionHook({
+  planFn: planCapabilityProvision,
+  executeFn: executeProvisionPlan,
+  ledger: provisionLedger,
+  rateLimiter: provisionRateLimiter,
+  getSwarmFactSheetsFn: async () => {
+    const nodes = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
+    return nodes
+      .filter((n) => n && n.fact_sheet)
+      .map((n) => ({ node_id: n.nodeId, nodeName: n.nodeName, fact_sheet: n.fact_sheet }));
+  },
+  hitlFallbackMode: config.provisionHitlFallbackMode === 'fallback_cloud_api' ? 'fallback_cloud_api' : 'await_approval'
+});
+startLruCleanupScheduler(provisionLedger);
 
 const swarm = new SwarmOrchestrator({
   remoteEngineRegistry,
@@ -12316,6 +12338,19 @@ async function handleRequestInner(req, res) {
         }
         const chatProfSlug = normalizeProfileSlug(body.profileSlug || body.memoryProfile || body.profile || body.profileId || req.headers['x-tunlink-memory-profile'] || 'default') || 'default';
         if (!enforceProfileAuth({ req, res, profileSlug: chatProfSlug })) return;
+        const missingChatCap = detectMissingCapabilityTag(body.text, body.capability || '');
+        if (missingChatCap) {
+          const capNodes = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
+          const capRes = await provisionHook.ensureCapability({
+            capability: missingChatCap,
+            roster: buildAiRoster(capNodes, { activeWorkByNode: swarm.activeWorkByNode }),
+            sessionId: body.conversationId || chatProfSlug,
+            dryRun: Boolean(body.provisionDryRun)
+          }).catch(() => null);
+          if (capRes?.status === 'pending_human_approval') {
+            return sendJson(res, 202, { ok: true, pendingApproval: true, approvalCard: capRes.card, capability: missingChatCap, message: 'Đang chờ duyệt tải model trên Web UI.' });
+          }
+        }
         const allowOrch = !body.noOrchestrate && body.mode !== 'direct' && Boolean(globalThis.__tunlinkProjectOrchestrator);
         const orchIntent = allowOrch
           ? detectOrchestrationIntent(body.text, { activeProjectId: body.projectId || '' })
@@ -14501,6 +14536,7 @@ async function handleRequestInner(req, res) {
       pathname.startsWith('/api/help/') ||
       pathname === '/api/help-requests' ||
       pathname.startsWith('/api/help-requests/') ||
+      pathname.startsWith('/api/provision/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
       const isLocalCompanionRoute = isLocalRequest(req) && pathname.startsWith('/api/studio/companions/');
@@ -14702,6 +14738,8 @@ async function handleRequestInner(req, res) {
         remoteEngineRegistry,
         engineOpQueue,
         mobileRunner,
+        provisionHook,
+        executeSafeModelPull,
         tryProxyMeshViaHub,
         discovery,
         invalidateSystemProfileCache,
@@ -26827,6 +26865,19 @@ async function handleRequestInner(req, res) {
           return sendJson(res, 403, { ok: false, error: 'Hub-relay chỉ cho phép Local AI engine.' });
         }
         const rawPromptText = body.prompt || body.instruction || '';
+        const missingBusCap = detectMissingCapabilityTag(rawPromptText, body.capability || '');
+        if (missingBusCap) {
+          const capNodes = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
+          const capRes = await provisionHook.ensureCapability({
+            capability: missingBusCap,
+            roster: buildAiRoster(capNodes, { activeWorkByNode: swarm.activeWorkByNode }),
+            sessionId: body.rootTaskId || 'ai-bus',
+            dryRun: Boolean(body.provisionDryRun)
+          }).catch(() => null);
+          if (capRes?.status === 'pending_human_approval') {
+            return sendJson(res, 202, { ok: true, pendingApproval: true, approvalCard: capRes.card, capability: missingBusCap });
+          }
+        }
         const askIntercept = interceptAndVaultSecrets(rawPromptText, { vault: brainVault });
         const promptText = askIntercept.sanitizedText;
         if (askIntercept.extractedDevices.length > 0) {
