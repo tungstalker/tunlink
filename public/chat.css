@@ -970,6 +970,8 @@ body {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  overflow-anchor: auto;
+  overscroll-behavior: contain;
   padding: 14px 18px 16px;
   display: flex;
   flex-direction: column;
@@ -1050,6 +1052,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  overflow-anchor: auto;
 }
 .msg.user { align-self: flex-end; max-width: min(82%, 780px); }
 .msg.assistant { align-self: flex-start; width: min(94%, 920px); }
@@ -1060,6 +1063,7 @@ body {
   justify-content: space-between;
   gap: 8px;
   padding: 0 4px;
+  min-height: 24px;
 }
 .msg.user .msg-meta-row { justify-content: flex-end; }
 .msg-meta { font-size: 0.73rem; color: var(--muted); }
@@ -3590,6 +3594,14 @@ html[data-theme="light"] .mob-sheet-upd-title { color: #1d4ed8; }
   flex-direction: column;
   gap: 4px;
 }
+.msg-md ol {
+  list-style-type: decimal;
+  list-style-position: outside;
+}
+.msg-md ul {
+  list-style-type: disc;
+  list-style-position: outside;
+}
 .msg-md li {
   line-height: 1.5;
 }
@@ -3678,12 +3690,20 @@ html[data-theme="light"] .mob-sheet-upd-title { color: #1d4ed8; }
   white-space: pre;
 }
 
+.msg-footer-slot {
+  min-height: 30px;
+}
+.msg-footer-slot:empty {
+  min-height: 0;
+  display: none;
+}
 .msg-footer-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 6px;
+  min-height: 30px;
 }
 .msg-detail-toggle-btn,
 .msg-files-toggle-btn {

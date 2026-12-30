@@ -172,6 +172,28 @@
   /* XSS-safe Markdown renderer */
   function renderMarkdown(rawText) {
     const src = String(rawText || '');
+    const renderApi = window.TunLinkChatRender;
+    if (renderApi && typeof renderApi.renderOrderedSafeMarkdown === 'function') {
+      const html = renderApi.renderOrderedSafeMarkdown(src, {
+        esc,
+        renderInlineMarkdown: (escapedText) => {
+          let s = String(escapedText || '');
+          s = s.replace(/`([^`\n]+)`/g, '<code class="ma-inline-code">$1</code>');
+          s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+          s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+          s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+          s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+          return s;
+        },
+        renderCodeBlock: (lang, codeRaw) => {
+          const cleanCode = String(codeRaw || '').replace(/\n$/, '');
+          const idx = state.lastCodeTexts.length;
+          state.lastCodeTexts.push(cleanCode);
+          return `<div class="ma-code-block"><div class="ma-code-head"><span>${esc(lang || 'code')}</span><button type="button" class="ma-copy-btn" data-copy-idx="${idx}">📋 Copy</button></div><pre><code>${esc(cleanCode)}</code></pre></div>`;
+        }
+      });
+      return `<div class="ma-md">${html}</div>`;
+    }
     const codeBlocks = [];
     // 1. Pull out fenced code blocks before escaping
     const withPlaceholders = src.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {
@@ -236,11 +258,12 @@
         out.push(`<li>${ul[1]}</li>`);
         continue;
       }
-      const ol = line.match(/^\d+\.\s+(.+)$/);
+      const ol = line.match(/^(\d+)[.)]\s+(.+)$/);
       if (ol) {
         if (inUl) { out.push('</ul>'); inUl = false; }
-        if (!inOl) { out.push('<ol>'); inOl = true; }
-        out.push(`<li>${ol[1]}</li>`);
+        const num = parseInt(ol[1], 10) || 1;
+        if (!inOl) { out.push(num === 1 ? '<ol>' : `<ol start="${num}">`); inOl = true; }
+        out.push(`<li value="${num}">${ol[2]}</li>`);
         continue;
       }
       closeLists();
@@ -527,10 +550,27 @@
       return;
     }
 
-    state.lastCodeTexts = [];
-    const html = messages.map((m) => {
+    const renderApi = window.TunLinkChatRender;
+    const prevScrollTop = stream.scrollTop;
+    const shouldStick = renderApi && typeof renderApi.computeShouldAutoScroll === 'function'
+      ? renderApi.computeShouldAutoScroll({
+          scrollHeight: stream.scrollHeight,
+          scrollTop: stream.scrollTop,
+          clientHeight: stream.clientHeight,
+          userJustSent: Boolean(state.userJustSent),
+          initialLoad: state.lastRenderedConvId !== state.conversationId,
+          thresholdPx: 120
+        })
+      : Boolean(state.pinnedToLatest);
+
+    if (state.lastRenderedConvId !== state.conversationId) {
+      state.lastRenderedConvId = state.conversationId;
+      stream.innerHTML = '';
+    }
+
+    const buildMobileMsg = (m) => {
       if (m.role === 'system' && m.meta?.kind === 'context-reset') {
-        return `<div class="ma-divider">🧹 Đã xóa ngữ cảnh (${esc(formatTime(m.createdAt))})</div>`;
+        return { cls: 'ma-divider', html: `🧹 Đã xóa ngữ cảnh (${esc(formatTime(m.createdAt))})` };
       }
       const isUser = m.role === 'user';
       const job = m.jobId ? jobMap.get(m.jobId) : null;
@@ -553,11 +593,10 @@
         : '';
 
       if (isUser) {
-        return `
-          <div class="ma-msg ma-msg-user">
-            <div class="ma-msg-meta"><span>${esc(m.sender || 'Bạn')} • ${esc(formatTime(m.createdAt))}</span></div>
-            <div class="ma-bubble">${esc(m.text)}${attsHtml}</div>
-          </div>`;
+        return {
+          cls: 'ma-msg ma-msg-user',
+          html: `<div class="ma-msg-meta"><span>${esc(m.sender || 'Bạn')} • ${esc(formatTime(m.createdAt))}</span></div><div class="ma-bubble">${esc(m.text)}${attsHtml}</div>`
+        };
       }
 
       const stepsHtml = renderStepsCard(steps, dls, job, activeRun);
@@ -567,21 +606,54 @@
       const contentHtml = m.text ? renderMarkdown(m.text) : (activeRun ? '<em style="color:var(--text-dim)">Đang suy nghĩ...</em>' : '');
       const senderLabel = m.sender || (job?.leadModel ? `🤖 ${job.leadModel}` : '🤖 TunLink AI');
 
-      return `
-        <div class="ma-msg ma-msg-assistant">
-          <div class="ma-msg-meta">
-            <span>${esc(senderLabel)} • ${esc(formatTime(m.updatedAt || m.createdAt))}</span>
-            ${speakBtn}
-          </div>
-          ${stepsHtml}
-          <div class="ma-bubble">${contentHtml}${attsHtml}</div>
-          ${subHtml}
-        </div>`;
-    }).join('');
+      return {
+        cls: 'ma-msg ma-msg-assistant',
+        html: `<div class="ma-msg-meta"><span>${esc(senderLabel)} • ${esc(formatTime(m.updatedAt || m.createdAt))}</span>${speakBtn}</div>${stepsHtml}<div class="ma-bubble">${contentHtml}${attsHtml}</div>${subHtml}`
+      };
+    };
 
-    stream.innerHTML = html;
-    if (state.pinnedToLatest) {
+    const items = messages.map((m, idx) => {
+      const id = m.id || `m-${idx}`;
+      const job = m.jobId ? jobMap.get(m.jobId) : null;
+      const uiState = { isSpeaking: state.speakingMsgId === m.id };
+      const renderKey = renderApi && typeof renderApi.computeMessageRenderKey === 'function'
+        ? renderApi.computeMessageRenderKey(m, job, uiState)
+        : JSON.stringify([id, m.text, m.updatedAt || m.createdAt, m.meta?.status, job?.status, uiState]);
+      return { id, renderKey, msg: m };
+    });
+
+    if (renderApi && typeof renderApi.reconcileMessageList === 'function') {
+      renderApi.reconcileMessageList(stream, items, {
+        createNode: (item) => {
+          const built = buildMobileMsg(item.msg);
+          const el = document.createElement('div');
+          el.className = built.cls;
+          el.innerHTML = built.html;
+          return el;
+        },
+        updateNode: (el, item) => {
+          const built = buildMobileMsg(item.msg);
+          el.className = built.cls;
+          if (el.innerHTML !== built.html) el.innerHTML = built.html;
+        }
+      });
+    } else {
+      stream.innerHTML = '';
+      for (const item of items) {
+        const built = buildMobileMsg(item.msg);
+        const el = document.createElement('div');
+        el.className = built.cls;
+        el.setAttribute('data-msg-id', item.id);
+        el.innerHTML = built.html;
+        stream.appendChild(el);
+      }
+    }
+
+    if (shouldStick) {
+      state.userJustSent = false;
       scrollToLatest(false);
+    } else if (Math.abs(stream.scrollTop - prevScrollTop) > 1) {
+      stream.scrollTop = prevScrollTop;
     }
   }
 
@@ -1503,8 +1575,10 @@
     // Scroll tracking on chat stream
     $('ma-chat-stream')?.addEventListener('scroll', (e) => {
       const el = e.target;
-      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-      state.pinnedToLatest = dist < 80;
+      const renderApi = window.TunLinkChatRender;
+      state.pinnedToLatest = renderApi && typeof renderApi.isNearBottom === 'function'
+        ? renderApi.isNearBottom(el, 120)
+        : (el.scrollHeight - el.scrollTop - el.clientHeight) <= 120;
       $('btn-jump-latest')?.classList.toggle('hidden', state.pinnedToLatest);
     });
 

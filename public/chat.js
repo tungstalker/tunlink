@@ -46,6 +46,8 @@ let moveTargetConvId = '';
 // Scroll & Messenger-Style Unread AI Tracking State
 let initialScrollDone = false;
 let pinnedToLatest = true;
+let userJustSentScrollLock = false;
+let lastRenderedConvId = '';
 const READ_AI_STORAGE_KEY = 'tunlink_chat_read_ai_v1';
 let readAiVersions = {};
 let readAiInitialized = false;
@@ -831,8 +833,10 @@ function updateJumpLatestButton() {
   const lblEl = document.getElementById('jump-latest-label');
   if (!stream || !jumpBtn) return;
 
-  const distFromBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight;
-  const atBottom = distFromBottom < 80;
+  const renderApi = window.TunLinkChatRender;
+  const atBottom = renderApi && typeof renderApi.isNearBottom === 'function'
+    ? renderApi.isNearBottom(stream, 120)
+    : (stream.scrollHeight - stream.scrollTop - stream.clientHeight) <= 120;
   pinnedToLatest = atBottom;
 
   const messages = chatState?.messages || [];
@@ -844,8 +848,8 @@ function updateJumpLatestButton() {
   if (dotEl) dotEl.classList.toggle('hidden', unreadCount === 0);
   if (lblEl) {
     lblEl.textContent = unreadCount > 0
-      ? `⬇️ ${unreadCount} tin AI chưa đọc`
-      : '⬇️ Tin mới nhất';
+      ? `↓ Tin mới (${unreadCount})`
+      : '↓ Tin mới';
   }
 }
 
@@ -1867,7 +1871,10 @@ document.getElementById('btn-close-cfg')?.addEventListener('click', () => {
 });
 
 document.getElementById('btn-jump-latest')?.addEventListener('click', () => {
+  userJustSentScrollLock = true;
+  pinnedToLatest = true;
   scrollToLatest(true);
+  userJustSentScrollLock = false;
 });
 
 function renderChatMatrix(mat) {
@@ -1995,6 +2002,24 @@ function renderRosterControls(roster, leadAi) {
         label: `🔄 ${r.nodeName} • Tự động xoay vòng công cụ AI & tài khoản`,
         shortLabel: `🔄 ${r.nodeName} • Auto-Rotate`
       });
+    }
+    if (r.splashAvailable || (Array.isArray(r.splashModels) && r.splashModels.length > 0)) {
+      for (const spm of (r.splashModels?.length ? r.splashModels : ['auto'])) {
+        leadOptions.push({
+          val: JSON.stringify({ nodeId: r.nodeId, engine: 'splash', model: spm }),
+          label: `✨ ${r.nodeName} • Splash AI: ${spm}`,
+          shortLabel: `✨ ${r.nodeName}: ${spm}`
+        });
+      }
+    }
+    if (r.omlxAvailable || (Array.isArray(r.omlxModels) && r.omlxModels.length > 0)) {
+      for (const om of (r.omlxModels?.length ? r.omlxModels : ['auto'])) {
+        leadOptions.push({
+          val: JSON.stringify({ nodeId: r.nodeId, engine: 'omlx', model: om }),
+          label: `🍏 ${r.nodeName} • oMLX: ${om}`,
+          shortLabel: `🍏 ${r.nodeName}: ${om}`
+        });
+      }
     }
     if (r.ollamaAvailable) {
       for (const m of r.models) {
@@ -2343,15 +2368,16 @@ function renderProseBlock(rawProse) {
       html.push(`<li>${renderInlineMarkdown(esc(ulMatch[1]))}</li>`);
       continue;
     }
-    const olMatch = ln.match(/^\s*\d+[.)]\s+(.+)$/);
+    const olMatch = ln.match(/^\s*(\d+)[.)]\s+(.+)$/);
     if (olMatch) {
       flushPara();
+      const num = parseInt(olMatch[1], 10) || 1;
       if (listTag !== 'ol') {
         flushList();
         listTag = 'ol';
-        html.push('<ol>');
+        html.push(num === 1 ? '<ol>' : `<ol start="${num}">`);
       }
-      html.push(`<li>${renderInlineMarkdown(esc(olMatch[1]))}</li>`);
+      html.push(`<li value="${num}">${renderInlineMarkdown(esc(olMatch[2]))}</li>`);
       continue;
     }
     flushList();
@@ -2363,9 +2389,39 @@ function renderProseBlock(rawProse) {
   return html.join('');
 }
 
+function hashCodeBlockKey(lang, codeRaw) {
+  const src = `${lang}\n${codeRaw}`;
+  let h = 2166136261;
+  for (let i = 0; i < src.length; i += 1) {
+    h ^= src.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `cb-${(h >>> 0).toString(36)}-${src.length.toString(36)}`;
+}
+
+function renderCodeBlockHtml(lang, codeRaw) {
+  const blockId = hashCodeBlockKey(lang, codeRaw);
+  if (!codeBlockCopyStore.has(blockId)) {
+    if (codeBlockCopyStore.size > 600) {
+      const oldestKey = codeBlockCopyStore.keys().next().value;
+      if (oldestKey) codeBlockCopyStore.delete(oldestKey);
+    }
+    codeBlockCopyStore.set(blockId, codeRaw);
+  }
+  return `<div class="md-code-wrap"><div class="md-code-head"><span>${esc(lang)}</span><button type="button" class="md-code-copy" onclick="copyCodeBlock('${esc(blockId)}', this)">📋 Chép</button></div><pre><code>${esc(codeRaw)}</code></pre></div>`;
+}
+
 function renderSafeMarkdown(mdText) {
   const text = String(mdText || '');
   if (!text.trim()) return '';
+  const renderApi = window.TunLinkChatRender;
+  if (renderApi && typeof renderApi.renderOrderedSafeMarkdown === 'function') {
+    return renderApi.renderOrderedSafeMarkdown(text, {
+      esc,
+      renderInlineMarkdown,
+      renderCodeBlock: renderCodeBlockHtml
+    });
+  }
   const parts = [];
   const codeFenceRe = /```([^\n`]*)\n([\s\S]*?)```/g;
   let lastIdx = 0;
@@ -2374,14 +2430,7 @@ function renderSafeMarkdown(mdText) {
     if (match.index > lastIdx) {
       parts.push(renderProseBlock(text.slice(lastIdx, match.index)));
     }
-    const lang = (match[1] || 'code').trim();
-    const codeRaw = match[2] || '';
-    const blockId = `cb-${codeBlockCopyStore.size + 1}`;
-    if (codeBlockCopyStore.size > 200) codeBlockCopyStore.clear();
-    codeBlockCopyStore.set(blockId, codeRaw);
-    parts.push(
-      `<div class="md-code-wrap"><div class="md-code-head"><span>${esc(lang)}</span><button type="button" class="md-code-copy" onclick="copyCodeBlock('${esc(blockId)}', this)">📋 Chép</button></div><pre><code>${esc(codeRaw)}</code></pre></div>`
-    );
+    parts.push(renderCodeBlockHtml((match[1] || 'code').trim(), match[2] || ''));
     lastIdx = codeFenceRe.lastIndex;
   }
   if (lastIdx < text.length) {
@@ -2458,7 +2507,26 @@ function renderMessages(messages, jobs) {
   lastMsgFingerprint = fp;
 
   const stream = document.getElementById('chat-stream');
-  const shouldStick = !initialScrollDone || pinnedToLatest;
+  if (!stream) return;
+  const curConvId = activeConversationId || '';
+  if (curConvId !== lastRenderedConvId) {
+    lastRenderedConvId = curConvId;
+    initialScrollDone = false;
+    stream.innerHTML = '';
+  }
+
+  const renderApi = window.TunLinkChatRender;
+  const prevScrollTop = stream.scrollTop;
+  const shouldStick = renderApi && typeof renderApi.computeShouldAutoScroll === 'function'
+    ? renderApi.computeShouldAutoScroll({
+        scrollHeight: stream.scrollHeight,
+        scrollTop: stream.scrollTop,
+        clientHeight: stream.clientHeight,
+        userJustSent: userJustSentScrollLock,
+        initialLoad: !initialScrollDone,
+        thresholdPx: 120
+      })
+    : (!initialScrollDone || userJustSentScrollLock || pinnedToLatest);
 
   // On very first visit ever, mark old history (except the latest AI reply) as read so old chat isn't full of green dots
   if (!readAiInitialized && messages.length > 0) {
@@ -2482,6 +2550,7 @@ function renderMessages(messages, jobs) {
         <div class="bubble">${introHtml}</div>
       </div>`;
     initialScrollDone = true;
+    userJustSentScrollLock = false;
     updateJumpLatestButton();
     return;
   }
@@ -2489,11 +2558,14 @@ function renderMessages(messages, jobs) {
   // Always chronological Messenger-style: oldest on top -> newest at the bottom!
   const latestMsgId = messages[messages.length - 1]?.id;
 
-  stream.innerHTML = messages.map((m) => {
+  const buildMsgSlots = (m, job, isLatest) => {
     if (m.role === 'system' && m.meta?.kind === 'context-reset') {
-      return `<div class="msg-context-divider" title="${esc(m.text || '')}"><span>🧹 Đã xóa ngữ cảnh (${esc(formatTime(m.createdAt))}) • AI bắt đầu phiên nhớ mới từ đây</span></div>`;
+      return {
+        isDivider: true,
+        dividerTitle: String(m.text || ''),
+        dividerText: `🧹 Đã xóa ngữ cảnh (${formatTime(m.createdAt)}) • AI bắt đầu phiên nhớ mới từ đây`
+      };
     }
-    const job = m.jobId ? jobMap.get(m.jobId) : null;
     let jobHtml = '';
     if (job && job.subtasks && job.subtasks.length > 0) {
       const disp = resolveSwarmJobDisplayStatus(job);
@@ -2524,7 +2596,6 @@ function renderMessages(messages, jobs) {
     }
 
     const displayTime = formatTime(m.updatedAt || m.createdAt);
-    const isLatest = m.id === latestMsgId;
     const latestTag = isLatest ? ' • 🆕 Mới nhất' : '';
     const isAssistant = m.role !== 'user';
     const unread = isAssistant && isAiMessageUnread(m);
@@ -2710,21 +2781,106 @@ function renderMessages(messages, jobs) {
       }
     }
 
-    return `
-      <div class="msg ${m.role === 'user' ? 'user' : 'assistant'}${unread ? ' is-unread' : ''}" data-msg-id="${esc(m.id)}" data-ver-key="${esc(verKey)}">
-        <div class="msg-meta-row">
-          <span class="msg-meta">${unreadDotHtml}${esc(m.sender)} • ${esc(displayTime)}${latestTag}</span>
-          ${speakBtn}
-        </div>
-        ${stepsHtml}
-        ${bubbleHtml}
-        ${footerHtml}
-        ${extraJobHtml}
-      </div>`;
-  }).join('');
+    return {
+      isDivider: false,
+      roleClass: m.role === 'user' ? 'user' : 'assistant',
+      unread,
+      verKey,
+      metaHtml: `<span class="msg-meta">${unreadDotHtml}${esc(m.sender)} • ${esc(displayTime)}${latestTag}</span>${speakBtn}`,
+      stepsHtml,
+      bubbleHtml,
+      footerHtml,
+      extraJobHtml
+    };
+  };
+
+  const applyMsgSlots = (el, item) => {
+    const slots = item.getSlots();
+    if (slots.isDivider) {
+      el.className = 'msg-context-divider';
+      el.setAttribute('title', slots.dividerTitle);
+      if (el.textContent !== slots.dividerText) el.textContent = slots.dividerText;
+      return;
+    }
+    el.className = `msg ${slots.roleClass}${slots.unread ? ' is-unread' : ''}`;
+    el.setAttribute('data-ver-key', slots.verKey || '');
+    if (el.dataset) el.dataset.verKey = slots.verKey || '';
+    const ensureSlot = (cls) => {
+      let s = el.querySelector(`:scope > .${cls}`);
+      if (!s) {
+        s = document.createElement('div');
+        s.className = cls;
+        el.appendChild(s);
+      }
+      return s;
+    };
+    const metaEl = ensureSlot('msg-meta-row');
+    const stepsEl = ensureSlot('msg-steps-slot');
+    const bubbleEl = ensureSlot('msg-bubble-slot');
+    const footerEl = ensureSlot('msg-footer-slot');
+    const extraEl = ensureSlot('msg-extra-slot');
+    if (metaEl.innerHTML !== slots.metaHtml) metaEl.innerHTML = slots.metaHtml;
+    if (stepsEl.innerHTML !== slots.stepsHtml) stepsEl.innerHTML = slots.stepsHtml;
+    if (bubbleEl.innerHTML !== slots.bubbleHtml) bubbleEl.innerHTML = slots.bubbleHtml;
+    if (footerEl.innerHTML !== slots.footerHtml) footerEl.innerHTML = slots.footerHtml;
+    if (extraEl.innerHTML !== slots.extraJobHtml) extraEl.innerHTML = slots.extraJobHtml;
+  };
+
+  const items = messages.map((m, idx) => {
+    const id = m.id || `sys-${idx}-${m.createdAt || ''}`;
+    const job = m.jobId ? jobMap.get(m.jobId) : null;
+    const isLatest = m.id === latestMsgId;
+    const isAssistant = m.role !== 'user';
+    const unread = isAssistant && isAiMessageUnread(m);
+    const uiState = {
+      isLatest,
+      unread,
+      isSpeaking: isSpeaking && speakingMsgId === m.id,
+      isExpanded: expandedMsgIds.has(m.id),
+      trayOpen: openFilesTrayMsgIds.has(m.id),
+      vote: learningVotesByMsgId[m.id]?.vote || '',
+      voteNote: learningVotesByMsgId[m.id]?.note || '',
+      dislikeOpen: openDislikeReasonMsgId === m.id,
+      activeReviewPath: codeReviewState.open ? codeReviewState.path : ''
+    };
+    const renderKey = renderApi && typeof renderApi.computeMessageRenderKey === 'function'
+      ? renderApi.computeMessageRenderKey(m, job, uiState)
+      : JSON.stringify([m.id, m.text, m.updatedAt || m.createdAt, m.meta?.status, job?.status, uiState]);
+    return {
+      id,
+      renderKey,
+      getSlots: () => buildMsgSlots(m, job, isLatest)
+    };
+  });
+
+  if (renderApi && typeof renderApi.reconcileMessageList === 'function') {
+    renderApi.reconcileMessageList(stream, items, {
+      createNode: (item) => {
+        const el = document.createElement('div');
+        applyMsgSlots(el, item);
+        return el;
+      },
+      updateNode: (el, item) => applyMsgSlots(el, item)
+    });
+  } else {
+    stream.innerHTML = '';
+    for (const item of items) {
+      const el = document.createElement('div');
+      el.setAttribute('data-msg-id', item.id);
+      el.setAttribute('data-render-key', item.renderKey);
+      applyMsgSlots(el, item);
+      stream.appendChild(el);
+    }
+  }
 
   if (shouldStick) {
+    userJustSentScrollLock = false;
     scrollToLatest(false);
+    initialScrollDone = true;
+  } else {
+    if (Math.abs(stream.scrollTop - prevScrollTop) > 1) {
+      stream.scrollTop = prevScrollTop;
+    }
     initialScrollDone = true;
   }
   updateJumpLatestButton();
@@ -4604,6 +4760,8 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false,
     }
   };
   optimisticPendingTurn = { convId: optConvId, userMsg: optUserMsg, assistantMsg: optBotMsg, createdAt: Date.now() };
+  userJustSentScrollLock = true;
+  pinnedToLatest = true;
   if (chatState && Array.isArray(chatState.messages)) {
     chatState.messages = [...chatState.messages, optUserMsg, optBotMsg];
     lastMsgFingerprint = '';
@@ -4681,8 +4839,12 @@ async function submitChatMessage(rawText, { fromVoice = false, forceNow = false,
     lastMsgFingerprint = '';
     lastUpdatesFingerprint = '';
     lastWorkspaceTreeFingerprint = '';
+    const keepStickAfterSend = userJustSentScrollLock || pinnedToLatest;
     await fetchChatState();
-    scrollToLatest(true);
+    if (keepStickAfterSend) {
+      scrollToLatest(true);
+      userJustSentScrollLock = false;
+    }
   } catch (err) {
     optimisticPendingTurn = null;
     if (chatState && Array.isArray(chatState.messages)) {

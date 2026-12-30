@@ -598,7 +598,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.374';
+let APP_VERSION = '5.25.375';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -4725,6 +4725,7 @@ const swarm = new SwarmOrchestrator({
   taskLeaseManager,
   localRuntimeSwitcher,
   loopBreaker: swarmLoopBreaker,
+  resolveOrchestratorBrain: (preloadedNodes, taskType, profileId) => resolveOrchestratorBrainState(preloadedNodes, taskType, profileId),
   onJobFinished: (job) => {
     if (chatMediaVault.getPolicy().deleteAfterAiRead && Array.isArray(job?.attachments) && job.attachments.length > 0) {
       const ids = job.attachments.map((a) => a?.id).filter(Boolean);

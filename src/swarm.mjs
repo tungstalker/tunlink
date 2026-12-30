@@ -170,7 +170,10 @@ import {
   buildAuthOtpPromptBlock,
   buildWorklogIncidentPromptBlock,
   dedupeAndPruneEmptyConversations,
-  detectRelatedProjectForConversation
+  detectRelatedProjectForConversation,
+  classifyChatIntent,
+  resolvePreferredBrainLead,
+  formatLiveSwarmStatusReply
 } from './orchestrator/index.mjs';
 import { stripBrainUpdateDirectives } from './brain-evolver.mjs';
 
@@ -235,7 +238,7 @@ function saveJsonArray(filePath, arr, max = 120) {
 }
 
 export class SwarmOrchestrator {
-  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, centralMemory = null, centralMemoryProfiles = null, brainHub = null, brainVault = null, brainEvolverFn = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null, projectReplicaManager = null, projectContextManager = null, remoteEngineRegistry = null }) {
+  constructor({ dataDir = DATA_DIR, getConfig, getLinkedNodes, getKnownPeer = null, resolveTarget, peerAuthHeaders, peerFetch = null, switchNodeModel = null, aiPool = null, cloudHub = null, ecosystem = null, modelLab = null, modelCatalog = null, swarmAlliance = null, onJobFinished = null, callMeshExternalApi = null, callMeshGenerateImage = null, runAndroidGemini = null, resolveChatAttachmentImages = null, matrix = null, worklog = null, workflowEngine = null, localAiSkills = null, feedbackForum = null, authAssist = null, readAccountOtpFn = null, browserAgent = null, cliAutoPilot = null, getVmClusterOverview = null, runVmClusterOperation = null, getToolsStatus = null, obsidianVault = null, learningSignals = null, localMemory = null, centralMemory = null, centralMemoryProfiles = null, brainHub = null, brainVault = null, brainEvolverFn = null, loraTrainer = null, helpRequests = null, pouw = null, hostSensor = null, taskLeaseManager = null, loopBreaker = null, localRuntimeSwitcher = null, projectReplicaManager = null, projectContextManager = null, remoteEngineRegistry = null, resolveOrchestratorBrain = null }) {
     this.dataDir = dataDir || DATA_DIR;
     this.chatPath = path.join(this.dataDir, 'chat.messages.json');
     this.conversationsPath = path.join(this.dataDir, 'chat.conversations.json');
@@ -290,6 +293,7 @@ export class SwarmOrchestrator {
     this.projectReplicaManager = projectReplicaManager;
     this.projectContextManager = projectContextManager;
     this.remoteEngineRegistry = remoteEngineRegistry || null;
+    this.resolveOrchestratorBrain = typeof resolveOrchestratorBrain === 'function' ? resolveOrchestratorBrain : null;
     this.swarmPeerHealer = null;
     this.breakers = getSharedCircuitBreakers();
     this.telemetry = getSharedTelemetry();
@@ -1964,7 +1968,7 @@ export class SwarmOrchestrator {
     return list.slice(-limit);
   }
 
-  getActiveContextMessages(conversationId = '', { excludeJobId = '', limit = 0 } = {}) {
+  getActiveContextMessages(conversationId = '', { excludeJobId = '', excludeMessageId = '', limit = 0 } = {}) {
     const targetConvId = conversationId || DEFAULT_CONVERSATION_ID;
     const conv = this.conversations.find((c) => c.id === targetConvId) || null;
     const clearedMs = conv?.contextClearedAt ? (Date.parse(conv.contextClearedAt) || 0) : 0;
@@ -1972,8 +1976,10 @@ export class SwarmOrchestrator {
       if (!m) return false;
       if ((m.conversationId || DEFAULT_CONVERSATION_ID) !== targetConvId) return false;
       if (excludeJobId && m.jobId === excludeJobId) return false;
+      if (excludeMessageId && m.id === excludeMessageId) return false;
       if (m.role !== 'user' && m.role !== 'assistant') return false;
-      if (m.meta?.status === 'error' || m.meta?.kind === 'context-reset') return false;
+      if (m.meta?.status === 'error' || m.meta?.status === 'cancelled' || m.meta?.kind === 'context-reset') return false;
+      if (/0\/0\s*bước/i.test(String(m.text || ''))) return false;
       if (clearedMs > 0) {
         const ts = Date.parse(m.createdAt || m.updatedAt || 0) || 0;
         if (ts > 0 && ts <= clearedMs) return false;
@@ -6317,7 +6323,72 @@ export class SwarmOrchestrator {
     const nodes = hasSwarms
       ? allNodes.filter((n) => n && isNodeInSwarm(cfg, n.nodeId, targetSwarmId, { includeKnownPeers: true }))
       : allNodes;
-    const roster = buildAiRoster(nodes);
+    const roster = buildAiRoster(nodes, { activeWorkByNode: this.activeWorkByNode });
+    const resolvedProfileSlugEarly = normalizeProfileSlug(profileSlug || memoryProfile || 'default') || 'default';
+    const activeBrainState = this.resolveOrchestratorBrain
+      ? await this.resolveOrchestratorBrain(nodes, 'general', resolvedProfileSlugEarly).catch(() => null)
+      : null;
+    const chatIntent = classifyChatIntent(rawText, {
+      mode,
+      hasAttachments: cleanAttachments.length > 0,
+      projectId
+    });
+
+    // Fast-path: live Swarm status query answers immediately without creating a 0/0 step DAG job!
+    if (chatIntent.kind === 'swarm_status' && cleanAttachments.length === 0) {
+      let sHostId = hostNodeId || '';
+      let sProjectId = projectId || '';
+      let sProjectShort = '';
+      let sNodeName = '';
+      if (projectId) {
+        const searchNodes = allNodes.length > 0 ? allNodes : roster;
+        for (const n of searchNodes) {
+          const found = (n.projects || []).find((p) => p.id === projectId || p.name === projectId);
+          if (found && (!hostNodeId || hostNodeId === n.nodeId)) {
+            sHostId = n.nodeId;
+            sProjectId = found.id;
+            sNodeName = n.nodeName || '';
+            sProjectShort = found.name || found.id;
+            break;
+          }
+        }
+      }
+      const statusConv = this.resolveOrCreateConversation({
+        conversationId,
+        hostNodeId: sHostId,
+        projectId: sProjectId,
+        projectName: sProjectShort,
+        nodeName: sNodeName,
+        profileSlug: resolvedProfileSlugEarly,
+        profileId: resolvedProfileSlugEarly
+      });
+      const userMsg = this.appendChat({
+        conversationId: statusConv.id,
+        profileSlug: resolvedProfileSlugEarly,
+        role: 'user',
+        sender,
+        text: displayText,
+        meta: { mode, kind: 'swarm-status-query', hostNodeId: sHostId, projectId: sProjectId, swarmId: targetSwarmId, profileSlug: resolvedProfileSlugEarly }
+      });
+      const activeJobsNow = (this.jobs || []).filter((j) => ['planning', 'running', 'reviewing', 'syncing', 'verifying'].includes(j?.status));
+      const statusReply = formatLiveSwarmStatusReply({
+        roster,
+        matrixSnapshot: this.matrix?.getSnapshot?.() || null,
+        activeJobs: activeJobsNow,
+        orchestratorBrain: activeBrainState?.resolved || null
+      });
+      const assistantMsg = this.appendChat({
+        conversationId: statusConv.id,
+        profileSlug: resolvedProfileSlugEarly,
+        role: 'assistant',
+        sender: '🧭 TunLink Live Swarm',
+        text: statusReply,
+        meta: { status: 'done', kind: 'swarm-status-live' }
+      });
+      this.scheduleAutoTitleConversation(statusConv.id, { leadAi: null, roster });
+      return { ok: true, userMsg, assistantMsg, job: null, conversation: statusConv };
+    }
+
     const previewProjectKey = (hostNodeId && projectId) ? makeWorkspaceKey(hostNodeId, projectId) : '__global__';
     const previewWf = this.workflowEngine
       ? this.workflowEngine.getProfile(previewProjectKey)
@@ -6349,13 +6420,36 @@ export class SwarmOrchestrator {
     if (smart.visionUnavailable && !smart.leadAi) {
       throw new Error(smart.reason || VISION_MODEL_MISSING_HINT);
     }
-    const chosenLead = smart.leadAi || this.pickDefaultLeadAi(roster, effectivePreferred);
+    const skipBrainOverride = Boolean(
+      explicitPin ||
+      smart.intent?.wantsImageGen ||
+      smart.intent?.wantsAndroidGemini ||
+      smart.intent?.wantsWebAi ||
+      smart.intent?.explicitCli ||
+      smart.intent?.wantsOnlineModel ||
+      smart.intent?.wantsStrata ||
+      resolvedImageParts.length > 0
+    );
+    const brainPick = !skipBrainOverride
+      ? resolvePreferredBrainLead({
+          orchestratorBrain: activeBrainState?.resolved || null,
+          roster,
+          explicitPin,
+          preferredLead: candidatePreferred,
+          needsVision: resolvedImageParts.length > 0
+        })
+      : { leadAi: null, reason: '', isBrain: false };
+    const usingOrchestratorBrain = Boolean(brainPick?.isBrain && brainPick?.leadAi);
+    const chosenLead = usingOrchestratorBrain
+      ? brainPick.leadAi
+      : (smart.leadAi || this.pickDefaultLeadAi(roster, effectivePreferred));
     if (!chosenLead) {
       throw new Error('Chưa có máy nào đang bật Local AI (Ollama), External API Pool hoặc AI CLI. Hãy bật Ollama hoặc thêm API Key!');
     }
     const chosenNodeMeta = roster.find((r) => r.nodeId === chosenLead.nodeId);
     if (
       !explicitPin &&
+      !usingOrchestratorBrain &&
       chosenLead.engine === 'local-ai' &&
       chosenNodeMeta?.preferredLocalEngine === 'strata' &&
       chosenNodeMeta?.strataAvailable &&
@@ -6384,9 +6478,9 @@ export class SwarmOrchestrator {
     }
 
     // Dynamic Task-Based Model Auto-Switching / Benchmark-Driven Rotation for Local AI!
-    // Skip auto-switching whenever the user explicitly pinned a specific node/engine/model.
+    // Skip auto-switching whenever the user explicitly pinned a model or Orchestrator Brain is active.
     let autoSwitchNote = '';
-    if (chosenLead.engine === 'local-ai' && !explicitPin && this.getConfig()?.autoModelSwitch !== false && this.switchNodeModel) {
+    if (chosenLead.engine === 'local-ai' && !explicitPin && !usingOrchestratorBrain && this.getConfig()?.autoModelSwitch !== false && this.switchNodeModel) {
       let targetNodeId = chosenLead.nodeId;
       let targetNodeName = chosenLead.nodeName;
       let targetModel = chosenLead.model;
@@ -6467,7 +6561,10 @@ export class SwarmOrchestrator {
         }
       }
     }
-    const finalRoutingReason = `${smart.reason}${autoSwitchNote}`;
+    const finalRoutingReason = `${usingOrchestratorBrain ? brainPick.reason : smart.reason}${autoSwitchNote}`;
+    const effectiveMode = (mode === 'direct' || (chatIntent.shouldSkipPlanner && !smart.intent?.wantsImageGen && !smart.intent?.wantsAndroidGemini))
+      ? 'direct'
+      : mode;
 
     let resolvedHostId = hostNodeId || '';
     let resolvedProjectId = projectId || '';
@@ -6566,7 +6663,7 @@ export class SwarmOrchestrator {
 
     const wfStages = [
       { id: 'intake', label: 'Tiếp nhận', status: 'done' },
-      { id: 'plan', label: 'Lập kế hoạch DAG', status: mode === 'direct' ? 'skipped' : 'pending' },
+      { id: 'plan', label: 'Lập kế hoạch DAG', status: effectiveMode === 'direct' ? 'skipped' : 'pending' },
       { id: 'execute', label: 'Thực thi các Wave', status: 'pending' },
       ...(wfMerged.autoReviewStage ? [{ id: 'review', label: 'Review kiểm tra', status: 'pending' }] : []),
       { id: 'sync', label: 'Đồng bộ file', status: 'pending' },
@@ -6579,7 +6676,8 @@ export class SwarmOrchestrator {
       swarmId: targetSwarmId,
       memoryProfile: cleanMemoryProfile,
       conversationId: activeConvId,
-      mode,
+      userMessageId: userMsg?.id || '',
+      mode: effectiveMode,
       explicitPin: Boolean(explicitPin),
       sender,
       instruction: cleanText,
@@ -6622,7 +6720,7 @@ export class SwarmOrchestrator {
       allianceReport: null,
       callback: callback && typeof callback === 'object' ? { ...callback } : null,
       reviewSummary: '',
-      status: mode === 'direct' ? 'running' : 'planning',
+      status: effectiveMode === 'direct' ? 'running' : 'planning',
       planSummary: '',
       subtasks: [],
       appliedFiles: [],
@@ -6642,8 +6740,8 @@ export class SwarmOrchestrator {
       conversationId: activeConvId,
       profileSlug: resolvedProfileSlug,
       role: 'assistant',
-      sender: `🧠 ${chosenLead.nodeName} (${chosenLead.engine === 'local-ai' ? chosenLead.model : chosenLead.engine})`,
-      text: mode === 'direct'
+      sender: `🧠 ${chosenLead.nodeName} (${['local-ai', 'splash', 'omlx', 'strata', 'basalt', 'magnitude'].includes(chosenLead.engine) ? chosenLead.model : chosenLead.engine})`,
+      text: effectiveMode === 'direct'
         ? `🧭 *${finalRoutingReason}*\n⏳ Đang suy nghĩ...`
         : `🧭 **Tự điều phối (${job.workflow.presetName}):** ${finalRoutingReason}\n🧠 Đang phân tích yêu cầu và lập đồ thị công việc (DAG) tối ưu phần cứng...`,
       jobId,
@@ -7036,7 +7134,7 @@ export class SwarmOrchestrator {
       }
 
       const targetConvId = job.conversationId || DEFAULT_CONVERSATION_ID;
-      const recentContext = this.getActiveContextMessages(targetConvId, { excludeJobId: job.id, limit: historyWindow })
+      const recentContext = this.getActiveContextMessages(targetConvId, { excludeJobId: job.id, excludeMessageId: job.userMessageId || '', limit: historyWindow })
         .map((m) => ({ role: m.role, content: String(m.text || '').slice(0, 4000) }));
 
       const cloudHint = this.cloudHub
@@ -7136,7 +7234,7 @@ export class SwarmOrchestrator {
       if (!directMemoryInjected && directSystemPrompt.includes('<shared_memory>')) {
         directMemoryInjected = true;
       }
-      const isLocalLead = job.leadAi.engine === 'local-ai' || job.leadAi.engine === 'strata' || job.leadAi.engine === 'basalt' || job.leadAi.engine === 'magnitude';
+      const isLocalLead = ['local-ai', 'strata', 'basalt', 'magnitude', 'splash', 'omlx'].includes(job.leadAi.engine);
       let res = null;
       let directErr = null;
 
@@ -7953,7 +8051,7 @@ export class SwarmOrchestrator {
     ].join('\n');
 
     const targetConvId = job.conversationId || DEFAULT_CONVERSATION_ID;
-    const recentTurns = this.getActiveContextMessages(targetConvId, { excludeJobId: job.id, limit: Math.min(10, historyWindow) })
+    const recentTurns = this.getActiveContextMessages(targetConvId, { excludeJobId: job.id, excludeMessageId: job.userMessageId || '', limit: Math.min(10, historyWindow) })
       .map((m) => `${m.role === 'user' ? 'User' : 'AI'} (${m.sender}): ${String(m.text || '').replace(/\s+/g, ' ').slice(0, 320)}`);
 
     const catalogHint = this.modelCatalog && typeof this.modelCatalog.getPromptSummaryForAgents === 'function'

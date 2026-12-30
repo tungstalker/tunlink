@@ -751,9 +751,42 @@ function selectSmartComputeStrategyCore({
   const activeWebChannels = (poolState?.webAiChannels || []).filter((w) => w.enabled);
   const desktopNodes = roster.filter((r) => r.deviceType !== 'mobile' && r.platform !== 'android');
   const breakers = getSharedCircuitBreakers();
+  const getLocalPrimaryEngineModel = (r) => {
+    if (!r) return { engine: 'local-ai', model: '' };
+    if (Array.isArray(r.splashModels) && r.splashModels.length > 0 && (r.splashAvailable || r.platform === 'darwin')) {
+      return { engine: 'splash', model: r.splashModels[0] };
+    }
+    if (Array.isArray(r.omlxModels) && r.omlxModels.length > 0 && (r.omlxAvailable || r.platform === 'darwin')) {
+      return { engine: 'omlx', model: r.omlxModels[0] };
+    }
+    if (r.ollamaAvailable && Array.isArray(r.models) && r.models.length > 0) {
+      return { engine: 'local-ai', model: r.activeModel || r.models[0] };
+    }
+    return { engine: 'local-ai', model: r.activeModel || r.models?.[0] || '' };
+  };
+  const estimateLocalTierScore = (r) => {
+    const { model } = getLocalPrimaryEngineModel(r);
+    const raw = String(model || '').toLowerCase();
+    const pm = raw.match(/(\d+(?:\.\d+)?)\s*b(?:\b|[-_:])/);
+    let score = pm ? Math.min(200, Math.round(Number(pm[1]) * 3)) : 10;
+    if (/qwen4|deepseek-r1|r1-distill|gpt-oss/.test(raw)) score += 35;
+    else if (/qwen3|llama-?3\.3|gemma-?3|mistral-large/.test(raw)) score += 20;
+    else if (/qwen2\.5|llama-?3\.2|coder/.test(raw)) score += 10;
+    if (/\ba3b\b|moe/.test(raw)) score += 10;
+    return score;
+  };
   const localCandidates = desktopNodes
-    .filter((r) => String(r.preferredLocalEngine || 'auto').toLowerCase() !== 'none' && r.ollamaAvailable && (r.models?.length || 0) > 0)
-    .filter((r) => breakers.state(nodeEngineKey(r.nodeId, 'local-ai')).state !== 'open');
+    .filter((r) => {
+      if (String(r.preferredLocalEngine || 'auto').toLowerCase() === 'none') return false;
+      const hasOllama = Boolean(r.ollamaAvailable && (r.models?.length || 0) > 0);
+      const hasSplash = Boolean((r.splashAvailable || r.platform === 'darwin') && (r.splashModels?.length || 0) > 0);
+      const hasOmlx = Boolean((r.omlxAvailable || r.platform === 'darwin') && (r.omlxModels?.length || 0) > 0);
+      return hasOllama || hasSplash || hasOmlx;
+    })
+    .filter((r) => {
+      const prim = getLocalPrimaryEngineModel(r);
+      return breakers.state(nodeEngineKey(r.nodeId, prim.engine)).state !== 'open';
+    });
   const useCapabilityRouting = isCapabilityRoutingEnabled();
   // Instruction-only heaviness so we can rank nodes before picking bestLocal.
   const preHeaviness = assessTaskHeaviness(instruction, {
@@ -773,7 +806,7 @@ function selectSmartComputeStrategyCore({
     : [];
   const ollamaNodes = capabilityRankedLocal.length > 0
     ? capabilityRankedLocal
-    : localCandidates.sort((a, b) => (b.vramGb || 0) - (a.vramGb || 0));
+    : [...localCandidates].sort((a, b) => (estimateLocalTierScore(b) - estimateLocalTierScore(a)) || ((b.vramGb || 0) - (a.vramGb || 0)));
   const cliNodes = desktopNodes.filter((r) => (r.clis?.length || 0) > 0);
   const selfNode = desktopNodes.find((r) => r.isSelf) || desktopNodes[0] || roster[0];
   const strataProviders = activeApis.filter((p) => p.provider === 'strata');
@@ -1219,6 +1252,7 @@ function selectSmartComputeStrategyCore({
       }
     }
     if (bestLocal && localStrong) {
+      const prim = getLocalPrimaryEngineModel(bestLocal);
       return {
         intent,
         heaviness,
@@ -1226,11 +1260,11 @@ function selectSmartComputeStrategyCore({
         leadAi: {
           nodeId: bestLocal.nodeId,
           nodeName: bestLocal.nodeName,
-          engine: 'local-ai',
-          model: bestLocal.activeModel || bestLocal.models[0]
+          engine: prim.engine,
+          model: prim.model
         },
-        reason: `Ưu tiên Local AI GPU (${bestLocal.nodeName} • ${bestLocal.activeModel || bestLocal.models[0]}, ${bestLocal.vramGb}GB VRAM) miễn phí & sẵn sàng`,
-        recommendedWorkerEngine: 'local-ai'
+        reason: `Ưu tiên Local AI (${bestLocal.nodeName} • ${prim.model}${bestLocal.vramGb ? `, ${bestLocal.vramGb}GB VRAM` : ''}) miễn phí & sẵn sàng`,
+        recommendedWorkerEngine: prim.engine
       };
     }
   }
@@ -1274,8 +1308,9 @@ function selectSmartComputeStrategyCore({
     }
   }
 
-  // Case 3: Local GPU Ollama available -> default fast, zero-cost Local AI!
+  // Case 3: Local GPU / Apple Silicon engine available -> default fast, zero-cost Local AI!
   if (bestLocal) {
+    const prim = getLocalPrimaryEngineModel(bestLocal);
     return {
       intent,
       heaviness,
@@ -1283,13 +1318,13 @@ function selectSmartComputeStrategyCore({
       leadAi: {
         nodeId: bestLocal.nodeId,
         nodeName: bestLocal.nodeName,
-        engine: 'local-ai',
-        model: bestLocal.activeModel || bestLocal.models[0]
+        engine: prim.engine,
+        model: prim.model
       },
       reason: localStrong
-        ? `Dùng Local AI miễn phí & nhanh trên ${bestLocal.nodeName} (${bestLocal.activeModel || bestLocal.models[0]})`
-        : `Dùng Local AI trên ${bestLocal.nodeName} (${bestLocal.activeModel || bestLocal.models[0]})${activeApis.length > 0 ? ' — sẵn sàng chuyển External API khi cần' : ''}`,
-      recommendedWorkerEngine: activeApis.length > 0 && intent.isLongOrComplex ? 'external-api' : 'local-ai'
+        ? `Dùng Local AI miễn phí & nhanh trên ${bestLocal.nodeName} (${prim.model})`
+        : `Dùng Local AI trên ${bestLocal.nodeName} (${prim.model})${activeApis.length > 0 ? ' — sẵn sàng chuyển External API khi cần' : ''}`,
+      recommendedWorkerEngine: activeApis.length > 0 && intent.isLongOrComplex ? 'external-api' : prim.engine
     };
   }
 

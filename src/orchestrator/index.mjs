@@ -86,3 +86,9 @@ export {
   detectRelatedProjectForConversation,
   formatRelativeShortTime
 } from './chat-lifecycle-helpers.mjs';
+
+export {
+  classifyChatIntent,
+  resolvePreferredBrainLead,
+  formatLiveSwarmStatusReply
+} from './chat-intent-router.mjs';
