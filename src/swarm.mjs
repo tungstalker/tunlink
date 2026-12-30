@@ -3713,10 +3713,12 @@ export class SwarmOrchestrator {
       }
       const safeAlt = String(promptText || 'Generated Media').replace(/[\[\]\r\n]/g, ' ').slice(0, 80);
       const isVideoOut = Boolean(res.mimeType?.startsWith('video/') || /\.(mp4|webm)$/i.test(res.imageUrl || ''));
+      const resBadge = res.resolutionBadge && !isVideoOut ? ` • ${res.resolutionBadge}` : '';
+      const dimsLabel = res.width && res.height ? ` • ${res.width}×${res.height}` : '';
       const replyText = res.imageUrl
         ? (isVideoOut
-          ? `🎬 **Đã tạo video thành công** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'video'}\`${res.servedByNodeName ? ` qua **${res.servedByNodeName}**` : ''}):\n\n[Xem/Tải video](${res.imageUrl})${res.revisedPrompt ? `\n\n> ${res.revisedPrompt}` : ''}`
-          : `🎨 **Đã tạo ảnh thành công** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'image'}\`${res.servedByNodeName ? ` qua **${res.servedByNodeName}**` : ''}):\n\n![${safeAlt}](${res.imageUrl})${res.revisedPrompt ? `\n\n> ${res.revisedPrompt}` : ''}`)
+          ? `🎬 **Đã tạo video thành công** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'video'}\`${dimsLabel}${res.servedByNodeName ? ` qua **${res.servedByNodeName}**` : ''}):\n\n[Xem/Tải video](${res.imageUrl})${res.revisedPrompt ? `\n\n> ${res.revisedPrompt}` : ''}`
+          : `🎨 **Đã tạo ảnh thành công** (${res.providerName || res.channelName || res.mode} • \`${res.model || 'image'}\`${dimsLabel}${resBadge}${res.servedByNodeName ? ` qua **${res.servedByNodeName}**` : ''}):\n\n![${safeAlt}](${res.imageUrl})${res.revisedPrompt ? `\n\n> ${res.revisedPrompt}` : ''}`)
         : (res.reply || '🎨 Đã chuyển yêu cầu tạo ảnh sang kênh Web.');
       return {
         ok: true,

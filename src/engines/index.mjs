@@ -41,3 +41,19 @@ export {
   parseX86SimOutput,
   createMobileRunnerAdapter
 } from './mobile-runner-adapter.mjs';
+export {
+  DEFAULT_UPSCALE_MODELS,
+  classifyResolutionBadge,
+  normalizeResolutionTier,
+  parseMediaResolutionAndAspect,
+  readImageDimensionsFromBuffer,
+  computeTargetDimsFromSource,
+  findInstalledUpscaleModel,
+  appendUpscaleNodesToWorkflow,
+  buildStandaloneUpscaleWorkflow,
+  buildWan22I2vWorkflow,
+  resolveFfmpegBinary,
+  upscaleImageCpuSafe,
+  transcodeVideoBrowserSafe,
+  planDualGpuMediaExecution
+} from './media-pipeline.mjs';

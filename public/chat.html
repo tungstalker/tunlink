@@ -1979,9 +1979,42 @@
       }
     })();
   </script>
-  <div id="chat-media-lightbox" class="chat-lightbox hidden" onclick="closeChatMediaLightbox()">
-    <button type="button" class="chat-lightbox-close" aria-label="Đóng">✕</button>
-    <img id="chat-media-lightbox-img" src="" alt="" onclick="event.stopPropagation()" />
+  <div id="chat-media-lightbox" class="chat-lightbox hidden" role="dialog" aria-modal="true" aria-label="Xem ảnh / video toàn màn hình" onclick="closeChatMediaLightbox()">
+    <div class="lb-shell" onclick="event.stopPropagation()">
+      <div class="lb-topbar">
+        <div class="lb-meta">
+          <strong id="lb-title" class="lb-title">Media</strong>
+          <span id="lb-meta-dims" class="lb-dims">—</span>
+          <span id="lb-meta-tier" class="lb-badge-tier hidden">1K</span>
+        </div>
+        <div class="lb-zoom-controls">
+          <button type="button" id="lb-zoom-out" class="lb-btn" onclick="stepChatLightboxZoom(-0.25)" title="Thu nhỏ">−</button>
+          <span id="lb-zoom-pct" class="lb-zoom-pct">Fit</span>
+          <button type="button" id="lb-zoom-in" class="lb-btn" onclick="stepChatLightboxZoom(0.25)" title="Phóng to">+</button>
+          <button type="button" id="lb-zoom-fit" class="lb-btn" onclick="setChatLightboxZoomMode('fit')" title="Vừa màn hình">Fit</button>
+          <button type="button" id="lb-zoom-100" class="lb-btn" onclick="setChatLightboxZoomMode('100')" title="Kích thước gốc 100%">100%</button>
+          <button type="button" class="lb-btn lb-close-btn" onclick="closeChatMediaLightbox()" aria-label="Đóng">✕</button>
+        </div>
+      </div>
+      <div id="chat-media-lightbox-stage" class="lb-stage">
+        <img id="chat-media-lightbox-img" class="lb-media-img" src="" alt="" />
+        <video id="chat-media-lightbox-video" class="lb-media-video hidden" src="" controls playsinline></video>
+      </div>
+      <div id="chat-media-lightbox-actions" class="lb-actions">
+        <div class="lb-action-group">
+          <a id="lb-btn-download" class="lb-btn lb-btn-primary" href="#" download>⬇️ Tải ảnh gốc</a>
+          <a id="lb-btn-newtab" class="lb-btn" href="#" target="_blank" rel="noopener noreferrer">↗ Mở tab mới</a>
+        </div>
+        <div class="lb-action-group" id="lb-image-only-actions">
+          <button type="button" class="lb-btn lb-btn-upscale" data-lb-upscale="2K" onclick="triggerChatLightboxUpscale('2K', this)">✨ Upscale 2K</button>
+          <button type="button" class="lb-btn lb-btn-upscale" data-lb-upscale="4K" onclick="triggerChatLightboxUpscale('4K', this)">✨ Upscale 4K</button>
+          <button type="button" class="lb-btn lb-btn-upscale" data-lb-upscale="8K" onclick="triggerChatLightboxUpscale('8K', this)">✨ Upscale 8K</button>
+          <input type="text" id="lb-i2v-prompt" class="lb-i2v-input" placeholder="Chuyển động I2V tùy chọn (vd: camera pan chậm)..." />
+          <button type="button" id="lb-btn-i2v" class="lb-btn lb-btn-i2v" onclick="triggerChatLightboxI2v(this)">🎬 Tạo Video (I2V)</button>
+        </div>
+      </div>
+      <div id="lb-action-status" class="lb-status hidden" aria-live="polite"></div>
+    </div>
   </div>
   <script src="/chat-global-header.js"></script>
   <script src="/quick-help.js"></script>

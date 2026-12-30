@@ -2307,9 +2307,36 @@ function renderInlineMarkdown(escapedText) {
   let out = escapedText;
   out = out.replace(/`([^`]+)`/g, '<code class="md-inline-code">$1</code>');
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  // Inline MP4/WebM video player from ComfyUI / Wan 2.2
+  out = out.replace(
+    /!?\[([^\]]*)\]\(((?:\/api\/ai-pool\/images\/[^\s)]+|\/api\/chat\/attachments\/[^\s)]+|https?:\/\/[^\s)]+)\.(?:mp4|webm)(?:\?[^\s)]*)?)\)/gi,
+    (_, label, url) => `
+      <figure class="md-video-wrap">
+        <video class="md-video-player" src="${url}" controls playsinline preload="metadata"></video>
+        <div class="md-media-actions">
+          <button type="button" class="md-media-btn" onclick="openChatMediaLightbox('${url}', '${label}', { kind: 'video' })">🔍 Phóng to</button>
+          <a class="md-media-btn" href="${url}" download>⬇️ Tải video</a>
+          <a class="md-media-btn" href="${url}" target="_blank" rel="noopener noreferrer">↗ Tab mới</a>
+        </div>
+        ${label ? `<figcaption class="md-img-cap">${label}</figcaption>` : ''}
+      </figure>`
+  );
+  // Crisp inline images with zoom-in Lightbox + Upscale 2K/4K/8K + I2V mini-bar
   out = out.replace(
     /!\[([^\]]*)\]\(((?:\/api\/ai-pool\/images\/[^\s)]+|\/api\/chat\/attachments\/[^\s)]+|https?:\/\/[^\s)]+))\)/g,
-    '<figure class="md-img-wrap"><a href="$2" target="_blank" rel="noopener noreferrer"><img class="md-img" src="$2" alt="$1" loading="lazy" /></a><figcaption class="md-img-cap">$1</figcaption></figure>'
+    (_, alt, url) => `
+      <figure class="md-img-wrap">
+        <img class="md-img" src="${url}" alt="${alt}" loading="lazy" onclick="openChatMediaLightbox('${url}', '${alt}')" />
+        <div class="md-media-actions">
+          <a class="md-media-btn" href="${url}" download>⬇️ Tải</a>
+          <a class="md-media-btn" href="${url}" target="_blank" rel="noopener noreferrer">↗ Tab mới</a>
+          <button type="button" class="md-media-btn is-upscale" onclick="triggerChatMediaUpscale('${url}', '2K', this)">✨ 2K</button>
+          <button type="button" class="md-media-btn is-upscale" onclick="triggerChatMediaUpscale('${url}', '4K', this)">✨ 4K</button>
+          <button type="button" class="md-media-btn is-upscale" onclick="triggerChatMediaUpscale('${url}', '8K', this)">✨ 8K</button>
+          <button type="button" class="md-media-btn is-i2v" onclick="triggerChatMediaAnimateI2v('${url}', '', this)">🎬 I2V</button>
+        </div>
+        ${alt ? `<figcaption class="md-img-cap">${alt}</figcaption>` : ''}
+      </figure>`
   );
   out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a class="md-link" href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
   return out;
@@ -3946,20 +3973,235 @@ const chatInput = document.getElementById('chat-input');
 let pendingChatAttachments = [];
 let uploadingChatMediaCount = 0;
 
-window.openChatMediaLightbox = function (url, alt = '') {
+let chatLightboxState = { url: '', alt: '', kind: 'image', zoomMode: 'fit', zoomScale: 1 };
+
+function classifyLightboxResolutionTier(w = 0, h = 0) {
+  const maxDim = Math.max(Number(w) || 0, Number(h) || 0);
+  if (maxDim >= 7000) return '8K';
+  if (maxDim >= 3400) return '4K';
+  if (maxDim >= 1900) return '2K';
+  return '1K';
+}
+
+function applyChatLightboxZoom() {
+  const img = document.getElementById('chat-media-lightbox-img');
+  const pctEl = document.getElementById('lb-zoom-pct');
+  if (!img) return;
+  if (chatLightboxState.zoomMode === 'fit') {
+    img.classList.remove('is-zoomed');
+    img.style.transform = '';
+    if (pctEl) pctEl.textContent = 'Fit';
+    return;
+  }
+  img.classList.add('is-zoomed');
+  const scale = Math.max(0.25, Math.min(5, Number(chatLightboxState.zoomScale) || 1));
+  chatLightboxState.zoomScale = scale;
+  img.style.transform = `scale(${scale})`;
+  if (pctEl) pctEl.textContent = `${Math.round(scale * 100)}%`;
+}
+
+window.setChatLightboxZoomMode = function (mode = 'fit') {
+  chatLightboxState.zoomMode = mode === '100' ? 'custom' : 'fit';
+  if (mode === '100') chatLightboxState.zoomScale = 1;
+  applyChatLightboxZoom();
+};
+
+window.stepChatLightboxZoom = function (delta = 0.25) {
+  if (chatLightboxState.kind === 'video') return;
+  if (chatLightboxState.zoomMode === 'fit') {
+    chatLightboxState.zoomMode = 'custom';
+    chatLightboxState.zoomScale = 1 + delta;
+  } else {
+    chatLightboxState.zoomScale = Math.max(0.25, Math.min(5, chatLightboxState.zoomScale + delta));
+  }
+  applyChatLightboxZoom();
+};
+
+function updateLightboxStatus(msg = '') {
+  const el = document.getElementById('lb-action-status');
+  if (!el) return;
+  if (!msg) {
+    el.classList.add('hidden');
+    el.textContent = '';
+  } else {
+    el.classList.remove('hidden');
+    el.textContent = msg;
+  }
+}
+
+window.openChatMediaLightbox = function (url, alt = '', opts = {}) {
   const box = document.getElementById('chat-media-lightbox');
   const img = document.getElementById('chat-media-lightbox-img');
+  const vid = document.getElementById('chat-media-lightbox-video');
+  const titleEl = document.getElementById('lb-title');
+  const dimsEl = document.getElementById('lb-meta-dims');
+  const tierEl = document.getElementById('lb-meta-tier');
+  const dlEl = document.getElementById('lb-btn-download');
+  const tabEl = document.getElementById('lb-btn-newtab');
+  const imgOnlyGroup = document.getElementById('lb-image-only-actions');
   if (!box || !img) return;
-  img.src = url;
-  img.alt = alt || '';
+
+  const isVideo = opts?.kind === 'video' || /\.(mp4|webm)(?:\?|$)/i.test(String(url || ''));
+  chatLightboxState = { url: String(url || ''), alt: String(alt || ''), kind: isVideo ? 'video' : 'image', zoomMode: 'fit', zoomScale: 1 };
+
+  if (titleEl) titleEl.textContent = alt || (isVideo ? 'Video' : 'Hình ảnh');
+  if (dimsEl) dimsEl.textContent = 'Đang đo...';
+  if (tierEl) tierEl.classList.add('hidden');
+  if (dlEl) {
+    dlEl.href = url;
+    dlEl.textContent = isVideo ? '⬇️ Tải video' : '⬇️ Tải ảnh gốc';
+  }
+  if (tabEl) tabEl.href = url;
+  if (imgOnlyGroup) imgOnlyGroup.classList.toggle('hidden', isVideo);
+  updateLightboxStatus('');
+
+  if (isVideo && vid) {
+    img.classList.add('hidden');
+    img.src = '';
+    vid.classList.remove('hidden');
+    vid.src = url;
+    vid.onloadedmetadata = () => {
+      if (dimsEl) dimsEl.textContent = `${vid.videoWidth} × ${vid.videoHeight}`;
+      if (tierEl) {
+        tierEl.textContent = 'VIDEO';
+        tierEl.className = 'lb-badge-tier';
+        tierEl.classList.remove('hidden');
+      }
+    };
+  } else {
+    if (vid) {
+      vid.pause?.();
+      vid.src = '';
+      vid.classList.add('hidden');
+    }
+    img.classList.remove('hidden');
+    img.onload = () => {
+      const nw = img.naturalWidth || 0;
+      const nh = img.naturalHeight || 0;
+      if (dimsEl) dimsEl.textContent = nw && nh ? `${nw} × ${nh}` : '—';
+      if (tierEl && nw && nh) {
+        const tier = classifyLightboxResolutionTier(nw, nh);
+        tierEl.textContent = tier;
+        tierEl.className = `lb-badge-tier tier-${tier.toLowerCase()}`;
+        tierEl.classList.remove('hidden');
+      }
+    };
+    img.src = url;
+    img.alt = alt || '';
+    applyChatLightboxZoom();
+  }
   box.classList.remove('hidden');
 };
+
 window.closeChatMediaLightbox = function () {
   const box = document.getElementById('chat-media-lightbox');
   const img = document.getElementById('chat-media-lightbox-img');
+  const vid = document.getElementById('chat-media-lightbox-video');
   if (box) box.classList.add('hidden');
-  if (img) img.src = '';
+  if (img) { img.src = ''; img.style.transform = ''; img.classList.remove('is-zoomed'); }
+  if (vid) { vid.pause?.(); vid.src = ''; vid.classList.add('hidden'); }
+  updateLightboxStatus('');
 };
+
+window.triggerChatMediaUpscale = async function (imageUrl, targetResolution = '4K', btnEl = null) {
+  if (!imageUrl) return;
+  const origTxt = btnEl?.textContent || '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = `⏳ ${targetResolution}...`; }
+  updateLightboxStatus(`⏳ Đang upscale ảnh lên ${targetResolution} bằng 4x-UltraSharp...`);
+  showToast(`✨ Đang upscale ảnh lên ${targetResolution}...`);
+  try {
+    const activeProf = typeof getActiveChatMemoryProfile === 'function' ? getActiveChatMemoryProfile() : 'default';
+    const res = await fetch('/api/image-engine/upscale', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
+      body: JSON.stringify({
+        imageUrl,
+        targetResolution,
+        conversationId: activeConversationId || '',
+        profileSlug: activeProf,
+        appendToChat: true
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok || !data.imageUrl) throw new Error(data?.error || `HTTP ${res.status}`);
+    const badge = data.resolutionBadge || targetResolution;
+    const dims = data.width && data.height ? `${data.width}×${data.height}` : badge;
+    updateLightboxStatus(`✅ Upscale ${badge} hoàn tất (${dims}) qua ${data.servedByNodeName || 'ComfyUI'}`);
+    showToast(`✅ Đã upscale ảnh lên ${badge} (${dims})!`);
+    if (document.getElementById('chat-media-lightbox') && !document.getElementById('chat-media-lightbox').classList.contains('hidden')) {
+      window.openChatMediaLightbox(data.imageUrl, `Upscale ${badge} (${dims})`, { kind: 'image' });
+    }
+    if (typeof fetchChatState === 'function') fetchChatState();
+  } catch (err) {
+    updateLightboxStatus(`❌ Upscale ${targetResolution} lỗi: ${err?.message || ''}`);
+    showToast(`❌ Upscale ${targetResolution} thất bại: ${err?.message || ''}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origTxt || `✨ ${targetResolution}`; }
+  }
+};
+
+window.triggerChatMediaAnimateI2v = async function (imageUrl, promptHint = '', btnEl = null) {
+  if (!imageUrl) return;
+  const origTxt = btnEl?.textContent || '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ I2V...'; }
+  updateLightboxStatus('⏳ Đang tạo Video I2V (Wan 2.2 TI2V-5B) từ frame ảnh này...');
+  showToast('🎬 Đang tạo Video (I2V) bằng Wan 2.2 TI2V-5B...');
+  try {
+    const activeProf = typeof getActiveChatMemoryProfile === 'function' ? getActiveChatMemoryProfile() : 'default';
+    const res = await fetch('/api/image-engine/animate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
+      body: JSON.stringify({
+        imageUrl,
+        prompt: String(promptHint || '').trim(),
+        conversationId: activeConversationId || '',
+        profileSlug: activeProf,
+        appendToChat: true
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok || !(data.videoUrl || data.imageUrl)) throw new Error(data?.error || `HTTP ${res.status}`);
+    const videoUrl = data.videoUrl || data.imageUrl;
+    updateLightboxStatus(`✅ Video I2V hoàn tất qua ${data.servedByNodeName || 'ComfyUI'}`);
+    showToast('✅ Đã tạo xong Video I2V (Wan 2.2)!');
+    if (document.getElementById('chat-media-lightbox') && !document.getElementById('chat-media-lightbox').classList.contains('hidden')) {
+      window.openChatMediaLightbox(videoUrl, 'Video I2V (Wan 2.2 TI2V-5B)', { kind: 'video' });
+    }
+    if (typeof fetchChatState === 'function') fetchChatState();
+  } catch (err) {
+    updateLightboxStatus(`❌ I2V lỗi: ${err?.message || ''}`);
+    showToast(`❌ Tạo Video I2V thất bại: ${err?.message || ''}`);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origTxt || '🎬 I2V'; }
+  }
+};
+
+window.triggerChatLightboxUpscale = function (targetResolution, btnEl) {
+  return window.triggerChatMediaUpscale(chatLightboxState.url, targetResolution, btnEl);
+};
+
+window.triggerChatLightboxI2v = function (btnEl) {
+  const inp = document.getElementById('lb-i2v-prompt');
+  return window.triggerChatMediaAnimateI2v(chatLightboxState.url, inp?.value || '', btnEl);
+};
+
+// Escape closes Lightbox; wheel zooms; double-click toggles Fit/100%
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') {
+    const box = document.getElementById('chat-media-lightbox');
+    if (box && !box.classList.contains('hidden')) window.closeChatMediaLightbox();
+  }
+});
+document.getElementById('chat-media-lightbox-stage')?.addEventListener('wheel', (ev) => {
+  if (chatLightboxState.kind === 'video') return;
+  const box = document.getElementById('chat-media-lightbox');
+  if (!box || box.classList.contains('hidden')) return;
+  ev.preventDefault();
+  window.stepChatLightboxZoom(ev.deltaY < 0 ? 0.2 : -0.2);
+}, { passive: false });
+document.getElementById('chat-media-lightbox-img')?.addEventListener('dblclick', () => {
+  window.setChatLightboxZoomMode(chatLightboxState.zoomMode === 'fit' ? '100' : 'fit');
+});
 
 function renderPendingChatAttachments() {
   const bar = document.getElementById('chat-attachments-bar');

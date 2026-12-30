@@ -600,7 +600,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.382';
+let APP_VERSION = '5.25.383';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -2210,8 +2210,9 @@ async function callMeshExternalApi({ messages = [], prompt = '', imageParts = []
 async function callMeshGenerateImage({
   prompt = '',
   model = '',
-  aspectRatio = '1:1',
-  size = '1024x1024',
+  aspectRatio = '',
+  size = '',
+  targetResolution = '',
   providerId = '',
   preferredProvider = '',
   channel = 'auto',
@@ -2221,8 +2222,8 @@ async function callMeshGenerateImage({
   const localState = aiPool.getPublicState();
   const wantChan = String(channel || 'auto').toLowerCase();
   const parseDims = (sz) => {
-    const m = String(sz || '1024x1024').match(/^(\d{3,4})x(\d{3,4})$/i);
-    return m ? { width: Number(m[1]), height: Number(m[2]) } : { width: 1024, height: 1024 };
+    const m = String(sz || '').match(/^(\d{3,4})x(\d{3,4})$/i);
+    return m ? { width: Number(m[1]), height: Number(m[2]) } : { width: 0, height: 0 };
   };
   const { width, height } = parseDims(size);
 
@@ -2251,6 +2252,9 @@ async function callMeshGenerateImage({
           presetId: localPick.presetId || '',
           width,
           height,
+          targetResolution,
+          aspectRatio,
+          dataDir: DATA_DIR,
           translateFn: translateViPromptViaOllama
         });
         const saved = aiPool.saveGeneratedImageBase64({ base64: out.base64, mimeType: out.mimeType || 'image/png' });
@@ -2311,8 +2315,16 @@ async function callMeshGenerateImage({
         const res = await peerFetch(peerResolved, '/api/image-engine/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt, presetId: chosenPreset || model || '', width, height, includeBase64: true }),
-          timeoutMs: 250000
+          body: JSON.stringify({
+            prompt,
+            presetId: chosenPreset || model || '',
+            width,
+            height,
+            targetResolution,
+            aspectRatio,
+            includeBase64: true
+          }),
+          timeoutMs: 360000
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data?.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -14770,6 +14782,9 @@ async function handleRequestInner(req, res) {
       if (!webCtx.ok && (pathname === '/api/gpu/fan' || pathname.startsWith('/api/image-engine/')) && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-node-api', controlDenied: false };
       }
+      if (!webCtx.ok && req.method === 'POST' && (pathname === '/api/image-engine/upscale' || pathname === '/api/image-engine/animate') && isMobileOrLocalAuthorized(req)) {
+        webCtx = { ok: true, isLocal: isLocalRequest(req), authMethod: 'mobile-or-local-media', controlDenied: false };
+      }
       if (!webCtx.ok && ['/api/macos/readiness', '/api/macos/volumes', '/api/macos/autofix', '/api/macos/storage-target', '/api/macos/native-remote', '/api/macos/native-remote/enable'].includes(pathname) && isSwarmPeerAuthorized(req)) {
         webCtx = { ok: true, isLocal: false, authMethod: 'swarm-peer-macos-api', controlDenied: false };
       }
@@ -14877,8 +14892,11 @@ async function handleRequestInner(req, res) {
               prompt: body.prompt || '',
               negativePrompt: body.negativePrompt || '',
               presetId: body.presetId || body.model || '',
-              width: Number(body.width) || 1024,
-              height: Number(body.height) || 1024,
+              width: Number(body.width) || 0,
+              height: Number(body.height) || 0,
+              targetResolution: body.targetResolution || '',
+              aspectRatio: body.aspectRatio || '',
+              dataDir: DATA_DIR,
               steps: body.steps || null,
               cfg: body.cfg ?? null,
               seed: body.seed ?? null,
@@ -14888,6 +14906,29 @@ async function handleRequestInner(req, res) {
           } catch (err) {
             return sendJson(res, 502, { ok: false, error: err.message });
           }
+        }
+        if ((pathname === '/api/image-engine/upscale' || pathname === '/api/image-engine/animate') && req.method === 'POST') {
+          const handled = await dispatchModularRoutes(req, res, {
+            phase: 'auth',
+            pathname,
+            url,
+            sendJson,
+            readJsonBody,
+            config,
+            dataDir: DATA_DIR,
+            generatedImagesDir: GENERATED_IMAGES_DIR,
+            localImageEngine,
+            aiPool,
+            getLinkedNodes,
+            findLinkedTarget,
+            peerFetch,
+            getSwarmHostProxyTarget,
+            translateViPromptViaOllama,
+            swarm,
+            matrix,
+            selectBestComfyMediaWorker
+          });
+          if (handled) return;
         }
       }
 
@@ -14968,6 +15009,13 @@ async function handleRequestInner(req, res) {
         isNodeInSwarm,
         syncNodeSlots,
         aiPool,
+        localImageEngine,
+        generatedImagesDir: GENERATED_IMAGES_DIR,
+        translateViPromptViaOllama,
+        swarm,
+        matrix,
+        selectBestComfyMediaWorker,
+        getSwarmHostProxyTarget,
         localMemory,
         obsidianVault,
         learningSignals,
@@ -28716,8 +28764,11 @@ async function handleRequestInner(req, res) {
             prompt: body.prompt || '',
             negativePrompt: body.negativePrompt || '',
             presetId: body.presetId || body.model || '',
-            width: Number(body.width) || 1024,
-            height: Number(body.height) || 1024,
+            width: Number(body.width) || 0,
+            height: Number(body.height) || 0,
+            targetResolution: body.targetResolution || '',
+            aspectRatio: body.aspectRatio || '',
+            dataDir: DATA_DIR,
             steps: body.steps || null,
             cfg: body.cfg ?? null,
             seed: body.seed ?? null,

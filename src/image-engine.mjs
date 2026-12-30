@@ -5,6 +5,19 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { OS_DISK_HARD_CAP_PERCENT } from './disk-watch.mjs';
 import { buildMacExecEnv, stripMacQuarantine, detectMacMetalCapability } from './macos-node.mjs';
+import {
+  classifyResolutionBadge,
+  parseMediaResolutionAndAspect,
+  readImageDimensionsFromBuffer,
+  computeTargetDimsFromSource,
+  findInstalledUpscaleModel,
+  appendUpscaleNodesToWorkflow,
+  buildStandaloneUpscaleWorkflow,
+  buildWan22I2vWorkflow,
+  upscaleImageCpuSafe,
+  transcodeVideoBrowserSafe,
+  planDualGpuMediaExecution
+} from './engines/index.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -410,6 +423,7 @@ export function buildExtraModelPathsYaml(paths) {
     '  clip: text_encoders',
     '  vae: vae',
     '  loras: loras',
+    '  upscale_models: upscale_models',
     ''
   ].join('\n');
 }
@@ -475,11 +489,20 @@ export function buildComfyWorkflow({
   steps = null,
   cfg = null,
   seed = null,
-  filenamePrefix = 'tunlink'
+  filenamePrefix = 'tunlink',
+  upscaleModelName = '',
+  targetWidth = 0,
+  targetHeight = 0,
+  inputImageName = '',
+  length = 49,
+  fps = 24
 } = {}) {
   const preset = getImageModelPreset(presetId) || IMAGE_MODEL_PRESETS[0];
   const w = Math.max(256, Math.min(2048, Math.round(Number(width) / 16) * 16 || 1024));
   const h = Math.max(256, Math.min(2048, Math.round(Number(height) / 16) * 16 || 1024));
+  const tgtW = Number(targetWidth) || 0;
+  const tgtH = Number(targetHeight) || 0;
+  const shouldAppendUpscale = Boolean(upscaleModelName && (tgtW > w || tgtH > h));
   const effSteps = steps !== null && steps !== undefined && steps !== '' && Number.isFinite(Number(steps)) && Number(steps) > 0 ? Number(steps) : preset.steps;
   const effCfg = cfg !== null && cfg !== undefined && cfg !== '' && Number.isFinite(Number(cfg)) && Number(cfg) >= 0 ? Number(cfg) : preset.cfg;
   const effSeed = seed !== null && seed !== undefined && seed !== '' && Number.isFinite(Number(seed)) && Number(seed) >= 0
@@ -491,7 +514,7 @@ export function buildComfyWorkflow({
   const vaeFile = preset.files.find((f) => f.role === 'vae')?.fileName || '';
 
   if (preset.workflowKind === 'flux2-klein') {
-    return {
+    const wf = {
       '1': {
         class_type: 'UNETLoader',
         inputs: { unet_name: unetFile, weight_dtype: 'default' }
@@ -540,10 +563,13 @@ export function buildComfyWorkflow({
         inputs: { filename_prefix: filenamePrefix, images: ['8', 0] }
       }
     };
+    return shouldAppendUpscale
+      ? appendUpscaleNodesToWorkflow(wf, { sourceImageNodeId: '8', saveNodeId: '9', upscaleModelName, targetWidth: tgtW || w, targetHeight: tgtH || h, filenamePrefix })
+      : wf;
   }
 
   if (preset.workflowKind === 'qwen-image') {
-    return {
+    const wf = {
       '1': {
         class_type: 'UnetLoaderGGUF',
         inputs: { unet_name: unetFile }
@@ -592,9 +618,28 @@ export function buildComfyWorkflow({
         inputs: { filename_prefix: filenamePrefix, images: ['8', 0] }
       }
     };
+    return shouldAppendUpscale
+      ? appendUpscaleNodesToWorkflow(wf, { sourceImageNodeId: '8', saveNodeId: '9', upscaleModelName, targetWidth: tgtW || w, targetHeight: tgtH || h, filenamePrefix })
+      : wf;
   }
 
   if (preset.workflowKind === 'wan2.2-ti2v') {
+    if (inputImageName) {
+      return buildWan22I2vWorkflow({
+        preset,
+        inputImageName,
+        prompt,
+        negativePrompt,
+        width,
+        height,
+        length,
+        fps,
+        steps: effSteps,
+        cfg: effCfg,
+        seed: effSeed,
+        filenamePrefix
+      });
+    }
     const vidW = Math.max(256, Math.min(1280, Math.round((Number(width) || 832) / 32) * 32 || 832));
     const vidH = Math.max(256, Math.min(1280, Math.round((Number(height) || 480) / 32) * 32 || 480));
     return {
@@ -657,7 +702,7 @@ export function buildComfyWorkflow({
   }
 
   // Default: Z-Image-Turbo (8 steps, cfg 1.0, 1024x1024, AuraFlow shift=3)
-  return {
+  const wf = {
     '1': {
       class_type: 'UNETLoader',
       inputs: { unet_name: unetFile, weight_dtype: 'default' }
@@ -710,6 +755,9 @@ export function buildComfyWorkflow({
       inputs: { filename_prefix: filenamePrefix, images: ['9', 0] }
     }
   };
+  return shouldAppendUpscale
+    ? appendUpscaleNodesToWorkflow(wf, { sourceImageNodeId: '9', saveNodeId: '10', upscaleModelName, targetWidth: tgtW || w, targetHeight: tgtH || h, filenamePrefix })
+    : wf;
 }
 
 export class LocalImageEngineManager {
@@ -1333,69 +1381,23 @@ export class LocalImageEngineManager {
     return this.startComfyUi({ gpuDevice });
   }
 
-  async generateImage({
-    prompt = '',
-    negativePrompt = '',
-    presetId = '',
-    width = 1024,
-    height = 1024,
-    steps = null,
-    cfg = null,
-    seed = null,
-    translateFn = null,
-    fetchFn = fetch,
-    queryGpusFn = queryNvidiaGpus,
-    evictOllamaFn = evictOllamaVram
-  } = {}) {
-    const t0 = Date.now();
-    const config = this.getConfig?.() || {};
-    const ie = config.imageEngine || {};
-    const paths = this._getPaths();
-    if (!this._isInstalledAt(paths)) {
-      throw new Error('ComfyUI chưa được cài đặt trên máy này.');
-    }
-    const presets = this.listPresetStatuses(paths);
-    const chosenId = String(presetId || ie.activePreset || '').trim().toLowerCase();
-    const chosenPresetStatus = presets.find((p) => p.id === chosenId && p.installed)
-      || presets.find((p) => p.installed)
-      || null;
-    if (!chosenPresetStatus) {
-      throw new Error('Chưa có model tạo ảnh nào được tải trong ComfyUI.');
-    }
-    const preset = getImageModelPreset(chosenPresetStatus.id);
-    const port = Number(ie.port) || DEFAULT_IMAGE_ENGINE_PORT;
-
-    // 1. Translate Vietnamese prompt BEFORE evicting Ollama so fast local LLM can help if loaded
-    const translatedPrompt = await translatePromptForImageGen(prompt, { translateFn });
-
-    // 2. VRAM Coexistence Guard: evict Ollama models if free VRAM < preset requirement
-    const vramInfo = await ensureVramForImageGen({
-      requiredVramMb: preset.requiredVramMb,
-      gpuDevice: ie.gpuDevice || 'auto',
-      ollamaUrl: config.ollamaUrl || 'http://127.0.0.1:11434',
-      autoEvictOllama: ie.autoEvictOllama !== false,
-      queryGpusFn,
-      evictOllamaFn
+  async _uploadInputImageToComfy({ port, buffer, filename = 'input.png', mimeType = 'image/png', fetchFn = fetch }) {
+    const form = new FormData();
+    form.append('image', new Blob([buffer], { type: mimeType || 'image/png' }), filename);
+    form.append('overwrite', 'true');
+    const res = await fetchFn(`http://127.0.0.1:${port}/upload/image`, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(30000)
     });
-
-    // 3. Ensure ComfyUI server is running on the selected GPU
-    if (!(await this.isComfyHttpAlive(port))) {
-      await this.startComfyUi({ gpuDevice: vramInfo.gpuIndex !== null ? String(vramInfo.gpuIndex) : (ie.gpuDevice || 'auto') });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.name) {
+      throw new Error(`Không upload được ảnh lên ComfyUI (${res.status}): ${JSON.stringify(data).slice(0, 200)}`);
     }
+    return data.subfolder ? `${data.subfolder}/${data.name}` : data.name;
+  }
 
-    // 4. Submit workflow to ComfyUI API (/prompt -> poll /history/:id -> fetch /view)
-    const workflow = buildComfyWorkflow({
-      presetId: preset.id,
-      prompt: translatedPrompt,
-      negativePrompt,
-      width,
-      height,
-      steps,
-      cfg,
-      seed,
-      filenamePrefix: `tunlink-${preset.id}`
-    });
-
+  async _submitAndWaitComfy({ port, workflow, timeoutMs = 240000, fetchFn = fetch }) {
     const promptRes = await fetchFn(`http://127.0.0.1:${port}/prompt`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1409,7 +1411,7 @@ export class LocalImageEngineManager {
     const promptId = promptData.prompt_id;
 
     let imageMeta = null;
-    const deadline = Date.now() + 240000;
+    const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 1000));
       const histRes = await fetchFn(`http://127.0.0.1:${port}/history/${encodeURIComponent(promptId)}`, {
@@ -1435,7 +1437,7 @@ export class LocalImageEngineManager {
       if (imageMeta) break;
     }
     if (!imageMeta?.filename) {
-      throw new Error(`ComfyUI không trả về ảnh/video sau 240s (prompt_id=${promptId}).`);
+      throw new Error(`ComfyUI không trả về ảnh/video sau ${Math.round(timeoutMs / 1000)}s (prompt_id=${promptId}).`);
     }
 
     const qs = new URLSearchParams({
@@ -1444,16 +1446,131 @@ export class LocalImageEngineManager {
       type: imageMeta.type || 'output'
     });
     const viewRes = await fetchFn(`http://127.0.0.1:${port}/view?${qs.toString()}`, {
-      signal: AbortSignal.timeout(30000)
+      signal: AbortSignal.timeout(45000)
     });
     if (!viewRes.ok) {
       throw new Error(`Không lấy được file từ ComfyUI /view (HTTP ${viewRes.status}).`);
     }
-    const buf = Buffer.from(await viewRes.arrayBuffer());
-    const outputPath = path.join(paths.outputDir, imageMeta.subfolder || '', imageMeta.filename);
-    const durationMs = Date.now() - t0;
+    return {
+      buf: Buffer.from(await viewRes.arrayBuffer()),
+      imageMeta,
+      promptId
+    };
+  }
+
+  async generateImage({
+    prompt = '',
+    negativePrompt = '',
+    presetId = '',
+    width = 0,
+    height = 0,
+    targetResolution = '',
+    aspectRatio = '',
+    steps = null,
+    cfg = null,
+    seed = null,
+    dataDir = '',
+    translateFn = null,
+    fetchFn = fetch,
+    queryGpusFn = queryNvidiaGpus,
+    evictOllamaFn = evictOllamaVram
+  } = {}) {
+    const t0 = Date.now();
+    const config = this.getConfig?.() || {};
+    const ie = config.imageEngine || {};
+    const paths = this._getPaths();
+    if (!this._isInstalledAt(paths)) {
+      throw new Error('ComfyUI chưa được cài đặt trên máy này.');
+    }
+    const presets = this.listPresetStatuses(paths);
+    const chosenId = String(presetId || ie.activePreset || '').trim().toLowerCase();
+    const chosenPresetStatus = presets.find((p) => p.id === chosenId && p.installed)
+      || presets.find((p) => p.installed)
+      || null;
+    if (!chosenPresetStatus) {
+      throw new Error('Chưa có model tạo ảnh nào được tải trong ComfyUI.');
+    }
+    const preset = getImageModelPreset(chosenPresetStatus.id);
+    const isVideoPreset = preset.workflowKind === 'wan2.2-ti2v';
+    const port = Number(ie.port) || DEFAULT_IMAGE_ENGINE_PORT;
+
+    const plan = parseMediaResolutionAndAspect(prompt, {
+      width,
+      height,
+      targetResolution,
+      aspectRatio,
+      mediaKind: isVideoPreset ? 'video' : 'image'
+    });
+    const upscaleModelName = (!isVideoPreset && plan.needsGpuUpscale)
+      ? findInstalledUpscaleModel(paths)
+      : '';
+
+    const translatedPrompt = await translatePromptForImageGen(prompt, { translateFn });
+
+    const vramInfo = await ensureVramForImageGen({
+      requiredVramMb: preset.requiredVramMb,
+      gpuDevice: ie.gpuDevice || 'auto',
+      ollamaUrl: config.ollamaUrl || 'http://127.0.0.1:11434',
+      autoEvictOllama: ie.autoEvictOllama !== false,
+      queryGpusFn,
+      evictOllamaFn
+    });
+
+    if (!(await this.isComfyHttpAlive(port))) {
+      await this.startComfyUi({ gpuDevice: vramInfo.gpuIndex !== null ? String(vramInfo.gpuIndex) : (ie.gpuDevice || 'auto') });
+    }
+
+    const workflow = buildComfyWorkflow({
+      presetId: preset.id,
+      prompt: translatedPrompt,
+      negativePrompt,
+      width: plan.baseWidth,
+      height: plan.baseHeight,
+      steps,
+      cfg,
+      seed,
+      filenamePrefix: `tunlink-${preset.id}`,
+      upscaleModelName,
+      targetWidth: plan.gpuTargetWidth,
+      targetHeight: plan.gpuTargetHeight
+    });
+
+    const { buf: rawBuf, imageMeta, promptId } = await this._submitAndWaitComfy({
+      port,
+      workflow,
+      timeoutMs: isVideoPreset ? 360000 : 240000,
+      fetchFn
+    });
+
+    let finalBuf = rawBuf;
+    let upscalePipeline = upscaleModelName ? `comfy:${upscaleModelName}` : 'base';
     const ext = path.extname(imageMeta.filename).toLowerCase();
-    const mimeType = ext === '.mp4' ? 'video/mp4' : (ext === '.webm' ? 'video/webm' : (ext === '.webp' ? 'image/webp' : 'image/png'));
+    let mimeType = ext === '.mp4' ? 'video/mp4' : (ext === '.webm' ? 'video/webm' : (ext === '.webp' ? 'image/webp' : 'image/png'));
+
+    if (!isVideoPreset && plan.needsCpu8kStage) {
+      const cpuRes = await upscaleImageCpuSafe({
+        inputBuffer: rawBuf,
+        targetWidth: plan.targetWidth,
+        targetHeight: plan.targetHeight,
+        dataDir,
+        comfyPythonPath: paths.venvPython
+      });
+      finalBuf = cpuRes.buffer;
+      mimeType = 'image/png';
+      upscalePipeline = `${upscalePipeline}+cpu:${cpuRes.backend}`;
+    } else if (isVideoPreset && (ext === '.mp4' || ext === '.webm')) {
+      const vidRes = await transcodeVideoBrowserSafe({ inputBuffer: rawBuf, dataDir });
+      if (vidRes.transcoded) {
+        finalBuf = vidRes.buffer;
+        mimeType = 'video/mp4';
+        upscalePipeline = `wan2.2+ffmpeg:${vidRes.threads}t`;
+      }
+    }
+
+    const actualDims = !isVideoPreset ? readImageDimensionsFromBuffer(finalBuf) : { width: plan.baseWidth, height: plan.baseHeight };
+    const finalW = actualDims.width || plan.targetWidth;
+    const finalH = actualDims.height || plan.targetHeight;
+    const outputPath = path.join(paths.outputDir, imageMeta.subfolder || '', imageMeta.filename);
 
     return {
       ok: true,
@@ -1464,15 +1581,244 @@ export class LocalImageEngineManager {
       fileName: imageMeta.filename,
       outputPath,
       mimeType,
-      base64: buf.toString('base64'),
-      bytes: buf.length,
-      width: Number(width) || 1024,
-      height: Number(height) || 1024,
-      durationMs,
+      base64: finalBuf.toString('base64'),
+      bytes: finalBuf.length,
+      width: finalW,
+      height: finalH,
+      resolutionBadge: isVideoPreset ? 'VIDEO' : classifyResolutionBadge(finalW, finalH),
+      aspectRatio: plan.aspectRatio,
+      upscalePipeline,
+      durationMs: Date.now() - t0,
       promptId,
       translatedPrompt,
       gpuUsed: vramInfo.gpuIndex !== null ? `GPU ${vramInfo.gpuIndex}: ${vramInfo.gpuName}` : (ie.gpuDevice || 'auto'),
       vramInfo
+    };
+  }
+
+  async upscaleImage({
+    imageBuffer,
+    mimeType = 'image/png',
+    targetResolution = '4K',
+    targetWidth = 0,
+    targetHeight = 0,
+    dataDir = '',
+    fetchFn = fetch,
+    queryGpusFn = queryNvidiaGpus,
+    evictOllamaFn = evictOllamaVram
+  } = {}) {
+    if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
+      throw new Error('Thiếu dữ liệu ảnh gốc để upscale.');
+    }
+    const t0 = Date.now();
+    const config = this.getConfig?.() || {};
+    const ie = config.imageEngine || {};
+    const paths = this._getPaths();
+    if (!this._isInstalledAt(paths)) {
+      throw new Error('ComfyUI chưa được cài đặt trên máy này.');
+    }
+    const port = Number(ie.port) || DEFAULT_IMAGE_ENGINE_PORT;
+    const srcDims = readImageDimensionsFromBuffer(imageBuffer);
+    const srcW = srcDims.width || 1024;
+    const srcH = srcDims.height || 1024;
+    const dimsPlan = (Number(targetWidth) > 0 && Number(targetHeight) > 0)
+      ? {
+          resolutionTier: classifyResolutionBadge(targetWidth, targetHeight),
+          targetWidth: Number(targetWidth),
+          targetHeight: Number(targetHeight),
+          gpuTargetWidth: Math.min(4096, Number(targetWidth)),
+          gpuTargetHeight: Math.min(4096, Number(targetHeight)),
+          needsCpu8kStage: Math.max(Number(targetWidth), Number(targetHeight)) >= 7000
+        }
+      : computeTargetDimsFromSource(srcW, srcH, targetResolution);
+
+    const gpus = await queryGpusFn().catch(() => []);
+    const gpuPlan = planDualGpuMediaExecution({ gpus, taskKind: 'upscale' });
+    const upscaleModelName = findInstalledUpscaleModel(paths);
+
+    const vramInfo = await ensureVramForImageGen({
+      requiredVramMb: 4000,
+      gpuDevice: String(gpuPlan.gpuIndex ?? ie.gpuDevice ?? 'auto'),
+      ollamaUrl: config.ollamaUrl || 'http://127.0.0.1:11434',
+      autoEvictOllama: ie.autoEvictOllama !== false,
+      queryGpusFn,
+      evictOllamaFn
+    });
+
+    if (!(await this.isComfyHttpAlive(port))) {
+      await this.startComfyUi({ gpuDevice: vramInfo.gpuIndex !== null ? String(vramInfo.gpuIndex) : (ie.gpuDevice || 'auto') });
+    }
+
+    const inputExt = mimeType.includes('webp') ? '.webp' : (mimeType.includes('jpeg') || mimeType.includes('jpg') ? '.jpg' : '.png');
+    const uploadedName = await this._uploadInputImageToComfy({
+      port,
+      buffer: imageBuffer,
+      filename: `tunlink-src-${Date.now()}${inputExt}`,
+      mimeType,
+      fetchFn
+    });
+    const workflow = buildStandaloneUpscaleWorkflow({
+      inputImageName: uploadedName,
+      upscaleModelName,
+      targetWidth: dimsPlan.gpuTargetWidth,
+      targetHeight: dimsPlan.gpuTargetHeight,
+      filenamePrefix: `tunlink-upscale-${dimsPlan.resolutionTier.toLowerCase()}`
+    });
+    const { buf: gpuBuf, imageMeta, promptId } = await this._submitAndWaitComfy({
+      port,
+      workflow,
+      timeoutMs: 240000,
+      fetchFn
+    });
+
+    let finalBuf = gpuBuf;
+    let upscalePipeline = upscaleModelName ? `comfy:${upscaleModelName}` : 'comfy:lanczos';
+    if (dimsPlan.needsCpu8kStage) {
+      const cpuRes = await upscaleImageCpuSafe({
+        inputBuffer: gpuBuf,
+        targetWidth: dimsPlan.targetWidth,
+        targetHeight: dimsPlan.targetHeight,
+        dataDir,
+        comfyPythonPath: paths.venvPython
+      });
+      finalBuf = cpuRes.buffer;
+      upscalePipeline = `${upscalePipeline}+cpu:${cpuRes.backend}`;
+    }
+
+    const finalDims = readImageDimensionsFromBuffer(finalBuf);
+    const finalW = finalDims.width || dimsPlan.targetWidth;
+    const finalH = finalDims.height || dimsPlan.targetHeight;
+
+    return {
+      ok: true,
+      mode: 'local-comfyui-upscale',
+      providerName: 'Local ComfyUI Upscale',
+      model: upscaleModelName || 'lanczos',
+      fileName: imageMeta.filename,
+      mimeType: 'image/png',
+      base64: finalBuf.toString('base64'),
+      bytes: finalBuf.length,
+      width: finalW,
+      height: finalH,
+      sourceWidth: srcW,
+      sourceHeight: srcH,
+      resolutionBadge: classifyResolutionBadge(finalW, finalH),
+      targetResolution: dimsPlan.resolutionTier,
+      upscalePipeline,
+      durationMs: Date.now() - t0,
+      promptId,
+      gpuUsed: vramInfo.gpuIndex !== null ? `GPU ${vramInfo.gpuIndex}: ${vramInfo.gpuName}` : gpuPlan.role
+    };
+  }
+
+  async animateImage({
+    imageBuffer,
+    mimeType = 'image/png',
+    prompt = '',
+    negativePrompt = '',
+    aspectRatio = '',
+    width = 0,
+    height = 0,
+    length = 49,
+    fps = 24,
+    dataDir = '',
+    translateFn = null,
+    fetchFn = fetch,
+    queryGpusFn = queryNvidiaGpus,
+    evictOllamaFn = evictOllamaVram
+  } = {}) {
+    if (!Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
+      throw new Error('Thiếu dữ liệu ảnh nguồn để tạo video I2V.');
+    }
+    const t0 = Date.now();
+    const config = this.getConfig?.() || {};
+    const ie = config.imageEngine || {};
+    const paths = this._getPaths();
+    if (!this._isInstalledAt(paths)) {
+      throw new Error('ComfyUI chưa được cài đặt trên máy này.');
+    }
+    const presets = this.listPresetStatuses(paths);
+    const wanStatus = presets.find((p) => p.id === 'wan2.2-ti2v-5b' && p.installed);
+    if (!wanStatus) {
+      throw new Error('Model Wan 2.2 TI2V-5B chưa được tải trên máy này.');
+    }
+    const preset = getImageModelPreset('wan2.2-ti2v-5b');
+    const port = Number(ie.port) || DEFAULT_IMAGE_ENGINE_PORT;
+    const srcDims = readImageDimensionsFromBuffer(imageBuffer);
+    const inferredRatio = aspectRatio || (srcDims.width && srcDims.height
+      ? (srcDims.width / srcDims.height > 1.2 ? '16:9' : (srcDims.height / srcDims.width > 1.2 ? '9:16' : '1:1'))
+      : '16:9');
+    const vidPlan = parseMediaResolutionAndAspect(prompt, {
+      width,
+      height,
+      aspectRatio: inferredRatio,
+      mediaKind: 'video'
+    });
+
+    const motionPrompt = String(prompt || '').trim() || 'Subtle cinematic camera movement, smooth natural motion, crisp lighting, atmospheric depth';
+    const translatedPrompt = await translatePromptForImageGen(motionPrompt, { translateFn });
+
+    const vramInfo = await ensureVramForImageGen({
+      requiredVramMb: preset.requiredVramMb,
+      gpuDevice: ie.gpuDevice || '0',
+      ollamaUrl: config.ollamaUrl || 'http://127.0.0.1:11434',
+      autoEvictOllama: ie.autoEvictOllama !== false,
+      queryGpusFn,
+      evictOllamaFn
+    });
+
+    if (!(await this.isComfyHttpAlive(port))) {
+      await this.startComfyUi({ gpuDevice: vramInfo.gpuIndex !== null ? String(vramInfo.gpuIndex) : (ie.gpuDevice || '0') });
+    }
+
+    const inputExt = mimeType.includes('webp') ? '.webp' : (mimeType.includes('jpeg') || mimeType.includes('jpg') ? '.jpg' : '.png');
+    const uploadedName = await this._uploadInputImageToComfy({
+      port,
+      buffer: imageBuffer,
+      filename: `tunlink-i2v-src-${Date.now()}${inputExt}`,
+      mimeType,
+      fetchFn
+    });
+    const workflow = buildWan22I2vWorkflow({
+      preset,
+      inputImageName: uploadedName,
+      prompt: translatedPrompt,
+      negativePrompt,
+      width: vidPlan.baseWidth,
+      height: vidPlan.baseHeight,
+      length,
+      fps,
+      filenamePrefix: 'tunlink-i2v-wan22'
+    });
+    const { buf: rawBuf, imageMeta, promptId } = await this._submitAndWaitComfy({
+      port,
+      workflow,
+      timeoutMs: 360000,
+      fetchFn
+    });
+
+    const vidRes = await transcodeVideoBrowserSafe({ inputBuffer: rawBuf, dataDir });
+    const finalBuf = vidRes.transcoded ? vidRes.buffer : rawBuf;
+
+    return {
+      ok: true,
+      mode: 'local-comfyui-i2v',
+      providerName: 'Local ComfyUI Wan 2.2 I2V',
+      model: preset.id,
+      modelName: preset.name,
+      fileName: imageMeta.filename,
+      mimeType: vidRes.transcoded ? 'video/mp4' : (path.extname(imageMeta.filename).toLowerCase() === '.webm' ? 'video/webm' : 'video/mp4'),
+      base64: finalBuf.toString('base64'),
+      bytes: finalBuf.length,
+      width: vidPlan.baseWidth,
+      height: vidPlan.baseHeight,
+      fps: Number(fps) || 24,
+      length: Number(length) || 49,
+      transcoded: Boolean(vidRes.transcoded),
+      durationMs: Date.now() - t0,
+      promptId,
+      translatedPrompt,
+      gpuUsed: vramInfo.gpuIndex !== null ? `GPU ${vramInfo.gpuIndex}: ${vramInfo.gpuName}` : 'GPU 0'
     };
   }
 }

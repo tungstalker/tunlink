@@ -45,6 +45,7 @@ import { handleOrchestratorRoutingRoutes } from './orchestrator-routing-routes.m
 import { handleOvernightDailyRoutes } from './overnight-daily-routes.mjs';
 import { handleProfileSettingsRoutes } from './profile-settings-routes.mjs';
 import { handleUnifiedProjectsRoutes, buildUnifiedProjectsList } from './unified-projects.mjs';
+import { handleImageMediaRoutes, resolveSourceImageBuffer } from './image-media-routes.mjs';
 
 export {
   handleHelpRoutes,
@@ -72,7 +73,9 @@ export {
   handleOvernightDailyRoutes,
   handleProfileSettingsRoutes,
   handleUnifiedProjectsRoutes,
-  buildUnifiedProjectsList
+  buildUnifiedProjectsList,
+  handleImageMediaRoutes,
+  resolveSourceImageBuffer
 };
 
 export const MODULAR_ROUTE_HANDLERS = Object.freeze([
@@ -102,7 +105,8 @@ export const MODULAR_ROUTE_HANDLERS = Object.freeze([
   handleOrchestratorRoutingRoutes,
   handleOvernightDailyRoutes,
   handleProfileSettingsRoutes,
-  handleUnifiedProjectsRoutes
+  handleUnifiedProjectsRoutes,
+  handleImageMediaRoutes
 ]);
 
 /**
