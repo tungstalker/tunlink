@@ -6,6 +6,7 @@ import {
   isDomainModulePath,
   normalizeRepoPath
 } from './tier-policy.mjs';
+import { precheckTestRelativeImports } from './worktree-patch-guards.mjs';
 
 export const DOMAIN_MAX_LOC = 400;
 
@@ -109,6 +110,20 @@ export function runSmokeAndTargetedTests({
 
   if (targets.length === 0) {
     return { ok: true, skipped: true, targets: [], exitCode: 0, output: '', error: '' };
+  }
+
+  for (const tRel of targets) {
+    const pre = precheckTestRelativeImports({ worktreeDir: root, testRelPath: tRel });
+    if (!pre.ok) {
+      return {
+        ok: false,
+        skipped: false,
+        targets,
+        exitCode: 1,
+        output: pre.error,
+        error: pre.error
+      };
+    }
   }
 
   const res = spawnSync(process.execPath, ['--test', ...targets], {

@@ -36,6 +36,9 @@ body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,-apple-sy
 .hp-field{display:flex;flex-direction:column;gap:4px;margin:10px 0}
 .hp-field label{font-size:.82rem;font-weight:600}
 .hp-field input,.hp-field textarea{background:#0b1220;border:1px solid var(--border);border-radius:9px;color:var(--text);padding:9px 11px;font:inherit}
+.hp-field textarea{resize:vertical;line-height:1.5;white-space:pre-wrap;overflow-wrap:break-word}
+.hp-response-textarea{min-height:140px;max-height:520px;width:100%;overflow-y:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:.85rem;tab-size:2}
+.hp-response-counter{margin-top:4px;text-align:right;font-variant-numeric:tabular-nums}
 .hp-hint{font-size:.74rem;color:var(--muted)}
 .hp-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .hp-verify{margin-top:10px;padding:9px 12px;border-radius:10px;font-size:.84rem}

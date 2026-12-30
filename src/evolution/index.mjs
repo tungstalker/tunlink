@@ -20,7 +20,11 @@ export {
 
 export {
   EvolutionStrikeTracker,
-  buildEvolutionEscalationPayload
+  stripEscalationTitlePrefixes,
+  buildEscalationTopicDedupeKey,
+  buildEvolutionEscalationPayload,
+  findMatchingPendingEscalation,
+  upsertEvolutionEscalation
 } from './escalation-bridge.mjs';
 
 export {
@@ -42,3 +46,11 @@ export {
   findUndefinedAddedCallsInDiff,
   validateNewModuleFilePolicy
 } from './evolve-quality-guards.mjs';
+
+export {
+  scanRelativeImportSpecifiers,
+  precheckTestRelativeImports,
+  validateNewWorktreeFile,
+  classifyPatchFailureReason,
+  formatZeroAppliedEditsReport
+} from './worktree-patch-guards.mjs';

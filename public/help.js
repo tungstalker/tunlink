@@ -3,9 +3,29 @@
   let tab = 'pending';
   let items = [];
   let lastFp = '';
+  const MAX_HELP_RESPONSE_CHARS = 32000;
+  const draftResponses = new Map();
+  const draftNotes = new Map();
   const busy = new Set();
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  function autoSizeTextarea(ta) {
+    if (!ta) return;
+    ta.style.height = 'auto';
+    const nextH = Math.max(140, Math.min(520, ta.scrollHeight || 140));
+    ta.style.height = `${nextH}px`;
+  }
+
+  function updateResponseCounter(card, ta) {
+    const counter = card?.querySelector?.('[data-hp-counter]');
+    if (!counter || !ta) return;
+    const val = String(ta.value ?? '');
+    const len = val.length;
+    const lines = val ? val.replace(/\r\n?/g, '\n').split('\n').length : 0;
+    counter.textContent = `${len.toLocaleString('vi-VN')} ký tự • ${lines.toLocaleString('vi-VN')} dòng (tối đa ${MAX_HELP_RESPONSE_CHARS.toLocaleString('vi-VN')} ký tự)`;
+    counter.style.color = len > MAX_HELP_RESPONSE_CHARS ? '#fca5a5' : '';
+  }
 
   function toast(msg) {
     const el = $('hp-toast');
@@ -96,7 +116,8 @@
             </label>
           </div>
           <div class="hp-field" style="margin:6px 0;">
-            <textarea rows="4" data-hp-response placeholder="Dán câu trả lời thuần hoặc Prompt hướng dẫn vào đây..."></textarea>
+            <textarea rows="6" class="hp-response-textarea" data-hp-response wrap="soft" spellcheck="false" placeholder="Dán câu trả lời thuần hoặc Prompt hướng dẫn vào đây (hỗ trợ tối đa 32.000 ký tự, giữ nguyên Markdown &amp; xuống dòng)...">${esc(draftResponses.get(it.id) || '')}</textarea>
+            <div class="hp-hint hp-response-counter" data-hp-counter></div>
           </div>
           <div class="hp-row" style="margin-top:6px;align-items:center;justify-content:space-between;">
             <label class="hp-check">
@@ -120,7 +141,7 @@
         ${summaryHtml}
         ${it.steps?.length && !isAdvice ? `<ol class="hp-steps">${it.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
         ${needs}
-        ${done ? '' : `<div class="hp-field"><label>Ghi chú thao tác tay (tuỳ chọn)</label><textarea rows="2" data-hp-note placeholder="Bạn đã làm gì?">${esc(it.userNote)}</textarea></div>`}
+        ${done ? '' : `<div class="hp-field"><label>Ghi chú thao tác tay (tuỳ chọn)</label><textarea rows="2" data-hp-note placeholder="Bạn đã làm gì?">${esc(draftNotes.has(it.id) ? draftNotes.get(it.id) : (it.userNote || ''))}</textarea></div>`}
         ${aiBridgeHtml}
         ${verifyHtml}
         <div class="hp-row">
@@ -146,6 +167,13 @@
     $('hp-list').innerHTML = shown.length
       ? shown.map(cardHtml).join('')
       : `<div class="hp-empty">${tab === 'done' ? 'Chưa có việc nào hoàn thành.' : '🎉 Không có việc nào đang cần bạn hỗ trợ.'}</div>`;
+    $('hp-list').querySelectorAll('.hp-card').forEach((card) => {
+      const ta = card.querySelector('[data-hp-response]');
+      if (ta) {
+        autoSizeTextarea(ta);
+        updateResponseCounter(card, ta);
+      }
+    });
   }
 
   async function load(force = false) {
@@ -166,6 +194,36 @@
     const note = card.querySelector('[data-hp-note]')?.value || '';
     return { values, note };
   }
+
+  document.addEventListener('input', (e) => {
+    const respTa = e.target.closest?.('[data-hp-response]');
+    if (respTa) {
+      const card = respTa.closest('[data-hp-id]');
+      const id = card?.getAttribute('data-hp-id');
+      if (id) draftResponses.set(id, respTa.value);
+      autoSizeTextarea(respTa);
+      updateResponseCounter(card, respTa);
+      return;
+    }
+    const noteTa = e.target.closest?.('[data-hp-note]');
+    if (noteTa) {
+      const card = noteTa.closest('[data-hp-id]');
+      const id = card?.getAttribute('data-hp-id');
+      if (id) draftNotes.set(id, noteTa.value);
+    }
+  });
+
+  document.addEventListener('paste', (e) => {
+    const respTa = e.target.closest?.('[data-hp-response]');
+    if (!respTa) return;
+    const card = respTa.closest('[data-hp-id]');
+    const id = card?.getAttribute('data-hp-id');
+    setTimeout(() => {
+      if (id) draftResponses.set(id, respTa.value);
+      autoSizeTextarea(respTa);
+      updateResponseCounter(card, respTa);
+    }, 0);
+  });
 
   document.addEventListener('click', async (e) => {
     const tabBtn = e.target.closest?.('[data-hp-tab]');
@@ -207,9 +265,14 @@
         toast(copied ? '📋 Đã copy câu hỏi gửi AI ngoài (Gemini / Claude / GPT)!' : '⚠️ Không tự copy được — vui lòng thử lại.');
         return;
       } else if (act === 'respond') {
-        const responseText = String(card.querySelector('[data-hp-response]')?.value || '').trim();
+        const rawResponse = String(card.querySelector('[data-hp-response]')?.value ?? '');
+        const responseText = rawResponse.replace(/\r\n?/g, '\n').trim();
         if (!responseText) {
           toast('⚠️ Vui lòng dán câu trả lời hoặc prompt hướng dẫn trước khi gửi.');
+          return;
+        }
+        if (responseText.length > MAX_HELP_RESPONSE_CHARS) {
+          toast(`⚠️ Nội dung quá dài (${responseText.length.toLocaleString('vi-VN')} / ${MAX_HELP_RESPONSE_CHARS.toLocaleString('vi-VN')} ký tự). Hãy rút gọn rồi gửi lại.`);
           return;
         }
         const saveToMemory = Boolean(card.querySelector('[data-hp-save-mem]')?.checked);
@@ -220,6 +283,8 @@
           method: 'POST',
           body: JSON.stringify({ responseText, saveToMemory })
         });
+        draftResponses.delete(id);
+        draftNotes.delete(id);
         const jobHint = data.resumedJobId ? ` (Job ${data.resumedJobId})` : '';
         const memHint = data.memorySaved ? ' • đã lưu MCP Memory' : '';
         toast(`🚀 Đã gửi & kích hoạt Swarm tự chạy tiếp${jobHint}${memHint}!`);

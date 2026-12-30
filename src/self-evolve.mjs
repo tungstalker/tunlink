@@ -16,12 +16,17 @@ import {
   runBoundariesStrictCheck,
   EvolutionStrikeTracker,
   buildEvolutionEscalationPayload,
+  upsertEvolutionEscalation,
   buildAutonomousResearchQuery,
   migrateLegacySelfEvolveSettings,
   pickStrongestAiNodeForEvolution,
   filterAndDedupRoadmapProposals,
   findUndefinedAddedCallsInDiff,
-  validateNewModuleFilePolicy
+  validateNewModuleFilePolicy,
+  precheckTestRelativeImports,
+  validateNewWorktreeFile,
+  classifyPatchFailureReason,
+  formatZeroAppliedEditsReport
 } from './evolution/index.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -243,21 +248,18 @@ export function createWorktreeToolkit(worktreeDir) {
   };
 
   const assertRelativeImportsExist = (full, text, label = 'File') => {
-    const importPatterns = [
-      /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.\.?\/[^'"]+)['"]/g,
-      /\bimport\s*\(\s*['"](\.\.?\/[^'"]+)['"]\s*\)/g
-    ];
-    for (const rx of importPatterns) {
-      let match;
-      while ((match = rx.exec(text)) !== null) {
-        const spec = match[1];
-        const target = path.resolve(path.dirname(full), spec);
-        const hasExt = path.extname(spec).length > 0;
-        const exists = fs.existsSync(target) || (!hasExt && (fs.existsSync(`${target}.mjs`) || fs.existsSync(`${target}.js`)));
-        if (!exists) {
-          throw new Error(`${label} import file không tồn tại: ${spec} (chỉ được import module đã tồn tại trong repo)`);
-        }
-      }
+    const rel = path.relative(root, full).replace(/\\/g, '/');
+    const pre = precheckTestRelativeImports({
+      worktreeDir: root,
+      testRelPath: rel,
+      sourceText: text
+    });
+    if (!pre.ok) {
+      const missingText = pre.missing.map((m) => `${m.specifier} (-> ${m.resolvedRelPath})`).join(', ');
+      const err = new Error(`${label} import file không tồn tại: ${missingText} (chỉ được import module đã tồn tại trong repo)`);
+      err.code = 'MISSING_IMPORT_MODULE';
+      err.missing = pre.missing;
+      throw err;
     }
   };
 
@@ -318,16 +320,23 @@ export function createWorktreeToolkit(worktreeDir) {
 
     createNewFile(relPath, content) {
       const { clean, full } = safeRepoPath(relPath, root);
-      const v = validateNewModuleFilePolicy(clean, content, { maxLoc: 400 });
-      if (!v.ok) throw new Error(v.reason);
-      if (fs.existsSync(full)) {
-        throw new Error(`File đã tồn tại, hãy dùng edits (find/replace) thay vì newFiles: ${clean}`);
+      const v = validateNewWorktreeFile({
+        worktreeDir: root,
+        relPath: clean,
+        content,
+        maxLoc: 400,
+        actor: 'local-ai'
+      });
+      if (!v.ok) {
+        const err = new Error(v.reason);
+        err.code = v.code;
+        throw err;
       }
       const text = String(content || '');
       assertRelativeImportsExist(full, text, 'File mới');
       fs.mkdirSync(path.dirname(full), { recursive: true });
       fs.writeFileSync(full, text, 'utf8');
-      return { ok: true, path: clean, lines: v.lines };
+      return { ok: true, path: clean, lines: v.lines, tier: v.tier, barrelPath: v.barrelPath };
     },
 
     createRegressionTest(relPath, content) {
@@ -796,6 +805,11 @@ export class SelfEvolveManager {
     for (const tRel of testTargets) {
       const tFull = path.resolve(root, tRel);
       if (!fs.existsSync(tFull)) continue;
+      const pre = precheckTestRelativeImports({ worktreeDir: root, testRelPath: tRel });
+      if (!pre.ok) {
+        logs.push(`❌ Pre-check import FAIL (${tRel}): ${pre.error}`);
+        return { ok: false, logs, error: pre.error };
+      }
       try {
         const childEnv = { ...process.env };
         delete childEnv.NODE_TEST_CONTEXT;
@@ -1066,48 +1080,98 @@ export class SelfEvolveManager {
             }
           } catch {}
         }
+        const roundFailures = [];
+        let roundAppliedCount = 0;
+
         for (const nf of (plan.newFiles || []).slice(0, 3)) {
           if (!nf?.path || typeof nf.content !== 'string') continue;
           try {
             const nfRes = toolkit.createNewFile(nf.path, nf.content);
-            if (nfRes.ok) modifiedSet.add(nfRes.path);
+            if (nfRes.ok) {
+              modifiedSet.add(nfRes.path);
+              roundAppliedCount += 1;
+            }
           } catch (nfErr) {
-            runRec.steps.push(`⚠️ Bỏ qua newFile (${nf.path}): ${nfErr.message}`);
+            const f = classifyPatchFailureReason({ stage: 'newFile', path: nf.path, error: nfErr.message, code: nfErr.code });
+            roundFailures.push(f);
+            runRec.steps.push(`⚠️ Bỏ qua newFile (${nf.path}) [${f.category}]: ${nfErr.message}`);
           }
         }
         for (const ed of (plan.edits || []).slice(0, 6)) {
-          if (!ed?.path || typeof ed.find !== 'string' || typeof ed.replace !== 'string') continue;
+          const edContent = typeof ed?.replace === 'string'
+            ? ed.replace
+            : (typeof ed?.content === 'string' ? ed.content : null);
+          if (!ed?.path || edContent === null) {
+            const f = classifyPatchFailureReason({
+              stage: 'edit',
+              path: ed?.path || '',
+              reason: 'Thiếu trường path hoặc replace/content hợp lệ.',
+              code: 'INVALID_EDIT_SCHEMA'
+            });
+            roundFailures.push(f);
+            continue;
+          }
+          const edCleanRel = String(ed.path).replace(/\\/g, '/').replace(/^\.\//, '').trim();
+          const isExplicitCreate = ed.action === 'create' || ed.mode === 'create' || !ed.find;
           try {
-            if (!ed.find) {
-              if (/^tests\/.+\.(?:test\.)?mjs$/i.test(String(ed.path).replace(/\\/g, '/').trim()) && ed.replace) {
-                const tRes = toolkit.createRegressionTest(ed.path, ed.replace);
-                if (tRes.ok) modifiedSet.add(tRes.path);
+            if (isExplicitCreate) {
+              if (/^tests\/.+\.(?:test\.)?mjs$/i.test(edCleanRel) && edContent) {
+                const tRes = toolkit.createRegressionTest(ed.path, edContent);
+                if (tRes.ok) {
+                  modifiedSet.add(tRes.path);
+                  roundAppliedCount += 1;
+                }
+              } else if (edContent && !fs.existsSync(path.resolve(wt.wtDir, edCleanRel))) {
+                const nfRes = toolkit.createNewFile(ed.path, edContent);
+                if (nfRes.ok) {
+                  modifiedSet.add(nfRes.path);
+                  roundAppliedCount += 1;
+                }
               } else {
-                runRec.steps.push(`⚠️ Bỏ qua edit thiếu trường find cho ${ed.path}`);
+                const f = classifyPatchFailureReason({
+                  stage: 'edit',
+                  path: ed.path,
+                  reason: `Thiếu trường find cho file đã tồn tại ${edCleanRel}`,
+                  code: 'INVALID_EDIT_SCHEMA'
+                });
+                roundFailures.push(f);
+                runRec.steps.push(`⚠️ [${f.category}] ${f.detail}`);
               }
               continue;
             }
-            const res = toolkit.applyExactEdit(ed.path, ed.find, ed.replace);
+            const res = toolkit.applyExactEdit(ed.path, ed.find, edContent);
             if (res.ok) {
               modifiedSet.add(res.path);
+              roundAppliedCount += 1;
             } else {
-              runRec.steps.push(`⚠️ ${res.reason}`);
+              const f = classifyPatchFailureReason({ stage: 'edit', path: ed.path, reason: res.reason });
+              roundFailures.push(f);
+              runRec.steps.push(`⚠️ [${f.category}] ${res.reason}`);
             }
           } catch (edErr) {
-            runRec.steps.push(`⚠️ Bỏ qua edit (${ed.path}): ${edErr.message}`);
+            const f = classifyPatchFailureReason({ stage: 'edit', path: ed.path, error: edErr.message, code: edErr.code });
+            roundFailures.push(f);
+            runRec.steps.push(`⚠️ Bỏ qua edit (${ed.path}) [${f.category}]: ${edErr.message}`);
           }
         }
         if (plan.regressionTest?.path && plan.regressionTest?.content) {
           try {
             const tRes = toolkit.createRegressionTest(plan.regressionTest.path, plan.regressionTest.content);
-            if (tRes.ok) modifiedSet.add(tRes.path);
+            if (tRes.ok) {
+              modifiedSet.add(tRes.path);
+              roundAppliedCount += 1;
+            }
           } catch (tErr) {
-            runRec.steps.push(`⚠️ Bỏ qua regressionTest: ${tErr.message}`);
+            const f = classifyPatchFailureReason({ stage: 'regressionTest', path: plan.regressionTest.path, error: tErr.message, code: tErr.code });
+            roundFailures.push(f);
+            runRec.steps.push(`⚠️ Bỏ qua regressionTest (${plan.regressionTest.path}) [${f.category}]: ${tErr.message}`);
           }
         }
 
-        if (modifiedSet.size === 0) {
-          lastVerify = { ok: false, logs: [], error: 'Không áp dụng được đoạn edit nào.' };
+        if (modifiedSet.size === 0 || (round > 1 && roundAppliedCount === 0 && roundFailures.length > 0)) {
+          const report = formatZeroAppliedEditsReport(roundFailures);
+          lastVerify = { ok: false, logs: report.logs, error: report.error };
+          runRec.steps.push(`❌ Vòng ${round}: ${report.error}`);
           continue;
         }
 
@@ -1176,16 +1240,21 @@ export class SelfEvolveManager {
         if (strike.shouldEscalate && this.helpRequests?.create) {
           try {
             const archUrl = this.getArchLinkUrl ? this.getArchLinkUrl() : '';
-            this.helpRequests.create(buildEvolutionEscalationPayload({
-              taskKey: issue.id,
-              title: `Self-Evolve Escalation: ${issue.title.slice(0, 100)}`,
-              changedFiles: modifiedFiles,
-              gateResult: { decision: 'TEST_FAIL', tier: 2, summary: issue.lastError },
-              archLinkUrl: archUrl,
-              strikes: strike.strikes,
-              maxStrikes: strike.maxStrikes,
-              source: { nodeName: this.getConfig?.()?.nodeName || 'Hub', engine: 'self-evolve', by: 'SelfEvolveManager' }
-            }));
+            upsertEvolutionEscalation(
+              this.helpRequests,
+              buildEvolutionEscalationPayload({
+                taskKey: issue.id,
+                title: `Self-Evolve Escalation: ${issue.title.slice(0, 100)}`,
+                taskGoal: issue.title,
+                changedFiles: modifiedFiles,
+                gateResult: { decision: 'TEST_FAIL', tier: 2, summary: issue.lastError },
+                archLinkUrl: archUrl,
+                strikes: strike.strikes,
+                maxStrikes: strike.maxStrikes,
+                source: { nodeName: this.getConfig?.()?.nodeName || 'Hub', engine: 'self-evolve', by: 'SelfEvolveManager' }
+              }),
+              { issueId: issue.id }
+            );
           } catch {}
         }
         try { this.onEscalateAntigravity?.({ issue, run: runRec, reason: issue.lastError, strike }); } catch {}
@@ -1211,16 +1280,21 @@ export class SelfEvolveManager {
         if (strike.shouldEscalate && this.helpRequests?.create) {
           try {
             const archUrl = this.getArchLinkUrl ? this.getArchLinkUrl() : '';
-            this.helpRequests.create(buildEvolutionEscalationPayload({
-              taskKey: issue.id,
-              title: `Self-Evolve Policy Escalation: ${issue.title.slice(0, 100)}`,
-              changedFiles: modifiedFiles,
-              gateResult: { decision: !policy.allowed ? policy.decision : 'SIZE_GUARD_FAIL', tier: policy.tier, checks: { policy, sizeGuard }, summary: issue.lastError },
-              archLinkUrl: archUrl,
-              strikes: strike.strikes,
-              maxStrikes: strike.maxStrikes,
-              source: { nodeName: this.getConfig?.()?.nodeName || 'Hub', engine: 'self-evolve', by: 'SelfEvolveManager' }
-            }));
+            upsertEvolutionEscalation(
+              this.helpRequests,
+              buildEvolutionEscalationPayload({
+                taskKey: issue.id,
+                title: `Self-Evolve Policy Escalation: ${issue.title.slice(0, 100)}`,
+                taskGoal: issue.title,
+                changedFiles: modifiedFiles,
+                gateResult: { decision: !policy.allowed ? policy.decision : 'SIZE_GUARD_FAIL', tier: policy.tier, checks: { policy, sizeGuard }, summary: issue.lastError },
+                archLinkUrl: archUrl,
+                strikes: strike.strikes,
+                maxStrikes: strike.maxStrikes,
+                source: { nodeName: this.getConfig?.()?.nodeName || 'Hub', engine: 'self-evolve', by: 'SelfEvolveManager' }
+              }),
+              { issueId: issue.id }
+            );
           } catch {}
         }
         return { ok: false, rolledBack: true, blockedByPolicy: true, policy, sizeGuard, error: issue.lastError, issue, run: runRec };
@@ -1539,13 +1613,38 @@ export class SelfEvolveManager {
       }
 
       const modifiedFiles = [];
+      const legacyFailures = [];
       for (const ed of patchPlan.edits.slice(0, 6)) {
-        if (!ed?.path || typeof ed.find !== 'string' || typeof ed.replace !== 'string' || !ed.find) continue;
-        const { clean, full } = safeRepoPath(ed.path, this.repoRoot);
-        if (!fs.existsSync(full)) continue;
+        if (!ed?.path || typeof ed.find !== 'string' || typeof ed.replace !== 'string' || !ed.find) {
+          legacyFailures.push(classifyPatchFailureReason({
+            stage: 'edit',
+            path: ed?.path || '',
+            reason: 'Thiếu trường path/find/replace hợp lệ.',
+            code: 'INVALID_EDIT_SCHEMA'
+          }));
+          continue;
+        }
+        let resolved;
+        try {
+          resolved = safeRepoPath(ed.path, this.repoRoot);
+        } catch (err) {
+          const f = classifyPatchFailureReason({ stage: 'edit', path: ed.path, error: err.message });
+          legacyFailures.push(f);
+          runRec.steps.push(`⚠️ [${f.category}] ${f.detail}`);
+          continue;
+        }
+        const { clean, full } = resolved;
+        if (!fs.existsSync(full)) {
+          const f = classifyPatchFailureReason({ stage: 'edit', path: clean, reason: `Không tìm thấy file: ${clean}` });
+          legacyFailures.push(f);
+          runRec.steps.push(`⚠️ [${f.category}] ${f.detail}`);
+          continue;
+        }
         const orig = fs.readFileSync(full, 'utf8');
         if (!orig.includes(ed.find)) {
-          runRec.steps.push(`⚠️ Không khớp đoạn find trong ${clean} — bỏ qua edit này`);
+          const f = classifyPatchFailureReason({ stage: 'edit', path: clean, reason: `Không tìm thấy đoạn mã gốc khớp chính xác trong ${clean}` });
+          legacyFailures.push(f);
+          runRec.steps.push(`⚠️ [${f.category}] Không khớp đoạn find trong ${clean} — bỏ qua edit này`);
           continue;
         }
         if (!rollbackMap.has(full)) rollbackMap.set(full, Buffer.from(orig, 'utf8'));
@@ -1554,10 +1653,11 @@ export class SelfEvolveManager {
       }
 
       if (modifiedFiles.length === 0) {
+        const report = formatZeroAppliedEditsReport(legacyFailures);
         issue.status = 'open';
-        issue.lastError = 'Không áp dụng được đoạn sửa nào (đoạn code gốc không khớp chính xác).';
+        issue.lastError = report.error;
         runRec.status = 'failed';
-        runRec.steps.push(`❌ ${issue.lastError}`);
+        runRec.steps.push(`❌ ${issue.lastError}`, ...report.logs);
         runRec.finishedAt = new Date().toISOString();
         this.save();
         return { ok: false, error: issue.lastError, issue, run: runRec };

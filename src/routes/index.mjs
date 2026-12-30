@@ -4,7 +4,12 @@
  */
 import { handleHealthRoutes } from './health-routes.mjs';
 import { handleArchRoutes } from './arch-routes.mjs';
-import { handleHelpRoutes } from './help-routes.mjs';
+import {
+  handleHelpRoutes,
+  HELP_RESPONSE_MAX_CHARS,
+  normalizeHelpResponseText,
+  respondToHelpRequest
+} from './help-routes.mjs';
 import { handleExtApiStateRoutes } from './ext-api-state-routes.mjs';
 import { handleExtApiKeysRoutes } from './ext-api-keys-routes.mjs';
 import { handleMemoryProfilesRoutes } from './memory-profiles-routes.mjs';
@@ -22,7 +27,18 @@ import { handleMacosRemoteRoutes, handleMacosVncBridgeUpgrade } from './macos-re
 import { handleEngineControlRoutes, validateEngineSetupPayload, validateAssignModelPayload } from './engine-control-routes.mjs';
 import { handleRemoteEnginesRoutes } from './remote-engines-routes.mjs';
 
-export { handleMacosRemoteRoutes, handleMacosVncBridgeUpgrade, handleEngineControlRoutes, handleRemoteEnginesRoutes, validateEngineSetupPayload, validateAssignModelPayload };
+export {
+  handleHelpRoutes,
+  HELP_RESPONSE_MAX_CHARS,
+  normalizeHelpResponseText,
+  respondToHelpRequest,
+  handleMacosRemoteRoutes,
+  handleMacosVncBridgeUpgrade,
+  handleEngineControlRoutes,
+  handleRemoteEnginesRoutes,
+  validateEngineSetupPayload,
+  validateAssignModelPayload
+};
 
 export const MODULAR_ROUTE_HANDLERS = Object.freeze([
   handleHealthRoutes,

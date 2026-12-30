@@ -1,3 +1,71 @@
+import { upsertEvolutionEscalation } from '../evolution/index.mjs';
+
+export const HELP_RESPONSE_MAX_CHARS = 32000;
+const LAYER1_RESPOND_CLIP_CHARS = 12000;
+const pendingFullResponses = new WeakMap();
+
+export function normalizeHelpResponseText(raw, { maxChars = HELP_RESPONSE_MAX_CHARS } = {}) {
+  const limit = Math.max(16000, Number(maxChars) || HELP_RESPONSE_MAX_CHARS);
+  const normalized = String(raw ?? '').replace(/\r\n?/g, '\n').trim();
+  return normalized.length > limit ? normalized.slice(0, limit) : normalized;
+}
+
+function ensureExtendedResumer(helpRequests) {
+  if (!helpRequests || typeof helpRequests.resumer !== 'function') return;
+  if (helpRequests.resumer._tlExtendedResumer) return;
+  const origResumer = helpRequests.resumer;
+  const wrapped = async function extendedHelpResumer(helpItem, opts = {}) {
+    const map = pendingFullResponses.get(helpRequests);
+    const fullText = helpItem?.id && map ? map.get(helpItem.id) : undefined;
+    if (typeof fullText === 'string' && fullText.length > LAYER1_RESPOND_CLIP_CHARS) {
+      const nextItem = helpItem && typeof helpItem === 'object'
+        ? { ...helpItem, responseText: fullText }
+        : helpItem;
+      return origResumer.call(this, nextItem, { ...opts, responseText: fullText });
+    }
+    return origResumer.call(this, helpItem, opts);
+  };
+  wrapped._tlExtendedResumer = true;
+  helpRequests.resumer = wrapped;
+}
+
+export async function respondToHelpRequest(helpRequests, hid, { responseText = '', saveToMemory = true } = {}) {
+  if (!helpRequests || typeof helpRequests.respond !== 'function') {
+    throw new Error('HelpRequestManager chưa sẵn sàng.');
+  }
+  const cleanResponse = normalizeHelpResponseText(responseText, { maxChars: HELP_RESPONSE_MAX_CHARS });
+  if (!cleanResponse) {
+    throw new Error('Vui lòng dán câu trả lời hoặc prompt hướng dẫn trước khi gửi.');
+  }
+  if (cleanResponse.length <= LAYER1_RESPOND_CLIP_CHARS) {
+    return await helpRequests.respond(hid, { responseText: cleanResponse, saveToMemory });
+  }
+
+  ensureExtendedResumer(helpRequests);
+  let map = pendingFullResponses.get(helpRequests);
+  if (!map) {
+    map = new Map();
+    pendingFullResponses.set(helpRequests, map);
+  }
+  map.set(hid, cleanResponse);
+  try {
+    const out = await helpRequests.respond(hid, { responseText: cleanResponse, saveToMemory });
+    if (Array.isArray(helpRequests.items)) {
+      const rawIt = helpRequests.items.find((x) => x && x.id === hid);
+      if (rawIt) {
+        rawIt.responseText = cleanResponse;
+        if (typeof helpRequests._save === 'function') helpRequests._save();
+      }
+    }
+    if (out && out.item && typeof out.item === 'object') {
+      out.item = { ...out.item, responseText: cleanResponse };
+    }
+    return out;
+  } finally {
+    map.delete(hid);
+  }
+}
+
 export async function handleHelpRoutes(req, res, ctx = {}) {
   if (ctx.phase && ctx.phase !== 'auth') return false;
   const pathname = ctx.pathname ?? '';
@@ -28,7 +96,19 @@ export async function handleHelpRoutes(req, res, ctx = {}) {
     }
     if (!hid && req.method === 'POST') {
       const body = await ctx.readJsonBody(req);
-      ctx.sendJson(res, 200, { ok: true, item: ctx.helpRequests.create(body || {}), counts: ctx.helpRequests.counts() });
+      const isEvoEscalation = body?.kind === 'ai_advice'
+        || String(body?.dedupeKey || '').startsWith('evolution-escalation:');
+      if (isEvoEscalation) {
+        const up = upsertEvolutionEscalation(ctx.helpRequests, body || {});
+        ctx.sendJson(res, 200, {
+          ok: true,
+          item: up.item,
+          merged: Boolean(up.merged),
+          counts: ctx.helpRequests.counts()
+        });
+      } else {
+        ctx.sendJson(res, 200, { ok: true, item: ctx.helpRequests.create(body || {}), counts: ctx.helpRequests.counts() });
+      }
       return true;
     }
     if (hid && !action && req.method === 'GET') {
@@ -83,7 +163,7 @@ export async function handleHelpRoutes(req, res, ctx = {}) {
     }
     if (hid && action === 'respond' && req.method === 'POST') {
       const body = await ctx.readJsonBody(req).catch(() => ({}));
-      const out = await ctx.helpRequests.respond(hid, {
+      const out = await respondToHelpRequest(ctx.helpRequests, hid, {
         responseText: body?.responseText ?? body?.text ?? '',
         saveToMemory: body?.saveToMemory !== false
       });

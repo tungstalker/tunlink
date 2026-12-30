@@ -11,6 +11,7 @@ import {
   evaluateChangedFilesPolicy,
   EvolutionStrikeTracker,
   buildEvolutionEscalationPayload,
+  upsertEvolutionEscalation,
   shouldTriggerAutonomousDevelop
 } from './evolution/index.mjs';
 
@@ -494,20 +495,24 @@ export class OvernightEvolver {
         if (strike.shouldEscalate && this.helpRequests?.create) {
           try {
             const archUrl = this.getArchLinkUrl ? this.getArchLinkUrl() : '';
-            this.helpRequests.create(buildEvolutionEscalationPayload({
-              taskKey: 'overnight-evolver',
-              title: `Overnight Evolver Escalation (${cycle.id})`,
-              changedFiles: [],
-              gateResult: {
-                decision: 'CYCLE_FAILED',
-                tier: 2,
-                summary: cycle.testResult?.excerpt || 'Overnight regression/chaos cycle failed repeatedly.'
-              },
-              archLinkUrl: archUrl,
-              strikes: strike.strikes,
-              maxStrikes: strike.maxStrikes,
-              source: { nodeName: 'OvernightEvolver', engine: 'overnight-evolver', by: 'OvernightEvolver' }
-            }));
+            upsertEvolutionEscalation(
+              this.helpRequests,
+              buildEvolutionEscalationPayload({
+                taskKey: 'overnight-evolver',
+                title: `Overnight Evolver Escalation (${cycle.id})`,
+                changedFiles: [],
+                gateResult: {
+                  decision: 'CYCLE_FAILED',
+                  tier: 2,
+                  summary: cycle.testResult?.excerpt || 'Overnight regression/chaos cycle failed repeatedly.'
+                },
+                archLinkUrl: archUrl,
+                strikes: strike.strikes,
+                maxStrikes: strike.maxStrikes,
+                source: { nodeName: 'OvernightEvolver', engine: 'overnight-evolver', by: 'OvernightEvolver' }
+              }),
+              { issueId: cycle.id }
+            );
           } catch {}
         }
         if (this.stats.consecutiveFailures >= Number(this.config.consecutiveFailureThreshold || 2)) {
