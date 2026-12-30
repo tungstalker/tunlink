@@ -328,11 +328,11 @@ describe('public/topology-layout.js tiered grid & flat SVG icons', () => {
     }
 
     // PCB Trunk bundling: 5 workers + 4 expanded Brain child cards
-    const brainRect = { ...layout.positions['node-mac'], w: 216, h: 82 };
-    const hubRect = { ...layout.positions['hub-router'], w: 216, h: 82 };
-    const cloudRect = { ...layout.positions['cloud-pool'], w: 216, h: 82 };
-    const workerRects = workerIds.map((id) => ({ id, rect: { ...layout.positions[id], w: 216, h: 82 } }));
-    const brainChildRects = layout.childGrid['node-mac'].map((p, idx) => ({ id: `brain-child-${idx}`, rect: { x: p.x, y: p.y, w: 138, h: 48 } }));
+    const brainRect = { ...layout.positions['node-mac'], w: 216, h: 96 };
+    const hubRect = { ...layout.positions['hub-router'], w: 216, h: 96 };
+    const cloudRect = { ...layout.positions['cloud-pool'], w: 216, h: 96 };
+    const workerRects = workerIds.map((id) => ({ id, rect: { ...layout.positions[id], w: 216, h: 96 } }));
+    const brainChildRects = layout.childGrid['node-mac'].map((p, idx) => ({ id: `brain-child-${idx}`, rect: { x: p.x, y: p.y, w: 138, h: 56 } }));
 
     const trunk = computePcbTrunkBundle({
       sourceRect: brainRect,
@@ -350,9 +350,14 @@ describe('public/topology-layout.js tiered grid & flat SVG icons', () => {
       assert.ok(busYs[i] - busYs[i - 1] >= 8, `busY gap ${busYs[i] - busYs[i - 1]} must be >= 8px`);
     }
 
-    // Verify startY stays strictly inside brainRect
+    // Verify startY stays strictly inside brainRect lower half and below BRAIN -> Cloud portY
+    const { computeOrthogonalBusPath } = ctx.globalThis.TunLinkTopoLayout;
+    const cloudWire = computeOrthogonalBusPath(brainRect, cloudRect, { portY: brainRect.y + 24, radius: 8 });
+    const cloudY = cloudWire.segments[0].y1;
+    const minTrunkStartY = Math.min(...[...trunk.values()].map((v) => v.startY));
+    assert.ok(cloudY < minTrunkStartY, `BRAIN -> Cloud y=${cloudY} must be above trunk min startY=${minTrunkStartY}`);
     for (const v of trunk.values()) {
-      assert.ok(v.startY > brainRect.y && v.startY < brainRect.y + brainRect.h);
+      assert.ok(v.startY >= brainRect.y + 44 && v.startY < brainRect.y + brainRect.h);
       assert.ok(v.d.startsWith('M ') && v.d.includes('Q '));
     }
 
@@ -362,6 +367,10 @@ describe('public/topology-layout.js tiered grid & flat SVG icons', () => {
       { id: 'cloud-pool', rect: cloudRect },
       ...brainChildRects
     ];
+    for (const obs of fixedObstacles) {
+      if (obs.id === 'cloud-pool') continue;
+      assert.equal(pathIntersectsRect(cloudWire.segments, obs.rect), false, `cloud wire must not hit ${obs.id}`);
+    }
     for (const target of workerRects) {
       const wire = trunk.get(target.id);
       for (const obs of fixedObstacles) {
@@ -376,7 +385,7 @@ describe('public/topology-layout.js tiered grid & flat SVG icons', () => {
     // Ingress bundling: 3 sources into Hub with unique vertical laneX >= 8px apart and 0 collisions
     const ingressSources = ['world-api', 'alliance-api', 'group-api'].map((id) => ({
       id,
-      rect: { ...layout.positions[id], w: 216, h: 82 }
+      rect: { ...layout.positions[id], w: 216, h: 96 }
     }));
     const ingress = computeIngressBundle({ sources: ingressSources, hubRect, laneStep: 9, radius: 8 });
     assert.equal(ingress.size, 3);
@@ -393,6 +402,77 @@ describe('public/topology-layout.js tiered grid & flat SVG icons', () => {
         assert.equal(pathIntersectsRect(wire.segments, other.rect), false, `ingress ${src.id} must not hit ${other.id}`);
       }
       assert.equal(pathIntersectsRect(wire.segments, hubRect), false, `ingress ${src.id} must not enter hub body`);
+    }
+  });
+
+  it('routes 1, 5, and 6 expanded child services via planar center-spine comb with zero collisions', () => {
+    const code = fs.readFileSync(path.resolve('public/topology-layout.js'), 'utf8');
+    const ctx = { window: {}, globalThis: {} };
+    vm.runInNewContext(code, ctx);
+    const {
+      computeTieredLayout,
+      computeChildSpineBundle,
+      pathIntersectsRect
+    } = ctx.globalThis.TunLinkTopoLayout;
+
+    for (const count of [1, 5, 6]) {
+      const layout = computeTieredLayout({
+        hubId: 'hub-router',
+        brainNodeId: 'node-mac',
+        onlineMachines: ['node-mac', 'node-w1'],
+        offlineMachines: [],
+        childCountsByNode: { 'node-mac': count, 'node-w1': 0 },
+        hasWorld: true,
+        hasCloud: true
+      });
+      const parentRect = { ...layout.positions['node-mac'], w: 216, h: 96 };
+      const children = layout.childGrid['node-mac'].map((p, idx) => ({
+        id: `child-${idx}`,
+        rect: { x: p.x, y: p.y, w: 138, h: 56 }
+      }));
+
+      const spine = computeChildSpineBundle({ parentRect, children, spineStep: 5, radius: 8 });
+      assert.equal(spine.size, count);
+
+      if (count === 1) {
+        const only = spine.get('child-0');
+        assert.equal(only.side, 'center');
+        assert.equal(only.startY, parentRect.y + parentRect.h);
+        assert.equal(only.endY, children[0].rect.y);
+        assert.equal(pathIntersectsRect(only.segments, parentRect), false);
+        assert.equal(pathIntersectsRect(only.segments, children[0].rect), false);
+        continue;
+      }
+
+      const leftEntries = [];
+      const rightEntries = [];
+      const seenSpineX = new Set();
+      for (const ch of children) {
+        const wire = spine.get(ch.id);
+        assert.equal(wire.startY, parentRect.y + parentRect.h);
+        assert.ok(!seenSpineX.has(wire.spineX), `spineX ${wire.spineX} must be unique (count=${count})`);
+        seenSpineX.add(wire.spineX);
+        if (wire.side === 'left') {
+          assert.equal(wire.endX, ch.rect.x + ch.rect.w);
+          leftEntries.push({ y: ch.rect.y, spineX: wire.spineX });
+        } else {
+          assert.equal(wire.side, 'right');
+          assert.equal(wire.endX, ch.rect.x);
+          rightEntries.push({ y: ch.rect.y, spineX: wire.spineX });
+        }
+        assert.equal(pathIntersectsRect(wire.segments, parentRect), false, `child wire ${ch.id} must not hit parent (count=${count})`);
+        for (const card of children) {
+          assert.equal(pathIntersectsRect(wire.segments, card.rect), false, `child wire ${ch.id} must not hit ${card.id} (count=${count})`);
+        }
+      }
+      leftEntries.sort((a, b) => a.y - b.y);
+      rightEntries.sort((a, b) => a.y - b.y);
+      for (let i = 1; i < leftEntries.length; i++) {
+        assert.ok(leftEntries[i - 1].spineX < leftEntries[i].spineX, `left spineX must strictly increase top-to-bottom (count=${count})`);
+      }
+      for (let i = 1; i < rightEntries.length; i++) {
+        assert.ok(rightEntries[i - 1].spineX > rightEntries[i].spineX, `right spineX must strictly decrease top-to-bottom (count=${count})`);
+      }
     }
   });
 });

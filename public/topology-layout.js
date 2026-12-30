@@ -1,7 +1,7 @@
 /**
- * Collision-free Horizontal Tier + Child Grid auto-layout, PCB trunk bundling,
- * ingress bundling, bounding-box collision checks, and flat 16x16 SVG icons.
- * Zero dependencies, <= 390 LOC.
+ * Collision-free Horizontal Tier + Child Grid auto-layout, center-spine comb
+ * child routing, PCB trunk bundling, ingress bundling, and flat 16x16 SVG icons.
+ * Zero dependencies, <= 340 LOC.
  */
 (function () {
   'use strict';
@@ -84,6 +84,74 @@
     return Object.assign({ d: built.d, segments: built.segments, points: pts }, meta);
   }
 
+  /**
+   * Planar center-spine comb routing from a parent machine bottom edge into
+   * left/right child service cards (zero crossings, zero card collisions).
+   */
+  function computeChildSpineBundle(opts) {
+    var o = opts || {}, parentRect = o.parentRect;
+    var children = Array.isArray(o.children) ? o.children : [];
+    var spineStep = Math.max(2, Number(o.spineStep) || 5);
+    var radius = o.radius != null ? Number(o.radius) : 8;
+    var result = new Map();
+    if (!parentRect || children.length === 0) return result;
+
+    var parentCx = parentRect.x + parentRect.w / 2;
+    var parentBot = parentRect.y + parentRect.h;
+    var left = [], right = [], center = [];
+
+    children.forEach(function (c) {
+      if (!c || !c.rect) return;
+      var item = { id: c.id, rect: c.rect, cx: c.rect.x + c.rect.w / 2, cy: c.rect.y + c.rect.h / 2 };
+      if (c.rect.x + c.rect.w <= parentCx - 4) left.push(item);
+      else if (c.rect.x >= parentCx + 4) right.push(item);
+      else center.push(item);
+    });
+    left.sort(function (a, b) { return a.cy - b.cy; });
+    right.sort(function (a, b) { return a.cy - b.cy; });
+
+    if (left.length > 0) {
+      var leftMaxRight = Math.max.apply(null, left.map(function (c) { return c.rect.x + c.rect.w; }));
+      var minLX = leftMaxRight + 6, maxLX = parentCx - 2;
+      var lStep = left.length > 1 ? Math.min(spineStep, Math.max(2, (maxLX - minLX) / (left.length - 1))) : 0;
+      left.forEach(function (c, idx) {
+        var rawX = parentCx - 3 - (left.length - 1 - idx) * lStep;
+        var spineX = maxLX >= minLX ? Math.max(minLX, Math.min(maxLX, rawX)) : (leftMaxRight + parentCx) / 2;
+        var endX = c.rect.x + c.rect.w, endY = c.cy;
+        result.set(c.id, makeWireEntry(
+          [{ x: spineX, y: parentBot }, { x: spineX, y: endY }, { x: endX, y: endY }],
+          radius,
+          { spineX: spineX, side: 'left', startX: spineX, startY: parentBot, endX: endX, endY: endY, midX: (spineX + endX) / 2, midY: endY }
+        ));
+      });
+    }
+
+    if (right.length > 0) {
+      var rightMinLeft = Math.min.apply(null, right.map(function (c) { return c.rect.x; }));
+      var minRX = parentCx + 2, maxRX = rightMinLeft - 6;
+      var rStep = right.length > 1 ? Math.min(spineStep, Math.max(2, (maxRX - minRX) / (right.length - 1))) : 0;
+      right.forEach(function (c, idx) {
+        var rawX = parentCx + 3 + (right.length - 1 - idx) * rStep;
+        var spineX = maxRX >= minRX ? Math.max(minRX, Math.min(maxRX, rawX)) : (rightMinLeft + parentCx) / 2;
+        var endX = c.rect.x, endY = c.cy;
+        result.set(c.id, makeWireEntry(
+          [{ x: spineX, y: parentBot }, { x: spineX, y: endY }, { x: endX, y: endY }],
+          radius,
+          { spineX: spineX, side: 'right', startX: spineX, startY: parentBot, endX: endX, endY: endY, midX: (spineX + endX) / 2, midY: endY }
+        ));
+      });
+    }
+
+    center.forEach(function (c) {
+      result.set(c.id, makeWireEntry(
+        [{ x: c.cx, y: parentBot }, { x: c.cx, y: c.rect.y }],
+        radius,
+        { spineX: c.cx, side: 'center', startX: c.cx, startY: parentBot, endX: c.cx, endY: c.rect.y, midX: c.cx, midY: (parentBot + c.rect.y) / 2 }
+      ));
+    });
+    return result;
+  }
+
   /** Planar PCB trunk bundling (unique busY per wire, outerX clearance when childBounds expanded). */
   function computePcbTrunkBundle(opts) {
     var o = opts || {}, sourceRect = o.sourceRect, childBounds = o.sourceChildBounds || null;
@@ -115,13 +183,15 @@
     }
 
     var baseX = Math.max(sourceRect.x + sourceRect.w, childBounds.x + childBounds.w);
-    var portSpan = Math.max(0, Math.min(sourceRect.h - 24, (N - 1) * Math.min(6, laneStep)));
-    var portTopY = sourceRect.y + (sourceRect.h - portSpan) / 2;
+    // Keep right-edge trunk exit ports in the lower half so BRAIN -> Cloud stays strictly above
+    var portTopY = sourceRect.y + Math.max(44, sourceRect.h * 0.50);
+    var portBotY = sourceRect.y + sourceRect.h - 10;
+    var portSpan = Math.max(0, portBotY - portTopY);
     sorted.forEach(function (t, laneIndex) {
       var busY = busTopY + laneIndex * laneStep;
       var outerX = baseX + 18 + (N - 1 - laneIndex) * laneStep;
       var sx = sourceRect.x + sourceRect.w;
-      var sy = N > 1 ? portTopY + (laneIndex / (N - 1)) * portSpan : sourceRect.y + sourceRect.h / 2;
+      var sy = N > 1 ? portTopY + (laneIndex / (N - 1)) * portSpan : (portTopY + portBotY) / 2;
       result.set(t.id, makeWireEntry(
         [{ x: sx, y: sy }, { x: outerX, y: sy }, { x: outerX, y: busY }, { x: t.cx, y: busY }, { x: t.cx, y: t.rect.y }],
         radius,
@@ -156,8 +226,10 @@
     var tCx = toRect.x + toRect.w / 2, tCy = toRect.y + toRect.h / 2;
     if (Math.abs(fCy - tCy) < 42) {
       var r2l = tCx < fCx, sx = r2l ? fromRect.x : fromRect.x + fromRect.w, ex = r2l ? toRect.x + toRect.w : toRect.x, mx = (sx + ex) / 2;
-      var ptsH = Math.abs(fCy - tCy) < 2 ? [{ x: sx, y: fCy }, { x: ex, y: tCy }] : [{ x: sx, y: fCy }, { x: mx, y: fCy }, { x: mx, y: tCy }, { x: ex, y: tCy }];
-      return makeWireEntry(ptsH, radius, { midX: mx, midY: (fCy + tCy) / 2 });
+      var sy = Number.isFinite(o.portY) ? o.portY : fCy;
+      var ey = Number.isFinite(o.portY) ? o.portY : tCy;
+      var ptsH = Math.abs(sy - ey) < 2 ? [{ x: sx, y: sy }, { x: ex, y: ey }] : [{ x: sx, y: sy }, { x: mx, y: sy }, { x: mx, y: ey }, { x: ex, y: ey }];
+      return makeWireEntry(ptsH, radius, { midX: mx, midY: (sy + ey) / 2 });
     }
     var down = tCy >= fCy, y1 = down ? fromRect.y + fromRect.h : fromRect.y, y2 = down ? toRect.y : toRect.y + toRect.h;
     var rawBusY = Number.isFinite(o.busY) ? o.busY : (y1 + y2) / 2;
@@ -167,12 +239,27 @@
     return makeWireEntry(ptsV, radius, { midX: (fCx + tCx) / 2, midY: busY });
   }
 
+  function buildCenteredChildGrid(parentPos, count, nodeW, satW, satH, gapX, gapY, offsetY) {
+    var parentCx = parentPos.x + nodeW / 2, grid = [];
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (var i = 0; i < count; i++) {
+      var x = count === 1
+        ? Math.round(parentCx - satW / 2)
+        : Math.round(i % 2 === 0 ? parentCx - gapX / 2 - satW : parentCx + gapX / 2);
+      var y = parentPos.y + offsetY + Math.floor(i / 2) * (satH + gapY);
+      grid.push({ x: x, y: y });
+      minX = Math.min(minX, x); minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x + satW); maxY = Math.max(maxY, y + satH);
+    }
+    return { grid: grid, bounds: count > 0 ? { x: minX, y: minY, w: maxX - minX, h: maxY - minY } : null };
+  }
+
   function computeTieredLayout(opts) {
     var o = opts || {}, hubId = o.hubId || 'hub-router', brainNodeId = o.brainNodeId || '';
     var onlineMachines = Array.isArray(o.onlineMachines) ? o.onlineMachines : [];
     var offlineMachines = Array.isArray(o.offlineMachines) ? o.offlineMachines : [];
     var childCounts = o.childCountsByNode || {};
-    var NODE_W = 216, NODE_H = 82, SAT_W = 138, SAT_H = 48, SAT_GAP_X = 12, SAT_GAP_Y = 10, CHILD_OFFSET_Y = 98, TOP_Y = 48, LANE_STEP = 9;
+    var NODE_W = 216, NODE_H = 96, SAT_W = 138, SAT_H = 56, SAT_GAP_X = 48, SAT_GAP_Y = 14, CHILD_OFFSET_Y = 116, TOP_Y = 48, LANE_STEP = 9;
     var positions = {}, childGrid = {}, rowCorridors = [], rowLanes = [];
     var brainId = onlineMachines.map(getId).indexOf(brainNodeId) >= 0 ? brainNodeId : '';
     var hasDistinctBrain = Boolean(brainId && brainId !== hubId);
@@ -184,28 +271,26 @@
       if (!pair[1]) return;
       positions[pair[0]] = { x: 40, y: ingressY };
       ingressBottomY = ingressY + NODE_H;
-      ingressY += 92;
+      ingressY += 108;
     });
 
     positions[hubId] = { x: 344, y: TOP_Y };
     var row0BottomY = Math.max(ingressBottomY, TOP_Y + NODE_H), brainChildBounds = null;
     if (hasDistinctBrain) {
-      positions[brainId] = { x: 636, y: TOP_Y };
+      positions[brainId] = { x: 668, y: TOP_Y };
       var bCount = Math.max(0, Number(childCounts[brainId]) || 0);
       if (bCount > 0) {
-        var bRows = Math.ceil(bCount / 2), bGrid = [], bGridX = positions[brainId].x - 36;
-        for (var bc = 0; bc < bCount; bc++) bGrid.push({ x: bGridX + (bc % 2) * (SAT_W + SAT_GAP_X), y: positions[brainId].y + CHILD_OFFSET_Y + Math.floor(bc / 2) * (SAT_H + SAT_GAP_Y) });
-        childGrid[brainId] = bGrid;
-        var bGridBottom = positions[brainId].y + CHILD_OFFSET_Y + bRows * SAT_H + Math.max(0, bRows - 1) * SAT_GAP_Y;
-        brainChildBounds = { x: bGridX, y: positions[brainId].y + CHILD_OFFSET_Y, w: Math.min(2, bCount) * SAT_W + (bCount > 1 ? SAT_GAP_X : 0), h: bGridBottom - (positions[brainId].y + CHILD_OFFSET_Y) };
-        row0BottomY = Math.max(row0BottomY, bGridBottom);
+        var bBuilt = buildCenteredChildGrid(positions[brainId], bCount, NODE_W, SAT_W, SAT_H, SAT_GAP_X, SAT_GAP_Y, CHILD_OFFSET_Y);
+        childGrid[brainId] = bBuilt.grid;
+        brainChildBounds = bBuilt.bounds;
+        row0BottomY = Math.max(row0BottomY, bBuilt.bounds.y + bBuilt.bounds.h);
       }
       if (o.hasCloud !== false) {
         var rightEdge = Math.max(positions[brainId].x + NODE_W, brainChildBounds ? brainChildBounds.x + brainChildBounds.w : 0);
-        positions['cloud-pool'] = { x: Math.round(rightEdge + 18 + wireCount * LANE_STEP + 44), y: TOP_Y };
+        positions['cloud-pool'] = { x: Math.round(rightEdge + 18 + wireCount * LANE_STEP + 48), y: TOP_Y };
       }
     } else if (o.hasCloud !== false) {
-      positions['cloud-pool'] = { x: 636, y: TOP_Y };
+      positions['cloud-pool'] = { x: 668, y: TOP_Y };
     }
 
     var busH = Math.max(48, wireCount * 10 + 28), busTopY = row0BottomY + 14, middleY = row0BottomY + busH;
@@ -213,7 +298,7 @@
     for (var ci = 0; ci < maxCols; ci++) {
       var expandedInCol = false;
       for (var ri = ci; ri < workerIds.length; ri += maxCols) if ((Number(childCounts[workerIds[ri]]) || 0) > 0) { expandedInCol = true; break; }
-      colWidths.push(expandedInCol ? 298 : 236);
+      colWidths.push(expandedInCol ? 336 : 236);
     }
     var totalRowW = colWidths.reduce(function (a, b) { return a + b; }, 0) + Math.max(0, maxCols - 1) * COL_GAP;
     var maxRight = Math.max(40 + totalRowW, o.hasCloud !== false ? positions['cloud-pool'].x + NODE_W : 0);
@@ -224,10 +309,9 @@
         var wid = rowIds[r], cw = colWidths[r], cnt = Math.max(0, Number(childCounts[wid]) || 0);
         positions[wid] = { x: Math.round(cursorX + (cw - NODE_W) / 2), y: curY };
         if (cnt > 0) {
-          var wg = [], wRows = Math.ceil(cnt / 2);
-          for (var wc = 0; wc < cnt; wc++) wg.push({ x: Math.round(cursorX + 5 + (wc % 2) * (SAT_W + SAT_GAP_X)), y: curY + CHILD_OFFSET_Y + Math.floor(wc / 2) * (SAT_H + SAT_GAP_Y) });
-          childGrid[wid] = wg;
-          rowMaxBottom = Math.max(rowMaxBottom, curY + CHILD_OFFSET_Y + wRows * SAT_H + Math.max(0, wRows - 1) * SAT_GAP_Y);
+          var wBuilt = buildCenteredChildGrid(positions[wid], cnt, NODE_W, SAT_W, SAT_H, SAT_GAP_X, SAT_GAP_Y, CHILD_OFFSET_Y);
+          childGrid[wid] = wBuilt.grid;
+          rowMaxBottom = Math.max(rowMaxBottom, wBuilt.bounds.y + wBuilt.bounds.h);
         }
         cursorX += cw + COL_GAP;
       }
@@ -255,8 +339,9 @@
 
   var api = {
     getFlatIconSvg: getFlatIconSvg, detectPlatformIconKind: detectPlatformIconKind,
-    computeTieredLayout: computeTieredLayout, computePcbTrunkBundle: computePcbTrunkBundle,
-    computeIngressBundle: computeIngressBundle, computeOrthogonalBusPath: computeOrthogonalBusPath,
+    computeTieredLayout: computeTieredLayout, computeChildSpineBundle: computeChildSpineBundle,
+    computePcbTrunkBundle: computePcbTrunkBundle, computeIngressBundle: computeIngressBundle,
+    computeOrthogonalBusPath: computeOrthogonalBusPath,
     segmentIntersectsRect: segmentIntersectsRect, pathIntersectsRect: pathIntersectsRect
   };
   if (typeof window !== 'undefined') window.TunLinkTopoLayout = api;

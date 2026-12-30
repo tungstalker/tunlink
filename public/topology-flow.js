@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const STORAGE_POS_KEY = 'tunlink_topo_pos_v4';
+  const STORAGE_POS_KEY = 'tunlink_topo_pos_v5';
   const STORAGE_THEME_KEY = 'tunlink_topo_theme_v1';
   const STORAGE_HEIGHT_KEY = 'tunlink_topo_height_v1';
   const DEFAULT_STAGE_H = 460;
@@ -1144,7 +1144,7 @@
     const p = getNodePos(n);
     const el = state.nodeEls.get(n.id);
     const w = (el && el.offsetWidth) || (n.compactChild ? 138 : 216);
-    const h = (el && el.offsetHeight) || (n.compactChild ? 48 : 82);
+    const h = (el && el.offsetHeight) || (n.compactChild ? 56 : 96);
     return { x: p.x, y: p.y, w, h };
   }
 
@@ -1162,6 +1162,34 @@
       if (sources.length > 0) {
         const ing = layout.computeIngressBundle({ sources, hubRect: getNodeRect(hubNode), laneStep: 9, radius: 8 });
         ing.forEach((val, key) => out.set(key, val));
+      }
+    }
+    if (typeof layout.computeChildSpineBundle === 'function') {
+      const childEdgesByParent = new Map();
+      for (const ed of state.edges) {
+        const fn = nodeMap.get(ed.from);
+        const tn = nodeMap.get(ed.to);
+        if (!fn || !tn || fn.kind !== 'machine' || !tn.compactChild) continue;
+        if (!childEdgesByParent.has(ed.from)) childEdgesByParent.set(ed.from, []);
+        childEdgesByParent.get(ed.from).push({ id: ed.id, rect: getNodeRect(tn) });
+      }
+      childEdgesByParent.forEach((children, parentId) => {
+        const pn = nodeMap.get(parentId);
+        if (!pn) return;
+        const spine = layout.computeChildSpineBundle({ parentRect: getNodeRect(pn), children, spineStep: 5, radius: 8 });
+        spine.forEach((val, key) => out.set(key, val));
+      });
+    }
+    if (typeof layout.computeOrthogonalBusPath === 'function') {
+      const cloudEdge = state.edges.find((ed) => ed.id === 'edge-hub-cloud');
+      if (cloudEdge) {
+        const fn = nodeMap.get(cloudEdge.from);
+        const tn = nodeMap.get(cloudEdge.to);
+        const brainHasKids = Boolean(fn && fn.isBrain && fn.nodeId && state.nodes.some((kn) => kn.compactChild && kn.nodeId === fn.nodeId));
+        if (fn && tn && brainHasKids) {
+          const fRect = getNodeRect(fn);
+          out.set(cloudEdge.id, layout.computeOrthogonalBusPath(fRect, getNodeRect(tn), { portY: fRect.y + 24, radius: 8 }));
+        }
       }
     }
     if (typeof layout.computePcbTrunkBundle === 'function') {
@@ -1412,6 +1440,9 @@
       nodesLayer.appendChild(el);
       state.nodeEls.set(n.id, el);
     }
+
+    // Recompute edge paths after DOM cards mount so real offsetWidth/offsetHeight are used
+    syncEdgePositions();
 
     renderSignalBanner();
     renderInspector();
