@@ -138,7 +138,86 @@ export function selectHealthyFailoverPeersForRequeue(nodes = [], previousNodeId 
 export const SWARM_CONTINUOUS_MISSION_BRIEF =
   'Ensure UX simplicity with 100% working buttons, modals, and forms. Research deep Linux/macOS/Windows configurations for sensible auto-configs. Maintain clean modular code (Layer-2/3 only, strict boundaries, zero broken updates).';
 
-export function pickStrongestAiNodeForEvolution(nodes = [], selfNodeId = '') {
+let _evolutionNodeCursor = 0;
+
+function extractEvolutionNodeInFlight(node, activeWorkByNode) {
+  let count = 0;
+  const nodeId = String(node?.nodeId || '').trim();
+  if (activeWorkByNode && nodeId) {
+    const entry = activeWorkByNode instanceof Map
+      ? activeWorkByNode.get(nodeId)
+      : activeWorkByNode[nodeId];
+    if (typeof entry === 'number' && Number.isFinite(entry)) count = Math.max(0, entry);
+    else if (entry && typeof entry.size === 'number') count = Math.max(0, entry.size);
+    else if (entry && typeof entry.count === 'number') count = Math.max(0, entry.count);
+  }
+  const reported = Number(node?.inFlight ?? node?.activeCount ?? 0);
+  if (Number.isFinite(reported) && reported > count) count = reported;
+  if (count === 0 && node?.busy === true) count = 1;
+  return count;
+}
+
+function buildEvolutionTargetDescriptor(n, activeWorkByNode = null) {
+  const engines = Array.isArray(n.detected_engines) ? n.detected_engines : [];
+  const splashDet = engines.find((e) => e?.running && String(e.type).toLowerCase() === 'splash') || null;
+  const omlxDet = engines.find((e) => e?.running && String(e.type).toLowerCase() === 'omlx') || null;
+  const hasSplash = Boolean(n.splashAvailable || splashDet);
+  const hasOmlx = Boolean(n.omlxAvailable || omlxDet);
+  const vram = Number(n.gpu?.vramGb || n.vramGb || (n.platform === 'darwin' && n.ram?.totalGb ? Math.round(n.ram.totalGb * 0.75) : 0));
+  const detConc = Number(splashDet?.max_concurrency || omlxDet?.max_concurrency || 0);
+  const conc = Math.max(1, Number(n.maxConcurrency || n.splashConcurrency || detConc || (hasSplash ? 4 : 1)));
+  const staticScore = vram * 3 + conc * 20 + (hasSplash ? 120 : hasOmlx ? 100 : 0) + (n.ollama?.available ? 20 : 0);
+  const inFlight = extractEvolutionNodeInFlight(n, activeWorkByNode);
+  const engine = hasSplash ? 'splash' : (hasOmlx ? 'omlx' : 'local-ai');
+  const model = hasSplash
+    ? (splashDet?.active_models?.[0] || n.splashModels?.[0] || n.activeModel || '')
+    : (hasOmlx
+      ? (omlxDet?.active_models?.[0] || n.omlxModels?.[0] || n.activeModel || '')
+      : (n.activeModel || ''));
+  return {
+    targetNodeId: n.nodeId.trim(),
+    engine,
+    model: String(model || ''),
+    maxConcurrency: conc,
+    nodeName: String(n.nodeName || n.nodeId),
+    staticScore,
+    inFlight
+  };
+}
+
+export function pickStrongestAiNodesForEvolution(nodes = [], selfNodeId = '', { activeWorkByNode = null } = {}) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const qualifying = list.filter((n) => {
+    if (!n || typeof n !== 'object' || n.online === false) return false;
+    if (typeof n.nodeId !== 'string' || !n.nodeId.trim()) return false;
+    const engines = Array.isArray(n.detected_engines) ? n.detected_engines : [];
+    const hasSplash = Boolean(n.splashAvailable || engines.some((e) => e?.running && String(e.type).toLowerCase() === 'splash'));
+    const hasOmlx = Boolean(n.omlxAvailable || engines.some((e) => e?.running && String(e.type).toLowerCase() === 'omlx'));
+    const hasOther = Boolean(n.ollama?.available || n.lmstudioAvailable || n.unsloth?.available || engines.some((e) => e?.running));
+    return hasSplash || hasOmlx || hasOther;
+  });
+
+  if (qualifying.length === 0) return [];
+
+  const scored = qualifying.map((n) => buildEvolutionTargetDescriptor(n, activeWorkByNode));
+  const maxStaticScore = Math.max(...scored.map((s) => s.staticScore));
+  const tierCutoff = maxStaticScore * 0.85;
+  const topTier = scored.filter((s) => s.staticScore >= tierCutoff);
+  topTier.sort((a, b) =>
+    (a.inFlight - b.inFlight)
+    || (b.staticScore - a.staticScore)
+    || a.targetNodeId.localeCompare(b.targetNodeId)
+  );
+  return topTier.map(({ targetNodeId, engine, model, maxConcurrency, nodeName }) => ({
+    targetNodeId,
+    engine,
+    model,
+    maxConcurrency,
+    nodeName
+  }));
+}
+
+export function pickStrongestAiNodeForEvolution(nodes = [], selfNodeId = '', { activeWorkByNode = null, roundRobinState = null } = {}) {
   const list = Array.isArray(nodes) ? nodes : [];
   const qualifying = list.filter((n) => {
     if (!n || typeof n !== 'object' || n.online === false) return false;
@@ -154,43 +233,51 @@ export function pickStrongestAiNodeForEvolution(nodes = [], selfNodeId = '') {
     return { targetNodeId: String(selfNodeId || ''), engine: 'local-ai', model: '', maxConcurrency: 1, nodeName: '' };
   }
 
-  let best = null;
-  let bestScore = -1;
-  for (const n of qualifying) {
-    const engines = Array.isArray(n.detected_engines) ? n.detected_engines : [];
-    const hasSplash = Boolean(n.splashAvailable || engines.some((e) => e?.running && String(e.type).toLowerCase() === 'splash'));
-    const hasOmlx = Boolean(n.omlxAvailable || engines.some((e) => e?.running && String(e.type).toLowerCase() === 'omlx'));
-    const vram = Number(n.gpu?.vramGb || n.vramGb || (n.platform === 'darwin' && n.ram?.totalGb ? Math.round(n.ram.totalGb * 0.75) : 0));
-    const conc = Math.max(1, Number(n.maxConcurrency || n.splashConcurrency || (hasSplash ? 4 : 1)));
-    const score = vram * 3 + conc * 20 + (hasSplash ? 120 : hasOmlx ? 100 : 0) + (n.ollama?.available ? 20 : 0);
-    if (score > bestScore) {
-      bestScore = score;
-      best = n;
-    }
+  const scored = qualifying.map((n) => buildEvolutionTargetDescriptor(n, activeWorkByNode));
+  const maxStaticScore = Math.max(...scored.map((s) => s.staticScore));
+  const topTier = scored.filter((s) => s.staticScore >= maxStaticScore * 0.85);
+  topTier.sort((a, b) =>
+    (a.inFlight - b.inFlight)
+    || (b.staticScore - a.staticScore)
+    || a.targetNodeId.localeCompare(b.targetNodeId)
+  );
+  const lead = topTier[0];
+  const tied = topTier.filter((c) => c.inFlight === lead.inFlight && c.staticScore === lead.staticScore);
+  let chosen = lead;
+  if (tied.length > 1) {
+    const cursorHost = roundRobinState && typeof roundRobinState === 'object' ? roundRobinState : null;
+    const cur = cursorHost ? (Number(cursorHost.evolutionCursor) || 0) : _evolutionNodeCursor;
+    const idx = Math.abs(cur) % tied.length;
+    chosen = tied[idx];
+    if (cursorHost) cursorHost.evolutionCursor = (idx + 1) % tied.length;
+    else _evolutionNodeCursor = (idx + 1) % tied.length;
   }
 
-  const engines = Array.isArray(best.detected_engines) ? best.detected_engines : [];
-  const hasSplash = Boolean(best.splashAvailable || engines.some((e) => e?.running && String(e.type).toLowerCase() === 'splash'));
-  const hasOmlx = Boolean(best.omlxAvailable || engines.some((e) => e?.running && String(e.type).toLowerCase() === 'omlx'));
-  const conc = Math.max(1, Number(best.maxConcurrency || best.splashConcurrency || (hasSplash ? 4 : 1)));
-  const engine = hasSplash ? 'splash' : (hasOmlx ? 'omlx' : 'local-ai');
-  const model = hasSplash ? (best.splashModels?.[0] || best.activeModel || '') : (best.activeModel || '');
-
   return {
-    targetNodeId: best.nodeId.trim(),
-    engine,
-    model: String(model || ''),
-    maxConcurrency: conc,
-    nodeName: String(best.nodeName || best.nodeId)
+    targetNodeId: chosen.targetNodeId,
+    engine: chosen.engine,
+    model: chosen.model,
+    maxConcurrency: chosen.maxConcurrency,
+    nodeName: chosen.nodeName
   };
 }
 
-export function buildSwarmResearchFanOutSubtasks({ snapshot = {}, openBugs = [], strongestNodeId = '' } = {}) {
+export function buildSwarmResearchFanOutSubtasks({ snapshot = {}, openBugs = [], strongestNodeId = '', strongestNodeIds = [] } = {}) {
   const hint = snapshot && typeof snapshot === 'object'
     ? ` (online=${Number(snapshot.onlineNodes || 0)}, drifted=${Number(snapshot.driftedNodes || 0)}, openBugs=${Array.isArray(openBugs) ? openBugs.length : 0})`
     : '';
-  const pin = String(strongestNodeId || '').trim();
-  const withPin = (sub) => (pin ? { ...sub, targetNodeId: pin } : sub);
+  const pins = Array.isArray(strongestNodeIds)
+    ? [...new Set(strongestNodeIds.map((id) => String(id || '').trim()).filter(Boolean))]
+    : [];
+  const fallbackPin = String(strongestNodeId || '').trim();
+  if (pins.length === 0 && fallbackPin) pins.push(fallbackPin);
+  let pinIdx = 0;
+  const withPin = (sub) => {
+    if (pins.length === 0) return sub;
+    const assigned = pins[pinIdx % pins.length];
+    pinIdx += 1;
+    return { ...sub, targetNodeId: assigned };
+  };
   return [
     {
       id: 'ui-buttons',

@@ -875,7 +875,10 @@ export class SelfEvolveManager {
     if (isAuto && typeof this.swarm?.getLinkedNodes === 'function') {
       try {
         const nodes = await this.swarm.getLinkedNodes({ includeHubSiblings: true });
-        const best = pickStrongestAiNodeForEvolution(nodes, cfg?.nodeId);
+        const best = pickStrongestAiNodeForEvolution(nodes, cfg?.nodeId, {
+          activeWorkByNode: this.swarm?.activeWorkByNode,
+          roundRobinState: this.swarm?.roundRobinState
+        });
         if (best?.targetNodeId) return best;
       } catch {}
     }

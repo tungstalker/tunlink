@@ -6,6 +6,7 @@ import path from 'node:path';
 import { DesktopOutboundTunnelClient } from '../src/agent-tunnel.mjs';
 import {
   pickStrongestAiNodeForEvolution,
+  pickStrongestAiNodesForEvolution,
   buildSwarmResearchFanOutSubtasks
 } from '../src/evolution/index.mjs';
 import { SelfEvolveManager } from '../src/self-evolve.mjs';
@@ -87,5 +88,50 @@ describe('Mac Mini M6 Splash 4x saturation routing', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('splits 4 heavy R&D tasks 2+2 across TWO Mac Mini M6 Splash nodes and prefers idle M6 over busy M6', () => {
+    const nodes = [
+      {
+        nodeId: 'node-mac-quang',
+        nodeName: 'Quangs-Mac-Mini.local',
+        online: true,
+        platform: 'darwin',
+        vramGb: 24,
+        ram: { totalGb: 32 },
+        busy: true,
+        detected_engines: [{ type: 'splash', running: true, max_concurrency: 4, active_models: ['Shiftedx/Qwen4-35B-A3B-MLX-4bit-Abliterated'] }]
+      },
+      {
+        nodeId: 'node-mac-tung',
+        nodeName: 'Tungs-Mac-Mini.local',
+        online: true,
+        platform: 'darwin',
+        vramGb: 24,
+        ram: { totalGb: 32 },
+        busy: false,
+        detected_engines: [{ type: 'splash', running: true, max_concurrency: 4, active_models: ['mlx-community/Qwen4-35B-A3B-4bit'] }]
+      }
+    ];
+
+    const pool = pickStrongestAiNodesForEvolution(nodes, 'node-hub');
+    assert.equal(pool.length, 2);
+    // Idle Mac Mini must be ranked ahead of busy Mac Mini
+    assert.equal(pool[0].targetNodeId, 'node-mac-tung');
+    assert.equal(pool[0].model, 'mlx-community/Qwen4-35B-A3B-4bit');
+    assert.equal(pool[1].targetNodeId, 'node-mac-quang');
+
+    const subs = buildSwarmResearchFanOutSubtasks({
+      strongestNodeIds: pool.map((p) => p.targetNodeId)
+    });
+    assert.equal(subs.filter((s) => s.targetNodeId === 'node-mac-tung').length, 2);
+    assert.equal(subs.filter((s) => s.targetNodeId === 'node-mac-quang').length, 2);
+
+    // When both are idle, roundRobinState alternates single-node evolution calls evenly
+    const idleNodes = nodes.map((n) => ({ ...n, busy: false }));
+    const rr = { evolutionCursor: 0 };
+    const p1 = pickStrongestAiNodeForEvolution(idleNodes, 'node-hub', { roundRobinState: rr });
+    const p2 = pickStrongestAiNodeForEvolution(idleNodes, 'node-hub', { roundRobinState: rr });
+    assert.notEqual(p1.targetNodeId, p2.targetNodeId);
   });
 });

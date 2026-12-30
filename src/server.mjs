@@ -4,7 +4,8 @@ import {
   SWARM_CONTINUOUS_MISSION_BRIEF,
   buildSwarmResearchFanOutSubtasks,
   shouldEscalateNodeOffline,
-  pickStrongestAiNodeForEvolution
+  pickStrongestAiNodeForEvolution,
+  pickStrongestAiNodesForEvolution
 } from './evolution/index.mjs';
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
@@ -574,7 +575,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.342';
+let APP_VERSION = '5.25.343';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -1746,9 +1747,16 @@ async function getLocalProfile() {
     setTimeout(() => { try { desktopTunnelClient.pushProfilesNow().catch(() => {}); } catch {} }, 150);
   }
   globalThis.__tunlinkLastMonitorFp = monitorFp;
+  const cachedMacEngines = macEngineManager ? macEngineManager.getCachedEngines() : [];
+  const runningMacAlt = !base?.ollama?.available
+    ? ['splash', 'omlx', 'lmstudio']
+        .map((t) => cachedMacEngines.find((e) => e && String(e.type || '').toLowerCase() === t && e.running && Array.isArray(e.active_models) && e.active_models.length > 0))
+        .find(Boolean) || null
+    : null;
   return {
     ...base,
-    detected_engines: macEngineManager ? macEngineManager.getCachedEngines() : [],
+    ...(runningMacAlt ? { activeModel: runningMacAlt.active_models[0] } : {}),
+    detected_engines: cachedMacEngines,
     monitors,
     monitorCount: monitors.length,
     imageEngine: imageEngineSummary,
@@ -6099,8 +6107,16 @@ overnightEvolver = new OvernightEvolver({
     if (swarm && typeof swarm.runParallelFanOut === 'function') {
       try {
         const linked = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
-        const strongest = pickStrongestAiNodeForEvolution(linked, config.nodeId);
-        const subtasks = buildSwarmResearchFanOutSubtasks({ snapshot, strongestNodeId: strongest.targetNodeId });
+        const strongestPool = pickStrongestAiNodesForEvolution(linked, config.nodeId, { activeWorkByNode: swarm.activeWorkByNode });
+        const strongest = strongestPool[0] || pickStrongestAiNodeForEvolution(linked, config.nodeId, {
+          activeWorkByNode: swarm.activeWorkByNode,
+          roundRobinState: swarm.roundRobinState
+        });
+        const subtasks = buildSwarmResearchFanOutSubtasks({
+          snapshot,
+          strongestNodeId: strongest.targetNodeId,
+          strongestNodeIds: strongestPool.map((p) => p.targetNodeId)
+        });
         const fan = await swarm.runParallelFanOut({
           rootTaskId: `rnd-${Date.now()}`,
           subtasks,

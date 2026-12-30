@@ -35,7 +35,8 @@ export {
   SWARM_CONTINUOUS_MISSION_BRIEF,
   buildSwarmResearchFanOutSubtasks,
   shouldEscalateNodeOffline,
-  pickStrongestAiNodeForEvolution
+  pickStrongestAiNodeForEvolution,
+  pickStrongestAiNodesForEvolution
 } from './autonomous-rnd.mjs';
 
 export {
