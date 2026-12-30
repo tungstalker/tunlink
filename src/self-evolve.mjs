@@ -299,11 +299,28 @@ export function createWorktreeToolkit(worktreeDir) {
       if (!/^tests\/.+\.(?:test\.)?mjs$/i.test(clean)) {
         throw new Error(`Regression test phải nằm trong tests/*.test.mjs: ${clean}`);
       }
-      if (!content || String(content).trim().length < 20) {
+      const text = String(content || '');
+      if (!text || text.trim().length < 20) {
         throw new Error('Nội dung regression test quá ngắn hoặc trống.');
       }
+      const importPatterns = [
+        /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.\.?\/[^'"]+)['"]/g,
+        /\bimport\s*\(\s*['"](\.\.?\/[^'"]+)['"]\s*\)/g
+      ];
+      for (const rx of importPatterns) {
+        let match;
+        while ((match = rx.exec(text)) !== null) {
+          const spec = match[1];
+          const target = path.resolve(path.dirname(full), spec);
+          const hasExt = path.extname(spec).length > 0;
+          const exists = fs.existsSync(target) || (!hasExt && (fs.existsSync(`${target}.mjs`) || fs.existsSync(`${target}.js`)));
+          if (!exists) {
+            throw new Error(`Regression test import file không tồn tại: ${spec} (chỉ được import module đã tồn tại trong repo)`);
+          }
+        }
+      }
       fs.mkdirSync(path.dirname(full), { recursive: true });
-      fs.writeFileSync(full, String(content), 'utf8');
+      fs.writeFileSync(full, text, 'utf8');
       return { ok: true, path: clean };
     }
   };
@@ -981,7 +998,7 @@ export class SelfEvolveManager {
           '  "edits": [{ "path": "src/...", "find": "đoạn code chính xác", "replace": "đoạn code mới" }],',
           '  "regressionTest": { "path": "tests/auto-....test.mjs", "content": "tùy chọn: nội dung node:test kiểm chứng lỗi" }',
           '}',
-          'QUY TẮC: Chỉ import các file ĐÃ TỒN TẠI trong repo (tái sử dụng module sẵn có như src/concurrency-guard.mjs, src/circuit-breaker.mjs). Cấm tạo regressionTest import file src/ chưa tồn tại và cấm viết placeholder test (vd: assert.ok(true), typeof fetch === function).'
+          'QUY TẮC: Chỉ import các file ĐÃ TỒN TẠI trong repo (tái sử dụng module sẵn có như src/concurrency-guard.mjs, src/circuit-breaker.mjs). Cấm tạo regressionTest import file src/ hoặc public/ chưa tồn tại và cấm viết placeholder test (vd: assert.ok(true), typeof fetch === function).'
         ].filter(Boolean).join('\n');
 
         let patchResp;
@@ -1638,21 +1655,38 @@ export class SelfEvolveManager {
     }
 
     if (proposals.length === 0) {
-      proposals = openBugs.length > 0
-        ? openBugs.slice(0, 4).map((b, idx) => {
-            const cleanBugTitle = String(b.title || '').replace(/^(?:Khắc phục lỗi:\s*)+/i, '').trim() || 'Sự cố TunLink';
-            return {
-              id: `bugprop-${b.id || idx + 1}`,
-              title: `Khắc phục lỗi: ${cleanBugTitle}`,
-              priority: b.severity || 'high',
-              category: 'reliability',
-              files: b.file ? [b.file] : [],
-              acceptanceTest: 'node scripts/verify-harness.mjs',
-              summary: b.detail || cleanBugTitle,
-              status: 'pending',
-              createdAt: new Date().toISOString()
-            };
-          })
+      const normalizeBugTitle = (t) => String(t || '')
+        .replace(/^(?:Khắc phục lỗi:\s*)+/i, '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+      const settledTitles = new Set(
+        (existing.proposals || [])
+          .filter((e) => e.status === 'done' || e.status === 'failed')
+          .map((e) => normalizeBugTitle(e.title))
+          .filter(Boolean)
+      );
+      const seenTitles = new Set(settledTitles);
+      const dedupedOpenBugs = [];
+      for (const b of openBugs) {
+        const cleanBugTitle = String(b.title || '').replace(/^(?:Khắc phục lỗi:\s*)+/i, '').trim() || 'Sự cố TunLink';
+        const norm = normalizeBugTitle(cleanBugTitle);
+        if (!norm || seenTitles.has(norm)) continue;
+        seenTitles.add(norm);
+        dedupedOpenBugs.push({ b, cleanBugTitle });
+      }
+      proposals = dedupedOpenBugs.length > 0
+        ? dedupedOpenBugs.slice(0, 4).map(({ b, cleanBugTitle }, idx) => ({
+            id: `bugprop-${b.id || idx + 1}`,
+            title: `Khắc phục lỗi: ${cleanBugTitle}`,
+            priority: b.severity || 'high',
+            category: 'reliability',
+            files: b.file ? [b.file] : [],
+            acceptanceTest: 'node scripts/verify-harness.mjs',
+            summary: b.detail || cleanBugTitle,
+            status: 'pending',
+            createdAt: new Date().toISOString()
+          }))
         : [{
             id: `prop-health-${Date.now()}`,
             title: 'Mở rộng kiểm thử hồi quy cho các endpoint Swarm & Multi-Tab',
@@ -1671,7 +1705,7 @@ export class SelfEvolveManager {
       lastPlanSource: source,
       openBugsCount: openBugs.length,
       webResearchSources,
-      proposals: [...proposals, ...(existing.proposals || []).filter((e) => e.status === 'done')].slice(0, 20)
+      proposals: [...proposals, ...(existing.proposals || []).filter((e) => e.status === 'done' || e.status === 'failed')].slice(0, 20)
     };
     this.saveRoadmap(roadmap, roadmapPath);
     return { ok: true, roadmap };
@@ -1718,6 +1752,14 @@ export class SelfEvolveManager {
     if (targetProp && res.ok) {
       targetProp.status = res.awaitingReview ? 'awaiting_review' : 'done';
       targetProp.lastRunAt = new Date().toISOString();
+      this.saveRoadmap(roadmap, roadmapPath);
+    } else if (targetProp && !res.ok && !res.skipped && !res.blockedByDiskGuard) {
+      targetProp.attempts = (Number(targetProp.attempts) || 0) + 1;
+      targetProp.lastRunAt = new Date().toISOString();
+      targetProp.lastError = String(res.error || '').slice(0, 300);
+      if (res.escalateToAntigravity || targetProp.attempts >= 2) {
+        targetProp.status = 'failed';
+      }
       this.saveRoadmap(roadmap, roadmapPath);
     }
     return { ok: Boolean(res.ok), issueId: issue.id, proposalId: targetProp?.id || '', result: res };
