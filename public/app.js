@@ -16316,18 +16316,23 @@ function renderSideAiMatrix(mat) {
     }
   }
 
-  const runningEdges = (Array.isArray(view.orderedFlows) ? view.orderedFlows : []).filter((f) => f && f.status === 'running');
+  const rawRunningEdges = (Array.isArray(view.orderedFlows) ? view.orderedFlows : []).filter((f) => f && f.status === 'running');
+  const runningEdges = helpers && typeof helpers.dedupeRunningMatrixFlows === 'function'
+    ? helpers.dedupeRunningMatrixFlows(rawRunningEdges)
+    : rawRunningEdges.map((f) => ({ ...f, count: 1, maxDurationMs: f.liveDurationMs || f.durationMs || 0 }));
   if (nodesEl) {
     const parts = [];
-    parts.push(`<div class="side-matrix-sec-title">Đang chạy (${runningEdges.length})</div>`);
+    parts.push(`<div class="side-matrix-sec-title">Đang chạy (${rawRunningEdges.length})</div>`);
     if (runningEdges.length === 0 && view.errored.length === 0) {
       parts.push('<div class="muted small-text">Chưa có task đang chạy.</div>');
     } else {
       parts.push(runningEdges.slice(0, 6).map((f) => {
-        const elapsed = helpers ? helpers.formatElapsedSec(f.liveDurationMs || f.durationMs || 0) : formatDashMatrixDuration(f.liveDurationMs || f.durationMs || 0);
+        const durMs = f.maxDurationMs || f.liveDurationMs || f.durationMs || 0;
+        const elapsed = helpers ? helpers.formatElapsedSec(durMs) : formatDashMatrixDuration(durMs);
         const mdl = shortDashMatrixModel(f.model || f.model_id || f.engine || '');
+        const badge = f.count > 1 ? `<span class="side-mflow-count">×${f.count}</span>` : '';
         return `<div class="side-mflow is-running" title="${escapeHtml(f.detail || f.actionLabel || '')}">
-          <span class="side-mflow-text"><strong>${escapeHtml(f.fromNodeName || f.source_id || '-')}</strong> → <strong>${escapeHtml(f.toNodeName || f.target_id || '-')}</strong>${mdl ? ` • ${escapeHtml(mdl)}` : ''}</span>
+          <span class="side-mflow-text"><strong>${escapeHtml(f.fromNodeName || f.source_id || '-')}</strong> → <strong>${escapeHtml(f.toNodeName || f.target_id || '-')}</strong>${mdl ? ` • ${escapeHtml(mdl)}` : ''}${badge}</span>
           <span class="muted" style="flex-shrink:0;">${escapeHtml(elapsed)}</span>
         </div>`;
       }).join(''));

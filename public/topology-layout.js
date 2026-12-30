@@ -1,6 +1,7 @@
 /**
- * Collision-free Horizontal Tier + Child Grid auto-layout and flat SVG icons.
- * Zero dependencies, <= 180 LOC.
+ * Collision-free Horizontal Tier + Child Grid auto-layout, orthogonal bus-lane
+ * routing, bounding-box collision checks, and flat 16x16 SVG icons.
+ * Zero dependencies, <= 290 LOC.
  */
 (function () {
   'use strict';
@@ -42,6 +43,93 @@
     return typeof item === 'string' ? item : String((item && (item.id || item.nodeId)) || '');
   }
 
+  function segmentIntersectsRect(seg, rect) {
+    var x1 = seg.x1, y1 = seg.y1, x2 = seg.x2, y2 = seg.y2;
+    var minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
+    var minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
+    var rx1 = rect.x, ry1 = rect.y, rx2 = rect.x + rect.w, ry2 = rect.y + rect.h;
+    if (Math.abs(y1 - y2) < 0.5) {
+      return y1 > ry1 && y1 < ry2 && maxX > rx1 && minX < rx2;
+    }
+    if (Math.abs(x1 - x2) < 0.5) {
+      return x1 > rx1 && x1 < rx2 && maxY > ry1 && minY < ry2;
+    }
+    return false;
+  }
+
+  function pathIntersectsRect(segments, rect) {
+    for (var i = 0; i < (segments || []).length; i++) {
+      if (segmentIntersectsRect(segments[i], rect)) return true;
+    }
+    return false;
+  }
+
+  function buildRoundedPolyPath(pts, radius) {
+    if (!pts || pts.length < 2) return { d: '', segments: [] };
+    var segs = [];
+    for (var s = 0; s < pts.length - 1; s++) {
+      segs.push({ x1: pts[s].x, y1: pts[s].y, x2: pts[s + 1].x, y2: pts[s + 1].y });
+    }
+    var rMax = Math.max(0, Number(radius) || 10);
+    var d = 'M ' + pts[0].x.toFixed(1) + ' ' + pts[0].y.toFixed(1);
+    for (var i = 1; i < pts.length - 1; i++) {
+      var prev = pts[i - 1], cur = pts[i], next = pts[i + 1];
+      var dx1 = cur.x - prev.x, dy1 = cur.y - prev.y;
+      var dx2 = next.x - cur.x, dy2 = next.y - cur.y;
+      var len1 = Math.hypot(dx1, dy1), len2 = Math.hypot(dx2, dy2);
+      var r = Math.min(rMax, len1 * 0.45, len2 * 0.45);
+      if (r < 1) {
+        d += ' L ' + cur.x.toFixed(1) + ' ' + cur.y.toFixed(1);
+      } else {
+        var bx = cur.x - (dx1 / len1) * r, by = cur.y - (dy1 / len1) * r;
+        var ax = cur.x + (dx2 / len2) * r, ay = cur.y + (dy2 / len2) * r;
+        d += ' L ' + bx.toFixed(1) + ' ' + by.toFixed(1) +
+             ' Q ' + cur.x.toFixed(1) + ' ' + cur.y.toFixed(1) + ' ' + ax.toFixed(1) + ' ' + ay.toFixed(1);
+      }
+    }
+    var last = pts[pts.length - 1];
+    d += ' L ' + last.x.toFixed(1) + ' ' + last.y.toFixed(1);
+    return { d: d, segments: segs };
+  }
+
+  function computeOrthogonalBusPath(fromRect, toRect, opts) {
+    var o = opts || {};
+    var radius = o.radius != null ? o.radius : 10;
+    var offset = Number(o.laneOffset) || 0;
+    var fCx = fromRect.x + fromRect.w / 2, fCy = fromRect.y + fromRect.h / 2;
+    var tCx = toRect.x + toRect.w / 2, tCy = toRect.y + toRect.h / 2;
+
+    // Same-tier horizontal: right-center -> left-center (or reverse)
+    if (Math.abs(fCy - tCy) < 42) {
+      var rightToLeft = tCx < fCx;
+      var sx = rightToLeft ? fromRect.x : fromRect.x + fromRect.w;
+      var ex = rightToLeft ? toRect.x + toRect.w : toRect.x;
+      var midX = (sx + ex) / 2;
+      var ptsH = Math.abs(fCy - tCy) < 2
+        ? [{ x: sx, y: fCy }, { x: ex, y: tCy }]
+        : [{ x: sx, y: fCy }, { x: midX, y: fCy }, { x: midX, y: tCy }, { x: ex, y: tCy }];
+      var builtH = buildRoundedPolyPath(ptsH, radius);
+      return { d: builtH.d, segments: builtH.segments, midX: midX, midY: (fCy + tCy) / 2 };
+    }
+
+    // Cross-tier vertical: bottom-center -> top-center via horizontal bus lane in gap
+    var goingDown = tCy >= fCy;
+    var x1 = fCx;
+    var y1 = goingDown ? fromRect.y + fromRect.h : fromRect.y;
+    var x2 = tCx;
+    var y2 = goingDown ? toRect.y : toRect.y + toRect.h;
+    var rawBusY = Number.isFinite(o.busY) ? o.busY : (y1 + y2) / 2;
+    var minGapY = Math.min(y1, y2) + 12;
+    var maxGapY = Math.max(y1, y2) - 12;
+    var busY = maxGapY > minGapY ? Math.max(minGapY, Math.min(maxGapY, rawBusY + offset)) : (y1 + y2) / 2;
+
+    var ptsV = Math.abs(x1 - x2) < 2
+      ? [{ x: x1, y: y1 }, { x: x2, y: y2 }]
+      : [{ x: x1, y: y1 }, { x: x1, y: busY }, { x: x2, y: busY }, { x: x2, y: y2 }];
+    var builtV = buildRoundedPolyPath(ptsV, radius);
+    return { d: builtV.d, segments: builtV.segments, midX: (x1 + x2) / 2, midY: busY };
+  }
+
   function computeTieredLayout(opts) {
     var o = opts || {};
     var hubId = o.hubId || 'hub-router';
@@ -54,44 +142,41 @@
     var hasAlliance = Boolean(o.hasAlliance);
     var hasGroup = Boolean(o.hasGroup);
 
-    var NODE_H = 58;
-    var COL_W = 290;
-    var COL_GAP = 32;
-    var SAT_W = 136;
-    var SAT_H = 46;
-    var SAT_GAP_X = 10;
-    var SAT_GAP_Y = 8;
-    var CHILD_OFFSET_Y = 78;
-    var ROW_GAP_Y = 52;
-    var OFFLINE_GAP = 224;
-    var topY = 54;
-    var centerX = 640;
+    var NODE_H = 68;
+    var COL_W = 310;
+    var COL_GAP = 44;
+    var SAT_W = 138;
+    var SAT_H = 48;
+    var SAT_GAP_X = 12;
+    var SAT_GAP_Y = 10;
+    var CHILD_OFFSET_Y = 92;
+    var ROW_GAP_Y = 76;
+    var OFFLINE_GAP = 236;
+    var topY = 48;
+    var centerX = 680;
 
     var positions = {};
     var childGrid = {};
+    var rowLanes = [];
 
     var brainId = '';
     for (var b = 0; b < onlineMachines.length; b++) {
-      if (getId(onlineMachines[b]) === brainNodeId) {
-        brainId = brainNodeId;
-        break;
-      }
+      if (getId(onlineMachines[b]) === brainNodeId) { brainId = brainNodeId; break; }
     }
 
     var hasDistinctBrain = Boolean(brainId && brainId !== hubId);
     if (hasDistinctBrain) {
-      positions[hubId] = { x: centerX - 245, y: topY };
-      positions[brainId] = { x: centerX + 45, y: topY };
-      if (hasWorld) positions['world-api'] = { x: centerX - 525, y: topY };
-      if (hasCloud) positions['cloud-pool'] = { x: centerX + 345, y: topY };
+      positions[hubId] = { x: centerX - 260, y: topY };
+      positions[brainId] = { x: centerX + 56, y: topY };
+      if (hasWorld) positions['world-api'] = { x: centerX - 556, y: topY };
+      if (hasCloud) positions['cloud-pool'] = { x: centerX + 372, y: topY };
     } else {
-      positions[hubId] = { x: centerX - 105, y: topY };
-      if (hasWorld) positions['world-api'] = { x: centerX - 385, y: topY };
-      if (hasCloud) positions['cloud-pool'] = { x: centerX + 185, y: topY };
+      positions[hubId] = { x: centerX - 108, y: topY };
+      if (hasWorld) positions['world-api'] = { x: centerX - 404, y: topY };
+      if (hasCloud) positions['cloud-pool'] = { x: centerX + 196, y: topY };
     }
-
-    if (hasAlliance) positions['alliance-api'] = { x: centerX - 525, y: topY + 86 };
-    if (hasGroup) positions['group-api'] = { x: centerX + 345, y: topY + 86 };
+    if (hasAlliance) positions['alliance-api'] = { x: centerX - 556, y: topY + 94 };
+    if (hasGroup) positions['group-api'] = { x: centerX + 372, y: topY + 94 };
 
     var topBottomY = topY + NODE_H + (hasAlliance || hasGroup ? 94 : 0);
     if (hasDistinctBrain) {
@@ -111,7 +196,10 @@
     }
 
     var workerIds = onlineMachines.map(getId).filter(function (id) { return Boolean(id && id !== brainId); });
-    var middleY = topBottomY + 66;
+    var topToMidGap = 86;
+    var middleY = topBottomY + topToMidGap;
+    var topToMidBusY = topBottomY + Math.round(topToMidGap / 2);
+
     var maxCols = Math.min(4, Math.max(1, workerIds.length));
     var totalRowWidth = maxCols * COL_W + Math.max(0, maxCols - 1) * COL_GAP;
     var rowStartX = centerX - totalRowWidth / 2;
@@ -125,50 +213,49 @@
         var wid = rowIds[r];
         var cnt = Math.max(0, Number(childCounts[wid]) || 0);
         rowMaxChildRows = Math.max(rowMaxChildRows, Math.ceil(cnt / 2));
-        var wx = Math.round(rowStartX + r * (COL_W + COL_GAP) + (COL_W - 210) / 2);
-        positions[wid] = { x: wx, y: curY };
+        positions[wid] = { x: Math.round(rowStartX + r * (COL_W + COL_GAP) + (COL_W - 216) / 2), y: curY };
         if (cnt > 0) {
           var wg = [];
           for (var wc = 0; wc < cnt; wc++) {
             wg.push({
-              x: Math.round(rowStartX + r * (COL_W + COL_GAP) + 4 + (wc % 2) * (SAT_W + SAT_GAP_X)),
+              x: Math.round(rowStartX + r * (COL_W + COL_GAP) + 11 + (wc % 2) * (SAT_W + SAT_GAP_X)),
               y: curY + CHILD_OFFSET_Y + Math.floor(wc / 2) * (SAT_H + SAT_GAP_Y)
             });
           }
           childGrid[wid] = wg;
         }
       }
-      var rowBlockH = rowMaxChildRows > 0
-        ? CHILD_OFFSET_Y + rowMaxChildRows * (SAT_H + SAT_GAP_Y)
-        : NODE_H + 14;
+      var rowBlockH = rowMaxChildRows > 0 ? CHILD_OFFSET_Y + rowMaxChildRows * (SAT_H + SAT_GAP_Y) : NODE_H + 14;
       onlineBottomY = curY + rowBlockH;
+      rowLanes.push(onlineBottomY + Math.round(ROW_GAP_Y / 2));
       curY = onlineBottomY + ROW_GAP_Y;
     }
 
     var offlineIds = offlineMachines.map(getId).filter(Boolean);
-    var offlineY = onlineBottomY + 62;
+    var offlineY = onlineBottomY + 72;
     var offlineTotalW = offlineIds.length * OFFLINE_GAP;
     var offlineStartX = Math.round(centerX - offlineTotalW / 2);
     for (var j = 0; j < offlineIds.length; j++) {
       positions[offlineIds[j]] = { x: offlineStartX + j * OFFLINE_GAP, y: offlineY };
     }
 
-    var width = Math.max(1220, totalRowWidth + 140, offlineTotalW + 140);
-    var height = offlineIds.length > 0 ? offlineY + NODE_H + 40 : onlineBottomY + 48;
-
     return {
       positions: positions,
       childGrid: childGrid,
       tiers: { topY: topY, middleY: middleY, offlineY: offlineY },
-      offlineDivider: { x: offlineStartX, y: offlineY - 28, width: Math.max(220, offlineTotalW - 14), count: offlineIds.length },
-      bounds: { width: width, height: height }
+      busLanes: { topToMidY: topToMidBusY, rowLanes: rowLanes },
+      offlineDivider: { x: offlineStartX, y: offlineY - 30, width: Math.max(220, offlineTotalW - 14), count: offlineIds.length },
+      bounds: { width: Math.max(1280, totalRowWidth + 140, offlineTotalW + 140), height: offlineIds.length > 0 ? offlineY + NODE_H + 40 : onlineBottomY + 48 }
     };
   }
 
   var api = {
     getFlatIconSvg: getFlatIconSvg,
     detectPlatformIconKind: detectPlatformIconKind,
-    computeTieredLayout: computeTieredLayout
+    computeTieredLayout: computeTieredLayout,
+    computeOrthogonalBusPath: computeOrthogonalBusPath,
+    segmentIntersectsRect: segmentIntersectsRect,
+    pathIntersectsRect: pathIntersectsRect
   };
   if (typeof window !== 'undefined') window.TunLinkTopoLayout = api;
   if (typeof globalThis !== 'undefined') globalThis.TunLinkTopoLayout = api;

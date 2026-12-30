@@ -247,5 +247,41 @@ describe('public/topology-layout.js tiered grid & flat SVG icons', () => {
     for (const kind of ['hub', 'mac', 'linux', 'windows', 'android', 'llm', 'cloud', 'github']) {
       assert.match(getFlatIconSvg(kind), /^<svg viewBox="0 0 24 24" width="16" height="16"/);
     }
+
+    // Verify cross-tier orthogonal bus-lane paths never intersect unrelated node bounding boxes
+    const { computeOrthogonalBusPath, pathIntersectsRect } = ctx.globalThis.TunLinkTopoLayout;
+    const allNodes = [
+      { id: 'hub-router', rect: { ...layout.positions['hub-router'], w: 216, h: 68 } },
+      { id: 'node-mac', rect: { ...layout.positions['node-mac'], w: 216, h: 68 } },
+      { id: 'node-w1', rect: { ...layout.positions['node-w1'], w: 216, h: 68 } },
+      { id: 'node-w2', rect: { ...layout.positions['node-w2'], w: 216, h: 68 } },
+      { id: 'node-w3', rect: { ...layout.positions['node-w3'], w: 216, h: 68 } }
+    ];
+    for (const target of ['node-w1', 'node-w2', 'node-w3']) {
+      const fromRect = allNodes.find((n) => n.id === 'node-mac').rect;
+      const toRect = allNodes.find((n) => n.id === target).rect;
+      const busPath = computeOrthogonalBusPath(fromRect, toRect, { busY: layout.busLanes.topToMidY });
+      for (const n of allNodes) {
+        if (n.id === 'node-mac' || n.id === target) continue;
+        assert.equal(pathIntersectsRect(busPath.segments, n.rect), false, `edge node-mac -> ${target} must not intersect ${n.id}`);
+      }
+    }
+
+    // Verify dedupeRunningMatrixFlows and formatServiceSummaryChip
+    const helperCode = fs.readFileSync(path.resolve('public/topology-helpers.js'), 'utf8');
+    const hCtx = { window: {}, globalThis: {} };
+    vm.runInNewContext(helperCode, hCtx);
+    const { dedupeRunningMatrixFlows, formatServiceSummaryChip } = hCtx.globalThis.TunLinkTopoHelpers;
+    const merged = dedupeRunningMatrixFlows([
+      { fromNodeName: 'Hub', toNodeName: 'Mac1', actionLabel: 'Swarm Ask', liveDurationMs: 1200 },
+      { fromNodeName: 'Hub', toNodeName: 'Mac1', actionLabel: 'Swarm Ask', liveDurationMs: 4800 },
+      { fromNodeName: 'Hub', toNodeName: 'Win', actionLabel: 'Verify', liveDurationMs: 900 }
+    ]);
+    assert.equal(merged.length, 2);
+    assert.equal(merged[0].count, 2);
+    assert.equal(merged[0].maxDurationMs, 4800);
+    assert.equal(formatServiceSummaryChip([
+      { kind: 'local' }, { kind: 'local' }, { kind: 'api' }, { kind: 'web' }, { kind: 'cli' }
+    ]), 'Local: 2 · API: 2 · Tool: 1');
   });
 });

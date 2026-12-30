@@ -160,12 +160,16 @@ html[data-theme="light"] .topo-stage {
   pointer-events: none;
 }
 
+.topo-svg-idle { z-index: 2; }
+.topo-svg-active { z-index: 12; pointer-events: none; }
+
 .topo-nodes-layer {
   position: absolute;
   inset: 0;
   width: 2240px;
   height: 1040px;
   pointer-events: none;
+  z-index: 6;
 }
 
 /* Prominent 3-Pill Battle Theme Switcher + Vertical Drag-to-Resize Handle */
@@ -271,11 +275,45 @@ html[data-theme="light"] .topo-edge-idle {
   opacity: 0.22;
 }
 
+.topo-edge-halo {
+  fill: none;
+  stroke: rgba(10, 15, 28, 0.88);
+  stroke-width: 6.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .topo-edge-core {
   fill: none;
-  stroke-width: 2.2;
+  stroke-width: 2.4;
   stroke-linecap: round;
-  opacity: 0.78;
+  stroke-linejoin: round;
+  opacity: 0.92;
+}
+
+.topo-expand-btn {
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.72);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+  margin-top: 2px;
+  align-self: flex-start;
+}
+.topo-expand-btn:hover { border-color: #38bdf8; color: #f8fafc; }
+
+.side-mflow-count {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+  margin-left: 4px;
 }
 
 .topo-edge-pulse {
@@ -413,6 +451,13 @@ html[data-theme="light"] .topo-edge-idle {
 .topo-icon-android { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
 .topo-icon-llm { background: rgba(6, 182, 212, 0.2); color: #22d3ee; }
 .topo-icon-cloud { background: rgba(168, 85, 247, 0.2); color: #c084fc; }
+.topo-node-title {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.topo-sub-pill {
+  font-size: 12px;
+}
 .topo-icon-github { background: rgba(148, 163, 184, 0.22); color: #f1f5f9; }
 
 .topo-edge-label {

@@ -106,11 +106,53 @@
     };
   }
 
-  window.TunLinkTopoHelpers = {
+  function dedupeRunningMatrixFlows(flows) {
+    var map = new Map();
+    var list = Array.isArray(flows) ? flows : [];
+    for (var i = 0; i < list.length; i++) {
+      var flow = list[i];
+      if (!flow) continue;
+      var from = flow.fromNodeName || flow.source_id || '-';
+      var to = flow.toNodeName || flow.target_id || '-';
+      var action = flow.actionLabel || flow.task_label || '';
+      var key = from + '->' + to + '|' + action;
+      var dur = Number(flow.liveDurationMs || flow.durationMs || 0);
+      if (map.has(key)) {
+        var entry = map.get(key);
+        entry.count += 1;
+        if (dur > entry.maxDurationMs) entry.maxDurationMs = dur;
+      } else {
+        map.set(key, Object.assign({}, flow, { count: 1, maxDurationMs: dur }));
+      }
+    }
+    return Array.from(map.values());
+  }
+
+  function formatServiceSummaryChip(services) {
+    var local = 0, api = 0, tool = 0;
+    var list = Array.isArray(services) ? services : [];
+    for (var i = 0; i < list.length; i++) {
+      var k = list[i] && list[i].kind;
+      if (k === 'local') local += 1;
+      else if (k === 'api' || k === 'api-shared' || k === 'web') api += 1;
+      else tool += 1;
+    }
+    var parts = [];
+    if (local > 0) parts.push('Local: ' + local);
+    if (api > 0) parts.push('API: ' + api);
+    if (tool > 0) parts.push('Tool: ' + tool);
+    return parts.length === 0 ? 'Sẵn sàng' : parts.join(' · ');
+  }
+
+  var api = {
     formatElapsedSec: formatElapsedSec,
     resolveEdgeDestination: resolveEdgeDestination,
     buildEdgeTooltipData: buildEdgeTooltipData,
     buildNodeTooltipData: buildNodeTooltipData,
-    hostStateDotColor: hostStateDotColor
+    hostStateDotColor: hostStateDotColor,
+    dedupeRunningMatrixFlows: dedupeRunningMatrixFlows,
+    formatServiceSummaryChip: formatServiceSummaryChip
   };
+  if (typeof window !== 'undefined') window.TunLinkTopoHelpers = api;
+  if (typeof globalThis !== 'undefined') globalThis.TunLinkTopoHelpers = api;
 })();

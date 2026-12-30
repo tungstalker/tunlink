@@ -104,6 +104,42 @@ describe('OrchestratorBrain 3-mode selection', () => {
     assert.equal(fallback.node_id, 'node-mac-m4');
     assert.match(fallback.warning, /offline/i);
   });
+
+  it('auto disqualifies TunU3080 Mode B 12GB slot for Qwen4-35B-A3B and picks Mac Mini M6', () => {
+    const nodes = [
+      {
+        nodeId: 'node-tunu3080',
+        nodeName: 'TunU3080',
+        platform: 'linux',
+        online: true,
+        gpu: { name: 'RTX 3080 + RTX 3060', vramGb: 24, count: 2 },
+        ollama: { available: true, models: [{ name: 'Qwen4-35B-A3B-Q4' }, { name: 'qwen2.5-coder:7b' }] },
+        fact_sheet: {
+          host_state: 'IDLE',
+          compute_slots: [
+            { slot_id: 'gpu0', kind: 'cuda', vram_total_gb: 12, engines: ['ollama'], loaded_models: ['Qwen4-35B-A3B-Q4'] },
+            { slot_id: 'gpu1', kind: 'cuda', vram_total_gb: 12, engines: ['ollama'], loaded_models: ['qwen2.5-coder:7b'] }
+          ]
+        }
+      },
+      {
+        nodeId: 'node-mac-m6',
+        nodeName: 'Mac Mini M6',
+        platform: 'darwin',
+        online: true,
+        ram: { totalGb: 32 },
+        gpu: { name: 'Apple M6', vramGb: 32 },
+        splashModels: ['mlx-community/Qwen4-35B-A3B-4bit'],
+        detected_engines: [{ type: 'splash', running: true, active_models: ['mlx-community/Qwen4-35B-A3B-4bit'] }]
+      }
+    ];
+    const ledger = new ProvisionModelLedger();
+    ledger.recordModel({ node_id: 'node-mac-m6', engine: 'splash', model_id: 'mlx-community/Qwen4-35B-A3B-4bit', status: 'active', tok_per_sec: 52 });
+    const picked = selectOrchestratorBrain({ config: { mode: 'auto' }, nodes, ledger });
+    assert.equal(picked.node_id, 'node-mac-m6');
+    assert.match(picked.model, /Qwen4-35B-A3B/);
+    assert.notEqual(picked.node_id, 'node-tunu3080');
+  });
 });
 
 describe('OrchestratorBrainStore, HTTP routes & ai-provisioner integration', () => {

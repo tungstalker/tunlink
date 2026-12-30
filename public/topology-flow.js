@@ -52,6 +52,7 @@
     hoverNodeId: '',
     hoverTip: null, // { nodeId, clientX, clientY }
     expanded: false,
+    expandedNodes: new Set(),
     demoSparkUntil: 0,
     dragNode: null, // { id, startClientX, startClientY, origX, origY, moved }
     panState: null, // { startClientX, startClientY, origX, origY }
@@ -669,9 +670,16 @@
     const layoutHelper = window.TunLinkTopoLayout;
     const onlineMachines = machinePrepared.filter((x) => x.n.online);
     const offlineMachines = machinePrepared.filter((x) => !x.n.online);
+    const shouldExpandNode = (entry) => {
+      const nid = entry.n.nodeId;
+      if (state.expandedNodes && state.expandedNodes.has(nid)) return true;
+      if (servingNodeIds.has(nid)) return true;
+      return entry.services.some((svc) => svc && svc.status === 'active');
+    };
+    const expandedSet = new Set(onlineMachines.filter(shouldExpandNode).map((x) => x.n.nodeId));
     const childCountsByNode = {};
     onlineMachines.forEach(({ n, services }) => {
-      childCountsByNode[`node-${n.nodeId}`] = Math.min(6, services.length);
+      childCountsByNode[`node-${n.nodeId}`] = expandedSet.has(n.nodeId) ? Math.min(6, services.length) : 0;
     });
     const brainTopoId = brainRawId && onlineMachines.some((x) => x.n.nodeId === brainRawId) ? `node-${brainRawId}` : '';
     const tiered = layoutHelper && typeof layoutHelper.computeTieredLayout === 'function'
@@ -687,6 +695,7 @@
           hasGroup: Boolean(nodes.find((x) => x.id === 'group-api'))
         })
       : null;
+    state.busLanes = tiered?.busLanes || null;
 
     if (tiered) {
       for (const topNode of nodes) {
@@ -771,12 +780,19 @@
         ? `🦙 ${activeLlmName}`
         : (matN?.state === 'running' ? matN.actionLabel : configuredSummary);
 
+      const isExpanded = expandedSet.has(n.nodeId);
+      const summaryChip = window.TunLinkTopoHelpers?.formatServiceSummaryChip
+        ? window.TunLinkTopoHelpers.formatServiceSummaryChip(services)
+        : (services.length > 0 ? `${services.length} dịch vụ` : 'Sẵn sàng');
       const displayTitle = n.display_name || matN?.display_name || n.nodeName;
       nodes.push({
         id: mTopoId,
         kind: 'machine',
         nodeId: n.nodeId,
         isBrain: isBrainNode,
+        childCount: n.online ? services.length : 0,
+        childrenExpanded: isExpanded,
+        summaryChip: n.online ? summaryChip : '',
         title: `${displayTitle}${n.isSelf ? ' ★' : ''}`,
         iconKind,
         iconCls,
@@ -820,8 +836,8 @@
         });
       }
 
-      // Skip satellite child cards for offline machines to keep bottom row clean
-      if (!n.online) return;
+      // Collapse satellite child cards unless active or explicitly expanded by user
+      if (!n.online || !isExpanded) return;
 
       const satItems = services.length > 6
         ? [
@@ -1123,6 +1139,24 @@
     });
   }
 
+  function computeEdgePathData(fromNode, toNode, edge) {
+    const p1 = getNodePos(fromNode);
+    const p2 = getNodePos(toNode);
+    const w1 = fromNode.compactChild ? 138 : 216;
+    const h1 = fromNode.compactChild ? 48 : 68;
+    const w2 = toNode.compactChild ? 138 : 216;
+    const h2 = toNode.compactChild ? 48 : 68;
+    const fromRect = { x: p1.x, y: p1.y, w: w1, h: h1 };
+    const toRect = { x: p2.x, y: p2.y, w: w2, h: h2 };
+    if (window.TunLinkTopoLayout && typeof window.TunLinkTopoLayout.computeOrthogonalBusPath === 'function') {
+      const busY = (fromNode.kind === 'hub' || fromNode.isBrain) && !toNode.compactChild && state.busLanes?.topToMidY
+        ? state.busLanes.topToMidY
+        : undefined;
+      return window.TunLinkTopoLayout.computeOrthogonalBusPath(fromRect, toRect, { busY, laneOffset: edge?.laneOffset || 0, radius: 10 });
+    }
+    return computeBezierPoints(fromNode, toNode, edge?.curveOffset || 0);
+  }
+
   function syncEdgePositions() {
     const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
     for (const edge of state.edges) {
@@ -1130,10 +1164,11 @@
       const toN = nodeMap.get(edge.to);
       const rec = state.edgeEls.get(edge.id);
       if (!fromN || !toN || !rec) continue;
-      const pts = computeBezierPoints(fromN, toN, edge.curveOffset || 0);
+      const pts = computeEdgePathData(fromN, toN, edge);
       rec.pts = pts;
       if (rec.hitPath) rec.hitPath.setAttribute('d', pts.d);
       if (rec.idlePath) rec.idlePath.setAttribute('d', pts.d);
+      if (rec.haloPath) rec.haloPath.setAttribute('d', pts.d);
       if (rec.glowPath) rec.glowPath.setAttribute('d', pts.d);
       if (rec.corePath) rec.corePath.setAttribute('d', pts.d);
       if (rec.pulsePath) rec.pulsePath.setAttribute('d', pts.d);
@@ -1145,10 +1180,11 @@
   }
 
   function renderDOM() {
-    const svgEl = document.getElementById('topo-svg');
+    const svgIdle = document.getElementById('topo-svg');
+    const svgActive = document.getElementById('topo-svg-active') || svgIdle;
     const nodesLayer = document.getElementById('topo-nodes-layer');
     const summaryPill = document.getElementById('topo-live-pill');
-    if (!svgEl || !nodesLayer) return;
+    if (!svgIdle || !nodesLayer) return;
 
     syncThemeUi();
     const themeMeta = THEME_META[state.theme] || THEME_META.electric;
@@ -1163,15 +1199,18 @@
       summaryPill.className = `pill ${electricEdgesCount > 0 || demo ? 'pill-busy' : 'pill-ok'}`;
     }
 
-    // Rebuild SVG edges cleanly (each edge wrapped in .topo-edge-group for focus/dim highlighting)
-    svgEl.style.overflow = 'visible';
-    svgEl.innerHTML = '';
+    svgIdle.style.overflow = 'visible';
+    svgIdle.innerHTML = '';
+    if (svgActive && svgActive !== svgIdle) {
+      svgActive.style.overflow = 'visible';
+      svgActive.innerHTML = '';
+    }
     nodesLayer.innerHTML = '';
     state.nodeEls.clear();
     state.edgeEls.clear();
 
     const SVG_NS = 'http://www.w3.org/2000/svg';
-    svgEl.appendChild(buildSvgDefs(SVG_NS));
+    svgIdle.appendChild(buildSvgDefs(SVG_NS));
     const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
 
     for (const edge of state.edges) {
@@ -1184,8 +1223,8 @@
       edgeGroup.setAttribute('data-from', edge.from);
       edgeGroup.setAttribute('data-to', edge.to);
       edgeGroup.setAttribute('data-direction', edge.direction === 'inbound' ? 'inbound' : 'outbound');
-      svgEl.appendChild(edgeGroup);
-      const pts = computeBezierPoints(fromN, toN, edge.curveOffset || 0);
+      (edge.electric ? svgActive : svgIdle).appendChild(edgeGroup);
+      const pts = computeEdgePathData(fromN, toN, edge);
       const color = TONE_HEX[edge.tone] || TONE_HEX.blue;
 
       const hitPath = document.createElementNS(SVG_NS, 'path');
@@ -1200,6 +1239,7 @@
         pts,
         hitPath,
         idlePath: null,
+        haloPath: null,
         glowPath: null,
         corePath: null,
         pulsePath: null,
@@ -1213,12 +1253,11 @@
         edgeGroup.appendChild(idlePath);
         rec.idlePath = idlePath;
       } else {
-        const glowPath = document.createElementNS(SVG_NS, 'path');
-        glowPath.setAttribute('class', 'topo-edge-glow');
-        glowPath.setAttribute('stroke', color);
-        glowPath.setAttribute('d', pts.d);
-        edgeGroup.appendChild(glowPath);
-        rec.glowPath = glowPath;
+        const haloPath = document.createElementNS(SVG_NS, 'path');
+        haloPath.setAttribute('class', 'topo-edge-halo');
+        haloPath.setAttribute('d', pts.d);
+        edgeGroup.appendChild(haloPath);
+        rec.haloPath = haloPath;
 
         const corePath = document.createElementNS(SVG_NS, 'path');
         corePath.setAttribute('class', 'topo-edge-core');
@@ -1293,7 +1332,8 @@
           ${n.kind === 'machine' && n.nodeId ? `<button type="button" class="topo-alias-btn" data-topo-rename-node="${esc(n.nodeId)}" title="Đổi tên hiển thị">✏️</button>` : ''}
           ${n.countBadge > 0 ? `<span class="topo-count-pill">${n.countBadge}</span>` : `<span class="topo-status-dot ${dotCls}"></span>`}
         </div>
-        ${n.subText ? `<div class="topo-sub-pill ${subCls}" title="${esc(n.subText)}">${esc(n.subText)}</div>` : ''}`;
+        ${n.subText ? `<div class="topo-sub-pill ${subCls}" title="${esc(n.subText)}">${esc(n.subText)}</div>` : ''}
+        ${n.kind === 'machine' && n.childCount > 0 ? `<button type="button" class="topo-expand-btn" data-topo-toggle-children="${esc(n.nodeId)}" title="Bung/thu gọn danh sách engine & tool">${esc(n.childrenExpanded ? '▾ Thu gọn' : (n.summaryChip || `${n.childCount} dịch vụ`))}</button>` : ''}`;
 
       nodesLayer.appendChild(el);
       state.nodeEls.set(n.id, el);
@@ -1969,20 +2009,24 @@
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const n of state.nodes) {
       const p = getNodePos(n);
+      const el = state.nodeEls.get(n.id);
+      const w = (el && el.offsetWidth) || (n.compactChild ? 138 : 216);
+      const h = (el && el.offsetHeight) || (n.compactChild ? 48 : 74);
       minX = Math.min(minX, p.x);
       minY = Math.min(minY, p.y);
-      maxX = Math.max(maxX, p.x + 225);
-      maxY = Math.max(maxY, p.y + 84);
+      maxX = Math.max(maxX, p.x + w);
+      maxY = Math.max(maxY, p.y + h);
     }
 
-    const pad = 64;
-    const contentW = Math.max(200, maxX - minX + pad * 2);
-    const contentH = Math.max(180, maxY - minY + pad * 2);
-    const scale = Math.max(0.18, Math.min(1.15, Math.min(rect.width / contentW, rect.height / contentH)));
+    const pad = 28;
+    const contentW = Math.max(200, (maxX - minX) + pad * 2);
+    const contentH = Math.max(160, (maxY - minY) + pad * 2);
+    const rawScale = Math.min((rect.width * 0.92) / contentW, (rect.height * 0.92) / contentH);
+    const scale = Math.max(0.75, Math.min(1.2, rawScale));
 
     state.transform.scale = scale;
     state.transform.x = (rect.width - (maxX - minX) * scale) / 2 - minX * scale;
-    state.transform.y = (rect.height - (maxY - minY) * scale) / 2 - minY * scale;
+    state.transform.y = Math.max(pad * 0.5, (rect.height - (maxY - minY) * scale) / 2) - minY * scale;
     applyTransform();
   }
 
@@ -2253,6 +2297,17 @@
       if (e.target.closest('#btn-topo-zoom-out')) { zoomBy(0.84); return; }
       if (e.target.closest('#btn-topo-fit')) { fitView(); return; }
       if (e.target.closest('#btn-topo-reset')) { resetLayout(); return; }
+      const toggleChildBtn = e.target.closest('[data-topo-toggle-children]');
+      if (toggleChildBtn) {
+        e.stopPropagation();
+        const tid = toggleChildBtn.getAttribute('data-topo-toggle-children');
+        if (tid) {
+          if (state.expandedNodes.has(tid)) state.expandedNodes.delete(tid);
+          else state.expandedNodes.add(tid);
+          refreshGraphFromState(true);
+        }
+        return;
+      }
       const renameBtn = e.target.closest('[data-topo-rename-node]');
       if (renameBtn) {
         e.stopPropagation();

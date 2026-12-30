@@ -43,6 +43,17 @@ export function extractModelParamsB(modelId = '') {
   return m ? Number(m[1]) : 0;
 }
 
+export function estimateModelVramGb(modelId = '', modelSizeGb = 0) {
+  const explicit = Number(modelSizeGb) || 0;
+  if (explicit > 0) return Number((explicit + 1.0).toFixed(2));
+  const raw = String(modelId || '').toLowerCase();
+  const paramsB = extractModelParamsB(raw);
+  if (paramsB <= 0) return 0;
+  if (/q8|8bit|fp8/.test(raw)) return Number((paramsB * 1.05 + 1.0).toFixed(2));
+  if (/4bit|q4|int4|awq|gptq/.test(raw)) return Number((paramsB * 0.58 + 1.0).toFixed(2));
+  return Number((paramsB * 0.62 + 1.0).toFixed(2));
+}
+
 export function shortModelLabel(modelId = '') {
   const base = String(modelId || '').split('/').pop() || '';
   return base.replace(/-MLX-4bit.*|-4bit.*|-Instruct.*/i, '').slice(0, 22);
@@ -68,12 +79,20 @@ export function scoreCandidateBrain(candidate, { ledger = null, taskType = 'gene
   if (BLOCKED_HOST_STATES.has(hs)) return -Infinity;
 
   const model = String(candidate.model || '').trim();
+  const kind = String(candidate.slot_kind || '').toLowerCase();
+  const slotVramGb = Number(candidate.slot_vram_gb) || 0;
+  const estVramGb = estimateModelVramGb(model, candidate.model_size_gb);
+  if (slotVramGb > 0 && estVramGb > 0) {
+    if (kind === 'cuda' && estVramGb > slotVramGb * 0.85) return -Infinity;
+    if (kind === 'unified_ram' && !candidate.is_active_splash_model && estVramGb > slotVramGb * 0.80) return -Infinity;
+  }
+
   const tierScore = estimateModelTierScore(model);
   const tps = Number(candidate.tok_per_sec) || getLedgerTokPerSec(ledger, candidate.node_id, model);
   const speedBonus = Math.min(45, tps * 0.8);
+  const nativeUnifiedBonus = (kind === 'unified_ram' && (candidate.engine === 'splash' || candidate.is_active_splash_model)) ? 18 : 0;
   const loadPenalty = Math.max(0, Number(candidate.active_work_count) || 0) * 14;
   const paramsB = extractModelParamsB(model);
-  const kind = String(candidate.slot_kind || '').toLowerCase();
   const task = String(taskType || 'general').toLowerCase();
 
   let taskBonus = 0;
@@ -86,7 +105,7 @@ export function scoreCandidateBrain(candidate, { ledger = null, taskType = 'gene
     taskBonus = tierScore * 0.6;
   }
 
-  return Number((tierScore + speedBonus + taskBonus - loadPenalty).toFixed(2));
+  return Number((tierScore + speedBonus + nativeUnifiedBonus + taskBonus - loadPenalty).toFixed(2));
 }
 
 export function extractBrainCandidates(nodes = [], { aliasStore = null, ledger = null } = {}) {
@@ -102,13 +121,17 @@ export function extractBrainCandidates(nodes = [], { aliasStore = null, ledger =
     const slots = Array.isArray(n.fact_sheet?.compute_slots) ? n.fact_sheet.compute_slots : [];
     const seen = new Set();
 
-    const push = ({ engine, model, slot_id = '', slot_kind = '', tok_per_sec = 0 }) => {
+    const push = ({ engine, model, slot_id = '', slot_kind = '', slot_vram_gb = 0, is_active_splash_model = false, tok_per_sec = 0 }) => {
       const m = String(model || '').trim();
       const eng = String(engine || '').trim().toLowerCase();
       if (!m || !eng) return;
       const key = `${nodeId}::${eng}::${m.toLowerCase()}`;
       if (seen.has(key)) return;
       seen.add(key);
+      const isMac = n.platform === 'darwin';
+      const inferredKind = slot_kind || slots[0]?.kind || (isMac ? 'unified_ram' : (Number(n.gpu?.vramGb) > 0 ? 'cuda' : 'cpu'));
+      const matchedSlot = slots.find((s) => s.slot_id === slot_id) || slots[0] || null;
+      const inferredVram = Number(slot_vram_gb) || Number(matchedSlot?.vram_total_gb) || (isMac ? Number(n.ram?.totalGb || n.gpu?.vramGb || 0) : (Number(n.gpu?.count) > 1 ? Number(n.gpu.vramGb) / Number(n.gpu.count) : Number(n.gpu?.vramGb || 0)));
       candidates.push({
         node_id: nodeId,
         display_name,
@@ -118,8 +141,10 @@ export function extractBrainCandidates(nodes = [], { aliasStore = null, ledger =
         active_work_count: activeWork,
         engine: eng,
         model: m,
-        slot_id: slot_id || slots[0]?.slot_id || '',
-        slot_kind: slot_kind || slots[0]?.kind || (n.platform === 'darwin' ? 'unified_ram' : (Number(n.gpu?.vramGb) > 0 ? 'cuda' : 'cpu')),
+        slot_id: slot_id || matchedSlot?.slot_id || '',
+        slot_kind: inferredKind,
+        slot_vram_gb: Number(inferredVram) || 0,
+        is_active_splash_model: Boolean(is_active_splash_model),
         tok_per_sec: Number(tok_per_sec) || getLedgerTokPerSec(ledger, nodeId, m)
       });
     };
@@ -127,17 +152,18 @@ export function extractBrainCandidates(nodes = [], { aliasStore = null, ledger =
     for (const sl of slots) {
       const slEng = Array.isArray(sl?.engines) && sl.engines[0] ? sl.engines[0] : (n.platform === 'darwin' ? 'splash' : 'ollama');
       for (const m of Array.isArray(sl?.loaded_models) ? sl.loaded_models : []) {
-        push({ engine: slEng, model: m, slot_id: sl.slot_id, slot_kind: sl.kind });
+        push({ engine: slEng, model: m, slot_id: sl.slot_id, slot_kind: sl.kind, slot_vram_gb: sl.vram_total_gb, is_active_splash_model: slEng === 'splash' });
       }
     }
     for (const de of Array.isArray(n.detected_engines) ? n.detected_engines : []) {
       if (!de?.running) continue;
+      const activeSet = new Set((de.active_models || []).map((x) => String(x || '').toLowerCase()));
       for (const m of [...(de.active_models || []), ...(de.installed_models || [])]) {
-        push({ engine: de.type, model: m, slot_id: n.platform === 'darwin' ? 'unified0' : 'gpu0', slot_kind: n.platform === 'darwin' ? 'unified_ram' : 'cuda' });
+        push({ engine: de.type, model: m, slot_id: n.platform === 'darwin' ? 'unified0' : 'gpu0', slot_kind: n.platform === 'darwin' ? 'unified_ram' : 'cuda', is_active_splash_model: de.type === 'splash' && activeSet.has(String(m || '').toLowerCase()) });
       }
     }
     for (const m of Array.isArray(n.splashModels) ? n.splashModels : []) {
-      push({ engine: 'splash', model: m, slot_id: 'unified0', slot_kind: 'unified_ram' });
+      push({ engine: 'splash', model: m, slot_id: 'unified0', slot_kind: 'unified_ram', is_active_splash_model: true });
     }
     if (n.ollama?.available) {
       for (const m of Array.isArray(n.ollama.models) ? n.ollama.models : []) {
