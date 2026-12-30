@@ -56,6 +56,7 @@ cat > "$SERVICE_DIR/tunlink.service" <<EOF
 [Unit]
 Description=TunLink v2.0 Secure LAN Bridge
 After=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -70,6 +71,7 @@ EOF
 
 systemctl --user daemon-reload
 systemctl --user enable --now tunlink.service
+loginctl enable-linger "$(id -un)" >/dev/null 2>&1 || true
 
 # Optional 1-time elevated sudoers provisioning (validated via visudo -cf, mode 0440)
 SUDOERS_USER="$(id -un)"

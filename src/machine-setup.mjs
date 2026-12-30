@@ -1614,6 +1614,7 @@ netsh advfirewall firewall add rule name="TunLink Discovery (LAN)" dir=in action
   const serviceContent = `[Unit]
 Description=TunLink Multi-Machine AI Swarm & Remote Portal
 After=network-online.target graphical-session.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

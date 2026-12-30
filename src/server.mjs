@@ -609,7 +609,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.387';
+let APP_VERSION = '5.25.388';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -6483,8 +6483,8 @@ const watchdog = new MeshWatchdog({
     return { ok: true, message: 'Đã khởi động lại Cloudflare Tunnel.' };
   },
   restartTunLink: () => {
-    // Exit 75 triggers instant clean restart by launcher.mjs supervisor!
-    process.exit(75);
+    // Use supervisor-aware safe restart (never kill :48788 unsupervised).
+    updater.requestSafeRestart('watchdog').catch(() => {});
   },
   checkMacEngine: async () => {
     if (process.platform !== 'darwin' || !macEngineManager) return { expected: false, ok: true };
@@ -6651,6 +6651,60 @@ const updater = new AutoUpdater({
   dataDir: DATA_DIR,
   getAppVersion: () => APP_VERSION,
   isSwarmHost: () => isThisMachineSwarmHost(),
+  isLocalDevRepo: () => Boolean(
+    config.autoPush === true ||
+    config.ownerDevMode === true ||
+    config.owner_dev_mode === true ||
+    config.localDevRepo === true ||
+    process.env.TUNLINK_LOCAL_DEV_REPO === '1'
+  ),
+  getHostRolloutStatus: async () => {
+    const activeId = getActiveSwarmId(config);
+    const linked = await getLinkedNodes();
+    const hostId = resolveSwarmHostNodeId(config, activeId, linked);
+    if (!hostId || hostId === config.nodeId) {
+      return { hasConfiguredHost: false };
+    }
+    const hostResolved = findLinkedTarget(hostId, null);
+    if (!hostResolved || hostResolved.isSelf || !hostResolved.node?.online) {
+      return {
+        hasConfiguredHost: true,
+        hostNodeId: hostId,
+        hostName: hostResolved?.node?.nodeName || hostId,
+        health: { ok: false, statusCode: 0, error: 'host_offline' }
+      };
+    }
+    try {
+      const r = await peerFetch(hostResolved, '/api/health', { timeoutMs: 5000 });
+      if (!r || r.status !== 200) {
+        return {
+          hasConfiguredHost: true,
+          hostNodeId: hostId,
+          hostName: hostResolved.node.nodeName || hostId,
+          health: { ok: false, statusCode: r?.status || 0, error: `HTTP_${r?.status || 0}` }
+        };
+      }
+      const h = await r.json().catch(() => ({}));
+      return {
+        hasConfiguredHost: true,
+        hostNodeId: hostId,
+        hostName: hostResolved.node.nodeName || hostId,
+        health: {
+          ok: h?.ok !== false,
+          statusCode: 200,
+          version: String(h?.version || ''),
+          updaterStatus: String(h?.updaterStatus || '')
+        }
+      };
+    } catch (err) {
+      return {
+        hasConfiguredHost: true,
+        hostNodeId: hostId,
+        hostName: hostResolved.node.nodeName || hostId,
+        health: { ok: false, statusCode: 0, error: String(err?.message || 'probe_failed') }
+      };
+    }
+  },
   onAfterHostUpdateReady: () => {
     hostFirstUpdater?.announceHostVersionToSwarm?.().catch(() => {});
   },
@@ -6675,25 +6729,11 @@ const updater = new AutoUpdater({
       busyState.startedAt = null;
     } catch {}
   },
-  onNotifyPeersBeforeRestart: async (nextVer = '') => {
+  onNotifyPeersBeforeRestart: async () => {
+    // Strict Host-First: do NOT push update commands to Workers before Host has
+    // restarted and verified /api/health 200 OK on the new version.
     if (!isThisMachineSwarmHost()) return;
-    const cleanVer = String(nextVer || APP_VERSION).trim().replace(/^v/i, '');
-    const peers = discovery.getTrustedNodes().filter((n) => n?.online && !n.isSelf && n.platform !== 'android' && n.deviceType !== 'mobile');
-    await Promise.allSettled(peers.map(async (p) => {
-      const resolved = findLinkedTarget(p.nodeId, null);
-      if (!resolved || resolved.isSelf) return;
-      await peerFetch(resolved, '/api/update/check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          apply: true,
-          trigger: 'host-sync',
-          fromHost: true,
-          hostVersion: cleanVer
-        }),
-        timeoutMs: 2200
-      }).catch(() => {});
-    }));
+    console.log('[Swarm Host-First] Hoãn thông báo cập nhật Worker cho đến khi Host khởi động xong và xác thực /api/health 200 OK.');
   },
   getPeerVersions: () => {
     try {
@@ -16166,18 +16206,42 @@ async function handleRequestInner(req, res) {
             }
             const hostRes = await runOneBroadcastNode(hostNode);
             settled.push({ ...hostRes, isHost: true });
-            if (hostRes.ok && (hostRes.restarting || hostRes.updated)) {
-              const hostResolved = findLinkedTarget(hostNode.nodeId, null);
-              if (hostResolved && !hostResolved.isSelf) {
-                const deadline = Date.now() + 30_000;
-                while (Date.now() < deadline) {
+            const hostResolved = findLinkedTarget(hostNode.nodeId, null);
+            let hostHealthy = false;
+            if (hostResolved && !hostResolved.isSelf) {
+              const deadline = Date.now() + 30_000;
+              while (Date.now() < deadline) {
+                if (hostRes.ok && (hostRes.restarting || hostRes.updated)) {
                   await new Promise((r) => setTimeout(r, 2500));
-                  try {
-                    const hr = await peerFetch(hostResolved, '/api/health', { timeoutMs: 3000 });
-                    if (hr?.ok) break;
-                  } catch {}
+                }
+                try {
+                  const hr = await peerFetch(hostResolved, '/api/health', { timeoutMs: 3000 });
+                  if (hr && hr.status === 200) {
+                    const hj = await hr.json().catch(() => ({}));
+                    if (hj?.ok !== false) {
+                      hostHealthy = true;
+                      break;
+                    }
+                  }
+                } catch {}
+                if (!(hostRes.ok && (hostRes.restarting || hostRes.updated))) {
+                  await new Promise((r) => setTimeout(r, 1500));
                 }
               }
+            }
+            if (apply && !hostHealthy) {
+              return sendJson(res, 502, {
+                ok: false,
+                hostFirst: true,
+                hostUnhealthyAfterUpdate: true,
+                rolling,
+                maxConcurrent,
+                staggerMs,
+                total: settled.length,
+                triggered: 0,
+                results: settled,
+                error: 'Host chưa khỏe mạnh (/api/health 200 OK) sau cập nhật — dừng đẩy cập nhật sang Worker.'
+              });
             }
           }
         }
@@ -32096,7 +32160,8 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
       const activeId = getActiveSwarmId(config);
       const hostId = resolveSwarmHostNodeId(config, activeId, []);
       if (hostId === config.nodeId) {
-        updater.stageLocalCache().catch(() => {});
+        await updater.stageLocalCache().catch(() => {});
+        hostFirstUpdater?.announceHostVersionToSwarm?.().catch(() => {});
       }
     } catch (err) {
       const reason = `Phát hiện lỗi sau khi cập nhật lên ${tx.toVersion || tx.toSha?.slice(0, 7)}: ${err.message}`;
@@ -32477,6 +32542,8 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   // - If this machine is a worker: keep Host updated first if Host lags behind.
   setTimeout(() => {
     if (isThisMachineSwarmHost()) {
+      const pendingTx = readUpdateTransaction(DATA_DIR);
+      if (pendingTx && pendingTx.status === 'verifying') return;
       hostFirstUpdater?.announceHostVersionToSwarm?.().catch(() => {});
     }
   }, 10_000).unref();

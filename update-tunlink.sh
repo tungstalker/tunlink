@@ -5,6 +5,9 @@ cd "$(dirname "$0")"
 echo "Dang cap nhat TunLink tu GitHub..."
 git pull --ff-only
 
+echo "Dang kiem tra preflight cu phap truoc khi restart..."
+node --check src/server.mjs && node --check src/launcher.mjs
+
 if systemctl --user is-active --quiet tunlink.service 2>/dev/null; then
   echo "Dang khoi dong lai service tunlink..."
   systemctl --user restart tunlink.service

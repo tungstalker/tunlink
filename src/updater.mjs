@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ROOT_DIR, DATA_DIR } from './config.mjs';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
@@ -23,6 +23,12 @@ import {
   readSystemIncident
 } from './update-mirror.mjs';
 import { atomicUpdateMacAppBundle } from './macos-app-updater.mjs';
+import {
+  runPreRestartPreflight,
+  detectRestartSupervisor,
+  evaluateHostFirstRolloutGate,
+  readConfiguredHttpPort
+} from './update-safety.mjs';
 
 const execFileAsync = promisify(execFile);
 export const UPDATE_RESTART_CODE = 75;
@@ -415,7 +421,13 @@ export class AutoUpdater {
     defaultRemoteUrl = DEFAULT_UPDATE_REPO_URL,
     defaultBranch = DEFAULT_UPDATE_BRANCH,
     zipDownloadUrl = '',
-    findGit = null
+    findGit = null,
+    getHostRolloutStatus = null,
+    isLocalDevRepo = null,
+    preflightFn = null,
+    detectSupervisorFn = null,
+    spawnHandoffFn = null,
+    exitFn = null
   }) {
     this.getConfig = getConfig;
     this.saveConfig = saveConfig;
@@ -437,6 +449,12 @@ export class AutoUpdater {
     this.defaultBranch = String(defaultBranch || DEFAULT_UPDATE_BRANCH).trim() || 'main';
     this.zipDownloadUrl = String(zipDownloadUrl || '').trim();
     this.findGit = typeof findGit === 'function' ? findGit : null;
+    this.getHostRolloutStatus = typeof getHostRolloutStatus === 'function' ? getHostRolloutStatus : null;
+    this.isLocalDevRepo = typeof isLocalDevRepo === 'function' ? isLocalDevRepo : null;
+    this.preflightFn = typeof preflightFn === 'function' ? preflightFn : null;
+    this.detectSupervisorFn = typeof detectSupervisorFn === 'function' ? detectSupervisorFn : null;
+    this.spawnHandoffFn = typeof spawnHandoffFn === 'function' ? spawnHandoffFn : null;
+    this.exitFn = typeof exitFn === 'function' ? exitFn : null;
     this.timer = null;
     this.checking = false;
     this.pendingApply = false;
@@ -456,6 +474,7 @@ export class AutoUpdater {
       detached: false,
       currentCommit: null,
       remoteCommit: null,
+      remoteVersion: null,
       behindCount: 0,
       latestMessage: null,
       remoteUrl: null,
@@ -463,6 +482,7 @@ export class AutoUpdater {
       hostSourceName: null,
       hostMirror: getHostUpdateManifest(this.dataDir),
       hostAheadUnpushed: null,
+      hostGateBlocked: null,
       consecutiveFailures: 0,
       cooldownUntil: null,
       status: 'idle', // idle | checking | up-to-date | update-available | updating | rolling-back | restarting | dirty | unsupported | error
@@ -805,6 +825,74 @@ export class AutoUpdater {
     return false;
   }
 
+  _isLocalDevMachine() {
+    if (this._isPublisherSourceMachine()) return true;
+    if (process.env.TUNLINK_LOCAL_DEV_REPO === '1') return true;
+    const cfg = typeof this.getConfig === 'function' ? (this.getConfig() || {}) : {};
+    if (cfg.ownerDevMode === true || cfg.owner_dev_mode === true || cfg.localDevRepo === true) return true;
+    try {
+      return Boolean(this.isLocalDevRepo?.());
+    } catch {
+      return false;
+    }
+  }
+
+  async _readGitRefPackageVersion(gitBin, ref) {
+    try {
+      const res = await runGit(gitBin, ['show', `${ref}:package.json`], this.repoDir, 6000);
+      const parsed = JSON.parse(res.stdout || '{}');
+      return String(parsed?.version || '').trim().replace(/^v/i, '');
+    } catch {
+      return '';
+    }
+  }
+
+  async _checkHostFirstGate({ targetVersion = '', trigger = 'auto' } = {}) {
+    const isHost = (() => {
+      try { return Boolean(this.isSwarmHost?.()); } catch { return false; }
+    })();
+    const isDev = this._isLocalDevMachine();
+    if (isHost || isDev || !this.getHostRolloutStatus) {
+      this.state.hostGateBlocked = null;
+      return { allow: true, reason: isHost ? 'self_is_host' : (isDev ? 'local_dev_repo' : 'no_host_probe') };
+    }
+    let hostInfo = null;
+    try {
+      hostInfo = await this.getHostRolloutStatus();
+    } catch (err) {
+      hostInfo = { hasConfiguredHost: true, health: { ok: false, error: err?.message || 'probe_failed' } };
+    }
+    const currentVer = String(
+      (typeof this.getAppVersion === 'function' ? this.getAppVersion() : '') ||
+      this._readLocalPackageVersion() ||
+      ''
+    ).trim();
+    const gate = evaluateHostFirstRolloutGate({
+      isSwarmHost: isHost,
+      isLocalDevRepo: isDev,
+      hasConfiguredHost: Boolean(hostInfo?.hasConfiguredHost),
+      hostHealth: hostInfo?.health || null,
+      targetVersion,
+      currentVersion: currentVer
+    });
+    if (!gate.allow) {
+      this.state.hostGateBlocked = {
+        ...gate,
+        trigger,
+        hostNodeId: hostInfo?.hostNodeId || '',
+        hostName: hostInfo?.hostName || '',
+        checkedAt: new Date().toISOString()
+      };
+    } else {
+      this.state.hostGateBlocked = null;
+    }
+    return {
+      ...gate,
+      hostNodeId: hostInfo?.hostNodeId || '',
+      hostName: hostInfo?.hostName || ''
+    };
+  }
+
   async _isPullOnlyRuntime(gitBin) {
     if (this._isPublisherSourceMachine()) return false;
     try {
@@ -1076,20 +1164,80 @@ export class AutoUpdater {
     return { synced: false };
   }
 
-  _scheduleRestart() {
-    setTimeout(async () => {
-      try {
-        if (typeof this.onNotifyPeersBeforeRestart === 'function') {
-          await Promise.race([
-            Promise.resolve(this.onNotifyPeersBeforeRestart(this._readLocalPackageVersion())).catch(() => {}),
-            new Promise((resolve) => setTimeout(resolve, 2500))
-          ]);
-        }
-      } catch {}
+  async requestSafeRestart(reason = 'update') {
+    const exit = this.exitFn || ((code) => process.exit(code));
+    try {
+      if (typeof this.onNotifyPeersBeforeRestart === 'function') {
+        await Promise.race([
+          Promise.resolve(this.onNotifyPeersBeforeRestart(this._readLocalPackageVersion())).catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 2500))
+        ]);
+      }
+    } catch {}
+
+    let sup = { supervised: false, kind: 'none' };
+    try {
+      sup = await (this.detectSupervisorFn || detectRestartSupervisor)();
+    } catch {
+      sup = { supervised: false, kind: 'none' };
+    }
+
+    if (sup?.supervised) {
       try {
         if (typeof this.onBeforeRestart === 'function') await this.onBeforeRestart();
       } catch {}
-      process.exit(UPDATE_RESTART_CODE);
+      exit(UPDATE_RESTART_CODE);
+      return { ok: true, restarted: true, mode: sup.kind || 'supervised', reason };
+    }
+
+    const launcherPath = path.join(this.repoDir, 'src', 'launcher.mjs');
+    if (!fs.existsSync(launcherPath) && !this.spawnHandoffFn) {
+      const msg = 'Không có supervisor (launcher/systemd) và thiếu src/launcher.mjs — hủy restart để tránh sập cổng :48788.';
+      this.state.status = 'error';
+      this.state.lastError = msg;
+      console.error(`[TunLink Updater] 🛡️ ${msg}`);
+      return { ok: false, restarted: false, refusedUnsupervised: true, error: msg };
+    }
+
+    try {
+      if (typeof this.onBeforeRestart === 'function') await this.onBeforeRestart();
+    } catch {}
+
+    const httpPort = readConfiguredHttpPort(this.dataDir);
+    const spawnEnv = {
+      ...process.env,
+      TUNLINK_HANDOFF_WAIT_PID: String(process.pid),
+      TUNLINK_HANDOFF_PORT: String(httpPort)
+    };
+    try {
+      const handoffChild = this.spawnHandoffFn
+        ? await this.spawnHandoffFn({ launcherPath, repoDir: this.repoDir, env: spawnEnv, httpPort, reason })
+        : spawn(process.execPath, [launcherPath], {
+          cwd: this.repoDir,
+          detached: true,
+          stdio: 'ignore',
+          env: spawnEnv,
+          windowsHide: true
+        });
+      if (!handoffChild || !(Number(handoffChild.pid) > 0)) {
+        throw new Error('Không nhận được PID từ tiến trình launcher handoff.');
+      }
+      if (typeof handoffChild.unref === 'function') handoffChild.unref();
+      console.log(`[TunLink Updater] 🔁 Đã bàn giao restart an toàn qua launcher detached (PID=${handoffChild.pid}, port=${httpPort}).`);
+      exit(0);
+      return { ok: true, restarted: true, mode: 'detached-launcher-handoff', pid: handoffChild.pid, reason };
+    } catch (err) {
+      const msg = `Không spawn được launcher handoff để restart an toàn (${err?.message || err}) — giữ nguyên tiến trình hiện tại.`;
+      this.state.status = 'error';
+      this.state.lastError = msg;
+      console.error(`[TunLink Updater] 🚨 ${msg}`);
+      return { ok: false, restarted: false, error: msg };
+    }
+  }
+
+  _scheduleRestart() {
+    setTimeout(() => {
+      this.requestSafeRestart('update').catch(() => {});
     }, 800);
   }
 
@@ -1254,6 +1402,7 @@ export class AutoUpdater {
                   this.state.updateSource = 'host';
                   this.state.hostSourceName = hostSrc.nodeName || hostSrc.nodeId || 'Host';
                   this.state.remoteCommit = manifest.shortSha || manifest.commitSha.slice(0, 7);
+                  this.state.remoteVersion = String(manifest.version || '').trim().replace(/^v/i, '') || null;
                   this.state.latestMessage = manifest.message || `Bản cache từ Host ${this.state.hostSourceName}`;
                   this.state.behindCount = 1;
                   this.state.available = true;
@@ -1288,9 +1437,12 @@ export class AutoUpdater {
       if (behind > 0) {
         const msgRes = await runGit(gitBin, ['log', '-1', '--pretty=%s', `origin/${branch}`], this.repoDir);
         this.state.latestMessage = msgRes.stdout;
+        const pkgVer = await this._readGitRefPackageVersion(gitBin, `origin/${branch}`);
+        this.state.remoteVersion = pkgVer || extractVersionFromCommit(msgRes.stdout, '').replace(/^v/i, '') || null;
         this.state.status = 'update-available';
       } else {
         this.state.latestMessage = null;
+        this.state.remoteVersion = null;
         this.state.status = 'up-to-date';
       }
 
@@ -1564,11 +1716,12 @@ export class AutoUpdater {
         throw new Error('Gói ZIP tải về không chứa cấu trúc mã nguồn TunLink hợp lệ.');
       }
 
-      const syn = await verifyRepoJsSyntax(extractedRoot);
+      const syn = await (this.preflightFn || runPreRestartPreflight)(extractedRoot);
       if (!syn.ok) {
         this.state.status = 'error';
-        this.state.lastError = `🛡️ Đã chặn bản ZIP lỗi cú pháp (${syn.file}) và giữ nguyên bản ổn định!`;
-        return { ok: false, blockedSyntax: true, error: this.state.lastError };
+        const isSyntax = !syn.stage || syn.stage === 'syntax';
+        this.state.lastError = `🛡️ Đã chặn bản ZIP lỗi ${isSyntax ? 'cú pháp' : `preflight (${syn.stage})`} (${syn.file}) và giữ nguyên bản ổn định!`;
+        return { ok: false, blockedPreflight: true, blockedSyntax: isSyntax, stage: syn.stage || 'syntax', file: syn.file || '', error: this.state.lastError };
       }
 
       copyTreePreservingUserData(extractedRoot, this.repoDir);
@@ -1730,7 +1883,7 @@ export class AutoUpdater {
             }
           }
         );
-        syn = await verifyRepoJsSyntax(verifyWork);
+        syn = await (this.preflightFn || runPreRestartPreflight)(verifyWork);
       } finally {
         try { fs.rmSync(verifyRoot, { recursive: true, force: true }); } catch {}
       }
@@ -1738,9 +1891,10 @@ export class AutoUpdater {
       if (!syn.ok) {
         cleanupPartialGit();
         this.state.status = 'error';
-        this.state.lastError = `🛡️ Đã chặn bản cập nhật lỗi cú pháp (${syn.file}) và giữ nguyên thư mục hiện tại!`;
+        const isSyntax = !syn.stage || syn.stage === 'syntax';
+        this.state.lastError = `🛡️ Đã chặn bản cập nhật lỗi ${isSyntax ? 'cú pháp' : `preflight (${syn.stage})`} (${syn.file}) và giữ nguyên thư mục hiện tại!`;
         console.error('[TunLink Updater]', this.state.lastError, syn.error);
-        return { ok: false, blockedSyntax: true, error: this.state.lastError };
+        return { ok: false, blockedPreflight: true, blockedSyntax: isSyntax, stage: syn.stage || 'syntax', file: syn.file || '', error: this.state.lastError };
       }
 
       // Sync tracked files while keeping untracked data/, node_modules/, .env* intact
@@ -1903,6 +2057,26 @@ export class AutoUpdater {
           this.state.lastError = `Bỏ qua bản ${pendingHost.manifest.shortSha || ''} vì từng gây lỗi rollback trước đó.`;
           return { ok: false, skippedBlockedSha: true, error: this.state.lastError };
         }
+        if (!forceApply) {
+          const gate = await this._checkHostFirstGate({
+            targetVersion: String(pendingHost.manifest.version || this.state.remoteVersion || ''),
+            trigger: 'apply-host-bundle'
+          });
+          if (!gate.allow) {
+            this.state.status = 'update-available';
+            return {
+              ok: true,
+              updated: false,
+              deferred: true,
+              deferredForHost: true,
+              blockedByHostFirst: true,
+              reason: gate.reason,
+              hostVersion: gate.hostVersion || '',
+              targetVersion: gate.targetVersion || '',
+              message: `Host-First Gate: hoãn cập nhật vì Host chưa khỏe ở bản mới (${gate.reason}).`
+            };
+          }
+        }
         try {
           const bRes = await pendingHost.hostSrc.fetch('/api/update/host-bundle', { timeoutMs: 45000 });
           if (bRes?.ok) {
@@ -1941,6 +2115,28 @@ export class AutoUpdater {
           this.state.status = 'error';
           this.state.lastError = `Bỏ qua bản ${targetRemoteSha.slice(0, 7)} vì từng gây lỗi rollback trước đó.`;
           return { ok: false, skippedBlockedSha: true, error: this.state.lastError };
+        }
+        if (!forceApply) {
+          const remotePkgVer = await this._readGitRefPackageVersion(gitBin, `origin/${branch}`);
+          const fallbackTargetVer = remotePkgVer || this.state.remoteVersion || extractVersionFromCommit(this.state.latestMessage || '', '');
+          const gate = await this._checkHostFirstGate({
+            targetVersion: fallbackTargetVer,
+            trigger: 'apply-github'
+          });
+          if (!gate.allow) {
+            this.state.status = 'update-available';
+            return {
+              ok: true,
+              updated: false,
+              deferred: true,
+              deferredForHost: true,
+              blockedByHostFirst: true,
+              reason: gate.reason,
+              hostVersion: gate.hostVersion || '',
+              targetVersion: gate.targetVersion || fallbackTargetVer || '',
+              message: `Host-First Gate: không kéo bản ${fallbackTargetVer || targetRemoteSha.slice(0, 7)} trước Host (${gate.reason}).`
+            };
+          }
         }
 
         const isPullOnlyRuntime = await this._isPullOnlyRuntime(gitBin);
@@ -1994,15 +2190,65 @@ export class AutoUpdater {
 
       this._restoreExecPermissions();
 
-      // SYNTAX GUARD: Never restart into a broken/corrupted JS/MJS commit!
-      const syn = await verifyRepoJsSyntax(this.repoDir);
-      if (!syn.ok) {
-        await runGit(gitBin, ['reset', '--hard', prevHeadFull], this.repoDir, 30000).catch(() => {});
+      const candidateHeadFull = (await runGit(gitBin, ['rev-parse', 'HEAD'], this.repoDir)).stdout;
+      let changedFilesForPreflight = [];
+      try {
+        if (prevHeadFull && candidateHeadFull && prevHeadFull !== candidateHeadFull) {
+          const diffOut = (await runGit(gitBin, ['diff', '--name-only', prevHeadFull, candidateHeadFull], this.repoDir, 8000)).stdout || '';
+          changedFilesForPreflight = diffOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        }
+      } catch {}
+      let candidatePkgVer = prevVer;
+      try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(this.repoDir, 'package.json'), 'utf8'));
+        if (pkg?.version) candidatePkgVer = String(pkg.version);
+      } catch {}
+
+      // PRE-RESTART PREFLIGHT GUARD: syntax + ESM import/named-export/TDZ verification before restarting!
+      const preflight = await (this.preflightFn || runPreRestartPreflight)(this.repoDir, {
+        changedFiles: changedFilesForPreflight
+      });
+      if (!preflight.ok) {
+        try {
+          await runGit(gitBin, ['reset', '--hard', prevHeadFull], this.repoDir, 30000);
+        } catch {
+          await runGit(gitBin, ['checkout', '--force', prevHeadFull], this.repoDir, 30000).catch(() => {});
+        }
         this._restoreExecPermissions();
+        const prevShort = prevHeadFull.slice(0, 7);
+        this.state.currentCommit = prevShort;
         this.state.status = 'error';
-        this.state.lastError = `🛡️ Đã chặn bản cập nhật lỗi cú pháp (${syn.file}) và tự hoàn tác về bản ổn định!`;
-        console.error('[TunLink Updater]', this.state.lastError, syn.error);
-        return { ok: false, blockedSyntax: true, error: this.state.lastError };
+        const stage = preflight.stage || 'syntax';
+        const file = preflight.file || 'unknown';
+        const rawReason = `Preflight thất bại [${stage}] tại ${file}: ${String(preflight.error || '').slice(0, 140)}`;
+        try {
+          recordSystemIncident(this.dataDir, {
+            type: 'update_preflight_failed',
+            title: 'Đã chặn bản cập nhật lỗi Pre-Restart Preflight',
+            reason: rawReason,
+            fromVersion: prevVer,
+            failedVersion: candidatePkgVer,
+            failedSha: candidateHeadFull,
+            restoredSha: prevHeadFull,
+            blockedFailedSha: candidateHeadFull,
+            stage,
+            file
+          });
+        } catch {}
+        this._recordApplyFailure(rawReason);
+        console.error(`[TunLink Updater] 🛡️ ${rawReason} — Đã hoàn tác về ${prevShort} và hủy restart!`);
+        return {
+          ok: false,
+          restarting: false,
+          blockedPreflight: true,
+          blockedSyntax: stage === 'syntax',
+          rolledBack: true,
+          failedSha: candidateHeadFull,
+          restoredSha: prevHeadFull,
+          stage,
+          file,
+          error: this.state.lastError
+        };
       }
 
       // Clear pinned rollback state once back on latest main
@@ -2012,13 +2258,9 @@ export class AutoUpdater {
         if (typeof this.saveConfig === 'function') this.saveConfig(cfg);
       }
 
-      const newHeadFull = (await runGit(gitBin, ['rev-parse', 'HEAD'], this.repoDir)).stdout;
+      const newHeadFull = candidateHeadFull;
       const newHead = await runGit(gitBin, ['rev-parse', '--short', 'HEAD'], this.repoDir);
-      let newPkgVer = prevVer;
-      try {
-        const pkg = JSON.parse(fs.readFileSync(path.join(this.repoDir, 'package.json'), 'utf8'));
-        if (pkg?.version) newPkgVer = String(pkg.version);
-      } catch {}
+      const newPkgVer = candidatePkgVer;
 
       if (!skipRestart && prevHeadFull !== newHeadFull) {
         const tunnelSnap = typeof this.getTunnelSnapshot === 'function' ? this.getTunnelSnapshot() : null;
@@ -2102,6 +2344,23 @@ export class AutoUpdater {
       const runningVer = typeof this.getAppVersion === 'function' ? String(this.getAppVersion() || '').trim() : '';
       const gitIndexLocked = fs.existsSync(path.join(this.repoDir, '.git', 'index.lock'));
       if (diskVer && runningVer && compareSemver(diskVer, runningVer) > 0 && allowAuto && !skipRestart && !gitIndexLocked) {
+        if (!forceApply) {
+          const gate = await this._checkHostFirstGate({ targetVersion: diskVer, trigger: 'disk-newer-restart' });
+          if (!gate.allow) {
+            return {
+              ok: true,
+              updated: false,
+              deferred: true,
+              deferredForHost: true,
+              blockedByHostFirst: true,
+              reason: gate.reason,
+              hostVersion: gate.hostVersion || '',
+              targetVersion: gate.targetVersion || diskVer,
+              state: this.getState(),
+              message: `Host-First Gate: hoãn restart lên v${diskVer} vì Host chưa khỏe ở bản này (${gate.reason}).`
+            };
+          }
+        }
         if (this.isBusy()) {
           if (!this._pendingApplySince) this._pendingApplySince = Date.now();
           const deferral = evaluateBusyUpdateDeferral({
@@ -2146,10 +2405,30 @@ export class AutoUpdater {
     if (!allowAuto) {
       return { ok: true, updated: false, state: info };
     }
+    if (!forceApply) {
+      const targetVersion = String(info.remoteVersion || extractVersionFromCommit(info.latestMessage || '', '') || '').trim();
+      const gate = await this._checkHostFirstGate({ targetVersion, trigger });
+      if (!gate.allow) {
+        return {
+          ok: true,
+          updated: false,
+          deferred: true,
+          deferredForHost: true,
+          blockedByHostFirst: true,
+          reason: gate.reason,
+          hostVersion: gate.hostVersion || '',
+          targetVersion: gate.targetVersion || targetVersion,
+          state: this.getState(),
+          message: `Host-First Gate: Worker tạm chờ Host lên bản mới & /api/health 200 OK (${gate.reason}).`
+        };
+      }
+    }
     console.log(`[TunLink Updater] Phát hiện bản mới từ GitHub (+${info.behindCount} commit, trigger=${trigger}): ${info.latestMessage || ''}`);
     const applyRes = await this.applyUpdateNow({ forceApply, skipRestart });
-    if (!forceApply && !applyRes.ok && (applyRes.skippedBlockedSha || applyRes.blockedGitState || applyRes.blockedSyntax || this.state.status === 'dirty')) {
-      this._recordApplyFailure(applyRes.error || this.state.lastError || 'Update bị chặn lặp');
+    if (!forceApply && !applyRes.ok && (applyRes.skippedBlockedSha || applyRes.blockedGitState || applyRes.blockedSyntax || applyRes.blockedPreflight || this.state.status === 'dirty')) {
+      if (!applyRes.blockedPreflight) {
+        this._recordApplyFailure(applyRes.error || this.state.lastError || 'Update bị chặn lặp');
+      }
     }
     return { ...applyRes, updated: Boolean(applyRes.ok), state: this.getState() };
   }
