@@ -232,13 +232,14 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     const instMod = Array.isArray(de.installed_models) && de.installed_models.length > 0 ? String(de.installed_models[0]) : '';
     const modelTxt = activeMod || instMod || (de.port ? `:${de.port}` : item.label);
     const slots = Math.max(1, Number(de.max_concurrency) || 1);
-    const activeSlots = Math.max(0, Number(de.active_slots) || 0);
+    const activeSlots = Math.max(0, Number(de.active_requests ?? de.active_slots) || 0);
     const flowOn = hasFlowEngine(item.key) || hasFlowEngine(item.id);
     const squattedBy = de.port_squatted_by ? String(de.port_squatted_by) : '';
     const rawStatus = String(de.status || '').toUpperCase();
+    const trulyActive = Boolean(!squattedBy && isRun && (activeSlots > 0 || flowOn));
     const effStatus = squattedBy
       ? 'SQUATTED'
-      : (activeSlots > 0 || flowOn ? 'BUSY' : (rawStatus || (isRun ? (activeMod ? 'RUNNING' : 'IDLE') : 'STOPPED')));
+      : (trulyActive ? 'BUSY' : (rawStatus === 'STALE' ? 'STALE' : (isRun ? 'IDLE' : 'STOPPED')));
     const agentTag = (node.agentless || de.agentless) ? ' • Agentless' : '';
     if (item.key === 'splash' && isRun && activeMod) splashActiveModel = activeMod;
     services.push({
@@ -265,8 +266,9 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
         label: squattedBy ? '⚠️ Xung đột cổng' : (effStatus === 'STALE' ? '⚠️ STALE' : '✅ Đúng tiêu chí setup'),
         detail: squattedBy ? `Bị ${squattedBy} chiếm cổng` : `${item.label} ${effStatus} (${activeSlots}/${slots} slots)`
       },
-      status: squattedBy || effStatus === 'STALE' ? 'stopped' : (isRun ? ((activeMod || flowOn || activeSlots > 0) ? 'active' : 'configured') : 'stopped'),
-      active: Boolean(!squattedBy && isRun && (activeMod || flowOn || activeSlots > 0)),
+      active_requests: activeSlots,
+      status: squattedBy || effStatus === 'STALE' ? 'stopped' : (isRun ? (trulyActive ? 'active' : 'configured') : 'stopped'),
+      active: trulyActive,
       configured: true,
       verified: Boolean(!squattedBy && isRun)
     });

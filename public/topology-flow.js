@@ -182,9 +182,13 @@
     const demoActive = now < state.demoSparkUntil;
 
     const freshFlows = flows.filter((f) => {
-      if (f.status === 'running') return true;
-      const t = f.finishedAt ? Date.parse(f.finishedAt) : Date.parse(f.startedAt || '');
-      return Number.isFinite(t) && (now - t) < 35000;
+      if (f.status === 'running') {
+        const upd = f.updated_at || f.updatedAt || f.startedAt || f.started_at || '';
+        const tUpd = upd ? Date.parse(upd) : 0;
+        return !tUpd || (now - tUpd) <= 15000;
+      }
+      const t = f.finishedAt ? Date.parse(f.finishedAt) : (f.finished_at ? Date.parse(f.finished_at) : 0);
+      return Number.isFinite(t) && t > 0 && (now - t) <= 3000;
     });
 
     // === Luồng swarm thật: máy nào / model nào đang thực sự phục vụ request ===
@@ -548,15 +552,18 @@
         const stLabel = squatted || String(de.status || '').toUpperCase() || (de.running ? (matN?.state === 'running' ? 'BUSY' : (isRun ? 'RUNNING' : 'IDLE')) : 'STOPPED');
         const modelTxt = isRun ? de.active_models[0] : (de.installed_models?.[0] || `:${de.port || ''}`);
         const agentTag = (n.agentless || de.agentless) ? ' • Agentless' : '';
-        const activeSlots = Number(de.active_slots) || 0;
+        const activeSlots = Number(de.active_requests ?? de.active_slots) || 0;
+        const flowRun = freshFlows.some((f) => f.status === 'running' && (f.toNodeId === n.nodeId || f.fromNodeId === n.nodeId) && (String(f.engine || '').toLowerCase() === meta.key || String(f.engine || '').toLowerCase() === meta.id));
+        const trulyActive = Boolean(!squatted && de.running && (activeSlots > 0 || flowRun));
         out.push({
           id: meta.id,
           kind: 'local',
-          label: `${meta.label} (${stLabel})`,
+          label: `${meta.label} (${trulyActive ? 'BUSY' : (stLabel === 'STALE' ? 'STALE' : (de.running ? 'IDLE' : 'STOPPED'))})`,
           icon: meta.icon,
           detail: `${modelTxt} • ${activeSlots}/${Number(de.max_concurrency) || 1} slots${agentTag}`,
-          status: squatted || stLabel === 'STALE' ? 'stopped' : (de.running ? (matN?.state === 'running' || stLabel === 'BUSY' ? 'active' : 'configured') : 'stopped'),
-          active: Boolean(!squatted && de.running && (matN?.state === 'running' || stLabel === 'BUSY')),
+          active_requests: activeSlots,
+          status: squatted || stLabel === 'STALE' ? 'stopped' : (de.running ? (trulyActive ? 'active' : 'configured') : 'stopped'),
+          active: trulyActive,
           configured: true,
           verified: Boolean(!squatted && de.running)
         });
@@ -765,11 +772,12 @@
         ? `🦙 ${activeLlmName}`
         : (matN?.state === 'running' ? matN.actionLabel : configuredSummary);
 
+      const displayTitle = n.display_name || matN?.display_name || n.nodeName;
       nodes.push({
         id: mTopoId,
         kind: 'machine',
         nodeId: n.nodeId,
-        title: `${n.nodeName}${n.isSelf ? ' ★' : ''}`,
+        title: `${displayTitle}${n.isSelf ? ' ★' : ''}`,
         iconKind,
         iconCls,
         subText,

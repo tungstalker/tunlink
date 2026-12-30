@@ -1,0 +1,270 @@
+/**
+ * Canonical Live Topology State: directed edges, Splash idle suppression,
+ * 15s stale TTL reclamation, completion grace window, and persistent Node Alias.
+ * Layer 2 `routing` domain: zero cross-domain imports, zero npm deps.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const TOPOLOGY_EDGE_ACTIVE_TTL_MS = 15000;
+export const TOPOLOGY_EDGE_GRACE_MS = 2500;
+export const NODE_ALIAS_MAX_LEN = 24;
+
+const HTML_TAG_RE = /<[^>]*>/g;
+const UNSAFE_ALIAS_CHARS_RE = /[<>"'`&\\]/g;
+const CTRL_CHARS_RE = /[\u0000-\u001f\u007f]/g;
+
+export function sanitizeNodeAlias(raw = '') {
+  if (raw === null || raw === undefined) return { ok: true, alias: '', error: '' };
+  const input = String(raw);
+  if (!input.trim()) return { ok: true, alias: '', error: '' };
+  const stripped = input
+    .replace(HTML_TAG_RE, '')
+    .replace(CTRL_CHARS_RE, '')
+    .replace(UNSAFE_ALIAS_CHARS_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!stripped) {
+    return { ok: false, alias: '', error: 'Tên hiển thị không hợp lệ sau khi lọc HTML/ký tự lạ.' };
+  }
+  if (stripped.length > NODE_ALIAS_MAX_LEN) {
+    return { ok: false, alias: '', error: `Tên hiển thị tối đa ${NODE_ALIAS_MAX_LEN} ký tự.` };
+  }
+  return { ok: true, alias: stripped, error: '' };
+}
+
+export class NodeAliasStore {
+  constructor({ filePath = '' } = {}) {
+    this.filePath = filePath ? path.resolve(String(filePath)) : '';
+    this.aliases = new Map();
+    if (this.filePath) this._load();
+  }
+
+  _load() {
+    try {
+      if (!fs.existsSync(this.filePath)) return;
+      const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+      const src = parsed && typeof parsed === 'object' ? (parsed.aliases || parsed) : {};
+      for (const [k, v] of Object.entries(src)) {
+        const clean = sanitizeNodeAlias(v);
+        if (k && clean.ok && clean.alias) this.aliases.set(String(k).trim(), clean.alias);
+      }
+    } catch {}
+  }
+
+  _save() {
+    if (!this.filePath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+      const tmp = `${this.filePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ aliases: this.getAll() }, null, 2), 'utf8');
+      fs.renameSync(tmp, this.filePath);
+    } catch {}
+  }
+
+  get(nodeId) {
+    return this.aliases.get(String(nodeId || '').trim()) || '';
+  }
+
+  set(nodeId, rawAlias) {
+    const id = String(nodeId || '').trim();
+    if (!id) return { ok: false, node_id: '', display_name: '', error: 'Thiếu node_id.' };
+    const clean = sanitizeNodeAlias(rawAlias);
+    if (!clean.ok) return { ok: false, node_id: id, display_name: '', error: clean.error };
+    if (clean.alias) this.aliases.set(id, clean.alias);
+    else this.aliases.delete(id);
+    this._save();
+    return { ok: true, node_id: id, display_name: clean.alias };
+  }
+
+  getAll() {
+    return Object.fromEntries(this.aliases.entries());
+  }
+
+  resolveDisplayName(nodeId, hostname = '') {
+    return this.get(nodeId) || String(hostname || '').trim() || String(nodeId || '').trim();
+  }
+}
+
+function parseTsMs(val) {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (!val) return 0;
+  const parsed = Date.parse(String(val));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function isSplashSlotTrulyActive({
+  active_requests = 0,
+  active_slots = 0,
+  task_status = '',
+  hasRunningFlow = false,
+  updated_at = null,
+  nowMs = Date.now(),
+  ttlMs = TOPOLOGY_EDGE_ACTIVE_TTL_MS
+} = {}) {
+  const hasInFlight =
+    Number(active_requests) > 0 ||
+    Number(active_slots) > 0 ||
+    String(task_status || '').trim().toLowerCase() === 'running' ||
+    Boolean(hasRunningFlow);
+  if (!hasInFlight) return false;
+  if (updated_at !== null && updated_at !== undefined && updated_at !== '') {
+    const updatedMs = parseTsMs(updated_at);
+    if (updatedMs > 0 && nowMs - updatedMs > ttlMs) return false;
+  }
+  return true;
+}
+
+export function normalizeTopologyEdge(
+  flow,
+  { orchestratorNodeId = '', nowMs = Date.now(), graceMs = TOPOLOGY_EDGE_GRACE_MS, ttlMs = TOPOLOGY_EDGE_ACTIVE_TTL_MS } = {}
+) {
+  const f = flow && typeof flow === 'object' ? flow : {};
+  const orchId = String(orchestratorNodeId || '').trim();
+  const source_id = String(f.source_id || f.fromNodeId || orchId || 'orchestrator').trim();
+  const target_id = String(f.target_id || f.toNodeId || 'worker').trim();
+  const rawDir = String(f.direction || '').trim().toLowerCase();
+  const direction = rawDir === 'inbound' || (!rawDir && orchId && target_id === orchId && source_id !== orchId)
+    ? 'inbound'
+    : 'outbound';
+
+  const startedMs = parseTsMs(f.started_at || f.startedAt);
+  const finishedMs = parseTsMs(f.finished_at || f.finishedAt);
+  const updatedMs = parseTsMs(f.updated_at || f.updatedAt || f.last_seen_at || f.finished_at || f.finishedAt || f.started_at || f.startedAt);
+  const rawStatus = String(f.status || f.task_status || 'running').trim().toLowerCase();
+  const engine = String(f.engine || '').trim().toLowerCase();
+  const isSplash = engine === 'splash' || engine === 'splash-ai';
+
+  let status = 'running';
+  let active = false;
+
+  if (rawStatus === 'running') {
+    const isStale = updatedMs > 0 && nowMs - updatedMs > ttlMs;
+    if (isStale) {
+      status = 'stale';
+      active = false;
+    } else if (isSplash) {
+      const hasSignal = f.active_requests !== undefined || f.active_slots !== undefined;
+      active = hasSignal
+        ? isSplashSlotTrulyActive({
+            active_requests: f.active_requests,
+            active_slots: f.active_slots,
+            task_status: rawStatus,
+            hasRunningFlow: false,
+            updated_at: updatedMs || null,
+            nowMs,
+            ttlMs
+          })
+        : true;
+      status = active ? 'running' : 'completed';
+    } else {
+      status = 'running';
+      active = true;
+    }
+  } else if (rawStatus === 'stale') {
+    status = 'stale';
+    active = false;
+  } else if (rawStatus === 'error' || rawStatus === 'failed') {
+    status = 'error';
+    active = finishedMs > 0 && nowMs - finishedMs <= graceMs;
+  } else {
+    status = 'completed';
+    active = finishedMs > 0 && nowMs - finishedMs <= graceMs;
+  }
+
+  const endMs = active && !finishedMs ? nowMs : (finishedMs || updatedMs || nowMs);
+  const elapsed_ms = Number.isFinite(Number(f.elapsed_ms)) && Number(f.elapsed_ms) >= 0
+    ? Number(f.elapsed_ms)
+    : (startedMs > 0 ? Math.max(0, endMs - startedMs) : 0);
+
+  return {
+    id: String(f.id || `${source_id}->${target_id}:${f.task_id || f.jobId || 'flow'}`),
+    source_id,
+    target_id,
+    direction,
+    task_id: String(f.task_id || f.jobId || f.id || ''),
+    task_label: String(f.task_label || f.label || f.actionLabel || f.actionType || ''),
+    engine,
+    model_id: String(f.model_id || f.model || ''),
+    started_at: startedMs > 0 ? new Date(startedMs).toISOString() : '',
+    elapsed_ms,
+    status,
+    active
+  };
+}
+
+export function buildCanonicalTopologyPayload({
+  nodes = [],
+  flows = [],
+  activeJobs = [],
+  orchestratorNodeId = '',
+  aliasStore = null,
+  nowMs = Date.now(),
+  graceMs = TOPOLOGY_EDGE_GRACE_MS,
+  ttlMs = TOPOLOGY_EDGE_ACTIVE_TTL_MS
+} = {}) {
+  const orchId = String(orchestratorNodeId || '').trim();
+  const normalizedNodes = (Array.isArray(nodes) ? nodes : []).map((n) => {
+    const id = String(n?.node_id || n?.nodeId || '').trim();
+    const hostname = String(n?.hostname || n?.nodeName || id).trim();
+    const display_name = aliasStore ? aliasStore.resolveDisplayName(id, hostname) : (String(n?.display_name || '').trim() || hostname);
+    return { ...n, node_id: id, nodeId: id, hostname, display_name };
+  });
+
+  const edgeMap = new Map();
+  const addEdge = (raw) => {
+    const e = normalizeTopologyEdge(raw, { orchestratorNodeId: orchId, nowMs, graceMs, ttlMs });
+    edgeMap.set(e.id, e);
+  };
+
+  for (const f of Array.isArray(flows) ? flows : []) {
+    if (f) addEdge(f);
+  }
+  for (const job of Array.isArray(activeJobs) ? activeJobs : []) {
+    if (!job) continue;
+    const jobId = String(job.id || job.task_id || 'job');
+    const jobStatus = String(job.status || 'running').toLowerCase();
+    for (const sub of Array.isArray(job.subtasks) ? job.subtasks : []) {
+      if (!sub || !sub.nodeId) continue;
+      const src = String(sub.parentNodeId || orchId || 'orchestrator').trim();
+      addEdge({
+        id: `job:${jobId}:${src}->${sub.nodeId}`,
+        source_id: src,
+        target_id: sub.nodeId,
+        direction: 'outbound',
+        task_id: jobId,
+        task_label: String(sub.label || job.title || job.label || ''),
+        engine: sub.engine || '',
+        model_id: sub.model || sub.model_id || '',
+        started_at: sub.startedAt || job.createdAt || '',
+        updated_at: sub.updatedAt || job.updatedAt || job.createdAt || '',
+        finished_at: sub.finishedAt || job.finishedAt || '',
+        status: sub.status || jobStatus,
+        active_requests: sub.active_requests
+      });
+      if (sub.downstreamTarget) {
+        addEdge({
+          id: `job:${jobId}:${sub.nodeId}->${sub.downstreamTarget}`,
+          source_id: sub.nodeId,
+          target_id: sub.downstreamTarget,
+          direction: 'outbound',
+          task_id: jobId,
+          task_label: String(sub.downstreamLabel || sub.label || ''),
+          engine: sub.downstreamEngine || sub.engine || '',
+          model_id: sub.downstreamModel || '',
+          started_at: sub.startedAt || job.createdAt || '',
+          updated_at: sub.updatedAt || job.updatedAt || '',
+          finished_at: sub.finishedAt || job.finishedAt || '',
+          status: sub.status || jobStatus
+        });
+      }
+    }
+  }
+
+  return {
+    orchestrator_node_id: orchId,
+    generated_at: new Date(nowMs).toISOString(),
+    nodes: normalizedNodes,
+    edges: [...edgeMap.values()]
+  };
+}

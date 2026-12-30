@@ -26,7 +26,9 @@ import {
   collectNodeExternalModelsAndEngines,
   filterSwarmMachinesForExternalApi,
   CapabilityProvisionHook,
-  detectMissingCapabilityTag
+  detectMissingCapabilityTag,
+  NodeAliasStore,
+  buildCanonicalTopologyPayload
 } from './routing/index.mjs';
 import {
   findTailscalePeerIp,
@@ -581,7 +583,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.351';
+let APP_VERSION = '5.25.352';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -4595,6 +4597,7 @@ const provisionHook = new CapabilityProvisionHook({
   hitlFallbackMode: config.provisionHitlFallbackMode === 'fallback_cloud_api' ? 'fallback_cloud_api' : 'await_approval'
 });
 startLruCleanupScheduler(provisionLedger);
+const nodeAliasStore = new NodeAliasStore({ filePath: path.join(DATA_DIR, 'node-aliases.json') });
 
 const swarm = new SwarmOrchestrator({
   remoteEngineRegistry,
@@ -5647,16 +5650,32 @@ async function buildCanonicalLiveMatrix(nodes = [], ecosystemState = null, { req
   const isProxyReq = Boolean(req?.headers?.['x-tunlink-matrix-proxy']);
   const activeSwarmId = getActiveSwarmId(config);
   const resolvedHostId = String(hostNodeId || resolveSwarmHostNodeId(config, activeSwarmId, nodes) || '').trim();
+  const applyTopology = (mat) => {
+    const topo = buildCanonicalTopologyPayload({
+      nodes: Array.isArray(mat?.nodes) ? mat.nodes : [],
+      flows: Array.isArray(mat?.flows) ? mat.flows : [],
+      activeJobs: Array.isArray(mat?.activeJobs) ? mat.activeJobs : [],
+      orchestratorNodeId: resolvedHostId || config.nodeId,
+      aliasStore: nodeAliasStore
+    });
+    return {
+      ...mat,
+      nodes: topo.nodes,
+      edges: topo.edges,
+      orchestrator_node_id: topo.orchestrator_node_id,
+      aliases: nodeAliasStore.getAll()
+    };
+  };
   if (isProxyReq || !resolvedHostId || resolvedHostId === config.nodeId) {
-    return localMatrix;
+    return applyTopology(localMatrix);
   }
   const hostNode = (Array.isArray(nodes) ? nodes : []).find((n) => n?.nodeId === resolvedHostId) || null;
   if (hostNode && !hostNode.online) {
-    return localMatrix;
+    return applyTopology(localMatrix);
   }
   const target = findLinkedTarget(resolvedHostId, null);
   if (!target) {
-    return localMatrix;
+    return applyTopology(localMatrix);
   }
   const resolvedHostName = hostNodeName || hostNode?.nodeName || config.trustedPeers?.[resolvedHostId]?.nodeName || config.swarms?.[activeSwarmId]?.hubNodeName || resolvedHostId;
   const hubMatrix = await fetchHostMatrixCached(
@@ -5664,13 +5683,13 @@ async function buildCanonicalLiveMatrix(nodes = [], ecosystemState = null, { req
     { forceRefresh }
   );
   if (!hubMatrix) {
-    return localMatrix;
+    return applyTopology(localMatrix);
   }
-  return mergeHubLiveMatrix(hubMatrix, localMatrix, {
+  return applyTopology(mergeHubLiveMatrix(hubMatrix, localMatrix, {
     selfNodeId: config.nodeId,
     swarmHostNodeId: resolvedHostId,
     swarmHostNodeName: resolvedHostName
-  });
+  }));
 }
 
 function createMobileSessionToken() {
@@ -14537,6 +14556,8 @@ async function handleRequestInner(req, res) {
       pathname === '/api/help-requests' ||
       pathname.startsWith('/api/help-requests/') ||
       pathname.startsWith('/api/provision/') ||
+      pathname.startsWith('/api/nodes/') ||
+      pathname.startsWith('/api/topology/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
       const isLocalCompanionRoute = isLocalRequest(req) && pathname.startsWith('/api/studio/companions/');
@@ -14740,6 +14761,14 @@ async function handleRequestInner(req, res) {
         mobileRunner,
         provisionHook,
         executeSafeModelPull,
+        nodeAliasStore,
+        buildLiveTopologySnapshot: async () => {
+          const [nodes, ecoState] = await Promise.all([
+            getLinkedNodes({ includeHubSiblings: true }),
+            ecosystem.getPublicState().then((st) => (st ? { ...st, autoProvision: swarmAutoProvisioner.getStatus() } : null)).catch(() => null)
+          ]);
+          return await buildCanonicalLiveMatrix(nodes, ecoState, { req });
+        },
         tryProxyMeshViaHub,
         discovery,
         invalidateSystemProfileCache,

@@ -40,6 +40,7 @@ import {
   CANVIX_HEALTH_TIMEOUT_MS
 } from './products-canvix-routes.mjs';
 import { handleProvisionRoutes } from './provision-routes.mjs';
+import { handleNodeAliasRoutes } from './node-alias-routes.mjs';
 
 export {
   handleHelpRoutes,
@@ -61,7 +62,8 @@ export {
   CANVIX_HEALTH_TIMEOUT_MS,
   validateEngineSetupPayload,
   validateAssignModelPayload,
-  handleProvisionRoutes
+  handleProvisionRoutes,
+  handleNodeAliasRoutes
 };
 
 export const MODULAR_ROUTE_HANDLERS = Object.freeze([
@@ -86,7 +88,8 @@ export const MODULAR_ROUTE_HANDLERS = Object.freeze([
   handleRemoteEnginesRoutes,
   handleMobileRunnerRoutes,
   handleProductsCanvixRoutes,
-  handleProvisionRoutes
+  handleProvisionRoutes,
+  handleNodeAliasRoutes
 ]);
 
 /**
