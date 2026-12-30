@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.388</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.389</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -194,7 +194,7 @@
         <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
           <div class="brand-title-row">
-            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.388</span></h1>
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.389</span></h1>
             <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
@@ -272,6 +272,27 @@
           <span id="system-incident-desc" class="muted">...</span>
         </div>
         <button type="button" id="btn-dismiss-incident" class="btn btn-danger-xs btn-xs">✓ Đã hiểu</button>
+      </section>
+
+      <!-- Tier-1 Self-Healing Update Recovery Card (shown after Rollback / 3x Blocked) -->
+      <section id="update-recovery-banner" class="update-recovery-card hidden mb-14" role="alert">
+        <div class="upd-rec-head">
+          <div>
+            <strong id="upd-rec-title">🛡️ Đã tự Rollback để giữ an toàn</strong>
+            <span id="upd-rec-code" class="upd-rec-badge">UNKNOWN</span>
+          </div>
+          <a href="/help" class="btn btn-ghost btn-xs">🙋 Xem trong Cần hỗ trợ</a>
+        </div>
+        <p id="upd-rec-summary" class="upd-rec-summary"></p>
+        <ol id="upd-rec-steps" class="upd-rec-steps"></ol>
+        <div class="upd-rec-cmd-box">
+          <pre id="upd-rec-cmd"></pre>
+        </div>
+        <div class="upd-rec-actions">
+          <button type="button" id="btn-upd-rec-copy" class="btn btn-primary btn-xs">📋 Copy lệnh</button>
+          <button type="button" id="btn-upd-rec-retry" class="btn btn-accent btn-xs">🔄 Thử cập nhật lại</button>
+          <button type="button" id="btn-upd-rec-skip" class="btn btn-ghost btn-xs">⏭️ Bỏ qua bản này</button>
+        </div>
       </section>
 
       <!-- Unset Password Warning Banner (shown ONLY on standalone / primary Host until created or skipped) -->

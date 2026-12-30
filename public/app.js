@@ -3839,6 +3839,37 @@ function renderIncidentAndHostCache() {
     }
   }
 
+  const recCard = document.getElementById('update-recovery-banner');
+  const recPlan = meshData?.updateRecoveryPlan || meshData?.updater?.recoveryPlan || null;
+  const activeFail = recPlan?.activeFailure || null;
+  if (recCard) {
+    if (activeFail && !activeFail.dismissed) {
+      recCard.classList.remove('hidden');
+      const ap = activeFail.actionPlan || {};
+      const rTitle = document.getElementById('upd-rec-title');
+      const rCode = document.getElementById('upd-rec-code');
+      const rSum = document.getElementById('upd-rec-summary');
+      const rSteps = document.getElementById('upd-rec-steps');
+      const rCmd = document.getElementById('upd-rec-cmd');
+      const restored = activeFail.restoredVersion ? `v${activeFail.restoredVersion}` : (activeFail.restoredSha ? String(activeFail.restoredSha).slice(0, 7) : 'bản cũ ổn định');
+      if (rTitle) {
+        rTitle.textContent = activeFail.blocked
+          ? `🛡️ Đã tự Rollback về ${restored} sau ${activeFail.attempts}/${activeFail.maxAttempts} lần lỗi`
+          : `⚠️ Lần cập nhật thất bại (${activeFail.attempts}/${activeFail.maxAttempts}) — đang giữ ${restored}`;
+      }
+      if (rCode) rCode.textContent = activeFail.errorCode || ap.errorCode || 'UNKNOWN';
+      if (rSum) rSum.textContent = ap.userSummary || activeFail.lastError || '';
+      if (rSteps) {
+        rSteps.innerHTML = (Array.isArray(ap.manualSteps) ? ap.manualSteps : [])
+          .map((s) => `<li>${escapeHtml(s)}</li>`).join('');
+      }
+      if (rCmd) rCmd.textContent = ap.fixCommand || '';
+      recCard.dataset.targetSha = activeFail.targetSha || '';
+    } else {
+      recCard.classList.add('hidden');
+    }
+  }
+
   const cacheEl = document.getElementById('update-host-cache-info');
   if (cacheEl) {
     const hc = meshData?.hostUpdateCache || meshData?.updater?.hostMirror;
@@ -3863,6 +3894,50 @@ document.getElementById('btn-dismiss-incident')?.addEventListener('click', async
     if (meshData?.lastIncident) meshData.lastIncident.dismissed = true;
     showToast('Đã đóng thông báo sự cố (bản lỗi vẫn tiếp tục được chặn tự cập nhật lại).');
   } catch {}
+});
+
+document.getElementById('btn-upd-rec-copy')?.addEventListener('click', async () => {
+  const cmd = document.getElementById('upd-rec-cmd')?.textContent || '';
+  if (!cmd) return;
+  try {
+    await navigator.clipboard.writeText(cmd);
+    showToast('📋 Đã copy lệnh sửa dứt điểm vào clipboard.');
+  } catch {
+    showToast('Hãy chọn và copy thủ công khung lệnh ở trên.', true);
+  }
+});
+
+document.getElementById('btn-upd-rec-retry')?.addEventListener('click', async () => {
+  const btn = document.getElementById('btn-upd-rec-retry');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch('/api/update/recovery-plan/retry', { method: 'POST' });
+    const data = await r.json().catch(() => ({}));
+    if (data?.plan && meshData) meshData.updateRecoveryPlan = data.plan;
+    renderIncidentAndHostCache();
+    showToast(data?.result?.restarting ? '🔄 Đang thử cập nhật lại & khởi động lại TunLink...' : (data?.result?.message || data?.result?.error || 'Đã reset bộ đếm thử lại.'));
+  } catch (err) {
+    showToast(`Lỗi thử cập nhật lại: ${err?.message || err}`, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById('btn-upd-rec-skip')?.addEventListener('click', async () => {
+  const targetSha = document.getElementById('update-recovery-banner')?.dataset?.targetSha || '';
+  try {
+    const r = await fetch('/api/update/recovery-plan/skip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetSha })
+    });
+    const data = await r.json().catch(() => ({}));
+    if (data?.plan && meshData) meshData.updateRecoveryPlan = data.plan;
+    document.getElementById('update-recovery-banner')?.classList.add('hidden');
+    showToast('⏭️ Đã bỏ qua bản lỗi này — hệ thống sẽ chờ bản phát hành mới hơn.');
+  } catch (err) {
+    showToast(`Không bỏ qua được bản lỗi: ${err?.message || err}`, true);
+  }
 });
 
 document.getElementById('btn-stage-update-cache')?.addEventListener('click', async () => {

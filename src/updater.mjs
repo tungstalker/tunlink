@@ -20,7 +20,8 @@ import {
   getUpdateCacheDir,
   writeUpdateTransaction,
   recordSystemIncident,
-  readSystemIncident
+  readSystemIncident,
+  dismissSystemIncident
 } from './update-mirror.mjs';
 import { atomicUpdateMacAppBundle } from './macos-app-updater.mjs';
 import {
@@ -29,6 +30,15 @@ import {
   evaluateHostFirstRolloutGate,
   readConfiguredHttpPort
 } from './update-safety.mjs';
+import {
+  MAX_UPDATE_ATTEMPTS,
+  readRecoveryPlan,
+  recordKnownGoodBoot,
+  recordUpdateFailureAttempt,
+  resetRecoveryPlanForRetry,
+  skipBlockedTargetVersion,
+  isShaBlockedByRecoveryPlan
+} from './update-recovery-plan.mjs';
 
 const execFileAsync = promisify(execFile);
 export const UPDATE_RESTART_CODE = 75;
@@ -427,7 +437,8 @@ export class AutoUpdater {
     preflightFn = null,
     detectSupervisorFn = null,
     spawnHandoffFn = null,
-    exitFn = null
+    exitFn = null,
+    onRecoveryPlanBlocked = null
   }) {
     this.getConfig = getConfig;
     this.saveConfig = saveConfig;
@@ -455,6 +466,7 @@ export class AutoUpdater {
     this.detectSupervisorFn = typeof detectSupervisorFn === 'function' ? detectSupervisorFn : null;
     this.spawnHandoffFn = typeof spawnHandoffFn === 'function' ? spawnHandoffFn : null;
     this.exitFn = typeof exitFn === 'function' ? exitFn : null;
+    this.onRecoveryPlanBlocked = typeof onRecoveryPlanBlocked === 'function' ? onRecoveryPlanBlocked : null;
     this.timer = null;
     this.checking = false;
     this.pendingApply = false;
@@ -610,6 +622,7 @@ export class AutoUpdater {
       hostMirror: this.state.hostMirror || getHostUpdateManifest(this.dataDir),
       hostInstallers: this.state.hostInstallers || getHostInstallersCatalog({ repoDir: this.repoDir }),
       lastIncident: readSystemIncident(this.dataDir),
+      recoveryPlan: readRecoveryPlan(this.dataDir),
       autoUpdate: cfg.autoUpdate !== false,
       updateSourcePreference: this._getUpdateSourcePreference(),
       intervalMin: Number(cfg.autoUpdateIntervalMin) || 10,
@@ -675,6 +688,8 @@ export class AutoUpdater {
     if (cfg.pinnedVersion?.sha) return false;
     const incident = readSystemIncident(this.dataDir);
     if (incident && !incident.dismissed && incident.blockedFailedSha) return false;
+    const recoveryPlan = readRecoveryPlan(this.dataDir);
+    if (recoveryPlan?.activeFailure?.blocked) return false;
     try {
       return Boolean(this.isSwarmHost?.());
     } catch {
@@ -2030,7 +2045,15 @@ export class AutoUpdater {
       if (lockState.blocked) {
         this.state.status = 'error';
         this.state.lastError = lockState.reason;
-        return { ok: false, blockedGitState: lockState.marker, error: lockState.reason };
+        const attemptRec = recordUpdateFailureAttempt(this.dataDir, {
+          targetVersion: this.state.remoteVersion || '',
+          stage: 'git_lock',
+          reason: lockState.reason,
+          repoDir: this.repoDir,
+          port: readConfiguredHttpPort(this.dataDir)
+        });
+        if (attemptRec.blocked) this.onRecoveryPlanBlocked?.(attemptRec.state);
+        return { ok: false, blockedGitState: lockState.marker, errorCode: attemptRec.errorCode, attempts: attemptRec.attempts, maxAttempts: attemptRec.maxAttempts, blockedByMaxAttempts: attemptRec.blocked, recoveryPlan: attemptRec.state, error: lockState.reason };
       }
       if (lockState.staleIndexLock && lockState.lockPath) {
         try {
@@ -2052,10 +2075,11 @@ export class AutoUpdater {
       let appliedFromHost = false;
       const pendingHost = this._pendingHostManifest;
       if (pendingHost?.manifest?.commitSha && pendingHost?.hostSrc?.fetch) {
-        if (!forceApply && blockedFailedSha && pendingHost.manifest.commitSha === blockedFailedSha) {
+        const hostShaBlocked = Boolean((blockedFailedSha && pendingHost.manifest.commitSha === blockedFailedSha) || isShaBlockedByRecoveryPlan(this.dataDir, pendingHost.manifest.commitSha));
+        if (!forceApply && hostShaBlocked) {
           this.state.status = 'error';
-          this.state.lastError = `Bỏ qua bản ${pendingHost.manifest.shortSha || ''} vì từng gây lỗi rollback trước đó.`;
-          return { ok: false, skippedBlockedSha: true, error: this.state.lastError };
+          this.state.lastError = `Bỏ qua bản ${pendingHost.manifest.shortSha || ''} vì từng gây lỗi rollback/chặn ${MAX_UPDATE_ATTEMPTS} lần.`;
+          return { ok: false, skippedBlockedSha: true, blockedByMaxAttempts: isShaBlockedByRecoveryPlan(this.dataDir, pendingHost.manifest.commitSha), error: this.state.lastError };
         }
         if (!forceApply) {
           const gate = await this._checkHostFirstGate({
@@ -2111,10 +2135,11 @@ export class AutoUpdater {
           25000
         );
         const targetRemoteSha = (await runGit(gitBin, ['rev-parse', `origin/${branch}`], this.repoDir)).stdout;
-        if (!forceApply && blockedFailedSha && targetRemoteSha === blockedFailedSha) {
+        const remoteShaBlocked = Boolean((blockedFailedSha && targetRemoteSha === blockedFailedSha) || isShaBlockedByRecoveryPlan(this.dataDir, targetRemoteSha));
+        if (!forceApply && remoteShaBlocked) {
           this.state.status = 'error';
-          this.state.lastError = `Bỏ qua bản ${targetRemoteSha.slice(0, 7)} vì từng gây lỗi rollback trước đó.`;
-          return { ok: false, skippedBlockedSha: true, error: this.state.lastError };
+          this.state.lastError = `Bỏ qua bản ${targetRemoteSha.slice(0, 7)} vì từng gây lỗi rollback/chặn ${MAX_UPDATE_ATTEMPTS} lần.`;
+          return { ok: false, skippedBlockedSha: true, blockedByMaxAttempts: isShaBlockedByRecoveryPlan(this.dataDir, targetRemoteSha), error: this.state.lastError };
         }
         if (!forceApply) {
           const remotePkgVer = await this._readGitRefPackageVersion(gitBin, `origin/${branch}`);
@@ -2173,7 +2198,18 @@ export class AutoUpdater {
           } else {
             this.state.status = 'dirty';
             this.state.lastError = 'Có chỉnh sửa cục bộ chưa đồng bộ. Hãy bấm nút "🔄 Cập nhật" để đồng bộ theo bản GitHub (không mất data cá nhân).';
-            return { ok: false, error: this.state.lastError };
+            const attemptRec = recordUpdateFailureAttempt(this.dataDir, {
+              targetSha: targetRemoteSha,
+              targetVersion: this.state.remoteVersion || '',
+              fromSha: prevHeadFull,
+              fromVersion: prevVer,
+              stage: 'dirty',
+              reason: `status=dirty: ${dirtyPaths.slice(0, 4).join(', ')}`,
+              repoDir: this.repoDir,
+              port: readConfiguredHttpPort(this.dataDir)
+            });
+            if (attemptRec.blocked) this.onRecoveryPlanBlocked?.(attemptRec.state);
+            return { ok: false, error: this.state.lastError, errorCode: attemptRec.errorCode, attempts: attemptRec.attempts, maxAttempts: attemptRec.maxAttempts, blockedByMaxAttempts: attemptRec.blocked, recoveryPlan: attemptRec.state };
           }
         } else {
           try {
@@ -2209,34 +2245,55 @@ export class AutoUpdater {
         changedFiles: changedFilesForPreflight
       });
       if (!preflight.ok) {
+        const rollbackSha = prevHeadFull || readRecoveryPlan(this.dataDir).lastKnownGoodSha;
         try {
-          await runGit(gitBin, ['reset', '--hard', prevHeadFull], this.repoDir, 30000);
+          await runGit(gitBin, ['reset', '--hard', rollbackSha], this.repoDir, 30000);
         } catch {
-          await runGit(gitBin, ['checkout', '--force', prevHeadFull], this.repoDir, 30000).catch(() => {});
+          await runGit(gitBin, ['checkout', '--force', rollbackSha], this.repoDir, 30000).catch(() => {});
         }
         this._restoreExecPermissions();
-        const prevShort = prevHeadFull.slice(0, 7);
+        const prevShort = rollbackSha.slice(0, 7);
         this.state.currentCommit = prevShort;
         this.state.status = 'error';
         const stage = preflight.stage || 'syntax';
         const file = preflight.file || 'unknown';
         const rawReason = `Preflight thất bại [${stage}] tại ${file}: ${String(preflight.error || '').slice(0, 140)}`;
+        const attemptRec = recordUpdateFailureAttempt(this.dataDir, {
+          targetSha: candidateHeadFull,
+          targetVersion: candidatePkgVer,
+          fromSha: rollbackSha,
+          fromVersion: prevVer,
+          stage,
+          reason: rawReason,
+          error: preflight.error,
+          file,
+          repoDir: this.repoDir,
+          port: readConfiguredHttpPort(this.dataDir)
+        });
         try {
           recordSystemIncident(this.dataDir, {
             type: 'update_preflight_failed',
-            title: 'Đã chặn bản cập nhật lỗi Pre-Restart Preflight',
+            title: attemptRec.blocked
+              ? `🛡️ Đã chặn bản cập nhật lỗi sau ${attemptRec.attempts}/${attemptRec.maxAttempts} lần thử`
+              : `🛡️ Đã hoàn tác bản cập nhật lỗi Pre-Restart Preflight (${attemptRec.attempts}/${attemptRec.maxAttempts})`,
             reason: rawReason,
             fromVersion: prevVer,
             failedVersion: candidatePkgVer,
             failedSha: candidateHeadFull,
-            restoredSha: prevHeadFull,
-            blockedFailedSha: candidateHeadFull,
+            restoredSha: rollbackSha,
+            blockedFailedSha: attemptRec.blocked ? candidateHeadFull : '',
             stage,
-            file
+            file,
+            attempts: attemptRec.attempts,
+            maxAttempts: attemptRec.maxAttempts,
+            errorCode: attemptRec.errorCode
           });
         } catch {}
+        if (attemptRec.blocked) {
+          this.onRecoveryPlanBlocked?.(attemptRec.state);
+        }
         this._recordApplyFailure(rawReason);
-        console.error(`[TunLink Updater] 🛡️ ${rawReason} — Đã hoàn tác về ${prevShort} và hủy restart!`);
+        console.error(`[TunLink Updater] 🛡️ ${rawReason} (${attemptRec.attempts}/${attemptRec.maxAttempts}) — Đã hoàn tác về ${prevShort} và hủy restart!`);
         return {
           ok: false,
           restarting: false,
@@ -2244,9 +2301,14 @@ export class AutoUpdater {
           blockedSyntax: stage === 'syntax',
           rolledBack: true,
           failedSha: candidateHeadFull,
-          restoredSha: prevHeadFull,
+          restoredSha: rollbackSha,
           stage,
           file,
+          attempts: attemptRec.attempts,
+          maxAttempts: attemptRec.maxAttempts,
+          blockedByMaxAttempts: attemptRec.blocked,
+          errorCode: attemptRec.errorCode,
+          recoveryPlan: attemptRec.state,
           error: this.state.lastError
         };
       }
@@ -2264,11 +2326,13 @@ export class AutoUpdater {
 
       if (!skipRestart && prevHeadFull !== newHeadFull) {
         const tunnelSnap = typeof this.getTunnelSnapshot === 'function' ? this.getTunnelSnapshot() : null;
+        const planSnap = readRecoveryPlan(this.dataDir);
         writeUpdateTransaction(this.dataDir, {
           id: `upd-${Date.now()}`,
           status: 'verifying',
           fromSha: prevHeadFull,
           fromVersion: prevVer,
+          lastKnownGoodSha: planSnap.lastKnownGoodSha || prevHeadFull,
           toSha: newHeadFull,
           toVersion: newPkgVer,
           source: this.state.updateSource || 'github',
@@ -2312,8 +2376,16 @@ export class AutoUpdater {
     } catch (err) {
       this.state.status = 'error';
       const rawErr = (err.stderr || err.message || 'Lỗi git pull').slice(0, 240);
+      const attemptRec = recordUpdateFailureAttempt(this.dataDir, {
+        targetVersion: this.state.remoteVersion || '',
+        reason: rawErr,
+        error: rawErr,
+        repoDir: this.repoDir,
+        port: readConfiguredHttpPort(this.dataDir)
+      });
+      if (attemptRec.blocked) this.onRecoveryPlanBlocked?.(attemptRec.state);
       this._recordApplyFailure(rawErr);
-      return { ok: false, error: this.state.lastError };
+      return { ok: false, error: this.state.lastError, errorCode: attemptRec.errorCode, attempts: attemptRec.attempts, maxAttempts: attemptRec.maxAttempts, blockedByMaxAttempts: attemptRec.blocked, recoveryPlan: attemptRec.state };
     }
   }
 
@@ -2528,6 +2600,27 @@ export class AutoUpdater {
 
   notifyHostWorkVersion(hostVersion, opts = {}) {
     return this.notifyPeerVersion(hostVersion, { ...opts, fromHost: true });
+  }
+
+  getRecoveryPlan() {
+    return readRecoveryPlan(this.dataDir);
+  }
+
+  async resetRecoveryPlanAndRetry({ trigger = 'manual-recovery-retry', forceApply = false } = {}) {
+    resetRecoveryPlanForRetry(this.dataDir);
+    this._resetApplyFailures();
+    try { dismissSystemIncident(this.dataDir); } catch {}
+    return await this.checkAndMaybeUpdate({
+      trigger,
+      forceApply,
+      allowWhenAutoUpdateDisabled: true
+    });
+  }
+
+  skipFailedUpdateVersion(targetSha = '') {
+    const plan = skipBlockedTargetVersion(this.dataDir, targetSha);
+    try { dismissSystemIncident(this.dataDir); } catch {}
+    return plan;
   }
 
   onTaskFinished() {

@@ -148,6 +148,8 @@ import {
 import { MacVncTunnelManager } from './macos-vnc-tunnel.mjs';
 import { BridgeManager } from './bridge.mjs';
 import { AutoUpdater, compareSemver } from './updater.mjs';
+import { probeLocalHomepage, isValidHomepageHtml, compareSemverSafe } from './update-safety.mjs';
+import { readRecoveryPlan, recordKnownGoodBoot, recordUpdateFailureAttempt } from './update-recovery-plan.mjs';
 import {
   getHostUpdateManifest,
   getHostUpdateBundlePath,
@@ -609,7 +611,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.388';
+let APP_VERSION = '5.25.389';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -6644,6 +6646,40 @@ hostFirstUpdater = new HostFirstUpdateCoordinator({
   }
 });
 
+let lastHomepageHealthy = true;
+
+function createUpdateRecoveryHelpTicket(plan) {
+  const active = plan?.activeFailure;
+  if (!active?.blocked || typeof helpRequests?.create !== 'function') return null;
+  const ap = active.actionPlan || {};
+  const verLabel = active.targetVersion ? `v${active.targetVersion}` : (active.targetSha ? active.targetSha.slice(0, 7) : 'bản mới');
+  const dedupeKey = `update-recovery:${active.targetSha || active.targetVersion || active.errorCode || 'unknown'}`;
+  const detailLines = [
+    ap.userSummary || active.lastError || '',
+    '',
+    `Mã lỗi: ${active.errorCode || 'UNKNOWN'} (${active.attempts || 0}/${active.maxAttempts || 3} lần thử)`,
+    active.file ? `Tệp liên quan: ${active.file}` : '',
+    '',
+    'Các bước xử lý tay:',
+    ...(Array.isArray(ap.manualSteps) ? ap.manualSteps.map((s, i) => `${i + 1}. ${s}`) : []),
+    '',
+    'Lệnh bash sửa dứt điểm:',
+    ap.fixCommand || ''
+  ].filter((x) => x !== undefined).join('\n');
+  try {
+    return helpRequests.create({
+      dedupeKey,
+      kind: 'manual_action',
+      title: `🛡️ Cập nhật ${verLabel} bị chặn sau ${active.attempts || 3}/${active.maxAttempts || 3} lần lỗi (${active.errorCode || 'UNKNOWN'})`,
+      taskGoal: ap.title || `Khắc phục lỗi cập nhật ${verLabel}`,
+      detail: detailLines,
+      attemptedSteps: Array.isArray(active.history) ? active.history.map((h) => `Lần ${h.attempt}: [${h.errorCode}] ${h.reason}`) : []
+    });
+  } catch {
+    return null;
+  }
+}
+
 const updater = new AutoUpdater({
   getConfig: () => config,
   saveConfig,
@@ -6651,6 +6687,7 @@ const updater = new AutoUpdater({
   dataDir: DATA_DIR,
   getAppVersion: () => APP_VERSION,
   isSwarmHost: () => isThisMachineSwarmHost(),
+  onRecoveryPlanBlocked: (plan) => { createUpdateRecoveryHelpTicket(plan); },
   isLocalDevRepo: () => Boolean(
     config.autoPush === true ||
     config.ownerDevMode === true ||
@@ -6685,6 +6722,15 @@ const updater = new AutoUpdater({
         };
       }
       const h = await r.json().catch(() => ({}));
+      let homepageOk = h?.homepageOk;
+      if (homepageOk === undefined) {
+        try {
+          const hpRes = await peerFetch(hostResolved, '/', { timeoutMs: 4000 });
+          homepageOk = Boolean(hpRes && hpRes.status === 200 && isValidHomepageHtml(await hpRes.text()));
+        } catch {
+          homepageOk = false;
+        }
+      }
       return {
         hasConfiguredHost: true,
         hostNodeId: hostId,
@@ -6692,6 +6738,8 @@ const updater = new AutoUpdater({
         health: {
           ok: h?.ok !== false,
           statusCode: 200,
+          safeMode: Boolean(h?.safeMode),
+          homepageOk: Boolean(homepageOk),
           version: String(h?.version || ''),
           updaterStatus: String(h?.updaterStatus || '')
         }
@@ -9490,6 +9538,7 @@ async function handleRequestInner(req, res) {
       serverBootId: SERVER_BOOT_ID,
       serverStartedAt: SERVER_STARTED_AT,
       updater,
+      isHomepageHealthy: () => lastHomepageHealthy,
       config,
       getMachineHardwareId,
       computePhysicalHostId,
@@ -14813,6 +14862,9 @@ async function handleRequestInner(req, res) {
       '/api/update/sync-installers',
       '/api/system/incidents',
       '/api/system/incidents/dismiss',
+      '/api/update/recovery-plan',
+      '/api/update/recovery-plan/retry',
+      '/api/update/recovery-plan/skip',
       '/api/autopush/now',
       '/api/autopush/status',
       '/api/ai-pool',
@@ -15825,6 +15877,7 @@ async function handleRequestInner(req, res) {
           hostUpdateCache: getHostUpdateManifest(DATA_DIR),
           hostInstallers: getHostInstallersCatalog({ repoDir: ROOT_DIR, mobileDistDir: MOBILE_DIST_DIR }),
           lastIncident: readSystemIncident(DATA_DIR, { currentVersion: APP_VERSION }),
+          updateRecoveryPlan: updater.getRecoveryPlan(),
           autoPush: autoPush.getState(),
           aiPool: (() => {
             maybeBackgroundSwarmProvidersSync();
@@ -16317,6 +16370,22 @@ async function handleRequestInner(req, res) {
       if (req.method === 'POST' && pathname === '/api/system/incidents/dismiss') {
         const dismissed = dismissSystemIncident(DATA_DIR);
         return sendJson(res, 200, { ok: true, incident: dismissed });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/update/recovery-plan') {
+        return sendJson(res, 200, { ok: true, plan: updater.getRecoveryPlan() });
+      }
+      if (req.method === 'POST' && pathname === '/api/update/recovery-plan/retry') {
+        const result = await updater.resetRecoveryPlanAndRetry({
+          trigger: 'manual-recovery-retry',
+          forceApply: isThisMachineSwarmHost()
+        });
+        return sendJson(res, 200, { ok: Boolean(result?.ok !== false), result, plan: updater.getRecoveryPlan() });
+      }
+      if (req.method === 'POST' && pathname === '/api/update/recovery-plan/skip') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const plan = updater.skipFailedUpdateVersion(String(body?.targetSha || ''));
+        return sendJson(res, 200, { ok: true, plan });
       }
 
       // Safe Auto-Push to GitHub (2-layer secret guard blocks account/password/data leaks!)
@@ -32075,8 +32144,24 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   antigravityBridge.startWatchdog({ intervalMs: 60_000, staleAfterMs: 8 * 60_000 });
 
   const verifyPendingUpdateAfterBoot = async () => {
+    let headSha = '';
+    try {
+      const hr = await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: ROOT_DIR, timeout: 5000, windowsHide: true });
+      headSha = String(hr.stdout || '').trim();
+    } catch {}
     const tx = readUpdateTransaction(DATA_DIR);
     if (!tx || tx.status !== 'verifying') {
+      const hp = await probeLocalHomepage({ port: config.httpPort, timeoutMs: 5000 }).catch(() => ({ ok: false }));
+      lastHomepageHealthy = Boolean(hp?.ok);
+      if (lastHomepageHealthy && headSha) {
+        const curPlan = readRecoveryPlan(DATA_DIR);
+        if (!curPlan.lastKnownGoodSha || curPlan.lastKnownGoodVersion !== APP_VERSION) {
+          recordKnownGoodBoot(DATA_DIR, { sha: headSha, version: APP_VERSION });
+        }
+        if (curPlan?.activeFailure?.blocked) {
+          createUpdateRecoveryHelpTicket(curPlan);
+        }
+      }
       // Ensure Swarm Host always stages a valid local update bundle for Clients
       setTimeout(() => {
         const activeId = getActiveSwarmId(config);
@@ -32089,21 +32174,38 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
     }
 
     try {
-      // 1. Check local HTTP health
+      // 1. Dual health check: /api/health (200 OK + expected version) AND GET / (valid HTML)
       let localHealthy = false;
-      for (let i = 0; i < 4; i++) {
+      let versionOk = !tx.toVersion;
+      let lastRunningVer = '';
+      for (let i = 0; i < 6; i++) {
         try {
-          const r = await fetch(`http://127.0.0.1:${config.httpPort}/api/health`);
-          if (r.ok) {
-            localHealthy = true;
-            break;
+          const r = await fetch(`http://127.0.0.1:${config.httpPort}/api/health`, { signal: AbortSignal.timeout(3000) });
+          if (r.status === 200) {
+            const hj = await r.json().catch(() => ({}));
+            if (hj?.ok !== false && hj?.safeMode !== true) {
+              localHealthy = true;
+              lastRunningVer = String(hj?.version || '').trim().replace(/^v/i, '');
+              if (tx.toVersion && lastRunningVer) {
+                versionOk = compareSemverSafe(lastRunningVer, tx.toVersion) >= 0;
+              }
+              if (versionOk) break;
+            }
           }
         } catch {}
         await new Promise((r) => setTimeout(r, 1000));
       }
 
       if (!localHealthy) {
-        throw new Error('Máy chủ HTTP nội bộ không phản hồi /api/health sau cập nhật.');
+        throw new Error('Máy chủ HTTP nội bộ không phản hồi /api/health (200 OK) sau cập nhật.');
+      }
+      if (!versionOk) {
+        throw new Error(`version_stuck_on_old: expected v${tx.toVersion}, got v${lastRunningVer || '?'}`);
+      }
+      const homepageRes = await probeLocalHomepage({ port: config.httpPort, timeoutMs: 5000 });
+      lastHomepageHealthy = Boolean(homepageRes.ok);
+      if (!homepageRes.ok) {
+        throw new Error(`HOMEPAGE_UNREACHABLE: ${homepageRes.reason}`);
       }
 
       // 2. If host/node had an active Cloudflare Tunnel before update, verify it did NOT hang!
@@ -32145,7 +32247,8 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
       tx.status = 'verified';
       tx.verifiedAt = new Date().toISOString();
       writeUpdateTransaction(DATA_DIR, tx);
-      console.log(`[TunLink Updater] ✅ Bản cập nhật ${tx.toVersion || tx.toSha?.slice(0, 7)} đã chạy ổn định & xác thực Tunnel xong!`);
+      recordKnownGoodBoot(DATA_DIR, { sha: tx.toSha || headSha, version: APP_VERSION });
+      console.log(`[TunLink Updater] ✅ Bản cập nhật ${tx.toVersion || tx.toSha?.slice(0, 7)} đạt kiểm tra kép (/api/health + trang chủ /)!`);
       if (process.platform === 'linux') {
         ensureUbuntuRemotePrerequisites({ reason: 'post-update' })
           .then((r) => {
@@ -32164,23 +32267,45 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
         hostFirstUpdater?.announceHostVersionToSwarm?.().catch(() => {});
       }
     } catch (err) {
+      lastHomepageHealthy = false;
+      const plan = readRecoveryPlan(DATA_DIR);
+      const rollbackSha = plan.lastKnownGoodSha || tx.fromSha;
       const reason = `Phát hiện lỗi sau khi cập nhật lên ${tx.toVersion || tx.toSha?.slice(0, 7)}: ${err.message}`;
-      console.error(`[TunLink Updater] 🛡️ ${reason} — Đang tự động Rollback về ${tx.fromSha?.slice(0, 7)}!`);
+      const stage = /HOMEPAGE_UNREACHABLE/i.test(err.message)
+        ? 'homepage'
+        : (/version_stuck/i.test(err.message) ? 'version_stuck' : 'health');
+      const attemptRec = recordUpdateFailureAttempt(DATA_DIR, {
+        targetSha: tx.toSha || '',
+        targetVersion: tx.toVersion || '',
+        fromSha: rollbackSha,
+        fromVersion: tx.fromVersion || plan.lastKnownGoodVersion || '',
+        stage,
+        reason,
+        repoDir: ROOT_DIR,
+        port: config.httpPort || 48788
+      });
+      console.error(`[TunLink Updater] 🛡️ ${reason} (${attemptRec.attempts}/${attemptRec.maxAttempts}) — Đang tự động Rollback về ${rollbackSha?.slice(0, 7)}!`);
       tx.status = 'rolled_back';
       tx.rolledBackAt = new Date().toISOString();
       tx.rollbackReason = reason;
       writeUpdateTransaction(DATA_DIR, tx);
       recordSystemIncident(DATA_DIR, {
         type: 'update_rollback',
-        title: 'Đã tự động Rollback do lỗi ổn định / Cloudflare sau cập nhật',
+        title: attemptRec.blocked
+          ? `🛡️ Đã chặn bản cập nhật lỗi sau ${attemptRec.attempts}/${attemptRec.maxAttempts} lần thử`
+          : `Đã tự động Rollback do lỗi kiểm tra sau cập nhật (${attemptRec.attempts}/${attemptRec.maxAttempts})`,
         reason,
         fromVersion: tx.fromVersion || '',
         failedVersion: tx.toVersion || '',
         failedSha: tx.toSha || '',
-        restoredSha: tx.fromSha || '',
-        blockedFailedSha: tx.toSha || ''
+        restoredSha: rollbackSha,
+        blockedFailedSha: attemptRec.blocked ? (tx.toSha || '') : '',
+        attempts: attemptRec.attempts,
+        maxAttempts: attemptRec.maxAttempts,
+        errorCode: attemptRec.errorCode
       });
-      await updater.rollbackToVersion(tx.fromSha, { versionLabel: tx.fromVersion || '' }).catch(() => {});
+      if (attemptRec.blocked) createUpdateRecoveryHelpTicket(attemptRec.state);
+      await updater.rollbackToVersion(rollbackSha, { versionLabel: tx.fromVersion || plan.lastKnownGoodVersion || '' }).catch(() => {});
     }
   };
 

@@ -17,6 +17,7 @@ export async function handleHealthRoutes(req, res, ctx = {}) {
       bootId: ctx.serverBootId,
       startedAt: ctx.serverStartedAt,
       updaterStatus: ctx.updater?.state?.status || 'idle',
+      homepageOk: typeof ctx.isHomepageHealthy === 'function' ? Boolean(ctx.isHomepageHealthy()) : true,
       nodeId: config.nodeId,
       nodeName: config.nodeName,
       machineId: config.machineId || ctx.getMachineHardwareId(),

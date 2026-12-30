@@ -119,8 +119,11 @@ test('(a1) Pre-Restart Preflight catches syntax error in subdirectory, cancels r
     assert.equal(git(fx.worker, ['rev-parse', 'HEAD']), fx.v1Sha);
 
     const inc = readSystemIncident(fx.dataDir);
-    assert.equal(inc?.blockedFailedSha, badSha);
+    assert.equal(inc?.failedSha, badSha);
     assert.equal(inc?.restoredSha, fx.v1Sha);
+    assert.equal(inc?.blockedFailedSha, '');
+    assert.equal(res.attempts, 1);
+    assert.equal(res.blockedByMaxAttempts, false);
     assert.ok(updater.state.consecutiveFailures >= 1);
     assert.ok(updater.state.cooldownUntil);
   } finally {
@@ -160,7 +163,8 @@ test('(a2) Pre-Restart Preflight catches missing named export & TDZ crash even w
     assert.equal(res1.rolledBack, true);
     assert.equal(exitCalled, 0);
     assert.equal(git(fx.worker, ['rev-parse', 'HEAD']), fx.v1Sha);
-    assert.equal(readSystemIncident(fx.dataDir)?.blockedFailedSha, badExportSha);
+    assert.equal(readSystemIncident(fx.dataDir)?.failedSha, badExportSha);
+    assert.equal(res1.attempts, 1);
 
     // Top-level TDZ crash in newly added module
     updater._resetApplyFailures();
@@ -179,7 +183,8 @@ test('(a2) Pre-Restart Preflight catches missing named export & TDZ crash even w
     assert.equal(res2.rolledBack, true);
     assert.equal(exitCalled, 0);
     assert.equal(git(fx.worker, ['rev-parse', 'HEAD']), fx.v1Sha);
-    assert.equal(readSystemIncident(fx.dataDir)?.blockedFailedSha, badTdzSha);
+    assert.equal(readSystemIncident(fx.dataDir)?.failedSha, badTdzSha);
+    assert.equal(res2.attempts, 1);
   } finally {
     fx.cleanup();
   }
@@ -390,7 +395,8 @@ test('detectRestartSupervisor & probeLocalHealth behave correctly on ephemeral p
 
 test('launcher.mjs & server.mjs wire 20s health rollback, Host-First rollout status, and deferred peer notify', () => {
   const launcherSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'launcher.mjs'), 'utf8');
-  assert.match(launcherSrc, /probeLocalHealth/);
+  assert.match(launcherSrc, /verifyPostRestartDualHealth/);
+  assert.match(launcherSrc, /startSafeModeRecoveryServer/);
   assert.match(launcherSrc, /HEALTH_VERIFY_TIMEOUT_MS/);
   assert.match(launcherSrc, /health_timeout_20s/);
   assert.match(launcherSrc, /TUNLINK_HANDOFF_WAIT_PID/);
