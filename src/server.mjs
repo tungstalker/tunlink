@@ -9,9 +9,9 @@ import {
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.mjs';
-import { dispatchModularRoutes, handleMacosVncBridgeUpgrade } from './routes/index.mjs';
+import { dispatchModularRoutes, handleMacosVncBridgeUpgrade, handleMobileRunnerStudioUpgrade } from './routes/index.mjs';
 import { createMacEngineLifecycleManager } from './runtime/index.mjs';
-import { createRemoteEngineRegistry, createEngineOpQueue } from './engines/index.mjs';
+import { createRemoteEngineRegistry, createEngineOpQueue, createMobileRunnerAdapter } from './engines/index.mjs';
 import {
   buildOpenAiChatPayload,
   SWARM_PEER_RELAY_ALLOWED_ENGINES,
@@ -574,7 +574,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.332';
+let APP_VERSION = '5.25.333';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -3952,6 +3952,8 @@ async function runVmClusterOperation({ targetNodeId = '', op = 'list', payload =
     exec: '/api/vms/exec',
     start: '/api/vms/action',
     stop: '/api/vms/action',
+    'force-stop': '/api/vms/action',
+    forcestop: '/api/vms/action',
     restart: '/api/vms/action',
     delete: '/api/vms/action',
     'toggle-ai': '/api/vms/action',
@@ -4555,6 +4557,7 @@ function serveChatAttachmentBuffer(req, res, plainBuf, mimeType) {
 
 const remoteEngineRegistry = createRemoteEngineRegistry({ dataDir: DATA_DIR, env: process.env });
 const engineOpQueue = createEngineOpQueue();
+const mobileRunner = createMobileRunnerAdapter({ hostSensor });
 
 const swarm = new SwarmOrchestrator({
   remoteEngineRegistry,
@@ -14673,6 +14676,7 @@ async function handleRequestInner(req, res) {
         macEngineManager,
         remoteEngineRegistry,
         engineOpQueue,
+        mobileRunner,
         tryProxyMeshViaHub,
         discovery,
         invalidateSystemProfileCache,
@@ -30821,6 +30825,15 @@ server.on('upgrade', async (req, socket, head) => {
       });
       return;
     }
+    if (pathname === '/api/mobile-runner/studio' || pathname.startsWith('/api/mobile-runner/studio/')) {
+      await handleMobileRunnerStudioUpgrade(req, socket, head, {
+        mobileRunner,
+        authenticatePeer,
+        getWebAuthContext,
+        parsedUrl
+      });
+      return;
+    }
     if (pathname === '/ws/vnc-tunnel') {
       const peerOk = isSwarmPeerAuthorized(req);
       const webOk = !peerOk ? Boolean(getWebAuthContext(req, pathname)?.ok) : false;
@@ -31696,6 +31709,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     try { overnightEvolver?.stopScheduler?.(); } catch {}
     try { localRuntimeSwitcher?.stopAllNonTargetEngines?.('none', 'shutdown'); } catch {}
     try { await macEngineManager?.shutdown?.(); } catch {}
+    try { mobileRunner?.dispose?.(); } catch {}
     try { globalThis.__tunlinkStudioWebHost?.stopAll?.({ preservePersisted: true }); } catch {}
     try { taskLeaseManager.stopSweeper(); } catch {}
     try { studioModules.stopAll(); } catch {}

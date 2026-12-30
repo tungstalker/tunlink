@@ -177,6 +177,24 @@ export const VM_ENGINES_CATALOG = {
     installer: {
       macos: { strategy: 'brew-or-nas-cache', command: 'brew install --cask orbstack', cacheFile: 'installers/macos/OrbStack.dmg' }
     }
+  },
+  'mobile-runner': {
+    id: 'mobile-runner',
+    label: 'Mobile Runner (Android / iOS Simulator)',
+    name: 'Mobile Runner (Android / iOS Simulator)',
+    icon: '📱',
+    category: 'mobile',
+    supportedHostOs: ['linux', 'macos'],
+    recommendedOn: ['macos'],
+    requiresHwVirt: false,
+    supportsNestedKvmImages: false,
+    canCreate: false,
+    execTransport: 'mobile-runner-mcp',
+    description: 'Rust sidecar điều khiển lưới Android Emulator & iOS Simulator qua MCP + Studio UI (Linux: Android & x86Sim experimental; macOS: Android & iOS qua Xcode).',
+    installer: {
+      linux: { strategy: 'cargo-git', command: 'cargo install --git https://github.com/nassim-arifette/mobile-runner mobile-runner', cacheFile: null },
+      macos: { strategy: 'cargo-git', command: 'cargo install --git https://github.com/nassim-arifette/mobile-runner mobile-runner && mobile-runner setup ios', cacheFile: null }
+    }
   }
 };
 
@@ -612,7 +630,9 @@ export async function detectCrossPlatformEngines(execFn = defaultExecFn, envHint
     hvCheck,
     utmVer,
     orbVer,
-    snapVer
+    snapVer,
+    mobileRunnerDoctor,
+    mobileRunnerVer
   ] = await Promise.all([
     probe('docker', ['--version']),
     probe('docker', ['info', '--format', '{{.ServerVersion}}']),
@@ -628,7 +648,9 @@ export async function detectCrossPlatformEngines(execFn = defaultExecFn, envHint
       : Promise.resolve({ ok: false, stdout: '' }),
     hostOs === 'macos' ? probe('utmctl', ['--version']) : Promise.resolve({ ok: false }),
     hostOs === 'macos' ? probe('orb', ['version']) : Promise.resolve({ ok: false }),
-    hostOs === 'linux' ? probe('snap', ['--version']) : Promise.resolve({ ok: false })
+    hostOs === 'linux' ? probe('snap', ['--version']) : Promise.resolve({ ok: false }),
+    (hostOs === 'linux' || hostOs === 'macos') ? probe('mobile-runner', ['doctor']) : Promise.resolve({ ok: false }),
+    (hostOs === 'linux' || hostOs === 'macos') ? probe('mobile-runner', ['--version']) : Promise.resolve({ ok: false })
   ]);
 
   const hasSnap = Boolean(snapVer.ok);
@@ -708,6 +730,21 @@ export async function detectCrossPlatformEngines(execFn = defaultExecFn, envHint
       version: cleanVersion(orbVer.stdout),
       canInstall: !orbVer.ok,
       detail: orbVer.ok ? `Sẵn sàng (${cleanVersion(orbVer.stdout)})` : 'Chưa cài OrbStack'
+    },
+    'mobile-runner': {
+      installed: Boolean(mobileRunnerDoctor.ok || mobileRunnerVer.ok),
+      runnable: Boolean(mobileRunnerDoctor.ok),
+      version: cleanVersion(mobileRunnerVer.stdout || mobileRunnerDoctor.stdout),
+      canInstall: !(mobileRunnerDoctor.ok || mobileRunnerVer.ok),
+      detail: mobileRunnerDoctor.ok
+        ? (hostOs === 'macos'
+          ? 'Sẵn sàng — Android + iOS Simulator (Xcode)'
+          : 'Sẵn sàng — Android Emulator (+ x86Sim experimental)')
+        : mobileRunnerVer.ok
+        ? 'Đã cài binary nhưng `mobile-runner doctor` báo thiếu công cụ SDK/Xcode'
+        : (hostOs === 'macos'
+          ? 'Chưa cài — chạy: cargo install --git https://github.com/nassim-arifette/mobile-runner mobile-runner && mobile-runner setup ios'
+          : 'Chưa cài — chạy: cargo install --git https://github.com/nassim-arifette/mobile-runner mobile-runner')
     }
   };
 
@@ -718,6 +755,7 @@ export async function detectCrossPlatformEngines(execFn = defaultExecFn, envHint
       name: eng.label,
       label: eng.label,
       icon: eng.icon,
+      ...(eng.category ? { category: eng.category } : {}),
       recommended: eng.recommended,
       requiresHwVirt: eng.requiresHwVirt,
       supportsNestedKvmImages: eng.supportsNestedKvmImages,

@@ -26,6 +26,12 @@ import { handlePeerAiModelLabRoutes } from './peer-ai-modellab-routes.mjs';
 import { handleMacosRemoteRoutes, handleMacosVncBridgeUpgrade } from './macos-remote-routes.mjs';
 import { handleEngineControlRoutes, validateEngineSetupPayload, validateAssignModelPayload } from './engine-control-routes.mjs';
 import { handleRemoteEnginesRoutes } from './remote-engines-routes.mjs';
+import {
+  handleMobileRunnerRoutes,
+  handleMobileRunnerStudioUpgrade,
+  MOBILE_RUNNER_API_PREFIX,
+  MOBILE_RUNNER_STUDIO_PREFIX
+} from './mobile-runner-routes.mjs';
 
 export {
   handleHelpRoutes,
@@ -36,6 +42,10 @@ export {
   handleMacosVncBridgeUpgrade,
   handleEngineControlRoutes,
   handleRemoteEnginesRoutes,
+  handleMobileRunnerRoutes,
+  handleMobileRunnerStudioUpgrade,
+  MOBILE_RUNNER_API_PREFIX,
+  MOBILE_RUNNER_STUDIO_PREFIX,
   validateEngineSetupPayload,
   validateAssignModelPayload
 };
@@ -59,7 +69,8 @@ export const MODULAR_ROUTE_HANDLERS = Object.freeze([
   handlePeerAiModelLabRoutes,
   handleMacosRemoteRoutes,
   handleEngineControlRoutes,
-  handleRemoteEnginesRoutes
+  handleRemoteEnginesRoutes,
+  handleMobileRunnerRoutes
 ]);
 
 /**

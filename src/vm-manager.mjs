@@ -23,6 +23,7 @@ import {
   restoreGoldenImageToDir,
   safeCrossDeviceCopy
 } from './vm-image-hub.mjs';
+import { vmShutdownTracker } from './engines/index.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -470,6 +471,17 @@ export async function installLocalVmEngine(engineId, { sudoPassword = '', hubRoo
     };
   }
 
+  if (eng === 'mobile-runner') {
+    const cmd = platform === 'darwin'
+      ? 'cargo install --git https://github.com/nassim-arifette/mobile-runner mobile-runner && mobile-runner setup ios'
+      : 'cargo install --git https://github.com/nassim-arifette/mobile-runner mobile-runner';
+    return {
+      ok: false,
+      installCommand: cmd,
+      error: `Cài đặt Mobile Runner sidecar (Rust) bằng lệnh: \`${cmd}\`.`
+    };
+  }
+
   return { ok: false, error: `Engine "${eng}" không hỗ trợ cài tự động.` };
 }
 
@@ -510,11 +522,16 @@ export async function listLocalVms({ dataDir = DATA_DIR } = {}) {
     const allowAiUse = saved && typeof saved.allowAiUse === 'boolean'
       ? saved.allowAiUse
       : managedByTunLink;
+    const shutdownState = vmShutdownTracker.getState(baseVm.engine, baseVm.name);
+    const effectiveState = shutdownState && shutdownState.status === 'stopping'
+      ? 'stopping'
+      : (baseVm.state || 'unknown');
     return {
       id: key,
       name: baseVm.name,
       engine: baseVm.engine,
-      state: baseVm.state || 'unknown',
+      state: effectiveState,
+      ...(shutdownState && shutdownState.status === 'stopping' ? { shutdown: shutdownState } : {}),
       rawState: baseVm.rawState || '',
       ip: baseVm.ip || '',
       image: baseVm.image || saved?.image || '',
@@ -1342,7 +1359,7 @@ export async function controlLocalVm({ name, engine, action, allowAiUse, purgeDi
   if (!VALID_VM_ENGINES.has(eng)) {
     throw new Error(`Engine máy ảo không hợp lệ: ${eng}`);
   }
-  if (!['start', 'stop', 'restart', 'delete', 'toggle-ai', 'remote-info'].includes(act)) {
+  if (!['start', 'stop', 'force-stop', 'forcestop', 'restart', 'delete', 'toggle-ai', 'remote-info'].includes(act)) {
     throw new Error(`Thao tác máy ảo không hợp lệ: ${act}`);
   }
 
@@ -1431,6 +1448,22 @@ export async function controlLocalVm({ name, engine, action, allowAiUse, purgeDi
         ? `🤖 Đã cho phép AI Local & Swarm sử dụng máy ảo "${cleanName}".`
         : `🔒 Đã tắt quyền AI truy cập máy ảo "${cleanName}".`
     };
+  }
+
+  if (act === 'stop') {
+    const saved = meta.vms?.[key];
+    return vmShutdownTracker.beginGracefulStop({
+      engine: eng,
+      name: cleanName,
+      image: saved?.image || '',
+      template: saved?.template || ''
+    });
+  }
+  if (act === 'force-stop' || act === 'forcestop') {
+    return await vmShutdownTracker.forceStop({ engine: eng, name: cleanName });
+  }
+  if (act === 'start') {
+    vmShutdownTracker.clear(eng, cleanName);
   }
 
   let res;
@@ -1567,6 +1600,22 @@ export async function execInLocalVm({
 
   const startedAt = Date.now();
   const transport = savedMeta?.execTransport || (eng === 'docker' ? 'docker-exec' : eng === 'multipass' ? 'multipass-exec' : eng === 'wsl' ? 'wsl-exec' : 'ssh');
+  if (act === 'stop') {
+    const saved = meta.vms?.[key];
+    return vmShutdownTracker.beginGracefulStop({
+      engine: eng,
+      name: cleanName,
+      image: saved?.image || '',
+      template: saved?.template || ''
+    });
+  }
+  if (act === 'force-stop' || act === 'forcestop') {
+    return await vmShutdownTracker.forceStop({ engine: eng, name: cleanName });
+  }
+  if (act === 'start') {
+    vmShutdownTracker.clear(eng, cleanName);
+  }
+
   let res;
 
   if (transport === 'docker-exec' && eng === 'docker') {

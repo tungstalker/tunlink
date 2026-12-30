@@ -24,3 +24,20 @@ export {
 
 export { createEngineOpQueue } from './op-queue.mjs';
 export { createRemoteEngineRegistry } from './remote-engine-registry.mjs';
+export {
+  FULL_OS_GRACE_TIMEOUT_SEC,
+  LIGHT_CONTAINER_GRACE_TIMEOUT_SEC,
+  resolveGraceTimeoutSec,
+  computeShutdownPhaseAndProgress,
+  createVmShutdownTracker,
+  vmShutdownTracker
+} from './vm-shutdown-tracker.mjs';
+export {
+  MOBILE_RUNNER_DEFAULT_PORT,
+  MOBILE_RUNNER_STUDIO_PROXY_PREFIX,
+  MOBILE_RUNNER_INSTALL_CMD,
+  getMobileRunnerOsRole,
+  parseAdbDevicesOutput,
+  parseX86SimOutput,
+  createMobileRunnerAdapter
+} from './mobile-runner-adapter.mjs';

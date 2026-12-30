@@ -3,11 +3,84 @@
 
   let vmOverview = null;
   let vmCatalog = null;
+  let mobileRunnerStatus = null;
   let selectedHostNodeId = '';
   let selectedCatalogEngine = '';
   let vmFilter = 'all'; // 'all' | 'running' | 'stopped' | 'ai' | 'host'
   let pollTimer = null;
+  let fastPollTimer = null;
+  let shutdownTicker = null;
   let isLoading = false;
+  const stoppingTracker = new Map(); // key -> { hostNodeId, name, engine, startedAtMs, graceTimeoutSec, phase, progressPct }
+
+  function makeVmTrackKey(hostNodeId, engine, name) {
+    return `${hostNodeId || 'local'}::${String(engine || '').toLowerCase()}::${String(name || '')}`;
+  }
+
+  function computeLocalShutdownView(entry) {
+    const grace = Math.max(10, Number(entry?.graceTimeoutSec) || 30);
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - (Number(entry?.startedAtMs) || Date.now())) / 1000));
+    const ratio = Math.min(1, elapsedSec / grace);
+    const pct = entry?.finishing ? 100 : Math.max(Number(entry?.progressPct) || 5, Math.min(95, Math.round(5 + ratio * 90)));
+    const phase = entry?.finishing
+      ? 'Đã tắt hoàn toàn'
+      : (entry?.phase || (ratio < 0.2
+        ? 'Gửi tín hiệu tắt an toàn (ACPI)...'
+        : ratio < 0.7
+        ? 'Đang chờ hệ điều hành đóng tiến trình...'
+        : 'Đang lưu trạng thái đĩa...'));
+    return { elapsedSec, graceTimeoutSec: grace, progressPct: pct, phase };
+  }
+
+  function renderShutdownBoxHtml(hostNodeId, engine, name, sd) {
+    const safeHost = escAttr(hostNodeId);
+    const safeName = escAttr(name);
+    const safeEngine = escAttr(engine);
+    const view = sd?.progressPct >= 100
+      ? { elapsedSec: sd.elapsedSec || 0, graceTimeoutSec: sd.graceTimeoutSec || 30, progressPct: 100, phase: sd.phase || 'Đã tắt hoàn toàn' }
+      : computeLocalShutdownView(sd);
+    const isDone = view.progressPct >= 100;
+    const isMobile = String(engine) === 'mobile-runner';
+    const forceCall = isMobile
+      ? `window.TunLinkVms.mobileRunnerAction('force-stop')`
+      : `window.TunLinkVms.forceStopVm('${safeHost}', '${safeName}', '${safeEngine}')`;
+    return `
+      <div class="vm-shutdown-box" data-shutdown-key="${escAttr(makeVmTrackKey(hostNodeId, engine, name))}">
+        <div class="vm-shutdown-head">
+          <span>${isDone ? '✅' : '⏳'} ${esc(view.phase)}</span>
+          <span class="vm-shutdown-timer">${view.elapsedSec}s / ${view.graceTimeoutSec}s</span>
+        </div>
+        <div class="vm-shutdown-bar"><div class="vm-shutdown-fill ${isDone ? 'is-done' : ''}" style="width:${view.progressPct}%"></div></div>
+        ${isDone ? '' : `<div style="display:flex;justify-content:flex-end;"><button type="button" class="btn btn-danger-xs btn-xs" onclick="${forceCall}">⚡ Tắt cưỡng bức</button></div>`}
+      </div>`;
+  }
+
+  function syncShutdownTimers() {
+    const hasStopping = stoppingTracker.size > 0 || mobileRunnerStatus?.state === 'stopping';
+    if (hasStopping && !shutdownTicker) {
+      shutdownTicker = setInterval(() => {
+        if (stoppingTracker.size === 0 && mobileRunnerStatus?.state !== 'stopping') {
+          clearInterval(shutdownTicker);
+          shutdownTicker = null;
+          return;
+        }
+        renderVmList();
+      }, 1000);
+    } else if (!hasStopping && shutdownTicker) {
+      clearInterval(shutdownTicker);
+      shutdownTicker = null;
+    }
+
+    if (hasStopping && !fastPollTimer) {
+      fastPollTimer = setInterval(() => {
+        const pane = document.getElementById('tab-vms');
+        if (pane && !pane.classList.contains('hidden')) refresh(true);
+      }, 1800);
+    } else if (!hasStopping && fastPollTimer) {
+      clearInterval(fastPollTimer);
+      fastPollTimer = null;
+    }
+  }
   let activeExecVm = null; // { hostNodeId, hostNodeName, name, engine }
   let activeDeleteVm = null;
   let activeCloneVm = null;
@@ -955,19 +1028,34 @@
     if (!grid) return;
     let list = Array.isArray(vmOverview?.vms) ? vmOverview.vms : [];
 
-    if (vmFilter === 'running') list = list.filter((v) => v.state === 'running');
-    else if (vmFilter === 'stopped') list = list.filter((v) => v.state !== 'running');
+    if (vmFilter === 'running') list = list.filter((v) => v.state === 'running' || v.state === 'stopping');
+    else if (vmFilter === 'stopped') list = list.filter((v) => v.state !== 'running' && v.state !== 'stopping');
     else if (vmFilter === 'ai') list = list.filter((v) => v.allowAiUse !== false);
     else if (vmFilter === 'host' && selectedHostNodeId) list = list.filter((v) => v.hostNodeId === selectedHostNodeId);
 
-    if (list.length === 0) {
+    const mrCardHtml = buildMobileRunnerCardHtml();
+    if (list.length === 0 && !mrCardHtml) {
       grid.innerHTML = '<p class="muted small-text">Chưa có máy ảo nào khớp bộ lọc. Hãy chọn máy chủ hỗ trợ VM và bấm "🚀 Tạo & Bật Máy ảo" ở mục 2.</p>';
       return;
     }
 
-    grid.innerHTML = list.map((vm) => {
-      const isRun = vm.state === 'running';
-      const statusPill = isRun
+    grid.innerHTML = mrCardHtml + list.map((vm) => {
+      const trackKey = makeVmTrackKey(vm.hostNodeId, vm.engine, vm.name);
+      const localSd = stoppingTracker.get(trackKey) || null;
+      const isStopping = vm.state === 'stopping' || Boolean(localSd);
+      const isRun = vm.state === 'running' && !isStopping;
+      const activeSd = localSd || (vm.shutdown ? {
+        hostNodeId: vm.hostNodeId,
+        name: vm.name,
+        engine: vm.engine,
+        startedAtMs: vm.shutdown.startedAt ? new Date(vm.shutdown.startedAt).getTime() : Date.now(),
+        graceTimeoutSec: Number(vm.shutdown.graceTimeoutSec) || 30,
+        phase: vm.shutdown.phase || '',
+        progressPct: Number(vm.shutdown.progressPct) || 5
+      } : null);
+      const statusPill = isStopping
+        ? '<span class="pill pill-busy">⏳ Đang tắt máy an toàn...</span>'
+        : isRun
         ? '<span class="pill pill-ok">🟢 Đang hoạt động</span>'
         : vm.state === 'starting'
         ? '<span class="pill pill-busy">🟡 Đang khởi động</span>'
@@ -985,7 +1073,9 @@
       const safeName = escAttr(vm.name);
       const safeEngine = escAttr(vm.engine);
 
-      const powerBtn = isRun
+      const powerBtn = isStopping
+        ? `<button type="button" class="btn btn-warn-xs btn-xs" disabled>⏹️ Tắt</button>`
+        : isRun
         ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="window.TunLinkVms.vmAction('${safeHost}', '${safeName}', '${safeEngine}', 'stop')">⏹️ Tắt</button>`
         : `<button type="button" class="btn btn-primary btn-xs" onclick="window.TunLinkVms.vmAction('${safeHost}', '${safeName}', '${safeEngine}', 'start')">▶️ Bật</button>`;
 
@@ -1004,10 +1094,14 @@
       if (vm.remote?.rdpPort) remoteBadges.push(`<span class="tag">RDP :${vm.remote.rdpPort}</span>`);
       if (vm.remote?.tailscaleIp) remoteBadges.push(`<span class="tag">${esc(vm.remote.tailscaleIp)}</span>`);
 
-      const remoteBtn = `<button type="button" class="btn btn-secondary btn-xs" onclick="window.TunLinkVms.openRemote('${safeHost}', '${safeName}', '${safeEngine}')">🖥️ Remote ngay</button>`;
+      const remoteBtn = `<button type="button" class="btn btn-secondary btn-xs" ${isStopping ? 'disabled' : ''} onclick="window.TunLinkVms.openRemote('${safeHost}', '${safeName}', '${safeEngine}')">🖥️ Remote ngay</button>`;
       const cloneBtn = `<button type="button" class="btn btn-ghost btn-xs" onclick="window.TunLinkVms.openClone('${safeHost}', '${safeName}', '${safeEngine}')">📋 Clone</button>`;
       const goldenBtn = vm.storagePath
         ? `<button type="button" class="btn btn-ghost btn-xs" onclick="window.TunLinkVms.saveGoldenImage('${safeHost}', '${safeName}', '${safeEngine}', '${escAttr(vm.template || '')}', '${escAttr(vm.storagePath)}')">⭐ Golden</button>`
+        : '';
+
+      const shutdownBoxHtml = isStopping && activeSd
+        ? renderShutdownBoxHtml(vm.hostNodeId, vm.engine, vm.name, activeSd)
         : '';
 
       return `
@@ -1023,6 +1117,7 @@
             Image/OS: <code>${esc(vm.image || vm.template || 'Linux')}</code>${vm.ip ? ` • IP: <code>${esc(vm.ip)}</code>` : ''}<br/>
             Tài nguyên: ${vm.cpus ? `${vm.cpus} vCPU` : '—'}${vm.ramGb ? ` • ${vm.ramGb} GB RAM` : ''}${vm.diskGb ? ` • ${vm.diskGb} GB` : ''}${vm.purpose ? `<br/>Mục đích: ${esc(vm.purpose)}` : ''}
           </div>
+          ${shutdownBoxHtml}
           <div class="vm-card-tags">
             ${aiTag}
             ${tlTag}
@@ -1030,17 +1125,71 @@
           </div>
           <div class="vm-card-actions">
             ${powerBtn}
-            <button type="button" class="btn btn-ghost btn-xs" onclick="window.TunLinkVms.vmAction('${safeHost}', '${safeName}', '${safeEngine}', 'restart')">🔄 Restart</button>
+            <button type="button" class="btn btn-ghost btn-xs" ${isStopping ? 'disabled' : ''} onclick="window.TunLinkVms.vmAction('${safeHost}', '${safeName}', '${safeEngine}', 'restart')">🔄 Restart</button>
             ${remoteBtn}
             ${execBtn}
             ${cloneBtn}
             ${goldenBtn}
             ${connectBtn}
             ${aiToggleBtn}
-            <button type="button" class="btn btn-danger-xs btn-xs" onclick="window.TunLinkVms.openDelete('${safeHost}', '${safeName}', '${safeEngine}')">🗑️ Xóa</button>
+            <button type="button" class="btn btn-danger-xs btn-xs" ${isStopping ? 'disabled' : ''} onclick="window.TunLinkVms.openDelete('${safeHost}', '${safeName}', '${safeEngine}')">🗑️ Xóa</button>
           </div>
         </div>`;
     }).join('');
+  }
+
+  function buildMobileRunnerCardHtml() {
+    const mr = mobileRunnerStatus;
+    if (!mr || (!mr.installed && mr.state === 'stopped' && !mr.running)) return '';
+    if (vmFilter === 'running' && !mr.running && mr.state !== 'stopping') return '';
+    if (vmFilter === 'stopped' && (mr.running || mr.state === 'stopping')) return '';
+    const isStopping = mr.state === 'stopping';
+    const isRun = Boolean(mr.running) && !isStopping;
+    const counts = mr.counts || { android: 0, ios: 0, x86Sim: 0, total: 0 };
+    const statusPill = isStopping
+      ? '<span class="pill pill-busy">⏳ Đang tắt máy an toàn...</span>'
+      : isRun
+      ? '<span class="pill pill-ok">🟢 Đang hoạt động</span>'
+      : '<span class="pill pill-off">⚫ Đã tắt</span>';
+    const mcpBadge = mr.mcp?.ready || isRun
+      ? '<span class="vm-mcp-ready-badge">🧠 MCP sẵn sàng cho Swarm</span>'
+      : '<span class="vm-mcp-ready-badge is-idle">🧠 MCP chờ bật</span>';
+    const sdBox = isStopping && mr.shutdown
+      ? renderShutdownBoxHtml('local', 'mobile-runner', 'mobile-runner', {
+        startedAtMs: mr.shutdown.startedAt ? new Date(mr.shutdown.startedAt).getTime() : Date.now(),
+        graceTimeoutSec: Number(mr.shutdown.graceTimeoutSec) || 30,
+        phase: mr.shutdown.phase || '',
+        progressPct: Number(mr.shutdown.progressPct) || 5
+      })
+      : '';
+    return `
+      <div class="vm-card vm-mobile-card ${isRun ? 'is-running' : ''}">
+        <div class="vm-card-top">
+          <div>
+            <div class="vm-card-title">📱 Mobile Runner Studio</div>
+            <div class="proj-path">Engine: <code>mobile-runner</code> • ${esc(mr.osRole?.note || 'Android & iOS Simulator')}</div>
+          </div>
+          ${statusPill}
+        </div>
+        <div class="vm-card-meta">
+          Thiết bị: <strong>${counts.total}</strong> (🤖 Android: ${counts.android} • 🍎 iOS: ${counts.ios} • 🧪 x86Sim: ${counts.x86Sim})<br/>
+          Port Studio: <code>:${esc(mr.studioPort || 48990)}</code> (Proxy bảo mật: <code>${esc(mr.studioProxyPath || '/api/mobile-runner/studio/')}</code>)
+        </div>
+        ${sdBox}
+        <div class="vm-card-tags">
+          ${mcpBadge}
+          <span class="tag ${mr.installed ? 'tag-ok' : ''}">${mr.installed ? '✅ Đã cài binary' : '⚪ Chưa cài'}</span>
+        </div>
+        <div class="vm-card-actions">
+          ${isStopping
+            ? `<button type="button" class="btn btn-warn-xs btn-xs" disabled>⏹️ Tắt</button>`
+            : isRun
+            ? `<button type="button" class="btn btn-warn-xs btn-xs" onclick="window.TunLinkVms.mobileRunnerAction('stop')">⏹️ Tắt</button>`
+            : `<button type="button" class="btn btn-primary btn-xs" onclick="window.TunLinkVms.mobileRunnerAction('start')">▶️ Bật</button>`}
+          <button type="button" class="btn btn-secondary btn-xs" ${!isRun ? 'disabled' : ''} onclick="window.TunLinkVms.openMobileRunnerStudio()">⚡ Mở Studio</button>
+          <button type="button" class="btn btn-ghost btn-xs" onclick="window.TunLinkVms.mobileRunnerAction('doctor')">🩺 Doctor</button>
+        </div>
+      </div>`;
   }
 
   function renderAll() {
@@ -1519,18 +1668,68 @@
     } catch {}
   }
 
+  async function refreshMobileRunner() {
+    try {
+      const prevState = mobileRunnerStatus?.state;
+      const res = await fetch('/api/mobile-runner/status', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data && data.ok) {
+        mobileRunnerStatus = data;
+        if (prevState === 'stopping' && data.state === 'stopped') {
+          notify('✅ Đã tắt Mobile Runner Studio thành công!');
+        }
+        syncShutdownTimers();
+      }
+    } catch {}
+  }
+
   async function refresh(force = false) {
     if (isLoading && !force) return;
     isLoading = true;
     if (typeof refreshLocalVmHealth === 'function') refreshLocalVmHealth().catch(() => {});
     if (typeof refreshCatalog === 'function') refreshCatalog().catch(() => {});
+    refreshMobileRunner().catch(() => {});
     try {
       const res = await fetch('/api/mesh/vms/overview');
       if (!res.ok) return;
       // Proxy/gateway có thể trả HTML 502/504 -> res.json() ném SyntaxError.
       const data = await res.json().catch(() => null);
       if (data && typeof data === 'object' && data.ok) {
+        const list = Array.isArray(data.vms) ? data.vms : [];
+        const liveMap = new Map(list.map((v) => [makeVmTrackKey(v.hostNodeId, v.engine, v.name), v]));
+        for (const [k, entry] of stoppingTracker.entries()) {
+          const cur = liveMap.get(k);
+          if (!cur || cur.state === 'stopped' || cur.state === 'exited') {
+            stoppingTracker.delete(k);
+            notify(`✅ Đã tắt ${entry.name} thành công!`);
+          } else if (cur.state === 'stopping' && cur.shutdown) {
+            stoppingTracker.set(k, {
+              ...entry,
+              startedAtMs: cur.shutdown.startedAt ? new Date(cur.shutdown.startedAt).getTime() : entry.startedAtMs,
+              graceTimeoutSec: Number(cur.shutdown.graceTimeoutSec) || entry.graceTimeoutSec,
+              phase: cur.shutdown.phase || entry.phase,
+              progressPct: Number(cur.shutdown.progressPct) || entry.progressPct
+            });
+          }
+        }
+        for (const v of list) {
+          if (v.state === 'stopping') {
+            const k = makeVmTrackKey(v.hostNodeId, v.engine, v.name);
+            const sd = v.shutdown || {};
+            stoppingTracker.set(k, {
+              hostNodeId: v.hostNodeId,
+              name: v.name,
+              engine: v.engine,
+              startedAtMs: sd.startedAt ? new Date(sd.startedAt).getTime() : Date.now(),
+              graceTimeoutSec: Number(sd.graceTimeoutSec) || 30,
+              phase: sd.phase || 'Đang tắt máy an toàn...',
+              progressPct: Number(sd.progressPct) || 5
+            });
+          }
+        }
         vmOverview = data;
+        syncShutdownTimers();
         renderAll();
       }
     } catch {} finally {
@@ -1571,8 +1770,24 @@
   }
 
   async function executeVmAction(hostNodeId, name, engine, action, allowAiUse = undefined, purgeDisk = false) {
+    const trackKey = makeVmTrackKey(hostNodeId, engine, name);
     if (action === 'connect-tunlink') {
       notify(`⏳ Đang cài & kết nối TunLink vào máy ảo "${name}"...`);
+    }
+    if (action === 'stop') {
+      const vmRec = (vmOverview?.vms || []).find((v) => v.hostNodeId === hostNodeId && v.name === name && v.engine === engine);
+      const isHeavy = /(macos|sequoia|tahoe|windows|win11|dockurr|kvm|multipass|quickemu|virtualbox)/i.test(`${engine} ${vmRec?.image || ''} ${vmRec?.template || ''}`);
+      stoppingTracker.set(trackKey, {
+        hostNodeId,
+        name,
+        engine,
+        startedAtMs: Date.now(),
+        graceTimeoutSec: isHeavy ? 120 : 30,
+        phase: 'Gửi tín hiệu tắt an toàn (ACPI)...',
+        progressPct: 5
+      });
+      syncShutdownTimers();
+      renderVmList();
     }
     try {
       const payload = { name, engine, action, purgeDisk: Boolean(purgeDisk) };
@@ -1580,17 +1795,87 @@
       const res = await callVmApi(hostNodeId, '/api/vms/action', '/api/mesh/vms/action', payload);
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok === false) {
+        if (action === 'stop') {
+          stoppingTracker.delete(trackKey);
+          syncShutdownTimers();
+          renderVmList();
+        }
         if (typeof window.handleControlPermissionError === 'function' &&
           window.handleControlPermissionError(res, data, hostNodeId, '', () => executeVmAction(hostNodeId, name, engine, action, allowAiUse, purgeDisk))) {
           return;
         }
         return notify(`❌ ${data.error || 'Thao tác máy ảo thất bại.'}`);
       }
+      if (action === 'stop' && data.status === 'stopping' && data.shutdown) {
+        stoppingTracker.set(trackKey, {
+          hostNodeId,
+          name,
+          engine,
+          startedAtMs: data.shutdown.startedAt ? new Date(data.shutdown.startedAt).getTime() : Date.now(),
+          graceTimeoutSec: Number(data.shutdown.graceTimeoutSec) || 30,
+          phase: data.shutdown.phase || 'Gửi tín hiệu tắt an toàn (ACPI)...',
+          progressPct: Number(data.shutdown.progressPct) || 5
+        });
+        syncShutdownTimers();
+        renderVmList();
+        notify(data.message || `⏳ Đang tắt máy ảo "${name}" an toàn...`);
+        return;
+      }
+      if (action === 'force-stop' || action === 'forcestop') {
+        stoppingTracker.delete(trackKey);
+        syncShutdownTimers();
+      }
       notify(data.message || '✅ Đã cập nhật máy ảo!');
       await refresh(true);
     } catch (err) {
+      if (action === 'stop') {
+        stoppingTracker.delete(trackKey);
+        syncShutdownTimers();
+        renderVmList();
+      }
       notify(`❌ ${err.message}`);
     }
+  }
+
+  async function forceStopVm(hostNodeId, name, engine) {
+    if (!confirm(`Tắt cưỡng bức "${name}"? Hành động này tương đương rút nguồn và có thể làm hỏng dữ liệu chưa lưu.`)) return;
+    return executeVmAction(hostNodeId, name, engine, 'force-stop', undefined, false);
+  }
+
+  async function mobileRunnerAction(action) {
+    if (action === 'force-stop' && !confirm('Tắt cưỡng bức Mobile Runner Studio?')) return;
+    try {
+      const endpoint = action === 'doctor'
+        ? '/api/mobile-runner/doctor'
+        : action === 'start'
+        ? '/api/mobile-runner/start'
+        : '/api/mobile-runner/stop';
+      const opts = action === 'doctor'
+        ? { method: 'GET', cache: 'no-store' }
+        : {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ force: action === 'force-stop' })
+        };
+      const res = await fetch(endpoint, opts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        notify(`❌ ${data.error || `Mobile Runner (${action}) thất bại.`}`);
+      } else if (action === 'doctor') {
+        notify(data.runnable ? '✅ Mobile Runner doctor: Sẵn sàng!' : `ℹ️ ${data.osRole?.note || 'Chưa sẵn sàng đầy đủ SDK.'}`);
+      } else {
+        notify(data.message || `✅ Mobile Runner: ${action}`);
+      }
+      await refreshMobileRunner();
+      renderVmList();
+    } catch (err) {
+      notify(`❌ ${err.message}`);
+    }
+  }
+
+  function openMobileRunnerStudio() {
+    const url = mobileRunnerStatus?.studioProxyPath || '/api/mobile-runner/studio/';
+    window.open(url, '_blank', 'noopener,noreferrer');
   }
 
   async function vmAction(hostNodeId, name, engine, action, allowAiUse = undefined) {
@@ -1636,6 +1921,10 @@
   function onTabHidden() {
     clearInterval(pollTimer);
     pollTimer = null;
+    clearInterval(fastPollTimer);
+    fastPollTimer = null;
+    clearInterval(shutdownTicker);
+    shutdownTicker = null;
     document.body.classList.remove('tl-vm-remote-active');
   }
 
@@ -1647,6 +1936,9 @@
     selectHost,
     installEngine,
     vmAction,
+    forceStopVm,
+    mobileRunnerAction,
+    openMobileRunnerStudio,
     openExec,
     openClone,
     openDelete,
