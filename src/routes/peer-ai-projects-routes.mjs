@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { openFolderInOs } from '../project-archive.mjs';
 
 export async function handlePeerAiProjectsRoutes(req, res, ctx = {}) {
   if (ctx.phase && ctx.phase !== 'peer-control') return false;
@@ -20,8 +21,8 @@ export async function handlePeerAiProjectsRoutes(req, res, ctx = {}) {
     const body = await readJsonBody(req);
     const name = String(body.name || '').trim();
     const projPath = String(body.path || '').trim();
-    if (!name || (!projPath && !body.allowEmptyPath)) {
-      sendJson(res, 400, { error: 'Thiếu name hoặc path dự án.' });
+    if (!name || !projPath) {
+      sendJson(res, 400, { ok: false, code: 'PROJECT_FOLDER_REQUIRED', error: 'Dự án bắt buộc phải có thư mục trên máy.' });
       return true;
     }
     let absPath = '';
@@ -51,17 +52,18 @@ export async function handlePeerAiProjectsRoutes(req, res, ctx = {}) {
   if (req.method === 'POST' && pathname === '/api/peer-ai/projects/delete') {
     const body = await readJsonBody(req).catch(() => ({}));
     const projectId = String(body.projectId || '').trim();
-    const deleteMode = String(body.deleteMode || 'unlink_only').trim();
+    const deleteMode = String(body.deleteMode || 'archive_keep_folder').trim();
+    const proj = (config.projects || []).find((p) => p.id === projectId);
     let archive = null;
-    if (deleteMode === 'archive_and_delete') {
-      const proj = (config.projects || []).find((p) => p.id === projectId);
-      if (!proj) { sendJson(res, 404, { ok: false, error: 'Không tìm thấy dự án trên máy này.' }); return true; }
+    if (proj && proj.path && fs.existsSync(proj.path)) {
       try {
+        const shouldDeleteOrig = deleteMode === 'archive_and_delete';
         const out = await projectArchiveManager.createProjectArchive({
           projectId: proj.id, projectName: proj.name, projectPath: proj.path,
           hostNodeId: config.nodeId,
           remoteRetentionDays: body.remoteRetentionDays !== undefined ? Number(body.remoteRetentionDays) : undefined,
-          deleteOriginal: true, confirmProjectName: String(body.confirmProjectName || '').trim()
+          deleteOriginal: shouldDeleteOrig,
+          confirmProjectName: String(body.confirmProjectName || '').trim()
         });
         archive = out.archive;
       } catch (err) {
@@ -72,6 +74,40 @@ export async function handlePeerAiProjectsRoutes(req, res, ctx = {}) {
     config.projects = (config.projects || []).filter((p) => p.id !== projectId);
     saveConfig(config);
     sendJson(res, 200, { ok: true, deleteMode, archive, projects: config.projects });
+    return true;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/peer-ai/projects/open-folder') {
+    const body = await readJsonBody(req).catch(() => ({}));
+    const requestedPath = String(body.path || '').trim();
+    const archiveId = String(body.archiveId || '').trim();
+    const projectId = String(body.projectId || '').trim();
+    let allowedPath = '';
+    if (archiveId) {
+      const arch = projectArchiveManager.listArchives().find((a) => a.id === archiveId);
+      allowedPath = arch?.originalPath || '';
+    } else if (projectId) {
+      const proj = (config.projects || []).find((p) => p.id === projectId);
+      allowedPath = proj?.path || '';
+    } else if (requestedPath) {
+      const absReq = path.resolve(requestedPath);
+      const validPaths = new Set([
+        ...(config.projects || []).map((p) => p.path ? path.resolve(p.path) : '').filter(Boolean),
+        ...projectArchiveManager.listArchives().map((a) => a.originalPath ? path.resolve(a.originalPath) : '').filter(Boolean),
+        path.resolve(projectArchiveManager.resolveHostArchiveDir())
+      ]);
+      if (validPaths.has(absReq)) allowedPath = absReq;
+    }
+    if (!allowedPath) {
+      sendJson(res, 403, { ok: false, code: 'FOLDER_NOT_ALLOWED', error: 'Đường dẫn không thuộc dự án hoặc kho lưu trữ TunLink.' });
+      return true;
+    }
+    try {
+      const out = openFolderInOs(allowedPath);
+      sendJson(res, 200, out);
+    } catch (err) {
+      sendJson(res, err.statusCode || 400, { ok: false, code: err.code || 'OPEN_FOLDER_ERROR', error: err.message });
+    }
     return true;
   }
 

@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFile as execFileCb } from 'node:child_process';
+import { execFile as execFileCb, spawn as spawnDefault } from 'node:child_process';
 import { promisify } from 'node:util';
 import { atomicWriteFileSync } from './atomic-fs.mjs';
 import { isPathOnOsDisk, OS_DISK_HARD_CAP_PERCENT } from './disk-watch.mjs';
@@ -37,15 +37,40 @@ export const SMART_ARCHIVE_EXCLUDES = [
   '.turbo'
 ];
 
+export const MIN_HOST_ARCHIVE_RETENTION_DAYS = 30;
+export const MAX_HOST_ARCHIVE_RETENTION_DAYS = 90;
+
 export const DEFAULT_ARCHIVE_POLICY = {
   archiveDir: '',
-  hostRetentionDays: 7,
+  hostRetentionDays: 30,
   remoteTarget: 'none', // 'none' | 'nas' | 'gdrive'
   nasArchiveDir: '',
   rcloneRemote: '',
   remoteFolder: 'TunLink-Project-Archives',
   remoteRetentionDays: 30 // 30 | 90 | 0 (0 = forever)
 };
+
+function clampHostRetentionDays(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_ARCHIVE_POLICY.hostRetentionDays;
+  return Math.max(MIN_HOST_ARCHIVE_RETENTION_DAYS, Math.min(MAX_HOST_ARCHIVE_RETENTION_DAYS, Math.floor(num)));
+}
+
+export function openFolderInOs(dirPath, { platform = process.platform, spawnFn = spawnDefault } = {}) {
+  const raw = String(dirPath || '').trim();
+  if (!raw) throw makeArchiveError('Thiếu đường dẫn thư mục.', 'FOLDER_PATH_REQUIRED', 400);
+  const abs = path.resolve(raw);
+  if (!fs.existsSync(abs)) {
+    throw makeArchiveError(`Thư mục không còn tồn tại trên đĩa: ${abs}`, 'FOLDER_NOT_FOUND', 404);
+  }
+  if (!fs.statSync(abs).isDirectory()) {
+    throw makeArchiveError(`Đường dẫn không phải thư mục: ${abs}`, 'NOT_A_DIRECTORY', 400);
+  }
+  const cmd = platform === 'darwin' ? 'open' : (platform === 'win32' ? 'explorer' : 'xdg-open');
+  const child = spawnFn(cmd, [abs], { detached: true, stdio: 'ignore', windowsHide: false });
+  if (child && typeof child.unref === 'function') child.unref();
+  return { ok: true, openedPath: abs, command: cmd };
+}
 
 const POSIX_BLOCKED_EXACT = new Set([
   '/', '/home', '/media', '/mnt', '/etc', '/usr', '/var', '/boot',
@@ -302,7 +327,7 @@ export class ProjectArchiveManager {
     return {
       ...DEFAULT_ARCHIVE_POLICY,
       ...(saved && typeof saved === 'object' ? saved : {}),
-      hostRetentionDays: Math.max(0, Number(saved?.hostRetentionDays ?? DEFAULT_ARCHIVE_POLICY.hostRetentionDays) || 7),
+      hostRetentionDays: clampHostRetentionDays(saved?.hostRetentionDays ?? DEFAULT_ARCHIVE_POLICY.hostRetentionDays),
       remoteRetentionDays: Number.isFinite(Number(saved?.remoteRetentionDays))
         ? Math.max(0, Math.floor(Number(saved.remoteRetentionDays)))
         : DEFAULT_ARCHIVE_POLICY.remoteRetentionDays
@@ -319,7 +344,7 @@ export class ProjectArchiveManager {
     const next = {
       archiveDir: patch.archiveDir !== undefined ? String(patch.archiveDir || '').trim() : cur.archiveDir,
       hostRetentionDays: patch.hostRetentionDays !== undefined
-        ? Math.max(1, Math.min(365, Math.floor(Number(patch.hostRetentionDays) || 7)))
+        ? clampHostRetentionDays(patch.hostRetentionDays)
         : cur.hostRetentionDays,
       remoteTarget: nextTarget,
       nasArchiveDir: patch.nasArchiveDir !== undefined ? String(patch.nasArchiveDir || '').trim() : cur.nasArchiveDir,
@@ -446,7 +471,11 @@ export class ProjectArchiveManager {
       if (a.status === 'offloaded' && a.remoteRetentionDays > 0 && a.remoteExpiresAt) {
         remoteDaysRemaining = Math.max(0, Math.ceil((Date.parse(a.remoteExpiresAt) - nowMs) / DAY_MS));
       }
-      return { ...a, hostDaysRemaining, remoteDaysRemaining };
+      let originalExists = false;
+      try {
+        originalExists = Boolean(a.originalPath && fs.existsSync(a.originalPath));
+      } catch {}
+      return { ...a, hostDaysRemaining, remoteDaysRemaining, originalExists };
     });
     const nasVolumes = (Array.isArray(this.nasVolumesFn()) ? this.nasVolumesFn() : []).map((v) => ({
       id: v.id || v.volumeId || '',

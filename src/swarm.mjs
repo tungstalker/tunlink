@@ -168,8 +168,11 @@ import {
   extractOtpRequestsFromReply,
   extractPhoneVerifyRequestsFromReply,
   buildAuthOtpPromptBlock,
-  buildWorklogIncidentPromptBlock
+  buildWorklogIncidentPromptBlock,
+  dedupeAndPruneEmptyConversations,
+  detectRelatedProjectForConversation
 } from './orchestrator/index.mjs';
+import { stripBrainUpdateDirectives } from './brain-evolver.mjs';
 
 export {
   buildDirectSystemPrompt,
@@ -1241,11 +1244,18 @@ export class SwarmOrchestrator {
       }
     }
 
+    // Prune orphan 0-message conversations on startup so sidebar stays clean
+    const pruneRes = dedupeAndPruneEmptyConversations(this.conversations, this.chatMessages);
+    if (pruneRes.prunedIds.length > 0) {
+      this.conversations = pruneRes.conversations;
+      convsDirty = true;
+    }
+
     if (convsDirty) saveJsonArray(this.conversationsPath, this.conversations, 200);
     if (msgsDirty) saveJsonArray(this.chatPath, this.chatMessages, 800);
   }
 
-  getConversations({ workspaceKey = null, includeArchived = true, profileSlug = '', profileId = '', strictProfile = false, lockedProfiles = null } = {}) {
+  getConversations({ workspaceKey = null, includeArchived = true, includeEmpty = false, includeConversationId = '', profileSlug = '', profileId = '', strictProfile = false, lockedProfiles = null } = {}) {
     const counts = new Map();
     const previews = new Map();
     for (const m of this.chatMessages) {
@@ -1258,6 +1268,7 @@ export class SwarmOrchestrator {
     const list = (this.conversations || [])
       .filter((c) => workspaceKey === null || (c.workspaceKey || '') === workspaceKey)
       .filter((c) => includeArchived || !c.archived)
+      .filter((c) => includeEmpty || (counts.get(c.id) || 0) > 0 || Boolean(c.pinned) || Boolean(c.starred) || (includeConversationId && c.id === includeConversationId))
       .filter((c) => {
         const cProf = normalizeProfileSlug(c.profileSlug || c.profile_id || 'default') || 'default';
         const isShared = Boolean(c.is_shared_with_project);
@@ -1280,6 +1291,8 @@ export class SwarmOrchestrator {
           pinned: Boolean(c.pinned),
           pinnedAt: c.pinned ? (c.pinnedAt || c.updatedAt || c.createdAt || null) : null,
           starred: Boolean(c.starred),
+          unread: Boolean(c.unread),
+          suggestedProject: c.workspaceKey ? null : (c.suggestedProject || null),
           archived: Boolean(c.archived),
           archivedAt: c.archived ? (c.archivedAt || null) : null,
           titleLockedByUser: Boolean(c.titleLockedByUser),
@@ -1307,6 +1320,18 @@ export class SwarmOrchestrator {
     const workspaceKey = makeWorkspaceKey(cleanHost, cleanProj);
     const cleanTitle = String(title || '').trim().slice(0, 90);
     const isCustomTitle = Boolean(cleanTitle && !isGenericConversationTitle(cleanTitle));
+    if (!isCustomTitle) {
+      const existingEmpty = this.conversations.find((c) => {
+        if (!c || c.archived) return false;
+        if ((c.workspaceKey || '') !== workspaceKey) return false;
+        const cProf = normalizeProfileSlug(c.profileSlug || c.profile_id || 'default') || 'default';
+        if (cProf !== cleanProfile) return false;
+        return !this.chatMessages.some((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === c.id);
+      });
+      if (existingEmpty) {
+        return { ...existingEmpty, messageCount: 0, preview: '' };
+      }
+    }
     const conv = {
       id: `conv-${crypto.randomBytes(5).toString('hex')}`,
       title: cleanTitle || 'Hội thoại mới',
@@ -1359,6 +1384,16 @@ export class SwarmOrchestrator {
     if (typeof patch.starred === 'boolean') {
       conv.starred = patch.starred;
     }
+    if (typeof patch.unread === 'boolean') {
+      conv.unread = patch.unread;
+    }
+    if (typeof patch.dismissSuggestedProjectId === 'string' && patch.dismissSuggestedProjectId.trim()) {
+      const dId = patch.dismissSuggestedProjectId.trim();
+      const prev = Array.isArray(conv.dismissedProjectSuggestions) ? conv.dismissedProjectSuggestions : [];
+      if (!prev.includes(dId)) conv.dismissedProjectSuggestions = [...prev, dId];
+      if (conv.suggestedProject?.projectId === dId) conv.suggestedProject = null;
+      conv.updatedAt = now;
+    }
     if (typeof patch.archived === 'boolean') {
       conv.archived = patch.archived;
       conv.archivedAt = patch.archived ? now : null;
@@ -1395,9 +1430,44 @@ export class SwarmOrchestrator {
     conv.workspaceKey = wsKey;
     conv.projectName = cleanProj ? String(projectName || '').trim() : '';
     conv.nodeName = cleanProj ? String(nodeName || '').trim() : '';
+    if (cleanProj) conv.suggestedProject = null;
     conv.updatedAt = new Date().toISOString();
     saveJsonArray(this.conversationsPath, this.conversations, 200);
     return conv;
+  }
+
+  forkConversation(conversationId, { profileSlug = '' } = {}) {
+    const src = this.conversations.find((c) => c.id === conversationId);
+    if (!src) throw new Error('Không tìm thấy hội thoại để rẽ nhánh.');
+    const now = new Date().toISOString();
+    const forkId = `conv-${crypto.randomBytes(5).toString('hex')}`;
+    const cProf = normalizeProfileSlug(profileSlug || src.profileSlug || src.profile_id || 'default') || 'default';
+    const forked = {
+      ...src,
+      id: forkId,
+      title: `${String(src.title || 'Hội thoại').slice(0, 80)} (Nhánh)`,
+      profileSlug: cProf,
+      profile_id: cProf,
+      pinned: false,
+      pinnedAt: null,
+      archived: false,
+      archivedAt: null,
+      titleLockedByUser: false,
+      createdAt: now,
+      updatedAt: now
+    };
+    const srcMsgs = this.chatMessages.filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === conversationId);
+    const clonedMsgs = srcMsgs.map((m) => ({
+      ...m,
+      id: `msg-${crypto.randomBytes(5).toString('hex')}`,
+      conversationId: forkId,
+      jobId: ''
+    }));
+    this.conversations.unshift(forked);
+    this.chatMessages.push(...clonedMsgs);
+    saveJsonArray(this.conversationsPath, this.conversations, 200);
+    saveJsonArray(this.chatPath, this.chatMessages, 800);
+    return { ...forked, messageCount: clonedMsgs.length, preview: String(clonedMsgs[clonedMsgs.length - 1]?.text || '').slice(0, 80) };
   }
 
   exportConversationMarkdown(conversationId) {
@@ -1488,7 +1558,8 @@ export class SwarmOrchestrator {
     const needsAiTitle = force
       || conv.titleSource !== 'auto-ai'
       || isLowInfoTitle(conv.title)
-      || (userMsgs.length >= 2 && sinceLastUpdate >= 3);
+      || (userMsgs.length >= 2 && userMsgs.length <= 3 && sinceLastUpdate >= 1)
+      || (userMsgs.length >= 4 && sinceLastUpdate >= 3);
     if (!needsAiTitle) return conv;
 
     this.autoTitlingConvIds.add(conversationId);
@@ -7428,7 +7499,8 @@ export class SwarmOrchestrator {
       const nasBadge = nasHydrated
         ? `> 🗄️ **NAS Folder:** \`${nasHydrated.nasFolderPath}\` (${nasHydrated.totalFiles} file đã nạp)\n\n`
         : '';
-      const finalReply = allianceFallbackNote + nasBadge + replyText;
+      const rawFinalReply = allianceFallbackNote + nasBadge + replyText;
+      const finalReply = stripBrainUpdateDirectives(rawFinalReply);
       job.status = 'done';
       this._pouwFinish(job, { ok: true, output: finalReply, reason: 'chat-complete' });
       job.finalSummary = finalReply;
@@ -7438,24 +7510,63 @@ export class SwarmOrchestrator {
       this._setWorkflowStage(job, 'sync', 'skipped');
       this._setWorkflowStage(job, 'done', 'done');
       this.saveJobs();
-      this.updateChatByJobId(job.id, { text: finalReply, meta: { status: 'done', steps: job.progressSteps || [] } });
+      let suggestedProject = null;
+      const activeConvObj = this.conversations.find((c) => c.id === job.conversationId);
+      if (activeConvObj && !activeConvObj.workspaceKey) {
+        const rosterProjects = [];
+        for (const rn of (Array.isArray(roster) ? roster : [])) {
+          for (const rp of (Array.isArray(rn?.projects) ? rn.projects : [])) {
+            rosterProjects.push({
+              hostNodeId: rn.nodeId,
+              nodeName: rn.nodeName || rn.nodeId,
+              projectId: rp.id,
+              projectName: rp.name || rp.id,
+              projectPath: rp.path || '',
+              description: rp.description || ''
+            });
+          }
+        }
+        const recentConvMsgs = this.chatMessages
+          .filter((m) => (m.conversationId || DEFAULT_CONVERSATION_ID) === job.conversationId)
+          .slice(-6);
+        suggestedProject = detectRelatedProjectForConversation({
+          messages: recentConvMsgs,
+          projects: rosterProjects,
+          currentWorkspaceKey: activeConvObj.workspaceKey || '',
+          dismissedProjectIds: activeConvObj.dismissedProjectSuggestions || []
+        });
+        if (suggestedProject) {
+          activeConvObj.suggestedProject = suggestedProject;
+          saveJsonArray(this.conversationsPath, this.conversations, 200);
+        }
+      }
+      this.updateChatByJobId(job.id, {
+        text: finalReply,
+        meta: {
+          status: 'done',
+          steps: job.progressSteps || [],
+          ...(suggestedProject ? { suggestedProject } : {})
+        }
+      });
       this.scheduleAutoTitleConversation(job.conversationId, { leadAi: job.leadAi, roster });
       if (this.brainEvolverFn) {
         const reflProf = activeProfile?.slug || job.memoryProfile || 'default';
         Promise.resolve().then(() => this.brainEvolverFn({
           userText: job.instruction,
-          assistantText: finalReply,
+          assistantText: rawFinalReply,
           profileSlug: reflProf,
           turnId: job.id
         })).then((refl) => {
-          if (refl && (refl.toastText || refl.autoCaptured?.length || refl.stagedCandidates?.length)) {
+          if (refl && (refl.toastText || refl.autoCaptured?.length || refl.stagedCandidates?.length || refl.brainUpdates?.length)) {
             this.updateChatByJobId(job.id, {
               meta: {
                 status: 'done',
                 steps: job.progressSteps || [],
+                ...(suggestedProject ? { suggestedProject } : {}),
                 brainToast: refl.toastText || '',
                 brainCaptured: refl.autoCaptured || [],
                 brainCandidates: refl.stagedCandidates || [],
+                brainUpdates: refl.brainUpdates || [],
                 brainProfile: reflProf
               }
             });

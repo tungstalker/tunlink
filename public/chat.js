@@ -2565,12 +2565,34 @@ function renderMessages(messages, jobs) {
     if (m.meta?.orchestration && typeof m.meta.orchestration === 'object') {
       extraJobHtml += renderOrchestrationCard(m.meta.orchestration);
     }
-    if (isAssistant && m.meta?.brainToast) {
+    if (isAssistant && Array.isArray(m.meta?.brainUpdates) && m.meta.brainUpdates.length > 0) {
+      const iconByKind = { skill: '⚡', harness: '🧪', plugin: '🔌', memory: '🧠', rule: '🛡️', device: '🖥️' };
+      const labelByKind = { skill: 'Skill', harness: 'Harness', plugin: 'Plugin', memory: 'Memory', rule: 'Rule', device: 'Thiết bị' };
+      const pills = m.meta.brainUpdates.map((u) => {
+        const ic = iconByKind[u.kind] || '🧠';
+        const lk = labelByKind[u.kind] || u.kind;
+        const act = u.action === 'staged' ? 'Chờ duyệt' : (u.action === 'created' ? 'Đã tạo' : 'Đã cập nhật');
+        return `<span class="hermes-update-pill ${u.action === 'staged' ? 'is-staged' : ''}" title="${esc(u.summary || '')}">${ic} ${act} ${lk}: <strong>${esc(u.name || u.id || '')}</strong></span>`;
+      }).join('');
+      extraJobHtml += `<div class="hermes-updates-strip">${pills}<a href="/memory" class="small-text">⚙️ Mở Brain Hub</a></div>`;
+    } else if (isAssistant && m.meta?.brainToast) {
       const cap = Array.isArray(m.meta.brainCaptured) ? m.meta.brainCaptured[0] : null;
       const undoBtn = cap?.id && cap?.kind
         ? ` <button type="button" class="btn btn-xs btn-ghost" onclick="undoBrainCapture('${esc(m.meta.brainProfile || 'default')}','${esc(cap.kind)}','${esc(cap.id)}',this)">↩ Undo</button>`
         : '';
       extraJobHtml += `<div class="muted small-text" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><span>🧠 ${esc(m.meta.brainToast)}</span>${undoBtn}<a href="/memory" class="small-text">Sửa</a></div>`;
+    }
+    if (isAssistant && m.meta?.suggestedProject && !getActiveWorkspaceProject()) {
+      const sp = m.meta.suggestedProject;
+      const spConvId = m.conversationId || activeConversationId || '';
+      extraJobHtml += `
+        <div class="proj-suggest-banner" data-suggest-proj="${esc(sp.projectId)}">
+          <span>📁 Hội thoại này liên quan tới dự án <strong>${esc(sp.projectName)}</strong>${sp.reason ? ` <span class="hdr-sub">(${esc(sp.reason)})</span>` : ''} — Chuyển vào dự án này?</span>
+          <div class="proj-suggest-actions">
+            <button type="button" class="btn btn-xs btn-primary" onclick="acceptSuggestedProjectMove('${escJsAttr(spConvId)}','${escJsAttr(sp.hostNodeId || '')}','${escJsAttr(sp.projectId)}','${escJsAttr(sp.projectName)}','${escJsAttr(sp.nodeName || '')}')">✅ Chuyển vào dự án</button>
+            <button type="button" class="btn btn-xs btn-ghost" onclick="dismissSuggestedProjectMove('${escJsAttr(spConvId)}','${escJsAttr(sp.projectId)}', this)">✕ Giữ ngoài dự án</button>
+          </div>
+        </div>`;
     }
     let footerHtml = '';
 
@@ -6511,13 +6533,17 @@ const THREE_DOTS_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="cu
 function formatConvMetaTime(iso) {
   if (!iso) return '';
   try {
-    const d = new Date(iso);
-    const now = new Date();
-    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-    if (sameDay) {
-      return d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
-    }
-    return d.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' });
+    const ts = Date.parse(String(iso));
+    if (!Number.isFinite(ts)) return '';
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return 'now';
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h`;
+    const diffDay = Math.floor(diffHr / 24);
+    if (diffDay < 14) return `${diffDay}d`;
+    return `${Math.floor(diffDay / 7)}w`;
   } catch {
     return '';
   }
@@ -6595,6 +6621,7 @@ function renderWorkspaceTree(roster, conversations = []) {
     const isRenaming = c.id === inlineRenamingConvId;
     const countTxt = `${c.messageCount || 0} tin`;
     const timeTxt = formatConvMetaTime(c.updatedAt || c.createdAt);
+    const unreadDot = c.unread ? '<span class="ws-conv-unread-dot" title="Chưa đọc"></span>' : '';
     const pinBadge = c.pinned ? '<span class="ws-conv-badge" title="Đã ghim">📌</span>' : '';
     const starBadge = c.starred ? '<span class="ws-conv-badge" title="Đã đánh dấu sao">⭐</span>' : '';
     const rowClasses = [
@@ -6602,19 +6629,20 @@ function renderWorkspaceTree(roster, conversations = []) {
       isAct ? 'active' : '',
       isMenuOpen ? 'menu-open' : '',
       c.pinned ? 'is-pinned' : '',
+      c.unread ? 'is-unread' : '',
       c.archived ? 'is-archived' : ''
     ].filter(Boolean).join(' ');
 
     const titleInner = isRenaming
       ? `<input type="text" id="ws-inline-rename-${esc(c.id)}" class="ws-conv-inline-input" value="${esc(c.title)}" maxlength="90" onclick="event.stopPropagation()" onkeydown="handleInlineRenameKey(event, '${escJsAttr(c.id)}')" onblur="commitInlineRenameConversation('${escJsAttr(c.id)}', this.value)" />`
-      : `<div class="ws-h2-conv-title-row">${pinBadge}${starBadge}<div class="ws-h2-conv-title">${esc(c.title)}</div></div>`;
+      : `<div class="ws-h2-conv-row-compact"><div class="ws-h2-conv-title-row">${unreadDot}${pinBadge}${starBadge}<div class="ws-h2-conv-title">${esc(c.title)}</div></div>${timeTxt ? `<span class="ws-h2-conv-time-short">${esc(timeTxt)}</span>` : ''}</div>`;
 
     return `
-      <div class="${rowClasses}" data-conv-id="${esc(c.id)}" onclick="selectConversation('${escJsAttr(c.id)}', '${escJsAttr(hostNodeId)}', '${escJsAttr(projectId)}')" title="${esc(c.title)}">
+      <div class="${rowClasses}" data-conv-id="${esc(c.id)}" onclick="selectConversation('${escJsAttr(c.id)}', '${escJsAttr(hostNodeId)}', '${escJsAttr(projectId)}')" title="${esc(c.title)} (${esc(countTxt)})">
         <div class="ws-h2-conv-main">
           ${titleInner}
-          <div class="ws-h2-conv-meta">${esc(countTxt)}${timeTxt ? ` • ${esc(timeTxt)}` : ''}</div>
         </div>
+        <button type="button" class="ws-conv-quick-arch" aria-label="${c.archived ? 'Khôi phục' : 'Lưu trữ'}" title="${c.archived ? 'Khôi phục' : 'Lưu trữ nhanh'}" onclick="event.stopPropagation(); toggleArchiveConversation('${escJsAttr(c.id)}')">${c.archived ? '📤' : '📥'}</button>
         <button type="button" class="ws-conv-more-btn" aria-label="Tùy chọn hội thoại" title="Tùy chọn hội thoại" onclick="event.stopPropagation(); openConvActionMenu(event, '${escJsAttr(c.id)}')">${THREE_DOTS_SVG}</button>
       </div>`;
   };
@@ -6783,16 +6811,19 @@ window.openConvActionMenu = function (ev, convId) {
   const cid = escJsAttr(conv.id);
   const ctitle = escJsAttr(conv.title);
   pop.innerHTML = `
-    <button type="button" class="conv-pop-item" onclick="togglePinConversation('${cid}')">${conv.pinned ? '📌 Bỏ ghim' : '📌 Ghim lên đầu'}</button>
-    <button type="button" class="conv-pop-item" onclick="toggleStarConversation('${cid}')">${conv.starred ? '⭐ Bỏ dấu sao' : '⭐ Đánh dấu sao'}</button>
     <button type="button" class="conv-pop-item" onclick="startInlineRenameConversation('${cid}')">✏️ Đổi tên</button>
+    <button type="button" class="conv-pop-item" onclick="togglePinConversation('${cid}')">${conv.pinned ? '📌 Bỏ ghim' : '📌 Ghim lên đầu'}</button>
+    <button type="button" class="conv-pop-item" onclick="toggleUnreadConversation('${cid}')">${conv.unread ? '✅ Đánh dấu đã đọc' : '🔵 Đánh dấu chưa đọc'}</button>
+    <button type="button" class="conv-pop-item" onclick="toggleStarConversation('${cid}')">${conv.starred ? '⭐ Bỏ dấu sao' : '⭐ Đánh dấu sao'}</button>
+    <div class="conv-pop-sep"></div>
     <button type="button" class="conv-pop-item" onclick="autoTitleConversationAction('${cid}')">✨ Tự đặt tiêu đề AI</button>
-    <button type="button" class="conv-pop-item" onclick="openMoveConversationModal('${cid}')">📁 Chuyển sang dự án...</button>
+    <button type="button" class="conv-pop-item" onclick="openMoveConversationModal('${cid}')">📁 Chuyển vào dự án...</button>
     <button type="button" class="conv-pop-item" onclick="toggleShareConversation('${cid}')">${conv.is_shared_with_project ? '🔒 Bỏ chia sẻ với Project' : '👥 Chia sẻ với Project'}</button>
     <button type="button" class="conv-pop-item" onclick="copyConversationMarkdown('${cid}')">📋 Sao chép hội thoại</button>
+    <button type="button" class="conv-pop-item" onclick="forkConversationAction('${cid}')">🔀 Rẽ nhánh (Fork)</button>
     <button type="button" class="conv-pop-item" onclick="downloadConversationMarkdown('${cid}')">⬇️ Xuất file Markdown</button>
-    <button type="button" class="conv-pop-item" onclick="toggleArchiveConversation('${cid}')">${conv.archived ? '📤 Khôi phục' : '📦 Lưu trữ'}</button>
     <div class="conv-pop-sep"></div>
+    <button type="button" class="conv-pop-item" onclick="toggleArchiveConversation('${cid}')">${conv.archived ? '📤 Khôi phục' : '📦 Lưu trữ'}</button>
     <button type="button" class="conv-pop-item conv-pop-danger" onclick="closeConvActionMenu(); deleteConversationItem('${cid}', '${ctitle}')">🗑️ Xóa hội thoại</button>
   `;
   pop.classList.remove('hidden');
@@ -6838,6 +6869,68 @@ window.togglePinConversation = async function (convId) {
   } catch (err) {
     showToast(`❌ ${err.message}`);
   }
+};
+
+window.toggleUnreadConversation = async function (convId) {
+  const conv = (chatState?.conversations || []).find((c) => c.id === convId);
+  closeConvActionMenu();
+  if (!conv) return;
+  try {
+    const activeProf = getActiveChatMemoryProfile();
+    const res = await fetch('/api/chat/conversations/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
+      body: JSON.stringify({ conversationId: convId, unread: !conv.unread, profileSlug: activeProf })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data) return showToast(`❌ ${data?.error || 'Không cập nhật được'}`);
+    lastWorkspaceTreeFingerprint = '';
+    await fetchChatState();
+    showToast(!conv.unread ? '🔵 Đã đánh dấu chưa đọc.' : '✅ Đã đánh dấu đã đọc.');
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.forkConversationAction = async function (convId) {
+  closeConvActionMenu();
+  try {
+    const activeProf = getActiveChatMemoryProfile();
+    const res = await fetch('/api/chat/conversations/fork', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
+      body: JSON.stringify({ conversationId: convId, profileSlug: activeProf })
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data?.conversation) return showToast(`❌ ${data?.error || 'Không rẽ nhánh được'}`);
+    activeConversationId = data.conversation.id;
+    saveActiveConversationForWorkspace(data.conversation.workspaceKey || '', activeConversationId);
+    lastMsgFingerprint = '';
+    lastWorkspaceTreeFingerprint = '';
+    await fetchChatState();
+    showToast(`🔀 Đã tạo nhánh hội thoại: "${data.conversation.title}"`);
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+};
+
+window.acceptSuggestedProjectMove = async function (convId, hostNodeId, projectId, projectName, nodeName) {
+  if (!convId || !projectId) return;
+  moveTargetConvId = convId;
+  await window.confirmMoveConversation(hostNodeId, projectId, projectName, nodeName);
+};
+
+window.dismissSuggestedProjectMove = async function (convId, projectId, btnEl) {
+  btnEl?.closest?.('.proj-suggest-banner')?.remove();
+  if (!convId || !projectId) return;
+  try {
+    const activeProf = getActiveChatMemoryProfile();
+    await fetch('/api/chat/conversations/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
+      body: JSON.stringify({ conversationId: convId, dismissSuggestedProjectId: projectId, profileSlug: activeProf })
+    });
+  } catch {}
 };
 
 window.toggleStarConversation = async function (convId) {
@@ -7112,8 +7205,18 @@ window.selectConversation = async function (convId, hostNodeId, projectId) {
   }
   const wsKey = hostNodeId && projectId ? `${hostNodeId}:${projectId}` : '';
   expandedWorkspaceKeys.add(wsKey);
+  forceEmptyNewConv = false;
   activeConversationId = convId;
   saveActiveConversationForWorkspace(wsKey, convId);
+  const clickedConv = (chatState?.conversations || []).find((c) => c.id === convId);
+  if (clickedConv?.unread) {
+    const activeProf = getActiveChatMemoryProfile();
+    fetch('/api/chat/conversations/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
+      body: JSON.stringify({ conversationId: convId, unread: false, profileSlug: activeProf })
+    }).catch(() => {});
+  }
 
   syncRightDockToWorkspace();
   updateActiveWorkspaceBadge();
@@ -7130,56 +7233,41 @@ window.selectConversation = async function (convId, hostNodeId, projectId) {
 };
 
 window.createNewConversation = async function (hostNodeId = '', projectId = '') {
-  try {
-    const projInfo = buildUnifiedProjects(chatState?.roster || []).find((p) => p.hostNodeId === hostNodeId && p.projectId === projectId);
-    const activeProf = getActiveChatMemoryProfile();
-    const res = await fetch('/api/chat/conversations/create', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
-      body: JSON.stringify({
-        hostNodeId,
-        projectId,
-        projectName: projInfo?.projectName || '',
-        nodeName: projInfo?.hostNodeName || '',
-        profileSlug: activeProf,
-        profileId: activeProf,
-        memoryProfile: activeProf,
-        title: 'Hội thoại mới'
-      })
-    });
-    const data = await safeReadJson(res);
-    if (!res.ok || !data || !data.conversation) return showToast(`❌ ${data?.error || 'Không tạo được hội thoại mới'}`);
-
-    const conv = data.conversation;
-    const sel = document.getElementById('sel-project');
-    const val = hostNodeId && projectId ? JSON.stringify({ hostNodeId, projectId }) : '';
-    if (sel) {
-      sel.value = val;
-      try { localStorage.setItem('tunlink_chat_active_project_v1', val); } catch {}
-    }
-    const wsKey = hostNodeId && projectId ? `${hostNodeId}:${projectId}` : '';
-    expandedWorkspaceKeys.add(wsKey);
-    convFilterMode = 'all';
-    document.querySelectorAll('.ws-filter-pill[data-conv-filter]').forEach((b) => {
-      b.classList.toggle('active', b.dataset.convFilter === 'all');
-    });
-    activeConversationId = conv.id;
-    saveActiveConversationForWorkspace(wsKey, conv.id);
-
-    syncRightDockToWorkspace();
-    updateActiveWorkspaceBadge();
-    lastMsgFingerprint = '';
-    lastWorkspaceTreeFingerprint = '';
-    lastDailyFingerprint = '';
-    lastDockAuxFingerprint = '';
-    closeMobileMenu();
-    await fetchChatState();
-    document.getElementById('chat-input')?.focus();
-    const ap = getActiveWorkspaceProject();
-    showToast(ap ? `💬 Đã tạo hội thoại mới trong dự án "${ap.projectName}"!` : '💬 Đã tạo hội thoại mới sạch ngữ cảnh!');
-  } catch (err) {
-    showToast(`❌ ${err.message}`);
+  // Draft mode: never persist an empty 0-message conversation until the user actually sends a message!
+  const sel = document.getElementById('sel-project');
+  const val = hostNodeId && projectId ? JSON.stringify({ hostNodeId, projectId }) : '';
+  if (sel) {
+    sel.value = val;
+    try { localStorage.setItem('tunlink_chat_active_project_v1', val); } catch {}
   }
+  const wsKey = hostNodeId && projectId ? `${hostNodeId}:${projectId}` : '';
+  expandedWorkspaceKeys.add(wsKey);
+  convFilterMode = 'all';
+  document.querySelectorAll('.ws-filter-pill[data-conv-filter]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.convFilter === 'all');
+  });
+  activeConversationId = '';
+  forceEmptyNewConv = true;
+  saveActiveConversationForWorkspace(wsKey, '');
+
+  syncRightDockToWorkspace();
+  updateActiveWorkspaceBadge();
+  updateProjectContextBar();
+  lastMsgFingerprint = '';
+  lastWorkspaceTreeFingerprint = '';
+  lastDailyFingerprint = '';
+  lastDockAuxFingerprint = '';
+  closeMobileMenu();
+  if (chatState) {
+    chatState = { ...chatState, messages: [], activeConversationId: null };
+    renderMessages([], chatState.jobs || []);
+    renderWorkspaceTree(chatState.roster || [], chatState.conversations || []);
+  }
+  document.getElementById('chat-input')?.focus();
+  const ap = getActiveWorkspaceProject();
+  showToast(ap
+    ? `💬 Nháp mới trong "${ap.projectName}" — sẽ tự lưu khi bạn gửi tin nhắn đầu tiên.`
+    : '💬 Nháp mới ngoài dự án — sẽ tự lưu khi bạn gửi tin nhắn đầu tiên.');
 };
 
 window.renameConversationPrompt = async function (convId, oldTitle) {
@@ -7246,22 +7334,14 @@ window.selectWorkspaceProject = async function (hostNodeId, projectId) {
     || convs.find((c) => (c.workspaceKey || '') === wsKey);
 
   if (existing) {
+    forceEmptyNewConv = false;
     activeConversationId = existing.id;
     saveActiveConversationForWorkspace(wsKey, existing.id);
   } else {
-    try {
-      const activeProf = getActiveChatMemoryProfile();
-      const res = await fetch('/api/chat/conversations/create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getChatProfileHeaders(activeProf) },
-        body: JSON.stringify({ hostNodeId, projectId, title: 'Hội thoại mới', profileSlug: activeProf, profileId: activeProf, memoryProfile: activeProf })
-      });
-      const data = await safeReadJson(res);
-      if (res.ok && data?.conversation?.id) {
-        activeConversationId = data.conversation.id;
-        saveActiveConversationForWorkspace(wsKey, activeConversationId);
-      }
-    } catch {}
+    // No saved conversations yet: enter draft mode without persisting an empty 0-message chat
+    forceEmptyNewConv = true;
+    activeConversationId = '';
+    saveActiveConversationForWorkspace(wsKey, '');
   }
 
   // Strictly scope right-column modules & data to this workspace!
@@ -7292,12 +7372,12 @@ let safeDeleteTarget = null;
 
 function syncSafeDeleteModeUi(forcedMode = '') {
   const modal = document.getElementById('safe-delete-project-modal');
-  if (!modal) return 'unlink_only';
+  if (!modal) return 'archive_keep_folder';
   if (forcedMode) {
     const targetRadio = modal.querySelector(`input[name="sdel-mode"][value="${forcedMode}"]`);
     if (targetRadio) targetRadio.checked = true;
   }
-  const mode = modal.querySelector('input[name="sdel-mode"]:checked')?.value || 'unlink_only';
+  const mode = modal.querySelector('input[name="sdel-mode"]:checked')?.value || 'archive_keep_folder';
   modal.querySelectorAll('.sdel-radio-card').forEach((card) => {
     const cardMode = card.getAttribute('data-sdel-mode') || card.querySelector('input[name="sdel-mode"]')?.value || '';
     card.classList.toggle('is-selected', cardMode === mode);
@@ -7305,7 +7385,7 @@ function syncSafeDeleteModeUi(forcedMode = '') {
   document.getElementById('sdel-retention-wrap')?.classList.toggle('hidden', mode !== 'archive_and_delete');
   const confirmBtn = document.getElementById('btn-confirm-sdel-modal');
   if (confirmBtn && !/Đang/.test(confirmBtn.textContent || '')) {
-    confirmBtn.textContent = mode === 'archive_and_delete' ? '🗜️ Nén Backup & Xóa thư mục' : '🗑️ Xác nhận gỡ dự án';
+    confirmBtn.textContent = mode === 'archive_and_delete' ? '🗜️ Nén Backup & Xóa thư mục' : '🗄️ Chuyển về Lưu trữ';
   }
   return mode;
 }
@@ -7335,7 +7415,7 @@ function openSafeDeleteProjectModal(targetNodeId, projectId, projectName, projec
   }
   if (errEl) { errEl.textContent = ''; errEl.classList.add('hidden'); }
   if (confirmBtn) confirmBtn.disabled = true;
-  syncSafeDeleteModeUi('unlink_only');
+  syncSafeDeleteModeUi('archive_keep_folder');
   modal.classList.remove('hidden');
   setTimeout(() => inp?.focus(), 60);
 }
@@ -7364,7 +7444,7 @@ async function refreshProjectArchivesModal() {
     const pol = data.policy || {};
     const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
     setVal('arch-policy-dir', pol.archiveDir || '');
-    setVal('arch-policy-host-days', String(pol.hostRetentionDays ?? 7));
+    setVal('arch-policy-host-days', String(Math.max(30, Math.min(90, Number(pol.hostRetentionDays ?? 30)))));
     setVal('arch-policy-target', pol.remoteTarget || 'none');
     setVal('arch-policy-remote', pol.remoteTarget === 'gdrive' ? (pol.rcloneRemote || '') : (pol.nasArchiveDir || ''));
     setVal('arch-policy-remote-days', String(pol.remoteRetentionDays ?? 30));
@@ -7388,13 +7468,18 @@ async function refreshProjectArchivesModal() {
           } else {
             statusHtml = `<span class="arch-badge is-purged">Đã xóa vĩnh viễn</span>`;
           }
+          const openFolderBtn = a.originalPath && a.originalExists !== false
+            ? `<button type="button" class="btn btn-xs btn-ghost" data-arch-open-folder="${esc(a.id)}" title="Mở vị trí thư mục trên máy">📂 Mở thư mục</button>`
+            : '';
+          const missingTag = a.originalExists === false ? `<div class="hdr-sub" style="color:#fbbf24;">⚠️ Thư mục gốc đã xóa khỏi đĩa</div>` : '';
           const actHtml = a.status === 'purged'
-            ? '<span class="hdr-sub">—</span>'
+            ? (openFolderBtn || '<span class="hdr-sub">—</span>')
             : `<button type="button" class="btn btn-xs btn-primary" data-arch-restore="${esc(a.id)}">♻️ Khôi phục</button>
+               ${openFolderBtn}
                ${a.status === 'host_vault' ? `<button type="button" class="btn btn-xs btn-secondary" data-arch-offload="${esc(a.id)}" title="Đẩy sang NAS/Drive ngay">☁️</button>` : ''}`;
           return `
             <tr>
-              <td><strong>${esc(a.projectName || a.projectId)}</strong><div class="hdr-sub" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;">${esc(a.originalPath || '')}</div></td>
+              <td><strong>${esc(a.projectName || a.projectId)}</strong><div class="hdr-sub" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;">${esc(a.originalPath || '')}</div>${missingTag}</td>
               <td>${sizeStr}<div class="hdr-sub">${esc(a.format || '')}</div></td>
               <td><code title="${esc(a.sha256 || '')}">${esc(shaShort)}</code></td>
               <td>${statusHtml}${a.lastOffloadError ? `<div class="hdr-sub" style="color:#fca5a5;">${esc(a.lastOffloadError)}</div>` : ''}</td>
@@ -7645,6 +7730,21 @@ function initProjectWorkspaceControls() {
   });
 
   document.getElementById('btn-open-project-archives')?.addEventListener('click', () => window.openProjectArchivesModal());
+  document.getElementById('btn-sdel-open-folder')?.addEventListener('click', async () => {
+    if (!safeDeleteTarget) return;
+    try {
+      const res = await fetch('/api/projects/open-folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetNodeId: safeDeleteTarget.targetNodeId, projectId: safeDeleteTarget.projectId, path: safeDeleteTarget.projectPath })
+      });
+      const d = await safeReadJson(res);
+      if (!res.ok || !d?.ok) return showToast(`❌ ${d?.error || 'Không mở được thư mục'}`);
+      showToast(`📂 Đã mở thư mục: ${d.openedPath}`);
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
+    }
+  });
   document.getElementById('btn-close-arch-modal')?.addEventListener('click', () => document.getElementById('project-archives-modal')?.classList.add('hidden'));
   document.getElementById('btn-close-sdel-modal')?.addEventListener('click', closeSafeDeleteModal);
   document.getElementById('btn-cancel-sdel-modal')?.addEventListener('click', closeSafeDeleteModal);
@@ -7718,14 +7818,14 @@ function initProjectWorkspaceControls() {
       lastDailyFingerprint = '';
       showToast(mode === 'archive_and_delete'
         ? `🗄️ Đã nén backup, xác minh SHA-256 & xóa dự án "${deletedTarget.projectName}".`
-        : `🗑️ Đã gỡ dự án "${deletedTarget.projectName}" khỏi TunLink.`);
+        : `🗄️ Đã chuyển dự án "${deletedTarget.projectName}" về mục Lưu trữ (30–90 ngày).`);
       fetchChatState();
     } catch (err) {
       if (errEl) { errEl.textContent = `❌ ${err.message}`; errEl.classList.remove('hidden'); }
     } finally {
       if (confirmBtn) {
-        const curMode = document.querySelector('input[name="sdel-mode"]:checked')?.value || 'unlink_only';
-        confirmBtn.textContent = curMode === 'archive_and_delete' ? '🗜️ Nén Backup & Xóa thư mục' : '🗑️ Xác nhận gỡ dự án';
+        const curMode = document.querySelector('input[name="sdel-mode"]:checked')?.value || 'archive_keep_folder';
+        confirmBtn.textContent = curMode === 'archive_and_delete' ? '🗜️ Nén Backup & Xóa thư mục' : '🗄️ Chuyển về Lưu trữ';
         const matched = Boolean(safeDeleteTarget && normalizeConfirmText(document.getElementById('sdel-confirm-input')?.value) === normalizeConfirmText(safeDeleteTarget.projectName));
         confirmBtn.disabled = !matched;
       }
@@ -7736,7 +7836,7 @@ function initProjectWorkspaceControls() {
     const remoteVal = document.getElementById('arch-policy-remote')?.value.trim() || '';
     const payload = {
       archiveDir: document.getElementById('arch-policy-dir')?.value.trim() || '',
-      hostRetentionDays: Number(document.getElementById('arch-policy-host-days')?.value || 7),
+      hostRetentionDays: Math.max(30, Math.min(90, Number(document.getElementById('arch-policy-host-days')?.value || 30))),
       remoteTarget: target,
       nasArchiveDir: target === 'nas' ? remoteVal : '',
       rcloneRemote: target === 'gdrive' ? remoteVal : '',
@@ -7756,6 +7856,18 @@ function initProjectWorkspaceControls() {
     refreshProjectArchivesModal();
   });
   document.getElementById('arch-table-body')?.addEventListener('click', async (e) => {
+    const openBtn = e.target.closest('[data-arch-open-folder]');
+    if (openBtn) {
+      const res = await fetch('/api/projects/open-folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ archiveId: openBtn.dataset.archOpenFolder })
+      });
+      const data = await safeReadJson(res);
+      if (!res.ok || !data?.ok) return showToast(`❌ ${data?.error || 'Không mở được thư mục'}`);
+      showToast(`📂 Đã mở thư mục: ${data.openedPath}`);
+      return;
+    }
     const restBtn = e.target.closest('[data-arch-restore]');
     if (restBtn) {
       restBtn.disabled = true;
@@ -8004,7 +8116,7 @@ function initProjectWorkspaceControls() {
     }
 
     if (!name || !projPath) {
-      return showModalErr('⚠️ Hãy chọn thư mục và nhập tên Project.');
+      return showModalErr('⚠️ Dự án bắt buộc phải có thư mục trên máy và tên Project.');
     }
     if (submitBtn) submitBtn.disabled = true;
     try {

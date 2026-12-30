@@ -86,7 +86,7 @@ test('createProjectArchive excludes build caches, verifies tar -t + SHA-256 befo
       saveConfig: () => {},
       isPathOnOsDiskFn: () => false
     });
-    mgr.updatePolicy({ archiveDir: path.join(tmp, 'vault'), hostRetentionDays: 7, remoteTarget: 'none', remoteRetentionDays: 30 });
+    mgr.updatePolicy({ archiveDir: path.join(tmp, 'vault'), hostRetentionDays: 30, remoteTarget: 'none', remoteRetentionDays: 30 });
 
     // Wrong confirm name must fail and keep source intact
     await assert.rejects(
@@ -108,7 +108,7 @@ test('createProjectArchive excludes build caches, verifies tar -t + SHA-256 befo
     assert.equal(fs.existsSync(res.archive.archivePath), true);
     assert.match(res.archive.sha256, /^[a-f0-9]{64}$/);
     assert.equal(res.archive.status, 'host_vault');
-    assert.equal(res.archive.hostRetentionDays, 7);
+    assert.equal(res.archive.hostRetentionDays, 30);
 
     // Inspect archive entries: source + manifest kept, heavy caches excluded
     const listArgs = res.archive.format === 'tar.zst'
@@ -182,7 +182,7 @@ test('runLifecycleTick offloads to NAS after 7d, verifies before deleting Host c
     });
     mgr.updatePolicy({
       archiveDir: path.join(tmp, 'vault'),
-      hostRetentionDays: 7,
+      hostRetentionDays: 30,
       remoteTarget: 'nas',
       nasArchiveDir: nasDir,
       remoteRetentionDays: 30
@@ -192,12 +192,13 @@ test('runLifecycleTick offloads to NAS after 7d, verifies before deleting Host c
     const aInf = (await mgr.createProjectArchive({ projectId: 'pinf', projectName: 'PInf', projectPath: pInf, confirmProjectName: 'PInf', remoteRetentionDays: 0 })).archive;
 
     // Before 7 days: stays on Host
-    nowMs += 6 * DAY_MS;
+    // Day 29: still in Host vault
+    nowMs += 29 * DAY_MS;
     const earlyTick = await mgr.runLifecycleTick({ nowMs });
     assert.equal(earlyTick.offloaded.length, 0);
     assert.equal(fs.existsSync(a30.archivePath), true);
 
-    // Day 8: offloads to NAS, verifies checksum, deletes Host copy
+    // Day 31: offloads to NAS, verifies checksum, deletes Host copy
     nowMs += 2 * DAY_MS;
     const offloadTick = await mgr.runLifecycleTick({ nowMs });
     assert.equal(offloadTick.offloaded.length, 2);
@@ -245,10 +246,10 @@ test('runLifecycleTick aborts Host delete if Google Drive (rclone) remote verifi
       execFileFn: mockExec,
       nowFn: () => nowMs
     });
-    mgr.updatePolicy({ archiveDir: path.join(tmp, 'vault'), hostRetentionDays: 7, remoteTarget: 'gdrive', rcloneRemote: 'gdrive:' });
+    mgr.updatePolicy({ archiveDir: path.join(tmp, 'vault'), hostRetentionDays: 30, remoteTarget: 'gdrive', rcloneRemote: 'gdrive:' });
 
     const arch = (await mgr.createProjectArchive({ projectId: 'pgd', projectName: 'PGD', projectPath: projDir, confirmProjectName: 'PGD' })).archive;
-    nowMs += 8 * DAY_MS;
+    nowMs += 31 * DAY_MS;
     const tick = await mgr.runLifecycleTick({ nowMs });
     assert.equal(tick.offloaded.length, 0);
     assert.equal(tick.offloadErrors.length, 1);

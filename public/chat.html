@@ -92,7 +92,7 @@
           <button type="button" class="ui-mode-btn" data-ui-mode="easy" title="Giao diện đơn giản">✨ <span>Easy</span></button>
           <button type="button" class="ui-mode-btn active" data-ui-mode="advanced" title="Giao diện đầy đủ">🛠️ <span>Advanced</span></button>
         </div>
-        <button type="button" id="btn-chat-hdr-archives" class="btn btn-xs btn-ghost" title="Lưu trữ &amp; Thùng rác dự án (7 ngày Host → NAS/Drive)">🗄️ <span class="mob-hide-lbl">Lưu trữ</span></button>
+        <button type="button" id="btn-chat-hdr-archives" class="btn btn-xs btn-ghost" title="Lưu trữ dự án (30–90 ngày tùy chỉnh)">🗄️ <span class="mob-hide-lbl">Lưu trữ</span></button>
         <div id="chat-header-profile-switcher" class="chat-gh-switcher">
           <button type="button" id="btn-chat-header-profile-toggle" class="btn btn-xs btn-secondary chat-gh-dd-btn" aria-haspopup="true" aria-expanded="false" title="Chuyển Profile MCP Memory">
             <span>🧠</span><span id="chat-header-profile-name" class="chat-gh-dd-name">Profile</span><span>▾</span>
@@ -1333,20 +1333,24 @@
         <p class="small-text" style="margin:0;">Dự án: <strong id="sdel-proj-name">...</strong></p>
         <div class="small-text sdel-radio-desc" id="sdel-proj-path" style="word-break:break-all;"></div>
         <div class="sdel-mode-group">
-          <label class="sdel-radio-card is-selected" for="sdel-mode-unlink" data-sdel-mode="unlink_only">
-            <input id="sdel-mode-unlink" type="radio" name="sdel-mode" value="unlink_only" checked />
+          <label class="sdel-radio-card is-selected" for="sdel-mode-unlink" data-sdel-mode="archive_keep_folder">
+            <input id="sdel-mode-unlink" type="radio" name="sdel-mode" value="archive_keep_folder" checked />
             <div class="sdel-radio-text">
-              <strong>🔗 Chỉ gỡ khỏi TunLink</strong>
-              <span class="sdel-radio-desc">Giữ nguyên toàn bộ thư mục &amp; file trên ổ đĩa.</span>
+              <strong>🗄️ Chuyển về Lưu trữ (30–90 ngày) &amp; giữ thư mục trên đĩa</strong>
+              <span class="sdel-radio-desc">Gỡ khỏi danh sách TunLink, lưu bản backup trong mục Lưu trữ và giữ nguyên thư mục để bạn tự mở &amp; xóa tay nếu muốn.</span>
             </div>
           </label>
           <label class="sdel-radio-card is-danger" for="sdel-mode-archive" data-sdel-mode="archive_and_delete">
             <input id="sdel-mode-archive" type="radio" name="sdel-mode" value="archive_and_delete" />
             <div class="sdel-radio-text">
               <strong>🗜️ Nén backup &amp; xóa thư mục để giải phóng dung lượng</strong>
-              <span class="sdel-radio-desc">Loại cache build (<code>node_modules/</code>, <code>.venv/</code>, <code>dist/</code>), verify SHA-256 trước khi xóa, lưu 7 ngày trên Host → NAS/Drive.</span>
+              <span class="sdel-radio-desc">Loại cache build (<code>node_modules/</code>, <code>.venv/</code>, <code>dist/</code>), verify SHA-256 trước khi xóa, lưu 30–90 ngày trên Host → NAS/Drive.</span>
             </div>
           </label>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;margin-top:4px;">
+          <button type="button" id="btn-sdel-open-folder" class="btn btn-xs btn-secondary">📂 Mở thư mục dự án</button>
+          <span class="small-text hdr-sub">Nếu bạn xóa tay thư mục trên đĩa, tên dự án cũng tự biến mất khỏi TunLink.</span>
         </div>
         <div id="sdel-retention-wrap" class="hidden">
           <label class="cfg-field">
@@ -1376,7 +1380,7 @@
   <div id="project-archives-modal" class="chat-modal hidden" role="dialog" aria-modal="true" aria-label="Lưu trữ và Thùng rác dự án">
     <div class="chat-modal-card chat-modal-xl" style="max-width:920px;width:96vw;max-height:90vh;overflow:auto;">
       <div class="chat-modal-head">
-        <strong>🗄️ Lưu trữ &amp; Thùng rác dự án (Host 7 ngày → NAS / Google Drive)</strong>
+        <strong>🗄️ Lưu trữ dự án (30–90 ngày trên Host → NAS / Google Drive)</strong>
         <button type="button" id="btn-close-arch-modal" class="btn btn-xs btn-ghost">✕</button>
       </div>
       <div class="proj-modal-body">
@@ -1390,8 +1394,15 @@
           </div>
           <div class="arch-policy-grid mt-6">
             <label class="cfg-field"><span>Thư mục Vault trên Host (ưu tiên HDD)</span><input id="arch-policy-dir" type="text" placeholder="Tự chọn HDD/NAS hoặc data/project-archives" /></label>
-            <label class="cfg-field"><span>Số ngày giữ trên Host</span><input id="arch-policy-host-days" type="number" min="1" max="365" value="7" /></label>
-            <label class="cfg-field"><span>Đích tự offload sau 7 ngày</span>
+            <label class="cfg-field"><span>Số ngày giữ trên Host (30–90 ngày)</span>
+              <select id="arch-policy-host-days">
+                <option value="30" selected>30 ngày (Mặc định)</option>
+                <option value="45">45 ngày</option>
+                <option value="60">60 ngày</option>
+                <option value="90">90 ngày</option>
+              </select>
+            </label>
+            <label class="cfg-field"><span>Đích tự offload sau hạn giữ</span>
               <select id="arch-policy-target">
                 <option value="none">Chỉ lưu trên Host</option>
                 <option value="nas">TunLink NAS Volume</option>

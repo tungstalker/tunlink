@@ -79,3 +79,10 @@ export {
   callOpenAiEngineChat,
   redactAuthHeaders
 } from '../routing/index.mjs';
+
+export {
+  pruneProjectsWithMissingFolders,
+  dedupeAndPruneEmptyConversations,
+  detectRelatedProjectForConversation,
+  formatRelativeShortTime
+} from './chat-lifecycle-helpers.mjs';
