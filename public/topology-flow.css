@@ -349,6 +349,71 @@ html[data-theme="light"] .topo-edge-idle {
   to { stroke-dashoffset: 0; }
 }
 
+/* Swarm Shield Perimeter & Gateway Badge (60fps lightweight SVG) */
+.topo-shield-layer {
+  pointer-events: none;
+}
+
+.topo-shield-rect {
+  pointer-events: none;
+  shape-rendering: geometricPrecision;
+}
+
+.topo-shield-hit {
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.topo-shield-badge {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.topo-shield-badge text {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  user-select: none;
+}
+
+.topo-shield-tip-divider {
+  border-top: 1px solid rgba(148, 163, 184, 0.28);
+  margin: 7px 0 6px;
+}
+
+.topo-shield-tip-guards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 8px;
+  margin: 5px 0;
+  font-size: 11px;
+}
+
+.topo-shield-tip-guard {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+html[data-theme="light"] .topo-shield-tip-guard {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+.topo-shield-tip-events {
+  margin: 4px 0 0;
+  padding-left: 14px;
+  font-size: 11px;
+  color: var(--muted, #94a3b8);
+}
+
+.topo-shield-tip-events li {
+  margin: 2px 0;
+}
+
 @keyframes topoDashInbound {
   from { stroke-dashoffset: 0; }
   to { stroke-dashoffset: 34; }

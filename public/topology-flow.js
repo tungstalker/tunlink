@@ -1363,6 +1363,28 @@
     return computeRawEdgePath(fromNode, toNode, edge);
   }
 
+  function syncShieldPerimeter() {
+    const svgIdle = document.getElementById('topo-svg');
+    const shield = window.TunLinkTopoShield;
+    if (!svgIdle || !shield || typeof shield.computeLocalSwarmPerimeter !== 'function') return;
+    const nodeRects = state.nodes.map((n) => {
+      const r = getNodeRect(n);
+      return {
+        id: n.id,
+        kind: n.kind,
+        online: n.online !== false,
+        compactChild: Boolean(n.compactChild),
+        x: r.x,
+        y: r.y,
+        w: r.w,
+        h: r.h
+      };
+    });
+    const perimeter = shield.computeLocalSwarmPerimeter(nodeRects, { padX: 24, padY: 22 });
+    const shieldData = state.liveMatrix?.swarm_shield || state.meshData?.liveMatrix?.swarm_shield || null;
+    shield.renderShieldPerimeterSvg(svgIdle, perimeter, shieldData);
+  }
+
   function syncEdgePositions() {
     const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
     const bundledPaths = buildBundledEdgePaths(nodeMap);
@@ -1385,6 +1407,7 @@
       }
     }
     positionEdgeLabels(nodeMap);
+    syncShieldPerimeter();
   }
 
   function renderDOM() {
@@ -1774,12 +1797,17 @@
     const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
     const render = () => {
       const info = helpers.buildEdgeTooltipData(edge, nodeMap, Date.now());
+      const shield = window.TunLinkTopoShield;
+      const shieldData = state.liveMatrix?.swarm_shield || state.meshData?.liveMatrix?.swarm_shield || null;
+      const boundaryExtra = shield && typeof shield.isBoundaryCrossingEdge === 'function' && shield.isBoundaryCrossingEdge(edge)
+        ? `<div class="topo-shield-tip-divider"></div>${shield.buildShieldTooltipHtml(shieldData, { compact: true, routeTitle: info.route })}`
+        : '';
       tip.innerHTML = `
         <div class="topo-tip-head"><strong>${esc(info.route)}</strong><span class="topo-tip-pill">${esc(info.statusLabel)}</span></div>
         <div class="topo-tip-row"><span>Tác vụ:</span><strong>${esc(info.task)}</strong></div>
         <div class="topo-tip-row"><span>Engine / Model:</span><strong>${esc(info.engineModel)}</strong></div>
         <div class="topo-tip-row"><span>Thời gian:</span><strong>${esc(info.elapsedText)}</strong></div>
-        <div class="topo-tip-row"><span>Đích cuối:</span><strong>${esc(info.destination)}</strong></div>`;
+        <div class="topo-tip-row"><span>Đích cuối:</span><strong>${esc(info.destination)}</strong></div>${boundaryExtra}`;
       tip.classList.remove('hidden');
       positionHoverTip(tip, stage, clientX, clientY);
     };
@@ -1827,6 +1855,19 @@
     state.hoverTip = { nodeId, clientX, clientY };
     tip.innerHTML = buildTelemetryHoverHtml(node);
     tip.classList.remove('hidden');
+    positionHoverTip(tip, stage, clientX, clientY);
+  }
+
+  function showShieldHoverTip(clientX, clientY) {
+    stopHoverTick();
+    const tip = document.getElementById('topo-hover-tip');
+    const stage = document.getElementById('topo-stage');
+    const shield = window.TunLinkTopoShield;
+    if (!tip || !stage || !shield) return;
+    const shieldData = state.liveMatrix?.swarm_shield || state.meshData?.liveMatrix?.swarm_shield || null;
+    tip.innerHTML = shield.buildShieldTooltipHtml(shieldData, {});
+    tip.classList.remove('hidden');
+    state.hoverTip = { shield: true, clientX, clientY };
     positionHoverTip(tip, stage, clientX, clientY);
   }
 
@@ -2471,9 +2512,17 @@
         return;
       }
 
+      const hoverShieldBadgeEl = e.target.closest('[data-topo-shield-badge="1"]');
+      const hoverShieldEl = e.target.closest('[data-topo-shield="1"]');
       const hoverNodeEl = e.target.closest('.topo-node[data-topo-node-id]');
       const hoverEdgeEl = e.target.closest('.topo-edge-hit[data-edge-id], .topo-edge-group[data-edge-id]');
-      if (hoverNodeEl && !e.target.closest('#topo-inspector')) {
+      if (hoverShieldBadgeEl && !e.target.closest('#topo-inspector')) {
+        if (state.hoverNodeId) {
+          state.hoverNodeId = '';
+          applyTopologyFocusHighlight();
+        }
+        showShieldHoverTip(e.clientX, e.clientY);
+      } else if (hoverNodeEl && !e.target.closest('#topo-inspector')) {
         const nextHoverId = hoverNodeEl.dataset.topoNodeId;
         if (state.hoverNodeId !== nextHoverId) {
           state.hoverNodeId = nextHoverId;
@@ -2486,6 +2535,12 @@
           applyTopologyFocusHighlight();
         }
         showEdgeHoverTip(hoverEdgeEl.getAttribute('data-edge-id'), e.clientX, e.clientY);
+      } else if (hoverShieldEl && !e.target.closest('#topo-inspector')) {
+        if (state.hoverNodeId) {
+          state.hoverNodeId = '';
+          applyTopologyFocusHighlight();
+        }
+        showShieldHoverTip(e.clientX, e.clientY);
       } else {
         if (state.hoverNodeId) {
           state.hoverNodeId = '';

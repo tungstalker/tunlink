@@ -17,7 +17,12 @@ import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
 import { EphemeralArchLinkManager, resolvePublicArchBaseUrl } from './arch-link.mjs';
 import { dispatchModularRoutes, handleMacosVncBridgeUpgrade, handleMobileRunnerStudioUpgrade } from './routes/index.mjs';
-import { createMacEngineLifecycleManager, probeNodeFactSheet } from './runtime/index.mjs';
+import {
+  createMacEngineLifecycleManager,
+  probeNodeFactSheet,
+  guardBoundaryPayload,
+  getSwarmShieldTelemetry
+} from './runtime/index.mjs';
 import { createRemoteEngineRegistry, createEngineOpQueue, createMobileRunnerAdapter } from './engines/index.mjs';
 import {
   buildOpenAiChatPayload,
@@ -591,7 +596,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.369';
+let APP_VERSION = '5.25.370';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -2049,6 +2054,22 @@ const bridge = new BridgeManager({
 // Call External API locally first; if none configured or all local keys fail/exhaust, seamlessly proxy via any online Trusted Peer sharing API!
 async function callMeshExternalApi({ messages = [], prompt = '', imageParts = [], model = '', providerId = '', preferredProvider = '', workerNodeId = '', targetNodeId = '', signal = null } = {}) {
   const effectiveWorkerId = workerNodeId || config.nodeId;
+  const shieldRes = guardBoundaryPayload({
+    boundary: 'cloud-api',
+    prompt,
+    messages,
+    taskId: `cloud-api:${effectiveWorkerId}:${providerId || preferredProvider || 'auto'}`,
+    maxRunsPerHour: 300,
+    checkLoop: true
+  });
+  if (!shieldRes.ok) {
+    const err = new Error(`[Swarm Shield] ${shieldRes.reason}`);
+    err.code = shieldRes.code || 'SHIELD_BLOCKED';
+    err.statusCode = shieldRes.guard === 'loop' ? 429 : 403;
+    throw err;
+  }
+  prompt = shieldRes.prompt;
+  messages = shieldRes.messages;
   const localState = aiPool.getPublicState();
   const tryRemotePeer = async (peerNode) => {
     const peerCfg = config.trustedPeers?.[peerNode.nodeId];
@@ -5699,19 +5720,23 @@ async function buildCanonicalLiveMatrix(nodes = [], ecosystemState = null, { req
   const activeSwarmId = getActiveSwarmId(config);
   const resolvedHostId = String(hostNodeId || resolveSwarmHostNodeId(config, activeSwarmId, nodes) || '').trim();
   const applyTopology = (mat) => {
+    const shieldNodes = Array.isArray(nodes) && nodes.length ? nodes : (Array.isArray(mat?.nodes) ? mat.nodes : []);
+    const swarmShield = getSwarmShieldTelemetry({ nodes: shieldNodes, recentLimit: 5 });
     const topo = buildCanonicalTopologyPayload({
       nodes: Array.isArray(mat?.nodes) ? mat.nodes : [],
       flows: Array.isArray(mat?.flows) ? mat.flows : [],
       activeJobs: Array.isArray(mat?.activeJobs) ? mat.activeJobs : [],
       orchestratorNodeId: resolvedHostId || config.nodeId,
-      aliasStore: nodeAliasStore
+      aliasStore: nodeAliasStore,
+      swarmShield
     });
     return {
       ...mat,
       nodes: topo.nodes,
       edges: topo.edges,
       orchestrator_node_id: topo.orchestrator_node_id,
-      aliases: nodeAliasStore.getAll()
+      aliases: nodeAliasStore.getAll(),
+      swarm_shield: swarmShield
     };
   };
   if (isProxyReq || !resolvedHostId || resolvedHostId === config.nodeId) {
@@ -9695,13 +9720,27 @@ async function handleRequestInner(req, res) {
           res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
           return res.end(JSON.stringify(err.body));
         }
+        const taskShield = guardBoundaryPayload({
+          boundary: 'world-api-task',
+          prompt: instruction,
+          paths: body.projectPath ? [body.projectPath] : [],
+          taskId: `world-task:${extKey.id}`,
+          maxRunsPerHour: 120,
+          checkLoop: true
+        });
+        if (!taskShield.ok) {
+          const st = taskShield.guard === 'loop' ? 429 : 403;
+          const err = buildOpenAiError(st, `[Swarm Shield] ${taskShield.reason}`, taskShield.guard === 'loop' ? 'rate_limit_error' : 'permission_error', taskShield.code || 'SHIELD_BLOCKED');
+          res.writeHead(err.status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          return res.end(JSON.stringify(err.body));
+        }
         const inbound = profileSettingsStore.resolveExternalInboundProfile({
           source: 'world-api',
           keyProfile: extKey.memoryProfile || '',
           lockKeyProfile: Boolean(extKey.lockMemoryProfile)
         });
         const job = await swarm.submitChatRequest({
-          text: instruction,
+          text: taskShield.prompt,
           mode: body.mode === 'direct' ? 'direct' : 'swarm',
           swarmId: extKey.swarmId || getActiveSwarmId(config),
           sender: `API:${extKey.name}`,

@@ -199,6 +199,7 @@ export function buildCanonicalTopologyPayload({
   activeJobs = [],
   orchestratorNodeId = '',
   aliasStore = null,
+  swarmShield = null,
   nowMs = Date.now(),
   graceMs = TOPOLOGY_EDGE_GRACE_MS,
   ttlMs = TOPOLOGY_EDGE_ACTIVE_TTL_MS
@@ -265,6 +266,7 @@ export function buildCanonicalTopologyPayload({
     orchestrator_node_id: orchId,
     generated_at: new Date(nowMs).toISOString(),
     nodes: normalizedNodes,
-    edges: [...edgeMap.values()]
+    edges: [...edgeMap.values()],
+    ...(swarmShield ? { swarm_shield: swarmShield } : {})
   };
 }

@@ -13,6 +13,7 @@ import { classifyRoutingTier } from './autonomous-router.mjs';
 import { extractPromptPreview } from './activity-matrix.mjs';
 import { buildOpenAiLoopBreakResponse } from './swarm-loop-breaker.mjs';
 import { resolveNodeNumCtx, computeEffectiveSwarmContext, EXTERNAL_INBOUND_PROFILE_SLUG } from './routing/index.mjs';
+import { guardBoundaryPayload } from './runtime/index.mjs';
 
 const INTERNAL_MEDIA_URL_RE = /(^file:\/\/|\/api\/chat\/attachments\/|\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|[^/:]+\.local)(?::\d+)?(?:\/|$))/i;
 
@@ -1807,6 +1808,22 @@ export class ExternalApiManager {
     const defaultModel = key.scopeType === 'swarm' ? 'swarm/auto' : 'auto';
     const requestedModel = String(body?.model || defaultModel).trim() || defaultModel;
     const isStream = Boolean(body?.stream);
+    const shieldRes = guardBoundaryPayload({
+      boundary: 'world-api',
+      messages: sanitizedMessages,
+      taskId: `world-api:${key?.id || 'anon'}:${requestedModel}`,
+      maxRunsPerHour: Math.max(120, Number(key?.rateLimitPerMin || 60) * 60),
+      checkLoop: true
+    });
+    if (!shieldRes.ok) {
+      const status = shieldRes.guard === 'loop' ? 429 : 403;
+      const errType = shieldRes.guard === 'loop' ? 'rate_limit_error' : 'permission_error';
+      const err = buildOpenAiError(status, `[Swarm Shield] ${shieldRes.reason}`, errType, shieldRes.code || 'SHIELD_BLOCKED');
+      this.recordUsage(key, { model: requestedModel, promptTokens: 0, status, ok: false, clientIp, userAgent, error: err.body.error.message });
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify(err.body));
+    }
+    const guardedMessages = Array.isArray(shieldRes.messages) ? shieldRes.messages : sanitizedMessages;
     const activeNumCtx = (() => {
       const nodeList = Array.isArray(deps?.linkedNodes) ? deps.linkedNodes : [];
       const maxNodeCtx = nodeList.reduce((max, n) => Math.max(
@@ -1824,9 +1841,9 @@ export class ExternalApiManager {
       return maxNodeCtx || Number(deps?.config?.ollamaNumCtx) || 0;
     })();
     const compressed = body?.skipCompression === true
-      ? { messages: sanitizedMessages, originalTokens: estimateMessagesTokens(sanitizedMessages), compressedTokens: estimateMessagesTokens(sanitizedMessages), tokensSaved: 0 }
-      : compressMessages(sanitizedMessages, { activeNumCtx });
-    const messages = compressed.messages.length > 0 ? compressed.messages : sanitizedMessages;
+      ? { messages: guardedMessages, originalTokens: estimateMessagesTokens(guardedMessages), compressedTokens: estimateMessagesTokens(guardedMessages), tokensSaved: 0 }
+      : compressMessages(guardedMessages, { activeNumCtx });
+    const messages = compressed.messages.length > 0 ? compressed.messages : guardedMessages;
     const promptTokensEst = estimateMessagesTokens(messages);
 
     const lastUserMsg = [...messages].reverse().find((m) => String(m?.role || '').toLowerCase() === 'user');

@@ -22,6 +22,7 @@ import {
   OfficialAttestationVerifier,
   compareSemver
 } from './alliance-attestation.mjs';
+import { guardBoundaryPayload } from './runtime/index.mjs';
 
 export const ALLIANCE_STATE_FILENAME = 'swarm-alliance.state.json';
 
@@ -1533,6 +1534,22 @@ export class SwarmAllianceManager {
       ? (activeGroup.name || 'Nhóm bạn')
       : (this.state.peers?.[reqPayload.requesterAddress]?.nodeName || body.requesterName || reqPayload.requesterAddress.slice(0, 14));
     const flowSource = isPrivateGroup ? 'friend-group' : 'alliance';
+    const inboundShield = guardBoundaryPayload({
+      boundary: isPrivateGroup ? 'friend-group-in' : 'alliance-in',
+      prompt: String(prompt),
+      systemPrompt: String(systemPrompt || ''),
+      taskId: `${isPrivateGroup ? 'group' : 'alliance'}-in:${reqPayload.requesterAddress}`,
+      maxRunsPerHour: 180,
+      checkLoop: true
+    });
+    if (!inboundShield.ok) {
+      return {
+        status: inboundShield.guard === 'loop' ? 429 : 403,
+        body: { ok: false, code: inboundShield.code || 'SHIELD_BLOCKED', error: `[Swarm Shield] ${inboundShield.reason}` }
+      };
+    }
+    const safeInboundPrompt = inboundShield.prompt;
+    const safeInboundSystemPrompt = inboundShield.systemPrompt;
     const inbound = this.resolveInboundProfile
       ? this.resolveInboundProfile({ source: flowSource })
       : {
@@ -1555,10 +1572,10 @@ export class SwarmAllianceManager {
     });
     try {
       const messages = [];
-      if (systemPrompt && String(systemPrompt).trim()) {
-        messages.push({ role: 'system', content: String(systemPrompt).trim().slice(0, 4000) });
+      if (safeInboundSystemPrompt && String(safeInboundSystemPrompt).trim()) {
+        messages.push({ role: 'system', content: String(safeInboundSystemPrompt).trim().slice(0, 4000) });
       }
-      messages.push({ role: 'user', content: String(prompt).slice(0, 24000) });
+      messages.push({ role: 'user', content: String(safeInboundPrompt).slice(0, 24000) });
 
       let output = '';
       let promptTokens = estimateTokens(messages.map((m) => m.content).join('\n'));
@@ -1590,7 +1607,7 @@ export class SwarmAllianceManager {
         }
         const aiRes = await this.callExternalApi({
           messages,
-          prompt: String(prompt),
+          prompt: String(safeInboundPrompt),
           providerId: policyCheck.resolvedProviderId,
           model: usedModel,
           memoryProfile: inbound.profileId,
@@ -1607,7 +1624,7 @@ export class SwarmAllianceManager {
         }
         const cliRes = await this.runCliEngine({
           engine: usedEngine,
-          prompt: String(prompt),
+          prompt: String(safeInboundPrompt),
           model: usedModel
         });
         output = typeof cliRes === 'string' ? cliRes : String(cliRes?.output || cliRes?.content || '');
@@ -2083,13 +2100,30 @@ export class SwarmAllianceManager {
         error: '🛡️ Bảo mật nội bộ: Ảnh/video chat không bao giờ được gửi ra Liên minh hoặc Nhóm bạn.'
       };
     }
-    const cleanPrompt = stripMediaPayloadsForAlliance(String(prompt || '').trim());
-    const cleanSystemPrompt = stripMediaPayloadsForAlliance(String(systemPrompt || ''));
-    if (!cleanPrompt) {
+    const rawCleanPrompt = stripMediaPayloadsForAlliance(String(prompt || '').trim());
+    const rawCleanSystemPrompt = stripMediaPayloadsForAlliance(String(systemPrompt || ''));
+    if (!rawCleanPrompt) {
       return { ok: false, code: 'EMPTY_PROMPT', error: 'Vui lòng nhập yêu cầu cần Liên minh hỗ trợ.' };
     }
-
     const cleanGroupId = String(groupId || '').trim();
+    const outboundShield = guardBoundaryPayload({
+      boundary: cleanGroupId ? 'friend-group-out' : 'alliance-out',
+      prompt: rawCleanPrompt,
+      systemPrompt: rawCleanSystemPrompt,
+      paths: projectPath ? [projectPath] : [],
+      taskId: `${cleanGroupId ? 'group' : 'alliance'}-out:${cleanGroupId || 'global'}`,
+      maxRunsPerHour: 180,
+      checkLoop: true
+    });
+    if (!outboundShield.ok) {
+      return {
+        ok: false,
+        code: outboundShield.code || 'SHIELD_BLOCKED',
+        error: `[Swarm Shield] ${outboundShield.reason}`
+      };
+    }
+    const cleanPrompt = outboundShield.prompt;
+    const cleanSystemPrompt = outboundShield.systemPrompt;
     let activeGroup = null;
     let signedAtt = null;
 

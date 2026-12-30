@@ -49,3 +49,10 @@ export {
   parseListeningServices,
   auditListeningBinds
 } from './swarm-shield.mjs';
+
+export {
+  SHIELD_ACTIVE_GUARDS,
+  collectUnsafeBindsFromNodes,
+  getSwarmShieldTelemetry,
+  guardBoundaryPayload
+} from './swarm-shield-telemetry.mjs';
