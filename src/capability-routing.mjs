@@ -8,7 +8,7 @@
 // Env switches:
 //   TUNLINK_CAPABILITY_ROUTING=0   -> fall back to the legacy "sort by VRAM" order
 
-import { parseModelContextLimit, inferMaxContext } from './routing/index.mjs';
+import { parseModelContextLimit, inferMaxContext, getNodeActiveLoad, rankEqualTierWithLoadBalance } from './routing/index.mjs';
 
 export { parseModelContextLimit };
 
@@ -52,7 +52,7 @@ export function getVisionModelsForNode(node = {}) {
 }
 const CODER_MODEL_RE = /(coder|codestral|devstral|starcoder|codellama|deepseek-coder|qwen2\.5-coder|qwen3-coder|qwen4|35b)/i;
 const REASON_MODEL_RE = /(r1|qwq|think|reason|deepseek-r1|qwen4|qwen3|phi4|llama3\.3|qwen2\.5|gemma3|mistral|70b|72b|35b|32b|27b|24b|14b)/i;
-const FAST_MODEL_RE = /(mini|flash|small|lite|(^|[:\-_])(?:0\.5|1|1\.5|2|3|4|7|8|9)b\b)/i;
+const FAST_MODEL_RE = /(\b(?:mini|flash|small|lite)\b|(^|[:\-_])(?:0\.5|1|1\.5|2|3|4|7|8|9)b\b)/i;
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -385,6 +385,12 @@ export function scoreNodeForCapabilityTask(cap, {
     reasons.push(`vram_free ${vramFree}GB < ${vramNeeded}GB`);
   }
 
+  const activeLoad = getNodeActiveLoad(cap.node || {});
+  if (activeLoad.active > 0) {
+    score -= Math.min(40, activeLoad.active * 12);
+    reasons.push(`active_slots=${activeLoad.active}/${activeLoad.maxConcurrency}`);
+  }
+
   const reqTier = String(requiredModelTier || '').trim().toLowerCase();
   const tierMismatch = reqTier === 'full' && (cap.activeModelTier === 'light' || cap.activeModelTier === 'cpu-only');
   if (tierMismatch) {
@@ -415,7 +421,9 @@ export function rankNodesForTask(nodes = [], {
   requireLocal = false,
   excludeNodeIds = [],
   breakers = null,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  balanceEqualTier = true,
+  advanceCursor = false
 } = {}) {
   const cat = category || classifyRoutingCategory(instruction);
   const excluded = excludeNodeIds instanceof Set
@@ -457,11 +465,17 @@ export function rankNodesForTask(nodes = [], {
     });
   }
   ranked.sort((a, b) => b.score - a.score || b.tierRank - a.tierRank || b.vramGb - a.vramGb);
-  return ranked;
+  return balanceEqualTier === false
+    ? ranked
+    : rankEqualTierWithLoadBalance(ranked, {
+        poolKey: `cap:${cat}`,
+        scoreTolerance: 8,
+        advanceCursor: Boolean(advanceCursor)
+      });
 }
 
 export function selectCapabilityRoute(nodes = [], options = {}) {
-  const ranked = rankNodesForTask(nodes, options);
+  const ranked = rankNodesForTask(nodes, { ...options, advanceCursor: options.advanceCursor !== false });
   return ranked[0] || null;
 }
 

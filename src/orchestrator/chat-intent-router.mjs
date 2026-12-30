@@ -2,7 +2,7 @@
  * Chat Intent Router & Orchestrator Brain Lead Selector.
  * Layer 2 `orchestrator` domain: zero npm deps.
  */
-import { evaluateForceDelegateGuard } from '../routing/index.mjs';
+import { evaluateForceDelegateGuard, getNodeActiveLoad, pickLeastBusyBalancedNode } from '../routing/index.mjs';
 
 const BLOCKED_HOST_STATES = new Set(['GAMING', 'HEAVY_GPU']);
 
@@ -194,13 +194,15 @@ export function resolvePreferredBrainLead({
   }
   const nodes = Array.isArray(roster) ? roster : [];
 
-  // 1. Prefer the currently selected Orchestrator Brain if online & unblocked
+  // 1. Prefer the currently selected Orchestrator Brain if online & unblocked (unless busy in auto mode)
   if (orchestratorBrain && orchestratorBrain.node_id) {
     const brainNode = nodes.find((r) => r && r.nodeId === orchestratorBrain.node_id && r.online !== false);
     const hostState = String(brainNode?.hostSensor?.host_state || brainNode?.host_state || 'IDLE').toUpperCase();
     const blocked = BLOCKED_HOST_STATES.has(hostState);
     const visionOk = !needsVision || VISION_NAME_RE.test(String(orchestratorBrain.model || '')) || nodeHasVisionModel(brainNode);
-    if (brainNode && !blocked && visionOk) {
+    const brainBusy = brainNode ? getNodeActiveLoad(brainNode).active > 0 : false;
+    const isManualBrain = String(orchestratorBrain.mode || 'auto').toLowerCase() === 'manual';
+    if (brainNode && !blocked && visionOk && !(brainBusy && !isManualBrain)) {
       const resolved = resolveEngineForNodeModel(brainNode, orchestratorBrain.engine, orchestratorBrain.model);
       if (resolved) {
         const display = orchestratorBrain.display_name || brainNode.nodeName || brainNode.nodeId;
@@ -239,7 +241,11 @@ export function resolvePreferredBrainLead({
   }
 
   candidates.sort((a, b) => b.score - a.score);
-  const best = candidates[0];
+  const best = pickLeastBusyBalancedNode(candidates, {
+    poolKey: needsVision ? 'brain-lead:vision' : 'brain-lead',
+    scoreTolerance: 8,
+    advanceCursor: true
+  }) || candidates[0];
   const fallbackNote = orchestratorBrain?.node_id
     ? `🧠 Não điều phối tạm offline → dùng model mạnh nhất online (${best.node.nodeName} • ${best.model})`
     : `🧠 Tự chọn model mạnh nhất online (${best.node.nodeName} • ${best.model})`;

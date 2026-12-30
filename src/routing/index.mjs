@@ -16,3 +16,4 @@ export * from './image-gen-intent-guard.mjs';
 export * from './force-delegate-guard.mjs';
 export * from './profile-workspace.mjs';
 export * from './smart-project-resolver.mjs';
+export * from './node-load-balancer.mjs';

@@ -31,7 +31,8 @@ import {
   shouldTriggerImageGenIntent,
   shouldRouteVideoGenComfyBeforeStudio,
   isExplicitDesignStudioPrompt,
-  selectBestComfyMediaWorker
+  selectBestComfyMediaWorker,
+  rankEqualTierWithLoadBalance
 } from './routing/index.mjs';
 export { isLocalAiFailureOrInadequate };
 
@@ -814,9 +815,16 @@ function selectSmartComputeStrategyCore({
         breakers
       })
     : [];
-  const ollamaNodes = capabilityRankedLocal.length > 0
+  const baseLocalOrder = capabilityRankedLocal.length > 0
     ? capabilityRankedLocal
-    : [...localCandidates].sort((a, b) => (estimateLocalTierScore(b) - estimateLocalTierScore(a)) || ((b.vramGb || 0) - (a.vramGb || 0)));
+    : [...localCandidates]
+        .map((node) => ({ node, score: estimateLocalTierScore(node) }))
+        .sort((a, b) => (b.score - a.score) || ((b.node.vramGb || 0) - (a.node.vramGb || 0)));
+  const ollamaNodes = rankEqualTierWithLoadBalance(baseLocalOrder, {
+    poolKey: `auto-local:${effectiveCategory || 'general'}`,
+    scoreTolerance: 8,
+    advanceCursor: true
+  }).map((entry) => entry?.node || entry);
   const cliNodes = desktopNodes.filter((r) => (r.clis?.length || 0) > 0);
   const selfNode = desktopNodes.find((r) => r.isSelf) || desktopNodes[0] || roster[0];
   const strataProviders = activeApis.filter((p) => p.provider === 'strata');

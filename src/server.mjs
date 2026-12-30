@@ -609,7 +609,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.385';
+let APP_VERSION = '5.25.386';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -31849,7 +31849,11 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
         }
 
         if (!tunnelOk) {
-          throw new Error(tunnel.getState().lastError || 'Cloudflare Tunnel bị treo hoặc không kết nối được sau khi cập nhật.');
+          // Do NOT roll back a healthy HTTP server just because Cloudflare Tunnel reconnected slowly
+          // (rapid restarts trigger Cloudflare rate-limits and infinite detached-HEAD rollback loops).
+          const tWarn = tunnel.getState().lastError || 'tunnel-slow-reconnect';
+          console.warn(`[TunLink Updater] ⚠️ Server HTTP khỏe nhưng Cloudflare Tunnel chậm kết nối (${tWarn}) — giữ nguyên bản mới và để Tunnel tự hồi phục nền (không rollback).`);
+          tx.tunnelWarning = tWarn;
         }
       }
 

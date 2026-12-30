@@ -463,10 +463,37 @@ export class AutoUpdater {
       hostSourceName: null,
       hostMirror: getHostUpdateManifest(this.dataDir),
       hostAheadUnpushed: null,
+      consecutiveFailures: 0,
+      cooldownUntil: null,
       status: 'idle', // idle | checking | up-to-date | update-available | updating | rolling-back | restarting | dirty | unsupported | error
       lastCheckedAt: null,
       lastError: null
     };
+    this._consecutiveApplyFailures = 0;
+    this._applyCooldownUntilMs = 0;
+    this._lastFailureReason = '';
+  }
+
+  _recordApplyFailure(reason = '', { baseCooldownMs = 120_000, maxCooldownMs = 30 * 60 * 1000 } = {}) {
+    const cleanReason = String(reason || 'Lỗi cập nhật không xác định').slice(0, 220);
+    this._consecutiveApplyFailures = (this._consecutiveApplyFailures || 0) + 1;
+    const delayMs = Math.min(maxCooldownMs, baseCooldownMs * Math.pow(2, Math.min(this._consecutiveApplyFailures - 1, 4)));
+    this._applyCooldownUntilMs = Date.now() + delayMs;
+    this._lastFailureReason = cleanReason;
+    this.state.consecutiveFailures = this._consecutiveApplyFailures;
+    this.state.cooldownUntil = new Date(this._applyCooldownUntilMs).toISOString();
+    const waitMin = Math.max(1, Math.round(delayMs / 60_000));
+    this.state.lastError = `${cleanReason} (tạm lùi thử lại sau ~${waitMin} phút, lần lỗi #${this._consecutiveApplyFailures})`;
+    console.warn(`[TunLink Updater] ⏳ Dừng lặp cập nhật: ${this.state.lastError}`);
+    return { delayMs, cooldownUntil: this._applyCooldownUntilMs };
+  }
+
+  _resetApplyFailures() {
+    this._consecutiveApplyFailures = 0;
+    this._applyCooldownUntilMs = 0;
+    this._lastFailureReason = '';
+    this.state.consecutiveFailures = 0;
+    this.state.cooldownUntil = null;
   }
 
   async _findGit() {
@@ -623,6 +650,11 @@ export class AutoUpdater {
   _isHostMandatoryAutoUpdate() {
     if (process.env.TUNLINK_DISABLE_AUTOUPDATE === '1') return false;
     if (this._isPublisherSourceMachine()) return false;
+    const cfg = typeof this.getConfig === 'function' ? (this.getConfig() || {}) : {};
+    // Do NOT force-bypass autoUpdate pause when Host is explicitly pinned after a rollback incident
+    if (cfg.pinnedVersion?.sha) return false;
+    const incident = readSystemIncident(this.dataDir);
+    if (incident && !incident.dismissed && incident.blockedFailedSha) return false;
     try {
       return Boolean(this.isSwarmHost?.());
     } catch {
@@ -712,12 +744,13 @@ export class AutoUpdater {
         allowWhenAutoUpdateDisabled: hostMandatory
       })
         .then((res) => {
+          if (res?.skippedCooldown) return;
           if (res?.state?.status === 'error' || res?.ok === false) {
-            this._retryAtMs = Date.now() + 90_000;
+            this._retryAtMs = Math.max(this._applyCooldownUntilMs || 0, Date.now() + 90_000);
           }
         })
         .catch(() => {
-          this._retryAtMs = Date.now() + 90_000;
+          this._retryAtMs = Math.max(this._applyCooldownUntilMs || 0, Date.now() + 90_000);
         });
     }, 60 * 1000);
     if (typeof this.timer.unref === 'function') this.timer.unref();
@@ -2014,6 +2047,7 @@ export class AutoUpdater {
       this.pendingApply = false;
 
       console.log(`[TunLink Updater] Đã cập nhật lên commit ${newHead.stdout} (nguồn: ${this.state.updateSource})! Đang khởi động lại TunLink...`);
+      this._resetApplyFailures();
       if (!skipRestart) {
         let changedFiles = [];
         try {
@@ -2035,12 +2069,23 @@ export class AutoUpdater {
       };
     } catch (err) {
       this.state.status = 'error';
-      this.state.lastError = (err.stderr || err.message || 'Lỗi git pull').slice(0, 240);
+      const rawErr = (err.stderr || err.message || 'Lỗi git pull').slice(0, 240);
+      this._recordApplyFailure(rawErr);
       return { ok: false, error: this.state.lastError };
     }
   }
 
   async checkAndMaybeUpdate({ forceApply = false, trigger = 'manual', skipRestart = false, allowWhenAutoUpdateDisabled = false } = {}) {
+    if (!forceApply && this._applyCooldownUntilMs > Date.now()) {
+      return {
+        ok: false,
+        updated: false,
+        skippedCooldown: true,
+        cooldownUntil: new Date(this._applyCooldownUntilMs).toISOString(),
+        error: this.state.lastError || 'Đang trong thời gian cooldown chống lặp cập nhật.',
+        state: this.getState()
+      };
+    }
     const info = await this.checkForUpdates();
     if (!forceApply && this._isPublisherSourceMachine()) {
       return { ok: true, updated: false, skippedPublisher: true, state: info };
@@ -2103,6 +2148,9 @@ export class AutoUpdater {
     }
     console.log(`[TunLink Updater] Phát hiện bản mới từ GitHub (+${info.behindCount} commit, trigger=${trigger}): ${info.latestMessage || ''}`);
     const applyRes = await this.applyUpdateNow({ forceApply, skipRestart });
+    if (!forceApply && !applyRes.ok && (applyRes.skippedBlockedSha || applyRes.blockedGitState || applyRes.blockedSyntax || this.state.status === 'dirty')) {
+      this._recordApplyFailure(applyRes.error || this.state.lastError || 'Update bị chặn lặp');
+    }
     return { ...applyRes, updated: Boolean(applyRes.ok), state: this.getState() };
   }
 
