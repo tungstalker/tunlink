@@ -1242,20 +1242,6 @@
   }
 
   function positionEdgeLabels(nodeMap) {
-    const portsHelper = window.TunLinkTopoPorts;
-    if (portsHelper && typeof portsHelper.computeNonCrossingPortMap === 'function') {
-      const rectMap = new Map();
-      nodeMap.forEach((n, id) => rectMap.set(id, getNodeRect(n)));
-      const pMap = portsHelper.computeNonCrossingPortMap(state.edges, rectMap, { minSpacing: 14, maxSpacing: 16 });
-      for (const ed of state.edges) {
-        if (out.has(ed.id)) continue;
-        const fp = pMap.getPort(ed.id, 'from');
-        const tp = pMap.getPort(ed.id, 'to');
-        if (fp && tp && typeof portsHelper.buildNearestEdgeOrthogonalPath === 'function') {
-          out.set(ed.id, portsHelper.buildNearestEdgeOrthogonalPath(fp, tp, { laneOffset: ed.laneOffset || 0, radius: 8 }));
-        }
-      }
-    }
     const router = window.TunLinkTopoRouter;
     if (!router || typeof router.placeEdgeLabelAvoidingObstacles !== 'function') return;
     const allNodeRects = [];

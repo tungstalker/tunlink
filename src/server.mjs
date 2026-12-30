@@ -612,7 +612,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.393';
+let APP_VERSION = '5.25.394';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -5313,17 +5313,30 @@ async function forwardExternalV1ToNode(targetNodeId, { req, res, v1Path, search 
     if (req.headers.authorization) wsHeaders.Authorization = req.headers.authorization;
     if (req.headers['x-api-key']) wsHeaders['X-API-Key'] = req.headers['x-api-key'];
     if (req.headers['api-key']) wsHeaders['api-key'] = req.headers['api-key'];
-    const wsRes = await agentTunnel.fetchLike(targetNodeId, `${v1Path}${search}`, {
-      method: req.method,
-      headers: wsHeaders,
-      body: rawBody
-    });
-    const wsText = await wsRes.text();
-    res.writeHead(wsRes.status || 200, {
-      'Content-Type': wsRes.headers?.get?.('content-type') || 'application/json; charset=utf-8',
-      'Access-Control-Allow-Origin': '*'
-    });
-    res.end(wsText);
+    try {
+      const wsRes = await agentTunnel.fetchLike(targetNodeId, `${v1Path}${search}`, {
+        method: req.method,
+        headers: wsHeaders,
+        body: rawBody
+      });
+      const wsText = await wsRes.text();
+      if (!res.headersSent && !res.writableEnded) {
+        res.writeHead(wsRes.status || 200, {
+          'Content-Type': wsRes.headers?.get?.('content-type') || 'application/json; charset=utf-8',
+          'Access-Control-Allow-Origin': '*'
+        });
+        res.end(wsText);
+      }
+    } catch (wsErr) {
+      if (!res.headersSent && !res.writableEnded) {
+        sendJson(res, 503, {
+          ok: false,
+          code: 'PEER_TUNNEL_UNAVAILABLE',
+          retryable: true,
+          error: wsErr?.message || 'Kết nối tunnel tới máy đích tạm gián đoạn.'
+        });
+      }
+    }
     return true;
   }
 
@@ -9464,19 +9477,36 @@ async function handleRequestInner(req, res) {
             ...(originNodeHdr ? { 'x-tunlink-origin-node': String(originNodeHdr).trim() } : {}),
             ...(extraHeaders || {})
           };
-          const wsRes = await agentTunnel.fetchLike(targetNodeId, `${slotMatch.restPath}${url.search || ''}`, {
-            method: req.method,
-            headers: wsHeaders,
-            body: rawBody
-          });
-          const wsText = await wsRes.text();
-          if (req.method === 'POST' && slotMatch.restPath === '/api/config') {
-            setTimeout(() => discovery.pollTrustedPeers().catch(() => {}), 250);
+          try {
+            const wsRes = await agentTunnel.fetchLike(targetNodeId, `${slotMatch.restPath}${url.search || ''}`, {
+              method: req.method,
+              headers: wsHeaders,
+              body: rawBody
+            });
+            const wsText = await wsRes.text();
+            if (req.method === 'POST' && slotMatch.restPath === '/api/config') {
+              setTimeout(() => discovery.pollTrustedPeers().catch(() => {}), 250);
+            }
+            if (!res.headersSent && !res.writableEnded) {
+              res.writeHead(wsRes.status || 200, {
+                'Content-Type': wsRes.headers?.get?.('content-type') || 'application/json; charset=utf-8'
+              });
+              return res.end(wsText);
+            }
+            return;
+          } catch (wsErr) {
+            if (!res.headersSent && !res.writableEnded) {
+              return sendJson(res, 503, {
+                ok: false,
+                code: 'PEER_TUNNEL_UNAVAILABLE',
+                retryable: true,
+                slot: slotMatch.slot,
+                nodeId: targetNodeId,
+                error: wsErr?.message || `Kết nối tunnel tới máy #${slotMatch.slot} tạm gián đoạn.`
+              });
+            }
+            return;
           }
-          res.writeHead(wsRes.status || 200, {
-            'Content-Type': wsRes.headers?.get?.('content-type') || 'application/json; charset=utf-8'
-          });
-          return res.end(wsText);
         }
 
         await proxyPeerSlotRequest({
@@ -27743,7 +27773,20 @@ async function handleRequestInner(req, res) {
             ...(typeof body.temperature === 'number' && Number.isFinite(body.temperature) ? { temperature: body.temperature } : {})
           });
         } catch (askErr) {
-          matrix.endFlow(askFlowId, { status: 'error', detail: askErr?.message || 'ai-bus error' });
+          const errMsg = String(askErr?.message || 'ai-bus error');
+          matrix.endFlow(askFlowId, { status: 'error', detail: errMsg });
+          const isTransientUpstream = /fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|timeout|aborted|tạm ngắt sau lỗi liên tiếp|circuit|tunnel disconnected|offline|không phản hồi/i.test(errMsg)
+            || Number(askErr?.statusCode) === 503;
+          if (isTransientUpstream && !res.headersSent && !res.writableEnded) {
+            return sendJson(res, 503, {
+              ok: false,
+              code: 'UPSTREAM_AI_UNAVAILABLE',
+              retryable: true,
+              root_task_id: rootTaskId,
+              node_id: targetNodeId,
+              error: errMsg
+            });
+          }
           throw askErr;
         }
         matrix.endFlow(askFlowId, {

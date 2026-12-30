@@ -390,3 +390,18 @@ test('hydrateHubSiblingNode reflects granted allowsInboundControl/allowsFullAdmi
   const wired = serverSrc.match(/allowsInboundControl:\s*isPeerControlAllowed\(config,\s*sibId\)/g) || [];
   assert.equal(wired.length, matches.length, 'Every hydrateHubSiblingNode call site in server.mjs must wire isPeerControlAllowed(config, sibId)');
 });
+
+test('Topology positionEdgeLabels has no undefined out reference and server maps tunnel/upstream AI disconnects to 503', () => {
+  const topoSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'public', 'topology-flow.js'), 'utf8');
+  const posIdx = topoSrc.indexOf('function positionEdgeLabels(');
+  const bundledIdx = topoSrc.indexOf('function buildBundledEdgePaths(');
+  assert.ok(posIdx > 0 && bundledIdx > posIdx, 'expected positionEdgeLabels before buildBundledEdgePaths');
+  const posBody = topoSrc.slice(posIdx, bundledIdx);
+  assert.equal(posBody.includes('out.has('), false, 'positionEdgeLabels must not reference undefined out Map');
+  const bundledBody = topoSrc.slice(bundledIdx, bundledIdx + 5500);
+  assert.ok(bundledBody.includes('computeNonCrossingPortMap'), 'buildBundledEdgePaths must retain canonical computeNonCrossingPortMap');
+
+  const serverSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src', 'server.mjs'), 'utf8');
+  assert.ok(serverSrc.includes("code: 'UPSTREAM_AI_UNAVAILABLE'"), '/api/ai-bus/ask must map transient upstream/circuit errors to HTTP 503');
+  assert.ok(serverSrc.includes("code: 'PEER_TUNNEL_UNAVAILABLE'"), 'slot agent-ws proxy must map tunnel disconnects to HTTP 503');
+});
