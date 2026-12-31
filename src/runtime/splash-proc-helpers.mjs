@@ -57,7 +57,10 @@ export function sanitizeCachedEngine(e) {
   });
 }
 
-export function buildEngineSpawnArgs({ engine, model, port, apiKey = '', persistentCache = true, maxMemory = '' }) {
+export function buildEngineSpawnArgs({ engine, model, port, apiKey = '', persistentCache = true, maxMemory = '', scriptPath = '' }) {
+  if (scriptPath && typeof scriptPath === 'string' && !fs.existsSync(scriptPath)) {
+    throw new Error(`Engine entry script not found: ${scriptPath}`);
+  }
   if (engine === 'splash') {
     const args = ['serve', '--model', model, '--host', '0.0.0.0', '--port', String(port)];
     if (apiKey) args.push('--api-key', apiKey);
@@ -100,13 +103,32 @@ export async function probeEngineReady({ fetchFn, engine, port, apiKey = '', tim
 export async function stopManagedChildEntry(entry, graceMs = 2500) {
   if (!entry || !entry.managed) return { stopped: false, reason: 'not_managed' };
   const child = entry.child;
+  const pid = Number(entry.pid || child?.pid) || 0;
+  if (pid > 0) {
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err?.code === 'ESRCH') {
+        return { stopped: true, pid, reason: 'already_exited' };
+      }
+      if (err?.code === 'EPERM') {
+        return { stopped: false, pid, reason: 'permission_denied', code: 'EPERM' };
+      }
+    }
+  }
   if (child && typeof child.kill === 'function') {
     try {
       if (child.exitCode === null && !child.killed) {
         child.kill('SIGTERM');
       }
     } catch (err) {
-      if (err?.code !== 'ESRCH' && err?.code !== 'EPIPE') {
+      if (err?.code === 'ESRCH') {
+        return { stopped: true, pid, reason: 'already_exited' };
+      }
+      if (err?.code === 'EPERM') {
+        return { stopped: false, pid, reason: 'permission_denied', code: 'EPERM' };
+      }
+      if (err?.code !== 'EPIPE') {
         // ignore benign process termination errors
       }
     }
@@ -119,29 +141,66 @@ export async function stopManagedChildEntry(entry, graceMs = 2500) {
               child.kill('SIGKILL');
             }
           } catch (err) {
-            if (err?.code !== 'ESRCH' && err?.code !== 'EPIPE') {}
+            if (err?.code === 'EPERM') {}
           }
           resolve();
         }, Math.max(100, Number(graceMs) || 2500));
 
         const onExit = () => {
           clearTimeout(timer);
+          try { child.removeListener?.('exit', onExit); } catch {}
+          try { child.removeListener?.('error', onError); } catch {}
+          resolve();
+        };
+        const onError = () => {
+          clearTimeout(timer);
+          try { child.removeListener?.('exit', onExit); } catch {}
+          try { child.removeListener?.('error', onError); } catch {}
           resolve();
         };
         child.once('exit', onExit);
-        child.once('error', () => {
-          clearTimeout(timer);
-          resolve();
-        });
+        child.once('error', onError);
       });
     }
   }
   try {
-    if (entry.child) {
-      entry.child.removeAllListeners?.();
+    if (entry.child && typeof entry.child.removeAllListeners === 'function') {
+      entry.child.removeAllListeners();
     }
   } catch {}
   return { stopped: true, pid: Number(entry.pid) || 0 };
+}
+
+export function captureStderrTail(stderrStream, maxBytes = 4096) {
+  const chunks = [];
+  let totalLen = 0;
+  if (!stderrStream || typeof stderrStream.on !== 'function') return '';
+  return new Promise((resolve) => {
+    const onData = (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk || ''));
+      chunks.push(buf);
+      totalLen += buf.length;
+      if (totalLen > maxBytes * 2) {
+        const combined = Buffer.concat(chunks);
+        chunks.length = 0;
+        chunks.push(combined.subarray(combined.length - maxBytes));
+        totalLen = chunks[0].length;
+      }
+    };
+    const onEnd = () => {
+      cleanup();
+      const finalBuf = Buffer.concat(chunks);
+      resolve(finalBuf.subarray(Math.max(0, finalBuf.length - maxBytes)).toString('utf8'));
+    };
+    const cleanup = () => {
+      try { stderrStream.removeListener('data', onData); } catch {}
+      try { stderrStream.removeListener('end', onEnd); } catch {}
+      try { stderrStream.removeListener('error', onEnd); } catch {}
+    };
+    stderrStream.on('data', onData);
+    stderrStream.on('end', onEnd);
+    stderrStream.on('error', onEnd);
+  });
 }
 
 export function getSavedPortOverrides(persisted) {

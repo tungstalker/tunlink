@@ -216,15 +216,28 @@ export async function runFourWaveWebsiteFactory({
     try { onWaveUpdate?.({ wave, status, detail }); } catch {}
   };
 
+  if (!workspaceRoot || typeof workspaceRoot !== 'string') {
+    return { ok: false, waveFailed: 1, error: 'website-factory error: workspaceRoot is required and must be a valid string path.' };
+  }
+
   // Wave 1: Architect Blueprint
   emit(1, 'running', 'Đang lập Blueprint & assetManifest...');
-  const blueprint = buildWebsiteBlueprint({ prompt, slug, projectName, profileId });
+  let blueprint;
+  try {
+    blueprint = buildWebsiteBlueprint({ prompt, slug, projectName, profileId });
+  } catch (err) {
+    return { ok: false, waveFailed: 1, error: `Blueprint generation error: ${err?.message || 'unknown'}` };
+  }
   const bpCheck = validateWebsiteBlueprint(blueprint);
   if (!bpCheck.ok) {
     return { ok: false, waveFailed: 1, error: `Blueprint không hợp lệ: ${bpCheck.errors.join('; ')}`, blueprint };
   }
   const projectDir = path.join(path.resolve(workspaceRoot), blueprint.slug);
-  fs.mkdirSync(projectDir, { recursive: true });
+  try {
+    fs.mkdirSync(projectDir, { recursive: true });
+  } catch (err) {
+    return { ok: false, waveFailed: 1, error: `Failed to create project directory: ${err?.message || 'mkdir_error'}`, blueprint };
+  }
   emit(1, 'done', `Blueprint ready: ${blueprint.pages.length} trang, ${blueprint.assetManifest.length} assets`);
 
   // Wave 2: Parallel Production (Code + Media)

@@ -368,17 +368,30 @@
 
   api.migrateLegacySessionStorage();
 
+  var _staleTimer = null;
+  function scheduleTeardownCleanup() {
+    if (_staleTimer) clearTimeout(_staleTimer);
+    _staleTimer = setTimeout(function () {
+      try {
+        clearLegacySessionStorageTokens();
+      } catch (_) {}
+    }, 300000);
+  }
+  scheduleTeardownCleanup();
+
   window.addEventListener('storage', function (ev) {
     if (!ev || !ev.key) return;
     if (ev.key === LS_SESSION_PREFIX || ev.key.indexOf(LS_SESSION_PREFIX + '::') === 0) {
       var sk = ev.key.indexOf('::') !== -1 ? ev.key.split('::').slice(1).join('::') : DEFAULT_SWARM;
       var nextSession = null;
       try { nextSession = ev.newValue ? normalizeSession(JSON.parse(ev.newValue)) : null; } catch (_) {}
-      var slug = nextSession ? nextSession.activeProfile : DEFAULT_PROFILE;
+      var slug = nextSession ? (nextSession.activeProfile || DEFAULT_PROFILE) : DEFAULT_PROFILE;
       try {
-        window.dispatchEvent(new CustomEvent('tunlink:profile-session-changed', {
-          detail: { swarmKey: sk, session: nextSession, slug: slug, profile: slug, fromStorage: true }
-        }));
+        if (typeof window.dispatchEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('tunlink:profile-session-changed', {
+            detail: { swarmKey: sk, session: nextSession, slug: slug, profile: slug, fromStorage: true }
+          }));
+        }
       } catch (_) {}
     }
   });
