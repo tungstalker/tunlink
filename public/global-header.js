@@ -123,7 +123,15 @@
       syncHeight();
       const reloadBtn = document.getElementById('tl-gh-reload');
       if (reloadBtn) {
+        reloadBtn.setAttribute('role', 'button');
+        reloadBtn.setAttribute('tabindex', '0');
         reloadBtn.addEventListener('click', () => window.location.reload());
+        reloadBtn.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            window.location.reload();
+          }
+        });
       }
       window.addEventListener('resize', syncHeight);
       refreshMeta();

@@ -1,0 +1,97 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { validateAutoReleaseSafety, autoReleaseMergedProject, FORBIDDEN_RELEASE_PATH_RE } from '../../src/evolution/project-auto-release.mjs';
+
+test('validateAutoReleaseSafety permits normal files and blocks forbidden or Layer 1 files', () => {
+  const safeResult = validateAutoReleaseSafety(['src/routes/foo.mjs', 'public/app.js']);
+  assert.equal(safeResult.ok, true);
+  assert.deepEqual(safeResult.blockedFiles, []);
+
+  const forbiddenResult = validateAutoReleaseSafety(['src/auth.mjs', 'data/users.json', '.env', 'secret.key']);
+  assert.equal(forbiddenResult.ok, false);
+  assert.ok(forbiddenResult.blockedFiles.includes('src/auth.mjs'));
+  assert.ok(forbiddenResult.blockedFiles.includes('data/users.json'));
+  assert.ok(forbiddenResult.blockedFiles.includes('.env'));
+  assert.ok(forbiddenResult.blockedFiles.includes('secret.key'));
+});
+
+test('autoReleaseMergedProject handles missing project path', async () => {
+  const res = await autoReleaseMergedProject({ projectPath: '' });
+  assert.equal(res.ok, false);
+  assert.equal(res.skipped, true);
+  assert.equal(res.reason, 'PROJECT_PATH_MISSING');
+});
+
+test('autoReleaseMergedProject handles non-existent directory', async () => {
+  const res = await autoReleaseMergedProject({ projectPath: '/non-existent-path-abc-123' });
+  assert.equal(res.ok, false);
+  assert.equal(res.skipped, true);
+  assert.equal(res.reason, 'PROJECT_PATH_MISSING');
+});
+
+test('autoReleaseMergedProject blocks forbidden files in proposal', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-auto-rel-'));
+  try {
+    const res = await autoReleaseMergedProject({
+      projectPath: tmpDir,
+      proposal: { changedFiles: ['src/auth.mjs'] }
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.skipped, true);
+    assert.equal(res.reason, 'PROTECTED_OR_FORBIDDEN_FILE');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('autoReleaseMergedProject handles non-git repo directory', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-auto-rel-'));
+  try {
+    const res = await autoReleaseMergedProject({ projectPath: tmpDir });
+    assert.equal(res.ok, false);
+    assert.equal(res.skipped, true);
+    assert.equal(res.reason, 'NOT_A_GIT_REPO');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('autoReleaseMergedProject successfully runs when bump script and verification pass', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-auto-rel-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ version: '1.0.0' }));
+    const scriptsDir = path.join(tmpDir, 'scripts');
+    fs.mkdirSync(scriptsDir);
+    fs.writeFileSync(path.join(scriptsDir, 'bump-version.mjs'), 'console.log("bump");');
+
+    const execCalls = [];
+    const mockExec = (cwd, cmd, args) => {
+      execCalls.push({ cmd, args });
+      if (cmd === 'git' && args[0] === 'rev-parse') return 'abc1234';
+      if (cmd === 'node' && args[0] === 'scripts/bump-version.mjs') {
+        fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ version: '1.0.1' }));
+        return '';
+      }
+      if (cmd === 'git' && args[0] === 'status') return 'package.json';
+      return '';
+    };
+
+    const mockVerify = async () => ({ ok: true, checks: [] });
+
+    const res = await autoReleaseMergedProject({
+      projectPath: tmpDir,
+      pushRemote: '',
+      execFn: mockExec,
+      runVerifyFn: mockVerify
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.released, true);
+    assert.equal(res.version, '1.0.1');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
