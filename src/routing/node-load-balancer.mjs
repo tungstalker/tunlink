@@ -314,11 +314,26 @@ export function rankEqualTierWithLoadBalance(
 }
 
 export function pickLeastBusyBalancedNode(scoredEntries = [], opts = {}) {
-  const ranked = rankEqualTierWithLoadBalance(scoredEntries, opts);
-  if (ranked && ranked.length > 0) return ranked[0];
   const rawList = Array.isArray(scoredEntries) ? scoredEntries.filter(Boolean) : [];
   if (rawList.length === 0) return null;
-  return rawList.sort((a, b) => getEntryScore(b) - getEntryScore(a))[0] || null;
+  // Exclude entries with unknown or stale samples (e.g. invalid score or offline/unhealthy nodes)
+  const validEntries = rawList.filter((entry) => {
+    if (!entry) return false;
+    const node = getEntryNode(entry);
+    if (node && (node.online === false || node.healthy === false || node.status === 'stale' || node.status === 'offline')) {
+      return false;
+    }
+    const sc = getEntryScore(entry);
+    return typeof sc === 'number' && Number.isFinite(sc) && sc > 0;
+  });
+  if (validEntries.length === 0) return null;
+
+  const ranked = rankEqualTierWithLoadBalance(validEntries, opts);
+  if (ranked && ranked.length > 0) return ranked[0];
+  return validEntries.sort((a, b) => (
+    (getEntryScore(b) - getEntryScore(a)) ||
+    String(a?.nodeId || a?.node?.nodeId || '').localeCompare(String(b?.nodeId || b?.node?.nodeId || ''))
+  ))[0] || null;
 }
 
 /**

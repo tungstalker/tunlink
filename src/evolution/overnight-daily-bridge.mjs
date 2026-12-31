@@ -168,13 +168,17 @@ export class OvernightDailyController {
   _load() {
     if (!this.filePath || !fs.existsSync(this.filePath)) return;
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+      const raw = fs.readFileSync(this.filePath, 'utf8');
+      if (!raw || raw.trim() === '') return;
+      const parsed = JSON.parse(raw);
       this.config = normalizeOvernightDailyConfig(parsed?.config || parsed);
       this.reports = Array.isArray(parsed?.reports) ? parsed.reports.slice(0, MAX_STORED_REPORTS) : [];
       this.lastReportDateKey = String(parsed?.lastReportDateKey || '');
       this.lastRunAt = parsed?.lastRunAt || null;
       this.lastRunResult = parsed?.lastRunResult || null;
-    } catch {}
+    } catch {
+      // Zero-byte or malformed state recovery: leave defaults intact but do not crash
+    }
   }
 
   _save() {

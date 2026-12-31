@@ -50,14 +50,6 @@
     if (elNode) elNode.textContent = text;
   }
 
-  function getRequiredElement(id) {
-    const elNode = byId(id);
-    if (!elNode) {
-      console.warn(`[TunLinkBrainPicker] Optional/Missing DOM element ID: #${id}`);
-    }
-    return elNode;
-  }
-
   function renderLabel(state) {
     const valEl = byId('stat-aihub');
     const warnEl = byId('stat-aihub-warn');
@@ -288,6 +280,12 @@
     window.addEventListener('tunlink:profile-session-changed', () => { closePopover(); fetchState(); });
   }
 
+  function init() {
+    ensureStyles();
+    bind();
+    fetchState();
+  }
+
   window.TunLinkBrainPicker = {
     updateFromMesh(meshData) {
       if (meshData?.orchestratorBrain?.resolved) {
@@ -299,9 +297,14 @@
         renderLabel({ fallbackText: `${name} (${meshData.aiHub.model})` });
       }
     },
-    refresh: fetchState
+    refresh: fetchState,
+    _getState: () => lastState,
+    _renderLabel: renderLabel,
+    _byId: byId,
+    _setTextSafe: setTextSafe,
+    _init: init
   };
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { bind(); fetchState(); });
-  else { bind(); fetchState(); }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else { init(); }
 })();

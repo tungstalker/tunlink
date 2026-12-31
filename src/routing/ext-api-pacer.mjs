@@ -167,16 +167,25 @@ export class ExternalApiAntiBanPacer {
     };
   }
 
-  recordDispatch(keyId, provider = 'default', { now } = {}) {
+  recordDispatch(keyId, provider = 'default', { now, cost = 1 } = {}) {
     const t = this._resolveNow({ now });
     const cleanProv = String(provider || 'default').trim().toLowerCase();
     const entry = this._getEntry(keyId, cleanProv);
     const { maxPerMin } = this._getLimit(cleanProv);
 
-    entry.timestamps.push(t);
-    entry.timestamps = entry.timestamps.filter((ts) => t - ts < 60_000);
+    const numericCost = Number.isFinite(Number(cost)) ? Math.max(0, Number(cost)) : 1;
+    const lastRefill = Number.isFinite(entry.lastRefill) ? entry.lastRefill : t;
+    const elapsed = Math.max(0, t - lastRefill);
+    if (elapsed > 0) {
+      entry.lastRefill = t;
+    }
+
+    for (let i = 0; i < Math.ceil(numericCost); i++) {
+      entry.timestamps.push(t);
+    }
+    entry.timestamps = entry.timestamps.filter((ts) => Number.isFinite(ts) && t - ts < 60_000);
     entry.lastDispatchedAt = t;
-    this._totalDispatched += 1;
+    this._totalDispatched += numericCost;
 
     return {
       keyId: String(keyId || '').trim(),

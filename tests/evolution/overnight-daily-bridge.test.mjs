@@ -50,7 +50,6 @@ test('normalizeOvernightDailyConfig handles valid/invalid inputs', () => {
 
 test('isWithinOvernightSchedule basic check', () => {
   const sched = { days_of_week: [0, 1, 2, 3, 4, 5, 6], start_time: '01:00', end_time: '05:30' };
-  // 03:00 is within 01:00-05:30
   const d = new Date('2026-03-30T03:00:00');
   assert.equal(isWithinOvernightSchedule(sched, d), true);
 });
@@ -73,6 +72,15 @@ test('shouldPublishOvernightReport checks time & date key', () => {
   const dLate = new Date('2026-03-30T08:00:00');
   assert.equal(shouldPublishOvernightReport({ config: cfg, now: dLate, lastReportDateKey: '' }), true);
   assert.equal(shouldPublishOvernightReport({ config: cfg, now: dLate, lastReportDateKey: '2026-03-30' }), false);
+});
+
+test('OvernightDailyController handles corrupt/malformed JSON state file', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-ovr-corrupt-'));
+  const filePath = path.join(tmpDir, 'bridge.json');
+  fs.writeFileSync(filePath, '{ bad_json: ...', 'utf8');
+  const ctrl = new OvernightDailyController({ filePath });
+  assert.equal(ctrl.config.enabled, false);
+  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 });
 
 test('OvernightDailyController persistence & runNow cycle', async () => {
@@ -109,6 +117,5 @@ test('OvernightDailyController persistence & runNow cycle', async () => {
   const tickRes = await ctrl.tick({ now: new Date('2026-03-30T08:00:00') });
   assert.equal(tickRes.reportPublished, true);
 
-  // Cleanup
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 });
