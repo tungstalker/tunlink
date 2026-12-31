@@ -30,9 +30,22 @@ export function slugifyProjectName(raw = '') {
 }
 
 export function defaultWorkspaceRootForProfile(profileId = 'default', dataDir = '') {
-  const safeId = sanitizeProfileIdForPath(profileId);
+  if (typeof profileId !== 'string' && typeof profileId !== 'number') {
+    throw new TypeError('profileId must be a string or number');
+  }
+  const rawIdStr = String(profileId || '').trim();
+  if (rawIdStr.includes('..') || rawIdStr.includes('/') || rawIdStr.includes('\\')) {
+    throw new Error('Path traversal detected in profileId');
+  }
+  const safeId = sanitizeProfileIdForPath(rawIdStr);
   const baseData = dataDir ? path.resolve(String(dataDir)) : path.resolve(process.cwd(), 'data');
-  return path.join(baseData, 'profiles', safeId, 'projects');
+  const resolvedRoot = path.join(baseData, 'profiles', safeId, 'projects');
+  const resolvedBase = path.resolve(baseData);
+  const rel = path.relative(resolvedBase, resolvedRoot);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('Workspace path traversal violation');
+  }
+  return resolvedRoot;
 }
 
 export function normalizeProfileIdentity(raw = {}, fallback = DEFAULT_PROFILE_IDENTITY) {
@@ -71,6 +84,9 @@ export function normalizeProfileWorkspace(raw = {}, { profileId = 'default', dat
   const rawRoot = src.workspaceRoot !== undefined
     ? String(src.workspaceRoot || '').trim()
     : String(fb.workspaceRoot || '').trim();
+  if (rawRoot.includes('..') || rawRoot.includes('\u0000')) {
+    throw new Error('Path traversal or invalid characters in workspaceRoot');
+  }
   const workspaceRoot = rawRoot
     ? path.resolve(rawRoot)
     : defaultWorkspaceRootForProfile(profileId, dataDir);

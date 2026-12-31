@@ -1,0 +1,101 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {
+  checkDomainFileSizeGuard,
+  runBoundariesStrictCheck,
+  runSmokeAndTargetedTests,
+  runEvolutionAutoGate,
+  DOMAIN_MAX_LOC
+} from '../../src/evolution/auto-gate.mjs';
+
+test('auto-gate: checkDomainFileSizeGuard with non-existent or ignored files', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-gate-'));
+  try {
+    const res = checkDomainFileSizeGuard({
+      worktreeDir: tmpDir,
+      changedFiles: ['src/auth.mjs', 'src/routing/non-existent.mjs'],
+      maxLoc: 100
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.checked.length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('auto-gate: checkDomainFileSizeGuard enforcing domain max LOC limit', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-gate-'));
+  try {
+    const domainFile = path.join(tmpDir, 'src', 'routing', 'sample-domain.mjs');
+    fs.mkdirSync(path.dirname(domainFile), { recursive: true });
+    const lines = Array.from({ length: 50 }, (_, i) => `// line ${i}`).join('\n');
+    fs.writeFileSync(domainFile, lines, 'utf8');
+
+    const passRes = checkDomainFileSizeGuard({
+      worktreeDir: tmpDir,
+      changedFiles: ['src/routing/sample-domain.mjs'],
+      maxLoc: 100
+    });
+    assert.equal(passRes.ok, true);
+    assert.equal(passRes.checked.length, 1);
+
+    const failRes = checkDomainFileSizeGuard({
+      worktreeDir: tmpDir,
+      changedFiles: ['src/routing/sample-domain.mjs'],
+      maxLoc: 10
+    });
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.violations.length, 1);
+    assert.equal(failRes.violations[0].loc, 50);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('auto-gate: runBoundariesStrictCheck handles missing script gracefully', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-gate-'));
+  try {
+    const res = runBoundariesStrictCheck({
+      worktreeDir: tmpDir,
+      requireScript: false
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.skipped, true);
+
+    const strictRes = runBoundariesStrictCheck({
+      worktreeDir: tmpDir,
+      requireScript: true
+    });
+    assert.equal(strictRes.ok, false);
+    assert.match(strictRes.error, /Missing scripts\/check-boundaries\.mjs/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('auto-gate: runSmokeAndTargetedTests handles empty targets', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-gate-'));
+  try {
+    const res = runSmokeAndTargetedTests({
+      worktreeDir: tmpDir,
+      testFiles: []
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.skipped, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('auto-gate: runEvolutionAutoGate blocks Layer 1 modifications immediately', () => {
+  const res = runEvolutionAutoGate({
+    changedFiles: ['src/auth.mjs'],
+    actor: 'local-ai'
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.decision, 'BLOCK_LAYER1');
+  assert.equal(res.checks.sizeGuard.skipped, true);
+});

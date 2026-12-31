@@ -8,32 +8,53 @@ const execFileAsync = promisify(execFile);
 
 // Local Host project helpers (called on the machine that actually hosts the project)
 export function getHostProjectTree(config, projectId) {
-  const proj = (config.projects || []).find((p) => p.id === projectId || p.name === projectId);
-  if (!proj) throw new Error(`Không tìm thấy dự án "${projectId}" trên máy chủ dự án.`);
-  if (!fs.existsSync(proj.path)) throw new Error(`Thư mục dự án không tồn tại: ${proj.path}`);
-  return {
-    projectId: proj.id,
-    projectName: proj.name,
-    projectPath: proj.path,
-    files: listProjectFiles(proj.path, 150)
-  };
+  if (!config || !Array.isArray(config.projects)) {
+    throw new Error('Cấu hình dự án không hợp lệ hoặc thiếu danh sách projects.');
+  }
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) {
+    throw new Error('Thiếu định danh dự án cần lấy cây thư mục.');
+  }
+  const proj = config.projects.find((p) => p && (p.id === cleanId || p.name === cleanId));
+  if (!proj) throw new Error(`Không tìm thấy dự án "${cleanId}" trên máy chủ dự án.`);
+  try {
+    if (!fs.existsSync(proj.path)) throw new Error(`Thư mục dự án không tồn tại: ${proj.path}`);
+    return {
+      projectId: proj.id,
+      projectName: proj.name,
+      projectPath: proj.path,
+      files: listProjectFiles(proj.path, 150)
+    };
+  } catch (err) {
+    throw new Error(`Lỗi đọc cây thư mục dự án "${proj.name || cleanId}": ${err.message}`);
+  }
 }
 
 export function readHostProjectFiles(config, projectId, relPaths = []) {
-  const proj = (config.projects || []).find((p) => p.id === projectId || p.name === projectId);
-  if (!proj) throw new Error(`Không tìm thấy dự án "${projectId}".`);
+  if (!config || !Array.isArray(config.projects)) {
+    throw new Error('Cấu hình dự án không hợp lệ hoặc thiếu danh sách projects.');
+  }
+  const cleanId = String(projectId || '').trim();
+  if (!cleanId) {
+    throw new Error('Thiếu định danh dự án cần đọc tệp.');
+  }
+  const proj = config.projects.find((p) => p && (p.id === cleanId || p.name === cleanId));
+  if (!proj) throw new Error(`Không tìm thấy dự án "${cleanId}".`);
   const results = [];
-  for (const rel of (relPaths || []).slice(0, 20)) {
+  const pathsArray = Array.isArray(relPaths) ? relPaths : [];
+  for (const rel of pathsArray.slice(0, 20)) {
     try {
-      const full = safeResolve(proj.path, rel);
+      const cleanRel = String(rel || '').replace(/\\/g, '/');
+      if (!cleanRel) continue;
+      const full = safeResolve(proj.path, cleanRel);
       if (fs.existsSync(full) && fs.statSync(full).isFile()) {
         const buf = fs.readFileSync(full);
         if (buf.length <= 256 * 1024 && !buf.subarray(0, 2048).includes(0)) {
-          results.push({ path: rel, content: buf.toString('utf8') });
+          results.push({ path: cleanRel, content: buf.toString('utf8') });
         }
       }
     } catch {
-      // skip unreadable/out-of-root
+      // skip unreadable/out-of-root safely
     }
   }
   return { ok: true, files: results };
