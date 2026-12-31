@@ -88,16 +88,15 @@ export class ProjectHealQueue {
     return Array.isArray(list) ? list.filter((p) => p && path.resolve(String(p.projectPath || '')) === rootAbs) : [];
   }
 
-  rescanProject(projectPath, { runTests = true, maxRetries = DEFAULT_MAX_RETRIES } = {}) {
+  enqueueIssues(projectPath, issues = [], { maxRetries = DEFAULT_MAX_RETRIES } = {}) {
     const rootAbs = path.resolve(String(projectPath || ''));
     if (!rootAbs || !fs.existsSync(rootAbs)) return { ok: false, error: 'PROJECT_PATH_MISSING', projectPath: rootAbs, added: 0, counts: computeCounts([]), queue: [] };
     const proj = this._ensureProject(rootAbs);
     const seen = new Set(proj.items.map((it) => String(it?.fingerprint || '')).filter(Boolean));
     for (const p of this._pendingProposals(rootAbs)) { const fp = String(p.issueFingerprint || p.issue?.fingerprint || ''); if (fp) seen.add(fp); }
-    const audit = this.auditFn(rootAbs, { runTests });
     const nowIso = this.nowFn().toISOString();
     let added = 0;
-    for (const rawIssue of (audit?.issues || [])) {
+    for (const rawIssue of (Array.isArray(issues) ? issues : [])) {
       if (!rawIssue?.file) continue;
       const fp = String(rawIssue.fingerprint || computeIssueFingerprint(rawIssue));
       if (seen.has(fp)) continue;
@@ -114,6 +113,30 @@ export class ProjectHealQueue {
     proj.updatedAt = nowIso;
     this._save();
     return { ok: true, projectPath: rootAbs, added, counts: computeCounts(proj.items), queue: proj.items.map((i) => ({ ...i })) };
+  }
+
+  rescanProject(projectPath, { runTests = true, maxRetries = DEFAULT_MAX_RETRIES } = {}) {
+    const rootAbs = path.resolve(String(projectPath || ''));
+    if (!rootAbs || !fs.existsSync(rootAbs)) return { ok: false, error: 'PROJECT_PATH_MISSING', projectPath: rootAbs, added: 0, counts: computeCounts([]), queue: [] };
+    const audit = this.auditFn(rootAbs, { runTests });
+    return this.enqueueIssues(rootAbs, audit?.issues || [], { maxRetries });
+  }
+
+  getNextPendingItems(projectPath, limit = 2) {
+    const key = this._resolveProjectKey(projectPath);
+    const items = key && this.state.projects[key]?.items ? this.state.projects[key].items : [];
+    sortQueueItems(items);
+    return items.filter((i) => i && i.status === 'pending').slice(0, Math.max(1, Number(limit) || 1));
+  }
+
+  updateItem(projectPath, itemId, patch = {}) {
+    const key = this._resolveProjectKey(projectPath);
+    const items = key && this.state.projects[key]?.items ? this.state.projects[key].items : [];
+    const it = items.find((x) => x && x.id === itemId);
+    if (!it) return null;
+    Object.assign(it, patch, { updatedAt: this.nowFn().toISOString() });
+    this._save();
+    return it;
   }
 
   getQueueStatus({ projectPath = '' } = {}) {

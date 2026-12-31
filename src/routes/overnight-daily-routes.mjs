@@ -12,6 +12,7 @@ export async function handleOvernightDailyRoutes(req, res, ctx = {}) {
   const reviewQueue = ctx.contributorReviewQueue;
   const projectSelfHealer = ctx.projectSelfHealer;
   const projectHealQueue = ctx.projectHealQueue;
+  const swarmContinuousOrchestrator = ctx.swarmContinuousOrchestrator;
   const ownerSovereignty = ctx.ownerSovereignty;
 
   const requireOwnerIfConfigured = () => {
@@ -209,6 +210,45 @@ export async function handleOvernightDailyRoutes(req, res, ctx = {}) {
     const ownerGate = requireOwnerIfConfigured();
     if (!ownerGate.ok) return sendJson(res, 403, ownerGate), true;
     return sendJson(res, 200, projectHealQueue.pause()), true;
+  }
+
+  if (method === 'GET' && pathname === '/api/evolution/swarm-24x7') {
+    if (!swarmContinuousOrchestrator) return sendJson(res, 503, { ok: false, error: 'swarm_24x7_unavailable' }), true;
+    return sendJson(res, 200, swarmContinuousOrchestrator.getStatus()), true;
+  }
+
+  if (method === 'POST' && pathname === '/api/evolution/swarm-24x7/start') {
+    if (!swarmContinuousOrchestrator) return sendJson(res, 503, { ok: false, error: 'swarm_24x7_unavailable' }), true;
+    const ownerGate = requireOwnerIfConfigured();
+    if (!ownerGate.ok) return sendJson(res, 403, ownerGate), true;
+    const body = await readJsonBody(req).catch(() => ({}));
+    const opts = {
+      projectPath: body?.projectPath || '__self__',
+      preferredNodeIds: Array.isArray(body?.preferredNodeIds) ? body.preferredNodeIds : [],
+      autoPublish: Boolean(body?.autoPublish),
+      interTaskDelayMs: body?.interTaskDelayMs,
+      interCycleDelayMs: body?.interCycleDelayMs,
+      infraBackoffMs: body?.infraBackoffMs,
+      maxCycles: body?.maxCycles,
+      maxRetries: body?.maxRetries,
+      infraFailLimit: body?.infraFailLimit,
+      runTests: body?.runTests !== false,
+      taskId: String(body?.taskId || '')
+    };
+    const promise = swarmContinuousOrchestrator.start24x7(opts);
+    if (body?.awaitCompletion === true) {
+      const out = await promise;
+      return sendJson(res, out.ok ? 200 : 400, out), true;
+    }
+    promise.catch(() => {});
+    return sendJson(res, 202, { ok: true, started: true, status: swarmContinuousOrchestrator.getStatus() }), true;
+  }
+
+  if (method === 'POST' && pathname === '/api/evolution/swarm-24x7/pause') {
+    if (!swarmContinuousOrchestrator) return sendJson(res, 503, { ok: false, error: 'swarm_24x7_unavailable' }), true;
+    const ownerGate = requireOwnerIfConfigured();
+    if (!ownerGate.ok) return sendJson(res, 403, ownerGate), true;
+    return sendJson(res, 200, swarmContinuousOrchestrator.pause()), true;
   }
 
   return false;

@@ -923,6 +923,7 @@ export class ActivityMatrix {
   updateFlow(flowId, patch = {}) {
     const f = this.flows.find((x) => x.id === flowId);
     if (!f) return;
+    f.updatedAt = new Date().toISOString();
     if (patch.engine) f.engine = patch.engine;
     if (patch.model) f.model = patch.model;
     if (patch.detail) f.detail = String(patch.detail).slice(0, 180);

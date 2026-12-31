@@ -157,3 +157,14 @@ export {
   validateAutoReleaseSafety,
   autoReleaseMergedProject
 } from './project-auto-release.mjs';
+
+export {
+  SWARM_24X7_STATE_FILENAME,
+  DEFAULT_INTER_TASK_MS,
+  DEFAULT_INTER_CYCLE_MS,
+  DEFAULT_INFRA_BACKOFF_MS,
+  resolveBrainNodes,
+  selectDiscoveryBatch,
+  parseDiscoveredIssuesJson,
+  SwarmContinuousOrchestrator
+} from './swarm-continuous-orchestrator.mjs';

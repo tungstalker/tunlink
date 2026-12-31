@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.406</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.407</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -194,7 +194,7 @@
         <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
           <div class="brand-title-row">
-            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.406</span></h1>
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.407</span></h1>
             <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
@@ -4786,8 +4786,10 @@
                   <span class="muted small-text">Các bản vá tự động đã vượt qua kiểm chứng trên nhánh cô lập — bấm 1 nút để Duyệt &amp; Merge hoặc Hủy nhánh.</span>
                 </div>
                 <div class="wld-head-actions">
+                  <button type="button" id="btn-dtp-swarm24x7-start" class="btn btn-primary btn-xs">🧬 Chạy Swarm 24/7 (Dual-Brain)</button>
+                  <button type="button" id="btn-dtp-swarm24x7-pause" class="btn btn-danger btn-xs hidden">⏸ Dừng 24/7</button>
                   <button type="button" id="btn-dtp-heal-rescan" class="btn btn-ghost btn-xs">🔍 Quét lỗi</button>
-                  <button type="button" id="btn-dtp-heal-start" class="btn btn-primary btn-xs">🔁 Chạy liên tục tới khi hết lỗi</button>
+                  <button type="button" id="btn-dtp-heal-start" class="btn btn-ghost btn-xs">🔁 Chạy 1 lượt</button>
                   <button type="button" id="btn-dtp-heal-pause" class="btn btn-danger btn-xs hidden">⏸ Tạm dừng</button>
                   <button type="button" id="btn-dtp-refresh-branches" class="btn btn-ghost btn-xs">↺ Làm mới</button>
                 </div>
@@ -4796,6 +4798,7 @@
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;">
                   <span id="dtp-heal-queue-progress" class="muted">Pending: 0 • Proposed: 0 • Skipped: 0</span>
                   <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                    <span id="dtp-swarm24x7-badge" class="pill pill-info hidden">🧬 24/7 Sẵn sàng</span>
                     <label class="small-text" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
                       <input type="checkbox" id="chk-dtp-heal-autopublish" />
                       🚀 Tự duyệt &amp; bung cập nhật khi PASS 100%
@@ -6879,6 +6882,13 @@
               </div>
             </label>
           </div>
+          <label class="dtp-cond-card mt-6" style="padding:8px 10px;">
+            <input type="checkbox" id="dtp-f-continuous-24x7" />
+            <div>
+              <strong>🧬 Owner 24/7 Dual-Brain Liên Tục (Không dừng)</strong>
+              <div class="muted small-text">Phối hợp song song 2 máy Brain (Mac Mini M6) tự khám phá, sửa lỗi, cross-review và chuyển tiếp task 24/24 — hiển thị tiến độ trực tiếp trên Topology.</div>
+            </div>
+          </label>
 
           <div id="dtp-scope-machines-box" class="mt-8">
             <div class="dtp-box-head">

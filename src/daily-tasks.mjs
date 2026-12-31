@@ -582,6 +582,7 @@ export class DailyTaskManager {
     overnightDailyController = null,
     projectSelfHealer = null,
     projectHealQueue = null,
+    swarmContinuousOrchestrator = null,
     onTaskFinished = null,
     nowProvider = () => new Date()
   } = {}) {
@@ -603,6 +604,9 @@ export class DailyTaskManager {
     this.getProjectHealQueue = typeof projectHealQueue === 'function'
       ? projectHealQueue
       : () => projectHealQueue || null;
+    this.getSwarmContinuousOrchestrator = typeof swarmContinuousOrchestrator === 'function'
+      ? swarmContinuousOrchestrator
+      : () => swarmContinuousOrchestrator || null;
     this.onTaskFinished = typeof onTaskFinished === 'function' ? onTaskFinished : null;
     this.nowProvider = nowProvider;
 
@@ -745,6 +749,7 @@ export class DailyTaskManager {
       prompt: String(raw?.prompt || '').trim().slice(0, 6000),
       systemAction: String(raw?.systemAction || '').trim(),
       continuous: Boolean(raw?.continuous),
+      continuous24x7: Boolean(raw?.continuous24x7),
       autoPublish: Boolean(raw?.autoPublish),
       enabled: Boolean(raw?.enabled),
       scope,
@@ -756,7 +761,7 @@ export class DailyTaskManager {
       report_time: parseTimeToMinutes(raw?.report_time) !== null ? String(raw.report_time).trim() : undefined,
       timeoutMs: Number(raw?.timeoutMs) > 0 ? Math.max(10_000, Number(raw.timeoutMs)) : DEFAULT_DAILY_TASK_TIMEOUT_MS,
       idleMinutes: Math.max(1, Math.min(240, Number(raw?.idleMinutes) || 5)),
-      cooldownMin: Math.max(1, Math.min(1440, Number(raw?.cooldownMin) || 60)),
+      cooldownMin: raw?.continuous24x7 ? Math.max(0, Math.min(1440, Number(raw?.cooldownMin ?? 0) || 0)) : Math.max(1, Math.min(1440, Number(raw?.cooldownMin) || 60)),
       maxRunsPerDay: Math.max(0, Math.min(200, Number(raw?.maxRunsPerDay ?? 6))),
       mode: ['auto', 'swarm', 'direct'].includes(raw?.mode) ? raw.mode : 'auto',
       targetNodeId: targetNodeIds[0] || '',
@@ -904,7 +909,10 @@ export class DailyTaskManager {
         existing.report_time = String(payload.report_time).trim();
       }
       existing.idleMinutes = Math.max(1, Math.min(240, Math.round(Number(payload.idleMinutes ?? existing.idleMinutes) || 5)));
-      existing.cooldownMin = Math.max(1, Math.min(1440, Math.round(Number(payload.cooldownMin ?? existing.cooldownMin) || 60)));
+      const next24x7 = payload.continuous24x7 !== undefined ? Boolean(payload.continuous24x7) : Boolean(existing.continuous24x7);
+      existing.cooldownMin = next24x7
+        ? Math.max(0, Math.min(1440, Math.round(Number(payload.cooldownMin ?? existing.cooldownMin ?? 0) || 0)))
+        : Math.max(1, Math.min(1440, Math.round(Number(payload.cooldownMin ?? existing.cooldownMin) || 60)));
       existing.maxRunsPerDay = Math.max(0, Math.min(200, Math.round(Number(payload.maxRunsPerDay ?? existing.maxRunsPerDay))));
       existing.mode = ['auto', 'swarm', 'direct'].includes(payload.mode) ? payload.mode : existing.mode;
       if (typeof payload.autoFailover === 'boolean') existing.autoFailover = payload.autoFailover;
@@ -918,6 +926,7 @@ export class DailyTaskManager {
         existing.systemAction = '';
       }
       if (payload.continuous !== undefined) existing.continuous = Boolean(payload.continuous);
+      if (payload.continuous24x7 !== undefined) existing.continuous24x7 = Boolean(payload.continuous24x7);
       if (payload.autoPublish !== undefined) existing.autoPublish = Boolean(payload.autoPublish);
       existing.hostNodeId = hostNodeId;
       existing.hostNodeName = hostNodeName;
@@ -942,12 +951,14 @@ export class DailyTaskManager {
     }
 
     const requestedAction = String(payload.systemAction || '').trim();
+    const is24x7 = Boolean(payload.continuous24x7 || requestedAction === 'swarm_continuous_evolve');
     const created = {
       id: `dt-${crypto.randomBytes(4).toString('hex')}`,
       title,
       prompt,
       systemAction: requestedAction === 'project_self_heal' ? (isProject ? 'project_self_heal' : '') : requestedAction,
-      continuous: Boolean(payload.continuous),
+      continuous: Boolean(payload.continuous || is24x7),
+      continuous24x7: is24x7,
       autoPublish: Boolean(payload.autoPublish),
       enabled: payload.enabled !== false,
       scope,
@@ -956,7 +967,7 @@ export class DailyTaskManager {
       daysOfWeek: normalizeDaysOfWeek(payload.daysOfWeek),
       conditions: normalizeConditionList(payload.conditions),
       idleMinutes: Math.max(1, Math.min(240, Math.round(Number(payload.idleMinutes) || this.state.settings.idleGraceMin || 5))),
-      cooldownMin: Math.max(1, Math.min(1440, Math.round(Number(payload.cooldownMin) || 60))),
+      cooldownMin: is24x7 ? Math.max(0, Math.min(1440, Math.round(Number(payload.cooldownMin ?? 0) || 0))) : Math.max(1, Math.min(1440, Math.round(Number(payload.cooldownMin) || 60))),
       maxRunsPerDay: Math.max(0, Math.min(200, Math.round(Number(payload.maxRunsPerDay ?? 6)))),
       mode: ['auto', 'swarm', 'direct'].includes(payload.mode) ? payload.mode : 'auto',
       autoFailover: payload.autoFailover !== false,
@@ -1199,6 +1210,7 @@ export class DailyTaskManager {
 
   _isOnCooldown(task, now) {
     if (!task.lastRunAt) return false;
+    if (task.continuous24x7 || task.systemAction === 'swarm_continuous_evolve') return false;
     const lastMs = new Date(task.lastRunAt).getTime();
     if (!Number.isFinite(lastMs)) return false;
     const cooldownMs = Math.max(1, Number(task.cooldownMin) || 60) * 60 * 1000;
@@ -1753,6 +1765,68 @@ export class DailyTaskManager {
         this.save();
         return { ok: false, error: err.message, run: runEntry };
       }
+    }
+
+    // Owner-exclusive 24/7 Dual-Brain Continuous Swarm Evolution daemon
+    if (task.systemAction === 'swarm_continuous_evolve' || (task.systemAction === 'project_self_heal' && task.continuous24x7)) {
+      const orch = this.getSwarmContinuousOrchestrator();
+      const now = this._now();
+      this._resetDailyCountIfNeeded(task, now);
+      const preferredNodeIds = normalizeNodeIdList(task.preferredNodeIds, task.targetNodeIds);
+      const liveCluster = cluster || await this._computeClusterStatus();
+      const projectInfo = this._resolveProjectInfo(task, liveCluster.onlineNodes);
+      const projectPath = String(projectInfo?.path || task.projectPath || '__self__').trim() || '__self__';
+      const curStatus = orch?.getStatus?.();
+      if (curStatus?.running) {
+        return { ok: true, alreadyRunning: true, status: curStatus };
+      }
+      const triggerLabel = triggerType === 'manual' ? '▶️ Chạy thủ công' : '🧬 Swarm 24/7 Dual-Brain';
+      const runEntry = {
+        id: `drun-${crypto.randomBytes(4).toString('hex')}`,
+        taskId: task.id,
+        taskTitle: task.title,
+        scope: task.scope || 'machines',
+        projectName: projectInfo?.name || task.projectName || 'TunLink Swarm',
+        targetNodeId: preferredNodeIds[0] || '',
+        targetNodeName: preferredNodeIds.length >= 2 ? `Dual-Brain (${preferredNodeIds.length} máy)` : (preferredNodeIds[0] || 'Swarm 24/7'),
+        preferredNodeIds,
+        triggerType,
+        triggerLabel,
+        triggerDetail: String(triggerDetail || '').slice(0, 220),
+        jobId: null,
+        status: 'done',
+        dateKey: formatLocalDateKey(now),
+        startedAt: now.toISOString(),
+        finishedAt: now.toISOString(),
+        durationMs: 0,
+        summary: !orch
+          ? 'Swarm 24/7 orchestrator chưa sẵn sàng.'
+          : `🚀 Đã kích hoạt vòng lặp Dual-Brain 24/7 liên tục (ưu tiên ${preferredNodeIds.length || 'auto'} Brain, theo dõi tiến độ trực tiếp trên Live Topology).`,
+        report: '',
+        source: triggerType === 'manual' ? 'manual' : 'auto'
+      };
+      if (!orch) {
+        runEntry.status = 'error';
+        this.state.runs.unshift(runEntry);
+        this.save();
+        return { ok: false, error: runEntry.summary, run: runEntry };
+      }
+      task.lastRunAt = now.toISOString();
+      task.lastTriggerReason = triggerLabel;
+      task.lastStatus = 'done';
+      task.lastOutputPreview = runEntry.summary.slice(0, 320);
+      task.runsToday = (task.runsToday || 0) + 1;
+      task.totalRuns = (task.totalRuns || 0) + 1;
+      task.updatedAt = now.toISOString();
+      this.state.runs.unshift(runEntry);
+      this.save();
+      orch.start24x7({
+        projectPath,
+        preferredNodeIds,
+        autoPublish: Boolean(task.autoPublish),
+        taskId: task.id
+      }).catch(() => {});
+      return { ok: true, started: true, status: orch.getStatus(), run: runEntry };
     }
 
     // Built-in generic project Audit & Self-Heal Daily Task (project-agnostic; runs on any user project)

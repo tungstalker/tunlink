@@ -1183,6 +1183,8 @@
     if (rMach) rMach.checked = !isProj;
     const shChk = document.getElementById('dtp-f-project-self-heal');
     if (shChk) shChk.checked = isProj && task?.systemAction === 'project_self_heal';
+    const c247Chk = document.getElementById('dtp-f-continuous-24x7');
+    if (c247Chk) c247Chk.checked = Boolean(task?.continuous24x7 || task?.systemAction === 'swarm_continuous_evolve');
 
     const ticked = Array.isArray(task?.targetNodeIds)
       ? task.targetNodeIds
@@ -1788,16 +1790,20 @@
       const daysOfWeek = Array.from(document.querySelectorAll('#dtp-f-days input[type="checkbox"]:checked')).map((c) => Number(c.value));
 
       const selfHealChecked = Boolean(isProj && document.getElementById('dtp-f-project-self-heal')?.checked);
+      const cont247Checked = Boolean(document.getElementById('dtp-f-continuous-24x7')?.checked);
       const existingTask = id ? (state.dailyState?.tasks || []).find((t) => t.id === id) : null;
-      const systemAction = selfHealChecked
-        ? 'project_self_heal'
-        : (existingTask?.systemAction && existingTask.systemAction !== 'project_self_heal' ? existingTask.systemAction : '');
+      const systemAction = cont247Checked
+        ? 'swarm_continuous_evolve'
+        : (selfHealChecked
+          ? 'project_self_heal'
+          : (existingTask?.systemAction && !['project_self_heal', 'swarm_continuous_evolve'].includes(existingTask.systemAction) ? existingTask.systemAction : ''));
       const payload = {
         id: id || undefined,
         title,
         prompt,
         systemAction,
-        continuous: Boolean(existingTask?.continuous),
+        continuous: Boolean(existingTask?.continuous || cont247Checked),
+        continuous24x7: cont247Checked,
         autoPublish: Boolean(existingTask?.autoPublish),
         priority: document.getElementById('dtp-f-priority')?.value || 'normal',
         scope: isProj ? 'project' : 'machines',
@@ -1888,29 +1894,45 @@
 
   function getActiveSelfHealTask() {
     const tasks = Array.isArray(state.dailyState?.tasks) ? state.dailyState.tasks : [];
-    return tasks.find((t) => t && t.systemAction === 'project_self_heal' && t.projectPath) || null;
+    return tasks.find((t) => t && (t.systemAction === 'swarm_continuous_evolve' || t.continuous24x7))
+      || tasks.find((t) => t && t.systemAction === 'project_self_heal' && t.projectPath)
+      || null;
   }
 
-  function renderHealQueueBar(queue) {
+  function renderHealQueueBar(queue, swarm247) {
     const bar = document.getElementById('dtp-heal-queue-bar');
     const prog = document.getElementById('dtp-heal-queue-progress');
     const statePill = document.getElementById('dtp-heal-queue-state');
+    const badge247 = document.getElementById('dtp-swarm24x7-badge');
     const fill = document.getElementById('dtp-heal-queue-bar-fill');
     const btnStart = document.getElementById('btn-dtp-heal-start');
     const btnPause = document.getElementById('btn-dtp-heal-pause');
+    const btn247Start = document.getElementById('btn-dtp-swarm24x7-start');
+    const btn247Pause = document.getElementById('btn-dtp-swarm24x7-pause');
     const chkAutoPub = document.getElementById('chk-dtp-heal-autopublish');
     if (!bar || !prog) return;
     const shTask = getActiveSelfHealTask();
     if (chkAutoPub && shTask && !chkAutoPub.dataset.dirty) {
       chkAutoPub.checked = Boolean(shTask.autoPublish);
     }
-    const c = queue?.counts || { pending: 0, in_progress: 0, proposed: 0, skipped: 0, done: 0, total: 0 };
+    const c = swarm247?.queueCounts || queue?.counts || { pending: 0, in_progress: 0, proposed: 0, skipped: 0, done: 0, total: 0 };
     const running = Boolean(queue?.running);
+    const run247 = Boolean(swarm247?.running);
     const doneCount = (c.proposed || 0) + (c.skipped || 0) + (c.done || 0);
     const pct = c.total > 0 ? Math.min(100, Math.round((doneCount / c.total) * 100)) : 0;
-    bar.classList.toggle('hidden', c.total === 0 && !running && !getActiveSelfHealTask());
+    bar.classList.toggle('hidden', c.total === 0 && !running && !run247 && !shTask);
     prog.textContent = `Pending: ${c.pending || 0} • Proposed: ${c.proposed || 0} • Skipped: ${c.skipped || 0}${c.done ? ` • Done: ${c.done}` : ''} (${pct}%)`;
     if (fill) fill.style.width = `${pct}%`;
+    if (badge247) {
+      const brainsTxt = Array.isArray(swarm247?.activeBrains) && swarm247.activeBrains.length > 0
+        ? ` • ${swarm247.activeBrains.map((b) => b.nodeName).join(' + ')}`
+        : '';
+      badge247.textContent = run247
+        ? `🧬 24/7 C#${swarm247.cycleCount || 1} (${swarm247.currentPhase || 'work'})${brainsTxt}`
+        : (swarm247?.paused ? '⏸ 24/7 Đã tạm dừng' : `🧬 24/7 C#${swarm247?.cycleCount || 0} • Đã sửa: ${swarm247?.stats?.fixed || 0}`);
+      badge247.className = `pill ${run247 ? 'pill-ok' : 'pill-info'}`;
+      badge247.classList.toggle('hidden', !swarm247);
+    }
     if (statePill) {
       const label = running
         ? `🔁 Đang chạy ${queue.runner?.currentIndex || 0}/${queue.runner?.totalInBatch || c.total || 0}`
@@ -1919,8 +1941,10 @@
       statePill.className = `pill ${running ? 'pill-ok' : 'pill-info'}`;
       statePill.classList.remove('hidden');
     }
-    btnStart?.classList.toggle('hidden', running);
+    btnStart?.classList.toggle('hidden', running || run247);
     btnPause?.classList.toggle('hidden', !running);
+    btn247Start?.classList.toggle('hidden', run247);
+    btn247Pause?.classList.toggle('hidden', !run247);
   }
 
   async function loadBranchApprovals() {
@@ -1930,19 +1954,20 @@
     try {
       const shTask = getActiveSelfHealTask();
       const qParam = shTask?.projectPath ? `?projectPath=${encodeURIComponent(shTask.projectPath)}` : '';
-      const [data, queue] = await Promise.all([
+      const [data, queue, swarm247] = await Promise.all([
         apiJson('/api/evolution/branch-proposals?status=pending'),
-        apiJson(`/api/evolution/heal-queue${qParam}`).catch(() => null)
+        apiJson(`/api/evolution/heal-queue${qParam}`).catch(() => null),
+        apiJson('/api/evolution/swarm-24x7').catch(() => null)
       ]);
       const proposals = Array.isArray(data?.proposals) ? data.proposals : [];
-      const hasQueue = Boolean(queue && (queue.running || (queue.counts?.total || 0) > 0));
+      const hasQueue = Boolean((queue && (queue.running || (queue.counts?.total || 0) > 0)) || swarm247?.running || (swarm247?.cycleCount || 0) > 0);
       if (proposals.length === 0 && !hasQueue && !shTask) {
         sec.classList.add('hidden');
         listEl.innerHTML = '';
         return;
       }
       sec.classList.remove('hidden');
-      renderHealQueueBar(queue);
+      renderHealQueueBar(queue, swarm247);
       listEl.innerHTML = proposals.map((p) => {
         const prio = String(p.issue?.priority || 'P1');
         const prioClass = prio === 'P0' ? 'pill-danger' : 'pill-warn';
@@ -1998,7 +2023,7 @@
 
   async function triggerHealQueueAction(action) {
     const shTask = getActiveSelfHealTask();
-    if (!shTask?.projectPath && action !== 'pause') {
+    if (!shTask?.projectPath && !['pause', 'swarm247-start', 'swarm247-pause'].includes(action)) {
       toast('⚠️ Chưa có Daily Task nào gắn Project Self-Heal.');
       return;
     }
@@ -2024,6 +2049,22 @@
           })
         });
         toast('🔁 Đã bật vòng lặp tự sửa liên tục trên cụm Swarm.');
+      } else if (action === 'swarm247-start') {
+        await apiJson('/api/evolution/swarm-24x7/start', {
+          method: 'POST',
+          body: JSON.stringify({
+            projectPath: shTask?.projectPath || '__self__',
+            preferredNodeIds: Array.isArray(shTask?.preferredNodeIds) && shTask.preferredNodeIds.length > 0
+              ? shTask.preferredNodeIds
+              : (Array.isArray(shTask?.targetNodeIds) ? shTask.targetNodeIds : []),
+            taskId: shTask?.id || '',
+            autoPublish: Boolean(document.getElementById('chk-dtp-heal-autopublish')?.checked)
+          })
+        });
+        toast('🧬 Đã bật Swarm Dual-Brain 24/7 liên tục — theo dõi tiến độ trên Live Topology.');
+      } else if (action === 'swarm247-pause') {
+        await apiJson('/api/evolution/swarm-24x7/pause', { method: 'POST', body: '{}' });
+        toast('⏸ Đã tạm dừng vòng lặp Swarm 24/7.');
       }
       await loadBranchApprovals();
     } catch (err) {
@@ -2033,6 +2074,8 @@
 
   bindEvents();
   document.getElementById('btn-dtp-refresh-branches')?.addEventListener('click', () => loadBranchApprovals());
+  document.getElementById('btn-dtp-swarm24x7-start')?.addEventListener('click', () => triggerHealQueueAction('swarm247-start'));
+  document.getElementById('btn-dtp-swarm24x7-pause')?.addEventListener('click', () => triggerHealQueueAction('swarm247-pause'));
   document.getElementById('btn-dtp-heal-rescan')?.addEventListener('click', () => triggerHealQueueAction('rescan'));
   document.getElementById('btn-dtp-heal-start')?.addEventListener('click', () => triggerHealQueueAction('start'));
   document.getElementById('btn-dtp-heal-pause')?.addEventListener('click', () => triggerHealQueueAction('pause'));

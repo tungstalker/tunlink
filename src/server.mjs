@@ -14,7 +14,8 @@ import {
   CustomModuleManager,
   ContributorReviewQueue,
   ProjectSelfHealer,
-  ProjectHealQueue
+  ProjectHealQueue,
+  SwarmContinuousOrchestrator
 } from './evolution/index.mjs';
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
@@ -614,7 +615,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.406';
+let APP_VERSION = '5.25.407';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -4894,6 +4895,28 @@ const projectHealQueue = new ProjectHealQueue({
   getLinkedNodes: () => getLinkedNodes({ includeHubSiblings: true }),
   canAutoPublish: () => Boolean(overnightDailyController?.isOwnerDevModeEnabled?.() || config?.owner_dev_mode === true)
 });
+const swarmContinuousOrchestrator = new SwarmContinuousOrchestrator({
+  dataDir: DATA_DIR,
+  rootDir: ROOT_DIR,
+  healQueue: projectHealQueue,
+  selfHealer: projectSelfHealer,
+  matrix,
+  callSwarmNodeFn: async ({ targetNodeId, model = '', prompt }) => {
+    if (!swarm || typeof swarm.callNodeAi !== 'function') throw new Error('SWARM_UNAVAILABLE');
+    return swarm.callNodeAi({
+      targetNodeId: targetNodeId || '',
+      engine: targetNodeId ? 'local-ai' : 'auto',
+      model: model || '',
+      wantsLocalPrivacy: Boolean(targetNodeId),
+      from: 'Swarm24x7',
+      prompt,
+      signal: AbortSignal.timeout(120_000)
+    });
+  },
+  canAutoPublish: () => Boolean(overnightDailyController?.isOwnerDevModeEnabled?.() || config?.owner_dev_mode === true),
+  getConfig: () => config,
+  getLinkedNodes: () => getLinkedNodes({ includeHubSiblings: true })
+});
 dailyTasks = new DailyTaskManager({
   getConfig: () => config,
   getLinkedNodes: () => getLinkedNodes({ includeHubSiblings: true }),
@@ -4906,6 +4929,7 @@ dailyTasks = new DailyTaskManager({
   overnightDailyController: () => overnightDailyController,
   projectSelfHealer,
   projectHealQueue,
+  swarmContinuousOrchestrator,
   onTaskFinished: ({ task, run, status, summary, report }) => {
     try {
       const cat = task?.scope === 'machines' ? 'swarmTasks' : 'dailyTasks';
@@ -15473,6 +15497,38 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 200, { ok: true, ...result });
       }
 
+      // Transparent Worker -> Hub proxy for Evolution & Overnight Daily routes so UI controls Swarm Hub from any node
+      const isEvoHubRoute = pathname.startsWith('/api/evolution/heal-queue')
+        || pathname.startsWith('/api/evolution/swarm-24x7')
+        || pathname === '/api/evolution/branch-proposals'
+        || pathname === '/api/evolution/approve-branch'
+        || pathname === '/api/evolution/reject-branch'
+        || pathname.startsWith('/api/daily-tasks/overnight');
+      if (isEvoHubRoute && String(req.headers['x-tunlink-chat-proxy'] || '') !== '1' && String(req.headers['x-tunlink-evolution-local'] || '') !== '1') {
+        const evoHostInfo = getSwarmHostProxyTarget();
+        if (evoHostInfo?.target) {
+          try {
+            const bodyBuf = (req.method !== 'GET' && req.method !== 'HEAD') ? await readStreamLimited(req, 4 * 1024 * 1024) : null;
+            const fwdHeaders = { 'x-tunlink-chat-proxy': '1', ...buildForwardedProfileHeaders(req) };
+            for (const hName of ['content-type', 'x-tunlink-owner-token']) {
+              if (req.headers[hName]) fwdHeaders[hName] = req.headers[hName];
+            }
+            const rRes = await peerFetch(evoHostInfo.target, pathname + (url.search || ''), {
+              method: req.method,
+              headers: fwdHeaders,
+              ...(bodyBuf && bodyBuf.length > 0 ? { body: bodyBuf } : {}),
+              timeoutMs: 30_000
+            });
+            if (rRes.status !== 404) {
+              const txt = await rRes.text();
+              let parsed = {};
+              try { parsed = txt ? JSON.parse(txt) : {}; } catch { parsed = { raw: txt }; }
+              return sendJson(res, rRes.status, parsed);
+            }
+          } catch {}
+        }
+      }
+
       if (await dispatchModularRoutes(req, res, {
         phase: 'auth',
         pathname,
@@ -15517,6 +15573,7 @@ async function handleRequestInner(req, res) {
         contributorReviewQueue,
         projectSelfHealer,
         projectHealQueue,
+        swarmContinuousOrchestrator,
         ownerSovereignty,
         resolveOrchestratorBrainState,
         buildLiveTopologySnapshot: async () => {
@@ -32632,6 +32689,22 @@ server.listen(config.httpPort, '0.0.0.0', async () => {
   cloudHub.startScheduler();
   chatBridge.start();
   dailyTasks.start();
+  // Owner-only 24/7 Dual-Brain auto-resume after restart/auto-update (never runs for regular users without enabled 24/7 task)
+  setTimeout(() => {
+    try {
+      const isRemoteWorker = Boolean(getSwarmHostProxyTarget()?.target);
+      if (isRemoteWorker) return;
+      const st247 = swarmContinuousOrchestrator.getStatus();
+      if (st247.running || st247.paused) return;
+      const autoTask = (dailyTasks.state?.tasks || []).find((t) =>
+        t && t.enabled && (t.systemAction === 'swarm_continuous_evolve' || (t.systemAction === 'project_self_heal' && t.continuous24x7))
+      );
+      if (autoTask) {
+        console.log(`[Swarm24x7] Auto-resuming Owner 24/7 Dual-Brain task ${autoTask.id} (${autoTask.title})`);
+        dailyTasks.executeTask(autoTask, { triggerType: 'schedule_interval', triggerDetail: 'Tự nối tiếp 24/7 sau khởi động/cập nhật' }).catch(() => {});
+      }
+    } catch {}
+  }, 15_000).unref();
   swarmAlliance.startBackgroundSync();
   const studioWebHost = new StudioWebSiteHost({
     dataDir: DATA_DIR,
