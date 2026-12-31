@@ -1702,6 +1702,32 @@ export class SwarmOrchestrator {
       candidates.push(cand);
     };
 
+  const pickBestLocalSpec = (r) => {
+    const pairs = [];
+    for (const m of Array.isArray(r?.splashModels) ? r.splashModels : []) pairs.push({ engine: 'splash', model: m, bonus: 18 });
+    for (const m of Array.isArray(r?.omlxModels) ? r.omlxModels : []) pairs.push({ engine: 'omlx', model: m, bonus: 18 });
+    for (const m of Array.isArray(r?.strataModels) ? r.strataModels : []) pairs.push({ engine: 'strata', model: m, bonus: 4 });
+    for (const m of Array.isArray(r?.basaltModels) ? r.basaltModels : []) pairs.push({ engine: 'basalt', model: m, bonus: 4 });
+    for (const m of Array.isArray(r?.magnitudeModels) ? r.magnitudeModels : []) pairs.push({ engine: 'magnitude', model: m, bonus: 4 });
+    for (const m of Array.isArray(r?.lmstudioModels) ? r.lmstudioModels : []) pairs.push({ engine: 'lmstudio', model: m, bonus: 0 });
+    for (const m of Array.isArray(r?.unslothModels) ? r.unslothModels : []) pairs.push({ engine: 'unsloth', model: m, bonus: 0 });
+    for (const m of Array.isArray(r?.models) ? r.models : []) {
+      const eng = r.ollamaAvailable ? 'local-ai' : (r.splashAvailable ? 'splash' : (r.omlxAvailable ? 'omlx' : (r.lmstudioAvailable ? 'lmstudio' : (r.unslothAvailable ? 'unsloth' : 'local-ai'))));
+      pairs.push({ engine: eng, model: m, bonus: (eng === 'splash' || eng === 'omlx') ? 18 : 0 });
+    }
+    if (pairs.length === 0) {
+      const eng = r?.splashAvailable ? 'splash' : (r?.omlxAvailable ? 'omlx' : (r?.ollamaAvailable ? 'local-ai' : 'local-ai'));
+      return { engine: eng, model: r?.activeModel || '', score: (Number(r?.vramGb) || 0) * 0.2 };
+    }
+    let best = null;
+    for (const p of pairs) {
+      const score = estimateModelTierScore(p.model) + p.bonus + (Number(r?.vramGb) || 0) * 0.2;
+      if (!best || score > best.score) best = { engine: p.engine, model: p.model, score };
+    }
+    return best;
+  };
+  const LOCAL_LEAD_ENGINES = new Set(['local-ai', 'splash', 'omlx', 'lmstudio', 'unsloth', 'strata', 'basalt', 'magnitude']);
+
     const isUsableLead = (lead) => {
       if (!lead || !lead.nodeId || lead.nodeId === '__auto__' || !lead.engine) return false;
       const nodeInfo = list.find((r) => r.nodeId === lead.nodeId);
@@ -1709,8 +1735,8 @@ export class SwarmOrchestrator {
       if (lead.engine === 'external-api') {
         return !nodeInfo || (Array.isArray(nodeInfo.engines) && nodeInfo.engines.includes('external-api'));
       }
-      if (lead.engine === 'local-ai') {
-        return !nodeInfo || (Boolean(nodeInfo.ollamaAvailable) && Array.isArray(nodeInfo.models) && nodeInfo.models.length > 0);
+      if (LOCAL_LEAD_ENGINES.has(String(lead.engine).toLowerCase())) {
+        return !nodeInfo || isLocalCapableRosterNode(nodeInfo);
       }
       if (!allowedCli.has(lead.engine)) return false;
       return !nodeInfo || (Array.isArray(nodeInfo.clis) && nodeInfo.clis.includes(lead.engine));
@@ -1724,15 +1750,12 @@ export class SwarmOrchestrator {
         pushCand({ nodeId: r.nodeId, engine: 'external-api', model: '' });
       }
     }
-    const localSelf = list.find((r) => r.isSelf && r.ollamaAvailable && r.models?.length > 0);
-    if (localSelf) {
-      pushCand({ nodeId: localSelf.nodeId, engine: 'local-ai', model: localSelf.activeModel || localSelf.models[0] });
-    }
-    const onlineLocals = list
-      .filter((r) => r.ollamaAvailable && r.models?.length > 0)
-      .sort((a, b) => (Number(b.vramGb) || 0) - (Number(a.vramGb) || 0));
-    for (const top of onlineLocals) {
-      pushCand({ nodeId: top.nodeId, engine: 'local-ai', model: top.activeModel || top.models[0] });
+    const rankedLocals = list
+      .filter((r) => isLocalCapableRosterNode(r))
+      .map((r) => ({ r, ...pickBestLocalSpec(r) }))
+      .sort((a, b) => (b.score - a.score) || (Number(Boolean(b.r.isSelf)) - Number(Boolean(a.r.isSelf))));
+    for (const item of rankedLocals) {
+      pushCand({ nodeId: item.r.nodeId, engine: item.engine, model: item.model || item.r.activeModel || item.r.models?.[0] || '' });
     }
     const orderedNodes = [...list].sort((a, b) => Number(Boolean(b.isSelf)) - Number(Boolean(a.isSelf)));
     for (const cliId of ['agy', 'claude', 'codex', 'gemini', 'opencode']) {
@@ -6379,21 +6402,44 @@ export class SwarmOrchestrator {
           attemptedFailures.push({ channel: `strata@${strataNode.nodeName}`, error: err.message });
         }
       }
-      const ollamaCandidates = roster
-        .filter((r) => r.online !== false && r.ollamaAvailable && (r.models?.length || 0) > 0 && canTryLocalFallback(r.nodeId, 'local-ai'))
+      const resolveBestLocal = (r) => {
+        const pairs = [];
+        for (const m of Array.isArray(r?.splashModels) ? r.splashModels : []) pairs.push({ engine: 'splash', model: m, bonus: 18 });
+        for (const m of Array.isArray(r?.omlxModels) ? r.omlxModels : []) pairs.push({ engine: 'omlx', model: m, bonus: 18 });
+        for (const m of Array.isArray(r?.strataModels) ? r.strataModels : []) pairs.push({ engine: 'strata', model: m, bonus: 4 });
+        for (const m of Array.isArray(r?.basaltModels) ? r.basaltModels : []) pairs.push({ engine: 'basalt', model: m, bonus: 4 });
+        for (const m of Array.isArray(r?.magnitudeModels) ? r.magnitudeModels : []) pairs.push({ engine: 'magnitude', model: m, bonus: 4 });
+        for (const m of Array.isArray(r?.lmstudioModels) ? r.lmstudioModels : []) pairs.push({ engine: 'lmstudio', model: m, bonus: 0 });
+        for (const m of Array.isArray(r?.unslothModels) ? r.unslothModels : []) pairs.push({ engine: 'unsloth', model: m, bonus: 0 });
+        for (const m of Array.isArray(r?.models) ? r.models : []) {
+          const eng = r.ollamaAvailable ? 'local-ai' : (r.splashAvailable ? 'splash' : (r.omlxAvailable ? 'omlx' : (r.lmstudioAvailable ? 'lmstudio' : 'local-ai')));
+          pairs.push({ engine: eng, model: m, bonus: (eng === 'splash' || eng === 'omlx') ? 18 : 0 });
+        }
+        if (pairs.length === 0) return { engine: r.splashAvailable ? 'splash' : (r.omlxAvailable ? 'omlx' : 'local-ai'), model: r.activeModel || '', score: (Number(r.vramGb) || 0) * 0.2 };
+        let best = null;
+        for (const p of pairs) {
+          const score = estimateModelTierScore(p.model) + p.bonus + (Number(r.vramGb) || 0) * 0.2;
+          if (!best || score > best.score) best = { engine: p.engine, model: p.model, score };
+        }
+        return best;
+      };
+      const localCandidates = roster
+        .filter((r) => r.online !== false && isLocalCapableRosterNode(r))
+        .map((r) => ({ r, ...resolveBestLocal(r) }))
+        .filter((x) => canTryLocalFallback(x.r.nodeId, x.engine))
         .sort((a, b) => {
-          if ((b.vramGb || 0) !== (a.vramGb || 0)) return (b.vramGb || 0) - (a.vramGb || 0);
-          if (Number(Boolean(!b.busy)) !== Number(Boolean(!a.busy))) return Number(Boolean(!b.busy)) - Number(Boolean(!a.busy));
-          if (a.nodeId === failedNodeId && b.nodeId !== failedNodeId) return -1;
-          if (b.nodeId === failedNodeId && a.nodeId !== failedNodeId) return 1;
-          return 0;
+          if (Math.abs(b.score - a.score) > 2) return b.score - a.score;
+          if (Number(Boolean(!b.r.busy)) !== Number(Boolean(!a.r.busy))) return Number(Boolean(!b.r.busy)) - Number(Boolean(!a.r.busy));
+          if (a.r.nodeId === failedNodeId && b.r.nodeId !== failedNodeId) return -1;
+          if (b.r.nodeId === failedNodeId && a.r.nodeId !== failedNodeId) return 1;
+          return (b.r.vramGb || 0) - (a.r.vramGb || 0);
         });
-      for (const ollamaNode of ollamaCandidates) {
+      for (const { r: localNode, engine: fbEngine, model: fbModelRaw } of localCandidates) {
         try {
-          const fbModel = ollamaNode.activeModel || ollamaNode.models[0];
+          const fbModel = fbModelRaw || localNode.activeModel || localNode.models?.[0] || 'auto';
           const res = await this.callNodeAi({
-            targetNodeId: ollamaNode.nodeId,
-            engine: 'local-ai',
+            targetNodeId: localNode.nodeId,
+            engine: fbEngine,
             model: fbModel,
             messages,
             prompt,
@@ -6408,11 +6454,11 @@ export class SwarmOrchestrator {
               escalated: true,
               res,
               attemptedFailures,
-              note: `> 🦙 *${failedEngine} gián đoạn (${reason || 'mất tín hiệu'}) → Đã dự phòng qua **Local AI Ollama (${ollamaNode.nodeName} • ${res.model || fbModel})***\n\n`
+              note: `> 🦙 *${failedEngine} gián đoạn (${reason || 'mất tín hiệu'}) → Đã dự phòng qua **Local AI ${fbEngine} (${localNode.nodeName} • ${res.model || fbModel})***\n\n`
             };
           }
         } catch (err) {
-          attemptedFailures.push({ channel: `ollama@${ollamaNode.nodeName}`, error: err.message });
+          attemptedFailures.push({ channel: `${fbEngine}@${localNode.nodeName}`, error: err.message });
         }
       }
     }
@@ -8583,21 +8629,30 @@ export class SwarmOrchestrator {
           job.leadAi = { nodeId: escPlan.res.nodeId, nodeName: escPlan.res.nodeName, engine: escPlan.res.engine, model: escPlan.res.model };
           planResp = escPlan.res;
         } else {
-          const fallbackNode = [...roster]
-            .filter((r) => r.nodeId !== job.leadAi.nodeId && r.ollamaAvailable && r.models.length > 0)
-            .sort((a, b) => ((b.vramGb || 0) - (a.vramGb || 0)) || (Number(Boolean(!b.busy)) - Number(Boolean(!a.busy))))[0]
-            || roster.find((r) => r.isSelf && r.ollamaAvailable && r.models.length > 0);
-          const canFallbackLocal = Boolean(fallbackNode && (fallbackNode.nodeId !== job.leadAi.nodeId || job.leadAi.engine !== 'local-ai'));
+          const scoreFbNode = (r) => {
+            const eng = r.splashAvailable ? 'splash' : (r.omlxAvailable ? 'omlx' : (r.ollamaAvailable ? 'local-ai' : (r.lmstudioAvailable ? 'lmstudio' : 'local-ai')));
+            const mdl = (eng === 'splash' ? r.splashModels?.[0] : eng === 'omlx' ? r.omlxModels?.[0] : '') || r.activeModel || r.models?.[0] || '';
+            const bonus = (eng === 'splash' || eng === 'omlx') ? 18 : 0;
+            return { r, engine: eng, model: mdl, score: estimateModelTierScore(mdl) + bonus + (Number(r.vramGb) || 0) * 0.2 };
+          };
+          const fbCandidates = [...roster]
+            .filter((r) => isLocalCapableRosterNode(r) && (r.nodeId !== job.leadAi.nodeId || !['local-ai', 'splash', 'omlx'].includes(job.leadAi.engine)))
+            .map(scoreFbNode)
+            .sort((a, b) => (b.score - a.score) || (Number(Boolean(!b.r.busy)) - Number(Boolean(!a.r.busy))));
+          const bestFb = fbCandidates[0] || null;
+          const fallbackNode = bestFb?.r || null;
+          const fbEngine = bestFb?.engine || 'local-ai';
+          const canFallbackLocal = Boolean(fallbackNode && (fallbackNode.nodeId !== job.leadAi.nodeId || job.leadAi.engine !== fbEngine));
           if (canFallbackLocal) {
-            const fbModel = fallbackNode.activeModel || fallbackNode.models[0];
+            const fbModel = bestFb.model || fallbackNode.activeModel || fallbackNode.models?.[0] || 'auto';
             this.updateChatByJobId(job.id, {
               text: `⚠️ Lead ${job.leadAi.nodeName} gặp lỗi (${err.message}).\n🔄 Tự động chuyển dự phòng sang **${fallbackNode.nodeName} (${fbModel})** để tiếp tục phân bổ...`,
               meta: { status: 'planning' }
             });
-            job.leadAi = { nodeId: fallbackNode.nodeId, nodeName: fallbackNode.nodeName, engine: 'local-ai', model: fbModel };
+            job.leadAi = { nodeId: fallbackNode.nodeId, nodeName: fallbackNode.nodeName, engine: fbEngine, model: fbModel };
             planResp = await this.callNodeAi({
               targetNodeId: fallbackNode.nodeId,
-              engine: 'local-ai',
+              engine: fbEngine,
               model: fbModel,
               temperature: SYSTEM_TOOL_AND_SYNTHESIS_TEMPERATURE,
               messages: [
@@ -8923,15 +8978,23 @@ export class SwarmOrchestrator {
       // Never route tool-requiring subtasks (shell_command / code_edit) to text-only Cloud APIs
       if (isTextOnlyCloudApiEngine(eng) && requiresNodeToolExecution({ ...s, engine: eng, subtaskType })) {
         const cliHolder = desktopNodes.find((r) => Array.isArray(r.clis) && r.clis.length > 0);
-        const localHolder = desktopNodes.find((r) => r.ollamaAvailable);
+        const localHolder = desktopNodes
+          .filter((r) => isLocalCapableRosterNode(r))
+          .sort((a, b) => {
+            const sa = estimateModelTierScore(a.splashModels?.[0] || a.omlxModels?.[0] || a.activeModel || a.models?.[0] || '') + ((a.splashAvailable || a.omlxAvailable) ? 18 : 0);
+            const sb = estimateModelTierScore(b.splashModels?.[0] || b.omlxModels?.[0] || b.activeModel || b.models?.[0] || '') + ((b.splashAvailable || b.omlxAvailable) ? 18 : 0);
+            return sb - sa;
+          })[0] || null;
         if (cliHolder && subtaskType === 'code_edit') {
           targetNode = cliHolder;
           eng = 'auto-rotate';
           hwReason = 'Tác vụ cần công cụ file/shell → chuyển sang CLI node thay vì Cloud API text-only';
         } else if (localHolder) {
           targetNode = localHolder;
-          eng = subtaskType === 'shell_command' ? 'shell' : 'local-ai';
-          hwReason = 'Tác vụ cần công cụ file/shell → chuyển về node local thay vì Cloud API text-only';
+          eng = subtaskType === 'shell_command'
+            ? 'shell'
+            : (localHolder.splashAvailable ? 'splash' : (localHolder.omlxAvailable ? 'omlx' : 'local-ai'));
+          hwReason = 'Tác vụ cần công cụ file/shell → chuyển về node local mạnh nhất thay vì Cloud API text-only';
         }
       }
       const mod = preferredSynthModel
@@ -9703,14 +9766,20 @@ export class SwarmOrchestrator {
                 }
               }
               if ((sub.engine === 'computer-control' || sub.engine === 'browser-control') && attempt < maxRetries) {
-                const localNode = roster.find((r) => r.nodeId === sub.targetNodeId && r.ollamaAvailable)
-                  || desktopNodes.find((d) => d.ollamaAvailable);
+                const localNode = roster.find((r) => r.nodeId === sub.targetNodeId && isLocalCapableRosterNode(r))
+                  || desktopNodes
+                    .filter((d) => isLocalCapableRosterNode(d))
+                    .sort((a, b) => {
+                      const sa = estimateModelTierScore(a.splashModels?.[0] || a.omlxModels?.[0] || a.activeModel || a.models?.[0] || '') + ((a.splashAvailable || a.omlxAvailable) ? 18 : 0);
+                      const sb = estimateModelTierScore(b.splashModels?.[0] || b.omlxModels?.[0] || b.activeModel || b.models?.[0] || '') + ((b.splashAvailable || b.omlxAvailable) ? 18 : 0);
+                      return sb - sa;
+                    })[0];
                 if (localNode) {
                   sub.retriedFrom = sub.retriedFrom || `${sub.targetNodeName} (${sub.engine})`;
-                  sub.engine = 'local-ai';
+                  sub.engine = localNode.splashAvailable ? 'splash' : (localNode.omlxAvailable ? 'omlx' : 'local-ai');
                   sub.targetNodeId = localNode.nodeId;
                   sub.targetNodeName = localNode.nodeName;
-                  sub.model = localNode.activeModel || localNode.models?.[0] || sub.model;
+                  sub.model = (sub.engine === 'splash' ? localNode.splashModels?.[0] : sub.engine === 'omlx' ? localNode.omlxModels?.[0] : '') || localNode.activeModel || localNode.models?.[0] || sub.model;
                   effectiveInstruction = `${effectiveInstruction}\n\nLưu ý sửa lỗi bước trước (${err.message}): hãy chuyển thành JSON commands/downloads/summary hợp lệ để thực thi thật.`;
                   attempt++;
                   this.postBusMessage({

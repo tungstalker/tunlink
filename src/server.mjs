@@ -614,7 +614,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.404';
+let APP_VERSION = '5.25.405';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -4864,7 +4864,7 @@ const swarm = new SwarmOrchestrator({
       nodeId,
       mode,
       newChat,
-      getLinkedNodes: () => getLinkedNodes(),
+      getLinkedNodes: () => getLinkedNodes({ includeHubSiblings: true }),
       findLinkedTarget: (nid, hint) => resolveTarget(nid, hint),
       peerFetch,
       saveImageFn: saveGeneratedImageBuffer
@@ -4878,7 +4878,8 @@ const projectSelfHealer = new ProjectSelfHealer({
     if (!swarm || typeof swarm.callNodeAi !== 'function') throw new Error('SWARM_UNAVAILABLE');
     return swarm.callNodeAi({
       targetNodeId: targetNodeId || '',
-      engine: 'auto',
+      engine: targetNodeId ? 'local-ai' : 'auto',
+      wantsLocalPrivacy: Boolean(targetNodeId),
       from: 'ProjectSelfHealer',
       prompt,
       signal: AbortSignal.timeout(90_000)
@@ -4890,11 +4891,12 @@ const projectHealQueue = new ProjectHealQueue({
   selfHealer: projectSelfHealer,
   matrix,
   getConfig: () => config,
-  getLinkedNodes: () => getLinkedNodes()
+  getLinkedNodes: () => getLinkedNodes({ includeHubSiblings: true }),
+  canAutoPublish: () => Boolean(overnightDailyController?.isOwnerDevModeEnabled?.() || config?.owner_dev_mode === true)
 });
 dailyTasks = new DailyTaskManager({
   getConfig: () => config,
-  getLinkedNodes: () => getLinkedNodes(),
+  getLinkedNodes: () => getLinkedNodes({ includeHubSiblings: true }),
   swarm,
   matrix,
   aiPool,
@@ -4925,7 +4927,7 @@ chatBridge = new ChatBridgeManager({
   ecosystem,
   cloudHub,
   selfEvolve: () => selfEvolve,
-  getLinkedNodes: () => getLinkedNodes()
+  getLinkedNodes: () => getLinkedNodes({ includeHubSiblings: true })
 });
 
 let allianceGlobalMesh = null;
@@ -4937,7 +4939,7 @@ const swarmAlliance = new SwarmAllianceManager({
   getPublicUrl: () => tunnel.getActivePublicUrl(),
   isTunnelAvailable: () => Boolean(tunnel.cloudflaredAvailable),
   startQuickTunnel: () => tunnel.startQuickTunnel(),
-  getLinkedNodes: () => getLinkedNodes(),
+  getLinkedNodes: () => getLinkedNodes({ includeHubSiblings: true }),
   getAiPoolState: () => aiPool.getPublicState(),
   callExternalApi: (args) => callMeshExternalApi(args),
   callLocalOllama: async ({ model, messages, targetNodeId = '', maxTokens = 8192 }) => {
@@ -5164,7 +5166,7 @@ const integrationHub = createIntegrationHub({
   logger: console,
   isAdmin: (req) => getWebAuthContext(req, '/api/hub').ok,
   listModels: async () => {
-    const nodes = await getLinkedNodes().catch(() => []);
+    const nodes = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
     const roster = buildAiRoster(nodes);
     const out = [];
     const seen = new Set();
@@ -5188,7 +5190,7 @@ const integrationHub = createIntegrationHub({
     return out;
   },
   generate: async ({ messages = [], route = {}, signal = null, onDelta = null } = {}) => {
-    const nodes = await getLinkedNodes().catch(() => []);
+    const nodes = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
     const roster = buildAiRoster(nodes);
     const instruction = hubMessagesInstruction(messages);
     let targetNodeId = '';
@@ -6028,7 +6030,7 @@ const selfControlEngine = new SelfControlEngine({
     openBugs: autoBugTracker.getSummary().open
   }),
   getRoster: async () => {
-    const nodes = await getLinkedNodes();
+    const nodes = await getLinkedNodes({ includeHubSiblings: true });
     return { roster: buildAiRoster(nodes, { includeOffline: true, activeWorkByNode: swarm.activeWorkByNode }) };
   },
   getBaseUrl: () => `http://127.0.0.1:${config.port || 48788}`

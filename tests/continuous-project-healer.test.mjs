@@ -338,3 +338,148 @@ test('HTTP heal-queue routes work end-to-end and default DailyTaskManager does n
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+import { execFileSync } from 'node:child_process';
+import { validateAutoReleaseSafety, autoReleaseMergedProject } from '../src/evolution/index.mjs';
+import { scoreNodeForDailyOrchestration } from '../src/daily-tasks.mjs';
+import { evaluateForceDelegateGuard } from '../src/routing/force-delegate-guard.mjs';
+
+test('dual-Mac round-robin rotates preferredNodeIds and autoPublish merges+releases+marks done', async () => {
+  const projDir = makeTmpDir('tunlink-rr-');
+  const dataDir = makeTmpDir('tunlink-rr-data-');
+  try {
+    const issues = [
+      makeIssue({ file: 'a.js', symbol: 'a', message: 'Bug A' }),
+      makeIssue({ file: 'b.js', symbol: 'b', message: 'Bug B' }),
+      makeIssue({ file: 'c.js', symbol: 'c', message: 'Bug C' })
+    ];
+    const seenPrimary = [];
+    const releasedBranches = [];
+    const proposals = [];
+    const selfHealer = {
+      listProposals: () => ({ proposals: proposals.filter((p) => p.status === 'pending') }),
+      async runSelfHealForProject({ projectPath, preferredNodeIds, targetIssue }) {
+        seenPrimary.push(preferredNodeIds[0]);
+        const proposal = {
+          id: `bp-${proposals.length + 1}`,
+          status: 'pending',
+          projectPath,
+          branch: `ai-nightly/${targetIssue.symbol}`,
+          baseBranch: 'main',
+          changedFiles: ['public/app.js'],
+          issueFingerprint: targetIssue.fingerprint
+        };
+        proposals.push(proposal);
+        return { ok: true, proposal };
+      },
+      async approveBranch(id) {
+        const p = proposals.find((x) => x.id === id);
+        if (p) p.status = 'approved';
+        return { ok: true, merged: true, proposal: p };
+      }
+    };
+    const queue = new ProjectHealQueue({
+      dataDir,
+      selfHealer,
+      auditFn: () => ({ issues }),
+      canAutoPublish: () => true,
+      autoReleaseFn: async ({ proposal }) => {
+        releasedBranches.push(proposal.branch);
+        return { ok: true, released: true, pushed: true, version: `5.25.${405 + releasedBranches.length}` };
+      }
+    });
+    const out = await queue.startContinuous({
+      projectPath: projDir,
+      preferredNodeIds: ['node-mac-tung', 'node-mac-quang'],
+      cooldownMs: 0,
+      maxPendingProposals: 1,
+      autoPublish: true
+    });
+    assert.deepEqual(seenPrimary, ['node-mac-tung', 'node-mac-quang', 'node-mac-tung']);
+    assert.equal(out.stopReason, 'QUEUE_EMPTY');
+    assert.equal(out.released, 3);
+    assert.equal(out.counts.done, 3);
+    assert.equal(releasedBranches.length, 3);
+  } finally {
+    fs.rmSync(projDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('validateAutoReleaseSafety blocks Layer 1 and secrets; autoReleaseMergedProject commits+pushes or rolls back', async () => {
+  assert.equal(validateAutoReleaseSafety(['src/auth.mjs']).ok, false);
+  assert.equal(validateAutoReleaseSafety(['data/daily-tasks.json']).ok, false);
+  assert.equal(validateAutoReleaseSafety(['.env.local']).ok, false);
+  assert.equal(validateAutoReleaseSafety(['public/app.js', 'src/evolution/x.mjs']).ok, true);
+
+  const repo = makeTmpDir('tunlink-rel-');
+  try {
+    writeFiles(repo, {
+      'package.json': JSON.stringify({ name: 'demo', version: '1.0.0' }, null, 2),
+      'scripts/bump-version.mjs': `import fs from 'node:fs'; const p = JSON.parse(fs.readFileSync('package.json','utf8')); p.version = '1.0.1'; fs.writeFileSync('package.json', JSON.stringify(p, null, 2));`
+    });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'pipe' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, stdio: 'pipe' });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'pipe' });
+    execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'pipe' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'pipe' });
+
+    const failRel = await autoReleaseMergedProject({
+      projectPath: repo,
+      proposal: { changedFiles: ['public/app.js'], summary: 'bad bump' },
+      pushRemote: '',
+      runVerifyFn: async () => ({ ok: false, output: 'boom' })
+    });
+    assert.equal(failRel.ok, false);
+    assert.equal(failRel.rolledBack, true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8')).version, '1.0.0');
+
+    const okRel = await autoReleaseMergedProject({
+      projectPath: repo,
+      proposal: { changedFiles: ['public/app.js'], summary: 'good fix' },
+      pushRemote: '',
+      runVerifyFn: async () => ({ ok: true, output: 'OK' })
+    });
+    assert.equal(okRel.ok, true);
+    assert.equal(okRel.version, '1.0.1');
+    const lastMsg = execFileSync('git', ['log', '-1', '--pretty=%s'], { cwd: repo, encoding: 'utf8' }).trim();
+    assert.match(lastMsg, /^v1\.0\.1: auto-heal/);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('Mac Mini Splash 35B scores above ubuntu24 Ollama 3B and self-evolve directive avoids status-dump hijack', () => {
+  const mac = {
+    nodeId: 'node-mac-f6ad990df4',
+    nodeName: 'Tungs-Mac-Mini.local',
+    platform: 'darwin',
+    online: true,
+    splashAvailable: true,
+    ollamaAvailable: false,
+    models: ['mlx-community/Qwen4-35B-A3B-4bit'],
+    vramGb: 24,
+    ramGb: 32
+  };
+  const ub24 = {
+    nodeId: 'node-9888bc6c',
+    nodeName: 'tungstalker-ubuntu24',
+    platform: 'linux',
+    online: true,
+    splashAvailable: false,
+    ollamaAvailable: true,
+    models: ['qwen2.5-coder:3b'],
+    vramGb: 4,
+    ramGb: 11.1
+  };
+  const macScore = scoreNodeForDailyOrchestration(mac);
+  const ubScore = scoreNodeForDailyOrchestration(ub24);
+  assert.equal(macScore.engine, 'splash');
+  assert.ok(macScore.score > ubScore.score, `Mac Mini (${macScore.score}) must outrank ubuntu24 (${ubScore.score})`);
+
+  const execGuard = evaluateForceDelegateGuard('Tự tiến hóa TunLink toàn diện khi Swarm rảnh và tự sửa lỗi', { roster: [mac, ub24] });
+  assert.equal(execGuard.forceDelegate, false);
+
+  const statusGuard = evaluateForceDelegateGuard('Kiểm tra thực tế trạng thái tự tối ưu và các Daily Task đang chạy trên cụm', { roster: [mac, ub24] });
+  assert.equal(statusGuard.forceDelegate, true);
+});

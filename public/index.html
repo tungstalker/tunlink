@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.404</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.405</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -194,7 +194,7 @@
         <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
           <div class="brand-title-row">
-            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.404</span></h1>
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.405</span></h1>
             <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
@@ -4795,7 +4795,13 @@
               <div id="dtp-heal-queue-bar" class="mt-8 hidden" style="padding:8px 10px;border-radius:8px;border:1px solid rgba(148,163,184,0.22);background:rgba(15,23,42,0.35);">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;">
                   <span id="dtp-heal-queue-progress" class="muted">Pending: 0 • Proposed: 0 • Skipped: 0</span>
-                  <span id="dtp-heal-queue-state" class="pill pill-info hidden">Sẵn sàng</span>
+                  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                    <label class="small-text" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+                      <input type="checkbox" id="chk-dtp-heal-autopublish" />
+                      🚀 Tự duyệt &amp; bung cập nhật khi PASS 100%
+                    </label>
+                    <span id="dtp-heal-queue-state" class="pill pill-info hidden">Sẵn sàng</span>
+                  </div>
                 </div>
                 <div style="margin-top:6px;height:6px;border-radius:999px;background:rgba(148,163,184,0.18);overflow:hidden;">
                   <div id="dtp-heal-queue-bar-fill" style="height:100%;width:0%;background:#10b981;transition:width .25s ease;"></div>

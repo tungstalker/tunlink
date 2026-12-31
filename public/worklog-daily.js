@@ -1798,6 +1798,7 @@
         prompt,
         systemAction,
         continuous: Boolean(existingTask?.continuous),
+        autoPublish: Boolean(existingTask?.autoPublish),
         priority: document.getElementById('dtp-f-priority')?.value || 'normal',
         scope: isProj ? 'project' : 'machines',
         projectId: isProj ? (projectInfo?.projectId || '') : '',
@@ -1897,7 +1898,12 @@
     const fill = document.getElementById('dtp-heal-queue-bar-fill');
     const btnStart = document.getElementById('btn-dtp-heal-start');
     const btnPause = document.getElementById('btn-dtp-heal-pause');
+    const chkAutoPub = document.getElementById('chk-dtp-heal-autopublish');
     if (!bar || !prog) return;
+    const shTask = getActiveSelfHealTask();
+    if (chkAutoPub && shTask && !chkAutoPub.dataset.dirty) {
+      chkAutoPub.checked = Boolean(shTask.autoPublish);
+    }
     const c = queue?.counts || { pending: 0, in_progress: 0, proposed: 0, skipped: 0, done: 0, total: 0 };
     const running = Boolean(queue?.running);
     const doneCount = (c.proposed || 0) + (c.skipped || 0) + (c.done || 0);
@@ -2013,7 +2019,8 @@
             projectPath: shTask.projectPath,
             preferredNodeIds: Array.isArray(shTask.preferredNodeIds) ? shTask.preferredNodeIds : [],
             taskId: shTask.id || '',
-            rescanFirst: true
+            rescanFirst: true,
+            autoPublish: Boolean(document.getElementById('chk-dtp-heal-autopublish')?.checked)
           })
         });
         toast('🔁 Đã bật vòng lặp tự sửa liên tục trên cụm Swarm.');
@@ -2029,6 +2036,7 @@
   document.getElementById('btn-dtp-heal-rescan')?.addEventListener('click', () => triggerHealQueueAction('rescan'));
   document.getElementById('btn-dtp-heal-start')?.addEventListener('click', () => triggerHealQueueAction('start'));
   document.getElementById('btn-dtp-heal-pause')?.addEventListener('click', () => triggerHealQueueAction('pause'));
+  document.getElementById('chk-dtp-heal-autopublish')?.addEventListener('change', (ev) => { ev.currentTarget.dataset.dirty = '1'; });
 
   window.TunLinkWorklogDaily = {
     onTabShown,

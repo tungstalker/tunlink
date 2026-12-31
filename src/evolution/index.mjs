@@ -151,3 +151,9 @@ export {
   isInfraFailureReason,
   ProjectHealQueue
 } from './project-heal-queue.mjs';
+
+export {
+  FORBIDDEN_RELEASE_PATH_RE,
+  validateAutoReleaseSafety,
+  autoReleaseMergedProject
+} from './project-auto-release.mjs';

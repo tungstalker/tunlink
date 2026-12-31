@@ -1,12 +1,13 @@
 /**
  * Continuous Backlog Worker Queue for Generic Project Self-Healer (Layer 2 `evolution`).
  * Persists per-project issue queues with fingerprint dedupe, retry cap, infra circuit breaker,
- * abortable cooldown, and Live Activity Strip progress flow reporting.
+ * dual-node round-robin rotation, optional safe autoPublish, and Live Activity Strip flows.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { auditProject, computeIssueFingerprint } from './project-audit-scanner.mjs';
+import { autoReleaseMergedProject } from './project-auto-release.mjs';
 
 export const HEAL_QUEUE_FILENAME = 'project-heal-queue.json';
 export const DEFAULT_MAX_RETRIES = 2;
@@ -39,11 +40,13 @@ const sortQueueItems = (items = []) => items.sort((a, b) =>
   || ((a?.issue?.line || 0) - (b?.issue?.line || 0)));
 
 export class ProjectHealQueue {
-  constructor({ dataDir = '', selfHealer = null, auditFn = auditProject, matrix = null, getConfig = () => ({}), getLinkedNodes = () => [], nowFn = () => new Date(), sleepFn = null } = {}) {
+  constructor({ dataDir = '', selfHealer = null, auditFn = auditProject, autoReleaseFn = autoReleaseMergedProject, canAutoPublish = () => true, matrix = null, getConfig = () => ({}), getLinkedNodes = () => [], nowFn = () => new Date(), sleepFn = null } = {}) {
     this.dataDir = String(dataDir || '').trim();
     this.storePath = this.dataDir ? path.join(this.dataDir, HEAL_QUEUE_FILENAME) : '';
     this.selfHealer = selfHealer;
     this.auditFn = typeof auditFn === 'function' ? auditFn : auditProject;
+    this.autoReleaseFn = typeof autoReleaseFn === 'function' ? autoReleaseFn : autoReleaseMergedProject;
+    this.canAutoPublish = typeof canAutoPublish === 'function' ? canAutoPublish : () => true;
     this.matrix = matrix;
     this.getConfig = typeof getConfig === 'function' ? getConfig : () => ({});
     this.getLinkedNodes = typeof getLinkedNodes === 'function' ? getLinkedNodes : () => [];
@@ -66,24 +69,20 @@ export class ProjectHealQueue {
       return { version: 1, projects, runner: { ...emptyRunner(), ...(parsed?.runner || {}), running: false, currentItemId: '' } };
     } catch { return fallback; }
   }
-
   _save() {
     if (!this.storePath) return;
     this.state.runner.updatedAt = this.nowFn().toISOString();
     atomicWriteJson(this.storePath, this.state);
   }
-
   _ensureProject(rootAbs) {
     if (!this.state.projects[rootAbs]) this.state.projects[rootAbs] = { items: [], updatedAt: this.nowFn().toISOString() };
     if (!Array.isArray(this.state.projects[rootAbs].items)) this.state.projects[rootAbs].items = [];
     return this.state.projects[rootAbs];
   }
-
   _resolveProjectKey(projectPath = '') {
     const raw = String(projectPath || '').trim();
     return raw ? path.resolve(raw) : (this.state.runner.projectPath || Object.keys(this.state.projects)[0] || '');
   }
-
   _pendingProposals(rootAbs) {
     const list = this.selfHealer?.listProposals?.({ status: 'pending' })?.proposals;
     return Array.isArray(list) ? list.filter((p) => p && path.resolve(String(p.projectPath || '')) === rootAbs) : [];
@@ -179,14 +178,32 @@ export class ProjectHealQueue {
     return '';
   }
 
-  async _runLoop({ rootAbs, preferredNodeIds = [], maxPendingProposals = DEFAULT_MAX_PENDING_PROPOSALS, cooldownMs = DEFAULT_COOLDOWN_MS, maxRetries = DEFAULT_MAX_RETRIES, infraFailLimit = DEFAULT_INFRA_FAIL_LIMIT, rescanFirst = true, runTests = true, taskId = '', callModelFn = null, runVerifyFn = null }) {
+  async _tryAutoPublish({ item, proposal, rootAbs, cfg, toNodeId, toNodeName, stepNum, batchTotal, runVerifyFn, retriesCap }) {
+    if (!this.canAutoPublish({ projectPath: rootAbs, proposal })) return { published: false, skipped: true };
+    const relLabel = `🚀 [Auto-Release ${stepNum}/${batchTotal}] ${proposal.branch}`;
+    const relFlowId = this.matrix?.beginFlow?.({ fromNodeId: cfg.nodeId || '', fromNodeName: cfg.nodeName || 'Hub', toNodeId, toNodeName, actionType: 'ai-work', actionLabel: relLabel, sourceType: 'daily_task', taskLabel: relLabel, engine: 'auto-release', model: 'git', detail: proposal.branch });
+    try {
+      const approveRes = await this.selfHealer.approveBranch(proposal.id, { runVerifyFn });
+      if (!approveRes?.ok || !approveRes?.merged) return { published: false, error: approveRes?.reason || 'MERGE_FAILED' };
+      const relRes = await this.autoReleaseFn({ projectPath: rootAbs, proposal, baseBranch: proposal.baseBranch || 'main', runVerifyFn });
+      if (!relRes?.ok) return { published: false, error: relRes?.reason || 'AUTO_RELEASE_FAILED' };
+      Object.assign(item, { status: 'done', branch: String(proposal.branch || ''), proposalId: String(proposal.id || ''), releasedVersion: String(relRes.version || ''), lastError: '' });
+      return { published: true, version: String(relRes.version || '') };
+    } catch (err) {
+      return { published: false, error: String(err?.message || 'AUTO_RELEASE_ERROR').slice(0, 240) };
+    } finally {
+      if (relFlowId) this.matrix?.endFlow?.(relFlowId, { status: item.status === 'done' ? 'done' : 'error', detail: item.releasedVersion || item.lastError || '' });
+    }
+  }
+
+  async _runLoop({ rootAbs, preferredNodeIds = [], maxPendingProposals = DEFAULT_MAX_PENDING_PROPOSALS, cooldownMs = DEFAULT_COOLDOWN_MS, maxRetries = DEFAULT_MAX_RETRIES, infraFailLimit = DEFAULT_INFRA_FAIL_LIMIT, rescanFirst = true, runTests = true, autoPublish = false, taskId = '', callModelFn = null, runVerifyFn = null }) {
     const runner = this.state.runner;
     const proj = this._ensureProject(rootAbs);
     const prefs = Array.isArray(preferredNodeIds) ? [...new Set(preferredNodeIds.map((x) => String(x || '').trim()).filter(Boolean))] : [];
     const retriesCap = Math.max(1, Number(maxRetries) || DEFAULT_MAX_RETRIES);
     const proposalsCap = Math.max(1, Number(maxPendingProposals) || DEFAULT_MAX_PENDING_PROPOSALS);
     const infraCap = Math.max(1, Number(infraFailLimit) || DEFAULT_INFRA_FAIL_LIMIT);
-    let processed = 0, proposed = 0, skipped = 0;
+    let processed = 0, proposed = 0, released = 0, skipped = 0;
 
     Object.assign(runner, { running: true, paused: false, projectPath: rootAbs, currentIndex: 0, currentItemId: '', consecutiveInfraFailures: 0, stopReason: '', startedAt: this.nowFn().toISOString() });
     this._save();
@@ -202,29 +219,42 @@ export class ProjectHealQueue {
         if (!item) { runner.stopReason = 'QUEUE_EMPTY'; break; }
 
         const stepNum = processed + 1;
+        const batchTotal = Math.max(runner.totalInBatch, stepNum);
+        const offset = prefs.length > 1 ? (stepNum - 1) % prefs.length : 0;
+        const stepPrefs = prefs.length > 1 ? [...prefs.slice(offset), ...prefs.slice(0, offset)] : prefs;
         Object.assign(item, { status: 'in_progress', updatedAt: this.nowFn().toISOString() });
         Object.assign(runner, { currentIndex: stepNum, currentItemId: item.id });
         this._save();
 
         const cfg = this.getConfig() || {};
-        const toNodeId = prefs[0] || cfg.nodeId || '';
+        const toNodeId = stepPrefs[0] || cfg.nodeId || '';
         const toNodeName = await this._targetName(toNodeId, path.basename(rootAbs));
-        const taskLabel = `🔁 [Self-Heal ${stepNum}/${Math.max(runner.totalInBatch, stepNum)}] ${shortLabel(item.issue)}`;
+        const taskLabel = `🔁 [Self-Heal ${stepNum}/${batchTotal}] ${shortLabel(item.issue)}`;
         const flowId = this.matrix?.beginFlow?.({ fromNodeId: cfg.nodeId || '', fromNodeName: cfg.nodeName || 'Hub', toNodeId, toNodeName, actionType: 'ai-work', actionLabel: taskLabel, sourceType: 'daily_task', taskLabel, engine: 'react-coder', model: 'self-heal', detail: `${item.issue.file}:${item.issue.line || 1}` });
         let res = null;
         try {
-          res = await this.selfHealer.runSelfHealForProject({ projectPath: rootAbs, preferredNodeIds: prefs, taskId, runTests, targetIssue: item.issue, callModelFn, runVerifyFn });
+          res = await this.selfHealer.runSelfHealForProject({ projectPath: rootAbs, preferredNodeIds: stepPrefs, taskId, runTests, targetIssue: item.issue, callModelFn, runVerifyFn });
         } catch (err) { res = { ok: false, reason: err?.message || 'HEAL_ERROR' }; }
         finally { if (flowId) this.matrix?.endFlow?.(flowId, { status: res?.ok && res?.proposal ? 'done' : 'error', detail: res?.reason || res?.proposal?.branch || '' }); }
 
         item.updatedAt = this.nowFn().toISOString();
         if (res?.ok && res?.proposal) {
           Object.assign(item, { status: 'proposed', branch: String(res.proposal.branch || ''), proposalId: String(res.proposal.id || ''), lastError: '' });
-          runner.consecutiveInfraFailures = 0; proposed += 1; processed += 1;
+          runner.consecutiveInfraFailures = 0; processed += 1;
+          if (autoPublish) {
+            const pub = await this._tryAutoPublish({ item, proposal: res.proposal, rootAbs, cfg, toNodeId, toNodeName, stepNum, batchTotal, runVerifyFn, retriesCap });
+            if (pub.published) released += 1;
+            else if (pub.skipped) proposed += 1;
+            else {
+              item.attempts = Number(item.attempts || 0) + 1;
+              item.lastError = pub.error || 'AUTO_RELEASE_FAILED';
+              if (item.attempts >= Math.max(1, Number(item.maxRetries) || retriesCap)) { item.status = 'skipped'; skipped += 1; }
+              else item.status = 'pending';
+            }
+          } else { proposed += 1; }
         } else if (isInfraFailureReason(res?.reason)) {
           runner.consecutiveInfraFailures += 1;
-          item.lastError = String(res?.reason || 'INFRA_ERROR').slice(0, 240);
-          item.status = 'pending';
+          Object.assign(item, { lastError: String(res?.reason || 'INFRA_ERROR').slice(0, 240), status: 'pending' });
         } else {
           runner.consecutiveInfraFailures = 0;
           item.attempts = Number(item.attempts || 0) + 1;
@@ -241,7 +271,7 @@ export class ProjectHealQueue {
         }
       }
       runner.stopReason = runner.stopReason || (runner.paused ? 'PAUSED_BY_USER' : 'QUEUE_EMPTY');
-      return { ok: true, projectPath: rootAbs, stopReason: runner.stopReason, processed, proposed, skipped, counts: computeCounts(proj.items), runner: { ...runner } };
+      return { ok: true, projectPath: rootAbs, stopReason: runner.stopReason, processed, proposed, released, skipped, counts: computeCounts(proj.items), runner: { ...runner } };
     } finally {
       Object.assign(runner, { running: false, currentItemId: '' });
       this._cancelSleep = null; this._activePromise = null; this._save();

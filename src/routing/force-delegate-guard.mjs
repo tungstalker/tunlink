@@ -178,13 +178,20 @@ export function deriveDeterministicShellCommand(instruction = '', targetNode = n
   return cmds.length > 0 ? cmds.join('; ') : (platform === 'win32' ? 'hostname' : 'uname -a; df -h');
 }
 
+const SELF_EVOLVE_DIRECTIVE_RE = /(?:tự\s*tiến\s*hóa\s*(?:toàn\s*diện|liên\s*tục|đi)|chạy\s+tự\s*tiến\s*hóa|tự\s*sửa\s*lỗi|auto[\s-]?heal|self[\s-]?heal)/i;
+const EXPLICIT_STATUS_CHECK_RE = /(?:trạng\s*thái|\bstatus\b|\bxem\b|kiểm\s*tra\s+trạng\s*thái|check\s+status)/i;
+
 export function evaluateForceDelegateGuard(instruction = '', { roster = [], fallbackNode = null } = {}) {
   const clean = String(instruction || '').trim();
   if (!clean) return { forceDelegate: false, reason: '', targetNode: null, suggestedSubtasks: [] };
 
+  const isExplanatoryQuestion = EXPLANATORY_QUESTION_RE.test(clean);
+  if (SELF_EVOLVE_DIRECTIVE_RE.test(clean) && !EXPLICIT_STATUS_CHECK_RE.test(clean)) {
+    return { forceDelegate: false, reason: '', targetNode: null, suggestedSubtasks: [] };
+  }
+
   const hasExplicitCmd = FORCE_DELEGATE_COMMAND_RE.test(clean);
   const hasRealInspect = REAL_NODE_INSPECTION_RE.test(clean);
-  const isExplanatoryQuestion = EXPLANATORY_QUESTION_RE.test(clean);
   const namedNode = matchNamedNode(clean, roster);
   const hasNamedNodeCheck = Boolean(namedNode && NODE_ACTION_VERB_RE.test(clean) && !isExplanatoryQuestion);
 

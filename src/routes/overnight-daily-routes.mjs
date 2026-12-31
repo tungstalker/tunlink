@@ -192,6 +192,7 @@ export async function handleOvernightDailyRoutes(req, res, ctx = {}) {
       infraFailLimit: body?.infraFailLimit,
       rescanFirst: body?.rescanFirst !== false,
       runTests: body?.runTests !== false,
+      autoPublish: Boolean(body?.autoPublish),
       taskId: String(body?.taskId || '')
     };
     const promise = projectHealQueue.startContinuous(opts);
