@@ -307,7 +307,9 @@
     ];
     var best = null, bestRank = Infinity, bestLen = Infinity;
     candidates.forEach(function (pts) {
+      if (!Array.isArray(pts) || pts.length < 2) return;
       var built = buildRoundedPolyPath(pts, radius);
+      if (!built || !Array.isArray(built.segments)) return;
       var selfHits = pathCutsEndpointInteriors(built.segments, fromRect, toRect, 2) ? 1 : 0;
       var padHits = countHits(built.segments, padded);
       var rawHits = countHits(built.segments, obstacles);

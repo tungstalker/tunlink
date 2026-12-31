@@ -212,36 +212,66 @@ export function countDiffStats(diffText) {
 
 export async function applyHostProjectPatches(config, projectId, patches = []) {
   const proj = (config.projects || []).find((p) => p.id === projectId || p.name === projectId);
-  if (!proj) throw new Error(`Không tìm thấy dự án "${projectId}".`);
+  if (!proj) {
+    return { ok: false, error: `Không tìm thấy dự án "${projectId}".` };
+  }
   const applied = [];
   const rejected = [];
   const fileChanges = [];
   const fileDiffs = [];
-  for (const p of patches || []) {
-    if (!p?.path || typeof p.content !== 'string') continue;
-    const full = safeResolve(proj.path, p.path);
-    const existingContent = fs.existsSync(full) && fs.statSync(full).isFile()
-      ? fs.readFileSync(full, 'utf8')
-      : null;
-    const check = validateWorkerPatch(p.path, p.content, existingContent);
-    if (!check.ok) {
-      rejected.push({ path: p.path, reason: check.reason });
-      continue;
+  const backupFiles = new Map();
+
+  try {
+    for (const p of patches || []) {
+      if (!p?.path || typeof p.content !== 'string') continue;
+      const cleanRel = String(p.path).replace(/\\/g, '/').replace(/^\/+/, '');
+      const full = safeResolve(proj.path, cleanRel);
+      const existingContent = fs.existsSync(full) && fs.statSync(full).isFile()
+        ? fs.readFileSync(full, 'utf8')
+        : null;
+      const check = validateWorkerPatch(cleanRel, p.content, existingContent);
+      if (!check.ok) {
+        rejected.push({ path: cleanRel, reason: check.reason });
+        continue;
+      }
+      if (!backupFiles.has(cleanRel)) {
+        backupFiles.set(cleanRel, { exists: existingContent !== null, content: existingContent });
+      }
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, p.content, 'utf8');
+      applied.push(cleanRel);
+      const diffObj = buildUnifiedFileDiff(cleanRel, existingContent, p.content);
+      fileChanges.push({
+        path: diffObj.path,
+        status: diffObj.status,
+        added: diffObj.added,
+        removed: diffObj.removed
+      });
+      fileDiffs.push(diffObj);
     }
-    fs.mkdirSync(path.dirname(full), { recursive: true });
-    fs.writeFileSync(full, p.content, 'utf8');
-    applied.push(p.path);
-    const diffObj = buildUnifiedFileDiff(p.path, existingContent, p.content);
-    fileChanges.push({
-      path: diffObj.path,
-      status: diffObj.status,
-      added: diffObj.added,
-      removed: diffObj.removed
-    });
-    fileDiffs.push(diffObj);
+    const git = await getGitSnapshot(proj.path);
+    return { ok: true, applied, rejected, fileChanges, fileDiffs, git };
+  } catch (err) {
+    // Rollback partially written files in case of unexpected runtime failure
+    for (const [relPath, backup] of backupFiles.entries()) {
+      try {
+        const full = safeResolve(proj.path, relPath);
+        if (backup.exists) {
+          fs.writeFileSync(full, backup.content, 'utf8');
+        } else if (fs.existsSync(full)) {
+          fs.unlinkSync(full);
+        }
+      } catch {
+        // ignore rollback cleanup errors
+      }
+    }
+    return {
+      ok: false,
+      error: `Lỗi áp dụng bản vá dự án: ${err.message}`,
+      applied: [],
+      rejected
+    };
   }
-  const git = await getGitSnapshot(proj.path);
-  return { ok: true, applied, rejected, fileChanges, fileDiffs, git };
 }
 
 export async function getHostProjectFileDiff(config, projectId, relPath) {

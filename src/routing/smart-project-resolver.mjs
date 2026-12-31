@@ -162,7 +162,12 @@ export function resolveTargetProjectForPrompt({
       project,
       score: scoreProject({ project, normPrompt, promptTokens, normHistory, activeProjectSlug, hasContinuationCue })
     }))
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const nameA = String(a.project.name || a.project.slug || '');
+      const nameB = String(b.project.name || b.project.slug || '');
+      return nameA.localeCompare(nameB);
+    });
 
   const top = scored[0];
   const second = scored[1] || { score: 0 };
