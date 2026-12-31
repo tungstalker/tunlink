@@ -86,7 +86,9 @@
         const data = await res.json().catch(() => null);
         const ver = data?.version || data?.appVersion || '';
         const vEl = document.getElementById('tl-gh-version');
-        if (vEl && ver) vEl.textContent = `v${String(ver).replace(/^v/i, '')}`;
+        if (vEl && ver) {
+          vEl.textContent = `v${String(ver).replace(/^v/i, '')}`;
+        }
       }
     } catch {}
   }
@@ -98,7 +100,10 @@
       const res = await fetch('/api/help/requests', { cache: 'no-store' });
       if (!res.ok) return;
       const data = await res.json().catch(() => null);
-      const pending = Number(data?.counts?.pending ?? (Array.isArray(data?.items) ? data.items.filter((i) => i.status !== 'done').length : 0));
+      const pending = Number(
+        data?.counts?.pending ??
+        (Array.isArray(data?.items) ? data.items.filter((i) => i?.status !== 'done').length : 0)
+      );
       badge.textContent = String(pending);
       badge.classList.toggle('hidden', pending <= 0);
     } catch {}
@@ -106,16 +111,27 @@
 
   function mount() {
     if (!document.body || document.getElementById('tunlink-global-header')) return;
-    document.documentElement.classList.add('tl-has-global-header');
-    document.documentElement.style.setProperty('--tl-topbar-h', '0px');
-    const hdr = buildHeader();
-    document.body.insertBefore(hdr, document.body.firstChild);
-    syncHeight();
-    document.getElementById('tl-gh-reload')?.addEventListener('click', () => window.location.reload());
-    window.addEventListener('resize', syncHeight);
-    refreshMeta();
-    refreshHelpBadge();
-    setInterval(refreshHelpBadge, 15000);
+    try {
+      document.documentElement.classList.add('tl-has-global-header');
+      document.documentElement.style.setProperty('--tl-topbar-h', '0px');
+      const hdr = buildHeader();
+      if (hdr && document.body.firstChild) {
+        document.body.insertBefore(hdr, document.body.firstChild);
+      } else if (hdr) {
+        document.body.appendChild(hdr);
+      }
+      syncHeight();
+      const reloadBtn = document.getElementById('tl-gh-reload');
+      if (reloadBtn) {
+        reloadBtn.addEventListener('click', () => window.location.reload());
+      }
+      window.addEventListener('resize', syncHeight);
+      refreshMeta();
+      refreshHelpBadge();
+      setInterval(refreshHelpBadge, 15000);
+    } catch (e) {
+      console.debug('TunLink global header mount skipped/defused:', e);
+    }
   }
 
   if (document.readyState === 'loading') {
