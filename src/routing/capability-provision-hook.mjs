@@ -127,12 +127,16 @@ export class CapabilityProvisionHook {
 
     const existingPromise = this.inFlightByCap.get(cap);
     if (existingPromise) {
-      const shared = await existingPromise;
-      return { ...shared, deduped: true };
+      try {
+        const shared = await existingPromise;
+        return { ...shared, deduped: true };
+      } catch (err) {
+        // If prior in-flight provision failed, fall through to attempt a fresh provisioning or return structured unavailable
+      }
     }
 
     if (!this.planFn) {
-      return { status: 'fallback_cloud_api', capability: cap, fallback: true, reason: 'NO_PLANNER_CONFIGURED', plan: null };
+      return { status: 'unavailable', capability: cap, fallback: false, reason: 'NO_PLANNER_CONFIGURED', plan: null };
     }
 
     const job = (async () => {

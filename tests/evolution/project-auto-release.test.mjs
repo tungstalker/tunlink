@@ -95,3 +95,74 @@ test('autoReleaseMergedProject successfully runs when bump script and verificati
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('autoReleaseMergedProject rolls back when post bump verification fails', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-auto-rel-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ version: '1.0.0' }));
+    const scriptsDir = path.join(tmpDir, 'scripts');
+    fs.mkdirSync(scriptsDir);
+    fs.writeFileSync(path.join(scriptsDir, 'bump-version.mjs'), 'console.log("bump");');
+
+    const mockExec = (cwd, cmd, args) => {
+      if (cmd === 'git' && args[0] === 'rev-parse') return 'abc1234';
+      if (cmd === 'node' && args[0] === 'scripts/bump-version.mjs') {
+        fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ version: '1.0.1' }));
+        return '';
+      }
+      return '';
+    };
+
+    const mockVerify = async () => ({ ok: false, output: 'syntax error' });
+
+    const res = await autoReleaseMergedProject({
+      projectPath: tmpDir,
+      pushRemote: '',
+      execFn: mockExec,
+      runVerifyFn: mockVerify
+    });
+
+    assert.equal(res.ok, false);
+    assert.equal(res.rolledBack, true);
+    assert.equal(res.reason, 'POST_BUMP_VERIFY_FAILED');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('autoReleaseMergedProject handles git push failure gracefully', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-auto-rel-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ version: '1.0.0' }));
+    const scriptsDir = path.join(tmpDir, 'scripts');
+    fs.mkdirSync(scriptsDir);
+    fs.writeFileSync(path.join(scriptsDir, 'bump-version.mjs'), 'console.log("bump");');
+
+    const mockExec = (cwd, cmd, args) => {
+      if (cmd === 'git' && args[0] === 'rev-parse') return 'abc1234';
+      if (cmd === 'node' && args[0] === 'scripts/bump-version.mjs') {
+        fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ version: '1.0.1' }));
+        return '';
+      }
+      if (cmd === 'git' && args[0] === 'push') {
+        throw new Error('network down');
+      }
+      if (cmd === 'git' && args[0] === 'status') return 'package.json';
+      return '';
+    };
+
+    const mockVerify = async () => ({ ok: true, checks: [] });
+
+    const res = await autoReleaseMergedProject({
+      projectPath: tmpDir,
+      pushRemote: 'origin',
+      execFn: mockExec,
+      runVerifyFn: mockVerify
+    });
+
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'GIT_PUSH_FAILED');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

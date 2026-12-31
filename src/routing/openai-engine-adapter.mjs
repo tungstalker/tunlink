@@ -4,6 +4,9 @@
  * - Defaults reasoning_effort to "none"; enforces max_tokens >= 1024 when thinking is active.
  * - Retries once on empty content with finish_reason="length", never returns empty silently.
  * - Reads API key at call time only and redacts Authorization/secrets at a single choke point.
+ * - Normalises upstream failures into {code, retryable, upstreamStatus, latencyMs}.
+ * - Enforces explicit per-request timeout via AbortController.
+ * - Stops retrying non-retryable statuses (4xx except 408/429).
  */
 import { redactAuthHeaders } from '../engines/index.mjs';
 
@@ -13,6 +16,7 @@ export const DEFAULT_SPLASH_TOP_P = 0.95;
 export const DEFAULT_SPLASH_REASONING_EFFORT = 'none';
 export const MIN_THINKING_MAX_TOKENS = 1024;
 export const DEFAULT_THINKING_MAX_TOKENS = 2048;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 120000;
 
 const THINKING_EFFORTS = new Set(['low', 'medium', 'high']);
 const VALID_EFFORTS = new Set(['none', 'low', 'medium', 'high']);
@@ -99,29 +103,82 @@ function extractRealTokPerSec(data, elapsedMs) {
   return null;
 }
 
-async function postChatOnce({ fetchFn, endpoint, payload, cleanKey, reqSignal }) {
+/**
+ * Classify an HTTP status code into a structured error descriptor.
+ * 4xx codes are non-retryable except 408 (Request Timeout) and 429 (Too Many Requests).
+ */
+export function classifyUpstreamStatus(status, rawBody, cleanKey) {
+  const safeBody = redactAuthHeaders(String(rawBody || '').slice(0, 260), [cleanKey]);
+  const is4xx = status >= 400 && status < 500;
+  const retryable4xx = status === 408 || status === 429;
+  return {
+    code: `UPSTREAM_${status}`,
+    retryable: is4xx ? retryable4xx : status >= 500,
+    upstreamStatus: status,
+    message: `HTTP ${status}: ${safeBody}`
+  };
+}
+
+/**
+ * Low-level single HTTP POST to an OpenAI-compatible /chat/completions endpoint.
+ * Returns { ok, data, reply, finishReason, tok_per_sec, latencyMs } on success
+ * or { ok: false, code, retryable, upstreamStatus, latencyMs, message } on failure.
+ */
+async function postChatOnce({ fetchFn, endpoint, payload, cleanKey, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, externalSignal }) {
   const headers = { 'Content-Type': 'application/json' };
   if (cleanKey) headers.Authorization = `Bearer ${cleanKey}`;
-  const t0 = Date.now();
-  const res = await fetchFn(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-    signal: reqSignal
-  });
-  const rawText = await res.text();
-  const elapsedMs = Math.max(0, Date.now() - t0);
-  if (!res.ok) {
-    const safeErr = redactAuthHeaders(rawText.slice(0, 260), [cleanKey]);
-    throw new Error(`HTTP ${res.status}: ${safeErr}`);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1000, Number(timeoutMs) || DEFAULT_REQUEST_TIMEOUT_MS));
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      return { ok: false, code: 'ABORTED', retryable: false, upstreamStatus: 0, latencyMs: 0, message: 'Request aborted by caller' };
+    }
+    externalSignal.addEventListener('abort', () => controller.abort(), { once: true });
   }
+
+  const t0 = Date.now();
+  let res;
+  try {
+    res = await fetchFn(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    const latencyMs = Math.max(0, Date.now() - t0);
+    const isAbort = err?.name === 'AbortError' || err?.code === 'ABORT_ERR';
+    return {
+      ok: false,
+      code: isAbort ? 'TIMEOUT' : 'NETWORK_ERROR',
+      retryable: !isAbort,
+      upstreamStatus: 0,
+      latencyMs,
+      message: isAbort ? `Request timed out after ${latencyMs}ms` : redactAuthHeaders(String(err?.message || 'Network error'), [cleanKey])
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const rawText = await res.text();
+  const latencyMs = Math.max(0, Date.now() - t0);
+
+  if (!res.ok) {
+    const classified = classifyUpstreamStatus(res.status, rawText, cleanKey);
+    return { ok: false, ...classified, latencyMs };
+  }
+
   let data = {};
   try { data = JSON.parse(rawText); } catch {}
   const choice = data?.choices?.[0] || {};
   const finishReason = String(choice?.finish_reason || '');
   const reply = String(choice?.message?.content ?? data?.message?.content ?? '').trim();
-  const tok_per_sec = extractRealTokPerSec(data, elapsedMs);
-  return { data, finishReason, reply, tok_per_sec };
+  const tok_per_sec = extractRealTokPerSec(data, latencyMs);
+  return { ok: true, data, finishReason, reply, tok_per_sec, latencyMs };
 }
 
 const UNPINNED_ENGINE_MODELS = new Set(['', 'auto', 'splash', 'omlx', 'lmstudio']);
@@ -160,11 +217,18 @@ export async function fetchOpenAiLoadedModels({
   const headers = {};
   if (cleanKey) headers.Authorization = `Bearer ${cleanKey}`;
   try {
-    const res = await fetchFn(modelsUrl, {
-      method: 'GET',
-      headers,
-      signal: AbortSignal.timeout(Math.max(500, Number(timeoutMs) || 4000))
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(500, Number(timeoutMs) || 4000));
+    let res;
+    try {
+      res = await fetchFn(modelsUrl, {
+        method: 'GET',
+        headers,
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timer);
+    }
     if (!res.ok) return [];
     const j = await res.json();
     const list = Array.isArray(j?.data) ? j.data : (Array.isArray(j?.models) ? j.models : []);
@@ -174,6 +238,20 @@ export async function fetchOpenAiLoadedModels({
   } catch {
     return [];
   }
+}
+
+/**
+ * Build a structured error result from a failed postChatOnce result.
+ */
+function structuredError(result, cleanKey) {
+  return {
+    ok: false,
+    code: result.code || 'UNKNOWN',
+    retryable: Boolean(result.retryable),
+    upstreamStatus: result.upstreamStatus || 0,
+    latencyMs: result.latencyMs || 0,
+    message: redactAuthHeaders(String(result.message || 'OpenAI engine request failed'), [cleanKey])
+  };
 }
 
 export async function callOpenAiEngineChat({
@@ -189,7 +267,7 @@ export async function callOpenAiEngineChat({
   max_tokens,
   reasoning_effort,
   think,
-  timeoutMs = 120000,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   signal,
   fetchFn = globalThis.fetch
 } = {}) {
@@ -201,32 +279,20 @@ export async function callOpenAiEngineChat({
     model: effectiveModel, messages, prompt, temperature, top_p, max_tokens, reasoning_effort, think, stream: false
   });
   const cleanKey = resolveCallTimeKey(apiKey, getApiKey);
-  const reqSignal = signal || AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || 120000));
 
-  let attempt;
-  let retriedForModelNotFound = false;
-  try {
-    attempt = await postChatOnce({ fetchFn, endpoint, payload, cleanKey, reqSignal });
-  } catch (err) {
-    const msg = String(err?.message || '');
-    const isModelNotFound404 = /HTTP 404\b/i.test(msg)
-      && /(model[_\s-]*not[_\s-]*found|model\b[^"]*not found|invalid_request_error)/i.test(msg);
-    if (isModelNotFound404) {
+  let attempt = await postChatOnce({ fetchFn, endpoint, payload, cleanKey, timeoutMs, externalSignal: signal });
+
+  if (!attempt.ok) {
+    if (attempt.upstreamStatus === 404 && /model[_\s-]*not[_\s-]*found|invalid_request_error/i.test(attempt.message || '')) {
       const liveModels = await fetchOpenAiLoadedModels({ baseUrl, apiKey, getApiKey, fetchFn });
       const fallbackModel = liveModels.find((m) => m && m !== payload.model) || '';
       if (fallbackModel) {
         payload.model = fallbackModel;
-        retriedForModelNotFound = true;
-        try {
-          attempt = await postChatOnce({ fetchFn, endpoint, payload, cleanKey, reqSignal });
-        } catch (retryErr) {
-          throw new Error(redactAuthHeaders(String(retryErr?.message || 'OpenAI engine retry failed'), [cleanKey]));
-        }
-      } else {
-        throw new Error(redactAuthHeaders(msg || 'OpenAI engine request failed', [cleanKey]));
+        attempt = await postChatOnce({ fetchFn, endpoint, payload, cleanKey, timeoutMs, externalSignal: signal });
       }
-    } else {
-      throw new Error(redactAuthHeaders(msg || 'OpenAI engine request failed', [cleanKey]));
+    }
+    if (!attempt.ok) {
+      return structuredError(attempt, cleanKey);
     }
   }
 
@@ -243,18 +309,21 @@ export async function callOpenAiEngineChat({
     } else {
       retryPayload.max_tokens = Math.min(4096, Math.max(MIN_THINKING_MAX_TOKENS, (Number(retryPayload.max_tokens) || 512) * 2));
     }
-    try {
-      attempt = await postChatOnce({ fetchFn, endpoint, payload: retryPayload, cleanKey, reqSignal });
-    } catch (err) {
-      throw new Error(redactAuthHeaders(String(err?.message || 'OpenAI engine retry failed'), [cleanKey]));
+    attempt = await postChatOnce({ fetchFn, endpoint, payload: retryPayload, cleanKey, timeoutMs, externalSignal: signal });
+    if (!attempt.ok) {
+      return structuredError(attempt, cleanKey);
     }
   }
 
   if (!attempt.reply && attempt.finishReason === 'length') {
-    const err = new Error('Engine trả nội dung rỗng với finish_reason=length sau khi retry (tăng max_tokens hoặc đặt reasoning_effort=none).');
-    err.code = 'EMPTY_LENGTH_TRUNCATION';
-    err.finishReason = 'length';
-    throw err;
+    return {
+      ok: false,
+      code: 'EMPTY_LENGTH_TRUNCATION',
+      retryable: false,
+      upstreamStatus: 200,
+      latencyMs: attempt.latencyMs || 0,
+      message: 'Engine trả nội dung rỗng với finish_reason=length sau khi retry (tăng max_tokens hoặc đặt reasoning_effort=none).'
+    };
   }
 
   return {
@@ -263,10 +332,32 @@ export async function callOpenAiEngineChat({
     reply: attempt.reply,
     finishReason: attempt.finishReason,
     retriedForLength,
-    retriedForModelNotFound,
     usage: attempt.data?.usage || null,
-    tok_per_sec: attempt.tok_per_sec ?? null
+    tok_per_sec: attempt.tok_per_sec ?? null,
+    latencyMs: attempt.latencyMs || 0
   };
+}
+
+/**
+ * Retry-aware wrapper around callOpenAiEngineChat.
+ * Only retries on retryable errors (5xx, 429, 408, network errors).
+ * Non-retryable 4xx errors (except 408/429) are returned immediately.
+ */
+export async function callOpenAiEngineChatWithRetry({
+  maxRetries = 2,
+  retryDelayMs = 1000,
+  ...chatOpts
+} = {}) {
+  let lastResult = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    lastResult = await callOpenAiEngineChat(chatOpts);
+    if (lastResult.ok) return lastResult;
+    if (!lastResult.retryable) return lastResult;
+    if (attempt < maxRetries) {
+      await new Promise((r) => setTimeout(r, retryDelayMs * Math.pow(2, attempt)));
+    }
+  }
+  return lastResult;
 }
 
 export function getNodeDetectedEngines(node = {}) {
