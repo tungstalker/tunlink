@@ -66,8 +66,18 @@ export async function autoReleaseMergedProject({
   runVerifyFn = null,
   execFn = null
 } = {}) {
-  const rootAbs = path.resolve(String(projectPath || ''));
-  if (!rootAbs || !fs.existsSync(rootAbs)) {
+  const rawProjectPath = String(projectPath || '').trim();
+  if (!rawProjectPath) {
+    return { ok: false, skipped: true, reason: 'PROJECT_PATH_MISSING' };
+  }
+  const rootAbs = path.resolve(rawProjectPath);
+  let isDirectory = false;
+  try {
+    isDirectory = fs.statSync(rootAbs).isDirectory();
+  } catch {
+    isDirectory = false;
+  }
+  if (!isDirectory) {
     return { ok: false, skipped: true, reason: 'PROJECT_PATH_MISSING' };
   }
   const safety = validateAutoReleaseSafety(proposal?.changedFiles || []);

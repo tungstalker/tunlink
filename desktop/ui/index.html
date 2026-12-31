@@ -232,8 +232,8 @@
             <div class="hub-tag" id="local-mode-tag">Đang chạy</div>
           </div>
           <div class="actions">
-            <button class="btn-primary" id="btn-open-local-dash">🌐 Dashboard</button>
-            <button class="btn-green" id="btn-open-local-chat">💬 Chat AI</button>
+            <button class="btn-primary" id="btn-open-local-dash" onclick="openLocalDashboard()">🌐 Dashboard</button>
+            <button class="btn-green" id="btn-open-local-chat" onclick="openLocalChat()">💬 Chat AI</button>
           </div>
         </div>
       </div>
@@ -250,8 +250,8 @@
       </div>
 
       <div style="margin-top:16px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn-green hidden" id="btn-auto-hub-mode">🔄 Tự động theo Swarm Hub</button>
-        <button type="button" id="btn-retry-boot" style="margin-left:auto;">↻ Kiểm tra lại Server cục bộ</button>
+        <button type="button" class="btn-green hidden" id="btn-auto-hub-mode" onclick="toggleAutoHubMode()">🔄 Tự động theo Swarm Hub</button>
+        <button type="button" id="btn-retry-boot" style="margin-left:auto;" onclick="retryBoot()">↻ Kiểm tra lại Server cục bộ</button>
       </div>
     </div>
   </div>
