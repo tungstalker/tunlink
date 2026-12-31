@@ -101,18 +101,47 @@ export async function stopManagedChildEntry(entry, graceMs = 2500) {
   if (!entry || !entry.managed) return { stopped: false, reason: 'not_managed' };
   const child = entry.child;
   if (child && typeof child.kill === 'function') {
-    try { child.kill('SIGTERM'); } catch {}
+    try {
+      if (child.exitCode === null && !child.killed) {
+        child.kill('SIGTERM');
+      }
+    } catch (err) {
+      if (err?.code !== 'ESRCH' && err?.code !== 'EPIPE') {
+        // ignore benign process termination errors
+      }
+    }
+
     if (typeof child.once === 'function' && child.exitCode === null && !child.killed) {
       await new Promise((resolve) => {
         const timer = setTimeout(() => {
-          try { child.kill('SIGKILL'); } catch {}
+          try {
+            if (child.exitCode === null && !child.killed) {
+              child.kill('SIGKILL');
+            }
+          } catch (err) {
+            if (err?.code !== 'ESRCH' && err?.code !== 'EPIPE') {}
+          }
           resolve();
-        }, graceMs);
-        child.once('exit', () => { clearTimeout(timer); resolve(); });
+        }, Math.max(100, Number(graceMs) || 2500));
+
+        const onExit = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        child.once('exit', onExit);
+        child.once('error', () => {
+          clearTimeout(timer);
+          resolve();
+        });
       });
     }
   }
-  return { stopped: true, pid: entry.pid || 0 };
+  try {
+    if (entry.child) {
+      entry.child.removeAllListeners?.();
+    }
+  } catch {}
+  return { stopped: true, pid: Number(entry.pid) || 0 };
 }
 
 export function getSavedPortOverrides(persisted) {
