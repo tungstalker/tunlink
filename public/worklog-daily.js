@@ -863,6 +863,7 @@
       renderDailyTasksOverview();
       renderDailyTrash();
       renderDailyLogsSection();
+      loadBranchApprovals().catch(() => {});
       if (state.activeLogModalTaskId) {
         renderTaskLogsModalBody(state.activeLogModalTaskId);
       }
@@ -1180,6 +1181,8 @@
     const rMach = document.getElementById('dtp-scope-machines');
     if (rProj) rProj.checked = isProj;
     if (rMach) rMach.checked = !isProj;
+    const shChk = document.getElementById('dtp-f-project-self-heal');
+    if (shChk) shChk.checked = isProj && task?.systemAction === 'project_self_heal';
 
     const ticked = Array.isArray(task?.targetNodeIds)
       ? task.targetNodeIds
@@ -1784,10 +1787,16 @@
       const conditions = Array.from(document.querySelectorAll('input[name="dtp-cond"]:checked')).map((c) => c.value);
       const daysOfWeek = Array.from(document.querySelectorAll('#dtp-f-days input[type="checkbox"]:checked')).map((c) => Number(c.value));
 
+      const selfHealChecked = Boolean(isProj && document.getElementById('dtp-f-project-self-heal')?.checked);
+      const existingTask = id ? (state.dailyState?.tasks || []).find((t) => t.id === id) : null;
+      const systemAction = selfHealChecked
+        ? 'project_self_heal'
+        : (existingTask?.systemAction && existingTask.systemAction !== 'project_self_heal' ? existingTask.systemAction : '');
       const payload = {
         id: id || undefined,
         title,
         prompt,
+        systemAction,
         priority: document.getElementById('dtp-f-priority')?.value || 'normal',
         scope: isProj ? 'project' : 'machines',
         projectId: isProj ? (projectInfo?.projectId || '') : '',
@@ -1875,13 +1884,83 @@
     });
   }
 
+  async function loadBranchApprovals() {
+    const sec = document.getElementById('dtp-branch-approvals-section');
+    const listEl = document.getElementById('dtp-branch-approvals-list');
+    if (!sec || !listEl) return;
+    try {
+      const data = await apiJson('/api/evolution/branch-proposals?status=pending');
+      const proposals = Array.isArray(data?.proposals) ? data.proposals : [];
+      if (proposals.length === 0) {
+        sec.classList.add('hidden');
+        listEl.innerHTML = '';
+        return;
+      }
+      sec.classList.remove('hidden');
+      listEl.innerHTML = proposals.map((p) => {
+        const prio = String(p.issue?.priority || 'P1');
+        const prioClass = prio === 'P0' ? 'pill-danger' : 'pill-warn';
+        const statText = p.diffStat ? `${p.diffStat.filesChanged || 0} file (+${p.diffStat.insertions || 0} / -${p.diffStat.deletions || 0})` : '';
+        const verifyPill = p.verifySummary?.passed ? '<span class="pill pill-ok">✅ Verify PASS</span>' : '<span class="pill pill-danger">❌ Verify FAIL</span>';
+        return `
+          <article class="dtp-task-card is-enabled" style="margin-bottom:8px;">
+            <div class="dtp-task-head">
+              <div>
+                <div class="dtp-task-title">🌿 <code>${esc(p.branch)}</code></div>
+                <div class="muted small-text">📁 ${esc(p.projectPath || '')} ${statText ? `• ${esc(statText)}` : ''}</div>
+              </div>
+              <div class="btn-group">
+                <span class="pill ${prioClass}">${esc(prio)}</span>
+                ${verifyPill}
+              </div>
+            </div>
+            <div class="dtp-task-prompt">${esc(p.issue?.message || p.summary || '')}${p.issue?.file ? ` (${esc(p.issue.file)}:${Number(p.issue.line) || 1})` : ''}</div>
+            ${p.diffPreview ? `<details style="margin:6px 0;"><summary class="small-text" style="cursor:pointer;">Xem diff</summary><pre style="max-height:220px;overflow:auto;font-size:11px;padding:8px;border-radius:6px;background:rgba(15,23,42,0.5);">${esc(p.diffPreview)}</pre></details>` : ''}
+            <div class="dtp-task-foot">
+              <div class="btn-group">
+                <button type="button" class="btn btn-primary btn-xs" onclick="TunLinkWorklogDaily.approveBranchProposal('${escAttr(p.id)}')">✅ Duyệt &amp; Merge</button>
+                <button type="button" class="btn btn-danger btn-xs" onclick="TunLinkWorklogDaily.rejectBranchProposal('${escAttr(p.id)}')">🗑️ Hủy nhánh</button>
+              </div>
+              <span class="muted small-text">${esc(p.workerNodeId || '')}</span>
+            </div>
+          </article>`;
+      }).join('');
+    } catch {
+      sec.classList.add('hidden');
+    }
+  }
+
+  async function approveBranchProposal(id) {
+    try {
+      const res = await apiJson('/api/evolution/approve-branch', { method: 'POST', body: JSON.stringify({ id }) });
+      toast(res?.merged ? `✅ Đã merge nhánh ${res.proposal?.branch || id} vào nhánh chính.` : `⚠️ Không merge được: ${res?.reason || 'VERIFY_FAILED'}`);
+      await loadBranchApprovals();
+    } catch (err) {
+      toast(`❌ ${err.message}`);
+    }
+  }
+
+  async function rejectBranchProposal(id) {
+    try {
+      const res = await apiJson('/api/evolution/reject-branch', { method: 'POST', body: JSON.stringify({ id, reason: 'rejected_by_owner_ui' }) });
+      toast(`🗑️ Đã hủy & xóa nhánh ${res.proposal?.branch || id}.`);
+      await loadBranchApprovals();
+    } catch (err) {
+      toast(`❌ ${err.message}`);
+    }
+  }
+
   bindEvents();
+  document.getElementById('btn-dtp-refresh-branches')?.addEventListener('click', () => loadBranchApprovals());
 
   window.TunLinkWorklogDaily = {
     onTabShown,
     onMeshUpdated,
     loadWorklogPage,
     loadDailyTasksPage,
+    loadBranchApprovals,
+    approveBranchProposal,
+    rejectBranchProposal,
     loadAuditPage,
     openAuditTab,
     setWorklogQuickFilter,

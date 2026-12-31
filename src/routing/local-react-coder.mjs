@@ -9,7 +9,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { PROTECTED_DEV_PATH_RE } from '../dev-worktree.mjs';
+// Synced with PROTECTED_DEV_PATH_RE in src/dev-worktree.mjs (avoids circular dep via verification-harness -> evolution/index -> routing/index).
+const PROTECTED_DEV_PATH_RE = /(^|\/)(\.git\/|node_modules\/|data\/|\.env(\.|$)|.*\.vault\.json$|.*\.key$|.*\.pem$)/i;
 
 const execFileAsync = promisify(execFile);
 
@@ -26,11 +27,13 @@ const countLines = (text) => (text ? String(text).split(/\r?\n/).length : 0);
 const makeError = (code, message) => Object.assign(new Error(message), { code });
 const execGit = (repoRoot, args) => execFileAsync('git', args, { cwd: repoRoot, maxBuffer: 2 * 1024 * 1024 });
 
-export function createNightlyBranchName(now = new Date()) {
+export function createNightlyBranchName(now = new Date(), slug = '') {
   const d = now instanceof Date ? now : new Date(now);
   const pad = (n) => String(n).padStart(2, '0');
   const stamp = `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`;
-  return `ai-nightly/${stamp}-${crypto.randomBytes(2).toString('hex')}`;
+  const cleanSlug = String(slug || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
+  const rand = crypto.randomBytes(2).toString('hex');
+  return cleanSlug ? `ai-nightly/${stamp}-${cleanSlug}-${rand}` : `ai-nightly/${stamp}-${rand}`;
 }
 
 export function assertEditableRepoPath(repoRoot, relPath) {
@@ -168,7 +171,8 @@ export async function runLocalReactCodingLoop({
   useGitBranch = true,
   runVerifyFn = null,
   testFiles = [],
-  now = new Date()
+  now = new Date(),
+  branchSlug = ''
 } = {}) {
   if (typeof callModelFn !== 'function') throw makeError('BAD_ARGUMENT', 'callModelFn must be a function');
   const rootAbs = path.resolve(String(repoRoot || ''));
@@ -183,7 +187,7 @@ export async function runLocalReactCodingLoop({
   let branch = '';
   if (useGitBranch) {
     originalBranch = String((await execGit(rootAbs, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout || '').trim() || 'HEAD';
-    branch = createNightlyBranchName(now);
+    branch = createNightlyBranchName(now, branchSlug);
     await execGit(rootAbs, ['checkout', '-b', branch]);
   }
 

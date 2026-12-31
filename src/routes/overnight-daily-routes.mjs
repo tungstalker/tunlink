@@ -10,6 +10,7 @@ export async function handleOvernightDailyRoutes(req, res, ctx = {}) {
   const ctrl = ctx.overnightDailyController;
   const modMgr = ctx.customModuleManager;
   const reviewQueue = ctx.contributorReviewQueue;
+  const projectSelfHealer = ctx.projectSelfHealer;
   const ownerSovereignty = ctx.ownerSovereignty;
 
   const requireOwnerIfConfigured = () => {
@@ -115,6 +116,40 @@ export async function handleOvernightDailyRoutes(req, res, ctx = {}) {
         ownerNote: body?.ownerNote,
         reviewedBy: body?.reviewedBy || 'TungStalker'
       });
+      return sendJson(res, 200, out), true;
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message, code: err.code || 'BAD_REQUEST' }), true;
+    }
+  }
+
+  if (method === 'GET' && pathname === '/api/evolution/branch-proposals') {
+    if (!projectSelfHealer) return sendJson(res, 503, { ok: false, error: 'project_self_healer_unavailable' }), true;
+    const status = ctx.url?.searchParams?.get('status') || '';
+    return sendJson(res, 200, projectSelfHealer.listProposals({ status })), true;
+  }
+
+  if (method === 'POST' && pathname === '/api/evolution/approve-branch') {
+    if (!projectSelfHealer) return sendJson(res, 503, { ok: false, error: 'project_self_healer_unavailable' }), true;
+    const ownerGate = requireOwnerIfConfigured();
+    if (!ownerGate.ok) return sendJson(res, 403, ownerGate), true;
+    try {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const key = String(body?.id || body?.branch || '').trim();
+      const out = await projectSelfHealer.approveBranch(key);
+      return sendJson(res, out.ok ? 200 : 409, out), true;
+    } catch (err) {
+      return sendJson(res, err.statusCode || 400, { ok: false, error: err.message, code: err.code || 'BAD_REQUEST' }), true;
+    }
+  }
+
+  if (method === 'POST' && pathname === '/api/evolution/reject-branch') {
+    if (!projectSelfHealer) return sendJson(res, 503, { ok: false, error: 'project_self_healer_unavailable' }), true;
+    const ownerGate = requireOwnerIfConfigured();
+    if (!ownerGate.ok) return sendJson(res, 403, ownerGate), true;
+    try {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const key = String(body?.id || body?.branch || '').trim();
+      const out = await projectSelfHealer.rejectBranch(key, { reason: body?.reason || '' });
       return sendJson(res, 200, out), true;
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message, code: err.code || 'BAD_REQUEST' }), true;

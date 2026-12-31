@@ -580,6 +580,7 @@ export class DailyTaskManager {
     selfEvolve = null,
     worklog = null,
     overnightDailyController = null,
+    projectSelfHealer = null,
     onTaskFinished = null,
     nowProvider = () => new Date()
   } = {}) {
@@ -595,6 +596,9 @@ export class DailyTaskManager {
     this.getOvernightDailyController = typeof overnightDailyController === 'function'
       ? overnightDailyController
       : () => overnightDailyController || null;
+    this.getProjectSelfHealer = typeof projectSelfHealer === 'function'
+      ? projectSelfHealer
+      : () => projectSelfHealer || null;
     this.onTaskFinished = typeof onTaskFinished === 'function' ? onTaskFinished : null;
     this.nowProvider = nowProvider;
 
@@ -901,6 +905,12 @@ export class DailyTaskManager {
       existing.targetNodeIds = targetNodeIds;
       existing.targetNodeId = targetNodeIds[0] || '';
       existing.preferredNodeIds = preferredNodeIds;
+      if (payload.systemAction !== undefined) {
+        const nextAct = String(payload.systemAction || '').trim();
+        existing.systemAction = (nextAct === 'project_self_heal' && !isProject) ? '' : nextAct;
+      } else if (existing.systemAction === 'project_self_heal' && !isProject) {
+        existing.systemAction = '';
+      }
       existing.hostNodeId = hostNodeId;
       existing.hostNodeName = hostNodeName;
       existing.projectId = projectId;
@@ -923,10 +933,12 @@ export class DailyTaskManager {
       return existing;
     }
 
+    const requestedAction = String(payload.systemAction || '').trim();
     const created = {
       id: `dt-${crypto.randomBytes(4).toString('hex')}`,
       title,
       prompt,
+      systemAction: requestedAction === 'project_self_heal' ? (isProject ? 'project_self_heal' : '') : requestedAction,
       enabled: payload.enabled !== false,
       scope,
       startTime,
@@ -1712,6 +1724,82 @@ export class DailyTaskManager {
         this.runningTaskIds.delete(task.id);
         this.save();
         return { ok: false, error: err.message, run: runEntry };
+      }
+    }
+
+    // Built-in generic project Audit & Self-Heal Daily Task (project-agnostic; runs on any user project)
+    if (task.systemAction === 'project_self_heal') {
+      const healer = this.getProjectSelfHealer();
+      const now = this._now();
+      this._resetDailyCountIfNeeded(task, now);
+      const liveCluster = cluster || await this._computeClusterStatus();
+      const projectInfo = this._resolveProjectInfo(task, liveCluster.onlineNodes);
+      const projectPath = String(projectInfo?.path || task.projectPath || '').trim();
+      const preferredNodeIds = normalizeNodeIdList(task.preferredNodeIds, task.targetNodeIds);
+      const triggerLabel = triggerType === 'manual' ? '▶️ Chạy thủ công' : '🛠️ Audit & Self-Heal';
+      const runEntry = {
+        id: `drun-${crypto.randomBytes(4).toString('hex')}`,
+        taskId: task.id,
+        taskTitle: task.title,
+        scope: 'project',
+        projectName: projectInfo?.name || task.projectName || projectPath,
+        targetNodeId: preferredNodeIds[0] || task.hostNodeId || '',
+        targetNodeName: projectInfo?.name || task.projectName || projectPath || 'Project Self-Heal',
+        preferredNodeIds,
+        triggerType,
+        triggerLabel,
+        triggerDetail: String(triggerDetail || '').slice(0, 220),
+        jobId: null,
+        status: 'running',
+        dateKey: formatLocalDateKey(now),
+        startedAt: now.toISOString(),
+        finishedAt: null,
+        durationMs: 0,
+        summary: 'Đang quét & tự sửa lỗi dự án trên nhánh cô lập ai-nightly/*...',
+        report: '',
+        source: triggerType === 'manual' ? 'manual' : 'auto'
+      };
+      this.runningTaskIds.add(task.id);
+      task.lastRunAt = now.toISOString();
+      task.lastTriggerReason = triggerLabel;
+      task.lastStatus = 'running';
+      task.runsToday = (task.runsToday || 0) + 1;
+      task.totalRuns = (task.totalRuns || 0) + 1;
+      task.updatedAt = now.toISOString();
+      this.state.runs.unshift(runEntry);
+      this.save();
+      try {
+        const taskTimeoutMs = Math.max(10_000, Number(task.timeoutMs) || Number(this.state.settings.defaultTimeoutMs) || DEFAULT_DAILY_TASK_TIMEOUT_MS);
+        const res = (!healer || typeof healer.runSelfHealForProject !== 'function')
+          ? { ok: false, skipped: true, reason: 'project_self_healer_unavailable' }
+          : (!projectPath
+            ? { ok: false, skipped: true, reason: 'project_path_missing' }
+            : await withDailyTaskTimeout(healer.runSelfHealForProject({ projectPath, preferredNodeIds, taskId: task.id }), taskTimeoutMs, task.title));
+        const fin = this._now();
+        runEntry.status = res?.ok ? (res?.skipped ? 'done' : 'done') : (res?.skipped ? 'warning' : 'error');
+        runEntry.finishedAt = fin.toISOString();
+        runEntry.durationMs = Math.max(0, fin.getTime() - now.getTime());
+        runEntry.summary = res?.proposal
+          ? `Đã tạo nhánh chờ duyệt ${res.proposal.branch} (sửa ${res.issue?.priority || 'P1'}: ${res.issue?.file || ''})`
+          : (res?.skipped ? `Bỏ qua: ${res.reason}` : (res?.rolledBack ? `Đã rollback sạch (${res.reason || 'VERIFY_FAILED'})` : (res?.error || 'Hoàn tất Audit & Self-Heal')));
+        runEntry.report = JSON.stringify({ ok: res?.ok, skipped: res?.skipped, rolledBack: res?.rolledBack, reason: res?.reason, issue: res?.issue, branch: res?.proposal?.branch || '' }, null, 2);
+        task.lastStatus = runEntry.status;
+        task.lastOutputPreview = runEntry.summary.slice(0, 320);
+        this.runningTaskIds.delete(task.id);
+        this.save();
+        return { ok: Boolean(res?.ok), skipped: Boolean(res?.skipped), reason: res?.reason || '', proposal: res?.proposal || null, run: runEntry };
+      } catch (err) {
+        const fin = this._now();
+        runEntry.status = 'error';
+        runEntry.finishedAt = fin.toISOString();
+        runEntry.durationMs = Math.max(0, fin.getTime() - now.getTime());
+        runEntry.summary = err?.message || 'Lỗi chạy Project Self-Heal';
+        runEntry.report = runEntry.summary;
+        task.lastStatus = 'error';
+        task.lastOutputPreview = runEntry.summary.slice(0, 320);
+        this.runningTaskIds.delete(task.id);
+        this.save();
+        return { ok: false, error: runEntry.summary, run: runEntry };
       }
     }
 

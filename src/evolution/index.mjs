@@ -127,3 +127,16 @@ export {
   containsLikelySecret,
   ContributorReviewQueue
 } from './contributor-review-queue.mjs';
+
+export {
+  scanStaticUiIssues,
+  scanWindowsShellBugs,
+  auditProject,
+  pickTopReliableIssue
+} from './project-audit-scanner.mjs';
+
+export {
+  BRANCH_PROPOSALS_FILENAME,
+  buildSlug,
+  ProjectSelfHealer
+} from './project-self-healer.mjs';

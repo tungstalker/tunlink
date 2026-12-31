@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.401</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.402</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -194,7 +194,7 @@
         <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
           <div class="brand-title-row">
-            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.401</span></h1>
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.402</span></h1>
             <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
@@ -4775,6 +4775,19 @@
 
             <section id="card-overnight-daily-task" class="card mt-12"></section>
 
+            <section id="dtp-branch-approvals-section" class="card mt-12 hidden">
+              <div class="card-head">
+                <div>
+                  <h2>🌿 Đề xuất nhánh <code>ai-nightly/*</code> chờ duyệt</h2>
+                  <span class="muted small-text">Các bản vá tự động đã vượt qua kiểm chứng trên nhánh cô lập — bấm 1 nút để Duyệt &amp; Merge hoặc Hủy nhánh.</span>
+                </div>
+                <div class="wld-head-actions">
+                  <button type="button" id="btn-dtp-refresh-branches" class="btn btn-ghost btn-xs">↺ Làm mới</button>
+                </div>
+              </div>
+              <div id="dtp-branch-approvals-list" class="mt-10"></div>
+            </section>
+
             <section class="card mt-12">
               <div class="card-head">
                 <div>
@@ -6836,6 +6849,13 @@
             <select id="dtp-f-project" style="width:100%;">
               <option value="">— Chọn dự án cần gán —</option>
             </select>
+            <label class="dtp-cond-card mt-6" style="padding:8px 10px;">
+              <input type="checkbox" id="dtp-f-project-self-heal" />
+              <div>
+                <strong>🛠️ Chế độ Audit &amp; Self-Heal tự động</strong>
+                <div class="muted small-text">Quét cú pháp, test &amp; UI tĩnh của dự án; tự sửa trên nhánh cô lập <code>ai-nightly/*</code> và gửi thẻ duyệt 1 nút.</div>
+              </div>
+            </label>
           </div>
 
           <div id="dtp-scope-machines-box" class="mt-8">
