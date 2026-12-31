@@ -7,8 +7,9 @@ const HF_MODEL_HINT_RE = /(?:gguf|qwen|llama|gemma|deepseek|mistral|phi|yi|inter
 const MODEL_FAMILY_HINT_RE = /\b(?:qwen[\w.-]*|llama[\w.-]*|gemma[\w.-]*|deepseek[\w.-]*|mistral[\w.-]*|phi[\w.-]*|yi[\w.-]*|kimi[\w.-]*|glm[\w.-]*|internlm[\w.-]*|codestral|devstral|starcoder[\w.-]*|minicpm[\w.-]*|llava[\w.-]*|moondream|nomic[\w.-]*|bge[\w.-]*|mimo[\w.-]*|gpt-oss[\w.-]*)\b/i;
 
 export function extractPreferredQuantFromText(text = '') {
-  const s = String(text || '');
-  if (!s) return '';
+  if (text === null || text === undefined || typeof text === 'object') return '';
+  const s = String(text);
+  if (!s.trim()) return '';
   const patterns = [
     /\b(UD)[-_\s]+(I?Q\d)[-_\s]+(K)[-_\s]+(XL|L|M|S)\b/i,
     /\b(UD)[-_\s]+(I?Q\d)[-_\s]+(NL|XXS|XS|0|1|[SML])\b/i,
@@ -33,7 +34,8 @@ export function extractPreferredQuantFromText(text = '') {
 export const MAX_AUTO_CONTINUATIONS = 3;
 
 export function detectTruncatedReply(text = '', meta = {}) {
-  const raw = String(text || '');
+  if (text === null || text === undefined || typeof text === 'object') return false;
+  const raw = String(text);
   const trimmed = raw.trimEnd();
   if (!trimmed) return false;
   const doneReason = String(meta?.doneReason || meta?.done_reason || meta?.finishReason || meta?.finish_reason || meta?.stopReason || meta?.stop_reason || '').toLowerCase();
@@ -54,8 +56,8 @@ export function detectTruncatedReply(text = '', meta = {}) {
 }
 
 export function stitchContinuationText(base = '', extra = '') {
-  const left = String(base || '');
-  const right = String(extra || '');
+  const left = base === null || base === undefined || typeof base === 'object' ? '' : String(base);
+  const right = extra === null || extra === undefined || typeof extra === 'object' ? '' : String(extra);
   if (!right.trim()) return left;
   if (!left) return right;
   const cleanRight = right.replace(/^\s*(?:\.\.\.|…)\s*/, '');

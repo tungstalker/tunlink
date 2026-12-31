@@ -123,12 +123,20 @@
       syncHeight();
       const reloadBtn = document.getElementById('tl-gh-reload');
       if (reloadBtn) {
-        reloadBtn.setAttribute('role', 'button');
-        reloadBtn.setAttribute('tabindex', '0');
-        reloadBtn.addEventListener('click', () => window.location.reload());
+        reloadBtn.setAttribute('aria-disabled', 'false');
+        let reloadDebounce = false;
+        reloadBtn.addEventListener('click', () => {
+          if (reloadDebounce) return;
+          reloadDebounce = true;
+          reloadBtn.setAttribute('aria-disabled', 'true');
+          window.location.reload();
+        });
         reloadBtn.addEventListener('keydown', (e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
+            if (reloadDebounce) return;
+            reloadDebounce = true;
+            reloadBtn.setAttribute('aria-disabled', 'true');
             window.location.reload();
           }
         });

@@ -38,31 +38,43 @@
     return n;
   }
 
+  function byId(id) {
+    try {
+      return document.getElementById(id);
+    } catch {
+      return null;
+    }
+  }
+
+  function setTextSafe(elNode, text) {
+    if (elNode) elNode.textContent = text;
+  }
+
   function getRequiredElement(id) {
-    const elNode = document.getElementById(id);
+    const elNode = byId(id);
     if (!elNode) {
-      console.error(`[TunLinkBrainPicker] Missing required DOM element ID: #${id}`);
+      console.warn(`[TunLinkBrainPicker] Optional/Missing DOM element ID: #${id}`);
     }
     return elNode;
   }
 
   function renderLabel(state) {
-    const valEl = document.getElementById('stat-aihub');
-    const warnEl = document.getElementById('stat-aihub-warn');
+    const valEl = byId('stat-aihub');
+    const warnEl = byId('stat-aihub-warn');
     if (!valEl) return;
     const resolved = state?.resolved || null;
     if (resolved?.summary_label) {
-      valEl.textContent = `${resolved.summary_label} ▾`;
+      setTextSafe(valEl, `${resolved.summary_label} ▾`);
       valEl.title = resolved.warning || `${resolved.display_name} • ${resolved.engine} / ${resolved.model}`;
     } else if (state?.fallbackText) {
-      valEl.textContent = `${state.fallbackText} ▾`;
+      setTextSafe(valEl, `${state.fallbackText} ▾`);
     }
     if (warnEl) {
       if (resolved?.warning) {
-        warnEl.textContent = `⚠️ ${resolved.warning}`;
+        setTextSafe(warnEl, `⚠️ ${resolved.warning}`);
         warnEl.style.display = 'block';
       } else {
-        warnEl.textContent = '';
+        setTextSafe(warnEl, '');
         warnEl.style.display = 'none';
       }
     }
@@ -189,6 +201,9 @@
     saveBtn.addEventListener('click', async () => {
       if (saveBtn.disabled) return;
       saveBtn.disabled = true;
+      saveBtn.setAttribute('aria-busy', 'true');
+      const origText = saveBtn.textContent;
+      saveBtn.textContent = 'Đang lưu...';
       const [manual_node_id, manual_engine, manual_model_id] = String(select.value || '').split('|||');
       try {
         const pid = getActiveProfileId();
@@ -212,7 +227,14 @@
         } else {
           saveBtn.disabled = false;
         }
-      } catch { saveBtn.disabled = false; }
+      } catch {
+        saveBtn.disabled = false;
+      } finally {
+        saveBtn.removeAttribute('aria-busy');
+        if (saveBtn.isConnected) {
+          saveBtn.textContent = origText;
+        }
+      }
     });
     actions.appendChild(closeBtn);
     actions.appendChild(saveBtn);
