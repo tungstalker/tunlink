@@ -581,6 +581,7 @@ export class DailyTaskManager {
     worklog = null,
     overnightDailyController = null,
     projectSelfHealer = null,
+    projectHealQueue = null,
     onTaskFinished = null,
     nowProvider = () => new Date()
   } = {}) {
@@ -599,6 +600,9 @@ export class DailyTaskManager {
     this.getProjectSelfHealer = typeof projectSelfHealer === 'function'
       ? projectSelfHealer
       : () => projectSelfHealer || null;
+    this.getProjectHealQueue = typeof projectHealQueue === 'function'
+      ? projectHealQueue
+      : () => projectHealQueue || null;
     this.onTaskFinished = typeof onTaskFinished === 'function' ? onTaskFinished : null;
     this.nowProvider = nowProvider;
 
@@ -740,6 +744,7 @@ export class DailyTaskManager {
       title: String(raw?.title || 'Daily Task').trim().slice(0, 140),
       prompt: String(raw?.prompt || '').trim().slice(0, 6000),
       systemAction: String(raw?.systemAction || '').trim(),
+      continuous: Boolean(raw?.continuous),
       enabled: Boolean(raw?.enabled),
       scope,
       startTime: parseTimeToMinutes(raw?.startTime) !== null ? String(raw.startTime).trim() : '08:00',
@@ -911,6 +916,7 @@ export class DailyTaskManager {
       } else if (existing.systemAction === 'project_self_heal' && !isProject) {
         existing.systemAction = '';
       }
+      if (payload.continuous !== undefined) existing.continuous = Boolean(payload.continuous);
       existing.hostNodeId = hostNodeId;
       existing.hostNodeName = hostNodeName;
       existing.projectId = projectId;
@@ -939,6 +945,7 @@ export class DailyTaskManager {
       title,
       prompt,
       systemAction: requestedAction === 'project_self_heal' ? (isProject ? 'project_self_heal' : '') : requestedAction,
+      continuous: Boolean(payload.continuous),
       enabled: payload.enabled !== false,
       scope,
       startTime,
@@ -1802,19 +1809,27 @@ export class DailyTaskManager {
       });
       try {
         const taskTimeoutMs = Math.max(10_000, Number(task.timeoutMs) || Number(this.state.settings.defaultTimeoutMs) || DEFAULT_DAILY_TASK_TIMEOUT_MS);
-        const res = (!healer || typeof healer.runSelfHealForProject !== 'function')
-          ? { ok: false, skipped: true, reason: 'project_self_healer_unavailable' }
-          : (!projectPath
+        const healQueue = this.getProjectHealQueue();
+        const useContinuous = Boolean(task.continuous && healQueue && typeof healQueue.startContinuous === 'function');
+        const res = useContinuous
+          ? (!projectPath
             ? { ok: false, skipped: true, reason: 'project_path_missing' }
-            : await withDailyTaskTimeout(healer.runSelfHealForProject({ projectPath, preferredNodeIds, taskId: task.id }), taskTimeoutMs, task.title));
+            : await healQueue.startContinuous({ projectPath, preferredNodeIds, taskId: task.id }))
+          : ((!healer || typeof healer.runSelfHealForProject !== 'function')
+            ? { ok: false, skipped: true, reason: 'project_self_healer_unavailable' }
+            : (!projectPath
+              ? { ok: false, skipped: true, reason: 'project_path_missing' }
+              : await withDailyTaskTimeout(healer.runSelfHealForProject({ projectPath, preferredNodeIds, taskId: task.id }), taskTimeoutMs, task.title)));
         const fin = this._now();
-        runEntry.status = res?.ok ? (res?.skipped ? 'done' : 'done') : (res?.skipped ? 'warning' : 'error');
+        runEntry.status = res?.ok ? 'done' : (res?.skipped ? 'warning' : 'error');
         runEntry.finishedAt = fin.toISOString();
         runEntry.durationMs = Math.max(0, fin.getTime() - now.getTime());
-        runEntry.summary = res?.proposal
-          ? `Đã tạo nhánh chờ duyệt ${res.proposal.branch} (sửa ${res.issue?.priority || 'P1'}: ${res.issue?.file || ''})`
-          : (res?.skipped ? `Bỏ qua: ${res.reason}` : (res?.rolledBack ? `Đã rollback sạch (${res.reason || 'VERIFY_FAILED'})` : (res?.error || 'Hoàn tất Audit & Self-Heal')));
-        runEntry.report = JSON.stringify({ ok: res?.ok, skipped: res?.skipped, rolledBack: res?.rolledBack, reason: res?.reason, issue: res?.issue, branch: res?.proposal?.branch || '' }, null, 2);
+        runEntry.summary = useContinuous
+          ? `🔁 Continuous Self-Heal kết thúc (${res?.stopReason || 'DONE'}): ${res?.proposed || 0} proposed, ${res?.skipped || 0} skipped`
+          : (res?.proposal
+            ? `Đã tạo nhánh chờ duyệt ${res.proposal.branch} (sửa ${res.issue?.priority || 'P1'}: ${res.issue?.file || ''})`
+            : (res?.skipped ? `Bỏ qua: ${res.reason}` : (res?.rolledBack ? `Đã rollback sạch (${res.reason || 'VERIFY_FAILED'})` : (res?.error || 'Hoàn tất Audit & Self-Heal'))));
+        runEntry.report = JSON.stringify({ ok: res?.ok, continuous: useContinuous, stopReason: res?.stopReason || '', proposed: res?.proposed || 0, skipped: res?.skipped || Boolean(res?.skipped), rolledBack: res?.rolledBack, reason: res?.reason, issue: res?.issue, branch: res?.proposal?.branch || '' }, null, 2);
         task.lastStatus = runEntry.status;
         task.lastOutputPreview = runEntry.summary.slice(0, 320);
         this.runningTaskIds.delete(task.id);

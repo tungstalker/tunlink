@@ -13,7 +13,8 @@ import {
   OvernightDailyController,
   CustomModuleManager,
   ContributorReviewQueue,
-  ProjectSelfHealer
+  ProjectSelfHealer,
+  ProjectHealQueue
 } from './evolution/index.mjs';
 import { OwnerSovereigntyGuard } from './owner-sovereignty.mjs';
 import { SwarmLoopBreaker } from './swarm-loop-breaker.mjs';
@@ -613,7 +614,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.403';
+let APP_VERSION = '5.25.404';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -4884,6 +4885,13 @@ const projectSelfHealer = new ProjectSelfHealer({
     });
   }
 });
+const projectHealQueue = new ProjectHealQueue({
+  dataDir: DATA_DIR,
+  selfHealer: projectSelfHealer,
+  matrix,
+  getConfig: () => config,
+  getLinkedNodes: () => getLinkedNodes()
+});
 dailyTasks = new DailyTaskManager({
   getConfig: () => config,
   getLinkedNodes: () => getLinkedNodes(),
@@ -4895,6 +4903,7 @@ dailyTasks = new DailyTaskManager({
   worklog,
   overnightDailyController: () => overnightDailyController,
   projectSelfHealer,
+  projectHealQueue,
   onTaskFinished: ({ task, run, status, summary, report }) => {
     try {
       const cat = task?.scope === 'machines' ? 'swarmTasks' : 'dailyTasks';
@@ -15501,6 +15510,7 @@ async function handleRequestInner(req, res) {
         customModuleManager,
         contributorReviewQueue,
         projectSelfHealer,
+        projectHealQueue,
         ownerSovereignty,
         resolveOrchestratorBrainState,
         buildLiveTopologySnapshot: async () => {

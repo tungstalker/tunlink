@@ -1855,14 +1855,17 @@
         const badge = helpers && typeof helpers.formatSourceTypeBadge === 'function'
           ? helpers.formatSourceTypeBadge(f.sourceType)
           : { icon: '💬', label: 'Chat AI', cls: 'is-chat' };
-        const taskShort = f.taskLabel ? String(f.taskLabel).replace(/\s+/g, ' ').trim().slice(0, 28) : '';
+        const taskShort = f.taskLabel ? String(f.taskLabel).replace(/\s+/g, ' ').trim().slice(0, 56) : '';
         const mdlRaw = String(f.model || f.engine || '').trim();
         const mdlShort = mdlRaw ? mdlRaw.split('/').pop().slice(0, 24) : '';
         const durMs = f.startedAtMs > 0 ? Math.max(0, nowMs - f.startedAtMs) : (f.durationMs || 0);
         const elapsed = helpers && typeof helpers.formatElapsedSec === 'function'
           ? helpers.formatElapsedSec(durMs)
           : `${Math.floor(durMs / 1000)}s`;
-        const chipLabel = `[${badge.icon} ${badge.label}${taskShort ? `: ${taskShort}` : ''}] ${f.fromNodeName || 'Hub'} → ${f.toNodeName || 'Worker'}${mdlShort ? ` (${mdlShort})` : ''} • ${elapsed}`;
+        const hasLoopPrefix = taskShort.startsWith('🔁');
+        const chipLabel = hasLoopPrefix
+          ? `${taskShort} → ${f.toNodeName || 'Worker'}${mdlShort ? ` (${mdlShort})` : ''} • ${elapsed}`
+          : `[${badge.icon} ${badge.label}${taskShort ? `: ${taskShort}` : ''}] ${f.fromNodeName || 'Hub'} → ${f.toNodeName || 'Worker'}${mdlShort ? ` (${mdlShort})` : ''} • ${elapsed}`;
         const targetTopo = f.toNodeId ? `node-${f.toNodeId}` : '';
         const srcTopo = f.fromNodeId ? `node-${f.fromNodeId}` : '';
         return `<button type="button" class="topo-strip-chip ${badge.cls}" data-topo-strip-target="${escAttr(targetTopo)}" data-topo-strip-source="${escAttr(srcTopo)}" title="${escAttr(chipLabel)}">${esc(chipLabel)}</button>`;

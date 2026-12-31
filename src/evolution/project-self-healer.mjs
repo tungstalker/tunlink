@@ -135,6 +135,7 @@ export class ProjectSelfHealer {
     taskId = '',
     maxIterations = 15,
     runTests = true,
+    targetIssue = null,
     callModelFn = null,
     runVerifyFn = null
   } = {}) {
@@ -142,8 +143,8 @@ export class ProjectSelfHealer {
     if (!rootAbs || !fs.existsSync(rootAbs)) {
       return { ok: false, skipped: true, reason: 'PROJECT_PATH_MISSING' };
     }
-    const audit = this.auditFn(rootAbs, { runTests });
-    const issue = pickTopReliableIssue(audit?.issues || []);
+    const audit = targetIssue ? null : this.auditFn(rootAbs, { runTests });
+    const issue = targetIssue || pickTopReliableIssue(audit?.issues || []);
     if (!issue) {
       return { ok: true, skipped: true, reason: 'NO_ACTIONABLE_ISSUES', audit };
     }
@@ -207,6 +208,7 @@ export class ProjectSelfHealer {
       createdAt: nowIso,
       updatedAt: nowIso,
       issue,
+      issueFingerprint: String(issue?.fingerprint || ''),
       preferredNodeIds: prefs,
       workerNodeId: swarmWrap ? swarmWrap.getUsedNodeId() : (prefs[0] || ''),
       changedFiles: Array.isArray(loopResult.changedFiles) ? loopResult.changedFiles : [],

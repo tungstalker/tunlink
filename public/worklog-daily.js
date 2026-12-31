@@ -1797,6 +1797,7 @@
         title,
         prompt,
         systemAction,
+        continuous: Boolean(existingTask?.continuous),
         priority: document.getElementById('dtp-f-priority')?.value || 'normal',
         scope: isProj ? 'project' : 'machines',
         projectId: isProj ? (projectInfo?.projectId || '') : '',
@@ -1884,19 +1885,58 @@
     });
   }
 
+  function getActiveSelfHealTask() {
+    const tasks = Array.isArray(state.dailyState?.tasks) ? state.dailyState.tasks : [];
+    return tasks.find((t) => t && t.systemAction === 'project_self_heal' && t.projectPath) || null;
+  }
+
+  function renderHealQueueBar(queue) {
+    const bar = document.getElementById('dtp-heal-queue-bar');
+    const prog = document.getElementById('dtp-heal-queue-progress');
+    const statePill = document.getElementById('dtp-heal-queue-state');
+    const fill = document.getElementById('dtp-heal-queue-bar-fill');
+    const btnStart = document.getElementById('btn-dtp-heal-start');
+    const btnPause = document.getElementById('btn-dtp-heal-pause');
+    if (!bar || !prog) return;
+    const c = queue?.counts || { pending: 0, in_progress: 0, proposed: 0, skipped: 0, done: 0, total: 0 };
+    const running = Boolean(queue?.running);
+    const doneCount = (c.proposed || 0) + (c.skipped || 0) + (c.done || 0);
+    const pct = c.total > 0 ? Math.min(100, Math.round((doneCount / c.total) * 100)) : 0;
+    bar.classList.toggle('hidden', c.total === 0 && !running && !getActiveSelfHealTask());
+    prog.textContent = `Pending: ${c.pending || 0} • Proposed: ${c.proposed || 0} • Skipped: ${c.skipped || 0}${c.done ? ` • Done: ${c.done}` : ''} (${pct}%)`;
+    if (fill) fill.style.width = `${pct}%`;
+    if (statePill) {
+      const label = running
+        ? `🔁 Đang chạy ${queue.runner?.currentIndex || 0}/${queue.runner?.totalInBatch || c.total || 0}`
+        : (queue?.runner?.stopReason ? `Dừng: ${queue.runner.stopReason}` : 'Sẵn sàng');
+      statePill.textContent = label;
+      statePill.className = `pill ${running ? 'pill-ok' : 'pill-info'}`;
+      statePill.classList.remove('hidden');
+    }
+    btnStart?.classList.toggle('hidden', running);
+    btnPause?.classList.toggle('hidden', !running);
+  }
+
   async function loadBranchApprovals() {
     const sec = document.getElementById('dtp-branch-approvals-section');
     const listEl = document.getElementById('dtp-branch-approvals-list');
     if (!sec || !listEl) return;
     try {
-      const data = await apiJson('/api/evolution/branch-proposals?status=pending');
+      const shTask = getActiveSelfHealTask();
+      const qParam = shTask?.projectPath ? `?projectPath=${encodeURIComponent(shTask.projectPath)}` : '';
+      const [data, queue] = await Promise.all([
+        apiJson('/api/evolution/branch-proposals?status=pending'),
+        apiJson(`/api/evolution/heal-queue${qParam}`).catch(() => null)
+      ]);
       const proposals = Array.isArray(data?.proposals) ? data.proposals : [];
-      if (proposals.length === 0) {
+      const hasQueue = Boolean(queue && (queue.running || (queue.counts?.total || 0) > 0));
+      if (proposals.length === 0 && !hasQueue && !shTask) {
         sec.classList.add('hidden');
         listEl.innerHTML = '';
         return;
       }
       sec.classList.remove('hidden');
+      renderHealQueueBar(queue);
       listEl.innerHTML = proposals.map((p) => {
         const prio = String(p.issue?.priority || 'P1');
         const prioClass = prio === 'P0' ? 'pill-danger' : 'pill-warn';
@@ -1950,8 +1990,45 @@
     }
   }
 
+  async function triggerHealQueueAction(action) {
+    const shTask = getActiveSelfHealTask();
+    if (!shTask?.projectPath && action !== 'pause') {
+      toast('⚠️ Chưa có Daily Task nào gắn Project Self-Heal.');
+      return;
+    }
+    try {
+      if (action === 'pause') {
+        await apiJson('/api/evolution/heal-queue/pause', { method: 'POST', body: '{}' });
+        toast('⏸ Đã gửi lệnh tạm dừng hàng đợi Self-Heal.');
+      } else if (action === 'rescan') {
+        const res = await apiJson('/api/evolution/heal-queue/rescan', {
+          method: 'POST',
+          body: JSON.stringify({ projectPath: shTask.projectPath })
+        });
+        toast(`🔍 Đã quét xong: thêm ${res.added || 0} lỗi mới (Pending: ${res.counts?.pending || 0}).`);
+      } else if (action === 'start') {
+        await apiJson('/api/evolution/heal-queue/start', {
+          method: 'POST',
+          body: JSON.stringify({
+            projectPath: shTask.projectPath,
+            preferredNodeIds: Array.isArray(shTask.preferredNodeIds) ? shTask.preferredNodeIds : [],
+            taskId: shTask.id || '',
+            rescanFirst: true
+          })
+        });
+        toast('🔁 Đã bật vòng lặp tự sửa liên tục trên cụm Swarm.');
+      }
+      await loadBranchApprovals();
+    } catch (err) {
+      toast(`❌ ${err.message}`);
+    }
+  }
+
   bindEvents();
   document.getElementById('btn-dtp-refresh-branches')?.addEventListener('click', () => loadBranchApprovals());
+  document.getElementById('btn-dtp-heal-rescan')?.addEventListener('click', () => triggerHealQueueAction('rescan'));
+  document.getElementById('btn-dtp-heal-start')?.addEventListener('click', () => triggerHealQueueAction('start'));
+  document.getElementById('btn-dtp-heal-pause')?.addEventListener('click', () => triggerHealQueueAction('pause'));
 
   window.TunLinkWorklogDaily = {
     onTabShown,

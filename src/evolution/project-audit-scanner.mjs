@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'data', 'dist', 'build', 'coverage', '.next', '.cache', 'venv', '__pycache__']);
@@ -48,6 +49,24 @@ function sortIssues(issues) {
   return issues.sort((a, b) => (PRIO_RANK[a.priority] ?? 9) - (PRIO_RANK[b.priority] ?? 9) || String(a.file).localeCompare(String(b.file)) || (a.line - b.line));
 }
 
+export function computeIssueFingerprint(issue = {}) {
+  const category = String(issue.category || 'unknown').trim().toLowerCase();
+  const file = toPosix(String(issue.file || '').trim());
+  const symbol = String(issue.symbol || '').trim();
+  const normalizedMsg = String(issue.message || '').replace(/:\d+\b/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
+  return crypto.createHash('sha1').update(`${category}|${file}|${symbol}|${normalizedMsg}`).digest('hex').slice(0, 16);
+}
+
+function attachFingerprint(issue) {
+  return { ...issue, fingerprint: issue.fingerprint || computeIssueFingerprint(issue) };
+}
+
+function hasJsRef(jsSources, token) {
+  if (!token) return false;
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`).test(jsSources);
+}
+
 export function scanStaticUiIssues(projectPath, { files = null } = {}) {
   const rootAbs = path.resolve(String(projectPath || ''));
   const list = Array.isArray(files) ? files : walkFiles(rootAbs);
@@ -72,8 +91,10 @@ export function scanStaticUiIssues(projectPath, { files = null } = {}) {
   }
 
   const getByIdCalls = [];
+  const jsChunks = [];
   for (const rel of jsFiles) {
     const src = readSafe(rootAbs, rel);
+    jsChunks.push(src);
     for (const m of src.matchAll(/\bid\s*=\s*\\?["']([^"'${}\s\\]+)\\?["']/gi)) htmlIds.add(m[1]);
     for (const m of src.matchAll(/\.id\s*=\s*["']([^"'${}\s]+)["']/g)) htmlIds.add(m[1]);
     for (const m of src.matchAll(/\bfunction\s+([A-Za-z_$][\w$]*)\s*\(/g)) declaredFns.add(m[1]);
@@ -84,6 +105,7 @@ export function scanStaticUiIssues(projectPath, { files = null } = {}) {
       getByIdCalls.push({ file: rel, line: lineOfIndex(src, m.index), symbol: m[1] });
     }
   }
+  const jsSources = jsChunks.join('\n');
 
   if (htmlFiles.length > 0) {
     for (const call of getByIdCalls) {
@@ -94,6 +116,38 @@ export function scanStaticUiIssues(projectPath, { files = null } = {}) {
     for (const call of onclickCalls) {
       if (!declaredFns.has(call.symbol)) {
         issues.push({ priority: 'P1', category: 'ui_static', file: call.file, line: call.line, symbol: call.symbol, message: `onclick calls undeclared function '${call.symbol}'` });
+      }
+    }
+    for (const rel of htmlFiles) {
+      const src = readSafe(rootAbs, rel);
+      for (const m of src.matchAll(/<select\b([^>]*)>([\s\S]*?)<\/select>/gi)) {
+        const attrs = m[1] || '';
+        const body = m[2] || '';
+        const idMatch = attrs.match(/\bid\s*=\s*["']([^"'${}\s]+)["']/i);
+        if (!idMatch || /<option\b/i.test(body) || /\bonchange\s*=/i.test(attrs)) continue;
+        const selId = idMatch[1];
+        if (!hasJsRef(jsSources, selId)) {
+          issues.push({ priority: 'P1', category: 'ui_static', file: rel, line: lineOfIndex(src, m.index), symbol: selId, message: `Empty <select id='${selId}'> has no <option> and no JS handler/populator` });
+        }
+      }
+      for (const m of src.matchAll(/<button\b([^>]*)>/gi)) {
+        const attrs = m[1] || '';
+        if (/\bonclick\s*=/i.test(attrs) || /\btype\s*=\s*["']submit["']/i.test(attrs)) continue;
+        const actionMatch = attrs.match(/\bdata-action\s*=\s*["']([^"'${}\s]+)["']/i);
+        if (actionMatch) {
+          const act = actionMatch[1];
+          if (!hasJsRef(jsSources, act)) {
+            issues.push({ priority: 'P2', category: 'ui_static', file: rel, line: lineOfIndex(src, m.index), symbol: act, message: `Button data-action='${act}' has no matching JS listener` });
+          }
+          continue;
+        }
+        const idMatch = attrs.match(/\bid\s*=\s*["']([^"'${}\s]+)["']/i);
+        if (idMatch) {
+          const btnId = idMatch[1];
+          if (!hasJsRef(jsSources, btnId)) {
+            issues.push({ priority: 'P2', category: 'ui_static', file: rel, line: lineOfIndex(src, m.index), symbol: btnId, message: `Button id='${btnId}' has no matching JS listener or onclick handler` });
+          }
+        }
       }
     }
   }
@@ -114,7 +168,7 @@ export function scanStaticUiIssues(projectPath, { files = null } = {}) {
     }
   }
 
-  return sortIssues(issues);
+  return sortIssues(issues.map(attachFingerprint));
 }
 
 export function scanWindowsShellBugs(projectPath, { files = null } = {}) {
@@ -141,7 +195,7 @@ export function scanWindowsShellBugs(projectPath, { files = null } = {}) {
       }
     }
   }
-  return sortIssues(issues);
+  return sortIssues(issues.map(attachFingerprint));
 }
 
 export function pickTopReliableIssue(issues = []) {
@@ -213,12 +267,12 @@ export function auditProject(projectPath, { runTests = true, timeoutMs = 45_000 
   issues.push(...scanStaticUiIssues(rootAbs, { files }));
   issues.push(...scanWindowsShellBugs(rootAbs, { files }));
 
-  sortIssues(issues);
+  const fingerprinted = sortIssues(issues.map(attachFingerprint));
   const summary = {
-    total: issues.length,
-    p0: issues.filter((i) => i.priority === 'P0').length,
-    p1: issues.filter((i) => i.priority === 'P1').length,
-    p2: issues.filter((i) => i.priority === 'P2').length
+    total: fingerprinted.length,
+    p0: fingerprinted.filter((i) => i.priority === 'P0').length,
+    p1: fingerprinted.filter((i) => i.priority === 'P1').length,
+    p2: fingerprinted.filter((i) => i.priority === 'P2').length
   };
-  return { ok: summary.total === 0, projectPath: rootAbs, features, issues, summary };
+  return { ok: summary.total === 0, projectPath: rootAbs, features, issues: fingerprinted, summary };
 }

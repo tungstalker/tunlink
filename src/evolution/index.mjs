@@ -129,6 +129,7 @@ export {
 } from './contributor-review-queue.mjs';
 
 export {
+  computeIssueFingerprint,
   scanStaticUiIssues,
   scanWindowsShellBugs,
   auditProject,
@@ -140,3 +141,13 @@ export {
   buildSlug,
   ProjectSelfHealer
 } from './project-self-healer.mjs';
+
+export {
+  HEAL_QUEUE_FILENAME,
+  DEFAULT_MAX_RETRIES,
+  DEFAULT_MAX_PENDING_PROPOSALS,
+  DEFAULT_COOLDOWN_MS,
+  DEFAULT_INFRA_FAIL_LIMIT,
+  isInfraFailureReason,
+  ProjectHealQueue
+} from './project-heal-queue.mjs';

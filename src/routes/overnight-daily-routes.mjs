@@ -11,6 +11,7 @@ export async function handleOvernightDailyRoutes(req, res, ctx = {}) {
   const modMgr = ctx.customModuleManager;
   const reviewQueue = ctx.contributorReviewQueue;
   const projectSelfHealer = ctx.projectSelfHealer;
+  const projectHealQueue = ctx.projectHealQueue;
   const ownerSovereignty = ctx.ownerSovereignty;
 
   const requireOwnerIfConfigured = () => {
@@ -136,6 +137,7 @@ export async function handleOvernightDailyRoutes(req, res, ctx = {}) {
       const body = await readJsonBody(req).catch(() => ({}));
       const key = String(body?.id || body?.branch || '').trim();
       const out = await projectSelfHealer.approveBranch(key);
+      if (out?.merged) projectHealQueue?.markProposalResolved?.(out.proposal?.id || key, 'done');
       return sendJson(res, out.ok ? 200 : 409, out), true;
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message, code: err.code || 'BAD_REQUEST' }), true;
@@ -150,10 +152,62 @@ export async function handleOvernightDailyRoutes(req, res, ctx = {}) {
       const body = await readJsonBody(req).catch(() => ({}));
       const key = String(body?.id || body?.branch || '').trim();
       const out = await projectSelfHealer.rejectBranch(key, { reason: body?.reason || '' });
+      projectHealQueue?.markProposalResolved?.(out.proposal?.id || key, 'skipped');
       return sendJson(res, 200, out), true;
     } catch (err) {
       return sendJson(res, err.statusCode || 400, { ok: false, error: err.message, code: err.code || 'BAD_REQUEST' }), true;
     }
+  }
+
+  if (method === 'GET' && pathname === '/api/evolution/heal-queue') {
+    if (!projectHealQueue) return sendJson(res, 503, { ok: false, error: 'project_heal_queue_unavailable' }), true;
+    const projectPath = ctx.url?.searchParams?.get('projectPath') || '';
+    return sendJson(res, 200, projectHealQueue.getQueueStatus({ projectPath })), true;
+  }
+
+  if (method === 'POST' && pathname === '/api/evolution/heal-queue/rescan') {
+    if (!projectHealQueue) return sendJson(res, 503, { ok: false, error: 'project_heal_queue_unavailable' }), true;
+    const ownerGate = requireOwnerIfConfigured();
+    if (!ownerGate.ok) return sendJson(res, 403, ownerGate), true;
+    const body = await readJsonBody(req).catch(() => ({}));
+    const out = projectHealQueue.rescanProject(body?.projectPath || '', { runTests: body?.runTests !== false });
+    return sendJson(res, out.ok ? 200 : 400, out), true;
+  }
+
+  if (method === 'POST' && pathname === '/api/evolution/heal-queue/start') {
+    if (!projectHealQueue) return sendJson(res, 503, { ok: false, error: 'project_heal_queue_unavailable' }), true;
+    const ownerGate = requireOwnerIfConfigured();
+    if (!ownerGate.ok) return sendJson(res, 403, ownerGate), true;
+    const body = await readJsonBody(req).catch(() => ({}));
+    const current = projectHealQueue.getQueueStatus({ projectPath: body?.projectPath || '' });
+    if (current.running) {
+      return sendJson(res, 409, { ok: false, code: 'ALREADY_RUNNING', error: 'Heal queue is already running', status: current }), true;
+    }
+    const opts = {
+      projectPath: body?.projectPath || current.projectPath || '',
+      preferredNodeIds: Array.isArray(body?.preferredNodeIds) ? body.preferredNodeIds : [],
+      maxPendingProposals: body?.maxPendingProposals,
+      cooldownMs: body?.cooldownMs,
+      maxRetries: body?.maxRetries,
+      infraFailLimit: body?.infraFailLimit,
+      rescanFirst: body?.rescanFirst !== false,
+      runTests: body?.runTests !== false,
+      taskId: String(body?.taskId || '')
+    };
+    const promise = projectHealQueue.startContinuous(opts);
+    if (body?.awaitCompletion === true) {
+      const out = await promise;
+      return sendJson(res, out.ok ? 200 : (out.code === 'ALREADY_RUNNING' ? 409 : 400), out), true;
+    }
+    promise.catch(() => {});
+    return sendJson(res, 202, { ok: true, started: true, status: projectHealQueue.getQueueStatus({ projectPath: opts.projectPath }) }), true;
+  }
+
+  if (method === 'POST' && pathname === '/api/evolution/heal-queue/pause') {
+    if (!projectHealQueue) return sendJson(res, 503, { ok: false, error: 'project_heal_queue_unavailable' }), true;
+    const ownerGate = requireOwnerIfConfigured();
+    if (!ownerGate.ok) return sendJson(res, 403, ownerGate), true;
+    return sendJson(res, 200, projectHealQueue.pause()), true;
   }
 
   return false;
