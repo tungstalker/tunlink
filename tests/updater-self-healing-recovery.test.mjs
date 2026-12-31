@@ -267,3 +267,25 @@ test('Host-First Rollout Gate rejects Host safeMode=true or homepageOk=false and
     targetVersion: '5.25.389'
   }).allow, true);
 });
+
+test('recordKnownGoodBoot auto-clears temp-test polluted and version-superseded activeFailure records', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-plan-clean-'));
+  try {
+    recordUpdateFailureAttempt(dataDir, {
+      targetSha: '83eb2b17a6248a02be93d16727eef41b10c7c070',
+      targetVersion: '',
+      fromSha: 'd008274c',
+      fromVersion: '5.25.409',
+      stage: 'dirty',
+      reason: 'status=dirty: src/app.mjs',
+      repoDir: '/tmp/tunlink-updater-test-abc/runtime'
+    });
+    assert.ok(readRecoveryPlan(dataDir).activeFailure);
+
+    const cleaned = recordKnownGoodBoot(dataDir, { sha: 'bb2962b1f', version: '5.25.410' });
+    assert.equal(cleaned.activeFailure, null);
+    assert.equal(cleaned.blockedFailedSha, '');
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

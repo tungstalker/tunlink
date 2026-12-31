@@ -370,6 +370,7 @@ describe('AutoUpdater non-Git & ZIP fallback support', () => {
       assert.equal(res.commit, latestOriginSha);
       assert.equal(await git(cloneDir, ['rev-parse', '--abbrev-ref', 'HEAD']), 'main');
       assert.equal(await git(cloneDir, ['rev-parse', '--short', 'HEAD']), latestOriginSha);
+      assert.equal(updater.dataDir, path.join(cloneDir, 'data'));
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

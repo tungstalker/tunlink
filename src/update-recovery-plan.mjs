@@ -251,12 +251,11 @@ export function recordKnownGoodBoot(dataDir, { sha = '', version = '' } = {}) {
 
   const active = plan.activeFailure;
   if (active) {
+    const gt = (a, b) => Boolean(a && b && a !== b && a.split('.').map(Number).reduce((acc, n, i) => acc || (n - (b.split('.').map(Number)[i] || 0)), 0) > 0);
     const matchedTarget = Boolean(nextSha && active.targetSha && (nextSha === active.targetSha || nextSha.startsWith(active.targetSha) || active.targetSha.startsWith(nextSha)));
-    const supersededByVersion = Boolean(
-      nextVer && active.targetVersion && nextVer !== active.targetVersion &&
-      nextVer.split('.').map(Number).reduce((acc, n, i) => acc || (n - (active.targetVersion.split('.').map(Number)[i] || 0)), 0) > 0
-    );
-    if (matchedTarget || supersededByVersion) {
+    const supersededByVersion = gt(nextVer, active.targetVersion) || (!active.targetVersion && gt(nextVer, active.restoredVersion));
+    const pollutedByTempTest = /[/\\]tunlink-(?:updater-test|self-heal|verify)-/i.test(String(active.actionPlan?.fixCommand || ''));
+    if (matchedTarget || supersededByVersion || pollutedByTempTest) {
       plan.activeFailure = null;
       plan.blockedFailedSha = '';
     }

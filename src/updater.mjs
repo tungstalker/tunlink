@@ -417,7 +417,7 @@ export class AutoUpdater {
     isBusy,
     onBeforeRestart,
     repoDir = ROOT_DIR,
-    dataDir = DATA_DIR,
+    dataDir = null,
     getHostUpdateSource = null,
     getTunnelSnapshot = null,
     getAppVersion = null,
@@ -445,7 +445,8 @@ export class AutoUpdater {
     this.isBusy = isBusy;
     this.onBeforeRestart = onBeforeRestart;
     this.repoDir = repoDir;
-    this.dataDir = dataDir;
+    const isCustomRepoDir = Boolean(repoDir && path.resolve(repoDir) !== path.resolve(ROOT_DIR));
+    this.dataDir = dataDir || (isCustomRepoDir ? path.join(repoDir, 'data') : DATA_DIR);
     this.getHostUpdateSource = getHostUpdateSource;
     this.getTunnelSnapshot = getTunnelSnapshot;
     this.getAppVersion = getAppVersion;
