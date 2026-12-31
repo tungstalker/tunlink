@@ -59,3 +59,28 @@ test('resolveTargetProjectForPrompt handles no-match fallback behavior', () => {
   assert.equal(res.status, 'quick_media');
   assert.equal(res.project, null);
 });
+
+test('resolveTargetProjectForPrompt handles explicit quick media overrides and disambiguation', () => {
+  const fixtureProjects = [
+    { slug: 'shop-online', name: 'Shop Online', keywords: ['shop'] },
+    { slug: 'shop-offline', name: 'Shop Offline', keywords: ['shop'] }
+  ];
+
+  const qmRes = resolveTargetProjectForPrompt({
+    prompt: 'tạo ảnh shop',
+    projects: fixtureProjects,
+    workspaceRoot: '/tmp/ws',
+    quickMediaOverride: true
+  });
+  assert.equal(qmRes.status, 'quick_media');
+  assert.equal(qmRes.reason, 'explicit_quick_media');
+
+  const ambRes = resolveTargetProjectForPrompt({
+    prompt: 'tạo ảnh cho dự án shop',
+    projects: fixtureProjects,
+    workspaceRoot: '/tmp/ws',
+    history: ['chào bạn']
+  });
+  assert.equal(ambRes.status, 'ambiguous');
+  assert.ok(ambRes.candidates.length >= 2);
+});
