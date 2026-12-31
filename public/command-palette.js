@@ -55,6 +55,7 @@
 
   function render() {
     if (!listEl) return;
+if (!input) return;
     const q = norm(input?.value || '').trim();
     if (!q || filtered.length === 0) {
       listEl.innerHTML = `<div class="tl-cmd-empty">${!q ? 'Nhập từ khóa để tìm kiếm lệnh...' : 'Không tìm thấy lệnh phù hợp.'}</div>`;
@@ -71,7 +72,7 @@
     `).join('');
     listEl.querySelectorAll('.tl-cmd-item').forEach((btn) => {
       if (!isRunning) {
-        btn.addEventListener('click', () => runAt(Number(btn.dataset.idx)));
+        if (btn) btn.addEventListener('click', () => runAt(Number(btn.dataset.idx)));
       }
     });
   }
@@ -120,9 +121,10 @@
     input = modal.querySelector('#tl-cmd-input');
     listEl = modal.querySelector('#tl-cmd-list');
     modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
-    modal.querySelector('#tl-cmd-close')?.addEventListener('click', close);
+    const closeButton = modal.querySelector('#tl-cmd-close');
+if (closeButton) closeButton.addEventListener('click', close);
     input.addEventListener('input', filterList);
-    input.addEventListener('keydown', (e) => {
+    if (input) input.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown') { e.preventDefault(); selectedIdx += 1; render(); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); selectedIdx -= 1; render(); }
       else if (e.key === 'Enter') { e.preventDefault(); runAt(selectedIdx); }

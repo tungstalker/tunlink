@@ -1,0 +1,358 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  pruneProjectsWithMissingFolders,
+  dedupeAndPruneEmptyConversations,
+  detectRelatedProjectForConversation,
+  formatRelativeShortTime
+} from '../../src/orchestrator/chat-lifecycle-helpers.mjs';
+
+describe('pruneProjectsWithMissingFolders', () => {
+  it('returns empty result for empty input', () => {
+    const result = pruneProjectsWithMissingFolders([]);
+    assert.deepEqual(result, { projects: [], removed: [] });
+  });
+
+  it('handles non-array input gracefully', () => {
+    const result = pruneProjectsWithMissingFolders(null);
+    assert.deepEqual(result, { projects: [], removed: [] });
+  });
+
+  it('keeps projects whose folders exist', () => {
+    const projects = [{ id: 'p1', path: '/existing/path' }];
+    const result = pruneProjectsWithMissingFolders(projects, { fsExistsSync: () => true });
+    assert.equal(result.projects.length, 1);
+    assert.equal(result.removed.length, 0);
+  });
+
+  it('removes projects whose folders do not exist on a mounted volume', () => {
+    const projects = [{ id: 'p1', path: '/media/user/vol/missing' }];
+    const result = pruneProjectsWithMissingFolders(projects, {
+      fsExistsSync: (p) => p === '/media/user/vol'
+    });
+    assert.equal(result.projects.length, 0);
+    assert.equal(result.removed.length, 1);
+    assert.equal(result.removed[0].id, 'p1');
+  });
+
+  it('keeps projects on unmounted external volumes', () => {
+    const projects = [{ id: 'p1', path: '/media/user/vol/project' }];
+    const result = pruneProjectsWithMissingFolders(projects, {
+      fsExistsSync: () => false
+    });
+    assert.equal(result.projects.length, 1);
+    assert.equal(result.removed.length, 0);
+  });
+
+  it('keeps projects with empty path', () => {
+    const projects = [{ id: 'p1', path: '' }];
+    const result = pruneProjectsWithMissingFolders(projects, { fsExistsSync: () => false });
+    assert.equal(result.projects.length, 1);
+    assert.equal(result.removed.length, 0);
+  });
+
+  it('skips null/undefined entries in the list', () => {
+    const result = pruneProjectsWithMissingFolders([null, undefined, { id: 'p1', path: '/x' }], {
+      fsExistsSync: () => true
+    });
+    assert.equal(result.projects.length, 1);
+  });
+
+  it('handles fsExistsSync throwing an error', () => {
+    const projects = [{ id: 'p1', path: '/some/path' }];
+    const result = pruneProjectsWithMissingFolders(projects, {
+      fsExistsSync: () => { throw new Error('EACCES'); }
+    });
+    assert.equal(result.projects.length, 1);
+    assert.equal(result.removed.length, 0);
+  });
+
+  it('removes project when folder missing and mount root exists', () => {
+    const projects = [{ id: 'p1', path: '/mnt/external/missing-folder' }];
+    const result = pruneProjectsWithMissingFolders(projects, {
+      fsExistsSync: (p) => p === '/mnt/external'
+    });
+    assert.equal(result.projects.length, 0);
+    assert.equal(result.removed.length, 1);
+  });
+
+  it('keeps project on /Volumes when volume root missing', () => {
+    const projects = [{ id: 'p1', path: '/Volumes/USB/proj' }];
+    const result = pruneProjectsWithMissingFolders(projects, {
+      fsExistsSync: () => false
+    });
+    assert.equal(result.projects.length, 1);
+    assert.equal(result.removed.length, 0);
+  });
+});
+
+describe('dedupeAndPruneEmptyConversations', () => {
+  it('returns empty result for empty input', () => {
+    const result = dedupeAndPruneEmptyConversations([], []);
+    assert.deepEqual(result, { conversations: [], prunedIds: [] });
+  });
+
+  it('handles non-array input gracefully', () => {
+    const result = dedupeAndPruneEmptyConversations(null, null);
+    assert.deepEqual(result, { conversations: [], prunedIds: [] });
+  });
+
+  it('keeps conversations with messages', () => {
+    const convs = [{ id: 'c1' }, { id: 'c2' }];
+    const msgs = [{ conversationId: 'c1', role: 'user', text: 'hi' }];
+    const result = dedupeAndPruneEmptyConversations(convs, msgs);
+    assert.equal(result.conversations.length, 1);
+    assert.equal(result.conversations[0].id, 'c1');
+    assert.deepEqual(result.prunedIds, ['c2']);
+  });
+
+  it('keeps pinned conversations even if empty', () => {
+    const convs = [{ id: 'c1', pinned: true }];
+    const result = dedupeAndPruneEmptyConversations(convs, []);
+    assert.equal(result.conversations.length, 1);
+    assert.deepEqual(result.prunedIds, []);
+  });
+
+  it('keeps starred conversations even if empty', () => {
+    const convs = [{ id: 'c1', starred: true }];
+    const result = dedupeAndPruneEmptyConversations(convs, []);
+    assert.equal(result.conversations.length, 1);
+    assert.deepEqual(result.prunedIds, []);
+  });
+
+  it('keeps conversations in keepIds even if empty', () => {
+    const convs = [{ id: 'c1' }];
+    const result = dedupeAndPruneEmptyConversations(convs, [], { keepIds: ['c1'] });
+    assert.equal(result.conversations.length, 1);
+    assert.deepEqual(result.prunedIds, []);
+  });
+
+  it('prunes empty conversations not pinned/starred/kept', () => {
+    const convs = [{ id: 'c1' }, { id: 'c2' }];
+    const result = dedupeAndPruneEmptyConversations(convs, []);
+    assert.equal(result.conversations.length, 0);
+    assert.deepEqual(result.prunedIds, ['c1', 'c2']);
+  });
+
+  it('skips null/undefined conversations', () => {
+    const result = dedupeAndPruneEmptyConversations([null, undefined], []);
+    assert.equal(result.conversations.length, 0);
+  });
+
+  it('skips conversations without id', () => {
+    const result = dedupeAndPruneEmptyConversations([{ id: '' }], []);
+    assert.equal(result.conversations.length, 0);
+  });
+
+  it('handles non-array keepIds gracefully', () => {
+    const convs = [{ id: 'c1' }];
+    const result = dedupeAndPruneEmptyConversations(convs, [], { keepIds: null });
+    assert.equal(result.conversations.length, 0);
+  });
+});
+
+describe('detectRelatedProjectForConversation', () => {
+  it('returns null when currentWorkspaceKey is set', () => {
+    const result = detectRelatedProjectForConversation({
+      messages: [{ role: 'user', text: 'hello' }],
+      projects: [{ projectId: 'p1', projectName: 'Test' }],
+      currentWorkspaceKey: 'ws1'
+    });
+    assert.equal(result, null);
+  });
+
+  it('returns null when no projects', () => {
+    const result = detectRelatedProjectForConversation({
+      messages: [{ role: 'user', text: 'hello' }],
+      projects: []
+    });
+    assert.equal(result, null);
+  });
+
+  it('returns null when no messages', () => {
+    const result = detectRelatedProjectForConversation({
+      messages: [],
+      projects: [{ projectId: 'p1', projectName: 'Test' }]
+    });
+    assert.equal(result, null);
+  });
+
+  it('detects project by name match in messages', () => {
+    const result = detectRelatedProjectForConversation({
+      messages: [{ role: 'user', text: 'I want to work on my-tunnel project today' }],
+      projects: [{ projectId: 'p1', projectName: 'my-tunnel', hostNodeId: 'node1' }]
+    });
+    assert.ok(result !== null);
+    assert.equal(result.projectId, 'p1');
+    assert.ok(result.score >= 7);
+  });
+
+  it('returns null when message text is too short', () => {
+    const result = detectRelatedProjectForConversation({
+      messages: [{ role: 'user', text: 'ab' }],
+      projects: [{ projectId: 'p1', projectName: 'Test' }]
+    });
+    assert.equal(result, null);
+  });
+
+  it('skips dismissed projects', () => {
+    const result = detectRelatedProjectForConversation({
+      messages: [{ role: 'user', text: 'I want to work on my-tunnel project today' }],
+      projects: [{ projectId: 'p1', projectName: 'my-tunnel' }],
+      dismissedProjectIds: ['p1']
+    });
+    assert.equal(result, null);
+  });
+
+  it('returns null when no messages have valid roles', () => {
+    const result = detectRelatedProjectForConversation({
+      messages: [{ role: 'system', text: 'hello' }],
+      projects: [{ projectId: 'p1', projectName: 'Test' }]
+    });
+    assert.equal(result, null);
+  });
+
+  it('handles non-array messages gracefully', () => {
+    const result = detectRelatedProjectForConversation({
+      messages: null,
+      projects: [{ projectId: 'p1', projectName: 'Test' }]
+    });
+    assert.equal(result, null);
+  });
+
+  it('handles non-array projects gracefully', () => {
+    const result = detectRelatedProjectForConversation({
+      messages: [{ role: 'user', text: 'hello world test' }],
+      projects: null
+    });
+    assert.equal(result, null);
+  });
+
+  it('uses only last 6 messages for detection', () => {
+    const msgs = Array.from({ length: 10 }, (_, i) => ({
+      role: 'user',
+      text: i < 4 ? 'completely-unrelated-text' : 'my-tunnel project discussion'
+    }));
+    const result = detectRelatedProjectForConversation({
+      messages: msgs,
+      projects: [{ projectId: 'p1', projectName: 'my-tunnel' }]
+    });
+    assert.ok(result !== null);
+    assert.equal(result.projectId, 'p1');
+  });
+
+  it('returns workspaceKey with hostNodeId prefix', () => {
+    const result = detectRelatedProjectForConversation({
+      messages: [{ role: 'user', text: 'I want to work on my-tunnel project today' }],
+      projects: [{ projectId: 'p1', projectName: 'my-tunnel', hostNodeId: 'node1' }]
+    });
+    assert.ok(result !== null);
+    assert.equal(result.workspaceKey, 'node1:p1');
+  });
+
+  it('returns workspaceKey as projectId when no hostNodeId', () => {
+    const result = detectRelatedProjectForConversation({
+      messages: [{ role: 'user', text: 'I want to work on my-tunnel project today' }],
+      projects: [{ projectId: 'p1', projectName: 'my-tunnel' }]
+    });
+    assert.ok(result !== null);
+    assert.equal(result.workspaceKey, 'p1');
+  });
+});
+
+describe('formatRelativeShortTime', () => {
+  const NOW = 1700000000000;
+
+  it('returns now for current time', () => {
+    assert.equal(formatRelativeShortTime(NOW, NOW), 'now');
+  });
+
+  it('returns minutes for recent past', () => {
+    assert.equal(formatRelativeShortTime(NOW - 120000, NOW), '2m');
+  });
+
+  it('returns hours for past hours', () => {
+    assert.equal(formatRelativeShortTime(NOW - 7200000, NOW), '2h');
+  });
+
+  it('returns days for past days', () => {
+    assert.equal(formatRelativeShortTime(NOW - 172800000, NOW), '2d');
+  });
+
+  it('returns weeks for past weeks', () => {
+    assert.equal(formatRelativeShortTime(NOW - 14 * 86400000, NOW), '2w');
+  });
+
+  it('returns empty string for invalid input', () => {
+    assert.equal(formatRelativeShortTime('not-a-date', NOW), '');
+  });
+
+  it('returns empty string for zero', () => {
+    assert.equal(formatRelativeShortTime(0, NOW), '');
+  });
+
+  it('returns empty string for negative timestamp', () => {
+    assert.equal(formatRelativeShortTime(-1000, NOW), '');
+  });
+
+  it('returns empty string for NaN', () => {
+    assert.equal(formatRelativeShortTime(NaN, NOW), '');
+  });
+
+  it('handles ISO string input', () => {
+    const iso = new Date(NOW - 300000).toISOString();
+    assert.equal(formatRelativeShortTime(iso, NOW), '5m');
+  });
+
+  it('handles 59 seconds as now', () => {
+    assert.equal(formatRelativeShortTime(NOW - 59000, NOW), 'now');
+  });
+
+  it('handles 60 seconds as 1m', () => {
+    assert.equal(formatRelativeShortTime(NOW - 60000, NOW), '1m');
+  });
+
+  it('handles 59 minutes', () => {
+    assert.equal(formatRelativeShortTime(NOW - 3540000, NOW), '59m');
+  });
+
+  it('handles 60 minutes as 1h', () => {
+    assert.equal(formatRelativeShortTime(NOW - 3600000, NOW), '1h');
+  });
+
+  it('handles 23 hours', () => {
+    assert.equal(formatRelativeShortTime(NOW - 82800000, NOW), '23h');
+  });
+
+  it('handles 24 hours as 1d', () => {
+    assert.equal(formatRelativeShortTime(NOW - 86400000, NOW), '1d');
+  });
+
+  it('handles 13 days', () => {
+    assert.equal(formatRelativeShortTime(NOW - 13 * 86400000, NOW), '13d');
+  });
+
+  it('handles 14 days as 2w', () => {
+    assert.equal(formatRelativeShortTime(NOW - 14 * 86400000, NOW), '2w');
+  });
+
+  it('handles 21 days as 3w', () => {
+    assert.equal(formatRelativeShortTime(NOW - 21 * 86400000, NOW), '3w');
+  });
+
+  it('returns empty string for empty string', () => {
+    assert.equal(formatRelativeShortTime('', NOW), '');
+  });
+
+  it('returns empty string for null', () => {
+    assert.equal(formatRelativeShortTime(null, NOW), '');
+  });
+
+  it('returns empty string for undefined', () => {
+    assert.equal(formatRelativeShortTime(undefined, NOW), '');
+  });
+
+  it('handles future timestamps as now', () => {
+    assert.equal(formatRelativeShortTime(NOW + 60000, NOW), 'now');
+  });
+});

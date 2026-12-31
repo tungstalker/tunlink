@@ -136,7 +136,7 @@ export function normalizeOptimizerProviderId(raw, fallback = 'rem-graph') {
   const clean = String(raw ?? '')
     .trim()
     .toLowerCase()
-    .replace(PROVIDER_ID_RE, '')
+    .replace(/[^a-z0-9._-]/g, '')
     .slice(0, 48);
   if (clean === 'remgraph') return 'rem-graph';
   const resolved = clean || String(fallback || 'rem-graph').trim().toLowerCase() || 'rem-graph';

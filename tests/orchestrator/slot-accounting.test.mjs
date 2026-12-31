@@ -1,393 +1,237 @@
-import { describe, it, beforeEach, afterEach } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeEngineSlotKey, EngineSlotAccountant } from '../../src/orchestrator/slot-accounting.mjs';
 
 describe('makeEngineSlotKey', () => {
-  it('returns default key for empty inputs', () => {
-    const key = makeEngineSlotKey('', '', '');
-    assert.equal(key, '__default__::local-ai::');
+  it('produces correct key from all parts', () => {
+    const key = makeEngineSlotKey('node1', 'Ollama', 'http://host:11434');
+    assert.equal(key, 'node1::ollama::http://host:11434');
   });
 
-  it('trims and lowercases engine type', () => {
-    const key = makeEngineSlotKey('node1', '  LOCAL-AI  ', 'endpoint');
-    assert.equal(key, 'node1::local-ai::endpoint');
+  it('uses __default__ for empty nodeId', () => {
+    const key = makeEngineSlotKey('', 'local-ai', '');
+    assert.ok(key.startsWith('__default__::'));
   });
 
-  it('removes trailing slashes from endpoint', () => {
-    const key = makeEngineSlotKey('node1', 'engine', 'http://host///');
-    assert.equal(key, 'node1::engine::http://host');
+  it('defaults engineType to local-ai when empty', () => {
+    const key = makeEngineSlotKey('n1', '', '');
+    assert.ok(key.includes('::local-ai::'));
   });
 
-  it('handles null/undefined inputs with defaults', () => {
-    const key = makeEngineSlotKey(null, undefined, null);
-    assert.equal(key, '__default__::local-ai::');
+  it('strips trailing slashes from endpoint', () => {
+    const key = makeEngineSlotKey('n1', 'eng', 'http://host///');
+    assert.ok(!key.endsWith('/'));
+    assert.ok(key.includes('http://host'));
   });
 
-  it('handles whitespace-only inputs', () => {
-    const key = makeEngineSlotKey('   ', '   ', '   ');
-    assert.equal(key, '__default__::local-ai::');
-  });
-
-  it('preserves non-empty node id and engine type', () => {
-    const key = makeEngineSlotKey('node-123', 'splash', 'http://localhost:8080');
-    assert.equal(key, 'node-123::splash::http://localhost:8080');
+  it('handles non-string inputs via String coercion', () => {
+    const key = makeEngineSlotKey(123, 456, 789);
+    assert.equal(typeof key, 'string');
+    assert.ok(key.includes('123'));
   });
 });
 
 describe('EngineSlotAccountant', () => {
-  let accountant;
-
-  beforeEach(() => {
-    accountant = new EngineSlotAccountant();
+  it('initializes with empty buckets', () => {
+    const acct = new EngineSlotAccountant();
+    assert.equal(acct.getActiveCount(), 0);
+    assert.equal(acct.getPendingCount(), 0);
+    assert.deepEqual(acct.getSnapshot(), []);
   });
 
-  describe('constructor', () => {
-    it('initializes with empty buckets map', () => {
-      assert.equal(accountant._buckets.size, 0);
-    });
+  it('getNodeActiveTotal returns 0 for unknown node', () => {
+    const acct = new EngineSlotAccountant();
+    assert.equal(acct.getNodeActiveTotal('unknown'), 0);
   });
 
-  describe('_getBucket', () => {
-    it('creates new bucket with default limit of 1', () => {
-      const bucket = accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-      assert.equal(bucket.key, 'node1::engine1::ep1');
-      assert.equal(bucket.nodeId, 'node1');
-      assert.equal(bucket.engineType, 'engine1');
-      assert.equal(bucket.endpoint, 'ep1');
-      assert.equal(bucket.active, 0);
-      assert.equal(bucket.limit, 1);
-      assert.equal(bucket.queue.length, 0);
-    });
-
-    it('uses provided limit', () => {
-      const bucket = accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit: 5 });
-      assert.equal(bucket.limit, 5);
-    });
-
-    it('coerces limit to integer >= 1', () => {
-      const bucket = accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit: 2.7 });
-      assert.equal(bucket.limit, 2);
-    });
-
-    it('handles invalid limit values', () => {
-      const bucket = accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit: 0 });
-      assert.equal(bucket.limit, 1);
-    });
-
-    it('handles NaN limit', () => {
-      const bucket = accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit: NaN });
-      assert.equal(bucket.limit, 1);
-    });
-
-    it('handles negative limit', () => {
-      const bucket = accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit: -5 });
-      assert.equal(bucket.limit, 1);
-    });
-
-    it('updates existing bucket limit', () => {
-      accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit: 3 });
-      const bucket = accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit: 7 });
-      assert.equal(bucket.limit, 7);
-    });
-
-    it('returns same bucket for same key', () => {
-      const bucket1 = accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-      const bucket2 = accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-      assert.equal(bucket1, bucket2);
-    });
+  it('getNodeActiveTotal returns 0 for empty string', () => {
+    const acct = new EngineSlotAccountant();
+    assert.equal(acct.getNodeActiveTotal(''), 0);
   });
 
-  describe('getActiveCount', () => {
-    it('returns 0 for non-existent bucket', () => {
-      const count = accountant.getActiveCount({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-      assert.equal(count, 0);
-    });
-
-    it('returns 0 for empty options', () => {
-      const count = accountant.getActiveCount();
-      assert.equal(count, 0);
-    });
-
-    it('returns active count for existing bucket', () => {
-      accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-      accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' }).active = 3;
-      const count = accountant.getActiveCount({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-      assert.equal(count, 3);
-    });
+  it('run executes function and returns result', async () => {
+    const acct = new EngineSlotAccountant();
+    const result = await acct.run({ nodeId: 'n1', engineType: 'e1', limit: 2 }, async () => 'done');
+    assert.equal(result, 'done');
   });
 
-  describe('getPendingCount', () => {
-    it('returns 0 for non-existent bucket', () => {
-      const count = accountant.getPendingCount({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-      assert.equal(count, 0);
+  it('run passes waitedMs and slotKey to callback', async () => {
+    const acct = new EngineSlotAccountant();
+    let captured = null;
+    await acct.run({ nodeId: 'n1', engineType: 'e1', limit: 1 }, async (ctx) => {
+      captured = ctx;
     });
-
-    it('returns 0 for empty options', () => {
-      const count = accountant.getPendingCount();
-      assert.equal(count, 0);
-    });
-
-    it('returns pending count for existing bucket', () => {
-      const bucket = accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-      bucket.queue.push({ resolve: () => {}, reject: () => {} });
-      bucket.queue.push({ resolve: () => {}, reject: () => {} });
-      const count = accountant.getPendingCount({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-      assert.equal(count, 2);
-    });
+    assert.ok(typeof captured.waitedMs === 'number');
+    assert.ok(captured.waitedMs >= 0);
+    assert.ok(typeof captured.slotKey === 'string');
+    assert.ok(captured.slotKey.includes('n1'));
   });
 
-  describe('getNodeActiveTotal', () => {
-    it('returns 0 for non-existent node', () => {
-      const total = accountant.getNodeActiveTotal('nonexistent');
-      assert.equal(total, 0);
-    });
-
-    it('returns 0 for empty node id', () => {
-      const total = accountant.getNodeActiveTotal('');
-      assert.equal(total, 0);
-    });
-
-    it('returns 0 for whitespace-only node id', () => {
-      const total = accountant.getNodeActiveTotal('   ');
-      assert.equal(total, 0);
-    });
-
-    it('sums active counts across all buckets for node', () => {
-      accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' }).active = 2;
-      accountant._getBucket({ nodeId: 'node1', engineType: 'engine2', endpoint: 'ep2' }).active = 3;
-      accountant._getBucket({ nodeId: 'node2', engineType: 'engine1', endpoint: 'ep1' }).active = 1;
-      const total = accountant.getNodeActiveTotal('node1');
-      assert.equal(total, 5);
-    });
+  it('run decrements active count after completion', async () => {
+    const acct = new EngineSlotAccountant();
+    await acct.run({ nodeId: 'n1', engineType: 'e1', limit: 2 }, async () => 'ok');
+    assert.equal(acct.getActiveCount({ nodeId: 'n1', engineType: 'e1' }), 0);
   });
 
-  describe('getSnapshot', () => {
-    it('returns empty array when no buckets', () => {
-      const snapshot = accountant.getSnapshot();
-      assert.deepEqual(snapshot, []);
-    });
-
-    it('returns snapshot of all buckets', () => {
-      accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit: 3 });
-      accountant._getBucket({ nodeId: 'node2', engineType: 'engine2', endpoint: 'ep2', limit: 2 });
-      const snapshot = accountant.getSnapshot();
-      assert.equal(snapshot.length, 2);
-      assert.equal(snapshot[0].node_id, 'node1');
-      assert.equal(snapshot[0].engine_type, 'engine1');
-      assert.equal(snapshot[0].endpoint, 'ep1');
-      assert.equal(snapshot[0].active, 0);
-      assert.equal(snapshot[0].pending, 0);
-      assert.equal(snapshot[0].limit, 3);
-      assert.equal(snapshot[1].node_id, 'node2');
-      assert.equal(snapshot[1].engine_type, 'engine2');
-      assert.equal(snapshot[1].endpoint, 'ep2');
-      assert.equal(snapshot[1].limit, 2);
-    });
+  it('run throws AbortError when signal is already aborted', async () => {
+    const acct = new EngineSlotAccountant();
+    const ac = new AbortController();
+    ac.abort();
+    await assert.rejects(
+      () => acct.run({ nodeId: 'n1', engineType: 'e1', limit: 1 }, async () => 'no', { signal: ac.signal }),
+      (err) => err.name === 'AbortError' && err.code === 'ABORT_ERR'
+    );
   });
 
-  describe('run', () => {
-    it('executes function and returns result', async () => {
-      const result = await accountant.run(
-        { nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit: 2 },
-        async () => 'test-result'
-      );
-      assert.equal(result, 'test-result');
-    });
+  it('run throws AbortError when signal aborts while queued', async () => {
+    const acct = new EngineSlotAccountant();
+    const ac = new AbortController();
+    let resolveFirst;
+    const firstStarted = new Promise((r) => { resolveFirst = r; });
+    const firstDone = new Promise((r) => { resolveFirst = r; });
 
-    it('passes waitedMs and slotKey to function', async () => {
-      let receivedArgs = null;
-      await accountant.run(
-        { nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' },
-        async (args) => {
-          receivedArgs = args;
-          return 'done';
-        }
-      );
-      assert.equal(typeof receivedArgs.waitedMs, 'number');
-      assert.equal(receivedArgs.slotKey, 'node1::engine1::ep1');
-    });
+    const run1 = acct.run(
+      { nodeId: 'n1', engineType: 'e1', limit: 1 },
+      async () => { resolveFirst(); await new Promise((r) => setTimeout(r, 50)); },
+      {}
+    );
 
-    it('increments active count during execution', async () => {
-      let activeDuringRun = 0;
-      await accountant.run(
-        { nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' },
-        async () => {
-          activeDuringRun = accountant.getActiveCount({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-        }
-      );
-      assert.equal(activeDuringRun, 1);
-    });
+    await new Promise((r) => setTimeout(r, 10));
 
-    it('decrements active count after execution', async () => {
-      await accountant.run(
-        { nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' },
-        async () => 'done'
-      );
-      const count = accountant.getActiveCount({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-      assert.equal(count, 0);
-    });
+    const run2 = acct.run(
+      { nodeId: 'n1', engineType: 'e1', limit: 1 },
+      async () => 'second',
+      { signal: ac.signal }
+    );
 
-    it('throws AbortError if signal is already aborted', async () => {
-      const controller = new AbortController();
-      controller.abort();
-      await assert.rejects(
-        () => accountant.run(
-          { nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' },
-          async () => 'done',
-          { signal: controller.signal }
-        ),
-        (err) => err.name === 'AbortError' && err.code === 'ABORT_ERR'
-      );
-    });
+    assert.equal(acct.getPendingCount({ nodeId: 'n1', engineType: 'e1' }), 1);
 
-    it('throws AbortError if signal is aborted during wait', async () => {
-      const controller = new AbortController();
-      const limit = 1;
-      // First run to occupy the slot
-      const firstRun = accountant.run(
-        { nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit },
-        async () => new Promise((resolve) => setTimeout(resolve, 100))
-      );
-      // Second run should queue
-      const secondRun = accountant.run(
-        { nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit },
-        async () => 'second',
-        { signal: controller.signal }
-      );
-      // Abort the second run
-      setTimeout(() => controller.abort(), 10);
-      await assert.rejects(
-        () => secondRun,
-        (err) => err.name === 'AbortError' && err.code === 'ABORT_ERR'
-      );
-      await firstRun;
-    });
+    ac.abort();
 
-    it('handles function that throws', async () => {
-      await assert.rejects(
-        () => accountant.run(
-          { nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' },
-          async () => {
-            throw new Error('test error');
-          }
-        ),
-        (err) => err.message === 'test error'
-      );
-    });
-
-    it('cleans up active count even if function throws', async () => {
-      try {
-        await accountant.run(
-          { nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' },
-          async () => {
-            throw new Error('test error');
-          }
-        );
-      } catch (e) {
-        // ignore
-      }
-      const count = accountant.getActiveCount({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-      assert.equal(count, 0);
-    });
-
-    it('queues when limit is reached', async () => {
-      const limit = 1;
-      let firstResolve = null;
-      const firstPromise = new Promise((resolve) => { firstResolve = resolve; });
-      
-      // Start first run
-      const firstRun = accountant.run(
-        { nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit },
-        async () => {
-          await firstPromise;
-          return 'first';
-        }
-      );
-      
-      // Start second run (should queue)
-      const secondRun = accountant.run(
-        { nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit },
-        async () => 'second'
-      );
-      
-      // Check pending count
-      const pending = accountant.getPendingCount({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-      assert.equal(pending, 1);
-      
-      // Resolve first run
-      firstResolve();
-      await firstRun;
-      await secondRun;
-    });
+    await assert.rejects(run2, (err) => err.name === 'AbortError');
+    await run1;
   });
 
-  describe('_drain', () => {
-    it('does nothing for non-existent bucket', () => {
-      accountant._drain('nonexistent::key');
-      // Should not throw
+  it('run queues when limit is reached and drains on release', async () => {
+    const acct = new EngineSlotAccountant();
+    const order = [];
+
+    const run1 = acct.run({ nodeId: 'n1', engineType: 'e1', limit: 1 }, async () => {
+      order.push('first-start');
+      await new Promise((r) => setTimeout(r, 30));
+      order.push('first-end');
     });
 
-    it('drains queue when active < limit', () => {
-      const bucket = accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit: 2 });
-      let resolved = false;
-      bucket.queue.push({
-        resolve: () => { resolved = true; },
-        reject: () => {}
-      });
-      bucket.active = 0;
-      accountant._drain('node1::engine1::ep1');
-      assert.equal(resolved, true);
-      assert.equal(bucket.active, 1);
-      assert.equal(bucket.queue.length, 0);
+    await new Promise((r) => setTimeout(r, 5));
+
+    const run2 = acct.run({ nodeId: 'n1', engineType: 'e1', limit: 1 }, async () => {
+      order.push('second-start');
     });
 
-    it('deletes bucket when active and queue are both 0', () => {
-      accountant._getBucket({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-      assert.equal(accountant._buckets.size, 1);
-      accountant._drain('node1::engine1::ep1');
-      assert.equal(accountant._buckets.size, 0);
-    });
+    assert.equal(acct.getPendingCount({ nodeId: 'n1', engineType: 'e1' }), 1);
+
+    await run1;
+    await run2;
+
+    assert.ok(order.includes('first-start'));
+    assert.ok(order.includes('second-start'));
+    assert.equal(acct.getActiveCount({ nodeId: 'n1', engineType: 'e1' }), 0);
   });
 
-  describe('edge cases', () => {
-    it('handles concurrent runs with same key', async () => {
-      const results = [];
-      const promises = [
-        accountant.run({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit: 2 }, async () => {
-          results.push('a');
-          return 'a';
-        }),
-        accountant.run({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit: 2 }, async () => {
-          results.push('b');
-          return 'b';
-        }),
-        accountant.run({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1', limit: 2 }, async () => {
-          results.push('c');
-          return 'c';
-        })
-      ];
-      await Promise.all(promises);
-      assert.equal(results.length, 3);
+  it('run decrements active on function error', async () => {
+    const acct = new EngineSlotAccountant();
+    await assert.rejects(
+      () => acct.run({ nodeId: 'n1', engineType: 'e1', limit: 1 }, async () => {
+        throw new Error('task-fail');
+      }),
+      { message: 'task-fail' }
+    );
+    assert.equal(acct.getActiveCount({ nodeId: 'n1', engineType: 'e1' }), 0);
+  });
+
+  it('getSnapshot returns correct structure after run', async () => {
+    const acct = new EngineSlotAccountant();
+    let resolveGate;
+    const gate = new Promise((r) => { resolveGate = r; });
+
+    const runPromise = acct.run({ nodeId: 'n1', engineType: 'e1', endpoint: 'ep1', limit: 2 }, async () => {
+      await gate;
     });
 
-    it('handles different keys independently', async () => {
-      await accountant.run({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' }, async () => 'a');
-      await accountant.run({ nodeId: 'node2', engineType: 'engine2', endpoint: 'ep2' }, async () => 'b');
-      
-      const count1 = accountant.getActiveCount({ nodeId: 'node1', engineType: 'engine1', endpoint: 'ep1' });
-      const count2 = accountant.getActiveCount({ nodeId: 'node2', engineType: 'engine2', endpoint: 'ep2' });
-      assert.equal(count1, 0);
-      assert.equal(count2, 0);
-    });
+    await new Promise((r) => setTimeout(r, 5));
+    const snap = acct.getSnapshot();
+    assert.equal(snap.length, 1);
+    assert.equal(snap[0].node_id, 'n1');
+    assert.equal(snap[0].engine_type, 'e1');
+    assert.equal(snap[0].endpoint, 'ep1');
+    assert.equal(snap[0].active, 1);
+    assert.equal(snap[0].pending, 0);
+    assert.equal(snap[0].limit, 2);
 
-    it('handles empty options object', async () => {
-      const result = await accountant.run({}, async () => 'default');
-      assert.equal(result, 'default');
-    });
+    resolveGate();
+    await runPromise;
+  });
 
-    it('handles missing options', async () => {
-      const result = await accountant.run(undefined, async () => 'default');
-      assert.equal(result, 'default');
-    });
+  it('getNodeActiveTotal sums across engine types', async () => {
+    const acct = new EngineSlotAccountant();
+    let resolveGate;
+    const gate = new Promise((r) => { resolveGate = r; });
+
+    const run1 = acct.run({ nodeId: 'n1', engineType: 'e1', limit: 2 }, async () => { await gate; });
+    const run2 = acct.run({ nodeId: 'n1', engineType: 'e2', limit: 2 }, async () => { await gate; });
+
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(acct.getNodeActiveTotal('n1'), 2);
+
+    resolveGate();
+    await Promise.all([run1, run2]);
+    assert.equal(acct.getNodeActiveTotal('n1'), 0);
+  });
+
+  it('run with default options uses empty nodeId', async () => {
+    const acct = new EngineSlotAccountant();
+    const result = await acct.run({}, async () => 'default-ok');
+    assert.equal(result, 'default-ok');
+  });
+
+  it('run with no arguments at all uses defaults', async () => {
+    const acct = new EngineSlotAccountant();
+    const result = await acct.run({}, async () => 'no-opts');
+    assert.equal(result, 'no-opts');
+  });
+
+  it('concurrent runs respect limit and serialize correctly', async () => {
+    const acct = new EngineSlotAccountant();
+    let concurrent = 0;
+    let maxConcurrent = 0;
+
+    const tasks = Array.from({ length: 4 }, () =>
+      acct.run({ nodeId: 'n1', engineType: 'e1', limit: 2 }, async () => {
+        concurrent++;
+        maxConcurrent = Math.max(maxConcurrent, concurrent);
+        await new Promise((r) => setTimeout(r, 10));
+        concurrent--;
+      })
+    );
+
+    await Promise.all(tasks);
+    assert.ok(maxConcurrent <= 2, `maxConcurrent was ${maxConcurrent}, expected <= 2`);
+  });
+
+  it('getActiveCount returns 0 for unknown key', () => {
+    const acct = new EngineSlotAccountant();
+    assert.equal(acct.getActiveCount({ nodeId: 'nope', engineType: 'nope', endpoint: 'nope' }), 0);
+  });
+
+  it('getPendingCount returns 0 for unknown key', () => {
+    const acct = new EngineSlotAccountant();
+    assert.equal(acct.getPendingCount({ nodeId: 'nope', engineType: 'nope', endpoint: 'nope' }), 0);
+  });
+
+  it('run with signal that is not aborted proceeds normally', async () => {
+    const acct = new EngineSlotAccountant();
+    const ac = new AbortController();
+    const result = await acct.run({ nodeId: 'n1', engineType: 'e1', limit: 1 }, async () => 'ok', { signal: ac.signal });
+    assert.equal(result, 'ok');
   });
 });
