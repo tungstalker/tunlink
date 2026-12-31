@@ -84,3 +84,20 @@ test('resolveTargetProjectForPrompt handles explicit quick media overrides and d
   assert.equal(ambRes.status, 'ambiguous');
   assert.ok(ambRes.candidates.length >= 2);
 });
+
+test('resolveTargetProjectForPrompt handles edge cases: missing projects, path traversal, identical names', () => {
+  const resEmpty = resolveTargetProjectForPrompt({ prompt: 'tạo ảnh', projects: null, workspaceRoot: '../../etc' });
+  assert.equal(resEmpty.status, 'quick_media');
+
+  const duplicateProjects = [
+    { slug: 'shop', name: 'Shop', keywords: ['shop'] },
+    { slug: 'shop', name: 'Shop', keywords: ['shop'] }
+  ];
+  const resDup = resolveTargetProjectForPrompt({
+    prompt: 'tạo ảnh cho shop',
+    projects: duplicateProjects,
+    workspaceRoot: '/tmp/ws',
+    explicitProjectSlug: 'shop'
+  });
+  assert.equal(resDup.status, 'matched');
+});
