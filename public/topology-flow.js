@@ -2663,6 +2663,10 @@
     return r.width > 80 && r.height > 60 && r.bottom > 0 && r.top < vh;
   }
 
+  function isStageVisible() {
+    return topologyOnScreen();
+  }
+
   function isTopologyVisible() {
     return document.visibilityState === 'visible' && isStageVisible();
   }

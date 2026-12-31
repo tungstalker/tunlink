@@ -615,7 +615,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.415';
+let APP_VERSION = '5.25.416';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -4902,6 +4902,9 @@ const swarmContinuousOrchestrator = new SwarmContinuousOrchestrator({
   selfHealer: projectSelfHealer,
   matrix,
   callSwarmNodeFn: async ({ targetNodeId, model = '', prompt }) => {
+    if (config.internalEvolutionEnabled !== true) {
+      throw new Error('DELEGATED_TO_TUNLINK_DEV');
+    }
     if (!swarm || typeof swarm.callNodeAi !== 'function') throw new Error('SWARM_UNAVAILABLE');
     return swarm.callNodeAi({
       targetNodeId: targetNodeId || '',
@@ -6018,6 +6021,8 @@ const autoPush = new AutoPushManager({
   }
 });
 
+const INTERNAL_EVOLUTION_ENABLED = config.internalEvolutionEnabled === true;
+
 const selfEvolve = new SelfEvolveManager({
   getConfig: () => config,
   swarm,
@@ -6060,9 +6065,11 @@ const selfControlEngine = new SelfControlEngine({
   getBaseUrl: () => `http://127.0.0.1:${config.port || 48788}`
 });
 
-setInterval(() => {
-  selfEvolve.checkCanaryWatchdog({ healthOk: true }).catch(() => {});
-}, 60_000).unref();
+if (INTERNAL_EVOLUTION_ENABLED) {
+  setInterval(() => {
+    selfEvolve.checkCanaryWatchdog({ healthOk: true }).catch(() => {});
+  }, 60_000).unref();
+}
 localRuntimeSwitcher.startIdleMonitor();
 
 postTaskEvolution = new PostTaskEvolutionManager({
@@ -6155,7 +6162,9 @@ postTaskEvolution = new PostTaskEvolutionManager({
     return Array.isArray(parsed?.proposals) ? parsed.proposals : [];
   }
 });
-postTaskEvolution.startScheduler();
+if (INTERNAL_EVOLUTION_ENABLED) {
+  postTaskEvolution.startScheduler();
+}
 
 swarmPeerHealer = new SwarmPeerHealer({
   dataDir: DATA_DIR,
@@ -6354,7 +6363,7 @@ swarmChaosTester = new SwarmChaosTester({
     };
   },
   onCompleteTraceFn: (trace) => {
-    postTaskEvolution?.enqueueTaskTrace?.(trace);
+    if (INTERNAL_EVOLUTION_ENABLED) postTaskEvolution?.enqueueTaskTrace?.(trace);
   }
 });
 
@@ -6399,9 +6408,10 @@ overnightEvolver = new OvernightEvolver({
     };
   },
   enqueueTraceFn: (trace) => {
-    postTaskEvolution?.enqueueTaskTrace?.(trace);
+    if (INTERNAL_EVOLUTION_ENABLED) postTaskEvolution?.enqueueTaskTrace?.(trace);
   },
   reflectWithLocalAiFn: async (snapshot, testResult, { preferredNodeIds = [] } = {}) => {
+    if (!INTERNAL_EVOLUTION_ENABLED) return [];
     const prompt = [
       TUNLINK_SAFETY_PROMPT,
       'Based on this TunLink overnight health snapshot and regression test summary, propose 1 concise safe improvement as JSON.',
@@ -6461,6 +6471,9 @@ overnightEvolver = new OvernightEvolver({
     return Array.isArray(parsed?.proposals) ? parsed.proposals : [];
   },
   autonomousDevelopFn: async ({ snapshot, testResult, proposals, preferredNodeIds = [] }) => {
+    if (!INTERNAL_EVOLUTION_ENABLED) {
+      return { skipped: true, reason: 'DELEGATED_TO_TUNLINK_DEV' };
+    }
     if (!overnightDailyController?.isOwnerDevModeEnabled?.()) {
       return { skipped: true, reason: 'OWNER_DEV_MODE_REQUIRED' };
     }
@@ -27902,6 +27915,8 @@ async function handleRequestInner(req, res) {
           model: modelToUse || 'auto',
           detail: String(promptText).slice(0, 90)
         });
+        const callerName = String(body.from || '').trim();
+        const isDevCaller = /^tunlink-dev$/i.test(callerName);
         let result;
         try {
           result = await swarm.callNodeAi({
@@ -27909,13 +27924,17 @@ async function handleRequestInner(req, res) {
             engine: engineToUse || 'local-ai',
             pinEngine: true,
             model: modelToUse,
+            from: callerName,
             messages: Array.isArray(body.messages) ? body.messages : [],
             prompt: promptText,
             project: body.project || '',
             memoryProfile: body.memoryProfile || body.memory_profile || '',
-            disable_memory_inject: Boolean(body.disable_memory_inject || body.disableMemoryInject),
+            disable_memory_inject: Boolean(body.disable_memory_inject || body.disableMemoryInject || isDevCaller),
+            bypassLoopBreaker: Boolean(body.bypassLoopBreaker || body.bypass_loop_breaker || isDevCaller),
+            noFailover: Boolean(body.noFailover || body.no_failover),
             rootTaskId,
             noRelay: Boolean(body.noRelay),
+            ...(Number(body.max_tokens) > 0 ? { maxTokens: Number(body.max_tokens) } : {}),
             ...(typeof body.think === 'boolean' ? { think: body.think } : {}),
             ...(typeof body.temperature === 'number' && Number.isFinite(body.temperature) ? { temperature: body.temperature } : {})
           });

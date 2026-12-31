@@ -2389,7 +2389,7 @@ export class SwarmOrchestrator {
     this.localEngineCooldown.delete(`${nodeId}:${engine}`);
   }
 
-  beginNodeWork(nodeId, { taskId = '', rootTaskId = '', model = '' } = {}) {
+  beginNodeWork(nodeId, { taskId = '', rootTaskId = '', model = '', from = '' } = {}) {
     if (!nodeId) return '';
     const tid = taskId || `w-${crypto.randomBytes(4).toString('hex')}`;
     let bucket = this.activeWorkByNode.get(nodeId);
@@ -2397,7 +2397,7 @@ export class SwarmOrchestrator {
       bucket = new Map();
       this.activeWorkByNode.set(nodeId, bucket);
     }
-    bucket.set(tid, { taskId: tid, rootTaskId, model, startedAt: Date.now() });
+    bucket.set(tid, { taskId: tid, rootTaskId, model, from: String(from || ''), startedAt: Date.now() });
     return tid;
   }
 
@@ -2542,7 +2542,7 @@ export class SwarmOrchestrator {
       const candDet = (Array.isArray(cand.detected_engines) ? cand.detected_engines : []).find((e) => e && String(e.type || '').toLowerCase() === engine);
       const slotLimit = Math.max(gpuLimit, Number(candDet?.max_concurrency) || (engine === 'splash' || engine === 'omlx' ? 4 : 1));
       const slotEndpoint = String(candDet?.base_url || '');
-      const workTok = this.beginNodeWork(cand.nodeId, { rootTaskId: args.rootTaskId || '', model });
+      const workTok = this.beginNodeWork(cand.nodeId, { rootTaskId: args.rootTaskId || '', model, from: args.from || '' });
       try {
         const res = await this.engineSlots.run(
           { nodeId: cand.nodeId, engineType: engine, endpoint: slotEndpoint, limit: slotLimit },
@@ -3136,17 +3136,19 @@ export class SwarmOrchestrator {
 
     if (!this.breakers.allow(cbKey)) {
       let fail = null;
-      if (isCliEng) {
-        fail = await this._tryCliFailover(args, `circuit breaker mở cho ${cbKey}`);
-      } else if (engine.toLowerCase() === 'external-api') {
-        fail = await this._tryLocalFailoverChain(args, `circuit breaker mở cho ${cbKey}`, { trail: ['API[exhausted]'] });
-      } else {
-        fail = await this._tryCloudFailover(args, `circuit breaker mở cho ${cbKey}`);
-        if (!fail && ['local-ai', 'strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all'].includes(engine.toLowerCase())) {
-          fail = await this._tryLocalFailoverChain(args, `circuit breaker mở cho ${cbKey}`, {
-            trail: [`Local[${targetId}:cooldown]`],
-            excludeNodeIds: [targetId]
-          });
+      if (args.noFailover !== true) {
+        if (isCliEng) {
+          fail = await this._tryCliFailover(args, `circuit breaker mở cho ${cbKey}`);
+        } else if (engine.toLowerCase() === 'external-api') {
+          fail = await this._tryLocalFailoverChain(args, `circuit breaker mở cho ${cbKey}`, { trail: ['API[exhausted]'] });
+        } else {
+          fail = await this._tryCloudFailover(args, `circuit breaker mở cho ${cbKey}`);
+          if (!fail && ['local-ai', 'strata', 'basalt', 'magnitude', 'unsloth', 'gpt4all'].includes(engine.toLowerCase())) {
+            fail = await this._tryLocalFailoverChain(args, `circuit breaker mở cho ${cbKey}`, {
+              trail: [`Local[${targetId}:cooldown]`],
+              excludeNodeIds: [targetId]
+            });
+          }
         }
       }
       if (fail) return fail;
@@ -3170,7 +3172,7 @@ export class SwarmOrchestrator {
       }
     }
 
-    const workToken = this.beginNodeWork(targetId, { rootTaskId: args.rootTaskId || '', model: args.model || '' });
+    const workToken = this.beginNodeWork(targetId, { rootTaskId: args.rootTaskId || '', model: args.model || '', from: args.from || '' });
     try {
       let invokeArgs = isCliEng && !args.failoverFrom && args.deferLocalFallback === undefined
         ? { ...args, deferLocalFallback: true }

@@ -162,7 +162,7 @@
       }
       btn.appendChild(el('strong', '', title));
       btn.appendChild(el('small', '', desc));
-      opt.appendChild(btn);
+      pop.appendChild(btn);
       optButtons.push({ mode, btn });
     }
     pop.addEventListener('click', (ev) => {
