@@ -345,6 +345,18 @@ html[data-theme="light"] .topo-btn-lite.active {
   stroke-linecap: round;
   stroke-dasharray: 18 26;
   opacity: 0.96;
+  animation: topoDashOutbound 0.7s linear infinite;
+  will-change: stroke-dashoffset;
+}
+
+.topo-edge-group[data-direction="inbound"] .topo-edge-pulse {
+  animation-name: topoDashInbound;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topo-edge-pulse {
+    animation: none !important;
+  }
 }
 
 .topo-stage.is-tab-hidden .topo-edge-pulse,
@@ -375,7 +387,7 @@ html[data-theme="light"] .topo-btn-lite.active {
 }
 
 @keyframes topoDashOutbound {
-  from { stroke-dashoffset: 34; }
+  from { stroke-dashoffset: 44; }
   to { stroke-dashoffset: 0; }
 }
 
@@ -481,7 +493,7 @@ html[data-theme="light"] .topo-shield-tip-guard {
 
 @keyframes topoDashInbound {
   from { stroke-dashoffset: 0; }
-  to { stroke-dashoffset: 34; }
+  to { stroke-dashoffset: 44; }
 }
 
 .topo-alias-btn {

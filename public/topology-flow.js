@@ -1810,7 +1810,6 @@
             const pulsePath = document.createElementNS(SVG_NS, 'path');
             pulsePath.setAttribute('class', 'topo-edge-pulse');
             pulsePath.setAttribute('d', pts.d);
-            pulsePath.setAttribute('stroke-dashoffset', edge.direction === 'inbound' ? state.dashOffset.toFixed(1) : (44 - state.dashOffset).toFixed(1));
             edgeGroup.appendChild(pulsePath);
             rec.pulsePath = pulsePath;
           }
@@ -2679,29 +2678,10 @@
     stopStripTick();
   }
 
-  function tickElectricEdges(ts) {
+  function tickElectricEdges() {
+    // Wire pulse dash-offset is driven by GPU-composited CSS @keyframes
+    // (topoDashOutbound / topoDashInbound) matched to data-direction.
     state.rafId = null;
-    if (!isTopologyVisible() || state.liteMode) {
-      return;
-    }
-    const activePulses = [];
-    state.edgeEls.forEach((rec) => {
-      if (rec?.edge?.electric && rec.pulsePath) activePulses.push(rec);
-    });
-    if (activePulses.length === 0) {
-      return;
-    }
-    const nowTs = Number(ts) || performance.now();
-    if (nowTs - state.lastAnimFrameAt >= FRAME_INTERVAL_MS) {
-      state.lastAnimFrameAt = nowTs;
-      state.dashOffset = (state.dashOffset + 4.2) % 44;
-      const outOff = (44 - state.dashOffset).toFixed(1);
-      const inOff = state.dashOffset.toFixed(1);
-      for (const rec of activePulses) {
-        rec.pulsePath.setAttribute('stroke-dashoffset', rec.edge.direction === 'inbound' ? inOff : outOff);
-      }
-    }
-    state.rafId = requestAnimationFrame(tickElectricEdges);
   }
 
   function ensureAnimationLoop() {
@@ -2745,10 +2725,7 @@
       stopAnimationLoop();
       return;
     }
-    if (state.rafId === null) {
-      state.lastAnimFrameAt = 0;
-      state.rafId = requestAnimationFrame(tickElectricEdges);
-    }
+    // CSS @keyframes runs continuously while stage is visible & unpaused.
   }
 
   function setupVisibilityObserver() {
