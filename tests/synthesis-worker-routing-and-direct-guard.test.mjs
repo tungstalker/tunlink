@@ -11,7 +11,11 @@ import {
   resetLoadBalancerCursors,
   detectSimulatedCommandReport,
   hasSimulatedSystemTable,
-  guardZeroSubtaskReply
+  hasSimulatedCheckStatusTable,
+  guardZeroSubtaskReply,
+  DIRECT_MODE_ANTI_FABRICATION_RULE,
+  EXPLANATORY_QUESTION_RE,
+  FAKE_EXECUTION_TRACE_RE
 } from '../src/routing/index.mjs';
 
 function makeTempDir(prefix = 'tunlink-synth-guard-') {
@@ -420,5 +424,56 @@ describe('Direct-Mode Anti-Fabrication Guard allows explanations while blocking 
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('blocks Step X/Y, delegate -> shell, and Kết quả kiểm tra Offline/Online tables when executedSubtasks=0', () => {
+    const fakeTraces = [
+      'Step 1/2: Chạy curl kiểm tra các máy trong cụm...',
+      'Đang chạy delegate -> shell trên Mac Mini...',
+      'Đang chuyển tiếp delegate → shell trên node-1...',
+      '### Kết quả kiểm tra\n| Máy | Trạng thái | Ghi chú |\n|---|---|---|\n| Quangs-Mac-Mini | Offline | timeout |\n| Tungs-Mac-Mini | Online | ok |',
+      '| Kết quả kiểm tra | Trạng thái |\n|---|---|\n| Mac Mini | Offline |'
+    ];
+    assert.equal(FAKE_EXECUTION_TRACE_RE.test(fakeTraces[0]), true);
+    assert.equal(FAKE_EXECUTION_TRACE_RE.test(fakeTraces[1]), true);
+    assert.equal(FAKE_EXECUTION_TRACE_RE.test(fakeTraces[2]), true);
+    assert.equal(hasSimulatedCheckStatusTable(fakeTraces[3]), true);
+    assert.equal(hasSimulatedCheckStatusTable(fakeTraces[4]), true);
+
+    for (const sample of fakeTraces) {
+      assert.equal(detectSimulatedCommandReport(sample), true, `Expected detected: ${sample.slice(0, 60)}`);
+      const res = guardZeroSubtaskReply({
+        reply: sample,
+        executedSubtasks: 0,
+        instruction: 'Kiểm tra trạng thái các máy Mac Mini giúp tôi',
+        mode: 'direct'
+      });
+      assert.equal(res.blocked, true, `Expected blocked: ${sample.slice(0, 60)}`);
+      assert.equal(res.reason, 'SIMULATED_COMMAND_REPORT_BLOCKED');
+      assert.match(res.reply, /AI Tự động/);
+    }
+  });
+
+  it('preserves EXPLANATORY_QUESTION_RE exemption for "Tại sao..." questions and keeps AI Tự động rule in prompt', () => {
+    assert.equal(EXPLANATORY_QUESTION_RE.test('Tại sao hệ thống dùng delegate -> shell ở Step 1/2?'), true);
+    const explainReply = [
+      'Hệ thống dùng `delegate -> shell` ở Step 1/2 để đảm bảo chạy lệnh thật thay vì đoán.',
+      '',
+      '### Kết quả kiểm tra (minh họa lý thuyết)',
+      '| Máy | Trạng thái |',
+      '|---|---|',
+      '| Mac Mini | Online |'
+    ].join('\n');
+    const guarded = guardZeroSubtaskReply({
+      reply: explainReply,
+      executedSubtasks: 0,
+      instruction: 'Tại sao hệ thống dùng delegate -> shell ở Step 1/2?',
+      mode: 'direct'
+    });
+    assert.equal(guarded.blocked, false);
+    assert.equal(guarded.reply, explainReply);
+
+    assert.match(DIRECT_MODE_ANTI_FABRICATION_RULE, /AI Tự động/);
+    assert.match(DIRECT_MODE_ANTI_FABRICATION_RULE, /curl/i);
   });
 });

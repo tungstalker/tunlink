@@ -5,7 +5,8 @@
 
 export const DIRECT_MODE_ANTI_FABRICATION_RULE = [
   '[QUY TẮC CHỐNG BỊA ĐẶT CHẾ ĐỘ DIRECT — 0 LỆNH THỰC THI]',
-  'KHÔNG có lệnh nào vừa được chạy. CẤM tuyệt đối việc giả vờ đã chạy lệnh, tạo bảng kết quả lệnh (df -h, nvidia-smi, ollama list...), hoặc báo dung lượng ổ đĩa/VRAM/RAM chưa kiểm chứng.'
+  'KHÔNG có lệnh nào vừa được chạy. CẤM tuyệt đối việc giả vờ đã chạy lệnh, tạo bảng kết quả lệnh (df -h, nvidia-smi, ollama list...), hoặc báo dung lượng ổ đĩa/VRAM/RAM chưa kiểm chứng.',
+  'Nếu người dùng hỏi kiểm tra trạng thái máy/dịch vụ khi không có tool: PHẢI nói thẳng đang ở chế độ chat trực tiếp (không có quyền chạy lệnh) và khuyên chuyển sang "AI Tự động", CẤM tự bịa lệnh curl, Step 1/2, delegate → shell hay bảng "Kết quả kiểm tra" Offline/Online.'
 ].join('\n');
 
 export const FORCE_DELEGATE_COMMAND_RE = /(?:(?:\bdf\s+-|\bnvidia-smi\b|\bfree\s+-|\bollama\s+(?:list|ps|show|run|pull|rm)\b|\bgit\s+(?:status|log|diff|branch|rev-parse|remote|pull|fetch|show)\b|\bshell\b|\bbash\b|\bls\s+-|\bdu\s+-|\bps\s+(?:aux|-ef|-e)\b|\blsof\b|\bss\s+-|\bnetstat\b|\bsystemctl\b|\bjournalctl\b|\buname\b|\btop\b|\bhtop\b|\bwget\b|\bcurl\b|CUDA_VISIBLE_DEVICES)|chạy\s+lệnh|run\s+command|execute\s+command)/i;
@@ -17,7 +18,8 @@ const NODE_ACTION_VERB_RE = /(?:kiểm\s*tra|xem|đo|quét|chạy|check|inspect|
 const SIMULATED_CMD_OUTPUT_RE = /(?:Filesystem\s+Size\s+Used\s+Avail|\bMounted on\b|\/dev\/\S+\s+\d+(?:\.\d+)?[KMGT]i?\s+\d+(?:\.\d+)?[KMGT]i?\s+\d+(?:\.\d+)?[KMGT]i?\s+\d+%|Driver Version:\s*[\d.]+|\bGPU-Util\b|\d+\s*MiB\s*\/\s*\d+\s*MiB|^\s*Mem:\s+\d+|^\s*Swap:\s+\d+|total\s+used\s+free\s+shared\s+buff\/cache\s+available|NAME\s+ID\s+SIZE\s+MODIFIED|USER\s+PID\s+%CPU|\bup\s+\d+\s+(?:days?|min|hrs?|\d+:\d+)[^\n]*load\s+average:\s*[\d.,]+|\bload\s+average:\s*\d+\.\d+,\s*\d+\.\d+,\s*\d+\.\d+|CPU(?:\s+usage|\s+load)?\s*[:=]\s*\d+(?:\.\d+)?%[^\n]*(?:RAM|Mem)|(?:RAM|Memory)\s*(?:used|đã\s*dùng)\s*[:=]\s*\d+(?:\.\d+)?\s*(?:GiB|MiB|GB|MB)\s*\/\s*\d+(?:\.\d+)?\s*(?:GiB|GB)|Uptime\s*[:=]\s*(?:up\s+)?\d+\s*(?:days?|ngày|hours?|giờ)|(?:tôi|hệ\s+thống|mình|em)\s+(?:vừa|đã)\s+chạy\s+(?:xong\s+)?(?:lệnh\s+)?`?(?:df\s+-|nvidia-smi|free\s+-|uptime|top|htop|ps\s+aux|ollama\s+list)`?)/im;
 
 const NVIDIA_SMI_HEADER_RE = /\bNVIDIA-SMI\b/;
-const EXPLANATORY_QUESTION_RE = /^\s*(?:tại\s+sao|vì\s+sao|giải\s+thích|làm\s+sao|như\s+thế\s+nào|cơ\s+chế|why\b|explain\b|how\s+(?:does|did|do)\b)/i;
+export const EXPLANATORY_QUESTION_RE = /^\s*(?:tại\s+sao|vì\s+sao|giải\s+thích|làm\s+sao|như\s+thế\s+nào|cơ\s+chế|why\b|explain\b|how\s+(?:does|did|do)\b)/i;
+export const FAKE_EXECUTION_TRACE_RE = /(?:\bStep\s+\d+\s*\/\s*\d+\b|\bdelegate\s*(?:→|->)\s*shell\b)/i;
 
 function matchesSimulatedCommandOutput(text = '') {
   const s = String(text || '');
@@ -212,10 +214,28 @@ export function countExecutedSubtasks(subtasks = []) {
   }).length;
 }
 
+export function hasSimulatedCheckStatusTable(text = '') {
+  const fullText = String(text || '');
+  const hasHeading = /kết\s*quả\s*kiểm\s*tra/i.test(fullText);
+  const tables = extractMarkdownTables(fullText);
+  for (const { header, body } of tables) {
+    const hasOnlineOffline = /\b(?:offline|online)\b/i.test(body);
+    if (!hasOnlineOffline) continue;
+    if (/kết\s*quả\s*kiểm\s*tra/i.test(header)) return true;
+    if (hasHeading && /(?:trạng\s*thái|status|kết\s*quả|máy|node|dịch\s*vụ|service)/i.test(header)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function detectSimulatedCommandReport(text = '') {
   const s = String(text || '');
   if (!s.trim()) return false;
-  return matchesSimulatedCommandOutput(s) || hasSimulatedSystemTable(s);
+  return matchesSimulatedCommandOutput(s)
+    || hasSimulatedSystemTable(s)
+    || FAKE_EXECUTION_TRACE_RE.test(s)
+    || hasSimulatedCheckStatusTable(s);
 }
 
 export function guardZeroSubtaskReply({ reply = '', executedSubtasks = 0, hasLiveTelemetry = false, instruction = '', mode = 'direct' } = {}) {
@@ -223,17 +243,19 @@ export function guardZeroSubtaskReply({ reply = '', executedSubtasks = 0, hasLiv
   const raw = String(reply || '');
   if (count > 0) return { blocked: false, reply: raw, executedSubtasks: count, reason: '' };
 
-  void instruction;
   void mode;
+  const isExplanatory = EXPLANATORY_QUESTION_RE.test(String(instruction || '').trim());
   const hasRawSimulated = matchesSimulatedCommandOutput(raw);
   const hasSimulatedTable = hasSimulatedSystemTable(raw);
-  const shouldBlock = hasRawSimulated || (!hasLiveTelemetry && hasSimulatedTable);
+  const hasFakeTrace = !isExplanatory && FAKE_EXECUTION_TRACE_RE.test(raw);
+  const hasFakeCheckTable = !isExplanatory && !hasLiveTelemetry && hasSimulatedCheckStatusTable(raw);
+  const shouldBlock = hasRawSimulated || hasFakeTrace || hasFakeCheckTable || (!hasLiveTelemetry && hasSimulatedTable);
   if (!shouldBlock) return { blocked: false, reply: raw, executedSubtasks: 0, reason: '' };
 
   return {
     blocked: true,
     executedSubtasks: 0,
     reason: 'SIMULATED_COMMAND_REPORT_BLOCKED',
-    reply: '⚠️ **Chưa có lệnh hay subtask thực tế nào được thực thi (executedSubtasks = 0).**\n\nHệ thống đã chặn báo cáo giả lập kết quả lệnh kiểm tra máy để tránh bịa thông số. Hãy yêu cầu chạy ở chế độ Swarm (`delegate` / `shell`) trên node mục tiêu để lấy kết quả thật.'
+    reply: '⚠️ **Chưa có lệnh hay subtask thực tế nào được thực thi (executedSubtasks = 0).**\n\nHệ thống đã chặn báo cáo giả lập kết quả lệnh kiểm tra máy để tránh bịa thông số. Đang ở chế độ chat trực tiếp (không có quyền chạy lệnh) — hãy chuyển sang **AI Tự động** hoặc yêu cầu chạy ở chế độ Swarm (`delegate` / `shell`) trên node mục tiêu để lấy kết quả thật.'
   };
 }

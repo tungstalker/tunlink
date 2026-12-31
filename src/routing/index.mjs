@@ -18,3 +18,4 @@ export * from './profile-workspace.mjs';
 export * from './smart-project-resolver.mjs';
 export * from './node-load-balancer.mjs';
 export * from './local-first-policy.mjs';
+export * from './local-react-coder.mjs';

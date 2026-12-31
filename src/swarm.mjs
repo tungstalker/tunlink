@@ -8047,7 +8047,7 @@ export class SwarmOrchestrator {
       try {
         const dec = decomposeTask(job.instruction, { maxParts: mapReduceMaxParts(), multiNode: true, explicitParallel: Boolean(job.explicitFanOut) });
         const canUseApiMr = !job.intent?.wantsLocalPrivacy && this._hasHealthyExternalApi(roster);
-        const localWorkers = roster.filter((r) => r.nodeId && r.ollamaAvailable && (r.models?.length || 0) > 0);
+        const localWorkers = roster.filter((r) => r.nodeId && r.online !== false && (r.ollamaAvailable || r.splashAvailable || r.omlxAvailable) && (r.models?.length || 0) > 0);
         if (dec.parts.length >= 2 && (localWorkers.length > 0 || canUseApiMr)) {
           const heavyWorkers = [...localWorkers].filter((w) => (w.vramGb || 0) >= 12 || w.tier === 'heavy').sort((a, b) => (b.vramGb || 0) - (a.vramGb || 0));
           const lightWorkers = [...localWorkers].filter((w) => !heavyWorkers.includes(w)).sort((a, b) => (b.ramGb || 0) - (a.ramGb || 0));
@@ -8061,6 +8061,11 @@ export class SwarmOrchestrator {
           const assignedCount = new Map();
           const workerForPart = (part, index) => {
             if (sortedWorkers.length === 1) return sortedWorkers[0];
+            const localFirst = resolveLocalFirstWorker(`map-${index + 1}`, localWorkers, index);
+            if (localFirst.strategy === 'local-first' && localFirst.node) {
+              assignedCount.set(localFirst.node.nodeId, (assignedCount.get(localFirst.node.nodeId) || 0) + 1);
+              return localFirst.node;
+            }
             const wantsLight = part?.weight === 'light';
             const pool = wantsLight && lightWorkers.length > 0
               ? lightWorkers

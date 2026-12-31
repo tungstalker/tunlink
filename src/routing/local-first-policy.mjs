@@ -1,7 +1,9 @@
 /**
  * Local-First Policy for Mac Mini M6 nodes (Layer 2 routing domain).
- * Ensures LLM/map-reduceanalysis/writing subtasks prefer local Mac Mini M6 nodes
+ * Ensures LLM / map-reduce / analysis / writing subtasks prefer local Mac Mini M6 nodes
  * before falling back to external-api / auto-rotate (Cloud).
+ * Supports both legacy test descriptors ({ name, splashActive, slots, maxSlots })
+ * and live TunLink roster nodes ({ nodeId, nodeName, platform, online, splashAvailable, activeWorkCount, maxConcurrency }).
  */
 
 const MAC_MINI_M6_NODES = [
@@ -21,80 +23,112 @@ const LOCAL_FIRST_TASK_TYPES = new Set([
   'test',
 ]);
 
+function getNodeName(node) {
+  return String(node?.nodeName || node?.name || node?.id || '').trim();
+}
+
+function getNodeId(node) {
+  return String(node?.nodeId || node?.id || node?.nodeName || node?.name || '').trim();
+}
+
+function isMacMiniM6Node(node) {
+  if (!node || typeof node !== 'object') return false;
+  const name = getNodeName(node);
+  if (!name) return false;
+  if (MAC_MINI_M6_NODES.includes(name)) return true;
+  if (!/mac[\s-]*mini/i.test(name)) return false;
+  const platform = String(node.platform || '').toLowerCase();
+  const gpuText = String(node.gpu?.name || node.gpu || '');
+  return platform === 'darwin' || /apple\s*m\d/i.test(gpuText);
+}
+
+function resolveNodeEngine(node) {
+  if (node?.splashActive === true || node?.splashAvailable === true) return 'splash';
+  if (Array.isArray(node?.detected_engines) && node.detected_engines.some((e) => e?.running && String(e.type || '').toLowerCase() === 'splash')) {
+    return 'splash';
+  }
+  return 'local-ai';
+}
+
 /**
  * Check if a node is a Mac Mini M6 and currently online with available slots.
- * @param {object} node - Node descriptor with name, splashActive, slots, maxSlots.
+ * @param {object} node
  * @returns {boolean}
  */
 export function isMacMiniM6Available(node) {
-  if (!node || !node.name) return false;
-  const isM6 = MAC_MINI_M6_NODES.includes(node.name);
-  if (!isM6) return false;
-  const isOnline = node.splashActive === true;
-  const hasSlots = (node.slots ?? node.activeWorkloadCount ?? 0) < (node.maxSlots ?? node.maxConcurrency ?? 4);
-  return isOnline && hasSlots;
+  if (!isMacMiniM6Node(node)) return false;
+  let isOnline = false;
+  if (node.splashActive !== undefined) {
+    isOnline = node.splashActive === true;
+  } else if (node.splashAvailable !== undefined) {
+    isOnline = node.splashAvailable === true && node.online !== false;
+  } else {
+    isOnline = node.online !== false && String(node.status || 'online').toLowerCase() === 'online';
+  }
+  const used = node.slots ?? node.activeWorkloadCount ?? node.activeWorkCount ?? 0;
+  const cap = node.maxSlots ?? node.maxConcurrency ?? 4;
+  return isOnline && used < cap;
 }
 
 /**
  * Get all available Mac Mini M6 nodes from a list.
- * @param {object[]} nodes - Array of node descriptors.
- * @returns {object[]} Filtered list of available M6 nodes.
+ * @param {object[]} nodes
+ * @returns {object[]}
  */
 export function getAvailableMacMiniM6(nodes) {
   if (!Array.isArray(nodes)) return [];
-  return nodes.filter(n => isMacMiniM6Available(n));
+  return nodes.filter((n) => isMacMiniM6Available(n));
 }
 
 /**
  * Determine if a task type qualifies for Local-First routing.
- * @param {string} taskType - The task type identifier.
+ * @param {string} taskType
  * @returns {boolean}
  */
 export function isLocalFirstTask(taskType) {
   if (!taskType || typeof taskType !== 'string') return false;
-  return LOCAL_FIRST_TASK_TYPES.has(taskType.toLowerCase());
+  const lower = taskType.toLowerCase();
+  return LOCAL_FIRST_TASK_TYPES.has(lower) || /^map-\d+$/.test(lower);
 }
 
 /**
- * Round-robin index generator for 50/50 split across M6 nodes.
- * @param {number} callIndex - Monotonically increasing call counter.
- * @param {number} nodeCount - Number of available M6 nodes.
- * @returns {number} Index into the M6 node array.
+ * Round-robin index generator for even split across available M6 nodes.
+ * @param {number} callIndex
+ * @param {number} nodeCount
+ * @returns {number}
  */
 export function roundRobinM6Index(callIndex, nodeCount) {
   if (nodeCount <= 0) return -1;
-  return callIndex % nodeCount;
+  return Math.abs(Number(callIndex) || 0) % nodeCount;
 }
 
 /**
  * Main entry: resolve the preferred worker node for a given task.
- * Returns the M6 node descriptor if Local-First applies, otherwise null
- * (caller should fallback to external-api / auto-rotate).
+ * Returns the M6 node descriptor if Local-First applies, otherwise fallback to external-api.
  *
- * @param {string} taskType - Task type (llm, map-*, analysis, writing, etc.).
- * @param {object[]} allNodes - Full list of online nodes.
- * @param {number} callIndex - Current invocation counter for round-robin.
- * @param {object} [options] - Override options.
- * @param {boolean} [options.forceCloud] - Skip local-first, go straight to cloud.
- * @returns {{ node: object|null, strategy: 'local-first'|'fallback' }}
+ * @param {string} taskType
+ * @param {object[]} allNodes
+ * @param {number} callIndex
+ * @param {object} [options]
+ * @param {boolean} [options.forceCloud]
+ * @returns {{ node: object|null, strategy: 'local-first'|'fallback', nodeId: string|null, engine: string }}
  */
-export function resolveLocalFirstWorker(taskType, allNodes, callIndex, options = {}) {
-  if (options.forceCloud) {
-    return { node: null, strategy: 'fallback' };
+export function resolveLocalFirstWorker(taskType, allNodes, callIndex = 0, options = {}) {
+  if (options.forceCloud || !isLocalFirstTask(taskType)) {
+    return { node: null, strategy: 'fallback', nodeId: null, engine: 'external-api' };
   }
-
-  if (!isLocalFirstTask(taskType)) {
-    return { node: null, strategy: 'fallback' };
-  }
-
   const available = getAvailableMacMiniM6(allNodes);
-
   if (available.length === 0) {
-    return { node: null, strategy: 'fallback' };
+    return { node: null, strategy: 'fallback', nodeId: null, engine: 'external-api' };
   }
-
   const idx = roundRobinM6Index(callIndex, available.length);
-  return { node: available[idx], strategy: 'local-first' };
+  const chosen = available[idx];
+  return {
+    node: chosen,
+    strategy: 'local-first',
+    nodeId: getNodeId(chosen),
+    engine: resolveNodeEngine(chosen),
+  };
 }
 
 /**
@@ -106,12 +140,12 @@ export function getM6Status(allNodes) {
   if (!Array.isArray(allNodes)) {
     return { totalM6: 0, availableM6: 0, names: [] };
   }
-  const m6 = allNodes.filter(n => MAC_MINI_M6_NODES.includes(n.name));
-  const avail = m6.filter(n => isMacMiniM6Available(n));
+  const m6 = allNodes.filter((n) => isMacMiniM6Node(n));
+  const avail = m6.filter((n) => isMacMiniM6Available(n));
   return {
     totalM6: m6.length,
     availableM6: avail.length,
-    names: avail.map(n => n.name),
+    names: avail.map((n) => getNodeName(n)),
   };
 }
 
