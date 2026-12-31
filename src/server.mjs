@@ -612,7 +612,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.397';
+let APP_VERSION = '5.25.398';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -6043,8 +6043,6 @@ postTaskEvolution = new PostTaskEvolutionManager({
     }
   },
   reflectorFn: async (traces) => {
-    const ollamaUrl = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-    const model = String(config.defaultLocalModel || config.ollamaModel || 'qwen2.5-coder:7b');
     const prompt = [
       TUNLINK_SAFETY_PROMPT,
       'Analyze these completed task traces and propose 1-2 safe improvements as JSON.',
@@ -6052,6 +6050,42 @@ postTaskEvolution = new PostTaskEvolutionManager({
       'Traces:',
       JSON.stringify(traces.slice(0, 10))
     ].join('\n');
+    // Prefer Swarm AI (user preferred nodes / Mac Mini M6 Splash) before local Ollama fallback
+    if (swarm && typeof swarm.callNodeAi === 'function') {
+      try {
+        const linked = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
+        const prefIds = Array.isArray(overnightDailyController?.config?.preferred_node_ids)
+          ? overnightDailyController.config.preferred_node_ids
+          : [];
+        const ranked = pickStrongestAiNodesForEvolution(linked, config.nodeId, {
+          activeWorkByNode: swarm.activeWorkByNode,
+          preferredNodeIds: prefIds
+        });
+        const targets = [...new Set([
+          ...prefIds.map((x) => String(x || '').trim()).filter(Boolean),
+          ...ranked.map((r) => r.targetNodeId).filter(Boolean),
+          ''
+        ])];
+        for (const targetNodeId of targets) {
+          try {
+            const sResp = await swarm.callNodeAi({
+              targetNodeId,
+              engine: 'auto',
+              from: 'PostTaskEvolution',
+              prompt,
+              signal: AbortSignal.timeout(45_000)
+            });
+            const m = String(sResp?.reply || '').match(/\{[\s\S]*\}/);
+            if (m) {
+              const parsedSwarm = JSON.parse(m[0]);
+              if (Array.isArray(parsedSwarm?.proposals)) return parsedSwarm.proposals;
+            }
+          } catch {}
+        }
+      } catch {}
+    }
+    const ollamaUrl = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+    const model = String(config.defaultLocalModel || config.ollamaModel || 'qwen2.5-coder:7b');
     await localRuntimeSwitcher?.ensureOllamaExclusive?.('background_ollama');
     const res = await fetch(`${ollamaUrl}/api/chat`, {
       method: 'POST',
@@ -6317,7 +6351,7 @@ overnightEvolver = new OvernightEvolver({
   enqueueTraceFn: (trace) => {
     postTaskEvolution?.enqueueTaskTrace?.(trace);
   },
-  reflectWithLocalAiFn: async (snapshot, testResult) => {
+  reflectWithLocalAiFn: async (snapshot, testResult, { preferredNodeIds = [] } = {}) => {
     const prompt = [
       TUNLINK_SAFETY_PROMPT,
       'Based on this TunLink overnight health snapshot and regression test summary, propose 1 concise safe improvement as JSON.',
@@ -6325,21 +6359,29 @@ overnightEvolver = new OvernightEvolver({
       'Snapshot:', JSON.stringify(snapshot || {}),
       'TestResult:', JSON.stringify(testResult || {})
     ].join('\n');
-    // Prefer Swarm routing (Mac Mini M6 Splash / 3080 / paced free APIs) before local Ollama fallback
+    // Prefer explicit/configured preferred nodes (#1 -> #2 -> ...) then auto Swarm before local Ollama fallback
     if (swarm && typeof swarm.callNodeAi === 'function') {
-      try {
-        const sResp = await swarm.callNodeAi({
-          targetNodeId: '',
-          engine: 'auto',
-          prompt,
-          signal: AbortSignal.timeout(45_000)
-        });
-        const m = String(sResp?.reply || '').match(/\{[\s\S]*\}/);
-        if (m) {
-          const parsedSwarm = JSON.parse(m[0]);
-          if (Array.isArray(parsedSwarm?.proposals)) return parsedSwarm.proposals;
-        }
-      } catch {}
+      const mergedPrefs = [...new Set([
+        ...(Array.isArray(preferredNodeIds) ? preferredNodeIds : []),
+        ...(Array.isArray(overnightDailyController?.config?.preferred_node_ids) ? overnightDailyController.config.preferred_node_ids : [])
+      ].map((x) => String(x || '').trim()).filter(Boolean))];
+      const targets = [...mergedPrefs, ''];
+      for (const targetNodeId of targets) {
+        try {
+          const sResp = await swarm.callNodeAi({
+            targetNodeId,
+            engine: 'auto',
+            from: 'OvernightEvolver',
+            prompt,
+            signal: AbortSignal.timeout(45_000)
+          });
+          const m = String(sResp?.reply || '').match(/\{[\s\S]*\}/);
+          if (m) {
+            const parsedSwarm = JSON.parse(m[0]);
+            if (Array.isArray(parsedSwarm?.proposals)) return parsedSwarm.proposals;
+          }
+        } catch {}
+      }
     }
     const ollamaUrl = String(config.ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
     let model = String(config.defaultLocalModel || config.ollamaModel || 'qwen2.5-coder:7b');
@@ -6368,7 +6410,7 @@ overnightEvolver = new OvernightEvolver({
     const parsed = JSON.parse(data?.message?.content || '{}');
     return Array.isArray(parsed?.proposals) ? parsed.proposals : [];
   },
-  autonomousDevelopFn: async ({ snapshot, testResult, proposals }) => {
+  autonomousDevelopFn: async ({ snapshot, testResult, proposals, preferredNodeIds = [] }) => {
     if (!overnightDailyController?.isOwnerDevModeEnabled?.()) {
       return { skipped: true, reason: 'OWNER_DEV_MODE_REQUIRED' };
     }
@@ -6379,7 +6421,13 @@ overnightEvolver = new OvernightEvolver({
     if (swarm && typeof swarm.runParallelFanOut === 'function') {
       try {
         const linked = await getLinkedNodes({ includeHubSiblings: true }).catch(() => []);
-        const strongestPool = pickStrongestAiNodesForEvolution(linked, config.nodeId, { activeWorkByNode: swarm.activeWorkByNode });
+        const effectivePrefs = (Array.isArray(preferredNodeIds) && preferredNodeIds.length > 0)
+          ? preferredNodeIds
+          : (Array.isArray(overnightDailyController?.config?.preferred_node_ids) ? overnightDailyController.config.preferred_node_ids : []);
+        const strongestPool = pickStrongestAiNodesForEvolution(linked, config.nodeId, {
+          activeWorkByNode: swarm.activeWorkByNode,
+          preferredNodeIds: effectivePrefs
+        });
         const strongest = strongestPool[0] || pickStrongestAiNodeForEvolution(linked, config.nodeId, {
           activeWorkByNode: swarm.activeWorkByNode,
           roundRobinState: swarm.roundRobinState
@@ -13933,6 +13981,16 @@ async function handleRequestInner(req, res) {
         const body = await readJsonBody(req);
         try {
           const task = dailyTasks.setTaskMachines(body.id, body.targetNodeIds || []);
+          return sendJson(res, 200, { ok: true, task, dailyTasks: dailyTasks.getPublicState() });
+        } catch (err) {
+          return sendJson(res, 404, { error: err.message });
+        }
+      }
+
+      if (req.method === 'POST' && pathname === '/api/chat/daily-tasks/preferred-nodes') {
+        const body = await readJsonBody(req);
+        try {
+          const task = dailyTasks.setTaskPreferredNodes(body.id, body.preferredNodeIds || []);
           return sendJson(res, 200, { ok: true, task, dailyTasks: dailyTasks.getPublicState() });
         } catch (err) {
           return sendJson(res, 404, { error: err.message });

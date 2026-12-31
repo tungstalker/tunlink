@@ -19,7 +19,8 @@ export const DEFAULT_OVERNIGHT_DAILY_CONFIG = Object.freeze({
   }),
   run_condition: 'only_when_swarm_idle',
   report_time: '07:30',
-  owner_dev_mode: false
+  owner_dev_mode: false,
+  preferred_node_ids: Object.freeze([])
 });
 
 const HARD_BLOCK_STATES = new Set(['GAMING', 'HEAVY_GPU']);
@@ -53,6 +54,8 @@ export function normalizeOvernightDailyConfig(raw = {}) {
   const runCond = VALID_RUN_CONDITIONS.includes(String(src.run_condition || '').trim())
     ? String(src.run_condition).trim()
     : base.run_condition;
+  const rawPreferred = Array.isArray(src.preferred_node_ids) ? src.preferred_node_ids : base.preferred_node_ids;
+  const preferred_node_ids = [...new Set(rawPreferred.map((x) => String(x || '').trim()).filter(Boolean))];
   return {
     enabled: src.enabled === true,
     schedule: {
@@ -62,7 +65,8 @@ export function normalizeOvernightDailyConfig(raw = {}) {
     },
     run_condition: runCond,
     report_time: formatHHMM(src.report_time, base.report_time),
-    owner_dev_mode: src.owner_dev_mode === true
+    owner_dev_mode: src.owner_dev_mode === true,
+    preferred_node_ids
   };
 }
 
@@ -209,7 +213,11 @@ export class OvernightDailyController {
 
   getState() {
     return {
-      config: { ...this.config, schedule: { ...this.config.schedule, days_of_week: [...this.config.schedule.days_of_week] } },
+      config: {
+        ...this.config,
+        schedule: { ...this.config.schedule, days_of_week: [...this.config.schedule.days_of_week] },
+        preferred_node_ids: [...(this.config.preferred_node_ids || [])]
+      },
       reports: [...this.reports],
       lastReportDateKey: this.lastReportDateKey,
       lastRunAt: this.lastRunAt,
@@ -240,7 +248,7 @@ export class OvernightDailyController {
     return Boolean(this.config.owner_dev_mode);
   }
 
-  async runNow({ force = true, reason = 'daily_task_manual' } = {}) {
+  async runNow({ force = true, reason = 'daily_task_manual', preferredNodeIds = null } = {}) {
     const now = this.nowFn();
     const gate = this.evaluateGate({ force, now });
     if (!gate.allowed) {
@@ -250,7 +258,10 @@ export class OvernightDailyController {
     if (!evolver || typeof evolver.runCycle !== 'function') {
       return { ok: false, skipped: true, reason: 'overnight_evolver_unavailable' };
     }
-    const result = await evolver.runCycle({ force, reason });
+    const effectivePreferred = (Array.isArray(preferredNodeIds) && preferredNodeIds.length > 0)
+      ? [...new Set(preferredNodeIds.map((x) => String(x || '').trim()).filter(Boolean))]
+      : [...(this.config.preferred_node_ids || [])];
+    const result = await evolver.runCycle({ force, reason, preferredNodeIds: effectivePreferred });
     this.lastRunAt = now.toISOString();
     this.lastRunResult = {
       ok: Boolean(result?.ok),

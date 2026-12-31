@@ -185,7 +185,7 @@ function buildEvolutionTargetDescriptor(n, activeWorkByNode = null) {
   };
 }
 
-export function pickStrongestAiNodesForEvolution(nodes = [], selfNodeId = '', { activeWorkByNode = null } = {}) {
+export function pickStrongestAiNodesForEvolution(nodes = [], selfNodeId = '', { activeWorkByNode = null, preferredNodeIds = [] } = {}) {
   const list = Array.isArray(nodes) ? nodes : [];
   const qualifying = list.filter((n) => {
     if (!n || typeof n !== 'object' || n.online === false) return false;
@@ -208,7 +208,27 @@ export function pickStrongestAiNodesForEvolution(nodes = [], selfNodeId = '', { 
     || (b.staticScore - a.staticScore)
     || a.targetNodeId.localeCompare(b.targetNodeId)
   );
-  return topTier.map(({ targetNodeId, engine, model, maxConcurrency, nodeName }) => ({
+
+  const prefList = Array.isArray(preferredNodeIds)
+    ? [...new Set(preferredNodeIds.map((x) => String(x || '').trim()).filter(Boolean))]
+    : [];
+  let ordered = topTier;
+  if (prefList.length > 0) {
+    const byId = new Map(scored.map((s) => [s.targetNodeId, s]));
+    const picked = [];
+    const seen = new Set();
+    for (const id of prefList) {
+      const match = byId.get(id);
+      if (match && !seen.has(match.targetNodeId)) {
+        picked.push(match);
+        seen.add(match.targetNodeId);
+      }
+    }
+    const rest = topTier.filter((s) => !seen.has(s.targetNodeId));
+    ordered = [...picked, ...rest];
+  }
+
+  return ordered.map(({ targetNodeId, engine, model, maxConcurrency, nodeName }) => ({
     targetNodeId,
     engine,
     model,

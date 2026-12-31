@@ -150,6 +150,22 @@ export function normalizeNodeIdList(raw, legacySingleId = '') {
   return [...new Set(merged.map((x) => String(x || '').trim()).filter(Boolean))];
 }
 
+export function orderNodesByPreference(nodes = [], preferredNodeIds = []) {
+  const list = Array.isArray(nodes) ? nodes.slice() : [];
+  const prefs = normalizeNodeIdList(preferredNodeIds);
+  if (prefs.length === 0 || list.length <= 1) return list;
+  const rank = new Map(prefs.map((id, idx) => [id, idx]));
+  const preferred = [];
+  const rest = [];
+  for (const node of list) {
+    const id = String(node?.nodeId || '').trim();
+    if (id && rank.has(id)) preferred.push(node);
+    else rest.push(node);
+  }
+  preferred.sort((a, b) => rank.get(String(a.nodeId).trim()) - rank.get(String(b.nodeId).trim()));
+  return [...preferred, ...rest];
+}
+
 export function isWithinActiveWindow(task, now = new Date()) {
   const d = now instanceof Date ? now : new Date(now);
   const days = normalizeDaysOfWeek(task?.daysOfWeek);
@@ -291,6 +307,7 @@ function createModelCatalogDailyTask() {
     mode: 'auto',
     targetNodeId: '',
     targetNodeIds: [],
+    preferredNodeIds: [],
     hostNodeId: '',
     hostNodeName: '',
     projectId: '',
@@ -347,6 +364,7 @@ export function createOvernightEvolverDailyTask(nowIso = new Date().toISOString(
     mode: 'auto',
     targetNodeId: '',
     targetNodeIds: [],
+    preferredNodeIds: [],
     hostNodeId: '',
     hostNodeName: '',
     projectId: '',
@@ -396,6 +414,7 @@ export function createTunLinkSelfEvolveIdleTask(nowIso = new Date().toISOString(
     autoFailover: true,
     targetNodeId: '',
     targetNodeIds: [],
+    preferredNodeIds: [],
     hostNodeId: '',
     hostNodeName: '',
     projectId: '',
@@ -460,6 +479,7 @@ function createStarterTasks() {
       mode: 'auto',
       targetNodeId: '',
       targetNodeIds: [],
+      preferredNodeIds: [],
       hostNodeId: '',
       hostNodeName: '',
       projectId: '',
@@ -493,6 +513,7 @@ function createStarterTasks() {
       mode: 'auto',
       targetNodeId: '',
       targetNodeIds: [],
+      preferredNodeIds: [],
       hostNodeId: '',
       hostNodeName: '',
       projectId: '',
@@ -526,6 +547,7 @@ function createStarterTasks() {
       mode: 'swarm',
       targetNodeId: '',
       targetNodeIds: [],
+      preferredNodeIds: [],
       hostNodeId: '',
       hostNodeName: '',
       projectId: '',
@@ -707,6 +729,7 @@ export class DailyTaskManager {
     const targetNodeIds = scope === 'project'
       ? []
       : normalizeNodeIdList(raw?.targetNodeIds, raw?.targetNodeId);
+    const preferredNodeIds = normalizeNodeIdList(raw?.preferredNodeIds);
 
     return {
       id: String(raw?.id || `dt-${crypto.randomBytes(4).toString('hex')}`),
@@ -728,6 +751,7 @@ export class DailyTaskManager {
       mode: ['auto', 'swarm', 'direct'].includes(raw?.mode) ? raw.mode : 'auto',
       targetNodeId: targetNodeIds[0] || '',
       targetNodeIds,
+      preferredNodeIds,
       hostNodeId: scope === 'project' ? hostNodeId : '',
       hostNodeName: scope === 'project' ? String(raw?.hostNodeName || '').trim() : '',
       projectId,
@@ -850,6 +874,9 @@ export class DailyTaskManager {
         targetNodeIds = normalizeNodeIdList(existing.targetNodeIds, existing.targetNodeId);
       }
     }
+    const preferredNodeIds = Array.isArray(payload.preferredNodeIds)
+      ? normalizeNodeIdList(payload.preferredNodeIds)
+      : (existing ? normalizeNodeIdList(existing.preferredNodeIds) : []);
 
     if (existing) {
       existing.title = title;
@@ -873,6 +900,7 @@ export class DailyTaskManager {
       if (typeof payload.autoFailover === 'boolean') existing.autoFailover = payload.autoFailover;
       existing.targetNodeIds = targetNodeIds;
       existing.targetNodeId = targetNodeIds[0] || '';
+      existing.preferredNodeIds = preferredNodeIds;
       existing.hostNodeId = hostNodeId;
       existing.hostNodeName = hostNodeName;
       existing.projectId = projectId;
@@ -886,6 +914,7 @@ export class DailyTaskManager {
           this.getOvernightDailyController()?.updateConfig?.({
             enabled: existing.enabled,
             schedule: { days_of_week: existing.daysOfWeek, start_time: existing.startTime, end_time: existing.endTime },
+            preferred_node_ids: existing.preferredNodeIds,
             ...(existing.run_condition ? { run_condition: existing.run_condition } : {}),
             ...(existing.report_time ? { report_time: existing.report_time } : {})
           });
@@ -911,6 +940,7 @@ export class DailyTaskManager {
       autoFailover: payload.autoFailover !== false,
       targetNodeIds,
       targetNodeId: targetNodeIds[0] || '',
+      preferredNodeIds,
       hostNodeId,
       hostNodeName,
       projectId,
@@ -950,6 +980,22 @@ export class DailyTaskManager {
     return task;
   }
 
+  setTaskPreferredNodes(id, preferredNodeIds = []) {
+    const task = this.state.tasks.find((t) => t.id === id);
+    if (!task) throw new Error('Không tìm thấy Daily Task.');
+    task.preferredNodeIds = normalizeNodeIdList(preferredNodeIds);
+    task.updatedAt = this._now().toISOString();
+    this.save();
+    if (task.id === 'dt-overnight-evolver' || task.systemAction === 'overnight_evolver') {
+      try {
+        this.getOvernightDailyController()?.updateConfig?.({
+          preferred_node_ids: task.preferredNodeIds
+        });
+      } catch {}
+    }
+    return task;
+  }
+
   syncOvernightTaskConfig(cfg = {}) {
     const task = this.state.tasks.find((t) => t.id === 'dt-overnight-evolver' || t.systemAction === 'overnight_evolver');
     if (!task) return null;
@@ -958,6 +1004,9 @@ export class DailyTaskManager {
       if (Array.isArray(cfg.schedule.days_of_week)) task.daysOfWeek = normalizeDaysOfWeek(cfg.schedule.days_of_week);
       if (parseTimeToMinutes(cfg.schedule.start_time) !== null) task.startTime = cfg.schedule.start_time;
       if (parseTimeToMinutes(cfg.schedule.end_time) !== null) task.endTime = cfg.schedule.end_time;
+    }
+    if (Array.isArray(cfg.preferred_node_ids)) {
+      task.preferredNodeIds = normalizeNodeIdList(cfg.preferred_node_ids);
     }
     if (cfg.run_condition === 'always_at_time') task.conditions = ['schedule_interval'];
     else if (cfg.run_condition === 'only_when_swarm_idle') task.conditions = ['machines_idle'];
@@ -1269,16 +1318,43 @@ export class DailyTaskManager {
     const online = cluster?.onlineNodes || [];
     const busySet = cluster?.busyNodeIds || new Set();
     const tickedIds = normalizeNodeIdList(task?.targetNodeIds, task?.targetNodeId);
+    const prefIds = normalizeNodeIdList(task?.preferredNodeIds);
     const allowFailover = task?.autoFailover !== false;
 
     if (tickedIds.length > 0) {
       const matched = online.filter((n) => tickedIds.includes(n.nodeId));
       const available = onlyIdle ? matched.filter((n) => !busySet.has(n.nodeId)) : matched;
-      if (available.length > 0) return available;
+      if (available.length > 0) {
+        return orderNodesByPreference(available, prefIds.length > 0 ? prefIds : tickedIds);
+      }
       if (allowFailover) {
-        const failoverIdle = this._getHealthyAiFailoverNodes(cluster, { excludeNodeIds: tickedIds, onlyIdle: true });
+        const failoverIdle = orderNodesByPreference(
+          this._getHealthyAiFailoverNodes(cluster, { excludeNodeIds: tickedIds, onlyIdle: true }),
+          prefIds
+        );
         if (failoverIdle.length > 0) return [failoverIdle[0]];
-        const failoverAny = this._getHealthyAiFailoverNodes(cluster, { excludeNodeIds: tickedIds, onlyIdle: false });
+        const failoverAny = orderNodesByPreference(
+          this._getHealthyAiFailoverNodes(cluster, { excludeNodeIds: tickedIds, onlyIdle: false }),
+          prefIds
+        );
+        if (failoverAny.length > 0) return [failoverAny[0]];
+      }
+      return [];
+    }
+
+    if (prefIds.length > 0) {
+      const prefMatched = orderNodesByPreference(
+        online.filter((n) => prefIds.includes(n.nodeId)),
+        prefIds
+      );
+      const prefAvailable = onlyIdle ? prefMatched.filter((n) => !busySet.has(n.nodeId)) : prefMatched;
+      if (prefAvailable.length > 0) {
+        return task?.mode === 'swarm' ? prefAvailable : [prefAvailable[0]];
+      }
+      if (allowFailover) {
+        const failoverIdle = this._getHealthyAiFailoverNodes(cluster, { excludeNodeIds: prefIds, onlyIdle: true });
+        if (failoverIdle.length > 0) return [failoverIdle[0]];
+        const failoverAny = this._getHealthyAiFailoverNodes(cluster, { excludeNodeIds: prefIds, onlyIdle: false });
         if (failoverAny.length > 0) return [failoverAny[0]];
       }
       return [];
@@ -1326,11 +1402,20 @@ export class DailyTaskManager {
     const runId = `drun-${crypto.randomBytes(4).toString('hex')}`;
     const failoverChain = [];
     const triedNodeIds = new Set();
+    const prefIds = normalizeNodeIdList(task?.preferredNodeIds);
+    const liveCluster = cluster || this.lastClusterStatus;
+    const preferredProjectNode = (isProject && prefIds.length > 0)
+      ? orderNodesByPreference((liveCluster?.onlineNodes || []).filter((n) => n && n.online !== false && prefIds.includes(n.nodeId)), prefIds)[0] || null
+      : null;
 
     const candidateQueue = [{ node: targetNode, autoFallback: false }];
     if (allowFailover && !isProject) {
       const initialExcl = targetNode?.nodeId ? [targetNode.nodeId] : [];
-      for (const alt of this._getHealthyAiFailoverNodes(cluster || this.lastClusterStatus, { excludeNodeIds: initialExcl })) {
+      const orderedAlts = orderNodesByPreference(
+        this._getHealthyAiFailoverNodes(liveCluster, { excludeNodeIds: initialExcl }),
+        prefIds
+      );
+      for (const alt of orderedAlts) {
         candidateQueue.push({ node: alt, autoFallback: false });
       }
       if (targetNode?.nodeId) {
@@ -1346,6 +1431,9 @@ export class DailyTaskManager {
       projectName: isProject ? (projectInfo?.name || task.projectName || task.projectId) : '',
       targetNodeId: targetNode?.nodeId || (isProject ? task.hostNodeId : ''),
       targetNodeName: targetNode?.nodeName || (isProject ? (projectInfo?.hostNodeName || '') : 'Tự động'),
+      preferredNodeIds: prefIds,
+      preferredNodeId: preferredProjectNode?.nodeId || (prefIds.includes(targetNode?.nodeId) ? targetNode.nodeId : ''),
+      preferredNodeName: preferredProjectNode?.nodeName || (prefIds.includes(targetNode?.nodeId) ? (targetNode.nodeName || targetNode.nodeId) : ''),
       triggerType,
       triggerLabel,
       triggerDetail: String(triggerDetail || event?.title || '').slice(0, 220),
@@ -1395,15 +1483,22 @@ export class DailyTaskManager {
       });
 
       const scoredCand = candidate?.nodeId ? scoreNodeForDailyOrchestration(candidate) : null;
+      const scoredPrefProj = preferredProjectNode?.nodeId ? scoreNodeForDailyOrchestration(preferredProjectNode) : null;
       const leadAi = candidate?.nodeId
         ? {
           nodeId: candidate.nodeId,
           engine: (scoredCand?.engine && scoredCand.engine !== 'auto-smart') ? scoredCand.engine : 'auto-smart',
           model: scoredCand?.model || ''
         }
-        : (isProject && task.hostNodeId
-          ? { nodeId: task.hostNodeId, engine: 'auto-smart', model: '' }
-          : (cfg.leadAi || { nodeId: '__auto__', engine: 'auto-smart', model: '' }));
+        : (isProject && preferredProjectNode?.nodeId
+          ? {
+            nodeId: preferredProjectNode.nodeId,
+            engine: (scoredPrefProj?.engine && scoredPrefProj.engine !== 'auto-smart') ? scoredPrefProj.engine : 'auto-smart',
+            model: scoredPrefProj?.model || ''
+          }
+          : (isProject && task.hostNodeId
+            ? { nodeId: task.hostNodeId, engine: 'auto-smart', model: '' }
+            : (cfg.leadAi || { nodeId: '__auto__', engine: 'auto-smart', model: '' })));
 
       const scopeSuffix = isProject
         ? ` [${projectInfo?.name || task.projectName || task.projectId}]`
@@ -1473,14 +1568,18 @@ export class DailyTaskManager {
       const now = this._now();
       this._resetDailyCountIfNeeded(task, now);
       const triggerLabel = triggerType === 'manual' ? '▶️ Chạy thủ công' : '🌙 Theo lịch Daily Task';
+      const preferredNodeIds = normalizeNodeIdList(task.preferredNodeIds, task.targetNodeIds);
+      const liveNodes = this.lastClusterStatus?.onlineNodes || [];
+      const prefLabels = preferredNodeIds.map((nid) => liveNodes.find((n) => n?.nodeId === nid)?.nodeName || nid);
       const runEntry = {
         id: `drun-${crypto.randomBytes(4).toString('hex')}`,
         taskId: task.id,
         taskTitle: task.title,
         scope: 'machines',
         projectName: '',
-        targetNodeId: '',
-        targetNodeName: 'Overnight Evolver',
+        targetNodeId: preferredNodeIds[0] || '',
+        targetNodeName: prefLabels.length > 0 ? `Overnight Evolver (ưu tiên: ${prefLabels.join(' → ')})` : 'Overnight Evolver',
+        preferredNodeIds,
         triggerType,
         triggerLabel,
         triggerDetail: String(triggerDetail || '').slice(0, 220),
@@ -1506,7 +1605,7 @@ export class DailyTaskManager {
       try {
         const taskTimeoutMs = Math.max(10_000, Number(task.timeoutMs) || Number(this.state.settings.defaultTimeoutMs) || DEFAULT_DAILY_TASK_TIMEOUT_MS);
         const res = ctrl && typeof ctrl.runNow === 'function'
-          ? await withDailyTaskTimeout(ctrl.runNow({ force: triggerType === 'manual', reason: `daily_task:${triggerType}` }), taskTimeoutMs, task.title)
+          ? await withDailyTaskTimeout(ctrl.runNow({ force: triggerType === 'manual', reason: `daily_task:${triggerType}`, preferredNodeIds }), taskTimeoutMs, task.title)
           : { ok: false, skipped: true, reason: 'overnight_daily_unavailable' };
         const fin = this._now();
         runEntry.status = res?.ok ? 'done' : (res?.skipped ? 'warning' : 'error');
@@ -1650,12 +1749,24 @@ export class DailyTaskManager {
     this.save();
 
     const results = [];
+    const prefIds = normalizeNodeIdList(task?.preferredNodeIds);
     const shouldCoordinateSwarm = !isProject && task.mode === 'swarm' && targets.length > 1;
     if (shouldCoordinateSwarm) {
       const scored = targets.map((node) => ({ node, ...scoreNodeForDailyOrchestration(node) })).sort((a, b) => b.score - a.score);
-      const picked = pickLeastBusyBalancedNode(scored, { poolKey: `daily-swarm-lead:${task.id}`, scoreTolerance: 8, advanceCursor: true }) || scored[0];
+      let picked = null;
+      if (prefIds.length > 0) {
+        const orderedTargets = orderNodesByPreference(targets, prefIds);
+        const firstPref = orderedTargets.find((n) => n && prefIds.includes(n.nodeId));
+        if (firstPref) picked = scored.find((s) => s.node?.nodeId === firstPref.nodeId) || null;
+      }
+      if (!picked) {
+        picked = pickLeastBusyBalancedNode(scored, { poolKey: `daily-swarm-lead:${task.id}`, scoreTolerance: 8, advanceCursor: true }) || scored[0];
+      }
       const leadNode = picked.node;
-      const collaborators = scored.map((x) => x.node).filter((n) => n && n.nodeId !== leadNode?.nodeId);
+      const collaborators = orderNodesByPreference(
+        scored.map((x) => x.node).filter((n) => n && n.nodeId !== leadNode?.nodeId),
+        prefIds
+      );
       const collabSummary = collaborators.length > 0
         ? `Lead mạnh nhất: ${leadNode.nodeName || leadNode.nodeId} (${picked.model || 'auto'}) • Đồng phối hợp song song: ${collaborators.map((c) => c.nodeName || c.nodeId).join(', ')}`
         : '';

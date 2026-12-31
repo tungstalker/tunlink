@@ -512,7 +512,14 @@
       if (stateVal === 'disabled' && t.enabled) return false;
       if (stateVal === 'running' && t.lastStatus !== 'running') return false;
       if (search) {
-        const hay = [t.title, t.prompt, t.projectName, t.hostNodeName, ...(t.targetNodeIds || []).map((id) => nodesMap.get(id) || id)].filter(Boolean).join(' ').toLowerCase();
+        const hay = [
+          t.title,
+          t.prompt,
+          t.projectName,
+          t.hostNodeName,
+          ...(t.targetNodeIds || []).map((id) => nodesMap.get(id) || id),
+          ...(t.preferredNodeIds || []).map((id) => nodesMap.get(id) || id)
+        ].filter(Boolean).join(' ').toLowerCase();
         if (!hay.includes(search)) return false;
       }
       return true;
@@ -531,9 +538,13 @@
       const isRunning = t.lastStatus === 'running';
       const isProject = Boolean(t.projectId);
       const targetNames = (t.targetNodeIds || []).map((id) => nodesMap.get(id) || id);
+      const prefNames = (t.preferredNodeIds || []).map((id, idx) => `#${idx + 1} ${nodesMap.get(id) || id}`);
       const scopeChip = isProject
         ? `<span class="dtp-chip is-active">📁 ${esc(t.projectName || t.projectId)}${t.hostNodeName ? ` (${esc(t.hostNodeName)})` : ''}</span>`
         : `<span class="dtp-chip">🖥️ ${targetNames.length > 0 ? esc(targetNames.join(', ')) : 'Tự chọn máy phù hợp'}</span>`;
+      const prefChip = prefNames.length > 0
+        ? `<span class="dtp-chip is-active">⭐ Ưu tiên: ${esc(prefNames.join(' → '))}</span>`
+        : '';
       const condChips = (t.conditions || []).map((c) => `<span class="dtp-chip">${esc(CONDITION_LABELS[c] || c)}</span>`).join('');
       const lastSt = STATUS_META[t.lastStatus || 'info'] || STATUS_META.info;
       const lastWhen = t.lastRunAt ? fmtDateTime(t.lastRunAt) : 'Chưa chạy';
@@ -560,6 +571,7 @@
 
           <div class="dtp-chip-row">
             ${scopeChip}
+            ${prefChip}
             ${condChips}
           </div>
 
@@ -985,6 +997,106 @@
     syncFormCheckStates();
   }
 
+  let modalPreferredNodeIds = [];
+  let modalAvailableNodes = [];
+
+  function _getSelectablePreferredNodes() {
+    const nodes = modalAvailableNodes.length > 0 ? modalAvailableNodes : getMeshNodes();
+    const computers = nodes.filter((n) => n && n.deviceType !== 'browser' && n.platform !== 'android');
+    return computers.length > 0 ? computers : nodes;
+  }
+
+  function _nodeLabelIcon(node) {
+    if (!node) return '💻';
+    return node.platform === 'linux' ? '🐧' : (node.platform === 'darwin' ? '🍎' : '💻');
+  }
+
+  function renderPreferredNodesPicker() {
+    const selBox = document.getElementById('dtp-f-preferred-selected');
+    const poolBox = document.getElementById('dtp-f-preferred-pool');
+    if (!selBox || !poolBox) return;
+
+    const nodes = _getSelectablePreferredNodes();
+    const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+    const selectedSet = new Set(modalPreferredNodeIds);
+
+    if (modalPreferredNodeIds.length === 0) {
+      selBox.innerHTML = '<span class="dtp-pref-empty">Chưa đặt thứ tự ưu tiên — Swarm sẽ tự chọn máy phù hợp nhất.</span>';
+    } else {
+      selBox.innerHTML = modalPreferredNodeIds.map((nid, idx) => {
+        const node = byId.get(nid);
+        const label = node ? (node.nodeName || nid) : nid;
+        const ic = _nodeLabelIcon(node);
+        const isFirst = idx === 0;
+        const isLast = idx === modalPreferredNodeIds.length - 1;
+        return `<span class="dtp-pref-item" data-node-id="${escAttr(nid)}">
+          <span class="dtp-pref-rank">#${idx + 1}</span>
+          <span class="dtp-pref-label">${ic} ${esc(label)}</span>
+          <button type="button" class="dtp-pref-move-btn" data-action="up" data-nid="${escAttr(nid)}" ${isFirst ? 'disabled' : ''} title="Tăng ưu tiên">↑</button>
+          <button type="button" class="dtp-pref-move-btn" data-action="down" data-nid="${escAttr(nid)}" ${isLast ? 'disabled' : ''} title="Giảm ưu tiên">↓</button>
+          <button type="button" class="dtp-pref-move-btn is-remove" data-action="remove" data-nid="${escAttr(nid)}" title="Bỏ ưu tiên">✕</button>
+        </span>`;
+      }).join('');
+    }
+
+    const remaining = nodes.filter((n) => n && n.nodeId && !selectedSet.has(n.nodeId));
+    if (remaining.length === 0) {
+      poolBox.innerHTML = nodes.length === 0
+        ? '<span class="muted small-text">Chưa có máy nào kết nối.</span>'
+        : '<span class="muted small-text">Tất cả máy đã có trong danh sách ưu tiên.</span>';
+    } else {
+      poolBox.innerHTML = remaining.map((n) => {
+        const ic = _nodeLabelIcon(n);
+        const onlineTag = n.online === false ? ' (offline)' : '';
+        return `<button type="button" class="dtp-pref-pool-btn" data-action="add" data-nid="${escAttr(n.nodeId)}">+ ${ic} ${esc((n.nodeName || n.nodeId) + onlineTag)}</button>`;
+      }).join('');
+    }
+  }
+
+  function addPreferredNode(nodeId) {
+    const id = String(nodeId || '').trim();
+    if (!id || modalPreferredNodeIds.includes(id)) return;
+    modalPreferredNodeIds.push(id);
+    renderPreferredNodesPicker();
+  }
+
+  function removePreferredNode(nodeId) {
+    const id = String(nodeId || '').trim();
+    modalPreferredNodeIds = modalPreferredNodeIds.filter((x) => x !== id);
+    renderPreferredNodesPicker();
+  }
+
+  function movePreferredNode(nodeId, dir) {
+    const idx = modalPreferredNodeIds.indexOf(String(nodeId || '').trim());
+    if (idx < 0) return;
+    const target = idx + dir;
+    if (target < 0 || target >= modalPreferredNodeIds.length) return;
+    const next = modalPreferredNodeIds.slice();
+    [next[idx], next[target]] = [next[target], next[idx]];
+    modalPreferredNodeIds = next;
+    renderPreferredNodesPicker();
+  }
+
+  function selectPreferredMacMinis() {
+    const nodes = _getSelectablePreferredNodes();
+    const macIds = nodes
+      .filter((n) => n && (n.platform === 'darwin' || /mac[\s-]*mini/i.test(String(n.nodeName || ''))))
+      .sort((a, b) => Number(b.online !== false) - Number(a.online !== false))
+      .map((n) => n.nodeId)
+      .filter(Boolean);
+    if (macIds.length === 0) {
+      toast('⚠️ Chưa tìm thấy máy Mac Mini nào trong danh sách.');
+      return;
+    }
+    modalPreferredNodeIds = [...new Set([...macIds, ...modalPreferredNodeIds])];
+    renderPreferredNodesPicker();
+  }
+
+  function clearPreferredNodes() {
+    modalPreferredNodeIds = [];
+    renderPreferredNodesPicker();
+  }
+
   function populateModalSelectors(selectedNodeIds = [], selectedHostNodeId = '', selectedProjectId = '', nodesOverride = null) {
     const nodes = Array.isArray(nodesOverride) && nodesOverride.length > 0 ? nodesOverride : getMeshNodes();
     const computers = nodes.filter((n) => n.deviceType !== 'browser' && n.platform !== 'android');
@@ -1081,7 +1193,12 @@
       } catch {}
     }
 
+    modalAvailableNodes = Array.isArray(nodes) ? nodes.slice() : [];
+    modalPreferredNodeIds = Array.isArray(task?.preferredNodeIds)
+      ? [...new Set(task.preferredNodeIds.map((x) => String(x || '').trim()).filter(Boolean))]
+      : [];
     populateModalSelectors(ticked, task?.hostNodeId || '', task?.projectId || '', nodes);
+    renderPreferredNodesPicker();
     updateModalScopeUi();
     syncFormCheckStates();
     if (window.TunLinkTimePicker24h) {
@@ -1614,6 +1731,21 @@
       document.querySelectorAll('input[name="dtp-target-node"]').forEach((c) => { c.checked = false; });
       syncFormCheckStates();
     });
+    document.getElementById('btn-dtp-pref-mac')?.addEventListener('click', selectPreferredMacMinis);
+    document.getElementById('btn-dtp-pref-clear')?.addEventListener('click', clearPreferredNodes);
+    document.getElementById('dtp-f-preferred-selected')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.dtp-pref-move-btn');
+      if (!btn || btn.disabled) return;
+      const { action, nid } = btn.dataset;
+      if (action === 'up') movePreferredNode(nid, -1);
+      else if (action === 'down') movePreferredNode(nid, 1);
+      else if (action === 'remove') removePreferredNode(nid);
+    });
+    document.getElementById('dtp-f-preferred-pool')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.dtp-pref-pool-btn');
+      if (!btn) return;
+      addPreferredNode(btn.dataset.nid);
+    });
     document.querySelectorAll('.dtp-time-preset').forEach((btn) => {
       btn.addEventListener('click', () => {
         const s = document.getElementById('dtp-f-start');
@@ -1664,6 +1796,7 @@
         hostNodeId: isProj ? (projectInfo?.hostNodeId || '') : '',
         hostNodeName: isProj ? (projectInfo?.hostNodeName || '') : '',
         targetNodeIds,
+        preferredNodeIds: modalPreferredNodeIds.slice(),
         startTime: window.TunLinkTimePicker24h
           ? window.TunLinkTimePicker24h.normalize(document.getElementById('dtp-f-start')?.value, '08:00')
           : (document.getElementById('dtp-f-start')?.value || '08:00'),

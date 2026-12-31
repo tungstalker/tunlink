@@ -247,7 +247,7 @@ export class OvernightEvolver {
     return { allowed: true, hostState };
   }
 
-  async runCycle({ force = false, reason = 'scheduled' } = {}) {
+  async runCycle({ force = false, reason = 'scheduled', preferredNodeIds = [] } = {}) {
     const gate = this.canRun({ force });
     if (!gate.allowed) {
       this.stats.skippedCycles += 1;
@@ -258,11 +258,15 @@ export class OvernightEvolver {
     this.running = true;
     const startedAt = this.nowFn();
     const cycleId = `ov-${crypto.randomBytes(4).toString('hex')}`;
+    const prefIds = Array.isArray(preferredNodeIds)
+      ? [...new Set(preferredNodeIds.map((x) => String(x || '').trim()).filter(Boolean))]
+      : [];
     const cycle = {
       id: cycleId,
       at: startedAt,
       reason: String(reason || 'scheduled'),
       hostState: gate.hostState,
+      preferredNodeIds: prefIds,
       ok: false,
       snapshotSummary: null,
       testResult: null,
@@ -375,7 +379,7 @@ export class OvernightEvolver {
       // 4) Ask Local AI Swarm for 1-2 safe proposals and validate strictly
       if (typeof this.reflectWithLocalAiFn === 'function') {
         try {
-          const rawProposals = await this.reflectWithLocalAiFn(snapshot, cycle.testResult);
+          const rawProposals = await this.reflectWithLocalAiFn(snapshot, cycle.testResult, { preferredNodeIds: prefIds });
           const arr = Array.isArray(rawProposals) ? rawProposals.slice(0, 2) : [];
           for (const prop of arr) {
             const schemaCheck = validateProposalJson(prop);
@@ -465,7 +469,8 @@ export class OvernightEvolver {
             cycle.autonomousDevelop = await this.autonomousDevelopFn({
               snapshot,
               testResult: cycle.testResult,
-              proposals: cycle.proposals
+              proposals: cycle.proposals,
+              preferredNodeIds: prefIds
             });
           } catch (err) {
             cycle.warnings.push(`autonomous_develop_failed:${err?.message || 'error'}`);

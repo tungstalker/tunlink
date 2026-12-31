@@ -563,6 +563,107 @@
   border-color: var(--primary-border, rgba(96, 165, 250, 0.5));
 }
 
+/* Preferred Machine Priority Picker */
+.dtp-pref-selected,
+.dtp-pref-pool {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.dtp-pref-selected {
+  min-height: 34px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px dashed var(--border);
+  background: var(--bg-soft, rgba(15, 23, 42, 0.35));
+}
+
+.dtp-pref-pool {
+  margin-top: 8px;
+}
+
+.dtp-pref-empty {
+  font-size: 0.78rem;
+  font-style: italic;
+  color: var(--muted, #94a3b8);
+}
+
+.dtp-pref-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--primary-border, rgba(96, 165, 250, 0.6));
+  background: var(--primary-soft, rgba(59, 130, 246, 0.18));
+  color: var(--primary-ink, #93c5fd);
+  font-size: 0.79rem;
+  max-width: 100%;
+}
+
+.dtp-pref-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--primary, #3b82f6);
+  color: #fff;
+  font-weight: 700;
+  font-size: 0.7rem;
+}
+
+.dtp-pref-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dtp-pref-move-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.dtp-pref-move-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.dtp-pref-move-btn.is-remove:hover:not(:disabled) {
+  border-color: rgba(239, 68, 68, 0.6);
+  color: #fca5a5;
+}
+
+.dtp-pref-pool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text-soft, var(--text));
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.dtp-pref-pool-btn:hover {
+  border-color: var(--primary-border, rgba(96, 165, 250, 0.55));
+  color: var(--primary-ink, #93c5fd);
+}
+
 /* Status pills & Interactive KPIs (Dual-Theme Safe) */
 .pill-warn {
   background: var(--warn-soft, rgba(245, 158, 11, 0.16));
