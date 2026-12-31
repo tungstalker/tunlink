@@ -315,7 +315,10 @@ export function rankEqualTierWithLoadBalance(
 
 export function pickLeastBusyBalancedNode(scoredEntries = [], opts = {}) {
   const ranked = rankEqualTierWithLoadBalance(scoredEntries, opts);
-  return ranked[0] || null;
+  if (ranked && ranked.length > 0) return ranked[0];
+  const rawList = Array.isArray(scoredEntries) ? scoredEntries.filter(Boolean) : [];
+  if (rawList.length === 0) return null;
+  return rawList.sort((a, b) => getEntryScore(b) - getEntryScore(a))[0] || null;
 }
 
 /**

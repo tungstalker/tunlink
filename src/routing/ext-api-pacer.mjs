@@ -203,6 +203,33 @@ export class ExternalApiAntiBanPacer {
     if (!entry) return;
     entry.strikes = 0;
     entry.cooldownUntil = 0;
+    if (Array.isArray(entry.pendingSlots)) {
+      entry.pendingSlots = [];
+    }
+  }
+
+  recordError(keyId, { status = 500, now } = {}) {
+    const t = this._resolveNow({ now });
+    const entry = this._getEntry(keyId);
+    const st = Number(status) || 500;
+    if (st === 429) {
+      return this.recordRateLimit(keyId, { now: t });
+    }
+    if (st >= 500) {
+      entry.strikes = Math.min(5, entry.strikes + 1);
+      const backoff = Math.min(this._maxCooldownMs, 10_000 * Math.pow(2, Math.max(0, entry.strikes - 1)));
+      entry.cooldownUntil = Math.max(entry.cooldownUntil, t + backoff);
+      return { cooldownUntil: entry.cooldownUntil, strikes: entry.strikes, backoffMs: backoff };
+    }
+    return { cooldownUntil: entry.cooldownUntil, strikes: entry.strikes, backoffMs: 0 };
+  }
+
+  releasePendingSlot(keyId, { now } = {}) {
+    const entry = this._accounts.get(String(keyId || '').trim());
+    if (!entry) return;
+    if (Array.isArray(entry.timestamps) && entry.timestamps.length > 0) {
+      entry.timestamps.pop();
+    }
   }
 
   getTelemetry({ now } = {}) {

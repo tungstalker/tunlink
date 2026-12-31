@@ -13,6 +13,65 @@ import {
 
 export const SHIELD_ACTIVE_GUARDS = Object.freeze(['bind', 'path', 'secret', 'loop']);
 
+const circuitBreakerState = {
+  failures: 0,
+  lastFailureTime: 0,
+  state: 'CLOSED',
+  threshold: 3,
+  cooldownMs: 10000
+};
+
+export function getCircuitBreakerStatus() {
+  return { ...circuitBreakerState };
+}
+
+export function resetCircuitBreaker() {
+  circuitBreakerState.failures = 0;
+  circuitBreakerState.lastFailureTime = 0;
+  circuitBreakerState.state = 'CLOSED';
+}
+
+export async function fetchWithRetryAndCircuitBreaker(url, options = {}, fetchFn = globalThis.fetch) {
+  const now = Date.now();
+  if (circuitBreakerState.state === 'OPEN') {
+    if (now - circuitBreakerState.lastFailureTime > circuitBreakerState.cooldownMs) {
+      circuitBreakerState.state = 'HALF-OPEN';
+    } else {
+      throw new Error('Circuit breaker is OPEN');
+    }
+  }
+
+  const retries = Number(options.retries ?? 2);
+  const backoffMs = Number(options.backoffMs ?? 200);
+
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetchFn(url, options);
+      if (!res.ok && attempt < retries) {
+        throw new Error(`HTTP Error: ${res.status}`);
+      }
+      if (circuitBreakerState.state === 'HALF-OPEN' || circuitBreakerState.state === 'OPEN') {
+        resetCircuitBreaker();
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        const delay = backoffMs * Math.pow(2, attempt);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+  }
+
+  circuitBreakerState.failures += 1;
+  circuitBreakerState.lastFailureTime = Date.now();
+  if (circuitBreakerState.failures >= circuitBreakerState.threshold) {
+    circuitBreakerState.state = 'OPEN';
+  }
+  throw lastErr || new Error('Fetch failed with retries exhausted');
+}
+
 const FILE_URI_RE = /file:\/\/\/[^\s"'<>)\]}]+/gi;
 const REDACT_COUNT_RE = /Redacted\s+(\d+)/i;
 
