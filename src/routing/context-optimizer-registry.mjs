@@ -199,7 +199,11 @@ export class ContextOptimizerRegistry {
       description: 'Không dùng bộ tối ưu context'
     });
     for (const adapter of Array.isArray(initialAdapters) ? initialAdapters : []) {
-      this.register(adapter);
+      try {
+        if (adapter && typeof adapter === 'object') {
+          this.register(adapter);
+        }
+      } catch {}
     }
   }
 
@@ -216,8 +220,18 @@ export class ContextOptimizerRegistry {
   }
 
   get(id) {
+    if (id === undefined || id === null) {
+      throw new Error('Context optimizer registry get() requires a valid provider identifier string.');
+    }
     const clean = normalizeOptimizerProviderId(id, '');
-    return clean ? (this._adapters.get(clean) || null) : null;
+    if (!clean) {
+      throw new Error('Context optimizer registry get() received an empty or invalid provider identifier.');
+    }
+    const adapter = this._adapters.get(clean);
+    if (!adapter) {
+      throw new Error('Unknown context optimizer provider id: ' + String(id));
+    }
+    return adapter;
   }
 
   has(id) {

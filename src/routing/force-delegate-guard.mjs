@@ -182,44 +182,58 @@ const SELF_EVOLVE_DIRECTIVE_RE = /(?:tự\s*tiến\s*hóa\s*(?:toàn\s*diện|li
 const EXPLICIT_STATUS_CHECK_RE = /(?:trạng\s*thái|\bstatus\b|\bxem\b|kiểm\s*tra\s+trạng\s*thái|check\s+status)/i;
 
 export function evaluateForceDelegateGuard(instruction = '', { roster = [], fallbackNode = null } = {}) {
-  const clean = String(instruction || '').trim();
-  if (!clean) return { forceDelegate: false, reason: '', targetNode: null, suggestedSubtasks: [] };
+  try {
+    const clean = String(instruction || '').trim();
+    if (!clean) return { allow: true, forceDelegate: false, reason: '', matchedRule: null, targetNode: null, suggestedSubtasks: [] };
 
-  const isExplanatoryQuestion = EXPLANATORY_QUESTION_RE.test(clean);
-  if (SELF_EVOLVE_DIRECTIVE_RE.test(clean) && !EXPLICIT_STATUS_CHECK_RE.test(clean)) {
-    return { forceDelegate: false, reason: '', targetNode: null, suggestedSubtasks: [] };
+    const isExplanatoryQuestion = EXPLANATORY_QUESTION_RE.test(clean);
+    if (SELF_EVOLVE_DIRECTIVE_RE.test(clean) && !EXPLICIT_STATUS_CHECK_RE.test(clean)) {
+      return { allow: true, forceDelegate: false, reason: '', matchedRule: null, targetNode: null, suggestedSubtasks: [] };
+    }
+
+    const hasExplicitCmd = FORCE_DELEGATE_COMMAND_RE.test(clean);
+    const hasRealInspect = REAL_NODE_INSPECTION_RE.test(clean);
+    const safeRoster = Array.isArray(roster) ? roster.filter(Boolean) : [];
+    const namedNode = matchNamedNode(clean, safeRoster);
+    const hasNamedNodeCheck = Boolean(namedNode && NODE_ACTION_VERB_RE.test(clean) && !isExplanatoryQuestion);
+
+    if (!hasExplicitCmd && !hasRealInspect && !hasNamedNodeCheck) {
+      return { allow: true, forceDelegate: false, reason: '', matchedRule: null, targetNode: null, suggestedSubtasks: [] };
+    }
+
+    const targetNode = resolveTargetNodeFromPrompt(clean, safeRoster, fallbackNode) || { nodeId: 'local', nodeName: 'Local Host', platform: process.platform };
+    const command = deriveDeterministicShellCommand(clean, targetNode);
+    return {
+      allow: true,
+      forceDelegate: true,
+      reason: 'Yêu cầu kiểm tra thực tế/chạy lệnh trên node — bắt buộc mode="delegate" với engine="shell".',
+      matchedRule: 'FORCE_DELEGATE_ANTIFABRICATION',
+      targetNode,
+      suggestedSubtasks: [
+        {
+          id: 'sub-1',
+          type: 'shell_command',
+          title: 'Chạy kiểm tra thực tế trên ' + (targetNode?.nodeName || 'host'),
+          role: 'tester',
+          deps: [],
+          targetNodeId: targetNode?.nodeId || '',
+          engine: 'shell',
+          command,
+          description: 'Thực thi lệnh kiểm tra thực tế theo yêu cầu: ' + command,
+          instruction: command
+        }
+      ]
+    };
+  } catch (err) {
+    return {
+      allow: false,
+      forceDelegate: false,
+      reason: 'Guard evaluation failed: ' + (err?.message || String(err)),
+      matchedRule: 'ERROR',
+      targetNode: null,
+      suggestedSubtasks: []
+    };
   }
-
-  const hasExplicitCmd = FORCE_DELEGATE_COMMAND_RE.test(clean);
-  const hasRealInspect = REAL_NODE_INSPECTION_RE.test(clean);
-  const namedNode = matchNamedNode(clean, roster);
-  const hasNamedNodeCheck = Boolean(namedNode && NODE_ACTION_VERB_RE.test(clean) && !isExplanatoryQuestion);
-
-  if (!hasExplicitCmd && !hasRealInspect && !hasNamedNodeCheck) {
-    return { forceDelegate: false, reason: '', targetNode: null, suggestedSubtasks: [] };
-  }
-
-  const targetNode = resolveTargetNodeFromPrompt(clean, roster, fallbackNode);
-  const command = deriveDeterministicShellCommand(clean, targetNode);
-  return {
-    forceDelegate: true,
-    reason: 'Yêu cầu kiểm tra thực tế/chạy lệnh trên node — bắt buộc mode="delegate" với engine="shell".',
-    targetNode,
-    suggestedSubtasks: [
-      {
-        id: 'sub-1',
-        type: 'shell_command',
-        title: `Chạy kiểm tra thực tế trên ${targetNode?.nodeName || 'host'}`,
-        role: 'tester',
-        deps: [],
-        targetNodeId: targetNode?.nodeId || '',
-        engine: 'shell',
-        command,
-        description: `Thực thi lệnh kiểm tra thực tế theo yêu cầu: ${command}`,
-        instruction: command
-      }
-    ]
-  };
 }
 
 export function countExecutedSubtasks(subtasks = []) {

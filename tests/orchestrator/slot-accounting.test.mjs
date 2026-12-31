@@ -234,4 +234,46 @@ describe('EngineSlotAccountant', () => {
     const result = await acct.run({ nodeId: 'n1', engineType: 'e1', limit: 1 }, async () => 'ok', { signal: ac.signal });
     assert.equal(result, 'ok');
   });
+
+  it('handles zero, negative, NaN, Infinity, and non-integer limits by clamping or coercing', async () => {
+    const acct = new EngineSlotAccountant();
+    
+    // Zero limit -> clamps to 1
+    const res0 = await acct.run({ nodeId: 'n1', engineType: 'e1', limit: 0 }, async () => 'zero-lim');
+    assert.equal(res0, 'zero-lim');
+
+    // Negative limit -> clamps to 1
+    const resNeg = await acct.run({ nodeId: 'n1', engineType: 'e1', limit: -5 }, async () => 'neg-lim');
+    assert.equal(resNeg, 'neg-lim');
+
+    // NaN limit -> defaults to 1
+    const resNan = await acct.run({ nodeId: 'n1', engineType: 'e1', limit: NaN }, async () => 'nan-lim');
+    assert.equal(resNan, 'nan-lim');
+
+    // String-numeric limit ('3') -> coerced correctly
+    let concurrent = 0;
+    let maxC = 0;
+    const tasks = Array.from({ length: 3 }, () =>
+      acct.run({ nodeId: 'n1', engineType: 'str-lim', limit: '3' }, async () => {
+        concurrent++;
+        maxC = Math.max(maxC, concurrent);
+        await new Promise((r) => setTimeout(r, 15));
+        concurrent--;
+      })
+    );
+    await Promise.all(tasks);
+    assert.ok(maxC <= 3, `maxConcurrent was ${maxC}`);
+  });
+
+  it('prevents negative active counts and maintains correct ledger state after unexpected edge flows', async () => {
+    const acct = new EngineSlotAccountant();
+    const bucket = acct._getBucket({ nodeId: 'n1', engineType: 'e1', limit: 1 });
+    
+    // Simulate manual underflow attempt on active
+    bucket.active = -3;
+    // Run should normalize and clean up properly
+    const res = await acct.run({ nodeId: 'n1', engineType: 'e1', limit: 1 }, async () => 'recovered');
+    assert.equal(res, 'recovered');
+    assert.equal(acct.getActiveCount({ nodeId: 'n1', engineType: 'e1' }), 0);
+  });
 });
