@@ -614,7 +614,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.405';
+let APP_VERSION = '5.25.406';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -15267,6 +15267,10 @@ async function handleRequestInner(req, res) {
       pathname === '/api/topology' ||
       pathname.startsWith('/api/topology/') ||
       pathname.startsWith('/api/routing/') ||
+      pathname.startsWith('/api/evolution/') ||
+      pathname.startsWith('/api/daily-tasks/') ||
+      pathname === '/api/custom-modules' ||
+      pathname.startsWith('/api/custom-modules/') ||
       (req.method === 'DELETE' && pathname.startsWith('/api/files/'))
     ) {
       const isLocalCompanionRoute = isLocalRequest(req) && pathname.startsWith('/api/studio/companions/');

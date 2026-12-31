@@ -483,3 +483,11 @@ test('Mac Mini Splash 35B scores above ubuntu24 Ollama 3B and self-evolve direct
   const statusGuard = evaluateForceDelegateGuard('Kiểm tra thực tế trạng thái tự tối ưu và các Daily Task đang chạy trên cụm', { roster: [mac, ub24] });
   assert.equal(statusGuard.forceDelegate, true);
 });
+
+test('server.mjs auth route gate whitelists /api/evolution/, /api/daily-tasks/, and /api/custom-modules', () => {
+  const src = fs.readFileSync(path.join(process.cwd(), 'src', 'server.mjs'), 'utf8');
+  assert.ok(src.includes("pathname.startsWith('/api/evolution/')"), 'missing /api/evolution/ in auth route gate');
+  assert.ok(src.includes("pathname.startsWith('/api/daily-tasks/')"), 'missing /api/daily-tasks/ in auth route gate');
+  assert.ok(src.includes("pathname === '/api/custom-modules'"), 'missing /api/custom-modules in auth route gate');
+  assert.ok(src.includes("pathname.startsWith('/api/custom-modules/')"), 'missing /api/custom-modules/ in auth route gate');
+});
