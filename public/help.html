@@ -19,11 +19,11 @@
   </header>
   <main class="hp-main">
     <nav class="hp-tabs" role="tablist">
-      <button type="button" class="hp-tab active" data-hp-tab="pending" role="tab" aria-selected="true" aria-controls="hp-list">🟠 Đang cần hỗ trợ <span class="hp-count" id="hp-count-pending">0</span></button>
-      <button type="button" class="hp-tab" data-hp-tab="done" role="tab" aria-selected="false" aria-controls="hp-list">✅ Đã hoàn thành <span class="hp-count" id="hp-count-done">0</span></button>
+      <button type="button" id="btn-hp-tab-pending" class="hp-tab active" data-hp-tab="pending" role="tab" aria-selected="true" aria-controls="hp-list" data-state="idle" aria-disabled="false">🟠 Đang cần hỗ trợ <span class="hp-count" id="hp-count-pending">0</span></button>
+      <button type="button" id="btn-hp-tab-done" class="hp-tab" data-hp-tab="done" role="tab" aria-selected="false" aria-controls="hp-list" data-state="idle" aria-disabled="false">✅ Đã hoàn thành <span class="hp-count" id="hp-count-done">0</span></button>
     </nav>
-    <div id="hp-toast" class="hp-toast hidden"></div>
-    <section id="hp-list" class="hp-list"></section>
+    <div id="hp-toast" class="hp-toast hidden" role="status" aria-live="polite"></div>
+    <section id="hp-list" class="hp-list" data-state="idle" aria-busy="false"></section>
   </main>
   <div id="hp-arch-auth-modal" class="hidden" role="dialog" aria-modal="true" style="position:fixed;inset:0;z-index:99998;display:flex;align-items:center;justify-content:center;background:rgba(2,6,23,0.72);backdrop-filter:blur(4px);padding:16px;">
     <div style="width:100%;max-width:410px;background:#0f172a;border:1px solid rgba(56,189,248,0.4);border-radius:14px;padding:18px;">

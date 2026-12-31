@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { isProjectResolvableTask, resolveTargetProjectForPrompt } from '../../src/routing/smart-project-resolver.mjs';
+
+test('isProjectResolvableTask handles valid and invalid inputs', () => {
+  assert.equal(isProjectResolvableTask('tạo ảnh chân dung 4k'), true);
+  assert.equal(isProjectResolvableTask('sửa code trang web giùm mình'), true);
+  assert.equal(isProjectResolvableTask('df -h'), false);
+  assert.equal(isProjectResolvableTask(''), false);
+  assert.equal(isProjectResolvableTask(null), false);
+  assert.equal(isProjectResolvableTask(12345), false);
+});
+
+test('resolveTargetProjectForPrompt handles non-string and empty prompts safely', () => {
+  const fixtureProjects = [
+    { slug: 'shop-online', name: 'Shop Online', keywords: ['shop', 'ban hang'] },
+    { slug: 'blog-tech', name: 'Blog Tech', keywords: ['blog', 'code'] }
+  ];
+
+  const res1 = resolveTargetProjectForPrompt({ prompt: null, projects: fixtureProjects, workspaceRoot: '/tmp/ws' });
+  assert.equal(res1.status, 'quick_media');
+
+  const res2 = resolveTargetProjectForPrompt({ prompt: '   ', projects: fixtureProjects, workspaceRoot: '/tmp/ws' });
+  assert.equal(res2.status, 'quick_media');
+
+  const res3 = resolveTargetProjectForPrompt({ prompt: 999, projects: [], workspaceRoot: '/tmp/ws' });
+  assert.equal(res3.status, 'quick_media');
+});
+
+test('resolveTargetProjectForPrompt correctly matches happy path project', () => {
+  const fixtureProjects = [
+    { slug: 'shop-online', name: 'Shop Online', keywords: ['shop', 'ban hang'] },
+    { slug: 'blog-tech', name: 'Blog Tech', keywords: ['blog', 'code'] }
+  ];
+
+  const res = resolveTargetProjectForPrompt({
+    prompt: 'tạo ảnh sản phẩm cho shop-online',
+    projects: fixtureProjects,
+    workspaceRoot: '/tmp/ws',
+    explicitProjectSlug: 'shop-online'
+  });
+
+  assert.equal(res.status, 'matched');
+  assert.equal(res.project.slug, 'shop-online');
+  assert.ok(res.targetDir.includes('shop-online'));
+});
+
+test('resolveTargetProjectForPrompt handles no-match fallback behavior', () => {
+  const fixtureProjects = [
+    { slug: 'shop-online', name: 'Shop Online', keywords: ['shop', 'ban hang'] }
+  ];
+
+  const res = resolveTargetProjectForPrompt({
+    prompt: 'hát một bài ca dao',
+    projects: fixtureProjects,
+    workspaceRoot: '/tmp/ws'
+  });
+
+  assert.equal(res.status, 'quick_media');
+  assert.equal(res.project, null);
+});

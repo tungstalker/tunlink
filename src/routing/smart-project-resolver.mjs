@@ -24,7 +24,15 @@ const STOP_WORDS = new Set([
 ]);
 
 function normalizeText(raw = '') {
-  return String(raw || '')
+  if (typeof raw !== 'string') {
+    if (raw === null || raw === undefined) return '';
+    try {
+      raw = String(raw);
+    } catch {
+      return '';
+    }
+  }
+  return raw
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/gi, 'd')
@@ -99,7 +107,8 @@ export function resolveTargetProjectForPrompt({
   workspaceRoot = '',
   mediaKind = 'image'
 } = {}) {
-  const safeProjects = Array.isArray(projects) ? projects.filter((p) => p && p.slug) : [];
+  const safePrompt = typeof prompt === 'string' ? prompt : (prompt != null ? String(prompt) : '');
+  const safeProjects = Array.isArray(projects) ? projects.filter((p) => p && (p.slug || p.name)) : [];
 
   if (quickMediaOverride || explicitProjectSlug === '__quick_media__' || explicitProjectSlug === '_quick-media') {
     return {
