@@ -16005,7 +16005,7 @@ function renderWatchdog() {
 
   // Render Self + Peer Nodes health & 1-click rescue actions
   const nodesEl = document.getElementById('wd-nodes-list');
-  if (nodesEl) {
+  if (nodesEl && shouldPaintDash) {
     const selfNode = (meshData?.nodes || []).find((n) => n.isSelf);
     const rows = [];
     if (selfNode) {
@@ -16350,6 +16350,24 @@ function buildDashboardMatrixView(mat) {
   return { running, errored, ready, orderedFlows };
 }
 
+let lastDashMatrixFp = '';
+let lastSideMatrixFp = '';
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    document.documentElement?.classList?.toggle('is-tab-hidden', Boolean(document.hidden));
+  });
+}
+
+function buildMatrixRenderFingerprint(view, mat) {
+  return JSON.stringify({
+    r: (view.running || []).map((n) => [n.nodeId, n.state, Math.round((n.durationMs || 0) / 1000), n.taskTitle, n.taskModelShort, Math.round(n.tok_per_sec || 0)]),
+    e: (view.errored || []).map((n) => n.nodeId),
+    d: (view.ready || []).map((n) => [n.nodeId, n.hostSensor?.host_state || n.host_state || '', n.taskModelShort, Math.round(n.avg_tok_per_sec || 0), n.agy_status?.running ? 1 : (n.agy_status?.installed ? 2 : 0)]),
+    f: (view.orderedFlows || []).slice(0, 10).map((f) => [f.id, f.status, Math.round((f.liveDurationMs || f.durationMs || 0) / 1000), f.fromNodeName, f.toNodeName, f.model || '']),
+    a: (Array.isArray(mat?.agy_activities) ? mat.agy_activities : []).slice(0, 4).map((a) => [a.node_id, a.peer_node_id, a.phase, a.task_label || ''])
+  });
+}
+
 function renderAiMatrix(mat) {
   if (!mat) return;
   const pill = document.getElementById('matrix-live-pill');
@@ -16359,8 +16377,15 @@ function renderAiMatrix(mat) {
 
   const view = buildDashboardMatrixView(mat);
   const activeNodes = [...view.running, ...view.errored];
+  const dashFp = buildMatrixRenderFingerprint(view, mat);
+  const dashVisible = Boolean(nodesEl && nodesEl.offsetParent !== null);
+  if (!dashVisible) {
+    lastDashMatrixFp = '';
+  }
+  const shouldPaintDash = dashVisible && dashFp !== lastDashMatrixFp;
+  if (shouldPaintDash) lastDashMatrixFp = dashFp;
 
-  if (pill) {
+  if (pill && (shouldPaintDash || !dashVisible)) {
     if (view.running.length > 0) {
       pill.textContent = `⚡ ${view.running.length} máy đang chạy`;
       pill.className = 'pill pill-busy';
@@ -16373,7 +16398,7 @@ function renderAiMatrix(mat) {
     }
   }
 
-  if (nodesEl) {
+  if (nodesEl && shouldPaintDash) {
     if (activeNodes.length === 0 && view.ready.length === 0) {
       nodesEl.innerHTML = '<p class="muted small-text">⚪ Chưa có máy nào đang trực tuyến.</p>';
     } else {
@@ -16428,10 +16453,10 @@ function renderAiMatrix(mat) {
   }
 
   const flows = view.orderedFlows;
-  if (countEl) {
+  if (countEl && (shouldPaintDash || !dashVisible)) {
     countEl.textContent = `${view.running.length} máy chạy • ${flows.length} luồng`;
   }
-  if (flowsEl) {
+  if (flowsEl && shouldPaintDash) {
     if (flows.length === 0) {
       flowsEl.innerHTML = '<p class="muted small-text">Chưa có luồng hoạt động nào. Khi anh giao lệnh cho AI, toàn bộ đường đi dữ liệu sẽ hiện trực tiếp tại đây!</p>';
     } else {
@@ -16469,6 +16494,9 @@ function renderAiMatrix(mat) {
   if (mat.activeCount > 0 && !matrixFastTimer) {
     matrixFastTimer = setInterval(async () => {
       if (document.hidden) return;
+      const dEl = document.getElementById('ai-matrix-nodes');
+      const sEl = document.getElementById('side-matrix-nodes');
+      if ((!dEl || dEl.offsetParent === null) && (!sEl || sEl.offsetParent === null)) return;
       try {
         const res = await fetch('/api/matrix');
         if (!res.ok) return;
@@ -16492,6 +16520,14 @@ function renderSideAiMatrix(mat) {
   const countEl = document.getElementById('side-matrix-flow-count');
 
   const view = buildDashboardMatrixView(mat);
+  const sideVisible = Boolean(nodesEl && nodesEl.offsetParent !== null);
+  const sideFp = buildMatrixRenderFingerprint(view, mat);
+  if (!sideVisible) {
+    lastSideMatrixFp = '';
+    return;
+  }
+  if (sideFp === lastSideMatrixFp) return;
+  lastSideMatrixFp = sideFp;
   const helpers = window.TunLinkTopoHelpers;
   const displayNameOf = (n) => (n?.display_name || n?.nodeName || n?.hostname || n?.nodeId || '-');
   const dotColorOf = (n) => {
@@ -16516,7 +16552,7 @@ function renderSideAiMatrix(mat) {
   const runningEdges = helpers && typeof helpers.dedupeRunningMatrixFlows === 'function'
     ? helpers.dedupeRunningMatrixFlows(rawRunningEdges)
     : rawRunningEdges.map((f) => ({ ...f, count: 1, maxDurationMs: f.liveDurationMs || f.durationMs || 0 }));
-  if (nodesEl) {
+  if (nodesEl && shouldPaintDash) {
     const parts = [];
     parts.push(`<div class="side-matrix-sec-title">Đang chạy (${rawRunningEdges.length})</div>`);
     if (runningEdges.length === 0 && view.errored.length === 0) {

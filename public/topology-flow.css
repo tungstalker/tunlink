@@ -326,23 +326,51 @@ html[data-theme="light"] .topo-edge-idle {
   margin-left: 4px;
 }
 
+.topo-btn-lite.active {
+  background: rgba(16, 185, 129, 0.22) !important;
+  border-color: rgba(52, 211, 153, 0.65) !important;
+  color: #6ee7b7 !important;
+}
+
+html[data-theme="light"] .topo-btn-lite.active {
+  background: rgba(5, 150, 105, 0.14) !important;
+  border-color: rgba(5, 150, 105, 0.55) !important;
+  color: #047857 !important;
+}
+
 .topo-edge-pulse {
   fill: none;
   stroke: #ffffff;
   stroke-width: 2;
   stroke-linecap: round;
   stroke-dasharray: 10 24;
-  will-change: stroke-dashoffset;
-  animation: topoDashOutbound 0.95s linear infinite;
-}
-
-.topo-edge-group[data-direction="inbound"] .topo-edge-pulse {
-  animation-name: topoDashInbound;
 }
 
 .topo-stage.is-tab-hidden .topo-edge-pulse,
-.topo-stage.is-tab-hidden .topo-edge-core {
+.topo-stage.is-tab-hidden .topo-edge-core,
+.topo-stage.is-tab-hidden .topo-status-dot.hot,
+.topo-stage.is-tab-hidden .topo-edge-group.is-focused .topo-edge-idle,
+.topo-stage.is-paused .topo-edge-pulse,
+.topo-stage.is-paused .topo-edge-core,
+.topo-stage.is-paused .topo-status-dot.hot,
+.topo-stage.is-paused .topo-edge-group.is-focused .topo-edge-idle,
+.topo-stage.is-lite-mode .topo-status-dot.hot,
+.topo-stage.is-lite-mode .topo-edge-group.is-focused .topo-edge-idle {
+  animation: none !important;
   animation-play-state: paused !important;
+}
+
+.topo-stage.is-lite-mode .topo-edge-pulse,
+.topo-stage.is-lite-mode .topo-edge-halo {
+  display: none !important;
+}
+
+.topo-stage.is-lite-mode .topo-node,
+.topo-stage.is-lite-mode .topo-node.is-electric,
+.topo-stage.is-lite-mode .topo-node-hub,
+.topo-stage.is-lite-mode .topo-status-dot {
+  box-shadow: none !important;
+  transition: none !important;
 }
 
 @keyframes topoDashOutbound {
@@ -615,9 +643,9 @@ html[data-theme="light"] .topo-edge-label {
   background: rgba(20, 26, 40, 0.94);
   border: 1.5px solid rgba(148, 163, 184, 0.24);
   color: #f1f5f9;
-  box-shadow: 0 8px 22px rgba(2, 6, 23, 0.45);
+  box-shadow: 0 4px 12px rgba(2, 6, 23, 0.35);
   cursor: grab;
-  transition: box-shadow 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
+  transition: border-color 0.14s ease, opacity 0.14s ease;
   z-index: 8;
 }
 
@@ -625,7 +653,7 @@ html[data-theme="light"] .topo-node {
   background: rgba(255, 255, 255, 0.96);
   border-color: rgba(15, 23, 42, 0.14);
   color: #0f172a;
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.1);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
 }
 
 .topo-node:hover {
@@ -640,8 +668,7 @@ html[data-theme="light"] .topo-node {
 }
 
 .topo-node.is-offline {
-  opacity: 0.54;
-  filter: grayscale(0.35);
+  opacity: 0.52;
 }
 
 .topo-node.is-selected {
@@ -655,14 +682,13 @@ html[data-theme="light"] .topo-node {
   overflow: visible !important;
 }
 .topo-node.is-dimmed {
-  opacity: 0.22 !important;
-  filter: grayscale(0.45);
-  transition: opacity 0.16s ease, filter 0.16s ease;
+  opacity: 0.24 !important;
+  transition: opacity 0.14s ease;
 }
 .topo-node.is-focused {
   opacity: 1 !important;
   border-color: rgba(34, 211, 238, 0.95) !important;
-  box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.45), 0 0 24px rgba(34, 211, 238, 0.32), 0 12px 28px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.45);
   z-index: 28;
 }
 .topo-edge-group.is-dimmed,
@@ -697,39 +723,39 @@ html[data-theme="light"] .topo-node {
   min-width: 196px;
   border-color: rgba(251, 191, 36, 0.75);
   background: linear-gradient(155deg, rgba(45, 36, 18, 0.95), rgba(20, 26, 40, 0.96));
-  box-shadow: 0 0 26px rgba(245, 158, 11, 0.34), 0 8px 24px rgba(2, 6, 23, 0.5);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.36), 0 6px 16px rgba(2, 6, 23, 0.38);
 }
 
 html[data-theme="light"] .topo-node-hub {
   background: linear-gradient(155deg, #fffbeb, #ffffff);
   border-color: rgba(217, 119, 6, 0.72);
-  box-shadow: 0 0 22px rgba(245, 158, 11, 0.22), 0 8px 20px rgba(15, 23, 42, 0.1);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.28), 0 4px 12px rgba(15, 23, 42, 0.08);
 }
 
-/* Active Electric Glow Variants */
+/* Active Electric Ring Variants (lightweight single-ring, zero heavy blur glow) */
 .topo-node.is-electric.tone-amber {
   border-color: rgba(251, 191, 36, 0.92);
-  box-shadow: 0 0 24px rgba(245, 158, 11, 0.42), 0 0 0 1px rgba(251, 191, 36, 0.35);
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.34);
 }
 .topo-node.is-electric.tone-cyan {
   border-color: rgba(34, 211, 238, 0.9);
-  box-shadow: 0 0 22px rgba(6, 182, 212, 0.38), 0 0 0 1px rgba(34, 211, 238, 0.32);
+  box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.32);
 }
 .topo-node.is-electric.tone-emerald {
   border-color: rgba(52, 211, 153, 0.9);
-  box-shadow: 0 0 22px rgba(16, 185, 129, 0.38), 0 0 0 1px rgba(52, 211, 153, 0.32);
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.32);
 }
 .topo-node.is-electric.tone-teal {
   border-color: rgba(45, 212, 191, 0.9);
-  box-shadow: 0 0 22px rgba(13, 148, 136, 0.38), 0 0 0 1px rgba(45, 212, 191, 0.32);
+  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.32);
 }
 .topo-node.is-electric.tone-purple {
   border-color: rgba(167, 139, 250, 0.92);
-  box-shadow: 0 0 22px rgba(139, 92, 246, 0.4), 0 0 0 1px rgba(167, 139, 250, 0.34);
+  box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.34);
 }
 .topo-node.is-electric.tone-blue {
   border-color: rgba(96, 165, 250, 0.92);
-  box-shadow: 0 0 22px rgba(59, 130, 246, 0.4), 0 0 0 1px rgba(96, 165, 250, 0.34);
+  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.34);
 }
 
 /* Compact Local LLM / Active CLI / API / Web / Software Satellite Chip */
@@ -821,13 +847,13 @@ html[data-theme="light"] .topo-node-hub {
 
 .topo-status-dot.on {
   background: #22c55e;
-  box-shadow: 0 0 8px #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.25);
 }
 
 .topo-status-dot.hot {
   background: #38bdf8;
-  box-shadow: 0 0 10px #38bdf8;
-  animation: topoDotPulse 1.2s infinite;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.3);
+  animation: topoDotPulse 1.4s infinite;
 }
 
 @keyframes topoDotPulse {
@@ -897,13 +923,12 @@ html[data-theme="light"] .topo-sub-pill.is-configured {
   bottom: 12px;
   z-index: 25;
   width: min(370px, calc(100% - 24px));
-  background: rgba(15, 23, 42, 0.95);
+  background: rgba(15, 23, 42, 0.97);
   border: 1px solid rgba(96, 165, 250, 0.45);
   border-radius: 13px;
   padding: 11px 13px;
   color: #f1f5f9;
-  box-shadow: 0 14px 32px rgba(2, 6, 23, 0.65);
-  backdrop-filter: blur(12px);
+  box-shadow: 0 8px 20px rgba(2, 6, 23, 0.45);
   display: flex;
   flex-direction: column;
   gap: 7px;

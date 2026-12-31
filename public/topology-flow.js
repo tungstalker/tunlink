@@ -4,6 +4,10 @@
   const STORAGE_POS_KEY = 'tunlink_topo_pos_v6';
   const STORAGE_THEME_KEY = 'tunlink_topo_theme_v1';
   const STORAGE_HEIGHT_KEY = 'tunlink_topo_height_v1';
+  const STORAGE_LITE_KEY = 'tunlink_topo_lite_v1';
+  const UPDATE_THROTTLE_MS = 300;
+  const TARGET_ANIM_FPS = 25;
+  const FRAME_INTERVAL_MS = Math.round(1000 / TARGET_ANIM_FPS);
   const DEFAULT_STAGE_H = 460;
   const MIN_STAGE_H = 280;
   const MAX_STAGE_H = 980;
@@ -47,6 +51,7 @@
     edgeEls: new Map(),
     customPos: loadSavedPositions(),
     theme: loadSavedTheme(),
+    liteMode: loadSavedLiteMode(),
     transform: { x: 24, y: 18, scale: 0.76 },
     selectedNodeId: '',
     hoverNodeId: '',
@@ -63,6 +68,13 @@
     lastBoltTick: 0,
     lastVisibleCheck: 0,
     onScreen: true,
+    pendingRender: false,
+    updateThrottleTimer: null,
+    lastRenderAt: 0,
+    dashOffset: 0,
+    lastAnimFrameAt: 0,
+    intersectionObserver: null,
+    demoSparkTimer: null,
     rafId: null,
     autoFittedOnce: false
   };
@@ -106,6 +118,57 @@
     try {
       localStorage.setItem(STORAGE_THEME_KEY, state.theme);
     } catch {}
+  }
+
+  function loadSavedLiteMode() {
+    try {
+      return localStorage.getItem(STORAGE_LITE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function saveLiteMode() {
+    try {
+      localStorage.setItem(STORAGE_LITE_KEY, state.liteMode ? '1' : '0');
+    } catch {}
+  }
+
+  function syncLiteModeUi() {
+    const stage = document.getElementById('topo-stage');
+    const card = document.getElementById('home-topology-card');
+    const btn = document.getElementById('btn-topo-lite');
+    if (stage) stage.classList.toggle('is-lite-mode', Boolean(state.liteMode));
+    if (card) card.classList.toggle('is-lite-mode', Boolean(state.liteMode));
+    if (document.documentElement) {
+      document.documentElement.dataset.topoLite = state.liteMode ? '1' : '0';
+    }
+    if (btn) {
+      btn.classList.toggle('active', Boolean(state.liteMode));
+      btn.setAttribute('aria-pressed', state.liteMode ? 'true' : 'false');
+      btn.textContent = state.liteMode ? '⚡ Nhẹ: BẬT' : '⚡ Chế độ Nhẹ';
+    }
+  }
+
+  function setLiteMode(enabled) {
+    state.liteMode = Boolean(enabled);
+    saveLiteMode();
+    syncLiteModeUi();
+    if (state.liteMode) {
+      stopAnimationLoop();
+      stopHoverTick();
+    }
+    refreshGraphFromState(true);
+    ensureAnimationLoop();
+    return state.liteMode;
+  }
+
+  function toggleLiteMode() {
+    return setLiteMode(!state.liteMode);
+  }
+
+  function isLiteMode() {
+    return Boolean(state.liteMode);
   }
 
   function getSvgIcon(kind) {
@@ -1532,15 +1595,16 @@
     if (!svgIdle || !nodesLayer) return;
 
     syncThemeUi();
+    syncLiteModeUi();
     const themeMeta = THEME_META[state.theme] || THEME_META.electric;
     const electricEdgesCount = state.edges.filter((e) => e.electric).length;
     if (summaryPill) {
       const demo = Date.now() < state.demoSparkUntil;
       summaryPill.textContent = demo
-        ? themeMeta.demoPill
+        ? (state.liteMode ? '⚡ Chế độ Nhẹ (tĩnh)' : themeMeta.demoPill)
         : electricEdgesCount > 0
-        ? themeMeta.activePill(electricEdgesCount)
-        : '🟢 Sẵn sàng • Kéo thả & Zoom';
+        ? (state.liteMode ? `⚡ ${electricEdgesCount} luồng (Nhẹ)` : themeMeta.activePill(electricEdgesCount))
+        : (state.liteMode ? '🟢 Sẵn sàng • Chế độ Nhẹ' : '🟢 Sẵn sàng • Kéo thả & Zoom');
       summaryPill.className = `pill ${electricEdgesCount > 0 || demo ? 'pill-busy' : 'pill-ok'}`;
     }
 
@@ -1622,11 +1686,13 @@
           rec.idlePath = idlePath;
         }
       } else {
-        const haloPath = document.createElementNS(SVG_NS, 'path');
-        haloPath.setAttribute('class', 'topo-edge-halo');
-        haloPath.setAttribute('d', pts.d);
-        edgeGroup.appendChild(haloPath);
-        rec.haloPath = haloPath;
+        if (!state.liteMode) {
+          const haloPath = document.createElementNS(SVG_NS, 'path');
+          haloPath.setAttribute('class', 'topo-edge-halo');
+          haloPath.setAttribute('d', pts.d);
+          edgeGroup.appendChild(haloPath);
+          rec.haloPath = haloPath;
+        }
 
         const corePath = document.createElementNS(SVG_NS, 'path');
         corePath.setAttribute('class', 'topo-edge-core');
@@ -1635,11 +1701,13 @@
         edgeGroup.appendChild(corePath);
         rec.corePath = corePath;
 
-        const pulsePath = document.createElementNS(SVG_NS, 'path');
-        pulsePath.setAttribute('class', 'topo-edge-pulse');
-        pulsePath.setAttribute('d', pts.d);
-        edgeGroup.appendChild(pulsePath);
-        rec.pulsePath = pulsePath;
+        if (!state.liteMode) {
+          const pulsePath = document.createElementNS(SVG_NS, 'path');
+          pulsePath.setAttribute('class', 'topo-edge-pulse');
+          pulsePath.setAttribute('d', pts.d);
+          edgeGroup.appendChild(pulsePath);
+          rec.pulsePath = pulsePath;
+        }
       }
 
       if (edge.label) {
@@ -2383,30 +2451,113 @@
     return r.width > 80 && r.height > 60;
   }
 
+  function isTopologyVisible() {
+    return document.visibilityState === 'visible' && Boolean(state.onScreen) && isStageVisible();
+  }
+
+  function stopAnimationLoop() {
+    if (state.rafId !== null) {
+      cancelAnimationFrame(state.rafId);
+      state.rafId = null;
+    }
+  }
+
+  function tickElectricEdges(ts) {
+    state.rafId = null;
+    if (!isTopologyVisible() || state.liteMode) {
+      return;
+    }
+    const activePulses = [];
+    state.edgeEls.forEach((rec) => {
+      if (rec?.edge?.electric && rec.pulsePath) activePulses.push(rec);
+    });
+    if (activePulses.length === 0) {
+      return;
+    }
+    const nowTs = Number(ts) || performance.now();
+    if (nowTs - state.lastAnimFrameAt >= FRAME_INTERVAL_MS) {
+      state.lastAnimFrameAt = nowTs;
+      state.dashOffset = (state.dashOffset + 1.4) % 34;
+      const outOff = (34 - state.dashOffset).toFixed(1);
+      const inOff = state.dashOffset.toFixed(1);
+      for (const rec of activePulses) {
+        rec.pulsePath.setAttribute('stroke-dashoffset', rec.edge.direction === 'inbound' ? inOff : outOff);
+      }
+    }
+    state.rafId = requestAnimationFrame(tickElectricEdges);
+  }
+
   function ensureAnimationLoop() {
     const stage = document.getElementById('topo-stage');
-    const visible = document.visibilityState === 'visible';
-    if (stage) stage.classList.toggle('is-tab-hidden', !visible);
-    if (!visible) stopHoverTick();
+    const tabVisible = document.visibilityState === 'visible';
+    const paused = !tabVisible || !state.onScreen;
+    if (stage) {
+      stage.classList.toggle('is-tab-hidden', !tabVisible);
+      stage.classList.toggle('is-paused', paused);
+    }
+    if (document.documentElement) {
+      document.documentElement.classList.toggle('is-tab-hidden', !tabVisible);
+    }
+    if (paused) {
+      stopHoverTick();
+      stopAnimationLoop();
+      return;
+    }
     if (state.demoSparkUntil > 0 && Date.now() >= state.demoSparkUntil) {
       state.demoSparkUntil = 0;
+      if (state.demoSparkTimer) {
+        clearTimeout(state.demoSparkTimer);
+        state.demoSparkTimer = null;
+      }
       refreshGraphFromState();
-    } else if (state.demoSparkUntil > 0) {
+      return;
+    } else if (state.demoSparkUntil > 0 && !state.demoSparkTimer) {
       const delay = Math.max(200, state.demoSparkUntil - Date.now());
-      setTimeout(() => {
+      state.demoSparkTimer = setTimeout(() => {
+        state.demoSparkTimer = null;
         if (state.demoSparkUntil > 0 && Date.now() >= state.demoSparkUntil) {
           state.demoSparkUntil = 0;
           refreshGraphFromState();
         }
       }, delay);
     }
+    const activeEdges = state.edges.filter((e) => e.electric).length;
+    if (state.liteMode || activeEdges === 0 || !isStageVisible()) {
+      stopAnimationLoop();
+      return;
+    }
+    if (state.rafId === null) {
+      state.lastAnimFrameAt = 0;
+      state.rafId = requestAnimationFrame(tickElectricEdges);
+    }
+  }
+
+  function setupVisibilityObserver() {
+    if (state.intersectionObserver || typeof IntersectionObserver !== 'function') return;
+    const target = document.getElementById('home-topology-card') || document.getElementById('topo-stage');
+    if (!target) return;
+    state.intersectionObserver = new IntersectionObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const nextOnScreen = Boolean(entry.isIntersecting && entry.intersectionRatio > 0);
+      if (nextOnScreen === state.onScreen) return;
+      state.onScreen = nextOnScreen;
+      if (nextOnScreen && state.pendingRender) {
+        refreshGraphFromState();
+      } else {
+        ensureAnimationLoop();
+      }
+    }, { threshold: [0, 0.01] });
+    state.intersectionObserver.observe(target);
   }
 
   document.addEventListener('visibilitychange', () => {
-    const stage = document.getElementById('topo-stage');
     const visible = document.visibilityState === 'visible';
-    if (stage) stage.classList.toggle('is-tab-hidden', !visible);
-    if (!visible) stopHoverTick();
+    if (visible && state.pendingRender && state.onScreen) {
+      refreshGraphFromState();
+      return;
+    }
+    ensureAnimationLoop();
   });
 
   function fitView() {
@@ -2481,9 +2632,17 @@
 
   function refreshGraphFromState(forceRender = false) {
     if (state.dragNode || state.panState || state.pinchState) return;
+    if (!forceRender && (document.visibilityState !== 'visible' || !state.onScreen)) {
+      state.pendingRender = true;
+      stopAnimationLoop();
+      return;
+    }
+    state.pendingRender = false;
+    state.lastRenderAt = Date.now();
     const model = buildGraphModel();
     const renderKey = JSON.stringify({
       theme: state.theme,
+      lite: state.liteMode,
       n: model.nodes.map((x) => [
         x.id,
         x.title,
@@ -2517,15 +2676,34 @@
       state.autoFittedOnce = true;
       requestAnimationFrame(fitView);
     }
+    ensureAnimationLoop();
   }
 
   function update(meshData, liveMatrix) {
     if (meshData) state.meshData = meshData;
     if (liveMatrix) state.liveMatrix = liveMatrix;
-    refreshGraphFromState();
-    if (state.hoverTip?.nodeId) {
-      showHoverTip(state.hoverTip.nodeId, state.hoverTip.clientX, state.hoverTip.clientY);
+    if (document.visibilityState !== 'visible' || !state.onScreen) {
+      state.pendingRender = true;
+      stopAnimationLoop();
+      return;
     }
+    const elapsed = Date.now() - state.lastRenderAt;
+    if (elapsed >= UPDATE_THROTTLE_MS && !state.updateThrottleTimer) {
+      refreshGraphFromState();
+      if (state.hoverTip?.nodeId) {
+        showHoverTip(state.hoverTip.nodeId, state.hoverTip.clientX, state.hoverTip.clientY);
+      }
+      return;
+    }
+    if (state.updateThrottleTimer) return;
+    const waitMs = Math.max(40, UPDATE_THROTTLE_MS - Math.max(0, elapsed));
+    state.updateThrottleTimer = setTimeout(() => {
+      state.updateThrottleTimer = null;
+      refreshGraphFromState();
+      if (state.hoverTip?.nodeId && isTopologyVisible()) {
+        showHoverTip(state.hoverTip.nodeId, state.hoverTip.clientX, state.hoverTip.clientY);
+      }
+    }, waitMs);
   }
 
   function bindStageInteractions() {
@@ -2790,6 +2968,10 @@
         triggerDemoSpark();
         return;
       }
+      if (e.target.closest('#btn-topo-lite')) {
+        toggleLiteMode();
+        return;
+      }
       if (e.target.closest('#btn-topo-expand')) {
         const card = document.getElementById('home-topology-card');
         if (!card) return;
@@ -2923,10 +3105,21 @@
       }
     });
 
-    document.addEventListener('visibilitychange', () => ensureAnimationLoop());
     window.addEventListener('resize', () => {
       if (state.autoFittedOnce) fitView();
     });
+  }
+
+  function getPerfState() {
+    return {
+      liteMode: Boolean(state.liteMode),
+      onScreen: Boolean(state.onScreen),
+      rafActive: state.rafId !== null,
+      targetFps: TARGET_ANIM_FPS,
+      throttleMs: UPDATE_THROTTLE_MS,
+      activeEdges: state.edges.filter((e) => e.electric).length,
+      pendingRender: Boolean(state.pendingRender)
+    };
   }
 
   window.TunLinkTopology = {
@@ -2935,12 +3128,18 @@
     resetLayout,
     triggerDemoSpark,
     setTheme,
-    ensureAnimationLoop
+    ensureAnimationLoop,
+    isLiteMode,
+    setLiteMode,
+    toggleLiteMode,
+    getPerfState
   };
 
   function boot() {
     applySavedStageHeight();
     syncThemeUi();
+    syncLiteModeUi();
+    setupVisibilityObserver();
     bindStageInteractions();
     bindResizeHandle();
     bindToolbarAndInspector();
