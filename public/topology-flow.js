@@ -1269,12 +1269,12 @@
       stage.dataset.topoTheme = 'electric';
       stage.classList.toggle('is-tab-hidden', document.visibilityState !== 'visible');
     }
-    const themeBtn = document.getElementById('btn-topo-theme');
+    const themeBtn = document.getElementById('btn-topo-theme') || document.getElementById('topo-theme-btn');
     if (themeBtn) {
       themeBtn.textContent = meta.btn;
       themeBtn.setAttribute('data-theme-mode', 'electric');
     }
-    const sparkBtn = document.getElementById('btn-topo-spark');
+    const sparkBtn = document.getElementById('btn-topo-spark') || document.getElementById('topo-spark-btn');
     if (sparkBtn) sparkBtn.textContent = meta.sparkBtn;
   }
 

@@ -310,6 +310,54 @@
     }
   }
 
+  function safeGetElement(id) {
+    const el = document.getElementById(id);
+    if (!el) {
+      console.warn(`[products] Missing DOM element: #${id}`);
+    }
+    return el;
+  }
+
+  function wireEasyChatMenuButton() {
+    const btn = safeGetElement('btn-easy-chat-menu');
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      const menu = safeGetElement('easy-chat-menu-dropdown');
+      if (menu) {
+        menu.classList.toggle('hidden');
+        btn.setAttribute('aria-expanded', menu.classList.contains('hidden') ? 'false' : 'true');
+      }
+    });
+  }
+
+  function ensureStudioChatPending() {
+    let el = safeGetElement('studio-chat-pending');
+    if (!el) {
+      const container = safeGetElement('studio-chat-container');
+      if (container) {
+        el = document.createElement('div');
+        el.id = 'studio-chat-pending';
+        el.className = 'studio-pending-indicator hidden';
+        el.setAttribute('role', 'status');
+        el.setAttribute('aria-live', 'polite');
+        container.appendChild(el);
+      }
+    }
+    return el;
+  }
+
+  function updatePendingIndicator(text) {
+    const el = ensureStudioChatPending();
+    if (!el) return;
+    if (text) {
+      el.textContent = text;
+      el.classList.remove('hidden');
+    } else {
+      el.textContent = '';
+      el.classList.add('hidden');
+    }
+  }
+
   function populateNodeSelects() {
     const nodes = (overviewState.nodes || []).filter((n) => n.online);
     const optsHtml = nodes.length > 0

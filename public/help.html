@@ -14,13 +14,13 @@
       <span class="hp-sub">Swarm tự làm tối đa trước khi gọi bạn. Hỗ trợ dán câu trả lời hoặc prompt từ AI ngoài để Swarm tự chạy tiếp.</span>
     </div>
     <div class="hp-actions">
-      <button type="button" id="btn-hp-refresh" class="hp-btn hp-btn-ghost">🔄 Làm mới</button>
+      <button type="button" id="btn-hp-refresh" class="hp-btn hp-btn-ghost" data-state="idle" aria-disabled="false">🔄 Làm mới</button>
     </div>
   </header>
   <main class="hp-main">
     <nav class="hp-tabs" role="tablist">
-      <button type="button" class="hp-tab active" data-hp-tab="pending" role="tab">🟠 Đang cần hỗ trợ <span class="hp-count" id="hp-count-pending">0</span></button>
-      <button type="button" class="hp-tab" data-hp-tab="done" role="tab">✅ Đã hoàn thành <span class="hp-count" id="hp-count-done">0</span></button>
+      <button type="button" class="hp-tab active" data-hp-tab="pending" role="tab" aria-selected="true" aria-controls="hp-list">🟠 Đang cần hỗ trợ <span class="hp-count" id="hp-count-pending">0</span></button>
+      <button type="button" class="hp-tab" data-hp-tab="done" role="tab" aria-selected="false" aria-controls="hp-list">✅ Đã hoàn thành <span class="hp-count" id="hp-count-done">0</span></button>
     </nav>
     <div id="hp-toast" class="hp-toast hidden"></div>
     <section id="hp-list" class="hp-list"></section>
@@ -52,8 +52,8 @@
         </div>
         <div id="hp-arch-auth-err" class="hidden" style="color:#fca5a5;font-size:0.8rem;margin-bottom:8px;"></div>
         <div class="hp-row" style="justify-content:flex-end;margin-top:8px;">
-          <button type="button" id="hp-btn-cancel-auth" class="hp-btn">Hủy</button>
-          <button type="submit" id="hp-btn-confirm-auth" class="hp-btn hp-btn-primary">🔒 Xác nhận &amp; Copy</button>
+          <button type="button" id="hp-btn-cancel-auth" class="hp-btn" data-state="idle" aria-disabled="false">Hủy</button>
+          <button type="submit" id="hp-btn-confirm-auth" class="hp-btn hp-btn-primary" data-state="idle" aria-disabled="false">🔒 Xác nhận &amp; Copy</button>
         </div>
       </form>
     </div>
