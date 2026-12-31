@@ -13,6 +13,8 @@ import {
   hasSimulatedSystemTable,
   hasSimulatedCheckStatusTable,
   guardZeroSubtaskReply,
+  evaluateForceDelegateGuard,
+  deriveDeterministicShellCommand,
   DIRECT_MODE_ANTI_FABRICATION_RULE,
   EXPLANATORY_QUESTION_RE,
   FAKE_EXECUTION_TRACE_RE
@@ -450,11 +452,12 @@ describe('Direct-Mode Anti-Fabrication Guard allows explanations while blocking 
       });
       assert.equal(res.blocked, true, `Expected blocked: ${sample.slice(0, 60)}`);
       assert.equal(res.reason, 'SIMULATED_COMMAND_REPORT_BLOCKED');
-      assert.match(res.reply, /AI Tự động/);
+      assert.match(res.reply, /chưa chạy lệnh kiểm tra thực tế/i);
+      assert.equal(/chuyển sang\s+"?AI Tự động"?/i.test(res.reply), false);
     }
   });
 
-  it('preserves EXPLANATORY_QUESTION_RE exemption for "Tại sao..." questions and keeps AI Tự động rule in prompt', () => {
+  it('preserves EXPLANATORY_QUESTION_RE exemption for "Tại sao..." questions and uses neutral direct-mode rule', () => {
     assert.equal(EXPLANATORY_QUESTION_RE.test('Tại sao hệ thống dùng delegate -> shell ở Step 1/2?'), true);
     const explainReply = [
       'Hệ thống dùng `delegate -> shell` ở Step 1/2 để đảm bảo chạy lệnh thật thay vì đoán.',
@@ -473,7 +476,35 @@ describe('Direct-Mode Anti-Fabrication Guard allows explanations while blocking 
     assert.equal(guarded.blocked, false);
     assert.equal(guarded.reply, explainReply);
 
-    assert.match(DIRECT_MODE_ANTI_FABRICATION_RULE, /AI Tự động/);
+    assert.match(DIRECT_MODE_ANTI_FABRICATION_RULE, /chưa chạy lệnh kiểm tra thực tế/i);
+    assert.match(DIRECT_MODE_ANTI_FABRICATION_RULE, /nêu rõ lệnh\/node/i);
+    assert.equal(/chuyển sang\s+"?AI Tự động"?/i.test(DIRECT_MODE_ANTI_FABRICATION_RULE), false);
     assert.match(DIRECT_MODE_ANTI_FABRICATION_RULE, /curl/i);
+  });
+
+  it('forces mode=delegate with safe read-only commands for TunLink self-optimization, daily-tasks, and swarm health checks', () => {
+    const roster = makeSwarmNodes().map((n) => ({
+      nodeId: n.nodeId,
+      nodeName: n.nodeName,
+      online: n.online,
+      isSelf: n.isSelf,
+      platform: n.platform,
+      deviceType: n.deviceType
+    }));
+
+    const res = evaluateForceDelegateGuard('Kiểm tra thực tế trạng thái tự tối ưu và các Daily Task đang chạy trên cụm', { roster });
+    assert.equal(res.forceDelegate, true);
+    assert.equal(res.suggestedSubtasks[0].engine, 'shell');
+    const cmd = res.suggestedSubtasks[0].command;
+    assert.match(cmd, /data\/daily-tasks\.json/);
+    assert.match(cmd, /data\/self-evolve\.state\.json/);
+    assert.match(cmd, /127\.0\.0\.1:48788\/api\/ai-bus\/roster/);
+
+    const verRes = evaluateForceDelegateGuard('Kiểm tra phiên bản và health của swarm', { roster });
+    assert.equal(verRes.forceDelegate, true);
+    assert.match(deriveDeterministicShellCommand('Kiểm tra phiên bản và health của swarm', roster[0]), /package\.json/);
+
+    // Pure conversational question remains non-forced
+    assert.equal(evaluateForceDelegateGuard('Trạng thái Swarm hiện tại và các máy online thế nào?', { roster }).forceDelegate, false);
   });
 });

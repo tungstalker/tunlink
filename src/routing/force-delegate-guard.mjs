@@ -6,14 +6,14 @@
 export const DIRECT_MODE_ANTI_FABRICATION_RULE = [
   '[QUY TẮC CHỐNG BỊA ĐẶT CHẾ ĐỘ DIRECT — 0 LỆNH THỰC THI]',
   'KHÔNG có lệnh nào vừa được chạy. CẤM tuyệt đối việc giả vờ đã chạy lệnh, tạo bảng kết quả lệnh (df -h, nvidia-smi, ollama list...), hoặc báo dung lượng ổ đĩa/VRAM/RAM chưa kiểm chứng.',
-  'Nếu người dùng hỏi kiểm tra trạng thái máy/dịch vụ khi không có tool: PHẢI nói thẳng đang ở chế độ chat trực tiếp (không có quyền chạy lệnh) và khuyên chuyển sang "AI Tự động", CẤM tự bịa lệnh curl, Step 1/2, delegate → shell hay bảng "Kết quả kiểm tra" Offline/Online.'
+  'Nếu phiên này không có tool output thực thi, hãy nói thẳng chưa chạy lệnh kiểm tra thực tế và gợi ý nêu rõ lệnh/node cần kiểm tra; CẤM tự bịa lệnh curl, Step 1/2, delegate → shell hay bảng "Kết quả kiểm tra" Offline/Online.'
 ].join('\n');
 
 export const FORCE_DELEGATE_COMMAND_RE = /(?:(?:\bdf\s+-|\bnvidia-smi\b|\bfree\s+-|\bollama\s+(?:list|ps|show|run|pull|rm)\b|\bgit\s+(?:status|log|diff|branch|rev-parse|remote|pull|fetch|show)\b|\bshell\b|\bbash\b|\bls\s+-|\bdu\s+-|\bps\s+(?:aux|-ef|-e)\b|\blsof\b|\bss\s+-|\bnetstat\b|\bsystemctl\b|\bjournalctl\b|\buname\b|\btop\b|\bhtop\b|\bwget\b|\bcurl\b|CUDA_VISIBLE_DEVICES)|chạy\s+lệnh|run\s+command|execute\s+command)/i;
 
-export const REAL_NODE_INSPECTION_RE = /(?:kiểm\s*tra|xem|đo|quét|liệt\s*kê|check|inspect|verify|list|show)\s+(?:thực\s*tế\s+)?(?:ổ\s*đĩa|dung\s*lượng(?:\s+ổ\s*đĩa|\s+đĩa)?|disk|gpu|vram|ram|bộ\s*nhớ|cpu|nhiệt\s*độ|thư\s*mục|folder|directory|tiến\s*trình|process(?:es)?|cổng|port|dịch\s*vụ|service|model\s+(?:ollama|đã\s*cài|trên\s+máy))/i;
+export const REAL_NODE_INSPECTION_RE = /(?:kiểm\s*tra|xem|đo|quét|liệt\s*kê|check|inspect|verify|list|show)\s+(?:(?:thực\s*tế|lại|các|toàn\s*bộ|tình\s*trạng)\s+)*(?:ổ\s*đĩa|dung\s*lượng(?:\s+ổ\s*đĩa|\s+đĩa)?|disk|gpu|vram|ram|bộ\s*nhớ|cpu|nhiệt\s*độ|thư\s*mục|folder|directory|tiến\s*trình|process(?:es)?|cổng|port|dịch\s*vụ|service|model\s+(?:ollama|đã\s*cài|trên\s+máy)|trạng\s*thái|tự\s*tối\s*ưu|tự\s*tiến\s*hóa|self[\s-]?evolv\w*|evolver|daily[\s-]?task\w*|cụm|swarm|cluster|node\b|topology|phiên\s*bản|version|log\b|health)/i;
 
-const NODE_ACTION_VERB_RE = /(?:kiểm\s*tra|xem|đo|quét|chạy|check|inspect|run|list|thông\s*số|ổ\s*đĩa|dung\s*lượng|disk|gpu|vram|ram|thư\s*mục|tiến\s*trình|folder|process)/i;
+const NODE_ACTION_VERB_RE = /(?:kiểm\s*tra|xem|đo|quét|chạy|check|inspect|run|list|thông\s*số|ổ\s*đĩa|dung\s*lượng|disk|gpu|vram|ram|thư\s*mục|tiến\s*trình|folder|process|trạng\s*thái|tự\s*tối\s*ưu|tự\s*tiến\s*hóa|self[\s-]?evolv\w*|evolver|daily[\s-]?task\w*|topology|phiên\s*bản|version|\blog\b|health)/i;
 
 const SIMULATED_CMD_OUTPUT_RE = /(?:Filesystem\s+Size\s+Used\s+Avail|\bMounted on\b|\/dev\/\S+\s+\d+(?:\.\d+)?[KMGT]i?\s+\d+(?:\.\d+)?[KMGT]i?\s+\d+(?:\.\d+)?[KMGT]i?\s+\d+%|Driver Version:\s*[\d.]+|\bGPU-Util\b|\d+\s*MiB\s*\/\s*\d+\s*MiB|^\s*Mem:\s+\d+|^\s*Swap:\s+\d+|total\s+used\s+free\s+shared\s+buff\/cache\s+available|NAME\s+ID\s+SIZE\s+MODIFIED|USER\s+PID\s+%CPU|\bup\s+\d+\s+(?:days?|min|hrs?|\d+:\d+)[^\n]*load\s+average:\s*[\d.,]+|\bload\s+average:\s*\d+\.\d+,\s*\d+\.\d+,\s*\d+\.\d+|CPU(?:\s+usage|\s+load)?\s*[:=]\s*\d+(?:\.\d+)?%[^\n]*(?:RAM|Mem)|(?:RAM|Memory)\s*(?:used|đã\s*dùng)\s*[:=]\s*\d+(?:\.\d+)?\s*(?:GiB|MiB|GB|MB)\s*\/\s*\d+(?:\.\d+)?\s*(?:GiB|GB)|Uptime\s*[:=]\s*(?:up\s+)?\d+\s*(?:days?|ngày|hours?|giờ)|(?:tôi|hệ\s+thống|mình|em)\s+(?:vừa|đã)\s+chạy\s+(?:xong\s+)?(?:lệnh\s+)?`?(?:df\s+-|nvidia-smi|free\s+-|uptime|top|htop|ps\s+aux|ollama\s+list)`?)/im;
 
@@ -161,6 +161,18 @@ export function deriveDeterministicShellCommand(instruction = '', targetNode = n
     if (/(thư\s*mục|folder|directory)/i.test(lower)) push(platform === 'win32' ? 'dir' : 'ls -la');
     if (/(tiến\s*trình|process)/i.test(lower)) push(platform === 'win32' ? 'tasklist' : 'ps aux | head -n 25');
     if (/\bgit\b/i.test(lower)) push('git status -sb');
+    if (/(?:daily[\s-]?task\w*|tự\s*tối\s*ưu|tự\s*tiến\s*hóa|self[\s-]?evolv\w*|evolver)/i.test(lower)) {
+      push(`node -e "const fs=require('fs'),r=p=>{try{return JSON.parse(fs.readFileSync(p,'utf8'))}catch{return null}};const dt=r('data/daily-tasks.json'),se=r('data/self-evolve.state.json'),ov=r('data/overnight-evolution-log.json');console.log(JSON.stringify({dailyTasks:(dt?.tasks||[]).map(t=>({id:t.id,enabled:t.enabled,status:t.lastStatus,preferred:t.preferredNodeIds||[],lastRunAt:t.lastRunAt})),recentRuns:(dt?.runs||[]).slice(0,5).map(x=>({taskId:x.taskId,status:x.status,node:x.targetNodeName,at:x.startedAt})),selfEvolveRuns:(se?.runs||[]).slice(-5).map(x=>({id:x.id,status:x.status,at:x.startedAt})),overnightLast:(ov?.cycles||[])[0]?{id:ov.cycles[0].id,ok:ov.cycles[0].ok,at:ov.cycles[0].at}:null},null,2))"`);
+    }
+    if (/(?:trạng\s*thái\s*(?:cụm|swarm|cluster)|cụm|swarm|cluster|topology|\bhealth\b)/i.test(lower)) {
+      push('curl -s --max-time 4 http://127.0.0.1:48788/api/ai-bus/roster | head -c 4000');
+    }
+    if (/(?:phiên\s*bản|\bversion\b)/i.test(lower)) {
+      push('node -p "require(\'./package.json\').version"');
+    }
+    if (/\blog\b/i.test(lower)) {
+      push('git log -n 5 --oneline');
+    }
   }
 
   return cmds.length > 0 ? cmds.join('; ') : (platform === 'win32' ? 'hostname' : 'uname -a; df -h');
@@ -256,6 +268,6 @@ export function guardZeroSubtaskReply({ reply = '', executedSubtasks = 0, hasLiv
     blocked: true,
     executedSubtasks: 0,
     reason: 'SIMULATED_COMMAND_REPORT_BLOCKED',
-    reply: '⚠️ **Chưa có lệnh hay subtask thực tế nào được thực thi (executedSubtasks = 0).**\n\nHệ thống đã chặn báo cáo giả lập kết quả lệnh kiểm tra máy để tránh bịa thông số. Đang ở chế độ chat trực tiếp (không có quyền chạy lệnh) — hãy chuyển sang **AI Tự động** hoặc yêu cầu chạy ở chế độ Swarm (`delegate` / `shell`) trên node mục tiêu để lấy kết quả thật.'
+    reply: '⚠️ **Chưa có lệnh hay subtask thực tế nào được thực thi (executedSubtasks = 0).**\n\nHệ thống đã chặn báo cáo giả lập kết quả kiểm tra để tránh bịa thông số. Phiên này chưa chạy lệnh kiểm tra thực tế — vui lòng nêu rõ lệnh hoặc node/dịch vụ cần kiểm tra để chạy lấy kết quả thật.'
   };
 }
