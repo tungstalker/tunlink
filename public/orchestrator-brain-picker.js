@@ -38,6 +38,14 @@
     return n;
   }
 
+  function getRequiredElement(id) {
+    const elNode = document.getElementById(id);
+    if (!elNode) {
+      console.error(`[TunLinkBrainPicker] Missing required DOM element ID: #${id}`);
+    }
+    return elNode;
+  }
+
   function renderLabel(state) {
     const valEl = document.getElementById('stat-aihub');
     const warnEl = document.getElementById('stat-aihub-warn');
@@ -145,12 +153,26 @@
     for (const [mode, title, desc] of modeDefs) {
       const btn = el('button', 'tl-brain-opt');
       btn.type = 'button';
+      btn.dataset.brainMode = mode;
+      if (mode === selectedMode) {
+        btn.classList.add('is-active');
+        btn.setAttribute('aria-pressed', 'true');
+      } else {
+        btn.setAttribute('aria-pressed', 'false');
+      }
       btn.appendChild(el('strong', '', title));
       btn.appendChild(el('small', '', desc));
-      btn.addEventListener('click', () => { selectedMode = mode; syncManualVisibility(); });
-      pop.appendChild(btn);
+      opt.appendChild(btn);
       optButtons.push({ mode, btn });
     }
+    pop.addEventListener('click', (ev) => {
+      const optBtn = ev.target.closest('.tl-brain-opt');
+      if (!optBtn) return;
+      const m = optBtn.dataset.brainMode;
+      if (!m) return;
+      selectedMode = m;
+      syncManualVisibility();
+    });
     pop.appendChild(manualWrap);
     syncManualVisibility();
 
@@ -159,8 +181,13 @@
     const saveBtn = el('button', 'tl-brain-save', 'Áp dụng');
     closeBtn.type = 'button';
     saveBtn.type = 'button';
+    if (candidates.length === 0) {
+      saveBtn.disabled = true;
+      saveBtn.title = 'Không có node AI nào khả dụng';
+    }
     closeBtn.addEventListener('click', closePopover);
     saveBtn.addEventListener('click', async () => {
+      if (saveBtn.disabled) return;
       saveBtn.disabled = true;
       const [manual_node_id, manual_engine, manual_model_id] = String(select.value || '').split('|||');
       try {

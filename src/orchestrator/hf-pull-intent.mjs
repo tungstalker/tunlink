@@ -70,6 +70,7 @@ export function stitchContinuationText(base = '', extra = '') {
 }
 
 export function parseDirectOllamaPullIntent(text = '') {
+  if (typeof text !== 'string' && typeof text !== 'number' && typeof text !== 'boolean') return null;
   const s = String(text || '').trim();
   if (!s) return null;
   if (shouldSkipOllamaPullFastPath(s)) return null;

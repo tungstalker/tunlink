@@ -138,15 +138,35 @@
     } catch {}
   }
 
+  function safeGetElement(id) {
+    try { return document.getElementById(id); } catch { return null; }
+  }
+
+  function safeSetClass(id, cls, on) {
+    const el = safeGetElement(id);
+    if (el) el.classList.toggle(cls, Boolean(on));
+    return el;
+  }
+
+  function safeSetAttr(id, attr, val) {
+    const el = safeGetElement(id);
+    if (el) el.setAttribute(attr, val);
+    return el;
+  }
+
+  function safeSetText(id, text) {
+    const el = safeGetElement(id);
+    if (el) el.textContent = text;
+    return el;
+  }
+
   function syncLiteModeUi() {
-    const stage = document.getElementById('topo-stage');
-    const card = document.getElementById('home-topology-card');
-    const btn = document.getElementById('btn-topo-lite');
-    if (stage) stage.classList.toggle('is-lite-mode', Boolean(state.liteMode));
-    if (card) card.classList.toggle('is-lite-mode', Boolean(state.liteMode));
+    safeSetClass('topo-stage', 'is-lite-mode', Boolean(state.liteMode));
+    safeSetClass('home-topology-card', 'is-lite-mode', Boolean(state.liteMode));
     if (document.documentElement) {
       document.documentElement.dataset.topoLite = state.liteMode ? '1' : '0';
     }
+    const btn = safeGetElement('btn-topo-lite');
     if (btn) {
       btn.classList.toggle('active', Boolean(state.liteMode));
       btn.setAttribute('aria-pressed', state.liteMode ? 'true' : 'false');
