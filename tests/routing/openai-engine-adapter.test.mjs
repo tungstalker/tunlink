@@ -1,0 +1,157 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  normalizeOpenAiChatEndpoint,
+  buildOpenAiChatPayload,
+  classifyUpstreamStatus,
+  resolveOpenAiEngineModel,
+  fetchOpenAiLoadedModels,
+  callOpenAiEngineChat,
+  callOpenAiEngineChatWithRetry,
+  getNodeDetectedEngines,
+  getNodeMaxConcurrency,
+  redactAuthHeaders
+} from '../../src/routing/openai-engine-adapter.mjs';
+
+test('normalizeOpenAiChatEndpoint handles various inputs', () => {
+  assert.equal(normalizeOpenAiChatEndpoint(''), '');
+  assert.equal(normalizeOpenAiChatEndpoint('http://localhost:11434'), 'http://localhost:11434/v1/chat/completions');
+  assert.equal(normalizeOpenAiChatEndpoint('http://localhost:11434/v1/'), 'http://localhost:11434/v1/chat/completions');
+  assert.equal(normalizeOpenAiChatEndpoint('http://localhost:11434/v1/chat/completions'), 'http://localhost:11434/v1/chat/completions');
+});
+
+test('buildOpenAiChatPayload builds correct payloads and enforces limits', () => {
+  const p1 = buildOpenAiChatPayload({ prompt: 'hello' });
+  assert.equal(p1.model, 'auto');
+  assert.equal(p1.messages[0].content, 'hello');
+  assert.equal(p1.temperature, 0.4);
+  assert.equal(p1.top_p, 0.95);
+  assert.equal(p1.stream, false);
+  assert.equal(p1.reasoning_effort, 'none');
+
+  const p2 = buildOpenAiChatPayload({ model: 'gpt-4', think: true, max_tokens: 100 });
+  assert.equal(p2.model, 'gpt-4');
+  assert.equal(p2.reasoning_effort, 'medium');
+  assert.equal(p2.max_tokens, 1024);
+
+  const p3 = buildOpenAiChatPayload({ reasoning_effort: 'high', max_tokens: 5000 });
+  assert.equal(p3.reasoning_effort, 'high');
+  assert.equal(p3.max_tokens, 5000);
+});
+
+test('classifyUpstreamStatus classifies codes correctly', () => {
+  const c500 = classifyUpstreamStatus(500, 'Internal Error', 'sk-test');
+  assert.equal(c500.retryable, true);
+  assert.equal(c500.code, 'UPSTREAM_500');
+
+  const c400 = classifyUpstreamStatus(400, 'Bad Request', 'sk-test');
+  assert.equal(c400.retryable, false);
+  assert.equal(c400.code, 'UPSTREAM_400');
+
+  const c429 = classifyUpstreamStatus(429, 'Too Many Requests', 'sk-test');
+  assert.equal(c429.retryable, true);
+  assert.equal(c429.code, 'UPSTREAM_429');
+
+  const c408 = classifyUpstreamStatus(408, 'Request Timeout', 'sk-test');
+  assert.equal(c408.retryable, true);
+  assert.equal(c408.code, 'UPSTREAM_408');
+});
+
+test('resolveOpenAiEngineModel handles requested and available models', () => {
+  const avail = ['model-a', 'MODEL-B'];
+  assert.equal(resolveOpenAiEngineModel({ requestedModel: 'model-a', availableModels: avail }), 'model-a');
+  assert.equal(resolveOpenAiEngineModel({ requestedModel: 'model-b', availableModels: avail }), 'MODEL-B');
+  assert.equal(resolveOpenAiEngineModel({ requestedModel: 'unknown', availableModels: avail }), 'model-a');
+  assert.equal(resolveOpenAiEngineModel({ requestedModel: '', availableModels: [] }), 'auto');
+});
+
+test('fetchOpenAiLoadedModels returns parsed list or empty array', async () => {
+  const mockFetch = async () => ({
+    ok: true,
+    json: async () => ({ data: [{ id: 'm1' }, { name: 'm2' }] })
+  });
+  const models = await fetchOpenAiLoadedModels({ baseUrl: 'http://localhost:1234', fetchFn: mockFetch });
+  assert.deepEqual(models, ['m1', 'm2']);
+
+  const mockFetchErr = async () => ({ ok: false });
+  const modelsErr = await fetchOpenAiLoadedModels({ baseUrl: 'http://localhost:1234', fetchFn: mockFetchErr });
+  assert.deepEqual(modelsErr, []);
+});
+
+test('callOpenAiEngineChat handles success and length retry', async () => {
+  let calls = 0;
+  const mockFetch = async () => {
+    calls++;
+    if (calls === 1) {
+      return {
+        ok: true,
+        text: async () => JSON.stringify({
+          choices: [{ finish_reason: 'length', message: { content: '' } }],
+          usage: { completion_tokens: 10 }
+        })
+      };
+    }
+    return {
+      ok: true,
+      text: async () => JSON.stringify({
+        choices: [{ finish_reason: 'stop', message: { content: 'hello world' } }],
+        usage: { completion_tokens: 20 }
+      })
+    };
+  };
+
+  const res = await callOpenAiEngineChat({
+    baseUrl: 'http://localhost:1234',
+    prompt: 'test',
+    fetchFn: mockFetch
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.reply, 'hello world');
+  assert.equal(res.retriedForLength, true);
+});
+
+test('callOpenAiEngineChatWithRetry retries on retryable errors', async () => {
+  let attempts = 0;
+  const mockFetch = async () => {
+    attempts++;
+    if (attempts < 2) {
+      return {
+        ok: false,
+        status: 500,
+        text: async () => 'Error'
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        choices: [{ finish_reason: 'stop', message: { content: 'recovered' } }]
+      })
+    };
+  };
+
+  const res = await callOpenAiEngineChatWithRetry({
+    baseUrl: 'http://localhost:1234',
+    prompt: 'test',
+    maxRetries: 2,
+    retryDelayMs: 10,
+    fetchFn: mockFetch
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.reply, 'recovered');
+  assert.equal(attempts, 2);
+});
+
+test('getNodeDetectedEngines and getNodeMaxConcurrency handle node structure', () => {
+  const node = {
+    max_concurrency: 2,
+    detected_engines: [
+      { running: true, max_concurrency: 4, active_models: ['m1'] }
+    ]
+  };
+  assert.equal(getNodeMaxConcurrency(node), 4);
+  assert.deepEqual(getNodeDetectedEngines(node), node.detected_engines);
+  assert.equal(getNodeMaxConcurrency({}), 1);
+});
