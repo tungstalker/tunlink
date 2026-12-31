@@ -41,7 +41,7 @@ function isExecutableFile(filePath, fsMod = fs) {
     if (!st.isFile()) return false;
     if (process.platform === 'win32') return true;
     return (st.mode & 0o111) !== 0;
-  } catch {
+  } catch (_e) {
     return false;
   }
 }
@@ -115,7 +115,9 @@ export function probeRemGraphAvailability({
         mcpSource = cfgPath;
         break;
       }
-    } catch {}
+    } catch (_e) {
+      // skip unreadable config
+    }
   }
 
   const hasBinary = Boolean(binaryPath);
@@ -190,20 +192,22 @@ export class ContextOptimizerRegistry {
       id: 'rem-graph',
       label: 'RemGraph',
       modes: ['token_saver', 'standard'],
-      description: 'Tra symbol qua Code Graph để tiết kiệm token'
+      description: 'Tra symbol qua Code Graph de tiet kiem token'
     });
     this.register({
       id: 'none',
-      label: 'Tắt (None)',
+      label: 'Tat (None)',
       modes: ['standard', 'token_saver'],
-      description: 'Không dùng bộ tối ưu context'
+      description: 'Khong dung bo toi uu context'
     });
     for (const adapter of Array.isArray(initialAdapters) ? initialAdapters : []) {
       try {
         if (adapter && typeof adapter === 'object') {
           this.register(adapter);
         }
-      } catch {}
+      } catch (_e) {
+        // skip invalid adapter
+      }
     }
   }
 
@@ -262,7 +266,7 @@ export class ContextOptimizerRegistry {
         provider: allowInternalGraph ? norm.provider : 'none',
         mode: norm.mode,
         adapter: this.get('none'),
-        label: 'Tắt'
+        label: 'Tat'
       };
     }
     if (isRemGraphProvider(norm.provider)) {
@@ -280,7 +284,7 @@ export class ContextOptimizerRegistry {
         const isCustomLogger = logger && logger !== console;
         if (isCustomLogger || !this._warnedFallback) {
           if (!isCustomLogger) this._warnedFallback = true;
-          logger?.warn?.('[ContextOptimizer] provider="rem-graph" được bật nhưng không tìm thấy binary/MCP RemGraph hợp lệ trên máy — tự động fallback về provider="none".');
+          logger?.warn?.('[ContextOptimizer] provider="rem-graph" duoc bat nhung khong tim thay binary/MCP RemGraph hop le tren may — tu dong fallback ve provider="none".');
         }
         return {
           active: false,
@@ -288,10 +292,10 @@ export class ContextOptimizerRegistry {
           provider: 'none',
           requestedProvider: norm.provider,
           fallbackReason: 'REMGRAPH_NOT_INSTALLED',
-          warning: 'RemGraph chưa được cài đặt trên máy (thiếu binary/MCP hợp lệ) — đã fallback an toàn về provider="none".',
+          warning: 'RemGraph chua duoc cai dat tren may (thieu binary/MCP hop le) — da fallback an toan ve provider="none".',
           mode: norm.mode,
           adapter: this.get('none'),
-          label: 'Tắt (RemGraph chưa cài)'
+          label: 'Tat (RemGraph chua cai)'
         };
       }
     }
@@ -303,7 +307,7 @@ export class ContextOptimizerRegistry {
       provider: norm.provider,
       mode: norm.mode,
       adapter: adapter || null,
-      label: `${adapterLabel} · Bật`
+      label: `${adapterLabel} · Bat`
     };
   }
 }
