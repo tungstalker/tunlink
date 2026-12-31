@@ -9,15 +9,19 @@ import {
   upsertEvolutionEscalation
 } from '../../src/evolution/escalation-bridge.mjs';
 
-test('stripEscalationTitlePrefixes handles empty and prefixed titles', () => {
+test('stripEscalationTitlePrefixes handles empty, null, and prefixed titles with various tags', () => {
   assert.strictEqual(stripEscalationTitlePrefixes(''), '');
   assert.strictEqual(stripEscalationTitlePrefixes(null), '');
+  assert.strictEqual(stripEscalationTitlePrefixes(undefined), '');
   assert.strictEqual(stripEscalationTitlePrefixes('Self-Evolve Policy Escalation: Fix bug (iss-123)'), 'Fix bug');
-  assert.strictEqual(stripEscalationTitlePrefixes('Overnight Evolver Escalation - Refactor module'), 'Refactor module');
+  assert.strictEqual(stripEscalationTitlePrefixes('Overnight Evolver Escalation - Refactor module (cycle-456)'), 'Refactor module');
+  assert.strictEqual(stripEscalationTitlePrefixes('Evolution Gate Escalation: Test failure (evo-789)'), 'Test failure');
+  assert.strictEqual(stripEscalationTitlePrefixes('Khắc phục lỗi: Lỗi kết nối (iss-999)'), 'Lỗi kết nối');
+  assert.strictEqual(stripEscalationTitlePrefixes('Cần hỗ trợ: Cấu hình (cycle-001)'), 'Cấu hình');
   assert.strictEqual(stripEscalationTitlePrefixes('Plain title'), 'Plain title');
 });
 
-test('buildEscalationTopicDedupeKey generates topic or task key', () => {
+test('buildEscalationTopicDedupeKey generates topic or task key based on tokens and fallback', () => {
   const key1 = buildEscalationTopicDedupeKey({
     title: 'Fix authentication token expiry validation bug in server',
     taskGoal: 'Ensure token expiry is correctly validated'
@@ -28,53 +32,92 @@ test('buildEscalationTopicDedupeKey generates topic or task key', () => {
     taskKey: 'my-custom-task'
   });
   assert.strictEqual(key2, 'evolution-escalation:my-custom-task');
+
+  const key3 = buildEscalationTopicDedupeKey({
+    title: 'A',
+    taskGoal: 'B',
+    taskKey: 'fallback-task'
+  });
+  assert.strictEqual(key3, 'evolution-escalation:fallback-task');
 });
 
-test('EvolutionStrikeTracker tracks strikes, success, and resets', () => {
+test('EvolutionStrikeTracker tracks strikes, success, history, and resets', () => {
   const tracker = new EvolutionStrikeTracker({ maxStrikes: 2 });
+  assert.strictEqual(tracker.getStrikes(''), 0);
   assert.strictEqual(tracker.getStrikes('task-a'), 0);
 
-  const r1 = tracker.recordFailure('task-a', { reason: 'fail 1', tier: 1 });
+  const r1 = tracker.recordFailure('task-a', { reason: 'fail 1', tier: 1, decision: 'FAILED' });
   assert.strictEqual(r1.strikes, 1);
   assert.strictEqual(r1.shouldEscalate, false);
+  assert.strictEqual(r1.taskKey, 'task-a');
 
-  const r2 = tracker.recordFailure('task-a', { reason: 'fail 2', tier: 1 });
+  const r2 = tracker.recordFailure('task-a', { reason: 'fail 2', tier: 2 });
   assert.strictEqual(r2.strikes, 2);
   assert.strictEqual(r2.shouldEscalate, true);
+  assert.equal(r2.history.length, 2);
 
-  tracker.recordSuccess('task-a');
+  const succ = tracker.recordSuccess('task-a');
+  assert.strictEqual(succ.reset, true);
   assert.strictEqual(tracker.getStrikes('task-a'), 0);
 
+  const succEmpty = tracker.recordSuccess('');
+  assert.strictEqual(succEmpty.reset, false);
+
   tracker.recordFailure('task-b', { reason: 'b1' });
-  tracker.reset();
+  tracker.reset('task-b');
   assert.strictEqual(tracker.getStrikes('task-b'), 0);
+
+  tracker.recordFailure('task-c', { reason: 'c1' });
+  tracker.reset();
+  assert.strictEqual(tracker.getStrikes('task-c'), 0);
 });
 
-test('buildEvolutionEscalationPayload builds correct payload structure', () => {
+test('buildEvolutionEscalationPayload builds correct payload structure with gate failures and arch link', () => {
   const payload = buildEvolutionEscalationPayload({
     taskKey: 'task-100',
     title: 'Gate failure',
     taskGoal: 'Fix gate',
-    changedFiles: ['src/foo.mjs'],
+    changedFiles: ['src/foo.mjs', '', '  '],
+    archLinkUrl: 'http://localhost:3000/arch/link-123',
     gateResult: {
       decision: 'FAILED',
       tier: 2,
       summary: 'Size guard violation',
       checks: {
-        sizeGuard: { ok: false, violations: [{ path: 'src/foo.mjs', loc: 450, maxLoc: 400 }] }
+        policy: { allowed: false, decision: 'BLOCKED', blockedFiles: ['src/bar.mjs'] },
+        sizeGuard: { ok: false, violations: [{ path: 'src/foo.mjs', loc: 450, maxLoc: 400 }] },
+        boundaries: { ok: false, error: 'boundary violation' },
+        tests: { ok: false, error: 'test failure' }
       }
     },
     strikes: 2,
-    maxStrikes: 2
+    maxStrikes: 2,
+    source: { jobId: 'job-99', subtaskId: 'sub-1', nodeName: 'TestNode', engine: 'evolution-gate', by: 'TestRunner' },
+    attemptedSteps: ['Custom step 1']
   });
   assert.strictEqual(payload.title, 'Gate failure');
   assert.strictEqual(payload.kind, 'ai_advice');
   assert.ok(payload.detail.includes('TaskKey: task-100'));
   assert.ok(payload.detail.includes('SizeGuard:'));
+  assert.ok(payload.detail.includes('Policy: BLOCKED'));
+  assert.ok(payload.detail.includes('Ephemeral Arch Link: http://localhost:3000/arch/link-123'));
   assert.ok(payload.dedupeKey);
+  assert.ok(payload.attemptedSteps.includes('Custom step 1'));
 });
 
-test('findMatchingPendingEscalation and upsertEvolutionEscalation manage help requests', () => {
+test('buildEvolutionEscalationPayload handles missing gateResult and defaults cleanly', () => {
+  const payload = buildEvolutionEscalationPayload({
+    taskKey: '',
+    title: '',
+    taskGoal: '',
+    gateResult: null
+  });
+  assert.ok(payload.title.includes('Evolution Gate Escalation'));
+  assert.ok(payload.detail.includes('TaskKey: evolution-task'));
+  assert.ok(payload.blockerError);
+});
+
+test('findMatchingPendingEscalation and upsertEvolutionEscalation manage help requests and merging', () => {
   const items = [];
   const mockHelpRequests = {
     items,
@@ -84,7 +127,8 @@ test('findMatchingPendingEscalation and upsertEvolutionEscalation manage help re
       items.push(item);
       return item;
     },
-    get: (id) => items.find((x) => x.id === id)
+    get: (id) => items.find((x) => x.id === id),
+    _save: () => {}
   };
 
   const payload = {
@@ -92,7 +136,8 @@ test('findMatchingPendingEscalation and upsertEvolutionEscalation manage help re
     taskGoal: 'Fix parsing bug in module',
     dedupeKey: 'evolution-escalation:topic:fix-parsing-bug',
     detail: 'TaskKey: t1\nStrikes: 2/2',
-    severity: 'high'
+    severity: 'high',
+    blockerError: 'Initial blocker'
   };
 
   const res1 = upsertEvolutionEscalation(mockHelpRequests, payload);
@@ -100,13 +145,48 @@ test('findMatchingPendingEscalation and upsertEvolutionEscalation manage help re
   assert.strictEqual(res1.merged, false);
   assert.ok(res1.item);
 
-  // Second upsert should match and merge
-  const res2 = upsertEvolutionEscalation(mockHelpRequests, { ...payload, detail: 'TaskKey: t1\nRetry attempt 2' });
+  // Second upsert should match dedupeKey and merge
+  const res2 = upsertEvolutionEscalation(mockHelpRequests, {
+    ...payload,
+    detail: 'TaskKey: t1\nRetry attempt 2',
+    blockerError: 'Updated blocker',
+    severity: 'high',
+    attemptedSteps: ['New retry step']
+  });
   assert.strictEqual(res2.created, false);
   assert.strictEqual(res2.merged, true);
   assert.strictEqual(res2.item.attempts, 2);
+  assert.ok(res2.item.detail.includes('Cập nhật lần 2'));
 
   const found = findMatchingPendingEscalation(mockHelpRequests, payload);
   assert.ok(found);
   assert.strictEqual(found.id, 'hr-1');
+
+  // Upsert with null helpRequests
+  const resNull = upsertEvolutionEscalation(null, payload);
+  assert.strictEqual(resNull.ok, false);
+
+  // Find matching with empty pending items
+  const emptyHelpRequests = { items: [], list: () => [], get: () => null };
+  assert.strictEqual(findMatchingPendingEscalation(emptyHelpRequests, payload), null);
+  assert.strictEqual(findMatchingPendingEscalation(null, payload), null);
+});
+
+test('findMatchingPendingEscalation matches by semantic proposal duplication if dedupeKey differs', () => {
+  const items = [
+    {
+      id: 'hr-semantic',
+      status: 'pending',
+      title: 'Resolve memory leak in parser',
+      taskGoal: 'Fix memory leak'
+    }
+  ];
+  const mockHelpRequests = { items, list: () => items };
+  const found = findMatchingPendingEscalation(mockHelpRequests, {
+    title: 'Resolve memory leak in parser',
+    taskGoal: 'Fix memory leak',
+    dedupeKey: 'evolution-escalation:different-key'
+  });
+  assert.ok(found);
+  assert.strictEqual(found.id, 'hr-semantic');
 });

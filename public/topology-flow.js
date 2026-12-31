@@ -1270,12 +1270,12 @@
       stage.dataset.topoTheme = 'electric';
       stage.classList.toggle('is-tab-hidden', document.visibilityState !== 'visible');
     }
-    const themeBtn = document.getElementById('btn-topo-theme') || document.getElementById('topo-theme-btn');
+    const themeBtn = document.getElementById('btn-topo-theme') || document.getElementById('topo-theme-btn') || document.getElementById('topology-theme-toggle');
     if (themeBtn) {
       themeBtn.textContent = meta.btn;
       themeBtn.setAttribute('data-theme-mode', 'electric');
     }
-    const sparkBtn = document.getElementById('btn-topo-spark') || document.getElementById('topo-spark-btn');
+    const sparkBtn = document.getElementById('btn-topo-spark') || document.getElementById('topo-spark-btn') || document.getElementById('topology-spark-toggle');
     if (sparkBtn) sparkBtn.textContent = meta.sparkBtn;
   }
 

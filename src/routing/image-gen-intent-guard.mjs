@@ -18,34 +18,103 @@ export const VIDEO_GEN_INTENT_RE = /(?:(?:tạo|sinh|render)\s+(?:(?:1|một)\s+
 
 const MULTI_SCOPE_OR_MARKETING_RE = /(?:website|trang\s*web|kịch\s*bản\s*marketing|trọn\s*bộ|hoàn\s*chỉnh|dự\s*án|bán\s*hàng)/i;
 
+function sanitizePrompt(text) {
+  if (typeof text !== 'string') {
+    if (text === null || text === undefined) return '';
+    try {
+      return String(text);
+    } catch {
+      return '';
+    }
+  }
+  return text;
+}
+
+export function classifyPromptIntent(text = '') {
+  const raw = sanitizePrompt(text);
+  const trimmed = raw.trim();
+  const normalizedIntent = trimmed.toLowerCase();
+
+  if (!normalizedIntent) {
+    return {
+      allow: false,
+      reason: 'empty_prompt',
+      normalizedIntent: '',
+      matchedRule: null
+    };
+  }
+
+  if (VISION_READ_INTENT_RE.test(raw)) {
+    return {
+      allow: false,
+      reason: 'vision_read_intent',
+      normalizedIntent,
+      matchedRule: 'VISION_READ_INTENT_RE'
+    };
+  }
+
+  if (isTechnicalSystemTaskPrompt(raw)) {
+    return {
+      allow: false,
+      reason: 'technical_system_task',
+      normalizedIntent,
+      matchedRule: 'TECHNICAL_SYSTEM_TASK_RE'
+    };
+  }
+
+  if (IMAGE_GEN_INTENT_RE.test(raw)) {
+    if (isExplicitDesignStudioPrompt(raw)) {
+      return {
+        allow: false,
+        reason: 'explicit_design_studio',
+        normalizedIntent,
+        matchedRule: 'EXPLICIT_DESIGN_STUDIO_RE'
+      };
+    }
+    return {
+      allow: true,
+      reason: 'image_gen_matched',
+      normalizedIntent,
+      matchedRule: 'IMAGE_GEN_INTENT_RE'
+    };
+  }
+
+  return {
+    allow: false,
+    reason: 'no_matching_intent',
+    normalizedIntent,
+    matchedRule: null
+  };
+}
+
 export function isTechnicalSystemTaskPrompt(text = '') {
-  return TECHNICAL_SYSTEM_TASK_RE.test(String(text || ''));
+  return TECHNICAL_SYSTEM_TASK_RE.test(sanitizePrompt(text));
 }
 
 export function isExplicitDesignStudioPrompt(text = '') {
-  return EXPLICIT_DESIGN_STUDIO_RE.test(String(text || ''));
+  return EXPLICIT_DESIGN_STUDIO_RE.test(sanitizePrompt(text));
 }
 
 export function shouldSkipOllamaPullFastPath(text = '') {
-  const s = String(text || '');
+  const s = sanitizePrompt(text);
   if (!s.trim()) return false;
   return HF_OLLAMA_FAST_PATH_BLOCK_RE.test(s);
 }
 
 export function shouldTriggerImageGenIntent(text = '') {
-  const s = String(text || '');
-  if (!s.trim()) return false;
-  if (VISION_READ_INTENT_RE.test(s)) return false;
-  if (isTechnicalSystemTaskPrompt(s)) return false;
-  return IMAGE_GEN_INTENT_RE.test(s);
+  const res = classifyPromptIntent(text);
+  return Boolean(res && res.allow === true);
 }
 
 export function shouldRouteImageGenBeforeStudio(text = '') {
-  return shouldTriggerImageGenIntent(text) && !isExplicitDesignStudioPrompt(text);
+  const s = sanitizePrompt(text);
+  if (!s.trim()) return false;
+  const res = classifyPromptIntent(s);
+  return Boolean(res && res.allow === true && !isExplicitDesignStudioPrompt(s));
 }
 
 export function shouldRouteVideoGenComfyBeforeStudio(text = '') {
-  const s = String(text || '');
+  const s = sanitizePrompt(text);
   if (!s.trim()) return false;
   if (isTechnicalSystemTaskPrompt(s)) return false;
   if (isExplicitDesignStudioPrompt(s)) return false;
