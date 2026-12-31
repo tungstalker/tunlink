@@ -3,6 +3,20 @@
  * Polls `/api/provision/approvals?status=pending` and renders compact approval
  * cards with "Duyệt tải" / "Từ chối" buttons (no Telegram, XSS-safe DOM).
  */
+
+export function hitlCardStateToActions(card, isSubmitting = false) {
+  const status = card?.status || 'pending';
+  const disabled = isSubmitting || status !== 'pending';
+  return {
+    status,
+    disabled,
+    approveText: isSubmitting ? 'Đang duyệt...' : 'Duyệt tải',
+    rejectText: 'Từ chối',
+    canApprove: !disabled,
+    canReject: !disabled
+  };
+}
+
 (function () {
   if (typeof window === 'undefined' || window.__tlProvisionHitlMounted) return;
   window.__tlProvisionHitlMounted = true;
@@ -71,46 +85,66 @@
 
       const statusLine = el('div', 'tl-hitl-status', '');
       const actions = el('div', 'tl-hitl-actions');
-      const btnReject = el('button', 'tl-hitl-btn tl-hitl-btn-reject', 'Từ chối');
-      const btnApprove = el('button', 'tl-hitl-btn tl-hitl-btn-approve', 'Duyệt tải');
+      const actionMeta = hitlCardStateToActions(card, false);
+      const btnReject = el('button', 'tl-hitl-btn tl-hitl-btn-reject', actionMeta.rejectText);
+      const btnApprove = el('button', 'tl-hitl-btn tl-hitl-btn-approve', actionMeta.approveText);
       btnReject.type = 'button';
       btnApprove.type = 'button';
+      btnReject.disabled = actionMeta.disabled;
+      btnApprove.disabled = actionMeta.disabled;
+
+      let abortController = new AbortController();
 
       btnApprove.addEventListener('click', async () => {
+        if (btnApprove.disabled) return;
         btnApprove.disabled = true;
         btnReject.disabled = true;
+        btnApprove.textContent = 'Đang duyệt...';
         statusLine.textContent = 'Đang tải & kiểm tra smoke test...';
         try {
           const resp = await fetch(`/api/provision/approvals/${encodeURIComponent(card.id)}/approve`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({})
+            body: JSON.stringify({}),
+            signal: abortController.signal
           });
           const data = await resp.json().catch(() => ({}));
           statusLine.textContent = data.ok ? 'Đã duyệt & kích hoạt thành công.' : `Lỗi: ${data.error || 'không thể tải'}`;
-          if (data.ok) setTimeout(pollApprovals, 1200);
+          if (data.ok) {
+            setTimeout(pollApprovals, 1200);
+          } else {
+            btnApprove.disabled = false;
+            btnReject.disabled = false;
+            btnApprove.textContent = 'Duyệt tải';
+          }
         } catch (err) {
+          if (err?.name === 'AbortError') return;
           statusLine.textContent = `Lỗi kết nối: ${err?.message || 'network'}`;
           btnApprove.disabled = false;
           btnReject.disabled = false;
+          btnApprove.textContent = 'Duyệt tải';
         }
-      });
+      }, { signal: abortController.signal });
 
       btnReject.addEventListener('click', async () => {
+        if (btnReject.disabled) return;
         btnApprove.disabled = true;
         btnReject.disabled = true;
         try {
           await fetch(`/api/provision/approvals/${encodeURIComponent(card.id)}/reject`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ reason: 'user_rejected' })
+            body: JSON.stringify({ reason: 'user_rejected' }),
+            signal: abortController.signal
           });
+          abortController.abort();
           box.remove();
-        } catch {
+        } catch (err) {
+          if (err?.name === 'AbortError') return;
           btnApprove.disabled = false;
           btnReject.disabled = false;
         }
-      });
+      }, { signal: abortController.signal });
 
       actions.appendChild(btnReject);
       actions.appendChild(btnApprove);
