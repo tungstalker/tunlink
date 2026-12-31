@@ -5,6 +5,7 @@
  * and auto-rollback on verification failure.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -169,6 +170,7 @@ export async function runLocalReactCodingLoop({
   callModelFn,
   maxIterations = MAX_REACT_ITERATIONS,
   useGitBranch = true,
+  useWorktree = false,
   runVerifyFn = null,
   testFiles = [],
   now = new Date(),
@@ -181,22 +183,50 @@ export async function runLocalReactCodingLoop({
   const changedFiles = new Set();
   const history = [];
   const messages = [];
-  const tools = createLocalReactTools({ repoRoot: rootAbs, createdFiles, changedFiles, runVerifyFn });
 
   let originalBranch = '';
   let branch = '';
+  let workDir = rootAbs;
+  let worktreePath = '';
+  let usedWorktree = false;
+  let committed = false;
+
   if (useGitBranch) {
     originalBranch = String((await execGit(rootAbs, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout || '').trim() || 'HEAD';
     branch = createNightlyBranchName(now, branchSlug);
-    await execGit(rootAbs, ['checkout', '-b', branch]);
+    if (useWorktree) {
+      worktreePath = path.join(os.tmpdir(), `tunlink-react-wt-${crypto.randomBytes(4).toString('hex')}`);
+      await execGit(rootAbs, ['worktree', 'add', '-b', branch, worktreePath, 'HEAD']);
+      workDir = worktreePath;
+      usedWorktree = true;
+    } else {
+      await execGit(rootAbs, ['checkout', '-b', branch]);
+    }
+  }
+
+  const tools = createLocalReactTools({ repoRoot: workDir, createdFiles, changedFiles, runVerifyFn });
+
+  async function cleanupWorktree() {
+    if (!usedWorktree || !worktreePath) return;
+    try { await execGit(rootAbs, ['worktree', 'remove', '--force', worktreePath]); } catch {}
+    try { fs.rmSync(worktreePath, { recursive: true, force: true }); } catch {}
+    try { await execGit(rootAbs, ['worktree', 'prune']); } catch {}
+    worktreePath = '';
   }
 
   let rolledBack = false;
   async function rollback() {
     if (rolledBack) return;
     rolledBack = true;
+    if (usedWorktree) {
+      await cleanupWorktree();
+      if (branch) {
+        try { await execGit(rootAbs, ['branch', '-D', branch]); } catch {}
+      }
+      return;
+    }
     for (const rel of createdFiles) {
-      try { fs.unlinkSync(path.join(rootAbs, rel)); } catch {}
+      try { fs.unlinkSync(path.join(workDir, rel)); } catch {}
     }
     if (useGitBranch && originalBranch && branch) {
       try { await execGit(rootAbs, ['checkout', '--', '.']); } catch {}
@@ -258,13 +288,44 @@ export async function runLocalReactCodingLoop({
   }
 
   const failed = Boolean(lastError || !verify.ok || !finished);
-  if (failed) await rollback();
+  if (failed) {
+    await rollback();
+  } else if (usedWorktree) {
+    try {
+      const st = String((await execGit(workDir, ['status', '--porcelain'])).stdout || '').trim();
+      if (st) {
+        await execGit(workDir, ['add', '-A']);
+        await execGit(workDir, ['commit', '-m', `fix(${branchSlug || 'react'}): ${String(summary || task || 'auto-fix').slice(0, 72)}`]);
+        committed = true;
+      }
+    } catch (commitErr) {
+      lastError = commitErr;
+      await rollback();
+      return {
+        ok: false,
+        rolledBack: true,
+        reason: 'COMMIT_FAILED',
+        branch,
+        originalBranch,
+        usedWorktree,
+        committed: false,
+        iterations,
+        changedFiles: [...changedFiles],
+        verify,
+        summary,
+        history
+      };
+    }
+    await cleanupWorktree();
+  }
   return {
     ok: !failed,
     rolledBack: failed,
     reason: lastError ? 'MODEL_ERROR' : (!verify.ok ? 'VERIFY_FAILED' : (finished ? 'DONE' : 'MAX_ITERATIONS_EXCEEDED')),
     branch,
     originalBranch,
+    usedWorktree,
+    committed,
     iterations,
     changedFiles: [...changedFiles],
     verify,

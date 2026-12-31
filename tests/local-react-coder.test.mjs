@@ -157,3 +157,39 @@ describe('local-react-coder', () => {
     }
   });
 });
+
+describe('Local ReAct Coding Loop isolated git worktree mode', () => {
+  it('commits fix on ai-nightly/* inside isolated worktree while keeping live repo clean on main', async () => {
+    const { dir } = makeTempGitRepo();
+    try {
+      const plan = [
+        { action: 'replace_in_file', args: { path: 'src/hello.mjs', target: '"hi"', replacement: '"worktree-ok"' } },
+        { action: 'run_verify', args: {} },
+        { action: 'done', summary: 'Fixed inside isolated worktree' }
+      ];
+      let stepIdx = 0;
+      let sawBranchInsideLoop = '';
+      const result = await runLocalReactCodingLoop({
+        repoRoot: dir,
+        task: 'Fix inside worktree',
+        useWorktree: true,
+        callModelFn: async () => {
+          sawBranchInsideLoop = getCurrentBranch(dir);
+          return plan[stepIdx++];
+        },
+        runVerifyFn: async () => ({ ok: true, boundariesOk: true, smokeOk: true, testsOk: true, output: 'OK' })
+      });
+
+      assert.equal(result.ok, true);
+      assert.equal(result.usedWorktree, true);
+      assert.equal(result.committed, true);
+      assert.equal(sawBranchInsideLoop, 'main', 'live repo must NEVER leave main while ReAct runs');
+      assert.equal(getCurrentBranch(dir), 'main', 'live repo must stay on main after ReAct finishes');
+      assert.match(fs.readFileSync(path.join(dir, 'src', 'hello.mjs'), 'utf8'), /"hi"/, 'live working tree must stay untouched');
+      const diff = execFileSync('git', ['diff', `main..${result.branch}`], { cwd: dir, encoding: 'utf8' });
+      assert.match(diff, /worktree-ok/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

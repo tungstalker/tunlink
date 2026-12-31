@@ -351,4 +351,27 @@ describe('AutoUpdater non-Git & ZIP fallback support', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('treats ephemeral ai-nightly/* branch as detached main and recovers cleanly on update', async () => {
+    const { root, cloneDir, latestOriginSha, updater } = await setupTempRepos();
+    try {
+      await git(cloneDir, ['checkout', '-b', 'ai-nightly/20261231-090000-test']);
+      // Simulate uncommitted edits left by an interrupted self-heal run
+      fs.writeFileSync(path.join(cloneDir, 'src', 'app.mjs'), 'export const VERSION = 999;\n', 'utf8');
+
+      const gitBin = await updater._findGit();
+      const resolved = await updater._resolveBranch(gitBin);
+      assert.equal(resolved.branch, 'main');
+      assert.equal(resolved.detached, true);
+      assert.equal(resolved.ephemeralBranch, 'ai-nightly/20261231-090000-test');
+
+      const res = await updater.applyUpdateNow({ forceApply: false, skipRestart: true });
+      assert.equal(res.ok, true);
+      assert.equal(res.commit, latestOriginSha);
+      assert.equal(await git(cloneDir, ['rev-parse', '--abbrev-ref', 'HEAD']), 'main');
+      assert.equal(await git(cloneDir, ['rev-parse', '--short', 'HEAD']), latestOriginSha);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

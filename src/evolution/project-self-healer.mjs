@@ -46,10 +46,11 @@ function parseDiffStat(raw = '') {
 }
 
 async function defaultProjectVerify(projectPath, auditFn, ctx = {}) {
+  const verifyDir = String(ctx?.repoRoot || projectPath || '').trim();
   const changedFiles = Array.isArray(ctx?.changedFiles) ? ctx.changedFiles : [];
   const res = auditFn === auditProject
-    ? await auditProjectAsync(projectPath, { runTests: true, changedFiles })
-    : await Promise.resolve(auditFn(projectPath, { runTests: true }));
+    ? await auditProjectAsync(verifyDir, { runTests: true, changedFiles })
+    : await Promise.resolve(auditFn(verifyDir, { runTests: true }));
   return {
     ok: res.summary.p0 === 0,
     boundariesOk: !res.issues.some((i) => i.category === 'boundaries'),
@@ -166,6 +167,7 @@ export class ProjectSelfHealer {
         callModelFn: effectiveCallModel,
         maxIterations,
         useGitBranch: true,
+        useWorktree: true,
         runVerifyFn: effectiveVerify,
         branchSlug: slug,
         now: this.nowFn()
@@ -190,14 +192,18 @@ export class ProjectSelfHealer {
     let diffStat = { filesChanged: loopResult.changedFiles?.length || 0, insertions: 0, deletions: 0, text: '' };
     let diffPreview = '';
     if (branch && baseBranch && git(rootAbs, ['rev-parse', '--is-inside-work-tree'], { allowFail: true }) === 'true') {
-      const statusOut = git(rootAbs, ['status', '--porcelain'], { allowFail: true });
-      if (statusOut) {
-        git(rootAbs, ['add', '-A']);
-        git(rootAbs, ['commit', '-m', `fix(${slug}): resolve ${issue.priority} in ${issue.file}`]);
+      if (!loopResult.usedWorktree && !loopResult.committed) {
+        const statusOut = git(rootAbs, ['status', '--porcelain'], { allowFail: true });
+        if (statusOut) {
+          git(rootAbs, ['add', '-A']);
+          git(rootAbs, ['commit', '-m', `fix(${slug}): resolve ${issue.priority} in ${issue.file}`]);
+        }
       }
       diffStat = parseDiffStat(git(rootAbs, ['diff', '--shortstat', `${baseBranch}..${branch}`], { allowFail: true }));
       diffPreview = git(rootAbs, ['diff', `${baseBranch}..${branch}`], { allowFail: true }).slice(0, 4000);
-      git(rootAbs, ['checkout', baseBranch], { allowFail: true });
+      if (!loopResult.usedWorktree) {
+        git(rootAbs, ['checkout', baseBranch], { allowFail: true });
+      }
     }
 
     const nowIso = this.nowFn().toISOString();
