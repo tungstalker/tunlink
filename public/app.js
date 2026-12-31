@@ -16252,7 +16252,17 @@ function formatDashMatrixDuration(ms) {
 function buildDashboardMatrixView(mat) {
   const now = Date.now();
   const flows = Array.isArray(mat?.flows) ? mat.flows : [];
-  const runningFlows = flows.filter((f) => f && f.status === 'running');
+  const helpers = (typeof window !== 'undefined' && window.TunLinkTopoHelpers) ? window.TunLinkTopoHelpers : null;
+  const canonicalRunning = helpers && typeof helpers.extractCanonicalLiveFlows === 'function'
+    ? helpers.extractCanonicalLiveFlows(mat, { nodes: mat?.nodes || [], nowMs: now })
+    : null;
+  const runningFlows = canonicalRunning
+    ? canonicalRunning.map((f) => ({
+        ...f,
+        actionLabel: f.taskLabel || f.actionLabel || 'Đang xử lý',
+        liveDurationMs: f.durationMs || 0
+      }))
+    : flows.filter((f) => f && f.status === 'running');
   const activeJobs = Array.isArray(mat?.activeJobs) ? mat.activeJobs : [];
 
   const running = [];
@@ -16453,16 +16463,22 @@ function renderAiMatrix(mat) {
   }
 
   const flows = view.orderedFlows;
+  const runningFlowCount = flows.filter((f) => f && f.status === 'running').length;
   if (countEl && (shouldPaintDash || !dashVisible)) {
-    countEl.textContent = `${view.running.length} máy chạy • ${flows.length} luồng`;
+    countEl.textContent = `${view.running.length} máy chạy • ${runningFlowCount} luồng đang chạy`;
   }
   if (flowsEl && shouldPaintDash) {
     if (flows.length === 0) {
       flowsEl.innerHTML = '<p class="muted small-text">Chưa có luồng hoạt động nào. Khi anh giao lệnh cho AI, toàn bộ đường đi dữ liệu sẽ hiện trực tiếp tại đây!</p>';
     } else {
+      const th = window.TunLinkTopoHelpers;
       flowsEl.innerHTML = flows.slice(0, 10).map((f) => {
         const cls = f.status === 'running' ? 'is-running' : (f.status === 'error' ? 'is-error' : 'is-done');
         const durSec = formatDashMatrixDuration(f.liveDurationMs || f.durationMs || 0);
+        const srcBadge = th && typeof th.formatSourceTypeBadge === 'function'
+          ? th.formatSourceTypeBadge(f.sourceType || f.source_type)
+          : null;
+        const srcTag = srcBadge ? `<span class="matrix-src-tag ${srcBadge.cls}">${srcBadge.icon} ${escapeHtml(srcBadge.label)}</span>` : '';
         const stBadge = f.status === 'running'
           ? `<span class="pill pill-busy">⏳ ${durSec}</span>`
           : (f.status === 'error'
@@ -16473,7 +16489,7 @@ function renderAiMatrix(mat) {
           <div class="matrix-flow-row ${cls}">
             <div class="matrix-flow-endpoint" title="${escapeHtml(f.fromNodeName)}">🔹 ${escapeHtml(f.fromNodeName)}</div>
             <div class="matrix-flow-beam">
-              <div class="matrix-flow-badge">${escapeHtml(f.icon || '⚡')} ${escapeHtml(f.actionLabel)}${f.model ? ` • <code>${escapeHtml(shortDashMatrixModel(f.model))}</code>` : ''}${Number(f.tok_per_sec) > 0 ? ` • <span class="tag tag-green">~${Math.round(f.tok_per_sec)} tok/s</span>` : ''}</div>
+              <div class="matrix-flow-badge">${srcTag}${escapeHtml(f.icon || '⚡')} ${escapeHtml(f.actionLabel || f.taskLabel || '')}${f.model ? ` • <code>${escapeHtml(shortDashMatrixModel(f.model))}</code>` : ''}${Number(f.tok_per_sec) > 0 ? ` • <span class="tag tag-green">~${Math.round(f.tok_per_sec)} tok/s</span>` : ''}</div>
               <div class="matrix-flow-line"></div>
               ${f.detail ? `<div class="matrix-flow-sub" title="${escapeHtml(f.detail)}">${escapeHtml(f.detail)}</div>` : ''}
             </div>
@@ -16563,8 +16579,12 @@ function renderSideAiMatrix(mat) {
         const elapsed = helpers ? helpers.formatElapsedSec(durMs) : formatDashMatrixDuration(durMs);
         const mdl = shortDashMatrixModel(f.model || f.model_id || f.engine || '');
         const badge = f.count > 1 ? `<span class="side-mflow-count">×${f.count}</span>` : '';
-        return `<div class="side-mflow is-running" title="${escapeHtml(f.detail || f.actionLabel || '')}">
-          <span class="side-mflow-text"><strong>${escapeHtml(f.fromNodeName || f.source_id || '-')}</strong> → <strong>${escapeHtml(f.toNodeName || f.target_id || '-')}</strong>${mdl ? ` • ${escapeHtml(mdl)}` : ''}${badge}</span>
+        const srcBadge = helpers && typeof helpers.formatSourceTypeBadge === 'function'
+          ? helpers.formatSourceTypeBadge(f.sourceType || f.source_type)
+          : null;
+        const srcTag = srcBadge ? `<span class="matrix-src-tag ${srcBadge.cls}">${srcBadge.icon} ${escapeHtml(srcBadge.label)}</span>` : '';
+        return `<div class="side-mflow is-running" title="${escapeHtml(f.detail || f.taskLabel || f.actionLabel || '')}">
+          <span class="side-mflow-text">${srcTag}<strong>${escapeHtml(f.fromNodeName || f.source_id || '-')}</strong> → <strong>${escapeHtml(f.toNodeName || f.target_id || '-')}</strong>${mdl ? ` • ${escapeHtml(mdl)}` : ''}${badge}</span>
           <span class="muted" style="flex-shrink:0;">${escapeHtml(elapsed)}</span>
         </div>`;
       }).join(''));

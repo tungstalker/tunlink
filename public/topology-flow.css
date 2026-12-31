@@ -1321,3 +1321,116 @@ html[data-theme="light"] .topo-signal-chip { background: #ffffff; color: #991b1b
   border: 1px solid rgba(148, 163, 184, 0.35);
   color: #cbd5e1;
 }
+
+/* Live Activity Strip (always legible outside zoomed viewport, zero GPU blur/shadow) */
+.topo-live-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 11px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.62);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+html[data-theme="light"] .topo-live-strip {
+  background: #f8fafc;
+}
+.topo-live-strip.is-idle {
+  color: var(--muted);
+}
+.topo-strip-idle {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.topo-strip-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(14, 165, 233, 0.14);
+  color: #bae6fd;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topo-strip-chip:hover {
+  border-color: rgba(125, 211, 252, 0.85);
+}
+.topo-strip-chip.is-daily,
+.topo-node-live-badge.is-daily,
+.matrix-src-tag.is-daily {
+  border-color: rgba(251, 191, 36, 0.68);
+  background: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
+}
+.topo-strip-chip.is-chat,
+.topo-node-live-badge.is-chat,
+.matrix-src-tag.is-chat {
+  border-color: rgba(56, 189, 248, 0.68);
+  background: rgba(14, 165, 233, 0.2);
+  color: #bae6fd;
+}
+.topo-strip-chip.is-evolve,
+.topo-node-live-badge.is-evolve,
+.matrix-src-tag.is-evolve {
+  border-color: rgba(167, 139, 250, 0.68);
+  background: rgba(139, 92, 246, 0.22);
+  color: #ddd6fe;
+}
+.topo-strip-chip.is-probe,
+.topo-node-live-badge.is-probe,
+.matrix-src-tag.is-probe {
+  border-color: rgba(148, 163, 184, 0.55);
+  background: rgba(100, 116, 139, 0.2);
+  color: #e2e8f0;
+}
+html[data-theme="light"] .topo-strip-chip.is-daily,
+html[data-theme="light"] .topo-node-live-badge.is-daily {
+  background: #fef3c7;
+  color: #92400e;
+}
+html[data-theme="light"] .topo-strip-chip.is-chat,
+html[data-theme="light"] .topo-node-live-badge.is-chat {
+  background: #e0f2fe;
+  color: #075985;
+}
+html[data-theme="light"] .topo-strip-chip.is-evolve,
+html[data-theme="light"] .topo-node-live-badge.is-evolve {
+  background: #ede9fe;
+  color: #5b21b6;
+}
+.topo-node-live-badge {
+  position: absolute;
+  top: -21px;
+  left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.7);
+  background: rgba(15, 23, 42, 0.96);
+  color: #bae6fd;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 32;
+}
+.matrix-src-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  font-size: 0.68rem;
+  font-weight: 700;
+  margin-right: 4px;
+}

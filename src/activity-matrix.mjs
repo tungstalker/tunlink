@@ -694,6 +694,18 @@ export function extractPromptPreview(payload, maxLen = 110) {
   return cleaned.length > limit ? `${cleaned.slice(0, limit - 1).trimEnd()}…` : cleaned;
 }
 
+export const VALID_FLOW_SOURCE_TYPES = Object.freeze(['daily_task', 'chat_ai', 'evolution', 'probe']);
+
+export function inferFlowSourceType({ sourceType = '', source = '', actionType = '', actionLabel = '', detail = '' } = {}) {
+  const explicit = String(sourceType || '').trim().toLowerCase();
+  if (VALID_FLOW_SOURCE_TYPES.includes(explicit)) return explicit;
+  const hay = `${source} ${actionType} ${actionLabel} ${detail}`.toLowerCase();
+  if (source === 'daily_task' || /daily[\s_-]*task|project_self_heal/.test(hay)) return 'daily_task';
+  if (source === 'evolution' || /overnight|self[-_\s]?evolv|self[-_\s]?heal|tiến\s*hóa|evolver/.test(hay)) return 'evolution';
+  if (source === 'probe' || /probe|kiểm\s*tra\s*kênh|model-catalog|refresh_model_catalog/.test(hay)) return 'probe';
+  return 'chat_ai';
+}
+
 export class ActivityMatrix {
   constructor() {
     this.flows = []; // newest first, max 40
@@ -830,11 +842,15 @@ export class ActivityMatrix {
     model = '',
     detail = '',
     source = '',
+    sourceType = '',
+    taskLabel = '',
     timeoutMs = 0,
     signal = null
   } = {}) {
     const meta = ACTION_META[actionType] || ACTION_META['ai-work'];
     const cleanSource = String(source || '').trim().toLowerCase();
+    const resolvedSourceType = inferFlowSourceType({ sourceType, source: cleanSource, actionType, actionLabel, detail });
+    const resolvedTaskLabel = String(taskLabel || actionLabel || meta.label).trim().slice(0, 80);
     const engLow = String(engine || '').trim().toLowerCase();
     const engineIcon = engLow === 'magnitude' || engLow === 'magnitude-ai'
       ? '🧲'
@@ -858,6 +874,8 @@ export class ActivityMatrix {
       engine: engine || '',
       model: model || '',
       source: cleanSource,
+      sourceType: resolvedSourceType,
+      taskLabel: resolvedTaskLabel,
       detail: String(detail || '').slice(0, 220),
       tok_per_sec: null,
       status: 'running', // running | done | error | cancelled
@@ -909,6 +927,8 @@ export class ActivityMatrix {
     if (patch.model) f.model = patch.model;
     if (patch.detail) f.detail = String(patch.detail).slice(0, 180);
     if (patch.actionLabel) f.actionLabel = patch.actionLabel;
+    if (patch.sourceType) f.sourceType = inferFlowSourceType({ sourceType: patch.sourceType, source: f.source, actionType: f.actionType, actionLabel: f.actionLabel, detail: f.detail });
+    if (patch.taskLabel) f.taskLabel = String(patch.taskLabel).trim().slice(0, 80);
     if (patch.toNodeId) f.toNodeId = patch.toNodeId;
     if (patch.toNodeName) f.toNodeName = patch.toNodeName;
     if (patch.tok_per_sec !== undefined) {

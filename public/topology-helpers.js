@@ -257,6 +257,97 @@
     return { dx: clampedDx, dy: clampedDy, positions: positions };
   }
 
+  function formatSourceTypeBadge(sourceType) {
+    var st = String(sourceType || '').trim().toLowerCase();
+    if (st === 'daily_task') return { type: 'daily_task', icon: '📅', label: 'Daily Task', cls: 'is-daily' };
+    if (st === 'evolution') return { type: 'evolution', icon: '🧬', label: 'Evolution', cls: 'is-evolve' };
+    if (st === 'probe') return { type: 'probe', icon: '📡', label: 'Probe', cls: 'is-probe' };
+    return { type: 'chat_ai', icon: '💬', label: 'Chat AI', cls: 'is-chat' };
+  }
+
+  function inferSourceTypeClient(item) {
+    var explicit = String(item && (item.sourceType || item.source_type) || '').trim().toLowerCase();
+    if (explicit === 'daily_task' || explicit === 'chat_ai' || explicit === 'evolution' || explicit === 'probe') return explicit;
+    var hay = [item && item.source, item && item.taskLabel, item && item.task_label, item && item.actionLabel, item && item.detail]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    if (/daily[\s_-]*task|project_self_heal/.test(hay)) return 'daily_task';
+    if (/overnight|self[-_\s]?evolv|self[-_\s]?heal|tiến\s*hóa|evolver/.test(hay)) return 'evolution';
+    if (/probe|kiểm\s*tra\s*kênh|model-catalog|refresh_model_catalog/.test(hay)) return 'probe';
+    return 'chat_ai';
+  }
+
+  function extractCanonicalLiveFlows(mat, opts) {
+    var m = mat && typeof mat === 'object' ? mat : {};
+    var o = opts && typeof opts === 'object' ? opts : {};
+    var nowMs = Number(o.nowMs) || Date.now();
+    var nodeList = [].concat(Array.isArray(o.nodes) ? o.nodes : [], Array.isArray(m.nodes) ? m.nodes : []);
+    var nameMap = {};
+    for (var i = 0; i < nodeList.length; i++) {
+      var nd = nodeList[i];
+      if (!nd) continue;
+      var nid = String(nd.nodeId || nd.node_id || nd.id || '').trim();
+      var nm = String(nd.display_name || nd.displayName || nd.nodeName || nd.hostname || nid).replace(/\s*★$/, '').trim();
+      if (nid && nm && !nameMap[nid]) nameMap[nid] = nm;
+    }
+
+    var out = [];
+    var seenIds = {};
+    var seenRouteTask = {};
+    var pushFlow = function (raw, isEdge) {
+      if (!raw || typeof raw !== 'object') return;
+      var st = String(raw.status || (raw.active ? 'running' : '')).toLowerCase();
+      if (st !== 'running') return;
+      if (isEdge && raw.active === false) return;
+      var startedStr = raw.startedAt || raw.started_at || '';
+      var updatedStr = raw.updatedAt || raw.updated_at || startedStr;
+      var updMs = updatedStr ? Date.parse(updatedStr) : 0;
+      if (updMs > 0 && nowMs - updMs > 180000) return;
+
+      var id = String(raw.id || '').trim();
+      var fromId = String(raw.fromNodeId || raw.source_id || '').trim();
+      var toId = String(raw.toNodeId || raw.target_id || fromId || '').trim();
+      var taskId = String(raw.task_id || raw.jobId || '').trim();
+      var routeKey = fromId + '->' + toId + ':' + (taskId || '');
+      if (id && seenIds[id]) return;
+      if (taskId && seenRouteTask[routeKey]) return;
+      if (id) seenIds[id] = true;
+      if (taskId) seenRouteTask[routeKey] = true;
+
+      var startedMs = startedStr ? Date.parse(startedStr) : 0;
+      var durationMs = startedMs > 0 ? Math.max(0, nowMs - startedMs) : (Number(raw.liveDurationMs || raw.elapsed_ms || raw.durationMs) || 0);
+      var label = String(raw.taskLabel || raw.task_label || raw.actionLabel || raw.detail || '').trim().slice(0, 80);
+      var model = String(raw.model || raw.model_id || raw.engine || '').trim();
+
+      out.push({
+        id: id || ('edge-' + fromId + '-' + toId + '-' + out.length),
+        sourceType: inferSourceTypeClient(raw),
+        taskLabel: label,
+        fromNodeId: fromId,
+        fromNodeName: String(raw.fromNodeName || raw.source_name || nameMap[fromId] || fromId || 'Hub').replace(/\s*★$/, ''),
+        toNodeId: toId,
+        toNodeName: String(raw.toNodeName || raw.target_name || nameMap[toId] || toId || 'Worker').replace(/\s*★$/, ''),
+        engine: String(raw.engine || '').trim(),
+        model: model,
+        startedAt: startedStr || (startedMs > 0 ? new Date(startedMs).toISOString() : ''),
+        startedAtMs: startedMs || 0,
+        durationMs: durationMs,
+        status: 'running'
+      });
+    };
+
+    var flows = Array.isArray(m.flows) ? m.flows : [];
+    for (var f = 0; f < flows.length; f++) pushFlow(flows[f], false);
+    var edges = Array.isArray(m.activeEdges)
+      ? m.activeEdges
+      : (Array.isArray(m.edges) ? m.edges : []);
+    for (var e = 0; e < edges.length; e++) pushFlow(edges[e], true);
+
+    out.sort(function (a, b) { return (b.startedAtMs || 0) - (a.startedAtMs || 0); });
+    return out;
+  }
+
   var api = {
     formatElapsedSec: formatElapsedSec,
     resolveEdgeDestination: resolveEdgeDestination,
@@ -266,7 +357,9 @@
     dedupeRunningMatrixFlows: dedupeRunningMatrixFlows,
     formatServiceSummaryChip: formatServiceSummaryChip,
     collectDragGroupNodes: collectDragGroupNodes,
-    computeClampedGroupMove: computeClampedGroupMove
+    computeClampedGroupMove: computeClampedGroupMove,
+    formatSourceTypeBadge: formatSourceTypeBadge,
+    extractCanonicalLiveFlows: extractCanonicalLiveFlows
   };
   if (typeof window !== 'undefined') window.TunLinkTopoHelpers = api;
   if (typeof globalThis !== 'undefined') globalThis.TunLinkTopoHelpers = api;

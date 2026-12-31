@@ -1523,7 +1523,9 @@ export class DailyTaskManager {
           leadAi,
           hostNodeId: isProject ? (task.hostNodeId || '') : '',
           projectId: isProject ? (task.projectId || '') : '',
-          sender: `📅 Daily Task: ${task.title}${scopeSuffix}`
+          sender: `📅 Daily Task: ${task.title}${scopeSuffix}`,
+          sourceType: 'daily_task',
+          taskLabel: String(task.title || '').slice(0, 80)
         });
 
         runEntry.targetNodeId = candidate?.nodeId || (isProject ? task.hostNodeId : '');
@@ -1614,6 +1616,20 @@ export class DailyTaskManager {
       task.updatedAt = now.toISOString();
       this.state.runs.unshift(runEntry);
       this.save();
+      const cfg = this.getConfig() || {};
+      const ovFlowId = this.matrix?.beginFlow?.({
+        fromNodeId: cfg.nodeId || '',
+        fromNodeName: cfg.nodeName || 'Hub',
+        toNodeId: preferredNodeIds[0] || cfg.nodeId || '',
+        toNodeName: prefLabels[0] || cfg.nodeName || 'Overnight Evolver',
+        actionType: 'ai-work',
+        actionLabel: task.title,
+        sourceType: 'evolution',
+        taskLabel: task.title,
+        engine: 'overnight-evolver',
+        model: 'evolution',
+        detail: triggerLabel
+      });
       try {
         const taskTimeoutMs = Math.max(10_000, Number(task.timeoutMs) || Number(this.state.settings.defaultTimeoutMs) || DEFAULT_DAILY_TASK_TIMEOUT_MS);
         const res = ctrl && typeof ctrl.runNow === 'function'
@@ -1629,6 +1645,7 @@ export class DailyTaskManager {
         task.lastOutputPreview = String(runEntry.summary || '').slice(0, 320);
         this.runningTaskIds.delete(task.id);
         this.save();
+        if (ovFlowId) this.matrix?.endFlow?.(ovFlowId, { status: res?.ok ? 'done' : 'error', detail: runEntry.summary });
         return { ok: Boolean(res?.ok), skipped: Boolean(res?.skipped), reason: res?.reason || '', run: runEntry };
       } catch (err) {
         const fin = this._now();
@@ -1640,6 +1657,7 @@ export class DailyTaskManager {
         task.lastStatus = 'error';
         this.runningTaskIds.delete(task.id);
         this.save();
+        if (ovFlowId) this.matrix?.endFlow?.(ovFlowId, { status: 'error', detail: runEntry.summary });
         return { ok: false, error: runEntry.summary, run: runEntry };
       }
     }
@@ -1768,6 +1786,20 @@ export class DailyTaskManager {
       task.updatedAt = now.toISOString();
       this.state.runs.unshift(runEntry);
       this.save();
+      const cfg = this.getConfig() || {};
+      const shFlowId = this.matrix?.beginFlow?.({
+        fromNodeId: cfg.nodeId || '',
+        fromNodeName: cfg.nodeName || 'Hub',
+        toNodeId: preferredNodeIds[0] || task.hostNodeId || cfg.nodeId || '',
+        toNodeName: projectInfo?.name || task.projectName || projectPath || 'Project Self-Heal',
+        actionType: 'ai-work',
+        actionLabel: task.title,
+        sourceType: 'daily_task',
+        taskLabel: task.title,
+        engine: 'react-coder',
+        model: 'self-heal',
+        detail: triggerLabel
+      });
       try {
         const taskTimeoutMs = Math.max(10_000, Number(task.timeoutMs) || Number(this.state.settings.defaultTimeoutMs) || DEFAULT_DAILY_TASK_TIMEOUT_MS);
         const res = (!healer || typeof healer.runSelfHealForProject !== 'function')
@@ -1787,6 +1819,7 @@ export class DailyTaskManager {
         task.lastOutputPreview = runEntry.summary.slice(0, 320);
         this.runningTaskIds.delete(task.id);
         this.save();
+        if (shFlowId) this.matrix?.endFlow?.(shFlowId, { status: res?.ok ? 'done' : 'error', detail: runEntry.summary });
         return { ok: Boolean(res?.ok), skipped: Boolean(res?.skipped), reason: res?.reason || '', proposal: res?.proposal || null, run: runEntry };
       } catch (err) {
         const fin = this._now();
@@ -1799,6 +1832,7 @@ export class DailyTaskManager {
         task.lastOutputPreview = runEntry.summary.slice(0, 320);
         this.runningTaskIds.delete(task.id);
         this.save();
+        if (shFlowId) this.matrix?.endFlow?.(shFlowId, { status: 'error', detail: runEntry.summary });
         return { ok: false, error: runEntry.summary, run: runEntry };
       }
     }

@@ -75,6 +75,9 @@
     lastAnimFrameAt: 0,
     intersectionObserver: null,
     demoSparkTimer: null,
+    liveFlows: [],
+    lastLiveStripFp: '',
+    stripTickTimer: null,
     rafId: null,
     autoFittedOnce: false
   };
@@ -1596,16 +1599,21 @@
 
     syncThemeUi();
     syncLiteModeUi();
+    const helpers = window.TunLinkTopoHelpers;
+    const matNow = state.liveMatrix || state.meshData?.liveMatrix || {};
+    const liveFlows = helpers && typeof helpers.extractCanonicalLiveFlows === 'function'
+      ? helpers.extractCanonicalLiveFlows(matNow, { nodes: state.meshData?.nodes || matNow.nodes || [] })
+      : [];
+    state.liveFlows = liveFlows;
     const themeMeta = THEME_META[state.theme] || THEME_META.electric;
-    const electricEdgesCount = state.edges.filter((e) => e.electric).length;
     if (summaryPill) {
       const demo = Date.now() < state.demoSparkUntil;
       summaryPill.textContent = demo
         ? (state.liteMode ? '⚡ Chế độ Nhẹ (tĩnh)' : themeMeta.demoPill)
-        : electricEdgesCount > 0
-        ? (state.liteMode ? `⚡ ${electricEdgesCount} luồng (Nhẹ)` : themeMeta.activePill(electricEdgesCount))
+        : liveFlows.length > 0
+        ? (state.liteMode ? `⚡ ${liveFlows.length} luồng (Nhẹ)` : themeMeta.activePill(liveFlows.length))
         : (state.liteMode ? '🟢 Sẵn sàng • Chế độ Nhẹ' : '🟢 Sẵn sàng • Kéo thả & Zoom');
-      summaryPill.className = `pill ${electricEdgesCount > 0 || demo ? 'pill-busy' : 'pill-ok'}`;
+      summaryPill.className = `pill ${liveFlows.length > 0 || demo ? 'pill-busy' : 'pill-ok'}`;
     }
 
     svgIdle.style.overflow = 'visible';
@@ -1776,7 +1784,17 @@
                 ? `<span class="topo-tps-pill is-avg" title="Tốc độ trung bình gần nhất">avg ${Math.round(nodeAvgTps)} tok/s</span>`
                 : ''))
         : '';
+      const liveFlowForNode = n.kind === 'machine' && n.nodeId
+        ? (state.liveFlows || []).find((f) => f && (f.toNodeId === n.nodeId || f.fromNodeId === n.nodeId)) || null
+        : null;
+      const liveBadgeMeta = liveFlowForNode && helpers && typeof helpers.formatSourceTypeBadge === 'function'
+        ? helpers.formatSourceTypeBadge(liveFlowForNode.sourceType)
+        : (liveFlowForNode ? { icon: '💬', label: 'Chat AI', cls: 'is-chat' } : null);
+      const liveBadgeHtml = liveBadgeMeta
+        ? `<div class="topo-node-live-badge ${liveBadgeMeta.cls}" title="${esc(liveFlowForNode.taskLabel || liveBadgeMeta.label)}">⚡ ${esc(liveBadgeMeta.label)}</div>`
+        : '';
       el.innerHTML = `
+        ${liveBadgeHtml}
         <div class="topo-node-row">
           <span class="topo-icon-badge ${esc(n.iconCls)}">${getSvgIcon(n.iconKind)}</span>
           <span class="topo-node-title" title="${esc(n.title)}">${esc(n.title)}</span>
@@ -1797,9 +1815,68 @@
     syncEdgePositions();
 
     renderSignalBanner();
+    renderLiveActivityStrip();
     renderInspector();
     applyTopologyFocusHighlight();
     ensureAnimationLoop();
+  }
+
+  function stopStripTick() {
+    if (state.stripTickTimer) {
+      clearInterval(state.stripTickTimer);
+      state.stripTickTimer = null;
+    }
+  }
+
+  function renderLiveActivityStrip() {
+    const strip = document.getElementById('topo-live-strip');
+    if (!strip) return;
+    const helpers = window.TunLinkTopoHelpers;
+    const flows = Array.isArray(state.liveFlows) ? state.liveFlows : [];
+    if (flows.length === 0) {
+      stopStripTick();
+      const idleFp = 'idle';
+      if (state.lastLiveStripFp === idleFp) return;
+      state.lastLiveStripFp = idleFp;
+      strip.classList.add('is-idle');
+      strip.innerHTML = '<span class="topo-strip-idle">💤 Cụm đang rảnh — chưa có Chat AI hay Daily Task nào đang chạy</span>';
+      return;
+    }
+
+    const nowMs = Date.now();
+    const fp = flows.map((f) => {
+      const sec = Math.floor((f.startedAtMs > 0 ? Math.max(0, nowMs - f.startedAtMs) : (f.durationMs || 0)) / 1000);
+      return `${f.id}:${f.sourceType}:${f.taskLabel}:${f.toNodeId}:${f.model}:${sec}`;
+    }).join('|');
+    if (fp !== state.lastLiveStripFp) {
+      state.lastLiveStripFp = fp;
+      strip.classList.remove('is-idle');
+      strip.innerHTML = flows.slice(0, 6).map((f) => {
+        const badge = helpers && typeof helpers.formatSourceTypeBadge === 'function'
+          ? helpers.formatSourceTypeBadge(f.sourceType)
+          : { icon: '💬', label: 'Chat AI', cls: 'is-chat' };
+        const taskShort = f.taskLabel ? String(f.taskLabel).replace(/\s+/g, ' ').trim().slice(0, 28) : '';
+        const mdlRaw = String(f.model || f.engine || '').trim();
+        const mdlShort = mdlRaw ? mdlRaw.split('/').pop().slice(0, 24) : '';
+        const durMs = f.startedAtMs > 0 ? Math.max(0, nowMs - f.startedAtMs) : (f.durationMs || 0);
+        const elapsed = helpers && typeof helpers.formatElapsedSec === 'function'
+          ? helpers.formatElapsedSec(durMs)
+          : `${Math.floor(durMs / 1000)}s`;
+        const chipLabel = `[${badge.icon} ${badge.label}${taskShort ? `: ${taskShort}` : ''}] ${f.fromNodeName || 'Hub'} → ${f.toNodeName || 'Worker'}${mdlShort ? ` (${mdlShort})` : ''} • ${elapsed}`;
+        const targetTopo = f.toNodeId ? `node-${f.toNodeId}` : '';
+        const srcTopo = f.fromNodeId ? `node-${f.fromNodeId}` : '';
+        return `<button type="button" class="topo-strip-chip ${badge.cls}" data-topo-strip-target="${escAttr(targetTopo)}" data-topo-strip-source="${escAttr(srcTopo)}" title="${escAttr(chipLabel)}">${esc(chipLabel)}</button>`;
+      }).join('');
+    }
+    if (!state.stripTickTimer && isTopologyVisible()) {
+      state.stripTickTimer = setInterval(() => {
+        if (!isTopologyVisible() || !state.liveFlows || state.liveFlows.length === 0) {
+          stopStripTick();
+          return;
+        }
+        renderLiveActivityStrip();
+      }, 1000);
+    }
   }
 
   function applyTopologyFocusHighlight() {
@@ -2460,6 +2537,7 @@
       cancelAnimationFrame(state.rafId);
       state.rafId = null;
     }
+    stopStripTick();
   }
 
   function tickElectricEdges(ts) {
@@ -2663,6 +2741,12 @@
       sel: state.selectedNodeId
     });
     if (!forceRender && renderKey === state.lastStructureKey) {
+      const helpers = window.TunLinkTopoHelpers;
+      const matNow = state.liveMatrix || state.meshData?.liveMatrix || {};
+      state.liveFlows = helpers && typeof helpers.extractCanonicalLiveFlows === 'function'
+        ? helpers.extractCanonicalLiveFlows(matNow, { nodes: state.meshData?.nodes || matNow.nodes || [] })
+        : [];
+      renderLiveActivityStrip();
       renderSignalBanner();
       if (state.selectedNodeId) renderInspector();
       ensureAnimationLoop();
@@ -3004,6 +3088,20 @@
         if (focusId) {
           state.selectedNodeId = focusId;
           state.nodeEls.forEach((el, id) => el.classList.toggle('is-selected', id === state.selectedNodeId));
+          applyTopologyFocusHighlight();
+          renderInspector();
+        }
+        return;
+      }
+      const stripChip = e.target.closest('.topo-strip-chip[data-topo-strip-target]');
+      if (stripChip) {
+        const tgt = stripChip.getAttribute('data-topo-strip-target') || '';
+        const src = stripChip.getAttribute('data-topo-strip-source') || '';
+        const resolved = state.nodeEls.has(tgt) ? tgt : (state.nodeEls.has(src) ? src : '');
+        if (resolved) {
+          state.selectedNodeId = resolved;
+          state.nodeEls.forEach((el, id) => el.classList.toggle('is-selected', id === resolved));
+          applyTopologyFocusHighlight();
           renderInspector();
         }
         return;
@@ -3102,6 +3200,19 @@
       signalBannerHovering = false;
       if (signalBannerLastFp && signalBannerLastFp !== signalBannerDismissedFp) {
         scheduleSignalBannerAutoHide(3000);
+      }
+    });
+    document.getElementById('topo-live-strip')?.addEventListener('click', (e) => {
+      const stripChip = e.target.closest('.topo-strip-chip[data-topo-strip-target]');
+      if (!stripChip) return;
+      const tgt = stripChip.getAttribute('data-topo-strip-target') || '';
+      const src = stripChip.getAttribute('data-topo-strip-source') || '';
+      const resolved = state.nodeEls.has(tgt) ? tgt : (state.nodeEls.has(src) ? src : '');
+      if (resolved) {
+        state.selectedNodeId = resolved;
+        state.nodeEls.forEach((el, id) => el.classList.toggle('is-selected', id === resolved));
+        applyTopologyFocusHighlight();
+        renderInspector();
       }
     });
 

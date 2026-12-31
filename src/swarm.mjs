@@ -6497,7 +6497,7 @@ export class SwarmOrchestrator {
   }
 
   // Main Entry: Start a Chat / Auto-Swarm Job (returns immediately with jobId, runs async with live updates!)
-  async submitChatRequest({ text, attachments = [], mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', nasFolder = '', conversationId = '', sender = 'Bạn', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', profileSlug = '', memoryProfile = '', projectBadge = '', quickMedia = false, workflowOverride = null, callback = null }) {
+  async submitChatRequest({ text, attachments = [], mode = 'swarm', leadAi = null, hostNodeId = '', projectId = '', nasFolder = '', conversationId = '', sender = 'Bạn', sourceType = '', taskLabel = '', requestAlliance = false, allianceScope = '', allianceGroupId = '', swarmId = '', profileSlug = '', memoryProfile = '', projectBadge = '', quickMedia = false, workflowOverride = null, callback = null }) {
     this._activeProfileSlug = String(profileSlug || memoryProfile || 'default').trim().toLowerCase() || 'default';
     this._activeProjectSlug = String(projectId || '').trim();
     this._activeQuickMedia = Boolean(quickMedia);
@@ -6913,6 +6913,8 @@ export class SwarmOrchestrator {
         : null,
       explicitPin: Boolean(explicitPin),
       sender,
+      sourceType: String(sourceType || '').trim() || (String(sender || '').includes('Daily Task') ? 'daily_task' : 'chat_ai'),
+      taskLabel: String(taskLabel || '').trim().slice(0, 80) || String(sender || '').replace(/^📅\s*Daily Task:\s*/i, '').trim().slice(0, 64),
       instruction: cleanText,
       attachments: cleanAttachments,
       imageParts: resolvedImageParts,
@@ -8470,6 +8472,8 @@ export class SwarmOrchestrator {
       toNodeId: job.leadAi.nodeId,
       toNodeName: job.leadAi.nodeName,
       actionType: 'plan',
+      sourceType: job.sourceType || 'chat_ai',
+      taskLabel: job.taskLabel || job.instruction.slice(0, 64),
       actionLabel: planEscDecision.escalate
         ? 'Local AI gom ngữ cảnh → Nâng cấp Lập kế hoạch lên API/CLI mạnh'
         : 'AI Lead đang lập kế hoạch & chia việc',
@@ -9356,6 +9360,8 @@ export class SwarmOrchestrator {
                 toNodeId: sub.targetNodeId,
                 toNodeName: sub.targetNodeName,
                 actionType: sub.engine === 'external-api' ? 'api-call' : (sub.engine === 'auto-rotate' ? 'cli-rotate' : 'ai-work'),
+                sourceType: job.sourceType || 'chat_ai',
+                taskLabel: job.taskLabel || sub.title,
                 actionLabel: `Wave ${wave.waveIndex}: ${sub.title}`,
                 engine: sub.engine,
                 model: sub.model || sub.engine,

@@ -179,16 +179,38 @@ export function normalizeTopologyEdge(
   const rawTps = Number(f.tok_per_sec);
   const tok_per_sec = Number.isFinite(rawTps) && rawTps > 0 ? Number(rawTps.toFixed(1)) : null;
 
+  const rawSourceType = String(f.sourceType || f.source_type || '').trim().toLowerCase();
+  const labelText = String(f.taskLabel || f.task_label || f.label || f.actionLabel || f.actionType || '').trim();
+  const sourceHay = `${f.source || ''} ${labelText} ${f.detail || ''}`.toLowerCase();
+  const sourceType = ['daily_task', 'chat_ai', 'evolution', 'probe'].includes(rawSourceType)
+    ? rawSourceType
+    : (/daily[\s_-]*task|project_self_heal/.test(sourceHay)
+      ? 'daily_task'
+      : (/overnight|self[-_\s]?evolv|self[-_\s]?heal|tiến\s*hóa|evolver/.test(sourceHay)
+        ? 'evolution'
+        : (/probe|kiểm\s*tra\s*kênh|model-catalog|refresh_model_catalog/.test(sourceHay) ? 'probe' : 'chat_ai')));
+  const fromNodeName = String(f.fromNodeName || f.source_name || source_id).trim();
+  const toNodeName = String(f.toNodeName || f.target_name || target_id).trim();
+  const modelId = String(f.model_id || f.model || '');
+  const startedAtIso = startedMs > 0 ? new Date(startedMs).toISOString() : '';
+
   return {
     id: String(f.id || `${source_id}->${target_id}:${f.task_id || f.jobId || 'flow'}`),
     source_id,
     target_id,
+    fromNodeName,
+    toNodeName,
     direction,
     task_id: String(f.task_id || f.jobId || f.id || ''),
-    task_label: String(f.task_label || f.label || f.actionLabel || f.actionType || ''),
+    task_label: labelText,
+    taskLabel: labelText,
+    source_type: sourceType,
+    sourceType,
     engine,
-    model_id: String(f.model_id || f.model || ''),
-    started_at: startedMs > 0 ? new Date(startedMs).toISOString() : '',
+    model_id: modelId,
+    model: modelId,
+    started_at: startedAtIso,
+    startedAt: startedAtIso,
     elapsed_ms,
     tok_per_sec,
     status,
@@ -219,9 +241,14 @@ export function buildCanonicalTopologyPayload({
     return { ...n, node_id: id, nodeId: id, hostname, display_name, tok_per_sec, avg_tok_per_sec };
   });
 
+  const nameById = new Map(normalizedNodes.map((n) => [n.node_id, n.display_name || n.hostname || n.node_id]));
   const edgeMap = new Map();
   const addEdge = (raw) => {
-    const e = normalizeTopologyEdge(raw, { orchestratorNodeId: orchId, nowMs, graceMs, ttlMs });
+    const e = normalizeTopologyEdge({
+      ...raw,
+      fromNodeName: raw?.fromNodeName || raw?.source_name || nameById.get(raw?.source_id || raw?.fromNodeId || '') || '',
+      toNodeName: raw?.toNodeName || raw?.target_name || nameById.get(raw?.target_id || raw?.toNodeId || '') || ''
+    }, { orchestratorNodeId: orchId, nowMs, graceMs, ttlMs });
     edgeMap.set(e.id, e);
   };
 
@@ -232,6 +259,7 @@ export function buildCanonicalTopologyPayload({
     if (!job) continue;
     const jobId = String(job.id || job.task_id || 'job');
     const jobStatus = String(job.status || 'running').toLowerCase();
+    const jobSourceType = String(job.sourceType || job.source_type || (String(job.sender || '').includes('Daily Task') ? 'daily_task' : 'chat_ai'));
     for (const sub of Array.isArray(job.subtasks) ? job.subtasks : []) {
       if (!sub || !sub.nodeId) continue;
       const src = String(sub.parentNodeId || orchId || 'orchestrator').trim();
@@ -241,7 +269,8 @@ export function buildCanonicalTopologyPayload({
         target_id: sub.nodeId,
         direction: 'outbound',
         task_id: jobId,
-        task_label: String(sub.label || job.title || job.label || ''),
+        task_label: String(sub.label || job.taskLabel || job.title || job.label || ''),
+        sourceType: sub.sourceType || jobSourceType,
         engine: sub.engine || '',
         model_id: sub.model || sub.model_id || '',
         started_at: sub.startedAt || job.createdAt || '',
