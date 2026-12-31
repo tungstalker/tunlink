@@ -125,19 +125,29 @@
       if (reloadBtn) {
         reloadBtn.setAttribute('aria-disabled', 'false');
         let reloadDebounce = false;
-        reloadBtn.addEventListener('click', () => {
+        const handleReload = () => {
           if (reloadDebounce) return;
           reloadDebounce = true;
           reloadBtn.setAttribute('aria-disabled', 'true');
-          window.location.reload();
-        });
+          reloadBtn.classList.add('is-busy');
+          try {
+            if (typeof window.location?.reload === 'function') {
+              window.location.reload();
+            }
+          } finally {
+            // ensure no stuck state if reload is intercepted/mocked in tests
+            setTimeout(() => {
+              reloadDebounce = false;
+              reloadBtn.setAttribute('aria-disabled', 'false');
+              reloadBtn.classList.remove('is-busy');
+            }, 1000);
+          }
+        };
+        reloadBtn.addEventListener('click', handleReload);
         reloadBtn.addEventListener('keydown', (e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            if (reloadDebounce) return;
-            reloadDebounce = true;
-            reloadBtn.setAttribute('aria-disabled', 'true');
-            window.location.reload();
+            handleReload();
           }
         });
       }
