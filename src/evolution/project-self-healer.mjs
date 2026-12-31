@@ -9,7 +9,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { runLocalReactCodingLoop } from '../routing/index.mjs';
-import { auditProject, pickTopReliableIssue } from './project-audit-scanner.mjs';
+import { auditProject, auditProjectAsync, pickTopReliableIssue } from './project-audit-scanner.mjs';
 
 export const BRANCH_PROPOSALS_FILENAME = 'branch-proposals.json';
 const MAX_PROPOSALS = 50;
@@ -45,8 +45,11 @@ function parseDiffStat(raw = '') {
   return { filesChanged: Number(files), insertions: Number(ins), deletions: Number(del), text: String(raw || '').trim() };
 }
 
-function defaultProjectVerify(projectPath, auditFn) {
-  const res = auditFn(projectPath, { runTests: true });
+async function defaultProjectVerify(projectPath, auditFn, ctx = {}) {
+  const changedFiles = Array.isArray(ctx?.changedFiles) ? ctx.changedFiles : [];
+  const res = auditFn === auditProject
+    ? await auditProjectAsync(projectPath, { runTests: true, changedFiles })
+    : await Promise.resolve(auditFn(projectPath, { runTests: true }));
   return {
     ok: res.summary.p0 === 0,
     boundariesOk: !res.issues.some((i) => i.category === 'boundaries'),
@@ -152,7 +155,7 @@ export class ProjectSelfHealer {
     const prefs = Array.isArray(preferredNodeIds) ? [...new Set(preferredNodeIds.map((x) => String(x || '').trim()).filter(Boolean))] : [];
     const swarmWrap = callModelFn ? null : this._buildSwarmModelCaller(prefs, issue);
     const effectiveCallModel = callModelFn || swarmWrap.callModelFn;
-    const effectiveVerify = runVerifyFn || (() => defaultProjectVerify(rootAbs, this.auditFn));
+    const effectiveVerify = runVerifyFn || ((ctx) => defaultProjectVerify(rootAbs, this.auditFn, ctx));
     const slug = buildSlug(`${issue.category || 'fix'}-${path.basename(issue.file || '')}`);
 
     let loopResult;
@@ -244,7 +247,7 @@ export class ProjectSelfHealer {
       git(rootAbs, ['merge', '--abort'], { allowFail: true });
       throw Object.assign(new Error(`Merge conflict: ${err.message}`), { statusCode: 409, code: 'MERGE_CONFLICT' });
     }
-    const effectiveVerify = runVerifyFn || (() => defaultProjectVerify(rootAbs, this.auditFn));
+    const effectiveVerify = runVerifyFn || ((ctx) => defaultProjectVerify(rootAbs, this.auditFn, ctx));
     const verify = await effectiveVerify({ repoRoot: rootAbs, changedFiles: proposal.changedFiles });
     if (!verify?.ok) {
       git(rootAbs, ['reset', '--hard', prevHead], { allowFail: true });

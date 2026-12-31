@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { auditProject, computeIssueFingerprint } from './project-audit-scanner.mjs';
+import { auditProject, auditProjectAsync, computeIssueFingerprint } from './project-audit-scanner.mjs';
 import { autoReleaseMergedProject } from './project-auto-release.mjs';
 
 export const HEAL_QUEUE_FILENAME = 'project-heal-queue.json';
@@ -119,6 +119,15 @@ export class ProjectHealQueue {
     const rootAbs = path.resolve(String(projectPath || ''));
     if (!rootAbs || !fs.existsSync(rootAbs)) return { ok: false, error: 'PROJECT_PATH_MISSING', projectPath: rootAbs, added: 0, counts: computeCounts([]), queue: [] };
     const audit = this.auditFn(rootAbs, { runTests });
+    return this.enqueueIssues(rootAbs, audit?.issues || [], { maxRetries });
+  }
+
+  async rescanProjectAsync(projectPath, { runTests = true, maxRetries = DEFAULT_MAX_RETRIES } = {}) {
+    const rootAbs = path.resolve(String(projectPath || ''));
+    if (!rootAbs || !fs.existsSync(rootAbs)) return { ok: false, error: 'PROJECT_PATH_MISSING', projectPath: rootAbs, added: 0, counts: computeCounts([]), queue: [] };
+    const audit = this.auditFn === auditProject
+      ? await auditProjectAsync(rootAbs, { runTests })
+      : await Promise.resolve(this.auditFn(rootAbs, { runTests }));
     return this.enqueueIssues(rootAbs, audit?.issues || [], { maxRetries });
   }
 

@@ -133,6 +133,7 @@ export {
   scanStaticUiIssues,
   scanWindowsShellBugs,
   auditProject,
+  auditProjectAsync,
   pickTopReliableIssue
 } from './project-audit-scanner.mjs';
 

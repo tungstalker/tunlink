@@ -219,7 +219,11 @@ export class SwarmContinuousOrchestrator {
         const primary = brains[0] || { nodeId: cfg.nodeId || '', nodeName: cfg.nodeName || 'Hub', engine: 'local-ai', model: 'self-heal' };
 
         this.state.currentPhase = 'audit'; this._save();
-        await this._withFlow({ fromNodeId: cfg.nodeId || '', fromNodeName: cfg.nodeName || 'Hub', toNodeId: primary.nodeId, toNodeName: primary.nodeName, engine: primary.engine, model: primary.model || 'scanner', taskLabel: `🧬 [24/7 C#${cycleNum} • Quét lỗi] Audit dự án`, actionLabel: `Quét lỗi C#${cycleNum}`, detail: rootAbs }, async () => { this.healQueue?.rescanProject?.(rootAbs, { runTests, maxRetries: retriesCap }); return { ok: true }; }).catch(() => {});
+        await this._withFlow({ fromNodeId: cfg.nodeId || '', fromNodeName: cfg.nodeName || 'Hub', toNodeId: primary.nodeId, toNodeName: primary.nodeName, engine: primary.engine, model: primary.model || 'scanner', taskLabel: `🧬 [24/7 C#${cycleNum} • Quét lỗi] Audit dự án`, actionLabel: `Quét lỗi C#${cycleNum}`, detail: rootAbs }, async () => {
+          if (typeof this.healQueue?.rescanProjectAsync === 'function') await this.healQueue.rescanProjectAsync(rootAbs, { runTests, maxRetries: retriesCap });
+          else this.healQueue?.rescanProject?.(rootAbs, { runTests, maxRetries: retriesCap });
+          return { ok: true };
+        }).catch(() => {});
 
         if (this.state.paused) break;
         let pending = this.healQueue?.getNextPendingItems?.(rootAbs, 2) || [];

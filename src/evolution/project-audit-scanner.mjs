@@ -6,7 +6,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'data', 'dist', 'build', 'coverage', '.next', '.cache', 'venv', '__pycache__']);
 const PRIO_RANK = { P0: 0, P1: 1, P2: 2 };
@@ -267,6 +270,76 @@ export function auditProject(projectPath, { runTests = true, timeoutMs = 45_000 
   issues.push(...scanStaticUiIssues(rootAbs, { files }));
   issues.push(...scanWindowsShellBugs(rootAbs, { files }));
 
+  const fingerprinted = sortIssues(issues.map(attachFingerprint));
+  const summary = {
+    total: fingerprinted.length,
+    p0: fingerprinted.filter((i) => i.priority === 'P0').length,
+    p1: fingerprinted.filter((i) => i.priority === 'P1').length,
+    p2: fingerprinted.filter((i) => i.priority === 'P2').length
+  };
+  return { ok: summary.total === 0, projectPath: rootAbs, features, issues: fingerprinted, summary };
+}
+
+export async function auditProjectAsync(projectPath, { runTests = true, changedFiles = null, timeoutMs = 45_000 } = {}) {
+  const rootAbs = path.resolve(String(projectPath || ''));
+  const files = walkFiles(rootAbs);
+  const pkgPath = path.join(rootAbs, 'package.json');
+  const boundariesPath = path.join(rootAbs, 'scripts', 'check-boundaries.mjs');
+  const smokePath = path.join(rootAbs, 'tests', 'smoke-architecture.test.mjs');
+  const testFiles = files.filter((f) => /^tests\/[\w./-]+\.test\.mjs$/.test(f));
+  const jsFiles = Array.isArray(changedFiles) && changedFiles.length > 0
+    ? changedFiles.map(toPosix).filter((f) => /\.(?:js|mjs|cjs)$/i.test(f) && fs.existsSync(path.join(rootAbs, f)))
+    : files.filter((f) => /\.(?:js|mjs|cjs)$/i.test(f)).slice(0, 150);
+  const features = {
+    hasPackageJson: fs.existsSync(pkgPath),
+    hasBoundariesScript: fs.existsSync(boundariesPath),
+    hasSmokeTest: fs.existsSync(smokePath),
+    hasTestFiles: testFiles.length > 0,
+    hasWebFiles: files.some((f) => /\.(?:html?|css)$/i.test(f))
+  };
+  const issues = [];
+  for (const rel of jsFiles) {
+    try {
+      await execFileAsync('node', ['--check', path.join(rootAbs, rel)], { cwd: rootAbs, timeout: Math.min(timeoutMs, 10_000) });
+    } catch (err) {
+      const msg = String(err.stderr || err.stdout || err.message || 'SyntaxError').trim().split('\n').slice(0, 4).join(' | ');
+      const lineMatch = msg.match(/:(\d+)\b/);
+      issues.push({ priority: 'P0', category: 'js_syntax', file: rel, line: lineMatch ? Number(lineMatch[1]) : 1, message: msg.slice(0, 260) });
+    }
+  }
+  if (runTests && features.hasBoundariesScript) {
+    try {
+      await execFileAsync('node', ['scripts/check-boundaries.mjs', '--strict'], { cwd: rootAbs, timeout: timeoutMs });
+    } catch (err) {
+      issues.push({ priority: 'P0', category: 'boundaries', file: 'scripts/check-boundaries.mjs', line: 1, message: String(err.stdout || err.stderr || err.message).slice(0, 260) });
+    }
+  }
+  if (runTests) {
+    const targetedTests = Array.isArray(changedFiles) && changedFiles.length > 0 && features.hasSmokeTest
+      ? ['tests/smoke-architecture.test.mjs']
+      : testFiles.slice(0, 12);
+    if (targetedTests.length > 0) {
+      try {
+        await execFileAsync('node', ['--test', ...targetedTests], { cwd: rootAbs, timeout: timeoutMs });
+      } catch (err) {
+        issues.push({ priority: 'P0', category: 'test_failure', file: targetedTests[0], line: 1, message: String(err.stdout || err.stderr || err.message).slice(0, 260) });
+      }
+    } else if (features.hasPackageJson) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        const testScript = String(pkg?.scripts?.test || '');
+        if (testScript && !/no test specified/i.test(testScript)) {
+          await execFileAsync('npm', ['test'], { cwd: rootAbs, timeout: timeoutMs });
+        }
+      } catch (err) {
+        issues.push({ priority: 'P0', category: 'test_failure', file: 'package.json', line: 1, message: String(err.stdout || err.stderr || err.message).slice(0, 260) });
+      }
+    }
+  }
+  if (!Array.isArray(changedFiles) || changedFiles.length === 0) {
+    issues.push(...scanStaticUiIssues(rootAbs, { files }));
+    issues.push(...scanWindowsShellBugs(rootAbs, { files }));
+  }
   const fingerprinted = sortIssues(issues.map(attachFingerprint));
   const summary = {
     total: fingerprinted.length,
