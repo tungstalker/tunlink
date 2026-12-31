@@ -180,3 +180,64 @@ describe('Live Activity Strip & Topology/Matrix Flow Sync', () => {
     assert.match(appJs, /formatSourceTypeBadge/);
   });
 });
+
+import { buildNodeAiServices } from '../src/activity-matrix.mjs';
+
+describe('Topology non-flicker DOM reuse, electric pulse visibility & Mac Mini Splash wire', () => {
+  it('marks Quangs-Mac-Mini Splash service active (BUSY) when splash or matching 35B model flow runs', () => {
+    const macNode = {
+      nodeId: 'node-mac-19eccb934e',
+      nodeName: 'Quangs-Mac-Mini.local',
+      online: true,
+      platform: 'darwin',
+      detected_engines: [
+        {
+          type: 'splash',
+          installed: true,
+          running: true,
+          port: 8000,
+          active_models: ['Shiftedx/Qwen4-35B-A3B-MLX-4bit-Abliterated'],
+          max_concurrency: 4,
+          active_requests: 0
+        }
+      ]
+    };
+    const svcsSplash = buildNodeAiServices(macNode, {
+      activeFlows: [{
+        status: 'running',
+        fromNodeId: 'node-9888bc6c',
+        toNodeId: 'node-mac-19eccb934e',
+        engine: 'splash',
+        model: 'Shiftedx/Qwen4-35B-A3B-MLX-4bit-Abliterated'
+      }]
+    });
+    const sp1 = svcsSplash.find((s) => s.id === 'splash-ai');
+    assert.ok(sp1, 'splash-ai service must be present');
+    assert.equal(sp1.status, 'active');
+    assert.equal(sp1.active, true);
+    assert.match(sp1.label, /BUSY/);
+
+    const svcsReact = buildNodeAiServices(macNode, {
+      activeFlows: [{
+        status: 'running',
+        fromNodeId: 'node-9888bc6c',
+        toNodeId: 'node-mac-19eccb934e',
+        engine: 'react-coder',
+        model: 'self-heal'
+      }]
+    });
+    const sp2 = svcsReact.find((s) => s.id === 'splash-ai');
+    assert.equal(sp2.status, 'active');
+    assert.equal(sp2.active, true);
+  });
+
+  it('reconciles Topology cards and SVG edges in-place (zero innerHTML wipe) and defines meta.key for Splash', () => {
+    const topoJs = fs.readFileSync(path.resolve('public/topology-flow.js'), 'utf8');
+    assert.equal(topoJs.includes("nodesLayer.innerHTML = ''"), false, 'must NOT wipe nodesLayer.innerHTML on every render');
+    assert.equal(topoJs.includes("svgActive.innerHTML = ''"), false, 'must NOT wipe svgActive.innerHTML and reset electric dashoffset');
+    assert.match(topoJs, /lastGoodRawNodes/);
+    assert.match(topoJs, /splash:\s*\{\s*key:\s*'splash',\s*id:\s*'splash-ai'/);
+    assert.match(topoJs, /isDetectedEngineLive/);
+    assert.equal(topoJs.includes('entry.intersectionRatio > 0'), false, 'must NOT require intersectionRatio > 0 for tall Topology card');
+  });
+});

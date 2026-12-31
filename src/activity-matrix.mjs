@@ -67,6 +67,19 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     : [];
   const hasFlowEngine = (eng) =>
     activeEngine === eng || nodeActiveFlows.some((f) => String(f.engine || '').toLowerCase() === eng);
+  const hasFlowModel = (mod) => {
+    const clean = String(mod || '').trim().toLowerCase();
+    if (!clean || clean.length < 3 || clean.startsWith(':')) return false;
+    const base = clean.split('/').pop();
+    const matchStr = (v) => {
+      const s = String(v || '').toLowerCase();
+      return Boolean(s && (s.includes(clean) || (base && base.length >= 4 && s.includes(base))));
+    };
+    return matchStr(activeModel) || nodeActiveFlows.some((f) => matchStr(f.model));
+  };
+  const hasGenericAiFlow = nodeActiveFlows.some((f) =>
+    ['local-ai', 'react-coder', 'swarm-24x7', 'auto'].includes(String(f.engine || '').toLowerCase())
+  );
   const getSig = (svcId) => {
     if (!channelSignals || typeof channelSignals.get !== 'function') return null;
     const rec = channelSignals.get(`${nodeId}::${svcId}`) || null;
@@ -233,7 +246,11 @@ export function buildNodeAiServices(node, { aiPoolPublic = null, ecosystemState 
     const modelTxt = activeMod || instMod || (de.port ? `:${de.port}` : item.label);
     const slots = Math.max(1, Number(de.max_concurrency) || 1);
     const activeSlots = Math.max(0, Number(de.active_requests ?? de.active_slots) || 0);
-    const flowOn = hasFlowEngine(item.key) || hasFlowEngine(item.id);
+    const flowOn = hasFlowEngine(item.key)
+      || hasFlowEngine(item.id)
+      || hasFlowModel(activeMod)
+      || hasFlowModel(instMod)
+      || (item.key === 'splash' && isRun && !ollamaAvail && hasGenericAiFlow);
     const squattedBy = de.port_squatted_by ? String(de.port_squatted_by) : '';
     const rawStatus = String(de.status || '').toUpperCase();
     const trulyActive = Boolean(!squattedBy && isRun && (activeSlots > 0 || flowOn));

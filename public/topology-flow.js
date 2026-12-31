@@ -45,6 +45,7 @@
   const state = {
     meshData: null,
     liveMatrix: null,
+    lastGoodRawNodes: [],
     nodes: [],
     edges: [],
     nodeEls: new Map(),
@@ -193,9 +194,13 @@
     const mesh = state.meshData || {};
     const mat = state.liveMatrix || mesh.liveMatrix || {};
     const topoMeta = mat.topologyMeta || {};
-    const rawNodes = Array.isArray(mesh.nodes) && mesh.nodes.length > 0
+    const candidateNodes = Array.isArray(mesh.nodes) && mesh.nodes.length > 0
       ? mesh.nodes
       : (mat.nodes || []).filter((n) => n.deviceType !== 'cloud' && n.deviceType !== 'world');
+    if (candidateNodes.length > 0) {
+      state.lastGoodRawNodes = candidateNodes;
+    }
+    const rawNodes = candidateNodes.length > 0 ? candidateNodes : (state.lastGoodRawNodes || []);
 
     const matNodeById = new Map((mat.nodes || []).map((n) => [n.nodeId, n]));
     const flows = Array.isArray(mat.flows) ? mat.flows : [];
@@ -293,13 +298,22 @@
     // Ghép flow thật với đúng chip AI đã phục vụ (Local AI / Strata / Magnitude / model cụ thể)
     const findServingTarget = (nodeId, svc) => {
       const svcId = normKey(svc && svc.id);
+      const svcKey = svcId.replace(/-ai$/, '');
       const svcText = [svc && svc.detail, svc && svc.activeModel, svc && svc.model, svc && svc.label]
         .filter(Boolean).join(' ').toLowerCase();
       let best = null;
       for (const t of trafficTargets) {
         if (t.nodeId !== nodeId) continue;
-        const engineHit = Boolean(t.engine && svcId && (svcId === t.engine || svcId.includes(t.engine) || t.engine.includes(svcId)));
-        const modelHit = Boolean(t.model && svcText && svcText.includes(t.model));
+        const tModelBase = t.model ? t.model.split('/').pop() : '';
+        const engineHit = Boolean(t.engine && svcId && (
+          svcId === t.engine
+          || svcKey === t.engine
+          || svcId.includes(t.engine)
+          || t.engine.includes(svcId)
+          || (svcKey && t.engine.includes(svcKey))
+          || (svcId === 'splash-ai' && ['splash', 'local-ai', 'react-coder', 'swarm-24x7'].includes(t.engine))
+        ));
+        const modelHit = Boolean(svcText && ((t.model && svcText.includes(t.model)) || (tModelBase && tModelBase.length >= 4 && svcText.includes(tModelBase))));
         if (!engineHit && !modelHit) continue;
         const score = (modelHit ? 2 : 0) + (t.running ? 1 : 0) + (engineHit ? 1 : 0);
         if (!best || score > best.score) best = Object.assign({}, t, { score });
@@ -558,31 +572,65 @@
       return String(a?.nodeName || a?.nodeId || '').localeCompare(String(b?.nodeName || b?.nodeId || ''));
     });
     const machineNodes = sortedMachineNodes.slice(0, 32);
+    const isDetectedEngineLive = (nodeObj, key, svcId, modelTxt) => {
+      const nid = nodeObj?.nodeId;
+      if (!nid) return false;
+      const cleanMod = String(modelTxt || '').trim().toLowerCase();
+      const baseMod = cleanMod && !cleanMod.startsWith(':') ? cleanMod.split('/').pop() : '';
+      const hasOllama = Boolean(nodeObj?.ollama?.available || nodeObj?.ollamaAvailable);
+      const matchEng = (rawEng) => {
+        const e = String(rawEng || '').toLowerCase().trim();
+        if (!e) return false;
+        if (e === key || e === svcId) return true;
+        if (key === 'splash' && !hasOllama && ['local-ai', 'react-coder', 'swarm-24x7', 'auto'].includes(e)) return true;
+        return false;
+      };
+      const matchMod = (rawMod) => {
+        const m = String(rawMod || '').toLowerCase();
+        return Boolean(m && ((cleanMod && cleanMod.length >= 4 && !cleanMod.startsWith(':') && m.includes(cleanMod)) || (baseMod && baseMod.length >= 4 && m.includes(baseMod))));
+      };
+      const hitFlow = freshFlows.some((f) => f.status === 'running' && (f.toNodeId === nid || f.fromNodeId === nid) && (matchEng(f.engine) || matchMod(f.model)));
+      if (hitFlow) return true;
+      return activeEdgesArr.some((ae) => (ae.active || ae.status === 'running') && (ae.target_id === nid || ae.source_id === nid) && (matchEng(ae.engine) || matchMod(ae.model_id)));
+    };
     const buildFallbackServices = (n, matN, loadedModels, installedModels, activeLlmName, hasRunningLlm) => {
       if (Array.isArray(matN?.aiServices) && matN.aiServices.length > 0) {
-        const merged = matN.aiServices.slice();
+        const merged = matN.aiServices.map((s) => {
+          if (!s) return s;
+          const sid = String(s.id || '').toLowerCase();
+          if ((sid === 'splash-ai' || sid === 'omlx-ai' || sid === 'lmstudio-ai') && s.status !== 'stopped') {
+            const key = sid.replace(/-ai$/, '');
+            if (isDetectedEngineLive(n, key, sid, s.activeModel || s.detail)) {
+              return { ...s, status: 'active', active: true, label: String(s.label || '').replace(/\((?:IDLE|CONFIGURED|RUNNING)\)/i, '(BUSY)') };
+            }
+          }
+          return s;
+        });
         const engMetaMerge = {
-          splash: { id: 'splash-ai', label: 'Splash', icon: '🌊' },
-          omlx: { id: 'omlx-ai', label: 'oMLX', icon: '🍏' },
-          lmstudio: { id: 'lmstudio-ai', label: 'LM Studio', icon: '🧪' }
+          splash: { key: 'splash', id: 'splash-ai', label: 'Splash', icon: '🌊' },
+          omlx: { key: 'omlx', id: 'omlx-ai', label: 'oMLX', icon: '🍏' },
+          lmstudio: { key: 'lmstudio', id: 'lmstudio-ai', label: 'LM Studio', icon: '🧪' }
         };
         for (const de of (Array.isArray(n.detected_engines) ? n.detected_engines : [])) {
           const meta = de && engMetaMerge[String(de.type || '').toLowerCase()];
           if (!meta || !(de.installed || de.running) || merged.some((s) => s && s.id === meta.id)) continue;
           const isRun = Boolean(de.running && Array.isArray(de.active_models) && de.active_models.length > 0);
           const squatted = de.port_squatted_by ? `SQUATTED:${de.port_squatted_by}` : '';
-          const stText = squatted || String(de.status || '').toUpperCase() || (de.running ? (isRun ? 'RUNNING' : 'IDLE') : 'STOPPED');
           const modelTxt = isRun ? de.active_models[0] : (de.installed_models?.[0] || `:${de.port || ''}`);
           const agentTag = (n.agentless || de.agentless) ? ' • Agentless' : '';
-          const activeSlots = Number(de.active_slots) || 0;
+          const activeSlots = Number(de.active_requests ?? de.active_slots) || 0;
+          const flowRun = isDetectedEngineLive(n, meta.key, meta.id, modelTxt);
+          const trulyActive = Boolean(!squatted && de.running && (activeSlots > 0 || flowRun));
+          const stText = squatted || (trulyActive ? 'BUSY' : (String(de.status || '').toUpperCase() || (de.running ? 'IDLE' : 'STOPPED')));
           merged.unshift({
             id: meta.id,
             kind: 'local',
             label: `${meta.label} (${stText})`,
             icon: meta.icon,
             detail: `${modelTxt} • ${activeSlots}/${Number(de.max_concurrency) || 1} slots${agentTag}`,
-            status: squatted || stText === 'STALE' ? 'stopped' : (de.running ? (isRun ? 'active' : 'configured') : 'stopped'),
-            active: !squatted && isRun,
+            activeModel: modelTxt,
+            status: squatted || stText === 'STALE' ? 'stopped' : (de.running ? (trulyActive ? 'active' : 'configured') : 'stopped'),
+            active: trulyActive,
             configured: true,
             verified: Boolean(!squatted && de.running)
           });
@@ -605,9 +653,9 @@
       }
       const detEngines = Array.isArray(n.detected_engines) ? n.detected_engines : [];
       const engMetaMap = {
-        splash: { id: 'splash-ai', label: 'Splash', icon: '🌊' },
-        omlx: { id: 'omlx-ai', label: 'oMLX', icon: '🍏' },
-        lmstudio: { id: 'lmstudio-ai', label: 'LM Studio', icon: '🧪' }
+        splash: { key: 'splash', id: 'splash-ai', label: 'Splash', icon: '🌊' },
+        omlx: { key: 'omlx', id: 'omlx-ai', label: 'oMLX', icon: '🍏' },
+        lmstudio: { key: 'lmstudio', id: 'lmstudio-ai', label: 'LM Studio', icon: '🧪' }
       };
       for (const de of detEngines) {
         const meta = de && engMetaMap[String(de.type || '').toLowerCase()];
@@ -618,7 +666,7 @@
         const modelTxt = isRun ? de.active_models[0] : (de.installed_models?.[0] || `:${de.port || ''}`);
         const agentTag = (n.agentless || de.agentless) ? ' • Agentless' : '';
         const activeSlots = Number(de.active_requests ?? de.active_slots) || 0;
-        const flowRun = freshFlows.some((f) => f.status === 'running' && (f.toNodeId === n.nodeId || f.fromNodeId === n.nodeId) && (String(f.engine || '').toLowerCase() === meta.key || String(f.engine || '').toLowerCase() === meta.id));
+        const flowRun = isDetectedEngineLive(n, meta.key, meta.id, modelTxt);
         const trulyActive = Boolean(!squatted && de.running && (activeSlots > 0 || flowRun));
         out.push({
           id: meta.id,
@@ -626,6 +674,7 @@
           label: `${meta.label} (${trulyActive ? 'BUSY' : (stLabel === 'STALE' ? 'STALE' : (de.running ? 'IDLE' : 'STOPPED'))})`,
           icon: meta.icon,
           detail: `${modelTxt} • ${activeSlots}/${Number(de.max_concurrency) || 1} slots${agentTag}`,
+          activeModel: modelTxt,
           active_requests: activeSlots,
           status: squatted || stLabel === 'STALE' ? 'stopped' : (de.running ? (trulyActive ? 'active' : 'configured') : 'stopped'),
           active: trulyActive,
@@ -1617,143 +1666,198 @@
     }
 
     svgIdle.style.overflow = 'visible';
-    svgIdle.innerHTML = '';
     if (svgActive && svgActive !== svgIdle) {
       svgActive.style.overflow = 'visible';
-      svgActive.innerHTML = '';
     }
-    nodesLayer.innerHTML = '';
     const labelsLayer = ensureLabelsLayer();
-    if (labelsLayer) labelsLayer.innerHTML = '';
-    state.nodeEls.clear();
-    state.edgeEls.clear();
-
     const SVG_NS = 'http://www.w3.org/2000/svg';
-    svgIdle.appendChild(buildSvgDefs(SVG_NS));
+    if (!svgIdle.querySelector('defs[data-topo-defs="1"]')) {
+      const defs = buildSvgDefs(SVG_NS);
+      defs.setAttribute('data-topo-defs', '1');
+      svgIdle.insertBefore(defs, svgIdle.firstChild);
+    }
+
     const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
     const bundledPaths = buildBundledEdgePaths(nodeMap);
     const shieldApi = window.TunLinkTopoShield;
     const shieldDataNow = state.liveMatrix?.swarm_shield || state.meshData?.liveMatrix?.swarm_shield || null;
 
+    // Reconcile Edges in-place (zero SVG wipe / zero pulse dashoffset reset!)
+    const nextEdgeIds = new Set(state.edges.map((e) => e.id));
+    for (const [eid, rec] of Array.from(state.edgeEls.entries())) {
+      if (!nextEdgeIds.has(eid)) {
+        rec.groupEl?.remove?.();
+        rec.labelEl?.remove?.();
+        state.edgeEls.delete(eid);
+      }
+    }
+
     for (const edge of state.edges) {
       const fromN = nodeMap.get(edge.from);
       const toN = nodeMap.get(edge.to);
       if (!fromN || !toN) continue;
-      const edgeGroup = document.createElementNS(SVG_NS, 'g');
-      edgeGroup.setAttribute('class', 'topo-edge-group');
-      edgeGroup.setAttribute('data-edge-id', edge.id);
-      edgeGroup.setAttribute('data-from', edge.from);
-      edgeGroup.setAttribute('data-to', edge.to);
-      edgeGroup.setAttribute('data-direction', edge.direction === 'inbound' ? 'inbound' : 'outbound');
-      (edge.electric ? svgActive : svgIdle).appendChild(edgeGroup);
       const pts = computeEdgePathData(fromN, toN, edge, bundledPaths);
       const color = TONE_HEX[edge.tone] || TONE_HEX.blue;
-
-      const hitPath = document.createElementNS(SVG_NS, 'path');
-      hitPath.setAttribute('class', 'topo-edge-hit');
-      hitPath.setAttribute('d', pts.d);
-      hitPath.setAttribute('data-edge-id', edge.id);
-      edgeGroup.appendChild(hitPath);
-
-      const rec = {
-        edge,
-        groupEl: edgeGroup,
-        pts,
-        hitPath,
-        idlePath: null,
-        haloPath: null,
-        glowPath: null,
-        corePath: null,
-        pulsePath: null,
-        outerPath: null,
-        innerPath: null,
-        labelEl: null
-      };
-
       const isBoundary = Boolean(shieldApi && typeof shieldApi.isBoundaryCrossingEdge === 'function' && shieldApi.isBoundaryCrossingEdge(edge));
-      if (isBoundary) {
-        const outerPath = document.createElementNS(SVG_NS, 'path');
-        outerPath.setAttribute('class', 'topo-edge-outer');
-        outerPath.setAttribute('stroke', shieldApi.SHIELD_WIRE_COLORS?.untrusted || '#7c6f9f');
-        edgeGroup.appendChild(outerPath);
-        rec.outerPath = outerPath;
+      const modeKey = `${edge.electric ? 'E' : 'I'}:${isBoundary ? 'B' : 'N'}:${state.liteMode ? 'L' : 'F'}`;
+      const existingRec = state.edgeEls.get(edge.id);
 
-        const innerPath = document.createElementNS(SVG_NS, 'path');
-        innerPath.setAttribute('class', 'topo-edge-inner');
-        innerPath.setAttribute('stroke', (shieldApi.resolveEdgeShieldColors?.(edge, shieldDataNow)?.gateAccent) || color);
-        edgeGroup.appendChild(innerPath);
-        rec.innerPath = innerPath;
-      }
-
-      if (!edge.electric) {
-        if (!isBoundary) {
-          const idlePath = document.createElementNS(SVG_NS, 'path');
-          idlePath.setAttribute('class', 'topo-edge-idle');
-          idlePath.setAttribute('d', pts.d);
-          edgeGroup.appendChild(idlePath);
-          rec.idlePath = idlePath;
-        }
+      let rec = null;
+      if (existingRec && existingRec.modeKey === modeKey && existingRec.groupEl?.isConnected) {
+        rec = existingRec;
+        rec.edge = edge;
+        rec.pts = pts;
+        rec.groupEl.setAttribute('data-direction', edge.direction === 'inbound' ? 'inbound' : 'outbound');
+        const targetSvg = edge.electric ? svgActive : svgIdle;
+        if (rec.groupEl.parentNode !== targetSvg) targetSvg.appendChild(rec.groupEl);
+        if (rec.corePath) rec.corePath.setAttribute('stroke', color);
+        if (rec.innerPath) rec.innerPath.setAttribute('stroke', (shieldApi?.resolveEdgeShieldColors?.(edge, shieldDataNow)?.gateAccent) || color);
       } else {
-        if (!state.liteMode) {
-          const haloPath = document.createElementNS(SVG_NS, 'path');
-          haloPath.setAttribute('class', 'topo-edge-halo');
-          haloPath.setAttribute('d', pts.d);
-          edgeGroup.appendChild(haloPath);
-          rec.haloPath = haloPath;
+        if (existingRec) {
+          existingRec.groupEl?.remove?.();
+          existingRec.labelEl?.remove?.();
+        }
+        const edgeGroup = document.createElementNS(SVG_NS, 'g');
+        edgeGroup.setAttribute('class', 'topo-edge-group');
+        edgeGroup.setAttribute('data-edge-id', edge.id);
+        edgeGroup.setAttribute('data-from', edge.from);
+        edgeGroup.setAttribute('data-to', edge.to);
+        edgeGroup.setAttribute('data-direction', edge.direction === 'inbound' ? 'inbound' : 'outbound');
+        (edge.electric ? svgActive : svgIdle).appendChild(edgeGroup);
+
+        const hitPath = document.createElementNS(SVG_NS, 'path');
+        hitPath.setAttribute('class', 'topo-edge-hit');
+        hitPath.setAttribute('d', pts.d);
+        hitPath.setAttribute('data-edge-id', edge.id);
+        edgeGroup.appendChild(hitPath);
+
+        rec = {
+          edge,
+          modeKey,
+          groupEl: edgeGroup,
+          pts,
+          hitPath,
+          idlePath: null,
+          haloPath: null,
+          glowPath: null,
+          corePath: null,
+          pulsePath: null,
+          outerPath: null,
+          innerPath: null,
+          labelEl: null
+        };
+
+        if (isBoundary) {
+          const outerPath = document.createElementNS(SVG_NS, 'path');
+          outerPath.setAttribute('class', 'topo-edge-outer');
+          outerPath.setAttribute('stroke', shieldApi.SHIELD_WIRE_COLORS?.untrusted || '#7c6f9f');
+          edgeGroup.appendChild(outerPath);
+          rec.outerPath = outerPath;
+
+          const innerPath = document.createElementNS(SVG_NS, 'path');
+          innerPath.setAttribute('class', 'topo-edge-inner');
+          innerPath.setAttribute('stroke', (shieldApi.resolveEdgeShieldColors?.(edge, shieldDataNow)?.gateAccent) || color);
+          edgeGroup.appendChild(innerPath);
+          rec.innerPath = innerPath;
         }
 
-        const corePath = document.createElementNS(SVG_NS, 'path');
-        corePath.setAttribute('class', 'topo-edge-core');
-        corePath.setAttribute('stroke', color);
-        corePath.setAttribute('d', pts.d);
-        edgeGroup.appendChild(corePath);
-        rec.corePath = corePath;
+        if (!edge.electric) {
+          if (!isBoundary) {
+            const idlePath = document.createElementNS(SVG_NS, 'path');
+            idlePath.setAttribute('class', 'topo-edge-idle');
+            idlePath.setAttribute('d', pts.d);
+            edgeGroup.appendChild(idlePath);
+            rec.idlePath = idlePath;
+          }
+        } else {
+          if (!state.liteMode) {
+            const haloPath = document.createElementNS(SVG_NS, 'path');
+            haloPath.setAttribute('class', 'topo-edge-halo');
+            haloPath.setAttribute('d', pts.d);
+            edgeGroup.appendChild(haloPath);
+            rec.haloPath = haloPath;
+          }
 
-        if (!state.liteMode) {
-          const pulsePath = document.createElementNS(SVG_NS, 'path');
-          pulsePath.setAttribute('class', 'topo-edge-pulse');
-          pulsePath.setAttribute('d', pts.d);
-          edgeGroup.appendChild(pulsePath);
-          rec.pulsePath = pulsePath;
+          const corePath = document.createElementNS(SVG_NS, 'path');
+          corePath.setAttribute('class', 'topo-edge-core');
+          corePath.setAttribute('stroke', color);
+          corePath.setAttribute('d', pts.d);
+          edgeGroup.appendChild(corePath);
+          rec.corePath = corePath;
+
+          if (!state.liteMode) {
+            const pulsePath = document.createElementNS(SVG_NS, 'path');
+            pulsePath.setAttribute('class', 'topo-edge-pulse');
+            pulsePath.setAttribute('d', pts.d);
+            pulsePath.setAttribute('stroke-dashoffset', edge.direction === 'inbound' ? state.dashOffset.toFixed(1) : (44 - state.dashOffset).toFixed(1));
+            edgeGroup.appendChild(pulsePath);
+            rec.pulsePath = pulsePath;
+          }
         }
       }
 
       if (edge.label) {
-        const lbl = document.createElement('div');
-        lbl.className = 'topo-edge-label';
-        lbl.textContent = edge.label;
-        if (edge.to) {
-          lbl.dataset.topoEdgeTarget = edge.to;
-          lbl.style.pointerEvents = 'auto';
-          lbl.style.cursor = 'pointer';
-          lbl.title = 'Bấm để xem tác vụ đang chạy trên luồng này';
+        let lbl = rec.labelEl;
+        if (!lbl || !lbl.isConnected) {
+          lbl = document.createElement('div');
+          lbl.className = 'topo-edge-label';
+          if (edge.to) {
+            lbl.dataset.topoEdgeTarget = edge.to;
+            lbl.style.pointerEvents = 'auto';
+            lbl.style.cursor = 'pointer';
+            lbl.title = 'Bấm để xem tác vụ đang chạy trên luồng này';
+          }
+          (labelsLayer || nodesLayer).appendChild(lbl);
+          rec.labelEl = lbl;
         }
+        if (lbl.textContent !== edge.label) lbl.textContent = edge.label;
         lbl.style.left = `${pts.midX.toFixed(1)}px`;
         lbl.style.top = `${pts.midY.toFixed(1)}px`;
-        (labelsLayer || nodesLayer).appendChild(lbl);
-        rec.labelEl = lbl;
+      } else if (rec.labelEl) {
+        rec.labelEl.remove();
+        rec.labelEl = null;
       }
 
       state.edgeEls.set(edge.id, rec);
     }
 
-    // Render Offline Tier Divider if offline machines exist
+    // Reconcile Offline Tier Divider in-place
+    let divEl = document.getElementById('topo-offline-divider');
     if (state.offlineDivider && state.offlineDivider.count > 0) {
-      const divEl = document.createElement('div');
-      divEl.className = 'topo-offline-divider';
+      if (!divEl) {
+        divEl = document.createElement('div');
+        divEl.id = 'topo-offline-divider';
+        divEl.className = 'topo-offline-divider';
+        nodesLayer.appendChild(divEl);
+      }
       divEl.style.left = `${state.offlineDivider.x}px`;
       divEl.style.top = `${state.offlineDivider.y}px`;
       divEl.style.width = `${state.offlineDivider.width}px`;
-      divEl.textContent = `Offline (${state.offlineDivider.count})`;
-      nodesLayer.appendChild(divEl);
+      const divTxt = `Offline (${state.offlineDivider.count})`;
+      if (divEl.textContent !== divTxt) divEl.textContent = divTxt;
+    } else if (divEl) {
+      divEl.remove();
     }
 
-    // Render Node Cards
+    // Reconcile Node Cards in-place (zero cards disappearing/reappearing!)
+    const nextNodeIds = new Set(state.nodes.map((n) => n.id));
+    for (const [nid, oldEl] of Array.from(state.nodeEls.entries())) {
+      if (!nextNodeIds.has(nid)) {
+        oldEl?.remove?.();
+        state.nodeEls.delete(nid);
+      }
+    }
+
     for (const n of state.nodes) {
       const pos = getNodePos(n);
-      const el = document.createElement('div');
+      let el = state.nodeEls.get(n.id);
+      const isNewEl = !el || !el.isConnected || el.parentNode !== nodesLayer;
+      if (isNewEl) {
+        el = document.createElement('div');
+        el.dataset.topoNodeId = n.id;
+      }
       const sigStatus = n.meta?.signalHealth?.status || 'ok';
-      el.className = [
+      const nextCls = [
         'topo-node',
         `topo-node-${n.kind}`,
         n.compactChild ? 'is-compact-child' : '',
@@ -1763,9 +1867,11 @@
         !n.online ? 'is-offline' : '',
         state.selectedNodeId === n.id ? 'is-selected' : ''
       ].filter(Boolean).join(' ');
-      el.dataset.topoNodeId = n.id;
-      el.style.left = `${pos.x}px`;
-      el.style.top = `${pos.y}px`;
+      if (el.className !== nextCls) el.className = nextCls;
+      const nextLeft = `${pos.x}px`;
+      const nextTop = `${pos.y}px`;
+      if (el.style.left !== nextLeft) el.style.left = nextLeft;
+      if (el.style.top !== nextTop) el.style.top = nextTop;
 
       const dotCls = sigStatus === 'no-signal' ? 'err' : (n.electric ? 'hot' : (n.online ? 'on' : ''));
       const subCls = n.subKind === 'err' ? 'is-err' : (n.subKind === 'running' ? 'is-running' : (n.subKind === 'ctrl' ? 'is-ctrl' : (n.subKind === 'configured' ? 'is-configured' : '')));
@@ -1793,7 +1899,7 @@
       const liveBadgeHtml = liveBadgeMeta
         ? `<div class="topo-node-live-badge ${liveBadgeMeta.cls}" title="${esc(liveFlowForNode.taskLabel || liveBadgeMeta.label)}">⚡ ${esc(liveBadgeMeta.label)}</div>`
         : '';
-      el.innerHTML = `
+      const cardHtml = `
         ${liveBadgeHtml}
         <div class="topo-node-row">
           <span class="topo-icon-badge ${esc(n.iconCls)}">${getSvgIcon(n.iconKind)}</span>
@@ -1806,8 +1912,12 @@
         </div>
         ${n.subText ? `<div class="topo-sub-pill ${subCls}" title="${esc(n.subText)}">${esc(n.subText)}</div>` : ''}
         ${n.kind === 'machine' && n.childCount > 0 ? `<button type="button" class="topo-expand-btn" data-topo-toggle-children="${esc(n.nodeId)}" title="Bung/thu gọn danh sách engine & tool">${esc(n.childrenExpanded ? '▾ Thu gọn' : (n.summaryChip || `${n.childCount} dịch vụ`))}</button>` : ''}`;
+      if (el.dataset.topoCardHtml !== cardHtml) {
+        el.innerHTML = cardHtml;
+        el.dataset.topoCardHtml = cardHtml;
+      }
 
-      nodesLayer.appendChild(el);
+      if (isNewEl) nodesLayer.appendChild(el);
       state.nodeEls.set(n.id, el);
     }
 
@@ -2528,11 +2638,12 @@
     const el = document.getElementById('topo-stage') || document.getElementById('topo-svg');
     if (!el) return false;
     const r = el.getBoundingClientRect();
-    return r.width > 80 && r.height > 60;
+    const vh = window.innerHeight || document.documentElement?.clientHeight || 1080;
+    return r.width > 80 && r.height > 60 && r.bottom > 0 && r.top < vh;
   }
 
   function isTopologyVisible() {
-    return document.visibilityState === 'visible' && Boolean(state.onScreen) && isStageVisible();
+    return document.visibilityState === 'visible' && isStageVisible();
   }
 
   function stopAnimationLoop() {
@@ -2558,8 +2669,8 @@
     const nowTs = Number(ts) || performance.now();
     if (nowTs - state.lastAnimFrameAt >= FRAME_INTERVAL_MS) {
       state.lastAnimFrameAt = nowTs;
-      state.dashOffset = (state.dashOffset + 1.4) % 34;
-      const outOff = (34 - state.dashOffset).toFixed(1);
+      state.dashOffset = (state.dashOffset + 4.2) % 44;
+      const outOff = (44 - state.dashOffset).toFixed(1);
       const inOff = state.dashOffset.toFixed(1);
       for (const rec of activePulses) {
         rec.pulsePath.setAttribute('stroke-dashoffset', rec.edge.direction === 'inbound' ? inOff : outOff);
@@ -2571,7 +2682,9 @@
   function ensureAnimationLoop() {
     const stage = document.getElementById('topo-stage');
     const tabVisible = document.visibilityState === 'visible';
-    const paused = !tabVisible || !state.onScreen;
+    const stageInView = isStageVisible();
+    if (stageInView) state.onScreen = true;
+    const paused = !tabVisible || (!state.onScreen && !stageInView);
     if (stage) {
       stage.classList.toggle('is-tab-hidden', !tabVisible);
       stage.classList.toggle('is-paused', paused);
@@ -2603,7 +2716,7 @@
       }, delay);
     }
     const activeEdges = state.edges.filter((e) => e.electric).length;
-    if (state.liteMode || activeEdges === 0 || !isStageVisible()) {
+    if (state.liteMode || activeEdges === 0 || !stageInView) {
       stopAnimationLoop();
       return;
     }
@@ -2620,7 +2733,7 @@
     state.intersectionObserver = new IntersectionObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
-      const nextOnScreen = Boolean(entry.isIntersecting && entry.intersectionRatio > 0);
+      const nextOnScreen = Boolean(entry.isIntersecting);
       if (nextOnScreen === state.onScreen) return;
       state.onScreen = nextOnScreen;
       if (nextOnScreen && state.pendingRender) {
@@ -2628,7 +2741,7 @@
       } else {
         ensureAnimationLoop();
       }
-    }, { threshold: [0, 0.01] });
+    }, { threshold: 0 });
     state.intersectionObserver.observe(target);
   }
 
@@ -2713,6 +2826,7 @@
 
   function refreshGraphFromState(forceRender = false) {
     if (state.dragNode || state.panState || state.pinchState) return;
+    if (isStageVisible()) state.onScreen = true;
     if (!forceRender && (document.visibilityState !== 'visible' || !state.onScreen)) {
       state.pendingRender = true;
       stopAnimationLoop();
@@ -2769,6 +2883,7 @@
   function update(meshData, liveMatrix) {
     if (meshData) state.meshData = meshData;
     if (liveMatrix) state.liveMatrix = liveMatrix;
+    if (isStageVisible()) state.onScreen = true;
     if (document.visibilityState !== 'visible' || !state.onScreen) {
       state.pendingRender = true;
       stopAnimationLoop();

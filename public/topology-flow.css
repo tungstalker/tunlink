@@ -295,10 +295,10 @@ html[data-theme="light"] .topo-edge-idle {
 
 .topo-edge-core {
   fill: none;
-  stroke-width: 2.4;
+  stroke-width: 3;
   stroke-linecap: round;
   stroke-linejoin: round;
-  opacity: 0.92;
+  opacity: 0.96;
 }
 
 .topo-expand-btn {
@@ -341,9 +341,10 @@ html[data-theme="light"] .topo-btn-lite.active {
 .topo-edge-pulse {
   fill: none;
   stroke: #ffffff;
-  stroke-width: 2;
+  stroke-width: 3.4;
   stroke-linecap: round;
-  stroke-dasharray: 10 24;
+  stroke-dasharray: 18 26;
+  opacity: 0.96;
 }
 
 .topo-stage.is-tab-hidden .topo-edge-pulse,
