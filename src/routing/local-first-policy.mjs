@@ -56,6 +56,7 @@ function resolveNodeEngine(node) {
  * @returns {boolean}
  */
 export function isMacMiniM6Available(node) {
+  if (!node || typeof node !== 'object') return false;
   if (!isMacMiniM6Node(node)) return false;
   let isOnline = false;
   if (node.splashActive !== undefined) {
@@ -65,8 +66,10 @@ export function isMacMiniM6Available(node) {
   } else {
     isOnline = node.online !== false && String(node.status || 'online').toLowerCase() === 'online';
   }
-  const used = node.slots ?? node.activeWorkloadCount ?? node.activeWorkCount ?? 0;
-  const cap = node.maxSlots ?? node.maxConcurrency ?? 4;
+  const usedNum = Number(node.slots ?? node.activeWorkloadCount ?? node.activeWorkCount);
+  const capNum = Number(node.maxSlots ?? node.maxConcurrency);
+  const used = Number.isFinite(usedNum) ? Math.max(0, usedNum) : 0;
+  const cap = Number.isFinite(capNum) && capNum > 0 ? capNum : 4;
   return isOnline && used < cap;
 }
 

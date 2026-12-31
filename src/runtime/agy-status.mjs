@@ -103,12 +103,14 @@ export async function probeAgyStatus({
     try {
       const q = await quotaProbeFn();
       if (q && typeof q === 'object') {
+        const remNum = q.remaining !== undefined ? Number(q.remaining) : NaN;
+        const limNum = q.limit !== undefined ? Number(q.limit) : NaN;
         quota = {
           available: Boolean(q.available),
-          label: redactSecrets(String(q.label || (q.available ? 'OK' : 'Không có API local')), { audit: false }).slice(0, 80)
+          label: redactSecrets(String(q.label || (q.available ? 'OK' : 'Không có API local')), { audit: false }).slice(0, 80),
+          ...(Number.isFinite(remNum) ? { remaining: remNum } : {}),
+          ...(Number.isFinite(limNum) ? { limit: limNum } : {})
         };
-        if (q.remaining !== undefined && Number.isFinite(Number(q.remaining))) quota.remaining = Number(q.remaining);
-        if (q.limit !== undefined && Number.isFinite(Number(q.limit))) quota.limit = Number(q.limit);
       }
     } catch {}
   }

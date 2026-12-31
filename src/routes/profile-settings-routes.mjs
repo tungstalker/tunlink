@@ -81,7 +81,11 @@ export async function handleProfileSettingsRoutes(req, res, ctx = {}) {
   }
 
   if (pathname === '/api/profiles/settings' && (req.method === 'PATCH' || req.method === 'POST')) {
-    const body = await readJsonBody(req).catch(() => ({}));
+    const body = await readJsonBody(req).catch(() => null);
+    if (!body || typeof body !== 'object') {
+      sendJson(res, 400, { ok: false, code: 'INVALID_JSON_BODY', error: 'Malformed or non-object JSON body' });
+      return true;
+    }
     const profileId = resolveProfileId(req, ctx.url, body, profileSessions);
     if (typeof enforceProfileAuth === 'function' && profileId !== 'default') {
       if (!enforceProfileAuth({ req, res, profileSlug: profileId })) return true;
@@ -100,9 +104,20 @@ export async function handleProfileSettingsRoutes(req, res, ctx = {}) {
         return true;
       }
     }
-    const saved = profileSettingsStore.updateSettings(profileId, patch);
-    if (!saved.ok) {
-      sendJson(res, saved.statusCode || 400, saved);
+    let saved;
+    try {
+      saved = profileSettingsStore.updateSettings(profileId, patch);
+    } catch (err) {
+      sendJson(res, 500, { ok: false, code: 'PROFILE_SETTINGS_STORAGE_ERROR', error: 'Internal storage error updating profile settings' });
+      return true;
+    }
+    if (!saved || !saved.ok) {
+      const status = Number(saved?.statusCode) || 400;
+      sendJson(res, status, {
+        ok: false,
+        code: saved?.code || 'PROFILE_SETTINGS_UPDATE_FAILED',
+        error: typeof saved?.error === 'string' ? saved.error : 'Failed to update profile settings'
+      });
       return true;
     }
     if (saved.profile_id === 'default' && patch.orchestrator_brain && typeof orchestratorBrainStore?.updateConfig === 'function') {

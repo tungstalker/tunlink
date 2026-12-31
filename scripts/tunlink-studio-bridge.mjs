@@ -160,36 +160,53 @@ async function main() {
     console.log(`[TunLink Studio Bridge] Health endpoint: http://127.0.0.1:${cfg.port}/health`);
   });
 
-  const registerOnce = async () => {
-    const envInfo = await probeBridgeEnvironment();
-    const res = await fetch(`${cfg.hub}${basePrefix}/register`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        id: cfg.id,
-        name: cfg.name,
-        hostname: os.hostname(),
-        platform: process.platform,
-        arch: process.arch,
-        gpu: envInfo.gpu,
-        apps: envInfo.apps,
-        localPort: cfg.port,
-        version: '1.0.0'
-      }),
-      signal: AbortSignal.timeout(8000)
-    });
-    if (!res.ok) throw new Error(`Register HTTP ${res.status}`);
-    status.registered = true;
-    status.lastSyncAt = new Date().toISOString();
-    status.error = '';
-    console.log(`[TunLink Studio Bridge] Connected "${cfg.name}" -> ${cfg.hub} (GPU: ${envInfo.gpu || 'CPU'})`);
+  const registerWithRetry = async (maxAttempts = 3, baseDelayMs = 1000) => {
+    let lastErr;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const sock = http.request(`${cfg.hub}${basePrefix}/register`, { method: 'POST', timeout: 5000 });
+      sock.destroy();
+      try {
+        const envInfo = await probeBridgeEnvironment();
+        const res = await fetch(`${cfg.hub}${basePrefix}/register`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            id: cfg.id,
+            name: cfg.name,
+            hostname: os.hostname(),
+            platform: process.platform,
+            arch: process.arch,
+            gpu: envInfo.gpu,
+            apps: envInfo.apps,
+            localPort: cfg.port,
+            version: '1.0.0'
+          }),
+          signal: AbortSignal.timeout(8000)
+        });
+        if (!res.ok) throw new Error(`Register HTTP ${res.status}`);
+        status.registered = true;
+        status.lastSyncAt = new Date().toISOString();
+        status.error = '';
+        console.log(`[TunLink Studio Bridge] Connected "${cfg.name}" -> ${cfg.hub} (GPU: ${envInfo.gpu || 'CPU'})`);
+        return;
+      } catch (err) {
+        lastErr = err;
+        status.error = err.message;
+        if (attempt < maxAttempts) {
+          const delay = baseDelayMs * Math.pow(2, attempt - 1);
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+      }
+    }
+    throw lastErr || new Error('Bridge registration timed out or failed repeatedly');
   };
 
   try {
-    await registerOnce();
+    await registerWithRetry();
   } catch (err) {
-    status.error = err.message;
-    console.error('[TunLink Studio Bridge] Initial register failed:', err.message);
+    console.error('[TunLink Studio Bridge] Initial register failed after retries:', err.message);
+    try { server.close(); } catch {}
+    process.exit(1);
   }
 
   setInterval(async () => {

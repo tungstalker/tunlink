@@ -47,7 +47,17 @@ export async function handleOrchestratorRoutingRoutes(req, res, ctx = {}) {
   }
 
   if (req.method === 'PATCH' || req.method === 'POST') {
-    const body = await ctx.readJsonBody(req).catch(() => ({}));
+    let body;
+    try {
+      body = await ctx.readJsonBody(req);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: 'Invalid JSON request body', message: String(err?.message || 'parse error') });
+      return true;
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+      return true;
+    }
     const profileId = resolveProfileId(req, ctx.url, body, ctx.profileSessions);
     const brainPatch = { ...(body || {}) };
     delete brainPatch.profile_id;
@@ -56,27 +66,42 @@ export async function handleOrchestratorRoutingRoutes(req, res, ctx = {}) {
 
     let savedConfig = null;
     if (settingsStore) {
-      const saved = settingsStore.updateSettings(profileId, { orchestrator_brain: brainPatch });
-      if (!saved.ok) {
-        sendJson(res, saved.statusCode || 400, saved);
+      try {
+        const saved = settingsStore.updateSettings(profileId, { orchestrator_brain: brainPatch });
+        if (!saved || !saved.ok) {
+          sendJson(res, saved?.statusCode || 400, saved || { ok: false, error: 'Failed to update settings' });
+          return true;
+        }
+        savedConfig = saved.settings?.orchestrator_brain || {};
+        if (profileId === 'default' && store) {
+          store.updateConfig(brainPatch);
+        }
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: 'Internal settings store error', message: String(err?.message || 'unknown') });
         return true;
-      }
-      savedConfig = saved.settings.orchestrator_brain;
-      if (profileId === 'default' && store) {
-        store.updateConfig(brainPatch);
       }
     } else {
-      const saved = store.updateConfig(brainPatch);
-      if (!saved.ok) {
-        sendJson(res, 400, saved);
+      try {
+        const saved = store.updateConfig(brainPatch);
+        if (!saved || !saved.ok) {
+          sendJson(res, 400, saved || { ok: false, error: 'Failed to update orchestrator config' });
+          return true;
+        }
+        savedConfig = saved.config || {};
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: 'Internal store error', message: String(err?.message || 'unknown') });
         return true;
       }
-      savedConfig = saved.config;
     }
 
-    const state = typeof ctx.resolveOrchestratorBrainState === 'function'
-      ? await ctx.resolveOrchestratorBrainState(null, String(body?.taskType || 'general').trim(), profileId)
-      : { config: savedConfig, resolved: null, candidates: [] };
+    let state;
+    try {
+      state = typeof ctx.resolveOrchestratorBrainState === 'function'
+        ? await ctx.resolveOrchestratorBrainState(null, String(body?.taskType || 'general').trim(), profileId)
+        : { config: savedConfig, resolved: null, candidates: [] };
+    } catch (err) {
+      state = { config: savedConfig, resolved: null, candidates: [], error: String(err?.message || 'resolution warning') };
+    }
     sendJson(res, 200, { ok: true, profile_id: profileId, ...state });
     return true;
   }

@@ -105,22 +105,49 @@
     return 'default';
   }
 
+  let activeFetchRequestId = 0;
+  let activeFetchPromise = null;
+
   async function fetchState() {
+    const currentRequestId = ++activeFetchRequestId;
     const pid = getActiveProfileId();
-    try {
-      const resp = await fetch(`/api/routing/orchestrator?profile=${encodeURIComponent(pid)}`, {
-        cache: 'no-store',
-        headers: getProfileHeaders(pid)
-      });
-      if (!resp.ok) return null;
-      const data = await resp.json().catch(() => null);
-      if (data?.ok) {
-        lastState = data;
-        renderLabel(data);
-        return data;
+    if (activeFetchPromise && currentRequestId === activeFetchRequestId) {
+      return activeFetchPromise;
+    }
+    activeFetchPromise = (async () => {
+      try {
+        const resp = await fetch(`/api/routing/orchestrator?profile=${encodeURIComponent(pid)}`, {
+          cache: 'no-store',
+          headers: getProfileHeaders(pid)
+        });
+        if (currentRequestId !== activeFetchRequestId) return null;
+        if (!resp.ok) {
+          renderLabel({ fallbackText: 'Lỗi tải trạng thái não (HTTP ' + resp.status + ')' });
+          return null;
+        }
+        const data = await resp.json().catch(() => null);
+        if (currentRequestId !== activeFetchRequestId) return null;
+        if (data && typeof data === 'object') {
+          if (data.ok) {
+            lastState = data;
+            renderLabel(data);
+            return data;
+          } else {
+            renderLabel({ fallbackText: data.error || 'Trạng thái não không hợp lệ' });
+          }
+        }
+      } catch (err) {
+        if (currentRequestId === activeFetchRequestId) {
+          renderLabel({ fallbackText: 'Mất kết nối định tuyến' });
+        }
+      } finally {
+        if (currentRequestId === activeFetchRequestId) {
+          activeFetchPromise = null;
+        }
       }
-    } catch {}
-    return null;
+      return null;
+    })();
+    return activeFetchPromise;
   }
 
   async function openPopover(anchor) {
