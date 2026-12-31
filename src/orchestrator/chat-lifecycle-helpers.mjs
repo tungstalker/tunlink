@@ -214,3 +214,74 @@ export function formatRelativeShortTime(isoOrMs, nowMs = Date.now()) {
   const diffWeek = Math.floor(diffDay / 7);
   return `${diffWeek}w`;
 }
+
+/**
+ * Execute a chat lifecycle turn with rigorous timeout, abort handling, stream rejection paths,
+ * client disconnect cleanup, and structured lifecycle error reporting.
+ */
+export async function executeChatLifecycleTurn(taskFn, {
+  timeoutMs = 30000,
+  signal,
+  onAbort,
+  onError
+} = {}) {
+  if (typeof taskFn !== 'function') {
+    const err = new TypeError('executeChatLifecycleTurn requires a task function');
+    err.code = 'ERR_INVALID_TASK';
+    if (typeof onError === 'function') onError(err);
+    throw err;
+  }
+
+  let timer = null;
+  let aborted = false;
+  const abortController = new AbortController();
+
+  if (signal) {
+    if (signal.aborted) {
+      aborted = true;
+      const err = new Error('Chat lifecycle turn aborted');
+      err.code = 'ERR_CHAT_ABORTED';
+      if (typeof onAbort === 'function') onAbort(err);
+      if (typeof onError === 'function') onError(err);
+      throw err;
+    }
+    signal.addEventListener('abort', () => {
+      aborted = true;
+      abortController.abort();
+      const err = new Error('Chat lifecycle turn aborted');
+      err.code = 'ERR_CHAT_ABORTED';
+      if (typeof onAbort === 'function') onAbort(err);
+    }, { once: true });
+  }
+
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      aborted = true;
+      abortController.abort();
+      const err = new Error(`Chat lifecycle turn timed out after ${timeoutMs}ms`);
+      err.code = 'ERR_CHAT_TIMEOUT';
+      reject(err);
+    }, Math.max(100, Number(timeoutMs) || 30000));
+  });
+
+  try {
+    const result = await Promise.race([
+      Promise.resolve().then(() => taskFn({ signal: abortController.signal, isAborted: () => aborted })),
+      timeoutPromise
+    ]);
+    return { success: true, result, error: null };
+  } catch (err) {
+    const wrappedErr = err instanceof Error ? err : new Error(String(err || 'Unknown chat lifecycle error'));
+    if (!wrappedErr.code) {
+      wrappedErr.code = aborted ? 'ERR_CHAT_ABORTED' : 'ERR_CHAT_LIFECYCLE_FAILURE';
+    }
+    if (typeof onError === 'function') {
+      try {
+        onError(wrappedErr);
+      } catch {}
+    }
+    return { success: false, result: null, error: wrappedErr };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}

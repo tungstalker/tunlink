@@ -7,7 +7,9 @@
   var CLOUD_RE = /cloud|external_api|\/api|gemini|openrouter|openai|nvidia|anthropic/i;
 
   function formatElapsedSec(ms) {
-    var s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+    var numMs = Number(ms);
+    var s = Math.max(0, Math.floor((Number.isFinite(numMs) ? numMs : 0) / 1000));
+    if (!Number.isFinite(s)) s = 0;
     if (s < 60) return s + 's';
     var m = Math.floor(s / 60);
     s = s % 60;
@@ -18,9 +20,10 @@
   }
 
   function resolveEdgeDestination(edge) {
-    if (!edge) return 'Local';
+    if (!edge || typeof edge !== 'object') return 'Local';
     var raw = [edge.target_id, edge.to, edge.id, edge.label, edge.task_label, edge.engine]
-      .filter(Boolean)
+      .filter(function (x) { return x !== null && x !== undefined; })
+      .map(String)
       .join(' ')
       .toLowerCase();
     if (raw.indexOf('github') !== -1) return 'GitHub';

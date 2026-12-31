@@ -60,6 +60,12 @@ export async function handleProfileSettingsRoutes(req, res, ctx = {}) {
   if (pathname !== '/api/profiles/settings' && pathname !== '/api/profiles/optimizer/providers') {
     return false;
   }
+  if (req && req.method && !['GET', 'POST', 'PATCH', 'OPTIONS'].includes(req.method.toUpperCase())) {
+    if (typeof ctx.sendJson === 'function') {
+      ctx.sendJson(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Method not allowed' });
+    }
+    return true;
+  }
 
   const { sendJson, readJsonBody, profileSettingsStore, profileSessions, enforceProfileAuth, orchestratorBrainStore, workflowEngine } = ctx;
   const registry = ctx.contextOptimizerRegistry || defaultContextOptimizerRegistry;
@@ -106,6 +112,10 @@ export async function handleProfileSettingsRoutes(req, res, ctx = {}) {
     }
     let saved;
     try {
+      if (!profileSettingsStore || typeof profileSettingsStore.updateSettings !== 'function') {
+        sendJson(res, 503, { ok: false, code: 'PROFILE_SETTINGS_UNAVAILABLE', error: 'ProfileSettingsStore unavailable' });
+        return true;
+      }
       saved = profileSettingsStore.updateSettings(profileId, patch);
     } catch (err) {
       sendJson(res, 500, { ok: false, code: 'PROFILE_SETTINGS_STORAGE_ERROR', error: 'Internal storage error updating profile settings' });

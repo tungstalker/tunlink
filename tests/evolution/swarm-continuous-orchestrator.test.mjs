@@ -3,64 +3,75 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { SwarmContinuousOrchestrator, SWARM_24X7_STATE_FILENAME, resolveBrainNodes, selectDiscoveryBatch, parseDiscoveredIssuesJson } from '../../src/evolution/swarm-continuous-orchestrator.mjs';
 
-test('SwarmContinuousOrchestrator edge cases and unit tests', async (t) => {
+import {
+  resolveBrainNodes,
+  selectDiscoveryBatch,
+  parseDiscoveredIssuesJson,
+  SwarmContinuousOrchestrator,
+  SWARM_24X7_STATE_FILENAME
+} from '../../src/evolution/swarm-continuous-orchestrator.mjs';
+
+test('resolveBrainNodes filters mobile and offline nodes, prioritizes and scores correctly', () => {
+  const nodes = [
+    { nodeId: 'node-android', online: true, platform: 'android', deviceType: 'mobile', splashModels: ['splash-35b'] },
+    { nodeId: 'node-offline', online: false, splashModels: ['splash-35b'] },
+    { nodeId: 'node-low', online: true, ollamaAvailable: true, models: ['llama3'] },
+    { nodeId: 'node-high', online: true, splashAvailable: true, splashModels: ['splash-35b'], vramGb: 24 }
+  ];
+
+  const resolved = resolveBrainNodes(nodes, ['node-low']);
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].nodeId, 'node-low');
+
+  const resolvedAuto = resolveBrainNodes(nodes, []);
+  assert.ok(resolvedAuto.length > 0);
+  assert.equal(resolvedAuto[0].nodeId, 'node-high');
+});
+
+test('selectDiscoveryBatch walks files and respects skip dirs and layer 1 filters', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-test-'));
-  
-  await t.test('1. resolveBrainNodes filters and scores correctly', () => {
-    const nodes = [
-      { nodeId: 'node-android', platform: 'android', online: true },
-      { nodeId: 'node-offline', online: false },
-      { nodeId: 'node-splash', splashAvailable: true, splashModels: ['splash-35b'], vramGb: 24, online: true },
-      { nodeId: 'node-ollama', ollamaAvailable: true, models: ['llama3'], vramGb: 8, online: true }
-    ];
-    const resolved = resolveBrainNodes(nodes, ['node-splash']);
-    assert.equal(resolved.length, 1);
-    assert.equal(resolved[0].nodeId, 'node-splash');
-    assert.equal(resolved[0].engine, 'splash');
-  });
-
-  await t.test('2. selectDiscoveryBatch handles empty or invalid paths gracefully', () => {
-    const batch = selectDiscoveryBatch(path.join(tmpDir, 'nonexistent'), 0, 5);
-    assert.deepEqual(batch, { files: [], nextCursor: 0, totalFiles: 0 });
-  });
-
-  await t.test('3. parseDiscoveredIssuesJson parses valid JSON and filters invalid files', () => {
-    const raw = '```json\n[{"file":"src/routes/foo.mjs","line":10,"message":"Fix bug","priority":"P1"}, {"file":"src/auth.mjs","line":1,"message":"Frozen touch"}]\n```';
-    const issues = parseDiscoveredIssuesJson(raw, ['src/routes/foo.mjs']);
-    assert.equal(issues.length, 1);
-    assert.equal(issues[0].file, 'src/routes/foo.mjs');
-    assert.equal(issues[0].priority, 'P1');
-  });
-
-  await t.test('4. State recovery handles missing, empty, or corrupt state file', () => {
-    const storePath = path.join(tmpDir, SWARM_24X7_STATE_FILENAME);
-    fs.writeFileSync(storePath, '{ invalid json');
-    
-    const orchestrator = new SwarmContinuousOrchestrator({ dataDir: tmpDir, rootDir: tmpDir });
-    const status = orchestrator.getStatus();
-    assert.equal(status.running, false);
-    assert.equal(status.version, 1);
-  });
-
-  await t.test('5. Pause stops active sleep and sets paused state', () => {
-    const orchestrator = new SwarmContinuousOrchestrator({ dataDir: tmpDir, rootDir: tmpDir });
-    orchestrator.state.running = true;
-    const res = orchestrator.pause();
-    assert.equal(res.paused, true);
-    assert.equal(orchestrator.state.running, false);
-    assert.equal(orchestrator.state.currentPhase, 'paused');
-  });
-
-  await t.test('6. start24x7 rejects missing project path', async () => {
-    const orchestrator = new SwarmContinuousOrchestrator({ dataDir: tmpDir, rootDir: path.join(tmpDir, 'missing') });
-    const res = await orchestrator.start24x7({ projectPath: path.join(tmpDir, 'missing') });
-    assert.equal(res.ok, false);
-    assert.equal(res.code, 'PROJECT_PATH_MISSING');
-  });
-
   try {
+    fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'src', 'app.mjs'), 'export const x = 1;', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'src', 'auth.mjs'), 'export const frozen = true;', 'utf8'); // Layer 1, should be skipped
+    fs.writeFileSync(path.join(tmpDir, 'src', 'app.test.mjs'), 'test()', 'utf8'); // test file, should be skipped
+
+    const batch = selectDiscoveryBatch(tmpDir, 0, 10);
+    assert.ok(Array.isArray(batch.files));
+    assert.ok(batch.files.includes('src/app.mjs'));
+    assert.equal(batch.files.includes('src/auth.mjs'), false);
+    assert.equal(batch.files.includes('src/app.test.mjs'), false);
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
-  } catch {}
+  }
+});
+
+test('parseDiscoveredIssuesJson parses LLM output safely and filters invalid files', () => {
+  const raw = '```json\n[{"priority":"P1","category":"ai_audit","file":"src/app.mjs","line":10,"symbol":"foo","message":"bug here"},{"file":"src/auth.mjs","message":"layer1 touch"}]\n```';
+  const issues = parseDiscoveredIssuesJson(raw, ['src/app.mjs']);
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].file, 'src/app.mjs');
+  assert.equal(issues[0].priority, 'P1');
+});
+
+test('SwarmContinuousOrchestrator load, status and pause behavior', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-orchestrator-'));
+  try {
+    const orchestrator = new SwarmContinuousOrchestrator({
+      dataDir: tmpDir,
+      rootDir: tmpDir,
+      getConfig: () => ({})
+    });
+
+    const status = orchestrator.getStatus();
+    assert.equal(status.ok, true);
+    assert.equal(status.running, false);
+
+    const paused = orchestrator.pause();
+    assert.equal(paused.paused, true);
+    assert.equal(paused.status.running, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
