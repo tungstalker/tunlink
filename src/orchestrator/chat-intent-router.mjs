@@ -117,8 +117,10 @@ function resolveEngineForNodeModel(node, requestedEngine = '', requestedModel = 
 }
 
 export function classifyChatIntent(text, { mode = 'auto', hasAttachments = false, projectId = '', roster = [] } = {}) {
-  const clean = String(text || '').trim();
+  const rawText = (typeof text === 'string' || typeof text === 'number') ? String(text) : '';
+  const clean = rawText.replace(/\s+/g, ' ').trim();
   const normMode = String(mode || 'auto').trim().toLowerCase();
+  const safeRoster = Array.isArray(roster) ? roster : [];
   const hasActionVerb = IMPERATIVE_ACTION_RE.test(clean);
 
   const delegateGuard = evaluateForceDelegateGuard(clean, { roster });

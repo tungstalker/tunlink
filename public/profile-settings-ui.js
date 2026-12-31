@@ -100,15 +100,30 @@
         cache: 'no-store',
         headers: getAuthHeaders(pid)
       });
-      if (!resp.ok) return null;
+      if (!resp.ok) {
+        renderError(`Không thể tải cấu hình (HTTP ${resp.status})`);
+        return null;
+      }
       const data = await resp.json().catch(() => null);
       if (data?.ok) {
         lastState = data;
         render(data);
         return data;
       }
-    } catch {}
+      renderError(data?.error || 'Phản hồi cài đặt không hợp lệ');
+    } catch (err) {
+      renderError(`Lỗi kết nối mạng: ${err?.message || 'Không rõ'}`);
+    }
     return null;
+  }
+
+  function renderError(errMsg) {
+    const valEl = document.getElementById('stat-optimizer');
+    if (valEl) {
+      valEl.textContent = 'Lỗi kết nối ▾';
+      valEl.style.color = '#f87171';
+      valEl.title = String(errMsg || 'Lỗi tải trạng thái');
+    }
   }
 
   async function patchOptimizer(optimizerPatch) {

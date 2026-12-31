@@ -175,7 +175,7 @@ export function isLowInfoTitle(title) {
 }
 
 export function buildCleanHeuristicTitle(rawText, { maxLen = 56 } = {}) {
-  const src = String(rawText || '').trim();
+  const src = (typeof rawText === 'string' || typeof rawText === 'number') ? String(rawText).trim() : '';
   if (!src) return '';
 
   const dailyMatch = src.match(/^\[Daily Task[^\]]*?["“]([^"”]+)["”]/i);
