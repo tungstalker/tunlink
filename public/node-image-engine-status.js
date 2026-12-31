@@ -14,6 +14,46 @@ function _sleep(ms) {
  * @param {object} [opts]  – { signal, credentials }
  * @returns {Promise<{ ok: boolean, engine: string|null, status: string, error: string|null, raw: object|null }>}
  */
+function resolveContainer(elOrSelector) {
+  if (!elOrSelector) return null;
+  if (typeof elOrSelector === 'string') {
+    try { return document.querySelector(elOrSelector); } catch { return null; }
+  }
+  return elOrSelector instanceof Element ? elOrSelector : null;
+}
+
+export function renderStatusText(container, statusObj) {
+  const el = resolveContainer(container);
+  if (!el) return;
+  const status = statusObj?.status || 'unknown';
+  const error = statusObj?.error;
+  const engine = statusObj?.engine || 'standard';
+  
+  let label = 'Không xác định';
+  let badgeClass = 'tl-status-unknown';
+  
+  if (status === 'loading' || status === 'pending' || status === 'running') {
+    label = 'Đang tải / Khởi động...';
+    badgeClass = 'tl-status-loading';
+  } else if (status === 'error' || status === 'unreachable' || status === 'timeout' || error) {
+    label = `Lỗi: ${error || status}`;
+    badgeClass = 'tl-status-error';
+  } else if (status === 'ok' || status === 'ready' || status === 'online') {
+    label = `Sẵn sàng (${engine})`;
+    badgeClass = 'tl-status-ok';
+  } else {
+    label = `Trạng thái: ${status}`;
+    badgeClass = 'tl-status-info';
+  }
+
+  el.className = `tl-engine-status-panel ${badgeClass}`;
+  el.innerHTML = `<span class="tl-status-badge"></span><span class="tl-status-label">${esc(label)}</span>`;
+}
+
+function esc(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 export async function fetchNodeImageEngineStatus(nodeId, opts = {}) {
   if (!nodeId || typeof nodeId !== 'string') {
     return { ok: false, engine: null, status: 'invalid', error: 'nodeId is required', raw: null };

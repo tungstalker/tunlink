@@ -28,6 +28,8 @@
   let listEl = null;
   let selectedIdx = 0;
   let filtered = [];
+  let isRunning = false;
+  let initialized = false;
 
   function esc(s) {
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -53,21 +55,24 @@
 
   function render() {
     if (!listEl) return;
-    if (filtered.length === 0) {
-      listEl.innerHTML = '<div class="tl-cmd-empty">Không tìm thấy lệnh phù hợp.</div>';
+    const q = norm(input?.value || '').trim();
+    if (!q || filtered.length === 0) {
+      listEl.innerHTML = `<div class="tl-cmd-empty">${!q ? 'Nhập từ khóa để tìm kiếm lệnh...' : 'Không tìm thấy lệnh phù hợp.'}</div>`;
       return;
     }
     if (selectedIdx >= filtered.length) selectedIdx = 0;
     if (selectedIdx < 0) selectedIdx = filtered.length - 1;
     listEl.innerHTML = filtered.map((c, i) => `
-      <button type="button" class="tl-cmd-item ${i === selectedIdx ? 'active' : ''}" data-idx="${i}">
+      <button type="button" class="tl-cmd-item ${i === selectedIdx ? 'active' : ''}" data-idx="${i}" ${isRunning ? 'disabled' : ''}>
         <span class="tl-cmd-ic">${esc(c.icon)}</span>
         <span class="tl-cmd-lbl">${esc(c.label)}</span>
         <span class="tl-cmd-hint">${esc(c.hint || '')}</span>
       </button>
     `).join('');
     listEl.querySelectorAll('.tl-cmd-item').forEach((btn) => {
-      btn.addEventListener('click', () => runAt(Number(btn.dataset.idx)));
+      if (!isRunning) {
+        btn.addEventListener('click', () => runAt(Number(btn.dataset.idx)));
+      }
     });
   }
 
@@ -79,11 +84,21 @@
     render();
   }
 
-  function runAt(idx) {
+  async function runAt(idx) {
+    if (isRunning) return;
     const item = filtered[idx];
     if (!item) return;
-    close();
-    try { item.run(); } catch {}
+    isRunning = true;
+    render();
+    try {
+      close();
+      await Promise.resolve(item.run?.());
+    } catch (err) {
+      console.error('[CommandPalette] Run error:', err);
+    } finally {
+      isRunning = false;
+      render();
+    }
   }
 
   function ensureModal() {
@@ -127,13 +142,16 @@
     if (modal) modal.classList.add('hidden');
   }
 
-  document.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'k' || e.key === 'K')) {
-      e.preventDefault();
-      if (modal && !modal.classList.contains('hidden')) close();
-      else open();
-    }
-  });
+  if (!window._tlCmdPaletteKeybound) {
+    window._tlCmdPaletteKeybound = true;
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'k' || e.key === 'K')) {
+        e.preventDefault();
+        if (modal && !modal.classList.contains('hidden')) close();
+        else open();
+      }
+    });
+  }
 
   window.TunLinkCommandPalette = { open, close };
 })();
