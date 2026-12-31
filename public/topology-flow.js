@@ -161,7 +161,8 @@
   }
 
   function syncLiteModeUi() {
-    safeSetClass('topo-stage', 'is-lite-mode', Boolean(state.liteMode));
+    const topoStageEl = safeGetElement('topo-stage') || safeGetElement('topology-stage') || document.querySelector('.topo-stage');
+    if (topoStageEl) topoStageEl.classList.toggle('is-lite-mode', Boolean(state.liteMode));
     safeSetClass('home-topology-card', 'is-lite-mode', Boolean(state.liteMode));
     if (document.documentElement) {
       document.documentElement.dataset.topoLite = state.liteMode ? '1' : '0';

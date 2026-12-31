@@ -67,9 +67,29 @@
     } catch {}
   }
 
+  function setPanelState(statusText, isBusy = false, isError = false) {
+    const st = document.getElementById('cm-status');
+    if (st) {
+      st.textContent = statusText;
+      st.style.color = isError ? '#f87171' : '';
+    }
+    const root = document.getElementById('card-custom-modules');
+    if (root) {
+      root.setAttribute('aria-busy', isBusy ? 'true' : 'false');
+      root.dataset.state = isError ? 'error' : (isBusy ? 'loading' : 'idle');
+    }
+  }
+
   async function createModule(ev) {
     ev.preventDefault();
-    const st = document.getElementById('cm-status');
+    const form = document.getElementById('cm-create-form');
+    const submitBtn = form?.querySelector('button[type="submit"]');
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.setAttribute('aria-busy', 'true');
+    }
+    setPanelState('Đang tạo custom module...', true, false);
+
     const payload = {
       id: document.getElementById('cm-id')?.value.trim(),
       name: document.getElementById('cm-name')?.value.trim(),
@@ -85,25 +105,60 @@
         body: JSON.stringify(payload)
       });
       const data = await resp.json();
-      if (resp.ok && data.ok) { await load(); }
-      else if (st) st.textContent = `❌ ${data.error || 'Không lưu được module'}`;
+      if (resp.ok && data.ok) {
+        form?.reset();
+        setPanelState('✅ Đã tạo module thành công', false, false);
+        await load();
+      } else {
+        setPanelState(`❌ ${data.error || 'Không lưu được module'}`, false, true);
+      }
     } catch (err) {
-      if (st) st.textContent = `❌ ${err.message}`;
+      setPanelState(`❌ ${err.message}`, false, true);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.removeAttribute('aria-busy');
+      }
     }
   }
 
   async function toggleModule(id, enabled) {
-    await fetch(`/api/custom-modules/${encodeURIComponent(id)}/toggle`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: Boolean(enabled) })
-    }).catch(() => {});
-    await load();
+    setPanelState('Đang cập nhật trạng thái...', true, false);
+    try {
+      const resp = await fetch(`/api/custom-modules/${encodeURIComponent(id)}/toggle`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: Boolean(enabled) })
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        setPanelState(`❌ ${data.error || 'Không đổi được trạng thái'}`, false, true);
+      } else {
+        setPanelState('', false, false);
+      }
+    } catch (err) {
+      setPanelState(`❌ ${err.message}`, false, true);
+    } finally {
+      await load();
+    }
   }
 
   async function deleteModule(id) {
-    await fetch(`/api/custom-modules/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
-    await load();
+    if (!window.confirm(`Bạn có chắc muốn xóa custom module [${id}] không?`)) return;
+    setPanelState('Đang xóa module...', true, false);
+    try {
+      const resp = await fetch(`/api/custom-modules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        setPanelState(`❌ ${data.error || 'Không xóa được module'}`, false, true);
+      } else {
+        setPanelState('✅ Đã xóa module thành công', false, false);
+      }
+    } catch (err) {
+      setPanelState(`❌ ${err.message}`, false, true);
+    } finally {
+      await load();
+    }
   }
 
   window.loadCustomModulesPanel = load;
