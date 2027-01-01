@@ -99,3 +99,22 @@ test('auto-gate: runEvolutionAutoGate blocks Layer 1 modifications immediately',
   assert.equal(res.decision, 'BLOCK_LAYER1');
   assert.equal(res.checks.sizeGuard.skipped, true);
 });
+
+test('auto-gate: runEvolutionAutoGate allows valid domain file evolution and checks execution', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-gate-'));
+  try {
+    const domainFile = path.join(tmpDir, 'src', 'evolution', 'sample-allowed.mjs');
+    fs.mkdirSync(path.dirname(domainFile), { recursive: true });
+    fs.writeFileSync(domainFile, '// safe domain code\n', 'utf8');
+
+    const res = runEvolutionAutoGate({
+      worktreeDir: tmpDir,
+      changedFiles: ['src/evolution/sample-allowed.mjs'],
+      actor: 'local-ai'
+    });
+    assert.equal(res.checks.policy.allowed, true);
+    assert.equal(res.checks.sizeGuard.ok, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

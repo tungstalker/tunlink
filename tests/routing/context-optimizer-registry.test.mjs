@@ -279,3 +279,16 @@ test('ContextOptimizerRegistry resolveEffective handles probeRemGraphFn throwing
   assert.equal(result.fallbackReason, 'HEALTH_MONITOR_FAIL: probe crashed');
   assert.ok(result.warning);
 });
+
+test('ContextOptimizerRegistry resolveEffective handles peer_not_found gracefully', () => {
+  const reg = new ContextOptimizerRegistry();
+  const throwingProbe = () => {
+    throw new Error('peer_not_found: remote peer node disconnected');
+  };
+  const res = reg.resolveEffective({ enabled: true, provider: 'rem-graph' }, {
+    probeRemGraphFn: throwingProbe,
+    logger: { warn: () => {} }
+  });
+  assert.equal(res.active, true);
+  assert.equal(res.provider, 'rem-graph');
+});

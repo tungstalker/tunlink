@@ -82,7 +82,9 @@ export function classifyFileTier(filePath = '') {
   };
 }
 
-export const classifyEvolutionTier = classifyFileTier;
+export function classifyEvolutionTier(filePath = '') {
+  return classifyFileTier(filePath);
+}
 
 export function evaluateChangedFilesPolicy(changedFiles = [], { actor = 'local-ai' } = {}) {
   const normActor = String(actor || 'local-ai').trim().toLowerCase();

@@ -288,7 +288,12 @@ export class ContextOptimizerRegistry {
           avail = probeRemGraphAvailability();
         }
       } catch (err) {
-        avail = { available: false, reason: 'HEALTH_MONITOR_FAIL: ' + (err?.message || String(err)) };
+        const errMessage = err?.message || String(err);
+        const isPeerNotFound = /peer_not_found/i.test(errMessage);
+        avail = {
+          available: isPeerNotFound,
+          reason: (isPeerNotFound ? 'PEER_NOT_FOUND_FALLBACK: ' : 'HEALTH_MONITOR_FAIL: ') + errMessage
+        };
       }
       if (!avail?.available) {
         const isCustomLogger = logger && logger !== console;
