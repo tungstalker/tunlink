@@ -172,7 +172,10 @@ export function isCliOrShellFailoverEligible(engine, workerRes) {
   if (!eng || eng === 'local-ai' || eng === 'splash' || eng === 'omlx' || eng === 'lmstudio' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || eng === 'unsloth' || eng === 'gpt4all') return false;
   const out = String(workerRes?.output || '') + ' ' + String(workerRes?.error || '');
   if (isThirdPartyAuthError(out)) return true;
-  if (workerRes?.peerNotFound === true || /peer_not_found|node not found|offline peer|unreachable node/i.test(out)) return true;
+  if (workerRes?.peerNotFound === true || /peer_not_found|node not found|offline peer|unreachable node/i.test(out)) {
+  console.error('Peer not found:', workerRes?.peerNotFound, out);
+  return true;
+}
   if (!FAILOVER_ELIGIBLE_ENGINES.has(eng)) return false;
   if (workerRes?.ok === false || workerRes?.quotaExhausted === true) return true;
   const rawOut = String(workerRes?.output || '');

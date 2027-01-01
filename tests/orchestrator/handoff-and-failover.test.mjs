@@ -24,3 +24,11 @@ test('isLocalCapableRosterNode filters nodes correctly', () => {
   assert.equal(isLocalCapableRosterNode(offlineNode), false);
   assert.equal(isLocalCapableRosterNode(drainedNode), false);
 });
+
+test('isCliOrShellFailoverEligible handles HEALTH_MONITOR_FAIL incidents', () => {
+  assert.equal(isCliOrShellFailoverEligible('claude', { output: 'HEALTH_MONITOR_FAIL: peer_not_found' }), true);
+  assert.equal(isCliOrShellFailoverEligible('codex', { error: 'HEALTH_MONITOR_FAIL: node not found' }), true);
+  assert.equal(isCliOrShellFailoverEligible('gemini', { output: 'HEALTH_MONITOR_FAIL: offline peer' }), true);
+  assert.equal(isCliOrShellFailoverEligible('agy', { output: 'HEALTH_MONITOR_FAIL: unreachable node' }), true);
+  assert.equal(isCliOrShellFailoverEligible('local-ai', { output: 'HEALTH_MONITOR_FAIL: internal error' }), false);
+});

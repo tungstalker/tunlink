@@ -117,3 +117,13 @@ test('autonomous-rnd: buildSwarmResearchFanOutSubtasks returns subtasks list and
   assert.ok(typeof SWARM_CONTINUOUS_MISSION_BRIEF === 'string');
   assert.ok(SWARM_CONTINUOUS_MISSION_BRIEF.length > 10);
 });
+
+import { shouldEscalateNodeOffline } from '../../src/evolution/autonomous-rnd.mjs';
+test('autonomous-rnd: shouldEscalateNodeOffline correctly evaluates node state and escalation rules', () => {
+  assert.strictEqual(shouldEscalateNodeOffline({ nodeId: '' }), false, 'Empty nodeId should not escalate');
+  assert.strictEqual(shouldEscalateNodeOffline({ nodeId: 'node-1', updaterStatus: 'updating' }), false, 'Updating node status should not escalate');
+  assert.strictEqual(shouldEscalateNodeOffline({ nodeId: 'node-1', updaterStatus: 'restarting' }), false, 'Restarting node status should not escalate');
+  assert.strictEqual(shouldEscalateNodeOffline({ nodeId: 'node-1', reason: 'manual-stop' }), false, 'Planned manual stop should not escalate');
+  assert.strictEqual(shouldEscalateNodeOffline({ nodeId: 'node-1', reason: 'graceful shutdown' }), false, 'Graceful shutdown reason should not escalate');
+  assert.strictEqual(shouldEscalateNodeOffline({ nodeId: 'node-1', reason: 'crash', updaterStatus: 'idle' }), true, 'Unexpected crash should escalate');
+});
