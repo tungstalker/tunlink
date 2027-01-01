@@ -20,7 +20,7 @@ test('estimateTextTokens handles empty and strings correctly', () => {
   assert.ok(tokens > 0);
 });
 
-test('buildDirectSystemPrompt returns valid prompt for simple and coding modes', () => {
+test('buildDirectSystemPrompt covers simple, coding, and heavy audit branches', () => {
   const promptSimple = buildDirectSystemPrompt({
     nodeName: 'TestNode',
     instruction: 'hi',
@@ -31,11 +31,18 @@ test('buildDirectSystemPrompt returns valid prompt for simple and coding modes',
 
   const promptCoding = buildDirectSystemPrompt({
     nodeName: 'TestNode',
-    instruction: 'refactor code',
+    instruction: 'refactor code module and audit architecture', 
     projectId: 'proj-123'
   });
   assert.strictEqual(typeof promptCoding, 'string');
   assert.ok(promptCoding.includes('TestNode'));
+
+  const promptDefault = buildDirectSystemPrompt({
+    nodeName: 'TestNode',
+    instruction: 'explain some random complex architecture topic without projectId',
+  });
+  assert.strictEqual(typeof promptDefault, 'string');
+  assert.ok(promptDefault.length > 0);
 });
 
 test('buildGuideContextForAiPrompt returns empty for unrelated instructions and loads guide when matched', () => {
@@ -46,7 +53,6 @@ test('buildGuideContextForAiPrompt returns empty for unrelated instructions and 
   assert.strictEqual(typeof related, 'string');
 });
 
-extractFeedbackTagsFromReply
 test('extractFeedbackTagsFromReply parses feedback blocks', () => {
   const reply = 'Here is your answer.\n[tunlink-feedback]{"title":"Bug fix","category":"bug","component":"ui","body":"Crash","reproSteps":"click","expectedFix":"fix"}[/tunlink-feedback]';
   const tags = extractFeedbackTagsFromReply(reply);
@@ -67,8 +73,23 @@ test('extractOtpRequestsFromReply and extractPhoneVerifyRequestsFromReply parse 
 });
 
 test('buildAuthOtpPromptBlock and buildWorklogIncidentPromptBlock handle empty or valid structures', () => {
-  const authBlock = buildAuthOtpPromptBlock(null, null);
+  const mockAiPool = {
+    getPublicState: () => ({
+      cliAccounts: [
+        { accountEmail: 'user1@gmail.com', enabled: true, allowAiOtpRead: true, hasGmailAppPassword: true }
+      ]
+    })
+  };
+  const mockCloudHub = {
+    vault: {
+      channels: [
+        { kind: 'gmail', enabled: true, config: { email: 'user2@gmail.com' } }
+      ]
+    }
+  };
+  const authBlock = buildAuthOtpPromptBlock(mockAiPool, mockCloudHub);
   assert.strictEqual(typeof authBlock, 'string');
+  assert.ok(authBlock.includes('user1@gmail.com'));
 
   const mockWorklog = {
     list: () => [
