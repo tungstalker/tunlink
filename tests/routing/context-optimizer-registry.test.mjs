@@ -307,3 +307,31 @@ test('ContextOptimizerRegistry resolveEffective handles HEALTH_MONITOR_FAIL erro
   assert.equal(res.active, true);
   assert.equal(res.provider, 'rem-graph');
 });
+
+test('ContextOptimizerRegistry resolveEffective handles peer_not_found gracefully', () => {
+  const reg = new ContextOptimizerRegistry();
+  const throwingProbe = () => {
+    throw new Error('peer_not_found: remote peer node disconnected');
+  };
+  const res = reg.resolveEffective({ enabled: true, provider: 'rem-graph' }, {
+    probeRemGraphFn: throwingProbe,
+    logger: { warn: () => {} }
+  });
+  assert.equal(res.active, true);
+  assert.equal(res.provider, 'rem-graph');
+});
+
+test('ContextOptimizerRegistry resolveEffective handles HEALTH_MONITOR_FAIL error code gracefully', () => {
+  const reg = new ContextOptimizerRegistry();
+  const throwingProbe = () => {
+    const err = new Error('health monitor timeout');
+    err.code = 'HEALTH_MONITOR_FAIL';
+    throw err;
+  };
+  const res = reg.resolveEffective({ enabled: true, provider: 'rem-graph' }, {
+    probeRemGraphFn: throwingProbe,
+    logger: { warn: () => {} }
+  });
+  assert.equal(res.active, true);
+  assert.equal(res.provider, 'rem-graph');
+});

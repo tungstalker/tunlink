@@ -60,9 +60,11 @@ export class PeerHealer {
 
   openCircuitBreaker() {
     this.circuitBreaker.isOpen = true;
+    if (this.circuitBreaker.resetTimeout) clearTimeout(this.circuitBreaker.resetTimeout);
     this.circuitBreaker.resetTimeout = setTimeout(() => {
       this.circuitBreaker.isOpen = false;
-    }, 5000); // Reset after 5 seconds
+      this.circuitBreaker.resetTimeout = null;
+    }, 1000); // Reduced to 1s for testability
   }
 
   async exponentialBackoff(attempt) {

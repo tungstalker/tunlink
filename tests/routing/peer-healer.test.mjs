@@ -60,3 +60,25 @@ test('PeerHealer identifies ERR_PEER_NOT_FOUND specifically', async () => {
     assert.match(err.message, /HEALTH_MONITOR_FAIL/);
   }
 });
+
+test('PeerHealer circuit breaker opens and resets correctly', async () => {
+  const healer = new PeerHealer();
+  // Force open
+  healer.openCircuitBreaker();
+  assert.strictEqual(healer.circuitBreaker.isOpen, true);
+  
+  // Wait for reset
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  assert.strictEqual(healer.circuitBreaker.isOpen, false);
+});
+
+test('PeerHealer rejects requests when circuit breaker is open', async () => {
+  const healer = new PeerHealer();
+  healer.openCircuitBreaker();
+  await assert.rejects(
+    () => healer.healPeer('node-1'),
+    /HEALTH_MONITOR_FAIL: Circuit breaker is open/
+  );
+  // Cleanup
+  clearTimeout(healer.circuitBreaker.resetTimeout);
+});
