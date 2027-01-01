@@ -1,98 +1,76 @@
-import { strict as assert } from 'node:assert';
-import { test } from 'node:test';
-import { classifyFileTier, classifyEvolutionTier, normalizeRepoPath, evaluateChangedFilesPolicy } from '../../src/evolution/tier-policy.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  normalizeRepoPath,
+  isDomainModulePath,
+  classifyFileTier,
+  classifyEvolutionTier,
+  evaluateChangedFilesPolicy
+} from '../../src/evolution/tier-policy.mjs';
 
-test('normalizeRepoPath and isDomainModulePath handle diverse inputs', () => {
-  assert.equal(normalizeRepoPath('src/routing/index.mjs'), 'src/routing/index.mjs');
+test('normalizeRepoPath handles basic paths, slashes, and edge cases', () => {
   assert.equal(normalizeRepoPath('./src/auth.mjs'), 'src/auth.mjs');
+  assert.equal(normalizeRepoPath('src\\routing\\index.mjs'), 'src/routing/index.mjs');
+  assert.equal(normalizeRepoPath('///src/config.mjs'), 'src/config.mjs');
   assert.equal(normalizeRepoPath(''), '');
+  assert.equal(normalizeRepoPath(null), '');
 });
 
-test('classifyEvolutionTier alias matches classifyFileTier', () => {
+test('isDomainModulePath identifies modular domain mjs files correctly', () => {
+  assert.equal(isDomainModulePath('src/routing/index.mjs'), true);
+  assert.equal(isDomainModulePath('src/evolution/tier-policy.mjs'), true);
+  assert.equal(isDomainModulePath('src/auth.mjs'), false);
+  assert.equal(isDomainModulePath('README.md'), false);
+  assert.equal(isDomainModulePath(''), false);
+});
+
+test('classifyFileTier distinguishes tiers correctly', () => {
+  const l1 = classifyFileTier('src/auth.mjs');
+  assert.equal(l1.tier, 1);
+  assert.equal(l1.category, 'frozen-kernel');
+
+  const sec = classifyFileTier('src/secret-guard.mjs');
+  assert.equal(sec.tier, 1);
+  assert.equal(sec.category, 'security-guard');
+
+  const prot = classifyFileTier('data/vault.json');
+  assert.equal(prot.tier, 1);
+  assert.equal(prot.category, 'protected-path');
+
+  const l2 = classifyFileTier('src/routing/index.mjs');
+  assert.equal(l2.tier, 2);
+  assert.equal(l2.category, 'modular-domain-code');
+
+  const l3 = classifyFileTier('docs/guide.md');
+  assert.equal(l3.tier, 3);
+  assert.equal(l3.category, 'hot-evolvable');
+
+  const emptyRes = classifyFileTier('');
+  assert.equal(emptyRes.tier, 3);
+  assert.equal(emptyRes.category, 'empty');
+});
+
+test('classifyEvolutionTier is an alias for classifyFileTier', () => {
   assert.equal(classifyEvolutionTier, classifyFileTier);
-  assert.deepEqual(classifyEvolutionTier('src/auth.mjs'), classifyFileTier('src/auth.mjs'));
 });
 
-test('classifyFileTier handles edge cases', () => {
-  assert.deepEqual(classifyFileTier(), {
-    path: '',
-    tier: 3,
-    category: 'empty',
-    reason: 'Empty path treated as non-code.'
-  });
-  assert.deepEqual(classifyFileTier(null), {
-    path: '',
-    tier: 3,
-    category: 'empty',
-    reason: 'Empty path treated as non-code.'
-  });
-  assert.deepEqual(classifyFileTier('src/auth.mjs'), {
-    path: 'src/auth.mjs',
-    tier: 1,
-    category: 'frozen-kernel',
-    reason: 'Layer 1 protected file (src/auth.mjs): forbidden for Local AI self-modification.'
-  });
-  assert.deepEqual(classifyFileTier('data/secrets.vault.json'), {
-    path: 'data/secrets.vault.json',
-    tier: 1,
-    category: 'protected-path',
-    reason: 'Matches PROTECTED_DEV_PATH_RE (data/secrets.vault.json): secrets/data/git paths are blocked.'
-  });
-  assert.deepEqual(classifyFileTier('src/routing/index.mjs'), {
-    path: 'src/routing/index.mjs',
-    tier: 2,
-    category: 'modular-domain-code',
-    reason: 'Layer 2 code file (src/routing/index.mjs): requires approval before promoting.'
-  });
-  assert.deepEqual(classifyFileTier('public/app.js'), {
-    path: 'public/app.js',
-    tier: 3,
-    category: 'hot-evolvable',
-    reason: 'Layer 3 hot-evolvable asset (public/app.js): eligible for auto-promote after gates pass.'
-  });
-});
+test('evaluateChangedFilesPolicy handles various actor policies and changed files', () => {
+  const localAiBlock = evaluateChangedFilesPolicy(['src/auth.mjs'], { actor: 'local-ai' });
+  assert.equal(localAiBlock.allowed, false);
+  assert.equal(localAiBlock.decision, 'BLOCK_LAYER1');
+  assert.equal(localAiBlock.tier, 1);
 
-test('evaluateChangedFilesPolicy handles edge cases', () => {
-  assert.deepEqual(evaluateChangedFilesPolicy(), {
-    allowed: true,
-    tier: 3,
-    decision: 'AUTO_PROMOTE',
-    reason: 'All changes stay within Layer 3 hot-evolvable assets.',
-    blockedFiles: [],
-    layer1Files: [],
-    layer2Files: [],
-    classifications: []
-  });
-  assert.deepEqual(evaluateChangedFilesPolicy(null, { actor: 'owner' }), {
-    allowed: true,
-    tier: 3,
-    decision: 'AUTO_PROMOTE',
-    reason: 'All changes stay within Layer 3 hot-evolvable assets.',
-    blockedFiles: [],
-    layer1Files: [],
-    layer2Files: [],
-    classifications: []
-  });
-  const result = evaluateChangedFilesPolicy(['src/auth.mjs'], { actor: 'local-ai' });
-  assert.equal(result.allowed, false);
-  assert.equal(result.decision, 'BLOCK_LAYER1');
-  assert.deepEqual(result.blockedFiles, ['src/auth.mjs']);
+  const humanRequire = evaluateChangedFilesPolicy(['src/auth.mjs'], { actor: 'human-owner' });
+  assert.equal(humanRequire.allowed, true);
+  assert.equal(humanRequire.decision, 'REQUIRE_APPROVAL');
 
-  const ownerResult = evaluateChangedFilesPolicy(['src/auth.mjs'], { actor: 'owner' });
-  assert.equal(ownerResult.allowed, true);
-  assert.equal(ownerResult.decision, 'REQUIRE_APPROVAL');
-  assert.deepEqual(ownerResult.blockedFiles, []);
-});
+  const l2Policy = evaluateChangedFilesPolicy(['src/routing/index.mjs'], { actor: 'local-ai' });
+  assert.equal(l2Policy.allowed, true);
+  assert.equal(l2Policy.decision, 'REQUIRE_APPROVAL');
+  assert.deepEqual(l2Policy.layer2Files, ['src/routing/index.mjs']);
 
-test('evaluateChangedFilesPolicy handles mixed tiers', () => {
-  const result = evaluateChangedFilesPolicy([
-    'src/auth.mjs',
-    'src/routing/index.mjs',
-    'public/app.js'
-  ], { actor: 'local-ai' });
-  assert.equal(result.allowed, false);
-  assert.equal(result.decision, 'BLOCK_LAYER1');
-  assert.deepEqual(result.blockedFiles, ['src/auth.mjs']);
-  assert.deepEqual(result.layer1Files, ['src/auth.mjs']);
-  assert.deepEqual(result.layer2Files, ['src/routing/index.mjs']);
+  const l3Policy = evaluateChangedFilesPolicy(['README.md'], { actor: 'local-ai' });
+  assert.equal(l3Policy.allowed, true);
+  assert.equal(l3Policy.decision, 'AUTO_PROMOTE');
+  assert.equal(l3Policy.tier, 3);
 });

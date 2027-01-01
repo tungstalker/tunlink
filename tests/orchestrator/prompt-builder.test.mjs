@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import {
   buildDirectSystemPrompt,
   estimateTextTokens,
@@ -121,10 +119,48 @@ test('buildGuideContextForAiPrompt handles missing guide file and custom guide p
   assert.strictEqual(emptyInst, '');
 });
 
-extractFeedbackTagsFromReply
 test('extractFeedbackTagsFromReply and others handle malformed JSON and limit items', () => {
   const badJson = 'Here [tunlink-feedback]{invalid json}[/tunlink-feedback] and [read-otp]{invalid json}[/read-otp] and [phone-verify]{invalid json}[/phone-verify]';
   assert.deepStrictEqual(extractFeedbackTagsFromReply(badJson), []);
   assert.deepStrictEqual(extractOtpRequestsFromReply(badJson), []);
   assert.deepStrictEqual(extractPhoneVerifyRequestsFromReply(badJson), []);
+});
+
+test('extractFeedbackTagsFromReply respects maxItems limit', () => {
+  const one = '[tunlink-feedback]{"title":"A","body":"x"}[/tunlink-feedback]';
+  const two = '[tunlink-feedback]{"title":"B","body":"y"}[/tunlink-feedback]';
+  const three = '[tunlink-feedback]{"title":"C","body":"z"}[/tunlink-feedback]';
+  const reply = `${one}\n${two}\n${three}`;
+  assert.strictEqual(extractFeedbackTagsFromReply(reply, 2).length, 2);
+  assert.strictEqual(extractFeedbackTagsFromReply(reply, 3).length, 3);
+});
+
+test('buildDirectSystemPrompt includes capped memory hint for simple fast-chat', () => {
+  const prompt = buildDirectSystemPrompt({
+    nodeName: 'Node',
+    instruction: 'hi',
+    memoryHint: 'MEMTOKEN' + 'x'.repeat(2000)
+  });
+  assert.strictEqual(typeof prompt, 'string');
+  assert.ok(prompt.includes('MEMTOKEN'));
+});
+
+test('buildDirectSystemPrompt coerces non-string instruction tokens', () => {
+  const prompt = buildDirectSystemPrompt({
+    nodeName: 'Node',
+    instruction: 12345,
+    projectId: 'p1'
+  });
+  assert.strictEqual(typeof prompt, 'string');
+  assert.ok(prompt.length > 0);
+});
+
+test('buildAuthOtpPromptBlock returns empty when no accounts exist', () => {
+  const emptyPool = { getPublicState: () => ({ cliAccounts: [] }) };
+  assert.strictEqual(buildAuthOtpPromptBlock(emptyPool, null), '');
+});
+
+test('buildWorklogIncidentPromptBlock returns empty for missing or empty worklog', () => {
+  assert.strictEqual(buildWorklogIncidentPromptBlock(null), '');
+  assert.strictEqual(buildWorklogIncidentPromptBlock({}), '');
 });

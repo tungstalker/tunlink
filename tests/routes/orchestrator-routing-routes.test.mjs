@@ -81,7 +81,7 @@ test('handleOrchestratorRoutingRoutes - PATCH request with invalid JSON body ret
   assert.equal(handled, true);
   assert.equal(statusSent, 400);
   assert.equal(dataSent.ok, false);
-  assert.match(dataSent.error, /Invalid JSON request body/);
+  assert.match(dataSent.message, /Invalid JSON request body/);
 });
 
 test('handleOrchestratorRoutingRoutes - PATCH request with array body returns 400', async () => {
@@ -105,7 +105,7 @@ test('handleOrchestratorRoutingRoutes - PATCH request with array body returns 40
   assert.equal(handled, true);
   assert.equal(statusSent, 400);
   assert.equal(dataSent.ok, false);
-  assert.match(dataSent.error, /Request body must be a JSON object/);
+  assert.match(dataSent.message, /Request body must be a JSON object/);
 });
 
 test('handleOrchestratorRoutingRoutes - PATCH request successfully updates config via store', async () => {
@@ -135,4 +135,28 @@ test('handleOrchestratorRoutingRoutes - PATCH request successfully updates confi
   assert.equal(dataSent.ok, true);
   assert.equal(dataSent.profile_id, 'custom-prof');
   assert.deepEqual(updatedPatch, { mode: 'cost_minimized' });
+});
+
+test('handleOrchestratorRoutingRoutes - handles invalid profile ID formats', async () => {
+  const req = { method: 'GET' };
+  const res = {};
+  let statusSent, dataSent;
+  const store = {
+    getConfig: () => ({ mode: 'adaptive' })
+  };
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/routing/orchestrator',
+    url: new URL('http://localhost/api/routing/orchestrator?profile=inval!d'),
+    orchestratorBrainStore: store,
+    sendJson: (r, status, data) => {
+      statusSent = status;
+      dataSent = data;
+    }
+  };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  assert.equal(statusSent, 400);
+  assert.equal(dataSent.ok, false);
+  assert.match(dataSent.message, /Invalid profile ID format/);
 });
