@@ -87,3 +87,19 @@ test('buildInterAiHandoffBlock handles empty roster and job gracefully', () => {
   assert.ok(result.includes('=== BẢNG GIAO TIẾP SWARM'));
   assert.ok(!result.includes('Các máy AI đồng đội'));
 });
+
+test('isCliOrShellFailoverEligible handles edge cases for local engines', () => {
+  assert.strictEqual(isCliOrShellFailoverEligible('local-ai', { output: 'HEALTH_MONITOR_FAIL' }), false);
+  assert.strictEqual(isCliOrShellFailoverEligible('splash', { output: 'some error' }), false);
+});
+
+test('buildInterAiHandoffBlock handles subtasks with missing properties', () => {
+  const job = { instruction: 'Test' };
+  const sub = { id: '1', title: 'Sub 1' };
+  const subById = new Map();
+  const roster = [{ nodeName: 'Node-A', online: true }];
+  
+  const result = buildInterAiHandoffBlock(job, sub, subById, roster);
+  assert.ok(result.includes('Node-A'));
+  assert.ok(result.includes('Đây là bước khởi đầu'));
+});

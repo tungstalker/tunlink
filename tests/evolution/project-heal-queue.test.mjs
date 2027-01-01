@@ -177,3 +177,52 @@ test('ProjectHealQueue triggers infra circuit breaker on consecutive infra failu
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ProjectHealQueue should manage queue items and persist state', () => {
+  const tmpDir = fs.mkdtempSync(path.join(process.cwd(), 'test-heal-'));
+  try {
+    const q = new ProjectHealQueue({ dataDir: tmpDir });
+    const projPath = path.resolve(tmpDir, 'test-proj');
+    fs.mkdirSync(projPath);
+    
+    const issues = [{ file: 'test.js', line: 1, message: 'error' }];
+    const res = q.enqueueIssues(projPath, issues);
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(res.added, 1);
+    assert.strictEqual(res.counts.pending, 1);
+
+    const status = q.getQueueStatus({ projectPath: projPath });
+    assert.strictEqual(status.items.length, 1);
+    assert.strictEqual(status.items[0].issue.file, 'test.js');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ProjectHealQueue should handle proposal resolution', () => {
+  const tmpDir = fs.mkdtempSync(path.join(process.cwd(), 'test-heal-'));
+  try {
+    const q = new ProjectHealQueue({ dataDir: tmpDir });
+    const projPath = path.resolve(tmpDir, 'test-proj');
+    fs.mkdirSync(projPath);
+    
+    q.enqueueIssues(projPath, [{ file: 'a.js', line: 1 }]);
+    const item = q.getNextPendingItems(projPath)[0];
+    q.updateItem(projPath, item.id, { proposalId: 'prop-123' });
+    
+    const resolved = q.markProposalResolved('prop-123', 'done');
+    assert.strictEqual(resolved, true);
+    const status = q.getQueueStatus({ projectPath: projPath });
+    assert.strictEqual(status.items[0].status, 'done');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ProjectHealQueue should handle pause and resume', () => {
+  const q = new ProjectHealQueue();
+  q.pause();
+  const status = q.getQueueStatus();
+  assert.strictEqual(status.paused, true);
+  assert.strictEqual(status.running, false);
+});

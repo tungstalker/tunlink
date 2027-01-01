@@ -90,3 +90,28 @@ test('SwarmLeaseFailover handles unknown member probe error and HEALTH_MONITOR_F
   assert.strictEqual(res.error, 'HEALTH_MONITOR_FAIL');
   assert.strictEqual(failover.members[0].healthy, false);
 });
+
+test('SwarmLeaseFailover handles empty candidate list during failover', async () => {
+  const swarm = new SwarmLeaseFailover();
+  const result = await swarm.failover();
+  assert.strictEqual(result, null);
+  assert.strictEqual(swarm.leaderId, null);
+});
+
+test('SwarmLeaseFailover handles invalid member inputs', () => {
+  const swarm = new SwarmLeaseFailover();
+  assert.throws(() => swarm.addMember({}), /member must have a string id/);
+  assert.throws(() => swarm.addMember({ id: null }), /member must have a string id/);
+  assert.throws(() => swarm.acquire('non-existent'), /unknown member/);
+});
+
+test('SwarmLeaseFailover handles healthy status toggling', () => {
+  const swarm = new SwarmLeaseFailover();
+  swarm.addMember({ id: 'm1' });
+  swarm.acquire('m1');
+  
+  // Manually mark unhealthy
+  swarm.members[0].healthy = false;
+  const lease = swarm.acquire('m1');
+  assert.strictEqual(lease, null);
+});
