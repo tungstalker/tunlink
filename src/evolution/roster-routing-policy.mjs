@@ -13,13 +13,14 @@ export function normalizeRoster(roster) {
     .filter((w) => w.id.length > 0);
 }
 
-export function selectWorker(roster, requiredSkill, currentLoad = {}) {
-  const normalized = normalizeRoster(roster);
-  const candidates = normalized.filter(
-    (w) => w.skills.includes(requiredSkill) && w.capacity > 0
-  );
-  if (candidates.length === 0) return null;
-  candidates.sort((a, b) => {
+  export function selectWorker(roster, requiredSkill, currentLoad = {}) {
+    const normalized = normalizeRoster(roster);
+    const candidates = normalized.filter(
+      (w) => w.skills.includes(requiredSkill) && w.capacity > 0
+    );
+    if (candidates.length === 0) return null;
+    currentLoad = currentLoad || {}; // Ensure currentLoad is an object
+    candidates.sort((a, b) => {
     const loadA = currentLoad[a.id] ?? 0;
     const loadB = currentLoad[b.id] ?? 0;
     if (loadA !== loadB) return loadA - loadB;

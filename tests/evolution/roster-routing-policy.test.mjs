@@ -82,3 +82,30 @@ test('summarizeRoster aggregates worker counts, capacity and unique sorted skill
   assert.equal(summary.totalCapacity, 12);
   assert.deepEqual(summary.uniqueSkills, ['node', 'python', 'rust']);
 });
+
+test('selectWorker handles null currentLoad gracefully', () => {
+  const roster = [
+    { id: 'w1', skills: ['node'], capacity: 10 },
+    { id: 'w2', skills: ['node'], capacity: 5 },
+  ];
+  const selected = selectWorker(roster, 'node', null);
+  assert.equal(selected, 'w1');
+});
+
+test('selectWorker handles undefined currentLoad gracefully', () => {
+  const roster = [
+    { id: 'w1', skills: ['node'], capacity: 10 },
+    { id: 'w2', skills: ['node'], capacity: 5 },
+  ];
+  const selected = selectWorker(roster, 'node', undefined);
+  assert.equal(selected, 'w1');
+});
+
+test('selectWorker handles missing worker in currentLoad gracefully', () => {
+  const roster = [
+    { id: 'w1', skills: ['node'], capacity: 10 },
+    { id: 'w2', skills: ['node'], capacity: 5 },
+  ];
+  const selected = selectWorker(roster, 'node', { w3: 5 });
+  assert.equal(selected, 'w1');
+});

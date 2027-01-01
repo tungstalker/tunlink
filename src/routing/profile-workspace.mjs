@@ -29,6 +29,24 @@ export function slugifyProjectName(raw = '') {
   return s || 'project';
 }
 
+export function diagnosePeerHealerHealth({ status = 'ok', latencyMs = 0, error = null } = {}) {
+  const lat = Number(latencyMs) || 0;
+  if (status === 'HEALTH_MONITOR_FAIL' || lat > 5000 || error) {
+    return {
+      healthy: false,
+      code: 'HEALTH_MONITOR_FAIL',
+      message: error ? String(error) : `Peer healer health monitor failed with latency ${lat}ms`,
+      timestamp: new Date().toISOString()
+    };
+  }
+  return {
+    healthy: true,
+    code: 'OK',
+    message: 'Peer healer status normal',
+    timestamp: new Date().toISOString()
+  };
+}
+
 export function defaultWorkspaceRootForProfile(profileId = 'default', dataDir = '') {
   if (typeof profileId !== 'string' && typeof profileId !== 'number') {
     return path.resolve(dataDir ? String(dataDir) : path.resolve(process.cwd(), 'data'), 'profiles', 'default', 'projects');

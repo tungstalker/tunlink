@@ -1,0 +1,19 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { diagnosePeerHealerHealth, sanitizeProfileIdForPath } from '../../src/routing/profile-workspace.mjs';
+
+test('diagnosePeerHealerHealth handles HEALTH_MONITOR_FAIL scenarios robustly', () => {
+  const resFail = diagnosePeerHealerHealth({ status: 'HEALTH_MONITOR_FAIL', latencyMs: 6000, error: 'Timeout' });
+  assert.equal(resFail.healthy, false);
+  assert.equal(resFail.code, 'HEALTH_MONITOR_FAIL');
+  assert.match(resFail.message, /Timeout/);
+
+  const resOk = diagnosePeerHealerHealth({ status: 'ok', latencyMs: 120, error: null });
+  assert.equal(resOk.healthy, true);
+  assert.equal(resOk.code, 'OK');
+});
+
+test('sanitizeProfileIdForPath handles edge cases', () => {
+  assert.equal(sanitizeProfileIdForPath('default'), 'default');
+  assert.equal(sanitizeProfileIdForPath('my-profile_123'), 'my-profile_123');
+});
