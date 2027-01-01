@@ -23,6 +23,10 @@ export async function handlePeerAiModelLabRoutes(req, res, ctx = {}) {
   if (req.method === 'POST' && pathname === '/api/peer-ai/nas/sync') {
     const body = await readJsonBody(req);
     const peerRec = config.trustedPeers?.[auth.peerNodeId];
+    if (auth.peerNodeId && !peerRec) {
+      sendJson(res, 404, { ok: false, error: 'peer_not_found' });
+      return true;
+    }
     const fromNodeId = auth.peerNodeId || body.fromNodeId || '';
     const applied = cloudHub.applySwarmNasSyncPayload(body, {
       peerToken: getPeerSyncSecret(peerRec), fromNodeId, fromNodeName: peerRec?.nodeName || body.fromNodeName || ''

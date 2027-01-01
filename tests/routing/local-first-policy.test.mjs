@@ -105,3 +105,36 @@ test('additional edge cases for local-first-policy input safety and robustness',
   assert.deepEqual(getM6Status(null), { totalM6: 0, availableM6: 0, names: [] });
   assert.equal(roundRobinM6Index(NaN, 3), 0);
 });
+
+test('getAvailableMacMiniM6 returns empty array for non-array input', () => {
+  assert.deepEqual(getAvailableMacMiniM6(null), []);
+  assert.deepEqual(getAvailableMacMiniM6(undefined), []);
+  assert.deepEqual(getAvailableMacMiniM6('nodes'), []);
+  assert.deepEqual(getAvailableMacMiniM6({}), []);
+});
+
+test('resolveLocalFirstWorker handles empty node list and missing options', () => {
+  const res = resolveLocalFirstWorker('llm', [], 0);
+  assert.equal(res.strategy, 'fallback');
+  assert.equal(res.node, null);
+  assert.equal(res.nodeId, null);
+  assert.equal(res.engine, 'external-api');
+});
+
+test('resolveLocalFirstWorker treats missing allNodes as empty', () => {
+  const res = resolveLocalFirstWorker('llm', undefined, 5, undefined);
+  assert.equal(res.strategy, 'fallback');
+});
+
+test('isLocalFirstTask rejects empty and non-string values', () => {
+  assert.equal(isLocalFirstTask(''), false);
+  assert.equal(isLocalFirstTask(0), false);
+  assert.equal(isLocalFirstTask({}), false);
+  assert.equal(isLocalFirstTask([]), false);
+});
+
+test('roundRobinM6Index returns -1 for non-positive node counts', () => {
+  assert.equal(roundRobinM6Index(5, 0), -1);
+  assert.equal(roundRobinM6Index(5, -3), -1);
+  assert.equal(roundRobinM6Index(5, null), -1);
+});

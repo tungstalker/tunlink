@@ -112,7 +112,7 @@ export async function handlePeerAiModelsRoutes(req, res, ctx = {}) {
       const key = await getStrataLocalApiKey().catch(() => '');
       if (key) headers.Authorization = `Bearer ${key}`;
     }
-    const engineTimeoutMs = engine === 'magnitude' ? 600000 : 300000;
+    const engineTimeoutMs = Math.max(10000, Number(config.localAiConfig?.timeoutMs) || (engine === 'magnitude' ? 600000 : 300000));
     const originNodeId = String(req.headers['x-tunlink-node'] || req.headers['x-tunlink-origin-node'] || '').trim() || '__external_client__';
     const originNodeName = config.trustedPeers?.[originNodeId]?.nodeName || (originNodeId === '__external_client__' ? 'Swarm Gateway' : originNodeId);
     const flowId = matrix.beginFlow({
